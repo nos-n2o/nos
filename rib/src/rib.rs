@@ -108,7 +108,7 @@ impl Distances {
         }
     }
 
-    pub fn get(&self, class: RouteClass) -> u8 {
+    pub fn get(self, class: RouteClass) -> u8 {
         match class {
             RouteClass::Connected => 0,
             RouteClass::Static => self.r#static,
@@ -204,14 +204,14 @@ pub struct RibEntry {
 impl RibEntry {
     /// Lower wins: the entry's own `distance`, else its class's distance
     /// from the table's `d` (#1553).
-    pub(crate) fn preference(&self, d: &Distances) -> u8 {
+    pub(crate) fn preference(&self, d: Distances) -> u8 {
         self.distance
             .unwrap_or_else(|| d.get(self.class.unwrap_or(RouteClass::of_source(self.source))))
     }
 
     /// Best-path ordering key: preference, then the source default (a static
     /// with `distance 20` beats eBGP's 20: the tie rule, #1523).
-    pub(crate) fn rank(&self, d: &Distances) -> (u8, u8) {
+    pub(crate) fn rank(&self, d: Distances) -> (u8, u8) {
         (self.preference(d), self.source.preference())
     }
 
@@ -355,7 +355,7 @@ impl Rib {
 
     /// `e`'s preference under this table's distances.
     pub fn preference(&self, e: &RibEntry) -> u8 {
-        e.preference(&self.distances)
+        e.preference(self.distances)
     }
 
     pub fn insert(&mut self, entry: RibEntry) {
@@ -481,7 +481,7 @@ impl Rib {
     /// static after every other.
     fn sorted(&self, prefix: &IpNet, candidates: &[RibEntry]) -> Vec<RibEntry> {
         let mut sorted = candidates.to_vec();
-        sorted.sort_by_key(|e| (self.is_unresolved(prefix, e), e.rank(&self.distances)));
+        sorted.sort_by_key(|e| (self.is_unresolved(prefix, e), e.rank(self.distances)));
         sorted
     }
 
@@ -502,7 +502,7 @@ impl Rib {
                 ) && !e.is_discard()
                     && !self.is_unresolved(prefix, e)
             })
-            .min_by_key(|e| e.rank(&self.distances))
+            .min_by_key(|e| e.rank(self.distances))
     }
 
     /// The longest prefix covering `addr` and its best resolving candidate.
@@ -701,7 +701,7 @@ impl Rib {
             .get(prefix)?
             .iter()
             .filter(|e| !(dormant && e.source == RouteSource::Static))
-            .min_by_key(|e| e.rank(&self.distances))
+            .min_by_key(|e| e.rank(self.distances))
     }
 
     /// The winning route for every known prefix.
@@ -856,7 +856,7 @@ impl Rib {
             .min_by_key(|(owner, (e, metric))| {
                 (
                     e.is_discard(),
-                    e.preference(&self.distances),
+                    e.preference(self.distances),
                     *metric,
                     *owner,
                 )
@@ -2727,7 +2727,7 @@ mod tests {
             (RouteSource::Evpn, 200),
             (RouteSource::Vpn, 200),
         ] {
-            assert_eq!(entry("10.0.0.0/24", "10.0.0.1", s).preference(&d), want);
+            assert_eq!(entry("10.0.0.0/24", "10.0.0.1", s).preference(d), want);
             assert_eq!(d.get(RouteClass::of_source(s)), s.preference());
         }
         assert_eq!(d.get(RouteClass::Ibgp), 200);
