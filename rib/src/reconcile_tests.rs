@@ -399,6 +399,7 @@ async fn resync_without_a_config_leaves_everything_alone() {
         distance: None,
         tag: None,
         interfaces: BTreeMap::new(),
+        class: None,
     });
     e.resync().await;
     assert_eq!(e.best().await.len(), 1, "previous RIB kept");
@@ -422,6 +423,7 @@ async fn resync_of_a_table_missing_from_config_clears_the_statics() {
         distance: None,
         tag: None,
         interfaces: BTreeMap::new(),
+        class: None,
     });
     e.resync().await;
     let best = e.best().await;
@@ -1070,6 +1072,7 @@ fn bgp_add(prefix: &str) -> RibEntry {
         distance: None,
         tag: None,
         interfaces: BTreeMap::new(),
+        class: None,
     }
 }
 
@@ -1238,6 +1241,7 @@ async fn a_resync_withdraws_only_unconfigured_ospf_owners() {
         distance: None,
         tag: None,
         interfaces: BTreeMap::new(),
+        class: None,
     };
     {
         let mut rib = e.rib.write().await;

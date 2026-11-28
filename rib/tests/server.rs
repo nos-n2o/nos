@@ -23,6 +23,7 @@ fn sample_rib() -> Rib {
         distance: None,
         tag: None,
         interfaces: std::collections::BTreeMap::new(),
+        class: None,
     });
     // Two competing candidates for the same prefix, to prove ordering.
     rib.insert(RibEntry {
@@ -35,6 +36,7 @@ fn sample_rib() -> Rib {
         distance: None,
         tag: None,
         interfaces: std::collections::BTreeMap::new(),
+        class: None,
     });
     rib.insert(RibEntry {
         prefix: narrow,
@@ -46,6 +48,7 @@ fn sample_rib() -> Rib {
         distance: None,
         tag: None,
         interfaces: std::collections::BTreeMap::new(),
+        class: None,
     });
     rib
 }

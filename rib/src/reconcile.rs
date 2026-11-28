@@ -20,7 +20,7 @@ use crate::evpn::{self, L3Vni};
 use crate::evpn_client::EvpnTarget;
 use crate::interface_client;
 use crate::ospf_client;
-use crate::rib::{build_from_config, OspfOwner, Rib, RibEntry, RouteSource};
+use crate::rib::{build_from_config, Distances, OspfOwner, Rib, RibEntry, RouteSource};
 use crate::vpn;
 use crate::vpn_client::VpnTarget;
 use nos_daemon::config;
@@ -415,6 +415,12 @@ async fn resync(
             // and its snapshot must not be overtaken by a producer's delta.
             let gate = kernel.lock().await;
             let mut guard = rib.write().await;
+            guard.set_distances(
+                cfg.routing_tables
+                    .iter()
+                    .find(|t| t.name == table)
+                    .map_or_else(Default::default, |t| Distances::from_config(&t.distance)),
+            );
             guard.replace_source(RouteSource::Static, static_entries);
             match connected {
                 Some((entries, ifaces)) => {
@@ -763,6 +769,7 @@ fn connected_entries(
             distance: None,
             tag: None,
             interfaces: std::collections::BTreeMap::new(),
+            class: None,
         });
     }
     entries
@@ -948,6 +955,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: std::collections::BTreeMap::new(),
+            class: None,
         }
     }
 
@@ -1202,6 +1210,7 @@ mod tests {
                 distance: None,
                 tag: None,
                 interfaces: std::collections::BTreeMap::new(),
+                class: None,
             },
         );
 
@@ -1243,6 +1252,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: std::collections::BTreeMap::new(),
+            class: None,
         };
         routes.insert(entry.prefix, entry);
 
@@ -1438,6 +1448,7 @@ mod tests {
                 distance: None,
                 tag: None,
                 interfaces: std::collections::BTreeMap::new(),
+                class: None,
             },
         );
 
