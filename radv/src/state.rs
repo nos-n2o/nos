@@ -14,7 +14,7 @@ use crate::packet::Ra;
 /// Foreign routers remembered per link; a hostile segment cannot grow the table.
 const MAX_FOREIGN: usize = 64;
 /// A router not heard for the largest router lifetime is gone.
-const FOREIGN_TTL: Duration = Duration::from_secs(9000);
+const FOREIGN_TTL: Duration = Duration::from_mins(150);
 
 struct Foreign {
     ra: Ra,
