@@ -23,6 +23,9 @@ pub enum RedistributeSource {
     Ospf,
     /// Best paths of the table's BGP instance. Appended like `Ospf`.
     Bgp,
+    /// Connected prefixes of the table's interfaces (loopbacks included, IPv6
+    /// link-local excluded). Appended like `Bgp`.
+    Connected,
 }
 
 impl RedistributeSource {
@@ -32,6 +35,7 @@ impl RedistributeSource {
             RedistributeSource::Static => "static",
             RedistributeSource::Ospf => "ospf",
             RedistributeSource::Bgp => "bgp",
+            RedistributeSource::Connected => "connected",
         }
     }
 }
@@ -1222,6 +1226,11 @@ mod tests {
         assert!(!check(S::Ospf, T::Bgp, None, true, false, false));
         assert!(!check(S::Bgp, T::Ospf, None, false, true, false));
         assert!(!check(S::Ospf, T::Bgp, Some(0), true, true, false));
+        // Connected needs only the target (no static-routing-instance).
+        assert!(check(S::Connected, T::Bgp, None, true, false, false));
+        assert!(check(S::Connected, T::Ospf, None, false, true, false));
+        assert!(check(S::Connected, T::Ospfv3, None, false, false, true));
+        assert!(!check(S::Connected, T::Bgp, None, false, true, false));
     }
 
     #[test]
@@ -1248,6 +1257,10 @@ mod tests {
         assert_eq!(
             postcard::to_allocvec(&RedistributeSource::Bgp).unwrap(),
             [2]
+        );
+        assert_eq!(
+            postcard::to_allocvec(&RedistributeSource::Connected).unwrap(),
+            [3]
         );
         // Old config without `tag` still loads.
         let old = serde_json::json!({"from": "Static", "to": "Bgp", "policy": null});

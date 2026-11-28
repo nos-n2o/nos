@@ -6984,7 +6984,8 @@
         "enum": [
           "Static",
           "Ospf",
-          "Bgp"
+          "Bgp",
+          "Connected"
         ],
         "type": "string"
       },

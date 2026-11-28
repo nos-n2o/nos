@@ -535,6 +535,32 @@ pub async fn asbr_phase(w: &mut World) -> anyhow::Result<()> {
     a.provision(&["--remove-static-route", ASBR_PREFIX_SPECIFIC])
         .await?;
 
+    // #1529: `from connected` feeds the loopback /32 as a Type-5, and the
+    // withdraw path flushes it again.
+    let lo = CONNECTED_LOOPBACK;
+    let lo_lsid = lo.split('/').next().unwrap_or_default();
+    let lo_lsa = format!("ospf lsa originated lsa_type=5 link_state_id={lo_lsid} ");
+    let (lo_orig, lo_route) = (a.count(&lo_lsa), b.count(&route_pat(lo)));
+    a.provision(&["--loopback-address", lo, "--redistribute-connected", "ospf"])
+        .await?;
+    a.wait_new(&lo_lsa, lo_orig, 60).await?;
+    b.wait_new(&route_pat(lo), lo_route, 60).await?;
+    expect_route(
+        b,
+        "/v1/ospf/routes",
+        lo,
+        WantRoute {
+            class: "external-1",
+            adv_router: OSPF_ROUTER_ID,
+            hops: 0,
+            e2_cost: None,
+        },
+    )
+    .await?;
+    a.provision(&["--clear-redistribute-to-ospf"]).await?;
+    b.wait_ospf_route_gone(lo, 3).await?;
+    a.provision(&["--loopback-remove-address", lo]).await?;
+
     // RFC 2328 §13.5 delayed acknowledgment: router-b acks the Type-5s it
     // installed through the 1 s delayed-ack tick (latency is `ospf-flood`'s).
     b.wait_new("ospf lsack sent.*delayed_ms=", 0, 30).await
@@ -5251,6 +5277,28 @@ pub async fn ospfv3_asbr(w: &mut World) -> anyhow::Result<()> {
     a.wait_new(v2_aged, v2_aged0, 30).await?;
     b.wait_new(&v2_flushed_pat, v2_flushed0, 30).await?;
     b.wait_new(&v2_removed, v2_removed0, 30).await?;
+
+    // #1529: `from connected` feeds the IPv6 loopback /128 (never a
+    // link-local prefix) into OSPFv3.
+    let lo = CONNECTED_LOOPBACK_V6;
+    let lo_route = format!("added route prefix={lo} .*source=Some(Ospf)");
+    let lo_base = b.count(&lo_route);
+    let removed_pat = format!("removed route prefix={lo}");
+    let removed_base = b.count(&removed_pat);
+    let ll_pat = "ospfv3 lsa originated.*fe80";
+    let ll_base = a.count(ll_pat);
+    a.provision(&[
+        "--loopback-address",
+        lo,
+        "--redistribute-connected",
+        "ospfv3",
+    ])
+    .await?;
+    b.wait_new(&lo_route, lo_base, 60).await?;
+    a.assert_quiet(ll_pat, ll_base, 5).await?;
+    a.provision(&["--clear-redistribute-to-ospfv3"]).await?;
+    b.wait_new(&removed_pat, removed_base, 30).await?;
+    a.provision(&["--loopback-remove-address", lo]).await?;
 
     // RFC 2328 §13.5 delayed acknowledgment, as `asbr` checks for OSPFv2:
     // router-b acks through the 1 s delayed-ack tick.

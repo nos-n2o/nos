@@ -134,7 +134,7 @@ An instance can feed only one routing table, and a table has at most one instanc
 
 ### Redistribute static routes into BGP, OSPF or OSPFv3
 
-`redistribute bgp` advertises the table's static routes through its BGP instance. `redistribute ospf` makes the router an OSPF ASBR and originates an AS-external LSA for each of them, and `redistribute ospfv3` does the same into OSPFv3. The table must already name both the static routing instance and the target instance:
+`redistribute bgp` advertises the table's static routes through its BGP instance. `redistribute ospf` makes the router an OSPF ASBR and originates an AS-external LSA for each of them, and `redistribute ospfv3` does the same into OSPFv3. The table must already name both the static routing instance and the target instance (with `from connected`, only the target instance; see the notes below):
 
 ```
 lab-1> configure rd
@@ -210,6 +210,7 @@ lab-1(rd3)> set routing-table rt1 redistribute ospfv3 policy v6-only
 - `from ospf` needs an `ospf-instance` or `ospfv3-instance` on the table. `from bgp` needs a `bgp-instance`.
 - `tag` is 1 to 4294967295 (0 means no tag). A rule on an `ospf` or `bgp` source without a `tag` uses the default 1313821440 (`0x4E4F5300`, ASCII "NOS"). Do not change the default: tags must be the same across the network.
 - A table still has one rule per target, so it cannot redistribute `static` and `ospf` into BGP at the same time.
+- `from connected` redistributes the prefixes of the table's interfaces into the target. It needs no static routing instance. Loopback prefixes (/32, /128) are included. IPv6 link-local prefixes (`fe80::/10`) are never redistributed. `to ospfv3` gets the IPv6 prefixes only. Setting `from connected` on a target replaces the `from static` rule of that target (and the other way round): one source per target.
 - The tag is local: it never goes in a BGP update. It stays on the OSPF external LSA and in the IPC between the daemons. An OSPF to BGP to OSPF path can therefore stamp one extra LSA, but the loop ends. An import policy that drops the tag removes this case.
 - A routing policy sees the tag as its initial route tag and can change it. A policy that sets a tag outside the stamp set disables loop prevention for the OSPF leg of those routes.
 
