@@ -624,7 +624,13 @@ fn runner_up_backup_also_requires_resolvable_next_hop() {
     ]));
     assert_eq!(
         rib.push_snapshot().1[&prefix("9.9.9.0/24")],
-        (vec![addr("10.1.0.1")], Some(addr("10.2.0.1")), false, None, true)
+        (
+            vec![addr("10.1.0.1")],
+            Some(addr("10.2.0.1")),
+            false,
+            None,
+            true
+        )
     );
 }
 
@@ -801,7 +807,13 @@ fn push_snapshot_carries_runner_up_as_backup() {
     let (_, routes) = rib.push_snapshot();
     assert_eq!(
         routes.get(&prefix("1.2.3.0/24")),
-        Some(&(vec![addr("10.0.0.9")], Some(addr("10.0.0.8")), false, None, false))
+        Some(&(
+            vec![addr("10.0.0.9")],
+            Some(addr("10.0.0.8")),
+            false,
+            None,
+            false
+        ))
     );
 
     // Losing the runner-up drops the backup.

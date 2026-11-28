@@ -397,7 +397,7 @@ mod tests {
             panic!("expected one add");
         };
         assert_eq!(r.class, Some(RoutePathClass::External1));
-        assert!(diff_routes(&new, &new).is_empty());
+        assert_eq!(diff_routes(&new, &new), []);
     }
 
     #[test]

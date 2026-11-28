@@ -392,7 +392,7 @@ mod tests {
         let last = HashMap::from([(p, hops(RoutePathClass::IntraArea))]);
         let new = HashMap::from([(p, ext)]);
         assert_eq!(diff_routes(&last, &new).len(), 1);
-        assert!(diff_routes(&new, &new).is_empty());
+        assert_eq!(diff_routes(&new, &new), []);
     }
 
     #[test]

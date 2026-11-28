@@ -415,7 +415,7 @@ mod tests {
             diff_routes(&last_sent, &new_routes),
             vec![BgpRouteUpdate::Add(want)]
         );
-        assert!(diff_routes(&new_routes, &new_routes).is_empty());
+        assert_eq!(diff_routes(&new_routes, &new_routes), []);
     }
 
     #[test]
