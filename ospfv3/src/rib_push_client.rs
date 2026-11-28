@@ -17,7 +17,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ipnet::IpNet;
-use nos_proto::{IpcCodec, OspfRoute, OspfRouteUpdate, RibRequest, Role, ServiceRef};
+use nos_proto::{
+    IpcCodec, OspfRoute, OspfRouteUpdate, RibRequest, Role, RoutePathClass, ServiceRef,
+};
 use tokio::io::AsyncReadExt;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -182,12 +184,14 @@ struct Pushed {
     backup_next_hop: Option<IpAddr>,
     backup_interface_id: Option<u32>,
     metric: u32,
+    /// The RFC 2328 §11 path class `nos-ribd` picks the admin distance by.
+    class: RoutePathClass,
 }
 
 impl Pushed {
     fn route(&self, prefix: IpNet) -> OspfRoute {
         OspfRoute {
-            class: None,
+            class: Some(self.class),
             prefix,
             next_hops: self.next_hops.clone(),
             backup_next_hop: self.backup_next_hop,
@@ -261,6 +265,12 @@ async fn compute_routes(links: &Arc<LinkManager>) -> HashMap<IpNet, Pushed> {
                     backup_next_hop,
                     backup_interface_id: e.backup_interface_id,
                     metric: e.metric,
+                    class: match e.class {
+                        crate::spf::PathClass::Intra => RoutePathClass::IntraArea,
+                        crate::spf::PathClass::Inter => RoutePathClass::InterArea,
+                        crate::spf::PathClass::External1 => RoutePathClass::External1,
+                        crate::spf::PathClass::External2 => RoutePathClass::External2,
+                    },
                 },
             )
         })
@@ -336,6 +346,7 @@ mod tests {
                         backup_next_hop: None,
                         backup_interface_id: None,
                         metric: 10,
+                        class: RoutePathClass::IntraArea,
                     },
                 )
             })
@@ -377,6 +388,19 @@ mod tests {
     }
 
     #[test]
+    fn class_only_change_is_resent_with_the_class() {
+        let p: IpNet = "2001:db8::/64".parse().unwrap();
+        let last = routes(&[("2001:db8::/64", "fe80::1")]);
+        let mut new = last.clone();
+        new.get_mut(&p).unwrap().class = RoutePathClass::External1;
+        let [OspfRouteUpdate::Add(r)] = &diff_routes(&last, &new)[..] else {
+            panic!("expected one add");
+        };
+        assert_eq!(r.class, Some(RoutePathClass::External1));
+        assert!(diff_routes(&new, &new).is_empty());
+    }
+
+    #[test]
     fn diff_empty_to_empty_is_empty() {
         assert_eq!(diff_routes(&HashMap::new(), &HashMap::new()), []);
     }
@@ -394,7 +418,7 @@ mod tests {
         assert_eq!(
             diff_routes(&last_sent, &new_routes),
             vec![OspfRouteUpdate::Add(OspfRoute {
-                class: None,
+                class: Some(RoutePathClass::IntraArea),
                 prefix: "2001:db8::/64".parse().unwrap(),
                 next_hops: vec![("fe80::2".parse().unwrap(), Some(1))],
                 backup_next_hop: None,
@@ -430,7 +454,7 @@ mod tests {
         updates.sort_by_key(|u| format!("{u:?}"));
         let mut expected = vec![
             OspfRouteUpdate::Add(OspfRoute {
-                class: None,
+                class: Some(RoutePathClass::IntraArea),
                 prefix: "2001:db8:3::/64".parse().unwrap(),
                 next_hops: vec![("fe80::1".parse().unwrap(), Some(1))],
                 backup_next_hop: None,
@@ -485,7 +509,7 @@ mod tests {
         // One next hop each: weight 2, so a chunk of 4 carries two routes.
         let all: Vec<OspfRoute> = (0..5)
             .map(|i| OspfRoute {
-                class: None,
+                class: Some(RoutePathClass::IntraArea),
                 prefix: format!("2001:db8:{i}::/64").parse().unwrap(),
                 next_hops: vec![("fe80::1".parse().unwrap(), None)],
                 backup_next_hop: None,
