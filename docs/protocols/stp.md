@@ -35,6 +35,7 @@ show spanning-tree
 | `designated` | The port that sends the best BPDUs on its segment |
 | `alternate` | A backup path to the root through another bridge; takes over within about a second on a point-to-point link |
 | `backup` | A second port of this bridge on a segment it already serves |
+| `master` | MSTP only: in an MSTI, the port that is the CIST Root Port at a region boundary; its state follows the CIST |
 | `disabled` | No carrier, or not usable |
 
 | State | Meaning |
@@ -210,7 +211,7 @@ show spanning-tree instance 5
 
 ### Limits
 
-- The CIST uses the 7-component vector of 802.1Q: the internal path cost of a region is hidden from the outside, and the CIST Root Port of a boundary is the Master port of every instance (it forwards like the CIST). No interop test with another vendor's MSTP exists yet.
+- The CIST uses the 7-component vector of 802.1Q: the internal path cost of a region is hidden from the outside, and the CIST Root Port of a boundary is the Master port of every instance (it forwards like the CIST). `show spanning-tree instance 0` prints a `regional` line (regional root, external and internal cost) and the Master port has role `master`; REST `StpInstance` has `regional_root_id`, `external_root_path_cost`, `internal_root_path_cost`. No interop test with another vendor's MSTP exists yet.
 - `restricted-tcn`, root guard, loop guard and BPDU guard act on the CIST only; BPDU filter silences all instances.
 - A per-instance port cost defaults to the CIST cost of the port (profile `cost`, else the link speed); `mst-instance <n> cost` overrides it for that instance.
 - `max-hops` (default 20) is the remaining-hops budget of an instance's information; an instance's information from a bridge `max-hops` away is discarded.

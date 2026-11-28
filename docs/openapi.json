@@ -8391,8 +8391,20 @@
             },
             "type": "array"
           },
+          "external_root_path_cost": {
+            "description": "CIST: cost of the path to the CIST root outside the region (0 in the\nroot's region and for an MSTI). `root_path_cost` stays as before: the\nwhole cost the bridge computes for the tree.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
           "id": {
             "description": "Instance ID.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "internal_root_path_cost": {
+            "description": "CIST: cost of the path to the regional root inside the region; an\nMSTI: its whole root path cost.",
             "format": "int32",
             "minimum": 0,
             "type": "integer"
@@ -8403,6 +8415,10 @@
               "$ref": "#/components/schemas/StpInstancePort"
             },
             "type": "array"
+          },
+          "regional_root_id": {
+            "description": "The regional root's Bridge ID (CIST: root of this MST region; MSTI:\nthe tree root).",
+            "type": "string"
           },
           "root_id": {
             "description": "Root Bridge ID.",
@@ -8887,7 +8903,8 @@
           "designated",
           "alternate",
           "backup",
-          "disabled"
+          "disabled",
+          "master"
         ],
         "type": "string"
       },
