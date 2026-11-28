@@ -573,11 +573,65 @@ fn render_lldp_neighbors_detail_raw(neighbors: &[nos_proto::LldpNeighbor]) -> St
                     )
                 }),
             );
+            if let Some(m) = &n.med {
+                lines.extend(med_lines(m));
+            }
             lines.push(format!("  ttl {}s", n.ttl_remaining_secs));
             lines.join("\n")
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// The LLDP-MED block of one neighbor's detail: `med` at 2 spaces, its lines
+/// at 4. Every peer-supplied string goes through `sanitize_line`.
+fn med_lines(m: &nos_proto::lldp::LldpMed) -> Vec<String> {
+    let mut lines = vec![format!(
+        "  med device-type {}, capabilities {}",
+        sanitize_line(&m.device_type),
+        if m.capabilities.is_empty() {
+            "none".to_string()
+        } else {
+            sanitize_line(&m.capabilities.join(",")).into_owned()
+        }
+    )];
+    for p in &m.policies {
+        lines.push(format!(
+            "    network-policy {}: vlan {}, {}, priority {}, dscp {}{}",
+            sanitize_line(&p.app_type),
+            p.vlan
+                .map_or_else(|| "unset".to_string(), |v| v.to_string()),
+            if p.tagged { "tagged" } else { "untagged" },
+            p.priority,
+            p.dscp,
+            if p.unknown { ", unknown" } else { "" }
+        ));
+    }
+    for l in &m.locations {
+        lines.push(format!(
+            "    location {}: {}",
+            sanitize_line(&l.format),
+            sanitize_line(&l.text)
+        ));
+    }
+    if let Some(p) = &m.power {
+        lines.push(format!(
+            "    extended-power {}, source {}, priority {}, {}.{} W",
+            sanitize_line(&p.kind),
+            sanitize_line(&p.source),
+            sanitize_line(&p.priority),
+            p.watts_deci / 10,
+            p.watts_deci % 10
+        ));
+    }
+    for i in &m.inventory {
+        lines.push(format!(
+            "    {} {}",
+            sanitize_line(&i.field),
+            sanitize_line(&i.value)
+        ));
+    }
+    lines
 }
 
 /// Render the S-BFD reflector, for `show bfd reflector`: its discriminators
@@ -4320,6 +4374,83 @@ mod tests {
         assert_eq!(detail.lines().count(), 6, "{detail}");
         assert!(!has_raw_control(&detail));
         assert!(!detail.contains("\n  chassis forged"));
+    }
+
+    fn med_neighbor() -> nos_proto::LldpNeighbor {
+        use nos_proto::lldp::{
+            LldpMed, LldpMedInventory, LldpMedLocation, LldpMedPolicy, LldpMedPower,
+        };
+        nos_proto::LldpNeighbor {
+            local_interface: "eth1".to_string(),
+            ttl_remaining_secs: 90,
+            med: Some(LldpMed {
+                device_type: "endpoint-class-3".to_string(),
+                capabilities: vec!["capabilities".to_string(), "network-policy".to_string()],
+                policies: vec![
+                    LldpMedPolicy {
+                        app_type: "voice".to_string(),
+                        vlan: Some(100),
+                        tagged: true,
+                        unknown: false,
+                        priority: 5,
+                        dscp: 46,
+                    },
+                    LldpMedPolicy {
+                        app_type: "guest-voice".to_string(),
+                        vlan: None,
+                        tagged: false,
+                        unknown: true,
+                        priority: 0,
+                        dscp: 0,
+                    },
+                ],
+                locations: vec![LldpMedLocation {
+                    format: "elin".to_string(),
+                    text: "911\nforged".to_string(),
+                }],
+                power: Some(LldpMedPower {
+                    kind: "pd".to_string(),
+                    source: "local".to_string(),
+                    priority: "high".to_string(),
+                    watts_deci: 154,
+                }),
+                inventory: vec![LldpMedInventory {
+                    field: "serial-number".to_string(),
+                    value: "SN\x1b[31m1\n  ttl 1s".to_string(),
+                }],
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn lldp_detail_renders_the_med_block_and_escapes_hostile_values() {
+        let n = med_neighbor();
+        let out = render_lldp_neighbors_detail(std::slice::from_ref(&n));
+        assert!(
+            out.contains(
+                "\n  med device-type endpoint-class-3, capabilities capabilities,network-policy\n"
+            ),
+            "{out}"
+        );
+        assert!(out.contains("    network-policy voice: vlan 100, tagged, priority 5, dscp 46\n"));
+        assert!(out.contains(
+            "    network-policy guest-voice: vlan unset, untagged, priority 0, dscp 0, unknown\n"
+        ));
+        assert!(out.contains("    extended-power pd, source local, priority high, 15.4 W\n"));
+        assert!(!has_raw_control(&out), "{out}");
+        // header, chassis, port, med, 2 policies, location, power, inventory, ttl
+        assert_eq!(out.lines().count(), 10, "{out}");
+        assert!(out.ends_with("  ttl 90s"));
+        // Without MED the block is absent; an empty MED prints `none`.
+        let mut bare = n.clone();
+        bare.med = None;
+        assert!(!render_lldp_neighbors_detail(&[bare]).contains("med device-type"));
+        let mut caps = n;
+        caps.med = Some(nos_proto::lldp::LldpMed::default());
+        assert!(
+            render_lldp_neighbors_detail(&[caps]).contains("  med device-type , capabilities none")
+        );
     }
 
     #[test]

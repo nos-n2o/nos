@@ -133,6 +133,26 @@ async fn get_neighbors_lists_every_interface_sorted() {
 }
 
 #[tokio::test]
+async fn get_neighbors_returns_the_med_view() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("lldp.sock");
+    let ports = SharedPorts::default();
+    let mut pdu = pdu(2, "eth0", "phone");
+    pdu.org.med_caps = Some(nos_lldp::med::MedCaps {
+        caps: 0b11,
+        device_type: 3,
+    });
+    let mut port = Port::default();
+    port.neighbors.apply(pdu, Instant::now());
+    ports.lock().unwrap().insert("eth1".to_string(), port);
+    let _server = server::start(&path, ports, &shared().identity("lldpd", "")).unwrap();
+    let all = query(&path).await;
+    let med = all[0].med.as_ref().expect("med");
+    assert_eq!(med.device_type, "endpoint-class-3");
+    assert_eq!(med.capabilities, ["capabilities", "network-policy"]);
+}
+
+#[tokio::test]
 async fn get_neighbors_with_no_links_is_empty() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("lldp.sock");
