@@ -1,0 +1,141 @@
+//! Redistribution between protocols against real containers (#1531).
+
+use std::time::Duration;
+
+use anyhow::bail;
+
+use super::bgp::{expect_route_tag, gobgp, policy_file, start_gobgp};
+use crate::consts::*;
+use crate::router::{log, strings, A, B};
+use crate::world::World;
+
+/// The default stamp of `redistribute from ospf`: ASCII "NOS" and a zero byte.
+const STAMP: u32 = 0x4E4F_5300;
+/// A prefix GoBGP announces to router-a (a `Bgp`-source route there).
+const BGP_ONLY: &str = "198.51.100.0/24";
+
+fn ospf(router_id: &str) -> Vec<String> {
+    strings(&[
+        "--ospf-instance",
+        OSPF_INSTANCE,
+        "--ospf-router-id",
+        router_id,
+        "--ospf-area",
+        OSPF_AREA,
+        "--ospf-profile",
+        OSPF_PROFILE,
+        "--ospf-interface-profile",
+        OSPF_PROFILE,
+    ])
+}
+
+/// Polls GoBGP's Adj-RIB-In from router-a until `prefix` is `present` (or
+/// gone); returns the last listing.
+async fn gobgp_adj_in(w: &World, prefix: &str, present: bool) -> anyhow::Result<String> {
+    let mut last = String::new();
+    for _ in 0..70 {
+        last = gobgp(w, &["neighbor", IP_A.s(), "adj-in"]).await?;
+        if last.contains(prefix) == present {
+            return Ok(last);
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    bail!(
+        "GoBGP adj-in never {} {prefix}: {last}",
+        if present { "listed" } else { "dropped" }
+    )
+}
+
+/// `redistribute-ospf-bgp` (#1560): router-b originates `ASBR_PREFIX` into
+/// OSPF; router-a redistributes it from OSPF into BGP towards GoBGP. The
+/// stamp (`REDISTRIBUTE_TAG_DEFAULT`, then `--redistribute-tag`, then a
+/// policy) lives only in router-a's loc-rib: GoBGP sees no extra attribute.
+pub async fn redistribute_ospf_bgp(w: &mut World) -> anyhow::Result<()> {
+    let mut fa = strings(&[
+        "--address",
+        &format!("{IP_A}/24"),
+        "--asn",
+        &ASN_A.to_string(),
+        "--router-id",
+        RID_A,
+        "--remote-as",
+        &ASN_G.to_string(),
+        "--peer",
+        IP_G.s(),
+        "--redistribute-ospf-to-bgp",
+    ]);
+    fa.extend(ospf(OSPF_ROUTER_ID));
+    let mut fb = B.base_flags();
+    fb.extend(ospf(OSPF_ROUTER_ID_B));
+    fb.extend(strings(&[
+        "--static-route",
+        ASBR_PREFIX,
+        "--static-gateway",
+        ASBR_GATEWAY.s(),
+        "--redistribute-to-ospf",
+    ]));
+    w.start(A, Some(fa.clone()), &[]).await?;
+    w.start(B, Some(fb.clone()), &[]).await?;
+    start_gobgp(w, &["ipv4-unicast"]).await?;
+    let (a, b) = (w.a()?, w.b()?);
+
+    let stamped = |tag: u32| {
+        format!("redistributing ospf route into bgp table=rt1 prefix={ASBR_PREFIX} tag=Some({tag})")
+    };
+    log("OSPF route -> BGP with the default stamp, no extra attribute on the wire");
+    a.wait(&stamped(STAMP)).await?;
+    let adj = gobgp_adj_in(w, ASBR_PREFIX, true).await?;
+    for attr in ["Communities", "Extcomms", "Large", "Unknown"] {
+        if adj.contains(attr) {
+            bail!("GoBGP got an extra attribute {attr} for {ASBR_PREFIX}: {adj}");
+        }
+    }
+    expect_route_tag(a, ASBR_PREFIX, Some(STAMP)).await?;
+
+    log("a BGP-learned route is not taken for an OSPF one");
+    let seen = a.count("redistributing ospf route into bgp.*prefix=198");
+    gobgp(w, &["global", "rib", "add", BGP_ONLY, "-a", "ipv4"]).await?;
+    a.assert_quiet("redistributing ospf route into bgp.*prefix=198", seen, 15)
+        .await?;
+
+    log("withdraw: the OSPF route goes, so does the BGP one");
+    let mut cleared: Vec<String> = fb
+        .iter()
+        .filter(|f| *f != "--redistribute-to-ospf")
+        .cloned()
+        .collect();
+    cleared.push("--clear-redistribute-to-ospf".into());
+    b.provision_flags(&cleared).await?;
+    gobgp_adj_in(w, ASBR_PREFIX, false).await?;
+
+    log("back, with an explicit tag: re-announced as tag 7");
+    let before = a.count(&stamped(7));
+    b.provision_flags(&fb).await?;
+    let mut with_tag = fa.clone();
+    with_tag.extend(strings(&["--redistribute-tag", "7"]));
+    a.provision_flags(&with_tag).await?;
+    gobgp_adj_in(w, ASBR_PREFIX, true).await?;
+    a.wait_new(&stamped(7), before, 60).await?;
+    expect_route_tag(a, ASBR_PREFIX, Some(7)).await?;
+
+    log("a redistribute policy changes the tag locally; the session stays up");
+    let est = a.count("bgp session established");
+    let file = policy_file("ospf-bgp-tag", "set this.bgp.tag = 9\naccept\n")?;
+    let mut with_policy = with_tag.clone();
+    with_policy.extend(strings(&[
+        "--policy-name",
+        "ospf-bgp-tag",
+        "--policy-source-file",
+        &file,
+        "--redistribute-policy",
+        "ospf-bgp-tag",
+    ]));
+    a.provision_flags(&with_policy).await?;
+    expect_route_tag(a, ASBR_PREFIX, Some(9)).await?;
+    a.assert_quiet("bgp session established", est, 5).await?;
+    let adj = gobgp_adj_in(w, ASBR_PREFIX, true).await?;
+    if adj.contains("Communities") {
+        bail!("the policy tag reached GoBGP: {adj}");
+    }
+    Ok(())
+}

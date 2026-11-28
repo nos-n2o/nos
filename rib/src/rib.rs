@@ -738,6 +738,17 @@ impl Rib {
             .collect()
     }
 
+    /// Every `Ospf` candidate, winner or not (loser included), for
+    /// `redistribute from ospf` (#1560).
+    pub fn ospf_routes(&self) -> Vec<RibEntry> {
+        self.entries
+            .values()
+            .flatten()
+            .filter(|e| e.source == RouteSource::Ospf)
+            .cloned()
+            .collect()
+    }
+
     /// Every prefix's full candidate list, each sorted best (winner) to
     /// worst by source preference, with prefixes themselves in ascending
     /// CIDR order — for serving an unfiltered `show route <table>` query.

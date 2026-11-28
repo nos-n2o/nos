@@ -937,7 +937,7 @@ pub struct BgpRib {
     /// The unfiltered prefix set as told by `nos-ribd`'s
     /// `RedistributeUpdate` — the raw truth `redistributed` below is
     /// filtered from (see `apply_redistribute_update`/`set_redistribute_policy`).
-    redistribute_raw: HashSet<IpNet>,
+    redistribute_raw: HashMap<IpNet, Option<u32>>,
     /// `redistribute_raw` filtered through `redistribute_policy` — this is
     /// what best-path selection (`recompute_and_propagate`) actually reads.
     redistributed: HashMap<IpNet, RibRoute>,
@@ -1077,7 +1077,7 @@ impl BgpRib {
             evpn_adj_rib_out: HashMap::new(),
             fdb_domains: Vec::new(),
             evpn_tables: Vec::new(),
-            redistribute_raw: HashSet::new(),
+            redistribute_raw: HashMap::new(),
             redistributed: HashMap::new(),
             redistribute_policy: Arc::new(nos_rpl::ACCEPT_ALL.clone()),
             aggregates: Vec::new(),
@@ -1142,7 +1142,7 @@ impl BgpRib {
                 }
             }
         }
-        for prefix in self.redistribute_raw.clone() {
+        for prefix in self.redistribute_raw.keys().copied().collect::<Vec<_>>() {
             if self.refilter_redistribute(prefix) {
                 touched.insert(prefix);
             }
@@ -2010,10 +2010,13 @@ impl BgpRib {
     pub fn apply_redistribute_update(&mut self, update: RedistributeUpdate) {
         match update {
             RedistributeUpdate::Full(routes) => {
-                let new_raw: HashSet<IpNet> = routes.iter().map(|r| r.prefix).collect();
+                let new_raw: HashMap<IpNet, Option<u32>> =
+                    routes.iter().map(|r| (r.prefix, r.tag)).collect();
                 let touched: Vec<IpNet> = self
                     .redistribute_raw
-                    .symmetric_difference(&new_raw)
+                    .keys()
+                    .chain(new_raw.keys())
+                    .filter(|p| self.redistribute_raw.get(p) != new_raw.get(p))
                     .copied()
                     .collect();
                 self.redistribute_raw = new_raw;
@@ -2023,7 +2026,7 @@ impl BgpRib {
                 }
             }
             RedistributeUpdate::Add(route) => {
-                self.redistribute_raw.insert(route.prefix);
+                self.redistribute_raw.insert(route.prefix, route.tag);
                 self.refilter_redistribute(route.prefix);
                 self.recompute_and_propagate(route.prefix);
             }
@@ -2049,8 +2052,9 @@ impl BgpRib {
     /// as needed. Returns whether the entry actually changed — callers use
     /// this to decide whether `recompute_and_propagate` is warranted.
     fn refilter_redistribute(&mut self, prefix: IpNet) -> bool {
-        let new = if self.redistribute_raw.contains(&prefix) {
+        let new = if let Some(&tag) = self.redistribute_raw.get(&prefix) {
             let route = RibRoute {
+                tag,
                 validation_state: self.validate(prefix, &AsPath::default()),
                 ..redistributed_route()
             };
@@ -2096,7 +2100,7 @@ impl BgpRib {
     /// `RedistributeUpdate` from `nos-ribd`.
     pub fn set_redistribute_policy(&mut self, policy: Arc<CompiledPolicy>) {
         self.redistribute_policy = policy;
-        let prefixes: Vec<IpNet> = self.redistribute_raw.iter().copied().collect();
+        let prefixes: Vec<IpNet> = self.redistribute_raw.keys().copied().collect();
         for prefix in prefixes {
             if self.refilter_redistribute(prefix) {
                 self.recompute_and_propagate(prefix);
