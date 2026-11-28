@@ -808,7 +808,10 @@ fn area_settings_per_area_type() {
     assert!(to.stub && !to.import_summaries);
     assert_eq!(to.default_cost, 7);
     assert!(ns.nssa && ns.nssa_translate_always && ns.nssa_default_originate);
-    assert_eq!(ns.nssa_translator_hold_down, std::time::Duration::from_secs(5));
+    assert_eq!(
+        ns.nssa_translator_hold_down,
+        std::time::Duration::from_secs(5)
+    );
     assert_eq!(
         ns.ranges,
         vec![

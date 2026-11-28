@@ -2608,7 +2608,10 @@ async fn nssa_translator_hold_down_delays_a_new_win() {
                     Ipv4Addr::UNSPECIFIED,
                     vec![("192.168.9.0/24".parse::<Ipv4Net>().unwrap(), 1)],
                 ),
-                (nssa, vec![("192.168.10.0/24".parse::<Ipv4Net>().unwrap(), 1)]),
+                (
+                    nssa,
+                    vec![("192.168.10.0/24".parse::<Ipv4Net>().unwrap(), 1)],
+                ),
             ]),
             rid,
         )

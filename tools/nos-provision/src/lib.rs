@@ -5511,11 +5511,13 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
             }));
         }
         if let Some(seconds) = args.ospfv3_nssa_translator_hold_down {
-            ops.push(ConfigOp::Ospfv3Area(Ospfv3AreaOp::SetNssaTranslatorHoldDown {
-                instance: instance.clone(),
-                area_id,
-                seconds: Some(seconds),
-            }));
+            ops.push(ConfigOp::Ospfv3Area(
+                Ospfv3AreaOp::SetNssaTranslatorHoldDown {
+                    instance: instance.clone(),
+                    area_id,
+                    seconds: Some(seconds),
+                },
+            ));
         }
         if let Some(spec) = &args.ospfv3_area_range {
             let (cidr, not_advertise) = match spec.strip_suffix(":not-advertise") {

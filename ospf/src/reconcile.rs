@@ -858,10 +858,11 @@ fn area_settings(areas: &[nos_proto::OspfArea]) -> HashMap<Ipv4Addr, AreaSetting
                 nssa: a.area_type.is_nssa(),
                 import_summaries: a.area_type.import_summaries(),
                 nssa_translate_always: a.nssa_translate_always,
-                nssa_translator_hold_down: a.nssa_translator_hold_down.map_or(
-                    nos_ospf_common::nssa::DEFAULT_HOLD_DOWN,
-                    |s| std::time::Duration::from_secs(u64::from(s)),
-                ),
+                nssa_translator_hold_down: a
+                    .nssa_translator_hold_down
+                    .map_or(nos_ospf_common::nssa::DEFAULT_HOLD_DOWN, |s| {
+                        std::time::Duration::from_secs(u64::from(s))
+                    }),
                 nssa_default_originate: a.nssa_default_originate,
                 default_cost: u32::from(a.stub_default_cost.unwrap_or(1)),
                 ranges: a

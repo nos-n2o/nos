@@ -2738,7 +2738,10 @@ pub async fn ospf_stub(w: &mut World) -> anyhow::Result<()> {
 /// router-b are its two ABRs and router-c is internal to it. Router-c
 /// redistributes a static route as a Type-7; router-b, the higher router-id,
 /// is the elected translator and floods the Type-5 into the backbone, which
-/// router-a learns over eth0.0. No Type-5 ever enters the NSSA.
+/// router-a learns over eth0.0. No Type-5 ever enters the NSSA, and router-a
+/// never originates one, not even a transient (#1642): the default 5 s
+/// `nssa-translator-hold-down` holds its early election win until router-b's
+/// B-bit Router-LSA arrives.
 pub async fn ospf_nssa(w: &mut World) -> anyhow::Result<()> {
     w.up(&[]).await?;
     w.start(C, None, &[]).await?;
