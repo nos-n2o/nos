@@ -766,6 +766,66 @@ async fn configured_external_metric_is_originated_and_change_bumps_sequence() {
     assert!(seq > lsa::INITIAL_SEQUENCE_NUMBER);
 }
 
+/// #1561: the stamp `nos-ribd` pushed is the LSA's external route tag (no
+/// policy: kept), a policy's `set this.bgp.tag` overrides it, a rejecting one
+/// drops the prefix, and a change of tag re-originates.
+#[tokio::test]
+async fn redistribute_stamp_becomes_the_external_route_tag() {
+    use nos_proto::{RedistributeUpdate, RedistributedRoute};
+    let manager = LinkManager::new(
+        1,
+        Some(exchange::DEFAULT_DBD_MAX_HEADERS),
+        crate::boot::BootCounter::in_memory(),
+    );
+    let router_id = Ipv4Addr::new(1, 1, 1, 1);
+    let prefix: Ipv4Net = "192.0.2.0/24".parse().unwrap();
+    let key = LsaKey {
+        lsa_type: lsa::LSA_TYPE_AS_EXTERNAL,
+        link_state_id: prefix.network(),
+        advertising_router: router_id,
+    };
+    let area = manager.lsdb_for(Ipv4Addr::UNSPECIFIED).await;
+    let tag_of = || async {
+        let lsdb = area.lock().await;
+        let LsaBody::AsExternal(e) = &lsdb.get(&key).unwrap().body else {
+            panic!()
+        };
+        e.external_route_tag
+    };
+    let route = |tag| RedistributedRoute {
+        prefix: prefix.into(),
+        gateway: Ipv4Addr::UNSPECIFIED.into(),
+        tag,
+    };
+    // No tag: 0 on the wire, as before.
+    manager
+        .apply_redistribute_update(RedistributeUpdate::Full(vec![route(None)]))
+        .await;
+    manager.set_redistribute_policy(nos_rpl::ACCEPT_ALL.clone().into()).await;
+    manager.originate_as_external_lsas(router_id).await;
+    assert_eq!(tag_of().await, 0);
+    let age = || async {
+        area.lock()
+            .await
+            .age_and_evict(lsa::MIN_LS_INTERVAL, &HashSet::new());
+    };
+    // The stamp passes through an accept-all policy.
+    manager
+        .apply_redistribute_update(RedistributeUpdate::Full(vec![route(Some(0x4E4F_5300))]))
+        .await;
+    manager.set_redistribute_policy(nos_rpl::ACCEPT_ALL.clone().into()).await;
+    age().await;
+    manager.originate_as_external_lsas(router_id).await;
+    assert_eq!(tag_of().await, 0x4E4F_5300);
+    // A policy rewrites it.
+    let policy = nos_rpl::compile("set this.bgp.tag = 7\naccept\n", &nos_rpl::Symbols::EMPTY)
+        .unwrap();
+    manager.set_redistribute_policy(Arc::new(policy)).await;
+    age().await;
+    manager.originate_as_external_lsas(router_id).await;
+    assert_eq!(tag_of().await, 7);
+}
+
 #[tokio::test]
 async fn originate_as_external_lsas_withdraws_a_prefix_no_longer_redistributed() {
     let manager = LinkManager::new(
