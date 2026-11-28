@@ -7,7 +7,7 @@
 - One raw `AF_INET6/SOCK_RAW/IPPROTO_ICMPV6` socket per advertising device (`nos-radv-socket`, the only `unsafe`, excluded from coverage like the other FFI). `CAP_NET_RAW` only; no rtnetlink, no kernel state, no sysctls. It parses untrusted bytes, so it is its own process.
 - A subinterface attach point advertises on its kernel device (`eth1` for tag 0, `eth1.<tag>` otherwise, the name `nos-interfaced` gives it). A device attached twice keeps its first attachment.
 - Prefixes come only from the profile's explicit list. Deferred and listed as such: RFC 4191 Route Information option, RFC 6275 options, DHCPv6, `prefix auto` (derive from the interface's addresses), RFC 7084, unicast RS replies (replies go to `ff02::1`, `ponytail:`).
-- `--listen-socket` is accepted (the watchdog always passes it) and unused until the show/REST surface (#1585); `ServiceRef::Radv` already resolves it.
+- `--listen-socket` serves `show ipv6 router-advertisements` (#1586, `server.rs`, `User`/`Restd` only). Link tasks write `state::Shared` (profile, counters, foreign routers per link, std mutex never held over an `.await`); the entry is removed when the task stops, so counters die with the link. Foreign routers: 64 per link, dropped after 9000 s.
 
 ## Decode robustness
 
@@ -33,6 +33,8 @@
 | `link.rs` | `LinkConfig`, `LogBucket`, `handle_rx`, reopen rules, pure |
 | `socket.rs` | Per-device `run()` over the real socket, sends; excluded from coverage like the other `socket.rs` |
 | `link_client.rs` | `SubscribeLinks` table + per-name epochs |
+| `state.rs` | `Shared`: per-link status and counters the server reads, pure |
+| `server.rs` | `GetAdvertisements`/`GetStatistics` on `--listen-socket` (`ServiceRef::Radv`) |
 | `reconcile.rs` | Diff-triggered resync (`desired_links`), 10 s tick |
 
 `nos-e2e radv` is the real test of `radv-socket` and `socket.rs`.
