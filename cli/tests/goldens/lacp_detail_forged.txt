@@ -4,6 +4,7 @@ lacp x\nFORGED\x1b[2J
   rate             fast
   system-priority  100
   min-links        2: not met, bond emptied
+  max-links        unlimited
   port x\nFORGED\x1b[2J
     port-number               4
     port-priority             50

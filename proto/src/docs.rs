@@ -503,6 +503,8 @@ topics! {
     BgpPeerGroupStrictMode,
     /// `PortAggregate.min_links`
     PortAggregateMinLinks,
+    /// `PortAggregate.max_links`
+    PortAggregateMaxLinks,
     /// `PortAggregate.bfd`
     PortAggregateBfd,
     /// `PortAggregate.bfd_peer`
