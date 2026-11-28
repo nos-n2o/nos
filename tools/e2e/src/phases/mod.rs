@@ -48,6 +48,7 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "bfd-echo" => bfd_echo::bfd_echo(w).await,
         "bfd-echo-unaffiliated" => bfd_echo::bfd_echo_unaffiliated(w).await,
         "bfd-unsolicited" => bfd::bfd_unsolicited(w).await,
+        "bfd-demand" => bfd::bfd_demand(w).await,
         "auth" => bgp::auth(w).await,
         "ao" => bgp::ao(w).await,
         "gtsm" => bgp::gtsm(w).await,
@@ -412,6 +413,7 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "bfd-echo",
             "bfd-echo-unaffiliated",
             "bfd-unsolicited",
+            "bfd-demand",
         ],
         // Self-contained like `ospf-aging`: it needs its own short-lived
         // certificates, so it restarts the routers with them.
@@ -522,6 +524,7 @@ pub const ALL: &[&str] = &[
     "bfd-echo",
     "bfd-echo-unaffiliated",
     "bfd-unsolicited",
+    "bfd-demand",
     "as4",
     "malformed-update",
     "unknown-attribute",
