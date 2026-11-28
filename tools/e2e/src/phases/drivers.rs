@@ -2166,6 +2166,7 @@ pub async fn lldp(w: &mut World) -> anyhow::Result<()> {
     b.wait_new(&custom, base_custom, 60).await?;
 
     lldp_org_tlvs(w).await?;
+    lldp_med(w).await?;
 
     // 802.1AB counters over REST: both sides sent and received real frames,
     // none of them bad, and nos sends only TLVs nos recognizes.
@@ -2426,7 +2427,7 @@ async fn lldp_org_tlvs(w: &World) -> anyhow::Result<()> {
     };
     let (a, b) = (w.a()?, w.b()?);
     let learned = |iface: &str, extra: &str| {
-        format!("lldp neighbor learned interface={iface} .* system_name=router-a .*{extra}$")
+        format!("lldp neighbor learned interface={iface} .* system_name=router-a .*{extra} med=-$")
     };
     // A switching-profile port with a jumbo MTU: the Bridge bit, Maximum
     // Frame Size (MTU + 18) and one VLAN Name per dot1q member. The link
@@ -2496,6 +2497,61 @@ async fn lldp_org_tlvs(w: &World) -> anyhow::Result<()> {
     b.provision(&host("router-b", &["--no-lldp-receive-interface", "eth2"]))
         .await?;
     b.wait_new(&plain, base, 60).await
+}
+
+/// LLDP-MED transmit (#1572): router-a's `eth1` advertises a profile with
+/// `advertise-always` and router-b renders it; without `advertise-always` the
+/// gate stays closed, because router-b has no MED profile and so never sends
+/// MED Capabilities. Every change restarts router-a's link, so router-b
+/// relearns (a `New` neighbor is the only one logged as `learned`).
+async fn lldp_med(w: &World) -> anyhow::Result<()> {
+    let (a, b) = (w.a()?, w.b()?);
+    let learned = "lldp neighbor learned interface=eth1 .* system_name=router-a ";
+    let med = format!(
+        "{learned}.*med=.*network-connectivity.*voice:vlan=100t/p5/dscp46.*elin:4155550100.*power:pse/primary/low/15.4W"
+    );
+    let none = format!("{learned}.* med=-$");
+    let host = |extra: &[&str]| {
+        let mut f = vec!["--hostname", "router-a", "--link-interface", "eth1"];
+        f.extend_from_slice(extra);
+        strings(&f)
+    };
+    let policy = [
+        "--lldp-med-policy",
+        "voice:100:5:46:tagged",
+        "--lldp-med-poe",
+        "primary:low:154",
+        "--lldp-med-elin",
+        "4155550100",
+    ];
+    let with = |name: &'static str, always: bool| {
+        let mut f = vec!["--lldp-med-profile", name];
+        f.extend_from_slice(&policy);
+        if always {
+            f.push("--lldp-med-advertise-always");
+        }
+        f
+    };
+
+    log("lldp-med: advertise-always profile on router-a's eth1");
+    let base = b.count(&med);
+    a.provision(&host(&with("e2e-always", true))).await?;
+    b.wait_new(&med, base, 60).await?;
+
+    log("lldp-med: detaching the profile, router-b relearns without MED");
+    let base = b.count(&none);
+    a.provision(&host(&["--no-lldp-med-profile"])).await?;
+    b.wait_new(&none, base, 60).await?;
+
+    log("lldp-med: gated profile, router-b is not MED so nothing is sent");
+    let (base_med, base_none) = (b.count(&med), b.count(&none));
+    a.provision(&host(&with("e2e-gated", false))).await?;
+    b.wait_new(&none, base_none, 60).await?;
+    b.assert_quiet(&med, base_med, 10).await?;
+
+    let base = b.count(&none);
+    a.provision(&host(&["--no-lldp-med-profile"])).await?;
+    b.wait_new(&none, base, 60).await
 }
 
 /// `eth1`'s row of `GET /v1/lldp/statistics`.
@@ -6363,6 +6419,63 @@ pub async fn ecmp_nexthop_groups(w: &mut World) -> anyhow::Result<()> {
     a.assert_quiet(installed, made, 25).await?;
     a.assert_quiet(&format!("added route prefix={NHG_P1} "), adds, 5)
         .await
+}
+
+/// Prefixes the `ecmp-nexthop-convergence` phase shares one hop set over.
+const NHG_CONVERGE_N: usize = 1000;
+
+/// Group-level nexthop replace (#1588): 1000 static routes over the same
+/// three gateways share ONE group; dropping one gateway from all of them moves
+/// the group to its new two members in one `replaced nexthop group`, with no
+/// per-prefix route replace. The elapsed time is logged, not asserted.
+pub async fn ecmp_nexthop_convergence(w: &mut World) -> anyhow::Result<()> {
+    let (g1, g2, g3) = (
+        REDISTRIBUTE_GATEWAY.s(),
+        NHG_GATEWAY_2.s(),
+        NHG_GATEWAY_3.s(),
+    );
+    let prefix = |i: usize| format!("198.19.{}.{}/32", i >> 8, i & 255);
+    w.up(&[]).await?;
+    let a = w.a()?;
+    let mut add = vec!["--static-gateway".to_string(), g1.to_string()];
+    let mut drop3 = Vec::new();
+    for i in 0..NHG_CONVERGE_N {
+        let p = prefix(i);
+        add.extend(["--static-route".to_string(), p.clone()]);
+        add.extend([
+            "--static-extra-gateway".to_string(),
+            format!("{p}={g2},{g3}"),
+        ]);
+        drop3.extend([
+            "--remove-static-extra-gateway".to_string(),
+            format!("{p}={g3}"),
+        ]);
+    }
+    let last = format!(
+        "added route prefix={} .*next_hops=3.*nexthop_group=",
+        prefix(NHG_CONVERGE_N - 1)
+    );
+    let b_last = a.count(&last);
+    a.provision(&add).await?;
+    a.wait_new(&last, b_last, 120).await?;
+
+    log("drop one sibling from every prefix: the shared group is replaced once");
+    let replaced = "replaced nexthop group id=";
+    let per_prefix = "added route prefix=198.19.* .*replaced=true";
+    let (b_group, b_prefix) = (a.count_fresh(replaced).await, a.count(per_prefix));
+    let t0 = std::time::Instant::now();
+    a.provision(&drop3).await?;
+    a.wait_new(replaced, b_group, 120).await?;
+    log(format!(
+        "nexthop group replaced {} ms after the commit",
+        t0.elapsed().as_millis()
+    ));
+    a.assert_quiet(per_prefix, b_prefix, 10).await?;
+    let n = a.count_fresh(replaced).await - b_group;
+    if n != 1 {
+        bail!("router-a: {n} groups replaced for one shared hop set, expected 1");
+    }
+    Ok(())
 }
 
 /// The operator's write of `net.mpls.conf.eth0.input` on router-a.
