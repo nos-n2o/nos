@@ -1605,9 +1605,8 @@ mod tests {
         let t = compute_redistribute_target(&cfg_with_table(rt(Some(7))), "rt1", &routes, &ospf);
         assert!(t.routes.iter().all(|r| r.tag == Some(7)));
         // No OSPF routes: nothing; the static is not forwarded by an ospf rule.
-        assert!(compute_redistribute_target(&cfg, "rt1", &routes, &[])
-            .routes
-            .is_empty());
+        let none = compute_redistribute_target(&cfg, "rt1", &routes, &[]);
+        assert_eq!(none.routes, [] as [RedistributedRoute; 0]);
     }
 
     #[test]

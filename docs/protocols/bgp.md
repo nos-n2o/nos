@@ -136,6 +136,7 @@ NOS advertises two kinds of routes to BGP peers:
 
 - routes learned from other BGP peers, subject to the usual iBGP rules (see [Route reflection](#route-reflection-rfc-4456));
 - static routes of the same routing table, once you redistribute them with `set routing-table <table> redistribute bgp`.
+- OSPF routes of the table, with a `redistribute` rule `from ospf to bgp` on the table. Each route is originated with a local route tag (default `0x4E4F5300`, or the rule's `tag`). The tag is never sent to a peer; see [Routing tables](routing-tables.md).
 
 Every advertisement also has to pass the peer-group's export policy. This example advertises 198.51.100.0/24 from router-a:
 
