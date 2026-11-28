@@ -3520,6 +3520,8 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
     const IN_PLACE: &str = "spanning tree plan updated in place";
     const REBUILT: &str = "spanning tree plan applied";
     const APPLY_FAILED: &str = "failed to apply interface configuration.*Network is down";
+    /// router-b eth1 CIST cost: the external cost it logs toward router-a.
+    const EXT_COST: &str = "1000";
     let (a, b) = (w.a()?, w.b()?);
     let routers = [a, b];
     let matched = routers.map(|r| r.count(MATCH));
@@ -3635,7 +3637,6 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
     // and sees router-a (the CIST root) over one external link of cost
     // `EXT_COST`, internal cost 0; its CIST Root Port eth1 is Master in both
     // MSTIs and forwards like the CIST.
-    const EXT_COST: &str = "1000";
     log("region lab2 on router-b: two regions, one CIST");
     let bid = stp_summary(b).await?.bridge_id;
     let aid = stp_summary(a).await?.bridge_id;
