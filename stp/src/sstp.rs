@@ -104,6 +104,8 @@ mod tests {
             flags: Flags(0x3c),
             root: BridgeId::new(4096, 10, [0, 0x1b, 0x54, 1, 2, 3]).unwrap(),
             root_path_cost: 4,
+            regional_root: BridgeId::new(4096, 10, [0, 0x1b, 0x54, 1, 2, 3]).unwrap(),
+            internal_cost: 0,
             bridge: BridgeId::new(32768, 10, [0, 0x1b, 0x54, 1, 2, 3]).unwrap(),
             port: PortId::new(128, 1).unwrap(),
             message_age: 0,

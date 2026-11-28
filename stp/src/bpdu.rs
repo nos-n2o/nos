@@ -87,7 +87,13 @@ impl Flags {
 pub struct Params {
     pub flags: Flags,
     pub root: BridgeId,
+    /// CIST External Root Path Cost.
     pub root_path_cost: u32,
+    /// CIST Regional Root Identifier (13.10 RRootID); equals `root` for every
+    /// BPDU that is not a version 3 one (RSTP, STP, PVST, MSTI messages).
+    pub regional_root: BridgeId,
+    /// CIST Internal Root Path Cost; 0 outside version 3.
+    pub internal_cost: u32,
     pub bridge: BridgeId,
     pub port: PortId,
     /// Raw 1/256 s units, see [`secs`].
@@ -158,10 +164,13 @@ pub fn decode(b: &[u8]) -> Result<Bpdu, BpduError> {
 }
 
 fn params(b: &[u8]) -> Params {
+    let root = bridge_at(b, 5);
     Params {
         flags: Flags(b[4]),
-        root: bridge_at(b, 5),
+        root,
         root_path_cost: u32::from_be_bytes([b[13], b[14], b[15], b[16]]),
+        regional_root: root,
+        internal_cost: 0,
         bridge: bridge_at(b, 17),
         port: PortId::from_u16(be16(b, 25)),
         message_age: be16(b, 27),
@@ -409,6 +418,8 @@ mod tests {
             flags: Flags::default(),
             root: BridgeId::new(4096, 7, [1, 2, 3, 4, 5, 6]).unwrap(),
             root_path_cost: 20_000,
+            regional_root: BridgeId::new(4096, 7, [1, 2, 3, 4, 5, 6]).unwrap(),
+            internal_cost: 0,
             bridge: BridgeId::new(32768, 0, [6, 5, 4, 3, 2, 1]).unwrap(),
             port: PortId::new(128, 9).unwrap(),
             message_age: 0x0102,

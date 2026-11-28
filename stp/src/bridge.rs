@@ -4,10 +4,10 @@
 //! of every 13.22 timer); the host feeds `portEnabled`, `operPointToPoint`,
 //! `operEdge` (admin) and received BPDUs, then drains [`Bridge::take_actions`].
 
-use crate::actions::{Action, Event};
+use crate::actions::{Action, Event, PortState};
 use crate::bpdu::Bpdu;
 use crate::machines::{
-    bdm, pim, ppm, prs, prt, prx, pst, ptx, tcm, Port, Protections, Role, Times,
+    bdm, pim, ppm, prs, prt, prx, pst, ptx, tcm, CistPort, Port, Protections, Role, Times,
 };
 use crate::timers::Timers;
 use crate::vector::{BridgeId, PortId, PriorityVector};
@@ -33,6 +33,10 @@ pub struct Bridge {
     /// `rstpVersion`: false forces STP compatibility (`force-version`, #319).
     pub rstp_version: bool,
     pub ports: Vec<Port>,
+    /// This bridge runs the CIST of an MST region: role selection uses the
+    /// 7-component vector (`rcvdInternal`/`infoInternal`, 13.10, 13.35). Off for
+    /// RSTP, PVST and MSTI bridges, whose regional pair stays `root`/0.
+    pub region_aware: bool,
     /// Index of the Root Port, `None` when this bridge is the root.
     pub root_port: Option<usize>,
     /// Identifier of the root bridge as currently computed (this bridge when it is the root).
@@ -50,13 +54,13 @@ impl Bridge {
             hello: timers.hello,
             forward_delay: timers.forward_delay,
         };
-        let pv = PriorityVector {
-            root: id,
-            root_path_cost: 0,
-            designated_bridge: id,
-            designated_port: PortId::from_u16(0),
-            bridge_port: PortId::from_u16(0),
-        };
+        let pv = PriorityVector::rstp(
+            id,
+            0,
+            id,
+            PortId::from_u16(0),
+            PortId::from_u16(0),
+        );
         let mut b = Bridge {
             id,
             timers,
@@ -67,6 +71,7 @@ impl Bridge {
                 .iter()
                 .map(|p| Port::new(p.id, p.path_cost, p.admin_edge, p.auto_edge, pv, times))
                 .collect(),
+            region_aware: false,
             root_port: None,
             root_id: id,
             prs: prs::State::InitBridge,
@@ -99,13 +104,13 @@ impl Bridge {
 
     /// A new port, disabled and discarding; returns its index (#662).
     pub fn add_port(&mut self, p: PortParams) -> usize {
-        let pv = PriorityVector {
-            root: self.id,
-            root_path_cost: 0,
-            designated_bridge: self.id,
-            designated_port: PortId::from_u16(0),
-            bridge_port: PortId::from_u16(0),
-        };
+        let pv = PriorityVector::rstp(
+            self.id,
+            0,
+            self.id,
+            PortId::from_u16(0),
+            PortId::from_u16(0),
+        );
         self.ports.push(Port::new(
             p.id,
             p.path_cost,
@@ -221,6 +226,12 @@ impl Bridge {
     }
 
     pub fn receive(&mut self, port: usize, bpdu: Bpdu) {
+        self.receive_internal(port, bpdu, false);
+    }
+
+    /// Like [`Bridge::receive`]; `internal` is `rcvdInternal` (13.26): the
+    /// sender is in the same MST region (same configuration identifier).
+    pub fn receive_internal(&mut self, port: usize, bpdu: Bpdu, internal: bool) {
         let p = &mut self.ports[port];
         if p.prot.bpdu_filter || p.err_disabled {
             return;
@@ -233,7 +244,34 @@ impl Bridge {
             return;
         }
         p.rcvd = Some(bpdu);
+        p.rcvd_internal = internal;
         p.rcvd_bpdu = true;
+        self.run();
+    }
+
+    /// Turn the 7-component CIST vector on or off (see [`Bridge::region_aware`]).
+    pub fn set_region_aware(&mut self, on: bool) {
+        self.region_aware = on;
+        self.reselect_all();
+    }
+
+    /// MSTI bridges: what the CIST made of `port` (13.12). On a boundary port a
+    /// CIST Root becomes Master and every other CIST role is copied; the port
+    /// state follows `state`. Internal ports ignore it.
+    pub fn set_cist_role(&mut self, port: usize, role: Role, boundary: bool, state: PortState) {
+        self.ports[port].cist = Some(CistPort {
+            role,
+            boundary,
+            state,
+        });
+        self.reselect_all();
+    }
+
+    fn reselect_all(&mut self) {
+        for p in &mut self.ports {
+            p.reselect = true;
+            p.selected = false;
+        }
         self.run();
     }
 
@@ -344,6 +382,8 @@ mod tests {
             flags: Flags::default(),
             root: bid(1),
             root_path_cost: 0,
+            regional_root: bid(1),
+            internal_cost: 0,
             bridge: bid(1),
             port: PortId::new(128, 1).unwrap(),
             message_age: 0,

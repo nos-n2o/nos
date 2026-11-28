@@ -68,6 +68,7 @@ pub fn enter(b: &mut Bridge, i: usize, s: State) {
             p.synced = p.synced && p.agreed;
             p.port_priority = p.designated_priority;
             p.port_times = p.designated_times;
+            p.info_internal = true;
             p.updt_info = false;
             p.info_is = InfoIs::Mine;
             p.new_info = true;
@@ -89,6 +90,8 @@ pub fn enter(b: &mut Bridge, i: usize, s: State) {
             set_tc_flags(p);
             p.port_priority = p.msg_priority;
             p.port_times = p.msg_times;
+            // 13.27 recordPriority: the held info is internal when it came from our region.
+            p.info_internal = p.rcvd_internal;
             updt_rcvd_info_while(p);
             p.info_is = InfoIs::Received;
             p.reselect = true;

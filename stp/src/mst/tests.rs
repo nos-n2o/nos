@@ -289,6 +289,8 @@ fn remaining_hops_become_message_age() {
             flags: Flags::default(),
             root: BridgeId::new(4096, 0, [1; 6]).unwrap(),
             root_path_cost: 0,
+            regional_root: BridgeId::new(4096, 0, [1; 6]).unwrap(),
+            internal_cost: 0,
             bridge: BridgeId::new(4096, 0, [1; 6]).unwrap(),
             port: PortId::new(128, 3).unwrap(),
             message_age: 0,

@@ -88,6 +88,8 @@ fn stp_role(r: Role) -> StpRole {
         Role::Alternate => StpRole::Alternate,
         Role::Backup => StpRole::Backup,
         Role::Disabled => StpRole::Disabled,
+        // replaced in #1551 (StpRole::Master); nothing yields Master until #1550.
+        Role::Master => StpRole::Alternate,
     }
 }
 
