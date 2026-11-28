@@ -293,7 +293,10 @@ async fn wait_retry(
 /// Builds the `prefix -> (gateway, tag)` map a set of routes reduces to, for
 /// diffing purposes.
 fn build_last_sent(routes: &[RedistributedRoute]) -> HashMap<IpNet, (IpAddr, Option<u32>)> {
-    routes.iter().map(|r| (r.prefix, (r.gateway, r.tag))).collect()
+    routes
+        .iter()
+        .map(|r| (r.prefix, (r.gateway, r.tag)))
+        .collect()
 }
 
 /// Computes the minimal `RedistributeUpdate`s needed to bring `last_sent`
