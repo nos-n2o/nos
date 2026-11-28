@@ -43,11 +43,13 @@ fn sample() -> PortAggregateLacpSummary {
             marker_responses_tx: 0,
             marker_responses_rx: 0,
             fallback: nos_proto::LacpFallback::Disabled,
+            standby: false,
         }],
         version: nos_proto::LacpVersion::V1,
         port_algorithm: nos_proto::LacpPortAlgorithm::Unspecified,
         agreement: nos_proto::LacpAgreement::NotApplicable,
         conversations_per_link: Vec::new(),
+        max_links: None,
     }
 }
 

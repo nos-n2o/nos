@@ -330,6 +330,7 @@ mod tests {
             switching_profile: None,
             mtu: None,
             subinterfaces,
+            max_links: None,
         }
     }
 

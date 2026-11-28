@@ -164,6 +164,13 @@ pub enum PortAggregateOp {
         /// Port algorithm mapping frames to conversations.
         algorithm: LacpPortAlgorithm,
     },
+    /// Appended (postcard indexes variants by position).
+    SetMaxLinks {
+        /// Name of the port aggregate this op targets.
+        name: String,
+        /// Cap on simultaneously Distributing members; `None` removes it.
+        max_links: Option<u16>,
+    },
 }
 
 impl PortAggregateOp {
@@ -194,6 +201,7 @@ impl PortAggregateOp {
                         switching_profile: None,
                         mtu: None,
                         subinterfaces: Vec::new(),
+                        max_links: None,
                     });
                 }
                 Ok(())
@@ -286,6 +294,10 @@ impl PortAggregateOp {
                 find_aggregate_mut(config, name)?.lacp_port_algorithm = *algorithm;
                 Ok(())
             }
+            PortAggregateOp::SetMaxLinks { name, max_links } => {
+                find_aggregate_mut(config, name)?.max_links = *max_links;
+                Ok(())
+            }
             PortAggregateOp::Delete { name } => {
                 let before = config.port_aggregates.len();
                 config.port_aggregates.retain(|a| &a.name != name);
@@ -336,6 +348,7 @@ mod tests {
             switching_profile: None,
             mtu: None,
             subinterfaces: Vec::new(),
+            max_links: None,
         }
     }
 
@@ -461,6 +474,31 @@ mod tests {
             .apply(&mut cfg)
             .unwrap();
         assert_eq!(cfg.port_aggregates[0].min_links, 2);
+    }
+
+    #[test]
+    fn set_and_clear_max_links() {
+        let mut cfg = Config::default();
+        let name = "bond1".to_string();
+        PortAggregateOp::Ensure {
+            name: name.clone(),
+            mode: PortAggregateMode::Lacp,
+        }
+        .apply(&mut cfg)
+        .unwrap();
+        let set = |m| PortAggregateOp::SetMaxLinks {
+            name: "bond1".to_string(),
+            max_links: m,
+        };
+        set(Some(2)).apply(&mut cfg).unwrap();
+        assert_eq!(cfg.port_aggregates[0].max_links, Some(2));
+        set(None).apply(&mut cfg).unwrap();
+        assert_eq!(cfg.port_aggregates[0].max_links, None);
+        let unknown = PortAggregateOp::SetMaxLinks {
+            name: "nope".to_string(),
+            max_links: Some(1),
+        };
+        assert!(unknown.apply(&mut cfg).is_err());
     }
 
     #[test]

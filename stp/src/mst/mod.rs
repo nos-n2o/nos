@@ -21,7 +21,7 @@ use crate::bpdu::{
     raw_secs, secs, Bpdu, Flags, MstBpdu, MstConfigId, MstiMsg, Params, MST_MAX_MSTIS,
 };
 use crate::bridge::{Bridge, PortParams};
-use crate::machines::{build, Tx};
+use crate::machines::{build, Role, Tx};
 use crate::timers::Timers;
 use crate::vector::{BridgeId, IdError, PortId};
 
@@ -104,13 +104,14 @@ pub fn mismatch(a: &MstConfigId, b: &MstConfigId) -> Option<&'static str> {
     }
 }
 
-/// The CIST view of a version 3 BPDU for the core. ponytail: flat CIST, the
-/// external and internal root path costs are summed and the regional root is
-/// not tracked, so costs across a region boundary do not stay hidden inside
-/// the region as 13.10 wants; upgrade path is a 7-component CIST vector.
+/// The CIST view of a version 3 BPDU for the core: the 7-component vector of
+/// 13.10. On the wire `params.bridge` (offset 17) is the CIST *regional* root,
+/// `m.internal_cost` the internal root path cost and `m.bridge` the sender's
+/// CIST bridge id; the external cost stays alone in `root_path_cost`.
 pub fn flat(m: &MstBpdu) -> Params {
     Params {
-        root_path_cost: m.params.root_path_cost.saturating_add(m.internal_cost),
+        regional_root: m.params.bridge,
+        internal_cost: m.internal_cost,
         bridge: m.bridge,
         ..m.params
     }
@@ -132,6 +133,8 @@ pub fn msti_params(m: &MstBpdu, msg: &MstiMsg, max_hops: u8) -> Option<Params> {
         flags: Flags(msg.flags.0 & !Flags::TC_ACK),
         root: msg.regional_root,
         root_path_cost: msg.internal_cost,
+        regional_root: msg.regional_root,
+        internal_cost: 0,
         bridge,
         port,
         message_age: raw_secs(max_hops.saturating_sub(msg.remaining_hops)),
@@ -146,7 +149,10 @@ fn record(b: &Bridge, port: usize, max_hops: u8) -> Option<MstiMsg> {
         return None;
     };
     Some(MstiMsg {
-        flags: p.flags,
+        // Bit 7 of an MSTI message is Master, not TC Ack (14.6.1).
+        flags: p
+            .flags
+            .with(Flags::TC_ACK, b.ports[port].role == Role::Master),
         regional_root: p.root,
         internal_cost: p.root_path_cost,
         bridge_priority: (b.id.priority() >> 8) as u8,
@@ -300,11 +306,11 @@ impl Mst {
         }
         MstBpdu {
             params: Params {
-                bridge: p.root,
+                bridge: p.regional_root,
                 ..*p
             },
             config: self.id,
-            internal_cost: 0,
+            internal_cost: p.internal_cost,
             bridge: cist_bridge,
             remaining_hops: self.plan.max_hops.saturating_sub(secs(p.message_age)),
             mstis,

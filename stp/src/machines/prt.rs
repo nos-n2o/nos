@@ -8,7 +8,7 @@ use super::{
     all_synced, edge_delay, fwd_delay, hello, max_age, re_rooted, set_re_root_tree, set_sync_tree,
     Role,
 };
-use crate::actions::{Action, Event};
+use crate::actions::{Action, Event, PortState};
 use crate::bridge::Bridge;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +35,10 @@ pub enum State {
     AlternateProposed,
     AlternateAgreed,
     BackupPort,
+    /// MSTI boundary port (13.12): role from the CIST, state follows the
+    /// CIST's. Stands for the standard's MASTER_* states and the boundary
+    /// copies of Designated/Alternate/Backup.
+    CistFollow,
 }
 
 fn set_role(b: &mut Bridge, i: usize, role: Role) {
@@ -159,6 +163,28 @@ pub fn enter(b: &mut Bridge, i: usize, s: State) {
             b.ports[i].proposed = false;
         }
         State::BackupPort => b.ports[i].rb_while = h.saturating_mul(2),
+        State::CistFollow => {
+            let r = b.ports[i].selected_role;
+            set_role(b, i, r);
+            let p = &mut b.ports[i];
+            let (learn, forward) = cist_wants(p);
+            p.learn = learn;
+            p.forward = forward;
+            p.synced = true;
+            p.sync = false;
+            p.re_root = false;
+            p.rr_while = 0;
+            p.fd_while = fwd;
+        }
+    }
+}
+
+/// `(learn, forward)` the CIST asks of a boundary port.
+fn cist_wants(p: &super::Port) -> (bool, bool) {
+    match p.cist.map(|c| c.state) {
+        Some(PortState::Forwarding) => (true, true),
+        Some(PortState::Learning) => (true, false),
+        _ => (false, false),
     }
 }
 
@@ -169,6 +195,7 @@ fn role_state(r: Role) -> State {
         Role::Root => State::RootPort,
         Role::Designated => State::DesignatedPort,
         Role::Alternate | Role::Backup => State::BlockPort,
+        Role::Master => State::CistFollow,
     }
 }
 
@@ -186,7 +213,17 @@ pub fn step(b: &mut Bridge, i: usize) -> bool {
         }
         s => s,
     };
+    // A boundary port follows the CIST (13.12), whatever role it was in.
+    if ready && p.follows_cist() && resting != State::CistFollow {
+        enter(b, i, State::CistFollow);
+        return true;
+    }
+    if ready && !p.follows_cist() && resting == State::CistFollow {
+        enter(b, i, role_state(p.selected_role));
+        return true;
+    }
     if ready
+        && !p.follows_cist()
         && p.role != p.selected_role
         && !matches!(resting, State::DisablePort | State::BlockPort)
     {
@@ -200,6 +237,12 @@ pub fn step(b: &mut Bridge, i: usize) -> bool {
         State::DisablePort if !p.learning && !p.forwarding && ready => State::DisabledPort,
         State::DisabledPort if p.fd_while != max_age(b) || p.sync || p.re_root || !p.synced => {
             State::DisabledPort
+        }
+        // The CIST moved the port's state, or the role changed under it.
+        State::CistFollow
+            if ready && (p.role != p.selected_role || (p.learn, p.forward) != cist_wants(p)) =>
+        {
+            State::CistFollow
         }
         State::BlockPort if !p.learning && !p.forwarding => State::AlternatePort,
         State::AlternatePort | State::BackupPort if ready && p.role == p.selected_role => {
@@ -308,6 +351,7 @@ mod tests {
             Role::Root => State::RootPort,
             Role::Designated => State::DesignatedPort,
             Role::Alternate | Role::Backup => State::AlternatePort,
+            Role::Master => State::CistFollow,
         };
         b.ports[0].rr_while = if role == Role::Root {
             b.root_times.forward_delay

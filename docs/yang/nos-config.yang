@@ -10,7 +10,7 @@ module nos-config {
   description
     "NOS configuration tree, generated from the nos-proto schema.";
 
-  revision 2026-12-18 {
+  revision 2026-12-19 {
     description "Generated.";
   }
 
@@ -1981,6 +1981,10 @@ module nos-config {
         type boolean;
         description "Enforce BGP flowspec rules on the IP packets received on this link.";
       }
+    }
+    leaf max_links {
+      type uint16;
+      description "Cap how many LACP members of a port aggregate carry traffic.";
     }
   }
   leaf hostname {

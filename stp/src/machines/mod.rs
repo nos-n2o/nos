@@ -28,6 +28,19 @@ pub enum Role {
     Designated,
     Alternate,
     Backup,
+    /// 13.12 `MasterPort`: an MSTI port at a region boundary whose CIST role is
+    /// Root; its state follows the CIST's. Only an MSTI bridge selects it.
+    Master,
+}
+
+/// What the CIST decided for a port, fed to an MSTI bridge by the host
+/// (`Bridge::set_cist_role`, 13.12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CistPort {
+    pub role: Role,
+    /// The port is on the region's boundary (its peer is outside the region).
+    pub boundary: bool,
+    pub state: crate::actions::PortState,
 }
 
 /// 13.27 `infoIs`.
@@ -133,6 +146,14 @@ pub struct Port {
     pub proposed: bool,
     pub proposing: bool,
     pub rcvd_bpdu: bool,
+    /// 13.26 `rcvdInternal`: the BPDU being judged came from the same region
+    /// (set by the host with the BPDU, `Bridge::receive_internal`).
+    pub rcvd_internal: bool,
+    /// 13.26 `infoInternal`: the info held in `port_priority` came from the
+    /// same region. `Mine` info counts as internal.
+    pub info_internal: bool,
+    /// The CIST's verdict on this port, `None` on the CIST and when unset.
+    pub cist: Option<CistPort>,
     pub rcvd_info: RcvdInfo,
     pub rcvd_msg: bool,
     pub rcvd_rstp: bool,
@@ -177,6 +198,21 @@ pub struct Port {
 }
 
 impl Port {
+    /// `v` as this port's held info is compared (13.10): the regional pair only
+    /// counts when the info came from the same region.
+    pub(crate) fn info_view(&self, v: PriorityVector) -> PriorityVector {
+        if self.info_internal {
+            v
+        } else {
+            v.external()
+        }
+    }
+
+    /// A boundary port of an MSTI whose role the CIST dictates.
+    pub(crate) fn follows_cist(&self) -> bool {
+        self.cist.is_some_and(|c| c.boundary) && self.selected_role != Role::Disabled
+    }
+
     pub(crate) fn new(
         port_id: PortId,
         path_cost: u32,
@@ -219,6 +255,9 @@ impl Port {
             proposed: false,
             proposing: false,
             rcvd_bpdu: false,
+            rcvd_internal: false,
+            info_internal: false,
+            cist: None,
             rcvd_info: RcvdInfo::Other,
             rcvd_msg: false,
             rcvd_rstp: false,
@@ -383,6 +422,10 @@ pub(crate) fn rcv_info(p: &mut Port) -> RcvdInfo {
     };
     p.msg_priority = PriorityVector::from_bpdu(&pr, p.port_id);
     p.msg_times = Times::from_params(&pr);
+    // 13.27 rcvInfo: with rcvdInternal the whole vector is compared, else only
+    // the external part (regional root and internal cost are another region's).
+    let view = |v: PriorityVector| if p.rcvd_internal { v } else { v.external() };
+    let (msg_v, port_v) = (view(p.msg_priority), view(p.port_priority));
     match role {
         PortRole::Designated => {
             // Sender identity is bridge address + port number; a priority
@@ -394,8 +437,8 @@ pub(crate) fn rcv_info(p: &mut Port) -> RcvdInfo {
                 && p.msg_priority
                     .designated_port
                     .same_number(&p.port_priority.designated_port);
-            let same_all = p.msg_priority == p.port_priority && p.msg_times == p.port_times;
-            if p.msg_priority.better_than(&p.port_priority) || (same_sender && !same_all) {
+            let same_all = msg_v == port_v && p.msg_times == p.port_times;
+            if msg_v.better_than(&port_v) || (same_sender && !same_all) {
                 RcvdInfo::SuperiorDesignated
             } else if same_all {
                 RcvdInfo::RepeatedDesignated
@@ -403,9 +446,7 @@ pub(crate) fn rcv_info(p: &mut Port) -> RcvdInfo {
                 RcvdInfo::InferiorDesignated
             }
         }
-        PortRole::Root | PortRole::AlternateBackup
-            if !p.msg_priority.better_than(&p.port_priority) =>
-        {
+        PortRole::Root | PortRole::AlternateBackup if !msg_v.better_than(&port_v) => {
             RcvdInfo::InferiorRootAlternate
         }
         _ => RcvdInfo::Other,
@@ -478,6 +519,8 @@ pub(crate) fn build(b: &Bridge, i: usize, kind: Tx) -> Bpdu {
         flags,
         root: p.designated_priority.root,
         root_path_cost: p.designated_priority.root_path_cost,
+        regional_root: p.designated_priority.regional_root,
+        internal_cost: p.designated_priority.internal_cost,
         bridge: id,
         port: p.port_id,
         message_age: raw_secs(dt.message_age),
@@ -492,6 +535,8 @@ pub(crate) fn build(b: &Bridge, i: usize, kind: Tx) -> Bpdu {
             let role = match p.role {
                 Role::Root => PortRole::Root,
                 Role::Designated => PortRole::Designated,
+                // A Master port sends role Root plus the Master flag (14.6.1).
+                Role::Master => PortRole::Root,
                 Role::Alternate | Role::Backup => PortRole::AlternateBackup,
                 Role::Disabled => PortRole::Unknown,
             };
@@ -551,6 +596,8 @@ pub mod tests {
             flags: Flags(flags).with_role(role),
             root: bid(root),
             root_path_cost: cost,
+            regional_root: bid(root),
+            internal_cost: 0,
             bridge: bid(bridge_mac),
             port: PortId::new(128, port_no).unwrap(),
             message_age: 0,

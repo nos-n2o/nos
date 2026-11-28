@@ -144,6 +144,11 @@ pub struct LacpPortStatus {
     /// Fallback state (appended, #1573). Last field: postcard is positional.
     #[serde(default)]
     pub fallback: LacpFallback,
+    /// `Current` and agreeing with the winning partner group, but held back
+    /// by `max-links` (#1547). Exclusive with `selected`; a standby port is not
+    /// in the bond. Always `false` until #1548. Last field: postcard is positional.
+    #[serde(default)]
+    pub standby: bool,
 }
 
 /// Whether both ends agreed on conversation-sensitive operation.
@@ -191,6 +196,9 @@ pub struct PortAggregateLacpSummary {
     pub agreement: LacpAgreement,
     /// Conversations carried per member link, `(member, count)`.
     pub conversations_per_link: Vec<(String, u16)>,
+    /// The configured `max-links` (appended, #1547); `None` = no cap.
+    #[serde(default)]
+    pub max_links: Option<u16>,
 }
 
 /// Messages sent from a client to `nos-lacpd`'s IPC socket.

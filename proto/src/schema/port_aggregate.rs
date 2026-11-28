@@ -336,6 +336,16 @@ pub struct PortAggregate {
     #[garde(dive, custom(|subs, _ctx: &Config| valid_subinterface_list(subs)))]
     #[cli(topic = Subinterface)]
     pub subinterfaces: Vec<Subinterface>,
+
+    /// Cap on the member ports Distributing at once (#1547): the best
+    /// remaining `Current` ports in the winning partner group wait as
+    /// standby. `None` = no cap. Must be >= 1 and >= `min_links`. Set it on
+    /// one end only. Only meaningful for a `Lacp`-mode aggregate; ignored
+    /// (not rejected) otherwise. Appended last: postcard is positional.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = PortAggregateMaxLinks, words = "max-links")]
+    pub max_links: Option<u16>,
 }
 
 fn default_min_links() -> u16 {
@@ -368,6 +378,7 @@ impl Default for PortAggregate {
             switching_profile: None,
             mtu: None,
             subinterfaces: Vec::new(),
+            max_links: None,
         }
     }
 }
@@ -412,6 +423,14 @@ pub(crate) fn valid_port_aggregates(aggregates: &[PortAggregate], ctx: &Config) 
     // A redundancy mode is a property of the Ethernet Segment.
     for agg in aggregates {
         valid_subinterface_mtus(&agg.subinterfaces, agg.mtu)?;
+        if let Some(m) = agg.max_links
+            && (m == 0 || m < agg.min_links)
+        {
+            return Err(garde::Error::new(format!(
+                "port aggregate {} max-links {m} must be at least 1 and at least min-links {}",
+                agg.name, agg.min_links
+            )));
+        }
         if agg.redundancy_mode == EsRedundancy::SingleActive && agg.esi.is_none() {
             return Err(garde::Error::new(format!(
                 "port aggregate {} is single-active but has no esi",
@@ -617,6 +636,7 @@ mod tests {
             switching_profile: None,
             mtu: None,
             subinterfaces: Vec::new(),
+            max_links: None,
         }
     }
 
@@ -711,6 +731,21 @@ mod tests {
         b.esi = a.esi.clone();
         let cfg = config_with(vec![a, b]);
         assert!(cfg.validate_with(&cfg).is_err());
+    }
+
+    #[test]
+    fn max_links_validation() {
+        let check = |min: u16, max: Option<u16>| {
+            let mut a = aggregate("bond1");
+            a.min_links = min;
+            a.max_links = max;
+            valid_port_aggregates(&[a.clone()], &config_with(vec![a])).is_ok()
+        };
+        assert!(check(1, None));
+        assert!(!check(1, Some(0)));
+        assert!(!check(3, Some(2)));
+        assert!(check(2, Some(2)));
+        assert!(check(1, Some(4)));
     }
 
     #[test]
