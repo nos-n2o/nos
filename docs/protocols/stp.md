@@ -84,7 +84,8 @@ Field values follow the message in the order shown. The strings are frozen by a 
 | `port err-disabled` / `port err-disabled recovered` | `port`, `reason=bpdu-guard` | BPDU guard shut the link, or it came back |
 | `port root-inconsistent` / `port root-consistent`, `port loop-inconsistent` / `port loop-consistent` | `port` | Root guard or loop guard holds the port discarding, or released it |
 | `mst configuration`, `mst region match`, `mst boundary port` | see [Use MSTP](#read-it-and-compare-with-a-peer) | MST region identity and boundary changes |
-| `msti port role changed`, `msti port state changed`, `msti root bridge changed` | `msti`, `port`, ... | The same per MSTI |
+| `msti port role changed`, `msti port state changed`, `msti root bridge changed` | `msti`, `port`, ... | The same per MSTI; `role=Master` on the CIST Root Port of a region boundary |
+| `cist regional root changed` | `root`, `regional-root`, `external-cost`, `internal-cost` | The CIST root vector as this bridge sees it changed (MSTP only); also logged once at start |
 | `pvst port role changed`, `pvst port state changed`, `pvst root bridge changed`, `pvst port migrated to ...` | `domain`, ... | The same per Rapid-PVST+ tree |
 | `pvid inconsistent` / `pvid consistent` | `domain`, `port`, ... | A tree's port is blocked for a BPDU of another VLAN, or released |
 | `spanning tree plan updated in place` / `spanning tree plan applied` | `ports`, `priority` | A config change was applied without restarting the protocol, or the bridge was rebuilt (mode, `force-version`, `mstp`, `rapid-pvst`) |
@@ -209,7 +210,7 @@ show spanning-tree instance 5
 
 ### Limits
 
-- The CIST is one flat tree across regions: the external and internal root path costs are summed and the regional root is not tracked. Two NOS bridges, or one region of NOS bridges behind an RSTP core, behave correctly; mixing with another vendor's MSTP regions can pick a different root port than a full 802.1Q implementation would.
+- The CIST uses the 7-component vector of 802.1Q: the internal path cost of a region is hidden from the outside, and the CIST Root Port of a boundary is the Master port of every instance (it forwards like the CIST). No interop test with another vendor's MSTP exists yet.
 - `restricted-tcn`, root guard, loop guard and BPDU guard act on the CIST only; BPDU filter silences all instances.
 - A per-instance port cost defaults to the CIST cost of the port (profile `cost`, else the link speed); `mst-instance <n> cost` overrides it for that instance.
 - `max-hops` (default 20) is the remaining-hops budget of an instance's information; an instance's information from a bridge `max-hops` away is discarded.

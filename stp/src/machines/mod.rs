@@ -437,7 +437,11 @@ pub(crate) fn rcv_info(p: &mut Port) -> RcvdInfo {
                 && p.msg_priority
                     .designated_port
                     .same_number(&p.port_priority.designated_port);
-            let same_all = msg_v == port_v && p.msg_times == p.port_times;
+            // The same vector heard as internal after external (or back), e.g.
+            // a region split, is new info: infoInternal must follow (13.27).
+            let same_all = msg_v == port_v
+                && p.msg_times == p.port_times
+                && p.rcvd_internal == p.info_internal;
             if msg_v.better_than(&port_v) || (same_sender && !same_all) {
                 RcvdInfo::SuperiorDesignated
             } else if same_all {
