@@ -186,12 +186,14 @@ struct Pushed {
     metric: u32,
     /// The RFC 2328 §11 path class `nos-ribd` picks the admin distance by.
     class: RoutePathClass,
+    /// The external route tag of the winning AS-External-LSA (#1561).
+    tag: Option<u32>,
 }
 
 impl Pushed {
     fn route(&self, prefix: IpNet) -> OspfRoute {
         OspfRoute {
-            tag: None,
+            tag: self.tag,
             class: Some(self.class),
             prefix,
             next_hops: self.next_hops.clone(),
@@ -266,6 +268,7 @@ async fn compute_routes(links: &Arc<LinkManager>) -> HashMap<IpNet, Pushed> {
                     backup_next_hop,
                     backup_interface_id: e.backup_interface_id,
                     metric: e.metric,
+                    tag: e.tag,
                     class: match e.class {
                         crate::spf::PathClass::Intra => RoutePathClass::IntraArea,
                         crate::spf::PathClass::Inter => RoutePathClass::InterArea,
@@ -348,6 +351,7 @@ mod tests {
                         backup_interface_id: None,
                         metric: 10,
                         class: RoutePathClass::IntraArea,
+                        tag: None,
                     },
                 )
             })
