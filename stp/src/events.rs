@@ -27,6 +27,7 @@ pub const NOT_QUIESCENT: &str = "spanning tree state machines did not reach quie
 pub const MST_CONFIGURATION: &str = "mst configuration";
 pub const MST_BOUNDARY_PORT: &str = "mst boundary port";
 pub const MST_REGION_MATCH: &str = "mst region match";
+pub const CIST_REGIONAL_ROOT_CHANGED: &str = "cist regional root changed";
 pub const MSTI_PORT_ROLE_CHANGED: &str = "msti port role changed";
 pub const MSTI_PORT_STATE_CHANGED: &str = "msti port state changed";
 pub const MSTI_ROOT_CHANGED: &str = "msti root bridge changed";
@@ -71,6 +72,7 @@ mod tests {
             (MST_CONFIGURATION, "mst configuration"),
             (MST_BOUNDARY_PORT, "mst boundary port"),
             (MST_REGION_MATCH, "mst region match"),
+            (CIST_REGIONAL_ROOT_CHANGED, "cist regional root changed"),
             (MSTI_PORT_ROLE_CHANGED, "msti port role changed"),
             (MSTI_PORT_STATE_CHANGED, "msti port state changed"),
             (MSTI_ROOT_CHANGED, "msti root bridge changed"),

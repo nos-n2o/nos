@@ -226,6 +226,31 @@ fn a_different_revision_makes_every_port_a_boundary_port() {
 }
 
 #[test]
+fn two_regions_hide_the_internal_cost_and_the_root_port_is_master() {
+    let mut n = Net::new(
+        &plan(4096, mst_plan(1, 4096, 32768), [expensive(2), vec![]]),
+        &plan(32768, mst_plan(2, 32768, 4096), [expensive(1), vec![]]),
+    );
+    n.run(60);
+    // A is the CIST root of its own region: no external cost.
+    let (ra, rb) = (n.e[0].cist_vector().unwrap(), n.e[1].cist_vector().unwrap());
+    assert_eq!((ra.0 == ra.1, ra.2, ra.3), (true, 0, 0));
+    // B sees A as root over one external link of cost 2000 and is its own
+    // regional root, internal cost 0.
+    assert_eq!(
+        (rb.0 == ra.0, rb.1 == rb.0, rb.2, rb.3),
+        (true, false, 2_000, 0)
+    );
+    // B's CIST Root Port (eth1) is Master in both MSTIs; it forwards like the CIST.
+    for id in [1, 2] {
+        assert_eq!(n.e[1].msti_role(id, 0), Role::Master, "msti {id}");
+    }
+    for d in ["d1", "d2"] {
+        assert_eq!(n.state(1, "eth1", d), Forwarding, "{d}");
+    }
+}
+
+#[test]
 fn restoring_the_revision_rejoins_the_region() {
     let mut n = Net::new(
         &plan(4096, mst_plan(1, 4096, 32768), [expensive(2), vec![]]),

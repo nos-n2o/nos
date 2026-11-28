@@ -3567,6 +3567,16 @@ async fn mstp_provision(r: &Router, revision: u16) -> anyhow::Result<()> {
 /// [`mstp_provision`] plus `extra` flags, applied after the base (so a repeated
 /// `--stp-mst-instance` or cost overrides it).
 async fn mstp_provision_with(r: &Router, revision: u16, extra: &[&str]) -> anyhow::Result<()> {
+    mstp_provision_region(r, "lab", revision, extra).await
+}
+
+/// [`mstp_provision_with`] for region `name`.
+async fn mstp_provision_region(
+    r: &Router,
+    name: &str,
+    revision: u16,
+    extra: &[&str],
+) -> anyhow::Result<()> {
     let a = r.name() == "router-a";
     let mut args = strings(&[
         "--link-interface",
@@ -3582,7 +3592,7 @@ async fn mstp_provision_with(r: &Router, revision: u16, extra: &[&str]) -> anyho
         "--stp-priority",
         if a { "4096" } else { "32768" },
         "--stp-region",
-        &format!("lab:{revision}"),
+        &format!("{name}:{revision}"),
         "--stp-mst-instance",
         if a { "1:4096" } else { "1:32768" },
         "--stp-mst-instance",
@@ -3609,10 +3619,12 @@ async fn mstp_provision_with(r: &Router, revision: u16, extra: &[&str]) -> anyho
 /// link blocked for both domains), restoring it rejoins the region.
 pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
     const MATCH: &str = "mst region match port=eth1";
-    const BOUNDARY: &str = "mst boundary port port=eth1 reason=revision";
+    const BOUNDARY: &str = "mst boundary port port=eth1 reason=name";
     const IN_PLACE: &str = "spanning tree plan updated in place";
     const REBUILT: &str = "spanning tree plan applied";
     const APPLY_FAILED: &str = "failed to apply interface configuration.*Network is down";
+    /// router-b eth1 CIST cost: the external cost it logs toward router-a.
+    const EXT_COST: &str = "1000";
     let (a, b) = (w.a()?, w.b()?);
     let routers = [a, b];
     let matched = routers.map(|r| r.count(MATCH));
@@ -3722,14 +3734,42 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
         bail!("the CIST must be rooted at router-a: {sa:?} vs {sb:?}");
     }
 
-    // A different revision splits the region: every MSTI port is a boundary
-    // port following the CIST, which blocks router-b's second link for both
-    // domains.
-    log("revision 2 on router-b: boundary ports, one CIST");
+    // Another region name splits the region (#1550): two regions, every MSTI
+    // port a boundary port following the CIST, which blocks router-b's second
+    // link for both domains. router-b is the regional root of its own region
+    // and sees router-a (the CIST root) over one external link of cost
+    // `EXT_COST`, internal cost 0; its CIST Root Port eth1 is Master in both
+    // MSTIs and forwards like the CIST.
+    log("region lab2 on router-b: two regions, one CIST");
+    let bid = stp_summary(b).await?.bridge_id;
+    let aid = stp_summary(a).await?.bridge_id;
     let boundary = routers.map(|r| r.count(BOUNDARY));
-    mstp_provision(b, 2).await?;
+    let vec_pat = format!("cist regional root changed root={aid} regional-root={bid} external-cost={EXT_COST} internal-cost=0");
+    let vector = b.count(&vec_pat);
+    let master = [1, 2].map(|id| {
+        b.count(&format!(
+            "msti port role changed port=eth1 msti={id} role=Master"
+        ))
+    });
+    let split = ["--stp-profile-field", &format!("cost={EXT_COST}")];
+    mstp_provision_region(b, "lab2", 1, &split).await?;
     for (r, base) in routers.iter().zip(boundary) {
         r.wait_new(BOUNDARY, base, 40).await?;
+    }
+    if let Err(e) = b.wait_new(&vec_pat, vector, 40).await {
+        bail!("{e}; seen: {:?}", b.tail("cist regional root changed", 6));
+    }
+    a.wait(&format!(
+        "cist regional root changed root={aid} regional-root={aid} external-cost=0 internal-cost=0"
+    ))
+    .await?;
+    for (id, base) in [1, 2].into_iter().zip(master) {
+        b.wait_new(
+            &format!("msti port role changed port=eth1 msti={id} role=Master"),
+            base,
+            40,
+        )
+        .await?;
     }
     // router-b hears router-a's BPDUs on both ports. router-a only learns of
     // the split where router-b still transmits: its alternate port is silent,
@@ -3751,9 +3791,9 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
     kernel_wait(a, "eth1.20", false, 40).await?;
 
     // Restoring the revision rejoins the region and the per-tree blocking.
-    log("revision 1 again: the region is back");
+    log("region lab again: the region is back");
     let matched = routers.map(|r| r.count(MATCH));
-    mstp_provision(b, 1).await?;
+    mstp_provision_with(b, 1, &["--stp-profile-field", "cost="]).await?;
     for (r, base) in routers.iter().zip(matched) {
         r.wait_new(MATCH, base, 40).await?;
     }
