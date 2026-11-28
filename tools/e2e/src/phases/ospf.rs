@@ -6373,7 +6373,8 @@ async fn ospfv3_nssa_run(w: &mut World) -> anyhow::Result<()> {
     let added = format!("added route prefix={OSPFV3_A1_ASBR_PREFIX}");
     let added0 = a.count_fresh(&added).await;
     let ext = strings(&["--ospfv3-extended-lsa"]);
-    for (r, base) in [(a, &a_base), (b, &b_base), (c, &c_base)] {
+    // router-c has no instance in `c_base`: its `c_nssa` call below sets the mode.
+    for (r, base) in [(a, &a_base), (b, &b_base)] {
         r.provision_flags(&[base.clone(), ext.clone()].concat())
             .await?;
     }
