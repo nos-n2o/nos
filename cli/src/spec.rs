@@ -769,6 +769,58 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
             detail: true,
             interface: Some(ifname.to_string()),
         }),
+    cmd!(["show" "ipv6" "router-advertisements"],
+        Doc::Local {
+            summary: "Show what every advertising link sends in its Router Advertisements.",
+            detail: "Queries nos-radvd (resolved via nos-watchdogd) for every link that \
+                     attaches an ra-profile: the profile, the interval range, router lifetime, \
+                     managed and other-config flags, router preference, how many prefixes it \
+                     advertises and how long ago the last RA left.",
+        },
+        Always,
+        Command::ShowRouterAdvertisements { detail: false, interface: None }),
+    cmd!(["show" "ipv6" "router-advertisements" "detail"],
+        Doc::Local {
+            summary: "Show every advertising link in full, one block each.",
+            detail: "Like show ipv6 router-advertisements, plus the advertised prefixes, DNS \
+                     servers and search domains, and the other routers heard on the link \
+                     (marked INCONSISTENT when their RA disagrees with ours, RFC 4861 6.2.7).",
+        },
+        Always,
+        Command::ShowRouterAdvertisements { detail: true, interface: None }),
+    cmd!(["show" "ipv6" "router-advertisements" "interface" (ifname: InterfaceName)],
+        Doc::Local {
+            summary: "Show the router advertisements of one link.",
+            detail: "Like show ipv6 router-advertisements, keeping only the named device \
+                     (filtered by the CLI). Prints a message when it does not advertise.",
+        },
+        Always,
+        |ifname| Command::ShowRouterAdvertisements {
+            detail: false,
+            interface: Some(ifname.to_string()),
+        }),
+    cmd!(["show" "ipv6" "router-advertisements" "interface" (ifname: InterfaceName) "detail"],
+        Doc::Local {
+            summary: "Show the router advertisements of one link in full.",
+            detail: "Like show ipv6 router-advertisements detail, keeping only the named \
+                     device (filtered by the CLI).",
+        },
+        Always,
+        |ifname| Command::ShowRouterAdvertisements {
+            detail: true,
+            interface: Some(ifname.to_string()),
+        }),
+    cmd!(["show" "ipv6" "router-advertisements" "statistics"],
+        Doc::Local {
+            summary: "Show every advertising link's counters.",
+            detail: "Queries nos-radvd (resolved via nos-watchdogd) for the counters of each \
+                     advertising link: periodic, solicited and final RAs sent, valid and \
+                     invalid Router Solicitations and foreign RAs received, and foreign RAs \
+                     that disagreed with ours. Counters reset when nos-radvd restarts or the \
+                     link stops advertising.",
+        },
+        Always,
+        Command::ShowRouterAdvertisementsStatistics),
     cmd!(["show" "acl"],
         Doc::Local {
             summary: "Show every access list with its counters.",

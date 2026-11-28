@@ -40,6 +40,7 @@ pub mod ospfv3;
 /// Opaque keyset-pagination cursors shared by the paged queries (#714).
 pub mod page;
 pub mod paths;
+pub mod radv;
 /// Wire types spoken to and by `nos-ribd`: route sources, pushes, lookups.
 pub mod rib;
 /// The configuration schema: every object an operator can configure.
@@ -125,6 +126,7 @@ pub use paths::{
     DEFAULT_CONFIG_SOCKET, DEFAULT_LOG_SOCKET, DEFAULT_PKI_CA, DEFAULT_PKI_DIR,
     DEFAULT_WATCHDOG_SOCKET,
 };
+pub use radv::{RadvEvent, RadvForeignRouter, RadvLinkAdvertisement, RadvLinkStats, RadvRequest};
 pub use rib::{
     BgpRoute, BgpRouteUpdate, EvpnRouteInfo, IlmRoute, NextHop, OspfRoute, OspfRouteUpdate,
     PrefixRoutes, ResolvedNextHop, RibEvent, RibRequest, RibSummary, RouteEntry, RouteFilter,

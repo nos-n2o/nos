@@ -24,6 +24,8 @@ The REST examples use the `$B`/`$C` variables from [The REST API](api.md#a-compl
 | `show acl` (flowspec rules, at the end) | `GET /v1/flowspec` |
 | `show lldp neighbors [interface <if>] [detail]` (`interface` filters client-side) | `GET /v1/lldp/neighbors` |
 | `show lldp statistics` | `GET /v1/lldp/statistics` |
+| `show ipv6 router-advertisements [interface <if>] [detail]` (`interface` filters client-side) | `GET /v1/ipv6/router-advertisements` |
+| `show ipv6 router-advertisements statistics` | `GET /v1/ipv6/router-advertisements/statistics` |
 | `show version` | `GET /v1/version` |
 | `show spanning-tree` / `... detail` | `GET /v1/spanning-tree` (always carries topology and counters) |
 | `show spanning-tree instance <id> [detail]` / `domain <bd> [detail]` | `GET /v1/spanning-tree/instance/{id}` / `.../domain/{name}` |

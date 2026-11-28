@@ -28,8 +28,9 @@ use nos_proto::{
     BfdEvent, BfdRequest, BgpEvent, BgpRequest, CommandDoc, Config, ConfigDiff, Event, FdbRequest,
     InterfaceEvent, InterfaceRequest, InterfaceStatus, LacpEvent, LacpRequest, LldpEvent,
     LldpRequest, LogEntry, LogEvent, LogLevel, LogRequest, OspfEvent, OspfRequest, Ospfv3Event,
-    Ospfv3Request, PrefixRoutes, Request, RibEvent, RibRequest, ServiceRef, StpEvent, StpRequest,
-    StpSummary, WatchdogEvent, WatchdogRequest,
+    Ospfv3Request, PrefixRoutes, RadvEvent, RadvLinkAdvertisement, RadvLinkStats, RadvRequest,
+    Request, RibEvent, RibRequest, ServiceRef, StpEvent, StpRequest, StpSummary, WatchdogEvent,
+    WatchdogRequest,
 };
 
 /// What the fake watchdog does with `ResolveEndpoint`.
@@ -90,6 +91,14 @@ fn interface_status() -> InterfaceStatus {
         err_disabled: false,
         speed_mbps: None,
         link: None,
+    }
+}
+
+fn radv_link() -> RadvLinkAdvertisement {
+    RadvLinkAdvertisement {
+        interface: "eth1".into(),
+        profile: "lan".into(),
+        ..RadvLinkAdvertisement::default()
     }
 }
 
@@ -268,6 +277,7 @@ fn world(wd: Wd, daemons: Daemons, configd: Configd) -> Lab {
             ("interfaces", "interfaced", ""),
             ("lacp", "lacpd", ""),
             ("lldp", "lldpd", ""),
+            ("radv", "radvd", ""),
             ("stp", "stpd", ""),
             ("bfd", "bfdd", ""),
             ("log", "logd", ""),
@@ -340,6 +350,19 @@ fn world(wd: Wd, daemons: Daemons, configd: Configd) -> Lab {
                     vec![match r {
                         LldpRequest::GetNeighbors => LldpEvent::Neighbors(Vec::new()),
                         LldpRequest::GetStatistics => LldpEvent::Statistics(Vec::new()),
+                    }]
+                }),
+                "radv" if closed => serve_with(role, name, &path, true, |_: RadvRequest| {
+                    Vec::<RadvEvent>::new()
+                }),
+                "radv" => serve(role, name, &path, |r: RadvRequest| {
+                    vec![match r {
+                        RadvRequest::GetAdvertisements => {
+                            RadvEvent::Advertisements(vec![radv_link()])
+                        }
+                        RadvRequest::GetStatistics => {
+                            RadvEvent::Statistics(vec![RadvLinkStats::default()])
+                        }
                     }]
                 }),
                 "stp" if closed => serve_with(role, name, &path, true, |_: StpRequest| {
@@ -480,6 +503,7 @@ fn world(wd: Wd, daemons: Daemons, configd: Configd) -> Lab {
                 (ServiceRef::Interfaces, _) => "interfaces",
                 (ServiceRef::Lacp, _) => "lacp",
                 (ServiceRef::Lldp, _) => "lldp",
+                (ServiceRef::Radv, _) => "radv",
                 (ServiceRef::Stp, _) => "stp",
                 (ServiceRef::Bfd, _) => "bfd",
                 (ServiceRef::Log, _) => "log",
@@ -533,6 +557,12 @@ const QUERIES: &[&str] = &[
     "show lldp neighbors",
     "show lldp neighbors detail",
     "show lldp statistics",
+    "show ipv6 router-advertisements",
+    "show ipv6 router-advertisements detail",
+    "show ipv6 router-advertisements interface eth1",
+    "show ipv6 router-advertisements interface eth9 detail",
+    "show ipv6 router-advertisements interface eth1 detail",
+    "show ipv6 router-advertisements statistics",
     "show bfd sessions",
     "show bfd reflector",
     "show spanning-tree",

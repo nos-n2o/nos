@@ -110,7 +110,7 @@ If the router's login service cannot be reached, the shell refuses to start: not
 ### Adding a view (#1422)
 
 - A reply type that derives `nos_proto::view::View` (`#[view(...)]` on every field) prints through `cli/src/view.rs`, with no hand-written renderer: a list as a table of its `brief` fields, one object as a `header  value` block of every non-hidden field.
-- Migrated (#1423): `show acl` (incl. flowspec rules), `show lldp statistics`, `show bgp rpki`, `show fdb`, `show ospf neighbors`, `show ospfv3 neighbors`, `show version`; `show bgp bmp` stays hand-rendered until a detail block per row exists.
+- Migrated (#1423): `show acl` (incl. flowspec rules), `show lldp statistics`, `show ipv6 router-advertisements statistics`, `show bgp rpki`, `show fdb`, `show ospf neighbors`, `show ospfv3 neighbors`, `show version`; `show bgp bmp` stays hand-rendered until a detail block per row exists.
 - To add one: annotate the reply type in `nos-proto`, make the handler return the reply, print it with `actions.rs::emit(&reply, "<empty text>")`, add a golden in `cli/tests/goldens/` (see `cli/tests/view_bfd.rs`).
 - `emit` is the one output point: `| json` (#1415) and the jq filter (#1420) branch there, off `view::to_value`.
 - Enums print by their raw serde name (`Up`, `AdminDown`), units go through `table.rs`, a missing or null value is `-`, every string is sanitized in `view::cell`.
@@ -548,6 +548,8 @@ Optional clauses in a `cmd!` row (#1450):
 | `show lldp neighbors detail` | Same resolution and request as `show lldp neighbors`, rendered one block per neighbor (`render_lldp_neighbors_detail`): the summary fields, then — only when the neighbor sent them — `vlans`, `port-vlan-id`, `aggregation`, `max-frame-size`, `mac/phy` (autoneg, advertised bits, MAU type) |
 | `show lldp neighbors interface <if> [detail]` | Same request; the neighbors are filtered client-side on `local_interface` (exact match), then rendered as above; `no lldp neighbors on '<if>'` when none matches (the unfiltered `no lldp neighbors` message is unchanged) |
 | `show version` | Prints `VersionInfo::current()` through `emit` (a `Version`/`Revision` block) from `nos_proto::version` — compile-time constants (`proto/build.rs` reads `NOS_BUILD_REV`), no IPC; works in any mode |
+| `show ipv6 router-advertisements [interface <if>] [detail]` | Resolves `nos-radvd` (`ServiceRef::Radv`), `RadvRequest::GetAdvertisements`: one row per advertising link (profile, interval range, router lifetime, M/O flags, preference, prefix count, age of the last RA). `detail` prints a block per link with the prefixes, RDNSS, DNSSL and the other routers heard (`INCONSISTENT` marks an RFC 4861 section 6.2.7 conflict). `interface` filters client-side; `no router advertisements` when none |
+| `show ipv6 router-advertisements statistics` | `RadvRequest::GetStatistics`: a view table (`RadvLinkStats`) of the RA and RS counters per link; works with `\| json` |
 | `show lldp statistics` | Same resolution, then `LldpRequest::GetStatistics` — a table, one row per LLDP-enabled interface, of its nine 802.1AB counters; "no lldp links" when none |
 | `show spanning-tree domain <bd>` | Same query as `show spanning-tree` (`StpSummary.pvst`) — `render_stp_domain`; "spanning-tree is not in mode rapid-pvst" otherwise. In `rapid-pvst`, `show spanning-tree` itself lists one row per tree. |
 | `show spanning-tree instance <id>` / `show spanning-tree mst-config` | Same query as `show spanning-tree` (`StpSummary.mst`) — `render_stp_instance` / `render_mst_config`; "spanning-tree is not in mode mstp" when `mst` is absent, "no spanning-tree instance <id>" for an unknown id |
@@ -648,6 +650,7 @@ Full module table, before it was condensed in `cli/CLAUDE.md` (#263):
 | `bgp_client.rs` | One-shot IPC call to a resolved `nos-bgpd` instance: `get_summary` (`BgpRequest::GetSummary`), `for_each_routes_page`, `for_each_evpn_routes_page`, `for_each_flowspec_routes_page`, `for_each_vpn_routes_page` (the paged `BgpRequest::Get*Page` queries, one connection, a non-advancing cursor is an error) |
 | `lacp_client.rs` | One-shot IPC call to the resolved `nos-lacpd` instance: `get_summary` (`LacpRequest::GetSummary`) |
 | `acl_client.rs` | One-shot IPC call to the resolved `nos-acld`: `show(name)` returns the `AclStatus` list (`AclRequest::Show`), `show_flowspec()` the flowspec rules (`AclRequest::ShowFlowspec`) |
+| `radv_client.rs` | One-shot IPC call to `nos-radvd`: `get_advertisements`, `get_statistics` |
 | `lldp_client.rs` | One-shot IPC call to the resolved `nos-lldpd` instance: `get_neighbors` (`LldpRequest::GetNeighbors`), `get_statistics` (`LldpRequest::GetStatistics`) |
 | `bfd_client.rs` | One-shot IPC call to the resolved `nos-bfdd`: `get_sessions` (`BfdRequest::GetSessions`), `get_reflector` (`BfdRequest::GetReflector`) |
 | `fdb_client.rs` | One-shot IPC call to a domain's resolved `nos-fdbd` instance: `get_table` (`FdbRequest::GetMacs`), connecting with `connect_role` like `rib_client.rs`. |

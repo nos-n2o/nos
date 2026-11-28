@@ -41,9 +41,30 @@ For a routed link with a VLAN or an untagged subinterface, set `ra-profile` on t
 
 `set ra-profile lan preference low` (or `high`) sets the router preference of RFC 4191. `set ra-profile lan router-lifetime 0` advertises the link without making this router a default gateway.
 
+### Show what a link advertises
+
+```
+router-a> show ipv6 router-advertisements
+INTERFACE  PROFILE  INTERVAL  LIFETIME  FLAGS  PREF    PREFIXES  LAST RA
+---------  -------  --------  --------  -----  ------  --------  --------
+eth1       lan      66-200s       600s  M-     medium         1  12s ago
+router-a> show ipv6 router-advertisements interface eth1 detail
+```
+
+- `INTERVAL` is `min-interval` to `max-interval` after defaults. `FLAGS` shows M and O as letters or `-`.
+- `detail` adds the prefixes, DNS servers and search domains that the RAs carry now, and one line per other router heard on the link: source address, lifetime, flags, preference and age.
+- `INCONSISTENT` on such a line means its last RA disagrees with ours (RFC 4861 section 6.2.7): two routers on one link give hosts different hop limits, flags, timers, MTU or prefix lifetimes. Make the two profiles agree.
+- Foreign routers are forgotten when not heard for 2.5 hours. At most 64 are kept per link.
+- A link that stops advertising disappears from the output, and its counters with it.
+- REST: `GET /v1/ipv6/router-advertisements` (the JSON always includes the foreign routers).
+
+### Read the counters
+
+`show ipv6 router-advertisements statistics` prints, per link: `ras-unsolicited` (periodic RAs sent), `ras-solicited` (replies to a Router Solicitation), `ras-final` (lifetime-0 RAs), `rs-received`, `rs-invalid`, `ra-received`, `ra-invalid` and `inconsistencies`. REST: `GET /v1/ipv6/router-advertisements/statistics`. Counters reset when `nos-radvd` restarts.
+
 ### Read the logs
 
-`nos-radvd` logs these lines (a `show` command comes later):
+`nos-radvd` logs these lines:
 
 - `router advertisement sent interface=eth1 managed=false other=false lifetime=1800 prefixes=1`
 - `foreign router advertisement interface=eth1 source=fe80::1 lifetime=1800 managed=false other=false`
@@ -59,6 +80,5 @@ The fields and ranges are in the [schema reference](../schema-reference.md) (`ra
 - The RFC 4191 Route Information option, Mobile IPv6 options, DHCPv6 and RFC 7084 router behaviour.
 - Prefixes derived from the interface addresses: list each prefix explicitly.
 - Unicast replies to a solicitation: the reply always goes to all nodes.
-- Querying the sent and received RAs with `show`, and the REST view (a follow-up, #1585).
 
 Internals: [radv internals](../internals/radv.md).

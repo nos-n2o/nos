@@ -129,6 +129,14 @@ pub enum Resolved {
     },
     /// `show lldp statistics` — data-plane, valid in any mode.
     ShowLldpStatistics,
+    /// `show ipv6 router-advertisements [interface <if>] [detail]` — data-plane,
+    /// valid in any mode.
+    ShowRouterAdvertisements {
+        detail: bool,
+        interface: Option<String>,
+    },
+    /// `show ipv6 router-advertisements statistics` — data-plane, valid in any mode.
+    ShowRouterAdvertisementsStatistics,
     /// `show version` — printed locally, no IPC.
     ShowVersion,
     /// `show acl [<name>]` — data-plane, valid in any mode.
@@ -353,6 +361,8 @@ impl Resolved {
             | Resolved::ShowLacpCounters { .. }
             | Resolved::ShowLldpNeighbors { .. }
             | Resolved::ShowLldpStatistics
+            | Resolved::ShowRouterAdvertisements { .. }
+            | Resolved::ShowRouterAdvertisementsStatistics
             | Resolved::ShowVersion
             | Resolved::ShowAcl { .. }
             | Resolved::ShowSpanningTree
@@ -462,6 +472,10 @@ pub fn resolve(mode: &Mode, cmd: Command) -> Resolved {
             Resolved::ShowLldpNeighbors { detail, interface }
         }
         Command::ShowLldpStatistics => Resolved::ShowLldpStatistics,
+        Command::ShowRouterAdvertisements { detail, interface } => {
+            Resolved::ShowRouterAdvertisements { detail, interface }
+        }
+        Command::ShowRouterAdvertisementsStatistics => Resolved::ShowRouterAdvertisementsStatistics,
         Command::ShowVersion => Resolved::ShowVersion,
         Command::ShowAcl { name } => Resolved::ShowAcl { name },
         Command::ClearAclCounters { name } => Resolved::ClearAclCounters { name },
@@ -627,6 +641,8 @@ fn resolve_in_transaction(path: &Path, cmd: Command) -> Resolved {
         | Command::ShowLacpCounters { .. }
         | Command::ShowLldpNeighbors { .. }
         | Command::ShowLldpStatistics
+        | Command::ShowRouterAdvertisements { .. }
+        | Command::ShowRouterAdvertisementsStatistics
         | Command::ShowVersion
         | Command::ShowAcl { .. }
         | Command::ClearAclCounters { .. }

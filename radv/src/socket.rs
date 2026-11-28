@@ -16,6 +16,7 @@ use crate::link::{handle_rx, link_facts, needs_reopen, LinkConfig, LogBucket, Re
 use crate::link_client::LinkTable;
 use crate::packet::{self, Ra, RaParams};
 use crate::schedule::Schedule;
+use crate::state::{LinkStatus, Shared};
 
 /// Retry for a send that found the link down or the link-local address still
 /// tentative.
@@ -124,10 +125,12 @@ pub async fn run(
     mut cfg_rx: watch::Receiver<LinkConfig>,
     mut stop: watch::Receiver<bool>,
     mut links: watch::Receiver<LinkTable>,
+    state: Shared,
 ) -> io::Result<()> {
     let mut cfg = cfg_rx.borrow_and_update().clone();
     let mut opened_epoch = links.borrow().epoch(&cfg.interface);
     let mut socket = Some(RaSocket::open(&cfg.interface)?);
+    state.start(&cfg.interface, cfg.profile.clone());
     let (min, max) = cfg.intervals();
     let now = Instant::now();
     let mut sched = Schedule::new(min, max, now, seed());
@@ -144,6 +147,7 @@ pub async fn run(
             _ = stop.changed() => break Ok(()),
             Ok(()) = cfg_rx.changed() => {
                 cfg = cfg_rx.borrow_and_update().clone();
+                state.update(&cfg.interface, |s| s.set_profile(cfg.profile.clone()));
                 let (min, max) = cfg.intervals();
                 sched.reconfigure(min, max, Instant::now());
                 force_log = true;
@@ -167,6 +171,8 @@ pub async fn run(
                 let outcome = socket.as_ref().map_or(Sent::Retry, |s| send_ra(s, &cfg, false));
                 match outcome {
                     Sent::Ok(ra) => {
+                        let solicited = sched.reply_pending();
+                        state.update(&cfg.interface, |s| s.ra_sent(now, solicited));
                         let lvl = force_log || info_bucket.take(now);
                         force_log = false;
                         log_sent(&cfg, &ra, false, lvl);
@@ -184,7 +190,11 @@ pub async fn run(
                 }
             } => match rx {
                 Ok(rx) => {
-                    if handle_rx(&cfg, own.as_ref(), &rx, Instant::now(), &mut info_bucket, &mut warn_bucket) {
+                    let now = Instant::now();
+                    let rs = state.update(&cfg.interface, |st| {
+                        handle_rx(&cfg, own.as_ref(), &rx, now, &mut info_bucket, &mut warn_bucket, st)
+                    });
+                    if rs == Some(true) {
                         sched.on_rs(Instant::now());
                     }
                 }
@@ -205,10 +215,12 @@ pub async fn run(
                 tokio::time::sleep(FINAL_SPACING).await;
             }
             if let Sent::Ok(ra) = send_ra(socket, &cfg, true) {
+                state.update(&cfg.interface, LinkStatus::final_sent);
                 log_sent(&cfg, &ra, true, true);
             }
         }
     }
+    state.stop(&cfg.interface);
     info!(interface = %cfg.interface, "radv link stopped");
     result
 }
@@ -259,7 +271,9 @@ mod tests {
         let (_c, cfg_rx) = watch::channel(cfg);
         let (_s, stop_rx) = watch::channel(false);
         let (_l, links_rx) = watch::channel(LinkTable::default());
-        let e = run(cfg_rx, stop_rx, links_rx).await.unwrap_err();
+        let e = run(cfg_rx, stop_rx, links_rx, Shared::default())
+            .await
+            .unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::NotFound);
     }
 }

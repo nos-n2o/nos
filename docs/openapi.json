@@ -6666,6 +6666,238 @@
         ],
         "type": "object"
       },
+      "RadvForeignRouter": {
+        "description": "A router heard advertising on a link we advertise on (RFC 4861 s6.1.2).",
+        "properties": {
+          "age_secs": {
+            "description": "Seconds since that RA.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "inconsistent": {
+            "description": "Its last RA disagrees with ours on hop limit, M/O flags, reachable time,\nretransmit timer, MTU or a prefix lifetime (RFC 4861 s6.2.7).",
+            "type": "boolean"
+          },
+          "managed": {
+            "description": "Its M flag.",
+            "type": "boolean"
+          },
+          "other_config": {
+            "description": "Its O flag.",
+            "type": "boolean"
+          },
+          "preference": {
+            "$ref": "#/components/schemas/RaPreference",
+            "description": "Its default router preference (RFC 4191; the reserved value reads as medium)."
+          },
+          "router_lifetime": {
+            "description": "Router lifetime it advertised, seconds (0: not a default router).",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "source": {
+            "description": "Link-local source address of its last RA.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "router_lifetime",
+          "managed",
+          "other_config",
+          "preference",
+          "inconsistent",
+          "age_secs"
+        ],
+        "type": "object"
+      },
+      "RadvLinkAdvertisement": {
+        "description": "What one link is advertising now, resolved from its `ra-profile`.",
+        "properties": {
+          "dnssl": {
+            "description": "Advertised DNS search domains.",
+            "items": {
+              "$ref": "#/components/schemas/RaDnssl"
+            },
+            "type": "array"
+          },
+          "foreign_routers": {
+            "description": "Other routers heard on this link, ordered by source address.",
+            "items": {
+              "$ref": "#/components/schemas/RadvForeignRouter"
+            },
+            "type": "array"
+          },
+          "hop_limit": {
+            "description": "Advertised current hop limit (0: unspecified).",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "interface": {
+            "description": "Kernel device (`eth1`, `eth1.100`).",
+            "type": "string"
+          },
+          "last_ra_age_secs": {
+            "description": "Seconds since the last RA left; `None` before the first.",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "managed": {
+            "description": "M flag.",
+            "type": "boolean"
+          },
+          "max_interval": {
+            "description": "`MaxRtrAdvInterval`, seconds.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "min_interval": {
+            "description": "Effective `MinRtrAdvInterval`, seconds.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "other_config": {
+            "description": "O flag.",
+            "type": "boolean"
+          },
+          "preference": {
+            "$ref": "#/components/schemas/RaPreference",
+            "description": "Default router preference."
+          },
+          "prefixes": {
+            "description": "Advertised prefixes.",
+            "items": {
+              "$ref": "#/components/schemas/RaPrefix"
+            },
+            "type": "array"
+          },
+          "profile": {
+            "description": "Attached `ra-profile` name.",
+            "type": "string"
+          },
+          "rdnss": {
+            "description": "Advertised recursive DNS servers.",
+            "items": {
+              "$ref": "#/components/schemas/RaRdnss"
+            },
+            "type": "array"
+          },
+          "reachable_time": {
+            "description": "Advertised reachable time, ms (0: unspecified).",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "retrans_timer": {
+            "description": "Advertised retransmit timer, ms (0: unspecified).",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "router_lifetime": {
+            "description": "Effective router lifetime, seconds.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "interface",
+          "profile",
+          "max_interval",
+          "min_interval",
+          "router_lifetime",
+          "hop_limit",
+          "managed",
+          "other_config",
+          "preference",
+          "reachable_time",
+          "retrans_timer",
+          "prefixes",
+          "rdnss",
+          "dnssl",
+          "foreign_routers"
+        ],
+        "type": "object"
+      },
+      "RadvLinkStats": {
+        "description": "One advertising link's counters, for `show ipv6 router-advertisements\nstatistics`. They reset when `nos-radvd` restarts or the link stops\nadvertising.",
+        "properties": {
+          "inconsistencies": {
+            "description": "Foreign RAs that disagreed with ours (RFC 4861 s6.2.7).",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "interface": {
+            "description": "Kernel device.",
+            "type": "string"
+          },
+          "ra_invalid": {
+            "description": "Foreign RAs that failed validation (RFC 4861 s6.1.2).",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ra_received": {
+            "description": "Valid foreign RAs received.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ras_final": {
+            "description": "Final RAs (router lifetime 0) sent when the link stopped advertising.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ras_solicited": {
+            "description": "RAs sent in reply to a Router Solicitation.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ras_unsolicited": {
+            "description": "Periodic RAs sent.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rs_invalid": {
+            "description": "Router Solicitations that failed validation (RFC 4861 s6.1.1).",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rs_received": {
+            "description": "Valid Router Solicitations received.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "interface",
+          "ras_unsolicited",
+          "ras_solicited",
+          "ras_final",
+          "rs_received",
+          "rs_invalid",
+          "ra_received",
+          "ra_invalid",
+          "inconsistencies"
+        ],
+        "type": "object"
+      },
       "Redistribute": {
         "description": "`redistribute bgp`). The table holds a list keyed by `to`\n`redistribute from static to bgp`). The table holds a list keyed by `to`\n(at most one rule per target), so static routes can feed BGP, OSPF and\n`OSPFv3` at once; an `Option<Redistribute>` from before the list is still\nread from disk (`deserialize_redistribute`).",
         "properties": {
@@ -10785,6 +11017,74 @@
           }
         },
         "summary": "One interface",
+        "tags": [
+          "show"
+        ]
+      }
+    },
+    "/v1/ipv6/router-advertisements": {
+      "get": {
+        "operationId": "radv_advertisements",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RadvLinkAdvertisement"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": ""
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "a daemon this query needs is not running"
+          }
+        },
+        "summary": "What every advertising link sends in its Router Advertisements, with the other routers heard",
+        "tags": [
+          "show"
+        ]
+      }
+    },
+    "/v1/ipv6/router-advertisements/statistics": {
+      "get": {
+        "operationId": "radv_statistics",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RadvLinkStats"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": ""
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "a daemon this query needs is not running"
+          }
+        },
+        "summary": "Every advertising link's Router Advertisement counters",
         "tags": [
           "show"
         ]

@@ -21,9 +21,9 @@ use nos_pki::testing::shared;
 use nos_proto::{
     BfdEvent, BfdRequest, BgpEvent, BgpRequest, CommandDoc, ConfigDiff, Event, FdbEvent,
     FdbRequest, InterfaceEvent, InterfaceRequest, LacpEvent, LacpRequest, LldpEvent, LldpRequest,
-    LogEvent, LogRequest, OspfEvent, OspfRequest, Ospfv3Event, Ospfv3Request, Request, RibEvent,
-    RibRequest, ServiceRef, StpEvent, StpRequest, StpSummary, Topic, WatchdogEvent,
-    WatchdogRequest,
+    LogEvent, LogRequest, OspfEvent, OspfRequest, Ospfv3Event, Ospfv3Request, RadvEvent,
+    RadvRequest, Request, RibEvent, RibRequest, ServiceRef, StpEvent, StpRequest, StpSummary,
+    Topic, WatchdogEvent, WatchdogRequest,
 };
 
 /// Every request the fake `nos-logd` received (tests tell theirs apart by source).
@@ -166,6 +166,7 @@ fn lab() -> Lab {
         ("interfaces", "interfaced", ""),
         ("lacp", "lacpd", ""),
         ("lldp", "lldpd", ""),
+        ("radv", "radvd", ""),
         ("stp", "stpd", ""),
         ("bfd", "bfdd", ""),
         ("log", "logd", ""),
@@ -208,6 +209,9 @@ fn lab() -> Lab {
             }),
             "lldp" => serve(role, name, &path, |_: LldpRequest| {
                 vec![LldpEvent::Neighbors(Vec::new())]
+            }),
+            "radv" => serve(role, name, &path, |_: RadvRequest| {
+                vec![RadvEvent::Advertisements(Vec::new())]
             }),
             "stp" => serve(role, name, &path, |_: StpRequest| {
                 vec![StpEvent::Summary(StpSummary::default())]
@@ -291,6 +295,7 @@ fn lab() -> Lab {
                 ServiceRef::Interfaces => "interfaces",
                 ServiceRef::Lacp => "lacp",
                 ServiceRef::Lldp => "lldp",
+                ServiceRef::Radv => "radv",
                 ServiceRef::Stp => "stp",
                 ServiceRef::Bfd => "bfd",
                 ServiceRef::Log => "log",
@@ -363,6 +368,8 @@ async fn every_show_command_runs_against_its_daemon() {
             "show lldp neighbors interface eth0",
             "show lldp neighbors interface eth0 detail",
             "show lldp neighbors",
+            "show ipv6 router-advertisements",
+            "show ipv6 router-advertisements interface eth1",
             "show spanning-tree",
             "show spanning-tree detail",
             "show spanning-tree instance 1 detail",

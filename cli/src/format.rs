@@ -503,6 +503,153 @@ fn render_lldp_neighbors_raw(neighbors: &[nos_proto::LldpNeighbor]) -> String {
         .join("\n")
 }
 
+/// Render `nos-radvd`'s advertisements, one row per link, for `show ipv6
+/// router-advertisements`.
+pub fn render_radv_advertisements(links: &[nos_proto::RadvLinkAdvertisement]) -> String {
+    sanitize(&render_radv_advertisements_raw(links)).into_owned()
+}
+
+fn render_radv_advertisements_raw(links: &[nos_proto::RadvLinkAdvertisement]) -> String {
+    if links.is_empty() {
+        return none(None, "router advertisements");
+    }
+    let rows: Vec<Vec<String>> = links
+        .iter()
+        .map(|l| {
+            vec![
+                l.interface.clone(),
+                l.profile.clone(),
+                format!("{}-{}s", l.min_interval, l.max_interval),
+                format!("{}s", l.router_lifetime),
+                format!(
+                    "{}{}",
+                    if l.managed { "M" } else { "-" },
+                    if l.other_config { "O" } else { "-" }
+                ),
+                radv_pref(l.preference).to_string(),
+                l.prefixes.len().to_string(),
+                radv_age(l.last_ra_age_secs),
+            ]
+        })
+        .collect();
+    table(
+        &[
+            Col::left("INTERFACE"),
+            Col::left("PROFILE"),
+            Col::left("INTERVAL"),
+            Col::right("LIFETIME"),
+            Col::left("FLAGS"),
+            Col::left("PREF"),
+            Col::right("PREFIXES"),
+            Col::left("LAST RA"),
+        ],
+        &rows,
+    )
+}
+
+fn radv_pref(p: nos_proto::schema::RaPreference) -> &'static str {
+    match p {
+        nos_proto::schema::RaPreference::Low => "low",
+        nos_proto::schema::RaPreference::Medium => "medium",
+        nos_proto::schema::RaPreference::High => "high",
+    }
+}
+
+fn radv_age(secs: Option<u64>) -> String {
+    secs.map_or_else(
+        || "never".to_string(),
+        |s| format!("{} ago", human_duration(s)),
+    )
+}
+
+/// One block per link, for `show ipv6 router-advertisements detail`: what is
+/// advertised and the other routers heard on the link.
+pub fn render_radv_advertisements_detail(links: &[nos_proto::RadvLinkAdvertisement]) -> String {
+    sanitize(&render_radv_advertisements_detail_raw(links)).into_owned()
+}
+
+fn render_radv_advertisements_detail_raw(links: &[nos_proto::RadvLinkAdvertisement]) -> String {
+    if links.is_empty() {
+        return none(None, "router advertisements");
+    }
+    let flag = |b: bool| if b { "on" } else { "off" };
+    let millis = |ms: u32| {
+        if ms == 0 {
+            "unspecified".to_string()
+        } else {
+            format!("{ms}ms")
+        }
+    };
+    let lifetime = |t: Option<u32>| t.map_or_else(String::new, |t| format!(" lifetime {t}s"));
+    links
+        .iter()
+        .map(|l| {
+            let mut v = vec![
+                format!(
+                    "{}: profile {}",
+                    sanitize_line(&l.interface),
+                    sanitize_line(&l.profile)
+                ),
+                format!(
+                    "  interval {}-{}s, router lifetime {}s",
+                    l.min_interval, l.max_interval, l.router_lifetime
+                ),
+                format!(
+                    "  hop limit {}, managed {}, other-config {}, preference {}",
+                    if l.hop_limit == 0 {
+                        "unspecified".to_string()
+                    } else {
+                        l.hop_limit.to_string()
+                    },
+                    flag(l.managed),
+                    flag(l.other_config),
+                    radv_pref(l.preference)
+                ),
+                format!(
+                    "  reachable time {}, retransmit timer {}",
+                    millis(l.reachable_time),
+                    millis(l.retrans_timer)
+                ),
+                format!("  last RA {}", radv_age(l.last_ra_age_secs)),
+            ];
+            for p in &l.prefixes {
+                v.push(format!(
+                    "  prefix {} {}{}, valid {}s, preferred {}s",
+                    p.prefix,
+                    if p.off_link { "off-link" } else { "on-link" },
+                    if p.no_autonomous { "" } else { ", autonomous" },
+                    p.valid_lifetime,
+                    p.preferred_lifetime
+                ));
+            }
+            for r in &l.rdnss {
+                v.push(format!("  rdnss {}{}", r.address, lifetime(r.lifetime)));
+            }
+            for d in &l.dnssl {
+                v.push(format!(
+                    "  dnssl {}{}",
+                    sanitize_line(&d.domain),
+                    lifetime(d.lifetime)
+                ));
+            }
+            for f in &l.foreign_routers {
+                v.push(format!(
+                    "  router {} lifetime {}s, managed {}, other-config {}, preference {}{}, {} ago",
+                    f.source,
+                    f.router_lifetime,
+                    flag(f.managed),
+                    flag(f.other_config),
+                    radv_pref(f.preference),
+                    if f.inconsistent { ", INCONSISTENT" } else { "" },
+                    human_duration(f.age_secs)
+                ));
+            }
+            v.join("\n")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Render `nos-lldpd`'s neighbor table one block per neighbor, for `show lldp
 /// neighbors detail`: every field, the optional ones only when sent.
 pub fn render_lldp_neighbors_detail(neighbors: &[nos_proto::LldpNeighbor]) -> String {

@@ -73,6 +73,14 @@ pub enum Command {
     },
     /// `show lldp statistics` — every LLDP-enabled interface's counters.
     ShowLldpStatistics,
+    /// `show ipv6 router-advertisements [interface <if>] [detail]` — what each
+    /// advertising link sends and the routers heard on it.
+    ShowRouterAdvertisements {
+        detail: bool,
+        interface: Option<String>,
+    },
+    /// `show ipv6 router-advertisements statistics` — per-link counters.
+    ShowRouterAdvertisementsStatistics,
     /// `show version` — local, valid in any mode.
     ShowVersion,
     /// `clear acl [<name>] counters` (#1419).

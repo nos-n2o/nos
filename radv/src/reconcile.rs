@@ -18,6 +18,7 @@ use tracing::{debug, info, warn};
 use crate::link::LinkConfig;
 use crate::link_client::LinkTable;
 use crate::socket;
+use crate::state::Shared;
 
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 /// Cheap insurance against a missed diff; also retries a link whose device did
@@ -46,6 +47,7 @@ impl LinkHandle {
 }
 
 struct Links {
+    state: Shared,
     link_table: watch::Receiver<LinkTable>,
     handles: HashMap<String, LinkHandle>,
 }
@@ -67,6 +69,10 @@ impl Links {
             .map(LinkHandle::stop)
             .collect();
         futures::future::join_all(stopping).await;
+        for n in &stale {
+            // An aborted task cannot unregister itself.
+            self.state.stop(n);
+        }
         for cfg in desired {
             match self.handles.get_mut(&cfg.interface) {
                 Some(h) if h.cfg != cfg => {
@@ -86,9 +92,10 @@ impl Links {
         let (stop, stop_rx) = watch::channel(false);
         let (cfg_tx, cfg_rx) = watch::channel(cfg.clone());
         let links = self.link_table.clone();
+        let state = self.state.clone();
         let name = cfg.interface.clone();
         let task = tokio::spawn(async move {
-            if let Err(e) = socket::run(cfg_rx, stop_rx, links).await {
+            if let Err(e) = socket::run(cfg_rx, stop_rx, links, state).await {
                 warn!(interface = %name, error = %e, "radv link ended");
             }
         });
@@ -142,11 +149,13 @@ pub fn desired_links(cfg: &Config) -> Vec<LinkConfig> {
 
 pub async fn run(
     config_socket: PathBuf,
+    state: Shared,
     links: watch::Receiver<LinkTable>,
     mut shutdown: watch::Receiver<bool>,
 ) {
     let scopes = vec![DiffScope::Interfaces, DiffScope::RaProfiles];
     let mut links = Links {
+        state,
         link_table: links,
         handles: HashMap::new(),
     };

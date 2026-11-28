@@ -2379,6 +2379,41 @@ pub async fn radv(w: &mut World) -> anyhow::Result<()> {
         bail!("router-a sent final RAs for a mere M-flag change");
     }
 
+    // #1586: the REST view agrees with what was sent and heard.
+    for r in [a, b] {
+        let link = radv_eth1(r)
+            .await?
+            .with_context(|| format!("{}: no eth1 in router advertisements", r.name()))?;
+        if link.profile != "lan"
+            || link.prefixes.len() != 1
+            || link.prefixes[0].prefix.to_string() != "2001:db8:1::/64"
+            || link.rdnss.len() != 1
+            || link.rdnss[0].address.to_string() != "2001:db8::53"
+        {
+            bail!(
+                "{}: advertisement does not show the profile: {link:?}",
+                r.name()
+            );
+        }
+        if link.managed != (r.name() == "router-a") {
+            bail!("{}: managed flag wrong in {link:?}", r.name());
+        }
+        if link.last_ra_age_secs.is_none() {
+            bail!("{}: no last RA age in {link:?}", r.name());
+        }
+        if !link
+            .foreign_routers
+            .iter()
+            .any(|f| f.source.segments()[0] == 0xfe80)
+        {
+            bail!("{}: no link-local foreign router in {link:?}", r.name());
+        }
+        let stats = radv_eth1_stats(r).await?;
+        if stats.ras_unsolicited + stats.ras_solicited < 1 || stats.ra_received < 1 {
+            bail!("{}: counters empty: {stats:?}", r.name());
+        }
+    }
+
     // Detaching the profile: three final RAs, router-b sees lifetime 0, then silence.
     let heard_final = b.count(&foreign_final);
     a.provision(&strings(&["--clear-ra-profile", "--ra-interface", "eth1"]))
@@ -2387,7 +2422,35 @@ pub async fn radv(w: &mut World) -> anyhow::Result<()> {
     b.wait_new(&foreign_final, heard_final, 20).await?;
     let quiet = a.count(sent);
     a.assert_quiet(sent, quiet, 8).await?;
+    if radv_eth1(a).await?.is_some() {
+        bail!("router-a still lists eth1 after the profile was detached");
+    }
     Ok(())
+}
+
+/// `eth1`'s entry of `GET /v1/ipv6/router-advertisements`, if it advertises.
+async fn radv_eth1(r: &Router) -> anyhow::Result<Option<nos_proto::RadvLinkAdvertisement>> {
+    let body = r
+        .rest_expect(Method::GET, "/v1/ipv6/router-advertisements", None, 200)
+        .await?;
+    let rows: Vec<nos_proto::RadvLinkAdvertisement> = serde_json::from_str(&body)?;
+    Ok(rows.into_iter().find(|s| s.interface == "eth1"))
+}
+
+/// `eth1`'s row of `GET /v1/ipv6/router-advertisements/statistics`.
+async fn radv_eth1_stats(r: &Router) -> anyhow::Result<nos_proto::RadvLinkStats> {
+    let body = r
+        .rest_expect(
+            Method::GET,
+            "/v1/ipv6/router-advertisements/statistics",
+            None,
+            200,
+        )
+        .await?;
+    let rows: Vec<nos_proto::RadvLinkStats> = serde_json::from_str(&body)?;
+    rows.into_iter()
+        .find(|s| s.interface == "eth1")
+        .with_context(|| format!("{}: no eth1 row in radv statistics: {body}", r.name()))
 }
 
 async fn lldp_tagged(w: &World) -> anyhow::Result<()> {

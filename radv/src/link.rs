@@ -11,6 +11,7 @@ use tracing::{info, warn};
 
 use crate::link_client::{gate, Gate, LinkTable};
 use crate::packet::{self, Ra};
+use crate::state::LinkStatus;
 
 /// `info` logs per link back to back; one credit returns per `LOG_CREDIT_EVERY`.
 const LOG_CREDIT_MAX: u8 = 5;
@@ -124,14 +125,17 @@ pub(crate) fn handle_rx(
     now: Instant,
     info_bucket: &mut LogBucket,
     warn_bucket: &mut LogBucket,
+    status: &mut LinkStatus,
 ) -> bool {
     match rx.data.first() {
         Some(&packet::TYPE_RS) => match packet::decode_rs(&rx.data, rx.src, rx.hop_limit) {
             Ok(_) => {
+                status.rs(true);
                 debug!(interface = %cfg.interface, source = %rx.src, "router solicitation received");
                 true
             }
             Err(e) => {
+                status.rs(false);
                 debug!(interface = %cfg.interface, source = %rx.src, error = %e, "dropping router solicitation");
                 false
             }
@@ -146,6 +150,7 @@ pub(crate) fn handle_rx(
                         debug!(interface = %cfg.interface, source = %rx.src, lifetime, managed, other, "foreign router advertisement");
                     }
                     let conflicts = own.map_or_else(Vec::new, |o| packet::inconsistencies(o, &ra));
+                    status.ra_received(rx.src, ra, !conflicts.is_empty(), now);
                     if !conflicts.is_empty() {
                         let what = conflicts.join(",");
                         if warn_bucket.take(now) {
@@ -156,6 +161,7 @@ pub(crate) fn handle_rx(
                     }
                 }
                 Err(e) => {
+                    status.ra_invalid();
                     debug!(interface = %cfg.interface, source = %rx.src, error = %e, "dropping router advertisement");
                 }
             }
@@ -257,6 +263,7 @@ mod tests {
         };
         let t = Instant::now();
         let (mut a, mut b) = (LogBucket::new(t), LogBucket::new(t));
+        let mut st = LinkStatus::new(RaProfile::default());
         let rs = vec![133, 0, 0, 0, 0, 0, 0, 0];
         assert!(handle_rx(
             &cfg,
@@ -264,7 +271,8 @@ mod tests {
             &rx(rs.clone(), "fe80::1", Some(255)),
             t,
             &mut a,
-            &mut b
+            &mut b,
+            &mut st
         ));
         assert!(!handle_rx(
             &cfg,
@@ -272,7 +280,8 @@ mod tests {
             &rx(rs, "fe80::1", Some(1)),
             t,
             &mut a,
-            &mut b
+            &mut b,
+            &mut st
         ));
         let params = RaParams {
             profile: RaProfile::default(),
@@ -297,7 +306,8 @@ mod tests {
             &rx(other, "fe80::2", Some(255)),
             t,
             &mut a,
-            &mut b
+            &mut b,
+            &mut st
         ));
         assert!(!handle_rx(
             &cfg,
@@ -305,7 +315,8 @@ mod tests {
             &rx(ra, "fe80::2", Some(3)),
             t,
             &mut a,
-            &mut b
+            &mut b,
+            &mut st
         ));
         assert!(!handle_rx(
             &cfg,
@@ -313,7 +324,11 @@ mod tests {
             &rx(vec![1, 2], "fe80::2", Some(255)),
             t,
             &mut a,
-            &mut b
+            &mut b,
+            &mut st
         ));
+        let s = st.stats();
+        assert_eq!((s.rs_received, s.rs_invalid), (1, 1));
+        assert_eq!((s.ra_received, s.ra_invalid, s.inconsistencies), (1, 1, 1));
     }
 }
