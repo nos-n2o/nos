@@ -74,6 +74,11 @@ impl Schedule {
         }
     }
 
+    /// A reply to an RS is pending (the next send answers it).
+    pub fn reply_pending(&self) -> bool {
+        self.reply_at.is_some()
+    }
+
     /// An RA left: schedules the next unsolicited one.
     pub fn on_sent(&mut self, now: Instant) {
         self.last_sent = Some(now);

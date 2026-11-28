@@ -16,9 +16,10 @@ use nos_proto::{
     LldpEvent, LldpLinkStats, LldpNeighbor, LldpRequest, LogEntry, LogEvent, LogLevel, LogRequest,
     LsaSummary, NeighborSummary, OspfEvent, OspfRequest, Ospfv3Event, Ospfv3LsaSummary,
     Ospfv3NeighborSummary, Ospfv3Request, PeerSummary, PortAggregateLacpSummary,
-    PortAggregateStatus, PrefixRoutes, ReflectorView, RibEvent, RibRequest, RibSummary,
-    RouteFilter, RouteSourceKind, ServiceRef, StpEvent, StpInstance, StpMst, StpPortCounters,
-    StpRequest, StpSummary, VersionInfo, BGP_PAGE_MAX, ROUTES_PAGE_MAX,
+    PortAggregateStatus, PrefixRoutes, RadvEvent, RadvLinkAdvertisement, RadvLinkStats,
+    RadvRequest, ReflectorView, RibEvent, RibRequest, RibSummary, RouteFilter, RouteSourceKind,
+    ServiceRef, StpEvent, StpInstance, StpMst, StpPortCounters, StpRequest, StpSummary,
+    VersionInfo, BGP_PAGE_MAX, ROUTES_PAGE_MAX,
 };
 use serde::{Deserialize, Serialize};
 
@@ -458,6 +459,30 @@ pub async fn lldp_statistics(State(d): State<Daemons>) -> ApiResult<Json<Vec<Lld
     {
         LldpEvent::Statistics(v) => Ok(Json(v)),
         other @ LldpEvent::Neighbors(_) => Err(unexpected("nos-lldpd", &other)),
+    }
+}
+
+#[utoipa::path(get, path = "/v1/ipv6/router-advertisements", tag = "show", summary = "What every advertising link sends in its Router Advertisements, with the other routers heard", responses((status = 200, body = Vec<RadvLinkAdvertisement>), (status = 503, body = ErrorBody, description = "a daemon this query needs is not running")))]
+pub async fn radv_advertisements(
+    State(d): State<Daemons>,
+) -> ApiResult<Json<Vec<RadvLinkAdvertisement>>> {
+    match d
+        .service(ServiceRef::Radv, RadvRequest::GetAdvertisements)
+        .await?
+    {
+        RadvEvent::Advertisements(v) => Ok(Json(v)),
+        other @ RadvEvent::Statistics(_) => Err(unexpected("nos-radvd", &other)),
+    }
+}
+
+#[utoipa::path(get, path = "/v1/ipv6/router-advertisements/statistics", tag = "show", summary = "Every advertising link's Router Advertisement counters", responses((status = 200, body = Vec<RadvLinkStats>), (status = 503, body = ErrorBody, description = "a daemon this query needs is not running")))]
+pub async fn radv_statistics(State(d): State<Daemons>) -> ApiResult<Json<Vec<RadvLinkStats>>> {
+    match d
+        .service(ServiceRef::Radv, RadvRequest::GetStatistics)
+        .await?
+    {
+        RadvEvent::Statistics(v) => Ok(Json(v)),
+        other @ RadvEvent::Advertisements(_) => Err(unexpected("nos-radvd", &other)),
     }
 }
 

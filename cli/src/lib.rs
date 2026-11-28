@@ -19,6 +19,7 @@ pub mod login;
 pub mod ospf_client;
 pub mod ospfv3_client;
 pub mod pipe;
+pub mod radv_client;
 pub mod rib_client;
 pub mod session;
 pub mod spec;

@@ -7,8 +7,8 @@ use nos_proto::view::view_of;
 use nos_proto::{
     AclAttachment, AclDirection, AclRuleStatus, AclStatus, DfAlgorithm, EsEntry, FdbTable,
     FlowspecRuleStatus, LinkInterfaceState, LldpLinkStats, LlsSummary, MacEntry, MacSource,
-    NeighEntry, NeighborSummary, OspfNeighborState, Ospfv3NeighborSummary, RpkiCacheStatus,
-    RpkiSessionState,
+    NeighEntry, NeighborSummary, OspfNeighborState, Ospfv3NeighborSummary, RadvLinkStats,
+    RpkiCacheStatus, RpkiSessionState,
 };
 use std::net::Ipv4Addr;
 
@@ -126,6 +126,36 @@ fn lldp_views() {
         &render(&vec![lldp("eth1"), lldp("eth0")], ""),
     );
     check("lldp_statistics_forged", &render(&vec![lldp(BAD)], ""));
+}
+
+fn radv(i: &str) -> RadvLinkStats {
+    RadvLinkStats {
+        interface: i.into(),
+        ras_unsolicited: 10,
+        ras_solicited: 2,
+        ras_final: 3,
+        rs_received: 4,
+        rs_invalid: 1,
+        ra_received: 5,
+        ra_invalid: 6,
+        inconsistencies: 7,
+    }
+}
+
+#[test]
+fn radv_views() {
+    check(
+        "radv_statistics_empty",
+        &render(
+            &Vec::<RadvLinkStats>::new(),
+            "no router advertisement links",
+        ),
+    );
+    check(
+        "radv_statistics_populated",
+        &render(&vec![radv("eth1"), radv("eth0")], ""),
+    );
+    check("radv_statistics_forged", &render(&vec![radv(BAD)], ""));
 }
 
 fn rpki(pref: u8, full: bool) -> RpkiCacheStatus {
@@ -358,6 +388,7 @@ fn detail_shows_every_field() {
     all(&acl("EDGE", true));
     all(&flow("f", Some("rt1"), Some("x")));
     all(&lldp("eth0"));
+    all(&radv("eth0"));
     all(&rpki(1, true));
     all(&nbr_up("eth0"));
     all(&fdb());

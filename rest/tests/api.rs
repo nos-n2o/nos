@@ -1079,6 +1079,58 @@ async fn show_bfd_sessions_filters_by_peer_and_rejects_a_bad_one() {
 }
 
 #[tokio::test]
+async fn show_router_advertisements_serves_both_queries_and_503s_without_radvd() {
+    let dir = tempfile::tempdir().unwrap();
+    let radv = dir.path().join("radv.sock");
+    serve(
+        &radv,
+        ("radvd", ""),
+        |req: nos_proto::RadvRequest| match req {
+            nos_proto::RadvRequest::GetAdvertisements => {
+                nos_proto::RadvEvent::Advertisements(vec![nos_proto::RadvLinkAdvertisement {
+                    interface: "eth1".into(),
+                    profile: "lan".into(),
+                    managed: true,
+                    ..nos_proto::RadvLinkAdvertisement::default()
+                }])
+            }
+            nos_proto::RadvRequest::GetStatistics => {
+                nos_proto::RadvEvent::Statistics(vec![nos_proto::RadvLinkStats {
+                    interface: "eth1".into(),
+                    ras_unsolicited: 3,
+                    ..nos_proto::RadvLinkStats::default()
+                }])
+            }
+        },
+    );
+    let f = fixture(vec![(ServiceRef::Radv, radv)]).await;
+    let (s, v) = send(&f.app, Method::GET, "/v1/ipv6/router-advertisements", None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v[0]["interface"], "eth1");
+    assert_eq!(v[0]["managed"], true);
+    let (s, v) = send(
+        &f.app,
+        Method::GET,
+        "/v1/ipv6/router-advertisements/statistics",
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v[0]["ras_unsolicited"], 3);
+
+    let none = fixture(vec![]).await;
+    for path in [
+        "/v1/ipv6/router-advertisements",
+        "/v1/ipv6/router-advertisements/statistics",
+    ] {
+        assert_eq!(
+            send(&none.app, Method::GET, path, None).await.0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+}
+
+#[tokio::test]
 async fn show_spanning_tree_serves_the_summary_and_503s_without_stpd() {
     let dir = tempfile::tempdir().unwrap();
     let stp = dir.path().join("stp.sock");

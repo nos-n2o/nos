@@ -4,7 +4,8 @@ use anyhow::Context;
 use clap::Parser;
 use nos_daemon::{bootstrap, watchdog};
 use nos_proto::{ServiceRef, DEFAULT_LOG_SOCKET, DEFAULT_WATCHDOG_SOCKET};
-use nos_radv::{link_client, reconcile};
+use nos_radv::state::Shared;
+use nos_radv::{link_client, reconcile, server};
 use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::watch;
 use tracing::{info, warn};
@@ -17,8 +18,7 @@ struct Args {
     #[arg(long, default_value = DEFAULT_WATCHDOG_SOCKET)]
     watchdog_socket: PathBuf,
 
-    /// Accepted because the watchdog always passes it; nothing listens until
-    /// the `show` surface (#1585).
+    /// Unix socket to listen on for `show ipv6 router-advertisements` queries.
     #[arg(long, default_value = "/run/nos/radv.sock")]
     listen_socket: PathBuf,
 
@@ -35,7 +35,7 @@ async fn main() -> anyhow::Result<()> {
     bootstrap::init_tracing(
         "nos-radvd",
         args.log_socket.clone(),
-        identity,
+        identity.clone(),
         shutdown_rx.clone(),
     );
     nos_daemon::liveness::start(args.watchdog_socket.clone());
@@ -52,13 +52,22 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     };
 
+    let state = Shared::default();
+    let server_task = server::start(&args.listen_socket, state.clone(), &identity)
+        .inspect_err(|e| tracing::error!(error = %e, "failed to start radv IPC server"))
+        .context("starting radv IPC server")?;
     let (links_tx, links_rx) = watch::channel(link_client::LinkTable::default());
     let link_client_task = tokio::spawn(link_client::run(
         args.watchdog_socket.clone(),
         links_tx,
         shutdown_rx.clone(),
     ));
-    let reconcile_task = tokio::spawn(reconcile::run(config_socket, links_rx, shutdown_rx.clone()));
+    let reconcile_task = tokio::spawn(reconcile::run(
+        config_socket,
+        state,
+        links_rx,
+        shutdown_rx.clone(),
+    ));
 
     wait_for_shutdown_signal()
         .await
@@ -71,6 +80,7 @@ async fn main() -> anyhow::Result<()> {
     if let Err(e) = reconcile_task.await {
         warn!(error = %e, "reconcile task ended abnormally");
     }
+    server_task.abort();
     info!("shutting down");
     Ok(())
 }

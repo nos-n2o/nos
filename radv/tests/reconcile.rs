@@ -43,7 +43,12 @@ async fn resyncs_on_connect_diff_and_removal_then_shuts_down() {
     let fake = FakeConfigd::new(&tmp.path().join("config.sock"), config(true));
     let (_links_tx, links_rx) = watch::channel(LinkTable::default());
     let (stop_tx, stop_rx) = watch::channel(false);
-    let task = tokio::spawn(reconcile::run(fake.path().to_path_buf(), links_rx, stop_rx));
+    let task = tokio::spawn(reconcile::run(
+        fake.path().to_path_buf(),
+        nos_radv::state::Shared::default(),
+        links_rx,
+        stop_rx,
+    ));
 
     // The initial diff on subscribe triggers the first fetch.
     gets_over(&fake, 0).await;
@@ -66,6 +71,7 @@ async fn an_unreachable_configd_is_retried_until_shutdown() {
     let (stop_tx, stop_rx) = watch::channel(false);
     let task = tokio::spawn(reconcile::run(
         tmp.path().join("none.sock"),
+        nos_radv::state::Shared::default(),
         links_rx,
         stop_rx,
     ));

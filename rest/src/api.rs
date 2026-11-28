@@ -69,6 +69,8 @@ fn openapi_routes() -> (Router<Daemons>, utoipa::openapi::OpenApi) {
         .routes(routes!(show::flowspec_rules))
         .routes(routes!(show::lldp_neighbors))
         .routes(routes!(show::lldp_statistics))
+        .routes(routes!(show::radv_advertisements))
+        .routes(routes!(show::radv_statistics))
         .routes(routes!(show::spanning_tree))
         .routes(routes!(show::spanning_tree_instance))
         .routes(routes!(show::spanning_tree_mst_config))

@@ -21,7 +21,7 @@ use crate::session::{self, Mode, Resolved};
 use crate::spec::{self, Doc};
 use crate::{
     acl_client, bfd_client, bgp_client, client, fdb_client, format, interface_client, lacp_client,
-    lldp_client, log_client, ospf_client, ospfv3_client, rib_client, stp_client, view,
+    lldp_client, log_client, ospf_client, ospfv3_client, radv_client, rib_client, stp_client, view,
     watchdog_client,
 };
 
@@ -410,6 +410,8 @@ async fn handle_text_action(
         | Resolved::ShowLacpCounters { .. }
         | Resolved::ShowLldpNeighbors { .. }
         | Resolved::ShowLldpStatistics
+        | Resolved::ShowRouterAdvertisements { .. }
+        | Resolved::ShowRouterAdvertisementsStatistics
         | Resolved::ShowAcl { .. }
         | Resolved::ClearAclCounters { .. }
         | Resolved::ShowSpanningTree
@@ -524,6 +526,14 @@ async fn run_query(action: Resolved, mode: Mode, socket: &Path, watchdog_socket:
         }
         Resolved::ShowLldpStatistics => {
             show_lldp_statistics(watchdog_socket).await;
+            Outcome::Continue(mode)
+        }
+        Resolved::ShowRouterAdvertisements { detail, interface } => {
+            show_router_advertisements(watchdog_socket, detail, interface.as_deref()).await;
+            Outcome::Continue(mode)
+        }
+        Resolved::ShowRouterAdvertisementsStatistics => {
+            show_router_advertisements_statistics(watchdog_socket).await;
             Outcome::Continue(mode)
         }
         Resolved::ClearAclCounters { name } => {
@@ -1510,6 +1520,46 @@ async fn show_lldp_statistics(watchdog_socket: &Path) {
     };
     match lldp_client::get_statistics(&lldp_socket).await {
         Ok(stats) => emit(&stats, &format::none(None, "lldp links")),
+        Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
+    }
+}
+
+async fn show_router_advertisements(watchdog_socket: &Path, detail: bool, interface: Option<&str>) {
+    let Some(radv_socket) =
+        resolve_service(watchdog_socket, nos_proto::ServiceRef::Radv, "nos-radvd").await
+    else {
+        return;
+    };
+    match radv_client::get_advertisements(&radv_socket).await {
+        Ok(mut links) => {
+            if let Some(i) = interface {
+                links.retain(|l| l.interface == i);
+                if links.is_empty() {
+                    println!(
+                        "{}",
+                        format::none(None, &format!("router advertisements on '{i}'"))
+                    );
+                    return;
+                }
+            }
+            if detail {
+                println!("{}", format::render_radv_advertisements_detail(&links));
+            } else {
+                println!("{}", format::render_radv_advertisements(&links));
+            }
+        }
+        Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
+    }
+}
+
+async fn show_router_advertisements_statistics(watchdog_socket: &Path) {
+    let Some(radv_socket) =
+        resolve_service(watchdog_socket, nos_proto::ServiceRef::Radv, "nos-radvd").await
+    else {
+        return;
+    };
+    match radv_client::get_statistics(&radv_socket).await {
+        Ok(stats) => emit(&stats, &format::none(None, "router advertisement links")),
         Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
     }
 }
