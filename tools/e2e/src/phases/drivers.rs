@@ -2140,6 +2140,104 @@ pub async fn micro_bfd(w: &mut World) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `micro-bfd-lacp` (RFC 7130 §3, #1541): the `micro-bfd` setup on a `Lacp`
+/// aggregate. A member is probed only while `nos-lacpd` lists it
+/// Distributing: the sessions follow `bfd micro lacp members changed`. Both
+/// routers going passive silences LACP, the members leave Distributing, the
+/// sessions are stopped (AdminDown sent, not timed out) and come back when
+/// LACP does.
+pub async fn micro_bfd_lacp(w: &mut World) -> anyhow::Result<()> {
+    let (a, b) = (w.a()?, w.b()?);
+    w.link_veths().await?;
+    let both = strings(&[
+        "--enslave-interface-into-port-aggregate",
+        "eth1",
+        "--enslave-interface-into-port-aggregate",
+        "eth2",
+    ]);
+    let flags = |addr: &str, peer: &str, mode: &str| {
+        let mut f = strings(&[
+            "--port-aggregate",
+            MICRO_AGGREGATE,
+            "--port-aggregate-mode",
+            "lacp",
+            "--lacp-rate",
+            "fast",
+            "--lacp-mode",
+            mode,
+            "--port-aggregate-address",
+            addr,
+            "--port-aggregate-bfd",
+            "fast",
+            "--port-aggregate-bfd-peer",
+            peer,
+        ]);
+        f.extend(both.clone());
+        f
+    };
+    let (ip_a, ip_b) = (
+        MICRO_ADDRESS_A.split('/').next().unwrap_or_default(),
+        MICRO_ADDRESS_B.split('/').next().unwrap_or_default(),
+    );
+    let changed =
+        |m: &str| format!("bfd micro lacp members changed aggregate={MICRO_AGGREGATE} members={m}");
+    let both_set = changed("\\[\"eth1\", \"eth2\"\\]");
+    let empty_set = changed("\\[\\]");
+    let stopped = format!(
+        "bfd micro session stopped: not in LACP set aggregate={MICRO_AGGREGATE} member=eth"
+    );
+    let started =
+        format!("bfd micro session started: in LACP set aggregate={MICRO_AGGREGATE} member=eth");
+    let (both_base, empty_base, stop_base, start_base, admin_base) = (
+        a.count(&both_set),
+        a.count(&empty_set),
+        a.count(&stopped),
+        a.count(&started),
+        a.count("bfd session admin down sent peer="),
+    );
+    a.provision(&flags(MICRO_ADDRESS_A, ip_b, "active")).await?;
+    b.provision(&flags(MICRO_ADDRESS_B, ip_a, "active")).await?;
+
+    log("sessions follow LACP: the set is pushed first, then both members reach Up");
+    a.wait_new(&both_set, both_base, 60).await?;
+    micro_sessions_are(a, &[("eth1", "Up"), ("eth2", "Up")], 30).await?;
+    micro_sessions_are(b, &[("eth1", "Up"), ("eth2", "Up")], 30).await?;
+
+    log("both routers passive: LACP falls silent, the members leave Distributing, sessions stop");
+    let timed_out =
+        format!("bfd session down aggregate={MICRO_AGGREGATE} .*control-detection-time-expired");
+    let timed_out_base = a.count(&timed_out);
+    a.provision(&flags(MICRO_ADDRESS_A, ip_b, "passive"))
+        .await?;
+    b.provision(&flags(MICRO_ADDRESS_B, ip_a, "passive"))
+        .await?;
+    a.wait_new(&empty_set, empty_base, 60).await?;
+    a.wait_new(&stopped, stop_base, 10).await?;
+    a.wait_new("bfd session admin down sent peer=", admin_base, 10)
+        .await?;
+    micro_sessions_are(a, &[], 10).await?;
+    // Removed by the gate, not timed out: the peer heard AdminDown.
+    a.assert_quiet(&timed_out, timed_out_base, 2).await?;
+
+    log("LACP back: the sessions restart and return Up");
+    a.provision(&flags(MICRO_ADDRESS_A, ip_b, "active")).await?;
+    b.provision(&flags(MICRO_ADDRESS_B, ip_a, "active")).await?;
+    a.wait_new(&started, start_base, 60).await?;
+    micro_sessions_are(a, &[("eth1", "Up"), ("eth2", "Up")], 30).await?;
+    micro_sessions_are(b, &[("eth1", "Up"), ("eth2", "Up")], 30).await?;
+
+    log("removing the aggregate stops the sessions");
+    for r in [a, b] {
+        let mut f = strings(&["--port-aggregate", MICRO_AGGREGATE]);
+        f.extend(both.clone());
+        f.push("--delete-port-aggregate".into());
+        r.provision(&f).await?;
+        micro_sessions_are(r, &[], 10).await?;
+    }
+    w.unlink_veths().await;
+    Ok(())
+}
+
 pub async fn lldp(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let learned_a = |extra: &str| {

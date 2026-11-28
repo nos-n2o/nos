@@ -25,6 +25,12 @@ use tracing::{info, warn};
 pub enum LacpPush {
     Members(LacpAggregateMembers),
     Conversations(LacpAggregateConversations),
+    /// For `nos-bfdd` (`bfd_client`), not `nos-interfaced`: the members to
+    /// probe with micro-BFD (RFC 7130 §3).
+    BfdMembers {
+        aggregate: String,
+        members: Vec<String>,
+    },
 }
 
 /// Fixed reconnect delay, matching every other reconnect loop in this
@@ -108,6 +114,7 @@ pub async fn run(
                     LacpPush::Members(m) => {
                         cache.insert(m.aggregate.clone(), m.active_members.clone());
                     }
+                    LacpPush::BfdMembers { .. } => {}
                     LacpPush::Conversations(c) => {
                         conversations.insert(c.aggregate.clone(), (c.links.clone(), c.discard_wrong));
                     }
@@ -134,6 +141,7 @@ async fn send_push(
         .send(match push {
             LacpPush::Members(m) => InterfaceRequest::PushLacpMembers(m),
             LacpPush::Conversations(c) => InterfaceRequest::PushLacpConversations(c),
+            LacpPush::BfdMembers { .. } => return Ok(()),
         })
         .await
 }
