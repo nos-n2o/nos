@@ -78,8 +78,10 @@ pub(super) fn peer_rank(route: &RibRoute) -> u8 {
 /// backup (runner-up path's next hop), as pushed to `nos-ribd`; the `bool` is
 /// an RFC 7999 blackhole (no hops, a discard route); the last is the best
 /// path's MED; the final `bool` is "learned from a non-confederation iBGP
-/// peer" (picks the iBGP admin distance in `nos-ribd`).
-pub type Hops = (Vec<IpAddr>, Option<IpAddr>, bool, Option<u32>, bool);
+/// peer" (picks the iBGP admin distance in `nos-ribd`); the very last is the
+/// best path's local route tag (#1561, never on the wire), which `nos-ribd`'s
+/// loop filter reads.
+pub type Hops = (Vec<IpAddr>, Option<IpAddr>, bool, Option<u32>, bool, Option<u32>);
 
 /// The next hop of the best candidate whose real next hop is none of
 /// `primary` (the winner's multipath set) — the backup path. `None` when
