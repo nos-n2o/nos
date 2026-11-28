@@ -11463,7 +11463,7 @@ pub async fn unknown_attribute(w: &mut World) -> anyhow::Result<()> {
 
 /// #1591: polls `GET /v1/bgp/routes` until `prefix` lists `tag` (`None` =
 /// JSON null: no tag).
-async fn expect_route_tag(r: &Router, prefix: &str, tag: Option<u32>) -> anyhow::Result<()> {
+pub(super) async fn expect_route_tag(r: &Router, prefix: &str, tag: Option<u32>) -> anyhow::Result<()> {
     let want = serde_json::json!(tag);
     let mut last = String::new();
     for _ in 0..30 {
