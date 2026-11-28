@@ -238,7 +238,33 @@ pub async fn redistribute_phase(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     b.wait_new(&eorr, eorr_base, 30).await?;
-    b.assert_quiet(&loc_rib(), base, 8).await
+    b.assert_quiet(&loc_rib(), base, 8).await?;
+
+    // #1529: `from connected` replaces the static rule of the same target;
+    // the loopback prefix is advertised, the a-b link prefix (Connected on b
+    // too) is never installed on b as Bgp.
+    let lo_pat = format!("added route prefix={CONNECTED_LOOPBACK} .*source=Some(Bgp)");
+    let link_pat = format!("added route prefix={SUBNET} .*source=Some(Bgp)");
+    let (lo_base, link_base) = (b.count(&lo_pat), b.count(&link_pat));
+    a.provision(&[
+        "--loopback-address",
+        CONNECTED_LOOPBACK,
+        "--redistribute-connected",
+        "bgp",
+    ])
+    .await?;
+    a.wait_connected(CONNECTED_LOOPBACK).await?;
+    b.wait_new(&lo_pat, lo_base, 60).await?;
+    b.assert_quiet(&link_pat, link_base, 5).await?;
+    // Back to the static rule: the static prefix returns, the loopback goes.
+    let removed_pat = format!("removed route prefix={CONNECTED_LOOPBACK} ");
+    let static_pat = format!("added route prefix={REDISTRIBUTE_PREFIX} ");
+    let (removed_base, static_base) = (b.count(&removed_pat), b.count(&static_pat));
+    a.provision(&redistribute()).await?;
+    b.wait_new(&removed_pat, removed_base, 60).await?;
+    b.wait_new(&static_pat, static_base, 60).await?;
+    a.provision(&["--loopback-remove-address", CONNECTED_LOOPBACK])
+        .await
 }
 
 /// `bgp-routes-paging` (#722): `GET /v1/bgp/routes` is paged per instance. 25

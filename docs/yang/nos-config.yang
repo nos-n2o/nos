@@ -10,7 +10,7 @@ module nos-config {
   description
     "NOS configuration tree, generated from the nos-proto schema.";
 
-  revision 2026-12-19 {
+  revision 2026-12-20 {
     description "Generated.";
   }
 
@@ -637,6 +637,7 @@ module nos-config {
           enum "Static";
           enum "Ospf";
           enum "Bgp";
+          enum "Connected";
         }
         description "Redistribute this table's static routes into its BGP, OSPF or OSPFv3 instance.";
       }
