@@ -114,7 +114,26 @@ eth2: neighbor router-a
 
 Here router-a's `eth1` has `mtu 9000` and a switching profile trunking it into `bd1` at `dot1q 100`, and its `eth2` is a member of a port aggregate. A neighbour that sends them also gets `port-vlan-id` and `mac/phy` lines (auto-negotiation, advertised capabilities, MAU type).
 
-REST: the same fields are in `GET /v1/lldp/neighbors`.
+A neighbour that sent LLDP-MED fields also gets a `med` block, before `ttl`:
+
+```
+eth1: neighbor phone-1
+  chassis 02:00:00:00:00:09
+  port eth0
+  med device-type endpoint-class-3, capabilities capabilities,network-policy,power-pd,inventory
+    network-policy voice: vlan 100, tagged, priority 5, dscp 46
+    location elin: 3125550123
+    extended-power pd, source local, priority high, 15.4 W
+    serial-number SN123
+    model-name PhoneX
+  ttl 112s
+```
+
+- Only the lines the neighbour sent appear. A policy with no VLAN shows `vlan unset`; a policy the sender has none for ends with `, unknown`.
+- The location line is `elin`, `civic` or `coordinate`. Power is in watts, from the 0.1 W units on the wire.
+- Text from the neighbour is shown with control characters escaped, so a hostile value cannot forge a line.
+
+REST: the same fields are in `GET /v1/lldp/neighbors`, plus `med` (see [LLDP-MED](#configure-lldp-med)), `null` when the neighbour sent no MED field.
 
 ### Tune the timers and advertise management addresses
 
@@ -185,7 +204,7 @@ One line per LLDP-enabled interface, with the IEEE 802.1AB counters:
 - `rx errors`: frames that failed validation (a missing, misordered or malformed mandatory field).
 - `rx discarded`: every frame in error, plus every frame from a new neighbour refused because the table was full.
 - `tlvs discarded`: optional fields dropped: a malformed or non-IP management address, or one past the fourth in a frame; a malformed or repeated IEEE 802.1/802.3 field, or a VLAN name past the 32nd.
-- `tlvs unrecognized`: fields NOS does not decode: reserved types and the organization-specific fields other than the IEEE 802.1/802.3 ones above (LLDP-MED, DCBX, …).
+- `tlvs unrecognized`: fields NOS does not decode: reserved types and the organization-specific fields other than the IEEE 802.1/802.3 ones above (DCBX, …). LLDP-MED fields are decoded.
 - `ageouts`: neighbours removed because their time to live ran out (not those that sent a shutdown frame).
 - `too many neighbors`: new neighbours refused because the interface already had 32.
 
@@ -210,14 +229,14 @@ $ $C $B/v1/lldp/statistics | jq .
 ]
 ```
 
-### Configure LLDP-MED (configuration only for now)
+### Configure LLDP-MED
 
-LLDP-MED (ANSI/TIA-1057) lets a switch port tell an IP phone which VLAN to use, how much power to expect and where it is. NOS stores and validates this configuration. `nos-lldpd` does not send it yet, so nothing changes on the wire until the transmit step lands (#1572).
+LLDP-MED (ANSI/TIA-1057) lets a switch port tell an IP phone which VLAN to use, how much power to expect and where it is. NOS sends it on an interface that has an `lldp-med-profile`, and decodes what a neighbour sends.
 
 - A profile groups the settings and an interface attaches it with `lldp-med-profile <name>`. One profile can serve many ports.
 - `network-policy <application>` sets `vlan`, `tagged`, `priority` and `dscp` for one application type. At most 8 per profile, one per type: `voice`, `voice-signaling`, `guest-voice`, `guest-voice-signaling`, `softphone-voice`, `video-conferencing`, `streaming-video`, `video-signaling`.
 - `poe` sets the power source, priority and power in units of 0.1 W (154 is 15.4 W, at most 1023). The values are advertised as configured and never measured: NOS has no PoE hardware.
-- `advertise-always` exists for NOS-to-NOS links, where neither side would speak first. What it gates is described with the transmit step.
+- NOS sends the MED fields only after it heard a neighbour that sent an LLDP-MED Capabilities field, then 4 frames one second apart. `advertise-always` skips that wait, for NOS-to-NOS links where neither side would speak first. The last frame (shutdown) never carries MED.
 - The location is per interface, so each jack has its own. It needs an `lldp-med-profile` on the same interface (an empty one is enough). Set any of `elin`, `civic` and `coordinate`.
 
 ```
@@ -284,10 +303,9 @@ Every REST path starts with `/v1/transactions/{tx}/`. The relative CLI forms are
 | tx-interval | `set lldp tx-interval <secs>`; `delete lldp tx-interval` | `lldp/tx-interval-secs` | 1-3600 seconds, default 30 | range; `tx-interval × tx-hold` ≤ 65535 | time between frames, on every interface | the neighbour's `show lldp neighbors` (`ttl`) |
 | tx-hold | `set lldp tx-hold <n>`; `delete lldp tx-hold` | `lldp/tx-hold` | 1-100, default 4 | range; as above | advertised time to live = `tx-interval × tx-hold` | the neighbour's `show lldp neighbors` (`ttl`) |
 | management-address | `set lldp management-address <ip>` adds one; `delete lldp management-address <ip>` removes one | `lldp/management-address`, a list | up to 4 IPv4 or IPv6 addresses, default none | unicast (not unspecified, not multicast), no duplicates, at most 4 | each advertised on every interface, with its interface's ifIndex when one carries it | the neighbour's `show lldp neighbors` (`management`) |
-
-| lldp-med-profile (interface) | `set interface <if> lldp-med-profile <name>`; `delete interface <if> lldp-med-profile` | `interface/<if>/lldp-med-profile` | profile name, default none | the profile exists; physical interface only | none yet (#1572) | `show config` |
-| lldp-location | `set interface <if> lldp-location elin <digits>`, `civic …`, `coordinate …`; `delete interface <if> lldp-location elin` | `interface/<if>/lldp-location` | ELIN, civic address and/or coordinates, default none | needs an `lldp-med-profile` on the interface; ELIN 10-25 digits; civic at most 250 bytes; latitude -90 to 90, longitude -180 to 180 | none yet (#1572) | `show config` |
-| lldp-med-profile | `edit lldp-med-profile <name>`; `delete lldp-med-profile <name>` | `lldp-med-profile/<name>` | `network-policy` (at most 8), `poe`, `advertise-always` | name 1-64 characters, unique; policy and PoE ranges as above | none yet (#1572) | `show config` |
+| lldp-med-profile (interface) | `set interface <if> lldp-med-profile <name>`; `delete interface <if> lldp-med-profile` | `interface/<if>/lldp-med-profile` | profile name, default none | the profile exists; physical interface only | sent when an LLDP-MED neighbour is heard (see LLDP-MED) | `show config` |
+| lldp-location | `set interface <if> lldp-location elin <digits>`, `civic …`, `coordinate …`; `delete interface <if> lldp-location elin` | `interface/<if>/lldp-location` | ELIN, civic address and/or coordinates, default none | needs an `lldp-med-profile` on the interface; ELIN 10-25 digits; civic at most 250 bytes; latitude -90 to 90, longitude -180 to 180 | sent when an LLDP-MED neighbour is heard (see LLDP-MED) | `show config` |
+| lldp-med-profile | `edit lldp-med-profile <name>`; `delete lldp-med-profile <name>` | `lldp-med-profile/<name>` | `network-policy` (at most 8), `poe`, `advertise-always` | name 1-64 characters, unique; policy and PoE ranges as above | sent when an LLDP-MED neighbour is heard (see LLDP-MED) | `show config` |
 | system-description | `set lldp system-description <text>`; `delete lldp system-description` | `lldp/system-description` | text, 1-255 bytes, default `nos` | not empty, at most 255 bytes, no control characters | the System Description field of every frame | the neighbour's `show lldp neighbors detail` (`system-description`) |
 
 `tx-interval`, `tx-hold`, `management-address` and `system-description` are system-wide: they are typed the same way from anywhere in configuration mode.
