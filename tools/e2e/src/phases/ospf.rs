@@ -544,6 +544,7 @@ pub async fn asbr_phase(w: &mut World) -> anyhow::Result<()> {
 /// redistributes one static into BGP and OSPF at once; on router-b eBGP (20)
 /// beats OSPF (110) until `--distance-ebgp 150` makes OSPF win, and restoring
 /// 20 flips it back. Both candidates and their preferences show in `show route`.
+/// #1554: `distance ospf-external` 15 beats eBGP, 180 loses to `ebgp 150`.
 pub async fn admin_distance(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let pat = |src: &str| format!("added route prefix={ASBR_PREFIX} .*source=Some({src})");
@@ -582,13 +583,55 @@ pub async fn admin_distance(w: &mut World) -> anyhow::Result<()> {
         if pref(&shown, "Bgp") != Some(20.into()) {
             bail!("router-b: show route {ASBR_PREFIX} lacks Bgp 20 after the restore");
         }
+
+        // #1554: the OSPF route is external-class, so `distance ospf-external`
+        // (not intra/inter) must move it.
+        log("distance ospf-external 15: the external OSPF route beats eBGP (20)");
+        let ospf2 = b.count(&pat("Ospf"));
+        b.provision(&["--distance-ospf-external", "15"]).await?;
+        b.wait_new(&pat("Ospf"), ospf2, 60).await?;
+        wait_pref(b, &pref, "Ospf", 15).await?;
+
+        log("distance ospf-external 180, ebgp 200: still OSPF, now at 180");
+        b.provision(&["--distance-ospf-external", "180", "--distance-ebgp", "200"])
+            .await?;
+        wait_pref(b, &pref, "Ospf", 180).await?;
+
+        log("distance ebgp 150 (< 180): eBGP wins again");
+        let bgp2 = b.count(&pat("Bgp"));
+        // `provision` replaces the distances, so repeat the 180.
+        b.provision(&["--distance-ospf-external", "180", "--distance-ebgp", "150"])
+            .await?;
+        b.wait_new(&pat("Bgp"), bgp2, 60).await?;
+        wait_pref(b, &pref, "Ospf", 180).await?;
+        wait_pref(b, &pref, "Bgp", 150).await?;
         Ok(())
     }
     .await;
     // Cleanup on every path: the ospf rule goes, the static stays (as `asbr`).
-    let _ = b.provision(&["--distance-ebgp", "20"]).await;
+    let _ = b
+        .provision(&["--distance-ebgp", "20", "--distance-ospf-external", "110"])
+        .await;
     let _ = a.provision(&["--clear-redistribute-to-ospf"]).await;
     res
+}
+
+/// Polls `show route` on `r` (30 s) until `source`'s candidate for
+/// `ASBR_PREFIX` has `want` as preference.
+async fn wait_pref(
+    r: &Router,
+    pref: &dyn Fn(&[serde_json::Value], &str) -> Option<serde_json::Value>,
+    source: &str,
+    want: u8,
+) -> anyhow::Result<()> {
+    for _ in 0..30 {
+        let shown = r.routes_walk("rt1", None).await?;
+        if pref(&shown, source) == Some(want.into()) {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    bail!("router-b: show route {ASBR_PREFIX} never showed {source} at {want}")
 }
 
 /// #1517, RFC 2328 §13.3/§13.6: a new LSA is flooded the moment it is

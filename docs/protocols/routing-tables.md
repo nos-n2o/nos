@@ -354,7 +354,7 @@ Committing a change to a routing table updates it within about a second, with no
 - 0 is rejected at commit.
 - `nos-ribd` reads the distances when it compares candidates, so a change flips the winners at the next resync, with no new push. `show route` shows the new preference.
 - A static route's own `distance` still beats the table's `static` value.
-- Until `nos-bgpd`/`nos-ospfd` fill the route class (#1554), every BGP route counts as eBGP and every OSPF route as `ospf-intra`.
+- `nos-bgpd` marks a route learned from a non-confederation iBGP peer as `ibgp` (a confederation-external peer counts as eBGP). `nos-ospfd` and `nos-ospfv3d` push each route's path class (intra-area, inter-area, external 1/2), which picks the OSPF distance.
 
 ## Configuration reference
 

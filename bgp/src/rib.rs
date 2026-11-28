@@ -1450,7 +1450,7 @@ impl BgpRib {
             .filter_map(|(prefix, route)| {
                 route.next_hop.map(|next_hop| {
                     if self.is_blackhole(*prefix, route) {
-                        return (*prefix, (vec![], None, true, None));
+                        return (*prefix, (vec![], None, true, None, false));
                     }
                     let hops = self
                         .multipaths
@@ -1459,7 +1459,14 @@ impl BgpRib {
                         .unwrap_or_else(|| vec![next_hop]);
                     (
                         *prefix,
-                        (hops, self.backups.get(prefix).copied(), false, route.med),
+                        (
+                            hops,
+                            self.backups.get(prefix).copied(),
+                            false,
+                            route.med,
+                            // Confed-external counts as eBGP for distance.
+                            route.learned_via_ibgp && !route.learned_via_confed,
+                        ),
                     )
                 })
             })
