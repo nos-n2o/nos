@@ -62,6 +62,9 @@ pub struct Engine {
     uptime: u64,
     /// Topology changes per tree (0: the CIST).
     tc: HashMap<u16, Tc>,
+    /// The CIST root vector last logged (MSTP only): root, regional root,
+    /// external and internal cost.
+    cist_vec: Option<(BridgeId, BridgeId, u32, u32)>,
 }
 
 /// One tree's topology-change record.
@@ -88,7 +91,7 @@ fn stp_role(r: Role) -> StpRole {
         Role::Alternate => StpRole::Alternate,
         Role::Backup => StpRole::Backup,
         Role::Disabled => StpRole::Disabled,
-        // replaced in #1551 (StpRole::Master); nothing yields Master until #1550.
+        // replaced in #1551 (StpRole::Master).
         Role::Master => StpRole::Alternate,
     }
 }
@@ -249,9 +252,13 @@ impl Engine {
             counters: vec![StpPortCounters::default(); plan.ports.len()],
             uptime: 0,
             tc: HashMap::new(),
+            cist_vec: None,
         };
+        // 13.10: with MSTP the CIST compares the 7-component vector.
+        e.bridge.set_region_aware(e.mst.is_some());
         // A fresh bridge is its own root; the core only reports changes.
         e.log_root(e.bridge.root_id);
+        e.log_cist_vector();
         let out = e.drain();
         Ok((e, out))
     }
@@ -754,6 +761,7 @@ impl Engine {
         count_rx(&mut self.counters[port], &rx);
         let p = &self.bridge.ports[port];
         let ignored = p.prot.bpdu_filter || p.err_disabled;
+        let mut internal = false;
         let (cist, msti) = match rx {
             Rx::Plain(b) => {
                 if !ignored {
@@ -762,21 +770,21 @@ impl Engine {
                 (b, None)
             }
             Rx::Mst(m) => {
-                let mut p = mst::flat(&m);
-                // ponytail: the CIST bridge is not region-aware until #1550, so
-                // it still sees one summed cost, as before the 7-component vector.
-                p.root_path_cost = p.root_path_cost.saturating_add(p.internal_cost);
-                let flat = Bpdu::Rst(p);
+                // 13.10: the sender's CIST root and external cost are the
+                // "root" components; its regional root only counts when it is
+                // in our region (rcvdInternal, 13.26).
+                let flat = Bpdu::Rst(mst::flat(&m));
                 match self.mst.as_ref().map(|s| mst::mismatch(&s.id, &m.config)) {
                     Some(why) if !ignored => {
                         self.set_edge(port, why.map_or(Edge::Internal, Edge::Boundary));
+                        internal = why.is_none();
                         (flat, why.is_none().then_some(m))
                     }
                     _ => (flat, None),
                 }
             }
         };
-        self.bridge.receive(port, cist);
+        self.bridge.receive_internal(port, cist, internal);
         if let (Some(m), Some(mst)) = (msti, self.mst.as_mut())
             && !self.bridge.ports[port].err_disabled
         {
@@ -914,12 +922,84 @@ impl Engine {
                 }
             }
         }
+        self.sync_cist_roles();
+        self.log_cist_vector();
         self.drain_mst(&mut out, cist_tx);
         let states = self.diff_states();
         if !states.is_empty() {
             out.push(Out::States(states));
         }
         out
+    }
+
+    /// 13.12: tell every MSTI what the CIST made of each port (a boundary
+    /// Root Port is Master there). Runs after every CIST run, so a role that
+    /// changes on a timer follows too; only a changed input re-runs an MSTI.
+    fn sync_cist_roles(&mut self) {
+        let Some(m) = self.mst.as_mut() else { return };
+        for i in 0..self.ports.len() {
+            let want = crate::machines::CistPort {
+                role: self.bridge.ports[i].role,
+                boundary: matches!(m.edge[i], Edge::Boundary(_)),
+                state: self.bridge.port_state(i),
+            };
+            for inst in &mut m.instances {
+                if inst.bridge.ports[i].cist != Some(want) {
+                    inst.bridge
+                        .set_cist_role(i, want.role, want.boundary, want.state);
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn msti_role(&self, id: u16, port: usize) -> Role {
+        let m = self.mst.as_ref().unwrap();
+        m.instances
+            .iter()
+            .find(|i| i.id == id)
+            .unwrap()
+            .bridge
+            .ports[port]
+            .role
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cist_vector(&self) -> Option<(BridgeId, BridgeId, u32, u32)> {
+        self.cist_vec
+    }
+
+    /// The CIST root vector (13.10) as this bridge sees it, logged on change.
+    fn log_cist_vector(&mut self) {
+        if self.mst.is_none() {
+            return;
+        }
+        let b = &self.bridge;
+        let v = match b.root_port.map(|i| &b.ports[i]) {
+            Some(p) if p.info_internal => (
+                b.root_id,
+                p.port_priority.regional_root,
+                p.port_priority.root_path_cost,
+                p.port_priority.internal_cost.saturating_add(p.path_cost),
+            ),
+            Some(p) => (
+                b.root_id,
+                b.id,
+                p.port_priority.root_path_cost.saturating_add(p.path_cost),
+                0,
+            ),
+            None => (b.id, b.id, 0, 0),
+        };
+        if self.cist_vec.replace(v) != Some(v) {
+            info!(
+                root = %identity::show(&v.0),
+                "regional-root" = %identity::show(&v.1),
+                "external-cost" = v.2,
+                "internal-cost" = v.3,
+                "{}",
+                events::CIST_REGIONAL_ROOT_CHANGED
+            );
+        }
     }
 
     /// The MSTI bridges' actions: flushes, logs, and the triggers for one
