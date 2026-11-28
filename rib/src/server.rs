@@ -768,7 +768,7 @@ fn bgp_entry(r: BgpRoute) -> RibEntry {
         backup_interface_id: None,
         backup_tunnel: false,
         distance: None,
-        tag: None,
+        tag: r.tag,
         interfaces: std::collections::BTreeMap::new(),
         class: Some(if r.ibgp {
             RouteClass::Ibgp
@@ -802,7 +802,7 @@ fn ospf_entry(r: OspfRoute) -> RibEntry {
         backup_interface_id: r.backup_interface_id,
         backup_tunnel: r.backup_next_hop.is_none() && r.backup_tunnel.is_some() && !r.discard,
         distance: None,
-        tag: None,
+        tag: r.tag,
         interfaces: std::collections::BTreeMap::new(),
         class: Some(match r.class {
             None | Some(RoutePathClass::IntraArea) => RouteClass::OspfIntra,

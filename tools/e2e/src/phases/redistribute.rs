@@ -139,3 +139,111 @@ pub async fn redistribute_ospf_bgp(w: &mut World) -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// A prefix GoBGP announces that router-a tags locally (an import policy).
+const TAGGED: &str = "203.0.113.0/24";
+/// The Type-5 Link State IDs of `TAGGED` and `BGP_ONLY` (network addresses).
+const TAGGED_LSID: &str = "203.0.113.0";
+const BGP_ONLY_LSID: &str = "198.51.100.0";
+
+/// `redistribute-loop` (#1561): router-a redistributes OSPF into BGP and BGP
+/// into OSPF at once (GoBGP - a - b). A GoBGP route reaches OSPF stamped; a
+/// route already carrying a stamp (tagged locally by an import policy) is
+/// skipped; an OSPF route stamped by router-b is not sent to BGP; a
+/// redistribute policy decides the LSA tag.
+pub async fn redistribute_loop(w: &mut World) -> anyhow::Result<()> {
+    let mut fa = strings(&[
+        "--address",
+        &format!("{IP_A}/24"),
+        "--asn",
+        &ASN_A.to_string(),
+        "--router-id",
+        RID_A,
+        "--remote-as",
+        &ASN_G.to_string(),
+        "--peer",
+        IP_G.s(),
+        "--redistribute-ospf-to-bgp",
+        "--redistribute-bgp-to-ospf",
+    ]);
+    fa.extend(ospf(OSPF_ROUTER_ID));
+    let mut fb = B.base_flags();
+    fb.extend(ospf(OSPF_ROUTER_ID_B));
+    fb.extend(strings(&[
+        "--static-route",
+        ASBR_PREFIX,
+        "--static-gateway",
+        ASBR_GATEWAY.s(),
+        "--redistribute-to-ospf",
+    ]));
+    w.start(A, Some(fa.clone()), &[]).await?;
+    w.start(B, Some(fb.clone()), &[]).await?;
+    start_gobgp(w, &["ipv4-unicast"]).await?;
+    let (a, b) = (w.a()?, w.b()?);
+
+    log("positive control: router-b's static crosses OSPF -> BGP");
+    gobgp_adj_in(w, ASBR_PREFIX, true).await?;
+
+    log("router-a tags TAGGED locally by import policy; GoBGP announces both prefixes");
+    let file = policy_file(
+        "tag-203",
+        &format!(
+            "if this.prefix == {TAGGED}:\n    set this.bgp.tag = {STAMP}\n    accept\nelse:\n    accept\n"
+        ),
+    )?;
+    let mut with_import = fa.clone();
+    with_import.extend(strings(&[
+        "--policy-name",
+        "tag-203",
+        "--policy-source-file",
+        &file,
+        "--import-policy",
+        "tag-203",
+    ]));
+    a.provision_flags(&with_import).await?;
+    let lsa = |lsid: &str| format!("ospf lsa originated lsa_type=5 link_state_id={lsid} ");
+    let before_r3 = a.count(&lsa(TAGGED_LSID));
+    gobgp(w, &["global", "rib", "add", BGP_ONLY, "-a", "ipv4"]).await?;
+    gobgp(w, &["global", "rib", "add", TAGGED, "-a", "ipv4"]).await?;
+
+    log("untagged BGP route -> OSPF external stamped with the default tag");
+    a.wait(&format!("{}.*tag={STAMP}$", lsa(BGP_ONLY_LSID).trim_end()))
+        .await?;
+    b.wait(&format!(
+        "added route prefix={BGP_ONLY} .*source=Some(Ospf)"
+    ))
+    .await?;
+
+    log("locally tagged BGP route is skipped, never reaches OSPF");
+    a.wait(&format!(
+        "skipped already-redistributed route table=rt1 prefix={TAGGED} tag={STAMP} source=Bgp"
+    ))
+    .await?;
+    a.assert_quiet(&lsa(TAGGED_LSID), before_r3, 25).await?;
+
+    log("an OSPF route stamped by router-b is not redistributed into BGP");
+    let mut tagged_b = fb.clone();
+    tagged_b.extend(strings(&["--redistribute-tag", &STAMP.to_string()]));
+    b.provision_flags(&tagged_b).await?;
+    a.wait(&format!(
+        "skipped already-redistributed route table=rt1 prefix={ASBR_PREFIX} tag={STAMP} source=Ospf"
+    ))
+    .await?;
+    gobgp_adj_in(w, ASBR_PREFIX, false).await?;
+
+    log("a redistribute policy decides the LSA tag: TAGGED, untagged now, leaves with tag 7");
+    let file = policy_file("lsa-tag-7", "set this.bgp.tag = 7\naccept\n")?;
+    let mut with_policy = fa.clone();
+    with_policy.extend(strings(&[
+        "--policy-name",
+        "lsa-tag-7",
+        "--policy-source-file",
+        &file,
+        "--redistribute-to-ospf-policy",
+        "lsa-tag-7",
+    ]));
+    a.provision_flags(&with_policy).await?;
+    a.wait(&format!("{}.*tag=7$", lsa(TAGGED_LSID).trim_end()))
+        .await?;
+    Ok(())
+}
