@@ -147,6 +147,7 @@ impl RouteEntry {
             backup_interface_id: None,
             area: Ipv4Addr::UNSPECIFIED,
             egress,
+            tag: None,
         }
     }
 }
@@ -184,6 +185,7 @@ impl RouteEntry {
             backup_interface_id: None,
             area: Ipv4Addr::UNSPECIFIED,
             egress: Vertex::Router(Ipv4Addr::UNSPECIFIED),
+            tag: None,
         }
     }
 
@@ -257,6 +259,9 @@ pub struct RouteEntry {
     /// The vertex this prefix hangs off — what the loop-free test is
     /// evaluated against, since the prefix metric cancels out of it.
     egress: Vertex,
+    /// Route tag of the winning AS-External-LSA (T bit, RFC 5340 A.4.7);
+    /// `None` without one and for intra/inter-area routes (#1561).
+    pub tag: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1368,7 +1373,8 @@ fn collect_external_route(
         } else {
             PathClass::External1
         };
-        let route = route_via(e.prefix, via, e.metric, egress).classed(class, e.metric);
+        let mut route = route_via(e.prefix, via, e.metric, egress).classed(class, e.metric);
+        route.tag = e.route_tag.filter(|&t| t != 0);
         insert_best(out, prefix_key(e.prefix), route);
     }
 }
@@ -1678,6 +1684,30 @@ mod tests {
             ]),
             "fe80::3".parse::<Ipv6Addr>().unwrap()
         );
+    }
+
+    /// #1561: the route tag of the winning external LSA (T bit) is the
+    /// route's tag; absent or 0 means none, and intra-area routes have none.
+    #[test]
+    fn external_route_tag_is_extracted() {
+        let r2 = router_id(2);
+        let t = lsa::LSA_TYPE_AS_EXTERNAL;
+        for (tag, want) in [(None, None), (Some(0), None), (Some(7), Some(7))] {
+            let mut lsas = two_asbrs();
+            let mut l = (*ext_lsa(t, r2, "2001:db8:e::/48", true, 20, 0, None)).clone();
+            if let LsaBody::AsExternal(e) = &mut l.body {
+                e.route_tag = tag;
+            }
+            lsas.push(Arc::new(l));
+            let routes = compute(router_id(1), &lsas);
+            let r = routes
+                .iter()
+                .find(|r| r.prefix.to_string() == "2001:db8:e::/48")
+                .unwrap();
+            assert_eq!(r.tag, want);
+        }
+        let routes = compute(router_id(1), &two_asbrs());
+        assert!(routes.iter().all(|r| r.tag.is_none()));
     }
 
     /// RFC 3101: an NSSA-LSA is an external route inside the NSSA (class

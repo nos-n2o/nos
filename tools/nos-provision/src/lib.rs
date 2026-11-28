@@ -5363,6 +5363,11 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
         ));
     }
 
+    if args.ospfv3_instance.is_none()
+        && (args.ospfv3_extended_lsa || args.ospfv3_extended_lsa_sparse)
+    {
+        bail!("--ospfv3-extended-lsa and --ospfv3-extended-lsa-sparse require --ospfv3-instance");
+    }
     if let Some(name) = args.ospfv3_instance.clone() {
         let router_id = args
             .ospfv3_router_id
@@ -6904,6 +6909,7 @@ mod tests {
         ]
         .concat())
         .contains("mutually exclusive"));
+        assert!(err(&["--ospfv3-extended-lsa"]).contains("require --ospfv3-instance"));
     }
 
     #[test]

@@ -2399,7 +2399,10 @@ pub struct LinkManager {
     /// `Ospfv3Request::RedistributeRoutes`, and what passes
     /// `redistribute_policy` (re-derived on every update and resync). A
     /// non-empty filtered set makes this router an ASBR.
-    redistribute_raw: Mutex<HashSet<Ipv6Net>>,
+    redistribute_raw: Mutex<HashMap<Ipv6Net, u32>>,
+    /// Route tag (T bit, 0 = none) of each prefix in `redistribute_filtered`:
+    /// the pushed stamp after the policy's `set this.bgp.tag` (#1561).
+    redistribute_tags: Mutex<HashMap<Ipv6Net, u32>>,
     redistribute_filtered: Mutex<HashSet<Ipv6Net>>,
     redistribute_policy: Mutex<Arc<CompiledPolicy>>,
     /// Link State IDs of prefix-keyed LSAs (Inter-Area-Prefix,
@@ -2867,7 +2870,8 @@ impl LinkManager {
             })),
             route_changed,
             reoriginate,
-            redistribute_raw: Mutex::new(HashSet::new()),
+            redistribute_raw: Mutex::new(HashMap::new()),
+            redistribute_tags: Mutex::new(HashMap::new()),
             redistribute_filtered: Mutex::new(HashSet::new()),
             redistribute_policy: Mutex::new(Arc::new(nos_rpl::ACCEPT_ALL.clone())),
             lsids: Mutex::new(Lsids::default()),
@@ -3754,6 +3758,8 @@ impl LinkManager {
             .iter()
             .copied()
             .collect();
+        let tags = self.redistribute_tags.lock().await.clone();
+        let tag_of = |p: &Ipv6Net| tags.get(p).copied();
         let types = self.lsa_types();
         let metric = if self.originate_lsinfinity.load(Ordering::Relaxed) {
             0x00FF_FFFF
@@ -3777,7 +3783,7 @@ impl LinkManager {
                         prefix_options: 0,
                         prefix,
                         forwarding_address: None,
-                        route_tag: None,
+                        route_tag: tag_of(&prefix),
                         referenced_ls_type: 0,
                         referenced_link_state_id: None,
                     },
@@ -3808,18 +3814,21 @@ impl LinkManager {
             } else {
                 lsa::PREFIX_OPT_P
             };
-            let mut nssa_lsas: Vec<(Ipv6Net, u32, u8, Option<Ipv6Addr>)> = redistributed
-                .iter()
-                .map(|&p| (p, metric, options, fa))
-                .collect();
+            // (prefix, metric, prefix options, forwarding address, route tag)
+            #[allow(clippy::type_complexity, reason = "a local tuple, read once below")]
+            let mut nssa_lsas: Vec<(Ipv6Net, u32, u8, Option<Ipv6Addr>, Option<u32>)> =
+                redistributed
+                    .iter()
+                    .map(|&p| (p, metric, options, fa, tag_of(&p)))
+                    .collect();
             if abr && cfg.default_originate {
                 let cost = stub_areas.get(area_id).map_or(1, |&(_, cost)| cost);
-                nssa_lsas.push((Ipv6Net::default(), cost, 0, None));
+                nssa_lsas.push((Ipv6Net::default(), cost, 0, None, None));
             }
             let lsdb = self.lsdb_for(*area_id).await;
             let mut lsdb = lsdb.lock().await;
             let done = done.areas.entry(*area_id).or_default();
-            for (prefix, metric, prefix_options, forwarding_address) in nssa_lsas {
+            for (prefix, metric, prefix_options, forwarding_address, route_tag) in nssa_lsas {
                 let lsid = self.lsid(lsa::LSA_TYPE_NSSA, prefix).await;
                 done.insert(install_self_originated(
                     &mut lsdb,
@@ -3832,7 +3841,7 @@ impl LinkManager {
                         prefix_options,
                         prefix,
                         forwarding_address,
-                        route_tag: None,
+                        route_tag,
                         referenced_ls_type: 0,
                         referenced_link_state_id: None,
                     }),
@@ -3860,9 +3869,14 @@ impl LinkManager {
             };
             match update {
                 RedistributeUpdate::Full(routes) => {
-                    *raw = routes.into_iter().filter_map(|r| v6(r.prefix)).collect();
+                    *raw = routes
+                        .into_iter()
+                        .filter_map(|r| Some((v6(r.prefix)?, r.tag.unwrap_or(0))))
+                        .collect();
                 }
-                RedistributeUpdate::Add(route) => raw.extend(v6(route.prefix)),
+                RedistributeUpdate::Add(route) => {
+                    raw.extend(v6(route.prefix).map(|p| (p, route.tag.unwrap_or(0))));
+                }
                 RedistributeUpdate::Remove(prefix) => {
                     if let Some(p) = v6(prefix) {
                         raw.remove(&p);
@@ -3888,10 +3902,18 @@ impl LinkManager {
         let policy = Arc::clone(&*self.redistribute_policy.lock().await);
         let raw = self.redistribute_raw.lock().await.clone();
         let ipv4 = self.ipv4_af();
-        *self.redistribute_filtered.lock().await = raw
-            .into_iter()
-            .filter(|&p| passes_redistribute_policy(p, &policy, ipv4))
-            .collect();
+        let mut filtered = HashSet::new();
+        let mut tags = HashMap::new();
+        for (p, stamp) in raw {
+            if let Some(tag) = passes_redistribute_policy(p, stamp, &policy, ipv4) {
+                filtered.insert(p);
+                if tag != 0 {
+                    tags.insert(p, tag);
+                }
+            }
+        }
+        *self.redistribute_tags.lock().await = tags;
+        *self.redistribute_filtered.lock().await = filtered;
     }
 
     /// One origination tick: every pass, then RFC 2328 §13.4/§14.1 — every
@@ -4931,14 +4953,19 @@ fn withdraw_undesired(lsdb: &mut Lsdb, local_router_id: Ipv4Addr, desired: &Hash
 /// Evaluates `prefix` against a redistribute `policy` —
 /// `ospf::link::originate::passes_redistribute_policy` with an IPv6 prefix: a
 /// redistribute policy has no `this.bgp.*` to read, so those are empty.
-fn passes_redistribute_policy(prefix: Ipv6Net, policy: &CompiledPolicy, ipv4: bool) -> bool {
+fn passes_redistribute_policy(
+    prefix: Ipv6Net,
+    tag: u32,
+    policy: &CompiledPolicy,
+    ipv4: bool,
+) -> Option<u32> {
     let input = nos_rpl::Input {
         prefix: match lsa::shadow_to_v4_net(prefix).filter(|_| ipv4) {
             Some(v4) => IpNet::V4(v4),
             None => IpNet::V6(prefix),
         },
         bgp: nos_rpl::BgpInput {
-            tag: 0,
+            tag,
             origin: nos_rpl::Origin::Igp,
             as_path: &[],
             as_path_segments: &[],
@@ -4961,10 +4988,10 @@ fn passes_redistribute_policy(prefix: Ipv6Net, policy: &CompiledPolicy, ipv4: bo
             otc: None,
         },
     };
-    matches!(
-        nos_rpl::vm::run(policy, &input),
-        nos_rpl::Verdict::Accept { .. }
-    )
+    match nos_rpl::vm::run(policy, &input) {
+        nos_rpl::Verdict::Accept { tag, .. } => Some(tag),
+        nos_rpl::Verdict::Reject => None,
+    }
 }
 
 fn diff_links(
@@ -6489,6 +6516,52 @@ pub(crate) mod tests {
             age_of(&as_lsdb, lsa::LSA_TYPE_AS_EXTERNAL, id1, me),
             Some(lsa::MAX_AGE)
         );
+    }
+
+    /// #1561: the pushed stamp is the AS-External-LSA's route tag (T bit),
+    /// a policy's `set this.bgp.tag` replaces it, no stamp keeps it off.
+    #[tokio::test]
+    async fn redistribute_stamp_becomes_the_route_tag() {
+        use nos_proto::{RedistributeUpdate, RedistributedRoute};
+        let manager = LinkManager::new(1, None, nos_ospf_common::boot::BootCounter::in_memory());
+        let me = Ipv4Addr::new(1, 1, 1, 1);
+        let prefix = ext_prefix(1);
+        let tag_of = |m: &LinkManager| {
+            let lsdb = m.as_lsdb.clone();
+            async move {
+                let lsdb = lsdb.lock().await;
+                let l = lsdb
+                    .headers()
+                    .into_iter()
+                    .filter(|h| h.advertising_router == me && h.age < lsa::MAX_AGE)
+                    .find_map(|h| lsdb.get(&h.key()))
+                    .unwrap();
+                let LsaBody::AsExternal(e) = &l.body else {
+                    panic!()
+                };
+                e.route_tag
+            }
+        };
+        let route = |tag| RedistributedRoute {
+            prefix: prefix.into(),
+            gateway: Ipv6Addr::UNSPECIFIED.into(),
+            tag,
+        };
+        manager
+            .apply_redistribute_update(RedistributeUpdate::Full(vec![route(None)]))
+            .await;
+        manager.originate_all(me).await;
+        assert_eq!(tag_of(&manager).await, None);
+        manager
+            .apply_redistribute_update(RedistributeUpdate::Full(vec![route(Some(0x4E4F_5300))]))
+            .await;
+        manager.originate_all(me).await;
+        assert_eq!(tag_of(&manager).await, Some(0x4E4F_5300));
+        let policy =
+            nos_rpl::compile("set this.bgp.tag = 7\naccept\n", &nos_rpl::Symbols::EMPTY).unwrap();
+        manager.set_redistribute_policy(Arc::new(policy)).await;
+        manager.originate_all(me).await;
+        assert_eq!(tag_of(&manager).await, Some(7));
     }
 
     #[tokio::test]

@@ -1017,7 +1017,11 @@ pub struct LinkManager {
     /// `forwarding_address = 0.0.0.0`, so a redistributed route's own next-hop
     /// always comes from SPF's own computed next-hop to the ASBR, never from
     /// the raw route's gateway (see `AsExternalLsaBody`'s doc comment).
-    redistribute_raw: Mutex<HashSet<Ipv4Net>>,
+    redistribute_raw: Mutex<HashMap<Ipv4Net, u32>>,
+    /// The external route tag (0 = none) of each prefix in `redistribute_filtered`:
+    /// the stamp `nos-ribd` pushed, after the redistribute policy's `set
+    /// this.bgp.tag` (#1561). Absent = 0.
+    redistribute_tags: Mutex<HashMap<Ipv4Net, u32>>,
     /// Policy-filtered set actually originated as Type-5 LSAs. Recomputed by
     /// `set_redistribute_policy`, called every resync from `reconcile.rs`,
     /// mirroring `bgp::BgpRib::set_redistribute_policy`'s "called
@@ -1204,7 +1208,8 @@ impl LinkManager {
             age_multiplier,
             dbd_max_headers,
             boots,
-            redistribute_raw: Mutex::new(HashSet::new()),
+            redistribute_raw: Mutex::new(HashMap::new()),
+            redistribute_tags: Mutex::new(HashMap::new()),
             redistribute_filtered: Mutex::new(HashSet::new()),
             redistribute_metric: Mutex::new((spf::DEFAULT_EXTERNAL_METRIC, false)),
             shutting_down: AtomicBool::new(false),

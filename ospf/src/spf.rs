@@ -104,6 +104,9 @@ pub struct RouteEntry {
     pub labels: BTreeMap<Ipv4Addr, Vec<u32>>,
     /// The Prefix-SID those labels come from.
     pub sid: Option<PrefixSid>,
+    /// External route tag of the winning E1/E2 LSA (RFC 2328 A.4.5); `None`
+    /// for a tag of 0 and for intra/inter-area routes (#1561).
+    pub tag: Option<u32>,
 }
 
 /// RFC 2328 §11: intra-area beats inter-area beats Type 1 beats Type 2
@@ -193,6 +196,7 @@ impl RouteEntry {
             area: Ipv4Addr::UNSPECIFIED,
             labels: BTreeMap::new(),
             sid: None,
+            tag: None,
         }
     }
 }
@@ -1398,6 +1402,7 @@ fn collect_network_routes(
                 area: Ipv4Addr::UNSPECIFIED,
                 labels: BTreeMap::new(),
                 sid: None,
+                tag: None,
             },
         );
     }
@@ -1449,6 +1454,7 @@ fn collect_stub_routes(
                     area: Ipv4Addr::UNSPECIFIED,
                     labels: BTreeMap::new(),
                     sid: None,
+                    tag: None,
                 },
             );
         }
@@ -1508,6 +1514,7 @@ fn collect_intra_area_stub_routes(
                     area: Ipv4Addr::UNSPECIFIED,
                     labels: BTreeMap::new(),
                     sid: None,
+                    tag: None,
                 },
             );
         }
@@ -1554,6 +1561,7 @@ fn collect_summary_routes(
                 area: Ipv4Addr::UNSPECIFIED,
                 labels: BTreeMap::new(),
                 sid: None,
+                tag: None,
             },
         );
     }
@@ -1652,6 +1660,7 @@ fn collect_external_routes(
                 area: Ipv4Addr::UNSPECIFIED,
                 labels: BTreeMap::new(),
                 sid: None,
+                tag: (ext.external_route_tag != 0).then_some(ext.external_route_tag),
             },
         );
     }
@@ -2084,6 +2093,7 @@ mod tests {
             area: Ipv4Addr::UNSPECIFIED,
             labels: BTreeMap::new(),
             sid: None,
+            tag: None,
         };
         let applied = |metric, class| {
             let mut r = backbone(metric, class);
@@ -2349,6 +2359,38 @@ mod tests {
         assert_eq!(routes[0].prefix, "192.0.2.0/24".parse().unwrap());
         assert_eq!(routes[0].next_hops, vec![addr(10, 0, 0, 2)]);
         assert_eq!(routes[0].metric, 5 + DEFAULT_EXTERNAL_METRIC);
+    }
+
+    /// #1561: the External Route Tag of the winning E1/E2 LSA is the route's
+    /// tag; tag 0 and an internal route have none.
+    #[test]
+    fn external_route_tag_is_extracted() {
+        let root = router_id(1);
+        let asbr = router_id(2);
+        let root_lsa = router_lsa(root, vec![p2p(asbr, addr(10, 0, 0, 1), 5)]);
+        let asbr_lsa = router_lsa(asbr, vec![p2p(root, addr(10, 0, 0, 2), 5)]);
+        for (tag, want) in [(0, None), (0x4E4F_5300, Some(0x4E4F_5300))] {
+            for e2 in [false, true] {
+                let mut l =
+                    (*as_external_lsa(addr(192, 0, 2, 0), addr(255, 255, 255, 0), asbr)).clone();
+                if let LsaBody::AsExternal(e) = &mut l.body {
+                    e.external_route_tag = tag;
+                    e.e_type2 = e2;
+                }
+                let routes = compute(root, &[root_lsa.clone(), asbr_lsa.clone(), Arc::new(l)]);
+                assert_eq!(routes[0].tag, want, "e2={e2}");
+            }
+        }
+        // The ASBR's stub (intra-area) route carries none.
+        let stub_lsa = router_lsa(
+            asbr,
+            vec![
+                p2p(root, addr(10, 0, 0, 2), 5),
+                stub(addr(10, 9, 0, 0), addr(255, 255, 255, 0), 1),
+            ],
+        );
+        let routes = compute(root, &[root_lsa, stub_lsa]);
+        assert!(routes.iter().all(|r| r.tag.is_none()));
     }
 
     fn type7(prefix: Ipv4Addr, asbr: Ipv4Addr, p_bit: bool, fa: Ipv4Addr) -> Arc<Lsa> {
