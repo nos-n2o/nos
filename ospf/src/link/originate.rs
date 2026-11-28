@@ -934,21 +934,20 @@ impl LinkManager {
             if !area.stub {
                 type5.extend(translated.iter().map(|&(p, m, e)| (p, (m, e, 0))));
                 type5.extend(redistributed.iter().map(|&p| {
-                    (p, (ext_metric, ext_type2, tags.get(&p).copied().unwrap_or(0)))
+                    (
+                        p,
+                        (ext_metric, ext_type2, tags.get(&p).copied().unwrap_or(0)),
+                    )
                 }));
             } else if area.nssa {
                 // RFC 3101 §2.4: an ABR clears the P-bit, since it originates
                 // the Type-5 for the same prefix itself.
                 let options = if abr { 0 } else { lsa::OPTION_P };
                 let fa = self.nssa_forwarding_address(*area_id).await;
-                type7.extend(
-                    redistributed
-                        .iter()
-                        .map(|&p| {
-                            let tag = tags.get(&p).copied().unwrap_or(0);
-                            (p, (options, ext_metric, fa, ext_type2, tag))
-                        }),
-                );
+                type7.extend(redistributed.iter().map(|&p| {
+                    let tag = tags.get(&p).copied().unwrap_or(0);
+                    (p, (options, ext_metric, fa, ext_type2, tag))
+                }));
                 if abr && area.nssa_default_originate {
                     type7.insert(
                         Ipv4Net::default(),

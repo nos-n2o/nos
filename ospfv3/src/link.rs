@@ -3792,10 +3792,13 @@ impl LinkManager {
             } else {
                 lsa::PREFIX_OPT_P
             };
-            let mut nssa_lsas: Vec<(Ipv6Net, u32, u8, Option<Ipv6Addr>, Option<u32>)> = redistributed
-                .iter()
-                .map(|&p| (p, metric, options, fa, tag_of(&p)))
-                .collect();
+            // (prefix, metric, prefix options, forwarding address, route tag)
+            #[allow(clippy::type_complexity, reason = "a local tuple, read once below")]
+            let mut nssa_lsas: Vec<(Ipv6Net, u32, u8, Option<Ipv6Addr>, Option<u32>)> =
+                redistributed
+                    .iter()
+                    .map(|&p| (p, metric, options, fa, tag_of(&p)))
+                    .collect();
             if abr && cfg.default_originate {
                 let cost = stub_areas.get(area_id).map_or(1, |&(_, cost)| cost);
                 nssa_lsas.push((Ipv6Net::default(), cost, 0, None, None));

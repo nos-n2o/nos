@@ -223,20 +223,20 @@ async fn wait_retry(
     }
 }
 
-/// Builds the `prefix -> gateway` map a set of routes reduces to, for
+/// Builds the `prefix -> (gateway, tag)` map a set of routes reduces to, for
 /// diffing purposes.
-fn build_last_sent(routes: &[RedistributedRoute]) -> HashMap<IpNet, IpAddr> {
-    routes.iter().map(|r| (r.prefix, r.gateway)).collect()
+fn build_last_sent(routes: &[RedistributedRoute]) -> HashMap<IpNet, (IpAddr, Option<u32>)> {
+    routes.iter().map(|r| (r.prefix, (r.gateway, r.tag))).collect()
 }
 
 /// Computes the minimal `RedistributeUpdate`s needed to bring `last_sent`
 /// (what the peer connection was last told) up to `new_routes`: an `Add`
-/// for every prefix that's new or whose gateway changed, a `Remove` for
+/// for every prefix that's new or whose gateway or tag changed, a `Remove` for
 /// every prefix `last_sent` had that `new_routes` no longer does. Pure and
 /// unit-tested directly — the surrounding connection/reconnect machinery
 /// isn't.
 fn diff_routes(
-    last_sent: &HashMap<IpNet, IpAddr>,
+    last_sent: &HashMap<IpNet, (IpAddr, Option<u32>)>,
     new_routes: &[RedistributedRoute],
 ) -> Vec<RedistributeUpdate> {
     let mut updates = Vec::new();
@@ -244,7 +244,7 @@ fn diff_routes(
 
     for route in new_routes {
         match last_sent.get(&route.prefix) {
-            Some(gateway) if *gateway == route.gateway => {}
+            Some(sent) if *sent == (route.gateway, route.tag) => {}
             _ => updates.push(RedistributeUpdate::Add(route.clone())),
         }
     }
@@ -305,6 +305,19 @@ mod tests {
         assert_eq!(
             diff_routes(&last_sent, &new),
             vec![RedistributeUpdate::Add(route("10.0.0.0/24", "10.0.0.2"))]
+        );
+    }
+
+    /// #1561: a tag-only change is re-sent (the LSA/local tag follows).
+    #[test]
+    fn diff_changed_tag_is_add() {
+        let old = vec![route("10.0.0.0/24", "10.0.0.1")];
+        let last_sent = build_last_sent(&old);
+        let mut tagged = route("10.0.0.0/24", "10.0.0.1");
+        tagged.tag = Some(7);
+        assert_eq!(
+            diff_routes(&last_sent, std::slice::from_ref(&tagged)),
+            vec![RedistributeUpdate::Add(tagged)]
         );
     }
 

@@ -25,6 +25,13 @@ There is an external query API: `server.rs` serves `nos_proto::rib::{RibRequest,
 - `RibEntry.class` (`RouteClass`) is set by the push (`BgpRoute.ibgp`, `OspfRoute.class`); `None` derives it from the source (BGP = eBGP, OSPF = intra).
 - `refresh_ospf` picks among owners by `(discard, distance, metric, owner)`.
 
+## Redistribution loop filter (#1561)
+
+- `reconcile::stamp_set(table)` is every rule's `effective_tag` plus `REDISTRIBUTE_TAG_DEFAULT`, recomputed from the live config at each resync.
+- `RibEntry.tag` is set for `Ospf` entries (`OspfRoute.tag`) and `Bgp` entries (`BgpRoute.tag`, the local tag after the import policy). `Rib::bgp_routes()` and `Rib::ospf_routes()` return every candidate.
+- `compute_redistribute_target` (`from ospf`) and `compute_redistribute_targets_ospf` (`from bgp`) drop a candidate with a tag in the stamp set; `skipped_candidates` lists them and `log_skipped` logs each new one once.
+- With no `from ospf` or `from bgp` rule, output is the same as before (the static and connected rules only add their explicit tag).
+
 ## Static variants (#1523)
 
 - `RibEntry.distance` is a static's own preference (`RibEntry::preference`, then the source default as a tie-break, so a static wins a tie); `tag` and `interfaces` ride along, all part of entry equality.

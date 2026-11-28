@@ -2371,8 +2371,8 @@ mod tests {
         let asbr_lsa = router_lsa(asbr, vec![p2p(root, addr(10, 0, 0, 2), 5)]);
         for (tag, want) in [(0, None), (0x4E4F_5300, Some(0x4E4F_5300))] {
             for e2 in [false, true] {
-                let mut l = (*as_external_lsa(addr(192, 0, 2, 0), addr(255, 255, 255, 0), asbr))
-                    .clone();
+                let mut l =
+                    (*as_external_lsa(addr(192, 0, 2, 0), addr(255, 255, 255, 0), asbr)).clone();
                 if let LsaBody::AsExternal(e) = &mut l.body {
                     e.external_route_tag = tag;
                     e.e_type2 = e2;

@@ -380,7 +380,7 @@ mod tests {
                         10,
                         vec![],
                         RoutePathClass::IntraArea,
-                    None,
+                        None,
                     ),
                 )
             })
@@ -437,7 +437,10 @@ mod tests {
     #[test]
     fn discard_route_is_pushed_then_removed() {
         let p: IpNet = "10.9.0.0/16".parse().unwrap();
-        let with = HashMap::from([(p, (Vec::new(), None, 5, vec![], RoutePathClass::IntraArea, None))]);
+        let with = HashMap::from([(
+            p,
+            (Vec::new(), None, 5, vec![], RoutePathClass::IntraArea, None),
+        )]);
         assert_eq!(
             diff_routes(&HashMap::new(), &with),
             vec![OspfRouteUpdate::Add(OspfRoute {
@@ -498,8 +501,10 @@ mod tests {
         let gw: IpAddr = "10.0.0.1".parse().unwrap();
         let bk: IpAddr = "10.0.9.9".parse().unwrap();
         let p: IpNet = "10.0.0.0/24".parse().unwrap();
-        let last_sent =
-            HashMap::from([(p, (vec![gw], None, 10, vec![], RoutePathClass::IntraArea, None))]);
+        let last_sent = HashMap::from([(
+            p,
+            (vec![gw], None, 10, vec![], RoutePathClass::IntraArea, None),
+        )]);
         let new_routes = HashMap::from([(
             p,
             (
@@ -508,7 +513,7 @@ mod tests {
                 10,
                 vec![],
                 RoutePathClass::IntraArea,
-            None,
+                None,
             ),
         )]);
         assert_eq!(
@@ -541,7 +546,7 @@ mod tests {
                 10,
                 vec![],
                 RoutePathClass::IntraArea,
-            None,
+                None,
             ),
         );
         assert_eq!(route.backup_next_hop, None);
@@ -552,10 +557,21 @@ mod tests {
     fn diff_ecmp_set_change_is_add_carrying_every_hop() {
         let p: IpNet = "10.0.0.0/24".parse().unwrap();
         let (a, b): (IpAddr, IpAddr) = ("10.0.0.1".parse().unwrap(), "10.0.1.1".parse().unwrap());
-        let last_sent =
-            HashMap::from([(p, (vec![a], None, 10, vec![], RoutePathClass::IntraArea, None))]);
-        let new_routes =
-            HashMap::from([(p, (vec![a, b], None, 10, vec![], RoutePathClass::IntraArea, None))]);
+        let last_sent = HashMap::from([(
+            p,
+            (vec![a], None, 10, vec![], RoutePathClass::IntraArea, None),
+        )]);
+        let new_routes = HashMap::from([(
+            p,
+            (
+                vec![a, b],
+                None,
+                10,
+                vec![],
+                RoutePathClass::IntraArea,
+                None,
+            ),
+        )]);
         assert_eq!(
             diff_routes(&last_sent, &new_routes),
             vec![OspfRouteUpdate::Add(OspfRoute {
@@ -772,7 +788,7 @@ mod tests {
                 10,
                 vec![vec![16001]],
                 RoutePathClass::IntraArea,
-            None,
+                None,
             ),
         )]);
         let new = HashMap::from([(
@@ -783,7 +799,7 @@ mod tests {
                 10,
                 vec![vec![17001]],
                 RoutePathClass::IntraArea,
-            None,
+                None,
             ),
         )]);
         let [OspfRouteUpdate::Add(r)] = &diff_routes(&old, &new)[..] else {

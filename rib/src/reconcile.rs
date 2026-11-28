@@ -900,9 +900,11 @@ fn skipped_candidates(
 static LOGGED_SKIPS: std::sync::Mutex<Skipped> = std::sync::Mutex::new(Skipped::new());
 
 fn log_skipped(table: &str, now: Skipped) {
-    let mut logged = LOGGED_SKIPS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut logged = LOGGED_SKIPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     for (prefix, tag, source) in now.difference(&logged) {
-        info!(table = %table, %prefix, tag, source, "skipped already-redistributed route");
+        info!(table = %table, %prefix, tag, source = %source, "skipped already-redistributed route");
     }
     *logged = now;
 }
@@ -1756,7 +1758,11 @@ mod tests {
         ];
         let cfg = cfg_with_table(table_with(vec![rule(S::Bgp, T::Ospf, None)]));
         let t = compute_redistribute_targets_ospf(&cfg, "rt1", &HashMap::new(), &bgp, T::Ospf);
-        let mut got: Vec<_> = t[0].routes.iter().map(|r| (r.prefix.to_string(), r.tag)).collect();
+        let mut got: Vec<_> = t[0]
+            .routes
+            .iter()
+            .map(|r| (r.prefix.to_string(), r.tag))
+            .collect();
         got.sort();
         assert_eq!(
             got,

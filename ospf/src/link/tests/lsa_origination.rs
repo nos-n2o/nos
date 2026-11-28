@@ -801,7 +801,9 @@ async fn redistribute_stamp_becomes_the_external_route_tag() {
     manager
         .apply_redistribute_update(RedistributeUpdate::Full(vec![route(None)]))
         .await;
-    manager.set_redistribute_policy(nos_rpl::ACCEPT_ALL.clone().into()).await;
+    manager
+        .set_redistribute_policy(nos_rpl::ACCEPT_ALL.clone().into())
+        .await;
     manager.originate_as_external_lsas(router_id).await;
     assert_eq!(tag_of().await, 0);
     let age = || async {
@@ -813,13 +815,15 @@ async fn redistribute_stamp_becomes_the_external_route_tag() {
     manager
         .apply_redistribute_update(RedistributeUpdate::Full(vec![route(Some(0x4E4F_5300))]))
         .await;
-    manager.set_redistribute_policy(nos_rpl::ACCEPT_ALL.clone().into()).await;
+    manager
+        .set_redistribute_policy(nos_rpl::ACCEPT_ALL.clone().into())
+        .await;
     age().await;
     manager.originate_as_external_lsas(router_id).await;
     assert_eq!(tag_of().await, 0x4E4F_5300);
     // A policy rewrites it.
-    let policy = nos_rpl::compile("set this.bgp.tag = 7\naccept\n", &nos_rpl::Symbols::EMPTY)
-        .unwrap();
+    let policy =
+        nos_rpl::compile("set this.bgp.tag = 7\naccept\n", &nos_rpl::Symbols::EMPTY).unwrap();
     manager.set_redistribute_policy(Arc::new(policy)).await;
     age().await;
     manager.originate_as_external_lsas(router_id).await;

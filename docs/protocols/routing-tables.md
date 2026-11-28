@@ -203,7 +203,7 @@ lab-1(rd3)> set routing-table rt1 redistribute ospf
 lab-1(rd3)> set routing-table rt1 redistribute ospfv3 policy v6-only
 ```
 
-**Other sources and route tags.** A rule can also read from `ospf` or `bgp` (`from ospf`, `from bgp`) and carry a `tag`. `from ospf to bgp` works (#1560). `from bgp` has no effect until #1561.
+**Other sources and route tags.** A rule can also read from `ospf` or `bgp` (`from ospf`, `from bgp`) and carry a `tag`. `from ospf to bgp` (#1560) and `from bgp to ospf`/`ospfv3` (#1561) work.
 
 - Allowed pairs: `ospf` to `bgp`, `bgp` to `ospf`, `bgp` to `ospfv3`.
 - Refused: `ospf` to `ospf`, `ospf` to `ospfv3` (it mixes v2 and v3), `bgp` to `bgp`.
@@ -213,8 +213,13 @@ lab-1(rd3)> set routing-table rt1 redistribute ospfv3 policy v6-only
 - `from connected` redistributes the prefixes of the table's interfaces into the target. It needs no static routing instance. Loopback prefixes (/32, /128) are included. IPv6 link-local prefixes (`fe80::/10`) are never redistributed. `to ospfv3` gets the IPv6 prefixes only. Setting `from connected` on a target replaces the `from static` rule of that target (and the other way round): one source per target.
 - The tag is local: it never goes in a BGP update. It stays on the OSPF external LSA and in the IPC between the daemons. An OSPF to BGP to OSPF path can therefore stamp one extra LSA, but the loop ends. An import policy that drops the tag removes this case.
 - `from ospf to bgp`: `nos-ribd` sends every OSPF route of the table to `nos-bgpd`, also an OSPF route that lost to a static or connected route. `nos-bgpd` originates each prefix with the tag as a local route tag. Routes learned from BGP are not sent back. `nos-ribd` forwards OSPF routes on its 10 s resync tick, so a new OSPF route can take up to 10 s to reach BGP.
+- `from bgp to ospf` (or `ospfv3`, IPv6 only): `nos-ribd` sends the peer-learned best routes of `nos-bgpd` (never a route that `nos-bgpd` redistributed itself). Each route becomes an AS-external LSA with the rule's tag as External Route Tag (RFC 2328 A.4.5; RFC 5340 A.4.7, T bit). A routing policy on the rule can set another LSA tag with `set this.bgp.tag`; the LSA tag is 0 (no tag) if the policy sets 0.
+- Loop rule: a route is redistributed at most once. A rule with `from ospf` or `from bgp` skips a candidate whose tag is in the stamp set (the tag of every rule of the table, plus the default). An OSPF route carries its External Route Tag. A BGP route carries its local route tag (set by an import policy). Each skip logs `skipped already-redistributed route` once per change.
+- Stamp sets must be the same on all routers of the network. To stop a router from re-injecting a prefix that another redistributor already took, set the stamp as tag with an import policy on that session (`set this.bgp.tag = <stamp>`). To let a route pass on purpose (transit), use a redistribute policy that sets a tag outside the stamp set.
+- A static or connected rule with an explicit `tag` stamps its OSPF external LSAs and its BGP local tag with it. Without a `tag` it stamps nothing (tag 0).
+- Limit: an OSPF route that router A sends to BGP can come back to router B over BGP without a tag. If B has `from bgp to ospf`, B originates one extra LSA with the stamp. Every `from ospf` rule skips it, so the loop ends.
 - Check the tag with `GET /v1/bgp/routes` (field `tag`). It is not on any BGP wire: GoBGP or another peer sees no extra attribute.
-- A routing policy sees the tag as its initial route tag and can change it. A policy that sets a tag outside the stamp set disables loop prevention for the OSPF leg of those routes.
+- A routing policy sees the tag as its initial route tag and can change it. A policy that sets a tag outside the stamp set disables loop prevention for those routes. For `to ospf` the policy tag is the LSA tag, `GET /v1/routes/<table>` shows it as `tag` on the OSPF route of a router that learns the LSA, and the origination log line has `tag=<n>`.
 
 Redistribution into BGP is only half of advertising a route: the peer-group's `export-policy` must also let it out, and it defaults to `deny-all`. See the BGP guide.
 
