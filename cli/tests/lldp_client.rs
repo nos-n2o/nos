@@ -20,6 +20,61 @@ fn sample() -> LldpNeighbor {
     }
 }
 
+fn sample_med() -> LldpNeighbor {
+    use nos_proto::lldp::{
+        LldpMed, LldpMedInventory, LldpMedLocation, LldpMedPolicy, LldpMedPower,
+    };
+    LldpNeighbor {
+        med: Some(LldpMed {
+            device_type: "endpoint-class-3".to_string(),
+            capabilities: vec!["capabilities".to_string(), "inventory".to_string()],
+            policies: vec![LldpMedPolicy {
+                app_type: "voice".to_string(),
+                vlan: Some(100),
+                tagged: true,
+                unknown: false,
+                priority: 5,
+                dscp: 46,
+            }],
+            locations: vec![LldpMedLocation {
+                format: "elin".to_string(),
+                text: "911".to_string(),
+            }],
+            power: Some(LldpMedPower {
+                kind: "pd".to_string(),
+                source: "local".to_string(),
+                priority: "high".to_string(),
+                watts_deci: 154,
+            }),
+            inventory: vec![LldpMedInventory {
+                field: "serial-number".to_string(),
+                value: "SN1".to_string(),
+            }],
+        }),
+        ..sample()
+    }
+}
+
+#[tokio::test]
+async fn get_neighbors_keeps_the_med_field_over_the_ipc_round_trip() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("lldp.sock");
+    let listener = shared().identity("lldpd", "").listen(&path).unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap().handshake().await.unwrap();
+        let (r, w) = tokio::io::split(stream);
+        let mut reader = FramedRead::new(r, IpcCodec::<LldpRequest>::default());
+        let mut writer = FramedWrite::new(w, IpcCodec::<LldpEvent>::default());
+        reader.next().await.unwrap().unwrap();
+        writer
+            .send(LldpEvent::Neighbors(vec![sample_med()]))
+            .await
+            .unwrap();
+    });
+    assert_eq!(get_neighbors(&path).await.unwrap(), vec![sample_med()]);
+    server.await.unwrap();
+}
+
 #[tokio::test]
 async fn get_neighbors_returns_neighbors_on_success() {
     let tmp = tempfile::tempdir().unwrap();

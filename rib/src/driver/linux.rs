@@ -2480,6 +2480,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: [(addr("fe80::1"), "eth1".to_string())].into(),
+            class: None,
         };
         let pinned = pin_interface(&entry, &HashMap::from([("eth1", 7)]));
         assert_eq!(pinned.next_hops[0].interface_id, Some(7));
@@ -2506,6 +2507,7 @@ mod tests {
                 (addr("fe80::2"), "eth1".to_string()),
             ]
             .into(),
+            class: None,
         };
         let pinned = pin_interface(&entry, &HashMap::from([("eth0", 7), ("eth1", 9)]));
         let oifs: Vec<_> = pinned.next_hops.iter().map(|h| h.interface_id).collect();
@@ -2675,6 +2677,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
+            class: None,
         };
         assert_eq!(
             slots(p, &entry),
@@ -2970,6 +2973,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
+            class: None,
         };
         let keyed = |e: &RibEntry| -> HashMap<Slot, Key> {
             slots(p, e).iter().map(|(s, h)| (*s, key(h))).collect()

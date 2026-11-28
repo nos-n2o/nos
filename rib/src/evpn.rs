@@ -146,6 +146,7 @@ pub(crate) fn entry_for(prefix: IpNet, vtep: IpAddr) -> RibEntry {
         distance: None,
         tag: None,
         interfaces: BTreeMap::new(),
+        class: None,
     }
 }
 
@@ -423,6 +424,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
+            class: None,
         };
         let best: HashMap<IpNet, RibEntry> = [
             entry("10.1.0.0/24", RouteSource::Connected),

@@ -1079,6 +1079,35 @@ async fn show_bfd_sessions_filters_by_peer_and_rejects_a_bad_one() {
 }
 
 #[tokio::test]
+async fn show_lldp_neighbors_serializes_the_med_object() {
+    let dir = tempfile::tempdir().unwrap();
+    let lldp = dir.path().join("lldp.sock");
+    serve(&lldp, ("lldpd", ""), |_: nos_proto::LldpRequest| {
+        nos_proto::LldpEvent::Neighbors(vec![nos_proto::LldpNeighbor {
+            local_interface: "eth1".into(),
+            med: Some(nos_proto::lldp::LldpMed {
+                device_type: "endpoint-class-3".into(),
+                policies: vec![nos_proto::lldp::LldpMedPolicy {
+                    app_type: "voice".into(),
+                    vlan: Some(100),
+                    tagged: true,
+                    unknown: false,
+                    priority: 5,
+                    dscp: 46,
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        }])
+    });
+    let f = fixture(vec![(ServiceRef::Lldp, lldp)]).await;
+    let (s, v) = send(&f.app, Method::GET, "/v1/lldp/neighbors", None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v[0]["med"]["device_type"], "endpoint-class-3");
+    assert_eq!(v[0]["med"]["policies"][0]["vlan"], 100);
+}
+
+#[tokio::test]
 async fn show_spanning_tree_serves_the_summary_and_503s_without_stpd() {
     let dir = tempfile::tempdir().unwrap();
     let stp = dir.path().join("stp.sock");

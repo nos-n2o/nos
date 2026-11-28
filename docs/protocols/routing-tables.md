@@ -352,7 +352,9 @@ Committing a change to a routing table updates it within about a second, with no
 - Sources and defaults: `static` 1, `ebgp` 20, `ibgp` 200, `ospf-intra` 110, `ospf-inter` 110, `ospf-external` 110, `evpn` 200, `vpn` 200. Connected is always 0.
 - Over REST: `routing-table/{t}/distance/ebgp`, value `150`. `nos-provision` takes `--distance-<source> <n>`.
 - 0 is rejected at commit.
-- Wire-only for now: the fields are stored and pushed, `nos-ribd` does not use them yet (#1553).
+- `nos-ribd` reads the distances when it compares candidates, so a change flips the winners at the next resync, with no new push. `show route` shows the new preference.
+- A static route's own `distance` still beats the table's `static` value.
+- Until `nos-bgpd`/`nos-ospfd` fill the route class (#1554), every BGP route counts as eBGP and every OSPF route as `ospf-intra`.
 
 ## Configuration reference
 

@@ -889,3 +889,92 @@ pub async fn bfd_unsolicited(w: &mut World) -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+/// `tx_packets` of the one session of `r` to `peer`.
+async fn tx_packets(r: &crate::router::Router, peer: &str) -> anyhow::Result<u64> {
+    session_json(r, peer).await?["tx_packets"]
+        .as_u64()
+        .ok_or_else(|| anyhow::anyhow!("{}: no tx_packets", r.name()))
+}
+
+/// `bfd-demand`, self-contained (RFC 5880 §6.6, #1558). Both routers guard a
+/// static route with `bfd-profile fast` (100 ms x 3); router-a also has
+/// `demand`. Router-b honours the D bit, so it stops its periodic packets and
+/// only answers router-a's Poll Sequences with Finals. Dropping UDP 3784 on
+/// router-a (no Final reaches it) takes it Down by `control-detection-time-expired`.
+pub async fn bfd_demand(w: &mut World) -> anyhow::Result<()> {
+    let mut fa = A.base_flags();
+    fa.extend(bfd_route(BFD_PREFIX_B, IP_B.s()));
+    fa.push("--bfd-demand".into());
+    let mut fb = B.base_flags();
+    fb.extend(bfd_route(BFD_PREFIX_A, IP_A.s()));
+    w.start(A, Some(fa), &[]).await?;
+    w.start(B, Some(fb), &[]).await?;
+    let (a, b) = (w.a()?, w.b()?);
+    let active = format!("bfd demand active peer={IP_B}");
+    let down = format!("bfd session down peer={IP_B} diag=control-detection-time-expired");
+
+    log("both Up; router-a asks for demand, router-b stops its periodic packets");
+    a.wait(&format!("bfd session up peer={IP_B}")).await?;
+    b.wait(&format!("bfd session up peer={IP_A}")).await?;
+    a.wait(&active).await?;
+    b.wait(&format!("bfd remote demand peer={IP_A}")).await?;
+    let sa = session_json(a, IP_B.s()).await?;
+    let sb = session_json(b, IP_A.s()).await?;
+    anyhow::ensure!(sa["demand"] == true, "a demand: {sa}");
+    anyhow::ensure!(
+        sb["remote_demand"] == true && sb["demand"] == false,
+        "b: {sb}"
+    );
+
+    log("router-b only sends Finals: its counter is nearly flat (~35 async in 3 s)");
+    let (n_a, n_b) = (a.count("bfd session down"), b.count("bfd session down"));
+    let before = tx_packets(b, IP_A.s()).await?;
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    let grown = tx_packets(b, IP_A.s()).await? - before;
+    anyhow::ensure!(grown <= 20, "router-b sent {grown} packets in 3 s");
+    a.assert_quiet("bfd session down", n_a, 5).await?;
+    b.assert_quiet("bfd session down", n_b, 1).await?;
+
+    log("dropping UDP 3784 on router-a: no Final, Down by the Poll Sequence alone");
+    let (n_down, n_up, n_act) = (
+        a.count(&down),
+        a.count("bfd session up peer="),
+        a.count(&active),
+    );
+    w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
+    tc(&w.dock, &["qdisc", "add", "dev", "eth0", "clsact"]).await?;
+    let dropped = tc(
+        &w.dock,
+        &[
+            "filter", "add", "dev", "eth0", "ingress", "protocol", "ip", "u32", "match", "ip",
+            "protocol", "17", "0xff", "match", "ip", "dport", "3784", "0xffff", "action", "drop",
+        ],
+    )
+    .await;
+    let result = async {
+        dropped?;
+        a.wait_new(&down, n_down, 10).await
+    }
+    .await;
+    let lifted = tc(&w.dock, &["qdisc", "del", "dev", "eth0", "clsact"]).await;
+    result?;
+    lifted?;
+    log("filter lifted: Up again with demand");
+    a.wait_new("bfd session up peer=", n_up, 30).await?;
+    a.wait_new(&active, n_act, 10).await?;
+
+    log("demand removed: both resume, no flap");
+    let (n_end, n_down) = (a.count("bfd demand ended"), a.count("bfd session down"));
+    let mut off = bfd_route(BFD_PREFIX_B, IP_B.s());
+    off.push("--no-bfd-demand".into());
+    a.provision(&off).await?;
+    a.wait_new("bfd demand ended", n_end, 10).await?;
+    let before = tx_packets(b, IP_A.s()).await?;
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    anyhow::ensure!(
+        tx_packets(b, IP_A.s()).await? - before >= 10,
+        "router-b did not resume periodic packets"
+    );
+    a.assert_quiet("bfd session down", n_down, 2).await
+}
