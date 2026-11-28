@@ -356,4 +356,31 @@ mod tests {
         enter(&mut b, 0, State::Update);
         assert!(!b.ports[0].agreed && !b.ports[0].synced);
     }
+
+    /// A Designated message from the held sender whose regional part differs.
+    fn regional(rr: u8, int: u32) -> Bpdu {
+        let Bpdu::Rst(mut p) = msg(1, 0, 2, 1, crate::bpdu::PortRole::Designated, 0) else {
+            unreachable!()
+        };
+        p.regional_root = crate::machines::tests::bid(rr);
+        p.internal_cost = int;
+        Bpdu::Rst(p)
+    }
+
+    #[test]
+    fn rcvd_internal_decides_whether_the_regional_part_counts() {
+        // 13.27 rcvInfo: a better internal cost is superior only inside the region.
+        for (internal, want) in [
+            (true, State::SuperiorDesignated),
+            (false, State::RepeatedDesignated),
+        ] {
+            let mut b = bridge(5);
+            b.ports[0].rcvd_internal = internal;
+            receive(&mut b, regional(2, 10));
+            b.ports[0].info_is = InfoIs::Received;
+            assert_eq!(b.ports[0].info_internal, internal);
+            b.ports[0].rcvd_internal = internal;
+            assert_eq!(receive(&mut b, regional(2, 5)), want, "internal={internal}");
+        }
+    }
 }

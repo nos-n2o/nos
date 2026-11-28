@@ -459,3 +459,46 @@ fn switching_mstp_on_or_off_still_asks_for_a_rebuild() {
     off.mst = None;
     assert_eq!(n.e[1].apply_plan(&off), Err(crate::engine::Rebuild));
 }
+
+#[test]
+fn flat_keeps_external_and_internal_cost_and_the_regional_root_apart() {
+    let m = |ext, int| {
+        let mut m = MstBpdu {
+            params: Params {
+                flags: Flags::default(),
+                root: BridgeId::new(4096, 0, [1; 6]).unwrap(),
+                root_path_cost: ext,
+                regional_root: BridgeId::new(4096, 0, [1; 6]).unwrap(),
+                internal_cost: 0,
+                // On the wire this is the CIST *regional* root.
+                bridge: BridgeId::new(8192, 0, [2; 6]).unwrap(),
+                port: PortId::new(128, 3).unwrap(),
+                message_age: 0,
+                max_age: raw_secs(20),
+                hello_time: raw_secs(2),
+                forward_delay: raw_secs(15),
+            },
+            config: MstConfigId {
+                name: [0; 32],
+                revision: 0,
+                digest: [0; 16],
+            },
+            internal_cost: int,
+            bridge: BridgeId::new(12288, 0, [3; 6]).unwrap(),
+            remaining_hops: 20,
+            mstis: Vec::new(),
+        };
+        m.params.flags = Flags::default();
+        m
+    };
+    let p = flat(&m(100, 7));
+    assert_eq!((p.root_path_cost, p.internal_cost), (100, 7));
+    assert_eq!(p.regional_root, BridgeId::new(8192, 0, [2; 6]).unwrap());
+    assert_eq!(p.bridge, BridgeId::new(12288, 0, [3; 6]).unwrap());
+    // The wire round trip keeps all three and Mst::tx writes them back.
+    let body = encode_mst(&m(100, 7));
+    let Ok(crate::bpdu::Rx::Mst(back)) = decode_any(&body) else {
+        panic!("not v3")
+    };
+    assert_eq!(flat(&back), p);
+}

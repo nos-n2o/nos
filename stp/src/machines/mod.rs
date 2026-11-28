@@ -28,7 +28,7 @@ pub enum Role {
     Designated,
     Alternate,
     Backup,
-    /// 13.12 MasterPort: an MSTI port at a region boundary whose CIST role is
+    /// 13.12 `MasterPort`: an MSTI port at a region boundary whose CIST role is
     /// Root; its state follows the CIST's. Only an MSTI bridge selects it.
     Master,
 }
@@ -446,9 +446,7 @@ pub(crate) fn rcv_info(p: &mut Port) -> RcvdInfo {
                 RcvdInfo::InferiorDesignated
             }
         }
-        PortRole::Root | PortRole::AlternateBackup
-            if !msg_v.better_than(&port_v) =>
-        {
+        PortRole::Root | PortRole::AlternateBackup if !msg_v.better_than(&port_v) => {
             RcvdInfo::InferiorRootAlternate
         }
         _ => RcvdInfo::Other,

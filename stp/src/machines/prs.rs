@@ -170,7 +170,13 @@ mod tests {
     fn received(b: &mut Bridge, port: usize, root: u8, cost: u32, desig: u8) {
         let p = &mut b.ports[port];
         p.info_is = InfoIs::Received;
-        p.port_priority = PriorityVector::rstp(crate::machines::tests::bid(root), cost, crate::machines::tests::bid(desig), PortId::new(128, 1).unwrap(), p.port_id);
+        p.port_priority = PriorityVector::rstp(
+            crate::machines::tests::bid(root),
+            cost,
+            crate::machines::tests::bid(desig),
+            PortId::new(128, 1).unwrap(),
+            p.port_id,
+        );
         p.port_times = p.designated_times;
         p.reselect = true;
         p.selected = false;
@@ -232,7 +238,13 @@ mod tests {
         let mut mine = b.id;
         mine = crate::vector::BridgeId::new(4096, 0, mine.mac()).unwrap();
         b.ports[0].info_is = InfoIs::Received;
-        b.ports[0].port_priority = PriorityVector::rstp(crate::machines::tests::bid(1), 0, mine, b.ports[1].port_id, b.ports[0].port_id);
+        b.ports[0].port_priority = PriorityVector::rstp(
+            crate::machines::tests::bid(1),
+            0,
+            mine,
+            b.ports[1].port_id,
+            b.ports[0].port_id,
+        );
         b.ports[0].reselect = true;
         assert!(step(&mut b));
         assert_eq!(b.root_port, None);
@@ -243,9 +255,11 @@ mod tests {
         let mut b = bridge(1);
         // Root is us: port 1 hears port 0's BPDU.
         b.ports[0].info_is = InfoIs::Mine;
-        b.ports[0].port_priority = PriorityVector::rstp(b.id, 0, b.id, b.ports[0].port_id, b.ports[0].port_id);
+        b.ports[0].port_priority =
+            PriorityVector::rstp(b.id, 0, b.id, b.ports[0].port_id, b.ports[0].port_id);
         b.ports[1].info_is = InfoIs::Received;
-        b.ports[1].port_priority = PriorityVector::rstp(b.id, 0, b.id, b.ports[0].port_id, b.ports[1].port_id);
+        b.ports[1].port_priority =
+            PriorityVector::rstp(b.id, 0, b.id, b.ports[0].port_id, b.ports[1].port_id);
         b.ports[1].reselect = true;
         assert!(step(&mut b));
         assert_eq!(b.ports[1].selected_role, Role::Backup);

@@ -240,9 +240,7 @@ pub fn step(b: &mut Bridge, i: usize) -> bool {
         }
         // The CIST moved the port's state, or the role changed under it.
         State::CistFollow
-            if ready
-                && (p.role != p.selected_role
-                    || (p.learn, p.forward) != cist_wants(p)) =>
+            if ready && (p.role != p.selected_role || (p.learn, p.forward) != cist_wants(p)) =>
         {
             State::CistFollow
         }

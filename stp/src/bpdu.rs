@@ -89,7 +89,7 @@ pub struct Params {
     pub root: BridgeId,
     /// CIST External Root Path Cost.
     pub root_path_cost: u32,
-    /// CIST Regional Root Identifier (13.10 RRootID); equals `root` for every
+    /// CIST Regional Root Identifier (13.10 `RRootID`); equals `root` for every
     /// BPDU that is not a version 3 one (RSTP, STP, PVST, MSTI messages).
     pub regional_root: BridgeId,
     /// CIST Internal Root Path Cost; 0 outside version 3.

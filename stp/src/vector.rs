@@ -120,7 +120,7 @@ impl PortId {
 /// machine-level comparisons that need `infoIs`/`designatedPriority` belong to
 /// the state machines, not here.
 ///
-/// `root_path_cost` is the ExtRootPathCost. Every tree that is not the CIST of
+/// `root_path_cost` is the `ExtRootPathCost`. Every tree that is not the CIST of
 /// a region-aware bridge (RSTP, PVST, MSTI) keeps `regional_root == root` and
 /// `internal_cost == 0` ([`PriorityVector::rstp`]), so it orders exactly as the
 /// 5-component vector of 13.10 did.
@@ -128,9 +128,9 @@ impl PortId {
 pub struct PriorityVector {
     pub root: BridgeId,
     pub root_path_cost: u32,
-    /// RRootID.
+    /// `RRootID`.
     pub regional_root: BridgeId,
-    /// IntRootPathCost.
+    /// `IntRootPathCost`.
     pub internal_cost: u32,
     pub designated_bridge: BridgeId,
     pub designated_port: PortId,
@@ -159,6 +159,7 @@ impl PriorityVector {
 
     /// The vector as an *external* comparison sees it (13.10: the regional pair
     /// only matters between bridges of one region).
+    #[must_use]
     pub fn external(&self) -> Self {
         PriorityVector {
             regional_root: self.root,
@@ -403,7 +404,13 @@ mod tests {
         let (a, b) = (base(), base());
         assert_eq!((a.regional_root, a.internal_cost), (a.root, 0));
         assert_eq!(a, a.external());
-        let worse = PriorityVector::rstp(b.root, 11, b.designated_bridge, b.designated_port, b.bridge_port);
+        let worse = PriorityVector::rstp(
+            b.root,
+            11,
+            b.designated_bridge,
+            b.designated_port,
+            b.bridge_port,
+        );
         assert!(a.better_than(&worse));
     }
 

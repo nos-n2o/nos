@@ -150,7 +150,9 @@ fn record(b: &Bridge, port: usize, max_hops: u8) -> Option<MstiMsg> {
     };
     Some(MstiMsg {
         // Bit 7 of an MSTI message is Master, not TC Ack (14.6.1).
-        flags: p.flags.with(Flags::TC_ACK, b.ports[port].role == Role::Master),
+        flags: p
+            .flags
+            .with(Flags::TC_ACK, b.ports[port].role == Role::Master),
         regional_root: p.root,
         internal_cost: p.root_path_cost,
         bridge_priority: (b.id.priority() >> 8) as u8,

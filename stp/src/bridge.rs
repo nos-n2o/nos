@@ -54,13 +54,7 @@ impl Bridge {
             hello: timers.hello,
             forward_delay: timers.forward_delay,
         };
-        let pv = PriorityVector::rstp(
-            id,
-            0,
-            id,
-            PortId::from_u16(0),
-            PortId::from_u16(0),
-        );
+        let pv = PriorityVector::rstp(id, 0, id, PortId::from_u16(0), PortId::from_u16(0));
         let mut b = Bridge {
             id,
             timers,
@@ -599,5 +593,65 @@ mod tests {
             .take_actions()
             .iter()
             .any(|a| matches!(a, Action::Transmit { .. })));
+    }
+
+    /// An MSTI-like bridge with port 0 up and `cist` as the CIST's verdict.
+    fn msti_with(role: Role, boundary: bool, state: PortState) -> Bridge {
+        let mut b = bridge(5);
+        b.set_port_enabled(0, true);
+        b.set_cist_role(0, role, boundary, state);
+        for _ in 0..40 {
+            b.tick();
+        }
+        b
+    }
+
+    #[test]
+    fn boundary_port_with_cist_root_is_master_and_follows_the_cist_state() {
+        let b = msti_with(Role::Root, true, PortState::Forwarding);
+        assert_eq!(b.role(0), Role::Master);
+        assert_eq!(b.port_state(0), PortState::Forwarding);
+        let b = msti_with(Role::Root, true, PortState::Learning);
+        assert_eq!(
+            (b.role(0), b.port_state(0)),
+            (Role::Master, PortState::Learning)
+        );
+        let b = msti_with(Role::Root, true, PortState::Discarding);
+        assert_eq!(
+            (b.role(0), b.port_state(0)),
+            (Role::Master, PortState::Discarding)
+        );
+    }
+
+    #[test]
+    fn boundary_port_copies_the_other_cist_roles_and_internal_ports_ignore_it() {
+        for r in [Role::Alternate, Role::Backup, Role::Designated] {
+            let b = msti_with(r, true, PortState::Discarding);
+            assert_eq!(
+                (b.role(0), b.port_state(0)),
+                (r, PortState::Discarding),
+                "{r:?}"
+            );
+        }
+        let b = msti_with(Role::Root, false, PortState::Discarding);
+        assert_eq!(
+            b.role(0),
+            Role::Designated,
+            "internal port runs its own roles"
+        );
+        assert_eq!(b.port_state(0), PortState::Forwarding);
+    }
+
+    #[test]
+    fn master_port_follows_a_later_cist_change_and_leaves_when_no_longer_boundary() {
+        let mut b = msti_with(Role::Root, true, PortState::Discarding);
+        b.set_cist_role(0, Role::Root, true, PortState::Forwarding);
+        b.run();
+        assert_eq!(b.port_state(0), PortState::Forwarding);
+        b.set_cist_role(0, Role::Root, false, PortState::Forwarding);
+        for _ in 0..40 {
+            b.tick();
+        }
+        assert_eq!(b.role(0), Role::Designated);
     }
 }
