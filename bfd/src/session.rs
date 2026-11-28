@@ -63,6 +63,7 @@ impl Drop for EchoPath {
 
 /// What the rest of the daemon (and `show bfd sessions`) sees of a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools, reason = "a flat status record")]
 pub struct Status {
     pub state: BfdState,
     pub diag: BfdDiag,
@@ -88,6 +89,10 @@ pub struct Status {
     pub kind: BfdSessionKind,
     /// What the peer last advertised; `None` until a packet arrived.
     pub remote: Option<Remote>,
+    /// We set D: demand is active (RFC 5880 §6.6, both ends Up).
+    pub demand: bool,
+    /// The peer is in demand mode and we hold our periodic packets.
+    pub remote_demand: bool,
 }
 
 /// Per-session counters and transition times, shared between the session task
@@ -183,6 +188,7 @@ struct EchoRun {
 const LOCAL_CPI: bool = true;
 
 #[derive(Debug)]
+#[allow(clippy::struct_excessive_bools, reason = "independent session flags")]
 pub struct Core {
     profile: BfdProfile,
     state: BfdState,
@@ -202,6 +208,17 @@ pub struct Core {
     timers: Timers,
     auth: AuthState,
     auth_failures: u64,
+    remote_state: BfdState,
+    /// The peer's D bit while it and we are Up.
+    remote_demand: bool,
+    /// We set D (`demand_sync` keeps it equal to `demand_wanted`).
+    demand_on: bool,
+    /// An open Poll Sequence for demand: the Final is due by then (§6.8.4).
+    poll_until: Option<Instant>,
+    /// When the next connectivity Poll Sequence starts while `demand_on`.
+    next_demand_poll: Instant,
+    /// Local detection was suspended at the last `demand_sync`.
+    was_suspended: bool,
 }
 
 const MS: u32 = 1000;
@@ -229,6 +246,12 @@ impl Core {
             timers,
             auth,
             auth_failures: 0,
+            remote_state: BfdState::Down,
+            remote_demand: false,
+            demand_on: false,
+            poll_until: None,
+            next_demand_poll: now,
+            was_suspended: false,
         };
         if core.profile.shutdown {
             core.apply(Event::AdminDown);
@@ -272,7 +295,67 @@ impl Core {
             tx_pdu_bytes: self.profile.padded_pdu_size.map_or(0, u32::from),
             kind: BfdSessionKind::Classical,
             remote: self.timers.remote(),
+            demand: self.demand_on,
+            remote_demand: self.tx_suspended_by_remote(),
         }
+    }
+
+    /// §6.6: D only with both ends Up, plain Control sessions only.
+    fn demand_wanted(&self) -> bool {
+        self.profile.demand
+            && self.state == BfdState::Up
+            && self.remote_state == BfdState::Up
+            && !self.unaffiliated()
+    }
+
+    fn tx_suspended_by_remote(&self) -> bool {
+        self.remote_demand && self.state == BfdState::Up
+    }
+
+    /// §6.8.7: no periodic packets while the peer is in demand, unless a Poll
+    /// Sequence of ours runs.
+    fn tx_suspended(&self) -> bool {
+        self.tx_suspended_by_remote() && self.poll_until.is_none()
+    }
+
+    /// §6.8.4: the async detection timer is replaced by the Poll Sequence
+    /// (we are in demand) or by the peer's silence being legal.
+    fn detect_suspended(&self) -> bool {
+        self.demand_on || self.tx_suspended_by_remote()
+    }
+
+    /// One Poll Sequence worth of time: `detect_mult x` the agreed tx interval.
+    fn demand_detect(&self, now: Instant) -> Instant {
+        let tx = self.timers.tx_interval_us(self.state).unwrap_or(SLOW_US);
+        now + Duration::from_micros(u64::from(tx) * u64::from(self.profile.detect_multiplier))
+    }
+
+    /// Brings D, the Poll Sequences and the suspended timers in line with the
+    /// current state; whether a packet must go out now (D changed, a
+    /// sequence started, or our periodic packets resume).
+    fn demand_sync(&mut self, now: Instant) -> bool {
+        let mut kick = false;
+        let want = self.demand_wanted();
+        if want != self.demand_on {
+            self.demand_on = want;
+            kick = true;
+            // §6.6: a changed D rides a Poll Sequence (nothing to confirm
+            // when we left Up).
+            self.poll_until = (self.state == BfdState::Up).then(|| self.demand_detect(now));
+            self.next_demand_poll = self.poll_until.unwrap_or(now);
+        } else if want && self.poll_until.is_none() && now >= self.next_demand_poll {
+            let d = self.demand_detect(now);
+            self.poll_until = Some(d);
+            self.next_demand_poll = d;
+            kick = true;
+        }
+        let suspended = self.detect_suspended();
+        if self.was_suspended && !suspended {
+            self.timers.touch(now);
+            kick = true;
+        }
+        self.was_suspended = suspended;
+        kick
     }
 
     /// Whether Echo packets can be sent at all (single-hop with a usable
@@ -483,6 +566,9 @@ impl Core {
         if changed && !self.unaffiliated() {
             self.timers.on_state(next);
         }
+        if changed && next != BfdState::Up {
+            self.remote_demand = false;
+        }
         // §6.8.4: the remote is forgotten when it stops talking.
         if changed && ev == Event::DetectTimeout {
             self.remote_disc = 0;
@@ -501,10 +587,10 @@ impl Core {
             diag: self.diag.code(),
             state: self.state,
             // P and F are never both set (§6.5).
-            poll: self.timers.poll() && !final_,
+            poll: (self.timers.poll() || self.poll_until.is_some()) && !final_,
             final_,
             control_plane_independent: LOCAL_CPI,
-            demand: false,
+            demand: self.demand_on,
             detect_mult: self.profile.detect_multiplier,
             my_discriminator: self.local_disc,
             your_discriminator: self.remote_disc,
@@ -536,6 +622,11 @@ impl Core {
         self.remote_rx = p.required_min_rx;
         self.remote_cpi = p.control_plane_independent;
         self.remote_echo_rx = p.required_min_echo_rx;
+        self.remote_state = p.state;
+        self.remote_demand = p.demand && p.state == BfdState::Up;
+        if p.final_ {
+            self.poll_until = None;
+        }
         let out = self.timers.on_rx(
             now,
             Remote {
@@ -553,7 +644,7 @@ impl Core {
             // RFC 9468) is only heard with Your Discriminator 0.
             self.remote_disc = 0;
         }
-        let polled = self.sync_echo(now);
+        let polled = self.sync_echo(now) | self.demand_sync(now);
         if out.reply_final || changed || polled {
             self.timers.schedule_tx(now, self.state, rand_pct);
             return Some(self.packet(out.reply_final));
@@ -579,16 +670,28 @@ impl Core {
             return None;
         }
         let mut due = false;
-        if matches!(self.state, BfdState::Init | BfdState::Up) && self.timers.detect_expired(now) {
-            due = self.apply(Event::DetectTimeout);
+        if self.poll_until.is_some_and(|d| now >= d) {
+            // §6.8.4: no Final to the first Poll within the detection time.
+            self.poll_until = None;
+            if self.demand_on {
+                due = self.apply(Event::DetectTimeout);
+            }
+        }
+        if matches!(self.state, BfdState::Init | BfdState::Up)
+            && !self.detect_suspended()
+            && self.timers.detect_expired(now)
+        {
+            due |= self.apply(Event::DetectTimeout);
         }
         if self.echo_expired(now) {
             due |= self.apply(Event::EchoTimeout);
         }
-        let polled = self.sync_echo(now);
+        let polled = self.sync_echo(now) | self.demand_sync(now);
         if due || polled || self.timers.tx_due(now) {
             self.timers.schedule_tx(now, self.state, rand_pct);
-            if fsm::may_transmit(self.profile.passive, self.remote_disc, self.remote_rx) {
+            if fsm::may_transmit(self.profile.passive, self.remote_disc, self.remote_rx)
+                && (!self.tx_suspended() || due || polled)
+            {
                 return Some(self.packet(false));
             }
         }
@@ -621,7 +724,8 @@ impl Core {
         self.sync_echo(now);
         self.timers
             .change(self.effective_tx(), self.profile.min_rx_interval * MS);
-        if moved || (!was_polling && self.timers.poll()) {
+        let kick = self.demand_sync(now);
+        if moved || kick || (!was_polling && self.timers.poll()) {
             self.timers.schedule_tx(now, self.state, rand_pct);
             return Some(self.packet(false));
         }
@@ -635,8 +739,19 @@ impl Core {
         }
         let tx = self.timers.next_tx();
         let tx = match self.timers.detect_deadline() {
-            Some(d) if matches!(self.state, BfdState::Init | BfdState::Up) => tx.min(d),
+            Some(d)
+                if matches!(self.state, BfdState::Init | BfdState::Up)
+                    && !self.detect_suspended() =>
+            {
+                tx.min(d)
+            }
             _ => tx,
+        };
+        let tx = self.poll_until.map_or(tx, |d| tx.min(d));
+        let tx = if self.demand_on && self.poll_until.is_none() {
+            tx.min(self.next_demand_poll)
+        } else {
+            tx
         };
         self.echo_deadline().map_or(tx, |e| tx.min(e))
     }
@@ -761,6 +876,15 @@ pub async fn run(
                 } else {
                     info!(peer = %key.peer, table = %key.table, "bfd echo inactive");
                 }
+            }
+            if s.demand && !last.demand {
+                info!(peer = %key.peer, table = %key.table, "bfd demand active");
+            }
+            if s.remote_demand && !last.remote_demand {
+                info!(peer = %key.peer, table = %key.table, "bfd remote demand");
+            }
+            if (last.demand && !s.demand) || (last.remote_demand && !s.remote_demand) {
+                info!(peer = %key.peer, table = %key.table, "bfd demand ended");
             }
             last = s;
             status.send_replace(s);
@@ -971,6 +1095,91 @@ mod tests {
         p.run_until(|p| !p.a.timers.poll() && !p.b.timers.poll());
         assert_eq!(p.a.status().tx_interval_us, 100_000);
         assert_eq!(p.b.status().tx_interval_us, 100_000);
+    }
+
+    fn demand_pair() -> Pair {
+        let mut pa = profile(100, 100);
+        pa.demand = true;
+        let mut p = Pair::new(pa, profile(100, 100));
+        p.run_until(|p| p.a.state == BfdState::Up && p.b.state == BfdState::Up);
+        p.run_until(|p| p.a.demand_on && p.b.status().remote_demand && p.a.poll_until.is_none());
+        p
+    }
+
+    #[test]
+    fn demand_goes_quiet_and_polls_keep_it_up() {
+        let mut p = demand_pair();
+        assert!(p.a.status().demand && p.b.status().remote_demand);
+        assert!(!p.b.status().demand, "b did not ask for demand");
+        // b sends no periodic packet now, only Finals (inside `deliver`).
+        let end = p.now + Duration::from_secs(3);
+        while p.now < end {
+            p.now = p.a.deadline().min(p.b.deadline());
+            assert!(p.b.on_timer(p.now, 100).is_none(), "b stays silent");
+            if let Some(pkt) = p.a.on_timer(p.now, 100) {
+                Pair::deliver(p.now, true, &mut p.a, &mut p.b, pkt);
+            }
+            assert_eq!((p.a.state, p.b.state), (BfdState::Up, BfdState::Up));
+        }
+    }
+
+    #[test]
+    fn demand_connectivity_loss_is_detected_by_the_poll() {
+        let mut p = demand_pair();
+        let t0 = p.now;
+        for _ in 0..50 {
+            p.now = p.a.deadline();
+            p.a.on_timer(p.now, 100); // nothing is delivered
+            if p.a.state == BfdState::Down {
+                break;
+            }
+        }
+        assert_eq!(p.a.state, BfdState::Down);
+        assert_eq!(p.a.diag, BfdDiag::ControlDetectionTimeExpired);
+        assert!(!p.a.status().demand);
+        assert!(p.now - t0 <= Duration::from_millis(700), "{:?}", p.now - t0);
+    }
+
+    #[test]
+    fn demand_is_dropped_by_a_profile_edit_and_resumes_tx() {
+        let mut p = demand_pair();
+        let mut off = profile(100, 100);
+        off.demand = false;
+        let pkt =
+            p.a.update_profile(off, None, p.now, 100)
+                .expect("D change carries a Poll");
+        assert!(pkt.poll && !pkt.demand);
+        Pair::deliver(p.now, true, &mut p.a, &mut p.b, pkt);
+        assert!(!p.a.status().demand && !p.b.status().remote_demand);
+        assert!(!p.b.tx_suspended());
+        p.run_until(|p| p.a.poll_until.is_none());
+        assert_eq!((p.a.state, p.b.state), (BfdState::Up, BfdState::Up));
+    }
+
+    #[test]
+    fn demand_needs_both_ends_up_and_admin_down_clears_it() {
+        let mut pa = profile(100, 100);
+        pa.demand = true;
+        let now = Instant::now();
+        let mut c = core(pa.clone(), 1, now);
+        let remote = Packet {
+            state: BfdState::Init,
+            my_discriminator: 2,
+            your_discriminator: 1,
+            ..c.packet(false)
+        };
+        let out = c.on_packet(now, &remote, 100).expect("goes Up");
+        assert!(!out.demand, "remote still Init");
+        assert!(!c.demand_on);
+        let up = Packet {
+            state: BfdState::Up,
+            ..remote
+        };
+        let out = c.on_packet(now, &up, 100).expect("poll starts");
+        assert!(out.demand && out.poll);
+        pa.shutdown = true;
+        let out = c.update_profile(pa, None, now, 100).expect("admin down");
+        assert!(!out.demand && !c.status().demand);
     }
 
     #[test]

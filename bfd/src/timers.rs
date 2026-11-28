@@ -54,6 +54,11 @@ impl Timers {
         }
     }
 
+    /// Restarts the detection clock (a suspension ended, §6.8.4).
+    pub fn touch(&mut self, now: Instant) {
+        self.last_rx = now;
+    }
+
     /// What the remote last told us.
     pub fn remote(&self) -> Option<Remote> {
         self.remote

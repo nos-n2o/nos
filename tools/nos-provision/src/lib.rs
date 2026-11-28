@@ -834,6 +834,12 @@ pub struct Args {
     /// one of the `--bfd-*`/`--*-bfd` flags that create the profile.
     #[arg(long, value_parser = parse_echo_mode)]
     pub bfd_echo_mode: Option<nos_proto::schema::EchoMode>,
+    /// Sets `demand` on `bfd-profile fast` (RFC 5880 §6.6); needs one of the flags that create it.
+    #[arg(long)]
+    pub bfd_demand: bool,
+    /// Sets `demand` back to false.
+    #[arg(long)]
+    pub no_bfd_demand: bool,
     /// `echo-interval` of `bfd-profile fast`, milliseconds.
     #[arg(long)]
     pub bfd_echo_interval: Option<u32>,
@@ -2726,6 +2732,9 @@ pub fn bfd_paths(args: &Args) -> Vec<(Vec<String>, Option<String>)> {
             Some(serde_json::to_string(&m).expect("EchoMode serializes")),
         ));
     }
+    if args.bfd_demand || args.no_bfd_demand {
+        v.push((profile("demand"), Some(args.bfd_demand.to_string())));
+    }
     if let Some(ms) = args.bfd_echo_interval {
         v.push((profile("echo-interval"), Some(ms.to_string())));
     }
@@ -3141,6 +3150,9 @@ pub fn apply_bfd(args: &Args, config: &mut nos_proto::Config) {
         p.min_rx_interval = args.bfd_interval_ms;
         if let Some(m) = args.bfd_echo_mode {
             p.echo_mode = m;
+        }
+        if args.bfd_demand || args.no_bfd_demand {
+            p.demand = args.bfd_demand;
         }
         if let Some(ms) = args.bfd_echo_interval {
             p.echo_interval = ms;

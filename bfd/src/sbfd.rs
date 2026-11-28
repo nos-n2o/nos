@@ -280,6 +280,8 @@ impl Initiator {
             tx_pdu_bytes: 0,
             kind: BfdSessionKind::SbfdInitiator,
             remote: None,
+            demand: false,
+            remote_demand: false,
         }
     }
 
