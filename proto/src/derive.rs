@@ -163,6 +163,7 @@ mod tests {
 
         RoutingTable {
             redistribute: vec![Redistribute {
+                tag: None,
                 instance: None,
                 from: RedistributeSource::Static,
                 to: RedistributeTarget::Bgp,
@@ -183,6 +184,7 @@ mod tests {
 
         RoutingTable {
             redistribute: vec![Redistribute {
+                tag: None,
                 instance: None,
                 from: RedistributeSource::Static,
                 to: RedistributeTarget::Ospf,

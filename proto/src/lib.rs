@@ -133,13 +133,13 @@ pub use rib::{
     RouteSourceKind, SourceCount, VpnPath, VpnRoute, VpnRouteInfo, VpnRouteUpdate, ROUTES_PAGE_MAX,
 };
 pub use schema::{
-    loopback_table_name, parse_fingerprint, redact_at, Aaa, AddressFamily, Admin, AdminKey,
-    AsPathList, BfdAuth, BfdAuthMethod, BfdProfile, BgpAddPath, BgpAggregate, BgpAoAlgorithm,
-    BgpAoKey, BgpAuth, BgpBlackhole, BgpConfederation, BgpDamping, BgpFlowspecValidation,
-    BgpGracefulRestart, BgpInstance, BgpLocalAs, BgpMaximumPrefix, BgpPeer, BgpPeerGroup,
-    BgpPrefixLimit, BgpRole, BgpShutdown, BmpMonitor, BmpMonitorOut, BmpStation, BroadcastDomain,
-    CommunityAlias, CommunityGroup, Config, ConversationRange, DfAlgorithm, EsRedundancy,
-    Interface, InterfaceAddress, LacpMode, LacpPortAlgorithm, LacpRate, LacpVersion,
+    effective_tag, loopback_table_name, parse_fingerprint, redact_at, Aaa, AddressFamily, Admin,
+    AdminKey, AsPathList, BfdAuth, BfdAuthMethod, BfdProfile, BgpAddPath, BgpAggregate,
+    BgpAoAlgorithm, BgpAoKey, BgpAuth, BgpBlackhole, BgpConfederation, BgpDamping,
+    BgpFlowspecValidation, BgpGracefulRestart, BgpInstance, BgpLocalAs, BgpMaximumPrefix, BgpPeer,
+    BgpPeerGroup, BgpPrefixLimit, BgpRole, BgpShutdown, BmpMonitor, BmpMonitorOut, BmpStation,
+    BroadcastDomain, CommunityAlias, CommunityGroup, Config, ConversationRange, DfAlgorithm,
+    EsRedundancy, Interface, InterfaceAddress, LacpMode, LacpPortAlgorithm, LacpRate, LacpVersion,
     LldpDestination, LldpSettings, LoggingSettings, LoginBackend, LoginPolicy, NetworkType,
     NextHopMode, OspfArea, OspfAreaRange, OspfAreaType, OspfAuth, OspfCryptoAlgorithm,
     OspfCryptoKey, OspfInstance, OspfPrefixSid, OspfProfile, OspfVirtualLink, Ospfv3AddressFamily,
@@ -155,8 +155,9 @@ pub use schema::{
     HOLD_TIME_DEFAULT, HOLD_TIME_FLOOR, LOCKOUT_WINDOW_SECS_DEFAULT, LOOPBACK_PREFIX,
     MAX_FAILURES_DEFAULT, PASSWORD_HASH_PREFIX, PRIORITY_DEFAULT, RADIUS_ACCT_PORT_DEFAULT,
     RADIUS_PORT_DEFAULT, RADIUS_RETRIES_DEFAULT, RADIUS_TIMEOUT_DEFAULT_SECS,
-    REST_API_PORT_DEFAULT, ROUTE_REFRESH_STALE_TIME_DEFAULT_SECS, RPKI_RTR_PORT_DEFAULT,
-    SSH_HOST_KEY_LABEL, SSH_SERVER_PORT_DEFAULT, TACACS_PORT_DEFAULT, TACACS_TIMEOUT_DEFAULT_SECS,
+    REDISTRIBUTE_TAG_DEFAULT, REST_API_PORT_DEFAULT, ROUTE_REFRESH_STALE_TIME_DEFAULT_SECS,
+    RPKI_RTR_PORT_DEFAULT, SSH_HOST_KEY_LABEL, SSH_SERVER_PORT_DEFAULT, TACACS_PORT_DEFAULT,
+    TACACS_TIMEOUT_DEFAULT_SECS,
 };
 pub use stp::{
     StpEvent, StpInstance, StpInstancePort, StpMst, StpPortCounters, StpPortInfo, StpRequest,

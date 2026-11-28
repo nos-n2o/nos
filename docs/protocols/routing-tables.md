@@ -203,6 +203,16 @@ lab-1(rd3)> set routing-table rt1 redistribute ospf
 lab-1(rd3)> set routing-table rt1 redistribute ospfv3 policy v6-only
 ```
 
+**Other sources and route tags.** A rule can also read from `ospf` or `bgp` (`from ospf`, `from bgp`) and carry a `tag`. These fields are accepted and validated now, but nothing acts on them until #1560 (ribd) and #1561 (OSPF/BGP).
+
+- Allowed pairs: `ospf` to `bgp`, `bgp` to `ospf`, `bgp` to `ospfv3`.
+- Refused: `ospf` to `ospf`, `ospf` to `ospfv3` (it mixes v2 and v3), `bgp` to `bgp`.
+- `from ospf` needs an `ospf-instance` or `ospfv3-instance` on the table. `from bgp` needs a `bgp-instance`.
+- `tag` is 1 to 4294967295 (0 means no tag). A rule on an `ospf` or `bgp` source without a `tag` uses the default 1313821440 (`0x4E4F5300`, ASCII "NOS"). Do not change the default: tags must be the same across the network.
+- A table still has one rule per target, so it cannot redistribute `static` and `ospf` into BGP at the same time.
+- The tag is local: it never goes in a BGP update. It stays on the OSPF external LSA and in the IPC between the daemons. An OSPF to BGP to OSPF path can therefore stamp one extra LSA, but the loop ends. An import policy that drops the tag removes this case.
+- A routing policy sees the tag as its initial route tag and can change it. A policy that sets a tag outside the stamp set disables loop prevention for the OSPF leg of those routes.
+
 Redistribution into BGP is only half of advertising a route: the peer-group's `export-policy` must also let it out, and it defaults to `deny-all`. See the BGP guide.
 
 ### Read a routing table

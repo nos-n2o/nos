@@ -10,7 +10,7 @@ module nos-config {
   description
     "NOS configuration tree, generated from the nos-proto schema.";
 
-  revision 2026-12-17 {
+  revision 2026-12-18 {
     description "Generated.";
   }
 
@@ -635,6 +635,8 @@ module nos-config {
       leaf from {
         type enumeration {
           enum "Static";
+          enum "Ospf";
+          enum "Bgp";
         }
         description "Redistribute this table's static routes into its BGP, OSPF or OSPFv3 instance.";
       }
@@ -659,6 +661,10 @@ module nos-config {
       }
       leaf instance {
         type string;
+        description "Redistribute this table's static routes into its BGP, OSPF or OSPFv3 instance.";
+      }
+      leaf tag {
+        type uint32;
         description "Redistribute this table's static routes into its BGP, OSPF or OSPFv3 instance.";
       }
     }

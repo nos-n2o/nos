@@ -187,6 +187,7 @@ fn static_route(subnet: &str, gateway: &str, bfd: Option<&str>) -> StaticRoute {
 
 fn redistribute(to: RedistributeTarget) -> nos_proto::Redistribute {
     nos_proto::Redistribute {
+        tag: None,
         instance: None,
         from: RedistributeSource::Static,
         to,

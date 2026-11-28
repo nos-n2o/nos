@@ -24,6 +24,7 @@ async fn point_to_point_pair_reaches_full_and_routes_to_the_far_loopback() {
         ["198.51.100.0/24", "198.51.100.0/25"]
             .into_iter()
             .map(|prefix| nos_proto::RedistributedRoute {
+                tag: None,
                 prefix: prefix.parse().unwrap(),
                 gateway: "10.9.9.9".parse().unwrap(),
             })
@@ -266,6 +267,7 @@ async fn tiny_dbd_budget_still_reaches_full() {
         m.apply_redistribute_update(RedistributeUpdate::Full(
             (0..prefixes)
                 .map(|p| nos_proto::RedistributedRoute {
+                    tag: None,
                     prefix: format!("198.51.{n}.{p}/32").parse().unwrap(),
                     gateway: "10.9.9.9".parse().unwrap(),
                 })
