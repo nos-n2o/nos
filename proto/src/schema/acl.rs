@@ -570,9 +570,6 @@ pub(crate) fn valid_acl_references(_acls: &[Acl], ctx: &Config) -> garde::Result
                 "an acl cannot be attached to a port aggregate member: attach it to the aggregate",
             );
         }
-        if i.switching_profile.is_some() {
-            return refuse("an acl cannot be attached to a switching-profile port");
-        }
     }
     for a in &ctx.port_aggregates {
         known(&a.acl_in)?;
@@ -1213,10 +1210,25 @@ mod tests {
         let member: fn(&mut Interface) = |i| i.port_aggregate = Some("bond0".into());
         let switched: fn(&mut Interface) = |i| i.switching_profile = Some("sp".into());
         let loopback: fn(&mut Interface) = |i| i.name = "loopback-main".into();
-        for f in [member, switched, loopback] {
+        for f in [member, loopback] {
             assert!(placed(f, false));
             assert!(!placed(f, true));
         }
+        // #1596: a switching-profile trunk is the kernel device an ACL attaches to.
+        assert!(placed(switched, false));
+        assert!(placed(switched, true));
+        // Both directions on the trunk.
+        assert!(attach(|c| {
+            base(c);
+            switched(&mut c.interfaces[0]);
+            c.interfaces[0].acl_out = c.interfaces[0].acl_in.clone();
+        }));
+        // An unknown ACL name is still refused there.
+        assert!(!attach(|c| {
+            base(c);
+            switched(&mut c.interfaces[0]);
+            c.interfaces[0].acl_in = Some("nope".into());
+        }));
     }
 
     /// #562: `eth0` (untagged in `rt1`, `.100` in `rt2`) and `bond0` (`.7`
