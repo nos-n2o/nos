@@ -599,7 +599,9 @@ pub async fn admin_distance(w: &mut World) -> anyhow::Result<()> {
 
         log("distance ebgp 150 (< 180): eBGP wins again");
         let bgp2 = b.count(&pat("Bgp"));
-        b.provision(&["--distance-ebgp", "150"]).await?;
+        // `provision` replaces the distances, so repeat the 180.
+        b.provision(&["--distance-ospf-external", "180", "--distance-ebgp", "150"])
+            .await?;
         b.wait_new(&pat("Bgp"), bgp2, 60).await?;
         wait_pref(b, &pref, "Ospf", 180).await?;
         wait_pref(b, &pref, "Bgp", 150).await?;
