@@ -3474,6 +3474,16 @@ async fn mstp_provision(r: &Router, revision: u16) -> anyhow::Result<()> {
 /// [`mstp_provision`] plus `extra` flags, applied after the base (so a repeated
 /// `--stp-mst-instance` or cost overrides it).
 async fn mstp_provision_with(r: &Router, revision: u16, extra: &[&str]) -> anyhow::Result<()> {
+    mstp_provision_region(r, "lab", revision, extra).await
+}
+
+/// [`mstp_provision_with`] for region `name`.
+async fn mstp_provision_region(
+    r: &Router,
+    name: &str,
+    revision: u16,
+    extra: &[&str],
+) -> anyhow::Result<()> {
     let a = r.name() == "router-a";
     let mut args = strings(&[
         "--link-interface",
@@ -3489,7 +3499,7 @@ async fn mstp_provision_with(r: &Router, revision: u16, extra: &[&str]) -> anyho
         "--stp-priority",
         if a { "4096" } else { "32768" },
         "--stp-region",
-        &format!("lab:{revision}"),
+        &format!("{name}:{revision}"),
         "--stp-mst-instance",
         if a { "1:4096" } else { "1:32768" },
         "--stp-mst-instance",
@@ -3641,28 +3651,21 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
     let bid = stp_summary(b).await?.bridge_id;
     let aid = stp_summary(a).await?.bridge_id;
     let boundary = routers.map(|r| r.count(BOUNDARY));
-    let vector = b.count("cist regional root changed");
+    let vec_pat = format!("cist regional root changed root={aid} regional-root={bid} external-cost={EXT_COST} internal-cost=0");
+    let vector = b.count(&vec_pat);
     let master = [1, 2].map(|id| {
         b.count(&format!(
             "msti port role changed port=eth1 msti={id} role=Master"
         ))
     });
-    let split = [
-        "--stp-region",
-        "lab2:1",
-        "--stp-profile-field",
-        &format!("cost={EXT_COST}"),
-    ];
-    mstp_provision_with(b, 1, &split).await?;
+    let split = ["--stp-profile-field", &format!("cost={EXT_COST}")];
+    mstp_provision_region(b, "lab2", 1, &split).await?;
     for (r, base) in routers.iter().zip(boundary) {
         r.wait_new(BOUNDARY, base, 40).await?;
     }
-    b.wait_new(
-        &format!("cist regional root changed root={aid} regional-root={bid} external-cost={EXT_COST} internal-cost=0"),
-        vector,
-        40,
-    )
-    .await?;
+    if let Err(e) = b.wait_new(&vec_pat, vector, 40).await {
+        bail!("{e}; seen: {:?}", b.tail("cist regional root changed", 6));
+    }
     a.wait(&format!(
         "cist regional root changed root={aid} regional-root={aid} external-cost=0 internal-cost=0"
     ))

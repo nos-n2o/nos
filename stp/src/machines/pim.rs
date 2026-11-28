@@ -382,5 +382,13 @@ mod tests {
             b.ports[0].rcvd_internal = internal;
             assert_eq!(receive(&mut b, regional(2, 5)), want, "internal={internal}");
         }
+        // The same message heard as external after internal is new info.
+        let mut b = bridge(5);
+        b.ports[0].rcvd_internal = true;
+        receive(&mut b, regional(2, 10));
+        b.ports[0].info_is = InfoIs::Received;
+        b.ports[0].rcvd_internal = false;
+        assert_eq!(receive(&mut b, regional(2, 10)), State::SuperiorDesignated);
+        assert!(!b.ports[0].info_internal);
     }
 }
