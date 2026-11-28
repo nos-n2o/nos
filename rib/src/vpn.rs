@@ -172,6 +172,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: std::collections::BTreeMap::new(),
+            class: None,
         };
         let best: HashMap<IpNet, RibEntry> = [
             entry("10.1.0.0/24", RouteSource::Connected),

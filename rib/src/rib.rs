@@ -45,6 +45,84 @@ pub enum RouteSource {
     Vpn,
 }
 
+/// A route's administrative-distance class: finer than `RouteSource` for
+/// BGP (eBGP/iBGP) and OSPF (intra/inter/external). #1553
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RouteClass {
+    Connected,
+    Static,
+    Ebgp,
+    Ibgp,
+    OspfIntra,
+    OspfInter,
+    OspfExternal,
+    Evpn,
+    Vpn,
+}
+
+impl RouteClass {
+    /// The class a route of `source` has when its pusher did not say.
+    pub fn of_source(source: RouteSource) -> Self {
+        match source {
+            RouteSource::Connected => Self::Connected,
+            RouteSource::Static => Self::Static,
+            RouteSource::Bgp => Self::Ebgp,
+            RouteSource::Ospf => Self::OspfIntra,
+            RouteSource::Evpn => Self::Evpn,
+            RouteSource::Vpn => Self::Vpn,
+        }
+    }
+}
+
+/// The table's administrative distance per class (`RoutingTable.distance`).
+/// `Default` is the built-in table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Distances {
+    r#static: u8,
+    ebgp: u8,
+    ibgp: u8,
+    ospf_intra: u8,
+    ospf_inter: u8,
+    ospf_external: u8,
+    evpn: u8,
+    vpn: u8,
+}
+
+impl Default for Distances {
+    fn default() -> Self {
+        Self::from_config(&nos_proto::RoutingTableDistance::default())
+    }
+}
+
+impl Distances {
+    pub fn from_config(d: &nos_proto::RoutingTableDistance) -> Self {
+        Self {
+            r#static: d.r#static.unwrap_or(1),
+            ebgp: d.ebgp.unwrap_or(20),
+            ibgp: d.ibgp.unwrap_or(200),
+            ospf_intra: d.ospf_intra.unwrap_or(110),
+            ospf_inter: d.ospf_inter.unwrap_or(110),
+            ospf_external: d.ospf_external.unwrap_or(110),
+            evpn: d.evpn.unwrap_or(200),
+            vpn: d.vpn.unwrap_or(200),
+        }
+    }
+
+    pub fn get(&self, class: RouteClass) -> u8 {
+        match class {
+            RouteClass::Connected => 0,
+            RouteClass::Static => self.r#static,
+            RouteClass::Ebgp => self.ebgp,
+            RouteClass::Ibgp => self.ibgp,
+            RouteClass::OspfIntra => self.ospf_intra,
+            RouteClass::OspfInter => self.ospf_inter,
+            RouteClass::OspfExternal => self.ospf_external,
+            RouteClass::Evpn => self.evpn,
+            RouteClass::Vpn => self.vpn,
+        }
+    }
+}
+
 impl RouteSource {
     /// Lower wins, like an administrative distance. Connected beats Static
     /// beats Bgp beats Ospf, matching conventional (Cisco-style) router
@@ -118,18 +196,23 @@ pub struct RibEntry {
     /// to an ifindex by the Linux driver at install (#1616). Empty for other
     /// sources. Part of equality.
     pub interfaces: BTreeMap<IpAddr, String>,
+    /// The administrative-distance class the pusher gave (#1553); `None`
+    /// derives it from `source` (`RouteClass::of_source`). Part of equality.
+    pub class: Option<RouteClass>,
 }
 
 impl RibEntry {
-    /// Lower wins: the entry's own `distance`, else its source's default.
-    pub(crate) fn preference(&self) -> u8 {
-        self.distance.unwrap_or_else(|| self.source.preference())
+    /// Lower wins: the entry's own `distance`, else its class's distance
+    /// from the table's `d` (#1553).
+    pub(crate) fn preference(&self, d: &Distances) -> u8 {
+        self.distance
+            .unwrap_or_else(|| d.get(self.class.unwrap_or(RouteClass::of_source(self.source))))
     }
 
     /// Best-path ordering key: preference, then the source default (a static
     /// with `distance 20` beats eBGP's 20: the tie rule, #1523).
-    pub(crate) fn rank(&self) -> (u8, u8) {
-        (self.preference(), self.source.preference())
+    pub(crate) fn rank(&self, d: &Distances) -> (u8, u8) {
+        (self.preference(d), self.source.preference())
     }
 
     /// A discard (blackhole) route: no next hop at all — an OSPF ABR's route
@@ -212,6 +295,8 @@ pub struct Rib {
     unresolved: HashSet<IpNet>,
     /// The hops each resolved recursive static was last derived with.
     resolved_hops: HashMap<IpNet, Vec<NextHop>>,
+    /// The table's configured distances, read at compare time (#1553).
+    distances: Distances,
 }
 
 /// Recursion depth of a static next hop (#1527): rounds of `Rib::reresolve`.
@@ -260,6 +345,17 @@ impl Rib {
 
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Sets the table's distances; the caller re-applies the table to the
+    /// kernel when they changed (the winners may differ).
+    pub fn set_distances(&mut self, d: Distances) {
+        self.distances = d;
+    }
+
+    /// `e`'s preference under this table's distances.
+    pub fn preference(&self, e: &RibEntry) -> u8 {
+        e.preference(&self.distances)
     }
 
     pub fn insert(&mut self, entry: RibEntry) {
@@ -385,7 +481,7 @@ impl Rib {
     /// static after every other.
     fn sorted(&self, prefix: &IpNet, candidates: &[RibEntry]) -> Vec<RibEntry> {
         let mut sorted = candidates.to_vec();
-        sorted.sort_by_key(|e| (self.is_unresolved(prefix, e), e.rank()));
+        sorted.sort_by_key(|e| (self.is_unresolved(prefix, e), e.rank(&self.distances)));
         sorted
     }
 
@@ -406,7 +502,7 @@ impl Rib {
                 ) && !e.is_discard()
                     && !self.is_unresolved(prefix, e)
             })
-            .min_by_key(|e| e.rank())
+            .min_by_key(|e| e.rank(&self.distances))
     }
 
     /// The longest prefix covering `addr` and its best resolving candidate.
@@ -605,7 +701,7 @@ impl Rib {
             .get(prefix)?
             .iter()
             .filter(|e| !(dormant && e.source == RouteSource::Static))
-            .min_by_key(|e| e.rank())
+            .min_by_key(|e| e.rank(&self.distances))
     }
 
     /// The winning route for every known prefix.
@@ -757,7 +853,14 @@ impl Rib {
             .ospf
             .iter()
             .filter_map(|(owner, routes)| Some((owner, routes.get(prefix)?)))
-            .min_by_key(|(owner, (e, metric))| (e.is_discard(), *metric, *owner))
+            .min_by_key(|(owner, (e, metric))| {
+                (
+                    e.is_discard(),
+                    e.preference(&self.distances),
+                    *metric,
+                    *owner,
+                )
+            })
             .map(|(_, (e, metric))| (e.clone(), *metric));
         if let Some(candidates) = self.entries.get_mut(prefix) {
             candidates.retain(|e| e.source != RouteSource::Ospf);
@@ -934,6 +1037,7 @@ const ALL_SOURCES: [RouteSource; 6] = [
 pub fn build_from_config(cfg: &Config, table_name: &str, bfd_up: &HashSet<IpAddr>) -> Option<Rib> {
     let table = cfg.routing_tables.iter().find(|t| t.name == table_name)?;
     let mut rib = Rib::new();
+    rib.set_distances(Distances::from_config(&table.distance));
 
     if let Some(sri_name) = &table.static_routing_instance {
         if let Some(sri) = cfg
@@ -985,6 +1089,7 @@ pub fn build_from_config(cfg: &Config, table_name: &str, bfd_up: &HashSet<IpAddr
                     distance: route.distance,
                     tag: route.tag,
                     interfaces,
+                    class: None,
                 });
             }
         } else {
@@ -1058,6 +1163,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
+            class: None,
         }
     }
 
@@ -1142,6 +1248,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
+            class: None,
         };
         rib.insert(entry("10.1.0.0/16", RouteSource::Ospf));
         rib.insert(entry("10.2.0.0/16", RouteSource::Static));
@@ -1207,6 +1314,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
+            class: None,
         });
         assert_eq!(rib.best_route(&prefix).unwrap().source, RouteSource::Ospf);
         rib.evpn.local = None;
@@ -1234,6 +1342,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
+            class: None,
         });
         assert_eq!(
             rib.best_route(&prefix).unwrap().next_hops[0].gateway,
@@ -1258,6 +1367,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
+            class: None,
         });
         rib.insert(RibEntry {
             prefix,
@@ -1269,6 +1379,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
+            class: None,
         });
         assert_eq!(rib.best_route(&prefix).unwrap().source, RouteSource::Static);
     }
@@ -1344,7 +1455,7 @@ mod tests {
                 .map(String::as_str),
             Some("eth1")
         );
-        assert_eq!(a.preference(), 200);
+        assert_eq!(rib.preference(a), 200);
         let b = rib.best_route(&"10.2.0.0/24".parse().unwrap()).unwrap();
         assert!(b.is_discard());
     }
@@ -1494,6 +1605,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
+            class: None,
         }
     }
 
@@ -1676,6 +1788,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
+            class: None,
         });
         rib.insert(RibEntry {
             prefix: p2,
@@ -1687,6 +1800,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
+            class: None,
         });
         assert_eq!(rib.best_routes().len(), 2);
     }
@@ -1815,6 +1929,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
+            class: None,
         });
         rib.insert(RibEntry {
             prefix: p2,
@@ -1826,6 +1941,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
+            class: None,
         });
         rib.insert(RibEntry {
             prefix: p2,
@@ -1837,6 +1953,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
+            class: None,
         });
 
         let all = rib.all_routes();
@@ -1865,6 +1982,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
+            class: None,
         });
         rib.insert(RibEntry {
             prefix: narrow,
@@ -1876,6 +1994,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
+            class: None,
         });
 
         let (matched, candidates) = rib.lookup("10.0.1.5".parse().unwrap()).unwrap();
@@ -1930,6 +2049,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
+            class: None,
         });
         rib.replace_source(
             RouteSource::Static,
@@ -1943,6 +2063,7 @@ mod tests {
                 distance: None,
                 tag: None,
                 interfaces: BTreeMap::new(),
+                class: None,
             }],
         );
         let candidates = rib
@@ -1970,6 +2091,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
+            class: None,
         });
         rib.replace_source(RouteSource::Static, Vec::new());
         assert!(rib.is_empty());
@@ -1989,6 +2111,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
+            class: None,
         });
         rib.upsert(RibEntry {
             prefix,
@@ -2000,6 +2123,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
+            class: None,
         });
         rib.upsert(RibEntry {
             prefix,
@@ -2011,6 +2135,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
+            class: None,
         });
         let candidates = rib
             .all_routes()
@@ -2043,6 +2168,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
+            class: None,
         };
         assert_eq!(
             rib.upsert_and_diff(entry.clone()),
@@ -2065,6 +2191,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
+            class: None,
         });
         // Static already wins this prefix, so a new/changed Bgp candidate
         // never becomes the winner — no kernel-visible change.
@@ -2079,6 +2206,7 @@ mod tests {
                 distance: None,
                 tag: None,
                 interfaces: BTreeMap::new(),
+                class: None,
             }),
             BestPathChange::Unchanged
         );
@@ -2098,6 +2226,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
+            class: None,
         };
         assert_eq!(
             rib.upsert_and_diff(bgp_entry),
@@ -2111,6 +2240,7 @@ mod tests {
                 distance: None,
                 tag: None,
                 interfaces: BTreeMap::new(),
+                class: None,
             })
         );
         let static_entry = RibEntry {
@@ -2123,6 +2253,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
+            class: None,
         };
         assert_eq!(
             rib.upsert_and_diff(static_entry.clone()),
@@ -2144,6 +2275,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
+            class: None,
         });
         assert_eq!(
             rib.remove_and_diff(&prefix, RouteSource::Bgp),
@@ -2165,6 +2297,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
+            class: None,
         });
         rib.insert(RibEntry {
             prefix,
@@ -2176,6 +2309,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
+            class: None,
         });
         // Static still wins after Bgp's candidate is removed.
         assert_eq!(
@@ -2198,6 +2332,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
+            class: None,
         });
         rib.insert(RibEntry {
             prefix,
@@ -2209,6 +2344,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
+            class: None,
         });
         assert_eq!(
             rib.remove_and_diff(&prefix, RouteSource::Static),
@@ -2222,6 +2358,7 @@ mod tests {
                 distance: None,
                 tag: None,
                 interfaces: BTreeMap::new(),
+                class: None,
             })
         );
     }
@@ -2240,6 +2377,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
+            class: None,
         });
         rib.insert(RibEntry {
             prefix,
@@ -2251,6 +2389,7 @@ mod tests {
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
+            class: None,
         });
         rib.remove(&prefix, RouteSource::Bgp);
         let candidates = rib
@@ -2562,5 +2701,102 @@ mod tests {
         rib.upsert(entry("172.16.0.0/24", "10.0.0.7", RouteSource::Bgp));
         rib.reresolve();
         assert_eq!(hops(&rib, "10.9.0.0/16"), None);
+    }
+
+    fn classed(prefix: &str, source: RouteSource, class: RouteClass) -> RibEntry {
+        RibEntry {
+            class: Some(class),
+            ..entry(prefix, "10.0.0.1", source)
+        }
+    }
+
+    fn dist(f: impl FnOnce(&mut nos_proto::RoutingTableDistance)) -> Distances {
+        let mut d = nos_proto::RoutingTableDistance::default();
+        f(&mut d);
+        Distances::from_config(&d)
+    }
+
+    #[test]
+    fn default_distances_are_the_source_table() {
+        let d = Distances::default();
+        for (s, want) in [
+            (RouteSource::Connected, 0),
+            (RouteSource::Static, 1),
+            (RouteSource::Bgp, 20),
+            (RouteSource::Ospf, 110),
+            (RouteSource::Evpn, 200),
+            (RouteSource::Vpn, 200),
+        ] {
+            assert_eq!(entry("10.0.0.0/24", "10.0.0.1", s).preference(&d), want);
+            assert_eq!(d.get(RouteClass::of_source(s)), s.preference());
+        }
+        assert_eq!(d.get(RouteClass::Ibgp), 200);
+    }
+
+    #[test]
+    fn a_configured_distance_flips_the_winner_without_a_push() {
+        let mut rib = Rib::new();
+        let p: IpNet = "10.5.0.0/24".parse().unwrap();
+        rib.upsert(classed("10.5.0.0/24", RouteSource::Bgp, RouteClass::Ebgp));
+        let ospf = classed("10.5.0.0/24", RouteSource::Ospf, RouteClass::OspfIntra);
+        rib.replace_ospf(&owner(false, "a"), [(ospf, 1)]);
+        assert_eq!(rib.best_route(&p).unwrap().source, RouteSource::Bgp);
+        rib.set_distances(dist(|d| d.ebgp = Some(150)));
+        assert_eq!(rib.best_route(&p).unwrap().source, RouteSource::Ospf);
+        assert_eq!(rib.preference(rib.best_route(&p).unwrap()), 110);
+        let (_, all) = rib.lookup("10.5.0.1".parse().unwrap()).unwrap();
+        assert_eq!(rib.preference(&all[1]), 150);
+        // ibgp 200 loses to ospf 110; lowering it wins.
+        rib.upsert(classed("10.5.0.0/24", RouteSource::Bgp, RouteClass::Ibgp));
+        assert_eq!(rib.best_route(&p).unwrap().source, RouteSource::Ospf);
+        rib.set_distances(dist(|d| d.ibgp = Some(100)));
+        assert_eq!(rib.best_route(&p).unwrap().source, RouteSource::Bgp);
+    }
+
+    #[test]
+    fn a_per_entry_static_distance_beats_the_table_static() {
+        let mut rib = Rib::new();
+        rib.set_distances(dist(|d| d.r#static = Some(250)));
+        let p: IpNet = "10.6.0.0/24".parse().unwrap();
+        rib.upsert(floating("10.6.0.0/24", 5));
+        assert_eq!(rib.preference(rib.best_route(&p).unwrap()), 5);
+        rib.upsert(entry("10.6.0.0/24", "10.0.0.2", RouteSource::Bgp));
+        assert_eq!(rib.best_route(&p).unwrap().source, RouteSource::Static);
+    }
+
+    #[test]
+    fn ospf_owners_with_different_classes_compare_by_distance() {
+        let mut rib = Rib::new();
+        rib.set_distances(dist(|d| d.ospf_external = Some(90)));
+        let p: IpNet = "10.7.0.0/24".parse().unwrap();
+        let intra = classed("10.7.0.0/24", RouteSource::Ospf, RouteClass::OspfIntra);
+        let ext = classed("10.7.0.0/24", RouteSource::Ospf, RouteClass::OspfExternal);
+        rib.replace_ospf(&owner(false, "a"), [(intra, 1)]);
+        rib.replace_ospf(&owner(false, "b"), [(ext, 50)]);
+        assert_eq!(
+            rib.best_route(&p).unwrap().class,
+            Some(RouteClass::OspfExternal)
+        );
+    }
+
+    #[test]
+    fn igp_costs_honour_a_configured_ospf_distance() {
+        let mut rib = Rib::new();
+        let p: IpNet = "10.8.0.0/24".parse().unwrap();
+        rib.upsert(entry("10.8.0.0/24", "10.0.0.1", RouteSource::Static));
+        rib.replace_ospf(
+            &owner(false, "a"),
+            [(entry("10.8.0.0/24", "10.0.0.2", RouteSource::Ospf), 7)],
+        );
+        let cost = |rib: &Rib| {
+            rib.igp_costs()
+                .into_iter()
+                .find(|(n, _)| *n == p)
+                .unwrap()
+                .1
+        };
+        assert_eq!(cost(&rib), 0);
+        rib.set_distances(dist(|d| d.r#static = Some(255)));
+        assert_eq!(cost(&rib), 7);
     }
 }

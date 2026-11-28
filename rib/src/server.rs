@@ -17,7 +17,8 @@ use tracing::{debug, error, info, trace, warn};
 use crate::driver::RibDriver;
 use crate::evpn::EvpnState;
 use crate::reconcile::{KernelGate, Pending};
-use crate::rib::{BestPathChange, OspfOwner, Rib, RibEntry, RouteSource};
+use crate::rib::{BestPathChange, OspfOwner, Rib, RibEntry, RouteClass, RouteSource};
+use nos_proto::RoutePathClass;
 
 /// Shared, read-only context every connection dispatches against: the
 /// table's in-memory `Rib` (for `GetRoutes`/`Lookup`) and the driver
@@ -427,6 +428,7 @@ fn vpn_entry(r: &VpnRoute) -> RibEntry {
         distance: None,
         tag: None,
         interfaces: std::collections::BTreeMap::new(),
+        class: None,
     }
 }
 
@@ -768,6 +770,11 @@ fn bgp_entry(r: BgpRoute) -> RibEntry {
         distance: None,
         tag: None,
         interfaces: std::collections::BTreeMap::new(),
+        class: Some(if r.ibgp {
+            RouteClass::Ibgp
+        } else {
+            RouteClass::Ebgp
+        }),
     }
 }
 
@@ -797,6 +804,11 @@ fn ospf_entry(r: OspfRoute) -> RibEntry {
         distance: None,
         tag: None,
         interfaces: std::collections::BTreeMap::new(),
+        class: Some(match r.class {
+            None | Some(RoutePathClass::IntraArea) => RouteClass::OspfIntra,
+            Some(RoutePathClass::InterArea) => RouteClass::OspfInter,
+            Some(RoutePathClass::External1 | RoutePathClass::External2) => RouteClass::OspfExternal,
+        }),
     }
 }
 
@@ -830,7 +842,7 @@ fn to_prefix_routes(
             .enumerate()
             .map(|(i, e)| RouteEntry {
                 metric: rib.metric(&prefix, e.source),
-                preference: e.preference(),
+                preference: rib.preference(e),
                 age_secs: rib.age_secs(&prefix, e.source),
                 interfaces: e
                     .next_hops
@@ -1004,6 +1016,7 @@ mod authz_tests {
                 distance: None,
                 tag: None,
                 interfaces: std::collections::BTreeMap::new(),
+                class: None,
             }
         };
         let c = &to_prefix_routes(e.prefix, &[e], &Rib::new(), &plain()).candidates[0];
@@ -1109,6 +1122,7 @@ mod authz_tests {
             distance: None,
             tag: None,
             interfaces: std::collections::BTreeMap::new(),
+            class: None,
         };
         let evpn = EvpnState {
             remotes: [(vtep, [2, 0, 0, 0, 0, 3])].into(),
@@ -1367,6 +1381,7 @@ mod authz_tests {
             distance: None,
             tag: None,
             interfaces: std::collections::BTreeMap::new(),
+            class: None,
         };
         rib.insert(mk(RouteSource::Bgp, "10.0.0.1", Some(7)));
         rib.insert(mk(RouteSource::Static, "10.0.0.2", None));
@@ -1419,6 +1434,7 @@ mod authz_tests {
                 distance: None,
                 tag: None,
                 interfaces: std::collections::BTreeMap::new(),
+                class: None,
             });
         }
         rib
