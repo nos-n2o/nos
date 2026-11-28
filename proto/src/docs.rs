@@ -483,6 +483,8 @@ topics! {
     OspfAreaNssaTranslateAlways,
     /// `OspfArea.nssa_default_originate`
     OspfAreaNssaDefaultOriginate,
+    /// `OspfArea.nssa_translator_hold_down`
+    OspfAreaNssaTranslatorHoldDown,
     /// `BgpPeerGroup.announce_rpki_state`
     BgpPeerGroupAnnounceRpkiState,
     /// `BgpInstance.maximum_paths`

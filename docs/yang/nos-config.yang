@@ -1007,6 +1007,10 @@ module nos-config {
           }
         }
       }
+      leaf nssa_translator_hold_down {
+        type uint16;
+        description "Delay a new NSSA translator election win before translating.";
+      }
     }
     leaf graceful_restart_grace_period {
       type uint16;
@@ -1275,6 +1279,10 @@ module nos-config {
             description "Set (or replace) one of an OSPF profile's cryptographic auth keys.";
           }
         }
+      }
+      leaf nssa_translator_hold_down {
+        type uint16;
+        description "Delay a new NSSA translator election win before translating.";
       }
     }
     leaf extended_lsa {

@@ -434,6 +434,7 @@ mod tests {
             stub_default_cost: None,
             ranges: Vec::new(),
             nssa_translate_always: false,
+            nssa_translator_hold_down: None,
             nssa_default_originate: false,
             virtual_links: Vec::new(),
             profiles,

@@ -1765,6 +1765,10 @@ pub struct Args {
     /// (`OspfAreaOp::SetStubDefaultCost`); `0` clears it.
     #[arg(long, requires = "ospf_area")]
     pub ospf_stub_default_cost: Option<u16>,
+    /// Seconds of the NSSA translator hold-down on `--ospf-area`
+    /// (`OspfAreaOp::SetNssaTranslatorHoldDown`); `0` translates at once.
+    #[arg(long, requires = "ospf_area")]
+    pub ospf_nssa_translator_hold_down: Option<u16>,
     /// `<cidr>[:not-advertise]`: an RFC 2328 §3.5 range on `--ospf-area`
     /// (`OspfAreaOp::SetRange`, upserted).
     #[arg(long, requires = "ospf_area")]
@@ -1940,6 +1944,10 @@ pub struct Args {
     /// (`Ospfv3AreaOp::SetStubDefaultCost`); `0` clears it.
     #[arg(long, requires = "ospfv3_area")]
     pub ospfv3_stub_default_cost: Option<u16>,
+    /// Seconds of the NSSA translator hold-down on `--ospfv3-area`
+    /// (`Ospfv3AreaOp::SetNssaTranslatorHoldDown`); `0` translates at once.
+    #[arg(long, requires = "ospfv3_area")]
+    pub ospfv3_nssa_translator_hold_down: Option<u16>,
     /// `<cidr>[:not-advertise]`: an RFC 5340 §4.4.3.3 range on `--ospfv3-area`
     /// (`Ospfv3AreaOp::SetRange`, upserted).
     #[arg(long, requires = "ospfv3_area")]
@@ -5140,6 +5148,13 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
                 cost: (cost != 0).then_some(cost),
             }));
         }
+        if let Some(seconds) = args.ospf_nssa_translator_hold_down {
+            ops.push(ConfigOp::OspfArea(OspfAreaOp::SetNssaTranslatorHoldDown {
+                instance: instance.clone(),
+                area_id,
+                seconds: Some(seconds),
+            }));
+        }
         if let Some(spec) = &args.ospf_area_range {
             let (cidr, not_advertise) = match spec.strip_suffix(":not-advertise") {
                 Some(cidr) => (cidr, true),
@@ -5493,6 +5508,13 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
                 instance: instance.clone(),
                 area_id,
                 cost: (cost != 0).then_some(cost),
+            }));
+        }
+        if let Some(seconds) = args.ospfv3_nssa_translator_hold_down {
+            ops.push(ConfigOp::Ospfv3Area(Ospfv3AreaOp::SetNssaTranslatorHoldDown {
+                instance: instance.clone(),
+                area_id,
+                seconds: Some(seconds),
             }));
         }
         if let Some(spec) = &args.ospfv3_area_range {
@@ -6193,6 +6215,46 @@ mod tests {
             }),
         );
         assert!(err(&["--ospf-area-type", "stub"]).contains("--ospf-area"));
+    }
+
+    #[test]
+    fn nssa_translator_hold_down_flags() {
+        let set = ops(&[
+            "--ospf-instance",
+            "o",
+            "--ospf-router-id",
+            "1.1.1.1",
+            "--ospf-area",
+            "0.0.0.1",
+            "--ospf-nssa-translator-hold-down",
+            "0",
+            "--ospfv3-instance",
+            "o",
+            "--ospfv3-router-id",
+            "1.1.1.1",
+            "--ospfv3-area",
+            "0.0.0.1",
+            "--ospfv3-nssa-translator-hold-down",
+            "7",
+        ])
+        .unwrap();
+        let area_id: Ipv4Addr = "0.0.0.1".parse().unwrap();
+        has(
+            &set,
+            &ConfigOp::OspfArea(OspfAreaOp::SetNssaTranslatorHoldDown {
+                instance: "o".into(),
+                area_id,
+                seconds: Some(0),
+            }),
+        );
+        has(
+            &set,
+            &ConfigOp::Ospfv3Area(Ospfv3AreaOp::SetNssaTranslatorHoldDown {
+                instance: "o".into(),
+                area_id,
+                seconds: Some(7),
+            }),
+        );
     }
 
     #[test]

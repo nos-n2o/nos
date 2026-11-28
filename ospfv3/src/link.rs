@@ -2445,6 +2445,10 @@ pub struct LinkManager {
     /// The NSSAs this router translates Type-7s of (RFC 3101 §3.1, elected at
     /// the start of every origination tick) and what it translates, by prefix.
     nssa_translating: std::sync::Mutex<HashSet<Ipv4Addr>>,
+    /// Each NSSA's election state with its hold-down (`nos_ospf_common::nssa`),
+    /// and the clock its offsets count from.
+    nssa_roles: std::sync::Mutex<HashMap<Ipv4Addr, nos_ospf_common::nssa::Role>>,
+    nssa_epoch: tokio::time::Instant,
     nssa_translated: std::sync::Mutex<HashMap<Ipv6Net, AsExternalLsaBody>>,
     /// Active advertised ranges and their metric, rewritten by every
     /// origination tick; `compute_routes` turns them into discard routes.
@@ -2513,6 +2517,9 @@ struct MaxMetric {
 pub struct NssaSettings {
     /// `NSSATranslatorRole` `Always`.
     pub translate_always: bool,
+    /// How long a new translator election win holds before translating
+    /// (`nos_ospf_common::nssa`); `Default` is 0, `reconcile` sets 5 s.
+    pub translator_hold_down: std::time::Duration,
     /// RFC 3101 §2.7: as an ABR, originate a default NSSA-LSA into the area.
     pub default_originate: bool,
 }
@@ -2877,6 +2884,8 @@ impl LinkManager {
             stub_areas: std::sync::Mutex::new(HashMap::new()),
             nssa_areas: std::sync::Mutex::new(HashMap::new()),
             nssa_translating: std::sync::Mutex::new(HashSet::new()),
+            nssa_roles: std::sync::Mutex::new(HashMap::new()),
+            nssa_epoch: tokio::time::Instant::now(),
             nssa_translated: std::sync::Mutex::new(HashMap::new()),
             active_ranges: std::sync::Mutex::new(HashMap::new()),
             max_metric: std::sync::Mutex::new(MaxMetric::default()),
@@ -3684,7 +3693,20 @@ impl LinkManager {
             let lsdb = self.lsdbs.lock().await.get(area_id).cloned();
             let Some(lsdb) = lsdb else { continue };
             let lsas = lsdb.lock().await.all();
-            if abr && spf::nssa_translator(local_router_id, &lsas, cfg.translate_always) {
+            let elected = abr && spf::nssa_translator(local_router_id, &lsas, cfg.translate_always);
+            let translating = self
+                .nssa_roles
+                .lock()
+                .unwrap()
+                .entry(*area_id)
+                .or_default()
+                .update(
+                    elected,
+                    cfg.translate_always,
+                    cfg.translator_hold_down,
+                    self.nssa_epoch.elapsed(),
+                );
+            if translating {
                 roles.insert(*area_id);
                 translated.extend(spf::nssa_translations(local_router_id, &lsas));
             }
@@ -6772,6 +6794,53 @@ pub(crate) mod tests {
         manager.originate_all(router_id).await;
         assert_eq!(age_of(lsa::LSA_TYPE_E_NSSA).await.unwrap().1, lsa::MAX_AGE);
         assert!(age_of(lsa::LSA_TYPE_NSSA).await.unwrap().1 < lsa::MAX_AGE);
+    }
+
+    /// #1642: a newly elected NSSA translator waits out the hold-down;
+    /// `translate_always` skips it.
+    #[tokio::test(start_paused = true)]
+    async fn nssa_translator_hold_down_delays_a_new_win() {
+        let manager = LinkManager::new(1, None, nos_ospf_common::boot::BootCounter::in_memory());
+        let rid = Ipv4Addr::new(1, 1, 1, 1);
+        let area1 = Ipv4Addr::new(0, 0, 0, 1);
+        manager.set_stub_areas(HashMap::from([(area1, (true, 1))]));
+        let nssa = |always| {
+            HashMap::from([(
+                area1,
+                NssaSettings {
+                    translate_always: always,
+                    translator_hold_down: Duration::from_secs(5),
+                    ..NssaSettings::default()
+                },
+            )])
+        };
+        manager.set_nssa_areas(nssa(false));
+        let cfg1 = LinkConfig {
+            area_id: area1,
+            stub: true,
+            nssa: true,
+            ..link("eth0.0", 10)
+        };
+        let cfg0 = LinkConfig {
+            area_id: Ipv4Addr::UNSPECIFIED,
+            ..link("eth1.0", 11)
+        };
+        manager
+            .reconcile(vec![cfg0, cfg1], HashMap::new(), rid)
+            .await;
+        manager.originate_all(rid).await;
+        let translating = || !manager.nssa_translating.lock().unwrap().is_empty();
+        assert!(!translating(), "elected, but held down");
+        tokio::time::advance(Duration::from_secs(4)).await;
+        manager.elect_nssa_translators(rid).await;
+        assert!(!translating(), "still inside the hold-down");
+        tokio::time::advance(Duration::from_secs(1)).await;
+        manager.elect_nssa_translators(rid).await;
+        assert!(translating(), "hold-down over");
+        manager.set_nssa_areas(nssa(true));
+        manager.nssa_roles.lock().unwrap().clear();
+        manager.elect_nssa_translators(rid).await;
+        assert!(translating(), "always skips the hold-down");
     }
 
     #[tokio::test]

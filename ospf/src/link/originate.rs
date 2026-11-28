@@ -897,9 +897,17 @@ impl LinkManager {
                     continue;
                 };
                 let lsas = lsdb.lock().await.all();
-                let translating =
+                let elected =
                     abr && spf::nssa_translator(local_router_id, &lsas, area.nssa_translate_always);
-                if roles.insert(*area_id, translating) != Some(translating) {
+                let role = roles.entry(*area_id).or_default();
+                let before = role.translating();
+                let translating = role.update(
+                    elected,
+                    area.nssa_translate_always,
+                    area.nssa_translator_hold_down,
+                    self.nssa_epoch.elapsed(),
+                );
+                if before != translating {
                     info!(area = %area_id, translating, "ospf nssa translator role changed");
                 }
                 if translating {
