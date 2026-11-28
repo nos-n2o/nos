@@ -107,6 +107,7 @@ fn lacp_summary(name: &str) -> nos_proto::PortAggregateLacpSummary {
         port_algorithm: nos_proto::LacpPortAlgorithm::Unspecified,
         agreement: nos_proto::LacpAgreement::NotApplicable,
         conversations_per_link: Vec::new(),
+        max_links: None,
     }
 }
 

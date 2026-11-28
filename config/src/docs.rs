@@ -1114,6 +1114,12 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
              as enough members are back. A value above the number of members keeps the bond \
              empty for good (nos-lacpd logs a warning).",
         ),
+        Topic::PortAggregateMaxLinks => (
+            "Cap how many LACP members of a port aggregate carry traffic.",
+            "Sets the maximum number of member ports of the named `lacp`-mode aggregate that are \
+             distributing at once; the best remaining ports wait as standby. Must be at least 1 \
+             and at least `min-links`. `delete` removes the cap. Set it on one end only.",
+        ),
         Topic::PortAggregateBfd => (
             "Run micro-BFD on every member of a port aggregate.",
             "The name of a `bfd-profile` whose timers apply to one micro-BFD session (RFC 7130) per member link. A member is only enslaved into the bond while its session is Up, so a link that still has carrier but no forwarding is released. Needs `bfd-peer` and an address of the peer's family on the aggregate's untagged subinterface; the commit is refused otherwise. With no push from nos-bfdd yet no member is enslaved.",
