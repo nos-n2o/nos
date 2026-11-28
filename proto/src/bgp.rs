@@ -607,6 +607,10 @@ pub struct RedistributedRoute {
     /// Next-hop address of the redistributed route.
     #[cfg_attr(feature = "openapi", schema(value_type = String))]
     pub gateway: IpAddr,
+    /// Route tag (OSPF external tag, local BGP tag); IPC only, never on a
+    /// BGP wire. Appended: postcard is positional.
+    #[serde(default)]
+    pub tag: Option<u32>,
 }
 
 /// Sent by `nos-ribd` to `nos-bgpd` over a persistent, long-lived
@@ -1252,7 +1256,11 @@ mod tests {
                 IpAddr::from(Ipv6Addr::LOCALHOST),
             )
         };
-        RedistributedRoute { prefix, gateway }
+        RedistributedRoute {
+            tag: None,
+            prefix,
+            gateway,
+        }
     }
 
     fn routes(n: u32) -> Vec<RedistributedRoute> {
@@ -1409,6 +1417,7 @@ mod tests {
     )]
     fn a_chunk_of_worst_case_routes_fits_max_frame() {
         let worst = RedistributedRoute {
+            tag: None,
             prefix: IpNet::new(IpAddr::from(Ipv6Addr::from(u128::MAX)), 128).unwrap(),
             gateway: IpAddr::from(Ipv6Addr::from(u128::MAX)),
         };

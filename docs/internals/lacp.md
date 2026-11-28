@@ -31,6 +31,16 @@ Our own *transmit* rate is deliberately **not** driven by our own `lacp-rate` â€
 
 Re-run by `aggregate::AggregateManager`'s background `selection_loop` task every time any port's observation changes (edge-triggered via a `tokio::sync::Notify`, not polled) â€” its outcome both feeds each port's own `mux_machine::Event::SelectionChanged` (via a per-port `tokio::sync::watch` channel) and, together with each port's live `MuxState`, recomputes the `Distributing`-state subset pushed to `nos-interfaced`.
 
+## Standby and `max-links` (#1548)
+
+- `selection::select(candidates, max_links, prev_selected)` returns `{ selected, standby }`. Only ports in the winning partner group can be standby; Individual, non-`Current` and minority-group ports are in neither set.
+- Rank: ports in `prev_selected` that are still eligible first, then `(actor port priority, actor port number)`. The first `max_links` are selected, the rest standby. This is stable selection (no pre-emption, like bonding `ad_select=stable`). An empty `prev_selected` gives strict priority order: that is the one switch point if pre-emption is wanted.
+- `selection_loop` keeps the last result as `prev_selected`. Each port has a second `watch<bool>` (`standby_rx`); the Mux only sees `SelectionChanged { selected: false }`, so a standby port is `Detached` with Synchronization false and never Collecting/Distributing.
+- `max-links` is an atomic like `min-links` (`AggregateManager::set_max_links`): a change restarts no link and wakes selection. Lowering demotes the lowest-ranked selected ports; raising promotes standby ports in rank order.
+- Churn: a standby port counts as in sync (`Churn::eval(.., standby)`), so it never raises `actor_churn`. Leaving standby into a real out-of-sync state starts the timer fresh.
+- Logs, once per transition: `lacp standby aggregate=<a> interface=<p>` and `lacp standby promoted aggregate=<a> interface=<p>`.
+- `PushLacpMembers` is unchanged (Distributing selected ports only); the standby set is not pushed. `show lacp` reads `standby` and `max_links` from the last result and config.
+
 ## Fallback to an individual link (#1575)
 
 - `fallback.rs` (pure) picks one port; `selection_loop` injects it into the pushed member set after the negotiated set is computed. `selection::select`, Mux, Receive and the wire are untouched: the port stays `Detached`, keeps sending LACPDUs, and a partner that starts LACP later negotiates normally.
@@ -74,7 +84,7 @@ Unlike `interface::driver::port_aggregate_registry`'s YAML-backed bond-id alloca
 - **Unsupported LACPDU version (#688)**: `decode` takes version 1 and 2 PDUs of 110 bytes or more (v2 only appends TLVs). Any other Version byte is dropped without a log line and counted in `PortObservation::unsupported_version_pdus` (after the 10/s RX budget). Read it per port in `show lacp` (`unsupported-version PDUs <n>`) or `GET /v1/lacp` (`unsupported_version_pdus`). It lives in memory: it restarts at 0 with the port's link task (member re-added, or `nos-lacpd` restart). We still send version 1 only.
 - **Individual partner**: `PortObservation::partner_individual()` (the partner's last Actor_State has Aggregation clear). `selection::select` drops such ports before counting partner groups, so an Individual port is neither selected nor a voter; its Mux machine stays `Detached`/`Waiting` through the normal `SelectionChanged` path. Shown as `individual` in `show lacp`. Our own Aggregation bit stays 1 (only configured members run LACP).
 
-`lacp-rate`, `lacp-system-id`, the two priorities, `lacp-mode` and `min-links` are the CLI-exposed knobs. Priorities only advertise and break one tie in `selection.rs`: with config-fixed membership and no `max-links`/standby they never change which ports are selected otherwise.
+`lacp-rate`, `lacp-system-id`, the two priorities, `lacp-mode` and `min-links` are the CLI-exposed knobs. Priorities only advertise, break one tie in `selection.rs` and rank ports under `max-links` (see Standby below).
 
 ## Modules
 

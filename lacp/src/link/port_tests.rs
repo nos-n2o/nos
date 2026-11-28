@@ -62,6 +62,11 @@ fn config(active: bool, rate: LacpRate, selected_rx: watch::Receiver<bool>) -> L
         },
         rate,
         selected_rx,
+        standby_rx: {
+            let (tx, rx) = watch::channel(false);
+            std::mem::forget(tx);
+            rx
+        },
         links: {
             let (tx, rx) = watch::channel(LinkTable::default());
             std::mem::forget(tx);

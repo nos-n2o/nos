@@ -457,6 +457,27 @@ pub struct Args {
     #[arg(long)]
     pub redistribute_metric_type: Option<u8>,
 
+    /// `redistribute from ospf to bgp` on `--routing-table` (replaces
+    /// `--redistribute`'s rule: one rule per target). Needs `--bgp-instance`
+    /// and an OSPF instance on the table; uses `--redistribute-policy`.
+    #[arg(long)]
+    pub redistribute_ospf_to_bgp: bool,
+
+    /// `redistribute from bgp to ospf`; replaces `--redistribute-to-ospf`'s
+    /// rule and honours its policy/metric flags.
+    #[arg(long)]
+    pub redistribute_bgp_to_ospf: bool,
+
+    /// `redistribute from bgp to ospfv3`; replaces `--redistribute-to-ospfv3`'s
+    /// rule and honours its policy/instance flags.
+    #[arg(long)]
+    pub redistribute_bgp_to_ospfv3: bool,
+
+    /// Route tag (`Redistribute.tag`) of every redistribute rule this
+    /// invocation sets, static ones included; unset = the rule default.
+    #[arg(long)]
+    pub redistribute_tag: Option<u32>,
+
     /// If set, removes `--routing-table`'s `to ospf` redistribute rule
     /// (`RoutingTableOp::ClearRedistribute`) — for verifying that a
     /// redistributed prefix's AS-external-LSA is actually withdrawn (RFC
@@ -3531,6 +3552,7 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
         ops.push(ConfigOp::RoutingTable(RoutingTableOp::SetRedistribute {
             name: args.routing_table.clone(),
             redistribute: Redistribute {
+                tag: args.redistribute_tag,
                 instance: None,
                 from: RedistributeSource::Static,
                 to: RedistributeTarget::Bgp,
@@ -3540,10 +3562,87 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
             },
         }));
     }
+    for (new, old, what) in [
+        (
+            args.redistribute_ospf_to_bgp,
+            args.redistribute,
+            "--redistribute-ospf-to-bgp/--redistribute",
+        ),
+        (
+            args.redistribute_bgp_to_ospf,
+            args.redistribute_to_ospf,
+            "--redistribute-bgp-to-ospf/--redistribute-to-ospf",
+        ),
+        (
+            args.redistribute_bgp_to_ospfv3,
+            args.redistribute_to_ospfv3,
+            "--redistribute-bgp-to-ospfv3/--redistribute-to-ospfv3",
+        ),
+    ] {
+        if new && old {
+            bail!("{what} are mutually exclusive (one rule per target)");
+        }
+    }
+    if args.redistribute_tag.is_some()
+        && !(args.redistribute
+            || args.redistribute_to_ospf
+            || args.redistribute_to_ospfv3
+            || args.redistribute_ospf_to_bgp
+            || args.redistribute_bgp_to_ospf
+            || args.redistribute_bgp_to_ospfv3)
+    {
+        bail!("--redistribute-tag requires a --redistribute* rule flag");
+    }
+    if args.redistribute_ospf_to_bgp {
+        ops.push(ConfigOp::RoutingTable(RoutingTableOp::SetRedistribute {
+            name: args.routing_table.clone(),
+            redistribute: Redistribute {
+                tag: args.redistribute_tag,
+                instance: None,
+                from: RedistributeSource::Ospf,
+                to: RedistributeTarget::Bgp,
+                policy: args.redistribute_policy.clone(),
+                metric: None,
+                metric_type: None,
+            },
+        }));
+    }
+    if args.redistribute_bgp_to_ospf {
+        ops.push(ConfigOp::RoutingTable(RoutingTableOp::SetRedistribute {
+            name: args.routing_table.clone(),
+            redistribute: Redistribute {
+                tag: args.redistribute_tag,
+                instance: None,
+                from: RedistributeSource::Bgp,
+                to: RedistributeTarget::Ospf,
+                policy: args.redistribute_to_ospf_policy.clone(),
+                metric: args.redistribute_metric,
+                metric_type: args.redistribute_metric_type,
+            },
+        }));
+    }
+    if args.redistribute_bgp_to_ospfv3 {
+        ops.push(ConfigOp::RoutingTable(RoutingTableOp::SetRedistribute {
+            name: args.routing_table.clone(),
+            redistribute: Redistribute {
+                tag: args.redistribute_tag,
+                instance: args.redistribute_to_ospfv3_instance.clone(),
+                from: RedistributeSource::Bgp,
+                to: RedistributeTarget::Ospfv3,
+                policy: args.redistribute_to_ospfv3_policy.clone(),
+                metric: None,
+                metric_type: None,
+            },
+        }));
+    }
     if (args.redistribute_metric.is_some() || args.redistribute_metric_type.is_some())
         && !args.redistribute_to_ospf
+        && !args.redistribute_bgp_to_ospf
     {
-        bail!("--redistribute-metric/--redistribute-metric-type require --redistribute-to-ospf");
+        bail!(
+            "--redistribute-metric/--redistribute-metric-type require --redistribute-to-ospf \
+             or --redistribute-bgp-to-ospf"
+        );
     }
     if args.redistribute_to_ospf {
         if args.ospf_instance.is_none() {
@@ -3552,6 +3651,7 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
         ops.push(ConfigOp::RoutingTable(RoutingTableOp::SetRedistribute {
             name: args.routing_table.clone(),
             redistribute: Redistribute {
+                tag: args.redistribute_tag,
                 instance: None,
                 from: RedistributeSource::Static,
                 to: RedistributeTarget::Ospf,
@@ -3576,6 +3676,7 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
         ops.push(ConfigOp::RoutingTable(RoutingTableOp::SetRedistribute {
             name: args.routing_table.clone(),
             redistribute: Redistribute {
+                tag: args.redistribute_tag,
                 instance: args.redistribute_to_ospfv3_instance.clone(),
                 from: RedistributeSource::Static,
                 to: RedistributeTarget::Ospfv3,
@@ -6788,6 +6889,7 @@ mod tests {
             &ConfigOp::RoutingTable(RoutingTableOp::SetRedistribute {
                 name: "rt1".into(),
                 redistribute: Redistribute {
+                    tag: None,
                     instance: None,
                     from: RedistributeSource::Static,
                     to: RedistributeTarget::Ospf,
@@ -6821,6 +6923,49 @@ mod tests {
     }
 
     #[test]
+    fn redistribute_tag_and_protocol_source_flags() {
+        let rule = |from, to, tag| {
+            ConfigOp::RoutingTable(RoutingTableOp::SetRedistribute {
+                name: "rt1".into(),
+                redistribute: Redistribute {
+                    tag,
+                    instance: None,
+                    from,
+                    to,
+                    policy: None,
+                    metric: None,
+                    metric_type: None,
+                },
+            })
+        };
+        let o = ops(&["--redistribute-ospf-to-bgp", "--redistribute-tag", "7"]).unwrap();
+        has(
+            &o,
+            &rule(RedistributeSource::Ospf, RedistributeTarget::Bgp, Some(7)),
+        );
+        let o = ops(&["--redistribute-bgp-to-ospf"]).unwrap();
+        has(
+            &o,
+            &rule(RedistributeSource::Bgp, RedistributeTarget::Ospf, None),
+        );
+        let o = ops(&["--redistribute-bgp-to-ospfv3"]).unwrap();
+        has(
+            &o,
+            &rule(RedistributeSource::Bgp, RedistributeTarget::Ospfv3, None),
+        );
+        assert!(err(&["--redistribute-tag", "7"]).contains("--redistribute*"));
+        assert!(err(&[
+            "--static-route",
+            "198.51.100.0/24",
+            "--static-gateway",
+            "10.0.0.1",
+            "--redistribute-ospf-to-bgp",
+            "--redistribute"
+        ])
+        .contains("mutually exclusive"));
+    }
+
+    #[test]
     fn redistribute_to_ospfv3_flags() {
         let base = [
             "--static-route",
@@ -6844,6 +6989,7 @@ mod tests {
             &ConfigOp::RoutingTable(RoutingTableOp::SetRedistribute {
                 name: "rt1".into(),
                 redistribute: Redistribute {
+                    tag: None,
                     instance: None,
                     from: RedistributeSource::Static,
                     to: RedistributeTarget::Ospfv3,

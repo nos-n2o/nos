@@ -565,6 +565,7 @@ mod tests {
         RoutingTableOp::SetRedistribute {
             name: "rt1".to_string(),
             redistribute: Redistribute {
+                tag: None,
                 instance: None,
                 from: RedistributeSource::Static,
                 to: RedistributeTarget::Bgp,
@@ -578,6 +579,7 @@ mod tests {
         assert_eq!(
             cfg.routing_tables[0].redistribute,
             vec![Redistribute {
+                tag: None,
                 instance: None,
                 from: RedistributeSource::Static,
                 to: RedistributeTarget::Bgp,
@@ -595,6 +597,7 @@ mod tests {
             RoutingTableOp::SetRedistribute {
                 name: "rt1".to_string(),
                 redistribute: Redistribute {
+                    tag: None,
                     instance: None,
                     from: RedistributeSource::Static,
                     to,
@@ -690,6 +693,7 @@ mod tests {
         RoutingTableOp::SetRedistribute {
             name: "rt1".to_string(),
             redistribute: Redistribute {
+                tag: None,
                 instance: None,
                 from: RedistributeSource::Static,
                 to: RedistributeTarget::Bgp,

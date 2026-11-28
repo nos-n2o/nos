@@ -175,6 +175,7 @@ async fn two_instances_peer_exchange_a_route_and_follow_config_changes() {
     // A redistributes a static route; B learns it and would push it to its RIB.
     a.manager
         .apply_redistribute_update(RedistributeUpdate::Full(vec![RedistributedRoute {
+            tag: None,
             prefix: "198.51.100.0/24".parse().unwrap(),
             gateway: "10.0.0.9".parse().unwrap(),
         }]))
@@ -275,6 +276,7 @@ async fn graceful_restart_keeps_routes_across_a_graceful_reset() {
         let (a, b, _) = routers();
         a.manager
             .apply_redistribute_update(RedistributeUpdate::Full(vec![RedistributedRoute {
+                tag: None,
                 prefix,
                 gateway: "10.0.0.9".parse().unwrap(),
             }]))
@@ -341,6 +343,7 @@ async fn shutdown_sends_a_hard_reset_so_the_peer_keeps_nothing() {
     };
     a.manager
         .apply_redistribute_update(RedistributeUpdate::Full(vec![RedistributedRoute {
+            tag: None,
             prefix,
             gateway: "10.0.0.9".parse().unwrap(),
         }]))
@@ -386,6 +389,7 @@ async fn maximum_prefix_trips_holds_and_clears() {
         .apply_redistribute_update(RedistributeUpdate::Full(
             ["198.51.100.0/24", "198.51.101.0/24"]
                 .map(|p| RedistributedRoute {
+                    tag: None,
                     prefix: p.parse().unwrap(),
                     gateway: "10.0.0.9".parse().unwrap(),
                 })
@@ -539,6 +543,7 @@ async fn rpki_validation_follows_the_cache() {
     .await;
     a.manager
         .apply_redistribute_update(RedistributeUpdate::Full(vec![RedistributedRoute {
+            tag: None,
             prefix,
             gateway: "10.0.0.9".parse().unwrap(),
         }]))
@@ -580,6 +585,7 @@ async fn soft_reconfiguration_inbound_applies_policy_changes_in_place() {
     };
     a.manager
         .apply_redistribute_update(RedistributeUpdate::Full(vec![RedistributedRoute {
+            tag: None,
             prefix: "198.51.100.0/24".parse().unwrap(),
             gateway: "10.0.0.9".parse().unwrap(),
         }]))
@@ -801,6 +807,7 @@ async fn bmp_dump_and_incremental_updates_on_both_streams() {
     let port = collector.local_addr().unwrap().port();
     let (a, b, _) = routers();
     let route = RedistributedRoute {
+        tag: None,
         prefix: "198.51.100.0/24".parse().unwrap(),
         gateway: "10.0.0.9".parse().unwrap(),
     };
@@ -887,6 +894,7 @@ async fn bmp_pre_policy_dump_is_skipped_without_retention() {
     let (a, b, _) = routers();
     a.manager
         .apply_redistribute_update(RedistributeUpdate::Full(vec![RedistributedRoute {
+            tag: None,
             prefix: "198.51.100.0/24".parse().unwrap(),
             gateway: "10.0.0.9".parse().unwrap(),
         }]))
@@ -1038,6 +1046,7 @@ async fn bmp_statistics_report_every_interval() {
     let port = collector.local_addr().unwrap().port();
     let (a, b, _) = routers();
     let route = RedistributedRoute {
+        tag: None,
         prefix: "198.51.100.0/24".parse().unwrap(),
         gateway: "10.0.0.9".parse().unwrap(),
     };
@@ -1118,6 +1127,7 @@ async fn bmp_adj_rib_out_dump_increments_and_mode_change() {
     let port = collector.local_addr().unwrap().port();
     let (a, b, _) = routers();
     let route = |p: &str| RedistributedRoute {
+        tag: None,
         prefix: p.parse().unwrap(),
         gateway: "10.0.0.9".parse().unwrap(),
     };
@@ -1208,6 +1218,7 @@ async fn bmp_adj_rib_out_follows_a_peer_that_comes_up_later() {
     let (a, b, _) = routers();
     a.manager
         .apply_redistribute_update(RedistributeUpdate::Full(vec![RedistributedRoute {
+            tag: None,
             prefix: "198.51.100.0/24".parse().unwrap(),
             gateway: "10.0.0.9".parse().unwrap(),
         }]))

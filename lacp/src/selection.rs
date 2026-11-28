@@ -35,16 +35,53 @@ pub struct PortCandidate {
     pub actor_port_number: u16,
 }
 
-/// Returns the subset of `candidates` that should be `Selected`: every
-/// `current` port whose partner (system-id, key) matches the aggregate's
-/// most common such pair among its `current` ports — a `current` port
-/// disagreeing with that majority is excluded (a basic split-detection). A
-/// tie between equally large groups goes to the group holding the port with
-/// the lowest (actor port priority, actor port number) — lower priority
-/// value wins, as in LACP generally. Because membership is config-fixed and there
-/// is no standby/`max-links`, this tie-break is the only place priorities
-/// change which ports are selected.
-pub fn select(all: &[PortCandidate]) -> HashSet<String> {
+/// [`select`]'s verdict: ports in neither set are unselected.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Selected {
+    pub selected: HashSet<String>,
+    /// Eligible ports held back by `max-links`.
+    pub standby: HashSet<String>,
+}
+
+/// Picks the ports that should be `Selected`: every `current` port whose
+/// partner (system-id, key) matches the aggregate's most common such pair
+/// among its `current` ports (a basic split-detection; ports outside that
+/// group are unselected, not standby). A tie between equally large groups
+/// goes to the group holding the port with the lowest (actor port priority,
+/// actor port number).
+///
+/// `max_links` caps the winning group (clamped to at least 1; `None` = no
+/// cap): ports in `prev_selected` that are still eligible keep their place
+/// first (no pre-emption, `ad_select=stable`), then the rest in
+/// (priority, number) order; the remainder is standby. Pass an empty
+/// `prev_selected` for strict priority order (always pre-empting).
+#[allow(clippy::implicit_hasher)] // always the default hasher
+pub fn select(
+    all: &[PortCandidate],
+    max_links: Option<u16>,
+    prev_selected: &HashSet<String>,
+) -> Selected {
+    let mut group = winning_group(all);
+    group.sort_by_key(|c| {
+        (
+            !prev_selected.contains(&c.interface),
+            c.actor_port_priority,
+            c.actor_port_number,
+        )
+    });
+    let cap = max_links.map_or(usize::MAX, |m| usize::from(m.max(1)));
+    let mut out = Selected::default();
+    for (i, c) in group.into_iter().enumerate() {
+        if i < cap {
+            out.selected.insert(c.interface.clone());
+        } else {
+            out.standby.insert(c.interface.clone());
+        }
+    }
+    out
+}
+
+fn winning_group(all: &[PortCandidate]) -> Vec<&PortCandidate> {
     // An Individual partner port is out before partner groups are counted.
     let candidates: Vec<&PortCandidate> = all.iter().filter(|c| !c.partner_individual).collect();
     let mut counts: Vec<([u8; 6], u16, usize)> = Vec::new();
@@ -56,7 +93,7 @@ pub fn select(all: &[PortCandidate]) -> HashSet<String> {
         }
     }
     let Some(&(_, _, best)) = counts.iter().max_by_key(|(_, _, n)| *n) else {
-        return HashSet::new();
+        return Vec::new();
     };
     let rank = |system: [u8; 6], key: u16| {
         candidates
@@ -75,13 +112,86 @@ pub fn select(all: &[PortCandidate]) -> HashSet<String> {
         .filter(|c| {
             c.current && c.partner_system_id == winning_system && c.partner_key == winning_key
         })
-        .map(|c| c.interface.clone())
+        .copied()
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{select as select_capped, *};
+
+    fn select(c: &[PortCandidate]) -> HashSet<String> {
+        select_capped(c, None, &HashSet::new()).selected
+    }
+
+    fn set(names: &[&str]) -> HashSet<String> {
+        names.iter().map(|n| (*n).to_string()).collect()
+    }
+
+    /// Ports eth1..eth4 agreeing on one partner, priorities by number.
+    fn four() -> Vec<PortCandidate> {
+        (1..=4u16)
+            .map(|n| with_port(candidate(&format!("eth{n}"), true, 1, 1), 100, n))
+            .collect()
+    }
+
+    #[test]
+    fn cap_fills_by_priority_and_rest_is_standby() {
+        let r = select_capped(&four(), Some(2), &HashSet::new());
+        assert_eq!(r.selected, set(&["eth1", "eth2"]));
+        assert_eq!(r.standby, set(&["eth3", "eth4"]));
+        assert_eq!(
+            select_capped(&four(), None, &HashSet::new()).standby.len(),
+            0
+        );
+        assert_eq!(
+            select_capped(&four(), Some(0), &HashSet::new())
+                .selected
+                .len(),
+            1
+        );
+        assert_eq!(
+            select_capped(&four(), Some(9), &HashSet::new())
+                .selected
+                .len(),
+            4
+        );
+    }
+
+    #[test]
+    fn standby_is_promoted_on_failure_without_preemption() {
+        let mut c = four();
+        let prev = set(&["eth1", "eth2"]);
+        c[0].current = false; // eth1 fails
+        let r = select_capped(&c, Some(2), &prev);
+        assert_eq!(r.selected, set(&["eth2", "eth3"]));
+        // eth1 returns: eth3 keeps the slot although eth1 ranks better.
+        c[0].current = true;
+        let r = select_capped(&c, Some(2), &r.selected);
+        assert_eq!(r.selected, set(&["eth2", "eth3"]));
+        assert_eq!(r.standby, set(&["eth1", "eth4"]));
+        // Empty prev gives strict priority order.
+        let r = select_capped(&c, Some(2), &HashSet::new());
+        assert_eq!(r.selected, set(&["eth1", "eth2"]));
+    }
+
+    #[test]
+    fn cap_lowered_and_raised() {
+        let r = select_capped(&four(), Some(3), &HashSet::new());
+        let r = select_capped(&four(), Some(1), &r.selected);
+        assert_eq!(r.selected, set(&["eth1"]));
+        let r = select_capped(&four(), Some(3), &r.selected);
+        assert_eq!(r.selected, set(&["eth1", "eth2", "eth3"]));
+    }
+
+    #[test]
+    fn minority_group_is_unselected_not_standby() {
+        let mut c = four();
+        c[3] = candidate("eth4", true, 9, 9);
+        let r = select_capped(&c, Some(2), &HashSet::new());
+        assert!(!r.standby.contains("eth4") && !r.selected.contains("eth4"));
+        assert_eq!(r.standby, set(&["eth3"]));
+    }
 
     fn candidate(interface: &str, current: bool, system: u8, key: u16) -> PortCandidate {
         PortCandidate {
