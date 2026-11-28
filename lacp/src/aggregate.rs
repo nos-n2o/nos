@@ -425,6 +425,7 @@ impl AggregateManager {
                     } else {
                         nos_proto::LacpFallback::Armed
                     },
+                    standby: false, // ponytail: selection learns standby in #1548
                     synchronized: obs
                         .partner
                         .is_some_and(|p| p.has_state(state_bit::SYNCHRONIZATION)),
@@ -456,6 +457,7 @@ impl AggregateManager {
             port_algorithm: cfg.algorithm,
             agreement: out.agreement.to_wire(),
             conversations_per_link: out.conversations_per_link.clone(),
+            max_links: None, // ponytail: config plumbing in #1548
         }
     }
 

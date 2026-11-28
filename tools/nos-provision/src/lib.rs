@@ -1426,6 +1426,11 @@ pub struct Args {
     #[arg(long)]
     pub min_links: Option<u16>,
 
+    /// If set (requires `--port-aggregate`), sets the aggregate's LACP
+    /// `max-links` (`PortAggregateOp::SetMaxLinks`).
+    #[arg(long)]
+    pub max_links: Option<u16>,
+
     /// If set (requires `--port-aggregate`), runs micro-BFD with this
     /// `bfd-profile` on the aggregate's members (`PortAggregateOp::SetBfd`);
     /// needs `--port-aggregate-bfd-peer` and a bond address at commit time.
@@ -4383,6 +4388,12 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
                 min_links,
             }));
         }
+        if let Some(max_links) = args.max_links {
+            ops.push(ConfigOp::PortAggregate(PortAggregateOp::SetMaxLinks {
+                name: name.clone(),
+                max_links: Some(max_links),
+            }));
+        }
         if let Some(profile) = args.port_aggregate_bfd.clone() {
             ops.push(ConfigOp::PortAggregate(PortAggregateOp::SetBfd {
                 name: name.clone(),
@@ -4511,6 +4522,7 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
         || args.lacp_system_id.is_some()
         || args.lacp_system_priority.is_some()
         || args.min_links.is_some()
+        || args.max_links.is_some()
         || args.port_aggregate_bfd.is_some()
         || args.port_aggregate_bfd_peer.is_some()
         || args.lacp_port_priority.is_some()
@@ -4527,7 +4539,7 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
         || !args.port_aggregate_members.is_empty()
     {
         bail!(
-            "--port-aggregate-mtu/--port-aggregate-address/--port-aggregate-vlan-address/--port-aggregate-esi/--port-aggregate-redundancy-mode/--port-aggregate-df-algorithm/--lacp-system-id/--lacp-system-priority/--min-links/--port-aggregate-bfd/--port-aggregate-bfd-peer/--lacp-port-priority/--lacp-version/--lacp-port-algorithm/--lacp-conversation-map/--lacp-link-number/--lacp-mode/--port-aggregate-untagged-domain/--lacp-rate/--enslave-interface-into-port-aggregate require --port-aggregate to also be set"
+            "--port-aggregate-mtu/--port-aggregate-address/--port-aggregate-vlan-address/--port-aggregate-esi/--port-aggregate-redundancy-mode/--port-aggregate-df-algorithm/--lacp-system-id/--lacp-system-priority/--min-links/--max-links/--port-aggregate-bfd/--port-aggregate-bfd-peer/--lacp-port-priority/--lacp-version/--lacp-port-algorithm/--lacp-conversation-map/--lacp-link-number/--lacp-mode/--port-aggregate-untagged-domain/--lacp-rate/--enslave-interface-into-port-aggregate require --port-aggregate to also be set"
         );
     }
 
@@ -6446,6 +6458,8 @@ mod tests {
             "100",
             "--min-links",
             "2",
+            "--max-links",
+            "3",
             "--port-aggregate-bfd",
             "fast",
             "--port-aggregate-bfd-peer",
@@ -6537,6 +6551,13 @@ mod tests {
             &ConfigOp::PortAggregate(PortAggregateOp::SetMinLinks {
                 name: "bond0".into(),
                 min_links: 2,
+            }),
+        );
+        has(
+            &ops,
+            &ConfigOp::PortAggregate(PortAggregateOp::SetMaxLinks {
+                name: "bond0".into(),
+                max_links: Some(3),
             }),
         );
         has(
@@ -7262,6 +7283,7 @@ mod tests {
             (&["--lacp-rate", "slow"], "require --port-aggregate"),
             (&["--lacp-system-priority", "1"], "require --port-aggregate"),
             (&["--min-links", "2"], "require --port-aggregate"),
+            (&["--max-links", "2"], "require --port-aggregate"),
             (&["--lacp-port-priority", "1"], "require --port-aggregate"),
             (&["--lacp-fallback"], "require --port-aggregate"),
             (&["--no-lacp-fallback"], "require --port-aggregate"),
@@ -8796,6 +8818,8 @@ mod tests {
             "100",
             "--min-links",
             "2",
+            "--max-links",
+            "3",
             "--port-aggregate-bfd",
             "fast",
             "--port-aggregate-bfd-peer",
@@ -8887,6 +8911,7 @@ mod tests {
             "SetLacpSystemId",
             "SetLacpSystemPriority",
             "SetMinLinks",
+            "SetMaxLinks",
             "SetBfdPeer",
             "SetPortAggregate { name: \"eth8\"",
             "SetLacpMode",

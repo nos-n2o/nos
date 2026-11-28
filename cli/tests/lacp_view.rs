@@ -43,6 +43,7 @@ fn port(name: &str, receive: LacpReceiveState, mux: LacpMuxState) -> LacpPortSta
         marker_responses_tx: 0,
         marker_responses_rx: 0,
         fallback: nos_proto::LacpFallback::Disabled,
+        standby: false,
     }
 }
 
@@ -60,6 +61,7 @@ fn agg(name: &str, ports: Vec<LacpPortStatus>) -> PortAggregateLacpSummary {
         port_algorithm: LacpPortAlgorithm::Unspecified,
         agreement: LacpAgreement::NotApplicable,
         conversations_per_link: Vec::new(),
+        max_links: None,
     }
 }
 

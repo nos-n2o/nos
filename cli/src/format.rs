@@ -1407,7 +1407,7 @@ fn render_lacp_tables_raw(summaries: &[PortAggregateLacpSummary]) -> String {
                 partner(p.partner_system_id.map(format_mac)),
                 partner(p.partner_key.map(|k| k.to_string())),
                 partner(p.partner_port_number.map(|k| k.to_string())),
-                yes_no(p.selected).to_string(),
+                selection_label(p).to_string(),
                 yes_no(p.synchronized).to_string(),
                 churn_word(p.actor_churn, p.partner_churn).to_string(),
                 lacp_mode_word(p.mode).to_string(),
@@ -1496,6 +1496,15 @@ pub fn render_lacp_counters(summaries: &[PortAggregateLacpSummary]) -> String {
     .into_owned()
 }
 
+/// `selected`, `standby` (held back by `max-links`) or `no`.
+fn selection_label(p: &nos_proto::LacpPortStatus) -> &'static str {
+    if p.standby {
+        "standby"
+    } else {
+        yes_no(p.selected)
+    }
+}
+
 /// `key  value` lines at `indent`, values aligned.
 fn kv_lines(indent: &str, pairs: &[(&str, String)]) -> Vec<String> {
     let w = pairs.iter().map(|(k, _)| k.len()).max().unwrap_or(0);
@@ -1538,6 +1547,11 @@ fn render_lacp_detail_raw(summaries: &[PortAggregateLacpSummary]) -> String {
                     ),
                 ),
             ];
+            pairs.push((
+                "max-links",
+                s.max_links
+                    .map_or("unlimited".to_string(), |m| m.to_string()),
+            ));
             if s.version == nos_proto::LacpVersion::V2 {
                 pairs.push(("version", "2".to_string()));
                 pairs.push((
@@ -1589,7 +1603,7 @@ fn render_lacp_detail_raw(summaries: &[PortAggregateLacpSummary]) -> String {
                     ("fallback", fallback_word(p.fallback).to_string()),
                     ("receive", receive_word(p.receive_state).to_string()),
                     ("mux", mux_word(p.mux_state).to_string()),
-                    ("selected", yes_no(p.selected).to_string()),
+                    ("selected", selection_label(p).to_string()),
                     ("synchronized", yes_no(p.synchronized).to_string()),
                     (
                         "churn",
@@ -4027,6 +4041,7 @@ mod tests {
             marker_responses_tx: 5,
             marker_responses_rx: u64::MAX,
             fallback: nos_proto::LacpFallback::Active,
+            standby: false,
         }
     }
 
@@ -4044,6 +4059,7 @@ mod tests {
             port_algorithm: nos_proto::LacpPortAlgorithm::Unspecified,
             agreement: nos_proto::LacpAgreement::NotApplicable,
             conversations_per_link: Vec::new(),
+            max_links: None,
         }
     }
 
@@ -4148,6 +4164,26 @@ mod tests {
         assert_eq!(fallback_word(nos_proto::LacpFallback::Armed), "armed");
         assert_eq!(fallback_word(nos_proto::LacpFallback::Active), "active");
         assert_eq!(rate_word(LacpRate::Slow), "slow");
+    }
+
+    #[test]
+    fn render_lacp_standby_and_max_links() {
+        let mut p = lacp_port("eth1", LacpReceiveState::Current, LacpMuxState::Detached);
+        p.selected = false;
+        p.standby = true;
+        assert_eq!(selection_label(&p), "standby");
+        p.standby = false;
+        assert_eq!(selection_label(&p), "no");
+        p.selected = true;
+        assert_eq!(selection_label(&p), "yes");
+        p.selected = false;
+        p.standby = true;
+        let mut a = lacp_agg("bond0", vec![p]);
+        assert!(render_lacp_detail(&[a.clone()]).contains("unlimited"));
+        a.max_links = Some(2);
+        let out = render_lacp_detail(&[a]);
+        assert!(out.contains("max-links") && out.contains(" 2"), "{out}");
+        assert!(out.contains("standby"), "{out}");
     }
 
     #[test]

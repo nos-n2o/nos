@@ -1358,6 +1358,7 @@ mod tests {
             switching_profile: None,
             mtu: None,
             subinterfaces: Vec::new(),
+            max_links: None,
         }
     }
 

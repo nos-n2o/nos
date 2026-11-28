@@ -4,6 +4,7 @@ lacp bond1
   rate             fast
   system-priority  100
   min-links        2: not met, bond emptied
+  max-links        unlimited
   port eth1
     port-number               4
     port-priority             50
@@ -50,6 +51,7 @@ lacp bond22
   rate             fast
   system-priority  100
   min-links        2: met
+  max-links        unlimited
   version          2
   algorithm        c-vlan
   agreement        agreed
