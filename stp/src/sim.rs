@@ -25,6 +25,8 @@ pub struct Sim {
     pub links: Vec<Link>,
     pub secs: u32,
     pub flushes: usize,
+    /// MST region of each bridge; empty: no bridge is region-aware (plain RSTP).
+    pub regions: Vec<usize>,
 }
 
 /// A link between the listed bridges with the given path cost on every end.
@@ -85,7 +87,19 @@ impl Sim {
             links,
             secs: 0,
             flushes: 0,
+            regions: Vec::new(),
         }
+    }
+
+    /// Make every bridge run the 7-component CIST vector, `regions[i]` being
+    /// bridge `i`'s region. A BPDU is `rcvdInternal` when both ends share one.
+    #[must_use]
+    pub fn with_regions(mut self, regions: &[usize]) -> Self {
+        for b in &mut self.bridges {
+            b.set_region_aware(true);
+        }
+        self.regions = regions.to_vec();
+        self
     }
 
     /// Bring every link up (BEGIN is done, ports are administratively down until now).
@@ -140,7 +154,8 @@ impl Sim {
             .filter(|l| l.up)
             .map_or_default(|l| l.ends.clone());
         for (j, q) in ends.into_iter().filter(|&e| e != (from, port)) {
-            self.bridges[j].receive(q, *bpdu);
+            let internal = !self.regions.is_empty() && self.regions[j] == self.regions[from];
+            self.bridges[j].receive_internal(q, *bpdu, internal);
         }
     }
 
@@ -258,6 +273,61 @@ mod tests {
         let mut s = Sim::new(prios, links);
         s.start();
         s
+    }
+
+    /// Regions A = {0, 1} and B = {2, 3, 4} (a chain), joined by link 1-2.
+    fn two_regions(extra: &[Spec]) -> Sim {
+        let mut links = vec![p2p(0, 1), p2p(2, 3), p2p(3, 4), p2p(1, 2)];
+        links.extend_from_slice(extra);
+        let mut s = Sim::new(&[0, 4096, 8192, 12288, 16384], &links).with_regions(&[0, 0, 1, 1, 1]);
+        s.start();
+        s
+    }
+
+    /// The vector bridge `b` advertises on its port `p` (a Designated port).
+    fn adv(s: &Sim, b: usize, p: usize) -> crate::vector::PriorityVector {
+        s.bridges[b].ports[p].designated_priority
+    }
+
+    #[test]
+    fn two_regions_hide_the_internal_cost_and_elect_the_boundary_bridge() {
+        let mut s = two_regions(&[]);
+        s.converge(120).unwrap_or_else(|| panic!("{}", s.dump()));
+        let id = |i: usize| s.bridges[i].id;
+        // Region A: bridge 1 is one hop from the CIST root 0.
+        let a = adv(&s, 1, 1);
+        assert_eq!((a.root, a.root_path_cost), (id(0), 0));
+        assert_eq!((a.regional_root, a.internal_cost), (id(0), 20_000));
+        // Region B: bridge 2 is the regional root, the external cost is the
+        // boundary link alone and region A's internal cost is gone.
+        let b = adv(&s, 2, 0);
+        assert_eq!((b.root, b.root_path_cost), (id(0), 20_000));
+        assert_eq!((b.regional_root, b.internal_cost), (id(2), 0));
+        // Bridge 3 keeps the external cost and counts its own internal hop.
+        let c = adv(&s, 3, 1);
+        assert_eq!((c.root, c.root_path_cost), (id(0), 20_000));
+        assert_eq!((c.regional_root, c.internal_cost), (id(2), 20_000));
+        // The boundary port holds external info, the region-internal ports internal.
+        assert!(!s.bridges[2].ports[1].info_internal, "{}", s.dump());
+        assert!(s.bridges[3].ports[0].info_internal, "{}", s.dump());
+    }
+
+    #[test]
+    fn two_regions_reconverge_when_the_boundary_link_fails() {
+        // A second boundary link 0-4 backs up 1-2.
+        let mut s = two_regions(&[p2p(0, 4)]);
+        s.converge(200).unwrap_or_else(|| panic!("{}", s.dump()));
+        s.run(60);
+        assert!(s.converged(), "{}", s.dump());
+        s.set_link(3, false);
+        s.converge(200).unwrap_or_else(|| panic!("{}", s.dump()));
+        s.run(60);
+        assert!(s.converged(), "{}", s.dump());
+        // Bridge 4 now enters region B: it is the regional root.
+        let id4 = s.bridges[4].id;
+        let d = adv(&s, 4, 0);
+        assert_eq!((d.regional_root, d.internal_cost), (id4, 0), "{}", s.dump());
+        assert_eq!(d.root_path_cost, 20_000);
     }
 
     #[test]
@@ -460,6 +530,30 @@ mod tests {
                 for b in &s.bridges {
                     let roots = (0..b.ports.len()).filter(|&p| b.role(p) == Role::Root).count();
                     prop_assert_eq!(roots, usize::from(b.id != want));
+                }
+            }
+
+            #[test]
+            fn random_regions_converge_loop_free_and_keep_info_scope(
+                g in graph(),
+                regions in proptest::collection::vec(0usize..3, 8),
+            ) {
+                let (prios, specs) = g;
+                let mut s = Sim::new(&prios, &specs).with_regions(&regions);
+                s.start();
+                prop_assert!(s.converge(300).is_some(), "{}", s.dump());
+                s.run(60);
+                prop_assert!(s.converged(), "unstable\n{}", s.dump());
+                // No regional vector crosses a boundary: held info is internal
+                // exactly when the peer is in the same region.
+                for l in &s.links {
+                    let [(a, pa), (b, pb)] = l.ends[..] else { continue };
+                    for (x, px, y) in [(a, pa, b), (b, pb, a)] {
+                        let p = &s.bridges[x].ports[px];
+                        if p.info_is == crate::machines::InfoIs::Received {
+                            prop_assert_eq!(p.info_internal, regions[x] == regions[y], "{}", s.dump());
+                        }
+                    }
                 }
             }
 

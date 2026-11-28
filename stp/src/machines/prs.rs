@@ -1,9 +1,9 @@
 //! Port Role Selection machine, 13.36 (Figure 13-19). One per bridge.
 
-use super::{InfoIs, Role};
+use super::{InfoIs, Port, Role};
 use crate::actions::{Action, Event};
 use crate::bridge::Bridge;
-use crate::vector::{PortId, PriorityVector};
+use crate::vector::{BridgeId, PortId, PriorityVector};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -39,25 +39,38 @@ fn role_selection(b: &mut Bridge) {
     }
 }
 
+/// 13.26 `rootPriority` of `p` as a candidate Root Port: the port path cost is
+/// added to the external cost when the info came from outside the region (this
+/// bridge then is the regional root: `regional_root = me`, internal cost 0), to
+/// the internal cost when it came from inside. Without `aware` it is the plain
+/// 13.10 sum of the single cost.
+fn root_priority(p: &Port, me: BridgeId, aware: bool) -> PriorityVector {
+    let mut v = p.port_priority;
+    if !aware {
+        v.root_path_cost = v.root_path_cost.saturating_add(p.path_cost);
+    } else if p.info_internal {
+        v.internal_cost = v.internal_cost.saturating_add(p.path_cost);
+    } else {
+        v.root_path_cost = v.root_path_cost.saturating_add(p.path_cost);
+        v.regional_root = me;
+        v.internal_cost = 0;
+    }
+    v
+}
+
 /// 13.30 `updtRolesTree` for the CIST.
 fn updt_roles_tree(b: &mut Bridge) {
     let me = b.id;
     let zero = PortId::from_u16(0);
-    let mut best = PriorityVector {
-        root: me,
-        root_path_cost: 0,
-        designated_bridge: me,
-        designated_port: zero,
-        bridge_port: zero,
-    };
+    let mut best = PriorityVector::rstp(me, 0, me, zero, zero);
+    let aware = b.region_aware;
     let mut root_port = None;
     for (i, p) in b.ports.iter().enumerate() {
         if p.info_is == InfoIs::Received
             && !p.port_priority.designated_bridge.same_address(&me)
             && !p.prot.root_guard
         {
-            let mut v = p.port_priority;
-            v.root_path_cost = v.root_path_cost.saturating_add(p.path_cost);
+            let v = root_priority(p, me, aware);
             if v.better_than(&best) {
                 best = v;
                 root_port = Some(i);
@@ -83,11 +96,9 @@ fn updt_roles_tree(b: &mut Bridge) {
     b.root_times = root_times;
     for (i, p) in b.ports.iter_mut().enumerate() {
         p.designated_priority = PriorityVector {
-            root: best.root,
-            root_path_cost: best.root_path_cost,
-            designated_bridge: me,
-            designated_port: p.port_id,
-            bridge_port: p.port_id,
+            regional_root: best.regional_root,
+            internal_cost: best.internal_cost,
+            ..PriorityVector::rstp(best.root, best.root_path_cost, me, p.port_id, p.port_id)
         };
         p.designated_times = root_times;
         // Root guard: a root-guarded port that would have been the Root Port
@@ -95,11 +106,7 @@ fn updt_roles_tree(b: &mut Bridge) {
         let would_be_root = p.prot.root_guard
             && p.info_is == InfoIs::Received
             && !p.port_priority.designated_bridge.same_address(&me)
-            && {
-                let mut v = p.port_priority;
-                v.root_path_cost = v.root_path_cost.saturating_add(p.path_cost);
-                v.better_than(&best)
-            };
+            && root_priority(p, me, aware).better_than(&best);
         if would_be_root != p.root_inconsistent {
             p.root_inconsistent = would_be_root;
             b.actions.push(Action::Log(Event::RootInconsistent {
@@ -127,7 +134,10 @@ fn updt_roles_tree(b: &mut Bridge) {
                 if root_port == Some(i) {
                     p.selected_role = Role::Root;
                     p.updt_info = false;
-                } else if p.designated_priority.worse_than(&p.port_priority) {
+                } else if p
+                    .info_view(p.designated_priority)
+                    .worse_than(&p.info_view(p.port_priority))
+                {
                     p.selected_role = if p.port_priority.designated_bridge.same_address(&me) {
                         Role::Backup
                     } else {
@@ -140,6 +150,15 @@ fn updt_roles_tree(b: &mut Bridge) {
                 }
             }
         }
+        // 13.12: on an MSTI, a boundary port takes the CIST's verdict; the CIST
+        // Root Port becomes the Master port.
+        if let Some(c) = p.cist.filter(|c| c.boundary) {
+            p.selected_role = match c.role {
+                Role::Root => Role::Master,
+                r => r,
+            };
+            p.updt_info = false;
+        }
     }
 }
 
@@ -151,13 +170,13 @@ mod tests {
     fn received(b: &mut Bridge, port: usize, root: u8, cost: u32, desig: u8) {
         let p = &mut b.ports[port];
         p.info_is = InfoIs::Received;
-        p.port_priority = PriorityVector {
-            root: crate::machines::tests::bid(root),
-            root_path_cost: cost,
-            designated_bridge: crate::machines::tests::bid(desig),
-            designated_port: PortId::new(128, 1).unwrap(),
-            bridge_port: p.port_id,
-        };
+        p.port_priority = PriorityVector::rstp(
+            crate::machines::tests::bid(root),
+            cost,
+            crate::machines::tests::bid(desig),
+            PortId::new(128, 1).unwrap(),
+            p.port_id,
+        );
         p.port_times = p.designated_times;
         p.reselect = true;
         p.selected = false;
@@ -219,13 +238,13 @@ mod tests {
         let mut mine = b.id;
         mine = crate::vector::BridgeId::new(4096, 0, mine.mac()).unwrap();
         b.ports[0].info_is = InfoIs::Received;
-        b.ports[0].port_priority = PriorityVector {
-            root: crate::machines::tests::bid(1),
-            root_path_cost: 0,
-            designated_bridge: mine,
-            designated_port: b.ports[1].port_id,
-            bridge_port: b.ports[0].port_id,
-        };
+        b.ports[0].port_priority = PriorityVector::rstp(
+            crate::machines::tests::bid(1),
+            0,
+            mine,
+            b.ports[1].port_id,
+            b.ports[0].port_id,
+        );
         b.ports[0].reselect = true;
         assert!(step(&mut b));
         assert_eq!(b.root_port, None);
@@ -236,21 +255,11 @@ mod tests {
         let mut b = bridge(1);
         // Root is us: port 1 hears port 0's BPDU.
         b.ports[0].info_is = InfoIs::Mine;
-        b.ports[0].port_priority = PriorityVector {
-            root: b.id,
-            root_path_cost: 0,
-            designated_bridge: b.id,
-            designated_port: b.ports[0].port_id,
-            bridge_port: b.ports[0].port_id,
-        };
+        b.ports[0].port_priority =
+            PriorityVector::rstp(b.id, 0, b.id, b.ports[0].port_id, b.ports[0].port_id);
         b.ports[1].info_is = InfoIs::Received;
-        b.ports[1].port_priority = PriorityVector {
-            root: b.id,
-            root_path_cost: 0,
-            designated_bridge: b.id,
-            designated_port: b.ports[0].port_id,
-            bridge_port: b.ports[1].port_id,
-        };
+        b.ports[1].port_priority =
+            PriorityVector::rstp(b.id, 0, b.id, b.ports[0].port_id, b.ports[1].port_id);
         b.ports[1].reselect = true;
         assert!(step(&mut b));
         assert_eq!(b.ports[1].selected_role, Role::Backup);
