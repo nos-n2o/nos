@@ -208,6 +208,8 @@ mod tests {
             tx_pdu_bytes: 0,
             kind: BfdSessionKind::Classical,
             remote: None,
+            demand: false,
+            remote_demand: false,
         }
     }
 

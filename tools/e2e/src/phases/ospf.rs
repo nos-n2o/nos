@@ -540,6 +540,57 @@ pub async fn asbr_phase(w: &mut World) -> anyhow::Result<()> {
     b.wait_new("ospf lsack sent.*delayed_ms=", 0, 30).await
 }
 
+/// #1553: `routing-table distance ebgp` flips which source wins. Router-a
+/// redistributes one static into BGP and OSPF at once; on router-b eBGP (20)
+/// beats OSPF (110) until `--distance-ebgp 150` makes OSPF win, and restoring
+/// 20 flips it back. Both candidates and their preferences show in `show route`.
+pub async fn admin_distance(w: &mut World) -> anyhow::Result<()> {
+    let (a, b) = (w.a()?, w.b()?);
+    let pat = |src: &str| format!("added route prefix={ASBR_PREFIX} .*source=Some({src})");
+    let both = || {
+        let mut f = with_base(A, asbr(ospf(OSPF_ROUTER_ID)));
+        f.push("--redistribute".into());
+        f
+    };
+    let pref = |shown: &[serde_json::Value], source: &str| {
+        shown
+            .iter()
+            .filter(|p| p["prefix"] == ASBR_PREFIX)
+            .flat_map(|p| p["candidates"].as_array().cloned().unwrap_or_default())
+            .find(|c| c["source"] == source)
+            .map(|c| c["preference"].clone())
+    };
+    let res: anyhow::Result<()> = async {
+        let bgp0 = b.count(&pat("Bgp"));
+        a.provision_flags(&both()).await?;
+        b.wait_new(&pat("Bgp"), bgp0, 60).await?;
+
+        log("distance ebgp 150: router-b prefers the OSPF route (110)");
+        let ospf1 = b.count(&pat("Ospf"));
+        b.provision(&["--distance-ebgp", "150"]).await?;
+        b.wait_new(&pat("Ospf"), ospf1, 60).await?;
+        let shown = b.routes_walk("rt1", None).await?;
+        if pref(&shown, "Ospf") != Some(110.into()) || pref(&shown, "Bgp") != Some(150.into()) {
+            bail!("router-b: show route {ASBR_PREFIX} lacks Ospf 110 beside Bgp 150");
+        }
+
+        log("distance ebgp 20: eBGP wins again");
+        let bgp1 = b.count(&pat("Bgp"));
+        b.provision(&["--distance-ebgp", "20"]).await?;
+        b.wait_new(&pat("Bgp"), bgp1, 60).await?;
+        let shown = b.routes_walk("rt1", None).await?;
+        if pref(&shown, "Bgp") != Some(20.into()) {
+            bail!("router-b: show route {ASBR_PREFIX} lacks Bgp 20 after the restore");
+        }
+        Ok(())
+    }
+    .await;
+    // Cleanup on every path: the ospf rule goes, the static stays (as `asbr`).
+    let _ = b.provision(&["--distance-ebgp", "20"]).await;
+    let _ = a.provision(&["--clear-redistribute-to-ospf"]).await;
+    res
+}
+
 /// #1517, RFC 2328 §13.3/§13.6: a new LSA is flooded the moment it is
 /// installed, not on a sweep, and a settled LSDB is not resent. Router-a
 /// attaches a loopback to OSPF; router-b must hold its new Router-LSA within

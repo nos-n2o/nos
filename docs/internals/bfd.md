@@ -136,4 +136,12 @@ How `nos-bfd` is built. The library (#296) plus the daemon `nos-bfdd` (#297). Ru
 - `cargo run -p nos-e2e -- bfd` proves both ways Up (also read back over `GET /v1/bfd/sessions`), the route withdrawn and restored around a dropped UDP 3784, and interop with FRR `bfdd`.
 - `docker exec router-a ...` has no `ip`/`tcpdump`: use the netns helper images from `tools/e2e` to sniff.
 
-- Demand (#1542): `BfdProfile.demand` and the `demand`/`remote-demand` session columns are schema only until #1558; nothing reads them yet.
+## Demand mode (#1558, RFC 5880 §6.6)
+
+- `profile.demand` asks the peer for Demand mode. `Core::demand_sync` sets D only while we and the peer are Up (plain Control sessions; the schema rejects it with `echo-mode` and `mode sbfd`).
+- The peer's D bit is always honoured: while both are Up we send no periodic packets (`tx_suspended`) and keep no detection timer (`detect_suspended`). A received Poll is still answered with a Final, so a peer in demand costs us a few packets.
+- Our own demand: D rides a Poll Sequence (`poll_until`). A new Poll Sequence starts every `detect-multiplier x` agreed tx interval; no Final inside that time is a detection timeout (`control-detection-time-expired`). Worst-case detection is about twice that time.
+- Leaving demand (profile edit, state leaves Up) clears D with a Poll, restarts the detection clock (`Timers::touch`) and resumes periodic packets. No session flap.
+- Limit: a system that is not in demand and faces a demand peer detects nothing by itself (inherent to the RFC); that is why the suspended detection timer restarts when the peer leaves demand.
+- Logs: `bfd demand active|ended peer=` (we set / clear D), `bfd remote demand peer=` (the peer's D suspended our packets). One line per transition.
+- `cargo run -p nos-e2e -- bfd-demand` proves the quiet link, the Poll-only detection (a `tc` drop on UDP 3784 at the demand side) and the return to periodic packets.

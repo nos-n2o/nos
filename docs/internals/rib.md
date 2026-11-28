@@ -19,6 +19,12 @@ There is an external query API: `server.rs` serves `nos_proto::rib::{RibRequest,
 - A `Vpn` winner is installed like any other (#581, "L3VPN data plane" below); a label-only change is a changed winner (`diff_best`), so `apply_delta` re-installs it.
 - `Rib::resolve(addr)` answers `RibRequest::ResolveNextHop`: the best non-`Bgp`/`Evpn`/`Vpn`, non-discard candidate of the longest covering prefix (`resolving_best`, shared with `igp_costs`), its first next hop, or `addr` itself with no ifindex for `Connected`.
 
+## Administrative distance (#1553)
+
+- Preference is computed at compare time: `Rib::preference(entry)` = the entry's own `distance`, else `Distances::get(class)`; `Distances` comes from `RoutingTable.distance` (`Rib::set_distances`, called by `resync` and `build_from_config`). Nothing is stored per entry, so a distance change needs no re-insert.
+- `RibEntry.class` (`RouteClass`) is set by the push (`BgpRoute.ibgp`, `OspfRoute.class`); `None` derives it from the source (BGP = eBGP, OSPF = intra).
+- `refresh_ospf` picks among owners by `(discard, distance, metric, owner)`.
+
 ## Static variants (#1523)
 
 - `RibEntry.distance` is a static's own preference (`RibEntry::preference`, then the source default as a tie-break, so a static wins a tie); `tag` and `interfaces` ride along, all part of entry equality.
