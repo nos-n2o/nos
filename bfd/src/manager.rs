@@ -394,7 +394,7 @@ impl Manager {
         drop(lacp);
         let mut sorted = members.to_vec();
         sorted.sort();
-        info!(aggregate, members = ?sorted, "bfd micro lacp members changed");
+        info!(aggregate = %aggregate, members = ?sorted, "bfd micro lacp members changed");
         self.lacp_changed.notify_one();
     }
 
