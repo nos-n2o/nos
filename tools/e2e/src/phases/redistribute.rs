@@ -99,7 +99,11 @@ pub async fn redistribute_ospf_bgp(w: &mut World) -> anyhow::Result<()> {
         .await?;
 
     log("withdraw: the OSPF route goes, so does the BGP one");
-    let mut cleared = fb.clone();
+    let mut cleared: Vec<String> = fb
+        .iter()
+        .filter(|f| *f != "--redistribute-to-ospf")
+        .cloned()
+        .collect();
     cleared.push("--clear-redistribute-to-ospf".into());
     b.provision_flags(&cleared).await?;
     gobgp_adj_in(w, ASBR_PREFIX, false).await?;
