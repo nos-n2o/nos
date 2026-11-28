@@ -4231,12 +4231,18 @@ async fn drop_extra_instances(r: &Router) -> anyhow::Result<()> {
     .map(drop)
 }
 
-/// Switches `extended-lsa` off on `r` (#1402): RFC 5838 AF instances use the
-/// legacy LSA formats, so the validator rejects Full extended-lsa left on by
-/// the `ospfv3` phase. An absent instance is fine (the error is ignored).
+/// Switches `extended-lsa` and its sparse mode off on `r` (#1402, #1643):
+/// RFC 5838 AF instances use the legacy LSA formats, so the validator rejects
+/// Full extended-lsa left on by the `ospfv3` phase. An absent instance is
+/// fine (the errors are ignored).
 async fn ospfv3_extended_lsa_off(r: &Router) -> anyhow::Result<()> {
     r.edit(|c| {
         let _ = nos_proto::Ospfv3InstanceOp::SetExtendedLsa {
+            name: OSPFV3_INSTANCE.into(),
+            enabled: false,
+        }
+        .apply(c);
+        let _ = nos_proto::Ospfv3InstanceOp::SetExtendedLsaSparse {
             name: OSPFV3_INSTANCE.into(),
             enabled: false,
         }
@@ -6415,7 +6421,8 @@ async fn ospfv3_nssa_run(w: &mut World) -> anyhow::Result<()> {
     let added = format!("added route prefix={OSPFV3_A1_ASBR_PREFIX}");
     let added0 = a.count_fresh(&added).await;
     let ext = strings(&["--ospfv3-extended-lsa"]);
-    for (r, base) in [(a, &a_base), (b, &b_base), (c, &c_base)] {
+    // router-c has no instance in `c_base`: its `c_nssa` call below sets the mode.
+    for (r, base) in [(a, &a_base), (b, &b_base)] {
         r.provision_flags(&[base.clone(), ext.clone()].concat())
             .await?;
     }
@@ -6808,9 +6815,29 @@ pub async fn ospfv3_extended_lsa_sparse(w: &mut World) -> anyhow::Result<()> {
         // Absent when a phase before already removed it.
         let _ = r.provision(&["--loopback-remove-address", old]).await;
     }
-    a.provision(&lo(lo_a, "--ospfv3-extended-lsa-sparse"))
-        .await?;
-    b.provision(&lo(lo_b, "--ospfv3-extended-lsa")).await?;
+    // Set the modes here: earlier phases (`ospfv3-instance-id`, #1402) leave
+    // both routers in legacy mode, and a mode flag needs `--ospfv3-instance` (#1643).
+    for (id, r, addr, rid, lo_p, mode) in [
+        (
+            A,
+            a,
+            OSPFV3_ADDRESS_A,
+            OSPFV3_ROUTER_ID,
+            lo_a,
+            "--ospfv3-extended-lsa-sparse",
+        ),
+        (
+            B,
+            b,
+            OSPFV3_ADDRESS_B,
+            OSPFV3_ROUTER_ID_B,
+            lo_b,
+            "--ospfv3-extended-lsa",
+        ),
+    ] {
+        let flags = [ospfv3(addr, rid), strings(&lo(lo_p, mode))].concat();
+        r.provision_flags(&with_base(id, flags)).await?;
+    }
     c.provision(&lo(lo_c, "")).await?;
 
     b.wait(&legacy_a).await?;
@@ -6833,13 +6860,12 @@ pub async fn ospfv3_extended_lsa_sparse(w: &mut World) -> anyhow::Result<()> {
         }
     }
 
-    // Leave full mode on both (what `ospfv3` left) and no loopback behind.
-    a.provision(&[
-        "--ospfv3-extended-lsa",
-        "--clear-ospfv3-loopback-profile",
-        OSPFV3_PROFILE,
-    ])
-    .await?;
+    // Leave both routers legacy (full and sparse off, as `ospfv3-instance-id`
+    // does) and no loopback behind.
+    ospfv3_extended_lsa_off(a).await?;
+    ospfv3_extended_lsa_off(b).await?;
+    a.provision(&["--clear-ospfv3-loopback-profile", OSPFV3_PROFILE])
+        .await?;
     b.provision(&["--clear-ospfv3-loopback-profile", OSPFV3_PROFILE])
         .await?;
     c.provision(&["--clear-ospfv3-loopback-profile", OSPFV3_PROFILE])

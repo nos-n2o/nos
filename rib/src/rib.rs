@@ -749,6 +749,17 @@ impl Rib {
             .collect()
     }
 
+    /// Every `Bgp` candidate (peer-learned best routes `nos-bgpd` pushed, never
+    /// a `Local`-origin one), for `redistribute from bgp` (#1561).
+    pub fn bgp_routes(&self) -> Vec<RibEntry> {
+        self.entries
+            .values()
+            .flatten()
+            .filter(|e| e.source == RouteSource::Bgp)
+            .cloned()
+            .collect()
+    }
+
     /// Every prefix's full candidate list, each sorted best (winner) to
     /// worst by source preference, with prefixes themselves in ascending
     /// CIDR order — for serving an unfiltered `show route <table>` query.

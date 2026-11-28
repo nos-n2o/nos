@@ -273,10 +273,14 @@ pub(super) fn install_self_originated_with_options(
     // Held with its wire checksum, so a neighbor's echo of it is a duplicate
     // rather than "newer" — see `lsa::fill_checksum`.
     lsa::fill_checksum(&mut fresh);
+    let tag = match &fresh.body {
+        LsaBody::AsExternal(b) => b.external_route_tag,
+        _ => 0,
+    };
     lsdb.install(fresh);
     info!(
         lsa_type, link_state_id = %link_state_id, advertising_router = %local_router_id,
-        refreshed = needs_refresh, reflected,
+        refreshed = needs_refresh, reflected, tag,
         "ospf lsa originated"
     );
     true
@@ -508,10 +512,14 @@ pub(super) fn flush_stale_network_lsas(
 /// Inserts `prefix` into `raw` if it's IPv4 — see `LinkManager::
 /// apply_redistribute_update`'s doc comment for why a v6 entry is skipped
 /// rather than stored.
-pub(super) fn insert_redistributed_prefix(raw: &mut HashSet<Ipv4Net>, prefix: IpNet) {
+pub(super) fn insert_redistributed_prefix(
+    raw: &mut HashMap<Ipv4Net, u32>,
+    prefix: IpNet,
+    tag: Option<u32>,
+) {
     match prefix {
         IpNet::V4(v4) => {
-            raw.insert(v4);
+            raw.insert(v4, tag.unwrap_or(0));
         }
         IpNet::V6(_) => {
             warn!(prefix = %prefix, "ospf redistribute update carried an ipv6 prefix, ignoring (ospfv2 is ipv4-only)");
@@ -526,11 +534,18 @@ pub(super) fn insert_redistributed_prefix(raw: &mut HashSet<Ipv4Net>, prefix: Ip
 /// policy has no legitimate reason to reference `this.bgp.*` fields, so they
 /// simply read as empty/zero, harmless for a script that only matches on
 /// `this.prefix`.
-pub(super) fn passes_redistribute_policy(prefix: Ipv4Net, policy: &CompiledPolicy) -> bool {
+///
+/// `tag` is the stamp `nos-ribd` pushed (`this.bgp.tag`, 0 = none); the result
+/// is the final tag (the policy's `Verdict.tag`) of an accepted route (#1561).
+pub(super) fn passes_redistribute_policy(
+    prefix: Ipv4Net,
+    tag: u32,
+    policy: &CompiledPolicy,
+) -> Option<u32> {
     let input = nos_rpl::Input {
         prefix: IpNet::V4(prefix),
         bgp: nos_rpl::BgpInput {
-            tag: 0,
+            tag,
             origin: nos_rpl::Origin::Igp,
             as_path: &[],
             as_path_segments: &[],
@@ -553,10 +568,10 @@ pub(super) fn passes_redistribute_policy(prefix: Ipv4Net, policy: &CompiledPolic
             otc: None,
         },
     };
-    matches!(
-        nos_rpl::vm::run(policy, &input),
-        nos_rpl::Verdict::Accept { .. }
-    )
+    match nos_rpl::vm::run(policy, &input) {
+        nos_rpl::Verdict::Accept { tag, .. } => Some(tag),
+        nos_rpl::Verdict::Reject => None,
+    }
 }
 
 impl LinkManager {
@@ -875,6 +890,7 @@ impl LinkManager {
             .iter()
             .copied()
             .collect();
+        let tags = self.redistribute_tags.lock().await.clone();
         let areas: Vec<(Ipv4Addr, Arc<Mutex<Lsdb>>)> = self
             .lsdbs
             .lock()
@@ -913,25 +929,29 @@ impl LinkManager {
             // Keyed by prefix, so a redistributed prefix that is also
             // translated is originated once. Type-7: `(options, metric,
             // forwarding address)`.
-            let mut type5: HashMap<Ipv4Net, (u32, bool)> = HashMap::new();
-            let mut type7: HashMap<Ipv4Net, (u8, u32, Ipv4Addr, bool)> = HashMap::new();
+            let mut type5: HashMap<Ipv4Net, (u32, bool, u32)> = HashMap::new();
+            let mut type7: HashMap<Ipv4Net, (u8, u32, Ipv4Addr, bool, u32)> = HashMap::new();
             if !area.stub {
-                type5.extend(translated.iter().map(|&(p, m, e)| (p, (m, e))));
-                type5.extend(redistributed.iter().map(|&p| (p, (ext_metric, ext_type2))));
+                type5.extend(translated.iter().map(|&(p, m, e)| (p, (m, e, 0))));
+                type5.extend(redistributed.iter().map(|&p| {
+                    (
+                        p,
+                        (ext_metric, ext_type2, tags.get(&p).copied().unwrap_or(0)),
+                    )
+                }));
             } else if area.nssa {
                 // RFC 3101 §2.4: an ABR clears the P-bit, since it originates
                 // the Type-5 for the same prefix itself.
                 let options = if abr { 0 } else { lsa::OPTION_P };
                 let fa = self.nssa_forwarding_address(*area_id).await;
-                type7.extend(
-                    redistributed
-                        .iter()
-                        .map(|&p| (p, (options, ext_metric, fa, ext_type2))),
-                );
+                type7.extend(redistributed.iter().map(|&p| {
+                    let tag = tags.get(&p).copied().unwrap_or(0);
+                    (p, (options, ext_metric, fa, ext_type2, tag))
+                }));
                 if abr && area.nssa_default_originate {
                     type7.insert(
                         Ipv4Net::default(),
-                        (0, area.default_cost, Ipv4Addr::UNSPECIFIED, false),
+                        (0, area.default_cost, Ipv4Addr::UNSPECIFIED, false, 0),
                     );
                 }
             }
@@ -958,14 +978,14 @@ impl LinkManager {
                         // to it goes through the translator, not straight to
                         // the NSSA ASBR. Copy it once SPF resolves one.
                         forwarding_address: Ipv4Addr::UNSPECIFIED,
-                        external_route_tag: 0,
+                        external_route_tag: type5[&prefix].2,
                     }),
                 );
             }
             let mut type7_ids = HashSet::new();
             for (prefix, id) in assign_link_state_ids(type7.keys().copied()) {
                 type7_ids.insert(id);
-                let (options, metric, forwarding_address, e_type2) = type7[&prefix];
+                let (options, metric, forwarding_address, e_type2, tag) = type7[&prefix];
                 install_self_originated_with_options(
                     &mut lsdb,
                     local_router_id,
@@ -978,7 +998,7 @@ impl LinkManager {
                         metric,
                         e_type2,
                         forwarding_address,
-                        external_route_tag: 0,
+                        external_route_tag: tag,
                     }),
                 );
             }
@@ -1243,11 +1263,11 @@ impl LinkManager {
             RedistributeUpdate::Full(routes) => {
                 raw.clear();
                 for route in routes {
-                    insert_redistributed_prefix(&mut raw, route.prefix);
+                    insert_redistributed_prefix(&mut raw, route.prefix, route.tag);
                 }
             }
             RedistributeUpdate::Add(route) => {
-                insert_redistributed_prefix(&mut raw, route.prefix);
+                insert_redistributed_prefix(&mut raw, route.prefix, route.tag);
             }
             RedistributeUpdate::Remove(prefix) => match prefix {
                 IpNet::V4(v4) => {
@@ -1269,10 +1289,17 @@ impl LinkManager {
     /// waiting on the next raw update).
     pub async fn set_redistribute_policy(&self, policy: Arc<CompiledPolicy>) {
         let raw = self.redistribute_raw.lock().await.clone();
-        let filtered: HashSet<Ipv4Net> = raw
-            .into_iter()
-            .filter(|&prefix| passes_redistribute_policy(prefix, &policy))
-            .collect();
+        let mut filtered = HashSet::new();
+        let mut tags = HashMap::new();
+        for (prefix, stamp) in raw {
+            if let Some(tag) = passes_redistribute_policy(prefix, stamp, &policy) {
+                filtered.insert(prefix);
+                if tag != 0 {
+                    tags.insert(prefix, tag);
+                }
+            }
+        }
+        *self.redistribute_tags.lock().await = tags;
         *self.redistribute_filtered.lock().await = filtered;
     }
 

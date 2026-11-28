@@ -328,7 +328,7 @@ $C -X PUT -H 'Content-Type: application/json' -d '{"from":"Static","to":"Ospfv3"
   $B/v1/transactions/v3asbr/routing-table/rt1/redistribute/ospfv3
 ```
 
-- Each static IPv6 route becomes one AS-external LSA (`0x4005`, or `0xc025` in extended mode), with metric 20. IPv4 static routes are ignored.
+- Each static IPv6 route becomes one AS-external LSA (`0x4005`, or `0xc025` in extended mode), with metric 20. IPv4 static routes are ignored. An explicit rule `tag` (or the stamp of a `from bgp` rule) is the LSA's route tag (T bit set, RFC 5340 A.4.7); without one the T bit is clear. A route learned from such an LSA keeps the tag (`tag` in `GET /v1/routes/<table>`).
 - The other routers install it at their distance to this router plus 20, through an area border router if this router is in another area.
 - `from connected` redistributes the IPv6 connected prefixes (loopback /128 included, link-local never) and replaces the `from static` rule of the target.
 - `policy <name>` filters what is redistributed, as in [OSPF](ospf.md#redistribute-static-routes-asbr).
