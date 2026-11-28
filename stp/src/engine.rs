@@ -88,6 +88,8 @@ fn stp_role(r: Role) -> StpRole {
         Role::Alternate => StpRole::Alternate,
         Role::Backup => StpRole::Backup,
         Role::Disabled => StpRole::Disabled,
+        // replaced in #1551 (StpRole::Master); nothing yields Master until #1550.
+        Role::Master => StpRole::Alternate,
     }
 }
 
@@ -760,7 +762,11 @@ impl Engine {
                 (b, None)
             }
             Rx::Mst(m) => {
-                let flat = Bpdu::Rst(mst::flat(&m));
+                let mut p = mst::flat(&m);
+                // ponytail: the CIST bridge is not region-aware until #1550, so
+                // it still sees one summed cost, as before the 7-component vector.
+                p.root_path_cost = p.root_path_cost.saturating_add(p.internal_cost);
+                let flat = Bpdu::Rst(p);
                 match self.mst.as_ref().map(|s| mst::mismatch(&s.id, &m.config)) {
                     Some(why) if !ignored => {
                         self.set_edge(port, why.map_or(Edge::Internal, Edge::Boundary));

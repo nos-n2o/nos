@@ -653,6 +653,8 @@ pub(crate) mod tests {
             flags: Flags(0x3c),
             root,
             root_path_cost: 0,
+            regional_root: root,
+            internal_cost: 0,
             bridge: root,
             port: PortId::new(128, 1).unwrap(),
             message_age: 0,

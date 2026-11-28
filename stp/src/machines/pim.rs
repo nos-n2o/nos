@@ -68,6 +68,7 @@ pub fn enter(b: &mut Bridge, i: usize, s: State) {
             p.synced = p.synced && p.agreed;
             p.port_priority = p.designated_priority;
             p.port_times = p.designated_times;
+            p.info_internal = true;
             p.updt_info = false;
             p.info_is = InfoIs::Mine;
             p.new_info = true;
@@ -89,6 +90,8 @@ pub fn enter(b: &mut Bridge, i: usize, s: State) {
             set_tc_flags(p);
             p.port_priority = p.msg_priority;
             p.port_times = p.msg_times;
+            // 13.27 recordPriority: the held info is internal when it came from our region.
+            p.info_internal = p.rcvd_internal;
             updt_rcvd_info_while(p);
             p.info_is = InfoIs::Received;
             p.reselect = true;
@@ -352,5 +355,32 @@ mod tests {
         p.info_is = InfoIs::Aged;
         enter(&mut b, 0, State::Update);
         assert!(!b.ports[0].agreed && !b.ports[0].synced);
+    }
+
+    /// A Designated message from the held sender whose regional part differs.
+    fn regional(rr: u8, int: u32) -> Bpdu {
+        let Bpdu::Rst(mut p) = msg(1, 0, 2, 1, crate::bpdu::PortRole::Designated, 0) else {
+            unreachable!()
+        };
+        p.regional_root = crate::machines::tests::bid(rr);
+        p.internal_cost = int;
+        Bpdu::Rst(p)
+    }
+
+    #[test]
+    fn rcvd_internal_decides_whether_the_regional_part_counts() {
+        // 13.27 rcvInfo: a better internal cost is superior only inside the region.
+        for (internal, want) in [
+            (true, State::SuperiorDesignated),
+            (false, State::RepeatedDesignated),
+        ] {
+            let mut b = bridge(5);
+            b.ports[0].rcvd_internal = internal;
+            receive(&mut b, regional(2, 10));
+            b.ports[0].info_is = InfoIs::Received;
+            assert_eq!(b.ports[0].info_internal, internal);
+            b.ports[0].rcvd_internal = internal;
+            assert_eq!(receive(&mut b, regional(2, 5)), want, "internal={internal}");
+        }
     }
 }

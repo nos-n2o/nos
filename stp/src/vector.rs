@@ -115,25 +115,74 @@ impl PortId {
     }
 }
 
-/// 13.10 priority vector. Derived `Ord` is the lexicographic order of the
-/// fields as declared; lower is better. The machine-level comparisons that need
-/// `infoIs`/`designatedPriority` belong to the state machines, not here.
+/// 13.10 CIST priority vector (7 components). Derived `Ord` is the
+/// lexicographic order of the fields as declared; lower is better. The
+/// machine-level comparisons that need `infoIs`/`designatedPriority` belong to
+/// the state machines, not here.
+///
+/// `root_path_cost` is the `ExtRootPathCost`. Every tree that is not the CIST of
+/// a region-aware bridge (RSTP, PVST, MSTI) keeps `regional_root == root` and
+/// `internal_cost == 0` ([`PriorityVector::rstp`]), so it orders exactly as the
+/// 5-component vector of 13.10 did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PriorityVector {
     pub root: BridgeId,
     pub root_path_cost: u32,
+    /// `RRootID`.
+    pub regional_root: BridgeId,
+    /// `IntRootPathCost`.
+    pub internal_cost: u32,
     pub designated_bridge: BridgeId,
     pub designated_port: PortId,
     pub bridge_port: PortId,
 }
 
 impl PriorityVector {
+    /// A vector without a regional part (`regional_root == root`, no internal cost).
+    pub fn rstp(
+        root: BridgeId,
+        cost: u32,
+        designated_bridge: BridgeId,
+        designated_port: PortId,
+        bridge_port: PortId,
+    ) -> Self {
+        PriorityVector {
+            root,
+            root_path_cost: cost,
+            regional_root: root,
+            internal_cost: 0,
+            designated_bridge,
+            designated_port,
+            bridge_port,
+        }
+    }
+
+    /// The vector as an *external* comparison sees it (13.10: the regional pair
+    /// only matters between bridges of one region).
+    #[must_use]
+    pub fn external(&self) -> Self {
+        PriorityVector {
+            regional_root: self.root,
+            internal_cost: 0,
+            ..*self
+        }
+    }
+
+    /// Same region: root, external cost and regional root all agree (13.10).
+    pub fn same_region(&self, other: &Self) -> bool {
+        self.root == other.root
+            && self.root_path_cost == other.root_path_cost
+            && self.regional_root == other.regional_root
+    }
+
     /// The message priority vector of a received BPDU; `receiving_port` is the
-    /// port it arrived on (the fifth component).
+    /// port it arrived on (the seventh component).
     pub fn from_bpdu(p: &Params, receiving_port: PortId) -> Self {
         PriorityVector {
             root: p.root,
             root_path_cost: p.root_path_cost,
+            regional_root: p.regional_root,
+            internal_cost: p.internal_cost,
             designated_bridge: p.bridge,
             designated_port: p.port,
             bridge_port: receiving_port,
@@ -166,13 +215,13 @@ mod tests {
     }
 
     fn base() -> PriorityVector {
-        PriorityVector {
-            root: bid(4096, 0, 5),
-            root_path_cost: 10,
-            designated_bridge: bid(8192, 0, 5),
-            designated_port: pid(128, 3),
-            bridge_port: pid(128, 4),
-        }
+        PriorityVector::rstp(
+            bid(4096, 0, 5),
+            10,
+            bid(8192, 0, 5),
+            pid(128, 3),
+            pid(128, 4),
+        )
     }
 
     #[test]
@@ -224,7 +273,27 @@ mod tests {
     #[test]
     fn one_decisive_field_each() {
         let b = base();
-        let cases: [(PriorityVector, PriorityVector); 5] = [
+        let cases: [(PriorityVector, PriorityVector); 7] = [
+            (
+                PriorityVector {
+                    regional_root: bid(0, 0, 9),
+                    ..b
+                },
+                PriorityVector {
+                    regional_root: bid(8192, 0, 9),
+                    ..b
+                },
+            ),
+            (
+                PriorityVector {
+                    internal_cost: 3,
+                    ..b
+                },
+                PriorityVector {
+                    internal_cost: 4,
+                    ..b
+                },
+            ),
             (
                 PriorityVector {
                     root: bid(0, 0, 9),
@@ -278,12 +347,14 @@ mod tests {
 
     fn grid() -> Vec<PriorityVector> {
         // Every combination of two values per component.
-        (0u8..32)
+        (0u8..128)
             .map(|i| {
                 let bit = |n: u8| (i >> n) & 1;
                 PriorityVector {
                     root: bid(0, 0, bit(0)),
                     root_path_cost: u32::from(bit(1)),
+                    regional_root: bid(0, 0, bit(5)),
+                    internal_cost: u32::from(bit(6)),
                     designated_bridge: bid(0, 0, bit(2)),
                     designated_port: pid(0, u16::from(bit(3))),
                     bridge_port: pid(0, u16::from(bit(4))),
@@ -316,6 +387,8 @@ mod tests {
             flags: crate::bpdu::Flags::default(),
             root: b.root,
             root_path_cost: b.root_path_cost,
+            regional_root: b.regional_root,
+            internal_cost: b.internal_cost,
             bridge: b.designated_bridge,
             port: b.designated_port,
             message_age: 0,
@@ -324,5 +397,31 @@ mod tests {
             forward_delay: 0,
         };
         assert_eq!(PriorityVector::from_bpdu(&p, b.bridge_port), b);
+    }
+
+    #[test]
+    fn rstp_vector_degenerates_to_five_components() {
+        let (a, b) = (base(), base());
+        assert_eq!((a.regional_root, a.internal_cost), (a.root, 0));
+        assert_eq!(a, a.external());
+        let worse = PriorityVector::rstp(
+            b.root,
+            11,
+            b.designated_bridge,
+            b.designated_port,
+            b.bridge_port,
+        );
+        assert!(a.better_than(&worse));
+    }
+
+    #[test]
+    fn same_region_needs_root_cost_and_regional_root() {
+        let b = base();
+        let mut c = b;
+        c.internal_cost = 7;
+        assert!(b.same_region(&c));
+        c.regional_root = bid(0, 0, 1);
+        assert!(!b.same_region(&c));
+        assert_eq!(c.external().regional_root, c.root);
     }
 }

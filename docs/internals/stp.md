@@ -47,7 +47,10 @@ Reference for `nos-stp` (IEEE 802.1Q-2022). User-facing configuration: [Spanning
 
 ## Priority vector
 
-- Order (13.10), lowest wins: root, root path cost, designated bridge, designated port, receiving port.
+- Order (13.10), lowest wins: root, external root path cost, regional root, internal root path cost, designated bridge, designated port, receiving port (7 components, #1549).
+- Every tree except the CIST of a region-aware bridge (`Bridge::region_aware`) keeps `regional_root = root` and internal cost 0, so it orders as the old 5-component vector.
+- `rcvdInternal` (host: `Bridge::receive_internal`, the sender is in the same MST region) makes PIM `rcvInfo` compare the whole vector; else only the external part. `infoInternal` records which kind of info a port holds: `rootPriority` adds the port cost to the internal cost for internal info, and to the external cost (with `regional_root` = this bridge, internal cost 0) for external info.
+- Master role (13.12): `Bridge::set_cist_role(port, role, boundary, state)` on an MSTI bridge. On a boundary port a CIST Root becomes Master, other CIST roles are copied, and the port runs the PRT state `CistFollow`: its learn/forward follow the CIST state. Internal ports ignore the call. The engine does not call it yet (#1550); `Role::Master` maps to `StpRole::Alternate` until #1551.
 - Identifiers compare as the big-endian integers of their wire bytes.
 
 ## Path cost
@@ -134,7 +137,7 @@ How to check by hand, in a throwaway namespace (`unshare -Urn`): `ip link add br
 - Wire: one MST BPDU per port carries the CIST and every enabled MSTI message. The CIST bridge's transmit is the pace; an MSTI's Transmit action only triggers a send (so a burst can exceed the CIST's `txHoldCount` by the number of MSTIs).
 - Region check on receive: `mismatch(name, revision, digest)`. Same region: the MSTI messages are delivered to the instances by the MSTID in the regional root. Else (or a plain BPDU) the port is `Edge::Boundary`, its MSTI bridges are disabled and the kernel state of every tree is the CIST's.
 - Kernel states: `Engine::diff_states` pushes every `(tree, port)` whose effective state changed; a tree's assignments cover the domains whose `stp-instance` is that tree (0 for none). `FlushFdb` of an MSTI flushes only its domains.
-- Deviations: the CIST is a flat 5-component vector (external and internal root path costs summed, the regional root is the CIST root, internal cost 0 on send); `rcvdInternal`/`infoInternal` and the Master port role are not modelled, a boundary port follows the CIST instead; port protections other than `bpdu-filter`/err-disable act on the CIST only.
+- Deviations (the core has the 7-component vector since #1549, the engine does not use it until #1550): the CIST is a flat 5-component vector (external and internal root path costs summed, the regional root is the CIST root, internal cost 0 on send); `rcvdInternal`/`infoInternal` and the Master port role are not modelled, a boundary port follows the CIST instead; port protections other than `bpdu-filter`/err-disable act on the CIST only.
 - The BPDU socket's receive buffer is 1536 bytes (an MST BPDU with 64 MSTI messages is 1143 bytes plus the frame header); at the old 128 bytes every v3 BPDU with MSTIs was dropped as truncated.
 - Every 10 s the daemon re-pushes every `(port, domain)` state (`Engine::all_states`): `nos-interfaced` only writes states that differ, and a resync running at the same time as a plan rebuild was seen to overwrite a pushed Blocking with the previous Forwarding.
 - Known limit of `nos-interfaced`, not of MSTP: a tagged trunk over a parent link that is administratively down fails to bring `ethX.<tag>` up (ENETDOWN) and is retried forever; `nos-interfaced` now raises an admin-down parent itself, proven by the `reconcile_tagged_subinterfaces` kernel test in `interface/src/driver/linux.rs` (#338, #355); the `stp-mstp` phase only asserts no ENETDOWN loop and the sub-links' state.
