@@ -829,6 +829,7 @@ fn compute_redistribute_target(
             .values()
             .filter(|entry| entry.source == RouteSource::Static && !entry.is_discard())
             .map(|entry| RedistributedRoute {
+                tag: None,
                 prefix: entry.prefix,
                 gateway: entry.next_hops[0].gateway,
             })
@@ -891,6 +892,7 @@ fn compute_redistribute_targets_ospf(
                     .filter(|entry| entry.source == RouteSource::Static && !entry.is_discard())
                     .filter(|entry| !v3 || matches!(entry.prefix, IpNet::V6(_)))
                     .map(|entry| RedistributedRoute {
+                        tag: None,
                         prefix: entry.prefix,
                         gateway: entry.next_hops[0].gateway,
                     })
@@ -1150,6 +1152,7 @@ mod tests {
             ospf_instance: None,
             static_routing_instance: None,
             redistribute: vec![Redistribute {
+                tag: None,
                 instance: None,
                 from: RedistributeSource::Static,
                 to: RedistributeTarget::Bgp,
@@ -1187,6 +1190,7 @@ mod tests {
             ospf_instance: None,
             static_routing_instance: None,
             redistribute: vec![Redistribute {
+                tag: None,
                 instance: None,
                 from: RedistributeSource::Static,
                 to: RedistributeTarget::Bgp,
@@ -1232,6 +1236,7 @@ mod tests {
             ospf_instance: None,
             static_routing_instance: None,
             redistribute: vec![Redistribute {
+                tag: None,
                 instance: None,
                 from: RedistributeSource::Static,
                 to: RedistributeTarget::Bgp,
@@ -1260,6 +1265,7 @@ mod tests {
         assert_eq!(
             target.routes,
             vec![nos_proto::RedistributedRoute {
+                tag: None,
                 prefix: "2001:db8::/32".parse().unwrap(),
                 gateway: "2001:db8::1".parse().unwrap(),
             }]
@@ -1272,6 +1278,7 @@ mod tests {
             name: "rt1".into(),
             bgp_instance: Some("bgp1".into()),
             redistribute: vec![Redistribute {
+                tag: None,
                 instance: None,
                 from: RedistributeSource::Static,
                 to: RedistributeTarget::Bgp,
@@ -1343,6 +1350,7 @@ mod tests {
             ospf_instance: Some("ospf1".into()),
             static_routing_instance: None,
             redistribute: vec![Redistribute {
+                tag: None,
                 instance: None,
                 from: RedistributeSource::Static,
                 to: RedistributeTarget::Ospf,
@@ -1366,6 +1374,7 @@ mod tests {
     #[test]
     fn rules_for_every_target_feed_independently() {
         let rule = |to| Redistribute {
+            tag: None,
             instance: None,
             from: RedistributeSource::Static,
             to,
@@ -1425,6 +1434,7 @@ mod tests {
             ospf_instance: Some("ospf1".into()),
             static_routing_instance: None,
             redistribute: vec![Redistribute {
+                tag: None,
                 instance: None,
                 from: RedistributeSource::Static,
                 to: RedistributeTarget::Ospf,
@@ -1471,6 +1481,7 @@ mod tests {
             ospf_instance: Some("ospf1".into()),
             static_routing_instance: None,
             redistribute: vec![Redistribute {
+                tag: None,
                 instance: None,
                 from: RedistributeSource::Static,
                 to: RedistributeTarget::Ospfv3,
@@ -1512,6 +1523,7 @@ mod tests {
             ospf_instance: Some("ospf1".into()),
             static_routing_instance: None,
             redistribute: vec![Redistribute {
+                tag: None,
                 instance: None,
                 from: RedistributeSource::Static,
                 to: RedistributeTarget::Bgp,
@@ -1533,6 +1545,7 @@ mod tests {
     #[test]
     fn ospfv3_feed_is_per_claimed_instance_with_named_rule_override() {
         let rule = |instance: Option<&str>| Redistribute {
+            tag: None,
             instance: instance.map(str::to_string),
             from: RedistributeSource::Static,
             to: RedistributeTarget::Ospfv3,

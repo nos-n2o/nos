@@ -176,6 +176,7 @@ fn full_update(routes: Vec<(&str, &str)>) -> RedistributeUpdate {
         routes
             .into_iter()
             .map(|(p, gw)| nos_proto::RedistributedRoute {
+                tag: None,
                 prefix: prefix(p),
                 gateway: addr(gw),
             })

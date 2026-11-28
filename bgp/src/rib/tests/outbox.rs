@@ -42,6 +42,7 @@ fn routes(range: std::ops::Range<u8>) -> RedistributeUpdate {
     RedistributeUpdate::Full(
         range
             .map(|i| nos_proto::RedistributedRoute {
+                tag: None,
                 prefix: prefix(&format!("192.168.{i}.0/24")),
                 gateway: addr("10.9.9.9"),
             })

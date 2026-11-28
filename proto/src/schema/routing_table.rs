@@ -18,6 +18,11 @@ pub enum RedistributeSource {
     #[default]
     /// Locally configured static routes.
     Static,
+    /// Routes of every OSPF owner of the table (v2 and v3; the address family
+    /// follows the target). Appended: postcard encodes variants by index.
+    Ospf,
+    /// Best paths of the table's BGP instance. Appended like `Ospf`.
+    Bgp,
 }
 
 impl RedistributeSource {
@@ -25,6 +30,8 @@ impl RedistributeSource {
     pub fn as_str(&self) -> &'static str {
         match self {
             RedistributeSource::Static => "static",
+            RedistributeSource::Ospf => "ospf",
+            RedistributeSource::Bgp => "bgp",
         }
     }
 }
@@ -108,6 +115,22 @@ pub struct Redistribute {
     #[serde(default)]
     #[cli(topic = RoutingTableRedistribute)]
     pub instance: Option<String>,
+    /// Route tag (1..=4294967295) stamped on the routes this rule
+    /// originates and used to filter them again (loop prevention); `None` =
+    /// `REDISTRIBUTE_TAG_DEFAULT` for ospf/bgp sources, no tag for
+    /// static. Never sent to a BGP peer.
+    #[serde(default)]
+    #[cli(topic = RoutingTableRedistribute)]
+    pub tag: Option<u32>,
+}
+
+/// Default tag of a redistribution rule: ASCII "NOS" followed by a zero
+/// byte (1313821440). Tags must be network-consistent: never change it.
+pub const REDISTRIBUTE_TAG_DEFAULT: u32 = 0x4E4F_5300;
+
+/// The tag a rule stamps: its own, else `REDISTRIBUTE_TAG_DEFAULT`.
+pub fn effective_tag(rule: &Redistribute) -> u32 {
+    rule.tag.unwrap_or(REDISTRIBUTE_TAG_DEFAULT)
 }
 
 /// Where `nos-restd` listens for a routing table: one specific address
@@ -630,6 +653,40 @@ fn valid_redistribute_rule(
                 ));
             }
         }
+        if redistribute.tag == Some(0) {
+            return Err(garde::Error::new("redistribute tag 0 means no tag"));
+        }
+        match (redistribute.from, redistribute.to) {
+            (RedistributeSource::Ospf, RedistributeTarget::Ospf) => {
+                return Err(garde::Error::new(
+                    "redistribute from ospf to ospf: same protocol",
+                ));
+            }
+            (RedistributeSource::Ospf, RedistributeTarget::Ospfv3) => {
+                return Err(garde::Error::new(
+                    "redistribute from ospf to ospfv3 is not allowed (mixes v2 and v3)",
+                ));
+            }
+            (RedistributeSource::Bgp, RedistributeTarget::Bgp) => {
+                return Err(garde::Error::new(
+                    "redistribute from bgp to bgp: same protocol",
+                ));
+            }
+            _ => {}
+        }
+        if redistribute.from == RedistributeSource::Ospf
+            && table.ospf_instance.is_none()
+            && table.ospfv3_instances.is_empty()
+        {
+            return Err(garde::Error::new(
+                "redistribute from ospf requires an ospf-instance or ospfv3-instance",
+            ));
+        }
+        if redistribute.from == RedistributeSource::Bgp && table.bgp_instance.is_none() {
+            return Err(garde::Error::new(
+                "redistribute from bgp requires bgp-instance to be set",
+            ));
+        }
         redistribute_policy_reference_valid(redistribute.policy.as_ref(), ctx)?;
         if (redistribute.metric.is_some() || redistribute.metric_type.is_some())
             && redistribute.to != RedistributeTarget::Ospf
@@ -1025,6 +1082,7 @@ mod tests {
 
     fn redistribute() -> Redistribute {
         Redistribute {
+            tag: None,
             instance: None,
             from: RedistributeSource::Static,
             to: RedistributeTarget::Bgp,
@@ -1119,6 +1177,84 @@ mod tests {
         // RFC 8770 §3: not with a host router.
         cfg.ospf_instances[0].host_router = true;
         assert!(cfg.validate_with(&cfg).is_err());
+    }
+
+    #[test]
+    fn redistribute_protocol_sources_and_tag() {
+        use RedistributeSource as S;
+        use RedistributeTarget as T;
+        // A table owning bgp r1 and ospf o1 (ospfv3 optional).
+        let check = |from, to, tag, bgp: bool, ospf: bool, v3: bool| {
+            let mut rt = table("rt1", bgp.then_some("r1"), None);
+            rt.ospf_instance = ospf.then(|| "o1".to_string());
+            if v3 {
+                rt.ospfv3_instances = vec!["v3".to_string()];
+            }
+            rt.redistribute = vec![Redistribute {
+                from,
+                to,
+                tag,
+                ..Default::default()
+            }];
+            let mut cfg = config_with(
+                vec![rt],
+                if bgp { vec![instance("r1")] } else { vec![] },
+                vec![],
+            );
+            if ospf {
+                cfg.ospf_instances = vec![ospf_instance("o1")];
+            }
+            if v3 {
+                cfg.ospfv3_instances = vec![crate::Ospfv3Instance {
+                    name: "v3".to_string(),
+                    ..Default::default()
+                }];
+            }
+            cfg.validate_with(&cfg).is_ok()
+        };
+        assert!(check(S::Ospf, T::Bgp, None, true, true, false));
+        assert!(check(S::Ospf, T::Bgp, Some(7), true, false, true));
+        assert!(check(S::Bgp, T::Ospf, None, true, true, false));
+        assert!(check(S::Bgp, T::Ospfv3, None, true, false, true));
+        assert!(!check(S::Ospf, T::Ospf, None, true, true, false));
+        assert!(!check(S::Ospf, T::Ospfv3, None, true, true, true));
+        assert!(!check(S::Bgp, T::Bgp, None, true, true, false));
+        assert!(!check(S::Ospf, T::Bgp, None, true, false, false));
+        assert!(!check(S::Bgp, T::Ospf, None, false, true, false));
+        assert!(!check(S::Ospf, T::Bgp, Some(0), true, true, false));
+    }
+
+    #[test]
+    fn redistribute_tag_wire_and_default() {
+        assert_eq!(REDISTRIBUTE_TAG_DEFAULT, 1_313_821_440);
+        assert_eq!(
+            effective_tag(&Redistribute::default()),
+            REDISTRIBUTE_TAG_DEFAULT
+        );
+        let r = Redistribute {
+            tag: Some(7),
+            from: RedistributeSource::Bgp,
+            ..Default::default()
+        };
+        assert_eq!(effective_tag(&r), 7);
+        let bytes = postcard::to_allocvec(&r).unwrap();
+        assert_eq!(postcard::from_bytes::<Redistribute>(&bytes).unwrap(), r);
+        // Positional postcard indexes: Static 0, Ospf 1, Bgp 2 (Connected, when it
+        // lands, goes before them only if merged first; keep appending).
+        assert_eq!(
+            postcard::to_allocvec(&RedistributeSource::Ospf).unwrap(),
+            [1]
+        );
+        assert_eq!(
+            postcard::to_allocvec(&RedistributeSource::Bgp).unwrap(),
+            [2]
+        );
+        // Old config without `tag` still loads.
+        let old = serde_json::json!({"from": "Static", "to": "Bgp", "policy": null});
+        assert_eq!(
+            serde_json::from_value::<Redistribute>(old).unwrap().tag,
+            None
+        );
     }
 
     #[test]
