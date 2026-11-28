@@ -615,6 +615,65 @@ async fn l2_keys(w: &World) -> anyhow::Result<()> {
     a.wait_new(DETACHED, detached, 30).await
 }
 
+/// Step 5f (#1596): `EDGE9` (from 5e: `d-mac` for a MAC nobody has, `p-ip`)
+/// attached `acl in` on a switching-profile trunk. A switching port has no
+/// address, so the probe is LLDP (0x88cc) from router-b: `d-lldp` (deny
+/// ethertype lldp) must count on the real kernel. eth1 is the free veth
+/// link (eth0 carries the BGP session), as in the `lldp` phase; `bd1`/`sp1`
+/// are `switching`'s names (bridge ids are allocated once per name).
+async fn trunk(w: &World) -> anyhow::Result<()> {
+    log("step 5f (#1596): EDGE9 acl in on a switching-profile trunk, deny ethertype lldp counts");
+    let (a, b) = (w.a()?, w.b()?);
+    w.link_veths().await?;
+    let on_trunk = "acl attached interface=eth1 direction=in acl=EDGE9";
+    let off_trunk = "acl detached interface=eth1 direction=in";
+    let attached = a.count(on_trunk);
+    a.provision(&[
+        "--link-interface",
+        "eth1",
+        "--switching-profile",
+        "sp1",
+        "--switching-profile-member",
+        "bd1:untagged",
+        "--acl-in",
+        "eth1=EDGE9",
+    ])
+    .await?;
+    a.wait_new(on_trunk, attached, 30).await?;
+    let rules3 = "compiled acl acl=EDGE9 rules=3";
+    let compiled = a.count(rules3);
+    put_edge9(
+        a,
+        "d-lldp",
+        "",
+        &serde_json::json!({"name": "d-lldp", "action": "Deny", "ethertype": "lldp"}),
+    )
+    .await?;
+    a.wait_new(rules3, compiled, 30).await?;
+    b.provision(&["--lldp-transmit-interface", "eth1"]).await?;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let body = a
+            .rest_expect(Method::GET, "/v1/acl/EDGE9", None, 200)
+            .await?;
+        let acl: serde_json::Value = serde_json::from_str(&body)?;
+        if rule_of(&acl, "d-lldp").is_some_and(|r| r["packets"].as_u64() > Some(0)) {
+            break;
+        }
+        anyhow::ensure!(Instant::now() < deadline, "d-lldp never counted: {body}");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    let detached = a.count(off_trunk);
+    a.provision(&["--acl-in", "eth1="]).await?;
+    a.wait_new(off_trunk, detached, 30).await?;
+    b.provision(&["--no-lldp-transmit-interface", "eth1"])
+        .await?;
+    a.provision(&["--link-interface", "eth1", "--delete-switching-profile"])
+        .await?;
+    w.unlink_veths().await;
+    Ok(())
+}
+
 pub async fn acl(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
     // A hold-time change restarts the session (`diff_peers`).
@@ -745,6 +804,8 @@ pub async fn acl(w: &mut World) -> anyhow::Result<()> {
     dscp_ttl(w).await?;
 
     l2_keys(w).await?;
+
+    trunk(w).await?;
 
     nd_permit(w).await?;
 
