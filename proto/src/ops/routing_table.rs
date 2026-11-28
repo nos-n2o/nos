@@ -565,6 +565,7 @@ mod tests {
         RoutingTableOp::SetRedistribute {
             name: "rt1".to_string(),
             redistribute: Redistribute {
+                tag: None,
                 instance: None,
                 from: RedistributeSource::Static,
                 to: RedistributeTarget::Bgp,
@@ -578,6 +579,7 @@ mod tests {
         assert_eq!(
             cfg.routing_tables[0].redistribute,
             vec![Redistribute {
+                tag: None,
                 instance: None,
                 from: RedistributeSource::Static,
                 to: RedistributeTarget::Bgp,
@@ -595,6 +597,7 @@ mod tests {
             RoutingTableOp::SetRedistribute {
                 name: "rt1".to_string(),
                 redistribute: Redistribute {
+                    tag: None,
                     instance: None,
                     from: RedistributeSource::Static,
                     to,
@@ -690,6 +693,7 @@ mod tests {
         RoutingTableOp::SetRedistribute {
             name: "rt1".to_string(),
             redistribute: Redistribute {
+                tag: None,
                 instance: None,
                 from: RedistributeSource::Static,
                 to: RedistributeTarget::Bgp,
@@ -707,6 +711,30 @@ mod tests {
                 .and_then(|r| r.policy.as_deref()),
             Some("p1")
         );
+    }
+
+    #[test]
+    fn set_redistribute_connected_replaces_static_of_same_target() {
+        use crate::schema::RedistributeSource;
+
+        let mut cfg = Config {
+            routing_tables: vec![table("rt1")],
+            ..Default::default()
+        };
+        for from in [RedistributeSource::Static, RedistributeSource::Connected] {
+            RoutingTableOp::SetRedistribute {
+                name: "rt1".to_string(),
+                redistribute: Redistribute {
+                    from,
+                    ..Default::default()
+                },
+            }
+            .apply(&mut cfg)
+            .unwrap();
+        }
+        let rules = &cfg.routing_tables[0].redistribute;
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].from, RedistributeSource::Connected);
     }
 
     #[test]

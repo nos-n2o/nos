@@ -2540,6 +2540,7 @@ async fn instance_summary_reports_role_areas_and_spf() {
     manager
         .apply_redistribute_update(RedistributeUpdate::Full(vec![
             nos_proto::RedistributedRoute {
+                tag: None,
                 prefix: "198.51.100.0/24".parse::<Ipv4Net>().unwrap().into(),
                 gateway: "10.9.9.9".parse().unwrap(),
             },

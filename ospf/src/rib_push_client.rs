@@ -325,6 +325,7 @@ fn to_routes(routes: &HashMap<IpNet, Hops>) -> Vec<OspfRoute> {
 /// (`LinkManager::compute_routes`).
 fn to_route(prefix: IpNet, (next_hops, backup, metric, labels, class): &Hops) -> OspfRoute {
     OspfRoute {
+        tag: None,
         class: Some(*class),
         prefix,
         next_hops: next_hops.iter().map(|gw| (*gw, None)).collect(),
@@ -413,6 +414,7 @@ mod tests {
         assert_eq!(
             diff_routes(&last_sent, &new_routes),
             vec![OspfRouteUpdate::Add(OspfRoute {
+                tag: None,
                 class: Some(RoutePathClass::IntraArea),
                 prefix: "10.0.0.0/24".parse().unwrap(),
                 next_hops: vec![("10.0.0.2".parse().unwrap(), None)],
@@ -435,6 +437,7 @@ mod tests {
         assert_eq!(
             diff_routes(&HashMap::new(), &with),
             vec![OspfRouteUpdate::Add(OspfRoute {
+                tag: None,
                 class: Some(RoutePathClass::IntraArea),
                 prefix: p,
                 next_hops: Vec::new(),
@@ -469,6 +472,7 @@ mod tests {
         updates.sort_by_key(|u| format!("{u:?}"));
         let mut expected = vec![
             OspfRouteUpdate::Add(OspfRoute {
+                tag: None,
                 class: Some(RoutePathClass::IntraArea),
                 prefix: "10.0.2.0/24".parse().unwrap(),
                 next_hops: vec![("10.0.2.1".parse().unwrap(), None)],
@@ -505,6 +509,7 @@ mod tests {
         assert_eq!(
             diff_routes(&last_sent, &new_routes),
             vec![OspfRouteUpdate::Add(OspfRoute {
+                tag: None,
                 class: Some(RoutePathClass::IntraArea),
                 prefix: p,
                 next_hops: vec![(gw, None)],
@@ -548,6 +553,7 @@ mod tests {
         assert_eq!(
             diff_routes(&last_sent, &new_routes),
             vec![OspfRouteUpdate::Add(OspfRoute {
+                tag: None,
                 class: Some(RoutePathClass::IntraArea),
                 prefix: p,
                 next_hops: vec![(a, None), (b, None)],
@@ -603,6 +609,7 @@ mod tests {
         // One next hop each: weight 2, so a chunk of 4 carries two routes.
         let all: Vec<OspfRoute> = (0..5)
             .map(|i| OspfRoute {
+                tag: None,
                 class: Some(RoutePathClass::IntraArea),
                 prefix: format!("10.{i}.0.0/24").parse().unwrap(),
                 next_hops: vec![("10.0.0.1".parse().unwrap(), None)],

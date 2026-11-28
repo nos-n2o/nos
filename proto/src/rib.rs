@@ -306,6 +306,10 @@ pub struct BgpRoute {
     /// as eBGP); `nos-ribd` picks the administrative distance from it.
     #[serde(default)]
     pub ibgp: bool,
+    /// The local tag of the best path (set by an import policy or by
+    /// redistribution, never learned from a peer); `None` = untagged.
+    #[serde(default)]
+    pub tag: Option<u32>,
 }
 
 /// Sent by the owning `nos-bgpd` instance to `nos-ribd` over a persistent,
@@ -432,6 +436,9 @@ pub struct OspfRoute {
     /// `None` is intra-area.
     #[serde(default)]
     pub class: Option<crate::ospf::RoutePathClass>,
+    /// External route tag of the winning E1/E2 LSA; `None` for intra/inter-area.
+    #[serde(default)]
+    pub tag: Option<u32>,
 }
 
 /// One incoming-label-map (ILM) entry: what a labelled packet arriving with
@@ -836,8 +843,35 @@ mod tests {
     use super::*;
     use crate::codec::{IpcCodec, MAX_FRAME};
 
+    #[test]
+    fn tag_wire_fields_round_trip() {
+        let mut b = route(1);
+        b.tag = Some(7);
+        let mut o = ospf_route(1, 1);
+        o.tag = Some(9);
+        let r = crate::RedistributedRoute {
+            prefix: b.prefix,
+            gateway: IpAddr::from([10, 0, 0, 1]),
+            tag: Some(11),
+        };
+        assert_eq!(
+            postcard::from_bytes::<BgpRoute>(&postcard::to_allocvec(&b).unwrap()).unwrap(),
+            b
+        );
+        assert_eq!(
+            postcard::from_bytes::<OspfRoute>(&postcard::to_allocvec(&o).unwrap()).unwrap(),
+            o
+        );
+        assert_eq!(
+            postcard::from_bytes::<crate::RedistributedRoute>(&postcard::to_allocvec(&r).unwrap())
+                .unwrap(),
+            r
+        );
+    }
+
     fn route(i: u32) -> BgpRoute {
         BgpRoute {
+            tag: None,
             ibgp: false,
             prefix: IpNet::new(IpAddr::from(i.to_be_bytes()), 32).unwrap(),
             next_hops: vec![IpAddr::from([10, 0, 0, 1])],
@@ -920,6 +954,7 @@ mod tests {
     fn a_chunk_of_worst_case_routes_fits_max_frame() {
         let v6 = |i: u16| IpAddr::from(Ipv6Addr::new(0x2001, 0xdb8, i, i, i, i, i, i));
         let worst = BgpRoute {
+            tag: None,
             ibgp: false,
             prefix: IpNet::new(v6(1), 128).unwrap(),
             next_hops: (0..255).map(v6).collect(),
@@ -1081,6 +1116,7 @@ mod tests {
 
     fn ospf_route(i: u32, hops: usize) -> OspfRoute {
         OspfRoute {
+            tag: None,
             class: None,
             prefix: IpNet::new(IpAddr::from(i.to_be_bytes()), 32).unwrap(),
             next_hops: vec![(IpAddr::from([10, 0, 0, 1]), None); hops],
@@ -1171,6 +1207,7 @@ mod tests {
     fn a_chunk_of_worst_case_ospf_routes_fits_max_frame() {
         let v6 = |i: u16| IpAddr::from(Ipv6Addr::new(0x2001, 0xdb8, i, i, i, i, i, i));
         let worst = |hops: usize| OspfRoute {
+            tag: None,
             class: None,
             prefix: IpNet::new(v6(1), 128).unwrap(),
             next_hops: vec![(v6(2), Some(u32::MAX)); hops],

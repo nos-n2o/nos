@@ -330,6 +330,7 @@ $C -X PUT -H 'Content-Type: application/json' -d '{"from":"Static","to":"Ospfv3"
 
 - Each static IPv6 route becomes one AS-external LSA (`0x4005`, or `0xc025` in extended mode), with metric 20. IPv4 static routes are ignored.
 - The other routers install it at their distance to this router plus 20, through an area border router if this router is in another area.
+- `from connected` redistributes the IPv6 connected prefixes (loopback /128 included, link-local never) and replaces the `from static` rule of the target.
 - `policy <name>` filters what is redistributed, as in [OSPF](ospf.md#redistribute-static-routes-asbr).
 - Deleting the rule flushes the LSAs within a few seconds (log `ospfv3 lsa prematurely aged`).
 - A routing table keeps one `redistribute` rule per target, so the same static routes can go into BGP, OSPF and OSPFv3 at once (IPv4 statics into OSPF, IPv6 statics into OSPFv3). `delete routing-table rt1 redistribute ospfv3` removes this one only.

@@ -26,7 +26,8 @@ use thiserror::Error;
 /// Fields that identify one element of a list, in priority order — the first
 /// one present in an element object is its key. `broadcast_domain` precedes
 /// `tag` because a `SwitchingProfileMember` has both and `tag` isn't unique;
-/// `address` precedes `tag` only by virtue of `InterfaceAddress` having no `tag`.
+/// `address` precedes `tag` only by virtue of `InterfaceAddress` having no `tag`;
+/// `to` precedes `tag` because a `Redistribute` has both (#1559).
 pub const ELEMENT_KEYS: &[&str] = &[
     "name",
     "area_id",
@@ -39,9 +40,9 @@ pub const ELEMENT_KEYS: &[&str] = &[
     "key_id",
     "send_id",
     "address",
+    "to",
     "tag",
     "prefix",
-    "to",
     "id",
     "label",
     "first",

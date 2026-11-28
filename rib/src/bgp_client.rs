@@ -262,6 +262,7 @@ mod tests {
 
     fn route(prefix: &str, gateway: &str) -> RedistributedRoute {
         RedistributedRoute {
+            tag: None,
             prefix: prefix.parse().unwrap(),
             gateway: gateway.parse().unwrap(),
         }

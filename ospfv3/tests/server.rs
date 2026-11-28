@@ -160,6 +160,7 @@ async fn redistribution_past_max_frame_is_staged_until_the_closing_full() {
     let v6 = |i: u32| std::net::Ipv6Addr::from((0x2001_0db8_u128 << 96) | (u128::from(i) << 16));
     let all: Vec<RedistributedRoute> = (0..N)
         .map(|i| RedistributedRoute {
+            tag: None,
             prefix: nos_proto::IpNet::new(v6(i).into(), 112).unwrap(),
             gateway: v6(N + 1).into(),
         })

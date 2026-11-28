@@ -134,7 +134,7 @@ An instance can feed only one routing table, and a table has at most one instanc
 
 ### Redistribute static routes into BGP, OSPF or OSPFv3
 
-`redistribute bgp` advertises the table's static routes through its BGP instance. `redistribute ospf` makes the router an OSPF ASBR and originates an AS-external LSA for each of them, and `redistribute ospfv3` does the same into OSPFv3. The table must already name both the static routing instance and the target instance:
+`redistribute bgp` advertises the table's static routes through its BGP instance. `redistribute ospf` makes the router an OSPF ASBR and originates an AS-external LSA for each of them, and `redistribute ospfv3` does the same into OSPFv3. The table must already name both the static routing instance and the target instance (with `from connected`, only the target instance; see the notes below):
 
 ```
 lab-1> configure rd
@@ -202,6 +202,19 @@ A table has one rule per target and any number of targets, so it can redistribut
 lab-1(rd3)> set routing-table rt1 redistribute ospf
 lab-1(rd3)> set routing-table rt1 redistribute ospfv3 policy v6-only
 ```
+
+**Other sources and route tags.** A rule can also read from `ospf` or `bgp` (`from ospf`, `from bgp`) and carry a `tag`. `from ospf to bgp` works (#1560). `from bgp` has no effect until #1561.
+
+- Allowed pairs: `ospf` to `bgp`, `bgp` to `ospf`, `bgp` to `ospfv3`.
+- Refused: `ospf` to `ospf`, `ospf` to `ospfv3` (it mixes v2 and v3), `bgp` to `bgp`.
+- `from ospf` needs an `ospf-instance` or `ospfv3-instance` on the table. `from bgp` needs a `bgp-instance`.
+- `tag` is 1 to 4294967295 (0 means no tag). A rule on an `ospf` or `bgp` source without a `tag` uses the default 1313821440 (`0x4E4F5300`, ASCII "NOS"). Do not change the default: tags must be the same across the network.
+- A table still has one rule per target, so it cannot redistribute `static` and `ospf` into BGP at the same time.
+- `from connected` redistributes the prefixes of the table's interfaces into the target. It needs no static routing instance. Loopback prefixes (/32, /128) are included. IPv6 link-local prefixes (`fe80::/10`) are never redistributed. `to ospfv3` gets the IPv6 prefixes only. Setting `from connected` on a target replaces the `from static` rule of that target (and the other way round): one source per target.
+- The tag is local: it never goes in a BGP update. It stays on the OSPF external LSA and in the IPC between the daemons. An OSPF to BGP to OSPF path can therefore stamp one extra LSA, but the loop ends. An import policy that drops the tag removes this case.
+- `from ospf to bgp`: `nos-ribd` sends every OSPF route of the table to `nos-bgpd`, also an OSPF route that lost to a static or connected route. `nos-bgpd` originates each prefix with the tag as a local route tag. Routes learned from BGP are not sent back. `nos-ribd` forwards OSPF routes on its 10 s resync tick, so a new OSPF route can take up to 10 s to reach BGP.
+- Check the tag with `GET /v1/bgp/routes` (field `tag`). It is not on any BGP wire: GoBGP or another peer sees no extra attribute.
+- A routing policy sees the tag as its initial route tag and can change it. A policy that sets a tag outside the stamp set disables loop prevention for the OSPF leg of those routes.
 
 Redistribution into BGP is only half of advertising a route: the peer-group's `export-policy` must also let it out, and it defaults to `deny-all`. See the BGP guide.
 

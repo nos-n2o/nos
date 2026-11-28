@@ -211,6 +211,7 @@ fn to_route(
     (next_hops, backup_next_hop, discard, metric, ibgp): &crate::rib::Hops,
 ) -> BgpRoute {
     BgpRoute {
+        tag: None,
         ibgp: *ibgp,
         prefix,
         next_hops: next_hops.clone(),
@@ -271,6 +272,7 @@ mod tests {
 
     fn route(prefix: &str, gws: &[&str], backup: Option<&str>) -> BgpRoute {
         BgpRoute {
+            tag: None,
             ibgp: false,
             prefix: prefix.parse().unwrap(),
             next_hops: gws.iter().map(|g| g.parse().unwrap()).collect(),
@@ -390,6 +392,7 @@ mod tests {
         let last_sent = HashMap::from([(p, (vec![gw], None, false, None, false))]);
         let new_routes = HashMap::from([(p, (vec![], None, true, None, false))]);
         let want = BgpRoute {
+            tag: None,
             ibgp: false,
             prefix: p,
             next_hops: vec![],

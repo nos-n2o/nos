@@ -729,6 +729,26 @@ impl Rib {
         routes
     }
 
+    /// The winners whose source is `Connected` (the ones
+    /// `best_routes_for_kernel` drops), for `redistribute from connected`.
+    pub fn connected_routes(&self) -> Vec<RibEntry> {
+        self.best_routes()
+            .into_values()
+            .filter(|e| e.source == RouteSource::Connected)
+            .collect()
+    }
+
+    /// Every `Ospf` candidate, winner or not (loser included), for
+    /// `redistribute from ospf` (#1560).
+    pub fn ospf_routes(&self) -> Vec<RibEntry> {
+        self.entries
+            .values()
+            .flatten()
+            .filter(|e| e.source == RouteSource::Ospf)
+            .cloned()
+            .collect()
+    }
+
     /// Every prefix's full candidate list, each sorted best (winner) to
     /// worst by source preference, with prefixes themselves in ascending
     /// CIDR order — for serving an unfiltered `show route <table>` query.

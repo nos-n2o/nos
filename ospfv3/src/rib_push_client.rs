@@ -191,6 +191,7 @@ struct Pushed {
 impl Pushed {
     fn route(&self, prefix: IpNet) -> OspfRoute {
         OspfRoute {
+            tag: None,
             class: Some(self.class),
             prefix,
             next_hops: self.next_hops.clone(),
@@ -418,6 +419,7 @@ mod tests {
         assert_eq!(
             diff_routes(&last_sent, &new_routes),
             vec![OspfRouteUpdate::Add(OspfRoute {
+                tag: None,
                 class: Some(RoutePathClass::IntraArea),
                 prefix: "2001:db8::/64".parse().unwrap(),
                 next_hops: vec![("fe80::2".parse().unwrap(), Some(1))],
@@ -454,6 +456,7 @@ mod tests {
         updates.sort_by_key(|u| format!("{u:?}"));
         let mut expected = vec![
             OspfRouteUpdate::Add(OspfRoute {
+                tag: None,
                 class: Some(RoutePathClass::IntraArea),
                 prefix: "2001:db8:3::/64".parse().unwrap(),
                 next_hops: vec![("fe80::1".parse().unwrap(), Some(1))],
@@ -509,6 +512,7 @@ mod tests {
         // One next hop each: weight 2, so a chunk of 4 carries two routes.
         let all: Vec<OspfRoute> = (0..5)
             .map(|i| OspfRoute {
+                tag: None,
                 class: Some(RoutePathClass::IntraArea),
                 prefix: format!("2001:db8:{i}::/64").parse().unwrap(),
                 next_hops: vec![("fe80::1".parse().unwrap(), None)],

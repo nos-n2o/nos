@@ -101,6 +101,7 @@ async fn nssa_type7_is_translated_into_the_backbone() {
             routes
                 .into_iter()
                 .map(|p| nos_proto::RedistributedRoute {
+                    tag: None,
                     prefix: p.into(),
                     gateway: "10.9.9.9".parse().unwrap(),
                 })
