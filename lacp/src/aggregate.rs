@@ -106,7 +106,8 @@ impl V2Shared {
 /// Per member: (fallback enabled, dwell timeout), set by `reconcile_v2`.
 type FallbackCfg = Arc<Mutex<HashMap<String, (bool, Duration)>>>;
 
-type SelectedTxs = Arc<Mutex<HashMap<String, watch::Sender<bool>>>>;
+/// Per member: (selected, standby) verdicts for its link task.
+type SelectedTxs = Arc<Mutex<HashMap<String, (watch::Sender<bool>, watch::Sender<bool>)>>>;
 
 pub struct AggregateManager {
     name: String,
@@ -117,6 +118,8 @@ pub struct AggregateManager {
     /// Config's `min-links`, read live by `selection_loop`: a pure
     /// selection-side policy, so a change restarts no link.
     min_links: Arc<AtomicU16>,
+    /// Config's `max-links` (0 = unset), same way: a change wakes selection.
+    max_links: Arc<AtomicU16>,
     /// Same, for the Actor System Priority.
     system_priority: Mutex<u16>,
     /// The port priority each running member task was started with; a
@@ -168,6 +171,7 @@ impl AggregateManager {
         let selected_txs: SelectedTxs = Arc::new(Mutex::new(HashMap::new()));
         let port_priorities = Arc::new(Mutex::new(HashMap::new()));
         let min_links = Arc::new(AtomicU16::new(1));
+        let max_links = Arc::new(AtomicU16::new(0));
         let v2 = V2Shared::new();
         let fallback_cfg: FallbackCfg = Arc::default();
         let fallback_current = Arc::new(Mutex::new(None));
@@ -178,6 +182,7 @@ impl AggregateManager {
             selected_txs.clone(),
             port_priorities.clone(),
             min_links.clone(),
+            max_links.clone(),
             v2.clone(),
             push_tx,
             fallback_cfg.clone(),
@@ -188,6 +193,7 @@ impl AggregateManager {
             name: name.to_string(),
             rate: Mutex::new(LacpRate::default()),
             min_links,
+            max_links,
             system_priority: Mutex::new(DEFAULT_PRIORITY),
             port_priorities,
             modes: Mutex::new(HashMap::new()),
@@ -206,6 +212,13 @@ impl AggregateManager {
             fallback_cfg,
             fallback_current,
         })
+    }
+
+    /// Config's `max-links` (`None` = unset): restarts nothing, wakes selection.
+    pub fn set_max_links(&self, max_links: Option<u16>) {
+        self.max_links
+            .store(max_links.unwrap_or(0), Ordering::Relaxed);
+        self.changed.notify_one();
     }
 
     /// Diffs `desired_members` (real kernel interface names) against the
@@ -333,6 +346,7 @@ impl AggregateManager {
             port_priorities.insert(interface.clone(), *port_priority);
             modes.insert(interface.clone(), *mode);
             let (selected_tx, selected_rx) = watch::channel(false);
+            let (standby_tx, standby_rx) = watch::channel(false);
             let (active_tx, active_rx) = watch::channel(*mode == LacpMode::Active);
             active_txs.insert(interface.clone(), active_tx);
             let config = LinkConfig {
@@ -346,6 +360,7 @@ impl AggregateManager {
                 active_rx,
                 rate,
                 selected_rx,
+                standby_rx,
                 links: self.links.clone(),
                 churn_time: churn_time(),
                 version_pref: v2.version_pref(),
@@ -358,7 +373,7 @@ impl AggregateManager {
                 self.changed.clone(),
             ));
             members.insert(interface.clone(), task);
-            selected_txs.insert(interface.clone(), selected_tx);
+            selected_txs.insert(interface.clone(), (selected_tx, standby_tx));
         }
         port_priorities.retain(|k, _| members.contains_key(k));
         modes.retain(|k, _| members.contains_key(k));
@@ -409,7 +424,7 @@ impl AggregateManager {
                         .unwrap_or_default(),
                     partner_system_priority: Some(pd.system_priority),
                     partner_port_priority: Some(pd.port_priority),
-                    selected: selected_txs.get(interface).is_some_and(|tx| *tx.borrow()),
+                    selected: selected_txs.get(interface).is_some_and(|t| *t.0.borrow()),
                     individual: obs.partner_individual(),
                     unsupported_version_pdus: obs.counters.unsupported_version_pdus,
                     lacpdus_rx: obs.counters.lacpdus_rx,
@@ -425,7 +440,7 @@ impl AggregateManager {
                     } else {
                         nos_proto::LacpFallback::Armed
                     },
-                    standby: false, // ponytail: selection learns standby in #1548
+                    standby: selected_txs.get(interface).is_some_and(|t| *t.1.borrow()),
                     synchronized: obs
                         .partner
                         .is_some_and(|p| p.has_state(state_bit::SYNCHRONIZATION)),
@@ -439,7 +454,7 @@ impl AggregateManager {
         ports.sort_by(|a, b| a.interface.cmp(&b.interface));
         let selected: HashSet<String> = selected_txs
             .iter()
-            .filter(|(_, tx)| *tx.borrow())
+            .filter(|(_, t)| *t.0.borrow())
             .map(|(i, _)| i.clone())
             .collect();
         let min_links = self.min_links.load(Ordering::Relaxed);
@@ -457,7 +472,7 @@ impl AggregateManager {
             port_algorithm: cfg.algorithm,
             agreement: out.agreement.to_wire(),
             conversations_per_link: out.conversations_per_link.clone(),
-            max_links: None, // ponytail: config plumbing in #1548
+            max_links: Some(self.max_links.load(Ordering::Relaxed)).filter(|m| *m > 0),
         }
     }
 
@@ -497,6 +512,7 @@ async fn selection_loop(
     selected_txs: SelectedTxs,
     port_priorities: Arc<Mutex<HashMap<String, u16>>>,
     min_links: Arc<AtomicU16>,
+    max_links: Arc<AtomicU16>,
     v2: Arc<V2Shared>,
     push_tx: mpsc::Sender<LacpPush>,
     fallback_cfg: FallbackCfg,
@@ -511,6 +527,8 @@ async fn selection_loop(
     // Newest computed set held back by the 1 s coalescing window.
     let mut pending: Option<Want> = None;
     let mut last_agreement: Option<Agreement> = None;
+    // Last verdict, for `max-links` stability (no pre-emption) and the logs.
+    let mut prev = selection::Selected::default();
     let mut last_numbers: std::collections::BTreeMap<String, u16> =
         std::collections::BTreeMap::new();
     loop {
@@ -557,11 +575,22 @@ async fn selection_loop(
                 actor_port_number: obs.actor_port,
             })
             .collect();
-        let selected = selection::select(&candidates);
-
-        for (interface, tx) in selected_txs.lock().unwrap().iter() {
-            set_if_changed(tx, selected.contains(interface));
+        let max = Some(max_links.load(Ordering::Relaxed)).filter(|m| *m > 0);
+        let verdict = selection::select(&candidates, max, &prev.selected);
+        for interface in &verdict.standby {
+            if !prev.standby.contains(interface) {
+                info!(aggregate = %aggregate, interface = %interface, "lacp standby");
+            }
         }
+        for interface in verdict.selected.intersection(&prev.standby) {
+            info!(aggregate = %aggregate, interface = %interface, "lacp standby promoted");
+        }
+        for (interface, (sel_tx, standby_tx)) in selected_txs.lock().unwrap().iter() {
+            set_if_changed(sel_tx, verdict.selected.contains(interface));
+            set_if_changed(standby_tx, verdict.standby.contains(interface));
+        }
+        let selected = verdict.selected.clone();
+        prev = verdict;
 
         let mut active_members = active_set(&snapshot, &selected);
         active_members.sort();
@@ -1017,6 +1046,7 @@ mod tests {
             selected,
             Arc::new(Mutex::new(HashMap::new())),
             Arc::new(AtomicU16::new(1)),
+            Arc::default(),
             V2Shared::new(),
             tx,
             Arc::default(),
@@ -1085,6 +1115,7 @@ mod tests {
             Arc::new(Mutex::new(HashMap::new())),
             Arc::new(Mutex::new(HashMap::new())),
             Arc::new(AtomicU16::new(1)),
+            Arc::default(),
             v2.clone(),
             tx,
             Arc::default(),
@@ -1182,6 +1213,7 @@ mod tests {
             Arc::new(Mutex::new(HashMap::new())),
             Arc::new(Mutex::new(HashMap::new())),
             Arc::new(AtomicU16::new(2)),
+            Arc::new(AtomicU16::new(0)),
             V2Shared::new(),
             tx,
             cfg,

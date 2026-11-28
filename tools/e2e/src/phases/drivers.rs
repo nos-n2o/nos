@@ -850,6 +850,7 @@ pub async fn lacp(w: &mut World) -> anyhow::Result<()> {
     lacp_passive(a, b, &both).await?;
     lacp_fallback(a, b, &both).await?;
     lacp_min_links(w, &both).await?;
+    lacp_max_links(w, &both).await?;
     lacp_v2(w, &both).await?;
     lacp_steering(w, &both).await?;
     lacp_recreated_member(w, a).await?;
@@ -1252,6 +1253,98 @@ async fn lacp_min_links(w: &World, both: &[&str]) -> anyhow::Result<()> {
     .await?;
 
     a.provision(&min_links("1")).await
+}
+
+/// `max-links` (#1548): a third member on router-a with `max-links 2` is the
+/// one standby port (stable selection: the established pair keeps its slots),
+/// a failed selected member is replaced by it, and the returning one does not
+/// pre-empt; raising the cap promotes it. Only router-a caps.
+async fn lacp_max_links(w: &World, both: &[&str]) -> anyhow::Result<()> {
+    let (a, b) = (w.a()?, w.b()?);
+    w.ensure_veth("eth3").await?;
+    let flags = |extra: &[&str], members: &[&str]| {
+        let mut f = lacp_flags(&["--lacp-rate", "fast"]);
+        f.extend(strings(extra));
+        f.extend(strings(members));
+        f
+    };
+    let three: Vec<&str> = both
+        .iter()
+        .copied()
+        .chain(["--enslave-interface-into-port-aggregate", "eth3"])
+        .collect();
+    let standby = "lacp standby aggregate=.* interface=";
+    let promoted = "lacp standby promoted aggregate=.* interface=";
+    let enslaved = |i: &str| format!("enslaved interface to bond interface={i} bond=bond");
+    lacp_settled(b, 0).await?;
+    lacp_settled(a, 2500).await?;
+
+    log("max-links 2 with a third member: exactly one standby, the pair keeps its slots");
+    let standby_base = a.count_fresh(standby).await;
+    let eth3_base = a.count_fresh(&enslaved("eth3")).await;
+    a.provision(&flags(&["--max-links", "2"], &three)).await?;
+    b.provision(&flags(&[], &three)).await?;
+    a.wait_new(standby, standby_base, 60).await?;
+    wait_lacp_ports_named(a, "eth3", "eth3 standby, not selected", |p| {
+        p["standby"] == true && p["selected"] == false
+    })
+    .await?;
+    a.assert_quiet(standby, standby_base + 1, 8).await?;
+    for i in ["eth1", "eth2"] {
+        wait_lacp_ports_named(a, i, "selected, not standby", |p| {
+            p["selected"] == true && p["standby"] == false && p["mux_state"] == "Distributing"
+        })
+        .await?;
+    }
+    if lacp_aggregate(a).await?["max_links"] != 2 {
+        bail!("GET /v1/lacp does not show max_links 2");
+    }
+    a.assert_quiet(&enslaved("eth3"), eth3_base, 3).await?;
+
+    log("router-b withdraws eth1: the standby eth3 is promoted and enslaved");
+    let promoted_base = a.count_fresh(promoted).await;
+    let keep = [
+        "--enslave-interface-into-port-aggregate",
+        "eth2",
+        "--enslave-interface-into-port-aggregate",
+        "eth3",
+    ];
+    let no_eth1 = flags(&["--clear-port-aggregate-member", "eth1"], &keep);
+    b.provision(&no_eth1).await?;
+    a.wait_new(promoted, promoted_base, 60).await?;
+    a.wait_new(&enslaved("eth3"), eth3_base, 60).await?;
+
+    log("eth1 returns: it stays standby, no pre-emption");
+    let standby_base = a.count_fresh(standby).await;
+    let promoted_base = a.count_fresh(promoted).await;
+    b.provision(&flags(&[], &three)).await?;
+    a.wait_new(standby, standby_base, 60).await?;
+    a.assert_quiet(promoted, promoted_base, 15).await?;
+    wait_lacp_ports_named(a, "eth1", "eth1 standby", |p| p["standby"] == true).await?;
+
+    log("max-links 3: the standby port is promoted, all three Distributing");
+    a.provision(&flags(&["--max-links", "3"], &three)).await?;
+    wait_lacp_ports(a, "all three Distributing", |p| {
+        p["mux_state"] == "Distributing" && p["standby"] == false
+    })
+    .await?;
+
+    log("eth3 leaves both aggregates");
+    for r in [a, b] {
+        r.provision(&flags(&["--clear-port-aggregate-member", "eth3"], both))
+            .await?;
+    }
+    lacp_settled(a, 0).await?;
+    let _ = w
+        .dock
+        .ip(
+            NETNS_HELPER_IMAGE,
+            Some("router-a"),
+            false,
+            &["link", "del", "eth3"],
+        )
+        .await;
+    Ok(())
 }
 
 /// `show lacp` of `LACP_AGGREGATE` on `r`.

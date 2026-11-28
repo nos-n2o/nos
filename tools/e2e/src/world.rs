@@ -302,7 +302,7 @@ impl World {
 
     /// Deleting one end of a veth pair deletes both.
     pub async fn unlink_veths(&self) {
-        for iface in ["eth1", "eth2"] {
+        for iface in ["eth1", "eth2", "eth3"] {
             let _ = self
                 .dock
                 .ip(

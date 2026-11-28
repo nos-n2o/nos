@@ -48,6 +48,8 @@ pub struct LinkConfig {
     /// whenever it re-runs `selection::select` (on any port's observation
     /// change).
     pub selected_rx: watch::Receiver<bool>,
+    /// Held back by `max-links`: out of sync by design, so never churn.
+    pub standby_rx: watch::Receiver<bool>,
     /// `nos-interfaced`'s link table: ends the task when the device is recreated.
     pub links: watch::Receiver<LinkTable>,
     /// 802.1AX `Churn_Detection_Time` (60s; shortened only by tests/e2e via
@@ -214,6 +216,7 @@ async fn drive<L: FrameLink>(
     let mut links_rx = p.config.links.clone();
     let mut advert_rx = p.config.advert_rx.clone();
     let mut active_rx = p.config.active_rx.clone();
+    let mut standby_rx = p.config.standby_rx.clone();
     loop {
         tokio::select! {
             // The netdev was recreated (#1431): the socket is bound to the old
@@ -233,6 +236,10 @@ async fn drive<L: FrameLink>(
             () = tokio::time::sleep_until(p.churn.partner_deadline) => p.on_partner_churn(),
             () = tokio::time::sleep_until(p.wait_while_deadline) => {
                 p.on_wait_while_expired(link);
+            }
+            Ok(()) = standby_rx.changed() => {
+                p.standby = *standby_rx.borrow_and_update();
+                p.settle();
             }
             result = selected_rx.changed() => {
                 if result.is_err() {
@@ -287,6 +294,8 @@ struct Port {
     /// Frame counters (`show lacp`); `lacpdus_tx` is filled from `tx.sent`.
     counters: Counters,
     churn: Churn,
+    /// Mirror of `config.standby_rx`, fed to [`Churn::eval`].
+    standby: bool,
     /// Whether the last LACPDU's Partner block described us (recordPDU).
     partner_view_matches: bool,
     /// The partner's version and v2 TLVs (reset when it is given up).
@@ -320,7 +329,7 @@ impl Port {
         let mut tx = TxState::new();
         tx.update_periodic(&config.interface, config.actor_active, receive_state, None);
         let mut churn = Churn::new(&config.interface, config.churn_time);
-        churn.eval(MuxState::Detached, None);
+        churn.eval(MuxState::Detached, None, false);
         let sent_version = send_version(config.version_pref, None);
         let advert = config.advert_rx.borrow().clone();
         let port = Self {
@@ -340,6 +349,7 @@ impl Port {
             loopback_logged: false,
             counters: Counters::default(),
             churn,
+            standby: false,
             partner_view_matches: true,
             partner_v2: PartnerV2::default(),
             sent_version,
@@ -397,7 +407,7 @@ impl Port {
     /// Re-evaluates what depends on the machines' state after any event, then
     /// reports it.
     fn settle(&mut self) {
-        self.churn.eval(self.mux_state, self.partner);
+        self.churn.eval(self.mux_state, self.partner, self.standby);
         self.report();
     }
 
@@ -793,12 +803,15 @@ impl Churn {
     }
 
     /// Re-evaluates both sides' Synchronization bit after any state change.
-    fn eval(&mut self, mux_state: MuxState, partner: Option<PortInfo>) {
-        let actor_sync = matches!(
-            mux_state,
-            MuxState::Attached | MuxState::Collecting | MuxState::Distributing
-        );
-        let partner_sync = partner.is_some_and(|p| p.has_state(state_bit::SYNCHRONIZATION));
+    fn eval(&mut self, mux_state: MuxState, partner: Option<PortInfo>, standby: bool) {
+        // A standby port is out of sync by design (`max-links`): not churn.
+        let actor_sync = standby
+            || matches!(
+                mux_state,
+                MuxState::Attached | MuxState::Collecting | MuxState::Distributing
+            );
+        let partner_sync =
+            standby || partner.is_some_and(|p| p.has_state(state_bit::SYNCHRONIZATION));
         let sync = |in_sync| churn_machine::Event::Sync { in_sync };
         self.feed_actor(sync(actor_sync));
         self.feed_partner(sync(partner_sync));
@@ -1354,7 +1367,7 @@ mod churn_tests {
     #[test]
     fn expiry_never_leaves_an_elapsed_deadline_and_sync_recovers() {
         let mut c = Churn::new("eth1", Duration::from_millis(1));
-        c.eval(MuxState::Detached, None);
+        c.eval(MuxState::Detached, None, false);
         assert_eq!(
             (c.actor, c.partner),
             (ChurnState::Monitor, ChurnState::Monitor)
@@ -1363,8 +1376,23 @@ mod churn_tests {
         c.expire_partner();
         assert_eq!((c.actor, c.partner), (ChurnState::Churn, ChurnState::Churn));
         assert!(c.actor_deadline > Instant::now() && c.partner_deadline > Instant::now());
-        c.eval(MuxState::Attached, None);
+        c.eval(MuxState::Attached, None, false);
         assert_eq!(c.actor, ChurnState::NoChurn);
         assert_eq!(c.partner, ChurnState::Churn, "no partner sync yet");
+    }
+
+    #[test]
+    fn standby_never_churns_and_leaving_it_restarts_the_timer() {
+        let mut c = Churn::new("eth1", Duration::from_millis(1));
+        c.eval(MuxState::Detached, None, true);
+        assert_eq!(
+            (c.actor, c.partner),
+            (ChurnState::NoChurn, ChurnState::NoChurn)
+        );
+        c.eval(MuxState::Detached, None, false);
+        assert_eq!(
+            (c.actor, c.partner),
+            (ChurnState::Monitor, ChurnState::Monitor)
+        );
     }
 }

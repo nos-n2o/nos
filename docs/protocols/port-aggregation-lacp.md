@@ -144,8 +144,9 @@ REST: `DELETE …/interface/eth1/port-aggregate`, the same for `eth2`, then `DEL
 
 **Priorities.** Each end advertises an Actor System Priority (per aggregate, `lacp-system-priority`) and an Actor Port Priority (per member interface, `lacp-port-priority`), both 0-65535 with default 32768; a lower value is a higher priority. `show lacp` prints your own values and the partner's (`partner priority <system>/<port>`).
 
-- Membership of an aggregate is fixed by configuration and there is no standby link, so priorities do not choose which members carry traffic.
-- They matter in one case: if the partner splits your members into equally sized groups, the group holding the member with the lowest (port priority, port number) is kept.
+- Membership of an aggregate is fixed by configuration. Without `max-links` priorities do not choose which members carry traffic.
+- They matter if the partner splits your members into equally sized groups: the group holding the member with the lowest (port priority, port number) is kept.
+- With `max-links` they rank the members that wait as `standby` (lowest value first).
 - Changing the system priority restarts LACP on every member of the aggregate; changing a member's port priority restarts only that member. Each renegotiates and rejoins the bond.
 - Set with `set port-aggregate bond-lacp lacp-system-priority 100` and `set interface eth1 lacp-port-priority 100`; `delete` goes back to 32768. They have no effect on an `xor` aggregate.
 
@@ -158,10 +159,12 @@ REST: `DELETE …/interface/eth1/port-aggregate`, the same for `eth2`, then `DEL
 **`max-links`.** The maximum number of members that are `distributing` at once; the best remaining ports wait as `standby`.
 
 - Unset by default: no cap. Must be at least 1 and at least `min-links`; the commit is refused otherwise.
-- Set it on one end only.
+- Set it on one end only. Two NOS routers that both cap can pick different ports.
+- Selection is stable: a member that is already selected keeps its slot. A failed member is replaced by the best standby member, and the returning member does not take its slot back.
+- Lowering the cap demotes the lowest-ranked selected members; raising it promotes standby members. No link restarts.
 - Set with `set port-aggregate bond-lacp max-links 2`; `delete port-aggregate bond-lacp max-links` removes the cap.
 - `show lacp detail` prints `max-links` (`unlimited` when unset). A port held back shows `standby` in the `Selected` column.
-- Status: the setting and the `standby` field exist, but `nos-lacpd` does not enforce the cap yet (#1548). `standby` is always `false`.
+- A standby member never raises `actor churn`. NOS logs `lacp standby` and `lacp standby promoted` on each change.
 
 **`min-links`.** The minimum number of members that must be `distributing` for the bond to be used, default 1 (0 means the same).
 
@@ -212,7 +215,7 @@ Every REST path starts with `/v1/transactions/{tx}/`. The relative CLI form is w
 | lacp-rate | `set port-aggregate <pa> lacp-rate fast\|slow` / `set lacp-rate fast\|slow` | `port-aggregate/<pa>/lacp-rate`, body `"Fast"` or `"Slow"` | `slow` (default) or `fast` | | asks the partner for LACPDUs every 1 s (`fast`) or 30 s (`slow`); `lacp` mode only | `show lacp` (`rate`) |
 | lacp-system-id | `set port-aggregate <pa> lacp-system-id <mac>` / `set lacp-system-id <mac>`; `delete … lacp-system-id` | `port-aggregate/<pa>/lacp-system-id` | unicast MAC, `02:00:00:00:00:01`; default derived | a unicast MAC | the LACP system ID advertised to the partner | `show lacp` (`system`) |
 | lacp-system-priority | `set port-aggregate <pa> lacp-system-priority <n>` / `set lacp-system-priority <n>`; `delete … lacp-system-priority` | `port-aggregate/<pa>/lacp-system-priority` | 0-65535; default 32768 | | the Actor System Priority advertised to the partner; a change restarts every member's LACP; `lacp` mode only | `show lacp` (`system priority`) |
-| max-links | `set port-aggregate <pa> max-links <n>` / `set max-links <n>` | `port-aggregate/<pa>/max-links` | 1-65535, >= `min-links`; unset = no cap | | caps the `distributing` members, the rest are `standby`; not enforced until #1548; `lacp` mode only | `show lacp detail` (`max-links`) |
+| max-links | `set port-aggregate <pa> max-links <n>` / `set max-links <n>` | `port-aggregate/<pa>/max-links` | 1-65535, >= `min-links`; unset = no cap | | caps the `distributing` members, the rest are `standby`; `lacp` mode only | `show lacp detail` (`max-links`) |
 | min-links | `set port-aggregate <pa> min-links <n>` / `set min-links <n>` | `port-aggregate/<pa>/min-links` | 0-65535; default 1 | | the bond carries traffic only with at least this many `distributing` members; applies live; `lacp` mode only | `show lacp` (`min-links`) |
 | bfd | `set port-aggregate <pa> bfd <profile>` / `set bfd <profile>`; `delete … bfd` | `port-aggregate/<pa>/bfd` | a `bfd-profile` name; default unset | the profile exists; needs `bfd-peer` and a same-family address on the untagged subinterface | a member is enslaved only while its micro-BFD session is Up | `show config` |
 | bfd-peer | `set port-aggregate <pa> bfd-peer <ip>` / `set bfd-peer <ip>`; `delete … bfd-peer` | `port-aggregate/<pa>/bfd-peer` | IPv4 or IPv6 address; default unset | | the address the micro-BFD sessions are sent to; ignored without `bfd` | `show config` |
