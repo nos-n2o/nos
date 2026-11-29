@@ -173,6 +173,21 @@ fn parse_conversation_map(s: &str) -> Result<ConversationMapArg, String> {
     Ok(ConversationMapArg(out))
 }
 
+/// A parsed `--urpf-interface`: `IF=off|loose|strict` (#1538).
+#[derive(Clone, Debug)]
+pub struct UrpfArg(pub String, pub nos_proto::Urpf);
+
+fn parse_urpf(s: &str) -> Result<UrpfArg, String> {
+    let (name, mode) = s.split_once('=').ok_or("want IF=off|loose|strict")?;
+    let mode = match mode {
+        "off" => nos_proto::Urpf::Off,
+        "loose" => nos_proto::Urpf::Loose,
+        "strict" => nos_proto::Urpf::Strict,
+        _ => return Err("want IF=off|loose|strict".into()),
+    };
+    Ok(UrpfArg(name.to_string(), mode))
+}
+
 /// A parsed `--port-aggregate-vlan-address`: `TAG=ADDRESS`.
 #[derive(Clone, Debug)]
 pub struct VlanAddressArg(pub u16, pub IpNet);
@@ -1590,6 +1605,10 @@ pub struct Args {
     /// (`InterfaceOp::SetL3`, #1536).
     #[arg(long = "proxy-arp-interface")]
     pub proxy_arp_interfaces: Vec<String>,
+
+    /// `IF=off|loose|strict`: ensured, then `l3 urpf` set (#1538).
+    #[arg(long = "urpf-interface", value_parser = parse_urpf)]
+    pub urpf_interfaces: Vec<UrpfArg>,
 
     /// Same shape, `l3 send-redirects`.
     #[arg(long = "send-redirects-interface")]
@@ -4889,6 +4908,13 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
             });
             edit(&mut l3[at].1);
         }
+    }
+    for UrpfArg(name, mode) in &args.urpf_interfaces {
+        let at = l3.iter().position(|(n, _)| *n == name).unwrap_or_else(|| {
+            l3.push((name, nos_proto::L3Settings::default()));
+            l3.len() - 1
+        });
+        l3[at].1.urpf = Some(*mode);
     }
     for (name, l3) in l3 {
         ops.push(ConfigOp::Interface(InterfaceOp::Ensure {
@@ -8505,6 +8531,14 @@ mod tests {
         let e2 = l3("eth2");
         assert!(e2.send_redirects && !e2.proxy_arp);
         assert_eq!(e2.ipv4_forwarding, nos_proto::Forwarding::Disabled);
+    }
+
+    #[test]
+    fn urpf_flag_sets_the_mode() {
+        let cfg = seeded(&["--urpf-interface", "eth1=strict"]);
+        let i = cfg.interfaces.iter().find(|i| i.name == "eth1").unwrap();
+        assert_eq!(i.l3.urpf, Some(nos_proto::Urpf::Strict));
+        assert!(parse_urpf("eth1=bogus").is_err() && parse_urpf("eth1").is_err());
     }
 
     #[test]

@@ -94,7 +94,7 @@ pub use broadcast_domain::BroadcastDomain;
 pub use community_alias::CommunityAlias;
 pub use community_group::CommunityGroup;
 pub use interface::{
-    loopback_table_name, Forwarding, Interface, InterfaceAddress, L3Settings, Subinterface,
+    loopback_table_name, Forwarding, Interface, InterfaceAddress, L3Settings, Subinterface, Urpf,
     LOOPBACK_PREFIX,
 };
 pub use lldp::{

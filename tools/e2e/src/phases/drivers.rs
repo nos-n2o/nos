@@ -7100,6 +7100,8 @@ pub async fn interface_sysctl(w: &mut World) -> anyhow::Result<()> {
     const SR_ALL: &str = "net/ipv4/conf/all/send_redirects";
     const SR0: &str = "net/ipv4/conf/eth0/send_redirects";
     const RA0: &str = "net/ipv6/conf/eth0/accept_ra";
+    const RP0: &str = "net/ipv4/conf/eth0/rp_filter";
+    const RP_ALL: &str = "net/ipv4/conf/all/rp_filter";
     let set = |dev: &str, path: &str, v: &str| {
         format!("set sysctl interface={dev} sysctl={path} value={v}")
     };
@@ -7174,7 +7176,63 @@ pub async fn interface_sysctl(w: &mut World) -> anyhow::Result<()> {
     w.a()?.wait_new(&left, base_left, 60).await?;
     w.a()?.assert_quiet(&restored, base_restored, 12).await?;
     expect_sysctl(w, PA1, "1").await?;
-    sysctl_put(w, PA1, &pre).await
+    sysctl_put(w, PA1, &pre).await?;
+
+    // 7. uRPF (#1538): unset manages nothing; a mode writes eth0's rp_filter
+    // and holds conf.all at 0 (max(all, dev) rules); removal restores both.
+    sysctl_put(w, RP_ALL, "2").await?; // a distro floor for NOS to neutralise
+    let pre0 = sysctl_get(w, RP0).await?;
+    let base = w.a()?.count("sysctl=net/ipv4/conf/.*/rp_filter");
+    w.a()?
+        .assert_quiet("sysctl=net/ipv4/conf/.*/rp_filter", base, 25)
+        .await?;
+    expect_sysctl(w, RP_ALL, "2").await?;
+    for (mode, val) in [("strict", "1"), ("loose", "2"), ("off", "0")] {
+        let want = set("eth0", RP0, val);
+        let base = w.a()?.count(&want);
+        w.a()?
+            .provision(&["--urpf-interface", &format!("eth0={mode}")])
+            .await?;
+        w.a()?.wait_new(&want, base, 60).await?;
+        expect_sysctl(w, RP0, val).await?;
+        expect_sysctl(w, RP_ALL, "0").await?;
+    }
+    let unset_urpf = |c: &mut nos_proto::Config| {
+        c.interfaces
+            .iter_mut()
+            .filter(|i| i.name == "eth0")
+            .for_each(|i| i.l3.urpf = None);
+        Ok(())
+    };
+    let restored_all = format!("restored sysctl interface=all sysctl={RP_ALL} value=2");
+    let base = w.a()?.count(&restored_all);
+    w.a()?.edit(unset_urpf).await?;
+    w.a()?.wait_new(&restored_all, base, 60).await?;
+    expect_sysctl(w, RP_ALL, "2").await?;
+    expect_sysctl(w, RP0, &pre0).await?;
+
+    // Restart: the original is forgotten, removal leaves the values.
+    let want = set("eth0", RP0, "1");
+    let base = w.a()?.count(&want);
+    w.a()?
+        .provision(&["--urpf-interface", "eth0=strict"])
+        .await?;
+    w.a()?.wait_new(&want, base, 60).await?;
+    w.dock.kill_process("router-a", "nos-interfaced").await?;
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    let left =
+        format!("left sysctl interface=eth0 sysctl={RP0} value=1 reason=\"no recorded original\"");
+    let base_left = w.a()?.count(&left);
+    let base_restored = w.a()?.count("restored sysctl.*rp_filter");
+    w.a()?.edit(unset_urpf).await?;
+    w.a()?.wait_new(&left, base_left, 60).await?;
+    w.a()?
+        .assert_quiet("restored sysctl.*rp_filter", base_restored, 12)
+        .await?;
+    expect_sysctl(w, RP0, "1").await?;
+    expect_sysctl(w, RP_ALL, "0").await?;
+    sysctl_put(w, RP0, &pre0).await?;
+    sysctl_put(w, RP_ALL, "0").await
 }
 
 /// `s` without ANSI colour sequences (`docker logs` keeps the daemons' own).

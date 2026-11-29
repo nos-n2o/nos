@@ -62,6 +62,31 @@ pub enum Forwarding {
     Disabled,
 }
 
+/// Unicast reverse-path filtering of a link (#1538): `net.ipv4.conf.<dev>.rp_filter`.
+/// IPv6 has no such sysctl and is not covered.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Cli)]
+pub enum Urpf {
+    /// No source validation (kernel 0).
+    Off,
+    /// Loose: the source must be reachable through any interface (kernel 2).
+    Loose,
+    /// Strict: the source must be reachable through the receiving interface (kernel 1).
+    Strict,
+}
+
+impl Urpf {
+    /// The `rp_filter` value the kernel takes.
+    pub fn kernel_value(self) -> &'static str {
+        match self {
+            Self::Off => "0",
+            Self::Loose => "2",
+            Self::Strict => "1",
+        }
+    }
+}
+
 /// Kernel L3 settings of a link (#1536): the `net.ipv{4,6}.conf.<dev>` knobs
 /// `nos-interfaced` writes. The defaults are a router's, not the kernel's: a
 /// configured interface forwards, ignores RAs, sends no redirects and does
@@ -97,6 +122,11 @@ pub struct L3Settings {
     #[garde(skip)]
     #[cli(topic = InterfaceL3SendRedirects, words = "send-redirects")]
     pub send_redirects: bool,
+
+    /// Reverse-path filtering; unset = not managed by NOS (#1538).
+    #[garde(skip)]
+    #[cli(topic = InterfaceL3Urpf, words = "urpf")]
+    pub urpf: Option<Urpf>,
 }
 
 /// One VLAN-scoped L3 attachment point on a physical `Interface`. `tag == 0`

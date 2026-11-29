@@ -586,7 +586,7 @@ How it behaves:
 Things to know:
 
 - **Security.** The device accepts IP-in-IP from any source to any address of the routing table. Filter protocol 4 at the edge of the network if that matters.
-- **`rp_filter`.** A PQ node must not run strict reverse-path filtering (`net.ipv4.conf.*.rp_filter = 1`) on the device: loose (`2`, most distributions' default) or off works.
+- **`rp_filter`.** A PQ node must not run strict reverse-path filtering (`net.ipv4.conf.*.rp_filter = 1`) on the device: loose (`2`, most distributions' default) or off works. NOS leaves `rp_filter` alone unless `set interface <if> l3 urpf strict|loose|off` is configured ([interfaces](interfaces.md)); never set `strict` there.
 - **One routing table per router** can use it: decapsulated traffic lands in the first such device's table.
 - **Not done:** node protection, protection of LAN links, the extended P-space (RFC 7490 §4.2), MPLS/LDP or segment-routing tunnels, and OSPFv3. Interoperates with other NOS routers only: another vendor's router can be a PQ node only if it decapsulates plain IP-in-IP sent to its loopback.
 

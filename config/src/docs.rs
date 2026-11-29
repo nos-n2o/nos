@@ -929,6 +929,14 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Writes `net.ipv4.conf.<device>.send_redirects`; the kernel ORs it with `conf.all`, \
              which NOS keeps at 0 while it manages a link. Default off.",
         ),
+        Topic::InterfaceL3Urpf => (
+            "Reverse-path filtering of IPv4 traffic received on this link.",
+            "Writes `net.ipv4.conf.<device>.rp_filter`: `strict`, `loose` or `off`. Unset (the \
+             default) leaves the kernel value alone. The kernel uses the larger of `conf.all` \
+             and the device value, so while any link sets `urpf` NOS holds `conf.all` at 0. \
+             `strict` breaks RLFA tunnel decapsulation; use `loose` or `off` there. IPv6 is not \
+             covered.",
+        ),
         Topic::InterfaceLldpReceive => (
             "Enable or disable LLDP receive on an interface.",
             "`set` makes nos-lldpd listen for neighbors' LLDPDUs on this physical interface \
