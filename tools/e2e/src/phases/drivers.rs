@@ -3032,6 +3032,9 @@ async fn switching_qinvni(a: &Router) -> anyhow::Result<()> {
     let applied = a.count("bridge port vlans applied");
     a.assert_quiet("bridge port vlans applied", applied, 15)
         .await?;
+    let filtering = a.count("bridge vlan filtering applied");
+    a.assert_quiet("bridge vlan filtering applied", filtering, 15)
+        .await?;
 
     a.provision(&with(&["--remove-inner-vlan", "200"])).await?;
     a.wait("bridge port vlans verified bridge=br1 port=eth0.100 vlans=\\[100\\]")

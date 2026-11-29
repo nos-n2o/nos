@@ -63,7 +63,8 @@ pub async fn reconcile_filtering(
             InfoBridge::VlanFiltering(aware),
         ])),
     ]));
-    handle.link().set(msg).execute().await?;
+    // RTM_NEWLINK without CREATE: RTM_SETLINK (`link().set`) ignores IFLA_LINKINFO.
+    request(handle, RouteNetlinkMessage::NewLink(msg), false).await?;
     info!(domain = %domain, bridge = %bridge, enabled = aware, "bridge vlan filtering applied");
     Ok(())
 }
