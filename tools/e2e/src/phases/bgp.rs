@@ -4028,7 +4028,7 @@ pub(super) async fn gobgp(w: &World, args: &[&str]) -> anyhow::Result<String> {
 
 /// router-a's flags for both EVPN phases: one eBGP peer-group toward GoBGP
 /// with `address-family l2vpn-evpn`.
-fn evpn_flags() -> Vec<String> {
+pub(super) fn evpn_flags() -> Vec<String> {
     strings(&[
         "--address",
         &format!("{IP_A}/24"),
@@ -8641,7 +8641,7 @@ async fn kernel_aliasing(w: &World, mac: &str) -> anyhow::Result<(String, String
 }
 
 /// The kernel name `router`'s `nos-interfaced` gave the port aggregate `name`.
-async fn bond_name(r: &Router, name: &str) -> anyhow::Result<String> {
+pub(super) async fn bond_name(r: &Router, name: &str) -> anyhow::Result<String> {
     for _ in 0..30 {
         let body = r
             .rest_expect(Method::GET, "/v1/port-aggregates", None, 200)

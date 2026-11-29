@@ -50,7 +50,14 @@ pub async fn run(
                 }
             }
         };
-        resync(&config_socket, &watchdog_socket, &domain, &fdb, &mut waiting).await;
+        resync(
+            &config_socket,
+            &watchdog_socket,
+            &domain,
+            &fdb,
+            &mut waiting,
+        )
+        .await;
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -69,7 +76,14 @@ pub async fn run(
                 _ = tick.tick() => {}
                 _ = shutdown.changed() => break 'outer,
             }
-            resync(&config_socket, &watchdog_socket, &domain, &fdb, &mut waiting).await;
+            resync(
+                &config_socket,
+                &watchdog_socket,
+                &domain,
+                &fdb,
+                &mut waiting,
+            )
+            .await;
         }
     }
     info!(domain = %domain, "reconciliation loop stopped");

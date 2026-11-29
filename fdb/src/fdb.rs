@@ -3091,12 +3091,11 @@ mod tests {
         fdb.set_ready(Some(ready())).await;
         fdb.refresh_local().await;
         let t = rx.borrow_and_update().clone();
-        assert!(esis(&t).is_empty());
-        assert!(
-            !t.routes
-                .values()
-                .any(|r| matches!(r.key, EvpnKey::EthernetAd { .. }) && r.esi != [0; 10])
-        );
+        assert_eq!(esis(&t), Vec::<Esi>::new());
+        assert!(!t
+            .routes
+            .values()
+            .any(|r| matches!(r.key, EvpnKey::EthernetAd { .. }) && r.esi != [0; 10]));
     }
 
     #[tokio::test]

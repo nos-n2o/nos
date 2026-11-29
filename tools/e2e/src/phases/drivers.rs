@@ -9,7 +9,7 @@ use nos_proto::{StpRole, StpState};
 use reqwest::Method;
 
 use crate::consts::*;
-use crate::router::{log, strings, Router, R};
+use crate::router::{log, strings, Router, A, B, R};
 use crate::world::World;
 
 pub async fn loopback(w: &mut World) -> anyhow::Result<()> {
@@ -465,10 +465,17 @@ pub async fn port_aggregate(w: &mut World) -> anyhow::Result<()> {
         .await
 }
 
-/// `esi-auto` (#1545): router-a derives its Type-1 ESI from router-b's LACP
-/// system id and key, holds it 30 s after router-b's aggregate goes, then
-/// withdraws it. Direct veth pairs like `lacp`; the EVPN side is #1546.
+/// `esi-auto` (#1545, #1546): router-a derives its Type-1 ESI from router-b's
+/// LACP system id and key, and `nos-fdbd` attaches the bond to the EVPN domain
+/// as an Ethernet Segment with it: router-a waits while there is no partner,
+/// runs the DF wait and election for the derived ESI once router-b's aggregate
+/// is up, and, 30 s (the lacpd hold-down) after router-b's aggregate goes,
+/// withdraws it. Direct veth pairs like `lacp`; no GoBGP (the Type-1/Type-4
+/// advertisement is `evpn-esi`'s).
 pub async fn evpn_esi_auto(w: &mut World) -> anyhow::Result<()> {
+    w.start(A, Some(super::bgp::evpn_flags()), &[DF_WAIT_ARG])
+        .await?;
+    w.start(B, None, &[]).await?;
     let (a, b) = (w.a()?, w.b()?);
     w.link_veths().await?;
     let both = [
@@ -477,21 +484,49 @@ pub async fn evpn_esi_auto(w: &mut World) -> anyhow::Result<()> {
         "--enslave-interface-into-port-aggregate",
         "eth2",
     ];
-    let mut on_a = lacp_flags(&[
+    let mut on_a = super::bgp::evpn_flags();
+    on_a.extend(strings(&[
+        "--broadcast-domain",
+        EVPN_DOMAIN,
+        "--evpn-vni",
+        &EVPN_VNI.to_string(),
+        "--evpn-rd",
+        EVPN_RD,
+        "--evpn-rt-import",
+        EVPN_RT_IMPORT,
+        "--evpn-rt-export",
+        EVPN_RT_EXPORT,
+        "--evpn-vtep-source-interface",
+        "eth0",
+        "--evpn-redistribute-bgp",
+        "r1",
+    ]));
+    on_a.extend(lacp_flags(&[
         "--lacp-rate",
         "fast",
         "--lacp-system-id",
         LACP_SYSTEM_ID_A,
         "--port-aggregate-esi-auto",
         "--port-aggregate-untagged-domain",
-        "bd-esi-auto",
-    ]);
+        EVPN_DOMAIN,
+    ]));
     on_a.extend(strings(&both));
     let mut on_b = lacp_flags(&["--lacp-rate", "fast", "--lacp-system-id", LACP_SYSTEM_ID_B]);
     on_b.extend(strings(&both));
+    let waiting = format!("esi-auto waiting for lacp partner aggregate={LACP_AGGREGATE}");
+    let waiting_base = a.count(&waiting);
+    let wait_started_base = a.count(&format!("df wait started domain={EVPN_DOMAIN}"));
     let derived_base = a.count("lacp derived esi aggregate=");
     let withdrawn_base = a.count("lacp derived esi withdrawn");
-    a.provision(&on_a).await?;
+    a.provision_flags(&on_a).await?;
+    log("no partner yet: the aggregate is a plain port, no segment");
+    a.wait_new(&waiting, waiting_base, 60).await?;
+    a.assert_quiet(
+        &format!("df wait started domain={EVPN_DOMAIN}"),
+        wait_started_base,
+        5,
+    )
+    .await?;
     b.provision(&on_b).await?;
 
     // The partner's identity: router-b's configured system id and its actor key.
@@ -516,6 +551,19 @@ pub async fn evpn_esi_auto(w: &mut World) -> anyhow::Result<()> {
         60,
     )
     .await?;
+    let bond = super::bgp::bond_name(a, LACP_AGGREGATE).await?;
+    log("nos-fdbd attaches the bond to the domain with the derived ESI: DF wait, then election");
+    a.wait_new(
+        &format!("df wait started domain={EVPN_DOMAIN} esi={want} port={bond}"),
+        0,
+        60,
+    )
+    .await?;
+    a.wait(&format!(
+        "df elected domain={EVPN_DOMAIN} esi={want} port={bond} role=df"
+    ))
+    .await?;
+    let waiting_base = a.count(&waiting);
     let show = async |r: &Router| -> anyhow::Result<serde_json::Value> {
         let body = r
             .rest_expect(
@@ -551,6 +599,14 @@ pub async fn evpn_esi_auto(w: &mut World) -> anyhow::Result<()> {
     let shown = show(a).await?;
     if !shown["derived_esi"].is_null() {
         bail!("router-a still shows a derived_esi after the withdrawal: {shown}");
+    }
+    log("fdbd returns the aggregate to waiting and drops the segment");
+    a.wait_new(&waiting, waiting_base, 30).await?;
+    let table = a
+        .rest_expect(Method::GET, &format!("/v1/fdb/{EVPN_DOMAIN}"), None, 200)
+        .await?;
+    if table.contains(&want) {
+        bail!("show fdb still lists the withdrawn segment {want}: {table}");
     }
 
     let mut off = lacp_flags(&[]);
