@@ -10,7 +10,7 @@ module nos-config {
   description
     "NOS configuration tree, generated from the nos-proto schema.";
 
-  revision 2026-12-21 {
+  revision 2026-12-22 {
     description "Generated.";
   }
 
@@ -1994,6 +1994,10 @@ module nos-config {
     leaf max_links {
       type uint16;
       description "Cap how many LACP members of a port aggregate carry traffic.";
+    }
+    leaf esi_auto {
+      type boolean;
+      description "Derive a port aggregate's Ethernet Segment Identifier from its LACP partner.";
     }
   }
   leaf hostname {

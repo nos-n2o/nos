@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::net::Ipv6Addr;
 
 use nos_proto::{
-    loopback_table_name, Config, InterfaceAddress, LacpAggregateConversations, LacpPortAlgorithm,
-    PortAggregateMode, StpMode, StpPortAssignment, StpPortState, VlanTag,
+    loopback_table_name, Config, InterfaceAddress, LacpAggregateConversations, LacpAggregateEsi,
+    LacpPortAlgorithm, PortAggregateMode, StpMode, StpPortAssignment, StpPortState, VlanTag,
 };
 use tracing::{debug, trace, warn};
 
@@ -136,6 +136,10 @@ pub struct PortAggregateState {
     pub s_vlan: bool,
     /// Spanning-tree view of this aggregate's bridge ports.
     pub stp: StpPorts,
+    /// `PortAggregate.esi_auto` (#1545).
+    pub esi_auto: bool,
+    /// The ESI `nos-lacpd` last pushed; always `None` unless `esi_auto`.
+    pub derived_esi: Option<String>,
 }
 
 /// What `Interfaces::adopt_pushed` found changed under a resync.
@@ -186,6 +190,9 @@ pub struct Interfaces {
     /// The last `PushLacpConversations` per aggregate (#895); carried forward
     /// like `lacp_active_members`.
     lacp_conversations: HashMap<String, LacpAggregateConversations>,
+    /// The last `PushLacpEsi` per `esi-auto` aggregate (#1545); a withdrawn
+    /// ESI is absent. Dropped when the aggregate goes or `esi-auto` turns off.
+    lacp_esi: HashMap<String, String>,
     /// `spanning-tree mode` is not `disabled` as of the last resync.
     stp_on: bool,
     /// The last state `nos-stpd` pushed per `(port, domain)`; carried forward
@@ -255,6 +262,22 @@ impl Interfaces {
     /// Remembers a `nos-lacpd` conversation push (#895).
     pub fn set_lacp_conversations(&mut self, push: LacpAggregateConversations) {
         self.lacp_conversations.insert(push.aggregate.clone(), push);
+    }
+
+    /// Remembers a `nos-lacpd` derived-ESI push (#1545). Ignored unless the
+    /// aggregate has `esi-auto`, so a stale push never shows.
+    pub fn set_lacp_esi(&mut self, push: LacpAggregateEsi) {
+        let Some(agg) = self.by_port_aggregate.get_mut(&push.aggregate) else {
+            return;
+        };
+        if !agg.esi_auto {
+            return;
+        }
+        agg.derived_esi.clone_from(&push.esi);
+        match push.esi {
+            Some(esi) => self.lacp_esi.insert(push.aggregate, esi),
+            None => self.lacp_esi.remove(&push.aggregate),
+        };
     }
 
     /// The steering `aggregate` should have right now: the pushed masks of the
@@ -418,6 +441,15 @@ impl Interfaces {
                 self.lacp_conversations.insert(agg.clone(), push.clone());
             }
         }
+        for (agg, esi) in &live.lacp_esi {
+            if let Some(state) = self.by_port_aggregate.get_mut(agg)
+                && state.esi_auto
+                && self.lacp_esi.get(agg) != Some(esi)
+            {
+                state.derived_esi = Some(esi.clone());
+                self.lacp_esi.insert(agg.clone(), esi.clone());
+            }
+        }
         touched.sort();
         touched.dedup();
         for agg in touched {
@@ -562,6 +594,12 @@ pub async fn build_from_config(
             bfd: agg.bfd.is_some(),
             s_vlan: agg.lacp_port_algorithm == LacpPortAlgorithm::SVlan,
             stp: port_stp(&agg.name),
+            esi_auto: agg.esi_auto,
+            derived_esi: previous
+                .lacp_esi
+                .get(&agg.name)
+                .filter(|_| agg.esi_auto)
+                .cloned(),
         };
         match driver.ensure_port_aggregate(&state).await {
             Ok(bond_name) => {
@@ -648,6 +686,10 @@ pub async fn build_from_config(
         }
     }
 
+    let lacp_esi: HashMap<String, String> = by_port_aggregate
+        .values()
+        .filter_map(|a| Some((a.name.clone(), a.derived_esi.clone()?)))
+        .collect();
     Interfaces {
         by_name,
         by_domain,
@@ -657,6 +699,7 @@ pub async fn build_from_config(
         lacp_active_members: previous.lacp_active_members.clone(),
         bfd_up_members: previous.bfd_up_members.clone(),
         lacp_conversations: previous.lacp_conversations.clone(),
+        lacp_esi,
         stp_on,
         stp_port_states: previous.stp_port_states.clone(),
         err_disabled: previous.err_disabled.clone(),
@@ -1466,6 +1509,68 @@ mod tests {
         let xor = build_from_config(&config, &NoopInterfaceDriver, &interfaces).await;
         assert!(xor.steering_state("bond1").links.is_empty(), "xor");
         assert!(xor.steering_state("nope").links.is_empty(), "unknown");
+    }
+
+    fn esi_push(esi: Option<&str>) -> LacpAggregateEsi {
+        LacpAggregateEsi {
+            aggregate: "bond1".into(),
+            esi: esi.map(str::to_string),
+        }
+    }
+
+    const ESI: &str = "01:02:00:00:00:00:01:00:07:00";
+
+    async fn esi_auto_interfaces() -> (Config, Interfaces) {
+        let mut iface = interface("eth0");
+        iface.port_aggregate = Some("bond1".to_string());
+        let mut config = cfg_with_aggregate(PortAggregateMode::Lacp, iface);
+        config.port_aggregates[0].esi_auto = true;
+        let interfaces = build_from_config(&config, &NoopInterfaceDriver, &Interfaces::new()).await;
+        (config, interfaces)
+    }
+
+    #[tokio::test]
+    async fn lacp_esi_is_stored_withdrawn_and_survives_a_resync() {
+        let (config, mut interfaces) = esi_auto_interfaces().await;
+        interfaces.set_lacp_esi(esi_push(Some(ESI)));
+        let derived = |i: &Interfaces| i.get_port_aggregate("bond1").unwrap().derived_esi.clone();
+        assert_eq!(derived(&interfaces).as_deref(), Some(ESI));
+        let resynced = build_from_config(&config, &NoopInterfaceDriver, &interfaces).await;
+        assert_eq!(derived(&resynced).as_deref(), Some(ESI));
+        let mut resynced = resynced;
+        resynced.set_lacp_esi(esi_push(None));
+        assert_eq!(derived(&resynced), None);
+    }
+
+    #[tokio::test]
+    async fn lacp_esi_is_cleared_when_esi_auto_turns_off_and_ignored_while_off() {
+        let (mut config, mut interfaces) = esi_auto_interfaces().await;
+        interfaces.set_lacp_esi(esi_push(Some(ESI)));
+        config.port_aggregates[0].esi_auto = false;
+        let mut off = build_from_config(&config, &NoopInterfaceDriver, &interfaces).await;
+        assert_eq!(off.get_port_aggregate("bond1").unwrap().derived_esi, None);
+        off.set_lacp_esi(esi_push(Some(ESI)));
+        assert_eq!(off.get_port_aggregate("bond1").unwrap().derived_esi, None);
+        // Turning it back on must not resurrect the old value.
+        config.port_aggregates[0].esi_auto = true;
+        let on = build_from_config(&config, &NoopInterfaceDriver, &off).await;
+        assert_eq!(on.get_port_aggregate("bond1").unwrap().derived_esi, None);
+    }
+
+    #[tokio::test]
+    async fn adopt_pushed_takes_an_esi_push_made_during_a_resync() {
+        let (_config, mut live) = esi_auto_interfaces().await;
+        let mut fresh = live.clone();
+        live.set_lacp_esi(esi_push(Some(ESI)));
+        fresh.adopt_pushed(&live);
+        assert_eq!(
+            fresh
+                .get_port_aggregate("bond1")
+                .unwrap()
+                .derived_esi
+                .as_deref(),
+            Some(ESI)
+        );
     }
 
     #[tokio::test]

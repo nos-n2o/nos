@@ -203,6 +203,7 @@ async fn resync(
             &fallback,
         );
         manager.set_max_links(agg_cfg.max_links);
+        manager.set_esi_auto(agg_cfg.esi_auto);
         if usize::from(agg_cfg.min_links) > member_count {
             warn!(
                 aggregate = name,

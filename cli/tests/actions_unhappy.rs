@@ -333,6 +333,7 @@ fn world(wd: Wd, daemons: Daemons, configd: Configd) -> Lab {
                                 steering: Vec::new(),
                                 speed_mbps: None,
                                 link: None,
+                                derived_esi: None,
                             })
                         }
                         _ => InterfaceEvent::NotFound,

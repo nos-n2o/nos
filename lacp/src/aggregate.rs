@@ -5,13 +5,13 @@
 //! the resulting `Distributing`-state port set to `nos-interfaced`.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use nos_proto::{
-    LacpAggregateConversations, LacpAggregateMembers, LacpLinkConversations, LacpMode,
-    LacpMuxState, LacpPortStatus, LacpRate, LacpReceiveState, PortAggregateLacpSummary,
+    LacpAggregateConversations, LacpAggregateEsi, LacpAggregateMembers, LacpLinkConversations,
+    LacpMode, LacpMuxState, LacpPortStatus, LacpRate, LacpReceiveState, PortAggregateLacpSummary,
 };
 use tokio::sync::{mpsc, watch, Notify};
 use tokio::task::JoinHandle;
@@ -20,6 +20,7 @@ use tracing::{info, warn};
 
 use crate::churn_machine::{ChurnState, CHURN_DETECTION_TIME};
 use crate::cscd::{self, Advert, Agreement, PortIn, V2Cfg};
+use crate::esi::EsiTracker;
 use crate::fallback::{self, FallbackPort};
 use crate::interface_client::LacpPush;
 use crate::link::{self, LinkConfig, PortObservation};
@@ -120,6 +121,8 @@ pub struct AggregateManager {
     min_links: Arc<AtomicU16>,
     /// Config's `max-links` (0 = unset), same way: a change wakes selection.
     max_links: Arc<AtomicU16>,
+    /// Config's `esi-auto` (#1545), read live by `selection_loop`.
+    esi_auto: Arc<AtomicBool>,
     /// Same, for the Actor System Priority.
     system_priority: Mutex<u16>,
     /// The port priority each running member task was started with; a
@@ -172,6 +175,7 @@ impl AggregateManager {
         let port_priorities = Arc::new(Mutex::new(HashMap::new()));
         let min_links = Arc::new(AtomicU16::new(1));
         let max_links = Arc::new(AtomicU16::new(0));
+        let esi_auto = Arc::new(AtomicBool::new(false));
         let v2 = V2Shared::new();
         let fallback_cfg: FallbackCfg = Arc::default();
         let fallback_current = Arc::new(Mutex::new(None));
@@ -183,6 +187,7 @@ impl AggregateManager {
             port_priorities.clone(),
             min_links.clone(),
             max_links.clone(),
+            esi_auto.clone(),
             v2.clone(),
             push_tx,
             fallback_cfg.clone(),
@@ -194,6 +199,7 @@ impl AggregateManager {
             rate: Mutex::new(LacpRate::default()),
             min_links,
             max_links,
+            esi_auto,
             system_priority: Mutex::new(DEFAULT_PRIORITY),
             port_priorities,
             modes: Mutex::new(HashMap::new()),
@@ -218,6 +224,13 @@ impl AggregateManager {
     pub fn set_max_links(&self, max_links: Option<u16>) {
         self.max_links
             .store(max_links.unwrap_or(0), Ordering::Relaxed);
+        self.changed.notify_one();
+    }
+
+    /// Config's `esi-auto` (#1545): restarts nothing, wakes selection (off
+    /// withdraws the derived ESI at once).
+    pub fn set_esi_auto(&self, on: bool) {
+        self.esi_auto.store(on, Ordering::Relaxed);
         self.changed.notify_one();
     }
 
@@ -499,6 +512,8 @@ struct Want {
     bfd_members: Vec<String>,
     conversations: Vec<LacpLinkConversations>,
     discard_wrong: bool,
+    /// `esi-auto` (#1545): the ESI derived from the partner, held 30 s.
+    esi: Option<String>,
 }
 
 /// Re-runs Selection Logic and recomputes the active (`Distributing`)
@@ -517,6 +532,7 @@ async fn selection_loop(
     port_priorities: Arc<Mutex<HashMap<String, u16>>>,
     min_links: Arc<AtomicU16>,
     max_links: Arc<AtomicU16>,
+    esi_auto: Arc<AtomicBool>,
     v2: Arc<V2Shared>,
     push_tx: mpsc::Sender<LacpPush>,
     fallback_cfg: FallbackCfg,
@@ -531,6 +547,7 @@ async fn selection_loop(
     // Newest computed set held back by the 1 s coalescing window.
     let mut pending: Option<Want> = None;
     let mut last_agreement: Option<Agreement> = None;
+    let mut esi_tracker = EsiTracker::default();
     // Last verdict, for `max-links` stability (no pre-emption) and the logs.
     let mut prev = selection::Selected::default();
     let mut last_numbers: std::collections::BTreeMap<String, u16> =
@@ -546,6 +563,8 @@ async fn selection_loop(
                 // A closed sender would re-fire at once: stop listening.
                 links_open = r.is_ok();
             }
+            // Fires once: the recompute below clears the tracker's deadline.
+            () = tokio::time::sleep_until(esi_tracker.deadline().unwrap_or(deadline)), if esi_tracker.deadline().is_some() => {}
             // Fires once: the recompute below moves `fb_deadline` forward.
             () = tokio::time::sleep_until(fb_deadline.unwrap_or(deadline)), if fb_deadline.is_some() => {}
             () = tokio::time::sleep_until(deadline), if pending.is_some() => {
@@ -594,11 +613,32 @@ async fn selection_loop(
             set_if_changed(standby_tx, verdict.standby.contains(interface));
         }
         let selected = verdict.selected.clone();
+        let standby = verdict.standby.clone();
         prev = verdict;
 
         let mut active_members = active_set(&snapshot, &selected);
         active_members.sort();
-        let bfd_members = active_members.clone();
+        // Standby links are probed too (RFC 7130 section 3, #1548).
+        let mut bfd_members = active_members.clone();
+        bfd_members.extend(standby.iter().cloned());
+        bfd_members.sort();
+        bfd_members.dedup();
+
+        // esi-auto (#1545): the partner of any selected, `Current` port that
+        // actually sent a LACPDU (never the zero/defaulted one).
+        let esi = if esi_auto.load(Ordering::Relaxed) {
+            let identity = snapshot
+                .iter()
+                .filter(|(i, o)| selected.contains(*i) && o.current() && !o.partner_individual())
+                .filter_map(|(_, o)| o.partner)
+                .filter(|p| p.system != [0; 6])
+                .map(|p| (p.system, p.key))
+                .min();
+            esi_tracker.observe(identity, Instant::now())
+        } else {
+            esi_tracker = EsiTracker::default();
+            None
+        };
 
         // v2 (802.1AX 6.6): the advert (algorithm, admin-map digest) is config
         // only; the vector, `Link_Number` adoption and the agreement flags come
@@ -766,6 +806,7 @@ async fn selection_loop(
             bfd_members,
             conversations,
             discard_wrong,
+            esi,
         };
 
         if last_pushed.as_ref() == Some(&want) {
@@ -822,6 +863,22 @@ async fn push(
             aggregate: aggregate.to_string(),
             links: want.conversations.clone(),
             discard_wrong: want.discard_wrong,
+        });
+        if push_tx.send(msg).await.is_err() {
+            warn!(aggregate = %aggregate, "lacp interface_client channel closed, stopping selection loop");
+            return false;
+        }
+    }
+    // A first round with no ESI pushes nothing: there is nothing to withdraw.
+    if last.map_or(want.esi.is_some(), |l| l.esi != want.esi) {
+        if let Some(esi) = &want.esi {
+            info!(aggregate = %aggregate, esi = %esi, "lacp derived esi");
+        } else {
+            info!(aggregate = %aggregate, "lacp derived esi withdrawn");
+        }
+        let msg = LacpPush::Esi(LacpAggregateEsi {
+            aggregate: aggregate.to_string(),
+            esi: want.esi.clone(),
         });
         if push_tx.send(msg).await.is_err() {
             warn!(aggregate = %aggregate, "lacp interface_client channel closed, stopping selection loop");
@@ -1063,6 +1120,7 @@ mod tests {
             Arc::new(Mutex::new(HashMap::new())),
             Arc::new(AtomicU16::new(2)),
             Arc::default(),
+            Arc::default(),
             V2Shared::new(),
             tx,
             Arc::default(),
@@ -1080,11 +1138,71 @@ mod tests {
             match m {
                 LacpPush::BfdMembers { members, .. } => bfd = Some(members),
                 LacpPush::Members(m) => members = Some(m.active_members),
-                LacpPush::Conversations(_) => {}
+                LacpPush::Conversations(_) | LacpPush::Esi(_) => {}
             }
         }
         assert_eq!(bfd, Some(vec!["eth1".to_string()]));
         assert_eq!(members, Some(vec![]));
+    }
+
+    /// `esi-auto` (#1545): derived from the selected partner, held 30 s after
+    /// the port goes, then withdrawn; nothing is pushed while it is off.
+    #[tokio::test(start_paused = true)]
+    async fn esi_auto_derives_holds_and_withdraws() {
+        let observations = Arc::new(Mutex::new(HashMap::new()));
+        let changed = Arc::new(Notify::new());
+        let (tx, mut rx) = mpsc::channel(32);
+        let esi_auto = Arc::new(AtomicBool::new(false));
+        tokio::spawn(selection_loop(
+            "bond1".into(),
+            observations.clone(),
+            changed.clone(),
+            Arc::new(Mutex::new(HashMap::new())),
+            Arc::new(Mutex::new(HashMap::new())),
+            Arc::new(AtomicU16::new(1)),
+            Arc::default(),
+            esi_auto.clone(),
+            V2Shared::new(),
+            tx,
+            Arc::default(),
+            Arc::default(),
+            watch::channel(LinkTable::default()).1,
+        ));
+        let esis = |rx: &mut mpsc::Receiver<LacpPush>| {
+            let mut out = Vec::new();
+            while let Ok(m) = rx.try_recv() {
+                if let LacpPush::Esi(e) = m {
+                    out.push(e.esi);
+                }
+            }
+            out
+        };
+        let mut o = obs(true);
+        o.partner = Some(PortInfo {
+            system_priority: 1,
+            system: [2, 0, 0, 0, 0, 9],
+            key: 0x0102,
+            port_priority: 1,
+            port: 1,
+            state: state_bit::AGGREGATION | state_bit::SYNCHRONIZATION,
+        });
+        observations.lock().unwrap().insert("eth1".into(), o);
+        changed.notify_one();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(esis(&mut rx).is_empty(), "esi-auto is off");
+        esi_auto.store(true, Ordering::Relaxed);
+        changed.notify_one();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(
+            esis(&mut rx),
+            vec![Some("01:02:00:00:00:00:09:01:02:00".to_string())]
+        );
+        observations.lock().unwrap().clear();
+        changed.notify_one();
+        tokio::time::sleep(Duration::from_secs(29)).await;
+        assert!(esis(&mut rx).is_empty(), "held");
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(esis(&mut rx), vec![None]);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1102,6 +1220,7 @@ mod tests {
             selected,
             Arc::new(Mutex::new(HashMap::new())),
             Arc::new(AtomicU16::new(1)),
+            Arc::default(),
             Arc::default(),
             V2Shared::new(),
             tx,
@@ -1171,6 +1290,7 @@ mod tests {
             Arc::new(Mutex::new(HashMap::new())),
             Arc::new(Mutex::new(HashMap::new())),
             Arc::new(AtomicU16::new(1)),
+            Arc::default(),
             Arc::default(),
             v2.clone(),
             tx,
@@ -1270,6 +1390,7 @@ mod tests {
             Arc::new(Mutex::new(HashMap::new())),
             Arc::new(AtomicU16::new(2)),
             Arc::new(AtomicU16::new(0)),
+            Arc::default(),
             V2Shared::new(),
             tx,
             cfg,

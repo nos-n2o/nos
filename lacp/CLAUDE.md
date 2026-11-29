@@ -47,11 +47,11 @@ Each came from `nos-e2e lacp`:
 | `cscd.rs` | Pure v2 policy (#894): admin map, `Advert`, `resolve` (flags, adoption, masks) |
 | `socket.rs` | `LacpSocket` over `nos-l2-socket`: one member interface, ethertype `0x8809`, group `01:80:C2:00:00:02` |
 | `receive_machine.rs`, `periodic_tx_machine.rs`, `mux_machine.rs`, `churn_machine.rs` | The pure state machines |
-| `fallback.rs` | Pure fallback pick (#1575) |
+| `fallback.rs`, `esi.rs` | Fallback pick (#1575), `esi-auto` (#1545) |
 | `selection.rs` | Config-scoped `select` + `max-links` standby |
 | `link.rs` | Per-port `run()` (open the socket, build a `Port`) and `drive()` (the event loop); `Port` has one method per event. Test seam (#346): `FrameSink`/`FrameLink` abstract the socket (no `CAP_NET_RAW` in `link/port_tests.rs`); deadlines use `tokio::time::Instant` so paused-time tests work |
 | `aggregate.rs` | `AggregateManager`: per-aggregate `reconcile` and `selection_loop` |
-| `interface_client.rs` | Full-resend push of `PushLacpMembers` and `PushLacpConversations` (`LacpPush`) to `nos-interfaced` |
+| `interface_client.rs` | Full-resend `LacpPush` (members, conversations, ESI) to `nos-interfaced` |
 | `bfd_client.rs` | micro-BFD set to `nos-bfdd` (#1541) |
 | `server.rs` | `GetSummary` for `show lacp` |
 | `reconcile.rs` | Config diff resync plus a 10s tick |

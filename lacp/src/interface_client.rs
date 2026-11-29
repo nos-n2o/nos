@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 use futures::SinkExt;
 use nos_proto::{
-    InterfaceRequest, IpcCodec, LacpAggregateConversations, LacpAggregateMembers,
+    InterfaceRequest, IpcCodec, LacpAggregateConversations, LacpAggregateEsi, LacpAggregateMembers,
     LacpLinkConversations, Role, ServiceRef,
 };
 use tokio::sync::{mpsc, watch};
@@ -25,6 +25,8 @@ use tracing::{info, warn};
 pub enum LacpPush {
     Members(LacpAggregateMembers),
     Conversations(LacpAggregateConversations),
+    /// The ESI derived from the partner (`esi-auto`, #1545).
+    Esi(LacpAggregateEsi),
     /// For `nos-bfdd` (`bfd_client`), not `nos-interfaced`: the members to
     /// probe with micro-BFD (RFC 7130 §3).
     BfdMembers {
@@ -49,6 +51,7 @@ pub async fn run(
 ) {
     let mut cache: HashMap<String, Vec<String>> = HashMap::new();
     let mut conversations: HashMap<String, (Vec<LacpLinkConversations>, bool)> = HashMap::new();
+    let mut esis: HashMap<String, Option<String>> = HashMap::new();
     let mut writer: Option<
         FramedWrite<tokio::io::WriteHalf<nos_pki::Stream>, IpcCodec<InterfaceRequest>>,
     > = None;
@@ -90,6 +93,16 @@ pub async fn run(
                             break;
                         }
                     }
+                    for (aggregate, esi) in &esis {
+                        let push = LacpPush::Esi(LacpAggregateEsi {
+                            aggregate: aggregate.clone(),
+                            esi: esi.clone(),
+                        });
+                        if !ok || send_push(&mut w, push).await.is_err() {
+                            ok = false;
+                            break;
+                        }
+                    }
                     if ok {
                         info!("lacp connected to nos-interfaced, resent cached aggregate state");
                         writer = Some(w);
@@ -115,6 +128,9 @@ pub async fn run(
                         cache.insert(m.aggregate.clone(), m.active_members.clone());
                     }
                     LacpPush::BfdMembers { .. } => {}
+                    LacpPush::Esi(e) => {
+                        esis.insert(e.aggregate.clone(), e.esi.clone());
+                    }
                     LacpPush::Conversations(c) => {
                         conversations.insert(c.aggregate.clone(), (c.links.clone(), c.discard_wrong));
                     }
@@ -141,6 +157,7 @@ async fn send_push(
         .send(match push {
             LacpPush::Members(m) => InterfaceRequest::PushLacpMembers(m),
             LacpPush::Conversations(c) => InterfaceRequest::PushLacpConversations(c),
+            LacpPush::Esi(e) => InterfaceRequest::PushLacpEsi(e),
             LacpPush::BfdMembers { .. } => return Ok(()),
         })
         .await

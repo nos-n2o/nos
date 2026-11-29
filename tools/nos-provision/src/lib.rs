@@ -1276,6 +1276,16 @@ pub struct Args {
     #[arg(long)]
     pub delete_port_aggregate_esi: bool,
 
+    /// If set (requires `--port-aggregate`), turns on `esi-auto`: the ESI is
+    /// derived from the LACP partner (`PortAggregateOp::SetEsiAuto`, #1545).
+    #[arg(long)]
+    pub port_aggregate_esi_auto: bool,
+
+    /// If set (requires `--port-aggregate`), turns `esi-auto` off
+    /// (`PortAggregateOp::ClearEsiAuto`).
+    #[arg(long)]
+    pub delete_port_aggregate_esi_auto: bool,
+
     /// If set (requires `--port-aggregate`), sets how the PEs sharing the
     /// aggregate's Ethernet Segment divide the traffic
     /// (`PortAggregateOp::SetRedundancyMode`); needs an ESI at commit time.
@@ -2495,7 +2505,10 @@ fn stp_paths(args: &Args) -> Vec<(Vec<String>, Option<String>)> {
         ));
     }
     v.extend(mst_paths(args));
-    if let (Some(agg), Some(_)) = (&args.port_aggregate, &args.port_aggregate_esi) {
+    if let (Some(agg), true) = (
+        &args.port_aggregate,
+        args.port_aggregate_esi.is_some() || args.port_aggregate_esi_auto,
+    ) {
         let guard = |field: &str| {
             vec![
                 "stp-port-profile".to_string(),
@@ -3031,7 +3044,10 @@ fn apply_stp(args: &Args, config: &mut nos_proto::Config) {
         config.spanning_tree.force_version = Some(f.into());
     }
     apply_mst(args, config);
-    if let (Some(agg), Some(_)) = (&args.port_aggregate, &args.port_aggregate_esi) {
+    if let (Some(agg), true) = (
+        &args.port_aggregate,
+        args.port_aggregate_esi.is_some() || args.port_aggregate_esi_auto,
+    ) {
         for p in config
             .stp_port_profiles
             .iter_mut()
@@ -4512,13 +4528,25 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
                 },
             ));
         }
-        if let Some(esi) = args.port_aggregate_esi.clone() {
+        if args.port_aggregate_esi.is_some() || args.port_aggregate_esi_auto {
             ops.push(ConfigOp::StpPortProfile(StpPortProfileOp::Ensure {
                 name: STP_GUARD_PROFILE.to_string(),
             }));
+        }
+        if let Some(esi) = args.port_aggregate_esi.clone() {
             ops.push(ConfigOp::PortAggregate(PortAggregateOp::SetEsi {
                 name: name.clone(),
                 esi,
+            }));
+        }
+        if args.port_aggregate_esi_auto {
+            ops.push(ConfigOp::PortAggregate(PortAggregateOp::SetEsiAuto {
+                name: name.clone(),
+            }));
+        }
+        if args.delete_port_aggregate_esi_auto {
+            ops.push(ConfigOp::PortAggregate(PortAggregateOp::ClearEsiAuto {
+                name: name.clone(),
             }));
         }
         if args.delete_port_aggregate_esi {
@@ -4689,6 +4717,8 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
         || !args.port_aggregate_vlan_address.is_empty()
         || args.port_aggregate_esi.is_some()
         || args.delete_port_aggregate_esi
+        || args.port_aggregate_esi_auto
+        || args.delete_port_aggregate_esi_auto
         || args.port_aggregate_redundancy_mode.is_some()
         || args.port_aggregate_df_algorithm.is_some()
         || args.lacp_system_id.is_some()
@@ -4711,7 +4741,7 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
         || !args.port_aggregate_members.is_empty()
     {
         bail!(
-            "--port-aggregate-mtu/--port-aggregate-address/--port-aggregate-vlan-address/--port-aggregate-esi/--port-aggregate-redundancy-mode/--port-aggregate-df-algorithm/--lacp-system-id/--lacp-system-priority/--min-links/--max-links/--port-aggregate-bfd/--port-aggregate-bfd-peer/--lacp-port-priority/--lacp-version/--lacp-port-algorithm/--lacp-conversation-map/--lacp-link-number/--lacp-mode/--port-aggregate-untagged-domain/--lacp-rate/--enslave-interface-into-port-aggregate require --port-aggregate to also be set"
+            "--port-aggregate-mtu/--port-aggregate-address/--port-aggregate-vlan-address/--port-aggregate-esi/--port-aggregate-esi-auto/--port-aggregate-redundancy-mode/--port-aggregate-df-algorithm/--lacp-system-id/--lacp-system-priority/--min-links/--max-links/--port-aggregate-bfd/--port-aggregate-bfd-peer/--lacp-port-priority/--lacp-version/--lacp-port-algorithm/--lacp-conversation-map/--lacp-link-number/--lacp-mode/--port-aggregate-untagged-domain/--lacp-rate/--enslave-interface-into-port-aggregate require --port-aggregate to also be set"
         );
     }
 
@@ -6683,6 +6713,8 @@ mod tests {
             "--port-aggregate-esi",
             "00:11:22:33:44:55:66:77:88:99",
             "--delete-port-aggregate-esi",
+            "--port-aggregate-esi-auto",
+            "--delete-port-aggregate-esi-auto",
             "--port-aggregate-redundancy-mode",
             "single-active",
             "--lacp-system-id",
@@ -9209,6 +9241,8 @@ mod tests {
             "SetPassword { name: \"bob\"",
             "SetLacpRate",
             "SetEsi",
+            "SetEsiAuto",
+            "ClearEsiAuto",
             "SetRedundancyMode",
             "SetDfAlgorithm",
             "SetLacpSystemId",

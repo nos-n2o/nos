@@ -465,6 +465,102 @@ pub async fn port_aggregate(w: &mut World) -> anyhow::Result<()> {
         .await
 }
 
+/// `esi-auto` (#1545): router-a derives its Type-1 ESI from router-b's LACP
+/// system id and key, holds it 30 s after router-b's aggregate goes, then
+/// withdraws it. Direct veth pairs like `lacp`; the EVPN side is #1546.
+pub async fn evpn_esi_auto(w: &mut World) -> anyhow::Result<()> {
+    let (a, b) = (w.a()?, w.b()?);
+    w.link_veths().await?;
+    let both = [
+        "--enslave-interface-into-port-aggregate",
+        "eth1",
+        "--enslave-interface-into-port-aggregate",
+        "eth2",
+    ];
+    let mut on_a = lacp_flags(&[
+        "--lacp-rate",
+        "fast",
+        "--lacp-system-id",
+        LACP_SYSTEM_ID_A,
+        "--port-aggregate-esi-auto",
+        "--port-aggregate-untagged-domain",
+        "bd-esi-auto",
+    ]);
+    on_a.extend(strings(&both));
+    let mut on_b = lacp_flags(&["--lacp-rate", "fast", "--lacp-system-id", LACP_SYSTEM_ID_B]);
+    on_b.extend(strings(&both));
+    let derived_base = a.count("lacp derived esi aggregate=");
+    let withdrawn_base = a.count("lacp derived esi withdrawn");
+    a.provision(&on_a).await?;
+    b.provision(&on_b).await?;
+
+    // The partner's identity: router-b's configured system id and its actor key.
+    let body = b
+        .rest_expect(reqwest::Method::GET, "/v1/lacp", None, 200)
+        .await?;
+    let summary: serde_json::Value = serde_json::from_str(&body)?;
+    let key = summary
+        .as_array()
+        .and_then(|v| v.iter().find(|s| s["aggregate"] == LACP_AGGREGATE))
+        .and_then(|s| s["actor_key"].as_u64())
+        .with_context(|| format!("no actor_key for {LACP_AGGREGATE} in show lacp: {body}"))?;
+    let want = format!(
+        "01:02:00:00:00:0b:01:{:02x}:{:02x}:00",
+        key >> 8,
+        key & 0xff
+    );
+    log(format!("router-a derives {want} from router-b"));
+    a.wait_new(
+        &format!("lacp derived esi aggregate={LACP_AGGREGATE} esi={want}"),
+        derived_base,
+        60,
+    )
+    .await?;
+    let show = async |r: &Router| -> anyhow::Result<serde_json::Value> {
+        let body = r
+            .rest_expect(
+                reqwest::Method::GET,
+                &format!("/v1/port-aggregates/{LACP_AGGREGATE}"),
+                None,
+                200,
+            )
+            .await?;
+        Ok(serde_json::from_str(&body)?)
+    };
+    let shown = show(a).await?;
+    if shown["derived_esi"] != want.as_str() {
+        bail!("router-a's derived_esi is not {want}: {shown}");
+    }
+    // Only the esi-auto end derives one.
+    let other = show(b).await?;
+    if !other["derived_esi"].is_null() {
+        bail!("router-b has no esi-auto but shows a derived_esi: {other}");
+    }
+
+    log("the partner goes: the ESI is held, then withdrawn after the 30s hold-down");
+    let mut gone = lacp_flags(&["--lacp-rate", "fast"]);
+    gone.extend(strings(&both));
+    gone.push("--delete-port-aggregate".into());
+    b.provision(&gone).await?;
+    a.wait_new(
+        &format!("lacp derived esi withdrawn aggregate={LACP_AGGREGATE}"),
+        withdrawn_base,
+        90,
+    )
+    .await?;
+    let shown = show(a).await?;
+    if !shown["derived_esi"].is_null() {
+        bail!("router-a still shows a derived_esi after the withdrawal: {shown}");
+    }
+
+    let mut off = lacp_flags(&[]);
+    off.extend(strings(&both));
+    off.push("--delete-port-aggregate".into());
+    a.provision(&off).await?;
+    w.unlink_veths().await;
+    Ok(())
+}
+
 fn lacp_flags(extra: &[&str]) -> Vec<String> {
     let mut f = strings(&[
         "--port-aggregate",

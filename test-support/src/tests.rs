@@ -303,6 +303,7 @@ async fn interfaced_lookups_links_and_pushed() {
             steering: Vec::new(),
             speed_mbps: None,
             link: None,
+            derived_esi: None,
         },
     );
     assert!(matches!(q(pa()).await, InterfaceEvent::PortAggregate(_)));
