@@ -3698,6 +3698,34 @@ impl LinkManager {
             let Some(lsdb) = lsdb else { continue };
             let lsas = lsdb.lock().await.all();
             let elected = abr && spf::nssa_translator(local_router_id, &lsas, cfg.translate_always);
+            let full: Vec<Ipv4Addr> = self
+                .links
+                .lock()
+                .await
+                .values()
+                .filter(|e| e.config.area_id == *area_id)
+                .flat_map(|e| {
+                    e.status
+                        .borrow()
+                        .neighbors
+                        .iter()
+                        .filter(|(_, n)| n.state == nos_ospf_common::neighbor::NeighborState::Full)
+                        .map(|(id, _)| *id)
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            let reachable = spf::all_reachable(local_router_id, &lsas, &full);
+            let settled = reachable
+                && !self.links.lock().await.values().any(|e| {
+                    let status = e.status.borrow();
+                    let broadcast = e.config.network_type == NetworkType::Broadcast;
+                    let waiting = broadcast && status.interface_state == InterfaceState::Waiting;
+                    e.config.area_id == *area_id
+                        && (waiting
+                            || status.neighbors.values().any(|n| {
+                                nos_ospf_common::nssa::settling(n.state, broadcast, false)
+                            }))
+                });
             let translating = self
                 .nssa_roles
                 .lock()
@@ -3707,6 +3735,7 @@ impl LinkManager {
                 .update(
                     elected,
                     cfg.translate_always,
+                    settled,
                     cfg.translator_hold_down,
                     self.nssa_epoch.elapsed(),
                 );

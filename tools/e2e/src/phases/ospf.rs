@@ -2821,19 +2821,84 @@ pub async fn ospf_nssa(w: &mut World) -> anyhow::Result<()> {
     a.assert_quiet(a_type5, a_type5_0, 10).await?;
     quiet_settled(c, c_type5, c_type5_0).await?;
 
+    // #1642 part 2: hold-down 0 keeps the old behaviour reachable. Router-b
+    // turns its area-1 side into a normal area (N-bit mismatch), so router-a's
+    // dead timer drops it, its B-bit Router-LSA is unreachable and router-a
+    // wins the election; with no hold-down it translates at once. Router-b
+    // back in the NSSA wins again and router-a yields and flushes.
+    log("hold-down 0 on router-a: it translates at once when router-b leaves the NSSA");
+    let area_flags = |router_id: &str, extra: &[&str]| {
+        let mut flags = strings(&[
+            "--ospf-instance",
+            OSPF_INSTANCE,
+            "--ospf-router-id",
+            router_id,
+            "--ospf-area",
+            OSPF_AREA_1,
+        ]);
+        flags.extend(strings(extra));
+        flags
+    };
+    let role =
+        |on: bool| format!("ospf nssa translator role changed area={OSPF_AREA_1} translating={on}");
+    let a_on0 = a.count_fresh(&role(true)).await;
+    let a_off0 = a.count_fresh(&role(false)).await;
+    let a_type5_1 = a.count_fresh(a_type5).await;
+    let a_aged0 = a
+        .count_fresh(&format!(
+            "ospf lsa prematurely aged.*lsa_type=5 link_state_id={lsid}"
+        ))
+        .await;
+    let b_on0 = b.count_fresh(&role(true)).await;
+    let b_orig = format!("ospf lsa originated.*lsa_type=5 link_state_id={lsid}");
+    let b_orig0 = b.count_fresh(&b_orig).await;
+    a.provision(&area_flags(
+        OSPF_ROUTER_ID,
+        &["--ospf-nssa-translator-hold-down", "0"],
+    ))
+    .await?;
+    b.provision(&area_flags(
+        OSPF_ROUTER_ID_B,
+        &["--ospf-area-type", "normal"],
+    ))
+    .await?;
+    a.wait_new(&role(true), a_on0, 120).await?;
+    a.wait_new(
+        &format!("ospf lsa originated.*lsa_type=5 link_state_id={lsid}"),
+        a_type5_1,
+        30,
+    )
+    .await?;
+    b.provision(&area_flags(OSPF_ROUTER_ID_B, &["--ospf-area-type", "nssa"]))
+        .await?;
+    a.wait_new(&role(false), a_off0, 120).await?;
+    a.wait_new(
+        &format!("ospf lsa prematurely aged.*lsa_type=5 link_state_id={lsid}"),
+        a_aged0,
+        30,
+    )
+    .await?;
+    a.provision(&area_flags(
+        OSPF_ROUTER_ID,
+        &["--ospf-nssa-translator-hold-down", "5"],
+    ))
+    .await?;
+    b.wait_new(&role(true), b_on0, 90).await?;
+    b.wait_new(&b_orig, b_orig0, 30).await?;
+
     // Redistribution removed: the Type-7 and the Type-5 translated from it
     // are both flushed (RFC 2328 §14.1) and router-a's route goes.
     let removed = format!("removed route prefix={ASBR_PREFIX}");
+    let removed0 = a.count(&removed);
+    let b_aged = format!("ospf lsa prematurely aged.*lsa_type=5 link_state_id={lsid}");
+    let b_aged0 = b.count(&b_aged);
     c.provision(&["--clear-redistribute-to-ospf"]).await?;
     c.wait(&format!(
         "ospf lsa prematurely aged.*lsa_type=7 link_state_id={lsid}"
     ))
     .await?;
-    b.wait(&format!(
-        "ospf lsa prematurely aged.*lsa_type=5 link_state_id={lsid}"
-    ))
-    .await?;
-    a.wait(&removed).await
+    b.wait_new(&b_aged, b_aged0, 60).await?;
+    a.wait_new(&removed, removed0, 60).await
 }
 
 /// RFC 2328 §3.6 ABR external flooding, self-contained, three routers.

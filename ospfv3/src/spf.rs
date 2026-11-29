@@ -722,6 +722,20 @@ pub fn nssa_translator(root: Ipv4Addr, lsas: &[std::sync::Arc<Lsa>], always: boo
     })
 }
 
+/// Whether every router in `ids` (the `Full` neighbors of an NSSA's links) is
+/// reachable in `lsas`. A neighbor that is `Full` but not yet reachable has
+/// not had its new Router-LSA flooded to us (`MinLSArrival` plus a
+/// retransmission can take ~10 s), so its B-bit may still be missing (#1642).
+pub fn all_reachable(root: Ipv4Addr, lsas: &[std::sync::Arc<Lsa>], ids: &[Ipv4Addr]) -> bool {
+    if ids.is_empty() {
+        return true;
+    }
+    let live = live_lsas(lsas);
+    let (routers, networks, _) = routers_networks_links(&live);
+    let (dist, _) = run_dijkstra(root, &routers, &networks, None, &Context::default());
+    ids.iter().all(|id| dist.contains_key(&Vertex::Router(*id)))
+}
+
 /// RFC 3101 §3.2: what an elected translator turns into AS-External-LSAs
 /// from this NSSA's LSDB — every live NSSA-LSA with the P-bit and a
 /// forwarding address, from an ASBR other than `root` reachable in the area
@@ -1799,6 +1813,10 @@ mod tests {
         let two = lsas(lsa::ROUTER_FLAG_B, lsa::ROUTER_FLAG_B | lsa::ROUTER_FLAG_NT);
         assert!(!nssa_translator(low, &two, false));
         assert!(nssa_translator(high, &two, false));
+        // #1642: a Full neighbor still unreachable is not settled.
+        assert!(all_reachable(low, &two, &[]));
+        assert!(all_reachable(low, &two, &[high]));
+        assert!(!all_reachable(low, &two, &[high, far]));
         // Always beats a higher ID; Nt on the lower one beats the higher ID.
         assert!(nssa_translator(low, &two, true));
         let nt_low = vec![
