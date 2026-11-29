@@ -23,6 +23,7 @@ use nos_proto_derive::Cli;
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Validate, Cli, Default)]
 #[garde(context(Config as ctx))]
+#[allow(clippy::struct_excessive_bools)] // each bool is an independent schema field
 pub struct BroadcastDomain {
     #[garde(
         length(min = 1, max = 64),

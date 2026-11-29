@@ -45,6 +45,7 @@ pub struct SubinterfaceState {
 /// — same flat L3 shape as a loopback `Interface`, since a domain's own
 /// bridge has no VLAN/tag concept of its own.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // each bool is an independent config flag
 pub struct BroadcastDomainState {
     pub name: String,
     pub addresses: Vec<InterfaceAddress>,
