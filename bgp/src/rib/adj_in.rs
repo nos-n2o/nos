@@ -15,11 +15,15 @@ use nos_proto::BgpRole::{Peer, Provider, RouteServer};
 /// A Type-2 route's `(VNI, MAC)` mobility identity, plus its ESI — `None`
 /// for every other EVPN route type, which RFC 7432 §15 mobility doesn't
 /// apply to.
-pub(super) fn evpn_mac_key(nlri: &EvpnNlri) -> Option<(u32, [u8; 6], [u8; 10])> {
+pub(super) fn evpn_mac_key(nlri: &EvpnNlri) -> Option<(u32, u32, [u8; 6], [u8; 10])> {
     match nlri {
         EvpnNlri::MacIp {
-            mac, labels, esi, ..
-        } => Some((labels.first().copied().unwrap_or(0), *mac, *esi)),
+            mac,
+            labels,
+            esi,
+            tag,
+            ..
+        } => Some((labels.first().copied().unwrap_or(0), *tag, *mac, *esi)),
         _ => None,
     }
 }
@@ -76,13 +80,22 @@ pub(super) fn evpn_rejected(
 /// Registers a Type-2 route's `(VNI, MAC)` as a mobility candidate (nothing
 /// for other route types).
 pub(super) fn register_mobility(mac_mobility: &mut MacMobility, route: &EvpnRoute) {
-    if let Some((vni, mac, esi)) = evpn_mac_key(&route.nlri) {
+    if let Some((vni, tag, mac, esi)) = evpn_mac_key(&route.nlri) {
         let (seq, sticky) = route
             .extended_communities
             .iter()
             .find_map(|c| nos_proto::evpn_id::parse_mac_mobility(*c))
             .unwrap_or((0, false));
-        mac_mobility.candidate(vni, mac, route.next_hop, esi, seq, sticky, Instant::now());
+        mac_mobility.candidate(
+            vni,
+            tag,
+            mac,
+            route.next_hop,
+            esi,
+            seq,
+            sticky,
+            Instant::now(),
+        );
     }
 }
 
@@ -830,7 +843,7 @@ impl BgpRib {
             attrs,
             update,
         } = *rx;
-        let mut evpn_recheck: Vec<(u32, [u8; 6])> = Vec::new();
+        let mut evpn_recheck: Vec<(u32, u32, [u8; 6])> = Vec::new();
         let mut flow_keys: Vec<FlowspecKey> = Vec::new();
         let policy_peer = PolicyPeer::new(from, peer_as).with_roles(self.policy_roles(from));
         let table = self.adj_rib_in.entry(from).or_default();
@@ -966,7 +979,7 @@ impl BgpRib {
                     mp.evpn
                         .iter()
                         .filter_map(evpn_mac_key)
-                        .map(|(vni, mac, _)| (vni, mac)),
+                        .map(|(vni, tag, mac, _)| (vni, tag, mac)),
                 );
             }
             if !mp.flowspec.is_empty()
@@ -1008,8 +1021,8 @@ impl BgpRib {
                 self.track_flow(from, &k);
             }
         }
-        for (vni, mac) in evpn_recheck {
-            self.mac_mobility_recheck(vni, mac);
+        for (vni, tag, mac) in evpn_recheck {
+            self.mac_mobility_recheck(vni, tag, mac);
         }
         self.learn_rtc(update, &base_route, from);
         self.learn_vpn(update, &base_route, (from, peer_as), import_policy);

@@ -235,6 +235,12 @@ pub struct StpInstancePort {
     /// BPDU counters.
     #[serde(default)]
     pub counters: StpPortCounters,
+    /// Root guard holds the port in this tree (as `StpPortInfo`).
+    #[serde(default)]
+    pub root_inconsistent: bool,
+    /// Loop guard holds the port in this tree (as `StpPortInfo`).
+    #[serde(default)]
+    pub loop_inconsistent: bool,
 }
 
 /// One tree of an MST region: instance 0 is the CIST.
@@ -392,4 +398,25 @@ pub enum StpEvent {
         /// Whether any counters were cleared.
         cleared: bool,
     },
+}
+
+#[cfg(test)]
+mod instance_port_tests {
+    use super::StpInstancePort;
+
+    #[test]
+    fn guard_flags_default_false_and_round_trip() {
+        let old: StpInstancePort = serde_json::from_str(
+            r#"{"name":"e","role":"root","state":"forwarding","boundary":false,"cost":1,"priority":128,"designated_bridge":"","designated_port":""}"#,
+        )
+        .unwrap();
+        assert!(!old.root_inconsistent && !old.loop_inconsistent);
+        let p = StpInstancePort {
+            root_inconsistent: true,
+            ..old
+        };
+        let back: StpInstancePort =
+            serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert!(back.root_inconsistent);
+    }
 }

@@ -40,6 +40,7 @@ Config is a `BroadcastDomain` (`vni`, `rd`, route targets, `vtep_source`, `redis
 - `df.rs` is pure. `Fdb::sync_df` re-runs the election on every received Type-4/per-EVI A-D change and every resync; an algorithm change re-elects without a new DF wait.
 - DF wait blocks the port first; the election is applied only when it ends.
 - `desired` pins a remote Type-2 for a local segment only while the port can carry unicast (`pinnable`).
+- ESI = `esi`, or for `esi-auto` `derived_esi` (`interface_client::port_aggregate`, #1546); none = plain port, logged once per transition.
 - ES-down comes from `port_up` (`IFF_LOWER_UP`), read by `refresh_local`; a dead port withdraws Type-4 and both Type-1.
 - Mass withdrawal: a remote Type-2 with a non-zero ESI is installed only while its PE's per-ES A-D is held.
 - Local bias (RFC 8365 §8.3.1, #24) **replaces** "non-DF refuses all BUM". BUM reaching an all-active segment port P: from a local access port, deliver always; from the VXLAN port, from a PE on P's segment, drop always; from any other PE, deliver only when P is the DF. Unknown unicast keeps the DF rule; single-active is excluded.

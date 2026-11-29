@@ -9,6 +9,7 @@
 //! `state.rs`/`reconcile.rs`.
 
 pub mod bridge_registry;
+pub mod bridge_vlan;
 pub mod links;
 pub mod linux;
 pub mod mpls_input;

@@ -60,6 +60,9 @@ pub struct BroadcastDomainState {
     pub link_local_address: Option<Ipv6Addr>,
     /// The bridge's observed kernel MTU (`driver.bridge_mtu`); `None` until known.
     pub mtu: Option<u32>,
+    /// The domain declares inner VLANs (Q-in-VNI, #1589): its bridge is
+    /// VLAN-aware (`vlan_filtering 1`, no default PVID).
+    pub vlan_aware: bool,
 }
 
 /// What spanning tree wants of one port (an interface or an aggregate): the
@@ -93,6 +96,9 @@ pub struct InterfaceState {
     /// unset (or names a profile that doesn't exist, which commit-time
     /// validation already prevents).
     pub switching_profile_members: Vec<(String, VlanTag)>,
+    /// `(domain, tag, inner VLANs)` of the members that declare inner VLANs
+    /// (#1589); the bridge-port VLAN table the driver keeps on that port.
+    pub member_inner_vlans: Vec<(String, VlanTag, Vec<u16>)>,
     /// The raw `Interface.port_aggregate` name, same shape as
     /// `switching_profile` — resolved to a real bond device name by the
     /// driver itself (via its own port-aggregate-id registry), not here,
@@ -132,6 +138,9 @@ pub struct PortAggregateState {
     pub mode: PortAggregateMode,
     pub switching_profile: Option<String>,
     pub switching_profile_members: Vec<(String, VlanTag)>,
+    /// `(domain, tag, inner VLANs)` of the members that declare inner VLANs
+    /// (#1589); the bridge-port VLAN table the driver keeps on that port.
+    pub member_inner_vlans: Vec<(String, VlanTag, Vec<u16>)>,
     pub mtu: Option<u32>,
     pub subinterfaces: Vec<SubinterfaceState>,
     /// The real kernel bond device name, filled in from
@@ -533,6 +542,7 @@ async fn ensure_broadcast_domains(
             bridge_name: None,
             link_local_address: None,
             mtu: None,
+            vlan_aware: !cfg.inner_vlans(&domain.name).is_empty(),
         };
         match driver.ensure_broadcast_domain(&state).await {
             Ok(bridge_name) => {
@@ -559,7 +569,7 @@ async fn ensure_broadcast_domains(
 /// not-ready-yet case and retries on the next resync).
 #[allow(
     clippy::too_many_lines,
-    reason = "one resync, in the order the module doc lists"
+    reason = "one pass over domains, bonds, interfaces"
 )]
 pub async fn build_from_config(
     cfg: &Config,
@@ -603,6 +613,7 @@ pub async fn build_from_config(
             name: agg.name.clone(),
             mode: agg.mode,
             switching_profile: agg.switching_profile.clone(),
+            member_inner_vlans: resolve_member_inner_vlans(cfg, agg.switching_profile.as_deref()),
             switching_profile_members,
             mtu: agg.mtu,
             subinterfaces,
@@ -664,6 +675,7 @@ pub async fn build_from_config(
                 .map(str::to_string)
                 .or_else(|| iface.routing_table.clone()),
             switching_profile: iface.switching_profile.clone(),
+            member_inner_vlans: resolve_member_inner_vlans(cfg, iface.switching_profile.as_deref()),
             switching_profile_members,
             port_aggregate: iface.port_aggregate.clone(),
             port_aggregate_active,
@@ -785,6 +797,26 @@ fn resolve_switching_profile_members(
             p.members
                 .iter()
                 .map(|m| (m.broadcast_domain.clone(), m.tag))
+                .collect()
+        })
+}
+
+/// The members of `switching_profile` that declare inner VLANs (#1589).
+fn resolve_member_inner_vlans(
+    cfg: &Config,
+    switching_profile: Option<&str>,
+) -> Vec<(String, VlanTag, Vec<u16>)> {
+    switching_profile
+        .and_then(|name| cfg.switching_profiles.iter().find(|p| p.name == name))
+        .map_or_default(|p| {
+            p.members
+                .iter()
+                .filter(|m| !m.inner_vlans.is_empty())
+                .map(|m| {
+                    let mut v: Vec<u16> = m.inner_vlans.iter().map(|i| i.vlan).collect();
+                    v.sort_unstable();
+                    (m.broadcast_domain.clone(), m.tag, v)
+                })
                 .collect()
         })
 }
@@ -1157,6 +1189,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn inner_vlans_make_domain_vlan_aware_and_reach_the_member() {
+        let mut iface = interface("eth0");
+        iface.switching_profile = Some("sp1".to_string());
+        let mut config = cfg(vec![iface]);
+        config.broadcast_domains = vec![nos_proto::BroadcastDomain {
+            name: "bd1".to_string(),
+            ..Default::default()
+        }];
+        config.switching_profiles = vec![nos_proto::SwitchingProfile {
+            name: "sp1".to_string(),
+            members: vec![nos_proto::SwitchingProfileMember {
+                broadcast_domain: "bd1".to_string(),
+                tag: VlanTag::Dot1q(10),
+                inner_vlans: [200, 100]
+                    .map(|vlan| nos_proto::InnerVlan {
+                        vlan,
+                        ..Default::default()
+                    })
+                    .to_vec(),
+                ..Default::default()
+            }],
+        }];
+        let i = build_from_config(&config, &NoopInterfaceDriver, &Interfaces::new()).await;
+        assert!(i.get_domain("bd1").unwrap().vlan_aware);
+        assert_eq!(
+            i.get("eth0").unwrap().member_inner_vlans,
+            vec![("bd1".to_string(), VlanTag::Dot1q(10), vec![100, 200])]
+        );
+    }
+
+    #[tokio::test]
     async fn unset_switching_profile_resolves_to_empty_members() {
         let interfaces = build_from_config(
             &cfg(vec![interface("eth0")]),
@@ -1257,6 +1320,7 @@ mod tests {
             bridge_name: None,
             link_local_address: None,
             mtu: None,
+            vlan_aware: false,
         })));
     }
 

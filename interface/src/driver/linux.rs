@@ -27,7 +27,7 @@ use nos_tc::{Action, ActionKind, Filter, FlowerKeys, Hook, Kind, Protocol, Reque
 use super::links::{self, Delta, LinkHub};
 use super::ownership::{plan_addresses, ADDR_PROTO, LINK_ALIAS};
 use super::{
-    bridge_registry, port_aggregate_registry, rib_client,
+    bridge_registry, bridge_vlan, port_aggregate_registry, rib_client,
     steering::{self, Op, SteeringState, Wanted, STEERING_PRIO},
     BridgePortRef, DriverError, InterfaceDriver, LinkWatch, Lookup, DEFAULT_MTU,
 };
@@ -232,7 +232,8 @@ enum MasterKind {
 enum TaggedMaster {
     /// A domain name, resolved to its bridge the same way as an `Untagged`
     /// member on the physical link itself.
-    Bridge(String),
+    /// plus the inner VLANs the port carries in it (Q-in-VNI, #1589).
+    Bridge(String, Vec<u16>),
     /// A routing table name (VRF assignment) and this subinterface's own
     /// addresses. `routing_table: None` still creates/addresses the
     /// sub-link, just with no master enslavement — mirrors the physical
@@ -1147,7 +1148,7 @@ impl LinuxInterfaceDriver {
 
             let over = match master {
                 TaggedMaster::Vrf { mtu, .. } => *mtu,
-                TaggedMaster::Bridge(_) => None,
+                TaggedMaster::Bridge(..) => None,
             };
             if let Some(mtu) =
                 sub_link_mtu(over, parent_mtu).and_then(|want| mtu_change(&sub_link, want))
@@ -1165,17 +1166,27 @@ impl LinuxInterfaceDriver {
             }
 
             match master {
-                TaggedMaster::Bridge(domain) => {
+                TaggedMaster::Bridge(domain, inner) => {
                     let bridge_ifname =
                         bridge_registry::lookup_bridge_id(&self.bridge_registry_path, domain)
                             .map(bridge_registry::bridge_ifname);
                     self.reconcile_master_lookup(
                         &subname,
                         &sub_link,
-                        bridge_ifname,
+                        bridge_ifname.clone(),
                         MasterKind::Bridge,
                     )
                     .await?;
+                    if let Lookup::Found(bridge) = bridge_ifname {
+                        bridge_vlan::reconcile_port_vlans(
+                            &self.handle,
+                            &bridge,
+                            &subname,
+                            sub_link.header.index,
+                            inner,
+                        )
+                        .await?;
+                    }
                 }
                 TaggedMaster::Vrf {
                     routing_table,
@@ -1210,7 +1221,7 @@ impl LinuxInterfaceDriver {
             }
             // Up means the kernel opened the port: close it again at once.
             let domain = match master {
-                TaggedMaster::Bridge(domain) => Some(domain.as_str()),
+                TaggedMaster::Bridge(domain, _) => Some(domain.as_str()),
                 TaggedMaster::Vrf { .. } => None,
             };
             self.reconcile_stp_port(&subname, domain, stp).await?;
@@ -1242,6 +1253,7 @@ impl LinuxInterfaceDriver {
         name: &str,
         link: &LinkMessage,
         switching_profile_members: &[(String, VlanTag)],
+        member_inner_vlans: &[(String, VlanTag, Vec<u16>)],
         port_aggregate: Option<&str>,
         port_aggregate_active: bool,
         subinterfaces: &[SubinterfaceState],
@@ -1286,8 +1298,24 @@ impl LinuxInterfaceDriver {
             None => Lookup::NotConfigured,
         };
         let (master, master_kind) = pick_master(vrf_ifname, bond_ifname, untagged_bridge);
+        let bridge_master = match (&master, master_kind) {
+            (Lookup::Found(b), MasterKind::Bridge) => Some(b.clone()),
+            _ => None,
+        };
         self.reconcile_master_lookup(name, link, master, master_kind)
             .await?;
+        if let (Some(bridge), Some(domain)) =
+            (bridge_master, untagged_domain(switching_profile_members))
+        {
+            bridge_vlan::reconcile_port_vlans(
+                &self.handle,
+                &bridge,
+                name,
+                index,
+                &inner_for(member_inner_vlans, domain, VlanTag::Untagged),
+            )
+            .await?;
+        }
         // Fail-safe, as soon as the enslaved port exists: before the caller's
         // trailing `up` where the link is still down (the kernel keeps it
         // DISABLED until then), else right after the enslavement.
@@ -1300,7 +1328,13 @@ impl LinuxInterfaceDriver {
         let mut tagged: Vec<(u16, TaggedMaster)> = switching_profile_members
             .iter()
             .filter_map(|(domain, tag)| match tag {
-                VlanTag::Dot1q(id) => Some((*id, TaggedMaster::Bridge(domain.clone()))),
+                VlanTag::Dot1q(id) => Some((
+                    *id,
+                    TaggedMaster::Bridge(
+                        domain.clone(),
+                        inner_for(member_inner_vlans, domain, *tag),
+                    ),
+                )),
                 VlanTag::Untagged => None,
             })
             .collect();
@@ -1329,6 +1363,14 @@ fn parent_needs_up(flags: LinkFlags, err_disabled: bool) -> bool {
 
 fn is_enetdown(e: &rtnetlink::Error) -> bool {
     matches!(e, rtnetlink::Error::NetlinkError(m) if m.raw_code() == -ENETDOWN)
+}
+
+/// The inner VLANs `members` give the `(domain, tag)` member.
+fn inner_for(members: &[(String, VlanTag, Vec<u16>)], domain: &str, tag: VlanTag) -> Vec<u16> {
+    members
+        .iter()
+        .find(|(d, t, _)| d == domain && *t == tag)
+        .map_or_default(|(_, _, v)| v.clone())
 }
 
 /// The domain a link is an `Untagged` member of, if any.
@@ -1383,6 +1425,7 @@ impl InterfaceDriver for LinuxInterfaceDriver {
                 &desired.name,
                 &link,
                 &desired.switching_profile_members,
+                &desired.member_inner_vlans,
                 desired.port_aggregate.as_deref(),
                 desired.port_aggregate_active,
                 &desired.subinterfaces,
@@ -1485,6 +1528,14 @@ impl InterfaceDriver for LinuxInterfaceDriver {
                 .ok_or_else(|| DriverError::LinkNotFoundAfterCreate(ifname.clone()))?
         };
 
+        bridge_vlan::reconcile_filtering(
+            &self.handle,
+            &desired.name,
+            &ifname,
+            &link,
+            desired.vlan_aware,
+        )
+        .await?;
         self.reconcile_addresses(&ifname, link.header.index, &desired.addresses, true)
             .await?;
         let vrf_ifname = self.vrf_lookup(desired.routing_table.as_deref()).await;
@@ -1558,6 +1609,7 @@ impl InterfaceDriver for LinuxInterfaceDriver {
             &ifname,
             &link,
             &desired.switching_profile_members,
+            &desired.member_inner_vlans,
             None,
             true,
             &desired.subinterfaces,

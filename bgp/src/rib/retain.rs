@@ -490,8 +490,8 @@ impl BgpRib {
         for k in vflows {
             self.revalidate_vpn_flow(peer, &k);
         }
-        for (vni, mac) in macs {
-            self.mac_mobility_recheck(vni, mac);
+        for (vni, tag, mac) in macs {
+            self.mac_mobility_recheck(vni, tag, mac);
         }
         if end >= pass.keys.len() {
             ChunkOutcome::Done
@@ -548,7 +548,7 @@ impl BgpRib {
         k: &EvpnNlri,
         policy: Option<&CompiledPolicy>,
         stat: &mut Tally,
-        macs: &mut Vec<(u32, [u8; 6])>,
+        macs: &mut Vec<(u32, u32, [u8; 6])>,
     ) {
         let held = self.evpn_adj_rib_in.get(&peer).and_then(|t| t.get(k));
         let was_held = held.is_some();
@@ -582,7 +582,7 @@ impl BgpRib {
         } else {
             self.retained.take_evpn(peer, k);
             register_mobility(&mut self.mac_mobility, &route);
-            macs.extend(evpn_mac_key(nlri).map(|(vni, mac, _)| (vni, mac)));
+            macs.extend(evpn_mac_key(nlri).map(|(vni, tag, mac, _)| (vni, tag, mac)));
             if let Some(h) = bmp {
                 h.evpn_post(peer, k, Some(&route));
             }

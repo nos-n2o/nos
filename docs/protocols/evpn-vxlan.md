@@ -130,7 +130,7 @@ From then on, every MAC address the bridge learns on a local port is advertised 
 
 ### Carry customer VLANs in one VNI (VLAN-aware bundle)
 
-With `inner-vlan` entries on a switching-profile member ([L2 switching](l2-switching.md)), a domain maps to RFC 7432 section 6.3: one EVI, one Ethernet Tag ID per customer VLAN (default: the VLAN id). A VLAN keeps the same tag on every PE; there is no translation. Inert until the data plane lands (#1569): routes still carry tag 0.
+With `inner-vlan` entries on a switching-profile member ([L2 switching](l2-switching.md)), a domain maps to RFC 7432 section 6.3: one EVI, one Ethernet Tag ID per customer VLAN (default: the VLAN id). A VLAN keeps the same tag on every PE; there is no translation. `nos-bgpd` keeps the tag on the wire, in mobility and in the push to `nos-fdbd` (#1568); `nos-fdbd` still originates tag 0 until #1569.
 
 ### Filter received EVPN routes (trust model)
 
@@ -251,6 +251,17 @@ $C -X PUT -H 'Content-Type: application/json' -d '"sp-evpn"' \
 ```
 
 Router-b gets the same configuration with the same ESI. The ESI is ten colon-separated hexadecimal bytes, not all zero, and unique per router: two port aggregates on one router cannot share it. The port aggregate can be static (`xor`) or LACP; with LACP, give both routers the same `lacp-system-id` so the CE sees one partner and bundles its links across them (see the port aggregation guide).
+
+**Derive the ESI from LACP (`esi-auto`).** On an LACP port aggregate, `set esi-auto` (instead of `esi`) takes the ESI from the CE's LACP partner, as RFC 7432 section 5 describes for a type 1 ESI: `01:<partner system id>:<partner key>:00`.
+
+```
+lab-1(es/port-aggregate:bond1)> set esi-auto true
+```
+
+- Every router that bundles the same CE derives the same ESI, with no manual coordination, **only if** the CE puts its links to all the routers in ONE LAG (same system id and key). A CE with one LAG per router (different keys) needs the explicit `esi`.
+- The ES-Import route target follows the derived ESI as with a manual one.
+- While no partner is known, the aggregate is a plain port: no Type-1, Type-2 or Type-4 route is advertised for it, and the log says `esi-auto waiting for lacp partner aggregate=<name>` once.
+- When the partner goes, `nos-lacpd` keeps the ESI for 30 s, then withdraws it: the segment routes are withdrawn and the aggregate waits again. A new ESI withdraws the routes of the old one before the new ones are advertised.
 
 With the segment configured, `show fdb` lists it on each router, with its bond and its state:
 
@@ -419,7 +430,7 @@ EVPN routes a router receives are used, never passed on to other peers. So EVPN 
 
 ### MAC mobility
 
-When a host moves from one router to another, both may briefly advertise its MAC address. NOS follows RFC 7432 §15: each advertisement carries a sequence number in a MAC Mobility community, the highest number wins (on a tie, the router with the lower tunnel address), and a router that learns the MAC locally again advertises it with a higher number than the one it saw, so a real move always wins over a stale copy. A MAC address that changes router more than 5 times within 3 minutes is treated as a duplicate: NOS keeps its last location and ignores further moves until it has been quiet for 3 minutes.
+When a host moves from one router to another, both may briefly advertise its MAC address. NOS follows RFC 7432 §15: each advertisement carries a sequence number in a MAC Mobility community, the highest number wins (on a tie, the router with the lower tunnel address), and a router that learns the MAC locally again advertises it with a higher number than the one it saw, so a real move always wins over a stale copy. A MAC address that changes router more than 5 times within 3 minutes is treated as a duplicate: NOS keeps its last location and ignores further moves until it has been quiet for 3 minutes. The mobility identity is the bridge table, `(VNI, Ethernet Tag, MAC)`: the same MAC under two tags of one VNI is two independent MACs (#1568).
 
 A MAC address behind a multi-homed Ethernet Segment is not a move: every router on the segment advertises it with the same ESI, and they all keep their advertisement and share one sequence number. Only an advertisement behind a different ESI (or a single-homed one, ESI 0) competes as above.
 

@@ -193,7 +193,7 @@ show spanning-tree instance 5
 ```
 
 - `mst-config` prints the region name, revision, digest (32 hex digits) and, per instance, the VLANs and domains. Compare the digest with the peer's: equal digests and equal name and revision mean one region.
-- `instance <n>` prints the instance's bridge id, root (and root port and cost) and one row per port with role and state; a `Boundary` mark means the peer is outside the region and the port follows the CIST. `instance 0` is the CIST.
+- `instance <n>` prints the instance's bridge id, root (and root port and cost) and one row per port with role and state; a `Boundary` mark means the peer is outside the region and the port follows the CIST. `instance 0` is the CIST. A port held by root guard or loop guard in that tree reads `Root-inconsistent` / `Loop-inconsistent` (REST: `root_inconsistent` / `loop_inconsistent` per port).
 - REST: `GET /v1/spanning-tree/instance/<n>` and `GET /v1/spanning-tree/mst-config` (`404` when the mode is not `mstp` or the instance does not exist). `GET /v1/spanning-tree` also carries the `mst` object.
 - Logs: `mst configuration` (once per start), `mst region match port=<if>` and `mst boundary port port=<if> reason=<plain-bpdu|name|revision|digest>` (once per change), `msti port role changed` and `msti port state changed port=<if> msti=<n> state=<s> domains=<list>`.
 
@@ -211,7 +211,7 @@ show spanning-tree instance 5
 
 ### Limits
 
-- The CIST uses the 7-component vector of 802.1Q: the internal path cost of a region is hidden from the outside, and the CIST Root Port of a boundary is the Master port of every instance (it forwards like the CIST). `show spanning-tree instance 0` prints a `regional` line (regional root, external and internal cost) and the Master port has role `master`; REST `StpInstance` has `regional_root_id`, `external_root_path_cost`, `internal_root_path_cost`. No interop test with another vendor's MSTP exists yet.
+- The CIST uses the 7-component vector of 802.1Q: the internal path cost of a region is hidden from the outside, and the CIST Root Port of a boundary is the Master port of every instance (it forwards like the CIST). `show spanning-tree instance 0` prints a `regional` line (regional root, external and internal cost) and the Master port has role `master`; REST `StpInstance` has `regional_root_id`, `external_root_path_cost`, `internal_root_path_cost`. The `stp-mstp-interop` e2e phase tests it against mstpd 0.2.0 (a patched build, see [e2e harness](../architecture/e2e-harness.md)): MST digest, roles, boundary ports and `Master`.
 - `restricted-tcn`, root guard, loop guard and BPDU guard act on the CIST only; BPDU filter silences all instances.
 - A per-instance port cost defaults to the CIST cost of the port (profile `cost`, else the link speed); `mst-instance <n> cost` overrides it for that instance.
 - `max-hops` (default 20) is the remaining-hops budget of an instance's information; an instance's information from a bridge `max-hops` away is discarded.

@@ -34,15 +34,26 @@ pub async fn bridge_name(watchdog_socket: &Path, domain: &str) -> Option<String>
     }
 }
 
-/// The kernel bond device `nos-interfaced` created for port aggregate
-/// `aggregate` (`bond<id>`, never its config name; `None` until created).
-pub async fn bond_name(watchdog_socket: &Path, aggregate: &str) -> Option<String> {
+/// What `nos-fdbd` needs from one `GetPortAggregate` reply.
+pub struct AggregateInfo {
+    /// The kernel bond device `nos-interfaced` created (`bond<id>`, never the
+    /// config name; `None` until created).
+    pub bond_name: Option<String>,
+    /// The `esi-auto` ESI `nos-lacpd` derived from the LACP partner (#1545).
+    pub derived_esi: Option<String>,
+}
+
+/// One round trip for aggregate `aggregate`'s bond name and derived ESI.
+pub async fn port_aggregate(watchdog_socket: &Path, aggregate: &str) -> Option<AggregateInfo> {
     let sock = watchdog::resolve_once(watchdog_socket, &ServiceRef::Interfaces).await?;
     let req = InterfaceRequest::GetPortAggregate {
         name: aggregate.to_string(),
     };
     match ask(&sock, req).await? {
-        InterfaceEvent::PortAggregate(status) => status.bond_name,
+        InterfaceEvent::PortAggregate(status) => Some(AggregateInfo {
+            bond_name: status.bond_name,
+            derived_esi: status.derived_esi,
+        }),
         other => {
             trace!(?other, "unexpected reply to GetPortAggregate");
             None

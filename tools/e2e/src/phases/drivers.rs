@@ -9,7 +9,7 @@ use nos_proto::{StpRole, StpState};
 use reqwest::Method;
 
 use crate::consts::*;
-use crate::router::{log, strings, Router, R};
+use crate::router::{log, strings, Router, A, B, R};
 use crate::world::World;
 
 pub async fn loopback(w: &mut World) -> anyhow::Result<()> {
@@ -465,10 +465,17 @@ pub async fn port_aggregate(w: &mut World) -> anyhow::Result<()> {
         .await
 }
 
-/// `esi-auto` (#1545): router-a derives its Type-1 ESI from router-b's LACP
-/// system id and key, holds it 30 s after router-b's aggregate goes, then
-/// withdraws it. Direct veth pairs like `lacp`; the EVPN side is #1546.
+/// `esi-auto` (#1545, #1546): router-a derives its Type-1 ESI from router-b's
+/// LACP system id and key, and `nos-fdbd` attaches the bond to the EVPN domain
+/// as an Ethernet Segment with it: router-a waits while there is no partner,
+/// runs the DF wait and election for the derived ESI once router-b's aggregate
+/// is up, and, 30 s (the lacpd hold-down) after router-b's aggregate goes,
+/// withdraws it. Direct veth pairs like `lacp`; no GoBGP (the Type-1/Type-4
+/// advertisement is `evpn-esi`'s).
 pub async fn evpn_esi_auto(w: &mut World) -> anyhow::Result<()> {
+    w.start(A, Some(super::bgp::evpn_flags()), &[DF_WAIT_ARG])
+        .await?;
+    w.start(B, None, &[]).await?;
     let (a, b) = (w.a()?, w.b()?);
     w.link_veths().await?;
     let both = [
@@ -477,21 +484,49 @@ pub async fn evpn_esi_auto(w: &mut World) -> anyhow::Result<()> {
         "--enslave-interface-into-port-aggregate",
         "eth2",
     ];
-    let mut on_a = lacp_flags(&[
+    let mut on_a = super::bgp::evpn_flags();
+    on_a.extend(strings(&[
+        "--broadcast-domain",
+        EVPN_DOMAIN,
+        "--evpn-vni",
+        &EVPN_VNI.to_string(),
+        "--evpn-rd",
+        EVPN_RD,
+        "--evpn-rt-import",
+        EVPN_RT_IMPORT,
+        "--evpn-rt-export",
+        EVPN_RT_EXPORT,
+        "--evpn-vtep-source-interface",
+        "eth0",
+        "--evpn-redistribute-bgp",
+        "r1",
+    ]));
+    on_a.extend(lacp_flags(&[
         "--lacp-rate",
         "fast",
         "--lacp-system-id",
         LACP_SYSTEM_ID_A,
         "--port-aggregate-esi-auto",
         "--port-aggregate-untagged-domain",
-        "bd-esi-auto",
-    ]);
+        EVPN_DOMAIN,
+    ]));
     on_a.extend(strings(&both));
     let mut on_b = lacp_flags(&["--lacp-rate", "fast", "--lacp-system-id", LACP_SYSTEM_ID_B]);
     on_b.extend(strings(&both));
+    let waiting = format!("esi-auto waiting for lacp partner aggregate={LACP_AGGREGATE}");
+    let waiting_base = a.count(&waiting);
+    let wait_started_base = a.count(&format!("df wait started domain={EVPN_DOMAIN}"));
     let derived_base = a.count("lacp derived esi aggregate=");
     let withdrawn_base = a.count("lacp derived esi withdrawn");
-    a.provision(&on_a).await?;
+    a.provision_flags(&on_a).await?;
+    log("no partner yet: the aggregate is a plain port, no segment");
+    a.wait_new(&waiting, waiting_base, 60).await?;
+    a.assert_quiet(
+        &format!("df wait started domain={EVPN_DOMAIN}"),
+        wait_started_base,
+        5,
+    )
+    .await?;
     b.provision(&on_b).await?;
 
     // The partner's identity: router-b's configured system id and its actor key.
@@ -516,6 +551,19 @@ pub async fn evpn_esi_auto(w: &mut World) -> anyhow::Result<()> {
         60,
     )
     .await?;
+    let bond = super::bgp::bond_name(a, LACP_AGGREGATE).await?;
+    log("nos-fdbd attaches the bond to the domain with the derived ESI: DF wait, then election");
+    a.wait_new(
+        &format!("df wait started domain={EVPN_DOMAIN} esi={want} port={bond}"),
+        0,
+        60,
+    )
+    .await?;
+    a.wait(&format!(
+        "df elected domain={EVPN_DOMAIN} esi={want} port={bond} role=df"
+    ))
+    .await?;
+    let waiting_base = a.count(&waiting);
     let show = async |r: &Router| -> anyhow::Result<serde_json::Value> {
         let body = r
             .rest_expect(
@@ -551,6 +599,14 @@ pub async fn evpn_esi_auto(w: &mut World) -> anyhow::Result<()> {
     let shown = show(a).await?;
     if !shown["derived_esi"].is_null() {
         bail!("router-a still shows a derived_esi after the withdrawal: {shown}");
+    }
+    log("fdbd returns the aggregate to waiting and drops the segment");
+    a.wait_new(&waiting, waiting_base, 30).await?;
+    let table = a
+        .rest_expect(Method::GET, &format!("/v1/fdb/{EVPN_DOMAIN}"), None, 200)
+        .await?;
+    if table.contains(&want) {
+        bail!("show fdb still lists the withdrawn segment {want}: {table}");
     }
 
     let mut off = lacp_flags(&[]);
@@ -2943,6 +2999,55 @@ pub async fn switching(w: &mut World) -> anyhow::Result<()> {
     a.wait("deleted vlan sub-interface interface=eth0 sub_interface=eth0.100")
         .await?;
     a.wait("deleted vlan sub-interface interface=eth0 sub_interface=eth0.200")
+        .await?;
+    switching_qinvni(a).await
+}
+
+/// #1589 Q-in-VNI: a domain with a `vni` and a member listing inner VLANs gets
+/// a VLAN-aware bridge and a tagged VLAN table on the member's sub-link; the
+/// driver reads the kernel table back (`bridge port vlans verified`). Dropping
+/// a VLAN removes it, dropping them all turns filtering off. The data plane is
+/// `evpn-qinvni`'s (#1569).
+async fn switching_qinvni(a: &Router) -> anyhow::Result<()> {
+    let base = [
+        "--broadcast-domain",
+        "bd1",
+        "--evpn-vni",
+        "1000",
+        "--switching-profile",
+        "sp1",
+        "--switching-profile-member",
+        "bd1:100",
+    ];
+    let with = |extra: &[&'static str]| -> Vec<&'static str> {
+        base.iter().chain(extra).copied().collect()
+    };
+    a.provision(&with(&["--inner-vlan", "100", "--inner-vlan", "200"]))
+        .await?;
+    a.wait("bridge vlan filtering applied domain=bd1 bridge=br1 enabled=true")
+        .await?;
+    a.wait("bridge port vlans verified bridge=br1 port=eth0.100 vlans=\\[100, 200\\]")
+        .await?;
+    // A second resync changes nothing.
+    let applied = a.count("bridge port vlans applied");
+    a.assert_quiet("bridge port vlans applied", applied, 15)
+        .await?;
+    let filtering = a.count("bridge vlan filtering applied");
+    a.assert_quiet("bridge vlan filtering applied", filtering, 15)
+        .await?;
+
+    a.provision(&with(&["--remove-inner-vlan", "200"])).await?;
+    a.wait("bridge port vlans verified bridge=br1 port=eth0.100 vlans=\\[100\\]")
+        .await?;
+
+    a.provision(&with(&["--remove-inner-vlan", "100"])).await?;
+    a.wait("bridge vlan filtering applied domain=bd1 bridge=br1 enabled=false")
+        .await?;
+
+    a.provision(&["--delete-switching-profile"]).await?;
+    a.provision(&["--broadcast-domain", "bd1", "--evpn-clear"])
+        .await?;
+    a.wait("deleted vlan sub-interface interface=eth0 sub_interface=eth0.100")
         .await
 }
 
@@ -2982,7 +3087,7 @@ pub async fn stp_failsafe(w: &mut World) -> anyhow::Result<()> {
 }
 
 /// `GET /v1/spanning-tree` (#328).
-async fn stp_summary(r: &Router) -> anyhow::Result<nos_proto::StpSummary> {
+pub(super) async fn stp_summary(r: &Router) -> anyhow::Result<nos_proto::StpSummary> {
     let body = r
         .rest_expect(Method::GET, "/v1/spanning-tree", None, 200)
         .await?;
@@ -3666,7 +3771,7 @@ pub async fn stp_protections(w: &mut World) -> anyhow::Result<()> {
 }
 
 /// `GET /v1/spanning-tree/instance/<id>`.
-async fn mst_instance(r: &Router, id: u16) -> anyhow::Result<nos_proto::StpInstance> {
+pub(super) async fn mst_instance(r: &Router, id: u16) -> anyhow::Result<nos_proto::StpInstance> {
     let body = r
         .rest_expect(
             Method::GET,
@@ -3680,7 +3785,7 @@ async fn mst_instance(r: &Router, id: u16) -> anyhow::Result<nos_proto::StpInsta
 
 /// Polls instance `id` on `r` until `want` holds twice in a row (a state that
 /// merely passes through is not settled).
-async fn mst_wait(
+pub(super) async fn mst_wait(
     r: &Router,
     id: u16,
     secs: u64,
@@ -3709,7 +3814,7 @@ async fn mst_wait(
 }
 
 /// `GET /v1/spanning-tree/mst-config`.
-async fn mst_config(r: &Router) -> anyhow::Result<nos_proto::StpMst> {
+pub(super) async fn mst_config(r: &Router) -> anyhow::Result<nos_proto::StpMst> {
     let body = r
         .rest_expect(Method::GET, "/v1/spanning-tree/mst-config", None, 200)
         .await?;
@@ -3728,7 +3833,12 @@ fn kernel_port_state(r: &Router, link: &str) -> Option<String> {
 }
 
 /// Waits until `link` is blocked (`blocked`) or forwarding on `r`.
-async fn kernel_wait(r: &Router, link: &str, blocked: bool, secs: u64) -> anyhow::Result<()> {
+pub(super) async fn kernel_wait(
+    r: &Router,
+    link: &str,
+    blocked: bool,
+    secs: u64,
+) -> anyhow::Result<()> {
     let mut last = None;
     for _ in 0..secs {
         last = kernel_port_state(r, link);
@@ -4120,6 +4230,29 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
     }
     // Back to the base plan (also in place).
     mstp_provision(b, 1).await?;
+
+    // #1594: root guard on router-b's CIST root port shows as
+    // `root_inconsistent` in instance 0 only, and clears with the guard.
+    log("router-b: root guard on eth1, instance view reports root_inconsistent");
+    mstp_provision_with(b, 1, &["--stp-profile-field", "root-guard=true"]).await?;
+    mst_wait(b, 0, 40, |i| {
+        i.ports
+            .iter()
+            .any(|p| p.name == "eth1" && p.root_inconsistent)
+    })
+    .await?;
+    for id in [1, 2] {
+        if mst_instance(b, id)
+            .await?
+            .ports
+            .iter()
+            .any(|p| p.root_inconsistent)
+        {
+            bail!("root guard is a CIST protection: MSTI {id} must not report it");
+        }
+    }
+    mstp_provision_with(b, 1, &["--stp-profile-field", "root-guard=false"]).await?;
+    mst_wait(b, 0, 60, |i| i.ports.iter().all(|p| !p.root_inconsistent)).await?;
 
     for r in routers {
         for iface in ["eth1", "eth2"] {
