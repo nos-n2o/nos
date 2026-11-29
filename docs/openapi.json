@@ -2893,6 +2893,13 @@
             },
             "type": "array"
           },
+          "inner_vlans": {
+            "description": "Q-in-VNI (#1569): the inner VLANs this domain links to an Ethernet Tag\nID; empty for a VLAN-based domain. Appended: postcard is positional.",
+            "items": {
+              "$ref": "#/components/schemas/InnerVlanEntry"
+            },
+            "type": "array"
+          },
           "macs": {
             "description": "The MAC entries.",
             "items": {
@@ -3202,6 +3209,28 @@
         },
         "required": [
           "vlan"
+        ],
+        "type": "object"
+      },
+      "InnerVlanEntry": {
+        "description": "One inner VLAN of a Q-in-VNI domain and the Ethernet Tag ID it travels as.",
+        "properties": {
+          "tag": {
+            "description": "The Ethernet Tag ID carried in the EVPN routes.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "vlan": {
+            "description": "The C-VLAN id on the bridge ports.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "vlan",
+          "tag"
         ],
         "type": "object"
       },
@@ -4916,6 +4945,15 @@
           "source": {
             "$ref": "#/components/schemas/MacSource",
             "description": "How the entry was learned."
+          },
+          "vlan": {
+            "description": "The inner VLAN the MAC lives in (Q-in-VNI); `None` for a VLAN-based\ndomain. Appended: postcard is positional.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "vtep": {
             "description": "The remote VTEP for a `Remote` entry (the first of `vteps`).",

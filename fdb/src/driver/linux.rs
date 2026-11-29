@@ -1,7 +1,7 @@
 //! The real backend: a VXLAN device per domain plus its bridge FDB, over
 //! `rtnetlink`. Idempotent throughout — see `FdbDriver`.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Mutex;
 
@@ -26,6 +26,7 @@ use tracing::{debug, info};
 
 use nos_tc::{Action, ActionKind, Filter, FlowerKeys, Hook, Kind, Protocol, Request, Verdict};
 
+use super::bridge_vlan;
 use super::{is_local_mac, is_local_neigh, vxlan_name, DriverError, FdbDriver, Mac, VXLAN_PORT};
 use nos_nexthop::{Gateway, Group, Nexthop};
 
@@ -190,6 +191,10 @@ pub struct LinuxFdbDriver {
     /// `vni ->` how many per-peer local-bias filters this process wrote on its
     /// ingress (handles `1..=n`).
     bias: Mutex<HashMap<u32, usize>>,
+    /// The VNIs whose `vx<vni>` this process gave a VLAN table (Q-in-VNI), so
+    /// a domain going back to VLAN-based is cleaned up, and a plain one never
+    /// pays the per-tick dump.
+    vlans_set: Mutex<HashSet<u32>>,
 }
 
 impl LinuxFdbDriver {
@@ -204,6 +209,7 @@ impl LinuxFdbDriver {
             nexthops: Mutex::new(HashMap::new()),
             bound_master: Mutex::new(HashMap::new()),
             bias: Mutex::new(HashMap::new()),
+            vlans_set: Mutex::new(HashSet::new()),
         })
     }
 
@@ -256,7 +262,7 @@ impl LinuxFdbDriver {
         &self,
         bridge: &str,
         vni: u32,
-    ) -> Result<BTreeMap<Mac, (String, Option<u32>)>, DriverError> {
+    ) -> Result<BTreeMap<(u16, Mac), (String, Option<u32>)>, DriverError> {
         let bridge_idx = self
             .find_link(bridge)
             .await?
@@ -275,8 +281,10 @@ impl LinuxFdbDriver {
         while let Some(m) = dump.try_next().await? {
             let mut mac = None;
             let mut master = None;
+            let mut vlan = 0;
             for a in &m.attributes {
                 match a {
+                    NeighbourAttribute::Vlan(v) => vlan = *v,
                     NeighbourAttribute::LinkLayerAddress(b) => {
                         mac = Mac::try_from(b.as_slice()).ok();
                     }
@@ -302,7 +310,7 @@ impl LinuxFdbDriver {
                     v.insert(name);
                 }
                 out.insert(
-                    mac,
+                    (vlan, mac),
                     (
                         names.get(&port).cloned().unwrap_or_default(),
                         used_of(&m).map(used_secs),
@@ -658,6 +666,22 @@ fn vxlan_matches(link: &LinkMessage, vni: u32, vtep: IpAddr, underlay: u32) -> b
 
 /// A remote MAC's FDB entry pointing at nexthop group `nhid`. `NDA_NH_ID` is
 /// exclusive with a `dst`, `vni` and `via`: the nexthops carry the VTEPs.
+/// A remote MAC's bridge entry in `vlan` behind the vxlan port `ifindex`
+/// (`bridge fdb add <mac> dev vx<vni> master extern_learn vlan <vlan>`): no
+/// `dst`, the VXLAN device's own (self) entry holds the VTEP.
+fn bridge_vlan_msg(ifindex: u32, mac: Mac, vlan: u16) -> NeighbourMessage {
+    let mut m = NeighbourMessage::default();
+    m.header.family = AddressFamily::Bridge;
+    m.header.ifindex = ifindex;
+    m.header.state = NeighbourState::Permanent;
+    m.header.flags = NeighbourFlags::Controller.union(NeighbourFlags::ExtLearned);
+    m.attributes = vec![
+        NeighbourAttribute::LinkLayerAddress(mac.to_vec()),
+        NeighbourAttribute::Vlan(vlan),
+    ];
+    m
+}
+
 fn fdb_group_msg(ifindex: u32, mac: Mac, nhid: u32) -> NeighbourMessage {
     let mut m = NeighbourMessage::default();
     m.header.family = AddressFamily::Bridge;
@@ -703,6 +727,8 @@ fn fdb_msg(
 const REMOTE_MAC: NeighbourFlags = NeighbourFlags::Own
     .union(NeighbourFlags::Controller)
     .union(NeighbourFlags::ExtLearned);
+/// The VXLAN device's entry alone (Q-in-VNI): the bridge's is per VLAN.
+const VXLAN_MAC: NeighbourFlags = NeighbourFlags::Own.union(NeighbourFlags::ExtLearned);
 
 #[async_trait]
 impl FdbDriver for LinuxFdbDriver {
@@ -713,6 +739,7 @@ impl FdbDriver for LinuxFdbDriver {
         underlay: &str,
         bridge: &str,
         neigh_suppress: bool,
+        vlans: &[u16],
     ) -> Result<(), DriverError> {
         let bridge_idx = self
             .find_link(bridge)
@@ -793,6 +820,19 @@ impl FdbDriver for LinuxFdbDriver {
                 .await?;
             info!(vxlan = %name, "vxlan port learning disabled");
         }
+        // Q-in-VNI (#1569): the port is a tagged member of every inner VLAN,
+        // else the bridge drops the tunnel's tagged frames (and refuses the
+        // per-VLAN entries). Cleaned up when the domain stops being one.
+        let had = self.vlans_set.lock().unwrap().contains(&vni);
+        if !vlans.is_empty() || had {
+            bridge_vlan::reconcile(&self.handle, &name, idx, vlans).await?;
+            let mut set = self.vlans_set.lock().unwrap();
+            if vlans.is_empty() {
+                set.remove(&vni);
+            } else {
+                set.insert(vni);
+            }
+        }
         self.handle
             .link()
             .set(LinkUnspec::new_with_index(idx).up().build())
@@ -831,16 +871,47 @@ impl FdbDriver for LinuxFdbDriver {
         Ok(())
     }
 
-    async fn set_remote_mac(&self, vni: u32, mac: Mac, vtep: IpAddr) -> Result<(), DriverError> {
+    async fn set_remote_mac(
+        &self,
+        vni: u32,
+        mac: Mac,
+        vtep: IpAddr,
+        vlan: Option<u16>,
+    ) -> Result<(), DriverError> {
         let idx = self.vxlan_index(vni).await?;
-        let msg = fdb_msg(idx, self.via(vni), mac, vtep, vni, REMOTE_MAC);
+        let msg = match vlan {
+            Some(v) => bridge_vlan_msg(idx, mac, v),
+            None => fdb_msg(idx, self.via(vni), mac, vtep, vni, REMOTE_MAC),
+        };
         self.neigh(msg, false, NLM_F_CREATE | NLM_F_REPLACE, 0)
             .await
     }
 
-    async fn del_remote_mac(&self, vni: u32, mac: Mac, vtep: IpAddr) -> Result<(), DriverError> {
+    async fn del_remote_mac(
+        &self,
+        vni: u32,
+        mac: Mac,
+        vtep: IpAddr,
+        vlan: Option<u16>,
+    ) -> Result<(), DriverError> {
         let idx = self.vxlan_index(vni).await?;
-        let msg = fdb_msg(idx, self.via(vni), mac, vtep, vni, REMOTE_MAC);
+        let msg = match vlan {
+            Some(v) => bridge_vlan_msg(idx, mac, v),
+            None => fdb_msg(idx, self.via(vni), mac, vtep, vni, REMOTE_MAC),
+        };
+        self.neigh(msg, true, 0, ENOENT).await
+    }
+
+    async fn set_vxlan_mac(&self, vni: u32, mac: Mac, vtep: IpAddr) -> Result<(), DriverError> {
+        let idx = self.vxlan_index(vni).await?;
+        let msg = fdb_msg(idx, self.via(vni), mac, vtep, vni, VXLAN_MAC);
+        self.neigh(msg, false, NLM_F_CREATE | NLM_F_REPLACE, 0)
+            .await
+    }
+
+    async fn del_vxlan_mac(&self, vni: u32, mac: Mac, vtep: IpAddr) -> Result<(), DriverError> {
+        let idx = self.vxlan_index(vni).await?;
+        let msg = fdb_msg(idx, self.via(vni), mac, vtep, vni, VXLAN_MAC);
         self.neigh(msg, true, 0, ENOENT).await
     }
 
@@ -1040,9 +1111,9 @@ impl FdbDriver for LinuxFdbDriver {
         &self,
         bridge: &str,
         vni: u32,
-    ) -> Result<BTreeMap<Mac, String>, DriverError> {
+    ) -> Result<BTreeMap<(u16, Mac), String>, DriverError> {
         let e = self.local_entries(bridge, vni).await?;
-        Ok(e.into_iter().map(|(m, (port, _))| (m, port)).collect())
+        Ok(e.into_iter().map(|(k, (port, _))| (k, port)).collect())
     }
 
     async fn local_mac_ages(
@@ -1052,7 +1123,7 @@ impl FdbDriver for LinuxFdbDriver {
     ) -> Result<BTreeMap<Mac, u32>, DriverError> {
         let e = self.local_entries(bridge, vni).await?;
         Ok(e.into_iter()
-            .filter_map(|(m, (_, a))| a.map(|a| (m, a)))
+            .filter_map(|((_, m), (_, a))| a.map(|a| (m, a)))
             .collect())
     }
 
@@ -1172,6 +1243,23 @@ mod tests {
         n.emit(&mut buf);
         // len 12, FRA_TUN_ID, then 0x000000E5_00002774 in network order.
         assert_eq!(buf, [12, 0, 12, 0, 0, 0, 0, 0xE5, 0, 0, 0x27, 0x74]);
+    }
+
+    #[test]
+    fn a_vlan_entry_is_the_bridges_only_and_names_no_vtep() {
+        let m = bridge_vlan_msg(7, [2, 0, 0, 0, 0, 1], 100);
+        assert_eq!(m.header.ifindex, 7);
+        assert_eq!(
+            m.header.flags,
+            NeighbourFlags::Controller.union(NeighbourFlags::ExtLearned)
+        );
+        assert!(m.attributes.contains(&NeighbourAttribute::Vlan(100)));
+        assert!(!m
+            .attributes
+            .iter()
+            .any(|a| matches!(a, NeighbourAttribute::Destination(_))));
+        assert!(!VXLAN_MAC.contains(NeighbourFlags::Controller));
+        assert!(VXLAN_MAC.contains(NeighbourFlags::Own));
     }
 
     #[test]

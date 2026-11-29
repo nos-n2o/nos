@@ -48,6 +48,7 @@ Config is a `BroadcastDomain` (`vni`, `rd`, route targets, `vtep_source`, `redis
 - The mark is `0xE5000000|bitmap(P)` (mask `0xFF00FFFF`); 16 all-active segments per domain, the 17th is DF-only.
 - `enc_src_ip` only matches with tunnel metadata on: `set_local_bias` keeps a `nop` `tun_id` fib rule per domain (#460). A flower `enc_*` filter alone does not turn it on.
 - A Type-4 counts only when it carries its ESI's ES-Import RT (`es_import_ok`; else ignored, warned once per change): `ad_index` (any ESI) feeds only the single-active `backup_pe`; `plan_df` reads Type-4s itself, by exact ESI. `max_remote_macs` (`Fdb::sync_keys`) admits the lowest N remote `Mac`/`MacGroup` addresses, moved incrementally at the boundary (O(log N) per changed MAC; no ceiling = O(1) per push, #604; every change to a route's `desired` inputs must pass that key to `sync_keys`; `holders` refcounts `installed`); neighbours, flood and `SegmentMac` don't count.
+- Q-in-VNI (#1569): a remote Mac/MacIp/Imet needs RT, VNI and a linked tag (`Ready.inner_vlans`); `Installed::Mac{vlan}` + refcounted `VxlanMac`.
 - Ceilings are `ponytail:` comments: search `ponytail:` in `fdb/src` (HRW only cross-checked nos-to-nos, 255 nexthops + groups per domain, 16 segments, reserved mark bits, `del_segment_mac`).
 
 ## Modules
@@ -59,10 +60,10 @@ Config is a `BroadcastDomain` (`vni`, `rd`, route targets, `vtep_source`, `redis
 | `df.rs` | pure DF election (`candidates`/`elect` modulo, `elect_hrw`/`hrw_weight`, `effective`) |
 | `reconcile.rs` | config diff + tick → `Ready` → `Fdb::set_ready` |
 | `driver/` | `FdbDriver`, `linux.rs`, `noop.rs`, `is_local_mac` (pure) |
-| `bgp_client.rs`, `interface_client.rs`, `server.rs` | push to `nos-bgpd`; bridge/VTEP/bond lookups (over `nos_daemon::ipc::one_shot`); `GetMacs`/`PushEvpnRoutes` |
+| `bgp_client.rs`, `interface_client.rs`, `server.rs` | push to `nos-bgpd`; bridge/VTEP/bond lookups ; `GetMacs`/`PushEvpnRoutes` |
 
 Config/watchdog clients and the `main()` bootstrap come from `nos-daemon` (`daemon/CLAUDE.md`).
 
-`nos-e2e evpn-fdb`, `evpn-esi`, `evpn-single-active`, `evpn-dataplane` and `evpn-v6` are the end-to-end proof (log anchors, kernel read-backs).
+`nos-e2e evpn-fdb`, `evpn-qinvni`, `evpn-esi`, `evpn-single-active`, `evpn-dataplane` and `evpn-v6` are the end-to-end proof (log anchors, kernel read-backs).
 
 Details: [implementation notes](../docs/protocols/evpn-vxlan.md#implementation-notes-nos-fdbd) (config, kernel side, DF, local bias, ceilings).

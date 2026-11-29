@@ -7,3 +7,4 @@ Neighbours
 Flood           
 Segments        
 neigh-suppress  yes
+Inner-Vlans     

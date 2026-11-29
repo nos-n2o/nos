@@ -130,7 +130,17 @@ From then on, every MAC address the bridge learns on a local port is advertised 
 
 ### Carry customer VLANs in one VNI (VLAN-aware bundle)
 
-With `inner-vlan` entries on a switching-profile member ([L2 switching](l2-switching.md)), a domain maps to RFC 7432 section 6.3: one EVI, one Ethernet Tag ID per customer VLAN (default: the VLAN id). A VLAN keeps the same tag on every PE; there is no translation. `nos-bgpd` keeps the tag on the wire, in mobility and in the push to `nos-fdbd` (#1568); `nos-fdbd` still originates tag 0 until #1569.
+With `inner-vlan` entries on a switching-profile member ([L2 switching](l2-switching.md)), a domain maps to RFC 7432 section 6.3: one EVI, one Ethernet Tag ID per customer VLAN (default: the VLAN id). A VLAN keeps the same tag on every PE; there is no translation. `nos-bgpd` keeps the tag on the wire, in mobility and in the push to `nos-fdbd` (#1568).
+
+What `nos-fdbd` does for such a domain (#1569):
+
+- `vx<vni>` becomes a tagged member of every inner VLAN, next to the member ports `nos-interfaced` configures, so each VLAN has its own MAC table in the bridge.
+- A Type 3 and, per Ethernet Segment, a per-domain Ethernet A-D route are advertised once per tag. A local MAC is advertised with the tag of the VLAN it was learned in; a MAC in a VLAN the domain does not link is not advertised.
+- A received MAC, MAC+IP or Type 3 route is installed only when its tag maps to an inner VLAN linked here (tag 0 and unknown tags are ignored, with a debug log). The bridge entry goes into that VLAN.
+- The designated forwarder election uses the lowest tag of the bundle on that segment (RFC 7432 section 8.5 step 3), over the local inner VLANs and the tags in the other routers' per-domain A-D routes; without inner VLANs it keeps using the VNI. Blocking stays per port, not per VLAN.
+- `show fdb` lists each MAC with its `vlan` and the domain's `inner_vlans` (VLAN to tag).
+
+Limits: no VLAN translation (a VLAN must carry the same tag on both ends, or its traffic is dropped); the kernel's VXLAN forwarding entry is keyed by MAC alone, so the same MAC behind two different tunnel addresses in two inner VLANs keeps the first one and `nos-fdbd` logs `inner-vlan mac collision` once; no MAC aliasing groups or segment pins on a domain with inner VLANs.
 
 ### Filter received EVPN routes (trust model)
 
