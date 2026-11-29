@@ -3923,6 +3923,8 @@ async fn mstp_provision_region(
 /// link blocked for both domains), restoring it rejoins the region.
 pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
     const MATCH: &str = "mst region match port=eth1";
+    const RG_ON: &str = "port root-inconsistent port=eth1 msti=1";
+    const RG_OFF: &str = "port root-consistent port=eth1 msti=1";
     const BOUNDARY: &str = "mst boundary port port=eth1 reason=name";
     const IN_PLACE: &str = "spanning tree plan updated in place";
     const REBUILT: &str = "spanning tree plan applied";
@@ -4234,25 +4236,45 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
     // #1594: root guard on router-b's CIST root port shows as
     // `root_inconsistent` in instance 0 only, and clears with the guard.
     log("router-b: root guard on eth1, instance view reports root_inconsistent");
-    mstp_provision_with(b, 1, &["--stp-profile-field", "root-guard=true"]).await?;
+    let (rg_on, rg_off) = (b.count(RG_ON), b.count(RG_OFF));
+    let rg_on2 = b.count("port root-inconsistent port=eth1 msti=2");
+    // eth1 must win MSTI 1 for the guard to bite: a cheap internal cost.
+    let on = [
+        "--stp-profile-field",
+        "root-guard=true",
+        "--stp-profile-mst-cost",
+        "1:1",
+    ];
+    mstp_provision_with(b, 1, &on).await?;
     mst_wait(b, 0, 40, |i| {
         i.ports
             .iter()
             .any(|p| p.name == "eth1" && p.root_inconsistent)
     })
     .await?;
-    for id in [1, 2] {
-        if mst_instance(b, id)
-            .await?
-            .ports
+    // #1544: the guard is per tree. router-a (4096) roots MSTI 1, so eth1's
+    // MSTI 1 info is superior too (flag + `msti=1` log); router-b roots MSTI 2.
+    mst_wait(b, 1, 40, |i| {
+        i.ports
             .iter()
-            .any(|p| p.root_inconsistent)
-        {
-            bail!("root guard is a CIST protection: MSTI {id} must not report it");
-        }
+            .any(|p| p.name == "eth1" && p.root_inconsistent)
+    })
+    .await?;
+    b.wait_new(RG_ON, rg_on, 20).await?;
+    if mst_instance(b, 2)
+        .await?
+        .ports
+        .iter()
+        .any(|p| p.root_inconsistent)
+    {
+        bail!("router-b roots MSTI 2: it must not report root_inconsistent");
     }
+    b.assert_quiet("port root-inconsistent port=eth1 msti=2", rg_on2, 2)
+        .await?;
     mstp_provision_with(b, 1, &["--stp-profile-field", "root-guard=false"]).await?;
     mst_wait(b, 0, 60, |i| i.ports.iter().all(|p| !p.root_inconsistent)).await?;
+    mst_wait(b, 1, 60, |i| i.ports.iter().all(|p| !p.root_inconsistent)).await?;
+    b.wait_new(RG_OFF, rg_off, 20).await?;
 
     for r in routers {
         for iface in ["eth1", "eth2"] {
