@@ -3,6 +3,7 @@
 //! enslaves. Hand-sent `AF_BRIDGE` requests (no `bridge` CLI, #228).
 //! `vx<vni>` belongs to `nos-fdbd` and is never touched here.
 
+use async_trait::async_trait;
 use futures::StreamExt;
 use netlink_packet_core::{NetlinkMessage, NetlinkPayload, NLM_F_ACK, NLM_F_DUMP, NLM_F_REQUEST};
 use rtnetlink::packet_route::link::{
@@ -40,11 +41,23 @@ pub fn observed_filtering(link: &LinkMessage) -> (bool, u16) {
     (on, pvid)
 }
 
+/// The three kernel operations this module needs; `Handle` is the real one,
+/// tests use a fake. Everything above it is pure and unit-tested.
+#[async_trait]
+pub trait BridgeKernel: Sync {
+    /// The VLAN ids of bridge port `index`, sorted.
+    async fn link_vlans(&self, index: u32) -> Result<Vec<u16>, DriverError>;
+    /// Adds or deletes one tagged VLAN on port `index`.
+    async fn vlan_change(&self, index: u32, vid: u16, add: bool) -> Result<(), DriverError>;
+    /// Turns `vlan_filtering` (and the default PVID) of bridge `index` on or off.
+    async fn set_filtering(&self, index: u32, aware: bool) -> Result<(), DriverError>;
+}
+
 /// Makes bridge `link` VLAN-aware (no default PVID, so untagged ingress is
 /// dropped: the host frames are always C-tagged) or plain again, only when the
 /// live link differs.
 pub async fn reconcile_filtering(
-    handle: &Handle,
+    k: &dyn BridgeKernel,
     domain: &str,
     bridge: &str,
     link: &LinkMessage,
@@ -54,9 +67,7 @@ pub async fn reconcile_filtering(
     if observed_filtering(link) == (aware, want_pvid) {
         return Ok(());
     }
-    let msg = filtering_msg(link.header.index, aware);
-    // RTM_NEWLINK without CREATE: RTM_SETLINK (`link().set`) ignores IFLA_LINKINFO.
-    request(handle, RouteNetlinkMessage::NewLink(msg), false).await?;
+    k.set_filtering(link.header.index, aware).await?;
     info!(domain = %domain, bridge = %bridge, enabled = aware, "bridge vlan filtering applied");
     Ok(())
 }
@@ -107,17 +118,39 @@ async fn request(
     Ok(out)
 }
 
-/// The VLAN ids of bridge port `index`, sorted (`RTM_GETLINK` dump, `AF_BRIDGE`,
-/// `RTEXT_FILTER_BRVLAN`).
-// ponytail: one dump of every bridge port per call; a per-port GETLINK if a
-// box ever has thousands of bridge ports.
-pub async fn port_vlans(handle: &Handle, index: u32) -> Result<Vec<u16>, DriverError> {
+/// `RTM_GETLINK` dump request, `AF_BRIDGE`, `RTEXT_FILTER_BRVLAN`.
+fn dump_msg() -> LinkMessage {
     let mut msg = LinkMessage::default();
     msg.header.interface_family = AddressFamily::Bridge;
     msg.attributes
         .push(LinkAttribute::ExtMask(vec![LinkExtentMask::Brvlan]));
-    let links = request(handle, RouteNetlinkMessage::GetLink(msg), true).await?;
-    Ok(vlans_of(&links, index))
+    msg
+}
+
+#[async_trait]
+impl BridgeKernel for Handle {
+    // ponytail: one dump of every bridge port per call; a per-port GETLINK if a
+    // box ever has thousands of bridge ports.
+    async fn link_vlans(&self, index: u32) -> Result<Vec<u16>, DriverError> {
+        let links = request(self, RouteNetlinkMessage::GetLink(dump_msg()), true).await?;
+        Ok(vlans_of(&links, index))
+    }
+
+    async fn vlan_change(&self, index: u32, vid: u16, add: bool) -> Result<(), DriverError> {
+        let msg = change_msg(index, vid);
+        let msg = if add {
+            RouteNetlinkMessage::SetLink(msg)
+        } else {
+            RouteNetlinkMessage::DelLink(msg)
+        };
+        request(self, msg, false).await.map(drop)
+    }
+
+    async fn set_filtering(&self, index: u32, aware: bool) -> Result<(), DriverError> {
+        // RTM_NEWLINK without CREATE: RTM_SETLINK (`link().set`) ignores IFLA_LINKINFO.
+        let msg = RouteNetlinkMessage::NewLink(filtering_msg(index, aware));
+        request(self, msg, false).await.map(drop)
+    }
 }
 
 /// The sorted VLAN ids `links` (an `AF_BRIDGE` dump) report for port `index`.
@@ -156,21 +189,11 @@ fn change_msg(index: u32, vid: u16) -> LinkMessage {
     msg
 }
 
-async fn change(handle: &Handle, index: u32, vid: u16, add: bool) -> Result<(), DriverError> {
-    let msg = change_msg(index, vid);
-    let msg = if add {
-        RouteNetlinkMessage::SetLink(msg)
-    } else {
-        RouteNetlinkMessage::DelLink(msg)
-    };
-    request(handle, msg, false).await.map(drop)
-}
-
 /// Makes port `index`'s tagged VLAN table exactly `want` (plus the kernel's
 /// own VID 1), logs on change, then reads the table back (`bridge port vlans
 /// verified`, kernel truth) and warns on a mismatch.
 pub async fn reconcile_port_vlans(
-    handle: &Handle,
+    k: &dyn BridgeKernel,
     bridge: &str,
     port: &str,
     index: u32,
@@ -178,16 +201,16 @@ pub async fn reconcile_port_vlans(
 ) -> Result<(), DriverError> {
     let mut want = want.to_vec();
     want.sort_unstable();
-    let have = port_vlans(handle, index).await?;
+    let have = k.link_vlans(index).await?;
     let (add, del) = plan_port_vlans(&have, &want);
     if add.is_empty() && del.is_empty() {
         return Ok(());
     }
     for v in &add {
-        change(handle, index, *v, true).await?;
+        k.vlan_change(index, *v, true).await?;
     }
     for v in &del {
-        change(handle, index, *v, false).await?;
+        k.vlan_change(index, *v, false).await?;
     }
     if !add.is_empty() {
         info!(bridge = %bridge, port = %port, vlans = ?want, "bridge port vlans applied");
@@ -195,7 +218,8 @@ pub async fn reconcile_port_vlans(
     if !del.is_empty() {
         info!(bridge = %bridge, port = %port, vlans = ?del, "bridge port vlans removed");
     }
-    let now: Vec<u16> = port_vlans(handle, index)
+    let now: Vec<u16> = k
+        .link_vlans(index)
         .await?
         .into_iter()
         .filter(|v| *v != DEFAULT_PVID)
@@ -241,6 +265,105 @@ mod tests {
                 .collect(),
         ));
         l
+    }
+
+    use std::sync::Mutex;
+
+    /// A kernel with one port whose table starts as `vlans`.
+    struct Fake {
+        vlans: Mutex<Vec<u16>>,
+        filtering: Mutex<Vec<bool>>,
+        /// Ignore `vlan_change` (a kernel that refuses), to reach the warning.
+        stuck: bool,
+    }
+
+    #[async_trait]
+    impl BridgeKernel for Fake {
+        async fn link_vlans(&self, _: u32) -> Result<Vec<u16>, DriverError> {
+            let mut v = self.vlans.lock().unwrap().clone();
+            v.sort_unstable();
+            Ok(v)
+        }
+        async fn vlan_change(&self, _: u32, vid: u16, add: bool) -> Result<(), DriverError> {
+            if self.stuck {
+                return Ok(());
+            }
+            let mut v = self.vlans.lock().unwrap();
+            if add {
+                v.push(vid);
+            } else {
+                v.retain(|x| *x != vid);
+            }
+            Ok(())
+        }
+        async fn set_filtering(&self, _: u32, aware: bool) -> Result<(), DriverError> {
+            self.filtering.lock().unwrap().push(aware);
+            Ok(())
+        }
+    }
+
+    fn fake(vlans: &[u16], stuck: bool) -> Fake {
+        Fake {
+            vlans: Mutex::new(vlans.to_vec()),
+            filtering: Mutex::new(vec![]),
+            stuck,
+        }
+    }
+
+    #[tokio::test]
+    async fn port_vlans_converge_and_a_second_pass_changes_nothing() {
+        let k = fake(&[1, 300], false);
+        reconcile_port_vlans(&k, "br1", "eth0.1", 3, &[200, 100])
+            .await
+            .unwrap();
+        assert_eq!(*k.vlans.lock().unwrap(), [1, 100, 200]);
+        let before = k.vlans.lock().unwrap().clone();
+        reconcile_port_vlans(&k, "br1", "eth0.1", 3, &[100, 200])
+            .await
+            .unwrap();
+        assert_eq!(*k.vlans.lock().unwrap(), before);
+        // Back to none: extras go, the kernel's VID 1 stays.
+        reconcile_port_vlans(&k, "br1", "eth0.1", 3, &[])
+            .await
+            .unwrap();
+        assert_eq!(*k.vlans.lock().unwrap(), [1]);
+    }
+
+    #[tokio::test]
+    async fn a_refusing_kernel_is_reported_not_fatal() {
+        let k = fake(&[], true);
+        reconcile_port_vlans(&k, "br1", "p", 1, &[5]).await.unwrap();
+        assert!(k.vlans.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn filtering_is_written_only_when_the_live_bridge_differs() {
+        let k = fake(&[], false);
+        let mut link = LinkMessage::default();
+        link.header.index = 2;
+        reconcile_filtering(&k, "bd", "br1", &link, false)
+            .await
+            .unwrap();
+        assert!(k.filtering.lock().unwrap().is_empty());
+        reconcile_filtering(&k, "bd", "br1", &link, true)
+            .await
+            .unwrap();
+        assert_eq!(*k.filtering.lock().unwrap(), [true]);
+        let on = filtering_msg(2, true);
+        reconcile_filtering(&k, "bd", "br1", &on, true)
+            .await
+            .unwrap();
+        assert_eq!(k.filtering.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn dump_request_asks_for_bridge_vlans() {
+        let m = dump_msg();
+        assert_eq!(m.header.interface_family, AddressFamily::Bridge);
+        assert!(matches!(
+            m.attributes[0],
+            LinkAttribute::ExtMask(ref v) if v == &[LinkExtentMask::Brvlan]
+        ));
     }
 
     #[test]
