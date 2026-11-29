@@ -74,26 +74,26 @@ pub fn feeds(r: &WireRoute, to_tables: bool) -> bool {
 
 fn nlri_of(r: &WireRoute) -> EvpnNlri {
     match &r.key {
-        EvpnKey::Mac { rd, mac, .. } => EvpnNlri::MacIp {
+        EvpnKey::Mac { rd, tag, mac } => EvpnNlri::MacIp {
             rd: *rd,
             esi: r.esi,
-            tag: 0,
+            tag: *tag,
             mac: *mac,
             ip: None,
             labels: vec![r.vni],
         },
-        EvpnKey::MacIp { rd, mac, ip, .. } => EvpnNlri::MacIp {
+        EvpnKey::MacIp { rd, tag, mac, ip } => EvpnNlri::MacIp {
             rd: *rd,
             esi: r.esi,
-            tag: 0,
+            tag: *tag,
             mac: *mac,
             ip: Some(*ip),
             // RFC 9135 §5.1: Label2 is the IP-VRF's L3 VNI (symmetric IRB).
             labels: std::iter::once(r.vni).chain(r.l3_vni).collect(),
         },
-        EvpnKey::Imet { rd, origin, .. } => EvpnNlri::InclusiveMulticast {
+        EvpnKey::Imet { rd, tag, origin } => EvpnNlri::InclusiveMulticast {
             rd: *rd,
-            tag: 0,
+            tag: *tag,
             origin: *origin,
         },
         EvpnKey::EthernetSegment { rd, esi, origin } => EvpnNlri::EthernetSegment {
@@ -260,19 +260,19 @@ impl BgpRib {
     /// `mac_mobility::MacMobility`). A route with no `(VNI, MAC)` identity
     /// (only Type-2 has one) passes through unchanged, always announced.
     fn with_local_mobility(&mut self, mut r: WireRoute, now: Instant) -> (WireRoute, bool) {
-        let Some((vni, mac, esi)) = super::evpn_mac_key(&nlri_of(&r)) else {
+        let Some((vni, tag, mac, esi)) = super::evpn_mac_key(&nlri_of(&r)) else {
             return (r, true);
         };
-        let seq = self.mac_mobility.local_seq(vni, mac, r.next_hop, esi);
+        let seq = self.mac_mobility.local_seq(vni, tag, mac, r.next_hop, esi);
         r.ext_communities
             .retain(|c| nos_proto::evpn_id::parse_mac_mobility(*c).is_none());
         r.ext_communities
             .push(nos_proto::evpn_id::mac_mobility_ext(seq, false));
         let wins = self
             .mac_mobility
-            .candidate(vni, mac, r.next_hop, esi, seq, false, now);
+            .candidate(vni, tag, mac, r.next_hop, esi, seq, false, now);
         if !wins {
-            warn!(vni, mac = %format_mac(mac), "local mac not advertised: mobility frozen");
+            warn!(vni, tag, mac = %format_mac(mac), "local mac not advertised: mobility frozen");
         }
         (r, wins)
     }
@@ -286,21 +286,22 @@ impl BgpRib {
     /// (the same multi-homed segment) is never withdrawn. The MAC stays known to `nos-fdbd`'s own local-MAC
     /// bookkeeping; a later fresh push (a real local re-learn) picks a new,
     /// higher sequence and reclaims it via `apply_evpn_local`.
-    pub(super) fn mac_mobility_recheck(&mut self, vni: u32, mac: [u8; 6]) {
+    pub(super) fn mac_mobility_recheck(&mut self, vni: u32, tag: u32, mac: [u8; 6]) {
         let stale: Vec<WireRoute> = self
             .evpn_local
             .values()
             .flat_map(HashMap::values)
             .filter(|r| {
-                super::evpn_mac_key(&nlri_of(r)).is_some_and(|(v, m, esi)| {
-                    (v, m) == (vni, mac) && !self.mac_mobility.holds(vni, mac, r.next_hop, esi)
+                super::evpn_mac_key(&nlri_of(r)).is_some_and(|(v, t, m, esi)| {
+                    (v, t, m) == (vni, tag, mac)
+                        && !self.mac_mobility.holds(vni, tag, mac, r.next_hop, esi)
                 })
             })
             .cloned()
             .collect();
         for r in stale {
             self.withdraw_evpn(&nlri_of(&r));
-            warn!(vni, mac = %format_mac(mac), "local mac mobility lost: remote advertisement now wins");
+            warn!(vni, tag, mac = %format_mac(mac), "local mac mobility lost: remote advertisement now wins");
         }
     }
 
@@ -408,8 +409,11 @@ impl BgpRib {
     /// and `rib_evpn_push_snapshot` split it per consumer.
     pub fn evpn_push_snapshot(&self) -> HashMap<EvpnKey, WireRoute> {
         let held = |nlri: &EvpnNlri, next_hop: IpAddr| {
-            super::evpn_mac_key(nlri).map(|(vni, mac, esi)| {
-                ((vni, mac), self.mac_mobility.holds(vni, mac, next_hop, esi))
+            super::evpn_mac_key(nlri).map(|(vni, tag, mac, esi)| {
+                (
+                    (vni, tag, mac),
+                    self.mac_mobility.holds(vni, tag, mac, next_hop, esi),
+                )
             })
         };
         // RFC 7432 §15: only a PE holding a Type-2's (VNI, MAC) reaches
@@ -418,7 +422,7 @@ impl BgpRib {
         // here — and of a multi-homed segment's PEs, only the lowest VTEP.
         // RFC 8326: among holders, the highest LOCAL_PREF first (a drained
         // PE's copies carry 0), then the lowest VTEP. Mobility decides first.
-        let mut chosen: HashMap<(u32, [u8; 6]), (Reverse<u32>, IpAddr)> = HashMap::new();
+        let mut chosen: HashMap<(u32, u32, [u8; 6]), (Reverse<u32>, IpAddr)> = HashMap::new();
         // Type-5 has no mobility: a copy below the best LOCAL_PREF for its
         // (prefix, label) is withheld, a lone copy stays.
         let mut best_t5: HashMap<(IpNet, u32), u32> = HashMap::new();
@@ -451,6 +455,7 @@ impl BgpRib {
                 EvpnNlri::MacIp {
                     rd,
                     esi,
+                    tag,
                     mac,
                     ip,
                     labels,
@@ -461,22 +466,22 @@ impl BgpRib {
                             rd: *rd,
                             mac: *mac,
                             ip: *ip,
-                            tag: 0,
+                            tag: *tag,
                         },
                         None => EvpnKey::Mac {
                             rd: *rd,
                             mac: *mac,
-                            tag: 0,
+                            tag: *tag,
                         },
                     },
                     labels.first().copied().unwrap_or(0),
                     *esi,
                 ),
-                EvpnNlri::InclusiveMulticast { rd, origin, .. } => (
+                EvpnNlri::InclusiveMulticast { rd, tag, origin } => (
                     EvpnKey::Imet {
                         rd: *rd,
                         origin: *origin,
-                        tag: 0,
+                        tag: *tag,
                     },
                     route.pmsi_vni.unwrap_or(0),
                     [0; 10],
