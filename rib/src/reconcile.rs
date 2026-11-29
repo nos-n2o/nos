@@ -785,7 +785,18 @@ fn connected_entries(
     let addressed = interfaces
         .iter()
         .flat_map(|i| {
-            std::iter::once::<Group>((&i.routing_table, &i.addresses, &i.link)).chain(
+            std::iter::once::<Group>((
+                &i.routing_table,
+                &i.addresses,
+                // A loopback's `link` names the config object, not a kernel
+                // device (reads `absent`): a dummy device never loses carrier.
+                if i.name.starts_with(nos_proto::LOOPBACK_PREFIX) {
+                    &NO_LINK
+                } else {
+                    &i.link
+                },
+            ))
+            .chain(
                 i.subinterfaces
                     .iter()
                     .map(|s| (&s.routing_table, &s.addresses, &s.link)),
@@ -1283,7 +1294,7 @@ mod tests {
     #[test]
     fn connected_entries_drop_a_down_link_and_report_its_prefix() {
         let mut lo = iface("loopback-rt1", (&["203.0.113.1/32"], Some("rt1")), &[]);
-        lo.link = Some(down());
+        lo.link = Some(down()); // ignored: not a kernel device name
         let mut eth = iface(
             "eth0",
             (&[], None),
@@ -1315,10 +1326,10 @@ mod tests {
         }];
         let (entries, down) = connected_entries("rt1", &[lo, eth], &aggregates, &[]);
         let kept: Vec<String> = entries.iter().map(|e| e.prefix.to_string()).collect();
-        assert_eq!(kept, ["10.50.0.0/24"]);
+        assert_eq!(kept, ["203.0.113.1/32", "10.50.0.0/24"]);
         let mut d: Vec<String> = down.iter().map(ToString::to_string).collect();
         d.sort();
-        assert_eq!(d, ["192.0.2.0/24", "198.51.100.0/29", "203.0.113.1/32"]);
+        assert_eq!(d, ["192.0.2.0/24", "198.51.100.0/29"]);
     }
 
     #[test]

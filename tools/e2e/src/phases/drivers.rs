@@ -7616,14 +7616,22 @@ pub async fn connected_oper(w: &mut World) -> anyhow::Result<()> {
     let installed = format!("added route prefix={OPER_PREFIX} ");
     let res: anyhow::Result<()> = async {
         let (learned_base, install_base) = (b.count(&learned), a.count(&installed));
-        a.provision(&[
+        a.provision_flags(&strings(&[
             "--interface",
             "eth1",
             "--address",
             IFACE_ETH1_V4_A,
+            "--asn",
+            &A.asn.to_string(),
+            "--router-id",
+            A.rid,
+            "--remote-as",
+            &A.remote_as.to_string(),
+            "--peer",
+            A.peer_ip.s(),
             "--redistribute-connected",
             "bgp",
-        ])
+        ]))
         .await?;
         w.set_link("router-b", "eth1", true).await?;
         a.wait_connected(OPER_PREFIX).await?;
@@ -7652,8 +7660,8 @@ pub async fn connected_oper(w: &mut World) -> anyhow::Result<()> {
         Ok(())
     }
     .await;
-    let _ = a.provision(&["--redistribute"]).await;
-    let _ = a.provision(&["--delete-interfaces", "eth1"]).await;
+    let _ = a.provision(&super::bgp::redistribute()).await;
+    let _ = a.provision(&["--delete-interface", "eth1"]).await;
     w.unlink_veths().await;
     res?;
     a.established().await
