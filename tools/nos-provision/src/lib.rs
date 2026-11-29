@@ -1075,6 +1075,26 @@ pub struct Args {
     #[arg(long)]
     pub evpn_neigh_suppress: Option<bool>,
 
+    /// `igmp-snooping` on `--broadcast-domain`.
+    #[arg(long)]
+    pub igmp_snooping: Option<bool>,
+
+    /// `mld-snooping` on `--broadcast-domain`.
+    #[arg(long)]
+    pub mld_snooping: Option<bool>,
+
+    /// `multicast-querier` on `--broadcast-domain`.
+    #[arg(long)]
+    pub multicast_querier: Option<bool>,
+
+    /// `igmp-version` on `--broadcast-domain`; `0` clears it.
+    #[arg(long)]
+    pub igmp_version: Option<u8>,
+
+    /// `mld-version` on `--broadcast-domain`; `0` clears it.
+    #[arg(long)]
+    pub mld_version: Option<u8>,
+
     /// `max-remote-macs` on `--broadcast-domain`: the ceiling, `0` clears it.
     #[arg(long)]
     pub evpn_max_remote_macs: Option<u32>,
@@ -2177,6 +2197,74 @@ fn parse_user(s: &str) -> Result<(String, String), String> {
     s.split_once('=')
         .map(|(n, p)| (n.to_string(), p.to_string()))
         .ok_or_else(|| "expected <name>=<password>".to_string())
+}
+
+/// The bridge multicast flags -> `BroadcastDomainOp`s on `--broadcast-domain`
+/// (ensured when any is given). Order matters: a version needs its snooping
+/// flag at commit, so versions are cleared first and set last.
+fn mcast_ops(args: &Args) -> Vec<ConfigOp> {
+    let name = || args.broadcast_domain.clone();
+    let op = |o| ConfigOp::BroadcastDomain(o);
+    let ver = |v: u8| (v > 0).then_some(v);
+    let mut ops = Vec::new();
+    if args.igmp_snooping.is_none()
+        && args.mld_snooping.is_none()
+        && args.multicast_querier.is_none()
+        && args.igmp_version.is_none()
+        && args.mld_version.is_none()
+    {
+        return ops;
+    }
+    ops.push(op(BroadcastDomainOp::Ensure { name: name() }));
+    if args.igmp_version == Some(0) {
+        ops.push(op(BroadcastDomainOp::SetIgmpVersion {
+            name: name(),
+            version: None,
+        }));
+    }
+    if args.mld_version == Some(0) {
+        ops.push(op(BroadcastDomainOp::SetMldVersion {
+            name: name(),
+            version: None,
+        }));
+    }
+    if let Some(enabled) = args.multicast_querier.filter(|e| !e) {
+        ops.push(op(BroadcastDomainOp::SetMulticastQuerier {
+            name: name(),
+            enabled,
+        }));
+    }
+    if let Some(enabled) = args.igmp_snooping {
+        ops.push(op(BroadcastDomainOp::SetIgmpSnooping {
+            name: name(),
+            enabled,
+        }));
+    }
+    if let Some(enabled) = args.mld_snooping {
+        ops.push(op(BroadcastDomainOp::SetMldSnooping {
+            name: name(),
+            enabled,
+        }));
+    }
+    if let Some(enabled) = args.multicast_querier.filter(|e| *e) {
+        ops.push(op(BroadcastDomainOp::SetMulticastQuerier {
+            name: name(),
+            enabled,
+        }));
+    }
+    if let Some(version) = args.igmp_version.and_then(ver) {
+        ops.push(op(BroadcastDomainOp::SetIgmpVersion {
+            name: name(),
+            version: Some(version),
+        }));
+    }
+    if let Some(version) = args.mld_version.and_then(ver) {
+        ops.push(op(BroadcastDomainOp::SetMldVersion {
+            name: name(),
+            version: Some(version),
+        }));
+    }
+    ops
 }
 
 /// The `--evpn-*` flags -> `BroadcastDomainOp`s on `--broadcast-domain`.
@@ -4411,6 +4499,7 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
     }
 
     ops.extend(evpn_ops(args)?);
+    ops.extend(mcast_ops(args));
     ops.extend(l3vni_ops(args)?);
     ops.extend(vpn_ops(args));
     ops.extend(distance_ops(args));
@@ -9189,6 +9278,32 @@ mod tests {
         ] {
             shows(&o, m);
         }
+        let m = ops(&[
+            "--broadcast-domain",
+            "bd1",
+            "--igmp-snooping",
+            "true",
+            "--multicast-querier",
+            "true",
+            "--igmp-version",
+            "3",
+        ])
+        .unwrap();
+        for k in ["SetIgmpSnooping", "SetMulticastQuerier", "SetIgmpVersion"] {
+            shows(&m, k);
+        }
+        let off = ops(&[
+            "--broadcast-domain",
+            "bd1",
+            "--igmp-snooping",
+            "false",
+            "--multicast-querier",
+            "false",
+            "--igmp-version",
+            "0",
+        ])
+        .unwrap();
+        shows(&off, "SetIgmpVersion");
         let cleared = ops(&[
             "--evpn-clear",
             "--evpn-rt-import",

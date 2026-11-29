@@ -164,6 +164,69 @@ pub struct BroadcastDomain {
     #[cli(topic = BroadcastDomainStpForwardDelay, words = "stp-forward-delay")]
     /// Forward Delay in seconds for this domain's bridge; `None` uses the spanning-tree default.
     pub stp_forward_delay: Option<u8>,
+
+    /// IGMP snooping on the domain's bridge. The kernel has one snooping
+    /// flag for both families, so it is on when either this or `mld_snooping`
+    /// is. Off by default (written 0 on the bridge).
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = BroadcastDomainIgmpSnooping, words = "igmp-snooping")]
+    pub igmp_snooping: bool,
+
+    /// MLD snooping on the domain's bridge; see `igmp_snooping`.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = BroadcastDomainMldSnooping, words = "mld-snooping")]
+    pub mld_snooping: bool,
+
+    /// The bridge sends IGMP/MLD queries itself. Requires a snooping flag.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = BroadcastDomainMulticastQuerier, words = "multicast-querier")]
+    pub multicast_querier: bool,
+
+    /// IGMP version (2 or 3); `None` is the kernel default 2. Requires `igmp_snooping`.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = BroadcastDomainIgmpVersion, words = "igmp-version")]
+    pub igmp_version: Option<u8>,
+
+    /// MLD version (1 or 2); `None` is the kernel default 1. Requires `mld_snooping`.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = BroadcastDomainMldVersion, words = "mld-version")]
+    pub mld_version: Option<u8>,
+}
+
+/// Bridge multicast knobs: a version needs its family's snooping flag and a
+/// value the kernel accepts; the querier needs either flag.
+fn valid_domain_mcast(d: &BroadcastDomain) -> garde::Result {
+    let err = |m: &str| {
+        Err(garde::Error::new(format!(
+            "broadcast domain {}: {m}",
+            d.name
+        )))
+    };
+    if let Some(v) = d.igmp_version {
+        if !matches!(v, 2 | 3) {
+            return err("igmp-version must be 2 or 3");
+        }
+        if !d.igmp_snooping {
+            return err("igmp-version requires igmp-snooping");
+        }
+    }
+    if let Some(v) = d.mld_version {
+        if !matches!(v, 1 | 2) {
+            return err("mld-version must be 1 or 2");
+        }
+        if !d.mld_snooping {
+            return err("mld-version requires mld-snooping");
+        }
+    }
+    if d.multicast_querier && !(d.igmp_snooping || d.mld_snooping) {
+        return err("multicast-querier requires igmp-snooping or mld-snooping");
+    }
+    Ok(())
 }
 
 fn valid_vni(vni: Option<u32>) -> garde::Result {
@@ -263,6 +326,7 @@ pub(crate) fn valid_broadcast_domains(domains: &[BroadcastDomain], ctx: &Config)
                 "rd, route-targets, vtep-source, redistribute, neigh-suppress and max-remote-macs require a vni on the same broadcast domain",
             ));
         }
+        valid_domain_mcast(d)?;
         if d.mac_redistribute.is_some() && (d.rd.is_none() || d.vtep_source.is_none()) {
             return Err(garde::Error::new(
                 "redistribute mac requires an rd and a vtep-source on the same broadcast domain",
@@ -390,6 +454,11 @@ mod tests {
             stp_hello_time: None,
             stp_max_age: None,
             stp_forward_delay: None,
+            igmp_snooping: false,
+            mld_snooping: false,
+            multicast_querier: false,
+            igmp_version: None,
+            mld_version: None,
         }
     }
 
@@ -795,5 +864,35 @@ mod tests {
             false
         ));
         assert!(!ok(&|d| d.stp_hello_time = Some(10), false));
+    }
+
+    #[test]
+    fn multicast_knobs_are_checked() {
+        let ok = |f: &dyn Fn(&mut BroadcastDomain)| {
+            let mut d = domain("bd1");
+            f(&mut d);
+            config_with(vec![d], vec![]).validate().is_ok()
+        };
+        assert!(ok(&|_| {}));
+        assert!(ok(&|d| {
+            d.igmp_snooping = true;
+            d.igmp_version = Some(3);
+            d.multicast_querier = true;
+        }));
+        assert!(ok(&|d| {
+            d.mld_snooping = true;
+            d.mld_version = Some(2);
+        }));
+        assert!(!ok(&|d| d.igmp_version = Some(3)));
+        assert!(!ok(&|d| {
+            d.igmp_snooping = true;
+            d.igmp_version = Some(1);
+        }));
+        assert!(!ok(&|d| d.mld_version = Some(1)));
+        assert!(!ok(&|d| {
+            d.mld_snooping = true;
+            d.mld_version = Some(3);
+        }));
+        assert!(!ok(&|d| d.multicast_querier = true));
     }
 }

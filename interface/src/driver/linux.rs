@@ -1536,6 +1536,8 @@ impl InterfaceDriver for LinuxInterfaceDriver {
             desired.vlan_aware,
         )
         .await?;
+        super::bridge_mcast::reconcile_mcast(&self.handle, desired, &ifname, link.header.index)
+            .await;
         self.reconcile_addresses(&ifname, link.header.index, &desired.addresses, true)
             .await?;
         let vrf_ifname = self.vrf_lookup(desired.routing_table.as_deref()).await;

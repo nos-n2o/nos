@@ -271,6 +271,16 @@ InterfaceL3Urpf,
     BroadcastDomainConnectedRedistribute,
     /// `BroadcastDomain.neigh_suppress`
     BroadcastDomainNeighSuppress,
+    /// `BroadcastDomain.igmp_snooping`
+    BroadcastDomainIgmpSnooping,
+    /// `BroadcastDomain.mld_snooping`
+    BroadcastDomainMldSnooping,
+    /// `BroadcastDomain.multicast_querier`
+    BroadcastDomainMulticastQuerier,
+    /// `BroadcastDomain.igmp_version`
+    BroadcastDomainIgmpVersion,
+    /// `BroadcastDomain.mld_version`
+    BroadcastDomainMldVersion,
     /// `BroadcastDomain.max_remote_macs`
     BroadcastDomainMaxRemoteMacs,
     /// `Config.switching_profiles`
