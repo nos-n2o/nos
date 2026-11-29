@@ -3038,7 +3038,7 @@ pub async fn stp_failsafe(w: &mut World) -> anyhow::Result<()> {
 }
 
 /// `GET /v1/spanning-tree` (#328).
-async fn stp_summary(r: &Router) -> anyhow::Result<nos_proto::StpSummary> {
+pub(super) async fn stp_summary(r: &Router) -> anyhow::Result<nos_proto::StpSummary> {
     let body = r
         .rest_expect(Method::GET, "/v1/spanning-tree", None, 200)
         .await?;
@@ -3722,7 +3722,7 @@ pub async fn stp_protections(w: &mut World) -> anyhow::Result<()> {
 }
 
 /// `GET /v1/spanning-tree/instance/<id>`.
-async fn mst_instance(r: &Router, id: u16) -> anyhow::Result<nos_proto::StpInstance> {
+pub(super) async fn mst_instance(r: &Router, id: u16) -> anyhow::Result<nos_proto::StpInstance> {
     let body = r
         .rest_expect(
             Method::GET,
@@ -3736,7 +3736,7 @@ async fn mst_instance(r: &Router, id: u16) -> anyhow::Result<nos_proto::StpInsta
 
 /// Polls instance `id` on `r` until `want` holds twice in a row (a state that
 /// merely passes through is not settled).
-async fn mst_wait(
+pub(super) async fn mst_wait(
     r: &Router,
     id: u16,
     secs: u64,
@@ -3765,7 +3765,7 @@ async fn mst_wait(
 }
 
 /// `GET /v1/spanning-tree/mst-config`.
-async fn mst_config(r: &Router) -> anyhow::Result<nos_proto::StpMst> {
+pub(super) async fn mst_config(r: &Router) -> anyhow::Result<nos_proto::StpMst> {
     let body = r
         .rest_expect(Method::GET, "/v1/spanning-tree/mst-config", None, 200)
         .await?;
@@ -3784,7 +3784,12 @@ fn kernel_port_state(r: &Router, link: &str) -> Option<String> {
 }
 
 /// Waits until `link` is blocked (`blocked`) or forwarding on `r`.
-async fn kernel_wait(r: &Router, link: &str, blocked: bool, secs: u64) -> anyhow::Result<()> {
+pub(super) async fn kernel_wait(
+    r: &Router,
+    link: &str,
+    blocked: bool,
+    secs: u64,
+) -> anyhow::Result<()> {
     let mut last = None;
     for _ in 0..secs {
         last = kernel_port_state(r, link);

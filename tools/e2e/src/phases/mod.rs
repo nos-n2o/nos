@@ -14,6 +14,7 @@ mod pki;
 mod redistribute;
 mod restconf;
 mod ssh;
+mod stp_interop;
 
 use anyhow::bail;
 
@@ -125,6 +126,7 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "stp-protections" => drivers::stp_protections(w).await,
         "stp-mstp" => drivers::stp_mstp(w).await,
         "stp-pvst" => drivers::stp_pvst(w).await,
+        "stp-mstp-interop" => stp_interop::stp_mstp_interop(w).await,
         "stp" => drivers::stp(w).await,
         "svi" => drivers::svi(w).await,
         "routed-subinterface" => drivers::routed_subinterface(w).await,
@@ -270,6 +272,7 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "stp-protections",
             "stp-mstp",
             "stp-pvst",
+            "stp-mstp-interop",
             "svi",
             "routed-subinterface",
             "source-address",
@@ -480,6 +483,7 @@ pub const ALL: &[&str] = &[
     "stp-protections",
     "stp-mstp",
     "stp-pvst",
+    "stp-mstp-interop",
     "svi",
     "routed-subinterface",
     "source-address",
