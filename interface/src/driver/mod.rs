@@ -18,6 +18,7 @@ pub mod ownership;
 pub mod port_aggregate_registry;
 pub mod rib_client;
 pub mod steering;
+pub mod sysctl;
 
 use async_trait::async_trait;
 use thiserror::Error;
@@ -166,6 +167,12 @@ pub trait InterfaceDriver: Send + Sync {
     /// (an unconfigured value the operator wrote is left alone). A device
     /// without an MPLS conf directory is skipped (warned when `enabled`).
     async fn set_mpls_input(&self, name: &str, enabled: bool) -> Result<(), DriverError>;
+
+    /// Makes the `net.ipv{4,6}.conf.*` L3 knobs of every L3 link match
+    /// `desired` (all configured interfaces; the driver skips L2 members and
+    /// resolves kernel device names like `apply`), restoring what a link that
+    /// left `desired` had (#1536). Called once per resync after every `apply`.
+    async fn apply_l3_settings(&self, desired: &[&InterfaceState]) -> Result<(), DriverError>;
 
     /// Observed kernel `IFLA_MTU` of `kernel_interface` (a bridge): a pure
     /// read; the kernel derives it from the bridge's ports. `None` = not

@@ -42,6 +42,7 @@ async fn sample_interfaces() -> Interfaces {
                 lldp_receive: false,
                 lldp_destination: nos_proto::LldpDestination::default(),
                 subinterfaces: vec![nos_proto::Subinterface {
+                    l3: nos_proto::L3Settings::default(),
                     ra_profile: None,
                     mtu: None,
                     acl_in: None,
@@ -131,6 +132,9 @@ impl InterfaceDriver for RecordingDriver {
         NoopInterfaceDriver.remove_port_aggregate(n).await
     }
     async fn set_mpls_input(&self, _name: &str, _enabled: bool) -> Result<(), DriverError> {
+        Ok(())
+    }
+    async fn apply_l3_settings(&self, _desired: &[&InterfaceState]) -> Result<(), DriverError> {
         Ok(())
     }
 

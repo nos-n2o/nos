@@ -49,6 +49,11 @@ services:
     # interfaced, bgpd, ...) loses its capabilities, nos-watchdogd's
     # cap_setuid/cap_setgid/cap_chown included. The daemons set NO_NEW_PRIVS on
     # themselves through `nos-sandbox-exec` (#1211), which keeps their file caps.
+    # `systempaths=unconfined` unmasks /proc/sys (read-only by default) so
+    # `nos-interfaced` can write `net.ipv{4,6}.conf.*` (#1536). The container
+    # keeps its own network namespace: only its own sysctls are reachable.
+    security_opt:
+      - systempaths=unconfined
     # `kernel.yama.ptrace_scope=2` is a host
     # sysctl (not settable here); see docs/architecture/ipc-security.md.
     volumes:

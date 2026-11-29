@@ -132,6 +132,14 @@ impl InterfaceDriver for NoopInterfaceDriver {
         Ok(())
     }
 
+    async fn apply_l3_settings(&self, desired: &[&InterfaceState]) -> Result<(), DriverError> {
+        debug!(
+            interfaces = desired.len(),
+            "would apply l3 sysctls (noop driver — no OS effect)"
+        );
+        Ok(())
+    }
+
     fn watch_links(&self) -> LinkWatch {
         LinkWatch {
             observed: false,
