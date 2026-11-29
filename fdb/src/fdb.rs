@@ -3059,6 +3059,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn esi_change_withdraws_old_routes_first() {
+        let fdb = Fdb::new(
+            "bd1".to_string(),
+            Arc::new(Recorder::default()),
+            Duration::ZERO,
+        );
+        let mut rx = fdb.subscribe();
+        fdb.set_ready(Some(ready_with_segment())).await;
+        fdb.refresh_local().await;
+        let esis = |t: &EvpnTarget| -> Vec<Esi> {
+            t.routes
+                .values()
+                .filter_map(|r| match &r.key {
+                    EvpnKey::EthernetSegment { esi, .. } => Some(*esi),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(esis(&rx.borrow_and_update().clone()), [ESI]);
+        // The derived ESI changes: the old segment's routes go, the new one's come.
+        let new: Esi = [1; 10];
+        let mut r = ready_with_segment();
+        r.es_ports[0].esi = new;
+        fdb.set_ready(Some(r)).await;
+        fdb.refresh_local().await;
+        let t = rx.borrow_and_update().clone();
+        assert_eq!(esis(&t), [new]);
+        assert!(t.routes.values().all(|r| r.esi != ESI));
+        // The partner is gone: no segment left, no Type-4 nor per-ES A-D.
+        fdb.set_ready(Some(ready())).await;
+        fdb.refresh_local().await;
+        let t = rx.borrow_and_update().clone();
+        assert_eq!(esis(&t), Vec::<Esi>::new());
+        assert!(!t
+            .routes
+            .values()
+            .any(|r| matches!(r.key, EvpnKey::EthernetAd { .. }) && r.esi != [0; 10]));
+    }
+
+    #[tokio::test]
     async fn macs_behind_a_segment_port_carry_its_esi_and_a_type4_is_originated() {
         let fdb = Fdb::new(
             "bd1".to_string(),

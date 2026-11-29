@@ -252,6 +252,17 @@ $C -X PUT -H 'Content-Type: application/json' -d '"sp-evpn"' \
 
 Router-b gets the same configuration with the same ESI. The ESI is ten colon-separated hexadecimal bytes, not all zero, and unique per router: two port aggregates on one router cannot share it. The port aggregate can be static (`xor`) or LACP; with LACP, give both routers the same `lacp-system-id` so the CE sees one partner and bundles its links across them (see the port aggregation guide).
 
+**Derive the ESI from LACP (`esi-auto`).** On an LACP port aggregate, `set esi-auto` (instead of `esi`) takes the ESI from the CE's LACP partner, as RFC 7432 section 5 describes for a type 1 ESI: `01:<partner system id>:<partner key>:00`.
+
+```
+lab-1(es/port-aggregate:bond1)> set esi-auto true
+```
+
+- Every router that bundles the same CE derives the same ESI, with no manual coordination, **only if** the CE puts its links to all the routers in ONE LAG (same system id and key). A CE with one LAG per router (different keys) needs the explicit `esi`.
+- The ES-Import route target follows the derived ESI as with a manual one.
+- While no partner is known, the aggregate is a plain port: no Type-1, Type-2 or Type-4 route is advertised for it, and the log says `esi-auto waiting for lacp partner aggregate=<name>` once.
+- When the partner goes, `nos-lacpd` keeps the ESI for 30 s, then withdraws it: the segment routes are withdrawn and the aggregate waits again. A new ESI withdraws the routes of the old one before the new ones are advertised.
+
 With the segment configured, `show fdb` lists it on each router, with its bond and its state:
 
 ```
