@@ -4,7 +4,7 @@ use anyhow::Context;
 use clap::Parser;
 use nos_daemon::{bootstrap, watchdog};
 use nos_lacp::interface_client::LacpPush;
-use nos_lacp::{interface_client, link_client, reconcile, server};
+use nos_lacp::{bfd_client, interface_client, link_client, reconcile, server};
 use nos_proto::{ServiceRef, DEFAULT_LOG_SOCKET, DEFAULT_WATCHDOG_SOCKET};
 use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::{mpsc, watch};
@@ -60,7 +60,15 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     };
 
-    let (push_tx, push_rx) = mpsc::channel::<LacpPush>(16);
+    let (push_tx, route_rx) = mpsc::channel::<LacpPush>(16);
+    let (push_if_tx, push_rx) = mpsc::channel::<LacpPush>(16);
+    let (bfd_tx, bfd_rx) = mpsc::channel(16);
+    let route_task = tokio::spawn(bfd_client::route(route_rx, push_if_tx, bfd_tx));
+    let bfd_client_task = tokio::spawn(bfd_client::run(
+        args.watchdog_socket.clone(),
+        bfd_rx,
+        shutdown_rx.clone(),
+    ));
 
     let (links_tx, links_rx) = watch::channel(link_client::LinkTable::default());
     let link_client_task = tokio::spawn(link_client::run(
@@ -99,6 +107,9 @@ async fn main() -> anyhow::Result<()> {
     if let Err(e) = interface_client_task.await {
         warn!(error = %e, "interface_client task ended abnormally");
     }
+
+    let _ = route_task.await;
+    let _ = bfd_client_task.await;
 
     info!("shutting down");
     Ok(())

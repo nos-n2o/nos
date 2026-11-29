@@ -85,7 +85,9 @@ fn key_of(req: &BfdRequest) -> Option<SessionKey> {
             multihop: *multihop,
         }),
         BfdRequest::Deregister { key } => Some(key.clone()),
-        BfdRequest::GetSessions { .. } | BfdRequest::GetReflector => None,
+        BfdRequest::GetSessions { .. }
+        | BfdRequest::GetReflector
+        | BfdRequest::PushLacpMembers { .. } => None,
     }
 }
 
@@ -97,6 +99,7 @@ fn client_label(role: Role) -> &'static str {
         Role::Bgpd => "bgp",
         Role::Ospfd => "ospf",
         Role::Ospfv3d => "ospfv3",
+        Role::Lacpd => "lacp",
         _ => "other",
     }
 }
@@ -140,6 +143,9 @@ async fn handle_connection(stream: Stream, role: Role, name: &str, manager: Arc<
                             break;
                         }
                     }
+                    BfdRequest::PushLacpMembers { aggregate, members } => {
+                        manager.micro_lacp_set(client, aggregate, members);
+                    }
                     BfdRequest::GetReflector => {
                         if writer.send(BfdEvent::Reflector(manager.reflector().view())).await.is_err() {
                             break;
@@ -157,6 +163,7 @@ async fn handle_connection(stream: Stream, role: Role, name: &str, manager: Arc<
     for f in forwarders.into_values() {
         f.abort();
     }
+    manager.micro_lacp_clear(client);
     manager.drop_client(client);
 }
 
@@ -358,6 +365,63 @@ mod tests {
         })
         .await
         .expect("connection drop released the sessions");
+    }
+
+    fn push(members: &[&str]) -> BfdRequest {
+        BfdRequest::PushLacpMembers {
+            aggregate: "bond0".into(),
+            members: members.iter().map(|m| (*m).into()).collect(),
+        }
+    }
+
+    #[tokio::test]
+    async fn lacpd_push_sets_micro_members_and_disconnect_clears() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("bfd.sock");
+        let (m, _, _) = mgr(false);
+        let id = nos_pki::testing::shared().identity("bfdd", "");
+        let _server = start(&path, m.clone(), &id).unwrap();
+
+        let (r, mut w) = connect(&path, "lacpd").await;
+        w.send(push(&["eth2", "eth1"])).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), m.micro_lacp_changed())
+            .await
+            .expect("push did not wake the micro loop");
+        let sets = m.micro_lacp_sets();
+        assert_eq!(sets["bond0"].len(), 2);
+        assert!(sets["bond0"].contains("eth1"));
+        // The lacpd connection drops: fail closed.
+        drop((r, w));
+        tokio::time::timeout(Duration::from_secs(5), m.micro_lacp_changed())
+            .await
+            .expect("disconnect did not wake the micro loop");
+        assert!(m.micro_lacp_sets().is_empty());
+    }
+
+    #[tokio::test]
+    async fn only_the_owning_connection_clears_a_set() {
+        let (m, _, _) = mgr(false);
+        m.micro_lacp_set(1, "bond0", &["eth1".into()]);
+        // The reconnected lacpd (2) resends before the old EOF (1) is seen.
+        m.micro_lacp_set(2, "bond0", &["eth1".into()]);
+        m.micro_lacp_clear(1);
+        assert_eq!(m.micro_lacp_sets().len(), 1);
+        m.micro_lacp_clear(2);
+        assert!(m.micro_lacp_sets().is_empty());
+    }
+
+    #[tokio::test]
+    async fn push_from_another_role_drops_the_connection() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("bfd.sock");
+        let (m, _, _) = mgr(false);
+        let id = nos_pki::testing::shared().identity("bfdd", "");
+        let _server = start(&path, m.clone(), &id).unwrap();
+
+        let (mut r, mut w) = connect(&path, "bgpd").await;
+        w.send(push(&["eth1"])).await.unwrap();
+        assert!(next(&mut r).await.is_none());
+        assert!(m.micro_lacp_sets().is_empty());
     }
 
     #[tokio::test]

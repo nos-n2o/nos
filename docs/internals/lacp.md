@@ -152,3 +152,8 @@ Real two-container verification (see [docs/e2e-phases.md](../docs/e2e-phases.md)
 - Logs: `lacp conversation steering installed aggregate=<a> conversations=<n> links=<m> discard_wrong=<b>` and `lacp conversation steering removed aggregate=<a>`, on change only. Counters: `steering` on `PortAggregateStatus` (`show port-aggregate`, REST): per member the conversations it carries, packets redirected to it and packets its ingress dropped.
 - Deviations from the standard's vector (documented, not fixable with flower): conversation 0 (untagged) is never steered and stays on the bond hash, so a strict third-party peer with `Discard_Wrong_Conversation` TRUE may discard untagged client traffic (NOS to NOS is safe: our drops key only on a VLAN id); a conversation absent from every mask is left to the hash instead of being discarded; one whose first-choice link is Collecting but not yet Distributing stays on the hash until it distributes.
 - Not built: a `discard-wrong-conversation` knob (the standard requires `FORCE_FALSE`; we behave as `AUTO`), follow-up if a user asks.
+
+## Micro-BFD set (#1541)
+
+- `selection_loop` pushes `LacpPush::BfdMembers` (`Want.bfd_members`): the Distributing, unchurned links before the `min-links` gate, since the sessions refill a bond that gate emptied. With `max-links` standby links join.
+- `bfd_client::route` splits it off the stream; `bfd_client::run` sends `BfdRequest::PushLacpMembers` to `nos-bfdd` and resends the cache on reconnect. Log: `lacp bfd members pushed`.

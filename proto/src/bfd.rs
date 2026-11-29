@@ -367,6 +367,15 @@ pub enum BfdRequest {
     },
     /// The S-BFD reflector's discriminators and counters.
     GetReflector,
+    /// `nos-lacpd`'s alone, fire-and-forget (RFC 7130 §3): the members of one
+    /// `Lacp`-mode aggregate LACP wants probed (Distributing or Standby),
+    /// replacing the previous set whole.
+    PushLacpMembers {
+        /// The `PortAggregate` the members belong to.
+        aggregate: String,
+        /// The member interfaces, sorted.
+        members: Vec<String>,
+    },
 }
 
 /// Events and replies from `nos-bfdd`.
@@ -426,6 +435,10 @@ mod tests {
             BfdRequest::Deregister { key: key() },
             BfdRequest::GetSessions { peer: None },
             BfdRequest::GetReflector,
+            BfdRequest::PushLacpMembers {
+                aggregate: "bond0".into(),
+                members: vec!["eth1".into(), "eth2".into()],
+            },
         ] {
             let mut b = BytesMut::new();
             c.encode(r.clone(), &mut b).unwrap();

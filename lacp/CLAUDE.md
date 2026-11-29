@@ -10,7 +10,7 @@ A real, from-scratch Link Aggregation Control Protocol implementation for NOS (b
 
 ## Robustness rules learned the hard way (each has a regression test)
 
-Each was a hot loop or stall found by `nos-e2e lacp`:
+Each came from `nos-e2e lacp`:
 
 - **Never leave an elapsed deadline armed.** `link::run` uses `sleep_until(deadline)` arms; a deadline left in the past re-fires on every loop iteration, flooding the log and the wire. Handling any timer-expiry event must move its deadline forward — but `Action::None` must *not* disarm a still-pending timer.
 - **Ignore our own frames.** An `AF_PACKET` socket also receives its own outgoing frames (`socket::payload_of_foreign_frame` drops them by source MAC); otherwise a port negotiates with itself. Members keep their MACs until Distributing, so: `Port::on_frame` also drops (after the RX budget, before any machine) a LACPDU whose actor system id equals ours, warning once per run (`lacp loopback detected`, #658).
@@ -52,8 +52,9 @@ Each was a hot loop or stall found by `nos-e2e lacp`:
 | `link.rs` | Per-port `run()` (open the socket, build a `Port`) and `drive()` (the event loop); `Port` has one method per event. Test seam (#346): `FrameSink`/`FrameLink` abstract the socket (no `CAP_NET_RAW` in `link/port_tests.rs`); deadlines use `tokio::time::Instant` so paused-time tests work |
 | `aggregate.rs` | `AggregateManager`: per-aggregate `reconcile` and `selection_loop` |
 | `interface_client.rs` | Full-resend push of `PushLacpMembers` and `PushLacpConversations` (`LacpPush`) to `nos-interfaced` |
+| `bfd_client.rs` | micro-BFD set to `nos-bfdd` (#1541) |
 | `server.rs` | `GetSummary` for `show lacp` |
 | `reconcile.rs` | Config diff resync plus a 10s tick |
 | (no `config_client`/`watchdog_client`) | config, watchdog and `main()` bootstrap come from `nos-daemon` (`daemon/CLAUDE.md`) |
 
-Details: [internals](../docs/internals/lacp.md) (state machines, `lacp-rate`, selection, actor identity and the `nos-e2e lacp` narrative), [user guide](../docs/protocols/port-aggregation-lacp.md), [e2e phases](../docs/e2e-phases.md), [v2/CSCD](../docs/internals/lacp-v2.md).
+Details: [internals](../docs/internals/lacp.md) (state machines, selection, micro-BFD set, e2e narrative), [user guide](../docs/protocols/port-aggregation-lacp.md), [e2e phases](../docs/e2e-phases.md), [v2/CSCD](../docs/internals/lacp-v2.md).
