@@ -10,7 +10,7 @@ module nos-config {
   description
     "NOS configuration tree, generated from the nos-proto schema.";
 
-  revision 2026-12-23 {
+  revision 2026-12-24 {
     description "Generated.";
   }
 
@@ -1539,6 +1539,35 @@ module nos-config {
         type boolean;
         description "Enforce BGP flowspec rules on the IP packets received on this link.";
       }
+      container l3 {
+        description "Kernel L3 settings of an interface or subinterface.";
+        leaf ipv4_forwarding {
+          type enumeration {
+            enum "Enabled";
+            enum "Disabled";
+          }
+          description "Forward IPv4 packets received on this link.";
+        }
+        leaf ipv6_forwarding {
+          type enumeration {
+            enum "Enabled";
+            enum "Disabled";
+          }
+          description "Forward IPv6 packets received on this link.";
+        }
+        leaf accept_ra {
+          type boolean;
+          description "Accept IPv6 Router Advertisements and SLAAC on this link.";
+        }
+        leaf proxy_arp {
+          type boolean;
+          description "Answer ARP requests for addresses reachable through other links.";
+        }
+        leaf send_redirects {
+          type boolean;
+          description "Send ICMP redirects out of this link.";
+        }
+      }
     }
     leaf lldp_med_profile {
       type string;
@@ -1613,6 +1642,35 @@ module nos-config {
           }
           description "Set the geodetic datum.";
         }
+      }
+    }
+    container l3 {
+      description "Kernel L3 settings of an interface or subinterface.";
+      leaf ipv4_forwarding {
+        type enumeration {
+          enum "Enabled";
+          enum "Disabled";
+        }
+        description "Forward IPv4 packets received on this link.";
+      }
+      leaf ipv6_forwarding {
+        type enumeration {
+          enum "Enabled";
+          enum "Disabled";
+        }
+        description "Forward IPv6 packets received on this link.";
+      }
+      leaf accept_ra {
+        type boolean;
+        description "Accept IPv6 Router Advertisements and SLAAC on this link.";
+      }
+      leaf proxy_arp {
+        type boolean;
+        description "Answer ARP requests for addresses reachable through other links.";
+      }
+      leaf send_redirects {
+        type boolean;
+        description "Send ICMP redirects out of this link.";
       }
     }
   }
@@ -2000,6 +2058,35 @@ module nos-config {
       leaf flowspec {
         type boolean;
         description "Enforce BGP flowspec rules on the IP packets received on this link.";
+      }
+      container l3 {
+        description "Kernel L3 settings of an interface or subinterface.";
+        leaf ipv4_forwarding {
+          type enumeration {
+            enum "Enabled";
+            enum "Disabled";
+          }
+          description "Forward IPv4 packets received on this link.";
+        }
+        leaf ipv6_forwarding {
+          type enumeration {
+            enum "Enabled";
+            enum "Disabled";
+          }
+          description "Forward IPv6 packets received on this link.";
+        }
+        leaf accept_ra {
+          type boolean;
+          description "Accept IPv6 Router Advertisements and SLAAC on this link.";
+        }
+        leaf proxy_arp {
+          type boolean;
+          description "Answer ARP requests for addresses reachable through other links.";
+        }
+        leaf send_redirects {
+          type boolean;
+          description "Send ICMP redirects out of this link.";
+        }
       }
     }
     leaf max_links {

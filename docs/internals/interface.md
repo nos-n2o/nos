@@ -63,3 +63,15 @@ There is an external query API: `server.rs` serves `nos_proto::interface::{Inter
 - Loopback and bridge devices are NOS-created: all their addresses count as owned.
 - Upgrade: an address NOS added before this change and since dropped from config has no marker and stays once; remove it by hand. Entries still in config are adopted on the first resync.
 - Out of scope: VRF enslavement a foreign tool set is still undone by `remove`.
+
+## L3 sysctls (`driver/sysctl.rs`, #1536)
+
+- `build_from_config` calls `driver.apply_l3_settings` once per resync, after every `apply`, with every configured interface. The Linux driver maps them to kernel devices: the link itself (`lo<id>` for a loopback), `<if>.<tag>` per tag > 0 subinterface; L2 members (switching profile, port aggregate) are skipped. The call self-heals drift every 10 s.
+- Each device gets `net.ipv4.conf.<dev>.{forwarding,proxy_arp,send_redirects}` and `net.ipv6.conf.<dev>.{forwarding,accept_ra,autoconf}`. Read first, write only when different; one `set sysctl` info line per real write. A missing conf directory (no device, IPv6 off) is skipped.
+- `accept_ra` is written 2 while IPv6 forwarding is on (the kernel ignores 1 on a forwarding link), else 1; `autoconf` follows the same flag.
+- The kernel combines `conf.all.X` and `conf.<dev>.X`: `send_redirects` and `proxy_arp` are OR (`IN_DEV_ORCONF`), so a device 0 means nothing while `all` is 1. While any device is managed, NOS holds `conf.all` of both at 0. The other knobs are per device.
+- Originals are in memory only (a `Mutex<HashMap>` on the driver, like `mpls_input`): the first value found before NOS's first write of a path is kept, never a value NOS wrote itself.
+- When a device leaves the desired set (interface removed from config, subinterface deleted), or the set becomes empty (`conf.all`), each path gets its original back (`restored sysctl`). With no recorded original NOS writes nothing and logs `left sysctl ... reason="no recorded original"`.
+- Restart limit: a `nos-interfaced` restart forgets the originals. A later removal leaves the NOS-written value until the operator or a reboot resets it, and `conf.all` stays 0. Hard-coded kernel defaults are not restored: they would be wrong on a tuned host.
+- `/proc/sys` must be writable in the container: `systempaths=unconfined` in `docker-compose.yml` and the e2e router containers. `nos-interfaced` needs only its `CAP_NET_ADMIN` file capability.
+- `L3Settings` on a tag-0 subinterface or on an L2 member is rejected at commit. On a port aggregate's subinterface it is stored but not applied.

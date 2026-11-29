@@ -908,11 +908,11 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
         ),
         Topic::InterfaceL3Ipv4Forwarding => (
             "Forward IPv4 packets received on this link.",
-            "Writes `net.ipv4.conf.<device>.forwarding`. Default on.",
+            "Writes `net.ipv4.conf.<device>.forwarding`: `enabled` (default) or `disabled`.",
         ),
         Topic::InterfaceL3Ipv6Forwarding => (
             "Forward IPv6 packets received on this link.",
-            "Writes `net.ipv6.conf.<device>.forwarding`. Default on.",
+            "Writes `net.ipv6.conf.<device>.forwarding`: `enabled` (default) or `disabled`.",
         ),
         Topic::InterfaceL3AcceptRa => (
             "Accept IPv6 Router Advertisements and SLAAC on this link.",

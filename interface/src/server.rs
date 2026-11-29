@@ -500,6 +500,7 @@ mod mtu_tests {
     #[test]
     fn sub_status_mtu_is_override_else_parent() {
         let sub = |mtu| SubinterfaceState {
+            l3: nos_proto::L3Settings::default(),
             tag: 100,
             addresses: Vec::new(),
             routing_table: None,

@@ -435,7 +435,7 @@ mod tests {
 
     fn interface(name: &str) -> Interface {
         Interface {
-            l3: Default::default(),
+            l3: crate::schema::L3Settings::default(),
             ra_profile: None,
             lldp_med_profile: None,
             lldp_location: crate::schema::LldpLocation::default(),
@@ -492,7 +492,7 @@ mod tests {
     fn ensure_is_noop_when_present() {
         let mut cfg = Config {
             interfaces: vec![Interface {
-                l3: Default::default(),
+                l3: crate::schema::L3Settings::default(),
                 ra_profile: None,
                 lldp_med_profile: None,
                 lldp_location: crate::schema::LldpLocation::default(),

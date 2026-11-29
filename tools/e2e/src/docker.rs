@@ -318,6 +318,8 @@ impl Dock {
                     ("/run/nos-users".to_string(), String::new()),
                     ("/run/nos-sshd".to_string(), String::new()),
                 ])),
+                // Mirrors docker-compose.yml: /proc/sys writable for nos-interfaced (#1536).
+                security_opt: Some(vec!["systempaths=unconfined".to_string()]),
                 network_mode: Some(network.to_string()),
                 ..Default::default()
             }),

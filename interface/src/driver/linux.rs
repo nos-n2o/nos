@@ -317,6 +317,7 @@ pub struct LinuxInterfaceDriver {
     /// redirect targets are not readable back, so they come from here.
     steering: Mutex<HashMap<String, Applied>>,
     mpls_input: super::mpls_input::MplsInput,
+    l3: super::sysctl::L3Sysctl,
 }
 
 /// Steering last installed for one aggregate.
@@ -345,6 +346,7 @@ impl LinuxInterfaceDriver {
             stp: Mutex::new(StpMemory::default()),
             steering: Mutex::new(HashMap::new()),
             mpls_input: super::mpls_input::MplsInput::default(),
+            l3: super::sysctl::L3Sysctl::default(),
         })
     }
 
@@ -1614,6 +1616,20 @@ impl InterfaceDriver for LinuxInterfaceDriver {
 
     async fn set_mpls_input(&self, name: &str, enabled: bool) -> Result<(), DriverError> {
         self.mpls_input.set(name, enabled)
+    }
+
+    async fn apply_l3_settings(&self, desired: &[&InterfaceState]) -> Result<(), DriverError> {
+        let mut lo = HashMap::new();
+        for i in desired {
+            if let Some(table) = loopback_table_name(&i.name)
+                && let Some(id) = self.resolve_table_id(table).await
+            {
+                lo.insert(table.to_string(), loopback_ifname(id));
+            }
+        }
+        self.l3
+            .apply(&super::sysctl::targets(desired, |t| lo.get(t).cloned()));
+        Ok(())
     }
 
     async fn link_local_address(&self, kernel_interface: &str) -> Option<Ipv6Addr> {

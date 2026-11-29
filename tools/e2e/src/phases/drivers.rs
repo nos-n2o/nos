@@ -6868,53 +6868,148 @@ pub async fn ecmp_nexthop_convergence(w: &mut World) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The operator's write of `net.mpls.conf.eth0.input` on router-a.
-async fn set_mpls_kernel(w: &World, v: &str) -> anyhow::Result<()> {
-    w.dock
-        .in_netns(
-            NETNS_HELPER_IMAGE,
-            "router-a",
-            &[
-                "sh",
-                "-c",
-                &format!("echo {v} > /proc/sys/net/mpls/conf/eth0/input"),
-            ],
-        )
-        .await?;
+/// A sysctl of router-a as the container sees it (`/proc/sys` is writable
+/// there, `systempaths=unconfined`, #1536).
+async fn sysctl_get(w: &World, path: &str) -> anyhow::Result<String> {
+    match w
+        .dock
+        .exec_root("router-a", &["cat", &format!("/proc/sys/{path}")])
+        .await?
+    {
+        (0, out) => Ok(out.trim().to_string()),
+        (code, out) => bail!("cat /proc/sys/{path} exit {code}: {out}"),
+    }
+}
+
+async fn sysctl_put(w: &World, path: &str, v: &str) -> anyhow::Result<()> {
+    let cmd = format!("echo {v} > /proc/sys/{path}");
+    match w.dock.exec_root("router-a", &["sh", "-c", &cmd]).await? {
+        (0, _) => Ok(()),
+        (code, out) => bail!("{cmd} exit {code}: {out}"),
+    }
+}
+
+async fn expect_sysctl(w: &World, path: &str, want: &str) -> anyhow::Result<()> {
+    let got = sysctl_get(w, path).await?;
+    if got != want {
+        bail!("/proc/sys/{path} is {got:?}, wanted {want:?}");
+    }
     Ok(())
 }
 
 /// `Interface.mpls_input` (#1380) against the real kernel file
-/// `net.mpls.conf.eth0.input`. Docker mounts `/proc/sys` read-only, so
-/// `nos-interfaced` can never write it here (the operator helper does, like
-/// `mpls_ready`); what is proven is that the driver reads the real value and
-/// decides to write exactly when it differs: a set knob over a 0 logs the
-/// failed write, over a 1 stays quiet, and an unset knob it had satisfied
-/// tries to write the 0 back. The write itself is unit-tested over a tempdir
-/// (`driver/mpls_input.rs`). Self-contained; needs the host module `mpls_router`.
+/// `net.mpls.conf.eth0.input`, which `nos-interfaced` writes itself now that
+/// the router containers have a writable `/proc/sys` (#1536): set writes 1,
+/// a steady state writes nothing, unset writes the 0 back. Self-contained;
+/// needs the host module `mpls_router`.
 pub async fn mpls_input(w: &mut World) -> anyhow::Result<()> {
-    const FAILED: &str = "failed to set mpls input interface=eth0 error=net.mpls.conf.eth0.input";
+    const FILE: &str = "net/mpls/conf/eth0/input";
+    let on = "set mpls input interface=eth0 enabled=true";
+    let off = "set mpls input interface=eth0 enabled=false";
     w.up(&[]).await?;
-    w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
-    // The kernel says 0, the knob wants 1: the driver tries to write.
-    set_mpls_kernel(w, "0").await?;
-    let base = w.a()?.count(FAILED);
+    sysctl_put(w, FILE, "0").await?;
+    let base = w.a()?.count(on);
     w.a()?
         .provision(&["--mpls-input-interface", "eth0"])
         .await?;
-    w.a()?.wait_new(FAILED, base, 60).await?;
-    // The kernel says 1: nothing to write, over two re-apply ticks.
-    set_mpls_kernel(w, "1").await?;
-    tokio::time::sleep(Duration::from_secs(12)).await;
-    let base = w.a()?.count(FAILED);
-    w.a()?.assert_quiet(FAILED, base, 25).await?;
-    // Unset: the driver switched it on (it was already right), so it tries
-    // to put the 0 back.
+    w.a()?.wait_new(on, base, 60).await?;
+    expect_sysctl(w, FILE, "1").await?;
+    // Steady state: nothing to write over two re-apply ticks.
+    let base = w.a()?.count("set mpls input");
+    w.a()?.assert_quiet("set mpls input", base, 25).await?;
+    let base = w.a()?.count(off);
     w.a()?
         .provision(&["--no-mpls-input-interface", "eth0"])
         .await?;
-    w.a()?.wait_new(FAILED, base, 60).await?;
-    Ok(())
+    w.a()?.wait_new(off, base, 60).await?;
+    expect_sysctl(w, FILE, "0").await
+}
+
+/// `Interface.l3` (#1536) against the real `net.ipv{4,6}.conf` files. Writes
+/// only on a difference, `conf.all` neutralised, `accept_ra` 2/1, the original
+/// restored when a link leaves config and left (logged) after a
+/// `nos-interfaced` restart forgot it. Self-contained; uses a veth `eth1`.
+pub async fn interface_sysctl(w: &mut World) -> anyhow::Result<()> {
+    const PA0: &str = "net/ipv4/conf/eth0/proxy_arp";
+    const PA1: &str = "net/ipv4/conf/eth1/proxy_arp";
+    const SR_ALL: &str = "net/ipv4/conf/all/send_redirects";
+    const SR0: &str = "net/ipv4/conf/eth0/send_redirects";
+    const RA0: &str = "net/ipv6/conf/eth0/accept_ra";
+    let set = |dev: &str, path: &str, v: &str| {
+        format!("set sysctl interface={dev} sysctl={path} value={v}")
+    };
+    w.up(&[]).await?;
+    w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
+    w.ensure_veth("eth1").await?;
+
+    // 1. A configured knob is written to the real file.
+    let want = set("eth0", PA0, "1");
+    let base = w.a()?.count(&want);
+    w.a()?.provision(&["--proxy-arp-interface", "eth0"]).await?;
+    w.a()?.wait_new(&want, base, 60).await?;
+    expect_sysctl(w, PA0, "1").await?;
+
+    // 2. `conf.all` is held at the neutral 0 (the kernel ORs it with the
+    // device's), so the device's own send_redirects 0 takes effect.
+    w.a()?.wait(&set("all", SR_ALL, "0")).await?;
+    expect_sysctl(w, SR_ALL, "0").await?;
+    expect_sysctl(w, SR0, "0").await?;
+
+    // 3. A steady state writes nothing over two ticks.
+    let base = w.a()?.count("set sysctl interface=eth0");
+    w.a()?
+        .assert_quiet("set sysctl interface=eth0", base, 25)
+        .await?;
+
+    // 4. accept_ra is 2 on a forwarding link, 1 once IPv6 forwarding is off.
+    let (two, one) = (set("eth0", RA0, "2"), set("eth0", RA0, "1"));
+    let base = w.a()?.count(&two);
+    w.a()?.provision(&["--accept-ra-interface", "eth0"]).await?;
+    w.a()?.wait_new(&two, base, 60).await?;
+    expect_sysctl(w, RA0, "2").await?;
+    let base = w.a()?.count(&one);
+    w.a()?
+        .provision(&[
+            "--accept-ra-interface",
+            "eth0",
+            "--no-ipv6-forwarding-interface",
+            "eth0",
+        ])
+        .await?;
+    w.a()?.wait_new(&one, base, 60).await?;
+    expect_sysctl(w, RA0, "1").await?;
+
+    // 5. A link leaving config gets the value NOS replaced back.
+    let pre = sysctl_get(w, PA1).await?;
+    let want = set("eth1", PA1, "1");
+    let base = w.a()?.count(&want);
+    w.a()?.provision(&["--proxy-arp-interface", "eth1"]).await?;
+    w.a()?.wait_new(&want, base, 60).await?;
+    expect_sysctl(w, PA1, "1").await?;
+    let restored = format!("restored sysctl interface=eth1 sysctl={PA1} value={pre}");
+    let base = w.a()?.count(&restored);
+    w.a()?.provision::<&str>(&[]).await?;
+    w.a()?.wait_new(&restored, base, 60).await?;
+    expect_sysctl(w, PA1, &pre).await?;
+
+    // 6. Restart limit: the new daemon forgot the original, so a removal
+    // leaves the value and says so.
+    let base = w.a()?.count(&want);
+    w.a()?.provision(&["--proxy-arp-interface", "eth1"]).await?;
+    w.a()?.wait_new(&want, base, 60).await?;
+    w.dock.kill_process("router-a", "nos-interfaced").await?;
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    // Already right after the restart: nothing is written.
+    let base = w.a()?.count(&want);
+    w.a()?.assert_quiet(&want, base, 15).await?;
+    let left =
+        format!("left sysctl interface=eth1 sysctl={PA1} value=1 reason=\"no recorded original\"");
+    let (base_left, base_restored) = (w.a()?.count(&left), w.a()?.count(&restored));
+    w.a()?.provision::<&str>(&[]).await?;
+    w.a()?.wait_new(&left, base_left, 60).await?;
+    w.a()?.assert_quiet(&restored, base_restored, 12).await?;
+    expect_sysctl(w, PA1, "1").await?;
+    sysctl_put(w, PA1, &pre).await
 }
 
 /// `s` without ANSI colour sequences (`docker logs` keeps the daemons' own).

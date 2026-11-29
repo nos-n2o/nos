@@ -49,26 +49,38 @@ pub struct InterfaceAddress {
     pub label: Option<String>,
 }
 
+/// Whether a link forwards packets. An enum rather than a `bool`: the router
+/// default is on, and the CLI's bool is a flag that is off by default.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Cli)]
+pub enum Forwarding {
+    #[default]
+    /// Forward packets received on the link.
+    Enabled,
+    /// Do not forward packets received on the link.
+    Disabled,
+}
+
 /// Kernel L3 settings of a link (#1536): the `net.ipv{4,6}.conf.<dev>` knobs
 /// `nos-interfaced` writes. The defaults are a router's, not the kernel's: a
 /// configured interface forwards, ignores RAs, sends no redirects and does
 /// not proxy ARP.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Validate, Cli)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Validate, Cli)]
 #[garde(context(Config as ctx))]
 #[serde(default)]
-#[allow(clippy::struct_excessive_bools)] // each bool is an independent kernel knob
 pub struct L3Settings {
     /// `net.ipv4.conf.<dev>.forwarding`.
     #[garde(skip)]
     #[cli(topic = InterfaceL3Ipv4Forwarding, words = "ipv4-forwarding")]
-    pub ipv4_forwarding: bool,
+    pub ipv4_forwarding: Forwarding,
 
     /// `net.ipv6.conf.<dev>.forwarding`.
     #[garde(skip)]
     #[cli(topic = InterfaceL3Ipv6Forwarding, words = "ipv6-forwarding")]
-    pub ipv6_forwarding: bool,
+    pub ipv6_forwarding: Forwarding,
 
     /// Accept Router Advertisements and SLAAC (`accept_ra` + `autoconf`);
     /// `accept_ra` is 2 while IPv6 forwarding is on, else the kernel ignores it.
@@ -85,18 +97,6 @@ pub struct L3Settings {
     #[garde(skip)]
     #[cli(topic = InterfaceL3SendRedirects, words = "send-redirects")]
     pub send_redirects: bool,
-}
-
-impl Default for L3Settings {
-    fn default() -> Self {
-        Self {
-            ipv4_forwarding: true,
-            ipv6_forwarding: true,
-            accept_ra: false,
-            proxy_arp: false,
-            send_redirects: false,
-        }
-    }
 }
 
 /// One VLAN-scoped L3 attachment point on a physical `Interface`. `tag == 0`
@@ -1143,7 +1143,7 @@ mod tests {
         let mut iface = interface("eth0", &[], None);
         iface.subinterfaces = vec![
             Subinterface {
-                l3: Default::default(),
+                l3: crate::schema::L3Settings::default(),
                 ra_profile: None,
                 mtu: None,
                 acl_in: None,
@@ -1157,7 +1157,7 @@ mod tests {
                 ospf_profile: None,
             },
             Subinterface {
-                l3: Default::default(),
+                l3: crate::schema::L3Settings::default(),
                 ra_profile: None,
                 mtu: None,
                 acl_in: None,
@@ -1201,7 +1201,7 @@ mod tests {
         let mut iface = interface("eth0", &[], None);
         iface.subinterfaces = vec![
             Subinterface {
-                l3: Default::default(),
+                l3: crate::schema::L3Settings::default(),
                 ra_profile: None,
                 mtu: None,
                 acl_in: None,
@@ -1215,7 +1215,7 @@ mod tests {
                 ospf_profile: None,
             },
             Subinterface {
-                l3: Default::default(),
+                l3: crate::schema::L3Settings::default(),
                 ra_profile: None,
                 mtu: None,
                 acl_in: None,
@@ -1739,7 +1739,9 @@ mod tests {
     #[test]
     fn l3_defaults_are_a_routers_and_old_yaml_loads() {
         let d = L3Settings::default();
-        assert!(d.ipv4_forwarding && d.ipv6_forwarding);
+        assert!(
+            d.ipv4_forwarding == Forwarding::Enabled && d.ipv6_forwarding == Forwarding::Enabled
+        );
         assert!(!d.accept_ra && !d.proxy_arp && !d.send_redirects);
         let mut v = serde_json::to_value(interface("eth0", &[], None)).unwrap();
         v.as_object_mut().unwrap().remove("l3");
