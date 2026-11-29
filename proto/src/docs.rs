@@ -241,6 +241,8 @@ topics! {
     InterfaceL3ProxyArp,
     /// `L3Settings.send_redirects`
     InterfaceL3SendRedirects,
+/// `L3Settings.urpf`
+InterfaceL3Urpf,
     /// `Interface.lldp_receive`
     InterfaceLldpReceive,
     /// `Interface.lldp_destination`

@@ -204,6 +204,9 @@ A loopback cannot have subinterfaces, a switching profile, a port aggregate or L
 - `accept-ra` writes `accept_ra` 2 and `autoconf` 1 while IPv6 forwarding is enabled (the kernel ignores 1 on a forwarding link), `accept_ra` 1 otherwise.
 - NOS holds `net.ipv4.conf.all.send_redirects` and `proxy_arp` at 0 while it manages an interface: the kernel ORs them with each interface's value.
 - A removed interface (or subinterface) gets back the value NOS replaced, if this `nos-interfaced` run recorded it. After a `nos-interfaced` restart (crash, upgrade) the record is gone: the log shows `left sysctl ... reason="no recorded original"` and the NOS-written value stays until you or a reboot reset it.
+- `urpf strict|loose|off` writes `net.ipv4.conf.<dev>.rp_filter` (1/2/0). Unset (default) manages nothing: the kernel value stays, `conf.all` is not touched. `off` writes 0 explicitly. IPv6 has no such sysctl and is not covered.
+- The kernel uses the larger of `conf.all.rp_filter` and the device value, so while at least one interface sets `urpf`, NOS holds `conf.all.rp_filter` at 0. Side effect: an interface without `urpf` loses a distro `all` floor (e.g. 2 on Fedora) meanwhile. Removing the last `urpf` restores `all`; after a `nos-interfaced` restart the original is gone, so the log shows `left sysctl ...` and `all` stays 0.
+- `strict` breaks RLFA tunnel decapsulation and CE-facing links with asymmetric paths: use `loose` or `off` on interfaces that carry the tunnel (see [OSPF](ospf.md)).
 - Needs a writable `/proc/sys`: `docker-compose.yml` sets `security_opt: systempaths=unconfined` for this.
 
 Implementation notes for developers are in [`docs/internals/interface.md`](../internals/interface.md).

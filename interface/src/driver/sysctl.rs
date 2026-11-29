@@ -32,6 +32,8 @@ struct State {
     /// Kernel devices managed by the previous `apply`.
     devices: HashSet<String>,
     all_on: bool,
+    /// Devices whose `rp_filter` the previous `apply` managed (#1538).
+    urpf_devs: HashSet<String>,
 }
 
 pub struct L3Sysctl {
@@ -74,6 +76,10 @@ fn device_paths(dev: &str) -> Vec<String> {
         .into_iter()
         .map(|(p, _)| p)
         .collect()
+}
+
+fn rp(dev: &str) -> String {
+    rel("ipv4", dev, "rp_filter")
 }
 
 fn all_paths() -> Vec<String> {
@@ -131,6 +137,29 @@ impl L3Sysctl {
                 self.set(&mut st, "all", &path, "0");
             }
         }
+        // rp_filter (#1538): only for devices that set `urpf`. The kernel takes
+        // max(all, dev), so `all` is held at 0 while any device is managed.
+        let urpf: HashSet<String> = desired
+            .iter()
+            .filter(|(_, l3)| l3.urpf.is_some())
+            .map(|(d, _)| d.clone())
+            .collect();
+        for (dev, l3) in desired {
+            if let Some(u) = l3.urpf {
+                self.set(&mut st, dev, &rp(dev), u.kernel_value());
+            }
+        }
+        if !urpf.is_empty() {
+            self.set(&mut st, "all", &rp("all"), "0");
+        }
+        let unmanaged: Vec<String> = st.urpf_devs.difference(&urpf).cloned().collect();
+        for dev in unmanaged {
+            self.release(&mut st, &dev, &rp(&dev));
+        }
+        if urpf.is_empty() && !st.urpf_devs.is_empty() {
+            self.release(&mut st, "all", &rp("all"));
+        }
+        st.urpf_devs = urpf;
         let now: HashSet<String> = desired.iter().map(|(d, _)| d.clone()).collect();
         let gone: Vec<String> = st.devices.difference(&now).cloned().collect();
         for dev in gone {
@@ -202,6 +231,7 @@ impl L3Sysctl {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nos_proto::Urpf;
 
     fn tree(devs: &[&str]) -> tempfile::TempDir {
         let t = tempfile::tempdir().unwrap();
@@ -315,6 +345,69 @@ mod tests {
         s.apply(&[]);
         assert_eq!(get(&t, "eth0", "ipv4", "send_redirects"), "1");
         assert_eq!(get(&t, "all", "ipv4", "send_redirects"), "1");
+    }
+
+    fn rp_tree(t: &tempfile::TempDir, devs: &[&str]) {
+        for d in devs.iter().copied().chain(["all"]) {
+            std::fs::write(t.path().join(rp(d)), "2\n").unwrap();
+        }
+    }
+
+    fn urpf(u: Urpf) -> L3Settings {
+        l3(|v| v.urpf = Some(u))
+    }
+
+    #[test]
+    fn urpf_unset_touches_no_rp_filter() {
+        let t = tree(&["eth0"]);
+        rp_tree(&t, &["eth0"]);
+        let s = L3Sysctl::new(t.path());
+        s.apply(&[("eth0".into(), L3Settings::default())]);
+        s.apply(&[]);
+        assert_eq!(get(&t, "eth0", "ipv4", "rp_filter"), "2");
+        assert_eq!(get(&t, "all", "ipv4", "rp_filter"), "2");
+    }
+
+    #[test]
+    fn urpf_maps_modes_zeroes_all_and_restores_last() {
+        let t = tree(&["eth0", "eth1"]);
+        rp_tree(&t, &["eth0", "eth1"]);
+        let s = L3Sysctl::new(t.path());
+        s.apply(&[
+            ("eth0".into(), urpf(Urpf::Strict)),
+            ("eth1".into(), urpf(Urpf::Loose)),
+        ]);
+        assert_eq!(get(&t, "eth0", "ipv4", "rp_filter"), "1");
+        assert_eq!(get(&t, "eth1", "ipv4", "rp_filter"), "2");
+        assert_eq!(get(&t, "all", "ipv4", "rp_filter"), "0");
+        s.apply(&[
+            ("eth0".into(), urpf(Urpf::Loose)),
+            ("eth1".into(), urpf(Urpf::Off)),
+        ]);
+        assert_eq!(get(&t, "eth0", "ipv4", "rp_filter"), "2");
+        assert_eq!(get(&t, "eth1", "ipv4", "rp_filter"), "0");
+        s.apply(&[
+            ("eth0".into(), urpf(Urpf::Strict)),
+            ("eth1".into(), L3Settings::default()),
+        ]);
+        assert_eq!(get(&t, "eth1", "ipv4", "rp_filter"), "2");
+        assert_eq!(get(&t, "all", "ipv4", "rp_filter"), "0");
+        s.apply(&[("eth1".into(), L3Settings::default())]);
+        assert_eq!(get(&t, "eth0", "ipv4", "rp_filter"), "2");
+        assert_eq!(get(&t, "all", "ipv4", "rp_filter"), "2");
+    }
+
+    #[test]
+    fn urpf_after_a_restart_is_left() {
+        let t = tree(&["eth0"]);
+        rp_tree(&t, &["eth0"]);
+        let on = [("eth0".to_string(), urpf(Urpf::Strict))];
+        L3Sysctl::new(t.path()).apply(&on);
+        let fresh = L3Sysctl::new(t.path());
+        fresh.apply(&on);
+        fresh.apply(&[("eth0".into(), L3Settings::default())]);
+        assert_eq!(get(&t, "eth0", "ipv4", "rp_filter"), "1");
+        assert_eq!(get(&t, "all", "ipv4", "rp_filter"), "0");
     }
 
     #[test]

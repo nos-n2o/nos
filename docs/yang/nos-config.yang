@@ -10,7 +10,7 @@ module nos-config {
   description
     "NOS configuration tree, generated from the nos-proto schema.";
 
-  revision 2026-12-24 {
+  revision 2026-12-25 {
     description "Generated.";
   }
 
@@ -1567,6 +1567,14 @@ module nos-config {
           type boolean;
           description "Send ICMP redirects out of this link.";
         }
+        leaf urpf {
+          type enumeration {
+            enum "Off";
+            enum "Loose";
+            enum "Strict";
+          }
+          description "Reverse-path filtering of IPv4 traffic received on this link.";
+        }
       }
     }
     leaf lldp_med_profile {
@@ -1671,6 +1679,14 @@ module nos-config {
       leaf send_redirects {
         type boolean;
         description "Send ICMP redirects out of this link.";
+      }
+      leaf urpf {
+        type enumeration {
+          enum "Off";
+          enum "Loose";
+          enum "Strict";
+        }
+        description "Reverse-path filtering of IPv4 traffic received on this link.";
       }
     }
   }
@@ -2086,6 +2102,14 @@ module nos-config {
         leaf send_redirects {
           type boolean;
           description "Send ICMP redirects out of this link.";
+        }
+        leaf urpf {
+          type enumeration {
+            enum "Off";
+            enum "Loose";
+            enum "Strict";
+          }
+          description "Reverse-path filtering of IPv4 traffic received on this link.";
         }
       }
     }

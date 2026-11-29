@@ -150,7 +150,7 @@ pub use schema::{
     RoutingTableEvpn, RoutingTableVpn, RpkiCache, SegmentRouting, SourceAddress, SpfThrottle,
     SshServer, StaticNextHop, StaticRoute, StaticRoutingInstance, StpMode, Subinterface,
     SwitchingProfile, SwitchingProfileMember, SyslogFacility, SyslogServer, SyslogTls,
-    SyslogTransport, TacacsAuthentication, TacacsServer, User, UserRole, VlanTag,
+    SyslogTransport, TacacsAuthentication, TacacsServer, Urpf, User, UserRole, VlanTag,
     CONNECT_RETRY_TIME_DEFAULT_SECS, DEAD_INTERVAL_DEFAULT, GR_RESTART_TIME_DEFAULT,
     GR_SELECTION_DEFERRAL_TIME_DEFAULT, GR_STALE_TIME_DEFAULT, HELLO_INTERVAL_DEFAULT,
     HOLD_TIME_DEFAULT, HOLD_TIME_FLOOR, LOCKOUT_WINDOW_SECS_DEFAULT, LOOPBACK_PREFIX,
