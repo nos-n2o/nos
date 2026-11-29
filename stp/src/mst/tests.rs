@@ -416,7 +416,7 @@ fn an_instance_priority_and_a_port_cost_change_in_place() {
     n.run(30);
     assert_eq!(n.cist(1), cist, "the CIST is untouched");
     assert_eq!(n.numbers(1, 1), nums, "port numbers are stable");
-    assert!(n.tree(1, 2).bridge_id.starts_with("f000"));
+    assert!(n.tree(1, 2).bridge_id.starts_with("f002"));
     assert_ne!(n.tree(1, 2).root_id, n.tree(1, 2).bridge_id);
     assert_eq!(n.tree(1, 1).ports[0].cost, 2_000);
 }
