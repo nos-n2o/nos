@@ -4238,7 +4238,14 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
     const RG_OFF: &str = "port root-consistent port=eth1 msti=1";
     let (rg_on, rg_off) = (b.count(RG_ON), b.count(RG_OFF));
     let rg_on2 = b.count("port root-inconsistent port=eth1 msti=2");
-    mstp_provision_with(b, 1, &["--stp-profile-field", "root-guard=true"]).await?;
+    // eth1 must win MSTI 1 for the guard to bite: a cheap internal cost.
+    let on = [
+        "--stp-profile-field",
+        "root-guard=true",
+        "--stp-profile-mst-cost",
+        "1:1",
+    ];
+    mstp_provision_with(b, 1, &on).await?;
     mst_wait(b, 0, 40, |i| {
         i.ports
             .iter()
