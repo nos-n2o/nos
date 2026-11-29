@@ -272,6 +272,11 @@ pub struct Rib {
     /// Interface name of each `Connected` prefix (physical and subinterface
     /// only), for `show route`; set by `reconcile::resync`.
     pub connected_iface: HashMap<IpNet, String>,
+    /// Prefixes whose connected link is down (#1533): no `Connected`
+    /// candidate, and nothing else reaches the kernel for them either (the
+    /// kernel keeps its own `linkdown` on-link route; installing over it is
+    /// the #139 EEXIST). Set by `reconcile::resync`.
+    pub connected_down: HashSet<IpNet>,
     /// Each OSPF owner's own routes and SPF costs (#1277). `entries` holds one
     /// derived `Ospf` candidate per prefix, the best across owners
     /// (`refresh_ospf`), so the rest of the table never sees owners.
@@ -720,12 +725,11 @@ impl Rib {
     /// for that same prefix is not installed either: adding it would only
     /// collide with the kernel's route (EEXIST for IPv4, #139). Matches the
     /// delta path, whose `best_route` already counts `Connected`.
-    /// ponytail: `Connected` is the configured address, not the observed
-    /// link state — an admin-down link (kernel flushes its on-link route)
-    /// still shadows the prefix; add an oper-state field if it ever matters.
+    /// A prefix in `connected_down` is dropped too (#1533).
     pub fn best_routes_for_kernel(&self) -> HashMap<IpNet, RibEntry> {
         let mut routes = self.best_routes();
-        routes.retain(|_, e| e.source != RouteSource::Connected);
+        routes
+            .retain(|p, e| e.source != RouteSource::Connected && !self.connected_down.contains(p));
         routes
     }
 
@@ -1317,6 +1321,7 @@ mod tests {
                 ext_communities: vec![rt, nos_proto::evpn_id::router_mac_ext([2; 6])],
                 esi: [0; 10],
                 l3_vni: None,
+                mcast: None,
             },
         );
         // No local L3 VNI: nothing is installed.
@@ -1791,6 +1796,16 @@ mod tests {
             assert!(rib.best_routes_for_kernel().is_empty());
             assert_eq!(rib.best_routes()[&prefix].source, RouteSource::Connected);
         }
+    }
+
+    #[test]
+    fn best_routes_for_kernel_omits_a_prefix_whose_connected_link_is_down() {
+        let mut rib = Rib::new();
+        let p: IpNet = "10.0.0.0/24".parse().unwrap();
+        rib.insert(entry("10.0.0.0/24", "10.0.0.9", RouteSource::Static));
+        assert!(rib.best_routes_for_kernel().contains_key(&p));
+        rib.connected_down.insert(p);
+        assert!(rib.best_routes_for_kernel().is_empty());
     }
 
     #[test]

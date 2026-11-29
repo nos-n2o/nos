@@ -256,6 +256,7 @@ fn evpn_route() -> nos_proto::EvpnRoute {
         ext_communities: vec![],
         esi: [0; 10],
         l3_vni: None,
+        mcast: None,
     }
 }
 

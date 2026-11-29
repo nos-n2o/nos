@@ -22,12 +22,12 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::Instant;
 
 use nos_proto::fdb::AD_TAG_ES;
-use nos_proto::{AddressFamily, EvpnKey, EvpnRoute as WireRoute, EvpnUpdate};
+use nos_proto::{AddressFamily, EvpnKey, EvpnRoute as WireRoute, EvpnUpdate, McastAttrs};
 use tracing::{debug, warn};
 
 use super::{BgpRib, OutboundUpdate, PeerOutbox};
 use crate::as_path::AsPath;
-use crate::evpn::EvpnNlri;
+use crate::evpn::{EvpnNlri, McastGroup};
 use crate::mac_mobility::format_mac;
 use crate::message::Pmsi;
 
@@ -126,6 +126,62 @@ fn nlri_of(r: &WireRoute) -> EvpnNlri {
             },
             label: r.vni,
         },
+        // RFC 9251: flags and Max Response Time are outside the key; the
+        // route carries them in `mcast` (0 when absent).
+        EvpnKey::SelectiveMulticast {
+            rd,
+            tag,
+            source,
+            group,
+            origin,
+        } => EvpnNlri::SelectiveMulticast {
+            rd: *rd,
+            tag: *tag,
+            grp: McastGroup {
+                source: *source,
+                group: *group,
+                origin: *origin,
+            },
+            flags: r.mcast.map_or(0, |m| m.flags),
+        },
+        EvpnKey::McastMembershipSync {
+            rd,
+            esi,
+            tag,
+            source,
+            group,
+            origin,
+        } => EvpnNlri::McastMembershipSync {
+            rd: *rd,
+            esi: *esi,
+            tag: *tag,
+            grp: McastGroup {
+                source: *source,
+                group: *group,
+                origin: *origin,
+            },
+            flags: r.mcast.map_or(0, |m| m.flags),
+        },
+        EvpnKey::McastLeaveSync {
+            rd,
+            esi,
+            tag,
+            source,
+            group,
+            origin,
+        } => EvpnNlri::McastLeaveSync {
+            rd: *rd,
+            esi: *esi,
+            tag: *tag,
+            grp: McastGroup {
+                source: *source,
+                group: *group,
+                origin: *origin,
+            },
+            reserved: 0,
+            max_resp: r.mcast.map_or(0, |m| m.max_resp_time),
+            flags: r.mcast.map_or(0, |m| m.flags),
+        },
     }
 }
 
@@ -175,9 +231,76 @@ fn advertise(outbox: &PeerOutbox, local_asn: u32, r: &WireRoute) -> Option<Adver
             | EvpnKey::MacIp { .. }
             | EvpnKey::EthernetSegment { .. }
             | EvpnKey::EthernetAd { .. }
-            | EvpnKey::IpPrefix { .. } => None,
+            | EvpnKey::IpPrefix { .. }
+            | EvpnKey::SelectiveMulticast { .. }
+            | EvpnKey::McastMembershipSync { .. }
+            | EvpnKey::McastLeaveSync { .. } => None,
         },
     })
+}
+
+/// The wire key, VNI (always 0) and ESI of a received Type 6/7/8 route.
+fn mcast_key(nlri: &EvpnNlri) -> (EvpnKey, u32, [u8; 10]) {
+    match nlri {
+        EvpnNlri::SelectiveMulticast { rd, tag, grp, .. } => (
+            EvpnKey::SelectiveMulticast {
+                rd: *rd,
+                tag: *tag,
+                source: grp.source,
+                group: grp.group,
+                origin: grp.origin,
+            },
+            0,
+            [0; 10],
+        ),
+        EvpnNlri::McastMembershipSync {
+            rd, esi, tag, grp, ..
+        } => (
+            EvpnKey::McastMembershipSync {
+                rd: *rd,
+                esi: *esi,
+                tag: *tag,
+                source: grp.source,
+                group: grp.group,
+                origin: grp.origin,
+            },
+            0,
+            *esi,
+        ),
+        EvpnNlri::McastLeaveSync {
+            rd, esi, tag, grp, ..
+        } => (
+            EvpnKey::McastLeaveSync {
+                rd: *rd,
+                esi: *esi,
+                tag: *tag,
+                source: grp.source,
+                group: grp.group,
+                origin: grp.origin,
+            },
+            0,
+            *esi,
+        ),
+        _ => unreachable!("not a Type 6/7/8 route"),
+    }
+}
+
+/// Flags and Max Response Time of a Type 6/7/8 route (`None` for the rest).
+fn mcast_attrs(nlri: &EvpnNlri) -> Option<McastAttrs> {
+    match nlri {
+        EvpnNlri::SelectiveMulticast { flags, .. }
+        | EvpnNlri::McastMembershipSync { flags, .. } => Some(McastAttrs {
+            flags: *flags,
+            max_resp_time: 0,
+        }),
+        EvpnNlri::McastLeaveSync {
+            flags, max_resp, ..
+        } => Some(McastAttrs {
+            flags: *flags,
+            max_resp_time: *max_resp,
+        }),
+        _ => None,
+    }
 }
 
 impl BgpRib {
@@ -537,6 +660,9 @@ impl BgpRib {
                         [0; 10],
                     )
                 }
+                EvpnNlri::SelectiveMulticast { .. }
+                | EvpnNlri::McastMembershipSync { .. }
+                | EvpnNlri::McastLeaveSync { .. } => mcast_key(nlri),
                 EvpnNlri::Unknown { .. } => continue,
             };
             // RFC 9135 §5.2: a non-zero Label2 means symmetric IRB.
@@ -548,6 +674,7 @@ impl BgpRib {
                 } => labels.get(1).copied().filter(|l| *l != 0),
                 _ => None,
             };
+            let mcast = mcast_attrs(nlri);
             out.insert(
                 key.clone(),
                 WireRoute {
@@ -557,6 +684,7 @@ impl BgpRib {
                     ext_communities: route.extended_communities.clone(),
                     esi,
                     l3_vni,
+                    mcast,
                 },
             );
         }
@@ -581,6 +709,7 @@ mod tests {
             ext_communities: vec![],
             esi: [0; 10],
             l3_vni,
+            mcast: None,
         }
     }
 

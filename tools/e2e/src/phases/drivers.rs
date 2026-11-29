@@ -7661,3 +7661,72 @@ pub async fn static_variants(w: &mut World) -> anyhow::Result<()> {
     res?;
     a.established().await
 }
+
+/// `connected-oper` (#1533): a connected prefix follows its link's operational
+/// state. Router-a addresses `eth1` (a veth to router-b's unaddressed end) and
+/// redistributes connected into BGP, so router-b learns `OPER_PREFIX`. Carrier
+/// loss (router-b's end down) or admin down withdraws the Connected candidate
+/// within the 10 s tick, and with it the BGP route on router-b; link up
+/// restores both. Nothing may reach router-a's kernel for the prefix. The
+/// per-device `ignore_routes_with_linkdown` write is real here: the harness
+/// containers have `/proc/sys` writable (`systempaths=unconfined`).
+pub async fn connected_oper(w: &mut World) -> anyhow::Result<()> {
+    let (a, b) = (w.a()?, w.b()?);
+    w.link_veths().await?;
+    let learned = format!("added route prefix={OPER_PREFIX} .*source=Some(Bgp)");
+    let dropped = format!("removed route prefix={OPER_PREFIX} ");
+    let withdrawn = format!("connected prefix withdrawn: link down.*prefix={OPER_PREFIX}");
+    let restored = format!("connected prefix restored: link up.*prefix={OPER_PREFIX}");
+    let installed = format!("added route prefix={OPER_PREFIX} ");
+    let res: anyhow::Result<()> = async {
+        let (learned_base, install_base) = (b.count(&learned), a.count(&installed));
+        a.provision_flags(&strings(&[
+            "--interface",
+            "eth1",
+            "--address",
+            IFACE_ETH1_V4_A,
+            "--asn",
+            &A.asn.to_string(),
+            "--router-id",
+            A.rid,
+            "--remote-as",
+            &A.remote_as.to_string(),
+            "--peer",
+            A.peer_ip.s(),
+            "--redistribute-connected",
+            "bgp",
+        ]))
+        .await?;
+        w.set_link("router-b", "eth1", true).await?;
+        a.wait_connected(OPER_PREFIX).await?;
+        a.wait("ignoring routes with linkdown interface=eth1")
+            .await?;
+        b.wait_new(&learned, learned_base, 60).await?;
+
+        // Each leg: down withdraws, up restores, in both directions.
+        for (router, name) in [("router-b", "carrier loss"), ("router-a", "admin down")] {
+            log(format!("{name}: eth1 of {router} down"));
+            let (w_base, d_base) = (a.count(&withdrawn), b.count(&dropped));
+            w.set_link(router, "eth1", false).await?;
+            a.wait_new(&withdrawn, w_base, 30).await?;
+            if a.rt1_has(OPER_PREFIX, "Connected").await? {
+                bail!("{name}: rt1 still lists {OPER_PREFIX} as Connected");
+            }
+            b.wait_new(&dropped, d_base, 60).await?;
+            a.assert_quiet(&installed, install_base, 3).await?;
+
+            let (r_base, l_base) = (a.count(&restored), b.count(&learned));
+            w.set_link(router, "eth1", true).await?;
+            a.wait_new(&restored, r_base, 30).await?;
+            a.wait_connected(OPER_PREFIX).await?;
+            b.wait_new(&learned, l_base, 60).await?;
+        }
+        Ok(())
+    }
+    .await;
+    let _ = a.provision(&super::bgp::redistribute()).await;
+    let _ = a.provision(&["--delete-interface", "eth1"]).await;
+    w.unlink_veths().await;
+    res?;
+    a.established().await
+}

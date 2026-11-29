@@ -438,6 +438,14 @@ All carry the domain's export route targets and the VXLAN encapsulation communit
 
 EVPN routes a router receives are used, never passed on to other peers. So EVPN does not go through a route reflector or route server built with NOS: each router must peer with every other router that has the domain, or with a reflector that is not NOS.
 
+### Multicast routes (RFC 9251)
+
+- Types 6 (Selective Multicast Ethernet Tag), 7 (Multicast Membership Report Synch) and 8 (Multicast Leave Synch) are decoded, held and shown by `show bgp evpn` (`[6]:[rd]:[tag]:[source or *]:[group]:[originator]:[flags]`). Nothing acts on them yet and nothing originates them (planned: #1579, #1580).
+- The Multicast Flags community on a Type 3 shows as `mcast-flags:igmp-proxy,mld-proxy`; both bits clear is malformed and ignored. The EVI-RT community of Types 7/8 shows as `evi-rt:<asn>:<n>`.
+- A route with an unusable Flags octet (no IGMP/MLD version bit, IPv6 with the v3 bit, IGMPv1-only on Type 7/8) or a Type 7/8 without exactly one EVI-RT and one ES-Import RT is treated as withdrawn: it removes a held copy, logs `evpn route malformed: treated as withdrawn`, counts in the peer's treat-as-withdraw statistic and never resets the session.
+- The Flags octet (and Max Response Time of Type 8) is not part of the route's identity: a re-announce with other flags replaces the route, and a withdrawal carrying other flags still removes it.
+- Types 7/8 bypass the EVPN import policy like Type 4 (they carry only the ES-Import RT); Type 6 goes through it like Type 2/3.
+
 ### MAC mobility
 
 When a host moves from one router to another, both may briefly advertise its MAC address. NOS follows RFC 7432 §15: each advertisement carries a sequence number in a MAC Mobility community, the highest number wins (on a tie, the router with the lower tunnel address), and a router that learns the MAC locally again advertises it with a higher number than the one it saw, so a real move always wins over a stale copy. A MAC address that changes router more than 5 times within 3 minutes is treated as a duplicate: NOS keeps its last location and ignores further moves until it has been quiet for 3 minutes. The mobility identity is the bridge table, `(VNI, Ethernet Tag, MAC)`: the same MAC under two tags of one VNI is two independent MACs (#1568).

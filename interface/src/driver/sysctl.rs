@@ -34,6 +34,10 @@ struct State {
     all_on: bool,
     /// Devices whose `rp_filter` the previous `apply` managed (#1538).
     urpf_devs: HashSet<String>,
+    /// Devices already reported as ignoring linkdown routes (#1533).
+    linkdown_logged: HashSet<String>,
+    /// The read-only `/proc/sys` warning is given once per process.
+    linkdown_warned: bool,
 }
 
 pub struct L3Sysctl {
@@ -137,6 +141,9 @@ impl L3Sysctl {
                 self.set(&mut st, "all", &path, "0");
             }
         }
+        for (dev, _) in desired {
+            self.ignore_linkdown(&mut st, dev);
+        }
         // rp_filter (#1538): only for devices that set `urpf`. The kernel takes
         // max(all, dev), so `all` is held at 0 while any device is managed.
         let urpf: HashSet<String> = desired
@@ -174,6 +181,43 @@ impl L3Sysctl {
         }
         st.all_on = !desired.is_empty();
         st.devices = now;
+    }
+
+    /// `ignore_routes_with_linkdown` = 1 on `dev`, v4 and v6 (#1533): a route
+    /// over a down link is skipped for forwarding. The kernel ORs `all` with
+    /// the device, so `all` already 1 satisfies it. Never reverted (only ever
+    /// set to 1). A read-only `/proc/sys` is one warning, not an error: set
+    /// `net.ipv{4,6}.conf.{all,default}` with the container's `--sysctl`.
+    /// ponytail: bonds and bridges are not in `targets`, so only `all` covers them.
+    fn ignore_linkdown(&self, st: &mut State, dev: &str) {
+        let mut ok = true;
+        for fam in ["ipv4", "ipv6"] {
+            let read = |d: &str| {
+                std::fs::read_to_string(self.root.join(rel(fam, d, "ignore_routes_with_linkdown")))
+            };
+            if read("all").is_ok_and(|v| v.trim() == "1") {
+                continue;
+            }
+            match read(dev) {
+                Ok(v) if v.trim() == "1" => {}
+                Ok(_) => {
+                    let f = self.root.join(rel(fam, dev, "ignore_routes_with_linkdown"));
+                    ok &= std::fs::write(f, "1").is_ok();
+                }
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(_) => ok = false,
+            }
+        }
+        if ok {
+            if st.linkdown_logged.insert(dev.to_string()) {
+                info!(interface = %dev, "ignoring routes with linkdown");
+            }
+        } else if !std::mem::replace(&mut st.linkdown_warned, true) {
+            warn!(
+                interface = %dev,
+                "ignore_routes_with_linkdown not set: /proc/sys is read-only, set net.ipv4.conf.all/default and net.ipv6.conf.all/default with docker --sysctl"
+            );
+        }
     }
 
     fn set(&self, st: &mut State, dev: &str, path: &str, want: &str) {
@@ -260,6 +304,57 @@ mod tests {
         let mut v = L3Settings::default();
         f(&mut v);
         v
+    }
+
+    fn put(t: &tempfile::TempDir, dev: &str, fam: &str, v: &str) {
+        let f = t.path().join(rel(fam, dev, "ignore_routes_with_linkdown"));
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, v).unwrap();
+    }
+
+    fn linkdown(t: &tempfile::TempDir, dev: &str, fam: &str) -> String {
+        get(t, dev, fam, "ignore_routes_with_linkdown")
+    }
+
+    #[test]
+    fn ignore_linkdown_writes_one_unless_all_or_the_device_already_has_it() {
+        let t = tree(&["eth0", "eth1"]);
+        for fam in ["ipv4", "ipv6"] {
+            put(&t, "all", fam, "0\n");
+            put(&t, "eth0", fam, "0\n");
+            put(&t, "eth1", fam, "1\n");
+        }
+        put(&t, "all", "ipv4", "0\n");
+        let on = [("eth0".to_string(), L3Settings::default())];
+        let s = L3Sysctl::new(t.path());
+        s.apply(&on);
+        s.apply(&on); // second pass: logged once, nothing to write
+        assert_eq!(linkdown(&t, "eth0", "ipv4"), "1");
+        assert_eq!(linkdown(&t, "eth0", "ipv6"), "1");
+        // `all` = 1 satisfies the device without a write.
+        put(&t, "all", "ipv4", "1\n");
+        put(&t, "eth1", "ipv4", "0\n");
+        L3Sysctl::new(t.path()).apply(&[("eth1".to_string(), L3Settings::default())]);
+        assert_eq!(linkdown(&t, "eth1", "ipv4"), "0");
+        // A device without the entry is skipped.
+        L3Sysctl::new(t.path()).apply(&[("nope".to_string(), L3Settings::default())]);
+    }
+
+    #[test]
+    fn ignore_linkdown_survives_an_unwritable_proc_sys() {
+        let t = tree(&["eth0"]);
+        // A directory where the file belongs: read and write both fail.
+        std::fs::create_dir_all(
+            t.path()
+                .join(rel("ipv4", "eth0", "ignore_routes_with_linkdown")),
+        )
+        .unwrap();
+        let s = L3Sysctl::new(t.path());
+        let on = [("eth0".to_string(), L3Settings::default())];
+        s.apply(&on);
+        s.apply(&on);
+        assert!(s.state.lock().unwrap().linkdown_warned);
+        assert!(s.state.lock().unwrap().linkdown_logged.is_empty());
     }
 
     #[test]

@@ -211,6 +211,7 @@ fn type5(i: u8, nh: u8) -> nos_proto::EvpnRoute {
         ext_communities: vec![],
         esi: [0; 10],
         l3_vni: None,
+        mcast: None,
     }
 }
 

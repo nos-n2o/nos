@@ -960,6 +960,7 @@ async fn bmp_dump_covers_evpn_and_its_end_of_rib() {
                 ext_communities: vec![0x0002_fde8_0000_2774],
                 esi: [0; 10],
                 l3_vni: None,
+                mcast: None,
             }]),
         )
         .await;
