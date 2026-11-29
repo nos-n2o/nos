@@ -728,7 +728,7 @@ fn borr_eorr_purges_unrefreshed_evpn_routes() {
     assert_eq!(rib.evpn_routes().len(), 0);
 }
 
-/// QinVNI (#1568): one MAC and VNI under two Ethernet tags are two routes,
+/// `QinVNI` (#1568): one MAC and VNI under two Ethernet tags are two routes,
 /// withdrawn independently.
 #[test]
 fn same_mac_and_vni_under_two_tags_stay_separate() {
@@ -758,7 +758,7 @@ fn same_mac_and_vni_under_two_tags_stay_separate() {
             k => panic!("unexpected {k:?}"),
         })
         .collect();
-    tags.sort();
+    tags.sort_unstable();
     assert_eq!(tags, [100, 200]);
 
     let mut withdraw = empty_update();

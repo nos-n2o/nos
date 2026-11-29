@@ -72,6 +72,9 @@ pub fn feeds(r: &WireRoute, to_tables: bool) -> bool {
     }
 }
 
+/// A MAC's rank among holders: highest `LOCAL_PREF`, then lowest VTEP.
+type Best = (Reverse<u32>, IpAddr);
+
 fn nlri_of(r: &WireRoute) -> EvpnNlri {
     match &r.key {
         EvpnKey::Mac { rd, tag, mac } => EvpnNlri::MacIp {
@@ -422,7 +425,7 @@ impl BgpRib {
         // here — and of a multi-homed segment's PEs, only the lowest VTEP.
         // RFC 8326: among holders, the highest LOCAL_PREF first (a drained
         // PE's copies carry 0), then the lowest VTEP. Mobility decides first.
-        let mut chosen: HashMap<(u32, u32, [u8; 6]), (Reverse<u32>, IpAddr)> = HashMap::new();
+        let mut chosen: HashMap<(u32, u32, [u8; 6]), Best> = HashMap::new();
         // Type-5 has no mobility: a copy below the best LOCAL_PREF for its
         // (prefix, label) is withheld, a lone copy stays.
         let mut best_t5: HashMap<(IpNet, u32), u32> = HashMap::new();
