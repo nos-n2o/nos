@@ -1230,6 +1230,11 @@ pub struct Args {
     #[arg(long = "inner-vlan")]
     pub inner_vlans: Vec<String>,
 
+    /// An inner VLAN removed from every `--switching-profile-member` this
+    /// run adds (`SwitchingProfileOp::RemoveInnerVlan`, #1589). Repeatable.
+    #[arg(long = "remove-inner-vlan")]
+    pub remove_inner_vlans: Vec<u16>,
+
     /// If set, clears `--interface`'s switching-profile assignment
     /// instead of setting one. Mutually exclusive with
     /// `--switching-profile`.
@@ -4454,6 +4459,15 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
                 broadcast_domain: domain.to_string(),
                 tag,
             }));
+            for vlan in &args.remove_inner_vlans {
+                ops.push(ConfigOp::SwitchingProfile(
+                    SwitchingProfileOp::RemoveInnerVlan {
+                        name: profile.clone(),
+                        broadcast_domain: domain.to_string(),
+                        vlan: *vlan,
+                    },
+                ));
+            }
             for iv in &args.inner_vlans {
                 let (vlan, ethernet_tag) = match iv.split_once(':') {
                     Some((v, t)) => (v, Some(t)),
@@ -8317,6 +8331,21 @@ mod tests {
             })
             .collect();
         assert_eq!(sets, [(100, None), (200, Some(1200))]);
+        let mut rm = parse(&[
+            "--interface",
+            "eth1",
+            "--switching-profile",
+            "sp",
+            "--switching-profile-member",
+            "bd1:untagged",
+            "--remove-inner-vlan",
+            "100",
+        ]);
+        rm.inner_vlans.clear();
+        assert!(build_ops(&rm).unwrap().iter().any(|o| matches!(
+            o,
+            ConfigOp::SwitchingProfile(SwitchingProfileOp::RemoveInnerVlan { vlan: 100, .. })
+        )));
         let bad = parse(&[
             "--interface",
             "eth1",
