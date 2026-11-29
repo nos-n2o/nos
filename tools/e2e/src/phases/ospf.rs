@@ -8863,9 +8863,11 @@ async fn ospfv3_bridge_mtu(w: &mut World) -> anyhow::Result<()> {
 }
 
 /// `ospf-throttle` (#1138, RFC 8405): flapping a redistributed static's
-/// metric re-originates its Type-5 every ~2 s; router-b's SPF throttle must
-/// back off to the long delay, schedule no more SPFs than flaps, and return
-/// to the initial delay after a quiet period.
+/// metric re-originates its Type-5, but MinLSInterval (5 s) and the 2 s
+/// origination tick space the changes ~6 s apart (#1669); router-b's
+/// time-to-learn is set to 20 s so two flaps share a window and the long delay
+/// is reached deterministically. It must schedule no more SPFs than flaps and
+/// return to the initial delay after a quiet period.
 pub async fn ospf_throttle(w: &mut World) -> anyhow::Result<()> {
     const FLAPS: usize = 8;
     // Fresh lab (#1303): `ospf-aging` leaves `--lsa-age-multiplier` on, whose
@@ -8883,6 +8885,11 @@ pub async fn ospf_throttle(w: &mut World) -> anyhow::Result<()> {
     let sched = "ospf spf scheduled";
     let sched0 = b.count(sched);
     let long0 = b.count("ospf spf scheduled delay_ms=5000");
+    // #1669: changes come ~6 s apart, so the default 3 s time-to-learn never
+    // sees churn inside a window; 20 s makes the escalation deterministic.
+    let mut ttl = with_base(B, ospf(OSPF_ROUTER_ID_B));
+    ttl.extend(strings(&["--ospf-spf-time-to-learn-ms", "20000"]));
+    b.provision_flags(&ttl).await?;
     for i in 0..FLAPS {
         let before = a.count(&reorig_pat);
         let metric = if i % 2 == 0 { "50" } else { "20" };
@@ -8926,7 +8933,7 @@ pub async fn ospf_throttle(w: &mut World) -> anyhow::Result<()> {
         .await?;
     let mut cfg = with_base(B, ospf(OSPF_ROUTER_ID_B));
     cfg.extend(strings(&["--ospf-spf-initial-ms", "50"]));
-    b.provision_flags(&cfg).await?;
+    b.provision_flags(&cfg).await?; // also drops the 20 s time-to-learn
     a.provision(&["--clear-redistribute-to-ospf"]).await?;
     Ok(())
 }
