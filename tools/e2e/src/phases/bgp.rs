@@ -7028,6 +7028,83 @@ pub async fn evpn(w: &mut World) -> anyhow::Result<()> {
         bail!("expected only the Type-3 route after the withdrawal: {body}");
     }
 
+    // QinVNI (#1568): one MAC+IP and one Type-3 under two Ethernet tags are
+    // four routes; withdrawing tag 100 leaves tag 200 untouched.
+    log("tagged evpn: same MAC and VNI under etag 100 and 200 stay separate");
+    let tagged = |t: u8, tag: u32| {
+        format!("evpn route learned peer={IP_G} route_type={t} route=\\[{t}\\]:.*\\]:\\[{tag}\\]:")
+    };
+    for tag in ["100", "200"] {
+        gobgp(
+            w,
+            &[
+                "global", "rib", "add", "-a", "evpn", "macadv", mac, ip, "etag", tag, "label",
+                "10000", "rd", rd, "rt", rt, "encap", "vxlan",
+            ],
+        )
+        .await?;
+        gobgp(
+            w,
+            &[
+                "global",
+                "rib",
+                "add",
+                "-a",
+                "evpn",
+                "multicast",
+                IP_G.s(),
+                "etag",
+                tag,
+                "rd",
+                rd,
+                "rt",
+                rt,
+                "encap",
+                "vxlan",
+            ],
+        )
+        .await?;
+    }
+    for tag in [100, 200] {
+        a.wait(&tagged(2, tag)).await?;
+        a.wait(&tagged(3, tag)).await?;
+    }
+    let body = show().await?;
+    if body.matches(mac).count() < 2 {
+        bail!("show bgp evpn lacks one route per tag: {body}");
+    }
+    let base = a.count(&withdrawn(2));
+    gobgp(
+        w,
+        &[
+            "global", "rib", "del", "-a", "evpn", "macadv", mac, ip, "etag", "100", "label",
+            "10000", "rd", rd,
+        ],
+    )
+    .await?;
+    a.wait_new(&withdrawn(2), base, 30).await?;
+    if show().await?.matches(mac).count() != 1 {
+        bail!("withdrawing tag 100 must leave exactly the tag 200 route");
+    }
+    for (verb, tag) in [
+        ("macadv", "200"),
+        ("multicast", "100"),
+        ("multicast", "200"),
+    ] {
+        let mut args = vec!["global", "rib", "del", "-a", "evpn", verb];
+        if verb == "macadv" {
+            args.extend([mac, ip]);
+        } else {
+            args.push(IP_G.s());
+        }
+        args.extend(["etag", tag]);
+        if verb == "macadv" {
+            args.extend(["label", "10000"]);
+        }
+        args.extend(["rd", rd]);
+        gobgp(w, &args).await?;
+    }
+
     evpn_soft_reconfig(a, &show).await?;
 
     // RFC 9136 Type-5 + RFC 9135 Router's MAC from an independent

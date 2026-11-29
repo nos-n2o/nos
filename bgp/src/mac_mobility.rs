@@ -57,7 +57,7 @@ impl MacState {
 /// One `(VNI, MAC)`'s current mobility state.
 #[derive(Default)]
 pub struct MacMobility {
-    entries: HashMap<(u32, [u8; 6]), MacState>,
+    entries: HashMap<(u32, u32, [u8; 6]), MacState>,
 }
 
 impl MacMobility {
@@ -82,6 +82,7 @@ impl MacMobility {
     pub fn candidate(
         &mut self,
         vni: u32,
+        tag: u32,
         mac: [u8; 6],
         owner: IpAddr,
         esi: [u8; 10],
@@ -89,7 +90,7 @@ impl MacMobility {
         sticky: bool,
         now: Instant,
     ) -> bool {
-        let key = (vni, mac);
+        let key = (vni, tag, mac);
         let Some(state) = self.entries.get_mut(&key) else {
             self.entries.insert(
                 key,
@@ -139,7 +140,15 @@ impl MacMobility {
         };
         if !wins {
             if state.sticky {
-                Self::freeze(&mut state.moves, &mut state.frozen, vni, mac, now, true);
+                Self::freeze(
+                    &mut state.moves,
+                    &mut state.frozen,
+                    vni,
+                    tag,
+                    mac,
+                    now,
+                    true,
+                );
             }
             return false;
         }
@@ -153,7 +162,15 @@ impl MacMobility {
         state.owner = owner;
         state.esi = esi;
         if state.moves.len() > MOVE_LIMIT {
-            Self::freeze(&mut state.moves, &mut state.frozen, vni, mac, now, false);
+            Self::freeze(
+                &mut state.moves,
+                &mut state.frozen,
+                vni,
+                tag,
+                mac,
+                now,
+                false,
+            );
         }
         true
     }
@@ -162,6 +179,7 @@ impl MacMobility {
         moves: &mut VecDeque<Instant>,
         frozen: &mut bool,
         vni: u32,
+        tag: u32,
         mac: [u8; 6],
         now: Instant,
         sticky_conflict: bool,
@@ -170,6 +188,7 @@ impl MacMobility {
         moves.push_back(now);
         warn!(
             vni,
+            tag,
             mac = %format_mac(mac),
             moves = moves.len(),
             sticky_conflict,
@@ -185,8 +204,8 @@ impl MacMobility {
     /// past it, so a genuine local re-learn always outranks a stale remote
     /// copy (RFC 7432 §15.1). `0` when nothing is known about this MAC yet.
     #[must_use]
-    pub fn local_seq(&self, vni: u32, mac: [u8; 6], owner: IpAddr, esi: [u8; 10]) -> u32 {
-        match self.entries.get(&(vni, mac)) {
+    pub fn local_seq(&self, vni: u32, tag: u32, mac: [u8; 6], owner: IpAddr, esi: [u8; 10]) -> u32 {
+        match self.entries.get(&(vni, tag, mac)) {
             Some(s) if (s.owner == owner && s.esi == esi) || s.same_segment(esi) => s.seq,
             Some(s) => s.seq.wrapping_add(1),
             None => 0,
@@ -196,15 +215,15 @@ impl MacMobility {
     /// Whether `owner` advertising `(vni, mac)` behind `esi` currently holds
     /// it: it is the winner, or on the winner's (non-zero) segment.
     #[must_use]
-    pub fn holds(&self, vni: u32, mac: [u8; 6], owner: IpAddr, esi: [u8; 10]) -> bool {
+    pub fn holds(&self, vni: u32, tag: u32, mac: [u8; 6], owner: IpAddr, esi: [u8; 10]) -> bool {
         self.entries
-            .get(&(vni, mac))
+            .get(&(vni, tag, mac))
             .is_some_and(|s| s.holds(owner, esi))
     }
 
     #[cfg(test)]
-    fn winner(&self, vni: u32, mac: [u8; 6]) -> Option<IpAddr> {
-        self.entries.get(&(vni, mac)).map(|s| s.owner)
+    fn winner(&self, vni: u32, tag: u32, mac: [u8; 6]) -> Option<IpAddr> {
+        self.entries.get(&(vni, tag, mac)).map(|s| s.owner)
     }
 
     /// Expires old move timestamps and lifts a freeze once `MOVE_WINDOW` has
@@ -253,17 +272,17 @@ mod tests {
         let mut m = MacMobility::default();
         let t0 = Instant::now();
         let (a, b) = (ip("10.0.0.2"), ip("10.0.0.1"));
-        assert!(m.candidate(100, [1; 6], a, E1, 0, false, t0));
+        assert!(m.candidate(100, 0, [1; 6], a, E1, 0, false, t0));
         for i in 0..20u32 {
             // b has the lower address and sometimes a higher seq: still no move.
-            assert!(m.candidate(100, [1; 6], b, E1, i % 2, false, t0));
-            assert!(m.candidate(100, [1; 6], a, E1, 0, false, t0));
+            assert!(m.candidate(100, 0, [1; 6], b, E1, i % 2, false, t0));
+            assert!(m.candidate(100, 0, [1; 6], a, E1, 0, false, t0));
         }
-        assert!(m.holds(100, [1; 6], a, E1) && m.holds(100, [1; 6], b, E1));
-        assert_eq!(m.winner(100, [1; 6]), Some(a));
+        assert!(m.holds(100, 0, [1; 6], a, E1) && m.holds(100, 0, [1; 6], b, E1));
+        assert_eq!(m.winner(100, 0, [1; 6]), Some(a));
         // Shared sequence: a segment peer's re-learn doesn't bump it.
-        assert_eq!(m.local_seq(100, [1; 6], a, E1), 1);
-        assert_eq!(m.local_seq(100, [1; 6], b, E1), 1);
+        assert_eq!(m.local_seq(100, 0, [1; 6], a, E1), 1);
+        assert_eq!(m.local_seq(100, 0, [1; 6], b, E1), 1);
     }
 
     #[test]
@@ -271,11 +290,11 @@ mod tests {
         let mut m = MacMobility::default();
         let t0 = Instant::now();
         let (a, b) = (ip("10.0.0.2"), ip("10.0.0.1"));
-        assert!(m.candidate(100, [1; 6], a, E1, 0, false, t0));
-        assert!(m.candidate(100, [1; 6], b, E2, 0, false, t0));
-        assert!(!m.holds(100, [1; 6], a, E1));
-        assert!(m.holds(100, [1; 6], b, E2));
-        assert_eq!(m.local_seq(100, [1; 6], a, E1), 1);
+        assert!(m.candidate(100, 0, [1; 6], a, E1, 0, false, t0));
+        assert!(m.candidate(100, 0, [1; 6], b, E2, 0, false, t0));
+        assert!(!m.holds(100, 0, [1; 6], a, E1));
+        assert!(m.holds(100, 0, [1; 6], b, E2));
+        assert_eq!(m.local_seq(100, 0, [1; 6], a, E1), 1);
     }
 
     #[test]
@@ -283,9 +302,9 @@ mod tests {
         let mut m = MacMobility::default();
         let t0 = Instant::now();
         let (a, b) = (ip("10.0.0.1"), ip("10.0.0.2"));
-        assert!(m.candidate(100, [1; 6], a, Z, 0, false, t0));
-        assert!(!m.candidate(100, [1; 6], b, Z, 0, false, t0));
-        assert!(!m.holds(100, [1; 6], b, Z));
+        assert!(m.candidate(100, 0, [1; 6], a, Z, 0, false, t0));
+        assert!(!m.candidate(100, 0, [1; 6], b, Z, 0, false, t0));
+        assert!(!m.holds(100, 0, [1; 6], b, Z));
     }
 
     #[test]
@@ -293,13 +312,13 @@ mod tests {
         let mut m = MacMobility::default();
         let t0 = Instant::now();
         let (a, b) = (ip("10.0.0.1"), ip("10.0.0.2"));
-        m.candidate(100, [1; 6], a, E1, 3, false, t0);
-        m.candidate(100, [1; 6], b, E1, 3, false, t0);
+        m.candidate(100, 0, [1; 6], a, E1, 3, false, t0);
+        m.candidate(100, 0, [1; 6], b, E1, 3, false, t0);
         // b now sees the MAC behind a single-homed port.
-        let seq = m.local_seq(100, [1; 6], b, Z);
+        let seq = m.local_seq(100, 0, [1; 6], b, Z);
         assert_eq!(seq, 4);
-        assert!(m.candidate(100, [1; 6], b, Z, seq, false, t0));
-        assert!(!m.holds(100, [1; 6], a, E1));
+        assert!(m.candidate(100, 0, [1; 6], b, Z, seq, false, t0));
+        assert!(!m.holds(100, 0, [1; 6], a, E1));
     }
 
     #[test]
@@ -307,45 +326,45 @@ mod tests {
         let mut m = MacMobility::default();
         let t0 = Instant::now();
         let (a, b) = (ip("10.0.0.1"), ip("10.0.0.2"));
-        assert!(m.candidate(100, [1; 6], a, E1, 0, true, t0));
-        assert!(m.candidate(100, [1; 6], b, E1, 0, true, t0));
+        assert!(m.candidate(100, 0, [1; 6], a, E1, 0, true, t0));
+        assert!(m.candidate(100, 0, [1; 6], b, E1, 0, true, t0));
         // A real conflict from another segment still freezes it (sticky),
         // but the frozen entry keeps admitting every PE on the segment.
-        assert!(!m.candidate(100, [1; 6], ip("10.0.0.3"), E2, 9, false, t0));
-        assert!(m.holds(100, [1; 6], b, E1));
+        assert!(!m.candidate(100, 0, [1; 6], ip("10.0.0.3"), E2, 9, false, t0));
+        assert!(m.holds(100, 0, [1; 6], b, E1));
     }
 
     #[test]
     fn first_candidate_always_wins() {
         let mut m = MacMobility::default();
         let t0 = Instant::now();
-        assert!(m.candidate(100, [1; 6], ip("10.0.0.1"), Z, 0, false, t0));
-        assert_eq!(m.winner(100, [1; 6]), Some(ip("10.0.0.1")));
+        assert!(m.candidate(100, 0, [1; 6], ip("10.0.0.1"), Z, 0, false, t0));
+        assert_eq!(m.winner(100, 0, [1; 6]), Some(ip("10.0.0.1")));
     }
 
     #[test]
     fn higher_sequence_wins() {
         let mut m = MacMobility::default();
         let t0 = Instant::now();
-        assert!(m.candidate(100, [1; 6], ip("10.0.0.1"), Z, 0, false, t0));
-        assert!(m.candidate(100, [1; 6], ip("10.0.0.2"), Z, 1, false, t0));
-        assert_eq!(m.winner(100, [1; 6]), Some(ip("10.0.0.2")));
+        assert!(m.candidate(100, 0, [1; 6], ip("10.0.0.1"), Z, 0, false, t0));
+        assert!(m.candidate(100, 0, [1; 6], ip("10.0.0.2"), Z, 1, false, t0));
+        assert_eq!(m.winner(100, 0, [1; 6]), Some(ip("10.0.0.2")));
         // A stale, lower-sequence re-claim loses.
-        assert!(!m.candidate(100, [1; 6], ip("10.0.0.1"), Z, 0, false, t0));
-        assert_eq!(m.winner(100, [1; 6]), Some(ip("10.0.0.2")));
+        assert!(!m.candidate(100, 0, [1; 6], ip("10.0.0.1"), Z, 0, false, t0));
+        assert_eq!(m.winner(100, 0, [1; 6]), Some(ip("10.0.0.2")));
     }
 
     #[test]
     fn tie_breaks_on_lower_owner_ip() {
         let mut m = MacMobility::default();
         let t0 = Instant::now();
-        assert!(m.candidate(100, [1; 6], ip("10.0.0.5"), Z, 3, false, t0));
+        assert!(m.candidate(100, 0, [1; 6], ip("10.0.0.5"), Z, 3, false, t0));
         // Same seq, lower IP: wins.
-        assert!(m.candidate(100, [1; 6], ip("10.0.0.2"), Z, 3, false, t0));
-        assert_eq!(m.winner(100, [1; 6]), Some(ip("10.0.0.2")));
+        assert!(m.candidate(100, 0, [1; 6], ip("10.0.0.2"), Z, 3, false, t0));
+        assert_eq!(m.winner(100, 0, [1; 6]), Some(ip("10.0.0.2")));
         // Same seq, higher IP: loses.
-        assert!(!m.candidate(100, [1; 6], ip("10.0.0.9"), Z, 3, false, t0));
-        assert_eq!(m.winner(100, [1; 6]), Some(ip("10.0.0.2")));
+        assert!(!m.candidate(100, 0, [1; 6], ip("10.0.0.9"), Z, 3, false, t0));
+        assert_eq!(m.winner(100, 0, [1; 6]), Some(ip("10.0.0.2")));
     }
 
     #[test]
@@ -354,26 +373,26 @@ mod tests {
         let t0 = Instant::now();
         let me = ip("10.0.0.1");
         let remote = ip("10.0.0.9");
-        assert_eq!(m.local_seq(100, [1; 6], me, Z), 0);
-        m.candidate(100, [1; 6], remote, Z, 5, false, t0);
+        assert_eq!(m.local_seq(100, 0, [1; 6], me, Z), 0);
+        m.candidate(100, 0, [1; 6], remote, Z, 5, false, t0);
         // A different owner (`me`) must outrank the remote's sequence.
-        assert_eq!(m.local_seq(100, [1; 6], me, Z), 6);
-        m.candidate(100, [1; 6], me, Z, 6, false, t0);
+        assert_eq!(m.local_seq(100, 0, [1; 6], me, Z), 6);
+        m.candidate(100, 0, [1; 6], me, Z, 6, false, t0);
         // Re-asking for the owner that already won doesn't keep bumping it.
-        assert_eq!(m.local_seq(100, [1; 6], me, Z), 6);
+        assert_eq!(m.local_seq(100, 0, [1; 6], me, Z), 6);
     }
 
     #[test]
     fn sticky_owner_is_never_displaced_and_a_conflict_freezes_at_once() {
         let mut m = MacMobility::default();
         let t0 = Instant::now();
-        assert!(m.candidate(100, [1; 6], ip("10.0.0.1"), Z, 0, true, t0));
+        assert!(m.candidate(100, 0, [1; 6], ip("10.0.0.1"), Z, 0, true, t0));
         // Even a much higher sequence from elsewhere doesn't win.
-        assert!(!m.candidate(100, [1; 6], ip("10.0.0.2"), Z, 99, false, t0));
-        assert_eq!(m.winner(100, [1; 6]), Some(ip("10.0.0.1")));
+        assert!(!m.candidate(100, 0, [1; 6], ip("10.0.0.2"), Z, 99, false, t0));
+        assert_eq!(m.winner(100, 0, [1; 6]), Some(ip("10.0.0.1")));
         // The conflict froze it: the sticky owner's own re-assertion is
         // still reported as the winner (frozen keeps the last winner).
-        assert!(m.candidate(100, [1; 6], ip("10.0.0.1"), Z, 0, true, t0));
+        assert!(m.candidate(100, 0, [1; 6], ip("10.0.0.1"), Z, 0, true, t0));
     }
 
     #[test]
@@ -383,13 +402,14 @@ mod tests {
         let a = ip("10.0.0.1");
         let b = ip("10.0.0.2");
         // First candidate: not a move.
-        m.candidate(100, [1; 6], a, Z, 0, false, t0);
+        m.candidate(100, 0, [1; 6], a, Z, 0, false, t0);
         // MOVE_LIMIT real ownership changes: not frozen yet (len == MOVE_LIMIT).
         for i in 0..MOVE_LIMIT {
             let t = t0 + Duration::from_secs(i as u64 + 1);
             let owner = if i % 2 == 0 { b } else { a };
             assert!(m.candidate(
                 100,
+                0,
                 [1; 6],
                 owner,
                 Z,
@@ -398,33 +418,33 @@ mod tests {
                 t
             ));
         }
-        let winner_before = m.winner(100, [1; 6]).unwrap();
+        let winner_before = m.winner(100, 0, [1; 6]).unwrap();
         // One more real move crosses the threshold (len == MOVE_LIMIT + 1) and freezes.
         let flip = if winner_before == a { b } else { a };
         let t_extra = t0 + Duration::from_secs(MOVE_LIMIT as u64 + 1);
-        assert!(m.candidate(100, [1; 6], flip, Z, 999, false, t_extra));
-        let frozen_winner = m.winner(100, [1; 6]);
+        assert!(m.candidate(100, 0, [1; 6], flip, Z, 999, false, t_extra));
+        let frozen_winner = m.winner(100, 0, [1; 6]);
         assert_eq!(frozen_winner, Some(flip));
         // Further candidates are ignored while frozen, even a higher sequence.
-        assert!(!m.candidate(100, [1; 6], ip("10.0.0.3"), Z, 1000, false, t_extra));
-        assert_eq!(m.winner(100, [1; 6]), frozen_winner);
+        assert!(!m.candidate(100, 0, [1; 6], ip("10.0.0.3"), Z, 1000, false, t_extra));
+        assert_eq!(m.winner(100, 0, [1; 6]), frozen_winner);
         // After the window passes quietly, it recovers and accepts a fresh candidate.
         let t_after = t_extra + MOVE_WINDOW + Duration::from_secs(1);
         m.tick(t_after);
-        assert!(m.candidate(100, [1; 6], ip("10.0.0.3"), Z, 1001, false, t_after));
+        assert!(m.candidate(100, 0, [1; 6], ip("10.0.0.3"), Z, 1001, false, t_after));
     }
 
     #[test]
     fn a_withdrawal_does_not_forget_the_sequence_but_a_long_silence_does() {
         let mut m = MacMobility::default();
         let t0 = Instant::now();
-        m.candidate(100, [1; 6], ip("10.0.0.9"), Z, 5, false, t0);
+        m.candidate(100, 0, [1; 6], ip("10.0.0.9"), Z, 5, false, t0);
         // No `withdraw` API at all: the RIB just stops feeding candidates for
         // a withdrawn route. A later local re-learn still outranks it.
-        assert_eq!(m.local_seq(100, [1; 6], ip("10.0.0.1"), Z), 6);
+        assert_eq!(m.local_seq(100, 0, [1; 6], ip("10.0.0.1"), Z), 6);
         // Only a long silence (EXPIRE) forgets it, resetting to 0.
         m.tick(t0 + EXPIRE + Duration::from_secs(1));
-        assert_eq!(m.local_seq(100, [1; 6], ip("10.0.0.1"), Z), 0);
-        assert_eq!(m.winner(100, [1; 6]), None);
+        assert_eq!(m.local_seq(100, 0, [1; 6], ip("10.0.0.1"), Z), 0);
+        assert_eq!(m.winner(100, 0, [1; 6]), None);
     }
 }

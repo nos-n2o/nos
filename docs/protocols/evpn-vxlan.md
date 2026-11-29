@@ -130,7 +130,7 @@ From then on, every MAC address the bridge learns on a local port is advertised 
 
 ### Carry customer VLANs in one VNI (VLAN-aware bundle)
 
-With `inner-vlan` entries on a switching-profile member ([L2 switching](l2-switching.md)), a domain maps to RFC 7432 section 6.3: one EVI, one Ethernet Tag ID per customer VLAN (default: the VLAN id). A VLAN keeps the same tag on every PE; there is no translation. Inert until the data plane lands (#1569): routes still carry tag 0.
+With `inner-vlan` entries on a switching-profile member ([L2 switching](l2-switching.md)), a domain maps to RFC 7432 section 6.3: one EVI, one Ethernet Tag ID per customer VLAN (default: the VLAN id). A VLAN keeps the same tag on every PE; there is no translation. `nos-bgpd` keeps the tag on the wire, in mobility and in the push to `nos-fdbd` (#1568); `nos-fdbd` still originates tag 0 until #1569.
 
 ### Filter received EVPN routes (trust model)
 
@@ -430,7 +430,7 @@ EVPN routes a router receives are used, never passed on to other peers. So EVPN 
 
 ### MAC mobility
 
-When a host moves from one router to another, both may briefly advertise its MAC address. NOS follows RFC 7432 §15: each advertisement carries a sequence number in a MAC Mobility community, the highest number wins (on a tie, the router with the lower tunnel address), and a router that learns the MAC locally again advertises it with a higher number than the one it saw, so a real move always wins over a stale copy. A MAC address that changes router more than 5 times within 3 minutes is treated as a duplicate: NOS keeps its last location and ignores further moves until it has been quiet for 3 minutes.
+When a host moves from one router to another, both may briefly advertise its MAC address. NOS follows RFC 7432 §15: each advertisement carries a sequence number in a MAC Mobility community, the highest number wins (on a tie, the router with the lower tunnel address), and a router that learns the MAC locally again advertises it with a higher number than the one it saw, so a real move always wins over a stale copy. A MAC address that changes router more than 5 times within 3 minutes is treated as a duplicate: NOS keeps its last location and ignores further moves until it has been quiet for 3 minutes. The mobility identity is the bridge table, `(VNI, Ethernet Tag, MAC)`: the same MAC under two tags of one VNI is two independent MACs (#1568).
 
 A MAC address behind a multi-homed Ethernet Segment is not a move: every router on the segment advertises it with the same ESI, and they all keep their advertisement and share one sequence number. Only an advertisement behind a different ESI (or a single-homed one, ESI 0) competes as above.
 

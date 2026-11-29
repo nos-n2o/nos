@@ -727,3 +727,77 @@ fn borr_eorr_purges_unrefreshed_evpn_routes() {
     assert_eq!(rib.purge_stale(peer, AddressFamily::L2vpnEvpn), 1);
     assert_eq!(rib.evpn_routes().len(), 0);
 }
+
+/// `QinVNI` (#1568): one MAC and VNI under two Ethernet tags are two routes,
+/// withdrawn independently.
+#[test]
+fn same_mac_and_vni_under_two_tags_stay_separate() {
+    let mut rib = new_rib(65000);
+    let peer = addr("10.0.0.1");
+    let _rx = register_peer(&mut rib, peer, false, addr("10.0.0.254"));
+    let at = |tag: u32| EvpnNlri::MacIp {
+        rd: [0, 0, 0xfd, 0xe8, 0, 0, 0, 1],
+        esi: [0; 10],
+        tag,
+        mac: [2, 0, 0, 0, 0, 1],
+        ip: None,
+        labels: vec![10_100],
+    };
+    rib.handle_update(
+        peer,
+        false,
+        v4("192.0.2.1"),
+        &evpn_reach(vec![at(100), at(200)], vec![65001]),
+        &deny_all_policy(),
+    );
+    let mut tags: Vec<u32> = rib
+        .evpn_push_snapshot()
+        .keys()
+        .map(|k| match k {
+            nos_proto::EvpnKey::Mac { tag, .. } => *tag,
+            k => panic!("unexpected {k:?}"),
+        })
+        .collect();
+    tags.sort_unstable();
+    assert_eq!(tags, [100, 200]);
+
+    let mut withdraw = empty_update();
+    withdraw.mp_unreach = vec![message::MpUnreachNlri {
+        afi: message::AFI_L2VPN,
+        safi: message::SAFI_EVPN,
+        withdrawn: vec![],
+        withdrawn_path_ids: vec![],
+        evpn: vec![at(100)],
+        flowspec: Vec::new(),
+        flowspec_vpn: Vec::new(),
+        vpn: Vec::new(),
+        rtc: Vec::new(),
+    }];
+    rib.handle_update(peer, false, v4("192.0.2.1"), &withdraw, &deny_all_policy());
+    assert_eq!(rib.evpn_push_snapshot().len(), 1);
+}
+
+/// A local route with a tag is advertised with that tag.
+#[test]
+fn local_tagged_routes_are_advertised_with_their_tag() {
+    let mut rib = new_rib(65000);
+    let mut rx = register_mp_peer(
+        &mut rib,
+        addr("10.0.0.1"),
+        false,
+        addr("10.0.0.254"),
+        evpn_afs(),
+    );
+    let mut r = mac_route(1);
+    r.key = nos_proto::EvpnKey::Mac {
+        rd: [0, 0, 0xfd, 0xe8, 0, 0, 0, 1],
+        mac: [0, 0, 0, 0, 0, 1],
+        tag: 100,
+    };
+    rib.apply_evpn_local("bd1", nos_proto::EvpnUpdate::Add(r));
+    let updates = recv_all(&mut rx);
+    let OutboundUpdate::AnnounceEvpn(adv) = &updates[0] else {
+        panic!("got {updates:?}");
+    };
+    assert!(matches!(adv.nlri, EvpnNlri::MacIp { tag: 100, .. }));
+}

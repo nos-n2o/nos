@@ -75,7 +75,7 @@ fn ethernet_segment_routes_bypass_the_policy() {
 fn rejected_type2_creates_no_mobility_candidate() {
     let held = |rib: &BgpRib| {
         rib.mac_mobility
-            .holds(10_000, [0xaa, 0, 0, 0, 0, 1], addr("192.0.2.1"), [0; 10])
+            .holds(10_000, 0, [0xaa, 0, 0, 0, 0, 1], addr("192.0.2.1"), [0; 10])
     };
     assert!(held(&evpn_import(None, evpn_nlri(1))));
     assert!(!held(&evpn_import(Some("reject\n"), evpn_nlri(1))));
@@ -141,7 +141,7 @@ fn reevaluation_readmits_and_rejects_without_a_session_event() {
     assert_eq!(rib.evpn_push_snapshot().len(), 2);
     assert!(rib
         .mac_mobility
-        .holds(10_000, [0xaa, 0, 0, 0, 0, 1], addr("192.0.2.1"), [0; 10]));
+        .holds(10_000, 0, [0xaa, 0, 0, 0, 0, 1], addr("192.0.2.1"), [0; 10]));
     // Tighten: gone from the feed, still counted (the peer still sends them).
     let fams = rib.reevaluate_peer(peer, policies(Some("reject\n")));
     assert_eq!(evpn_counts(&fams), (2, 0));
