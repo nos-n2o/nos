@@ -6925,6 +6925,16 @@ pub async fn mpls_input(w: &mut World) -> anyhow::Result<()> {
     expect_sysctl(w, FILE, "0").await
 }
 
+/// Takes `eth1` out of router-a's config (provisioning only ever adds).
+async fn drop_eth1(a: &Router) -> anyhow::Result<()> {
+    a.edit(|c| {
+        c.interfaces.retain(|i| i.name != "eth1");
+        Ok(())
+    })
+    .await
+    .map(drop)
+}
+
 /// `Interface.l3` (#1536) against the real `net.ipv{4,6}.conf` files. Writes
 /// only on a difference, `conf.all` neutralised, `accept_ra` 2/1, the original
 /// restored when a link leaves config and left (logged) after a
@@ -6988,7 +6998,7 @@ pub async fn interface_sysctl(w: &mut World) -> anyhow::Result<()> {
     expect_sysctl(w, PA1, "1").await?;
     let restored = format!("restored sysctl interface=eth1 sysctl={PA1} value={pre}");
     let base = w.a()?.count(&restored);
-    w.a()?.provision::<&str>(&[]).await?;
+    drop_eth1(w.a()?).await?;
     w.a()?.wait_new(&restored, base, 60).await?;
     expect_sysctl(w, PA1, &pre).await?;
 
@@ -7005,7 +7015,7 @@ pub async fn interface_sysctl(w: &mut World) -> anyhow::Result<()> {
     let left =
         format!("left sysctl interface=eth1 sysctl={PA1} value=1 reason=\"no recorded original\"");
     let (base_left, base_restored) = (w.a()?.count(&left), w.a()?.count(&restored));
-    w.a()?.provision::<&str>(&[]).await?;
+    drop_eth1(w.a()?).await?;
     w.a()?.wait_new(&left, base_left, 60).await?;
     w.a()?.assert_quiet(&restored, base_restored, 12).await?;
     expect_sysctl(w, PA1, "1").await?;
