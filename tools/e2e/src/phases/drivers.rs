@@ -4642,6 +4642,70 @@ pub async fn svi(w: &mut World) -> anyhow::Result<()> {
     ))
     .await?;
 
+    // #1576: a new bridge snoops by default; the driver writes it off.
+    a.wait(&format!(
+        "multicast snooping applied domain=bd-svi bridge={bridge} igmp=false mld=false snooping=false querier=false igmp_version=2 mld_version=1"
+    ))
+    .await?;
+    // Bridge multicast attributes are written in place, read back from the kernel.
+    let created_before = a.count(&format!(
+        "created broadcast domain bridge domain=bd-svi bridge={bridge}"
+    ));
+    let failed_before = a.count("failed to ensure broadcast domain bridge");
+    a.provision(&[
+        "--broadcast-domain",
+        "bd-svi",
+        "--igmp-snooping",
+        "true",
+        "--mld-snooping",
+        "true",
+        "--multicast-querier",
+        "true",
+        "--igmp-version",
+        "3",
+        "--mld-version",
+        "2",
+    ])
+    .await?;
+    a.wait(&format!(
+        "multicast snooping applied domain=bd-svi bridge={bridge} igmp=true mld=true snooping=true querier=true igmp_version=3 mld_version=2"
+    ))
+    .await?;
+    let base = a.count(&format!(
+        "multicast snooping applied domain=bd-svi bridge={bridge} igmp=false mld=false snooping=false"
+    ));
+    a.provision(&[
+        "--broadcast-domain",
+        "bd-svi",
+        "--igmp-snooping",
+        "false",
+        "--mld-snooping",
+        "false",
+        "--multicast-querier",
+        "false",
+        "--igmp-version",
+        "0",
+        "--mld-version",
+        "0",
+    ])
+    .await?;
+    a.wait_new(
+        &format!(
+            "multicast snooping applied domain=bd-svi bridge={bridge} igmp=false mld=false snooping=false querier=false igmp_version=2 mld_version=1"
+        ),
+        base,
+        30,
+    )
+    .await?;
+    a.assert_quiet("failed to ensure broadcast domain bridge", failed_before, 5)
+        .await?;
+    a.assert_quiet(
+        &format!("created broadcast domain bridge domain=bd-svi bridge={bridge}"),
+        created_before,
+        1,
+    )
+    .await?;
+
     a.provision(&[
         "--broadcast-domain",
         "bd-svi",
