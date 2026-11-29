@@ -359,10 +359,10 @@
 {"at":[],"fixture":"populated","line":"edit switching-profile sp1","navigate":["switching-profile","sp1"],"writes":[]}
 {"at":[],"fixture":"empty","line":"edit switching-profile sp1","navigate":["switching-profile","sp1"],"writes":[[["switching-profile"],[{"members":[],"name":"sp1"}]]]}
 {"at":[],"fixture":"populated","line":"delete switching-profile sp1","navigate":null,"writes":[[["switching-profile"],[]]]}
-{"at":[],"fixture":"populated","line":"set switching-profile sp1 broadcast-domain bd1 tag dot1q 1","navigate":null,"writes":[[["switching-profile","sp1","member"],[{"broadcast_domain":"bd1","stp_cost":null,"stp_priority":null,"tag":{"Dot1q":1}}]]]}
-{"at":[],"fixture":"populated","line":"set switching-profile sp1 broadcast-domain bd1 tag untagged","navigate":null,"writes":[[["switching-profile","sp1","member"],[{"broadcast_domain":"bd1","stp_cost":null,"stp_priority":null,"tag":"Untagged"}]]]}
-{"at":["switching-profile","sp1"],"fixture":"populated","line":"set broadcast-domain bd1 tag dot1q 1","navigate":null,"writes":[[["switching-profile","sp1","member"],[{"broadcast_domain":"bd1","stp_cost":null,"stp_priority":null,"tag":{"Dot1q":1}}]]]}
-{"at":["switching-profile","sp1"],"fixture":"populated","line":"set broadcast-domain bd1 tag untagged","navigate":null,"writes":[[["switching-profile","sp1","member"],[{"broadcast_domain":"bd1","stp_cost":null,"stp_priority":null,"tag":"Untagged"}]]]}
+{"at":[],"fixture":"populated","line":"set switching-profile sp1 broadcast-domain bd1 tag dot1q 1","navigate":null,"writes":[[["switching-profile","sp1","member"],[{"broadcast_domain":"bd1","inner_vlans":[],"stp_cost":null,"stp_priority":null,"tag":{"Dot1q":1}}]]]}
+{"at":[],"fixture":"populated","line":"set switching-profile sp1 broadcast-domain bd1 tag untagged","navigate":null,"writes":[[["switching-profile","sp1","member"],[{"broadcast_domain":"bd1","inner_vlans":[],"stp_cost":null,"stp_priority":null,"tag":"Untagged"}]]]}
+{"at":["switching-profile","sp1"],"fixture":"populated","line":"set broadcast-domain bd1 tag dot1q 1","navigate":null,"writes":[[["switching-profile","sp1","member"],[{"broadcast_domain":"bd1","inner_vlans":[],"stp_cost":null,"stp_priority":null,"tag":{"Dot1q":1}}]]]}
+{"at":["switching-profile","sp1"],"fixture":"populated","line":"set broadcast-domain bd1 tag untagged","navigate":null,"writes":[[["switching-profile","sp1","member"],[{"broadcast_domain":"bd1","inner_vlans":[],"stp_cost":null,"stp_priority":null,"tag":"Untagged"}]]]}
 {"at":[],"fixture":"populated","line":"set port-aggregate bond1 mode lacp","navigate":null,"writes":[[["port-aggregate","bond1","mode"],"Lacp"]]}
 {"at":[],"fixture":"populated","line":"set port-aggregate bond1 lacp-rate slow","navigate":null,"writes":[[["port-aggregate","bond1","lacp-rate"],"Slow"]]}
 {"at":["port-aggregate","bond1"],"fixture":"populated","line":"set lacp-rate fast","navigate":null,"writes":[[["port-aggregate","bond1","lacp-rate"],"Fast"]]}

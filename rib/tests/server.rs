@@ -1041,6 +1041,7 @@ fn evpn_routes(n: u8) -> Vec<nos_proto::EvpnRoute> {
             key: nos_proto::EvpnKey::Mac {
                 rd: [0; 8],
                 mac: [0, 0, 0, 0, 0, i],
+                tag: 0,
             },
             vni: 10100,
             next_hop: "192.0.2.9".parse().unwrap(),

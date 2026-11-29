@@ -314,6 +314,7 @@ async fn evpn_redistribution_past_max_frame_is_staged_until_the_closing_full() {
                 key: EvpnKey::Mac {
                     rd: [0; 8],
                     mac: [0, 0, 0, 0, base, i],
+                    tag: 0,
                 },
                 vni: 10,
                 next_hop: "10.0.0.1".parse().unwrap(),

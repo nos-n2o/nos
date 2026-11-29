@@ -15,12 +15,14 @@ pub use crate::evpn_id::Esi;
 /// Route identity: what a withdrawal names.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum EvpnKey {
-    /// Type-2 MAC advertisement (no IP, Ethernet tag 0).
+    /// Type-2 MAC advertisement (no IP).
     Mac {
         /// Route Distinguisher (RFC 4364 section 4.2), 8 octets.
         rd: [u8; 8],
         /// MAC address.
         mac: [u8; 6],
+        /// Ethernet Tag ID (0: VLAN-based; Q-in-VNI carries the inner VLAN tag).
+        tag: u32,
     },
     /// Type-3 inclusive multicast: `origin` is the advertising VTEP.
     Imet {
@@ -28,8 +30,10 @@ pub enum EvpnKey {
         rd: [u8; 8],
         /// The advertising VTEP or PE.
         origin: IpAddr,
+        /// Ethernet Tag ID (0: VLAN-based).
+        tag: u32,
     },
-    /// Type-2 MAC/IP advertisement (Ethernet tag 0). Appended:
+    /// Type-2 MAC/IP advertisement. Appended:
     /// postcard indexes variants by position.
     MacIp {
         /// Route Distinguisher (RFC 4364 section 4.2), 8 octets.
@@ -38,6 +42,8 @@ pub enum EvpnKey {
         mac: [u8; 6],
         /// IP address.
         ip: IpAddr,
+        /// Ethernet Tag ID (0: VLAN-based).
+        tag: u32,
     },
     /// Type-4 Ethernet Segment route: `origin` is the advertising PE. Appended
     /// (postcard indexes variants by position).
@@ -377,6 +383,7 @@ mod tests {
                     i.to_be_bytes()[2],
                     i.to_be_bytes()[3],
                 ],
+                tag: 0,
             },
             vni: 10,
             next_hop: IpAddr::from([10, 0, 0, 1]),
@@ -494,5 +501,23 @@ mod tests {
             assert!(buf.len() < MAX_FRAME);
         }
         assert_eq!(rejoin(frames), all);
+    }
+}
+
+#[cfg(test)]
+mod tag_tests {
+    use super::*;
+
+    #[test]
+    fn evpn_key_tag_round_trips_and_distinguishes() {
+        let k = |tag| EvpnKey::MacIp {
+            rd: [1; 8],
+            mac: [2; 6],
+            ip: IpAddr::from([10, 0, 0, 1]),
+            tag,
+        };
+        let bytes = postcard::to_allocvec(&k(1100)).unwrap();
+        assert_eq!(postcard::from_bytes::<EvpnKey>(&bytes).unwrap(), k(1100));
+        assert_ne!(k(0), k(1100));
     }
 }

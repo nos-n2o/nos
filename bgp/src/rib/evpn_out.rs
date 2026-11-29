@@ -74,7 +74,7 @@ pub fn feeds(r: &WireRoute, to_tables: bool) -> bool {
 
 fn nlri_of(r: &WireRoute) -> EvpnNlri {
     match &r.key {
-        EvpnKey::Mac { rd, mac } => EvpnNlri::MacIp {
+        EvpnKey::Mac { rd, mac, .. } => EvpnNlri::MacIp {
             rd: *rd,
             esi: r.esi,
             tag: 0,
@@ -82,7 +82,7 @@ fn nlri_of(r: &WireRoute) -> EvpnNlri {
             ip: None,
             labels: vec![r.vni],
         },
-        EvpnKey::MacIp { rd, mac, ip } => EvpnNlri::MacIp {
+        EvpnKey::MacIp { rd, mac, ip, .. } => EvpnNlri::MacIp {
             rd: *rd,
             esi: r.esi,
             tag: 0,
@@ -91,7 +91,7 @@ fn nlri_of(r: &WireRoute) -> EvpnNlri {
             // RFC 9135 §5.1: Label2 is the IP-VRF's L3 VNI (symmetric IRB).
             labels: std::iter::once(r.vni).chain(r.l3_vni).collect(),
         },
-        EvpnKey::Imet { rd, origin } => EvpnNlri::InclusiveMulticast {
+        EvpnKey::Imet { rd, origin, .. } => EvpnNlri::InclusiveMulticast {
             rd: *rd,
             tag: 0,
             origin: *origin,
@@ -461,8 +461,13 @@ impl BgpRib {
                             rd: *rd,
                             mac: *mac,
                             ip: *ip,
+                            tag: 0,
                         },
-                        None => EvpnKey::Mac { rd: *rd, mac: *mac },
+                        None => EvpnKey::Mac {
+                            rd: *rd,
+                            mac: *mac,
+                            tag: 0,
+                        },
                     },
                     labels.first().copied().unwrap_or(0),
                     *esi,
@@ -471,6 +476,7 @@ impl BgpRib {
                     EvpnKey::Imet {
                         rd: *rd,
                         origin: *origin,
+                        tag: 0,
                     },
                     route.pmsi_vni.unwrap_or(0),
                     [0; 10],
@@ -560,6 +566,7 @@ mod tests {
                 rd: [0; 8],
                 mac: [2, 0, 0, 0, 0, 9],
                 ip: "10.72.0.20".parse().unwrap(),
+                tag: 0,
             },
             vni: 10_300,
             next_hop: "10.50.0.3".parse().unwrap(),
@@ -592,6 +599,7 @@ mod tests {
             key: EvpnKey::Mac {
                 rd: [0; 8],
                 mac: [2, 0, 0, 0, 0, 9],
+                tag: 0,
             },
             ..mac_ip(None)
         };

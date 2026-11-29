@@ -49,6 +49,7 @@ pub const ELEMENT_KEYS: &[&str] = &[
     "domain",
     "app_type",
     "ca_type",
+    "vlan",
 ];
 
 /// Why a config path could not be resolved.
