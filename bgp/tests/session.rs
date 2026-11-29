@@ -948,6 +948,7 @@ async fn bmp_dump_covers_evpn_and_its_end_of_rib() {
     let key = nos_proto::EvpnKey::Mac {
         rd: [0, 0, 0xfd, 0xe8, 0, 0, 0, 1],
         mac: [0, 0, 0, 0, 0, 7],
+        tag: 0,
     };
     a.manager
         .apply_evpn_local(

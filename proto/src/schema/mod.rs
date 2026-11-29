@@ -134,7 +134,7 @@ pub use spanning_tree::{MstInstance, SpanningTree, StpForceVersion, StpMode, Stp
 pub use static_route::{StaticNextHop, StaticRoute};
 pub use static_routing_instance::StaticRoutingInstance;
 pub use stp_port_profile::{EdgePort, LinkType, StpPortMstInstance, StpPortProfile};
-pub use switching_profile::{SwitchingProfile, SwitchingProfileMember, VlanTag};
+pub use switching_profile::{InnerVlan, SwitchingProfile, SwitchingProfileMember, VlanTag};
 pub use user::{User, UserRole, PASSWORD_HASH_PREFIX};
 
 use garde::Validate;
@@ -484,3 +484,6 @@ mod tests {
         assert!(cfg.validate_with(&cfg).is_err());
     }
 }
+
+#[cfg(test)]
+mod inner_vlan_tests;

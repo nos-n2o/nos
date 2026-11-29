@@ -1225,6 +1225,11 @@ pub struct Args {
     #[arg(long = "switching-profile-member")]
     pub switching_profile_members: Vec<String>,
 
+    /// `VLAN[:ETHERNET_TAG]`: an inner VLAN (Q-in-VNI, #1567) set on every
+    /// `--switching-profile-member` this run adds. Repeatable.
+    #[arg(long = "inner-vlan")]
+    pub inner_vlans: Vec<String>,
+
     /// If set, clears `--interface`'s switching-profile assignment
     /// instead of setting one. Mutually exclusive with
     /// `--switching-profile`.
@@ -4433,6 +4438,21 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
                 broadcast_domain: domain.to_string(),
                 tag,
             }));
+            for iv in &args.inner_vlans {
+                let (vlan, ethernet_tag) = match iv.split_once(':') {
+                    Some((v, t)) => (v, Some(t)),
+                    None => (iv.as_str(), None),
+                };
+                let bad = || format!("--inner-vlan {iv} must be VLAN[:ETHERNET_TAG]");
+                ops.push(ConfigOp::SwitchingProfile(
+                    SwitchingProfileOp::SetInnerVlan {
+                        name: profile.clone(),
+                        broadcast_domain: domain.to_string(),
+                        vlan: vlan.parse().with_context(bad)?,
+                        ethernet_tag: ethernet_tag.map(str::parse).transpose().with_context(bad)?,
+                    },
+                ));
+            }
         }
         ops.push(ConfigOp::Interface(InterfaceOp::SetSwitchingProfile {
             name: link.clone(),
@@ -8238,6 +8258,46 @@ mod tests {
         apply_bfd(&args, &mut cfg);
         assert_eq!(cfg.broadcast_domains[0].stp_priority, Some(4096));
         assert_eq!(cfg.switching_profiles[0].members[0].stp_cost, Some(100_000));
+    }
+
+    #[test]
+    fn inner_vlan_flag_builds_set_ops() {
+        let args = parse(&[
+            "--interface",
+            "eth1",
+            "--switching-profile",
+            "sp",
+            "--switching-profile-member",
+            "bd1:untagged",
+            "--inner-vlan",
+            "100",
+            "--inner-vlan",
+            "200:1200",
+        ]);
+        let ops = build_ops(&args).unwrap();
+        let sets: Vec<_> = ops
+            .iter()
+            .filter_map(|o| match o {
+                ConfigOp::SwitchingProfile(SwitchingProfileOp::SetInnerVlan {
+                    vlan,
+                    ethernet_tag,
+                    ..
+                }) => Some((*vlan, *ethernet_tag)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sets, [(100, None), (200, Some(1200))]);
+        let bad = parse(&[
+            "--interface",
+            "eth1",
+            "--switching-profile",
+            "sp",
+            "--switching-profile-member",
+            "bd1:untagged",
+            "--inner-vlan",
+            "x",
+        ]);
+        assert!(build_ops(&bad).is_err());
     }
 
     // ---- coverage of the flag families the tests above never mention (#345) ----

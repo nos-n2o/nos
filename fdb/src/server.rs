@@ -185,6 +185,7 @@ mod tests {
             key: EvpnKey::Mac {
                 rd: [0; 8],
                 mac: [0, 0, 0, 0, 0, 1],
+                tag: 0,
             },
             vni: 10100,
             next_hop: "192.0.2.9".parse().unwrap(),
@@ -309,6 +310,7 @@ mod chunked_tests {
                 key: EvpnKey::Mac {
                     rd: [0; 8],
                     mac: [0, 0, 0, 0, 0, i],
+                    tag: 0,
                 },
                 vni: 10100,
                 next_hop: "192.0.2.9".parse().unwrap(),

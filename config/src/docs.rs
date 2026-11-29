@@ -2336,6 +2336,14 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Set the spanning-tree port cost.",
             "1 to 200000000, for the ports using this membership. Unset: automatic.",
         ),
+        Topic::SwitchingProfileMemberInnerVlan => (
+            "Carry an inner (customer) VLAN of the domain inside its VNI.",
+            "1 to 4094 (QinVNI, RFC 7432 section 6.3 VLAN-aware bundle). The domain needs a `vni` and no `address`, and every member of it must list inner VLANs. A VLAN maps to one Ethernet Tag across all profiles. Inert until `nos-interfaced` consumes it.",
+        ),
+        Topic::SwitchingProfileMemberInnerVlanEthernetTag => (
+            "Set the EVPN Ethernet Tag ID of the inner VLAN.",
+            "1 to 4294967294. Unset: the VLAN id. Peers must use the same tag for the same customer VLAN.",
+        ),
         Topic::SwitchingProfileMemberStpPriority => (
             "Set the spanning-tree port priority.",
             "A multiple of 16 from 0 to 240. Unset: the port profile's, else 128.",
