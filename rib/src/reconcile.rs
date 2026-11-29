@@ -423,8 +423,10 @@ async fn resync(
             );
             guard.replace_source(RouteSource::Static, static_entries);
             match connected {
-                Some((entries, ifaces)) => {
+                Some((entries, ifaces, down)) => {
                     debug!(table = %table, connected = entries.len(), "resolved connected prefixes");
+                    log_connected_changes(table, &guard.connected_down, &down, &ifaces);
+                    guard.connected_down = down;
                     guard.replace_source(RouteSource::Connected, entries);
                     guard.connected_iface = ifaces;
                 }
@@ -718,7 +720,7 @@ async fn fetch_connected(
     watchdog_socket: &Path,
     cfg: &Config,
     table: &str,
-) -> Option<(Vec<RibEntry>, HashMap<IpNet, String>)> {
+) -> Option<(Vec<RibEntry>, HashMap<IpNet, String>, HashSet<IpNet>)> {
     let socket = watchdog::resolve_once(watchdog_socket, &ServiceRef::Interfaces).await?;
     let interfaces = interface_client::get_interfaces(&socket).await?;
     let aggregates = if cfg.port_aggregates.iter().any(|a| {
@@ -736,10 +738,25 @@ async fn fetch_connected(
             domains.push(interface_client::get_broadcast_domain(&socket, &d.name).await?);
         }
     }
-    Some((
-        connected_entries(table, &interfaces, &aggregates, &domains),
-        connected_ifaces(table, &interfaces),
-    ))
+    let (entries, down) = connected_entries(table, &interfaces, &aggregates, &domains);
+    Some((entries, connected_ifaces(table, &interfaces), down))
+}
+
+/// One line per prefix whose connected link went down or came back between
+/// two resyncs (#1533); nothing in steady state.
+fn log_connected_changes(
+    table: &str,
+    old: &HashSet<IpNet>,
+    new: &HashSet<IpNet>,
+    ifaces: &HashMap<IpNet, String>,
+) {
+    let name = |p: &IpNet| ifaces.get(p).map_or("-", String::as_str).to_string();
+    for p in new.difference(old) {
+        info!(table = %table, prefix = %p, interface = %name(p), "connected prefix withdrawn: link down");
+    }
+    for p in old.difference(new) {
+        info!(table = %table, prefix = %p, interface = %name(p), "connected prefix restored: link up");
+    }
 }
 
 /// The `Connected` candidates of `table`: the network of every address on an
@@ -748,35 +765,55 @@ async fn fetch_connected(
 /// `routing_table` is `table`. The entry's
 /// `gateway` is the local address itself — display only, never installed
 /// (see `RouteSource::Connected`). A prefix addressed twice keeps the first
-/// address seen. Pure, so it's unit-tested without IPC.
+/// address seen. An address whose carrying link reports `!oper_up` (#1533;
+/// `link: None` counts as up; SVIs have no link field) yields no entry; its
+/// prefix goes in the second result unless an up address also covers it.
+/// Pure, so it's unit-tested without IPC.
 fn connected_entries(
     table: &str,
     interfaces: &[InterfaceStatus],
     aggregates: &[PortAggregateStatus],
     domains: &[BroadcastDomainStatus],
-) -> Vec<RibEntry> {
+) -> (Vec<RibEntry>, HashSet<IpNet>) {
+    type Group<'a> = (
+        &'a Option<String>,
+        &'a Vec<nos_proto::InterfaceAddress>,
+        &'a Option<nos_proto::LinkOper>,
+    );
     let in_table = |rt: &Option<String>| rt.as_deref() == Some(table);
     let mut entries: Vec<RibEntry> = Vec::new();
     let addressed = interfaces
         .iter()
         .flat_map(|i| {
-            std::iter::once((&i.routing_table, &i.addresses)).chain(
+            std::iter::once::<Group>((&i.routing_table, &i.addresses, &i.link)).chain(
                 i.subinterfaces
                     .iter()
-                    .map(|s| (&s.routing_table, &s.addresses)),
+                    .map(|s| (&s.routing_table, &s.addresses, &s.link)),
             )
         })
         .chain(
             aggregates
                 .iter()
                 .flat_map(|a| &a.subinterfaces)
-                .map(|s| (&s.routing_table, &s.addresses)),
+                .map(|s| (&s.routing_table, &s.addresses, &s.link)),
         )
-        .chain(domains.iter().map(|d| (&d.routing_table, &d.addresses)))
-        .filter(|(rt, _)| in_table(rt))
-        .flat_map(|(_, addresses)| addresses.iter().map(|a| a.address));
-    for address in addressed {
+        .chain(
+            domains
+                .iter()
+                .map(|d| (&d.routing_table, &d.addresses, &NO_LINK)),
+        )
+        .filter(|(rt, _, _)| in_table(rt))
+        .flat_map(|(_, addresses, link)| {
+            let up = link.as_ref().is_none_or(|l| l.oper_up);
+            addresses.iter().map(move |a| (a.address, up))
+        });
+    let mut down = HashSet::new();
+    for (address, up) in addressed {
         let prefix = address.trunc();
+        if !up {
+            down.insert(prefix);
+            continue;
+        }
         if entries.iter().any(|e| e.prefix == prefix) {
             continue;
         }
@@ -793,8 +830,11 @@ fn connected_entries(
             class: None,
         });
     }
-    entries
+    down.retain(|p| !entries.iter().any(|e| e.prefix == *p));
+    (entries, down)
 }
+
+static NO_LINK: Option<nos_proto::LinkOper> = None;
 
 /// The interface name of each connected prefix of `table` for `show route`:
 /// a physical interface's `name` (tag 0) or `name.<tag>`. Loopback, bond and
@@ -1209,6 +1249,7 @@ mod tests {
         }];
         let mut got: Vec<(String, String)> =
             connected_entries("rt1", &interfaces, &aggregates, &domains)
+                .0
                 .into_iter()
                 .map(|e| {
                     assert_eq!(e.source, RouteSource::Connected);
@@ -1229,6 +1270,72 @@ mod tests {
         );
     }
 
+    fn down() -> Option<nos_proto::LinkOper> {
+        Some(nos_proto::LinkOper {
+            admin_up: true,
+            oper_up: false,
+            down_reason: Some("no-carrier".into()),
+            last_change_secs: None,
+            counters: None,
+        })
+    }
+
+    #[test]
+    fn connected_entries_drop_a_down_link_and_report_its_prefix() {
+        let mut lo = iface("loopback-rt1", (&["203.0.113.1/32"], Some("rt1")), &[]);
+        lo.link = down();
+        let mut eth = iface(
+            "eth0",
+            (&[], None),
+            &[
+                (0, &["10.50.0.2/24"], Some("rt1")),
+                (300, &["192.0.2.1/24"], Some("rt1")),
+            ],
+        );
+        eth.subinterfaces[1].link = down(); // only tag 300 is down
+        let mut bond = iface("bond1", (&[], None), &[(0, &["198.51.100.1/29"], Some("rt1"))]);
+        bond.subinterfaces[0].link = down();
+        let aggregates = vec![nos_proto::PortAggregateStatus {
+            name: "bond1".into(),
+            mode: nos_proto::PortAggregateMode::Xor,
+            switching_profile: None,
+            mtu: 1500,
+            subinterfaces: bond.subinterfaces,
+            link_local_address: None,
+            bond_name: None,
+            err_disabled: false,
+            steering: Vec::new(),
+            speed_mbps: None,
+            link: None,
+            derived_esi: None,
+        }];
+        let (entries, down) = connected_entries("rt1", &[lo, eth], &aggregates, &[]);
+        let kept: Vec<String> = entries.iter().map(|e| e.prefix.to_string()).collect();
+        assert_eq!(kept, ["10.50.0.0/24"]);
+        let mut d: Vec<String> = down.iter().map(ToString::to_string).collect();
+        d.sort();
+        assert_eq!(d, ["192.0.2.0/24", "198.51.100.0/29", "203.0.113.1/32"]);
+    }
+
+    #[test]
+    fn connected_entries_keep_a_prefix_an_up_address_still_covers() {
+        let mut a = iface("eth0", (&[], None), &[(0, &["10.0.0.1/24"], Some("rt1"))]);
+        a.subinterfaces[0].link = down();
+        let b = iface("eth1", (&[], None), &[(0, &["10.0.0.2/24"], Some("rt1"))]);
+        let (entries, down) = connected_entries("rt1", &[a, b], &[], &[]);
+        assert_eq!(entries.len(), 1);
+        assert!(down.is_empty());
+    }
+
+    #[test]
+    fn log_connected_changes_runs_for_both_directions() {
+        let p: IpNet = "10.0.0.0/24".parse().unwrap();
+        let some: HashSet<IpNet> = [p].into();
+        let ifaces = HashMap::from([(p, "eth1".to_string())]);
+        log_connected_changes("rt1", &HashSet::new(), &some, &ifaces);
+        log_connected_changes("rt1", &some, &HashSet::new(), &HashMap::new());
+    }
+
     #[test]
     fn connected_entries_keep_first_address_for_a_prefix_seen_twice() {
         let interfaces = vec![iface(
@@ -1236,7 +1343,7 @@ mod tests {
             (&[], None),
             &[(0, &["10.0.0.1/24", "10.0.0.2/24"], Some("rt1"))],
         )];
-        let got = connected_entries("rt1", &interfaces, &[], &[]);
+        let got = connected_entries("rt1", &interfaces, &[], &[]).0;
         assert_eq!(got.len(), 1);
         assert_eq!(
             got[0].next_hops[0].gateway,
