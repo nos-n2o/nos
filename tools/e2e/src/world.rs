@@ -128,8 +128,9 @@ impl World {
         self.start(B, None, watchdog_args).await
     }
 
-    const CONTAINERS: [&'static str; 16] = [
+    const CONTAINERS: [&'static str; 17] = [
         "router-a",
+        "router-m",
         "router-b",
         "router-c",
         "router-d",
@@ -238,37 +239,50 @@ impl World {
 
     /// One veth pair `iface` between router-a and router-b, unless it exists.
     pub async fn ensure_veth(&self, iface: &str) -> anyhow::Result<()> {
-        let pid_a = self.dock.pid("router-a").await?.to_string();
-        let pid_b = self.dock.pid("router-b").await?.to_string();
-        {
-            let exists = self
-                .dock
-                .ip(
-                    NETNS_HELPER_IMAGE,
-                    Some("router-a"),
-                    false,
-                    &["link", "show", iface],
-                )
-                .await
-                .is_ok();
-            if exists {
-                return Ok(());
-            }
-            log(format!(
-                "creating veth pair {iface} between router-a and router-b"
-            ));
-            self.dock
-                .ip(
-                    NETNS_HELPER_IMAGE,
-                    None,
-                    true,
-                    &[
-                        "link", "add", iface, "netns", &pid_a, "type", "veth", "peer", "name",
-                        iface, "netns", &pid_b,
-                    ],
-                )
-                .await?;
+        self.ensure_veth_to("router-a", iface, "router-b", iface)
+            .await
+    }
+
+    /// One veth pair `iface_a` in `a`'s netns and `iface_b` in `b`'s, unless
+    /// `a` already has `iface_a`.
+    pub async fn ensure_veth_to(
+        &self,
+        a: &str,
+        iface_a: &str,
+        b: &str,
+        iface_b: &str,
+    ) -> anyhow::Result<()> {
+        let (pid_a, pid_b) = (
+            self.dock.pid(a).await?.to_string(),
+            self.dock.pid(b).await?.to_string(),
+        );
+        let exists = self
+            .dock
+            .ip(
+                NETNS_HELPER_IMAGE,
+                Some(a),
+                false,
+                &["link", "show", iface_a],
+            )
+            .await
+            .is_ok();
+        if exists {
+            return Ok(());
         }
+        log(format!(
+            "creating veth pair {a}:{iface_a} <-> {b}:{iface_b}"
+        ));
+        self.dock
+            .ip(
+                NETNS_HELPER_IMAGE,
+                None,
+                true,
+                &[
+                    "link", "add", iface_a, "netns", &pid_a, "type", "veth", "peer", "name",
+                    iface_b, "netns", &pid_b,
+                ],
+            )
+            .await?;
         Ok(())
     }
 

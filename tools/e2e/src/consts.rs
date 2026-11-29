@@ -57,6 +57,18 @@ pub const IP_G: Addr = Addr("10.50.0.6");
 pub const ASN_G: u32 = 65010;
 pub const RID_G: &str = "6.6.6.6";
 pub const GOBGP_IMAGE: &str = "nos-e2e-gobgp:local";
+/// `stp-mstp-interop`'s peer (#1593): mstpd (https://github.com/mstpd/mstpd,
+/// GPL-2.0-or-later, see its `LICENSE`), the Linux user-space RSTP/MSTP daemon.
+/// A test fixture built by the harness from the pinned release tarball, never
+/// shipped. The version is in the image tag so a bump rebuilds. The build
+/// patches its packet socket (see `phases::stp_interop`).
+pub const MSTPD_VERSION: &str = "0.2.0";
+pub const MSTPD_IMAGE: &str = "nos-e2e-mstpd:0.2.0";
+/// SHA-256 of `https://github.com/mstpd/mstpd/archive/refs/tags/0.2.0.tar.gz`
+/// (tag object -> commit 8995e5d11ee89f2251734e34cea711bb5a5bb911).
+pub const MSTPD_SHA256: &str = "37cbc03ab14763a2d477d2230508ab98c2acec43fa869b985c264d44e125c386";
+/// router-m, the mstpd container of `stp-mstp-interop`.
+pub const IP_M: Addr = Addr("10.50.0.60");
 /// Same release `tools/bench-bgp.sh` pins.
 pub const GOBGP_VERSION: &str = "4.9.0";
 pub const ASN_A: u32 = 65001;
