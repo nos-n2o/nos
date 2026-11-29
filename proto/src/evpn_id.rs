@@ -230,13 +230,13 @@ pub fn parse_router_mac(c: u64) -> Option<[u8; 6]> {
 /// bit 7 = 0x01). The bit *meaning* differs per family: IPv4 0x01/0x02/0x04 =
 /// IGMPv1/v2/v3, IPv6 0x01/0x02 = MLDv1/MLDv2 (0x04 must be 0).
 pub mod mcast_flags {
-    /// IGMPv1 / MLDv1.
+    /// `IGMPv1` / `MLDv1`.
     pub const V1: u8 = 0x01;
-    /// IGMPv2 / MLDv2.
+    /// `IGMPv2` / `MLDv2`.
     pub const V2: u8 = 0x02;
-    /// IGMPv3 (IPv4 only).
+    /// `IGMPv3` (IPv4 only).
     pub const V3: u8 = 0x04;
-    /// Include/Exclude (meaningful only with v3 / MLDv2).
+    /// Include/Exclude (meaningful only with v3 / `MLDv2`).
     pub const IE: u8 = 0x08;
 
     /// Whether `flags` is usable for a group of the given family: at least one
@@ -317,8 +317,14 @@ mod tests {
     fn mcast_ecs_follow_rfc9251() {
         assert_eq!(multicast_flags_ext(true, false), 0x0609_0001_0000_0000);
         assert_eq!(multicast_flags_ext(true, true), 0x0609_0003_0000_0000);
-        assert_eq!(parse_multicast_flags(multicast_flags_ext(false, true)), Some((false, true)));
-        assert_eq!(parse_multicast_flags(multicast_flags_ext(false, false)), None);
+        assert_eq!(
+            parse_multicast_flags(multicast_flags_ext(false, true)),
+            Some((false, true))
+        );
+        assert_eq!(
+            parse_multicast_flags(multicast_flags_ext(false, false)),
+            None
+        );
         assert_eq!(parse_multicast_flags(ENCAP_VXLAN), None);
         let rt = parse_rt("65000:1").unwrap();
         let evi = evi_rt_ext(rt).unwrap();

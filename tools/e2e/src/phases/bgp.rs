@@ -4989,6 +4989,110 @@ pub async fn vpn_add_path(w: &mut World) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `evpn-mcast-nlri` (#1578): a scripted speaker (`evpn_mcast.py`, router-g;
+/// GoBGP 4.9.0 cannot craft RFC 9251 routes) sends router-a a Type 3 with the
+/// Multicast Flags community, Type 6 (IPv4 `(S,G)`, IPv6 `(*,G)`), Type 7 and
+/// Type 8 (one ES-Import RT, one EVI-RT), then a Type 7 without an EVI-RT, a
+/// Type 8 with two, a Type 6 IPv6 with the v3 bit, and an `MP_UNREACH` of the
+/// Type 6 `(S,G)` carrying other flags. router-a shows the good ones, treats
+/// the bad ones as withdrawn without resetting the session, and the unreach
+/// removes the held route.
+pub async fn evpn_mcast_nlri(w: &mut World) -> anyhow::Result<()> {
+    w.start(A, Some(evpn_flags()), &[]).await?;
+    w.dock
+        .ensure_image(
+            PY_SPEAKER_IMAGE,
+            &format!(
+                "FROM ghcr.io/exa-networks/exabgp:{EXABGP_VERSION}\n\
+                 ENTRYPOINT [\"python3\", \"-u\"]\n"
+            ),
+        )
+        .await?;
+    let script = include_str!("evpn_mcast.py")
+        .replace("@IP_A@", IP_A.s())
+        .replace("@IP_G@", IP_G.s())
+        .replace("@ASN@", &ASN_G.to_string())
+        .replace("@RID@", RID_G);
+    w.dock
+        .start_plain(
+            "router-g",
+            PY_SPEAKER_IMAGE,
+            NET,
+            IP_G.s(),
+            &["/etc/evpn_mcast.py"],
+            ("/etc", "evpn_mcast.py", script.as_bytes()),
+        )
+        .await?;
+    let a = w.a()?;
+    a.established().await?;
+    let base = a.count_fresh("bgp session established").await;
+    let learned = |t: u8, rest: &str| {
+        format!("evpn route learned peer={IP_G} route_type={t} route=\\[{t}\\]:\\[65010:1\\]{rest}")
+    };
+
+    log("Types 6, 7 and 8 are decoded and held");
+    a.wait(&learned(
+        6,
+        &format!(":\\[0\\]:\\[10.0.0.5\\]:\\[232.1.1.1\\]:\\[{IP_G}\\]:\\[v2,ie\\]"),
+    ))
+    .await?;
+    a.wait(&learned(
+        6,
+        ":\\[0\\]:\\[\\*\\]:\\[ff0e::1\\]:.*\\[mldv2\\]",
+    ))
+    .await?;
+    a.wait(&learned(7, ".*\\[10.0.0.5\\]:\\[232.1.1.1\\]"))
+        .await?;
+    a.wait(&learned(8, ".*\\[ff0e::1\\].*\\[max-resp=30\\]"))
+        .await?;
+    a.wait(&format!("evpn route learned peer={IP_G} route_type=3"))
+        .await?;
+
+    log("show bgp evpn lists them with the Multicast Flags and EVI-RT communities");
+    let show = || a.rest_expect(Method::GET, "/v1/bgp/evpn", None, 200);
+    let body = show().await?;
+    for want in [
+        "\"route_type\":6",
+        "\"route_type\":7",
+        "\"route_type\":8",
+        "mcast-flags:igmp-proxy,mld-proxy",
+        "evi-rt:65010:10000",
+        "232.1.1.1",
+        "ff0e::1",
+    ] {
+        anyhow::ensure!(body.contains(want), "show bgp evpn lacks {want}: {body}");
+    }
+
+    log("malformed routes are treated as withdrawn, the session stays up");
+    let malformed = |t: u8, grp: &str| {
+        format!(
+            "evpn route malformed: treated as withdrawn peer={IP_G} route_type={t} route=\\[{t}\\].*{grp}"
+        )
+    };
+    a.wait(&malformed(7, "232.2.2.2")).await?;
+    a.wait(&malformed(8, "232.3.3.3")).await?;
+    a.wait(&malformed(6, "ff0e::9")).await?;
+    let body = show().await?;
+    for gone in ["232.2.2.2", "232.3.3.3", "ff0e::9"] {
+        anyhow::ensure!(!body.contains(gone), "malformed {gone} is shown: {body}");
+    }
+
+    log("an MP_UNREACH carrying other flags withdraws the held Type 6");
+    a.wait(&format!(
+        "evpn route withdrawn peer={IP_G} route_type=6 route=\\[6\\]:\\[65010:1\\]:\\[0\\]:\\[10.0.0.5\\]"
+    ))
+    .await?;
+    let body = show().await?;
+    anyhow::ensure!(
+        !body.contains("232.1.1.1")
+            && body.contains("ff0e::1")
+            && body.contains("\"route_type\":8"),
+        "expected only the (S,G) Type 6 gone: {body}"
+    );
+    a.assert_quiet("bgp session established", base, 6).await?;
+    Ok(())
+}
+
 /// `vpn-add-path`, send half (#1134): router-b (`vpn`, `rtc`, `add-path
 /// receive`, `vrf-red` importing RT 65000:1 and `vrf-blue` RT 65000:2) peers
 /// router-a, which holds the scripted speaker's two copies of one key. It

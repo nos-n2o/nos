@@ -568,3 +568,13 @@ Reachable through the watchdog with no watchdog code changes, via its existing o
 - `encode_mp_reach` writes an `IpAddr::V4` hop of AFI 2 as mapped; `decode_mp_reach` unmaps it, so `RibRoute.next_hop` is `IpAddr::V4`.
 - A mapped hop on an IPv6 session is a martian (`adj_in` treats the unmapped V4 hop of an AFI 2 batch as bad when the session address is IPv6); `next_hop_is_martian` still rejects mapped literals (RPL).
 - `next_hop_family_ok`: an IPv6 prefix accepts an IPv4 hop only on an IPv4 session (`local_addr` V4); `build_advertisement` then sends our IPv4 address. `nos-ribd`'s Linux driver skips such a route (one `warn` per prefix): the kernel's mapped-gateway route is lost on Ethernet (#623's probe).
+
+### EVPN multicast routes (RFC 9251, #1578)
+
+- `evpn.rs`: `SelectiveMulticast`, `McastMembershipSync`, `McastLeaveSync` share `McastGroup { source, group, origin }`. Source length 0 is a wildcard (no address bytes); source/group/originator lengths are in bits (32/128), source and group must be one family, anything else is `InvalidNetworkField` (session reset, RFC 9251 §9.7, like the other types).
+- Flags are bit-for-bit the RFC's: 0x01 v1/MLDv1, 0x02 v2/MLDv2, 0x04 v3 (IPv6: must be 0), 0x08 IE. Only their meaning and validity differ per family (`nos_proto::evpn_id::mcast_flags`). The decoder keeps them raw so an `MP_UNREACH` still decodes; `learn_evpn` checks `flags_malformed`/`ext_malformed` and treats a failure as a withdrawal.
+- `route_key` zeroes flags (6/7) and reserved, max-resp and flags (8).
+- The EVI-RT check is unconditional on every Type 7/8: RFC 9251 §9.5 applies it only when an ES-Import RT of the route is one of the PE's own import RTs, which `nos-bgpd` does not know (the RT filter is `fdb::desired` in `nos-fdbd`). Stricter, harmless: nothing is reflected.
+- `ponytail:` "no version bit at all" is treated as invalid on all three types (the RFC is silent: there is nothing to rebuild a report from); IPv6-address-form EVI-RT (subtype 0x0D) counts as an EVI-RT but renders as raw hex and is never originated (no 8-octet encoding for the RT).
+- `evpn_push_snapshot` maps them to `EvpnKey::{SelectiveMulticast, McastMembershipSync, McastLeaveSync}` with `EvpnRoute::mcast = Some(McastAttrs { flags, max_resp_time })`; `nlri_of` is the reverse. `nos-fdbd` ignores them (`fdb::desired`'s fallback arm).
+

@@ -239,6 +239,70 @@ fn advertise(outbox: &PeerOutbox, local_asn: u32, r: &WireRoute) -> Option<Adver
     })
 }
 
+/// The wire key, VNI (always 0) and ESI of a received Type 6/7/8 route.
+fn mcast_key(nlri: &EvpnNlri) -> (EvpnKey, u32, [u8; 10]) {
+    match nlri {
+        EvpnNlri::SelectiveMulticast { rd, tag, grp, .. } => (
+            EvpnKey::SelectiveMulticast {
+                rd: *rd,
+                tag: *tag,
+                source: grp.source,
+                group: grp.group,
+                origin: grp.origin,
+            },
+            0,
+            [0; 10],
+        ),
+        EvpnNlri::McastMembershipSync {
+            rd, esi, tag, grp, ..
+        } => (
+            EvpnKey::McastMembershipSync {
+                rd: *rd,
+                esi: *esi,
+                tag: *tag,
+                source: grp.source,
+                group: grp.group,
+                origin: grp.origin,
+            },
+            0,
+            *esi,
+        ),
+        EvpnNlri::McastLeaveSync {
+            rd, esi, tag, grp, ..
+        } => (
+            EvpnKey::McastLeaveSync {
+                rd: *rd,
+                esi: *esi,
+                tag: *tag,
+                source: grp.source,
+                group: grp.group,
+                origin: grp.origin,
+            },
+            0,
+            *esi,
+        ),
+        _ => unreachable!("not a Type 6/7/8 route"),
+    }
+}
+
+/// Flags and Max Response Time of a Type 6/7/8 route (`None` for the rest).
+fn mcast_attrs(nlri: &EvpnNlri) -> Option<McastAttrs> {
+    match nlri {
+        EvpnNlri::SelectiveMulticast { flags, .. }
+        | EvpnNlri::McastMembershipSync { flags, .. } => Some(McastAttrs {
+            flags: *flags,
+            max_resp_time: 0,
+        }),
+        EvpnNlri::McastLeaveSync {
+            flags, max_resp, ..
+        } => Some(McastAttrs {
+            flags: *flags,
+            max_resp_time: *max_resp,
+        }),
+        _ => None,
+    }
+}
+
 impl BgpRib {
     /// Applies one `RedistributeMacs` push from `nos-fdbd`'s `domain`.
     pub fn apply_evpn_local(&mut self, domain: &str, update: EvpnUpdate) {
@@ -596,58 +660,9 @@ impl BgpRib {
                         [0; 10],
                     )
                 }
-                EvpnNlri::SelectiveMulticast {
-                    rd,
-                    tag,
-                    grp,
-                    ..
-                } => (
-                    EvpnKey::SelectiveMulticast {
-                        rd: *rd,
-                        tag: *tag,
-                        source: grp.source,
-                        group: grp.group,
-                        origin: grp.origin,
-                    },
-                    0,
-                    [0; 10],
-                ),
-                EvpnNlri::McastMembershipSync {
-                    rd,
-                    esi,
-                    tag,
-                    grp,
-                    ..
-                } => (
-                    EvpnKey::McastMembershipSync {
-                        rd: *rd,
-                        esi: *esi,
-                        tag: *tag,
-                        source: grp.source,
-                        group: grp.group,
-                        origin: grp.origin,
-                    },
-                    0,
-                    *esi,
-                ),
-                EvpnNlri::McastLeaveSync {
-                    rd,
-                    esi,
-                    tag,
-                    grp,
-                    ..
-                } => (
-                    EvpnKey::McastLeaveSync {
-                        rd: *rd,
-                        esi: *esi,
-                        tag: *tag,
-                        source: grp.source,
-                        group: grp.group,
-                        origin: grp.origin,
-                    },
-                    0,
-                    *esi,
-                ),
+                EvpnNlri::SelectiveMulticast { .. }
+                | EvpnNlri::McastMembershipSync { .. }
+                | EvpnNlri::McastLeaveSync { .. } => mcast_key(nlri),
                 EvpnNlri::Unknown { .. } => continue,
             };
             // RFC 9135 §5.2: a non-zero Label2 means symmetric IRB.
@@ -659,20 +674,7 @@ impl BgpRib {
                 } => labels.get(1).copied().filter(|l| *l != 0),
                 _ => None,
             };
-            let mcast = match nlri {
-                EvpnNlri::SelectiveMulticast { flags, .. }
-                | EvpnNlri::McastMembershipSync { flags, .. } => Some(McastAttrs {
-                    flags: *flags,
-                    max_resp_time: 0,
-                }),
-                EvpnNlri::McastLeaveSync {
-                    flags, max_resp, ..
-                } => Some(McastAttrs {
-                    flags: *flags,
-                    max_resp_time: *max_resp,
-                }),
-                _ => None,
-            };
+            let mcast = mcast_attrs(nlri);
             out.insert(
                 key.clone(),
                 WireRoute {

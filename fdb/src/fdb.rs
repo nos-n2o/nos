@@ -465,6 +465,7 @@ fn desired(
         {
             vec![Installed::Flood { vtep: *origin }]
         }
+        // Types 6/7/8 (RFC 9251) are received and shown but not acted on yet (#1579, #1580).
         _ => Vec::new(),
     }
 }

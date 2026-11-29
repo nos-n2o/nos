@@ -85,8 +85,8 @@ pub use diff::{
 };
 pub use docs::{CommandDoc, Topic};
 pub use fdb::{
-    EsEntry, EvpnKey, EvpnRoute, McastAttrs, EvpnUpdate, FdbEvent, FdbRequest, FdbTable, InnerVlanEntry,
-    MacEntry, MacSource, NeighEntry,
+    EsEntry, EvpnKey, EvpnRoute, EvpnUpdate, FdbEvent, FdbRequest, FdbTable, InnerVlanEntry,
+    MacEntry, MacSource, McastAttrs, NeighEntry,
 };
 pub use interface::{
     BfdAggregateMembers, BroadcastDomainStatus, InterfaceEvent, InterfaceRequest, InterfaceStatus,
