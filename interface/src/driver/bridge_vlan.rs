@@ -54,19 +54,24 @@ pub async fn reconcile_filtering(
     if observed_filtering(link) == (aware, want_pvid) {
         return Ok(());
     }
-    let mut msg = LinkMessage::default();
-    msg.header.index = link.header.index;
-    msg.attributes.push(LinkAttribute::LinkInfo(vec![
-        LinkInfo::Kind(InfoKind::Bridge),
-        LinkInfo::Data(InfoData::Bridge(vec![
-            InfoBridge::VlanDefaultPvid(want_pvid),
-            InfoBridge::VlanFiltering(aware),
-        ])),
-    ]));
+    let msg = filtering_msg(link.header.index, aware);
     // RTM_NEWLINK without CREATE: RTM_SETLINK (`link().set`) ignores IFLA_LINKINFO.
     request(handle, RouteNetlinkMessage::NewLink(msg), false).await?;
     info!(domain = %domain, bridge = %bridge, enabled = aware, "bridge vlan filtering applied");
     Ok(())
+}
+
+fn filtering_msg(index: u32, aware: bool) -> LinkMessage {
+    let mut msg = LinkMessage::default();
+    msg.header.index = index;
+    msg.attributes.push(LinkAttribute::LinkInfo(vec![
+        LinkInfo::Kind(InfoKind::Bridge),
+        LinkInfo::Data(InfoData::Bridge(vec![
+            InfoBridge::VlanDefaultPvid(if aware { 0 } else { DEFAULT_PVID }),
+            InfoBridge::VlanFiltering(aware),
+        ])),
+    ]));
+    msg
 }
 
 /// `(add, del)` to turn the port's `have` VLANs into `want`. VID 1 is the
@@ -111,8 +116,13 @@ pub async fn port_vlans(handle: &Handle, index: u32) -> Result<Vec<u16>, DriverE
     msg.header.interface_family = AddressFamily::Bridge;
     msg.attributes
         .push(LinkAttribute::ExtMask(vec![LinkExtentMask::Brvlan]));
-    let mut vids: Vec<u16> = request(handle, RouteNetlinkMessage::GetLink(msg), true)
-        .await?
+    let links = request(handle, RouteNetlinkMessage::GetLink(msg), true).await?;
+    Ok(vlans_of(&links, index))
+}
+
+/// The sorted VLAN ids `links` (an `AF_BRIDGE` dump) report for port `index`.
+fn vlans_of(links: &[LinkMessage], index: u32) -> Vec<u16> {
+    let mut vids: Vec<u16> = links
         .iter()
         .filter(|l| l.header.index == index)
         .flat_map(|l| &l.attributes)
@@ -128,10 +138,11 @@ pub async fn port_vlans(handle: &Handle, index: u32) -> Result<Vec<u16>, DriverE
         .collect();
     vids.sort_unstable();
     vids.dedup();
-    Ok(vids)
+    vids
 }
 
-async fn change(handle: &Handle, index: u32, vid: u16, add: bool) -> Result<(), DriverError> {
+/// One VLAN entry of port `index` as an `AF_BRIDGE` request payload.
+fn change_msg(index: u32, vid: u16) -> LinkMessage {
     let mut msg = LinkMessage::default();
     msg.header.interface_family = AddressFamily::Bridge;
     msg.header.index = index;
@@ -142,6 +153,11 @@ async fn change(handle: &Handle, index: u32, vid: u16, add: bool) -> Result<(), 
                 vid,
             },
         )]));
+    msg
+}
+
+async fn change(handle: &Handle, index: u32, vid: u16, add: bool) -> Result<(), DriverError> {
+    let msg = change_msg(index, vid);
     let msg = if add {
         RouteNetlinkMessage::SetLink(msg)
     } else {
@@ -209,6 +225,42 @@ mod tests {
         );
         assert_eq!(plan_port_vlans(&[1], &[]), (vec![], vec![]));
         assert_eq!(plan_port_vlans(&[], &[5]), (vec![5], vec![]));
+    }
+
+    fn port_link(index: u32, vids: &[u16]) -> LinkMessage {
+        let mut l = LinkMessage::default();
+        l.header.index = index;
+        l.attributes.push(LinkAttribute::AfSpecBridge(
+            vids.iter()
+                .map(|&vid| {
+                    AfSpecBridge::VlanInfo(BridgeVlanInfo {
+                        flags: BridgeVlanInfoFlags::empty(),
+                        vid,
+                    })
+                })
+                .collect(),
+        ));
+        l
+    }
+
+    #[test]
+    fn a_dump_is_filtered_to_the_port_and_sorted() {
+        let links = [port_link(3, &[200, 100, 100]), port_link(4, &[7])];
+        assert_eq!(vlans_of(&links, 3), [100, 200]);
+        assert_eq!(vlans_of(&links, 9), [] as [u16; 0]);
+    }
+
+    #[test]
+    fn request_payloads_carry_the_wanted_attributes() {
+        let m = change_msg(5, 300);
+        assert_eq!(m.header.index, 5);
+        assert_eq!(m.header.interface_family, AddressFamily::Bridge);
+        assert_eq!(vlans_of(&[port_link(5, &[300])], 5), [300]);
+        let on = filtering_msg(2, true);
+        let mut probe = on.clone();
+        assert_eq!(observed_filtering(&probe), (true, 0));
+        probe = filtering_msg(2, false);
+        assert_eq!(observed_filtering(&probe), (false, 1));
     }
 
     #[test]

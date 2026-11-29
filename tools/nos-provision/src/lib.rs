@@ -8331,6 +8331,21 @@ mod tests {
             })
             .collect();
         assert_eq!(sets, [(100, None), (200, Some(1200))]);
+        let mut rm = parse(&[
+            "--interface",
+            "eth1",
+            "--switching-profile",
+            "sp",
+            "--switching-profile-member",
+            "bd1:untagged",
+            "--remove-inner-vlan",
+            "100",
+        ]);
+        rm.inner_vlans.clear();
+        assert!(build_ops(&rm).unwrap().iter().any(|o| matches!(
+            o,
+            ConfigOp::SwitchingProfile(SwitchingProfileOp::RemoveInnerVlan { vlan: 100, .. })
+        )));
         let bad = parse(&[
             "--interface",
             "eth1",
