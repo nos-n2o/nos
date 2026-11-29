@@ -21,7 +21,7 @@ use crate::bpdu::{
     raw_secs, secs, Bpdu, Flags, MstBpdu, MstConfigId, MstiMsg, Params, MST_MAX_MSTIS,
 };
 use crate::bridge::{Bridge, PortParams};
-use crate::machines::{build, Role, Tx};
+use crate::machines::{build, Protections, Role, Tx};
 use crate::timers::Timers;
 use crate::vector::{BridgeId, IdError, PortId};
 
@@ -170,6 +170,7 @@ impl Msti {
         timers: Timers,
         ports: &[PortParams],
         port_cfg: &[Vec<PortMst>],
+        prots: &[Protections],
     ) -> Result<Self, IdError> {
         let ps: Vec<PortParams> = ports
             .iter()
@@ -180,10 +181,13 @@ impl Msti {
             max_age: max_hops,
             ..timers
         };
-        Ok(Msti {
-            id,
-            bridge: Bridge::new(BridgeId::new(priority, id, mac)?, t, &ps),
-        })
+        let mut bridge = Bridge::new(BridgeId::new(priority, id, mac)?, t, &ps);
+        for (i, p) in prots.iter().enumerate() {
+            if p.msti_guards() != Protections::default() {
+                bridge.set_protections(i, p.msti_guards());
+            }
+        }
+        Ok(Msti { id, bridge })
     }
 }
 
@@ -210,6 +214,7 @@ impl Mst {
         cist: &Bridge,
         ports: &[PortParams],
         port_cfg: Vec<Vec<PortMst>>,
+        prots: &[Protections],
     ) -> Result<(), IdError> {
         let t = Timers {
             max_age: new.max_hops,
@@ -221,7 +226,16 @@ impl Mst {
         for &(id, priority) in new.instances.iter().take(MST_MAX_MSTIS) {
             let Some(k) = old.iter().position(|m| m.id == id) else {
                 // A new instance starts from the CIST's live link state.
-                let mut m = Msti::new(id, priority, new.max_hops, mac, timers, ports, &port_cfg)?;
+                let mut m = Msti::new(
+                    id,
+                    priority,
+                    new.max_hops,
+                    mac,
+                    timers,
+                    ports,
+                    &port_cfg,
+                    prots,
+                )?;
                 for (i, p) in cist.ports.iter().enumerate() {
                     m.bridge.set_oper_point_to_point(i, p.oper_point_to_point);
                 }
@@ -241,7 +255,13 @@ impl Mst {
                 if i >= old_slots {
                     b.add_port(q);
                     b.set_oper_point_to_point(i, cist.ports[i].oper_point_to_point);
+                    if prots[i].msti_guards() != Protections::default() {
+                        b.set_protections(i, prots[i].msti_guards());
+                    }
                     continue;
+                }
+                if b.ports[i].prot != prots[i].msti_guards() {
+                    b.set_protections(i, prots[i].msti_guards());
                 }
                 if b.ports[i].port_id != q.id {
                     b.set_port_priority(i, q.id);
@@ -274,6 +294,7 @@ impl Mst {
         timers: Timers,
         ports: &[PortParams],
         port_cfg: Vec<Vec<PortMst>>,
+        prots: &[Protections],
     ) -> Result<Self, IdError> {
         let mut instances = Vec::new();
         for &(id, priority) in plan.instances.iter().take(MST_MAX_MSTIS) {
@@ -285,6 +306,7 @@ impl Mst {
                 timers,
                 ports,
                 &port_cfg,
+                prots,
             )?);
         }
         Ok(Mst {
