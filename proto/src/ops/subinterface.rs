@@ -316,13 +316,14 @@ fn find_subinterface_mut<'a>(
 
 /// Finds the subinterface, creating it (and its parent `Interface`, via
 /// `InterfaceOp::Ensure`-equivalent inline logic) if either is missing.
-fn ensure_subinterface_mut<'a>(
+pub(super) fn ensure_subinterface_mut<'a>(
     config: &'a mut Config,
     interface: &str,
     tag: u16,
 ) -> Result<&'a mut Subinterface, OpError> {
     if !config.interfaces.iter().any(|i| i.name == interface) {
         config.interfaces.push(Interface {
+            l3: Default::default(),
             ra_profile: None,
             lldp_med_profile: None,
             lldp_location: crate::schema::LldpLocation::default(),
@@ -353,6 +354,7 @@ fn ensure_subinterface_mut<'a>(
     let iface = find_interface_mut(config, interface)?;
     if !iface.subinterfaces.iter().any(|s| s.tag == tag) {
         iface.subinterfaces.push(Subinterface {
+            l3: Default::default(),
             ra_profile: None,
             mtu: None,
             acl_in: None,
@@ -380,6 +382,7 @@ mod tests {
 
     fn interface(name: &str, subinterfaces: Vec<Subinterface>) -> Interface {
         Interface {
+            l3: Default::default(),
             ra_profile: None,
             lldp_med_profile: None,
             lldp_location: crate::schema::LldpLocation::default(),
@@ -450,6 +453,7 @@ mod tests {
             interfaces: vec![interface(
                 "eth0",
                 vec![Subinterface {
+                    l3: Default::default(),
                     ra_profile: None,
                     mtu: None,
                     acl_in: None,
@@ -695,6 +699,7 @@ mod tests {
                 "eth0",
                 vec![
                     Subinterface {
+                        l3: Default::default(),
                         ra_profile: None,
                         mtu: None,
                         acl_in: None,
@@ -708,6 +713,7 @@ mod tests {
                         bfd_unsolicited: None,
                     },
                     Subinterface {
+                        l3: Default::default(),
                         ra_profile: None,
                         mtu: None,
                         acl_in: None,

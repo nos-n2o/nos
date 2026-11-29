@@ -1,8 +1,9 @@
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 
-use crate::schema::{Config, Interface, InterfaceAddress, LldpDestination};
+use crate::schema::{Config, Interface, InterfaceAddress, L3Settings, LldpDestination};
 
+use super::subinterface::ensure_subinterface_mut;
 use super::{add_ospfv3_profile, remove_ospfv3_profile, OpError};
 
 /// An edit to a single named `Interface` within a transaction's in-progress
@@ -215,6 +216,16 @@ pub enum InterfaceOp {
         /// Name of the interface this op targets.
         name: String,
     },
+    /// Replaces the kernel L3 settings of the interface, or of its
+    /// subinterface `tag` (cascade-created, like `SubinterfaceOp::AddAddress`).
+    SetL3 {
+        /// Name of the interface this op targets.
+        name: String,
+        /// `None` = the interface itself, `Some(tag)` = that subinterface.
+        tag: Option<u16>,
+        /// The complete settings to store.
+        l3: L3Settings,
+    },
 }
 
 impl InterfaceOp {
@@ -279,6 +290,13 @@ impl InterfaceOp {
             }
             InterfaceOp::SetLldpTransmit { name, enabled } => {
                 find_interface_mut(config, name)?.lldp_transmit = *enabled;
+                Ok(())
+            }
+            InterfaceOp::SetL3 { name, tag, l3 } => {
+                match tag {
+                    Some(tag) => ensure_subinterface_mut(config, name, *tag)?.l3 = *l3,
+                    None => find_interface_mut(config, name)?.l3 = *l3,
+                }
                 Ok(())
             }
             InterfaceOp::SetMplsInput { name, enabled } => {
@@ -417,6 +435,7 @@ mod tests {
 
     fn interface(name: &str) -> Interface {
         Interface {
+            l3: Default::default(),
             ra_profile: None,
             lldp_med_profile: None,
             lldp_location: crate::schema::LldpLocation::default(),
@@ -473,6 +492,7 @@ mod tests {
     fn ensure_is_noop_when_present() {
         let mut cfg = Config {
             interfaces: vec![Interface {
+                l3: Default::default(),
                 ra_profile: None,
                 lldp_med_profile: None,
                 lldp_location: crate::schema::LldpLocation::default(),
@@ -634,6 +654,36 @@ mod tests {
         .apply(&mut cfg)
         .unwrap();
         assert_eq!(cfg.interfaces[0].routing_table, None);
+    }
+
+    #[test]
+    fn set_l3_targets_interface_or_cascades_a_subinterface() {
+        let mut cfg = Config {
+            interfaces: vec![interface("eth0")],
+            ..Default::default()
+        };
+        let l3 = L3Settings {
+            proxy_arp: true,
+            ..L3Settings::default()
+        };
+        for tag in [None, Some(100)] {
+            InterfaceOp::SetL3 {
+                name: "eth0".to_string(),
+                tag,
+                l3,
+            }
+            .apply(&mut cfg)
+            .unwrap();
+        }
+        assert_eq!(cfg.interfaces[0].l3, l3);
+        assert_eq!(cfg.interfaces[0].subinterfaces[0].tag, 100);
+        assert_eq!(cfg.interfaces[0].subinterfaces[0].l3, l3);
+        let missing = InterfaceOp::SetL3 {
+            name: "nope".to_string(),
+            tag: None,
+            l3,
+        };
+        assert!(missing.apply(&mut cfg).is_err());
     }
 
     #[test]

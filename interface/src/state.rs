@@ -1008,6 +1008,7 @@ mod tests {
         };
         let mut iface = interface("eth0");
         iface.subinterfaces = vec![nos_proto::Subinterface {
+            l3: Default::default(),
             ra_profile: None,
             mtu: None,
             acl_in: None,
@@ -1033,6 +1034,7 @@ mod tests {
     async fn build_from_config_maps_tagged_subinterface_untouched() {
         let mut iface = interface("eth0");
         iface.subinterfaces = vec![nos_proto::Subinterface {
+            l3: Default::default(),
             ra_profile: None,
             mtu: None,
             acl_in: None,
