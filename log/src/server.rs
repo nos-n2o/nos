@@ -2,7 +2,7 @@ use std::path::Path;
 
 use futures::{SinkExt, StreamExt};
 use nos_pki::{Identity, Incoming, Listener, Stream};
-use nos_proto::{IpcCodec, LogEvent, LogRequest, Role};
+use nos_proto::{IpcCodec, LogEntry, LogEvent, LogRequest, Role};
 use tokio::io::{split, ReadHalf, WriteHalf};
 use tokio::task::JoinHandle;
 use tokio_util::codec::{FramedRead, FramedWrite};
@@ -107,12 +107,14 @@ async fn handle_connection(stream: Stream, role: Role, name: String, store: LogS
                 }
             }
             LogRequest::Tail { source } => {
-                let logs = store.snapshot(source.as_deref(), None).await;
+                // Subscribed before the (slow) snapshot send, atomically with
+                // taking it: nothing recorded meanwhile is lost (#1683).
+                let (logs, rx) = store.subscribe_with_snapshot(source.as_deref()).await;
                 if writer.send(LogEvent::Logs(logs)).await.is_err() {
                     break;
                 }
                 debug!(source = ?source, "log tail subscription started");
-                let result = tail(&mut reader, &mut writer, &store, source.as_deref()).await;
+                let result = tail(&mut reader, &mut writer, rx, source.as_deref()).await;
                 debug!("log tail subscription ended");
                 if !result {
                     break;
@@ -128,10 +130,9 @@ async fn handle_connection(stream: Stream, role: Role, name: String, store: LogS
 async fn tail(
     reader: &mut FramedRead<ReadHalf<Stream>, IpcCodec<LogRequest>>,
     writer: &mut FramedWrite<WriteHalf<Stream>, IpcCodec<LogEvent>>,
-    store: &LogStore,
+    mut rx: tokio::sync::broadcast::Receiver<LogEntry>,
     source: Option<&str>,
 ) -> bool {
-    let mut rx = store.subscribe();
     loop {
         tokio::select! {
             entry = rx.recv() => match entry {
@@ -318,19 +319,14 @@ mod tests {
                 panic!("{role}: no backlog");
             };
             assert!(l.iter().any(|e| e.message == "old"), "{role}: backlog");
-            // `Tail` subscribes after the backlog is sent, so keep recording
-            // until a live line shows.
-            let mut got = None;
-            for i in 0..50 {
-                store.record(entry(&format!("live {i}"))).await;
-                if let Ok(Some(Ok(LogEvent::Line(e)))) =
-                    tokio::time::timeout(Duration::from_millis(100), r.next()).await
-                {
-                    got = Some(e);
-                    break;
-                }
-            }
-            assert!(got.is_some(), "{role}: no live line");
+            // `Tail` subscribes atomically with the backlog (#1683): a line
+            // recorded right after it arrives exactly once, none missing.
+            store.record(entry("live")).await;
+            let got = tokio::time::timeout(Duration::from_secs(2), r.next()).await;
+            assert!(
+                matches!(&got, Ok(Some(Ok(LogEvent::Line(e)))) if e.message == "live"),
+                "{role}: no live line"
+            );
         }
     }
 

@@ -170,9 +170,12 @@ impl LogStore {
                     "log buffer full, evicted oldest entry"
                 );
             }
+            // Sent under the write lock so `subscribe_with_snapshot` (read
+            // lock) sees each entry either in its snapshot or on its
+            // receiver, never both and never neither (#1683). No
+            // subscribers is a normal, expected state, not an error.
+            let _ = self.tail_tx.send(entry.clone());
         }
-        // No subscribers is a normal, expected state, not an error.
-        let _ = self.tail_tx.send(entry.clone());
 
         // Over the persistence queue's byte budget the entry is dropped from
         // the disk path (it's still in the ring) rather than queued — this is
@@ -194,6 +197,22 @@ impl LogStore {
     /// fits one IPC frame: past it the oldest entries are left out.
     pub async fn snapshot(&self, source: Option<&str>, limit: Option<usize>) -> Vec<LogEntry> {
         let buffer = self.buffer.read().await;
+        Self::snapshot_of(&buffer, source, limit)
+    }
+
+    /// A snapshot and a live receiver taken atomically (#1683): an entry
+    /// recorded after this returns arrives on the receiver, one before it is
+    /// in the snapshot, none in both.
+    pub async fn subscribe_with_snapshot(
+        &self,
+        source: Option<&str>,
+    ) -> (Vec<LogEntry>, broadcast::Receiver<LogEntry>) {
+        let buffer = self.buffer.read().await;
+        let rx = self.tail_tx.subscribe();
+        (Self::snapshot_of(&buffer, source, None), rx)
+    }
+
+    fn snapshot_of(buffer: &Ring, source: Option<&str>, limit: Option<usize>) -> Vec<LogEntry> {
         let mut budget = REPLY_BYTES;
         let mut newest_first: Vec<LogEntry> = buffer
             .entries
@@ -328,6 +347,18 @@ mod tests {
         nos_proto::IpcCodec::<nos_proto::LogEvent>::default()
             .encode(nos_proto::LogEvent::Logs(snap), &mut bytes::BytesMut::new())
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn subscribe_with_snapshot_loses_and_duplicates_nothing() {
+        let s = store(10);
+        s.record(entry("a", "before")).await;
+        let (snap, mut rx) = s.subscribe_with_snapshot(None).await;
+        s.record(entry("a", "after")).await;
+        assert_eq!(snap.len(), 1);
+        assert_eq!(snap[0].message, "before");
+        assert_eq!(rx.recv().await.unwrap().message, "after");
+        assert!(rx.try_recv().is_err());
     }
 
     #[tokio::test]
