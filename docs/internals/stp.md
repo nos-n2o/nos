@@ -244,3 +244,4 @@ How to check by hand, in a throwaway namespace (`unshare -Urn`): `ip link add br
 - Every log message of the core is a constant in `stp/src/events.rs`, pinned by a unit test; a log site writes `info!(port = %p, "{}", events::NAME)`.
 - Read the state of a running lab: `cargo run -p nos-e2e -- logs 200` and look at the last `port state changed` per port.
 - Limits: no in-place update of priority, timers or cost (a config change restarts the protocol); a link whose speed changes without a carrier change keeps its old cost.
+- Interop: MSTP is tested against mstpd 0.2.0 by the `stp-mstp-interop` phase (#1593; a patched build, 802.1Q-2005, see `docs/architecture/e2e-harness.md`). Where it and NOS disagree the standard decides; run it with `cargo run -p nos-e2e -- stp-mstp-interop`.
