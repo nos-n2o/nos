@@ -49,6 +49,43 @@ pub struct SwitchingProfileMember {
     #[garde(inner(custom(|p: &u8, _ctx: &Config| valid_port_priority(*p))))]
     #[cli(topic = SwitchingProfileMemberStpPriority, words = "stp-priority")]
     pub stp_priority: Option<u8>,
+
+    /// Customer VLANs (Q-in-VNI, RFC 7432 section 6.3 VLAN-aware bundle) the
+    /// member's domain carries inside its VNI. Inert until `nos-interfaced`.
+    #[serde(default)]
+    #[garde(dive, custom(|v, _ctx: &Config| unique_inner_vlans(v)))]
+    #[cli(topic = SwitchingProfileMemberInnerVlan, words = "inner-vlan")]
+    pub inner_vlans: Vec<InnerVlan>,
+}
+
+/// One inner (customer) VLAN of a VLAN-aware-bundle member and the EVPN
+/// Ethernet Tag ID it maps to.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Validate, Cli, Default)]
+#[garde(context(Config as ctx))]
+pub struct InnerVlan {
+    #[garde(range(min = 1, max = 4094))]
+    #[cli(key)]
+    /// Inner dot1q VLAN id, 1 to 4094; the key.
+    pub vlan: u16,
+
+    /// Ethernet Tag ID advertised for this VLAN, 1 to 4294967294; `None`: the VLAN id.
+    #[serde(default)]
+    #[garde(inner(range(min = 1, max = 0xFFFF_FFFE)))]
+    #[cli(topic = SwitchingProfileMemberInnerVlanEthernetTag, words = "ethernet-tag")]
+    pub ethernet_tag: Option<u32>,
+}
+
+fn unique_inner_vlans(v: &[InnerVlan]) -> garde::Result {
+    let mut seen: Vec<u16> = Vec::new();
+    for i in v {
+        if seen.contains(&i.vlan) {
+            return Err(garde::Error::new("must not repeat an inner VLAN"));
+        }
+        seen.push(i.vlan);
+    }
+    Ok(())
 }
 
 fn broadcast_domain_reference_valid(broadcast_domain: &str, ctx: &Config) -> garde::Result {

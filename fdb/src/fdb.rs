@@ -438,10 +438,15 @@ fn local_routes(
     let imet = EvpnKey::Imet {
         rd: r.rd,
         origin: r.vtep,
+        tag: 0,
     };
     out.insert(imet.clone(), route(imet, [0; 10]));
     for (m, port) in macs {
-        let key = EvpnKey::Mac { rd: r.rd, mac: *m };
+        let key = EvpnKey::Mac {
+            rd: r.rd,
+            mac: *m,
+            tag: 0,
+        };
         out.insert(key.clone(), route(key, esi_of(r, Some(port))));
     }
     for (m, ip) in neighbours {
@@ -449,6 +454,7 @@ fn local_routes(
             rd: r.rd,
             mac: *m,
             ip: *ip,
+            tag: 0,
         };
         let mut evpn_route = route(key.clone(), esi_of(r, macs.get(m)));
         // RFC 7432 §7.8: mark the SVI's own address as the anycast gateway,
@@ -1849,6 +1855,7 @@ mod tests {
                 rd: [0; 8],
                 mac: [0, 0, 0, 0, 0, mac],
                 ip: ip.parse().unwrap(),
+                tag: 0,
             },
             vni,
             next_hop: next_hop.parse().unwrap(),
@@ -1863,6 +1870,7 @@ mod tests {
             key: EvpnKey::Mac {
                 rd: [0; 8],
                 mac: [0, 0, 0, 0, 0, mac],
+                tag: 0,
             },
             vni,
             next_hop: next_hop.parse().unwrap(),
@@ -1877,6 +1885,7 @@ mod tests {
             key: EvpnKey::Imet {
                 rd: [0; 8],
                 origin: origin.parse().unwrap(),
+                tag: 0,
             },
             vni: 0,
             next_hop: origin.parse().unwrap(),
@@ -2371,6 +2380,7 @@ mod tests {
             r.key = EvpnKey::Mac {
                 rd: [0; 8],
                 mac: [0, 0, 0, 0, i.to_be_bytes()[2], i.to_be_bytes()[3]],
+                tag: 0,
             };
             r
         };
@@ -2396,6 +2406,7 @@ mod tests {
         b.key = EvpnKey::Mac {
             rd: [0, 0, 0, 0, 0, 0, 0, 7],
             mac: [0, 0, 0, 0, 0, 1],
+            tag: 0,
         };
         for r in [&a, &b] {
             fdb.apply_push(EvpnUpdate::Add(r.clone())).await;

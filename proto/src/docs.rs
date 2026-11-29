@@ -725,6 +725,10 @@ topics! {
     SwitchingProfileMemberStpCost,
     /// `SwitchingProfileMember.stp_priority`
     SwitchingProfileMemberStpPriority,
+    /// `SwitchingProfileMember.inner_vlans`
+    SwitchingProfileMemberInnerVlan,
+    /// `InnerVlan.ethernet_tag`
+    SwitchingProfileMemberInnerVlanEthernetTag,
     /// `Interface.flowspec` (also `Subinterface`/`PortAggregate`)
     InterfaceFlowspec,
     /// `BgpPeerGroup.soft_reconfiguration_inbound`

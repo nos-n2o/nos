@@ -379,6 +379,7 @@ mod staging_tests {
             key: nos_proto::EvpnKey::Mac {
                 rd: [0; 8],
                 mac: [0, 0, 0, 0, 0, i],
+                tag: 0,
             },
             vni: 10,
             next_hop: [10, 0, 0, 1].into(),

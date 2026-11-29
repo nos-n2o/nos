@@ -429,6 +429,16 @@ pub enum OpError {
         /// Broadcast-domain member that was looked up.
         broadcast_domain: String,
     },
+    /// No inner VLAN of that id on the switching profile member.
+    #[error("inner vlan {vlan} not found on '{broadcast_domain}' in switching profile '{name}'")]
+    InnerVlanNotFound {
+        /// Switching profile that was looked up.
+        name: String,
+        /// Broadcast-domain member that was looked up.
+        broadcast_domain: String,
+        /// Inner VLAN id that was looked up.
+        vlan: u16,
+    },
     /// No subinterface matches the key (`interface`, `tag`).
     #[error("subinterface with tag '{tag}' not found on interface '{interface}'")]
     SubinterfaceNotFound {

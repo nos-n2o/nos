@@ -10,7 +10,7 @@ module nos-config {
   description
     "NOS configuration tree, generated from the nos-proto schema.";
 
-  revision 2026-12-22 {
+  revision 2026-12-23 {
     description "Generated.";
   }
 
@@ -1821,6 +1821,17 @@ module nos-config {
       leaf stp_priority {
         type uint8;
         description "Set the spanning-tree port priority.";
+      }
+      list inner_vlans {
+        key "vlan";
+        description "Carry an inner (customer) VLAN of the domain inside its VNI.";
+        leaf vlan {
+          type uint16;
+        }
+        leaf ethernet_tag {
+          type uint32;
+          description "Set the EVPN Ethernet Tag ID of the inner VLAN.";
+        }
       }
     }
   }

@@ -168,6 +168,7 @@ mod tests {
         let key = EvpnKey::Mac {
             rd: [0; 8],
             mac: [0, 0, 0, 0, 0, mac],
+            tag: 0,
         };
         (
             key.clone(),
