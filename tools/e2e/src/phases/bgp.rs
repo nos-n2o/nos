@@ -8135,6 +8135,26 @@ async fn gobgp_type4_count(w: &World) -> anyhow::Result<usize> {
 /// Clearing the ESI while non-DF must restore flooding and withdraw the
 /// Type-4 and the Type-2's ESI. Control plane and kernel port state only, not
 /// forwarding.
+/// Waits for the election log line `pattern`; after a slow step, a line lost
+/// from the harness log stream (#1683) is forgiven when `GET /v1/fdb` already
+/// shows the expected role.
+async fn wait_df_role(a: &Router, pattern: &str, base: usize, want_df: bool) -> anyhow::Result<()> {
+    let Err(e) = a.wait_new(pattern, base, 30).await else {
+        return Ok(());
+    };
+    let body = a
+        .rest_expect(Method::GET, &format!("/v1/fdb/{EVPN_DOMAIN}"), None, 200)
+        .await?;
+    let table: serde_json::Value = serde_json::from_str(&body)?;
+    if table["segments"][0]["designated_forwarder"] == want_df {
+        log(format!(
+            "'{pattern}' missing from the log stream but show fdb has designated_forwarder={want_df}: {e:#}"
+        ));
+        return Ok(());
+    }
+    Err(e)
+}
+
 pub async fn evpn_esi(w: &mut World) -> anyhow::Result<()> {
     evpn_speaker(w, &[DF_WAIT_ARG]).await?;
     w.connect_bond_networks().await?;
@@ -8348,28 +8368,28 @@ pub async fn evpn_esi(w: &mut World) -> anyhow::Result<()> {
         .await?;
 
     log("a second PE on the segment (FRR, with the ES-Import RT), also attached to this EVI (per-EVI A-D), with a lower address wins the election");
-    let base = a.count(&role("non-df"));
+    let base = a.count_fresh(&role("non-df")).await;
     start_frr_segment(w, ESI_PEER_FRR.s(), ESI_PEER_ORIGIN.s(), ESI, ES_IMPORT_RT).await?;
     gobgp_owned(
         w,
         gobgp_ad("add", &GOBGP_ESI, false, (ESI_PEER_ORIGIN.s(), "65010:1")),
     )
     .await?;
-    a.wait_new(&role("non-df"), base, 30).await?;
+    wait_df_role(a, &role("non-df"), base, false).await?;
     a.wait(&flooding(false)).await?;
     bridge_port_flood(w, "router-a", &bond, false).await?;
     log("local bias: router-a marks what the second PE sends (enc_src_ip on vx ingress) and drops it on the bond");
     local_bias_readback(w, "router-a", &bond, &vxlan, ESI_PEER_ORIGIN.s(), true).await?;
 
     log("its Type-4 and per-EVI A-D withdrawn: router-a is the DF again and the bond floods");
-    let base = a.count(&role("df"));
+    let base = a.count_fresh(&role("df")).await;
     stop_frr_segment(w, ESI_PEER_FRR.s()).await?;
     gobgp_owned(
         w,
         gobgp_ad("del", &GOBGP_ESI, false, (ESI_PEER_ORIGIN.s(), "65010:1")),
     )
     .await?;
-    a.wait_new(&role("df"), base, 30).await?;
+    wait_df_role(a, &role("df"), base, true).await?;
     bridge_port_flood(w, "router-a", &bond, true).await?;
     // No other PE on the segment: no marking, no DF filter, only the port's own.
     tc_has(
@@ -8556,7 +8576,7 @@ pub async fn evpn_esi(w: &mut World) -> anyhow::Result<()> {
     wait_gobgp_type4(w, type4_base).await?;
 
     log("back to non-DF, then clearing the ESI restores flooding and withdraws it");
-    let base = a.count(&role("non-df"));
+    let base = a.count_fresh(&role("non-df")).await;
     start_frr_segment(w, ESI_PEER_FRR.s(), ESI_PEER_ORIGIN.s(), ESI, ES_IMPORT_RT).await?;
     gobgp_owned(
         w,

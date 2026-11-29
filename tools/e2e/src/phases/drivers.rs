@@ -4407,6 +4407,16 @@ pub async fn stp_pvst(w: &mut World) -> anyhow::Result<()> {
             w.set_link(router, iface, true).await?;
         }
     }
+    // #1677: start from a known state. `nos-provision` only adds members, so a
+    // previous run's profile assignment is cleared first and every later edit
+    // goes to a throwaway profile (`pvst-sp1b`, `pvst-spx`, `pvst-sp3`) that
+    // no run re-attaches by name at its start.
+    for r in routers {
+        for iface in ["eth1", "eth2"] {
+            r.provision(&["--link-interface", iface, "--delete-switching-profile"])
+                .await?;
+        }
+    }
     for r in routers {
         pvst_provision(r, "eth2", "pvst-sp2", false).await?;
         pvst_provision(r, "eth1", "pvst-sp1", true).await?;
@@ -4560,18 +4570,24 @@ pub async fn stp_pvst(w: &mut World) -> anyhow::Result<()> {
 
     log("router-a: pv-d1 priority and member cost edit, applied in place");
     let in_place = a.count(IN_PLACE);
-    let mut extra = vec!["--stp-member-cost", "pvst-sp1:pv-d1:200"];
+    let mut extra = vec!["--stp-member-cost", "pvst-sp1b:pv-d1:200"];
     extra.extend(rapid);
-    a.provision(&edit("eth1", "pvst-sp1", &extra)).await?;
+    a.provision(&edit("eth1", "pvst-sp1b", &extra)).await?;
     a.wait_new(IN_PLACE, in_place, 20).await?;
     pvst_wait(a, "pv-d1", 30, |i| i.bridge_id.starts_with("206e.")).await?;
 
     log("router-a: third tagged domain pv-x on eth2, applied in place");
     let in_place = a.count(IN_PLACE);
-    let mut extra = vec!["--switching-profile-member", "pv-x:130"];
+    // (its own profile, repeating the expensive pv-d2 member of `pvst-sp2`)
+    let mut extra = vec![
+        "--stp-member-cost",
+        "pvst-spx:pv-d2:100000",
+        "--switching-profile-member",
+        "pv-x:130",
+    ];
     extra.extend(["--stp-domain-priority", "pv-x:4096"]);
     extra.extend(rapid);
-    let with_x = edit("eth2", "pvst-sp2", &extra);
+    let with_x = edit("eth2", "pvst-spx", &extra);
     a.provision(&with_x).await?;
     a.wait_new(IN_PLACE, in_place, 20).await?;
     pvst_wait(a, "pv-x", 30, |i| i.ports.len() == 1).await?;
@@ -4581,7 +4597,7 @@ pub async fn stp_pvst(w: &mut World) -> anyhow::Result<()> {
 
     log("router-a: pv-x removed again (eth2 moves to a profile without it)");
     let in_place = a.count(IN_PLACE);
-    // (the new profile repeats the expensive pv-d2 member of `pvst-sp2`)
+    // (the new profile repeats the expensive pv-d2 member of `pvst-spx`)
     let mut extra = vec!["--stp-member-cost", "pvst-sp3:pv-d2:100000"];
     extra.extend(rapid);
     let sp3 = edit("eth2", "pvst-sp3", &extra);
