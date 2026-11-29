@@ -5165,6 +5165,11 @@ pub async fn ospfv3_asbr(w: &mut World) -> anyhow::Result<()> {
     // #1297/#1306: own the v2 base on both routers (no dependence on earlier
     // v2 phases or a leftover bridge profile); replacing each config clears
     // any such leftover, and router-b keeps its v3 instance.
+    // #1663: after `ospfv3` router-a's `nos-interfaced` was killed and may
+    // still be respawning; wait for a fresh reconcile before the new
+    // `nos-ospfd` resolves its link.
+    sync_to_reapply(a).await?;
+    sync_to_reapply(b).await?;
     let (full_a0, full_b0) = (
         a.count(&full_p2p(OSPF_ROUTER_ID_B)),
         b.count(&full_p2p(OSPF_ROUTER_ID)),
@@ -5180,8 +5185,21 @@ pub async fn ospfv3_asbr(w: &mut World) -> anyhow::Result<()> {
         .concat(),
     ))
     .await?;
-    a.wait_new(&full_p2p(OSPF_ROUTER_ID_B), full_a0, 90).await?;
-    b.wait_new(&full_p2p(OSPF_ROUTER_ID), full_b0, 90).await?;
+    let diag = "ospf neighbor\\|ospf link\\|link stream\\|dropping ospf hello";
+    for (r, pat, n0) in [
+        (a, full_p2p(OSPF_ROUTER_ID_B), full_a0),
+        (b, full_p2p(OSPF_ROUTER_ID), full_b0),
+    ] {
+        if let Err(e) = r.wait_new(&pat, n0, 90).await {
+            bail!(
+                "{e}\n{}: ospf lines: {:#?}\n{}: ospf lines: {:#?}",
+                a.name(),
+                a.tail(diag, 30),
+                b.name(),
+                b.tail(diag, 30)
+            );
+        }
+    }
     let (v2_o0, v2_i0, v2_r0) = (
         a.count("ospf lsa originated.*lsa_type=5"),
         b.count("ospf lsa installed.*lsa_type=5"),
