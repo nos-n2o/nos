@@ -115,13 +115,21 @@ fn port_row(v: &Value, port: &str) -> Option<(String, String)> {
     Some((row["role"].as_str()?.into(), row["state"].as_str()?.into()))
 }
 
-/// A bridge id in either notation, comparable: mstpd's `8.000.BE:12:..` and
-/// NOS's `8000.be12...` both become lowercase hex with no separators.
+/// A bridge id in either notation, comparable: its priority (first hex
+/// digit, the settable 4 bits) and MAC. mstpd prints an MSTI's bridge id with
+/// the MSTID in the 12-bit system id extension (`1.002.MAC`, as 802.1Q puts it
+/// on the wire); NOS's REST shows the MSTI ids without it (`1000.mac`), so the
+/// extension is not compared.
 fn norm_id(id: &str) -> String {
-    id.chars()
+    let hex: String = id
+        .chars()
         .filter(char::is_ascii_hexdigit)
         .collect::<String>()
-        .to_lowercase()
+        .to_lowercase();
+    match hex.len().checked_sub(12) {
+        Some(n) if n > 0 => format!("{}{}", &hex[..1], &hex[n..]),
+        _ => hex,
+    }
 }
 
 /// mstpd's `(port, role, state)` rows for `mstid` (0 = the CIST).
@@ -500,7 +508,10 @@ async fn scenarios(w: &World) -> anyhow::Result<()> {
 
     // Failover: cut the link carrying the root port; both sides take eth2.
     log("link eth1 down: every tree moves to eth2");
-    w.set_link("router-a", "eth1", false).await?;
+    // router-m's end: nos-interfaced keeps router-a's own eth1 admin-up.
+    w.dock
+        .exec(M, &["ip", "link", "set", "eth1", "down"])
+        .await?;
     mst_wait(a, 0, 60, |i| {
         i.root_port.as_deref() == Some("eth2")
             && i.ports
@@ -510,7 +521,7 @@ async fn scenarios(w: &World) -> anyhow::Result<()> {
     .await?;
     mstpd_wait(w, 1, 60, &[("eth2", "Root", "forwarding")]).await?;
     log("link eth1 up: back to eth1");
-    w.set_link("router-a", "eth1", true).await?;
+    w.dock.exec(M, &["ip", "link", "set", "eth1", "up"]).await?;
     mst_wait(a, 0, 90, rooted_at_peer).await?;
     mstpd_wait(
         w,
@@ -561,7 +572,11 @@ mod tests {
 
     #[test]
     fn bridge_ids_compare_across_notations() {
-        assert_eq!(norm_id("8.000.BE:12:23:A9:9E:B5"), "8000be1223a99eb5");
-        assert_eq!(norm_id("8000.be:12:23:a9:9e:b5"), "8000be1223a99eb5");
+        assert_eq!(norm_id("8.000.BE:12:23:A9:9E:B5"), "8be1223a99eb5");
+        assert_eq!(norm_id("8000.be:12:23:a9:9e:b5"), "8be1223a99eb5");
+        assert_eq!(
+            norm_id("1.002.BE:12:23:A9:9E:B5"),
+            norm_id("1000.be:12:23:a9:9e:b5")
+        );
     }
 }
