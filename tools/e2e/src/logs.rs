@@ -234,14 +234,27 @@ impl Logs {
 async fn follow_forever(rest: Rest, store: Arc<Mutex<Store>>) {
     // `limit` trims the backlog to the most recent N; ask for "everything".
     let url = format!("{}/v1/logs/follow?limit=100000000", rest.base());
+    let log = |msg: String| crate::router::log(&format!("log follow {}: {msg}", rest.base()));
     loop {
-        // Not yet up (or being restarted) is just "try again": `client` logs in
-        // for a certificate each time it needs one.
-        if let Ok(client) = rest.client().await
-            && let Ok(resp) = client.get(&url).send().await
-            && resp.status().is_success()
-        {
-            read_stream(resp, &store).await;
+        // Not yet up (or being restarted) is just "try again", but say why.
+        match rest.stream_client().await {
+            Err(e) => log(format!("no client: {e:#}")),
+            Ok(client) => match client.get(&url).send().await {
+                Err(e) => log(format!("connect failed: {e}")),
+                Ok(resp) if !resp.status().is_success() => {
+                    log(format!("status {}", resp.status()));
+                }
+                Ok(resp) => {
+                    let before = store.lock().unwrap().lines.len();
+                    let started = std::time::Instant::now();
+                    read_stream(resp, &store).await;
+                    let added = store.lock().unwrap().lines.len() - before;
+                    log(format!(
+                        "stream ended after {:?}, {added} new entries",
+                        started.elapsed()
+                    ));
+                }
+            },
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }

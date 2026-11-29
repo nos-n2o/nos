@@ -64,13 +64,32 @@ impl Rest {
     }
 
     fn build(&self, identity: Option<&Identity>) -> anyhow::Result<Client> {
+        self.builder(identity)?
+            .timeout(Duration::from_secs(10))
+            .build()
+            .map_err(Into::into)
+    }
+
+    fn builder(&self, identity: Option<&Identity>) -> anyhow::Result<reqwest::ClientBuilder> {
         let cfg = nos_pki::rest::client_config(
             &self.ca_pem,
             identity.map(|i| (i.cert.as_slice(), i.key.as_slice())),
         )?;
-        Ok(Client::builder()
-            .timeout(Duration::from_secs(10))
-            .tls_backend_preconfigured(cfg)
+        Ok(Client::builder().tls_backend_preconfigured(cfg))
+    }
+
+    /// A fresh login and a client for one long-lived stream (#1683): no total
+    /// timeout (it would cut the body every 10 s), only connect and idle
+    /// timeouts; `nos-restd`'s SSE keep-alive (15 s) keeps the idle one quiet.
+    pub async fn stream_client(&self) -> anyhow::Result<Client> {
+        let identity = match self.login(E2E_USER, E2E_PASSWORD).await? {
+            Ok(identity) => identity,
+            Err(status) => bail!("login as {E2E_USER} -> {status}"),
+        };
+        Ok(self
+            .builder(Some(&identity))?
+            .connect_timeout(Duration::from_secs(10))
+            .read_timeout(Duration::from_secs(45))
             .build()?)
     }
 
