@@ -1851,6 +1851,18 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
                 "Stop originating it.",
             ),
         ),
+        Topic::OspfAreaNssaTranslatorHoldDown => (
+            "Delay a new NSSA translator election win before translating.",
+            concat!(
+                "Sets nssa-translator-hold-down (0-300 seconds, default 5): a border router \
+             that newly wins the NSSA translator election waits this long, still winning, \
+             before it turns Type-7s into Type-5s. This avoids a short win that is lost as \
+             soon as the other border router's Router-LSA arrives. The wait also holds while an NSSA link is still forming adjacencies or waiting for its DR election, or a Full neighbor is not yet reachable. 0 translates at once; \
+             nssa-translate-always skips the wait. Only allowed on an NSSA.",
+                " ",
+                "Go back to 5 seconds.",
+            ),
+        ),
         Topic::OspfAreaRangeAdvertise => (
             "Hide every prefix an OSPF area range covers from the other areas.",
             concat!(

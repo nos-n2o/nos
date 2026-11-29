@@ -681,6 +681,11 @@ async fn resync(ctx: &mut Ctx, state: &mut State) {
                     a.area_id,
                     crate::link::NssaSettings {
                         translate_always: a.nssa_translate_always,
+                        translator_hold_down: a
+                            .nssa_translator_hold_down
+                            .map_or(nos_ospf_common::nssa::DEFAULT_HOLD_DOWN, |s| {
+                                std::time::Duration::from_secs(u64::from(s))
+                            }),
                         default_originate: a.nssa_default_originate,
                     },
                 )

@@ -34,6 +34,7 @@ fn populated() -> Config {
         area_type: nos_proto::OspfAreaType::Normal,
         stub_default_cost: None,
         nssa_translate_always: false,
+        nssa_translator_hold_down: None,
         nssa_default_originate: false,
         ranges: Vec::new(),
         virtual_links: Vec::new(),
@@ -52,6 +53,7 @@ fn populated() -> Config {
         area_type: nos_proto::OspfAreaType::Normal,
         stub_default_cost: None,
         nssa_translate_always: false,
+        nssa_translator_hold_down: None,
         nssa_default_originate: false,
         virtual_links: Vec::new(),
     };

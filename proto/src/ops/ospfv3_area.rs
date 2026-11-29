@@ -85,6 +85,15 @@ pub enum Ospfv3AreaOp {
         /// The far endpoint's router id.
         router_id: Ipv4Addr,
     },
+    /// Sets the NSSA translator hold-down of the area to `seconds`.
+    SetNssaTranslatorHoldDown {
+        /// Name of the instance owning the target.
+        instance: String,
+        /// Area ID in dotted-quad form.
+        area_id: Ipv4Addr,
+        /// Hold-down in seconds; `None` is the default (5).
+        seconds: Option<u16>,
+    },
 }
 
 impl Ospfv3AreaOp {
@@ -153,6 +162,14 @@ impl Ospfv3AreaOp {
                 area_type,
             } => {
                 find_area_mut(config, instance, *area_id)?.area_type = *area_type;
+                Ok(())
+            }
+            Ospfv3AreaOp::SetNssaTranslatorHoldDown {
+                instance,
+                area_id,
+                seconds,
+            } => {
+                find_area_mut(config, instance, *area_id)?.nssa_translator_hold_down = *seconds;
                 Ok(())
             }
             Ospfv3AreaOp::SetStubDefaultCost {
@@ -320,6 +337,7 @@ mod tests {
                         area_type: crate::schema::OspfAreaType::Normal,
                         stub_default_cost: None,
                         nssa_translate_always: false,
+                        nssa_translator_hold_down: None,
                         nssa_default_originate: false,
                         virtual_links: Vec::new(),
                     },
@@ -330,6 +348,7 @@ mod tests {
                         area_type: crate::schema::OspfAreaType::Normal,
                         stub_default_cost: None,
                         nssa_translate_always: false,
+                        nssa_translator_hold_down: None,
                         nssa_default_originate: false,
                         virtual_links: Vec::new(),
                     },
@@ -386,6 +405,13 @@ mod tests {
         }
         .apply(&mut cfg)
         .unwrap();
+        Ospfv3AreaOp::SetNssaTranslatorHoldDown {
+            instance: instance.clone(),
+            area_id: area,
+            seconds: Some(9),
+        }
+        .apply(&mut cfg)
+        .unwrap();
         Ospfv3AreaOp::SetStubDefaultCost {
             instance: instance.clone(),
             area_id: area,
@@ -396,6 +422,7 @@ mod tests {
         let a = &cfg.ospfv3_instances[0].areas[0];
         assert_eq!(a.area_type, OspfAreaType::TotallyStubby);
         assert_eq!(a.stub_default_cost, Some(7));
+        assert_eq!(a.nssa_translator_hold_down, Some(9));
         let err = Ospfv3AreaOp::SetAreaType {
             instance,
             area_id: area_id("0.0.0.9"),

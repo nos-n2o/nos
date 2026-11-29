@@ -88,6 +88,16 @@ pub struct OspfArea {
     #[garde(skip)]
     #[cli(topic = OspfAreaVirtualLink)]
     pub virtual_links: Vec<OspfVirtualLink>,
+
+    /// NOS extension to RFC 3101 §3.1: seconds a router that newly wins the
+    /// translator election waits, still winning, before it translates. It
+    /// stops a transient win (the other ABR's B-bit Router-LSA not yet seen)
+    /// from originating and flushing Type-5s. `None` means 5; `0` translates
+    /// at once; `nssa-translate-always` skips it. 0-300; NSSA only.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = OspfAreaNssaTranslatorHoldDown)]
+    pub nssa_translator_hold_down: Option<u16>,
 }
 
 /// One RFC 2328 §15 virtual link, configured on its transit area and keyed by
@@ -182,9 +192,18 @@ pub(crate) fn valid_area_settings(area: &OspfArea, cfg: &Config) -> garde::Resul
             "the backbone (0.0.0.0) can't be a stub area or an nssa",
         ));
     }
-    if (area.nssa_translate_always || area.nssa_default_originate) && !area.area_type.is_nssa() {
+    if area.nssa_translator_hold_down.is_some_and(|h| h > 300) {
         return Err(garde::Error::new(
-            "nssa-translate-always and nssa-default-originate are only allowed on an nssa",
+            "nssa-translator-hold-down must be 0 to 300",
+        ));
+    }
+    if (area.nssa_translate_always
+        || area.nssa_default_originate
+        || area.nssa_translator_hold_down.is_some())
+        && !area.area_type.is_nssa()
+    {
+        return Err(garde::Error::new(
+            "nssa-translate-always, nssa-default-originate and nssa-translator-hold-down are only allowed on an nssa",
         ));
     }
     match area.stub_default_cost {
@@ -255,6 +274,7 @@ impl Default for OspfArea {
             stub_default_cost: None,
             ranges: Vec::new(),
             nssa_translate_always: false,
+            nssa_translator_hold_down: None,
             nssa_default_originate: false,
             virtual_links: Vec::new(),
         }
@@ -308,6 +328,17 @@ mod tests {
         a.nssa_default_originate = true;
         a.stub_default_cost = Some(3);
         assert!(validates(a));
+    }
+
+    #[test]
+    fn nssa_translator_hold_down_needs_an_nssa_and_is_capped() {
+        let mut a = area("0.0.0.1");
+        a.nssa_translator_hold_down = Some(0);
+        assert!(!validates(a.clone()));
+        a.area_type = OspfAreaType::Nssa;
+        assert!(validates(a.clone()));
+        a.nssa_translator_hold_down = Some(301);
+        assert!(!validates(a));
     }
 
     #[test]

@@ -1102,9 +1102,11 @@ pub struct LinkManager {
     /// treat the backbone as attached; the #1170 tests clear it.
     #[cfg(test)]
     backbone_forced: AtomicBool,
-    /// Each NSSA's last translator election result (RFC 3101 §3.1), only to
-    /// log a change.
-    nssa_translating: Mutex<HashMap<Ipv4Addr, bool>>,
+    /// Each NSSA's translator election state with its hold-down (RFC 3101
+    /// §3.1, `nos_ospf_common::nssa`).
+    nssa_translating: Mutex<HashMap<Ipv4Addr, nos_ospf_common::nssa::Role>>,
+    /// The clock the hold-down's offsets count from.
+    nssa_epoch: Instant,
     /// Each attach point's `bfd` profile (`set_bfd`, every resync); a link
     /// missing here has no BFD.
     bfd: std::sync::Mutex<HashMap<String, BfdProfile>>,
@@ -1150,6 +1152,9 @@ pub struct AreaSettings {
     pub import_summaries: bool,
     /// RFC 3101 `NSSATranslatorRole` `Always` (else `Candidate`).
     pub nssa_translate_always: bool,
+    /// How long a new translator election win holds before translating
+    /// (`nos_ospf_common::nssa`); `Default` is 0, `reconcile` sets 5 s.
+    pub nssa_translator_hold_down: Duration,
     /// RFC 3101 §2.7: as an ABR, originate a default Type-7 into the NSSA.
     pub nssa_default_originate: bool,
     /// `StubDefaultCost`.
@@ -1234,6 +1239,7 @@ impl LinkManager {
             #[cfg(test)]
             backbone_forced: AtomicBool::new(true),
             nssa_translating: Mutex::new(HashMap::new()),
+            nssa_epoch: Instant::now(),
             bfd: std::sync::Mutex::new(HashMap::new()),
             spf_runs: AtomicU64::new(0),
             last_spf: std::sync::Mutex::new(None),
