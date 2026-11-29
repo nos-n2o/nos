@@ -2096,6 +2096,271 @@ mod tests {
         }
     }
 
+    fn qinvni() -> Ready {
+        Ready {
+            inner_vlans: vec![(100, 100), (200, 1200)],
+            ..ready()
+        }
+    }
+
+    /// `route` with its Ethernet tag set.
+    fn tagged(mut route: EvpnRoute, t: u32) -> EvpnRoute {
+        match &mut route.key {
+            EvpnKey::Mac { tag, .. }
+            | EvpnKey::MacIp { tag, .. }
+            | EvpnKey::Imet { tag, .. }
+            | EvpnKey::EthernetAd { tag, .. } => *tag = t,
+            _ => {}
+        }
+        route
+    }
+
+    #[test]
+    fn a_qinvni_route_installs_only_for_a_tag_linked_here() {
+        let r = qinvni();
+        let vtep: IpAddr = REMOTE.parse().unwrap();
+        let mac = [0, 0, 0, 0, 0, 1];
+        assert_eq!(
+            want(&r, &tagged(mac_route(1, 10100, RT, REMOTE), 1200)),
+            vec![
+                Installed::Mac {
+                    mac,
+                    vtep,
+                    vlan: Some(200)
+                },
+                Installed::VxlanMac { mac, vtep }
+            ]
+        );
+        for tag in [0, 200, 300] {
+            assert_eq!(
+                want(&r, &tagged(mac_route(1, 10100, RT, REMOTE), tag)),
+                [],
+                "tag {tag}"
+            );
+        }
+        assert_eq!(
+            want(&r, &tagged(imet_route(REMOTE, RT), 100)),
+            vec![Installed::Flood { vtep }]
+        );
+        assert_eq!(want(&r, &tagged(imet_route(REMOTE, RT), 7)), []);
+        // A VLAN-based domain ignores the tag, as before.
+        assert_ne!(
+            want(&ready(), &tagged(mac_route(1, 10100, RT, REMOTE), 7)),
+            []
+        );
+    }
+
+    #[test]
+    fn qinvni_origination_is_one_route_per_tag_and_skips_unlinked_vlans() {
+        let r = qinvni();
+        let m1 = [0, 0, 0, 0, 0, 1];
+        let macs = BTreeMap::from([
+            ((100, m1), "eth1".to_string()),
+            ((200, m1), "eth1".to_string()),
+            ((300, [0, 0, 0, 0, 0, 2]), "eth1".to_string()),
+            ((0, [0, 0, 0, 0, 0, 3]), "eth1".to_string()),
+        ]);
+        let routes = local_routes(&r, &macs, &BTreeSet::new(), &BTreeSet::new());
+        let mut tags: Vec<(&str, u32)> = routes
+            .keys()
+            .map(|k| match k {
+                EvpnKey::Mac { tag, .. } => ("mac", *tag),
+                EvpnKey::Imet { tag, .. } => ("imet", *tag),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        tags.sort_unstable();
+        assert_eq!(
+            tags,
+            [("imet", 100), ("imet", 1200), ("mac", 100), ("mac", 1200)]
+        );
+    }
+
+    #[test]
+    fn qinvni_segments_advertise_a_per_evi_ad_per_tag_and_only_matching_ones_count() {
+        let r = Ready {
+            es_ports: vec![EsPort {
+                port: "bond1".into(),
+                esi: ESI,
+                single_active: false,
+                df_algorithm: DfAlgorithm::Modulo,
+            }],
+            ..qinvni()
+        };
+        let routes = local_routes(&r, &BTreeMap::new(), &BTreeSet::new(), &BTreeSet::new());
+        let mut ad: Vec<u32> = routes
+            .keys()
+            .filter_map(|k| match k {
+                EvpnKey::EthernetAd { tag, .. } if *tag != AD_TAG_ES => Some(*tag),
+                _ => None,
+            })
+            .collect();
+        ad.sort_unstable();
+        assert_eq!(ad, [100, 1200]);
+        // A peer's per-EVI A-D counts only for a tag linked here.
+        let peer = |tag| EvpnRoute {
+            key: EvpnKey::EthernetAd {
+                rd: [0; 8],
+                esi: ESI,
+                tag,
+                origin: REMOTE.parse().unwrap(),
+            },
+            vni: 10100,
+            next_hop: REMOTE.parse().unwrap(),
+            ext_communities: vec![RT],
+            esi: ESI,
+            l3_vni: None,
+        };
+        for (tag, counts) in [(100, true), (1200, true), (555, false)] {
+            let received = HashMap::from([(peer(tag).key.clone(), peer(tag))]);
+            assert_eq!(
+                ad_index(&r, &received)
+                    .get(&ESI)
+                    .is_some_and(|a| !a.evi.is_empty()),
+                counts,
+                "tag {tag}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_df_value_is_the_lowest_tag_of_the_bundle_else_the_vni() {
+        let ad = |tag, origin: &str, rt| EvpnRoute {
+            key: EvpnKey::EthernetAd {
+                rd: [0; 8],
+                esi: ESI,
+                tag,
+                origin: origin.parse().unwrap(),
+            },
+            vni: 10100,
+            next_hop: origin.parse().unwrap(),
+            ext_communities: vec![rt],
+            esi: ESI,
+            l3_vni: None,
+        };
+        let recv = |rs: Vec<EvpnRoute>| {
+            rs.into_iter()
+                .map(|r| (r.key.clone(), r))
+                .collect::<HashMap<_, _>>()
+        };
+        assert_eq!(df_value(&ready(), &recv(vec![]), &ESI), 10100);
+        let r = qinvni();
+        assert_eq!(df_value(&r, &recv(vec![]), &ESI), 100);
+        // A lower remote tag wins; per-ES (MAX-ET), tag 0, a wrong RT, our
+        // own and another ESI never count.
+        let other = EvpnRoute {
+            esi: [7; 10],
+            key: EvpnKey::EthernetAd {
+                rd: [0; 8],
+                esi: [7; 10],
+                tag: 5,
+                origin: REMOTE.parse().unwrap(),
+            },
+            ..ad(5, REMOTE, RT)
+        };
+        let received = recv(vec![
+            ad(50, REMOTE, RT),
+            ad(AD_TAG_ES, "192.0.2.10", RT),
+            ad(0, "192.0.2.11", RT),
+            ad(3, "192.0.2.12", 1),
+            ad(4, VTEP, RT),
+            other,
+        ]);
+        assert_eq!(df_value(&r, &received, &ESI), 50);
+    }
+
+    #[tokio::test]
+    async fn qinvni_shares_the_vxlan_entry_between_vlans_and_warns_on_a_vtep_collision() {
+        let driver = Arc::new(Recorder::default());
+        let fdb = Fdb::new("bd1".to_string(), driver.clone(), Duration::ZERO);
+        fdb.set_ready(Some(qinvni())).await;
+        assert_eq!(calls(&driver), ["ensure 10100 vlans=[100, 200]"]);
+        let m100 = tagged(mac_route(1, 10100, RT, REMOTE), 100);
+        let m200 = tagged(mac_route(1, 10100, RT, REMOTE), 1200);
+        fdb.apply_push(EvpnUpdate::Add(m100.clone())).await;
+        fdb.apply_push(EvpnUpdate::Add(m200.clone())).await;
+        assert_eq!(
+            calls(&driver),
+            [
+                "set 00:00:00:00:00:01 192.0.2.9 vlan=100",
+                "vxset 00:00:00:00:00:01 192.0.2.9",
+                "set 00:00:00:00:00:01 192.0.2.9 vlan=200",
+            ]
+        );
+        // The same MAC behind another VTEP in a VLAN: refused (the kernel's
+        // VXLAN entry is MAC-keyed), the bridge entry still goes in.
+        let mut other = tagged(mac_route(1, 10100, RT, "192.0.2.77"), 1200);
+        other.key = EvpnKey::Mac {
+            rd: [1; 8],
+            mac: [0, 0, 0, 0, 0, 1],
+            tag: 1200,
+        };
+        fdb.apply_push(EvpnUpdate::Add(other.clone())).await;
+        assert_eq!(
+            calls(&driver),
+            ["set 00:00:00:00:00:01 192.0.2.77 vlan=200"]
+        );
+        fdb.apply_push(EvpnUpdate::Remove(other.key)).await;
+        calls(&driver);
+        let t = fdb.table().await;
+        assert_eq!(
+            t.inner_vlans,
+            [
+                InnerVlanEntry {
+                    vlan: 100,
+                    tag: 100
+                },
+                InnerVlanEntry {
+                    vlan: 200,
+                    tag: 1200
+                }
+            ]
+        );
+        let remote: Vec<_> = t
+            .macs
+            .iter()
+            .filter(|m| m.source == MacSource::Remote)
+            .map(|m| m.vlan)
+            .collect();
+        assert_eq!(remote, [Some(100), Some(200)]);
+        // The VXLAN entry goes with the last VLAN only.
+        fdb.apply_push(EvpnUpdate::Remove(m100.key)).await;
+        assert_eq!(calls(&driver), ["del 00:00:00:00:00:01 192.0.2.9 vlan=100"]);
+        fdb.apply_push(EvpnUpdate::Remove(m200.key)).await;
+        assert_eq!(
+            calls(&driver),
+            [
+                "del 00:00:00:00:00:01 192.0.2.9 vlan=200",
+                "vxdel 00:00:00:00:00:01 192.0.2.9"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn qinvni_local_macs_are_advertised_with_their_vlans_tag() {
+        let driver = Arc::new(Recorder::default());
+        *driver.3.lock().unwrap() = Some(BTreeMap::from([
+            ((100, [0, 0, 0, 0, 0, 7]), "eth1".to_string()),
+            ((300, [0, 0, 0, 0, 0, 8]), "eth1".to_string()),
+        ]));
+        let fdb = Fdb::new("bd1".to_string(), driver.clone(), Duration::ZERO);
+        let rx = fdb.subscribe();
+        fdb.set_ready(Some(qinvni())).await;
+        fdb.refresh_local().await;
+        let routes = rx.borrow().routes.clone();
+        assert!(routes.keys().any(
+            |k| matches!(k, EvpnKey::Mac { mac, tag: 100, .. } if *mac == [0, 0, 0, 0, 0, 7])
+        ));
+        assert!(!routes
+            .keys()
+            .any(|k| matches!(k, EvpnKey::Mac { mac, .. } if *mac == [0, 0, 0, 0, 0, 8])));
+        let table = fdb.table().await;
+        assert!(table
+            .macs
+            .iter()
+            .any(|m| m.source == MacSource::Local && m.vlan == Some(100)));
+    }
+
     #[test]
     fn only_matching_foreign_routes_are_wanted() {
         let r = ready();

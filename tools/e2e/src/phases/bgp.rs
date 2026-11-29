@@ -11750,3 +11750,205 @@ fn fdb_mac(fdb: &serde_json::Value, mac: &str) -> anyhow::Result<serde_json::Val
         .cloned()
         .with_context(|| format!("show fdb has no {mac}: {fdb}"))
 }
+
+/// `evpn-qinvni` (#1569, RFC 7432 §6.3): one VNI carrying two inner VLANs, the
+/// second under an Ethernet tag that differs from its VLAN id (`200:1200`).
+/// Against GoBGP as the remote VTEP: a Type-2 per tag installs a bridge entry
+/// in its own VLAN plus one shared VXLAN entry; a tag no inner VLAN maps to
+/// is ignored; local MACs pinned per VLAN are originated with their tag.
+/// Kernel read-back through the helper.
+pub async fn evpn_qinvni(w: &mut World) -> anyhow::Result<()> {
+    const OUTER: &str = "100";
+    const TAG_100: &str = "100";
+    const TAG_200: &str = "1200";
+    const TAG_UNLINKED: &str = "300";
+    evpn_speaker(w, &[]).await?;
+    let a = w.a()?;
+    let mut flags = evpn_flags();
+    flags.extend(strings(&[
+        "--broadcast-domain",
+        EVPN_DOMAIN,
+        "--evpn-vni",
+        &EVPN_VNI.to_string(),
+        "--evpn-rd",
+        EVPN_RD,
+        "--evpn-rt-import",
+        EVPN_RT_IMPORT,
+        "--evpn-rt-export",
+        EVPN_RT_EXPORT,
+        "--evpn-vtep-source-interface",
+        "eth0",
+        "--evpn-redistribute-bgp",
+        "r1",
+        "--switching-profile",
+        "sp-qinvni",
+        "--switching-profile-member",
+        &format!("{EVPN_DOMAIN}:{OUTER}"),
+        "--inner-vlan",
+        "100",
+        "--inner-vlan",
+        "200:1200",
+    ]));
+    a.provision_flags(&flags).await?;
+    let vxlan = format!("vx{EVPN_VNI}");
+    a.wait(&format!(
+        "vxlan device ready domain={EVPN_DOMAIN} vni={EVPN_VNI} vxlan={vxlan}"
+    ))
+    .await?;
+    a.wait(&format!(
+        "vxlan port vlans applied port={vxlan} vlans=\\[100, 200\\]"
+    ))
+    .await?;
+    w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
+    let vlans = netns_a(w, &["bridge", "vlan", "show", "dev", &vxlan]).await?;
+    if !(vlans.contains("100") && vlans.contains("200")) {
+        bail!("{vxlan} is not a tagged member of both inner VLANs: {vlans}");
+    }
+
+    log("remote -> kernel: one Type-2 per tag, a Type-3 for the first");
+    let rd_g = "65010:1";
+    let vni = EVPN_VNI.to_string();
+    let route = |verb: &'static str, kind: &'static str, mac: &'static str, tag: &'static str| {
+        let mut v = strings(&["global", "rib", verb, "-a", "evpn", kind]);
+        if kind == "macadv" {
+            v.extend(strings(&[mac, EVPN_REMOTE_IP]));
+        } else {
+            v.push(IP_G.s().to_string());
+        }
+        v.extend(strings(&["etag", tag]));
+        if kind == "macadv" {
+            v.extend(strings(&["label", &vni]));
+        }
+        v.extend(strings(&["rd", rd_g]));
+        if verb == "add" {
+            v.extend(strings(&["rt", EVPN_RT_IMPORT, "encap", "vxlan"]));
+        }
+        v
+    };
+    gobgp_owned(w, route("add", "multicast", "", TAG_100)).await?;
+    a.wait(&format!(
+        "flood entry installed domain={EVPN_DOMAIN} vtep={IP_G}"
+    ))
+    .await?;
+    let on_vlan = |vlan: u16| {
+        format!(
+            "remote mac installed domain={EVPN_DOMAIN} mac={EVPN_REMOTE_MAC} vtep={IP_G} vlan={vlan}"
+        )
+    };
+    let vx_installed =
+        format!("vxlan mac installed domain={EVPN_DOMAIN} mac={EVPN_REMOTE_MAC} vtep={IP_G}");
+    let vx_removed =
+        format!("vxlan mac removed domain={EVPN_DOMAIN} mac={EVPN_REMOTE_MAC} vtep={IP_G}");
+    let unlinked = format!("remote mac installed domain={EVPN_DOMAIN} mac={EVPN_EXTRA_MAC}");
+    let unlinked_base = a.count(&unlinked);
+    gobgp_owned(w, route("add", "macadv", EVPN_REMOTE_MAC, TAG_100)).await?;
+    gobgp_owned(w, route("add", "macadv", EVPN_REMOTE_MAC, TAG_200)).await?;
+    // A tag no inner VLAN is linked to names nothing here.
+    gobgp_owned(w, route("add", "macadv", EVPN_EXTRA_MAC, TAG_UNLINKED)).await?;
+    a.wait(&on_vlan(100)).await?;
+    a.wait(&on_vlan(200)).await?;
+    a.wait(&vx_installed).await?;
+    a.assert_quiet(&unlinked, unlinked_base, 5).await?;
+
+    log("kernel read-back: a bridge entry per VLAN, one VXLAN entry with the VTEP");
+    let fdb = netns_a(w, &["bridge", "fdb", "show", "dev", &vxlan]).await?;
+    let mine: Vec<&str> = fdb
+        .lines()
+        .filter(|l| l.starts_with(EVPN_REMOTE_MAC))
+        .collect();
+    for vlan in ["vlan 100", "vlan 200"] {
+        if !mine.iter().any(|l| l.contains(vlan)) {
+            bail!("no bridge entry for {EVPN_REMOTE_MAC} in {vlan}: {fdb}");
+        }
+    }
+    if mine
+        .iter()
+        .filter(|l| l.contains(&format!("dst {IP_G}")))
+        .count()
+        != 1
+    {
+        bail!("{EVPN_REMOTE_MAC} needs exactly one VXLAN entry via {IP_G}: {fdb}");
+    }
+    if fdb.contains(EVPN_EXTRA_MAC) {
+        bail!("a MAC of an unlinked tag reached the kernel: {fdb}");
+    }
+
+    log("`show fdb` lists each VLAN's entry and the inner VLAN table");
+    let body = a
+        .rest_expect(Method::GET, &format!("/v1/fdb/{EVPN_DOMAIN}"), None, 200)
+        .await?;
+    let table: serde_json::Value = serde_json::from_str(&body)?;
+    let mut shown: Vec<u64> = table["macs"]
+        .as_array()
+        .context("show fdb has no macs")?
+        .iter()
+        .filter(|m| m["mac"] == EVPN_REMOTE_MAC)
+        .filter_map(|m| m["vlan"].as_u64())
+        .collect();
+    shown.sort_unstable();
+    if shown != [100, 200] {
+        bail!("show fdb lists {EVPN_REMOTE_MAC} in VLANs {shown:?}, not [100, 200]: {body}");
+    }
+    if table["inner_vlans"].as_array().map(Vec::len) != Some(2) {
+        bail!("show fdb has no inner VLAN table: {body}");
+    }
+
+    log("a withdrawal removes the VLAN's entry; the VXLAN entry goes with the last one");
+    let vx_removed_base = a.count(&vx_removed);
+    gobgp_owned(w, route("del", "macadv", EVPN_REMOTE_MAC, TAG_200)).await?;
+    a.assert_quiet(&vx_removed, vx_removed_base, 5).await?;
+    gobgp_owned(w, route("del", "macadv", EVPN_REMOTE_MAC, TAG_100)).await?;
+    a.wait_new(&vx_removed, vx_removed_base, 30).await?;
+
+    log("local -> BGP: the same MAC pinned in each inner VLAN is one Type-2 per tag");
+    let access = format!("eth0.{OUTER}");
+    for vlan in ["100", "200"] {
+        netns_a(
+            w,
+            &[
+                "bridge",
+                "fdb",
+                "add",
+                EVPN_LOCAL_MAC,
+                "dev",
+                &access,
+                "master",
+                "static",
+                "vlan",
+                vlan,
+            ],
+        )
+        .await?;
+        a.wait(&format!(
+            "local mac learned domain={EVPN_DOMAIN} mac={EVPN_LOCAL_MAC} port={access} vlan={vlan}"
+        ))
+        .await?;
+    }
+    for tag in [TAG_100, TAG_200] {
+        gobgp_evpn_rib(
+            w,
+            &format!("showed {EVPN_LOCAL_MAC} with tag {tag}"),
+            |rib| {
+                rib.lines().any(|l| {
+                    l.contains("macadv")
+                        && l.contains(EVPN_LOCAL_MAC)
+                        && l.contains(&format!("[etag:{tag}]"))
+                })
+            },
+        )
+        .await?;
+        gobgp_evpn_rib(
+            w,
+            &format!("showed router-a's Type-3 for tag {tag}"),
+            |rib| {
+                rib.lines().any(|l| {
+                    l.contains("multicast")
+                        && l.contains(&format!("rd:{EVPN_RD}"))
+                        && l.contains(&format!("[etag:{tag}]"))
+                })
+            },
+        )
+        .await?;
+    }
+    Ok(())
+}
