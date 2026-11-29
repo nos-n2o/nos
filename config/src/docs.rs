@@ -1050,6 +1050,31 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
              carrying the bridge's MAC and that IP. The instance must be the one named by \
              `redistribute from mac`.",
         ),
+        Topic::BroadcastDomainIgmpSnooping => (
+            "Snoop IGMP on the domain's bridge.",
+            "Turns on multicast snooping on the bridge. The kernel has one snooping flag for \
+             both families, so enabling either IGMP or MLD snooping makes it snoop both \
+             (unknown groups stay flooded). Off by default: the bridge is written with \
+             snooping off. `delete` turns it off.",
+        ),
+        Topic::BroadcastDomainMldSnooping => (
+            "Snoop MLD on the domain's bridge.",
+            "Turns on multicast snooping on the bridge for IPv6; see igmp-snooping for the \
+             shared kernel flag. Off by default. `delete` turns it off.",
+        ),
+        Topic::BroadcastDomainMulticastQuerier => (
+            "Make the bridge send IGMP/MLD queries.",
+            "The bridge acts as multicast querier. Requires igmp-snooping or mld-snooping. \
+             `delete` turns it off.",
+        ),
+        Topic::BroadcastDomainIgmpVersion => (
+            "IGMP version the bridge speaks, 2 or 3.",
+            "Requires igmp-snooping. `delete` returns to the kernel default, 2.",
+        ),
+        Topic::BroadcastDomainMldVersion => (
+            "MLD version the bridge speaks, 1 or 2.",
+            "Requires mld-snooping. `delete` returns to the kernel default, 1.",
+        ),
         Topic::BroadcastDomainNeighSuppress => (
             "Answer ARP/ND locally for EVPN-learned hosts (ARP/ND suppression).",
             "Sets neighbour suppression on the domain's VXLAN bridge port: an ARP request or \

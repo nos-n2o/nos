@@ -185,6 +185,41 @@ pub enum BroadcastDomainOp {
         /// The ceiling, or `None` for unlimited.
         max: Option<u32>,
     },
+    /// `igmp-snooping` on the domain's bridge.
+    SetIgmpSnooping {
+        /// Name of the broadcast domain this op targets.
+        name: String,
+        /// `true` turns it on.
+        enabled: bool,
+    },
+    /// `mld-snooping` on the domain's bridge.
+    SetMldSnooping {
+        /// Name of the broadcast domain this op targets.
+        name: String,
+        /// `true` turns it on.
+        enabled: bool,
+    },
+    /// `multicast-querier` on the domain's bridge.
+    SetMulticastQuerier {
+        /// Name of the broadcast domain this op targets.
+        name: String,
+        /// `true` turns it on.
+        enabled: bool,
+    },
+    /// `igmp-version` (`None` clears it).
+    SetIgmpVersion {
+        /// Name of the broadcast domain this op targets.
+        name: String,
+        /// The version, or `None` for the kernel default.
+        version: Option<u8>,
+    },
+    /// `mld-version` (`None` clears it).
+    SetMldVersion {
+        /// Name of the broadcast domain this op targets.
+        name: String,
+        /// The version, or `None` for the kernel default.
+        version: Option<u8>,
+    },
 }
 
 impl BroadcastDomainOp {
@@ -216,6 +251,11 @@ impl BroadcastDomainOp {
             | BroadcastDomainOp::SetConnectedRedistribute { .. }
             | BroadcastDomainOp::ClearConnectedRedistribute { .. }
             | BroadcastDomainOp::SetNeighSuppress { .. }
+            | BroadcastDomainOp::SetIgmpSnooping { .. }
+            | BroadcastDomainOp::SetMldSnooping { .. }
+            | BroadcastDomainOp::SetMulticastQuerier { .. }
+            | BroadcastDomainOp::SetIgmpVersion { .. }
+            | BroadcastDomainOp::SetMldVersion { .. }
             | BroadcastDomainOp::SetMaxRemoteMacs { .. } => self.apply_part2(config),
         }
     }
@@ -247,6 +287,11 @@ impl BroadcastDomainOp {
                         stp_hello_time: None,
                         stp_max_age: None,
                         stp_forward_delay: None,
+                        igmp_snooping: false,
+                        mld_snooping: false,
+                        multicast_querier: false,
+                        igmp_version: None,
+                        mld_version: None,
                     });
                 }
                 Ok(())
@@ -426,6 +471,26 @@ impl BroadcastDomainOp {
                 find_domain_mut(config, name)?.max_remote_macs = *max;
                 Ok(())
             }
+            BroadcastDomainOp::SetIgmpSnooping { name, enabled } => {
+                find_domain_mut(config, name)?.igmp_snooping = *enabled;
+                Ok(())
+            }
+            BroadcastDomainOp::SetMldSnooping { name, enabled } => {
+                find_domain_mut(config, name)?.mld_snooping = *enabled;
+                Ok(())
+            }
+            BroadcastDomainOp::SetMulticastQuerier { name, enabled } => {
+                find_domain_mut(config, name)?.multicast_querier = *enabled;
+                Ok(())
+            }
+            BroadcastDomainOp::SetIgmpVersion { name, version } => {
+                find_domain_mut(config, name)?.igmp_version = *version;
+                Ok(())
+            }
+            BroadcastDomainOp::SetMldVersion { name, version } => {
+                find_domain_mut(config, name)?.mld_version = *version;
+                Ok(())
+            }
             _ => unreachable!("routed by `apply`"),
         }
     }
@@ -468,6 +533,11 @@ mod tests {
             stp_hello_time: None,
             stp_max_age: None,
             stp_forward_delay: None,
+            igmp_snooping: false,
+            mld_snooping: false,
+            multicast_querier: false,
+            igmp_version: None,
+            mld_version: None,
         }
     }
 
@@ -489,6 +559,62 @@ mod tests {
         assert!(cfg.broadcast_domains[0].neigh_suppress);
         op(false).apply(&mut cfg).unwrap();
         assert!(!cfg.broadcast_domains[0].neigh_suppress);
+    }
+
+    #[test]
+    fn set_multicast_knobs() {
+        let mut cfg = Config {
+            broadcast_domains: vec![domain("bd1")],
+            ..Default::default()
+        };
+        let n = || "bd1".to_string();
+        BroadcastDomainOp::SetIgmpSnooping {
+            name: n(),
+            enabled: true,
+        }
+        .apply(&mut cfg)
+        .unwrap();
+        BroadcastDomainOp::SetMldSnooping {
+            name: n(),
+            enabled: true,
+        }
+        .apply(&mut cfg)
+        .unwrap();
+        BroadcastDomainOp::SetMulticastQuerier {
+            name: n(),
+            enabled: true,
+        }
+        .apply(&mut cfg)
+        .unwrap();
+        BroadcastDomainOp::SetIgmpVersion {
+            name: n(),
+            version: Some(3),
+        }
+        .apply(&mut cfg)
+        .unwrap();
+        BroadcastDomainOp::SetMldVersion {
+            name: n(),
+            version: Some(2),
+        }
+        .apply(&mut cfg)
+        .unwrap();
+        let d = &cfg.broadcast_domains[0];
+        assert!(d.igmp_snooping && d.mld_snooping && d.multicast_querier);
+        assert_eq!((d.igmp_version, d.mld_version), (Some(3), Some(2)));
+        BroadcastDomainOp::SetIgmpVersion {
+            name: n(),
+            version: None,
+        }
+        .apply(&mut cfg)
+        .unwrap();
+        BroadcastDomainOp::SetIgmpSnooping {
+            name: n(),
+            enabled: false,
+        }
+        .apply(&mut cfg)
+        .unwrap();
+        let d = &cfg.broadcast_domains[0];
+        assert!(!d.igmp_snooping && d.igmp_version.is_none());
     }
 
     #[test]

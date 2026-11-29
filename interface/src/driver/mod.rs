@@ -8,6 +8,7 @@
 //! so a future non-Linux/hardware backend can be added without touching
 //! `state.rs`/`reconcile.rs`.
 
+pub mod bridge_mcast;
 pub mod bridge_registry;
 pub mod bridge_vlan;
 pub mod links;

@@ -45,6 +45,7 @@ pub struct SubinterfaceState {
 /// — same flat L3 shape as a loopback `Interface`, since a domain's own
 /// bridge has no VLAN/tag concept of its own.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // each bool is an independent config flag
 pub struct BroadcastDomainState {
     pub name: String,
     pub addresses: Vec<InterfaceAddress>,
@@ -63,6 +64,16 @@ pub struct BroadcastDomainState {
     /// The domain declares inner VLANs (Q-in-VNI, #1589): its bridge is
     /// VLAN-aware (`vlan_filtering 1`, no default PVID).
     pub vlan_aware: bool,
+    /// `igmp-snooping` (#1576); the kernel flag is `igmp_snooping || mld_snooping`.
+    pub igmp_snooping: bool,
+    /// `mld-snooping`.
+    pub mld_snooping: bool,
+    /// `multicast-querier`.
+    pub multicast_querier: bool,
+    /// Resolved IGMP version (unset is the kernel default 2).
+    pub igmp_version: u8,
+    /// Resolved MLD version (unset is the kernel default 1).
+    pub mld_version: u8,
 }
 
 /// What spanning tree wants of one port (an interface or an aggregate): the
@@ -543,6 +554,11 @@ async fn ensure_broadcast_domains(
             link_local_address: None,
             mtu: None,
             vlan_aware: !cfg.inner_vlans(&domain.name).is_empty(),
+            igmp_snooping: domain.igmp_snooping,
+            mld_snooping: domain.mld_snooping,
+            multicast_querier: domain.multicast_querier,
+            igmp_version: domain.igmp_version.unwrap_or(2),
+            mld_version: domain.mld_version.unwrap_or(1),
         };
         match driver.ensure_broadcast_domain(&state).await {
             Ok(bridge_name) => {
@@ -1321,7 +1337,30 @@ mod tests {
             link_local_address: None,
             mtu: None,
             vlan_aware: false,
+            igmp_snooping: false,
+            mld_snooping: false,
+            multicast_querier: false,
+            igmp_version: 2,
+            mld_version: 1,
         })));
+    }
+
+    #[tokio::test]
+    async fn domain_carries_multicast_knobs() {
+        let mut config = cfg(vec![]);
+        config.broadcast_domains = vec![nos_proto::BroadcastDomain {
+            name: "bd1".to_string(),
+            igmp_snooping: true,
+            multicast_querier: true,
+            igmp_version: Some(3),
+            ..Default::default()
+        }];
+        let driver = RecordingDriver::default();
+        build_from_config(&config, &driver, &Interfaces::new()).await;
+        let calls = driver.calls.lock().unwrap().clone();
+        assert!(calls.iter().any(|c| matches!(c, Call::EnsureDomain(d)
+            if d.igmp_snooping && !d.mld_snooping && d.multicast_querier
+                && d.igmp_version == 3 && d.mld_version == 1)));
     }
 
     #[tokio::test]
