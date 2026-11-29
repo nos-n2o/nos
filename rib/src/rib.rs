@@ -728,9 +728,8 @@ impl Rib {
     /// A prefix in `connected_down` is dropped too (#1533).
     pub fn best_routes_for_kernel(&self) -> HashMap<IpNet, RibEntry> {
         let mut routes = self.best_routes();
-        routes.retain(|p, e| {
-            e.source != RouteSource::Connected && !self.connected_down.contains(p)
-        });
+        routes
+            .retain(|p, e| e.source != RouteSource::Connected && !self.connected_down.contains(p));
         routes
     }
 

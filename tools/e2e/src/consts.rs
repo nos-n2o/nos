@@ -444,6 +444,8 @@ pub const NHG_GATEWAY_3: Addr = Addr("10.50.0.97");
 /// brings it up and it joins `rt1`. Phase-only, removed afterwards.
 pub const IFACE_STATIC: &str = "2001:db8:1616::/48";
 pub const IFACE_ETH1_V4_A: &str = "10.80.16.1/24";
+/// `connected-oper` (#1533): router-a's eth1 network (router-b's end stays unaddressed).
+pub const OPER_PREFIX: &str = "10.80.16.0/24";
 pub const IFACE_ETH1_V4_B: &str = "10.80.16.2/24";
 pub const IFACE_ETH1_V6_A: &str = "fd16:16::1/64";
 pub const IFACE_ETH1_V6_B: &str = "fd16:16::2/64";

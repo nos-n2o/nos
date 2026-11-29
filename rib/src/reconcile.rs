@@ -1270,20 +1270,20 @@ mod tests {
         );
     }
 
-    fn down() -> Option<nos_proto::LinkOper> {
-        Some(nos_proto::LinkOper {
+    fn down() -> nos_proto::LinkOper {
+        nos_proto::LinkOper {
             admin_up: true,
             oper_up: false,
             down_reason: Some("no-carrier".into()),
             last_change_secs: None,
             counters: None,
-        })
+        }
     }
 
     #[test]
     fn connected_entries_drop_a_down_link_and_report_its_prefix() {
         let mut lo = iface("loopback-rt1", (&["203.0.113.1/32"], Some("rt1")), &[]);
-        lo.link = down();
+        lo.link = Some(down());
         let mut eth = iface(
             "eth0",
             (&[], None),
@@ -1292,9 +1292,13 @@ mod tests {
                 (300, &["192.0.2.1/24"], Some("rt1")),
             ],
         );
-        eth.subinterfaces[1].link = down(); // only tag 300 is down
-        let mut bond = iface("bond1", (&[], None), &[(0, &["198.51.100.1/29"], Some("rt1"))]);
-        bond.subinterfaces[0].link = down();
+        eth.subinterfaces[1].link = Some(down()); // only tag 300 is down
+        let mut bond = iface(
+            "bond1",
+            (&[], None),
+            &[(0, &["198.51.100.1/29"], Some("rt1"))],
+        );
+        bond.subinterfaces[0].link = Some(down());
         let aggregates = vec![nos_proto::PortAggregateStatus {
             name: "bond1".into(),
             mode: nos_proto::PortAggregateMode::Xor,
@@ -1320,7 +1324,7 @@ mod tests {
     #[test]
     fn connected_entries_keep_a_prefix_an_up_address_still_covers() {
         let mut a = iface("eth0", (&[], None), &[(0, &["10.0.0.1/24"], Some("rt1"))]);
-        a.subinterfaces[0].link = down();
+        a.subinterfaces[0].link = Some(down());
         let b = iface("eth1", (&[], None), &[(0, &["10.0.0.2/24"], Some("rt1"))]);
         let (entries, down) = connected_entries("rt1", &[a, b], &[], &[]);
         assert_eq!(entries.len(), 1);
