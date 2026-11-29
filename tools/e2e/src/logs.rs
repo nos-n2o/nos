@@ -234,7 +234,7 @@ impl Logs {
 async fn follow_forever(rest: Rest, store: Arc<Mutex<Store>>) {
     // `limit` trims the backlog to the most recent N; ask for "everything".
     let url = format!("{}/v1/logs/follow?limit=100000000", rest.base());
-    let log = |msg: String| crate::router::log(&format!("log follow {}: {msg}", rest.base()));
+    let log = |msg: String| crate::router::log(format!("log follow {}: {msg}", rest.base()));
     loop {
         // Not yet up (or being restarted) is just "try again", but say why.
         match rest.stream_client().await {
