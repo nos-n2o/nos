@@ -8932,8 +8932,14 @@ pub async fn ospf_throttle(w: &mut World) -> anyhow::Result<()> {
     b.wait_new("ospf spf scheduled delay_ms=200 state=\"quiet\"", q200, 30)
         .await?;
     let mut cfg = with_base(B, ospf(OSPF_ROUTER_ID_B));
-    cfg.extend(strings(&["--ospf-spf-initial-ms", "50"]));
-    b.provision_flags(&cfg).await?; // also drops the 20 s time-to-learn
+    // Back to the defaults (50 ms initial, 3 s time-to-learn) for later phases.
+    cfg.extend(strings(&[
+        "--ospf-spf-initial-ms",
+        "50",
+        "--ospf-spf-time-to-learn-ms",
+        "3000",
+    ]));
+    b.provision_flags(&cfg).await?;
     a.provision(&["--clear-redistribute-to-ospf"]).await?;
     Ok(())
 }
