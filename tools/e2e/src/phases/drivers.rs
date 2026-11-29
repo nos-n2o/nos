@@ -4182,6 +4182,29 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
     // Back to the base plan (also in place).
     mstp_provision(b, 1).await?;
 
+    // #1594: root guard on router-b's CIST root port shows as
+    // `root_inconsistent` in instance 0 only, and clears with the guard.
+    log("router-b: root guard on eth1, instance view reports root_inconsistent");
+    mstp_provision_with(b, 1, &["--stp-profile-field", "root-guard=true"]).await?;
+    mst_wait(b, 0, 40, |i| {
+        i.ports
+            .iter()
+            .any(|p| p.name == "eth1" && p.root_inconsistent)
+    })
+    .await?;
+    for id in [1, 2] {
+        if mst_instance(b, id)
+            .await?
+            .ports
+            .iter()
+            .any(|p| p.root_inconsistent)
+        {
+            bail!("root guard is a CIST protection: MSTI {id} must not report it");
+        }
+    }
+    mstp_provision_with(b, 1, &["--stp-profile-field", "root-guard=false"]).await?;
+    mst_wait(b, 0, 60, |i| i.ports.iter().all(|p| !p.root_inconsistent)).await?;
+
     for r in routers {
         for iface in ["eth1", "eth2"] {
             r.provision(&["--link-interface", iface, "--delete-switching-profile"])
