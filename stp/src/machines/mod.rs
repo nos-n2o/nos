@@ -102,6 +102,19 @@ pub struct Protections {
     pub restricted_tcn: bool,
 }
 
+impl Protections {
+    /// What an MSTI bridge carries: root and loop guard only. BPDU guard and
+    /// filter act once, on the CIST/engine level (#1544).
+    #[must_use]
+    pub fn msti_guards(self) -> Self {
+        Self {
+            root_guard: self.root_guard,
+            loop_guard: self.loop_guard,
+            ..Self::default()
+        }
+    }
+}
+
 /// Per-port variables (13.27) and machine states.
 pub struct Port {
     pub prot: Protections,

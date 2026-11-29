@@ -175,6 +175,7 @@ In the tables, `<if>` is a physical interface name, `<if>.<tag>` a subinterface,
 | port-aggregate | `set interface <if> port-aggregate <pa>` / `set port-aggregate <pa>`; `delete … port-aggregate` | `interface/<if>/port-aggregate` | name; default unset | aggregate exists; no subinterfaces or switching profile on the same interface | see [Port aggregation](port-aggregation-lacp.md) | `show lacp`, `show config` |
 | lldp transmit, lldp receive, lldp destination | `set interface <if> lldp …` | `interface/<if>/lldp-transmit`, `…/lldp-receive`, `…/lldp-destination` | see [LLDP](lldp.md#configuration-reference) | | | `show lldp neighbors` |
 | subinterface | `edit interface <if>.<tag>`; `delete interface <if>.<tag>` | `interface/<if>/subinterface/<tag>` | tag 0-4094 | unique tag per interface | tag 0 is the link itself; 1-4094 creates the VLAN device `<if>.<tag>` | `show interface <if>` |
+| l3 | `set interface <if> l3 ipv4-forwarding\|ipv6-forwarding enabled\|disabled`, `… l3 accept-ra`, `… l3 proxy-arp`, `… l3 send-redirects`; `delete … l3 <knob>` | `interface/<if>/l3/<knob>` | forwarding `enabled` (default) or `disabled`; the others booleans, default off | not on a switching-profile or port-aggregate member | writes the matching `net.ipv{4,6}.conf` sysctls (see below) | `show config`, log `set sysctl` |
 
 ### `interface <if>.<tag>` (subinterface)
 
@@ -195,6 +196,15 @@ In the tables, `<if>` is a physical interface name, `<if>.<tag>` a subinterface,
 | mtu | `set interface <lo> mtu <n>` / `set mtu <n>`; `delete … mtu` | `interface/<lo>/mtu` | as for a physical interface (default 1500, enforced) | | | `show interface <lo>` |
 
 A loopback cannot have subinterfaces, a switching profile, a port aggregate or LLDP.
+
+### Kernel L3 settings (`l3`)
+
+- Applies to a physical interface, a loopback (`lo<id>`) and a subinterface with tag > 0 (as `<if>.<tag>`: `set interface eth0.100 l3 proxy-arp`). Tag 0 is the link itself: set it on the interface.
+- Defaults are a router's: IPv4 and IPv6 forwarding enabled, `accept-ra`, `proxy-arp` and `send-redirects` off. Upgrading applies them to every configured interface: forwarding is turned on, RAs ignored, redirects off, proxy ARP off.
+- `accept-ra` writes `accept_ra` 2 and `autoconf` 1 while IPv6 forwarding is enabled (the kernel ignores 1 on a forwarding link), `accept_ra` 1 otherwise.
+- NOS holds `net.ipv4.conf.all.send_redirects` and `proxy_arp` at 0 while it manages an interface: the kernel ORs them with each interface's value.
+- A removed interface (or subinterface) gets back the value NOS replaced, if this `nos-interfaced` run recorded it. After a `nos-interfaced` restart (crash, upgrade) the record is gone: the log shows `left sysctl ... reason="no recorded original"` and the NOS-written value stays until you or a reboot reset it.
+- Needs a writable `/proc/sys`: `docker-compose.yml` sets `security_opt: systempaths=unconfined` for this.
 
 Implementation notes for developers are in [`docs/internals/interface.md`](../internals/interface.md).
 

@@ -229,6 +229,18 @@ topics! {
     InterfaceLldpTransmit,
     /// `Interface.mpls_input`
     InterfaceMplsInput,
+    /// `Interface.l3` (also a subinterface's)
+    InterfaceL3,
+    /// `L3Settings.ipv4_forwarding`
+    InterfaceL3Ipv4Forwarding,
+    /// `L3Settings.ipv6_forwarding`
+    InterfaceL3Ipv6Forwarding,
+    /// `L3Settings.accept_ra`
+    InterfaceL3AcceptRa,
+    /// `L3Settings.proxy_arp`
+    InterfaceL3ProxyArp,
+    /// `L3Settings.send_redirects`
+    InterfaceL3SendRedirects,
     /// `Interface.lldp_receive`
     InterfaceLldpReceive,
     /// `Interface.lldp_destination`

@@ -225,7 +225,8 @@ impl Engine {
         let mst = match &plan.mst {
             Some(m) => {
                 let cfgs: Vec<Vec<PortMst>> = plan.ports.iter().map(|p| p.mst.clone()).collect();
-                let mst = Mst::new(m, mac, plan.timers, &params, cfgs)?;
+                let prots: Vec<_> = plan.ports.iter().map(|p| p.prot).collect();
+                let mst = Mst::new(m, mac, plan.timers, &params, cfgs, &prots)?;
                 info!(
                     name = %m.name,
                     revision = m.revision,
@@ -385,8 +386,17 @@ impl Engine {
                     events::MST_CONFIGURATION
                 );
             }
-            m.apply_plan(new, self.mac, plan.timers, &self.bridge, &params, cfgs)
-                .map_err(|_| Rebuild)?;
+            let prots: Vec<_> = self.ports.iter().map(|p| p.prot).collect();
+            m.apply_plan(
+                new,
+                self.mac,
+                plan.timers,
+                &self.bridge,
+                &params,
+                cfgs,
+                &prots,
+            )
+            .map_err(|_| Rebuild)?;
         }
         self.plan = plan.clone();
         Ok(self.drain())
@@ -1053,6 +1063,22 @@ impl Engine {
                     }
                     Action::Log(Event::TopologyChange { port, received }) => {
                         changes.push((inst.id, port, received));
+                    }
+                    Action::Log(Event::RootInconsistent { port, on }) => {
+                        let name = &self.ports[port].name;
+                        if on {
+                            warn!(port = %name, msti = inst.id, "{}", events::PORT_ROOT_INCONSISTENT);
+                        } else {
+                            info!(port = %name, msti = inst.id, "{}", events::PORT_ROOT_CONSISTENT);
+                        }
+                    }
+                    Action::Log(Event::LoopInconsistent { port, on }) => {
+                        let name = &self.ports[port].name;
+                        if on {
+                            warn!(port = %name, msti = inst.id, "{}", events::PORT_LOOP_INCONSISTENT);
+                        } else {
+                            info!(port = %name, msti = inst.id, "{}", events::PORT_LOOP_CONSISTENT);
+                        }
                     }
                     Action::Log(Event::NotQuiescent) => {
                         error!(msti = inst.id, "{}", events::NOT_QUIESCENT);

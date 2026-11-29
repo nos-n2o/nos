@@ -547,3 +547,34 @@ fn flat_keeps_external_and_internal_cost_and_the_regional_root_apart() {
     };
     assert_eq!(flat(&back), p);
 }
+
+// Root guard per MSTI (#1544).
+
+fn guarded(mut p: Plan, root_guard: bool) -> Plan {
+    for q in &mut p.ports {
+        q.prot.root_guard = root_guard;
+    }
+    p
+}
+
+#[test]
+fn root_guard_holds_only_the_msti_where_the_peer_is_superior() {
+    // B outranks A in MSTI 1 only; A roots the CIST and MSTI 2.
+    let a = guarded(plan(4096, mst_plan(1, 32768, 4096), [vec![], vec![]]), true);
+    let b = plan(32768, mst_plan(1, 4096, 32768), [vec![], vec![]]);
+    let mut n = Net::new(&a, &b);
+    n.run(60);
+    for p in ["eth1", "eth2"] {
+        let t1 = n.tree(0, 1);
+        let port = t1.ports.iter().find(|x| x.name == p).unwrap();
+        assert_eq!(port.state, StpState::Discarding, "MSTI 1 {p}");
+        assert_eq!(n.state(0, p, "d1"), Blocking);
+        assert_eq!(n.state(0, p, "d2"), Forwarding, "MSTI 2 {p}");
+    }
+    assert!(n.cist(0).iter().all(|c| c.1 == StpState::Forwarding));
+    // Guard off in place: MSTI 1 follows B again.
+    n.apply(0, &guarded(a.clone(), false));
+    n.run(10);
+    assert!(n.tree(0, 1).root_port.is_some());
+    assert_eq!(n.state(0, "eth1", "d1"), Forwarding);
+}

@@ -49,6 +49,56 @@ pub struct InterfaceAddress {
     pub label: Option<String>,
 }
 
+/// Whether a link forwards packets. An enum rather than a `bool`: the router
+/// default is on, and the CLI's bool is a flag that is off by default.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Cli)]
+pub enum Forwarding {
+    #[default]
+    /// Forward packets received on the link.
+    Enabled,
+    /// Do not forward packets received on the link.
+    Disabled,
+}
+
+/// Kernel L3 settings of a link (#1536): the `net.ipv{4,6}.conf.<dev>` knobs
+/// `nos-interfaced` writes. The defaults are a router's, not the kernel's: a
+/// configured interface forwards, ignores RAs, sends no redirects and does
+/// not proxy ARP.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Validate, Cli)]
+#[garde(context(Config as ctx))]
+#[serde(default)]
+pub struct L3Settings {
+    /// `net.ipv4.conf.<dev>.forwarding`.
+    #[garde(skip)]
+    #[cli(topic = InterfaceL3Ipv4Forwarding, words = "ipv4-forwarding")]
+    pub ipv4_forwarding: Forwarding,
+
+    /// `net.ipv6.conf.<dev>.forwarding`.
+    #[garde(skip)]
+    #[cli(topic = InterfaceL3Ipv6Forwarding, words = "ipv6-forwarding")]
+    pub ipv6_forwarding: Forwarding,
+
+    /// Accept Router Advertisements and SLAAC (`accept_ra` + `autoconf`);
+    /// `accept_ra` is 2 while IPv6 forwarding is on, else the kernel ignores it.
+    #[garde(skip)]
+    #[cli(topic = InterfaceL3AcceptRa, words = "accept-ra")]
+    pub accept_ra: bool,
+
+    /// `net.ipv4.conf.<dev>.proxy_arp`.
+    #[garde(skip)]
+    #[cli(topic = InterfaceL3ProxyArp, words = "proxy-arp")]
+    pub proxy_arp: bool,
+
+    /// `net.ipv4.conf.<dev>.send_redirects`.
+    #[garde(skip)]
+    #[cli(topic = InterfaceL3SendRedirects, words = "send-redirects")]
+    pub send_redirects: bool,
+}
+
 /// One VLAN-scoped L3 attachment point on a physical `Interface`. `tag == 0`
 /// is the untagged/native case — what used to be `Interface.addresses`/
 /// `routing_table` directly, before L3 config moved under per-tag
@@ -146,6 +196,13 @@ pub struct Subinterface {
     #[garde(skip)]
     #[cli(topic = InterfaceFlowspec, words = "flowspec")]
     pub flowspec: bool,
+
+    /// Kernel L3 settings of the `<interface>.<tag>` device. Tag 0 is the
+    /// link itself: set them on the interface (`valid_l3_settings`).
+    #[serde(default)]
+    #[garde(dive)]
+    #[cli(topic = InterfaceL3, words = "l3")]
+    pub l3: L3Settings,
 }
 
 fn valid_subinterface_tag(tag: u16) -> garde::Result {
@@ -465,6 +522,13 @@ pub struct Interface {
     #[garde(custom(|l: &LldpLocation, _ctx: &Config| l.check().map_err(garde::Error::new)))]
     #[cli(topic = InterfaceLldpLocation, words = "lldp-location")]
     pub lldp_location: LldpLocation,
+
+    /// Kernel L3 settings of the link itself (`lo<id>` for a loopback). A
+    /// non-default value is rejected on an L2 member (`valid_l3_settings`).
+    #[serde(default)]
+    #[garde(dive)]
+    #[cli(topic = InterfaceL3, words = "l3")]
+    pub l3: L3Settings,
 }
 
 pub(crate) fn valid_lacp_fallback_timeout(t: Option<u16>) -> garde::Result {
@@ -690,6 +754,25 @@ fn valid_lldp_location_needs_profile(interfaces: &[Interface]) -> garde::Result 
     Ok(())
 }
 
+/// A non-default `l3` needs an L3 link: not an L2 member, and on a
+/// subinterface not the tag-0 one (that is the link itself).
+fn valid_l3_settings(interfaces: &[Interface]) -> garde::Result {
+    let d = L3Settings::default();
+    for iface in interfaces {
+        if iface.l3 != d && (iface.switching_profile.is_some() || iface.port_aggregate.is_some()) {
+            return Err(garde::Error::new(
+                "l3 settings cannot be set on an L2 member (switching-profile or port-aggregate)",
+            ));
+        }
+        if iface.subinterfaces.iter().any(|s| s.tag == 0 && s.l3 != d) {
+            return Err(garde::Error::new(
+                "l3 settings of tag 0 belong to the interface: set them on the interface",
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Umbrella `Config.interfaces`-level validator combining the cross-field
 /// checks above — see each for details.
 pub(crate) fn valid_interfaces(interfaces: &[Interface], ctx: &Config) -> garde::Result {
@@ -701,6 +784,7 @@ pub(crate) fn valid_interfaces(interfaces: &[Interface], ctx: &Config) -> garde:
     valid_port_aggregate_membership(interfaces)?;
     valid_lldp_physical_only(interfaces)?;
     valid_lldp_location_needs_profile(interfaces)?;
+    valid_l3_settings(interfaces)?;
     Ok(())
 }
 
@@ -775,6 +859,7 @@ mod tests {
             subinterfaces: Vec::new(),
             lldp_med_profile: None,
             lldp_location: crate::schema::LldpLocation::default(),
+            l3: L3Settings::default(),
         }
     }
 
@@ -789,6 +874,7 @@ mod tests {
             acl_in: None,
             acl_out: None,
             flowspec: false,
+            l3: L3Settings::default(),
             ospfv3_profiles: Vec::new(),
             bfd_unsolicited: None,
             tag: 0,
@@ -995,6 +1081,7 @@ mod tests {
             acl_in: None,
             acl_out: None,
             flowspec: false,
+            l3: L3Settings::default(),
             ospfv3_profiles: Vec::new(),
             bfd_unsolicited: None,
             tag: 0,
@@ -1024,6 +1111,7 @@ mod tests {
             acl_in: None,
             acl_out: None,
             flowspec: false,
+            l3: L3Settings::default(),
             ospfv3_profiles: Vec::new(),
             bfd_unsolicited: None,
             tag: 100,
@@ -1055,6 +1143,7 @@ mod tests {
         let mut iface = interface("eth0", &[], None);
         iface.subinterfaces = vec![
             Subinterface {
+                l3: crate::schema::L3Settings::default(),
                 ra_profile: None,
                 mtu: None,
                 acl_in: None,
@@ -1068,6 +1157,7 @@ mod tests {
                 ospf_profile: None,
             },
             Subinterface {
+                l3: crate::schema::L3Settings::default(),
                 ra_profile: None,
                 mtu: None,
                 acl_in: None,
@@ -1094,6 +1184,7 @@ mod tests {
             acl_in: None,
             acl_out: None,
             flowspec: false,
+            l3: L3Settings::default(),
             ospfv3_profiles: Vec::new(),
             bfd_unsolicited: None,
             tag: 4095,
@@ -1110,6 +1201,7 @@ mod tests {
         let mut iface = interface("eth0", &[], None);
         iface.subinterfaces = vec![
             Subinterface {
+                l3: crate::schema::L3Settings::default(),
                 ra_profile: None,
                 mtu: None,
                 acl_in: None,
@@ -1123,6 +1215,7 @@ mod tests {
                 ospf_profile: None,
             },
             Subinterface {
+                l3: crate::schema::L3Settings::default(),
                 ra_profile: None,
                 mtu: None,
                 acl_in: None,
@@ -1641,5 +1734,42 @@ mod tests {
             vec![interface("loopback-a-long-table-name", &[], None)],
             vec![table("a-long-table-name")]
         ));
+    }
+
+    #[test]
+    fn l3_defaults_are_a_routers_and_old_yaml_loads() {
+        let d = L3Settings::default();
+        assert!(
+            d.ipv4_forwarding == Forwarding::Enabled && d.ipv6_forwarding == Forwarding::Enabled
+        );
+        assert!(!d.accept_ra && !d.proxy_arp && !d.send_redirects);
+        let mut v = serde_json::to_value(interface("eth0", &[], None)).unwrap();
+        v.as_object_mut().unwrap().remove("l3");
+        let i: Interface = serde_json::from_value(v).unwrap();
+        assert_eq!(i.l3, d);
+        let mut v = serde_json::to_value(L3Settings::default()).unwrap();
+        v.as_object_mut().unwrap().remove("ipv4_forwarding");
+        assert_eq!(
+            serde_json::from_value::<L3Settings>(v).unwrap(),
+            L3Settings::default()
+        );
+    }
+
+    #[test]
+    fn l3_is_rejected_on_l2_members_and_tag_zero() {
+        let on = L3Settings {
+            proxy_arp: true,
+            ..L3Settings::default()
+        };
+        let mut member = interface("eth1", &[], None);
+        member.port_aggregate = Some("bond1".into());
+        member.l3 = on;
+        assert!(valid_l3_settings(&[member]).is_err());
+        let mut tag0 = physical_with_l3("eth2", &["10.0.0.1/24"], None);
+        tag0.subinterfaces[0].l3 = on;
+        assert!(valid_l3_settings(&[tag0.clone()]).is_err());
+        tag0.subinterfaces[0].l3 = L3Settings::default();
+        tag0.l3 = on;
+        valid_l3_settings(&[tag0]).unwrap();
     }
 }

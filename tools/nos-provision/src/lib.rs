@@ -1586,6 +1586,27 @@ pub struct Args {
     #[arg(long = "no-mpls-input-interface")]
     pub no_mpls_input_interfaces: Vec<String>,
 
+    /// One interface name per repetition: ensured, then `l3 proxy-arp` set
+    /// (`InterfaceOp::SetL3`, #1536).
+    #[arg(long = "proxy-arp-interface")]
+    pub proxy_arp_interfaces: Vec<String>,
+
+    /// Same shape, `l3 send-redirects`.
+    #[arg(long = "send-redirects-interface")]
+    pub send_redirects_interfaces: Vec<String>,
+
+    /// Same shape, `l3 ipv4-forwarding` switched off.
+    #[arg(long = "no-ipv4-forwarding-interface")]
+    pub no_ipv4_forwarding_interfaces: Vec<String>,
+
+    /// Same shape, `l3 ipv6-forwarding` switched off.
+    #[arg(long = "no-ipv6-forwarding-interface")]
+    pub no_ipv6_forwarding_interfaces: Vec<String>,
+
+    /// Same shape, `l3 accept-ra` set.
+    #[arg(long = "accept-ra-interface")]
+    pub accept_ra_interfaces: Vec<String>,
+
     /// One interface name per repetition: ensured, then `lldp transmit`
     /// enabled (`InterfaceOp::SetLldpTransmit`) — for verifying `nos-lldpd`
     /// really advertises on that link.
@@ -3347,6 +3368,9 @@ fn segment_routing(
     Ok(sr)
 }
 
+/// One `l3` flag's edit of an interface's settings.
+type Edit = fn(&mut nos_proto::L3Settings);
+
 #[allow(
     clippy::too_many_lines,
     reason = "thin linear list of ConfigOps, one block per independent flag; a test fixture, not logic"
@@ -4842,6 +4866,39 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
                 enabled,
             }));
         }
+    }
+
+    // One `SetL3` per interface named by any l3 flag, folding all its flags.
+    let mut l3: Vec<(&String, nos_proto::L3Settings)> = Vec::new();
+    let l3_flags: [(&Vec<String>, Edit); 5] = [
+        (&args.proxy_arp_interfaces, |s| s.proxy_arp = true),
+        (&args.send_redirects_interfaces, |s| s.send_redirects = true),
+        (&args.no_ipv4_forwarding_interfaces, |s| {
+            s.ipv4_forwarding = nos_proto::Forwarding::Disabled;
+        }),
+        (&args.no_ipv6_forwarding_interfaces, |s| {
+            s.ipv6_forwarding = nos_proto::Forwarding::Disabled;
+        }),
+        (&args.accept_ra_interfaces, |s| s.accept_ra = true),
+    ];
+    for (names, edit) in l3_flags {
+        for name in names {
+            let at = l3.iter().position(|(n, _)| *n == name).unwrap_or_else(|| {
+                l3.push((name, nos_proto::L3Settings::default()));
+                l3.len() - 1
+            });
+            edit(&mut l3[at].1);
+        }
+    }
+    for (name, l3) in l3 {
+        ops.push(ConfigOp::Interface(InterfaceOp::Ensure {
+            name: name.clone(),
+        }));
+        ops.push(ConfigOp::Interface(InterfaceOp::SetL3 {
+            name: name.clone(),
+            tag: None,
+            l3,
+        }));
     }
 
     // (interface, transmit-or-receive, enabled) — each interface is ensured
@@ -8424,6 +8481,30 @@ mod tests {
         }
         apply_bfd(&args, &mut cfg);
         cfg
+    }
+
+    #[test]
+    fn l3_flags_fold_per_interface() {
+        let cfg = seeded(&[
+            "--proxy-arp-interface",
+            "eth1",
+            "--accept-ra-interface",
+            "eth1",
+            "--no-ipv6-forwarding-interface",
+            "eth1",
+            "--send-redirects-interface",
+            "eth2",
+            "--no-ipv4-forwarding-interface",
+            "eth2",
+        ]);
+        let l3 = |n: &str| cfg.interfaces.iter().find(|i| i.name == n).unwrap().l3;
+        let e1 = l3("eth1");
+        assert!(e1.proxy_arp && e1.accept_ra);
+        assert_eq!(e1.ipv6_forwarding, nos_proto::Forwarding::Disabled);
+        assert_eq!(e1.ipv4_forwarding, nos_proto::Forwarding::Enabled);
+        let e2 = l3("eth2");
+        assert!(e2.send_redirects && !e2.proxy_arp);
+        assert_eq!(e2.ipv4_forwarding, nos_proto::Forwarding::Disabled);
     }
 
     #[test]

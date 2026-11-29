@@ -899,6 +899,36 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
              kernel accepts labelled packets arriving on this link (segment routing, the \
              L3VPN underlay); `delete` writes 0 again. Needs the host's mpls_router module.",
         ),
+        Topic::InterfaceL3 => (
+            "Kernel L3 settings of an interface or subinterface.",
+            "Forwarding, router advertisements, proxy ARP and redirects nos-interfaced writes \
+             under `net.ipv{4,6}.conf.<device>`. Defaults are a router's: both forwardings on, \
+             the others off. Removing a setting restores the value NOS replaced, if this \
+             nos-interfaced run recorded it. Rejected on an L2 member and on tag 0.",
+        ),
+        Topic::InterfaceL3Ipv4Forwarding => (
+            "Forward IPv4 packets received on this link.",
+            "Writes `net.ipv4.conf.<device>.forwarding`: `enabled` (default) or `disabled`.",
+        ),
+        Topic::InterfaceL3Ipv6Forwarding => (
+            "Forward IPv6 packets received on this link.",
+            "Writes `net.ipv6.conf.<device>.forwarding`: `enabled` (default) or `disabled`.",
+        ),
+        Topic::InterfaceL3AcceptRa => (
+            "Accept IPv6 Router Advertisements and SLAAC on this link.",
+            "Writes `accept_ra` and `autoconf`. The kernel ignores `accept_ra=1` while the link \
+             forwards, so NOS writes 2 when IPv6 forwarding is on. Default off.",
+        ),
+        Topic::InterfaceL3ProxyArp => (
+            "Answer ARP requests for addresses reachable through other links.",
+            "Writes `net.ipv4.conf.<device>.proxy_arp`; the kernel ORs it with `conf.all`, \
+             which NOS keeps at 0 while it manages a link. Default off.",
+        ),
+        Topic::InterfaceL3SendRedirects => (
+            "Send ICMP redirects out of this link.",
+            "Writes `net.ipv4.conf.<device>.send_redirects`; the kernel ORs it with `conf.all`, \
+             which NOS keeps at 0 while it manages a link. Default off.",
+        ),
         Topic::InterfaceLldpReceive => (
             "Enable or disable LLDP receive on an interface.",
             "`set` makes nos-lldpd listen for neighbors' LLDPDUs on this physical interface \

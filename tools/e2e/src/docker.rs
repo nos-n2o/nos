@@ -318,6 +318,10 @@ impl Dock {
                     ("/run/nos-users".to_string(), String::new()),
                     ("/run/nos-sshd".to_string(), String::new()),
                 ])),
+                // Mirrors docker-compose.yml: /proc/sys writable for nos-interfaced (#1536).
+                // `--security-opt systempaths=unconfined` is the CLI spelling of two empty path lists.
+                masked_paths: Some(Vec::new()),
+                readonly_paths: Some(Vec::new()),
                 network_mode: Some(network.to_string()),
                 ..Default::default()
             }),

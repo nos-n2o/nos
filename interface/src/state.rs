@@ -2,19 +2,28 @@ use std::collections::{HashMap, HashSet};
 use std::net::Ipv6Addr;
 
 use nos_proto::{
-    loopback_table_name, Config, InterfaceAddress, LacpAggregateConversations, LacpAggregateEsi,
-    LacpPortAlgorithm, PortAggregateMode, StpMode, StpPortAssignment, StpPortState, VlanTag,
+    loopback_table_name, Config, InterfaceAddress, L3Settings, LacpAggregateConversations,
+    LacpAggregateEsi, LacpPortAlgorithm, PortAggregateMode, StpMode, StpPortAssignment,
+    StpPortState, VlanTag,
 };
 use tracing::{debug, trace, warn};
 
 use crate::driver::steering::{conversations_of, SteeringState};
 use crate::driver::{BridgePortRef, InterfaceDriver};
 
+/// The kernel L3 sysctls of every configured interface, once per resync (#1536).
+async fn apply_l3(driver: &dyn InterfaceDriver, by_name: &HashMap<String, InterfaceState>) {
+    let all: Vec<&InterfaceState> = by_name.values().collect();
+    if let Err(e) = driver.apply_l3_settings(&all).await {
+        warn!(error = %e, "failed to apply l3 settings");
+    }
+}
+
 /// One subinterface's desired state, mirroring `nos_proto::Subinterface`.
 /// `tag == 0` is the untagged/native case, applied directly to the physical
 /// (or loopback) link; `1..=4094` is realized as its own
 /// `<interface>.<tag>` kernel sub-interface.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct SubinterfaceState {
     pub tag: u16,
     pub addresses: Vec<InterfaceAddress>,
@@ -28,6 +37,8 @@ pub struct SubinterfaceState {
     /// use (the physical interface itself for `tag == 0`, else
     /// `<interface>.<tag>`).
     pub link_local_address: Option<Ipv6Addr>,
+    /// Kernel L3 sysctls of the `<interface>.<tag>` device (tag > 0).
+    pub l3: L3Settings,
 }
 
 /// A `BroadcastDomain`'s desired state, mirroring `nos_proto::BroadcastDomain`
@@ -66,7 +77,7 @@ pub struct StpPorts {
 }
 
 /// One interface's desired state, as reconciled from the running config.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct InterfaceState {
     pub name: String,
     /// Populated only for a loopback interface (flat L3 config, unchanged);
@@ -113,6 +124,8 @@ pub struct InterfaceState {
     pub subinterfaces: Vec<SubinterfaceState>,
     /// Spanning-tree view of this interface's bridge ports.
     pub stp: StpPorts,
+    /// Kernel L3 sysctls of the link itself (#1536).
+    pub l3: L3Settings,
 }
 
 /// A `PortAggregate`'s desired state, mirroring `nos_proto::PortAggregate` —
@@ -669,6 +682,7 @@ pub async fn build_from_config(
             mtu: iface.mtu,
             subinterfaces,
             stp: port_stp(&iface.name),
+            l3: iface.l3,
         };
         trace!(
             interface = %state.name,
@@ -688,6 +702,7 @@ pub async fn build_from_config(
         }
         by_name.insert(state.name.clone(), state);
     }
+    apply_l3(driver, &by_name).await;
 
     let current: HashSet<&str> = by_name.keys().map(String::as_str).collect();
     for gone in previous
@@ -829,6 +844,7 @@ async fn build_subinterfaces(
             routing_table: s.routing_table.clone(),
             mtu: s.mtu,
             link_local_address: driver.link_local_address(&kernel_interface).await,
+            l3: s.l3,
         });
     }
     subinterfaces
@@ -953,6 +969,10 @@ mod tests {
             Ok(())
         }
 
+        async fn apply_l3_settings(&self, _desired: &[&InterfaceState]) -> Result<(), DriverError> {
+            Ok(())
+        }
+
         async fn link_local_address(&self, _kernel_interface: &str) -> Option<Ipv6Addr> {
             None
         }
@@ -1044,6 +1064,7 @@ mod tests {
         };
         let mut iface = interface("eth0");
         iface.subinterfaces = vec![nos_proto::Subinterface {
+            l3: nos_proto::L3Settings::default(),
             ra_profile: None,
             mtu: None,
             acl_in: None,
@@ -1069,6 +1090,7 @@ mod tests {
     async fn build_from_config_maps_tagged_subinterface_untouched() {
         let mut iface = interface("eth0");
         iface.subinterfaces = vec![nos_proto::Subinterface {
+            l3: nos_proto::L3Settings::default(),
             ra_profile: None,
             mtu: None,
             acl_in: None,
