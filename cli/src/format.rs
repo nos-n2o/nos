@@ -392,6 +392,9 @@ fn render_port_aggregate_status_raw(status: &PortAggregateStatus) -> String {
     if status.err_disabled {
         lines.push("  Err-disabled: yes".to_string());
     }
+    if let Some(esi) = &status.derived_esi {
+        lines.push(format!("  Derived-ESI: {}", sanitize_line(esi)));
+    }
     for sub in &status.subinterfaces {
         lines.push(format!("  {}", render_subinterface_status(sub)));
     }
@@ -3829,6 +3832,7 @@ mod tests {
             steering: Vec::new(),
             speed_mbps: None,
             link: None,
+            derived_esi: None,
         }
     }
 
@@ -3845,6 +3849,12 @@ mod tests {
             ..agg()
         };
         assert!(render_port_aggregate_status(&held).contains("\n  Err-disabled: yes"));
+        let esi = PortAggregateStatus {
+            derived_esi: Some("01:02:00:00:00:00:01:00:07:00".into()),
+            ..agg()
+        };
+        assert!(render_port_aggregate_status(&esi)
+            .contains("\n  Derived-ESI: 01:02:00:00:00:00:01:00:07:00"));
     }
 
     #[test]

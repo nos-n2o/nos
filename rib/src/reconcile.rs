@@ -1205,6 +1205,7 @@ mod tests {
             steering: Vec::new(),
             speed_mbps: None,
             link: None,
+            derived_esi: None,
         }];
         let mut got: Vec<(String, String)> =
             connected_entries("rt1", &interfaces, &aggregates, &domains)

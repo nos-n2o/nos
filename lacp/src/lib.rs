@@ -9,6 +9,7 @@ pub mod bfd_client;
 pub mod churn_machine;
 pub mod conversation;
 pub mod cscd;
+pub mod esi;
 pub mod fallback;
 pub mod interface_client;
 pub mod link;

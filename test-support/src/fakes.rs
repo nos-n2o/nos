@@ -422,6 +422,7 @@ impl FakeInterfaced {
                 ),
                 InterfaceRequest::PushLacpMembers(_)
                 | InterfaceRequest::PushLacpConversations(_)
+                | InterfaceRequest::PushLacpEsi(_)
                 | InterfaceRequest::PushBfdMembers(_)
                 | InterfaceRequest::SetStpPortStates(_)
                 | InterfaceRequest::FlushFdb { .. }
@@ -507,6 +508,7 @@ fn is_push(r: &InterfaceRequest) -> bool {
         r,
         InterfaceRequest::PushLacpMembers(_)
             | InterfaceRequest::PushLacpConversations(_)
+            | InterfaceRequest::PushLacpEsi(_)
             | InterfaceRequest::PushBfdMembers(_)
             | InterfaceRequest::SetStpPortStates(_)
             | InterfaceRequest::FlushFdb { .. }

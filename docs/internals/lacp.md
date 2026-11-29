@@ -157,3 +157,11 @@ Real two-container verification (see [docs/e2e-phases.md](../docs/e2e-phases.md)
 
 - `selection_loop` pushes `LacpPush::BfdMembers` (`Want.bfd_members`): the Distributing, unchurned links before the `min-links` gate, since the sessions refill a bond that gate emptied. With `max-links` standby links join.
 - `bfd_client::route` splits it off the stream; `bfd_client::run` sends `BfdRequest::PushLacpMembers` to `nos-bfdd` and resends the cache on reconnect. Log: `lacp bfd members pushed`.
+
+## `esi-auto` (#1545)
+
+- Config `esi-auto` (exclusive with `esi`, `lacp` mode and a switching profile required, checked in `valid_port_aggregates`) is an `AtomicBool` on the `AggregateManager`; a change restarts nothing and wakes `selection_loop`.
+- Identity: the partner (system id, key) of a selected port whose Receive state is `Current`, not Individual, partner system not zero; the lowest identity wins if ports disagree. `esi::derive_esi` gives `01:<partner mac>:<key hi>:<key lo>:00` (RFC 7432 section 5 Type 1; the ES-Import RT is type-agnostic).
+- `esi::EsiTracker` (pure, injected time): a new identity replaces the published ESI at once; a lost one is kept for `ESI_HOLD` (30 s, fixed), then withdrawn. The loop has a select arm on the tracker's deadline; it is only armed while a loss is pending, so there is no busy loop.
+- `Want.esi` is pushed as `LacpPush::Esi` -> `InterfaceRequest::PushLacpEsi` (full resend on reconnect). Logs: `lacp derived esi aggregate=<a> esi=<e>` and `lacp derived esi withdrawn aggregate=<a>`. `nos-interfaced` stores it (`Interfaces.lacp_esi`) and serves `PortAggregateStatus.derived_esi`; it is `None` whenever `esi-auto` is off.
+- E2E: `evpn-esi-auto` (`docs/e2e-phases.md`).

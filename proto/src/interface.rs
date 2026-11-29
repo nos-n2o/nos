@@ -233,6 +233,11 @@ pub struct PortAggregateStatus {
     /// Observed link state of the bond device; `None` = not observed.
     /// Appended last.
     pub link: Option<LinkOper>,
+    /// The Type-1 ESI `nos-lacpd` derived from the LACP partner (`esi-auto`,
+    /// #1545); `None` when `esi-auto` is off or no partner is known.
+    /// Appended last.
+    #[serde(default)]
+    pub derived_esi: Option<String>,
 }
 
 /// One member link's installed conversation steering and its tc counters.
@@ -288,6 +293,19 @@ pub struct LacpLinkConversations {
     /// Bitmask of the conversation ids this link carries: exactly
     /// `LACP_CONVERSATION_MASK_LEN` bytes, validated on receipt.
     pub mask: Vec<u8>,
+}
+
+/// What `nos-lacpd` pushes to `nos-interfaced` (`InterfaceRequest::
+/// PushLacpEsi`): the Type-1 ESI derived from one aggregate's LACP partner
+/// (`esi-auto`, #1545), `None` = withdrawn.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LacpAggregateEsi {
+    /// Name of the port aggregate.
+    pub aggregate: String,
+    /// Ten colon-separated hex bytes, or `None` when withdrawn.
+    pub esi: Option<String>,
 }
 
 /// What `nos-lacpd` pushes to `nos-interfaced` (`InterfaceRequest::
@@ -423,6 +441,9 @@ pub enum InterfaceRequest {
     /// Fire-and-forget, sent by `nos-lacpd` (#865): the per-link conversation
     /// masks of an aggregate. Appended last. No reply.
     PushLacpConversations(LacpAggregateConversations),
+    /// Fire-and-forget, sent by `nos-lacpd` (#1545): the ESI derived from an
+    /// aggregate's LACP partner. Appended last. No reply.
+    PushLacpEsi(LacpAggregateEsi),
 }
 
 /// The kernel state `nos-stpd` wants a bridge port in.
@@ -572,9 +593,10 @@ mod tests {
                 last_change_secs: None,
                 counters: None,
             }),
+            derived_esi: None,
         };
         let b = postcard::to_allocvec(&agg).unwrap();
-        assert_eq!(&b[b.len() - 7..], &[0, 1, 0, 0, 0, 0, 0]);
+        assert_eq!(&b[b.len() - 8..], &[0, 1, 0, 0, 0, 0, 0, 0]);
     }
 
     #[test]

@@ -90,9 +90,9 @@ pub use fdb::{
 };
 pub use interface::{
     BfdAggregateMembers, BroadcastDomainStatus, InterfaceEvent, InterfaceRequest, InterfaceStatus,
-    LacpAggregateConversations, LacpAggregateMembers, LacpLinkConversations, LacpLinkSteering,
-    LinkCounters, LinkOper, LinkState, PortAggregateStatus, StpPortAssignment, StpPortState,
-    SubinterfaceStatus,
+    LacpAggregateConversations, LacpAggregateEsi, LacpAggregateMembers, LacpLinkConversations,
+    LacpLinkSteering, LinkCounters, LinkOper, LinkState, PortAggregateStatus, StpPortAssignment,
+    StpPortState, SubinterfaceStatus,
 };
 pub use ipc::{
     safe_name, Actor, Event, HistoryEntry, Request, TransactionBase, TransactionSnapshot,

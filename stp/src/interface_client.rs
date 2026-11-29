@@ -220,6 +220,7 @@ mod tests {
             steering: Vec::new(),
             speed_mbps: None,
             link: None,
+            derived_esi: None,
         };
         let held = held_names(
             &InterfaceEvent::Interfaces(vec![i("eth1", true), i("eth2", false)]),

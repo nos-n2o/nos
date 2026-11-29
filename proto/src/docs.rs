@@ -871,6 +871,8 @@ topics! {
     InterfaceRaProfile,
     /// `BfdProfile.demand`
     BfdProfileDemand,
+    /// `PortAggregate.esi_auto`
+    PortAggregateEsiAuto,
 }
 
 /// What an operation does, authored by `nos-config` and served to any client

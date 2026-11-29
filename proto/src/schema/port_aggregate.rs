@@ -346,6 +346,22 @@ pub struct PortAggregate {
     #[garde(skip)]
     #[cli(topic = PortAggregateMaxLinks, words = "max-links")]
     pub max_links: Option<u16>,
+
+    /// Derive a Type-1 ESI (RFC 7432 section 5) from the LACP partner's
+    /// system id and operational key instead of configuring `esi`: the
+    /// derived value is shown as `derived-esi`. Exclusive with `esi`; needs
+    /// `lacp` mode and a switching profile. Appended last: postcard is positional.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = PortAggregateEsiAuto, words = "esi-auto")]
+    pub esi_auto: bool,
+}
+
+impl PortAggregate {
+    /// True when the aggregate is an Ethernet Segment, by `esi` or `esi-auto`.
+    pub fn has_esi(&self) -> bool {
+        self.esi.is_some() || self.esi_auto
+    }
 }
 
 fn default_min_links() -> u16 {
@@ -379,6 +395,7 @@ impl Default for PortAggregate {
             mtu: None,
             subinterfaces: Vec::new(),
             max_links: None,
+            esi_auto: false,
         }
     }
 }
@@ -431,13 +448,27 @@ pub(crate) fn valid_port_aggregates(aggregates: &[PortAggregate], ctx: &Config) 
                 agg.name, agg.min_links
             )));
         }
-        if agg.redundancy_mode == EsRedundancy::SingleActive && agg.esi.is_none() {
+        if agg.esi_auto {
+            if agg.esi.is_some() {
+                return Err(garde::Error::new(format!(
+                    "port aggregate {} sets both esi and esi-auto",
+                    agg.name
+                )));
+            }
+            if agg.mode != PortAggregateMode::Lacp || agg.switching_profile.is_none() {
+                return Err(garde::Error::new(format!(
+                    "port aggregate {} sets esi-auto: it needs lacp mode and a switching-profile",
+                    agg.name
+                )));
+            }
+        }
+        if agg.redundancy_mode == EsRedundancy::SingleActive && !agg.has_esi() {
             return Err(garde::Error::new(format!(
                 "port aggregate {} is single-active but has no esi",
                 agg.name
             )));
         }
-        if agg.df_algorithm != DfAlgorithm::Modulo && agg.esi.is_none() {
+        if agg.df_algorithm != DfAlgorithm::Modulo && !agg.has_esi() {
             return Err(garde::Error::new(format!(
                 "port aggregate {} sets a df-algorithm but has no esi",
                 agg.name
@@ -448,7 +479,7 @@ pub(crate) fn valid_port_aggregates(aggregates: &[PortAggregate], ctx: &Config) 
     // transit port: the other PE's BPDUs would block it. An admin edge port
     // with bpdu-guard makes a stray BPDU a visible err-disable instead.
     if ctx.spanning_tree.mode != StpMode::Disabled {
-        for agg in aggregates.iter().filter(|a| a.esi.is_some()) {
+        for agg in aggregates.iter().filter(|a| a.has_esi()) {
             let profile = agg
                 .stp_port_profile
                 .as_ref()
@@ -637,6 +668,7 @@ mod tests {
             mtu: None,
             subinterfaces: Vec::new(),
             max_links: None,
+            esi_auto: false,
         }
     }
 
@@ -757,6 +789,38 @@ mod tests {
         a.esi = Some("00:11:22:33:44:55:66:77:88:99".to_string());
         let cfg = config_with(vec![a]);
         cfg.validate_with(&cfg).unwrap();
+    }
+
+    #[test]
+    fn esi_auto_matrix() {
+        let mut a = aggregate("bond1");
+        a.esi_auto = true;
+        // Not lacp mode, no switching profile.
+        assert!(config_with(vec![a.clone()])
+            .validate_with(&config_with(vec![a.clone()]))
+            .is_err());
+        a.mode = PortAggregateMode::Lacp;
+        assert!(config_with(vec![a.clone()])
+            .validate_with(&config_with(vec![a.clone()]))
+            .is_err());
+        a.switching_profile = Some("trunk".to_string());
+        let mut cfg = config_with(vec![a.clone()]);
+        cfg.switching_profiles
+            .push(crate::schema::SwitchingProfile {
+                name: "trunk".to_string(),
+                ..Default::default()
+            });
+        cfg.validate_with(&cfg).unwrap();
+        // Satisfies single-active and df-algorithm like an explicit esi.
+        a.redundancy_mode = EsRedundancy::SingleActive;
+        a.df_algorithm = DfAlgorithm::Hrw;
+        let mut cfg2 = cfg.clone();
+        cfg2.port_aggregates = vec![a.clone()];
+        cfg2.validate_with(&cfg2).unwrap();
+        // Exclusive with esi.
+        a.esi = Some("00:11:22:33:44:55:66:77:88:99".to_string());
+        cfg2.port_aggregates = vec![a];
+        assert!(cfg2.validate_with(&cfg2).is_err());
     }
 
     #[test]

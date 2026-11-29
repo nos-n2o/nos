@@ -818,6 +818,7 @@ async fn fetch_connected_asks_for_aggregates_and_domains_only_when_the_table_use
             steering: Vec::new(),
             speed_mbps: None,
             link: None,
+            derived_esi: None,
         },
     );
     ifaced.set_broadcast_domain(

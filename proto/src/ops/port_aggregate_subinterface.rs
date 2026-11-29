@@ -331,6 +331,7 @@ mod tests {
             mtu: None,
             subinterfaces,
             max_links: None,
+            esi_auto: false,
         }
     }
 

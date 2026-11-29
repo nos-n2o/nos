@@ -2000,6 +2000,15 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Ask the peer for BFD Demand mode.",
             "RFC 5880 section 6.6: once the session is Up, this system asks the peer to stop sending periodic Control packets; the peer polls only when it needs to verify the path. Not combinable with `mode sbfd` or `echo-mode`. The peer's own Demand request is always honoured, whatever this says. Off (default) keeps Asynchronous mode. Not valid on a profile used by a port aggregate (RFC 7130 uses Asynchronous mode only).",
         ),
+        Topic::PortAggregateEsiAuto => (
+            "Derive a port aggregate's Ethernet Segment Identifier from its LACP partner.",
+            "Turns on `esi-auto` for the named `lacp`-mode aggregate: nos-lacpd builds a Type-1 \
+             ESI (RFC 7432 section 5) from the partner's LACP system id and operational key, so \
+             every PE the customer device is dual-homed to derives the same value with no `esi` \
+             to configure. Shown as `derived-esi` in `show port-aggregate`; it is withdrawn 30 \
+             seconds after the partner is lost. Exclusive with `esi`; needs `lacp` mode and a \
+             switching profile. `delete` turns it off.",
+        ),
         Topic::Aaa => (
             "Configure login backends.",
             "Where `nos-watchdogd` checks a password: the local users, RADIUS servers (RFC 2865, over UDP), or both in `login-order`. A RADIUS user with no local entry is logged in as a transient user whose role comes from the reply (`role-attribute`); a local user keeps its configured role. RADIUS secrets are shared secrets: MD5 is the protocol's own primitive, so use RADIUS only over networks you trust.",

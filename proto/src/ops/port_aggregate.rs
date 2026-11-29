@@ -171,6 +171,17 @@ pub enum PortAggregateOp {
         /// Cap on simultaneously Distributing members; `None` removes it.
         max_links: Option<u16>,
     },
+    /// Turns on `esi-auto` (Type-1 ESI derived from the LACP partner).
+    /// Appended (postcard indexes variants by position).
+    SetEsiAuto {
+        /// Name of the port aggregate this op targets.
+        name: String,
+    },
+    /// Turns `esi-auto` off.
+    ClearEsiAuto {
+        /// Name of the port aggregate this op targets.
+        name: String,
+    },
 }
 
 impl PortAggregateOp {
@@ -202,6 +213,7 @@ impl PortAggregateOp {
                         mtu: None,
                         subinterfaces: Vec::new(),
                         max_links: None,
+                        esi_auto: false,
                     });
                 }
                 Ok(())
@@ -298,6 +310,14 @@ impl PortAggregateOp {
                 find_aggregate_mut(config, name)?.max_links = *max_links;
                 Ok(())
             }
+            PortAggregateOp::SetEsiAuto { name } => {
+                find_aggregate_mut(config, name)?.esi_auto = true;
+                Ok(())
+            }
+            PortAggregateOp::ClearEsiAuto { name } => {
+                find_aggregate_mut(config, name)?.esi_auto = false;
+                Ok(())
+            }
             PortAggregateOp::Delete { name } => {
                 let before = config.port_aggregates.len();
                 config.port_aggregates.retain(|a| &a.name != name);
@@ -349,6 +369,7 @@ mod tests {
             mtu: None,
             subinterfaces: Vec::new(),
             max_links: None,
+            esi_auto: false,
         }
     }
 
@@ -499,6 +520,31 @@ mod tests {
             max_links: Some(1),
         };
         assert!(unknown.apply(&mut cfg).is_err());
+    }
+
+    #[test]
+    fn set_and_clear_esi_auto() {
+        let mut cfg = Config::default();
+        let name = "bond1".to_string();
+        PortAggregateOp::Ensure {
+            name: name.clone(),
+            mode: PortAggregateMode::Lacp,
+        }
+        .apply(&mut cfg)
+        .unwrap();
+        PortAggregateOp::SetEsiAuto { name: name.clone() }
+            .apply(&mut cfg)
+            .unwrap();
+        assert!(cfg.port_aggregates[0].esi_auto);
+        PortAggregateOp::ClearEsiAuto { name: name.clone() }
+            .apply(&mut cfg)
+            .unwrap();
+        assert!(!cfg.port_aggregates[0].esi_auto);
+        assert!(PortAggregateOp::SetEsiAuto {
+            name: "nope".into()
+        }
+        .apply(&mut cfg)
+        .is_err());
     }
 
     #[test]

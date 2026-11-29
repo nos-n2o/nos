@@ -1360,6 +1360,7 @@ mod tests {
             mtu: None,
             subinterfaces: Vec::new(),
             max_links: None,
+            esi_auto: false,
         }
     }
 

@@ -82,9 +82,9 @@ fn allowed(role: Role, req: &InterfaceRequest) -> bool {
                     | Role::Fdbd
             )
         }
-        InterfaceRequest::PushLacpMembers(_) | InterfaceRequest::PushLacpConversations(_) => {
-            role == Role::Lacpd
-        }
+        InterfaceRequest::PushLacpMembers(_)
+        | InterfaceRequest::PushLacpConversations(_)
+        | InterfaceRequest::PushLacpEsi(_) => role == Role::Lacpd,
         InterfaceRequest::PushBfdMembers(_) => role == Role::Bfdd,
         InterfaceRequest::SubscribeLinks => {
             matches!(
@@ -216,6 +216,10 @@ async fn dispatch(ctx: &Context, req: InterfaceRequest) -> Option<InterfaceEvent
                 ctx.interfaces.write().await.set_lacp_conversations(msg);
                 steer(ctx, &aggregate).await;
             }
+            None
+        }
+        InterfaceRequest::PushLacpEsi(msg) => {
+            ctx.interfaces.write().await.set_lacp_esi(msg);
             None
         }
         InterfaceRequest::PushBfdMembers(msg) => {
@@ -484,6 +488,7 @@ fn to_port_aggregate_status(agg: PortAggregateState) -> PortAggregateStatus {
         steering: Vec::new(),
         speed_mbps: None,
         link: None,
+        derived_esi: agg.derived_esi,
     }
 }
 
@@ -509,6 +514,17 @@ mod mtu_tests {
 #[cfg(test)]
 mod authz_tests {
     use super::*;
+
+    #[test]
+    fn only_lacpd_may_push_esi() {
+        let push = InterfaceRequest::PushLacpEsi(nos_proto::LacpAggregateEsi {
+            aggregate: String::new(),
+            esi: None,
+        });
+        for role in Role::ALL {
+            assert_eq!(allowed(role, &push), role == Role::Lacpd, "{role:?}");
+        }
+    }
 
     #[test]
     fn only_lacpd_may_push_conversations() {
