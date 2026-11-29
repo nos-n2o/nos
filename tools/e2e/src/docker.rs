@@ -549,9 +549,9 @@ impl Dock {
     /// `nos` can neither `kill` them nor read their state (`exec_root` does).
     /// Other containers keep their own.
     pub async fn exec(&self, container: &str, cmd: &[&str]) -> anyhow::Result<(i64, String)> {
-        // router-f (FRR) and router-g (ExaBGP) are third-party images with no `nos` user.
+        // router-f (FRR), router-g (ExaBGP) and router-m (mstpd) are third-party images with no `nos` user.
         let user = (container.starts_with("router-")
-            && !matches!(container, "router-f" | "router-g"))
+            && !matches!(container, "router-f" | "router-g" | "router-m"))
         .then_some("nos");
         self.exec_as(container, user, cmd).await
     }
