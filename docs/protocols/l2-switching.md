@@ -141,7 +141,10 @@ router-a(qinvni)> commit
 - Either every member of the domain lists inner VLANs or none does.
 - One VLAN maps to one Ethernet Tag, and one tag to one VLAN, across all profiles: v1 has no VLAN translation between sites.
 - Tag range: 1 to 4294967294 (4294967295 is reserved for per-ES routes).
-- This is schema only. Nothing consumes `inner-vlan` yet (data plane: #1569); the EVPN route keys carry a `tag` field that is always 0.
+- The domain's bridge becomes VLAN-aware (`vlan_filtering 1`, no default PVID) and each member port (`eth0.<tag>`, the interface itself for an untagged member, a bond) gets the listed VLANs as tagged members, so every customer VLAN has its own MAC table.
+- Untagged frames are dropped, and so is any customer VLAN not listed on the port. Inner tags travel inside the VNI untouched.
+- Removing the last inner VLAN returns the bridge to a plain one and strips the VLANs.
+- `nos-interfaced` never touches the `vx<vni>` device: `nos-fdbd` owns its VLAN membership (#1569), so until then a domain with inner VLANs does not flood across the tunnel.
 
 ### Untagged members and subinterfaces
 

@@ -2999,6 +2999,52 @@ pub async fn switching(w: &mut World) -> anyhow::Result<()> {
     a.wait("deleted vlan sub-interface interface=eth0 sub_interface=eth0.100")
         .await?;
     a.wait("deleted vlan sub-interface interface=eth0 sub_interface=eth0.200")
+        .await?;
+    switching_qinvni(a).await
+}
+
+/// #1589 Q-in-VNI: a domain with a `vni` and a member listing inner VLANs gets
+/// a VLAN-aware bridge and a tagged VLAN table on the member's sub-link; the
+/// driver reads the kernel table back (`bridge port vlans verified`). Dropping
+/// a VLAN removes it, dropping them all turns filtering off. The data plane is
+/// `evpn-qinvni`'s (#1569).
+async fn switching_qinvni(a: &Router) -> anyhow::Result<()> {
+    let base = [
+        "--broadcast-domain",
+        "bd1",
+        "--evpn-vni",
+        "1000",
+        "--switching-profile",
+        "sp1",
+        "--switching-profile-member",
+        "bd1:100",
+    ];
+    let with = |extra: &[&'static str]| -> Vec<&'static str> {
+        base.iter().chain(extra).copied().collect()
+    };
+    a.provision(&with(&["--inner-vlan", "100", "--inner-vlan", "200"]))
+        .await?;
+    a.wait("bridge vlan filtering applied domain=bd1 bridge=br1 enabled=true")
+        .await?;
+    a.wait("bridge port vlans verified bridge=br1 port=eth0.100 vlans=\\[100, 200\\]")
+        .await?;
+    // A second resync changes nothing.
+    let applied = a.count("bridge port vlans applied");
+    a.assert_quiet("bridge port vlans applied", applied, 15)
+        .await?;
+
+    a.provision(&with(&["--remove-inner-vlan", "200"])).await?;
+    a.wait("bridge port vlans verified bridge=br1 port=eth0.100 vlans=\\[100\\]")
+        .await?;
+
+    a.provision(&with(&["--remove-inner-vlan", "100"])).await?;
+    a.wait("bridge vlan filtering applied domain=bd1 bridge=br1 enabled=false")
+        .await?;
+
+    a.provision(&["--delete-switching-profile"]).await?;
+    a.provision(&["--broadcast-domain", "bd1", "--evpn-clear"])
+        .await?;
+    a.wait("deleted vlan sub-interface interface=eth0 sub_interface=eth0.100")
         .await
 }
 
