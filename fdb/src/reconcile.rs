@@ -4,6 +4,7 @@
 //! bridge and VTEP address becoming available are external conditions no
 //! config diff signals.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -36,6 +37,8 @@ pub async fn run(
         DiffScope::PortAggregates,
         DiffScope::SwitchingProfiles,
     ];
+    // `esi-auto` aggregates currently waiting for a partner (log once per entry).
+    let mut waiting = HashSet::new();
     'outer: while !*shutdown.borrow() {
         let mut events = match config::subscribe_diff(&config_socket, scopes.clone()).await {
             Ok(r) => r,
@@ -47,7 +50,7 @@ pub async fn run(
                 }
             }
         };
-        resync(&config_socket, &watchdog_socket, &domain, &fdb).await;
+        resync(&config_socket, &watchdog_socket, &domain, &fdb, &mut waiting).await;
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -66,13 +69,19 @@ pub async fn run(
                 _ = tick.tick() => {}
                 _ = shutdown.changed() => break 'outer,
             }
-            resync(&config_socket, &watchdog_socket, &domain, &fdb).await;
+            resync(&config_socket, &watchdog_socket, &domain, &fdb, &mut waiting).await;
         }
     }
     info!(domain = %domain, "reconciliation loop stopped");
 }
 
-async fn resync(config_socket: &Path, watchdog_socket: &Path, domain: &str, fdb: &Fdb) {
+async fn resync(
+    config_socket: &Path,
+    watchdog_socket: &Path,
+    domain: &str,
+    fdb: &Fdb,
+    waiting: &mut HashSet<String>,
+) {
     let cfg = match config::fetch_config(config_socket).await {
         Ok(c) => c,
         Err(e) => {
@@ -81,7 +90,7 @@ async fn resync(config_socket: &Path, watchdog_socket: &Path, domain: &str, fdb:
         }
     };
     let ready = match cfg.broadcast_domains.iter().find(|d| d.name == domain) {
-        Some(d) => resolve(&cfg, d, watchdog_socket).await,
+        Some(d) => resolve(&cfg, d, watchdog_socket, waiting).await,
         // The watchdog stops this process when the domain goes; until it does,
         // hold nothing.
         None => None,
@@ -91,7 +100,12 @@ async fn resync(config_socket: &Path, watchdog_socket: &Path, domain: &str, fdb:
 
 /// `None` while anything needed is missing — logged at `debug`, retried by the
 /// tick (a bridge or address that isn't there *yet* is the normal case).
-async fn resolve(cfg: &Config, d: &BroadcastDomain, watchdog_socket: &Path) -> Option<Ready> {
+async fn resolve(
+    cfg: &Config,
+    d: &BroadcastDomain,
+    watchdog_socket: &Path,
+    waiting: &mut HashSet<String>,
+) -> Option<Ready> {
     let vni = d.vni?;
     let (Some(rd), Some(source), Some(instance)) = (
         d.rd.as_deref().and_then(parse_rd),
@@ -117,7 +131,7 @@ async fn resolve(cfg: &Config, d: &BroadcastDomain, watchdog_socket: &Path) -> O
         return None;
     };
     let rts = |v: &[String]| v.iter().filter_map(|r| parse_rt(r)).collect();
-    let es_ports = es_ports(cfg, &d.name, watchdog_socket).await;
+    let es_ports = es_ports(cfg, &d.name, watchdog_socket, waiting).await;
     // RFC 9135 symmetric IRB: the SVI's table is an IP-VRF on our instance
     // (validated at commit). Unanswered = asymmetric for now; the tick retries.
     let irb_table = d.routing_table.as_deref().filter(|t| {
@@ -164,16 +178,23 @@ async fn resolve(cfg: &Config, d: &BroadcastDomain, watchdog_socket: &Path) -> O
 }
 
 /// The bridge ports of `domain` that attach an Ethernet Segment: each port
-/// aggregate with an `esi` whose switching profile has `domain` as a member,
+/// aggregate with an `esi` (or an `esi-auto` one whose partner `nos-lacpd`
+/// has derived an ESI from) whose switching profile has `domain` as a member,
 /// as the bond itself (untagged member) or its `<bond>.<tag>` VLAN sub-link
 /// (`Dot1q`). A bond `nos-interfaced` hasn't created yet is skipped and
-/// picked up by the tick.
-async fn es_ports(cfg: &Config, domain: &str, watchdog_socket: &Path) -> Vec<EsPort> {
+/// picked up by the tick; so is an `esi-auto` aggregate without a partner.
+async fn es_ports(
+    cfg: &Config,
+    domain: &str,
+    watchdog_socket: &Path,
+    waiting: &mut HashSet<String>,
+) -> Vec<EsPort> {
     let mut out = Vec::new();
     for agg in &cfg.port_aggregates {
-        let Some(esi) = agg.esi.as_deref().and_then(parse_esi) else {
+        let explicit = agg.esi.as_deref().and_then(parse_esi);
+        if explicit.is_none() && !agg.esi_auto {
             continue;
-        };
+        }
         let Some(profile) = agg
             .switching_profile
             .as_ref()
@@ -188,8 +209,25 @@ async fn es_ports(cfg: &Config, domain: &str, watchdog_socket: &Path) -> Vec<EsP
         else {
             continue;
         };
-        let Some(bond) = interface_client::bond_name(watchdog_socket, &agg.name).await else {
+        let Some(info) = interface_client::port_aggregate(watchdog_socket, &agg.name).await else {
+            continue;
+        };
+        let Some(bond) = info.bond_name else {
             debug!(aggregate = %agg.name, "bond not created by nos-interfaced yet");
+            continue;
+        };
+        let derived = info.derived_esi.as_deref().and_then(|s| {
+            let e = parse_esi(s);
+            if e.is_none() {
+                warn!(aggregate = %agg.name, derived_esi = %s, "unparsable derived esi, ignored");
+            }
+            e
+        });
+        let esi = explicit.or(if agg.esi_auto { derived } else { None });
+        if note_waiting(waiting, &agg.name, esi.is_none()) {
+            info!(aggregate = %agg.name, "esi-auto waiting for lacp partner");
+        }
+        let Some(esi) = esi else {
             continue;
         };
         let port = match member.tag {
@@ -204,4 +242,29 @@ async fn es_ports(cfg: &Config, domain: &str, watchdog_socket: &Path) -> Vec<EsP
         });
     }
     out
+}
+
+/// Tracks aggregates waiting for an ESI; `true` only when `name` newly
+/// enters the waiting set (the caller logs then, so the tick stays quiet).
+fn note_waiting(waiting: &mut HashSet<String>, name: &str, is_waiting: bool) -> bool {
+    if is_waiting {
+        waiting.insert(name.to_string())
+    } else {
+        waiting.remove(name);
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waiting_is_logged_once_per_transition() {
+        let mut w = HashSet::new();
+        assert!(note_waiting(&mut w, "bond1", true));
+        assert!(!note_waiting(&mut w, "bond1", true));
+        assert!(!note_waiting(&mut w, "bond1", false));
+        assert!(note_waiting(&mut w, "bond1", true));
+    }
 }
