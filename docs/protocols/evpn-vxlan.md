@@ -128,6 +128,10 @@ broadcast-domain bd100: vni 10100, bridge br1, vxlan vx10100
 
 From then on, every MAC address the bridge learns on a local port is advertised as a MAC route (Type 2), and withdrawn when the bridge forgets it.
 
+### Carry customer VLANs in one VNI (VLAN-aware bundle)
+
+With `inner-vlan` entries on a switching-profile member ([L2 switching](l2-switching.md)), a domain maps to RFC 7432 section 6.3: one EVI, one Ethernet Tag ID per customer VLAN (default: the VLAN id). A VLAN keeps the same tag on every PE; there is no translation. Inert until the data plane lands (#1569): routes still carry tag 0.
+
 ### Filter received EVPN routes (trust model)
 
 By default every EVPN route a peer sends is accepted and stored; `nos-fdbd` then keeps only those carrying one of the domain's import route targets. To drop routes earlier, point the peer-group at a routing policy:

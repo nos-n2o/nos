@@ -448,6 +448,7 @@ fn evpn_local_routes_follow_membership_but_type_4_is_never_filtered() {
         nos_proto::EvpnKey::Imet {
             rd,
             origin: addr("192.0.2.9"),
+            tag: 0,
         },
         RT,
     );

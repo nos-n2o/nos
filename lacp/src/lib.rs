@@ -5,6 +5,7 @@
 // pushes its negotiated active-member set over IPC.
 
 pub mod aggregate;
+pub mod bfd_client;
 pub mod churn_machine;
 pub mod conversation;
 pub mod cscd;

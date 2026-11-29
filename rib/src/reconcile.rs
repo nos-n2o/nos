@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -444,6 +444,11 @@ async fn resync(
                 info!(table = %table, instance = %owner.name, v3 = owner.v3, "ospf owner withdrawn");
             }
             let routes = guard.best_routes_for_kernel();
+            // Redistribution sees the connected winners too (#1529).
+            let mut redistributable = routes.clone();
+            redistributable.extend(guard.connected_routes().into_iter().map(|e| (e.prefix, e)));
+            let ospf = guard.ospf_routes();
+            let bgp = guard.bgp_routes();
             drop(guard);
 
             if let Err(e) = driver.sync_tunnel(table, remote_lfa(&cfg, table)).await {
@@ -466,9 +471,25 @@ async fn resync(
             kernel.arm_hold(&gate, configured_sources(&cfg, table), driver, table);
             apply_to_kernel(table, rib, kernel, &gate, driver).await;
             drop(gate);
-            let _ = redistribute_tx.send(compute_redistribute_target(&cfg, table, &routes));
+            // ponytail: OSPF pushes do not wake this; the 10 s reapply tick
+            // forwards them (ceiling: that latency). A wake-up channel fixes it.
+            let target = compute_redistribute_target(&cfg, table, &redistributable, &ospf);
+            if bgp_rule(&cfg, table).is_some_and(|r| r.from == RedistributeSource::Ospf) {
+                let old = redistribute_tx.borrow();
+                for r in target.routes.iter().filter(|r| !old.routes.contains(r)) {
+                    info!(table = %table, prefix = %r.prefix, tag = ?r.tag, "redistributing ospf route into bgp");
+                }
+            }
+            let _ = redistribute_tx.send(target);
+            log_skipped(table, skipped_candidates(&cfg, table, &ospf, &bgp));
             for (to, tx) in ospf_redistribute_tx {
-                let _ = tx.send(compute_redistribute_targets_ospf(&cfg, table, &routes, *to));
+                let _ = tx.send(compute_redistribute_targets_ospf(
+                    &cfg,
+                    table,
+                    &redistributable,
+                    &bgp,
+                    *to,
+                ));
             }
             let _ = evpn_tx.send(evpn_target(&*rib.read().await));
         }
@@ -802,6 +823,92 @@ fn connected_ifaces(table: &str, interfaces: &[InterfaceStatus]) -> HashMap<IpNe
     out
 }
 
+/// The route source a rule's `from` forwards; `None` for sources not
+/// implemented yet (`Ospf`, `Bgp`).
+fn redistributable_source(from: RedistributeSource) -> Option<RouteSource> {
+    match from {
+        RedistributeSource::Static => Some(RouteSource::Static),
+        RedistributeSource::Connected => Some(RouteSource::Connected),
+        RedistributeSource::Ospf | RedistributeSource::Bgp => None,
+    }
+}
+
+/// Whether `entry` is forwarded by a rule of source `from`: IPv6 link-local
+/// prefixes are never redistributed.
+fn redistributes(entry: &RibEntry, from: RouteSource) -> bool {
+    entry.source == from
+        && !entry.is_discard()
+        && !matches!(entry.prefix, IpNet::V6(p) if p.network().is_unicast_link_local())
+}
+
+/// The table's `to bgp` rule with an implemented source.
+fn bgp_rule<'a>(cfg: &'a Config, table: &str) -> Option<&'a nos_proto::Redistribute> {
+    cfg.routing_tables
+        .iter()
+        .find(|t| t.name == table)?
+        .redistribute
+        .iter()
+        .find(|r| r.to == RedistributeTarget::Bgp)
+        .filter(|r| r.from == RedistributeSource::Ospf || redistributable_source(r.from).is_some())
+}
+
+/// Every tag a rule of `table` stamps, plus the default: a candidate carrying
+/// one was already redistributed here or on a router sharing the config, and
+/// is never redistributed again (#1561). Recomputed from the live config.
+fn stamp_set(table: &nos_proto::RoutingTable) -> BTreeSet<u32> {
+    table
+        .redistribute
+        .iter()
+        .map(nos_proto::effective_tag)
+        .chain([nos_proto::REDISTRIBUTE_TAG_DEFAULT])
+        .collect()
+}
+
+/// `(prefix, tag, source)` of every `Ospf`/`Bgp` candidate a `from ospf` or
+/// `from bgp` rule of the table skips for its stamp (#1561).
+type Skipped = BTreeSet<(IpNet, u32, &'static str)>;
+
+fn skipped_candidates(
+    cfg: &Config,
+    table_name: &str,
+    ospf: &[RibEntry],
+    bgp: &[RibEntry],
+) -> Skipped {
+    let Some(table) = cfg.routing_tables.iter().find(|t| t.name == table_name) else {
+        return Skipped::new();
+    };
+    let stamps = stamp_set(table);
+    let mut out = Skipped::new();
+    for rule in &table.redistribute {
+        let (entries, name) = match rule.from {
+            RedistributeSource::Ospf => (ospf, "Ospf"),
+            RedistributeSource::Bgp => (bgp, "Bgp"),
+            _ => continue,
+        };
+        out.extend(entries.iter().filter_map(|e| {
+            e.tag
+                .filter(|t| stamps.contains(t))
+                .map(|t| (e.prefix, t, name))
+        }));
+    }
+    out
+}
+
+/// What the previous resync logged as skipped: a line per new entry, none
+/// while it persists, and a gone candidate is forgotten (so it logs again).
+// ponytail: one ribd process per table, so a process-wide set is per table.
+static LOGGED_SKIPS: std::sync::Mutex<Skipped> = std::sync::Mutex::new(Skipped::new());
+
+fn log_skipped(table: &str, now: Skipped) {
+    let mut logged = LOGGED_SKIPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for (prefix, tag, source) in now.difference(&logged) {
+        info!(table = %table, %prefix, tag, source = %source, "skipped already-redistributed route");
+    }
+    *logged = now;
+}
+
 /// Computes the `bgp_client::RedistributeTarget` to publish for `table`,
 /// given the just-fetched `cfg` and this resync's freshly recomputed best
 /// routes (`new_rib.best_routes()`). Pure and unit-tested directly.
@@ -814,28 +921,47 @@ fn compute_redistribute_target(
     cfg: &Config,
     table_name: &str,
     routes: &HashMap<IpNet, RibEntry>,
+    ospf: &[RibEntry],
 ) -> bgp_client::RedistributeTarget {
     let Some(table) = cfg.routing_tables.iter().find(|t| t.name == table_name) else {
         return bgp_client::RedistributeTarget::default();
     };
 
-    let active_rule = table
-        .redistribute
-        .iter()
-        .any(|r| r.from == RedistributeSource::Static && r.to == RedistributeTarget::Bgp);
-
-    let redistributed = if active_rule {
-        routes
-            .values()
-            .filter(|entry| entry.source == RouteSource::Static && !entry.is_discard())
-            .map(|entry| RedistributedRoute {
-                tag: None,
-                prefix: entry.prefix,
-                gateway: entry.next_hops[0].gateway,
-            })
-            .collect()
-    } else {
-        Vec::new()
+    let redistributed = match bgp_rule(cfg, table_name) {
+        // Every OSPF candidate, stamped with the rule's tag (local to
+        // nos-bgpd, never on the wire). One route per prefix.
+        Some(rule) if rule.from == RedistributeSource::Ospf => {
+            let tag = Some(nos_proto::effective_tag(rule));
+            let stamps = stamp_set(table);
+            let mut by_prefix = HashMap::new();
+            for entry in ospf
+                .iter()
+                .filter(|e| redistributes(e, RouteSource::Ospf))
+                .filter(|e| !e.tag.is_some_and(|t| stamps.contains(&t)))
+            {
+                if let Some(hop) = entry.next_hops.first() {
+                    by_prefix.entry(entry.prefix).or_insert(RedistributedRoute {
+                        tag,
+                        prefix: entry.prefix,
+                        gateway: hop.gateway,
+                    });
+                }
+            }
+            by_prefix.into_values().collect()
+        }
+        Some(rule) => {
+            let from = redistributable_source(rule.from).expect("bgp_rule filtered");
+            routes
+                .values()
+                .filter(|entry| redistributes(entry, from))
+                .map(|entry| RedistributedRoute {
+                    tag: rule.tag,
+                    prefix: entry.prefix,
+                    gateway: entry.next_hops[0].gateway,
+                })
+                .collect()
+        }
+        None => Vec::new(),
     };
 
     bgp_client::RedistributeTarget {
@@ -866,6 +992,7 @@ fn compute_redistribute_targets_ospf(
     cfg: &Config,
     table_name: &str,
     routes: &HashMap<IpNet, RibEntry>,
+    bgp: &[RibEntry],
     to: RedistributeTarget,
 ) -> Vec<ospf_client::RedistributeTarget> {
     let Some(table) = cfg.routing_tables.iter().find(|t| t.name == table_name) else {
@@ -877,28 +1004,55 @@ fn compute_redistribute_targets_ospf(
     } else {
         table.ospf_instance.iter().cloned().collect()
     };
-    let rule = |r: &&nos_proto::Redistribute| r.from == RedistributeSource::Static && r.to == to;
+    let rule = |r: &&nos_proto::Redistribute| {
+        r.to == to
+            && (r.from == RedistributeSource::Bgp || redistributable_source(r.from).is_some())
+    };
+    let stamps = stamp_set(table);
     instances
         .into_iter()
         .map(|name| {
-            let active_rule = table
+            let rule = table
                 .redistribute
                 .iter()
                 .filter(rule)
-                .any(|r| r.instance.is_none() || r.instance.as_ref() == Some(&name));
-            let redistributed = if active_rule {
-                routes
-                    .values()
-                    .filter(|entry| entry.source == RouteSource::Static && !entry.is_discard())
-                    .filter(|entry| !v3 || matches!(entry.prefix, IpNet::V6(_)))
-                    .map(|entry| RedistributedRoute {
-                        tag: None,
-                        prefix: entry.prefix,
-                        gateway: entry.next_hops[0].gateway,
-                    })
-                    .collect()
-            } else {
-                Vec::new()
+                .find(|r| r.instance.is_none() || r.instance.as_ref() == Some(&name));
+            let redistributed = match rule {
+                // Peer-learned BGP best routes, stamped (it becomes the LSA
+                // tag), unless already stamped themselves. One per prefix.
+                Some(r) if r.from == RedistributeSource::Bgp => {
+                    let tag = Some(nos_proto::effective_tag(r));
+                    let mut by_prefix = HashMap::new();
+                    for e in bgp
+                        .iter()
+                        .filter(|e| redistributes(e, RouteSource::Bgp))
+                        .filter(|e| !v3 || matches!(e.prefix, IpNet::V6(_)))
+                        .filter(|e| !e.tag.is_some_and(|t| stamps.contains(&t)))
+                    {
+                        if let Some(hop) = e.next_hops.first() {
+                            by_prefix.entry(e.prefix).or_insert(RedistributedRoute {
+                                tag,
+                                prefix: e.prefix,
+                                gateway: hop.gateway,
+                            });
+                        }
+                    }
+                    by_prefix.into_values().collect()
+                }
+                Some(r) => {
+                    let from = redistributable_source(r.from).expect("rule filtered");
+                    routes
+                        .values()
+                        .filter(|entry| redistributes(entry, from))
+                        .filter(|entry| !v3 || matches!(entry.prefix, IpNet::V6(_)))
+                        .map(|entry| RedistributedRoute {
+                            tag: r.tag,
+                            prefix: entry.prefix,
+                            gateway: entry.next_hops[0].gateway,
+                        })
+                        .collect()
+                }
+                None => Vec::new(),
             };
             ospf_client::RedistributeTarget {
                 instance: Some(name),
@@ -916,7 +1070,7 @@ fn compute_redistribute_target_ospf(
     routes: &HashMap<IpNet, RibEntry>,
     to: RedistributeTarget,
 ) -> ospf_client::RedistributeTarget {
-    compute_redistribute_targets_ospf(cfg, table_name, routes, to)
+    compute_redistribute_targets_ospf(cfg, table_name, routes, &[], to)
         .into_iter()
         .next()
         .unwrap_or_default()
@@ -1109,7 +1263,7 @@ mod tests {
     #[test]
     fn table_not_found_publishes_idle_target() {
         let cfg = Config::default();
-        let target = compute_redistribute_target(&cfg, "rt1", &HashMap::new());
+        let target = compute_redistribute_target(&cfg, "rt1", &HashMap::new(), &[]);
         assert_eq!(target, bgp_client::RedistributeTarget::default());
     }
 
@@ -1133,7 +1287,7 @@ mod tests {
         let entry = static_entry("10.0.0.0/24", "10.0.0.1");
         routes.insert(entry.prefix, entry);
 
-        let target = compute_redistribute_target(&cfg, "rt1", &routes);
+        let target = compute_redistribute_target(&cfg, "rt1", &routes, &[]);
         assert_eq!(target.bgp_instance.as_deref(), Some("bgp1"));
         assert_eq!(target.routes, [] as [nos_proto::RedistributedRoute; 0]);
     }
@@ -1166,7 +1320,7 @@ mod tests {
         let entry = static_entry("10.0.0.0/24", "10.0.0.1");
         routes.insert(entry.prefix, entry);
 
-        let target = compute_redistribute_target(&cfg, "rt1", &routes);
+        let target = compute_redistribute_target(&cfg, "rt1", &routes, &[]);
         assert_eq!(target.bgp_instance.as_deref(), Some("bgp1"));
         assert_eq!(target.routes.len(), 1);
         assert_eq!(target.routes[0].prefix, "10.0.0.0/24".parse().unwrap());
@@ -1218,7 +1372,7 @@ mod tests {
             },
         );
 
-        let target = compute_redistribute_target(&cfg, "rt1", &routes);
+        let target = compute_redistribute_target(&cfg, "rt1", &routes, &[]);
         assert_eq!(target.routes, [] as [nos_proto::RedistributedRoute; 0]);
     }
 
@@ -1261,7 +1415,7 @@ mod tests {
         };
         routes.insert(entry.prefix, entry);
 
-        let target = compute_redistribute_target(&cfg, "rt1", &routes);
+        let target = compute_redistribute_target(&cfg, "rt1", &routes, &[]);
         assert_eq!(
             target.routes,
             vec![nos_proto::RedistributedRoute {
@@ -1293,7 +1447,7 @@ mod tests {
         hole.next_hops.clear();
         let live = static_entry("10.8.0.0/24", "10.0.0.1");
         let routes = HashMap::from([(hole.prefix, hole), (live.prefix, live)]);
-        let target = compute_redistribute_target(&cfg, "rt1", &routes);
+        let target = compute_redistribute_target(&cfg, "rt1", &routes, &[]);
         assert_eq!(target.routes.len(), 1);
         assert_eq!(target.routes[0].prefix.to_string(), "10.8.0.0/24");
     }
@@ -1409,7 +1563,7 @@ mod tests {
             routes.insert(e.prefix, e);
         }
         assert_eq!(
-            compute_redistribute_target(&cfg, "rt1", &routes)
+            compute_redistribute_target(&cfg, "rt1", &routes, &[])
                 .routes
                 .len(),
             2
@@ -1465,6 +1619,212 @@ mod tests {
         let target =
             compute_redistribute_target_ospf(&cfg, "rt1", &routes, RedistributeTarget::Ospf);
         assert_eq!(target.routes, [] as [nos_proto::RedistributedRoute; 0]);
+    }
+
+    #[test]
+    fn connected_rule_forwards_connected_only_without_link_local() {
+        let mut table = RoutingTable {
+            ospfv3_instances: vec!["v3".into()],
+            name: "rt1".into(),
+            bgp_instance: Some("bgp1".into()),
+            ospf_instance: Some("ospf1".into()),
+            ..Default::default()
+        };
+        let rule = |to| Redistribute {
+            from: RedistributeSource::Connected,
+            to,
+            ..Default::default()
+        };
+        table.redistribute = vec![
+            rule(RedistributeTarget::Bgp),
+            rule(RedistributeTarget::Ospf),
+            rule(RedistributeTarget::Ospfv3),
+        ];
+        let cfg = cfg_with_table(table);
+        let mut routes = HashMap::new();
+        for p in ["10.0.0.0/24", "1.1.1.1/32", "2001:db8::1/128", "fe80::/64"] {
+            let mut e = static_entry(p, "10.0.0.1");
+            e.source = RouteSource::Connected;
+            routes.insert(e.prefix, e);
+        }
+        let st = static_entry("192.0.2.0/24", "10.0.0.1");
+        routes.insert(st.prefix, st);
+        let prefixes = |mut r: Vec<RedistributedRoute>| {
+            r.sort_by_key(|x| x.prefix);
+            r.into_iter()
+                .map(|x| x.prefix.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            prefixes(compute_redistribute_target(&cfg, "rt1", &routes, &[]).routes),
+            ["1.1.1.1/32", "10.0.0.0/24", "2001:db8::1/128"]
+        );
+        let ospf = compute_redistribute_target_ospf(&cfg, "rt1", &routes, RedistributeTarget::Ospf);
+        assert_eq!(ospf.routes.len(), 3);
+        let v3 = compute_redistribute_target_ospf(&cfg, "rt1", &routes, RedistributeTarget::Ospfv3);
+        assert_eq!(prefixes(v3.routes), ["2001:db8::1/128"]);
+    }
+
+    #[test]
+    fn ospf_rule_stamps_every_ospf_candidate_only() {
+        let rt = |tag| RoutingTable {
+            name: "rt1".into(),
+            bgp_instance: Some("bgp1".into()),
+            ospf_instance: Some("ospf1".into()),
+            redistribute: vec![Redistribute {
+                from: RedistributeSource::Ospf,
+                to: RedistributeTarget::Bgp,
+                tag,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let cfg = cfg_with_table(rt(None));
+        let ospf_entry = |p: &str| {
+            let mut e = static_entry(p, "10.0.0.1");
+            e.source = RouteSource::Ospf;
+            e
+        };
+        // A Static winner for the prefix does not hide the OSPF loser.
+        let mut routes = HashMap::new();
+        let st = static_entry("10.1.0.0/24", "10.0.0.1");
+        routes.insert(st.prefix, st);
+        let ospf = [ospf_entry("10.1.0.0/24"), ospf_entry("2001:db8::/64")];
+        let t = compute_redistribute_target(&cfg, "rt1", &routes, &ospf);
+        assert_eq!(t.routes.len(), 2);
+        assert!(t.routes.iter().all(|r| r.tag == Some(0x4E4F_5300)));
+        let t = compute_redistribute_target(&cfg_with_table(rt(Some(7))), "rt1", &routes, &ospf);
+        assert!(t.routes.iter().all(|r| r.tag == Some(7)));
+        // No OSPF routes: nothing; the static is not forwarded by an ospf rule.
+        let none = compute_redistribute_target(&cfg, "rt1", &routes, &[]);
+        assert_eq!(none.routes, [] as [RedistributedRoute; 0]);
+    }
+
+    fn rule(from: RedistributeSource, to: RedistributeTarget, tag: Option<u32>) -> Redistribute {
+        Redistribute {
+            from,
+            to,
+            tag,
+            ..Default::default()
+        }
+    }
+
+    fn table_with(rules: Vec<Redistribute>) -> RoutingTable {
+        RoutingTable {
+            name: "rt1".into(),
+            bgp_instance: Some("bgp1".into()),
+            ospf_instance: Some("ospf1".into()),
+            ospfv3_instances: vec!["v3".into()],
+            redistribute: rules,
+            ..Default::default()
+        }
+    }
+
+    fn entry_from(prefix: &str, source: RouteSource, tag: Option<u32>) -> RibEntry {
+        let mut e = static_entry(prefix, "10.0.0.1");
+        e.source = source;
+        e.tag = tag;
+        e
+    }
+
+    const DEF: u32 = nos_proto::REDISTRIBUTE_TAG_DEFAULT;
+
+    #[test]
+    fn stamp_set_is_every_rule_tag_plus_default() {
+        use RedistributeSource as S;
+        use RedistributeTarget as T;
+        let t = table_with(vec![rule(S::Static, T::Bgp, None)]);
+        // A `static` rule without a tag stamps the default; no rule: default.
+        assert_eq!(stamp_set(&t), BTreeSet::from([DEF]));
+        assert_eq!(stamp_set(&table_with(vec![])), BTreeSet::from([DEF]));
+        let t = table_with(vec![
+            rule(S::Bgp, T::Ospf, Some(7)),
+            rule(S::Ospf, T::Bgp, Some(9)),
+        ]);
+        assert_eq!(stamp_set(&t), BTreeSet::from([7, 9, DEF]));
+    }
+
+    #[test]
+    fn bgp_to_ospf_stamps_and_skips_stamped_candidates() {
+        use RedistributeSource as S;
+        use RedistributeTarget as T;
+        let bgp = [
+            entry_from("10.1.0.0/24", RouteSource::Bgp, None),
+            entry_from("10.2.0.0/24", RouteSource::Bgp, Some(DEF)),
+            entry_from("10.3.0.0/24", RouteSource::Bgp, Some(5)),
+            entry_from("2001:db8::/64", RouteSource::Bgp, None),
+            // A static candidate is not a BGP one.
+            entry_from("10.4.0.0/24", RouteSource::Static, None),
+        ];
+        let cfg = cfg_with_table(table_with(vec![rule(S::Bgp, T::Ospf, None)]));
+        let t = compute_redistribute_targets_ospf(&cfg, "rt1", &HashMap::new(), &bgp, T::Ospf);
+        let mut got: Vec<_> = t[0]
+            .routes
+            .iter()
+            .map(|r| (r.prefix.to_string(), r.tag))
+            .collect();
+        got.sort();
+        assert_eq!(
+            got,
+            [
+                ("10.1.0.0/24".to_string(), Some(DEF)),
+                ("10.3.0.0/24".to_string(), Some(DEF)),
+                ("2001:db8::/64".to_string(), Some(DEF)),
+            ]
+        );
+        // A custom tag joins the set (and replaces the default stamp).
+        let cfg = cfg_with_table(table_with(vec![rule(S::Bgp, T::Ospf, Some(5))]));
+        let t = compute_redistribute_targets_ospf(&cfg, "rt1", &HashMap::new(), &bgp, T::Ospf);
+        let mut got: Vec<_> = t[0].routes.iter().map(|r| r.prefix.to_string()).collect();
+        got.sort();
+        assert_eq!(got, ["10.1.0.0/24", "2001:db8::/64"]);
+        assert!(t[0].routes.iter().all(|r| r.tag == Some(5)));
+        // `to ospfv3` keeps IPv6 only.
+        let cfg = cfg_with_table(table_with(vec![rule(S::Bgp, T::Ospfv3, None)]));
+        let t = compute_redistribute_targets_ospf(&cfg, "rt1", &HashMap::new(), &bgp, T::Ospfv3);
+        assert_eq!(t[0].routes.len(), 1);
+        assert_eq!(t[0].routes[0].prefix.to_string(), "2001:db8::/64");
+    }
+
+    #[test]
+    fn ospf_to_bgp_skips_stamped_candidates() {
+        use RedistributeSource as S;
+        use RedistributeTarget as T;
+        let ospf = [
+            entry_from("10.1.0.0/24", RouteSource::Ospf, None),
+            entry_from("10.2.0.0/24", RouteSource::Ospf, Some(DEF)),
+            entry_from("10.3.0.0/24", RouteSource::Ospf, Some(5)),
+        ];
+        let cfg = cfg_with_table(table_with(vec![rule(S::Ospf, T::Bgp, Some(5))]));
+        let t = compute_redistribute_target(&cfg, "rt1", &HashMap::new(), &ospf);
+        let got: Vec<_> = t.routes.iter().map(|r| r.prefix.to_string()).collect();
+        assert_eq!(got, ["10.1.0.0/24"]);
+        let skipped = skipped_candidates(&cfg, "rt1", &ospf, &[]);
+        assert_eq!(
+            skipped,
+            BTreeSet::from([
+                ("10.2.0.0/24".parse().unwrap(), DEF, "Ospf"),
+                ("10.3.0.0/24".parse().unwrap(), 5, "Ospf"),
+            ])
+        );
+        // No Ospf/Bgp-source rule: nothing skipped, nothing filtered.
+        let cfg = cfg_with_table(table_with(vec![rule(S::Static, T::Bgp, None)]));
+        assert!(skipped_candidates(&cfg, "rt1", &ospf, &ospf).is_empty());
+    }
+
+    #[test]
+    fn explicit_static_tag_stamps_the_redistributed_route() {
+        use RedistributeSource as S;
+        use RedistributeTarget as T;
+        let routes = HashMap::from([(
+            "10.9.0.0/24".parse().unwrap(),
+            static_entry("10.9.0.0/24", "10.0.0.1"),
+        )]);
+        for (tag, want) in [(None, None), (Some(DEF), Some(DEF))] {
+            let cfg = cfg_with_table(table_with(vec![rule(S::Static, T::Ospf, tag)]));
+            let t = compute_redistribute_targets_ospf(&cfg, "rt1", &routes, &[], T::Ospf);
+            assert_eq!(t[0].routes[0].tag, want);
+        }
     }
 
     #[test]
@@ -1566,6 +1926,7 @@ mod tests {
                 &cfg_with_table(table.clone()),
                 "rt1",
                 &routes,
+                &[],
                 RedistributeTarget::Ospfv3,
             )
             .into_iter()

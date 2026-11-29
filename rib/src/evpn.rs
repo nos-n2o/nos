@@ -378,6 +378,7 @@ mod tests {
                 ],
                 mac: [2, 0, 0, 0, 0, 9],
                 ip: ip.parse().unwrap(),
+                tag: 0,
             };
             let r = EvpnRoute {
                 key: key.clone(),
@@ -537,6 +538,7 @@ mod tests {
             rd: [0; 8],
             mac: [2, 0, 0, 0, 0, 9],
             ip: "10.72.0.20".parse().unwrap(),
+            tag: 0,
         };
         let r = EvpnRoute {
             key: key.clone(),
@@ -566,6 +568,7 @@ mod tests {
         let imet = EvpnKey::Imet {
             rd: [0; 8],
             origin: "10.50.0.3".parse().unwrap(),
+            tag: 0,
         };
         r.key = imet.clone();
         assert!(rib.apply_evpn_diff(&imet, Some(r)).is_none());

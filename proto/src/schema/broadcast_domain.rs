@@ -237,6 +237,7 @@ pub(crate) fn valid_broadcast_domains(domains: &[BroadcastDomain], ctx: &Config)
     for d in domains {
         symmetric_irb_instance(d, ctx)?;
         valid_domain_stp(d, ctx)?;
+        valid_domain_inner_vlans(d, ctx)?;
         if d.ospf_profile.is_some() && d.routing_table.is_none() {
             return Err(garde::Error::new(
                 "ospf profile requires a routing-table on the same broadcast domain",
@@ -274,6 +275,63 @@ pub(crate) fn valid_broadcast_domains(domains: &[BroadcastDomain], ctx: &Config)
                     "redistribute arp/connected must name the same bgp instance as redistribute mac",
                 ));
             }
+        }
+    }
+    Ok(())
+}
+
+impl Config {
+    /// The inner VLANs (Q-in-VNI, RFC 7432 s6.3) of `domain` as sorted
+    /// `(vlan, ethernet tag)`, over every switching-profile member naming it;
+    /// an unset tag is the VLAN id. Empty for a VLAN-based domain.
+    pub fn inner_vlans(&self, domain: &str) -> Vec<(u16, u32)> {
+        let mut v: Vec<(u16, u32)> = self
+            .switching_profiles
+            .iter()
+            .flat_map(|p| &p.members)
+            .filter(|m| m.broadcast_domain == domain)
+            .flat_map(|m| &m.inner_vlans)
+            .map(|i| (i.vlan, i.ethernet_tag.unwrap_or(u32::from(i.vlan))))
+            .collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+}
+
+/// VLAN-aware-bundle rules for one domain (see `Config::inner_vlans`).
+fn valid_domain_inner_vlans(d: &BroadcastDomain, ctx: &Config) -> garde::Result {
+    let members: Vec<_> = ctx
+        .switching_profiles
+        .iter()
+        .flat_map(|p| &p.members)
+        .filter(|m| m.broadcast_domain == d.name)
+        .collect();
+    let with = members.iter().filter(|m| !m.inner_vlans.is_empty()).count();
+    if with == 0 {
+        return Ok(());
+    }
+    let err = |m: &str| {
+        Err(garde::Error::new(format!(
+            "broadcast domain {}: {m}",
+            d.name
+        )))
+    };
+    if d.vni.is_none() {
+        return err("inner vlans require a vni");
+    }
+    if !d.addresses.is_empty() {
+        return err("inner vlans cannot be combined with addresses");
+    }
+    if members.len() != with {
+        return err("every switching-profile member of the domain must list inner vlans, or none");
+    }
+    let pairs = ctx.inner_vlans(&d.name);
+    for (i, (vlan, tag)) in pairs.iter().enumerate() {
+        if pairs[i + 1..].iter().any(|(v, t)| v == vlan || t == tag) {
+            return err(
+                "an inner vlan maps to one ethernet tag and a tag to one vlan across all profiles",
+            );
         }
     }
     Ok(())
@@ -476,6 +534,7 @@ mod tests {
                     stub_default_cost: None,
                     ranges: Vec::new(),
                     nssa_translate_always: false,
+                    nssa_translator_hold_down: None,
                     nssa_default_originate: false,
                     virtual_links: Vec::new(),
                     profiles: vec![OspfProfile {

@@ -328,8 +328,9 @@ $C -X PUT -H 'Content-Type: application/json' -d '{"from":"Static","to":"Ospfv3"
   $B/v1/transactions/v3asbr/routing-table/rt1/redistribute/ospfv3
 ```
 
-- Each static IPv6 route becomes one AS-external LSA (`0x4005`, or `0xc025` in extended mode), with metric 20. IPv4 static routes are ignored.
+- Each static IPv6 route becomes one AS-external LSA (`0x4005`, or `0xc025` in extended mode), with metric 20. IPv4 static routes are ignored. An explicit rule `tag` (or the stamp of a `from bgp` rule) is the LSA's route tag (T bit set, RFC 5340 A.4.7); without one the T bit is clear. A route learned from such an LSA keeps the tag (`tag` in `GET /v1/routes/<table>`).
 - The other routers install it at their distance to this router plus 20, through an area border router if this router is in another area.
+- `from connected` redistributes the IPv6 connected prefixes (loopback /128 included, link-local never) and replaces the `from static` rule of the target.
 - `policy <name>` filters what is redistributed, as in [OSPF](ospf.md#redistribute-static-routes-asbr).
 - Deleting the rule flushes the LSAs within a few seconds (log `ospfv3 lsa prematurely aged`).
 - A routing table keeps one `redistribute` rule per target, so the same static routes can go into BGP, OSPF and OSPFv3 at once (IPv4 statics into OSPF, IPv6 statics into OSPFv3). `delete routing-table rt1 redistribute ospfv3` removes this one only.
@@ -391,6 +392,7 @@ set ospfv3 instance v3 area 0.0.0.1 nssa-default-originate enable
 
 - **Origination.** A router in the NSSA that redistributes routes originates one NSSA-LSA per prefix, with the P prefix option and its own link address as forwarding address; an ABR clears P (it originates the AS-external LSA itself). The router sets the E bit in its Router-LSA there.
 - **Translation.** One ABR per NSSA translates the NSSA-LSAs that have the P option and a forwarding address into its own AS-external LSAs, and sets E in its other areas. It is the ABR with the highest router ID, unless another has the Nt bit (`nssa-translate-always enable` sets it and forces the role). The log line is `ospfv3 nssa translator role changed`. An NSSA-LSA that goes away flushes its translation.
+- **`nssa-translator-hold-down <seconds>`** (0 to 300, default 5) delays a new election win before the ABR translates, so a transient win never originates and flushes AS-external LSAs. NOS extension: RFC 3101's `TranslatorStabilityInterval` delays a translator that loses. The wait does not start, and restarts, while a neighbor in the NSSA is still forming its adjacency (`Init`, `ExStart`, `Exchange`, `Loading`, or `TwoWay` on a point-to-point link) or a broadcast link is still waiting for its DR election, or a `Full` neighbor is not yet reachable in the NSSA's LSDB; a running translator is never stopped by it. Losing stops translation at once; `nssa-translate-always enable` skips the wait.
 - **`nssa-default-originate enable`** makes an ABR originate a `::/0` NSSA-LSA (no P, so never translated) into the area at `stub-default-cost`.
 - `area-type nssa-no-summary` also sends only a `::/0` inter-area prefix LSA into the area. The ABR sends no Inter-Area-Router-LSA into any NSSA.
 - The two `nssa-*` settings are refused on a non-NSSA area. In extended-LSA mode NSSA-LSAs are originated as E-NSSA-LSAs (`0xa027`, RFC 8362) instead of `0x2007`, and both forms are accepted.

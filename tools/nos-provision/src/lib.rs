@@ -33,6 +33,17 @@ use nos_proto::{
     VlanTag,
 };
 
+/// Target of `--redistribute-connected`.
+#[derive(Clone, Copy, PartialEq, clap::ValueEnum)]
+pub enum ConnectedTarget {
+    /// `to bgp`.
+    Bgp,
+    /// `to ospf`.
+    Ospf,
+    /// `to ospfv3`.
+    Ospfv3,
+}
+
 /// Clap-facing mirror of the `spanning-tree mode` values the e2e lab uses.
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub enum StpModeArg {
@@ -472,6 +483,12 @@ pub struct Args {
     /// rule and honours its policy/instance flags.
     #[arg(long)]
     pub redistribute_bgp_to_ospfv3: bool,
+
+    /// `redistribute from connected to <target>` on `--routing-table`; replaces
+    /// the static rule of that target (one rule per target). Needs no
+    /// `--static-route`; honours the policy/metric flags of the target.
+    #[arg(long, value_enum)]
+    pub redistribute_connected: Option<ConnectedTarget>,
 
     /// Route tag (`Redistribute.tag`) of every redistribute rule this
     /// invocation sets, static ones included; unset = the rule default.
@@ -1208,6 +1225,11 @@ pub struct Args {
     #[arg(long = "switching-profile-member")]
     pub switching_profile_members: Vec<String>,
 
+    /// `VLAN[:ETHERNET_TAG]`: an inner VLAN (Q-in-VNI, #1567) set on every
+    /// `--switching-profile-member` this run adds. Repeatable.
+    #[arg(long = "inner-vlan")]
+    pub inner_vlans: Vec<String>,
+
     /// If set, clears `--interface`'s switching-profile assignment
     /// instead of setting one. Mutually exclusive with
     /// `--switching-profile`.
@@ -1748,6 +1770,10 @@ pub struct Args {
     /// (`OspfAreaOp::SetStubDefaultCost`); `0` clears it.
     #[arg(long, requires = "ospf_area")]
     pub ospf_stub_default_cost: Option<u16>,
+    /// Seconds of the NSSA translator hold-down on `--ospf-area`
+    /// (`OspfAreaOp::SetNssaTranslatorHoldDown`); `0` translates at once.
+    #[arg(long, requires = "ospf_area")]
+    pub ospf_nssa_translator_hold_down: Option<u16>,
     /// `<cidr>[:not-advertise]`: an RFC 2328 §3.5 range on `--ospf-area`
     /// (`OspfAreaOp::SetRange`, upserted).
     #[arg(long, requires = "ospf_area")]
@@ -1923,6 +1949,10 @@ pub struct Args {
     /// (`Ospfv3AreaOp::SetStubDefaultCost`); `0` clears it.
     #[arg(long, requires = "ospfv3_area")]
     pub ospfv3_stub_default_cost: Option<u16>,
+    /// Seconds of the NSSA translator hold-down on `--ospfv3-area`
+    /// (`Ospfv3AreaOp::SetNssaTranslatorHoldDown`); `0` translates at once.
+    #[arg(long, requires = "ospfv3_area")]
+    pub ospfv3_nssa_translator_hold_down: Option<u16>,
     /// `<cidr>[:not-advertise]`: an RFC 5340 §4.4.3.3 range on `--ospfv3-area`
     /// (`Ospfv3AreaOp::SetRange`, upserted).
     #[arg(long, requires = "ospfv3_area")]
@@ -3583,8 +3613,53 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
             bail!("{what} are mutually exclusive (one rule per target)");
         }
     }
+    if let Some(c) = args.redistribute_connected {
+        let (clash, to, policy) = match c {
+            ConnectedTarget::Bgp => (
+                args.redistribute || args.redistribute_ospf_to_bgp,
+                RedistributeTarget::Bgp,
+                args.redistribute_policy.clone(),
+            ),
+            ConnectedTarget::Ospf => (
+                args.redistribute_to_ospf || args.redistribute_bgp_to_ospf,
+                RedistributeTarget::Ospf,
+                args.redistribute_to_ospf_policy.clone(),
+            ),
+            ConnectedTarget::Ospfv3 => (
+                args.redistribute_to_ospfv3 || args.redistribute_bgp_to_ospfv3,
+                RedistributeTarget::Ospfv3,
+                args.redistribute_to_ospfv3_policy.clone(),
+            ),
+        };
+        if clash {
+            bail!(
+                "--redistribute-connected and another rule flag for the same target are \
+                 mutually exclusive (one rule per target; connected replaces static)"
+            );
+        }
+        let ospf = c == ConnectedTarget::Ospf;
+        ops.push(ConfigOp::RoutingTable(RoutingTableOp::SetRedistribute {
+            name: args.routing_table.clone(),
+            redistribute: Redistribute {
+                tag: args.redistribute_tag,
+                instance: (c == ConnectedTarget::Ospfv3)
+                    .then(|| args.redistribute_to_ospfv3_instance.clone())
+                    .flatten(),
+                from: RedistributeSource::Connected,
+                to,
+                policy,
+                metric: if ospf { args.redistribute_metric } else { None },
+                metric_type: if ospf {
+                    args.redistribute_metric_type
+                } else {
+                    None
+                },
+            },
+        }));
+    }
     if args.redistribute_tag.is_some()
-        && !(args.redistribute
+        && !(args.redistribute_connected.is_some()
+            || args.redistribute
             || args.redistribute_to_ospf
             || args.redistribute_to_ospfv3
             || args.redistribute_ospf_to_bgp
@@ -3638,6 +3713,7 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
     if (args.redistribute_metric.is_some() || args.redistribute_metric_type.is_some())
         && !args.redistribute_to_ospf
         && !args.redistribute_bgp_to_ospf
+        && args.redistribute_connected != Some(ConnectedTarget::Ospf)
     {
         bail!(
             "--redistribute-metric/--redistribute-metric-type require --redistribute-to-ospf \
@@ -4362,6 +4438,21 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
                 broadcast_domain: domain.to_string(),
                 tag,
             }));
+            for iv in &args.inner_vlans {
+                let (vlan, ethernet_tag) = match iv.split_once(':') {
+                    Some((v, t)) => (v, Some(t)),
+                    None => (iv.as_str(), None),
+                };
+                let bad = || format!("--inner-vlan {iv} must be VLAN[:ETHERNET_TAG]");
+                ops.push(ConfigOp::SwitchingProfile(
+                    SwitchingProfileOp::SetInnerVlan {
+                        name: profile.clone(),
+                        broadcast_domain: domain.to_string(),
+                        vlan: vlan.parse().with_context(bad)?,
+                        ethernet_tag: ethernet_tag.map(str::parse).transpose().with_context(bad)?,
+                    },
+                ));
+            }
         }
         ops.push(ConfigOp::Interface(InterfaceOp::SetSwitchingProfile {
             name: link.clone(),
@@ -5077,6 +5168,13 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
                 cost: (cost != 0).then_some(cost),
             }));
         }
+        if let Some(seconds) = args.ospf_nssa_translator_hold_down {
+            ops.push(ConfigOp::OspfArea(OspfAreaOp::SetNssaTranslatorHoldDown {
+                instance: instance.clone(),
+                area_id,
+                seconds: Some(seconds),
+            }));
+        }
         if let Some(spec) = &args.ospf_area_range {
             let (cidr, not_advertise) = match spec.strip_suffix(":not-advertise") {
                 Some(cidr) => (cidr, true),
@@ -5285,6 +5383,11 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
         ));
     }
 
+    if args.ospfv3_instance.is_none()
+        && (args.ospfv3_extended_lsa || args.ospfv3_extended_lsa_sparse)
+    {
+        bail!("--ospfv3-extended-lsa and --ospfv3-extended-lsa-sparse require --ospfv3-instance");
+    }
     if let Some(name) = args.ospfv3_instance.clone() {
         let router_id = args
             .ospfv3_router_id
@@ -5431,6 +5534,15 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
                 area_id,
                 cost: (cost != 0).then_some(cost),
             }));
+        }
+        if let Some(seconds) = args.ospfv3_nssa_translator_hold_down {
+            ops.push(ConfigOp::Ospfv3Area(
+                Ospfv3AreaOp::SetNssaTranslatorHoldDown {
+                    instance: instance.clone(),
+                    area_id,
+                    seconds: Some(seconds),
+                },
+            ));
         }
         if let Some(spec) = &args.ospfv3_area_range {
             let (cidr, not_advertise) = match spec.strip_suffix(":not-advertise") {
@@ -6133,6 +6245,46 @@ mod tests {
     }
 
     #[test]
+    fn nssa_translator_hold_down_flags() {
+        let set = ops(&[
+            "--ospf-instance",
+            "o",
+            "--ospf-router-id",
+            "1.1.1.1",
+            "--ospf-area",
+            "0.0.0.1",
+            "--ospf-nssa-translator-hold-down",
+            "0",
+            "--ospfv3-instance",
+            "o",
+            "--ospfv3-router-id",
+            "1.1.1.1",
+            "--ospfv3-area",
+            "0.0.0.1",
+            "--ospfv3-nssa-translator-hold-down",
+            "7",
+        ])
+        .unwrap();
+        let area_id: Ipv4Addr = "0.0.0.1".parse().unwrap();
+        has(
+            &set,
+            &ConfigOp::OspfArea(OspfAreaOp::SetNssaTranslatorHoldDown {
+                instance: "o".into(),
+                area_id,
+                seconds: Some(0),
+            }),
+        );
+        has(
+            &set,
+            &ConfigOp::Ospfv3Area(Ospfv3AreaOp::SetNssaTranslatorHoldDown {
+                instance: "o".into(),
+                area_id,
+                seconds: Some(7),
+            }),
+        );
+    }
+
+    #[test]
     fn ospfv3_area_type_and_stub_default_cost_flags() {
         let set = ops(&[
             "--ospfv3-instance",
@@ -6777,6 +6929,7 @@ mod tests {
         ]
         .concat())
         .contains("mutually exclusive"));
+        assert!(err(&["--ospfv3-extended-lsa"]).contains("require --ospfv3-instance"));
     }
 
     #[test]
@@ -6953,6 +7106,30 @@ mod tests {
             &o,
             &rule(RedistributeSource::Bgp, RedistributeTarget::Ospfv3, None),
         );
+        let o = ops(&["--redistribute-connected", "bgp"]).unwrap();
+        has(
+            &o,
+            &rule(RedistributeSource::Connected, RedistributeTarget::Bgp, None),
+        );
+        let o = ops(&["--redistribute-connected", "ospfv3"]).unwrap();
+        has(
+            &o,
+            &rule(
+                RedistributeSource::Connected,
+                RedistributeTarget::Ospfv3,
+                None,
+            ),
+        );
+        assert!(err(&[
+            "--static-route",
+            "198.51.100.0/24",
+            "--static-gateway",
+            "10.0.0.1",
+            "--redistribute",
+            "--redistribute-connected",
+            "bgp"
+        ])
+        .contains("mutually exclusive"));
         assert!(err(&["--redistribute-tag", "7"]).contains("--redistribute*"));
         assert!(err(&[
             "--static-route",
@@ -8081,6 +8258,46 @@ mod tests {
         apply_bfd(&args, &mut cfg);
         assert_eq!(cfg.broadcast_domains[0].stp_priority, Some(4096));
         assert_eq!(cfg.switching_profiles[0].members[0].stp_cost, Some(100_000));
+    }
+
+    #[test]
+    fn inner_vlan_flag_builds_set_ops() {
+        let args = parse(&[
+            "--interface",
+            "eth1",
+            "--switching-profile",
+            "sp",
+            "--switching-profile-member",
+            "bd1:untagged",
+            "--inner-vlan",
+            "100",
+            "--inner-vlan",
+            "200:1200",
+        ]);
+        let ops = build_ops(&args).unwrap();
+        let sets: Vec<_> = ops
+            .iter()
+            .filter_map(|o| match o {
+                ConfigOp::SwitchingProfile(SwitchingProfileOp::SetInnerVlan {
+                    vlan,
+                    ethernet_tag,
+                    ..
+                }) => Some((*vlan, *ethernet_tag)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sets, [(100, None), (200, Some(1200))]);
+        let bad = parse(&[
+            "--interface",
+            "eth1",
+            "--switching-profile",
+            "sp",
+            "--switching-profile-member",
+            "bd1:untagged",
+            "--inner-vlan",
+            "x",
+        ]);
+        assert!(build_ops(&bad).is_err());
     }
 
     // ---- coverage of the flag families the tests above never mention (#345) ----

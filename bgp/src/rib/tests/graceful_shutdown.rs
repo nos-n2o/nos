@@ -249,6 +249,7 @@ fn evpn_route() -> nos_proto::EvpnRoute {
         key: nos_proto::EvpnKey::Mac {
             rd: [0, 0, 0xfd, 0xe8, 0, 0, 0, 1],
             mac: [0, 0, 0, 0, 0, 1],
+            tag: 0,
         },
         vni: 10100,
         next_hop: addr("192.0.2.9"),

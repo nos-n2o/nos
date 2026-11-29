@@ -714,6 +714,30 @@ mod tests {
     }
 
     #[test]
+    fn set_redistribute_connected_replaces_static_of_same_target() {
+        use crate::schema::RedistributeSource;
+
+        let mut cfg = Config {
+            routing_tables: vec![table("rt1")],
+            ..Default::default()
+        };
+        for from in [RedistributeSource::Static, RedistributeSource::Connected] {
+            RoutingTableOp::SetRedistribute {
+                name: "rt1".to_string(),
+                redistribute: Redistribute {
+                    from,
+                    ..Default::default()
+                },
+            }
+            .apply(&mut cfg)
+            .unwrap();
+        }
+        let rules = &cfg.routing_tables[0].redistribute;
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].from, RedistributeSource::Connected);
+    }
+
+    #[test]
     fn set_bgp_instance_missing_table_errors() {
         let mut cfg = Config::default();
         let err = RoutingTableOp::SetBgpInstance {

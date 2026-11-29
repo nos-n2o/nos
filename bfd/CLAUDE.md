@@ -14,7 +14,7 @@ The pure core (#296) plus the single system-wide daemon `nos-bfdd` (#297), a fix
 | `server` | `--listen-socket`: `Register` streams `BfdEvent::State`, `GetSessions` replies once |
 | `echo` | Echo packet build/parse (IP + UDP 3785, TTL 255, source = destination) |
 | `micro` | RFC 7130 IP/UDP 6784 frame build/parse (pure), 802.1p tag-0 untagging |
-| `micro_sessions` | `wanted(&Config)` (one session per aggregate member), `Micro::apply`, `UpSets` (push-on-change), config follow loop |
+| `micro_sessions` | `wanted(&Config, &LacpSets)`, `Micro::apply`, `UpSets` (push-on-change), config follow loop |
 | `interface_client` | The `PushBfdMembers` connection to `nos-interfaced` (cached, resent on reconnect); config/watchdog clients come from `nos-daemon` |
 | `neigh` | The neighbour's MAC from rtnetlink (read-only) |
 | `sbfd` | RFC 7880 Seamless BFD, pure: `reflect` (the stateless reflector's decision) and `Initiator` (Figure 4), `run` its task |

@@ -194,3 +194,52 @@ fn export_policy_sees_destination_roles() {
         );
     }
 }
+
+/// #1560: the stamp from `nos-ribd` is the originated route's local tag; a
+/// policy reads it and may change it; no stamp, no tag.
+#[test]
+fn redistributed_tag_is_stamped_read_and_overridable() {
+    let p = prefix("10.9.0.0/24");
+    let route = |tag| nos_proto::RedistributedRoute {
+        prefix: p,
+        gateway: addr("10.0.0.1"),
+        tag,
+    };
+    let tag_of = |rib: &BgpRib| rib.loc_rib.get(&p).and_then(|r| r.tag);
+    let mut rib = new_rib(65000);
+    rib.apply_redistribute_update(RedistributeUpdate::Full(vec![route(None)]));
+    assert_eq!(tag_of(&rib), None);
+    rib.apply_redistribute_update(RedistributeUpdate::Full(vec![route(Some(7))]));
+    assert_eq!(tag_of(&rib), Some(7));
+    rib.set_redistribute_policy(compiled(&cond("this.bgp.tag == 7")));
+    assert_eq!(tag_of(&rib), Some(7));
+    rib.set_redistribute_policy(compiled("set this.bgp.tag = 9\naccept\n"));
+    assert_eq!(tag_of(&rib), Some(9));
+    rib.set_redistribute_policy(compiled(&cond("this.bgp.tag == 8")));
+    assert_eq!(tag_of(&rib), None);
+}
+
+/// #1561: an import policy's local tag reaches the `nos-ribd` push, and is
+/// absent from a route the policy did not tag.
+#[test]
+fn import_tag_is_pushed_to_ribd() {
+    let src = addr("10.0.0.1");
+    let mut rib = new_rib(65000);
+    rib.set_peer_asn(src, 65001);
+    register_peer(&mut rib, src, false, addr("10.0.0.9"));
+    let policy = compiled(
+        "if this.prefix == 198.51.100.0/24:\n    set this.bgp.tag = 7\n    accept\nelse:\n    accept\n",
+    );
+    for p in ["198.51.100.0/24", "203.0.113.0/24"] {
+        rib.handle_update(
+            src,
+            false,
+            v4("1.1.1.1"),
+            &ebgp_update(vec![p], vec![65001], "192.0.2.1"),
+            &policy,
+        );
+    }
+    let (_, routes) = rib.push_snapshot();
+    assert_eq!(routes[&prefix("198.51.100.0/24")].5, Some(7));
+    assert_eq!(routes[&prefix("203.0.113.0/24")].5, None);
+}

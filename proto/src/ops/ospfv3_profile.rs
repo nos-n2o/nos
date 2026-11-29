@@ -560,6 +560,7 @@ mod tests {
             area_type: crate::schema::OspfAreaType::Normal,
             stub_default_cost: None,
             nssa_translate_always: false,
+            nssa_translator_hold_down: None,
             nssa_default_originate: false,
             virtual_links: Vec::new(),
         }

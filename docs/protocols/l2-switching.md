@@ -127,6 +127,22 @@ On an existing domain, the address list and the routing table are reachable on t
 
 `delete broadcast domain users` removes the domain and its bridge. A switching profile that still names the domain makes the commit fail (`switching_profiles[0].members[0].broadcast_domain: referenced broadcast domain does not exist`), so remove it from the profiles first.
 
+### Carry customer VLANs inside one domain (QinVNI)
+
+A member can list inner VLANs: the domain then bundles those customer VLANs in one VNI (RFC 7432 section 6.3, VLAN-aware bundle). Each VLAN has an EVPN Ethernet Tag, by default the VLAN id.
+
+```
+router-a(qinvni)> set switching-profile sp1 broadcast-domain bd1 inner-vlan 100
+router-a(qinvni)> set switching-profile sp1 broadcast-domain bd1 inner-vlan 200 ethernet-tag 1200
+router-a(qinvni)> commit
+```
+
+- The domain needs a `vni` and no `address`.
+- Either every member of the domain lists inner VLANs or none does.
+- One VLAN maps to one Ethernet Tag, and one tag to one VLAN, across all profiles: v1 has no VLAN translation between sites.
+- Tag range: 1 to 4294967294 (4294967295 is reserved for per-ES routes).
+- This is schema only. Nothing consumes `inner-vlan` yet (data plane: #1569); the EVPN route keys carry a `tag` field that is always 0.
+
 ### Untagged members and subinterfaces
 
 An `untagged` member bridges the interface itself, without a VLAN header. It uses tag 0, the same tag as the untagged subinterface `eth0.0`, so the two cannot coexist on one interface. On router-a, whose `eth0.0` is routed:

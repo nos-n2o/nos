@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::schema::{Config, SwitchingProfile, SwitchingProfileMember, VlanTag};
+use crate::schema::{Config, InnerVlan, SwitchingProfile, SwitchingProfileMember, VlanTag};
 
 use super::OpError;
 
@@ -41,6 +41,26 @@ pub enum SwitchingProfileOp {
         /// Name of the switching profile this op targets.
         name: String,
     },
+    /// Upserts inner VLAN `vlan` on an existing member (Q-in-VNI).
+    SetInnerVlan {
+        /// Name of the switching profile this op targets.
+        name: String,
+        /// Name of the member broadcast domain.
+        broadcast_domain: String,
+        /// Inner dot1q VLAN id.
+        vlan: u16,
+        /// Ethernet Tag ID; `None`: the VLAN id.
+        ethernet_tag: Option<u32>,
+    },
+    /// Removes inner VLAN `vlan` from a member.
+    RemoveInnerVlan {
+        /// Name of the switching profile this op targets.
+        name: String,
+        /// Name of the member broadcast domain.
+        broadcast_domain: String,
+        /// Inner dot1q VLAN id.
+        vlan: u16,
+    },
 }
 
 impl SwitchingProfileOp {
@@ -73,6 +93,7 @@ impl SwitchingProfileOp {
                         tag: *tag,
                         stp_cost: None,
                         stp_priority: None,
+                        inner_vlans: Vec::new(),
                     }),
                 }
                 Ok(())
@@ -94,6 +115,39 @@ impl SwitchingProfileOp {
                 }
                 Ok(())
             }
+            SwitchingProfileOp::SetInnerVlan {
+                name,
+                broadcast_domain,
+                vlan,
+                ethernet_tag,
+            } => {
+                let member = find_member_mut(config, name, broadcast_domain)?;
+                match member.inner_vlans.iter_mut().find(|i| i.vlan == *vlan) {
+                    Some(i) => i.ethernet_tag = *ethernet_tag,
+                    None => member.inner_vlans.push(InnerVlan {
+                        vlan: *vlan,
+                        ethernet_tag: *ethernet_tag,
+                    }),
+                }
+                Ok(())
+            }
+            SwitchingProfileOp::RemoveInnerVlan {
+                name,
+                broadcast_domain,
+                vlan,
+            } => {
+                let member = find_member_mut(config, name, broadcast_domain)?;
+                let before = member.inner_vlans.len();
+                member.inner_vlans.retain(|i| i.vlan != *vlan);
+                if member.inner_vlans.len() == before {
+                    return Err(OpError::InnerVlanNotFound {
+                        name: name.clone(),
+                        broadcast_domain: broadcast_domain.clone(),
+                        vlan: *vlan,
+                    });
+                }
+                Ok(())
+            }
             SwitchingProfileOp::Delete { name } => {
                 let before = config.switching_profiles.len();
                 config.switching_profiles.retain(|p| &p.name != name);
@@ -104,6 +158,21 @@ impl SwitchingProfileOp {
             }
         }
     }
+}
+
+fn find_member_mut<'a>(
+    config: &'a mut Config,
+    name: &str,
+    broadcast_domain: &str,
+) -> Result<&'a mut SwitchingProfileMember, OpError> {
+    find_profile_mut(config, name)?
+        .members
+        .iter_mut()
+        .find(|m| m.broadcast_domain == broadcast_domain)
+        .ok_or_else(|| OpError::SwitchingProfileMemberNotFound {
+            name: name.to_string(),
+            broadcast_domain: broadcast_domain.to_string(),
+        })
 }
 
 fn find_profile_mut<'a>(
@@ -250,6 +319,49 @@ mod tests {
             err,
             OpError::SwitchingProfileMemberNotFound { name, broadcast_domain }
             if name == "sp1" && broadcast_domain == "bd1"
+        ));
+    }
+
+    #[test]
+    fn inner_vlan_set_replace_remove() {
+        let mut cfg = Config::default();
+        let ops = |op: SwitchingProfileOp, cfg: &mut Config| op.apply(cfg);
+        let set = |tag| SwitchingProfileOp::SetInnerVlan {
+            name: "sp1".into(),
+            broadcast_domain: "bd1".into(),
+            vlan: 100,
+            ethernet_tag: tag,
+        };
+        let rm = SwitchingProfileOp::RemoveInnerVlan {
+            name: "sp1".into(),
+            broadcast_domain: "bd1".into(),
+            vlan: 100,
+        };
+        // No profile, then no member.
+        assert!(ops(set(None), &mut cfg).is_err());
+        cfg.switching_profiles = vec![profile("sp1", vec![])];
+        assert!(matches!(
+            ops(set(None), &mut cfg),
+            Err(OpError::SwitchingProfileMemberNotFound { .. })
+        ));
+        cfg.switching_profiles[0].members = vec![SwitchingProfileMember {
+            broadcast_domain: "bd1".into(),
+            ..Default::default()
+        }];
+        ops(set(None), &mut cfg).unwrap();
+        ops(set(Some(1100)), &mut cfg).unwrap();
+        assert_eq!(
+            cfg.switching_profiles[0].members[0].inner_vlans,
+            [InnerVlan {
+                vlan: 100,
+                ethernet_tag: Some(1100)
+            }]
+        );
+        ops(rm.clone(), &mut cfg).unwrap();
+        assert_eq!(cfg.switching_profiles[0].members[0].inner_vlans, []);
+        assert!(matches!(
+            ops(rm, &mut cfg),
+            Err(OpError::InnerVlanNotFound { vlan: 100, .. })
         ));
     }
 

@@ -147,6 +147,7 @@ impl RouteEntry {
             backup_interface_id: None,
             area: Ipv4Addr::UNSPECIFIED,
             egress,
+            tag: None,
         }
     }
 }
@@ -184,6 +185,7 @@ impl RouteEntry {
             backup_interface_id: None,
             area: Ipv4Addr::UNSPECIFIED,
             egress: Vertex::Router(Ipv4Addr::UNSPECIFIED),
+            tag: None,
         }
     }
 
@@ -257,6 +259,9 @@ pub struct RouteEntry {
     /// The vertex this prefix hangs off — what the loop-free test is
     /// evaluated against, since the prefix metric cancels out of it.
     egress: Vertex,
+    /// Route tag of the winning AS-External-LSA (T bit, RFC 5340 A.4.7);
+    /// `None` without one and for intra/inter-area routes (#1561).
+    pub tag: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -715,6 +720,20 @@ pub fn nssa_translator(root: Ipv4Addr, lsas: &[std::sync::Arc<Lsa>], always: boo
             && (r.flags & lsa::ROUTER_FLAG_NT != 0 || id > root)
             && dist.contains_key(&Vertex::Router(id))
     })
+}
+
+/// Whether every router in `ids` (the `Full` neighbors of an NSSA's links) is
+/// reachable in `lsas`. A neighbor that is `Full` but not yet reachable has
+/// not had its new Router-LSA flooded to us (`MinLSArrival` plus a
+/// retransmission can take ~10 s), so its B-bit may still be missing (#1642).
+pub fn all_reachable(root: Ipv4Addr, lsas: &[std::sync::Arc<Lsa>], ids: &[Ipv4Addr]) -> bool {
+    if ids.is_empty() {
+        return true;
+    }
+    let live = live_lsas(lsas);
+    let (routers, networks, _) = routers_networks_links(&live);
+    let (dist, _) = run_dijkstra(root, &routers, &networks, None, &Context::default());
+    ids.iter().all(|id| dist.contains_key(&Vertex::Router(*id)))
 }
 
 /// RFC 3101 §3.2: what an elected translator turns into AS-External-LSAs
@@ -1368,7 +1387,8 @@ fn collect_external_route(
         } else {
             PathClass::External1
         };
-        let route = route_via(e.prefix, via, e.metric, egress).classed(class, e.metric);
+        let mut route = route_via(e.prefix, via, e.metric, egress).classed(class, e.metric);
+        route.tag = e.route_tag.filter(|&t| t != 0);
         insert_best(out, prefix_key(e.prefix), route);
     }
 }
@@ -1680,6 +1700,30 @@ mod tests {
         );
     }
 
+    /// #1561: the route tag of the winning external LSA (T bit) is the
+    /// route's tag; absent or 0 means none, and intra-area routes have none.
+    #[test]
+    fn external_route_tag_is_extracted() {
+        let r2 = router_id(2);
+        let t = lsa::LSA_TYPE_AS_EXTERNAL;
+        for (tag, want) in [(None, None), (Some(0), None), (Some(7), Some(7))] {
+            let mut lsas = two_asbrs();
+            let mut l = (*ext_lsa(t, r2, "2001:db8:e::/48", true, 20, 0, None)).clone();
+            if let LsaBody::AsExternal(e) = &mut l.body {
+                e.route_tag = tag;
+            }
+            lsas.push(Arc::new(l));
+            let routes = compute(router_id(1), &lsas);
+            let r = routes
+                .iter()
+                .find(|r| r.prefix.to_string() == "2001:db8:e::/48")
+                .unwrap();
+            assert_eq!(r.tag, want);
+        }
+        let routes = compute(router_id(1), &two_asbrs());
+        assert!(routes.iter().all(|r| r.tag.is_none()));
+    }
+
     /// RFC 3101: an NSSA-LSA is an external route inside the NSSA (class
     /// N1/N2 = E1/E2), and only a P-bit one with a forwarding address from a
     /// reachable ASBR is translated, with the P-bit cleared.
@@ -1769,6 +1813,10 @@ mod tests {
         let two = lsas(lsa::ROUTER_FLAG_B, lsa::ROUTER_FLAG_B | lsa::ROUTER_FLAG_NT);
         assert!(!nssa_translator(low, &two, false));
         assert!(nssa_translator(high, &two, false));
+        // #1642: a Full neighbor still unreachable is not settled.
+        assert!(all_reachable(low, &two, &[]));
+        assert!(all_reachable(low, &two, &[high]));
+        assert!(!all_reachable(low, &two, &[high, far]));
         // Always beats a higher ID; Nt on the lower one beats the higher ID.
         assert!(nssa_translator(low, &two, true));
         let nt_low = vec![

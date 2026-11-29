@@ -1851,6 +1851,18 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
                 "Stop originating it.",
             ),
         ),
+        Topic::OspfAreaNssaTranslatorHoldDown => (
+            "Delay a new NSSA translator election win before translating.",
+            concat!(
+                "Sets nssa-translator-hold-down (0-300 seconds, default 5): a border router \
+             that newly wins the NSSA translator election waits this long, still winning, \
+             before it turns Type-7s into Type-5s. This avoids a short win that is lost as \
+             soon as the other border router's Router-LSA arrives. The wait also holds while an NSSA link is still forming adjacencies or waiting for its DR election, or a Full neighbor is not yet reachable. 0 translates at once; \
+             nssa-translate-always skips the wait. Only allowed on an NSSA.",
+                " ",
+                "Go back to 5 seconds.",
+            ),
+        ),
         Topic::OspfAreaRangeAdvertise => (
             "Hide every prefix an OSPF area range covers from the other areas.",
             concat!(
@@ -2323,6 +2335,14 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
         Topic::SwitchingProfileMemberStpCost => (
             "Set the spanning-tree port cost.",
             "1 to 200000000, for the ports using this membership. Unset: automatic.",
+        ),
+        Topic::SwitchingProfileMemberInnerVlan => (
+            "Carry an inner (customer) VLAN of the domain inside its VNI.",
+            "1 to 4094 (QinVNI, RFC 7432 section 6.3 VLAN-aware bundle). The domain needs a `vni` and no `address`, and every member of it must list inner VLANs. A VLAN maps to one Ethernet Tag across all profiles. Inert until `nos-interfaced` consumes it.",
+        ),
+        Topic::SwitchingProfileMemberInnerVlanEthernetTag => (
+            "Set the EVPN Ethernet Tag ID of the inner VLAN.",
+            "1 to 4294967294. Unset: the VLAN id. Peers must use the same tag for the same customer VLAN.",
         ),
         Topic::SwitchingProfileMemberStpPriority => (
             "Set the spanning-tree port priority.",

@@ -11,6 +11,7 @@ pub fn allowed(role: Role, req: &BfdRequest) -> bool {
         BfdRequest::GetSessions { .. } | BfdRequest::GetReflector => {
             matches!(role, Role::User | Role::Restd)
         }
+        BfdRequest::PushLacpMembers { .. } => matches!(role, Role::Lacpd),
     }
 }
 
@@ -50,6 +51,13 @@ mod tests {
                 &[Role::User, Role::Restd][..],
             ),
             (BfdRequest::GetReflector, &[Role::User, Role::Restd][..]),
+            (
+                BfdRequest::PushLacpMembers {
+                    aggregate: "bond0".into(),
+                    members: vec![],
+                },
+                &[Role::Lacpd][..],
+            ),
         ];
         for (req, ok) in &reqs {
             for role in Role::ALL {

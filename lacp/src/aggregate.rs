@@ -493,6 +493,10 @@ impl AggregateManager {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Want {
     members: Vec<String>,
+    /// RFC 7130 §3: the links LACP wants micro-BFD probes on (Distributing,
+    /// and with max-links Standby), before the `min-links` gate: the
+    /// sessions are what refill a bond that gate emptied.
+    bfd_members: Vec<String>,
     conversations: Vec<LacpLinkConversations>,
     discard_wrong: bool,
 }
@@ -594,6 +598,7 @@ async fn selection_loop(
 
         let mut active_members = active_set(&snapshot, &selected);
         active_members.sort();
+        let bfd_members = active_members.clone();
 
         // v2 (802.1AX 6.6): the advert (algorithm, admin-map digest) is config
         // only; the vector, `Link_Number` adoption and the agreement flags come
@@ -758,6 +763,7 @@ async fn selection_loop(
         };
         let want = Want {
             members: active_members,
+            bfd_members,
             conversations,
             discard_wrong,
         };
@@ -792,6 +798,17 @@ async fn push(
             aggregate: aggregate.to_string(),
             active_members: want.members.clone(),
         });
+        if push_tx.send(msg).await.is_err() {
+            warn!(aggregate = %aggregate, "lacp interface_client channel closed, stopping selection loop");
+            return false;
+        }
+    }
+    if last.is_none_or(|l| l.bfd_members != want.bfd_members) {
+        info!(aggregate = %aggregate, members = ?want.bfd_members, "lacp bfd members pushed");
+        let msg = LacpPush::BfdMembers {
+            aggregate: aggregate.to_string(),
+            members: want.bfd_members.clone(),
+        };
         if push_tx.send(msg).await.is_err() {
             warn!(aggregate = %aggregate, "lacp interface_client channel closed, stopping selection loop");
             return false;
@@ -1029,6 +1046,45 @@ mod tests {
             }
         }
         None
+    }
+
+    /// A min-links shortfall empties the bond but LACP still lists the
+    /// Distributing link for micro-BFD (RFC 7130 §3): its session refills it.
+    #[tokio::test(start_paused = true)]
+    async fn bfd_members_ignore_the_min_links_gate() {
+        let observations = Arc::new(Mutex::new(HashMap::new()));
+        let changed = Arc::new(Notify::new());
+        let (tx, mut rx) = mpsc::channel(8);
+        tokio::spawn(selection_loop(
+            "bond1".into(),
+            observations.clone(),
+            changed.clone(),
+            Arc::new(Mutex::new(HashMap::new())),
+            Arc::new(Mutex::new(HashMap::new())),
+            Arc::new(AtomicU16::new(2)),
+            Arc::default(),
+            V2Shared::new(),
+            tx,
+            Arc::default(),
+            Arc::default(),
+            watch::channel(LinkTable::default()).1,
+        ));
+        observations
+            .lock()
+            .unwrap()
+            .insert("eth1".into(), obs(true));
+        changed.notify_one();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let (mut bfd, mut members) = (None, None);
+        while let Ok(m) = rx.try_recv() {
+            match m {
+                LacpPush::BfdMembers { members, .. } => bfd = Some(members),
+                LacpPush::Members(m) => members = Some(m.active_members),
+                LacpPush::Conversations(_) => {}
+            }
+        }
+        assert_eq!(bfd, Some(vec!["eth1".to_string()]));
+        assert_eq!(members, Some(vec![]));
     }
 
     #[tokio::test(start_paused = true)]

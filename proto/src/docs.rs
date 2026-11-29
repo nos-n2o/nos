@@ -483,6 +483,8 @@ topics! {
     OspfAreaNssaTranslateAlways,
     /// `OspfArea.nssa_default_originate`
     OspfAreaNssaDefaultOriginate,
+    /// `OspfArea.nssa_translator_hold_down`
+    OspfAreaNssaTranslatorHoldDown,
     /// `BgpPeerGroup.announce_rpki_state`
     BgpPeerGroupAnnounceRpkiState,
     /// `BgpInstance.maximum_paths`
@@ -723,6 +725,10 @@ topics! {
     SwitchingProfileMemberStpCost,
     /// `SwitchingProfileMember.stp_priority`
     SwitchingProfileMemberStpPriority,
+    /// `SwitchingProfileMember.inner_vlans`
+    SwitchingProfileMemberInnerVlan,
+    /// `InnerVlan.ethernet_tag`
+    SwitchingProfileMemberInnerVlanEthernetTag,
     /// `Interface.flowspec` (also `Subinterface`/`PortAggregate`)
     InterfaceFlowspec,
     /// `BgpPeerGroup.soft_reconfiguration_inbound`

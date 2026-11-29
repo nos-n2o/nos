@@ -11,6 +11,7 @@ mod drivers;
 mod ospf;
 mod pam;
 mod pki;
+mod redistribute;
 mod restconf;
 mod ssh;
 
@@ -64,6 +65,8 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "route-server" => bgp::route_server(w).await,
         "bgp-multipath" => bgp::bgp_multipath(w).await,
         "bgp-route-tag" => bgp::bgp_route_tag(w).await,
+        "redistribute-ospf-bgp" => redistribute::redistribute_ospf_bgp(w).await,
+        "redistribute-loop" => redistribute::redistribute_loop(w).await,
         "as4" => bgp::as4(w).await,
         "malformed-update" => bgp::malformed_update(w).await,
         "unknown-attribute" => bgp::unknown_attribute(w).await,
@@ -111,6 +114,7 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "port-aggregate" => drivers::port_aggregate(w).await,
         "lacp" => drivers::lacp(w).await,
         "micro-bfd" => drivers::micro_bfd(w).await,
+        "micro-bfd-lacp" => drivers::micro_bfd_lacp(w).await,
         "lldp" => drivers::lldp(w).await,
         "radv" => drivers::radv(w).await,
         "l2-socket-race" => drivers::l2_socket_race(w).await,
@@ -254,6 +258,7 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "port-aggregate",
             "lacp",
             "micro-bfd",
+            "micro-bfd-lacp",
             "lldp",
             "radv",
             "l2-socket-race",
@@ -368,6 +373,8 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
         "multi" => &[
             "as4",
             "bgp-route-tag",
+            "redistribute-ospf-bgp",
+            "redistribute-loop",
             "malformed-update",
             "unknown-attribute",
             "maximum-prefix",
@@ -460,6 +467,7 @@ pub const ALL: &[&str] = &[
     "port-aggregate",
     "lacp",
     "micro-bfd",
+    "micro-bfd-lacp",
     "lldp",
     "radv",
     "l2-socket-race",
@@ -513,6 +521,8 @@ pub const ALL: &[&str] = &[
     "route-server",
     "bgp-multipath",
     "bgp-route-tag",
+    "redistribute-ospf-bgp",
+    "redistribute-loop",
     "bgp-gr-frr",
     "soft-reconfig-frr",
     "bgp-v6-over-v4",

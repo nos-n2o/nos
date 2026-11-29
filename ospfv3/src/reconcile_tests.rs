@@ -102,6 +102,7 @@ fn area(id: &str, profiles: Vec<Ospfv3Profile>) -> Ospfv3Area {
         area_type: nos_proto::OspfAreaType::Normal,
         stub_default_cost: None,
         nssa_translate_always: false,
+        nssa_translator_hold_down: None,
         nssa_default_originate: false,
         virtual_links: Vec::new(),
     }
@@ -418,6 +419,7 @@ async fn resync_nssa_area_marks_the_link_and_feeds_the_manager() {
     cfg.ospfv3_instances[0].areas = vec![Ospfv3Area {
         area_type: nos_proto::OspfAreaType::Nssa,
         nssa_translate_always: true,
+        nssa_translator_hold_down: None,
         ..area("0.0.0.1", vec![profile("p1")])
     }];
     let mut e = Env::ready(cfg);
@@ -431,6 +433,7 @@ async fn resync_nssa_area_marks_the_link_and_feeds_the_manager() {
             id,
             crate::link::NssaSettings {
                 translate_always: true,
+                translator_hold_down: nos_ospf_common::nssa::DEFAULT_HOLD_DOWN,
                 default_originate: false
             }
         )])

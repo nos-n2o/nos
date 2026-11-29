@@ -10,7 +10,7 @@ module nos-config {
   description
     "NOS configuration tree, generated from the nos-proto schema.";
 
-  revision 2026-12-19 {
+  revision 2026-12-22 {
     description "Generated.";
   }
 
@@ -637,6 +637,7 @@ module nos-config {
           enum "Static";
           enum "Ospf";
           enum "Bgp";
+          enum "Connected";
         }
         description "Redistribute this table's static routes into its BGP, OSPF or OSPFv3 instance.";
       }
@@ -1006,6 +1007,10 @@ module nos-config {
           }
         }
       }
+      leaf nssa_translator_hold_down {
+        type uint16;
+        description "Delay a new NSSA translator election win before translating.";
+      }
     }
     leaf graceful_restart_grace_period {
       type uint16;
@@ -1274,6 +1279,10 @@ module nos-config {
             description "Set (or replace) one of an OSPF profile's cryptographic auth keys.";
           }
         }
+      }
+      leaf nssa_translator_hold_down {
+        type uint16;
+        description "Delay a new NSSA translator election win before translating.";
       }
     }
     leaf extended_lsa {
@@ -1812,6 +1821,17 @@ module nos-config {
       leaf stp_priority {
         type uint8;
         description "Set the spanning-tree port priority.";
+      }
+      list inner_vlans {
+        key "vlan";
+        description "Carry an inner (customer) VLAN of the domain inside its VNI.";
+        leaf vlan {
+          type uint16;
+        }
+        leaf ethernet_tag {
+          type uint32;
+          description "Set the EVPN Ethernet Tag ID of the inner VLAN.";
+        }
       }
     }
   }

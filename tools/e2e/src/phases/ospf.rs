@@ -535,6 +535,32 @@ pub async fn asbr_phase(w: &mut World) -> anyhow::Result<()> {
     a.provision(&["--remove-static-route", ASBR_PREFIX_SPECIFIC])
         .await?;
 
+    // #1529: `from connected` feeds the loopback /32 as a Type-5, and the
+    // withdraw path flushes it again.
+    let lo = CONNECTED_LOOPBACK;
+    let lo_lsid = lo.split('/').next().unwrap_or_default();
+    let lo_lsa = format!("ospf lsa originated lsa_type=5 link_state_id={lo_lsid} ");
+    let (lo_orig, lo_route) = (a.count(&lo_lsa), b.count(&route_pat(lo)));
+    a.provision(&["--loopback-address", lo, "--redistribute-connected", "ospf"])
+        .await?;
+    a.wait_new(&lo_lsa, lo_orig, 60).await?;
+    b.wait_new(&route_pat(lo), lo_route, 60).await?;
+    expect_route(
+        b,
+        "/v1/ospf/routes",
+        lo,
+        WantRoute {
+            class: "external-1",
+            adv_router: OSPF_ROUTER_ID,
+            hops: 0,
+            e2_cost: None,
+        },
+    )
+    .await?;
+    a.provision(&["--clear-redistribute-to-ospf"]).await?;
+    b.wait_ospf_route_gone(lo, 3).await?;
+    a.provision(&["--loopback-remove-address", lo]).await?;
+
     // RFC 2328 §13.5 delayed acknowledgment: router-b acks the Type-5s it
     // installed through the 1 s delayed-ack tick (latency is `ospf-flood`'s).
     b.wait_new("ospf lsack sent.*delayed_ms=", 0, 30).await
@@ -2712,7 +2738,10 @@ pub async fn ospf_stub(w: &mut World) -> anyhow::Result<()> {
 /// router-b are its two ABRs and router-c is internal to it. Router-c
 /// redistributes a static route as a Type-7; router-b, the higher router-id,
 /// is the elected translator and floods the Type-5 into the backbone, which
-/// router-a learns over eth0.0. No Type-5 ever enters the NSSA.
+/// router-a learns over eth0.0. No Type-5 ever enters the NSSA, and router-a
+/// never originates one, not even a transient (#1642): the default 5 s
+/// `nssa-translator-hold-down` holds its early election win until router-b's
+/// B-bit Router-LSA arrives.
 pub async fn ospf_nssa(w: &mut World) -> anyhow::Result<()> {
     w.up(&[]).await?;
     w.start(C, None, &[]).await?;
@@ -2792,19 +2821,84 @@ pub async fn ospf_nssa(w: &mut World) -> anyhow::Result<()> {
     a.assert_quiet(a_type5, a_type5_0, 10).await?;
     quiet_settled(c, c_type5, c_type5_0).await?;
 
+    // #1642 part 2: hold-down 0 keeps the old behaviour reachable. Router-b
+    // turns its area-1 side into a normal area (N-bit mismatch), so router-a's
+    // dead timer drops it, its B-bit Router-LSA is unreachable and router-a
+    // wins the election; with no hold-down it translates at once. Router-b
+    // back in the NSSA wins again and router-a yields and flushes.
+    log("hold-down 0 on router-a: it translates at once when router-b leaves the NSSA");
+    let area_flags = |router_id: &str, extra: &[&str]| {
+        let mut flags = strings(&[
+            "--ospf-instance",
+            OSPF_INSTANCE,
+            "--ospf-router-id",
+            router_id,
+            "--ospf-area",
+            OSPF_AREA_1,
+        ]);
+        flags.extend(strings(extra));
+        flags
+    };
+    let role =
+        |on: bool| format!("ospf nssa translator role changed area={OSPF_AREA_1} translating={on}");
+    let a_on0 = a.count_fresh(&role(true)).await;
+    let a_off0 = a.count_fresh(&role(false)).await;
+    let a_type5_1 = a.count_fresh(a_type5).await;
+    let a_aged0 = a
+        .count_fresh(&format!(
+            "ospf lsa prematurely aged.*lsa_type=5 link_state_id={lsid}"
+        ))
+        .await;
+    let b_on0 = b.count_fresh(&role(true)).await;
+    let b_orig = format!("ospf lsa originated.*lsa_type=5 link_state_id={lsid}");
+    let b_orig0 = b.count_fresh(&b_orig).await;
+    a.provision(&area_flags(
+        OSPF_ROUTER_ID,
+        &["--ospf-nssa-translator-hold-down", "0"],
+    ))
+    .await?;
+    b.provision(&area_flags(
+        OSPF_ROUTER_ID_B,
+        &["--ospf-area-type", "normal"],
+    ))
+    .await?;
+    a.wait_new(&role(true), a_on0, 120).await?;
+    a.wait_new(
+        &format!("ospf lsa originated.*lsa_type=5 link_state_id={lsid}"),
+        a_type5_1,
+        30,
+    )
+    .await?;
+    b.provision(&area_flags(OSPF_ROUTER_ID_B, &["--ospf-area-type", "nssa"]))
+        .await?;
+    a.wait_new(&role(false), a_off0, 120).await?;
+    a.wait_new(
+        &format!("ospf lsa prematurely aged.*lsa_type=5 link_state_id={lsid}"),
+        a_aged0,
+        30,
+    )
+    .await?;
+    a.provision(&area_flags(
+        OSPF_ROUTER_ID,
+        &["--ospf-nssa-translator-hold-down", "5"],
+    ))
+    .await?;
+    b.wait_new(&role(true), b_on0, 90).await?;
+    b.wait_new(&b_orig, b_orig0, 30).await?;
+
     // Redistribution removed: the Type-7 and the Type-5 translated from it
     // are both flushed (RFC 2328 §14.1) and router-a's route goes.
     let removed = format!("removed route prefix={ASBR_PREFIX}");
+    let removed0 = a.count(&removed);
+    let b_aged = format!("ospf lsa prematurely aged.*lsa_type=5 link_state_id={lsid}");
+    let b_aged0 = b.count(&b_aged);
     c.provision(&["--clear-redistribute-to-ospf"]).await?;
     c.wait(&format!(
         "ospf lsa prematurely aged.*lsa_type=7 link_state_id={lsid}"
     ))
     .await?;
-    b.wait(&format!(
-        "ospf lsa prematurely aged.*lsa_type=5 link_state_id={lsid}"
-    ))
-    .await?;
-    a.wait(&removed).await
+    b.wait_new(&b_aged, b_aged0, 60).await?;
+    a.wait_new(&removed, removed0, 60).await
 }
 
 /// RFC 2328 §3.6 ABR external flooding, self-contained, three routers.
@@ -4205,12 +4299,18 @@ async fn drop_extra_instances(r: &Router) -> anyhow::Result<()> {
     .map(drop)
 }
 
-/// Switches `extended-lsa` off on `r` (#1402): RFC 5838 AF instances use the
-/// legacy LSA formats, so the validator rejects Full extended-lsa left on by
-/// the `ospfv3` phase. An absent instance is fine (the error is ignored).
+/// Switches `extended-lsa` and its sparse mode off on `r` (#1402, #1643):
+/// RFC 5838 AF instances use the legacy LSA formats, so the validator rejects
+/// Full extended-lsa left on by the `ospfv3` phase. An absent instance is
+/// fine (the errors are ignored).
 async fn ospfv3_extended_lsa_off(r: &Router) -> anyhow::Result<()> {
     r.edit(|c| {
         let _ = nos_proto::Ospfv3InstanceOp::SetExtendedLsa {
+            name: OSPFV3_INSTANCE.into(),
+            enabled: false,
+        }
+        .apply(c);
+        let _ = nos_proto::Ospfv3InstanceOp::SetExtendedLsaSparse {
             name: OSPFV3_INSTANCE.into(),
             enabled: false,
         }
@@ -5109,6 +5209,34 @@ fn either_form(legacy: u16, extended: u16, pat: impl Fn(u16) -> String) -> Strin
     format!(r"{}\|{}", pat(legacy), pat(extended))
 }
 
+/// Polls `GET /v1/ospf/neighbors` (90 s) until `r` lists `peer` on `eth0.0`
+/// in `Full`: current state, for a phase that must not depend on a flap.
+async fn ospf_p2p_full_now(r: &Router, peer: &str) -> anyhow::Result<()> {
+    let mut last = String::new();
+    for _ in 0..90 {
+        let body = r
+            .rest_expect(Method::GET, "/v1/ospf/neighbors", None, 200)
+            .await?;
+        let report: serde_json::Value = serde_json::from_str(&body)?;
+        let row = report[0]["result"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|n| n["neighbor_router_id"] == peer && n["link"] == "eth0.0");
+        if let Some(n) = row {
+            if n["state"] == "Full" {
+                return Ok(());
+            }
+            last = n.to_string();
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    anyhow::bail!(
+        "{}: ospf neighbor {peer} on eth0.0 not Full within 90s: {last}",
+        r.name()
+    )
+}
+
 /// RFC 5340 ASBR (requires `ospfv3`, hence `ospf`), and one routing table
 /// redistributing into OSPF and OSPFv3 at once (#222): an IPv4 static with
 /// `redistribute ospf` and an IPv6 static with `redistribute ospfv3` on
@@ -5133,10 +5261,11 @@ pub async fn ospfv3_asbr(w: &mut World) -> anyhow::Result<()> {
     // #1297/#1306: own the v2 base on both routers (no dependence on earlier
     // v2 phases or a leftover bridge profile); replacing each config clears
     // any such leftover, and router-b keeps its v3 instance.
-    let (full_a0, full_b0) = (
-        a.count(&full_p2p(OSPF_ROUTER_ID_B)),
-        b.count(&full_p2p(OSPF_ROUTER_ID)),
-    );
+    // #1663: after `ospfv3` router-a's `nos-interfaced` was killed and may
+    // still be respawning; wait for a fresh reconcile before the new
+    // `nos-ospfd` resolves its link.
+    sync_to_reapply(a).await?;
+    sync_to_reapply(b).await?;
     a.provision_flags(&with_base(A, ospf(OSPF_ROUTER_ID)))
         .await?;
     b.provision_flags(&with_base(
@@ -5148,8 +5277,21 @@ pub async fn ospfv3_asbr(w: &mut World) -> anyhow::Result<()> {
         .concat(),
     ))
     .await?;
-    a.wait_new(&full_p2p(OSPF_ROUTER_ID_B), full_a0, 90).await?;
-    b.wait_new(&full_p2p(OSPF_ROUTER_ID), full_b0, 90).await?;
+    // #1663: state, not an event. After `ospf` the v2 adjacency on eth0.0 is
+    // already Full and this config change leaves it alone, so no new `reached
+    // full` line would ever come.
+    let diag = "ospf neighbor\\|ospf link\\|link stream\\|dropping ospf hello";
+    for (r, peer) in [(a, OSPF_ROUTER_ID_B), (b, OSPF_ROUTER_ID)] {
+        if let Err(e) = ospf_p2p_full_now(r, peer).await {
+            bail!(
+                "{e}\n{}: ospf lines: {:#?}\n{}: ospf lines: {:#?}",
+                a.name(),
+                a.tail(diag, 30),
+                b.name(),
+                b.tail(diag, 30)
+            );
+        }
+    }
     let (v2_o0, v2_i0, v2_r0) = (
         a.count("ospf lsa originated.*lsa_type=5"),
         b.count("ospf lsa installed.*lsa_type=5"),
@@ -5251,6 +5393,28 @@ pub async fn ospfv3_asbr(w: &mut World) -> anyhow::Result<()> {
     a.wait_new(v2_aged, v2_aged0, 30).await?;
     b.wait_new(&v2_flushed_pat, v2_flushed0, 30).await?;
     b.wait_new(&v2_removed, v2_removed0, 30).await?;
+
+    // #1529: `from connected` feeds the IPv6 loopback /128 (never a
+    // link-local prefix) into OSPFv3.
+    let lo = CONNECTED_LOOPBACK_V6;
+    let lo_route = format!("added route prefix={lo} .*source=Some(Ospf)");
+    let lo_base = b.count(&lo_route);
+    let removed_pat = format!("removed route prefix={lo}");
+    let removed_base = b.count(&removed_pat);
+    let ll_pat = "ospfv3 lsa originated.*fe80";
+    let ll_base = a.count(ll_pat);
+    a.provision(&[
+        "--loopback-address",
+        lo,
+        "--redistribute-connected",
+        "ospfv3",
+    ])
+    .await?;
+    b.wait_new(&lo_route, lo_base, 60).await?;
+    a.assert_quiet(ll_pat, ll_base, 5).await?;
+    a.provision(&["--clear-redistribute-to-ospfv3"]).await?;
+    b.wait_new(&removed_pat, removed_base, 30).await?;
+    a.provision(&["--loopback-remove-address", lo]).await?;
 
     // RFC 2328 §13.5 delayed acknowledgment, as `asbr` checks for OSPFv2:
     // router-b acks through the 1 s delayed-ack tick.
@@ -6367,7 +6531,8 @@ async fn ospfv3_nssa_run(w: &mut World) -> anyhow::Result<()> {
     let added = format!("added route prefix={OSPFV3_A1_ASBR_PREFIX}");
     let added0 = a.count_fresh(&added).await;
     let ext = strings(&["--ospfv3-extended-lsa"]);
-    for (r, base) in [(a, &a_base), (b, &b_base), (c, &c_base)] {
+    // router-c has no instance in `c_base`: its `c_nssa` call below sets the mode.
+    for (r, base) in [(a, &a_base), (b, &b_base)] {
         r.provision_flags(&[base.clone(), ext.clone()].concat())
             .await?;
     }
@@ -6760,9 +6925,29 @@ pub async fn ospfv3_extended_lsa_sparse(w: &mut World) -> anyhow::Result<()> {
         // Absent when a phase before already removed it.
         let _ = r.provision(&["--loopback-remove-address", old]).await;
     }
-    a.provision(&lo(lo_a, "--ospfv3-extended-lsa-sparse"))
-        .await?;
-    b.provision(&lo(lo_b, "--ospfv3-extended-lsa")).await?;
+    // Set the modes here: earlier phases (`ospfv3-instance-id`, #1402) leave
+    // both routers in legacy mode, and a mode flag needs `--ospfv3-instance` (#1643).
+    for (id, r, addr, rid, lo_p, mode) in [
+        (
+            A,
+            a,
+            OSPFV3_ADDRESS_A,
+            OSPFV3_ROUTER_ID,
+            lo_a,
+            "--ospfv3-extended-lsa-sparse",
+        ),
+        (
+            B,
+            b,
+            OSPFV3_ADDRESS_B,
+            OSPFV3_ROUTER_ID_B,
+            lo_b,
+            "--ospfv3-extended-lsa",
+        ),
+    ] {
+        let flags = [ospfv3(addr, rid), strings(&lo(lo_p, mode))].concat();
+        r.provision_flags(&with_base(id, flags)).await?;
+    }
     c.provision(&lo(lo_c, "")).await?;
 
     b.wait(&legacy_a).await?;
@@ -6785,13 +6970,12 @@ pub async fn ospfv3_extended_lsa_sparse(w: &mut World) -> anyhow::Result<()> {
         }
     }
 
-    // Leave full mode on both (what `ospfv3` left) and no loopback behind.
-    a.provision(&[
-        "--ospfv3-extended-lsa",
-        "--clear-ospfv3-loopback-profile",
-        OSPFV3_PROFILE,
-    ])
-    .await?;
+    // Leave both routers legacy (full and sparse off, as `ospfv3-instance-id`
+    // does) and no loopback behind.
+    ospfv3_extended_lsa_off(a).await?;
+    ospfv3_extended_lsa_off(b).await?;
+    a.provision(&["--clear-ospfv3-loopback-profile", OSPFV3_PROFILE])
+        .await?;
     b.provision(&["--clear-ospfv3-loopback-profile", OSPFV3_PROFILE])
         .await?;
     c.provision(&["--clear-ospfv3-loopback-profile", OSPFV3_PROFILE])

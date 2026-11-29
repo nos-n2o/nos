@@ -2,7 +2,7 @@
 //! that registered it and dropped with the last one. Also the receive-side
 //! demultiplexer the sockets feed.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use nos_proto::schema::{BfdMode, BfdProfile, EchoMode};
 use nos_proto::{BfdSessionKind, BfdSessionView, BfdState, SessionKey};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, watch, Notify};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
@@ -339,6 +339,11 @@ pub struct Manager {
     /// The admin keystore (`Config.admin`), label to secret (#510). Locked
     /// after `sessions`, never before.
     keys: Mutex<HashMap<String, String>>,
+    /// RFC 7130 §3: per `Lacp`-mode aggregate, the members LACP wants probed
+    /// and the client that pushed them (`micro_lacp_set`).
+    lacp: Mutex<HashMap<String, (u64, HashSet<String>)>>,
+    /// Woken when `lacp` changed, so the micro-BFD loop re-derives at once.
+    lacp_changed: Notify,
 }
 
 impl Manager {
@@ -353,6 +358,8 @@ impl Manager {
             rules: Mutex::default(),
             last_cap_warn: Mutex::default(),
             keys: Mutex::default(),
+            lacp: Mutex::default(),
+            lacp_changed: Notify::new(),
         });
         let weak = Arc::downgrade(&m);
         m.demux.0.lock().unwrap().unsolicited = Some(Arc::new(move |table, src, ttl, p| {
@@ -371,6 +378,52 @@ impl Manager {
             warn!(label = %a.key, "bfd auth key not found");
         }
         secret.map(|s| AuthKey::new(a, &s))
+    }
+
+    /// `client` (`nos-lacpd`) says `members` are the aggregate's Distributing
+    /// or Standby links: the whole set, replacing the last. Logs and wakes
+    /// the micro-BFD loop only on a change.
+    pub fn micro_lacp_set(&self, client: u64, aggregate: &str, members: &[String]) {
+        let set: HashSet<String> = members.iter().cloned().collect();
+        let mut lacp = self.lacp.lock().unwrap();
+        if lacp.get(aggregate).is_some_and(|(_, s)| *s == set) {
+            lacp.get_mut(aggregate).expect("checked").0 = client;
+            return;
+        }
+        lacp.insert(aggregate.to_string(), (client, set));
+        drop(lacp);
+        let mut sorted = members.to_vec();
+        sorted.sort();
+        info!(aggregate = %aggregate, members = ?sorted, "bfd micro lacp members changed");
+        self.lacp_changed.notify_one();
+    }
+
+    /// `client`'s connection is gone: fail closed, its sets are cleared (a
+    /// reconnect resends everything). A newer connection's sets stay.
+    pub fn micro_lacp_clear(&self, client: u64) {
+        let mut lacp = self.lacp.lock().unwrap();
+        let before = lacp.len();
+        lacp.retain(|_, (owner, _)| *owner != client);
+        if lacp.len() != before {
+            drop(lacp);
+            info!("bfd micro lacp members cleared, nos-lacpd connection lost");
+            self.lacp_changed.notify_one();
+        }
+    }
+
+    /// The pushed sets, per aggregate.
+    pub fn micro_lacp_sets(&self) -> HashMap<String, HashSet<String>> {
+        self.lacp
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(a, (_, s))| (a.clone(), s.clone()))
+            .collect()
+    }
+
+    /// Completes after a `micro_lacp_set`/`micro_lacp_clear` change.
+    pub async fn micro_lacp_changed(&self) {
+        self.lacp_changed.notified().await;
     }
 
     /// Replaces the admin keystore. Every running session that authenticates

@@ -7,10 +7,11 @@
 //! - Sessions run on the member itself (`socket::MicroTx`), independent of
 //!   whether the bond has enslaved it, so a released member keeps probing and
 //!   comes back by itself.
-//! - ponytail: sessions exist for every configured member, not only those
-//!   LACP calls Distributing/Standby (RFC 7130 §3): that would need a
-//!   `nos-lacpd` to `nos-bfdd` channel. The cost is a probe on a link LACP
-//!   has not selected yet.
+//! - RFC 7130 §3: on a `Lacp`-mode aggregate a member's session exists only
+//!   while `nos-lacpd` lists it Distributing or Standby
+//!   (`BfdRequest::PushLacpMembers`, kept in the `Manager`); before the first
+//!   push, or after the lacpd connection is lost, there is none (fail
+//!   closed). Static (Xor) aggregates have no LACP: every member is probed.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -19,7 +20,9 @@ use std::time::Duration;
 
 use futures::StreamExt;
 use nos_proto::schema::BfdProfile;
-use nos_proto::{BfdAggregateMembers, BfdState, Config, DiffScope, Event, SessionKey};
+use nos_proto::{
+    BfdAggregateMembers, BfdState, Config, DiffScope, Event, PortAggregateMode, SessionKey,
+};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
@@ -34,9 +37,15 @@ const REAPPLY_INTERVAL: Duration = Duration::from_secs(10);
 /// The sessions `cfg` asks for: per aggregate with `bfd` and `bfd-peer`, one
 /// per member interface, sourced from the bond's untagged address of the
 /// peer's family. An aggregate whose profile or source address is missing
-/// (the commit-time check forbids it) gets none.
-pub fn wanted(cfg: &Config) -> Vec<(SessionKey, BfdProfile)> {
+/// (the commit-time check forbids it) gets none. On a `Lacp` aggregate only
+/// the members in `lacp` (RFC 7130 §3); the second value is the sessions
+/// that gate held back.
+pub fn wanted(
+    cfg: &Config,
+    lacp: &LacpSets,
+) -> (Vec<(SessionKey, BfdProfile)>, HashSet<SessionKey>) {
     let mut out = Vec::new();
+    let mut gated = HashSet::new();
     for agg in &cfg.port_aggregates {
         let (Some(name), Some(peer)) = (&agg.bfd, agg.bfd_peer) else {
             continue;
@@ -59,21 +68,30 @@ pub fn wanted(cfg: &Config) -> Vec<(SessionKey, BfdProfile)> {
             .iter()
             .filter(|i| i.port_aggregate.as_deref() == Some(agg.name.as_str()))
         {
-            out.push((
-                SessionKey {
-                    table: String::new(),
-                    peer,
-                    local: Some(local),
-                    interface: Some(member.name.clone()),
-                    multihop: false,
-                    aggregate: Some(agg.name.clone()),
-                },
-                profile.clone(),
-            ));
+            let key = SessionKey {
+                table: String::new(),
+                peer,
+                local: Some(local),
+                interface: Some(member.name.clone()),
+                multihop: false,
+                aggregate: Some(agg.name.clone()),
+            };
+            if agg.mode == PortAggregateMode::Lacp
+                && !lacp
+                    .get(&agg.name)
+                    .is_some_and(|set| set.contains(&member.name))
+            {
+                gated.insert(key);
+                continue;
+            }
+            out.push((key, profile.clone()));
         }
     }
-    out
+    (out, gated)
 }
+
+/// `Manager::micro_lacp_sets`: the members `nos-lacpd` wants probed.
+pub type LacpSets = HashMap<String, HashSet<String>>;
 
 /// Which sessions are Up, and what was last pushed per aggregate. A change
 /// of an aggregate's Up set returns the push to send (the whole set); no
@@ -124,6 +142,8 @@ pub struct Micro {
     sessions: HashMap<SessionKey, (BfdProfile, JoinHandle<()>)>,
     ups: Arc<Mutex<UpSets>>,
     push: mpsc::Sender<BfdAggregateMembers>,
+    /// Sessions the LACP gate held back last round, for the log anchors.
+    gated: HashSet<SessionKey>,
 }
 
 impl Micro {
@@ -135,13 +155,18 @@ impl Micro {
             sessions: HashMap::new(),
             ups: Arc::default(),
             push,
+            gated: HashSet::new(),
         }
     }
 
     /// Makes the running sessions equal to `wanted`: new ones start, gone ones
     /// stop (their member leaves the Up set), a changed profile runs
     /// Poll/Final through `Manager::register` without a flap.
-    pub async fn apply(&mut self, wanted: Vec<(SessionKey, BfdProfile)>) {
+    pub async fn apply(
+        &mut self,
+        wanted: Vec<(SessionKey, BfdProfile)>,
+        gated: HashSet<SessionKey>,
+    ) {
         let keep: HashSet<&SessionKey> = wanted.iter().map(|(k, _)| k).collect();
         let gone: Vec<SessionKey> = self
             .sessions
@@ -152,6 +177,9 @@ impl Micro {
         for key in gone {
             if let Some((_, task)) = self.sessions.remove(&key) {
                 task.abort();
+                if gated.contains(&key) {
+                    gate_log(&key, "bfd micro session stopped: not in LACP set");
+                }
             }
             self.mgr.deregister(self.client, &key);
             let push = self.ups.lock().unwrap().remove(&key);
@@ -167,6 +195,9 @@ impl Micro {
                     self.mgr.register(self.client, &key, &profile);
                 }
                 None => {
+                    if self.gated.contains(&key) {
+                        gate_log(&key, "bfd micro session started: in LACP set");
+                    }
                     let rx = self.mgr.register(self.client, &key, &profile);
                     let task = tokio::spawn(watch_state(
                         key.clone(),
@@ -178,6 +209,7 @@ impl Micro {
                 }
             }
         }
+        self.gated = gated;
     }
 
     pub fn stop(&mut self) {
@@ -186,6 +218,14 @@ impl Micro {
         }
         self.mgr.drop_client(self.client);
     }
+}
+
+fn gate_log(key: &SessionKey, what: &str) {
+    info!(
+        aggregate = %key.aggregate.as_deref().unwrap_or_default(),
+        member = %key.interface.as_deref().unwrap_or_default(),
+        "{what}"
+    );
 }
 
 async fn watch_state(
@@ -228,6 +268,7 @@ pub async fn run(
         // Profile auth keys are admin-keystore labels (#510).
         DiffScope::Admin,
     ];
+    let mgr = micro.mgr.clone();
     while !*shutdown.borrow() {
         match nos_daemon::config::subscribe_diff(&config_socket, scopes.clone()).await {
             Ok(mut reader) => {
@@ -250,6 +291,8 @@ pub async fn run(
                         },
                         // The first tick is immediate: the initial sync.
                         _ = tick.tick() => resync(&config_socket, &mut micro, &reflector).await,
+                        // `nos-lacpd` pushed (or lost) a member set (RFC 7130 §3).
+                        () = mgr.micro_lacp_changed() => resync(&config_socket, &mut micro, &reflector).await,
                         _ = shutdown.changed() => break,
                     }
                 }
@@ -278,9 +321,9 @@ async fn resync(config_socket: &Path, micro: &mut Micro, reflector: &ReflectorNe
                     .map(|k| (k.label.clone(), k.secret.clone()))
                     .collect(),
             );
-            let wanted = wanted(&cfg);
+            let (wanted, gated) = wanted(&cfg, &micro.mgr.micro_lacp_sets());
             debug!(sessions = wanted.len(), "reconciling micro-bfd sessions");
-            micro.apply(wanted).await;
+            micro.apply(wanted, gated).await;
             micro.mgr.set_unsolicited(crate::unsolicited::wanted(&cfg));
             micro.mgr.listen_unsolicited().await;
             reflector.configure(&cfg).await;
@@ -333,7 +376,7 @@ mod tests {
 
     #[test]
     fn one_session_per_member_from_the_bond_address() {
-        let w = wanted(&config("10.0.0.2", "10.0.0.1/31"));
+        let w = wanted(&config("10.0.0.2", "10.0.0.1/31"), &LacpSets::new()).0;
         let keys: Vec<_> = w
             .iter()
             .map(|(k, _)| (k.interface.clone().unwrap(), k.local.unwrap().to_string()))
@@ -356,16 +399,86 @@ mod tests {
     fn nothing_without_profile_source_or_bfd() {
         let mut c = config("10.0.0.2", "10.0.0.1/31");
         c.bfd_profiles.clear();
-        assert_eq!(wanted(&c).len(), 0);
+        assert_eq!(wanted(&c, &LacpSets::new()).0.len(), 0);
         // The peer's family has no address on the bond.
-        assert_eq!(wanted(&config("2001:db8::2", "10.0.0.1/31")).len(), 0);
+        assert_eq!(
+            wanted(&config("2001:db8::2", "10.0.0.1/31"), &LacpSets::new())
+                .0
+                .len(),
+            0
+        );
         let mut c = config("10.0.0.2", "10.0.0.1/31");
         c.port_aggregates[0].bfd = None;
-        assert_eq!(wanted(&c).len(), 0);
+        assert_eq!(wanted(&c, &LacpSets::new()).0.len(), 0);
+    }
+
+    fn lacp_cfg() -> Config {
+        let mut c = config("10.0.0.2", "10.0.0.1/31");
+        c.port_aggregates[0].mode = PortAggregateMode::Lacp;
+        c
+    }
+
+    fn sets(members: &[&str]) -> LacpSets {
+        HashMap::from([(
+            "bond0".to_string(),
+            members.iter().map(|m| (*m).to_string()).collect(),
+        )])
+    }
+
+    fn members(w: &[(SessionKey, BfdProfile)]) -> Vec<String> {
+        w.iter()
+            .map(|(k, _)| k.interface.clone().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn lacp_aggregate_probes_only_the_members_lacp_listed() {
+        let c = lacp_cfg();
+        // No push yet: fail closed, both members held back.
+        let (w, gated) = wanted(&c, &LacpSets::new());
+        assert_eq!(w.len(), 0);
+        assert_eq!(gated.len(), 2);
+        // One member Distributing, the other not (also not in the set of
+        // another aggregate).
+        let (w, gated) = wanted(&c, &sets(&["eth2"]));
+        assert_eq!(members(&w), ["eth2"]);
+        assert_eq!(gated.len(), 1);
+        let mut other = sets(&["eth1", "eth2"]);
+        other.insert("bond9".into(), HashSet::new());
+        assert_eq!(members(&wanted(&c, &other).0), ["eth1", "eth2"]);
+        // A static aggregate has no LACP: every member, whatever was pushed.
+        let s = config("10.0.0.2", "10.0.0.1/31");
+        let (w, gated) = wanted(&s, &LacpSets::new());
+        assert_eq!(w.len(), 2);
+        assert!(gated.is_empty());
+    }
+
+    #[tokio::test]
+    async fn gate_stops_and_restarts_a_member_session() {
+        let (m, _, _) = mgr(false);
+        let (tx, _rx) = mpsc::channel(8);
+        let mut micro = Micro::new(m.clone(), tx);
+        let c = lacp_cfg();
+        let (w, g) = wanted(&c, &sets(&["eth1", "eth2"]));
+        micro.apply(w, g).await;
+        assert_eq!(m.sessions(None).len(), 2);
+        // eth1 leaves Distributing: its session goes (AdminDown is the
+        // manager's retiring path), eth2's stays.
+        let (w, g) = wanted(&c, &sets(&["eth2"]));
+        micro.apply(w, g).await;
+        assert_eq!(m.sessions(None).len(), 1);
+        // lacpd lost: nothing left.
+        let (w, g) = wanted(&c, &LacpSets::new());
+        micro.apply(w, g).await;
+        assert_eq!(m.sessions(None).len(), 0);
+        let (w, g) = wanted(&c, &sets(&["eth1"]));
+        micro.apply(w, g).await;
+        assert_eq!(m.sessions(None).len(), 1);
     }
 
     fn key(member: &str) -> SessionKey {
-        wanted(&config("10.0.0.2", "10.0.0.1/31"))
+        wanted(&config("10.0.0.2", "10.0.0.1/31"), &LacpSets::new())
+            .0
             .into_iter()
             .map(|(k, _)| k)
             .find(|k| k.interface.as_deref() == Some(member))
@@ -396,10 +509,12 @@ mod tests {
         let (tx, _rx) = mpsc::channel(8);
         let mut micro = Micro::new(m.clone(), tx);
         let cfg = config("10.0.0.2", "10.0.0.1/31");
-        micro.apply(wanted(&cfg)).await;
+        micro
+            .apply(wanted(&cfg, &LacpSets::new()).0, HashSet::new())
+            .await;
         assert_eq!(m.sessions(None).len(), 2);
         // A timer edit keeps the sessions (same keys, Poll/Final).
-        let mut edited = wanted(&cfg);
+        let mut edited = wanted(&cfg, &LacpSets::new()).0;
         for (_, p) in &mut edited {
             p.min_tx_interval = 50;
         }
@@ -408,7 +523,7 @@ mod tests {
             .iter()
             .map(|s| s.local_discriminator)
             .collect();
-        micro.apply(edited).await;
+        micro.apply(edited, HashSet::new()).await;
         let after: Vec<_> = m
             .sessions(None)
             .iter()
@@ -416,7 +531,7 @@ mod tests {
             .collect();
         assert_eq!(before, after);
         // Removing `bfd` stops them.
-        micro.apply(vec![]).await;
+        micro.apply(vec![], HashSet::new()).await;
         assert_eq!(m.sessions(None).len(), 0);
     }
 }
