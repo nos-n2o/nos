@@ -5141,6 +5141,34 @@ fn either_form(legacy: u16, extended: u16, pat: impl Fn(u16) -> String) -> Strin
     format!(r"{}\|{}", pat(legacy), pat(extended))
 }
 
+/// Polls `GET /v1/ospf/neighbors` (90 s) until `r` lists `peer` on `eth0.0`
+/// in `Full`: current state, for a phase that must not depend on a flap.
+async fn ospf_p2p_full_now(r: &Router, peer: &str) -> anyhow::Result<()> {
+    let mut last = String::new();
+    for _ in 0..90 {
+        let body = r
+            .rest_expect(Method::GET, "/v1/ospf/neighbors", None, 200)
+            .await?;
+        let report: serde_json::Value = serde_json::from_str(&body)?;
+        let row = report[0]["result"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|n| n["neighbor_router_id"] == peer && n["link"] == "eth0.0");
+        if let Some(n) = row {
+            if n["state"] == "Full" {
+                return Ok(());
+            }
+            last = n.to_string();
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    anyhow::bail!(
+        "{}: ospf neighbor {peer} on eth0.0 not Full within 90s: {last}",
+        r.name()
+    )
+}
+
 /// RFC 5340 ASBR (requires `ospfv3`, hence `ospf`), and one routing table
 /// redistributing into OSPF and OSPFv3 at once (#222): an IPv4 static with
 /// `redistribute ospf` and an IPv6 static with `redistribute ospfv3` on
@@ -5170,10 +5198,6 @@ pub async fn ospfv3_asbr(w: &mut World) -> anyhow::Result<()> {
     // `nos-ospfd` resolves its link.
     sync_to_reapply(a).await?;
     sync_to_reapply(b).await?;
-    let (full_a0, full_b0) = (
-        a.count(&full_p2p(OSPF_ROUTER_ID_B)),
-        b.count(&full_p2p(OSPF_ROUTER_ID)),
-    );
     a.provision_flags(&with_base(A, ospf(OSPF_ROUTER_ID)))
         .await?;
     b.provision_flags(&with_base(
@@ -5185,12 +5209,12 @@ pub async fn ospfv3_asbr(w: &mut World) -> anyhow::Result<()> {
         .concat(),
     ))
     .await?;
+    // #1663: state, not an event. After `ospf` the v2 adjacency on eth0.0 is
+    // already Full and this config change leaves it alone, so no new `reached
+    // full` line would ever come.
     let diag = "ospf neighbor\\|ospf link\\|link stream\\|dropping ospf hello";
-    for (r, pat, n0) in [
-        (a, full_p2p(OSPF_ROUTER_ID_B), full_a0),
-        (b, full_p2p(OSPF_ROUTER_ID), full_b0),
-    ] {
-        if let Err(e) = r.wait_new(&pat, n0, 90).await {
+    for (r, peer) in [(a, OSPF_ROUTER_ID_B), (b, OSPF_ROUTER_ID)] {
+        if let Err(e) = ospf_p2p_full_now(r, peer).await {
             bail!(
                 "{e}\n{}: ospf lines: {:#?}\n{}: ospf lines: {:#?}",
                 a.name(),
