@@ -872,6 +872,35 @@ impl LinkManager {
         router_lsa_installed
     }
 
+    /// Whether `area_id`'s links have finished forming adjacencies and every
+    /// `Full` neighbor's Router-LSA is reachable in `lsas`: only then may a
+    /// new translator election win start its hold-down (#1642).
+    async fn nssa_settled(
+        &self,
+        area_id: Ipv4Addr,
+        local_router_id: Ipv4Addr,
+        lsas: &[Arc<Lsa>],
+    ) -> bool {
+        let links = self.links.lock().await;
+        let mut full = Vec::new();
+        for e in links.values().filter(|e| e.config.area_id == area_id) {
+            let status = e.status.borrow();
+            let broadcast = e.config.network_type == NetworkType::Broadcast;
+            if broadcast && status.interface_state == InterfaceState::Waiting {
+                return false;
+            }
+            for (id, n) in &status.neighbors {
+                if nos_ospf_common::nssa::settling(n.state, broadcast, false) {
+                    return false;
+                }
+                if n.state == nos_ospf_common::neighbor::NeighborState::Full {
+                    full.push(*id);
+                }
+            }
+        }
+        spf::all_reachable(local_router_id, lsas, &full)
+    }
+
     /// RFC 2328 §12.4.3-style self-origination of this router's own
     /// redistributed prefixes as AS-external-LSAs (ASBR-only — see
     /// `docs/protocols/ospf-internals.md`'s "ASBR and AS-external-LSA origination"). Run from
@@ -915,37 +944,7 @@ impl LinkManager {
                 let lsas = lsdb.lock().await.all();
                 let elected =
                     abr && spf::nssa_translator(local_router_id, &lsas, area.nssa_translate_always);
-                let full: Vec<Ipv4Addr> = self
-                    .links
-                    .lock()
-                    .await
-                    .values()
-                    .filter(|e| e.config.area_id == *area_id)
-                    .flat_map(|e| {
-                        e.status
-                            .borrow()
-                            .neighbors
-                            .iter()
-                            .filter(|(_, n)| {
-                                n.state == nos_ospf_common::neighbor::NeighborState::Full
-                            })
-                            .map(|(id, _)| *id)
-                            .collect::<Vec<_>>()
-                    })
-                    .collect();
-                let reachable = spf::all_reachable(local_router_id, &lsas, &full);
-                let settled = reachable
-                    && !self.links.lock().await.values().any(|e| {
-                        let status = e.status.borrow();
-                        let broadcast = e.config.network_type == NetworkType::Broadcast;
-                        let waiting =
-                            broadcast && status.interface_state == InterfaceState::Waiting;
-                        e.config.area_id == *area_id
-                            && (waiting
-                                || status.neighbors.values().any(|n| {
-                                    nos_ospf_common::nssa::settling(n.state, broadcast, false)
-                                }))
-                    });
+                let settled = self.nssa_settled(*area_id, local_router_id, &lsas).await;
                 let role = roles.entry(*area_id).or_default();
                 let before = role.translating();
                 let translating = role.update(

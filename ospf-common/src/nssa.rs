@@ -58,7 +58,7 @@ impl Role {
 
 /// A neighbor that is on its way to `Full`, so the NSSA's LSDB is still
 /// incomplete (#1642). `TwoWay` counts on a link that is not broadcast
-/// (it moves on at once there); on a broadcast link a `TwoWay` DROther pair
+/// (it moves on at once there); on a broadcast link a `TwoWay` `DROther` pair
 /// is by design, but every neighbor is `TwoWay` while the link waits for its
 /// DR election (`waiting`, up to the dead interval), so the link as a whole
 /// is unsettled then.
