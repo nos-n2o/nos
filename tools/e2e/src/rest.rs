@@ -79,8 +79,10 @@ impl Rest {
     }
 
     /// A fresh login and a client for one long-lived stream (#1683): no total
-    /// timeout (it would cut the body every 10 s), only connect and idle
-    /// timeouts; `nos-restd`'s SSE keep-alive (15 s) keeps the idle one quiet.
+    /// timeout (it would cut the body every 10 s) and no idle one either: a
+    /// stalled harness runtime (host load) expires a read timeout on resume
+    /// even with data waiting, which cut both routers' streams at once.
+    /// `nos-restd` pings the connection (h2 keep-alive), so a dead peer ends it.
     pub async fn stream_client(&self) -> anyhow::Result<Client> {
         let identity = match self.login(E2E_USER, E2E_PASSWORD).await? {
             Ok(identity) => identity,
@@ -89,7 +91,6 @@ impl Rest {
         Ok(self
             .builder(Some(&identity))?
             .connect_timeout(Duration::from_secs(10))
-            .read_timeout(Duration::from_secs(45))
             .build()?)
     }
 
