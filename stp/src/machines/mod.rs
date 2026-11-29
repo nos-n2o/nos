@@ -105,6 +105,7 @@ pub struct Protections {
 impl Protections {
     /// What an MSTI bridge carries: root and loop guard only. BPDU guard and
     /// filter act once, on the CIST/engine level (#1544).
+    #[must_use]
     pub fn msti_guards(self) -> Self {
         Self {
             root_guard: self.root_guard,

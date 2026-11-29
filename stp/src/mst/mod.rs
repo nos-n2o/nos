@@ -162,6 +162,10 @@ fn record(b: &Bridge, port: usize, max_hops: u8) -> Option<MstiMsg> {
 }
 
 impl Msti {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "per-port plan slices are parallel"
+    )]
     fn new(
         id: u16,
         priority: u16,
@@ -206,6 +210,10 @@ impl Mst {
     /// `ports[i]`/`port_cfg[i]` describe slot `i` (CIST priority and live path
     /// cost); `cist` is the already updated CIST bridge. The caller has
     /// validated every id, so an `Err` cannot leave a half-applied state.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "per-port plan slices are parallel"
+    )]
     pub fn apply_plan(
         &mut self,
         new: &MstPlan,

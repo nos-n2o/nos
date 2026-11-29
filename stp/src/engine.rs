@@ -396,7 +396,7 @@ impl Engine {
                 cfgs,
                 &prots,
             )
-                .map_err(|_| Rebuild)?;
+            .map_err(|_| Rebuild)?;
         }
         self.plan = plan.clone();
         Ok(self.drain())
