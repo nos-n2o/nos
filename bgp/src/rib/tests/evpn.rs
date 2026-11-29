@@ -12,6 +12,7 @@ fn mac_route(mac: u8) -> nos_proto::EvpnRoute {
         ext_communities: vec![0x0002_fde8_0000_2774],
         esi: [0; 10],
         l3_vni: None,
+        mcast: None,
     }
 }
 
@@ -209,6 +210,7 @@ fn local_ethernet_segment_route_is_originated_and_received_ones_reach_fdbd() {
         ext_communities: vec![nos_proto::evpn_id::es_import_rt(&esi)],
         esi,
         l3_vni: None,
+        mcast: None,
     };
     rib.apply_evpn_local("bd1", nos_proto::EvpnUpdate::Add(route));
     let updates = recv_all(&mut rx);
@@ -266,6 +268,7 @@ fn ethernet_ad_routes_are_originated_per_es_and_per_evi_and_received_ones_keep_t
         ext_communities: vec![nos_proto::evpn_id::esi_label_ext(false)],
         esi,
         l3_vni: None,
+        mcast: None,
     };
     rib.apply_evpn_local("bd1", nos_proto::EvpnUpdate::Add(ad(AD_TAG_ES, 0)));
     rib.apply_evpn_local("bd1", nos_proto::EvpnUpdate::Add(ad(0, 10_100)));
@@ -343,6 +346,7 @@ fn type5(prefix: &str) -> nos_proto::EvpnRoute {
         ext_communities: vec![nos_proto::evpn_id::router_mac_ext([2, 0, 0, 0, 0, 9])],
         esi: [0; 10],
         l3_vni: None,
+        mcast: None,
     }
 }
 
@@ -800,4 +804,132 @@ fn local_tagged_routes_are_advertised_with_their_tag() {
         panic!("got {updates:?}");
     };
     assert!(matches!(adv.nlri, EvpnNlri::MacIp { tag: 100, .. }));
+}
+
+fn mcast_grp(v6: bool) -> crate::evpn::McastGroup {
+    if v6 {
+        crate::evpn::McastGroup {
+            source: None,
+            group: addr("ff0e::1"),
+            origin: addr("2001:db8::1"),
+        }
+    } else {
+        crate::evpn::McastGroup {
+            source: Some(addr("10.0.0.5")),
+            group: addr("232.1.1.1"),
+            origin: addr("192.0.2.1"),
+        }
+    }
+}
+
+fn smet(v6: bool, flags: u8) -> EvpnNlri {
+    EvpnNlri::SelectiveMulticast {
+        rd: [0, 0, 0xfd, 0xe8, 0, 0, 0, 1],
+        tag: 0,
+        grp: mcast_grp(v6),
+        flags,
+    }
+}
+
+fn sync7(flags: u8) -> EvpnNlri {
+    EvpnNlri::McastMembershipSync {
+        rd: [0, 0, 0xfd, 0xe8, 0, 0, 0, 1],
+        esi: [1; 10],
+        tag: 0,
+        grp: mcast_grp(false),
+        flags,
+    }
+}
+
+/// #1578: Types 6/7/8 are held and handed to fdbd; a malformed one is treated
+/// as withdrawn (and removes a held copy); an unreach with other flags removes.
+#[test]
+fn evpn_mcast_routes_are_held_pushed_and_malformed_ones_withdraw() {
+    let mut rib = new_rib(65000);
+    let peer = addr("10.0.0.1");
+    let _rx = register_peer(&mut rib, peer, false, addr("10.0.0.254"));
+    let es_import = nos_proto::evpn_id::es_import_rt(&[1; 10]);
+    let rt = 0x0002_fde8_0000_2710;
+    let evi = nos_proto::evpn_id::evi_rt_ext(rt).unwrap();
+    let send = |rib: &mut BgpRib, nlris: Vec<EvpnNlri>, ecs: Vec<u64>| {
+        let mut u = evpn_reach(nlris, vec![65001]);
+        u.attributes.as_mut().unwrap().extended_communities = ecs;
+        rib.handle_update(peer, false, v4("192.0.2.1"), &u, &deny_all_policy());
+    };
+    let leave = EvpnNlri::McastLeaveSync {
+        rd: [0, 0, 0xfd, 0xe8, 0, 0, 0, 1],
+        esi: [1; 10],
+        tag: 0,
+        grp: mcast_grp(true),
+        reserved: 0,
+        max_resp: 30,
+        flags: 0x02,
+    };
+    send(
+        &mut rib,
+        vec![smet(false, 0x0a), smet(true, 0x02)],
+        vec![rt],
+    );
+    send(&mut rib, vec![sync7(0x02), leave], vec![es_import, evi]);
+    let snap = rib.evpn_push_snapshot();
+    assert_eq!(snap.len(), 4, "{snap:?}");
+    let max_resp: Vec<u8> = snap
+        .values()
+        .filter(|r| matches!(r.key, nos_proto::EvpnKey::McastLeaveSync { .. }))
+        .map(|r| r.mcast.unwrap().max_resp_time)
+        .collect();
+    assert_eq!(max_resp, vec![30]);
+
+    // Malformed (IPv6 with the v3 bit; Type 7 without an EVI-RT) withdraws
+    // what was held under the same key.
+    send(&mut rib, vec![smet(true, 0x04)], vec![rt]);
+    send(&mut rib, vec![sync7(0x02)], vec![es_import]);
+    let snap = rib.evpn_push_snapshot();
+    assert_eq!(snap.len(), 2, "{snap:?}");
+
+    // An MP_UNREACH carrying other flags still removes the route.
+    let mut withdraw = empty_update();
+    withdraw.mp_unreach = vec![message::MpUnreachNlri {
+        afi: message::AFI_L2VPN,
+        safi: message::SAFI_EVPN,
+        withdrawn: vec![],
+        withdrawn_path_ids: vec![],
+        evpn: vec![smet(false, 0x04)],
+        flowspec: Vec::new(),
+        flowspec_vpn: Vec::new(),
+        vpn: Vec::new(),
+        rtc: Vec::new(),
+    }];
+    rib.handle_update(peer, false, v4("192.0.2.1"), &withdraw, &deny_all_policy());
+    assert_eq!(rib.evpn_push_snapshot().len(), 1);
+}
+
+/// A reject-all import policy must not drop Type 7/8 (they carry only the
+/// ES-Import RT) while it does drop a Type 6.
+#[test]
+fn evpn_import_policy_bypasses_types_7_and_8() {
+    let route = |nlri| EvpnRoute {
+        nlri,
+        next_hop: addr("192.0.2.1"),
+        pmsi_vni: None,
+        extended_communities: vec![],
+        communities: vec![],
+        local_pref: 100,
+    };
+    let from = addr("10.0.0.1");
+    let p = &nos_rpl::DENY_ALL;
+    assert!(!adj_in::evpn_rejected(
+        p,
+        &route(sync7(2)),
+        from,
+        65001,
+        false
+    ));
+    assert!(adj_in::evpn_rejected(
+        p,
+        &route(smet(false, 2)),
+        from,
+        65001,
+        false
+    ));
 }

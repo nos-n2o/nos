@@ -80,6 +80,60 @@ pub enum EvpnKey {
         /// The IP prefix.
         prefix: ipnet::IpNet,
     },
+    /// Type-6 Selective Multicast Ethernet Tag (RFC 9251 §9.1). `source` is
+    /// `None` for a wildcard `(*,G)`. Appended (postcard indexes by position).
+    SelectiveMulticast {
+        /// Route Distinguisher (RFC 4364 section 4.2), 8 octets.
+        rd: [u8; 8],
+        /// Ethernet Tag ID.
+        tag: u32,
+        /// Multicast source, `None` for a wildcard.
+        source: Option<IpAddr>,
+        /// Multicast group.
+        group: IpAddr,
+        /// The advertising PE.
+        origin: IpAddr,
+    },
+    /// Type-7 Multicast Membership Report Synch (RFC 9251 §9.2). Appended.
+    McastMembershipSync {
+        /// Route Distinguisher (RFC 4364 section 4.2), 8 octets.
+        rd: [u8; 8],
+        /// Ethernet Segment the report arrived on.
+        esi: Esi,
+        /// Ethernet Tag ID.
+        tag: u32,
+        /// Multicast source, `None` for a wildcard.
+        source: Option<IpAddr>,
+        /// Multicast group.
+        group: IpAddr,
+        /// The advertising PE.
+        origin: IpAddr,
+    },
+    /// Type-8 Multicast Leave Synch (RFC 9251 §9.3). Appended.
+    McastLeaveSync {
+        /// Route Distinguisher (RFC 4364 section 4.2), 8 octets.
+        rd: [u8; 8],
+        /// Ethernet Segment the leave arrived on.
+        esi: Esi,
+        /// Ethernet Tag ID.
+        tag: u32,
+        /// Multicast source, `None` for a wildcard.
+        source: Option<IpAddr>,
+        /// Multicast group.
+        group: IpAddr,
+        /// The advertising PE.
+        origin: IpAddr,
+    },
+}
+
+/// The non-key attributes of a Type-6/7/8 route (RFC 9251): outside the key,
+/// but needed to rebuild a report or to originate (#1579, #1580).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McastAttrs {
+    /// The Flags octet (`evpn_id::mcast_flags`).
+    pub flags: u8,
+    /// Type-8 Maximum Response Time (0 on Types 6 and 7).
+    pub max_resp_time: u8,
 }
 
 /// The Ethernet Tag ID of a per-ES Ethernet A-D route (RFC 7432 §8.2.1,
@@ -109,6 +163,10 @@ pub struct EvpnRoute {
     /// the tenant IP-VRF. `None` on every other route (and on a received
     /// Label2 of 0, which RFC 9135 §5.2 reads as asymmetric).
     pub l3_vni: Option<u32>,
+    /// Flags and Max Response Time of a Type-6/7/8 route; `None` on every
+    /// other type. Appended: `#[serde(default)]`.
+    #[serde(default)]
+    pub mcast: Option<McastAttrs>,
 }
 
 /// A persistent, long-lived push in either direction (`nos-fdbd` ->
@@ -413,6 +471,7 @@ mod tests {
             ext_communities: vec![u64::MAX; communities],
             esi: Esi::default(),
             l3_vni: None,
+            mcast: None,
         }
     }
 

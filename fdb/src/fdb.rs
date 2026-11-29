@@ -465,6 +465,7 @@ fn desired(
         {
             vec![Installed::Flood { vtep: *origin }]
         }
+        // Types 6/7/8 (RFC 9251) are received and shown but not acted on yet (#1579, #1580).
         _ => Vec::new(),
     }
 }
@@ -499,6 +500,7 @@ fn local_routes(
         ext_communities: ext.clone(),
         esi,
         l3_vni: None,
+        mcast: None,
     };
     let mut out = HashMap::new();
     // One Type-3 (and below one per-EVI A-D) per inner VLAN's tag (RFC 7432
@@ -591,6 +593,7 @@ fn local_routes(
                 ext_communities: vec![es_import_rt(&esi), df_election_ext(alg, true)],
                 esi,
                 l3_vni: None,
+                mcast: None,
             },
         );
         // Per-ES A-D (RFC 7432 §8.2.1): MAX-ET, the export RTs of the EVIs on
@@ -613,6 +616,7 @@ fn local_routes(
                 ext_communities: es_ext,
                 esi,
                 l3_vni: None,
+                mcast: None,
             },
         );
         // Per-EVI A-D (§8.4): one per tag, the VNI in the label, this
@@ -2062,6 +2066,7 @@ mod tests {
             ext_communities: vec![rt],
             esi: [0; 10],
             l3_vni: None,
+            mcast: None,
         }
     }
 
@@ -2077,6 +2082,7 @@ mod tests {
             ext_communities: vec![rt],
             esi: [0; 10],
             l3_vni: None,
+            mcast: None,
         }
     }
 
@@ -2092,6 +2098,7 @@ mod tests {
             ext_communities: vec![rt],
             esi: [0; 10],
             l3_vni: None,
+            mcast: None,
         }
     }
 
@@ -2209,6 +2216,7 @@ mod tests {
             ext_communities: vec![RT],
             esi: ESI,
             l3_vni: None,
+            mcast: None,
         };
         for (tag, counts) in [(100, true), (1200, true), (555, false)] {
             let received = HashMap::from([(peer(tag).key.clone(), peer(tag))]);
@@ -2236,6 +2244,7 @@ mod tests {
             ext_communities: vec![rt],
             esi: ESI,
             l3_vni: None,
+            mcast: None,
         };
         let recv = |rs: Vec<EvpnRoute>| {
             rs.into_iter()
@@ -3201,6 +3210,7 @@ mod tests {
                 .collect(),
             esi,
             l3_vni: None,
+            mcast: None,
         }
     }
 
@@ -3325,6 +3335,7 @@ mod tests {
             ext_communities: vec![RT, esi_label_ext(false)],
             esi,
             l3_vni: None,
+            mcast: None,
         }
     }
 

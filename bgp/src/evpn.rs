@@ -17,11 +17,23 @@ pub const ROUTE_MAC_IP: u8 = 2;
 pub const ROUTE_INCLUSIVE_MULTICAST: u8 = 3;
 pub const ROUTE_ETHERNET_SEGMENT: u8 = 4;
 pub const ROUTE_IP_PREFIX: u8 = 5;
+pub const ROUTE_SELECTIVE_MULTICAST: u8 = 6;
+pub const ROUTE_MCAST_MEMBERSHIP_SYNC: u8 = 7;
+pub const ROUTE_MCAST_LEAVE_SYNC: u8 = 8;
 
 /// Route Distinguisher (RFC 4364 §4.2), kept as its 8 raw wire bytes.
 pub type Rd = [u8; 8];
 /// Ethernet Segment Identifier (RFC 7432 §5), 10 raw wire bytes.
 pub type Esi = [u8; 10];
+
+/// The `(S,G)` + originator common to RFC 9251 Types 6, 7 and 8. `source` is
+/// `None` for a wildcard `(*,G)` (source length 0 on the wire).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct McastGroup {
+    pub source: Option<IpAddr>,
+    pub group: IpAddr,
+    pub origin: IpAddr,
+}
 
 /// One EVPN route's NLRI. Its identity in the RIB is [`EvpnNlri::route_key`].
 /// `label`/`labels` hold the raw 24-bit field (a VNI for VXLAN, RFC 8365).
@@ -56,6 +68,31 @@ pub enum EvpnNlri {
         gateway: IpAddr,
         label: u32,
     },
+    /// Type 6 (RFC 9251 §9.1). `flags` is the raw Flags octet, outside the key.
+    SelectiveMulticast {
+        rd: Rd,
+        tag: u32,
+        grp: McastGroup,
+        flags: u8,
+    },
+    /// Type 7 (RFC 9251 §9.2).
+    McastMembershipSync {
+        rd: Rd,
+        esi: Esi,
+        tag: u32,
+        grp: McastGroup,
+        flags: u8,
+    },
+    /// Type 8 (RFC 9251 §9.3). `reserved`, `max_resp` and `flags` are outside the key.
+    McastLeaveSync {
+        rd: Rd,
+        esi: Esi,
+        tag: u32,
+        grp: McastGroup,
+        reserved: u32,
+        max_resp: u8,
+        flags: u8,
+    },
     /// Any other route type, body untouched.
     Unknown { route_type: u8, body: Vec<u8> },
 }
@@ -69,6 +106,9 @@ impl EvpnNlri {
             EvpnNlri::InclusiveMulticast { .. } => ROUTE_INCLUSIVE_MULTICAST,
             EvpnNlri::EthernetSegment { .. } => ROUTE_ETHERNET_SEGMENT,
             EvpnNlri::IpPrefix { .. } => ROUTE_IP_PREFIX,
+            EvpnNlri::SelectiveMulticast { .. } => ROUTE_SELECTIVE_MULTICAST,
+            EvpnNlri::McastMembershipSync { .. } => ROUTE_MCAST_MEMBERSHIP_SYNC,
+            EvpnNlri::McastLeaveSync { .. } => ROUTE_MCAST_LEAVE_SYNC,
             EvpnNlri::Unknown { route_type, .. } => *route_type,
         }
     }
@@ -81,7 +121,10 @@ impl EvpnNlri {
             | EvpnNlri::MacIp { rd, .. }
             | EvpnNlri::InclusiveMulticast { rd, .. }
             | EvpnNlri::EthernetSegment { rd, .. }
-            | EvpnNlri::IpPrefix { rd, .. } => Some(*rd),
+            | EvpnNlri::IpPrefix { rd, .. }
+            | EvpnNlri::SelectiveMulticast { rd, .. }
+            | EvpnNlri::McastMembershipSync { rd, .. }
+            | EvpnNlri::McastLeaveSync { rd, .. } => Some(*rd),
             EvpnNlri::Unknown { .. } => None,
         }
     }
@@ -114,9 +157,70 @@ impl EvpnNlri {
                     IpNet::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
                 };
             }
+            EvpnNlri::SelectiveMulticast { flags, .. }
+            | EvpnNlri::McastMembershipSync { flags, .. } => *flags = 0,
+            EvpnNlri::McastLeaveSync {
+                reserved,
+                max_resp,
+                flags,
+                ..
+            } => (*reserved, *max_resp, *flags) = (0, 0, 0),
             _ => {}
         }
         key
+    }
+
+    /// Why the route's Flags octet makes it unusable (RFC 9251 §9.1/§10), if
+    /// it does. The decoder keeps flags raw so an `MP_UNREACH` still decodes.
+    /// A Type 6 ignores the `IGMPv1` bit (§9.1: "receiver MUST ignore").
+    #[must_use]
+    pub fn flags_malformed(&self) -> Option<&'static str> {
+        use nos_proto::evpn_id::mcast_flags::{valid_for, V1, V2, V3};
+        let (grp, flags, t6) = match self {
+            EvpnNlri::SelectiveMulticast { grp, flags, .. } => (grp, *flags, true),
+            EvpnNlri::McastMembershipSync { grp, flags, .. }
+            | EvpnNlri::McastLeaveSync { grp, flags, .. } => (grp, *flags, false),
+            _ => return None,
+        };
+        let ipv6 = grp.group.is_ipv6();
+        if valid_for(ipv6, flags) {
+            return None;
+        }
+        Some(if ipv6 && flags & V3 != 0 {
+            "IPv6 route with the v3 bit"
+        } else if flags & (V1 | V2 | V3) == 0 {
+            "no IGMP/MLD version bit"
+        } else if t6 {
+            // IGMPv1-only on a Type 6: the bit is ignored, not invalid.
+            return None;
+        } else {
+            "IGMPv1-only"
+        })
+    }
+
+    /// Whether the route's extended communities break RFC 9251 §9.5: a Type
+    /// 7/8 needs exactly one EVI-RT and exactly one ES-Import RT. `nos-bgpd`
+    /// does not know the PE's import RTs, so this is stricter than §9.5.
+    #[must_use]
+    pub fn ext_malformed(&self, ecs: &[u64]) -> Option<&'static str> {
+        if !matches!(
+            self,
+            EvpnNlri::McastMembershipSync { .. } | EvpnNlri::McastLeaveSync { .. }
+        ) {
+            return None;
+        }
+        let evi = ecs
+            .iter()
+            .filter(|c| nos_proto::evpn_id::is_evi_rt(**c))
+            .count();
+        let esi = ecs.iter().filter(|c| **c >> 48 == 0x0602).count();
+        if evi != 1 {
+            Some("not exactly one EVI-RT")
+        } else if esi != 1 {
+            Some("not exactly one ES-Import RT")
+        } else {
+            None
+        }
     }
 }
 
@@ -201,8 +305,75 @@ impl fmt::Display for EvpnNlri {
                 format_rd(rd),
                 hex(esi)
             ),
+            EvpnNlri::SelectiveMulticast {
+                rd,
+                tag,
+                grp,
+                flags,
+            } => write!(f, ":[{}]:[{tag}]{}", format_rd(rd), fmt_grp(grp, *flags)),
+            EvpnNlri::McastMembershipSync {
+                rd,
+                esi,
+                tag,
+                grp,
+                flags,
+            } => write!(
+                f,
+                ":[{}]:[{}]:[{tag}]{}",
+                format_rd(rd),
+                hex(esi),
+                fmt_grp(grp, *flags)
+            ),
+            EvpnNlri::McastLeaveSync {
+                rd,
+                esi,
+                tag,
+                grp,
+                max_resp,
+                flags,
+                ..
+            } => write!(
+                f,
+                ":[{}]:[{}]:[{tag}]{}:[max-resp={max_resp}]",
+                format_rd(rd),
+                hex(esi),
+                fmt_grp(grp, *flags)
+            ),
             EvpnNlri::Unknown { body, .. } => write!(f, ":[{}]", hex(body)),
         }
+    }
+}
+
+/// `:[S or *]:[G]:[origin]:[flags]`.
+fn fmt_grp(g: &McastGroup, flags: u8) -> String {
+    let src = g.source.map_or("*".to_string(), |s| s.to_string());
+    format!(
+        ":[{src}]:[{}]:[{}]:[{}]",
+        g.group,
+        g.origin,
+        fmt_flags(g.group.is_ipv6(), flags)
+    )
+}
+
+/// `v2,v3,ie` (IPv4) / `mldv1,mldv2,ie` (IPv6); `none` when empty.
+fn fmt_flags(ipv6: bool, flags: u8) -> String {
+    let names: [(u8, &str); 4] = if ipv6 {
+        [(1, "mldv1"), (2, "mldv2"), (4, "v3?"), (8, "ie")]
+    } else {
+        [(1, "v1"), (2, "v2"), (4, "v3"), (8, "ie")]
+    };
+    let mut v: Vec<String> = names
+        .iter()
+        .filter(|(b, _)| flags & b != 0)
+        .map(|(_, n)| (*n).to_string())
+        .collect();
+    if flags & 0xf0 != 0 {
+        v.push(format!("0x{:02x}", flags & 0xf0));
+    }
+    if v.is_empty() {
+        "none".into()
+    } else {
+        v.join(",")
     }
 }
 
@@ -241,6 +412,35 @@ impl<'a> Reader<'a> {
             16 => Ok(Ipv6Addr::from(self.array::<16>()?).into()),
             _ => Err(WireError::InvalidNetworkField),
         }
+    }
+    /// RFC 9251 `Source Len, Source, Group Len, Group, Orig Len, Orig`: source
+    /// length 0 (wildcard) / 32 / 128, group and originator 32 / 128, and
+    /// source and group in one family.
+    fn group(&mut self) -> Result<McastGroup, WireError> {
+        let source = match self.u8()? {
+            0 => None,
+            32 => Some(self.ip(4)?),
+            128 => Some(self.ip(16)?),
+            _ => return Err(WireError::InvalidNetworkField),
+        };
+        let group = match self.u8()? {
+            32 => self.ip(4)?,
+            128 => self.ip(16)?,
+            _ => return Err(WireError::InvalidNetworkField),
+        };
+        if source.is_some_and(|s| s.is_ipv4() != group.is_ipv4()) {
+            return Err(WireError::InvalidNetworkField);
+        }
+        let origin = match self.u8()? {
+            32 => self.ip(4)?,
+            128 => self.ip(16)?,
+            _ => return Err(WireError::InvalidNetworkField),
+        };
+        Ok(McastGroup {
+            source,
+            group,
+            origin,
+        })
     }
     /// Every byte of the body must have been consumed.
     fn finish(&self) -> Result<(), WireError> {
@@ -349,6 +549,28 @@ fn decode_one(route_type: u8, body: &[u8]) -> Result<EvpnNlri, WireError> {
                 label: r.label()?,
             }
         }
+        ROUTE_SELECTIVE_MULTICAST => EvpnNlri::SelectiveMulticast {
+            rd: r.array()?,
+            tag: r.u32()?,
+            grp: r.group()?,
+            flags: r.u8()?,
+        },
+        ROUTE_MCAST_MEMBERSHIP_SYNC => EvpnNlri::McastMembershipSync {
+            rd: r.array()?,
+            esi: r.array()?,
+            tag: r.u32()?,
+            grp: r.group()?,
+            flags: r.u8()?,
+        },
+        ROUTE_MCAST_LEAVE_SYNC => EvpnNlri::McastLeaveSync {
+            rd: r.array()?,
+            esi: r.array()?,
+            tag: r.u32()?,
+            grp: r.group()?,
+            reserved: r.u32()?,
+            max_resp: r.u8()?,
+            flags: r.u8()?,
+        },
         _ => {
             return Ok(EvpnNlri::Unknown {
                 route_type,
@@ -377,6 +599,15 @@ fn put_label(out: &mut Vec<u8>, label: u32) {
 fn put_ip_with_len(out: &mut Vec<u8>, ip: IpAddr) {
     out.push(if ip.is_ipv4() { 32 } else { 128 });
     put_ip(out, ip);
+}
+
+fn put_group(out: &mut Vec<u8>, g: &McastGroup) {
+    match g.source {
+        Some(s) => put_ip_with_len(out, s),
+        None => out.push(0),
+    }
+    put_ip_with_len(out, g.group);
+    put_ip_with_len(out, g.origin);
 }
 
 /// Appends `nlri` in wire form.
@@ -452,6 +683,47 @@ pub fn encode_nlri(nlri: &EvpnNlri, out: &mut Vec<u8>) {
             put_ip(&mut body, *gateway);
             put_label(&mut body, *label);
         }
+        EvpnNlri::SelectiveMulticast {
+            rd,
+            tag,
+            grp,
+            flags,
+        } => {
+            body.extend_from_slice(rd);
+            body.extend_from_slice(&tag.to_be_bytes());
+            put_group(&mut body, grp);
+            body.push(*flags);
+        }
+        EvpnNlri::McastMembershipSync {
+            rd,
+            esi,
+            tag,
+            grp,
+            flags,
+        } => {
+            body.extend_from_slice(rd);
+            body.extend_from_slice(esi);
+            body.extend_from_slice(&tag.to_be_bytes());
+            put_group(&mut body, grp);
+            body.push(*flags);
+        }
+        EvpnNlri::McastLeaveSync {
+            rd,
+            esi,
+            tag,
+            grp,
+            reserved,
+            max_resp,
+            flags,
+        } => {
+            body.extend_from_slice(rd);
+            body.extend_from_slice(esi);
+            body.extend_from_slice(&tag.to_be_bytes());
+            put_group(&mut body, grp);
+            body.extend_from_slice(&reserved.to_be_bytes());
+            body.push(*max_resp);
+            body.push(*flags);
+        }
         EvpnNlri::Unknown { body: raw, .. } => body.extend_from_slice(raw),
     }
     out.push(nlri.route_type());
@@ -517,6 +789,24 @@ pub fn format_ext_community(c: u64) -> String {
             };
             let ac_df = if b[3] & 0x40 != 0 { ",ac-df" } else { "" };
             format!("df-election:{alg}{ac_df}")
+        }
+        // RFC 9251 §9.4 Multicast Flags (both bits 0 is malformed: raw).
+        (0x06, _) if nos_proto::evpn_id::parse_multicast_flags(c).is_some() => {
+            let (igmp, mld) = nos_proto::evpn_id::parse_multicast_flags(c).unwrap_or_default();
+            let v: Vec<&str> = [(igmp, "igmp-proxy"), (mld, "mld-proxy")]
+                .iter()
+                .filter(|(on, _)| *on)
+                .map(|(_, n)| *n)
+                .collect();
+            format!("mcast-flags:{}", v.join(","))
+        }
+        // RFC 9251 §9.5 EVI-RT, rendered like the RT it stands for.
+        (0x06, _) if nos_proto::evpn_id::parse_evi_rt(c).is_some() => {
+            let rt = nos_proto::evpn_id::parse_evi_rt(c).unwrap_or_default();
+            format!(
+                "evi-rt:{}",
+                format_ext_community(rt).trim_start_matches("RT:")
+            )
         }
         _ => format!("0x{c:016x}"),
     }
@@ -771,5 +1061,217 @@ mod tests {
             panic!("not a type 5");
         };
         assert_eq!(*prefix, "10.0.0.0/20".parse::<IpNet>().unwrap());
+    }
+
+    fn grp(v6: bool, wildcard: bool) -> McastGroup {
+        let (s, g, o): (IpAddr, IpAddr, IpAddr) = if v6 {
+            (
+                "2001:db8::5".parse().unwrap(),
+                "ff0e::1".parse().unwrap(),
+                "2001:db8::1".parse().unwrap(),
+            )
+        } else {
+            (
+                "10.0.0.5".parse().unwrap(),
+                "232.1.1.1".parse().unwrap(),
+                "192.0.2.1".parse().unwrap(),
+            )
+        };
+        McastGroup {
+            source: (!wildcard).then_some(s),
+            group: g,
+            origin: o,
+        }
+    }
+
+    fn mcast_samples() -> Vec<EvpnNlri> {
+        let mut v = Vec::new();
+        for (v6, wild) in [(false, false), (true, false), (false, true), (true, true)] {
+            v.push(EvpnNlri::SelectiveMulticast {
+                rd: RD,
+                tag: 7,
+                grp: grp(v6, wild),
+                flags: 0x0a,
+            });
+            v.push(EvpnNlri::McastMembershipSync {
+                rd: RD,
+                esi: [1; 10],
+                tag: 0,
+                grp: grp(v6, wild),
+                flags: 0x02,
+            });
+            v.push(EvpnNlri::McastLeaveSync {
+                rd: RD,
+                esi: [1; 10],
+                tag: 0,
+                grp: grp(v6, wild),
+                reserved: 0,
+                max_resp: 30,
+                flags: 0x02,
+            });
+        }
+        v
+    }
+
+    #[test]
+    fn mcast_types_roundtrip_and_match_the_rfc9251_layout() {
+        for n in mcast_samples() {
+            let mut wire = Vec::new();
+            encode_nlri(&n, &mut wire);
+            assert_eq!(decode_nlris(&wire).unwrap(), vec![n]);
+        }
+        // Type 6 IPv4 (S,G): RD 8 + tag 4 + (1+4) + (1+4) + (1+4) + flags 1 = 28.
+        let mut wire = Vec::new();
+        encode_nlri(&mcast_samples()[0], &mut wire);
+        #[rustfmt::skip]
+        let expected = [
+            6, 28,
+            0, 0, 0xfd, 0xe8, 0, 0, 0, 1,
+            0, 0, 0, 7,
+            32, 10, 0, 0, 5,
+            32, 232, 1, 1, 1,
+            32, 192, 0, 2, 1,
+            0x0a,
+        ];
+        assert_eq!(wire, expected);
+        // (*,G) has source length 0 and no address bytes.
+        let mut wild = Vec::new();
+        encode_nlri(&mcast_samples()[6], &mut wild);
+        assert_eq!(wild[1], 28 - 4);
+        assert_eq!(wild[2 + 12], 0);
+        // Type 8 ends Reserved(4) MaxResp(1) Flags(1) after the originator.
+        let mut t8 = Vec::new();
+        encode_nlri(&mcast_samples()[2], &mut t8);
+        assert_eq!(&t8[t8.len() - 6..], &[0, 0, 0, 0, 30, 2]);
+    }
+
+    #[test]
+    fn mcast_bad_lengths_and_families_are_rejected() {
+        let mut ok = Vec::new();
+        encode_nlri(&mcast_samples()[0], &mut ok);
+        for (off, val) in [(14, 24), (14, 128), (19, 24), (24, 0)] {
+            let mut bad = ok.clone();
+            bad[off] = val;
+            assert!(decode_nlris(&bad).is_err(), "{off} {val}");
+        }
+        // IPv4 source with an IPv6 group.
+        let mut mixed = Vec::new();
+        let g = McastGroup {
+            source: Some("10.0.0.5".parse().unwrap()),
+            group: "ff0e::1".parse().unwrap(),
+            origin: "192.0.2.1".parse().unwrap(),
+        };
+        encode_nlri(
+            &EvpnNlri::SelectiveMulticast {
+                rd: RD,
+                tag: 0,
+                grp: g,
+                flags: 2,
+            },
+            &mut mixed,
+        );
+        assert!(decode_nlris(&mixed).is_err());
+        assert!(decode_nlris(&ok[..ok.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn mcast_route_key_ignores_flags_reserved_and_max_resp() {
+        let s = mcast_samples();
+        for (a, b) in [(0, 0), (1, 1), (2, 2)] {
+            let mut x = s[a].clone();
+            match &mut x {
+                EvpnNlri::SelectiveMulticast { flags, .. }
+                | EvpnNlri::McastMembershipSync { flags, .. } => *flags = 0x04,
+                EvpnNlri::McastLeaveSync {
+                    flags,
+                    max_resp,
+                    reserved,
+                    ..
+                } => (*flags, *max_resp, *reserved) = (4, 99, 5),
+                _ => unreachable!(),
+            }
+            assert_eq!(x.route_key(), s[b].route_key());
+            assert_eq!(x.rd(), Some(RD));
+        }
+    }
+
+    #[test]
+    fn mcast_flags_malformed_per_family() {
+        let t6 = |v6, flags| EvpnNlri::SelectiveMulticast {
+            rd: RD,
+            tag: 0,
+            grp: grp(v6, false),
+            flags,
+        };
+        let t7 = |v6, flags| EvpnNlri::McastMembershipSync {
+            rd: RD,
+            esi: [1; 10],
+            tag: 0,
+            grp: grp(v6, false),
+            flags,
+        };
+        assert_eq!(t6(false, 0x02).flags_malformed(), None);
+        assert_eq!(t6(false, 0x0c).flags_malformed(), None);
+        // IGMPv1-only: Type 6 ignores the bit, Types 7/8 are invalid.
+        assert_eq!(t6(false, 0x01).flags_malformed(), None);
+        assert_eq!(t7(false, 0x01).flags_malformed(), Some("IGMPv1-only"));
+        // No version bit at all.
+        assert!(t6(false, 0).flags_malformed().is_some());
+        assert!(t7(true, 0x08).flags_malformed().is_some());
+        // IPv6: bit 0x01 is MLDv1 (valid), 0x04 is invalid.
+        assert_eq!(t7(true, 0x01).flags_malformed(), None);
+        assert_eq!(t7(true, 0x0a).flags_malformed(), None);
+        assert_eq!(
+            t6(true, 0x06).flags_malformed(),
+            Some("IPv6 route with the v3 bit")
+        );
+        assert_eq!(samples()[4].flags_malformed(), None);
+    }
+
+    #[test]
+    fn evi_rt_count_decides_ext_malformed() {
+        let es = nos_proto::evpn_id::es_import_rt(&[1; 10]);
+        let evi = nos_proto::evpn_id::evi_rt_ext(0x0002_fde8_0000_0001).unwrap();
+        let t7 = mcast_samples()[1].clone();
+        assert_eq!(t7.ext_malformed(&[es, evi]), None);
+        assert!(t7.ext_malformed(&[es]).is_some());
+        assert!(t7.ext_malformed(&[es, evi, evi]).is_some());
+        assert!(t7.ext_malformed(&[evi]).is_some());
+        // Type 6 uses the EVI's normal RTs.
+        assert_eq!(mcast_samples()[0].ext_malformed(&[]), None);
+    }
+
+    #[test]
+    fn mcast_display_and_ext_community_rendering() {
+        assert_eq!(
+            mcast_samples()[0].to_string(),
+            "[6]:[65000:1]:[7]:[10.0.0.5]:[232.1.1.1]:[192.0.2.1]:[v2,ie]"
+        );
+        assert_eq!(
+            mcast_samples()[4].to_string(),
+            "[7]:[65000:1]:[01:01:01:01:01:01:01:01:01:01]:[0]:[2001:db8::5]:[ff0e::1]:[2001:db8::1]:[mldv2]"
+        );
+        assert!(mcast_samples()[2].to_string().ends_with(":[max-resp=30]"));
+        assert!(mcast_samples()[6].to_string().contains(":[*]:"));
+        assert_eq!(
+            format_ext_community(nos_proto::evpn_id::multicast_flags_ext(true, true)),
+            "mcast-flags:igmp-proxy,mld-proxy"
+        );
+        assert_eq!(
+            format_ext_community(nos_proto::evpn_id::multicast_flags_ext(false, true)),
+            "mcast-flags:mld-proxy"
+        );
+        assert_eq!(
+            format_ext_community(nos_proto::evpn_id::multicast_flags_ext(false, false)),
+            "0x0609000000000000"
+        );
+        assert_eq!(
+            format_ext_community(0x060a_fde8_0000_0001),
+            "evi-rt:65000:1"
+        );
+        assert_eq!(
+            format_ext_community(0x060d_0000_0000_0001),
+            "0x060d000000000001"
+        );
     }
 }

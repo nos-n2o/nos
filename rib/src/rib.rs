@@ -1317,6 +1317,7 @@ mod tests {
                 ext_communities: vec![rt, nos_proto::evpn_id::router_mac_ext([2; 6])],
                 esi: [0; 10],
                 l3_vni: None,
+                mcast: None,
             },
         );
         // No local L3 VNI: nothing is installed.

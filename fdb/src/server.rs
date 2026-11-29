@@ -193,6 +193,7 @@ mod tests {
             ext_communities: vec![RT],
             esi: [0; 10],
             l3_vni: None,
+            mcast: None,
         }))
     }
 
@@ -319,6 +320,7 @@ mod chunked_tests {
                 ext_communities: vec![RT],
                 esi: [0; 10],
                 l3_vni: None,
+                mcast: None,
             })
             .collect();
         let frames = EvpnUpdate::Full(routes).split_with(200);

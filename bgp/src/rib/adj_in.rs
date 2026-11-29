@@ -29,8 +29,8 @@ pub(super) fn evpn_mac_key(nlri: &EvpnNlri) -> Option<(u32, u32, [u8; 6], [u8; 1
 }
 
 /// Runs the peer's EVPN import policy over one route (accept/reject only:
-/// rewrites are ignored). Type-4 and unknown types bypass it: the ES-Import
-/// RT lives on Type-4 only, so an RT match would reject every one.
+/// rewrites are ignored). Type-4/7/8 and unknown types bypass it: the ES-Import
+/// RT lives on those only, so an RT match would reject every one.
 pub(super) fn evpn_rejected(
     policy: &CompiledPolicy,
     route: &EvpnRoute,
@@ -39,7 +39,10 @@ pub(super) fn evpn_rejected(
     ibgp: bool,
 ) -> bool {
     let prefix = match &route.nlri {
-        EvpnNlri::EthernetSegment { .. } | EvpnNlri::Unknown { .. } => return false,
+        EvpnNlri::EthernetSegment { .. }
+        | EvpnNlri::McastMembershipSync { .. }
+        | EvpnNlri::McastLeaveSync { .. }
+        | EvpnNlri::Unknown { .. } => return false,
         EvpnNlri::IpPrefix { prefix, .. } => *prefix,
         // ponytail: Type-1/2/3 have no prefix; scripts see 0.0.0.0/0.
         _ => IpNet::V4(ipnet::Ipv4Net::default()),
@@ -135,6 +138,23 @@ pub(super) fn learn_evpn(
             communities: communities.clone(),
             local_pref,
         };
+        // RFC 9251 §9.1/§9.5/§10: a malformed Type 6/7/8 is treated as withdrawn.
+        if let Some(reason) = nlri
+            .flags_malformed()
+            .or_else(|| nlri.ext_malformed(extended_communities))
+        {
+            bump(&mut stats.tw_prefixes, 1);
+            if table.remove(&nlri.route_key()).is_some()
+                && let Some(h) = bmp
+            {
+                h.evpn_post(from, nlri, None);
+            }
+            if let Some(r) = retain.as_deref_mut() {
+                r.remove(&nlri.route_key());
+            }
+            warn!(peer = %from, route_type = nlri.route_type(), route = %nlri, reason, "evpn route malformed: treated as withdrawn");
+            continue;
+        }
         if let Some((policy, peer_as, ibgp)) = ctx
             && evpn_rejected(policy, &route, from, peer_as, ibgp)
         {
