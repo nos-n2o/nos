@@ -15,7 +15,7 @@ workspace = true
 [dependencies]
 nos-pki            = { workspace = true }
 nos-daemon        = { workspace = true }
-tokio              = { workspace = true, features = ["signal"] }
+tokio              = { workspace = true, features = ["signal", "fs"] }
 serde              = { workspace = true }
 tracing            = { workspace = true }
 thiserror          = { workspace = true }

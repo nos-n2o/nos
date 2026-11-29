@@ -387,6 +387,33 @@ async fn resync_builds_the_rib_programs_the_kernel_and_feeds_every_target() {
 }
 
 #[tokio::test]
+async fn resync_withdraws_and_restores_a_connected_prefix_with_its_link() {
+    let e = Env::ready(base_cfg());
+    let p = net("10.0.0.0/24");
+    let with_link = |oper_up| {
+        let mut i = if_status("eth0", &[], &["10.0.0.1/24", "2001:db8::1/64"]);
+        i.subinterfaces[0].link = Some(nos_proto::LinkOper {
+            admin_up: true,
+            oper_up,
+            down_reason: (!oper_up).then(|| "no-carrier".to_string()),
+            last_change_secs: None,
+            counters: None,
+        });
+        i
+    };
+    e.ifaced().set_interface(with_link(false));
+    e.resync().await;
+    assert!(!e.best().await.contains_key(&p));
+    assert!(e.rib.read().await.connected_down.contains(&p));
+    assert!(!e.rec.last_apply().unwrap().contains_key(&p));
+
+    e.ifaced().set_interface(with_link(true));
+    e.resync().await;
+    assert_eq!(e.best().await[&p].source, RouteSource::Connected);
+    assert!(e.rib.read().await.connected_down.is_empty());
+}
+
+#[tokio::test]
 async fn resync_without_a_config_leaves_everything_alone() {
     // No configd socket at all.
     let e = Env::with(&[Fake::Watchdog, Fake::Interfaced]);
@@ -835,7 +862,7 @@ async fn fetch_connected_asks_for_aggregates_and_domains_only_when_the_table_use
         },
     );
     let wd = f.watchdog_socket();
-    let prefixes = |v: Option<(Vec<RibEntry>, _)>| {
+    let prefixes = |v: Option<(Vec<RibEntry>, _, _)>| {
         let mut p: Vec<String> = v
             .expect("answered")
             .0

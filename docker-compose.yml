@@ -54,6 +54,13 @@ services:
     # keeps its own network namespace: only its own sysctls are reachable.
     security_opt:
       - systempaths=unconfined
+    # Kernel ORs `all` with each device: a route over a down link is ignored
+    # even where nos-interfaced's per-device write cannot happen (#1533).
+    sysctls:
+      net.ipv4.conf.all.ignore_routes_with_linkdown: 1
+      net.ipv4.conf.default.ignore_routes_with_linkdown: 1
+      net.ipv6.conf.all.ignore_routes_with_linkdown: 1
+      net.ipv6.conf.default.ignore_routes_with_linkdown: 1
     # `kernel.yama.ptrace_scope=2` is a host
     # sysctl (not settable here); see docs/architecture/ipc-security.md.
     volumes:
