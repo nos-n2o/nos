@@ -179,6 +179,7 @@ mod tests {
                 ext_communities: vec![],
                 esi: [0; 10],
                 l3_vni: None,
+                mcast: None,
             },
         )
     }

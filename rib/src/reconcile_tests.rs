@@ -675,6 +675,7 @@ async fn incremental_evpn_pushes_apply_deltas_and_sync_devices_only_on_remote_ch
         ext_communities: vec![rt, nos_proto::evpn_id::router_mac_ext([2; 6])],
         esi: [0; 10],
         l3_vni: None,
+        mcast: None,
     };
     let push = |u: EvpnUpdate| {
         crate::server::apply_evpn_route_update("rt1", &e.rib, &e.kernel, e.rec.as_ref(), u)

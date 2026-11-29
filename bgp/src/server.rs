@@ -386,6 +386,7 @@ mod staging_tests {
             ext_communities: vec![u64::MAX; 20],
             esi: nos_proto::fdb::Esi::default(),
             l3_vni: None,
+            mcast: None,
         }
     }
 

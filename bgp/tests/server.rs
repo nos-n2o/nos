@@ -321,6 +321,7 @@ async fn evpn_redistribution_past_max_frame_is_staged_until_the_closing_full() {
                 ext_communities: vec![u64::MAX; 8000],
                 esi: Esi::default(),
                 l3_vni: None,
+                mcast: None,
             })
             .collect()
     };

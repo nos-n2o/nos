@@ -226,6 +226,74 @@ pub fn parse_router_mac(c: u64) -> Option<[u8; 6]> {
     (b[0] == 0x06 && b[1] == 0x03).then(|| [b[2], b[3], b[4], b[5], b[6], b[7]])
 }
 
+/// RFC 9251 §9.1 Flags octet bits of a Type-6/7/8 route (MSB-first numbering:
+/// bit 7 = 0x01). The bit *meaning* differs per family: IPv4 0x01/0x02/0x04 =
+/// IGMPv1/v2/v3, IPv6 0x01/0x02 = MLDv1/MLDv2 (0x04 must be 0).
+pub mod mcast_flags {
+    /// IGMPv1 / MLDv1.
+    pub const V1: u8 = 0x01;
+    /// IGMPv2 / MLDv2.
+    pub const V2: u8 = 0x02;
+    /// IGMPv3 (IPv4 only).
+    pub const V3: u8 = 0x04;
+    /// Include/Exclude (meaningful only with v3 / MLDv2).
+    pub const IE: u8 = 0x08;
+
+    /// Whether `flags` is usable for a group of the given family: at least one
+    /// version bit, IPv6 never has v3, and IPv4 IGMPv1-only is invalid
+    /// (RFC 9251 §10). `ponytail:` "no version bit" is invalid by our choice;
+    /// the RFC is silent on it.
+    #[must_use]
+    pub fn valid_for(ipv6: bool, flags: u8) -> bool {
+        if ipv6 {
+            flags & V3 == 0 && flags & (V1 | V2) != 0
+        } else {
+            flags & (V2 | V3) != 0
+        }
+    }
+}
+
+/// Multicast Flags extended community (RFC 9251 §9.4, type 0x06 subtype
+/// 0x09) of a Type-3 route: bit 0x0001 = IGMP proxy, 0x0002 = MLD proxy.
+#[must_use]
+pub fn multicast_flags_ext(igmp: bool, mld: bool) -> u64 {
+    let f = u16::from(igmp) | (u16::from(mld) << 1);
+    (0x0609_u64 << 48) | (u64::from(f) << 32)
+}
+
+/// `Some((igmp, mld))` for a Multicast Flags community; `None` when `c` is
+/// another community or both bits are 0 (malformed: ignored, RFC 9251 §9.4).
+#[must_use]
+pub fn parse_multicast_flags(c: u64) -> Option<(bool, bool)> {
+    let b = c.to_be_bytes();
+    let f = u16::from_be_bytes([b[2], b[3]]);
+    (b[0] == 0x06 && b[1] == 0x09 && f & 3 != 0).then_some((f & 1 != 0, f & 2 != 0))
+}
+
+/// Whether `c` is an EVI-RT extended community (RFC 9251 §9.5, type 0x06,
+/// subtypes 0x0A-0x0D).
+#[must_use]
+pub fn is_evi_rt(c: u64) -> bool {
+    let b = c.to_be_bytes();
+    b[0] == 0x06 && (0x0a..=0x0d).contains(&b[1])
+}
+
+/// The EVI-RT community for a type 0/1/2 Route Target `rt`; `None` for any
+/// other form (an IPv6-address RT has no 8-octet encoding).
+#[must_use]
+pub fn evi_rt_ext(rt: u64) -> Option<u64> {
+    let t = rt.to_be_bytes()[0];
+    (t <= 2).then(|| (rt & 0x0000_ffff_ffff_ffff) | (0x060a_u64 + u64::from(t)) << 48)
+}
+
+/// The Route Target an EVI-RT community (subtypes 0x0A-0x0C) stands for.
+#[must_use]
+pub fn parse_evi_rt(c: u64) -> Option<u64> {
+    let b = c.to_be_bytes();
+    (b[0] == 0x06 && (0x0a..=0x0c).contains(&b[1]))
+        .then(|| (c & 0x0000_ffff_ffff_ffff) | u64::from(b[1] - 0x0a) << 56 | 0x02 << 48)
+}
+
 /// `aa:bb:cc:dd:ee:ff`.
 #[must_use]
 pub fn format_mac(mac: &[u8; 6]) -> String {
@@ -245,6 +313,34 @@ pub fn vxlan_name(vni: u32) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mcast_ecs_follow_rfc9251() {
+        assert_eq!(multicast_flags_ext(true, false), 0x0609_0001_0000_0000);
+        assert_eq!(multicast_flags_ext(true, true), 0x0609_0003_0000_0000);
+        assert_eq!(parse_multicast_flags(multicast_flags_ext(false, true)), Some((false, true)));
+        assert_eq!(parse_multicast_flags(multicast_flags_ext(false, false)), None);
+        assert_eq!(parse_multicast_flags(ENCAP_VXLAN), None);
+        let rt = parse_rt("65000:1").unwrap();
+        let evi = evi_rt_ext(rt).unwrap();
+        assert_eq!(evi, 0x060a_fde8_0000_0001);
+        assert!(is_evi_rt(evi) && !is_evi_rt(rt));
+        assert_eq!(parse_evi_rt(evi), Some(rt));
+        let rt1 = parse_rt("192.0.2.1:7").unwrap();
+        assert_eq!(evi_rt_ext(rt1), Some(0x060b_c000_0201_0007));
+        assert_eq!(parse_evi_rt(0x060b_c000_0201_0007), Some(rt1));
+        assert!(is_evi_rt(0x060d_0000_0000_0000) && parse_evi_rt(0x060d_0000_0000_0000).is_none());
+        assert_eq!(evi_rt_ext(es_import_rt(&[1; 10])), None);
+    }
+
+    #[test]
+    fn mcast_flag_validity_differs_per_family() {
+        use mcast_flags::*;
+        assert!(valid_for(false, V2) && valid_for(false, V3 | IE) && valid_for(false, V1 | V2));
+        assert!(!valid_for(false, V1) && !valid_for(false, 0));
+        assert!(valid_for(true, V1) && valid_for(true, V2 | IE));
+        assert!(!valid_for(true, V3 | V2) && !valid_for(true, 0));
+    }
+
     use super::*;
 
     #[test]

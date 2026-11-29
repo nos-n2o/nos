@@ -291,6 +291,7 @@ pub fn originated<S: BuildHasher>(
             ext_communities: ext.clone(),
             esi: [0; 10],
             l3_vni: None,
+            mcast: None,
         })
         .collect()
 }
@@ -325,6 +326,7 @@ mod tests {
             ext_communities: ext,
             esi: [0; 10],
             l3_vni: None,
+            mcast: None,
         };
         (key, r)
     }
@@ -387,6 +389,7 @@ mod tests {
                 ext_communities: ext,
                 esi: [0; 10],
                 l3_vni,
+                mcast: None,
             };
             (key, r)
         };
@@ -547,6 +550,7 @@ mod tests {
             ext_communities: vec![RT, router_mac_ext([2, 0, 0, 0, 0, 3])],
             esi: [0; 10],
             l3_vni: Some(5000),
+            mcast: None,
         };
         let (p, ch, _) = add(&mut rib, &r).unwrap();
         assert_eq!(p, "10.72.0.20/32".parse::<IpNet>().unwrap());

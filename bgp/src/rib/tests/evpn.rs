@@ -12,6 +12,7 @@ fn mac_route(mac: u8) -> nos_proto::EvpnRoute {
         ext_communities: vec![0x0002_fde8_0000_2774],
         esi: [0; 10],
         l3_vni: None,
+        mcast: None,
     }
 }
 
@@ -209,6 +210,7 @@ fn local_ethernet_segment_route_is_originated_and_received_ones_reach_fdbd() {
         ext_communities: vec![nos_proto::evpn_id::es_import_rt(&esi)],
         esi,
         l3_vni: None,
+        mcast: None,
     };
     rib.apply_evpn_local("bd1", nos_proto::EvpnUpdate::Add(route));
     let updates = recv_all(&mut rx);
@@ -266,6 +268,7 @@ fn ethernet_ad_routes_are_originated_per_es_and_per_evi_and_received_ones_keep_t
         ext_communities: vec![nos_proto::evpn_id::esi_label_ext(false)],
         esi,
         l3_vni: None,
+        mcast: None,
     };
     rib.apply_evpn_local("bd1", nos_proto::EvpnUpdate::Add(ad(AD_TAG_ES, 0)));
     rib.apply_evpn_local("bd1", nos_proto::EvpnUpdate::Add(ad(0, 10_100)));
@@ -343,6 +346,7 @@ fn type5(prefix: &str) -> nos_proto::EvpnRoute {
         ext_communities: vec![nos_proto::evpn_id::router_mac_ext([2, 0, 0, 0, 0, 9])],
         esi: [0; 10],
         l3_vni: None,
+        mcast: None,
     }
 }
 
