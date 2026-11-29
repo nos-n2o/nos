@@ -574,6 +574,8 @@ impl Engine {
                         edge: p.oper_edge,
                         point_to_point: p.oper_point_to_point,
                         counters: self.counters[i],
+                        root_inconsistent: p.root_inconsistent,
+                        loop_inconsistent: p.loop_inconsistent,
                     }
                 })
                 .collect(),
@@ -682,6 +684,9 @@ impl Engine {
                         edge: p.oper_edge,
                         point_to_point: b.ports[i].oper_point_to_point,
                         counters: self.counters[i],
+                        // `p` is the CIST port on a boundary, else the tree's.
+                        root_inconsistent: p.root_inconsistent,
+                        loop_inconsistent: p.loop_inconsistent,
                     }
                 })
                 .collect(),

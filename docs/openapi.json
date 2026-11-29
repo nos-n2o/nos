@@ -8548,6 +8548,10 @@
             "description": "Rapid-PVST+: a BPDU named another VLAN than this tree's (PVID\ninconsistency); the port is blocked in this tree (#322).",
             "type": "boolean"
           },
+          "loop_inconsistent": {
+            "description": "Loop guard holds the port in this tree (as `StpPortInfo`).",
+            "type": "boolean"
+          },
           "name": {
             "description": "Port name.",
             "type": "string"
@@ -8565,6 +8569,10 @@
           "role": {
             "$ref": "#/components/schemas/StpRole",
             "description": "Port role."
+          },
+          "root_inconsistent": {
+            "description": "Root guard holds the port in this tree (as `StpPortInfo`).",
+            "type": "boolean"
           },
           "state": {
             "$ref": "#/components/schemas/StpState",

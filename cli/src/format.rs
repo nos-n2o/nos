@@ -972,6 +972,12 @@ fn render_stp_domain_raw(s: &nos_proto::StpSummary, domain: &str) -> String {
                     if p.inconsistent {
                         f.push("PVID-inconsistent");
                     }
+                    if p.root_inconsistent {
+                        f.push("Root-inconsistent");
+                    }
+                    if p.loop_inconsistent {
+                        f.push("Loop-inconsistent");
+                    }
                     stp_row!(p, f.join(" "))
                 })
                 .collect(),
@@ -1130,6 +1136,8 @@ fn stp_instance_detail(i: &nos_proto::StpInstance, title: bool) -> Vec<String> {
             (p.boundary, "boundary"),
             (p.compat, "compat"),
             (p.inconsistent, "pvid-inconsistent"),
+            (p.root_inconsistent, "root-inconsistent"),
+            (p.loop_inconsistent, "loop-inconsistent"),
         ]
         .into_iter()
         .filter_map(|(on, name)| on.then_some(name))
@@ -4905,6 +4913,13 @@ mod mst_tests {
             render_stp_domain(&StpSummary::default(), "bd1"),
             "spanning-tree is not in mode rapid-pvst"
         );
+        let mut g = s.clone();
+        g.pvst[0].ports[0].root_inconsistent = true;
+        g.pvst[0].ports[1].loop_inconsistent = true;
+        let out = render_stp_domain(&g, "bd1");
+        let rows: Vec<_> = out.lines().skip(7).collect();
+        assert!(rows[0].ends_with("Root-inconsistent"), "{out}");
+        assert!(rows[1].ends_with("Loop-inconsistent"), "{out}");
         let all = render_spanning_tree(&s);
         assert!(all.starts_with("mode rapid-pvst"));
         assert!(all.contains("bd1") && all.contains("100a.02:00:00:00:00:02"));
