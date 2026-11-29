@@ -248,6 +248,26 @@ fn two_regions_hide_the_internal_cost_and_the_root_port_is_master() {
     for d in ["d1", "d2"] {
         assert_eq!(n.state(1, "eth1", d), Forwarding, "{d}");
     }
+    // The same through `show` (#1551).
+    let (ca, cb) = (n.tree(0, 0), n.tree(1, 0));
+    assert_eq!(
+        (
+            ca.regional_root_id.clone(),
+            ca.external_root_path_cost,
+            ca.internal_root_path_cost
+        ),
+        (ca.bridge_id.clone(), 0, 0)
+    );
+    assert_eq!(
+        (
+            cb.regional_root_id.clone(),
+            cb.external_root_path_cost,
+            cb.internal_root_path_cost
+        ),
+        (cb.bridge_id.clone(), 2_000, 0)
+    );
+    let eth1 = |t: nos_proto::StpInstance| t.ports.into_iter().find(|p| p.name == "eth1").unwrap();
+    assert_eq!(eth1(n.tree(1, 1)).role, StpRole::Master);
 }
 
 #[test]

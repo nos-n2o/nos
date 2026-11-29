@@ -91,8 +91,7 @@ fn stp_role(r: Role) -> StpRole {
         Role::Alternate => StpRole::Alternate,
         Role::Backup => StpRole::Backup,
         Role::Disabled => StpRole::Disabled,
-        // replaced in #1551 (StpRole::Master).
-        Role::Master => StpRole::Alternate,
+        Role::Master => StpRole::Master,
     }
 }
 
@@ -541,6 +540,9 @@ impl Engine {
             bridge_id: identity::show_ext(&b.id),
             root_id: identity::show_ext(&b.root_id),
             root_path_cost: root_cost,
+            regional_root_id: identity::show_ext(&b.root_id),
+            external_root_path_cost: 0,
+            internal_root_path_cost: root_cost,
             root_port: b.root_port.map(|i| self.ports[i].name.clone()),
             ports: self
                 .ports
@@ -615,6 +617,13 @@ impl Engine {
                 .root_path_cost
                 .saturating_add(b.ports[i].path_cost)
         });
+        // CIST: external and internal cost; an MSTI has no external part.
+        let (regional_root, external, internal) = if tree == 0 && self.mst.is_some() {
+            let (_, rr, e, i) = self.cist_root_vector();
+            (identity::show(&rr), e, i)
+        } else {
+            (identity::show(&b.root_id), 0, root_cost)
+        };
         let mut domains: Vec<String> = plan
             .domains
             .iter()
@@ -629,6 +638,9 @@ impl Engine {
             bridge_id: identity::show(&b.id),
             root_id: identity::show(&b.root_id),
             root_path_cost: root_cost,
+            regional_root_id: regional_root,
+            external_root_path_cost: external,
+            internal_root_path_cost: internal,
             root_port: b.root_port.map(|i| self.ports[i].name.clone()),
             ports: self
                 .ports
@@ -654,7 +666,11 @@ impl Engine {
                     };
                     StpInstancePort {
                         name: cfg.name.clone(),
-                        role: stp_role(p.role),
+                        role: stp_role(if b.ports[i].role == Role::Master {
+                            Role::Master
+                        } else {
+                            p.role
+                        }),
                         state: stp_state(self.effective(tree, i)),
                         boundary,
                         inconsistent: false,
@@ -969,13 +985,10 @@ impl Engine {
         self.cist_vec
     }
 
-    /// The CIST root vector (13.10) as this bridge sees it, logged on change.
-    fn log_cist_vector(&mut self) {
-        if self.mst.is_none() {
-            return;
-        }
+    /// The CIST root vector: root, regional root, external and internal cost.
+    fn cist_root_vector(&self) -> (BridgeId, BridgeId, u32, u32) {
         let b = &self.bridge;
-        let v = match b.root_port.map(|i| &b.ports[i]) {
+        match b.root_port.map(|i| &b.ports[i]) {
             Some(p) if p.info_internal => (
                 b.root_id,
                 p.port_priority.regional_root,
@@ -989,7 +1002,15 @@ impl Engine {
                 0,
             ),
             None => (b.id, b.id, 0, 0),
-        };
+        }
+    }
+
+    /// The CIST root vector (13.10) as this bridge sees it, logged on change.
+    fn log_cist_vector(&mut self) {
+        if self.mst.is_none() {
+            return;
+        }
+        let v = self.cist_root_vector();
         if self.cist_vec.replace(v) != Some(v) {
             info!(
                 root = %identity::show(&v.0),

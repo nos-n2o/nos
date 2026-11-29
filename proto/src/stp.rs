@@ -24,6 +24,9 @@ pub enum StpRole {
     /// Not participating in spanning tree.
     #[default]
     Disabled,
+    /// Master port (IEEE 802.1Q-2022 13.12): the MSTI port that is the CIST
+    /// root port at a region boundary; its state follows the CIST.
+    Master,
 }
 
 impl StpRole {
@@ -35,6 +38,7 @@ impl StpRole {
             StpRole::Alternate => "alternate",
             StpRole::Backup => "backup",
             StpRole::Disabled => "disabled",
+            StpRole::Master => "master",
         }
     }
 }
@@ -258,6 +262,19 @@ pub struct StpInstance {
     /// Topology-change state.
     #[serde(default)]
     pub topology: StpTopology,
+    /// The regional root's Bridge ID (CIST: root of this MST region; MSTI:
+    /// the tree root).
+    #[serde(default)]
+    pub regional_root_id: String,
+    /// CIST: cost of the path to the CIST root outside the region (0 in the
+    /// root's region and for an MSTI). `root_path_cost` stays as before: the
+    /// whole cost the bridge computes for the tree.
+    #[serde(default)]
+    pub external_root_path_cost: u32,
+    /// CIST: cost of the path to the regional root inside the region; an
+    /// MSTI: its whole root path cost.
+    #[serde(default)]
+    pub internal_root_path_cost: u32,
 }
 
 /// The MST region and its trees (`mode mstp`).

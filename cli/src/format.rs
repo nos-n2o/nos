@@ -1036,7 +1036,7 @@ fn render_stp_instance_raw(s: &nos_proto::StpSummary, id: u16) -> String {
         Some(p) => format!("root port {p}, cost {}", i.root_path_cost),
         None => "this bridge is the root".to_string(),
     };
-    let lines = [
+    let mut lines = vec![
         format!(
             "instance {} ({})",
             i.id,
@@ -1056,6 +1056,15 @@ fn render_stp_instance_raw(s: &nos_proto::StpSummary, id: u16) -> String {
                 .collect(),
         ),
     ];
+    if i.id == 0 && !i.regional_root_id.is_empty() {
+        lines.insert(
+            4,
+            format!(
+                "regional  {} (external cost {}, internal cost {})",
+                i.regional_root_id, i.external_root_path_cost, i.internal_root_path_cost
+            ),
+        );
+    }
     lines.join("\n")
 }
 
