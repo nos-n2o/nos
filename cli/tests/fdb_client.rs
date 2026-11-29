@@ -18,11 +18,13 @@ fn sample() -> FdbTable {
             esi: None,
             interface: None,
             age_secs: None,
+            vlan: None,
         }],
         neighbours: Vec::new(),
         flood: vec!["192.0.2.9".parse().unwrap()],
         segments: Vec::new(),
         neigh_suppress: false,
+        inner_vlans: Vec::new(),
     }
 }
 

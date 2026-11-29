@@ -174,7 +174,7 @@ mod tests {
         };
         let dump = [link(4, &[200, 100, 100]), link(5, &[7])];
         assert_eq!(vlans_of(&dump, 4), vec![100, 200]);
-        assert!(vlans_of(&dump, 9).is_empty());
+        assert_eq!(vlans_of(&dump, 9), Vec::<u16>::new());
         let m = change_msg(4, 100);
         assert_eq!(m.header.index, 4);
         assert_eq!(dump_msg().header.interface_family, AddressFamily::Bridge);

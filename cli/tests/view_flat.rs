@@ -6,9 +6,9 @@ use nos_proto::schema::AclAction;
 use nos_proto::view::view_of;
 use nos_proto::{
     AclAttachment, AclDirection, AclRuleStatus, AclStatus, DfAlgorithm, EsEntry, FdbTable,
-    FlowspecRuleStatus, LinkInterfaceState, LldpLinkStats, InnerVlanEntry, LlsSummary, MacEntry, MacSource,
-    NeighEntry, NeighborSummary, OspfNeighborState, Ospfv3NeighborSummary, RadvLinkStats,
-    RpkiCacheStatus, RpkiSessionState,
+    FlowspecRuleStatus, InnerVlanEntry, LinkInterfaceState, LldpLinkStats, LlsSummary, MacEntry,
+    MacSource, NeighEntry, NeighborSummary, OspfNeighborState, Ospfv3NeighborSummary,
+    RadvLinkStats, RpkiCacheStatus, RpkiSessionState,
 };
 use std::net::Ipv4Addr;
 
@@ -320,6 +320,7 @@ fn fdb_views() {
     empty.neighbours.clear();
     empty.flood.clear();
     empty.segments.clear();
+    empty.inner_vlans.clear();
     check("fdb_empty", &render(&empty, ""));
     let mut forged = fdb();
     forged.domain = BAD.into();

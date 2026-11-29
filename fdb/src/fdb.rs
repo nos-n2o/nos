@@ -285,8 +285,7 @@ fn ad_index(r: &Ready, received: &HashMap<EvpnKey, EvpnRoute>) -> Ads {
                 .ext_communities
                 .iter()
                 .any(|c| parse_esi_label(*c) == Some(true));
-        } else if route.vni == r.vni
-            && (r.inner_vlans.is_empty() || r.vlan_of_tag(*tag).is_some())
+        } else if route.vni == r.vni && (r.inner_vlans.is_empty() || r.vlan_of_tag(*tag).is_some())
         {
             ads.evi.insert(*origin);
         }
@@ -2643,9 +2642,12 @@ mod tests {
             _: &str,
             _: u32,
         ) -> Result<BTreeMap<(u16, Mac), String>, DriverError> {
-            Ok(self.3.lock().unwrap().clone().unwrap_or_else(|| {
-                BTreeMap::from([((0, [0, 0, 0, 0, 0, 7]), "eth1".to_string())])
-            }))
+            Ok(self
+                .3
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| BTreeMap::from([((0, [0, 0, 0, 0, 0, 7]), "eth1".to_string())])))
         }
         async fn local_mac_ages(&self, _: &str, _: u32) -> Result<BTreeMap<Mac, u32>, DriverError> {
             Ok(BTreeMap::from([([0, 0, 0, 0, 0, 7], 12)]))
