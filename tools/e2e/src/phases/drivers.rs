@@ -3923,6 +3923,8 @@ async fn mstp_provision_region(
 /// link blocked for both domains), restoring it rejoins the region.
 pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
     const MATCH: &str = "mst region match port=eth1";
+    const RG_ON: &str = "port root-inconsistent port=eth1 msti=1";
+    const RG_OFF: &str = "port root-consistent port=eth1 msti=1";
     const BOUNDARY: &str = "mst boundary port port=eth1 reason=name";
     const IN_PLACE: &str = "spanning tree plan updated in place";
     const REBUILT: &str = "spanning tree plan applied";
@@ -4234,8 +4236,6 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
     // #1594: root guard on router-b's CIST root port shows as
     // `root_inconsistent` in instance 0 only, and clears with the guard.
     log("router-b: root guard on eth1, instance view reports root_inconsistent");
-    const RG_ON: &str = "port root-inconsistent port=eth1 msti=1";
-    const RG_OFF: &str = "port root-consistent port=eth1 msti=1";
     let (rg_on, rg_off) = (b.count(RG_ON), b.count(RG_OFF));
     let rg_on2 = b.count("port root-inconsistent port=eth1 msti=2");
     // eth1 must win MSTI 1 for the guard to bite: a cheap internal cost.
