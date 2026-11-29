@@ -5084,7 +5084,8 @@ pub async fn evpn_mcast_nlri(w: &mut World) -> anyhow::Result<()> {
     .await?;
     let body = show().await?;
     anyhow::ensure!(
-        !body.contains("232.1.1.1")
+        !body.contains("[6]:[65010:1]:[0]:[10.0.0.5]")
+            && body.contains("[7]:[65010:1]")
             && body.contains("ff0e::1")
             && body.contains("\"route_type\":8"),
         "expected only the (S,G) Type 6 gone: {body}"
