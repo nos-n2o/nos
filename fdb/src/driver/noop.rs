@@ -19,18 +19,37 @@ impl FdbDriver for NoopFdbDriver {
         underlay: &str,
         bridge: &str,
         neigh_suppress: bool,
+        vlans: &[u16],
     ) -> Result<(), DriverError> {
-        info!(vni, vtep = %vtep, underlay = %underlay, bridge = %bridge, neigh_suppress, "noop driver: ensure vxlan");
+        info!(vni, vtep = %vtep, underlay = %underlay, bridge = %bridge, neigh_suppress, ?vlans, "noop driver: ensure vxlan");
         Ok(())
     }
     async fn remove_vxlan(&self, vni: u32) -> Result<(), DriverError> {
         info!(vni, "noop driver: remove vxlan");
         Ok(())
     }
-    async fn set_remote_mac(&self, _: u32, _: Mac, _: IpAddr) -> Result<(), DriverError> {
+    async fn set_remote_mac(
+        &self,
+        _: u32,
+        _: Mac,
+        _: IpAddr,
+        _: Option<u16>,
+    ) -> Result<(), DriverError> {
         Ok(())
     }
-    async fn del_remote_mac(&self, _: u32, _: Mac, _: IpAddr) -> Result<(), DriverError> {
+    async fn del_remote_mac(
+        &self,
+        _: u32,
+        _: Mac,
+        _: IpAddr,
+        _: Option<u16>,
+    ) -> Result<(), DriverError> {
+        Ok(())
+    }
+    async fn set_vxlan_mac(&self, _: u32, _: Mac, _: IpAddr) -> Result<(), DriverError> {
+        Ok(())
+    }
+    async fn del_vxlan_mac(&self, _: u32, _: Mac, _: IpAddr) -> Result<(), DriverError> {
         Ok(())
     }
     async fn set_remote_mac_group(&self, _: u32, _: Mac, _: &[IpAddr]) -> Result<(), DriverError> {
@@ -51,7 +70,11 @@ impl FdbDriver for NoopFdbDriver {
     async fn del_flood(&self, _: u32, _: IpAddr) -> Result<(), DriverError> {
         Ok(())
     }
-    async fn local_macs(&self, _: &str, _: u32) -> Result<BTreeMap<Mac, String>, DriverError> {
+    async fn local_macs(
+        &self,
+        _: &str,
+        _: u32,
+    ) -> Result<BTreeMap<(u16, Mac), String>, DriverError> {
         Ok(BTreeMap::new())
     }
     async fn local_mac_ages(&self, _: &str, _: u32) -> Result<BTreeMap<Mac, u32>, DriverError> {

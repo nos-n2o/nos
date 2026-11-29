@@ -5,6 +5,7 @@ use async_trait::async_trait;
 use thiserror::Error;
 use tokio::sync::mpsc;
 
+pub mod bridge_vlan;
 pub mod linux;
 pub mod noop;
 
@@ -40,7 +41,10 @@ pub trait FdbDriver: Send + Sync {
     /// VNI/address/underlay is recreated. `Err` also when `bridge` or
     /// `underlay` doesn't exist yet — the caller retries next tick.
     /// `neigh_suppress` is the port's `IFLA_BRPORT_NEIGH_SUPPRESS` (ARP/ND
-    /// suppression), set or cleared to match.
+    /// suppression), set or cleared to match. `vlans` are the inner VLANs
+    /// (Q-in-VNI, #1569) the port is a tagged member of; empty leaves the
+    /// port's VLAN table alone (a VLAN-based domain).
+    #[allow(clippy::too_many_arguments)]
     async fn ensure_vxlan(
         &self,
         vni: u32,
@@ -48,6 +52,7 @@ pub trait FdbDriver: Send + Sync {
         underlay: &str,
         bridge: &str,
         neigh_suppress: bool,
+        vlans: &[u16],
     ) -> Result<(), DriverError>;
 
     /// Deletes `vx<vni>` (and with it every FDB entry on it). No-op if absent.
@@ -55,8 +60,28 @@ pub trait FdbDriver: Send + Sync {
 
     /// A remote MAC reachable via `vtep`, marked `extern_learn` so the kernel
     /// neither ages nor relearns it.
-    async fn set_remote_mac(&self, vni: u32, mac: Mac, vtep: IpAddr) -> Result<(), DriverError>;
-    async fn del_remote_mac(&self, vni: u32, mac: Mac, vtep: IpAddr) -> Result<(), DriverError>;
+    /// With `vlan` (Q-in-VNI) only the bridge's own entry, `MAC+VLAN` behind
+    /// `vx<vni>` (`NDA_VLAN`): the VXLAN device's entry, keyed by MAC alone,
+    /// is `set_vxlan_mac`'s.
+    async fn set_remote_mac(
+        &self,
+        vni: u32,
+        mac: Mac,
+        vtep: IpAddr,
+        vlan: Option<u16>,
+    ) -> Result<(), DriverError>;
+    async fn del_remote_mac(
+        &self,
+        vni: u32,
+        mac: Mac,
+        vtep: IpAddr,
+        vlan: Option<u16>,
+    ) -> Result<(), DriverError>;
+
+    /// The VXLAN device's own entry for `mac` (`NTF_SELF` only): the VTEP its
+    /// frames are tunnelled to, whichever inner VLAN they are in.
+    async fn set_vxlan_mac(&self, vni: u32, mac: Mac, vtep: IpAddr) -> Result<(), DriverError>;
+    async fn del_vxlan_mac(&self, vni: u32, mac: Mac, vtep: IpAddr) -> Result<(), DriverError>;
 
     /// A remote MAC reachable through *several* VTEPs, which the kernel
     /// balances by flow hash (an FDB nexthop group): how a MAC on an
@@ -88,14 +113,15 @@ pub trait FdbDriver: Send + Sync {
     async fn del_flood(&self, vni: u32, vtep: IpAddr) -> Result<(), DriverError>;
 
     /// MACs the bridge learned (or an operator pinned) on its local ports,
-    /// each with the name of the port it sits behind: not `extern_learn`, not
+    /// keyed `(VLAN, MAC)` (VLAN 0 on a VLAN-unaware bridge), each with the
+    /// name of the port it sits behind: not `extern_learn`, not
     /// on the VXLAN port, not the ports' own (permanent/local) addresses, no
     /// group addresses, and a `set_segment_mac` pin only while it is active.
     async fn local_macs(
         &self,
         bridge: &str,
         vni: u32,
-    ) -> Result<BTreeMap<Mac, String>, DriverError>;
+    ) -> Result<BTreeMap<(u16, Mac), String>, DriverError>;
 
     /// Seconds since the kernel last saw a frame from each MAC `local_macs`
     /// reports (`NDA_CACHEINFO` `used`); a MAC without cache info is omitted.

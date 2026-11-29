@@ -188,6 +188,7 @@ async fn resolve(
         neigh_suppress: d.neigh_suppress,
         max_remote_macs: d.max_remote_macs,
         irb,
+        inner_vlans: cfg.inner_vlans(&d.name),
     })
 }
 

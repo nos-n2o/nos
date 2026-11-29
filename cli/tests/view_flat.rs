@@ -6,7 +6,7 @@ use nos_proto::schema::AclAction;
 use nos_proto::view::view_of;
 use nos_proto::{
     AclAttachment, AclDirection, AclRuleStatus, AclStatus, DfAlgorithm, EsEntry, FdbTable,
-    FlowspecRuleStatus, LinkInterfaceState, LldpLinkStats, LlsSummary, MacEntry, MacSource,
+    FlowspecRuleStatus, LinkInterfaceState, LldpLinkStats, InnerVlanEntry, LlsSummary, MacEntry, MacSource,
     NeighEntry, NeighborSummary, OspfNeighborState, Ospfv3NeighborSummary, RadvLinkStats,
     RpkiCacheStatus, RpkiSessionState,
 };
@@ -273,6 +273,7 @@ fn fdb() -> FdbTable {
                 esi: Some("00:11:22:33:44:55:66:77:88:99".into()),
                 interface: Some("eth1".into()),
                 age_secs: Some(7),
+                vlan: Some(100),
             },
             MacEntry {
                 mac: "02:00:00:00:00:02".into(),
@@ -282,6 +283,7 @@ fn fdb() -> FdbTable {
                 esi: None,
                 interface: None,
                 age_secs: None,
+                vlan: None,
             },
         ],
         neighbours: vec![NeighEntry {
@@ -303,6 +305,10 @@ fn fdb() -> FdbTable {
             local_bias: false,
         }],
         neigh_suppress: true,
+        inner_vlans: vec![InnerVlanEntry {
+            vlan: 100,
+            tag: 1100,
+        }],
     }
 }
 

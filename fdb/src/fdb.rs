@@ -17,7 +17,8 @@ use nos_proto::evpn_id::{
 use nos_proto::fdb::AD_TAG_ES;
 use nos_proto::rib::EvpnIrb;
 use nos_proto::{
-    DfAlgorithm, EsEntry, EvpnKey, EvpnRoute, EvpnUpdate, FdbTable, MacEntry, MacSource, NeighEntry,
+    DfAlgorithm, EsEntry, EvpnKey, EvpnRoute, EvpnUpdate, FdbTable, InnerVlanEntry, MacEntry,
+    MacSource, NeighEntry,
 };
 use tokio::sync::{mpsc, watch, Mutex};
 use tokio::time::{sleep_until, Instant};
@@ -61,6 +62,34 @@ pub struct Ready {
     /// when that table has an L3 VNI on our BGP instance (asked of its
     /// `nos-ribd`). `None` is asymmetric.
     pub irb: Option<EvpnIrb>,
+    /// Q-in-VNI (RFC 7432 §6.3, #1569): the inner VLANs this domain links to
+    /// an Ethernet Tag ID, sorted `(vlan, tag)` (`Config::inner_vlans`). Empty
+    /// is a VLAN-based domain: tag 0, a VLAN-unaware bridge, every path as
+    /// before.
+    pub inner_vlans: Vec<(u16, u32)>,
+}
+
+impl Ready {
+    /// The Ethernet tag a MAC in `vlan` is advertised with: 0 for a
+    /// VLAN-based domain, `None` for a VLAN this domain does not link.
+    fn tag_of_vlan(&self, vlan: u16) -> Option<u32> {
+        if self.inner_vlans.is_empty() {
+            return Some(0);
+        }
+        self.inner_vlans
+            .iter()
+            .find(|(v, _)| *v == vlan)
+            .map(|(_, t)| *t)
+    }
+
+    /// The local inner VLAN a received route's tag names (`None`: not linked
+    /// here, the route is ignored). Only meaningful for a Q-in-VNI domain.
+    fn vlan_of_tag(&self, tag: u32) -> Option<u16> {
+        self.inner_vlans
+            .iter()
+            .find(|(_, t)| *t == tag)
+            .map(|(v, _)| *v)
+    }
 }
 
 /// A bridge port attached to an Ethernet Segment.
@@ -162,6 +191,15 @@ enum Installed {
     Mac {
         mac: Mac,
         vtep: IpAddr,
+        /// Q-in-VNI: only the bridge's entry for this inner VLAN (the VXLAN
+        /// device's is a `VxlanMac`); `None` is the combined entry.
+        vlan: Option<u16>,
+    },
+    /// The VXLAN device's own entry for a MAC (Q-in-VNI): keyed by MAC alone,
+    /// so it is shared by every inner VLAN the MAC is in (`holders` counts).
+    VxlanMac {
+        mac: Mac,
+        vtep: IpAddr,
     },
     /// A MAC on an all-active segment, balanced over these PEs (sorted).
     MacGroup {
@@ -247,7 +285,9 @@ fn ad_index(r: &Ready, received: &HashMap<EvpnKey, EvpnRoute>) -> Ads {
                 .ext_communities
                 .iter()
                 .any(|c| parse_esi_label(*c) == Some(true));
-        } else if route.vni == r.vni {
+        } else if route.vni == r.vni
+            && (r.inner_vlans.is_empty() || r.vlan_of_tag(*tag).is_some())
+        {
             ads.evi.insert(*origin);
         }
     }
@@ -311,7 +351,7 @@ fn desired(
     r: &Ready,
     route: &EvpnRoute,
     ads: &Ads,
-    local: &BTreeMap<Mac, String>,
+    local: &BTreeMap<(u16, Mac), String>,
     pinnable: &HashMap<Esi, String>,
 ) -> Vec<Installed> {
     #[cfg(test)]
@@ -323,6 +363,19 @@ fn desired(
     {
         return Vec::new();
     }
+    // Q-in-VNI: a MAC, MAC+IP or Type-3 is only for an inner VLAN linked here
+    // (tag 0 or an unmapped tag is ignored).
+    let mut vlan = None;
+    if let EvpnKey::Mac { tag, .. } | EvpnKey::MacIp { tag, .. } | EvpnKey::Imet { tag, .. } =
+        &route.key
+        && !r.inner_vlans.is_empty()
+    {
+        vlan = r.vlan_of_tag(*tag);
+        if vlan.is_none() {
+            debug!(tag, "evpn route for an unlinked inner vlan ignored");
+            return Vec::new();
+        }
+    }
     let pin_port = (route.esi != [0; 10])
         .then(|| pinnable.get(&route.esi))
         .flatten();
@@ -332,7 +385,7 @@ fn desired(
             EvpnKey::MacIp { mac, ip, .. } => (*mac, Some(*ip)),
             _ => return Vec::new(),
         };
-        if local.get(&mac).is_some_and(|p| p != port) {
+        if local.iter().any(|((_, m), p)| *m == mac && p != port) {
             return Vec::new();
         }
         let mut v = vec![Installed::SegmentMac {
@@ -367,23 +420,37 @@ fn desired(
     let foreign_type2 = route.vni == r.vni && route.next_hop != r.vtep && via.is_some();
     let vtep = via.unwrap_or(route.next_hop);
     // A MAC whose own PE's per-ES A-D is held is aliased over the segment's PEs.
-    let group = (via == Some(route.next_hop))
+    // ponytail: no aliasing groups with inner VLANs (a group entry is MAC-keyed
+    // and per-VLAN bridge entries would need one per VLAN); plain remote entry.
+    let group = (via == Some(route.next_hop) && vlan.is_none())
         .then(|| {
             ads.get(&route.esi)
                 .and_then(|a| alias_group(a, route.next_hop, r.vtep))
         })
         .flatten();
-    let mac_item = |mac: Mac| match &group {
-        Some(vteps) => Installed::MacGroup {
+    let mac_items = |mac: Mac| match (&group, vlan) {
+        (_, Some(v)) => vec![
+            Installed::Mac {
+                mac,
+                vtep,
+                vlan: Some(v),
+            },
+            Installed::VxlanMac { mac, vtep },
+        ],
+        (Some(vteps), None) => vec![Installed::MacGroup {
             mac,
             vteps: vteps.clone(),
-        },
-        None => Installed::Mac { mac, vtep },
+        }],
+        (None, None) => vec![Installed::Mac {
+            mac,
+            vtep,
+            vlan: None,
+        }],
     };
     match &route.key {
-        EvpnKey::Mac { mac, .. } if foreign_type2 => vec![mac_item(*mac)],
+        EvpnKey::Mac { mac, .. } if foreign_type2 => mac_items(*mac),
         EvpnKey::MacIp { mac, ip, .. } if foreign_type2 => {
-            let mut v = vec![mac_item(*mac)];
+            let mut v = mac_items(*mac);
             if is_advertisable_ip(*ip) {
                 v.push(Installed::Neigh {
                     mac: *mac,
@@ -420,7 +487,7 @@ fn esi_of(r: &Ready, port: Option<&String>) -> Esi {
 /// to stop sending its MACs here.
 fn local_routes(
     r: &Ready,
-    macs: &BTreeMap<Mac, String>,
+    macs: &BTreeMap<(u16, Mac), String>,
     neighbours: &BTreeSet<(Mac, IpAddr)>,
     down: &BTreeSet<String>,
 ) -> HashMap<EvpnKey, EvpnRoute> {
@@ -435,28 +502,48 @@ fn local_routes(
         l3_vni: None,
     };
     let mut out = HashMap::new();
-    let imet = EvpnKey::Imet {
-        rd: r.rd,
-        origin: r.vtep,
-        tag: 0,
+    // One Type-3 (and below one per-EVI A-D) per inner VLAN's tag (RFC 7432
+    // §6.3, §8.4); a VLAN-based domain has the one with tag 0.
+    let tags: Vec<u32> = if r.inner_vlans.is_empty() {
+        vec![0]
+    } else {
+        r.inner_vlans.iter().map(|(_, t)| *t).collect()
     };
-    out.insert(imet.clone(), route(imet, [0; 10]));
-    for (m, port) in macs {
+    for tag in &tags {
+        let imet = EvpnKey::Imet {
+            rd: r.rd,
+            origin: r.vtep,
+            tag: *tag,
+        };
+        out.insert(imet.clone(), route(imet, [0; 10]));
+    }
+    for ((vlan, m), port) in macs {
+        // A MAC in a VLAN this domain does not link is not advertised.
+        let Some(tag) = r.tag_of_vlan(*vlan) else {
+            continue;
+        };
         let key = EvpnKey::Mac {
             rd: r.rd,
             mac: *m,
-            tag: 0,
+            tag,
         };
         out.insert(key.clone(), route(key, esi_of(r, Some(port))));
     }
     for (m, ip) in neighbours {
+        let found = macs.iter().find(|((_, mm), _)| mm == m);
+        let Some(tag) = found.map_or_else(
+            || r.inner_vlans.is_empty().then_some(0),
+            |((v, _), _)| r.tag_of_vlan(*v),
+        ) else {
+            continue;
+        };
         let key = EvpnKey::MacIp {
             rd: r.rd,
             mac: *m,
             ip: *ip,
-            tag: 0,
+            tag,
         };
-        let mut evpn_route = route(key.clone(), esi_of(r, macs.get(m)));
+        let mut evpn_route = route(key.clone(), esi_of(r, found.map(|(_, p)| p)));
         // RFC 7432 §7.8: mark the SVI's own address as the anycast gateway,
         // never a real ARP/ND-learned host behind a local port.
         if r.connected.contains(ip) {
@@ -529,16 +616,54 @@ fn local_routes(
                 l3_vni: None,
             },
         );
-        // Per-EVI A-D (§8.4): tag 0, the VNI in the label, this domain's RTs.
-        let key = EvpnKey::EthernetAd {
-            rd: r.rd,
-            esi,
-            tag: 0,
-            origin: r.vtep,
-        };
-        out.insert(key.clone(), route(key, esi));
+        // Per-EVI A-D (§8.4): one per tag, the VNI in the label, this
+        // domain's RTs.
+        for tag in &tags {
+            let key = EvpnKey::EthernetAd {
+                rd: r.rd,
+                esi,
+                tag: *tag,
+                origin: r.vtep,
+            };
+            out.insert(key.clone(), route(key, esi));
+        }
     }
     out
+}
+
+/// The value the DF election carves on for segment `esi`: for a Q-in-VNI
+/// domain the numerically lowest Ethernet tag of the bundle on that segment
+/// (RFC 7432 §8.5 step 3), over our inner VLANs and every other PE's per-EVI
+/// A-D tags for the ESI; else the VNI (RFC 8365 §8.3.1).
+fn df_value(r: &Ready, received: &HashMap<EvpnKey, EvpnRoute>, esi: &Esi) -> u32 {
+    if r.inner_vlans.is_empty() {
+        return r.vni;
+    }
+    let remote = received.values().filter_map(|route| match &route.key {
+        EvpnKey::EthernetAd {
+            esi: e,
+            tag,
+            origin,
+            ..
+        } if e == esi
+            && *tag != AD_TAG_ES
+            && *tag != 0
+            && *origin != r.vtep
+            && route
+                .ext_communities
+                .iter()
+                .any(|c| r.rt_import.contains(c)) =>
+        {
+            Some(*tag)
+        }
+        _ => None,
+    });
+    r.inner_vlans
+        .iter()
+        .map(|(_, t)| *t)
+        .chain(remote)
+        .min()
+        .unwrap_or(r.vni)
 }
 
 /// What one PE's Type-4 routes for a segment ask for (RFC 8584 §2.2): the DF
@@ -604,14 +729,15 @@ fn plan_df(
                 .filter(|o| !ac_df || ads.get(&p.esi).is_some_and(|a| a.evi.contains(o)))
                 .copied()
                 .collect();
+            let key = df_value(r, received, &p.esi);
             let algorithm = df::effective(
                 p.df_algorithm,
                 r.vtep,
                 peers.iter().map(|o| (*o, origins[o].0)),
             );
             let winner = match algorithm {
-                DfAlgorithm::Modulo => df::elect(r.vtep, &peers, r.vni),
-                DfAlgorithm::Hrw => df::elect_hrw(r.vtep, &peers, r.vni, &p.esi),
+                DfAlgorithm::Modulo => df::elect(r.vtep, &peers, key),
+                DfAlgorithm::Hrw => df::elect_hrw(r.vtep, &peers, key, &p.esi),
             };
             let up = !down.contains(&p.port);
             Segment {
@@ -703,7 +829,7 @@ struct Inner {
     /// so "held by another key" is O(1). Written only by `set_installed`.
     holders: HashMap<Installed, u32>,
     /// Each MAC with the bridge port it sits behind.
-    local: BTreeMap<Mac, String>,
+    local: BTreeMap<(u16, Mac), String>,
     /// The last election result per attached segment.
     segments: Vec<Segment>,
     /// The `(unicast, bum)` flood setting last applied to each segment port.
@@ -748,6 +874,8 @@ struct Inner {
     cand: BTreeMap<Mac, HashSet<EvpnKey>>,
     /// The ceiling warning fired and the count has not dropped back since.
     ceiling_warned: bool,
+    /// MACs already warned about for an inner-VLAN VTEP collision.
+    collision_warned: BTreeSet<Mac>,
 }
 
 /// Recomputes `g.ads` and returns the segments whose PE set changed.
@@ -868,6 +996,7 @@ impl Fdb {
                 &want.underlay,
                 &want.bridge,
                 want.neigh_suppress,
+                &want.inner_vlans.iter().map(|(v, _)| *v).collect::<Vec<_>>(),
             )
             .await
         {
@@ -1302,7 +1431,9 @@ impl Fdb {
                 .map_or_default(|r| desired(ready, r, &g.ads, &g.local, pins))
                 .into_iter()
                 .filter_map(|i| match i {
-                    Installed::Mac { mac, .. } | Installed::MacGroup { mac, .. } => Some(mac),
+                    Installed::Mac { mac, .. }
+                    | Installed::VxlanMac { mac, .. }
+                    | Installed::MacGroup { mac, .. } => Some(mac),
                     _ => None,
                 })
                 .collect();
@@ -1413,7 +1544,9 @@ impl Fdb {
             .map_or_default(|r| desired(ready, r, &g.ads, &g.local, pins));
         if let Some(adm) = &g.admitted {
             want.retain(|i| match i {
-                Installed::Mac { mac, .. } | Installed::MacGroup { mac, .. } => adm.contains(mac),
+                Installed::Mac { mac, .. }
+                | Installed::VxlanMac { mac, .. }
+                | Installed::MacGroup { mac, .. } => adm.contains(mac),
                 _ => true,
             });
         }
@@ -1436,8 +1569,20 @@ impl Fdb {
         for w in want {
             // A pin over a MAC the bridge already learned there starts active,
             // so its Type-2 is not withdrawn until the CE goes quiet.
-            let active =
-                matches!(&w, Installed::SegmentMac { mac, port } if g.local.get(mac) == Some(port));
+            let active = matches!(&w, Installed::SegmentMac { mac, port }
+                if g.local.iter().any(|((_, m), p)| m == mac && p == port));
+            // The kernel's VXLAN entry is MAC-keyed (not per VLAN): the same
+            // MAC behind two VTEPs in two inner VLANs cannot both be had.
+            if let Installed::VxlanMac { mac, vtep } = &w
+                && g.holders.keys().any(|h| {
+                    matches!(h, Installed::VxlanMac { mac: m, vtep: v } if m == mac && v != vtep)
+                })
+            {
+                if g.collision_warned.insert(*mac) {
+                    warn!(domain = %self.domain, mac = %format_mac(*mac), vtep = %vtep, "inner-vlan mac collision, keeping the first vtep");
+                }
+                continue;
+            }
             if have.contains(&w) || held_elsewhere(g, &w) || self.install(ready, &w, active).await {
                 now.push(w);
             }
@@ -1447,7 +1592,12 @@ impl Fdb {
 
     async fn install(&self, r: &Ready, i: &Installed, active: bool) -> bool {
         let res = match i {
-            Installed::Mac { mac, vtep } => self.driver.set_remote_mac(r.vni, *mac, *vtep).await,
+            Installed::Mac { mac, vtep, vlan } => {
+                self.driver.set_remote_mac(r.vni, *mac, *vtep, *vlan).await
+            }
+            Installed::VxlanMac { mac, vtep } => {
+                self.driver.set_vxlan_mac(r.vni, *mac, *vtep).await
+            }
             Installed::MacGroup { mac, vteps } => {
                 self.driver.set_remote_mac_group(r.vni, *mac, vteps).await
             }
@@ -1458,8 +1608,23 @@ impl Fdb {
             }
         };
         match (res, i) {
-            (Ok(()), Installed::Mac { mac, vtep }) => {
+            (
+                Ok(()),
+                Installed::Mac {
+                    mac,
+                    vtep,
+                    vlan: Some(vlan),
+                },
+            ) => {
+                info!(domain = %self.domain, mac = %format_mac(*mac), vtep = %vtep, vlan = *vlan, "remote mac installed");
+                true
+            }
+            (Ok(()), Installed::Mac { mac, vtep, .. }) => {
                 info!(domain = %self.domain, mac = %format_mac(*mac), vtep = %vtep, "remote mac installed");
+                true
+            }
+            (Ok(()), Installed::VxlanMac { mac, vtep }) => {
+                info!(domain = %self.domain, mac = %format_mac(*mac), vtep = %vtep, "vxlan mac installed");
                 true
             }
             (Ok(()), Installed::MacGroup { mac, vteps }) => {
@@ -1487,15 +1652,23 @@ impl Fdb {
 
     async fn uninstall(&self, r: &Ready, i: &Installed) {
         let res = match i {
-            Installed::Mac { mac, vtep } => self.driver.del_remote_mac(r.vni, *mac, *vtep).await,
+            Installed::Mac { mac, vtep, vlan } => {
+                self.driver.del_remote_mac(r.vni, *mac, *vtep, *vlan).await
+            }
+            Installed::VxlanMac { mac, vtep } => {
+                self.driver.del_vxlan_mac(r.vni, *mac, *vtep).await
+            }
             Installed::MacGroup { mac, .. } => self.driver.del_remote_mac_group(r.vni, *mac).await,
             Installed::Neigh { mac, ip, .. } => self.driver.del_neigh(&r.bridge, *mac, *ip).await,
             Installed::Flood { vtep } => self.driver.del_flood(r.vni, *vtep).await,
             Installed::SegmentMac { mac, port } => self.driver.del_segment_mac(port, *mac).await,
         };
         match (res, i) {
-            (Ok(()), Installed::Mac { mac, vtep }) => {
+            (Ok(()), Installed::Mac { mac, vtep, .. }) => {
                 info!(domain = %self.domain, mac = %format_mac(*mac), vtep = %vtep, "remote mac removed");
+            }
+            (Ok(()), Installed::VxlanMac { mac, vtep }) => {
+                info!(domain = %self.domain, mac = %format_mac(*mac), vtep = %vtep, "vxlan mac removed");
             }
             (Ok(()), Installed::MacGroup { mac, vteps }) => {
                 info!(domain = %self.domain, mac = %format_mac(*mac), vteps = %join_ips(vteps), "remote mac group removed");
@@ -1549,7 +1722,10 @@ impl Fdb {
                 // Only hosts behind a local port: a binding the SVI learned
                 // over the VXLAN port belongs to the remote VTEP that
                 // originated it, and re-originating it would be wrong.
-                Ok(n) => neighbours.extend(n.into_iter().filter(|(m, _)| macs.contains_key(m))),
+                Ok(n) => {
+                    let seen: BTreeSet<Mac> = macs.keys().map(|(_, m)| *m).collect();
+                    neighbours.extend(n.into_iter().filter(|(m, _)| seen.contains(m)));
+                }
                 Err(e) => {
                     debug!(domain = %self.domain, error = %e, "could not read the bridge neighbours");
                     return;
@@ -1575,19 +1751,28 @@ impl Fdb {
             info!(domain = %self.domain, mac = %format_mac(*m), ip = %ip, "local neighbour removed");
         }
         g.local_neigh = neighbours;
-        for (m, port) in &macs {
-            if g.local.get(m) != Some(port) {
-                info!(domain = %self.domain, mac = %format_mac(*m), port = %port, "local mac learned");
+        for ((v, m), port) in &macs {
+            if g.local.get(&(*v, *m)) != Some(port) {
+                if *v == 0 {
+                    info!(domain = %self.domain, mac = %format_mac(*m), port = %port, "local mac learned");
+                } else {
+                    info!(domain = %self.domain, mac = %format_mac(*m), port = %port, vlan = *v, "local mac learned");
+                }
             }
         }
-        for m in g.local.keys().filter(|m| !macs.contains_key(*m)) {
+        for (_, m) in g.local.keys().filter(|k| !macs.contains_key(*k)) {
             info!(domain = %self.domain, mac = %format_mac(*m), "local mac removed");
         }
         let moved: BTreeSet<Mac> = macs
             .iter()
-            .filter(|(m, p)| g.local.get(*m) != Some(*p))
-            .map(|(m, _)| *m)
-            .chain(g.local.keys().filter(|m| !macs.contains_key(*m)).copied())
+            .filter(|(k, p)| g.local.get(*k) != Some(*p))
+            .map(|((_, m), _)| *m)
+            .chain(
+                g.local
+                    .keys()
+                    .filter(|k| !macs.contains_key(*k))
+                    .map(|(_, m)| *m),
+            )
             .collect();
         g.local = macs;
         self.publish(&g);
@@ -1657,7 +1842,8 @@ impl Fdb {
         let mut macs: Vec<MacEntry> = g
             .local
             .iter()
-            .map(|(m, port)| MacEntry {
+            .map(|((vlan, m), port)| MacEntry {
+                vlan: Some(*vlan).filter(|v| *v != 0),
                 mac: format_mac(*m),
                 source: MacSource::Local,
                 vtep: None,
@@ -1692,7 +1878,8 @@ impl Fdb {
         }
         for i in items {
             match i {
-                Installed::Mac { mac, vtep } => macs.push(MacEntry {
+                Installed::Mac { mac, vtep, vlan } => macs.push(MacEntry {
+                    vlan: *vlan,
                     mac: format_mac(*mac),
                     source: MacSource::Remote,
                     vtep: Some(*vtep),
@@ -1701,7 +1888,10 @@ impl Fdb {
                     interface: None,
                     age_secs: None,
                 }),
+                // The bridge entries above list it (per VLAN).
+                Installed::VxlanMac { .. } => {}
                 Installed::MacGroup { mac, vteps } => macs.push(MacEntry {
+                    vlan: None,
                     mac: format_mac(*mac),
                     source: MacSource::Remote,
                     vtep: vteps.first().copied(),
@@ -1719,6 +1909,7 @@ impl Fdb {
                 Installed::Flood { vtep } => flood.push(*vtep),
                 // Behind our own segment port: no VTEP.
                 Installed::SegmentMac { mac, port } => macs.push(MacEntry {
+                    vlan: None,
                     mac: format_mac(*mac),
                     source: MacSource::Remote,
                     vtep: None,
@@ -1729,7 +1920,7 @@ impl Fdb {
                 }),
             }
         }
-        macs.sort_by(|a, b| a.mac.cmp(&b.mac));
+        macs.sort_by(|a, b| (&a.mac, a.vlan).cmp(&(&b.mac, b.vlan)));
         neighbours.sort_by(|a, b| (a.ip, &a.mac).cmp(&(b.ip, &b.mac)));
         flood.sort();
         FdbTable {
@@ -1756,6 +1947,15 @@ impl Fdb {
                 })
                 .collect(),
             neigh_suppress: g.neigh_suppress,
+            inner_vlans: g
+                .ready
+                .iter()
+                .flat_map(|r| &r.inner_vlans)
+                .map(|(vlan, tag)| InnerVlanEntry {
+                    vlan: *vlan,
+                    tag: *tag,
+                })
+                .collect(),
         }
     }
 }
@@ -1804,6 +2004,7 @@ mod tests {
             neigh_suppress: false,
             max_remote_macs: None,
             irb: None,
+            inner_vlans: Vec::new(),
         }
     }
 
@@ -1929,7 +2130,8 @@ mod tests {
             vec![
                 Installed::Mac {
                     mac: [0, 0, 0, 0, 0, 1],
-                    vtep
+                    vtep,
+                    vlan: None
                 },
                 Installed::Neigh {
                     mac: [0, 0, 0, 0, 0, 1],
@@ -1956,8 +2158,8 @@ mod tests {
     #[test]
     fn local_routes_are_a_type3_plus_a_type2_per_mac_with_rt_and_encap() {
         let macs = BTreeMap::from([
-            ([0, 0, 0, 0, 0, 1], "eth1".to_string()),
-            ([0, 0, 0, 0, 0, 2], "eth1".to_string()),
+            ((0, [0, 0, 0, 0, 0, 1]), "eth1".to_string()),
+            ((0, [0, 0, 0, 0, 0, 2]), "eth1".to_string()),
         ]);
         let routes = local_routes(&ready(), &macs, &BTreeSet::new(), &BTreeSet::new());
         assert_eq!(routes.len(), 3);
@@ -1997,7 +2199,7 @@ mod tests {
             irb: Some(irb()),
             ..ready()
         };
-        let macs = BTreeMap::from([([0, 0, 0, 0, 0, 1], "eth1".to_string())]);
+        let macs = BTreeMap::from([((0, [0, 0, 0, 0, 0, 1]), "eth1".to_string())]);
         let neighbours = BTreeSet::from([([0, 0, 0, 0, 0, 1], host), ([0, 0, 0, 0, 0, 0xfe], gw)]);
         let routes = local_routes(&r, &macs, &neighbours, &BTreeSet::new());
         let symmetric: Vec<_> = routes.values().filter(|r| r.l3_vni.is_some()).collect();
@@ -2056,6 +2258,8 @@ mod tests {
         StdMutex<Vec<String>>,
         StdMutex<BTreeSet<String>>,
         std::sync::atomic::AtomicBool,
+        /// The bridge's local MACs, when a test wants VLANs (default: one in VLAN 0).
+        StdMutex<Option<BTreeMap<(u16, Mac), String>>>,
     );
 
     #[async_trait]
@@ -2067,26 +2271,60 @@ mod tests {
             _: &str,
             _: &str,
             _: bool,
+            vlans: &[u16],
         ) -> Result<(), DriverError> {
-            self.0.lock().unwrap().push(format!("ensure {vni}"));
+            let mut calls = self.0.lock().unwrap();
+            if vlans.is_empty() {
+                calls.push(format!("ensure {vni}"));
+            } else {
+                calls.push(format!("ensure {vni} vlans={vlans:?}"));
+            }
             Ok(())
         }
         async fn remove_vxlan(&self, vni: u32) -> Result<(), DriverError> {
             self.0.lock().unwrap().push(format!("remove {vni}"));
             Ok(())
         }
-        async fn set_remote_mac(&self, _: u32, m: Mac, v: IpAddr) -> Result<(), DriverError> {
+        async fn set_remote_mac(
+            &self,
+            _: u32,
+            m: Mac,
+            v: IpAddr,
+            vlan: Option<u16>,
+        ) -> Result<(), DriverError> {
+            let vlan = vlan.map_or(String::new(), |v| format!(" vlan={v}"));
             self.0
                 .lock()
                 .unwrap()
-                .push(format!("set {} {v}", format_mac(m)));
+                .push(format!("set {} {v}{vlan}", format_mac(m)));
             Ok(())
         }
-        async fn del_remote_mac(&self, _: u32, m: Mac, v: IpAddr) -> Result<(), DriverError> {
+        async fn del_remote_mac(
+            &self,
+            _: u32,
+            m: Mac,
+            v: IpAddr,
+            vlan: Option<u16>,
+        ) -> Result<(), DriverError> {
+            let vlan = vlan.map_or(String::new(), |v| format!(" vlan={v}"));
             self.0
                 .lock()
                 .unwrap()
-                .push(format!("del {} {v}", format_mac(m)));
+                .push(format!("del {} {v}{vlan}", format_mac(m)));
+            Ok(())
+        }
+        async fn set_vxlan_mac(&self, _: u32, m: Mac, v: IpAddr) -> Result<(), DriverError> {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("vxset {} {v}", format_mac(m)));
+            Ok(())
+        }
+        async fn del_vxlan_mac(&self, _: u32, m: Mac, v: IpAddr) -> Result<(), DriverError> {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("vxdel {} {v}", format_mac(m)));
             Ok(())
         }
         async fn set_remote_mac_group(
@@ -2135,8 +2373,14 @@ mod tests {
             self.0.lock().unwrap().push(format!("flood- {v}"));
             Ok(())
         }
-        async fn local_macs(&self, _: &str, _: u32) -> Result<BTreeMap<Mac, String>, DriverError> {
-            Ok(BTreeMap::from([([0, 0, 0, 0, 0, 7], "eth1".to_string())]))
+        async fn local_macs(
+            &self,
+            _: &str,
+            _: u32,
+        ) -> Result<BTreeMap<(u16, Mac), String>, DriverError> {
+            Ok(self.3.lock().unwrap().clone().unwrap_or_else(|| {
+                BTreeMap::from([((0, [0, 0, 0, 0, 0, 7]), "eth1".to_string())])
+            }))
         }
         async fn local_mac_ages(&self, _: &str, _: u32) -> Result<BTreeMap<Mac, u32>, DriverError> {
             Ok(BTreeMap::from([([0, 0, 0, 0, 0, 7], 12)]))
@@ -2850,7 +3094,7 @@ mod tests {
             std::slice::from_ref(&pin)
         );
         // Learned on that port already: still pinned; behind another port: not.
-        let on = |p: &str| BTreeMap::from([([0, 0, 0, 0, 0, 1], p.to_string())]);
+        let on = |p: &str| BTreeMap::from([((0, [0, 0, 0, 0, 0, 1]), p.to_string())]);
         assert_eq!(
             desired(&r, &route, &ads, &on("eth1"), &pins),
             std::slice::from_ref(&pin)
@@ -2876,7 +3120,8 @@ mod tests {
             want_ads(&r, &route, &ads),
             [Installed::Mac {
                 mac: [0, 0, 0, 0, 0, 1],
-                vtep: REMOTE.parse().unwrap()
+                vtep: REMOTE.parse().unwrap(),
+                vlan: None
             }]
         );
         assert_eq!(want(&r, &route), []);
@@ -3550,6 +3795,7 @@ mod tests {
             vec![Installed::Mac {
                 mac: [0, 0, 0, 0, 0, 1],
                 vtep: vtep.parse().unwrap(),
+                vlan: None,
             }]
         };
         // REMOTE's per-ES A-D is gone: the MAC moves to the backup PE...

@@ -246,6 +246,24 @@ pub struct FdbTable {
     /// not merely the configured one.
     #[view(header = "neigh-suppress", unit = bool)]
     pub neigh_suppress: bool,
+    /// Q-in-VNI (#1569): the inner VLANs this domain links to an Ethernet Tag
+    /// ID; empty for a VLAN-based domain. Appended: postcard is positional.
+    #[serde(default)]
+    #[view(nested)]
+    pub inner_vlans: Vec<InnerVlanEntry>,
+}
+
+/// One inner VLAN of a Q-in-VNI domain and the Ethernet Tag ID it travels as.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, View)]
+pub struct InnerVlanEntry {
+    /// The C-VLAN id on the bridge ports.
+    #[view(brief, text)]
+    pub vlan: u16,
+    /// The Ethernet Tag ID carried in the EVPN routes.
+    #[view(brief, text)]
+    pub tag: u32,
 }
 
 /// One locally attached Ethernet Segment, as seen from one broadcast domain.
@@ -330,6 +348,11 @@ pub struct MacEntry {
     /// entries, or when the kernel gave none.
     #[view(brief, header = "age", unit = secs)]
     pub age_secs: Option<u32>,
+    /// The inner VLAN the MAC lives in (Q-in-VNI); `None` for a VLAN-based
+    /// domain. Appended: postcard is positional.
+    #[serde(default)]
+    #[view(text)]
+    pub vlan: Option<u16>,
 }
 
 /// One IP-to-MAC neighbor entry of an IP-VRF.

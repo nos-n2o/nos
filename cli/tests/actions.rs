@@ -138,6 +138,7 @@ fn fdb_table() -> FdbEvent {
             esi: None,
             interface: Some("eth1".to_string()),
             age_secs: Some(3),
+            vlan: None,
         }],
         neighbours: vec![nos_proto::NeighEntry {
             ip: "10.0.0.1".parse().unwrap(),
@@ -148,6 +149,7 @@ fn fdb_table() -> FdbEvent {
         flood: Vec::new(),
         segments: Vec::new(),
         neigh_suppress: false,
+        inner_vlans: Vec::new(),
     })
 }
 
