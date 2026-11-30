@@ -867,7 +867,7 @@ async fn build_subinterfaces(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Mutex;
 
     use async_trait::async_trait;
@@ -876,14 +876,14 @@ mod tests {
     use super::*;
     use crate::driver::{DriverError, NoopInterfaceDriver};
 
-    fn cfg(interfaces: Vec<Interface>) -> Config {
+    pub(crate) fn cfg(interfaces: Vec<Interface>) -> Config {
         Config {
             interfaces,
             ..Default::default()
         }
     }
 
-    fn interface(name: &str) -> Interface {
+    pub(crate) fn interface(name: &str) -> Interface {
         Interface {
             name: name.to_string(),
             addresses: Vec::new(),
@@ -920,9 +920,23 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct RecordingDriver {
+    pub(crate) struct RecordingDriver {
         calls: Mutex<Vec<Call>>,
-        bridge_mtu: Option<u32>,
+        pub(crate) bridge_mtu: Option<u32>,
+        /// `kernel_device` mapping: (config name, device); `None` device = unresolved.
+        pub(crate) kernel: Option<(String, Option<String>)>,
+        /// Every name `link_oper` was asked for.
+        pub(crate) oper_asked: Mutex<Vec<String>>,
+    }
+
+    impl RecordingDriver {
+        /// A driver whose `kernel_device(iface)` answers `device`.
+        pub(crate) fn mapping(iface: &str, device: Option<&str>) -> Self {
+            Self {
+                kernel: Some((iface.into(), device.map(Into::into))),
+                ..Default::default()
+            }
+        }
     }
 
     #[async_trait]
@@ -997,8 +1011,25 @@ mod tests {
             self.bridge_mtu
         }
 
-        async fn link_oper(&self, _kernel_interface: &str) -> Option<nos_proto::LinkOper> {
-            None
+        async fn kernel_device(&self, iface: &str) -> Option<String> {
+            match &self.kernel {
+                Some((n, dev)) if n == iface => dev.clone(),
+                _ => Some(iface.to_string()),
+            }
+        }
+
+        async fn link_oper(&self, kernel_interface: &str) -> Option<nos_proto::LinkOper> {
+            self.oper_asked
+                .lock()
+                .unwrap()
+                .push(kernel_interface.to_string());
+            (kernel_interface == "lo100").then_some(nos_proto::LinkOper {
+                admin_up: true,
+                oper_up: true,
+                down_reason: None,
+                last_change_secs: None,
+                counters: None,
+            })
         }
 
         async fn link_counters(&self, _kernel_interface: &str) -> Option<nos_proto::LinkCounters> {

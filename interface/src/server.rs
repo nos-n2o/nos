@@ -432,8 +432,9 @@ async fn sample_speed(ctx: &Context, kernel_name: Option<&str>) -> Option<u32> {
 }
 
 async fn status_with_speed(ctx: &Context, iface: InterfaceState) -> InterfaceStatus {
-    let speed_mbps = sample_speed(ctx, Some(&iface.name)).await;
-    let link = sample_oper(ctx, Some(&iface.name)).await;
+    let dev = ctx.driver.kernel_device(&iface.name).await;
+    let speed_mbps = sample_speed(ctx, dev.as_deref()).await;
+    let link = sample_oper(ctx, dev.as_deref()).await;
     let name = iface.name.clone();
     let mut st = InterfaceStatus {
         speed_mbps,
@@ -540,6 +541,44 @@ mod mtu_tests {
         };
         assert_eq!(sub_status(sub(None), 9000).mtu, 9000);
         assert_eq!(sub_status(sub(Some(1400)), 9000).mtu, 1400);
+    }
+}
+
+#[cfg(test)]
+mod kernel_device_tests {
+    use super::*;
+    use crate::state::build_from_config;
+    use crate::state::tests::{cfg, interface, RecordingDriver};
+
+    async fn status(driver: RecordingDriver) -> (InterfaceStatus, RecordingDriver) {
+        let driver = Arc::new(driver);
+        let interfaces = build_from_config(
+            &cfg(vec![interface("loopback-rt1")]),
+            &*driver,
+            &Interfaces::new(),
+        )
+        .await;
+        let ctx = Context {
+            interfaces: Arc::new(RwLock::new(Interfaces::new())),
+            driver: driver.clone(),
+        };
+        let st = status_with_speed(&ctx, interfaces.get("loopback-rt1").unwrap().clone()).await;
+        drop(ctx);
+        (st, Arc::into_inner(driver).unwrap())
+    }
+
+    #[tokio::test]
+    async fn loopback_is_sampled_on_its_kernel_device() {
+        let (st, d) = status(RecordingDriver::mapping("loopback-rt1", Some("lo100"))).await;
+        assert!(st.link.unwrap().oper_up);
+        assert_eq!(*d.oper_asked.lock().unwrap(), ["lo100"]);
+    }
+
+    #[tokio::test]
+    async fn unresolved_table_id_leaves_link_unobserved() {
+        let (st, d) = status(RecordingDriver::mapping("loopback-rt1", None)).await;
+        assert!(st.link.is_none());
+        assert!(d.oper_asked.lock().unwrap().is_empty());
     }
 }
 
