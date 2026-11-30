@@ -730,8 +730,8 @@ mod tests {
             // What `m` builds on must survive until it runs.
             let kept = if listed.is_empty() { base } else { &listed };
             for k in kept {
-                let since = before.iter().skip_while(|p| *p != k).skip(1);
-                if let Some(x) = since.into_iter().find(|x| rows[at(x)].self_contained) {
+                let mut since = before.iter().skip_while(|p| *p != k).skip(1);
+                if let Some(x) = since.find(|x| rows[at(x)].self_contained) {
                     return Some(format!("`{x}` replaces the lab between `{k}` and `{m}`"));
                 }
             }
