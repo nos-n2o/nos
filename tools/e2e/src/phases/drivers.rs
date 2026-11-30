@@ -7703,7 +7703,7 @@ pub async fn static_variants(w: &mut World) -> anyhow::Result<()> {
 /// state. Router-a addresses `eth1` (a veth to router-b's unaddressed end) and
 /// redistributes connected into BGP, so router-b learns `OPER_PREFIX`. Carrier
 /// loss (router-b's end down) or admin down withdraws the Connected candidate
-/// within the 10 s tick, and with it the BGP route on router-b; link up
+/// at once (`nos-ribd` follows `nos-interfaced`'s link events, #1700), and with it the BGP route on router-b; link up
 /// restores both. Nothing may reach router-a's kernel for the prefix. The
 /// per-device `ignore_routes_with_linkdown` write is real here: the harness
 /// containers have `/proc/sys` writable (`systempaths=unconfined`).
@@ -7748,25 +7748,36 @@ pub async fn connected_oper(w: &mut World) -> anyhow::Result<()> {
             .await?;
         b.wait_new(&learned, learned_base, 60).await?;
 
-        // Each leg: down withdraws, up restores, in both directions.
-        for (router, name) in [("router-b", "carrier loss"), ("router-a", "admin down")] {
+        // Each leg: down withdraws, up restores, in both directions. Carrier
+        // loss is held down by the e2e (strong checks). `nos-interfaced`
+        // re-applies admin-up within <= 10 s, healing a manual admin down, so
+        // that leg only asserts `withdrawn` then `restored` on router-a: the
+        // link event wakes `nos-ribd` at once (#1700), a poll could miss it.
+        for (router, name, held) in [
+            ("router-b", "carrier loss", true),
+            ("router-a", "admin down", false),
+        ] {
             log(format!("{name}: eth1 of {router} down"));
             let (w_base, d_base) = (a.count(&withdrawn), b.count(&dropped));
+            let (r_base, l_base) = (a.count(&restored), b.count(&learned));
             w.set_link(router, "eth1", false).await?;
-            a.wait_new(&withdrawn, w_base, 30).await?;
-            if a.rt1_has(OPER_PREFIX, "Connected").await? {
-                bail!("{name}: rt1 still lists {OPER_PREFIX} as Connected");
-            }
-            b.wait_new(&dropped, d_base, 60).await?;
-            a.assert_quiet(&installed, install_base, 3).await?;
-            a.assert_quiet(&lo_withdrawn, lo_base, 3).await?;
-            if !a.rt1_has(LOOPBACK_ADDRESS, "Connected").await? {
-                bail!("{name}: rt1 lost the loopback {LOOPBACK_ADDRESS}");
+            a.wait_new(&withdrawn, w_base, if held { 15 } else { 30 })
+                .await?;
+            if held {
+                if a.rt1_has(OPER_PREFIX, "Connected").await? {
+                    bail!("{name}: rt1 still lists {OPER_PREFIX} as Connected");
+                }
+                b.wait_new(&dropped, d_base, 60).await?;
+                a.assert_quiet(&installed, install_base, 3).await?;
+                a.assert_quiet(&lo_withdrawn, lo_base, 3).await?;
+                if !a.rt1_has(LOOPBACK_ADDRESS, "Connected").await? {
+                    bail!("{name}: rt1 lost the loopback {LOOPBACK_ADDRESS}");
+                }
             }
 
-            let (r_base, l_base) = (a.count(&restored), b.count(&learned));
             w.set_link(router, "eth1", true).await?;
-            a.wait_new(&restored, r_base, 30).await?;
+            a.wait_new(&restored, r_base, if held { 15 } else { 30 })
+                .await?;
             a.wait_connected(OPER_PREFIX).await?;
             b.wait_new(&learned, l_base, 60).await?;
         }

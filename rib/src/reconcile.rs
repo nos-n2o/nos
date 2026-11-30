@@ -279,11 +279,14 @@ pub async fn run(
     vpn: VpnFeed,
     bfd_target_tx: watch::Sender<bfd_client::Target>,
     bfd_up: watch::Receiver<bfd_client::UpSet>,
+    link_up: watch::Receiver<crate::link_client::LinkUp>,
     mut shutdown: watch::Receiver<bool>,
 ) {
     // A change of which BFD gateways are up is a reason to resync: the
     // routes through them come or go.
     let mut bfd_changed = bfd_up.clone();
+    // An oper-state change of any link: connected prefixes follow at once (#1700).
+    let mut link_changed = link_up;
     while !*shutdown.borrow() {
         match config::subscribe_diff(
             &config_socket,
@@ -321,6 +324,11 @@ pub async fn run(
                             }
                         },
                         r = bfd_changed.changed() => {
+                            if r.is_ok() {
+                                resync(&config_socket, &watchdog_socket, &table, &rib, &kernel, driver.as_ref(), &redistribute_tx, &ospf_redistribute_tx, &evpn_tx, &vpn, &bfd_target_tx, &bfd_up).await;
+                            }
+                        }
+                        r = link_changed.changed() => {
                             if r.is_ok() {
                                 resync(&config_socket, &watchdog_socket, &table, &rib, &kernel, driver.as_ref(), &redistribute_tx, &ospf_redistribute_tx, &evpn_tx, &vpn, &bfd_target_tx, &bfd_up).await;
                             }

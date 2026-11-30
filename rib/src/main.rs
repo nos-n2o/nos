@@ -213,6 +213,9 @@ async fn main() -> anyhow::Result<()> {
         shutdown_rx.clone(),
     );
 
+    let (link_up, link_task) =
+        nos_rib::link_client::spawn(args.watchdog_socket.clone(), shutdown_rx.clone());
+
     let mut initial = Rib::new();
     initial.ilm_fixed = args
         .dev
@@ -236,6 +239,7 @@ async fn main() -> anyhow::Result<()> {
         (vpn_tx, args.table_registry_path.clone()),
         bfd_target_tx,
         bfd_up,
+        link_up,
         shutdown_rx,
     ));
     let server_task = server::start(&sock, args.table.clone(), rib, gate, driver, &identity)
@@ -253,6 +257,7 @@ async fn main() -> anyhow::Result<()> {
     if let Err(e) = reconcile_task.await {
         warn!(table = %args.table, error = %e, "reconcile task ended abnormally");
     }
+    link_task.abort();
     server_task.abort();
 
     info!(table = %args.table, "shutting down");

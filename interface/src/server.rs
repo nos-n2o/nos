@@ -49,7 +49,7 @@ pub fn start(
 /// bond membership, so it is `nos-lacpd`'s alone (and the micro-BFD Up set
 /// push `nos-bfdd`'s alone, and the bridge-port state/flush writes `nos-stpd`'s,
 /// which also gets the link stream for carrier events, as does `nos-acld`
-/// for device existence). No wildcard arm: a new
+/// for device existence, and `nos-ribd` to wake its connected-prefix resync, #1700). No wildcard arm: a new
 /// request must be classified.
 fn allowed(role: Role, req: &InterfaceRequest) -> bool {
     match req {
@@ -98,6 +98,7 @@ fn allowed(role: Role, req: &InterfaceRequest) -> bool {
                     | Role::Lacpd
                     | Role::Lldpd
                     | Role::Radvd
+                    | Role::Ribd
             )
         }
         InterfaceRequest::SetStpPortStates(_)
@@ -698,6 +699,7 @@ mod authz_tests {
                         | Role::Lacpd
                         | Role::Lldpd
                         | Role::Radvd
+                        | Role::Ribd
                 ),
                 "{role:?} subscribe"
             );
