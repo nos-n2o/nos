@@ -2,7 +2,8 @@
 //! `NETLINK_ROUTE` socket: the multicast groups a snooping bridge learned,
 //! per port, plus its multicast-router ports. `netlink-packet-route` has no
 //! MDB messages, hence this crate. A leaf with no NOS dependencies, like
-//! `nos-nexthop`. Read-only.
+//! `nos-nexthop`. The dump is read-only; [`vxlan_add`]/[`vxlan_del`] write a
+//! VXLAN device's MDB remotes (Linux >= 6.5), [`watch`] wakes on changes.
 //!
 //! [`dump`] blocks: call it from `spawn_blocking`.
 
@@ -17,4 +18,4 @@ mod encode;
 mod socket;
 
 pub use decode::{Dump, GroupMode, PortEntry, RouterPort, Source};
-pub use socket::dump;
+pub use socket::{dump, vxlan_add, vxlan_del, watch};
