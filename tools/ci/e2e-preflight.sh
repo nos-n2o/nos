@@ -38,9 +38,9 @@ table='
 vrf *
 dummy *
 bonding port-aggregate,lacp,micro-bfd
-vxlan evpn-fdb,evpn-esi,evpn-dataplane,evpn-single-active,evpn-v6,evpn-l3,evpn-l3-chunked
+vxlan evpn-fdb,evpn-mcast,evpn-esi,evpn-dataplane,evpn-single-active,evpn-v6,evpn-l3,evpn-l3-chunked
 8021q mtu,switching,svi,routed-subinterface,stp
-bridge evpn-fdb,evpn-esi,evpn-dataplane,evpn-single-active,evpn-v6,evpn-l3,evpn-l3-chunked,switching,svi,stp
+bridge evpn-fdb,evpn-mcast,evpn-esi,evpn-dataplane,evpn-single-active,evpn-v6,evpn-l3,evpn-l3-chunked,switching,svi,stp
 ipip ospf-remote-lfa
 cls_flower acl,flowspec-dataplane,evpn-esi,evpn-dataplane,evpn-single-active,stp,lacp
 cls_fw evpn-esi,evpn-dataplane,evpn-single-active
