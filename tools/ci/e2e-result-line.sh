@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
-# One soak result line (#884, #1050): e2e-result-line.sh <run> <exit-code> <secs> <log>
+# One soak result line (#884, #1050): e2e-result-line.sh <run> <exit-code> <secs> <log> [<phases-file>]
 # prints `N PASS <secs>s` or `N FAIL <secs>s <phase> | <error>`. Shared by
 # tools/ci/e2e-soak.sh and the verify-e2e.yml matrix.
+# <phases-file> (#1758): with a keep-going summary in the log, gets one `<phase> | <error>` line
+# per FAILED phase (empty: all passed). No summary, no file.
 set -u
-i=$1 rc=$2 secs=$3 log=$4
+i=$1 rc=$2 secs=$3 log=$4 phases=${5:-}
+if [ -n "$phases" ] && grep -q '^\[nos-e2e\] [^ ]* summary: ' "$log"; then
+    sed -n 's/^\[nos-e2e\]   FAILED  \([^:]*\): /\1 | /p' "$log" >"$phases"
+fi
 if [ "$rc" = 0 ]; then
     echo "$i PASS ${secs}s"
     exit 0
