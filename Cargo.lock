@@ -2092,6 +2092,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nos-mdb"
+version = "0.1.0"
+dependencies = [
+ "netlink-sys",
+ "proptest",
+]
+
+[[package]]
 name = "nos-nexthop"
 version = "0.1.0"
 dependencies = [
