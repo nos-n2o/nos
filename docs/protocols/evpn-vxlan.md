@@ -440,11 +440,23 @@ EVPN routes a router receives are used, never passed on to other peers. So EVPN 
 
 ### Multicast routes (RFC 9251)
 
-- Types 6 (Selective Multicast Ethernet Tag), 7 (Multicast Membership Report Synch) and 8 (Multicast Leave Synch) are decoded, held and shown by `show bgp evpn` (`[6]:[rd]:[tag]:[source or *]:[group]:[originator]:[flags]`). Nothing acts on them yet and nothing originates them (planned: #1579, #1580).
+- Types 6 (Selective Multicast Ethernet Tag), 7 (Multicast Membership Report Synch) and 8 (Multicast Leave Synch) are decoded, held and shown by `show bgp evpn` (`[6]:[rd]:[tag]:[source or *]:[group]:[originator]:[flags]`). Type 6 is acted on and originated (below); Types 7/8 are not yet (#1580).
 - The Multicast Flags community on a Type 3 shows as `mcast-flags:igmp-proxy,mld-proxy`; both bits clear is malformed and ignored. The EVI-RT community of Types 7/8 shows as `evi-rt:<asn>:<n>`.
 - A route with an unusable Flags octet (no IGMP/MLD version bit, IPv6 with the v3 bit, IGMPv1-only on Type 7/8) or a Type 7/8 without exactly one EVI-RT and one ES-Import RT is treated as withdrawn: it removes a held copy, logs `evpn route malformed: treated as withdrawn`, counts in the peer's treat-as-withdraw statistic and never resets the session.
 - The Flags octet (and Max Response Time of Type 8) is not part of the route's identity: a re-announce with other flags replaces the route, and a withdrawal carrying other flags still removes it.
 - Types 7/8 bypass the EVPN import policy like Type 4 (they carry only the ES-Import RT); Type 6 goes through it like Type 2/3.
+
+### IGMP/MLD proxy (Type 6)
+
+Turn on `igmp-snooping` and/or `mld-snooping` on the broadcast domain (`docs/protocols/l2-switching.md`) and the domain becomes an IGMP/MLD proxy:
+
+- Each local group (a listener behind a local bridge port, not the tunnel, not the bridge itself) is advertised as one **Selective Multicast route (Type 6)**: `(*,G)` for IGMPv2/MLDv1 and for a v3 `EXCLUDE`, one `(S,G)` per source for a v3 `INCLUDE`. Link-local groups (`224.0.0.0/24`, `ff02::/16`) are never advertised. The route goes away when the kernel's membership ages out or a leave arrives (`local mdb group originated|withdrawn domain=… group=…`).
+- The domain's Type 3 carries the **Multicast Flags** community (`igmp-proxy` with `igmp-snooping`, `mld-proxy` with `mld-snooping`), but only on a domain with no Ethernet Segment. A domain with a segment cannot claim to proxy until Types 7/8 exist (#1580), so it advertises Type 6 and no flags.
+- A received Type 6 (RT imported, not our own, a usable Flags octet) installs a **VXLAN MDB entry** on `vx<vni>`: that group goes to that router only (`remote mdb installed|removed domain=… group=… vtep=…`, `bridge mdb show dev vx<vni>`).
+- Entries are installed only while **every** other router of the domain carries the Multicast Flags community for the families this domain snoops, and `vx<vni>` is then an ordinary bridge port. One router without it (or with both bits clear) keeps `vx<vni>` a permanent multicast-router port and installs no entries: every group reaches every router by flooding, so nothing is lost (`vxlan multicast router port set domain=… vxlan=… router=true|false`, `bridge -d link` `mcast_router 2|1`). The rule is per domain because `vx<vni>` is one bridge port.
+- Unknown multicast (a group with no entry) still floods to every router, and so does link-local multicast: the bridge's `mcast_flood` stays on for `vx<vni>`, or IPv6 neighbour discovery would stop crossing the tunnel. Type 6 prunes the groups with listeners elsewhere; it does not stop a group nobody joined.
+- Needs Linux 6.5 or later (VXLAN MDB, no `external` mode needed). A kernel that refuses the entry logs `vxlan mdb unavailable, flooding` once and the domain floods as above.
+- Not in scope: a domain with Q-in-VNI inner VLANs (no Type 6 either way; the MDB has no inner VLAN), PIM/MVPN, OISM, selective tunnels. Remote groups are not in `show fdb`.
 
 ### MAC mobility
 

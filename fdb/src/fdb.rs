@@ -39,6 +39,7 @@ const DEBOUNCE: Duration = Duration::from_millis(200);
 
 /// This domain's config with everything resolved; absent while incomplete.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct Ready {
     pub vni: u32,
     pub bridge: String,
@@ -1161,7 +1162,7 @@ impl Fdb {
     /// while flooding (a recreated device is healed by the tick).
     async fn sync_mcast(&self, g: &mut Inner) {
         let Some(r) = g.ready.clone() else { return };
-        if !(r.igmp_snooping || r.mld_snooping) && !g.selective && g.router_port.is_none() {
+        if !r.igmp_snooping && !r.mld_snooping && !g.selective && g.router_port.is_none() {
             return;
         }
         let want = !self.mdb_refused.load(Ordering::Relaxed) && selective(&r, &g.received);
@@ -2169,7 +2170,7 @@ impl Fdb {
                     age_secs: None,
                 }),
                 // The bridge entries above list it (per VLAN).
-                Installed::VxlanMac { .. } => {}
+                Installed::VxlanMac { .. } | Installed::Group { .. } => {}
                 Installed::MacGroup { mac, vteps } => macs.push(MacEntry {
                     vlan: None,
                     mac: format_mac(*mac),
@@ -2187,8 +2188,6 @@ impl Fdb {
                     vtep: Some(*vtep),
                 }),
                 Installed::Flood { vtep } => flood.push(*vtep),
-                // ponytail: remote groups are not in `show fdb` (log + kernel MDB only).
-                Installed::Group { .. } => {}
                 // Behind our own segment port: no VTEP.
                 Installed::SegmentMac { mac, port } => macs.push(MacEntry {
                     vlan: None,
@@ -4619,21 +4618,21 @@ mod tests {
         };
         assert_eq!(want(&r, &smet(G4, REMOTE, 0x02)), vec![g(REMOTE)]);
         // our own, another RT, a malformed Flags octet (IGMPv1 only, none)
-        assert!(want(&r, &smet(G4, VTEP, 0x02)).is_empty());
+        assert_eq!(want(&r, &smet(G4, VTEP, 0x02)).len(), 0);
         let mut other_rt = smet(G4, REMOTE, 0x02);
         other_rt.ext_communities = vec![RT + 1];
-        assert!(want(&r, &other_rt).is_empty());
-        assert!(want(&r, &smet(G4, REMOTE, 0x01)).is_empty());
-        assert!(want(&r, &smet(G4, REMOTE, 0)).is_empty());
+        assert_eq!(want(&r, &other_rt).len(), 0);
+        assert_eq!(want(&r, &smet(G4, REMOTE, 0x01)).len(), 0);
+        assert_eq!(want(&r, &smet(G4, REMOTE, 0)).len(), 0);
         // a v3 flag is not valid for an IPv6 group
-        assert!(want(&r, &smet("ff3e::1", REMOTE, 0x04)).is_empty());
+        assert_eq!(want(&r, &smet("ff3e::1", REMOTE, 0x04)).len(), 0);
         assert_eq!(want(&r, &smet("ff3e::1", REMOTE, 0x02)).len(), 1);
         // Q-in-VNI has no Type 6
         let q = Ready {
             inner_vlans: vec![(10, 1)],
             ..ready()
         };
-        assert!(want(&q, &smet(G4, REMOTE, 0x02)).is_empty());
+        assert_eq!(want(&q, &smet(G4, REMOTE, 0x02)).len(), 0);
     }
 
     #[test]
