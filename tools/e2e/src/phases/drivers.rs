@@ -7746,3 +7746,161 @@ pub async fn connected_oper(w: &mut World) -> anyhow::Result<()> {
     res?;
     a.established().await
 }
+
+/// `l2-mcast-snooping` (#1577): `GET /v1/multicast-snooping/<domain>` lists
+/// the groups the bridge learned. router-b sends hand-built IGMPv2 / MLDv1
+/// reports into router-a's `eth1`, a plain bridge port with snooping on; the
+/// REST view must list the group on `eth1` and agree with `bridge mdb show`
+/// (the independent oracle, run in router-a's netns); a leave removes it; with
+/// snooping off a report adds nothing.
+pub async fn l2_mcast_snooping(w: &mut World) -> anyhow::Result<()> {
+    const GROUPS: [(&str, &str); 2] = [("igmp", "239.1.2.3"), ("mld", "ff3e::1234")];
+    const PATH: &str = "/v1/multicast-snooping/mc-d";
+    let a = w.a()?;
+    w.link_veths().await?;
+    w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
+    w.dock
+        .ensure_image(
+            PYTHON_HELPER_IMAGE,
+            "FROM debian:trixie-slim\n\
+            RUN apt-get update && apt-get install -y --no-install-recommends python3-minimal \\\n \
+            && rm -rf /var/lib/apt/lists/*\n",
+        )
+        .await?;
+    // router-b's end carries no NOS config: up by hand.
+    w.dock
+        .ip(
+            NETNS_HELPER_IMAGE,
+            Some("router-b"),
+            false,
+            &["link", "set", "eth1", "up"],
+        )
+        .await?;
+    let on = |igmp: &str| {
+        strings(&[
+            "--link-interface",
+            "eth1",
+            "--switching-profile",
+            "mc-sp",
+            "--switching-profile-member",
+            "mc-d:untagged",
+            "--broadcast-domain",
+            "mc-d",
+            "--igmp-snooping",
+            igmp,
+            "--mld-snooping",
+            igmp,
+        ])
+    };
+    let applied = |on: bool| {
+        format!("multicast snooping applied domain=mc-d bridge=br[0-9]* igmp={on} mld={on} snooping={on}")
+    };
+    let base = a.count(&applied(true));
+    a.provision(&on("true")).await?;
+    a.wait_new(&applied(true), base, 30).await?;
+
+    // The view, polled: the kernel learns a report asynchronously.
+    let view = |secs: u64, want: bool, group: &'static str| async move {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(secs);
+        loop {
+            let body = a.rest_expect(Method::GET, PATH, None, 200).await?;
+            let v: serde_json::Value = serde_json::from_str(&body)?;
+            let listed = v["groups"].as_array().is_some_and(|g| {
+                g.iter().any(|e| {
+                    e["group"] == group
+                        && e["ports"]
+                            .as_array()
+                            .is_some_and(|p| p.iter().any(|p| p["port"] == "eth1"))
+                })
+            });
+            if listed == want {
+                return anyhow::Ok(v);
+            }
+            if tokio::time::Instant::now() > deadline {
+                bail!("router-a: group {group} listed={listed}, want {want} after {secs}s: {body}");
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    };
+    let dock = &w.dock;
+    let oracle = |group: &'static str| async move {
+        let out = dock
+            .in_netns(NETNS_HELPER_IMAGE, "router-a", &["bridge", "mdb", "show"])
+            .await?;
+        anyhow::Ok(out.contains(&format!("port eth1 grp {group}")))
+    };
+    let send = |fam: &'static str, action: &'static str, group: &'static str| async move {
+        dock.in_netns(
+            PYTHON_HELPER_IMAGE,
+            "router-b",
+            &[
+                "python3",
+                "-c",
+                include_str!("igmp_report.py"),
+                fam,
+                action,
+                group,
+            ],
+        )
+        .await
+    };
+
+    let v = view(15, false, GROUPS[0].1).await?;
+    if v["snooping"] != true || v["bridge"].is_null() {
+        bail!("router-a: snooping view of an empty bridge is wrong: {v}");
+    }
+    for (fam, group) in GROUPS {
+        send(fam, "join", group).await?;
+        let v = view(15, true, group).await?;
+        log(format!("router-a: {fam} group {group} listed: {v}"));
+        if !oracle(group).await? {
+            bail!("`bridge mdb show` does not list {group} on eth1 while the REST view does");
+        }
+    }
+    for (fam, group) in GROUPS {
+        send(fam, "leave", group).await?;
+        view(20, false, group).await?;
+        if oracle(group).await? {
+            bail!("`bridge mdb show` still lists {group} after the leave");
+        }
+    }
+
+    // Snooping off: the view says so and a report adds nothing.
+    let base = a.count(&applied(false));
+    a.provision(&[
+        "--broadcast-domain",
+        "mc-d",
+        "--igmp-snooping",
+        "false",
+        "--mld-snooping",
+        "false",
+    ])
+    .await?;
+    a.wait_new(&applied(false), base, 30).await?;
+    for (fam, group) in GROUPS {
+        send(fam, "join", group).await?;
+    }
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let v: serde_json::Value =
+        serde_json::from_str(&a.rest_expect(Method::GET, PATH, None, 200).await?)?;
+    if v["snooping"] != false || !v["groups"].as_array().is_some_and(Vec::is_empty) {
+        bail!("router-a: snooping off, yet the view is not empty: {v}");
+    }
+    for (_, group) in GROUPS {
+        if oracle(group).await? {
+            bail!("a report was snooped while snooping is off: {group}");
+        }
+    }
+    a.rest_expect(
+        Method::GET,
+        "/v1/multicast-snooping/no-such-domain",
+        None,
+        404,
+    )
+    .await?;
+
+    a.provision(&["--link-interface", "eth1", "--delete-switching-profile"])
+        .await?;
+    w.unlink_veths().await;
+    Ok(())
+}
