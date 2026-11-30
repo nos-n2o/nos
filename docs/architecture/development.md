@@ -18,7 +18,7 @@ Contributor-facing; moved from the root `CLAUDE.md` (#260).
 
 To bump:
 
-- Change `RUST_TOOLCHAIN` (ci.yml) and `channel` (rust-toolchain.toml) together; `make toolchain-check` enforces it. Also bump the `rust:<channel>-slim-trixie` tag and digest of the release `Dockerfile` builder.
+- Change `RUST_TOOLCHAIN` (ci.yml) and `channel` (rust-toolchain.toml) together; `make toolchain-check` enforces it. Also bump the `rust:<channel>-slim-trixie` tag and digest of the release `Dockerfile` (stage `chef`).
 - Bump `MIRI_TOOLCHAIN` to a recent nightly date that ships `miri`.
 - Run `make ci-image check miri` — on a host without the new toolchain it runs in the new `nos-ci` image automatically.
 - Fix the new lints and deprecations in the same PR. A lint an older toolchain doesn't know only prints an `unknown_lints` warning, which `-D warnings` doesn't promote.
@@ -26,6 +26,15 @@ To bump:
 - Close any open `ci-red` issue the bump fixes.
 
 The release `Dockerfile` builds on `rust:<channel>-slim-trixie` (digest-pinned, same Rust version as `rust-toolchain.toml`; the runtime stage is `debian:trixie-slim`, so build and runtime glibc match). Bump its tag with `channel`; Dependabot bumps the digest.
+
+**Image build stages (cargo-chef, #1750)**:
+
+- `chef` (Rust image, apt packages, `cargo-chef`) → `planner` (`cargo chef prepare`: a recipe from the manifests and the lock) → `deps` (`cargo chef cook`: third-party crates only) → `builder` (the workspace) → `runtime` → `lab`.
+- A source change reuses the `deps` layers. A manifest, `Cargo.lock`, toolchain or `CARGO_FEATURES` change rebuilds them.
+- `cargo-chef` is pinned in stage `chef` (`cargo install --locked --version`). Dependabot does not see this pin: bump it by hand.
+- The image binaries are one list, `ARG BINS` in stage `deps`, used by the cook and the build step. A new image binary goes there and in a `COPY --from=builder` line.
+- The cook and build commands must select the same packages and features, or the dependencies compile twice. Check: the `builder` step of a build prints `Compiling` for `nos-*` crates only.
+- `NOS_BUILD_REV` is declared in `builder`, after the cook step: a new revision does not rebuild the dependencies.
 
 **Image hardening (#405)**:
 - Both base images are pinned by manifest-list digest (tag kept beside it); `.github/dependabot.yml` (docker ecosystem, weekly) bumps them. apt packages stay unpinned (DL3008 ignored): pinned versions break on every Debian security update.
@@ -106,6 +115,17 @@ cargo fmt --all
 - `dtolnay/rust-toolchain` has no per-toolchain tags: it is pinned at `master` and always gets an explicit `toolchain:` (the canaries pass `stable`/`nightly`, so they still float). `taiki-e/install-action` is pinned at a release and selects the tool with `with: tool:`.
 - To add an action: write `uses: o/r@v1`, run `tools/ci/pin-actions.sh`, commit the result.
 - Repo setting (admin, after the pins are merged): Settings, Actions, General, "Require actions to be pinned to a full-length commit SHA".
+
+## CI cache (#1750)
+
+- A repository has 10 GB of Actions cache. Above it, GitHub removes the entries used least recently, so each new entry shortens the life of all others.
+- Only master writes caches (#1042).
+- `ci.yml` uses `Swatinem/rust-cache` in two jobs only:
+  - `test`: the longest PR job.
+  - `clippy`: the most time saved per MB.
+- The other jobs build without a cache: the time saved was small for the size, or (nightly toolchains) the key never matched. The fuzz corpus keeps its own `actions/cache` step.
+- A new `rust-cache` step needs a reason in its PR: the entry size and the job time with and without it.
+- `verify-e2e.yml` caches only the image's dependency layers: [CI builds once per run](e2e-harness.md#ci-builds-once-per-run-1750).
 
 ## Fuzzing
 

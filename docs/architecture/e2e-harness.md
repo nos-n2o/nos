@@ -68,10 +68,25 @@ A container cannot `modprobe`, so the docker host must have every module the lab
   - Output goes to `$TMPDIR/e2e-soak/<group>-<ts>/`: `results.txt` (`<i> PASS|FAIL <secs>s`, plus the failing phase and error on FAIL) and the logs of the last 3 failed runs (passing runs' logs are deleted).
   - The closing table counts failures per phase and error; paste it in the PR. Use N=10 to rank flaky checks; N=1 only proves the script.
 - **Soak on GitHub runners (#1050)**: dispatch `verify-e2e` instead of holding the local lab (a 10-run soak is ~10 h locally, ~1 h on runners).
-  - Dispatch: `gh workflow run verify-e2e.yml --ref <branch> -f group=base -f runs=10` (`group`: one group or `all`, default `all`; `runs`: 1-20 per group, default 1; `ref`: branch/tag/sha to test, default the dispatched ref). The `plan` job expands `group x run` into the matrix; every cell is its own runner and builds the image with `NOS_BUILD_REV` set to the tested sha. The nightly schedule is `all` x 1.
+  - Dispatch: `gh workflow run verify-e2e.yml --ref <branch> -f group=base -f runs=10` (`group`: one group or `all`, default `all`; `runs`: 1-20 per group, default 1; `ref`: branch/tag/sha to test, default the dispatched ref). The `plan` job expands `group x run` into the matrix; every cell is its own runner and runs the image and harness [built once for the run](#ci-builds-once-per-run-1750). The nightly schedule is `all` x 1.
   - Result: the `Results summary` job writes, per group, the soak format (`<i> PASS|FAIL <secs>s <phase> | <error>`, from `tools/ci/e2e-result-line.sh`, which `e2e-soak.sh` shares) and the per-check failure counts to the run's summary page. Cells use `fail-fast: false`, so one red run never cancels the rest.
-  - Cost: every cell is a full runner-job (image build from the gha cache, then the group), so `runs=10` of `ospf-suite` is 10 runner-jobs; use `base` x 3 to check a change to the workflow itself.
+  - Cost: every cell is a runner-job (artifact download, then the group), so `runs=10` of `ospf-suite` is 10 runner-jobs plus the two build jobs; use `base` x 2 to check a change to the workflow itself.
   - Versus the local lab: a runner is a stock Ubuntu VM, so its kernel may lack modules the host loads by hand; the `tools/ci/e2e-preflight.sh` step (the `make e2e-preflight` script) fails the cell naming them before the group runs, so a preflight failure is not a flake. Timings differ from the local host (2 vCPU), so a check that is flaky only on runners is a real timing finding, not a runner bug. `multi` is allowed here (the local soak refuses it, #839); a hang runs to the 6 h job default.
+
+## CI builds once per run (#1750)
+
+- `plan` resolves `ref` to one sha. Every later job checks out that sha.
+- `build-image` and `build-harness` run in parallel:
+  - `build-image` builds the lab image as `nos:local` (`NOS_BUILD_REV` = the sha) and uploads it as a zstd `docker load` tar (artifact `e2e-image`).
+  - `build-harness` runs `cargo build --release -p nos-e2e` (no `rust-cache`) and uploads the binary (artifact `e2e-harness`).
+- Each `verify` cell downloads both, runs `docker load`, and starts the binary. It needs no Rust toolchain. The preflight step proves that the load kept the image's file capabilities.
+- The binary reads `docs/yang/` through `env!("CARGO_MANIFEST_DIR")`: `build-harness` and `verify` must keep the same default checkout path.
+- The artifacts live 1 day. After that, use "Re-run all jobs": "Re-run failed jobs" cannot download them.
+- Dependency cache (`type=gha`, scope `e2e-deps`):
+  - Only the `deps` stage of the `Dockerfile` is exported, `mode=min`: base image, apt packages, cargo-chef, compiled third-party crates. Workspace layers and the final image are not.
+  - Only a master run without `ref` writes it. Every other run only reads it. An export error does not fail the build.
+  - A miss is normal: after a manifest or `Cargo.lock` change, or after eviction under the 10 GB repository limit ([CI cache](development.md#ci-cache-1750)). `build-image` then compiles everything.
+  - A build that fails on a missing cache entry (partly evicted cache) is not expected: report it on #1750.
 
 ## LACP failure dumps and state barriers (#1337)
 
