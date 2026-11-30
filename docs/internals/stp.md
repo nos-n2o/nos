@@ -132,7 +132,7 @@ How to check by hand, in a throwaway namespace (`unshare -Urn`): `ip link add br
 
 ## MSTP (`nos-stp::mst`, #321)
 
-- Model: each MSTI is a second [`Bridge`] with bridge id = MSTI priority + MSTID as system id extension, so the clause 13 machines run unchanged per tree. The CIST bridge is instance 0.
+- Model: each MSTI is a second [`Bridge`] with bridge id = MSTI priority + MSTID as system id extension, so the clause 13 machines run unchanged per tree. `show`/REST print an MSTI's ids with that extension (`1001.<mac>` for MSTI 1 at priority 4096, `identity::show_ext` like Rapid-PVST+; the CIST stays `8000.<mac>`) (#1676). The CIST bridge is instance 0.
 - Remaining hops: an MSTI bridge uses `max_age = MaxHops` and a received message's "message age" is `MaxHops - remainingHops`, so PRX's aged-BPDU drop and `rcvdInfoWhile` are the remaining-hops rules. A sender's remaining hops is `MaxHops` minus its `designatedTimes.messageAge`.
 - Wire: one MST BPDU per port carries the CIST and every enabled MSTI message. The CIST bridge's transmit is the pace; an MSTI's Transmit action only triggers a send (so a burst can exceed the CIST's `txHoldCount` by the number of MSTIs).
 - Region check on receive: `mismatch(name, revision, digest)`. Same region: the MSTI messages are delivered to the instances by the MSTID in the regional root. Else (or a plain BPDU) the port is `Edge::Boundary`, its MSTI bridges are disabled and the kernel state of every tree is the CIST's.

@@ -632,9 +632,9 @@ impl Engine {
         // CIST: external and internal cost; an MSTI has no external part.
         let (regional_root, external, internal) = if tree == 0 && self.mst.is_some() {
             let (_, rr, e, i) = self.cist_root_vector();
-            (identity::show(&rr), e, i)
+            (identity::show_ext(&rr), e, i)
         } else {
-            (identity::show(&b.root_id), 0, root_cost)
+            (identity::show_ext(&b.root_id), 0, root_cost)
         };
         let mut domains: Vec<String> = plan
             .domains
@@ -647,8 +647,8 @@ impl Engine {
             id: tree,
             vlans: vidmap::ranges(&plan.domains, tree),
             domains,
-            bridge_id: identity::show(&b.id),
-            root_id: identity::show(&b.root_id),
+            bridge_id: identity::show_ext(&b.id),
+            root_id: identity::show_ext(&b.root_id),
             root_path_cost: root_cost,
             regional_root_id: regional_root,
             external_root_path_cost: external,
@@ -672,7 +672,7 @@ impl Engine {
                     } else {
                         let dp = p.port_priority.designated_port;
                         (
-                            identity::show(&p.port_priority.designated_bridge),
+                            identity::show_ext(&p.port_priority.designated_bridge),
                             format!("{}.{}", dp.priority(), dp.number()),
                         )
                     };
@@ -1450,6 +1450,29 @@ mod tests {
         let mut p = plan();
         p.priority = 100;
         assert!(Engine::new(&p, [2; 6]).is_err());
+    }
+
+    #[test]
+    fn an_msti_view_shows_the_mstid_in_the_bridge_id() {
+        let mut p = plan();
+        let domains = vec![("d1".to_string(), 10, 1)];
+        p.mst = Some(mst::MstPlan {
+            name: "r".into(),
+            revision: 1,
+            digest: digest::digest(&vidmap::table(&domains)),
+            max_hops: 20,
+            instances: vec![(1, 4096)],
+            domains,
+        });
+        let mac = [2, 0, 0, 0, 0, 1];
+        let (e, _) = Engine::new(&p, mac).unwrap();
+        let m = e.summary().mst.unwrap();
+        let cist = &m.instances[0];
+        let msti = &m.instances[1];
+        assert!(cist.bridge_id.starts_with("8000."), "{}", cist.bridge_id);
+        assert!(msti.bridge_id.starts_with("1001."), "{}", msti.bridge_id);
+        assert!(msti.root_id.starts_with("1001."), "{}", msti.root_id);
+        assert_eq!(msti.bridge_id[5..], cist.bridge_id[5..]);
     }
 
     fn named(names: &[&str]) -> Plan {
