@@ -13,22 +13,22 @@ use std::time::Duration;
 
 use nos_proto::evpn_id::mcast_flags::valid_for;
 use nos_proto::evpn_id::{
-    df_election_ext, es_import_rt, esi_label_ext, format_esi, multicast_flags_ext,
-    parse_df_election, parse_esi_label, parse_multicast_flags, router_mac_ext, Esi,
+    df_election_ext, es_import_rt, esi_label_ext, evi_rt_ext, format_esi, multicast_flags_ext,
+    parse_df_election, parse_esi_label, parse_evi_rt, parse_multicast_flags, router_mac_ext, Esi,
     DEFAULT_GATEWAY, DF_ALG_HRW, DF_ALG_MODULO, ENCAP_VXLAN,
 };
 use nos_proto::fdb::AD_TAG_ES;
 use nos_proto::rib::EvpnIrb;
 use nos_proto::{
     DfAlgorithm, EsEntry, EvpnKey, EvpnRoute, EvpnUpdate, FdbTable, InnerVlanEntry, MacEntry,
-    MacSource, McastAttrs, NeighEntry,
+    MacSource, McastAttrs, McastSyncEntry, NeighEntry,
 };
 use tokio::sync::{mpsc, watch, Mutex};
 use tokio::time::{sleep_until, Instant};
 use tracing::{debug, info, warn};
 
 use crate::df;
-use crate::driver::{is_advertisable_ip, vxlan_name, FdbDriver, Group, Mac};
+use crate::driver::{is_advertisable_ip, max_resp_units, vxlan_name, FdbDriver, Group, Mac};
 
 /// How often local MACs and kernel state are re-checked regardless of
 /// notifications — the netlink feed can overflow, and readiness (bridge,
@@ -73,10 +73,12 @@ pub struct Ready {
     pub inner_vlans: Vec<(u16, u32)>,
     /// `igmp-snooping` / `mld-snooping` on the domain's bridge (#1576): the
     /// local memberships are originated as Type 6 (RFC 9251), and the Type-3
-    /// says so with the Multicast Flags community (I / M) when the domain is
-    /// single-homed (no `es_ports`: Types 7/8 are #1580).
+    /// says so with the Multicast Flags community (I / M) when it proxies for
+    /// every listener behind it (`proxy_flags`; Types 7/8 cover the ES ports, #1580).
     pub igmp_snooping: bool,
     pub mld_snooping: bool,
+    /// `leave-sync-delta`, seconds added to a Type 8's Maximum Response Time.
+    pub leave_sync_delta: u32,
 }
 
 impl Ready {
@@ -237,7 +239,44 @@ enum Installed {
         group: IpAddr,
         vtep: IpAddr,
     },
+    /// A permanent bridge MDB entry on a segment port: a membership another
+    /// PE of the segment reported with a Type 7 (RFC 9251 §9.2).
+    PortGroup {
+        esi: Esi,
+        port: String,
+        source: Option<IpAddr>,
+        group: IpAddr,
+    },
 }
+
+/// What the Type-3 says about the IGMP / MLD proxy (RFC 9251 §9.4): `(igmp,
+/// mld)` when the domain proxies for every listener behind it. A single-homed
+/// domain does; one with Ethernet Segment ports does only while Types 7/8
+/// originate for them (`local_routes`: not with Q-in-VNI, which has no Type 6
+/// either). The one gate of both: a Type-3 never claims I / M without 7/8.
+fn proxy_flags(r: &Ready) -> Option<(bool, bool)> {
+    (r.es_ports.is_empty() || r.inner_vlans.is_empty())
+        .then_some((r.igmp_snooping, r.mld_snooping))
+        .filter(|(i, m)| *i || *m)
+}
+
+/// A membership a local host reported behind an Ethernet Segment port, as it is
+/// originated: Type 7, plus Type 8 while the host is leaving.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SyncOut {
+    port: String,
+    flags: u8,
+    /// Type 8 Maximum Response Time (0.1 s units) while the membership timer
+    /// runs out at the leave pace.
+    leave: Option<u8>,
+    /// Bumped each time a leave is answered by a report again: carried in the
+    /// Type 7's `max_resp_time` (not on the wire) so the route changes and is
+    /// re-advertised, which cancels the other PEs' Leave timer.
+    epoch: u8,
+}
+
+/// (ESI, source, group).
+type SyncKey = (Esi, Option<IpAddr>, IpAddr);
 
 /// Whether the domain forwards multicast selectively (VXLAN MDB entries, no
 /// permanent router port): snooping is on and every other PE of the domain
@@ -533,9 +572,54 @@ fn desired(
                 vtep: *origin,
             }]
         }
-        // Types 7/8 (RFC 9251) are received and shown but not acted on yet (#1580).
+        // ponytail: the entry is permanent (the kernel gives a bridge entry no
+        // timer a Type 7 refresh could extend), so a crashed fdbd leaves it; and
+        // only the first port of an ESI holds it. Cleanup at start: a refresh timer.
+        // RFC 9251 §9.2: a membership another PE of one of our segments saw.
+        // Needs the ES-Import RT, a valid Flags octet and (RFC 9251 §9.5) the
+        // EVI-RT of this domain's RT; the Type 8 only arms a timer.
+        EvpnKey::McastMembershipSync { .. } => synced_group(r, route),
         _ => Vec::new(),
     }
+}
+
+/// What a received Type 7 installs: the group on the port of our segment it
+/// names, when it is for this domain (EVI-RT), not our own, and usable.
+fn synced_group(r: &Ready, route: &EvpnRoute) -> Vec<Installed> {
+    let EvpnKey::McastMembershipSync {
+        esi,
+        source,
+        group,
+        origin,
+        ..
+    } = &route.key
+    else {
+        return Vec::new();
+    };
+    let v6 = group.is_ipv6();
+    if *origin == r.vtep
+        || !r.inner_vlans.is_empty()
+        || !(if v6 { r.mld_snooping } else { r.igmp_snooping })
+        || !es_import_ok(route, esi)
+        || !route
+            .ext_communities
+            .iter()
+            .any(|c| parse_evi_rt(*c).is_some_and(|rt| r.rt_import.contains(&rt)))
+        || !route.mcast.is_some_and(|m| valid_for(v6, m.flags))
+    {
+        return Vec::new();
+    }
+    r.es_ports
+        .iter()
+        .find(|p| p.esi == *esi)
+        .map(|p| Installed::PortGroup {
+            esi: *esi,
+            port: p.port.clone(),
+            source: *source,
+            group: *group,
+        })
+        .into_iter()
+        .collect()
 }
 
 /// The ESI a MAC learned behind `port` is advertised with (all-zero when the
@@ -543,6 +627,79 @@ fn desired(
 fn esi_of(r: &Ready, port: Option<&String>) -> Esi {
     port.and_then(|port| r.es_ports.iter().find(|p| &p.port == port))
         .map_or([0; 10], |p| p.esi)
+}
+
+/// RFC 9251 §9.2/§9.3: the memberships behind our segment ports, as Types 7
+/// (and 8) for the other PEs of the segment. `ext` is the domain's export RTs
+/// plus the encapsulation; a down port withdraws them (like Type-4).
+fn sync_routes(
+    r: &Ready,
+    ext: &[u64],
+    down: &BTreeSet<String>,
+    sync: &BTreeMap<SyncKey, SyncOut>,
+    out: &mut HashMap<EvpnKey, EvpnRoute>,
+) {
+    let Some(evi) = r
+        .rt_export
+        .first()
+        .copied()
+        .and_then(evi_rt_ext)
+        .filter(|_| r.inner_vlans.is_empty())
+    else {
+        return;
+    };
+    for ((esi, source, group), o) in sync.iter().filter(|(_, o)| !down.contains(&o.port)) {
+        let mut ext_communities = ext.to_vec();
+        ext_communities.push(es_import_rt(esi));
+        ext_communities.push(evi);
+        let route = |key: EvpnKey, mcast: McastAttrs| EvpnRoute {
+            key,
+            vni: 0,
+            next_hop: r.vtep,
+            ext_communities: ext_communities.clone(),
+            esi: *esi,
+            l3_vni: None,
+            mcast: Some(mcast),
+        };
+        let join = EvpnKey::McastMembershipSync {
+            rd: r.rd,
+            esi: *esi,
+            tag: 0,
+            source: *source,
+            group: *group,
+            origin: r.vtep,
+        };
+        out.insert(
+            join.clone(),
+            route(
+                join,
+                McastAttrs {
+                    flags: o.flags,
+                    max_resp_time: o.epoch,
+                },
+            ),
+        );
+        if let Some(units) = o.leave {
+            let leave = EvpnKey::McastLeaveSync {
+                rd: r.rd,
+                esi: *esi,
+                tag: 0,
+                source: *source,
+                group: *group,
+                origin: r.vtep,
+            };
+            out.insert(
+                leave.clone(),
+                route(
+                    leave,
+                    McastAttrs {
+                        flags: o.flags,
+                        max_resp_time: units,
+                    },
+                ),
+            );
+        }
+    }
 }
 
 /// This domain's originated routes: one Type-3 for the domain, one Type-2
@@ -559,6 +716,7 @@ fn local_routes(
     neighbours: &BTreeSet<(Mac, IpAddr)>,
     down: &BTreeSet<String>,
     groups: &BTreeSet<Group>,
+    sync: &BTreeMap<SyncKey, SyncOut>,
 ) -> HashMap<EvpnKey, EvpnRoute> {
     let mut ext = r.rt_export.clone();
     ext.push(ENCAP_VXLAN);
@@ -579,12 +737,8 @@ fn local_routes(
     } else {
         r.inner_vlans.iter().map(|(_, t)| *t).collect()
     };
-    // RFC 9251 §9.4: I / M only when we proxy for every listener behind us,
-    // i.e. the domain snoops and is single-homed (Types 7/8: #1580).
-    let proxy = r
-        .es_ports
-        .is_empty()
-        .then_some((r.igmp_snooping, r.mld_snooping));
+    // RFC 9251 §9.4: I / M only when we proxy for every listener behind us.
+    let proxy = proxy_flags(r);
     for tag in &tags {
         let imet = EvpnKey::Imet {
             rd: r.rd,
@@ -592,7 +746,7 @@ fn local_routes(
             tag: *tag,
         };
         let mut v = route(imet.clone(), [0; 10]);
-        if let Some((i, m)) = proxy.filter(|(i, m)| *i || *m) {
+        if let Some((i, m)) = proxy {
             v.ext_communities.push(multicast_flags_ext(i, m));
         }
         out.insert(imet, v);
@@ -616,6 +770,7 @@ fn local_routes(
             out.insert(key, v);
         }
     }
+    sync_routes(r, &ext, down, sync, &mut out);
     for ((vlan, m), port) in macs {
         // A MAC in a VLAN this domain does not link is not advertised.
         let Some(tag) = r.tag_of_vlan(*vlan) else {
@@ -985,6 +1140,13 @@ struct Inner {
     selective: bool,
     /// The router-port setting last applied to `vx<vni>` (`None`: unknown).
     router_port: Option<bool>,
+    /// The memberships behind our segment ports, originated as Types 7/8.
+    sync_out: BTreeMap<SyncKey, SyncOut>,
+    /// Running Leave timers (RFC 9251 §9.3), by the Type 7 they would remove.
+    leave_timers: HashMap<EvpnKey, Instant>,
+    /// Type 7 routes whose Leave timer ended: not installed until it is
+    /// advertised again (or withdrawn).
+    leave_done: HashSet<EvpnKey>,
 }
 
 /// Recomputes `g.ads` and returns the segments whose PE set changed.
@@ -1013,6 +1175,8 @@ pub struct Fdb {
     df_wait: Duration,
     /// The earliest running DF wait timer, for `run_local` to sleep until.
     df_deadline: watch::Sender<Option<Instant>>,
+    /// The earliest running Leave timer.
+    leave_deadline: watch::Sender<Option<Instant>>,
     /// The kernel refused a VXLAN MDB entry: everything floods (warned once).
     mdb_refused: AtomicBool,
 }
@@ -1030,6 +1194,7 @@ impl Fdb {
             target,
             df_wait,
             df_deadline: watch::channel(None).0,
+            leave_deadline: watch::channel(None).0,
             mdb_refused: AtomicBool::new(false),
         })
     }
@@ -1043,7 +1208,14 @@ impl Fdb {
             domain: self.domain.clone(),
             bgp_instance: g.ready.as_ref().map(|r| r.bgp_instance.clone()),
             routes: g.ready.as_ref().map_or_default(|r| {
-                local_routes(r, &g.local, &g.local_neigh, &g.es_down, &g.local_groups)
+                local_routes(
+                    r,
+                    &g.local,
+                    &g.local_neigh,
+                    &g.es_down,
+                    &g.local_groups,
+                    &g.sync_out,
+                )
             }),
         };
         self.target.send_if_modified(|t| {
@@ -1064,6 +1236,8 @@ impl Fdb {
         if let (Some(old), Some(new)) = (g.ready.as_mut(), ready.as_ref()) {
             old.neigh_suppress = new.neigh_suppress;
             old.max_remote_macs = new.max_remote_macs;
+            // Read by the next Type 8 (`refresh_sync`).
+            old.leave_sync_delta = new.leave_sync_delta;
             if (old.igmp_snooping, old.mld_snooping) != (new.igmp_snooping, new.mld_snooping) {
                 (old.igmp_snooping, old.mld_snooping) = (new.igmp_snooping, new.mld_snooping);
                 info!(domain = %self.domain, igmp = new.igmp_snooping, mld = new.mld_snooping, "multicast proxy changed");
@@ -1098,6 +1272,9 @@ impl Fdb {
                 g.local.clear();
                 g.local_neigh.clear();
                 g.local_groups.clear();
+                g.sync_out.clear();
+                g.leave_timers.clear();
+                g.leave_done.clear();
                 g.selective = false;
                 g.router_port = None;
                 // `remove_vxlan` took the ingress marking with the device.
@@ -1527,6 +1704,7 @@ impl Fdb {
     /// One `PushEvpnRoutes` from `nos-bgpd`.
     pub async fn apply_push(&self, update: EvpnUpdate) {
         let mut g = self.inner.lock().await;
+        let is_add = matches!(update, EvpnUpdate::Add(_));
         let keys: Vec<EvpnKey> = match update {
             EvpnUpdate::Full(routes) => {
                 let new: HashMap<EvpnKey, EvpnRoute> =
@@ -1578,13 +1756,184 @@ impl Fdb {
         let mcast_changed = keys
             .iter()
             .any(|k| matches!(k, EvpnKey::Imet { .. } | EvpnKey::SelectiveMulticast { .. }));
+        // RFC 9251 §9.3: a Type 7 advertised again (or withdrawn) ends a
+        // Leave timer; a Type 8 (below, once its Type 7 is installed) arms one.
+        for k in &keys {
+            if matches!(k, EvpnKey::McastMembershipSync { .. })
+                && (is_add || !g.received.contains_key(k))
+            {
+                g.leave_timers.remove(k);
+                g.leave_done.remove(k);
+            }
+        }
+        let leaves: Vec<EvpnKey> = keys
+            .iter()
+            .filter(|k| matches!(k, EvpnKey::McastLeaveSync { .. }))
+            .cloned()
+            .collect();
         self.sync_keys(&mut g, keys).await;
+        for k in leaves {
+            self.start_leave(&mut g, &k);
+        }
+        self.publish_leave_deadline(&g);
         if segments_changed {
             self.sync_df(&mut g).await;
         }
         if mcast_changed {
             self.sync_mcast(&mut g).await;
         }
+    }
+
+    /// A received Type 8 starts the Leave timer of the Type 7 it names, when
+    /// that one is installed here. A second Type 8 while the timer runs does
+    /// not restart it (RFC 9251 §9.3).
+    fn start_leave(&self, g: &mut Inner, leave: &EvpnKey) {
+        let EvpnKey::McastLeaveSync {
+            rd,
+            esi,
+            tag,
+            source,
+            group,
+            origin,
+        } = leave
+        else {
+            return;
+        };
+        let Some(route) = g.received.get(leave) else {
+            return;
+        };
+        let join = EvpnKey::McastMembershipSync {
+            rd: *rd,
+            esi: *esi,
+            tag: *tag,
+            source: *source,
+            group: *group,
+            origin: *origin,
+        };
+        if !g.installed.contains_key(&join) || g.leave_timers.contains_key(&join) {
+            return;
+        }
+        let ms = u64::from(route.mcast.map_or(0, |m| m.max_resp_time)) * 100;
+        info!(domain = %self.domain, esi = %format_esi(esi), group = %group, origin = %origin, max_resp_ms = ms, "igmp sync leave timer started");
+        g.leave_timers
+            .insert(join, Instant::now() + Duration::from_millis(ms));
+    }
+
+    fn publish_leave_deadline(&self, g: &Inner) {
+        let next = g.leave_timers.values().min().copied();
+        self.leave_deadline.send_if_modified(|d| {
+            let changed = *d != next;
+            *d = next;
+            changed
+        });
+    }
+
+    /// Ends every Leave timer that is due: the synced membership is removed
+    /// unless another PE of the segment still reports it.
+    async fn expire_leaves(&self) {
+        let mut g = self.inner.lock().await;
+        let now = Instant::now();
+        let due: Vec<EvpnKey> = g
+            .leave_timers
+            .iter()
+            .filter(|(_, at)| **at <= now)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in &due {
+            g.leave_timers.remove(k);
+            if let EvpnKey::McastMembershipSync {
+                esi, group, origin, ..
+            } = k
+            {
+                info!(domain = %self.domain, esi = %format_esi(esi), group = %group, origin = %origin, "igmp sync expired");
+            }
+            g.leave_done.insert(k.clone());
+        }
+        self.sync_keys(&mut g, due).await;
+        self.publish_leave_deadline(&g);
+    }
+
+    /// Re-reads the memberships behind the segment ports and updates Types
+    /// 7/8; `true` when they changed. A host leaving shows as its membership
+    /// timer falling to the last-member query time (the kernel notifies no
+    /// leave); a report answering the query puts it back, which is advertised
+    /// again so the other PEs end their Leave timer.
+    async fn refresh_sync(&self, g: &mut Inner, r: &Ready) -> bool {
+        if !(r.igmp_snooping || r.mld_snooping)
+            || r.es_ports.is_empty()
+            || !r.inner_vlans.is_empty()
+        {
+            return !std::mem::take(&mut g.sync_out).is_empty();
+        }
+        let ports: Vec<String> = r.es_ports.iter().map(|p| p.port.clone()).collect();
+        let rows = match self.driver.es_mdb(&r.bridge, &ports).await {
+            Ok(v) => v,
+            Err(e) => {
+                debug!(domain = %self.domain, error = %e, "could not read the segment memberships");
+                return false;
+            }
+        };
+        let lmq = self.driver.lmq_cs(&r.bridge).await.unwrap_or(200);
+        let (units, clamped) = max_resp_units(lmq, r.leave_sync_delta);
+        if clamped {
+            warn!(domain = %self.domain, "leave synch max response time clamped to 25.5 s");
+        }
+        // (port, flags, every row leaving)
+        let mut now: BTreeMap<SyncKey, (String, u8, bool)> = BTreeMap::new();
+        for pg in rows {
+            let on = if pg.group.group.is_ipv6() {
+                r.mld_snooping
+            } else {
+                r.igmp_snooping
+            };
+            let Some(p) = r.es_ports.iter().find(|p| p.port == pg.port).filter(|_| on) else {
+                continue;
+            };
+            let leaving = pg.timer_cs <= lmq.saturating_add(100);
+            let e = now
+                .entry((p.esi, pg.group.source, pg.group.group))
+                .or_insert((pg.port.clone(), pg.group.flags, true));
+            e.2 &= leaving;
+        }
+        let new: BTreeMap<SyncKey, SyncOut> = now
+            .into_iter()
+            .map(|(k, (port, flags, leaving))| {
+                let old = g.sync_out.get(&k);
+                let epoch = old.map_or(0, |o| {
+                    o.epoch
+                        .wrapping_add(u8::from(o.leave.is_some() && !leaving))
+                });
+                (
+                    k,
+                    SyncOut {
+                        port,
+                        flags,
+                        leave: leaving.then_some(units),
+                        epoch,
+                    },
+                )
+            })
+            .collect();
+        if new == g.sync_out {
+            return false;
+        }
+        for (k, o) in &new {
+            let old = g.sync_out.get(k);
+            let (esi, source, group) = k;
+            if old.is_none() {
+                info!(domain = %self.domain, esi = %format_esi(esi), group = %group, source = ?source, port = %o.port, "igmp sync originated type=7");
+            }
+            if let (Some(units), true) = (o.leave, old.is_none_or(|x| x.leave.is_none())) {
+                info!(domain = %self.domain, esi = %format_esi(esi), group = %group, source = ?source, max_resp = units, "igmp sync leave originated type=8");
+            }
+        }
+        for (k, o) in &g.sync_out {
+            if !new.contains_key(k) {
+                info!(domain = %self.domain, esi = %format_esi(&k.0), group = %k.2, source = ?k.1, port = %o.port, "igmp sync withdrawn");
+            }
+        }
+        g.sync_out = new;
+        true
     }
 
     /// Syncs `keys` plus every route whose MAC the `max-remote-macs` ceiling
@@ -1746,6 +2095,9 @@ impl Fdb {
         if !g.selective {
             want.retain(|i| !matches!(i, Installed::Group { .. }));
         }
+        if g.leave_done.contains(key) {
+            want.retain(|i| !matches!(i, Installed::PortGroup { .. }));
+        }
         let have = g.installed.get(key).cloned().unwrap_or_default();
         if want == have {
             return;
@@ -1811,6 +2163,16 @@ impl Fdb {
                     .set_remote_group(r.vni, *source, *group, *vtep)
                     .await
             }
+            Installed::PortGroup {
+                port,
+                source,
+                group,
+                ..
+            } => {
+                self.driver
+                    .set_port_group(&r.bridge, port, *source, *group)
+                    .await
+            }
         };
         match (res, i) {
             (
@@ -1852,6 +2214,15 @@ impl Fdb {
                 info!(domain = %self.domain, group = %group, vtep = %vtep, "remote mdb installed");
                 true
             }
+            (
+                Ok(()),
+                Installed::PortGroup {
+                    esi, port, group, ..
+                },
+            ) => {
+                info!(domain = %self.domain, esi = %format_esi(esi), group = %group, port = %port, "igmp sync installed");
+                true
+            }
             (Err(e), Installed::Group { .. }) => {
                 // No VXLAN MDB (Linux < 6.5): flood instead; `sync_mcast`
                 // takes the entries back out and opens the router port.
@@ -1888,6 +2259,16 @@ impl Fdb {
                     .del_remote_group(r.vni, *source, *group, *vtep)
                     .await
             }
+            Installed::PortGroup {
+                port,
+                source,
+                group,
+                ..
+            } => {
+                self.driver
+                    .del_port_group(&r.bridge, port, *source, *group)
+                    .await
+            }
         };
         match (res, i) {
             (Ok(()), Installed::Mac { mac, vtep, .. }) => {
@@ -1910,6 +2291,14 @@ impl Fdb {
             }
             (Ok(()), Installed::Group { group, vtep, .. }) => {
                 info!(domain = %self.domain, group = %group, vtep = %vtep, "remote mdb removed");
+            }
+            (
+                Ok(()),
+                Installed::PortGroup {
+                    esi, port, group, ..
+                },
+            ) => {
+                info!(domain = %self.domain, esi = %format_esi(esi), group = %group, port = %port, "igmp sync removed");
             }
             // Deleting the device already dropped them; nothing left to do.
             (Err(e), _) => debug!(domain = %self.domain, error = %e, "fdb delete failed"),
@@ -1971,6 +2360,8 @@ impl Fdb {
             }
         }
         let groups_changed = self.refresh_groups(&mut g, &r).await;
+        let sync_changed = self.refresh_sync(&mut g, &r).await;
+        let groups_changed = groups_changed || sync_changed;
         self.sync_mcast(&mut g).await;
         if macs == g.local && neighbours == g.local_neigh {
             if groups_changed {
@@ -2068,8 +2459,14 @@ impl Fdb {
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut df_deadline = self.df_deadline.subscribe();
+        let mut leave_deadline = self.leave_deadline.subscribe();
+        // A leave raises no kernel event: while memberships sit behind segment
+        // ports their timers are polled (`refresh_sync`).
+        let mut poll = tokio::time::interval(Duration::from_secs(1));
+        poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             let df_at = *df_deadline.borrow_and_update();
+            let leave_at = *leave_deadline.borrow_and_update();
             tokio::select! {
                 ev = recv_opt(&mut wake) => {
                     if ev.is_none() {
@@ -2099,6 +2496,21 @@ impl Fdb {
                     continue;
                 }
                 _ = df_deadline.changed() => continue,
+                () = sleep_until_opt(leave_at) => {
+                    self.expire_leaves().await;
+                    continue;
+                }
+                _ = leave_deadline.changed() => continue,
+                _ = poll.tick() => {
+                    let mut g = self.inner.lock().await;
+                    if let Some(r) = g.ready.clone()
+                        && !r.es_ports.is_empty()
+                        && self.refresh_sync(&mut g, &r).await
+                    {
+                        self.publish(&g);
+                    }
+                    continue;
+                }
                 _ = shutdown.changed() => break,
             }
             self.refresh_local().await;
@@ -2170,7 +2582,9 @@ impl Fdb {
                     age_secs: None,
                 }),
                 // The bridge entries above list it (per VLAN).
-                Installed::VxlanMac { .. } | Installed::Group { .. } => {}
+                Installed::VxlanMac { .. }
+                | Installed::Group { .. }
+                | Installed::PortGroup { .. } => {}
                 Installed::MacGroup { mac, vteps } => macs.push(MacEntry {
                     vlan: None,
                     mac: format_mac(*mac),
@@ -2204,6 +2618,7 @@ impl Fdb {
         macs.sort_by(|a, b| (&a.mac, a.vlan).cmp(&(&b.mac, b.vlan)));
         neighbours.sort_by(|a, b| (a.ip, &a.mac).cmp(&(b.ip, &b.mac)));
         flood.sort();
+        let mcast_sync = synced_entries(&g.installed);
         FdbTable {
             domain: self.domain.clone(),
             vni: g.ready.as_ref().map_or(0, |r| r.vni),
@@ -2237,8 +2652,39 @@ impl Fdb {
                     tag: *tag,
                 })
                 .collect(),
+            mcast_sync,
         }
     }
+}
+
+/// The synced memberships `show fdb` lists, by group.
+fn synced_entries(installed: &HashMap<EvpnKey, Vec<Installed>>) -> Vec<McastSyncEntry> {
+    let mut out: Vec<McastSyncEntry> = installed
+        .iter()
+        .filter_map(|(k, v)| {
+            let EvpnKey::McastMembershipSync { origin, .. } = k else {
+                return None;
+            };
+            Some(v.iter().filter_map(move |i| match i {
+                Installed::PortGroup {
+                    esi,
+                    port,
+                    source,
+                    group,
+                } => Some(McastSyncEntry {
+                    group: *group,
+                    source: *source,
+                    port: port.clone(),
+                    esi: format_esi(esi),
+                    origin: *origin,
+                }),
+                _ => None,
+            }))
+        })
+        .flatten()
+        .collect();
+    out.sort_by_key(|a| (a.group, a.source, a.origin));
+    out
 }
 
 async fn sleep_until_opt(at: Option<Instant>) {
@@ -2288,6 +2734,7 @@ mod tests {
             inner_vlans: Vec::new(),
             igmp_snooping: false,
             mld_snooping: false,
+            leave_sync_delta: 1,
         }
     }
 
@@ -2298,7 +2745,14 @@ mod tests {
         neighbours: &BTreeSet<(Mac, IpAddr)>,
         down: &BTreeSet<String>,
     ) -> HashMap<EvpnKey, EvpnRoute> {
-        super::local_routes(r, macs, neighbours, down, &BTreeSet::new())
+        super::local_routes(
+            r,
+            macs,
+            neighbours,
+            down,
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+        )
     }
 
     const ESI: Esi = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
@@ -2827,6 +3281,8 @@ mod tests {
         StdMutex<BTreeSet<Group>>,
         /// The kernel refuses VXLAN MDB entries.
         std::sync::atomic::AtomicBool,
+        /// The learned memberships behind segment ports.
+        StdMutex<Vec<crate::driver::PortGroup>>,
     );
 
     #[async_trait]
@@ -3059,6 +3515,38 @@ mod tests {
         ) -> Result<(), DriverError> {
             let s = s.map_or(String::new(), |s| format!("{s},"));
             self.0.lock().unwrap().push(format!("mdb- {s}{g} {v}"));
+            Ok(())
+        }
+        async fn es_mdb(
+            &self,
+            _: &str,
+            _: &[String],
+        ) -> Result<Vec<crate::driver::PortGroup>, DriverError> {
+            Ok(self.6.lock().unwrap().clone())
+        }
+        async fn lmq_cs(&self, _: &str) -> Result<u32, DriverError> {
+            Ok(200)
+        }
+        async fn set_port_group(
+            &self,
+            _: &str,
+            p: &str,
+            s: Option<IpAddr>,
+            g: IpAddr,
+        ) -> Result<(), DriverError> {
+            let s = s.map_or(String::new(), |s| format!("{s},"));
+            self.0.lock().unwrap().push(format!("portgrp+ {p} {s}{g}"));
+            Ok(())
+        }
+        async fn del_port_group(
+            &self,
+            _: &str,
+            p: &str,
+            s: Option<IpAddr>,
+            g: IpAddr,
+        ) -> Result<(), DriverError> {
+            let s = s.map_or(String::new(), |s| format!("{s},"));
+            self.0.lock().unwrap().push(format!("portgrp- {p} {s}{g}"));
             Ok(())
         }
         async fn set_vxlan_router_port(&self, _: u32, router: bool) -> Result<(), DriverError> {
@@ -4655,6 +5143,7 @@ mod tests {
             &BTreeSet::new(),
             &BTreeSet::new(),
             &groups,
+            &BTreeMap::new(),
         );
         let t6: Vec<_> = routes
             .values()
@@ -4690,6 +5179,7 @@ mod tests {
                 &BTreeSet::new(),
                 &BTreeSet::new(),
                 &BTreeSet::new(),
+                &BTreeMap::new(),
             )
             .values()
             .any(|v| {
@@ -4704,11 +5194,328 @@ mod tests {
             mld_snooping: true,
             ..ready()
         }));
-        // Types 7/8 are #1580: an ES-attached domain does not claim the proxy.
-        assert!(!has_ec(&Ready {
+        // Types 7/8 cover the segment ports (#1580): the domain claims the
+        // proxy, but not with Q-in-VNI, which has neither Type 6 nor 7/8.
+        assert!(has_ec(&Ready {
             es_ports: ready_with_segment().es_ports,
             ..snooping()
         }));
+        assert!(!has_ec(&Ready {
+            es_ports: ready_with_segment().es_ports,
+            inner_vlans: vec![(10, 1)],
+            ..snooping()
+        }));
+    }
+
+    fn snooping_es() -> Ready {
+        Ready {
+            igmp_snooping: true,
+            ..ready_with_segment()
+        }
+    }
+
+    fn sync_out(leave: Option<u8>, epoch: u8) -> BTreeMap<SyncKey, SyncOut> {
+        BTreeMap::from([(
+            (ESI, None, G4.parse().unwrap()),
+            SyncOut {
+                port: "eth1".into(),
+                flags: 0x02,
+                leave,
+                epoch,
+            },
+        )])
+    }
+
+    fn originated(r: &Ready, out: &BTreeMap<SyncKey, SyncOut>, down: &[&str]) -> Vec<EvpnRoute> {
+        let down = down.iter().map(ToString::to_string).collect();
+        let mut v: Vec<_> = super::local_routes(
+            r,
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            &down,
+            &BTreeSet::new(),
+            out,
+        )
+        .into_values()
+        .filter(|r| {
+            matches!(
+                r.key,
+                EvpnKey::McastMembershipSync { .. } | EvpnKey::McastLeaveSync { .. }
+            )
+        })
+        .collect();
+        v.sort_by_key(|r| matches!(r.key, EvpnKey::McastLeaveSync { .. }));
+        v
+    }
+
+    #[test]
+    fn a_segment_membership_becomes_type7_and_a_leave_type8() {
+        let r = snooping_es();
+        let evi = evi_rt_ext(RT).unwrap();
+        let v = originated(&r, &sync_out(None, 0), &[]);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].esi, ESI);
+        assert_eq!(v[0].mcast.unwrap().flags, 0x02);
+        // Exactly one ES-Import RT and one EVI-RT (RFC 9251 §9.5).
+        assert_eq!(
+            v[0].ext_communities
+                .iter()
+                .filter(|c| **c == es_import_rt(&ESI))
+                .count(),
+            1
+        );
+        assert_eq!(
+            v[0].ext_communities.iter().filter(|c| **c == evi).count(),
+            1
+        );
+        let v = originated(&r, &sync_out(Some(30), 3), &[]);
+        assert_eq!(v.len(), 2);
+        // The epoch rides the Type 7 so a recovery re-advertises it.
+        assert_eq!(v[0].mcast.unwrap().max_resp_time, 3);
+        assert_eq!(v[1].mcast.unwrap().max_resp_time, 30);
+        assert!(matches!(v[1].key, EvpnKey::McastLeaveSync { .. }));
+        // A segment port with no carrier withdraws both; Q-in-VNI has none.
+        assert_eq!(originated(&r, &sync_out(Some(30), 0), &["eth1"]).len(), 0);
+        let q = Ready {
+            inner_vlans: vec![(10, 1)],
+            ..r
+        };
+        assert_eq!(originated(&q, &sync_out(None, 0), &[]).len(), 0);
+    }
+
+    fn t7(esi: Esi, origin: &str, group: &str, flags: u8) -> EvpnRoute {
+        let ext = vec![RT, es_import_rt(&esi), evi_rt_ext(RT).unwrap()];
+        EvpnRoute {
+            key: EvpnKey::McastMembershipSync {
+                rd: [0, 0, 0xfd, 0xe8, 0, 0, 0, 2],
+                esi,
+                tag: 0,
+                source: None,
+                group: group.parse().unwrap(),
+                origin: origin.parse().unwrap(),
+            },
+            vni: 0,
+            next_hop: origin.parse().unwrap(),
+            ext_communities: ext,
+            esi,
+            l3_vni: None,
+            mcast: Some(McastAttrs {
+                flags,
+                max_resp_time: 0,
+            }),
+        }
+    }
+
+    fn t8(origin: &str, group: &str, units: u8) -> EvpnRoute {
+        let mut r = t7(ESI, origin, group, 0x02);
+        let EvpnKey::McastMembershipSync {
+            rd,
+            esi,
+            tag,
+            source,
+            group,
+            origin,
+        } = r.key.clone()
+        else {
+            unreachable!()
+        };
+        r.key = EvpnKey::McastLeaveSync {
+            rd,
+            esi,
+            tag,
+            source,
+            group,
+            origin,
+        };
+        r.mcast = Some(McastAttrs {
+            flags: 0x02,
+            max_resp_time: units,
+        });
+        r
+    }
+
+    fn port_group(group: &str) -> Installed {
+        Installed::PortGroup {
+            esi: ESI,
+            port: "eth1".into(),
+            source: None,
+            group: group.parse().unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_foreign_type7_for_our_segment_installs_a_port_group() {
+        let r = snooping_es();
+        let want = |r: &Ready, route: &EvpnRoute| {
+            super::desired(r, route, &Ads::new(), &BTreeMap::new(), &HashMap::new())
+        };
+        assert_eq!(want(&r, &t7(ESI, REMOTE, G4, 0x02)), vec![port_group(G4)]);
+        // our own, an ESI we are not on, snooping off, a malformed Flags
+        // octet, no ES-Import RT, another EVI, Q-in-VNI
+        assert_eq!(want(&r, &t7(ESI, VTEP, G4, 0x02)).len(), 0);
+        assert_eq!(want(&r, &t7([9; 10], REMOTE, G4, 0x02)).len(), 0);
+        assert_eq!(
+            want(&ready_with_segment(), &t7(ESI, REMOTE, G4, 0x02)).len(),
+            0
+        );
+        assert_eq!(want(&r, &t7(ESI, REMOTE, G4, 0)).len(), 0);
+        let mut no_es = t7(ESI, REMOTE, G4, 0x02);
+        no_es.ext_communities.retain(|c| *c != es_import_rt(&ESI));
+        assert_eq!(want(&r, &no_es).len(), 0);
+        let mut other_evi = t7(ESI, REMOTE, G4, 0x02);
+        other_evi.ext_communities = vec![RT, es_import_rt(&ESI), evi_rt_ext(RT + 1).unwrap()];
+        assert_eq!(want(&r, &other_evi).len(), 0);
+        let q = Ready {
+            inner_vlans: vec![(10, 1)],
+            ..snooping_es()
+        };
+        assert_eq!(want(&q, &t7(ESI, REMOTE, G4, 0x02)).len(), 0);
+        // a Type 8 only arms a timer
+        assert_eq!(want(&r, &t8(REMOTE, G4, 30)).len(), 0);
+    }
+
+    #[test]
+    fn leave_time_is_the_query_time_plus_the_delta_in_tenths() {
+        use crate::driver::max_resp_units;
+        assert_eq!(max_resp_units(200, 1), (30, false));
+        assert_eq!(max_resp_units(205, 0), (21, false));
+        assert_eq!(max_resp_units(200, 0), (20, false));
+        assert_eq!(max_resp_units(2500, 60), (255, true));
+    }
+
+    #[tokio::test]
+    async fn a_leave_timer_removes_the_synced_group_once_and_a_type7_cancels_it() {
+        let driver = Arc::new(Recorder::default());
+        let fdb = Fdb::new("bd1".to_string(), driver.clone(), Duration::ZERO);
+        fdb.set_ready(Some(snooping_es())).await;
+        calls(&driver);
+        fdb.apply_push(EvpnUpdate::Add(t7(ESI, REMOTE, G4, 0x02)))
+            .await;
+        assert!(calls(&driver).contains(&format!("portgrp+ eth1 {G4}")));
+        // A Type 8 with no response time ends at once; a second one while the
+        // timer runs does not restart it.
+        fdb.apply_push(EvpnUpdate::Add(t8(REMOTE, G4, 250))).await;
+        let t = fdb.inner.lock().await.leave_timers.values().next().copied();
+        fdb.apply_push(EvpnUpdate::Add(t8(REMOTE, G4, 1))).await;
+        assert_eq!(
+            fdb.inner.lock().await.leave_timers.values().next().copied(),
+            t
+        );
+        assert_eq!(calls(&driver).len(), 0);
+        // The owner PE advertises the membership again: the timer is gone.
+        fdb.apply_push(EvpnUpdate::Add(t7(ESI, REMOTE, G4, 0x02)))
+            .await;
+        assert!(fdb.inner.lock().await.leave_timers.is_empty());
+        // A new leave runs out.
+        fdb.apply_push(EvpnUpdate::Add(t8(REMOTE, G4, 0))).await;
+        fdb.expire_leaves().await;
+        assert_eq!(calls(&driver), [format!("portgrp- eth1 {G4}")]);
+        // Advertised again: installed again.
+        fdb.apply_push(EvpnUpdate::Add(t7(ESI, REMOTE, G4, 0x02)))
+            .await;
+        assert_eq!(calls(&driver), [format!("portgrp+ eth1 {G4}")]);
+        // Withdrawn: removed.
+        fdb.apply_push(EvpnUpdate::Remove(t7(ESI, REMOTE, G4, 0x02).key))
+            .await;
+        assert_eq!(calls(&driver), [format!("portgrp- eth1 {G4}")]);
+    }
+
+    #[tokio::test]
+    async fn another_pe_keeps_a_group_when_one_pe_leaves() {
+        let driver = Arc::new(Recorder::default());
+        let fdb = Fdb::new("bd1".to_string(), driver.clone(), Duration::ZERO);
+        fdb.set_ready(Some(snooping_es())).await;
+        calls(&driver);
+        let other = "192.0.2.77";
+        fdb.apply_push(EvpnUpdate::Add(t7(ESI, REMOTE, G4, 0x02)))
+            .await;
+        fdb.apply_push(EvpnUpdate::Add(t7(ESI, other, G4, 0x02)))
+            .await;
+        calls(&driver);
+        fdb.apply_push(EvpnUpdate::Add(t8(REMOTE, G4, 0))).await;
+        fdb.expire_leaves().await;
+        assert!(calls(&driver).is_empty(), "still held by the other PE");
+    }
+
+    fn row(group: &str, timer_cs: u32) -> crate::driver::PortGroup {
+        crate::driver::PortGroup {
+            port: "eth1".into(),
+            group: Group {
+                source: None,
+                group: group.parse().unwrap(),
+                flags: 0x02,
+            },
+            timer_cs,
+        }
+    }
+
+    /// Local membership behind a segment port: Type 7; the timer falling to
+    /// the query time: Type 8; a report answering it: Type 8 gone and the
+    /// Type 7 changed (re-advertised); the group gone: both withdrawn.
+    #[tokio::test]
+    async fn a_local_leave_is_seen_from_the_membership_timer() {
+        let driver = Arc::new(Recorder::default());
+        let fdb = Fdb::new("bd1".to_string(), driver.clone(), Duration::ZERO);
+        fdb.set_ready(Some(snooping_es())).await;
+        let rx = fdb.subscribe();
+        let kinds = |rx: &watch::Receiver<EvpnTarget>| {
+            let routes = rx.borrow().routes.clone();
+            let t7 = routes
+                .values()
+                .find(|r| matches!(r.key, EvpnKey::McastMembershipSync { .. }))
+                .cloned();
+            let t8 = routes
+                .values()
+                .any(|r| matches!(r.key, EvpnKey::McastLeaveSync { .. }));
+            (t7, t8)
+        };
+        assert_eq!(kinds(&rx), (None, false));
+        *driver.6.lock().unwrap() = vec![row(G4, 26_000)];
+        fdb.refresh_local().await;
+        let (t7a, t8a) = kinds(&rx);
+        assert!(t7a.is_some() && !t8a);
+        *driver.6.lock().unwrap() = vec![row(G4, 150)];
+        fdb.refresh_local().await;
+        let (t7b, t8b) = kinds(&rx);
+        assert!(t8b);
+        assert_eq!(t7a, t7b);
+        *driver.6.lock().unwrap() = vec![row(G4, 25_000)];
+        fdb.refresh_local().await;
+        let (t7c, t8c) = kinds(&rx);
+        assert!(!t8c);
+        assert_ne!(t7b, t7c, "the answered leave must re-advertise the Type 7");
+        *driver.6.lock().unwrap() = vec![];
+        fdb.refresh_local().await;
+        assert_eq!(kinds(&rx), (None, false));
+    }
+
+    #[test]
+    fn es_groups_skip_permanent_rows_and_keep_the_lowest_timer() {
+        use nos_mdb::{Dump, PortEntry};
+        let row = |port, permanent, timer| PortEntry {
+            bridge: 1,
+            group: G4.parse().unwrap(),
+            vid: 0,
+            port,
+            permanent,
+            mode: None,
+            timer: Some(timer),
+            source: None,
+            sources: Vec::new(),
+        };
+        let dump = Dump {
+            entries: vec![
+                row(5, false, 300),
+                row(5, false, 120),
+                row(6, true, 10),
+                row(7, false, 9),
+            ],
+            ..Dump::default()
+        };
+        let ports = BTreeMap::from([(5, "eth1".to_string()), (6, "eth2".to_string())]);
+        let got = crate::driver::es_groups(&dump, 1, &ports);
+        assert_eq!(got.len(), 1);
+        assert_eq!((got[0].port.as_str(), got[0].timer_cs), ("eth1", 120));
     }
 
     #[test]

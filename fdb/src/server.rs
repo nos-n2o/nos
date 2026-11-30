@@ -176,6 +176,7 @@ mod tests {
             inner_vlans: Vec::new(),
             igmp_snooping: false,
             mld_snooping: false,
+            leave_sync_delta: 1,
         }))
         .await;
         let id = nos_pki::testing::shared().identity("fdbd", "");
@@ -307,6 +308,7 @@ mod chunked_tests {
             inner_vlans: Vec::new(),
             igmp_snooping: false,
             mld_snooping: false,
+            leave_sync_delta: 1,
         }))
         .await;
         let id = nos_pki::testing::shared().identity("fdbd", "");

@@ -281,6 +281,8 @@ InterfaceL3Urpf,
     BroadcastDomainIgmpVersion,
     /// `BroadcastDomain.mld_version`
     BroadcastDomainMldVersion,
+    /// `BroadcastDomain.leave_sync_delta`
+    BroadcastDomainLeaveSyncDelta,
     /// `BroadcastDomain.max_remote_macs`
     BroadcastDomainMaxRemoteMacs,
     /// `Config.switching_profiles`

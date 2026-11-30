@@ -10,7 +10,7 @@ module nos-config {
   description
     "NOS configuration tree, generated from the nos-proto schema.";
 
-  revision 2026-12-26 {
+  revision 2026-12-27 {
     description "Generated.";
   }
 
@@ -1879,6 +1879,10 @@ module nos-config {
     leaf mld_version {
       type uint8;
       description "MLD version the bridge speaks, 1 or 2.";
+    }
+    leaf leave_sync_delta {
+      type uint32;
+      description "Extra seconds an EVPN multicast Leave Synch waits, default 1.";
     }
   }
   list switching_profiles {

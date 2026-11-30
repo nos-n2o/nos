@@ -9362,6 +9362,38 @@ pub async fn evpn_mcast(w: &mut World) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// 5 datagrams from the host to `group`, counted on each CE link: how many
+/// reached the CE through `(eth0, eth1)`.
+async fn stream_to_ce(w: &World, group: &str) -> anyhow::Result<(usize, usize)> {
+    host_sh(
+        w,
+        CE_HOST,
+        "rm -f /tmp/m0 /tmp/m1; for i in 0 1; do \
+         timeout 14 tcpdump -l -n -Q in -i eth$i udp port 5000 >/tmp/m$i 2>&1 & done; sleep 2",
+    )
+    .await?;
+    host_sh(w, H_HOST, "ip route replace 224.0.0.0/4 dev eth0").await?;
+    let send = format!(
+        "import socket;s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);\
+         [s.sendto(b'x'*20,('{group}',5000)) for _ in range(5)]"
+    );
+    w.dock
+        .in_netns(PYTHON_HELPER_IMAGE, H_HOST, &["python3", "-c", &send])
+        .await?;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let mut n = [0usize; 2];
+    for (i, slot) in n.iter_mut().enumerate() {
+        let out = host_sh(
+            w,
+            CE_HOST,
+            &format!("grep -c 'IP .* > {group}.5000' /tmp/m{i} || true"),
+        )
+        .await?;
+        *slot = out.trim().parse().unwrap_or(0);
+    }
+    Ok((n[0], n[1]))
+}
+
 /// Removes the CE, the host and their networks.
 async fn dataplane_teardown(w: &World) -> anyhow::Result<()> {
     for host in [CE_HOST, H_HOST] {
@@ -9399,6 +9431,7 @@ async fn dataplane_teardown(w: &World) -> anyhow::Result<()> {
 /// with the CE's link to the other PE down instead, the CE is bridged locally
 /// on the host's PE.
 pub async fn evpn_dataplane(w: &mut World) -> anyhow::Result<()> {
+    const GROUP: &str = "239.1.2.3";
     let dp = dataplane_setup(w, false, true).await?;
     // Everything below says df/ndf/host, never a router: the HRW winner differs per lab.
     let (df, ndf, host_pe, other_pe) = (dp.df(), dp.ndf(), dp.host(), dp.other());
@@ -9545,6 +9578,92 @@ pub async fn evpn_dataplane(w: &mut World) -> anyhow::Result<()> {
         );
     }
 
+    // EVPN IGMP/MLD sync (RFC 9251 Types 7/8, #1580). A host behind the CE
+    // reports on the DF's link only: the DF originates a Type 7, the non-DF
+    // installs the group on its bond (so a failover DF already forwards).
+    log(format!(
+        "igmp sync: snooping on both PEs, the CE reports {GROUP} on its link to {dfn}"
+    ));
+    w.dock
+        .ensure_image(
+            PYTHON_HELPER_IMAGE,
+            "FROM debian:trixie-slim\n\
+            RUN apt-get update && apt-get install -y --no-install-recommends python3-minimal \\\n \
+            && rm -rf /var/lib/apt/lists/*\n",
+        )
+        .await?;
+    let snoop = |id: Id, rd: &str| {
+        let mut f = evpn_pe_flags(id, rd);
+        f.extend(bond_flags("bond1", true, "eth1"));
+        f.extend(strings(&[
+            "--port-aggregate-df-algorithm",
+            "hrw",
+            "--igmp-snooping",
+            "true",
+            "--multicast-querier",
+            "true",
+        ]));
+        f
+    };
+    let applied = format!("multicast snooping applied domain={EVPN_DOMAIN} .* igmp=true");
+    let (base_a, base_b) = (a.count(&applied), b.count(&applied));
+    a.provision_flags(&snoop(A, EVPN_DP_RD_A)).await?;
+    b.provision_flags(&snoop(B, EVPN_DP_RD_B)).await?;
+    a.wait_new(&applied, base_a, 60).await?;
+    b.wait_new(&applied, base_b, 60).await?;
+    let report = |action: &'static str| {
+        let dock = &w.dock;
+        let eth = df.ce_eth;
+        async move {
+            dock.in_netns(
+                PYTHON_HELPER_IMAGE,
+                CE_HOST,
+                &[
+                    "python3",
+                    "-c",
+                    include_str!("igmp_report.py"),
+                    "igmp",
+                    action,
+                    GROUP,
+                    eth,
+                ],
+            )
+            .await
+        }
+    };
+    report("join").await?;
+    dfr.wait(&format!(
+        "igmp sync originated type=7 domain={EVPN_DOMAIN} esi={ESI} group={GROUP}"
+    ))
+    .await?;
+    ndfr.wait(&format!(
+        "igmp sync installed domain={EVPN_DOMAIN} esi={ESI} group={GROUP} port={}",
+        ndf.bond
+    ))
+    .await?;
+    let table = ndfr
+        .rest_expect(Method::GET, &format!("/v1/fdb/{EVPN_DOMAIN}"), None, 200)
+        .await?;
+    if !table.contains("mcast_sync") || !table.contains(GROUP) {
+        bail!("{ndfn}'s show fdb lists no synced membership for {GROUP}: {table}");
+    }
+    log(format!(
+        "the host's stream reaches the CE once, through {dfn} (the DF) only"
+    ));
+    let seen = stream_to_ce(w, GROUP).await?;
+    let (via_df, via_ndf) = if df.ce_eth == "eth0" {
+        seen
+    } else {
+        (seen.1, seen.0)
+    };
+    if (via_df, via_ndf) != (5, 0) {
+        bail!(
+            "the stream reached the CE {via_df}x through {dfn} (the DF) and {via_ndf}x through \
+             {ndfn}; expected 5 and 0\ncaptures: {}",
+            host_sh(w, CE_HOST, "tail -n +1 /tmp/m0 /tmp/m1").await?
+        );
+    }
+
     // Local bias changes who delivers a non-DF's own hosts' BUM: with modulo
     // router-a is the DF. The host's broadcast must reach the CE once through
     // the host's PE (a non-DF delivers what it sourced locally, and a DF does
@@ -9589,6 +9708,49 @@ pub async fn evpn_dataplane(w: &mut World) -> anyhow::Result<()> {
             other_pe.id.name,
             host_sh(w, CE_HOST, "tail -n +1 /tmp/e0 /tmp/e1").await?
         );
+    }
+
+    // Election change: router-a is the DF now. Local bias lets the host's own
+    // PE deliver its host's multicast to its own port, so the stream may come
+    // through either link, but exactly once in all: no loss, no duplicate.
+    log("igmp sync: after the election the stream still reaches the CE exactly once");
+    let (via_a, via_b) = stream_to_ce(w, GROUP).await?;
+    if via_a + via_b != 5 {
+        bail!(
+            "the stream reached the CE {via_a}x through router-a (the DF) and {via_b}x through \
+             router-b; expected 5 in all\ncaptures: {}",
+            host_sh(w, CE_HOST, "tail -n +1 /tmp/m0 /tmp/m1").await?
+        );
+    }
+    log("igmp sync: the leave is originated as a Type 8; the other PE arms one Leave timer and drops the group");
+    let timer =
+        format!("igmp sync leave timer started domain={EVPN_DOMAIN} esi={ESI} group={GROUP}");
+    let (timer_base, removed_base) = (
+        ndfr.count(&timer),
+        ndfr.count(&format!(
+            "igmp sync removed domain={EVPN_DOMAIN} esi={ESI} group={GROUP}"
+        )),
+    );
+    report("leave").await?;
+    dfr.wait(&format!(
+        "igmp sync leave originated type=8 domain={EVPN_DOMAIN} esi={ESI} group={GROUP}"
+    ))
+    .await?;
+    ndfr.wait_new(&timer, timer_base, 30).await?;
+    // A second leave does not restart the running timer.
+    report("leave").await?;
+    ndfr.assert_quiet(&timer, timer_base + 1, 3).await?;
+    ndfr.wait_new(
+        &format!("igmp sync removed domain={EVPN_DOMAIN} esi={ESI} group={GROUP}"),
+        removed_base,
+        30,
+    )
+    .await?;
+    let table = ndfr
+        .rest_expect(Method::GET, &format!("/v1/fdb/{EVPN_DOMAIN}"), None, 200)
+        .await?;
+    if table.contains(GROUP) {
+        bail!("{ndfn}'s show fdb still lists {GROUP} after the leave: {table}");
     }
 
     log(format!(

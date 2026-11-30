@@ -28,8 +28,8 @@ use nos_tc::{Action, ActionKind, Filter, FlowerKeys, Hook, Kind, Protocol, Reque
 
 use super::bridge_vlan;
 use super::{
-    is_local_mac, is_local_neigh, local_groups, vxlan_name, DriverError, FdbDriver,
-    Group as McastGroup, Mac, VXLAN_PORT,
+    es_groups, is_local_mac, is_local_neigh, local_groups, vxlan_name, DriverError, FdbDriver,
+    Group as McastGroup, Mac, PortGroup, VXLAN_PORT,
 };
 use nos_nexthop::{Gateway, Group, Nexthop};
 
@@ -345,6 +345,17 @@ impl LinuxFdbDriver {
             .ok_or_else(|| DriverError::Other(format!("bridge {bridge} does not exist yet")))?
             .header
             .index)
+    }
+
+    async fn bridge_and_port(&self, bridge: &str, port: &str) -> Result<(u32, u32), DriverError> {
+        let b = self.bridge_index(bridge).await?;
+        let p = self
+            .find_link(port)
+            .await?
+            .ok_or_else(|| DriverError::Other(format!("port {port} does not exist yet")))?
+            .header
+            .index;
+        Ok((b, p))
     }
 
     fn via(&self, vni: u32) -> u32 {
@@ -1254,6 +1265,70 @@ impl FdbDriver for LinuxFdbDriver {
         };
         self.set_bridge_port(idx, vec![InfoBridgePort::MulticastRouter(kind)])
             .await
+    }
+
+    async fn es_mdb(&self, bridge: &str, ports: &[String]) -> Result<Vec<PortGroup>, DriverError> {
+        let bridge_idx = self.bridge_index(bridge).await?;
+        let mut idx = BTreeMap::new();
+        for p in ports {
+            if let Some(l) = self.find_link(p).await? {
+                idx.insert(l.header.index, p.clone());
+            }
+        }
+        let dump = tokio::task::spawn_blocking(move || nos_mdb::dump(bridge_idx))
+            .await
+            .map_err(|e| DriverError::Other(e.to_string()))?
+            .map_err(|e| DriverError::Other(format!("mdb dump failed: {e}")))?;
+        Ok(es_groups(&dump, bridge_idx, &idx))
+    }
+
+    async fn lmq_cs(&self, bridge: &str) -> Result<u32, DriverError> {
+        // sysfs, in USER_HZ ticks (centiseconds): no netlink attribute needed.
+        let read = |f: &str| {
+            let path = format!("/sys/class/net/{bridge}/bridge/{f}");
+            std::fs::read_to_string(&path)
+                .map_err(|e| DriverError::Other(format!("{path}: {e}")))
+                .and_then(|s| {
+                    s.trim()
+                        .parse::<u32>()
+                        .map_err(|e| DriverError::Other(format!("{path}: {e}")))
+                })
+        };
+        Ok(read("multicast_last_member_count")?
+            .saturating_mul(read("multicast_last_member_interval")?))
+    }
+
+    async fn set_port_group(
+        &self,
+        bridge: &str,
+        port: &str,
+        source: Option<IpAddr>,
+        group: IpAddr,
+    ) -> Result<(), DriverError> {
+        let (b, p) = self.bridge_and_port(bridge, port).await?;
+        tokio::task::spawn_blocking(move || nos_mdb::port_add(b, p, source, group))
+            .await
+            .map_err(|e| DriverError::Other(e.to_string()))?
+            .map_err(|e| DriverError::Other(format!("mdb port add failed: {e}")))
+    }
+
+    async fn del_port_group(
+        &self,
+        bridge: &str,
+        port: &str,
+        source: Option<IpAddr>,
+        group: IpAddr,
+    ) -> Result<(), DriverError> {
+        let (b, p) = self.bridge_and_port(bridge, port).await?;
+        match tokio::task::spawn_blocking(move || nos_mdb::port_del(b, p, source, group))
+            .await
+            .map_err(|e| DriverError::Other(e.to_string()))?
+        {
+            Err(e) if e.raw_os_error() != Some(ENOENT) => {
+                Err(DriverError::Other(format!("mdb port del failed: {e}")))
+            }
+            _ => Ok(()),
+        }
     }
 
     fn watch_mdb(&self) -> Option<mpsc::Receiver<()>> {
