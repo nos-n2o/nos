@@ -5060,7 +5060,7 @@
         "type": "object"
       },
       "MdbMode": {
-        "description": "Filter mode of a port's group (IGMPv3 / MLDv2 only).",
+        "description": "Filter mode of a port's group (`IGMPv3` / `MLDv2` only).",
         "enum": [
           "include",
           "exclude"
