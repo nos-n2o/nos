@@ -1880,6 +1880,10 @@ module nos-config {
       type uint8;
       description "MLD version the bridge speaks, 1 or 2.";
     }
+    leaf leave_sync_delta {
+      type uint32;
+      description "Extra seconds an EVPN multicast Leave Synch waits, default 1.";
+    }
   }
   list switching_profiles {
     key "name";

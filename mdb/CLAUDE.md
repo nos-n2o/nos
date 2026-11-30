@@ -13,6 +13,7 @@ Hand-encoded Linux bridge MDB dump (`RTM_GETMDB`) over a plain `NETLINK_ROUTE` s
 - `vxlan_add`/`vxlan_del(vxlan_ifindex, source, group, dst, vni)` block (`spawn_blocking`); `RTM_NEWMDB`/`RTM_DELMDB`, `NLM_F_ACK`, add is create-or-replace. Body `br_port_msg { AF_BRIDGE, ifindex = the vxlan device }`, `MDBA_SET_ENTRY` = `br_mdb_entry` (port = the vxlan device, state permanent, address, BE proto), `MDBA_SET_ENTRY_ATTRS` (nested) = `MDBE_ATTR_SOURCE` 1 (optional), `DST` 5, `SRC_VNI` 9 (u32). Checked on a 7.x kernel (v4, v6, `(S,G)`, delete, `ENOENT` on a second delete); the unit tests pin the bytes.
 - The VXLAN MDB needs no link attribute: a plain non-`external` `vx<vni>` accepts it (Linux >= 6.5; older kernels answer an error). Forwarding to the entry's `dst` needs no bridge-level entry either.
 - `bridge mdb show` of iproute2 6.1 (the e2e helper image) does not print `dst`.
+- `port_add`/`port_del(bridge, port, source, group)` write a permanent bridge-port entry (`br_port_msg.ifindex` = the bridge, entry port = the member; an optional `MDBE_ATTR_SOURCE`); `nos-fdbd`'s Type 7 sync (#1580).
 - `watch(on_change)` blocks on a socket joined to `RTNLGRP_MDB` (26); the notification is not parsed, callers dump again.
 
 ## Wire facts (read from a real 7.x kernel, `tests/dump.hex` is the golden dump)

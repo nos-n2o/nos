@@ -309,6 +309,7 @@ fn fdb() -> FdbTable {
             vlan: 100,
             tag: 1100,
         }],
+        mcast_sync: vec![],
     }
 }
 

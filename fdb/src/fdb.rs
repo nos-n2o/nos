@@ -572,45 +572,54 @@ fn desired(
                 vtep: *origin,
             }]
         }
+        // ponytail: the entry is permanent (the kernel gives a bridge entry no
+        // timer a Type 7 refresh could extend), so a crashed fdbd leaves it; and
+        // only the first port of an ESI holds it. Cleanup at start: a refresh timer.
         // RFC 9251 §9.2: a membership another PE of one of our segments saw.
         // Needs the ES-Import RT, a valid Flags octet and (RFC 9251 §9.5) the
         // EVI-RT of this domain's RT; the Type 8 only arms a timer.
-        EvpnKey::McastMembershipSync {
-            esi,
-            source,
-            group,
-            origin,
-            ..
-        } if *origin != r.vtep
-            && r.inner_vlans.is_empty()
-            && (if group.is_ipv6() {
-                r.mld_snooping
-            } else {
-                r.igmp_snooping
-            })
-            && es_import_ok(route, esi)
-            && route
-                .ext_communities
-                .iter()
-                .any(|c| parse_evi_rt(*c).is_some_and(|rt| r.rt_import.contains(&rt)))
-            && route
-                .mcast
-                .is_some_and(|m| valid_for(group.is_ipv6(), m.flags)) =>
-        {
-            r.es_ports
-                .iter()
-                .find(|p| p.esi == *esi)
-                .map(|p| Installed::PortGroup {
-                    esi: *esi,
-                    port: p.port.clone(),
-                    source: *source,
-                    group: *group,
-                })
-                .into_iter()
-                .collect()
-        }
+        EvpnKey::McastMembershipSync { .. } => synced_group(r, route),
         _ => Vec::new(),
     }
+}
+
+/// What a received Type 7 installs: the group on the port of our segment it
+/// names, when it is for this domain (EVI-RT), not our own, and usable.
+fn synced_group(r: &Ready, route: &EvpnRoute) -> Vec<Installed> {
+    let EvpnKey::McastMembershipSync {
+        esi,
+        source,
+        group,
+        origin,
+        ..
+    } = &route.key
+    else {
+        return Vec::new();
+    };
+    let v6 = group.is_ipv6();
+    if *origin == r.vtep
+        || !r.inner_vlans.is_empty()
+        || !(if v6 { r.mld_snooping } else { r.igmp_snooping })
+        || !es_import_ok(route, esi)
+        || !route
+            .ext_communities
+            .iter()
+            .any(|c| parse_evi_rt(*c).is_some_and(|rt| r.rt_import.contains(&rt)))
+        || !route.mcast.is_some_and(|m| valid_for(v6, m.flags))
+    {
+        return Vec::new();
+    }
+    r.es_ports
+        .iter()
+        .find(|p| p.esi == *esi)
+        .map(|p| Installed::PortGroup {
+            esi: *esi,
+            port: p.port.clone(),
+            source: *source,
+            group: *group,
+        })
+        .into_iter()
+        .collect()
 }
 
 /// The ESI a MAC learned behind `port` is advertised with (all-zero when the
@@ -618,6 +627,79 @@ fn desired(
 fn esi_of(r: &Ready, port: Option<&String>) -> Esi {
     port.and_then(|port| r.es_ports.iter().find(|p| &p.port == port))
         .map_or([0; 10], |p| p.esi)
+}
+
+/// RFC 9251 §9.2/§9.3: the memberships behind our segment ports, as Types 7
+/// (and 8) for the other PEs of the segment. `ext` is the domain's export RTs
+/// plus the encapsulation; a down port withdraws them (like Type-4).
+fn sync_routes(
+    r: &Ready,
+    ext: &[u64],
+    down: &BTreeSet<String>,
+    sync: &BTreeMap<SyncKey, SyncOut>,
+    out: &mut HashMap<EvpnKey, EvpnRoute>,
+) {
+    let Some(evi) = r
+        .rt_export
+        .first()
+        .copied()
+        .and_then(evi_rt_ext)
+        .filter(|_| r.inner_vlans.is_empty())
+    else {
+        return;
+    };
+    for ((esi, source, group), o) in sync.iter().filter(|(_, o)| !down.contains(&o.port)) {
+        let mut ext_communities = ext.to_vec();
+        ext_communities.push(es_import_rt(esi));
+        ext_communities.push(evi);
+        let route = |key: EvpnKey, mcast: McastAttrs| EvpnRoute {
+            key,
+            vni: 0,
+            next_hop: r.vtep,
+            ext_communities: ext_communities.clone(),
+            esi: *esi,
+            l3_vni: None,
+            mcast: Some(mcast),
+        };
+        let join = EvpnKey::McastMembershipSync {
+            rd: r.rd,
+            esi: *esi,
+            tag: 0,
+            source: *source,
+            group: *group,
+            origin: r.vtep,
+        };
+        out.insert(
+            join.clone(),
+            route(
+                join,
+                McastAttrs {
+                    flags: o.flags,
+                    max_resp_time: o.epoch,
+                },
+            ),
+        );
+        if let Some(units) = o.leave {
+            let leave = EvpnKey::McastLeaveSync {
+                rd: r.rd,
+                esi: *esi,
+                tag: 0,
+                source: *source,
+                group: *group,
+                origin: r.vtep,
+            };
+            out.insert(
+                leave.clone(),
+                route(
+                    leave,
+                    McastAttrs {
+                        flags: o.flags,
+                        max_resp_time: units,
+                    },
+                ),
+            );
+        }
+    }
 }
 
 /// This domain's originated routes: one Type-3 for the domain, one Type-2
@@ -688,53 +770,7 @@ fn local_routes(
             out.insert(key, v);
         }
     }
-    // RFC 9251 §9.2/§9.3: the memberships behind our segment ports, for the
-    // other PEs of the segment. A down port withdraws them (like Type-4).
-    if let Some(evi) = r
-        .rt_export
-        .first()
-        .copied()
-        .and_then(evi_rt_ext)
-        .filter(|_| r.inner_vlans.is_empty())
-    {
-        for ((esi, source, group), o) in sync.iter().filter(|(_, o)| !down.contains(&o.port)) {
-            let mut v = route(
-                EvpnKey::McastMembershipSync {
-                    rd: r.rd,
-                    esi: *esi,
-                    tag: 0,
-                    source: *source,
-                    group: *group,
-                    origin: r.vtep,
-                },
-                *esi,
-            );
-            v.vni = 0;
-            v.ext_communities.push(es_import_rt(esi));
-            v.ext_communities.push(evi);
-            let mut leave = v.clone();
-            v.mcast = Some(McastAttrs {
-                flags: o.flags,
-                max_resp_time: o.epoch,
-            });
-            out.insert(v.key.clone(), v);
-            if let Some(units) = o.leave {
-                leave.key = EvpnKey::McastLeaveSync {
-                    rd: r.rd,
-                    esi: *esi,
-                    tag: 0,
-                    source: *source,
-                    group: *group,
-                    origin: r.vtep,
-                };
-                leave.mcast = Some(McastAttrs {
-                    flags: o.flags,
-                    max_resp_time: units,
-                });
-                out.insert(leave.key.clone(), leave);
-            }
-        }
-    }
+    sync_routes(r, &ext, down, sync, &mut out);
     for ((vlan, m), port) in macs {
         // A MAC in a VLAN this domain does not link is not advertised.
         let Some(tag) = r.tag_of_vlan(*vlan) else {
@@ -2582,33 +2618,7 @@ impl Fdb {
         macs.sort_by(|a, b| (&a.mac, a.vlan).cmp(&(&b.mac, b.vlan)));
         neighbours.sort_by(|a, b| (a.ip, &a.mac).cmp(&(b.ip, &b.mac)));
         flood.sort();
-        let mut mcast_sync: Vec<McastSyncEntry> = g
-            .installed
-            .iter()
-            .filter_map(|(k, v)| {
-                let EvpnKey::McastMembershipSync { origin, .. } = k else {
-                    return None;
-                };
-                Some(v.iter().filter_map(move |i| match i {
-                    Installed::PortGroup {
-                        esi,
-                        port,
-                        source,
-                        group,
-                    } => Some(McastSyncEntry {
-                        group: *group,
-                        source: *source,
-                        port: port.clone(),
-                        esi: format_esi(esi),
-                        origin: *origin,
-                    }),
-                    _ => None,
-                }))
-            })
-            .flatten()
-            .collect();
-        mcast_sync
-            .sort_by(|a, b| (a.group, a.source, a.origin).cmp(&(b.group, b.source, b.origin)));
+        let mcast_sync = synced_entries(&g.installed);
         FdbTable {
             domain: self.domain.clone(),
             vni: g.ready.as_ref().map_or(0, |r| r.vni),
@@ -2645,6 +2655,36 @@ impl Fdb {
             mcast_sync,
         }
     }
+}
+
+/// The synced memberships `show fdb` lists, by group.
+fn synced_entries(installed: &HashMap<EvpnKey, Vec<Installed>>) -> Vec<McastSyncEntry> {
+    let mut out: Vec<McastSyncEntry> = installed
+        .iter()
+        .filter_map(|(k, v)| {
+            let EvpnKey::McastMembershipSync { origin, .. } = k else {
+                return None;
+            };
+            Some(v.iter().filter_map(move |i| match i {
+                Installed::PortGroup {
+                    esi,
+                    port,
+                    source,
+                    group,
+                } => Some(McastSyncEntry {
+                    group: *group,
+                    source: *source,
+                    port: port.clone(),
+                    esi: format_esi(esi),
+                    origin: *origin,
+                }),
+                _ => None,
+            }))
+        })
+        .flatten()
+        .collect();
+    out.sort_by_key(|a| (a.group, a.source, a.origin));
+    out
 }
 
 async fn sleep_until_opt(at: Option<Instant>) {
@@ -5235,12 +5275,12 @@ mod tests {
         assert_eq!(v[1].mcast.unwrap().max_resp_time, 30);
         assert!(matches!(v[1].key, EvpnKey::McastLeaveSync { .. }));
         // A segment port with no carrier withdraws both; Q-in-VNI has none.
-        assert!(originated(&r, &sync_out(Some(30), 0), &["eth1"]).is_empty());
+        assert_eq!(originated(&r, &sync_out(Some(30), 0), &["eth1"]).len(), 0);
         let q = Ready {
             inner_vlans: vec![(10, 1)],
             ..r
         };
-        assert!(originated(&q, &sync_out(None, 0), &[]).is_empty());
+        assert_eq!(originated(&q, &sync_out(None, 0), &[]).len(), 0);
     }
 
     fn t7(esi: Esi, origin: &str, group: &str, flags: u8) -> EvpnRoute {
@@ -5312,23 +5352,26 @@ mod tests {
         assert_eq!(want(&r, &t7(ESI, REMOTE, G4, 0x02)), vec![port_group(G4)]);
         // our own, an ESI we are not on, snooping off, a malformed Flags
         // octet, no ES-Import RT, another EVI, Q-in-VNI
-        assert!(want(&r, &t7(ESI, VTEP, G4, 0x02)).is_empty());
-        assert!(want(&r, &t7([9; 10], REMOTE, G4, 0x02)).is_empty());
-        assert!(want(&ready_with_segment(), &t7(ESI, REMOTE, G4, 0x02)).is_empty());
-        assert!(want(&r, &t7(ESI, REMOTE, G4, 0)).is_empty());
+        assert_eq!(want(&r, &t7(ESI, VTEP, G4, 0x02)).len(), 0);
+        assert_eq!(want(&r, &t7([9; 10], REMOTE, G4, 0x02)).len(), 0);
+        assert_eq!(
+            want(&ready_with_segment(), &t7(ESI, REMOTE, G4, 0x02)).len(),
+            0
+        );
+        assert_eq!(want(&r, &t7(ESI, REMOTE, G4, 0)).len(), 0);
         let mut no_es = t7(ESI, REMOTE, G4, 0x02);
         no_es.ext_communities.retain(|c| *c != es_import_rt(&ESI));
-        assert!(want(&r, &no_es).is_empty());
+        assert_eq!(want(&r, &no_es).len(), 0);
         let mut other_evi = t7(ESI, REMOTE, G4, 0x02);
         other_evi.ext_communities = vec![RT, es_import_rt(&ESI), evi_rt_ext(RT + 1).unwrap()];
-        assert!(want(&r, &other_evi).is_empty());
+        assert_eq!(want(&r, &other_evi).len(), 0);
         let q = Ready {
             inner_vlans: vec![(10, 1)],
             ..snooping_es()
         };
-        assert!(want(&q, &t7(ESI, REMOTE, G4, 0x02)).is_empty());
+        assert_eq!(want(&q, &t7(ESI, REMOTE, G4, 0x02)).len(), 0);
         // a Type 8 only arms a timer
-        assert!(want(&r, &t8(REMOTE, G4, 30)).is_empty());
+        assert_eq!(want(&r, &t8(REMOTE, G4, 30)).len(), 0);
     }
 
     #[test]
@@ -5358,7 +5401,7 @@ mod tests {
             fdb.inner.lock().await.leave_timers.values().next().copied(),
             t
         );
-        assert!(calls(&driver).is_empty());
+        assert_eq!(calls(&driver).len(), 0);
         // The owner PE advertises the membership again: the timer is gone.
         fdb.apply_push(EvpnUpdate::Add(t7(ESI, REMOTE, G4, 0x02)))
             .await;
