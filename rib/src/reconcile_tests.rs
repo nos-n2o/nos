@@ -919,11 +919,13 @@ async fn fetch_connected_asks_for_aggregates_and_domains_only_when_the_table_use
 struct Running {
     env: Env,
     shutdown: watch::Sender<bool>,
+    link_tx: watch::Sender<crate::link_client::LinkUp>,
     task: tokio::task::JoinHandle<()>,
 }
 
 fn start(e: Env) -> Running {
     let (shutdown, rx) = watch::channel(false);
+    let (link_tx, link_rx) = watch::channel(HashMap::default());
     let task = tokio::spawn(super::run(
         e.fakes.config_socket(),
         e.fakes.watchdog_socket(),
@@ -937,11 +939,13 @@ fn start(e: Env) -> Running {
         e.vpn.clone(),
         e.bfd_tx.clone(),
         e.bfd_up_rx.clone(),
+        link_rx,
         rx,
     ));
     Running {
         env: e,
         shutdown,
+        link_tx,
         task,
     }
 }
@@ -1017,6 +1021,17 @@ async fn run_resyncs_on_connect_on_a_diff_and_on_a_bfd_change() {
         .send(HashSet::from(["10.0.0.2".parse::<IpAddr>().unwrap()]))
         .unwrap();
     until("bfd resync", || configd.gets() > gets).await;
+
+    // A link oper-state change alone (#1700): well inside the 10 s tick.
+    let gets = configd.gets();
+    r.link_tx
+        .send(HashMap::from([("eth0".to_string(), false)]))
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(
+        configd.gets() > gets,
+        "no resync within 1 s of a link event"
+    );
     r.stop().await;
 }
 
@@ -1071,6 +1086,7 @@ async fn run_stops_at_once_when_shutdown_is_already_set() {
         e.vpn.clone(),
         e.bfd_tx.clone(),
         e.bfd_up_rx.clone(),
+        watch::channel(HashMap::default()).1,
         rx,
     )
     .await;
