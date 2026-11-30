@@ -102,6 +102,10 @@ pub enum Resolved {
         domain: Option<String>,
         mac: Option<String>,
     },
+    /// `show multicast-snooping [<domain>]` — data-plane, valid in any mode.
+    ShowMulticastSnooping {
+        domain: Option<String>,
+    },
     /// `show interface` (every interface) or `show interface <name>` (one)
     /// — data-plane, valid in any mode.
     ShowInterface {
@@ -354,6 +358,7 @@ impl Resolved {
             | Resolved::ShowOspfInstance
             | Resolved::ShowOspfv3Instance
             | Resolved::ShowFdb { .. }
+            | Resolved::ShowMulticastSnooping { .. }
             | Resolved::ShowInterface { .. }
             | Resolved::ShowInterfaceBrief
             | Resolved::ShowPortAggregate { .. }
@@ -463,6 +468,7 @@ pub fn resolve(mode: &Mode, cmd: Command) -> Resolved {
         Command::ShowRouteTables => Resolved::ShowRouteTables,
         Command::ShowRouteSummary { table } => Resolved::ShowRouteSummary { table },
         Command::ShowFdb { domain, mac } => Resolved::ShowFdb { domain, mac },
+        Command::ShowMulticastSnooping { domain } => Resolved::ShowMulticastSnooping { domain },
         Command::ShowInterface { name } => Resolved::ShowInterface { name },
         Command::ShowInterfaceBrief => Resolved::ShowInterfaceBrief,
         Command::ShowPortAggregate { name } => Resolved::ShowPortAggregate { name },
@@ -634,6 +640,7 @@ fn resolve_in_transaction(path: &Path, cmd: Command) -> Resolved {
         | Command::ShowRouteTables
         | Command::ShowRouteSummary { .. }
         | Command::ShowFdb { .. }
+        | Command::ShowMulticastSnooping { .. }
         | Command::ShowInterface { .. }
         | Command::ShowInterfaceBrief
         | Command::ShowPortAggregate { .. }

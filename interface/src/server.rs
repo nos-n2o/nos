@@ -68,6 +68,8 @@ fn allowed(role: Role, req: &InterfaceRequest) -> bool {
                     | Role::Stpd
             )
         }
+        // A kernel dump per query: people and their REST daemon only.
+        InterfaceRequest::GetMdb { .. } => matches!(role, Role::User | Role::Restd),
         InterfaceRequest::GetInterface { .. }
         | InterfaceRequest::GetBroadcastDomain { .. }
         | InterfaceRequest::GetPortAggregate { .. } => {
@@ -177,6 +179,14 @@ async fn dispatch(ctx: &Context, req: InterfaceRequest) -> Option<InterfaceEvent
                     s.speed_mbps = sample_speed(ctx, s.bridge_name.as_deref()).await;
                     InterfaceEvent::BroadcastDomain(s)
                 }
+                None => InterfaceEvent::NotFound,
+            })
+        }
+        InterfaceRequest::GetMdb { domain } => {
+            let d = ctx.interfaces.read().await.get_domain(&domain).cloned();
+            debug!(domain = %domain, "serving mdb query");
+            Some(match d {
+                Some(d) => InterfaceEvent::Mdb(mdb_view(ctx, &d).await),
                 None => InterfaceEvent::NotFound,
             })
         }
@@ -456,6 +466,27 @@ fn to_status(iface: InterfaceState) -> InterfaceStatus {
         speed_mbps: None,
         link: None,
     }
+}
+
+/// A domain with snooping off, or no bridge yet, answers without a groups
+/// list; a kernel read that fails does too (logged), never an error.
+async fn mdb_view(ctx: &Context, d: &BroadcastDomainState) -> nos_proto::MdbView {
+    let snooping = d.igmp_snooping || d.mld_snooping;
+    let Some(bridge) = d.bridge_name.as_deref().filter(|_| snooping) else {
+        return nos_proto::MdbView {
+            domain: d.name.clone(),
+            bridge: d.bridge_name.clone(),
+            snooping,
+            router_ports: Vec::new(),
+            groups: Vec::new(),
+            truncated: false,
+        };
+    };
+    let snapshot = ctx.driver.mdb(bridge).await.unwrap_or_else(|e| {
+        warn!(domain = %d.name, error = %e, "mdb read failed");
+        crate::driver::MdbSnapshot::default()
+    });
+    crate::driver::mdb::view(&d.name, bridge, snooping, &snapshot)
 }
 
 fn to_domain_status(domain: BroadcastDomainState) -> BroadcastDomainStatus {

@@ -54,6 +54,8 @@ The REST examples use the `$B`/`$C` variables from [The REST API](api.md#a-compl
 | `show ospfv3` / `show ospfv3 instance` | `GET /v1/ospfv3/instance` |
 | `show ospf segment-routing` | `GET /v1/ospf/segment-routing` |
 | `show ospfv3 neigh` / `show ospfv3 database` | `GET /v1/ospfv3/neighbors` / `GET /v1/ospfv3/database` |
+| `show multicast-snooping <domain>` | `GET /v1/multicast-snooping/{domain}` |
+| `show multicast-snooping` | `GET /v1/multicast-snooping`: every domain with `igmp-snooping` or `mld-snooping`, config order (the CLI does one `GetMdb` per domain, the REST handler the same) |
 | `show fdb <domain>` | `GET /v1/fdb/{domain}` |
 | `show fdb` / `show fdb [<domain>] mac <mac>` | client-side: running config, then one `GET /v1/fdb/{domain}` per domain with a `vni`; the MAC filter is applied in the CLI |
 | `show log [<source>] [last <n>] [level <l>]` | `GET /v1/logs[?source=<source>][&limit=<n>][&level=<l>]` |

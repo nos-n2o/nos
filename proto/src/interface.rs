@@ -1,4 +1,4 @@
-use std::net::Ipv6Addr;
+use std::net::{IpAddr, Ipv6Addr};
 
 use nos_proto_derive::View;
 use serde::{Deserialize, Serialize};
@@ -444,6 +444,13 @@ pub enum InterfaceRequest {
     /// Fire-and-forget, sent by `nos-lacpd` (#1545): the ESI derived from an
     /// aggregate's LACP partner. Appended last. No reply.
     PushLacpEsi(LacpAggregateEsi),
+    /// One-shot (#1577): the multicast groups the bridge of broadcast domain
+    /// `domain` learned (kernel MDB). Appended last. Replies `Mdb` or
+    /// `NotFound`.
+    GetMdb {
+        /// Broadcast domain name.
+        domain: String,
+    },
 }
 
 /// The kernel state `nos-stpd` wants a bridge port in.
@@ -507,6 +514,75 @@ pub enum InterfaceEvent {
     /// ifindex (then always preceded by `LinkRemoved`). Per name the lifecycle
     /// is `LinkAdded`, `LinkChanged*`, `LinkRemoved`, repeat.
     LinkAdded(LinkState),
+    /// Reply to `GetMdb` when the domain exists. Appended last.
+    Mdb(MdbView),
+}
+
+/// Most groups one `MdbView` carries (`truncated` beyond).
+pub const MDB_MAX_GROUPS: usize = 4096;
+
+/// Filter mode of a port's group (`IGMPv3` / `MLDv2` only).
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MdbMode {
+    /// Only the listed sources are wanted.
+    Include,
+    /// Everything but the listed sources is wanted.
+    Exclude,
+}
+
+/// One port that listens to a group.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MdbPort {
+    /// Kernel device name; `<bridge> (host)` for a group the bridge itself joined.
+    pub port: String,
+    /// Static entry (never expires).
+    pub permanent: bool,
+    /// Filter mode, when the kernel reports one.
+    pub mode: Option<MdbMode>,
+    /// Source list of the filter.
+    #[cfg_attr(feature = "openapi", schema(value_type = Vec<String>))]
+    pub sources: Vec<IpAddr>,
+    /// Seconds until the membership expires; `None` for a permanent entry.
+    pub expires_secs: Option<u32>,
+}
+
+/// One multicast group of a bridge.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MdbGroup {
+    /// Group address.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    pub group: IpAddr,
+    /// VLAN of the entry, `None` on a bridge without VLAN filtering.
+    pub vid: Option<u16>,
+    /// Listening ports.
+    pub ports: Vec<MdbPort>,
+}
+
+/// What a broadcast domain's bridge learned from IGMP/MLD snooping.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MdbView {
+    /// Broadcast domain name.
+    pub domain: String,
+    /// Kernel bridge name; `None` before the driver created it.
+    pub bridge: Option<String>,
+    /// Snooping is configured on (`igmp-snooping` or `mld-snooping`); when
+    /// off there are no groups.
+    pub snooping: bool,
+    /// Ports that receive all multicast (multicast-router ports).
+    pub router_ports: Vec<String>,
+    /// Groups, sorted by address then VLAN.
+    pub groups: Vec<MdbGroup>,
+    /// More than `MDB_MAX_GROUPS` groups existed.
+    pub truncated: bool,
 }
 
 #[cfg(test)]

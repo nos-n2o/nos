@@ -1989,6 +1989,7 @@ dependencies = [
  "netlink-packet-route",
  "nos-daemon",
  "nos-log-client",
+ "nos-mdb",
  "nos-pki",
  "nos-proto",
  "nos-tc",
@@ -2089,6 +2090,14 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "nos-mdb"
+version = "0.1.0"
+dependencies = [
+ "netlink-sys",
+ "proptest",
 ]
 
 [[package]]

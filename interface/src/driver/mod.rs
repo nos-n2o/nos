@@ -13,6 +13,7 @@ pub mod bridge_registry;
 pub mod bridge_vlan;
 pub mod links;
 pub mod linux;
+pub mod mdb;
 pub mod mpls_input;
 pub mod noop;
 pub mod ownership;
@@ -26,6 +27,7 @@ use thiserror::Error;
 
 pub use links::LinkWatch;
 pub use linux::LinuxInterfaceDriver;
+pub use mdb::MdbSnapshot;
 pub use noop::NoopInterfaceDriver;
 pub use steering::SteeringState;
 
@@ -214,6 +216,12 @@ pub trait InterfaceDriver: Send + Sync {
 
     /// Installed steering of `aggregate` with its tc counters, per member.
     async fn steering_stats(&self, aggregate: &str) -> Vec<nos_proto::LacpLinkSteering>;
+
+    /// The kernel MDB of bridge `bridge` (#1577), a pure read sampled per
+    /// query. The default (noop, fakes) is empty.
+    async fn mdb(&self, _bridge: &str) -> Result<MdbSnapshot, DriverError> {
+        Ok(MdbSnapshot::default())
+    }
 
     /// Snapshot of the kernel's link table plus a receiver for later changes,
     /// for `InterfaceRequest::SubscribeLinks`. The noop driver reports

@@ -60,6 +60,8 @@ fn openapi_routes() -> (Router<Daemons>, utoipa::openapi::OpenApi) {
         .routes(routes!(show::fdb))
         .routes(routes!(show::interfaces))
         .routes(routes!(show::interface))
+        .routes(routes!(show::multicast_snooping))
+        .routes(routes!(show::multicast_snooping_domain))
         .routes(routes!(show::port_aggregates))
         .routes(routes!(show::port_aggregate))
         .routes(routes!(show::lacp))

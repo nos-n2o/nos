@@ -102,6 +102,8 @@ async fn next_event(
 struct RecordingDriver {
     applied: std::sync::Mutex<Vec<(String, bool)>>,
     steered: std::sync::Mutex<Vec<SteeringState>>,
+    /// What `mdb` answers (#1577).
+    mdb: Option<nos_interface::driver::MdbSnapshot>,
 }
 
 #[async_trait::async_trait]
@@ -187,6 +189,11 @@ impl InterfaceDriver for RecordingDriver {
     }
     async fn steering_stats(&self, a: &str) -> Vec<nos_proto::LacpLinkSteering> {
         NoopInterfaceDriver.steering_stats(a).await
+    }
+    async fn mdb(&self, _bridge: &str) -> Result<nos_interface::driver::MdbSnapshot, DriverError> {
+        self.mdb
+            .clone()
+            .ok_or_else(|| DriverError::Other("no mdb".into()))
     }
     fn watch_links(&self) -> LinkWatch {
         NoopInterfaceDriver.watch_links()
@@ -798,4 +805,140 @@ async fn noop_driver_leaves_link_unobserved() {
     assert!(all
         .iter()
         .all(|i| i.link.as_ref().is_none_or(|l| l.counters.is_none())));
+}
+
+/// A server over domain `bd1` (snooping as asked) whose fake kernel holds one
+/// group on port 5 (`eth1`) and a router port; a client connected as `role`.
+async fn mdb_server(
+    snooping: bool,
+    mdb: bool,
+    role: &str,
+    dir: &std::path::Path,
+) -> (
+    FramedRead<tokio::io::ReadHalf<nos_pki::Stream>, IpcCodec<InterfaceEvent>>,
+    FramedWrite<tokio::io::WriteHalf<nos_pki::Stream>, IpcCodec<InterfaceRequest>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let path = dir.join("interface.sock");
+    let cfg = nos_proto::Config {
+        broadcast_domains: vec![nos_proto::BroadcastDomain {
+            name: "bd1".to_string(),
+            igmp_snooping: snooping,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let interfaces = Arc::new(RwLock::new(
+        nos_interface::state::build_from_config(&cfg, &NoopInterfaceDriver, &Interfaces::new())
+            .await,
+    ));
+    let snapshot = nos_interface::driver::MdbSnapshot {
+        bridge_index: 3,
+        dump: nos_mdb::Dump {
+            entries: vec![nos_mdb::PortEntry {
+                bridge: 3,
+                group: "239.1.2.3".parse().unwrap(),
+                vid: 0,
+                port: 5,
+                permanent: false,
+                mode: None,
+                timer: Some(12_000),
+                source: None,
+                sources: vec![],
+            }],
+            routers: vec![nos_mdb::RouterPort {
+                bridge: 3,
+                port: 5,
+                permanent: false,
+            }],
+            skipped_l2: 0,
+        },
+        names: [(5, "eth1".to_string())].into(),
+    };
+    let driver = Arc::new(RecordingDriver {
+        mdb: mdb.then_some(snapshot),
+        ..Default::default()
+    });
+    let server = server::start(
+        &path,
+        interfaces,
+        driver,
+        &shared().identity("interfaced", ""),
+    )
+    .unwrap();
+    let stream = shared()
+        .identity(role, "")
+        .connect(&path, &nos_pki::PeerId::new("interfaced", ""))
+        .await
+        .unwrap();
+    let (r, w) = tokio::io::split(stream);
+    (
+        FramedRead::new(r, IpcCodec::<InterfaceEvent>::default()),
+        FramedWrite::new(w, IpcCodec::<InterfaceRequest>::default()),
+        server,
+    )
+}
+
+fn get_mdb(domain: &str) -> InterfaceRequest {
+    InterfaceRequest::GetMdb {
+        domain: domain.to_string(),
+    }
+}
+
+#[tokio::test]
+async fn get_mdb_lists_groups_ports_and_router_ports() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut r, mut w, _s) = mdb_server(true, true, "user", tmp.path()).await;
+    w.send(get_mdb("bd1")).await.unwrap();
+    let InterfaceEvent::Mdb(v) = next_event(&mut r).await else {
+        panic!("expected Mdb");
+    };
+    assert!(v.snooping && !v.truncated);
+    assert_eq!(v.router_ports, ["eth1"]);
+    assert_eq!(v.groups.len(), 1);
+    assert_eq!(v.groups[0].group.to_string(), "239.1.2.3");
+    assert_eq!(v.groups[0].ports[0].port, "eth1");
+    assert_eq!(v.groups[0].ports[0].expires_secs, Some(120));
+}
+
+#[tokio::test]
+async fn get_mdb_with_snooping_off_is_empty_not_an_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut r, mut w, _s) = mdb_server(false, true, "restd", tmp.path()).await;
+    w.send(get_mdb("bd1")).await.unwrap();
+    let InterfaceEvent::Mdb(v) = next_event(&mut r).await else {
+        panic!("expected Mdb");
+    };
+    assert!(!v.snooping && v.groups.is_empty() && v.router_ports.is_empty());
+}
+
+#[tokio::test]
+async fn get_mdb_unknown_domain_is_not_found() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut r, mut w, _s) = mdb_server(true, true, "user", tmp.path()).await;
+    w.send(get_mdb("nope")).await.unwrap();
+    assert!(matches!(next_event(&mut r).await, InterfaceEvent::NotFound));
+}
+
+#[tokio::test]
+async fn get_mdb_kernel_failure_answers_no_groups() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut r, mut w, _s) = mdb_server(true, false, "user", tmp.path()).await;
+    w.send(get_mdb("bd1")).await.unwrap();
+    let InterfaceEvent::Mdb(v) = next_event(&mut r).await else {
+        panic!("expected Mdb");
+    };
+    assert!(v.snooping && v.groups.is_empty());
+}
+
+#[tokio::test]
+async fn get_mdb_is_refused_to_other_roles() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut r, mut w, _s) = mdb_server(true, true, "bgpd", tmp.path()).await;
+    w.send(get_mdb("bd1")).await.unwrap();
+    // The server drops the connection instead of answering.
+    let end = tokio::time::timeout(std::time::Duration::from_secs(5), r.next())
+        .await
+        .expect("no close within 5s");
+    assert!(end.is_none() || end.unwrap().is_err());
 }

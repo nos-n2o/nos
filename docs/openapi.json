@@ -5029,6 +5029,136 @@
         ],
         "type": "object"
       },
+      "MdbGroup": {
+        "description": "One multicast group of a bridge.",
+        "properties": {
+          "group": {
+            "description": "Group address.",
+            "type": "string"
+          },
+          "ports": {
+            "description": "Listening ports.",
+            "items": {
+              "$ref": "#/components/schemas/MdbPort"
+            },
+            "type": "array"
+          },
+          "vid": {
+            "description": "VLAN of the entry, `None` on a bridge without VLAN filtering.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "group",
+          "ports"
+        ],
+        "type": "object"
+      },
+      "MdbMode": {
+        "description": "Filter mode of a port's group (`IGMPv3` / `MLDv2` only).",
+        "enum": [
+          "include",
+          "exclude"
+        ],
+        "type": "string"
+      },
+      "MdbPort": {
+        "description": "One port that listens to a group.",
+        "properties": {
+          "expires_secs": {
+            "description": "Seconds until the membership expires; `None` for a permanent entry.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "mode": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MdbMode",
+                "description": "Filter mode, when the kernel reports one."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "permanent": {
+            "description": "Static entry (never expires).",
+            "type": "boolean"
+          },
+          "port": {
+            "description": "Kernel device name; `<bridge> (host)` for a group the bridge itself joined.",
+            "type": "string"
+          },
+          "sources": {
+            "description": "Source list of the filter.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "port",
+          "permanent",
+          "sources"
+        ],
+        "type": "object"
+      },
+      "MdbView": {
+        "description": "What a broadcast domain's bridge learned from IGMP/MLD snooping.",
+        "properties": {
+          "bridge": {
+            "description": "Kernel bridge name; `None` before the driver created it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "domain": {
+            "description": "Broadcast domain name.",
+            "type": "string"
+          },
+          "groups": {
+            "description": "Groups, sorted by address then VLAN.",
+            "items": {
+              "$ref": "#/components/schemas/MdbGroup"
+            },
+            "type": "array"
+          },
+          "router_ports": {
+            "description": "Ports that receive all multicast (multicast-router ports).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "snooping": {
+            "description": "Snooping is configured on (`igmp-snooping` or `mld-snooping`); when\noff there are no groups.",
+            "type": "boolean"
+          },
+          "truncated": {
+            "description": "More than `MDB_MAX_GROUPS` groups existed.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "domain",
+          "snooping",
+          "router_ports",
+          "groups",
+          "truncated"
+        ],
+        "type": "object"
+      },
       "MessageCounts": {
         "description": "BGP messages by type, one direction (RFC 4271 section 4, RFC 2918). An\nRFC 4724 End-of-RIB is an UPDATE on the wire and counts as one.",
         "properties": {
@@ -11722,6 +11852,92 @@
           }
         },
         "summary": "Follow the log (Server-Sent Events)",
+        "tags": [
+          "show"
+        ]
+      }
+    },
+    "/v1/multicast-snooping": {
+      "get": {
+        "operationId": "multicast_snooping",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/MdbView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": ""
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "a daemon this query needs is not running"
+          }
+        },
+        "summary": "Multicast groups learned by every broadcast domain with IGMP or MLD snooping on (config order)",
+        "tags": [
+          "show"
+        ]
+      }
+    },
+    "/v1/multicast-snooping/{domain}": {
+      "get": {
+        "operationId": "multicast_snooping_domain",
+        "parameters": [
+          {
+            "description": "broadcast domain name",
+            "in": "path",
+            "name": "domain",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MdbView"
+                }
+              }
+            },
+            "description": ""
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": ""
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "a daemon this query needs is not running"
+          }
+        },
+        "summary": "Multicast groups, listening ports and router ports of one broadcast domain's bridge",
         "tags": [
           "show"
         ]

@@ -1,0 +1,15 @@
+[package]
+name    = "nos-mdb"
+publish = false
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+netlink-sys = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }

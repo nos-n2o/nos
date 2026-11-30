@@ -1087,6 +1087,25 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         },
         Always,
         Command::ShowInterface { name: None }),
+    cmd!(["show" "multicast-snooping"],
+        Doc::Local {
+            summary: "Show the multicast groups of every broadcast domain with snooping on.",
+            detail: "Queries nos-interfaced (resolved via nos-watchdogd) for what each bridge \
+                     learned from IGMP/MLD reports: group, VLAN, listening ports, filter mode \
+                     and sources, time to expiry, and the multicast-router ports. Config order.",
+        },
+        Always,
+        Command::ShowMulticastSnooping { domain: None }),
+    cmd!(["show" "multicast-snooping" (domain: BroadcastDomainName)],
+        Doc::Local {
+            summary: "Show the multicast groups learned by one broadcast domain's bridge.",
+            detail: "A domain with igmp-snooping and mld-snooping off reports that snooping is \
+                     off. A group joined by the bridge itself lists the port as `<bridge> (host)`.",
+        },
+        Always,
+        |domain| Command::ShowMulticastSnooping {
+            domain: Some(domain.to_string()),
+        }),
     cmd!(["show" "interface" "brief"],
         Doc::Local {
             summary: "Show a one-line-per-interface table: state, speed, MTU, VRF, addresses.",

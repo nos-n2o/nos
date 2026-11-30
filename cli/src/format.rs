@@ -320,6 +320,76 @@ fn brief_rows(
     rows
 }
 
+/// `show multicast-snooping` (#1577): per domain a header (bridge, router
+/// ports) and one row per group and port. Every kernel name is untrusted.
+pub fn render_mdb(views: &[nos_proto::MdbView]) -> String {
+    let mut blocks = Vec::new();
+    for v in views {
+        let name = sanitize(&v.domain);
+        if !v.snooping {
+            blocks.push(format!("domain {name}: multicast snooping is off"));
+            continue;
+        }
+        let mut head = format!("domain {name}");
+        if let Some(b) = &v.bridge {
+            let _ = write!(head, " (bridge {})", sanitize(b));
+        }
+        if !v.router_ports.is_empty() {
+            let ports: Vec<_> = v.router_ports.iter().map(|p| sanitize(p)).collect();
+            let _ = write!(head, "\nrouter ports: {}", ports.join(", "));
+        }
+        let mut rows = Vec::new();
+        for g in &v.groups {
+            for p in &g.ports {
+                let mode = p.mode.map_or("-", |m| match m {
+                    nos_proto::MdbMode::Include => "include",
+                    nos_proto::MdbMode::Exclude => "exclude",
+                });
+                let sources = if p.sources.is_empty() {
+                    "-".to_string()
+                } else {
+                    p.sources
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(",")
+                };
+                rows.push(vec![
+                    g.group.to_string(),
+                    g.vid.map_or("-".to_string(), |v| v.to_string()),
+                    p.port.clone(),
+                    mode.to_string(),
+                    sources,
+                    if p.permanent {
+                        "permanent".to_string()
+                    } else {
+                        p.expires_secs
+                            .map_or("-".to_string(), |s| human_duration(u64::from(s)))
+                    },
+                ]);
+            }
+        }
+        if rows.is_empty() {
+            blocks.push(format!("{head}\nno multicast groups"));
+        } else {
+            let cols = [
+                Col::left("Group"),
+                Col::right("Vlan"),
+                Col::left("Port"),
+                Col::left("Mode"),
+                Col::left("Sources"),
+                Col::left("Expires"),
+            ];
+            let mut t = format!("{head}\n{}", table(&cols, &rows));
+            if v.truncated {
+                t.push_str("\n(truncated)");
+            }
+            blocks.push(t);
+        }
+    }
+    blocks.join("\n\n")
+}
+
 /// `show interface brief`: one table of every interface, tagged
 /// subinterface and port aggregate.
 pub fn render_interface_brief(
@@ -5025,5 +5095,51 @@ mod stp_detail_tests {
         assert!(!one.contains("bd10") && one.contains("point-to-point yes"));
         let all = render_stp_detail(&p, None, None);
         assert!(all.contains("\ndomain bd10\n") && all.contains("\ndomain bd20\n"));
+    }
+}
+
+#[cfg(test)]
+mod mdb_tests {
+    use super::*;
+    use nos_proto::{MdbGroup, MdbMode, MdbPort, MdbView};
+
+    fn view(snooping: bool, groups: Vec<MdbGroup>) -> MdbView {
+        MdbView {
+            domain: "bd1".into(),
+            bridge: Some("br1".into()),
+            snooping,
+            router_ports: vec!["eth2".into()],
+            groups,
+            truncated: false,
+        }
+    }
+
+    #[test]
+    fn render_mdb_forms() {
+        assert_eq!(
+            render_mdb(&[view(false, vec![])]),
+            "domain bd1: multicast snooping is off"
+        );
+        assert_eq!(
+            render_mdb(&[view(true, vec![])]),
+            "domain bd1 (bridge br1)\nrouter ports: eth2\nno multicast groups"
+        );
+        let g = |p: &str, permanent| MdbGroup {
+            group: "239.1.2.3".parse().unwrap(),
+            vid: Some(10),
+            ports: vec![MdbPort {
+                port: p.into(),
+                permanent,
+                mode: Some(MdbMode::Include),
+                sources: vec!["10.0.0.1".parse().unwrap()],
+                expires_secs: Some(250),
+            }],
+        };
+        let out = render_mdb(&[view(true, vec![g("eth1\x1b", false), g("eth3", true)])]);
+        assert!(out.contains("239.1.2.3"));
+        assert!(out.contains("include  10.0.0.1  4m10s"), "{out}");
+        assert!(out.contains("permanent"));
+        assert!(out.contains("eth1\\x1b"), "{out}");
+        assert!(!out.contains('\x1b'));
     }
 }
