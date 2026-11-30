@@ -73,6 +73,21 @@ A container cannot `modprobe`, so the docker host must have every module the lab
   - Cost: every cell is a runner-job (artifact download, then the group), so `runs=10` of `ospf-suite` is 10 runner-jobs plus the two build jobs; use `base` x 2 to check a change to the workflow itself.
   - Versus the local lab: a runner is a stock Ubuntu VM, so its kernel may lack modules the host loads by hand; the `tools/ci/e2e-preflight.sh` step (the `make e2e-preflight` script) fails the cell naming them before the group runs, so a preflight failure is not a flake. Timings differ from the local host (2 vCPU), so a check that is flaky only on runners is a real timing finding, not a runner bug. `multi` is allowed here (the local soak refuses it, #839); a hang runs to the 6 h job default.
 
+## Nightly alerts (#1760)
+
+Two paths write `ci-red` issues. Both use `tools/ci/ci-red.sh <title> <body>`: it comments on the open issue with that exact title, or creates it, with 3 tries on any `gh` error.
+
+- **In the run** (job `Alert on red` of `verify-e2e.yml`): a failed `plan`, `build-image`, `build-harness` or `verify` job writes `verify-e2e red on <ref>` and names the failed jobs. Each ref has its own issue, so a branch dispatch does not comment on the `master` one. Close a test issue at once.
+- **Watchdog** (`e2e-watchdog.yml`, `tools/ci/e2e-watchdog.sh`, daily at 22:17 UTC): writes `e2e nightly: did not run`, one comment per bad day, when:
+  - no scheduled `verify-e2e` run exists, or the newest one was created 30 h ago or more;
+  - no `verify` job succeeded in the newest completed scheduled run (the comment gives how many jobs got a runner; 0 = not started);
+  - `Alert on red` failed in that run.
+- A run still in progress at 22:17 is not examined.
+- The watchdog reads the job names `verify` (prefix) and `Alert on red`: rename them in the workflow and the script together.
+- A `gh` read error fails the watchdog job. It never counts as healthy.
+- Test it: `gh workflow run e2e-watchdog.yml -f max_age_hours=0` simulates "no run" and writes the issue; close it at once.
+- Limit: an account-level Actions block (billing or spending limit) also stops the watchdog. The GitHub billing mail is then the only signal.
+
 ## CI builds once per run (#1750)
 
 - `plan` resolves `ref` to one sha. Every later job checks out that sha.

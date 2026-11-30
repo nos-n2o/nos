@@ -206,7 +206,8 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           done
 
-  # Same as ci.yml's `alert`: a red nightly opens or updates the `ci-red` issue.
+  # A red run opens or updates the `ci-red` issue of its ref, `verify-e2e red on <ref>`
+  # (#1760). e2e-watchdog.sh matches this job's name and the `verify` job prefix.
   alert:
     name: Alert on red
     runs-on: ubuntu-latest
@@ -214,15 +215,17 @@ jobs:
     needs: [plan, build-image, build-harness, verify]
     if: always() && contains(needs.*.result, 'failure')
     permissions:
+      contents: read
       issues: write
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
+      NEEDS: ${{ toJSON(needs) }}
     steps:
+      # The workflow's own commit, not `inputs.ref`: the ref under test may predate the script.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: |
+          red=$(jq -r 'to_entries[] | select(.value.result == "failure") | .key' <<<"$NEEDS" | paste -sd, -)
           url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          body="verify-e2e red on \`$GITHUB_REF_NAME\` ($GITHUB_EVENT_NAME, $GITHUB_SHA): one or more groups failed — $url"
-          gh label create ci-red --color B60205 --description "CI is red on master or a canary" 2>/dev/null || true
-          n=$(gh issue list --label ci-red --state open --json number --jq '.[0].number')
-          if [ -n "$n" ]; then gh issue comment "$n" --body "$body"
-          else gh issue create --label ci-red --title "verify-e2e red on $GITHUB_REF_NAME" --body "$body"; fi
+          body="verify-e2e red on \`$GITHUB_REF_NAME\` ($GITHUB_EVENT_NAME, $GITHUB_SHA): **$red** — $url"
+          tools/ci/ci-red.sh "verify-e2e red on $GITHUB_REF_NAME" "$body"

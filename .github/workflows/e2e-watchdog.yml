@@ -1,0 +1,31 @@
+name: e2e-watchdog
+
+# Reports a verify-e2e nightly that did not run, had no successful `verify` job or whose
+# `Alert on red` job failed (#1760). tools/ci/e2e-watchdog.sh matches those two job names
+# of verify-e2e.yml. Limit: an account-level Actions block stops this workflow too.
+on:
+  workflow_dispatch:
+    inputs:
+      max_age_hours:
+        description: "Report when the newest scheduled run is older than this many hours (0 simulates no run)"
+        default: "30"
+  schedule:
+    # After the observed nightlies (created 08:17-14:56 UTC, done by 17:40).
+    - cron: "17 22 * * *"
+
+permissions:
+  contents: read
+  actions: read
+  issues: write
+
+jobs:
+  watch:
+    name: Watch the e2e nightly
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: tools/ci/e2e-watchdog.sh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          MAX_AGE_HOURS: ${{ inputs.max_age_hours }} # empty on schedule: the script default
