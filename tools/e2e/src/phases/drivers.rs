@@ -416,6 +416,9 @@ async fn expect_eth0_mtu(a: &Router, want: u32) -> anyhow::Result<()> {
 }
 
 pub async fn port_aggregate(w: &mut World) -> anyhow::Result<()> {
+    // Clean start: a leftover veth `eth1` would take the name docker gives the
+    // bond NIC (#1687).
+    w.unlink_veths().await;
     w.connect_bond_networks().await?;
     let a = w.a()?;
     let members = [
@@ -7175,6 +7178,14 @@ async fn drop_eth1(a: &Router) -> anyhow::Result<()> {
 /// restored when a link leaves config and left (logged) after a
 /// `nos-interfaced` restart forgot it. Self-contained; uses a veth `eth1`.
 pub async fn interface_sysctl(w: &mut World) -> anyhow::Result<()> {
+    let res = interface_sysctl_body(w).await;
+    // The veth `eth1` would steal the name `port-aggregate`'s docker NICs
+    // need (#1687); remove it even when an assertion failed.
+    w.unlink_veth("eth1").await;
+    res
+}
+
+async fn interface_sysctl_body(w: &mut World) -> anyhow::Result<()> {
     const PA0: &str = "net/ipv4/conf/eth0/proxy_arp";
     const PA1: &str = "net/ipv4/conf/eth1/proxy_arp";
     const SR_ALL: &str = "net/ipv4/conf/all/send_redirects";
