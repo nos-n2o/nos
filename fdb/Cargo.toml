@@ -32,6 +32,7 @@ netlink-packet-route = { workspace = true }
 netlink-sys          = { workspace = true }
 nos-tc               = { workspace = true }
 nos-nexthop          = { workspace = true }
+nos-mdb              = { workspace = true }
 crc32fast            = { workspace = true }
 
 [[bin]]

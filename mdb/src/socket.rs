@@ -38,7 +38,15 @@ pub fn vxlan_add(
     dst: IpAddr,
     vni: u32,
 ) -> io::Result<()> {
-    request(&encode::vxlan_request(true, vxlan_ifindex, source, group, dst, vni, 1))
+    request(&encode::vxlan_request(
+        true,
+        vxlan_ifindex,
+        source,
+        group,
+        dst,
+        vni,
+        1,
+    ))
 }
 
 /// Removes what [`vxlan_add`] wrote; `ENOENT` is an error the caller may ignore.
@@ -49,7 +57,15 @@ pub fn vxlan_del(
     dst: IpAddr,
     vni: u32,
 ) -> io::Result<()> {
-    request(&encode::vxlan_request(false, vxlan_ifindex, source, group, dst, vni, 1))
+    request(&encode::vxlan_request(
+        false,
+        vxlan_ifindex,
+        source,
+        group,
+        dst,
+        vni,
+        1,
+    ))
 }
 
 /// Sends one request and returns the kernel's ACK as an `io::Result`.

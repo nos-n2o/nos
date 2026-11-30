@@ -186,6 +186,8 @@ async fn resolve(
         },
         es_ports,
         neigh_suppress: d.neigh_suppress,
+        igmp_snooping: d.igmp_snooping,
+        mld_snooping: d.mld_snooping,
         max_remote_macs: d.max_remote_macs,
         irb,
         inner_vlans: cfg.inner_vlans(&d.name),

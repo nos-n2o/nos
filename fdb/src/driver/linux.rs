@@ -12,8 +12,8 @@ use netlink_packet_core::{
     NLA_TYPE_MASK, NLM_F_ACK, NLM_F_APPEND, NLM_F_CREATE, NLM_F_REPLACE, NLM_F_REQUEST,
 };
 use rtnetlink::packet_route::link::{
-    InfoBridgePort, InfoData, InfoPortData, InfoPortKind, InfoVxlan, LinkAttribute, LinkFlags,
-    LinkInfo, LinkMessage, LinkProtoInfoBridge,
+    BridgeMulticastRouterType, InfoBridgePort, InfoData, InfoPortData, InfoPortKind, InfoVxlan,
+    LinkAttribute, LinkFlags, LinkInfo, LinkMessage, LinkProtoInfoBridge,
 };
 use rtnetlink::packet_route::neighbour::{
     NeighbourAddress, NeighbourAttribute, NeighbourFlags, NeighbourMessage, NeighbourState,
@@ -27,7 +27,10 @@ use tracing::{debug, info};
 use nos_tc::{Action, ActionKind, Filter, FlowerKeys, Hook, Kind, Protocol, Request, Verdict};
 
 use super::bridge_vlan;
-use super::{is_local_mac, is_local_neigh, vxlan_name, DriverError, FdbDriver, Mac, VXLAN_PORT};
+use super::{
+    is_local_mac, is_local_neigh, local_groups, vxlan_name, DriverError, FdbDriver,
+    Group as McastGroup, Mac, VXLAN_PORT,
+};
 use nos_nexthop::{Gateway, Group, Nexthop};
 
 /// Local bias (RFC 8365 §8.3.1, `docs/protocols/evpn-vxlan.md`): the bridge
@@ -1192,6 +1195,77 @@ impl FdbDriver for LinuxFdbDriver {
     async fn del_neigh(&self, bridge: &str, mac: Mac, ip: IpAddr) -> Result<(), DriverError> {
         let msg = ip_neigh_msg(self.bridge_index(bridge).await?, mac, ip);
         self.neigh(msg, true, 0, ENOENT).await
+    }
+
+    async fn local_mdb(&self, bridge: &str, vni: u32) -> Result<BTreeSet<McastGroup>, DriverError> {
+        let bridge_idx = self
+            .find_link(bridge)
+            .await?
+            .ok_or_else(|| DriverError::Other(format!("bridge {bridge} does not exist")))?
+            .header
+            .index;
+        let vxlan = self.ifindex.lock().unwrap().get(&vni).copied();
+        let dump = tokio::task::spawn_blocking(move || nos_mdb::dump(bridge_idx))
+            .await
+            .map_err(|e| DriverError::Other(e.to_string()))?
+            .map_err(|e| DriverError::Other(format!("mdb dump failed: {e}")))?;
+        Ok(local_groups(&dump, bridge_idx, vxlan))
+    }
+
+    async fn set_remote_group(
+        &self,
+        vni: u32,
+        source: Option<IpAddr>,
+        group: IpAddr,
+        vtep: IpAddr,
+    ) -> Result<(), DriverError> {
+        let idx = self.vxlan_index(vni).await?;
+        tokio::task::spawn_blocking(move || nos_mdb::vxlan_add(idx, source, group, vtep, vni))
+            .await
+            .map_err(|e| DriverError::Other(e.to_string()))?
+            .map_err(|e| DriverError::Other(format!("vxlan mdb add failed: {e}")))
+    }
+
+    async fn del_remote_group(
+        &self,
+        vni: u32,
+        source: Option<IpAddr>,
+        group: IpAddr,
+        vtep: IpAddr,
+    ) -> Result<(), DriverError> {
+        let idx = self.vxlan_index(vni).await?;
+        match tokio::task::spawn_blocking(move || nos_mdb::vxlan_del(idx, source, group, vtep, vni))
+            .await
+            .map_err(|e| DriverError::Other(e.to_string()))?
+        {
+            Err(e) if e.raw_os_error() != Some(ENOENT) => {
+                Err(DriverError::Other(format!("vxlan mdb del failed: {e}")))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    async fn set_vxlan_router_port(&self, vni: u32, router: bool) -> Result<(), DriverError> {
+        let idx = self.vxlan_index(vni).await?;
+        let kind = if router {
+            BridgeMulticastRouterType::Permanent
+        } else {
+            BridgeMulticastRouterType::TempQuery
+        };
+        self.set_bridge_port(idx, vec![InfoBridgePort::MulticastRouter(kind)])
+            .await
+    }
+
+    fn watch_mdb(&self) -> Option<mpsc::Receiver<()>> {
+        let (tx, rx) = mpsc::channel(1);
+        std::thread::Builder::new()
+            .name("mdb-watch".into())
+            .spawn(move || {
+                let r = nos_mdb::watch(|| super::wake(&tx));
+                debug!(?r, "mdb notification stream ended");
+            })
+            .ok()?;
+        Some(rx)
     }
 
     fn watch_neigh(&self) -> Option<mpsc::Receiver<()>> {

@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use tokio::sync::mpsc;
 use tracing::info;
 
-use super::{DriverError, FdbDriver, Mac};
+use super::{DriverError, FdbDriver, Group, Mac};
 
 /// Log-only backend (`--driver noop`): no OS effect, no local MAC feed.
 pub struct NoopFdbDriver;
@@ -122,6 +122,34 @@ impl FdbDriver for NoopFdbDriver {
     }
     async fn del_neigh(&self, _: &str, _: Mac, _: IpAddr) -> Result<(), DriverError> {
         Ok(())
+    }
+    async fn local_mdb(&self, _: &str, _: u32) -> Result<BTreeSet<Group>, DriverError> {
+        Ok(BTreeSet::new())
+    }
+    async fn set_remote_group(
+        &self,
+        _: u32,
+        _: Option<IpAddr>,
+        _: IpAddr,
+        _: IpAddr,
+    ) -> Result<(), DriverError> {
+        Ok(())
+    }
+    async fn del_remote_group(
+        &self,
+        _: u32,
+        _: Option<IpAddr>,
+        _: IpAddr,
+        _: IpAddr,
+    ) -> Result<(), DriverError> {
+        Ok(())
+    }
+    async fn set_vxlan_router_port(&self, vni: u32, router: bool) -> Result<(), DriverError> {
+        info!(vni, router, "noop driver: set vxlan router port");
+        Ok(())
+    }
+    fn watch_mdb(&self) -> Option<mpsc::Receiver<()>> {
+        None
     }
     fn watch_neigh(&self) -> Option<mpsc::Receiver<()>> {
         None

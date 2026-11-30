@@ -20,7 +20,11 @@ pub(crate) fn dump_request(ifindex: u32, seq: u32) -> Vec<u8> {
 }
 
 fn put_attr(m: &mut Vec<u8>, kind: u16, payload: &[u8]) {
-    m.extend_from_slice(&u16::try_from(4 + payload.len()).unwrap_or(u16::MAX).to_ne_bytes());
+    m.extend_from_slice(
+        &u16::try_from(4 + payload.len())
+            .unwrap_or(u16::MAX)
+            .to_ne_bytes(),
+    );
     m.extend_from_slice(&kind.to_ne_bytes());
     m.extend_from_slice(payload);
     m.resize(m.len().next_multiple_of(4), 0);
@@ -58,7 +62,11 @@ pub(crate) fn vxlan_request(
     let g = octets(group);
     addr[..g.len()].copy_from_slice(&g);
     e.extend_from_slice(&addr);
-    let proto = if group.is_ipv4() { ETH_P_IP } else { ETH_P_IPV6 };
+    let proto = if group.is_ipv4() {
+        ETH_P_IP
+    } else {
+        ETH_P_IPV6
+    };
     e.extend_from_slice(&proto.to_be_bytes());
     e.extend_from_slice(&[0, 0]);
     put_attr(&mut m, MDBA_SET_ENTRY, &e);
@@ -151,6 +159,12 @@ mod tests {
         // SOURCE (20) + DST (20) + SRC_VNI (8) under a 4-byte header
         assert_eq!(u16::from_ne_bytes([m[56], m[57]]), 52);
         assert_eq!(u16::from_ne_bytes([m[62], m[63]]), 1);
-        assert_eq!(&m[64..80], &"2001:db8::1".parse::<std::net::Ipv6Addr>().unwrap().octets());
+        assert_eq!(
+            &m[64..80],
+            &"2001:db8::1"
+                .parse::<std::net::Ipv6Addr>()
+                .unwrap()
+                .octets()
+        );
     }
 }

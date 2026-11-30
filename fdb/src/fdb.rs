@@ -7,25 +7,28 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::pending;
 use std::net::IpAddr;
 use std::ops::Bound;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use nos_proto::evpn_id::mcast_flags::valid_for;
 use nos_proto::evpn_id::{
-    df_election_ext, es_import_rt, esi_label_ext, format_esi, parse_df_election, parse_esi_label,
-    router_mac_ext, Esi, DEFAULT_GATEWAY, DF_ALG_HRW, DF_ALG_MODULO, ENCAP_VXLAN,
+    df_election_ext, es_import_rt, esi_label_ext, format_esi, multicast_flags_ext,
+    parse_df_election, parse_esi_label, parse_multicast_flags, router_mac_ext, Esi,
+    DEFAULT_GATEWAY, DF_ALG_HRW, DF_ALG_MODULO, ENCAP_VXLAN,
 };
 use nos_proto::fdb::AD_TAG_ES;
 use nos_proto::rib::EvpnIrb;
 use nos_proto::{
     DfAlgorithm, EsEntry, EvpnKey, EvpnRoute, EvpnUpdate, FdbTable, InnerVlanEntry, MacEntry,
-    MacSource, NeighEntry,
+    MacSource, McastAttrs, NeighEntry,
 };
 use tokio::sync::{mpsc, watch, Mutex};
 use tokio::time::{sleep_until, Instant};
 use tracing::{debug, info, warn};
 
 use crate::df;
-use crate::driver::{is_advertisable_ip, vxlan_name, FdbDriver, Mac};
+use crate::driver::{is_advertisable_ip, vxlan_name, FdbDriver, Group, Mac};
 
 /// How often local MACs and kernel state are re-checked regardless of
 /// notifications — the netlink feed can overflow, and readiness (bridge,
@@ -67,6 +70,12 @@ pub struct Ready {
     /// is a VLAN-based domain: tag 0, a VLAN-unaware bridge, every path as
     /// before.
     pub inner_vlans: Vec<(u16, u32)>,
+    /// `igmp-snooping` / `mld-snooping` on the domain's bridge (#1576): the
+    /// local memberships are originated as Type 6 (RFC 9251), and the Type-3
+    /// says so with the Multicast Flags community (I / M) when the domain is
+    /// single-homed (no `es_ports`: Types 7/8 are #1580).
+    pub igmp_snooping: bool,
+    pub mld_snooping: bool,
 }
 
 impl Ready {
@@ -220,6 +229,44 @@ enum Installed {
         mac: Mac,
         port: String,
     },
+    /// A VXLAN MDB entry: `(source, group)` goes to this VTEP only (it sent
+    /// a Type 6, RFC 9251).
+    Group {
+        source: Option<IpAddr>,
+        group: IpAddr,
+        vtep: IpAddr,
+    },
+}
+
+/// Whether the domain forwards multicast selectively (VXLAN MDB entries, no
+/// permanent router port): snooping is on and every other PE of the domain
+/// signalled the IGMP / MLD proxy it needs (Multicast Flags community on its
+/// Type-3). One PE without it keeps everything flooded to every PE, so it
+/// never loses a group (RFC 9251 §9.4); the rule is per domain, `vx<vni>` is
+/// one port.
+fn selective(r: &Ready, received: &HashMap<EvpnKey, EvpnRoute>) -> bool {
+    (r.igmp_snooping || r.mld_snooping)
+        && r.inner_vlans.is_empty()
+        && received.values().all(|route| {
+            let EvpnKey::Imet { origin, .. } = &route.key else {
+                return true;
+            };
+            if *origin == r.vtep
+                || !(route.vni == 0 || route.vni == r.vni)
+                || !route
+                    .ext_communities
+                    .iter()
+                    .any(|c| r.rt_import.contains(c))
+            {
+                return true;
+            }
+            let (i, m) = route
+                .ext_communities
+                .iter()
+                .find_map(|c| parse_multicast_flags(*c))
+                .unwrap_or((false, false));
+            (i || !r.igmp_snooping) && (m || !r.mld_snooping)
+        })
 }
 
 /// RFC 7432 §7.6: a Type-4 is imported only by a PE attached to the segment,
@@ -465,7 +512,27 @@ fn desired(
         {
             vec![Installed::Flood { vtep: *origin }]
         }
-        // Types 6/7/8 (RFC 9251) are received and shown but not acted on yet (#1579, #1580).
+        // RFC 9251 §9.1: a PE with a listener for the group. A malformed Flags
+        // octet is ignored like a withdraw; Q-in-VNI has no Type 6 (ponytail:
+        // the VXLAN MDB has no inner VLAN, one entry would serve every tag).
+        EvpnKey::SelectiveMulticast {
+            source,
+            group,
+            origin,
+            ..
+        } if *origin != r.vtep
+            && r.inner_vlans.is_empty()
+            && route
+                .mcast
+                .is_some_and(|m| valid_for(group.is_ipv6(), m.flags)) =>
+        {
+            vec![Installed::Group {
+                source: *source,
+                group: *group,
+                vtep: *origin,
+            }]
+        }
+        // Types 7/8 (RFC 9251) are received and shown but not acted on yet (#1580).
         _ => Vec::new(),
     }
 }
@@ -490,6 +557,7 @@ fn local_routes(
     macs: &BTreeMap<(u16, Mac), String>,
     neighbours: &BTreeSet<(Mac, IpAddr)>,
     down: &BTreeSet<String>,
+    groups: &BTreeSet<Group>,
 ) -> HashMap<EvpnKey, EvpnRoute> {
     let mut ext = r.rt_export.clone();
     ext.push(ENCAP_VXLAN);
@@ -510,13 +578,42 @@ fn local_routes(
     } else {
         r.inner_vlans.iter().map(|(_, t)| *t).collect()
     };
+    // RFC 9251 §9.4: I / M only when we proxy for every listener behind us,
+    // i.e. the domain snoops and is single-homed (Types 7/8: #1580).
+    let proxy = r
+        .es_ports
+        .is_empty()
+        .then_some((r.igmp_snooping, r.mld_snooping));
     for tag in &tags {
         let imet = EvpnKey::Imet {
             rd: r.rd,
             origin: r.vtep,
             tag: *tag,
         };
-        out.insert(imet.clone(), route(imet, [0; 10]));
+        let mut v = route(imet.clone(), [0; 10]);
+        if let Some((i, m)) = proxy.filter(|(i, m)| *i || *m) {
+            v.ext_communities.push(multicast_flags_ext(i, m));
+        }
+        out.insert(imet, v);
+    }
+    // One Type 6 per local membership (tag 0: no Q-in-VNI, see `desired`).
+    if r.inner_vlans.is_empty() {
+        for g in groups {
+            let key = EvpnKey::SelectiveMulticast {
+                rd: r.rd,
+                tag: 0,
+                source: g.source,
+                group: g.group,
+                origin: r.vtep,
+            };
+            let mut v = route(key.clone(), [0; 10]);
+            v.vni = 0;
+            v.mcast = Some(McastAttrs {
+                flags: g.flags,
+                max_resp_time: 0,
+            });
+            out.insert(key, v);
+        }
     }
     for ((vlan, m), port) in macs {
         // A MAC in a VLAN this domain does not link is not advertised.
@@ -879,6 +976,14 @@ struct Inner {
     ceiling_warned: bool,
     /// MACs already warned about for an inner-VLAN VTEP collision.
     collision_warned: BTreeSet<Mac>,
+    /// The multicast memberships behind local ports (`FdbDriver::local_mdb`),
+    /// each originated as a Type 6.
+    local_groups: BTreeSet<Group>,
+    /// Whether the VXLAN MDB entries are in force (`selective`): remote
+    /// groups are installed only then.
+    selective: bool,
+    /// The router-port setting last applied to `vx<vni>` (`None`: unknown).
+    router_port: Option<bool>,
 }
 
 /// Recomputes `g.ads` and returns the segments whose PE set changed.
@@ -907,6 +1012,8 @@ pub struct Fdb {
     df_wait: Duration,
     /// The earliest running DF wait timer, for `run_local` to sleep until.
     df_deadline: watch::Sender<Option<Instant>>,
+    /// The kernel refused a VXLAN MDB entry: everything floods (warned once).
+    mdb_refused: AtomicBool,
 }
 
 impl Fdb {
@@ -922,6 +1029,7 @@ impl Fdb {
             target,
             df_wait,
             df_deadline: watch::channel(None).0,
+            mdb_refused: AtomicBool::new(false),
         })
     }
 
@@ -933,10 +1041,9 @@ impl Fdb {
         let target = EvpnTarget {
             domain: self.domain.clone(),
             bgp_instance: g.ready.as_ref().map(|r| r.bgp_instance.clone()),
-            routes: g
-                .ready
-                .as_ref()
-                .map_or_default(|r| local_routes(r, &g.local, &g.local_neigh, &g.es_down)),
+            routes: g.ready.as_ref().map_or_default(|r| {
+                local_routes(r, &g.local, &g.local_neigh, &g.es_down, &g.local_groups)
+            }),
         };
         self.target.send_if_modified(|t| {
             let changed = *t != target;
@@ -952,14 +1059,23 @@ impl Fdb {
         let mut g = self.inner.lock().await;
         // `ensure_vxlan` applies a neigh-suppress toggle in place, and an IRB
         // change only re-publishes the local routes: no rebuild for either.
+        let mut proxy_changed = false;
         if let (Some(old), Some(new)) = (g.ready.as_mut(), ready.as_ref()) {
             old.neigh_suppress = new.neigh_suppress;
             old.max_remote_macs = new.max_remote_macs;
+            if (old.igmp_snooping, old.mld_snooping) != (new.igmp_snooping, new.mld_snooping) {
+                (old.igmp_snooping, old.mld_snooping) = (new.igmp_snooping, new.mld_snooping);
+                info!(domain = %self.domain, igmp = new.igmp_snooping, mld = new.mld_snooping, "multicast proxy changed");
+                proxy_changed = true;
+            }
             if old.irb != new.irb {
                 old.irb.clone_from(&new.irb);
                 info!(domain = %self.domain, l3_vni = ?new.irb.as_ref().map(|i| i.l3_vni), "symmetric irb changed");
                 self.publish(&g);
             }
+        }
+        if proxy_changed {
+            self.publish(&g);
         }
         if g.ready != ready {
             if let Some(old) = g.ready.take() {
@@ -980,6 +1096,9 @@ impl Fdb {
                 }
                 g.local.clear();
                 g.local_neigh.clear();
+                g.local_groups.clear();
+                g.selective = false;
+                g.router_port = None;
                 // `remove_vxlan` took the ingress marking with the device.
                 g.bias_peers.clear();
             }
@@ -1030,6 +1149,70 @@ impl Fdb {
         let keys: Vec<EvpnKey> = g.received.keys().cloned().collect();
         self.sync_keys(&mut g, keys).await;
         self.sync_df(&mut g).await;
+        self.sync_mcast(&mut g).await;
+    }
+
+    /// Decides between selective multicast (VXLAN MDB entries, `vx<vni>` a
+    /// plain port) and flooding (`vx<vni>` a permanent router port, no
+    /// entries), and moves there in the safe order: the flood side opens
+    /// first (router port, then entries removed), the selective side closes
+    /// last (entries installed, then the router port dropped), so a switch
+    /// duplicates at worst and never loses a group. Re-asserted on every call
+    /// while flooding (a recreated device is healed by the tick).
+    async fn sync_mcast(&self, g: &mut Inner) {
+        let Some(r) = g.ready.clone() else { return };
+        if !(r.igmp_snooping || r.mld_snooping) && !g.selective && g.router_port.is_none() {
+            return;
+        }
+        let want = !self.mdb_refused.load(Ordering::Relaxed) && selective(&r, &g.received);
+        let group_keys = |g: &Inner| -> Vec<EvpnKey> {
+            g.received
+                .keys()
+                .filter(|k| matches!(k, EvpnKey::SelectiveMulticast { .. }))
+                .cloned()
+                .collect()
+        };
+        if want {
+            if !g.selective {
+                g.selective = true;
+                let keys = group_keys(g);
+                self.sync_keys(g, keys).await;
+                // An entry the kernel refused turned this off again.
+                if self.mdb_refused.load(Ordering::Relaxed) {
+                    g.selective = false;
+                    self.apply_router_port(g, &r, true).await;
+                    let keys = group_keys(g);
+                    self.sync_keys(g, keys).await;
+                    return;
+                }
+            }
+            self.apply_router_port(g, &r, false).await;
+        } else {
+            self.apply_router_port(g, &r, true).await;
+            if g.selective {
+                g.selective = false;
+                let keys = group_keys(g);
+                self.sync_keys(g, keys).await;
+            }
+        }
+    }
+
+    async fn apply_router_port(&self, g: &mut Inner, r: &Ready, router: bool) {
+        if g.router_port == Some(router) && !router {
+            return;
+        }
+        match self.driver.set_vxlan_router_port(r.vni, router).await {
+            Ok(()) => {
+                if g.router_port != Some(router) {
+                    info!(domain = %self.domain, vxlan = %vxlan_name(r.vni), router, "vxlan multicast router port set");
+                }
+                g.router_port = Some(router);
+            }
+            Err(e) => {
+                debug!(domain = %self.domain, error = %e, "could not set the vxlan router port yet, retrying");
+                g.router_port = None;
+            }
+        }
     }
 
     /// Warns once per (ESI, origin) Type-4 ignored for lacking the ES-Import RT.
@@ -1391,9 +1574,15 @@ impl Fdb {
                     .map(|(k, _)| k.clone()),
             );
         }
+        let mcast_changed = keys
+            .iter()
+            .any(|k| matches!(k, EvpnKey::Imet { .. } | EvpnKey::SelectiveMulticast { .. }));
         self.sync_keys(&mut g, keys).await;
         if segments_changed {
             self.sync_df(&mut g).await;
+        }
+        if mcast_changed {
+            self.sync_mcast(&mut g).await;
         }
     }
 
@@ -1553,6 +1742,9 @@ impl Fdb {
                 _ => true,
             });
         }
+        if !g.selective {
+            want.retain(|i| !matches!(i, Installed::Group { .. }));
+        }
         let have = g.installed.get(key).cloned().unwrap_or_default();
         if want == have {
             return;
@@ -1609,6 +1801,15 @@ impl Fdb {
             Installed::SegmentMac { mac, port } => {
                 self.driver.set_segment_mac(port, *mac, active).await
             }
+            Installed::Group {
+                source,
+                group,
+                vtep,
+            } => {
+                self.driver
+                    .set_remote_group(r.vni, *source, *group, *vtep)
+                    .await
+            }
         };
         match (res, i) {
             (
@@ -1646,6 +1847,18 @@ impl Fdb {
                 info!(domain = %self.domain, mac = %format_mac(*mac), port = %port, "remote mac pinned");
                 true
             }
+            (Ok(()), Installed::Group { group, vtep, .. }) => {
+                info!(domain = %self.domain, group = %group, vtep = %vtep, "remote mdb installed");
+                true
+            }
+            (Err(e), Installed::Group { .. }) => {
+                // No VXLAN MDB (Linux < 6.5): flood instead; `sync_mcast`
+                // takes the entries back out and opens the router port.
+                if !self.mdb_refused.swap(true, Ordering::Relaxed) {
+                    warn!(domain = %self.domain, error = %e, "vxlan mdb unavailable, flooding");
+                }
+                false
+            }
             (Err(e), _) => {
                 warn!(domain = %self.domain, error = %e, "failed to program the fdb, retrying");
                 false
@@ -1665,6 +1878,15 @@ impl Fdb {
             Installed::Neigh { mac, ip, .. } => self.driver.del_neigh(&r.bridge, *mac, *ip).await,
             Installed::Flood { vtep } => self.driver.del_flood(r.vni, *vtep).await,
             Installed::SegmentMac { mac, port } => self.driver.del_segment_mac(port, *mac).await,
+            Installed::Group {
+                source,
+                group,
+                vtep,
+            } => {
+                self.driver
+                    .del_remote_group(r.vni, *source, *group, *vtep)
+                    .await
+            }
         };
         match (res, i) {
             (Ok(()), Installed::Mac { mac, vtep, .. }) => {
@@ -1684,6 +1906,9 @@ impl Fdb {
             }
             (Ok(()), Installed::SegmentMac { mac, port }) => {
                 info!(domain = %self.domain, mac = %format_mac(*mac), port = %port, "remote mac unpinned");
+            }
+            (Ok(()), Installed::Group { group, vtep, .. }) => {
+                info!(domain = %self.domain, group = %group, vtep = %vtep, "remote mdb removed");
             }
             // Deleting the device already dropped them; nothing left to do.
             (Err(e), _) => debug!(domain = %self.domain, error = %e, "fdb delete failed"),
@@ -1744,7 +1969,12 @@ impl Fdb {
                 }
             }
         }
+        let groups_changed = self.refresh_groups(&mut g, &r).await;
+        self.sync_mcast(&mut g).await;
         if macs == g.local && neighbours == g.local_neigh {
+            if groups_changed {
+                self.publish(&g);
+            }
             return;
         }
         for (m, ip) in neighbours.difference(&g.local_neigh) {
@@ -1793,10 +2023,47 @@ impl Fdb {
         self.sync_keys(&mut g, keys).await;
     }
 
+    /// Re-reads the multicast memberships behind local ports when the domain
+    /// snoops; `true` when they changed. A failed read keeps the old ones
+    /// (an unreadable MDB withdraws nothing).
+    async fn refresh_groups(&self, g: &mut Inner, r: &Ready) -> bool {
+        if !(r.igmp_snooping || r.mld_snooping) {
+            return !std::mem::take(&mut g.local_groups).is_empty();
+        }
+        let groups = match self.driver.local_mdb(&r.bridge, r.vni).await {
+            Ok(m) => m
+                .into_iter()
+                .filter(|m| {
+                    if m.group.is_ipv6() {
+                        r.mld_snooping
+                    } else {
+                        r.igmp_snooping
+                    }
+                })
+                .collect::<BTreeSet<_>>(),
+            Err(e) => {
+                debug!(domain = %self.domain, error = %e, "could not read the bridge mdb");
+                return false;
+            }
+        };
+        if groups == g.local_groups {
+            return false;
+        }
+        for m in groups.difference(&g.local_groups) {
+            info!(domain = %self.domain, group = %m.group, source = ?m.source, "local mdb group originated");
+        }
+        for m in g.local_groups.difference(&groups) {
+            info!(domain = %self.domain, group = %m.group, source = ?m.source, "local mdb group withdrawn");
+        }
+        g.local_groups = groups;
+        true
+    }
+
     /// The local-MAC loop: a kernel FDB notification (debounced) or the tick
     /// triggers a re-read. Runs until `shutdown`.
     pub async fn run_local(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) {
         let mut wake = self.driver.watch_neigh();
+        let mut mdb_wake = self.driver.watch_mdb();
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut df_deadline = self.df_deadline.subscribe();
@@ -1810,6 +2077,16 @@ impl Fdb {
                     }
                     tokio::time::sleep(DEBOUNCE).await;
                     if let Some(rx) = wake.as_mut() {
+                        while rx.try_recv().is_ok() {}
+                    }
+                }
+                ev = recv_opt(&mut mdb_wake) => {
+                    if ev.is_none() {
+                        mdb_wake = None;
+                        continue;
+                    }
+                    tokio::time::sleep(DEBOUNCE).await;
+                    if let Some(rx) = mdb_wake.as_mut() {
                         while rx.try_recv().is_ok() {}
                     }
                 }
@@ -1910,6 +2187,8 @@ impl Fdb {
                     vtep: Some(*vtep),
                 }),
                 Installed::Flood { vtep } => flood.push(*vtep),
+                // ponytail: remote groups are not in `show fdb` (log + kernel MDB only).
+                Installed::Group { .. } => {}
                 // Behind our own segment port: no VTEP.
                 Installed::SegmentMac { mac, port } => macs.push(MacEntry {
                     vlan: None,
@@ -2008,7 +2287,19 @@ mod tests {
             max_remote_macs: None,
             irb: None,
             inner_vlans: Vec::new(),
+            igmp_snooping: false,
+            mld_snooping: false,
         }
+    }
+
+    /// `super::local_routes` with no local multicast groups.
+    fn local_routes(
+        r: &Ready,
+        macs: &BTreeMap<(u16, Mac), String>,
+        neighbours: &BTreeSet<(Mac, IpAddr)>,
+        down: &BTreeSet<String>,
+    ) -> HashMap<EvpnKey, EvpnRoute> {
+        super::local_routes(r, macs, neighbours, down, &BTreeSet::new())
     }
 
     const ESI: Esi = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
@@ -2533,6 +2824,10 @@ mod tests {
         std::sync::atomic::AtomicBool,
         /// The bridge's local MACs, when a test wants VLANs (default: one in VLAN 0).
         StdMutex<Option<BTreeMap<(u16, Mac), String>>>,
+        /// The bridge's local multicast groups.
+        StdMutex<BTreeSet<Group>>,
+        /// The kernel refuses VXLAN MDB entries.
+        std::sync::atomic::AtomicBool,
     );
 
     #[async_trait]
@@ -2738,6 +3033,41 @@ mod tests {
                 .unwrap()
                 .push(format!("neigh- {} {ip}", format_mac(m)));
             Ok(())
+        }
+        async fn local_mdb(&self, _: &str, _: u32) -> Result<BTreeSet<Group>, DriverError> {
+            Ok(self.4.lock().unwrap().clone())
+        }
+        async fn set_remote_group(
+            &self,
+            _: u32,
+            s: Option<IpAddr>,
+            g: IpAddr,
+            v: IpAddr,
+        ) -> Result<(), DriverError> {
+            if self.5.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(DriverError::Other("operation not supported".to_string()));
+            }
+            let s = s.map_or(String::new(), |s| format!("{s},"));
+            self.0.lock().unwrap().push(format!("mdb+ {s}{g} {v}"));
+            Ok(())
+        }
+        async fn del_remote_group(
+            &self,
+            _: u32,
+            s: Option<IpAddr>,
+            g: IpAddr,
+            v: IpAddr,
+        ) -> Result<(), DriverError> {
+            let s = s.map_or(String::new(), |s| format!("{s},"));
+            self.0.lock().unwrap().push(format!("mdb- {s}{g} {v}"));
+            Ok(())
+        }
+        async fn set_vxlan_router_port(&self, _: u32, router: bool) -> Result<(), DriverError> {
+            self.0.lock().unwrap().push(format!("router {router}"));
+            Ok(())
+        }
+        fn watch_mdb(&self) -> Option<mpsc::Receiver<()>> {
+            None
         }
         fn watch_neigh(&self) -> Option<mpsc::Receiver<()>> {
             None
@@ -4238,5 +4568,263 @@ mod tests {
             want_ads(&ready(), &from_a, &ads)[..],
             [Installed::MacGroup { .. }]
         ));
+    }
+
+    const G4: &str = "239.1.1.1";
+
+    fn smet(group: &str, origin: &str, flags: u8) -> EvpnRoute {
+        let origin: IpAddr = origin.parse().unwrap();
+        EvpnRoute {
+            key: EvpnKey::SelectiveMulticast {
+                rd: [0; 8],
+                tag: 0,
+                source: None,
+                group: group.parse().unwrap(),
+                origin,
+            },
+            vni: 0,
+            next_hop: origin,
+            ext_communities: vec![RT],
+            esi: [0; 10],
+            l3_vni: None,
+            mcast: Some(McastAttrs {
+                flags,
+                max_resp_time: 0,
+            }),
+        }
+    }
+
+    fn proxy_imet(origin: &str, igmp: bool, mld: bool) -> EvpnRoute {
+        let mut r = imet_route(origin, RT);
+        if igmp || mld {
+            r.ext_communities.push(multicast_flags_ext(igmp, mld));
+        }
+        r
+    }
+
+    fn snooping() -> Ready {
+        Ready {
+            igmp_snooping: true,
+            ..ready()
+        }
+    }
+
+    #[test]
+    fn a_foreign_type6_installs_a_group_for_its_vtep_only() {
+        let r = ready();
+        let g = |vtep: &str| Installed::Group {
+            source: None,
+            group: G4.parse().unwrap(),
+            vtep: vtep.parse().unwrap(),
+        };
+        assert_eq!(want(&r, &smet(G4, REMOTE, 0x02)), vec![g(REMOTE)]);
+        // our own, another RT, a malformed Flags octet (IGMPv1 only, none)
+        assert!(want(&r, &smet(G4, VTEP, 0x02)).is_empty());
+        let mut other_rt = smet(G4, REMOTE, 0x02);
+        other_rt.ext_communities = vec![RT + 1];
+        assert!(want(&r, &other_rt).is_empty());
+        assert!(want(&r, &smet(G4, REMOTE, 0x01)).is_empty());
+        assert!(want(&r, &smet(G4, REMOTE, 0)).is_empty());
+        // a v3 flag is not valid for an IPv6 group
+        assert!(want(&r, &smet("ff3e::1", REMOTE, 0x04)).is_empty());
+        assert_eq!(want(&r, &smet("ff3e::1", REMOTE, 0x02)).len(), 1);
+        // Q-in-VNI has no Type 6
+        let q = Ready {
+            inner_vlans: vec![(10, 1)],
+            ..ready()
+        };
+        assert!(want(&q, &smet(G4, REMOTE, 0x02)).is_empty());
+    }
+
+    #[test]
+    fn local_groups_become_type6_and_the_type3_says_proxy() {
+        let groups = BTreeSet::from([
+            Group {
+                source: None,
+                group: G4.parse().unwrap(),
+                flags: 0x02,
+            },
+            Group {
+                source: Some("10.0.0.1".parse().unwrap()),
+                group: "232.1.1.1".parse().unwrap(),
+                flags: 0x04,
+            },
+        ]);
+        let routes = super::local_routes(
+            &snooping(),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &groups,
+        );
+        let t6: Vec<_> = routes
+            .values()
+            .filter(|r| matches!(r.key, EvpnKey::SelectiveMulticast { .. }))
+            .collect();
+        assert_eq!(t6.len(), 2);
+        assert!(t6
+            .iter()
+            .all(|r| r.ext_communities == vec![RT, ENCAP_VXLAN]));
+        assert!(t6.iter().any(|r| r.mcast.unwrap().flags == 0x04
+            && matches!(
+                r.key,
+                EvpnKey::SelectiveMulticast {
+                    source: Some(_),
+                    ..
+                }
+            )));
+        let imet = routes
+            .values()
+            .find(|r| matches!(r.key, EvpnKey::Imet { .. }))
+            .unwrap();
+        assert!(imet
+            .ext_communities
+            .contains(&multicast_flags_ext(true, false)));
+    }
+
+    #[test]
+    fn the_proxy_flags_need_snooping_and_a_single_homed_domain() {
+        let has_ec = |r: &Ready| {
+            super::local_routes(
+                r,
+                &BTreeMap::new(),
+                &BTreeSet::new(),
+                &BTreeSet::new(),
+                &BTreeSet::new(),
+            )
+            .values()
+            .any(|v| {
+                v.ext_communities
+                    .iter()
+                    .any(|c| parse_multicast_flags(*c).is_some())
+            })
+        };
+        assert!(!has_ec(&ready()));
+        assert!(has_ec(&snooping()));
+        assert!(has_ec(&Ready {
+            mld_snooping: true,
+            ..ready()
+        }));
+        // Types 7/8 are #1580: an ES-attached domain does not claim the proxy.
+        assert!(!has_ec(&Ready {
+            es_ports: ready_with_segment().es_ports,
+            ..snooping()
+        }));
+    }
+
+    #[test]
+    fn selective_needs_every_peer_to_proxy_the_snooped_families() {
+        let recv = |routes: Vec<EvpnRoute>| -> HashMap<EvpnKey, EvpnRoute> {
+            routes.into_iter().map(|r| (r.key.clone(), r)).collect()
+        };
+        let both = Ready {
+            mld_snooping: true,
+            ..snooping()
+        };
+        assert!(!selective(&ready(), &recv(vec![])), "no snooping");
+        assert!(selective(&snooping(), &recv(vec![])));
+        assert!(selective(
+            &snooping(),
+            &recv(vec![proxy_imet(REMOTE, true, false)])
+        ));
+        assert!(!selective(
+            &snooping(),
+            &recv(vec![proxy_imet(REMOTE, false, false)])
+        ));
+        // a peer that proxies only IGMP while we snoop MLD too
+        assert!(!selective(
+            &both,
+            &recv(vec![proxy_imet(REMOTE, true, false)])
+        ));
+        assert!(selective(
+            &both,
+            &recv(vec![proxy_imet(REMOTE, true, true)])
+        ));
+        // our own Type-3 and one with another RT do not count
+        assert!(selective(
+            &snooping(),
+            &recv(vec![imet_route(VTEP, RT), imet_route("192.0.2.77", RT + 1)])
+        ));
+    }
+
+    #[tokio::test]
+    async fn groups_install_only_once_every_peer_proxies_and_the_router_port_closes_last() {
+        let driver = Arc::new(Recorder::default());
+        let fdb = Fdb::new("bd1".to_string(), driver.clone(), Duration::ZERO);
+        fdb.set_ready(Some(snooping())).await;
+        assert_eq!(calls(&driver), ["ensure 10100", "router false"]);
+        // a peer without the community: flood, router port permanent
+        fdb.apply_push(EvpnUpdate::Add(proxy_imet(REMOTE, false, false)))
+            .await;
+        fdb.apply_push(EvpnUpdate::Add(smet(G4, REMOTE, 0x02)))
+            .await;
+        let c = calls(&driver);
+        assert_eq!(c.last().unwrap(), "router true", "{c:?}");
+        assert!(!c.iter().any(|c| c.starts_with("mdb+")), "{c:?}");
+        // the peer starts to proxy: entries first, router port last
+        fdb.apply_push(EvpnUpdate::Add(proxy_imet(REMOTE, true, false)))
+            .await;
+        assert_eq!(
+            calls(&driver),
+            [
+                "flood+ 192.0.2.9",
+                "mdb+ 239.1.1.1 192.0.2.9",
+                "router false"
+            ][1..]
+        );
+        // it stops again: router port first, then the entries come out
+        fdb.apply_push(EvpnUpdate::Add(proxy_imet(REMOTE, false, false)))
+            .await;
+        assert_eq!(calls(&driver), ["router true", "mdb- 239.1.1.1 192.0.2.9"]);
+        // withdrawn while flooding: nothing to remove
+        fdb.apply_push(EvpnUpdate::Remove(smet(G4, REMOTE, 0x02).key))
+            .await;
+        assert!(calls(&driver).iter().all(|c| !c.starts_with("mdb")));
+    }
+
+    #[tokio::test]
+    async fn a_kernel_without_vxlan_mdb_falls_back_to_flooding() {
+        let driver = Arc::new(Recorder::default());
+        driver.5.store(true, std::sync::atomic::Ordering::Relaxed);
+        let fdb = Fdb::new("bd1".to_string(), driver.clone(), Duration::ZERO);
+        fdb.set_ready(Some(snooping())).await;
+        calls(&driver);
+        fdb.apply_push(EvpnUpdate::Add(proxy_imet(REMOTE, true, false)))
+            .await;
+        calls(&driver);
+        fdb.apply_push(EvpnUpdate::Add(smet(G4, REMOTE, 0x02)))
+            .await;
+        let c = calls(&driver);
+        // refused: the router port ends open, nothing is installed
+        assert_eq!(c.last().unwrap(), "router true", "{c:?}");
+        // and it stays flooding on the next tick
+        fdb.refresh_local().await;
+        assert!(!calls(&driver).iter().any(|c| c == "router false"));
+    }
+
+    #[tokio::test]
+    async fn the_local_mdb_is_originated_and_withdrawn() {
+        let driver = Arc::new(Recorder::default());
+        let fdb = Fdb::new("bd1".to_string(), driver.clone(), Duration::ZERO);
+        fdb.set_ready(Some(snooping())).await;
+        let rx = fdb.subscribe();
+        let t6 = |rx: &watch::Receiver<EvpnTarget>| {
+            rx.borrow()
+                .routes
+                .keys()
+                .filter(|k| matches!(k, EvpnKey::SelectiveMulticast { .. }))
+                .count()
+        };
+        assert_eq!(t6(&rx), 0);
+        driver.4.lock().unwrap().insert(Group {
+            source: None,
+            group: G4.parse().unwrap(),
+            flags: 0x02,
+        });
+        fdb.refresh_local().await;
+        assert_eq!(t6(&rx), 1);
+        driver.4.lock().unwrap().clear();
+        fdb.refresh_local().await;
+        assert_eq!(t6(&rx), 0);
     }
 }
