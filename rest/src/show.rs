@@ -14,7 +14,7 @@ use nos_proto::{
     Config, EvpnRouteSummary, FdbEvent, FdbRequest, FdbTable, FlowspecRouteSummary,
     FlowspecRuleStatus, InterfaceEvent, InterfaceRequest, InterfaceStatus, LacpEvent, LacpRequest,
     LldpEvent, LldpLinkStats, LldpNeighbor, LldpRequest, LogEntry, LogEvent, LogLevel, LogRequest,
-    LsaSummary, NeighborSummary, OspfEvent, OspfRequest, Ospfv3Event, Ospfv3LsaSummary,
+    LsaSummary, MdbView, NeighborSummary, OspfEvent, OspfRequest, Ospfv3Event, Ospfv3LsaSummary,
     Ospfv3NeighborSummary, Ospfv3Request, PeerSummary, PortAggregateLacpSummary,
     PortAggregateStatus, PrefixRoutes, RadvEvent, RadvLinkAdvertisement, RadvLinkStats,
     RadvRequest, ReflectorView, RibEvent, RibRequest, RibSummary, RouteFilter, RouteSourceKind,
@@ -248,6 +248,45 @@ pub async fn interface(
         InterfaceEvent::NotFound => Err(ApiError::NotFound(format!("no interface '{name}'"))),
         other => Err(unexpected("nos-interfaced", &other)),
     }
+}
+
+async fn mdb_of(d: &Daemons, domain: String) -> ApiResult<MdbView> {
+    match d
+        .service(
+            ServiceRef::Interfaces,
+            InterfaceRequest::GetMdb {
+                domain: domain.clone(),
+            },
+        )
+        .await?
+    {
+        InterfaceEvent::Mdb(v) => Ok(v),
+        InterfaceEvent::NotFound => Err(ApiError::NotFound(format!(
+            "no broadcast domain '{domain}'"
+        ))),
+        other => Err(unexpected("nos-interfaced", &other)),
+    }
+}
+
+#[utoipa::path(get, path = "/v1/multicast-snooping", tag = "show", summary = "Multicast groups learned by every broadcast domain with IGMP or MLD snooping on (config order)", responses((status = 200, body = Vec<MdbView>), (status = 503, body = ErrorBody, description = "a daemon this query needs is not running")))]
+pub async fn multicast_snooping(State(d): State<Daemons>) -> ApiResult<Json<Vec<MdbView>>> {
+    let domains = d.running_config().await?.broadcast_domains;
+    let mut out = Vec::new();
+    for b in domains
+        .into_iter()
+        .filter(|b| b.igmp_snooping || b.mld_snooping)
+    {
+        out.push(mdb_of(&d, b.name).await?);
+    }
+    Ok(Json(out))
+}
+
+#[utoipa::path(get, path = "/v1/multicast-snooping/{domain}", tag = "show", summary = "Multicast groups, listening ports and router ports of one broadcast domain's bridge", params(("domain" = String, Path, description = "broadcast domain name")), responses((status = 200, body = MdbView), (status = 404, body = ErrorBody), (status = 503, body = ErrorBody, description = "a daemon this query needs is not running")))]
+pub async fn multicast_snooping_domain(
+    State(d): State<Daemons>,
+    Path(domain): Path<String>,
+) -> ApiResult<Json<MdbView>> {
+    Ok(Json(mdb_of(&d, domain).await?))
 }
 
 #[utoipa::path(get, path = "/v1/port-aggregates", tag = "show", summary = "Every port aggregate", responses((status = 200, body = Vec<PortAggregateStatus>), (status = 503, body = ErrorBody, description = "a daemon this query needs is not running")))]

@@ -68,6 +68,28 @@ pub async fn get_interface(
     }
 }
 
+/// Fetches what one broadcast domain's bridge learned (#1577). `Ok(None)`
+/// means no such domain is configured.
+pub async fn get_mdb(
+    interface_socket: &Path,
+    domain: &str,
+) -> Result<Option<nos_proto::MdbView>, InterfaceClientError> {
+    match ask(
+        interface_socket,
+        InterfaceRequest::GetMdb {
+            domain: domain.to_string(),
+        },
+    )
+    .await?
+    {
+        InterfaceEvent::Mdb(v) => Ok(Some(v)),
+        InterfaceEvent::NotFound => Ok(None),
+        _ => Err(InterfaceClientError::Daemon(
+            "unexpected event in reply to GetMdb".to_string(),
+        )),
+    }
+}
+
 /// Fetches every configured port aggregate's reconciled status.
 pub async fn get_port_aggregates(
     interface_socket: &Path,

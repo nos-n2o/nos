@@ -95,3 +95,34 @@ async fn get_interface_returns_none_on_not_found() {
 
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn get_mdb_returns_the_view_none_on_not_found_and_errs_otherwise() {
+    use nos_cli::interface_client::get_mdb;
+    let view = nos_proto::MdbView {
+        domain: "bd1".into(),
+        bridge: Some("br1".into()),
+        snooping: true,
+        router_ports: vec![],
+        groups: vec![],
+        truncated: false,
+    };
+    for (reply, want) in [
+        (InterfaceEvent::Mdb(view.clone()), Some(Some(view))),
+        (InterfaceEvent::NotFound, Some(None)),
+        (InterfaceEvent::Interfaces(vec![]), None),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("interface.sock");
+        let listener = shared().identity("interfaced", "").listen(&path).unwrap();
+        let server = tokio::spawn(serve_once(
+            listener,
+            InterfaceRequest::GetMdb {
+                domain: "bd1".into(),
+            },
+            reply,
+        ));
+        assert_eq!(get_mdb(&path, "bd1").await.ok(), want);
+        server.await.unwrap();
+    }
+}

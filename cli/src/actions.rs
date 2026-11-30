@@ -403,6 +403,7 @@ async fn handle_text_action(
         | Resolved::ShowRouteTables
         | Resolved::ShowRouteSummary { .. }
         | Resolved::ShowFdb { .. }
+        | Resolved::ShowMulticastSnooping { .. }
         | Resolved::ShowInterface { .. }
         | Resolved::ShowInterfaceBrief
         | Resolved::ShowPortAggregate { .. }
@@ -488,6 +489,10 @@ async fn run_query(action: Resolved, mode: Mode, socket: &Path, watchdog_socket:
         }
         Resolved::ShowFdb { domain, mac } => {
             show_fdb(socket, watchdog_socket, domain.as_deref(), mac.as_deref()).await;
+            Outcome::Continue(mode)
+        }
+        Resolved::ShowMulticastSnooping { domain } => {
+            show_multicast_snooping(socket, watchdog_socket, domain.as_deref()).await;
             Outcome::Continue(mode)
         }
         Resolved::ShowInterfaceBrief => {
@@ -1078,6 +1083,56 @@ async fn show_interface(watchdog_socket: &Path, name: Option<&str>) {
             Ok(None) => eprintln!("{}", format::not_found("interface", name)),
             Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
         },
+    }
+}
+
+/// `show multicast-snooping [<domain>]` (#1577): one domain, or every domain
+/// with IGMP or MLD snooping on (config order). A domain that fails is
+/// reported on stderr and skipped.
+async fn show_multicast_snooping(
+    config_socket: &Path,
+    watchdog_socket: &Path,
+    domain: Option<&str>,
+) {
+    let domains: Vec<String> = match domain {
+        Some(d) => vec![d.to_string()],
+        None => match client::fetch_running_config(config_socket).await {
+            Ok(cfg) => cfg
+                .broadcast_domains
+                .iter()
+                .filter(|d| d.igmp_snooping || d.mld_snooping)
+                .map(|d| d.name.clone())
+                .collect(),
+            Err(e) => {
+                eprintln!("error: {}", format::sanitize(&e.to_string()));
+                return;
+            }
+        },
+    };
+    let Some(socket) = resolve_service(
+        watchdog_socket,
+        nos_proto::ServiceRef::Interfaces,
+        "nos-interfaced",
+    )
+    .await
+    else {
+        return;
+    };
+    let mut views = Vec::new();
+    for d in &domains {
+        match interface_client::get_mdb(&socket, d).await {
+            Ok(Some(v)) => views.push(v),
+            Ok(None) => eprintln!("{}", format::not_found("broadcast domain", d)),
+            Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
+        }
+    }
+    if views.is_empty() && domain.is_none() {
+        println!(
+            "{}",
+            format::none(None, "broadcast domains with snooping on")
+        );
+    } else {
+        println!("{}", format::render_mdb(&views));
     }
 }
 

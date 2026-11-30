@@ -14,9 +14,10 @@ use futures::{SinkExt, StreamExt};
 use nos_config::{Config, ConfigStore, ListenAddr};
 use nos_pki::testing::shared;
 use nos_proto::{
-    BfdEvent, BfdRequest, BgpEvent, BgpInstance, BgpRequest, IpcCodec, LogEntry, LogEvent,
-    LogLevel, LogRequest, PrefixRoutes, RibEvent, RibRequest, RouteEntry, RouteFilter,
-    RouteSourceKind, ServiceRef, User, WatchdogEvent, WatchdogRequest, INVALID_CREDENTIALS,
+    BfdEvent, BfdRequest, BgpEvent, BgpInstance, BgpRequest, InterfaceEvent, InterfaceRequest,
+    IpcCodec, LogEntry, LogEvent, LogLevel, LogRequest, PrefixRoutes, RibEvent, RibRequest,
+    RouteEntry, RouteFilter, RouteSourceKind, ServiceRef, User, WatchdogEvent, WatchdogRequest,
+    INVALID_CREDENTIALS,
 };
 use nos_rest::auth::PeerUser;
 use nos_rest::{api, ipc::Daemons};
@@ -115,6 +116,13 @@ async fn fixture_with(services: Vec<(ServiceRef, PathBuf)>, config_file: Option<
         routing_tables: ["rt1", "rt2"]
             .map(|name| nos_proto::RoutingTable {
                 name: name.into(),
+                ..Default::default()
+            })
+            .into(),
+        broadcast_domains: [("bd1", true), ("bd2", false)]
+            .map(|(name, snoop)| nos_proto::BroadcastDomain {
+                name: name.into(),
+                igmp_snooping: snoop,
                 ..Default::default()
             })
             .into(),
@@ -1072,6 +1080,65 @@ async fn show_bfd_sessions_filters_by_peer_and_rejects_a_bad_one() {
     let none = fixture(vec![]).await;
     assert_eq!(
         send(&none.app, Method::GET, "/v1/bfd/sessions", None)
+            .await
+            .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+}
+
+#[tokio::test]
+async fn show_multicast_snooping_serves_one_and_the_snooping_domains() {
+    let dir = tempfile::tempdir().unwrap();
+    let ifd = dir.path().join("interfaced.sock");
+    serve(
+        &ifd,
+        ("interfaced", ""),
+        |req: InterfaceRequest| match req {
+            InterfaceRequest::GetMdb { domain } if domain == "nope" => InterfaceEvent::NotFound,
+            InterfaceRequest::GetMdb { domain } => InterfaceEvent::Mdb(nos_proto::MdbView {
+                domain,
+                bridge: Some("br1".into()),
+                snooping: true,
+                router_ports: vec!["eth1".into()],
+                groups: vec![nos_proto::MdbGroup {
+                    group: "239.1.2.3".parse().unwrap(),
+                    vid: None,
+                    ports: vec![nos_proto::MdbPort {
+                        port: "eth1".into(),
+                        permanent: false,
+                        mode: Some(nos_proto::MdbMode::Include),
+                        sources: vec!["10.0.0.1".parse().unwrap()],
+                        expires_secs: Some(250),
+                    }],
+                }],
+                truncated: false,
+            }),
+            _ => panic!("only GetMdb is asked"),
+        },
+    );
+    let f = fixture(vec![(ServiceRef::Interfaces, ifd)]).await;
+
+    let (s, v) = send(&f.app, Method::GET, "/v1/multicast-snooping/bd1", None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["groups"][0]["group"], "239.1.2.3");
+    assert_eq!(v["groups"][0]["ports"][0]["mode"], "include");
+    assert_eq!(v["router_ports"][0], "eth1");
+    assert_eq!(
+        send(&f.app, Method::GET, "/v1/multicast-snooping/nope", None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    // Only `bd1` has snooping on.
+    let (s, v) = send(&f.app, Method::GET, "/v1/multicast-snooping", None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v.as_array().unwrap().len(), 1);
+    assert_eq!(v[0]["domain"], "bd1");
+
+    // No nos-interfaced registered with the broker: 503.
+    let none = fixture(vec![]).await;
+    assert_eq!(
+        send(&none.app, Method::GET, "/v1/multicast-snooping/bd1", None)
             .await
             .0,
         StatusCode::SERVICE_UNAVAILABLE

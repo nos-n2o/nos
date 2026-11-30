@@ -42,6 +42,10 @@ pub enum Command {
         domain: Option<String>,
         mac: Option<String>,
     },
+    /// `show multicast-snooping [<domain>]` — the groups a bridge learned (#1577).
+    ShowMulticastSnooping {
+        domain: Option<String>,
+    },
     /// `show interface` (every interface) or `show interface <name>` (one).
     ShowInterface {
         name: Option<String>,
@@ -1209,6 +1213,18 @@ mod tests {
         assert_eq!(
             Command::parse("clear aaa user"),
             Command::Unknown("clear aaa user".to_string())
+        );
+    }
+
+    #[test]
+    fn show_multicast_snooping_forms() {
+        let m = |d: Option<&str>| Command::ShowMulticastSnooping {
+            domain: d.map(str::to_string),
+        };
+        assert_eq!(Command::parse("show multicast-snooping"), m(None));
+        assert_eq!(
+            Command::parse("show multicast-snooping bd1"),
+            m(Some("bd1"))
         );
     }
 
