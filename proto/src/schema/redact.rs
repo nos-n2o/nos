@@ -342,6 +342,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "full-Config redaction per role, over a minute under the interpreter"
+    )]
     fn each_role_sees_exactly_its_secrets() {
         let cfg = fixture();
         for role in Role::ALL {

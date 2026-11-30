@@ -323,6 +323,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "full-Config redaction walk, ~9 min under the interpreter"
+    )]
     fn redact_at_masks_what_redacted_masks_at_every_path() {
         use serde_json::json;
         let mut c = cfg(vec![key("k", "hunter2"), key("o", "ospfpw")]);

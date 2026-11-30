@@ -335,6 +335,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "renders the whole YANG schema, over a minute under the interpreter"
+    )]
     fn renders_deterministically_with_expected_shapes() {
         let a = render(&|t| format!("{t:?}"));
         assert_eq!(a, render(&|t| format!("{t:?}")));

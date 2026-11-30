@@ -363,6 +363,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "full-Config merges, ~22 s under the interpreter")]
     fn reorder_rules() {
         let (a, b, c) = (pg("a", false), pg("b", false), pg("c", false));
         let with = |g: &[BgpPeerGroup], h: &str| cfg(h, vec![inst("r1", g)]);
