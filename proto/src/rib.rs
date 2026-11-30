@@ -911,6 +911,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "large chunked RIB full, ~25 s under the interpreter")]
     fn a_large_full_becomes_parts_closed_by_a_full_in_order() {
         let all = routes(5000);
         let f = BgpRouteUpdate::frames(vec![BgpRouteUpdate::Full(all.clone())]);

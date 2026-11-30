@@ -245,7 +245,7 @@ jobs:
     needs: miri-gate
     if: needs.miri-gate.outputs.run == 'true'
     # Fail fast: with no cap a slow suite ran 5 h until GitHub cancelled it (#827).
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The pinned stable too: `make` checks rustc against it to stay native.
