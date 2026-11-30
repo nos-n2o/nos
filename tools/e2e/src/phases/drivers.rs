@@ -4173,8 +4173,8 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
     ];
     mstp_provision_with(b, 1, &edits).await?;
     b.wait_new(IN_PLACE, in_place, 20).await?;
-    // 8192 is `2000` in a bridge id.
-    mst_wait(b, 2, 30, |i| i.bridge_id.starts_with("2000.")).await?;
+    // 8192 plus the MSTID 2 as extension is `2002` in a bridge id (#1676).
+    mst_wait(b, 2, 30, |i| i.bridge_id.starts_with("2002.")).await?;
     mst_wait(b, 1, 30, |i| {
         i.ports
             .iter()

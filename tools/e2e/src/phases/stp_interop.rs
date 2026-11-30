@@ -115,21 +115,14 @@ fn port_row(v: &Value, port: &str) -> Option<(String, String)> {
     Some((row["role"].as_str()?.into(), row["state"].as_str()?.into()))
 }
 
-/// A bridge id in either notation, comparable: its priority (first hex
-/// digit, the settable 4 bits) and MAC. mstpd prints an MSTI's bridge id with
-/// the MSTID in the 12-bit system id extension (`1.002.MAC`, as 802.1Q puts it
-/// on the wire); NOS's REST shows the MSTI ids without it (`1000.mac`), so the
-/// extension is not compared.
+/// A bridge id in either notation, comparable in full: priority, the MSTID in
+/// the 12-bit system id extension and MAC. mstpd prints `1.002.MAC`, NOS
+/// `1002.mac` (#1676); both reduce to their hex digits.
 fn norm_id(id: &str) -> String {
-    let hex: String = id
-        .chars()
+    id.chars()
         .filter(char::is_ascii_hexdigit)
         .collect::<String>()
-        .to_lowercase();
-    match hex.len().checked_sub(12) {
-        Some(n) if n > 0 => format!("{}{}", &hex[..1], &hex[n..]),
-        _ => hex,
-    }
+        .to_lowercase()
 }
 
 /// mstpd's `(port, role, state)` rows for `mstid` (0 = the CIST).
@@ -572,11 +565,15 @@ mod tests {
 
     #[test]
     fn bridge_ids_compare_across_notations() {
-        assert_eq!(norm_id("8.000.BE:12:23:A9:9E:B5"), "8be1223a99eb5");
-        assert_eq!(norm_id("8000.be:12:23:a9:9e:b5"), "8be1223a99eb5");
+        assert_eq!(norm_id("8.000.BE:12:23:A9:9E:B5"), "8000be1223a99eb5");
+        assert_eq!(norm_id("8000.be:12:23:a9:9e:b5"), "8000be1223a99eb5");
         assert_eq!(
             norm_id("1.002.BE:12:23:A9:9E:B5"),
-            norm_id("1000.be:12:23:a9:9e:b5")
+            norm_id("1002.be:12:23:a9:9e:b5")
+        );
+        assert_ne!(
+            norm_id("1.002.BE:12:23:A9:9E:B5"),
+            norm_id("1001.be:12:23:a9:9e:b5")
         );
     }
 }
