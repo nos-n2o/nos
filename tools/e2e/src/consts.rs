@@ -666,7 +666,7 @@ pub const OSPFV3_ECMP_LOOPBACK_ADDRESS: &str = "2001:db8:9::1/128";
 pub const OSPFV3_VLAN_LOOPBACK_ADDRESS_B: &str = "2001:db8:b::1/128";
 pub const OSPFV3_VLAN_TAGS: [u16; 2] = [10, 20];
 /// router-a's cost on VLAN 10 / 20 profiles, then VLAN 10's raised cost that
-/// moves the next hop to VLAN 20. `eth0.0`/eth1.0 (profile `OSPFV3_PROFILE`,
+/// moves the next hop to VLAN 20. `eth0.0` and the bridge (profile `OSPFV3_PROFILE`,
 /// default cost 1) is raised to `OSPFV3_VLAN_OTHER_COST` for the phase so
 /// those paths never win.
 pub const OSPFV3_VLAN_COSTS: [u16; 2] = [1, 2];

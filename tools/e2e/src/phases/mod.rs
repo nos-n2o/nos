@@ -410,7 +410,6 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "vpn-dataplane",
             "vpn-v6",
             "vpn-multipath",
-            "vpn-multipath",
             "evpn-fdb",
             "evpn-qinvni",
             "evpn-mcast-nlri",
