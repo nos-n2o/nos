@@ -8830,7 +8830,9 @@ async fn ospfv3_bridge_mtu(w: &mut World) -> anyhow::Result<()> {
     log("bridge segment: ospfv3 on the broadcast domain at mtu 1500");
     a.provision_flags(&fa(&[])).await?;
     b.provision_flags(&fb(&[])).await?;
-    a.wait(&full).await?;
+    // A bridge built from nothing (`ospfv3` starts a fresh lab) can miss the
+    // first 10 s reconcile tick, and the 40 s wait timer follows: over 60 s.
+    a.wait_new(&full, 0, 90).await?;
     let (before, rejects) = (a.count(&full), a.count(&reject));
     log("eth0 mtu 1400 on router-a only: the bridge follows its port");
     a.provision_flags(&fa(&["--mtu", "1400"])).await?;
@@ -8859,8 +8861,8 @@ async fn ospfv3_bridge_mtu(w: &mut World) -> anyhow::Result<()> {
     // The bridge MTU reaches each daemon a resync or two apart, and every
     // change restarts the link into Waiting: leave only once no link
     // restarts for longer than the 40s wait.
-    // `ospfv3-dr` expects to bring the bridge up itself: detach OSPFv3 from
-    // the domain again and let both routers drop the links.
+    // The phases after this one expect no OSPFv3 on the bridge: detach it
+    // from the domain again and let both routers drop the links.
     let leave = strings(&[
         "--broadcast-domain",
         BD,
