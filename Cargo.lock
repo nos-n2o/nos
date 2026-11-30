@@ -1962,6 +1962,7 @@ dependencies = [
  "netlink-sys",
  "nos-daemon",
  "nos-log-client",
+ "nos-mdb",
  "nos-nexthop",
  "nos-pki",
  "nos-proto",

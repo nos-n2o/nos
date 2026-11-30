@@ -9140,6 +9140,228 @@ async fn dataplane_ce(w: &World, bond_opts: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `evpn-mcast` (#1579): EVPN IGMP proxy (RFC 9251 Type 6) between two `nos`
+/// PEs with snooping on, no Ethernet Segment (an ES-attached domain does not
+/// claim the proxy until Types 7/8, #1580). A host behind router-b joins a
+/// group (a hand-built IGMPv2 report); router-b originates a Type 6 and both
+/// Type-3s carry the Multicast Flags community, so router-a installs a VXLAN
+/// MDB entry toward router-b only (`bridge mdb show dev vx<vni>` read back)
+/// and takes `vx<vni>` off the permanent router port. A sender behind
+/// router-a reaches the listener. The leave withdraws everything; router-b
+/// turning snooping off drops its community, so router-a goes back to
+/// flooding (router port permanent, read back from the kernel).
+/// Needs Linux >= 6.5 (VXLAN MDB) on the host kernel.
+pub async fn evpn_mcast(w: &mut World) -> anyhow::Result<()> {
+    const GROUP: &str = "239.1.2.3";
+    let vxlan = format!("vx{EVPN_VNI}");
+    w.start(A, Some(evpn_pe_flags(A, EVPN_DP_RD_A)), &[])
+        .await?;
+    w.start(B, Some(evpn_pe_flags(B, EVPN_DP_RD_B)), &[])
+        .await?;
+    let (a, b) = (w.a()?, w.b()?);
+    a.established().await?;
+    b.established().await?;
+    w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
+    w.dock
+        .ensure_image(
+            PYTHON_HELPER_IMAGE,
+            "FROM debian:trixie-slim\n\
+            RUN apt-get update && apt-get install -y --no-install-recommends python3-minimal \\\n \
+            && rm -rf /var/lib/apt/lists/*\n",
+        )
+        .await?;
+    w.dock
+        .ensure_image(
+            HOST_IMAGE,
+            "FROM debian:trixie-slim\n\
+             RUN apt-get update && apt-get install -y --no-install-recommends \\\n \
+             iproute2 iputils-ping iputils-arping tcpdump && rm -rf /var/lib/apt/lists/*\n",
+        )
+        .await?;
+    for router in ["router-a", "router-b"] {
+        w.dock
+            .in_netns(
+                NETNS_HELPER_IMAGE,
+                router,
+                &["sh", "-c", "echo 1 > /proc/sys/net/ipv4/udp_l3mdev_accept"],
+            )
+            .await?;
+    }
+    log("a sender behind router-a and a listener behind router-b, one docker network each");
+    for (net, router, host) in [(NET_MS, "router-a", MS_HOST), (NET_ML, "router-b", ML_HOST)] {
+        if !w.dock.network_exists(net).await {
+            w.dock.network_create(net, &[], false).await?;
+        }
+        w.dock.network_connect(net, router).await;
+        w.dock.start_host(host, HOST_IMAGE, net).await?;
+    }
+    let snooping = |id: Id, rd: &str, on: bool| {
+        let mut f = evpn_pe_flags(id, rd);
+        f.extend(bond_flags("bond2", false, "eth1"));
+        f.extend(strings(&[
+            "--igmp-snooping",
+            if on { "true" } else { "false" },
+            "--multicast-querier",
+            if on { "true" } else { "false" },
+        ]));
+        f
+    };
+    let router_port = |router: bool| {
+        format!(
+            "vxlan multicast router port set domain={EVPN_DOMAIN} vxlan={vxlan} router={router}"
+        )
+    };
+    let base_closed = a.count(&router_port(false));
+    a.provision_flags(&snooping(A, EVPN_DP_RD_A, true)).await?;
+    b.provision_flags(&snooping(B, EVPN_DP_RD_B, true)).await?;
+    for r in [a, b] {
+        r.wait(&format!(
+            "vxlan device ready domain={EVPN_DOMAIN} vni={EVPN_VNI} vxlan={vxlan}"
+        ))
+        .await?;
+    }
+    log("both Type-3s carry the Multicast Flags community: router-a stops treating vx as a router port");
+    a.wait_new(&router_port(false), base_closed, 60).await?;
+    let evpn = a
+        .rest_expect(Method::GET, "/v1/bgp/evpn", None, 200)
+        .await?;
+    if !evpn.contains("mcast-flags:igmp-proxy") {
+        bail!("router-a's show bgp evpn lacks router-b's mcast-flags:igmp-proxy: {evpn}");
+    }
+    let kernel = |router: &'static str, cmd: &'static [&'static str]| {
+        let dock = &w.dock;
+        async move { dock.in_netns(NETNS_HELPER_IMAGE, router, cmd).await }
+    };
+    let link = kernel(
+        "router-a",
+        &["bridge", "-d", "link", "show", "dev", "vx10100"],
+    )
+    .await?;
+    if !link.contains("mcast_router 1") {
+        bail!("router-a's {vxlan} is not an ordinary multicast port: {link}");
+    }
+
+    log(format!(
+        "the listener joins {GROUP}: router-b originates a Type 6, router-a installs {IP_B} only"
+    ));
+    let report = |action: &'static str| {
+        let dock = &w.dock;
+        async move {
+            dock.in_netns(
+                PYTHON_HELPER_IMAGE,
+                ML_HOST,
+                &[
+                    "python3",
+                    "-c",
+                    include_str!("igmp_report.py"),
+                    "igmp",
+                    action,
+                    GROUP,
+                    "eth0",
+                ],
+            )
+            .await
+        }
+    };
+    report("join").await?;
+    b.wait(&format!(
+        "local mdb group originated domain={EVPN_DOMAIN} group={GROUP}"
+    ))
+    .await?;
+    a.wait(&format!(
+        "remote mdb installed domain={EVPN_DOMAIN} group={GROUP} vtep={IP_B}"
+    ))
+    .await?;
+    let evpn = a
+        .rest_expect(Method::GET, "/v1/bgp/evpn", None, 200)
+        .await?;
+    if !evpn.contains("\"route_type\":6") || !evpn.contains(GROUP) {
+        bail!("router-a's show bgp evpn lacks the Type 6 for {GROUP}: {evpn}");
+    }
+    let mdb = kernel(
+        "router-a",
+        &["bridge", "-d", "mdb", "show", "dev", "vx10100"],
+    )
+    .await?;
+    // The helper's iproute2 (6.1) does not print the entry's `dst`: the VTEP
+    // is the `remote mdb installed` line above and `nos-mdb`'s pinned bytes.
+    if !mdb.lines().any(|l| l.contains(&format!("grp {GROUP} "))) {
+        bail!("router-a's VXLAN MDB has no {GROUP} entry: {mdb}");
+    }
+
+    log("a stream from the sender reaches the listener across the VXLAN");
+    host_sh(
+        w,
+        ML_HOST,
+        "rm -f /tmp/m; timeout 15 tcpdump -l -n -Q in -i eth0 udp port 5000 >/tmp/m 2>&1 & sleep 2",
+    )
+    .await?;
+    let send = "import socket;s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);\
+                [s.sendto(b'x'*20,('239.1.2.3',5000)) for _ in range(5)]";
+    host_sh(w, MS_HOST, "ip route replace 224.0.0.0/4 dev eth0").await?;
+    w.dock
+        .in_netns(PYTHON_HELPER_IMAGE, MS_HOST, &["python3", "-c", send])
+        .await?;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let seen = host_sh(
+        w,
+        ML_HOST,
+        "grep -c 'IP .* > 239.1.2.3.5000' /tmp/m || true",
+    )
+    .await?;
+    if seen.trim() != "5" {
+        bail!(
+            "the listener saw {} of the 5 datagrams for {GROUP}; capture:\n{}",
+            seen.trim(),
+            host_sh(w, ML_HOST, "cat /tmp/m").await?
+        );
+    }
+
+    log("the leave withdraws the Type 6 and the VXLAN MDB entry");
+    report("leave").await?;
+    b.wait(&format!(
+        "local mdb group withdrawn domain={EVPN_DOMAIN} group={GROUP}"
+    ))
+    .await?;
+    a.wait(&format!(
+        "remote mdb removed domain={EVPN_DOMAIN} group={GROUP} vtep={IP_B}"
+    ))
+    .await?;
+    let mdb = kernel(
+        "router-a",
+        &["bridge", "-d", "mdb", "show", "dev", "vx10100"],
+    )
+    .await?;
+    if mdb.contains(GROUP) {
+        bail!("router-a's VXLAN MDB still lists {GROUP}: {mdb}");
+    }
+
+    log("router-b stops proxying: router-a floods again (vx is a permanent router port)");
+    let base = a.count(&router_port(true));
+    b.provision_flags(&snooping(B, EVPN_DP_RD_B, false)).await?;
+    a.wait_new(&router_port(true), base, 60).await?;
+    let link = kernel(
+        "router-a",
+        &["bridge", "-d", "link", "show", "dev", "vx10100"],
+    )
+    .await?;
+    if !link.contains("mcast_router 2") {
+        bail!("router-a's {vxlan} is not a permanent router port while flooding: {link}");
+    }
+    let base = a.count(&router_port(false));
+    b.provision_flags(&snooping(B, EVPN_DP_RD_B, true)).await?;
+    a.wait_new(&router_port(false), base, 60).await?;
+
+    for host in [MS_HOST, ML_HOST] {
+        w.dock.container_remove(host).await;
+    }
+    for (net, router) in [(NET_MS, "router-a"), (NET_ML, "router-b")] {
+        w.dock.network_disconnect(net, router).await;
+        w.dock.network_remove(net).await;
+    }
+    Ok(())
+}
+
 /// Removes the CE, the host and their networks.
 async fn dataplane_teardown(w: &World) -> anyhow::Result<()> {
     for host in [CE_HOST, H_HOST] {

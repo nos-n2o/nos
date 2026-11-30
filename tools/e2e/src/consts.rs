@@ -295,6 +295,11 @@ pub const H_HOST: &str = "e2e-h";
 pub const CE_IP: &str = "192.168.10.10";
 pub const H_IP: &str = "192.168.10.20";
 pub const ESI_MAC: &str = "02:00:00:00:00:0e";
+/// `evpn-mcast`: a sender behind router-a and a listener behind router-b, one docker network each.
+pub const NET_MS: &str = "nos-verify-net-ms";
+pub const NET_ML: &str = "nos-verify-net-ml";
+pub const MS_HOST: &str = "e2e-ms";
+pub const ML_HOST: &str = "e2e-ml";
 /// `evpn-l3`: each PE's IP-VRF (`L3_TABLE`, one shared Route Target, its own
 /// RD) with a host on its own docker network behind it. The subnets differ
 /// (RFC 2544 benchmarking blocks, so no other docker network on the host

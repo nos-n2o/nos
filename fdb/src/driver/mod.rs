@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
 use async_trait::async_trait;
+use nos_mdb::{Dump, GroupMode};
 use thiserror::Error;
 use tokio::sync::mpsc;
 
@@ -13,6 +14,90 @@ pub use linux::LinuxFdbDriver;
 pub use noop::NoopFdbDriver;
 
 pub type Mac = [u8; 6];
+
+/// One multicast membership a local bridge port has, as RFC 9251 Type 6
+/// carries it: `source` is `None` for a `(*,G)`, `flags` is the route's
+/// Flags octet (`evpn_id::mcast_flags`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Group {
+    pub source: Option<IpAddr>,
+    pub group: IpAddr,
+    pub flags: u8,
+}
+
+/// Whether `g` is a link-local group (`224.0.0.0/24`, `ff02::/16` and the other
+/// link-local scopes): flooded, never snooped, never worth a Type 6.
+fn is_link_local_group(g: IpAddr) -> bool {
+    match g {
+        IpAddr::V4(a) => a.octets()[..3] == [224, 0, 0],
+        IpAddr::V6(a) => a.octets()[0] == 0xff && a.octets()[1] & 0x0f <= 2,
+    }
+}
+
+/// The Type 6 memberships of bridge `bridge` in `dump`: what its local ports
+/// (not `vxlan`, not the bridge itself) listen to (RFC 9251 §9.1).
+/// `IGMPv2`/`MLDv1` rows are `(*,G)`; with `IGMPv3`/`MLDv2` an exclude row is a
+/// `(*,G)` with the IE flag and an include row one `(S,G)` per source.
+#[must_use]
+pub fn local_groups(dump: &Dump, bridge: u32, vxlan: Option<u32>) -> BTreeSet<Group> {
+    use nos_proto::evpn_id::mcast_flags::{IE, V1, V2, V3};
+    let rows = || {
+        dump.entries.iter().filter(|e| {
+            e.bridge == bridge
+                && e.port != bridge
+                && Some(e.port) != vxlan
+                && !is_link_local_group(e.group)
+        })
+    };
+    let mut out = BTreeSet::new();
+    for e in rows() {
+        let v6 = e.group.is_ipv6();
+        let (plain, v3) = if v6 { (V1, V2) } else { (V2, V3) };
+        match (e.source, e.mode) {
+            (None, None) => {
+                out.insert(Group {
+                    source: None,
+                    group: e.group,
+                    flags: plain,
+                });
+            }
+            (None, Some(GroupMode::Exclude)) => {
+                out.insert(Group {
+                    source: None,
+                    group: e.group,
+                    flags: v3 | IE,
+                });
+            }
+            (None, Some(GroupMode::Include)) => {
+                for s in &e.sources {
+                    out.insert(Group {
+                        source: Some(s.addr),
+                        group: e.group,
+                        flags: v3,
+                    });
+                }
+            }
+            // The kernel also lists each source of a `(*,G)` row on its own;
+            // only a row with no `(*,G)` of its own (a static `(S,G)`) counts.
+            (Some(s), mode) => {
+                let covered =
+                    rows().any(|o| o.source.is_none() && o.group == e.group && o.port == e.port);
+                if !covered {
+                    out.insert(Group {
+                        source: Some(s),
+                        group: e.group,
+                        flags: if mode == Some(GroupMode::Exclude) {
+                            v3 | IE
+                        } else {
+                            v3
+                        },
+                    });
+                }
+            }
+        }
+    }
+    out
+}
 
 /// UDP port every VXLAN device here uses (RFC 7348's IANA port).
 pub const VXLAN_PORT: u16 = 4789;
@@ -194,6 +279,37 @@ pub trait FdbDriver: Send + Sync {
     async fn set_neigh(&self, bridge: &str, mac: Mac, ip: IpAddr) -> Result<(), DriverError>;
     async fn del_neigh(&self, bridge: &str, mac: Mac, ip: IpAddr) -> Result<(), DriverError>;
 
+    /// The multicast groups the bridge's local ports listen to (`local_groups`,
+    /// RFC 9251 Type 6). `Err` when the kernel has no MDB to read.
+    async fn local_mdb(&self, bridge: &str, vni: u32) -> Result<BTreeSet<Group>, DriverError>;
+
+    /// Sends `(source, group)` of `vx<vni>` to the remote VTEP `vtep` only (a
+    /// VXLAN MDB entry, Linux >= 6.5): the VTEP signalled a listener with a
+    /// Type 6. `Err` when the kernel refuses (no VXLAN MDB): the caller falls
+    /// back to flooding.
+    async fn set_remote_group(
+        &self,
+        vni: u32,
+        source: Option<IpAddr>,
+        group: IpAddr,
+        vtep: IpAddr,
+    ) -> Result<(), DriverError>;
+    async fn del_remote_group(
+        &self,
+        vni: u32,
+        source: Option<IpAddr>,
+        group: IpAddr,
+        vtep: IpAddr,
+    ) -> Result<(), DriverError>;
+
+    /// `vx<vni>` as a permanent multicast-router port (`router`, every
+    /// multicast frame is sent to the core) or as an ordinary one (the bridge
+    /// sends it only the groups with a VXLAN MDB entry).
+    async fn set_vxlan_router_port(&self, vni: u32, router: bool) -> Result<(), DriverError>;
+
+    /// A wake-up on every MDB change; `None` without such a feed.
+    fn watch_mdb(&self) -> Option<mpsc::Receiver<()>>;
+
     /// A wake-up on every kernel neighbour/FDB or link change (the receiver
     /// only signals "look again" — `local_macs`/`port_up` are the source of
     /// truth). `None`
@@ -279,6 +395,105 @@ mod tests {
     use super::*;
 
     const M: Mac = [0, 0x11, 0x22, 0x33, 0x44, 0x55];
+
+    fn row(
+        group: &str,
+        port: u32,
+        mode: Option<GroupMode>,
+        source: Option<&str>,
+        srcs: &[&str],
+    ) -> nos_mdb::PortEntry {
+        nos_mdb::PortEntry {
+            bridge: 2,
+            group: group.parse().unwrap(),
+            vid: 0,
+            port,
+            permanent: false,
+            mode,
+            timer: None,
+            source: source.map(|s| s.parse().unwrap()),
+            sources: srcs
+                .iter()
+                .map(|a| nos_mdb::Source {
+                    addr: a.parse().unwrap(),
+                    timer: None,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn local_groups_follow_the_igmp_version_of_the_row() {
+        use nos_proto::evpn_id::mcast_flags::{IE, V1, V2, V3};
+        let dump = Dump {
+            entries: vec![
+                // IGMPv2 / MLDv1: no mode
+                row("239.1.1.1", 5, None, None, &[]),
+                row("ff3e::1", 5, None, None, &[]),
+                // v3 exclude with sources: one (*,G), the (S,G) rows it implies are skipped
+                row(
+                    "239.1.1.2",
+                    5,
+                    Some(GroupMode::Exclude),
+                    None,
+                    &["10.0.0.9"],
+                ),
+                row(
+                    "239.1.1.2",
+                    5,
+                    Some(GroupMode::Exclude),
+                    Some("10.0.0.9"),
+                    &[],
+                ),
+                // v3 include: one (S,G) per source
+                row(
+                    "232.1.1.3",
+                    5,
+                    Some(GroupMode::Include),
+                    None,
+                    &["10.0.0.1", "10.0.0.2"],
+                ),
+                // MLDv2 exclude
+                row("ff3e::2", 6, Some(GroupMode::Exclude), None, &[]),
+                // not ours: the vxlan port, the bridge itself, another bridge, link-local
+                row("239.9.9.9", 9, None, None, &[]),
+                row("239.9.9.8", 2, None, None, &[]),
+                row("224.0.0.251", 5, None, None, &[]),
+                row("ff02::fb", 5, None, None, &[]),
+                nos_mdb::PortEntry {
+                    bridge: 3,
+                    ..row("239.7.7.7", 5, None, None, &[])
+                },
+            ],
+            ..Dump::default()
+        };
+        let g = local_groups(&dump, 2, Some(9));
+        let has = |src: Option<&str>, grp: &str, flags: u8| {
+            g.contains(&Group {
+                source: src.map(|s| s.parse().unwrap()),
+                group: grp.parse().unwrap(),
+                flags,
+            })
+        };
+        assert!(has(None, "239.1.1.1", V2));
+        assert!(has(None, "ff3e::1", V1));
+        assert!(has(None, "239.1.1.2", V3 | IE));
+        assert!(has(Some("10.0.0.1"), "232.1.1.3", V3));
+        assert!(has(Some("10.0.0.2"), "232.1.1.3", V3));
+        assert!(has(None, "ff3e::2", V2 | IE));
+        assert_eq!(g.len(), 6, "{g:?}");
+    }
+
+    #[test]
+    fn a_static_source_row_with_no_group_row_counts_as_include() {
+        let dump = Dump {
+            entries: vec![row("232.1.1.4", 5, None, Some("10.0.0.4"), &[])],
+            ..Dump::default()
+        };
+        let g = local_groups(&dump, 2, None);
+        assert_eq!(g.len(), 1);
+        assert_eq!(g.first().unwrap().flags, 0x04);
+    }
 
     #[test]
     fn only_dynamic_or_static_entries_on_a_local_port_count() {

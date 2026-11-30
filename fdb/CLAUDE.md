@@ -7,7 +7,6 @@
 | owns the kernel VRF + routes, deletes them on shutdown | owns the kernel VXLAN device + FDB entries, deletes the device on shutdown |
 | `nos-bgpd` pushes learned routes in (`PushBgpRoutes`) | `nos-bgpd` pushes received EVPN routes in (`FdbRequest::PushEvpnRoutes`) |
 | pushes redistributed routes to `nos-bgpd` (`RedistributeRoutes`) | pushes local MACs to `nos-bgpd` (`BgpRequest::RedistributeMacs`) |
-| `show route <table>` | `show fdb <domain>` (`GET /v1/fdb/{domain}`) |
 
 Config is a `BroadcastDomain` (`vni`, `rd`, route targets, `vtep_source`, `redistribute from mac|arp|connected to bgp <instance>`, `neigh_suppress`). The daemon is only *ready* (`fdb::Ready`) when `rd`, `vtep_source`, `mac_redistribute`, the bridge (`nos-interfaced` `GetBroadcastDomain`) and the VTEP address (`GetInterface`) all resolve; until then it idles and the 10s tick retries. A `neigh_suppress` or `irb`-only change is applied in place (`set_ready`), never a rebuild.
 
@@ -18,7 +17,6 @@ Config is a `BroadcastDomain` (`vni`, `rd`, route targets, `vtep_source`, `redis
 - Every remote FDB entry must name its underlay (`via`/`NDA_IFINDEX`, the `underlay` map).
 - Flood list = one all-zero-MAC entry per remote VTEP, which needs `NLM_F_APPEND`; `NeighbourAddRequest` hardcodes its flags, so every FDB write is a raw `Handle::request`.
 - Remote MAC: `NTF_SELF|NTF_MASTER|NTF_EXT_LEARNED`, permanent. Bridge-port learning is **off** on `vx<vni>` (`IFLA_BRPORT_LEARNING`, #173).
-- `bridge fdb add` defaults to *permanent*: pin a test MAC with `static`.
 - Segment pin: `NUD_NOARP` + nested (`NLA_F_NESTED`) `NDA_FDB_EXT_ATTRS { NFEA_ACTIVITY_NOTIFY }`, not `extern_learn`.
 - Single-active block: STP state **disabled** via `RTM_SETLINK` + `IFLA_PROTINFO`. *Blocking* and the `RTM_NEWLINK` slave-data path silently do nothing.
 - A forward-facing FDB entry must be **deleted before it changes form** (nexthop group vs plain): the kernel keeps the old form on `replace`.
@@ -29,7 +27,7 @@ Config is a `BroadcastDomain` (`vni`, `rd`, route targets, `vtep_source`, `redis
 
 ## IPC
 
-- `--listen-socket` `/run/nos/fdb-<domain>.sock` (`ServiceRef::FdbDomain`); `allowed`: `PushEvpnRoutes` is `bgpd`'s, `GetMacs` is `user`/`restd`. `server::handle_connection` stages `EvpnUpdate::FullPart`s per connection and applies the assembled `Full` once (#720). The other direction, `bgp_client.rs`'s `RedistributeMacs`, cuts a big `Full` the same way (`send`, `EvpnUpdate::split_with`, #725).
+- `--listen-socket` `/run/nos/fdb-<domain>.sock`; `allowed`: `PushEvpnRoutes` is `bgpd`'s, `GetMacs` is `user`/`restd`. `server::handle_connection` stages `EvpnUpdate::FullPart`s per connection and applies the assembled `Full` once (#720). The other direction, `bgp_client.rs`'s `RedistributeMacs`, cuts a big `Full` the same way (`send`, `EvpnUpdate::split_with`, #725).
 - `bgp_client.rs` originates this domain's Type-3, Type-2 (MAC and MAC+IP) into `ServiceRef::BgpInstance(mac_redistribute)`, `Full` on every (re)connect.
 - **Route-Target filtering is fdbd's** (`fdb::desired`): `nos-bgpd` pushes every received EVPN route.
 - Symmetric IRB (#188): `Ready.irb` from `RibRequest::GetEvpnIrb`.
@@ -49,6 +47,7 @@ Config is a `BroadcastDomain` (`vni`, `rd`, route targets, `vtep_source`, `redis
 - `enc_src_ip` only matches with tunnel metadata on: `set_local_bias` keeps a `nop` `tun_id` fib rule per domain (#460). A flower `enc_*` filter alone does not turn it on.
 - A Type-4 counts only when it carries its ESI's ES-Import RT (`es_import_ok`; else ignored, warned once per change): `ad_index` (any ESI) feeds only the single-active `backup_pe`; `plan_df` reads Type-4s itself, by exact ESI. `max_remote_macs` (`Fdb::sync_keys`) admits the lowest N remote `Mac`/`MacGroup` addresses, moved incrementally at the boundary (O(log N) per changed MAC; no ceiling = O(1) per push, #604; every change to a route's `desired` inputs must pass that key to `sync_keys`; `holders` refcounts `installed`); neighbours, flood and `SegmentMac` don't count.
 - Q-in-VNI (#1569): a remote Mac/MacIp/Imet needs RT, VNI and a linked tag (`Ready.inner_vlans`); `Installed::Mac{vlan}` + refcounted `VxlanMac`.
+- IGMP/MLD proxy (#1579): Type 6 in `local_routes`/`desired`; I/M only without `es_ports` (#1580). `sync_mcast` keeps the order: flooding opens first, `Installed::Group` (VXLAN MDB) and the ordinary router port close last. Never turn `mcast_flood` off on `vx<vni>` (breaks ND). Details: evpn-vxlan.md "IGMP/MLD proxy".
 - Ceilings are `ponytail:` comments: search `ponytail:` in `fdb/src` (HRW only cross-checked nos-to-nos, 255 nexthops + groups per domain, 16 segments, reserved mark bits, `del_segment_mac`).
 
 ## Modules
@@ -62,8 +61,6 @@ Config is a `BroadcastDomain` (`vni`, `rd`, route targets, `vtep_source`, `redis
 | `driver/` | `FdbDriver`, `linux.rs`, `noop.rs`, `is_local_mac` (pure) |
 | `bgp_client.rs`, `interface_client.rs`, `server.rs` | push to `nos-bgpd`; bridge/VTEP/bond lookups ; `GetMacs`/`PushEvpnRoutes` |
 
-Config/watchdog clients and the `main()` bootstrap come from `nos-daemon` (`daemon/CLAUDE.md`).
+`nos-e2e evpn-fdb`, `evpn-mcast`, `evpn-qinvni`, `evpn-esi`, `evpn-single-active`, `evpn-dataplane` and `evpn-v6` are the end-to-end proof (log anchors, kernel read-backs).
 
-`nos-e2e evpn-fdb`, `evpn-qinvni`, `evpn-esi`, `evpn-single-active`, `evpn-dataplane` and `evpn-v6` are the end-to-end proof (log anchors, kernel read-backs).
-
-Details: [implementation notes](../docs/protocols/evpn-vxlan.md#implementation-notes-nos-fdbd) (config, kernel side, DF, local bias, ceilings).
+Details: [implementation notes](../docs/protocols/evpn-vxlan.md#implementation-notes-nos-fdbd).
