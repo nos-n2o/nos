@@ -194,6 +194,7 @@ mod tests {
             multicast_querier: false,
             igmp_version: None,
             mld_version: None,
+            leave_sync_delta: None,
             name: name.to_string(),
             addresses: Vec::new(),
             routing_table: None,

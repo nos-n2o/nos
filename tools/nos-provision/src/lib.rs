@@ -1095,6 +1095,10 @@ pub struct Args {
     #[arg(long)]
     pub mld_version: Option<u8>,
 
+    /// `leave-sync-delta` on `--broadcast-domain`; `0` clears it (default 1).
+    #[arg(long)]
+    pub leave_sync_delta: Option<u32>,
+
     /// `max-remote-macs` on `--broadcast-domain`: the ceiling, `0` clears it.
     #[arg(long)]
     pub evpn_max_remote_macs: Option<u32>,
@@ -2212,10 +2216,17 @@ fn mcast_ops(args: &Args) -> Vec<ConfigOp> {
         && args.multicast_querier.is_none()
         && args.igmp_version.is_none()
         && args.mld_version.is_none()
+        && args.leave_sync_delta.is_none()
     {
         return ops;
     }
     ops.push(op(BroadcastDomainOp::Ensure { name: name() }));
+    if args.leave_sync_delta == Some(0) {
+        ops.push(op(BroadcastDomainOp::SetLeaveSyncDelta {
+            name: name(),
+            delta: None,
+        }));
+    }
     if args.igmp_version == Some(0) {
         ops.push(op(BroadcastDomainOp::SetIgmpVersion {
             name: name(),
@@ -2262,6 +2273,12 @@ fn mcast_ops(args: &Args) -> Vec<ConfigOp> {
         ops.push(op(BroadcastDomainOp::SetMldVersion {
             name: name(),
             version: Some(version),
+        }));
+    }
+    if let Some(delta) = args.leave_sync_delta.filter(|d| *d > 0) {
+        ops.push(op(BroadcastDomainOp::SetLeaveSyncDelta {
+            name: name(),
+            delta: Some(delta),
         }));
     }
     ops

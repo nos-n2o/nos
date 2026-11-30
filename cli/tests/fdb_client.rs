@@ -25,6 +25,7 @@ fn sample() -> FdbTable {
         segments: Vec::new(),
         neigh_suppress: false,
         inner_vlans: Vec::new(),
+        mcast_sync: Vec::new(),
     }
 }
 

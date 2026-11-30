@@ -309,6 +309,36 @@ pub struct FdbTable {
     #[serde(default)]
     #[view(nested)]
     pub inner_vlans: Vec<InnerVlanEntry>,
+    /// Memberships synced from another PE of an Ethernet Segment (RFC 9251
+    /// Type 7, #1580) and installed on the segment's port. Appended.
+    #[serde(default)]
+    #[view(nested)]
+    pub mcast_sync: Vec<McastSyncEntry>,
+}
+
+/// One multicast membership another PE reported for a local Ethernet Segment.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, View)]
+pub struct McastSyncEntry {
+    /// The multicast group.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    #[view(brief, text)]
+    pub group: IpAddr,
+    /// The source of an `(S,G)` membership; `None` for `(*,G)`.
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    #[view(brief, text)]
+    pub source: Option<IpAddr>,
+    /// The bridge port the membership is installed on.
+    #[view(brief, text)]
+    pub port: String,
+    /// The Ethernet Segment, `00:11:22:33:44:55:66:77:88:99`.
+    #[view(brief, text)]
+    pub esi: String,
+    /// The PE that saw the host's report.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    #[view(brief, text)]
+    pub origin: IpAddr,
 }
 
 /// One inner VLAN of a Q-in-VNI domain and the Ethernet Tag ID it travels as.

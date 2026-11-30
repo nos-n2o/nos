@@ -197,6 +197,13 @@ pub struct BroadcastDomain {
     #[garde(skip)]
     #[cli(topic = BroadcastDomainMldVersion, words = "mld-version")]
     pub mld_version: Option<u8>,
+
+    /// EVPN IGMP/MLD sync (RFC 9251 Type 8) extra delay in seconds; `None` is 1.
+    /// Requires `igmp_snooping` or `mld_snooping`.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = BroadcastDomainLeaveSyncDelta, words = "leave-sync-delta")]
+    pub leave_sync_delta: Option<u32>,
 }
 
 /// Bridge multicast knobs: a version needs its family's snooping flag and a
@@ -222,6 +229,14 @@ fn valid_domain_mcast(d: &BroadcastDomain) -> garde::Result {
         }
         if !d.mld_snooping {
             return err("mld-version requires mld-snooping");
+        }
+    }
+    if d.leave_sync_delta.is_some() {
+        if !(d.igmp_snooping || d.mld_snooping) {
+            return err("leave-sync-delta requires igmp-snooping or mld-snooping");
+        }
+        if d.leave_sync_delta > Some(60) {
+            return err("leave-sync-delta must be at most 60");
         }
     }
     if d.multicast_querier && !(d.igmp_snooping || d.mld_snooping) {
@@ -460,6 +475,7 @@ mod tests {
             multicast_querier: false,
             igmp_version: None,
             mld_version: None,
+            leave_sync_delta: None,
         }
     }
 

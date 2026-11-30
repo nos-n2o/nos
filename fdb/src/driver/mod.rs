@@ -99,6 +99,62 @@ pub fn local_groups(dump: &Dump, bridge: u32, vxlan: Option<u32>) -> BTreeSet<Gr
     out
 }
 
+/// A learned (not permanent) membership behind an Ethernet Segment port, as
+/// RFC 9251 Type 7 carries it (#1580). `timer_cs` is the kernel's remaining
+/// membership timer in centiseconds: it drops to the last-member query time
+/// when the host leaves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortGroup {
+    pub port: String,
+    pub group: Group,
+    pub timer_cs: u32,
+}
+
+/// The learned memberships of `ports` (bridge-port ifindex to name) in `dump`.
+/// Permanent rows are skipped: they are static entries and our own synced ones
+/// (Type 7 imports), which must never be originated back.
+#[must_use]
+pub fn es_groups(dump: &Dump, bridge: u32, ports: &BTreeMap<u32, String>) -> Vec<PortGroup> {
+    let mut out = Vec::new();
+    for (idx, name) in ports {
+        let rows: Vec<_> = dump
+            .entries
+            .iter()
+            .filter(|e| e.bridge == bridge && e.port == *idx && !e.permanent)
+            .cloned()
+            .collect();
+        let sub = Dump {
+            entries: rows.clone(),
+            ..Dump::default()
+        };
+        for g in local_groups(&sub, bridge, None) {
+            let timer_cs = rows
+                .iter()
+                .filter(|e| e.group == g.group)
+                .filter_map(|e| e.timer)
+                .min()
+                .unwrap_or(u32::MAX);
+            out.push(PortGroup {
+                port: name.clone(),
+                group: g,
+                timer_cs,
+            });
+        }
+    }
+    out
+}
+
+/// The Maximum Response Time of a Type 8 (RFC 9251 §9.3.1, units of 0.1 s):
+/// the bridge's last-member query time plus `delta_secs`, rounded up and
+/// clamped to the octet. `true` when it was clamped.
+#[must_use]
+pub fn max_resp_units(lmq_cs: u32, delta_secs: u32) -> (u8, bool) {
+    let units = lmq_cs
+        .saturating_add(delta_secs.saturating_mul(100))
+        .div_ceil(10);
+    u8::try_from(units).map_or((u8::MAX, true), |u| (u, false))
+}
+
 /// UDP port every VXLAN device here uses (RFC 7348's IANA port).
 pub const VXLAN_PORT: u16 = 4789;
 
@@ -306,6 +362,30 @@ pub trait FdbDriver: Send + Sync {
     /// multicast frame is sent to the core) or as an ordinary one (the bridge
     /// sends it only the groups with a VXLAN MDB entry).
     async fn set_vxlan_router_port(&self, vni: u32, router: bool) -> Result<(), DriverError>;
+
+    /// The learned memberships behind the bridge ports `ports` (`es_groups`).
+    async fn es_mdb(&self, bridge: &str, ports: &[String]) -> Result<Vec<PortGroup>, DriverError>;
+
+    /// The bridge's last-member query time, `last_member_count x
+    /// last_member_interval`, in centiseconds.
+    async fn lmq_cs(&self, bridge: &str) -> Result<u32, DriverError>;
+
+    /// A permanent MDB entry sending `(source, group)` to the bridge port
+    /// `port`: a membership another PE of the segment reported (Type 7).
+    async fn set_port_group(
+        &self,
+        bridge: &str,
+        port: &str,
+        source: Option<IpAddr>,
+        group: IpAddr,
+    ) -> Result<(), DriverError>;
+    async fn del_port_group(
+        &self,
+        bridge: &str,
+        port: &str,
+        source: Option<IpAddr>,
+        group: IpAddr,
+    ) -> Result<(), DriverError>;
 
     /// A wake-up on every MDB change; `None` without such a feed.
     fn watch_mdb(&self) -> Option<mpsc::Receiver<()>>;

@@ -150,6 +150,7 @@ fn fdb_table() -> FdbEvent {
         segments: Vec::new(),
         neigh_suppress: false,
         inner_vlans: Vec::new(),
+        mcast_sync: Vec::new(),
     })
 }
 

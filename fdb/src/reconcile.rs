@@ -188,6 +188,7 @@ async fn resolve(
         neigh_suppress: d.neigh_suppress,
         igmp_snooping: d.igmp_snooping,
         mld_snooping: d.mld_snooping,
+        leave_sync_delta: d.leave_sync_delta.unwrap_or(1),
         max_remote_macs: d.max_remote_macs,
         irb,
         inner_vlans: cfg.inner_vlans(&d.name),

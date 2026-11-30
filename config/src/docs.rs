@@ -1075,6 +1075,13 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "MLD version the bridge speaks, 1 or 2.",
             "Requires mld-snooping. `delete` returns to the kernel default, 1.",
         ),
+        Topic::BroadcastDomainLeaveSyncDelta => (
+            "Extra seconds an EVPN multicast Leave Synch waits, default 1.",
+            "Added to the bridge's last-member query time in the Maximum Response Time of \
+             the Type-8 route (RFC 9251 section 9.3), so the other PEs of an Ethernet Segment \
+             keep a group until the owner PE had time to see a report. Requires \
+             igmp-snooping or mld-snooping. `delete` returns to 1.",
+        ),
         Topic::BroadcastDomainNeighSuppress => (
             "Answer ARP/ND locally for EVPN-learned hosts (ARP/ND suppression).",
             "Sets neighbour suppression on the domain's VXLAN bridge port: an ARP request or \

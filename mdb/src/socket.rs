@@ -68,6 +68,41 @@ pub fn vxlan_del(
     ))
 }
 
+/// Adds (replacing) a permanent port entry: `(source, group)` of the bridge
+/// `bridge_ifindex` goes to its port `port_ifindex`. Blocking.
+pub fn port_add(
+    bridge_ifindex: u32,
+    port_ifindex: u32,
+    source: Option<IpAddr>,
+    group: IpAddr,
+) -> io::Result<()> {
+    request(&encode::port_request(
+        true,
+        bridge_ifindex,
+        port_ifindex,
+        source,
+        group,
+        1,
+    ))
+}
+
+/// Removes what [`port_add`] wrote; `ENOENT` is an error the caller may ignore.
+pub fn port_del(
+    bridge_ifindex: u32,
+    port_ifindex: u32,
+    source: Option<IpAddr>,
+    group: IpAddr,
+) -> io::Result<()> {
+    request(&encode::port_request(
+        false,
+        bridge_ifindex,
+        port_ifindex,
+        source,
+        group,
+        1,
+    ))
+}
+
 /// Sends one request and returns the kernel's ACK as an `io::Result`.
 fn request(msg: &[u8]) -> io::Result<()> {
     let mut socket = Socket::new(NETLINK_ROUTE)?;

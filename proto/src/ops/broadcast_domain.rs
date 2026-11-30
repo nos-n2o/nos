@@ -213,6 +213,13 @@ pub enum BroadcastDomainOp {
         /// The version, or `None` for the kernel default.
         version: Option<u8>,
     },
+    /// `leave-sync-delta` (`None` clears it).
+    SetLeaveSyncDelta {
+        /// Name of the broadcast domain this op targets.
+        name: String,
+        /// Seconds, or `None` for the default 1.
+        delta: Option<u32>,
+    },
     /// `mld-version` (`None` clears it).
     SetMldVersion {
         /// Name of the broadcast domain this op targets.
@@ -256,6 +263,7 @@ impl BroadcastDomainOp {
             | BroadcastDomainOp::SetMulticastQuerier { .. }
             | BroadcastDomainOp::SetIgmpVersion { .. }
             | BroadcastDomainOp::SetMldVersion { .. }
+            | BroadcastDomainOp::SetLeaveSyncDelta { .. }
             | BroadcastDomainOp::SetMaxRemoteMacs { .. } => self.apply_part2(config),
         }
     }
@@ -292,6 +300,7 @@ impl BroadcastDomainOp {
                         multicast_querier: false,
                         igmp_version: None,
                         mld_version: None,
+                        leave_sync_delta: None,
                     });
                 }
                 Ok(())
@@ -487,6 +496,10 @@ impl BroadcastDomainOp {
                 find_domain_mut(config, name)?.igmp_version = *version;
                 Ok(())
             }
+            BroadcastDomainOp::SetLeaveSyncDelta { name, delta } => {
+                find_domain_mut(config, name)?.leave_sync_delta = *delta;
+                Ok(())
+            }
             BroadcastDomainOp::SetMldVersion { name, version } => {
                 find_domain_mut(config, name)?.mld_version = *version;
                 Ok(())
@@ -538,6 +551,7 @@ mod tests {
             multicast_querier: false,
             igmp_version: None,
             mld_version: None,
+            leave_sync_delta: None,
         }
     }
 

@@ -18,4 +18,4 @@ mod encode;
 mod socket;
 
 pub use decode::{Dump, GroupMode, PortEntry, RouterPort, Source};
-pub use socket::{dump, vxlan_add, vxlan_del, watch};
+pub use socket::{dump, port_add, port_del, vxlan_add, vxlan_del, watch};
