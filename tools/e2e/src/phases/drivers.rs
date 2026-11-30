@@ -7652,7 +7652,7 @@ pub async fn static_variants(w: &mut World) -> anyhow::Result<()> {
     }
     .await;
     // Best effort on every path, so a failure leaves no static behind.
-    let _ = a
+    let cleanup = a
         .provision(&[
             "--remove-static-route",
             FLOAT_PREFIX,
@@ -7670,10 +7670,20 @@ pub async fn static_variants(w: &mut World) -> anyhow::Result<()> {
             RECURSIVE_STATIC,
         ])
         .await;
-    let _ = a.provision(&["--delete-interfaces", "eth1"]).await;
-    let _ = b.provision(&["--delete-interfaces", "eth1"]).await;
+    // Log and carry on: the original `res` error is the one reported.
+    if let Err(e) = cleanup {
+        log(&format!("static-variants cleanup (routes) failed: {e:#}"));
+    }
+    // ponytail: errors with InterfaceNotFound when eth1 was never configured (early failure); logged only.
+    for r in [&*a, &*b] {
+        if let Err(e) = r.provision(&["--delete-interface", "eth1"]).await {
+            log(&format!("static-variants cleanup (eth1) failed: {e:#}"));
+        }
+    }
     w.unlink_veths().await;
-    let _ = b.provision(&["--remove-static-route", FLOAT_PREFIX]).await;
+    if let Err(e) = b.provision(&["--remove-static-route", FLOAT_PREFIX]).await {
+        log(&format!("static-variants cleanup (b route) failed: {e:#}"));
+    }
     res?;
     a.established().await
 }
