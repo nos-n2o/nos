@@ -2,10 +2,10 @@ use super::*;
 use proptest::prelude::*;
 
 /// A real 7.x kernel dump (bridge ifindex 3, ports v0 = 5 and w0 = 7;
-/// IGMPv3/MLDv2 snooping, VLAN 1): `bridge -d mdb show` listed
+/// `IGMPv3`/`MLDv2` snooping, VLAN 1): `bridge -d mdb show` listed
 /// `239.1.1.1` on both ports (exclude), `239.1.1.3` on v0 (include,
 /// sources 10.0.0.1 and 10.0.0.2), `ff3e::1` on w0 (exclude, source
-/// 2001:db8::1), `ff02::6a` joined by the bridge itself, and v0 as a
+/// `2001:db8::1`), `ff02::6a` joined by the bridge itself, and v0 as a
 /// permanent router port.
 fn fixture() -> Vec<u8> {
     let h = include_str!("../tests/dump.hex").trim();
@@ -44,7 +44,11 @@ fn golden_groups() {
     let g3 = rows(&d, "239.1.1.3");
     assert_eq!(g3.len(), 1);
     assert_eq!((g3[0].port, g3[0].mode), (5, Some(GroupMode::Include)));
-    let srcs: Vec<_> = g3[0].sources.iter().map(|s| (s.addr.to_string(), s.timer)).collect();
+    let srcs: Vec<_> = g3[0]
+        .sources
+        .iter()
+        .map(|s| (s.addr.to_string(), s.timer))
+        .collect();
     assert_eq!(
         srcs,
         [
@@ -82,7 +86,7 @@ fn golden_source_rows_and_router() {
 fn other_bridge_is_filtered() {
     let d = parsed(99);
     assert!(d.entries.is_empty() && d.routers.is_empty());
-    assert!(!parsed(0).entries.is_empty());
+    assert_ne!(parsed(0).entries.len(), 0);
 }
 
 fn nla(out: &mut Vec<u8>, kind: u16, payload: &[u8]) {
@@ -93,7 +97,10 @@ fn nla(out: &mut Vec<u8>, kind: u16, payload: &[u8]) {
 }
 
 fn msg(kind: u16, body: &[u8]) -> Vec<u8> {
-    let mut m = u32::try_from(16 + body.len()).unwrap().to_ne_bytes().to_vec();
+    let mut m = u32::try_from(16 + body.len())
+        .unwrap()
+        .to_ne_bytes()
+        .to_vec();
     m.extend_from_slice(&kind.to_ne_bytes());
     m.extend_from_slice(&[0; 10]);
     m.extend_from_slice(body);
@@ -113,7 +120,7 @@ fn l2_entry_is_counted_and_skipped() {
     let mut d = Dump::default();
     dump_part(&msg(RTM_NEWMDB, &body), 0, &mut d).unwrap();
     assert_eq!(d.skipped_l2, 1);
-    assert!(d.entries.is_empty());
+    assert_eq!(d.entries.len(), 0);
 }
 
 #[test]
@@ -121,7 +128,10 @@ fn done_error_and_garbage() {
     let mut d = Dump::default();
     assert!(dump_part(&msg(NLMSG_DONE, &[0; 4]), 0, &mut d).unwrap());
     let err = msg(NLMSG_ERROR, &(-95i32).to_ne_bytes());
-    assert_eq!(dump_part(&err, 0, &mut d).unwrap_err().raw_os_error(), Some(95));
+    assert_eq!(
+        dump_part(&err, 0, &mut d).unwrap_err().raw_os_error(),
+        Some(95)
+    );
     assert!(dump_part(&msg(NLMSG_ERROR, &[]), 0, &mut d).is_err());
     assert!(dump_part(&msg(RTM_NEWMDB, &[0; 4]), 0, &mut d).is_err());
     let mut lying = msg(RTM_NEWMDB, &[0; 8]);

@@ -27,7 +27,8 @@ The project's Claude tooling is tracked in `.claude/`, so every worktree (incl. 
 | `l2-socket/` | `nos-l2-socket` | Raw `AF_PACKET` L2 socket for `nos-lacp`/`nos-lldp`, `L2Unicast` for `nos-bfd` Echo — `unsafe` `sockaddr_ll`/BPF FFI, no NOS deps |
 | `bfd-socket/` | `nos-bfd-socket` | `nos-bfd`'s raw-libc UDP FFI (cmsg, `setsockopt`); no NOS dependencies |
 | `sandbox/` | `nos-sandbox` | `nos-sandbox-exec`, the exec trampoline the watchdog runs daemons through: `NO_NEW_PRIVS`, file capabilities kept; libc only — see `sandbox/CLAUDE.md` |
-| `tc/` | `nos-tc` | Hand-encoded tc netlink (clsact, flower/fw, gact/skbedit, chains, stats) for `nos-fdbd`, `nos-interfaced`, `nos-acld`; no NOS deps — `tc/CLAUDE.md` |
+| `tc/` | `nos-tc` | Hand-encoded tc netlink (clsact, flower, gact, chains, stats) for `nos-fdbd`, `nos-interfaced`, `nos-acld`; no NOS deps — `tc/CLAUDE.md` |
+| `mdb/` | `nos-mdb` | Bridge MDB dump (`RTM_GETMDB`); no NOS deps — `mdb/CLAUDE.md` |
 | `password/` | `nos-password` | argon2id password hashing/verification for local users — no NOS dependencies; used by `nos-config` (hashing) and `nos-watchdog` (login verification) |
 | `pki/` | `nos-pki` | Post-quantum mutual TLS (hybrid ML-KEM key exchange only, ML-DSA-65 certificates) over Unix sockets for every IPC connection, `nos-watchdogd` as CA, `nos://<role>/<name>` URI SANs, hot-rotated; also `nos-restd`'s TLS; no NOS deps — `pki/CLAUDE.md` |
 | `radius/` | `nos-radius` | RADIUS client (RFC 2865/2866/3579) for the login broker, plus e2e `nos-radius-stub`; no NOS dependencies — `radius/CLAUDE.md` |
@@ -47,7 +48,7 @@ The project's Claude tooling is tracked in `.claude/`, so every worktree (incl. 
 | `lacp/` | `nos-lacp` | LACP daemon (`nos-lacpd`) — one fixed process: IEEE 802.1AX LACPDUs over raw `AF_PACKET` for every `Lacp`-mode `PortAggregate` member, pushing the active set to `nos-interfaced` (owns the bond) — see `lacp/CLAUDE.md` |
 | `stp/` | `nos-stp` | Spanning tree: pure IEEE 802.1Q RSTP core plus `nos-stpd`, one fixed process with a raw `AF_PACKET` BPDU socket per port, pushing states to `nos-interfaced` — see `stp/CLAUDE.md` |
 | `lldp/` | `nos-lldp` | LLDP daemon (`nos-lldpd`), one fixed process: IEEE 802.1AB over raw `AF_PACKET` per `Interface` with `lldp transmit`/`receive`; no rtnetlink — see `lldp/CLAUDE.md` |
-| `nexthop/` | `nos-nexthop` | Hand-encoded nexthop netlink (gateway, MPLS encap, groups, dump) for `nos-fdbd`, later `nos-ribd`; no NOS deps — `nexthop/CLAUDE.md` |
+| `nexthop/` | `nos-nexthop` | Hand-encoded nexthop netlink (gateway, MPLS, groups) for `nos-fdbd`, `nos-ribd`; no NOS deps — `nexthop/CLAUDE.md` |
 | `acl/` | `nos-acl` | Access lists (`nos-acld`), one fixed process: every attached ACL compiled to tc flower filters (clsact, A/B chains, `nos-tc`) — see `acl/CLAUDE.md` |
 | `radv/` | `nos-radv` | IPv6 Router Advertisements (`nos-radvd`), one fixed process, raw ICMPv6 per `ra-profile` link — `radv/CLAUDE.md` |
 | `radv-socket/` | `nos-radv-socket` | Raw ICMPv6 socket FFI for `nos-radv`; no NOS deps |
@@ -151,11 +152,11 @@ make coverage  # line coverage, fails under COVERAGE_MIN (CI runs this) — excl
 
 `COVERAGE_MIN` in the `Makefile` is 90% (#104, #131): raise it when a change lifts the total, never lower it. The metric excludes code that only runs against the real kernel — `*/driver/linux.rs`, `rib/src/driver/route_channel.rs`, `l2-socket/`, `radv-socket/`, `{ospf,ospfv3,radv}/src/socket.rs`, `bfd/src/socket.rs`, `nexthop/src/socket.rs`: a mock would only test the mock; `nos-e2e` is their real test.
 
-Toolchain pins, the bump procedure, the unprivileged system test and the container workflow: [docs/architecture/development.md](docs/architecture/development.md).
+Toolchain pins, bump procedure, system test, container workflow: [docs/architecture/development.md](docs/architecture/development.md).
 
 ### Two-router end-to-end verification
 
-`tools/e2e` (`nos-e2e`, run as `cargo run -p nos-e2e -- <phase|group|all>`) stands up two independent `nos-watchdogd` containers on a shared docker network (through the `bollard` crate — no `docker` CLI, no shell script), configures each as a full BGP router peering the other purely over its REST API, and checks the logs (streamed back over the same REST API) and the real kernel for what each phase proves. Every phase, its requirements and the CI groups: [docs/e2e-phases.md](docs/e2e-phases.md) (unit-test-synced with `phases::ALL`). `base`/`drivers`/`rpl`/`ospf-suite`/`multi`/`pki-suite` are self-contained groups run as parallel CI jobs by `.github/workflows/verify-e2e.yml`; `all` runs those groups in sequence on a fresh `up` each.
+`tools/e2e` (`nos-e2e`, run as `cargo run -p nos-e2e -- <phase|group|all>`) stands up two independent `nos-watchdogd` containers on a shared docker network (via `bollard`, no `docker` CLI), configures each as a full BGP router peering the other purely over its REST API, and checks the logs (streamed back over the same REST API) and the real kernel for what each phase proves. Every phase, its requirements and the CI groups: [docs/e2e-phases.md](docs/e2e-phases.md) (unit-test-synced with `phases::ALL`). `base`/`drivers`/`rpl`/`ospf-suite`/`multi`/`pki-suite` are self-contained groups run as parallel CI jobs by `.github/workflows/verify-e2e.yml`; `all` runs those groups in sequence on a fresh `up` each.
 
 **How the harness drives NOS** (seeded config, REST provisioning/logs, `bollard`; details and gotchas in [docs/architecture/e2e-harness.md](docs/architecture/e2e-harness.md)): it uses the REST API for everything. Run `make docker-build` first (the harness never builds the image); `make e2e-preflight` checks the host kernel modules when `up` fails with "REST API never came up".
 - BGP sessions can sit Idle for the whole connect-retry timer (default 120s) after a start or config change (RFC 4271 §6.8). `nos-e2e` sets `connect-retry-time` 3s on every peer-group it provisions, so "established" waits are 60s at most; phases that change config take a baseline first and wait for a *new* session.

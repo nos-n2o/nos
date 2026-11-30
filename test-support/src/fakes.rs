@@ -413,6 +413,8 @@ impl FakeInterfaced {
                 InterfaceRequest::GetPortAggregate { name } => {
                     found(&s.aggregates, name, InterfaceEvent::PortAggregate)
                 }
+                // No multicast groups are modelled: every domain is unknown.
+                InterfaceRequest::GetMdb { .. } => Reply::One(InterfaceEvent::NotFound),
                 InterfaceRequest::SubscribeLinks => Reply::Stream(
                     vec![InterfaceEvent::LinkSnapshot {
                         observed: s.observed,

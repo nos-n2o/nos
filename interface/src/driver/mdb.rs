@@ -174,7 +174,10 @@ mod tests {
         let entries = (0..=MDB_MAX_GROUPS)
             .map(|i| {
                 let n = u32::try_from(i).unwrap();
-                row(&format!("239.{}.{}.{}", n >> 16, (n >> 8) & 255, n & 255), 5)
+                row(
+                    &format!("239.{}.{}.{}", n >> 16, (n >> 8) & 255, n & 255),
+                    5,
+                )
             })
             .collect();
         let v = view("bd1", "br1", true, &snap(entries));

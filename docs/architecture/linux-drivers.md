@@ -118,6 +118,11 @@ Several daemons put filters on the same device's `clsact` qdisc, all through the
 
 - Production pushes come from `nos-bgpd` as `AclRequest::PushFlowspec` (`Role::Bgpd` only, #562) with `devices` empty: `nos-acld` adds, per (instance, table), the devices of its own plan (`plan::flowspec_devices`: every `flowspec` interface, subinterface or port aggregate whose routing table that instance owns for `table: None`, or the VRF `t` whose `vpn.bgp-instance` is that instance for `Some(t)`; an aggregate resolved through its bond like an ACL). `nos-bgpd` sends the own-table set plus one set per VRF, holding the VPN flowspec rules valid in it (one copy per flow, the lowest RD's, #1086); a VRF that loses its `vpn` is pushed empty once. A config change re-attaches; a rule no device holds shows `unsupported: not attached`.
 
+## Bridge MDB (`nos-mdb`)
+
+- `nos-interfaced` reads a snooping bridge's multicast groups through the `nos-mdb` crate (hand-encoded `RTM_GETMDB` dump on a `NETLINK_ROUTE` socket: `netlink-packet-route` has only commented-out MDB constants). Read-only; setting or deleting entries is out of scope.
+- The kernel answers a dump with message type `RTM_GETMDB` (86), not `RTM_NEWMDB`, and ignores the request's bridge index: the decoder filters by the bridge ifindex of each reply message.
+
 ## Nexthop objects (`nos-nexthop`)
 
 - `nos-fdbd` builds its FDB nexthops and groups through the `nos-nexthop` crate (hand-encoded `RTM_NEWNEXTHOP`/`RTM_DELNEXTHOP`, `RTM_GETNEXTHOP` dump); `nos-ribd` will share it (#1582).

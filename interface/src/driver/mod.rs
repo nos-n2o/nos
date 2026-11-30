@@ -12,8 +12,8 @@ pub mod bridge_mcast;
 pub mod bridge_registry;
 pub mod bridge_vlan;
 pub mod links;
-pub mod mdb;
 pub mod linux;
+pub mod mdb;
 pub mod mpls_input;
 pub mod noop;
 pub mod ownership;
@@ -26,8 +26,8 @@ use async_trait::async_trait;
 use thiserror::Error;
 
 pub use links::LinkWatch;
-pub use mdb::MdbSnapshot;
 pub use linux::LinuxInterfaceDriver;
+pub use mdb::MdbSnapshot;
 pub use noop::NoopInterfaceDriver;
 pub use steering::SteeringState;
 

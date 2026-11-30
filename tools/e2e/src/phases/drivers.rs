@@ -7795,9 +7795,27 @@ pub async fn l2_mcast_snooping(w: &mut World) -> anyhow::Result<()> {
     let applied = |on: bool| {
         format!("multicast snooping applied domain=mc-d bridge=br[0-9]* igmp={on} mld={on} snooping={on}")
     };
-    let base = a.count(&applied(true));
+    // A new bridge already snoops by default: no `applied` line for "on", so
+    // wait for the port to be enslaved instead.
     a.provision(&on("true")).await?;
-    a.wait_new(&applied(true), base, 30).await?;
+    let mut enslaved = false;
+    for _ in 0..30 {
+        let links = w
+            .dock
+            .in_netns(NETNS_HELPER_IMAGE, "router-a", &["bridge", "link", "show"])
+            .await?;
+        if links
+            .lines()
+            .any(|l| l.contains(": eth1") && l.contains(" master br"))
+        {
+            enslaved = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    if !enslaved {
+        bail!("router-a: eth1 never became a bridge port");
+    }
 
     // The view, polled: the kernel learns a report asynchronously.
     let view = |secs: u64, want: bool, group: &'static str| async move {

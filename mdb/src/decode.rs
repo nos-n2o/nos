@@ -7,7 +7,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use crate::consts::*;
 
-/// `MCAST_INCLUDE` / `MCAST_EXCLUDE` of a port's group (IGMPv3 / MLDv2).
+/// `MCAST_INCLUDE` / `MCAST_EXCLUDE` of a port's group (`IGMPv3` / `MLDv2`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupMode {
     Include,
@@ -32,7 +32,7 @@ pub struct PortEntry {
     /// ifindex of the port (the bridge itself for a host-joined group).
     pub port: u32,
     pub permanent: bool,
-    /// Only reported by the kernel for IGMPv3 / MLDv2 snooping.
+    /// Only reported by the kernel for `IGMPv3` / `MLDv2` snooping.
     pub mode: Option<GroupMode>,
     /// Membership timer in centiseconds (`USER_HZ`); `None` when absent.
     pub timer: Option<u32>,
@@ -176,9 +176,9 @@ fn message(bridge: u32, body: &[u8], out: &mut Dump) -> io::Result<()> {
                     let (Some(port), true) = (u32_of(r), k == MDBA_ROUTER_PORT) else {
                         continue;
                     };
-                    let permanent = attrs(&r[4..])?
-                        .iter()
-                        .any(|(k, v)| *k == MDBA_ROUTER_PATTR_TYPE && v.first() == Some(&MDB_RTR_TYPE_PERM));
+                    let permanent = attrs(&r[4..])?.iter().any(|(k, v)| {
+                        *k == MDBA_ROUTER_PATTR_TYPE && v.first() == Some(&MDB_RTR_TYPE_PERM)
+                    });
                     out.routers.push(RouterPort {
                         bridge,
                         port,

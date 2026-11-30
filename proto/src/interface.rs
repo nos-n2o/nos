@@ -521,7 +521,7 @@ pub enum InterfaceEvent {
 /// Most groups one `MdbView` carries (`truncated` beyond).
 pub const MDB_MAX_GROUPS: usize = 4096;
 
-/// Filter mode of a port's group (IGMPv3 / MLDv2 only).
+/// Filter mode of a port's group (`IGMPv3` / `MLDv2` only).
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

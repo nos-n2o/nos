@@ -190,10 +190,7 @@ impl InterfaceDriver for RecordingDriver {
     async fn steering_stats(&self, a: &str) -> Vec<nos_proto::LacpLinkSteering> {
         NoopInterfaceDriver.steering_stats(a).await
     }
-    async fn mdb(
-        &self,
-        _bridge: &str,
-    ) -> Result<nos_interface::driver::MdbSnapshot, DriverError> {
+    async fn mdb(&self, _bridge: &str) -> Result<nos_interface::driver::MdbSnapshot, DriverError> {
         self.mdb
             .clone()
             .ok_or_else(|| DriverError::Other("no mdb".into()))
@@ -862,8 +859,13 @@ async fn mdb_server(
         mdb: mdb.then_some(snapshot),
         ..Default::default()
     });
-    let server = server::start(&path, interfaces, driver, &shared().identity("interfaced", ""))
-        .unwrap();
+    let server = server::start(
+        &path,
+        interfaces,
+        driver,
+        &shared().identity("interfaced", ""),
+    )
+    .unwrap();
     let stream = shared()
         .identity(role, "")
         .connect(&path, &nos_pki::PeerId::new("interfaced", ""))

@@ -25,8 +25,8 @@ use tracing::{debug, info, trace, warn};
 use nos_tc::{Action, ActionKind, Filter, FlowerKeys, Hook, Kind, Protocol, Request, Verdict};
 
 use super::links::{self, Delta, LinkHub};
-use super::MdbSnapshot;
 use super::ownership::{plan_addresses, ADDR_PROTO, LINK_ALIAS};
+use super::MdbSnapshot;
 use super::{
     bridge_registry, bridge_vlan, port_aggregate_registry, rib_client,
     steering::{self, Op, SteeringState, Wanted, STEERING_PRIO},
