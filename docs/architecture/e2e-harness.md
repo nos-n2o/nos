@@ -24,7 +24,7 @@ Three labs run side by side on one docker host (`NOS_E2E_LAB=<k>`, `k` in 0..2);
 - **Keep going (`NOS_E2E_KEEP_GOING=1`).** Set by the nightly only (`schedule`; PRs, dispatch and local runs stay fail-fast). A failing phase is recorded, its docker logs are dumped right then (from that phase's start) and the next phase runs; `up`/`established` stay fatal.
   - After the group a summary lists every phase `OK`/`FAILED`; exit is non-zero with `N phase(s) failed, first <phase>: <err>`. `all` then runs every group.
   - Failures after the first are tagged `may be a cascade` (a failed phase skips its cleanup and leaks state): fix the first failure and re-run.
-  - `tools/ci/e2e-result-line.sh` reports the first failed phase.
+  - `tools/ci/e2e-result-line.sh` reports the first failed phase. Its 5th argument names a `.phases` file (#1758): one `<phase> | <error>` line per `FAILED` summary line, empty when every phase passed, absent without a summary. `verify-e2e` uploads it with the result line.
 - **Names.** At the `Dock` boundary (`tools/e2e/src/docker.rs`) every container, network and volume name gets the prefix `l<k>-` for `k>0` (`l1-router-a`, `l1-nos-verify-net`); phases keep writing `"router-a"`. `router-r`'s `docker logs` and the `nos` uid rule see the unprefixed name.
 - **Labels.** Every container, network and volume carries `nos-e2e.lab=<k>`, and `down` / group teardown remove everything with that label, so one lab's `down` never touches the other's. A container from before #1049 has no label: remove it by hand once.
 - **Subnets.** Docker rejects overlapping pools, so each network with explicit IPAM moves with `k` (`tools/e2e/src/lab.rs`, the `Addr` constants in `consts.rs`; use `.s()` for a `&'static str`, `{ADDR}` in `format!`): `10.50/51/52.x` becomes `10.60/61/62.x`, `fd00:10:50::` `fd00:10:60::`, the CE/L3 networks `198.18.x` `198.19.x`, `fd18:`/`fd19:` `fd28:`/`fd29:`; lab 2 is `10.70`, `198.20`, `fd38:`/`fd39:`. A new explicit subnet must be an `Addr`, never a literal. Auto-allocated networks and addresses inside containers need nothing.
@@ -68,16 +68,28 @@ A container cannot `modprobe`, so the docker host must have every module the lab
   - Output goes to `$TMPDIR/e2e-soak/<group>-<ts>/`: `results.txt` (`<i> PASS|FAIL <secs>s`, plus the failing phase and error on FAIL) and the logs of the last 3 failed runs (passing runs' logs are deleted).
   - The closing table counts failures per phase and error; paste it in the PR. Use N=10 to rank flaky checks; N=1 only proves the script.
 - **Soak on GitHub runners (#1050)**: dispatch `verify-e2e` instead of holding the local lab (a 10-run soak is ~10 h locally, ~1 h on runners).
-  - Dispatch: `gh workflow run verify-e2e.yml --ref <branch> -f group=base -f runs=10` (`group`: one group or `all`, default `all`; `runs`: 1-20 per group, default 1; `ref`: branch/tag/sha to test, default the dispatched ref). The `plan` job expands `group x run` into the matrix; every cell is its own runner and runs the image and harness [built once for the run](#ci-builds-once-per-run-1750). The nightly schedule is `all` x 1.
+  - Dispatch: `gh workflow run verify-e2e.yml --ref <branch> -f group=base -f runs=10` (`group`: one group or `all`, default `all`; `runs`: 1-20 per group, default 1; `ref`: branch/tag/sha to test, default the dispatched ref; `alert`: default false, see [Nightly alerts](#nightly-alerts-1760-1758)). The `plan` job expands `group x run` into the matrix; every cell is its own runner and runs the image and harness [built once for the run](#ci-builds-once-per-run-1750). The nightly schedule is `all` x 1.
   - Result: the `Results summary` job writes, per group, the soak format (`<i> PASS|FAIL <secs>s <phase> | <error>`, from `tools/ci/e2e-result-line.sh`, which `e2e-soak.sh` shares) and the per-check failure counts to the run's summary page. Cells use `fail-fast: false`, so one red run never cancels the rest.
   - Cost: every cell is a runner-job (artifact download, then the group), so `runs=10` of `ospf-suite` is 10 runner-jobs plus the two build jobs; use `base` x 2 to check a change to the workflow itself.
   - Versus the local lab: a runner is a stock Ubuntu VM, so its kernel may lack modules the host loads by hand; the `tools/ci/e2e-preflight.sh` step (the `make e2e-preflight` script) fails the cell naming them before the group runs, so a preflight failure is not a flake. Timings differ from the local host (2 vCPU), so a check that is flaky only on runners is a real timing finding, not a runner bug. `multi` is allowed here (the local soak refuses it, #839); a hang runs to the 6 h job default.
 
-## Nightly alerts (#1760)
+## Nightly alerts (#1760, #1758)
 
-Two paths write `ci-red` issues. Both use `tools/ci/ci-red.sh <title> <body>`: it comments on the open issue with that exact title, or creates it, with 3 tries on any `gh` error.
+Two paths write `ci-red` issues. Both write through `tools/ci/ci-red.sh <title> <body>`: it comments on the open issue with that exact title, or creates it, with 3 tries on any `gh` error. A closed issue is never reopened: a signature that comes back gets a new issue.
 
-- **In the run** (job `Alert on red` of `verify-e2e.yml`): a failed `plan`, `build-image`, `build-harness` or `verify` job writes `verify-e2e red on <ref>` and names the failed jobs. Each ref has its own issue, so a branch dispatch does not comment on the `master` one. Close a test issue at once.
+- **In the run** (job `Alert on red` of `verify-e2e.yml`, `tools/ci/e2e-alert.sh <results-dir>`):
+  - Runs on every scheduled run, green or red. A dispatch writes only with `-f alert=true` and a failed job.
+  - Failure signature `<group>/<first failed phase>`, from the result lines: issue `e2e nightly: <group>/<phase>`. Cells with one signature give one write.
+  - The report gives date, event, ref, tested sha, run, cells and the error line. The error is in a code block with its backticks replaced, so log text mentions nobody. It ends with `<!-- e2e-alert:red -->`.
+  - Other failed phases (from `.phases`, so keep-going runs only): a comment on the signature's open issue. A phase with no open issue gets none: the report of the first failed phase lists it.
+  - Fallback `verify-e2e red on <ref>`: names the failed or timed-out jobs that no signature covers (`plan`, `build-image`, `build-harness`, a cell with no result line or no phase, e.g. a failed preflight).
+  - `green for 3 nights` (scheduled runs only): the phase of an open signature issue passed in this run and in the 2 scheduled `master` runs before it. One comment per streak (the last `e2e-alert:red`/`green` marker of the issue says the state). The issue is never closed.
+    - One run proves a pass with a `PASS` result line for the group, or with a `.phases` file that does not list the phase.
+    - A run with no result for the group, or a failed download, ends the streak.
+  - Errors: the job list and the issue list have 3 tries. A failed read or write never stops the writes that do not need it, and the job then fails. The reads of the green check have no retry: the next night checks again.
+    - No issue list: no comment on other failed phases (the report lists them all) and no green check.
+    - No job list: no fallback report.
+  - Test it: `gh workflow run verify-e2e.yml --ref <branch> -f group=pki-suite -f alert=true` on a branch with a broken phase. A signature title has no ref, so pick a phase with no open issue, and close the test issues at once. A `verify-e2e red on <ref>` issue is per ref.
 - **Watchdog** (`e2e-watchdog.yml`, `tools/ci/e2e-watchdog.sh`, daily at 22:17 UTC): writes `e2e nightly: did not run`, one comment per bad day, when:
   - no scheduled `verify-e2e` run exists, or the newest one was created 30 h ago or more;
   - no `verify` job succeeded in the newest completed scheduled run (the comment gives how many jobs got a runner; 0 = not started);
