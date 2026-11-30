@@ -90,7 +90,7 @@ pub async fn redistribute_ospf_bgp(w: &mut World) -> anyhow::Result<()> {
             bail!("GoBGP got an extra attribute {attr} for {ASBR_PREFIX}: {adj}");
         }
     }
-    expect_route_tag(a, ASBR_PREFIX, Some(STAMP)).await?;
+    expect_route_tag(a, ASBR_PREFIX, None, Some(STAMP)).await?;
 
     log("a BGP-learned route is not taken for an OSPF one");
     let seen = a.count("redistributing ospf route into bgp.*prefix=198");
@@ -116,7 +116,7 @@ pub async fn redistribute_ospf_bgp(w: &mut World) -> anyhow::Result<()> {
     a.provision_flags(&with_tag).await?;
     gobgp_adj_in(w, ASBR_PREFIX, true).await?;
     a.wait_new(&stamped(7), before, 60).await?;
-    expect_route_tag(a, ASBR_PREFIX, Some(7)).await?;
+    expect_route_tag(a, ASBR_PREFIX, None, Some(7)).await?;
 
     log("a redistribute policy changes the tag locally; the session stays up");
     let est = a.count("bgp session established");
@@ -131,7 +131,7 @@ pub async fn redistribute_ospf_bgp(w: &mut World) -> anyhow::Result<()> {
         "ospf-bgp-tag",
     ]));
     a.provision_flags(&with_policy).await?;
-    expect_route_tag(a, ASBR_PREFIX, Some(9)).await?;
+    expect_route_tag(a, ASBR_PREFIX, None, Some(9)).await?;
     a.assert_quiet("bgp session established", est, 5).await?;
     let adj = gobgp_adj_in(w, ASBR_PREFIX, true).await?;
     if adj.contains("Communities") {
