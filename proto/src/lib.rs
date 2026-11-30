@@ -91,7 +91,7 @@ pub use fdb::{
 pub use interface::{
     BfdAggregateMembers, BroadcastDomainStatus, InterfaceEvent, InterfaceRequest, InterfaceStatus,
     LacpAggregateConversations, LacpAggregateEsi, LacpAggregateMembers, LacpLinkConversations,
-    LacpLinkSteering, LinkCounters, LinkOper, LinkState, PortAggregateStatus, StpPortAssignment,
+    LacpLinkSteering, LinkCounters, LinkOper, LinkState, MdbGroup, MdbMode, MdbPort, MdbView, PortAggregateStatus, StpPortAssignment,
     StpPortState, SubinterfaceStatus,
 };
 pub use ipc::{

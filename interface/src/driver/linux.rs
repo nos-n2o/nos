@@ -25,6 +25,7 @@ use tracing::{debug, info, trace, warn};
 use nos_tc::{Action, ActionKind, Filter, FlowerKeys, Hook, Kind, Protocol, Request, Verdict};
 
 use super::links::{self, Delta, LinkHub};
+use super::MdbSnapshot;
 use super::ownership::{plan_addresses, ADDR_PROTO, LINK_ALIAS};
 use super::{
     bridge_registry, bridge_vlan, port_aggregate_registry, rib_client,
@@ -1713,6 +1714,32 @@ impl InterfaceDriver for LinuxInterfaceDriver {
         link.attributes.iter().find_map(|a| match a {
             LinkAttribute::Mtu(mtu) => Some(*mtu),
             _ => None,
+        })
+    }
+
+    async fn mdb(&self, bridge: &str) -> Result<MdbSnapshot, DriverError> {
+        let index = self
+            .find_link(bridge)
+            .await?
+            .map(|l| l.header.index)
+            .ok_or_else(|| DriverError::Other(format!("bridge {bridge} does not exist")))?;
+        let dump = tokio::task::spawn_blocking(move || nos_mdb::dump(index))
+            .await
+            .map_err(|e| DriverError::Other(e.to_string()))??;
+        let mut names = HashMap::new();
+        let mut links = self.handle.link().get().execute();
+        while let Some(l) = links.try_next().await? {
+            if let Some(n) = l.attributes.iter().find_map(|a| match a {
+                LinkAttribute::IfName(n) => Some(n.clone()),
+                _ => None,
+            }) {
+                names.insert(l.header.index, n);
+            }
+        }
+        Ok(MdbSnapshot {
+            bridge_index: index,
+            dump,
+            names,
         })
     }
 

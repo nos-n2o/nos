@@ -1989,6 +1989,7 @@ dependencies = [
  "netlink-packet-route",
  "nos-daemon",
  "nos-log-client",
+ "nos-mdb",
  "nos-pki",
  "nos-proto",
  "nos-tc",
