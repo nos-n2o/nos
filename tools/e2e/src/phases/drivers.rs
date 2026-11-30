@@ -7732,10 +7732,18 @@ pub async fn connected_oper(w: &mut World) -> anyhow::Result<()> {
             A.peer_ip.s(),
             "--redistribute-connected",
             "bgp",
+            // #1689: a loopback's /32 must outlive the eth1 flaps below; it
+            // does only while interfaced samples the loopback on `lo<id>`.
+            "--loopback-address",
+            LOOPBACK_ADDRESS,
         ]))
         .await?;
         w.set_link("router-b", "eth1", true).await?;
         a.wait_connected(OPER_PREFIX).await?;
+        a.wait_connected(LOOPBACK_ADDRESS).await?;
+        let lo_withdrawn =
+            format!("connected prefix withdrawn: link down.*prefix={LOOPBACK_ADDRESS}");
+        let lo_base = a.count(&lo_withdrawn);
         a.wait("ignoring routes with linkdown interface=eth1")
             .await?;
         b.wait_new(&learned, learned_base, 60).await?;
@@ -7751,6 +7759,10 @@ pub async fn connected_oper(w: &mut World) -> anyhow::Result<()> {
             }
             b.wait_new(&dropped, d_base, 60).await?;
             a.assert_quiet(&installed, install_base, 3).await?;
+            a.assert_quiet(&lo_withdrawn, lo_base, 3).await?;
+            if !a.rt1_has(LOOPBACK_ADDRESS, "Connected").await? {
+                bail!("{name}: rt1 lost the loopback {LOOPBACK_ADDRESS}");
+            }
 
             let (r_base, l_base) = (a.count(&restored), b.count(&learned));
             w.set_link(router, "eth1", true).await?;
@@ -7763,6 +7775,7 @@ pub async fn connected_oper(w: &mut World) -> anyhow::Result<()> {
     .await;
     let _ = a.provision(&super::bgp::redistribute()).await;
     let _ = a.provision(&["--delete-interface", "eth1"]).await;
+    let _ = a.provision(&["--delete-loopback"]).await;
     w.unlink_veths().await;
     res?;
     a.established().await

@@ -186,6 +186,14 @@ pub trait InterfaceDriver: Send + Sync {
     /// read sampled per query. `None` = unknown (`-1`, `0`, unreadable).
     async fn link_speed_mbps(&self, kernel_interface: &str) -> Option<u32>;
 
+    /// The kernel device whose link, speed and counters describe the
+    /// configured interface `iface`. Default: `iface` itself; a loopback
+    /// (`loopback-<table>`) is the dummy `lo<table_id>`. `None` = not
+    /// resolvable now (nothing is sampled).
+    async fn kernel_device(&self, iface: &str) -> Option<String> {
+        Some(iface.to_string())
+    }
+
     /// Observed admin/oper state of kernel device `kernel_interface`, sampled
     /// per query. `None` = nothing observed (noop).
     async fn link_oper(&self, kernel_interface: &str) -> Option<nos_proto::LinkOper>;

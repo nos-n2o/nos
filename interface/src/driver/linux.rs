@@ -1743,6 +1743,13 @@ impl InterfaceDriver for LinuxInterfaceDriver {
         })
     }
 
+    async fn kernel_device(&self, iface: &str) -> Option<String> {
+        match loopback_table_name(iface) {
+            Some(table) => self.resolve_table_id(table).await.map(loopback_ifname),
+            None => Some(iface.to_string()),
+        }
+    }
+
     async fn link_oper(&self, kernel_interface: &str) -> Option<nos_proto::LinkOper> {
         self.links.oper(kernel_interface)
     }
