@@ -9202,12 +9202,15 @@ pub async fn evpn_mcast(w: &mut World) -> anyhow::Result<()> {
             "--igmp-snooping",
             if on { "true" } else { "false" },
             "--multicast-querier",
-            "true",
+            if on { "true" } else { "false" },
         ]));
         f
     };
-    let router_port =
-        |router: bool| format!("vxlan multicast router port set vxlan={vxlan} router={router}");
+    let router_port = |router: bool| {
+        format!(
+            "vxlan multicast router port set domain={EVPN_DOMAIN} vxlan={vxlan} router={router}"
+        )
+    };
     let base_closed = a.count(&router_port(false));
     a.provision_flags(&snooping(A, EVPN_DP_RD_A, true)).await?;
     b.provision_flags(&snooping(B, EVPN_DP_RD_B, true)).await?;
@@ -9275,12 +9278,15 @@ pub async fn evpn_mcast(w: &mut World) -> anyhow::Result<()> {
     if !evpn.contains("\"route_type\":6") || !evpn.contains(GROUP) {
         bail!("router-a's show bgp evpn lacks the Type 6 for {GROUP}: {evpn}");
     }
-    let mdb = kernel("router-a", &["bridge", "mdb", "show", "dev", "vx10100"]).await?;
-    if !mdb
-        .lines()
-        .any(|l| l.contains(GROUP) && l.contains(&format!("dst {IP_B}")))
-    {
-        bail!("router-a's VXLAN MDB has no {GROUP} toward {IP_B}: {mdb}");
+    let mdb = kernel(
+        "router-a",
+        &["bridge", "-d", "mdb", "show", "dev", "vx10100"],
+    )
+    .await?;
+    // The helper's iproute2 (6.1) does not print the entry's `dst`: the VTEP
+    // is the `remote mdb installed` line above and `nos-mdb`'s pinned bytes.
+    if !mdb.lines().any(|l| l.contains(&format!("grp {GROUP} "))) {
+        bail!("router-a's VXLAN MDB has no {GROUP} entry: {mdb}");
     }
 
     log("a stream from the sender reaches the listener across the VXLAN");
@@ -9321,7 +9327,11 @@ pub async fn evpn_mcast(w: &mut World) -> anyhow::Result<()> {
         "remote mdb removed domain={EVPN_DOMAIN} group={GROUP} vtep={IP_B}"
     ))
     .await?;
-    let mdb = kernel("router-a", &["bridge", "mdb", "show", "dev", "vx10100"]).await?;
+    let mdb = kernel(
+        "router-a",
+        &["bridge", "-d", "mdb", "show", "dev", "vx10100"],
+    )
+    .await?;
     if mdb.contains(GROUP) {
         bail!("router-a's VXLAN MDB still lists {GROUP}: {mdb}");
     }
