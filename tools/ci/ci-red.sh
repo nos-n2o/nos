@@ -1,20 +1,23 @@
 #!/usr/bin/env bash
 # Comment on the open `ci-red` issue with exactly this title, or create it (#1760).
-# Usage: tools/ci/ci-red.sh <title> <body>   (needs gh with GH_TOKEN; GH_REPO outside a checkout)
+# Usage: tools/ci/ci-red.sh <title> <body>   (env: GH_REPO owner/repo, GH_TOKEN)
 # 3 tries on any gh error: a transient GraphQL error lost an alert on 2026-11-25. One try is
 # the whole list-then-write sequence, so a create that succeeded but reported an error gets a
 # comment on the next try. RETRY_SCALE scales the backoff (tests set 0).
 set -euo pipefail
 title=${1:?usage: ci-red.sh <title> <body>}
 body=${2:?usage: ci-red.sh <title> <body>}
+repo=${GH_REPO:?GH_REPO is not set}
 
 # `&&` chain: errexit is off inside a function called on the left of `||`.
-# ponytail: `gh issue list --label` reads the search index, which lags by seconds; a retry
-# right after a successful create can open a second issue.
+# REST, not `gh issue list --label`: that reads the search index, which lags. The endpoint
+# also returns pull requests, so those are dropped.
+# ponytail: first page only; past 100 open `ci-red` items an older issue is missed.
 post() {
   local list n
-  list=$(gh issue list --label ci-red --state open --limit 200 --json number,title) &&
-    n=$(jq -r --arg t "$title" 'map(select(.title == $t)) | first | .number // empty' <<<"$list") &&
+  list=$(gh api "repos/$repo/issues?labels=ci-red&state=open&per_page=100") &&
+    n=$(jq -r --arg t "$title" \
+      'map(select(.title == $t and (has("pull_request") | not))) | first | .number // empty' <<<"$list") &&
     if [[ -n "$n" ]]; then
       gh issue comment "$n" --body "$body"
     else

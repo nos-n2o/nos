@@ -3,7 +3,8 @@
 # Env: GH_REPO (owner/repo), GH_TOKEN, MAX_AGE_HOURS (default 30; 0 simulates "no run").
 # Job names of verify-e2e.yml used here: `verify` (prefix; `build-image` and `build-harness`
 # do not match) and `Alert on red`. Rename them in both places.
-# A gh error exits non-zero: it never reads as healthy.
+# Each of the two gh reads has 3 tries; a read that still fails exits non-zero, never
+# "healthy". RETRY_SCALE scales the backoff (tests set 0).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=${GH_REPO:?GH_REPO is not set}
@@ -11,7 +12,24 @@ max=${MAX_AGE_HOURS:-30}
 # Digits only: bash arithmetic would evaluate anything else (workflow input).
 [[ $max =~ ^[0-9]{1,6}$ ]] || { echo "MAX_AGE_HOURS must be a number of hours, got '$max'" >&2; exit 1; }
 
-runs=$(gh run list --workflow verify-e2e.yml --event schedule --limit 5 --json databaseId,status,createdAt,url)
+# gh with 3 tries on any error; prints the output of the good try only (`gh api` also writes
+# error bodies to stdout).
+gh_read() {
+  local delay out
+  for delay in 20 40 last; do
+    if out=$(gh "$@"); then
+      printf '%s\n' "$out"
+      return 0
+    fi
+    [[ $delay != last ]] || break
+    echo "e2e-watchdog.sh: retry after ${delay}s" >&2
+    sleep "$(awk -v d="$delay" -v s="${RETRY_SCALE:-1}" 'BEGIN{print d*s}')"
+  done
+  echo "e2e-watchdog.sh: 3 tries failed: gh $1 $2" >&2
+  return 1
+}
+
+runs=$(gh_read run list --workflow verify-e2e.yml --event schedule --limit 5 --json databaseId,status,createdAt,url)
 reports=()
 
 # A: no scheduled run, or the newest one is too old.
@@ -28,7 +46,7 @@ url=
 last=$(jq -r 'map(select(.status == "completed")) | max_by(.createdAt) // empty | "\(.databaseId) \(.url)"' <<<"$runs")
 if [[ -n $last ]]; then
   url=${last#* }
-  jobs=$(gh api "repos/$repo/actions/runs/${last%% *}/jobs?per_page=100")
+  jobs=$(gh_read api "repos/$repo/actions/runs/${last%% *}/jobs?per_page=100")
   found=$(jq -r --arg url "$url" '
     .jobs as $j
     | (if any($j[]; (.name | startswith("verify")) and .conclusion == "success") then empty

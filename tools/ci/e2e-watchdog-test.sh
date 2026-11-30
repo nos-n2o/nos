@@ -6,23 +6,28 @@ t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
 mkdir "$t/bin"
 # Stub: $T/runs = `run list` JSON (absent -> error), $T/jobs-<id> = jobs of run <id> (absent ->
-# error), $T/issues = open ci-red issues, $T/fail = n -> next n `issue list` calls fail,
-# $T/lost = n -> next n creates add the issue and then fail. Calls go to $T/log, bodies to $T/body.
+# error), $T/issues = REST list of open ci-red issues and PRs. $T/fail, $T/runfail, $T/jobfail
+# = n -> the next n issue-list, run-list, jobs calls fail. $T/lost = n -> the next n creates add
+# the issue and then fail. Calls go to $T/log, bodies to $T/body.
 cat >"$t/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 echo "$1 $2 ${3:-}" >>"$T/log"
-err() { echo "GraphQL: Something went wrong while executing your query" >&2; exit 1; }
+# Like `gh api`, a failed call also writes an error body to stdout.
+err() { echo '<html>502 Bad Gateway</html>'; echo "gh: Something went wrong (HTTP 502)" >&2; exit 1; }
 take() { local n; n=$(cat "$T/$1"); [[ $n -gt 0 ]] && echo $((n - 1)) >"$T/$1"; }
 case "$1 $2" in
-  "run list") cat "$T/runs" 2>/dev/null || err ;;
-  "api "*) id=${2#*/actions/runs/}; cat "$T/jobs-${id%%/*}" 2>/dev/null || err ;;
+  "run list") take runfail && err; cat "$T/runs" 2>/dev/null || err ;;
+  "api repos/o/r/issues?labels=ci-red&state=open&per_page=100") take fail && err; cat "$T/issues" ;;
+  "api repos/o/r/actions/runs/"*)
+    take jobfail && err
+    id=${2#*/actions/runs/}; cat "$T/jobs-${id%%/*}" 2>/dev/null || err ;;
   "label create") echo "already exists" >&2; exit 1 ;;
-  "issue list") take fail && err; cat "$T/issues" ;;
   "issue comment") printf '%s\n' "${@: -1}" >"$T/body" ;;
   "issue create")
     printf '%s\n' "${@: -1}" >"$T/body"
     printf '%s\n' "$6" >"$T/title"
     if take lost; then jq -cn --arg t "$6" '[{number: 9, title: $t}]' >"$T/issues"; err; fi ;;
+  *) echo "unexpected gh $*" >&2; exit 1 ;;
 esac
 STUB
 chmod +x "$t/bin/gh"
@@ -30,10 +35,15 @@ chmod +x "$t/bin/gh"
 stub() { T=$t PATH="$t/bin:$PATH" RETRY_SCALE=0 GH_REPO=o/r "$@" >"$t/out" 2>&1; }
 watch() { stub env MAX_AGE_HOURS="${1:-30}" "$here/e2e-watchdog.sh"; }
 red() { stub "$here/ci-red.sh" "$@"; }
-reset() { rm -f "$t"/runs "$t"/jobs-* "$t/body" "$t/title"; : >"$t/log"; echo 0 >"$t/fail"; echo 0 >"$t/lost"; echo '[]' >"$t/issues"; }
+reset() {
+  rm -f "$t"/runs "$t"/jobs-* "$t/body" "$t/title"; : >"$t/log"; echo '[]' >"$t/issues"
+  local f; for f in fail runfail jobfail lost; do echo 0 >"$t/$f"; done
+}
 fail() { echo "FAIL: $case_: $1"; cat "$t/out" "$t/log"; exit 1; }
 calls() { grep -c -- "^$1" "$t/log" || true; }
 wrote() { [[ $(($(calls 'issue create') + $(calls 'issue comment'))) -gt 0 ]]; }
+lists() { calls 'api repos/o/r/issues'; }
+jobreads() { calls 'api repos/o/r/actions'; }
 said() { grep -qF -- "$1" "$t/body" || fail "report lacks '$1'"; }
 unsaid() { if grep -qF -- "$1" "$t/body"; then fail "report must not say '$1'"; fi; }
 # run <id> <hours ago> <status>
@@ -107,11 +117,19 @@ case_="alert job failed"; reset; runs "$(run 1 10 completed)"
 jobs 1 "verify (base #1)=success" "verify (multi #1)=failure" "Alert on red=failure"
 expect_report; said 'Job `Alert on red` failed'; unsaid "job succeeded"
 
-case_="run list fails"; reset
+case_="run list fails 3 times"; reset; runs "$(run 1 10 completed)"; jobs 1 "${good[@]}"; echo 3 >"$t/runfail"
 watch && fail "must exit non-zero"; wrote && fail "no write expected"
+[[ $(calls 'run list') -eq 3 ]] || fail "3 tries"; grep -q 'HTTP 502' "$t/out" || fail "gh error printed"
 
-case_="jobs read fails"; reset; runs "$(run 1 10 completed)"
-watch && fail "must exit non-zero"; wrote && fail "no write expected"
+case_="run list fails twice then success"; reset; runs "$(run 1 10 completed)"; jobs 1 "${good[@]}"; echo 2 >"$t/runfail"
+watch || fail "exit status"; wrote && fail "no write expected"; [[ $(calls 'run list') -eq 3 ]] || fail "3 tries"
+
+case_="jobs read fails 3 times"; reset; runs "$(run 1 10 completed)"; jobs 1 "${good[@]}"; echo 3 >"$t/jobfail"
+watch && fail "must exit non-zero"; wrote && fail "no write expected"; [[ $(jobreads) -eq 3 ]] || fail "3 tries"
+grep -q healthy "$t/out" && fail "never healthy"
+
+case_="jobs read fails once then success"; reset; runs "$(run 1 10 completed)"; jobs 1 "verify=skipped=0"; echo 1 >"$t/jobfail"
+expect_report; said "1 jobs, 0 got a runner"; [[ $(jobreads) -eq 2 ]] || fail "2 tries"
 
 case_="report not written"; reset; runs; echo 3 >"$t/fail"
 watch && fail "must exit non-zero"
@@ -125,9 +143,19 @@ case_="new title"; reset; echo '[{"number":42,"title":"verify-e2e red on master"
 red "verify-e2e red on my-branch" body || fail "exit status"
 [[ $(calls 'issue create') -eq 1 && $(calls 'issue comment') -eq 0 ]] || fail "create only"
 
+# The REST issues endpoint also returns pull requests: one with the same title must not match.
+pr='{"number":50,"title":"title","pull_request":{"url":"u"}}'
+case_="pull request only"; reset; echo "[$pr]" >"$t/issues"
+red title body || fail "exit status"
+[[ $(calls 'issue create') -eq 1 && $(calls 'issue comment') -eq 0 ]] || fail "create, no comment on the PR"
+
+case_="pull request before the issue"; reset; echo "[$pr,{\"number\":42,\"title\":\"title\"}]" >"$t/issues"
+red title body || fail "exit status"
+grep -qx 'issue comment 42' "$t/log" || fail "comment on 42"; [[ $(calls 'issue create') -eq 0 ]] || fail "no create"
+
 case_="one failure then success"; reset; echo 1 >"$t/fail"
 red title body || fail "exit status"
-[[ $(calls 'issue list') -eq 2 && $(calls 'issue create') -eq 1 ]] || fail "2 tries, 1 create"
+[[ $(lists) -eq 2 && $(calls 'issue create') -eq 1 ]] || fail "2 tries, 1 create"
 
 case_="create succeeded but errored"; reset; echo 1 >"$t/lost"
 red title body || fail "exit status"
@@ -135,6 +163,6 @@ red title body || fail "exit status"
 
 case_="three failures"; reset; echo 3 >"$t/fail"
 red title body && fail "must exit 1"
-[[ $(calls 'issue list') -eq 3 ]] || fail "3 tries"; wrote && fail "no write expected"
+[[ $(lists) -eq 3 ]] || fail "3 tries"; wrote && fail "no write expected"
 grep -q 'Something went wrong' "$t/out" || fail "gh error printed"
 echo ok

@@ -84,7 +84,7 @@ Two paths write `ci-red` issues. Both use `tools/ci/ci-red.sh <title> <body>`: i
   - `Alert on red` failed in that run.
 - A run still in progress at 22:17 is not examined.
 - The watchdog reads the job names `verify` (prefix) and `Alert on red`: rename them in the workflow and the script together.
-- A `gh` read error fails the watchdog job. It never counts as healthy.
+- Each of the two `gh` reads (run list, jobs of a run) has 3 tries. A read that still fails fails the watchdog job and writes no issue. It never counts as healthy.
 - Test it: `gh workflow run e2e-watchdog.yml -f max_age_hours=0` simulates "no run" and writes the issue; close it at once.
 - Limit: an account-level Actions block (billing or spending limit) also stops the watchdog. The GitHub billing mail is then the only signal.
 
