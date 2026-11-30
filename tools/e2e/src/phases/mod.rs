@@ -652,6 +652,8 @@ pub const ALL: &[&str] = &[
 
 #[cfg(test)]
 mod tests {
+    use std::cmp::Ordering;
+
     use super::*;
 
     const DOC: &str = include_str!("../../../../docs/e2e-phases.md");
@@ -674,6 +676,7 @@ mod tests {
         phase: String,
         groups: Vec<String>,
         requires: Vec<String>,
+        self_contained: bool,
     }
 
     /// The table rows of `docs/e2e-phases.md`: lines starting with ``| ` ``.
@@ -694,9 +697,98 @@ mod tests {
                     phase: cells[0].trim_matches('`').to_owned(),
                     groups: list(cells[2]),
                     requires: list(cells[3]),
+                    self_contained: cells[3] == "self-contained",
                 }
             })
             .collect()
+    }
+
+    /// Why a group with these members, in this order, cannot work. `rows` are in
+    /// table order. It trusts the `Requires` cells, not the phase code.
+    fn group_error(members: &[&str], rows: &[Row]) -> Option<String> {
+        let at = |p: &str| {
+            rows.iter()
+                .position(|r| r.phase == p)
+                .unwrap_or_else(|| panic!("no row for `{p}`"))
+        };
+        for (i, m) in members.iter().enumerate() {
+            let row = &rows[at(m)];
+            if row.self_contained || *m == "up" {
+                continue;
+            }
+            let before = &members[..i];
+            // Every other phase runs on the lab of `up` and `established`.
+            let base: &[&str] = if *m == "established" {
+                &["up"]
+            } else {
+                &["up", "established"]
+            };
+            let listed: Vec<&str> = row.requires.iter().map(String::as_str).collect();
+            if let Some(need) = base.iter().chain(&listed).find(|n| !before.contains(n)) {
+                return Some(format!("`{m}` needs `{need}` earlier in the group"));
+            }
+            // What `m` builds on must survive until it runs.
+            let kept = if listed.is_empty() { base } else { &listed };
+            for k in kept {
+                let since = before.iter().skip_while(|p| *p != k).skip(1);
+                if let Some(x) = since.into_iter().find(|x| rows[at(x)].self_contained) {
+                    return Some(format!("`{x}` replaces the lab between `{k}` and `{m}`"));
+                }
+            }
+        }
+        // Rising strictly: in table order, and no phase twice.
+        members
+            .windows(2)
+            .find_map(|w| match at(w[0]).cmp(&at(w[1])) {
+                Ordering::Less => None,
+                Ordering::Equal => Some(format!("`{}` is listed twice", w[1])),
+                Ordering::Greater => Some(format!(
+                    "`{}` is not in table order: it comes after `{}`",
+                    w[1], w[0]
+                )),
+            })
+    }
+
+    #[test]
+    fn group_error_finds_a_group_that_cannot_work() {
+        let row = |phase: &str, requires: &[&str], self_contained| Row {
+            phase: phase.to_owned(),
+            groups: Vec::new(),
+            requires: requires.iter().map(|s| (*s).to_owned()).collect(),
+            self_contained,
+        };
+        let rows = [
+            row("up", &[], false),
+            row("established", &[], false),
+            row("a", &[], false),
+            row("x", &[], true),
+            row("y", &[], true),
+            row("b", &["a"], false),
+            row("c", &["x"], false),
+        ];
+        let check = |members: &str| {
+            group_error(&members.split(' ').collect::<Vec<_>>(), &rows).unwrap_or_default()
+        };
+        assert_eq!(check("up established a b"), "");
+        // A chain may start at a self-contained phase.
+        assert_eq!(check("up established x c"), "");
+        for (members, why) in [
+            ("x a", "`a` needs `up`"),
+            ("up established b", "`b` needs `a`"),
+            (
+                "up established x a",
+                "`x` replaces the lab between `up` and `a`",
+            ),
+            (
+                "up established a x b",
+                "`x` replaces the lab between `a` and `b`",
+            ),
+            ("x x", "`x` is listed twice"),
+            ("y x", "`x` is not in table order"),
+        ] {
+            let got = check(members);
+            assert!(got.starts_with(why), "{members}: {got}");
+        }
     }
 
     #[test]
@@ -721,6 +813,9 @@ mod tests {
             let members = group(g).unwrap_or_else(|| panic!("group `{g}` missing"));
             for m in members {
                 assert!(ALL.contains(m), "group `{g}` member `{m}` is not in ALL");
+            }
+            if let Some(why) = group_error(members, &rows) {
+                panic!("group `{g}`: {why}");
             }
         }
         for (i, r) in rows.iter().enumerate() {

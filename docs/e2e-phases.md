@@ -8,7 +8,11 @@ Developer reference for the `nos-e2e` harness (`tools/e2e`): every phase, what i
 - `all` runs the groups `base`, `drivers`, `rpl`, `ospf-suite`, `multi`, `pki-suite` in sequence, each on a fresh `up` and torn down after (`VERIFY_E2E_KEEP=1` keeps the last containers for `logs`); `pki-crl` is slow and runs on its own. The table rows (`phases::ALL`) stay the phase catalogue, not the run order.
 - A group (`base`, `drivers`, `rpl`, `ospf-suite`, `multi`, `pki-suite`, `pki-crl`, `logd-memory-lab`, `config-memory-lab`) is self-contained: it starts its own routers, runs its members in table order and tears down on exit (pass or fail) unless `VERIFY_E2E_KEEP=1`. `.github/workflows/verify-e2e.yml` runs the first seven as parallel CI jobs; `logd-memory-lab` and `config-memory-lab` are manual only (minutes of runtime, memory thresholds are the flakiest class). The `Groups` column lists membership; groups are not restated elsewhere.
 - `vpn`, `vpn-export` and `evpn-fdb` leave router-a pointed at GoBGP (router-b stays Idle toward it), so a later `established` fails (#928): run them in their group or last, never before another phase that needs the two routers peered.
-- `Requires`: `self-contained` phases start their own routers; a list of phases must already have run in the same lab (earlier in table order); `-` needs only the lab that `up` and `established` leave behind.
+- `Requires`: `self-contained` phases start their own routers; a list of phases must already have run in the same lab (earlier in table order); `-` needs only the lab that `up` and `established` leave behind. The unit test checks it in every group (#1749):
+  - a listed phase runs earlier in the same group;
+  - a row that is not `self-contained` also needs `up` and `established` earlier in each of its groups;
+  - no `self-contained` phase runs between a row and its listed phases, or, for `-`, between `up`/`established` and the row;
+  - a group lists its members once, in table order.
 - How the harness provisions and asserts: root `CLAUDE.md`, "Two-router end-to-end verification".
 - Adding a phase: root `CLAUDE.md`, "New features require an end-to-end Docker verification phase". Add its row here, in `phases::ALL` order.
 
