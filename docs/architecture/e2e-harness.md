@@ -83,6 +83,7 @@ Two paths write `ci-red` issues. Both write through `tools/ci/ci-red.sh <title> 
   - The report gives date, event, ref, tested sha, run, cells and the error line. The error is in a code block with its backticks replaced, so log text mentions nobody. It ends with `<!-- e2e-alert:red -->`.
   - Other failed phases (from `.phases`, so keep-going runs only): a comment on the signature's open issue. A phase with no open issue gets none: the report of the first failed phase lists it.
   - Fallback `verify-e2e red on <ref>`: names the failed or timed-out jobs that no signature covers (`plan`, `build-image`, `build-harness`, a cell with no result line or no phase, e.g. a failed preflight).
+    - Scheduled runs only: a `cancelled` `verify` cell with no signature is named too (a hung group, or a run cancelled by hand: its alert job still runs). A dispatch ignores cancelled jobs.
   - `green for 3 nights` (scheduled runs only): the phase of an open signature issue passed in this run and in the 2 scheduled `master` runs before it. One comment per streak (the last `e2e-alert:red`/`green` marker of the issue says the state). The issue is never closed.
     - One run proves a pass with a `PASS` result line for the group, or with a `.phases` file that does not list the phase.
     - A run with no result for the group, or a failed download, ends the streak.

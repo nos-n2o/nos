@@ -112,6 +112,16 @@ jobs_ "verify (base #1)=failure" "verify (rpl #1)=failure" "verify (multi #1)=ti
 ref=my-branch ok; writes 2 0; titled 2 'verify-e2e red on my-branch'
 said 2 '**verify (rpl #1), verify (multi #1)**'; unsaid 2 base; unsaid 2 drivers
 
+case_="cancelled verify cell, scheduled"; reset
+jobs_ "verify (multi #1)=cancelled" "build-image=cancelled" "Results summary=cancelled"
+ok; writes 1 0; titled 1 'verify-e2e red on master'; said 1 '**verify (multi #1)** —'
+case_="cancelled verify cell with a signature"; reset; bad_ base-1 auth; jobs_ "verify (base #1)=cancelled"
+ok; writes 1 0; titled 1 "$S"
+case_="cancelled verify cell, dispatch"; reset; jobs_ "verify (multi #1)=cancelled"
+event=workflow_dispatch ok; writes 0 0
+case_="cancelled verify cell beside a failure, dispatch"; reset; jobs_ "plan=failure" "verify (multi #1)=cancelled"
+event=workflow_dispatch ok; writes 1 0; said 1 '**plan** —'
+
 case_="phase with spaces goes to the fallback"; reset; bad_ base-1 "not a phase"; jobs_ "verify (base #1)=failure"
 ok; writes 1 0; titled 1 'verify-e2e red on master'
 

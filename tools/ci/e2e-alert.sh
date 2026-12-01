@@ -127,9 +127,13 @@ EOF
 
 for t in "${sigs[@]}" "${others[@]}"; do write "$t" "$(body "$t")"; done
 
-# Fallback: failed jobs that no signature covers (`plan`, a build, a cell with no phase).
+# Fallback: failed jobs that no signature covers (`plan`, a build, a cell with no phase). On a
+# scheduled run also a cancelled `verify` cell: a hung group, or a run cancelled by hand.
 if jobs=$(gh_read api "repos/$repo/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --paginate); then
-  failed=$(jq -r '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | .name' <<<"$jobs")
+  failed=$(jq -r --arg event "$GITHUB_EVENT_NAME" '.jobs[]
+    | select(.conclusion == "failure" or .conclusion == "timed_out"
+      or (.conclusion == "cancelled" and $event == "schedule" and (.name | startswith("verify"))))
+    | .name' <<<"$jobs")
   job_re='^verify \((.+) #([0-9]+)\)$'
   red=
   while IFS= read -r job; do
