@@ -544,15 +544,25 @@ pub async fn evpn_esi_auto(w: &mut World) -> anyhow::Result<()> {
     b.provision(&on_b).await?;
 
     // The partner's identity: router-b's configured system id and its actor key.
-    let body = b
-        .rest_expect(reqwest::Method::GET, "/v1/lacp", None, 200)
-        .await?;
-    let summary: serde_json::Value = serde_json::from_str(&body)?;
-    let key = summary
-        .as_array()
-        .and_then(|v| v.iter().find(|s| s["aggregate"] == LACP_AGGREGATE))
-        .and_then(|s| s["actor_key"].as_u64())
-        .with_context(|| format!("no actor_key for {LACP_AGGREGATE} in show lacp: {body}"))?;
+    // The commit reply does not wait for nos-lacpd, so poll for the aggregate (#1753).
+    let (mut body, mut key) = (String::new(), None);
+    for _ in 0..30 {
+        body = b
+            .rest_expect(reqwest::Method::GET, "/v1/lacp", None, 200)
+            .await?;
+        let summary: serde_json::Value = serde_json::from_str(&body)?;
+        key = summary
+            .as_array()
+            .and_then(|v| v.iter().find(|s| s["aggregate"] == LACP_AGGREGATE))
+            .and_then(|s| s["actor_key"].as_u64());
+        if key.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    let key = key.with_context(|| {
+        format!("no actor_key for {LACP_AGGREGATE} in show lacp after 30 tries: {body}")
+    })?;
     let want = format!(
         "01:02:00:00:00:0b:01:{:02x}:{:02x}:00",
         key >> 8,

@@ -7588,8 +7588,12 @@ async fn link_back(w: &World, router: &str, nets: &[&str], names: &[&str]) -> an
     for (net, name) in nets.iter().zip(names) {
         w.dock.network_connect(net, router).await;
         let mac = w.dock.mac(router, net).await?;
+        // A bond may hold the new NIC already: its `address` is then the bond's MAC,
+        // and its own one is `bonding_slave/perm_hwaddr` (#1753).
         let script = format!(
-            "for i in /sys/class/net/eth*; do [ \"$(cat $i/address)\" = {mac} ] && n=${{i##*/}}; done; \
+            "for i in /sys/class/net/eth*; do \
+             a=$(cat $i/bonding_slave/perm_hwaddr 2>/dev/null || cat $i/address); \
+             [ \"$a\" = {mac} ] && n=${{i##*/}}; done; \
              [ \"$n\" = {name} ] || {{ ip link set \"$n\" down && ip link set \"$n\" name {name}; }}"
         );
         w.dock
