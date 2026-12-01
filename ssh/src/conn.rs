@@ -229,10 +229,10 @@ mod tests {
     /// Waits until the fake sshd wrote its first full line to `path`.
     async fn wait_for_line(path: &Path) -> String {
         for _ in 0..100 {
-            if let Ok(s) = std::fs::read_to_string(path) {
-                if s.ends_with('\n') {
-                    return s;
-                }
+            if let Ok(s) = std::fs::read_to_string(path)
+                && s.ends_with('\n')
+            {
+                return s;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
