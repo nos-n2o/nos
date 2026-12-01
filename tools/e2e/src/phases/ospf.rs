@@ -3910,7 +3910,7 @@ pub async fn ospfv3_router_lsa_split(w: &mut World) -> anyhow::Result<()> {
 /// key on router-a logs a real verification failure on router-b and blocks a
 /// new Full; restoring it lets Full form again. `ospf_auth` minus its RFC
 /// 7474 half (no OSPFv3 equivalent). Requires `ospfv3` to have run. Leaves
-/// the profile unauthenticated again, for `ospfv3-dr`'s keyless router-c.
+/// the profile unauthenticated again, for the phases after it.
 pub async fn ospfv3_auth(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let full =
@@ -4021,8 +4021,7 @@ pub async fn ospfv3_auth(w: &mut World) -> anyhow::Result<()> {
     .await?;
 
     // `provision_flags` edits on top of the running config, so leaving the
-    // flag out would keep the key: clear it, since `ospfv3-dr` reuses this
-    // profile on the bridge with a keyless router-c (#138).
+    // flag out would keep the key: clear it for the phases after this one.
     log("clearing the rfc 7166 key on both routers");
     let (a_full, b_full) = (
         a.count(&full(OSPFV3_ROUTER_ID_B)),
@@ -4218,16 +4217,15 @@ pub async fn ospfv3_passive(w: &mut World) -> anyhow::Result<()> {
 /// RFC 5340 §A.3.1 Instance ID: instance-id 1 on router-a alone gets its
 /// packets dropped by router-b (logged at debug) and no new Full forms; 1 on
 /// both reaches Full with a non-zero id on the wire both ways. Requires
-/// `ospfv3` to have run; leaves both back at 0 for `ospfv3-dr`'s router-c.
+/// `ospfv3` to have run; leaves both back at 0 for the phases after it.
 pub async fn ospfv3_instance_id(w: &mut World) -> anyhow::Result<()> {
     let result = ospfv3_instance_id_steps(w).await;
     keep_ospfv3_profiles(false);
     if result.is_err() {
-        // A failed step must not leave instance-id != 0 on a/b: `ospfv3-dr`'s
-        // router-c would never two-way with them. Best effort; the original
-        // error wins.
+        // A failed step must not leave instance-id != 0 on a/b: the phases
+        // after this one expect 0. Best effort; the original error wins.
         let (a, b) = (w.a()?, w.b()?);
-        // Extra instances left by a failed step would break `ospfv3-dr` too.
+        // Extra instances left by a failed step would break them too.
         for r in [a, b] {
             if let Err(e) = drop_extra_instances(r).await {
                 log(format!("extra instance cleanup failed: {e:#}"));
@@ -4429,7 +4427,7 @@ async fn ospfv3_instance_id_steps(w: &mut World) -> anyhow::Result<()> {
 /// `ospfv3-instance-id` second half (#1280): instances 2 (IPv6, id 1) and 3
 /// (`ipv4-unicast`, id 64) on the same link as instance 1 (id 0), without
 /// cross-talk, with each instance's routes surviving the others' SPF pushes
-/// (#1277), then removed again so `ospfv3-dr` finds the lab as `ospfv3` left it.
+/// (#1277), then removed again so the later phases find the lab as `ospfv3` left it.
 #[allow(
     clippy::needless_range_loop,
     reason = "`s` also indexes the peer (1 - s)"
@@ -4720,7 +4718,7 @@ async fn ospfv3_ipv4_af_steps(w: &mut World) -> anyhow::Result<()> {
 /// address on the point-to-point link. router-a evicts the old neighbor on the
 /// first Hello, reaches Full with the new id, removes the old entry after the
 /// dead interval and installs router-b's loopback; then the id is restored for
-/// `ospfv3-bfd`/`-dr`/`-lfa`. Requires `ospfv3` to have run.
+/// `ospfv3-bfd`. Requires `ospfv3` to have run.
 pub async fn ospfv3_p2p_rid_change(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let link = "link=eth0.0";
@@ -4770,7 +4768,11 @@ pub async fn ospfv3_p2p_rid_change(w: &mut World) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The base `OSPFv3` lab: point-to-point `eth0.0`, which `ospfv3-asbr` to
+/// `ospfv3-bfd` reuse. Self-contained: fresh routers, because the `OSPFv2`
+/// phases before it replace the lab (#1749).
 pub async fn ospfv3_phase(w: &mut World) -> anyhow::Result<()> {
+    w.up(&[]).await?;
     let (a, b) = (w.a()?, w.b()?);
     // RFC 5340 §4.2.2.1 (#650): a Hello with a mismatched hello-interval is
     // dropped before the neighbor reaches Init.
@@ -6727,7 +6729,7 @@ pub async fn ospfv3_graceful_restart(w: &mut World) -> anyhow::Result<()> {
 }
 
 /// RFC 5340 §4.5.1 (#46): every Link-LSA (legacy 8 or RFC 8362 E-Link
-/// 0x8028 — both may coexist after `ospfv3` toggled extended-lsa) router-c
+/// 0x8028 — both may coexist after an extended-lsa toggle) router-c
 /// holds from `router_id` must belong to the bridge link, the only link it
 /// shares with that router — router-a/b also run `eth0.0` in the same area,
 /// and its Link-LSA must never have been offered over the bridge.
@@ -6757,29 +6759,38 @@ async fn assert_only_broadcast_link_lsas(c: &Router, router_id: &str) -> anyhow:
     Ok(())
 }
 
-/// Reuses `ospf-dr`'s router-c and the same bd-ospf bridge (a BroadcastDomain
-/// has independent `ospf_profile`/`ospfv3_profile` fields, so both protocols
-/// run over one real bridge): the identical DR/BDR election and DrOther-Full
-/// restriction, over the new address family. Then, with router-c `Full` to
-/// both, that no Link-LSA from router-a/b's *other* link leaked onto the
-/// bridge — right at `Full` (the DBD-summary path) and again after a
-/// periodic full resend (`RXMT_INTERVAL`, the flood path).
+/// Self-contained: fresh routers a and b (`OSPFv3` on `eth0.0`) and a router-c
+/// with `ospf-dr`'s bd-ospf bridge setup (a BroadcastDomain has independent
+/// `ospf_profile`/`ospfv3_profile` fields). Over the bridge: the DR/BDR
+/// election and DrOther-Full restriction of `ospf-dr`, over the new address
+/// family. Then, with router-c `Full` to both, that no Link-LSA from
+/// router-a/b's *other* link leaked onto the bridge — right at `Full` (the
+/// DBD-summary path) and again after a periodic full resend (`RXMT_INTERVAL`,
+/// the flood path). `ospfv3-hybrid` to `ospfv3-flush` reuse this lab.
 pub async fn ospfv3_dr(w: &mut World) -> anyhow::Result<()> {
-    // `ospf-dr-frr` removes router-c (#887), so it may not be running here.
-    if w.c().is_err() {
-        // The same router-c `ospf-dr` leaves behind (OSPFv2 instance + the
-        // bridge's routing table, which the ospfv3 bridge profile requires).
-        w.start(crate::router::C, None, &[]).await?;
-        let c = w.c()?;
-        for flags in [
-            ospf_instance_only(OSPF_ROUTER_ID_C),
-            ospf_broadcast(OSPF_BROADCAST_ADDRESS_C),
-        ] {
-            c.provision_flags(&with_base(crate::router::C, flags))
-                .await?;
-        }
-    }
+    w.up(&[]).await?;
+    // Always a fresh router-c, with `ospf-dr`'s setup: the OSPFv2 instance and
+    // the bridge's routing table, which the ospfv3 bridge profile requires.
+    w.start(crate::router::C, None, &[]).await?;
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
+    for flags in [
+        ospf_instance_only(OSPF_ROUTER_ID_C),
+        ospf_broadcast(OSPF_BROADCAST_ADDRESS_C),
+    ] {
+        c.provision_flags(&with_base(crate::router::C, flags))
+            .await?;
+    }
+    // The second link of a and b, whose Link-LSAs must stay off the bridge.
+    a.provision_flags(&with_base(A, ospfv3(OSPFV3_ADDRESS_A, OSPFV3_ROUTER_ID)))
+        .await?;
+    b.provision_flags(&with_base(B, ospfv3(OSPFV3_ADDRESS_B, OSPFV3_ROUTER_ID_B)))
+        .await?;
+    for (r, peer) in [(a, OSPFV3_ROUTER_ID_B), (b, OSPFV3_ROUTER_ID)] {
+        r.wait(&format!(
+            "ospfv3 neighbor reached full link=eth0.0 neighbor={peer}"
+        ))
+        .await?;
+    }
     c.provision_flags(&with_base(
         crate::router::C,
         ospfv3_instance_only(OSPFV3_ROUTER_ID_C),
@@ -7466,7 +7477,7 @@ pub async fn ospfv3_stub_router(w: &mut World) -> anyhow::Result<()> {
     a.wait_new(&primary_removed, removed0, 60).await
 }
 
-/// #618 (requires `ospfv3`): `eth1` (a veth) carries two VLAN subinterfaces,
+/// #618 (requires `ospfv3-dr`): `eth1` (a veth) carries two VLAN subinterfaces,
 /// so router-b's link-local address is the same on both (they share the
 /// parent's MAC). router-a reaches router-b's loopback over VLAN 10; raising
 /// VLAN 10's cost moves the next hop to the same gateway over VLAN 20, which
@@ -7518,7 +7529,7 @@ pub async fn ospfv3_vlan_nexthop_move(w: &mut World) -> anyhow::Result<()> {
         }
         f
     };
-    // Keep every other path (eth0.0, eth1.0) well behind the VLANs on router-a.
+    // Keep every other path (eth0.0, the bridge) well behind the VLANs on router-a.
     let other_cost = |cost: u16| {
         with_base(
             A,
@@ -7591,8 +7602,8 @@ pub async fn ospfv3_vlan_nexthop_move(w: &mut World) -> anyhow::Result<()> {
 
 /// #157, RFC 2328 §14.1 (requires `ospfv3-dr`): router-a and router-c leave
 /// the bridge, so router-b — its DR — loses its last `Full` neighbor there
-/// and prematurely ages its Network-LSA (legacy 0x2002 or, after `ospfv3`
-/// turned extended-lsa on, E-Network 0xa022); router-a, still adjacent over
+/// and prematurely ages its Network-LSA (legacy 0x2002 or, in extended-lsa
+/// mode, E-Network 0xa022); router-a, still adjacent over
 /// `eth0.0`, flushes it within seconds instead of at `MaxAge` an hour later.
 pub async fn ospfv3_flush(w: &mut World) -> anyhow::Result<()> {
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
@@ -8819,7 +8830,9 @@ async fn ospfv3_bridge_mtu(w: &mut World) -> anyhow::Result<()> {
     log("bridge segment: ospfv3 on the broadcast domain at mtu 1500");
     a.provision_flags(&fa(&[])).await?;
     b.provision_flags(&fb(&[])).await?;
-    a.wait(&full).await?;
+    // A bridge built from nothing (`ospfv3` starts a fresh lab) can miss the
+    // first 10 s reconcile tick, and the 40 s wait timer follows: over 60 s.
+    a.wait_new(&full, 0, 90).await?;
     let (before, rejects) = (a.count(&full), a.count(&reject));
     log("eth0 mtu 1400 on router-a only: the bridge follows its port");
     a.provision_flags(&fa(&["--mtu", "1400"])).await?;
@@ -8848,8 +8861,8 @@ async fn ospfv3_bridge_mtu(w: &mut World) -> anyhow::Result<()> {
     // The bridge MTU reaches each daemon a resync or two apart, and every
     // change restarts the link into Waiting: leave only once no link
     // restarts for longer than the 40s wait.
-    // `ospfv3-dr` expects to bring the bridge up itself: detach OSPFv3 from
-    // the domain again and let both routers drop the links.
+    // The phases after this one expect no OSPFv3 on the bridge: detach it
+    // from the domain again and let both routers drop the links.
     let leave = strings(&[
         "--broadcast-domain",
         BD,

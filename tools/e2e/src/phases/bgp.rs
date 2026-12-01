@@ -12047,11 +12047,29 @@ pub async fn unknown_attribute(w: &mut World) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// #1591: polls `GET /v1/bgp/routes` until `prefix` lists `tag` (`None` =
-/// JSON null: no tag).
+/// The `tag` of `prefix`'s path from `peer` (`None`: the local path) in a
+/// `GET /v1/bgp/routes` body; `None` when that path is not listed.
+fn route_tag<'a>(
+    routes: &'a serde_json::Value,
+    prefix: &str,
+    peer: Option<&str>,
+) -> Option<&'a serde_json::Value> {
+    let from = serde_json::json!(peer);
+    routes
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|inst| inst["result"]["items"].as_array().into_iter().flatten())
+        .find(|rt| rt["prefix"] == prefix && rt["peer"] == from)
+        .map(|rt| &rt["tag"])
+}
+
+/// #1591: polls `GET /v1/bgp/routes` until `prefix`'s path from `peer` (`None`:
+/// the local path) is listed with `tag` (`None` = JSON null: no tag).
 pub(super) async fn expect_route_tag(
     r: &Router,
     prefix: &str,
+    peer: Option<&str>,
     tag: Option<u32>,
 ) -> anyhow::Result<()> {
     let want = serde_json::json!(tag);
@@ -12061,34 +12079,59 @@ pub(super) async fn expect_route_tag(
             .rest_expect(Method::GET, "/v1/bgp/routes", None, 200)
             .await?;
         let json: serde_json::Value = serde_json::from_str(&last)?;
-        if json.as_array().into_iter().flatten().any(|inst| {
-            inst["result"]["items"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|rt| rt["prefix"] == prefix && rt["tag"] == want)
-        }) {
+        if route_tag(&json, prefix, peer) == Some(&want) {
             return Ok(());
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
     bail!(
-        "{}: GET /v1/bgp/routes never listed {prefix} with tag {tag:?}: {last}",
+        "{}: GET /v1/bgp/routes never listed {prefix} from peer {peer:?} with tag {tag:?}: {last}",
         r.name()
     )
 }
 
-/// #1591: the policy route tag is local state. Router-b's import policy sets
-/// `this.bgp.tag`, `GET /v1/bgp/routes` shows it, a changed tag follows in
-/// place without any session restart, and router-a (the sender) never sees it.
+/// #1591: the policy route tag is local state. Both routers hold a tagged local
+/// route (router-a 5, router-b 6) that the other one lists without any tag.
+/// Router-b's import policy sets `this.bgp.tag`, `GET /v1/bgp/routes` shows it,
+/// a changed tag follows in place without any session restart, and router-a's
+/// own tag stays. Needs `established`; leaves what `redistribute` leaves.
 pub async fn bgp_route_tag(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let (est_a, est_b) = (
         a.count("bgp session established"),
         b.count("bgp session established"),
     );
-    a.provision(&redistribute()).await?;
+    let mut saved = None;
+    b.edit(|config| {
+        saved = Some(config.clone());
+        Ok(())
+    })
+    .await?;
+    let saved = saved.context("router-b's running config")?;
+
+    let mut tagged = redistribute();
+    tagged.extend(["--redistribute-tag", "5"]);
+    a.provision(&tagged).await?;
     b.wait(&learned()).await?;
+    b.provision(&[
+        "--static-route",
+        ROUTE_TAG_PREFIX_B,
+        "--static-gateway",
+        REDISTRIBUTE_GATEWAY.s(),
+        "--redistribute",
+        "--redistribute-tag",
+        "6",
+    ])
+    .await?;
+    expect_route_tag(a, REDISTRIBUTE_PREFIX, None, Some(5)).await?;
+    expect_route_tag(b, ROUTE_TAG_PREFIX_B, None, Some(6)).await?;
+    // The route and its tag came in one commit, so every UPDATE for it left a
+    // tagged route.
+    log(format!(
+        "router-a lists {ROUTE_TAG_PREFIX_B} from router-b without a tag"
+    ));
+    expect_route_tag(a, ROUTE_TAG_PREFIX_B, Some(IP_B.s()), None).await?;
+
     for tag in [7u32, 9] {
         refresh_gap().await;
         let file = policy_file(
@@ -12110,17 +12153,36 @@ pub async fn bgp_route_tag(w: &mut World) -> anyhow::Result<()> {
         log(format!(
             "router-b lists {REDISTRIBUTE_PREFIX} with tag {tag}"
         ));
-        expect_route_tag(b, REDISTRIBUTE_PREFIX, Some(tag)).await?;
-        // The sender holds the route locally: no tag came back over the wire.
-        expect_route_tag(a, REDISTRIBUTE_PREFIX, None).await?;
+        expect_route_tag(b, REDISTRIBUTE_PREFIX, Some(IP_A.s()), Some(tag)).await?;
+        expect_route_tag(a, REDISTRIBUTE_PREFIX, None, Some(5)).await?;
     }
-    log("reverting router-b's import policy: the tag disappears");
+    // The tag 9 path only goes once router-a, which holds tag 5, sends the
+    // route again (route refresh): a tag on the wire would show here.
+    log("reverting router-b's import policy: no tag, and not router-a's 5");
     refresh_gap().await;
     let applied = b.count(&in_place(IP_A.s(), "import"));
     b.provision::<&str>(&[]).await?;
     b.wait_new(&in_place(IP_A.s(), "import"), applied, 30)
         .await?;
-    expect_route_tag(b, REDISTRIBUTE_PREFIX, None).await?;
+    expect_route_tag(b, REDISTRIBUTE_PREFIX, Some(IP_A.s()), None).await?;
+
+    log("restoring router-b's config and router-a's untagged redistribution");
+    let withdrawn = format!("loc-rib route for {ROUTE_TAG_PREFIX_B} withdrawn");
+    let removed = format!("removed route prefix={ROUTE_TAG_PREFIX_B} ");
+    let (withdrawn_n, removed_n) = (a.count(&withdrawn), a.count(&removed));
+    b.edit(|config| {
+        *config = saved;
+        Ok(())
+    })
+    .await?;
+    a.wait_new(&withdrawn, withdrawn_n, 60).await?;
+    a.wait_new(&removed, removed_n, 60).await?;
+    // The tag change re-sends the route: waited for here, so that UPDATE does
+    // not land in the next phase's quiet window.
+    let learned_n = b.count_fresh(&learned()).await;
+    a.provision(&redistribute()).await?;
+    b.wait_new(&learned(), learned_n, 60).await?;
+    expect_route_tag(a, REDISTRIBUTE_PREFIX, None, None).await?;
     a.assert_quiet("bgp session established", est_a, 3).await?;
     b.assert_quiet("bgp session established", est_b, 3).await
 }
@@ -12460,4 +12522,22 @@ pub async fn evpn_qinvni(w: &mut World) -> anyhow::Result<()> {
         .await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn route_tag_selects_exactly_one_path() {
+        let routes = serde_json::json!([{"result": {"items": [
+            {"prefix": "198.51.100.0/24", "peer": null, "tag": null},
+            {"prefix": "198.51.100.0/24", "peer": "10.50.0.2", "tag": 7},
+        ]}}]);
+        let tag = |peer| route_tag(&routes, "198.51.100.0/24", peer);
+        assert_eq!(tag(Some("10.50.0.2")), Some(&serde_json::json!(7)));
+        assert_eq!(tag(None), Some(&serde_json::Value::Null));
+        // A path that is not listed is not an untagged one.
+        assert_eq!(tag(Some("10.50.0.3")), None);
+    }
 }
