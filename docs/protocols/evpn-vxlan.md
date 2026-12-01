@@ -36,7 +36,7 @@ EVPN builds on three things configured elsewhere:
 - **A BGP session between the routers.** Any BGP instance and peer-group will do, eBGP or iBGP; the examples reuse `r1` and `pg1`. EVPN routes are not passed through routing policies, so the peer-group's `import-policy` and `export-policy` do not affect them.
 - **A tunnel address** on each router, reachable from the others through the underlay: an interface address, or the routing table's loopback. The examples use each router's `eth0` address.
 
-When the tunnel address is in a routing table (it always is in NOS: there is no default VRF), Linux only delivers incoming VXLAN packets to the tunnel if the system setting `net.ipv4.udp_l3mdev_accept` is `1`. NOS does not change system settings, so set it yourself on the router's network namespace. With Docker Compose:
+When the tunnel address is in a routing table (it always is in NOS: there is no default VRF), Linux only delivers incoming VXLAN packets to the tunnel if the system setting `net.ipv4.udp_l3mdev_accept` is `1`. NOS does not set this one, so set it yourself on the router's network namespace. With Docker Compose:
 
 ```yaml
 services:
