@@ -16,7 +16,7 @@ use tracing::{debug, error, info, trace, warn};
 
 use crate::driver::RibDriver;
 use crate::evpn::EvpnState;
-use crate::reconcile::{KernelGate, Pending};
+use crate::reconcile::{GateGuard, KernelGate, Pending};
 use crate::rib::{BestPathChange, OspfOwner, Rib, RibEntry, RouteClass, RouteSource};
 use nos_proto::RoutePathClass;
 
@@ -503,10 +503,19 @@ async fn apply_vpn_route_update(ctx: &Context, updates: Vec<VpnRouteUpdate>) {
         r
     } else {
         drop(guard);
-        if deltas.is_empty() {
-            return;
+        if !deltas.is_empty() {
+            apply_deltas(
+                &ctx.table,
+                &ctx.rib,
+                &ctx.kernel,
+                &gate,
+                ctx.driver.as_ref(),
+                deltas,
+                "failed to apply vpn-pushed routes to kernel",
+            )
+            .await;
         }
-        ctx.driver.apply_delta(&ctx.table, &deltas).await
+        return;
     };
     if let Err(e) = result {
         error!(table = %ctx.table, error = %e, "failed to apply vpn-pushed routes to kernel");
@@ -570,10 +579,16 @@ pub(crate) async fn apply_evpn_route_update(
     };
     let deltas = HashMap::from([(prefix, delta)]);
     // On failure, `run` re-applies the whole table at once.
-    if let Err(e) = driver.apply_delta(table, &deltas).await {
-        error!(table = %table, error = %e, "failed to apply evpn route delta to kernel");
-        kernel.mark_dirty();
-    }
+    apply_deltas(
+        table,
+        rib,
+        kernel,
+        &gate,
+        driver,
+        deltas,
+        "failed to apply evpn route delta to kernel",
+    )
+    .await;
 }
 
 /// Applies one batch of BGP-pushed route updates (one poll tick's worth,
@@ -662,10 +677,16 @@ async fn apply_bgp_route_update(ctx: &Context, updates: Vec<BgpRouteUpdate>) {
         drop(guard);
         if !deltas.is_empty() {
             info!(table = %ctx.table, changed = deltas.len(), "applying bgp route deltas to kernel");
-            if let Err(e) = ctx.driver.apply_delta(&ctx.table, &deltas).await {
-                error!(table = %ctx.table, error = %e, "failed to apply bgp route deltas to kernel");
-                ctx.kernel.mark_dirty();
-            }
+            apply_deltas(
+                &ctx.table,
+                &ctx.rib,
+                &ctx.kernel,
+                &gate,
+                ctx.driver.as_ref(),
+                deltas,
+                "failed to apply bgp route deltas to kernel",
+            )
+            .await;
         }
     }
 }
@@ -745,11 +766,41 @@ async fn apply_ospf_route_update(ctx: &Context, owner: &OspfOwner, updates: Vec<
         drop(guard);
         if !deltas.is_empty() {
             info!(table = %ctx.table, changed = deltas.len(), "applying ospf route deltas to kernel");
-            if let Err(e) = ctx.driver.apply_delta(&ctx.table, &deltas).await {
-                error!(table = %ctx.table, error = %e, "failed to apply ospf route deltas to kernel");
-                ctx.kernel.mark_dirty();
-            }
+            apply_deltas(
+                &ctx.table,
+                &ctx.rib,
+                &ctx.kernel,
+                &gate,
+                ctx.driver.as_ref(),
+                deltas,
+                "failed to apply ospf route deltas to kernel",
+            )
+            .await;
         }
+    }
+}
+
+/// The only `apply_delta` caller here (#1891): every producer's per-prefix
+/// deltas pass `Rib::filter_kernel_deltas` first (a prefix whose link is down
+/// or whose winner is `Connected` never reaches the kernel, as in a full
+/// apply), then the driver; a failure marks the gate dirty. The caller holds
+/// the gate, under which alone `connected_down` changes (`resync`).
+pub(crate) async fn apply_deltas(
+    table: &str,
+    rib: &RwLock<Rib>,
+    kernel: &KernelGate,
+    _gate: &GateGuard<'_>,
+    driver: &dyn RibDriver,
+    mut deltas: HashMap<IpNet, Option<RibEntry>>,
+    failed: &str,
+) {
+    let held = rib.read().await.filter_kernel_deltas(&mut deltas);
+    for prefix in held {
+        info!(table = %table, %prefix, "route held back: connected link down");
+    }
+    if let Err(e) = driver.apply_delta(table, &deltas).await {
+        error!(table = %table, error = %e, "{failed}");
+        kernel.mark_dirty();
     }
 }
 
@@ -857,7 +908,7 @@ fn to_prefix_routes(
                 // (`best_routes_for_kernel`), except a `Connected` one.
                 installed: render.kernel_ok
                     && i == 0
-                    && e.source != RouteSource::Connected
+                    && rib.goes_to_kernel(&prefix, e)
                     && !rib.is_unresolved(&prefix, e),
                 gateways: e.next_hops.iter().map(|h| h.gateway).collect(),
                 source: to_source_kind(e.source),
@@ -1286,6 +1337,7 @@ mod authz_tests {
     struct HoldProbe {
         keep: std::sync::atomic::AtomicBool,
         applies: std::sync::Mutex<Vec<bool>>,
+        deltas: std::sync::Mutex<Vec<HashMap<IpNet, Option<RibEntry>>>>,
     }
 
     #[async_trait::async_trait]
@@ -1305,8 +1357,9 @@ mod authz_tests {
         async fn apply_delta(
             &self,
             _: &str,
-            _: &HashMap<IpNet, Option<RibEntry>>,
+            d: &HashMap<IpNet, Option<RibEntry>>,
         ) -> Result<(), crate::driver::DriverError> {
+            self.deltas.lock().unwrap().push(d.clone());
             Ok(())
         }
         async fn teardown(&self, _: &str) -> Result<(), crate::driver::DriverError> {
@@ -1318,6 +1371,97 @@ mod authz_tests {
         async fn table_id(&self, _: &str) -> Option<u32> {
             None
         }
+    }
+
+    /// #1891: with a prefix's link down, no producer's delta installs it,
+    /// and `show route` does not mark its winner installed.
+    #[tokio::test]
+    async fn no_push_installs_a_prefix_whose_link_is_down() {
+        let p: IpNet = "10.61.1.0/24".parse().unwrap();
+        let fresh = || async {
+            let probe = Arc::new(HoldProbe::default());
+            let ctx = Context {
+                table: "t".to_string(),
+                rib: Arc::new(RwLock::new(Rib::new())),
+                kernel: Arc::default(),
+                driver: probe.clone(),
+            };
+            ctx.rib.write().await.connected_down.insert(p);
+            (probe, ctx)
+        };
+        // Each push changed the prefix's winner, yet reached the kernel only
+        // as a removal.
+        let held = |probe: &HoldProbe| {
+            let d = probe.deltas.lock().unwrap().clone();
+            d.len() == 1 && d[0].get(&p) == Some(&None)
+        };
+        let (probe, ctx) = fresh().await;
+        let bgp = BgpRoute {
+            tag: None,
+            ibgp: false,
+            prefix: p,
+            next_hops: vec!["10.0.0.2".parse().unwrap()],
+            backup_next_hop: None,
+            discard: false,
+            metric: None,
+        };
+        apply_bgp_route_update(&ctx, vec![BgpRouteUpdate::Add(bgp)]).await;
+        assert!(held(&probe), "bgp");
+        {
+            let rib = ctx.rib.read().await;
+            let (_, c) = rib.lookup(p.addr()).unwrap();
+            assert!(!to_prefix_routes(p, &c, &rib, &plain()).candidates[0].installed);
+        }
+        let ospf = |prefix: IpNet, hop: &str| OspfRoute {
+            tag: None,
+            class: None,
+            prefix,
+            next_hops: vec![(hop.parse().unwrap(), None)],
+            metric: 1,
+            discard: false,
+            backup_next_hop: None,
+            backup_tunnel: None,
+            backup_interface_id: None,
+            next_hop_labels: Vec::new(),
+        };
+        for v3 in [false, true] {
+            let (probe, ctx) = fresh().await;
+            let add = OspfRouteUpdate::Add(ospf(p, "10.0.0.3"));
+            apply_ospf_route_update(&ctx, &OspfOwner::new(v3, "o"), vec![add]).await;
+            assert!(held(&probe), "ospf v3={v3}");
+        }
+        let (probe, ctx) = fresh().await;
+        apply_vpn_route_update(
+            &ctx,
+            vec![VpnRouteUpdate::Add(vpn_route("10.61.1.0/24", 1))],
+        )
+        .await;
+        assert!(held(&probe), "vpn");
+
+        // A recursive static whose cover an OSPF push brings: its
+        // re-resolution is held too.
+        let (probe, ctx) = fresh().await;
+        ctx.rib.write().await.replace_source(
+            RouteSource::Static,
+            [RibEntry {
+                prefix: p,
+                next_hops: vec![("10.62.0.9".parse().unwrap(), None).into()],
+                source: RouteSource::Static,
+                backup: None,
+                backup_interface_id: None,
+                backup_tunnel: false,
+                distance: None,
+                tag: None,
+                interfaces: std::collections::BTreeMap::new(),
+                class: None,
+            }],
+        );
+        let _ = ctx.rib.write().await.reresolve();
+        let cover = OspfRouteUpdate::Add(ospf("10.62.0.0/24".parse().unwrap(), "10.0.0.4"));
+        apply_ospf_route_update(&ctx, &OspfOwner::new(false, "o"), vec![cover]).await;
+        let d = probe.deltas.lock().unwrap().clone();
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].get(&p), Some(&None), "recursive static: {d:?}");
     }
 
     /// #1894: a BGP `Full` that beats the first resync is applied with the

@@ -899,12 +899,16 @@ impl LinuxRibDriver {
                     self.put_route(r, replace, (prefix, &gateway, table_id, backup))
                         .await
                 }
-                None => Ok(()),
+                None => Ok(true),
             };
         }
-        sent.inspect_err(|e| {
+        let sent = sent.inspect_err(|e| {
             warn!(%prefix, %gateway, table_id, backup, replace, error = %e, "failed to add route");
         })?;
+        if !sent {
+            // A kept kernel route holds the slot (#1891).
+            return Ok(Placed::Skipped);
+        }
         if labelled {
             let labels: Vec<_> = hops.iter().map(|h| &h.labels).collect();
             let gateway = show_gateways(hops.iter().map(|h| &h.gateway));
@@ -933,23 +937,60 @@ impl LinuxRibDriver {
     }
 
     /// Sends one route: a replace, or an add that replaces a foreign route
-    /// (another protocol) holding the slot once (#1514).
+    /// (another protocol) holding the slot once (#1514), except the kernel's
+    /// own (`proto kernel`, a connected route): that one is kept and nothing
+    /// is sent (#1891). `Ok(false)` when nothing was installed.
     async fn put_route(
         &self,
         route: RouteMessage,
         replace: bool,
         (prefix, gateway, table_id, backup): (IpNet, &str, u32, bool),
-    ) -> Result<(), DriverError> {
+    ) -> Result<bool, DriverError> {
         if replace {
-            return self.route_channel.replace(route).await;
+            return self.route_channel.replace(route).await.map(|()| true);
         }
         match self.route_channel.add(route.clone()).await {
             Err(e) if is_eexist(&e) => {
+                // ponytail: one table dump per conflicting slot; cache it per
+                // apply pass if a mass takeover of foreign routes is slow.
+                if self
+                    .kernel_route_at(table_id, prefix, route_metric(&route))
+                    .await?
+                {
+                    warn!(%prefix, table_id, "kept kernel route");
+                    return Ok(false);
+                }
                 warn!(%prefix, %gateway, table_id, backup, "replaced foreign route");
-                self.route_channel.replace(route).await
+                self.route_channel.replace(route).await.map(|()| true)
             }
-            other => other,
+            other => other.map(|()| true),
         }
+    }
+
+    /// Whether table `table_id` holds a `proto kernel` route at `prefix` and
+    /// `metric` (#1891). A failed dump is an error: nothing is replaced.
+    async fn kernel_route_at(
+        &self,
+        table_id: u32,
+        prefix: IpNet,
+        metric: u32,
+    ) -> Result<bool, DriverError> {
+        let filter = if prefix.addr().is_ipv4() {
+            RouteMessageBuilder::<Ipv4Addr>::new()
+                .table_id(table_id)
+                .build()
+        } else {
+            RouteMessageBuilder::<Ipv6Addr>::new()
+                .table_id(table_id)
+                .build()
+        };
+        let mut dump = self.handle.route().get(filter).execute();
+        while let Some(route) = dump.try_next().await? {
+            if route_table(&route) == table_id && is_kernel_route_at(&route, prefix, metric) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The ifindex `gateway` leaves over in this table's underlay (`ip route
@@ -2206,6 +2247,46 @@ impl LinuxRibDriver {
     }
 }
 
+/// A route's metric (`RTA_PRIORITY`), the way the kernel keys a slot by it:
+/// absent is 0 for IPv4 and the kernel's default 1024 for IPv6.
+fn route_metric(route: &RouteMessage) -> u32 {
+    route
+        .attributes
+        .iter()
+        .find_map(|a| match a {
+            RouteAttribute::Priority(p) => Some(*p),
+            _ => None,
+        })
+        .unwrap_or(if route.header.address_family == AddressFamily::Inet6 {
+            1024
+        } else {
+            0
+        })
+}
+
+/// A dumped route's table id (`RTA_TABLE`, else the header's).
+fn route_table(route: &RouteMessage) -> u32 {
+    route
+        .attributes
+        .iter()
+        .find_map(|a| match a {
+            RouteAttribute::Table(t) => Some(*t),
+            _ => None,
+        })
+        .unwrap_or(u32::from(route.header.table))
+}
+
+/// #1891: `route` is the kernel's own (`proto kernel`, a connected or local)
+/// route at `prefix` and `metric`, which NOS never replaces.
+fn is_kernel_route_at(route: &RouteMessage, prefix: IpNet, metric: u32) -> bool {
+    route.header.protocol == RouteProtocol::Kernel
+        && route.header.destination_prefix_length == prefix.prefix_len()
+        && route.attributes.iter().any(|a| {
+            matches!(a, RouteAttribute::Destination(d) if route_address_to_ip(d) == Some(prefix.addr()))
+        })
+        && route_metric(route) == metric
+}
+
 /// The kernel refused an add because the slot is taken (`EEXIST`).
 fn is_eexist(e: &DriverError) -> bool {
     matches!(e, DriverError::Netlink(rtnetlink::Error::NetlinkError(m))
@@ -2556,6 +2637,49 @@ mod tests {
             .map(|h| h.interface_id)
             .collect();
         assert!(back.contains(&Some(7)) && back.contains(&Some(9)));
+    }
+
+    /// #1891: only a `proto kernel` route at the same prefix and metric is
+    /// the kernel's own; `boot` and NOS's 200 are not.
+    #[test]
+    fn a_kernel_route_is_matched_by_protocol_prefix_and_metric() {
+        let msg = |p: &str, proto: RouteProtocol, metric: Option<u32>| {
+            let n = net(p);
+            let mut m = RouteMessageBuilder::<IpAddr>::new()
+                .destination_prefix(n.addr(), n.prefix_len())
+                .unwrap()
+                .table_id(100)
+                .protocol(proto)
+                .build();
+            if let Some(x) = metric {
+                m.attributes.push(RouteAttribute::Priority(x));
+            }
+            m
+        };
+        let v4 = net("10.61.1.0/24");
+        let kernel = msg("10.61.1.0/24", RouteProtocol::Kernel, None);
+        assert!(is_kernel_route_at(&kernel, v4, 0));
+        assert_eq!(route_table(&kernel), 100);
+        assert!(!is_kernel_route_at(&kernel, v4, BACKUP_METRIC_V4));
+        assert!(!is_kernel_route_at(&kernel, net("10.61.0.0/16"), 0));
+        assert!(!is_kernel_route_at(&kernel, net("10.61.2.0/24"), 0));
+        assert!(!is_kernel_route_at(
+            &msg("10.61.1.0/24", RouteProtocol::Boot, None),
+            v4,
+            0
+        ));
+        assert!(!is_kernel_route_at(
+            &msg("10.61.1.0/24", NOS_RTPROT, None),
+            v4,
+            0
+        ));
+        // IPv6: no priority means the kernel default 1024; connected is 256.
+        let v6 = net("2001:db8:61::/64");
+        let ours = msg("2001:db8:61::/64", RouteProtocol::Kernel, None);
+        assert_eq!(route_metric(&ours), 1024);
+        let connected = msg("2001:db8:61::/64", RouteProtocol::Kernel, Some(256));
+        assert!(is_kernel_route_at(&connected, v6, 256));
+        assert!(!is_kernel_route_at(&connected, v6, route_metric(&ours)));
     }
 
     /// #1894: the hold keeps a predecessor's route, not one of ours.

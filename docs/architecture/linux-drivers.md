@@ -35,6 +35,7 @@ Because `nos-interfaced` needs to enslave an interface into the VRF device that 
 
 - `nos-ribd` stamps every route it installs with `rtm_protocol` 200 (`NOS_RTPROT`) and dumps, diffs and deletes only those. A route of any other protocol (an operator's `proto boot`, `kernel`, `static`) in a NOS table is left alone, also on a crash restart; only deleting the VRF itself (config removal) drops it.
 - A foreign route on a slot NOS config wants (same prefix and metric) is replaced once (`NLM_F_REPLACE`, `replaced foreign route` warning) and is then NOS's.
+- Except a `proto kernel` route (a connected or local route, #1891): on `EEXIST` `put_route` dumps the table, and a `proto kernel` route at the same prefix and metric (`is_kernel_route_at`; no `RTA_PRIORITY` is 0 for IPv4, 1024 for IPv6) is kept: `kept kernel route` warning, nothing sent, the slot stays out of the shadow record (`Placed::Skipped`). The 10 s full apply repeats the warning while the conflict lasts. A failed dump returns the error and replaces nothing.
 - No migration: routes an older NOS installed as `static` are not recognised after an upgrade. Wanted ones are replaced as above, unwanted ones stay until the VRF or container is recreated.
 - In a hand-added route (tests, operators) never use protocol 200.
 

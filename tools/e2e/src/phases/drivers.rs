@@ -7372,6 +7372,8 @@ pub async fn foreign_route(w: &mut World) -> anyhow::Result<()> {
     const BOOT: &str = "203.0.113.0/24";
     const OURS: &str = "203.0.113.128/25";
     const CLASH: &str = "192.0.2.0/24";
+    // #1891: a `proto kernel` route NOS must keep.
+    const KERNEL: &str = "198.18.213.0/24";
     let a = w.a()?;
     let dock = &w.dock;
     let table = RT1_KERNEL_TABLE.to_string();
@@ -7419,9 +7421,23 @@ pub async fn foreign_route(w: &mut World) -> anyhow::Result<()> {
         if !has(BOOT).await? {
             bail!("the proto boot route {BOOT} was removed with the static route");
         }
+
+        // #1891: a `proto kernel` route (a connected one) is never replaced.
+        log("a proto kernel route on a prefix a NOS static wants: kept");
+        let kept = format!("kept kernel route prefix={KERNEL} ");
+        let replaced = format!("replaced foreign route prefix={KERNEL} ");
+        let (kept_base, rep_base) = (a.count(&kept), a.count(&replaced));
+        stub("add", KERNEL, "2").await?;
+        a.provision(&["--static-route", KERNEL, "--static-gateway", gw])
+            .await?;
+        a.wait_new(&kept, kept_base, 30).await?;
+        a.assert_quiet(&replaced, rep_base, 3).await?;
+        expect_kernel_proto(w, KERNEL).await?;
         Ok(())
     }
     .await;
+    let _ = a.provision(&["--remove-static-route", KERNEL]).await;
+    let _ = stub("del", KERNEL, "2").await;
     let _ = stub("del", BOOT, "3").await;
     res
 }
@@ -7793,6 +7809,7 @@ pub async fn connected_oper(w: &mut World) -> anyhow::Result<()> {
                 if !a.rt1_has(LOOPBACK_ADDRESS, "Connected").await? {
                     bail!("{name}: rt1 lost the loopback {LOOPBACK_ADDRESS}");
                 }
+                held_back_while_down(w, &installed).await?;
             }
 
             w.set_link(router, "eth1", true).await?;
@@ -7800,16 +7817,54 @@ pub async fn connected_oper(w: &mut World) -> anyhow::Result<()> {
                 .await?;
             a.wait_connected(OPER_PREFIX).await?;
             b.wait_new(&learned, l_base, 60).await?;
+            if held {
+                expect_kernel_proto(w, OPER_PREFIX).await?;
+            }
         }
         Ok(())
     }
     .await;
+    let _ = b.provision(&["--remove-static-route", OPER_PREFIX]).await;
     let _ = a.provision(&super::bgp::redistribute()).await;
     let _ = a.provision(&["--delete-interface", "eth1"]).await;
     let _ = a.provision(&["--delete-loopback"]).await;
     w.unlink_veths().await;
     res?;
     a.established().await
+}
+
+/// The kernel's own connected route holds `prefix` in `rt1`'s table (#1891).
+async fn expect_kernel_proto(w: &World, prefix: &str) -> anyhow::Result<()> {
+    let table = RT1_KERNEL_TABLE.to_string();
+    let out = ip(w, &["route", "show", "table", &table, prefix]).await?;
+    if !out.contains("proto kernel") {
+        bail!("router-a: table {table} has no proto kernel route for {prefix}: {out}");
+    }
+    Ok(())
+}
+
+/// `connected-oper`, link held down (#1891): router-b advertises router-a's
+/// own down prefix; router-a holds the BGP delta back instead of replacing
+/// the kernel's connected route, which stays. router-b withdraws it again
+/// before the link comes up (or it would never relearn the prefix).
+async fn held_back_while_down(w: &World, installed: &str) -> anyhow::Result<()> {
+    let (a, b) = (w.a()?, w.b()?);
+    let held = format!("route held back: connected link down.*prefix={OPER_PREFIX}");
+    let replaced = format!("replaced foreign route prefix={OPER_PREFIX} ");
+    let (held_base, add_base, rep_base) = (a.count(&held), a.count(installed), a.count(&replaced));
+    b.provision(&[
+        "--static-route",
+        OPER_PREFIX,
+        "--static-gateway",
+        REDISTRIBUTE_GATEWAY.s(),
+        "--redistribute",
+    ])
+    .await?;
+    a.wait_new(&held, held_base, 60).await?;
+    a.assert_quiet(installed, add_base, 3).await?;
+    a.assert_quiet(&replaced, rep_base, 0).await?;
+    expect_kernel_proto(w, OPER_PREFIX).await?;
+    b.provision(&["--remove-static-route", OPER_PREFIX]).await
 }
 
 /// `l2-mcast-snooping` (#1577): `GET /v1/multicast-snooping/<domain>` lists

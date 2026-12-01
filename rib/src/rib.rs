@@ -728,9 +728,37 @@ impl Rib {
     /// A prefix in `connected_down` is dropped too (#1533).
     pub fn best_routes_for_kernel(&self) -> HashMap<IpNet, RibEntry> {
         let mut routes = self.best_routes();
+        routes.retain(|p, e| self.goes_to_kernel(p, e));
         routes
-            .retain(|p, e| e.source != RouteSource::Connected && !self.connected_down.contains(p));
-        routes
+    }
+
+    /// The one kernel rule (#1891): a winner goes to the kernel unless it is
+    /// `Connected` or its prefix's link is down (`connected_down`).
+    pub fn goes_to_kernel(&self, prefix: &IpNet, winner: &RibEntry) -> bool {
+        winner.source != RouteSource::Connected && !self.connected_down.contains(prefix)
+    }
+
+    /// `goes_to_kernel` for a delta map (#1891): a rejected install becomes a
+    /// removal (it drops any NOS slot, installs nothing). Returns the prefixes
+    /// held back because their link is down.
+    pub fn filter_kernel_deltas(
+        &self,
+        deltas: &mut HashMap<IpNet, Option<RibEntry>>,
+    ) -> Vec<IpNet> {
+        let mut held = Vec::new();
+        for (prefix, change) in deltas.iter_mut() {
+            if change
+                .as_ref()
+                .is_some_and(|e| !self.goes_to_kernel(prefix, e))
+            {
+                if self.connected_down.contains(prefix) {
+                    held.push(*prefix);
+                }
+                *change = None;
+            }
+        }
+        held.sort_unstable();
+        held
     }
 
     /// The winners whose source is `Connected` (the ones
@@ -1806,6 +1834,46 @@ mod tests {
         assert!(rib.best_routes_for_kernel().contains_key(&p));
         rib.connected_down.insert(p);
         assert!(rib.best_routes_for_kernel().is_empty());
+    }
+
+    /// #1891: a delta follows the same rule as a full apply.
+    #[test]
+    fn kernel_deltas_hold_a_down_prefix_and_drop_a_connected_winner() {
+        let rib = {
+            let mut r = Rib::new();
+            r.connected_down.insert("10.0.0.0/24".parse().unwrap());
+            r
+        };
+        let p = |s: &str| s.parse::<IpNet>().unwrap();
+        let mut deltas = HashMap::from([
+            (
+                p("10.0.0.0/24"),
+                Some(entry("10.0.0.0/24", "10.0.9.1", RouteSource::Bgp)),
+            ),
+            (
+                p("10.0.1.0/24"),
+                Some(entry("10.0.1.0/24", "10.0.9.1", RouteSource::Bgp)),
+            ),
+            (
+                p("10.0.2.0/24"),
+                Some(entry("10.0.2.0/24", "10.0.2.1", RouteSource::Connected)),
+            ),
+            (p("10.0.3.0/24"), None),
+        ]);
+        let held = rib.filter_kernel_deltas(&mut deltas);
+        assert_eq!(held, [p("10.0.0.0/24")]);
+        assert_eq!(
+            deltas[&p("10.0.0.0/24")],
+            None,
+            "held: removed, never installed"
+        );
+        assert!(deltas[&p("10.0.1.0/24")].is_some(), "others unchanged");
+        assert_eq!(
+            deltas[&p("10.0.2.0/24")],
+            None,
+            "a connected winner is the kernel's"
+        );
+        assert_eq!(deltas[&p("10.0.3.0/24")], None, "a removal passes");
     }
 
     #[test]

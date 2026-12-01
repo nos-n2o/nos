@@ -428,10 +428,37 @@ async fn resync_withdraws_and_restores_a_connected_prefix_with_its_link() {
     assert!(e.rib.read().await.connected_down.contains(&p));
     assert!(!e.rec.last_apply().unwrap().contains_key(&p));
 
+    // #1891: a BGP route for the down prefix wins in the `Rib`, but its delta
+    // never installs it.
+    {
+        let gate = e.kernel.lock().await;
+        let mut bgp = bgp_add("10.0.0.0/24");
+        bgp.next_hops = vec![("10.9.9.9".parse::<IpAddr>().unwrap(), None).into()];
+        let change = e.rib.write().await.upsert_and_diff(bgp);
+        let crate::rib::BestPathChange::Installed(won) = change else {
+            panic!("the bgp route did not win: {change:?}");
+        };
+        let d = HashMap::from([(p, Some(won))]);
+        crate::server::apply_deltas("rt1", &e.rib, &e.kernel, &gate, e.rec.as_ref(), d, "x").await;
+    }
+
     e.ifaced().set_interface(with_link(true));
     e.resync().await;
     assert_eq!(e.best().await[&p].source, RouteSource::Connected);
     assert!(e.rib.read().await.connected_down.is_empty());
+    let deltas = e.rec.deltas.lock().unwrap().clone();
+    assert_eq!(
+        deltas,
+        [HashMap::from([(p, None)])],
+        "held back, never installed"
+    );
+    assert!(e
+        .rec
+        .applies
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|a| !a.contains_key(&p)));
 }
 
 #[tokio::test]
@@ -763,6 +790,17 @@ async fn incremental_evpn_pushes_apply_deltas_and_sync_devices_only_on_remote_ch
     // A Full still resyncs the whole table.
     push(EvpnUpdate::Full(vec![route("10.2.0.0/24")])).await;
     assert_eq!(counts(), (applies + 1, l3 + 3, deltas + 4));
+    // #1891: a Type-5 for a prefix whose link is down is held back.
+    e.rib
+        .write()
+        .await
+        .connected_down
+        .insert(net("10.4.0.0/24"));
+    push(EvpnUpdate::Add(route("10.4.0.0/24"))).await;
+    assert_eq!(
+        e.rec.deltas.lock().unwrap().last().unwrap()[&net("10.4.0.0/24")],
+        None
+    );
     // A failed delta marks the table dirty (#653).
     assert!(!e.kernel.take_dirty_for_test());
     e.rec.fail_delta.store(true, Ordering::SeqCst);
