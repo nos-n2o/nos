@@ -205,12 +205,14 @@ impl Router {
     /// Starts `id`'s container from a *seeded* config — `seed_flags` plus the
     /// `rest-api` pin, written to `/var/lib/nos/configd/config.yaml` before boot,
     /// because REST only exists once the config pins it — and waits until the
-    /// API answers. `watchdog_args` go straight to `nos-watchdogd`.
+    /// API answers. `watchdog_args` go straight to `nos-watchdogd`; `memory` is
+    /// the container's cap.
     pub async fn start(
         dock: &Dock,
         id: Id,
         seed_flags: Option<Vec<String>>,
         watchdog_args: &[&str],
+        memory: i64,
     ) -> anyhow::Result<Self> {
         let mut flags = seed_flags.unwrap_or_else(|| id.base_flags());
         flags.extend(strings(&[
@@ -245,6 +247,7 @@ impl Router {
             ip: id.ip.s(),
             cmd,
             seed: Some(("configd/config.yaml", yaml.into_bytes())),
+            memory,
         })
         .await?;
 

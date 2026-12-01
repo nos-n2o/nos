@@ -10282,6 +10282,10 @@ const CHUNKED_TABLES: [(&str, u32); 6] = [
 /// cannot simply hold more statics: one static routing instance is one list,
 /// and a list must fit one 2 MiB REST `PUT`.
 const CHUNKED_EXTRA_RTS: u32 = 64;
+/// `evpn-l3-chunked`'s memory cap per router, instead of `ROUTER_MEMORY`: six
+/// tables are six `nos-ribd`, each with the whole config and, on router-a, the
+/// whole EVPN set (peaks about 2.8 GB on router-a, 2.2 GB on router-b).
+const CHUNKED_MEMORY: i64 = 4 << 30;
 
 /// Lines of `name`'s container stdout (ANSI colors stripped) matching the BRE
 /// `pattern`: the lossless counterpart of `Router::count`, for a pattern that
@@ -10373,7 +10377,8 @@ fn chunked_table_flags(id: Id, table: &str, vni: u32) -> Vec<String> {
 /// direction (#725): router-b's tenant routes carry `CHUNKED_EXTRA_RTS` more
 /// RTs, so a restart of its `nos-ribd` sends a chunked
 /// `RedistributeEvpnPrefixes` `Full`, which router-b's bgpd assembles with
-/// nothing withdrawn on router-a.
+/// nothing withdrawn on router-a. Both routers run under `CHUNKED_MEMORY` and
+/// are removed at the end.
 ///
 /// Why the order: the same routes arriving as individual `Add`s are applied
 /// one by one, each rebuilding and reconciling the whole table
@@ -10385,8 +10390,10 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
         f.extend(strings(&["--peer-group", "pg-evpn", "--evpn"]));
         f
     };
-    w.start(A, Some(base(A)), &[]).await?;
-    w.start(B, Some(base(B)), &[]).await?;
+    w.start_capped(A, Some(base(A)), &[], CHUNKED_MEMORY)
+        .await?;
+    w.start_capped(B, Some(base(B)), &[], CHUNKED_MEMORY)
+        .await?;
     let (a, b) = (w.a()?, w.b()?);
     a.established().await?;
     b.established().await?;
@@ -10615,6 +10622,10 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
             lasts[0]
         );
     }
+    // No router with the raised cap outlives the phase. A failed run keeps
+    // them for their logs: the next `start` replaces them.
+    w.remove(A).await;
+    w.remove(B).await;
     Ok(())
 }
 
