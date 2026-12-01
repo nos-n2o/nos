@@ -17,6 +17,7 @@ use bollard::query_parameters::{
 use bollard::{body_full, Docker};
 use futures::StreamExt;
 
+use crate::consts::{HOST_IMAGE, NETNS_HELPER_IMAGE, PYTHON_HELPER_IMAGE};
 use crate::lab::{lab_env, prefixed, LAB_LABEL};
 
 /// The nos image every router container runs: `NOS_E2E_IMAGE`, default `nos:local`
@@ -703,17 +704,13 @@ impl Dock {
         Ok(out)
     }
 
-    // --- helper container (iproute2) for veths ---
+    // --- helper containers (iproute2, python3, tcpdump) ---
 
-    /// Builds a tiny debian+iproute2 image once, from an in-memory tar.
+    /// Builds the helper image `tag` (a [`helper_dockerfile`] row) once.
     pub async fn ensure_helper_image(&self, tag: &str) -> anyhow::Result<()> {
-        self.ensure_image(
-            tag,
-            "FROM debian:trixie-slim\n\
-            RUN apt-get update && apt-get install -y --no-install-recommends iproute2 \\\n \
-            && rm -rf /var/lib/apt/lists/*\n",
-        )
-        .await
+        let dockerfile = helper_dockerfile(tag)
+            .with_context(|| format!("{tag} is not a helper image: add it to helper_dockerfile"))?;
+        self.ensure_image(tag, dockerfile).await
     }
 
     /// Pulls `image` (a `repo:tag`) unless it is already present.
@@ -800,6 +797,8 @@ impl Dock {
         host_pid: bool,
         cmd: &[&str],
     ) -> anyhow::Result<String> {
+        // Here, not in the callers: no phase can run a helper it never built (#1746).
+        self.ensure_helper_image(helper_image).await?;
         let body = ContainerCreateBody {
             image: Some(helper_image.to_string()),
             labels: Some(self.labels()),
@@ -828,6 +827,28 @@ impl Dock {
             bail!("{}: exit {code}: {}", cmd.join(" "), out.trim());
         }
         Ok(out)
+    }
+}
+
+/// The Dockerfile of each image [`Dock::helper`] can run.
+fn helper_dockerfile(tag: &str) -> Option<&'static str> {
+    match tag {
+        NETNS_HELPER_IMAGE => Some(
+            "FROM debian:trixie-slim\n\
+            RUN apt-get update && apt-get install -y --no-install-recommends iproute2 \\\n \
+            && rm -rf /var/lib/apt/lists/*\n",
+        ),
+        PYTHON_HELPER_IMAGE => Some(
+            "FROM debian:trixie-slim\n\
+            RUN apt-get update && apt-get install -y --no-install-recommends python3-minimal \\\n \
+            && rm -rf /var/lib/apt/lists/*\n",
+        ),
+        HOST_IMAGE => Some(
+            "FROM debian:trixie-slim\n\
+             RUN apt-get update && apt-get install -y --no-install-recommends \\\n \
+             iproute2 iputils-ping iputils-arping tcpdump && rm -rf /var/lib/apt/lists/*\n",
+        ),
+        _ => None,
     }
 }
 
@@ -861,7 +882,45 @@ fn tar_one(path: &str, contents: &[u8]) -> anyhow::Result<Vec<u8>> {
 
 #[cfg(test)]
 mod image_tests {
-    use super::image_from;
+    use super::{
+        helper_dockerfile, image_from, Dock, HOST_IMAGE, NETNS_HELPER_IMAGE, PYTHON_HELPER_IMAGE,
+    };
+
+    #[test]
+    fn each_helper_image_installs_its_tool() {
+        for (tag, tool) in [
+            (NETNS_HELPER_IMAGE, "iproute2"),
+            (PYTHON_HELPER_IMAGE, "python3-minimal"),
+            (HOST_IMAGE, "tcpdump"),
+        ] {
+            let dockerfile = helper_dockerfile(tag).unwrap();
+            let (from, run) = dockerfile.split_once('\n').unwrap();
+            assert_eq!(from, "FROM debian:trixie-slim", "{tag}");
+            // One `RUN` instruction: its backslash continues it onto the next line.
+            let run = run.replace("\\\n", "");
+            assert_eq!(run.lines().count(), 1, "{tag}: {run}");
+            assert!(run.starts_with("RUN apt-get update && "), "{tag}: {run}");
+            assert!(run.contains(tool), "{tag}: {run}");
+        }
+        assert_eq!(helper_dockerfile("nos:local"), None);
+    }
+
+    /// The refusal comes before any docker call, so nothing listens on the address.
+    #[tokio::test]
+    async fn a_helper_run_ensures_its_image_first() {
+        let docker = bollard::Docker::connect_with_http(
+            "http://127.0.0.1:1",
+            1,
+            bollard::API_DEFAULT_VERSION,
+        )
+        .unwrap();
+        let dock = Dock { docker, lab: 0 };
+        let err = dock
+            .in_netns("nos:local", "router-a", &["true"])
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("helper_dockerfile"), "{err:#}");
+    }
 
     #[test]
     fn image_env_override() {
