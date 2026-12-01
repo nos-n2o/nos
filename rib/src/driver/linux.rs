@@ -331,6 +331,14 @@ fn form(disabled: bool, rejected: &HashSet<Key>, hops: &[NextHop], backup: bool)
     Form::Group
 }
 
+/// Startup hold (#654, #1894): whether the removal of a kernel `slot` waits.
+/// Only a slot nobody wants and this process never installed (`own`, the
+/// record before this pass): a predecessor's route. A slot re-added with new
+/// hops is in `desired` and goes (`EEXIST` otherwise).
+fn held_back<V>(slot: &Slot, desired: &HashMap<Slot, V>, own: &HashSet<Slot>) -> bool {
+    !desired.contains_key(slot) && !own.contains(slot)
+}
+
 fn slot_op<T: PartialEq>(old: Option<&T>, new: Option<&T>) -> SlotOp {
     match (old, new) {
         (None, None) => SlotOp::Keep,
@@ -1320,6 +1328,14 @@ impl LinuxRibDriver {
         // What the kernel has of ours, nexthops first: a route over a group
         // reads as that group's key, and the table adopts the objects (a
         // restarted `nos-ribd` finds its own groups instead of recreating them).
+        // Slots this process installed (#1894): read before this pass
+        // overwrites the record.
+        let own: HashSet<Slot> = self
+            .installed
+            .lock()
+            .unwrap()
+            .get(&table_id)
+            .map_or_default(|m| m.keys().copied().collect());
         let records = self.nh_dump(table_id).await;
         let group_keys = group_keys(&records);
         {
@@ -1394,20 +1410,24 @@ impl LinuxRibDriver {
         let (to_add, mut to_remove) = diff_routes(&observed_map, &desired);
         // Routes the startup hold leaves in the kernel: their groups stay.
         let mut stale_groups = Vec::new();
+        let mut held = 0;
         if keep_stale {
-            // Only a slot we re-add (changed hops) goes: EEXIST otherwise.
+            let keep_back = |slot: &Slot| held_back(slot, &desired, &own);
             stale_groups.extend(
                 to_remove
                     .iter()
-                    .filter(|(slot, _)| !desired.contains_key(slot))
+                    .filter(|(slot, _)| keep_back(slot))
                     .filter_map(|(slot, _)| observed_gid.get(slot).copied()),
             );
-            to_remove.retain(|(slot, _)| desired.contains_key(slot));
+            let before = to_remove.len();
+            to_remove.retain(|(slot, _)| !keep_back(slot));
+            held = before - to_remove.len();
         }
         debug!(
             table_id,
             to_add = to_add.len(),
             to_remove = to_remove.len(),
+            held,
             "reconciling kernel routes"
         );
 
@@ -1568,6 +1588,17 @@ impl RibDriver for LinuxRibDriver {
 
     fn keep_stale(&self, on: bool) {
         self.keep_stale.store(on, Ordering::SeqCst);
+    }
+
+    async fn has_nos_routes(&self, table_name: &str) -> bool {
+        let Some(table_id) = table_registry::lookup_table_id(&self.registry_path, table_name)
+        else {
+            return false;
+        };
+        let groups = group_keys(&self.nh_dump(table_id).await);
+        self.dump_routes(table_id, &groups)
+            .await
+            .map_or(true, |routes| !routes.is_empty())
     }
 
     #[allow(unsafe_code, reason = "if_indextoname(3) FFI")]
@@ -2518,6 +2549,26 @@ mod tests {
             .map(|h| h.interface_id)
             .collect();
         assert!(back.contains(&Some(7)) && back.contains(&Some(9)));
+    }
+
+    /// #1894: the hold keeps a predecessor's route, not one of ours.
+    #[test]
+    fn the_hold_keeps_only_routes_this_process_never_installed() {
+        let pred = (net("10.1.0.0/24"), false);
+        let mine = (net("10.2.0.0/24"), false);
+        let readded = (net("10.3.0.0/24"), false);
+        let desired = HashMap::from([(readded, 0u8)]);
+        let own = HashSet::from([mine, readded]);
+        assert!(held_back(&pred, &desired, &own), "predecessor slot held");
+        assert!(
+            !held_back(&mine, &desired, &own),
+            "own withdrawn slot removed"
+        );
+        assert!(
+            !held_back(&readded, &desired, &own),
+            "re-added with new hops"
+        );
+        assert!(!held_back(&readded, &desired, &HashSet::new()));
     }
 
     #[test]

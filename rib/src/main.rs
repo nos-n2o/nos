@@ -226,6 +226,8 @@ async fn main() -> anyhow::Result<()> {
         .map_err(anyhow::Error::msg)?;
     let rib = Arc::new(RwLock::new(initial));
     let gate = Arc::new(reconcile::KernelGate::new(reconcile::STARTUP_HOLD));
+    // Before any push can arrive (#1894).
+    gate.start_hold(&args.table, driver.as_ref()).await;
     let reconcile_task = tokio::spawn(reconcile::run(
         config_socket,
         args.watchdog_socket.clone(),

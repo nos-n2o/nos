@@ -29,6 +29,11 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 /// as `nos-interface`'s `reconcile::REAPPLY_INTERVAL`.
 const REAPPLY_INTERVAL: Duration = Duration::from_secs(10);
 
+/// The next resync after one that found the VRF still pending (#1894): a
+/// `nos-ribd` that creates the VRF a moment later is seen within a second,
+/// not after a whole `REAPPLY_INTERVAL`. No limit; the tick returns by itself.
+const VRF_RETRY: Duration = Duration::from_secs(1);
+
 /// Runs until `shutdown` fires. Subscribes to `BgpInstances`/`RoutingTables`
 /// diffs purely as a resync trigger (mirrors `nos-rib`/`nos-interface`'s
 /// reconcile loops) — the actual state always comes from a fresh
@@ -74,7 +79,9 @@ pub async fn run(
                     tokio::select! {
                         event = reader.next() => match event {
                             Some(Ok(Event::Diff(_))) => {
-                                resync(&config_socket, &watchdog_socket, &instance, &sessions, &mut policy_cache, &mut restart_decided).await;
+                                if resync(&config_socket, &watchdog_socket, &instance, &sessions, &mut policy_cache, &mut restart_decided).await {
+                                    reapply.reset_after(VRF_RETRY);
+                                }
                             }
                             Some(Ok(_)) => {}
                             Some(Err(e)) => {
@@ -87,7 +94,9 @@ pub async fn run(
                             }
                         },
                         _ = reapply.tick() => {
-                            resync(&config_socket, &watchdog_socket, &instance, &sessions, &mut policy_cache, &mut restart_decided).await;
+                            if resync(&config_socket, &watchdog_socket, &instance, &sessions, &mut policy_cache, &mut restart_decided).await {
+                                reapply.reset_after(VRF_RETRY);
+                            }
                         }
                         _ = shutdown.changed() => break,
                     }
@@ -221,6 +230,8 @@ pub(crate) fn gs_knobs(own: &nos_proto::BgpInstance) -> HashMap<IpAddr, crate::r
         .collect()
 }
 
+/// `true` when the VRF handed to the sessions is still `Pending` (not resolved
+/// yet, or the restart check undecided): `run` then retries after `VRF_RETRY`.
 async fn resync(
     config_socket: &Path,
     watchdog_socket: &Path,
@@ -228,12 +239,12 @@ async fn resync(
     sessions: &Arc<SessionManager>,
     policy_cache: &mut PolicyCache,
     restart_decided: &mut bool,
-) {
+) -> bool {
     let cfg = match config::fetch_config(config_socket).await {
         Ok(cfg) => cfg,
         Err(e) => {
             warn!(error = %e, "failed to fetch running config, keeping previous state");
-            return;
+            return false;
         }
     };
 
@@ -249,7 +260,7 @@ async fn resync(
         // The watchdog would be tearing this process down anyway if the
         // instance were genuinely removed from config.
         error!(instance = %instance, "own bgp instance missing from running config");
-        return;
+        return false;
     };
 
     let resolved = match &own.routing_table {
@@ -359,6 +370,7 @@ async fn resync(
         }
         _ => bfd_client::Target::default(),
     });
+    let pending = vrf == VrfRequirement::Pending;
     sessions.set_maximum_paths(own.maximum_paths).await;
     sessions.set_graceful_shutdown(gs_knobs(own)).await;
     sessions
@@ -392,6 +404,7 @@ async fn resync(
     sessions.set_aggregates(own.aggregates.clone()).await;
     sessions.set_vpn_vrfs(vpn_vrfs).await;
     sessions.set_rtc_membership(rtc_membership).await;
+    pending
 }
 
 /// The BFD sessions `own`'s peers want: a non-shut peer whose peer-group

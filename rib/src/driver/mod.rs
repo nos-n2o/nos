@@ -69,12 +69,20 @@ pub trait RibDriver: Send + Sync {
         changes: &HashMap<IpNet, Option<RibEntry>>,
     ) -> Result<(), DriverError>;
 
-    /// Startup hold (#654): while `on`, `apply` only adds and replaces, and
-    /// leaves kernel routes it has no desired slot for (a crashed
-    /// predecessor's `Bgp`/`Ospf` routes, not yet re-pushed) in place. The
-    /// next `apply` after `keep_stale(false)` removes what is still stale.
+    /// Startup hold (#654): while `on`, `apply` leaves in place the kernel
+    /// routes that have no desired slot and that this process never
+    /// installed (a crashed predecessor's, not yet re-pushed). A route this
+    /// process installed and no longer wants is removed as usual (#1894).
+    /// The next `apply` after `keep_stale(false)` removes what is still stale.
     /// The default does nothing.
     fn keep_stale(&self, _on: bool) {}
+
+    /// Whether `table_name`'s kernel table holds a route of ours (a crashed
+    /// predecessor's), read once at process start to decide the startup hold
+    /// (#1894). Never allocates a table id. `true` when unsure; the default.
+    async fn has_nos_routes(&self, _table_name: &str) -> bool {
+        true
+    }
 
     /// The kernel name of interface `ifindex`, for `show route`.
     fn interface_name(&self, _ifindex: u32) -> Option<String> {

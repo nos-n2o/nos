@@ -12,7 +12,7 @@ Resolves peers and VRF from `nos-configd`, runs the FSM over VRF-scoped TCP, exc
 
 `BgpInstance.routing_table` is a reflexive field (`docs/schema-reference.md`); `nos-bgpd` resolves it to a Linux VRF name through `ServiceRef::RibTable` + `RibRequest::GetVrfName` (`VrfRequirement`):
 - `Invalid` (no owning table): a config error, never a "default VRF" fallback; nothing is opened, error logged every resync.
-- `Pending` (table exists, VRF not yet created): transient, `debug` log, retried by the 10s tick (VRF readiness is no config diff).
+- `Pending` (table exists, VRF not yet created): transient, `debug` log, retried every 1s (VRF readiness is no config diff).
 - `Resolved(name)`: the only state in which anything opens.
 
 ## Raw TCP session model

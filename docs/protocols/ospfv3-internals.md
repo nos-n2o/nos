@@ -64,6 +64,7 @@ Wire mechanics, all in `packet.rs` (`TrailerAuth::sign`/`verify_trailer`, pinned
 ## Link state from `nos-interfaced` (#276)
 
 - A copy of `nos-ospfd`'s ([OSPF internals](ospf-internals.md), "Link state from `nos-interfaced`"): `link_client` (stream, `LinkTable`, `apply`, `gate`), the gate and the keep-running-link rule in `reconcile::resync`, the debounced watch arm in `run()` (200ms, resync only when a watched device's gate changed; the 10s tick stays).
+- **Pending VRF** (#1894): as `nos-ospfd`'s, a resync with an unresolved VRF brings the next one forward to 1 s (`VRF_RETRY`); address and bridge waits keep the 10s tick.
 - **Gate**: `Down(absent | admin-down | no-carrier)` leaves the link out of `desired_links`, so `LinkManager::reconcile` aborts it (`ospfv3 link stopped`). `Ungated` falls back to `if_nametoindex`. Logs on transitions only.
 - **Interface ID**: `LinkConfig.interface_id` is the stream's ifindex, so a device recreated with another ifindex restarts the link; `reconcile::pick_interface_id` falls back to `if_nametoindex`, then to the running link's.
 - **Keep the running link**: a failed VRF, address or bridge lookup falls back to the running value (`merge_running`, `LinkManager::running_config`, log once per link). An attach point whose config has no IPv6 address (`has_address`) or no routing table gets no fallback. `ponytail:` an address removed by hand while the config still carries it is noticed on the next config change, not by the 10s tick.

@@ -1281,6 +1281,66 @@ mod authz_tests {
         assert!(dirty(&ctx));
     }
 
+    /// Records whether `keep_stale` was on at each full apply.
+    #[derive(Default)]
+    struct HoldProbe {
+        keep: std::sync::atomic::AtomicBool,
+        applies: std::sync::Mutex<Vec<bool>>,
+    }
+
+    #[async_trait::async_trait]
+    impl RibDriver for HoldProbe {
+        async fn apply(
+            &self,
+            _: &str,
+            _: &HashMap<IpNet, RibEntry>,
+        ) -> Result<(), crate::driver::DriverError> {
+            let on = self.keep.load(std::sync::atomic::Ordering::SeqCst);
+            self.applies.lock().unwrap().push(on);
+            Ok(())
+        }
+        fn keep_stale(&self, on: bool) {
+            self.keep.store(on, std::sync::atomic::Ordering::SeqCst);
+        }
+        async fn apply_delta(
+            &self,
+            _: &str,
+            _: &HashMap<IpNet, Option<RibEntry>>,
+        ) -> Result<(), crate::driver::DriverError> {
+            Ok(())
+        }
+        async fn teardown(&self, _: &str) -> Result<(), crate::driver::DriverError> {
+            Ok(())
+        }
+        async fn vrf_name(&self, _: &str) -> Option<String> {
+            None
+        }
+        async fn table_id(&self, _: &str) -> Option<u32> {
+            None
+        }
+    }
+
+    /// #1894: a BGP `Full` that beats the first resync is applied with the
+    /// startup hold on (it removes only its own routes) and releases nothing.
+    #[tokio::test]
+    async fn a_full_before_the_first_resync_is_applied_under_the_hold() {
+        let probe = Arc::new(HoldProbe::default());
+        let ctx = Context {
+            table: "t".to_string(),
+            rib: Arc::new(RwLock::new(Rib::new())),
+            kernel: Arc::default(),
+            driver: probe.clone(),
+        };
+        ctx.kernel.start_hold("t", probe.as_ref()).await;
+        let full = RibRequest::PushBgpRoutes(vec![BgpRouteUpdate::Full(vec![])]);
+        assert!(dispatch(&ctx, false, full).await.is_none());
+        assert_eq!(*probe.applies.lock().unwrap(), [true], "one apply, hold on");
+        assert!(
+            probe.keep.load(std::sync::atomic::Ordering::SeqCst),
+            "not released"
+        );
+    }
+
     fn vpn_path(rd: &str, label: u32) -> nos_proto::VpnPath {
         nos_proto::VpnPath {
             pe_next_hop: "192.0.2.3".parse().unwrap(),

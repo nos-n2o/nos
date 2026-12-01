@@ -34,6 +34,11 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 /// REAPPLY_INTERVAL`.
 const REAPPLY_INTERVAL: Duration = Duration::from_secs(10);
 
+/// The next resync after one that found a link's VRF still pending (#1894):
+/// a `nos-ribd` that creates the VRF a moment later is seen within a second.
+/// No limit; a link that waits for its address or bridge keeps the tick.
+const VRF_RETRY: Duration = Duration::from_secs(1);
+
 /// Coalesces a burst of link events (a veth delete/create pair) into one resync.
 const LINK_DEBOUNCE: Duration = Duration::from_millis(200);
 
@@ -109,11 +114,11 @@ pub async fn run(
                 let mut reapply = tokio::time::interval(REAPPLY_INTERVAL);
                 reapply.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 reapply.tick().await;
-                resync(&mut ctx, &mut state).await;
+                resync_or_retry(&mut ctx, &mut state, &mut reapply).await;
                 loop {
                     tokio::select! {
                         event = reader.next() => match event {
-                            Some(Ok(Event::Diff(_))) => resync(&mut ctx, &mut state).await,
+                            Some(Ok(Event::Diff(_))) => resync_or_retry(&mut ctx, &mut state, &mut reapply).await,
                             Some(Ok(_)) => {}
                             Some(Err(e)) => {
                                 warn!(error = %e, "error reading diff stream, reconnecting");
@@ -124,7 +129,7 @@ pub async fn run(
                                 break;
                             }
                         },
-                        _ = reapply.tick() => resync(&mut ctx, &mut state).await,
+                        _ = reapply.tick() => resync_or_retry(&mut ctx, &mut state, &mut reapply).await,
                         changed = ctx.link_rx.changed(), if link_open => {
                             if changed.is_err() {
                                 link_open = false;
@@ -133,7 +138,7 @@ pub async fn run(
                             tokio::time::sleep(LINK_DEBOUNCE).await;
                             let table = ctx.link_rx.borrow_and_update().clone();
                             if signature(&table, &state.watched) != state.signature {
-                                resync(&mut ctx, &mut state).await;
+                                resync_or_retry(&mut ctx, &mut state, &mut reapply).await;
                             }
                         }
                         _ = shutdown.changed() => break,
@@ -204,6 +209,8 @@ struct Env<'a> {
 
 /// What one resync pass accumulates.
 struct Wanted {
+    /// An attach point's VRF did not resolve (#1894).
+    vrf_pending: bool,
     watched: HashSet<String>,
     next_down: HashMap<String, &'static str>,
     next_degraded: HashSet<String>,
@@ -238,6 +245,7 @@ async fn resolve_subinterface_links(env: &Env<'_>, d: &mut Wanted, pc: &ProfileC
         ..
     } = *env;
     let Wanted {
+        vrf_pending,
         watched,
         next_down,
         next_degraded,
@@ -281,6 +289,7 @@ async fn resolve_subinterface_links(env: &Env<'_>, d: &mut Wanted, pc: &ProfileC
             continue;
         };
         let vrf = resolve_vrf(watchdog_socket, routing_table).await;
+        *vrf_pending |= vrf.is_none();
         let addr = resolve_local_address(watchdog_socket, &attach.interface, attach.tag).await;
         let running = if attach.has_address && !profile.passive {
             links.running_config(&link_name).await
@@ -391,6 +400,7 @@ async fn resolve_broadcast_domain_links(env: &Env<'_>, d: &mut Wanted, pc: &Prof
         ..
     } = *env;
     let Wanted {
+        vrf_pending,
         watched,
         next_down,
         next_degraded,
@@ -428,6 +438,7 @@ async fn resolve_broadcast_domain_links(env: &Env<'_>, d: &mut Wanted, pc: &Prof
             continue;
         };
         let vrf = resolve_vrf(watchdog_socket, routing_table).await;
+        *vrf_pending |= vrf.is_none();
         let bridge = resolve_broadcast_domain(watchdog_socket, &attach.name).await;
         let running = if attach.has_address && !profile.passive {
             links.running_config(&link_name).await
@@ -509,11 +520,19 @@ async fn fire_oob_resyncs(links: &LinkManager, state: &mut State, wants: HashSet
     state.oob_active = wants;
 }
 
+/// One resync; a pending VRF brings the next one forward to `VRF_RETRY`.
+async fn resync_or_retry(ctx: &mut Ctx, state: &mut State, reapply: &mut tokio::time::Interval) {
+    if resync(ctx, state).await {
+        reapply.reset_after(VRF_RETRY);
+    }
+}
+
+/// `true` when an attach point's VRF did not resolve this pass.
 #[allow(
     clippy::too_many_lines,
     reason = "one resync pass; the steps are the logic"
 )]
-async fn resync(ctx: &mut Ctx, state: &mut State) {
+async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
     let Ctx {
         config_socket,
         watchdog_socket,
@@ -530,7 +549,7 @@ async fn resync(ctx: &mut Ctx, state: &mut State) {
         Ok(cfg) => cfg,
         Err(e) => {
             warn!(error = %e, "failed to fetch running config, keeping previous state");
-            return;
+            return false;
         }
     };
 
@@ -539,7 +558,7 @@ async fn resync(ctx: &mut Ctx, state: &mut State) {
         // instance were genuinely removed from config.
         warn!(instance = %instance, "own ospf instance missing from running config");
         let _ = routing_table_tx.send(None);
-        return;
+        return false;
     };
     let _ = routing_table_tx.send(own.routing_table.clone());
     info!(
@@ -587,6 +606,7 @@ async fn resync(ctx: &mut Ctx, state: &mut State) {
         state,
     };
     let mut wanted = Wanted {
+        vrf_pending: false,
         watched,
         next_down,
         next_degraded,
@@ -655,6 +675,7 @@ async fn resync(ctx: &mut Ctx, state: &mut State) {
         .await;
 
     let Wanted {
+        vrf_pending,
         watched,
         next_down,
         next_degraded,
@@ -675,6 +696,7 @@ async fn resync(ctx: &mut Ctx, state: &mut State) {
     state.down = next_down;
     state.degraded = next_degraded;
     state.passive = next_passive;
+    vrf_pending
 }
 
 /// The named BFD profile (validation guarantees it exists).

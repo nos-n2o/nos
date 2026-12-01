@@ -46,6 +46,8 @@ struct Rec {
     fail_teardown: AtomicBool,
     /// Each `keep_stale` call, in order (#654).
     keep: Mutex<Vec<bool>>,
+    /// `has_nos_routes` answers no: a fresh boot (#1894).
+    empty_kernel: AtomicBool,
 }
 
 impl Rec {
@@ -80,6 +82,9 @@ impl RibDriver for Rec {
     }
     fn keep_stale(&self, on: bool) {
         self.keep.lock().unwrap().push(on);
+    }
+    async fn has_nos_routes(&self, _table: &str) -> bool {
+        !self.empty_kernel.load(Ordering::SeqCst)
     }
     async fn apply_delta(
         &self,
@@ -1221,6 +1226,7 @@ fn configured_sources_follow_the_table() {
 #[tokio::test]
 async fn the_first_resync_holds_until_every_source_pushed() {
     let e = Env::ready(base_cfg());
+    e.kernel.start_hold("rt1", e.rec.as_ref()).await;
     e.resync().await;
     assert_eq!(*e.rec.keep.lock().unwrap(), [true]);
     // A later resync does not re-arm.
@@ -1258,8 +1264,77 @@ async fn a_table_without_producers_never_holds() {
     cfg.routing_tables[0].ospf_instance = None;
     cfg.routing_tables[0].ospfv3_instances.clear();
     let e = Env::ready(cfg);
+    e.kernel.start_hold("rt1", e.rec.as_ref()).await;
+    e.resync().await;
+    // Routes found at start, but nobody to wait for: on, then off at once,
+    // before the first apply removes the stale.
+    assert_eq!(*e.rec.keep.lock().unwrap(), [true, false]);
+    assert_eq!(e.rec.applies.lock().unwrap().len(), 1);
+}
+
+/// #1894: an empty kernel table (a fresh boot) never holds.
+#[tokio::test]
+async fn an_empty_kernel_table_never_holds() {
+    let e = Env::ready(base_cfg());
+    e.rec.empty_kernel.store(true, Ordering::SeqCst);
+    e.kernel.start_hold("rt1", e.rec.as_ref()).await;
     e.resync().await;
     assert!(e.rec.keep.lock().unwrap().is_empty());
+    assert!(!e.kernel.hold_expired(Instant::now() + STARTUP_HOLD * 2));
+}
+
+/// #1894: the hold is on from process start, so a push before the first
+/// resync removes only its own routes; its `Full` is remembered.
+#[tokio::test]
+async fn a_full_before_the_first_resync_counts_and_releases_nothing() {
+    let e = Env::ready(base_cfg());
+    e.kernel.start_hold("rt1", e.rec.as_ref()).await;
+    assert_eq!(*e.rec.keep.lock().unwrap(), [true]);
+    assert!(e.rec.applies.lock().unwrap().is_empty());
+    {
+        let gate = e.kernel.lock().await;
+        assert!(!e
+            .kernel
+            .source_done(&gate, &Pending::Source(RouteSource::Bgp)));
+        // No release before the first resync, and no time limit either.
+        e.kernel
+            .release_hold("rt1", &e.rib, &gate, e.rec.as_ref(), "test")
+            .await;
+    }
+    assert!(!e.kernel.hold_expired(Instant::now() + STARTUP_HOLD * 2));
+    assert_eq!(*e.rec.keep.lock().unwrap(), [true]);
+    e.resync().await;
+    // The first resync waits only for the two OSPF instances.
+    let gate = e.kernel.lock().await;
+    assert!(!e
+        .kernel
+        .source_done(&gate, &Pending::Ospf(OspfOwner::new(false, "o1"))));
+    assert!(e
+        .kernel
+        .source_done(&gate, &Pending::Ospf(OspfOwner::new(true, "o3"))));
+}
+
+/// #1894: every producer pushed before the first resync: that resync
+/// releases, and its one apply carries the statics.
+#[tokio::test]
+async fn every_full_before_the_first_resync_releases_there() {
+    let e = Env::ready(base_cfg());
+    e.kernel.start_hold("rt1", e.rec.as_ref()).await;
+    {
+        let gate = e.kernel.lock().await;
+        for p in [
+            Pending::Source(RouteSource::Bgp),
+            Pending::Ospf(OspfOwner::new(false, "o1")),
+            Pending::Ospf(OspfOwner::new(true, "o3")),
+        ] {
+            assert!(!e.kernel.source_done(&gate, &p));
+        }
+    }
+    e.resync().await;
+    assert_eq!(*e.rec.keep.lock().unwrap(), [true, false]);
+    let applies = e.rec.applies.lock().unwrap().clone();
+    assert_eq!(applies.len(), 1);
+    assert!(applies[0].contains_key(&net("10.9.0.0/24")));
 }
 
 #[tokio::test]
@@ -1267,6 +1342,9 @@ async fn the_hold_expires_at_its_deadline() {
     let mut e = Env::ready(base_cfg());
     e.kernel = Arc::new(KernelGate::new(Duration::from_secs(5)));
     assert!(!e.kernel.hold_expired(Instant::now()));
+    e.kernel.start_hold("rt1", e.rec.as_ref()).await;
+    // A second start changes nothing.
+    e.kernel.start_hold("rt1", e.rec.as_ref()).await;
     e.resync().await;
     assert!(!e.kernel.hold_expired(Instant::now()));
     assert!(e

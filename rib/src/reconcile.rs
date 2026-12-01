@@ -81,9 +81,15 @@ struct StartupHold {
 
 #[derive(Debug, Default)]
 enum HoldState {
-    /// The first resync has not run yet.
+    /// `start_hold` has not run yet.
     #[default]
     Unarmed,
+    /// The kernel had NOS routes at start (#1894): `keep_stale` is on, and
+    /// the first successful resync decides the sources to wait for. `done`
+    /// are the sources whose `Full` came before it.
+    Undecided {
+        done: HashSet<Pending>,
+    },
     Holding(StartupHold),
     /// Armed once, then over (or never needed).
     Done,
@@ -162,38 +168,68 @@ impl KernelGate {
         self.dirty.swap(false, Ordering::SeqCst)
     }
 
-    /// First successful resync only: starts the hold when the table has
-    /// producers, and tells the driver. `true` when a hold began.
+    /// At process start, before the IPC server and the first resync (#1894):
+    /// a kernel table with NOS routes (a crashed predecessor's) turns
+    /// `keep_stale` on, so a push before the first resync removes only its
+    /// own routes. An empty one (a fresh boot) never holds.
+    pub async fn start_hold(&self, table: &str, driver: &dyn RibDriver) {
+        let found = driver.has_nos_routes(table).await;
+        let mut h = self.hold.lock().unwrap();
+        if !matches!(*h, HoldState::Unarmed) {
+            return;
+        }
+        if found {
+            driver.keep_stale(true);
+            *h = HoldState::Undecided {
+                done: HashSet::new(),
+            };
+        } else {
+            debug!(table = %table, "no nos routes in the kernel, no startup hold");
+            *h = HoldState::Done;
+        }
+    }
+
+    /// First successful resync only, after `start_hold` found routes: waits
+    /// for the `configured` producers that have not pushed yet. Without any,
+    /// the hold ends here (the apply that follows removes the stale). `true`
+    /// when every producer already pushed, so the caller releases at once.
     pub(crate) fn arm_hold(
         &self,
         _held: &GateGuard<'_>,
-        pending: HashSet<Pending>,
+        configured: &HashSet<Pending>,
         driver: &dyn RibDriver,
         table: &str,
     ) -> bool {
         let mut h = self.hold.lock().unwrap();
-        if !matches!(*h, HoldState::Unarmed) {
+        let HoldState::Undecided { done } = &*h else {
             return false;
-        }
-        if pending.is_empty() {
+        };
+        if configured.is_empty() {
             *h = HoldState::Done;
+            driver.keep_stale(false);
             return false;
         }
-        info!(table = %table, sources = ?pending, timeout = ?self.hold_timeout, "startup hold: keeping existing kernel routes");
-        driver.keep_stale(true);
+        info!(table = %table, sources = ?configured, timeout = ?self.hold_timeout, "startup hold: keeping existing kernel routes");
+        let pending: HashSet<Pending> = configured.difference(done).cloned().collect();
+        let all_done = pending.is_empty();
         *h = HoldState::Holding(StartupHold {
             pending,
             deadline: Instant::now() + self.hold_timeout,
         });
-        true
+        all_done
     }
 
-    /// `source` sent its closing `Full`. `true` when that ends the hold.
+    /// `source` sent its closing `Full`. `true` when that ends the hold;
+    /// before the first resync it is only recorded.
     pub(crate) fn source_done(&self, _held: &GateGuard<'_>, source: &Pending) -> bool {
         match &mut *self.hold.lock().unwrap() {
             HoldState::Holding(h) => {
                 h.pending.remove(source);
                 h.pending.is_empty()
+            }
+            HoldState::Undecided { done } => {
+                done.insert(source.clone());
+                false
             }
             _ => false,
         }
@@ -478,8 +514,14 @@ async fn resync(
             // Before the routes: the pop route gates the export, and a
             // labelled route needs the underlay `sync_mpls` records.
             vpn_export(&cfg, table, rib, driver, vpn).await;
-            kernel.arm_hold(&gate, configured_sources(&cfg, table), driver, table);
-            apply_to_kernel(table, rib, kernel, &gate, driver).await;
+            if kernel.arm_hold(&gate, &configured_sources(&cfg, table), driver, table) {
+                // Every producer pushed before this first resync.
+                kernel
+                    .release_hold(table, rib, &gate, driver, "all sources re-pushed")
+                    .await;
+            } else {
+                apply_to_kernel(table, rib, kernel, &gate, driver).await;
+            }
             drop(gate);
             // ponytail: OSPF pushes do not wake this; the 10 s reapply tick
             // forwards them (ceiling: that latency). A wake-up channel fixes it.

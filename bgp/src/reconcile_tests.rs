@@ -150,7 +150,7 @@ impl Env {
         self.fakes.interfaced.as_ref().unwrap()
     }
 
-    async fn resync(&mut self) {
+    async fn resync(&mut self) -> bool {
         resync(
             &self.fakes.config_socket(),
             &self.fakes.watchdog_socket(),
@@ -159,7 +159,7 @@ impl Env {
             &mut self.cache,
             &mut self.decided,
         )
-        .await;
+        .await
     }
 
     async fn resolve_source(&self, own_table: Option<&str>, s: &SourceAddress) -> Vec<IpAddr> {
@@ -384,7 +384,7 @@ async fn restart_check_waits_while_the_count_is_unanswerable() {
 async fn resync_keeps_state_when_the_fetch_fails() {
     // No configd socket at all.
     let mut e = Env::with(&[Fake::Watchdog, Fake::Ribd("rt1".into())]);
-    e.resync().await;
+    assert!(!e.resync().await);
     let a = e.sessions.applied().await;
     assert_eq!(a.peers.len(), 0);
     assert_eq!(a.vrf, VrfRequirement::Pending, "untouched");
@@ -396,7 +396,7 @@ async fn resync_returns_early_without_its_own_instance() {
     let mut cfg = simple_cfg();
     cfg.bgp_instances[0].name = "other".into();
     let mut e = Env::ready(cfg);
-    e.resync().await;
+    assert!(!e.resync().await);
     let a = e.sessions.applied().await;
     assert_eq!(a.peers.len(), 0);
     assert_eq!(a.vrf, VrfRequirement::Pending);
@@ -407,7 +407,7 @@ async fn resync_without_a_routing_table_is_invalid_and_opens_nothing() {
     let mut cfg = simple_cfg();
     cfg.bgp_instances[0].routing_table = None;
     let mut e = Env::ready(cfg);
-    e.resync().await;
+    assert!(!e.resync().await, "invalid is no retry");
     let a = e.sessions.applied().await;
     assert_eq!(a.vrf, VrfRequirement::Invalid);
     assert_eq!(a.local.asn, 65001);
@@ -547,10 +547,10 @@ async fn resync_picks_the_source_address_of_the_peers_family() {
 async fn resync_pending_vrf_is_published_until_the_ribd_answers() {
     let mut e = Env::ready(simple_cfg());
     e.ribd().set_vrf_name(None);
-    e.resync().await;
+    assert!(e.resync().await, "pending: retry soon (#1894)");
     assert_eq!(e.sessions.applied().await.vrf, VrfRequirement::Pending);
     e.ribd().set_vrf_name(Some("vrf7".into()));
-    e.resync().await;
+    assert!(!e.resync().await);
     assert_eq!(
         e.sessions.applied().await.vrf,
         VrfRequirement::Resolved("vrf7".into())
@@ -615,7 +615,7 @@ async fn resync_holds_everything_back_until_the_restart_is_decided() {
         .as_ref()
         .unwrap()
         .set(ServiceRef::RibTable("rt1".into()), gone);
-    e.resync().await;
+    assert!(e.resync().await, "undecided restart is pending");
     assert!(!e.decided);
     let a = e.sessions.applied().await;
     assert_eq!(a.vrf, VrfRequirement::Pending, "forced");
@@ -777,6 +777,28 @@ async fn run_reapplies_on_the_tick_without_a_diff() {
     let gets = configd.gets();
     tokio::time::sleep(REAPPLY_INTERVAL * 3).await;
     until("tick resyncs", || configd.gets() >= gets + 2).await;
+    r.stop().await;
+}
+
+/// #1894: a VRF that `nos-ribd` creates just after the first resync is seen
+/// within the 1 s retry, not after the 10 s tick. Real time.
+#[tokio::test]
+async fn run_retries_a_pending_vrf_every_second() {
+    let e = Env::ready(simple_cfg());
+    e.ribd().set_vrf_name(None);
+    let r = start(e, false);
+    let configd = r.fakes.configd.as_ref().unwrap();
+    until("first resync", || configd.gets() >= 1).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    r.fakes.ribd["rt1"].set_vrf_name(Some("vrf100".into()));
+    let t0 = std::time::Instant::now();
+    while r.sessions.applied().await.vrf != VrfRequirement::Resolved("vrf100".into()) {
+        assert!(
+            t0.elapsed() < Duration::from_secs(5),
+            "vrf not retried in 5 s"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     r.stop().await;
 }
 

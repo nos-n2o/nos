@@ -110,9 +110,22 @@ pub async fn loopback(w: &mut World) -> anyhow::Result<()> {
 /// several 10 s re-apply ticks, and the session survives.
 pub async fn vrf_unknown(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
+    // A NOS route in rt1, or the restarted nos-ribd has nothing to hold
+    // and never logs the release (#1894).
+    let added = format!("added route prefix={HOLD_STATIC} ");
+    let base = a.count(&added);
+    a.provision(&[
+        "--static-route",
+        HOLD_STATIC,
+        "--static-gateway",
+        REDISTRIBUTE_GATEWAY.s(),
+    ])
+    .await?;
+    a.wait_new(&added, base, 60).await?;
     let removed = "removed interface from master enslavement";
     let released = "startup hold released";
-    let (removed_base, released_base) = (a.count(removed), a.count(released));
+    let removed_base = a.count(removed);
+    let mark = a.log_mark();
     log("SIGKILL router-a's nos-ribd: its VRF name is unanswerable until it is back");
     // One kill leaves a restart window shorter than the 10 s re-apply tick
     // (and `nos-restd` is down with it, so no config commit can resync
@@ -123,9 +136,26 @@ pub async fn vrf_unknown(w: &mut World) -> anyhow::Result<()> {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
     a.assert_quiet(removed, removed_base, 3).await?;
-    a.wait_new(released, released_base, 90).await?;
+    // The last respawn's own release (#1894): a respawn decides its hold at
+    // start and can release within the second it lives, so a release line
+    // alone may be an earlier, killed one's.
+    let start = "starting process=nos-ribd\\[rt1\\]";
+    let mut done = false;
+    for _ in 0..90 {
+        let s = a.timeline_since(start, mark).await.last().map(|x| x.0);
+        let r = a.timeline_since(released, mark).await.last().map(|x| x.0);
+        if matches!((s, r), (Some(s), Some(r)) if r >= s) {
+            done = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    if !done {
+        bail!("router-a: the last nos-ribd respawn never logged '{released}'");
+    }
     a.assert_quiet(removed, removed_base, 12).await?;
-    a.established().await
+    super::bgp::established_retry(a).await?;
+    a.provision(&["--remove-static-route", HOLD_STATIC]).await
 }
 
 async fn ip(w: &World, args: &[&str]) -> anyhow::Result<String> {
