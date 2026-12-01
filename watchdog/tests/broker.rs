@@ -6,7 +6,7 @@ use futures::{SinkExt, StreamExt};
 use nos_pki::{generate_csr, generate_csr_for, Identity, KeyAlg, PeerId};
 use nos_proto::{
     Aaa, Admin, Config, Event, IpcCodec, Request, Role, ServiceRef, User, WatchdogEvent,
-    WatchdogRequest,
+    WatchdogRequest, CERT_LIMIT,
 };
 use nos_watchdog::broker::{self, Limits, Sockets};
 use nos_watchdog::{EndpointKind, EndpointRegistry, Pki};
@@ -20,6 +20,9 @@ struct Env {
     users: Arc<Mutex<Vec<User>>>,
     /// The `aaa` section and admin keystore the stand-in configd serves.
     aaa: Arc<Mutex<(Aaa, Admin)>>,
+    /// The stand-in configd revokes this user while it answers the next
+    /// `Get`, once: a deletion racing a login or renewal (#1881).
+    revoke_on_get: Arc<Mutex<Option<String>>>,
 }
 
 /// A broker plus a stand-in `nos-configd` (a real TLS server holding the
@@ -45,11 +48,14 @@ async fn env_with_limits(users: Vec<User>, limits: Limits) -> Env {
     let listener = configd.listen(&config_socket).unwrap();
     let served = users.clone();
     let served_aaa = aaa.clone();
+    let revoke_on_get = Arc::new(Mutex::new(None::<String>));
+    let (racer, racing_pki) = (revoke_on_get.clone(), pki.clone());
     tokio::spawn(async move {
         loop {
             let incoming = listener.accept().await.unwrap();
             let served = served.clone();
             let served_aaa = served_aaa.clone();
+            let (racer, racing_pki) = (racer.clone(), racing_pki.clone());
             tokio::spawn(async move {
                 let Ok((stream, _)) = incoming.handshake().await else {
                     return;
@@ -58,6 +64,12 @@ async fn env_with_limits(users: Vec<User>, limits: Limits) -> Env {
                 let mut reader = FramedRead::new(r, IpcCodec::<Request>::default());
                 let mut writer = FramedWrite::new(w, IpcCodec::<Event>::default());
                 while let Some(Ok(request)) = reader.next().await {
+                    let racing = matches!(request, Request::Get)
+                        .then(|| racer.lock().unwrap().take())
+                        .flatten();
+                    if let Some(user) = racing {
+                        racing_pki.revoke_user(&user);
+                    }
                     let Some(event) = stub_reply(&served, &served_aaa, request) else {
                         return;
                     };
@@ -101,6 +113,7 @@ async fn env_with_limits(users: Vec<User>, limits: Limits) -> Env {
         broker: broker_socket,
         users,
         aaa,
+        revoke_on_get,
     }
 }
 
@@ -1453,4 +1466,135 @@ async fn accounting_is_silent_while_switched_off() {
             .await
             .is_err()
     );
+}
+
+/// An event for a failure message, without a certificate's bytes.
+fn brief(ev: &WatchdogEvent) -> String {
+    match ev {
+        WatchdogEvent::Issued { .. } => "Issued".into(),
+        other => format!("{other:?}"),
+    }
+}
+
+/// #1881: a user may hold `user_cert_limit` unexpired IPC certificates, the
+/// next login or renewal is refused with `CERT_LIMIT`; another user is not.
+#[tokio::test]
+async fn logins_and_renewals_stop_at_the_per_user_certificate_limit() {
+    let e = env(vec![user("alice", "s3cret"), user("bob", "s3cret")]).await;
+    e.pki.set_cert_limits(2, 100);
+    let limit = |ev: &WatchdogEvent| matches!(ev, WatchdogEvent::Denied(m) if m == CERT_LIMIT);
+    let id = e.anonymous();
+    for i in 0..3 {
+        let (csr, key) = generate_csr().unwrap();
+        let ev = ask(
+            &mut dial(&e.anonymous(), &e.broker).await,
+            login("alice", "s3cret", csr),
+        )
+        .await;
+        match (i, ev) {
+            (0, WatchdogEvent::Issued { cert_der, .. }) => {
+                id.set_certificate(cert_der, key).unwrap();
+            }
+            (1, WatchdogEvent::Issued { .. }) => {}
+            (2, ev) => assert!(limit(&ev), "{}", brief(&ev)),
+            (_, ev) => panic!("{}", brief(&ev)),
+        }
+    }
+    let (csr, _) = generate_csr().unwrap();
+    let ev = ask(
+        &mut dial(&id, &e.broker).await,
+        WatchdogRequest::RenewCert { csr_der: csr },
+    )
+    .await;
+    assert!(limit(&ev), "{}", brief(&ev));
+    let (csr, _) = generate_csr().unwrap();
+    let ev = ask(
+        &mut dial(&e.anonymous(), &e.broker).await,
+        login("bob", "s3cret", csr),
+    )
+    .await;
+    assert!(matches!(ev, WatchdogEvent::Issued { .. }), "{}", brief(&ev));
+    // A revocation removes nothing from the count: the CRL holds them all.
+    e.pki.revoke_user("alice");
+    let (csr, _) = generate_csr().unwrap();
+    let ev = ask(
+        &mut dial(&e.anonymous(), &e.broker).await,
+        login("alice", "s3cret", csr),
+    )
+    .await;
+    assert!(limit(&ev), "{}", brief(&ev));
+}
+
+/// #1881: a user revoked while a login, ticket redeem or renewal (IPC or REST)
+/// waits on `nos-configd` gets no certificate, with that path's usual reply.
+#[tokio::test]
+async fn a_revocation_during_a_request_leaves_no_new_certificate() {
+    let e = env(vec![user("alice", "s3cret")]).await;
+    let race = || *e.revoke_on_get.lock().unwrap() = Some("alice".into());
+    let denied = |ev: &WatchdogEvent, m: &str| matches!(ev, WatchdogEvent::Denied(d) if d == m);
+
+    // IPC password login.
+    race();
+    let (csr, _) = generate_csr().unwrap();
+    let ev = ask(
+        &mut dial(&e.anonymous(), &e.broker).await,
+        login("alice", "s3cret", csr),
+    )
+    .await;
+    assert!(denied(&ev, "login unavailable"), "{}", brief(&ev));
+
+    // Ticket: revoked while the password is checked; the redeem refuses it.
+    race();
+    let ticket = get_ticket(&e, "alice", "s3cret").await;
+    let mut conn = dial(&e.anonymous(), &e.broker).await;
+    let (csr, _) = generate_csr().unwrap();
+    let ev = ask(&mut conn, redeem(ticket, csr.clone())).await;
+    assert!(is_invalid_ticket(&ev), "{}", brief(&ev));
+
+    // IPC renewal.
+    let id = e.anonymous();
+    let (csr, key) = generate_csr().unwrap();
+    let WatchdogEvent::Issued { cert_der, .. } = ask(
+        &mut dial(&id, &e.broker).await,
+        login("alice", "s3cret", csr),
+    )
+    .await
+    else {
+        panic!("login refused");
+    };
+    id.set_certificate(cert_der, key).unwrap();
+    let mut conn = dial(&id, &e.broker).await;
+    race();
+    let (csr, _) = generate_csr().unwrap();
+    let ev = ask(&mut conn, WatchdogRequest::RenewCert { csr_der: csr }).await;
+    assert!(denied(&ev, nos_proto::SESSION_EXPIRED), "{}", brief(&ev));
+
+    // REST login and renewal.
+    let mut rest = dial(&e.daemon(Role::Restd, "rt1"), &e.broker).await;
+    let (csr, _) = generate_csr_for(KeyAlg::EcdsaP256).unwrap();
+    race();
+    let ev = ask(&mut rest, rest_login("alice", "s3cret", csr.clone())).await;
+    assert!(denied(&ev, "login unavailable"), "{}", brief(&ev));
+    let serial = rest_serial(&mut rest, "alice").await;
+    race();
+    let renew = WatchdogRequest::RestRenew {
+        user: "alice".into(),
+        serial: serial.clone(),
+        csr_der: csr,
+    };
+    let ev = ask(&mut rest, renew).await;
+    assert!(denied(&ev, nos_proto::SESSION_EXPIRED), "{}", brief(&ev));
+    assert!(denied(
+        &ask(&mut rest, check("alice", &serial)).await,
+        nos_proto::SESSION_EXPIRED
+    ));
+
+    // After the race a new login works.
+    let (csr, _) = generate_csr().unwrap();
+    let ev = ask(
+        &mut dial(&e.anonymous(), &e.broker).await,
+        login("alice", "s3cret", csr),
+    )
+    .await;
+    assert!(matches!(ev, WatchdogEvent::Issued { .. }), "{}", brief(&ev));
 }

@@ -29,7 +29,7 @@ use std::io;
 use std::net::IpAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -58,9 +58,13 @@ pub struct Pki {
     pub user_lifetime: Duration,
     /// The IPC CA's current CRL (DER), for every child's identity pusher.
     crl: watch::Sender<Vec<u8>>,
-    /// Every IPC certificate issued to each user, so they can be revoked.
-    /// Each with the time of the password login it descends from (#637).
-    users: Mutex<HashMap<String, Vec<(Serial, Instant)>>>,
+    /// Every unexpired IPC certificate issued to each user, so they can be
+    /// revoked and counted (#1881). Never removed, so a counter never resets.
+    users: Mutex<HashMap<String, UserCerts>>,
+    /// Unexpired IPC certificates one user may hold (`set_cert_limits`).
+    user_cert_limit: AtomicUsize,
+    /// …and all users together.
+    total_cert_limit: AtomicUsize,
     /// Seconds an IPC login may be extended by renewals (`set_ipc_session_max`).
     ipc_session_max: AtomicU64,
     /// Every live REST certificate (hex serial) and the login it belongs to.
@@ -72,6 +76,39 @@ pub struct Pki {
     rehashed: Mutex<HashMap<String, String>>,
     /// Outstanding login tickets (#990); `revoke_user` drops a user's.
     pub tickets: Tickets,
+}
+
+/// The IPC certificates of one user, and how often it was revoked.
+#[derive(Default)]
+struct UserCerts {
+    /// Bumped by every `revoke_user`: a login or renewal that read an older
+    /// value before its checks gets no certificate (#1881).
+    revocations: u64,
+    /// Each with the time of the password login it descends from (#637);
+    /// `None` once revoked. A revoked one still counts until it expires: it
+    /// is in the CRL, which the limits keep inside one identity frame.
+    certs: Vec<(Serial, Option<Instant>)>,
+}
+
+impl UserCerts {
+    fn live(&self) -> impl Iterator<Item = (&Serial, Instant)> {
+        self.certs
+            .iter()
+            .filter_map(|(s, st)| st.filter(|_| !s.expired()).map(|st| (s, st)))
+    }
+}
+
+/// Default limit of unexpired IPC certificates per user (`--pki-user-cert-limit`).
+pub const USER_CERT_LIMIT: usize = 1024;
+
+/// Limit of unexpired IPC certificates of all users together: its CRL (~39
+/// bytes per entry) stays far below the 16 MiB identity frame.
+pub const TOTAL_CERT_LIMIT: usize = 100_000;
+
+/// `sign_user`/`sign_rest_user` refused: the user was revoked after the
+/// caller read its counter (`revocations`).
+pub fn revoked_during(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::PermissionDenied
 }
 
 /// One REST certificate: whose, when the password login behind it happened
@@ -131,6 +168,8 @@ impl Pki {
             rotate_every,
             user_lifetime,
             users: Mutex::default(),
+            user_cert_limit: AtomicUsize::new(USER_CERT_LIMIT),
+            total_cert_limit: AtomicUsize::new(TOTAL_CERT_LIMIT),
             ipc_session_max: AtomicU64::new(IPC_SESSION_MAX.as_secs()),
             rest_sessions: Mutex::default(),
             rest_session_max: AtomicU64::new(REST_SESSION_MAX.as_secs()),
@@ -150,12 +189,16 @@ impl Pki {
     /// `started` is the password login behind it; renewals pass it on.
     /// `claim` is the role an external backend (RADIUS) granted a user the
     /// config has no entry for; it rides in the certificate (#1153).
+    /// `seen` is `revocations(user)` as the caller read it before its checks.
+    /// Refused (`QuotaExceeded`, the limit as message) at the per-user or the
+    /// total limit, and (`revoked_during`) when the user was revoked since.
     pub fn sign_user(
         &self,
         csr_der: &[u8],
         user: &str,
         started: Instant,
         claim: Option<&str>,
+        seen: u64,
     ) -> io::Result<Vec<u8>> {
         let id = peer(Role::User, user);
         let cert = match claim {
@@ -164,20 +207,61 @@ impl Pki {
                 .sign_csr_claiming(csr_der, &id, c, self.user_lifetime)?,
             None => self.ca.sign_csr(csr_der, &id, self.user_lifetime)?,
         };
+        let serial = Serial::of(&cert)?;
+        let (per_user, total) = (
+            self.user_cert_limit.load(Ordering::Relaxed),
+            self.total_cert_limit.load(Ordering::Relaxed),
+        );
         let mut users = lock(&self.users);
+        let counted = |users: &HashMap<String, UserCerts>| -> usize {
+            users.values().map(|u| u.certs.len()).sum()
+        };
+        let at_total = counted(&users) >= total && {
+            for u in users.values_mut() {
+                u.certs.retain(|(s, _)| !s.expired());
+            }
+            counted(&users) >= total
+        };
         let issued = users.entry(user.to_string()).or_default();
-        issued.retain(|(s, _)| !s.expired());
-        issued.push((Serial::of(&cert)?, started));
+        if issued.revocations != seen {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "revoked"));
+        }
+        issued.certs.retain(|(s, _)| !s.expired());
+        if issued.certs.len() >= per_user {
+            return Err(io::Error::new(
+                io::ErrorKind::QuotaExceeded,
+                per_user.to_string(),
+            ));
+        }
+        if at_total {
+            return Err(io::Error::new(
+                io::ErrorKind::QuotaExceeded,
+                total.to_string(),
+            ));
+        }
+        issued.certs.push((serial, Some(started)));
         Ok(cert)
+    }
+
+    /// Sets both certificate limits (`--pki-user-cert-limit`, tests).
+    pub fn set_cert_limits(&self, per_user: usize, total: usize) {
+        self.user_cert_limit.store(per_user, Ordering::Relaxed);
+        self.total_cert_limit.store(total, Ordering::Relaxed);
+    }
+
+    /// How often `user` was revoked so far: read it before the checks of a
+    /// login or renewal, and hand it to `sign_user`/`sign_rest_user`.
+    pub fn revocations(&self, user: &str) -> u64 {
+        lock(&self.users).get(user).map_or(0, |u| u.revocations)
     }
 
     /// Whether an unexpired IPC certificate of the password login that began
     /// at `started` still exists (renewals inherit `started`; a revocation
-    /// removes the entries). Ends an accounting session (#1153).
+    /// ends them all). Ends an accounting session (#1153).
     pub fn session_live(&self, user: &str, started: Instant) -> bool {
         lock(&self.users)
             .get(user)
-            .is_some_and(|v| v.iter().any(|(s, st)| *st == started && !s.expired()))
+            .is_some_and(|u| u.live().any(|(_, st)| st == started))
     }
 
     /// Caps how long renewals may extend one IPC password login.
@@ -186,15 +270,15 @@ impl Pki {
     }
 
     /// The login time behind the IPC certificate `serial` of `user`, if it is
-    /// still live: issued to that user, unexpired and within the session cap.
-    pub fn ipc_session(&self, serial: &str, user: &str) -> Option<Instant> {
+    /// still live: issued to that user, not revoked, unexpired and within the
+    /// session cap; with `revocations(user)` read under the same lock.
+    pub fn ipc_session(&self, serial: &str, user: &str) -> Option<(Instant, u64)> {
         let max = Duration::from_secs(self.ipc_session_max.load(Ordering::Relaxed));
-        lock(&self.users)
-            .get(user)?
-            .iter()
-            .find(|(s, _)| s.to_string() == serial)
-            .filter(|(s, started)| !s.expired() && started.elapsed() < max)
-            .map(|(_, started)| *started)
+        let users = lock(&self.users);
+        let u = users.get(user)?;
+        u.live()
+            .find(|(s, started)| s.to_string() == serial && started.elapsed() < max)
+            .map(|(_, started)| (started, u.revocations))
     }
 
     /// The current IPC CRL, and every change to it from now on.
@@ -225,16 +309,20 @@ impl Pki {
     }
 
     /// Revokes every IPC certificate issued to `user` so far, and forgets its
-    /// REST ones (which `nos-restd` then refuses).
+    /// REST ones (which `nos-restd` then refuses). The counter goes up first,
+    /// so a login or renewal already past its checks gets no certificate.
     pub fn revoke_user(&self, user: &str) {
+        let serials = {
+            let mut users = lock(&self.users);
+            let u = users.entry(user.to_string()).or_default();
+            u.revocations += 1;
+            u.certs
+                .iter_mut()
+                .filter_map(|(s, st)| st.take().map(|_| s.clone()))
+                .collect()
+        };
         lock(&self.rest_sessions).retain(|_, s| s.user != user);
         self.tickets.forget_user(user);
-        let serials = lock(&self.users)
-            .remove(user)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(s, _)| s)
-            .collect();
         self.revoke(Role::User, user, serials);
     }
 
@@ -335,12 +423,14 @@ impl Pki {
     /// to `nos-restd` (a different trust domain from IPC). `started` is when
     /// the password login behind it happened; the serial is allowlisted.
     /// `claim` as on `sign_user` (#1360): kept in the session and the SAN.
+    /// `seen` as on `sign_user`; REST certificates have no limit.
     pub fn sign_rest_user(
         &self,
         csr_der: &[u8],
         user: &str,
         started: Instant,
         claim: Option<&str>,
+        seen: u64,
     ) -> io::Result<Vec<u8>> {
         let id = peer(Role::User, user);
         let cert = match claim {
@@ -350,7 +440,11 @@ impl Pki {
             None => self.rest_ca.sign_csr(csr_der, &id, self.user_lifetime)?,
         };
         let serial = Serial::of(&cert)?;
+        // Lock order: REST sessions, then users (`revoke_user` holds one at a time).
         let mut sessions = lock(&self.rest_sessions);
+        if self.revocations(user) != seen {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "revoked"));
+        }
         sessions.retain(|_, s| !s.cert.expired());
         sessions.insert(
             serial.to_string(),
@@ -470,9 +564,13 @@ mod tests {
         (tmp, pki)
     }
 
+    fn sign(pki: &Pki, user: &str) -> io::Result<Vec<u8>> {
+        let seen = pki.revocations(user);
+        pki.sign_user(&generate_csr().unwrap().0, user, Instant::now(), None, seen)
+    }
+
     fn issue(pki: &Pki, user: &str) {
-        pki.sign_user(&generate_csr().unwrap().0, user, Instant::now(), None)
-            .unwrap();
+        sign(pki, user).unwrap();
     }
 
     fn diff(name: &str, status: DiffStatus) -> SectionDiff {
@@ -485,8 +583,100 @@ mod tests {
         }
     }
 
+    /// Whether `user` holds a live (unrevoked) IPC certificate.
     fn issued(pki: &Pki, user: &str) -> bool {
-        lock(&pki.users).contains_key(user)
+        lock(&pki.users)
+            .get(user)
+            .is_some_and(|u| u.live().next().is_some())
+    }
+
+    fn limit_hit(r: io::Result<Vec<u8>>) -> String {
+        let e = r.unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::QuotaExceeded);
+        e.to_string()
+    }
+
+    #[test]
+    fn the_per_user_limit_counts_revoked_certificates_too() {
+        let (_tmp, pki) = pki();
+        pki.set_cert_limits(2, 100);
+        issue(&pki, "alice");
+        issue(&pki, "alice");
+        assert_eq!(limit_hit(sign(&pki, "alice")), "2");
+        issue(&pki, "bob");
+        let crl = pki.crl();
+        pki.revoke_user("alice");
+        assert!(crl.has_changed().unwrap());
+        assert_eq!(
+            limit_hit(sign(&pki, "alice")),
+            "2",
+            "a revocation frees nothing"
+        );
+        // A second revocation finds no live certificate: no CRL change.
+        let mut crl = pki.crl();
+        crl.mark_unchanged();
+        pki.revoke_user("alice");
+        assert!(!crl.has_changed().unwrap());
+    }
+
+    #[test]
+    fn the_total_limit_spans_users() {
+        let (_tmp, pki) = pki();
+        pki.set_cert_limits(10, 3);
+        issue(&pki, "alice");
+        issue(&pki, "alice");
+        issue(&pki, "bob");
+        assert_eq!(limit_hit(sign(&pki, "carol")), "3");
+        assert_eq!(limit_hit(sign(&pki, "alice")), "3");
+    }
+
+    #[test]
+    fn a_counter_read_before_a_revocation_is_refused() {
+        let (_tmp, pki) = pki();
+        for user in ["alice", "nobody-yet"] {
+            if user == "alice" {
+                issue(&pki, user);
+            }
+            let seen = pki.revocations(user);
+            pki.revoke_user(user);
+            let e = pki
+                .sign_user(&generate_csr().unwrap().0, user, Instant::now(), None, seen)
+                .unwrap_err();
+            assert!(revoked_during(&e), "{user}: {e}");
+            let (csr, _) = generate_csr_for(KeyAlg::EcdsaP256).unwrap();
+            let e = pki
+                .sign_rest_user(&csr, user, Instant::now(), None, seen)
+                .unwrap_err();
+            assert!(revoked_during(&e), "{user}: {e}");
+            assert!(!issued(&pki, user));
+            issue(&pki, user); // a fresh read works
+        }
+    }
+
+    /// D9 (#1881): a CRL of `TOTAL_CERT_LIMIT` entries fits one identity frame;
+    /// one past the 16 MiB cap (~430k entries) does not.
+    #[test]
+    fn a_crl_at_the_total_limit_fits_an_identity_frame() {
+        let (_tmp, pki) = pki();
+        for _ in 0..3 {
+            issue(&pki, "alice");
+        }
+        let serials: Vec<Serial> = lock(&pki.users)["alice"]
+            .certs
+            .iter()
+            .map(|(s, _)| s.clone())
+            .collect();
+        let one = pki.ca.revoke(&serials[..1]).unwrap().len();
+        let three = pki.ca.revoke(&serials[1..]).unwrap().len();
+        let entry = (three - one) / 2;
+        assert!((38..=40).contains(&entry), "{entry} bytes per entry");
+        let frame = |entries: usize| {
+            let mut b = pki.mint(Role::Bgpd, "r1").unwrap();
+            b.crl = vec![0u8; one + entry * (entries - 1)];
+            nos_pki::Bundle::read_from(&mut b.encode().as_slice())
+        };
+        assert!(frame(TOTAL_CERT_LIMIT).unwrap().is_some());
+        assert!(frame(431_000).is_err());
     }
 
     #[tokio::test]
@@ -540,7 +730,7 @@ mod tests {
         let sign = |user: &str| {
             let (csr, _) = generate_csr_for(KeyAlg::EcdsaP256).unwrap();
             let cert = pki
-                .sign_rest_user(&csr, user, Instant::now(), None)
+                .sign_rest_user(&csr, user, Instant::now(), None, 0)
                 .unwrap();
             Serial::of(&cert).unwrap().to_string()
         };
@@ -566,7 +756,9 @@ mod tests {
         let t0 = Instant::now();
         let sign = |started| {
             let (csr, _) = generate_csr_for(KeyAlg::EcdsaP256).unwrap();
-            pki.sign_rest_user(&csr, "alice", started, None).unwrap();
+            let seen = pki.revocations("alice");
+            pki.sign_rest_user(&csr, "alice", started, None, seen)
+                .unwrap();
         };
         assert!(!pki.rest_session_live("alice", t0));
         sign(t0);
@@ -585,7 +777,7 @@ mod tests {
         let (_tmp, pki) = pki();
         let (csr, _) = generate_csr_for(KeyAlg::EcdsaP256).unwrap();
         let cert = pki
-            .sign_rest_user(&csr, "rad", Instant::now(), Some("operator"))
+            .sign_rest_user(&csr, "rad", Instant::now(), Some("operator"), 0)
             .unwrap();
         let serial = Serial::of(&cert).unwrap().to_string();
         let (_, claim) = pki.rest_session_claim(&serial, "rad").unwrap();
@@ -598,18 +790,18 @@ mod tests {
         let (_tmp, pki) = pki();
         let sign = |user: &str, started| {
             let cert = pki
-                .sign_user(&generate_csr().unwrap().0, user, started, None)
+                .sign_user(&generate_csr().unwrap().0, user, started, None, 0)
                 .unwrap();
             Serial::of(&cert).unwrap().to_string()
         };
         let t0 = Instant::now();
         let (a, b) = (sign("alice", t0), sign("bob", Instant::now()));
-        assert_eq!(pki.ipc_session(&a, "alice"), Some(t0));
+        assert_eq!(pki.ipc_session(&a, "alice"), Some((t0, 0)));
         assert!(pki.ipc_session(&a, "bob").is_none(), "wrong user");
         assert!(pki.ipc_session("nope", "alice").is_none());
         // A renewed certificate inherits the login time.
         let a2 = sign("alice", t0);
-        assert_eq!(pki.ipc_session(&a2, "alice"), Some(t0));
+        assert_eq!(pki.ipc_session(&a2, "alice"), Some((t0, 0)));
 
         pki.revoke_user("alice");
         assert!(pki.ipc_session(&a, "alice").is_none());
@@ -623,7 +815,7 @@ mod tests {
         let (_tmp, pki) = pki();
         let (csr, _) = generate_csr_for(KeyAlg::EcdsaP256).unwrap();
         let cert = pki
-            .sign_rest_user(&csr, "alice", Instant::now(), None)
+            .sign_rest_user(&csr, "alice", Instant::now(), None, 0)
             .unwrap();
         let serial = Serial::of(&cert).unwrap().to_string();
         let none = Path::new("/nonexistent");

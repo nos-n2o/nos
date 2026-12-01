@@ -1028,10 +1028,12 @@ pub async fn pki_rotation(w: &mut World) -> anyhow::Result<()> {
     let lifetime = format!("--pki-leaf-lifetime={PKI_LEAF_LIFETIME_SECS}");
     let rotate = format!("--pki-rotate-every={PKI_ROTATE_EVERY_SECS}");
     let cap = format!("--pki-ipc-session-max={PKI_IPC_SESSION_MAX_SECS}");
-    w.up(&[&lifetime, &rotate, &cap]).await?;
+    let limit = format!("--pki-user-cert-limit={PKI_USER_CERT_LIMIT}");
+    w.up(&[&lifetime, &rotate, &cap, &limit]).await?;
     bgp::established(w).await?;
     let logged_in = std::time::Instant::now();
     ipc_session_cap_start(w).await?;
+    user_cert_limit(w).await?;
 
     let a = w.a()?;
     a.wait_new("ipc identity rotated", 0, PKI_ROTATE_EVERY_SECS * 3)
@@ -1089,6 +1091,67 @@ pub async fn pki_rotation(w: &mut World) -> anyhow::Result<()> {
     a.wait_new(snapshot, snapshots, 60).await?;
     a.wait_new(HOLD_RELEASED, released, 60).await?;
     a.assert_quiet("removed route", removed, 3).await
+}
+
+/// A throwaway user for the certificate limit check (router-a only).
+const LIMITED_USER: &str = "limited";
+/// Where that check keeps the user's last certificate.
+const LIMITED_CERT: &str = "/tmp/limited-user.identity";
+
+/// #1881: with `--pki-user-cert-limit=5`, a user's sixth login and a renewal
+/// are refused (`certificate limit reached`); a password change revokes the
+/// certificates but frees nothing (they stay in the CRL until they expire).
+async fn user_cert_limit(w: &World) -> anyhow::Result<()> {
+    let a = w.a()?;
+    let user = |pw: &str| format!("{LIMITED_USER}={pw}");
+    a.provision(&["--user", &user("first-password")]).await?;
+    let login = |pw: &'static str, keep: bool| {
+        let mut auth = vec!["--login-user", LIMITED_USER, "--login-password", pw];
+        if keep {
+            auth.extend(["--pki-cert-out", LIMITED_CERT]);
+        }
+        async move { run_provision(w, &auth).await }
+    };
+    log(format!(
+        "{LIMITED_USER} logs in {PKI_USER_CERT_LIMIT} times, up to its certificate limit"
+    ));
+    for i in 1..=PKI_USER_CERT_LIMIT {
+        let (code, out) = login("first-password", i == PKI_USER_CERT_LIMIT).await?;
+        if code != 0 {
+            bail!("login {i} of {LIMITED_USER} under the limit failed: exit {code}: {out}");
+        }
+    }
+    let refused = format!(
+        "certificate refused, limit reached user=\"{LIMITED_USER}\" limit={PKI_USER_CERT_LIMIT}"
+    );
+    let before = a.count(&refused);
+    let limited = |what: &str, (code, out): (i64, String)| {
+        if code == 0 || !out.contains("certificate limit reached") {
+            bail!("{what} past the limit must be refused, got exit {code}: {out}");
+        }
+        Ok(())
+    };
+    limited("a login", login("first-password", false).await?)?;
+    a.wait_new(&refused, before, 15).await?;
+    // Inside the 15 s session cap, so only the limit can refuse it.
+    let probe = run_provision(w, &["--pki-cert-in", LIMITED_CERT, "--renew-probe"]).await?;
+    limited("a renewal", probe)?;
+
+    log("a password change revokes those certificates but frees no room");
+    let revoked = format!("certificates revoked role=user name={LIMITED_USER} ");
+    let revocations = a.count(&revoked);
+    a.provision(&["--user", &user("second-password")]).await?;
+    a.wait_new(&revoked, revocations, 30).await?;
+    limited(
+        "a login after the password change",
+        login("second-password", false).await?,
+    )?;
+    a.edit(|config| {
+        config.users.retain(|u| u.name != LIMITED_USER);
+        Ok(())
+    })
+    .await?;
+    Ok(())
 }
 
 /// Where the cap check keeps the shell user's certificate.
@@ -1155,6 +1218,10 @@ const CRL_BURST_DEADLINE_SECS: u64 = 45 * 60;
 /// one CRL; every child must apply it and keep reading its identity pipe
 /// (before the fix the first oversize frame silently ended rotation).
 pub async fn pki_crl(w: &mut World) -> anyhow::Result<()> {
+    // #1881: one user may hold 1024 certificates by default; lift it.
+    w.up(&[&format!("--pki-user-cert-limit={PKI_CRL_USER_CERT_LIMIT}")])
+        .await?;
+    bgp::established(w).await?;
     let a = w.a()?;
     a.provision(&["--user", &format!("{CRL_USER}=first-password")])
         .await?;

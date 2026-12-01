@@ -268,6 +268,7 @@ impl Ca {
         p.distinguished_name.push(DnType::CommonName, "nos rest");
         p.not_before = now - SKEW;
         p.not_after = now + lifetime;
+        p.serial_number = Some(serial()?);
         self.sign_csr_with(csr_der, &p)
     }
 
@@ -329,7 +330,22 @@ fn leaf_params(
         .push(DnType::CommonName, peer.to_string());
     p.not_before = not_before;
     p.not_after = not_after;
+    p.serial_number = Some(serial()?);
     Ok(p)
+}
+
+/// A fresh random serial (RFC 5280 §4.1.2.2): 20 octets from the provider's
+/// RNG, top bit cleared (positive) and the next one set, so it is always
+/// exactly 20 octets. Without it rcgen derives the serial from the public key,
+/// so two certificates for one key would share it.
+pub(crate) fn serial() -> io::Result<rcgen::SerialNumber> {
+    let mut b = [0u8; 20];
+    rustls::crypto::aws_lc_rs::default_provider()
+        .secure_random
+        .fill(&mut b)
+        .map_err(|_| err("no random serial: the RNG failed"))?;
+    b[0] = (b[0] & 0x7f) | 0x40;
+    Ok(rcgen::SerialNumber::from_slice(&b))
 }
 
 /// A `(key, cert)` pair generated on the client, to be certified by the CA
