@@ -782,14 +782,7 @@ pub async fn lacp(w: &mut World) -> anyhow::Result<()> {
     // eth1 (source = its own MAC, so only router-a answers) must come back as
     // a byte-correct Marker Response, and router-a logs it.
     log("router-a answers a real injected Marker PDU on eth1");
-    w.dock
-        .ensure_image(
-            PYTHON_HELPER_IMAGE,
-            "FROM debian:trixie-slim\n\
-            RUN apt-get update && apt-get install -y --no-install-recommends python3-minimal \\\n \
-            && rm -rf /var/lib/apt/lists/*\n",
-        )
-        .await?;
+    w.dock.ensure_helper_image(PYTHON_HELPER_IMAGE).await?;
     let marker_base = a.count("lacp marker answered interface=eth1");
     // #1522: counters are silent (no log line), read through the REST view.
     for r in [a, b] {
@@ -1343,14 +1336,7 @@ async fn lacp_min_links(w: &World, both: &[&str]) -> anyhow::Result<()> {
     }
 
     log("a partner that clears Aggregation makes eth2 an Individual port: never selected");
-    w.dock
-        .ensure_image(
-            PYTHON_HELPER_IMAGE,
-            "FROM debian:trixie-slim\n\
-            RUN apt-get update && apt-get install -y --no-install-recommends python3-minimal \\\n \
-            && rm -rf /var/lib/apt/lists/*\n",
-        )
-        .await?;
+    w.dock.ensure_helper_image(PYTHON_HELPER_IMAGE).await?;
     log("the same LACPDUs behind an 802.1Q tag are ignored (#690)");
     w.dock
         .in_netns(
@@ -2801,14 +2787,7 @@ async fn radv_eth1_stats(r: &Router) -> anyhow::Result<nos_proto::RadvLinkStats>
 
 async fn lldp_tagged(w: &World) -> anyhow::Result<()> {
     let a = w.a()?;
-    w.dock
-        .ensure_image(
-            PYTHON_HELPER_IMAGE,
-            "FROM debian:trixie-slim\n\
-            RUN apt-get update && apt-get install -y --no-install-recommends python3-minimal \\\n \
-            && rm -rf /var/lib/apt/lists/*\n",
-        )
-        .await?;
+    w.dock.ensure_helper_image(PYTHON_HELPER_IMAGE).await?;
     let learned = |port: &str| format!("lldp neighbor learned interface=eth1 .* port_id={port} ");
     let (base_tagged, base_ctl) = (
         a.count(&learned("tagged-vlan")),
@@ -6490,14 +6469,7 @@ fn expect_body(body: &str, needle: &str) -> anyhow::Result<()> {
 pub async fn l2_socket_race(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
     w.link_veths().await?;
-    w.dock
-        .ensure_image(
-            PYTHON_HELPER_IMAGE,
-            "FROM debian:trixie-slim\n\
-            RUN apt-get update && apt-get install -y --no-install-recommends python3-minimal \\\n \
-            && rm -rf /var/lib/apt/lists/*\n",
-        )
-        .await?;
+    w.dock.ensure_helper_image(PYTHON_HELPER_IMAGE).await?;
     // eth2 carries no config in this phase: bring both ends up by hand.
     for router in ["router-a", "router-b"] {
         w.dock
@@ -7804,14 +7776,7 @@ pub async fn l2_mcast_snooping(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
     w.link_veths().await?;
     w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
-    w.dock
-        .ensure_image(
-            PYTHON_HELPER_IMAGE,
-            "FROM debian:trixie-slim\n\
-            RUN apt-get update && apt-get install -y --no-install-recommends python3-minimal \\\n \
-            && rm -rf /var/lib/apt/lists/*\n",
-        )
-        .await?;
+    w.dock.ensure_helper_image(PYTHON_HELPER_IMAGE).await?;
     // router-b's end carries no NOS config: up by hand.
     w.dock
         .ip(
