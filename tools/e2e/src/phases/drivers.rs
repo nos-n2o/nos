@@ -6634,6 +6634,8 @@ pub async fn routes_paging(w: &mut World) -> anyhow::Result<()> {
     }
 
     log("a static candidate carries its attributes (#1444)");
+    // The `Rib` changes before the driver's record (#1896): poll.
+    wait_installed(a, "10.88.0.0/24", "Static", true).await?;
     let all = a.routes_walk("rt1", None).await?;
     let cand = |prefix: &str, source: &str| {
         all.iter()
@@ -7410,6 +7412,8 @@ pub async fn foreign_route(w: &mut World) -> anyhow::Result<()> {
         a.wait(&format!("replaced foreign route prefix={CLASH}"))
             .await?;
         a.wait(&format!("added route prefix={CLASH}")).await?;
+        // #1896 control: a replaced foreign route is installed.
+        wait_installed(a, CLASH, "Static", true).await?;
         // Our own protocol, not wanted: removed by the reconcile.
         a.wait(&removed(OURS)).await?;
         // > 2 reapply ticks (10 s): the boot route is never touched.
@@ -7434,6 +7438,8 @@ pub async fn foreign_route(w: &mut World) -> anyhow::Result<()> {
         a.wait_new(&kept, kept_base, 30).await?;
         a.assert_quiet(&replaced, rep_base, 3).await?;
         expect_kernel_proto(w, KERNEL).await?;
+        // #1896: the kept kernel route is not ours: not installed.
+        wait_installed(a, KERNEL, "Static", false).await?;
 
         // router-a must not redistribute statics into BGP here (an earlier
         // phase may leave `redistribute` on): its own static would be BGP's
@@ -7477,6 +7483,31 @@ pub async fn foreign_route(w: &mut World) -> anyhow::Result<()> {
     )
     .await;
     res
+}
+
+/// Polls (up to 30 s) `GET /v1/routes/rt1` until the `source` candidate of
+/// `prefix` shows `installed` = `want` (#1896: the driver's record, updated
+/// after the log line of a full apply).
+async fn wait_installed(r: &Router, prefix: &str, source: &str, want: bool) -> anyhow::Result<()> {
+    let mut seen = None;
+    for _ in 0..30 {
+        let all = r.routes_walk("rt1", None).await?;
+        seen = all
+            .iter()
+            .filter(|p| p["prefix"] == prefix)
+            .flat_map(|p| p["candidates"].as_array().cloned().unwrap_or_default())
+            .find(|c| c["source"] == source)
+            .map(|c| c["installed"].clone());
+        if seen == Some(serde_json::Value::Bool(want)) {
+            log(format!("{}: {prefix} {source} installed={want}", r.name()));
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    bail!(
+        "{}: {prefix} {source} installed={seen:?}, want {want}",
+        r.name()
+    )
 }
 
 /// `foreign-route`'s IPv4 prefix for the #1895 replace steps.
@@ -7620,7 +7651,9 @@ async fn ipv4_replace_appends(w: &World) -> anyhow::Result<()> {
     a.assert_quiet(&installed_b, inst_b_a, 3).await?;
     a.assert_quiet(&to_b, to_b_a, 0).await?;
     a.assert_quiet(hung, hung_a, 0).await?;
-    one_route(w, STALE_PREFIX, &["proto kernel"]).await
+    one_route(w, STALE_PREFIX, &["proto kernel"]).await?;
+    // #1896: the BGP winner is not in the kernel.
+    wait_installed(a, STALE_PREFIX, "Bgp", false).await
 }
 
 /// #1523: `nos-ribd` honours a static route's `distance`, `tag`, `blackhole`
@@ -7730,6 +7763,8 @@ pub async fn static_variants(w: &mut World) -> anyhow::Result<()> {
         ])
         .await?;
         a.wait_new(&ll_added, ll_base, 30).await?;
+        // #1896: the pinned hop's ifindex is only in the driver's record.
+        wait_installed(a, LINK_LOCAL_STATIC, "Static", true).await?;
         let ll_gone = removed(LINK_LOCAL_STATIC);
         let ll_gone_base = a.count(&ll_gone);
         a.provision(&["--remove-static-route", LINK_LOCAL_STATIC])

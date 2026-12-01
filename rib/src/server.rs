@@ -319,8 +319,9 @@ async fn dispatch(ctx: &Context, v3: bool, req: RibRequest) -> Option<RibEvent> 
         } => {
             let guard = ctx.rib.read().await;
             let ifname = |i| ctx.driver.interface_name(i);
+            let installed = ctx.driver.installed_check(&ctx.table);
             let render = Render {
-                kernel_ok: !ctx.kernel.is_dirty(),
+                installed: &*installed,
                 ifname: &ifname,
             };
             Some(routes_page(
@@ -330,8 +331,9 @@ async fn dispatch(ctx: &Context, v3: bool, req: RibRequest) -> Option<RibEvent> 
         RibRequest::Lookup { addr } => {
             let guard = ctx.rib.read().await;
             let ifname = |i| ctx.driver.interface_name(i);
+            let installed = ctx.driver.installed_check(&ctx.table);
             let render = Render {
-                kernel_ok: !ctx.kernel.is_dirty(),
+                installed: &*installed,
                 ifname: &ifname,
             };
             Some(match guard.lookup(addr) {
@@ -865,8 +867,9 @@ fn ospf_entry(r: OspfRoute) -> RibEntry {
 
 /// What `to_prefix_routes` needs beyond the `Rib`.
 struct Render<'a> {
-    /// No kernel write is pending a retry, so a winner counts as installed.
-    kernel_ok: bool,
+    /// The driver's record holds this winner (#1896,
+    /// `RibDriver::installed_check`).
+    installed: &'a (dyn Fn(&RibEntry) -> bool + Send + Sync),
     /// Kernel interface name for an ifindex.
     ifname: &'a dyn Fn(u32) -> Option<String>,
 }
@@ -874,7 +877,7 @@ struct Render<'a> {
 #[cfg(test)]
 fn plain() -> Render<'static> {
     Render {
-        kernel_ok: true,
+        installed: &|_| true,
         ifname: &|_| None,
     }
 }
@@ -905,11 +908,12 @@ fn to_prefix_routes(
                     })
                     .collect(),
                 // Candidates arrive best first: the first is the kernel winner
-                // (`best_routes_for_kernel`), except a `Connected` one.
-                installed: render.kernel_ok
-                    && i == 0
+                // (`best_routes_for_kernel`), except a `Connected` one; the
+                // driver's record says whether it really went in (#1896).
+                installed: i == 0
                     && rib.goes_to_kernel(&prefix, e)
-                    && !rib.is_unresolved(&prefix, e),
+                    && !rib.is_unresolved(&prefix, e)
+                    && (render.installed)(e),
                 gateways: e.next_hops.iter().map(|h| h.gateway).collect(),
                 source: to_source_kind(e.source),
                 backup: e.backup,
@@ -1373,6 +1377,95 @@ mod authz_tests {
         }
     }
 
+    /// A driver whose record lacks one prefix (#1896).
+    struct Lacks(IpNet);
+
+    #[async_trait::async_trait]
+    impl RibDriver for Lacks {
+        async fn apply(
+            &self,
+            _: &str,
+            _: &HashMap<IpNet, RibEntry>,
+        ) -> Result<(), crate::driver::DriverError> {
+            Ok(())
+        }
+        async fn apply_delta(
+            &self,
+            _: &str,
+            _: &HashMap<IpNet, Option<RibEntry>>,
+        ) -> Result<(), crate::driver::DriverError> {
+            Ok(())
+        }
+        fn installed_check(&self, _: &str) -> crate::driver::InstalledCheck<'_> {
+            Box::new(|e| e.prefix != self.0)
+        }
+        async fn teardown(&self, _: &str) -> Result<(), crate::driver::DriverError> {
+            Ok(())
+        }
+        async fn vrf_name(&self, _: &str) -> Option<String> {
+            None
+        }
+        async fn table_id(&self, _: &str) -> Option<u32> {
+            None
+        }
+    }
+
+    /// #1896: `installed` follows the driver's record, per prefix, in both
+    /// queries, and a query never waits for the kernel gate.
+    #[tokio::test]
+    async fn installed_follows_the_driver_record_without_the_gate() {
+        let skipped: IpNet = "10.71.0.0/24".parse().unwrap();
+        let ctx = Context {
+            table: "t".to_string(),
+            rib: Arc::new(RwLock::new(Rib::new())),
+            kernel: Arc::default(),
+            driver: Arc::new(Lacks(skipped)),
+        };
+        for p in ["10.70.0.0/24", "10.71.0.0/24"] {
+            ctx.rib.write().await.insert(RibEntry {
+                prefix: p.parse().unwrap(),
+                next_hops: vec![("10.0.0.2".parse().unwrap(), None).into()],
+                source: RouteSource::Static,
+                backup: None,
+                backup_interface_id: None,
+                backup_tunnel: false,
+                distance: None,
+                tag: None,
+                interfaces: std::collections::BTreeMap::new(),
+                class: None,
+            });
+        }
+        // A kernel write in progress holds the gate; queries do not wait.
+        let _gate = ctx.kernel.lock().await;
+        let page = RibRequest::GetRoutesPage {
+            after: None,
+            limit: 0,
+            filter: RouteFilter::default(),
+        };
+        let Some(RibEvent::RoutesPage { routes, .. }) = dispatch(&ctx, false, page).await else {
+            panic!("no page");
+        };
+        let shown: Vec<_> = routes
+            .iter()
+            .map(|r| (r.prefix, r.candidates[0].installed))
+            .collect();
+        assert_eq!(
+            shown,
+            [("10.70.0.0/24".parse().unwrap(), true), (skipped, false)]
+        );
+        let lookup = RibRequest::Lookup {
+            addr: "10.71.0.1".parse().unwrap(),
+        };
+        let Some(RibEvent::Match(m)) = dispatch(&ctx, false, lookup).await else {
+            panic!("no match");
+        };
+        assert!(!m.candidates[0].installed);
+        // `noop` keeps every winner installed.
+        let noop = crate::driver::NoopRibDriver::default();
+        let check = noop.installed_check("t");
+        assert!(check(&ctx.rib.read().await.best_routes()[&skipped]));
+    }
+
     /// #1891: with a prefix's link down, no producer's delta installs it,
     /// and `show route` does not mark its winner installed.
     #[tokio::test]
@@ -1605,7 +1698,7 @@ mod authz_tests {
         let name = |i: u32| (i == 7).then(|| "eth7".to_string());
         let show = |rib: &Rib, ok| {
             let r = Render {
-                kernel_ok: ok,
+                installed: &move |_: &RibEntry| ok,
                 ifname: &name,
             };
             let (_, c) = rib
@@ -1630,7 +1723,7 @@ mod authz_tests {
             [true, false]
         );
         assert_eq!(rib.best_routes_for_kernel()[&p].source, RouteSource::Static);
-        // A pending kernel retry: nothing counts as installed.
+        // Not in the driver record (#1896): not installed.
         assert!(show(&rib, false).iter().all(|e| !e.installed));
     }
 

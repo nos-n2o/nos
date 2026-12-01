@@ -1682,6 +1682,20 @@ impl RibDriver for LinuxRibDriver {
         self.keep_stale.store(on, Ordering::SeqCst);
     }
 
+    fn installed_check(&self, table_name: &str) -> super::InstalledCheck<'_> {
+        // Once per query, not per prefix: a page holds up to 1000.
+        let Some(table_id) = table_registry::lookup_table_id(&self.registry_path, table_name)
+        else {
+            return Box::new(|_| false);
+        };
+        Box::new(move |entry| {
+            let installed = self.installed.lock().unwrap();
+            installed
+                .get(&table_id)
+                .is_some_and(|slots| installed_as(slots, entry))
+        })
+    }
+
     async fn ensure_table(&self, table_name: &str) -> Result<(), DriverError> {
         let table_id = table_registry::ensure_table_id(&self.registry_path, table_name)?;
         self.ensure_vrf(&table_registry::vrf_ifname(table_id), table_id)
@@ -2298,6 +2312,26 @@ impl LinuxRibDriver {
     }
 }
 
+/// #1896: the record `slots` holds `entry`'s primary route with exactly its
+/// next hops (gateways, labels, the link of a link-local gateway). A pinned
+/// gateway (`entry.interfaces`) is compared without its ifindex: only the
+/// driver resolves it. A backup route does not count.
+fn installed_as(slots: &HashMap<Slot, Hops>, entry: &RibEntry) -> bool {
+    let norm = |hops: &[NextHop]| {
+        let mut k = key(hops);
+        for hop in &mut k {
+            if entry.interfaces.contains_key(&hop.0) {
+                hop.1 = None;
+            }
+        }
+        k.sort_unstable();
+        k
+    };
+    slots
+        .get(&(entry.prefix, false))
+        .is_some_and(|recorded| norm(recorded) == norm(&entry.next_hops))
+}
+
 /// A route's metric (`RTA_PRIORITY`), the way the kernel keys a slot by it:
 /// absent is 0 for IPv4 and the kernel's default 1024 for IPv6.
 fn route_metric(route: &RouteMessage) -> u32 {
@@ -2745,6 +2779,59 @@ mod tests {
             .map(|h| h.interface_id)
             .collect();
         assert!(back.contains(&Some(7)) && back.contains(&Some(9)));
+    }
+
+    /// #1896: an entry counts as installed when the record's primary slot has
+    /// exactly its next hops.
+    #[test]
+    fn installed_as_compares_the_recorded_primary_hops() {
+        let p = net("10.1.0.0/24");
+        let entry = |hops: Vec<NextHop>| RibEntry {
+            prefix: p,
+            next_hops: hops,
+            source: RouteSource::Static,
+            backup: None,
+            backup_interface_id: None,
+            backup_tunnel: false,
+            distance: None,
+            tag: None,
+            interfaces: BTreeMap::new(),
+            class: None,
+        };
+        let rec = |hops: Vec<NextHop>| HashMap::from([((p, false), hops)]);
+        let e = entry(vec![hop("10.0.0.2", None, &[16])]);
+        assert!(installed_as(
+            &rec(vec![hop("10.0.0.2", Some(3), &[16])]),
+            &e
+        ));
+        assert!(
+            !installed_as(&rec(vec![hop("10.0.0.3", None, &[16])]), &e),
+            "gateway"
+        );
+        assert!(
+            !installed_as(&rec(vec![hop("10.0.0.2", None, &[17])]), &e),
+            "labels"
+        );
+        assert!(!installed_as(&HashMap::new(), &e), "slot absent");
+        let backup_only = HashMap::from([((p, true), vec![hop("10.0.0.2", None, &[16])])]);
+        assert!(!installed_as(&backup_only, &e), "a backup is not the route");
+        assert!(installed_as(&rec(vec![]), &entry(vec![])), "discard");
+        // Link-local: a pinned hop has its ifindex only in the record.
+        let mut pinned = entry(vec![hop("fe80::1", None, &[])]);
+        pinned.interfaces.insert(addr("fe80::1"), "eth0".into());
+        assert!(installed_as(
+            &rec(vec![hop("fe80::1", Some(4), &[])]),
+            &pinned
+        ));
+        let unpinned = entry(vec![hop("fe80::1", Some(5), &[])]);
+        assert!(
+            !installed_as(&rec(vec![hop("fe80::1", Some(4), &[])]), &unpinned),
+            "other link"
+        );
+        assert!(installed_as(
+            &rec(vec![hop("fe80::1", Some(5), &[])]),
+            &unpinned
+        ));
     }
 
     /// #1895: of two or three NOS routes in one slot the last dumped stays;

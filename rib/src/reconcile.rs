@@ -266,11 +266,6 @@ impl KernelGate {
         self.notify.notified().await;
     }
 
-    /// A kernel write failed and is not yet re-applied.
-    pub(crate) fn is_dirty(&self) -> bool {
-        self.dirty.load(Ordering::SeqCst)
-    }
-
     fn take_dirty(&self, _held: &GateGuard<'_>) -> bool {
         self.dirty.swap(false, Ordering::SeqCst)
     }

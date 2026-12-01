@@ -19,6 +19,9 @@ pub use linux::LinuxRibDriver;
 pub use mpls::Mpls;
 pub use noop::NoopRibDriver;
 
+/// `RibDriver::installed_check`'s answer: is this winner in the kernel?
+pub type InstalledCheck<'a> = Box<dyn Fn(&RibEntry) -> bool + Send + Sync + 'a>;
+
 /// Errors from applying `Rib` state to a real (or simulated) OS backend.
 /// Never fatal to the daemon — every call site logs and keeps running, the
 /// same resilience philosophy as a failed config fetch (see
@@ -90,6 +93,14 @@ pub trait RibDriver: Send + Sync {
     /// (#1894). Never allocates a table id. `true` when unsure; the default.
     async fn has_nos_routes(&self, _table_name: &str) -> bool {
         true
+    }
+
+    /// For `show route` (#1896): a check, built once per query, of whether the
+    /// driver's record holds an entry's primary route with exactly its next
+    /// hops. Reads memory and the table id registry only: no netlink, no
+    /// kernel gate. The default (`noop`) answers yes.
+    fn installed_check(&self, _table_name: &str) -> InstalledCheck<'_> {
+        Box::new(|_| true)
     }
 
     /// The kernel name of interface `ifindex`, for `show route`.
