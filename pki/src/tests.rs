@@ -242,6 +242,47 @@ fn csr_signing_takes_the_key_but_never_the_identity() {
     assert_eq!(id.peer(), Some(PeerId::new("user", "bob")));
 }
 
+/// #1881: one CSR signed twice gets two serials (rcgen's default derives the
+/// serial from the public key); each is positive and exactly 20 octets.
+#[test]
+fn every_certificate_gets_its_own_random_20_octet_serial() {
+    let check = |a: &[u8], b: &[u8]| {
+        let (a, b) = (
+            crate::Serial::of(a).unwrap().to_string(),
+            crate::Serial::of(b).unwrap().to_string(),
+        );
+        assert_ne!(a, b);
+        for s in [a, b] {
+            assert_eq!(s.len(), 40, "{s}");
+            let top = u8::from_str_radix(&s[..2], 16).unwrap();
+            assert_eq!(top & 0xc0, 0x40, "{s}");
+        }
+    };
+    let ca = Ca::new(KeyAlg::MlDsa65).unwrap();
+    let (csr, _) = generate_csr().unwrap();
+    let (alice, ttl) = (PeerId::new("user", "alice"), Duration::from_secs(60));
+    check(
+        &ca.sign_csr(&csr, &alice, ttl).unwrap(),
+        &ca.sign_csr(&csr, &alice, ttl).unwrap(),
+    );
+    check(
+        &ca.sign_csr_claiming(&csr, &alice, "operator", ttl).unwrap(),
+        &ca.sign_csr_claiming(&csr, &alice, "operator", ttl).unwrap(),
+    );
+    let bgpd = PeerId::new("bgpd", "r1");
+    check(
+        &ca.issue(&bgpd, ttl).unwrap().cert,
+        &ca.issue(&bgpd, ttl).unwrap().cert,
+    );
+    let rest = Ca::new(KeyAlg::EcdsaP256).unwrap();
+    let (csr, _) = crate::generate_csr_for(KeyAlg::EcdsaP256).unwrap();
+    let addrs = ["127.0.0.1".parse().unwrap()];
+    check(
+        &rest.sign_server_csr(&csr, &addrs, ttl).unwrap(),
+        &rest.sign_server_csr(&csr, &addrs, ttl).unwrap(),
+    );
+}
+
 #[test]
 fn a_garbage_csr_is_an_error_not_a_panic() {
     let ca = Ca::new(KeyAlg::MlDsa65).unwrap();

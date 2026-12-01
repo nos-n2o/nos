@@ -8,7 +8,7 @@ use futures::{SinkExt, StreamExt};
 use nos_pki::{Incoming, PeerId};
 use nos_proto::{
     safe_name, IpcCodec, LoginBackend, Role, RoleAttribute, TacacsAuthentication, UserRole,
-    WatchdogEvent, WatchdogRequest, INVALID_CREDENTIALS, INVALID_TICKET, LOGIN_BUSY,
+    WatchdogEvent, WatchdogRequest, CERT_LIMIT, INVALID_CREDENTIALS, INVALID_TICKET, LOGIN_BUSY,
     LOGIN_TICKET_TTL, MAX_FAILURES_DEFAULT, RADIUS_ACCT_PORT_DEFAULT, RADIUS_PORT_DEFAULT,
     RADIUS_RETRIES_DEFAULT, RADIUS_TIMEOUT_DEFAULT_SECS, SESSION_EXPIRED, TACACS_PORT_DEFAULT,
     TACACS_TIMEOUT_DEFAULT_SECS,
@@ -98,7 +98,12 @@ struct Ctx {
     tacacs_pool: nos_tacacs::Pool,
     /// When the over-cap warning last fired (at most one per second).
     last_cap_warn: Mutex<Option<Instant>>,
+    /// When the certificate-limit warning last fired (at most one per second).
+    last_limit_warn: Mutex<Option<Instant>>,
 }
+
+/// The `Denied` text of a login whose user was revoked while it ran (#1881).
+const LOGIN_UNAVAILABLE: &str = "login unavailable";
 
 /// Binds `listen_socket` and spawns the accept loop for the endpoint-broker
 /// IPC: any authenticated daemon or client can dial this socket to ask where
@@ -147,6 +152,7 @@ pub fn start_with_limits(
         acct,
         tacacs_pool: nos_tacacs::Pool::default(),
         last_cap_warn: Mutex::new(None),
+        last_limit_warn: Mutex::new(None),
     });
     tokio::spawn(account_worker(ctx.clone(), acct_rx));
     Ok(tokio::spawn(async move {
@@ -219,15 +225,19 @@ async fn handle_connection(incoming: Incoming, ctx: Arc<Ctx>) {
         // An anonymous peer may only log in: answer its first other request
         // (one warn in `dispatch`) and hang up, so it can't flood the log.
         let hang_up = peer.is_none() && !allowed(None, &request);
+        // A ticket refused because its user was revoked meanwhile is no guess.
+        let mut revoked = false;
         let event = dispatch(
             &ctx,
             peer.as_ref(),
             serial.as_deref(),
             claim.as_deref(),
             request,
+            &mut revoked,
         )
         .await;
         let rejected_login = is_login
+            && !revoked
             && matches!(&event, WatchdogEvent::Denied(m) if m == INVALID_CREDENTIALS || m == INVALID_TICKET);
         if rejected_login {
             failed_logins += 1;
@@ -278,6 +288,7 @@ async fn dispatch(
     serial: Option<&str>,
     claim: Option<&str>,
     request: WatchdogRequest,
+    revoked: &mut bool,
 ) -> WatchdogEvent {
     if !allowed(peer, &request) {
         warn!(peer = ?peer, ?request, "refusing a broker request the caller may not make");
@@ -302,6 +313,7 @@ async fn dispatch(
         WatchdogRequest::LoginTicket { user, password } => {
             // Same `login-order` walk as IPC/REST (#1376), so a RADIUS user gets a
             // ticket carrying its claim; a RADIUS accept has allocated the ssh entry.
+            let seen = ctx.pki.revocations(&user);
             let claim = match authenticate(ctx, &user, password, true).await {
                 Ok(claim) => claim,
                 Err(denied) => {
@@ -311,7 +323,7 @@ async fn dispatch(
                     return denied;
                 }
             };
-            let ticket = ctx.pki.tickets.issue(&user, claim, Instant::now());
+            let ticket = ctx.pki.tickets.issue(&user, claim, seen, Instant::now());
             info!(user = ?user, "login ticket issued");
             WatchdogEvent::Ticket {
                 ticket,
@@ -319,11 +331,16 @@ async fn dispatch(
             }
         }
         WatchdogRequest::RedeemTicket { ticket, csr_der } => {
-            let Some((user, claim)) = ctx.pki.tickets.redeem(&ticket, Instant::now()) else {
+            let Some((user, claim, seen)) = ctx.pki.tickets.redeem(&ticket, Instant::now()) else {
                 info!(reason = "unknown-ticket", "login ticket refused");
                 return WatchdogEvent::Denied(INVALID_TICKET.to_string());
             };
-            redeem(ctx, &user, claim, &csr_der).await
+            redeem(ctx, &user, claim, &csr_der, seen)
+                .await
+                .unwrap_or_else(|Revoked| {
+                    *revoked = true;
+                    WatchdogEvent::Denied(INVALID_TICKET.to_string())
+                })
         }
         WatchdogRequest::AccountCommit { actor, transaction } => {
             accounting::offer(&ctx.acct, Record::Commit { actor, transaction });
@@ -363,8 +380,8 @@ async fn dispatch(
             // The serial comes from the verified TLS peer certificate, never
             // from the client; renewals inherit the login time (#637).
             let user = peer.map_or("", |p| &p.name);
-            if let Some(started) = serial.and_then(|s| ctx.pki.ipc_session(s, user)) {
-                renew(ctx, user, &csr_der, Realm::Ipc, started, claim).await
+            if let Some((started, seen)) = serial.and_then(|s| ctx.pki.ipc_session(s, user)) {
+                renew(ctx, user, &csr_der, Realm::Ipc, started, claim, seen).await
             } else {
                 info!(user = ?user, "renewal refused, ipc certificate unknown or past the session cap");
                 WatchdogEvent::Denied(SESSION_EXPIRED.to_string())
@@ -383,8 +400,10 @@ async fn dispatch(
             // The renewed certificate inherits the login time, so renewals
             // cannot outlast `--pki-rest-session-max`.
             // The claim is the stored session's, never the client's (#1360).
+            let seen = ctx.pki.revocations(&user);
             if let Some((started, claim)) = ctx.pki.rest_session_claim(&serial, &user) {
-                renew(ctx, &user, &csr_der, Realm::Rest, started, claim.as_deref()).await
+                let claim = claim.as_deref();
+                renew(ctx, &user, &csr_der, Realm::Rest, started, claim, seen).await
             } else {
                 info!(user = ?user, "renewal refused, rest certificate revoked or past the session cap");
                 WatchdogEvent::Denied(SESSION_EXPIRED.to_string())
@@ -421,13 +440,20 @@ async fn dispatch(
 /// Turns a redeemed ticket into a certificate. A local user keeps its configured
 /// role (the claim is dropped); a RADIUS user needs its claim and a still-allocated
 /// name (`clear aaa user` ends its tickets). A Start is accounted per redeem (#1376).
-async fn redeem(ctx: &Ctx, user: &str, claim: Option<String>, csr_der: &[u8]) -> WatchdogEvent {
+/// `seen` is the revocation counter the ticket was issued under.
+async fn redeem(
+    ctx: &Ctx,
+    user: &str,
+    claim: Option<String>,
+    csr_der: &[u8],
+    seen: u64,
+) -> Result<WatchdogEvent, Revoked> {
     let (cfg, ident) = (&ctx.sockets.config, &ctx.pki.identity);
     let users = match users_client::fetch_users(ident, cfg).await {
         Ok(users) => users,
         Err(e) => {
             warn!(error = %e, "cannot read users from nos-configd, refusing ticket");
-            return WatchdogEvent::Denied("login unavailable".to_string());
+            return Ok(WatchdogEvent::Denied(LOGIN_UNAVAILABLE.to_string()));
         }
     };
     let claim = if users.iter().any(|u| u.name == user) {
@@ -440,17 +466,25 @@ async fn redeem(ctx: &Ctx, user: &str, claim: Option<String>, csr_der: &[u8]) ->
             Some(c) if allocated => Some(c),
             _ => {
                 info!(reason = "user-gone", "login ticket refused");
-                return WatchdogEvent::Denied(INVALID_TICKET.to_string());
+                return Ok(WatchdogEvent::Denied(INVALID_TICKET.to_string()));
             }
         }
     };
     let started = Instant::now();
-    let event = issue(ctx, user, csr_der, Realm::Ipc, started, claim.as_deref());
+    let event = issue(
+        ctx,
+        user,
+        csr_der,
+        Realm::Ipc,
+        started,
+        claim.as_deref(),
+        seen,
+    )?;
     if matches!(event, WatchdogEvent::Issued { .. }) {
         info!(user = ?user, "login ticket redeemed");
         account_session(ctx, user, started, Realm::Ipc);
     }
-    event
+    Ok(event)
 }
 
 /// Which CA a login/renewal is certified by.
@@ -486,12 +520,15 @@ async fn login(
     realm: Realm,
 ) -> WatchdogEvent {
     // One path for IPC and REST (#1360): `aaa login-order`, local fallthrough.
+    let seen = ctx.pki.revocations(user);
     let claim = match authenticate(ctx, user, password, false).await {
         Ok(claim) => claim,
         Err(denied) => return denied,
     };
     let started = Instant::now();
-    let event = issue(ctx, user, csr_der, realm, started, claim.as_deref());
+    let Ok(event) = issue(ctx, user, csr_der, realm, started, claim.as_deref(), seen) else {
+        return WatchdogEvent::Denied(LOGIN_UNAVAILABLE.to_string());
+    };
     if matches!(event, WatchdogEvent::Issued { .. }) {
         info!(user = ?user, rest = matches!(realm, Realm::Rest), "login accepted");
         account_session(ctx, user, started, realm);
@@ -925,13 +962,16 @@ async fn renew(
     realm: Realm,
     started: Instant,
     claim: Option<&str>,
+    seen: u64,
 ) -> WatchdogEvent {
     match users_client::fetch_users(&ctx.pki.identity, &ctx.sockets.config).await {
         // A RADIUS user has no local entry: the role in the presented
         // certificate is carried over (the session cap still bounds it).
         Ok(users) if users.iter().any(|u| u.name == user) || claim.is_some() => {
             let claim = claim.filter(|_| !users.iter().any(|u| u.name == user));
-            let event = issue(ctx, user, csr_der, realm, started, claim);
+            let Ok(event) = issue(ctx, user, csr_der, realm, started, claim, seen) else {
+                return WatchdogEvent::Denied(SESSION_EXPIRED.to_string());
+            };
             if matches!(event, WatchdogEvent::Issued { .. }) {
                 info!(user = ?user, rest = matches!(realm, Realm::Rest), "user certificate renewed");
             }
@@ -948,6 +988,12 @@ async fn renew(
     }
 }
 
+/// The user was revoked after the caller read `seen` (#1881): each caller
+/// answers with its own usual refusal, so the reply reveals nothing new.
+struct Revoked;
+
+/// Signs the CSR; `seen` is the user's revocation counter read before the
+/// caller's checks.
 fn issue(
     ctx: &Ctx,
     user: &str,
@@ -955,21 +1001,34 @@ fn issue(
     realm: Realm,
     started: Instant,
     claim: Option<&str>,
-) -> WatchdogEvent {
+    seen: u64,
+) -> Result<WatchdogEvent, Revoked> {
     let signed = match realm {
-        Realm::Ipc => ctx.pki.sign_user(csr_der, user, started, claim),
-        Realm::Rest => ctx.pki.sign_rest_user(csr_der, user, started, claim),
+        Realm::Ipc => ctx.pki.sign_user(csr_der, user, started, claim, seen),
+        Realm::Rest => ctx.pki.sign_rest_user(csr_der, user, started, claim, seen),
     };
-    match signed {
+    Ok(match signed {
         Ok(cert_der) => WatchdogEvent::Issued {
             cert_der,
             lifetime_secs: ctx.pki.user_lifetime.as_secs(),
         },
+        Err(e) if crate::pki::revoked_during(&e) => {
+            info!(user = ?user, "certificate refused, user revoked during the request");
+            return Err(Revoked);
+        }
+        Err(e) if e.kind() == io::ErrorKind::QuotaExceeded => {
+            let mut last = ctx.last_limit_warn.lock().unwrap();
+            if last.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+                warn!(user = ?user, limit = %e, "certificate refused, limit reached");
+                *last = Some(Instant::now());
+            }
+            WatchdogEvent::Denied(CERT_LIMIT.to_string())
+        }
         Err(e) => {
             warn!(user = ?user, error = %e, "rejected a malformed certificate request");
             WatchdogEvent::Denied("bad certificate request".to_string())
         }
-    }
+    })
 }
 
 #[cfg(test)]

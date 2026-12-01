@@ -538,7 +538,7 @@ mod tests {
         std::fs::write(
             &bin,
             format!(
-                "#!/bin/sh\necho start >> {m}\ntrap 'sleep 1; echo exit >> {m}; exit 0' INT\nwhile :; do sleep 0.1; done\n",
+                "#!/bin/sh\ntrap 'sleep 1; echo exit >> {m}; exit 0' INT\necho start >> {m}\nwhile :; do sleep 0.1; done\n",
                 m = marker.display()
             ),
         )
