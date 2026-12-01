@@ -10870,6 +10870,12 @@ pub async fn vpn_export_chunked(w: &mut World) -> anyhow::Result<()> {
         "router-a exports {n} static /32s from {VPN_TABLE} with {} export RTs, {n} from {table2}",
         CHUNKED_EXTRA_RTS + 1
     ));
+    // #1893: no VPN route may be withdrawn from the edit until GoBGP has
+    // converged (a new table's loopback counted up before `lo<id>` existed,
+    // then down: the whole export went and came back). Lossless count.
+    let edit_withdrawn =
+        format!("vpn route advertisement withdrawn peer={IP_G} family=vpnv4 rd=.* prefix=100\\.");
+    let edit_wd_base = stdout_count(w, "router-a", &edit_withdrawn).await?;
     let started = std::time::Instant::now();
     a.edit(|config| {
         let red = config
@@ -10953,6 +10959,10 @@ pub async fn vpn_export_chunked(w: &mut World) -> anyhow::Result<()> {
     held = gobgp_vpnv4_count(w).await?;
     if held != want {
         bail!("GoBGP holds {held} VPNv4 routes, expected exactly {want}");
+    }
+    let edit_wd = stdout_count(w, "router-a", &edit_withdrawn).await? - edit_wd_base;
+    if edit_wd > 0 {
+        bail!("router-a withdrew {edit_wd} VPN routes between the edit and convergence");
     }
     log(format!(
         "GoBGP holds {held} VPNv4 routes after {}s",

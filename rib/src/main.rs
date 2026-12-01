@@ -228,6 +228,20 @@ async fn main() -> anyhow::Result<()> {
     let gate = Arc::new(reconcile::KernelGate::new(reconcile::STARTUP_HOLD));
     // Before any push can arrive (#1894).
     gate.start_hold(&args.table, driver.as_ref()).await;
+    // Before the first resync (#1893): `nos-interfaced` asks `GetTableId`
+    // while that resync waits for it, so the socket must already be bound.
+    let server_task = server::start(
+        &sock,
+        args.table.clone(),
+        rib.clone(),
+        gate.clone(),
+        driver.clone(),
+        &identity,
+    )
+    .inspect_err(|e| {
+        tracing::error!(table = %args.table, error = %e, "failed to start RIB IPC server");
+    })
+    .context("starting RIB IPC server")?;
     let reconcile_task = tokio::spawn(reconcile::run(
         config_socket,
         args.watchdog_socket.clone(),
@@ -244,11 +258,6 @@ async fn main() -> anyhow::Result<()> {
         link_up,
         shutdown_rx,
     ));
-    let server_task = server::start(&sock, args.table.clone(), rib, gate, driver, &identity)
-        .inspect_err(|e| {
-            tracing::error!(table = %args.table, error = %e, "failed to start RIB IPC server");
-        })
-        .context("starting RIB IPC server")?;
 
     wait_for_shutdown_signal()
         .await

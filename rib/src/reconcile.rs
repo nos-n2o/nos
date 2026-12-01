@@ -452,6 +452,16 @@ async fn resync(
                 );
                 Vec::new()
             };
+            // The table id and VRF first (#1893): `nos-interfaced` reports a
+            // new table's loopback `link: None` (counted up) until the id
+            // resolves, then absent (down) until `lo<id>` exists: an
+            // up-down-up flap of everything that resolves through it.
+            {
+                let _gate = kernel.lock().await;
+                if let Err(e) = driver.ensure_table(table).await {
+                    warn!(table = %table, error = %e, "failed to create the kernel table and vrf");
+                }
+            }
             let connected = fetch_connected(watchdog_socket, &cfg, table).await;
             let l3 = resolve_l3vni(watchdog_socket, &cfg, table).await;
 

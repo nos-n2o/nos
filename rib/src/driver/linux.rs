@@ -1590,6 +1590,13 @@ impl RibDriver for LinuxRibDriver {
         self.keep_stale.store(on, Ordering::SeqCst);
     }
 
+    async fn ensure_table(&self, table_name: &str) -> Result<(), DriverError> {
+        let table_id = table_registry::ensure_table_id(&self.registry_path, table_name)?;
+        self.ensure_vrf(&table_registry::vrf_ifname(table_id), table_id)
+            .await
+            .map(|_| ())
+    }
+
     async fn has_nos_routes(&self, table_name: &str) -> bool {
         let Some(table_id) = table_registry::lookup_table_id(&self.registry_path, table_name)
         else {

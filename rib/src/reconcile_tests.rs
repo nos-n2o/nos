@@ -48,6 +48,11 @@ struct Rec {
     keep: Mutex<Vec<bool>>,
     /// `has_nos_routes` answers no: a fresh boot (#1894).
     empty_kernel: AtomicBool,
+    /// `ensure_table` calls (#1893); with `block_ensure` set the next one
+    /// signals `entered` then waits for `release`.
+    ensured: AtomicUsize,
+    block_ensure: AtomicBool,
+    fail_ensure: AtomicBool,
 }
 
 impl Rec {
@@ -82,6 +87,17 @@ impl RibDriver for Rec {
     }
     fn keep_stale(&self, on: bool) {
         self.keep.lock().unwrap().push(on);
+    }
+    async fn ensure_table(&self, _table: &str) -> Result<(), DriverError> {
+        self.ensured.fetch_add(1, Ordering::SeqCst);
+        if self.block_ensure.swap(false, Ordering::SeqCst) {
+            self.entered.notify_one();
+            self.release.notified().await;
+        }
+        if self.fail_ensure.load(Ordering::SeqCst) {
+            return Err(err());
+        }
+        Ok(())
     }
     async fn has_nos_routes(&self, _table: &str) -> bool {
         !self.empty_kernel.load(Ordering::SeqCst)
@@ -1193,6 +1209,35 @@ async fn a_kernel_that_keeps_failing_is_retried_at_most_once_a_second() {
     let n = r.env.rec.applies.lock().unwrap().len() - before;
     assert!((1..=7).contains(&n), "{n} applies in 5 s");
     r.stop().await;
+}
+
+/// #1893: the table id and VRF exist before the first interface lookup, so
+/// `nos-interfaced` never reports a new table's loopback as `link: None`.
+#[tokio::test]
+async fn the_table_is_created_before_nos_interfaced_is_asked() {
+    let e = Arc::new(Env::ready(base_cfg()));
+    e.rec.block_ensure.store(true, Ordering::SeqCst);
+    let env = e.clone();
+    let task = tokio::spawn(async move { env.resync().await });
+    e.rec.entered.notified().await;
+    assert_eq!(
+        e.ifaced().connections(),
+        0,
+        "interfaced asked before the table exists"
+    );
+    e.rec.release.notify_one();
+    task.await.unwrap();
+    assert_eq!(e.rec.ensured.load(Ordering::SeqCst), 1);
+    assert!(e.ifaced().connections() > 0);
+}
+
+/// #1893: a failed `ensure_table` only warns; the resync carries on.
+#[tokio::test]
+async fn a_failed_table_creation_only_warns() {
+    let e = Env::ready(base_cfg());
+    e.rec.fail_ensure.store(true, Ordering::SeqCst);
+    e.resync().await;
+    assert!(e.rec.last_apply().is_some());
 }
 
 // ------------------------------------------------- startup hold (#654)

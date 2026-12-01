@@ -77,6 +77,14 @@ pub trait RibDriver: Send + Sync {
     /// The default does nothing.
     fn keep_stale(&self, _on: bool) {}
 
+    /// Allocates `table_name`'s kernel table id and creates its VRF device
+    /// when missing (#1893), so `nos-interfaced` resolves the table's
+    /// loopback to `lo<id>` from the first resync on. Idempotent; touches no
+    /// route. The default does nothing.
+    async fn ensure_table(&self, _table_name: &str) -> Result<(), DriverError> {
+        Ok(())
+    }
+
     /// Whether `table_name`'s kernel table holds a route of ours (a crashed
     /// predecessor's), read once at process start to decide the startup hold
     /// (#1894). Never allocates a table id. `true` when unsure; the default.
