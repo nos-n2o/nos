@@ -497,6 +497,16 @@ fn flush_reason(g: Gate) -> Option<&'static str> {
     }
 }
 
+/// Why a received LLDPDU is ignored: portEnabled is false (as in
+/// [`flush_reason`]), so a frame still queued in the socket must not bring a
+/// flushed neighbor back (#1879).
+// ponytail: trusts the last link table, which `link_client` keeps when the
+// stream to `nos-interfaced` drops: a link that returns meanwhile is deaf until
+// the next snapshot.
+fn rx_drop_reason(table: &LinkTable, name: &str) -> Option<&'static str> {
+    flush_reason(gate(table, name))
+}
+
 /// Applies [`needs_reopen`]; true when a fresh socket was opened (the caller
 /// restarts the fast-start burst). A closed or failed open leaves `socket`
 /// `None`, retried on the next link event or transmit tick.
@@ -643,7 +653,10 @@ pub async fn run(
                 }
             }, if cfg.receive => match frame {
                 Ok(payload) => {
-                    if handle_rx(&cfg, &ports, &payload, Instant::now(), &mut log_bucket) && cfg.transmit {
+                    let dropped = rx_drop_reason(&links.borrow(), &cfg.interface);
+                    if let Some(reason) = dropped {
+                        debug!(interface = %cfg.interface, reason, "lldpdu dropped, link down");
+                    } else if handle_rx(&cfg, &ports, &payload, Instant::now(), &mut log_bucket) && cfg.transmit {
                         tx_fast = TX_FAST_INIT;
                         next_tx = Instant::now();
                     }
@@ -777,6 +790,34 @@ mod tests {
         assert_eq!(flush_reason(Gate::Down("absent")), None);
         assert_eq!(flush_reason(Gate::Up), None);
         assert_eq!(flush_reason(Gate::Ungated), None);
+    }
+
+    #[test]
+    fn rx_is_dropped_only_on_carrier_loss_and_admin_down() {
+        use nos_proto::{InterfaceEvent as E, LinkState};
+        let mut table = LinkTable::default();
+        // No snapshot yet: ungated.
+        assert_eq!(rx_drop_reason(&table, "eth1"), None);
+        for (admin_up, carrier, want) in [
+            (true, true, None),
+            (true, false, Some("no-carrier")),
+            (false, false, Some("admin-down")),
+        ] {
+            crate::link_client::apply(
+                &mut table,
+                E::LinkSnapshot {
+                    observed: true,
+                    links: vec![LinkState {
+                        name: "eth1".into(),
+                        ifindex: 3,
+                        admin_up,
+                        carrier,
+                        port_aggregate: None,
+                    }],
+                },
+            );
+            assert_eq!(rx_drop_reason(&table, "eth1"), want);
+        }
     }
 
     #[test]

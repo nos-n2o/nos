@@ -5013,9 +5013,10 @@ pub async fn ospfv3_phase(w: &mut World) -> anyhow::Result<()> {
 }
 
 /// Waits for a fresh `reconciled interfaces` on `r` (#1338): `nos-interfaced`
-/// re-ups every configured link on each 10 s reapply tick, so a `link set
-/// down` must land right after one to survive the next 5 s of assertions.
-async fn sync_to_reapply(r: &Router) -> anyhow::Result<()> {
+/// re-ups every configured link on each 10 s reapply tick, so any check that
+/// needs a `link set down` to hold must cut right after one, and finish within
+/// the next 5 s.
+pub(super) async fn sync_to_reapply(r: &Router) -> anyhow::Result<()> {
     let base = r.count("reconciled interfaces");
     r.wait_new("reconciled interfaces", base, 12).await
 }

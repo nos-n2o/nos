@@ -2616,6 +2616,9 @@ pub async fn lldp(w: &mut World) -> anyhow::Result<()> {
         b.count(&learned_b("")),
     );
     log("router-b's eth1 down: router-a loses carrier, router-b is admin-down");
+    // #1879: `nos-interfaced` on router-b would set eth1 up again on its next
+    // tick, and router-a would learn the neighbor again before the read.
+    super::ospf::sync_to_reapply(b).await?;
     w.set_link("router-b", "eth1", false).await?;
     a.wait_new(&flushed("no-carrier"), fl_a, 10).await?;
     b.wait_new(&flushed("admin-down"), fl_b, 10).await?;
@@ -2623,7 +2626,11 @@ pub async fn lldp(w: &mut World) -> anyhow::Result<()> {
         .rest_expect(Method::GET, "/v1/lldp/neighbors", None, 200)
         .await?;
     if body.contains("\"eth1\"") {
-        bail!("router-a still lists an eth1 neighbor after carrier loss: {body}");
+        bail!(
+            "router-a still lists an eth1 neighbor after carrier loss: {body}\nrouter-a: {:#?}\nrouter-b: {:#?}",
+            a.tail("lldp neighbor", 10),
+            b.tail("link state changed\\|reconciled interfaces", 10)
+        );
     }
     if a.count(expired) != base_exp {
         bail!("the flush came from the ttl ageout, not the carrier loss");
