@@ -24,9 +24,17 @@ mod router;
 mod sshc;
 mod world;
 
+use std::future::Future;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use world::World;
+
+/// Replaces every entry of `phase_limit` (#1753).
+const LIMIT_VAR: &str = "NOS_E2E_PHASE_TIMEOUT_SECS";
+
+/// A stuck docker call in the failure dump must not hang the run.
+const DUMP_LIMIT: Duration = Duration::from_secs(120);
 
 /// A phase's result in keep-going mode.
 struct Outcome<'a> {
@@ -43,6 +51,59 @@ fn first_line(err: &str) -> String {
     err.lines().next().unwrap_or("").chars().take(200).collect()
 }
 
+/// `LIMIT_VAR`: unset, or a positive number of seconds.
+fn parse_limit(var: Option<&str>) -> anyhow::Result<Option<u64>> {
+    var.map(|v| match v.parse() {
+        Ok(secs) if secs > 0 => Ok(secs),
+        _ => Err(anyhow::anyhow!(
+            "{LIMIT_VAR} must be a positive number of seconds, got '{v}'"
+        )),
+    })
+    .transpose()
+}
+
+/// How long the phase `name` may run; `env` is `LIMIT_VAR`.
+fn phase_limit(name: &str, env: Option<u64>) -> Duration {
+    let default = match name {
+        "evpn-l3-chunked" => 1800,
+        // Removed by #1754. The phase's own 45 min burst deadline stays below it.
+        "pki-crl" => 3600,
+        _ => 900,
+    };
+    Duration::from_secs(env.unwrap_or(default))
+}
+
+/// `fut`, failed once `limit` passes. The dropped future runs no cleanup.
+async fn bounded(
+    name: &str,
+    limit: Duration,
+    fut: impl Future<Output = anyhow::Result<()>>,
+) -> anyhow::Result<()> {
+    tokio::time::timeout(limit, fut).await.unwrap_or_else(|_| {
+        Err(anyhow::anyhow!(
+            "phase {name} timed out after {}s",
+            limit.as_secs()
+        ))
+    })
+}
+
+/// One phase under its time limit.
+async fn run_phase(name: &str, w: &mut World, env: Option<u64>) -> anyhow::Result<()> {
+    // Boxed: the future of all the phases is large.
+    let phase = Box::pin(phases::run(name, w));
+    bounded(name, phase_limit(name, env), phase).await
+}
+
+/// The failure log dump, given up after `DUMP_LIMIT`.
+async fn bounded_dump(dump: impl Future<Output = ()>) {
+    if tokio::time::timeout(DUMP_LIMIT, dump).await.is_err() {
+        eprintln!(
+            "[nos-e2e] docker log dump timed out after {}s",
+            DUMP_LIMIT.as_secs()
+        );
+    }
+}
+
 /// `phase_start` tracks the unix second the running phase began. Fail-fast by
 /// default (first error returns). With `keep_going` a phase error is recorded and
 /// its docker logs dumped at once; only `up`/`established` stay fatal (nothing
@@ -53,13 +114,14 @@ async fn run_all<'a>(
     phase_start: &mut i32,
     keep_going: bool,
     n: usize,
+    env: Option<u64>,
 ) -> anyhow::Result<Vec<Outcome<'a>>> {
     let mut outcomes = Vec::new();
     for &name in names {
         *phase_start = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| i32::try_from(d.as_secs()).unwrap_or(0));
-        match phases::run(name, w).await {
+        match run_phase(name, w, env).await {
             Ok(()) => outcomes.push(Outcome {
                 phase: name,
                 error: None,
@@ -67,7 +129,7 @@ async fn run_all<'a>(
             Err(e) if keep_going && !matches!(name, "up" | "established") => {
                 let err = format!("{e:#}");
                 eprintln!("[nos-e2e] phase {name} FAILED: {}", first_line(&err));
-                w.dump_docker_logs(n, &err, *phase_start).await;
+                bounded_dump(w.dump_docker_logs(n, &err, *phase_start)).await;
                 outcomes.push(Outcome {
                     phase: name,
                     error: Some(err),
@@ -116,19 +178,18 @@ fn summarize(group: &str, outcomes: &[Outcome]) -> (String, Option<anyhow::Error
     (text, err)
 }
 
-/// The groups `nos-e2e all` runs (CI's matrix minus the slow `pki-crl` (own job)
-/// and `multi`, skipped until the `evpn-l3-chunked` hang is fixed (#839)).
-const ALL_GROUPS: &[&str] = &["base", "drivers", "rpl", "ospf-suite", "pki-suite"];
+/// The groups `nos-e2e all` runs: CI's matrix minus the slow `pki-crl` (own job).
+const ALL_GROUPS: &[&str] = &["base", "drivers", "rpl", "ospf-suite", "multi", "pki-suite"];
 
 /// One self-contained group: dump the failing router's logs on error, tear down
 /// either way (`VERIFY_E2E_KEEP=1` keeps the containers for `nos-e2e logs`).
-async fn run_group(w: &mut World, group: &str, n: usize) -> anyhow::Result<()> {
+async fn run_group(w: &mut World, group: &str, n: usize, env: Option<u64>) -> anyhow::Result<()> {
     let mut since = 0;
     let keep = keep_going();
     let names = phases::group(group).unwrap_or_default();
-    let result = run_all(w, names, &mut since, keep, n).await;
+    let result = run_all(w, names, &mut since, keep, n, env).await;
     if let Err(e) = &result {
-        w.dump_docker_logs(n, &format!("{e:#}"), since).await;
+        bounded_dump(w.dump_docker_logs(n, &format!("{e:#}"), since)).await;
     }
     if std::env::var("VERIFY_E2E_KEEP").as_deref() != Ok("1") {
         w.down().await;
@@ -144,7 +205,7 @@ async fn run_group(w: &mut World, group: &str, n: usize) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn dispatch(cmd: &str, n: usize) -> anyhow::Result<()> {
+async fn dispatch(cmd: &str, n: usize, env: Option<u64>) -> anyhow::Result<()> {
     let mut w = World::new().await?;
     match cmd {
         "down" => {
@@ -160,7 +221,7 @@ async fn dispatch(cmd: &str, n: usize) -> anyhow::Result<()> {
             let keep = keep_going();
             let mut errs = Vec::new();
             for g in ALL_GROUPS {
-                match run_group(&mut w, g, n).await {
+                match run_group(&mut w, g, n, env).await {
                     Err(e) if keep => errs.push(format!("{g}: {e:#}")),
                     r => r?,
                 }
@@ -171,8 +232,9 @@ async fn dispatch(cmd: &str, n: usize) -> anyhow::Result<()> {
                 Err(anyhow::anyhow!("{}", errs.join("; ")))
             }
         }
-        group if phases::group(group).is_some() => run_group(&mut w, group, n).await,
-        phase => phases::run(phase, &mut w).await,
+        group if phases::group(group).is_some() => run_group(&mut w, group, n, env).await,
+        // No log dump: the containers stay up for `nos-e2e logs`.
+        phase => run_phase(phase, &mut w, env).await,
     }
 }
 
@@ -184,7 +246,15 @@ async fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     let n = args.next().and_then(|s| s.parse().ok()).unwrap_or(200);
-    match dispatch(&cmd, n).await {
+    let var = std::env::var_os(LIMIT_VAR).map(|v| v.to_string_lossy().into_owned());
+    let env = match parse_limit(var.as_deref()) {
+        Ok(env) => env,
+        Err(e) => {
+            eprintln!("[nos-e2e] {cmd}: FAILED: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    match dispatch(&cmd, n, env).await {
         Ok(()) => {
             eprintln!("[nos-e2e] {cmd}: OK");
             ExitCode::SUCCESS
@@ -239,12 +309,57 @@ mod tests {
         assert!(t.contains(&"z".repeat(200)) && !t.contains(&"z".repeat(201)));
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn bounded_fails_a_stuck_phase_at_its_limit() {
+        let start = tokio::time::Instant::now();
+        let e = bounded("x", Duration::from_mins(15), std::future::pending())
+            .await
+            .unwrap_err();
+        assert_eq!(e.to_string(), "phase x timed out after 900s");
+        assert_eq!(start.elapsed(), Duration::from_mins(15));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bounded_keeps_the_phase_result() {
+        let limit = Duration::from_secs(1);
+        assert!(bounded("x", limit, async { Ok(()) }).await.is_ok());
+        let e = bounded("x", limit, async { anyhow::bail!("boom") }).await;
+        assert_eq!(e.unwrap_err().to_string(), "boom");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stuck_dump_is_given_up() {
+        let start = tokio::time::Instant::now();
+        bounded_dump(std::future::pending()).await;
+        assert_eq!(start.elapsed(), DUMP_LIMIT);
+    }
+
+    #[test]
+    fn phase_limits() {
+        for (name, secs) in [("up", 900), ("evpn-l3-chunked", 1800), ("pki-crl", 3600)] {
+            assert!(phases::ALL.contains(&name), "{name}");
+            assert_eq!(phase_limit(name, None).as_secs(), secs, "{name}");
+            assert_eq!(phase_limit(name, Some(7)).as_secs(), 7, "{name}");
+        }
+    }
+
+    #[test]
+    fn limit_variable() {
+        assert_eq!(parse_limit(None).unwrap(), None);
+        assert_eq!(parse_limit(Some("60")).unwrap(), Some(60));
+        for bad in ["0", "", "-1", "1.5", "60s", "ten"] {
+            let e = parse_limit(Some(bad)).unwrap_err().to_string();
+            assert!(e.starts_with(LIMIT_VAR), "{e}");
+            assert!(e.ends_with(&format!("got '{bad}'")), "{e}");
+        }
+    }
+
     /// `all` cannot drift from the phase list: every group resolves, and every
-    /// phase of `ALL` is in some group or in the exempt ones (`multi`, `pki-crl`).
+    /// phase of `ALL` is in some group of `all` or in the exempt `pki-crl`.
     #[test]
     fn all_groups_cover_every_phase() {
         let mut covered: std::collections::HashSet<&str> = std::collections::HashSet::new();
-        for g in ALL_GROUPS.iter().chain(&["multi", "pki-crl"]) {
+        for g in ALL_GROUPS.iter().chain(&["pki-crl"]) {
             covered.extend(
                 phases::group(g)
                     .unwrap_or_else(|| panic!("group {g}"))

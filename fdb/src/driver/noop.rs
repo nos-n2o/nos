@@ -148,6 +148,10 @@ impl FdbDriver for NoopFdbDriver {
         info!(vni, router, "noop driver: set vxlan router port");
         Ok(())
     }
+    async fn set_query_drop(&self, vni: u32, igmp: bool, mld: bool) -> Result<(), DriverError> {
+        info!(vni, igmp, mld, "noop driver: set vxlan query drop");
+        Ok(())
+    }
     async fn es_mdb(&self, _: &str, _: &[String]) -> Result<Vec<PortGroup>, DriverError> {
         Ok(Vec::new())
     }

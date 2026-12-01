@@ -47,6 +47,22 @@ const MARK_MASK: u32 = 0xFF00_FFFF;
 /// match wins); on a port the local-bias drop, then the DF drop.
 const PRIO_FIRST: u16 = 1;
 const PRIO_SECOND: u16 = 2;
+/// On `vx<vni>`'s ingress the two query drops come first (a `pipe` ends the
+/// classification, so a mark filter before them would hide every multicast
+/// frame from them): IGMP, MLD (one protocol per priority), then the local
+/// bias marks, peers first and the catch-all after them. The same two drops
+/// sit on its egress, where nothing else is.
+const VX_PRIO_IGMP: u16 = 1;
+const VX_PRIO_MLD: u16 = 2;
+const VX_PRIO_PEERS: u16 = 3;
+const VX_PRIO_CATCH_ALL: u16 = 4;
+const _: () = assert!(
+    VX_PRIO_IGMP < VX_PRIO_MLD && VX_PRIO_MLD < VX_PRIO_PEERS && VX_PRIO_PEERS < VX_PRIO_CATCH_ALL
+);
+/// IP protocol 2, and `ICMPv6` (58) type 130: the MLD (v1 and v2) query.
+const IPPROTO_IGMP: u8 = 2;
+const IPPROTO_ICMPV6: u8 = 58;
+const MLD_QUERY: u8 = 130;
 /// The multicast bit of the destination MAC: broadcast, IPv4 and IPv6
 /// multicast, i.e. the multi-destination frames local bias is about.
 const MCAST_MAC: [u8; 6] = [1, 0, 0, 0, 0, 0];
@@ -94,6 +110,56 @@ fn drop_marked(ifindex: u32, prio: u16, bits: u16) -> Request {
         actions: vec![Action::new(ActionKind::Gact(Verdict::Shot))],
         replace: false,
     })
+}
+
+/// `flower ip_proto 2 action drop` (IGMP, `igmp`) or `flower ip_proto 58
+/// icmp_type 130 action drop` (an MLD query) on `vx<vni>`'s `hook`. Replaces
+/// in place, so asserting it again is one request.
+fn query_drop(ifindex: u32, hook: Hook, igmp: bool) -> Request {
+    let (prio, protocol, keys) = if igmp {
+        (
+            VX_PRIO_IGMP,
+            Protocol::Ip,
+            FlowerKeys {
+                ip_proto: Some(IPPROTO_IGMP),
+                ..FlowerKeys::default()
+            },
+        )
+    } else {
+        (
+            VX_PRIO_MLD,
+            Protocol::Ipv6,
+            FlowerKeys {
+                ip_proto: Some(IPPROTO_ICMPV6),
+                icmp_type: Some(MLD_QUERY),
+                ..FlowerKeys::default()
+            },
+        )
+    };
+    Request::AddFilter(Filter {
+        ifindex,
+        hook,
+        chain: 0,
+        prio,
+        protocol,
+        handle: 1,
+        kind: Kind::Flower(keys),
+        actions: vec![Action::new(ActionKind::Gact(Verdict::Shot))],
+        replace: true,
+    })
+}
+
+/// Removes every filter at `prio` that was added with `protocol` (the kernel
+/// refuses a delete naming another protocol).
+fn delete_query_drop(ifindex: u32, hook: Hook, igmp: bool) -> Request {
+    Request::DelFilter {
+        ifindex,
+        hook,
+        chain: 0,
+        prio: if igmp { VX_PRIO_IGMP } else { VX_PRIO_MLD },
+        protocol: if igmp { Protocol::Ip } else { Protocol::Ipv6 },
+        handle: 0,
+    }
 }
 
 /// Removes `handle` (or, with `handle == 0`, every filter) at `prio`.
@@ -1041,8 +1107,9 @@ impl FdbDriver for LinuxFdbDriver {
     ) -> Result<(), DriverError> {
         let ifindex = self.vxlan_index(vni).await?;
         if peers.is_empty() {
-            self.tc_flush(ifindex, Hook::Ingress, PRIO_FIRST).await?;
-            self.tc_flush(ifindex, Hook::Ingress, PRIO_SECOND).await?;
+            self.tc_flush(ifindex, Hook::Ingress, VX_PRIO_PEERS).await?;
+            self.tc_flush(ifindex, Hook::Ingress, VX_PRIO_CATCH_ALL)
+                .await?;
             self.bias.lock().unwrap().remove(&vni);
             return self.metadata_rule(vni, false).await;
         }
@@ -1053,25 +1120,28 @@ impl FdbDriver for LinuxFdbDriver {
         if before.is_none() {
             // A first call in this process: whatever an earlier one (killed
             // before it cleaned up) left under a handle we no longer know goes.
-            self.tc_flush(ifindex, Hook::Ingress, PRIO_FIRST).await?;
+            self.tc_flush(ifindex, Hook::Ingress, VX_PRIO_PEERS).await?;
         }
         // Handle n is the n-th peer in address order; a peer set that changed
         // overwrites in place, so the marking is never absent in between.
         for (n, (peer, bit)) in (1u32..).zip(peers) {
-            self.tc(mark_filter(ifindex, PRIO_FIRST, n, Some(*peer), *bit), &[])
-                .await?;
+            self.tc(
+                mark_filter(ifindex, VX_PRIO_PEERS, n, Some(*peer), *bit),
+                &[],
+            )
+            .await?;
         }
         let kept = u32::try_from(peers.len()).unwrap_or(u32::MAX);
         let had = u32::try_from(before.unwrap_or(0)).unwrap_or(u32::MAX);
         for handle in (kept + 1)..=had {
             self.tc(
-                delete_filter(ifindex, Hook::Ingress, PRIO_FIRST, handle),
+                delete_filter(ifindex, Hook::Ingress, VX_PRIO_PEERS, handle),
                 NO_FILTER,
             )
             .await?;
         }
         // The catch-all: every other core-origin BUM frame, magic byte only.
-        self.tc(mark_filter(ifindex, PRIO_SECOND, 1, None, 0), &[])
+        self.tc(mark_filter(ifindex, VX_PRIO_CATCH_ALL, 1, None, 0), &[])
             .await?;
         self.bias.lock().unwrap().insert(vni, peers.len());
         Ok(())
@@ -1265,6 +1335,24 @@ impl FdbDriver for LinuxFdbDriver {
         };
         self.set_bridge_port(idx, vec![InfoBridgePort::MulticastRouter(kind)])
             .await
+    }
+
+    async fn set_query_drop(&self, vni: u32, igmp: bool, mld: bool) -> Result<(), DriverError> {
+        let ifindex = self.vxlan_index(vni).await?;
+        if igmp || mld {
+            self.tc(Request::Clsact { ifindex }, &[EEXIST]).await?;
+        }
+        for hook in [Hook::Ingress, Hook::Egress] {
+            for (on, is_igmp) in [(igmp, true), (mld, false)] {
+                let req = if on {
+                    query_drop(ifindex, hook, is_igmp)
+                } else {
+                    delete_query_drop(ifindex, hook, is_igmp)
+                };
+                self.tc(req, if on { &[] } else { NO_FILTER }).await?;
+            }
+        }
+        Ok(())
     }
 
     async fn es_mdb(&self, bridge: &str, ports: &[String]) -> Result<Vec<PortGroup>, DriverError> {
@@ -1484,5 +1572,57 @@ mod tests {
         let info = rtnetlink::packet_route::neighbour::NeighbourCacheInfo::parse(&b).unwrap();
         m.attributes.push(NeighbourAttribute::CacheInfo(info));
         assert_eq!(used_of(&m), Some(500));
+    }
+
+    /// The query drops come before every mark filter: a `pipe` ends the
+    /// classification, so a mark before them would hide the multicast frames
+    /// (#1753). One protocol per priority, and a delete names it.
+    #[test]
+    fn the_query_drops_sit_before_the_marks_each_with_its_protocol() {
+        let Request::AddFilter(igmp) = query_drop(7, Hook::Ingress, true) else {
+            panic!("not an add");
+        };
+        assert_eq!((igmp.ifindex, igmp.hook, igmp.prio), (7, Hook::Ingress, 1));
+        let Request::AddFilter(on_egress) = query_drop(7, Hook::Egress, true) else {
+            panic!("not an add");
+        };
+        assert_eq!((on_egress.hook, on_egress.prio), (Hook::Egress, 1));
+        assert_eq!((igmp.protocol, igmp.replace), (Protocol::Ip, true));
+        assert_eq!(
+            igmp.kind,
+            Kind::Flower(FlowerKeys {
+                ip_proto: Some(2),
+                ..FlowerKeys::default()
+            })
+        );
+        assert_eq!(
+            igmp.actions,
+            vec![Action::new(ActionKind::Gact(Verdict::Shot))]
+        );
+        let Request::AddFilter(mld) = query_drop(7, Hook::Ingress, false) else {
+            panic!("not an add");
+        };
+        assert_eq!((mld.prio, mld.protocol), (2, Protocol::Ipv6));
+        assert_eq!(
+            mld.kind,
+            Kind::Flower(FlowerKeys {
+                ip_proto: Some(58),
+                icmp_type: Some(130),
+                ..FlowerKeys::default()
+            })
+        );
+        for (igmp, prio, protocol) in [(true, 1, Protocol::Ip), (false, 2, Protocol::Ipv6)] {
+            let Request::DelFilter {
+                hook,
+                prio: p,
+                protocol: pr,
+                handle,
+                ..
+            } = delete_query_drop(7, Hook::Egress, igmp)
+            else {
+                panic!("not a delete");
+            };
+            assert_eq!((hook, p, pr, handle), (Hook::Egress, prio, protocol, 0));
+        }
     }
 }
