@@ -8,11 +8,7 @@ set -u
 GROUP=${GROUP:-}
 N=${N:-}
 if [ -z "$GROUP" ] || [ -z "$N" ] || ! [ "$N" -ge 1 ] 2>/dev/null; then
-    echo "usage: make e2e-soak GROUP=<base|drivers|rpl|ospf-suite|pki-suite> N=<runs>" >&2
-    exit 2
-fi
-if [ "$GROUP" = multi ]; then
-    echo "e2e-soak: 'multi' is refused until the evpn-l3-chunked hang is fixed (#839)" >&2
+    echo "usage: make e2e-soak GROUP=<base|drivers|rpl|ospf-suite|multi|pki-suite> N=<runs>" >&2
     exit 2
 fi
 

@@ -452,7 +452,7 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
     })
 }
 
-/// `all`: every phase in sequence, leaving the containers up for inspection.
+/// Every phase, for the docs-table and group tests (`nos-e2e all` runs `ALL_GROUPS`).
 pub const ALL: &[&str] = &[
     "up",
     "established",
