@@ -319,10 +319,12 @@ impl Dock {
                     ("/run/nos-users".to_string(), String::new()),
                     ("/run/nos-sshd".to_string(), String::new()),
                 ])),
-                // Mirrors docker-compose.yml: /proc/sys writable for nos-interfaced (#1536).
-                // `--security-opt systempaths=unconfined` is the CLI spelling of two empty path lists.
+                // Mirrors docker-compose.yml: /proc/sys/net writable for the daemons (#1536, #1869).
+                // `--security-opt systempaths=unconfined` is the CLI spelling of two empty path lists;
+                // Docker's default AppArmor profile denies the writes too (no AppArmor: ignored).
                 masked_paths: Some(Vec::new()),
                 readonly_paths: Some(Vec::new()),
+                security_opt: Some(vec!["apparmor=unconfined".to_string()]),
                 network_mode: Some(network.to_string()),
                 ..Default::default()
             }),

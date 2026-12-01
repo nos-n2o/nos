@@ -421,6 +421,8 @@ pub const CONNECTED_LOOPBACK: &str = "203.0.113.150/32";
 pub const CONNECTED_LOOPBACK_V6: &str = "2001:db8:150::1/128";
 /// TEST-NET-2 — a fake redistributed prefix.
 pub const REDISTRIBUTE_PREFIX: &str = "198.51.100.0/24";
+/// `bgp-route-tag` (#1744): router-b's tagged static, outside `AGGREGATE_PREFIX`.
+pub const ROUTE_TAG_PREFIX_B: &str = "198.18.174.0/24";
 /// `routes-paging` (#1444): the interface `show route` names for a gateway in
 /// `SUBNET`. Deterministic: router-a's seeded config puts `IP_A/24` in `rt1`
 /// on `eth0` (nos-provision's default `--interface`, subinterface tag 0), so
@@ -664,7 +666,7 @@ pub const OSPFV3_ECMP_LOOPBACK_ADDRESS: &str = "2001:db8:9::1/128";
 pub const OSPFV3_VLAN_LOOPBACK_ADDRESS_B: &str = "2001:db8:b::1/128";
 pub const OSPFV3_VLAN_TAGS: [u16; 2] = [10, 20];
 /// router-a's cost on VLAN 10 / 20 profiles, then VLAN 10's raised cost that
-/// moves the next hop to VLAN 20. `eth0.0`/eth1.0 (profile `OSPFV3_PROFILE`,
+/// moves the next hop to VLAN 20. `eth0.0` and the bridge (profile `OSPFV3_PROFILE`,
 /// default cost 1) is raised to `OSPFV3_VLAN_OTHER_COST` for the phase so
 /// those paths never win.
 pub const OSPFV3_VLAN_COSTS: [u16; 2] = [1, 2];

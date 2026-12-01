@@ -222,6 +222,17 @@ pub async fn adopted_link_guard(w: &mut World) -> anyhow::Result<()> {
 
     ip(w, &["addr", "del", FOREIGN_ADDR, "dev", "eth0"]).await?;
     ip(w, &["link", "del", "eth0.77"]).await?;
+    // `KEEP_ADDR` would be a second source address for `source-address`.
+    a.edit(|c| {
+        nos_proto::ConfigOp::Subinterface(nos_proto::SubinterfaceOp::RemoveAddress {
+            interface: "eth0".to_string(),
+            tag: 0,
+            address: KEEP_ADDR.parse()?,
+        })
+        .apply(c)
+        .map_err(|e| anyhow::anyhow!("{e}"))
+    })
+    .await?;
     a.established().await
 }
 

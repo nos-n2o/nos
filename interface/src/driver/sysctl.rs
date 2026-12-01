@@ -36,7 +36,7 @@ struct State {
     urpf_devs: HashSet<String>,
     /// Devices already reported as ignoring linkdown routes (#1533).
     linkdown_logged: HashSet<String>,
-    /// The read-only `/proc/sys` warning is given once per process.
+    /// The unwritable `/proc/sys` warning is given once per process.
     linkdown_warned: bool,
 }
 
@@ -186,11 +186,12 @@ impl L3Sysctl {
     /// `ignore_routes_with_linkdown` = 1 on `dev`, v4 and v6 (#1533): a route
     /// over a down link is skipped for forwarding. The kernel ORs `all` with
     /// the device, so `all` already 1 satisfies it. Never reverted (only ever
-    /// set to 1). A read-only `/proc/sys` is one warning, not an error: set
+    /// set to 1). An unwritable `/proc/sys` (read-only mount, or an LSM such as
+    /// `AppArmor`) is one warning with the first I/O error, not a failure: set
     /// `net.ipv{4,6}.conf.{all,default}` with the container's `--sysctl`.
     /// ponytail: bonds and bridges are not in `targets`, so only `all` covers them.
     fn ignore_linkdown(&self, st: &mut State, dev: &str) {
-        let mut ok = true;
+        let mut failed = None;
         for fam in ["ipv4", "ipv6"] {
             let read = |d: &str| {
                 std::fs::read_to_string(self.root.join(rel(fam, d, "ignore_routes_with_linkdown")))
@@ -198,25 +199,32 @@ impl L3Sysctl {
             if read("all").is_ok_and(|v| v.trim() == "1") {
                 continue;
             }
-            match read(dev) {
-                Ok(v) if v.trim() == "1" => {}
+            let res = match read(dev) {
+                Ok(v) if v.trim() == "1" => Ok(()),
                 Ok(_) => {
                     let f = self.root.join(rel(fam, dev, "ignore_routes_with_linkdown"));
-                    ok &= std::fs::write(f, "1").is_ok();
+                    std::fs::write(f, "1")
                 }
-                Err(e) if e.kind() == ErrorKind::NotFound => {}
-                Err(_) => ok = false,
-            }
+                Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e),
+            };
+            failed = failed.or(res.err());
         }
-        if ok {
-            if st.linkdown_logged.insert(dev.to_string()) {
-                info!(interface = %dev, "ignoring routes with linkdown");
+        match failed {
+            None => {
+                if st.linkdown_logged.insert(dev.to_string()) {
+                    info!(interface = %dev, "ignoring routes with linkdown");
+                }
             }
-        } else if !std::mem::replace(&mut st.linkdown_warned, true) {
-            warn!(
-                interface = %dev,
-                "ignore_routes_with_linkdown not set: /proc/sys is read-only, set net.ipv4.conf.all/default and net.ipv6.conf.all/default with docker --sysctl"
-            );
+            Some(e) => {
+                if !std::mem::replace(&mut st.linkdown_warned, true) {
+                    warn!(
+                        interface = %dev,
+                        error = %e,
+                        "ignore_routes_with_linkdown not set: cannot write /proc/sys (read-only mount, or an LSM such as AppArmor), set net.ipv4.conf.all/default and net.ipv6.conf.all/default with docker --sysctl"
+                    );
+                }
+            }
         }
     }
 
@@ -340,21 +348,62 @@ mod tests {
         L3Sysctl::new(t.path()).apply(&[("nope".to_string(), L3Settings::default())]);
     }
 
+    #[derive(Clone, Default)]
+    struct Buf(std::sync::Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Buf {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Everything `f` logs at info and above, as one string.
+    fn captured(f: impl FnOnce()) -> String {
+        let buf = Buf::default();
+        let b = buf.clone();
+        let sub = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || b.clone())
+            .finish();
+        tracing::subscriber::with_default(sub, f);
+        let bytes = buf.0.lock().unwrap().clone();
+        String::from_utf8(bytes).unwrap()
+    }
+
     #[test]
-    fn ignore_linkdown_survives_an_unwritable_proc_sys() {
-        let t = tree(&["eth0"]);
-        // A directory where the file belongs: read and write both fail.
+    fn ignore_linkdown_warns_once_with_the_os_error_when_unwritable() {
+        let t = tree(&["eth0", "eth1"]);
+        // eth0: a directory where the file belongs, so the read fails.
         std::fs::create_dir_all(
             t.path()
                 .join(rel("ipv4", "eth0", "ignore_routes_with_linkdown")),
         )
         .unwrap();
-        let s = L3Sysctl::new(t.path());
-        let on = [("eth0".to_string(), L3Settings::default())];
-        s.apply(&on);
-        s.apply(&on);
-        assert!(s.state.lock().unwrap().linkdown_warned);
-        assert!(s.state.lock().unwrap().linkdown_logged.is_empty());
+        // eth1: reads fine, the write fails, as root too.
+        let f = t
+            .path()
+            .join(rel("ipv4", "eth1", "ignore_routes_with_linkdown"));
+        std::os::unix::fs::symlink("/proc/version", f).unwrap();
+        for (dev, os_error) in [("eth0", "os error 21"), ("eth1", "os error")] {
+            let s = L3Sysctl::new(t.path());
+            let on = [(dev.to_string(), L3Settings::default())];
+            let log = captured(|| {
+                s.apply(&on);
+                s.apply(&on);
+            });
+            assert_eq!(
+                log.matches("ignore_routes_with_linkdown not set").count(),
+                1,
+                "{log}"
+            );
+            assert!(log.contains("error=") && log.contains(os_error), "{log}");
+            assert!(log.contains("AppArmor"), "{log}");
+            assert!(!log.contains("ignoring routes with linkdown"), "{log}");
+        }
     }
 
     #[test]
