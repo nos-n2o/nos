@@ -187,7 +187,7 @@ impl L3Sysctl {
     /// over a down link is skipped for forwarding. The kernel ORs `all` with
     /// the device, so `all` already 1 satisfies it. Never reverted (only ever
     /// set to 1). An unwritable `/proc/sys` (read-only mount, or an LSM such as
-    /// AppArmor) is one warning with the first I/O error, not a failure: set
+    /// `AppArmor`) is one warning with the first I/O error, not a failure: set
     /// `net.ipv{4,6}.conf.{all,default}` with the container's `--sysctl`.
     /// ponytail: bonds and bridges are not in `targets`, so only `all` covers them.
     fn ignore_linkdown(&self, st: &mut State, dev: &str) {
