@@ -3,7 +3,9 @@
 # Base images are digest-pinned (manifest-list, multi-arch); Dependabot bumps
 # the digests weekly. apt packages stay unpinned (DL3008 ignored): pinning
 # versions in the slim images breaks on every security update.
-FROM rust:1.100.0-slim-trixie@sha256:3b199fd6db7d709274df56565b8f4003f9e30d7bfcff9d53148c86053b7855e2 AS builder
+# Build stages (#1750): `chef` (tools), `planner` (recipe from the manifests), `deps`
+# (third-party crates only, the layers CI caches), `builder` (the workspace).
+FROM rust:1.100.0-slim-trixie@sha256:3b199fd6db7d709274df56565b8f4003f9e30d7bfcff9d53148c86053b7855e2 AS chef
 WORKDIR /app
 
 # hadolint ignore=DL3008
@@ -12,17 +14,36 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         make \
         pkg-config \
     && rm -rf /var/lib/apt/lists/*
+# Manual bump: Dependabot does not see this pin. The registry goes: smaller layer.
+RUN cargo install cargo-chef --locked --version 0.1.78 \
+    && rm -rf "$CARGO_HOME/registry"
 
+FROM chef AS planner
 COPY . .
+RUN cargo chef prepare --recipe-path recipe.json
 
+FROM chef AS deps
 # Empty by default (no new deps, no behavior change). Set to
 # "nos-bgp/dhat-heap" to build nos-bgpd with dhat heap profiling — see
 # docs/architecture/development.md's "Memory profiling" note.
 ARG CARGO_FEATURES=
+# The one list of image binaries. The cook and the build step must select the same
+# packages and features, or the dependencies compile twice.
+ARG BINS="--bin nos-configd --bin nos-bgpd --bin nos-ribd --bin nos-interfaced --bin nos-logd --bin nos-ospfd --bin nos-ospfv3d --bin nos-lacpd --bin nos-lldpd --bin nos-stpd --bin nos-acld --bin nos-radvd --bin nos-bfdd --bin nos-fdbd --bin nos-restd --bin nos-sshd --bin nos-watchdogd --bin nos-sandbox-exec --bin nos --bin nos-provision --bin nos-rtr-stub --bin nos-route-stub --bin nos-radius-stub --bin nos-tacacs-stub"
+COPY --from=planner /app/recipe.json .
+# BINS is a flag list: it must split into words.
+# hadolint ignore=SC2086
+RUN cargo chef cook --release --recipe-path recipe.json ${CARGO_FEATURES:+--features "$CARGO_FEATURES"} $BINS \
+    && cargo chef cook --release --recipe-path recipe.json -p nos-pam -p nos-nss
+
+FROM deps AS builder
+COPY . .
 # Short git revision baked into `nos_proto::version::REVISION` (`make docker-build` sets it).
+# Declared after the cook step: a new revision must not rebuild the dependencies (#1039).
 ARG NOS_BUILD_REV=unknown
 ENV NOS_BUILD_REV=$NOS_BUILD_REV
-RUN cargo build --release ${CARGO_FEATURES:+--features "$CARGO_FEATURES"} --bin nos-configd --bin nos-bgpd --bin nos-ribd --bin nos-interfaced --bin nos-logd --bin nos-ospfd --bin nos-ospfv3d --bin nos-lacpd --bin nos-lldpd --bin nos-stpd --bin nos-acld --bin nos-radvd --bin nos-bfdd --bin nos-fdbd --bin nos-restd --bin nos-sshd --bin nos-watchdogd --bin nos-sandbox-exec --bin nos --bin nos-provision --bin nos-rtr-stub --bin nos-route-stub --bin nos-radius-stub --bin nos-tacacs-stub \
+# hadolint ignore=SC2086
+RUN cargo build --release ${CARGO_FEATURES:+--features "$CARGO_FEATURES"} $BINS \
     && cargo build --release -p nos-pam -p nos-nss
 
 # trixie, not bookworm: bookworm's OpenSSH 9.2 has no `PAMServiceName`; trixie ships 10.0p2,

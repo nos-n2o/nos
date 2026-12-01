@@ -6,6 +6,9 @@ name: verify-e2e
 # Each group is self-contained (its own `up` + checks + teardown) and runs on
 # its own independent runner, so there's no collision between the hardcoded
 # container names/network nos-e2e uses.
+# Build once, then run (#1750): `build-image` and `build-harness` run in parallel
+# on the sha `plan` resolved; every `verify` cell downloads their two artifacts
+# (1 day retention) and needs no Rust toolchain.
 # Manual dispatch (#1050) soaks: `group` (one group or `all`), `runs` (1..20
 # independent runner jobs per group), `ref` (branch/tag/sha to test).
 on:
@@ -20,6 +23,10 @@ on:
       ref:
         description: "Branch, tag or sha to test (default: the dispatched ref)"
         default: ""
+      alert:
+        description: "Write ci-red issues if the run is red (a scheduled run always reports)"
+        type: boolean
+        default: false
   schedule:
     - cron: "0 4 * * *"
 
@@ -31,7 +38,15 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.m.outputs.matrix }}
+      sha: ${{ steps.rev.outputs.sha }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      # Every later job checks out this sha: a branch that moves during the run
+      # must not give an image and a harness from different commits.
+      - id: rev
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - id: m
         env:
           GROUP: ${{ inputs.group || 'all' }}
@@ -47,8 +62,68 @@ jobs:
           fi
           echo "matrix=$(jq -cn --argjson g "$groups" --argjson n "$RUNS" '{include: [$g[] as $x | range(1; $n + 1) | {group: $x, run: .}]}')" >> "$GITHUB_OUTPUT"
 
-  verify:
+  build-image:
     needs: [plan]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+      - id: features
+        run: echo "dev=$(cat tools/ci/dev-features.txt)" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # The only exported cache: the `deps` stage, `mode=min`, own scope (the 10 GB
+      # limit, #1750). Only a master run without `ref` writes it; a miss is normal
+      # after a manifest or lock change.
+      - name: Build dependency layers
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: deps
+          build-args: |
+            CARGO_FEATURES=${{ steps.features.outputs.dev }}
+          cache-from: type=gha,scope=e2e-deps
+          cache-to: ${{ github.ref == 'refs/heads/master' && !inputs.ref && 'type=gha,scope=e2e-deps,mode=min,ignore-error=true' || '' }}
+      - name: Build image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          tags: nos:local
+          outputs: type=docker,dest=${{ runner.temp }}/nos.tar
+          provenance: false
+          build-args: |
+            NOS_BUILD_REV=${{ needs.plan.outputs.sha }}
+            CARGO_FEATURES=${{ steps.features.outputs.dev }}
+          cache-from: type=gha,scope=e2e-deps
+      - run: zstd -T0 --rm "$RUNNER_TEMP/nos.tar"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-image
+          path: ${{ runner.temp }}/nos.tar.zst
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  # No rust-cache on purpose (#1750): it does not fit the 10 GB cache limit.
+  # Same default checkout path as `verify`: `nos-e2e` reads `docs/yang/` through
+  # `env!("CARGO_MANIFEST_DIR")`.
+  build-harness:
+    needs: [plan]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+      - run: cargo build --release -p nos-e2e
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-harness
+          path: target/release/nos-e2e
+          retention-days: 1
+          if-no-files-found: error
+
+  verify:
+    needs: [plan, build-image, build-harness]
     name: "verify (${{ matrix.group }} #${{ matrix.run }})"
     runs-on: ubuntu-latest
     strategy:
@@ -60,22 +135,20 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref || github.sha }}
-      - id: rev
-        run: |
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          echo "dev=$(cat tools/ci/dev-features.txt)" >> "$GITHUB_OUTPUT"
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+          ref: ${{ needs.plan.outputs.sha }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          context: .
-          tags: nos:local
-          load: true
-          build-args: |
-            NOS_BUILD_REV=${{ steps.rev.outputs.sha }}
-            CARGO_FEATURES=${{ steps.rev.outputs.dev }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=min
+          name: e2e-image
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: e2e-harness
+          path: ${{ runner.temp }}
+      # The preflight below proves the load kept the image's file capabilities.
+      - run: |
+          docker load -i "$RUNNER_TEMP/nos.tar.zst"
+          rm "$RUNNER_TEMP/nos.tar.zst"
+          chmod +x "$RUNNER_TEMP/nos-e2e" # artifacts lose the mode bit
       # Kernel modules the routers need + file capabilities on nos-ribd
       # (the same script `make e2e-preflight` runs locally).
       # `yanglint` is the independent oracle of the `restconf-conformance` phase (#1177);
@@ -90,10 +163,11 @@ jobs:
         run: |
           start=$(date +%s)
           set +e
-          cargo run --release -p nos-e2e -- ${{ matrix.group }} 2>&1 | tee e2e-run.log
+          "$RUNNER_TEMP/nos-e2e" ${{ matrix.group }} 2>&1 | tee e2e-run.log
           rc=${PIPESTATUS[0]}
           mkdir -p e2e-result
-          tools/ci/e2e-result-line.sh ${{ matrix.run }} "$rc" "$(($(date +%s) - start))" e2e-run.log > "e2e-result/${{ matrix.group }}-${{ matrix.run }}.txt"
+          out="e2e-result/${{ matrix.group }}-${{ matrix.run }}"
+          tools/ci/e2e-result-line.sh ${{ matrix.run }} "$rc" "$(($(date +%s) - start))" e2e-run.log "$out.phases" > "$out.txt"
           exit "$rc"
       - name: Upload result line
         if: always()
@@ -123,7 +197,7 @@ jobs:
           merge-multiple: true
       - run: |
           [ -d results ] || { echo "no results" >> "$GITHUB_STEP_SUMMARY"; exit 0; }
-          for g in $(ls results | sed 's/-[0-9]*\.txt$//' | sort -u); do
+          for g in $(ls results | sed -n 's/-[0-9]*\.txt$//p' | sort -u); do
             all=$(cat results/"$g"-[0-9]*.txt | sort -n)
             n=$(echo "$all" | wc -l); pass=$(echo "$all" | grep -c ' PASS ' || true)
             {
@@ -137,22 +211,36 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           done
 
-  # Same as ci.yml's `alert`: a red nightly opens or updates the `ci-red` issue.
+  # Writes the `ci-red` issues of the run (tools/ci/e2e-alert.sh, #1758): one per failure
+  # signature, `verify-e2e red on <ref>` for the rest, and `green for 3 nights` on a scheduled
+  # run, so it runs on a green night too, and reports a cancelled scheduled run. A dispatch
+  # writes only with `alert=true`.
+  # e2e-watchdog.sh matches this job's name and the `verify` job prefix.
   alert:
     name: Alert on red
     runs-on: ubuntu-latest
-    needs: [verify]
-    if: always() && contains(needs.*.result, 'failure')
+    # A failed `plan` or build skips `verify` and must alert too (#1750).
+    needs: [plan, build-image, build-harness, verify]
+    if: always() && (github.event_name == 'schedule' || (inputs.alert && contains(needs.*.result, 'failure')))
     permissions:
+      actions: read
+      contents: read
       issues: write
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
+      TESTED_SHA: ${{ needs.plan.outputs.sha }}
     steps:
-      - run: |
-          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          body="verify-e2e red on \`$GITHUB_REF_NAME\` ($GITHUB_EVENT_NAME, $GITHUB_SHA): one or more groups failed — $url"
-          gh label create ci-red --color B60205 --description "CI is red on master or a canary" 2>/dev/null || true
-          n=$(gh issue list --label ci-red --state open --json number --jq '.[0].number')
-          if [ -n "$n" ]; then gh issue comment "$n" --body "$body"
-          else gh issue create --label ci-red --title "verify-e2e red on $GITHUB_REF_NAME" --body "$body"; fi
+      # The workflow's own commit, not `inputs.ref`: the ref under test may predate the script.
+      # `always()`: a scheduled run cancelled by hand reports too, so these steps must run.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: always()
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: always()
+        with:
+          pattern: e2e-result-*
+          path: results
+          merge-multiple: true
+      # A failed download must not silence the report: a cell with no result is named by job.
+      - if: ${{ github.event_name == 'schedule' || !cancelled() }}
+        run: tools/ci/e2e-alert.sh results
