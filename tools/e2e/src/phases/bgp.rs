@@ -10678,8 +10678,9 @@ async fn gobgp_vpnv4_count(w: &World) -> anyhow::Result<usize> {
 /// `vrf-red2` (export only, no extra RT) as many statics again, all exported
 /// to GoBGP over VPNv4. Killing only `VPN_TABLE`'s `nos-ribd` makes the new
 /// one send that table's set as one `Full`, which bgpd must assemble; the set
-/// is unchanged, so GoBGP loses nothing of either VRF. No budget knob reaches a supervised `nos-ribd`
-/// (the watchdog clears its children's environment): only real volume works.
+/// is unchanged, so GoBGP loses nothing of either VRF. No budget knob reaches
+/// a supervised `nos-ribd` (the watchdog clears its children's environment):
+/// only real volume works.
 pub async fn vpn_export_chunked(w: &mut World) -> anyhow::Result<()> {
     gobgp_speaker(w, vpn_flags("65000:1"), &["l3vpn-ipv4-unicast"], &[]).await?;
     mpls_ready(w, &["router-a"]).await?;

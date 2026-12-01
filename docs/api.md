@@ -289,7 +289,7 @@ Every request costs time proportional to the size of the whole transaction, so o
 
 - **`PUT` the whole list.** `PUT .../static-routing-instance/s1/route` with a JSON array of routes, or `PUT .../static-routing-instance/s1` with `{"name":"s1","routes":[...]}`. One request, one rebuild of the transaction.
 - **A list `PUT` replaces the list.** Chunks do not append, so one `PUT` must carry every element of that list.
-- **The body limit is 2 MiB.** A static route is about 65 bytes of JSON (IPv4; about 90 for IPv6), so one list holds about 25-30k routes. Past it the reply is `413` and nothing changes. Split a bigger set across several lists, for example several static routing instances, each its own `PUT`.
+- **The body limit is 2 MiB.** A static route is about 65 bytes of JSON (IPv4; about 90 for IPv6), so one list holds about 25-30k routes. Those sizes are for a body that leaves out the default members: a route as `GET` returns it carries all of them (about 140 bytes for IPv4), so a list sent back that way holds about 14 000 routes. Past the limit the reply is `413` and nothing changes. Split a bigger set across several lists, for example several static routing instances, each its own `PUT`.
 - **Order:** create the parent (`PUT .../static-routing-instance/s1` with an empty `routes`) before the list `PUT`, thread the `ETag` of each reply into the next `If-Match`, then commit once.
 - `nos-e2e`'s `Router::edit` does this for the harness: a config that fits goes back in one `PUT`, a bigger one as whole-subsection `PUT`s (parent with its big lists emptied, then each list).
 
