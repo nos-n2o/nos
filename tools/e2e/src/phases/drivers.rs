@@ -7399,6 +7399,7 @@ pub async fn foreign_route(w: &mut World) -> anyhow::Result<()> {
     let boot_base = a.count(&removed(BOOT));
     let clash_base = a.count(&removed(CLASH));
 
+    let redistributed = std::cell::Cell::new(false);
     log("hand-adding a proto boot route, a proto 200 route and a boot route on a wanted prefix");
     let res: anyhow::Result<()> = async {
         stub("add", BOOT, "3").await?;
@@ -7433,13 +7434,193 @@ pub async fn foreign_route(w: &mut World) -> anyhow::Result<()> {
         a.wait_new(&kept, kept_base, 30).await?;
         a.assert_quiet(&replaced, rep_base, 3).await?;
         expect_kernel_proto(w, KERNEL).await?;
-        Ok(())
+
+        // router-a must not redistribute statics into BGP here (an earlier
+        // phase may leave `redistribute` on): its own static would be BGP's
+        // best and router-b's route would never reach `nos-ribd` (#1895).
+        a.edit(|c| {
+            for t in c.routing_tables.iter_mut().filter(|t| t.name == "rt1") {
+                let before = t.redistribute.len();
+                t.redistribute
+                    .retain(|r| r.to != nos_proto::RedistributeTarget::Bgp);
+                redistributed.set(before != t.redistribute.len());
+            }
+            Ok(())
+        })
+        .await?;
+        Box::pin(ipv4_replace_appends(w)).await
     }
     .await;
+    if redistributed.get() {
+        let _ = a.provision(&super::bgp::redistribute()).await;
+    }
     let _ = a.provision(&["--remove-static-route", KERNEL]).await;
     let _ = stub("del", KERNEL, "2").await;
     let _ = stub("del", BOOT, "3").await;
+    let _ = w
+        .b()?
+        .provision(&["--remove-static-route", STALE_PREFIX])
+        .await;
+    let _ = a.provision(&["--remove-static-route", STALE_PREFIX]).await;
+    let table = RT1_KERNEL_TABLE.to_string();
+    let _ = ip(
+        w,
+        &[
+            "route",
+            "del",
+            STALE_PREFIX,
+            "table",
+            &table,
+            "proto",
+            "kernel",
+        ],
+    )
+    .await;
     res
+}
+
+/// `foreign-route`'s IPv4 prefix for the #1895 replace steps.
+const STALE_PREFIX: &str = "198.18.214.0/24";
+
+/// Router-a's routes for `prefix` in `rt1`'s kernel table, one per line.
+async fn routes_of(w: &World, prefix: &str) -> anyhow::Result<Vec<String>> {
+    let table = RT1_KERNEL_TABLE.to_string();
+    let out = ip(w, &["route", "show", "table", &table, prefix]).await?;
+    Ok(out
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(String::from)
+        .collect())
+}
+
+/// Polls (up to 30 s) until `prefix` has exactly one route in `rt1`'s table
+/// and it contains every one of `want`.
+async fn one_route(w: &World, prefix: &str, want: &[&str]) -> anyhow::Result<()> {
+    let mut got = Vec::new();
+    for _ in 0..30 {
+        got = routes_of(w, prefix).await?;
+        if got.len() == 1 && want.iter().all(|x| got[0].contains(x)) {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    bail!("router-a: {prefix} wanted one route with {want:?}, got {got:?}")
+}
+
+/// #1895: an IPv4 replace appends the new route and deletes the old one by
+/// protocol 200, so it never overwrites a `proto kernel` route that took the
+/// slot behind a stale record. `nos-configd` frozen makes that window
+/// deterministic: no full apply can run, a BGP delta still reaches `nos-ribd`.
+async fn ipv4_replace_appends(w: &World) -> anyhow::Result<()> {
+    let (a, b) = (w.a()?, w.b()?);
+    let gw = REDISTRIBUTE_GATEWAY.s();
+    let via_b = format!("via {} ", IP_B.s());
+    let via_gw = format!("via {gw} ");
+    let table = RT1_KERNEL_TABLE.to_string();
+    let originate = [
+        "--static-route",
+        STALE_PREFIX,
+        "--static-gateway",
+        gw,
+        "--redistribute",
+    ];
+
+    log("#1895: a distance-250 static, then router-b's BGP route replaces it");
+    let added = format!("added route prefix={STALE_PREFIX} ");
+    let base = a.count(&added);
+    a.provision(&[
+        "--static-route",
+        STALE_PREFIX,
+        "--static-gateway",
+        gw,
+        "--static-distance",
+        "250",
+    ])
+    .await?;
+    a.wait_new(&added, base, 30).await?;
+    let to_b = format!(
+        "added route prefix={STALE_PREFIX} gateway={} .*replaced=true",
+        IP_B.s()
+    );
+    let base = a.count(&to_b);
+    b.provision(&originate).await?;
+    a.wait_new(&to_b, base, 60).await?;
+    one_route(w, STALE_PREFIX, &[&via_b, "proto 200"]).await?;
+    let to_gw = format!("added route prefix={STALE_PREFIX} gateway={gw} .*replaced=true");
+    let base = a.count(&to_gw);
+    b.provision(&["--remove-static-route", STALE_PREFIX])
+        .await?;
+    a.wait_new(&to_gw, base, 60).await?;
+    one_route(w, STALE_PREFIX, &[&via_gw, "proto 200"]).await?;
+
+    log("#1895: a duplicate NOS route in the slot is removed");
+    let dup = format!("removed duplicate route prefix={STALE_PREFIX}");
+    let base = a.count(&dup);
+    ip(
+        w,
+        &[
+            "route",
+            "append",
+            STALE_PREFIX,
+            "table",
+            &table,
+            "via",
+            IP_B.s(),
+            "proto",
+            "200",
+        ],
+    )
+    .await?;
+    a.wait_new(&dup, base, 30).await?;
+    one_route(w, STALE_PREFIX, &[&via_gw, "proto 200"]).await?;
+
+    log("#1895: nos-configd frozen, a proto kernel route takes the slot, router-b originates");
+    let gone = format!("replaced route was already gone.*prefix={STALE_PREFIX}");
+    let kept = format!("kept kernel route prefix={STALE_PREFIX} ");
+    let hung = "heartbeat missed, killing the hung process process=nos-configd";
+    let (gone_a, kept_a, to_b_a, hung_a) = (
+        a.count(&gone),
+        a.count(&kept),
+        a.count(&to_b),
+        a.count(hung),
+    );
+    let installed_b = format!("added route prefix={STALE_PREFIX} gateway={} ", IP_B.s());
+    let inst_b_a = a.count(&installed_b);
+    Box::pin(super::bgp::frozen(w, "nos-configd", async {
+        // A resync already past its config read ends first.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        ip(
+            w,
+            &[
+                "route",
+                "replace",
+                STALE_PREFIX,
+                "table",
+                &table,
+                "dev",
+                "eth0",
+                "scope",
+                "link",
+                "proto",
+                "kernel",
+            ],
+        )
+        .await?;
+        b.provision(&originate).await?;
+        if a.wait_new(&gone, gone_a, 10).await.is_err() {
+            log(
+                "router-a: no 'already gone' line while nos-configd is frozen, going on after 10 s",
+            );
+        }
+        Ok(())
+    }))
+    .await?;
+    a.wait_new(&gone, gone_a, 10).await?;
+    a.wait_new(&kept, kept_a, 10).await?;
+    a.assert_quiet(&installed_b, inst_b_a, 3).await?;
+    a.assert_quiet(&to_b, to_b_a, 0).await?;
+    a.assert_quiet(hung, hung_a, 0).await?;
+    one_route(w, STALE_PREFIX, &["proto kernel"]).await
 }
 
 /// #1523: `nos-ribd` honours a static route's `distance`, `tag`, `blackhole`

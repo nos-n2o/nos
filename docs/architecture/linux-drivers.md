@@ -23,8 +23,20 @@ Because `nos-interfaced` needs to enslave an interface into the VRF device that 
 
 ## Route replace (`nos-ribd`, #598)
 
-- A changed next-hop set (shrink, grow, labels, gateway, discard <-> gateway) at an already-installed slot is one `RTM_NEWROUTE` with `NLM_F_REPLACE | NLM_F_CREATE` (`RouteChannel::replace`), never a delete then an add: the route is never absent from the table, so a labelled or ECMP flow does not blackhole.
-- `NLM_F_CREATE` without `EXCL` is deliberate: when the shadow state drifted and the old route is gone, the replace still installs.
+- A changed next-hop set (shrink, grow, labels, gateway, discard <-> gateway) at an already-installed slot is replaced make-before-break, never a delete then an add: the route is never absent from the table, so a labelled or ECMP flow does not blackhole.
+- IPv6: one `RTM_NEWROUTE` with `NLM_F_REPLACE | NLM_F_CREATE` (`RouteChannel::replace`; `NLM_F_APPEND` would merge next hops there). The kernel's connected route (metric 256) never shares a slot with a NOS route (1024, 2000).
+- IPv4 (#1895): `NLM_F_REPLACE` takes the first route with the same prefix, TOS and metric whatever its protocol, so it could overwrite a connected route that took the slot after the NOS route went. Instead `put_route` appends the new route (`RouteChannel::append`, `NLM_F_CREATE | NLM_F_APPEND`) behind the old one, then deletes the old one by protocol 200 (a delete with protocol 200 never removes a `proto kernel` route):
+  - append `EEXIST`: the very same route is there, nothing is deleted;
+  - the old route is already gone (`ESRCH`; `EINVAL` when the delete names a vanished nexthop group): `replaced route was already gone` (info, `prefix`, `table_id`, `backup`), the appended route is deleted and the normal add path runs (a `proto kernel` route is then kept, #1891; another foreign one replaced once, #1514);
+  - any other error is returned: the record keeps the old hops and the table is marked dirty.
+  - The old route's delete message is the record's on the delta path (no encap, no onlink, the backup metric, a group by its id) and the dumped one, `Onlink` cleared, on a full apply. A replace that installed nothing (deferred, or a kept kernel route) then deletes the old route, and "already gone" counts as done with no `removed route` line.
+  - Cost: two requests per replaced IPv4 route instead of one, four for a stale record. Measured in `unshare -rn` (`ip -batch`): 100k replaces 0.60 s, 100k append+delete 1.18 s.
+- Duplicates (#1895): a crash or a failed delete between the append and the delete leaves two NOS routes in one slot. `reconcile_routes` deletes all but the last of each slot (`split_duplicates`, dump order: the most recently appended stays) before the diff, also under the startup hold, and logs `removed duplicate route` (`prefix`, `table_id`, `backup`).
+- Known limits (#1895):
+  - A stale record plus a new route with the same next hop (only labels changed, say): the delete can remove the appended route. A `proto kernel` route stays safe; the next full apply (10 s at most) repairs the NOS slot.
+  - A route appended behind a NOS route becomes first after a replace. For a connected route this is right; a hand-appended foreign route then stays ahead of NOS.
+  - A recorded labelled multipath route with an unresolved hop may not match the delete; the fallback converges, with a misleading `replaced foreign route` line.
+  - The #1514 takeover of a foreign route still uses `NLM_F_REPLACE` after its dump: if that route goes and a connected route appears between the dump and the replace, the connected route is overwritten.
 - Both `apply_delta` and the dump-diff `apply` do it (`slot_op`: a slot in both lists with different keys is a `Replace`); only a slot that vanished is a `del`.
 - The slot key is the sorted `(gateway, ifindex, labels)` triples; the ifindex is set only for a link-local IPv6 gateway (`extract_route` reads it from `RTA_OIF` or the per-hop `rtnh_ifindex`), so the same fe80 next hop moving between two VLAN subinterfaces is a `Replace` and a stale kernel interface is repaired by the dump-diff, while a global gateway's derived underlay/VRF oif stays out (#618). `added route` ends with `interfaces=[…]`.
 - A failed replace is surfaced and the shadow keeps the old hops (the kernel still has them); there is no del+add fallback.

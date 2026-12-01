@@ -658,7 +658,7 @@ pub(super) async fn established_retry(r: &Router) -> anyhow::Result<()> {
 }
 
 /// Runs `body` with router-a's `comm` frozen (SIGSTOP), then always thaws it.
-async fn frozen<F, T>(w: &World, comm: &str, body: F) -> anyhow::Result<T>
+pub(super) async fn frozen<F, T>(w: &World, comm: &str, body: F) -> anyhow::Result<T>
 where
     F: std::future::Future<Output = anyhow::Result<T>>,
 {
