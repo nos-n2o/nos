@@ -23,6 +23,10 @@ on:
       ref:
         description: "Branch, tag or sha to test (default: the dispatched ref)"
         default: ""
+      alert:
+        description: "Write ci-red issues if the run is red (a scheduled run always reports)"
+        type: boolean
+        default: false
   schedule:
     - cron: "0 4 * * *"
 
@@ -162,7 +166,8 @@ jobs:
           "$RUNNER_TEMP/nos-e2e" ${{ matrix.group }} 2>&1 | tee e2e-run.log
           rc=${PIPESTATUS[0]}
           mkdir -p e2e-result
-          tools/ci/e2e-result-line.sh ${{ matrix.run }} "$rc" "$(($(date +%s) - start))" e2e-run.log > "e2e-result/${{ matrix.group }}-${{ matrix.run }}.txt"
+          out="e2e-result/${{ matrix.group }}-${{ matrix.run }}"
+          tools/ci/e2e-result-line.sh ${{ matrix.run }} "$rc" "$(($(date +%s) - start))" e2e-run.log "$out.phases" > "$out.txt"
           exit "$rc"
       - name: Upload result line
         if: always()
@@ -192,7 +197,7 @@ jobs:
           merge-multiple: true
       - run: |
           [ -d results ] || { echo "no results" >> "$GITHUB_STEP_SUMMARY"; exit 0; }
-          for g in $(ls results | sed 's/-[0-9]*\.txt$//' | sort -u); do
+          for g in $(ls results | sed -n 's/-[0-9]*\.txt$//p' | sort -u); do
             all=$(cat results/"$g"-[0-9]*.txt | sort -n)
             n=$(echo "$all" | wc -l); pass=$(echo "$all" | grep -c ' PASS ' || true)
             {
@@ -206,26 +211,36 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           done
 
-  # A red run opens or updates the `ci-red` issue of its ref, `verify-e2e red on <ref>`
-  # (#1760). e2e-watchdog.sh matches this job's name and the `verify` job prefix.
+  # Writes the `ci-red` issues of the run (tools/ci/e2e-alert.sh, #1758): one per failure
+  # signature, `verify-e2e red on <ref>` for the rest, and `green for 3 nights` on a scheduled
+  # run, so it runs on a green night too, and reports a cancelled scheduled run. A dispatch
+  # writes only with `alert=true`.
+  # e2e-watchdog.sh matches this job's name and the `verify` job prefix.
   alert:
     name: Alert on red
     runs-on: ubuntu-latest
     # A failed `plan` or build skips `verify` and must alert too (#1750).
     needs: [plan, build-image, build-harness, verify]
-    if: always() && contains(needs.*.result, 'failure')
+    if: always() && (github.event_name == 'schedule' || (inputs.alert && contains(needs.*.result, 'failure')))
     permissions:
+      actions: read
       contents: read
       issues: write
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
-      NEEDS: ${{ toJSON(needs) }}
+      TESTED_SHA: ${{ needs.plan.outputs.sha }}
     steps:
       # The workflow's own commit, not `inputs.ref`: the ref under test may predate the script.
+      # `always()`: a scheduled run cancelled by hand reports too, so these steps must run.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: |
-          red=$(jq -r 'to_entries[] | select(.value.result == "failure") | .key' <<<"$NEEDS" | paste -sd, -)
-          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          body="verify-e2e red on \`$GITHUB_REF_NAME\` ($GITHUB_EVENT_NAME, $GITHUB_SHA): **$red** — $url"
-          tools/ci/ci-red.sh "verify-e2e red on $GITHUB_REF_NAME" "$body"
+        if: always()
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: always()
+        with:
+          pattern: e2e-result-*
+          path: results
+          merge-multiple: true
+      # A failed download must not silence the report: a cell with no result is named by job.
+      - if: ${{ github.event_name == 'schedule' || !cancelled() }}
+        run: tools/ci/e2e-alert.sh results

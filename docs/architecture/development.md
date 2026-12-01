@@ -8,6 +8,14 @@ Contributor-facing; moved from the root `CLAUDE.md` (#260).
 - Every Rust `make` target depends on `toolchain-check`, which fails when `rust-toolchain.toml` ≠ `RUST_TOOLCHAIN` and prints where cargo runs: `toolchain: 1.100.0 (native)` when local `rustc` is the pin (rustup, CI), else `(docker nos-ci:<pin>-<nightly>)` — the `tools/ci/Dockerfile` image (`make ci-image`, built on first use), with its own `target/ci` and cargo home under `target/`. A host without rustup (Fedora's older `rustc`) therefore still gets CI's exact clippy lints and nightly.
 - The nightly cron runs two canaries that only warn: `Clippy (stable canary)` on the newest stable (also on every push/PR) and `Miri (nightly canary)` on the newest nightly.
 - The `alert` job opens one `ci-red` issue (or comments on the open one) when any job or canary is red outside a PR. Branch protection isn't available on this plan, so nothing blocks a red merge: merge only after `gh pr checks <N> --watch` is all green.
+- `ci.yml` and `verify-e2e` never share a `ci-red` issue (#1758). `ci.yml` comments on the newest open one whose title starts with neither `e2e nightly: ` nor `verify-e2e red on `, else it creates one. Details of the `verify-e2e` kinds: [Nightly alerts](e2e-harness.md#nightly-alerts-1760-1758).
+
+| `ci-red` title | Writer |
+|---|---|
+| `CI red on <ref>: <jobs>` | `alert` job of `ci.yml` |
+| `e2e nightly: <group>/<phase>` | `Alert on red` job of `verify-e2e.yml`, one per failure signature |
+| `verify-e2e red on <ref>` | the same job: failed jobs with no signature |
+| `e2e nightly: did not run` | `e2e-watchdog.yml` |
 
 **CI budgets (#827).** How to diagnose a job that dies or hangs:
 
