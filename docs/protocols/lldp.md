@@ -271,6 +271,12 @@ Check with `show config`. The commit is refused when:
 
 **Link down.** When an interface loses carrier or is set admin-down, NOS forgets every neighbour heard on it at once (IEEE 802.1AB-2016 §9.2.7.1, portEnabled false) and logs `lldp neighbors flushed`, instead of showing them until their time to live runs out. The listening socket is kept, so neighbours are learned again as soon as the link returns. A device that disappears altogether also clears them.
 
+While the link is down:
+
+- NOS ignores frames received on it, so a frame that was still queued does not bring a neighbour back. Such a frame changes no counter and is logged at debug level (`lldpdu dropped, link down`).
+- If NOS loses its link status stream from `nos-interfaced` while a link is down, it ignores frames on that link, even after the link returns, until the stream reconnects. Transmit is not affected.
+- A frame that arrives just before NOS sees the link return is ignored too. The neighbour is learned from its next frame (within 1 second during a fast start, else within `tx-interval`).
+
 **Fast start.** When LLDP starts on an interface (including any restart after a settings change) and whenever NOS hears a neighbour it did not know, it sends 4 frames one second apart before going back to `tx-interval`. Two routers learn each other within seconds of the link coming up, even if the first frame is lost. At most 5 frames go out back to back, with one more allowed per second, so a flapping neighbour cannot make NOS flood the link. These numbers are the IEEE 802.1AB defaults and cannot be changed.
 
 **Timers.** `tx-interval` is the time between frames (1-3600 seconds, default 30). `tx-hold` is how many intervals a neighbour keeps our information (1-100, default 4); the time to live we advertise is `tx-interval × tx-hold`, which must not exceed 65535 seconds. Changing either, or the management addresses, restarts LLDP on every enabled interface: a shutdown frame, then a fresh one, so neighbours briefly drop and relearn this router.
