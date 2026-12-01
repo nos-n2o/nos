@@ -1,13 +1,14 @@
 //! The set of running routers plus the docker plumbing phases share.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use anyhow::Context;
 use reqwest::Method;
 
 use crate::consts::*;
 use crate::docker::{image, Dock, ROUTER_MEMORY};
-use crate::router::{log, Id, Router, A, B, C, D, E};
+use crate::router::{log, Id, Router, A, B, BOOT_SETTLE, C, D, E};
 
 pub struct World {
     pub dock: Dock,
@@ -23,7 +24,8 @@ impl World {
         for id in [A, B, C, D, E] {
             if dock.running(id.name).await {
                 let router = Router::attach(&dock, id).await?;
-                router.logs.settle().await;
+                // An old lab can hold a large backlog.
+                router.logs.settle(Duration::from_secs(60)).await;
                 routers.insert(id.name, router);
             }
         }
@@ -122,7 +124,7 @@ impl World {
         self.dock.restart(id.name).await?;
         let router = Router::attach(&self.dock, id).await?;
         router.wait_ready().await?;
-        router.logs.settle().await;
+        router.logs.settle(BOOT_SETTLE).await;
         self.routers.insert(id.name, router);
         Ok(())
     }

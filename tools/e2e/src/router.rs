@@ -164,6 +164,9 @@ fn parse(flags: &[String]) -> anyhow::Result<Args> {
         .context("parsing provisioning flags")
 }
 
+/// Log-settle cap of a started or restarted router (#1757).
+pub const BOOT_SETTLE: Duration = Duration::from_secs(10);
+
 /// The timing line of a router start; `rest` and `settled` both count from launch.
 fn ready_line(name: &str, rest: Duration, settled: Duration) -> String {
     format!(
@@ -264,7 +267,7 @@ impl Router {
         let router = Self::attach(dock, id).await?;
         router.wait_ready().await?;
         let rest_ready = launched.elapsed();
-        router.logs.settle().await;
+        router.logs.settle(BOOT_SETTLE).await;
         log(ready_line(id.name, rest_ready, launched.elapsed()));
         Ok(router)
     }
