@@ -49,11 +49,18 @@ services:
     # interfaced, bgpd, ...) loses its capabilities, nos-watchdogd's
     # cap_setuid/cap_setgid/cap_chown included. The daemons set NO_NEW_PRIVS on
     # themselves through `nos-sandbox-exec` (#1211), which keeps their file caps.
-    # `systempaths=unconfined` unmasks /proc/sys (read-only by default) so
-    # `nos-interfaced` can write `net.ipv{4,6}.conf.*` (#1536). The container
-    # keeps its own network namespace: only its own sysctls are reachable.
+    # So that the daemons can write `/proc/sys/net/**` (#1536, #1869):
+    # `systempaths=unconfined` removes Docker's read-only and masked paths, and
+    # `apparmor=unconfined` drops Docker's `docker-default` AppArmor profile,
+    # which denies those writes whatever the capabilities are.
+    # SECURITY (#1872, not fixed): `net.*` writes stay in the container's network
+    # namespace, but global files (/proc/sys/kernel/core_pattern,
+    # /proc/sysrq-trigger, ...) are reachable by container root (`nos-sshd` runs
+    # as root), which can probably change the host. `apparmor=unconfined` removes
+    # every `docker-default` rule, not only the /proc/sys one.
     security_opt:
       - systempaths=unconfined
+      - apparmor=unconfined
     # Kernel ORs `all` with each device: a route over a down link is ignored
     # even where nos-interfaced's per-device write cannot happen (#1533).
     sysctls:

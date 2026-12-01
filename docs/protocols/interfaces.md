@@ -207,7 +207,7 @@ A loopback cannot have subinterfaces, a switching profile, a port aggregate or L
 - `urpf strict|loose|off` writes `net.ipv4.conf.<dev>.rp_filter` (1/2/0). Unset (default) manages nothing: the kernel value stays, `conf.all` is not touched. `off` writes 0 explicitly. IPv6 has no such sysctl and is not covered.
 - The kernel uses the larger of `conf.all.rp_filter` and the device value, so while at least one interface sets `urpf`, NOS holds `conf.all.rp_filter` at 0. Side effect: an interface without `urpf` loses a distro `all` floor (e.g. 2 on Fedora) meanwhile. Removing the last `urpf` restores `all`; after a `nos-interfaced` restart the original is gone, so the log shows `left sysctl ...` and `all` stays 0.
 - `strict` breaks RLFA tunnel decapsulation and CE-facing links with asymmetric paths: use `loose` or `off` on interfaces that carry the tunnel (see [OSPF](ospf.md)).
-- Needs a writable `/proc/sys`: `docker-compose.yml` sets `security_opt: systempaths=unconfined` for this.
+- Needs a writable `/proc/sys`: `docker-compose.yml` sets the `security_opt` entries `systempaths=unconfined` and `apparmor=unconfined` for this ([security warning](system.md#security-warning)).
 
 Implementation notes for developers are in [`docs/internals/interface.md`](../internals/interface.md).
 

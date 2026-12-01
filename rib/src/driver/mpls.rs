@@ -309,8 +309,8 @@ fn read(path: &Path) -> Result<String, DriverError> {
 fn write(path: &Path, name: &str, value: u32) -> Result<(), DriverError> {
     std::fs::write(path, value.to_string()).map_err(|e| match e.kind() {
         ErrorKind::ReadOnlyFilesystem | ErrorKind::PermissionDenied => DriverError::Other(format!(
-            "cannot write {name}={value}: set it on the host or with docker's --sysctl \
-             (docker mounts /proc/sys read-only)"
+            "cannot write {name}={value}: {e} (read-only /proc/sys, or an LSM such as \
+             AppArmor): set it on the host or with docker's --sysctl"
         )),
         _ => DriverError::Other(format!("cannot write {name}={value}: {e}")),
     })
@@ -558,7 +558,10 @@ mod tests {
         let s = Sysctl::new(t.path());
         let e = s.ensure_platform_labels(1000).unwrap_err().to_string();
         assert!(
-            e.contains("net.mpls.platform_labels=1024") && e.contains("--sysctl"),
+            e.contains("net.mpls.platform_labels=1024")
+                && e.contains("--sysctl")
+                && e.contains("os error 13")
+                && e.contains("AppArmor"),
             "{e}"
         );
     }

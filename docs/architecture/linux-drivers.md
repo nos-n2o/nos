@@ -49,7 +49,12 @@ Segment routing (ILM entries, `RibDriver::sync_ilm`, #1165): [segment-routing.md
   - `net.mpls.platform_labels`: grown to the next multiple of 1024 above the label, never shrunk (that would delete routes). A failure is an `Err`, so the export is withheld.
   - `net.mpls.conf.<if>.input` is not `nos-ribd`'s: it is the `Interface.mpls_input` knob of `nos-interfaced` (`set interface <name> mpls input`, #1380); the L3VPN underlay's core links need it set.
 - `/proc/sys/net/mpls` missing means `mpls_router` is not loaded: the error says so. It only appears in network namespaces created after the module loads.
-- Docker mounts `/proc/sys` read-only: the driver can only read, so the operator (or the e2e helper, `vpn-dataplane`) sets the values.
+- Docker denies these writes by default. `docker-compose.yml` and the e2e router containers lift that with two `security_opt` entries:
+  - `systempaths=unconfined`: removes Docker's read-only mount of `/proc/sys` and its masked paths.
+  - `apparmor=unconfined`: drops the `docker-default` AppArmor profile, which denies every write under `/proc/sys/net` (`EACCES`) whatever the capabilities (#1869). Ignored on a host without AppArmor.
+- Without them the driver can only read: the operator sets the values (`--sysctl`), and an `Err` names the OS error.
+- The e2e helper of `vpn-dataplane` sets the values from a privileged container.
+- Security exposure of the two options: [system.md](../protocols/system.md#security-warning), #1872.
 
 ## tc filters (`nos-tc`)
 
