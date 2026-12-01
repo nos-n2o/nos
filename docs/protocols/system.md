@@ -58,6 +58,9 @@ transaction 'users' committed
   - their REST certificates stop working at their next request;
   - their shell certificates are revoked at once, so their shell can't open a new connection to any service. A connection that is already open is not cut.
 - Changing a user's password also revokes that user's shell certificates: every shell they are logged in to must log in again. Their REST certificates are refused at their next request too: they must log in again with the new password.
+- Shell certificate limits: one user can hold at most 1024 unexpired shell certificates (each `nos` login or `nos-provision` run makes one, valid 8 hours), and all users together 100,000. Revoked certificates count until they expire, so a password change frees nothing.
+  - At a limit, a login answers `login refused: certificate limit reached`; a running shell keeps retrying its renewal every minute.
+  - Wait for old certificates to expire, or restart the router (a restart creates a new certificate authority).
 - A commit that would leave no user is refused, so you cannot lock yourself out:
   ```
   error: nos-configd reported an error: validation failed: it would remove every user and lock everyone out
