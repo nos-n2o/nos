@@ -363,6 +363,11 @@ pub trait FdbDriver: Send + Sync {
     /// sends it only the groups with a VXLAN MDB entry).
     async fn set_vxlan_router_port(&self, vni: u32, router: bool) -> Result<(), DriverError>;
 
+    /// Drops, on `vx<vni>`'s ingress and egress, the IGMP messages (`igmp`) and
+    /// the MLD queries (`mld`) that cross the VXLAN; `false` removes that
+    /// drop. Idempotent: the state asked for is the state left (#1753).
+    async fn set_query_drop(&self, vni: u32, igmp: bool, mld: bool) -> Result<(), DriverError>;
+
     /// The learned memberships behind the bridge ports `ports` (`es_groups`).
     async fn es_mdb(&self, bridge: &str, ports: &[String]) -> Result<Vec<PortGroup>, DriverError>;
 
