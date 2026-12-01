@@ -43,3 +43,4 @@ path = "src/main.rs"
 [dev-dependencies]
 nos-pki  = { workspace = true, features = ["testing"] }
 proptest = { workspace = true }
+tracing-subscriber = { workspace = true }

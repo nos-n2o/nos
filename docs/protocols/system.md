@@ -241,12 +241,23 @@ docker compose restart watchdog      # restart it
 It needs:
 
 - the `NET_ADMIN`, `NET_RAW` and `NET_BIND_SERVICE` capabilities (already in `docker-compose.yml`);
+- a writable `/proc/sys/net`, from the `security_opt` entries `systempaths=unconfined` and `apparmor=unconfined` (already in `docker-compose.yml`). Without the second one, a host with AppArmor (Ubuntu, Debian) refuses every write under `/proc/sys/net`. Read the [security warning](#security-warning) first;
 - a volume at `/var/lib/nos`, for the saved configuration, the log and the router's kernel table numbering, which must survive restarts;
 - a volume at `/run/nos`, shared with any container that runs the `nos` shell. It holds the local sockets and the CA certificates (`ca.crt` for the shell, `rest-ca.crt` for REST clients);
 - the kernel modules `vrf`, `dummy`, `bonding`, `vxlan`, `8021q` and `bridge` on the host;
 - for EVPN with the tunnel address in a routing table, the setting `net.ipv4.udp_l3mdev_accept=1` in the router's network namespace (see [EVPN and VXLAN](evpn-vxlan.md#before-you-start)).
 
 If one of the router's services stops unexpectedly, it is restarted after 1 second, then with a doubling delay up to 30 seconds if it keeps failing. Routes and sessions of the other services are not affected.
+
+### Security warning
+
+The router container is not a security boundary against its own root user. This is open: [issue #1872](https://github.com/nos-n2o/nos/issues/1872).
+
+- With `systempaths=unconfined` and `apparmor=unconfined`, root in the container can probably write host-wide files such as `/proc/sys/kernel/core_pattern` and `/proc/sysrq-trigger`, and so take over the host. This follows from the kernel permission model; it has not been tested.
+- `nos-sshd` runs as root.
+- Writes under `/proc/sys/net` stay in the container's own network namespace. Other global files do not.
+- `apparmor=unconfined` removes every rule of Docker's default AppArmor profile, not only the `/proc/sys` one. The seccomp profile, the capability set and the read-only root filesystem stay.
+- Run the router only on a host you are ready to trust it with.
 
 ### Start-up options
 
