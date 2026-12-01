@@ -1,7 +1,7 @@
 //! One router container, provisioned and observed purely over its REST API.
 
 use std::fmt::Write as _;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, ensure, Context};
 use clap::Parser;
@@ -164,6 +164,15 @@ fn parse(flags: &[String]) -> anyhow::Result<Args> {
         .context("parsing provisioning flags")
 }
 
+/// The timing line of a router start; `rest` and `settled` both count from launch.
+fn ready_line(name: &str, rest: Duration, settled: Duration) -> String {
+    format!(
+        "{name}: REST ready after {:.1} s, logs settled after {:.1} s",
+        rest.as_secs_f64(),
+        settled.saturating_sub(rest).as_secs_f64()
+    )
+}
+
 pub struct Router {
     pub id: Id,
     pub logs: Logs,
@@ -251,9 +260,12 @@ impl Router {
         })
         .await?;
 
+        let launched = Instant::now();
         let router = Self::attach(dock, id).await?;
         router.wait_ready().await?;
+        let rest_ready = launched.elapsed();
         router.logs.settle().await;
+        log(ready_line(id.name, rest_ready, launched.elapsed()));
         Ok(router)
     }
 
@@ -903,6 +915,15 @@ mod tests {
     use nos_proto::{StaticRoute, StaticRoutingInstance};
 
     use super::*;
+
+    #[test]
+    fn ready_line_splits_the_two_waits() {
+        let s = |ms| Duration::from_millis(ms);
+        assert_eq!(
+            ready_line("router-a", s(1500), s(11_600)),
+            "router-a: REST ready after 1.5 s, logs settled after 10.1 s"
+        );
+    }
 
     #[test]
     fn quiet_failure_lists_offsets_and_caps_at_ten() {

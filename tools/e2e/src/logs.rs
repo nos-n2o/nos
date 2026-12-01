@@ -5,7 +5,7 @@
 //! `nos-logd` ring buffer not wrapping. On a dropped stream it reconnects and
 //! re-reads the buffered backlog, de-duplicating by entry.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -84,8 +84,10 @@ impl Logs {
     /// Waits until the backlog has been read (the line count stops growing),
     /// so baselines taken right after attaching aren't racing the first fetch.
     pub async fn settle(&self) {
-        self.quiesce(1, 1, Duration::from_millis(400), Duration::from_secs(60))
-            .await;
+        let (from, cap) = (self.len(), Duration::from_secs(60));
+        if !self.quiesce(1, 1, Duration::from_millis(400), cap).await {
+            self.warn_capped("settle", cap, from);
+        }
     }
 
     /// Returns once the stored line count has been unchanged for 2 consecutive
@@ -94,11 +96,36 @@ impl Logs {
     /// on the cap it warns and returns.
     #[allow(dead_code, reason = "reached via Router::count_fresh (#885-#887)")]
     pub async fn barrier(&self) {
-        if !self
-            .quiesce(0, 2, Duration::from_millis(250), Duration::from_secs(10))
-            .await
-        {
-            crate::router::log("log barrier: store still growing after 10s, continuing");
+        let (from, cap) = (self.len(), Duration::from_secs(10));
+        if !self.quiesce(0, 2, Duration::from_millis(250), cap).await {
+            self.warn_capped("barrier", cap, from);
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.store.lock().unwrap().lines.len()
+    }
+
+    fn warn_capped(&self, wait: &str, cap: Duration, from: usize) {
+        crate::router::log(format!(
+            "log {wait}: cap of {cap:?} reached, continuing; {}",
+            self.added_since(from)
+        ));
+    }
+
+    /// How many lines were added past line `from`, and the most frequent
+    /// `target: message` among them: names what kept a capped wait busy.
+    fn added_since(&self, from: usize) -> String {
+        let st = self.store.lock().unwrap();
+        let added = st.lines.get(from..).unwrap_or_default();
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        for line in added {
+            *counts.entry(target_message(line)).or_default() += 1;
+        }
+        let top = counts.into_iter().max_by_key(|&(what, n)| (n, what));
+        match top {
+            Some((what, n)) => format!("{} lines added, top: {n} x `{what}`", added.len()),
+            None => "0 lines added".to_string(),
         }
     }
 
@@ -109,7 +136,7 @@ impl Logs {
         let mut last = usize::MAX;
         let mut same = 0;
         while tokio::time::Instant::now() < deadline {
-            let now = self.store.lock().unwrap().lines.len();
+            let now = self.len();
             same = if now == last { same + 1 } else { 0 };
             if now > min_lines && same >= stable {
                 return true;
@@ -228,6 +255,16 @@ impl Logs {
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
+    }
+}
+
+/// `target: message` of a [`render`]ed line: level and ` k=v` fields cut off.
+// ponytail: a message that holds a `=` is cut early; it still names the line.
+fn target_message(line: &str) -> &str {
+    let rest = line.split_once(' ').map_or(line, |(_, r)| r);
+    match rest.split_once('=') {
+        Some((head, _)) => head.rsplit_once(' ').map_or(head, |(m, _)| m),
+        None => rest,
     }
 }
 
@@ -388,6 +425,25 @@ mod tests {
         let e = t0.elapsed();
         feeder.abort();
         assert!(e >= Duration::from_secs(10) && e < Duration::from_secs(11));
+    }
+
+    #[tokio::test]
+    async fn added_since_counts_and_names_the_most_frequent_line() {
+        let l = logs_with(&[
+            (1, "old"),
+            (2, "rare"),
+            (3, "chatty peer=a"),
+            (4, "chatty peer=b"),
+        ]);
+        assert_eq!(l.added_since(1), "3 lines added, top: 2 x `t: chatty`");
+        assert_eq!(l.added_since(4), "0 lines added");
+        assert_eq!(l.added_since(9), "0 lines added");
+    }
+
+    #[test]
+    fn target_message_cuts_level_and_fields() {
+        assert_eq!(target_message("Debug a::b: got it x=1 y=2"), "a::b: got it");
+        assert_eq!(target_message("Info a: plain"), "a: plain");
     }
 
     #[test]
