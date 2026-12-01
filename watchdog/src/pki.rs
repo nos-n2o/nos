@@ -93,14 +93,6 @@ struct UserCerts {
     certs: Vec<(Serial, Option<Instant>)>,
 }
 
-impl UserCerts {
-    fn live(&self) -> impl Iterator<Item = (&Serial, Instant)> {
-        self.certs
-            .iter()
-            .filter_map(|(s, st)| st.filter(|_| !s.expired()).map(|st| (s, st)))
-    }
-}
-
 /// Default limit of unexpired IPC certificates per user (`--pki-user-cert-limit`).
 pub const USER_CERT_LIMIT: usize = 1024;
 
@@ -264,7 +256,13 @@ impl Pki {
     pub fn session_live(&self, user: &str, started: Instant) -> bool {
         lock(&self.users)
             .get(user)
-            .is_some_and(|u| u.live().any(|(_, st)| st == started))
+            // `started` first: `expired` reads the clock, and one accounting
+            // task per login polls this (O(n) cheap compares, not clock reads).
+            .is_some_and(|u| {
+                u.certs
+                    .iter()
+                    .any(|(s, st)| *st == Some(started) && !s.expired())
+            })
     }
 
     /// Caps how long renewals may extend one IPC password login.
@@ -279,9 +277,9 @@ impl Pki {
         let max = Duration::from_secs(self.ipc_session_max.load(Ordering::Relaxed));
         let users = lock(&self.users);
         let u = users.get(user)?;
-        u.live()
-            .find(|(s, started)| s.to_string() == serial && started.elapsed() < max)
-            .map(|(_, started)| (started, u.revocations))
+        let (s, started) = u.certs.iter().find(|(s, _)| s.to_string() == serial)?;
+        let started = started.filter(|st| !s.expired() && st.elapsed() < max)?;
+        Some((started, u.revocations))
     }
 
     /// The current IPC CRL, and every change to it from now on.
@@ -590,7 +588,7 @@ mod tests {
     fn issued(pki: &Pki, user: &str) -> bool {
         lock(&pki.users)
             .get(user)
-            .is_some_and(|u| u.live().next().is_some())
+            .is_some_and(|u| u.certs.iter().any(|(s, st)| st.is_some() && !s.expired()))
     }
 
     fn limit_hit(r: io::Result<Vec<u8>>) -> String {
