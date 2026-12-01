@@ -531,7 +531,7 @@ mod tests {
         let l = logs_with(&[]);
         let late = Duration::from_secs(30);
         let feeder = feed(&l, late, Duration::from_millis(100), 1000);
-        let e = settle_time(&l).await - late;
+        let e = settle_time(&l).await.checked_sub(late).unwrap();
         feeder.abort();
         assert!(
             e >= Duration::from_secs(10) && e < Duration::from_secs(11),

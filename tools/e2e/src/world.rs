@@ -1,14 +1,42 @@
 //! The set of running routers plus the docker plumbing phases share.
 
 use std::collections::BTreeMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
+use futures::future::join_all;
 use reqwest::Method;
 
 use crate::consts::*;
 use crate::docker::{image, Dock, ROUTER_MEMORY};
-use crate::router::{log, Id, Router, A, B, BOOT_SETTLE, C, D, E};
+use crate::router::{log, Id, Router, A, B, C, D, E};
+
+/// One router of a `start_many`: who, its seed flags (`None`: the base ones)
+/// and the extra `nos-watchdogd` arguments.
+pub type Start<'a> = (Id, Option<Vec<String>>, &'a [&'a str]);
+
+/// `ids`' names, space separated; an error if two ids name one container
+/// (`C` and `C_IN_AS_B` are both `router-c`).
+fn distinct_names(ids: &[Id]) -> anyhow::Result<String> {
+    let mut names: Vec<&str> = Vec::new();
+    for id in ids {
+        anyhow::ensure!(!names.contains(&id.name), "{} started twice", id.name);
+        names.push(id.name);
+    }
+    Ok(names.join(" "))
+}
+
+/// Hands every success to `keep`, then returns the first error, if any.
+fn keep_all<T>(results: Vec<anyhow::Result<T>>, mut keep: impl FnMut(T)) -> anyhow::Result<()> {
+    let mut first = Ok(());
+    for result in results {
+        match result {
+            Ok(v) => keep(v),
+            Err(e) => first = first.and(Err(e)),
+        }
+    }
+    first
+}
 
 pub struct World {
     pub dock: Dock,
@@ -83,31 +111,52 @@ impl World {
         Ok(())
     }
 
-    /// (Re)starts `id`; see `Router::start`.
+    /// (Re)starts `id`; see `start_many`.
     pub async fn start(
         &mut self,
         id: Id,
         seed_flags: Option<Vec<String>>,
         watchdog_args: &[&str],
     ) -> anyhow::Result<()> {
-        self.start_capped(id, seed_flags, watchdog_args, ROUTER_MEMORY)
-            .await
+        self.start_many(vec![(id, seed_flags, watchdog_args)]).await
     }
 
-    /// `start` with a `memory`-byte cap instead of `ROUTER_MEMORY`, for the
-    /// phase that needs it; it removes the router when it ends.
-    pub async fn start_capped(
+    /// (Re)starts several routers: launched one after the other in the order
+    /// given, then waited for all at once; see `Router::launch` and `ready`.
+    pub async fn start_many(&mut self, routers: Vec<Start<'_>>) -> anyhow::Result<()> {
+        self.start_many_capped(routers, ROUTER_MEMORY).await
+    }
+
+    /// `start_many` with a `memory`-byte cap instead of `ROUTER_MEMORY`, for
+    /// the phase that needs it; it removes the routers when it ends.
+    pub async fn start_many_capped(
         &mut self,
-        id: Id,
-        seed_flags: Option<Vec<String>>,
-        watchdog_args: &[&str],
+        routers: Vec<Start<'_>>,
         memory: i64,
     ) -> anyhow::Result<()> {
+        let ids: Vec<Id> = routers.iter().map(|(id, ..)| *id).collect();
+        let names = distinct_names(&ids)?;
+        let since = Instant::now();
+        // Once: two concurrent callers could both create it.
         self.ensure_network().await?;
-        // Drop the old log follower before its container goes away.
-        self.routers.remove(id.name);
-        let router = Router::start(&self.dock, id, seed_flags, watchdog_args, memory).await?;
-        self.routers.insert(id.name, router);
+        // Every old router goes before the first new one boots.
+        for id in &ids {
+            // Drop the old log follower before its container goes away.
+            self.routers.remove(id.name);
+            self.dock.container_remove(id.name).await;
+        }
+        for (id, seed_flags, watchdog_args) in routers {
+            Router::launch(&self.dock, id, seed_flags, watchdog_args, memory).await?;
+        }
+        // Not `try_join_all`: one failure must not cancel the other waits.
+        let ready = join_all(ids.iter().map(|id| Router::ready(&self.dock, *id))).await;
+        keep_all(ready, |r| {
+            self.routers.insert(r.name(), r);
+        })?;
+        log(format!(
+            "started {names} in {:.1} s",
+            since.elapsed().as_secs_f64()
+        ));
         Ok(())
     }
 
@@ -122,9 +171,7 @@ impl World {
             .exec_root(id.name, &["rm", "-f", crate::consts::REST_CA_PATH])
             .await?;
         self.dock.restart(id.name).await?;
-        let router = Router::attach(&self.dock, id).await?;
-        router.wait_ready().await?;
-        router.logs.settle(BOOT_SETTLE).await;
+        let router = Router::ready(&self.dock, id).await?;
         self.routers.insert(id.name, router);
         Ok(())
     }
@@ -139,8 +186,8 @@ impl World {
 
     /// The two-router BGP topology every scenario starts from.
     pub async fn up(&mut self, watchdog_args: &[&str]) -> anyhow::Result<()> {
-        self.start(A, None, watchdog_args).await?;
-        self.start(B, None, watchdog_args).await
+        self.start_many(vec![(A, None, watchdog_args), (B, None, watchdog_args)])
+            .await
     }
 
     const CONTAINERS: [&'static str; 17] = [
@@ -347,7 +394,30 @@ impl World {
 
 #[cfg(test)]
 mod tests {
-    use super::World;
+    use super::{distinct_names, keep_all, World};
+    use crate::router::{Id, A, B, C};
+
+    #[test]
+    fn distinct_names_refuses_one_container_twice() {
+        assert_eq!(distinct_names(&[A, B]).unwrap(), "router-a router-b");
+        let c_in_as_b = Id { asn: B.asn, ..C };
+        let err = distinct_names(&[C, A, c_in_as_b]).unwrap_err();
+        assert_eq!(err.to_string(), "router-c started twice");
+    }
+
+    #[test]
+    fn keep_all_keeps_every_success_and_the_first_error() {
+        let mut kept = Vec::new();
+        let results = vec![
+            Err(anyhow::anyhow!("first")),
+            Ok(1),
+            Err(anyhow::anyhow!("second")),
+            Ok(2),
+        ];
+        let err = keep_all(results, |v| kept.push(v)).unwrap_err();
+        assert_eq!((kept, err.to_string()), (vec![1, 2], "first".to_string()));
+        assert!(keep_all(vec![Ok(())], drop).is_ok());
+    }
 
     #[test]
     fn failing_container_picks_the_named_router() {

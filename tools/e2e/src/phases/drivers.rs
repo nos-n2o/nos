@@ -487,9 +487,11 @@ pub async fn port_aggregate(w: &mut World) -> anyhow::Result<()> {
 /// withdraws it. Direct veth pairs like `lacp`; no GoBGP (the Type-1/Type-4
 /// advertisement is `evpn-esi`'s).
 pub async fn evpn_esi_auto(w: &mut World) -> anyhow::Result<()> {
-    w.start(A, Some(super::bgp::evpn_flags()), &[DF_WAIT_ARG])
-        .await?;
-    w.start(B, None, &[]).await?;
+    w.start_many(vec![
+        (A, Some(super::bgp::evpn_flags()), &[DF_WAIT_ARG]),
+        (B, None, &[]),
+    ])
+    .await?;
     let (a, b) = (w.a()?, w.b()?);
     w.link_veths().await?;
     let both = [

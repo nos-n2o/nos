@@ -165,7 +165,24 @@ fn parse(flags: &[String]) -> anyhow::Result<Args> {
 }
 
 /// Log-settle cap of a started or restarted router (#1757).
-pub const BOOT_SETTLE: Duration = Duration::from_secs(10);
+const BOOT_SETTLE: Duration = Duration::from_secs(10);
+
+/// Runs `attempt` every 250ms until it succeeds; its last error once `limit`
+/// is over.
+async fn poll<T, E>(
+    limit: Duration,
+    mut attempt: impl AsyncFnMut() -> Result<T, E>,
+) -> Result<T, E> {
+    let deadline = tokio::time::Instant::now() + limit;
+    loop {
+        match attempt().await {
+            Err(_) if tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            done => return done,
+        }
+    }
+}
 
 /// The timing line of a router start; `rest` and `settled` both count from launch.
 fn ready_line(name: &str, rest: Duration, settled: Duration) -> String {
@@ -203,29 +220,28 @@ impl Router {
     /// `nos-watchdogd` publishes `rest-ca.crt` as it starts; a container that
     /// was only just started may not have it yet.
     async fn fetch_rest_ca(dock: &Dock, container: &str) -> anyhow::Result<Vec<u8>> {
-        for _ in 0..60 {
-            if let Ok((0, pem)) = dock.exec(container, &["cat", REST_CA_PATH]).await
-                && pem.contains("BEGIN CERTIFICATE")
-            {
-                return Ok(pem.into_bytes());
+        poll(Duration::from_secs(60), async || {
+            match dock.exec(container, &["cat", REST_CA_PATH]).await {
+                Ok((0, pem)) if pem.contains("BEGIN CERTIFICATE") => Ok(pem.into_bytes()),
+                _ => Err(()),
             }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-        bail!("{container}: {REST_CA_PATH} never appeared")
+        })
+        .await
+        .map_err(|()| anyhow::anyhow!("{container}: {REST_CA_PATH} never appeared"))
     }
 
     /// Starts `id`'s container from a *seeded* config — `seed_flags` plus the
     /// `rest-api` pin, written to `/var/lib/nos/configd/config.yaml` before boot,
-    /// because REST only exists once the config pins it — and waits until the
-    /// API answers. `watchdog_args` go straight to `nos-watchdogd`; `memory` is
-    /// the container's cap.
-    pub async fn start(
+    /// because REST only exists once the config pins it. It does not wait: see
+    /// [`Router::ready`]. `watchdog_args` go straight to `nos-watchdogd`;
+    /// `memory` is the container's cap.
+    pub async fn launch(
         dock: &Dock,
         id: Id,
         seed_flags: Option<Vec<String>>,
         watchdog_args: &[&str],
         memory: i64,
-    ) -> anyhow::Result<Self> {
+    ) -> anyhow::Result<()> {
         let mut flags = seed_flags.unwrap_or_else(|| id.base_flags());
         flags.extend(strings(&[
             "--user",
@@ -261,33 +277,38 @@ impl Router {
             seed: Some(("configd/config.yaml", yaml.into_bytes())),
             memory,
         })
-        .await?;
+        .await
+    }
 
-        let launched = Instant::now();
+    /// Attaches to a router that was just launched or rebooted and waits until
+    /// its REST API answers and its boot log is read.
+    pub async fn ready(dock: &Dock, id: Id) -> anyhow::Result<Self> {
+        let since = Instant::now();
         let router = Self::attach(dock, id).await?;
         router.wait_ready().await?;
-        let rest_ready = launched.elapsed();
+        let rest = since.elapsed();
         router.logs.settle(BOOT_SETTLE).await;
-        log(ready_line(id.name, rest_ready, launched.elapsed()));
+        log(ready_line(id.name, rest, since.elapsed()));
         Ok(router)
     }
 
-    pub async fn wait_ready(&self) -> anyhow::Result<()> {
+    async fn wait_ready(&self) -> anyhow::Result<()> {
         log(format!("waiting for {}'s REST API", self.name()));
-        let mut last = String::new();
-        for _ in 0..120 {
-            last = match self.rest(Method::GET, "/v1/config", None).await {
-                Ok((200, _)) => return Ok(()),
-                Ok((status, body)) => format!("status {status}: {body}"),
-                Err(e) => format!("{e:#}"),
-            };
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-        bail!(
-            "{}: REST API never came up on {}: last error: {last}",
-            self.name(),
-            self.rest.base()
-        )
+        poll(Duration::from_secs(120), async || {
+            match self.rest(Method::GET, "/v1/config", None).await {
+                Ok((200, _)) => Ok(()),
+                Ok((status, body)) => Err(format!("status {status}: {body}")),
+                Err(e) => Err(format!("{e:#}")),
+            }
+        })
+        .await
+        .map_err(|last| {
+            anyhow::anyhow!(
+                "{}: REST API never came up on {}: last error: {last}",
+                self.name(),
+                self.rest.base()
+            )
+        })
     }
 
     /// One HTTPS call presenting the harness's own client certificate;
@@ -918,6 +939,38 @@ mod tests {
     use nos_proto::{StaticRoute, StaticRoutingInstance};
 
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn poll_retries_every_250ms_until_success() {
+        let t0 = tokio::time::Instant::now();
+        let mut tries = 0;
+        let got = poll(Duration::from_secs(60), async || {
+            tries += 1;
+            if tries < 4 {
+                Err(tries)
+            } else {
+                Ok("up")
+            }
+        })
+        .await;
+        assert_eq!(got, Ok("up"));
+        assert_eq!(t0.elapsed(), Duration::from_millis(750));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn poll_returns_the_last_error_at_the_deadline() {
+        let t0 = tokio::time::Instant::now();
+        let mut tries = 0u32;
+        // A slow attempt counts against the limit: time, not a try count.
+        let got: Result<(), u32> = poll(Duration::from_secs(5), async || {
+            tries += 1;
+            tokio::time::sleep(Duration::from_millis(750)).await;
+            Err(tries)
+        })
+        .await;
+        assert_eq!(got, Err(6));
+        assert_eq!(t0.elapsed(), Duration::from_millis(5750));
+    }
 
     #[test]
     fn ready_line_splits_the_two_waits() {
