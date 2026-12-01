@@ -3,8 +3,9 @@
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use anyhow::{bail, Context};
+use anyhow::{bail, ensure, Context};
 use clap::Parser;
+use nos_proto::config_path::{field_segment, key_field};
 use nos_proto::{BroadcastDomainOp, Config, ConfigOp, InterfaceOp, SubinterfaceOp};
 use nos_provision::{apply_bfd, build_ops, Args};
 use reqwest::Method;
@@ -204,12 +205,14 @@ impl Router {
     /// Starts `id`'s container from a *seeded* config — `seed_flags` plus the
     /// `rest-api` pin, written to `/var/lib/nos/configd/config.yaml` before boot,
     /// because REST only exists once the config pins it — and waits until the
-    /// API answers. `watchdog_args` go straight to `nos-watchdogd`.
+    /// API answers. `watchdog_args` go straight to `nos-watchdogd`; `memory` is
+    /// the container's cap.
     pub async fn start(
         dock: &Dock,
         id: Id,
         seed_flags: Option<Vec<String>>,
         watchdog_args: &[&str],
+        memory: i64,
     ) -> anyhow::Result<Self> {
         let mut flags = seed_flags.unwrap_or_else(|| id.base_flags());
         flags.extend(strings(&[
@@ -244,6 +247,7 @@ impl Router {
             ip: id.ip.s(),
             cmd,
             seed: Some(("configd/config.yaml", yaml.into_bytes())),
+            memory,
         })
         .await?;
 
@@ -810,18 +814,22 @@ fn quiet_failure(
     s
 }
 
-/// Largest body one batched `PUT` sends: under `nos-restd`'s 2 MiB default
-/// body limit of 2 MiB (#754), with slack.
+/// Largest body one batched `PUT` sends: under `nos-restd`'s default body
+/// limit of 2 MiB (#754), with slack.
 const PUT_LIMIT: usize = 2_000_000;
 /// A list bigger than this is PUT on its own, apart from its parent.
 const SPLIT_ABOVE: usize = 64 * 1024;
+/// Most elements a list over the limit may have to get one `PUT` each: every
+/// request rebuilds the whole transaction (#1747).
+const MAX_ELEMENT_PUTS: usize = 1000;
 
 /// The `PUT`s (path, body) that set `value` at `path` with no body over
 /// `limit`, in the order to send them. A list `PUT` replaces the list, so a
 /// list is only split from its *parent* (one request per big list, or per
-/// keyed element when the list itself is too big), never into chunks of one
-/// list: a list that cannot fit in `limit` must be spread over several lists
-/// by the caller (e.g. several static routing instances).
+/// keyed element when a list of at most `MAX_ELEMENT_PUTS` is itself too big),
+/// never into chunks of one list: a longer list that cannot fit in `limit`
+/// must be spread over several lists by the caller (e.g. several static
+/// routing instances). What cannot be split is an error that names its path.
 fn plan_puts(
     path: &[String],
     value: Value,
@@ -833,6 +841,7 @@ fn plan_puts(
         out.push((path.to_vec(), value));
         return Ok(());
     }
+    let at = format!("/{}", path.join("/"));
     match value {
         Value::Object(mut map) => {
             let big: Vec<String> = map
@@ -840,6 +849,11 @@ fn plan_puts(
                 .filter(|(_, v)| v.is_array() && size(v) > SPLIT_ABOVE)
                 .map(|(k, _)| k.clone())
                 .collect();
+            // Without this the recursion below gets the same value again.
+            ensure!(
+                !big.is_empty(),
+                "{at}: an object over the body limit with no list to split"
+            );
             let stripped: Vec<_> = big
                 .iter()
                 .map(|k| (k.clone(), map.insert(k.clone(), Value::Array(vec![]))))
@@ -847,30 +861,47 @@ fn plan_puts(
             plan_puts(path, Value::Object(map), limit, out)?;
             for (field, items) in stripped {
                 let mut p = path.to_vec();
-                p.push(nos_proto::config_path::field_segment(&field, true));
+                p.push(field_segment(&field, true));
                 plan_puts(&p, items.unwrap_or_default(), limit, out)?;
             }
             Ok(())
         }
         // A list too big for one request: one request per keyed element.
         Value::Array(items) => {
+            ensure!(
+                items.len() <= MAX_ELEMENT_PUTS,
+                "{at}: a list of {} elements is over the body limit: split it over several lists",
+                items.len()
+            );
             for item in items {
-                let key = item["name"]
-                    .as_str()
-                    .context("a list over the body limit needs elements with a `name` key")?
-                    .to_string();
+                let key = element_key(&item).with_context(|| {
+                    format!("{at}: a list over the body limit needs keyed elements")
+                })?;
                 let mut p = path.to_vec();
                 p.push(key);
                 plan_puts(&p, item, limit, out)?;
             }
             Ok(())
         }
-        other => bail!("a {other} value over the body limit cannot be split"),
+        // The value itself is not printed: it is huge, and may be a secret.
+        _ => bail!("{at}: a scalar over the body limit cannot be split"),
+    }
+}
+
+/// The URL segment of a list element: the value of its schema key field.
+fn element_key(item: &Value) -> Option<String> {
+    let map = item.as_object()?;
+    match &map[key_field(map.keys().map(String::as_str))?] {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use nos_proto::{StaticRoute, StaticRoutingInstance};
+
     use super::*;
 
     #[test]
@@ -915,7 +946,84 @@ mod tests {
         // One list over the limit cannot be chunked: it is an error, not a
         // silent truncation.
         let cfg = serde_json::json!({"routes": routes(4000)});
-        assert!(plan_puts(&[], cfg, 100_000, &mut Vec::new()).is_err());
+        let err = plan_err(&[], cfg, 100_000);
+        assert!(err.starts_with("/route: a list of 4000 elements"), "{err}");
+    }
+
+    fn plan_err(path: &[&str], value: Value, limit: usize) -> String {
+        let err = plan_puts(&strings(path), value, limit, &mut Vec::new()).unwrap_err();
+        format!("{err:#}")
+    }
+
+    #[test]
+    fn a_big_list_is_put_per_element_by_its_schema_key_up_to_the_cap() {
+        let at = ["static-routing-instance", "a", "route"];
+        let mut out = Vec::new();
+        plan_puts(&strings(&at), routes(1000).into(), 100, &mut out).unwrap();
+        assert_eq!(out.len(), 1000);
+        assert_eq!(
+            out[999].0,
+            ["static-routing-instance", "a", "route", "10.3.231.0/24"]
+        );
+
+        let err = plan_err(&at, routes(1001).into(), 100);
+        assert!(
+            err.starts_with("/static-routing-instance/a/route: a list of 1001 elements"),
+            "{err}"
+        );
+
+        // A numeric key.
+        let list = serde_json::json!([{"tag": 7}, {"tag": 8}]);
+        let mut out = Vec::new();
+        plan_puts(&strings(&["member"]), list, 12, &mut out).unwrap();
+        let paths: Vec<_> = out.iter().map(|(p, _)| p.join("/")).collect();
+        assert_eq!(paths, ["member/7", "member/8"]);
+    }
+
+    #[test]
+    fn what_cannot_be_split_is_an_error_that_names_the_path() {
+        let long = "x".repeat(100);
+        // No key field, a key that is no string or number, not an object.
+        for list in [
+            serde_json::json!([{"color": long}]),
+            serde_json::json!([{"name": null, "color": long}]),
+            serde_json::json!([long]),
+        ] {
+            let err = plan_err(&["a", "b"], list, 50);
+            assert!(
+                err.starts_with("/a/b: a list over the body limit needs keyed"),
+                "{err}"
+            );
+        }
+
+        let err = plan_err(&["a", "b"], Value::from(long.clone()), 50);
+        assert_eq!(err, "/a/b: a scalar over the body limit cannot be split");
+
+        // No list to split off: an error, not the same call without end.
+        let err = plan_err(&["a"], serde_json::json!({"b": long, "c": [1]}), 50);
+        assert!(err.starts_with("/a: an object over"), "{err}");
+        // The same once the big lists are gone.
+        let cfg = serde_json::json!({"b": "x".repeat(70_000), "c": routes(4000)});
+        let err = plan_err(&[], cfg, 50_000);
+        assert!(err.starts_with("/: an object over"), "{err}");
+    }
+
+    /// A chunked phase's static routing instance must fit one `PUT` with every
+    /// member serialized, defaults included (#1747): a larger `StaticRoute`
+    /// needs a smaller `CHUNKED_PER_TABLE`.
+    #[test]
+    fn a_chunked_static_routing_instance_fits_one_put() {
+        let route = StaticRoute {
+            subnet: "100.100.100.100/32".parse().unwrap(),
+            gateway: "198.198.198.198".parse().unwrap(),
+            ..Default::default()
+        };
+        let instance = StaticRoutingInstance {
+            name: "sri-vpn-chunked1".to_string(),
+            routes: vec![route; CHUNKED_PER_TABLE as usize],
+        };
+        let len = serde_json::to_string(&instance).unwrap().len();
+        assert!(len <= PUT_LIMIT, "{len}");
     }
 
     /// The seed a router boots from: parses, builds, applies, pins REST on

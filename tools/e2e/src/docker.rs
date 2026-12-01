@@ -39,6 +39,10 @@ fn image_from(v: Option<String>) -> String {
 /// message the phases assert on and silences that noise.
 const RUST_LOG: &str = "debug,mio=info,hyper=info,hyper_util=info,h2=info,rtnetlink=info,netlink_proto=info,netlink_sys=info,tokio_util=info,tower_http=info,reqwest=info";
 
+/// Memory cap of a router container: a hard cap keeps a runaway daemon from
+/// taking down the host instead of just its own container.
+pub const ROUTER_MEMORY: i64 = 2 << 30;
+
 /// Everything `Dock::start` needs to launch one router container.
 pub struct ContainerSpec<'a> {
     pub name: &'a str,
@@ -48,6 +52,9 @@ pub struct ContainerSpec<'a> {
     pub cmd: Vec<String>,
     /// `(path inside /var/lib/nos, contents)`, uploaded before the container starts.
     pub seed: Option<(&'a str, Vec<u8>)>,
+    /// Memory cap in bytes, no swap on top. Set at creation only, and every
+    /// start creates a new container, so a cap never carries over to a later one.
+    pub memory: i64,
 }
 
 pub struct Dock {
@@ -305,10 +312,8 @@ impl Dock {
                         .map(String::from)
                         .to_vec(),
                 ),
-                // A hard cap keeps a runaway daemon from taking down the host
-                // instead of just its own container.
-                memory: Some(2 << 30),
-                memory_swap: Some(2 << 30),
+                memory: Some(spec.memory),
+                memory_swap: Some(spec.memory),
                 // Mirrors docker-compose.yml: read-only rootfs, writable /tmp and
                 // /run/nos-users (the NSS passwd file nos-configd writes, #999), /run/nos-sshd (nos-sshd's sshd_config, #995);
                 // no `no-new-privileges` (it ignores file capabilities, the
