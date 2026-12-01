@@ -33,6 +33,7 @@ Audit of every flag and environment variable of every binary the `Dockerfile` sh
 | `nos-ribd` | `--test-ilm` (hidden, repeatable) | e2e `mpls-ilm` |
 | `nos-ribd` | `--inline-multipath` (hidden; SIGUSR1 turns nexthop groups back on) | e2e `ecmp-nexthop-groups` |
 | `nos-acld` | `--flowspec-file` (hidden) | e2e: every router starts with it; the `acl` phase writes the file |
+| `nos-bfdd` | `--unsolicited-age-secs` (hidden, minimum 1; unset: 60 s) | e2e `bfd-unsolicited` |
 | `nos-ospfd`, `nos-ospfv3d` | `--lsa-age-multiplier` | e2e `ospf-aging` |
 | `nos-ospfd`, `nos-ospfv3d` | `--dbd-fault`, `--push-chunk` (hidden) | e2e `ospf-dbd-pagination`, `ospf-push-chunked`, `ospfv3-mtu-pagination` |
 | `nos-ospfv3d` | `--originate-lsinfinity`, `--router-lsa-max-links` (hidden) | e2e `ospfv3-lsinfinity*`, `ospfv3-router-lsa-split` |

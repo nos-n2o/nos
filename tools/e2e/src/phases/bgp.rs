@@ -4903,8 +4903,7 @@ pub async fn vpn_add_path(w: &mut World) -> anyhow::Result<()> {
         .replace("@IP_A@", IP_A.s())
         .replace("@IP_G@", IP_G.s())
         .replace("@ASN@", &ASN_G.to_string())
-        .replace("@RID@", RID_G)
-        .replace("@WITHDRAW_AFTER@", "150");
+        .replace("@RID@", RID_G);
     w.dock
         .start_plain(
             "router-g",
@@ -4975,16 +4974,18 @@ pub async fn vpn_add_path(w: &mut World) -> anyhow::Result<()> {
     log("withdrawing path 2 drops its copy and its import only");
     let red_gone = format!("vpn route unimported table={VPN_TABLE}");
     let red_before = a.count_fresh(&red_gone).await;
-    // The speaker withdraws 150 s after its session came up, past the send half.
-    a.wait_new(
-        &format!(
-            "vpn route withdrawn peer={IP_G} family=vpnv4 rd=65001:1 prefix=10.10.0.0/24 path_id=2"
-        ),
-        0,
-        150,
-    )
-    .await?;
-    a.wait("vpn route unimported table=vrf-blue").await?;
+    let blue_gone = "vpn route unimported table=vrf-blue";
+    let blue_before = a.count_fresh(blue_gone).await;
+    let withdrawn = format!(
+        "vpn route withdrawn peer={IP_G} family=vpnv4 rd=65001:1 prefix=10.10.0.0/24 path_id=2"
+    );
+    anyhow::ensure!(
+        a.count(&withdrawn) == 0,
+        "path 2 withdrawn before the release"
+    );
+    release_withdraw(w).await?;
+    a.wait_new(&withdrawn, 0, 10).await?;
+    a.wait_new(blue_gone, blue_before, 10).await?;
     a.assert_quiet(&red_gone, red_before, 5).await?;
     Ok(())
 }
@@ -5094,6 +5095,16 @@ pub async fn evpn_mcast_nlri(w: &mut World) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Releases an add-path speaker's withdraw: SIGUSR1 to `router-g`'s PID 1 (#1755).
+async fn release_withdraw(w: &World) -> anyhow::Result<()> {
+    let (code, out) = w
+        .dock
+        .exec_root("router-g", &["sh", "-c", "kill -USR1 1"])
+        .await?;
+    anyhow::ensure!(code == 0, "signalling router-g: exit {code}: {out}");
+    Ok(())
+}
+
 /// `vpn-add-path`, send half (#1134): router-b (`vpn`, `rtc`, `add-path
 /// receive`, `vrf-red` importing RT 65000:1 and `vrf-blue` RT 65000:2) peers
 /// router-a, which holds the scripted speaker's two copies of one key. It
@@ -5195,8 +5206,8 @@ async fn vpn_add_path_send(w: &mut World) -> anyhow::Result<()> {
 /// `65001:5`): path 1 under RT `65000:1`, path 2 under RT `65000:2`, with one
 /// VPNv4 route covering the destination under both. `vrf-red` imports the
 /// first and `vrf-blue` the second, so each validates and shows its own copy
-/// (with its path id); the script later withdraws path 1 and the other copy
-/// stays.
+/// (with its path id); after the send half the phase signals the script, which
+/// withdraws path 1, and the other copy stays.
 pub async fn flowspec_vpn_add_path(w: &mut World) -> anyhow::Result<()> {
     let mut flags = vpn_flags("65000:1");
     flags.extend(strings(&["--vpn-flowspec", "--add-path", "both"]));
@@ -5225,8 +5236,7 @@ pub async fn flowspec_vpn_add_path(w: &mut World) -> anyhow::Result<()> {
         .replace("@IP_A@", IP_A.s())
         .replace("@IP_G@", IP_G.s())
         .replace("@ASN@", &ASN_G.to_string())
-        .replace("@RID@", RID_G)
-        .replace("@WITHDRAW_AFTER@", "200");
+        .replace("@RID@", RID_G);
     w.dock
         .start_plain(
             "router-g",
@@ -5276,14 +5286,15 @@ pub async fn flowspec_vpn_add_path(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
 
     log("withdrawing path 1 leaves path 2");
-    a.wait_new(
-        &format!(
-            "flowspec route withdrawn peer={IP_G} family=vpnv4-flowspec rd=65001:5 .*path_id=1"
-        ),
-        0,
-        240,
-    )
-    .await?;
+    let withdrawn = format!(
+        "flowspec route withdrawn peer={IP_G} family=vpnv4-flowspec rd=65001:5 .*path_id=1"
+    );
+    anyhow::ensure!(
+        a.count_fresh(&withdrawn).await == 0,
+        "path 1 withdrawn before the release"
+    );
+    release_withdraw(w).await?;
+    a.wait_new(&withdrawn, 0, 10).await?;
     let body = a
         .rest_expect(
             Method::GET,
@@ -10266,15 +10277,26 @@ async fn symmetric_irb(w: &World, flags_a: &[String], flags_b: &[String]) -> any
 /// (VNI `L3_VNI`, its gateway on eth1); the others get a `loopback-<table>`
 /// for their statics' gateway. A static routing instance is one list of at
 /// most `CHUNKED_PER_TABLE` routes, and a table references one instance.
-const CHUNKED_TABLES: [(&str, u32); 3] = [(L3_TABLE, L3_VNI), ("tenant2", 5001), ("tenant3", 5002)];
-const CHUNKED_PER_TABLE: u32 = 25_000;
-/// Extra export RTs on router-b's `L3_TABLE` (`65000:9000` + i, imported by
-/// nothing): each adds ~8 encoded bytes to every route it originates, so its
-/// 25 000 routes weigh ~7.5 MiB, past the 4 MiB `EVPN_PUSH_BYTES`, and its
-/// `nos-ribd`'s `RedistributeEvpnPrefixes` `Full` is chunked (#725). A table
+const CHUNKED_TABLES: [(&str, u32); 6] = [
+    (L3_TABLE, L3_VNI),
+    ("tenant2", 5001),
+    ("tenant3", 5002),
+    ("tenant4", 5003),
+    ("tenant5", 5004),
+    ("tenant6", 5005),
+];
+/// Extra export RTs on the table whose `Full` `evpn-l3-chunked` (router-b's
+/// `L3_TABLE`) and `vpn-export-chunked` (router-a's `VPN_TABLE`) restart:
+/// `65000:9000` + i, imported by nothing. Each adds ~8 encoded bytes to every
+/// route originated, so `CHUNKED_PER_TABLE` routes weigh ~7 MB, past the 4 MiB
+/// `EVPN_PUSH_BYTES`, and that `nos-ribd`'s `Full` is chunked (#725). A table
 /// cannot simply hold more statics: one static routing instance is one list,
 /// and a list must fit one 2 MiB REST `PUT`.
-const CHUNKED_EXTRA_RTS: u32 = 32;
+const CHUNKED_EXTRA_RTS: u32 = 64;
+/// `evpn-l3-chunked`'s memory cap per router, instead of `ROUTER_MEMORY`: six
+/// tables are six `nos-ribd`, each with the whole config and, on router-a, the
+/// whole EVPN set (peaks about 2.8 GB on router-a, 2.2 GB on router-b).
+const CHUNKED_MEMORY: i64 = 4 << 30;
 
 /// Lines of `name`'s container stdout (ANSI colors stripped) matching the BRE
 /// `pattern`: the lossless counterpart of `Router::count`, for a pattern that
@@ -10290,7 +10312,8 @@ async fn stdout_count(w: &World, name: &str, pattern: &str) -> anyhow::Result<us
         .count())
 }
 
-/// The i-th `evpn-l3-chunked` prefix of table `t`: `100.64.0.0 + t * 25000 + i`.
+/// The i-th chunked-phase prefix of table `t`:
+/// `100.64.0.0 + t * CHUNKED_PER_TABLE + i`.
 fn chunked_prefix(t: usize, i: u32) -> nos_proto::IpNet {
     let n = u32::try_from(t).unwrap_or(0) * CHUNKED_PER_TABLE + i;
     let addr = std::net::Ipv4Addr::from(u32::from(std::net::Ipv4Addr::new(100, 64, 0, 0)) + n);
@@ -10353,19 +10376,20 @@ fn chunked_table_flags(id: Id, table: &str, vni: u32) -> Vec<String> {
 /// `evpn-l3-chunked` (#721): a Type-5 `Full` larger
 /// than `EVPN_PUSH_BYTES` (4 MiB) crosses `nos-bgpd` -> `nos-ribd` as
 /// `FullPart`s and is applied once. Router-b originates 75 000 static /32s
-/// (~60 B each as an `EvpnRoute`, a little over 4 MiB) spread over three
-/// IP-VRFs, 25 000 per static routing instance, provisioned through
+/// (~60 B each as an `EvpnRoute`, a little over 4 MiB) spread over six
+/// IP-VRFs, 12 500 per static routing instance, provisioned through
 /// `Router::edit`'s batched subsection PUTs in one commit; a session clear
 /// then overflows router-b's outbox for sure, which must coalesce, not
 /// cease (#764). Router-a's bgpd learns them all
-/// while router-a has no IP-VRF; then router-a's three tables are created and
+/// while router-a has no IP-VRF; then router-a's six tables are created and
 /// each new `nos-ribd` gets one chunked `Full` from bgpd, which it must
 /// assemble and apply once. There is no budget knob (the watchdog clears its
 /// children's environment), so only real volume works. Last, the origination
 /// direction (#725): router-b's tenant routes carry `CHUNKED_EXTRA_RTS` more
 /// RTs, so a restart of its `nos-ribd` sends a chunked
 /// `RedistributeEvpnPrefixes` `Full`, which router-b's bgpd assembles with
-/// nothing withdrawn on router-a.
+/// nothing withdrawn on router-a. Both routers run under `CHUNKED_MEMORY` and
+/// are removed at the end.
 ///
 /// Why the order: the same routes arriving as individual `Add`s are applied
 /// one by one, each rebuilding and reconciling the whole table
@@ -10377,8 +10401,10 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
         f.extend(strings(&["--peer-group", "pg-evpn", "--evpn"]));
         f
     };
-    w.start(A, Some(base(A)), &[]).await?;
-    w.start(B, Some(base(B)), &[]).await?;
+    w.start_capped(A, Some(base(A)), &[], CHUNKED_MEMORY)
+        .await?;
+    w.start_capped(B, Some(base(B)), &[], CHUNKED_MEMORY)
+        .await?;
     let (a, b) = (w.a()?, w.b()?);
     a.established().await?;
     b.established().await?;
@@ -10493,7 +10519,8 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
     b.assert_quiet(flaps, flaps_b, 1).await?;
 
     // The deterministic overflow: on re-establishment `announce_evpn_to` sends
-    // all 75 003 routes from the FSM task itself, which cannot drain the queue
+    // all 75 006 routes (the statics, 5 loopback subnets and eth1's) from the
+    // FSM task itself, which cannot drain the queue
     // meanwhile, so the outbox must coalesce; before #764 it ceased the
     // session, and the next establishment overflowed again, forever.
     log("router-b clears its session: the initial EVPN dump overflows the outbox");
@@ -10522,7 +10549,7 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
     a.assert_quiet(flaps, flaps_a, 5).await?;
     b.assert_quiet(flaps, flaps_b, 1).await?;
 
-    log("router-a gets its three IP-VRFs: each nos-ribd must assemble one chunked Full");
+    log("router-a gets its six IP-VRFs: each nos-ribd must assemble one chunked Full");
     let assembled = |t: &str| {
         format!("assembled chunked evpn route snapshot table={t} routes=7[0-9][0-9][0-9][0-9] parts=[2-9]")
     };
@@ -10571,6 +10598,8 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
         "router-a installed all tables {}s after creating them",
         applied.elapsed().as_secs()
     ));
+    // Router-a is the heavy side: six `nos-ribd`s, each with the full set.
+    let _ = crate::logd_mem::sample(&*w, a, "installed").await;
     a.assert_quiet("removed route", removed, 3).await?;
     if !tenant_has_evpn(a, &lasts[0].to_string()).await? {
         bail!(
@@ -10586,7 +10615,7 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
     // and apply it once: the same set, so router-a withdraws nothing.
     log("router-b restarts its tenant nos-ribd: its Type-5 Full reaches bgpd chunked");
     let originated = format!(
-        "assembled chunked evpn route snapshot source=table:{L3_TABLE} routes=250[0-9][0-9] parts=[2-9]"
+        "assembled chunked evpn route snapshot source=table:{L3_TABLE} routes=125[0-9][0-9] parts=[2-9]"
     );
     let (orig_base, removed) = (b.count(&originated), a.count("removed route"));
     let withdrawn = a.count("evpn route withdrawn");
@@ -10604,6 +10633,10 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
             lasts[0]
         );
     }
+    // No router with the raised cap outlives the phase. A failed run keeps
+    // them for their logs: the next `start` replaces them.
+    w.remove(A).await;
+    w.remove(B).await;
     Ok(())
 }
 
@@ -10621,11 +10654,13 @@ async fn gobgp_vpnv4_count(w: &World) -> anyhow::Result<usize> {
 /// `EVPN_PUSH_BYTES` (4 MiB) crosses `nos-ribd` -> `nos-bgpd` as
 /// `FullPart`s and is applied once. Router-a's `VPN_TABLE` gets
 /// `CHUNKED_PER_TABLE` static /32s and `CHUNKED_EXTRA_RTS` more export RTs
-/// (~320 encoded bytes per `VpnPrefix`, ~8 MiB), exported to GoBGP over
-/// VPNv4. Killing only that table's `nos-ribd` makes the new one send the
-/// whole set as one `Full`, which bgpd must assemble; the set is unchanged,
-/// so GoBGP loses nothing. No budget knob reaches a supervised `nos-ribd`
-/// (the watchdog clears its children's environment): only real volume works.
+/// (~540 encoded bytes per `VpnPrefix`, ~6.7 MB), and a second VRF
+/// `vrf-red2` (export only, no extra RT) as many statics again, all exported
+/// to GoBGP over VPNv4. Killing only `VPN_TABLE`'s `nos-ribd` makes the new
+/// one send that table's set as one `Full`, which bgpd must assemble; the set
+/// is unchanged, so GoBGP loses nothing of either VRF. No budget knob reaches
+/// a supervised `nos-ribd` (the watchdog clears its children's environment):
+/// only real volume works.
 pub async fn vpn_export_chunked(w: &mut World) -> anyhow::Result<()> {
     gobgp_speaker(w, vpn_flags("65000:1"), &["l3vpn-ipv4-unicast"], &[]).await?;
     mpls_ready(w, &["router-a"]).await?;
@@ -10635,8 +10670,9 @@ pub async fn vpn_export_chunked(w: &mut World) -> anyhow::Result<()> {
     ))
     .await?;
     let n = CHUNKED_PER_TABLE as usize;
+    let (table2, rd2) = ("vrf-red2", "65000:101");
     log(format!(
-        "router-a exports {n} static /32s from {VPN_TABLE} with {} export RTs",
+        "router-a exports {n} static /32s from {VPN_TABLE} with {} export RTs, {n} from {table2}",
         CHUNKED_EXTRA_RTS + 1
     ));
     let started = std::time::Instant::now();
@@ -10646,36 +10682,55 @@ pub async fn vpn_export_chunked(w: &mut World) -> anyhow::Result<()> {
             .iter_mut()
             .find(|t| t.name == VPN_TABLE)
             .context("router-a has no vpn table")?;
+        // `vrf-red`'s `vpn` before the extra RTs, export only, with its own
+        // RD and an allocated label.
+        let vpn2 = nos_proto::RoutingTableVpn {
+            rd: Some(rd2.to_string()),
+            route_targets_import: Vec::new(),
+            label: None,
+            ..red.vpn.clone()
+        };
         red.vpn
             .route_targets_export
             .extend((0..CHUNKED_EXTRA_RTS).map(|i| format!("65000:{}", 9000 + i)));
-        let instance = "sri-vpn-chunked".to_string();
-        // `loopback-<table>` is enslaved to the table's VRF by name; its
-        // subnet makes the statics' gateway on-link.
-        let lo = format!("loopback-{VPN_TABLE}");
         let mut ops = vec![
-            ConfigOp::Interface(InterfaceOp::Ensure { name: lo.clone() }),
-            ConfigOp::Interface(InterfaceOp::AddAddress {
-                name: lo,
-                address: "198.19.0.1/24".parse()?,
-                label: None,
+            ConfigOp::RoutingTable(RoutingTableOp::Ensure {
+                name: table2.to_string(),
             }),
-            ConfigOp::StaticRoutingInstance(StaticRoutingInstanceOp::Ensure {
-                name: instance.clone(),
-            }),
-            ConfigOp::RoutingTable(RoutingTableOp::SetStaticRoutingInstance {
-                name: VPN_TABLE.to_string(),
-                static_routing_instance: instance.clone(),
+            ConfigOp::RoutingTable(RoutingTableOp::SetVpn {
+                name: table2.to_string(),
+                vpn: vpn2,
             }),
         ];
-        let gateway: std::net::IpAddr = "198.19.0.2".parse()?;
-        ops.extend((0..CHUNKED_PER_TABLE).map(|i| {
-            ConfigOp::StaticRoute(StaticRouteOp::Set {
-                instance: instance.clone(),
-                subnet: chunked_prefix(0, i),
-                gateway,
-            })
-        }));
+        for (t, table) in [VPN_TABLE, table2].into_iter().enumerate() {
+            let instance = format!("sri-vpn-chunked{t}");
+            // `loopback-<table>` is enslaved to the table's VRF by name; its
+            // subnet makes the statics' gateway on-link.
+            let lo = format!("loopback-{table}");
+            ops.extend([
+                ConfigOp::Interface(InterfaceOp::Ensure { name: lo.clone() }),
+                ConfigOp::Interface(InterfaceOp::AddAddress {
+                    name: lo,
+                    address: format!("198.19.{t}.1/24").parse()?,
+                    label: None,
+                }),
+                ConfigOp::StaticRoutingInstance(StaticRoutingInstanceOp::Ensure {
+                    name: instance.clone(),
+                }),
+                ConfigOp::RoutingTable(RoutingTableOp::SetStaticRoutingInstance {
+                    name: table.to_string(),
+                    static_routing_instance: instance.clone(),
+                }),
+            ]);
+            let gateway: std::net::IpAddr = format!("198.19.{t}.2").parse()?;
+            ops.extend((0..CHUNKED_PER_TABLE).map(|i| {
+                ConfigOp::StaticRoute(StaticRouteOp::Set {
+                    instance: instance.clone(),
+                    subnet: chunked_prefix(t, i),
+                    gateway,
+                })
+            }));
+        }
         for op in ops {
             op.apply(config).map_err(|e| anyhow::anyhow!("{e}"))?;
         }
@@ -10684,9 +10739,9 @@ pub async fn vpn_export_chunked(w: &mut World) -> anyhow::Result<()> {
     .await?;
     // Counted on GoBGP: 25 000 `vpn route advertised` lines overrun the
     // harness's log follower.
-    // n statics + the loopback's connected 198.19.0.0/24 (`rib::vpn::originated`
+    // Per VRF, n statics + the loopback's connected /24 (`rib::vpn::originated`
     // exports every non-Vpn/Evpn best route) (#1501).
-    let want = n + 1;
+    let want = 2 * n + 2;
     let mut held = 0;
     for _ in 0..120 {
         held = gobgp_vpnv4_count(w).await?;
@@ -10714,11 +10769,11 @@ pub async fn vpn_export_chunked(w: &mut World) -> anyhow::Result<()> {
         "killing {VPN_TABLE}'s nos-ribd: its export Full reaches bgpd chunked"
     ));
     let assembled = format!(
-        "assembled chunked vpn export snapshot table={VPN_TABLE} routes=250[0-9][0-9] parts=[2-9] instance=r1"
+        "assembled chunked vpn export snapshot table={VPN_TABLE} routes=125[0-9][0-9] parts=[2-9] instance=r1"
     );
-    let withdrawn = format!(
-        "vpn route advertisement withdrawn peer={IP_G} family=vpnv4 rd={VPN_RD_A} prefix=100\\."
-    );
+    // Any RD: neither VRF may lose a static.
+    let withdrawn =
+        format!("vpn route advertisement withdrawn peer={IP_G} family=vpnv4 rd=.* prefix=100\\.");
     let (asm_base, wd_base) = (a.count(&assembled), a.count(&withdrawn));
     w.dock
         .kill_process_matching("router-a", "nos-ribd", &format!("--table {VPN_TABLE} "))

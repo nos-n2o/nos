@@ -326,9 +326,10 @@ pub const RTC_IMPORT_2: &str = "65000:2";
 /// `vpn-export`: each PE's VRF loopback, the connected route it exports.
 pub const VPN_EXPORT_A: &str = "192.0.2.10/32";
 pub const VPN_EXPORT_B: &str = "192.0.2.20/32";
-/// `vpn-export`: `VPN_TABLE` is the only VRF any scenario gives a `vpn`, with
-/// no explicit label, so `nos-ribd`'s registry always hands it the first
-/// allocated label (`LABEL_BASE`), and never frees it.
+/// `vpn-export`: `VPN_TABLE` is the first VRF any scenario gives a `vpn`
+/// (`vpn-export-chunked` adds a second one after it), with no explicit label,
+/// so `nos-ribd`'s registry always hands it the first allocated label
+/// (`LABEL_BASE`), and never frees it.
 pub const VPN_LABEL: u32 = 1000;
 /// `vpn-v6`: router-a's VRF loopback (the VPNv6 route GoBGP must see) and the
 /// IPv6 twin of `vpn-dataplane`'s CE networks (ULA, next to their IPv4
@@ -579,6 +580,10 @@ pub const BFD_PREFIX_F: &str = "198.18.232.0/24";
 /// `bgp-graceful-restart`: a static router-b redistributes, so router-a's
 /// `nos-ribd` holds a BGP route when its `nos-bgpd` restarts.
 pub const GR_B_PREFIX: &str = "198.18.211.0/24";
+/// `vpn-export-chunked`/`evpn-l3-chunked`: static /32s per static routing
+/// instance. One instance is one list, a list must fit one REST `PUT`, and a
+/// route is about 140 B of JSON with its default members (#1747).
+pub const CHUNKED_PER_TABLE: u32 = 12_500;
 /// `bgp-push-chunked`: extra /32 statics router-a redistributes (in
 /// 100.64.0.0/16). With `REDISTRIBUTE_PREFIX` router-b's push is 5001 routes,
 /// over two `BGP_PUSH_CHUNK`s (2048): a `Full` of 3 frames.

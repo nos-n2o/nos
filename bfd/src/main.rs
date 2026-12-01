@@ -1,12 +1,13 @@
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context;
 use clap::Parser;
 use nos_bfd::manager::{Demux, Manager};
 use nos_bfd::micro_sessions::{self, Micro};
 use nos_bfd::socket::{ReflectorNet, UdpNet};
-use nos_bfd::{interface_client, server};
+use nos_bfd::{interface_client, server, unsolicited};
 use nos_daemon::{bootstrap, watchdog};
 use nos_proto::{ServiceRef, DEFAULT_LOG_SOCKET, DEFAULT_WATCHDOG_SOCKET};
 use tokio::signal::unix::{signal, SignalKind};
@@ -15,6 +16,25 @@ use tracing::info;
 
 /// One system-wide process, like `nos-lldpd`, so one fixed socket.
 const DEFAULT_LISTEN_SOCKET: &str = "/run/nos/bfd.sock";
+
+/// Test-only inputs (#1214): the flags exist only in a `dev-args` build.
+#[derive(Default)]
+#[cfg_attr(feature = "dev-args", derive(clap::Args))]
+struct DevArgs {
+    /// Seconds an unsolicited session may stay not-Up before it is deleted
+    /// (unset: `unsolicited::AGE`). e2e only, via `--bfdd-arg` (#1755).
+    #[cfg_attr(feature = "dev-args", arg(long, hide = true,
+        value_parser = clap::value_parser!(u64).range(1..)))]
+    unsolicited_age_secs: Option<u64>,
+}
+
+impl DevArgs {
+    /// The aging time of unsolicited sessions.
+    fn unsolicited_age(&self) -> Duration {
+        self.unsolicited_age_secs
+            .map_or(unsolicited::AGE, Duration::from_secs)
+    }
+}
 
 #[derive(Parser)]
 #[command(name = "nos-bfdd", about = "NOS BFD (RFC 5880/5881) daemon")]
@@ -32,6 +52,10 @@ struct Args {
     /// Unix socket to forward this process's log events to.
     #[arg(long, default_value = DEFAULT_LOG_SOCKET)]
     log_socket: PathBuf,
+
+    #[cfg_attr(feature = "dev-args", command(flatten))]
+    #[cfg_attr(not(feature = "dev-args"), arg(skip))]
+    dev: DevArgs,
 }
 
 #[tokio::main]
@@ -57,7 +81,10 @@ async fn main() -> anyhow::Result<()> {
     // RFC 7130 micro-BFD: the only config this daemon follows. Its sessions
     // go through the same manager; their Up sets go to nos-interfaced.
     let (push_tx, push_rx) = mpsc::channel(16);
-    let sweep_task = tokio::spawn(nos_bfd::manager::sweep_loop(manager.clone()));
+    let sweep_task = tokio::spawn(nos_bfd::manager::sweep_loop(
+        manager.clone(),
+        args.dev.unsolicited_age(),
+    ));
     let micro = Micro::new(manager.clone(), push_tx);
     let reflector = Arc::new(ReflectorNet::new(
         args.watchdog_socket.clone(),
@@ -111,5 +138,16 @@ mod tests {
         Args::command().debug_assert();
         let args = Args::try_parse_from(["nos-bfdd"]).unwrap();
         assert_eq!(args.listen_socket, PathBuf::from(DEFAULT_LISTEN_SOCKET));
+        assert_eq!(args.dev.unsolicited_age(), unsolicited::AGE);
+    }
+
+    #[cfg(feature = "dev-args")]
+    #[test]
+    fn dev_args_parse() {
+        let parse =
+            |v: &str| Args::try_parse_from(["nos-bfdd", &format!("--unsolicited-age-secs={v}")]);
+        let args = parse("5").unwrap();
+        assert_eq!(args.dev.unsolicited_age(), Duration::from_secs(5));
+        assert!(parse("0").is_err(), "minimum 1");
     }
 }

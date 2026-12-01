@@ -6,7 +6,7 @@ use anyhow::Context;
 use reqwest::Method;
 
 use crate::consts::*;
-use crate::docker::{image, Dock};
+use crate::docker::{image, Dock, ROUTER_MEMORY};
 use crate::router::{log, Id, Router, A, B, C, D, E};
 
 pub struct World {
@@ -88,10 +88,23 @@ impl World {
         seed_flags: Option<Vec<String>>,
         watchdog_args: &[&str],
     ) -> anyhow::Result<()> {
+        self.start_capped(id, seed_flags, watchdog_args, ROUTER_MEMORY)
+            .await
+    }
+
+    /// `start` with a `memory`-byte cap instead of `ROUTER_MEMORY`, for the
+    /// phase that needs it; it removes the router when it ends.
+    pub async fn start_capped(
+        &mut self,
+        id: Id,
+        seed_flags: Option<Vec<String>>,
+        watchdog_args: &[&str],
+        memory: i64,
+    ) -> anyhow::Result<()> {
         self.ensure_network().await?;
         // Drop the old log follower before its container goes away.
         self.routers.remove(id.name);
-        let router = Router::start(&self.dock, id, seed_flags, watchdog_args).await?;
+        let router = Router::start(&self.dock, id, seed_flags, watchdog_args, memory).await?;
         self.routers.insert(id.name, router);
         Ok(())
     }
