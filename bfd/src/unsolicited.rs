@@ -107,13 +107,19 @@ pub fn rule_for<'a>(rules: &'a [Rule], table: &str, src: IpAddr) -> Option<&'a R
 }
 
 /// One look at a session: `since` is when it stopped being Up (None while Up
-/// or not yet seen). Returns the new `since` and whether to delete now.
-pub fn age_step(up: bool, since: Option<Instant>, now: Instant) -> (Option<Instant>, bool) {
+/// or not yet seen). Returns the new `since` and whether to delete now, i.e.
+/// not Up for `age` (`AGE` unless a `dev-args` flag says otherwise).
+pub fn age_step(
+    up: bool,
+    since: Option<Instant>,
+    now: Instant,
+    age: Duration,
+) -> (Option<Instant>, bool) {
     if up {
         return (None, false);
     }
     let since = since.unwrap_or(now);
-    (Some(since), now.saturating_duration_since(since) >= AGE)
+    (Some(since), now.saturating_duration_since(since) >= age)
 }
 
 #[cfg(test)]
@@ -192,14 +198,17 @@ pub(crate) mod tests {
     #[test]
     fn ageing() {
         let t0 = Instant::now();
-        let (since, gone) = age_step(false, None, t0);
+        let (since, gone) = age_step(false, None, t0, AGE);
         assert_eq!((since, gone), (Some(t0), false));
-        assert!(!age_step(false, since, t0 + Duration::from_secs(59)).1);
-        assert!(age_step(false, since, t0 + AGE).1);
+        assert!(!age_step(false, since, t0 + Duration::from_secs(59), AGE).1);
+        assert!(age_step(false, since, t0 + AGE, AGE).1);
         assert_eq!(
-            age_step(true, since, t0 + AGE),
+            age_step(true, since, t0 + AGE, AGE),
             (None, false),
             "back Up resets"
         );
+        let short = Duration::from_secs(5);
+        assert!(!age_step(false, since, t0 + Duration::from_secs(4), short).1);
+        assert!(age_step(false, since, t0 + short, short).1);
     }
 }

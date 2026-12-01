@@ -798,16 +798,20 @@ pub async fn bfd_sbfd(w: &mut World) -> anyhow::Result<()> {
 /// created`, both reach Up, the route is added and REST on router-a lists the
 /// session as `Unsolicited`; a real FRR `bfdd` (`router-f`) as the active end
 /// gets its own session. Dropping UDP 3784 on router-a (`tc`) takes it Down
-/// and, after the 60 s aging time, `bfd unsolicited session aged out`; lifting
+/// and, after the aging time (`UNSOLICITED_AGE_SECS` here, 60 s in a release
+/// build), `bfd unsolicited session aged out`; lifting
 /// the filter lets router-b's next packet create a fresh one. Removing
 /// `bfd-unsolicited` drops the session (`removed: no longer configured`) and
 /// router-b's packets get no answer and create nothing.
 pub async fn bfd_unsolicited(w: &mut World) -> anyhow::Result<()> {
+    /// Router-a's aging time, instead of the product's 60 s (#1755).
+    const UNSOLICITED_AGE_SECS: u64 = 5;
+    let age_arg = format!("--bfdd-arg=--unsolicited-age-secs={UNSOLICITED_AGE_SECS}");
     let mut fa = A.base_flags();
     fa.push("--bfd-unsolicited".to_string());
     let mut fb = B.base_flags();
     fb.extend(bfd_route(BFD_PREFIX_A, IP_A.s()));
-    w.start(A, Some(fa), &[]).await?;
+    w.start(A, Some(fa), &[&age_arg]).await?;
     w.start(B, Some(fb), &[]).await?;
     let (a, b) = (w.a()?, w.b()?);
 
@@ -859,7 +863,8 @@ pub async fn bfd_unsolicited(w: &mut World) -> anyhow::Result<()> {
     .await;
     let result = async {
         dropped?;
-        a.wait_new(&aged, n_aged, 100).await
+        // Below the release build's 60 s, so an ignored flag fails here.
+        a.wait_new(&aged, n_aged, 30).await
     }
     .await;
     let lifted = tc(&w.dock, &["qdisc", "del", "dev", "eth0", "clsact"]).await;

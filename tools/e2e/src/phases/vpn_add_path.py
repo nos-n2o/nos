@@ -1,11 +1,21 @@
 # `vpn-add-path` (#1132, #1133): a scripted BGP speaker that sends two RFC 7911
 # paths of one VPNv4 key (SAFI 128; path 1 carries RT 65000:1, path 2 RT 65000:2) and one id-less unicast route, so the wire bytes
 # (id before the length octet) are exact. Placeholders (@IP_A@ ...) are filled in by the phase.
-import socket, struct, threading, time
+import signal, socket, struct, threading, time
 
 IP_A, ASN, RID, NEXT_HOP = "@IP_A@", @ASN@, "@RID@", "@IP_G@"
-WITHDRAW_AFTER = @WITHDRAW_AFTER@
 
+# The harness releases the withdraw with SIGUSR1 (#1755). The handler only sets
+# a flag, so a signal that arrives before the wait loop is kept.
+withdraw = False
+
+
+def release(*_):
+    global withdraw
+    withdraw = True
+
+
+signal.signal(signal.SIGUSR1, release)
 
 
 def rt(n):
@@ -108,7 +118,8 @@ time.sleep(1)
 sock.sendall(vpn_path(2, 200))
 print("vpnadd: sent paths 1 and 2", flush=True)
 
-time.sleep(WITHDRAW_AFTER)
+while not withdraw:
+    time.sleep(0.5)
 sock.sendall(vpn_path(2, 0, withdraw=True))
 print("vpnadd: withdrew path 2", flush=True)
 while True:
