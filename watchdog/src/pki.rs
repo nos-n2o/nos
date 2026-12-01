@@ -59,7 +59,10 @@ pub struct Pki {
     /// The IPC CA's current CRL (DER), for every child's identity pusher.
     crl: watch::Sender<Vec<u8>>,
     /// Every unexpired IPC certificate issued to each user, so they can be
-    /// revoked and counted (#1881). Never removed, so a counter never resets.
+    /// revoked and counted (#1881).
+    // ponytail: a user's entry is never removed (that would reset its
+    // revocation counter), so the map grows with distinct user names until
+    // the watchdog restarts.
     users: Mutex<HashMap<String, UserCerts>>,
     /// Unexpired IPC certificates one user may hold (`set_cert_limits`).
     user_cert_limit: AtomicUsize,
