@@ -657,14 +657,14 @@ pub(super) async fn established_retry(r: &Router) -> anyhow::Result<()> {
     Err(last.unwrap_or_else(|| anyhow::anyhow!("no established attempt")))
 }
 
-/// Runs `body` with router-a's `comm` frozen (SIGSTOP), then always thaws it.
-pub(super) async fn frozen<F, T>(w: &World, comm: &str, body: F) -> anyhow::Result<T>
+/// Runs `body` with `router`'s `comm` frozen (SIGSTOP), then always thaws it.
+pub(super) async fn frozen<F, T>(w: &World, router: &str, comm: &str, body: F) -> anyhow::Result<T>
 where
     F: std::future::Future<Output = anyhow::Result<T>>,
 {
-    w.dock.signal_process("router-a", comm, "-STOP").await?;
+    w.dock.signal_process(router, comm, "-STOP").await?;
     let r = body.await;
-    let thawed = w.dock.signal_process("router-a", comm, "-CONT").await;
+    let thawed = w.dock.signal_process(router, comm, "-CONT").await;
     let r = r?;
     thawed?;
     Ok(r)
@@ -704,7 +704,7 @@ async fn hold_removes_own_routes(w: &World) -> anyhow::Result<()> {
         stdout_count(w, "router-a", &removed_gr_b).await?,
         stdout_count(w, "router-a", &hung).await?,
     );
-    Box::pin(frozen(w, "nos-bgpd", async {
+    Box::pin(frozen(w, "router-a", "nos-bgpd", async {
         w.dock.kill_process("router-a", "nos-ribd").await?;
         a.wait_new(HOLD_KEEPING, hold_a, 30).await?;
         provision_retry(a, &["--remove-static-route", HOLD_STATIC]).await?;
@@ -740,7 +740,7 @@ async fn hold_covers_an_early_push(w: &World) -> anyhow::Result<()> {
         stdout_count(w, "router-a", &removed).await?,
         stdout_count(w, "router-a", &hung).await?,
     );
-    frozen(w, "nos-configd", async {
+    frozen(w, "router-a", "nos-configd", async {
         w.dock.kill_process("router-a", "nos-ribd").await?;
         if a.wait_new(push, push_a, 12).await.is_err() {
             log("router-a: no push line while nos-configd is frozen (logs unreadable?), went on after 12 s");
@@ -782,7 +782,7 @@ async fn no_hold_on_an_empty_table(w: &World) -> anyhow::Result<()> {
     // Lossless (docker logs): the REST follower can miss lines while REST restarts.
     let hold_out = stdout_count(w, "router-a", HOLD_KEEPING).await?;
     log("#1894 B: flush router-a's NOS routes behind a frozen nos-ribd, then SIGKILL it");
-    frozen(w, "nos-ribd", async {
+    frozen(w, "router-a", "nos-ribd", async {
         for v in [&["-4"][..], &["-6"][..]] {
             let mut args = v.to_vec();
             args.extend(["route", "flush", "table", &table, "proto", "200"]);

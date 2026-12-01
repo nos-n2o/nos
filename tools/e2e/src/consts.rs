@@ -870,6 +870,8 @@ pub const ILM_SWAP: u32 = 16001;
 pub const ILM_SWAP_OUT: u32 = 16002;
 pub const ILM_PHP: u32 = 16003;
 pub const ILM_LOCAL: u32 = 16004;
+/// `mpls-ilm` (#1897): a predecessor's ILM entry no owner pushes again.
+pub const ILM_STALE: u32 = 16005;
 
 /// `ospf-sr` (#1383): each router's loopback (the Prefix-SID prefix) and SID
 /// index; labels are the default SRGB base 16000 + index. Prefixes no other

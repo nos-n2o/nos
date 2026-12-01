@@ -9237,6 +9237,8 @@ pub async fn ospf_sr(w: &mut World) -> anyhow::Result<()> {
         );
     }
 
+    Box::pin(ilm_survives_a_ribd_restart(w)).await?;
+
     log("router-c drops its Prefix-SID: the ILM entry on router-b goes, the ping stays up");
     let gone = format!("removed mpls ilm route table=rt1 label={lc}");
     let removed0 = b.count_fresh(&gone).await;
@@ -9256,6 +9258,45 @@ pub async fn ospf_sr(w: &mut World) -> anyhow::Result<()> {
     last?;
     both_full_p2p(a, b).await?;
     a.established().await
+}
+
+/// `ospf-sr`, #1897: router-b's `nos-ribd` crash-restarts while its
+/// `nos-ospfd` is frozen, so BGP pushes first and OSPF last. The new
+/// `nos-ospfd` connection sends its ILM set before its route `Full`, so the
+/// release that `Full` triggers removes no ILM entry, and the labelled ping
+/// still crosses router-b.
+async fn ilm_survives_a_ribd_restart(w: &World) -> anyhow::Result<()> {
+    let b = w.b()?;
+    let hold = "startup hold: keeping existing kernel routes";
+    let push = "applying bgp-pushed routes to kernel";
+    let released = "startup hold released";
+    let removed = "removed mpls ilm route";
+    let hung = "heartbeat missed, killing the hung process process=nos-ospfd";
+    let (hold0, push0, rel0, rm0, hung0) = (
+        b.count(hold),
+        b.count(push),
+        b.count(released),
+        b.count(removed),
+        b.count(hung),
+    );
+    log("#1897: freeze router-b's nos-ospfd, SIGKILL its nos-ribd");
+    Box::pin(super::bgp::frozen(w, "router-b", "nos-ospfd", async {
+        w.dock.kill_process("router-b", "nos-ribd").await?;
+        b.wait_new(hold, hold0, 20).await?;
+        b.wait_new(push, push0, 20).await
+    }))
+    .await?;
+    b.wait_new(released, rel0, 60).await?;
+    b.assert_quiet(removed, rm0, 5).await?;
+    b.assert_quiet(hung, hung0, 0).await?;
+    let mut last = Ok(());
+    for _ in 0..30 {
+        last = ping_from_a(w, OSPF_SR_LOOPBACK_C, 2).await;
+        if last.is_ok() {
+            break;
+        }
+    }
+    last
 }
 
 /// What `expect_route` checks of one route of `GET /v1/{ospf,ospfv3}/routes`.

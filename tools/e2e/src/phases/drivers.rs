@@ -6902,6 +6902,71 @@ pub async fn mpls_ilm(w: &mut World) -> anyhow::Result<()> {
     }
     a.wait_new("installed mpls ilm route", reinstalled, 60)
         .await?;
+    Box::pin(ilm_startup_hold(w)).await
+}
+
+/// `mpls-ilm`, #1897: a crash-restarted `nos-ribd` keeps a predecessor's ILM
+/// entry (`ILM_STALE`, which no owner pushes again) through the startup hold,
+/// which `rt1`'s ILM entries alone arm (it has no NOS table route), and
+/// removes it at the release. `nos-bgpd` is frozen so the hold cannot end.
+async fn ilm_startup_hold(w: &World) -> anyhow::Result<()> {
+    let a = w.a()?;
+    super::bgp::established_retry(a).await?;
+    let stale = ILM_STALE.to_string();
+    let hold = "startup hold: keeping existing kernel routes";
+    let held = "keeping stale mpls ilm routes table=rt1 held=1";
+    let released = "startup hold released";
+    let removed = format!("removed mpls ilm route table=rt1 label={ILM_STALE}");
+    let hung = "heartbeat missed, killing the hung process process=nos-bgpd";
+    let (hold_a, held_a, rel_a, rm_a, hung_a) = (
+        a.count(hold),
+        a.count(held),
+        a.count(released),
+        a.count(&removed),
+        a.count(hung),
+    );
+    let mpls_labels = || async {
+        let out = ip(w, &["-f", "mpls", "route", "show"]).await?;
+        anyhow::Ok(
+            out.lines()
+                .filter_map(|l| l.split_whitespace().next()?.parse::<u32>().ok())
+                .collect::<Vec<_>>(),
+        )
+    };
+    log("#1897: freeze nos-bgpd and nos-ribd, add a predecessor's ILM entry, SIGKILL nos-ribd");
+    Box::pin(super::bgp::frozen(w, "router-a", "nos-bgpd", async {
+        super::bgp::frozen(w, "router-a", "nos-ribd", async {
+            let vrf = format!("vrf{RT1_KERNEL_TABLE}");
+            ip(
+                w,
+                &[
+                    "-f", "mpls", "route", "add", &stale, "dev", &vrf, "proto", "ospf",
+                ],
+            )
+            .await?;
+            w.dock.kill_process("router-a", "nos-ribd").await
+        })
+        .await?;
+        a.wait_new(hold, hold_a, 20).await?;
+        a.wait_new(held, held_a, 20).await?;
+        if !mpls_labels().await?.contains(&ILM_STALE) {
+            bail!("router-a: the held ILM entry {ILM_STALE} is gone");
+        }
+        a.assert_quiet(&removed, rm_a, 0).await?;
+        a.assert_quiet(released, rel_a, 0).await
+    }))
+    .await?;
+    a.wait_new(released, rel_a, 60).await?;
+    a.wait_new(&removed, rm_a, 30).await?;
+    a.assert_quiet(hung, hung_a, 0).await?;
+    let labels = mpls_labels().await?;
+    if labels.contains(&ILM_STALE)
+        || ![ILM_SWAP, ILM_PHP, ILM_LOCAL]
+            .iter()
+            .all(|l| labels.contains(l))
+    {
+        bail!("router-a: after the release the ILM labels are {labels:?}");
+    }
     Ok(())
 }
 
@@ -7617,7 +7682,7 @@ async fn ipv4_replace_appends(w: &World) -> anyhow::Result<()> {
     );
     let installed_b = format!("added route prefix={STALE_PREFIX} gateway={} ", IP_B.s());
     let inst_b_a = a.count(&installed_b);
-    Box::pin(super::bgp::frozen(w, "nos-configd", async {
+    Box::pin(super::bgp::frozen(w, "router-a", "nos-configd", async {
         // A resync already past its config read ends first.
         tokio::time::sleep(Duration::from_secs(2)).await;
         ip(

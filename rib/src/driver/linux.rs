@@ -1709,9 +1709,22 @@ impl RibDriver for LinuxRibDriver {
             return false;
         };
         let groups = group_keys(&self.nh_dump(table_id).await);
-        self.dump_routes(table_id, &groups)
+        if self
+            .dump_routes(table_id, &groups)
             .await
             .map_or(true, |routes| !routes.is_empty())
+        {
+            return true;
+        }
+        // Or an MPLS ILM entry over the VRF (#1897).
+        match self.find_link(&table_registry::vrf_ifname(table_id)).await {
+            Ok(Some(vrf)) => self
+                .present_ilm(vrf.header.index)
+                .await
+                .map_or(true, |labels| !labels.is_empty()),
+            Ok(None) => false,
+            Err(_) => true,
+        }
     }
 
     #[allow(unsafe_code, reason = "if_indextoname(3) FFI")]
@@ -1761,7 +1774,7 @@ impl RibDriver for LinuxRibDriver {
             return Ok(());
         };
         self.remove_pop_route(table_name, table_id).await?;
-        self.sync_ilm(table_name, &[]).await?;
+        self.converge_ilm(table_name, &[], false).await?;
         self.reconcile_routes(table_id, &HashMap::new(), false)
             .await?;
         let l3 = self.l3.lock().unwrap().remove(&table_id);
@@ -1888,7 +1901,7 @@ impl RibDriver for LinuxRibDriver {
             .get(RouteMessageBuilder::<MplsLabel>::new().build())
             .execute();
         while let Some(route) = dump.try_next().await? {
-            if let Some(pop) = mpls::pop_route_of(&route) {
+            if let Some(pop) = mpls::vpn_pop_of(&route) {
                 existing.push(pop);
             }
         }
@@ -1920,6 +1933,22 @@ impl RibDriver for LinuxRibDriver {
     }
 
     async fn sync_ilm(&self, table_name: &str, routes: &[IlmRoute]) -> Result<(), DriverError> {
+        self.converge_ilm(table_name, routes, self.keep_stale.load(Ordering::SeqCst))
+            .await
+    }
+}
+
+impl LinuxRibDriver {
+    /// `sync_ilm` with the startup hold explicit (#1897): `teardown` passes
+    /// `false`, so every entry goes. Installs or replaces what changed and
+    /// removes what is not wanted, except, under the hold, a predecessor's
+    /// entry (`mpls::ilm_removals`).
+    async fn converge_ilm(
+        &self,
+        table_name: &str,
+        routes: &[IlmRoute],
+        keep_stale: bool,
+    ) -> Result<(), DriverError> {
         routes.iter().try_for_each(mpls::check_ilm)?;
         let table_id = if routes.is_empty() {
             match table_registry::lookup_table_id(&self.registry_path, table_name) {
@@ -1967,8 +1996,67 @@ impl RibDriver for LinuxRibDriver {
             want.insert(r.label, hops);
         }
 
-        // What of ours is in the kernel: our protocol, leaving over this
-        // VRF's interfaces (AF_MPLS is per netns, shared by every table).
+        let present = self.present_ilm(vrf).await?;
+        let shadow = self
+            .ilm
+            .lock()
+            .unwrap()
+            .get(&table_id)
+            .cloned()
+            .unwrap_or_default();
+        let (remove, held) = mpls::ilm_removals(&present, &want, &shadow, keep_stale);
+        if held > 0 {
+            debug!(table = %table_name, held, "keeping stale mpls ilm routes");
+        }
+        // The record follows each op that succeeded: a failed delete or
+        // replace keeps its entry, so the next pass tries again (#1897).
+        let mut done = shadow.clone();
+        done.retain(|l, _| present.contains(l));
+        let mut first_err: Option<DriverError> = None;
+        for label in remove {
+            match self.del_pop_route(label, vrf).await {
+                Ok(()) => {
+                    info!(table = %table_name, label, "removed mpls ilm route");
+                    done.remove(&label);
+                }
+                Err(e) => {
+                    warn!(table = %table_name, label, error = %e, "failed to remove mpls ilm route");
+                    first_err.get_or_insert(e);
+                }
+            }
+        }
+        for (label, hops) in want {
+            if present.contains(&label) && shadow.get(&label) == Some(&hops) {
+                continue;
+            }
+            let msg = mpls::ilm_route_msg(
+                &IlmRoute {
+                    label,
+                    hops: hops.clone(),
+                },
+                vrf,
+            );
+            match self.handle.route().add(msg).replace().execute().await {
+                Ok(()) => {
+                    let out: Vec<_> = hops.iter().map(|h| &h.labels).collect();
+                    let gateway = show_gateways(hops.iter().map(|h| &h.gateway));
+                    info!(table = %table_name, label, out = ?out, %gateway, "installed mpls ilm route");
+                    done.insert(label, hops);
+                }
+                Err(e) => {
+                    warn!(table = %table_name, label, error = %e, "failed to install mpls ilm route");
+                    first_err.get_or_insert(e.into());
+                }
+            }
+        }
+        self.ilm.lock().unwrap().insert(table_id, done);
+        first_err.map_or(Ok(()), Err)
+    }
+
+    /// The labels of ours in the kernel for VRF `vrf`: protocol
+    /// `ILM_PROTOCOL`, leaving over the VRF or one of its member links
+    /// (`AF_MPLS` is per netns, shared by every table).
+    async fn present_ilm(&self, vrf: u32) -> Result<BTreeSet<u32>, DriverError> {
         let mut owned = HashSet::from([vrf]);
         let mut links = self.handle.link().get().execute();
         while let Some(link) = links.try_next().await? {
@@ -1989,45 +2077,7 @@ impl RibDriver for LinuxRibDriver {
                 present.insert(label);
             }
         }
-        let shadow = self
-            .ilm
-            .lock()
-            .unwrap()
-            .remove(&table_id)
-            .unwrap_or_default();
-        let mut done = BTreeMap::new();
-        for label in present.iter().filter(|l| !want.contains_key(l)) {
-            self.del_pop_route(*label, vrf).await?;
-            info!(table = %table_name, label, "removed mpls ilm route");
-        }
-        let mut first_err = None;
-        for (label, hops) in want {
-            if present.contains(&label) && shadow.get(&label) == Some(&hops) {
-                done.insert(label, hops);
-                continue;
-            }
-            let msg = mpls::ilm_route_msg(
-                &IlmRoute {
-                    label,
-                    hops: hops.clone(),
-                },
-                vrf,
-            );
-            match self.handle.route().add(msg).replace().execute().await {
-                Ok(()) => {
-                    let out: Vec<_> = hops.iter().map(|h| &h.labels).collect();
-                    let gateway = show_gateways(hops.iter().map(|h| &h.gateway));
-                    info!(table = %table_name, label, out = ?out, %gateway, "installed mpls ilm route");
-                    done.insert(label, hops);
-                }
-                Err(e) => {
-                    warn!(table = %table_name, label, error = %e, "failed to install mpls ilm route");
-                    first_err.get_or_insert(e);
-                }
-            }
-        }
-        self.ilm.lock().unwrap().insert(table_id, done);
-        first_err.map_or(Ok(()), |e| Err(e.into()))
+        Ok(present)
     }
 }
 

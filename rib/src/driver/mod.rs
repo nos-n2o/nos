@@ -76,8 +76,9 @@ pub trait RibDriver: Send + Sync {
     /// routes that have no desired slot and that this process never
     /// installed (a crashed predecessor's, not yet re-pushed). A route this
     /// process installed and no longer wants is removed as usual (#1894).
-    /// The next `apply` after `keep_stale(false)` removes what is still stale.
-    /// The default does nothing.
+    /// `sync_ilm` treats the MPLS ILM entries the same way (#1897). The next
+    /// `apply` after `keep_stale(false)` removes what is still stale. The
+    /// default does nothing.
     fn keep_stale(&self, _on: bool) {}
 
     /// Allocates `table_name`'s kernel table id and creates its VRF device
@@ -88,9 +89,10 @@ pub trait RibDriver: Send + Sync {
         Ok(())
     }
 
-    /// Whether `table_name`'s kernel table holds a route of ours (a crashed
-    /// predecessor's), read once at process start to decide the startup hold
-    /// (#1894). Never allocates a table id. `true` when unsure; the default.
+    /// Whether `table_name`'s kernel table holds a route of ours, or an MPLS
+    /// ILM entry over its VRF (#1897), a crashed predecessor's: read once at
+    /// process start to decide the startup hold (#1894). Never allocates a
+    /// table id. `true` when unsure; the default.
     async fn has_nos_routes(&self, _table_name: &str) -> bool {
         true
     }
@@ -167,8 +169,11 @@ pub trait RibDriver: Send + Sync {
     /// Segment routing (#1165): converges this table's `AF_MPLS` ILM entries
     /// to exactly `routes` (the merged set of every pusher): installs or
     /// replaces what changed, removes the entries a previous call or a crashed
-    /// predecessor left that are no longer wanted. An entry whose next hop
-    /// has no egress interface yet is deferred to the next call. `Err` for a
+    /// predecessor left that are no longer wanted; under the startup hold
+    /// (`keep_stale`) a predecessor's entry stays until the hold ends (#1897).
+    /// A failed delete or replace keeps its record, so the next call retries.
+    /// An entry whose next hop has no egress interface yet is deferred to the
+    /// next call. `Err` for a
     /// label the kernel would refuse (`mpls::check_ilm`). The default builds
     /// nothing.
     async fn sync_ilm(&self, _table_name: &str, _routes: &[IlmRoute]) -> Result<(), DriverError> {
