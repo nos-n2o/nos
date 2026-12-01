@@ -44,7 +44,7 @@ Three labs run side by side on one docker host (`NOS_E2E_LAB=<k>`, `k` in 0..2);
 | `ospf-suite` | 457 | 5 |
 | `multi` | 290 (stopped by #928 at `vpn`, so a lower bound) | 6 |
 
-  Measured with both labs running at once on the 31 GB, 24-core host. A lab is under 0.5 GB, far below the ~8 GB threshold at which `multi` would be kept to slot 0, so every group may run on either slot, and a third slot would fit memory-wise (the 2 GiB per-container cap is the limit, not the sum). The host's real consumers are the implementers' release builds (`CARGO_BUILD_JOBS=8` while two labs are up).
+  Measured with both labs running at once on the 31 GB, 24-core host. A lab is under 0.5 GB, far below the ~8 GB threshold at which `multi` would be kept to slot 0, so every group may run on either slot, and a third slot would fit memory-wise (the per-container cap is the limit, not the sum: 2 GiB, and 4 GiB for the `evpn-l3-chunked` routers, `CHUNKED_MEMORY`). The host's real consumers are the implementers' release builds (`CARGO_BUILD_JOBS=8` while two labs are up).
 
 ## Build requirements (#1250)
 
