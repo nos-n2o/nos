@@ -845,14 +845,14 @@ impl Manager {
         }
     }
 
-    /// Deletes the unsolicited sessions that have not been Up for
-    /// `unsolicited::AGE`. Called every second by `sweep_loop`.
-    pub fn sweep(&self, now: Instant) {
+    /// Deletes the unsolicited sessions that have not been Up for `age`.
+    /// Called every second by `sweep_loop`.
+    pub fn sweep(&self, now: Instant, age: Duration) {
         let mut sessions = self.sessions.lock().unwrap();
         let mut gone = Vec::new();
         for (k, e) in sessions.iter_mut().filter(|(_, e)| e.unsolicited) {
             let up = e.status.borrow().state == BfdState::Up;
-            let (since, expired) = unsolicited::age_step(up, e.idle_since, now);
+            let (since, expired) = unsolicited::age_step(up, e.idle_since, now, age);
             e.idle_since = since;
             if expired {
                 gone.push(k.clone());
@@ -923,11 +923,11 @@ impl Manager {
 }
 
 /// Runs `Manager::sweep` once a second for the daemon's lifetime.
-pub async fn sweep_loop(m: Arc<Manager>) {
+pub async fn sweep_loop(m: Arc<Manager>, age: Duration) {
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     loop {
         tick.tick().await;
-        m.sweep(Instant::now());
+        m.sweep(Instant::now(), age);
     }
 }
 
@@ -1591,10 +1591,10 @@ pub(crate) mod tests {
         let c = m.new_client("static");
         m.register(c, &unsolicited_key("10.0.0.3"), &BfdProfile::default());
         let t0 = Instant::now();
-        m.sweep(t0);
-        m.sweep(t0 + Duration::from_secs(59));
+        m.sweep(t0, unsolicited::AGE);
+        m.sweep(t0 + Duration::from_secs(59), unsolicited::AGE);
         assert_eq!(m.sessions(None).len(), 2);
-        m.sweep(t0 + unsolicited::AGE);
+        m.sweep(t0 + unsolicited::AGE, unsolicited::AGE);
         let s = m.sessions(None);
         assert_eq!(s.len(), 1);
         assert_eq!(s[0].key.peer, "10.0.0.3".parse::<IpAddr>().unwrap());

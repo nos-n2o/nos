@@ -4903,8 +4903,7 @@ pub async fn vpn_add_path(w: &mut World) -> anyhow::Result<()> {
         .replace("@IP_A@", IP_A.s())
         .replace("@IP_G@", IP_G.s())
         .replace("@ASN@", &ASN_G.to_string())
-        .replace("@RID@", RID_G)
-        .replace("@WITHDRAW_AFTER@", "150");
+        .replace("@RID@", RID_G);
     w.dock
         .start_plain(
             "router-g",
@@ -4975,16 +4974,18 @@ pub async fn vpn_add_path(w: &mut World) -> anyhow::Result<()> {
     log("withdrawing path 2 drops its copy and its import only");
     let red_gone = format!("vpn route unimported table={VPN_TABLE}");
     let red_before = a.count_fresh(&red_gone).await;
-    // The speaker withdraws 150 s after its session came up, past the send half.
-    a.wait_new(
-        &format!(
-            "vpn route withdrawn peer={IP_G} family=vpnv4 rd=65001:1 prefix=10.10.0.0/24 path_id=2"
-        ),
-        0,
-        150,
-    )
-    .await?;
-    a.wait("vpn route unimported table=vrf-blue").await?;
+    let blue_gone = "vpn route unimported table=vrf-blue";
+    let blue_before = a.count_fresh(blue_gone).await;
+    let withdrawn = format!(
+        "vpn route withdrawn peer={IP_G} family=vpnv4 rd=65001:1 prefix=10.10.0.0/24 path_id=2"
+    );
+    anyhow::ensure!(
+        a.count(&withdrawn) == 0,
+        "path 2 withdrawn before the release"
+    );
+    release_withdraw(w).await?;
+    a.wait_new(&withdrawn, 0, 10).await?;
+    a.wait_new(blue_gone, blue_before, 10).await?;
     a.assert_quiet(&red_gone, red_before, 5).await?;
     Ok(())
 }
@@ -5094,6 +5095,16 @@ pub async fn evpn_mcast_nlri(w: &mut World) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Releases an add-path speaker's withdraw: SIGUSR1 to `router-g`'s PID 1 (#1755).
+async fn release_withdraw(w: &World) -> anyhow::Result<()> {
+    let (code, out) = w
+        .dock
+        .exec_root("router-g", &["sh", "-c", "kill -USR1 1"])
+        .await?;
+    anyhow::ensure!(code == 0, "signalling router-g: exit {code}: {out}");
+    Ok(())
+}
+
 /// `vpn-add-path`, send half (#1134): router-b (`vpn`, `rtc`, `add-path
 /// receive`, `vrf-red` importing RT 65000:1 and `vrf-blue` RT 65000:2) peers
 /// router-a, which holds the scripted speaker's two copies of one key. It
@@ -5195,8 +5206,8 @@ async fn vpn_add_path_send(w: &mut World) -> anyhow::Result<()> {
 /// `65001:5`): path 1 under RT `65000:1`, path 2 under RT `65000:2`, with one
 /// VPNv4 route covering the destination under both. `vrf-red` imports the
 /// first and `vrf-blue` the second, so each validates and shows its own copy
-/// (with its path id); the script later withdraws path 1 and the other copy
-/// stays.
+/// (with its path id); after the send half the phase signals the script, which
+/// withdraws path 1, and the other copy stays.
 pub async fn flowspec_vpn_add_path(w: &mut World) -> anyhow::Result<()> {
     let mut flags = vpn_flags("65000:1");
     flags.extend(strings(&["--vpn-flowspec", "--add-path", "both"]));
@@ -5225,8 +5236,7 @@ pub async fn flowspec_vpn_add_path(w: &mut World) -> anyhow::Result<()> {
         .replace("@IP_A@", IP_A.s())
         .replace("@IP_G@", IP_G.s())
         .replace("@ASN@", &ASN_G.to_string())
-        .replace("@RID@", RID_G)
-        .replace("@WITHDRAW_AFTER@", "200");
+        .replace("@RID@", RID_G);
     w.dock
         .start_plain(
             "router-g",
@@ -5276,14 +5286,15 @@ pub async fn flowspec_vpn_add_path(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
 
     log("withdrawing path 1 leaves path 2");
-    a.wait_new(
-        &format!(
-            "flowspec route withdrawn peer={IP_G} family=vpnv4-flowspec rd=65001:5 .*path_id=1"
-        ),
-        0,
-        240,
-    )
-    .await?;
+    let withdrawn = format!(
+        "flowspec route withdrawn peer={IP_G} family=vpnv4-flowspec rd=65001:5 .*path_id=1"
+    );
+    anyhow::ensure!(
+        a.count_fresh(&withdrawn).await == 0,
+        "path 1 withdrawn before the release"
+    );
+    release_withdraw(w).await?;
+    a.wait_new(&withdrawn, 0, 10).await?;
     let body = a
         .rest_expect(
             Method::GET,

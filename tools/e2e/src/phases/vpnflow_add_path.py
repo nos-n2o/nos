@@ -2,10 +2,21 @@
 # 7911 paths of one VPN Flowspec rule (SAFI 134), which none of the lab's
 # speakers can (GoBGP and ExaBGP send one path per NLRI; ExaBGP never writes
 # the id of a flow NLRI). Placeholders (@IP_A@ ...) are filled in by the phase.
-import socket, struct, threading, time
+import signal, socket, struct, threading, time
 
 IP_A, ASN, RID, NEXT_HOP = "@IP_A@", @ASN@, "@RID@", "@IP_G@"
-WITHDRAW_AFTER = @WITHDRAW_AFTER@
+
+# The harness releases the withdraw with SIGUSR1 (#1755). The handler only sets
+# a flag, so a signal that arrives before the wait loop is kept.
+withdraw = False
+
+
+def release(*_):
+    global withdraw
+    withdraw = True
+
+
+signal.signal(signal.SIGUSR1, release)
 
 RD = bytes([0, 0, 0xFD, 0xE9, 0, 0, 0, 5])  # 65001:5
 RULE = bytes([1, 24, 10, 10, 0])  # destination 10.10.0.0/24
@@ -119,7 +130,8 @@ sock.sendall(flow_path(1, 1))
 sock.sendall(flow_path(2, 2))
 print("vpnflow: sent paths 1 and 2", flush=True)
 
-time.sleep(WITHDRAW_AFTER)
+while not withdraw:
+    time.sleep(0.5)
 sock.sendall(flow_withdraw(1))
 print("vpnflow: withdrew path 1", flush=True)
 while True:
