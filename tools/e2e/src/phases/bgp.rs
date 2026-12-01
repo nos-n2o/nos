@@ -8712,10 +8712,16 @@ async fn start_frr_segment(
     );
     // A bond with an up member is the segment's port; the VXLAN device on its
     // bridge makes zebra's EVPN run.
+    // A `vtep` of its own on `lo` is the gateway's address, i.e. the harness host's: it is
+    // added only once router-f neither answers ARP for it nor sends ARP from it, or the
+    // routers send their REST replies to router-f (#1753).
     let lo_add = if vtep == addr {
         String::new()
     } else {
-        format!("ip addr add {vtep}/32 dev lo && ")
+        format!(
+            "until grep -qx 1 /proc/sys/net/ipv4/conf/all/arp_ignore; do sleep 0.1; done && \
+             ip addr add {vtep}/32 dev lo && "
+        )
     };
     let setup = format!(
         "sed -i 's/^bgpd=no/bgpd=yes/' /etc/frr/daemons && \
@@ -8740,6 +8746,21 @@ async fn start_frr_segment(
             &["NET_ADMIN", "NET_RAW", "SYS_ADMIN"],
         )
         .await?;
+    if vtep != addr {
+        // The container's own /proc/sys is read-only: a helper in its netns writes it.
+        // `arp_ignore` last: the setup script waits for it.
+        w.dock
+            .in_netns(
+                NETNS_HELPER_IMAGE,
+                "router-f",
+                &[
+                    "sh",
+                    "-c",
+                    "cd /proc/sys/net/ipv4/conf/all && echo 2 >arp_announce && echo 1 >arp_ignore",
+                ],
+            )
+            .await?;
+    }
     gobgp_owned(
         w,
         strings(&[
@@ -9175,6 +9196,9 @@ pub async fn evpn_mcast(w: &mut World) -> anyhow::Result<()> {
         w.dock.network_connect(net, router).await;
         w.dock.start_host(host, HOST_IMAGE, net).await?;
     }
+    // Only router-b, which has the listener, queries. The bridge floods router-a's queries
+    // over the VXLAN to router-b, which then takes router-a for the querier, sends none of
+    // its own and ignores the listener's leave (#1753).
     let snooping = |id: Id, rd: &str, on: bool| {
         let mut f = evpn_pe_flags(id, rd);
         f.extend(bond_flags("bond2", false, "eth1"));
@@ -9182,7 +9206,11 @@ pub async fn evpn_mcast(w: &mut World) -> anyhow::Result<()> {
             "--igmp-snooping",
             if on { "true" } else { "false" },
             "--multicast-querier",
-            if on { "true" } else { "false" },
+            if on && id.name == B.name {
+                "true"
+            } else {
+                "false"
+            },
         ]));
         f
     };
