@@ -7924,14 +7924,7 @@ pub async fn ospf_remote_lfa(w: &mut World) -> anyhow::Result<()> {
         w.start(id, None, &[]).await?;
     }
     w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
-    w.dock
-        .ensure_image(
-            HOST_IMAGE,
-            "FROM debian:trixie-slim\n\
-             RUN apt-get update && apt-get install -y --no-install-recommends \\\n \
-             iproute2 iputils-ping iputils-arping tcpdump && rm -rf /var/lib/apt/lists/*\n",
-        )
-        .await?;
+    w.dock.ensure_helper_image(HOST_IMAGE).await?;
     for n in 1..=RING.len() {
         ring_link(w, n).await?;
     }
@@ -8417,14 +8410,7 @@ async fn router_lsa_seq(r: &Router, database: &str, advertiser: &str) -> anyhow:
 /// (control) its prefix is routed; MaxAge flushes it. Always resumes router-b.
 async fn forge(w: &World, f: &Forge) -> anyhow::Result<()> {
     let a = w.a()?;
-    w.dock
-        .ensure_image(
-            PYTHON_HELPER_IMAGE,
-            "FROM debian:trixie-slim\n\
-            RUN apt-get update && apt-get install -y --no-install-recommends python3-minimal \\\n \
-            && rm -rf /var/lib/apt/lists/*\n",
-        )
-        .await?;
+    w.dock.ensure_helper_image(PYTHON_HELPER_IMAGE).await?;
     // Let the adjacency's own LSA exchange settle: an LSA of router-b's
     // installed just before the forged one would make MinLSArrival drop it.
     tokio::time::sleep(Duration::from_secs(3)).await;
@@ -8691,14 +8677,7 @@ pub async fn ospf_max_lsa(w: &mut World) -> anyhow::Result<()> {
         ))
         .await?;
     }
-    w.dock
-        .ensure_image(
-            PYTHON_HELPER_IMAGE,
-            "FROM debian:trixie-slim\n\
-            RUN apt-get update && apt-get install -y --no-install-recommends python3-minimal \\\n \
-            && rm -rf /var/lib/apt/lists/*\n",
-        )
-        .await?;
+    w.dock.ensure_helper_image(PYTHON_HELPER_IMAGE).await?;
     tokio::time::sleep(Duration::from_secs(3)).await;
     max_lsa_run(
         w,
@@ -9104,14 +9083,7 @@ pub async fn ospf_sr(w: &mut World) -> anyhow::Result<()> {
     w.up(&[]).await?;
     w.start(C, None, &[]).await?;
     w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
-    w.dock
-        .ensure_image(
-            HOST_IMAGE,
-            "FROM debian:trixie-slim\n\
-             RUN apt-get update && apt-get install -y --no-install-recommends \\\n \
-             iproute2 iputils-ping iputils-arping tcpdump && rm -rf /var/lib/apt/lists/*\n",
-        )
-        .await?;
+    w.dock.ensure_helper_image(HOST_IMAGE).await?;
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
     a.provision_flags(&with_base(A, ospf(OSPF_ROUTER_ID)))
         .await?;

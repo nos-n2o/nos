@@ -6427,14 +6427,7 @@ pub async fn vpn_multipath(w: &mut World) -> anyhow::Result<()> {
     mpls_ready(w, &["router-a", "router-b", "router-c"]).await?;
 
     log("a CE host behind router-a, a host behind both router-b and router-c");
-    w.dock
-        .ensure_image(
-            HOST_IMAGE,
-            "FROM debian:trixie-slim\n\
-             RUN apt-get update && apt-get install -y --no-install-recommends \\\n \
-             iproute2 iputils-ping iputils-arping tcpdump && rm -rf /var/lib/apt/lists/*\n",
-        )
-        .await?;
+    w.dock.ensure_helper_image(HOST_IMAGE).await?;
     for net in [NET_L3_A, NET_L3_B] {
         if !w.dock.network_exists(net).await {
             let subnet = if net == NET_L3_A {
@@ -6671,14 +6664,7 @@ async fn vpn_dp_setup(w: &mut World, v6: bool) -> anyhow::Result<()> {
     mpls_ready(w, &["router-a", "router-b"]).await?;
 
     log("a CE host behind each PE, each on its own network and subnet");
-    w.dock
-        .ensure_image(
-            HOST_IMAGE,
-            "FROM debian:trixie-slim\n\
-             RUN apt-get update && apt-get install -y --no-install-recommends \\\n \
-             iproute2 iputils-ping iputils-arping tcpdump && rm -rf /var/lib/apt/lists/*\n",
-        )
-        .await?;
+    w.dock.ensure_helper_image(HOST_IMAGE).await?;
     // (network, docker subnets, router, docker address, host, host address,
     // the other site's subnet, the PE's eth1 address)
     let v4 = |net, subnet, router, gw: &str, host, ip, other| {
@@ -9017,14 +9003,7 @@ async fn dataplane_setup(w: &mut World, single_active: bool, hrw: bool) -> anyho
     w.dock.network_connect(NET_CE_A, "router-a").await;
     w.dock.network_connect(NET_CE_B, "router-b").await;
     w.dock.network_connect(NET_H, host_id.name).await;
-    w.dock
-        .ensure_image(
-            HOST_IMAGE,
-            "FROM debian:trixie-slim\n\
-             RUN apt-get update && apt-get install -y --no-install-recommends \\\n \
-             iproute2 iputils-ping iputils-arping tcpdump && rm -rf /var/lib/apt/lists/*\n",
-        )
-        .await?;
+    w.dock.ensure_helper_image(HOST_IMAGE).await?;
     w.dock.start_host(CE_HOST, HOST_IMAGE, NET_CE_A).await?;
     w.dock.network_connect(NET_CE_B, CE_HOST).await;
     w.dock.start_host(H_HOST, HOST_IMAGE, NET_H).await?;
@@ -9162,22 +9141,8 @@ pub async fn evpn_mcast(w: &mut World) -> anyhow::Result<()> {
     a.established().await?;
     b.established().await?;
     w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
-    w.dock
-        .ensure_image(
-            PYTHON_HELPER_IMAGE,
-            "FROM debian:trixie-slim\n\
-            RUN apt-get update && apt-get install -y --no-install-recommends python3-minimal \\\n \
-            && rm -rf /var/lib/apt/lists/*\n",
-        )
-        .await?;
-    w.dock
-        .ensure_image(
-            HOST_IMAGE,
-            "FROM debian:trixie-slim\n\
-             RUN apt-get update && apt-get install -y --no-install-recommends \\\n \
-             iproute2 iputils-ping iputils-arping tcpdump && rm -rf /var/lib/apt/lists/*\n",
-        )
-        .await?;
+    w.dock.ensure_helper_image(PYTHON_HELPER_IMAGE).await?;
+    w.dock.ensure_helper_image(HOST_IMAGE).await?;
     for router in ["router-a", "router-b"] {
         w.dock
             .in_netns(
@@ -9584,14 +9549,7 @@ pub async fn evpn_dataplane(w: &mut World) -> anyhow::Result<()> {
     log(format!(
         "igmp sync: snooping on both PEs, the CE reports {GROUP} on its link to {dfn}"
     ));
-    w.dock
-        .ensure_image(
-            PYTHON_HELPER_IMAGE,
-            "FROM debian:trixie-slim\n\
-            RUN apt-get update && apt-get install -y --no-install-recommends python3-minimal \\\n \
-            && rm -rf /var/lib/apt/lists/*\n",
-        )
-        .await?;
+    w.dock.ensure_helper_image(PYTHON_HELPER_IMAGE).await?;
     let snoop = |id: Id, rd: &str| {
         let mut f = evpn_pe_flags(id, rd);
         f.extend(bond_flags("bond1", true, "eth1"));
@@ -10850,14 +10808,7 @@ pub async fn evpn_l3(w: &mut World) -> anyhow::Result<()> {
     }
 
     log("a host behind each PE, each on its own network and subnet");
-    w.dock
-        .ensure_image(
-            HOST_IMAGE,
-            "FROM debian:trixie-slim\n\
-             RUN apt-get update && apt-get install -y --no-install-recommends \\\n \
-             iproute2 iputils-ping iputils-arping tcpdump && rm -rf /var/lib/apt/lists/*\n",
-        )
-        .await?;
+    w.dock.ensure_helper_image(HOST_IMAGE).await?;
     for (net, subnet, router, gw, host, ip, other) in [
         (
             NET_L3_A,
@@ -11304,14 +11255,7 @@ pub async fn evpn_v6(w: &mut World) -> anyhow::Result<()> {
     w.dock.network_connect(NET_CE_A, "router-a").await;
     w.dock.network_connect(NET_CE_B, "router-b").await;
     w.dock.network_connect(NET_H, "router-c").await;
-    w.dock
-        .ensure_image(
-            HOST_IMAGE,
-            "FROM debian:trixie-slim\n\
-             RUN apt-get update && apt-get install -y --no-install-recommends \\\n \
-             iproute2 iputils-ping iputils-arping tcpdump && rm -rf /var/lib/apt/lists/*\n",
-        )
-        .await?;
+    w.dock.ensure_helper_image(HOST_IMAGE).await?;
     w.dock.start_host(H_HOST, HOST_IMAGE, NET_H).await?;
 
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
