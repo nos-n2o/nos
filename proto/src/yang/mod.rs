@@ -33,10 +33,15 @@ use std::fmt::Write;
 use crate::cli::{self, Field, Kind, Payload};
 use crate::Topic;
 
-/// Revision date of the generated module. Bump it whenever the schema (or a
-/// help text) changes: `nos-config`'s `yang_snapshot` test pins a hash of the
-/// output and fails until the bump is recorded.
-pub const YANG_REVISION: &str = "2026-12-28";
+/// Revision date of the generated module (RFC 7950 section 7.1.9): the real
+/// calendar date (`date +%F`) of the change, never later than today, never a
+/// counter. Change it only when the generated module differs apart from the
+/// revision line (schema shape or a topic's one-line summary; a long help
+/// text or a doc comment never reaches the file). A second change on the same
+/// day keeps the date; after a rebase, or when the value is later than today,
+/// write today's date. `nos-config`'s `yang_snapshot` test pins a hash of the
+/// output and fails until the new hash is recorded; review checks the date.
+pub const YANG_REVISION: &str = "2026-12-02";
 
 /// Maximum nesting rendered; the schema is a finite tree, so hitting it is a bug.
 const MAX_DEPTH: usize = 32;
