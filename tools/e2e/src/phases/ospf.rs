@@ -8618,7 +8618,14 @@ async fn forge(w: &World, f: &Forge) -> anyhow::Result<()> {
     w.dock.ensure_helper_image(PYTHON_HELPER_IMAGE).await?;
     // Let the adjacency's own LSA exchange settle: an LSA of router-b's
     // installed just before the forged one would make MinLSArrival drop it.
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    // #1751: a fixed 3 s was enough at hello 10, not at hello 1 (a refresh of
+    // router-b's Router-LSA landed 0.4 s before the forged one): wait for 8 s
+    // without LSA traffic.
+    if f.mode == "v2" {
+        topology_settled(&[a, w.b()?]).await?;
+    } else {
+        topology_settled3(&[a, w.b()?]).await?;
+    }
     let seq = if f.mode == "v2" {
         // router-b's own copy is authoritative (router-a's may lag a flood);
         // the margin covers one origination between this read and the freeze.
