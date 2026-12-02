@@ -162,6 +162,7 @@ cargo fmt --all
 ## YANG validation (#1175)
 
 - `make yang-check` (part of `make check`) runs `yanglint` on `docs/yang/nos-config.yang`, then on `target/yang/*.json` instance data written by `cargo test -p nos-config --test yang_instances` (`Config::default()`, nulls dropped like the RESTCONF facade). The live provisioned config is checked by the `restconf-conformance` e2e phase.
+- `make docs-links` (part of `make check`, CI job `docs-links`) runs `tools/ci/check-md-links.py`: every relative link and `#anchor` in tracked `*.md` must resolve, and every `docs/**/*.md` page must be reachable from `docs/README.md` by links. A new docs page needs a link from an index page. Skip list for non-pages: `ORPHAN_OK` in the script.
 - Tool: `yanglint` from the distro package `libyang3-tools` (`libyang2-tools` on older Debian/Ubuntu), unpinned like the other apt packages; tested with 3.12.2. Never installed in the runtime image.
 - Absent locally: the target prints a skip notice and passes. CI's `YANG validation` job sets `REQUIRE_YANG=1`, so absence fails there.
 - Bump: when the package major changes, run `make yang-check` and fix any new complaint in `proto/src/yang/`.

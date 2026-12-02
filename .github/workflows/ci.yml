@@ -35,6 +35,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: make claude-md-size
 
+  docs-links:
+    name: Docs links
+    runs-on: ubuntu-latest
+    if: github.event_name != 'schedule'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: make docs-links
+
   yang:
     name: YANG validation
     runs-on: ubuntu-latest
@@ -350,7 +358,7 @@ jobs:
     name: Alert on red
     runs-on: ubuntu-latest
     # Every job of this workflow must be listed here (a new job is added here too).
-    needs: [claude-md, yang, fmt, clippy, clippy-canary, test, coverage, audit, deny, sast, miri-gate, miri, miri-canary, mutants, fuzz-smoke]
+    needs: [claude-md, docs-links, yang, fmt, clippy, clippy-canary, test, coverage, audit, deny, sast, miri-gate, miri, miri-canary, mutants, fuzz-smoke]
     if: >-
       always() && github.event_name != 'pull_request' &&
       (contains(needs.*.result, 'failure') ||
