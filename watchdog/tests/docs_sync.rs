@@ -18,7 +18,11 @@ fn spawned() -> Vec<(Role, String)> {
 }
 
 fn check(misses: &[String]) {
-    assert!(misses.is_empty(), "docs out of sync:\n{}", misses.join("\n"));
+    assert!(
+        misses.is_empty(),
+        "docs out of sync:\n{}",
+        misses.join("\n")
+    );
 }
 
 #[test]
