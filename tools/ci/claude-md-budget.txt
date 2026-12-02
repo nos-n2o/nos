@@ -29,3 +29,5 @@ sandbox/CLAUDE.md 8192
 nexthop/CLAUDE.md 8192
 radv/CLAUDE.md 8192
 mdb/CLAUDE.md 8192
+watchdog/CLAUDE.md 8192
+tools/e2e/CLAUDE.md 8192
