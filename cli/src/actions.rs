@@ -1552,7 +1552,7 @@ async fn show_acl(watchdog_socket: &Path, name: Option<&str>) {
             Some(n) => eprintln!("{}", format::not_found("acl", n)),
             None => println!("{}", format::none(None, "acls")),
         },
-        Ok(acls) => emit(&acls, &format::none(None, "acls")),
+        Ok(acls) => emit_detail(&acls, &format::none(None, "acls")),
         Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
     }
     if name.is_none() {

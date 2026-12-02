@@ -1,7 +1,7 @@
 //! Goldens of the flat `show` views migrated onto the view engine (#1423).
 //! Goldens are in `tests/goldens/`; edit them by hand from the failing diff.
 
-use nos_cli::view::{render, render_detail, to_value};
+use nos_cli::view::{render, render_detail, render_detail_list, to_value};
 use nos_proto::schema::AclAction;
 use nos_proto::view::view_of;
 use nos_proto::{
@@ -69,6 +69,21 @@ fn acl_views() {
     check("acl_populated", &render(&acl("EDGE", true), ""));
     check("acl_unattached", &render(&acl("LAB", false), ""));
     check("acl_forged", &render(&acl(BAD, true), ""));
+}
+
+/// `show acl` prints a list through `emit_detail` (counters, `Attached`,
+/// `Rules`), never the brief table (#1922): one block per ACL.
+#[test]
+fn acl_list_is_one_block_per_acl() {
+    let one = render_detail_list(&vec![acl("EDGE", true)], "no acls");
+    assert_eq!(one, render(&acl("EDGE", true), ""));
+    let two = render_detail_list(&vec![acl("EDGE", true), acl("LAB", false)], "no acls");
+    assert!(two.contains("Packets") || two.contains("packets"), "{two}");
+    assert!(two.contains("\n\n") && two.contains("LAB"), "{two}");
+    assert_eq!(
+        render_detail_list(&Vec::<AclStatus>::new(), "no acls"),
+        "no acls"
+    );
 }
 
 fn flow(f: &str, table: Option<&str>, unsupported: Option<&str>) -> FlowspecRuleStatus {

@@ -12,7 +12,7 @@ COVERAGE_MIN ?= 90
 
 .PHONY: help ci-image prune-merged toolchain-check build fmt fmt-fix clippy clippy-fix fix test test-plain \
         deny audit sast miri coverage mutants fuzz-smoke check ci tools docker-lint docker-build docker-build-release \
-        e2e-preflight e2e-soak docs-fix yang-check claude-md-size no-arbitrary
+        e2e-preflight e2e-soak docs-fix yang-check claude-md-size docs-links stale-phrases no-arbitrary
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) | sort | \
@@ -126,13 +126,15 @@ docs-fix: toolchain-check ## Regenerate docs/openapi.json, docs/yang/nos-config.
 yang-check: ## Validate docs/yang/nos-config.yang + default instance with yanglint (skips if absent; REQUIRE_YANG=1 fails)
 	YANG_RUN='$(RUN)' tools/ci/yang-check.sh
 
-ci-scripts-test: ## Shell tests for tools/ci scripts (coverage-compare.sh, prune-merged.sh, gh-plan-comment.sh, e2e-watchdog.sh, e2e-alert.sh, changelog-check.sh)
+ci-scripts-test: ## Shell tests for tools/ci scripts (coverage-compare.sh, prune-merged.sh, gh-plan-comment.sh, e2e-watchdog.sh, e2e-alert.sh, changelog-check.sh, check-md-links.py, check-stale-phrases.sh)
 	tools/ci/coverage-compare-test.sh
 	tools/ci/prune-merged-test.sh
 	tools/ci/e2e-lab-test.sh
 	tools/ci/gh-plan-comment.test.sh
 	tools/ci/e2e-watchdog-test.sh
 	tools/ci/e2e-alert-test.sh
+	tools/ci/check-md-links-test.sh
+	tools/ci/check-stale-phrases-test.sh
 	tools/ci/changelog-check-test.sh
 
 prune-merged: ## Remove worktrees/target dirs of merged work + docker cache; dry run unless APPLY=1 (#1051)
@@ -141,10 +143,16 @@ prune-merged: ## Remove worktrees/target dirs of merged work + docker cache; dry
 claude-md-size: ## Fail when a CLAUDE.md exceeds its ceiling in tools/ci/claude-md-budget.txt
 	tools/ci/check-claude-md.sh
 
+docs-links: ## Fail on a broken Markdown link, anchor or orphan docs page (#1715)
+	python3 -I tools/ci/check-md-links.py
+
+stale-phrases: ## Fail on a 'not yet'-style status sentence in docs unless tools/ci/stale-phrases-allow.txt allows it (#1714)
+	tools/ci/check-stale-phrases.sh
+
 no-arbitrary: ## Fail when the fuzz-only `arbitrary` crate is in the workspace build graph (#1216)
 	tools/ci/no-arbitrary.sh
 
-check: claude-md-size no-arbitrary ci-scripts-test yang-check build fmt clippy test ## Fast local check: build + fmt + clippy + test (run before pushing)
+check: claude-md-size docs-links stale-phrases no-arbitrary ci-scripts-test yang-check build fmt clippy test ## Fast local check: build + fmt + clippy + test (run before pushing)
 
 ci: check deny audit ## Everything check does, plus deny/audit (skips slow nightly-only miri/mutants)
 

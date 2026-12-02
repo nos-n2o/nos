@@ -51,7 +51,7 @@ Developer reference for the config tree types in `proto/src/schema/`, organised 
 - `Config.lldp_med_profiles` (`LldpMedProfile`, #1570) follows the same pattern: `Interface.lldp_med_profile` names one (`validators::lldp_med_profile_reference_valid`), and the per-port `Interface.lldp_location` needs it. Rules in [LLDP internals](internals/lldp.md#lldp-med-configuration).
 - `Config.ra_profiles` (`RaProfile`, #1583): IPv6 Router Advertisement settings (RFC 4861/4191/4862/8106). `ra_profile` on `Interface` and `Subinterface` names one (`validators::ra_profile_reference_valid`); refused on a loopback and a bond member, and a subinterface needs a `routing_table`.
   - Prefixes, RDNSS and DNSSL entries are keyed list elements (`ra-profile <n> prefix <net> ...`); all rules, ranges and the 1240-byte size cap are in `schema/ra_profile.rs` (`RaProfile::wire_len`).
-  - Nothing consumes it until `nos-radvd` (#1581, sub-issue 2).
+  - `nos-radvd` reads it and sends the advertisements (`docs/protocols/radv.md`).
 
 ## Loopbacks by name prefix, and the flat vs subinterface L3 split
 

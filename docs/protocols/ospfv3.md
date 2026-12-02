@@ -430,7 +430,7 @@ Neighbour discovery, DR/BDR election, timers, costs, network types, the MTU over
 
 ## Not supported yet
 
-These work in OSPFv2 but not yet in OSPFv3:
+These work in OSPFv2 but not in OSPFv3:
 
 - **RFC 7474-style replay protection** (`extended-sequence-numbers`).
 

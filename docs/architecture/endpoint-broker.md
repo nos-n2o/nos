@@ -29,3 +29,7 @@ Each `nos-bgpd` instance similarly gains a real IPC listener for session-summary
 
 
 `nos-daemon` (`daemon/`) owns the client side of the broker for daemons: `watchdog::resolve_once`/`resolve_with_retry` (fixed 1s retry until shutdown) and `ipc::one_shot` (connect with a role, one request, one reply, `None` on any failure). Every daemon uses these two helpers; none keeps its own copy.
+
+`GetVrfName`/`GetTableId` (`RibRequest`) are the first direct daemon-to-daemon link: `nos-interfaced`'s Linux driver asks the owning `nos-ribd` (via `ServiceRef::RibTable`) for its VRF device name and numeric kernel table id, since `nos-ribd`'s driver allocates both and they cannot be derived elsewhere (the id names a loopback's kernel device, `lo<table_id>`).
+
+The old `RibRequest::GetRoutes`/`RibEvent::Routes` slots stay in the enums to keep the wire indexes; `GetRoutes` is answered with `RibEvent::Error`. Use `GetRoutesPage`.
