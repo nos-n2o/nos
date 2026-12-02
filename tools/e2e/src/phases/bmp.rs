@@ -73,8 +73,11 @@ pub async fn bmp(w: &mut World) -> anyhow::Result<()> {
     start_collector(w).await?;
     let mut a_flags = A.base_flags();
     a_flags.extend(strings(&["--bmp-station", &format!("{IP_BMP}:{BMP_PORT}")]));
-    w.start(A, Some(a_flags.clone()), &[]).await?;
-    w.start(B, Some(B.base_flags()), &[]).await?;
+    w.start_many(vec![
+        (A, Some(a_flags.clone()), &[]),
+        (B, Some(B.base_flags()), &[]),
+    ])
+    .await?;
     let a = w.a()?;
     a.established().await?;
 

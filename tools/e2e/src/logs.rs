@@ -5,7 +5,7 @@
 //! `nos-logd` ring buffer not wrapping. On a dropped stream it reconnects and
 //! re-reads the buffered backlog, de-duplicating by entry.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -81,11 +81,21 @@ impl Logs {
         Self { store, task }
     }
 
-    /// Waits until the backlog has been read (the line count stops growing),
-    /// so baselines taken right after attaching aren't racing the first fetch.
-    pub async fn settle(&self) {
-        self.quiesce(1, 1, Duration::from_millis(400), Duration::from_secs(60))
-            .await;
+    /// Waits until the backlog has been read, so baselines taken right after
+    /// attaching aren't racing the first fetch: up to 60s for the stream to
+    /// deliver (more than one line), then 400ms without a new line, at most
+    /// `cap` from that first delivery. On a cap it warns and returns: a router
+    /// with a 300ms BFD session never goes quiet (#1757).
+    pub async fn settle(&self, cap: Duration) {
+        // `""` matches every line: more than one means the stream delivers.
+        if !self.wait_over("", 1, Duration::from_secs(60)).await {
+            self.warn_capped("settle delivery", Duration::from_secs(60), 0);
+            return;
+        }
+        let from = self.len();
+        if !self.quiesce(1, 1, Duration::from_millis(400), cap).await {
+            self.warn_capped("settle", cap, from);
+        }
     }
 
     /// Returns once the stored line count has been unchanged for 2 consecutive
@@ -94,11 +104,36 @@ impl Logs {
     /// on the cap it warns and returns.
     #[allow(dead_code, reason = "reached via Router::count_fresh (#885-#887)")]
     pub async fn barrier(&self) {
-        if !self
-            .quiesce(0, 2, Duration::from_millis(250), Duration::from_secs(10))
-            .await
-        {
-            crate::router::log("log barrier: store still growing after 10s, continuing");
+        let (from, cap) = (self.len(), Duration::from_secs(10));
+        if !self.quiesce(0, 2, Duration::from_millis(250), cap).await {
+            self.warn_capped("barrier", cap, from);
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.store.lock().unwrap().lines.len()
+    }
+
+    fn warn_capped(&self, wait: &str, cap: Duration, from: usize) {
+        crate::router::log(format!(
+            "log {wait}: cap of {cap:?} reached, continuing; {}",
+            self.added_since(from)
+        ));
+    }
+
+    /// How many lines were added past line `from`, and the most frequent
+    /// `target: message` among them: names what kept a capped wait busy.
+    fn added_since(&self, from: usize) -> String {
+        let st = self.store.lock().unwrap();
+        let added = st.lines.get(from..).unwrap_or_default();
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        for line in added {
+            *counts.entry(target_message(line)).or_default() += 1;
+        }
+        let top = counts.into_iter().max_by_key(|&(what, n)| (n, what));
+        match top {
+            Some((what, n)) => format!("{} lines added, top: {n} x `{what}`", added.len()),
+            None => "0 lines added".to_string(),
         }
     }
 
@@ -109,7 +144,7 @@ impl Logs {
         let mut last = usize::MAX;
         let mut same = 0;
         while tokio::time::Instant::now() < deadline {
-            let now = self.store.lock().unwrap().lines.len();
+            let now = self.len();
             same = if now == last { same + 1 } else { 0 };
             if now > min_lines && same >= stable {
                 return true;
@@ -231,20 +266,32 @@ impl Logs {
     }
 }
 
+/// `target: message` of a [`render`]ed line: level and ` k=v` fields cut off.
+// ponytail: a message that holds a `=` is cut early; it still names the line.
+fn target_message(line: &str) -> &str {
+    let rest = line.split_once(' ').map_or(line, |(_, r)| r);
+    match rest.split_once('=') {
+        Some((head, _)) => head.rsplit_once(' ').map_or(head, |(m, _)| m),
+        None => rest,
+    }
+}
+
 async fn follow_forever(rest: Rest, store: Arc<Mutex<Store>>) {
     // `limit` trims the backlog to the most recent N; ask for "everything".
     let url = format!("{}/v1/logs/follow?limit=100000000", rest.base());
     let log = |msg: String| crate::router::log(format!("log follow {}: {msg}", rest.base()));
+    let mut retry = Retry::default();
     loop {
         // Not yet up (or being restarted) is just "try again", but say why.
-        match rest.stream_client().await {
-            Err(e) => log(format!("no client: {e:#}")),
+        let failure = match rest.stream_client().await {
+            Err(e) => Some(format!("no client: {e:#}")),
             Ok(client) => match client.get(&url).send().await {
-                Err(e) => log(format!("connect failed: {e}")),
+                Err(e) => Some(format!("connect failed: {e}")),
                 Ok(resp) if !resp.status().is_success() => {
-                    log(format!("status {}", resp.status()));
+                    Some(format!("status {}", resp.status()))
                 }
                 Ok(resp) => {
+                    retry.opened();
                     let before = store.lock().unwrap().lines.len();
                     let started = std::time::Instant::now();
                     read_stream(resp, &store).await;
@@ -253,10 +300,46 @@ async fn follow_forever(rest: Rest, store: Arc<Mutex<Store>>) {
                         "stream ended after {:?}, {added} new entries",
                         started.elapsed()
                     ));
+                    None
                 }
             },
+        };
+        if let Some(failure) = failure.filter(|f| retry.is_news(f)) {
+            log(failure);
         }
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::time::sleep(retry.delay()).await;
+    }
+}
+
+/// How `follow_forever` retries: fast until the first stream opens (a router
+/// that is booting), and one line per distinct failure.
+#[derive(Default)]
+struct Retry {
+    opened: bool,
+    last: String,
+}
+
+impl Retry {
+    fn opened(&mut self) {
+        self.opened = true;
+        self.last.clear();
+    }
+
+    /// `true` unless `failure` repeats the previous one.
+    fn is_news(&mut self, failure: &str) -> bool {
+        let news = self.last != failure;
+        if news {
+            self.last = failure.to_string();
+        }
+        news
+    }
+
+    fn delay(&self) -> Duration {
+        if self.opened {
+            Duration::from_secs(1)
+        } else {
+            Duration::from_millis(250)
+        }
     }
 }
 
@@ -388,6 +471,100 @@ mod tests {
         let e = t0.elapsed();
         feeder.abort();
         assert!(e >= Duration::from_secs(10) && e < Duration::from_secs(11));
+    }
+
+    #[tokio::test]
+    async fn added_since_counts_and_names_the_most_frequent_line() {
+        let l = logs_with(&[
+            (1, "old"),
+            (2, "rare"),
+            (3, "chatty peer=a"),
+            (4, "chatty peer=b"),
+        ]);
+        assert_eq!(l.added_since(1), "3 lines added, top: 2 x `t: chatty`");
+        assert_eq!(l.added_since(4), "0 lines added");
+        assert_eq!(l.added_since(9), "0 lines added");
+    }
+
+    /// Appends one line every `every`, `n` times, after `after`.
+    fn feed(l: &Logs, after: Duration, every: Duration, n: u64) -> JoinHandle<()> {
+        let store = l.store.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(after).await;
+            for i in 0..n {
+                {
+                    let mut s = store.lock().unwrap();
+                    s.lines.push(format!("x{i}"));
+                    s.stamps.push(i);
+                }
+                tokio::time::sleep(every).await;
+            }
+        })
+    }
+
+    async fn settle_time(l: &Logs) -> Duration {
+        let t0 = tokio::time::Instant::now();
+        l.settle(Duration::from_secs(10)).await;
+        t0.elapsed()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn settle_returns_once_a_delivered_store_is_quiet() {
+        let l = logs_with(&[(1, "a"), (2, "b")]);
+        assert!(settle_time(&l).await < Duration::from_secs(1));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn settle_is_capped_when_store_keeps_growing() {
+        let l = logs_with(&[(1, "a"), (2, "b")]);
+        let feeder = feed(&l, Duration::ZERO, Duration::from_millis(100), 1000);
+        let e = settle_time(&l).await;
+        feeder.abort();
+        assert!(
+            e >= Duration::from_secs(10) && e < Duration::from_secs(11),
+            "{e:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn settle_cap_counts_from_the_first_lines() {
+        let l = logs_with(&[]);
+        let late = Duration::from_secs(30);
+        let feeder = feed(&l, late, Duration::from_millis(100), 1000);
+        let e = settle_time(&l).await.checked_sub(late).unwrap();
+        feeder.abort();
+        assert!(
+            e >= Duration::from_secs(10) && e < Duration::from_secs(11),
+            "{e:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn settle_gives_up_on_a_silent_stream_after_60s() {
+        let l = logs_with(&[(1, "a")]);
+        let e = settle_time(&l).await;
+        assert!(
+            e >= Duration::from_secs(60) && e < Duration::from_secs(61),
+            "{e:?}"
+        );
+    }
+
+    #[test]
+    fn retry_is_fast_until_a_stream_opens_and_reports_changes_only() {
+        let mut r = Retry::default();
+        assert_eq!(r.delay(), Duration::from_millis(250));
+        assert!(r.is_news("refused"));
+        assert!(!r.is_news("refused"));
+        assert!(r.is_news("status 503"));
+        r.opened();
+        assert_eq!(r.delay(), Duration::from_secs(1));
+        assert!(r.is_news("status 503"), "a new outage is reported again");
+    }
+
+    #[test]
+    fn target_message_cuts_level_and_fields() {
+        assert_eq!(target_message("Debug a::b: got it x=1 y=2"), "a::b: got it");
+        assert_eq!(target_message("Info a: plain"), "a: plain");
     }
 
     #[test]

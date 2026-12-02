@@ -51,8 +51,8 @@ pub async fn bfd_echo(w: &mut World) -> anyhow::Result<()> {
     let mut fb = B.base_flags();
     fb.extend(bfd_route(BFD_PREFIX_A, IP_A.s()));
     fb.extend(echo());
-    w.start(A, Some(fa), &[]).await?;
-    w.start(B, Some(fb), &[]).await?;
+    w.start_many(vec![(A, Some(fa), &[]), (B, Some(fb), &[])])
+        .await?;
     let (a, b) = (w.a()?, w.b()?);
 
     let up_a = format!("bfd session up peer={IP_B}");
@@ -157,8 +157,8 @@ pub async fn bfd_echo_unaffiliated(w: &mut World) -> anyhow::Result<()> {
         "--bfd-auth",
         "meticulous-sha1:1:echo-secret",
     ]));
-    w.start(A, Some(fa), &[]).await?;
-    w.start(B, Some(B.base_flags()), &[]).await?;
+    w.start_many(vec![(A, Some(fa), &[]), (B, Some(B.base_flags()), &[])])
+        .await?;
     let a = w.a()?;
 
     log("router-b only forwards: ip_forward on, no BFD session on it");

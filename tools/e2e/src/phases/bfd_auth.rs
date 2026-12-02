@@ -73,8 +73,8 @@ pub async fn bfd_auth(w: &mut World) -> anyhow::Result<()> {
     let mut fb = B.base_flags();
     fb.extend(bfd_route(BFD_PREFIX_A, IP_A.s()));
     fb.extend(auth("meticulous-sha1", 1, MARKER));
-    w.start(A, Some(fa), &[]).await?;
-    w.start(B, Some(fb), &[]).await?;
+    w.start_many(vec![(A, Some(fa), &[]), (B, Some(fb), &[])])
+        .await?;
     let (a, b) = (w.a()?, w.b()?);
 
     let up_a = format!("bfd session up peer={IP_B}");

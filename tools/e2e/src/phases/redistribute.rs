@@ -74,8 +74,8 @@ pub async fn redistribute_ospf_bgp(w: &mut World) -> anyhow::Result<()> {
         ASBR_GATEWAY.s(),
         "--redistribute-to-ospf",
     ]));
-    w.start(A, Some(fa.clone()), &[]).await?;
-    w.start(B, Some(fb.clone()), &[]).await?;
+    w.start_many(vec![(A, Some(fa.clone()), &[]), (B, Some(fb.clone()), &[])])
+        .await?;
     start_gobgp(w, &["ipv4-unicast"]).await?;
     let (a, b) = (w.a()?, w.b()?);
 
@@ -176,8 +176,8 @@ pub async fn redistribute_loop(w: &mut World) -> anyhow::Result<()> {
         ASBR_GATEWAY.s(),
         "--redistribute-to-ospf",
     ]));
-    w.start(A, Some(fa.clone()), &[]).await?;
-    w.start(B, Some(fb.clone()), &[]).await?;
+    w.start_many(vec![(A, Some(fa.clone()), &[]), (B, Some(fb.clone()), &[])])
+        .await?;
     start_gobgp(w, &["ipv4-unicast"]).await?;
     let (a, b) = (w.a()?, w.b()?);
 

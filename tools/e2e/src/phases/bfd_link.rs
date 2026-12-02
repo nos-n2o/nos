@@ -25,8 +25,7 @@ pub async fn ospfv3_bfd_two_link(w: &mut World) -> anyhow::Result<()> {
             )
             .await?;
     }
-    w.start(A, None, &[]).await?;
-    w.start(B, None, &[]).await?;
+    w.start_many(vec![(A, None, &[]), (B, None, &[])]).await?;
     w.dock
         .network_connect_ip(NET_OSPFV3_BFD2, "router-a", OSPFV3_BFD2_IP_A.s())
         .await?;
