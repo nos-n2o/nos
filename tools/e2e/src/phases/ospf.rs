@@ -2557,8 +2557,8 @@ pub async fn ospf_push_chunked(w: &mut World) -> anyhow::Result<()> {
 /// must never reach the stub area).
 #[allow(clippy::too_many_lines)]
 pub async fn ospf_stub(w: &mut World) -> anyhow::Result<()> {
-    w.up(&[]).await?;
-    w.start(C, None, &[]).await?;
+    w.start_many(vec![(A, None, &[]), (B, None, &[]), (C, None, &[])])
+        .await?;
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
     let loopback = OSPF_STUB_LOOPBACK_ADDRESS;
     let loopback_id = loopback.trim_end_matches("/32");
@@ -2743,8 +2743,8 @@ pub async fn ospf_stub(w: &mut World) -> anyhow::Result<()> {
 /// `nssa-translator-hold-down` holds its early election win until router-b's
 /// B-bit Router-LSA arrives.
 pub async fn ospf_nssa(w: &mut World) -> anyhow::Result<()> {
-    w.up(&[]).await?;
-    w.start(C, None, &[]).await?;
+    w.start_many(vec![(A, None, &[]), (B, None, &[]), (C, None, &[])])
+        .await?;
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
     let lsid = ASBR_PREFIX.split('/').next().unwrap_or(ASBR_PREFIX);
     let nssa = |router_id: &str, svi: &str| {
@@ -2908,8 +2908,8 @@ pub async fn ospf_nssa(w: &mut World) -> anyhow::Result<()> {
 /// 20) only because router-b copies it into the backbone, route it, and lose
 /// both when the rule is cleared and the flush is carried across too.
 pub async fn ospf_external_flood(w: &mut World) -> anyhow::Result<()> {
-    w.up(&[]).await?;
-    w.start(C, None, &[]).await?;
+    w.start_many(vec![(A, None, &[]), (B, None, &[]), (C, None, &[])])
+        .await?;
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
     let lsid = ASBR_PREFIX.split('/').next().unwrap_or(ASBR_PREFIX);
     let area1 = |router_id: &str, svi: &str| {
@@ -2986,8 +2986,8 @@ pub async fn ospf_external_flood(w: &mut World) -> anyhow::Result<()> {
 /// loopback over it (#226), and router-c dropping its end takes the adjacency
 /// down on router-b within the dead interval and both routes with it.
 pub async fn ospf_virtual_link(w: &mut World) -> anyhow::Result<()> {
-    w.up(&[]).await?;
-    w.start(C, None, &[]).await?;
+    w.start_many(vec![(A, None, &[]), (B, None, &[]), (C, None, &[])])
+        .await?;
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
     let area1 = |router_id: &str, svi: &str| {
         let mut flags = strings(&[
@@ -3160,8 +3160,8 @@ pub async fn ospf_virtual_link(w: &mut World) -> anyhow::Result<()> {
 /// Type-3 for router-c's loopback and a Type-4 for the ASBR router-c. Removing
 /// both at router-c flushes them again.
 pub async fn ospf_abr_transit(w: &mut World) -> anyhow::Result<()> {
-    w.up(&[]).await?;
-    w.start(C, None, &[]).await?;
+    w.start_many(vec![(A, None, &[]), (B, None, &[]), (C, None, &[])])
+        .await?;
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
     let lsid = ASBR_PREFIX.split('/').next().unwrap_or(ASBR_PREFIX);
     let loopback = OSPF_ABR_LOOPBACK_ADDRESS.trim_end_matches("/32");
@@ -5786,15 +5786,14 @@ pub async fn ospfv3_lsinfinity_asbr(w: &mut World) -> anyhow::Result<()> {
             .await?;
     }
     for infinity in [false, true] {
-        w.start(A, None, &[]).await?;
         // The flag goes to router-b alone — see the doc comment.
         let b_args: &[&str] = if infinity {
             &["--ospfv3d-arg=--originate-lsinfinity"]
         } else {
             &[]
         };
-        w.start(B, None, b_args).await?;
-        w.start(C, None, &[]).await?;
+        w.start_many(vec![(A, None, &[]), (B, None, b_args), (C, None, &[])])
+            .await?;
         w.dock
             .network_connect_ip(NET_OSPFV3_A1, "router-b", OSPFV3_A1_IP_B.s())
             .await?;
@@ -5971,9 +5970,8 @@ async fn abr_transit_up(w: &mut World) -> anyhow::Result<()> {
             )
             .await?;
     }
-    w.start(A, None, &[]).await?;
-    w.start(B, None, &[]).await?;
-    w.start(C, None, &[]).await?;
+    w.start_many(vec![(A, None, &[]), (B, None, &[]), (C, None, &[])])
+        .await?;
     w.dock
         .network_connect_ip(NET_OSPFV3_A1, "router-b", OSPFV3_A1_IP_B.s())
         .await?;
@@ -6158,9 +6156,8 @@ pub async fn ospfv3_virtual_link(w: &mut World) -> anyhow::Result<()> {
             )
             .await?;
     }
-    w.start(A, None, &[]).await?;
-    w.start(B, None, &[]).await?;
-    w.start(C, None, &[]).await?;
+    w.start_many(vec![(A, None, &[]), (B, None, &[]), (C, None, &[])])
+        .await?;
     w.dock
         .network_connect_ip(NET_OSPFV3_A1, "router-b", OSPFV3_A1_IP_B.s())
         .await?;
@@ -6390,9 +6387,8 @@ pub async fn ospfv3_nssa(w: &mut World) -> anyhow::Result<()> {
             )
             .await?;
     }
-    w.start(A, None, &[]).await?;
-    w.start(B, None, &[]).await?;
-    w.start(C, None, &[]).await?;
+    w.start_many(vec![(A, None, &[]), (B, None, &[]), (C, None, &[])])
+        .await?;
     w.dock
         .network_connect_ip(NET_OSPFV3_A1, "router-b", OSPFV3_A1_IP_B.s())
         .await?;
@@ -6769,10 +6765,14 @@ async fn assert_only_broadcast_link_lsas(c: &Router, router_id: &str) -> anyhow:
 /// DBD-summary path) and again after a periodic full resend (`RXMT_INTERVAL`,
 /// the flood path). `ospfv3-hybrid` to `ospfv3-flush` reuse this lab.
 pub async fn ospfv3_dr(w: &mut World) -> anyhow::Result<()> {
-    w.up(&[]).await?;
     // Always a fresh router-c, with `ospf-dr`'s setup: the OSPFv2 instance and
     // the bridge's routing table, which the ospfv3 bridge profile requires.
-    w.start(crate::router::C, None, &[]).await?;
+    w.start_many(vec![
+        (A, None, &[]),
+        (B, None, &[]),
+        (crate::router::C, None, &[]),
+    ])
+    .await?;
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
     for flags in [
         ospf_instance_only(OSPF_ROUTER_ID_C),
@@ -7921,9 +7921,8 @@ async fn set_eth2(w: &World, state: &str) -> anyhow::Result<()> {
 /// through router-d until SPF moves the primary to router-e.
 #[allow(clippy::too_many_lines)]
 pub async fn ospf_remote_lfa(w: &mut World) -> anyhow::Result<()> {
-    for id in RING {
-        w.start(id, None, &[]).await?;
-    }
+    w.start_many(RING.map(|id| (id, None, &[][..])).to_vec())
+        .await?;
     w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
     w.dock.ensure_helper_image(HOST_IMAGE).await?;
     for n in 1..=RING.len() {
@@ -9102,8 +9101,8 @@ async fn ping_from_a(w: &World, dst: &str, count: u32) -> anyhow::Result<()> {
 /// MPLS packet counters on router-b (and a), read around the ping; then an
 /// explicit-path packet to c's bridge address rides b's Adj-SID alone.
 pub async fn ospf_sr(w: &mut World) -> anyhow::Result<()> {
-    w.up(&[]).await?;
-    w.start(C, None, &[]).await?;
+    w.start_many(vec![(A, None, &[]), (B, None, &[]), (C, None, &[])])
+        .await?;
     w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
     w.dock.ensure_helper_image(HOST_IMAGE).await?;
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);

@@ -1426,9 +1426,12 @@ pub async fn reflector(w: &mut World) -> anyhow::Result<()> {
             IP_A.s(),
         ])
     };
-    w.start(A, Some(hub(IP_B.s())), &[]).await?;
-    w.start(B, Some(client(RID_B, IP_B.s())), &[]).await?;
-    w.start(C, Some(client(RID_C, IP_C.s())), &[]).await?;
+    w.start_many(vec![
+        (A, Some(hub(IP_B.s())), &[]),
+        (B, Some(client(RID_B, IP_B.s())), &[]),
+        (C, Some(client(RID_C, IP_C.s())), &[]),
+    ])
+    .await?;
     w.a()?.provision_flags(&hub(IP_C.s())).await?;
 
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
@@ -1479,14 +1482,17 @@ pub async fn route_server(w: &mut World) -> anyhow::Result<()> {
         "--export-policy",
         "route-server-med",
     ]));
-    w.start(A, Some(hub("pg-b", ASN_B, IP_B.s())), &[]).await?;
-    w.start(B, Some(b_flags.clone()), &[]).await?;
     // #839: a route server does not prepend its own AS (RFC 7947 §2.2.2), so
     // its client must not enforce first-AS (#392) or it treats every
     // reflected route as a withdraw and never learns the prefix.
     let mut c_flags = C.base_flags();
     c_flags.extend(strings(&["--no-enforce-first-as"]));
-    w.start(C, Some(c_flags), &[]).await?;
+    w.start_many(vec![
+        (A, Some(hub("pg-b", ASN_B, IP_B.s())), &[]),
+        (B, Some(b_flags.clone()), &[]),
+        (C, Some(c_flags), &[]),
+    ])
+    .await?;
     w.a()?
         .provision_flags(&hub("pg-c", ASN_C, IP_C.s()))
         .await?;
@@ -1559,14 +1565,12 @@ pub async fn bgp_multipath(w: &mut World) -> anyhow::Result<()> {
         f.extend(strings(&redistribute()));
         f
     };
-    // A router-b/router-c left over from an earlier phase would peer the
-    // fresh router-a with its old config before being replaced, and the
-    // `loc_rib` baseline below would count its route.
-    w.remove(B).await;
-    w.remove(C).await;
-    w.start(A, Some(hub("pg-b", IP_B.s(), "2")), &[]).await?;
-    w.start(B, Some(spoke(IP_B.s(), RID_B)), &[]).await?;
-    w.start(C, Some(spoke(IP_C.s(), RID_C)), &[]).await?;
+    w.start_many(vec![
+        (A, Some(hub("pg-b", IP_B.s(), "2")), &[]),
+        (B, Some(spoke(IP_B.s(), RID_B)), &[]),
+        (C, Some(spoke(IP_C.s(), RID_C)), &[]),
+    ])
+    .await?;
     w.a()?.provision_flags(&hub("pg-c", IP_C.s(), "2")).await?;
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
     for r in [b, c] {
@@ -3222,8 +3226,8 @@ pub async fn confederation(w: &mut World) -> anyhow::Result<()> {
     ]);
     b_flags.extend(confed(CONFED_ASN_B, CONFED_ASN_A));
     b_flags.extend(strings(&redistribute()));
-    w.start(A, Some(a_flags), &[]).await?;
-    w.start(B, Some(b_flags), &[]).await?;
+    w.start_many(vec![(A, Some(a_flags), &[]), (B, Some(b_flags), &[])])
+        .await?;
     let mut g_flags = strings(&[
         "--address",
         &format!("{IP_A}/24"),
@@ -4000,8 +4004,6 @@ pub async fn rpki(w: &mut World) -> anyhow::Result<()> {
     ]));
     let mut b_flags = B.base_flags();
     b_flags.extend(strings(&redistribute()));
-    w.start(A, Some(a_flags), &[]).await?;
-    w.start(B, Some(b_flags), &[]).await?;
     // RFC 8097: router-c is an iBGP peer with no cache of its own; ExaBGP is
     // an eBGP peer whose export policy carries one non-transitive (the RFC
     // 8097 type) and one transitive (a route target) extended community.
@@ -4020,8 +4022,12 @@ pub async fn rpki(w: &mut World) -> anyhow::Result<()> {
             "--announce-rpki-state",
         ])
     };
-    w.start(C, Some(ibgp(IP_C.s(), RID_C, IP_A.s())), &[])
-        .await?;
+    w.start_many(vec![
+        (A, Some(a_flags), &[]),
+        (B, Some(b_flags), &[]),
+        (C, Some(ibgp(IP_C.s(), RID_C, IP_A.s())), &[]),
+    ])
+    .await?;
     let mut pg_c = ibgp(IP_A.s(), RID_A, IP_C.s());
     pg_c.extend(strings(&["--peer-group", "pg-c"]));
     w.a()?.provision_flags(&pg_c).await?;
@@ -6483,8 +6489,11 @@ async fn two_pes(w: &mut World) -> anyhow::Result<()> {
         ]));
         f
     };
-    w.start(A, Some(pe(A, VPN_RD_A, VPN_EXPORT_A)), &[]).await?;
-    w.start(B, Some(pe(B, VPN_RD_B, VPN_EXPORT_B)), &[]).await?;
+    w.start_many(vec![
+        (A, Some(pe(A, VPN_RD_A, VPN_EXPORT_A)), &[]),
+        (B, Some(pe(B, VPN_RD_B, VPN_EXPORT_B)), &[]),
+    ])
+    .await?;
     mpls_ready(w, &["router-a", "router-b"]).await?;
     let (a, b) = (w.a()?, w.b()?);
     a.established().await?;
@@ -6718,9 +6727,12 @@ pub async fn vpn_multipath(w: &mut World) -> anyhow::Result<()> {
     const LABEL_B: &str = "3001";
     const LABEL_C: &str = "3002";
     const RD_C: &str = "65000:300";
-    w.start(A, Some(dp_base(A)), &[]).await?;
-    w.start(B, Some(dp_base(B)), &[]).await?;
-    w.start(C_IN_AS_B, Some(dp_base(C_IN_AS_B)), &[]).await?;
+    w.start_many(vec![
+        (A, Some(dp_base(A)), &[]),
+        (B, Some(dp_base(B)), &[]),
+        (C_IN_AS_B, Some(dp_base(C_IN_AS_B)), &[]),
+    ])
+    .await?;
     mpls_ready(w, &["router-a", "router-b", "router-c"]).await?;
 
     log("a CE host behind router-a, a host behind both router-b and router-c");
@@ -6952,8 +6964,8 @@ pub(super) async fn mpls_ready(w: &World, routers: &[&str]) -> anyhow::Result<()
 /// `v6` gives the CEs IPv6 addresses (and the PEs IPv6 `eth1` addresses)
 /// instead of IPv4: the VPN session itself stays IPv4.
 async fn vpn_dp_setup(w: &mut World, v6: bool) -> anyhow::Result<()> {
-    w.start(A, Some(dp_base(A)), &[]).await?;
-    w.start(B, Some(dp_base(B)), &[]).await?;
+    w.start_many(vec![(A, Some(dp_base(A)), &[]), (B, Some(dp_base(B)), &[])])
+        .await?;
     let (a, b) = (w.a()?, w.b()?);
     a.established().await?;
     b.established().await?;
@@ -9338,10 +9350,11 @@ fn on_ce_eth(counts: (usize, usize, usize), eth: &str) -> usize {
 async fn dataplane_setup(w: &mut World, single_active: bool, hrw: bool) -> anyhow::Result<Dp> {
     let df_id = if hrw { crate::hrw::df_for_lab() } else { A };
     let host_id = if hrw { df_id } else { B };
-    w.start(A, Some(evpn_pe_flags(A, EVPN_DP_RD_A)), &[])
-        .await?;
-    w.start(B, Some(evpn_pe_flags(B, EVPN_DP_RD_B)), &[])
-        .await?;
+    w.start_many(vec![
+        (A, Some(evpn_pe_flags(A, EVPN_DP_RD_A)), &[]),
+        (B, Some(evpn_pe_flags(B, EVPN_DP_RD_B)), &[]),
+    ])
+    .await?;
     let (a, b) = (w.a()?, w.b()?);
     a.established().await?;
     b.established().await?;
@@ -9510,10 +9523,11 @@ pub async fn evpn_mcast(w: &mut World) -> anyhow::Result<()> {
     const GROUP: &str = "239.1.2.3";
     const GROUP6: &str = "ff3e::1234";
     let vxlan = format!("vx{EVPN_VNI}");
-    w.start(A, Some(evpn_pe_flags(A, EVPN_DP_RD_A)), &[])
-        .await?;
-    w.start(B, Some(evpn_pe_flags(B, EVPN_DP_RD_B)), &[])
-        .await?;
+    w.start_many(vec![
+        (A, Some(evpn_pe_flags(A, EVPN_DP_RD_A)), &[]),
+        (B, Some(evpn_pe_flags(B, EVPN_DP_RD_B)), &[]),
+    ])
+    .await?;
     let (a, b) = (w.a()?, w.b()?);
     a.established().await?;
     b.established().await?;
@@ -10997,10 +11011,11 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
         f.extend(strings(&["--peer-group", "pg-evpn", "--evpn"]));
         f
     };
-    w.start_capped(A, Some(base(A)), &[], CHUNKED_MEMORY)
-        .await?;
-    w.start_capped(B, Some(base(B)), &[], CHUNKED_MEMORY)
-        .await?;
+    w.start_many_capped(
+        vec![(A, Some(base(A)), &[]), (B, Some(base(B)), &[])],
+        CHUNKED_MEMORY,
+    )
+    .await?;
     let (a, b) = (w.a()?, w.b()?);
     a.established().await?;
     b.established().await?;
@@ -11036,7 +11051,8 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
         .map(|t| chunked_prefix(t, CHUNKED_PER_TABLE - 1))
         .collect();
     let flaps = "bgp session established\\|sent cease notification\\|received notification";
-    let (flaps_a, flaps_b) = (a.count(flaps), b.count(flaps));
+    // `count_fresh`: no log wait has seen the sessions yet, only REST.
+    let (flaps_a, flaps_b) = (a.count_fresh(flaps).await, b.count_fresh(flaps).await);
     b.edit(|config| {
         let tenant = config
             .routing_tables
@@ -11230,7 +11246,7 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
         );
     }
     // No router with the raised cap outlives the phase. A failed run keeps
-    // them for their logs: the next `start` replaces them.
+    // them for their logs: the next start replaces them.
     w.remove(A).await;
     w.remove(B).await;
     Ok(())
@@ -11410,8 +11426,8 @@ pub async fn evpn_l3(w: &mut World) -> anyhow::Result<()> {
         f.extend(strings(&["--peer-group", "pg-evpn", "--evpn"]));
         f
     };
-    w.start(A, Some(base(A)), &[]).await?;
-    w.start(B, Some(base(B)), &[]).await?;
+    w.start_many(vec![(A, Some(base(A)), &[]), (B, Some(base(B)), &[])])
+        .await?;
     let (a, b) = (w.a()?, w.b()?);
     a.established().await?;
     b.established().await?;
@@ -11848,12 +11864,12 @@ pub async fn evpn_v6(w: &mut World) -> anyhow::Result<()> {
     let a_c = ("pg-c", ASN_C, V6_C.s());
     let b_a = ("pg-a", ASN_A, V6_A.s());
     let c_a = ("pg-a", ASN_A, V6_A.s());
-    w.start(A, Some(v6_pe_flags(A, V6_A.s(), EVPN_DP_RD_A, a_b)), &[])
-        .await?;
-    w.start(B, Some(v6_pe_flags(B, V6_B.s(), EVPN_DP_RD_B, b_a)), &[])
-        .await?;
-    w.start(C, Some(v6_pe_flags(C, V6_C.s(), RD_C, c_a)), &[])
-        .await?;
+    w.start_many(vec![
+        (A, Some(v6_pe_flags(A, V6_A.s(), EVPN_DP_RD_A, a_b)), &[]),
+        (B, Some(v6_pe_flags(B, V6_B.s(), EVPN_DP_RD_B, b_a)), &[]),
+        (C, Some(v6_pe_flags(C, V6_C.s(), RD_C, c_a)), &[]),
+    ])
+    .await?;
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
     a.provision_flags(&v6_pe_flags(A, V6_A.s(), EVPN_DP_RD_A, a_c))
         .await?;
@@ -12599,8 +12615,11 @@ async fn rtc_graceful_restart(w: &World) -> anyhow::Result<()> {
 /// with Partial set; the per-UPDATE 1024-byte cap drops the excess; an unknown
 /// well-known attribute resets the session with 3/2.
 pub async fn unknown_attribute(w: &mut World) -> anyhow::Result<()> {
-    w.start(A, Some(A.base_flags()), &[]).await?;
-    w.start(B, Some(B.base_flags()), &[]).await?;
+    w.start_many(vec![
+        (A, Some(A.base_flags()), &[]),
+        (B, Some(B.base_flags()), &[]),
+    ])
+    .await?;
     w.a()?
         .provision_flags(&strings(&[
             "--address",

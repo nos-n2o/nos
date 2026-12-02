@@ -151,8 +151,8 @@ pub async fn bfd(w: &mut World) -> anyhow::Result<()> {
     fa.extend(bfd_route(BFD_PREFIX_B, IP_B.s()));
     let mut fb = B.base_flags();
     fb.extend(bfd_route(BFD_PREFIX_A, IP_A.s()));
-    w.start(A, Some(fa), &[]).await?;
-    w.start(B, Some(fb), &[]).await?;
+    w.start_many(vec![(A, Some(fa), &[]), (B, Some(fb), &[])])
+        .await?;
     let (a, b) = (w.a()?, w.b()?);
 
     let up_a = format!("bfd session up peer={IP_B}");
@@ -419,8 +419,7 @@ pub async fn bgp_bfd(w: &mut World) -> anyhow::Result<()> {
     // Fresh pair on the base config: an earlier BFD phase leaves `nos-ribd`
     // holding the single-hop session to the peer, so BGP's `max-hops 1`
     // would rejoin it silently and never log `bfd session registered` (#739).
-    w.start(A, None, &[]).await?;
-    w.start(B, None, &[]).await?;
+    w.start_many(vec![(A, None, &[]), (B, None, &[])]).await?;
     let (a, b) = (w.a()?, w.b()?);
     let cease = "sent cease notification";
     let est = "bgp session established";
@@ -431,8 +430,14 @@ pub async fn bgp_bfd(w: &mut World) -> anyhow::Result<()> {
         wait_peer_bfd(r, peer.s(), "None", 10).await?;
     }
     log("adding bfd to the peer-group must not reset the session");
-    let (cease_a, cease_b, est_a, est_b) =
-        (a.count(cease), b.count(cease), a.count(est), b.count(est));
+    // `established` polls REST and the log stream can be behind it; no BFD
+    // session runs yet, so the stream goes quiet.
+    let (cease_a, cease_b, est_a, est_b) = (
+        a.count_fresh(cease).await,
+        b.count_fresh(cease).await,
+        a.count_fresh(est).await,
+        b.count_fresh(est).await,
+    );
     a.provision(&["--bfd-bgp"]).await?;
     b.provision(&["--bfd-bgp"]).await?;
     session_is(a, IP_B.s(), "Up", None, 30).await?;
@@ -553,8 +558,8 @@ pub async fn bfd_padded(w: &mut World) -> anyhow::Result<()> {
     let mut fb = B.base_flags();
     fb.extend(bfd_route(BFD_PREFIX_A, IP_A.s()));
     fb.extend(padded);
-    w.start(A, Some(fa), &[]).await?;
-    w.start(B, Some(fb), &[]).await?;
+    w.start_many(vec![(A, Some(fa), &[]), (B, Some(fb), &[])])
+        .await?;
     let (a, b) = (w.a()?, w.b()?);
 
     let up_a = format!("bfd session up peer={IP_B}");
@@ -701,8 +706,8 @@ pub async fn bfd_sbfd(w: &mut World) -> anyhow::Result<()> {
     ]));
     let mut fb = B.base_flags();
     fb.extend(strings(&["--sbfd-reflector", IP_B.s()]));
-    w.start(A, Some(fa), &[]).await?;
-    w.start(B, Some(fb), &[]).await?;
+    w.start_many(vec![(A, Some(fa), &[]), (B, Some(fb), &[])])
+        .await?;
     let (a, b) = (w.a()?, w.b()?);
 
     let up = format!("bfd session up peer={IP_B}");
@@ -888,8 +893,8 @@ pub async fn bfd_unsolicited(w: &mut World) -> anyhow::Result<()> {
     fa.push("--bfd-unsolicited".to_string());
     let mut fb = B.base_flags();
     fb.extend(bfd_route(BFD_PREFIX_A, IP_A.s()));
-    w.start(A, Some(fa), &[&age_arg]).await?;
-    w.start(B, Some(fb), &[]).await?;
+    w.start_many(vec![(A, Some(fa), &[&age_arg]), (B, Some(fb), &[])])
+        .await?;
     let (a, b) = (w.a()?, w.b()?);
 
     let created = |p: &str| format!("bfd unsolicited session created peer={p}");
@@ -990,8 +995,8 @@ pub async fn bfd_demand(w: &mut World) -> anyhow::Result<()> {
     fa.push("--bfd-demand".into());
     let mut fb = B.base_flags();
     fb.extend(bfd_route(BFD_PREFIX_A, IP_A.s()));
-    w.start(A, Some(fa), &[]).await?;
-    w.start(B, Some(fb), &[]).await?;
+    w.start_many(vec![(A, Some(fa), &[]), (B, Some(fb), &[])])
+        .await?;
     let (a, b) = (w.a()?, w.b()?);
     let active = format!("bfd demand active peer={IP_B}");
     let down = format!("bfd session down peer={IP_B} diag=control-detection-time-expired");
