@@ -99,6 +99,8 @@ pub struct ResolvedPeer {
     pub mrai: Duration,
     /// RFC 7313 §4 stale-route bound after a `BoRR`; zero disables it.
     pub route_refresh_stale_time: Duration,
+    /// RFC 9687 Send Hold Timer in seconds; `None` = default, 0 = off.
+    pub send_hold_time: Option<u16>,
     /// RFC 2439 flap damping of routes received from this peer.
     pub damping: Option<nos_proto::BgpDamping>,
     /// RFC 5082 GTSM hop count (see `tcp::apply_max_hops`); `None` = off.
@@ -999,6 +1001,7 @@ impl SessionManager {
                         .collect(),
                     local_pref: route.local_pref,
                     communities: route.communities.clone(),
+                    tunnel_endpoint: route.pmsi.map(|p| p.tunnel_ip),
                 })
             },
             nos_proto::page::wire_len,
@@ -1390,6 +1393,7 @@ impl SessionManager {
         let remote_as = slot.peer.remote_as;
         let mrai = slot.peer.mrai;
         let route_refresh_stale_time = slot.peer.route_refresh_stale_time;
+        let send_hold_time = slot.peer.send_hold_time;
         let damping = slot.peer.damping;
         let local_hold_time = slot.peer.hold_time;
         let keepalive_override = slot.peer.keepalive_interval;
@@ -1413,6 +1417,7 @@ impl SessionManager {
                     keepalive_override,
                     mrai,
                     route_refresh_stale_time,
+                    send_hold_time,
                     damping,
                     next_hop,
                     address_families,
@@ -2041,6 +2046,7 @@ async fn active_connect_loop(
                                 keepalive_override: slot.peer.keepalive_interval,
                                 mrai: slot.peer.mrai,
                                 route_refresh_stale_time: slot.peer.route_refresh_stale_time,
+                                send_hold_time: slot.peer.send_hold_time,
                                 damping: slot.peer.damping,
                                 next_hop: slot.peer.next_hop,
                                 address_families: slot.peer.address_families.clone(),
@@ -2413,6 +2419,7 @@ mod tests {
             connect_retry_time: fsm::CONNECT_RETRY_TIME,
             mrai: Duration::ZERO,
             route_refresh_stale_time: Duration::ZERO,
+            send_hold_time: None,
             damping: None,
             max_hops: None,
             auth: None,

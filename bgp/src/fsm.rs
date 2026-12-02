@@ -23,7 +23,7 @@ use tokio::net::TcpStream;
 use tokio::sync::{mpsc, Notify};
 use tokio::time::Instant;
 use tokio_util::codec::{FramedRead, FramedWrite};
-use tracing::{debug, info, warn};
+use tracing::{debug, error, info, warn};
 
 use nos_proto::{AddressFamily, NextHopMode, HOLD_TIME_FLOOR};
 
@@ -374,6 +374,8 @@ pub struct PeerContext {
     pub expected_remote_as: u32,
     pub local_hold_time: u16,
     pub keepalive_override: Option<u16>,
+    /// RFC 9687 Send Hold Timer seconds; `None` = default, 0 = off.
+    pub send_hold_time: Option<u16>,
     /// The peer-group's MRAI; zero means unpaced (see `crate::mrai`).
     pub mrai: Duration,
     /// The peer-group's RFC 7313 §4 stale-route bound; zero disables it.
@@ -719,6 +721,8 @@ pub enum FsmOutcome {
     CollisionLost,
     /// RFC 4724 §4.2: a new connection from the peer replaced this one.
     GrReplaced,
+    /// RFC 9687: a send stayed blocked for the send hold time.
+    SendHoldTimerExpired,
 }
 
 /// How a session that ended with `outcome` counts for graceful restart.
@@ -736,7 +740,8 @@ fn disconnect_kind(outcome: &FsmOutcome, n_exchanged: bool) -> Disconnect {
         | FsmOutcome::NotificationReceived { code, subcode } => {
             gr::notification_disconnect(*code, *subcode, n_exchanged)
         }
-        FsmOutcome::CollisionLost => Disconnect::Hard,
+        // No NOTIFICATION reached the peer (RFC 9687 §4.3): a hard disconnect.
+        FsmOutcome::CollisionLost | FsmOutcome::SendHoldTimerExpired => Disconnect::Hard,
     }
 }
 
@@ -759,6 +764,9 @@ fn bmp_down_reason(outcome: &FsmOutcome) -> crate::bmp::DownReason {
         }
         FsmOutcome::HoldTimerExpired => {
             DownReason::LocalNotification(pdu(ErrorCode::HoldTimerExpired as u8, 0))
+        }
+        FsmOutcome::SendHoldTimerExpired => {
+            DownReason::LocalNotification(pdu(ErrorCode::SendHoldTimerExpired as u8, 0))
         }
         FsmOutcome::CollisionLost => DownReason::LocalNotification(pdu(
             ErrorCode::Cease as u8,
@@ -941,7 +949,7 @@ async fn resend_loc_rib(
 /// succeeded (#1441). The BMP re-encode in `write_update` is not a send.
 async fn send_counted(
     counters: &PeerCounters,
-    writer: &mut FramedWrite<OwnedWriteHalf, BgpCodec>,
+    writer: &mut SessionWriter,
     msg: BgpMessage,
 ) -> Result<(), WireError> {
     let counted = match &msg {
@@ -949,7 +957,19 @@ async fn send_counted(
         _ => None,
     };
     let kind = MsgKind::of(&msg);
-    writer.send(msg).await?;
+    if writer.expired {
+        return Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into());
+    }
+    match writer.send_hold {
+        Some(d) => {
+            let Ok(sent) = tokio::time::timeout(d, writer.inner.send(msg)).await else {
+                writer.expired = true;
+                return Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into());
+            };
+            sent?;
+        }
+        None => writer.inner.send(msg).await?,
+    }
     counters.count_sent(kind);
     if let Some((code, subcode)) = counted {
         counters.note_notification(true, code, subcode);
@@ -960,7 +980,7 @@ async fn send_counted(
 /// RFC 2918 outbound: request a refresh for every address family this
 /// session actually negotiated.
 async fn send_route_refresh(
-    writer: &mut FramedWrite<OwnedWriteHalf, BgpCodec>,
+    writer: &mut SessionWriter,
     state: &State,
     peer: &PeerContext,
     counters: &PeerCounters,
@@ -1102,7 +1122,78 @@ fn log_notification(peer: IpAddr, n: &NotificationMessage) {
 }
 
 type SessionReader = FramedRead<OwnedReadHalf, BgpCodec>;
-type SessionWriter = FramedWrite<OwnedWriteHalf, BgpCodec>;
+/// The framed socket write half plus the RFC 9687 send hold state: a send
+/// that stays blocked for `send_hold` (set once `Established`) marks the
+/// writer `expired`, and `run` ends the session at the next loop turn.
+pub(crate) struct SessionWriter {
+    inner: FramedWrite<OwnedWriteHalf, BgpCodec>,
+    send_hold: Option<Duration>,
+    expired: bool,
+}
+
+impl SessionWriter {
+    fn new(half: OwnedWriteHalf) -> Self {
+        Self {
+            inner: FramedWrite::new(half, BgpCodec::default()),
+            send_hold: None,
+            expired: false,
+        }
+    }
+}
+
+impl std::ops::Deref for SessionWriter {
+    type Target = FramedWrite<OwnedWriteHalf, BgpCodec>;
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl std::ops::DerefMut for SessionWriter {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.inner
+    }
+}
+
+/// RFC 9687 §6 default `SendHoldTime` floor.
+const SEND_HOLD_FLOOR: Duration = Duration::from_secs(480);
+
+/// The send hold time of a session: `None` (off) when the negotiated hold
+/// time or the configured value is 0, else the configured value, else the
+/// greater of 8 minutes and twice the negotiated hold time (RFC 9687 §6).
+pub(crate) fn send_hold_time(configured: Option<u16>, negotiated_hold: u16) -> Option<Duration> {
+    if negotiated_hold == 0 || configured == Some(0) {
+        return None;
+    }
+    Some(configured.map_or_else(
+        || SEND_HOLD_FLOOR.max(Duration::from_secs(2 * u64::from(negotiated_hold))),
+        |s| Duration::from_secs(u64::from(s)),
+    ))
+}
+
+/// RFC 9687 §4.3: log, then try to tell the peer without ever waiting. The
+/// timed-out send may have left a partial frame in the buffer, so this may
+/// land after a truncated message; the peer treats that as malformed and
+/// closes, the same end state. A full send buffer (`WouldBlock`) is the
+/// expected case and is ignored.
+fn send_hold_expired(peer: IpAddr, writer: &mut SessionWriter) {
+    error!(
+        peer = %peer, code = ErrorCode::SendHoldTimerExpired as u8,
+        "send hold timer expired"
+    );
+    let mut buf = bytes::BytesMut::new();
+    let mut codec = writer.encoder().clone();
+    let msg = BgpMessage::Notification(NotificationMessage {
+        error_code: ErrorCode::SendHoldTimerExpired as u8,
+        error_subcode: 0,
+        data: Bytes::new(),
+    });
+    if tokio_util::codec::Encoder::encode(&mut codec, msg, &mut buf).is_ok() {
+        let tcp: &TcpStream = writer.get_ref().as_ref();
+        if let Err(e) = tcp.try_write(&buf) {
+            debug!(peer = %peer, error = %e, "send hold notification not written");
+        }
+    }
+}
 
 /// The per-session constants `run`'s helpers read (#425): split out so the
 /// big arms of the event loop can live in their own functions.
@@ -1737,6 +1828,10 @@ async fn run_actions(
                     .await;
                     return (notification_sent, false, true);
                 }
+                writer.send_hold = send_hold_time(
+                    cx.peer.send_hold_time,
+                    timers.negotiated_hold_time.unwrap_or(0),
+                );
                 registered = true;
             }
             Action::Close => {}
@@ -1777,7 +1872,7 @@ pub async fn run(
 
     let (read_half, write_half) = stream.into_split();
     let mut reader = FramedRead::new(read_half, BgpCodec::default());
-    let mut writer = FramedWrite::new(write_half, BgpCodec::default());
+    let mut writer = SessionWriter::new(write_half);
 
     let ctx = NegotiationContext {
         expected_remote_as: peer.expected_remote_as,
@@ -1856,6 +1951,10 @@ pub async fn run(
         }
 
         loop {
+            if writer.expired {
+                send_hold_expired(peer.remote_address, &mut writer);
+                break 'session FsmOutcome::SendHoldTimerExpired;
+            }
             let event = tokio::select! {
                 msg = reader.next() => match msg {
                     Some(Ok(bgp_msg)) => {

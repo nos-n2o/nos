@@ -30,6 +30,7 @@ Pdu                       0 B
 Uptime                    -
 Demand                    no
 Remote-Demand             no
+Remote-Admin-Down         no
 
 Key
   Table      rt1
@@ -63,6 +64,7 @@ Pdu                       0 B
 Uptime                    -
 Demand                    no
 Remote-Demand             no
+Remote-Admin-Down         no
 
 Key
   Table      
@@ -96,3 +98,4 @@ Pdu                       0 B
 Uptime                    -
 Demand                    no
 Remote-Demand             no
+Remote-Admin-Down         no

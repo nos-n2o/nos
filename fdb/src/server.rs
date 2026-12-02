@@ -197,6 +197,7 @@ mod tests {
             esi: [0; 10],
             l3_vni: None,
             mcast: None,
+            flood_vtep: None,
         }))
     }
 
@@ -327,6 +328,7 @@ mod chunked_tests {
                 esi: [0; 10],
                 l3_vni: None,
                 mcast: None,
+                flood_vtep: None,
             })
             .collect();
         let frames = EvpnUpdate::Full(routes).split_with(200);

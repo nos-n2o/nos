@@ -867,6 +867,97 @@ pub async fn bgp_push_chunked(w: &mut World) -> anyhow::Result<()> {
     wait_bgp_count(b, 120, |n| n < 10).await
 }
 
+/// `SEND_HOLD_ROUTES` /32s in 100.64.0.0/10, as repeated `<flag>` arguments.
+fn send_hold_routes(flag: &str) -> Vec<String> {
+    (0..SEND_HOLD_ROUTES)
+        .flat_map(|i| {
+            [
+                flag.to_string(),
+                format!("100.{}.{}.{}/32", 64 + i / 65536, i / 256 % 256, i % 256),
+            ]
+        })
+        .collect()
+}
+
+/// Reads a `/proc/sys` file of `router` (writable there, #1536).
+async fn proc_sys_get(w: &World, router: &str, path: &str) -> anyhow::Result<String> {
+    match w
+        .dock
+        .exec_root(router, &["cat", &format!("/proc/sys/{path}")])
+        .await?
+    {
+        (0, out) => Ok(out.trim().to_string()),
+        (code, out) => bail!("{router}: cat /proc/sys/{path} exit {code}: {out}"),
+    }
+}
+
+async fn proc_sys_put(w: &World, router: &str, path: &str, v: &str) -> anyhow::Result<()> {
+    let cmd = format!("echo '{v}' > /proc/sys/{path}");
+    match w.dock.exec_root(router, &["sh", "-c", &cmd]).await? {
+        (0, _) => Ok(()),
+        (code, out) => bail!("{router}: {cmd} exit {code}: {out}"),
+    }
+}
+
+/// RFC 9687 (#624): router-b's `nos-bgpd` is frozen (SIGSTOP: it holds the TCP
+/// connection open but never reads) while router-a, with hold-time 6 and
+/// send-hold-time 12, redistributes `SEND_HOLD_ROUTES` statics. Router-a's
+/// send blocks once the buffers are full; the send hold timer must end the
+/// session (`code=8`), where the old behaviour froze the session loop and the
+/// 6s hold timer never fired. Then the session comes back. Router-a's send and
+/// router-b's receive buffers are cut to 4 KiB (per-namespace sysctls, read by
+/// the sockets of the session that the hold-time change restarts), so a few
+/// thousand routes fill them.
+pub async fn send_hold_timer(w: &mut World) -> anyhow::Result<()> {
+    const TINY: &str = "4096 4096 4096";
+    let w = &*w;
+    let (wmem_a, rmem_b) = (
+        proc_sys_get(w, "router-a", "net/ipv4/tcp_wmem").await?,
+        proc_sys_get(w, "router-b", "net/ipv4/tcp_rmem").await?,
+    );
+    proc_sys_put(w, "router-a", "net/ipv4/tcp_wmem", TINY).await?;
+    proc_sys_put(w, "router-b", "net/ipv4/tcp_rmem", TINY).await?;
+    let res = send_hold_timer_body(w).await;
+    proc_sys_put(w, "router-a", "net/ipv4/tcp_wmem", &wmem_a).await?;
+    proc_sys_put(w, "router-b", "net/ipv4/tcp_rmem", &rmem_b).await?;
+    res
+}
+
+async fn send_hold_timer_body(w: &World) -> anyhow::Result<()> {
+    let (a, b) = (w.a()?, w.b()?);
+    a.provision(&["--hold-time", "6", "--send-hold-time", "12"])
+        .await?;
+    established_retry(a).await?;
+    established_retry(b).await?;
+
+    let expired = "send hold timer expired peer=.* code=8";
+    let hold_notif = "sent notification .*code=4 ";
+    let (base, hold_base) = (a.count(expired), a.count(hold_notif));
+    let mut flags: Vec<String> = redistribute().into_iter().map(String::from).collect();
+    flags.extend(send_hold_routes("--static-route"));
+    frozen(
+        w,
+        "router-b",
+        "nos-bgpd",
+        Box::pin(async {
+            a.provision(&flags).await?;
+            a.wait_new(expired, base, 90).await
+        }),
+    )
+    .await?;
+    let hold = a.count(hold_notif) - hold_base;
+    if hold > 0 {
+        bail!("router-a: {hold} hold timer expiry instead of the send hold timer");
+    }
+
+    log("router-b thawed: clean up and re-establish");
+    let mut undo = send_hold_routes("--remove-static-route");
+    undo.extend(strings(&["--no-hold-time", "--no-send-hold-time"]));
+    a.provision(&undo).await?;
+    established_retry(a).await?;
+    established_retry(b).await
+}
+
 /// RFC 4724 against FRR (`router-f`, self-contained), so a symmetric encoding
 /// bug between two nos routers can't hide: FRR's default (helper only) keeps
 /// nothing of its own; with `bgp graceful-restart` router-a decodes its
@@ -7894,12 +7985,60 @@ pub async fn evpn_fdb(w: &mut World) -> anyhow::Result<()> {
             rt_g,
             "encap",
             "vxlan",
+            "pmsi",
+            "ingress-repl",
+            &EVPN_VNI.to_string(),
+            EVPN_PMSI_ENDPOINT,
         ],
     )
     .await?;
+    log("the flood entry follows the PMSI tunnel endpoint, not the Originating Router IP (#626)");
     a.wait(&format!(
-        "flood entry installed domain={EVPN_DOMAIN} vtep={IP_G}"
+        "flood entry installed domain={EVPN_DOMAIN} vtep={EVPN_PMSI_ENDPOINT}"
     ))
+    .await?;
+    if a.count(&format!(
+        "flood entry installed domain={EVPN_DOMAIN} vtep={IP_G}"
+    )) != 0
+    {
+        bail!("a flood entry names the Originating Router IP instead of the PMSI endpoint");
+    }
+    let shown = a
+        .rest_expect(Method::GET, "/v1/bgp/evpn", None, 200)
+        .await?;
+    if !shown.contains(EVPN_PMSI_ENDPOINT) {
+        bail!("show bgp evpn lacks the tunnel endpoint {EVPN_PMSI_ENDPOINT}: {shown}");
+    }
+    // A Type-3 without a PMSI Tunnel attribute (another etag) is ignored.
+    let ignored = "imet ignored: no ingress-replication PMSI endpoint";
+    let ignored_base = a.count(ignored);
+    gobgp(
+        w,
+        &[
+            "global",
+            "rib",
+            "add",
+            "-a",
+            "evpn",
+            "multicast",
+            IP_G.s(),
+            "etag",
+            "1",
+            "rd",
+            rd_g,
+            "rt",
+            rt_g,
+            "encap",
+            "vxlan",
+        ],
+    )
+    .await?;
+    a.wait_new(ignored, ignored_base, 30).await?;
+    a.assert_quiet(
+        &format!("flood entry installed domain={EVPN_DOMAIN} vtep={IP_G}"),
+        0,
+        5,
+    )
     .await?;
     let macadv = |verb: &'static str, mac: &'static str, rt: &'static str| {
         let vni = EVPN_VNI.to_string();
@@ -12871,6 +13010,10 @@ pub async fn evpn_qinvni(w: &mut World) -> anyhow::Result<()> {
         v.extend(strings(&["rd", rd_g]));
         if verb == "add" {
             v.extend(strings(&["rt", EVPN_RT_IMPORT, "encap", "vxlan"]));
+            if kind == "multicast" {
+                // The flood destination is the PMSI endpoint (#626).
+                v.extend(strings(&["pmsi", "ingress-repl", &vni, IP_G.s()]));
+            }
         }
         v
     };

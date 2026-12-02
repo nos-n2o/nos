@@ -93,6 +93,8 @@ pub struct Status {
     pub demand: bool,
     /// The peer is in demand mode and we hold our periodic packets.
     pub remote_demand: bool,
+    /// Down because the peer said `AdminDown` (RFC 5880 §6.8.6): not a path failure (RFC 5882 §3.2).
+    pub remote_admin_down: bool,
 }
 
 /// Per-session counters and transition times, shared between the session task
@@ -282,6 +284,9 @@ impl Core {
             tx_interval_us,
             detection_time_us,
             control_plane_independent: LOCAL_CPI && self.remote_cpi,
+            // Derived from the last packet: the next packet of any other state clears it.
+            remote_admin_down: self.state == BfdState::Down
+                && self.remote_state == BfdState::AdminDown,
             auth_method: self.auth.cfg().map(|a| a.method),
             auth_key_id: self.auth.cfg().map(|a| a.key_id),
             auth_failures: self.auth_failures,
@@ -1656,6 +1661,8 @@ mod tests {
         Pair::deliver(p.now, true, &mut p.a, &mut p.b, pkt);
         assert_eq!(p.b.state, BfdState::Down);
         assert_eq!(p.b.diag, BfdDiag::NeighborSignaledSessionDown);
+        assert!(p.b.status().remote_admin_down, "peer AdminDown is flagged");
+        assert!(!p.a.status().remote_admin_down, "local shutdown is not");
         assert_eq!(
             p.b.packet(false).your_discriminator,
             0,
@@ -1666,6 +1673,30 @@ mod tests {
         p.a.update_profile(profile(100, 100), rk(&profile(100, 100)), p.now, 100);
         assert_eq!(p.a.state, BfdState::Down);
         p.run_until(|p| p.a.state == BfdState::Up && p.b.state == BfdState::Up);
+    }
+
+    #[test]
+    fn remote_admin_down_is_cleared_by_the_next_packet_and_not_set_by_down() {
+        let mut p = Pair::new(profile(100, 100), profile(100, 100));
+        p.run_until(|p| p.a.state == BfdState::Up && p.b.state == BfdState::Up);
+        // A remote Down is a failure: no flag.
+        let mut down = p.a.packet(false);
+        down.state = BfdState::Down;
+        p.b.on_packet(p.now, &down, 100);
+        assert_eq!(p.b.state, BfdState::Down);
+        assert!(!p.b.status().remote_admin_down);
+        // Reach Up again, then the peer says AdminDown.
+        p.run_until(|p| p.a.state == BfdState::Up && p.b.state == BfdState::Up);
+        let mut ad = p.a.packet(false);
+        ad.state = BfdState::AdminDown;
+        p.b.on_packet(p.now, &ad, 100);
+        assert!(p.b.status().remote_admin_down);
+        // The peer comes back (Down, then Init): the flag goes.
+        let mut back = p.a.packet(false);
+        back.state = BfdState::Down;
+        back.your_discriminator = 0;
+        p.b.on_packet(p.now, &back, 100);
+        assert!(!p.b.status().remote_admin_down);
     }
 
     #[test]

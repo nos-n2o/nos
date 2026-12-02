@@ -560,12 +560,22 @@ fn desired(
             }
             v
         }
-        // A Type-3's VNI comes from its PMSI attribute (0 = absent).
-        EvpnKey::Imet { origin, .. }
-            if (route.vni == 0 || route.vni == r.vni) && *origin != r.vtep =>
-        {
-            vec![Installed::Flood { vtep: *origin }]
-        }
+        // RFC 7432 §11.2: flood to the PMSI's tunnel endpoint (`flood_vtep`,
+        // ingress replication only), not the Originating Router's IP. A
+        // Type-3 without a usable PMSI, or for another VNI, is ignored (#626).
+        EvpnKey::Imet { .. } => match route.flood_vtep {
+            Some(vtep) if route.vni == r.vni && vtep != r.vtep => {
+                vec![Installed::Flood { vtep }]
+            }
+            Some(_) => Vec::new(),
+            None => {
+                debug!(
+                    vni = r.vni,
+                    "imet ignored: no ingress-replication PMSI endpoint"
+                );
+                Vec::new()
+            }
+        },
         // RFC 9251 §9.1: a PE with a listener for the group. A malformed Flags
         // octet is ignored like a withdraw; Q-in-VNI has no Type 6 (ponytail:
         // the VXLAN MDB has no inner VLAN, one entry would serve every tag).
@@ -680,6 +690,7 @@ fn sync_routes(
             esi: *esi,
             l3_vni: None,
             mcast: Some(mcast),
+            flood_vtep: None,
         };
         let join = EvpnKey::McastMembershipSync {
             rd: r.rd,
@@ -748,6 +759,7 @@ fn local_routes(
         esi,
         l3_vni: None,
         mcast: None,
+        flood_vtep: None,
     };
     let mut out = HashMap::new();
     // One Type-3 (and below one per-EVI A-D) per inner VLAN's tag (RFC 7432
@@ -867,6 +879,7 @@ fn local_routes(
                 esi,
                 l3_vni: None,
                 mcast: None,
+                flood_vtep: None,
             },
         );
         // Per-ES A-D (RFC 7432 §8.2.1): MAX-ET, the export RTs of the EVIs on
@@ -890,6 +903,7 @@ fn local_routes(
                 esi,
                 l3_vni: None,
                 mcast: None,
+                flood_vtep: None,
             },
         );
         // Per-EVI A-D (§8.4): one per tag, the VNI in the label, this
@@ -2917,6 +2931,7 @@ mod tests {
             esi: [0; 10],
             l3_vni: None,
             mcast: None,
+            flood_vtep: None,
         }
     }
 
@@ -2933,6 +2948,7 @@ mod tests {
             esi: [0; 10],
             l3_vni: None,
             mcast: None,
+            flood_vtep: None,
         }
     }
 
@@ -2943,12 +2959,13 @@ mod tests {
                 origin: origin.parse().unwrap(),
                 tag: 0,
             },
-            vni: 0,
+            vni: 10100,
             next_hop: origin.parse().unwrap(),
             ext_communities: vec![rt],
             esi: [0; 10],
             l3_vni: None,
             mcast: None,
+            flood_vtep: Some(origin.parse().unwrap()),
         }
     }
 
@@ -3067,6 +3084,7 @@ mod tests {
             esi: ESI,
             l3_vni: None,
             mcast: None,
+            flood_vtep: None,
         };
         for (tag, counts) in [(100, true), (1200, true), (555, false)] {
             let received = HashMap::from([(peer(tag).key.clone(), peer(tag))]);
@@ -3095,6 +3113,7 @@ mod tests {
             esi: ESI,
             l3_vni: None,
             mcast: None,
+            flood_vtep: None,
         };
         let recv = |rs: Vec<EvpnRoute>| {
             rs.into_iter()
@@ -3242,6 +3261,28 @@ mod tests {
             }]
         );
         assert_eq!(want(&r, &imet_route(VTEP, RT)), []);
+    }
+
+    #[test]
+    fn a_type3_floods_to_its_pmsi_endpoint_and_nothing_else() {
+        let r = ready();
+        let endpoint: IpAddr = "192.0.2.77".parse().unwrap();
+        let mut route = imet_route(REMOTE, RT);
+        route.flood_vtep = Some(endpoint);
+        assert_eq!(
+            want(&r, &route),
+            vec![Installed::Flood { vtep: endpoint }],
+            "the endpoint, not the originating router"
+        );
+        route.flood_vtep = Some(VTEP.parse().unwrap());
+        assert_eq!(want(&r, &route), [], "our own endpoint");
+        route.flood_vtep = None;
+        assert_eq!(want(&r, &route), [], "no ingress-replication PMSI");
+        let mut route = imet_route(REMOTE, RT);
+        route.vni = 0;
+        assert_eq!(want(&r, &route), [], "PMSI VNI 0 is not a wildcard");
+        route.vni = 10200;
+        assert_eq!(want(&r, &route), [], "another VNI");
     }
 
     #[test]
@@ -4141,6 +4182,7 @@ mod tests {
             esi,
             l3_vni: None,
             mcast: None,
+            flood_vtep: None,
         }
     }
 
@@ -4266,6 +4308,7 @@ mod tests {
             esi,
             l3_vni: None,
             mcast: None,
+            flood_vtep: None,
         }
     }
 
@@ -5191,6 +5234,7 @@ mod tests {
                 flags,
                 max_resp_time: 0,
             }),
+            flood_vtep: None,
         }
     }
 
@@ -5420,6 +5464,7 @@ mod tests {
                 flags,
                 max_resp_time: 0,
             }),
+            flood_vtep: None,
         }
     }
 

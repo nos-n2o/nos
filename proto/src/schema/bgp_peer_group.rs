@@ -754,6 +754,17 @@ pub struct BgpPeerGroup {
     #[garde(custom(|b: &Option<BgpBlackhole>, ctx: &Config| valid_blackhole(b.as_ref(), ctx)))]
     #[cli(topic = BgpPeerGroupBlackhole)]
     pub blackhole: Option<BgpBlackhole>,
+
+    /// RFC 9687 Send Hold Timer, in seconds: an Established session whose
+    /// write stays blocked this long (the peer stopped reading) is closed
+    /// with NOTIFICATION code 8. `None` defaults to the greater of 480s and
+    /// twice the negotiated hold time; 0 disables it; otherwise it must
+    /// exceed the hold time (`valid_peer_group_timers`).
+    /// Appended last, like every later-added field.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = BgpPeerGroupSendHoldTime)]
+    pub send_hold_time: Option<u16>,
 }
 
 /// RFC 7999 remotely triggered blackhole: a unicast route from this group's
@@ -1058,6 +1069,16 @@ pub(crate) fn valid_peer_group_timers(groups: &[BgpPeerGroup], ctx: &Config) -> 
                      (hold-time 0 requires keepalive-interval to be left unset)",
             ));
         }
+        // RFC 9687 §4.4: a non-zero SendHoldTime must exceed the HoldTime
+        // (the effective one: unset is HOLD_TIME_DEFAULT).
+        if let Some(send_hold) = group.send_hold_time
+            && send_hold != 0
+            && send_hold <= group.hold_time.unwrap_or(HOLD_TIME_DEFAULT)
+        {
+            return Err(garde::Error::new(
+                "send-hold-time must be greater than hold-time (or 0 to disable it)",
+            ));
+        }
         if AddressFamily::ALL.iter().any(|af| {
             group.maximum_prefix.get(*af).is_some() && !group.address_families.contains(af)
         }) {
@@ -1192,6 +1213,7 @@ mod tests {
             add_path_send_count: None,
             role: None,
             strict_mode: false,
+            send_hold_time: None,
         }
     }
 
@@ -1384,6 +1406,24 @@ mod tests {
         pg.hold_time = Some(3);
         let cfg = config_with(vec![instance_with_groups("r1", vec![pg])]);
         cfg.validate_with(&cfg).unwrap();
+    }
+
+    #[test]
+    fn send_hold_time_must_exceed_hold_time() {
+        for (hold, send, ok) in [
+            (None, Some(90), false),
+            (None, Some(91), true),
+            (Some(30), Some(30), false),
+            (Some(30), Some(31), true),
+            (Some(30), Some(0), true),
+            (Some(30), None, true),
+        ] {
+            let mut pg = group("pg1", 65001, vec![AddressFamily::Ipv4Unicast]);
+            pg.hold_time = hold;
+            pg.send_hold_time = send;
+            let cfg = config_with(vec![instance_with_groups("r1", vec![pg])]);
+            assert_eq!(cfg.validate_with(&cfg).is_ok(), ok, "{hold:?} {send:?}");
+        }
     }
 
     #[test]

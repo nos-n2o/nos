@@ -30,3 +30,4 @@ Pdu                       1.4 KB
 Uptime                    -
 Demand                    no
 Remote-Demand             no
+Remote-Admin-Down         no

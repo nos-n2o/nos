@@ -61,6 +61,7 @@ set ospfv3 instance o1 area 0.0.0.0 profile p1 bfd fast
 - OSPFv2 sessions run between the interface addresses; OSPFv3 sessions between link-local addresses, scoped by the link's interface (the peer must run BFD too, or be a BFD-capable system such as FRR `bfdd`).
 - A session going `up` then `down` kills the neighbor like an expired dead interval (RFC 2328 §10.2 `KillNbr`): it goes `Down`, the adjacency is cleared and the Router-LSA is re-originated within the 2 s origination tick, so the SPF route is withdrawn at once instead of after the dead interval (40 s by default). The next Hello brings it back through Init.
 - A point-to-point link is advertised in the Router-LSA only while its neighbor is `Full` (RFC 2328 §12.4.1.1, RFC 5340 §4.4.3.2), so a neighbor already back in Init when the tick runs still drops out of the LSA (#463).
+- The peer's `AdminDown` (its `shutdown enable`, or its `nos-bfdd` stopping) is not a failure either (RFC 5880 §6.8.6, RFC 5882 §3.2): the session goes `down` with `remote_admin_down` set (#620) and hello/dead stays the detector. A static route has no such detector, so it is still withdrawn.
 - `admin-down` (a local `shutdown enable`), `init`, a session that was never `up` and a lost connection to `nos-bfdd` kill nothing (RFC 5882 §3.2): OSPF behaves as without BFD.
 - Adding, changing or removing the `bfd` reference never resets an adjacency; only registrations change.
 - Log anchors: `bfd session down, killing ospf neighbor link=... neighbor=...` (`ospfv3` for OSPFv3), preceded by `ospf: bfd session down peer=... diag=...`.
@@ -223,7 +224,7 @@ rt1    192.0.2.1  -      -          -          no        Up     NoDiagnostic    
 - With `padded-pdu-size` set `Pdu` shows the size.
 - An S-BFD initiator has `Kind` `SbfdInitiator`, and its `Remote-Disc` is the one probed.
 - A `Down` session shows why in `Diag`: `ControlDetectionTimeExpired`, `NeighborSignaledSessionDown`, and so on (RFC 5880 section 4.1 names).
-- The REST equivalent is `GET /v1/bfd/sessions` (optionally `?peer=192.0.2.1`); it returns the same fields as JSON (`state` is `Up`, `Down`, `Init` or `AdminDown`), plus `auth_method`, `auth_key_id`, `auth_failures`, `echo_active`, `echo_interval_us` (0 while Echo is off), `echo_only` (unaffiliated) and `tx_pdu_bytes` (0 when not padded).
+- The REST equivalent is `GET /v1/bfd/sessions` (optionally `?peer=192.0.2.1`); it returns the same fields as JSON (`state` is `Up`, `Down`, `Init` or `AdminDown`), plus `remote_admin_down` (the last packet received said `AdminDown`; the `Remote-Admin-Down` column), `auth_method`, `auth_key_id`, `auth_failures`, `echo_active`, `echo_interval_us` (0 while Echo is off), `echo_only` (unaffiliated) and `tx_pdu_bytes` (0 when not padded).
 - "nos-bfdd is not running" (CLI) or `503` (REST) means the daemon is not up.
 
 ## Multi-hop sessions

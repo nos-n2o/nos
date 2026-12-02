@@ -130,6 +130,7 @@ impl PeerCounters {
             FsmOutcome::HoldTimerExpired => ResetReason::HoldTimerExpired,
             FsmOutcome::CollisionLost => ResetReason::CollisionLost,
             FsmOutcome::GrReplaced => ResetReason::GrReplaced,
+            FsmOutcome::SendHoldTimerExpired => ResetReason::SendHoldTimerExpired,
         });
     }
 

@@ -1054,6 +1054,7 @@ async fn show_bfd_sessions_filters_by_peer_and_rejects_a_bad_one() {
                     clients: vec![],
                     demand: false,
                     remote_demand: false,
+                    remote_admin_down: false,
                 })
                 .collect(),
         ),
@@ -2826,6 +2827,7 @@ async fn bgp_evpn_and_flowspec_are_paged_per_instance_with_an_opaque_cursor() {
                 extended_communities: vec![limit.to_string()],
                 local_pref: 0,
                 communities: vec![0xFFFF_0000],
+                tunnel_endpoint: None,
             }],
             next: after.is_none().then(|| EvpnRouteCursor {
                 peer,

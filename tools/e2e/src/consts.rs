@@ -212,6 +212,10 @@ pub const EVPN_EXTRA_IP: &str = "192.0.2.11";
 /// How `nos_proto::bgp::community_name` renders RFC 8326 GRACEFUL_SHUTDOWN.
 pub const EVPN_GS_NAME: &str = "graceful-shutdown";
 pub const EVPN_PORT: &str = "evpn0";
+/// `evpn-fdb` (#626): the tunnel endpoint of GoBGP's ingress-replication PMSI,
+/// deliberately not GoBGP's own address (`IP_G`, the Originating Router IP and
+/// next hop): the flood entry must follow the PMSI.
+pub const EVPN_PMSI_ENDPOINT: &str = "10.50.0.77";
 /// `evpn-fdb`'s Type-2-with-IP checks: an ARP binding pinned on the bridge for
 /// `EVPN_LOCAL_MAC`, the domain's SVI address (`redistribute from connected`),
 /// and the address GoBGP's `macadv` carries (`macadv` in `evpn_fdb`).
@@ -591,6 +595,11 @@ pub const CHUNKED_PER_TABLE: u32 = 12_500;
 /// 100.64.0.0/16). With `REDISTRIBUTE_PREFIX` router-b's push is 5001 routes,
 /// over two `BGP_PUSH_CHUNK`s (2048): a `Full` of 3 frames.
 pub const CHUNKED_ROUTES: usize = 5000;
+
+/// `send-hold-timer`: /32 statics router-a floods toward a frozen peer (about 5
+/// UPDATE bytes each), enough to fill the 4 KiB TCP buffers the phase sets.
+/// Kept under the 2 MB REST body limit of one static-route list.
+pub const SEND_HOLD_ROUTES: usize = 12_000;
 /// `ospf-push-chunked`: extra /32 statics router-a redistributes into OSPF
 /// (in 100.64.0.0/16). With `ASBR_PREFIX` and
 /// the intra-area routes router-b holds 80-odd single-hop routes (weight 2

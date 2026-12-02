@@ -49,7 +49,12 @@ async fn forward(key: SessionKey, mut rx: watch::Receiver<Status>, out: mpsc::Se
     let mut last = None;
     loop {
         let s = *rx.borrow_and_update();
-        let now = (s.state, s.diag, s.control_plane_independent);
+        let now = (
+            s.state,
+            s.diag,
+            s.control_plane_independent,
+            s.remote_admin_down,
+        );
         if last != Some(now) {
             last = Some(now);
             let ev = BfdEvent::State {
@@ -57,6 +62,7 @@ async fn forward(key: SessionKey, mut rx: watch::Receiver<Status>, out: mpsc::Se
                 state: s.state,
                 diag: s.diag,
                 control_plane_independent: s.control_plane_independent,
+                remote_admin_down: s.remote_admin_down,
             };
             if out.send(ev).await.is_err() || rx.changed().await.is_err() {
                 return;
@@ -217,6 +223,7 @@ mod tests {
             remote: None,
             demand: false,
             remote_demand: false,
+            remote_admin_down: false,
         }
     }
 
@@ -280,6 +287,28 @@ mod tests {
             ev(&mut events).await,
             (BfdState::Up, BfdDiag::PathDown, true)
         );
+    }
+
+    #[tokio::test]
+    async fn forward_emits_when_only_remote_admin_down_changes() {
+        let (tx, rx) = watch::channel(status(BfdState::Down, false));
+        let (out, mut events) = mpsc::channel(8);
+        let _task = tokio::spawn(forward(key(), rx, out));
+        ev(&mut events).await;
+        let mut s = status(BfdState::Down, false);
+        s.remote_admin_down = true;
+        tx.send_replace(s);
+        let e = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            e,
+            BfdEvent::State {
+                remote_admin_down: true,
+                ..
+            }
+        ));
     }
 
     #[tokio::test]

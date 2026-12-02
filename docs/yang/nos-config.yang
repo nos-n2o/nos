@@ -10,7 +10,7 @@ module nos-config {
   description
     "NOS configuration tree, generated from the nos-proto schema.";
 
-  revision 2026-12-27 {
+  revision 2026-12-28 {
     description "Generated.";
   }
 
@@ -433,6 +433,10 @@ module nos-config {
           type string;
           description "Honour the RFC 7999 BLACKHOLE community (65535:666) from this peer-group, within a prefix-list.";
         }
+      }
+      leaf send_hold_time {
+        type uint16;
+        description "Set how long a peer-group's blocked sends may stall before the session is closed.";
       }
     }
     list peers {

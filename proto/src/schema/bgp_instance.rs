@@ -828,6 +828,7 @@ mod tests {
                 add_path_send_count: None,
                 role: None,
                 strict_mode: false,
+                send_hold_time: None,
             },
             BgpPeerGroup {
                 bfd: None,
@@ -865,6 +866,7 @@ mod tests {
                 add_path_send_count: None,
                 role: None,
                 strict_mode: false,
+                send_hold_time: None,
             },
         ];
         let cfg = config_with(vec![inst]);
@@ -914,6 +916,7 @@ mod tests {
             add_path_send_count: None,
             role: None,
             strict_mode: false,
+            send_hold_time: None,
         }
     }
 

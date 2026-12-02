@@ -8286,6 +8286,27 @@ async fn bfd_scenario(w: &mut World, s: BfdScenario) -> anyhow::Result<()> {
     })
     .await?;
 
+    // #620, RFC 5882 §3.2: the peer's AdminDown is not a path failure for
+    // OSPF either: hello/dead is its own liveness check.
+    log("#620: the peer's AdminDown (router-b's profile in shutdown) kills no neighbor");
+    let sig = format!(
+        "bfd session down peer={} diag=neighbor-signaled-session-down",
+        s.peer
+    );
+    let (n_sig, n_kill, torn_a, n_up) = (
+        a.count(&sig),
+        a.count(&killing),
+        a.count(&torn),
+        a.count(&up),
+    );
+    super::bfd::set_shutdown(b, true).await?;
+    a.wait_new(&sig, n_sig, 10).await?;
+    a.assert_quiet(&killing, n_kill, 5).await?;
+    a.assert_quiet(&torn, torn_a, 0).await?;
+    super::bfd::set_shutdown(b, false).await?;
+    a.wait_new(&up, n_up, 30).await?;
+    a.assert_quiet(&killing, n_kill, 3).await?;
+
     // #659: a removed session tells its peer AdminDown, so the neighbour's
     // adjacency closes at once (RFC 5882 §3.2) and re-forms without bfd.
     log("removing bfd: a peer's AdminDown may tear the adjacency down once, then it re-forms");

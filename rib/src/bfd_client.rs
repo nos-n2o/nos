@@ -115,7 +115,10 @@ impl Book {
     }
 
     /// A state event; whether the up set changed. Anything but `Up`
-    /// (including `AdminDown`) takes the gateway out.
+    /// (including `AdminDown`, and a `Down` from the peer's `AdminDown`) takes
+    /// the gateway out: a static route has no liveness check of its own, so
+    /// RFC 5882 §3.2 asks for the failure here (`remote_admin_down` is ignored
+    /// on purpose; BGP and OSPF are the clients that ignore it).
     pub fn on_state(&mut self, key: &SessionKey, state: BfdState) -> bool {
         if key.table != self.table || !self.registered.contains_key(&key.peer) {
             return false;

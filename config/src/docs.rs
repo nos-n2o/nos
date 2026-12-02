@@ -345,6 +345,18 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
                 "Clear a peer-group's route refresh stale time (back to 360 seconds).",
             ),
         ),
+        Topic::BgpPeerGroupSendHoldTime => (
+            "Set how long a peer-group's blocked sends may stall before the session is closed.",
+            concat!(
+                "Sets send-hold-time on a peer-group (RFC 9687) — an Established session whose \
+             write stays blocked this many seconds (the peer stopped reading) is closed with \
+             NOTIFICATION code 8 (Send Hold Timer Expired). Must be greater than hold-time. \
+             Unset defaults to the greater of 480 seconds and twice the negotiated hold time; \
+             0 disables it.",
+                " ",
+                "Clear a peer-group's send hold time (back to the RFC 9687 default).",
+            ),
+        ),
         Topic::BgpPeerGroupLocalAs => (
             "Set the AS a peer-group's peers see instead of this instance's own.",
             concat!(

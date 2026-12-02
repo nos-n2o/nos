@@ -2040,8 +2040,11 @@ fn render_bgp_evpn_lines_raw(routes: &[EvpnRouteSummary]) -> String {
     routes
         .iter()
         .map(|r| {
+            let tunnel = r
+                .tunnel_endpoint
+                .map_or_else(String::new, |t| format!(" tunnel {t}"));
             format!(
-                "  from {} next-hop {} {} [{}] local-pref {} communities [{}]",
+                "  from {} next-hop {}{tunnel} {} [{}] local-pref {} communities [{}]",
                 r.peer,
                 r.next_hop,
                 r.route,
@@ -3546,10 +3549,11 @@ mod tests {
             extended_communities: vec!["RT:65000:10000".to_string(), "encap:8".to_string()],
             local_pref: 0,
             communities: vec![0xFFFF_0000, 0xFDE9_0064],
+            tunnel_endpoint: Some("192.0.2.9".parse().unwrap()),
         };
         assert_eq!(
             render_bgp_evpn("r1", &[route]),
-            "bgp instance r1:\n  from 10.0.0.2 next-hop 192.0.2.1 [3]:[65000:1]:[0]:[192.0.2.1] [RT:65000:10000 encap:8] local-pref 0 communities [graceful-shutdown 65001:100]"
+            "bgp instance r1:\n  from 10.0.0.2 next-hop 192.0.2.1 tunnel 192.0.2.9 [3]:[65000:1]:[0]:[192.0.2.1] [RT:65000:10000 encap:8] local-pref 0 communities [graceful-shutdown 65001:100]"
         );
     }
 
