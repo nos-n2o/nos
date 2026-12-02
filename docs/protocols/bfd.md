@@ -256,7 +256,7 @@ rt1    192.0.2.1  -      -          -          no        Up     NoDiagnostic    
 | `minimum_ttl` | `set minimum-ttl <n>` | integer | 254 | |
 | `shutdown` | `set shutdown enable` | bool | off | |
 | `auth` | `set auth key-id <n> method <m> key <label>` | key id, method, admin key label | none | the label must exist; secret length per method, below |
-| `mode` | `set mode async\|sbfd` | enum | `async` | `sbfd` excludes `echo-mode`, `padded-pdu-size` and `auth` |
+| `mode` | `set mode async\|sbfd` | enum | `async` | `sbfd` excludes `echo-mode` and `padded-pdu-size` |
 | `sbfd_remote_discriminator` | `set sbfd-remote-discriminator <ipv4>` | IPv4 address | the peer's IPv4 address | not 0.0.0.0 |
 
 - Methods: `simple-password`, `keyed-md5`, `meticulous-md5`, `keyed-sha1`, `meticulous-sha1`.

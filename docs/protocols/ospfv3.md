@@ -434,7 +434,12 @@ These work in OSPFv2 but not yet in OSPFv3:
 
 - **RFC 7474-style replay protection** (`extended-sequence-numbers`).
 
-Also not supported: the multicast address families of RFC 5838 (IPv4 unicast works, see [Choose the address family](#choose-the-address-family-rfc-5838)), and BFD.
+Also not supported: the multicast address families of RFC 5838 (IPv4 unicast works, see [Choose the address family](#choose-the-address-family-rfc-5838)).
+
+Limits against the RFCs:
+
+- Limit: the RFC 7166 authentication trailer is located without the LLS block, so a packet that carries both does not verify (#1810).
+- Limit: Link State IDs of prefix LSAs are not kept across a graceful restart (RFC 5187 §3.1, #1813).
 
 ## Configuration reference
 
