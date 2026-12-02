@@ -2208,6 +2208,27 @@ impl Fdb {
         for h in &have {
             if !want.contains(h) && !held_elsewhere(g, h) {
                 self.uninstall(ready, h).await;
+                // The group's delete is keyed by MAC alone: it also took out
+                // the entry another route of this MAC installed first (#1910).
+                // ponytail: scans every key, once per dropped group.
+                if let Installed::MacGroup { mac, .. } = h {
+                    let other = g
+                        .installed
+                        .iter()
+                        .filter(|(k, _)| *k != key)
+                        .find_map(|(_, v)| {
+                            v.iter().find(|i| match i {
+                                Installed::Mac {
+                                    mac: m, vlan: None, ..
+                                } => m == mac,
+                                Installed::MacGroup { mac: m, .. } => m == mac,
+                                _ => false,
+                            })
+                        });
+                    if let Some(i) = other.cloned() {
+                        self.install(ready, &i, false).await;
+                    }
+                }
             }
         }
         let mut now = Vec::new();
@@ -5211,7 +5232,6 @@ mod tests {
     /// key that installs the plain entry first must not have it deleted by the
     /// key that drops the group afterwards (#1910).
     #[tokio::test]
-    #[ignore = "fails until the sync_key fix"]
     async fn dropping_an_aliased_group_never_deletes_the_entry_another_key_installed() {
         let driver = Arc::new(Recorder::default());
         let fdb = Fdb::new("bd1".to_string(), driver.clone(), Duration::ZERO);

@@ -1006,7 +1006,10 @@ impl FdbDriver for LinuxFdbDriver {
         let step = |what: &'static str| {
             move |e: DriverError| DriverError::Other(format!("{what} for nexthop group: {e}"))
         };
-        let nhid = self.ensure_group(vni, vteps).await.map_err(step("ensure"))?;
+        let nhid = self
+            .ensure_group(vni, vteps)
+            .await
+            .map_err(step("ensure"))?;
         let idx = self.vxlan_index(vni).await?;
         let msg = fdb_group_msg(idx, mac, nhid);
         // A REPLACE does not turn a `dst` entry into a nexthop one (or the
