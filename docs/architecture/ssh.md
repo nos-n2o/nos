@@ -10,7 +10,7 @@
 - sshd's own log (auth accepted/failed) is forwarded to `nos-logd` line by line.
 - Files: `/run/nos-sshd/<table>/sshd_config` (rendered at start), `/run/nos-sshd/<table>/ssh_host_ed25519_key` (tmpfs, 0600, rendered from the keystore).
 - Host key (#1104): the admin-keystore secret `ssh-host-key` (base64 ed25519 seed) in `nos-configd`, saved with the config. The first `nos-sshd` to start generates it (`SetSshHostKey`, set-if-absent); the others adopt it. The log line `host key fingerprint=SHA256:...` is the only trace of it. To regenerate: `delete admin key ssh-host-key`, commit; each daemon rewrites its file and new connections use the new key. Nothing is stored under `/var/lib`.
-- Spawning by the watchdog is #995; the host-key e2e phase is `ssh-hostkey`, the login phase #1002.
+- The watchdog spawns it per routing table with `ssh-server` set (`DiffScope::RoutingTables`, `claim_label` `ssh-server`); the host-key e2e phase is `ssh-hostkey`, the login phase is `ssh-login-shell`.
 
 ## Spike: what PAM sees for a name sshd calls invalid (#1374)
 

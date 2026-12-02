@@ -21,7 +21,7 @@ Contributor-facing; moved from the root `CLAUDE.md` (#260).
 
 - `Test`/`Coverage` set `CARGO_PROFILE_{DEV,TEST}_DEBUG=line-tables-only` in `ci.yml` only (local builds keep full debuginfo) and start with a "Free runner disk space" step that prints `df -h /` before and after. `rustc-LLVM ERROR: No space left on device` followed by `ld terminated with signal 7` is a full disk, not a linker bug: read those two `df` lines first.
 - `Miri (UB check)` runs on the nightly cron, `workflow_dispatch` and push to master. On a PR it runs only with the `miri` label or when the PR changes `Cargo.lock` (the `Miri gate` job decides); a plain PR skips it (17-31 min, and its crates have no `unsafe`, #1038). Adding the label reruns the whole workflow. Locally `make miri` is unchanged.
-- `Miri (UB check)` has `timeout-minutes: 45`; a hang fails fast instead of running to GitHub's 6 h cap.
+- `Miri (UB check)` has `timeout-minutes: 60`; a hang fails fast instead of running to GitHub's 6 h cap.
 - A test too slow for the interpreter gets `#[cfg_attr(miri, ignore = "reason")]` (as in `rpl/src/codegen.rs`, `proto/src/bgp.rs`, `ospf-common/src/drouters.rs`). Find outliers with `cargo +<MIRI_TOOLCHAIN> miri test -p <crate> -- -Zunstable-options --report-time`; a test printed without a result after minutes is the culprit. Miri runs tests serially, so one slow test blocks the rest. Measured on the nightly pin (#827): `nos-rpl` ~2 min, `nos-ospf-common` ~2 min, `nos-proto` ~13 min; by #1697 it had grown to ~35 min on CI (`nos-ospf-common` ~8 min) and the job hit its cap, so the six slowest full-`Config` tests are ignored too (`nos-proto` ~19 min locally before; the ignored tests were ~12 of those) and `timeout-minutes` is 60; the tests that do large-N loops, ~16 MiB frames or full-`Config` diffs are ignored under Miri (and `the_typed_diff_matches_the_full_json_walk` runs 3 rounds instead of 300).
 
 To bump:
@@ -63,18 +63,18 @@ The release `Dockerfile` builds on `rust:<channel>-slim-trixie` (digest-pinned, 
 Containerized test environment:
 
 ```bash
-make docker-build                        # build the nos-watchdogd/nos-configd/nos-bgpd/nos-ribd/nos-interfaced/nos-logd/nos-ospfd/nos-ospfv3d/nos-lacpd/nos-lldpd/nos-radvd/nos-fdbd/nos-restd/nos Docker image
-docker compose up -d watchdog            # run the watchdog (which starts nos-configd + nos-bgpd + nos-ribd + nos-interfaced + nos-logd + nos-ospfd + nos-ospfv3d + nos-lacpd + nos-lldpd + nos-radvd, a nos-fdbd per broadcast domain with a vni, and a nos-restd per pinned routing table) in a container
+make docker-build                        # build the lab Docker image: every daemon, the watchdog, the nos shell (daemon list: the Dockerfile `BINS`)
+docker compose up -d watchdog            # run the watchdog (it starts every daemon, see supervision.md) in a container
 docker compose run --rm cli              # interactive shell, as its own container, sharing configd's socket
 ```
 
-The Dockerfile's last stage, `lab`, is `runtime` plus `pamtester` (what `nos-e2e`'s `pam` phase drives); it is the default build target, and a production image is `docker build --target runtime .`.
+The Dockerfile's last stage, `lab`, is `runtime` plus `pamtester` (what `nos-e2e`'s `pam` phase drives), `libcap2-bin` for the stub's file capability, and the test stubs `nos-rtr-stub`, `nos-route-stub`, `nos-radius-stub` and `nos-tacacs-stub`; it is the default build target, and a production image is `docker build --target runtime .`.
 
 `watchdog` and `cli` share the same image and an `nos-run` volume mounted at `/run/nos`, so `cli` reaches the daemon over the same Unix socket path both binaries default to. `watchdog` also gets an `nos-data` volume at `/var/lib/nos` (one `0700` directory per daemon role, made by the watchdog) so `save`d config survives container restarts. `docker compose exec watchdog nos` still works too — it just runs the shell inside the watchdog's own container instead of a separate one.
 
 **Dev-only flags (`dev-args`, #1214)**: flags and env vars that only tests, the e2e harness or a developer use exist only with the per-crate cargo feature `dev-args` (`nos-cli`, `nos-ospf`, `nos-ospfv3`, `nos-rib`, `nos-interface`, `nos-fdb`, `nos-acl`, `nos-lacp`, `nos-bfd`, `nos-watchdog`, `nos-provision`); a release binary rejects them with clap's `unexpected argument` (exit 2), one `tests/bin_flags.rs` per crate. The full list, with who uses each: [binaries.md](../binaries.md).
 - The feature list is one line in `tools/ci/dev-features.txt`; `make clippy`/`make test`/`make coverage` build the workspace with it (`DEV_FEATURES`), `make test` also runs the default build for the rejection tests.
-- `make docker-build` (the lab image, `--target lab`, also CI's e2e build) passes it as `CARGO_FEATURES` and ships `nos-rtr-stub`; `make docker-build-release` builds `--target runtime` (no dev flags, no `nos-rtr-stub`) and checks a release `nos-ribd` refuses `--driver=noop`. `docker-compose.yml` uses `runtime`.
+- `make docker-build` (the lab image, `--target lab`, also CI's e2e build) passes it as `CARGO_FEATURES` and ships the four stubs; `make docker-build-release` builds `--target runtime` (no dev flags, no stubs) and checks a release `nos-ribd` refuses `--driver=noop`. `docker-compose.yml` uses `runtime`.
 - Run a dev flag locally: `cargo run -p nos-cli --features dev-args -- --pki-ca ...`.
 - A new test-only flag goes in the crate's `DevArgs` struct (`#[command(flatten)]` only with the feature), and the list in `docs/binaries.md`.
 

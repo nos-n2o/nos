@@ -48,7 +48,7 @@ Three labs run side by side on one docker host (`NOS_E2E_LAB=<k>`, `k` in 0..2);
 | `ospf-suite` | 457 | 5 |
 | `multi` | 290 (stopped by #928 at `vpn`, so a lower bound) | 6 |
 
-  Measured with both labs running at once on the 31 GB, 24-core host. A lab of the measured groups is under 0.5 GB (not `evpn-l3-chunked`, which `multi` had not reached: it needs several GB, see [e2e-phases.md](../e2e-phases.md)), far below the ~8 GB threshold at which `multi` would be kept to slot 0, so every group may run on either slot, and a third slot would fit memory-wise (the per-container cap is the limit, not the sum: 2 GiB, and 4 GiB for the `evpn-l3-chunked` routers, `CHUNKED_MEMORY`). The host's real consumers are the implementers' release builds (`CARGO_BUILD_JOBS=8` while two labs are up).
+  Measured with two labs running at once on the 31 GB, 24-core host; `tools/ci/e2e-lab.sh` now has three slots (`NOS_E2E_LAB=0|1|2`). A lab of the measured groups is under 0.5 GB (not `evpn-l3-chunked`, which `multi` had not reached: it needs several GB, see [e2e-phases.md](../e2e-phases.md)), far below the ~8 GB threshold at which `multi` would be kept to slot 0, so every group may run on any slot, and the third slot fits memory-wise (the per-container cap is the limit, not the sum: 2 GiB, and 4 GiB for the `evpn-l3-chunked` routers, `CHUNKED_MEMORY`). The host's real consumers are the implementers' release builds (`CARGO_BUILD_JOBS=8` while several labs are up).
 
 ## Build requirements (#1250)
 
@@ -143,5 +143,5 @@ Two paths write `ci-red` issues. Both write through `tools/ci/ci-red.sh <title> 
 
 ## Hand-added kernel routes (#1512)
 
-- Never `ip route add` into a table `nos-ribd` owns (`rt1` is always table 100): its reconcile deletes every route it does not want, within milliseconds to 10 s.
+- Never `ip route add` into a table `nos-ribd` owns (`rt1` is always table 100): its reconcile deletes every protocol-200 route it does not want (only the routes it owns), within milliseconds to 10 s.
 - Put a test-only route in an unmanaged table (`ospf-sr` uses 200) and steer with `ip rule add to <host>/32 lookup 200 pref 900`: below the VRF l3mdev rule, so a VRF-bound ping still hits it; delete both on every exit path.

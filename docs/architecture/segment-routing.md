@@ -79,4 +79,4 @@ An `IlmRoute { label, hops: Vec<NextHop> }` says what a packet arriving with `la
 
 ## Not here
 
-SRGB/Prefix-SID/Adj-SID configuration and TLVs, the SPF-to-label mapping, the `show` for the ILM (the log lines are the observable until #1169), SR-MS and TI-LFA.
+SR-MS (mapping server) and TI-LFA. SRGB/Prefix-SID/Adj-SID configuration, the SPF-to-label mapping and `show ospf segment-routing` are built (above); the kernel ILM has no `show` of its own, its log lines and `ip -f mpls route` are what you read.
