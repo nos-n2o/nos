@@ -2,7 +2,16 @@
 
 This is the operator's documentation for NOS: how to log in, configure the router and read its state back. You can do all of that from the interactive shell (`nos`) or from the REST API. The two are equivalent: whatever you can configure in one, you can configure in the other, and they share the same transactions.
 
-It is written for network engineers who know BGP, OSPF, VLANs and VRFs, but not NOS. How NOS is built internally is documented in [`architecture/`](architecture/README.md), [`internals/`](internals/) and the `*-internals.md` pages under [`protocols/`](protocols/), not here.
+It is written for network engineers who know BGP, OSPF, VLANs and VRFs, but not NOS. How NOS is built internally is documented in [`architecture/`](architecture/README.md) (cross-daemon mechanisms) and the per-crate pages in `internals/` (see below), not in the operator pages.
+
+## Who reads what
+
+- `protocols/` and the pages in this directory's top level are for operators: what to configure, what to expect, how to fix it.
+- `internals/`: how one crate is built (functions, log lines, `ponytail:` ceilings, not-done lists). Read it before you change that crate.
+- `architecture/`: mechanisms that cross daemons.
+- `CLAUDE.md` files: rules for editing a crate, nothing else.
+
+A new config keyword or `show` command goes on the operator page under `protocols/`, not in `architecture/` or a `CLAUDE.md`.
 
 ## Start here
 
@@ -25,7 +34,7 @@ Read these in order the first time:
 
 - The OpenAPI 3 document for the REST API is checked in as [`openapi.json`](openapi.json). A running router serves the same document at `https://<address>:<port>/openapi.json`, and a browsable explorer at `https://<address>:<port>/swagger-ui/` (see [The REST API](api.md#the-openapi-document)).
 - Developer-facing: [architecture pages](architecture/README.md) (how NOS is built); [`schema-reference.md`](schema-reference.md) (config tree design patterns) and [`ipc-protocols.md`](ipc-protocols.md) (wire types per daemon); [`e2e-phases.md`](e2e-phases.md) lists every `nos-e2e` end-to-end phase, what it requires and what it proves.
-- Per-crate implementation internals (moved out of the always-loaded `CLAUDE.md` files): [lacp](internals/lacp.md), [interface](internals/interface.md), [rib](internals/rib.md), [lldp](internals/lldp.md), [radv](internals/radv.md), [bfd](internals/bfd.md), [rest](internals/rest.md), [pki](internals/pki.md), [config](internals/config.md), [LACP data-plane spike](internals/lacp-dataplane-spike.md).
+- Per-crate implementation internals (moved out of the always-loaded `CLAUDE.md` files): [lacp](internals/lacp.md), [interface](internals/interface.md), [rib](internals/rib.md), [lldp](internals/lldp.md), [radv](internals/radv.md), [bfd](internals/bfd.md), [rest](internals/rest.md), [pki](internals/pki.md), [config](internals/config.md), [bgp](internals/bgp.md), [ospf](internals/ospf.md), [ospfv3](internals/ospfv3.md), [`nos` shell](internals/cli.md), [LACP data-plane spike](internals/lacp-dataplane-spike.md).
 - [YANG model](yang/README.md): the config tree as YANG, and how it is validated.
 - Every shell command has built-in help: type `help`, or press `?` while typing (see [The CLI](cli.md#getting-help-help--and-tab)).
 

@@ -78,7 +78,7 @@ The Dockerfile's last stage, `lab`, is `runtime` plus `pamtester` (what `nos-e2e
 - Run a dev flag locally: `cargo run -p nos-cli --features dev-args -- --pki-ca ...`.
 - A new test-only flag goes in the crate's `DevArgs` struct (`#[command(flatten)]` only with the feature), and the list in `docs/binaries.md`.
 
-**Memory profiling**: `docker build --build-arg CARGO_FEATURES=nos-bgp/dhat-heap -t nos .` builds `nos-bgpd` with `dhat` heap profiling (see `docs/protocols/bgp-internals.md`'s "Memory profiling"); run it via `docker compose run --rm watchdog --bgpd-arg --profile-memory-out=/var/lib/nos/bgpd/dhat-heap.json` (`--bgpd-arg` is `nos-watchdogd`'s existing opaque pass-through to every spawned `nos-bgpd` instance — no watchdog code involved) and load the resulting report from the `nos-data` volume at https://nnethercote.github.io/dh_view/dh_view.html. `nos-configd` and `nos-restd` have the same feature: see "Memory profiling" in [config-protocol.md](config-protocol.md).
+**Memory profiling**: `docker build --build-arg CARGO_FEATURES=nos-bgp/dhat-heap -t nos .` builds `nos-bgpd` with `dhat` heap profiling (see `docs/internals/bgp.md`'s "Memory profiling"); run it via `docker compose run --rm watchdog --bgpd-arg --profile-memory-out=/var/lib/nos/bgpd/dhat-heap.json` (`--bgpd-arg` is `nos-watchdogd`'s existing opaque pass-through to every spawned `nos-bgpd` instance — no watchdog code involved) and load the resulting report from the `nos-data` volume at https://nnethercote.github.io/dh_view/dh_view.html. `nos-configd` and `nos-restd` have the same feature: see "Memory profiling" in [config-protocol.md](config-protocol.md).
 
 Or run the underlying commands directly:
 

@@ -1,6 +1,6 @@
 //! Chunked, in-place import-policy re-evaluation for peers with soft
 //! reconfiguration inbound (#859). The RIB lock is released between chunks so
-//! UPDATEs interleave; see `docs/protocols/bgp-internals.md`.
+//! UPDATEs interleave; see `docs/internals/bgp.md`.
 
 use super::{info, Arc, Instant, IpAddr, PeerSlot, SessionManager};
 use crate::collision::{ReevalResult, REEVAL_MAX_PREFIX, REEVAL_SESSION_DOWN};

@@ -5,7 +5,7 @@
 //!
 //! Re-evaluation is chunked (`BgpRib::reevaluate_chunk`): the caller takes the
 //! RIB lock per chunk, so UPDATEs interleave between chunks. See
-//! `docs/protocols/bgp-internals.md`, "Soft reconfiguration inbound".
+//! `docs/internals/bgp.md`, "Soft reconfiguration inbound".
 
 use super::adj_in::{
     evpn_mac_key, evpn_rejected, get_path, put_path, register_mobility, take_path, PathCounts,

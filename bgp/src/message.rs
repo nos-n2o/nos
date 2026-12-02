@@ -747,7 +747,7 @@ pub fn next_hop_is_martian(nh: IpAddr, own: Option<IpAddr>) -> bool {
 /// RFC 7911 support existed) and is set once, right after this session
 /// reaches `Established` and negotiation is known — see
 /// `fsm::run`'s `Action::ReportEstablished` handling. Only ever non-empty
-/// for a `route_server_client` peer-group (see `docs/protocols/bgp-internals.md`'s "Route
+/// for a `route_server_client` peer-group (see `docs/internals/bgp.md`'s "Route
 /// reflection and route server" section for why ADD-PATH isn't advertised
 /// unconditionally like this crate's other capabilities).
 #[derive(Debug, Clone, Default)]
@@ -2154,7 +2154,7 @@ fn decode_mp_reach(
     }
     if safi == SAFI_FLOWSPEC_VPN && nh_len != 0 {
         // RFC 8955 section 4 says length 0; what peers really send is what
-        // the `flowspec-vpn` e2e phase records (docs/protocols/bgp-internals.md).
+        // the `flowspec-vpn` e2e phase records (docs/internals/bgp.md).
         info!(afi, nh_len, "vpn flowspec next hop stated, ignored");
     }
     let next_hop: IpAddr = match nh_len {

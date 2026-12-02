@@ -49,7 +49,7 @@ pub struct AdvertisedRtc {
 impl RtcNlri {
     /// Whether this membership entry asks for route target `rt` (RFC 4684
     /// section 4 leaves partial prefixes undefined; the rule here is the
-    /// inference recorded in `bgp-internals.md`): the default route wants
+    /// inference recorded in `docs/internals/bgp.md`): the default route wants
     /// every RT, otherwise the first `bits - 32` bits of the RT must equal
     /// the entry's (so a 32-bit prefix wants every RT). The origin AS is
     /// ignored.
