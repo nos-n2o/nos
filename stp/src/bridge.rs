@@ -37,6 +37,10 @@ pub struct Bridge {
     /// 7-component vector (`rcvdInternal`/`infoInternal`, 13.10, 13.35). Off for
     /// RSTP, PVST and MSTI bridges, whose regional pair stays `root`/0.
     pub region_aware: bool,
+    /// This bridge is an MSTI: 13.26 compares the designated bridge by address
+    /// only, the CIST and PVST trees by the full Bridge Identifier (13.36
+    /// Backup).
+    pub msti: bool,
     /// Index of the Root Port, `None` when this bridge is the root.
     pub root_port: Option<usize>,
     /// Identifier of the root bridge as currently computed (this bridge when it is the root).
@@ -66,6 +70,7 @@ impl Bridge {
                 .map(|p| Port::new(p.id, p.path_cost, p.admin_edge, p.auto_edge, pv, times))
                 .collect(),
             region_aware: false,
+            msti: false,
             root_port: None,
             root_id: id,
             prs: prs::State::InitBridge,
@@ -226,6 +231,15 @@ impl Bridge {
     /// Like [`Bridge::receive`]; `internal` is `rcvdInternal` (13.26): the
     /// sender is in the same MST region (same configuration identifier).
     pub fn receive_internal(&mut self, port: usize, bpdu: Bpdu, internal: bool) {
+        // 802.1Q 13.28 / 802.1D 17.21.8: a BPDU carrying this bridge's own
+        // Bridge ID and the Port ID of one of its own ports is a looped
+        // transmit (#1923): drop it before the machines see it.
+        if let Bpdu::Config(q) | Bpdu::Rst(q) = &bpdu
+            && q.bridge == self.id
+            && self.ports.iter().any(|o| o.port_id == q.port)
+        {
+            return;
+        }
         let p = &mut self.ports[port];
         if p.prot.bpdu_filter || p.err_disabled {
             return;
@@ -389,6 +403,37 @@ mod tests {
         assert_eq!(b.role(0), Role::Root);
         assert!(!b.ports[0].send_rstp, "port 0 talks STP to a legacy peer");
         assert!(b.ports[1].send_rstp, "port 1 is unaffected");
+    }
+
+    #[test]
+    fn own_bridge_and_port_id_is_dropped_before_the_machines() {
+        // #1923: a looped transmit (own Bridge ID, a local Port ID) is not info.
+        let mut b = bridge(5);
+        b.set_port_enabled(0, true);
+        b.set_port_enabled(1, true);
+        let own = |port: PortId| {
+            Bpdu::Rst(Params {
+                flags: Flags::default(),
+                root: b.id,
+                root_path_cost: 0,
+                regional_root: b.id,
+                internal_cost: 0,
+                bridge: b.id,
+                port,
+                message_age: 0,
+                max_age: raw_secs(20),
+                hello_time: raw_secs(2),
+                forward_delay: raw_secs(15),
+            })
+        };
+        let (own1, own0) = (own(b.ports[1].port_id), own(b.ports[0].port_id));
+        b.receive(0, own1);
+        b.receive(1, own0);
+        assert!(b
+            .ports
+            .iter()
+            .all(|p| p.info_is != crate::machines::InfoIs::Received));
+        assert!(b.ports.iter().all(|p| p.role != Role::Backup));
     }
 
     fn edge_bridge(prot: Protections) -> Bridge {

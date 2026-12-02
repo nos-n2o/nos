@@ -28,7 +28,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 
 ### Fixed
 
-- Nothing yet.
+- **Spanning tree**: a BPDU carrying the bridge's own Bridge ID and one of its own Port IDs is dropped, so a looped transmit no longer makes a port `Backup`.
 
 ### Security
 

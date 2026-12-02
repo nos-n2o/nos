@@ -186,6 +186,7 @@ impl Msti {
             ..timers
         };
         let mut bridge = Bridge::new(BridgeId::new(priority, id, mac)?, t, &ps);
+        bridge.msti = true;
         for (i, p) in prots.iter().enumerate() {
             if p.msti_guards() != Protections::default() {
                 bridge.set_protections(i, p.msti_guards());
