@@ -6,15 +6,17 @@
 //!
 //! Change-driven (#420): it wakes on [`SessionManager::push_changed`] (a
 //! generation bumped whenever the shared RIB is mutated), waits
-//! [`HOLD_DOWN`] so a burst of UPDATEs becomes one diff, then snapshots and
-//! diffs [`SessionManager::bgp_push_snapshot`]. A [`FALLBACK_TICK`] re-diff
-//! is the safety net when no change was signalled. The write-only connection
+//! [`HOLD_DOWN`] so a burst of UPDATEs becomes one push, then drains the
+//! prefixes that changed ([`SessionManager::bgp_push_drain`], #1892) into its
+//! mirror of what `nos-ribd` holds and sends their `Add`/`Remove`; a new
+//! connection gets a `Full` of the mirror. A [`FALLBACK_TICK`] drain is the
+//! safety net when no change was signalled. The write-only connection
 //! is also watched for EOF (like `fdb_push_client`), so a restarted
 //! `nos-ribd` gets a fresh `Full` at once instead of at the next route
 //! change (#718).
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -27,6 +29,7 @@ use tokio_util::codec::FramedWrite;
 use tracing::{debug, warn};
 
 use crate::push_conn::{split, PushReader};
+use crate::rib::Drained;
 use crate::session::SessionManager;
 use nos_daemon::watchdog::resolve_once;
 
@@ -47,99 +50,145 @@ pub fn spawn(
     tokio::spawn(run(watchdog_socket, sessions, shutdown))
 }
 
+type Routes = HashMap<IpNet, crate::rib::Hops>;
+type Writer = FramedWrite<tokio::io::WriteHalf<nos_pki::Stream>, IpcCodec<RibRequest>>;
+
+/// The live connection: its table, writer and EOF watch.
+struct Conn {
+    table: String,
+    writer: Writer,
+    reader: PushReader,
+}
+
 async fn run(
     watchdog_socket: PathBuf,
     sessions: Arc<SessionManager>,
     mut shutdown: watch::Receiver<bool>,
 ) {
-    // Subscribed before the first snapshot: a change after it is never lost.
+    // What `nos-ribd` holds once every send succeeded (#1892): kept up to
+    // date from the RIB's change set, the source of every `Full`.
+    let mut mirror = Routes::new();
+    let mut conn: Option<Conn> = None;
+    // Subscribed before the first drain: a change after it is never lost.
     let mut changed = sessions.push_changed();
     while !*shutdown.borrow() {
-        let (table, routes) = sessions.bgp_push_snapshot().await;
-        let Some(table) = table else {
-            // No owning routing table yet — idle until the RIB changes.
-            if wait_change(&mut changed, &mut shutdown, None::<&mut PushReader>).await == Wake::Stop
-            {
-                break;
-            }
-            continue;
-        };
-
-        let Some(rib_socket) =
-            resolve_once(&watchdog_socket, &ServiceRef::RibTable(table.clone())).await
-        else {
-            debug!(table = %table, "failed to resolve nos-ribd instance via nos-watchdogd, retrying");
-            if wait_or_shutdown(RETRY_DELAY, &mut shutdown).await {
-                break;
-            }
-            continue;
-        };
-
-        let stream = match nos_pki::connect(&rib_socket, Role::Ribd, &table).await {
-            Ok(stream) => stream,
-            Err(e) => {
-                warn!(
-                    table = %table,
-                    socket = %rib_socket.display(),
-                    error = %e,
-                    "failed to connect to nos-ribd, retrying"
-                );
-                if wait_or_shutdown(RETRY_DELAY, &mut shutdown).await {
-                    break;
+        let mut retry = false;
+        match sessions.bgp_push_drain().await {
+            Err(table) => {
+                mirror.clear();
+                if let Some(mut c) = conn.take()
+                    && table.is_none()
+                {
+                    // No owning table any more: withdraw everything from the
+                    // old one, best-effort. A deferral sends nothing (the
+                    // table keeps what it holds until the `Full` after it).
+                    let _ = send(&mut c.writer, vec![BgpRouteUpdate::Full(Vec::new())]).await;
                 }
-                continue;
             }
-        };
-
-        let (write_half, mut reader) = split(stream);
-        let mut writer = FramedWrite::new(write_half, IpcCodec::<RibRequest>::default());
-        if send(&mut writer, vec![BgpRouteUpdate::Full(to_routes(&routes))])
-            .await
-            .is_err()
-        {
-            warn!(table = %table, "failed to send initial bgp route snapshot to nos-ribd, retrying");
-            if wait_or_shutdown(RETRY_DELAY, &mut shutdown).await {
-                break;
-            }
-            continue;
-        }
-        let mut last_sent = routes;
-        debug!(table = %table, routes = last_sent.len(), "sent initial bgp route snapshot to nos-ribd");
-
-        // Inner loop: same connection, same owning table, until the table
-        // changes to something else (including `None`) or a write fails.
-        loop {
-            match wait_change(&mut changed, &mut shutdown, Some(&mut reader)).await {
-                Wake::Stop => return,
-                Wake::Closed => {
+            Ok((table, drained)) => {
+                let updates = apply(&mut mirror, drained);
+                if let Some(mut c) = conn.take_if(|c| c.table != table) {
+                    let _ = send(&mut c.writer, vec![BgpRouteUpdate::Full(Vec::new())]).await;
+                }
+                if conn.as_mut().is_some_and(|c| c.reader.closed()) {
                     warn!(table = %table, "nos-ribd closed the push connection, reconnecting");
-                    break;
+                    conn = None;
                 }
-                Wake::Changed => {}
+                if let Some(c) = &mut conn {
+                    if send(&mut c.writer, updates).await.is_err() {
+                        warn!(table = %table, "write failure sending bgp route update, reconnecting");
+                        conn = None;
+                        retry = true;
+                    }
+                } else {
+                    conn = connect(&watchdog_socket, &table, &mirror).await;
+                    retry = conn.is_none();
+                }
             }
-            // A close that raced with the change: don't write into a dead socket.
-            if reader.closed() {
-                warn!(table = %table, "nos-ribd closed the push connection, reconnecting");
-                break;
-            }
-            let (new_table, new_routes) = sessions.bgp_push_snapshot().await;
-            if new_table.as_deref() != Some(table.as_str()) {
-                // Withdraw everything from this connection before switching
-                // away — best-effort, we're tearing this connection down
-                // regardless of the outcome.
-                let _ = send(&mut writer, vec![BgpRouteUpdate::Full(Vec::new())]).await;
-                break;
-            }
-            let updates = diff_routes(&last_sent, &new_routes);
-            if send(&mut writer, updates).await.is_err() {
-                warn!(table = %table, "write failure sending bgp route update, reconnecting");
-                break;
-            }
-            last_sent = new_routes;
         }
-        // Reconnect (or idle, if the table is now None) immediately — the
-        // outer loop re-reads the current snapshot from scratch.
+        if retry {
+            if wait_or_shutdown(RETRY_DELAY, &mut shutdown).await {
+                break;
+            }
+            continue;
+        }
+        let reader = conn.as_mut().map(|c| &mut c.reader);
+        match wait_change(&mut changed, &mut shutdown, reader).await {
+            Wake::Stop => break,
+            Wake::Closed => {
+                if let Some(c) = conn.take() {
+                    warn!(table = %c.table, "nos-ribd closed the push connection, reconnecting");
+                }
+            }
+            Wake::Changed => {}
+        }
     }
+}
+
+/// Connects to `table`'s `nos-ribd` and sends it a `Full` of `mirror`.
+async fn connect(watchdog_socket: &Path, table: &str, mirror: &Routes) -> Option<Conn> {
+    let Some(rib_socket) =
+        resolve_once(watchdog_socket, &ServiceRef::RibTable(table.to_string())).await
+    else {
+        debug!(table = %table, "failed to resolve nos-ribd instance via nos-watchdogd, retrying");
+        return None;
+    };
+    let stream = match nos_pki::connect(&rib_socket, Role::Ribd, table).await {
+        Ok(stream) => stream,
+        Err(e) => {
+            warn!(
+                table = %table,
+                socket = %rib_socket.display(),
+                error = %e,
+                "failed to connect to nos-ribd, retrying"
+            );
+            return None;
+        }
+    };
+    let (write_half, reader) = split(stream);
+    let mut writer = FramedWrite::new(write_half, IpcCodec::<RibRequest>::default());
+    if send(&mut writer, vec![BgpRouteUpdate::Full(to_routes(mirror))])
+        .await
+        .is_err()
+    {
+        warn!(table = %table, "failed to send initial bgp route snapshot to nos-ribd, retrying");
+        return None;
+    }
+    debug!(table = %table, routes = mirror.len(), "sent initial bgp route snapshot to nos-ribd");
+    Some(Conn {
+        table: table.to_string(),
+        writer,
+        reader,
+    })
+}
+
+/// Brings `mirror` up to `drained` and returns the `Add`/`Remove`s that do
+/// the same to a `nos-ribd` holding the old mirror. Pure, unit-tested.
+fn apply(
+    mirror: &mut Routes,
+    drained: Drained<IpNet, Option<crate::rib::Hops>>,
+) -> Vec<BgpRouteUpdate> {
+    let mut gone = if drained.all {
+        std::mem::take(mirror)
+    } else {
+        Routes::new()
+    };
+    let mut updates = Vec::new();
+    for (prefix, hops) in drained.entries {
+        let old = gone.remove(&prefix).or_else(|| mirror.remove(&prefix));
+        match hops {
+            Some(h) => {
+                if old.as_ref() != Some(&h) {
+                    updates.push(BgpRouteUpdate::Add(to_route(prefix, &h)));
+                }
+                mirror.insert(prefix, h);
+            }
+            None if old.is_some() => updates.push(BgpRouteUpdate::Remove(prefix)),
+            None => {}
+        }
+    }
+    updates.extend(gone.into_keys().map(BgpRouteUpdate::Remove));
+    updates
 }
 
 /// Sends one push cut into frames that each fit the codec's `MAX_FRAME`
@@ -228,35 +277,88 @@ fn to_routes(routes: &HashMap<IpNet, crate::rib::Hops>) -> Vec<BgpRoute> {
         .collect()
 }
 
-/// Computes the minimal `BgpRouteUpdate`s needed to bring `last_sent` (what
-/// the connection was last told) up to `new_routes`: an `Add` for every
-/// prefix that's new or whose next-hop set or backup changed, a `Remove` for
-/// every prefix `last_sent` had that `new_routes` no longer does. Pure and
-/// unit-tested directly — the surrounding connection/reconnect machinery
-/// isn't.
-fn diff_routes(
-    last_sent: &HashMap<IpNet, crate::rib::Hops>,
-    new_routes: &HashMap<IpNet, crate::rib::Hops>,
-) -> Vec<BgpRouteUpdate> {
-    let mut updates = Vec::new();
-    for (&prefix, hops) in new_routes {
-        if last_sent.get(&prefix) != Some(hops) {
-            updates.push(BgpRouteUpdate::Add(to_route(prefix, hops)));
-        }
-    }
-    for prefix in last_sent.keys() {
-        if !new_routes.contains_key(prefix) {
-            updates.push(BgpRouteUpdate::Remove(*prefix));
-        }
-    }
-    updates
-}
-
 #[cfg(test)]
 mod tests {
     use std::net::IpAddr;
 
     use super::*;
+
+    /// `apply` of an all-keys drain of `new_routes` over `last_sent`.
+    fn diff_routes(last_sent: &Routes, new_routes: &Routes) -> Vec<BgpRouteUpdate> {
+        let mut mirror = last_sent.clone();
+        let entries = new_routes
+            .iter()
+            .map(|(p, h)| (*p, Some(h.clone())))
+            .collect();
+        let updates = apply(&mut mirror, Drained { all: true, entries });
+        assert_eq!(&mirror, new_routes);
+        updates
+    }
+
+    #[test]
+    fn a_keyed_drain_touches_only_its_prefixes() {
+        let mut mirror = routes(&[("10.0.0.0/24", "10.0.0.1"), ("10.0.1.0/24", "10.0.1.1")]);
+        let p: IpNet = "10.0.1.0/24".parse().unwrap();
+        let none = apply(
+            &mut mirror,
+            Drained {
+                all: false,
+                entries: vec![(p, None), ("10.9.0.0/24".parse().unwrap(), None)],
+            },
+        );
+        assert_eq!(none, vec![BgpRouteUpdate::Remove(p)]);
+        assert_eq!(mirror.len(), 1);
+    }
+
+    /// The requests `f` gets next (5 s at most).
+    async fn next_push(f: &nos_test_support::Server<RibRequest>) -> Vec<RibRequest> {
+        for _ in 0..100 {
+            let seen = f.take_seen();
+            if !seen.is_empty() {
+                return seen;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("no push");
+    }
+
+    /// Against a fake `nos-ribd`: a `Full` on connect, a delta for one
+    /// change, a `Full` again after it closes the connection; an owning
+    /// table change empties the old table and fills the new one.
+    #[tokio::test]
+    async fn pushes_a_full_then_deltas_and_follows_the_table() {
+        use nos_test_support::{serve, FakeWatchdog, Reply};
+        let tmp = tempfile::tempdir().unwrap();
+        let watchdog = FakeWatchdog::new(&tmp.path().join("wd.sock"));
+        let mut fakes = Vec::new();
+        for t in ["rt1", "rt2"] {
+            let path = tmp.path().join(format!("{t}.sock"));
+            fakes.push(serve(&path, "ribd", t, |_: &RibRequest| Reply::<()>::None));
+            watchdog.set(ServiceRef::RibTable(t.into()), path);
+        }
+        let sessions = SessionManager::new("r1".into());
+        sessions
+            .rib()
+            .lock()
+            .await
+            .set_routing_table(Some("rt1".into()));
+        let (tx, rx) = watch::channel(false);
+        let task = spawn(watchdog.path().to_path_buf(), sessions.clone(), rx);
+        let seen = |i: usize| next_push(&fakes[i]);
+        let full = |s: &[RibRequest]| matches!(s, [RibRequest::PushBgpRoutes(u)] if matches!(&u[..], [BgpRouteUpdate::Full(r)] if r.is_empty()));
+        assert!(full(&seen(0).await));
+        fakes[0].close_connections();
+        assert!(full(&seen(0).await), "a Full again after a reconnect");
+        sessions
+            .rib()
+            .lock()
+            .await
+            .set_routing_table(Some("rt2".into()));
+        assert!(full(&seen(0).await), "the old table is emptied");
+        assert!(full(&seen(1).await), "the new one gets a Full");
+        tx.send(true).unwrap();
+        task.await.unwrap();
+    }
 
     fn routes(pairs: &[(&str, &str)]) -> HashMap<IpNet, crate::rib::Hops> {
         pairs

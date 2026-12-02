@@ -137,6 +137,8 @@ use vpn_out::VpnTable;
 
 use adj_in::{evpn_mac_key, AddPathSent, PathCounts, PathKey, PeerTable};
 pub use decision::Hops;
+/// `rib_push_client`'s drain: per changed prefix, its entry now.
+pub type UnicastDrained = Drained<IpNet, Option<Hops>>;
 use decision::{
     best_index, best_path, build_advertisement, eligibility, igp_lookup, multipath_next_hops,
     origin_rank, otc_leak, rank, redistributed_route, runner_up_next_hop, Candidate,
@@ -839,6 +841,9 @@ pub struct BgpRib {
     /// Keyed by `EvpnNlri::route_key` (RFC 7432 §7.2: labels and ESI are
     /// attributes, not identity).
     evpn_adj_rib_in: evpn_in::EvpnIn,
+    /// The prefixes `rib_push_client` must resend (#1892), marked by
+    /// `recompute_prefix`, the only writer of `loc_rib`/`multipaths`/`backups`.
+    unicast_changes: changes::Changes<IpNet>,
     /// Peers with an EVPN import policy (`set_peer_evpn_import_policy`); a
     /// peer absent here accepts every EVPN route.
     evpn_import: HashMap<IpAddr, Arc<CompiledPolicy>>,
@@ -1042,6 +1047,7 @@ impl BgpRib {
             max_prefix: HashMap::new(),
             max_prefix_warned: HashSet::new(),
             evpn_adj_rib_in: evpn_in::EvpnIn::default(),
+            unicast_changes: changes::Changes::default(),
             evpn_import: HashMap::new(),
             flowspec_adj_rib_in: HashMap::new(),
             flowspec_loc: HashMap::new(),
@@ -1245,6 +1251,11 @@ impl BgpRib {
         peer: IpAddr,
         list: Option<Arc<Vec<nos_rpl::PrefixListEntry>>>,
     ) {
+        // Called at every session registration: only a real change makes
+        // `rib_push_client` resend every prefix (#1892).
+        if self.blackhole_peers.get(&peer) != list.as_ref() {
+            self.unicast_changes.mark_all();
+        }
         match list {
             Some(l) => self.blackhole_peers.insert(peer, l),
             None => self.blackhole_peers.remove(&peer),
@@ -1435,6 +1446,10 @@ impl BgpRib {
         self.owning_routing_table = table;
     }
 
+    pub fn routing_table(&self) -> Option<&str> {
+        self.owning_routing_table.as_deref()
+    }
+
     /// Snapshot for `rib_push_client`: this instance's owning routing table
     /// name, and every loc-rib prefix whose winner has a real next-hop. A
     /// `Local`-origin (redistributed-from-static) loc-rib entry always has
@@ -1449,33 +1464,63 @@ impl BgpRib {
         }
         let routes = self
             .loc_rib
-            .iter()
-            .filter_map(|(prefix, route)| {
-                route.next_hop.map(|next_hop| {
-                    if self.is_blackhole(*prefix, route) {
-                        return (*prefix, (vec![], None, true, None, false, None));
-                    }
-                    let hops = self
-                        .multipaths
-                        .get(prefix)
-                        .cloned()
-                        .unwrap_or_else(|| vec![next_hop]);
-                    (
-                        *prefix,
-                        (
-                            hops,
-                            self.backups.get(prefix).copied(),
-                            false,
-                            route.med,
-                            // Confed-external counts as eBGP for distance.
-                            route.learned_via_ibgp && !route.learned_via_confed,
-                            route.tag,
-                        ),
-                    )
-                })
-            })
+            .keys()
+            .filter_map(|p| Some((*p, self.push_entry(*p)?)))
             .collect();
         (self.owning_routing_table.clone(), routes)
+    }
+
+    /// What `rib_push_client` sends for `prefix`: `None` when it has no
+    /// Loc-RIB winner with a real next hop. `push_snapshot` is it over every
+    /// prefix (the test reference of `unicast_drain`).
+    fn push_entry(&self, prefix: IpNet) -> Option<Hops> {
+        let route = self.loc_rib.get(&prefix)?;
+        let next_hop = route.next_hop?;
+        if self.is_blackhole(prefix, route) {
+            return Some((vec![], None, true, None, false, None));
+        }
+        let hops = self
+            .multipaths
+            .get(&prefix)
+            .cloned()
+            .unwrap_or_else(|| vec![next_hop]);
+        Some((
+            hops,
+            self.backups.get(&prefix).copied(),
+            false,
+            route.med,
+            // Confed-external counts as eBGP for distance.
+            route.learned_via_ibgp && !route.learned_via_confed,
+            route.tag,
+        ))
+    }
+
+    /// What `rib_push_client` must resend since its last drain (#1892): its
+    /// owning table and, per changed prefix, its entry now (`None`: gone).
+    /// `Err(table)` without a consumer: deferring (`Some` table: send
+    /// nothing, the table keeps what it holds) or no owning table (`None`);
+    /// tracking goes off and the caller clears its mirror. Run through
+    /// `RibGuard::quiet`.
+    pub fn unicast_drain(&mut self) -> Result<(String, UnicastDrained), Option<String>> {
+        let table = match &self.owning_routing_table {
+            Some(t) if !self.deferring() => t.clone(),
+            other => {
+                let other = other.clone();
+                self.unicast_changes.set_on(false);
+                return Err(other);
+            }
+        };
+        self.unicast_changes.set_on(true);
+        let (all, prefixes): (bool, Vec<IpNet>) = match self.unicast_changes.drain() {
+            Changes::Off => unreachable!("switched on above"),
+            Changes::All => (true, self.loc_rib.keys().copied().collect()),
+            Changes::Keys(keys) => (false, keys.into_iter().collect()),
+        };
+        let entries = prefixes
+            .into_iter()
+            .map(|p| (p, self.push_entry(p)))
+            .collect();
+        Ok((table, Drained { all, entries }))
     }
 
     /// The source peer of `route` is a route-reflector client iff it's still
@@ -2163,6 +2208,9 @@ impl BgpRib {
     }
 
     fn recompute_prefix(&mut self, prefix: IpNet) {
+        // The only writer of `loc_rib`, `multipaths` and `backups`: what
+        // `push_entry` reads (#1892).
+        self.unicast_changes.mark(prefix);
         // Runs independently of the single-elected-best-path logic below —
         // an ADD-PATH peer's view covers more than the one instance-wide
         // winner, so a change to a non-winning path must still be reflected

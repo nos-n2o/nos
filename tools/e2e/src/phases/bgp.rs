@@ -861,6 +861,22 @@ pub async fn bgp_push_chunked(w: &mut World) -> anyhow::Result<()> {
     b.assert_quiet("removed route", removed_b, 3).await?;
     wait_bgp_count(b, 30, |n| n > CHUNKED_ROUTES).await?;
 
+    // #1900: a restarted `nos-ribd` gets the whole set again as one chunked
+    // `Full`, built from `nos-bgpd`'s mirror. The startup hold (#1894) keeps
+    // every route until all sources re-pushed, so only "released, then
+    // nothing removed" proves the `Full` was complete.
+    log("router-b's nos-ribd restarts: nos-bgpd resends the chunked Full");
+    let released = "startup hold released table=rt1 reason=\"all sources re-pushed\"";
+    let (asm_b, rel_b) = (b.count_fresh(assembled).await, b.count(released));
+    w.dock
+        .kill_process_matching("router-b", "nos-ribd", "--table rt1 ")
+        .await?;
+    b.wait_new(assembled, asm_b, 120).await?;
+    b.wait_new(released, rel_b, 120).await?;
+    let removed_b = b.count_fresh("removed route").await;
+    b.assert_quiet("removed route", removed_b, 5).await?;
+    wait_bgp_count(b, 30, |n| n > CHUNKED_ROUTES).await?;
+
     log("router-a stops redistributing the extra statics");
     a.provision(&chunked_routes("--remove-static-route"))
         .await?;

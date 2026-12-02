@@ -40,6 +40,7 @@ mod rpl_path;
 mod rtc;
 mod stats;
 mod summary_counts;
+mod unicast_feed;
 mod unknown_attr;
 mod unnegotiated;
 mod vpn;

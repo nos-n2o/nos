@@ -909,9 +909,28 @@ impl SessionManager {
     }
 
     /// This instance's owning routing table name and current best-path
-    /// snapshot, for `rib_push_client`.
+    /// snapshot (`None` table while deferring): the test reference of what
+    /// `rib_push_client` holds.
     pub async fn bgp_push_snapshot(&self) -> (Option<String>, HashMap<IpNet, crate::rib::Hops>) {
         self.bgp_rib.lock().await.push_snapshot()
+    }
+
+    /// The owning routing table, `None` while deferring (`igp_client`):
+    /// `bgp_push_snapshot`'s table without its copy of every route.
+    pub async fn push_table(&self) -> Option<String> {
+        let rib = self.bgp_rib.lock().await;
+        if rib.deferring() {
+            return None;
+        }
+        rib.routing_table().map(str::to_string)
+    }
+
+    /// What `rib_push_client` must resend (`BgpRib::unicast_drain`), drained
+    /// without waking the push tasks.
+    pub async fn bgp_push_drain(
+        &self,
+    ) -> Result<(String, crate::rib::UnicastDrained), Option<String>> {
+        self.bgp_rib.lock().await.quiet().unicast_drain()
     }
 
     /// Delivers an operator-triggered `FsmCommand` to `peer`'s live session,
