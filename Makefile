@@ -126,7 +126,7 @@ docs-fix: toolchain-check ## Regenerate docs/openapi.json, docs/yang/nos-config.
 yang-check: ## Validate docs/yang/nos-config.yang + default instance with yanglint (skips if absent; REQUIRE_YANG=1 fails)
 	YANG_RUN='$(RUN)' tools/ci/yang-check.sh
 
-ci-scripts-test: ## Shell tests for tools/ci scripts (coverage-compare.sh, prune-merged.sh, gh-plan-comment.sh, e2e-watchdog.sh, e2e-alert.sh, check-md-links.py)
+ci-scripts-test: ## Shell tests for tools/ci scripts (coverage-compare.sh, prune-merged.sh, gh-plan-comment.sh, e2e-watchdog.sh, e2e-alert.sh, changelog-check.sh, check-md-links.py)
 	tools/ci/coverage-compare-test.sh
 	tools/ci/prune-merged-test.sh
 	tools/ci/e2e-lab-test.sh
@@ -134,6 +134,7 @@ ci-scripts-test: ## Shell tests for tools/ci scripts (coverage-compare.sh, prune
 	tools/ci/e2e-watchdog-test.sh
 	tools/ci/e2e-alert-test.sh
 	tools/ci/check-md-links-test.sh
+	tools/ci/changelog-check-test.sh
 
 prune-merged: ## Remove worktrees/target dirs of merged work + docker cache; dry run unless APPLY=1 (#1051)
 	tools/ci/prune-merged.sh

@@ -146,6 +146,7 @@ make help    # list all available targets
 make coverage  # line coverage, fails under COVERAGE_MIN (CI runs this) — excluded: tools/e2e, the Linux drivers, raw-socket FFI (see below)
 ```
 
+- User-visible change: add one line to `CHANGELOG.md` (Unreleased); label a PR `no-changelog` to skip the CI warning.
 - `make claude-md-size` (part of `make check`) keeps every `CLAUDE.md` under its ceiling in `tools/ci/claude-md-budget.txt`; move detail to `docs/` instead of raising it. Targets: root 20 KB, crates 8 KB, bgp/ospf 12 KB (#252).
 
 **No external commands (#228).** Production code never shells out: use a crate (`rtnetlink`, `bollard`) or FFI. `clippy.toml` bans `std::process::Command`/`tokio::process::Command`, so `make clippy` fails on it. Exceptions carry `#[allow(clippy::disallowed_types, reason = "…")]`: the watchdog supervisor and tests that run built binaries or an independent oracle. `tools/e2e` needs none (it drives docker via `bollard`). A new exception needs its reason justified in the PR.

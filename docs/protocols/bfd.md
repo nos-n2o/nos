@@ -289,3 +289,8 @@ rt1    192.0.2.1  -      -          -          no        Up     NoDiagnostic    
 - Secret length (RFC 5880 sections 4.2 and 4.3): 1 to 16 bytes for `simple-password` and the MD5 methods, 1 to 20 bytes for the SHA1 methods.
 - Keys are stored in clear text, like BGP and OSPF keys.
 - The interval ceiling keeps the later millisecond-to-microsecond conversion inside the RFC's 32-bit field.
+
+## Troubleshooting
+
+- First commands for a BFD problem, and how to read the daemon's log: [Operations runbook](../operations.md#symptoms-and-first-commands).
+- A daemon that restarts in a loop: [Operations runbook](../operations.md#a-daemon-restarts-in-a-loop).

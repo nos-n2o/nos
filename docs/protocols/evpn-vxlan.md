@@ -672,3 +672,8 @@ MAC mobility / duplicate-MAC selection is resolved in `nos-bgpd`, not here — s
 #### End-to-end proof
 
 `nos-e2e evpn-fdb` (GoBGP as the remote VTEP; a helper container pins a MAC and an `ip neigh ... nud permanent` on the bridge from inside router-a's netns) is the end-to-end proof, including Type-2-with-IP in both directions.
+
+## Troubleshooting
+
+- First commands for a EVPN/VXLAN problem, and how to read the daemon's log: [Operations runbook](../operations.md#symptoms-and-first-commands).
+- A daemon that restarts in a loop: [Operations runbook](../operations.md#a-daemon-restarts-in-a-loop).
