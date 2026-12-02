@@ -212,7 +212,19 @@ async fn quiet_settled(r: &Router, pat: &str, baseline: usize) -> anyhow::Result
 /// helper after it entered grace and, per RFC 3623 §3.2 (c), ends it: a
 /// conformant transient that is not what a restart phase measures (#1027).
 async fn topology_settled(routers: &[&Router]) -> anyhow::Result<()> {
-    let pat = "ospf lsa installed.*lsa_type=[1-57] \\|ospf lsa originated";
+    lsas_settled(
+        "ospf lsa installed.*lsa_type=[1-57] \\|ospf lsa originated",
+        routers,
+    )
+    .await
+}
+
+/// `topology_settled` for OSPFv3: no LSA installed or originated for 8s.
+async fn topology_settled3(routers: &[&Router]) -> anyhow::Result<()> {
+    lsas_settled("ospfv3 lsa installed\\|ospfv3 lsa originated", routers).await
+}
+
+async fn lsas_settled(pat: &str, routers: &[&Router]) -> anyhow::Result<()> {
     for _ in 0..8 {
         let mut before = Vec::new();
         for r in routers {
@@ -706,6 +718,10 @@ pub async fn ospf_flood(w: &mut World) -> anyhow::Result<()> {
         .await?;
     b.wait_new(&lsa_a, installed0, 3).await?;
     // Let the relays and acks of this change land, then nothing may flood.
+    // With the harness timers (#1751) the bridge's election finishes seconds
+    // before this phase starts, so its last LSA origination (one 10 s tick
+    // later) must be in the baseline: wait until the topology LSAs settled.
+    topology_settled(&[a, b]).await?;
     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
     let (fa, fb) = (
         a.count_fresh("ospf lsu flooded").await,
@@ -6111,6 +6127,9 @@ async fn abr_transit_up(w: &mut World) -> anyhow::Result<()> {
 pub async fn ospfv3_flood(w: &mut World) -> anyhow::Result<()> {
     abr_transit_up(w).await?;
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
+    // #1751: with the harness timers the adjacencies reach Full seconds ago,
+    // while their first LSA exchange still runs: baseline after it settled.
+    topology_settled3(&[a, b, c]).await?;
     let from_c = format!("ospfv3 lsa installed.*advertising_router={OSPFV3_ROUTER_ID_C}");
     let from_b = format!("ospfv3 lsa installed.*advertising_router={OSPFV3_ROUTER_ID_B}");
     let originated = format!("ospfv3 lsa originated.*advertising_router={OSPFV3_ROUTER_ID_C}");
@@ -6592,17 +6611,19 @@ async fn ospfv3_nssa_run(w: &mut World) -> anyhow::Result<()> {
 pub async fn ospfv3_graceful_restart(w: &mut World) -> anyhow::Result<()> {
     // #1751: the SIGKILL restart below needs a live neighbor for about 4 s
     // (backoff 1, 2, 4 s), which dead 10 does not leave: run at dead 40 and
-    // restore the harness default after, also when it fails.
-    ospfv3_dead(w, 40).await?;
+    // restore the harness default after, also when it fails. The topology
+    // change must also reach the helper before the respawn re-forms the
+    // adjacency (hello 1 does that within a second): hence 10/40, not 1/40.
+    ospfv3_timers(w, 10, 40).await?;
     let result = ospfv3_graceful_restart_run(w).await;
-    let restore = ospfv3_dead(w, OSPF_DEAD_SECS).await;
+    let restore = ospfv3_timers(w, OSPF_HELLO_SECS, OSPF_DEAD_SECS).await;
     result?;
     restore
 }
 
-/// Sets the OSPFv3 dead interval on router-a and router-b (hello stays at the
-/// harness default) and waits for the restarted adjacency, both ways.
-async fn ospfv3_dead(w: &World, dead: u16) -> anyhow::Result<()> {
+/// Sets the OSPFv3 timers on router-a and router-b and waits for the
+/// restarted adjacency, both ways.
+async fn ospfv3_timers(w: &World, hello: u16, dead: u16) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let full_on_b = format!("ospfv3 neighbor reached full link=eth0.0 neighbor={OSPFV3_ROUTER_ID}");
     let full_on_a =
@@ -6613,20 +6634,12 @@ async fn ospfv3_dead(w: &World, dead: u16) -> anyhow::Result<()> {
     );
     a.provision_flags(&with_base(
         A,
-        timers3(
-            ospfv3(OSPFV3_ADDRESS_A, OSPFV3_ROUTER_ID),
-            OSPF_HELLO_SECS,
-            dead,
-        ),
+        timers3(ospfv3(OSPFV3_ADDRESS_A, OSPFV3_ROUTER_ID), hello, dead),
     ))
     .await?;
     b.provision_flags(&with_base(
         B,
-        timers3(
-            ospfv3(OSPFV3_ADDRESS_B, OSPFV3_ROUTER_ID_B),
-            OSPF_HELLO_SECS,
-            dead,
-        ),
+        timers3(ospfv3(OSPFV3_ADDRESS_B, OSPFV3_ROUTER_ID_B), hello, dead),
     ))
     .await?;
     b.wait_new(&full_on_b, b0, 60).await?;
