@@ -1,21 +1,6 @@
 # nos-ospf-common — logic shared by OSPFv2 and OSPFv3
 
-Pure, address-family-agnostic code used by `nos-ospf` and `nos-ospfv3`. No NOS dependencies (not even `nos-proto`), no I/O except the `drouters` socket-option helper; external crates are `tokio` (`sync`, for `Lsdb`s `Notify`), `socket2` (for `drouters`) and `tracing`.
-
-## Modules
-
-- `neighbor`, `election`: RFC 2328 §10.5 neighbor FSM and §9.4 DR/BDR election (identical in RFC 5340).
-- `throttle`: `SpfThrottle`, the RFC 8405 QUIET/SHORT_WAIT/LONG_WAIT SPF delay machine with an injected `Instant` (#1138; `nos-ospf` only so far).
-- `restart`: RFC 3623/5187 restarting router (#1145, reused by #1163): the `.gr` marker (`encode_marker`/`encode_running_marker`/`parse_marker`: deadline + `Full` neighbor ids + the `unplanned` crash flag) and `exit_reason` (complete / topology-change / timeout); the daemons own the file, clock and what restart mode suppresses.
-- `boot`: `BootCounter`, the persisted RFC 7474/7166 boot count (atomic file write, `std` only; `next()` returns the count plus an optional warning for the daemon to log) and `write_atomic` (#612). Adds the `tempfile` dependency.
-- `ratelimit`: `WarnLimiter` (token bucket for peer-triggerable `warn!`s) and `MAX_NEIGHBORS_PER_LINK`.
-- `bfd`: `bfd_wanted`, the neighbor-state rule for which neighbors get a BFD session.
-- `drouters`: `AllDRouters` (idempotent AllDRouters join/leave on a `socket2::Socket`; `Iface` implies the family), `wants_all_drouters`, `ALL_D_ROUTERS_V4/V6`, `Dest` and `flood_dest` (where a flooded LSU/delayed LSAck goes, #879).
-- `lsa`: the `LsaHeader` and `Lsa` traits, `MAX_AGE`, and the RFC 2328 §13.1 `is_newer` ordering (a provided method of `LsaHeader`).
-- `areas`: `apply_ranges` (RFC 2328 §12.4.3 / RFC 5340 §4.4.3.3 range aggregation, generic over `RangePrefix` for `Ipv4Net`/`Ipv6Net`) and `in_area_scope(as_scope, nssa_type, stub, nssa)`; each daemon classifies its own LSA types (#1178). Adds the `ipnet` dependency.
-- `lsdb`: the generic `Lsdb<L: Lsa>` store, `InstallOutcome`, `MIN_LS_ARRIVAL`, `MAX_AGE_HOLD_TICKS`; the flood sink (`set_flood_sink`, `FloodEvent`, `Origin`, #1516).
-- `flood`: pure §13.3 `flood_on_link`/`merge_floods` and §13.5 `ack_action`/`floods_back` (#1516); see `docs/protocols/ospf-internals.md`.
-- `exchange`: the RFC 2328 §10.6-10.8 DBD exchange (`Dbd<H>`, `AdjacencyData<L>`, `Action<L>`, `Params`, `on_dbd_received`), LSR/LSU handling (`on_lsr_received`, `on_lsu_received`, `Stores`, `Scope`), the §13.5 delayed-ack queue (`take_pending_acks`, `take_all_pending_acks` for the broadcast-link multicast set), `on_lsack_received`, `Rxmt`/`due_retransmissions`, `mtu_based_max_headers`/`mtu_acceptable`.
+Pure, address-family-agnostic code used by `nos-ospf` and `nos-ospfv3`. No NOS dependencies (not even `nos-proto`), no I/O except the `drouters` socket-option helper; external crates are `tokio` (`sync`, for `Lsdb`s `Notify`), `socket2` (for `drouters`), `ipnet` (range aggregation), `tempfile` (`boot::write_atomic`) and `tracing`.
 
 ## Rules
 

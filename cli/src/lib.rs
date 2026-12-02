@@ -1,3 +1,5 @@
+//! `nos` shell: pure parse/resolve layer (`command`, `session`, `spec`, `config_grammar`), one-shot `*_client` IPC calls, rendering (`format`, `table`, `view`).
+
 pub mod acl_client;
 pub mod actions;
 pub mod bfd_client;

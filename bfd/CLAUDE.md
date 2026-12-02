@@ -2,30 +2,11 @@
 
 The pure core (#296) plus the single system-wide daemon `nos-bfdd` (#297), a fixed process like `nos-lldpd`. Single-hop and multihop; its clients are `nos-ribd`'s `bfd_client.rs` (static routes), `nos-bgpd`'s (peer-groups, #286) and `nos-ospfd`/`nos-ospfv3d`'s (#288).
 
-| Module | Purpose |
-|--------|---------|
-| `packet` | control packet codec (parses the auth section), §6.8.6 reception checks |
-| `auth` | RFC 5880 §6.7: auth section sign/parse, digests, `AuthState` (key, old key, sequence window) |
-| `fsm` | `step(state, event)` state machine, `may_transmit` (passive) |
-| `timers` | Interval negotiation, jitter, Poll/Final, detection time |
-| `authz` | `allowed(role, &BfdRequest)` |
-| `session` | `Core` (pure: packets and clock in, packets out), `run` (one task per session), `Stats` (`Arc`, never in `Status`) |
-| `manager` | Session table, refcount per client, `Demux` (rx packet to session), `Net` trait |
-| `server` | `--listen-socket`: `Register` streams `BfdEvent::State`, `GetSessions` replies once |
-| `echo` | Echo packet build/parse (IP + UDP 3785, TTL 255, source = destination) |
-| `micro` | RFC 7130 IP/UDP 6784 frame build/parse (pure), 802.1p tag-0 untagging |
-| `micro_sessions` | `wanted(&Config, &LacpSets)`, `Micro::apply`, `UpSets` (push-on-change), config follow loop |
-| `interface_client` | The `PushBfdMembers` connection to `nos-interfaced` (cached, resent on reconnect); config/watchdog clients come from `nos-daemon` |
-| `neigh` | The neighbour's MAC from rtnetlink (read-only) |
-| `sbfd` | RFC 7880 Seamless BFD, pure: `reflect` (the stateless reflector's decision) and `Initiator` (Figure 4), `run` its task |
-| `reflector` | The reflector's policy, token bucket and counters (`Manager::reflector()`) |
-| `socket` | `vrf_name` (the table's VRF device via `nos-ribd` `GetVrfName`), UDP 3784/4784/7784 sockets (`UdpNet`, `ReflectorNet`) and the Echo `AF_PACKET` transport; excluded from coverage, `nos-e2e`'s `bfd`, `bfd-echo` and `bfd-sbfd` phases are its test |
-| `unsolicited` | RFC 9468, pure: `Rule`s from the config, `decide` (create/ignore/cap), `age_step` |
-
 Wire types are in `nos-proto::bfd`; `ServiceRef::Bfd` / `Role::Bfdd` in `broker`.
 
 ## Rules that bite
 
+- `Core` (`session.rs`) is pure: packets and clock in, packets out; `Stats` is an `Arc`, never in `Status`. `neigh` is read-only rtnetlink. `socket.rs` is excluded from coverage (the `bfd`, `bfd-echo`, `bfd-sbfd` phases test it).
 - `decode` never panics: use `get`/`try_into`, never index untrusted bytes.
 - Auth (#289): `Core::authenticate` before `on_packet`, `Core::sign` on every send; a failed packet must not reach the FSM or timers. A profile edit keeps the old key valid for 4 detection times. Keys (#510): `BfdAuth.key` is an admin label resolved only in `nos-bfdd` (`Manager::resolve`/`set_keys`, `AuthKey` hides the secret); unresolved = fail closed (`Core::unkeyed`), never unauthenticated.
 - `timers` and `Core` take `now` and the jitter percentage as arguments; only `session::run` reads the clock.
@@ -43,7 +24,7 @@ Wire types are in `nos-proto::bfd`; `ServiceRef::Bfd` / `Role::Bfdd` in `broker`
 - A TX socket must bind an explicit source address (`socket::local_for`): bound to a VRF with a wildcard source the kernel sends from 0.0.0.0.
 - RX: UDP 3784 per (table, family) bound to the VRF; TTL must be exactly 255. Demux: Your Discriminator plus arrival table (and source, single-hop; #619), else (table, source); zero-discriminator key adds the interface/local address from `IP_PKTINFO` (#1532).
 - `BfdEvent::State.control_plane_independent` is the C bit at both ends (`nos-bfdd` always sets its own; the remote's is from the last received packet): BGP flushes routes on Down only when it is set (RFC 5882 §4.3). `remote_admin_down` (#620): BGP/OSPF ignore that Down.
-- Micro-BFD (#299, RFC 7130): a `SessionKey` with `aggregate` set (`interface` = member, `table` empty) is a member session; `socket::MicroTx` runs on the member itself via `nos-l2-socket` (UDP 6784, dst MAC `01-00-5E-90-00-01`), `Demux::route_micro` requires the arrival member, no Echo. The aggregate's Up set goes to `nos-interfaced` whole and only on change; no push = not Up. `ponytail:` sessions exist for every member, not only LACP Distributing/Standby.
+- Micro-BFD (#299, RFC 7130): a `SessionKey` with `aggregate` set (`interface` = member, `table` empty) is a member session; `socket::MicroTx` runs on the member itself via `nos-l2-socket` (UDP 6784, dst MAC `01-00-5E-90-00-01`), `Demux::route_micro` requires the arrival member, no Echo. The aggregate's Up set goes to `nos-interfaced` whole and only on change; no push = not Up. On a `Lacp` aggregate, sessions exist only for Distributing/Standby members (`micro_sessions.rs`, #1541).
 - Receive loops never exit (#693): `recv` errors back off (10 ms to 1 s, `warn!` once per streak) and retry, a dead socket is recreated inside the loop (`socket::socket_loop`/`reopen`); S-BFD keeps its source port via `try_clone`; L2 loops also recreate when the interface index changes (1 s check). TX (#660): `socket::UdpTx` rebuilds on a device/VRF index change.
 - Log anchors the e2e relies on: `bfd receive socket recreated table=`, `bfd transmit socket recreated`, `bfd micro receive socket recreated member=`, `bfd session up aggregate= member= peer=` (micro), `bfd session up peer=`, `bfd session down peer= diag=`, `bfd echo active peer=`, `bfd demand active|ended peer=`, `bfd remote demand peer=` (Demand: docs/internals/bfd.md; S-BFD initiators log the same up/down lines).
 

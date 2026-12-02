@@ -22,7 +22,7 @@ Each came from `nos-e2e lacp`:
 ## Explicitly deferred (documented, not silently missing)
 
 - **Marker Generator** (§6.5.4.1, optional). The **Marker Responder** (§6.5.4.2, mandatory) *is* implemented: `link::run` answers a Marker PDU (subtype 0x02, TLV 0x01) on the same port with a clean Marker Response, echoing requester ids, without touching any LACP machine (own `TxLimiter`, 5/s).
-- **Full dynamic cross-aggregate Selection Logic** — see the Selection Logic section above.
+- **Full dynamic cross-aggregate Selection Logic** — see `docs/internals/lacp.md`.
 
 ## Invariants to keep
 
@@ -37,24 +37,10 @@ Each came from `nos-e2e lacp`:
 - Fallback (#1575): a push-level injection in `selection_loop`, never in `selection::select`; dwell from `Counters.last_pdu`.
 - Changing rate, system id, system priority, version or algorithm restarts every member link; a port priority change restarts only that member; `lacp-mode`, `min-links` and `max-links` restart nothing (`Port::on_activity`).
 
-## Modules
+## Rules
 
-| Module | Role |
-|---|---|
-| `main.rs` | Single-instance args (`--watchdog-socket`, `--listen-socket`, `--log-socket`); starts `server::start`, `reconcile::run`, `interface_client::run` |
-| `packet.rs` | Hand-rolled LACPDU and Marker PDU codec, pure; `Lacpdu.v2` = v2 TLVs (#893), sent only with `lacp-version 2` (#894) |
-| `conversation.rs` | Pure CSCD model: `ConversationMap` (preference lists), `PortAlgorithm`, MD5 digest, `send_version` |
-| `cscd.rs` | Pure v2 policy (#894): admin map, `Advert`, `resolve` (flags, adoption, masks) |
-| `socket.rs` | `LacpSocket` over `nos-l2-socket`: one member interface, ethertype `0x8809`, group `01:80:C2:00:00:02` |
-| `receive_machine.rs`, `periodic_tx_machine.rs`, `mux_machine.rs`, `churn_machine.rs` | The pure state machines |
-| `fallback.rs`, `esi.rs` | Fallback pick (#1575), `esi-auto` (#1545) |
-| `selection.rs` | Config-scoped `select` + `max-links` standby |
-| `link.rs` | Per-port `run()` (open the socket, build a `Port`) and `drive()` (the event loop); `Port` has one method per event. Test seam (#346): `FrameSink`/`FrameLink` abstract the socket (no `CAP_NET_RAW` in `link/port_tests.rs`); deadlines use `tokio::time::Instant` so paused-time tests work |
-| `aggregate.rs` | `AggregateManager`: per-aggregate `reconcile` and `selection_loop` |
-| `interface_client.rs` | Full-resend `LacpPush` (members, conversations, ESI) to `nos-interfaced` |
-| `bfd_client.rs` | micro-BFD set to `nos-bfdd` (#1541) |
-| `server.rs` | `GetSummary` for `show lacp` |
-| `reconcile.rs` | Config diff resync plus a 10s tick |
-| (no `config_client`/`watchdog_client`) | config, watchdog and `main()` bootstrap come from `nos-daemon` (`daemon/CLAUDE.md`) |
+- `packet.rs` is pure; `v2` TLVs are sent only with `lacp-version 2` (#894).
+- Test seam (#346): `FrameSink`/`FrameLink` abstract the socket, so `link/port_tests.rs` needs no `CAP_NET_RAW`; deadlines use `tokio::time::Instant` so paused-time tests work.
+- No `config_client`/`watchdog_client`: config, watchdog and `main()` bootstrap come from `nos-daemon`.
 
 Details: [internals](../docs/internals/lacp.md) (state machines, selection, micro-BFD set, e2e narrative), [user guide](../docs/protocols/port-aggregation-lacp.md), [e2e phases](../docs/e2e-phases.md), [v2/CSCD](../docs/internals/lacp-v2.md).

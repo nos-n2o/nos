@@ -48,17 +48,6 @@ Config is a `BroadcastDomain` (`vni`, `rd`, route targets, `vtep_source`, `redis
 - Types 7/8 (#1580): `refresh_sync` polls segment-port MDB timers (a leave raises no event); `sync_routes` originates, `synced_group` installs `Installed::PortGroup` (permanent MDB entry); never `max_remote_macs`. evpn-vxlan.md.
 - Ceilings are `ponytail:` comments in `fdb/src` (HRW only nos-to-nos, 255 nexthops + groups per domain, 16 segments, reserved mark bits, `del_segment_mac`).
 
-## Modules
-
-| Module | Role |
-|---|---|
-| `main.rs` | flags, PKI identity from stdin, tracing + `ForwardingLayer`, spawns reconcile / local-MAC loop / bgp push / server; SIGINT deletes the VXLAN device |
-| `fdb.rs` | `Fdb`: the MAC table (`received`, `installed`, `local`, `ads`, `es_down`); pure `desired`/`local_routes`/`plan_df`/`plan_local_bias`/`ad_index`; `set_ready`/`apply_push`/`sync_df`/`refresh_local` |
-| `df.rs` | pure DF election (`candidates`/`elect` modulo, `elect_hrw`/`hrw_weight`, `effective`) |
-| `reconcile.rs` | config diff + tick → `Ready` → `Fdb::set_ready` |
-| `driver/` | `FdbDriver`, `linux.rs`, `noop.rs`, `is_local_mac` (pure) |
-| `bgp_client.rs`, `interface_client.rs`, `server.rs` | push to `nos-bgpd`; bridge/VTEP/bond lookups ; `GetMacs`/`PushEvpnRoutes` |
-
 `nos-e2e evpn-fdb`, `evpn-mcast`, `evpn-qinvni`, `evpn-esi`, `evpn-single-active`, `evpn-dataplane`, `evpn-v6` are the end-to-end proof.
 
 Details: [implementation notes](../docs/protocols/evpn-vxlan.md#implementation-notes-nos-fdbd).

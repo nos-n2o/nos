@@ -12,24 +12,15 @@ The main user-facing entry point of NOS. A small REPL (binary name `nos`) built 
 
 **SSH login-shell mode (#991).** When `NOS_LOGIN_TICKET` is set, `main` decodes it into a `Zeroizing` buffer and `login::redeem_ticket` trades it (`watchdog_client::redeem`) before any prompt. `Denied` falls back to the prompt; any other error fails closed. The ticket is never printed and the variable is not unset (no `unsafe` in this crate). `nos -c <cmd>` is refused (exit 2) in every mode. Docs: `docs/cli.md`.
 
-## Modules
+## Rules
 
-| Module | Role |
-|--------|------|
-| `main.rs` | Arg parsing (`--watchdog-socket`/`--pki-ca` only with `dev-args`), login, the reedline REPL (completer, menus, keybindings), mode-aware prompt, the stdin commit/discard/leave question on `exit` — only interactive glue |
-| `actions.rs` | What every `session::Resolved` action does (`handle_action`), `resolve_config_socket` (broker lookup, default-socket fallback), `resolve_service`, `format::{not_running,not_found,none}` (#1414), `subscribe_hostname_task`, `DocCache`/`doc_for`/`doc_for_blocking`. `handle_action` takes the exit question as `fn(&str) -> LeaveChoice`, so `tests/actions.rs` drives every action against fake daemons (#131) and `tests/actions_unhappy.rs` every not-running/error/populated arm (#345, own binary: one test sets `EDITOR`, process-global; fakes in `tests/common/`) |
-| `editor.rs` | Built-in modeless editor for `edit source` (#1000): pure `Buffer::handle(&Event) -> Step`, `edit()` is the crossterm I/O. **Never add a command line / `:` prompt / file or exec binding** (a test pins no `fs`/`process` use) |
-| `command.rs` | `Command::parse` — pure, no I/O, no mode. Show/shell commands go through `spec::parse`; any other `edit`/`set`/`delete`/`move` line becomes `Command::Config(line)` |
-| `config_grammar.rs` | The config half of the grammar (#109), generated from the schema's CLI tree: `parse`/`complete`/`usages`, resolving to `Request::EditTransactionPath` writes (optional list `position`: `set <element> first/last/before k/after k`, `move`; #539). Knows no object or field by name; `tests/config_grammar.rs` pins it on `config_corpus.jsonl` |
-| `session.rs` | `Mode`, `Path` (position as REST segments; `up` drops one list+key pair), `resolve(&Mode, Command) -> Resolved` — the pure semantic layer |
-| `spec.rs` | `COMMAND_SPECS`: one `cmd!` row per show/shell command (tokens, `Doc`, `Availability`, `Command`), so the parser can't accept a command without its doc. Trailing `[...]` optional clauses; `walk` is the one matcher for parse and Tab (#1450). `CONFIG_VERBS` documents `edit`/`set`/`delete`/`move` |
-| `completer.rs`, `help_menu.rs` | `NosCompleter` (Tab and live `?`, one injected config source for the tree and `*Name` slots), `HelpMenu` (the `?` menu) |
-| `client.rs` | One-shot calls to `nos-configd`, plus `subscribe`, the one long-lived exception |
-| `*_client.rs` | `watchdog`, `rib`, `interface`, `log` (also long-lived `tail`), `bgp`, `lacp`, `lldp`, `stp`, `bfd`, `fdb`, `ospf`, `ospfv3`: one-shot query per daemon |
-| `table.rs` | `table()` (header, dash rule, per-call widths, cells run through `sanitize_line`) and `human_duration`/`human_bytes` (decimal)/`human_count`/`human_us`; every table and unit in `format.rs` goes through it, no `{:<N}` columns or `{:?}` (#1406); `docs/cli.md` |
-| `pipe.rs`, `jq.rs` | `\| json`/`\| jq` tails (#1415, #1507): `split` is the one place that knows the pipe grammar; `jq.rs` is the pure hand-written jq subset; `Resolved::json_capable` classifies commands |
-| `view.rs` | Generic renderer for reply types deriving `nos_proto::view::View` (#1422): `to_value` (the seam for `\| json`/filter), `render` (table or detail), one `cell` turns a JSON value into text; add a view = annotate in proto + `actions::emit` + golden; `docs/cli.md` |
-| `format.rs` | Human-readable rendering. `render_config`/`render_transaction` are one call into `nos_proto::cli::render`, so a field can't be missing (`tests/render.rs`). every output goes through `sanitize` (control/bidi chars shown as `\xNN`, #1365; `sanitize_line` for values in one-line records, source-scan test enforces it); `render_diff` is the only ANSI emitter (hand-rolled, escapes values itself); `render_log_entry` the only `time` use |
+- `main.rs` is interactive glue only (`--watchdog-socket`/`--pki-ca` only with `dev-args`). Everything else is in a pure, testable module: `command.rs` (no I/O, no mode), `session.rs` (`resolve`), `config_grammar.rs` (generated from the schema's CLI tree, knows no object or field by name; `tests/config_grammar.rs` pins it).
+- `editor.rs` (the `edit source` buffer, #1000) never gets a command line, `:` prompt, file or exec binding; a test pins no `fs`/`process` use.
+- Every show/shell command is one `cmd!` row in `spec.rs` (`COMMAND_SPECS`), so the parser can't accept a command without its doc; `walk` is the one matcher for parse and Tab.
+- Every table and unit goes through `table.rs`: no `{:<N}` columns or `{:?}` (#1406). `render_config`/`render_transaction` are one call into `nos_proto::cli::render`, so a field can't be missing (`tests/render.rs`).
+- Every output goes through `sanitize` (`sanitize_line` for one-line values; a source-scan test enforces it). `render_diff` is the only ANSI emitter.
+- A new view is an annotation in proto, `actions::emit` and a golden (`view.rs`, #1422); `pipe.rs::split` is the one place that knows the pipe grammar.
+- `handle_action` takes the exit question as `fn(&str) -> LeaveChoice`, so `tests/actions.rs` drives every action against fake daemons (`tests/common/`). `tests/actions_unhappy.rs` is its own binary because one test sets `EDITOR`.
 
 ## Commands
 

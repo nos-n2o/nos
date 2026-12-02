@@ -12,18 +12,13 @@ The buffer is bounded (`--capacity`, default 10,000 entries, oldest evicted firs
 
 There is an external query API: `server.rs` serves `nos_proto::log::{LogRequest, LogEvent}` for `nos-cli`'s `show log`/`show log --follow` commands (see `docs/architecture/endpoint-broker.md` for how `nos-cli` finds this instance's socket — `ServiceRef::Log`, resolved directly by the watchdog like `ServiceRef::Config`/`Interfaces`, since there's exactly one instance). Every other daemon, by contrast, is handed this socket directly via `--log-socket` at spawn time rather than resolving it through the broker — see `docs/architecture/supervision.md`.
 
-## Modules
+## Rules
 
-| Module | Role |
-|--------|------|
-| `main.rs` | Arg parsing (`--listen-socket` default `/run/nos/log.sock`, `--log-store-path`, `--capacity`, `--watchdog-socket`), loads persisted entries to seed the buffer, SIGINT+SIGTERM shutdown wait (then triggers the persist drain, 5s from the signal, #679), spawns `persistence::run`, `server::start` and `syslog::reconcile::run` sharing one `LogStore` |
-| `store.rs` | `LogStore` — cheap-`Clone` handle (like `nos-config`'s `ConfigStore`) over a bounded `VecDeque<LogEntry>`, a `tokio::sync::broadcast::Sender` for live `Tail` subscribers, and the channel feeding the persistence task. `record` (append + evict + broadcast + forward to disk), `snapshot` (filtered, capped read), `subscribe` (a fresh broadcast receiver) |
-| `persistence.rs` | `load_recent` (seeds the buffer at startup, oldest-first, tolerating a missing or partially-malformed file) and `run` (the background task, which on its `watch` drain trigger closes its own receiver and flushes the queue, appending one JSON line per entry, compacting back down to `--capacity` lines via the same temp-file-then-rename atomic pattern as `nos-config`'s `persistence::save_to_disk` once the file grows past twice that) |
-| `syslog/render.rs` | Pure: one `LogEntry` → one RFC 5424 message (`<PRI>1 TIMESTAMP HOST APP PROCID - [timeQuality …] BOM+MSG`), header fields cut to PRINTUSASCII and the RFC's limits, truncation on a UTF-8 boundary, the severity map and level filter. Entry fields go in MSG as ` k=v`: a private SD element needs an IANA enterprise number nos doesn't have |
-| `syslog/sink.rs` | One task per collector with its own `LogStore::subscribe()` receiver (a slow collector lags only itself; `Lagged(n)` counts drops, nothing blocks `Push`). UDP: one datagram, 1180 octets max (RFC 5426). TCP/TLS: RFC 6587/5425 octet counting, 8192 max (`serve`, generic over the stream; TLS is `nos_pki::syslog::Connector` over the connected socket — trust anchor or fingerprint, `allow_tls12`; a handshake failure is `tls handshake: …`, the connect log carries `version`/`kx`/`suite`, a TLS 1.2 session also warns `syslog tls12 classical key exchange`; stopping sends `close_notify`), a read on the half-duplex connection notices the collector closing, reconnect on a fixed 1s with no backfill (the receiver is created only once connected). `routing_table` → `RibRequest::GetVrfName` → `SO_BINDTODEVICE`. Logs state transitions only, plus a minute drop summary — never a line per failed send |
-| `syslog/reconcile.rs` | `Get` + `SubscribeDiff([Logging, Hostname])`, one sink per collector; a changed collector or hostname restarts its sink (pure `plan`) |
-| `syslog/client.rs` | The broker / `nos-configd` / `nos-ribd` calls the export needs, reimplemented here per the star dependency graph |
-| `server.rs` | Binds `--listen-socket` and serves `LogRequest::Push` (records, no reply — the connection a forwarding daemon holds open for its whole lifetime), `GetLogs` (one-shot filtered/capped snapshot), and `Tail` (one initial snapshot reply, then streams new matching entries from the store's broadcast channel until the client disconnects) |
+- `store.rs` `LogStore` is a cheap-`Clone` handle shared by `server`, `persistence` and the syslog sinks; `persistence` compacts through a temp file plus rename and tolerates a missing or partly malformed file.
+- A syslog collector gets its own `LogStore::subscribe()` receiver: a slow collector lags only itself (`Lagged(n)` counts drops) and nothing blocks `Push`.
+- Syslog UDP is one datagram, 1180 octets max (RFC 5426); TCP/TLS use RFC 6587/5425 octet counting, 8192 max. Sinks log state transitions only, never a line per failed send.
+- `syslog/render.rs` is pure; entry fields go in MSG as ` k=v` (a private SD element needs an IANA enterprise number NOS lacks).
+- `Push` has no reply: the connection a forwarding daemon holds open for its whole life.
 
 ## Wire protocol
 

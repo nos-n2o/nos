@@ -2,11 +2,11 @@
 
 OSPFv2 daemon for NOS (binary `nos-ospfd`, one process per `OspfInstance`, dynamically spawned by `nos-watchdog` — see `docs/architecture/supervision.md`).
 
-Details: behaviour and config in `docs/protocols/ospf.md`; how it is built (functions, log lines, `ponytail:` ceilings, not-done lists, the module table, per-feature walk-throughs) in `docs/protocols/ospf-internals.md`; e2e phases in `docs/e2e-phases.md`. This file keeps only the rules to respect when editing the crate. OSPFv3 is `ospfv3/CLAUDE.md`.
+Details: behaviour and config in `docs/protocols/ospf.md`; how it is built (functions, log lines, `ponytail:` ceilings, not-done lists, per-module notes, per-feature walk-throughs) in `docs/protocols/ospf-internals.md`; e2e phases in `docs/e2e-phases.md`. This file keeps only the rules to respect when editing the crate. OSPFv3 is `ospfv3/CLAUDE.md`.
 
 ## Scope
 
-`nos-ospfd` resolves its instance, areas and profiles from `nos-configd` and runs RFC 2328 on every `Subinterface.ospf_profile` (point-to-point) and `BroadcastDomain.ospf_profile` (broadcast, DR/BDR) attach point: raw protocol-89 socket, Hello to `Full`, per-area LSDB, SPF pushed to `nos-ribd` (`RibRequest::PushOspfRoutes`). A loopback (`Interface.ospf_profile`) has no peer and is log-only: it only feeds `LinkManager.stub_networks`. Modules: `main`, `rib_client`, `interface_client`, `link_client`, `packet`, `lsa`, `lsdb`, `exchange`, `neighbor`, `election`, `socket`, `link` (+ `link/{rx,flood,grace,originate}.rs` and `link/tests/`, split from one file in #424), `spf`, `rib_push_client`, `reconcile`, `server`, `boot`.
+`nos-ospfd` resolves its instance, areas and profiles from `nos-configd` and runs RFC 2328 on every `Subinterface.ospf_profile` (point-to-point) and `BroadcastDomain.ospf_profile` (broadcast, DR/BDR) attach point: raw protocol-89 socket, Hello to `Full`, per-area LSDB, SPF pushed to `nos-ribd` (`RibRequest::PushOspfRoutes`). A loopback (`Interface.ospf_profile`) has no peer and is log-only: it only feeds `LinkManager.stub_networks`.
 
 ## Shared with OSPFv3
 
@@ -16,7 +16,7 @@ Details: behaviour and config in `docs/protocols/ospf.md`; how it is built (func
 
 ## Link and exchange rules
 
-- `packet.rs`, `lsa.rs`, `exchange.rs`, `neighbor.rs`, `election.rs`, `spf.rs` are pure (no I/O); `exchange` returns `Action`s for `link.rs` to carry out (`bgp::fsm::step`'s shape). `packet.rs` has no `nos-proto` dependency (`packet::CryptoAlgorithm` mirrors the proto enum, converted in `link::LinkAuthConfig`).
+- `packet.rs`, `lsa.rs`, `exchange.rs`, `spf.rs` are pure (no I/O; `neighbor`, `election` are in `nos-ospf-common`); `exchange` returns `Action`s for `link.rs` to carry out (`bgp::fsm::step`'s shape). `packet.rs` has no `nos-proto` dependency (`packet::CryptoAlgorithm` mirrors the proto enum, converted in `link::LinkAuthConfig`).
 - `socket.rs` binds to the link's own interface, never the VRF: a raw socket has no port to demultiplex by, so a VRF bind makes every link in it hear every other link (the DBD sequence-mismatch storm). Hello is multicast 224.0.0.5 on every network type; DBD/LSR/retransmitted LSUs are unicast to the neighbor's last Hello source; on broadcast links the flooded LSU and the delayed LSAck are multicast (#879, below). Multicast loop is off.
 - `on_dbd_in_exstart` accepts a real negotiation attempt or the peer's one reply/poll, on both sides (a peer's first attempt is dropped when we have no adjacency yet, so only the reply ever arrives). It processes that chunk but only fires `NegotiationDone`; termination is decided in `Exchange` only.
 - A negotiation-shaped duplicate in `Exchange` is ignored (`SeqNumberMismatch` would loop both sides).
