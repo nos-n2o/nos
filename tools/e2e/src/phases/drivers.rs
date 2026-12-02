@@ -4443,7 +4443,8 @@ async fn pvst_provision(r: &Router, iface: &str, profile: &str, rapid: bool) -> 
 /// over the links themselves (SSTP plus the IEEE form). Cutting the root port
 /// of `pv-d1` moves it to the blocked link.
 pub async fn stp_pvst(w: &mut World) -> anyhow::Result<()> {
-    // Baseline of the looped-BPDU symptom (#1908): none may appear below.
+    // Baseline of the looped-BPDU symptom (#1908): none may appear below. It still
+    // fires about 1 run in 5 until the nos-stpd duplicate Port Identifier is fixed (#1923).
     const BACKUP: &str = "pvst port role changed domain=pv-d. port=.* role=Backup";
     const IN_PLACE: &str = "spanning tree plan updated in place";
     const REBUILT: &str = "spanning tree plan applied";
