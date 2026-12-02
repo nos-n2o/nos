@@ -43,11 +43,16 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Validates the transaction's in-progress config; if valid, atomically replaces \
              the running config with it, broadcasts the change to every subscribed client, \
              and deletes the transaction. If validation fails, the transaction is left open, \
-             unchanged, so it can be fixed and retried. `commit confirmed [minutes]` \
-             (30 seconds to 24 hours, default 10 minutes) applies it but rolls it back \
-             automatically, as a new commit, unless a `commit` or `commit confirm` by an \
-             administrator follows in time; while one is pending, no other change can be \
-             committed.",
+             unchanged, so it can be fixed and retried. `commit confirmed [minutes]` is the \
+             variant that rolls back on its own.",
+        ),
+        Topic::CommitConfirmed => (
+            "Commit a named transaction, and roll it back unless it is confirmed in time.",
+            "Validates and commits the transaction like `commit`, then arms a timer \
+             (`commit confirmed [minutes]`: 30 seconds to 24 hours, default 10 minutes). \
+             Unless a `commit` or `commit confirm` by an administrator follows in time, \
+             the configuration is rolled back automatically, as a new commit. While one is \
+             pending, no other change can be committed.",
         ),
         Topic::DiscardTransaction => (
             "Delete a named transaction without touching the running config.",

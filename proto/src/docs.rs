@@ -901,6 +901,8 @@ InterfaceL3Urpf,
     PortAggregateEsiAuto,
     /// `BgpPeerGroup.send_hold_time`
     BgpPeerGroupSendHoldTime,
+    /// the `commit confirmed [minutes]` command (`CommitTransaction`, armed)
+    CommitConfirmed,
 }
 
 /// What an operation does, authored by `nos-config` and served to any client
