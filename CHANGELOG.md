@@ -1,0 +1,41 @@
+# Changelog
+
+All user-visible changes to NOS are listed here, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+- No release has been tagged. Everything is under `Unreleased` (version `0.1.0`).
+- Add one line for each user-visible PR, at the end of its category. Do not list internal refactors.
+- When a release is cut, rename `Unreleased` to the version and date.
+- Upgrade procedure and compatibility: [`docs/upgrade.md`](docs/upgrade.md).
+
+## Unreleased
+
+### Added
+
+- **BGP-4**: sessions with MD5 and TCP-AO authentication, GTSM, route reflection, route-server mode, four-octet ASNs, route flap damping, graceful restart, flowspec (including VPN flowspec) enforced through ACLs, RPKI, BMP, L3VPN and MPLS/segment routing. See [BGP](docs/protocols/bgp.md).
+- **OSPFv2 and OSPFv3**: adjacencies on point-to-point and broadcast links, areas, ABR and ASBR, SPF with loop-free alternates, authentication (RFC 2328 appendix D, RFC 5709, RFC 7166), graceful restart. See [OSPF](docs/protocols/ospf.md) and [OSPFv3](docs/protocols/ospfv3.md).
+- **Routing policy**: the RPL language for BGP import and export policy, prefix lists, community and AS-path lists. See [Routing policy](docs/protocols/routing-policy.md).
+- **Routing tables and RIB**: one VRF per routing table, static routes, redistribution, best-path selection programmed into the Linux kernel. See [Routing tables](docs/protocols/routing-tables.md).
+- **EVPN and VXLAN**: Type 1 to 5 routes, multi-homing with designated-forwarder election, MAC mobility, aliasing. See [EVPN/VXLAN](docs/protocols/evpn-vxlan.md).
+- **Layer 2**: broadcast domains, switching profiles, SVIs, port aggregation with LACP, LLDP, spanning tree (RSTP, MSTP, Rapid-PVST+), IGMP and MLD snooping. See [L2 switching](docs/protocols/l2-switching.md).
+- **Other protocols**: BFD, IPv6 router advertisements, access lists compiled to kernel `tc` filters. See [BFD](docs/protocols/bfd.md), [Router Advertisements](docs/protocols/radv.md), [Access lists](docs/protocols/acl.md).
+- **Management**: the `nos` shell, a REST API with an OpenAPI document and Swagger UI, RESTCONF and a YANG model, ssh login through PAM, log collection with syslog export, named transactions with `commit confirmed`, history and rollback. See [Concepts](docs/concepts.md).
+- **Authentication**: local users with three roles, login lockout, RADIUS and TACACS+ login with accounting. See [Users, roles and AAA](docs/protocols/aaa.md).
+- **Security**: post-quantum mutual TLS on every IPC connection and on the REST API (hybrid ML-KEM key exchange, ML-DSA-65 certificates).
+
+### Changed
+
+- Nothing yet: there is no earlier release to change from.
+
+### Fixed
+
+- Nothing yet.
+
+### Security
+
+- No advisory yet. Report vulnerabilities as described in [`SECURITY.md`](SECURITY.md).
+
+### Upgrade notes
+
+- There is no schema version in the saved configuration yet (#1756). A config saved by an older build normally loads, because new fields have defaults. A renamed or re-typed field is not migrated. See [`docs/upgrade.md`](docs/upgrade.md).
+- IPC and REST TLS accept post-quantum key exchange only. A syslog collector that cannot do TLS 1.3 with `X25519MLKEM768` needs `allow-tls12` on its `logging syslog` entry: see [System](docs/protocols/system.md#sending-logs-to-a-syslog-collector).
+- No other cross-version break is recorded yet. A change that needs all routers upgraded together belongs in this list.
