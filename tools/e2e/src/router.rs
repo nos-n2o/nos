@@ -607,6 +607,20 @@ impl Router {
         bail!("{}: rt1 never listed {prefix} as connected", self.name())
     }
 
+    /// Waits (up to `secs`) until `rt1` lists an OSPF candidate for `prefix`.
+    /// State, not an event (#1751): a restarted daemon that pushes the route
+    /// ribd still holds may log no new "added route" line (hello 1 re-forms
+    /// the adjacency before the old route is dropped).
+    pub async fn wait_ospf_route_present(&self, prefix: &str, secs: u64) -> anyhow::Result<()> {
+        for _ in 0..secs {
+            if self.rt1_has(prefix, "Ospf").await? {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        bail!("{}: no ospf route to {prefix} within {secs}s", self.name())
+    }
+
     /// Waits (up to 90s) until `rt1` has had no OSPF candidate for `prefix`
     /// for `stable` consecutive seconds, read from nos-ribd over REST. A
     /// "removed route" log line alone is not enough: an ECMP next-hop set
