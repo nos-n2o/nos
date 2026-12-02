@@ -1,14 +1,16 @@
 //! `docs/yang/nos-config.yang` is the checked-in YANG module generated from the
 //! schema (`nos_proto::yang`, #1174). It fails when the file is stale
 //! (`make docs-fix` rewrites it) or when the output changed without a
-//! `YANG_REVISION` bump recorded in `RECORDED_HASH`.
+//! `RECORDED_HASH` update (and, if the module changed, today's real date as
+//! `YANG_REVISION`).
 
 use std::path::PathBuf;
 
-/// FNV-1a 64 of the generated module. After a schema or help-text change:
-/// bump `nos_proto::yang::YANG_REVISION`, run `make docs-fix`, then paste the
-/// hash this test prints here.
-const RECORDED_HASH: u64 = 0x5c0a_be60_ca93_2d25;
+/// FNV-1a 64 of the generated module. After a schema or summary change: set
+/// `nos_proto::yang::YANG_REVISION` to the real date of the change (`date +%F`,
+/// see its doc comment), run `make docs-fix`, then paste the hash this test
+/// prints here.
+const RECORDED_HASH: u64 = 0x0935_47ba_561e_1a29;
 
 fn render() -> String {
     nos_proto::yang::render(&|t| nos_config::docs::command_doc(t).summary)
@@ -40,7 +42,7 @@ fn yang_output_change_requires_revision_bump() {
     let h = fnv(&render());
     assert_eq!(
         h, RECORDED_HASH,
-        "the generated YANG changed (hash {h:#x}): bump nos_proto::yang::YANG_REVISION, \
-         then set RECORDED_HASH to {h:#x}"
+        "the generated YANG changed (hash {h:#x}): set nos_proto::yang::YANG_REVISION to the real date of the change, \
+         run `make docs-fix`, then set RECORDED_HASH to {h:#x}"
     );
 }

@@ -101,7 +101,9 @@ openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
 $C -H 'Content-Type: application/json' -d "{\"csr\":\"$(base64 -w0 csr2.der)\"}" $B/v1/renew
 ```
 
-**Failed logins.** A wrong password or unknown user gets 401, `invalid credentials`, after a one-second delay. After 5 failures for the same user within 60 seconds, further attempts get `429 Too Many Requests`, with a `Retry-After` header, even if the password is right. Certificates already issued keep working.
+**Failed logins.** A wrong password or unknown user gets 401, `invalid credentials`, after a one-second delay. After `login-policy` `max-failures` failures (default 5) for the same user from the same address within `lockout-window-secs` (default 60), further attempts get `429 Too Many Requests`, with a `Retry-After` header, even if the password is right. Certificates already issued keep working.
+
+**RADIUS users** (see [Users, roles and AAA](protocols/aaa.md#radius)). `POST /v1/login` follows `aaa login-order`. A RADIUS user with no local entry gets a certificate whose role is the one the RADIUS reply names (the attribute set by `aaa role-attribute`: `admin`, `operator` or `read-only`; any other value is `read-only`). A RADIUS reject is a 401 with no fallback to the local user. A local user's role always comes from the config. A role change on the server applies at the next password login: a renewal keeps the old role, up to the session cap. A commit is logged with the user name and role.
 
 **Deleted users.** Every request checks that the certificate's user still exists in the running config. Deleting a user locks out their certificates on the very next request, even though the certificates have not expired.
 
@@ -139,12 +141,13 @@ $ $C $B/v1/bgp/summary | jq .
 
 ## Reading state: the show endpoints
 
-All are `GET`, and each returns the same data as the matching shell command, as JSON:
+All are `GET`, and each returns the same data as the matching shell command, as JSON. The complete list of fixed routes is generated from the OpenAPI document: [generated/rest-endpoints.md](generated/rest-endpoints.md). The routes below add the details.
 
 - `/v1/version`: `{version, revision}` of the running build; `revision` is `unknown` unless built by `make docker-build`. No daemon is queried.
 - `/v1/config`: the running config. Secrets are masked: a user's `password` and every admin key `secret` read `<hidden>` here and in every transaction response (see [Secrets](#secrets-are-write-only)).
 - `/v1/routes/{table}`: one page of prefixes (ascending) with every candidate route, best first: `{"items": [...], "pagination": {"limit": 1000, "next": "10.0.0.0/8"}}`. `?limit=` (1 to 1000, default 1000) sets the page size; pass `pagination.next` back as `?after=` until it is `null`. A malformed `after` is `400`. There is no snapshot: a table that changes mid-walk never repeats a prefix, but a walk may miss or include a concurrent change. Other paged endpoints use the same `items`/`pagination` envelope and `after`/`limit` params. `/v1/routes/{table}/{addr}` is the longest-prefix match for one address, or `404` if nothing covers it.
 - `/v1/interfaces` and `/v1/interfaces/{name}`: applied interface state.
+- `/v1/interfaces[/{name}]`, `/v1/port-aggregates[/{name}]` and the broadcast-domain status carry `speed_mbps` (the link speed in Mbit/s, read from the kernel on each request; `null` when unknown).
 - `/v1/interfaces[/{name}]` and `/v1/port-aggregates[/{name}]` carry `err_disabled: true` while `nos-stpd`'s BPDU guard holds the port down.
 - `/v1/interfaces[/{name}]`, their `subinterfaces[]` and `/v1/port-aggregates[/{name}]` carry `link` (`admin_up`, `oper_up`, `down_reason`, `last_change_secs`: age since `nos-interfaced` last saw a transition, else since it first saw the link (a lower bound after a restart), `counters`: kernel `IFLA_STATS64` rx/tx `packets`/`bytes`/`errors`/`dropped`, 64-bit, cumulative since the device was created and not reset by a restart, software counters of that device (not the sum of a bond's members), `null` when the read failed (#1455)); `null` under the `noop` driver (#1454).
 - `/v1/port-aggregates[/{name}]` and `/v1/lacp[/{name}]`: bonds, their members and LACP state.
@@ -159,6 +162,7 @@ All are `GET`, and each returns the same data as the matching shell command, as 
 - `/v1/bgp/routes`: IPv4/IPv6 unicast paths per instance, paged. Each instance's `result` is `{"items": [...], "pagination": {"limit": 1000, "next": "<cursor>"}}`. Without `?instance=<name>` you get every instance's first page; to continue, repeat with `?instance=<name>&after=<pagination.next>` until `next` is `null`. `?limit=` is 1 to 1000 (default 1000). `after` and `limit` without `?instance=` are `400`, as is an `after` that is not a cursor; an unknown instance is `404`. The cursor is opaque URL-safe text: pass it back verbatim. The daemon walks a sorted key snapshot, so a walk never repeats or loops, and routes added mid-walk show up on the next walk. Each item carries `unknown_attributes`: the retained unrecognized optional transitive attributes as `{attr_type, flags, value}` (`value` is lowercase hex; `[]` when none).
 - `/v1/bgp/evpn`, `/v1/bgp/flowspec`, `/v1/bgp/vpnv4` and `/v1/bgp/vpnv6` (#723): received EVPN routes, Flowspec rules and VPN routes per instance, paged exactly like `/v1/bgp/routes` (same `{"items", "pagination"}` envelope, `?instance=`, `?after=`, `?limit=`, same `400`/`404` rules and opaque cursor). The VPN ones take `?rd=65001:1` for one Route Distinguisher (`400` if it is not one); repeat it on every page of a walk. VPN items carry `rd`, `prefix`, `labels`, `next_hop`, `route_targets`, `best` and the `site_of_origin`, if any.
 - `/v1/ospf/routes` and `/v1/ospfv3/routes` (#1453): the computed routes per instance (`prefix`, `class`, `cost`, `type2_cost`, `area`, `next_hops`, `advertising_router`).
+- `/v1/ospf/segment-routing`: the SRGBs, Prefix-SIDs and Adj-SIDs in the LSDB, per instance.
 - `/v1/ospf/neighbors`, `/v1/ospf/interfaces`, `/v1/ospf/database`, and the same under `/v1/ospfv3/`: neighbours, running interfaces and LSDB, per instance. `/v1/ospf/instance` and `/v1/ospfv3/instance` return one summary per instance (router ID, `abr`, `asbr`, `spf_runs`, the last SPF's age and duration, and the `areas`). A neighbour row also carries `address`, `role` (`Dr`/`Bdr`/`DrOther`, `null` without an election), `dead_in_secs` and `uptime_secs` (since `Full`, `null` before).
 - `/v1/fdb/{domain}`: a broadcast domain's MAC table and flood list.
 - `/v1/logs?source=&limit=&level=&match=`: log entries, optionally from one source, at least `level` severity (`trace`, `debug`, `info`, `warn`, `error`, case-insensitive; anything else is `400`) and containing `match` (case-insensitive substring of source, target, message, or a field key, value or `key=value`; the CLI's `match` covers the whole rendered line instead). `limit` keeps the most recent N entries after filtering. `/v1/logs/follow` takes the same parameters (the filters apply to the backlog and to each new entry), then streams new entries (see [below](#following-the-log-server-sent-events)).
@@ -312,6 +316,7 @@ Every response that describes a transaction carries its generation as a strong `
 - Send **`If-None-Match: "<n>"`** on `GET` to get **304 Not Modified**, with no body, while the transaction is still at generation `n`. It takes `*` or a list and uses weak comparison, so `W/"1"` matches `"1"`.
 - On `GET`, `If-Match` is checked first, then `If-None-Match`.
 - Both are optional. Without them, the last write wins, which is also how the shell behaves.
+- A commit of a transaction opened from the running config is a three-way merge with whatever committed since: a key changed on both sides is a 412 (`precondition failed: <paths>; re-apply your change ...`), a merged result that does not validate is a 422 (`validation failed: after merging concurrent changes: ...`). This is separate from the ETag check. See [Concepts](concepts.md#working-with-transactions).
 
 ```sh
 $ $C -i -X PUT -H 'Content-Type: application/json' -H 'If-Match: "0"' -d '"edge-1"' $B/v1/transactions/doc1/hostname
@@ -396,6 +401,6 @@ Every route above, and every config-tree path with its JSON schema, is described
 - **On a running router**: `GET /openapi.json`, for example `$C $B/openapi.json`. It needs a client certificate like every other route.
 - **Browsable**: `https://<address>:<port>/swagger-ui/`, an interactive explorer served by the router itself, with no internet access needed. A browser needs your REST client certificate and key installed, and `rest-ca.crt` trusted, before it can open it.
 
-The document has 206 paths: the fixed routes listed on this page and one path per config-tree location (`/v1/transactions/{tx}/bgp-instance/{bgp_instance}/peer-group/{peer_group}/hold-time`, and so on). Use it as the complete field-level reference for request and response bodies.
+The document has one path per fixed route (listed in [generated/rest-endpoints.md](generated/rest-endpoints.md)) and one per config-tree location (`/v1/transactions/{tx}/bgp-instance/{bgp_instance}/peer-group/{peer_group}/hold-time`, and so on). Use it as the complete field-level reference for request and response bodies.
 
 A RESTCONF (RFC 8040) view of the same config is served under `/restconf`: see [restconf.md](restconf.md).

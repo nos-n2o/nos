@@ -434,7 +434,12 @@ These work in OSPFv2 but not yet in OSPFv3:
 
 - **RFC 7474-style replay protection** (`extended-sequence-numbers`).
 
-Also not supported: the multicast address families of RFC 5838 (IPv4 unicast works, see [Choose the address family](#choose-the-address-family-rfc-5838)), and BFD.
+Also not supported: the multicast address families of RFC 5838 (IPv4 unicast works, see [Choose the address family](#choose-the-address-family-rfc-5838)).
+
+Limits against the RFCs:
+
+- Limit: the RFC 7166 authentication trailer is located without the LLS block, so a packet that carries both does not verify (#1810).
+- Limit: Link State IDs of prefix LSAs are not kept across a graceful restart (RFC 5187 §3.1, #1813).
 
 ## Configuration reference
 
@@ -471,3 +476,8 @@ Fields, types, defaults and validation are those of [OSPF](ospf.md#configuration
 | broadcast domain | relative only: `set ospfv3 <p>` / `delete ospfv3 <p>` inside `edit broadcast domain <name>` | `broadcast-domain/<name>/ospfv3-profile` (a list) | | the domain needs `routing-table` | runs OSPFv3 on the domain's SVI | `show ospfv3 neigh` |
 
 OSPFv3 profiles have no `simple-password` and no `extended-sequence-numbers`. The instance's `routing_table` and `redistribute_policy` JSON fields are filled in by the router and are read-only.
+
+## Troubleshooting
+
+- First commands for a OSPFv3 problem, and how to read the daemon's log: [Operations runbook](../operations.md#symptoms-and-first-commands).
+- A daemon that restarts in a loop: [Operations runbook](../operations.md#a-daemon-restarts-in-a-loop).

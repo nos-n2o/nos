@@ -737,6 +737,16 @@ async fn yang_library_version() -> Response {
     )
 }
 
+/// RFC 8525 `content-id`: changes whenever the served module changes. The
+/// revision is a calendar date, so two schemas of one day share it: the FNV-1a 64
+/// hash of the module text tells them apart.
+fn content_id() -> String {
+    let h = YANG_TEXT.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("{}-{h:016x}", nos_proto::yang::YANG_REVISION)
+}
+
 /// RFC 8525 `ietf-yang-library` for the one module (and the type module it imports).
 async fn yang_library() -> Response {
     let rev = nos_proto::yang::YANG_REVISION;
@@ -759,7 +769,7 @@ async fn yang_library() -> Response {
             }],
             "schema": [{"name": "nos", "module-set": ["nos"]}],
             "datastore": [{"name": "ietf-datastores:running", "schema": "nos"}],
-            "content-id": rev,
+            "content-id": content_id(),
         }}),
         None,
     )
@@ -972,5 +982,6 @@ mod tests {
         );
         assert_eq!(error_tag(StatusCode::CONFLICT).1, "data-exists");
         assert!(YANG_TEXT.starts_with("module nos-config"));
+        assert!(content_id().starts_with(nos_proto::yang::YANG_REVISION));
     }
 }

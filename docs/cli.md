@@ -45,7 +45,7 @@ Error: too many failed login attempts
 
 If the router's login service cannot be reached, the shell refuses to start: nothing works without a login. On a freshly installed router the only user is `admin`, password `admin`. See [Concepts: Users and logging in](concepts.md#users-and-logging-in).
 
-**Roles (#1147).** `set user <name> role admin|operator|read-only` (default `admin`). A `read-only` or `operator` user sees the config with every secret as `<hidden>`, may open a transaction and change its own password (`set user <self> password ...`), and gets `forbidden: role ... may not do that` on any other edit, `commit` of other changes and `save`. A role change applies on the next command; the user's certificates are revoked by the change (as for a password change), so the shell needs a new login.
+**Roles.** Short view; the full rules are in [Users, roles and AAA](protocols/aaa.md#local-users-and-roles). `set user <name> role admin|operator|read-only` (default `admin`). A `read-only` or `operator` user sees the config with every secret as `<hidden>`, may open a transaction and change its own password (`set user <self> password ...`), and gets `forbidden: role ... may not do that` on any other edit, `commit` of other changes and `save`. A role change applies on the next command; the user's certificates are revoked by the change (as for a password change), so the shell needs a new login.
 
 ### Using `nos` as an SSH login shell
 
@@ -211,45 +211,9 @@ Most lists are unordered, but where order matters (the first match wins) you pla
 
 ## Access lists
 
-An access list (`acl`) is an ordered list of permit/deny rules; the first rule that matches decides. `nos-acld` programs every attached ACL into the kernel (tc) a moment after the commit.
-
-- **Build one:**
-  - `set acl EDGE default-action permit` (the default is `deny`)
-  - `set acl EDGE rule p-bgp action permit`, then `set acl EDGE rule p-bgp protocol tcp` and `set acl EDGE rule p-bgp destination-port 179`
-- **Match fields:** `protocol` (`tcp`, `udp`, `icmp`, `icmpv6` or a number such as `89`), `source`/`destination` prefixes, `source-port`/`destination-port` (`80` or `1024-65535`), `established`, `icmp-type`/`icmp-code`, `fragments`, `dscp` (0-63, the TOS/traffic-class high six bits; ECN is ignored), `ttl` (exact IPv4 TTL or IPv6 hop limit; no ranges), `source-mac`/`destination-mac` (`aa:bb:cc:dd:ee:ff` or a prefix `aa:bb:cc:00:00:00/24`), `ethertype` (`ipv4`, `ipv6`, `arp`, `lldp`, `mpls` or `0x0600`-`0xffff`), `log`. An unset field matches anything.
-- **MAC and EtherType rules:**
-  - A rule with only `source-mac`, `destination-mac` and/or a non-IP `ethertype` matches every untagged frame, ARP and LLDP included.
-  - `default-action` applies to IP only. A MAC rule never turns a `deny` default into a block of ARP, LACP or LLDP: those frames pass unless a rule names them.
-  - IP keys (`protocol`, prefixes, ports, `dscp`, `ttl`, `fragments`) need `ethertype ipv4` or `ipv6`, or none.
-  - Tagged frames (0x8100, 0x88a8) are not matched by `ethertype`.
-  - On a bridge port the STP traps run before the ACL, so a MAC deny cannot drop BPDUs.
-- **Order:** a new rule is appended. `set acl EDGE rule d-bgp before p-bgp` inserts it, `move acl EDGE rule d-bgp after p-bgp` reorders it (see [Ordering list elements](#ordering-list-elements-first-last-before-after-move)). Rule names are required and unique within the ACL.
-- **Attach:** `set interface eth0 acl in EDGE` and `acl out EDGE`; the same on a subinterface (`eth0.100`) and on a port aggregate. The commit is refused for an unknown ACL, on a `loopback-*`, on a port aggregate member (attach it to the aggregate), on a switching-profile port, and when an interface and its untagged subinterface (one kernel device) both set one for the same direction.
-- **Directions:** `acl in` filters what the link receives, `acl out` what it sends, the router's own packets included.
-- **Flowspec:** `set interface eth0 flowspec` (a subinterface or port aggregate too) applies the BGP flowspec rules of the instance owning the device's routing table on ingress, before the ACL: [BGP: Filter DDoS traffic with flowspec](protocols/bgp.md#filter-ddos-traffic-with-flowspec).
-- **Check it applied:** `show log` (or `GET /v1/logs`) has `compiled acl acl=EDGE rules=.. filters=..` once per change (see the next item for `levels`, `shadowed`, `trailing`) and `acl attached interface=eth0 direction=in acl=EDGE`; `acl detached interface=eth0 direction=in` when you remove it. A device that does not exist yet (a port aggregate's bond being created) logs `acl pending ... reason="absent"` and gets its ACL when it appears.
-- **Read `compiled acl ... levels= shadowed= trailing=`:**
-  - `levels` lower than `rules` means rules were packed: rules that cannot match the same packet share one kernel priority, so a packet crosses fewer of them. Order still decides between rules that overlap.
-  - `shadowed=N`: N rules can never match because one earlier rule matches everything they do. Reorder or delete them.
-  - `trailing=N`: N last rules do what the default action does anyway; they are dropped on purpose, except a rule with `log`.
-  - A dropped or shadowed rule has no kernel filter, so `show acl` marks it and its counters stay 0.
-  - A rule hidden only by several earlier rules together is not detected: it is kept (harmless).
-- **Updates are atomic per interface and direction:** a packet sees the old ACL or the new one, never a mix. An ACL attached to several interfaces switches them one after the other.
-- **If `nos-acld` stops:** a crash leaves the last ACL enforcing until it restarts; a clean stop removes the filters. An ACL the daemon cannot program keeps the previous one in place and logs an error.
-- **Families:** a rule with an IPv4 prefix matches only IPv4, an IPv6 prefix only IPv6, no prefix both. `source` and `destination` must be in the same family; `icmp` is IPv4 and `icmpv6` IPv6.
-- **Caveats:**
-  - An interface ACL also filters BGP, OSPF, BFD and REST traffic to the router: permit your control plane first.
-  - A `deny` default permits ICMPv6 types 133-136 (Neighbor Discovery) after your rules, on `acl in` and `acl out`: an earlier rule (a `deny icmpv6 icmp-type 135`) wins, and `show acl` lists it as `implicit nd permit` (counters, or `shadowed` when your rules cover all four).
-  - The hop limit of 255 is not checked (flower cannot match it).
-  - Only IPv4 and IPv6 are filtered; ARP, LACP, LLDP and STP always pass.
-  - A physical interface's ACL sees untagged frames only; attach to the subinterface for tagged traffic.
-  - A rule with a port, `established` or ICMP match never matches an IP fragment (the kernel's flower parses no L4 header of a fragment, first ones included). So a `deny` with such a match also denies every fragment that matches its address and protocol keys (a twin filter, counted on the rule, RFC 1858 style); a `permit` does not match fragments, they fall to later rules. `fragments` matches exactly those (IPv4 and IPv6, offset > 0; never first fragments or unfragmented packets); `source`, `destination` and `protocol` still apply, ports, `established` and `icmp-type`/`icmp-code` are refused with it. `fragments` matches non-first fragments only (put it before an L4 deny to count them separately; first fragments of an L4 deny count on that deny).
-  - `established` is stateless: it means TCP ACK or RST is set.
-- **Log what a rule matches:** `set acl EDGE rule d-bgp log`.
-  - Each matching packet gives `acl log acl=EDGE rule=d-bgp interface=eth0 direction=in src=.. dst=.. proto=6 sport=.. dport=.. suppressed=0` in `show log` (ICMP: `sport` is the type, `dport` the code; `-` when unknown).
-  - At most 10 lines per second per rule, interface and direction; the next line after a burst says how many were dropped (`suppressed=N`). The kernel copies only about one matching packet in 100 to `nos-acld`, so a flood is cheap but a single denied packet is logged only about 1 time in 100; `show acl` counters stay exact. `acl log overrun overruns=N` means the kernel dropped samples.
-  - Needs Linux 6.11 or later (the kernel must name the rule in each sample). On an older kernel the ACL is not applied: `acl not applied, keeping the previous state ... error=acl log needs a kernel passing the psample cookie`. Remove `log` to apply it.
-  - A `log` rule is never dropped as trailing; a shadowed one never logs (it cannot match).
+An access list (`acl`) is an ordered list of permit and deny rules; the first match decides. Attach it with `set interface eth0 acl in EDGE` (or `acl out`; also on a subinterface and a port aggregate).
+`show acl` lists the lists with their counters, and `clear acl counters` resets them.
+Every keyword, the attach rules, flowspec, logging and the limits are in [Access lists](protocols/acl.md).
 
 ## Navigating: `edit`, `up`, `top`
 
@@ -276,7 +240,7 @@ Most objects are a single level deep. Three have objects nested inside them. A B
 
 In the transaction, `show this` shows your current object or the whole transaction, labelled `(uncommitted changes)` once you have edited it. `diff` shows what a commit would change: `-` for removed lines, `+` for added ones, with the enclosing section names for context.
 
-`commit` validates the transaction and applies it. If it succeeds, you are back in operational mode. If it fails, the errors are printed and you stay in the transaction. `discard` (or `abort`) deletes the transaction without touching the running config.
+`commit` validates the transaction and applies it. If another transaction committed first, your changes are merged with theirs (a conflict on the same key refuses the commit): see [Concepts](concepts.md#working-with-transactions). If it succeeds, you are back in operational mode. If it fails, the errors are printed and you stay in the transaction. `discard` (or `abort`) deletes the transaction without touching the running config.
 
 To undo commits, `show configuration history` lists the last 20 running configs a commit replaced (newest first: index, UTC time, `commit` or `rollback`, user) and `show configuration diff <n> [<m>]` prints what changed from history `n` to `m` (`m` defaults to 0, the running config, so `diff 1` is what the latest commit changed; `no changes` when equal; two reads, so a commit in between shifts the indexes), and `rollback <n>` (configuration mode) restores the config as it was `n` commits ago (admin role only). `rollback 1` undoes the latest commit; `rollback 0` does nothing; an `n` beyond the list is an error. A rollback is a normal commit: validated (one that would leave no user is refused), applied by every daemon, and a new history entry, so it can be rolled back too. It is not saved until `save`.
 
@@ -374,7 +338,7 @@ The descriptions come from the router itself, so they always match the version y
 
 ## Operational commands
 
-These work in both modes. Only `clear` acts on anything, and it never changes configuration. The REST equivalent of each is in [CLI ↔ API mapping](cli-api-mapping.md#operational-commands).
+These work in both modes. Only `clear` acts on anything, and it never changes configuration. The REST equivalent of each is in [CLI ↔ API mapping](cli-api-mapping.md#operational-commands). The complete command list, generated from the shell's command table, is [generated/cli-commands.md](generated/cli-commands.md).
 
 - `show config`: the whole running config, and `show this` the object you are in. Both are written in the same words you type to set things, indented under their parent, so any line can be copied back after `set`. Only what is configured appears: a field left at its default is not shown, and an empty config prints `nothing configured`. Secrets (a user's password) show as `<hidden>`. The admin keystore is left out of `show config`: `show config admin` prints it, with every secret as `<hidden>`. The output is generated from the same schema as `edit`/`set`/`delete`, so a field you can set always shows.
 - `show config <path>` (any mode): the running config scoped to one object, named with the words `edit` accepts (`show config bgp instance b1`, aliases and REST spellings too), always from the root, and Tab completes it. Same header-and-children output as `show this` at that position. A path that names no existing object (unknown word, missing list element, scalar field) prints `error: no such object: <words>`; it never creates anything.

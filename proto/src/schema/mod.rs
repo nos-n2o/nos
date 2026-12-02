@@ -294,7 +294,7 @@ pub struct Config {
     #[cli(topic = SbfdReflector, words = "sbfd reflector")]
     pub sbfd_reflector: SbfdReflector,
 
-    /// Bridge-wide spanning-tree parameters (inert until `nos-stpd`).
+    /// Bridge-wide spanning-tree parameters (read by `nos-stpd`).
     /// `serde(default)` so on-disk config saved before this field existed
     /// still loads.
     #[serde(default)]
@@ -310,7 +310,7 @@ pub struct Config {
     pub stp_port_profiles: Vec<StpPortProfile>,
 
     /// Named IPv6 Router Advertisement settings, referenced by `ra-profile`
-    /// from interfaces and subinterfaces. Inert until `nos-radvd`.
+    /// from interfaces and subinterfaces.
     #[serde(default)]
     #[garde(dive)]
     #[cli(topic = RaProfile, words = "ra-profile")]
@@ -339,7 +339,7 @@ pub struct Config {
     pub admin: Admin,
 
     /// Named LLDP-MED settings, referenced by `lldp-med-profile` from
-    /// interfaces. Inert until `nos-lldpd` reads them.
+    /// interfaces.
     #[serde(default)]
     #[garde(dive)]
     #[cli(topic = LldpMedProfile, words = "lldp-med-profile")]

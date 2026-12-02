@@ -2,6 +2,8 @@
 
 The shell and the REST API are equivalent ways into the same router. This page shows the REST equivalent of each CLI operation, and how to turn a CLI configuration command into a URL. It ends with one change made from both front ends at once.
 
+The complete lists are generated: [CLI commands](generated/cli-commands.md) and [REST endpoints](generated/rest-endpoints.md). This page keeps the hand-written pairs; a test checks that every route named here exists in `openapi.json`.
+
 The REST examples use the `$B`/`$C` variables from [The REST API](api.md#a-complete-session-with-curl).
 
 ## Operational commands
@@ -12,6 +14,11 @@ The REST examples use the `$B`/`$C` variables from [The REST API](api.md#a-compl
 |---|---|
 | `show config` | `GET /v1/config` |
 | `show configuration diff <n> [<m>]` | `GET /v1/history/{n}` and `GET /v1/history/{m}` (0 = running), diffed client side |
+| `show configuration history` | `GET /v1/history` |
+| `rollback <n>` | `POST /v1/rollback/{n}` |
+| `commit confirm` / `commit cancel` | `POST /v1/commit/confirm` / `POST /v1/commit/cancel` |
+| `show spanning-tree mst-config` | `GET /v1/spanning-tree/mst-config` |
+| (the shell's unsaved-changes notice) | `GET /v1/config/status` |
 | `show route <table> [protocol <p>\|prefix <cidr> [longer]]` | `GET /v1/routes/{table}` (filters `?protocol=`, `?prefix=`, `?longer=true`) |
 | `show route` | `GET /v1/routes` (every table with its summary) |
 | `show route <table> summary` | `GET /v1/routes/{table}/summary` |
@@ -115,7 +122,7 @@ Each `set`/`delete` corresponds to a `PUT`/`DELETE` on the URL of what it change
 $ $C -X PUT -H 'Content-Type: application/json' \
     -d '{"name":"r2","router_id":"9.9.9.9","asn":65009,"peer_groups":[],"peers":[]}' \
     $B/v1/transactions/m2/bgp-instance/r2
-{"asn":65009,"cluster_id":null,"name":"r2","peer_groups":[],"peers":[],"redistribute_policy":null,"router_id":"9.9.9.9","routing_table":null}
+{"asn":65009,"name":"r2","peer_groups":[],"peers":[],"router_id":"9.9.9.9", ...}
 ```
 
 A body with a required field missing is refused straight away:

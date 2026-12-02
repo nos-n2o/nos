@@ -10,11 +10,10 @@ use ipnet::Ipv4Net;
 use super::{Config, OspfArea};
 use nos_proto_derive::Cli;
 
-/// A named OSPF instance. Basic configuration only today — `router_id`, the
-/// routing-table (VRF) association mirroring `BgpInstance`'s own minimal
-/// shape, and `areas` (dotted-quad-keyed, see `OspfArea`). No interfaces
-/// beyond what a nested area's profiles can be attached to yet, and no wire
-/// protocol — this is a config-only skeleton, see `docs/protocols/ospf-internals.md`.
+/// A named OSPF instance: `router_id`, the routing-table (VRF) association
+/// mirroring `BgpInstance`'s own, and `areas` (dotted-quad-keyed, see
+/// `OspfArea`). `nos-ospfd` runs one process per instance; see the OSPF
+/// internals page under `docs/`.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Validate, Cli)]

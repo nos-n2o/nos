@@ -41,7 +41,7 @@ A hostname is 1 to 253 characters: ASCII letters, digits and hyphens, not starti
 
 ## Users and passwords
 
-Every local user is a full administrator: there are no roles or read-only accounts. A user logs in to the shell with a user name and password, and REST clients trade the same user name and password for a certificate (see [The REST API](../api.md#getting-a-client-certificate)).
+A local user has one of three roles: `admin` (the default, may do everything), `operator` and `read-only`. The last two see every secret as `<hidden>` and may not edit, commit or save, except to change their own password. Set one with `set user <name> role admin|operator|read-only`; the full rules, login lockout and RADIUS/TACACS+ are in [Users, roles and AAA](aaa.md). A user logs in to the shell with a user name and password, and REST clients trade the same user name and password for a certificate (see [The REST API](../api.md#getting-a-client-certificate)).
 
 A new router has one user, `admin`, with password `admin`. Replace it before the router is reachable by anyone else:
 
@@ -80,7 +80,7 @@ $C -X DELETE $B/v1/transactions/users/user/admin
 
 User names are case-sensitive Unicode text (RFC 8265 PRECIS rules), 1 to 64 characters and unique. Passwords have no length or complexity rules; choose long ones, especially for users who will log in over the network.
 
-Failed logins are slowed down: the shell exits after three wrong passwords, each wrong password costs one second, and after five failures for one user within a minute, REST logins for that user are refused for a while (`429`). Users who are already logged in are not affected.
+Failed logins are slowed down: the shell exits after three wrong passwords, each wrong password costs one second, and after `login-policy` `max-failures` failures (default 5) for one user from one address within `lockout-window-secs` (default 60), REST logins for that pair are refused for a while (`429`; the watchdog applies `max-failures` to the shell's direct login too). Users who are already logged in are not affected.
 
 ## The REST API
 
@@ -233,7 +233,7 @@ The saved file is YAML, with the same structure and field names as the JSON of `
 
 ## Running the router
 
-A router is one container running `nos-watchdogd`, which starts everything else. With the repository's `docker-compose.yml`:
+A router is one container running `nos-watchdogd`, which starts everything else. The step-by-step path from a host to a first BGP session is in [Install a router](../install.md). With the repository's `docker-compose.yml`:
 
 ```sh
 docker compose up -d watchdog        # start the router
@@ -247,7 +247,7 @@ It needs:
 - a writable `/proc/sys/net`, from the `security_opt` entries `systempaths=unconfined` and `apparmor=unconfined` (already in `docker-compose.yml`). Without the second one, a host with AppArmor (Ubuntu, Debian) refuses every write under `/proc/sys/net`. Read the [security warning](#security-warning) first;
 - a volume at `/var/lib/nos`, for the saved configuration, the log and the router's kernel table numbering, which must survive restarts;
 - a volume at `/run/nos`, shared with any container that runs the `nos` shell. It holds the local sockets and the CA certificates (`ca.crt` for the shell, `rest-ca.crt` for REST clients);
-- the kernel modules `vrf`, `dummy`, `bonding`, `vxlan`, `8021q` and `bridge` on the host;
+- the kernel modules that your features need on the host (`vrf` and `dummy` always): see [Install a router](../install.md#requirements);
 - for EVPN with the tunnel address in a routing table, the setting `net.ipv4.udp_l3mdev_accept=1` in the router's network namespace (see [EVPN and VXLAN](evpn-vxlan.md#before-you-start)).
 
 If one of the router's services stops unexpectedly, it is restarted after 1 second, then with a doubling delay up to 30 seconds if it keeps failing. Routes and sessions of the other services are not affected.

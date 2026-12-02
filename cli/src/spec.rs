@@ -624,13 +624,13 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
     ),
     cmd!(
         ["commit" "confirmed"],
-        Doc::FromConfig(Topic::CommitTransaction),
+        Doc::FromConfig(Topic::CommitConfirmed),
         Configuration,
         Command::CommitConfirmed { minutes: None }
     ),
     cmd!(
         ["commit" "confirmed" (n: Number)],
-        Doc::FromConfig(Topic::CommitTransaction),
+        Doc::FromConfig(Topic::CommitConfirmed),
         Configuration,
         |n| Command::CommitConfirmed { minutes: Some(n.parse().ok()?) }
     ),

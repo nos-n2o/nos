@@ -53,4 +53,4 @@ How `nos-pki` is built, moved from `pki/CLAUDE.md` (#264) so the always-loaded f
   - A path reads the counter before its checks (password login and `LoginTicket`: before `authenticate`, the ticket stores it; `RenewCert`: in the same lock as the presented certificate; `RestLogin`/`RestRenew`: before their checks) and `sign_user`/`sign_rest_user` refuse when it moved.
   - The refused request gets the usual reply of its path: `login unavailable` (login, REST login), `session expired` (renewals), `invalid ticket` (redeem). It logs `certificate refused, user revoked during the request user=...` and does not count as a failed password.
   - `revoke_user` bumps the counter before it drops the REST sessions; lock order is REST sessions, then users, and `revoke_user` never holds both.
-- Known follow-up: the whole CRL is re-sent in every bundle (#858).
+- The CRL is sent down a child's stdin at spawn and when it changes; rotation frames carry an empty CRL, meaning "keep" (#858).

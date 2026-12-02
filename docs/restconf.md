@@ -53,5 +53,5 @@ Authentication failures (401) come from the shared client-certificate layer and 
 
 ## Discovery
 
-- `GET /restconf`, `/restconf/yang-library-version`, `/restconf/data/ietf-yang-library:yang-library` (RFC 8525, module `nos-config` at the embedded revision).
+- `GET /restconf`, `/restconf/yang-library-version`, `/restconf/data/ietf-yang-library:yang-library` (RFC 8525, module `nos-config` at the embedded revision, the real date of the last schema change; `content-id` is that date and a hash of the module text, so two schemas of one day differ).
 - `GET /restconf/yang/nos-config.yang` serves the module; `GET /.well-known/host-meta` points at `/restconf`.

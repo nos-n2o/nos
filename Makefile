@@ -31,7 +31,7 @@ ifeq ($(shell rustc --version 2>/dev/null | awk '{print $$2}'),$(PIN))
 RUN :=
 else
 RUN := docker run --rm --user $(shell id -u):$(shell id -g) -v $(CURDIR):/src -w /src \
-	-e RUSTFLAGS -e MIRIFLAGS -e UPDATE_OPENAPI_SNAPSHOT -e CARGO_TERM_COLOR \
+	-e RUSTFLAGS -e MIRIFLAGS -e UPDATE_OPENAPI_SNAPSHOT -e UPDATE_YANG_SNAPSHOT -e UPDATE_DOCS_SNAPSHOT -e CARGO_TERM_COLOR \
 	-e HOME=/src/target/ci-home -e CARGO_HOME=/src/target/ci-cargo -e CARGO_TARGET_DIR=/src/target/ci \
 	$(CI_IMAGE)
 endif
@@ -118,20 +118,22 @@ fuzz-smoke: ## Fuzz every wire decoder FUZZ_SECS (default 60) each (needs nightl
 	@command -v cargo-fuzz >/dev/null 2>&1 || { echo "cargo-fuzz not found — run 'make tools'"; exit 1; }
 	cd fuzz && host=$$($(FUZZ_CARGO) -vV | sed -n 's/^host: //p') && for t in $(FUZZ_TARGETS); do RUSTFLAGS="--cap-lints allow" $(FUZZ_CARGO) fuzz run --target $$host $$t -- -max_total_time=$(FUZZ_SECS) -rss_limit_mb=$(FUZZ_RSS_MB) || exit 1; done
 
-docs-fix: toolchain-check ## Regenerate docs/openapi.json and docs/yang/nos-config.yang
+docs-fix: toolchain-check ## Regenerate docs/openapi.json, docs/yang/nos-config.yang and docs/generated/
 	UPDATE_OPENAPI_SNAPSHOT=1 $(RUN) cargo test -p nos-rest --test openapi_snapshot
 	UPDATE_YANG_SNAPSHOT=1 $(RUN) cargo test -p nos-config --test yang_snapshot docs_yang_snapshot
+	UPDATE_DOCS_SNAPSHOT=1 $(RUN) cargo test -p nos-config --test docs_tables table
 
 yang-check: ## Validate docs/yang/nos-config.yang + default instance with yanglint (skips if absent; REQUIRE_YANG=1 fails)
 	YANG_RUN='$(RUN)' tools/ci/yang-check.sh
 
-ci-scripts-test: ## Shell tests for tools/ci scripts (coverage-compare.sh, prune-merged.sh, gh-plan-comment.sh, e2e-watchdog.sh, e2e-alert.sh)
+ci-scripts-test: ## Shell tests for tools/ci scripts (coverage-compare.sh, prune-merged.sh, gh-plan-comment.sh, e2e-watchdog.sh, e2e-alert.sh, changelog-check.sh)
 	tools/ci/coverage-compare-test.sh
 	tools/ci/prune-merged-test.sh
 	tools/ci/e2e-lab-test.sh
 	tools/ci/gh-plan-comment.test.sh
 	tools/ci/e2e-watchdog-test.sh
 	tools/ci/e2e-alert-test.sh
+	tools/ci/changelog-check-test.sh
 
 prune-merged: ## Remove worktrees/target dirs of merged work + docker cache; dry run unless APPLY=1 (#1051)
 	tools/ci/prune-merged.sh

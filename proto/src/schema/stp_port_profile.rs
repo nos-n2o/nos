@@ -1,6 +1,5 @@
 //! Named spanning-tree port settings (`stp-port-profile`), referenced by bare
-//! name from an `Interface` or a `PortAggregate`. Declaration only until
-//! `nos-stpd` (STP 2/7): attaching one is inert.
+//! name from an `Interface` or a `PortAggregate`; `nos-stpd` reads it.
 
 use garde::Validate;
 use nos_proto_derive::Cli;

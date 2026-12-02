@@ -15,6 +15,7 @@ OSPF is the link-state interior gateway protocol for IPv4 (RFC 2328). NOS runs i
   - [Make an area a stub, and summarize it with ranges](#make-an-area-a-stub-and-summarize-it-with-ranges)
   - [Redistribute from inside a stub-like area (NSSA)](#redistribute-from-inside-a-stub-like-area-nssa)
   - [Restart without dropping routes (RFC 3623)](#restart-without-dropping-routes-rfc-3623)
+  - [Run segment routing (RFC 8665)](#run-segment-routing-rfc-8665)
   - [Stop running OSPF](#stop-running-ospf)
 - [Features and behaviour](#features-and-behaviour)
 - [Configuration reference](#configuration-reference)
@@ -474,7 +475,7 @@ How it behaves:
 - **Strict LSA checking.** While helping, a change to a type 1 to 5 LSA in the link's area ends it: a new LSA, one whose contents changed, or one flushed (MaxAge). A refresh with identical contents never counts, nor do the restarting router's own LSAs; this router's own originations do. The helper logs `ospf helper: topology change, exiting grace` (checked on the 1 second aging tick), then the ordinary dead interval applies. Always on.
 - **End of the grace period.** When the restarted router's adjacency is Full again, the helper logs `ospf helper: neighbor reformed, exiting grace early`. If it never comes back, the helper logs `ospf helper: grace period expired` and the ordinary dead interval applies from then on.
 - **Other vendors.** NOS advertises opaque-LSA support (the O bit), so a third-party router's Grace-LSA is helped like a NOS one (tested with FRR's `graceful-restart prepare ip ospf`). As the restarting router, NOS has been tested with NOS helpers only.
-- **LLS restart signal (RFC 4812).** With `lls enable` no knob is needed. On a planned restart (SIGTERM with a graceful-restart `grace-period`) NOS sends one last Hello with the RS bit, after the Grace-LSA. A `Full` neighbour whose Hello carries RS is held like an RFC 3623 helper does: kept in the Router-LSA, its one-way Hellos do not tear the adjacency down, for at most `helper-max-grace-period` (once; `0` disables it), ending on `Full` again, expiry or a topology change. Not on RFC 7474 links or virtual links. Only the last pre-exit Hello carries RS; the respawned process does not repeat it, so a helper that reads RS but not Grace-LSAs is held only until the respawn's Hellos (restart memory is a follow-up with #1145). `set … profile <p> restart-signal-only enable` is a test fixture that sends RS without the Grace-LSA.
+- **LLS restart signal (RFC 4812).** With `lls enable` no knob is needed. On a planned restart (SIGTERM with a graceful-restart `grace-period`) NOS sends one last Hello with the RS bit, after the Grace-LSA. A `Full` neighbour whose Hello carries RS is held like an RFC 3623 helper does: kept in the Router-LSA, its one-way Hellos do not tear the adjacency down, for at most `helper-max-grace-period` (once; `0` disables it), ending on `Full` again, expiry or a topology change. Not on RFC 7474 links or virtual links. Only the last pre-exit Hello carries RS; the respawned process does not repeat it, so a helper that reads RS but not Grace-LSAs is held only until the respawn's Hellos. `set … profile <p> restart-signal-only enable` is a test fixture that sends RS without the Grace-LSA.
 - **Out-of-band resynchronization (RFC 4811).** With `lls enable` every Hello and DBD announces the LR bit. `set … profile <p> oob-resync enable` (acts on the change to on; turn it off and on again to repeat) restarts the database exchange with every `Full` neighbour that announced LR, every DBD carrying the R bit, while the adjacency stays in the Router-LSA: no re-origination and no route flap. A `Full` neighbour that receives such an R-bit Init DBD does the same. An Init DBD without R is an ordinary reset (sequence mismatch, adjacency restarts). A resync not `Full` within the dead interval falls back to the ordinary resynchronization (`ospf lls resync timed out`). Logs: `ospf lls resync started`, `ospf lls resync complete`. Verified against NOS only (`ospf-lls-resync`).
 - `delete ospf instance o1 graceful-restart grace-period` turns it off.
 - `set ospf instance o1 graceful-restart helper max-grace-period 600` caps what this router grants a restarting neighbour; `delete` restores 1800.
@@ -590,6 +591,42 @@ Things to know:
 - **One routing table per router** can use it: decapsulated traffic lands in the first such device's table.
 - **Not done:** node protection, protection of LAN links, the extended P-space (RFC 7490 §4.2), MPLS/LDP or segment-routing tunnels, and OSPFv3. Interoperates with other NOS routers only: another vendor's router can be a PQ node only if it decapsulates plain IP-in-IP sent to its loopback.
 
+### Run segment routing (RFC 8665)
+
+Segment routing lets a router push an MPLS label stack on a packet instead of relying on hop-by-hop IP lookups. OSPF carries the labels: each router advertises an SRGB (a range of labels) and a Prefix-SID (an index into it) for its loopback, and every router derives the label to reach it. IPv4 only.
+
+```
+configure sr
+set interface eth0 mpls input
+set ospf instance o1 segment-routing enabled
+set ospf instance o1 segment-routing prefix-sid 1.1.1.1/32 index 1
+commit
+```
+
+- Set `mpls input` on each link a label arrives on ([Accept MPLS packets on a link](interfaces.md#accept-mpls-packets-on-a-link)). The host needs the kernel module `mpls_router`.
+- `segment-routing enabled` puts the SR-Algorithm (0) and the SID/Label Range TLVs in the Router Information LSA. The SRGB is `srgb start` (default 16000) and `srgb range` (default 8000), within labels 16 to 1048574 and clear of every `vpn label`. Use the same SRGB on every router.
+- `prefix-sid <address>/32 index <n>` (optional `no-php`, `explicit-null`, which needs `no-php`) advertises one SID for a host prefix, normally a loopback. The index is below the SRGB range and unique. A neighbour's label for the prefix is its view of our SRGB base plus the index.
+- Adj-SIDs need no configuration: each `Full` adjacency gets a dynamic label (from 24000 up) in an Extended Link LSA, and an ILM entry that pops it.
+- Over REST the SR keys are under `ospf-instance/o1/segment-routing`; `nos-provision --ospf-segment-routing on` and `--ospf-prefix-sid 1.1.1.1=1` set the same.
+
+Check what the LSDB holds with `show ospf segment-routing` (REST: `GET /v1/ospf/segment-routing`):
+
+```
+router-a> show ospf segment-routing
+ospf instance o1:
+  srgb router 1.1.1.1 range 16000-23999
+  prefix-sid router 1.1.1.1 prefix 1.1.1.1/32 index 1 label 16001
+  adj-sid router 1.1.1.1 link 2.2.2.2 neighbor - label 24000
+```
+
+- One `srgb` line per router that advertises one, one `prefix-sid` line per Prefix-SID (the label is that router's SRGB base plus the index), one `adj-sid` line per Adj-SID. Our own entries are included.
+- Without any SR state the command prints `no segment routing state`.
+- `show route <table>` shows the labelled routes; the router logs `installed mpls ilm route` for each ILM entry. The mechanism is in [segment routing](../architecture/segment-routing.md).
+
+Limits: algorithm 0 only (no flex-algo); no binding SIDs and no mapping server; IPv4 only (OSPFv3 has no SR); only intra-area routes get labels, inter-area and external prefixes stay plain IP; LFA backups stay IP-only (no TI-LFA); no BGP-LU.
+
+Verified by the `ospf-sr-sid` (advertisement), `ospf-sr` (forwarding, kernel MPLS counters, an Adj-SID packet, ILM removal), `mpls-ilm` and `mpls-input` e2e phases.
+
 ### Stop running OSPF
 
 - On one link: `delete interface eth0 ospf` (or `delete ospf` inside the interface, subinterface or broadcast domain). Over REST, `DELETE …/interface/eth0/subinterface/0/ospf-profile`.
@@ -669,17 +706,24 @@ When OSPF stops cleanly (and no [graceful restart](#restart-without-dropping-rou
 **Extended Prefix and Extended Link LSAs (RFC 7684).** The framework segment routing builds on: area-scope opaque LSAs (type 10) of opaque type 7 (Extended Prefix, link state ID `7.x.y.z`) and 8 (Extended Link, `8.x.y.z`), each with one TLV; the opaque ID numbers them per router.
 
 - Extended Prefix TLV: route type, prefix length, address family (IPv4 only), flags (A, N), prefix and sub-TLVs; Extended Link TLV: link type, link ID, link data and sub-TLVs. Sub-TLVs nos does not know are kept verbatim and re-flooded; a malformed TLV or an IPv6 prefix is ignored by the receiver but still flooded.
-- Segment routing (RFC 8665, #1168) fills the Extended Prefix sub-TLVs; there is no Extended Link source yet (Adj-SID origination is #1169).
+- Segment routing (RFC 8665) fills the Extended Prefix sub-TLVs (Prefix-SIDs) and the Extended Link LSAs (one Adj-SID per `Full` adjacency, see below).
 - The receiver logs `ospf extended prefix received area=… router=… prefix=… length=… route_type=… flags=…` once per change. `show ospf database` lists them as type 10; SPF ignores them.
 
-**Segment routing: SRGB and Prefix-SID (RFC 8665).** The learned SIDs now drive SPF (#1381): an intra-area route to a prefix with a received Prefix-SID is pushed to `nos-ribd` with a per-next-hop label stack (neighbour SRGB base + index, PHP toward the owner), and our own SIDs get ILM entries (swap, PHP pop, egress). LFA backups stay IP-only, inter-area/external prefixes are plain IP; the labelled forwarding proof is #1383. Algorithm 0 (SPF) only; binding SIDs, flex-algo, mapping servers and IPv6 are not supported.
+**Segment routing: SRGB and Prefix-SID (RFC 8665).** The learned SIDs now drive SPF (#1381): an intra-area route to a prefix with a received Prefix-SID is pushed to `nos-ribd` with a per-next-hop label stack (neighbour SRGB base + index, PHP toward the owner), and our own SIDs get ILM entries (swap, PHP pop, egress). LFA backups stay IP-only, inter-area/external prefixes are plain IP. Algorithm 0 (SPF) only; binding SIDs, flex-algo, mapping servers and IPv6 are not supported.
 
 - `set ospf instance <name> segment-routing enabled` turns it on. The Router Information LSA then carries the SR-Algorithm TLV (0) and the SID/Label Range TLV with the SRGB: `srgb start` (default 16000) and `srgb range` (default 8000), within labels 16 to 1048574 and covering no `vpn label`. Use the same SRGB on every router.
 - `set ospf instance <name> segment-routing prefix-sid <address>/32 index <n>` (optional `no-php`, `explicit-null`, which needs `no-php`) originates one Extended Prefix LSA with a Prefix-SID sub-TLV (index form, algorithm 0). The index is below the SRGB range and unique; so is the prefix. PHP is the default (NP-flag clear).
-- The receiver logs `ospf sr capabilities received area=… router=… algorithms=… srgb=…` and `ospf prefix-sid received area=… router=… prefix=… index=… flags=…` once per change. A received Adj-SID or LAN Adj-SID sub-TLV is decoded by the codec but not yet stored or shown.
+- The receiver logs `ospf sr capabilities received area=… router=… algorithms=… srgb=…` and `ospf prefix-sid received area=… router=… prefix=… index=… flags=…` once per change. A received Adj-SID or LAN Adj-SID sub-TLV is stored and listed by `show ospf segment-routing`. Our own Adj-SIDs are originated per `Full` adjacency (dynamic labels from 24000 up, Extended Link LSAs, ILM pop entries): see [segment routing](../architecture/segment-routing.md).
 - `nos-provision --ospf-segment-routing <off|on|START:RANGE>` and `--ospf-prefix-sid <address>=<index>[,no-php][,explicit-null]` (repeatable). e2e: `ospf-sr-sid`, `ospf-sr` (forwarding).
 
-**Not supported:** redistribution of anything other than static and connected routes, flooding type-11 opaque LSAs between areas, the restarting router's own strict LSA checking against a persisted LSDB (see the restart-mode bullet), BFD, NBMA, and static neighbor lists (so point-to-multipoint only runs over multicast-capable media).
+**Not supported:** flooding type-11 opaque LSAs between areas, the restarting router's own strict LSA checking against a persisted LSDB (see the restart-mode bullet), NBMA, and static neighbor lists (so point-to-multipoint only runs over multicast-capable media).
+
+**Known limits against the RFCs:**
+
+- Limit: `extended-sequence-numbers` (RFC 7474) interoperates NOS to NOS only: the header puts Key ID and Auth Data Len in swapped positions (#1792).
+- Limit: graceful restart (RFC 3623) is proven on point-to-point links only: on a broadcast segment the restarting router loses the DR role and helper mode ends early (#1795).
+- Limit: an NSSA ABR installs another ABR's Type-7 default route (RFC 3101 §2.5, #1794).
+- Limit: segment-routing sub-TLVs put Algorithm and Weight in octet 2, RFC 8665 §5 and §6.1 have them in octet 3 (#1805).
 
 **Deviation from RFC 2328 §13.7 (#1626):** an `LSAck` header is normally dropped when the LSA is not on the retransmission list. Here an ack of an LSA this router advertises, in a newer instance than the held copy, is also a hint that the neighbor holds an instance of ours that we lost (forged, or from before a restart): the router sends one LSR for it (at most one per neighbor and LSA per second), installs the answer and re-originates above it (§13.4). An older instance flooded to us is answered with the database copy (§13 step 8).
 
@@ -703,7 +747,7 @@ All paths are relative to `/v1/transactions/{tx}/`. `delete` forms marked *relat
 | max-metric administrative | `set ospf instance <name> max-metric router-lsa administrative`; `delete ospf instance <name> max-metric router-lsa administrative` | `ospf-instance/<name>/max-metric-administrative` | boolean; off by default | | stub router until removed | `show route <table>` on another router |
 | host router | `set ospf instance <name> host-router`; `delete ospf instance <name> host-router` | `ospf-instance/<name>/host-router` | boolean; off by default | refused with `redistribute … to ospf` on its routing table | H-bit and max-metric transit links: never used for transit (RFC 8770) | `ospf host-bit state changed` in every router's log |
 | traffic engineering | `set ospf instance <name> traffic-engineering`; `delete ospf instance <name> traffic-engineering` | `ospf-instance/<name>/traffic-engineering` | boolean; off by default | | RFC 3630 TE LSAs: Router Address and one per `Full` link; bandwidth = link speed in bytes/s, 0 if unknown | `show ospf database`, the log lines `ospf te router address received` and `ospf te link received` (with `max_bandwidth`) on the peer |
-| segment routing | `set ospf instance <name> segment-routing enabled`; `… segment-routing srgb start <n>`; `… srgb range <n>`; `… segment-routing prefix-sid <address>/32 index <n> [no-php] [explicit-null]` | `ospf-instance/<name>/segment-routing` | SRGB default 16000, 8000 labels; no SIDs by default | SRGB inside 16 to 1048574 and clear of every `vpn label`; SID prefix a /32, index inside the SRGB, no repeated prefix or index, `explicit-null` needs `no-php` | RFC 8665 SR-Algorithm and SRGB in the RI LSA, a Prefix-SID per entry; advertisement only | the log lines `ospf sr capabilities received` and `ospf prefix-sid received` on the peer |
+| segment routing | `set ospf instance <name> segment-routing enabled`; `… segment-routing srgb start <n>`; `… srgb range <n>`; `… segment-routing prefix-sid <address>/32 index <n> [no-php] [explicit-null]` | `ospf-instance/<name>/segment-routing` | SRGB default 16000, 8000 labels; no SIDs by default | SRGB inside 16 to 1048574 and clear of every `vpn label`; SID prefix a /32, index inside the SRGB, no repeated prefix or index, `explicit-null` needs `no-php` | RFC 8665 SR-Algorithm and SRGB in the RI LSA, a Prefix-SID per entry; labels drive SPF and the ILM, an Adj-SID per `Full` adjacency | `show ospf segment-routing`; the log lines `ospf sr capabilities received` and `ospf prefix-sid received` on the peer |
 | remote LFA | `set ospf instance <name> remote-lfa`; `delete ospf instance <name> remote-lfa` | `ospf-instance/<name>/remote-lfa` | boolean; off by default | | tunnel backups to a PQ node where there is no loop-free alternate, and an IP-in-IP device that decapsulates (RFC 7490) | `show route <table>`: `backup tunnel <address>` |
 | SPF throttle initial | `set ospf instance <name> spf-throttle initial <ms>`; `delete ospf instance <name> spf-throttle initial` | `ospf-instance/<name>/spf-throttle/initial-ms` | milliseconds; default 50 | initial <= short <= long; holddown above 0 | RFC 8405 SPF back-off: a route computation waits `initial` after a quiet period, `short` while changes keep coming, `long` once they outlast `time-to-learn`; `holddown` of quiet resets it. Applied without restarting links | `ospf spf scheduled delay_ms=<ms>` in the log |
 | SPF throttle short | `set ospf instance <name> spf-throttle short <ms>`; `delete ospf instance <name> spf-throttle short` | `ospf-instance/<name>/spf-throttle/short-ms` | milliseconds; default 200 | initial <= short <= long; holddown above 0 | RFC 8405 SPF back-off: a route computation waits `initial` after a quiet period, `short` while changes keep coming, `long` once they outlast `time-to-learn`; `holddown` of quiet resets it. Applied without restarting links | `ospf spf scheduled delay_ms=<ms>` in the log |
@@ -768,3 +812,8 @@ A physical interface such as `eth0` never takes a profile itself; `set interface
 | Field | CLI | Config-tree path | Type, default | Validation | Effect | Check with |
 |---|---|---|---|---|---|---|
 | redistribute | `set routing-table <table> redistribute ospf`, then `policy <policy>`, `metric <1-16777215>` or `metric-type <1\|2>` (one per line); `delete routing-table <table> redistribute ospf`; relative `set redistribute ospf` / `delete redistribute ospf` | `routing-table/<table>/redistribute/ospf`, `{"from":"Static","to":"Ospf","policy":null,"metric":null,"metric_type":null}` | no rule by default; without a policy, everything is redistributed; metric 20, type 1 | the table needs both `static-routing-instance` and `ospf-instance`; the policy must exist; `metric`/`metric-type` only with `to ospf` | advertises the table's static routes as AS-external LSAs | `show ospf database` (type 5) on other routers |
+
+## Troubleshooting
+
+- First commands for a OSPF problem, and how to read the daemon's log: [Operations runbook](../operations.md#symptoms-and-first-commands).
+- A daemon that restarts in a loop: [Operations runbook](../operations.md#a-daemon-restarts-in-a-loop).

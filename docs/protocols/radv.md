@@ -73,7 +73,9 @@ router-a> show ipv6 router-advertisements interface eth1 detail
 
 ## Configuration reference
 
-The fields and ranges are in the [schema reference](../schema-reference.md) (`ra-profile`). Defaults: `max-interval` 600 s, `min-interval` a third of it (at least 3), `router-lifetime` three times `max-interval`, prefix valid 30 days and preferred 7 days, flags L and A set.
+The fields and ranges are in the [schema reference](../schema-reference.md) (`ra-profile`). Defaults: `max-interval` 600 s, `min-interval` a third of it (at least 3), `router-lifetime` three times `max-interval`, the RDNSS and DNSSL lifetime two times `max-interval`, prefix valid 30 days and preferred 7 days, flags L and A set.
+
+- Limit: RFC 8106 §5.1 and §5.2 say the RDNSS/DNSSL lifetime should by default be at least 3 times `max-interval`; the validator accepts only 0 or `max-interval` to 2 times it, so the RFC value cannot be set (#1831).
 
 ## Not supported
 
@@ -82,3 +84,8 @@ The fields and ranges are in the [schema reference](../schema-reference.md) (`ra
 - Unicast replies to a solicitation: the reply always goes to all nodes.
 
 Internals: [radv internals](../internals/radv.md).
+
+## Troubleshooting
+
+- First commands for a IPv6 router advertisement problem, and how to read the daemon's log: [Operations runbook](../operations.md#symptoms-and-first-commands).
+- A daemon that restarts in a loop: [Operations runbook](../operations.md#a-daemon-restarts-in-a-loop).

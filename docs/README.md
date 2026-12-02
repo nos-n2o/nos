@@ -2,16 +2,24 @@
 
 This is the operator's documentation for NOS: how to log in, configure the router and read its state back. You can do all of that from the interactive shell (`nos`) or from the REST API. The two are equivalent: whatever you can configure in one, you can configure in the other, and they share the same transactions.
 
-It is written for network engineers who know BGP, OSPF, VLANs and VRFs, but not NOS. How NOS is built internally is documented in [`CLAUDE.md`](../CLAUDE.md), not here.
+It is written for network engineers who know BGP, OSPF, VLANs and VRFs, but not NOS. How NOS is built internally is documented in [`architecture/`](architecture/README.md), [`internals/`](internals/) and the `*-internals.md` pages under [`protocols/`](protocols/), not here.
 
 ## Start here
 
 Read these in order the first time:
 
-1. **[Concepts](concepts.md)**: how configuration works (the running config, named transactions, commit, save), what a routing table is, users and login, and where the logs are. Everything else assumes this page.
-2. **[The CLI](cli.md)**: logging in to the `nos` shell, operational vs configuration mode, navigating the config tree, the transaction commands, `help` / `?` / Tab, and every `show` command.
-3. **[The REST API](api.md)**: enabling the API, getting a client certificate, the config tree as URLs, transactions with `ETag`/`If-Match`, errors, the live log stream, and the OpenAPI document.
-4. **[CLI ↔ API mapping](cli-api-mapping.md)**: the REST equivalent of every CLI operation, how a `set` command becomes a URL, and one change done both ways.
+1. **[Install a router](install.md)**: host requirements, the Docker image, giving the router interfaces, first login and a first BGP session.
+2. **[Concepts](concepts.md)**: how configuration works (the running config, named transactions, commit, save), what a routing table is, users and login, and where the logs are. Everything else assumes this page.
+3. **[The CLI](cli.md)**: logging in to the `nos` shell, operational vs configuration mode, navigating the config tree, the transaction commands, `help` / `?` / Tab, and every `show` command.
+4. **[The REST API](api.md)**: enabling the API, getting a client certificate, the config tree as URLs, transactions with `ETag`/`If-Match`, errors, the live log stream, and the OpenAPI document.
+5. **[CLI ↔ API mapping](cli-api-mapping.md)**: the REST equivalent of every CLI operation, how a `set` command becomes a URL, and one change done both ways.
+
+## Run a router
+
+- **[Operations runbook](operations.md)**: processes and restarts, logs, refused commits, first commands per symptom, what to collect for a bug report, certificates.
+- **[Backup and restore](backup-restore.md)**: what to copy, restore, export and import, replace a router, password recovery.
+- **[Upgrading a router](upgrade.md)** and the [changelog](../CHANGELOG.md).
+- **[Known limitations](limitations.md)**: what NOS does not do, with links to each protocol's limits.
 
 ## Reference material
 
@@ -20,7 +28,7 @@ Read these in order the first time:
 - Per-crate implementation internals (moved out of the always-loaded `CLAUDE.md` files): [lacp](internals/lacp.md), [interface](internals/interface.md), [rib](internals/rib.md), [lldp](internals/lldp.md), [radv](internals/radv.md), [bfd](internals/bfd.md), [rest](internals/rest.md), [pki](internals/pki.md), [config](internals/config.md).
 - Every shell command has built-in help: type `help`, or press `?` while typing (see [The CLI](cli.md#getting-help-help--and-tab)).
 
-`openapi.json` is regenerated from the code and checked by a test, so it always matches what `nos-restd` serves. After changing the API, run `make docs-fix` to update it.
+`openapi.json` is regenerated from the code and checked by a test, so it always matches what `nos-restd` serves. After changing the API, run `make docs-fix` to update it. The same command regenerates the tables under `docs/generated/` (CLI commands, REST endpoints); do not edit those by hand.
 
 ## Per-protocol guides
 
@@ -39,9 +47,11 @@ Per-protocol guides:
 - [LLDP](protocols/lldp.md)
 - [IPv6 Router Advertisements](protocols/radv.md)
 - [Spanning tree](protocols/stp.md): bridge settings, port profiles, enabling RSTP, choosing the root, `show spanning-tree`, MSTP and Rapid-PVST+
-- [BFD profiles](protocols/bfd.md): the `bfd-profile` section and the `bfd` reference on peer-groups, OSPF/OSPFv3 profiles and static routes (declaration only, no daemon yet)
+- [BFD profiles](protocols/bfd.md): the `bfd-profile` section and the `bfd` reference on peer-groups, OSPF/OSPFv3 profiles and static routes
 - [EVPN/VXLAN, including multi-homing](protocols/evpn-vxlan.md)
 - [System: hostname, users, the REST API and logs](protocols/system.md)
+- [Access lists](protocols/acl.md): rules, every match keyword, attach points, flowspec on the same path, logging, limits
+- [Users, roles and AAA](protocols/aaa.md): roles, login lockout, RADIUS, TACACS+, login order, accounting, external ssh users
 
 ## Conventions used in these pages
 

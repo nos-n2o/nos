@@ -3,7 +3,7 @@
 ## Build and test
 
 - Build natively: "Build natively" in [`README.md`](README.md). Toolchain pins and the container workflow: [`docs/architecture/development.md`](docs/architecture/development.md).
-- `make check` (build, fmt, clippy, test) must pass before you push; `make fix` auto-fixes formatting and clippy lints; `make docs-fix` regenerates `docs/openapi.json` and the YANG file.
+- `make check` (build, fmt, clippy, test) must pass before you push; `make fix` auto-fixes formatting and clippy lints; `make docs-fix` regenerates `docs/openapi.json`, the YANG file and `docs/generated/`.
 - `make coverage` needs `LLVM_COV` and `LLVM_PROFDATA` (e.g. `/usr/bin/llvm-cov`, `/usr/bin/llvm-profdata`) when there is no rustup. Never lower `COVERAGE_MIN` in the `Makefile`.
 - Pure logic (validators, codecs, bytecode) needs unit tests only.
 - `rtk` and CodeGraph are tooling for the coding agents; humans may ignore them. The `grep` hook in `.claude/` applies to agents only.
@@ -20,6 +20,16 @@
 - Tests for the change, and docs updated under `docs/`: bullets, how-to focus, tables only for tabular data.
 - No `std::process::Command` or `tokio::process::Command` in production code (clippy bans it, #228); an exception needs a justified `#[allow(..., reason = "...")]`.
 - Every `CLAUDE.md` has a size budget (`make claude-md-size`); move detail to `docs/` instead of raising it.
+
+### Changelog
+
+- A user-visible change adds one line to `Unreleased` in [`CHANGELOG.md`](CHANGELOG.md), at the end of its category (Added, Changed, Fixed, Security). A change that needs all routers upgraded together also goes in "Upgrade notes".
+- CI warns when a PR changes `proto/src/schema/`, `proto/src/yang/`, `docs/yang/nos-config.yang` or `proto/src/ipc*` and leaves `CHANGELOG.md` alone. The warning never fails the build. The `no-changelog` label skips it.
+
+### Limits in the documentation
+
+- A limit line on a protocol page names the open issue (`#NNNN`) or says "by design". The PR that closes the issue deletes the line.
+- [`docs/limitations.md`](docs/limitations.md) only links to those sections: do not copy limit text into it.
 
 ## Issues and labels
 

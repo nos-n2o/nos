@@ -43,11 +43,16 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Validates the transaction's in-progress config; if valid, atomically replaces \
              the running config with it, broadcasts the change to every subscribed client, \
              and deletes the transaction. If validation fails, the transaction is left open, \
-             unchanged, so it can be fixed and retried. `commit confirmed [minutes]` \
-             (30 seconds to 24 hours, default 10 minutes) applies it but rolls it back \
-             automatically, as a new commit, unless a `commit` or `commit confirm` by an \
-             administrator follows in time; while one is pending, no other change can be \
-             committed.",
+             unchanged, so it can be fixed and retried. `commit confirmed [minutes]` is the \
+             variant that rolls back on its own.",
+        ),
+        Topic::CommitConfirmed => (
+            "Commit a named transaction, and roll it back unless it is confirmed in time.",
+            "Validates and commits the transaction like `commit`, then arms a timer \
+             (`commit confirmed [minutes]`: 30 seconds to 24 hours, default 10 minutes). \
+             Unless a `commit` or `commit confirm` by an administrator follows in time, \
+             the configuration is rolled back automatically, as a new commit. While one is \
+             pending, no other change can be committed.",
         ),
         Topic::DiscardTransaction => (
             "Delete a named transaction without touching the running config.",
@@ -279,9 +284,8 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
         Topic::BgpPeerGroupAddressFamily => (
             "Add an address family to a peer-group.",
             concat!(
-                "Adds one AFI/SAFI (ipv4 or ipv6 unicast, l2vpn-evpn — RFC 7432 EVPN, which \
-             is received and shown only for now — or vpnv4/vpnv6, RFC 4364 L3VPN, which is \
-             configuration only for now) to the set exchanged over this \
+                "Adds one AFI/SAFI (ipv4 or ipv6 unicast, l2vpn-evpn — RFC 7432 EVPN, whose routes \
+             `nos-fdbd` originates and installs — or vpnv4/vpnv6, RFC 4364 L3VPN) to the set exchanged over this \
              peer-group's session. A no-op if it's already present. At least one address \
              family is required for the peer-group to be valid; checked at commit time.",
                 " ",
@@ -705,7 +709,7 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Set the administrative distance of each route source in this table.",
             "Lower wins when several sources offer the same prefix. Unset keeps the default: \
              static 1, ebgp 20, ibgp 200, ospf-intra/inter/external 110, evpn 200, vpn 200. \
-             Connected routes are always 0. Configuration only for now: no daemon reads it yet.",
+             Connected routes are always 0.",
         ),
         Topic::RoutingTableDistanceValue => (
             "Set the administrative distance of this route source.",
@@ -715,7 +719,7 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Give this routing table an L3VPN identity (RFC 4364 VPNv4/VPNv6).",
             "Names the RD, route-targets and underlay bgp-instance of the VRF's VPN routes. \
              Needs an rd, an export route-target and a bgp-instance; label is optional. \
-             Configuration only for now: no daemon consumes it yet. `delete` removes it all.",
+             `delete` removes it all.",
         ),
         Topic::RoutingTableVpnRd => (
             "Set the Route Distinguisher of the table's VPN routes.",
@@ -1204,7 +1208,7 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
         ),
         Topic::PortAggregateBfd => (
             "Run micro-BFD on every member of a port aggregate.",
-            "The name of a `bfd-profile` whose timers apply to one micro-BFD session (RFC 7130) per member link. A member is only enslaved into the bond while its session is Up, so a link that still has carrier but no forwarding is released. Needs `bfd-peer` and an address of the peer's family on the aggregate's untagged subinterface; the commit is refused otherwise. With no push from nos-bfdd yet no member is enslaved.",
+            "The name of a `bfd-profile` whose timers apply to one micro-BFD session (RFC 7130) per member link. A member is only enslaved into the bond while its session is Up, so a link that still has carrier but no forwarding is released. Needs `bfd-peer` and an address of the peer's family on the aggregate's untagged subinterface; the commit is refused otherwise. Until `nos-bfdd` has pushed the Up set, no member is enslaved.",
         ),
         Topic::PortAggregateBfdPeer => (
             "Set the peer address of an aggregate's micro-BFD sessions.",
@@ -1237,14 +1241,13 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Set an interface's LACP Link_Number.",
             "Sets the 802.1AX-2014 Link_Number that names this interface in its `lacp`-mode \
              aggregate's conversation map, 1-65535, unique among the aggregate's members. Unset, \
-             nos-lacpd picks one. Accepted and shown only: nothing reads it until the LACP v2 \
-             daemon work lands.",
+             nos-lacpd picks one.",
         ),
         Topic::PortAggregateLacpVersion => (
             "Set the LACP version (1 or 2) an aggregate advertises.",
             "`1` or `2`, default 2. Version 2 is 802.1AX-2014 and adds the conversation TLVs; it \
-             changes the wire format only once nos-lacpd sends it (not yet: the value is accepted \
-             and shown, nothing reads it). `1` is the per-aggregate opt-out. An algorithm or \
+             changes the wire format: nos-lacpd sends the version-2 TLVs only at `2`. `1` is the \
+             per-aggregate opt-out. An algorithm or \
              conversation map needs version 2.",
         ),
         Topic::PortAggregateLacpPortAlgorithm => (
@@ -1252,7 +1255,7 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "`unspecified` (the default: plain hashing, no steering), `c-vlan` or `s-vlan` \
              (conversation id = the VLAN id). Needs a `lacp`-mode aggregate with `lacp-version 2`. \
              With no `lacp-conversation-map`, distribution is automatic: conversation mod the \
-             number of active links. Accepted and shown only: nothing reads it yet.",
+             number of active links.",
         ),
         Topic::ConversationRange => (
             "Map LACP conversation ids to a member link.",
@@ -1332,7 +1335,7 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
         ),
         Topic::Ospfv3InstanceAddressFamily => (
             "Choose the RFC 5838 address family this OSPFv3 instance routes.",
-            "ipv6-unicast (default) uses instance IDs 0-31; ipv4-unicast uses 64-95, so every profile of the instance must set an `instance-id` in that range (checked at commit). An ipv4-unicast instance sets the AF-bit in its Hellos, DBDs and LSAs and discards Hellos without it. `delete` restores ipv6-unicast. IPv4 route computation is not built yet.",
+            "ipv6-unicast (default) uses instance IDs 0-31; ipv4-unicast uses 64-95, so every profile of the instance must set an `instance-id` in that range (checked at commit). An ipv4-unicast instance sets the AF-bit in its Hellos, DBDs and LSAs and discards Hellos without it. `delete` restores ipv6-unicast.",
         ),
         Topic::OspfInstanceGracefulRestartHelperMaxGracePeriod => (
             "Cap the grace period this router grants a restarting neighbor (RFC 3623 helper).",
@@ -1364,7 +1367,7 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
         ),
         Topic::OspfInstanceSegmentRouting => (
             "Segment routing for this instance (RFC 8665): SRGB and Prefix-SIDs.",
-            "Advertises this router's SR-Algorithm (0, SPF) and SRGB in its Router Information LSA and one Extended Prefix LSA per `prefix-sid`; the other routers log them. Advertisement only: nothing is installed in the MPLS dataplane yet. Needs `enabled`.",
+            "Advertises this router's SR-Algorithm (0, SPF) and SRGB in its Router Information LSA and one Extended Prefix LSA per `prefix-sid`; the other routers log them. The MPLS label routes of the Prefix-SIDs are installed through `nos-ribd`. Needs `enabled`.",
         ),
         Topic::OspfInstanceSegmentRoutingEnabled => (
             "Turn segment routing advertisement on.",
@@ -2028,7 +2031,7 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
         ),
         Topic::BfdProfile => (
             "Create or delete a BFD profile.",
-            "A named set of BFD (RFC 5880) session parameters. BGP peer-groups, OSPF and OSPFv3 profiles and static routes reference it with `bfd <name>`. `edit` creates it with defaults (300 ms intervals, multiplier 3, minimum TTL 254) if missing; `delete` removes it, and the commit is refused while anything still references it. No BFD daemon exists yet, so a reference has no effect.",
+            "A named set of BFD (RFC 5880) session parameters. BGP peer-groups, OSPF and OSPFv3 profiles and static routes reference it with `bfd <name>`. `edit` creates it with defaults (300 ms intervals, multiplier 3, minimum TTL 254) if missing; `delete` removes it, and the commit is refused while anything still references it.",
         ),
         Topic::BfdProfileMinTx => (
             "Set the desired minimum transmit interval.",
@@ -2072,7 +2075,7 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
         ),
         Topic::BfdProfileMode => (
             "Choose classical or Seamless BFD.",
-            "`async` (default) is the RFC 5880 handshake with a BFD peer. `sbfd` is the RFC 7880 S-BFD initiator: it probes a reflector on UDP 7784 that keeps no state for it, and the session is up while the reflector answers (Down/Up only). The peer needs `sbfd reflector discriminator` for the value in `sbfd-remote-discriminator`. Not combinable with `echo-mode`, `padded-pdu-size` or `auth`; authentication for S-BFD is not built yet.",
+            "`async` (default) is the RFC 5880 handshake with a BFD peer. `sbfd` is the RFC 7880 S-BFD initiator: it probes a reflector on UDP 7784 that keeps no state for it, and the session is up while the reflector answers (Down/Up only). The peer needs `sbfd reflector discriminator` for the value in `sbfd-remote-discriminator`. Not combinable with `echo-mode`, `padded-pdu-size` or `demand`; S-BFD takes `auth`.",
         ),
         Topic::BfdProfileSbfdRemoteDiscriminator => (
             "Set the S-BFD discriminator to probe.",
@@ -2205,7 +2208,7 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
         ),
         Topic::SpanningTree => (
             "Configure spanning tree.",
-            "The bridge-wide IEEE 802.1Q spanning-tree parameters. The default mode is `rstp`. Nothing reads them yet: the spanning-tree daemon is not built, so they have no effect on traffic, but an ESI port aggregate already needs a guard profile (see `stp-port-profile`) unless `mode disabled`.",
+            "The bridge-wide IEEE 802.1Q spanning-tree parameters. The default mode is `rstp`. `nos-stpd` reads them. An ESI port aggregate already needs a guard profile (see `stp-port-profile`) unless `mode disabled`.",
         ),
         Topic::SpanningTreeMode => (
             "Choose the spanning-tree protocol.",
@@ -2253,7 +2256,7 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
         ),
         Topic::StpPortProfile => (
             "Create or delete a spanning-tree port profile.",
-            "A named set of spanning-tree port settings. An interface or port aggregate attaches one with `stp-port-profile <name>`. `edit` creates it with defaults (edge-port auto, link-type auto, automatic cost, priority 128); `delete` removes it, and the commit is refused while anything still references it. Nothing reads it yet, so attaching one has no effect on traffic.",
+            "A named set of spanning-tree port settings. An interface or port aggregate attaches one with `stp-port-profile <name>`. `edit` creates it with defaults (edge-port auto, link-type auto, automatic cost, priority 128); `delete` removes it, and the commit is refused while anything still references it.",
         ),
         Topic::StpPortProfileEdgePort => (
             "Set the edge-port behaviour.",
@@ -2357,7 +2360,7 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
         ),
         Topic::AclRuleLog => (
             "Log the packets the rule matches.",
-            "Not logged yet: the rule filters as usual and `nos-acld` warns `acl log not supported yet`. `delete log` turns it off.",
+            "Logs a sample of the packets the rule matches (one in 100, through psample) as `acl log` lines; the verdict counters stay exact. The rule filters as usual. `delete log` turns it off.",
         ),
         Topic::AclRuleFragments => (
             "Match non-first IP fragments only.",
@@ -2541,7 +2544,7 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
         ),
         Topic::RaProfile => (
             "Create or delete an IPv6 Router Advertisement profile.",
-            "A named set of Router Advertisement settings (RFC 4861). An interface or subinterface attaches one with `ra-profile <name>`. `edit` creates it with defaults (max-interval 600, hop-limit 64, router lifetime three times the interval, medium preference); `delete` removes it, and the commit is refused while anything still references it. Nothing reads it yet, so attaching one has no effect on traffic.",
+            "A named set of Router Advertisement settings (RFC 4861). An interface or subinterface attaches one with `ra-profile <name>`. `edit` creates it with defaults (max-interval 600, hop-limit 64, router lifetime three times the interval, medium preference); `delete` removes it, and the commit is refused while anything still references it.",
         ),
         Topic::RaProfileMaxInterval => (
             "Set the longest time between unsolicited advertisements.",
@@ -2621,7 +2624,7 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
         ),
         Topic::InterfaceRaProfile => (
             "Attach an IPv6 Router Advertisement profile.",
-            "The name of an `ra-profile`. The commit is refused when it does not exist, on a loopback, on a port aggregate member, and, on a subinterface, without a `routing-table` on that subinterface. Nothing reads it yet.",
+            "The name of an `ra-profile`. The commit is refused when it does not exist, on a loopback, on a port aggregate member, and, on a subinterface, without a `routing-table` on that subinterface.",
         ),
         Topic::PipeJq => (
             "Filter a show command's JSON output with a jq expression.",
@@ -2639,7 +2642,7 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
         ),
         Topic::LldpMedProfile => (
             "Create or delete an LLDP-MED profile.",
-            "A named set of LLDP-MED (ANSI/TIA-1057) settings: network policies, PoE values and `advertise-always`. An interface attaches one with `lldp-med-profile <name>`. `edit` creates it empty; `delete` removes it, and the commit is refused while an interface still references it. Nothing reads it yet, so attaching one has no effect on traffic.",
+            "A named set of LLDP-MED (ANSI/TIA-1057) settings: network policies, PoE values and `advertise-always`. An interface attaches one with `lldp-med-profile <name>`. `edit` creates it empty; `delete` removes it, and the commit is refused while an interface still references it.",
         ),
         Topic::LldpMedProfileNetworkPolicy => (
             "Add or remove a network policy.",
@@ -2687,7 +2690,7 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
         ),
         Topic::InterfaceLldpMedProfile => (
             "Attach an LLDP-MED profile.",
-            "The name of an `lldp-med-profile`. The commit is refused when it does not exist, and on a loopback. Nothing reads it yet.",
+            "The name of an `lldp-med-profile`. The commit is refused when it does not exist, and on a loopback.",
         ),
         Topic::InterfaceLldpLocation => (
             "Set this port's location.",

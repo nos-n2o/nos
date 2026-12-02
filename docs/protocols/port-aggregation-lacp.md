@@ -178,6 +178,7 @@ REST: `DELETE …/interface/eth1/port-aggregate`, the same for `eth2`, then `DEL
 - A member is enslaved only while it is Up in the last push from `nos-bfdd` (`PushBfdMembers`); enslavement is `lacp_ok && bfd_ok`, so it also needs the LACP rule for a `lacp` aggregate and applies to `xor` ones alike.
 - No push yet counts as not Up: a member of an aggregate with `bfd` stays out of the bond until its session is Up (fail closed, like LACP).
 - A push is applied at once and survives unrelated config changes.
+- On a `lacp` aggregate a member has a BFD session only while `nos-lacpd` lists it as Distributing or Standby (RFC 7130 section 3). The set is taken before the `min-links` gate. A partner that stops sending LACPDUs (`passive` on both ends, say) drops the member from the set, and its session stops with an AdminDown. Details and log lines: [BFD profiles](bfd.md#micro-bfd-on-a-port-aggregate-rfc-7130).
 - The commit is refused when `bfd` names no `bfd-profile`, has no `bfd-peer`, or the untagged subinterface has no address of the peer's family (the session source). `bfd` on an aggregate without members is accepted.
 - Set with `set port-aggregate bond-lacp bfd fast` and `set port-aggregate bond-lacp bfd-peer 10.0.0.2`. The sessions are `nos-bfdd`'s micro-BFD member sessions: see [BFD profiles](bfd.md#micro-bfd-on-a-port-aggregate-rfc-7130).
 
@@ -217,7 +218,7 @@ Every REST path starts with `/v1/transactions/{tx}/`. The relative CLI form is w
 | lacp-system-priority | `set port-aggregate <pa> lacp-system-priority <n>` / `set lacp-system-priority <n>`; `delete … lacp-system-priority` | `port-aggregate/<pa>/lacp-system-priority` | 0-65535; default 32768 | | the Actor System Priority advertised to the partner; a change restarts every member's LACP; `lacp` mode only | `show lacp` (`system priority`) |
 | max-links | `set port-aggregate <pa> max-links <n>` / `set max-links <n>` | `port-aggregate/<pa>/max-links` | 1-65535, >= `min-links`; unset = no cap | | caps the `distributing` members, the rest are `standby`; `lacp` mode only | `show lacp detail` (`max-links`) |
 | min-links | `set port-aggregate <pa> min-links <n>` / `set min-links <n>` | `port-aggregate/<pa>/min-links` | 0-65535; default 1 | | the bond carries traffic only with at least this many `distributing` members; applies live; `lacp` mode only | `show lacp` (`min-links`) |
-| bfd | `set port-aggregate <pa> bfd <profile>` / `set bfd <profile>`; `delete … bfd` | `port-aggregate/<pa>/bfd` | a `bfd-profile` name; default unset | the profile exists; needs `bfd-peer` and a same-family address on the untagged subinterface | a member is enslaved only while its micro-BFD session is Up | `show config` |
+| bfd | `set port-aggregate <pa> bfd <profile>` / `set bfd <profile>`; `delete … bfd` | `port-aggregate/<pa>/bfd` | a `bfd-profile` name; default unset | the profile exists; needs `bfd-peer` and a same-family address on the untagged subinterface | a member is enslaved only while its micro-BFD session is Up; on a `lacp` aggregate a session exists only while LACP lists the member Distributing or Standby | `show config` |
 | bfd-peer | `set port-aggregate <pa> bfd-peer <ip>` / `set bfd-peer <ip>`; `delete … bfd-peer` | `port-aggregate/<pa>/bfd-peer` | IPv4 or IPv6 address; default unset | | the address the micro-BFD sessions are sent to; ignored without `bfd` | `show config` |
 | esi | `set port-aggregate <pa> esi <esi>` / `set esi <esi>`; `delete … esi` | `port-aggregate/<pa>/esi` | 10 hex bytes; default unset | not all zero; unique among aggregates | EVPN Ethernet Segment, see EVPN | `show bgp evpn` |
 | esi-auto | `set port-aggregate <pa> esi-auto`; `delete … esi-auto` | `port-aggregate/<pa>/esi-auto`, body `true` | boolean; default off | not with `esi`; needs `lacp` mode and a switching profile | `nos-lacpd` derives a Type-1 ESI (`01` + partner system id + partner key + `00`) from the LACP partner, so two PEs facing one CE agree with no configured value; kept 30 s after the partner is lost, then withdrawn; `nos-fdbd` does not use it yet (#1546) | `show port-aggregate <pa>` (`Derived-ESI`), `lacp derived esi` in `show log` |
@@ -252,3 +253,8 @@ Every REST path starts with `/v1/transactions/{tx}/`. The relative CLI form is w
 | lacp-fallback-timeout | `set interface <if> lacp fallback-timeout <s>`; `delete … lacp fallback-timeout` | `interface/<if>/lacp-fallback-timeout` | 1-3600; default 30 | rejected at commit outside the range | seconds without a LACPDU before fallback activates; ignored without `lacp fallback` | |
 
 Implementation notes for developers are in [`docs/internals/lacp.md`](../internals/lacp.md) and [`docs/internals/interface.md`](../internals/interface.md).
+
+## Troubleshooting
+
+- First commands for a LACP problem, and how to read the daemon's log: [Operations runbook](../operations.md#symptoms-and-first-commands).
+- A daemon that restarts in a loop: [Operations runbook](../operations.md#a-daemon-restarts-in-a-loop).
