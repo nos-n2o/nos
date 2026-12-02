@@ -43,6 +43,7 @@ fn rpeer() -> ResolvedPeer {
         connect_retry_time: Duration::from_secs(120),
         mrai: Duration::ZERO,
         route_refresh_stale_time: Duration::ZERO,
+        send_hold_time: None,
         damping: None,
         max_hops: None,
         auth: None,
@@ -81,6 +82,7 @@ fn pctx(rp: &ResolvedPeer) -> PeerContext {
         keepalive_override: rp.keepalive_interval,
         mrai: rp.mrai,
         route_refresh_stale_time: rp.route_refresh_stale_time,
+        send_hold_time: rp.send_hold_time,
         damping: rp.damping,
         next_hop: rp.next_hop,
         address_families: rp.address_families.clone(),
@@ -1057,16 +1059,13 @@ async fn enhanced_refresh_markers_arm_and_cancel_the_stale_timer() {
     assert_eq!(c.stale.stale_until.len(), 0);
 }
 
-async fn script_pair() -> (
-    FramedWrite<OwnedWriteHalf, BgpCodec>,
-    FramedRead<OwnedReadHalf, BgpCodec>,
-) {
+async fn script_pair() -> (SessionWriter, FramedRead<OwnedReadHalf, BgpCodec>) {
     let (local, peer) = loopback_pair().await;
     let (_, w) = local.into_split();
     let (r, _w) = peer.into_split();
     // The peer's write half is dropped on purpose: only reads are checked.
     (
-        FramedWrite::new(w, BgpCodec::default()),
+        SessionWriter::new(w),
         FramedRead::new(r, BgpCodec::default()),
     )
 }
@@ -1786,4 +1785,75 @@ async fn a_failing_socket_ends_the_session_as_a_tcp_error() {
         matches!(outcome, FsmOutcome::TcpError | FsmOutcome::PeerClosed),
         "{outcome:?}"
     );
+}
+
+#[test]
+fn send_hold_time_defaults_and_overrides() {
+    let s = Duration::from_secs;
+    // RFC 9687 §6: the greater of 8 minutes and twice the negotiated hold time.
+    assert_eq!(send_hold_time(None, 90), Some(s(480)));
+    assert_eq!(send_hold_time(None, 300), Some(s(600)));
+    assert_eq!(send_hold_time(Some(120), 90), Some(s(120)));
+    // Off: negotiated hold 0, or configured 0.
+    assert_eq!(send_hold_time(None, 0), None);
+    assert_eq!(send_hold_time(Some(120), 0), None);
+    assert_eq!(send_hold_time(Some(0), 90), None);
+}
+
+/// A peer that holds the connection open but never reads: the send blocks
+/// once the socket buffers are full, and the send hold time ends it with
+/// the writer marked expired instead of waiting forever (RFC 9687).
+#[tokio::test]
+async fn blocked_send_trips_the_send_hold_timer() {
+    let (mut w, _r) = script_pair().await;
+    w.send_hold = Some(Duration::from_millis(200));
+    let counters = PeerCounters::default();
+    let start = std::time::Instant::now();
+    let mut err = None;
+    for _ in 0..50_000_000u32 {
+        if let Err(e) = send_counted(&counters, &mut w, BgpMessage::Keepalive).await {
+            err = Some(e);
+            break;
+        }
+    }
+    assert!(err.is_some(), "the send never blocked");
+    assert!(w.expired);
+    assert!(start.elapsed() < Duration::from_secs(30));
+    // Every later send fails at once, without another wait.
+    let again = std::time::Instant::now();
+    assert!(send_counted(&counters, &mut w, BgpMessage::Keepalive)
+        .await
+        .is_err());
+    assert!(again.elapsed() < Duration::from_millis(100));
+    // The best-effort NOTIFICATION never waits.
+    send_hold_expired("192.0.2.1".parse().unwrap(), &mut w);
+}
+
+/// A peer that reads steadily, only slowly, is never dropped.
+#[tokio::test]
+async fn slow_reader_is_not_dropped() {
+    let (mut w, mut r) = script_pair().await;
+    w.send_hold = Some(Duration::from_secs(5));
+    let reader = tokio::spawn(async move {
+        let mut n = 0u32;
+        while r.next().await.is_some() {
+            n += 1;
+            if n.is_multiple_of(20_000) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            if n >= 400_000 {
+                break;
+            }
+        }
+        n
+    });
+    let counters = PeerCounters::default();
+    for _ in 0..400_000 {
+        send_counted(&counters, &mut w, BgpMessage::Keepalive)
+            .await
+            .unwrap();
+    }
+    w.flush().await.unwrap();
+    assert!(!w.expired);
+    assert_eq!(reader.await.unwrap(), 400_000);
 }

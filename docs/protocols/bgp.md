@@ -174,6 +174,7 @@ Three timers are set per peer-group:
 - `hold-time` (default 90 seconds) is the hold time this router proposes in its OPEN. The session uses the lower of the two sides' values. `0` turns off both the hold timer and keepalives; otherwise the minimum is 3.
 - A peer that offers hold time 0 is refused (NOTIFICATION OPEN / Unacceptable Hold Time, RFC 4271 §6.2) unless this peer-group's `hold-time` is `0` too.
 - `keepalive-interval` (default: a third of the negotiated hold time) must be lower than `hold-time` when both are set.
+- `send-hold-time` (RFC 9687) closes an Established session whose sends stay blocked that many seconds: a peer that keeps the TCP connection open but stops reading. Default: the greater of 480 seconds and twice the negotiated hold time; `0` turns it off (it is also off when the negotiated hold time is `0`). A non-zero value must be greater than `hold-time`. On expiry `nos-bgpd` logs `send hold timer expired` at error level with `code=8`, tries one non-blocking NOTIFICATION (code 8, subcode 0), drops the connection and counts the reset as a hard disconnect (`show bgp neighbor` shows the last reset reason `send-hold-timer-expired`).
 - `connect-retry-time` (default 120 seconds) is how long NOS waits between two attempts to connect to a peer.
 
 ```

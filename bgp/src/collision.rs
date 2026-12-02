@@ -772,6 +772,7 @@ mod tests {
             connect_retry_time: std::time::Duration::from_secs(120),
             mrai: std::time::Duration::ZERO,
             route_refresh_stale_time: std::time::Duration::ZERO,
+            send_hold_time: None,
             damping: None,
             max_hops: None,
             auth: None,

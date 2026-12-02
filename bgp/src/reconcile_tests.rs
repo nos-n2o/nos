@@ -283,6 +283,7 @@ fn resolved_peer(addr: &str, shutdown: bool) -> ResolvedPeer {
         connect_retry_time: Duration::from_secs(1),
         mrai: Duration::ZERO,
         route_refresh_stale_time: Duration::ZERO,
+        send_hold_time: None,
         damping: None,
         max_hops: None,
         auth: None,

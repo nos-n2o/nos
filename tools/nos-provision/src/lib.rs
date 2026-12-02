@@ -658,6 +658,15 @@ pub struct Args {
     #[arg(long)]
     pub route_refresh_stale_time: Option<u16>,
 
+    /// If set, sets `--peer-group`'s RFC 9687 send hold time in seconds
+    /// (`BgpPeerGroupOp::SetSendHoldTime`); must exceed the hold time.
+    #[arg(long)]
+    pub send_hold_time: Option<u16>,
+
+    /// Clears `--peer-group`'s send hold time back to the RFC 9687 default.
+    #[arg(long, conflicts_with = "send_hold_time")]
+    pub no_send_hold_time: bool,
+
     /// If any is set, enables `--peer-group`'s RFC 2439 flap damping
     /// (`BgpPeerGroupOp::SetDamping`); the ones left out keep RFC 7196's defaults.
     #[arg(long)]
@@ -4232,6 +4241,19 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
         ));
     }
 
+    if let Some(seconds) = args.send_hold_time {
+        ops.push(ConfigOp::BgpPeerGroup(BgpPeerGroupOp::SetSendHoldTime {
+            instance: args.bgp_instance.clone(),
+            name: args.peer_group.clone(),
+            seconds,
+        }));
+    } else if args.no_send_hold_time {
+        ops.push(ConfigOp::BgpPeerGroup(BgpPeerGroupOp::ClearSendHoldTime {
+            instance: args.bgp_instance.clone(),
+            name: args.peer_group.clone(),
+        }));
+    }
+
     if let Some(max_hops) = args.max_hops {
         ops.push(ConfigOp::BgpPeerGroup(BgpPeerGroupOp::SetMaxHops {
             instance: args.bgp_instance.clone(),
@@ -6684,6 +6706,8 @@ mod tests {
             "30",
             "--route-refresh-stale-time",
             "5",
+            "--send-hold-time",
+            "700",
             "--max-hops",
             "1",
             "--shutdown-peer-group",

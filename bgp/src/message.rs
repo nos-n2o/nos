@@ -204,6 +204,8 @@ pub enum ErrorCode {
     Cease = 6,
     /// RFC 7313 §5.
     RouteRefresh = 7,
+    /// RFC 9687 §4.3 Send Hold Timer Expired.
+    SendHoldTimerExpired = 8,
 }
 
 /// RFC 7313 §5 ROUTE-REFRESH Message Error subcodes.

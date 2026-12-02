@@ -139,6 +139,7 @@ mod tests {
             add_path_send_count: None,
             role: None,
             strict_mode: false,
+            send_hold_time: None,
         }
     }
 

@@ -899,6 +899,8 @@ InterfaceL3Urpf,
     BfdProfileDemand,
     /// `PortAggregate.esi_auto`
     PortAggregateEsiAuto,
+    /// `BgpPeerGroup.send_hold_time`
+    BgpPeerGroupSendHoldTime,
 }
 
 /// What an operation does, authored by `nos-config` and served to any client
