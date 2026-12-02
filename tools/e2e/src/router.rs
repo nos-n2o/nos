@@ -151,6 +151,78 @@ impl Id {
 /// and so every "session (re-)established" wait — fast.
 const CONNECT_RETRY_SECS: &str = "3";
 
+/// Hello and dead interval the harness gives every OSPF/OSPFv3 profile and
+/// virtual link it creates without a timer (#1751): adjacencies form in a few
+/// seconds instead of waiting out the product's 10/40 defaults.
+fn fill_ospf_timers(config: &mut Config, known: &OspfKeys) {
+    macro_rules! fill {
+        ($t:expr) => {
+            if $t.hello_interval.is_none() && $t.dead_interval.is_none() {
+                $t.hello_interval = Some(OSPF_HELLO_SECS);
+                $t.dead_interval = Some(OSPF_DEAD_SECS);
+            }
+        };
+    }
+    for i in &mut config.ospf_instances {
+        for a in &mut i.areas {
+            for p in &mut a.profiles {
+                if !known
+                    .v2
+                    .contains(&(i.name.clone(), a.area_id.to_string(), p.name.clone()))
+                {
+                    fill!(p);
+                }
+            }
+            for v in &mut a.virtual_links {
+                fill!(v);
+            }
+        }
+    }
+    for i in &mut config.ospfv3_instances {
+        for a in &mut i.areas {
+            for p in &mut a.profiles {
+                if !known
+                    .v3
+                    .contains(&(i.name.clone(), a.area_id.to_string(), p.name.clone()))
+                {
+                    fill!(p);
+                }
+            }
+            for v in &mut a.virtual_links {
+                fill!(v);
+            }
+        }
+    }
+}
+
+/// `(instance, area, profile)` of every profile a config already has.
+#[derive(Default)]
+struct OspfKeys {
+    v2: std::collections::HashSet<(String, String, String)>,
+    v3: std::collections::HashSet<(String, String, String)>,
+}
+
+impl OspfKeys {
+    fn of(config: &Config) -> Self {
+        let mut k = Self::default();
+        for i in &config.ospf_instances {
+            for a in &i.areas {
+                for p in &a.profiles {
+                    k.v2.insert((i.name.clone(), a.area_id.to_string(), p.name.clone()));
+                }
+            }
+        }
+        for i in &config.ospfv3_instances {
+            for a in &i.areas {
+                for p in &a.profiles {
+                    k.v3.insert((i.name.clone(), a.area_id.to_string(), p.name.clone()));
+                }
+            }
+        }
+        k
+    }
+}
+
 fn with_fast_retry(flags: &mut Vec<String>) {
     flags.extend(strings(&["--connect-retry-time", CONNECT_RETRY_SECS]));
 }
@@ -259,6 +331,7 @@ impl Router {
                 .map_err(|e| anyhow::anyhow!("seeding {}: {e}", id.name))?;
         }
         apply_bfd(&args, &mut config);
+        fill_ospf_timers(&mut config, &OspfKeys::default());
         let yaml = serde_norway::to_string(&config)?;
 
         // A big log buffer, so the backlog re-read after a reconnect is complete.
@@ -611,7 +684,9 @@ impl Router {
         let snapshot: serde_json::Value = serde_json::from_str(&opened)?;
         let mut config: Config = serde_json::from_value(snapshot["config"].clone())
             .context("decoding the transaction's config")?;
+        let known = OspfKeys::of(&config);
         f(&mut config)?;
+        fill_ospf_timers(&mut config, &known);
         // A config that fits goes back in one PUT; a huge one (tens of
         // thousands of static routes) as whole-subsection PUTs (#754).
         let mut puts = Vec::new();
@@ -1101,6 +1176,110 @@ mod tests {
         };
         let len = serde_json::to_string(&instance).unwrap().len();
         assert!(len <= PUT_LIMIT, "{len}");
+    }
+
+    /// `Config` is large: debug builds overflow the 2 MiB test stack.
+    fn big_stack(f: impl FnOnce() + Send + 'static) {
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(f)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    fn config_of(flags: &[&str]) -> Config {
+        let mut all = A.base_flags();
+        all.extend(strings(flags));
+        let args = parse(&all).unwrap();
+        let mut c = Config::default();
+        for op in build_ops(&args).unwrap() {
+            op.apply(&mut c).unwrap();
+        }
+        c
+    }
+
+    const PROFILE: [&str; 8] = [
+        "--ospf-instance",
+        "i",
+        "--ospf-router-id",
+        "1.1.1.1",
+        "--ospf-area",
+        "0.0.0.0",
+        "--ospf-profile",
+        "p",
+    ];
+
+    /// #1751: a new profile gets 1/10, an explicit value is kept, an existing
+    /// profile is never changed.
+    #[test]
+    fn a_new_ospf_profile_is_filled_once() {
+        big_stack(|| {
+            let mut c = config_of(&PROFILE);
+            fill_ospf_timers(&mut c, &OspfKeys::default());
+            let p = &c.ospf_instances[0].areas[0].profiles[0];
+            assert_eq!((p.hello_interval, p.dead_interval), (Some(1), Some(10)));
+            // Known profile, back to the defaults: left alone.
+            c.ospf_instances[0].areas[0].profiles[0].hello_interval = None;
+            c.ospf_instances[0].areas[0].profiles[0].dead_interval = None;
+            let known = OspfKeys::of(&c);
+            fill_ospf_timers(&mut c, &known);
+            assert_eq!(
+                c.ospf_instances[0].areas[0].profiles[0].hello_interval,
+                None
+            );
+            // One explicit timer: kept, the other is not filled.
+            let mut flags = PROFILE.to_vec();
+            flags.extend(["--ospf-profile-hello-interval", "5"]);
+            let mut c = config_of(&flags);
+            fill_ospf_timers(&mut c, &OspfKeys::default());
+            let p = &c.ospf_instances[0].areas[0].profiles[0];
+            assert_eq!((p.hello_interval, p.dead_interval), (Some(5), None));
+        });
+    }
+
+    #[test]
+    fn a_virtual_link_is_filled_again_after_a_reset() {
+        big_stack(|| {
+            let mut c = config_of(&PROFILE);
+            let link = nos_proto::OspfVirtualLink {
+                router_id: "2.2.2.2".parse().unwrap(),
+                hello_interval: None,
+                dead_interval: None,
+                auth: None,
+            };
+            c.ospf_instances[0].areas[0].virtual_links = vec![link.clone()];
+            let known = OspfKeys::of(&c);
+            fill_ospf_timers(&mut c, &known);
+            let v = &c.ospf_instances[0].areas[0].virtual_links[0];
+            assert_eq!((v.hello_interval, v.dead_interval), (Some(1), Some(10)));
+            // A second `SetVirtualLink` resets the timers: filled again.
+            c.ospf_instances[0].areas[0].virtual_links = vec![link];
+            fill_ospf_timers(&mut c, &known);
+            assert_eq!(
+                c.ospf_instances[0].areas[0].virtual_links[0].dead_interval,
+                Some(10)
+            );
+        });
+    }
+
+    #[test]
+    fn a_new_ospfv3_profile_is_filled() {
+        big_stack(|| {
+            let mut c = config_of(&[
+                "--ospfv3-instance",
+                "i",
+                "--ospfv3-router-id",
+                "1.1.1.1",
+                "--ospfv3-area",
+                "0.0.0.0",
+                "--ospfv3-profile",
+                "p",
+            ]);
+            fill_ospf_timers(&mut c, &OspfKeys::default());
+            let p = &c.ospfv3_instances[0].areas[0].profiles[0];
+            assert_eq!((p.hello_interval, p.dead_interval), (Some(1), Some(10)));
+        });
     }
 
     /// The seed a router boots from: parses, builds, applies, pins REST on

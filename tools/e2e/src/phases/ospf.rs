@@ -47,6 +47,29 @@ fn with_mtu(mut f: Vec<String>) -> Vec<String> {
     f
 }
 
+/// Both timers of the OSPF profile (#1751): `--ospf-profile-hello-interval`
+/// alone would keep the dead interval below or at it, which the commit refuses.
+fn timers(mut f: Vec<String>, hello: u16, dead: u16) -> Vec<String> {
+    f.extend(strings(&[
+        "--ospf-profile-hello-interval",
+        &hello.to_string(),
+        "--ospf-profile-dead-interval",
+        &dead.to_string(),
+    ]));
+    f
+}
+
+/// `timers` for the OSPFv3 profile.
+fn timers3(mut f: Vec<String>, hello: u16, dead: u16) -> Vec<String> {
+    f.extend(strings(&[
+        "--ospfv3-profile-hello-interval",
+        &hello.to_string(),
+        "--ospfv3-profile-dead-interval",
+        &dead.to_string(),
+    ]));
+    f
+}
+
 /// A static route redistributed into OSPF — makes this router a real ASBR.
 /// (Overwrites rt1's single `redistribute` rule: that is why `asbr` runs
 /// after every bgp-redistribution-dependent phase.)
@@ -209,7 +232,7 @@ async fn topology_settled(routers: &[&Router]) -> anyhow::Result<()> {
 
 /// #1437: the operator columns of `GET /v1/<proto>/neighbors` for the row of
 /// `peer` on `link`: its address (`addr` exact, or just present when `None`),
-/// `Full`, uptime, dead-in within the 40s dead interval and the DR/BDR role.
+/// `Full`, uptime, dead-in within the dead interval and the DR/BDR role.
 /// Polled: the snapshot may predate the Full transition by a moment.
 async fn assert_neighbor_fields(
     r: &Router,
@@ -236,7 +259,9 @@ async fn assert_neighbor_fields(
                     .as_str()
                     .is_some_and(|a| addr.is_none_or(|w| a == w))
                 && n["uptime_secs"].is_u64()
-                && n["dead_in_secs"].as_u64().is_some_and(|d| d <= 40)
+                && n["dead_in_secs"]
+                    .as_u64()
+                    .is_some_and(|d| d <= u64::from(OSPF_DEAD_SECS))
                 && n["role"] == role;
             if ok {
                 return Ok(());
@@ -273,8 +298,8 @@ async fn assert_interface_row(r: &Router, proto: &str, link: &str) -> anyhow::Re
             };
             if i["network_type"] == "PointToPoint"
                 && i["state"] == "PointToPoint"
-                && i["hello_interval"] == 10
-                && i["dead_interval"] == 40
+                && i["hello_interval"] == OSPF_HELLO_SECS
+                && i["dead_interval"] == OSPF_DEAD_SECS
                 && i["retransmit_interval"] == 5
                 && i["cost"].as_u64().is_some_and(|c| c >= 1)
                 && i["neighbor_count"] == 1
@@ -301,17 +326,14 @@ pub async fn ospf_phase(w: &mut World) -> anyhow::Result<()> {
     // hello-interval must be dropped before the neighbor even reaches Init,
     // not accepted into the FSM (where a real mismatch would just flap the
     // adjacency at whichever dead interval is shorter).
-    let hello_interval = |mut f: Vec<String>, secs: u16| {
-        f.extend(strings(&[
-            "--ospf-profile-hello-interval",
-            &secs.to_string(),
-        ]));
-        f
-    };
+    // (The dead interval stays above the hello interval, so the commit passes.)
     a.provision_flags(&with_base(A, ospf(OSPF_ROUTER_ID)))
         .await?;
-    b.provision_flags(&with_base(B, hello_interval(ospf(OSPF_ROUTER_ID_B), 5)))
-        .await?;
+    b.provision_flags(&with_base(
+        B,
+        timers(ospf(OSPF_ROUTER_ID_B), 5, OSPF_DEAD_SECS),
+    ))
+    .await?;
     a.wait("dropping ospf hello with mismatched hello-interval")
         .await?;
     // #1211: nos-ospfd keeps CAP_NET_RAW through the sandbox trampoline.
@@ -319,13 +341,16 @@ pub async fn ospf_phase(w: &mut World) -> anyhow::Result<()> {
     log("confirming the mismatched-hello-interval neighbor never reaches init");
     a.assert_quiet(&init_b, init0, 8).await?;
 
-    // Restore explicitly to router-a's own default (10s, `HELLO_INTERVAL_DEFAULT`)
+    // Restore explicitly to router-a's own timers (the harness default, #1751)
     // rather than just re-provisioning `ospf(...)` with no override — a
     // transaction is built onto the *current* running config, so omitting
     // the flag would leave the mismatched value from above still set.
     log("restoring router-b's matching hello-interval");
-    b.provision_flags(&with_base(B, hello_interval(ospf(OSPF_ROUTER_ID_B), 10)))
-        .await?;
+    b.provision_flags(&with_base(
+        B,
+        timers(ospf(OSPF_ROUTER_ID_B), OSPF_HELLO_SECS, OSPF_DEAD_SECS),
+    ))
+    .await?;
 
     // nos-watchdogd really spawned a nos-ospfd for the new OspfInstance, and
     // it resolved its own instance/area/profile over IPC to nos-configd.
@@ -1553,8 +1578,7 @@ pub async fn abr(w: &mut World) -> anyhow::Result<()> {
     let (down0, up0) = (b.count(abr_down), b.count(abr_up));
     let flushed3 = b.count("ospf lsa prematurely aged.*lsa_type=3");
     let originated3 = b.count("ospf lsa originated.*lsa_type=3");
-    let mut broken = ospf_instance_only(OSPF_ROUTER_ID_B);
-    broken.extend(strings(&["--ospf-profile-hello-interval", "5"]));
+    let broken = timers(ospf_instance_only(OSPF_ROUTER_ID_B), 5, OSPF_DEAD_SECS);
     log("breaking the backbone adjacency on router-b: no longer an ABR");
     b.provision_flags(&with_base(B, broken)).await?;
     b.wait_new(abr_down, down0, 90).await?;
@@ -1563,8 +1587,11 @@ pub async fn abr(w: &mut World) -> anyhow::Result<()> {
     b.wait_new("ospf lsa prematurely aged.*lsa_type=3", flushed3, 30)
         .await?;
     log("restoring the backbone adjacency: an ABR again");
-    let mut fixed = ospf_instance_only(OSPF_ROUTER_ID_B);
-    fixed.extend(strings(&["--ospf-profile-hello-interval", "10"]));
+    let fixed = timers(
+        ospf_instance_only(OSPF_ROUTER_ID_B),
+        OSPF_HELLO_SECS,
+        OSPF_DEAD_SECS,
+    );
     b.provision_flags(&with_base(B, fixed)).await?;
     b.wait_new(abr_up, up0, 90).await?;
     b.wait_new("ospf lsa originated.*lsa_type=3", originated3, 30)
@@ -2328,10 +2355,18 @@ pub async fn ospf_aging(w: &mut World) -> anyhow::Result<()> {
     let mult = format!("--ospfd-arg=--lsa-age-multiplier={OSPF_AGE_MULTIPLIER}");
     w.up(&[&mult]).await?;
     let (a, b) = (w.a()?, w.b()?);
-    a.provision_flags(&with_base(A, ospf(OSPF_ROUTER_ID)))
-        .await?;
-    b.provision_flags(&with_base(B, ospf(OSPF_ROUTER_ID_B)))
-        .await?;
+    // Dead 40: the SIGSTOP/SIGTERM steps below keep a daemon silent for a
+    // while (#1751: the harness default would be 10).
+    a.provision_flags(&with_base(
+        A,
+        timers(ospf(OSPF_ROUTER_ID), OSPF_HELLO_SECS, 40),
+    ))
+    .await?;
+    b.provision_flags(&with_base(
+        B,
+        timers(ospf(OSPF_ROUTER_ID_B), OSPF_HELLO_SECS, 40),
+    ))
+    .await?;
     both_full_p2p(a, b).await?;
 
     // router-a's Router-LSA content never changes here, so a bumped sequence
@@ -3328,7 +3363,7 @@ pub async fn ospf_dr_frr(w: &mut World) -> anyhow::Result<()> {
         .await;
     let conf = format!(
         "frr defaults traditional\nhostname router-f\n!\n\
-         interface eth0.{OSPF_BROADCAST_TAG}\n ip ospf area {OSPF_AREA}\n ip ospf priority 0\nexit\n!\n\
+         interface eth0.{OSPF_BROADCAST_TAG}\n ip ospf area {OSPF_AREA}\n ip ospf priority 0\n ip ospf hello-interval {OSPF_HELLO_SECS}\n ip ospf dead-interval {OSPF_DEAD_SECS}\nexit\n!\n\
          router ospf\n ospf router-id {OSPF_ROUTER_ID_F}\nexit\n"
     );
     let setup = format!(
@@ -3351,7 +3386,7 @@ pub async fn ospf_dr_frr(w: &mut World) -> anyhow::Result<()> {
 
     let link = format!("link=broadcast-domain:{BD}");
     let full = format!("ospf neighbor reached full {link} neighbor={OSPF_ROUTER_ID_F}");
-    // FRR cold-starts and a broadcast interface waits RouterDeadInterval (40s)
+    // FRR cold-starts and a broadcast interface waits RouterDeadInterval (10s since #1751)
     // before DR election: 120s, not the default 60s (#1468).
     let waited = async {
         b.wait_new(
@@ -3446,7 +3481,7 @@ pub async fn ospf_opaque(w: &mut World) -> anyhow::Result<()> {
     // here (in `ospf_read`, and with `router-info as` in type-11 origination).
     let conf = format!(
         "frr defaults traditional\nhostname router-f\n!\n\
-         interface eth0\n ip ospf network point-to-point\n ip ospf area {OSPF_AREA}\nexit\n!\n\
+         interface eth0\n ip ospf network point-to-point\n ip ospf area {OSPF_AREA}\n ip ospf hello-interval {OSPF_HELLO_SECS}\n ip ospf dead-interval {OSPF_DEAD_SECS}\nexit\n!\n\
          router ospf\n ospf router-id {OSPF_ROUTER_ID_F}\n capability opaque\n \
          router-info as\n segment-routing on\n \
          graceful-restart grace-period 120\nexit\n"
@@ -4777,12 +4812,14 @@ pub async fn ospfv3_phase(w: &mut World) -> anyhow::Result<()> {
     // RFC 5340 §4.2.2.1 (#650): a Hello with a mismatched hello-interval is
     // dropped before the neighbor reaches Init.
     let hello_interval = |secs: u16| {
-        let mut f = ospfv3(OSPFV3_ADDRESS_B, OSPFV3_ROUTER_ID_B);
-        f.extend(strings(&[
-            "--ospfv3-profile-hello-interval",
-            &secs.to_string(),
-        ]));
-        with_base(B, f)
+        with_base(
+            B,
+            timers3(
+                ospfv3(OSPFV3_ADDRESS_B, OSPFV3_ROUTER_ID_B),
+                secs,
+                OSPF_DEAD_SECS,
+            ),
+        )
     };
     let init_b =
         format!("ospfv3 neighbor state changed to init link=eth0.0 neighbor={OSPFV3_ROUTER_ID_B}");
@@ -4794,9 +4831,9 @@ pub async fn ospfv3_phase(w: &mut World) -> anyhow::Result<()> {
         .await?;
     log("confirming the mismatched-hello-interval ospfv3 neighbor never reaches init");
     a.assert_quiet(&init_b, init0, 8).await?;
-    // Restore explicitly to the default (10s): a transaction builds on running config.
+    // Restore explicitly to the harness default: a transaction builds on running config.
     log("restoring router-b's matching ospfv3 hello-interval");
-    b.provision_flags(&hello_interval(10)).await?;
+    b.provision_flags(&hello_interval(OSPF_HELLO_SECS)).await?;
 
     a.wait(&format!(
         "ospfv3 instance config resolved instance={OSPFV3_INSTANCE}"
@@ -6553,6 +6590,50 @@ async fn ospfv3_nssa_run(w: &mut World) -> anyhow::Result<()> {
 /// router-a's loopback route (learned in `ospfv3`) installed through the whole
 /// restart, then resynchronize with the restarted process.
 pub async fn ospfv3_graceful_restart(w: &mut World) -> anyhow::Result<()> {
+    // #1751: the SIGKILL restart below needs a live neighbor for about 4 s
+    // (backoff 1, 2, 4 s), which dead 10 does not leave: run at dead 40 and
+    // restore the harness default after, also when it fails.
+    ospfv3_dead(w, 40).await?;
+    let result = ospfv3_graceful_restart_run(w).await;
+    let restore = ospfv3_dead(w, OSPF_DEAD_SECS).await;
+    result?;
+    restore
+}
+
+/// Sets the OSPFv3 dead interval on router-a and router-b (hello stays at the
+/// harness default) and waits for the restarted adjacency, both ways.
+async fn ospfv3_dead(w: &World, dead: u16) -> anyhow::Result<()> {
+    let (a, b) = (w.a()?, w.b()?);
+    let full_on_b = format!("ospfv3 neighbor reached full link=eth0.0 neighbor={OSPFV3_ROUTER_ID}");
+    let full_on_a =
+        format!("ospfv3 neighbor reached full link=eth0.0 neighbor={OSPFV3_ROUTER_ID_B}");
+    let (b0, a0) = (
+        b.count_fresh(&full_on_b).await,
+        a.count_fresh(&full_on_a).await,
+    );
+    a.provision_flags(&with_base(
+        A,
+        timers3(
+            ospfv3(OSPFV3_ADDRESS_A, OSPFV3_ROUTER_ID),
+            OSPF_HELLO_SECS,
+            dead,
+        ),
+    ))
+    .await?;
+    b.provision_flags(&with_base(
+        B,
+        timers3(
+            ospfv3(OSPFV3_ADDRESS_B, OSPFV3_ROUTER_ID_B),
+            OSPF_HELLO_SECS,
+            dead,
+        ),
+    ))
+    .await?;
+    b.wait_new(&full_on_b, b0, 60).await?;
+    a.wait_new(&full_on_a, a0, 60).await
+}
+
+async fn ospfv3_graceful_restart_run(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let full_on_b = format!("ospfv3 neighbor reached full link=eth0.0 neighbor={OSPFV3_ROUTER_ID}");
     let full_on_a =
@@ -8339,10 +8420,91 @@ async fn bfd_scenario(w: &mut World, s: BfdScenario) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// #1751: sets the lab's hello/dead timers (router-c too when it exists, for
+/// the bridge) and waits until the adjacencies, the bridge election and the
+/// topology have settled again, so the BFD scenario's baselines come after
+/// the restart lines. BFD needs a dead interval far above its own detection
+/// time (`bfd fast` is 100 ms x 3): the harness default 1/10 is too close.
+async fn bfd_lab_timers(w: &World, v6: bool, hello: u16, dead: u16) -> anyhow::Result<()> {
+    let (a, b) = (w.a()?, w.b()?);
+    let c = w.c().ok();
+    let link = format!("link=broadcast-domain:{BD}");
+    let mut waits: Vec<(&Router, String, u64)> = Vec::new();
+    if v6 {
+        let full = |peer: &str| format!("ospfv3 neighbor reached full link=eth0.0 neighbor={peer}");
+        waits.push((a, full(OSPFV3_ROUTER_ID_B), 60));
+        waits.push((b, full(OSPFV3_ROUTER_ID), 60));
+    } else {
+        waits.push((a, full_p2p(OSPF_ROUTER_ID_B), 90));
+        waits.push((b, full_p2p(OSPF_ROUTER_ID), 90));
+        if let Some(c) = c {
+            let full = |peer: &str| format!("ospf neighbor reached full {link} neighbor={peer}");
+            waits.push((a, full(OSPF_ROUTER_ID_B), 90));
+            waits.push((a, full(OSPF_ROUTER_ID_C), 90));
+            waits.push((b, full(OSPF_ROUTER_ID), 90));
+            waits.push((b, full(OSPF_ROUTER_ID_C), 90));
+            waits.push((c, full(OSPF_ROUTER_ID), 90));
+            waits.push((c, full(OSPF_ROUTER_ID_B), 90));
+            // The bridge waits one dead interval before it elects (40 s here).
+            waits.push((b, format!("ospf interface became dr {link}"), 90));
+            waits.push((a, format!("ospf interface became backup {link}"), 90));
+            waits.push((c, format!("ospf interface became dr-other {link}"), 90));
+        }
+    }
+    let mut bases = Vec::new();
+    for (r, pat, _) in &waits {
+        bases.push(r.count_fresh(pat).await);
+    }
+    if v6 {
+        a.provision_flags(&with_base(
+            A,
+            timers3(ospfv3(OSPFV3_ADDRESS_A, OSPFV3_ROUTER_ID), hello, dead),
+        ))
+        .await?;
+        b.provision_flags(&with_base(
+            B,
+            timers3(ospfv3(OSPFV3_ADDRESS_B, OSPFV3_ROUTER_ID_B), hello, dead),
+        ))
+        .await?;
+    } else {
+        a.provision_flags(&with_base(A, timers(ospf(OSPF_ROUTER_ID), hello, dead)))
+            .await?;
+        b.provision_flags(&with_base(B, timers(ospf(OSPF_ROUTER_ID_B), hello, dead)))
+            .await?;
+        if let Some(c) = c {
+            c.provision_flags(&with_base(
+                crate::router::C,
+                timers(ospf_instance_only(OSPF_ROUTER_ID_C), hello, dead),
+            ))
+            .await?;
+        }
+    }
+    for ((r, pat, secs), base) in waits.iter().zip(bases) {
+        r.wait_new(pat, base, *secs).await?;
+    }
+    if !v6 {
+        let mut all = vec![a, b];
+        all.extend(c);
+        topology_settled(&all).await?;
+    }
+    Ok(())
+}
+
+/// `scenario` between a switch to 10/40 and the restore to the harness
+/// default (also when it fails: the scenario's error is the one reported).
+async fn with_bfd_timers(w: &mut World, v6: bool, scenario: BfdScenario) -> anyhow::Result<()> {
+    bfd_lab_timers(w, v6, 10, 40).await?;
+    let result = bfd_scenario(w, scenario).await;
+    let restore = bfd_lab_timers(w, v6, OSPF_HELLO_SECS, OSPF_DEAD_SECS).await;
+    result?;
+    restore
+}
+
 /// `ospf-bfd` (#288), on the `ospf` lab.
 pub async fn ospf_bfd(w: &mut World) -> anyhow::Result<()> {
-    bfd_scenario(
+    with_bfd_timers(
         w,
+        false,
         BfdScenario {
             daemon: "ospf",
             on: "--ospf-bfd",
@@ -8367,8 +8529,9 @@ pub async fn ospf_bfd(w: &mut World) -> anyhow::Result<()> {
 /// `ospfv3-bfd` (#288), on the `ospfv3` lab: sessions between link-local
 /// addresses, scoped by `eth0.0`.
 pub async fn ospfv3_bfd(w: &mut World) -> anyhow::Result<()> {
-    bfd_scenario(
+    with_bfd_timers(
         w,
+        true,
         BfdScenario {
             daemon: "ospfv3",
             on: "--ospfv3-bfd",
@@ -8484,7 +8647,7 @@ async fn forge(w: &World, f: &Forge) -> anyhow::Result<()> {
     let refuted0 = a.count(&refuted);
 
     log(format!(
-        "freezing router-b's {} (must stay << 40s)",
+        "freezing router-b's {} (must stay << the 40s dead interval)",
         f.daemon
     ));
     w.dock.signal_process("router-b", f.daemon, "-STOP").await?;
@@ -8525,8 +8688,9 @@ pub async fn ospf_forged_lsa(w: &mut World) -> anyhow::Result<()> {
         (a, A, OSPF_ROUTER_ID, OSPFV3_ADDRESS_A, OSPFV3_ROUTER_ID),
         (b, B, OSPF_ROUTER_ID_B, OSPFV3_ADDRESS_B, OSPFV3_ROUTER_ID_B),
     ] {
-        let mut f = ospf(rid);
-        f.extend(ospfv3(addr, rid3));
+        // Dead 40: router-b's daemon is frozen for a while (#1751).
+        let mut f = timers(ospf(rid), OSPF_HELLO_SECS, 40);
+        f.extend(timers3(ospfv3(addr, rid3), OSPF_HELLO_SECS, 40));
         r.provision_flags(&with_base(id, f)).await?;
     }
     both_full_p2p(a, b).await?;
