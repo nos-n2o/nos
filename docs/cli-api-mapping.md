@@ -122,7 +122,7 @@ Each `set`/`delete` corresponds to a `PUT`/`DELETE` on the URL of what it change
 $ $C -X PUT -H 'Content-Type: application/json' \
     -d '{"name":"r2","router_id":"9.9.9.9","asn":65009,"peer_groups":[],"peers":[]}' \
     $B/v1/transactions/m2/bgp-instance/r2
-{"asn":65009,"cluster_id":null,"name":"r2","peer_groups":[],"peers":[],"redistribute_policy":null,"router_id":"9.9.9.9","routing_table":null}
+{"asn":65009,"name":"r2","peer_groups":[],"peers":[],"router_id":"9.9.9.9", ...}
 ```
 
 A body with a required field missing is refused straight away:

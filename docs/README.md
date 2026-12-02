@@ -2,7 +2,7 @@
 
 This is the operator's documentation for NOS: how to log in, configure the router and read its state back. You can do all of that from the interactive shell (`nos`) or from the REST API. The two are equivalent: whatever you can configure in one, you can configure in the other, and they share the same transactions.
 
-It is written for network engineers who know BGP, OSPF, VLANs and VRFs, but not NOS. How NOS is built internally is documented in [`CLAUDE.md`](../CLAUDE.md), not here.
+It is written for network engineers who know BGP, OSPF, VLANs and VRFs, but not NOS. How NOS is built internally is documented in [`architecture/`](architecture/README.md), [`internals/`](internals/) and the `*-internals.md` pages under [`protocols/`](protocols/), not here.
 
 ## Start here
 
@@ -39,7 +39,7 @@ Per-protocol guides:
 - [LLDP](protocols/lldp.md)
 - [IPv6 Router Advertisements](protocols/radv.md)
 - [Spanning tree](protocols/stp.md): bridge settings, port profiles, enabling RSTP, choosing the root, `show spanning-tree`, MSTP and Rapid-PVST+
-- [BFD profiles](protocols/bfd.md): the `bfd-profile` section and the `bfd` reference on peer-groups, OSPF/OSPFv3 profiles and static routes (declaration only, no daemon yet)
+- [BFD profiles](protocols/bfd.md): the `bfd-profile` section and the `bfd` reference on peer-groups, OSPF/OSPFv3 profiles and static routes
 - [EVPN/VXLAN, including multi-homing](protocols/evpn-vxlan.md)
 - [System: hostname, users, the REST API and logs](protocols/system.md)
 

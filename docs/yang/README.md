@@ -1,6 +1,6 @@
 # YANG module
 
-`nos-config.yang` is the YANG 1.1 (RFC 7950) module of the config tree, generated from the `nos-proto` schema (#1174, part of #1173). It is the contract the RESTCONF facade (#1173) will serve.
+`nos-config.yang` is the YANG 1.1 (RFC 7950) module of the config tree, generated from the `nos-proto` schema (#1174, part of #1173). It is the contract the RESTCONF facade (#1173) serves: `GET /restconf/yang/nos-config.yang` returns the module, from `nos-restd` (`rest/src/restconf.rs`, [restconf.md](../restconf.md)).
 
 ## How it is built
 
