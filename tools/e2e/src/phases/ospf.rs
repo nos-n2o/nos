@@ -8395,12 +8395,12 @@ async fn bfd_scenario(w: &mut World, s: BfdScenario) -> anyhow::Result<()> {
         Ok(())
     })
     .await?;
-    // #1751: the session must be Up again before router-b signals AdminDown,
-    // or there is nothing to signal. Its "up" line is not a reliable event
-    // here (it can land before any baseline), and `bfd fast` negotiates in
-    // well under a second: a fixed pause.
-    // ponytail: fixed 5 s; poll the session state if BFD gets a REST view.
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    // The session must be Up again before router-b signals AdminDown, or
+    // there is nothing to signal. `nos-bfdd` applies a profile change on its
+    // 10 s reconcile tick, then `bfd fast` negotiates in under a second; the
+    // "up" line is not a reliable event (it can land before any baseline).
+    // ponytail: fixed 12 s; poll the session state if BFD gets a REST view.
+    tokio::time::sleep(Duration::from_secs(12)).await;
 
     // #620, RFC 5882 §3.2: the peer's AdminDown is not a path failure for
     // OSPF either: hello/dead is its own liveness check.
