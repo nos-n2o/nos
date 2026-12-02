@@ -43,6 +43,8 @@ Transactions are kept on the router, not in your shell session or HTTP connectio
 
 A transaction ends in one of two ways. **Commit** validates it; if it is valid it becomes the running config and the transaction disappears, and if not, nothing changes and the transaction stays open for you to fix. **Discard** throws it away and leaves the running config untouched. Before either, `diff` shows exactly what a commit would change.
 
+**Two transactions at once.** A transaction opened from the running config commits as a three-way merge: edits to different keys all land, and the commit prints `warning: merged with changes committed by other transactions since this one was opened`. If the same key changed on both sides, the commit fails with `precondition failed: <paths>; re-apply your change on a fresh transaction or edit the conflicting values` (REST: 412). Nothing changes and the transaction stays open. The merged result is validated too: a failure reads `validation failed: after merging concurrent changes: ...` (REST: 422), for example when one side deleted what the other now refers to. A transaction opened from a blank config replaces everything and is not merged.
+
 Each edit to a transaction increases its generation number. The REST API returns this number as an `ETag`, which a script can use to avoid overwriting someone else's edits (see [The REST API](api.md#concurrent-edits-etag-and-if-match)).
 
 ## Validation
