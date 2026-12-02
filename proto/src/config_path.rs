@@ -413,7 +413,7 @@ pub fn remove(root: &mut Value, path: &[String]) -> Result<(), PathError> {
 }
 
 /// The URL segment naming a config field (`bgp_instances` → `bgp-instance`,
-/// `community_aliases` → `community-alias`) — the inverse of [`find_key`]'s
+/// `community_aliases` → `community-alias`) — the inverse of `find_key`'s
 /// plural candidates, used to generate `OpenAPI` paths.
 pub fn field_segment(field: &str, is_list: bool) -> String {
     let mut f = field.to_string();

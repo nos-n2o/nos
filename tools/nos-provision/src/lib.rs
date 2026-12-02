@@ -1000,7 +1000,7 @@ pub struct Args {
     /// If set, attaches this OSPF profile name to `--routing-table`'s
     /// loopback interface (`InterfaceOp::SetOspfProfile`) — for verifying
     /// `nos-ospfd` originates a real stub-network Router-LSA link for it
-    /// (see `docs/protocols/ospf-internals.md`'s "SPF and route installation"). Mutually exclusive with
+    /// (see `docs/internals/ospf.md`'s "SPF and route installation"). Mutually exclusive with
     /// `--clear-ospf-loopback-profile`.
     #[arg(long)]
     pub ospf_loopback_profile: Option<String>,
@@ -1950,6 +1950,11 @@ pub struct Args {
     #[arg(long)]
     pub ospf_profile_hello_interval: Option<u16>,
 
+    /// If set (requires `--ospf-profile`), the profile's dead-interval
+    /// (`OspfProfileOp::SetDeadInterval`); strictly above the hello-interval.
+    #[arg(long)]
+    pub ospf_profile_dead_interval: Option<u16>,
+
     /// If set (requires `--ospf-profile`), forces this profile's network type:
     /// `point-to-point`, `broadcast`, `point-to-multipoint`, or `clear` to go
     /// back to the per-attach-point default.
@@ -2069,6 +2074,10 @@ pub struct Args {
     /// a Hello with a differing interval is dropped (#650).
     #[arg(long)]
     pub ospfv3_profile_hello_interval: Option<u16>,
+    /// If set (requires `--ospfv3-profile`), the profile's dead-interval
+    /// (`Ospfv3ProfileOp::SetDeadInterval`).
+    #[arg(long)]
+    pub ospfv3_profile_dead_interval: Option<u16>,
     /// If set (requires `--ospfv3-profile`), the profile's interface output
     /// cost (`Ospfv3ProfileOp::SetCost`) — moves an SPF next hop between two
     /// links (#618).
@@ -5534,6 +5543,14 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
                     hello_interval,
                 }));
             }
+            if let Some(dead_interval) = args.ospf_profile_dead_interval {
+                ops.push(ConfigOp::OspfProfile(OspfProfileOp::SetDeadInterval {
+                    instance: instance.clone(),
+                    area_id,
+                    name: name.clone(),
+                    dead_interval,
+                }));
+            }
             // OSPF keys live in the admin keystore under labels derived from
             // the profile, so re-provisioning a new secret rotates in place (#509).
             if let Some(secret) = args.ospf_simple_password.clone() {
@@ -5597,6 +5614,9 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
             if args.ospf_profile_hello_interval.is_some() {
                 bail!("--ospf-profile-hello-interval requires --ospf-profile to also be set");
             }
+            if args.ospf_profile_dead_interval.is_some() {
+                bail!("--ospf-profile-dead-interval requires --ospf-profile to also be set");
+            }
             if args.ospf_extended_seq.is_some() {
                 bail!("--ospf-extended-seq requires --ospf-profile to also be set");
             }
@@ -5613,10 +5633,11 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
         || args.ospf_passive.is_some()
         || args.ospf_profile_network_type.is_some()
         || args.ospf_profile_hello_interval.is_some()
+        || args.ospf_profile_dead_interval.is_some()
         || args.ospf_extended_seq.is_some()
     {
         bail!(
-            "--ospf-profile-mtu/--ospf-profile-hello-interval/--ospf-extended-seq require \
+            "--ospf-profile-mtu/--ospf-profile-hello-interval/--ospf-profile-dead-interval/--ospf-extended-seq require \
              --ospf-profile to also be set"
         );
     }
@@ -5850,6 +5871,14 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
                     hello_interval,
                 }));
             }
+            if let Some(dead_interval) = args.ospfv3_profile_dead_interval {
+                ops.push(ConfigOp::Ospfv3Profile(Ospfv3ProfileOp::SetDeadInterval {
+                    instance: instance.clone(),
+                    area_id,
+                    name: name.clone(),
+                    dead_interval,
+                }));
+            }
             if let Some(enabled) = args.ospfv3_passive {
                 ops.push(ConfigOp::Ospfv3Profile(Ospfv3ProfileOp::SetPassive {
                     instance: instance.clone(),
@@ -5911,6 +5940,7 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
             }
         } else if args.ospfv3_profile_mtu.is_some()
             || args.ospfv3_profile_hello_interval.is_some()
+            || args.ospfv3_profile_dead_interval.is_some()
             || args.ospfv3_mtu_ignore.is_some()
             || args.ospfv3_passive.is_some()
             || args.ospfv3_crypto_key.is_some()
@@ -5918,7 +5948,7 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
             || args.ospfv3_profile_network_type.is_some()
         {
             bail!(
-                "--ospfv3-profile-mtu/--ospfv3-profile-hello-interval/--ospfv3-mtu-ignore/--ospfv3-passive/--ospfv3-crypto-key/--ospfv3-instance-id require --ospfv3-profile to also be set"
+                "--ospfv3-profile-mtu/--ospfv3-profile-hello-interval/--ospfv3-profile-dead-interval/--ospfv3-mtu-ignore/--ospfv3-passive/--ospfv3-crypto-key/--ospfv3-instance-id require --ospfv3-profile to also be set"
             );
         }
     } else if args.ospfv3_profile.is_some() {
@@ -7209,6 +7239,8 @@ mod tests {
             "68",
             "--ospf-profile-hello-interval",
             "2",
+            "--ospf-profile-dead-interval",
+            "9",
             "--ospf-simple-password",
             "pw",
             "--ospf-extended-seq",
@@ -7234,6 +7266,8 @@ mod tests {
             "1280",
             "--ospfv3-profile-hello-interval",
             "3",
+            "--ospfv3-profile-dead-interval",
+            "12",
             "--ospfv3-profile-cost",
             "7",
             "--ospfv3-instance-id",
@@ -7283,6 +7317,15 @@ mod tests {
                 area_id: Ipv4Addr::UNSPECIFIED,
                 name: "p6".into(),
                 hello_interval: 3,
+            }),
+        );
+        has(
+            &ops,
+            &ConfigOp::Ospfv3Profile(Ospfv3ProfileOp::SetDeadInterval {
+                instance: "o3".into(),
+                area_id: Ipv4Addr::UNSPECIFIED,
+                name: "p6".into(),
+                dead_interval: 12,
             }),
         );
         has(
@@ -7935,6 +7978,7 @@ mod tests {
             ["--ospf-crypto-key", "1:md5:k"],
             ["--ospf-profile-mtu", "68"],
             ["--ospf-profile-hello-interval", "2"],
+            ["--ospf-profile-dead-interval", "9"],
             ["--ospf-extended-seq", "true"],
         ] {
             let e = err(&[&ospf[..], &flag].concat());
@@ -9250,6 +9294,7 @@ mod tests {
             ["--ospfv3-profile-mtu", "1500"],
             ["--ospfv3-passive", "true"],
             ["--ospfv3-profile-hello-interval", "3"],
+            ["--ospfv3-profile-dead-interval", "9"],
         ] {
             assert!(err(&[&v3[..], &extra].concat()).contains("--ospfv3-profile"));
         }

@@ -903,7 +903,7 @@ impl LinkManager {
 
     /// RFC 2328 §12.4.3-style self-origination of this router's own
     /// redistributed prefixes as AS-external-LSAs (ASBR-only — see
-    /// `docs/protocols/ospf-internals.md`'s "ASBR and AS-external-LSA origination"). Run from
+    /// `docs/internals/ospf.md`'s "ASBR and AS-external-LSA origination"). Run from
     /// the same tick as `originate_router_lsas`.
     ///
     /// This router's own redistributed prefixes are installed into *every*
@@ -1115,7 +1115,7 @@ impl LinkManager {
 
     /// RFC 2328 §12.4.3-style self-origination of this router's own ABR
     /// Summary-LSAs (Type-3 network-summary, Type-4 ASBR-summary) — see
-    /// `docs/protocols/ospf-internals.md`'s "ABR and Summary-LSA origination". ABR-ness is
+    /// `docs/internals/ospf.md`'s "ABR and Summary-LSA origination". ABR-ness is
     /// purely derived from live state (`is_backbone_abr`),
     /// mirroring how this crate already derives DR-ness/ASBR-ness from live
     /// state rather than a config flag — no explicit "am I an ABR" field.

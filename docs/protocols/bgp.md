@@ -2,7 +2,7 @@
 
 NOS speaks BGP-4 (RFC 4271) over IPv4 and IPv6. Use it to peer with upstream providers and customers over eBGP, to carry routes between your own routers over iBGP (with or without route reflectors), to act as a route server at an exchange point, and to carry EVPN routes for VXLAN. Every BGP instance runs inside one routing table (a VRF): it opens its sessions from that VRF and installs its best routes into it.
 
-This page covers sessions and their options. Which routes a session accepts and advertises is decided by routing policies, covered in [Routing policy](routing-policy.md). How NOS implements BGP internally is in [BGP internals](bgp-internals.md); the rules for editing the crate are in [`bgp/CLAUDE.md`](../../bgp/CLAUDE.md).
+This page covers sessions and their options. Which routes a session accepts and advertises is decided by routing policies, covered in [Routing policy](routing-policy.md). How NOS implements BGP internally is in [BGP internals](../internals/bgp.md); the rules for editing the crate are in [`bgp/CLAUDE.md`](../../bgp/CLAUDE.md).
 
 - [How BGP is configured](#how-bgp-is-configured)
 - [Bringing up a session](#bringing-up-a-session)
@@ -165,7 +165,7 @@ $C -X POST $B/v1/transactions/adv/commit
 
 Adding `policy <name>` to the redistribute command filters the static routes before they enter BGP; see [Routing policy: Where policies attach](routing-policy.md#where-policies-attach).
 
-A peer that reads slowly never makes `nos-bgpd` queue updates without limit: once its outbox is full, changes are coalesced per prefix and the current state is sent when it catches up (see [Per-peer outbox is bounded](bgp-internals.md#per-peer-outbox-is-bounded-395)).
+A peer that reads slowly never makes `nos-bgpd` queue updates without limit: once its outbox is full, changes are coalesced per prefix and the current state is sent when it catches up (see [Per-peer outbox is bounded](../internals/bgp.md#per-peer-outbox-is-bounded-395)).
 
 ## Timers
 
@@ -374,7 +374,7 @@ Unrecognized path attributes (RFC 4271 sections 5 and 6.3):
 - Well-known (Optional bit clear): the session is reset with NOTIFICATION UPDATE Message Error / Unrecognized Well-known Attribute (3/2), whose data is the whole attribute.
 - Deviation from the RFC 4271 MUST to keep every transitive attribute: at most 1024 wire bytes of them are kept per UPDATE, in wire order; a larger one is dropped with a warning and a later one that still fits is kept. The kept attributes are re-sent sorted by type, not in the received order.
 
-- A message NOS cannot decode closes the session with the RFC 4271 §6 NOTIFICATION that names the fault, data included: unknown message type (Header Error / Bad Message Type, data = the type), bad length (data = the length), bad NLRI (UPDATE / Invalid Network Field), bad `MP_REACH_NLRI` (UPDATE / Optional Attribute Error), a ROUTE-REFRESH that is not 4 octets long (code 7, RFC 7313). Details: [internals](bgp-internals.md).
+- A message NOS cannot decode closes the session with the RFC 4271 §6 NOTIFICATION that names the fault, data included: unknown message type (Header Error / Bad Message Type, data = the type), bad length (data = the length), bad NLRI (UPDATE / Invalid Network Field), bad `MP_REACH_NLRI` (UPDATE / Optional Attribute Error), a ROUTE-REFRESH that is not 4 octets long (code 7, RFC 7313). Details: [internals](../internals/bgp.md).
 
 - A route whose next hop is unusable is treated as withdrawn and logged (`treating bgp update as withdraw: invalid next hop`): unspecified, `0.0.0.0/8`, loopback, multicast, class-E (incl. broadcast), IPv4-mapped IPv6 (except the RFC 4798 next hop of IPv6 routes on an IPv4 session, see [Address families](#address-families)), or the session's own local address. A link-local IPv6 next hop is accepted. Checked for the `NEXT_HOP` attribute and every `MP_REACH_NLRI`, EVPN included; a peer reached over loopback may advertise loopback.
 

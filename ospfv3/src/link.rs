@@ -3540,7 +3540,7 @@ impl LinkManager {
     /// Area ranges (§4.4.3.3, `nos_ospf_common::areas::apply_ranges`) fold
     /// a source area's intra-area prefixes into one LSA per range.
     /// `ponytail:` no up/down-bit loop prevention —
-    /// `docs/protocols/ospf-internals.md`'s ABR ceilings.
+    /// `docs/internals/ospf.md`'s ABR ceilings.
     async fn originate_inter_area_lsas(&self, local_router_id: Ipv4Addr, done: &mut Originated) {
         let attached = self.attached_areas().await;
         let abr = self.is_backbone_abr().await;
