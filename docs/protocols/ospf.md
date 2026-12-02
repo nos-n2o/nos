@@ -15,6 +15,7 @@ OSPF is the link-state interior gateway protocol for IPv4 (RFC 2328). NOS runs i
   - [Make an area a stub, and summarize it with ranges](#make-an-area-a-stub-and-summarize-it-with-ranges)
   - [Redistribute from inside a stub-like area (NSSA)](#redistribute-from-inside-a-stub-like-area-nssa)
   - [Restart without dropping routes (RFC 3623)](#restart-without-dropping-routes-rfc-3623)
+  - [Run segment routing (RFC 8665)](#run-segment-routing-rfc-8665)
   - [Stop running OSPF](#stop-running-ospf)
 - [Features and behaviour](#features-and-behaviour)
 - [Configuration reference](#configuration-reference)
@@ -590,6 +591,42 @@ Things to know:
 - **One routing table per router** can use it: decapsulated traffic lands in the first such device's table.
 - **Not done:** node protection, protection of LAN links, the extended P-space (RFC 7490 §4.2), MPLS/LDP or segment-routing tunnels, and OSPFv3. Interoperates with other NOS routers only: another vendor's router can be a PQ node only if it decapsulates plain IP-in-IP sent to its loopback.
 
+### Run segment routing (RFC 8665)
+
+Segment routing lets a router push an MPLS label stack on a packet instead of relying on hop-by-hop IP lookups. OSPF carries the labels: each router advertises an SRGB (a range of labels) and a Prefix-SID (an index into it) for its loopback, and every router derives the label to reach it. IPv4 only.
+
+```
+configure sr
+set interface eth0 mpls input
+set ospf instance o1 segment-routing enabled
+set ospf instance o1 segment-routing prefix-sid 1.1.1.1/32 index 1
+commit
+```
+
+- Set `mpls input` on each link a label arrives on ([Accept MPLS packets on a link](interfaces.md#accept-mpls-packets-on-a-link)). The host needs the kernel module `mpls_router`.
+- `segment-routing enabled` puts the SR-Algorithm (0) and the SID/Label Range TLVs in the Router Information LSA. The SRGB is `srgb start` (default 16000) and `srgb range` (default 8000), within labels 16 to 1048574 and clear of every `vpn label`. Use the same SRGB on every router.
+- `prefix-sid <address>/32 index <n>` (optional `no-php`, `explicit-null`, which needs `no-php`) advertises one SID for a host prefix, normally a loopback. The index is below the SRGB range and unique. A neighbour's label for the prefix is its view of our SRGB base plus the index.
+- Adj-SIDs need no configuration: each `Full` adjacency gets a dynamic label (from 24000 up) in an Extended Link LSA, and an ILM entry that pops it.
+- Over REST the SR keys are under `ospf-instance/o1/segment-routing`; `nos-provision --ospf-segment-routing on` and `--ospf-prefix-sid 1.1.1.1=1` set the same.
+
+Check what the LSDB holds with `show ospf segment-routing` (REST: `GET /v1/ospf/segment-routing`):
+
+```
+router-a> show ospf segment-routing
+ospf instance o1:
+  srgb router 1.1.1.1 range 16000-23999
+  prefix-sid router 1.1.1.1 prefix 1.1.1.1/32 index 1 label 16001
+  adj-sid router 1.1.1.1 link 2.2.2.2 neighbor - label 24000
+```
+
+- One `srgb` line per router that advertises one, one `prefix-sid` line per Prefix-SID (the label is that router's SRGB base plus the index), one `adj-sid` line per Adj-SID. Our own entries are included.
+- Without any SR state the command prints `no segment routing state`.
+- `show route <table>` shows the labelled routes; the router logs `installed mpls ilm route` for each ILM entry. The mechanism is in [segment routing](../architecture/segment-routing.md).
+
+Limits: algorithm 0 only (no flex-algo); no binding SIDs and no mapping server; IPv4 only (OSPFv3 has no SR); only intra-area routes get labels, inter-area and external prefixes stay plain IP; LFA backups stay IP-only (no TI-LFA); no BGP-LU.
+
+Verified by the `ospf-sr-sid` (advertisement), `ospf-sr` (forwarding, kernel MPLS counters, an Adj-SID packet, ILM removal), `mpls-ilm` and `mpls-input` e2e phases.
+
 ### Stop running OSPF
 
 - On one link: `delete interface eth0 ospf` (or `delete ospf` inside the interface, subinterface or broadcast domain). Over REST, `DELETE …/interface/eth0/subinterface/0/ospf-profile`.
@@ -710,7 +747,7 @@ All paths are relative to `/v1/transactions/{tx}/`. `delete` forms marked *relat
 | max-metric administrative | `set ospf instance <name> max-metric router-lsa administrative`; `delete ospf instance <name> max-metric router-lsa administrative` | `ospf-instance/<name>/max-metric-administrative` | boolean; off by default | | stub router until removed | `show route <table>` on another router |
 | host router | `set ospf instance <name> host-router`; `delete ospf instance <name> host-router` | `ospf-instance/<name>/host-router` | boolean; off by default | refused with `redistribute … to ospf` on its routing table | H-bit and max-metric transit links: never used for transit (RFC 8770) | `ospf host-bit state changed` in every router's log |
 | traffic engineering | `set ospf instance <name> traffic-engineering`; `delete ospf instance <name> traffic-engineering` | `ospf-instance/<name>/traffic-engineering` | boolean; off by default | | RFC 3630 TE LSAs: Router Address and one per `Full` link; bandwidth = link speed in bytes/s, 0 if unknown | `show ospf database`, the log lines `ospf te router address received` and `ospf te link received` (with `max_bandwidth`) on the peer |
-| segment routing | `set ospf instance <name> segment-routing enabled`; `… segment-routing srgb start <n>`; `… srgb range <n>`; `… segment-routing prefix-sid <address>/32 index <n> [no-php] [explicit-null]` | `ospf-instance/<name>/segment-routing` | SRGB default 16000, 8000 labels; no SIDs by default | SRGB inside 16 to 1048574 and clear of every `vpn label`; SID prefix a /32, index inside the SRGB, no repeated prefix or index, `explicit-null` needs `no-php` | RFC 8665 SR-Algorithm and SRGB in the RI LSA, a Prefix-SID per entry; advertisement only | the log lines `ospf sr capabilities received` and `ospf prefix-sid received` on the peer |
+| segment routing | `set ospf instance <name> segment-routing enabled`; `… segment-routing srgb start <n>`; `… srgb range <n>`; `… segment-routing prefix-sid <address>/32 index <n> [no-php] [explicit-null]` | `ospf-instance/<name>/segment-routing` | SRGB default 16000, 8000 labels; no SIDs by default | SRGB inside 16 to 1048574 and clear of every `vpn label`; SID prefix a /32, index inside the SRGB, no repeated prefix or index, `explicit-null` needs `no-php` | RFC 8665 SR-Algorithm and SRGB in the RI LSA, a Prefix-SID per entry; labels drive SPF and the ILM, an Adj-SID per `Full` adjacency | `show ospf segment-routing`; the log lines `ospf sr capabilities received` and `ospf prefix-sid received` on the peer |
 | remote LFA | `set ospf instance <name> remote-lfa`; `delete ospf instance <name> remote-lfa` | `ospf-instance/<name>/remote-lfa` | boolean; off by default | | tunnel backups to a PQ node where there is no loop-free alternate, and an IP-in-IP device that decapsulates (RFC 7490) | `show route <table>`: `backup tunnel <address>` |
 | SPF throttle initial | `set ospf instance <name> spf-throttle initial <ms>`; `delete ospf instance <name> spf-throttle initial` | `ospf-instance/<name>/spf-throttle/initial-ms` | milliseconds; default 50 | initial <= short <= long; holddown above 0 | RFC 8405 SPF back-off: a route computation waits `initial` after a quiet period, `short` while changes keep coming, `long` once they outlast `time-to-learn`; `holddown` of quiet resets it. Applied without restarting links | `ospf spf scheduled delay_ms=<ms>` in the log |
 | SPF throttle short | `set ospf instance <name> spf-throttle short <ms>`; `delete ospf instance <name> spf-throttle short` | `ospf-instance/<name>/spf-throttle/short-ms` | milliseconds; default 200 | initial <= short <= long; holddown above 0 | RFC 8405 SPF back-off: a route computation waits `initial` after a quiet period, `short` while changes keep coming, `long` once they outlast `time-to-learn`; `holddown` of quiet resets it. Applied without restarting links | `ospf spf scheduled delay_ms=<ms>` in the log |
