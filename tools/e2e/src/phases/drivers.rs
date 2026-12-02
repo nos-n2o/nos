@@ -4470,9 +4470,7 @@ pub async fn stp_pvst(w: &mut World) -> anyhow::Result<()> {
     }
     let backup = [a.count(BACKUP), b.count(BACKUP)];
     for r in routers {
-        // Mode first, on the first link too: with it off, eth2's ports would enslave
-        // untrapped while the peer already sends BPDUs (#1908).
-        pvst_provision(r, "eth2", "pvst-sp2", true).await?;
+        pvst_provision(r, "eth2", "pvst-sp2", false).await?;
         pvst_provision(r, "eth1", "pvst-sp1", true).await?;
     }
 
