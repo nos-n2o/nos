@@ -592,7 +592,9 @@ mod tests {
         }];
         let shown = rows.clone();
         let acld = serve(&acld_path, "acld", "", move |req: &AclRequest| match req {
-            AclRequest::PushFlowspec(_) => Reply::One(AclEvent::Ack),
+            AclRequest::PushFlowspec(_) | AclRequest::ChangeFlowspec(_) => {
+                Reply::One(AclEvent::Ack)
+            }
             AclRequest::ShowFlowspec => Reply::One(AclEvent::Flowspec(shown.clone())),
             AclRequest::Show { .. } | AclRequest::ClearCounters { .. } => Reply::Close,
         });

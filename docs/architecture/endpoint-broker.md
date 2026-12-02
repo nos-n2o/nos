@@ -15,7 +15,7 @@ Each `nos-ribd` instance also gains a real IPC listener for route queries (`nos_
 
 `nos-radvd` takes `--listen-socket` (default `/run/nos/radv.sock`) and `ServiceRef::Radv` resolves it directly like `Lldp`, and listens for `show ipv6 router-advertisements` queries (`nos_proto::radv`: `RadvRequest::GetAdvertisements`/`GetStatistics`; `User` and `Restd` roles only), also served by `nos-restd`.
 
-`ServiceRef::Acl` (role `acld`) is the same shape: resolved directly from the watchdog's `--acld-listen-socket` (default `/run/nos/acl.sock`), which is also passed to `nos-acld` as its `--listen-socket`. It serves `AclRequest::Show`/`ShowFlowspec` (`nos_proto::acl`), backing `show acl`, `GET /v1/acl` and `GET /v1/flowspec`, and takes `PushFlowspec` from `nos-bgpd`.
+`ServiceRef::Acl` (role `acld`) is the same shape: resolved directly from the watchdog's `--acld-listen-socket` (default `/run/nos/acl.sock`), which is also passed to `nos-acld` as its `--listen-socket`. It serves `AclRequest::Show`/`ShowFlowspec` (`nos_proto::acl`), backing `show acl`, `GET /v1/acl` and `GET /v1/flowspec`, and takes `PushFlowspec` and `ChangeFlowspec` from `nos-bgpd`.
 
 `ServiceRef::Bfd` (role `bfdd`) is the same shape: resolved directly from the watchdog's `--bfdd-listen-socket` (default `/run/nos/bfd.sock`). `nos-bfdd` serves session registration and `show bfd` queries there (`nos_proto::bfd`, `bfd/CLAUDE.md`); client daemons (`nos-bgpd`, `nos-ospfd`, `nos-ospfv3d`) register their sessions with it.
 
