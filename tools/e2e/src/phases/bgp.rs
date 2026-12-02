@@ -9844,9 +9844,11 @@ pub async fn evpn_mcast(w: &mut World) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The keys `tc -s filter show` prints for the IGMP and the MLD query drop.
-const QUERY_KEY_IGMP: &str = "ip_proto 02";
-const QUERY_KEY_MLD: &str = "icmp_type 130";
+/// The header line of each query drop in `tc -s filter show`: `VX_PRIO_IGMP`
+/// (1) and `VX_PRIO_MLD` (2) in `fdb/src/driver/linux.rs`. Not the printed
+/// match (`ip_proto 02` in iproute2 6.1, `ip_proto 0x02` in 6.15).
+const QUERY_KEY_IGMP: &str = "pref 1 flower chain 0 handle";
+const QUERY_KEY_MLD: &str = "pref 2 flower chain 0 handle";
 
 /// `dropped N` of the filter whose listing contains `key`, in `tc -s filter
 /// show` output.
@@ -9876,10 +9878,15 @@ async fn tc_show_vxlan(w: &World, router: &'static str, hook: &str) -> anyhow::R
 /// The IGMP and the MLD drop counts of `router`'s `vx<vni>` `hook`.
 async fn query_counts(w: &World, router: &'static str, hook: &str) -> anyhow::Result<(u64, u64)> {
     let shown = tc_show_vxlan(w, router, hook).await?;
-    Ok((
-        query_drops(&shown, QUERY_KEY_IGMP).unwrap_or(0),
-        query_drops(&shown, QUERY_KEY_MLD).unwrap_or(0),
-    ))
+    let count = |key: &str| {
+        query_drops(&shown, key).ok_or_else(|| {
+            anyhow::anyhow!(
+                "{router}'s vx{EVPN_VNI} {hook} has no `{key}` count: {}",
+                shown.replace('\n', " | ")
+            )
+        })
+    };
+    Ok((count(QUERY_KEY_IGMP)?, count(QUERY_KEY_MLD)?))
 }
 
 /// Waits until both drop filters of `router`'s `vx<vni>` `hook` have dropped
@@ -9898,7 +9905,7 @@ async fn wait_query_drops(
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
     let shown = tc_show_vxlan(w, router, hook).await?;
-    bail!("{router}'s vx{EVPN_VNI} {hook} dropped no new IGMP and MLD query in 30 s (was {above:?}): {shown}")
+    bail!("{router}'s vx{EVPN_VNI} {hook} dropped no new IGMP and MLD query in 30 s (was {above:?}): {}", shown.replace('\n', " | "))
 }
 
 /// Whether the bridge's own MDB of `router` holds `group` for the port
@@ -13143,20 +13150,25 @@ mod tests {
         assert_eq!(tag(Some("10.50.0.3")), None);
     }
 
-    /// `tc -s filter show` of the two query drops: the count follows its own
-    /// filter, and a filter that is not there (or has no counter) is `None`.
+    /// `tc -s filter show` of the two query drops, as iproute2 6.1 and 6.15
+    /// print them: the count follows its own filter, and a filter that is not
+    /// there (or has no counter) is `None`.
     #[test]
     fn query_drops_reads_the_count_of_its_own_filter() {
-        let show = "filter protocol ip pref 1 flower chain 0 handle 0x1 \n  eth_type ipv4\n  \
-                    ip_proto 02\n\tnot_in_hw\n\taction order 1: gact action drop\n\t \
-                    Sent 128 bytes 4 pkt (dropped 4, overlimits 0 requeues 0) \n\
-                    filter protocol ipv6 pref 2 flower chain 0 handle 0x1 \n  eth_type ipv6\n  \
-                    ip_proto icmpv6\n  icmp_type 130\n\tnot_in_hw\n\taction order 1: gact action drop\n\t \
-                    Sent 64 bytes 2 pkt (dropped 2, overlimits 0 requeues 0) \n";
-        assert_eq!(query_drops(show, QUERY_KEY_IGMP), Some(4));
-        assert_eq!(query_drops(show, QUERY_KEY_MLD), Some(2));
+        for proto in ["02", "0x02"] {
+            let show = format!(
+                "filter protocol ip pref 1 flower chain 0 handle 0x1 \n  eth_type ipv4\n  \
+                 ip_proto {proto}\n\tnot_in_hw\n\taction order 1: gact action drop\n\t \
+                 Sent 128 bytes 4 pkt (dropped 4, overlimits 0 requeues 0) \n\
+                 filter protocol ipv6 pref 2 flower chain 0 handle 0x1 \n  eth_type ipv6\n  \
+                 ip_proto icmpv6\n  icmp_type 130\n\tnot_in_hw\n\taction order 1: gact action drop\n\t \
+                 Sent 64 bytes 2 pkt (dropped 2, overlimits 0 requeues 0) \n"
+            );
+            assert_eq!(query_drops(&show, QUERY_KEY_IGMP), Some(4), "{proto}");
+            assert_eq!(query_drops(&show, QUERY_KEY_MLD), Some(2), "{proto}");
+        }
         assert_eq!(query_drops("", QUERY_KEY_IGMP), None);
-        assert_eq!(query_drops("ip_proto 02\n", QUERY_KEY_IGMP), None);
+        assert_eq!(query_drops("pref 1 flower chain 0 handle 0x1\n", QUERY_KEY_IGMP), None);
         let mark = "filter protocol all pref 3 flower chain 0 handle 0x1\n  enc_src_ip 192.0.2.9\n";
         assert_eq!(query_drops(mark, QUERY_KEY_MLD), None);
     }
