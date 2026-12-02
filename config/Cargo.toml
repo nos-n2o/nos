@@ -44,4 +44,4 @@ nos-pki  = { workspace = true, features = ["testing"] }
 insta    = { workspace = true }
 tokio    = { workspace = true, features = ["test-util"] }
 proptest = { workspace = true }
-nos-cli  = { path = "../cli" }
+nos-cli  = { path = "../cli", version = "0.1.0" }
