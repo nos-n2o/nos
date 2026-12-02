@@ -33,7 +33,7 @@ NOS checks every login against its local users, a RADIUS server or a TACACS+ ser
   - `admin` is the default. It is also the role of users saved before roles existed. It may do everything.
   - `operator` and `read-only` read the config with every secret shown as `<hidden>`. They may open and discard transactions and change their own password (`set user <self> password ...`).
   - Any other edit, a `commit` of other changes, `save` and `rollback` by these roles give `forbidden: role ... may not do that` (REST `403`).
-  - Today `operator` and `read-only` do the same. Operational commands such as `clear ...` are not gated by role yet.
+  - Today `operator` and `read-only` do the same. Operational commands such as `clear ...` are not gated by role.
 - A commit that leaves no `admin` is refused. A commit that removes the last user is refused.
 - A change of a user's role or password revokes that user's certificates. The user logs in again. Deleting a user locks its certificates out at once.
 - A role change applies on the next command. No restart is needed.
