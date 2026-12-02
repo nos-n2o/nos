@@ -141,6 +141,12 @@ fn observed_port_state(link: &LinkMessage) -> Option<u8> {
 
 /// Whether `link` is a port spanning tree may touch: enslaved to a bridge, and
 /// never a VXLAN device — the VTEP of a VNI domain belongs to `nos-fdbd`.
+/// Whether the trap goes in before the link joins a bridge of `domain`:
+/// only while spanning tree runs and the link is to be a bridge port.
+fn early_trap(stp_on: bool, domain: Option<&str>) -> bool {
+    stp_on && domain.is_some()
+}
+
 fn is_stp_port(link: &LinkMessage) -> bool {
     let infos = link.attributes.iter().find_map(|a| match a {
         LinkAttribute::LinkInfo(infos) => Some(infos),
@@ -714,6 +720,23 @@ impl LinuxInterfaceDriver {
         .await
     }
 
+    /// The BPDU trap before the link is enslaved to a bridge: an open port of
+    /// a `BR_NO_STP` bridge floods the BPDUs of its tree back out of the
+    /// others, so the trap must be there before the kernel opens the port
+    /// (#1908). The trap is a tc filter on the netdev, not on the bridge.
+    async fn trap_before_enslave(
+        &self,
+        name: &str,
+        index: u32,
+        domain: Option<&str>,
+        stp: &StpPorts,
+    ) -> Result<(), DriverError> {
+        if early_trap(stp.on, domain) {
+            self.install_trap(name, index).await?;
+        }
+        Ok(())
+    }
+
     /// `name` is not (or no longer) a bridge port: drop what was installed.
     async fn stp_release(&self, name: &str, index: u32) -> Result<(), DriverError> {
         self.stp.lock().unwrap().held.remove(&index);
@@ -1061,6 +1084,10 @@ impl LinuxInterfaceDriver {
     /// single scan over the *union* of both kinds' tags is required —
     /// scanning each kind separately would see the other kind's live
     /// sub-link as stale and delete it.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one create/adopt/enslave/up sequence per sub-link"
+    )]
     async fn reconcile_tagged_subinterfaces(
         &self,
         interface: &str,
@@ -1168,6 +1195,9 @@ impl LinuxInterfaceDriver {
 
             match master {
                 TaggedMaster::Bridge(domain, inner) => {
+                    let index = sub_link.header.index;
+                    self.trap_before_enslave(&subname, index, Some(domain), stp)
+                        .await?;
                     let bridge_ifname =
                         bridge_registry::lookup_bridge_id(&self.bridge_registry_path, domain)
                             .map(bridge_registry::bridge_ifname);
@@ -1303,6 +1333,10 @@ impl LinuxInterfaceDriver {
             (Lookup::Found(b), MasterKind::Bridge) => Some(b.clone()),
             _ => None,
         };
+        if bridge_master.is_some() {
+            self.trap_before_enslave(name, index, untagged_domain(switching_profile_members), stp)
+                .await?;
+        }
         self.reconcile_master_lookup(name, link, master, master_kind)
             .await?;
         if let (Some(bridge), Some(domain)) =
@@ -2053,6 +2087,13 @@ mod tests {
             ]),
             Some("b")
         );
+    }
+
+    #[test]
+    fn the_trap_goes_in_before_enslavement_only_for_a_bridge_port_under_stp() {
+        assert!(early_trap(true, Some("bd")));
+        assert!(!early_trap(false, Some("bd")));
+        assert!(!early_trap(true, None));
     }
 
     #[test]

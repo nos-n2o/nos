@@ -2208,6 +2208,27 @@ impl Fdb {
         for h in &have {
             if !want.contains(h) && !held_elsewhere(g, h) {
                 self.uninstall(ready, h).await;
+                // The group's delete is keyed by MAC alone: it also took out
+                // the entry another route of this MAC installed first (#1910).
+                // ponytail: scans every key, once per dropped group.
+                if let Installed::MacGroup { mac, .. } = h {
+                    let other = g
+                        .installed
+                        .iter()
+                        .filter(|(k, _)| *k != key)
+                        .find_map(|(_, v)| {
+                            v.iter().find(|i| match i {
+                                Installed::Mac {
+                                    mac: m, vlan: None, ..
+                                }
+                                | Installed::MacGroup { mac: m, .. } => m == mac,
+                                _ => false,
+                            })
+                        });
+                    if let Some(i) = other.cloned() {
+                        self.install(ready, &i, false).await;
+                    }
+                }
             }
         }
         let mut now = Vec::new();
@@ -2343,7 +2364,7 @@ impl Fdb {
                 false
             }
             (Err(e), _) => {
-                warn!(domain = %self.domain, error = %e, "failed to program the fdb, retrying");
+                warn!(domain = %self.domain, item = ?i, error = %e, "failed to program the fdb, retrying");
                 false
             }
         }
@@ -5182,6 +5203,72 @@ mod tests {
         fdb.apply_push(EvpnUpdate::Remove(es_ad(esi, a).key)).await;
         assert_eq!(calls(&driver), ["del 00:00:00:00:00:01 192.0.2.9"]);
         assert_eq!(fdb.table().await.macs, []);
+    }
+
+    /// What the kernel holds for MAC 1 after `calls`: the MAC-keyed FDB entry
+    /// is replaced by every install; a delete by VTEP drops only a plain
+    /// entry for it, the group delete drops the entry whatever it is (#1910).
+    fn kernel_entry(calls: &[String]) -> Option<String> {
+        let mut e = None;
+        for c in calls {
+            if let Some(rest) = c
+                .strip_prefix("set 00:00:00:00:00:01 ")
+                .or_else(|| c.strip_prefix("group 00:00:00:00:00:01 "))
+            {
+                e = Some(rest.to_string());
+            } else if let Some(vtep) = c.strip_prefix("del 00:00:00:00:00:01 ") {
+                // Deleting by destination only matches a plain entry for it.
+                if e.as_deref() == Some(vtep) {
+                    e = None;
+                }
+            } else if c == "group- 00:00:00:00:00:01" {
+                e = None;
+            }
+        }
+        e
+    }
+
+    /// One MAC has a Type-2 per PE (two keys). When the group is dropped, the
+    /// key that installs the plain entry first must not have it deleted by the
+    /// key that drops the group afterwards (#1910).
+    #[tokio::test]
+    async fn dropping_an_aliased_group_never_deletes_the_entry_another_key_installed() {
+        let driver = Arc::new(Recorder::default());
+        let fdb = Fdb::new("bd1".to_string(), driver.clone(), Duration::ZERO);
+        fdb.set_ready(Some(ready())).await;
+        let (a, b, esi) = (REMOTE, "192.0.2.20", [9; 10]);
+        for (nh, rd) in [(a, 1u8), (b, 2u8)] {
+            let mut mac = mac_route(1, 10100, RT, nh);
+            mac.esi = esi;
+            if let EvpnKey::Mac { rd: r, .. } = &mut mac.key {
+                r[7] = rd;
+            }
+            fdb.apply_push(EvpnUpdate::Add(mac)).await;
+        }
+        for pe in [a, b] {
+            fdb.apply_push(EvpnUpdate::Add(es_ad(esi, pe))).await;
+            fdb.apply_push(EvpnUpdate::Add(evi_ad(esi, pe))).await;
+        }
+        let mut all = calls(&driver);
+        assert_eq!(
+            kernel_entry(&all).as_deref(),
+            Some("192.0.2.9,192.0.2.20"),
+            "{all:?}"
+        );
+        // Each PE in turn loses its per-ES A-D (and gets it back): the MAC
+        // goes plain through the other PE, then back to the group.
+        for pe in [a, b] {
+            fdb.apply_push(EvpnUpdate::Remove(es_ad(esi, pe).key)).await;
+            all.extend(calls(&driver));
+            assert!(kernel_entry(&all).is_some(), "{pe} down: {all:?}");
+            fdb.apply_push(EvpnUpdate::Add(es_ad(esi, pe))).await;
+            all.extend(calls(&driver));
+            assert_eq!(
+                kernel_entry(&all).as_deref(),
+                Some("192.0.2.9,192.0.2.20"),
+                "{pe} back: {all:?}"
+            );
+        }
     }
 
     #[test]
