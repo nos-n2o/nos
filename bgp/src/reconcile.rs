@@ -158,6 +158,7 @@ fn resolve_peers(
                     .route_refresh_stale_time
                     .unwrap_or(nos_proto::ROUTE_REFRESH_STALE_TIME_DEFAULT_SECS),
             )),
+            send_hold_time: group.send_hold_time,
             damping: group.damping,
             max_hops: group.max_hops,
             auth: group

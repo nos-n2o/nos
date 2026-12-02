@@ -173,6 +173,8 @@ pub enum ResetReason {
     CollisionLost,
     /// Replaced by a new connection during graceful restart.
     GrReplaced,
+    /// The RFC 9687 send hold timer expired: the peer stopped reading.
+    SendHoldTimerExpired,
 }
 
 /// One configured peer's summary, for `show bgp summary`.

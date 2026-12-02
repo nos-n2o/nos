@@ -153,6 +153,22 @@ pub enum BgpPeerGroupOp {
         /// Name of the BGP peer group this op targets.
         name: String,
     },
+    /// Sets the RFC 9687 send hold time of the BGP peer group to `seconds` (0 disables it).
+    SetSendHoldTime {
+        /// Name of the BGP instance owning the target.
+        instance: String,
+        /// Name of the BGP peer group this op targets.
+        name: String,
+        /// Send Hold Timer in seconds.
+        seconds: u16,
+    },
+    /// Clears the send hold time of the BGP peer group so it reverts to the RFC 9687 default.
+    ClearSendHoldTime {
+        /// Name of the BGP instance owning the target.
+        instance: String,
+        /// Name of the BGP peer group this op targets.
+        name: String,
+    },
     /// Sets the RFC 7999 blackhole handling of the BGP peer group (see `BgpBlackhole`).
     SetBlackhole {
         /// Name of the BGP instance owning the target.
@@ -578,6 +594,8 @@ impl BgpPeerGroupOp {
             | BgpPeerGroupOp::ClearMrai { .. }
             | BgpPeerGroupOp::SetRouteRefreshStaleTime { .. }
             | BgpPeerGroupOp::ClearRouteRefreshStaleTime { .. }
+            | BgpPeerGroupOp::SetSendHoldTime { .. }
+            | BgpPeerGroupOp::ClearSendHoldTime { .. }
             | BgpPeerGroupOp::SetBlackhole { .. }
             | BgpPeerGroupOp::ClearBlackhole { .. }
             | BgpPeerGroupOp::SetDamping { .. }
@@ -675,6 +693,7 @@ impl BgpPeerGroupOp {
                         add_path_send_count: None,
                         role: None,
                         strict_mode: false,
+                        send_hold_time: None,
                     });
                 }
                 Ok(())
@@ -827,6 +846,18 @@ impl BgpPeerGroupOp {
             }
             BgpPeerGroupOp::ClearRouteRefreshStaleTime { instance, name } => {
                 find_group_mut(config, instance, name)?.route_refresh_stale_time = None;
+                Ok(())
+            }
+            BgpPeerGroupOp::SetSendHoldTime {
+                instance,
+                name,
+                seconds,
+            } => {
+                find_group_mut(config, instance, name)?.send_hold_time = Some(*seconds);
+                Ok(())
+            }
+            BgpPeerGroupOp::ClearSendHoldTime { instance, name } => {
+                find_group_mut(config, instance, name)?.send_hold_time = None;
                 Ok(())
             }
             BgpPeerGroupOp::SetBlackhole {
@@ -1194,6 +1225,7 @@ mod tests {
             add_path_send_count: None,
             role: None,
             strict_mode: false,
+            send_hold_time: None,
         }
     }
 
@@ -1741,6 +1773,30 @@ mod tests {
         .apply(&mut cfg)
         .unwrap();
         assert_eq!(cfg.bgp_instances[0].peer_groups[0].max_hops, None);
+    }
+
+    #[test]
+    fn set_and_clear_send_hold_time() {
+        let mut cfg = config_with(vec![instance("r1", vec![group("pg1", 65001)])]);
+        let op = |set: bool| {
+            let (instance, name) = ("r1".to_string(), "pg1".to_string());
+            if set {
+                BgpPeerGroupOp::SetSendHoldTime {
+                    instance,
+                    name,
+                    seconds: 700,
+                }
+            } else {
+                BgpPeerGroupOp::ClearSendHoldTime { instance, name }
+            }
+        };
+        op(true).apply(&mut cfg).unwrap();
+        assert_eq!(
+            cfg.bgp_instances[0].peer_groups[0].send_hold_time,
+            Some(700)
+        );
+        op(false).apply(&mut cfg).unwrap();
+        assert_eq!(cfg.bgp_instances[0].peer_groups[0].send_hold_time, None);
     }
 
     #[test]
