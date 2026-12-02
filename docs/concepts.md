@@ -10,20 +10,11 @@ This page covers the handful of ideas you need before configuring a NOS router. 
 - [Users and logging in](#users-and-logging-in)
 - [Logs](#logs)
 
-For how NOS is built internally, see [`CLAUDE.md`](../CLAUDE.md) at the root of the repository. You don't need it to operate a router.
+For how NOS is built internally, see [`architecture/`](architecture/README.md). You don't need it to operate a router.
 
 ## The configuration tree
 
-The whole router configuration is one tree, and the shell and the REST API name its parts the same way. What the shell calls `routing-table rt1`, the REST API reaches at `…/routing-table/rt1`. At the top of the tree are these sections:
-
-- `hostname`: the router's name, also shown in the shell prompt. It defaults to `nos`.
-- `user`: the local users who may log in.
-- `routing-table`: routing tables, and what feeds each of them (see [Routing tables are VRFs](#routing-tables-are-vrfs)).
-- `bgp-instance`, `ospf-instance`, `ospfv3-instance`, `static-routing-instance`: the routing protocols and static routes.
-- `interface`: physical interfaces and loopbacks, their VLAN subinterfaces and addresses.
-- `broadcast-domain`, `switching-profile`, `port-aggregate`: L2 bridging, VLAN trunking and bonds.
-- `policy-definition`, `prefix-list`, `community-alias`, `community-group`, `as-path-list`: routing policy.
-- `lldp`: system-wide LLDP settings.
+The whole router configuration is one tree, and the shell and the REST API name its parts the same way. What the shell calls `routing-table rt1`, the REST API reaches at `…/routing-table/rt1`. The main areas are the system (`hostname`, `user`, `logging`, `login-policy`, `aaa`), routing (`routing-table`, `bgp-instance`, `ospf-instance`, `ospfv3-instance`, `static-routing-instance`, `policy-definition` and its lists), interfaces and L2 (`interface`, `broadcast-domain`, `switching-profile`, `port-aggregate`, `spanning-tree`), and the features that attach to them (`bfd-profile`, `ra-profile`, `acl`, `lldp`). The complete, current tree is the generated YANG module [`yang/nos-config.yang`](yang/nos-config.yang); `show config` prints your router's own tree.
 
 Objects refer to each other by name. A routing table says `bgp-instance r1`; an interface says `routing-table rt1`. Referring to something that does not exist is an error, reported when you commit.
 
@@ -56,7 +47,7 @@ Each edit to a transaction increases its generation number. The REST API returns
 
 ## Validation
 
-An edit is refused on the spot only when it targets an object that does not exist yet. For example, `set bgp instance r7 asn 65007` fails until `r7` has been created with `edit`. Everything else is checked across the whole transaction when you commit: value ranges and formats, references between objects, and rules that span sections. One such rule: an interface cannot both belong to a routing table and be an untagged member of a switching profile. Another: at least one user must remain. Because checking happens at commit, you can make related changes in any order.
+An edit is refused on the spot only when it does not fit the tree: an unknown word or field, or a value that does not parse (`set bgp instance r7 asn banana`). A `set` on an object that does not exist yet creates it with its defaults, so `set bgp instance r7 asn 65007` creates `r7`. Everything else is checked across the whole transaction when you commit: value ranges and formats, references between objects, and rules that span sections. One such rule: an interface cannot both belong to a routing table and be an untagged member of a switching profile. Another: at least one user must remain. Because checking happens at commit, you can make related changes in any order.
 
 A refused commit lists every problem, each with its place in the tree, and leaves the transaction open:
 
@@ -89,9 +80,9 @@ lab-1> show route rt1
 
 ## Users and logging in
 
-Every local user is a full administrator; there are no roles. You set a password in clear (`set user alice password s3cret`, or the same over REST). The router stores only a hash, and `show config` shows user names and a hidden password. A commit that would remove the last user is refused. A new router has one user, `admin`, with password `admin`. Add your own user, then change or remove `admin`.
+A local user has one of three roles: `admin` (the default, may do everything), `operator` and `read-only`. The last two see every secret as `<hidden>` and may not edit, commit or save (they may change their own password); set one with `set user <name> role admin|operator|read-only`. The full rules are in ["Roles (#1147)" in the shell reference](cli.md). You set a password in clear (`set user alice password s3cret`, or the same over REST). The router stores only a hash, and `show config` shows user names and a hidden password. A commit that would remove the last user is refused. A new router has one user, `admin`, with password `admin`. Add your own user, then change or remove `admin`.
 
-The shell asks for your user name and password when it starts, and gives up after three wrong attempts. REST clients log in once with `POST /v1/login` and receive a client certificate, which they present on every later request. After five failed REST logins for one user within a minute, logins for that user are refused for a while. Certificates last 8 hours; the shell renews its own, and REST clients renew with `POST /v1/renew` (see [The REST API](api.md#getting-a-client-certificate)).
+The shell asks for your user name and password when it starts, and gives up after three wrong attempts. REST clients log in once with `POST /v1/login` and receive a client certificate, which they present on every later request. After too many failed REST logins from one address for one user, logins for that pair are refused for a while: the limit and the window come from `login-policy` (`max-failures`, default 5; `lockout-window-secs`, default 60). Certificates last 8 hours; the shell renews its own, and REST clients renew with `POST /v1/renew` (see [The REST API](api.md#getting-a-client-certificate)).
 
 Deleting a user takes effect immediately, even for someone who is already logged in.
 
