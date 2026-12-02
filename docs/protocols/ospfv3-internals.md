@@ -2,7 +2,7 @@
 
 How `nos-ospfv3` implements OSPFv3 (RFC 5340): functions, data structures, log lines to grep for, `ponytail:` ceilings and the not-done lists. For configuration and behaviour see [OSPFv3](ospfv3.md); the rules to respect when editing the crate are in [`ospfv3/CLAUDE.md`](../../ospfv3/CLAUDE.md). It mirrors [OSPF internals](ospf-internals.md); read that first for everything not called out here. Which `nos-e2e` phase covers what is in [`docs/e2e-phases.md`](../e2e-phases.md).
 
-## Scope (Phase 1)
+## Scope
 - **RFC 5243 summary optimization** (#1140, shared `nos_ospf_common::exchange::trim_summary`): headers the neighbor lists in a DBD at an equal or newer instance are dropped from our pending summary (`debug` log `ospf dbd summary trimmed removed=<n> neighbor=<id>`); bits, sequence numbers and termination are unchanged (a master emptied by trimming still sends a final empty M=0 poll). Same code as `nos-ospfd`.
 - Hello / DBD / LSR / LSU / LSAck reaching `Full` over point-to-point and broadcast links (DR/BDR election and neighbor FSM come from `nos-ospf-common`).
 - Equal-cost multipath (RFC 2328 §16.1, #1135): a vertex's first hop is a sorted, deduplicated set (`spf::RouteEntry::next_hops`); equal-distance relaxations union the sets, equal-metric prefixes (intra, inter-area, external) pool theirs, and `nos-ribd` installs more than one as an `RTA_MULTIPATH` route. Parallel links to one neighbor stay one hop (#618). An LFA never equals any member. Verified by `ospfv3-spf-ecmp`.

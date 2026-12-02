@@ -3,6 +3,8 @@
 Contributor-facing; moved from the root `CLAUDE.md` (#260). Operator view: [docs/README.md](../README.md).
 
 
+Partial list: the complete set of requests, and who may send each, is `Request` in `proto/src/ipc.rs` and `allowed` in `config/src/authz.rs`.
+
 ```
 Client → Server:
   Request::Get                 one-shot read of the current running config
@@ -163,7 +165,7 @@ Editing the config happens inside a **named transaction**, held server-side in `
   | `malloc_trim(0)` every second | 42 | 60 | 61 | 54 |
 
 - Reading: the growth is free memory glibc keeps inside its heaps, not live data. On the dhat image (4 x 2500) the live heap after each commit stays at 13.8 MB while `VmRSS` goes 67 -> 156 MB. The once-per-wave whole-config reply (3.8 MB, 74 ms at 66k routes) is not the cause, and neither one arena nor a fixed trim threshold helps, because those only trim the top of a heap. An explicit `malloc_trim(0)`, which also releases free pages in the middle of a heap, keeps `VmRSS` flat.
-- The allocation churn comes mostly from the harness's own `GET /v1/logs?follow` stream: `show::logs_follow` builds a `Vec<sse::Event>` per log batch (largest allocator by total and peak, 10.5 MB), next to a 4.7 MB live read buffer. Each `PUT` also allocates three fresh 8 KiB `FramedRead` buffers (`ipc::exchange`: two from `client_auth`, one to the broker and one to `nos-configd`, plus the `PUT`'s own call).
+- The allocation churn comes mostly from the harness's own `GET /v1/logs/follow` stream: `show::logs_follow` builds a `Vec<sse::Event>` per log batch (largest allocator by total and peak, 10.5 MB), next to a 4.7 MB live read buffer. Each `PUT` also allocates three fresh 8 KiB `FramedRead` buffers (`ipc::exchange`: two from `client_auth`, one to the broker and one to `nos-configd`, plus the `PUT`'s own call).
 
 - Allocator (#801): `nos-restd` links `tikv-jemallocator` (`rest/src/main.rs`, off under `nos-rest/dhat-heap`). Jemalloc purges free pages back to the OS, which the glibc env knobs above could not do.
 - `config-mem` baseline (#801): the median of waves 2-4, not wave 2 alone, because one sample can sit on a peak or a trough of the allocator's purge cycle. `nos-restd`'s `VmRSS` after each commit from wave 2 on must stay within ±25% or +15 MB (15 360 kB) of it, whichever is wider; the lower bound has no slack. `nos-configd` uses the same median and ±25%, no slack. The `nos-configd` band is a known-creep tolerance for the live-heap growth of #796 (closed as won't fix), not a proof that its RSS is flat.
@@ -199,7 +201,7 @@ Editing the config happens inside a **named transaction**, held server-side in `
 
 ### Merging a stale transaction (#605, #1033)
 
-`nos_proto::merge_configs(base, ours, theirs)` is a schema-guided 3-way merge (`proto/src/diff/merge.rs`); `ours` is a transaction, `theirs` the running config, `base` what the transaction was opened on. It only returns `Config` or the conflicting paths; `nos-configd` does not call it yet (#1034).
+`nos_proto::merge_configs(base, ours, theirs)` is a schema-guided 3-way merge (`proto/src/diff/merge.rs`); `ours` is a transaction, `theirs` the running config, `base` what the transaction was opened on. It only returns `Config` or the conflicting paths; `nos-configd` calls it in `config/src/store.rs` when a commit finds the running config changed since the transaction opened.
 - Struct fields and `Option<struct>` present on all sides: per field.
 - Keyed list of structs (`#[cli(key)]`): elements matched by key. Added or removed by one side: taken. Removed by one and modified by the other, or added differently by both: conflict. Order is running's, ours-added elements after their predecessor; only ours reordered: ours; both reordered differently: conflict on the list.
 - Everything else is one atomic leaf: scalar, enum, scalar or unkeyed list (`prefix-list` entries, order is meaning), secret, `render` field, a list with a duplicate key. Changed differently on both sides: conflict.

@@ -8,10 +8,10 @@ Audit of every flag and environment variable of every binary the `Dockerfile` sh
 
 ## How the harness starts things
 
-- `tools/e2e` starts one `nos-watchdogd` container per router from the lab image (entrypoint `nos-watchdogd --child-gid 991`) and appends `--logd-arg=--capacity=200000`, `--acld-arg=--flowspec-file=...` and per-phase `--<daemon>-arg=...` flags. It starts no daemon directly, except `nos-rtr-stub` (own entrypoint).
-- The watchdog starts children with `--watchdog-socket`, `--log-socket`, per object `--table`/`--instance`/`--domain`, `--listen-socket`, `--plain` as needed, and clears their environment except `RUST_LOG`, `PATH`, `TZ` (and `NOS_LACP_CHURN_SECS` in a `dev-args` build).
+- `tools/e2e` starts one `nos-watchdogd` container per router from the lab image (entrypoint `nos-watchdogd --child-gid 991`) and appends `--logd-arg=--capacity=200000`, `--acld-arg=--flowspec-file=...` and per-phase `--<daemon>-arg=...` flags. It starts no daemon directly; the stubs below have their own entrypoints.
+- The watchdog starts children with `--watchdog-socket`, `--log-socket`, per object `--table`/`--instance`/`--domain`, `--listen-socket` as needed, and clears their environment except `RUST_LOG`, `PATH`, `TZ` (and `NOS_LACP_CHURN_SECS` in a `dev-args` build).
 - `watchdog/tests/system.rs` runs the real binaries with relocated sockets/dirs and `--driver=noop`; it is built only with the dev features.
-- Images: `make docker-build` = lab target, dev features, `nos-rtr-stub`, `pamtester` (e2e, `bench-bgp.sh`); `make docker-build-release` and `docker-compose.yml` = `runtime` target, no dev flags, no `nos-rtr-stub`.
+- Images: `make docker-build` = lab target, dev features, the four stubs (`nos-rtr-stub`, `nos-route-stub`, `nos-radius-stub`, `nos-tacacs-stub`), `pamtester` (e2e, `bench-bgp.sh`); `make docker-build-release` and `docker-compose.yml` = `runtime` target, no dev flags, no stubs.
 
 ## Flags common to the daemons (kept)
 
@@ -39,8 +39,19 @@ Audit of every flag and environment variable of every binary the `Dockerfile` sh
 | `nos-ospfv3d` | `--originate-lsinfinity`, `--router-lsa-max-links` (hidden) | e2e `ospfv3-lsinfinity*`, `ospfv3-router-lsa-split` |
 | `nos-lacpd`, `nos-watchdogd` | env `NOS_LACP_CHURN_SECS` (read by lacpd, forwarded by the watchdog) | e2e: set to 8 on every router |
 | `nos-watchdogd` | `--no-heartbeat-kill` | debugging under a debugger; no test |
+| `nos-watchdogd` | `--no-sandbox` | `watchdog/tests/system.rs`: runs daemons from a target dir, outside `/usr/local/bin` |
 | `nos-watchdogd` | `--pki-user-cert-limit` | e2e `pki-rotation` (5), `pki-crl` (30,000) (#1881) |
 | `nos-provision` | `--pki-cert-out`, `--pki-cert-in`, `--renew-probe` | e2e `pki`, `pki-rotation` |
+
+## Environment variables read outside `dev-args`
+
+These three are read by `nos-proto` in any build, but the watchdog clears every child's environment, so they reach a supervised daemon only through the hidden flags (`--push-chunk`, `--redistribute-chunk`). They matter in unit tests and in a daemon started by hand. Defaults and meaning: [config-protocol.md](architecture/config-protocol.md).
+
+| Variable | Read by | Effect |
+|---|---|---|
+| `NOS_OSPF_PUSH_CHUNK` | `nos_proto::rib` | routes per `PushOspfRoutes` frame |
+| `NOS_REDISTRIBUTE_CHUNK` | `nos_proto::bgp` | routes per `RedistributeUpdate` frame |
+| `NOS_EVPN_PUSH_BYTES` | `nos_proto::fdb` | encoded bytes per `EvpnUpdate` frame |
 
 Deleted: `nos-ribd --startup-hold` (no user).
 
@@ -48,6 +59,7 @@ Deleted: `nos-ribd --startup-hold` (no user).
 
 | Binary | Flag / env | Class | Used by |
 |---|---|---|---|
+| `nos-watchdogd` | `--sandbox-exec` (default `/usr/local/bin/nos-sandbox-exec`; a path override, not an off switch) | operator | `Dockerfile` default |
 | `nos-watchdogd` | `--<daemon>-bin`, `--<daemon>-arg` (configd, bgpd, ribd, fdbd, ospfd, ospfv3d, restd, sshd, interfaced, logd, lacpd, lldpd, bfdd, stpd, acld, radvd) | operator | e2e (every `--*-arg` above), `bench-bgp.sh`; root-only opaque passthrough, the carrier of every child dev flag |
 | | `--<daemon>-listen-socket`, `--config-socket`, `--listen-socket`, `--log-socket`, `--run-dir`, `--state-dir`, `--users-dir`, `--pki-dir` | operator | system test relocates them; `--pki-dir` in `protocols/system.md` |
 | | `--child-gid` | operator | `Dockerfile` ENTRYPOINT (991) |
@@ -62,7 +74,11 @@ Deleted: `nos-ribd --startup-hold` (no user).
 | `nos-sshd` | `--sshd-bin`, `--run-dir`, `--max-connections` | operator | defaults only in e2e (`ssh-login-shell`) |
 | `nos-bgpd`, `nos-restd`, `nos-lldpd`, `nos-radvd`, `nos-bfdd`, `nos-stpd` | only the common flags | | |
 | `nos-provision` (in both images) | `--login-user`, `--login-password`, env `NOS_LOGIN_PASSWORD`, `--watchdog-socket`, `--pki-ca`, `--login-burst`, `--config-socket`, ~300 config-building flags | operator/dev | `bench-bgp.sh`, system test, e2e `pki`/`pki-crl` (`run_provision`); e2e config seeding reuses `build_ops` |
-| `nos-rtr-stub` (lab image only) | positional `<listen> <prefix> <max-len> <asn> ...` | e2e/dev | `rpki` phase |
-| `libpam_nos.so`, `libnss_nos.so.2` | none | operator | `pam`, `ssh-login-shell` |
+| `nos-sandbox-exec` (both images) | `--profile <name> -- <program> [args...]` | supervisor | the watchdog execs every daemon through it |
+| `nos-rtr-stub` (lab image only) | positional `<listen> <prefix> <max-len> <asn> [<md5-key> <client-ip>]` | e2e/dev | `rpki` phase |
+| `nos-route-stub` (lab image only) | positional `add\|del <prefix> <gateway> <table> <proto>`, `has <prefix> <table>` | e2e/dev | `foreign-route` phase |
+| `nos-radius-stub` (lab image only) | `--listen`, `--secret`, `--user name:password:role` | e2e/dev | `aaa` phase |
+| `nos-tacacs-stub` (lab image only) | `--listen`, `--key`, `--user name:password:role` | e2e/dev | `aaa` phase |
+| `pam_nos.so`, `libnss_nos.so.2` | none | operator | `pam`, `ssh-login-shell` |
 
 e2e uses no flag of `nos-bgpd`, `nos-restd`, `nos-lldpd`, `nos-radvd`, `nos-bfdd`, `nos-stpd`, `nos-sshd` beyond the supervisor ones.

@@ -11,5 +11,5 @@
 - Deleting a user or changing its password revokes its certificates; a new login is refused at once. An already open shell dials each daemon per command, so its next command should fail the TLS handshake (not asserted by the e2e phase).
 - A RADIUS user must be allocated before its first ssh login: log in once through `nos` or the REST API, or run `allocate aaa user <name>`. An unallocated name fails over ssh (sshd hands PAM an empty password for it) and nothing is allocated by the attempt.
 - `pam_nos` refuses any account that is not a NOS user (login shell `/usr/bin/nos`, uid 20000-59999) before contacting the watchdog, so `daemon` or `root` never reach RADIUS or the local store.
-- Not yet: restricting which users may log in over SSH and VRF-only reachability checks (#1001, #1002).
+- Login is password-only: public-key authentication is off (`PubkeyAuthentication no`). There is no per-user allow-list: every NOS user may log in over SSH. `nos-sshd` binds its listener inside the routing table's VRF.
 - Verified by the `ssh-login-shell` e2e phase (`docs/e2e-phases.md`).

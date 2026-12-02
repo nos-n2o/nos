@@ -140,6 +140,26 @@ An interface with no `mtu` is held at 1500, not left at whatever the link had:
 - A link whose platform default is not 1500 (1450 on some VXLAN or overlay underlays, 9001 on some cloud NICs) drops to 1500 as soon as it is added to the configuration. Set `mtu` explicitly on such links.
 - A port aggregate member is the exception: the bond sets its members' MTU, so set `mtu` on the port aggregate instead.
 
+### Accept MPLS packets on a link
+
+The kernel drops MPLS-labelled packets that arrive on a link unless that link accepts them. Set `mpls input` on every physical interface a labelled packet arrives on: the links between routers that run [segment routing](ospf.md#run-segment-routing-rfc-8665) or an L3VPN underlay.
+
+```
+router-a> configure mpls
+router-a(mpls)> set interface eth0 mpls input
+router-a(mpls)> commit
+transaction 'mpls' committed
+```
+
+REST: `PUT $B/v1/transactions/mpls/interface/eth0/mpls-input` with body `true`, then commit.
+
+- `nos-interfaced` writes `net.mpls.conf.eth0.input` (1 when set, 0 when unset). A steady state writes nothing.
+- It is a property of the physical interface, not of a subinterface.
+- The host kernel needs the module `mpls_router`. `nos-ribd` raises `net.mpls.platform_labels` when it can and never lowers it, see [Routing tables](routing-tables.md).
+- Do not set it on a link that faces a customer: a CE could then inject labelled packets.
+- Check in the container: `cat /proc/sys/net/mpls/conf/eth0/input`.
+- Verified by the `mpls-input` e2e phase. `nos-provision --mpls-input-interface eth0` sets it.
+
 ## How interfaces behave
 
 **NOS owns what you configure, and only that.** Interfaces that are not in the configuration are left alone. On an interface that is, the configured addresses are the complete list: NOS adds the missing ones and removes any other address it finds, except IPv6 link-local addresses, which it never touches. A configured interface is always brought up. There is no `shutdown` for an interface.
@@ -156,7 +176,7 @@ An interface with no `mtu` is held at 1500, not left at whatever the link had:
 - an interface that is a member of a port aggregate and also has subinterfaces or a switching profile (see [Port aggregation and LACP](port-aggregation-lacp.md));
 - `address`, `routing-table` or `ospf` set directly on a physical interface rather than on a subinterface. The CLI never does this (a bare `eth0` means `eth0.0`), but a REST body could.
 
-**`show interface` shows the configuration NOS is applying,** not a live read of the kernel. Right after a commit, or while a routing table's VRF is still being created, the two can differ for a few seconds; NOS retries every 10 seconds until they match. `mtu` is the configured MTU, or `1500` when none is configured: the value NOS holds the link at.
+**`show interface` shows the configuration NOS is applying,** not a live read of the kernel, with one exception: the link speed (`Speed: 10 Gb/s`, in the detail view) is read from the kernel each time the command runs. A device with no known speed (a virtual device, a `loopback-*`, a link that is down) shows no `Speed:` line, and `-` in `show interface brief`. Right after a commit, or while a routing table's VRF is still being created, the two can differ for a few seconds; NOS retries every 10 seconds until they match. `mtu` is the configured MTU, or `1500` when none is configured: the value NOS holds the link at.
 
 **OSPF and OSPFv3** are enabled per subinterface or loopback with `set interface <name> ospf <profile>` and `set interface <name> ospfv3 <profile>`, which require a routing table on the same subinterface. They are covered with the OSPF configuration they refer to.
 
@@ -173,6 +193,7 @@ In the tables, `<if>` is a physical interface name, `<if>.<tag>` a subinterface,
 | subinterface mtu | `set interface <if>.<tag> mtu <n>` / `set mtu <n>`; `delete interface <if>.<tag> mtu` | `interface/<if>/subinterface/<tag>/mtu` | integer 68-65535; default follows the link | range; not above the link's MTU; not on tag 0 | per-VLAN override, applied to the kernel sub-link | `show interface <if>` |
 | switching-profile | `set interface <if> switching-profile <sp>` / `set switching-profile <sp>`; `delete … switching-profile` | `interface/<if>/switching-profile` | name; default unset | profile exists; tags disjoint from subinterfaces | see [L2 switching](l2-switching.md) | `show interface <if>` |
 | port-aggregate | `set interface <if> port-aggregate <pa>` / `set port-aggregate <pa>`; `delete … port-aggregate` | `interface/<if>/port-aggregate` | name; default unset | aggregate exists; no subinterfaces or switching profile on the same interface | see [Port aggregation](port-aggregation-lacp.md) | `show lacp`, `show config` |
+| mpls input | `set interface <if> mpls input` / `set mpls input`; `delete interface <if> mpls input` / `delete mpls input` | `interface/<if>/mpls-input` | boolean; default off | | writes `net.mpls.conf.<if>.input`; see [Accept MPLS packets on a link](#accept-mpls-packets-on-a-link) | `cat /proc/sys/net/mpls/conf/<if>/input` in the container |
 | lldp transmit, lldp receive, lldp destination | `set interface <if> lldp …` | `interface/<if>/lldp-transmit`, `…/lldp-receive`, `…/lldp-destination` | see [LLDP](lldp.md#configuration-reference) | | | `show lldp neighbors` |
 | subinterface | `edit interface <if>.<tag>`; `delete interface <if>.<tag>` | `interface/<if>/subinterface/<tag>` | tag 0-4094 | unique tag per interface | tag 0 is the link itself; 1-4094 creates the VLAN device `<if>.<tag>` | `show interface <if>` |
 | l3 | `set interface <if> l3 ipv4-forwarding\|ipv6-forwarding enabled\|disabled`, `… l3 accept-ra`, `… l3 proxy-arp`, `… l3 send-redirects`; `delete … l3 <knob>` | `interface/<if>/l3/<knob>` | forwarding `enabled` (default) or `disabled`; the others booleans, default off | not on a switching-profile or port-aggregate member | writes the matching `net.ipv{4,6}.conf` sysctls (see below) | `show config`, log `set sysctl` |

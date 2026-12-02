@@ -43,8 +43,8 @@ Every command row of the `nos` shell, with the help text of its `?` menu. The `e
 | `up` | configuration, inside an object | Navigate up one level. |
 | `top` | configuration, inside an object | Navigate back to the transaction root. |
 | `commit` | configuration | Validate and commit a named transaction. |
-| `commit confirmed` | configuration | Validate and commit a named transaction. |
-| `commit confirmed <n>` | configuration | Validate and commit a named transaction. |
+| `commit confirmed` | configuration | Commit a named transaction, and roll it back unless it is confirmed in time. |
+| `commit confirmed <n>` | configuration | Commit a named transaction, and roll it back unless it is confirmed in time. |
 | `commit confirm` | configuration | Confirm a pending `commit confirmed`. |
 | `commit cancel` | configuration | Roll a pending `commit confirmed` back now. |
 | `discard` | configuration | Delete a named transaction without touching the running config. |

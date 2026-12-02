@@ -117,6 +117,25 @@ set echo-interval 50
 - The neighbour's MAC comes from the kernel neighbour table, read only: the Control session's ARP/ND creates the entry. Without one, echoes are not sent and the session goes `down` after the echo detection time.
 - Echo packets carry no authentication (RFC 5880 has none for Echo); `auth` covers Control only.
 
+## Use Demand mode
+
+RFC 5880 section 6.6: once the session is `up`, a system in Demand mode asks the peer to stop sending periodic Control packets, and checks the path only when it needs to. The link stays quiet.
+
+```
+edit bfd-profile quiet
+set demand enable
+```
+
+- The keyword is `demand` (`set demand enable`, off by default). It is refused at commit together with `echo-mode` affiliated or unaffiliated (`demand does not support echo-mode ...`) and with `mode sbfd` (`demand does not support mode sbfd`).
+- NOS sets the D bit only while both ends are `up`. A peer that sees D stops its periodic packets; it still answers every Poll with a Final.
+- Detection in Demand mode is a Poll Sequence: NOS polls every `detect-multiplier x` the agreed interval, and no Final inside that time takes the session `down` with `diag control-detection-time-expired`. The worst case is about twice that time.
+- The peer's D bit is always honoured, whether or not the profile has `demand`: while both ends are `up`, NOS sends no periodic packets to a peer in Demand mode and keeps no detection timer.
+- Leaving Demand mode (you delete `demand`, or the session leaves `up`) clears D with a Poll and resumes the periodic packets. The session does not flap.
+- Limit: a system that is not in Demand mode and faces a demand peer detects nothing by itself (inherent to RFC 5880). Set `demand` on both ends of a link you want to watch from both sides.
+- `show bfd sessions` has the columns `Demand` (we asked for it) and `Remote-Demand` (the peer did); REST has `demand` and `remote_demand`.
+- `nos-bfdd` logs `bfd demand active peer=...` and `bfd demand ended peer=...` when it sets or clears D, and `bfd remote demand peer=...` when the peer's D bit stops our packets.
+- Verified by the `bfd-demand` e2e phase (NOS against NOS: the quiet link, Poll-only detection, the return to periodic packets).
+
 ## Monitor a gateway that runs no BFD
 
 RFC 9747 unaffiliated Echo: the session is made only of your own Control packets, looped back through the neighbour's forwarding. Use it to guard a static route whose gateway has no BFD.
@@ -187,7 +206,9 @@ S-BFD probes a target that keeps no per-session state: the far end only has to a
 - What goes on the wire: control packets in IP/UDP to the peer's address, UDP destination port 6784, TTL 255, source address the bond's, source MAC the member's own, destination MAC `01-00-5E-90-00-01` (the dedicated multicast MAC; unicast to our own MAC is accepted too). Untagged and 802.1p tag-0 frames are received.
 - What Up and Down do: a member is enslaved into the bond only while its session is Up, and released when it goes Down. `nos-bfdd` sends `nos-interfaced` the whole Up set of the aggregate on every change (`PushBfdMembers`); no push means no member is enslaved.
 - The sessions run on the member itself, whether or not it is enslaved, so a released member keeps probing and rejoins by itself once its session is Up again.
-- Deviation from RFC 7130 section 3: sessions exist for every configured member, not only those LACP has in Distributing or Standby. Cost: an extra probe on a link LACP has not selected yet.
+- RFC 7130 section 3 gate: on a `lacp` aggregate, a member has a session only while `nos-lacpd` lists it as Distributing or Standby. Before the first list arrives, or when the connection to `nos-lacpd` is lost, there are no sessions (fail closed). A `xor` aggregate has no LACP, so every member is probed.
+  - When LACP drops a member, `nos-bfdd` stops its session and sends AdminDown, so the peer sees no detection-time expiry. It restarts when LACP lists the member again.
+  - Log lines: `bfd micro lacp members changed`, `bfd micro session started: in LACP set`, `bfd micro session stopped: not in LACP set`. Verified by the `micro-bfd-lacp` e2e phase.
 - Check with `show bfd sessions`: a micro session has the aggregate's name in `Aggregate` and the member in `Interface`, for example `10.0.0.2  10.0.0.1  eth1  bond0`. In REST the session `key` has `aggregate` and `interface` (the member).
 - Log lines: `bfd session up aggregate=<a> member=<if> peer=<ip>` and `bfd session down aggregate=<a> member=<if> peer=<ip> diag=<...>`.
 - Kernel noise: the frames carry the peer's unicast IP in a multicast MAC; the kernel finds no socket on UDP port 6784 and drops them; it does not send ICMP port unreachable for a frame received as link-layer multicast.
@@ -221,10 +242,11 @@ rt1    192.0.2.1  -      -          -          no        Up     NoDiagnostic    
 - `Tx-Interval` is the negotiated transmit interval, `Detection` the detection time, `Local-Disc`/`Remote-Disc` the discriminators.
 - With `auth` set, `Auth`, `Auth-Key` and `Auth-Failures` show the method, key id and failure count; the key is never shown.
 - While Echo runs `Echo` is `yes` and `Echo-Interval` is set; `Echo-Only` is `yes` for an unaffiliated session, where `Tx-Interval` is the echo interval and `Detection` is `echo-interval x detect-multiplier`.
+- With `demand` set, `Demand` is `yes`; `Remote-Demand` is `yes` when the peer's last packet had the D bit.
 - With `padded-pdu-size` set `Pdu` shows the size.
 - An S-BFD initiator has `Kind` `SbfdInitiator`, and its `Remote-Disc` is the one probed.
 - A `Down` session shows why in `Diag`: `ControlDetectionTimeExpired`, `NeighborSignaledSessionDown`, and so on (RFC 5880 section 4.1 names).
-- The REST equivalent is `GET /v1/bfd/sessions` (optionally `?peer=192.0.2.1`); it returns the same fields as JSON (`state` is `Up`, `Down`, `Init` or `AdminDown`), plus `remote_admin_down` (the last packet received said `AdminDown`; the `Remote-Admin-Down` column), `auth_method`, `auth_key_id`, `auth_failures`, `echo_active`, `echo_interval_us` (0 while Echo is off), `echo_only` (unaffiliated) and `tx_pdu_bytes` (0 when not padded).
+- The REST equivalent is `GET /v1/bfd/sessions` (optionally `?peer=192.0.2.1`); it returns the same fields as JSON (`state` is `Up`, `Down`, `Init` or `AdminDown`), plus `remote_admin_down` (the last packet received said `AdminDown`; the `Remote-Admin-Down` column), `auth_method`, `auth_key_id`, `auth_failures`, `echo_active`, `echo_interval_us` (0 while Echo is off), `echo_only` (unaffiliated), `tx_pdu_bytes` (0 when not padded), `demand` and `remote_demand`.
 - "nos-bfdd is not running" (CLI) or `503` (REST) means the daemon is not up.
 
 ## Multi-hop sessions
@@ -256,7 +278,11 @@ rt1    192.0.2.1  -      -          -          no        Up     NoDiagnostic    
 | `minimum_ttl` | `set minimum-ttl <n>` | integer | 254 | |
 | `shutdown` | `set shutdown enable` | bool | off | |
 | `auth` | `set auth key-id <n> method <m> key <label>` | key id, method, admin key label | none | the label must exist; secret length per method, below |
-| `mode` | `set mode async\|sbfd` | enum | `async` | `sbfd` excludes `echo-mode`, `padded-pdu-size` and `auth` |
+| `echo_mode` | `set echo-mode disabled\|affiliated\|unaffiliated` | enum | `disabled` | see [Use the Echo function](#use-the-echo-function) |
+| `echo_interval` | `set echo-interval <ms>` | integer, ms | 50 | 10 to 4294967 |
+| `padded_pdu_size` | `set padded-pdu-size <bytes>` | integer | unset | 24 to 9000 |
+| `demand` | `set demand enable` | bool | off | excludes `echo-mode` and `mode sbfd` |
+| `mode` | `set mode async\|sbfd` | enum | `async` | `sbfd` excludes `echo-mode`, `padded-pdu-size` and `demand` |
 | `sbfd_remote_discriminator` | `set sbfd-remote-discriminator <ipv4>` | IPv4 address | the peer's IPv4 address | not 0.0.0.0 |
 
 - Methods: `simple-password`, `keyed-md5`, `meticulous-md5`, `keyed-sha1`, `meticulous-sha1`.

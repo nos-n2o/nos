@@ -478,7 +478,7 @@ Constrain VPN distribution with RT-Constraint (RFC 4684):
 Limits:
 
 - One VPN label per route (no label stacks, so no LDP or segment-routing transport).
-- No inter-AS options (RFC 4364 section 10), no carrier's carrier, no ADD-PATH on SAFI 128, no per-prefix labels, one Site of Origin per table (not per CE).
+- No inter-AS options (RFC 4364 section 10), no carrier's carrier, no per-prefix labels, one Site of Origin per table (not per CE).
 - Load-balancing a VPN route over several PEs: see [Multipath](#multipath).
 
 ### Flowspec (RFC 8955, RFC 8956)
@@ -1012,7 +1012,7 @@ $C -X PUT -H 'Content-Type: application/json' -d '"Customer"' \
 
 `nos-bgpd` can stream monitoring data to a BMP station (collector): Initiation, Peer Up, Route Monitoring of the Adj-RIB-In (every family but RT-Constraint, #864), Peer Down and Termination.
 
-Not yet exported: RT-Constraint routes (post-policy and dump), Adj-RIB-Out (#867).
+Not yet exported: RT-Constraint routes (post-policy and dump).
 
 - Configure: `edit bgp instance r1`, then `set bmp-station col1 address 192.0.2.50 port 5000`. The port is mandatory (BMP has no default port): a station without one is refused at commit, as are port 0, an unspecified address and a duplicate name. Several stations are allowed; each gets the same stream.
 - The router dials the station (the station listens), inside the instance's VRF, like peers and RPKI caches. Nothing is dialled until the VRF is resolved.
@@ -1270,7 +1270,6 @@ A peer that rejects capability 64 with an OPEN error never comes up; turn gracef
 
 These are known gaps, so plan around them:
 
-- A route's attributes cannot be displayed. `show route` shows the chosen next hop, and the log records each learned route.
 - Malformed UPDATEs: a malformed multiprotocol attribute resets the session (no AFI/SAFI-disable, RFC 7606 §3(d)).
 
 ## Configuration reference

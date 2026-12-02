@@ -56,7 +56,6 @@ How `nos-bfd` is built. The library (#296) plus the daemon `nos-bfdd` (#297). Ru
 - `Status.remote_admin_down` (#620): the state is Down and the last packet received said AdminDown (derived from `remote_state`, so any later packet of another state clears it). It travels in `BfdEvent::State` and `BfdSessionView`, and is part of `forward`'s change key. BGP and OSPF ignore a Down with it (RFC 5882 §3.2: they have their own liveness); `nos-ribd` does not (a static route has none). S-BFD is always false.
 
 - Local `AdminDown` event: any state goes to AdminDown (diag 7); `AdminUp` brings AdminDown back to Down (diag 0).
-- Demand mode is not implemented: D is sent 0 and a received D is ignored.
 
 ## Echo
 

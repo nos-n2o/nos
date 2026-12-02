@@ -41,7 +41,7 @@ A hostname is 1 to 253 characters: ASCII letters, digits and hyphens, not starti
 
 ## Users and passwords
 
-Every local user is a full administrator: there are no roles or read-only accounts. A user logs in to the shell with a user name and password, and REST clients trade the same user name and password for a certificate (see [The REST API](../api.md#getting-a-client-certificate)).
+A local user has one of three roles: `admin` (the default, may do everything), `operator` and `read-only`. The last two see every secret as `<hidden>` and may not edit, commit or save, except to change their own password. Set one with `set user <name> role admin|operator|read-only`; the full rules are in ["Roles (#1147)" in the shell reference](../cli.md). A user logs in to the shell with a user name and password, and REST clients trade the same user name and password for a certificate (see [The REST API](../api.md#getting-a-client-certificate)).
 
 A new router has one user, `admin`, with password `admin`. Replace it before the router is reachable by anyone else:
 
@@ -80,7 +80,7 @@ $C -X DELETE $B/v1/transactions/users/user/admin
 
 User names are case-sensitive Unicode text (RFC 8265 PRECIS rules), 1 to 64 characters and unique. Passwords have no length or complexity rules; choose long ones, especially for users who will log in over the network.
 
-Failed logins are slowed down: the shell exits after three wrong passwords, each wrong password costs one second, and after five failures for one user within a minute, REST logins for that user are refused for a while (`429`). Users who are already logged in are not affected.
+Failed logins are slowed down: the shell exits after three wrong passwords, each wrong password costs one second, and after `login-policy` `max-failures` failures (default 5) for one user from one address within `lockout-window-secs` (default 60), REST logins for that pair are refused for a while (`429`; the watchdog applies `max-failures` to the shell's direct login too). Users who are already logged in are not affected.
 
 ## The REST API
 

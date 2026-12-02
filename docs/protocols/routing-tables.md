@@ -340,7 +340,7 @@ NOS programs the MPLS routes itself; the host must provide the rest.
 
 - Load the kernel modules `mpls_router` and `mpls_iptunnel` on the host. Without `mpls_router`, `nos-ribd` logs `MPLS is not available` and the table exports nothing (`mpls label not programmed, vpn export withheld`).
 - `net.mpls.platform_labels` must be above the largest label in use (allocated labels start at 1000). NOS raises it when it can, but never lowers it.
-- `net.mpls.conf.<interface>.input=1` on every interface facing another PE (the interfaces of the `vpn bgp-instance`'s table). NOS sets it when it can and warns once per interface when it cannot. Never set it on a CE-facing interface: a CE could then inject labelled packets into any VRF.
+- `net.mpls.conf.<interface>.input=1` on every interface facing another PE (the `mpls input` setting, see [Interfaces](interfaces.md#accept-mpls-packets-on-a-link)) (the interfaces of the `vpn bgp-instance`'s table). NOS sets it when it can and warns once per interface when it cannot. Never set it on a CE-facing interface: a CE could then inject labelled packets into any VRF.
 - `net.ipv4.ip_forward=1` (and `net.ipv6.conf.all.forwarding=1` for IPv6 customers). NOS does not set it.
 - Docker's defaults do not let a container write these settings. `docker-compose.yml` makes `/proc/sys/net` writable in the router container (`security_opt`: `systempaths=unconfined` and `apparmor=unconfined`, see the [security warning](system.md#security-warning)).
 - Set what NOS does not set (`net.ipv4.ip_forward`, `net.ipv6.conf.all.forwarding`) with `--sysctl` (or `sysctls:` in compose). In a container without those two `security_opt` entries, set the `net.mpls` settings the same way.
