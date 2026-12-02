@@ -8382,11 +8382,15 @@ async fn bfd_scenario(w: &mut World, s: BfdScenario) -> anyhow::Result<()> {
     })
     .await?;
     a.assert_quiet(&killing, n_kill, 5).await?;
+    let up0 = a.count(&up);
     a.edit(|c| {
         c.bfd_profiles.iter_mut().for_each(|p| p.shutdown = false);
         Ok(())
     })
     .await?;
+    // #1751: the session must be Up again before router-b signals AdminDown,
+    // or there is nothing to signal (hello 10 gave it the time; do not rely on it).
+    a.wait_new(&up, up0, 30).await?;
 
     // #620, RFC 5882 §3.2: the peer's AdminDown is not a path failure for
     // OSPF either: hello/dead is its own liveness check.
