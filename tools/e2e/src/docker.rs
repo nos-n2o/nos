@@ -1,6 +1,8 @@
 //! The Docker daemon, driven through `bollard` — no `docker` CLI.
 
 use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::Duration;
 
 use anyhow::{bail, Context};
 use bollard::models::{
@@ -19,6 +21,7 @@ use futures::StreamExt;
 
 use crate::consts::{HOST_IMAGE, NETNS_HELPER_IMAGE, PYTHON_HELPER_IMAGE};
 use crate::lab::{lab_env, prefixed, LAB_LABEL};
+use crate::oom::{Ledger, Reading, ROUTER_LABEL};
 
 /// The nos image every router container runs: `NOS_E2E_IMAGE`, default `nos:local`
 /// (CI). A per-worktree tag (`make docker-build IMAGE=nos:issue-N`) lets two labs
@@ -62,13 +65,26 @@ pub struct Dock {
     /// The lab id (#1049): every name below is mapped through it, so callers
     /// keep using the lab-0 names (`router-a`, `nos-verify-net`).
     lab: u8,
+    /// The OOM counters seen so far (#1886).
+    oom: Mutex<Ledger>,
 }
+
+/// One read of a router's `memory.events` gives up after this long (#1886).
+const OOM_READ_LIMIT: Duration = Duration::from_secs(30);
 
 impl Dock {
     pub fn connect() -> anyhow::Result<Self> {
         let docker = Docker::connect_with_local_defaults().context("connecting to docker")?;
         let lab = lab_env().map_err(anyhow::Error::msg)?;
-        Ok(Self { docker, lab })
+        Ok(Self::with_docker(docker, lab))
+    }
+
+    pub fn with_docker(docker: Docker, lab: u8) -> Self {
+        Self {
+            docker,
+            lab,
+            oom: Mutex::new(Ledger::default()),
+        }
     }
 
     /// `name` (container, network or volume) as docker knows it in this lab.
@@ -260,8 +276,10 @@ impl Dock {
         self.container_remove_raw(&self.n(name)).await;
     }
 
-    /// By docker's own name or id (no lab prefix).
+    /// By docker's own name or id (no lab prefix). A router's OOM counter goes
+    /// away with its cgroup, so it is read first (#1886).
     async fn container_remove_raw(&self, name: &str) {
+        self.note_oom(name).await;
         let opts = RemoveContainerOptionsBuilder::default().force(true).build();
         let _ = self.docker.remove_container(name, Some(opts)).await;
     }
@@ -293,9 +311,11 @@ impl Dock {
             }),
             ..Default::default()
         };
+        let mut labels = self.labels();
+        labels.insert(ROUTER_LABEL.to_string(), spec.name.to_string());
         let body = ContainerCreateBody {
             image: Some(image()),
-            labels: Some(self.labels()),
+            labels: Some(labels),
             cmd: Some(spec.cmd.clone()),
             // Short 802.1AX churn-detection time so the `lacp` phase needn't wait 60s.
             env: Some(vec![
@@ -581,12 +601,22 @@ impl Dock {
         user: Option<&str>,
         cmd: &[&str],
     ) -> anyhow::Result<(i64, String)> {
+        self.exec_raw(&self.n(container), user, cmd).await
+    }
+
+    /// `exec_as` by docker's own name or id (no lab prefix).
+    async fn exec_raw(
+        &self,
+        container: &str,
+        user: Option<&str>,
+        cmd: &[&str],
+    ) -> anyhow::Result<(i64, String)> {
         use bollard::exec::StartExecResults;
         use bollard::models::ExecConfig;
         let created = self
             .docker
             .create_exec(
-                &self.n(container),
+                container,
                 ExecConfig {
                     cmd: Some(cmd.iter().map(|s| (*s).to_string()).collect()),
                     user: user.map(String::from),
@@ -610,11 +640,107 @@ impl Dock {
 
     /// Stops and starts the container (same volumes, new tmpfs): a full reboot of the router.
     pub async fn restart(&self, container: &str) -> anyhow::Result<()> {
+        let full = self.n(container);
+        let id = self.note_oom(&full).await;
         let opts = RestartContainerOptionsBuilder::default().t(15).build();
-        self.docker
-            .restart_container(&self.n(container), Some(opts))
+        let r = self
+            .docker
+            .restart_container(&full, Some(opts))
             .await
-            .with_context(|| format!("restarting {container}"))
+            .with_context(|| format!("restarting {container}"));
+        // The new cgroup counts from 0 again.
+        if let Some(id) = id {
+            self.oom.lock().unwrap().forget(&id);
+        }
+        r
+    }
+
+    // --- OOM check (#1886) ---
+
+    /// Reads the OOM counter of the NOS router `name_or_id` (docker's own name
+    /// or id) into the ledger; nothing for a container that is absent or not a
+    /// router. Returns the container id when it was read.
+    async fn note_oom(&self, name_or_id: &str) -> Option<String> {
+        let info = match self.docker.inspect_container(name_or_id, None).await {
+            Ok(i) => i,
+            Err(bollard::errors::Error::DockerResponseServerError {
+                status_code: 404, ..
+            }) => return None,
+            Err(e) => {
+                let mut l = self.oom.lock().unwrap();
+                l.note(format!(
+                    "{name_or_id}: inspect failed, OOM kills not checked: {e}"
+                ));
+                return None;
+            }
+        };
+        let router = info.config?.labels?.get(ROUTER_LABEL)?.clone();
+        let id = info.id?;
+        let state = info.state.unwrap_or_default();
+        let reading = if state.running == Some(true) {
+            match tokio::time::timeout(
+                OOM_READ_LIMIT,
+                Box::pin(self.exec_raw(
+                    &id,
+                    Some("root"),
+                    &["cat", "/sys/fs/cgroup/memory.events"],
+                )),
+            )
+            .await
+            {
+                Ok(Ok((0, text))) => Reading::Events(text),
+                Ok(Ok((code, text))) => {
+                    Reading::Unreadable(format!("exit {code}: {}", text.trim()))
+                }
+                Ok(Err(e)) => Reading::Unreadable(format!("{e:#}")),
+                Err(_) => {
+                    Reading::Unreadable(format!("no answer within {}s", OOM_READ_LIMIT.as_secs()))
+                }
+            }
+        } else {
+            Reading::Stopped {
+                oom_killed: state.oom_killed == Some(true),
+            }
+        };
+        self.oom.lock().unwrap().record(&router, &id, &reading);
+        Some(id)
+    }
+
+    /// Reads every router of this lab (running or not); returns the findings
+    /// since the last check and the names of the routers that were read.
+    pub async fn check_oom(&self) -> (Vec<String>, Vec<String>) {
+        let mut filters = self.lab_filter();
+        filters
+            .get_mut("label")
+            .expect("lab_filter has label")
+            .push(ROUTER_LABEL.to_string());
+        let opts = ListContainersOptionsBuilder::default()
+            .all(true)
+            .filters(&filters)
+            .build();
+        let mut read = Vec::new();
+        match self.docker.list_containers(Some(opts)).await {
+            Ok(list) => {
+                for c in list {
+                    let router = c.labels.as_ref().and_then(|l| l.get(ROUTER_LABEL)).cloned();
+                    let (Some(id), Some(router)) = (c.id, router) else {
+                        continue;
+                    };
+                    if self.note_oom(&id).await.is_some() {
+                        read.push(router);
+                    }
+                }
+            }
+            Err(e) => self.oom.lock().unwrap().note(format!(
+                "docker: listing the routers failed, OOM kills not checked: {e}"
+            )),
+        }
+        (self.take_oom(), read)
+    }
+
+    /// The findings recorded so far (a removal or restart records one); clears them.
+    pub fn take_oom(&self) -> Vec<String> {
+        self.oom.lock().unwrap().take()
     }
 
     /// SIGKILL: the process gets no chance to shut down cleanly.
@@ -919,7 +1045,7 @@ mod image_tests {
             bollard::API_DEFAULT_VERSION,
         )
         .unwrap();
-        let dock = Dock { docker, lab: 0 };
+        let dock = Dock::with_docker(docker, 0);
         let err = dock
             .in_netns("nos:local", "router-a", &["true"])
             .await

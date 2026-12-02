@@ -443,7 +443,7 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
         // Self-contained like `ospf-aging`: it needs its own short-lived
         // certificates, so it restarts the routers with them.
         "pki-suite" => &["up", "established", "pki", "aaa", "pki-rotation"],
-        // Slow (20-40 min, 30,000 logins): its own CI job, off the fast pki-suite (#677).
+        // Its own CI job and group, off the fast pki-suite (#677): 30,000 certificates (1 login, the rest renewals, #1754), and a fresh `up` for the default 24 h IPC session cap.
         "pki-crl" => &["up", "established", "pki-crl"],
         // Not run by CI (minutes of runtime, memory thresholds are the flakiest
         // class): `cargo run -p nos-e2e -- logd-memory-lab` by hand (#756).

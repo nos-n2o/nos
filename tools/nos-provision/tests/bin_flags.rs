@@ -8,7 +8,12 @@
 #[cfg(not(feature = "dev-args"))]
 #[test]
 fn dev_flags_are_rejected_in_release() {
-    for flag in ["--pki-cert-out=/x", "--pki-cert-in=/x", "--renew-probe"] {
+    for flag in [
+        "--pki-cert-out=/x",
+        "--pki-cert-in=/x",
+        "--renew-probe",
+        "--renew-burst=1",
+    ] {
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_nos-provision"))
             .arg(flag)
             .output()
