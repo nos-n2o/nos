@@ -40,24 +40,39 @@ running.
   UI, config-tree-as-URL transactions, mutual TLS.
 - **Post-quantum mutual TLS everywhere** (`nos-pki`): hybrid ML-KEM key
   exchange, ML-DSA-65 IPC certificates, no classical fallback.
+- **Spanning tree** (RSTP, MSTP, Rapid-PVST+), VLAN switching and SVIs,
+  port aggregation, IGMP/MLD snooping: [L2 switching](docs/protocols/l2-switching.md),
+  [STP](docs/protocols/stp.md).
+- **BFD** ([BFD](docs/protocols/bfd.md)), **IPv6 router advertisements**
+  ([RA](docs/protocols/radv.md)), **access lists** and BGP flowspec
+  enforcement ([ACL](docs/protocols/acl.md)).
+- **L3VPN, MPLS and segment routing**, RPKI, BMP, flowspec: in
+  [BGP](docs/protocols/bgp.md); static routes and VRFs:
+  [routing tables](docs/protocols/routing-tables.md).
+- **Management**: ssh login through PAM ([SSH](docs/ssh-access.md)),
+  RESTCONF with a YANG model ([RESTCONF](docs/restconf.md)), RADIUS and
+  TACACS+ login with accounting ([AAA](docs/protocols/aaa.md)), structured
+  log collection with syslog export ([System](docs/protocols/system.md)).
 
-See the [repository layout](#repository-layout) for the full component
-list, including static routing, VLAN switching/SVIs, port aggregation, and
-structured log collection.
+The component list is the Components table in [`CLAUDE.md`](CLAUDE.md).
 
 ## Quick start
 
 Requires Docker.
 
 ```sh
-make docker-build                 # build the nos image
-docker compose up -d watchdog     # start the router (nos-watchdogd + its daemons)
-docker compose run --rm cli       # interactive shell, against the running router
+make docker-build-release                  # build the runtime image (nos:local)
+docker compose up -d --no-build watchdog   # start the router (nos-watchdogd + its daemons)
+docker compose run --rm cli                # interactive shell, against the running router
 ```
+
+- Without `make`: `docker compose build watchdog` builds the same image.
+- `make docker-build` builds the lab image (dev flags, test stubs, `pamtester`) for `nos-e2e`. It uses the same `nos:local` tag, so build one or the other.
+- Host requirements, interfaces and a first BGP session: [`docs/install.md`](docs/install.md).
 
 The shell prompts `login:`/`password:`. On first boot with no configured
 users it seeds `admin`/`admin` — change it (see
-[`docs/architecture/auth.md`](docs/architecture/auth.md)).
+[Install: first login](docs/install.md#first-login)).
 
 ## A minimal config example
 
@@ -79,7 +94,7 @@ See [`docs/cli.md`](docs/cli.md) for the full command reference.
 - Install Rust through `rustup`: it picks the pinned toolchain (1.100.0) from `rust-toolchain.toml`.
 - `cargo build --workspace` builds every daemon and the `nos` shell; `make check` runs build + fmt + clippy + test.
 - A host with a different `rustc` and no rustup runs `make check` inside the `nos-ci` image instead (`make ci-image`); details in [`docs/architecture/development.md`](docs/architecture/development.md).
-- Running the daemons for real needs Linux >= 6.3 (the watchdog sets MDWE on itself and every daemon inherits it, #1210), capabilities and kernel modules (`make e2e-preflight` checks them); the e2e harness needs Docker and the built image.
+- Running the daemons for real needs Linux >= 6.3 (the watchdog sets MDWE on itself and every daemon inherits it, #1210), capabilities and kernel modules (`make e2e-preflight` checks them); the e2e harness needs Docker and the built lab image (`make docker-build`).
 
 ## Development
 
@@ -93,7 +108,7 @@ a real kernel or a real multi-daemon IPC round trip are verified against
 real Docker containers instead:
 
 ```sh
-cargo run -p nos-e2e -- up established   # bring up two routers, wait for BGP to establish
+cargo run -p nos-e2e -- up established   # needs `make docker-build`; bring up two routers, wait for BGP to establish
 cargo run -p nos-e2e -- all              # every verification phase (see tools/e2e)
 ```
 
@@ -104,31 +119,7 @@ details and the rest of the tooling.
 
 ## Repository layout
 
-| Directory | Crate | Purpose |
-|-----------|-------|---------|
-| [`proto/`](proto/CLAUDE.md) | `nos-proto` | Shared wire types, IPC codec |
-| `tcp-auth/` | `nos-tcp-auth` | Raw `TCP_MD5SIG`/TCP-AO bindings |
-| `rpl/` | `nos-rpl` | Routing Policy Language compiler/VM |
-| `l2-socket/` | `nos-l2-socket` | Raw `AF_PACKET` L2 socket (LACP/LLDP) |
-| `password/` | `nos-password` | argon2id password hashing |
-| [`pki/`](pki/CLAUDE.md) | `nos-pki` | Post-quantum mutual TLS for every IPC connection |
-| `log-client/` | `nos-log-client` | `tracing` → `nos-logd` forwarding layer |
-| [`config/`](config/CLAUDE.md) | `nos-config` | Configuration store and IPC server |
-| [`bgp/`](bgp/CLAUDE.md) | `nos-bgp` | BGP-4 implementation |
-| [`rib/`](rib/CLAUDE.md) | `nos-rib` | Routing information base daemon |
-| [`interface/`](interface/CLAUDE.md) | `nos-interface` | Interface reconciliation daemon |
-| [`log/`](log/CLAUDE.md) | `nos-log` | Log collection daemon |
-| [`ospf/`](ospf/CLAUDE.md) | `nos-ospf` | OSPF daemon |
-| `ospf-common/` | `nos-ospf-common` | Logic shared by OSPFv2/OSPFv3 |
-| [`ospfv3/`](ospfv3/CLAUDE.md) | `nos-ospfv3` | OSPFv3 (RFC 5340) daemon |
-| [`lacp/`](lacp/CLAUDE.md) | `nos-lacp` | LACP daemon |
-| [`lldp/`](lldp/CLAUDE.md) | `nos-lldp` | LLDP daemon |
-| [`fdb/`](fdb/CLAUDE.md) | `nos-fdb` | EVPN/VXLAN forwarding-database daemon |
-| [`rest/`](rest/CLAUDE.md) | `nos-rest` | REST API daemon |
-| [`cli/`](cli/CLAUDE.md) | `nos-cli` | Interactive shell (binary `nos`) |
-| `watchdog/` | `nos-watchdog` | Process supervisor and certificate authority |
-| `tools/nos-provision` | `nos-provision` | Scriptable config client (used by benchmarks/e2e) |
-| `tools/e2e` | `nos-e2e` | Two-router Docker end-to-end verification harness |
+The Components table in [`CLAUDE.md`](CLAUDE.md) lists every crate and what it does.
 
 ## Status
 

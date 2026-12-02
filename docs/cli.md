@@ -45,7 +45,7 @@ Error: too many failed login attempts
 
 If the router's login service cannot be reached, the shell refuses to start: nothing works without a login. On a freshly installed router the only user is `admin`, password `admin`. See [Concepts: Users and logging in](concepts.md#users-and-logging-in).
 
-**Roles (#1147).** `set user <name> role admin|operator|read-only` (default `admin`). A `read-only` or `operator` user sees the config with every secret as `<hidden>`, may open a transaction and change its own password (`set user <self> password ...`), and gets `forbidden: role ... may not do that` on any other edit, `commit` of other changes and `save`. A role change applies on the next command; the user's certificates are revoked by the change (as for a password change), so the shell needs a new login.
+**Roles.** Short view; the full rules are in [Users, roles and AAA](protocols/aaa.md#local-users-and-roles). `set user <name> role admin|operator|read-only` (default `admin`). A `read-only` or `operator` user sees the config with every secret as `<hidden>`, may open a transaction and change its own password (`set user <self> password ...`), and gets `forbidden: role ... may not do that` on any other edit, `commit` of other changes and `save`. A role change applies on the next command; the user's certificates are revoked by the change (as for a password change), so the shell needs a new login.
 
 ### Using `nos` as an SSH login shell
 
@@ -211,45 +211,9 @@ Most lists are unordered, but where order matters (the first match wins) you pla
 
 ## Access lists
 
-An access list (`acl`) is an ordered list of permit/deny rules; the first rule that matches decides. `nos-acld` programs every attached ACL into the kernel (tc) a moment after the commit.
-
-- **Build one:**
-  - `set acl EDGE default-action permit` (the default is `deny`)
-  - `set acl EDGE rule p-bgp action permit`, then `set acl EDGE rule p-bgp protocol tcp` and `set acl EDGE rule p-bgp destination-port 179`
-- **Match fields:** `protocol` (`tcp`, `udp`, `icmp`, `icmpv6` or a number such as `89`), `source`/`destination` prefixes, `source-port`/`destination-port` (`80` or `1024-65535`), `established`, `icmp-type`/`icmp-code`, `fragments`, `dscp` (0-63, the TOS/traffic-class high six bits; ECN is ignored), `ttl` (exact IPv4 TTL or IPv6 hop limit; no ranges), `source-mac`/`destination-mac` (`aa:bb:cc:dd:ee:ff` or a prefix `aa:bb:cc:00:00:00/24`), `ethertype` (`ipv4`, `ipv6`, `arp`, `lldp`, `mpls` or `0x0600`-`0xffff`), `log`. An unset field matches anything.
-- **MAC and EtherType rules:**
-  - A rule with only `source-mac`, `destination-mac` and/or a non-IP `ethertype` matches every untagged frame, ARP and LLDP included.
-  - `default-action` applies to IP only. A MAC rule never turns a `deny` default into a block of ARP, LACP or LLDP: those frames pass unless a rule names them.
-  - IP keys (`protocol`, prefixes, ports, `dscp`, `ttl`, `fragments`) need `ethertype ipv4` or `ipv6`, or none.
-  - Tagged frames (0x8100, 0x88a8) are not matched by `ethertype`.
-  - On a bridge port the STP traps run before the ACL, so a MAC deny cannot drop BPDUs.
-- **Order:** a new rule is appended. `set acl EDGE rule d-bgp before p-bgp` inserts it, `move acl EDGE rule d-bgp after p-bgp` reorders it (see [Ordering list elements](#ordering-list-elements-first-last-before-after-move)). Rule names are required and unique within the ACL.
-- **Attach:** `set interface eth0 acl in EDGE` and `acl out EDGE`; the same on a subinterface (`eth0.100`) and on a port aggregate. The commit is refused for an unknown ACL, on a `loopback-*`, on a port aggregate member (attach it to the aggregate), and when an interface and its untagged subinterface (one kernel device) both set one for the same direction.
-- **Directions:** `acl in` filters what the link receives, `acl out` what it sends, the router's own packets included.
-- **Flowspec:** `set interface eth0 flowspec` (a subinterface or port aggregate too) applies the BGP flowspec rules of the instance owning the device's routing table on ingress, before the ACL: [BGP: Filter DDoS traffic with flowspec](protocols/bgp.md#filter-ddos-traffic-with-flowspec).
-- **Check it applied:** `show log` (or `GET /v1/logs`) has `compiled acl acl=EDGE rules=.. filters=..` once per change (see the next item for `levels`, `shadowed`, `trailing`) and `acl attached interface=eth0 direction=in acl=EDGE`; `acl detached interface=eth0 direction=in` when you remove it. A device that does not exist yet (a port aggregate's bond being created) logs `acl pending ... reason="absent"` and gets its ACL when it appears.
-- **Read `compiled acl ... levels= shadowed= trailing=`:**
-  - `levels` lower than `rules` means rules were packed: rules that cannot match the same packet share one kernel priority, so a packet crosses fewer of them. Order still decides between rules that overlap.
-  - `shadowed=N`: N rules can never match because one earlier rule matches everything they do. Reorder or delete them.
-  - `trailing=N`: N last rules do what the default action does anyway; they are dropped on purpose, except a rule with `log`.
-  - A dropped or shadowed rule has no kernel filter, so `show acl` marks it and its counters stay 0.
-  - A rule hidden only by several earlier rules together is not detected: it is kept (harmless).
-- **Updates are atomic per interface and direction:** a packet sees the old ACL or the new one, never a mix. An ACL attached to several interfaces switches them one after the other.
-- **If `nos-acld` stops:** a crash leaves the last ACL enforcing until it restarts; a clean stop removes the filters. An ACL the daemon cannot program keeps the previous one in place and logs an error.
-- **Families:** a rule with an IPv4 prefix matches only IPv4, an IPv6 prefix only IPv6, no prefix both. `source` and `destination` must be in the same family; `icmp` is IPv4 and `icmpv6` IPv6.
-- **Caveats:**
-  - An interface ACL also filters BGP, OSPF, BFD and REST traffic to the router: permit your control plane first.
-  - A `deny` default permits ICMPv6 types 133-136 (Neighbor Discovery) after your rules, on `acl in` and `acl out`: an earlier rule (a `deny icmpv6 icmp-type 135`) wins, and `show acl` lists it as `implicit nd permit` (counters, or `shadowed` when your rules cover all four).
-  - The hop limit of 255 is not checked (flower cannot match it).
-  - Only IPv4 and IPv6 are filtered; ARP, LACP, LLDP and STP always pass.
-  - A physical interface's ACL sees untagged frames only; attach to the subinterface for tagged traffic.
-  - A rule with a port, `established` or ICMP match never matches an IP fragment (the kernel's flower parses no L4 header of a fragment, first ones included). So a `deny` with such a match also denies every fragment that matches its address and protocol keys (a twin filter, counted on the rule, RFC 1858 style); a `permit` does not match fragments, they fall to later rules. `fragments` matches exactly those (IPv4 and IPv6, offset > 0; never first fragments or unfragmented packets); `source`, `destination` and `protocol` still apply, ports, `established` and `icmp-type`/`icmp-code` are refused with it. `fragments` matches non-first fragments only (put it before an L4 deny to count them separately; first fragments of an L4 deny count on that deny).
-  - `established` is stateless: it means TCP ACK or RST is set.
-- **Log what a rule matches:** `set acl EDGE rule d-bgp log`.
-  - Each matching packet gives `acl log acl=EDGE rule=d-bgp interface=eth0 direction=in src=.. dst=.. proto=6 sport=.. dport=.. suppressed=0` in `show log` (ICMP: `sport` is the type, `dport` the code; `-` when unknown).
-  - At most 10 lines per second per rule, interface and direction; the next line after a burst says how many were dropped (`suppressed=N`). The kernel copies only about one matching packet in 100 to `nos-acld`, so a flood is cheap but a single denied packet is logged only about 1 time in 100; `show acl` counters stay exact. `acl log overrun overruns=N` means the kernel dropped samples.
-  - Needs Linux 6.11 or later (the kernel must name the rule in each sample). On an older kernel the ACL is not applied: `acl not applied, keeping the previous state ... error=acl log needs a kernel passing the psample cookie`. Remove `log` to apply it.
-  - A `log` rule is never dropped as trailing; a shadowed one never logs (it cannot match).
+An access list (`acl`) is an ordered list of permit and deny rules; the first match decides. Attach it with `set interface eth0 acl in EDGE` (or `acl out`; also on a subinterface and a port aggregate).
+`show acl` lists the lists with their counters, and `clear acl counters` resets them.
+Every keyword, the attach rules, flowspec, logging and the limits are in [Access lists](protocols/acl.md).
 
 ## Navigating: `edit`, `up`, `top`
 

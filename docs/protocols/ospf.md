@@ -812,3 +812,8 @@ A physical interface such as `eth0` never takes a profile itself; `set interface
 | Field | CLI | Config-tree path | Type, default | Validation | Effect | Check with |
 |---|---|---|---|---|---|---|
 | redistribute | `set routing-table <table> redistribute ospf`, then `policy <policy>`, `metric <1-16777215>` or `metric-type <1\|2>` (one per line); `delete routing-table <table> redistribute ospf`; relative `set redistribute ospf` / `delete redistribute ospf` | `routing-table/<table>/redistribute/ospf`, `{"from":"Static","to":"Ospf","policy":null,"metric":null,"metric_type":null}` | no rule by default; without a policy, everything is redistributed; metric 20, type 1 | the table needs both `static-routing-instance` and `ospf-instance`; the policy must exist; `metric`/`metric-type` only with `to ospf` | advertises the table's static routes as AS-external LSAs | `show ospf database` (type 5) on other routers |
+
+## Troubleshooting
+
+- First commands for a OSPF problem, and how to read the daemon's log: [Operations runbook](../operations.md#symptoms-and-first-commands).
+- A daemon that restarts in a loop: [Operations runbook](../operations.md#a-daemon-restarts-in-a-loop).

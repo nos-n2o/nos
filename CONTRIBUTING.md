@@ -21,6 +21,16 @@
 - No `std::process::Command` or `tokio::process::Command` in production code (clippy bans it, #228); an exception needs a justified `#[allow(..., reason = "...")]`.
 - Every `CLAUDE.md` has a size budget (`make claude-md-size`); move detail to `docs/` instead of raising it.
 
+### Changelog
+
+- A user-visible change adds one line to `Unreleased` in [`CHANGELOG.md`](CHANGELOG.md), at the end of its category (Added, Changed, Fixed, Security). A change that needs all routers upgraded together also goes in "Upgrade notes".
+- CI warns when a PR changes `proto/src/schema/`, `proto/src/yang/`, `docs/yang/nos-config.yang` or `proto/src/ipc*` and leaves `CHANGELOG.md` alone. The warning never fails the build. The `no-changelog` label skips it.
+
+### Limits in the documentation
+
+- A limit line on a protocol page names the open issue (`#NNNN`) or says "by design". The PR that closes the issue deletes the line.
+- [`docs/limitations.md`](docs/limitations.md) only links to those sections: do not copy limit text into it.
+
 ## Issues and labels
 
 - Area labels (`bgp`, `ospfv2`, `ospfv3`, `rib`, `evpn`, `rest`, `cli`, ...) say which component an issue touches; `documentation` and `security` mark the kind.

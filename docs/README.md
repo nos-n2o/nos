@@ -8,10 +8,18 @@ It is written for network engineers who know BGP, OSPF, VLANs and VRFs, but not 
 
 Read these in order the first time:
 
-1. **[Concepts](concepts.md)**: how configuration works (the running config, named transactions, commit, save), what a routing table is, users and login, and where the logs are. Everything else assumes this page.
-2. **[The CLI](cli.md)**: logging in to the `nos` shell, operational vs configuration mode, navigating the config tree, the transaction commands, `help` / `?` / Tab, and every `show` command.
-3. **[The REST API](api.md)**: enabling the API, getting a client certificate, the config tree as URLs, transactions with `ETag`/`If-Match`, errors, the live log stream, and the OpenAPI document.
-4. **[CLI ↔ API mapping](cli-api-mapping.md)**: the REST equivalent of every CLI operation, how a `set` command becomes a URL, and one change done both ways.
+1. **[Install a router](install.md)**: host requirements, the Docker image, giving the router interfaces, first login and a first BGP session.
+2. **[Concepts](concepts.md)**: how configuration works (the running config, named transactions, commit, save), what a routing table is, users and login, and where the logs are. Everything else assumes this page.
+3. **[The CLI](cli.md)**: logging in to the `nos` shell, operational vs configuration mode, navigating the config tree, the transaction commands, `help` / `?` / Tab, and every `show` command.
+4. **[The REST API](api.md)**: enabling the API, getting a client certificate, the config tree as URLs, transactions with `ETag`/`If-Match`, errors, the live log stream, and the OpenAPI document.
+5. **[CLI ↔ API mapping](cli-api-mapping.md)**: the REST equivalent of every CLI operation, how a `set` command becomes a URL, and one change done both ways.
+
+## Run a router
+
+- **[Operations runbook](operations.md)**: processes and restarts, logs, refused commits, first commands per symptom, what to collect for a bug report, certificates.
+- **[Backup and restore](backup-restore.md)**: what to copy, restore, export and import, replace a router, password recovery.
+- **[Upgrading a router](upgrade.md)** and the [changelog](../CHANGELOG.md).
+- **[Known limitations](limitations.md)**: what NOS does not do, with links to each protocol's limits.
 
 ## Reference material
 
@@ -42,6 +50,8 @@ Per-protocol guides:
 - [BFD profiles](protocols/bfd.md): the `bfd-profile` section and the `bfd` reference on peer-groups, OSPF/OSPFv3 profiles and static routes
 - [EVPN/VXLAN, including multi-homing](protocols/evpn-vxlan.md)
 - [System: hostname, users, the REST API and logs](protocols/system.md)
+- [Access lists](protocols/acl.md): rules, every match keyword, attach points, flowspec on the same path, logging, limits
+- [Users, roles and AAA](protocols/aaa.md): roles, login lockout, RADIUS, TACACS+, login order, accounting, external ssh users
 
 ## Conventions used in these pages
 

@@ -253,3 +253,8 @@ Every REST path starts with `/v1/transactions/{tx}/`. The relative CLI form is w
 | lacp-fallback-timeout | `set interface <if> lacp fallback-timeout <s>`; `delete … lacp fallback-timeout` | `interface/<if>/lacp-fallback-timeout` | 1-3600; default 30 | rejected at commit outside the range | seconds without a LACPDU before fallback activates; ignored without `lacp fallback` | |
 
 Implementation notes for developers are in [`docs/internals/lacp.md`](../internals/lacp.md) and [`docs/internals/interface.md`](../internals/interface.md).
+
+## Troubleshooting
+
+- First commands for a LACP problem, and how to read the daemon's log: [Operations runbook](../operations.md#symptoms-and-first-commands).
+- A daemon that restarts in a loop: [Operations runbook](../operations.md#a-daemon-restarts-in-a-loop).

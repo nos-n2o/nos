@@ -565,7 +565,7 @@ Two peer-group settings filter Flowspec rules, apart from `import-policy`/`expor
 
 #### Filter DDoS traffic with flowspec
 
-The selected (valid, best) rules of a BGP instance can filter the packets arriving on the interfaces of its routing table. `nos-acld` turns each rule into tc filters on the interface's ingress (RFC 8955 section 5: inbound only).
+The selected (valid, best) rules of a BGP instance can filter the packets arriving on the interfaces of its routing table. `nos-acld` turns each rule into tc filters on the interface's ingress (RFC 8955 section 5: inbound only). Interface ACLs and the shared kernel path: [Access lists](acl.md#flowspec-on-the-same-path).
 
 1. Receive the rules: `set bgp instance r1 peer-group pg1 address-family ipv4-flowspec` (and `ipv6-flowspec`), with the covering unicast routes from the same peer so the rules are valid ([Validity](#validity)).
 2. Mark the ingress interfaces: `set interface eth0 flowspec` (also on a subinterface, `set interface eth0 subinterface 100 flowspec`, or a port aggregate, `set port-aggregate agg0 flowspec`). REST: `"flowspec": true`.
