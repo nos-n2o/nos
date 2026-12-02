@@ -1,3 +1,5 @@
+//! `nos-logd`: `store` (bounded ring + broadcast), `persistence` (disk mirror), `server` (`LogRequest`), `syslog/` (remote export).
+
 pub mod persistence;
 pub mod server;
 pub mod store;

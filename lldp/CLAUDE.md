@@ -40,18 +40,6 @@ A change to any of these restarts the affected links (`LinkConfig` equality): a 
 - LLDP-MED TLVs are gated: sent only after a neighbor's MED Capabilities was heard (then a 4-frame fast start), unless the profile has `advertise_always`; never in the shutdown LLDPDU.
 - Destination group is one per interface; a different group on each end never sees the other.
 
-## Modules
-
-| Module | Role |
-|---|---|
-| `main.rs` | Single-instance args (`--watchdog-socket`, `--listen-socket`, `--log-socket`); links send a shutdown LLDPDU on exit |
-| `packet.rs` | Hand-rolled TLV codec (`decode_counted`, `TlvCounts`), pure |
-| `socket.rs` | `nos-l2-socket` wrapper, ethertype `0x88CC` |
-| `neighbor.rs` | Pure `NeighborTable` (`apply`, `expire`, `snapshot`), `now` passed in |
-| `link.rs` | Per-interface `run()`, `SharedPorts` read by `server.rs` |
-| `link_client.rs` | `SubscribeLinks` table + per-name epochs (copy of `nos-stpd`'s) |
-| `reconcile.rs` | Diff-triggered resync (`desired_links`), 10s tick |
-| `server.rs` | `GetNeighbors`/`GetStatistics` on `--listen-socket` (`ServiceRef::Lldp`) |
-| (no `config_client`/`watchdog_client`) | config, watchdog and `main()` bootstrap come from `nos-daemon` (`daemon/CLAUDE.md`) |
+No `config_client`/`watchdog_client`: config, watchdog and `main()` bootstrap come from `nos-daemon` (`daemon/CLAUDE.md`). `main.rs` links send a shutdown LLDPDU on exit.
 
 Details: [internals](../docs/internals/lldp.md) (TLVs sent, behaviour notes, per-module notes, `nos-e2e lldp` narrative), [LLDP guide](../docs/protocols/lldp.md), [e2e phases](../docs/e2e-phases.md).

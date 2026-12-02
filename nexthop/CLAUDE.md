@@ -1,6 +1,6 @@
 # nos-nexthop
 
-Hand-encoded Linux nexthop netlink over a plain `NETLINK_ROUTE` socket (`netlink-packet-route` has no nexthop messages). No NOS dependencies, like `nos-tc`. First user `nos-fdbd`; `nos-ribd` follows (#1582, #1587).
+Hand-encoded Linux nexthop netlink over a plain `NETLINK_ROUTE` socket (`netlink-packet-route` has no nexthop messages). No NOS dependencies, like `nos-tc`. First user `nos-fdbd`; `nos-ribd` also uses it (nexthop groups, #1587).
 
 ## API
 
@@ -32,7 +32,7 @@ Hand-encoded Linux nexthop netlink over a plain `NETLINK_ROUTE` socket (`netlink
 
 - Gateway + oif, onlink off-subnet gateway, FDB gateway and group (v4 and v6), group replace in place, delete (`ENOENT` tolerated), `dump` vs `ip nexthop show`: pass.
 - MPLS label-stack gateway (`mpls_iptunnel` loaded): `ip -d nexthop show` reads `100/200` and `dump` returns `[100, 200]`; the test prints `SKIPPED` when the module is absent.
-- An IPv6 route cannot use an IPv4-gateway nexthop, alone or via a group: the kernel answers "IPv6 routes can not use an IPv4 nexthop". #1587's fallback must not rely on it.
+- An IPv6 route cannot use an IPv4-gateway nexthop, alone or via a group: the kernel answers "IPv6 routes can not use an IPv4 nexthop". The `nos-ribd` fallback must not rely on it.
 
 ## Tests
 

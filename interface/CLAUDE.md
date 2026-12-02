@@ -26,15 +26,4 @@ Reconciles configured network interfaces against the OS (binary `nos-interfaced`
 - **A push during a resync is not lost (#617).** `reconcile::resync` builds without the write lock, so before the swap `Interfaces::adopt_pushed` merges the live LACP/BFD/STP-state/err-disabled maps into the new value and re-applies what changed.
 - **Cross-daemon links.** To `nos-ribd`: `GetVrfName`/`GetTableId` via `ServiceRef::RibTable`; "not resolvable yet" is normal and retried by the 10s `reconcile::REAPPLY_INTERVAL`. A lookup that cannot answer (ribd unreachable or no VRF yet, unreadable/unparseable bridge or bond registry) is `Lookup::Unknown`: the master reconcile is skipped and enslavement left as is, never read as "none configured" (#615). Link speed (#1368): `link_speed_mbps` is read from sysfs when a status query is answered, never at apply time. Link state: `link_oper`, #1454 (loopback: `lo<id>`, #1689), plus `link_counters` (#1455): both sampled per query, never in `LinkHub`. Served queries (`GetInterfaces`, `GetInterface`, `GetBroadcastDomain`, `GetPortAggregates`, `GetPortAggregate`) report desired state; `allowed` admits `Role::Ribd` to them, never to `PushLacpMembers`.
 
-## Modules
-
-| Module | Role |
-|---|---|
-| `main.rs` | Args (`--watchdog-socket`, `--listen-socket`, `--driver`, `--bridge-registry-path`, `--port-aggregate-registry-path`), shared `Arc<RwLock<Interfaces>>` |
-| `state.rs` | `InterfaceState`, `BroadcastDomainState`, `PortAggregateState`, `Interfaces`, async `build_from_config` |
-| `driver/` | `mod.rs` trait, `noop.rs`, `linux.rs`, `links.rs` (pure link table), `bridge_registry.rs`, `port_aggregate_registry.rs`, `ownership.rs`, `rib_client.rs` |
-| `reconcile.rs` | Diff-triggered full resync plus the 10s tick |
-| `server.rs` | Status queries, `GetMdb`, `Push*`, `SetStpPortStates`/`FlushFdb`, `SubscribeLinks` stream |
-| `driver/rib_client.rs` | One-shot queries over `nos_daemon::ipc::one_shot`; config/watchdog clients are `nos-daemon`'s |
-
 Details: [internals](../docs/internals/interface.md) (driver call sequences, registries, daemon-to-daemon links, per-module notes), [interfaces](../docs/protocols/interfaces.md), [L2 switching](../docs/protocols/l2-switching.md), [port aggregation](../docs/protocols/port-aggregation-lacp.md).

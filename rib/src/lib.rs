@@ -1,3 +1,5 @@
+//! `nos-ribd`: `rib` (multi-source table), `reconcile` (resync + kernel gate), `server`, `driver/` (Linux or noop) and the `*_client` pushes.
+
 pub mod bfd_client;
 pub mod bgp_client;
 pub mod driver;

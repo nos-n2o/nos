@@ -26,20 +26,6 @@ Computes the best route per prefix for one routing table (binary `nos-ribd`, one
 - **MPLS ILM** (#1165, `docs/architecture/segment-routing.md`): `PushMplsRoutes { instance, routes }` (`ospfd`/`ospfv3d`, instance = identity) is one owner's whole `IlmRoute` set, merged by label in `Rib::ilm_routes` (first wins) and converged by `RibDriver::sync_ilm` from `reconcile::sync_ilm` (every `apply_to_kernel`, gate held; failure `mark_dirty`s).
 - **EVPN IP-VRF** (`RoutingTable.evpn.l3_vni`): this daemon owns `brv<vni>`/`vx<vni>` and originates Type-5 routes (`evpn.rs`, `evpn_client.rs`, `RibDriver::sync_l3vni`; a big origination `Full` is chunked by `Feed::split`, #725); loop guard: an `Evpn`-sourced route is never re-originated. Pushed `Add`/`Remove` are per-prefix deltas (`Rib::apply_evpn_diff`); only `Full` and the resync reconcile the table (#763). Remote LFA device `rlfa<table-id>`.
 
-## Modules
-
-| Module | Role |
-|---|---|
-| `main.rs` | Args (`--table`, `--watchdog-socket`, `--listen-socket`, `--driver`, `--table-registry-path`); shared `Arc<RwLock<Rib>>` and driver |
-| `rib.rs` | `RouteSource`, `RibEntry`, `Rib`, `build_from_config` |
-| `evpn.rs`, `evpn_client.rs` | EVPN IP-VRF pure part and Type-5 push |
-| `vpn.rs`, `vpn_client.rs` | L3VPN VRF export pure part and push |
-| `link_client.rs` | `SubscribeLinks` oper-state map |
-| `push_client.rs` | Origination push loop shared by both clients (`Feed`) |
-| `driver/` | `mod.rs` trait, `noop.rs`, `linux.rs`, `mpls.rs`, `nexthop_groups.rs` (pure), `table_registry.rs` |
-| `reconcile.rs` | Diff-triggered resync, 10s tick, `driver.teardown` on exit; `reconcile_tests.rs` runs it against `nos-test-support`'s fakes and a recording `RibDriver` (#344) |
-| `server.rs` | Route queries, `GetVrfName`/`GetTableId`, `BgpRouteCount`, route pushes |
-| `bgp_client.rs`, `ospf_client.rs`, `interface_client.rs` | Redistribution pushes; `get_interfaces`/`get_port_aggregates`/`get_broadcast_domain` |
-| (no `config_client`/`watchdog_client`) | config, watchdog, one-shot IPC and `main()` bootstrap come from `nos-daemon` (`daemon/CLAUDE.md`) |
+- No `config_client`/`watchdog_client`: config, watchdog, one-shot IPC and `main()` bootstrap come from `nos-daemon` (`daemon/CLAUDE.md`). `reconcile_tests.rs` runs the resync against `nos-test-support`'s fakes and a recording `RibDriver` (#344).
 
 Details: [internals](../docs/internals/rib.md) (scope, EVPN IP-VRF, backup/tunnel/discard/ECMP routes, per-module notes), [routing tables](../docs/protocols/routing-tables.md), [EVPN/VXLAN](../docs/protocols/evpn-vxlan.md).
