@@ -1,5 +1,7 @@
 # LACP v2 dataplane spike: conversation-to-link steering (#891)
 
+Historical design record. Implemented in #895; the code is the source of truth.
+
 Design record for the dataplane of LACP v2 conversation-sensitive collection and distribution (#865). Question: can `nos-interfaced` steer each VLAN to one bond member and drop it on the others, on the Linux bond it already owns (`BalanceXor`)? Option A of the #865 plan: tc `flower vlan_id` + `mirred egress redirect` on the bond (TX), `flower vlan_id` + `drop` on each member ingress (RX).
 
 ## Environment and method

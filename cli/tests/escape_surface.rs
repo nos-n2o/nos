@@ -2,7 +2,7 @@
 //! no command may spawn a program, take a path, or read the environment beyond
 //! `NOS_LOGIN_TICKET`/`NO_COLOR`. A source scan over `cli/src` (this file) plus
 //! parse tests; clippy (`cli/clippy.toml`) and the `cli_parser` fuzz target are
-//! the other guards. See docs/cli.md "Escape surface".
+//! the other guards. See docs/internals/cli.md "Escape surface".
 
 use nos_cli::command::Command;
 use nos_cli::session::{self, Mode, Path, Resolved};
@@ -92,7 +92,7 @@ fn cli_source_has_no_escape_surface() {
     assert!(files > 20, "scan found only {files} files");
     assert!(
         bad.is_empty(),
-        "escape surface (docs/cli.md \"Escape surface\"):\n{}",
+        "escape surface (docs/internals/cli.md \"Escape surface\"):\n{}",
         bad.join("\n")
     );
 }

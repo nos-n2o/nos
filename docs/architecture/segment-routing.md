@@ -4,7 +4,7 @@ Contributor-facing design for #1164 (RFC 8665), decided in #1165. The OSPF side 
 
 ## RFC 7684 framework (#1167)
 
-Extended Prefix (opaque type 7) and Extended Link (8) LSAs are built: codec, per-entry origination (`LinkManager.extended_prefixes`, one LSA per entry), flooding, withdrawal and the receive log. #1168 fills `ExtendedPrefix.sub_tlvs` with the Prefix-SID sub-TLV (and the RI LSA with the SRGB), replacing the test-only `extended-prefix-lsa` knob; the Adj-SID codec is there too; #1169 does the same for Extended Link (Adj-SID). Details: [OSPF internals](../protocols/ospf-internals.md).
+Extended Prefix (opaque type 7) and Extended Link (8) LSAs are built: codec, per-entry origination (`LinkManager.extended_prefixes`, one LSA per entry), flooding, withdrawal and the receive log. #1168 fills `ExtendedPrefix.sub_tlvs` with the Prefix-SID sub-TLV (and the RI LSA with the SRGB), replacing the test-only `extended-prefix-lsa` knob; the Adj-SID codec is there too; #1169 does the same for Extended Link (Adj-SID). Details: [OSPF internals](../internals/ospf.md).
 
 ## What already exists (do not redo)
 
@@ -70,7 +70,7 @@ An `IlmRoute { label, hops: Vec<NextHop> }` says what a packet arriving with `la
 
 ## SPF to labels and the ILM push (#1381)
 
-- `nos-ospfd` derives labels in `spf::attach_labels` and the ILM in `spf::ilm_routes`; `rib_push_client` sends both (`next_hop_labels` on `PushOspfRoutes`, the full ILM set on `PushMplsRoutes` whenever it changes, empty to withdraw). Rules and ceilings: [OSPF internals](../protocols/ospf-internals.md).
+- `nos-ospfd` derives labels in `spf::attach_labels` and the ILM in `spf::ilm_routes`; `rib_push_client` sends both (`next_hop_labels` on `PushOspfRoutes`, the full ILM set on `PushMplsRoutes` whenever it changes, empty to withdraw). Rules and ceilings: [OSPF internals](../internals/ospf.md).
 - ILM per Prefix-SID: incoming label = our SRGB base + index; hops = the route's next hops with the stack each is sent with (empty = PHP pop); our own SIDs are egress entries.
 - Adj-SIDs (#1382): with an SRGB set, each `Full` adjacency (p2p, p2mp, and each `Full` neighbour on a DR-adjacent broadcast link as a LAN Adj-SID) gets a dynamic label from 24000 up (`link/adj_sid.rs`: stable per local address and neighbour, never freed, clear of the default SRGB and the VPN labels). It goes into one Extended Link LSA per Router-LSA link (sub-TLV 2, or 3 with the neighbour) and into the ILM as a pop toward the neighbour's address (empty stack, like PHP); both disappear with the adjacency.
 - `show ospf segment-routing` (`OspfRequest::GetSegmentRouting`, `LinkManager::sr_summary`, `GET /v1/ospf/segment-routing`): SRGB ranges, Prefix-SIDs (index and label) and Adj-SIDs read from every area's LSDB, ours included. Classified like `GetDatabase` (`User`, `Restd`).

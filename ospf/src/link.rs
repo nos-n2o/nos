@@ -230,7 +230,7 @@ pub struct LinkConfig {
     /// `DbdPacket.interface_mtu` field and used to size real RFC 2328 §10.8
     /// DBD pagination (`exchange::pop_chunk`'s `max_headers` budget) when
     /// `LinkManager.dbd_max_headers` has no explicit test override. See
-    /// `docs/protocols/ospf-internals.md`'s "LSA exchange and the LSDB".
+    /// `docs/internals/ospf.md`'s "LSA exchange and the LSDB".
     pub mtu: u16,
     /// Kernel link speed in Mbit/s (`InterfaceStatus.speed_mbps`), `None` =
     /// unknown. Feeds the RFC 3630 TE Link LSA bandwidth only; like `cost` it

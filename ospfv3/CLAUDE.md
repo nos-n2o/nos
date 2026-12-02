@@ -2,7 +2,7 @@
 
 One `nos-ospfv3d --instance <name>` process per `Ospfv3Instance`, spawned by `nos-watchdogd` (same pattern as `nos-ospfd`; `docs/architecture/supervision.md`). It mirrors `ospf/` over real IPv6 raw protocol-89 sockets; read `ospf/CLAUDE.md` first for everything not called out here.
 
-Details: behaviour and config in `docs/protocols/ospfv3.md`; how it is built (LSA types, wire mechanics, log lines, `ponytail:` ceilings, not-done lists) in `docs/protocols/ospfv3-internals.md`; e2e phases in `docs/e2e-phases.md`. This file keeps only the rules to respect when editing the crate.
+Details: behaviour and config in `docs/protocols/ospfv3.md`; how it is built (LSA types, wire mechanics, log lines, `ponytail:` ceilings, not-done lists) in `docs/internals/ospfv3.md`; e2e phases in `docs/e2e-phases.md`. This file keeps only the rules to respect when editing the crate.
 
 ## Layout
 

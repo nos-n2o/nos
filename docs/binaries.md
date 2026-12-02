@@ -1,6 +1,6 @@
 # Inputs of every NOS binary (#1214)
 
-Audit of every flag and environment variable of every binary the `Dockerfile` ships (`nos`'s own table: [cli.md](cli.md#input-inventory-of-nos-1214)). Sources: each `*/src/main.rs` `clap` struct, `watchdog/src/{main,supervisor,instances}.rs`, `tools/e2e`, `tools/nos-provision`, `docker-compose.yml`, `Dockerfile`, `watchdog/tests/system.rs`.
+Audit of every flag and environment variable of every binary the `Dockerfile` ships (`nos`'s own table: [cli.md](internals/cli.md#input-inventory-of-nos-1214)). Sources: each `*/src/main.rs` `clap` struct, `watchdog/src/{main,supervisor,instances}.rs`, `tools/e2e`, `tools/nos-provision`, `docker-compose.yml`, `Dockerfile`, `watchdog/tests/system.rs`.
 
 - **Gated** = exists only in a `dev-args` build (per-crate cargo feature, list in `tools/ci/dev-features.txt`). A release binary rejects the flag (clap `unexpected argument`, exit 2) or ignores the env var. How to build with it: [development.md](architecture/development.md).
 - **Kept** = available in every build.
