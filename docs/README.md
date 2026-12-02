@@ -20,7 +20,7 @@ Read these in order the first time:
 - Per-crate implementation internals (moved out of the always-loaded `CLAUDE.md` files): [lacp](internals/lacp.md), [interface](internals/interface.md), [rib](internals/rib.md), [lldp](internals/lldp.md), [radv](internals/radv.md), [bfd](internals/bfd.md), [rest](internals/rest.md), [pki](internals/pki.md), [config](internals/config.md).
 - Every shell command has built-in help: type `help`, or press `?` while typing (see [The CLI](cli.md#getting-help-help--and-tab)).
 
-`openapi.json` is regenerated from the code and checked by a test, so it always matches what `nos-restd` serves. After changing the API, run `make docs-fix` to update it.
+`openapi.json` is regenerated from the code and checked by a test, so it always matches what `nos-restd` serves. After changing the API, run `make docs-fix` to update it. The same command regenerates the tables under `docs/generated/` (CLI commands, REST endpoints); do not edit those by hand.
 
 ## Per-protocol guides
 

@@ -136,7 +136,7 @@ pub struct BroadcastDomain {
     pub max_remote_macs: Option<u32>,
 
     /// The MST instance (`spanning-tree mst-instance`) this domain's VLAN
-    /// belongs to under `mode mstp`. `None`: the CIST. Inert until `nos-stpd`.
+    /// belongs to under `mode mstp`. `None`: the CIST.
     #[serde(default)]
     #[garde(skip)]
     #[cli(topic = BroadcastDomainStpInstance, words = "stp-instance")]

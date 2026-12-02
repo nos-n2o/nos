@@ -9,7 +9,7 @@ use super::sugar;
 
 /// This profile's own proposed Hello interval when left unset. RFC 2328
 /// Appendix C.3's point-to-point/broadcast default — the only network type
-/// this NOS models today (see `docs/protocols/ospf-internals.md`).
+/// this NOS models today (see the OSPF internals page under `docs/`).
 pub const HELLO_INTERVAL_DEFAULT: u16 = 10;
 
 /// This profile's own proposed router dead interval when left unset. RFC
@@ -241,7 +241,7 @@ pub struct OspfProfile {
     /// Overrides what OSPF *believes* this link's MTU is — for the wire's
     /// `DbdPacket.interface_mtu` field and DBD pagination sizing — independent
     /// of the interface's real kernel MTU (mirrors real OSPF implementations'
-    /// `mtu-bytes`-style override). See `docs/protocols/ospf-internals.md`'s "LSA exchange and the LSDB".
+    /// `mtu-bytes`-style override). See the OSPF internals page under `docs/`, section "LSA exchange and the LSDB".
     #[garde(skip)]
     #[cli(topic = OspfProfileMtu)]
     pub mtu: Option<u16>,
@@ -300,7 +300,6 @@ pub struct OspfProfile {
     pub auth: Option<OspfAuth>,
 
     /// Name of a `BfdProfile` to run BFD with; `None` runs no BFD.
-    /// Inert until `nos-bfdd` exists.
     #[serde(default)]
     #[garde(custom(|b: &Option<String>, ctx: &Config| bfd_reference_valid(b.as_ref(), ctx)))]
     #[cli(topic = BfdReference)]

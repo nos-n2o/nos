@@ -516,7 +516,7 @@
         "type": "string"
       },
       "BfdProfile": {
-        "description": "A named set of BFD (RFC 5880) session parameters, referenced by bare name\nfrom a BGP peer-group, an OSPF/OSPFv3 profile or a static route\n(`bfd <name>`). Declaration only for now: no daemon consumes it yet, so\nattaching one is inert.",
+        "description": "A named set of BFD (RFC 5880) session parameters, referenced by bare name\nfrom a BGP peer-group, an OSPF/OSPFv3 profile or a static route\n(`bfd <name>`). `nos-bfdd` runs the sessions.",
         "properties": {
           "auth": {
             "oneOf": [
@@ -2051,7 +2051,7 @@
             ]
           },
           "stp_instance": {
-            "description": "The MST instance (`spanning-tree mst-instance`) this domain's VLAN\nbelongs to under `mode mstp`. `None`: the CIST. Inert until `nos-stpd`.",
+            "description": "The MST instance (`spanning-tree mst-instance`) this domain's VLAN\nbelongs to under `mode mstp`. `None`: the CIST.",
             "format": "int32",
             "minimum": 0,
             "type": [
@@ -2282,7 +2282,7 @@
             "description": "System-wide LLDP timers and management address. `serde(default)` so\non-disk config saved before this field existed still loads."
           },
           "lldp_med_profiles": {
-            "description": "Named LLDP-MED settings, referenced by `lldp-med-profile` from\ninterfaces. Inert until `nos-lldpd` reads them.",
+            "description": "Named LLDP-MED settings, referenced by `lldp-med-profile` from\ninterfaces.",
             "items": {
               "$ref": "#/components/schemas/LldpMedProfile"
             },
@@ -2332,7 +2332,7 @@
             "type": "array"
           },
           "ra_profiles": {
-            "description": "Named IPv6 Router Advertisement settings, referenced by `ra-profile`\nfrom interfaces and subinterfaces. Inert until `nos-radvd`.",
+            "description": "Named IPv6 Router Advertisement settings, referenced by `ra-profile`\nfrom interfaces and subinterfaces.",
             "items": {
               "$ref": "#/components/schemas/RaProfile"
             },
@@ -2351,7 +2351,7 @@
           },
           "spanning_tree": {
             "$ref": "#/components/schemas/SpanningTree",
-            "description": "Bridge-wide spanning-tree parameters (inert until `nos-stpd`).\n`serde(default)` so on-disk config saved before this field existed\nstill loads."
+            "description": "Bridge-wide spanning-tree parameters (read by `nos-stpd`).\n`serde(default)` so on-disk config saved before this field existed\nstill loads."
           },
           "static_routing_instances": {
             "description": "Static route sets, each attached to a routing table by name.",
@@ -3404,7 +3404,7 @@
             ]
           },
           "lacp_link_number": {
-            "description": "The 802.1AX-2014 `Link_Number` naming this link in its aggregate's\nconversation map, 1-65535 and unique among the aggregate's members;\n`None` = nos-lacpd picks one. Accepted and shown; nothing reads it yet.",
+            "description": "The 802.1AX-2014 `Link_Number` naming this link in its aggregate's\nconversation map, 1-65535 and unique among the aggregate's members;\n`None` = nos-lacpd picks one.",
             "format": "int32",
             "minimum": 0,
             "type": [
@@ -3434,7 +3434,7 @@
             "description": "Where this port is (LLDP-MED location identification): per port, not\nper profile, since a profile is shared by many jacks. Needs an\n`lldp_med_profile` on the same interface. Empty means none."
           },
           "lldp_med_profile": {
-            "description": "Names an `LldpMedProfile` whose LLDP-MED settings this link advertises\n(TIA-1057). Physical interfaces only. Inert until `nos-lldpd` reads it.",
+            "description": "Names an `LldpMedProfile` whose LLDP-MED settings this link advertises\n(TIA-1057). Physical interfaces only.",
             "type": [
               "string",
               "null"
@@ -3487,7 +3487,7 @@
             ]
           },
           "ra_profile": {
-            "description": "Names a `RaProfile` for IPv6 Router Advertisements on this link. Inert\nuntil `nos-radvd`.",
+            "description": "Names a `RaProfile` for IPv6 Router Advertisements on this link.",
             "type": [
               "string",
               "null"
@@ -3501,7 +3501,7 @@
             ]
           },
           "stp_port_profile": {
-            "description": "Names an `StpPortProfile` for this link as a spanning-tree port. Inert\nuntil `nos-stpd`; refused on a bond member (the STP port is the bond).",
+            "description": "Names an `StpPortProfile` for this link as a spanning-tree port.\nRefused on a bond member (the STP port is the bond).",
             "type": [
               "string",
               "null"
@@ -5616,7 +5616,7 @@
         "type": "object"
       },
       "OspfInstance": {
-        "description": "A named OSPF instance. Basic configuration only today — `router_id`, the\nrouting-table (VRF) association mirroring `BgpInstance`'s own minimal\nshape, and `areas` (dotted-quad-keyed, see `OspfArea`). No interfaces\nbeyond what a nested area's profiles can be attached to yet, and no wire\nprotocol — this is a config-only skeleton, see `docs/protocols/ospf-internals.md`.",
+        "description": "A named OSPF instance: `router_id`, the routing-table (VRF) association\nmirroring `BgpInstance`'s own, and `areas` (dotted-quad-keyed, see\n`OspfArea`). `nos-ospfd` runs one process per instance; see the OSPF\ninternals page under `docs/`.",
         "properties": {
           "areas": {
             "description": "This instance's OSPF areas, keyed by `area_id` — see `OspfArea`.",
@@ -5811,7 +5811,7 @@
             ]
           },
           "bfd": {
-            "description": "Name of a `BfdProfile` to run BFD with; `None` runs no BFD.\nInert until `nos-bfdd` exists.",
+            "description": "Name of a `BfdProfile` to run BFD with; `None` runs no BFD.",
             "type": [
               "string",
               "null"
@@ -5853,7 +5853,7 @@
             "type": "boolean"
           },
           "mtu": {
-            "description": "`None` resolves to the attach point's own real interface MTU (queried\nfrom `nos-interfaced`), falling back to 1500 if unavailable.\nOverrides what OSPF *believes* this link's MTU is — for the wire's\n`DbdPacket.interface_mtu` field and DBD pagination sizing — independent\nof the interface's real kernel MTU (mirrors real OSPF implementations'\n`mtu-bytes`-style override). See `docs/protocols/ospf-internals.md`'s \"LSA exchange and the LSDB\".",
+            "description": "`None` resolves to the attach point's own real interface MTU (queried\nfrom `nos-interfaced`), falling back to 1500 if unavailable.\nOverrides what OSPF *believes* this link's MTU is — for the wire's\n`DbdPacket.interface_mtu` field and DBD pagination sizing — independent\nof the interface's real kernel MTU (mirrors real OSPF implementations'\n`mtu-bytes`-style override). See the OSPF internals page under `docs/`, section \"LSA exchange and the LSDB\".",
             "format": "int32",
             "minimum": 0,
             "type": [
@@ -6163,7 +6163,7 @@
             ]
           },
           "bfd": {
-            "description": "Name of a `BfdProfile` to run BFD with; `None` runs no BFD.\nInert until `nos-bfdd` exists.",
+            "description": "Name of a `BfdProfile` to run BFD with; `None` runs no BFD.",
             "type": [
               "string",
               "null"
@@ -6482,7 +6482,7 @@
             "description": "See [`EsRedundancy`]. `#[serde(default)]` so a config persisted before\nthis field existed still loads (as all-active, what it always was)."
           },
           "stp_port_profile": {
-            "description": "Names an `StpPortProfile` for this bond as a spanning-tree port.\nInert until `nos-stpd`. An ESI aggregate needs one with\n`edge-port admin` and `bpdu-guard` (see `valid_port_aggregates`).",
+            "description": "Names an `StpPortProfile` for this bond as a spanning-tree port.\nAn ESI aggregate needs one with\n`edge-port admin` and `bpdu-guard` (see `valid_port_aggregates`).",
             "type": [
               "string",
               "null"
@@ -7988,7 +7988,7 @@
         "type": "object"
       },
       "RoutingTableVpn": {
-        "description": "A VRF's L3VPN identity (RFC 4364 VPNv4/VPNv6): the RD and route targets\nof the routes this table exports into / imports from the VPN address\nfamilies of `bgp_instance` (the underlay instance, never the table's\nown), plus an optional static MPLS label. Unset (all default) means the\ntable is not a VPN; any field requires the others, see `valid_table_vpn`.\nNo daemon consumes it yet (later sub-issues of #573).",
+        "description": "A VRF's L3VPN identity (RFC 4364 VPNv4/VPNv6): the RD and route targets\nof the routes this table exports into / imports from the VPN address\nfamilies of `bgp_instance` (the underlay instance, never the table's\nown), plus an optional static MPLS label. Unset (all default) means the\ntable is not a VPN; any field requires the others, see `valid_table_vpn`.\n`nos-ribd` resolves the export side, `nos-bgpd` the import side.",
         "properties": {
           "bgp_instance": {
             "description": "The underlay BGP instance the VPN routes are exchanged over.",
@@ -8649,7 +8649,7 @@
         "description": "A single static route within a `StaticRoutingInstance`.\n\n`gateway` is the first next hop and `next_hops` the others: the ECMP set\nis both. `distance`/`tag` are per route, so every hop shares them.\nPer-instance uniqueness of `subnet` is enforced on the *parent's*\n`routes` field (`static_routing_instance::unique_subnets`), not here — a\n`StaticRoute` in isolation has no notion of which instance owns it under\ngarde's whole-`Config` validation context.",
         "properties": {
           "bfd": {
-            "description": "Name of a `BfdProfile` to run BFD with; `None` runs no BFD.\nInert until `nos-bfdd` exists.",
+            "description": "Name of a `BfdProfile` to run BFD with; `None` runs no BFD.",
             "type": [
               "string",
               "null"
@@ -9510,7 +9510,7 @@
             "type": "array"
           },
           "ra_profile": {
-            "description": "Names a `RaProfile` for IPv6 Router Advertisements on this link. Inert\nuntil `nos-radvd`.",
+            "description": "Names a `RaProfile` for IPv6 Router Advertisements on this link.",
             "type": [
               "string",
               "null"
@@ -9627,7 +9627,7 @@
             "type": "array"
           },
           "stp_cost": {
-            "description": "Spanning-tree port cost for the ports using this membership; `None`:\nthe profile's or automatic. Inert until `nos-stpd`.",
+            "description": "Spanning-tree port cost for the ports using this membership; `None`:\nthe profile's or automatic.",
             "format": "int32",
             "minimum": 0,
             "type": [
@@ -62457,7 +62457,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The MST instance (`spanning-tree mst-instance`) this domain's VLAN\nbelongs to under `mode mstp`. `None`: the CIST. Inert until `nos-stpd`.",
+                  "description": "The MST instance (`spanning-tree mst-instance`) this domain's VLAN\nbelongs to under `mode mstp`. `None`: the CIST.",
                   "format": "int32",
                   "minimum": 0,
                   "type": [
@@ -62532,7 +62532,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The MST instance (`spanning-tree mst-instance`) this domain's VLAN\nbelongs to under `mode mstp`. `None`: the CIST. Inert until `nos-stpd`.",
+                  "description": "The MST instance (`spanning-tree mst-instance`) this domain's VLAN\nbelongs to under `mode mstp`. `None`: the CIST.",
                   "format": "int32",
                   "minimum": 0,
                   "type": [
@@ -62583,7 +62583,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "description": "The MST instance (`spanning-tree mst-instance`) this domain's VLAN\nbelongs to under `mode mstp`. `None`: the CIST. Inert until `nos-stpd`.",
+                "description": "The MST instance (`spanning-tree mst-instance`) this domain's VLAN\nbelongs to under `mode mstp`. `None`: the CIST.",
                 "format": "int32",
                 "minimum": 0,
                 "type": [
@@ -62600,7 +62600,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The MST instance (`spanning-tree mst-instance`) this domain's VLAN\nbelongs to under `mode mstp`. `None`: the CIST. Inert until `nos-stpd`.",
+                  "description": "The MST instance (`spanning-tree mst-instance`) this domain's VLAN\nbelongs to under `mode mstp`. `None`: the CIST.",
                   "format": "int32",
                   "minimum": 0,
                   "type": [
@@ -69076,7 +69076,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The 802.1AX-2014 `Link_Number` naming this link in its aggregate's\nconversation map, 1-65535 and unique among the aggregate's members;\n`None` = nos-lacpd picks one. Accepted and shown; nothing reads it yet.",
+                  "description": "The 802.1AX-2014 `Link_Number` naming this link in its aggregate's\nconversation map, 1-65535 and unique among the aggregate's members;\n`None` = nos-lacpd picks one.",
                   "format": "int32",
                   "minimum": 0,
                   "type": [
@@ -69151,7 +69151,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The 802.1AX-2014 `Link_Number` naming this link in its aggregate's\nconversation map, 1-65535 and unique among the aggregate's members;\n`None` = nos-lacpd picks one. Accepted and shown; nothing reads it yet.",
+                  "description": "The 802.1AX-2014 `Link_Number` naming this link in its aggregate's\nconversation map, 1-65535 and unique among the aggregate's members;\n`None` = nos-lacpd picks one.",
                   "format": "int32",
                   "minimum": 0,
                   "type": [
@@ -69202,7 +69202,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "description": "The 802.1AX-2014 `Link_Number` naming this link in its aggregate's\nconversation map, 1-65535 and unique among the aggregate's members;\n`None` = nos-lacpd picks one. Accepted and shown; nothing reads it yet.",
+                "description": "The 802.1AX-2014 `Link_Number` naming this link in its aggregate's\nconversation map, 1-65535 and unique among the aggregate's members;\n`None` = nos-lacpd picks one.",
                 "format": "int32",
                 "minimum": 0,
                 "type": [
@@ -69219,7 +69219,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The 802.1AX-2014 `Link_Number` naming this link in its aggregate's\nconversation map, 1-65535 and unique among the aggregate's members;\n`None` = nos-lacpd picks one. Accepted and shown; nothing reads it yet.",
+                  "description": "The 802.1AX-2014 `Link_Number` naming this link in its aggregate's\nconversation map, 1-65535 and unique among the aggregate's members;\n`None` = nos-lacpd picks one.",
                   "format": "int32",
                   "minimum": 0,
                   "type": [
@@ -73502,7 +73502,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Names an `LldpMedProfile` whose LLDP-MED settings this link advertises\n(TIA-1057). Physical interfaces only. Inert until `nos-lldpd` reads it.",
+                  "description": "Names an `LldpMedProfile` whose LLDP-MED settings this link advertises\n(TIA-1057). Physical interfaces only.",
                   "type": [
                     "string",
                     "null"
@@ -73575,7 +73575,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Names an `LldpMedProfile` whose LLDP-MED settings this link advertises\n(TIA-1057). Physical interfaces only. Inert until `nos-lldpd` reads it.",
+                  "description": "Names an `LldpMedProfile` whose LLDP-MED settings this link advertises\n(TIA-1057). Physical interfaces only.",
                   "type": [
                     "string",
                     "null"
@@ -73624,7 +73624,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "description": "Names an `LldpMedProfile` whose LLDP-MED settings this link advertises\n(TIA-1057). Physical interfaces only. Inert until `nos-lldpd` reads it.",
+                "description": "Names an `LldpMedProfile` whose LLDP-MED settings this link advertises\n(TIA-1057). Physical interfaces only.",
                 "type": [
                   "string",
                   "null"
@@ -73639,7 +73639,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Names an `LldpMedProfile` whose LLDP-MED settings this link advertises\n(TIA-1057). Physical interfaces only. Inert until `nos-lldpd` reads it.",
+                  "description": "Names an `LldpMedProfile` whose LLDP-MED settings this link advertises\n(TIA-1057). Physical interfaces only.",
                   "type": [
                     "string",
                     "null"
@@ -75443,7 +75443,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Names a `RaProfile` for IPv6 Router Advertisements on this link. Inert\nuntil `nos-radvd`.",
+                  "description": "Names a `RaProfile` for IPv6 Router Advertisements on this link.",
                   "type": [
                     "string",
                     "null"
@@ -75516,7 +75516,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Names a `RaProfile` for IPv6 Router Advertisements on this link. Inert\nuntil `nos-radvd`.",
+                  "description": "Names a `RaProfile` for IPv6 Router Advertisements on this link.",
                   "type": [
                     "string",
                     "null"
@@ -75565,7 +75565,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "description": "Names a `RaProfile` for IPv6 Router Advertisements on this link. Inert\nuntil `nos-radvd`.",
+                "description": "Names a `RaProfile` for IPv6 Router Advertisements on this link.",
                 "type": [
                   "string",
                   "null"
@@ -75580,7 +75580,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Names a `RaProfile` for IPv6 Router Advertisements on this link. Inert\nuntil `nos-radvd`.",
+                  "description": "Names a `RaProfile` for IPv6 Router Advertisements on this link.",
                   "type": [
                     "string",
                     "null"
@@ -75873,7 +75873,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Names an `StpPortProfile` for this link as a spanning-tree port. Inert\nuntil `nos-stpd`; refused on a bond member (the STP port is the bond).",
+                  "description": "Names an `StpPortProfile` for this link as a spanning-tree port.\nRefused on a bond member (the STP port is the bond).",
                   "type": [
                     "string",
                     "null"
@@ -75946,7 +75946,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Names an `StpPortProfile` for this link as a spanning-tree port. Inert\nuntil `nos-stpd`; refused on a bond member (the STP port is the bond).",
+                  "description": "Names an `StpPortProfile` for this link as a spanning-tree port.\nRefused on a bond member (the STP port is the bond).",
                   "type": [
                     "string",
                     "null"
@@ -75995,7 +75995,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "description": "Names an `StpPortProfile` for this link as a spanning-tree port. Inert\nuntil `nos-stpd`; refused on a bond member (the STP port is the bond).",
+                "description": "Names an `StpPortProfile` for this link as a spanning-tree port.\nRefused on a bond member (the STP port is the bond).",
                 "type": [
                   "string",
                   "null"
@@ -76010,7 +76010,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Names an `StpPortProfile` for this link as a spanning-tree port. Inert\nuntil `nos-stpd`; refused on a bond member (the STP port is the bond).",
+                  "description": "Names an `StpPortProfile` for this link as a spanning-tree port.\nRefused on a bond member (the STP port is the bond).",
                   "type": [
                     "string",
                     "null"
@@ -80593,7 +80593,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Names a `RaProfile` for IPv6 Router Advertisements on this link. Inert\nuntil `nos-radvd`.",
+                  "description": "Names a `RaProfile` for IPv6 Router Advertisements on this link.",
                   "type": [
                     "string",
                     "null"
@@ -80675,7 +80675,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Names a `RaProfile` for IPv6 Router Advertisements on this link. Inert\nuntil `nos-radvd`.",
+                  "description": "Names a `RaProfile` for IPv6 Router Advertisements on this link.",
                   "type": [
                     "string",
                     "null"
@@ -80724,7 +80724,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "description": "Names a `RaProfile` for IPv6 Router Advertisements on this link. Inert\nuntil `nos-radvd`.",
+                "description": "Names a `RaProfile` for IPv6 Router Advertisements on this link.",
                 "type": [
                   "string",
                   "null"
@@ -80739,7 +80739,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Names a `RaProfile` for IPv6 Router Advertisements on this link. Inert\nuntil `nos-radvd`.",
+                  "description": "Names a `RaProfile` for IPv6 Router Advertisements on this link.",
                   "type": [
                     "string",
                     "null"
@@ -81450,7 +81450,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Named LLDP-MED settings, referenced by `lldp-med-profile` from\ninterfaces. Inert until `nos-lldpd` reads them.",
+                  "description": "Named LLDP-MED settings, referenced by `lldp-med-profile` from\ninterfaces.",
                   "items": {
                     "$ref": "#/components/schemas/LldpMedProfile"
                   },
@@ -81514,7 +81514,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Named LLDP-MED settings, referenced by `lldp-med-profile` from\ninterfaces. Inert until `nos-lldpd` reads them.",
+                  "description": "Named LLDP-MED settings, referenced by `lldp-med-profile` from\ninterfaces.",
                   "items": {
                     "$ref": "#/components/schemas/LldpMedProfile"
                   },
@@ -81563,7 +81563,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "description": "Named LLDP-MED settings, referenced by `lldp-med-profile` from\ninterfaces. Inert until `nos-lldpd` reads them.",
+                "description": "Named LLDP-MED settings, referenced by `lldp-med-profile` from\ninterfaces.",
                 "items": {
                   "$ref": "#/components/schemas/LldpMedProfile"
                 },
@@ -81578,7 +81578,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Named LLDP-MED settings, referenced by `lldp-med-profile` from\ninterfaces. Inert until `nos-lldpd` reads them.",
+                  "description": "Named LLDP-MED settings, referenced by `lldp-med-profile` from\ninterfaces.",
                   "items": {
                     "$ref": "#/components/schemas/LldpMedProfile"
                   },
@@ -91579,7 +91579,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Name of a `BfdProfile` to run BFD with; `None` runs no BFD.\nInert until `nos-bfdd` exists.",
+                  "description": "Name of a `BfdProfile` to run BFD with; `None` runs no BFD.",
                   "type": [
                     "string",
                     "null"
@@ -91670,7 +91670,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Name of a `BfdProfile` to run BFD with; `None` runs no BFD.\nInert until `nos-bfdd` exists.",
+                  "description": "Name of a `BfdProfile` to run BFD with; `None` runs no BFD.",
                   "type": [
                     "string",
                     "null"
@@ -91719,7 +91719,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "description": "Name of a `BfdProfile` to run BFD with; `None` runs no BFD.\nInert until `nos-bfdd` exists.",
+                "description": "Name of a `BfdProfile` to run BFD with; `None` runs no BFD.",
                 "type": [
                   "string",
                   "null"
@@ -91734,7 +91734,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Name of a `BfdProfile` to run BFD with; `None` runs no BFD.\nInert until `nos-bfdd` exists.",
+                  "description": "Name of a `BfdProfile` to run BFD with; `None` runs no BFD.",
                   "type": [
                     "string",
                     "null"
@@ -92977,7 +92977,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "`None` resolves to the attach point's own real interface MTU (queried\nfrom `nos-interfaced`), falling back to 1500 if unavailable.\nOverrides what OSPF *believes* this link's MTU is — for the wire's\n`DbdPacket.interface_mtu` field and DBD pagination sizing — independent\nof the interface's real kernel MTU (mirrors real OSPF implementations'\n`mtu-bytes`-style override). See `docs/protocols/ospf-internals.md`'s \"LSA exchange and the LSDB\".",
+                  "description": "`None` resolves to the attach point's own real interface MTU (queried\nfrom `nos-interfaced`), falling back to 1500 if unavailable.\nOverrides what OSPF *believes* this link's MTU is — for the wire's\n`DbdPacket.interface_mtu` field and DBD pagination sizing — independent\nof the interface's real kernel MTU (mirrors real OSPF implementations'\n`mtu-bytes`-style override). See the OSPF internals page under `docs/`, section \"LSA exchange and the LSDB\".",
                   "format": "int32",
                   "minimum": 0,
                   "type": [
@@ -93070,7 +93070,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "`None` resolves to the attach point's own real interface MTU (queried\nfrom `nos-interfaced`), falling back to 1500 if unavailable.\nOverrides what OSPF *believes* this link's MTU is — for the wire's\n`DbdPacket.interface_mtu` field and DBD pagination sizing — independent\nof the interface's real kernel MTU (mirrors real OSPF implementations'\n`mtu-bytes`-style override). See `docs/protocols/ospf-internals.md`'s \"LSA exchange and the LSDB\".",
+                  "description": "`None` resolves to the attach point's own real interface MTU (queried\nfrom `nos-interfaced`), falling back to 1500 if unavailable.\nOverrides what OSPF *believes* this link's MTU is — for the wire's\n`DbdPacket.interface_mtu` field and DBD pagination sizing — independent\nof the interface's real kernel MTU (mirrors real OSPF implementations'\n`mtu-bytes`-style override). See the OSPF internals page under `docs/`, section \"LSA exchange and the LSDB\".",
                   "format": "int32",
                   "minimum": 0,
                   "type": [
@@ -93121,7 +93121,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "description": "`None` resolves to the attach point's own real interface MTU (queried\nfrom `nos-interfaced`), falling back to 1500 if unavailable.\nOverrides what OSPF *believes* this link's MTU is — for the wire's\n`DbdPacket.interface_mtu` field and DBD pagination sizing — independent\nof the interface's real kernel MTU (mirrors real OSPF implementations'\n`mtu-bytes`-style override). See `docs/protocols/ospf-internals.md`'s \"LSA exchange and the LSDB\".",
+                "description": "`None` resolves to the attach point's own real interface MTU (queried\nfrom `nos-interfaced`), falling back to 1500 if unavailable.\nOverrides what OSPF *believes* this link's MTU is — for the wire's\n`DbdPacket.interface_mtu` field and DBD pagination sizing — independent\nof the interface's real kernel MTU (mirrors real OSPF implementations'\n`mtu-bytes`-style override). See the OSPF internals page under `docs/`, section \"LSA exchange and the LSDB\".",
                 "format": "int32",
                 "minimum": 0,
                 "type": [
@@ -93138,7 +93138,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "`None` resolves to the attach point's own real interface MTU (queried\nfrom `nos-interfaced`), falling back to 1500 if unavailable.\nOverrides what OSPF *believes* this link's MTU is — for the wire's\n`DbdPacket.interface_mtu` field and DBD pagination sizing — independent\nof the interface's real kernel MTU (mirrors real OSPF implementations'\n`mtu-bytes`-style override). See `docs/protocols/ospf-internals.md`'s \"LSA exchange and the LSDB\".",
+                  "description": "`None` resolves to the attach point's own real interface MTU (queried\nfrom `nos-interfaced`), falling back to 1500 if unavailable.\nOverrides what OSPF *believes* this link's MTU is — for the wire's\n`DbdPacket.interface_mtu` field and DBD pagination sizing — independent\nof the interface's real kernel MTU (mirrors real OSPF implementations'\n`mtu-bytes`-style override). See the OSPF internals page under `docs/`, section \"LSA exchange and the LSDB\".",
                   "format": "int32",
                   "minimum": 0,
                   "type": [
@@ -107059,7 +107059,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Name of a `BfdProfile` to run BFD with; `None` runs no BFD.\nInert until `nos-bfdd` exists.",
+                  "description": "Name of a `BfdProfile` to run BFD with; `None` runs no BFD.",
                   "type": [
                     "string",
                     "null"
@@ -107150,7 +107150,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Name of a `BfdProfile` to run BFD with; `None` runs no BFD.\nInert until `nos-bfdd` exists.",
+                  "description": "Name of a `BfdProfile` to run BFD with; `None` runs no BFD.",
                   "type": [
                     "string",
                     "null"
@@ -107199,7 +107199,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "description": "Name of a `BfdProfile` to run BFD with; `None` runs no BFD.\nInert until `nos-bfdd` exists.",
+                "description": "Name of a `BfdProfile` to run BFD with; `None` runs no BFD.",
                 "type": [
                   "string",
                   "null"
@@ -107214,7 +107214,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Name of a `BfdProfile` to run BFD with; `None` runs no BFD.\nInert until `nos-bfdd` exists.",
+                  "description": "Name of a `BfdProfile` to run BFD with; `None` runs no BFD.",
                   "type": [
                     "string",
                     "null"
@@ -120867,7 +120867,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Names an `StpPortProfile` for this bond as a spanning-tree port.\nInert until `nos-stpd`. An ESI aggregate needs one with\n`edge-port admin` and `bpdu-guard` (see `valid_port_aggregates`).",
+                  "description": "Names an `StpPortProfile` for this bond as a spanning-tree port.\nAn ESI aggregate needs one with\n`edge-port admin` and `bpdu-guard` (see `valid_port_aggregates`).",
                   "type": [
                     "string",
                     "null"
@@ -120940,7 +120940,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Names an `StpPortProfile` for this bond as a spanning-tree port.\nInert until `nos-stpd`. An ESI aggregate needs one with\n`edge-port admin` and `bpdu-guard` (see `valid_port_aggregates`).",
+                  "description": "Names an `StpPortProfile` for this bond as a spanning-tree port.\nAn ESI aggregate needs one with\n`edge-port admin` and `bpdu-guard` (see `valid_port_aggregates`).",
                   "type": [
                     "string",
                     "null"
@@ -120989,7 +120989,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "description": "Names an `StpPortProfile` for this bond as a spanning-tree port.\nInert until `nos-stpd`. An ESI aggregate needs one with\n`edge-port admin` and `bpdu-guard` (see `valid_port_aggregates`).",
+                "description": "Names an `StpPortProfile` for this bond as a spanning-tree port.\nAn ESI aggregate needs one with\n`edge-port admin` and `bpdu-guard` (see `valid_port_aggregates`).",
                 "type": [
                   "string",
                   "null"
@@ -121004,7 +121004,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Names an `StpPortProfile` for this bond as a spanning-tree port.\nInert until `nos-stpd`. An ESI aggregate needs one with\n`edge-port admin` and `bpdu-guard` (see `valid_port_aggregates`).",
+                  "description": "Names an `StpPortProfile` for this bond as a spanning-tree port.\nAn ESI aggregate needs one with\n`edge-port admin` and `bpdu-guard` (see `valid_port_aggregates`).",
                   "type": [
                     "string",
                     "null"
@@ -125587,7 +125587,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Names a `RaProfile` for IPv6 Router Advertisements on this link. Inert\nuntil `nos-radvd`.",
+                  "description": "Names a `RaProfile` for IPv6 Router Advertisements on this link.",
                   "type": [
                     "string",
                     "null"
@@ -125669,7 +125669,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Names a `RaProfile` for IPv6 Router Advertisements on this link. Inert\nuntil `nos-radvd`.",
+                  "description": "Names a `RaProfile` for IPv6 Router Advertisements on this link.",
                   "type": [
                     "string",
                     "null"
@@ -125718,7 +125718,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "description": "Names a `RaProfile` for IPv6 Router Advertisements on this link. Inert\nuntil `nos-radvd`.",
+                "description": "Names a `RaProfile` for IPv6 Router Advertisements on this link.",
                 "type": [
                   "string",
                   "null"
@@ -125733,7 +125733,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Names a `RaProfile` for IPv6 Router Advertisements on this link. Inert\nuntil `nos-radvd`.",
+                  "description": "Names a `RaProfile` for IPv6 Router Advertisements on this link.",
                   "type": [
                     "string",
                     "null"
@@ -127686,7 +127686,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Named IPv6 Router Advertisement settings, referenced by `ra-profile`\nfrom interfaces and subinterfaces. Inert until `nos-radvd`.",
+                  "description": "Named IPv6 Router Advertisement settings, referenced by `ra-profile`\nfrom interfaces and subinterfaces.",
                   "items": {
                     "$ref": "#/components/schemas/RaProfile"
                   },
@@ -127750,7 +127750,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Named IPv6 Router Advertisement settings, referenced by `ra-profile`\nfrom interfaces and subinterfaces. Inert until `nos-radvd`.",
+                  "description": "Named IPv6 Router Advertisement settings, referenced by `ra-profile`\nfrom interfaces and subinterfaces.",
                   "items": {
                     "$ref": "#/components/schemas/RaProfile"
                   },
@@ -127799,7 +127799,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "description": "Named IPv6 Router Advertisement settings, referenced by `ra-profile`\nfrom interfaces and subinterfaces. Inert until `nos-radvd`.",
+                "description": "Named IPv6 Router Advertisement settings, referenced by `ra-profile`\nfrom interfaces and subinterfaces.",
                 "items": {
                   "$ref": "#/components/schemas/RaProfile"
                 },
@@ -127814,7 +127814,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Named IPv6 Router Advertisement settings, referenced by `ra-profile`\nfrom interfaces and subinterfaces. Inert until `nos-radvd`.",
+                  "description": "Named IPv6 Router Advertisement settings, referenced by `ra-profile`\nfrom interfaces and subinterfaces.",
                   "items": {
                     "$ref": "#/components/schemas/RaProfile"
                   },
@@ -145475,7 +145475,7 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SpanningTree",
-                  "description": "Bridge-wide spanning-tree parameters (inert until `nos-stpd`).\n`serde(default)` so on-disk config saved before this field existed\nstill loads."
+                  "description": "Bridge-wide spanning-tree parameters (read by `nos-stpd`).\n`serde(default)` so on-disk config saved before this field existed\nstill loads."
                 }
               }
             },
@@ -145536,7 +145536,7 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SpanningTree",
-                  "description": "Bridge-wide spanning-tree parameters (inert until `nos-stpd`).\n`serde(default)` so on-disk config saved before this field existed\nstill loads."
+                  "description": "Bridge-wide spanning-tree parameters (read by `nos-stpd`).\n`serde(default)` so on-disk config saved before this field existed\nstill loads."
                 }
               }
             },
@@ -145582,7 +145582,7 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/SpanningTree",
-                "description": "Bridge-wide spanning-tree parameters (inert until `nos-stpd`).\n`serde(default)` so on-disk config saved before this field existed\nstill loads."
+                "description": "Bridge-wide spanning-tree parameters (read by `nos-stpd`).\n`serde(default)` so on-disk config saved before this field existed\nstill loads."
               }
             }
           },
@@ -145594,7 +145594,7 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SpanningTree",
-                  "description": "Bridge-wide spanning-tree parameters (inert until `nos-stpd`).\n`serde(default)` so on-disk config saved before this field existed\nstill loads."
+                  "description": "Bridge-wide spanning-tree parameters (read by `nos-stpd`).\n`serde(default)` so on-disk config saved before this field existed\nstill loads."
                 }
               }
             },
@@ -149425,7 +149425,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Name of a `BfdProfile` to run BFD with; `None` runs no BFD.\nInert until `nos-bfdd` exists.",
+                  "description": "Name of a `BfdProfile` to run BFD with; `None` runs no BFD.",
                   "type": [
                     "string",
                     "null"
@@ -149507,7 +149507,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Name of a `BfdProfile` to run BFD with; `None` runs no BFD.\nInert until `nos-bfdd` exists.",
+                  "description": "Name of a `BfdProfile` to run BFD with; `None` runs no BFD.",
                   "type": [
                     "string",
                     "null"
@@ -149556,7 +149556,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "description": "Name of a `BfdProfile` to run BFD with; `None` runs no BFD.\nInert until `nos-bfdd` exists.",
+                "description": "Name of a `BfdProfile` to run BFD with; `None` runs no BFD.",
                 "type": [
                   "string",
                   "null"
@@ -149571,7 +149571,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Name of a `BfdProfile` to run BFD with; `None` runs no BFD.\nInert until `nos-bfdd` exists.",
+                  "description": "Name of a `BfdProfile` to run BFD with; `None` runs no BFD.",
                   "type": [
                     "string",
                     "null"
@@ -156782,7 +156782,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Spanning-tree port cost for the ports using this membership; `None`:\nthe profile's or automatic. Inert until `nos-stpd`.",
+                  "description": "Spanning-tree port cost for the ports using this membership; `None`:\nthe profile's or automatic.",
                   "format": "int32",
                   "minimum": 0,
                   "type": [
@@ -156866,7 +156866,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Spanning-tree port cost for the ports using this membership; `None`:\nthe profile's or automatic. Inert until `nos-stpd`.",
+                  "description": "Spanning-tree port cost for the ports using this membership; `None`:\nthe profile's or automatic.",
                   "format": "int32",
                   "minimum": 0,
                   "type": [
@@ -156917,7 +156917,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "description": "Spanning-tree port cost for the ports using this membership; `None`:\nthe profile's or automatic. Inert until `nos-stpd`.",
+                "description": "Spanning-tree port cost for the ports using this membership; `None`:\nthe profile's or automatic.",
                 "format": "int32",
                 "minimum": 0,
                 "type": [
@@ -156934,7 +156934,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Spanning-tree port cost for the ports using this membership; `None`:\nthe profile's or automatic. Inert until `nos-stpd`.",
+                  "description": "Spanning-tree port cost for the ports using this membership; `None`:\nthe profile's or automatic.",
                   "format": "int32",
                   "minimum": 0,
                   "type": [

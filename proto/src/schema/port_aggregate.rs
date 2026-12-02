@@ -291,7 +291,7 @@ pub struct PortAggregate {
     pub bfd_peer: Option<IpAddr>,
 
     /// Names an `StpPortProfile` for this bond as a spanning-tree port.
-    /// Inert until `nos-stpd`. An ESI aggregate needs one with
+    /// An ESI aggregate needs one with
     /// `edge-port admin` and `bpdu-guard` (see `valid_port_aggregates`).
     #[serde(default)]
     #[garde(custom(|p: &Option<String>, ctx: &Config| stp_port_profile_reference_valid(p.as_ref(), ctx)))]

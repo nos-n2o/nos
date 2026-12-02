@@ -1,6 +1,5 @@
 //! Named LLDP-MED settings (`lldp-med-profile`, ANSI/TIA-1057), referenced by
-//! bare name from an `Interface`. Declaration only until `nos-lldpd` reads it
-//! (#1572): attaching one is inert.
+//! bare name from an `Interface`; `nos-lldpd` reads it (#1572).
 
 use garde::Validate;
 use nos_proto_derive::Cli;

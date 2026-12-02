@@ -139,7 +139,7 @@ $ $C $B/v1/bgp/summary | jq .
 
 ## Reading state: the show endpoints
 
-All are `GET`, and each returns the same data as the matching shell command, as JSON:
+All are `GET`, and each returns the same data as the matching shell command, as JSON. The complete list of fixed routes is generated from the OpenAPI document: [generated/rest-endpoints.md](generated/rest-endpoints.md). The routes below add the details.
 
 - `/v1/version`: `{version, revision}` of the running build; `revision` is `unknown` unless built by `make docker-build`. No daemon is queried.
 - `/v1/config`: the running config. Secrets are masked: a user's `password` and every admin key `secret` read `<hidden>` here and in every transaction response (see [Secrets](#secrets-are-write-only)).
@@ -396,6 +396,6 @@ Every route above, and every config-tree path with its JSON schema, is described
 - **On a running router**: `GET /openapi.json`, for example `$C $B/openapi.json`. It needs a client certificate like every other route.
 - **Browsable**: `https://<address>:<port>/swagger-ui/`, an interactive explorer served by the router itself, with no internet access needed. A browser needs your REST client certificate and key installed, and `rest-ca.crt` trusted, before it can open it.
 
-The document has 206 paths: the fixed routes listed on this page and one path per config-tree location (`/v1/transactions/{tx}/bgp-instance/{bgp_instance}/peer-group/{peer_group}/hold-time`, and so on). Use it as the complete field-level reference for request and response bodies.
+The document has one path per fixed route (listed in [generated/rest-endpoints.md](generated/rest-endpoints.md)) and one per config-tree location (`/v1/transactions/{tx}/bgp-instance/{bgp_instance}/peer-group/{peer_group}/hold-time`, and so on). Use it as the complete field-level reference for request and response bodies.
 
 A RESTCONF (RFC 8040) view of the same config is served under `/restconf`: see [restconf.md](restconf.md).

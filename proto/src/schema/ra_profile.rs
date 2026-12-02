@@ -1,6 +1,5 @@
 //! Named IPv6 Router Advertisement settings (`ra-profile`), referenced by bare
-//! name from an `Interface` or a `Subinterface`. Declaration only until
-//! `nos-radvd` (radvd 2/3): attaching one is inert.
+//! name from an `Interface` or a `Subinterface`; `nos-radvd` reads it.
 //!
 //! Ranges and defaults: RFC 4861 s6.2.1; preference RFC 4191 s2.2; prefix
 //! rules RFC 4862 s5.5.3; RDNSS/DNSSL RFC 8106 s5.

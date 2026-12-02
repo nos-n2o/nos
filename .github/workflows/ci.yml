@@ -349,7 +349,8 @@ jobs:
   alert:
     name: Alert on red
     runs-on: ubuntu-latest
-    needs: [claude-md, fmt, clippy, clippy-canary, test, coverage, audit, deny, sast, miri-gate, miri, miri-canary, mutants, fuzz-smoke]
+    # Every job of this workflow must be listed here (a new job is added here too).
+    needs: [claude-md, yang, fmt, clippy, clippy-canary, test, coverage, audit, deny, sast, miri-gate, miri, miri-canary, mutants, fuzz-smoke]
     if: >-
       always() && github.event_name != 'pull_request' &&
       (contains(needs.*.result, 'failure') ||

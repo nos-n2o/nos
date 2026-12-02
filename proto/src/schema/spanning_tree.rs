@@ -1,6 +1,6 @@
 //! Spanning tree (IEEE 802.1Q clause 13): `Config.spanning_tree`, the
-//! bridge-wide parameters. Per-port tuning is `StpPortProfile`. Declaration
-//! only until `nos-stpd` (STP 2/7): attaching anything is inert.
+//! bridge-wide parameters. Per-port tuning is `StpPortProfile`. `nos-stpd`
+//! reads both.
 
 use nos_proto_derive::Cli;
 

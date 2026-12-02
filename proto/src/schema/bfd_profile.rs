@@ -32,8 +32,7 @@ pub const PADDED_PDU_MAX: u16 = 9000;
 
 /// A named set of BFD (RFC 5880) session parameters, referenced by bare name
 /// from a BGP peer-group, an OSPF/OSPFv3 profile or a static route
-/// (`bfd <name>`). Declaration only for now: no daemon consumes it yet, so
-/// attaching one is inert.
+/// (`bfd <name>`). `nos-bfdd` runs the sessions.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Validate, Cli)]

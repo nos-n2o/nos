@@ -1884,6 +1884,7 @@ dependencies = [
  "futures",
  "garde",
  "insta",
+ "nos-cli",
  "nos-daemon",
  "nos-log-client",
  "nos-password",
