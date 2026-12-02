@@ -8,10 +8,10 @@
 //! `vpn_push_client` resolves and pushes. Install-only: `select_vpn` /
 //! `vpn_out` (what is re-advertised) still picks one best.
 //!
-//! Snapshot-based like `evpn_push_snapshot`: one derivation covers announce,
-//! withdraw, RT change, peer loss, GR purge and a VRF set change.
-// ponytail: O(paths x VRFs) per push tick; import incrementally if it ever
-// shows in `tools/bench-bgp.sh`.
+//! Per customer prefix (`vpn_import_prefix`, #1892): `vpn_in` marks the
+//! prefixes a copy changed, `vpn_import_drain` re-imports only those; a VRF
+//! set, IGP or `maximum-paths` change marks every prefix.
+//! `vpn_import_snapshot` (the import over every prefix) is the test reference.
 
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
@@ -48,9 +48,25 @@ pub type SooSkip = (String, Rd, IpNet, u64);
 /// Per VRF table (every one of the set, even empty), per prefix.
 pub type VpnImports = HashMap<String, HashMap<IpNet, VpnImport>>;
 
+/// `vpn_push_client`'s drain (`BgpRib::vpn_import_drain`).
+#[derive(Debug)]
+pub struct VpnImportDrain {
+    /// Every VRF table of the set.
+    pub tables: Vec<String>,
+    /// This instance's own table, where PE next hops resolve.
+    pub underlay: Option<String>,
+    /// Per changed prefix: its import per table and its Site of Origin skips.
+    pub drained: super::Drained<IpNet, (HashMap<String, VpnImport>, HashSet<SooSkip>)>,
+}
+
 impl BgpRib {
     /// The VRFs whose `vpn.bgp_instance` is this instance (`reconcile.rs`).
     pub fn set_vpn_vrfs(&mut self, vrfs: VrfSet) {
+        // `reconcile` sets it every pass: only a real change re-imports
+        // every prefix (#1892).
+        if vrfs != self.vpn_vrfs {
+            self.vpn_adj_rib_in.changes.mark_all();
+        }
         self.vpn_vrfs = vrfs;
         self.revalidate_all_vpn_flows();
     }
@@ -67,14 +83,27 @@ impl BgpRib {
         if self.deferring() {
             return (None, None);
         }
+        let mut out: VpnImports = self
+            .vpn_vrfs
+            .tables()
+            .map(|t| (t.to_string(), HashMap::new()))
+            .collect();
+        for prefix in self.vpn_adj_rib_in.prefixes() {
+            for (table, import) in self.vpn_import_prefix(*prefix) {
+                out.entry(table).or_default().insert(*prefix, import);
+            }
+        }
+        (self.owning_routing_table.clone(), Some(out))
+    }
+
+    /// What each VRF imports of one customer prefix (absent: nothing):
+    /// `vpn_import_snapshot` is it over every prefix (#1892).
+    pub fn vpn_import_prefix(&self, prefix: IpNet) -> HashMap<String, VpnImport> {
         // Every copy, with its peer and path id (the deterministic tie order).
         let held: Vec<(&VpnKey<IpNet>, Held<'_>)> = self
             .vpn_adj_rib_in
-            .iter()
-            .flat_map(|(p, t)| {
-                t.iter()
-                    .flat_map(move |(k, ids)| ids.iter().map(move |(id, r)| (k, (*p, *id, r))))
-            })
+            .copies_of(prefix)
+            .map(|(p, c, r)| (&c.0, (p, c.1, r)))
             .filter(|(_, (_, _, r))| {
                 r.route.next_hop.is_some() && self.next_hop_feasible(r.route.next_hop)
             })
@@ -82,39 +111,60 @@ impl BgpRib {
         let paths = held
             .iter()
             .map(|(k, h)| (*k, h.2.route.extended_communities.as_slice(), h));
-        let mut out: VpnImports = self
-            .vpn_vrfs
-            .tables()
-            .map(|t| (t.to_string(), HashMap::new()))
-            .collect();
+        let mut out = HashMap::new();
         for (table, routes) in self.vpn_vrfs.import_by_table(paths) {
-            let mut per_prefix: HashMap<IpNet, Vec<(&VpnKey<IpNet>, Held<'_>)>> = HashMap::new();
-            for (k, h) in routes {
-                per_prefix.entry(k.1).or_default().push((k, *h));
-            }
-            let dest = out.entry(table.to_string()).or_default();
-            for (prefix, cands) in per_prefix {
-                if let Some(best) = self.best_import(cands) {
-                    dest.insert(prefix, best);
-                }
+            let cands = routes.into_iter().map(|(k, h)| (k, *h)).collect();
+            if let Some(best) = self.best_import(cands) {
+                out.insert(table.to_string(), best);
             }
         }
-        (self.owning_routing_table.clone(), Some(out))
+        out
+    }
+
+    /// The Site of Origin skips of one customer prefix (`vpn_soo_skipped`).
+    fn vpn_soo_prefix(&self, prefix: IpNet) -> HashSet<SooSkip> {
+        self.vpn_adj_rib_in
+            .copies_of(prefix)
+            .flat_map(|(_, c, r)| {
+                self.vpn_vrfs
+                    .soo_blocked(&r.route.extended_communities)
+                    .into_iter()
+                    .map(move |(t, soo)| (t.to_string(), c.0 .0, prefix, soo))
+            })
+            .collect()
+    }
+
+    /// What `vpn_push_client` must re-import (#1892): the VRF tables, the
+    /// underlay table (where PEs resolve) and, per changed prefix, its
+    /// imports and Site of Origin skips. `None` without a consumer (no VRF,
+    /// or deferring): tracking goes off, the caller clears its mirror.
+    /// Run through `RibGuard::quiet`.
+    pub fn vpn_import_drain(&mut self) -> Option<VpnImportDrain> {
+        let consumer = !self.deferring() && self.vpn_vrfs.tables().next().is_some();
+        let changes = &mut self.vpn_adj_rib_in.changes;
+        changes.set_on(consumer);
+        let (all, prefixes): (bool, Vec<IpNet>) = match changes.drain() {
+            super::Changes::Off => return None,
+            super::Changes::All => (true, self.vpn_adj_rib_in.prefixes().copied().collect()),
+            super::Changes::Keys(k) => (false, k.into_iter().collect()),
+        };
+        let entries = prefixes
+            .into_iter()
+            .map(|p| (p, (self.vpn_import_prefix(p), self.vpn_soo_prefix(p))))
+            .collect();
+        Some(VpnImportDrain {
+            tables: self.vpn_vrfs.tables().map(str::to_string).collect(),
+            underlay: self.owning_routing_table.clone(),
+            drained: super::Drained { all, entries },
+        })
     }
 
     /// The (table, RD, prefix, Site of Origin) of every held path a VRF
     /// refused for carrying its own Site of Origin (RFC 4364 section 7).
     pub fn vpn_soo_skipped(&self) -> HashSet<SooSkip> {
         self.vpn_adj_rib_in
-            .values()
-            .flatten()
-            .flat_map(|(k, ids)| ids.values().map(move |r| (k, r)))
-            .flat_map(|(k, r)| {
-                self.vpn_vrfs
-                    .soo_blocked(&r.route.extended_communities)
-                    .into_iter()
-                    .map(move |(t, soo)| (t.to_string(), k.0, k.1, soo))
-            })
+            .prefixes()
+            .flat_map(|p| self.vpn_soo_prefix(*p))
             .collect()
     }
 

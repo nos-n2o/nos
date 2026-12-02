@@ -84,7 +84,7 @@ pub(crate) fn vpn_family(prefix: IpNet) -> AddressFamily {
 /// age (decision step 8).
 #[allow(clippy::too_many_arguments)]
 fn learn_batch(
-    table: &mut VpnTable,
+    table: &mut super::vpn_in::VpnIn,
     mut retain: Option<&mut VpnTable>,
     mp: &message::MpReachNlri,
     base: &RibRoute,
@@ -124,7 +124,7 @@ fn learn_batch(
             Some(n.rd),
         ) else {
             super::stats::bump(&mut stats.rejected, 1);
-            if remove_copy(table, &c).is_some()
+            if table.remove(from, &c).is_some()
                 && let Some(h) = bmp
             {
                 h.vpn_post(from, &c, None);
@@ -132,7 +132,7 @@ fn learn_batch(
             warn!(peer = %from, family = %vpn_family(n.prefix), rd = %format_rd(&n.rd), prefix = %n.prefix, "vpn route rejected by import policy");
             continue;
         };
-        if let Some(old) = get_copy(table, &c)
+        if let Some(old) = table.get(&from).and_then(|t| get_copy(t, &c))
             && old.labels == n.labels
             && (RibRoute {
                 received_at: old.route.received_at,
@@ -145,7 +145,7 @@ fn learn_batch(
             labels: n.labels.clone(),
             route,
         };
-        if insert_copy(table, c, new.clone()) != Some(new.clone()) {
+        if table.insert(from, c, new.clone()) != Some(new.clone()) {
             if let Some(h) = bmp {
                 h.vpn_post(from, &c, Some(&new));
             }
@@ -188,7 +188,7 @@ impl BgpRib {
                 warn!(peer = %from, family = %family, "vpn routes for a family not negotiated, ignored");
                 continue;
             }
-            let table = self.vpn_adj_rib_in.entry(from).or_default();
+            let table = &mut self.vpn_adj_rib_in;
             let retain = self.retained.vpn_slot(from);
             let bmp = super::bmp_tap::tap(self.bmp.as_ref());
             keys.extend(learn_batch(
@@ -214,11 +214,7 @@ impl BgpRib {
         let k = &c.0;
         // A path the policy rejected is not held, but its raw copy is.
         self.retained.take_vpn(peer, c);
-        let removed = self
-            .vpn_adj_rib_in
-            .get_mut(&peer)
-            .and_then(|t| remove_copy(t, c))
-            .is_some();
+        let removed = self.vpn_adj_rib_in.remove(peer, c).is_some();
         if removed {
             if c.1 == 0 {
                 info!(peer = %peer, family = %vpn_family(k.1), rd = %format_rd(&k.0), prefix = %k.1, "vpn route withdrawn");
@@ -267,7 +263,7 @@ impl BgpRib {
     /// (origin, path id, copy); the id is the decision's step-10 tie-break.
     pub(super) fn vpn_candidates(&self, k: &VpnKey<IpNet>) -> Vec<(RouteOrigin, u32, VpnRoute)> {
         let mut who = Vec::new();
-        for (p, t) in &self.vpn_adj_rib_in {
+        for (p, t) in self.vpn_adj_rib_in.iter() {
             for (id, r) in t.get(k).into_iter().flatten() {
                 who.push((RouteOrigin::Peer(*p), *id, r.clone()));
             }

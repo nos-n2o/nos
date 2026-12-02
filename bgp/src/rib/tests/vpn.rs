@@ -1458,3 +1458,109 @@ fn add_path_send_count_limits_copies() {
     feed(&mut rib, SRC, false, &copy(2, 102, vec![65001]));
     assert_eq!(events(&mut ap), [(102, Some(1))]);
 }
+
+// ---- Changed-prefix VRF import (#1892) ----
+
+type ImportMirror = HashMap<IpNet, HashMap<String, crate::rib::VpnImport>>;
+
+/// One `vpn_import_drain` into `m`, as `vpn_push_client` mirrors it; the
+/// number of prefixes drained, `None` with no consumer.
+fn import_sync(rib: &mut BgpRib, m: &mut ImportMirror) -> Option<usize> {
+    let Some(d) = rib.vpn_import_drain() else {
+        m.clear();
+        return None;
+    };
+    if d.drained.all {
+        m.clear();
+    }
+    let n = d.drained.entries.len();
+    for (p, (imports, _)) in d.drained.entries {
+        if imports.is_empty() {
+            m.remove(&p);
+        } else {
+            m.insert(p, imports);
+        }
+    }
+    Some(n)
+}
+
+/// The mirror equals the whole import, transposed per prefix.
+fn import_check(rib: &mut BgpRib, m: &mut ImportMirror, step: &str) {
+    import_sync(rib, m);
+    let mut want = ImportMirror::new();
+    for (t, routes) in rib.vpn_import_snapshot().1.unwrap_or_default() {
+        for (p, i) in routes {
+            want.entry(p).or_default().insert(t.clone(), i);
+        }
+    }
+    assert_eq!(*m, want, "{step}");
+}
+
+#[test]
+fn the_import_mirror_follows_the_snapshot_through_every_change() {
+    let (mut rib, _rx) = setup();
+    let mut m = ImportMirror::new();
+    let mut set = vrfs();
+    rib.set_vpn_vrfs(set.clone());
+    import_check(&mut rib, &mut m, "empty");
+    let two = vec![nlri(RD1, P, 100), nlri(RD2, "10.20.0.0/24", 7)];
+    feed(&mut rib, SRC, false, &reach(SRC, vec![65001], two));
+    import_check(&mut rib, &mut m, "learn");
+    let other = reach(CLIENT_SRC, vec![], vec![nlri(RD2, P, 200)]);
+    feed(&mut rib, CLIENT_SRC, true, &other);
+    import_check(&mut rib, &mut m, "second rd");
+    rib.set_maximum_paths(Some(2));
+    import_check(&mut rib, &mut m, "maximum-paths");
+    rib.set_igp(HashMap::from([(prefix("10.0.0.0/24"), 5)]));
+    import_check(&mut rib, &mut m, "igp");
+    let rt2 = with_rts(reach(SRC, vec![65001], vec![nlri(RD1, P, 100)]), vec![RT2]);
+    feed(&mut rib, SRC, false, &rt2);
+    import_check(&mut rib, &mut m, "rt change");
+    let again = reach(SRC, vec![65001], vec![nlri(RD1, P, 100)]);
+    feed_with(&mut rib, &again, &nos_rpl::DENY_ALL);
+    import_check(&mut rib, &mut m, "policy reject");
+    set.0[0].soo = Some(SOO77);
+    rib.set_vpn_vrfs(set);
+    let soo = with_rts(
+        reach(SRC, vec![65001], vec![nlri(RD1, P, 100)]),
+        vec![RT, SOO77],
+    );
+    feed(&mut rib, SRC, false, &soo);
+    import_check(&mut rib, &mut m, "site of origin");
+    let mut w = nlri(RD2, P, 0);
+    w.labels.clear();
+    feed(&mut rib, CLIENT_SRC, true, &unreach(vec![w]));
+    import_check(&mut rib, &mut m, "withdraw");
+    rib.set_vpn_vrfs(crate::vpn::VrfSet(vrfs().0[1..].to_vec()));
+    import_check(&mut rib, &mut m, "vrf change");
+    rib.peer_disconnected(addr(SRC), crate::gr::Disconnect::Hard);
+    import_check(&mut rib, &mut m, "peer down");
+    assert!(m.is_empty());
+}
+
+#[test]
+fn no_vrf_records_nothing_and_one_change_drains_one_prefix() {
+    let (mut rib, _rx) = setup();
+    let mut m = ImportMirror::new();
+    let many: Vec<_> = (0..2_000u32)
+        .map(|i| {
+            let [_, _, b, c] = i.to_be_bytes();
+            nlri(RD1, &format!("20.{b}.{c}.0/24"), 9)
+        })
+        .collect();
+    feed(&mut rib, SRC, false, &reach(SRC, vec![65001], many));
+    assert_eq!(import_sync(&mut rib, &mut m), None);
+    assert_eq!(rib.vpn_adj_rib_in.changes, crate::rib::Changes::Off);
+    rib.set_vpn_vrfs(vrfs());
+    assert_eq!(import_sync(&mut rib, &mut m), Some(2_000));
+    feed(
+        &mut rib,
+        SRC,
+        false,
+        &reach(SRC, vec![65001], vec![nlri(RD1, P, 100)]),
+    );
+    assert_eq!(import_sync(&mut rib, &mut m), Some(1));
+    // An unchanged VRF set (every reconcile pass sets it) marks nothing.
+    rib.set_vpn_vrfs(vrfs());
+    assert_eq!(import_sync(&mut rib, &mut m), Some(0));
+}

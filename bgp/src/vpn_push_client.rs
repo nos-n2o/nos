@@ -6,9 +6,12 @@
 //! (the route goes once none resolves); the rest of its multipath set stays.
 //!
 //! The loop is `fdb_push_client`'s `Feed::Tables` one: a persistent
-//! connection per VRF, `Full` on connect then diffed `Add`/`Remove`, woken
-//! by `SessionManager::push_changed` (plus `FALLBACK_TICK`, which also
+//! connection per VRF, `Full` on connect then `Add`/`Remove`, woken by
+//! `SessionManager::push_changed` (plus `FALLBACK_TICK`, which also
 //! re-resolves), EOF-watched so a restarted `nos-ribd` gets a fresh `Full`.
+//! Each wake drains the changed customer prefixes (`vpn_import_drain`,
+//! #1892) into a `Mirror`, resolves the distinct PEs and rebuilds only the
+//! prefixes that changed or whose PE resolution changed.
 // ponytail: copied from `fdb_push_client` rather than generalized; merge the
 // two when a third table feed appears.
 
@@ -30,7 +33,7 @@ use tokio_util::codec::FramedWrite;
 use tracing::{debug, info, warn};
 
 use crate::push_conn::{any_eof, split, PushReader};
-use crate::rib::{SooSkip, VpnImports};
+use crate::rib::{SooSkip, VpnImport, VpnImportDrain};
 use crate::rib_client::resolve_next_hops;
 use crate::session::SessionManager;
 use crate::vpn::{format_rd, format_soo};
@@ -54,7 +57,122 @@ pub fn spawn(
 struct Conn {
     writer: FramedWrite<WriteHalf<nos_pki::Stream>, IpcCodec<RibRequest>>,
     reader: PushReader,
-    last_sent: Routes,
+}
+
+/// What the RIB imports, per customer prefix, and what each VRF table was
+/// built from it (#1892).
+#[derive(Default)]
+struct Mirror {
+    imports: HashMap<IpNet, HashMap<String, VpnImport>>,
+    soo: HashMap<IpNet, HashSet<SooSkip>>,
+    /// Per PE, the prefixes whose import names it.
+    pes: HashMap<IpAddr, HashSet<IpNet>>,
+    resolved: Resolved,
+    /// Per VRF table, what its `nos-ribd` holds (once every send succeeded).
+    sent: HashMap<String, Routes>,
+}
+
+impl Mirror {
+    /// Takes one drain in; returns the prefixes to rebuild.
+    fn absorb(&mut self, d: VpnImportDrain) -> HashSet<IpNet> {
+        let mut dirty: HashSet<IpNet> = HashSet::new();
+        self.sent.retain(|t, _| d.tables.contains(t));
+        let mut new_table = false;
+        for t in &d.tables {
+            if !self.sent.contains_key(t) {
+                self.sent.insert(t.clone(), Routes::new());
+                new_table = true;
+            }
+        }
+        if d.drained.all || new_table {
+            dirty.extend(self.imports.keys().copied());
+        }
+        if d.drained.all {
+            self.imports.clear();
+            self.pes.clear();
+            for (prefix, now) in std::mem::take(&mut self.soo) {
+                let mut held = now;
+                if !d.drained.entries.iter().any(|(p, _)| *p == prefix) {
+                    log_soo_skips(&mut held, HashSet::new());
+                }
+            }
+        }
+        for (prefix, (imports, soo)) in d.drained.entries {
+            dirty.insert(prefix);
+            for pe in pes_of(self.imports.get(&prefix)) {
+                if let Some(set) = self.pes.get_mut(&pe) {
+                    set.remove(&prefix);
+                    if set.is_empty() {
+                        self.pes.remove(&pe);
+                    }
+                }
+            }
+            let mut held = self.soo.remove(&prefix).unwrap_or_default();
+            log_soo_skips(&mut held, soo);
+            if !held.is_empty() {
+                self.soo.insert(prefix, held);
+            }
+            if imports.is_empty() {
+                self.imports.remove(&prefix);
+                continue;
+            }
+            for pe in pes_of(Some(&imports)) {
+                self.pes.entry(pe).or_default().insert(prefix);
+            }
+            self.imports.insert(prefix, imports);
+        }
+        dirty
+    }
+
+    /// Takes a PE resolution in; returns the prefixes whose PE answer moved.
+    fn resolve(&mut self, resolved: Resolved) -> HashSet<IpNet> {
+        let mut dirty = HashSet::new();
+        for (pe, prefixes) in &self.pes {
+            if self.resolved.get(pe) != resolved.get(pe) {
+                dirty.extend(prefixes.iter().copied());
+            }
+        }
+        self.resolved = resolved;
+        dirty
+    }
+
+    /// Rebuilds `dirty` in every table: the `Add`/`Remove`s per table.
+    fn rebuild(&mut self, dirty: &HashSet<IpNet>) -> HashMap<String, Vec<VpnRouteUpdate>> {
+        let mut out: HashMap<String, Vec<VpnRouteUpdate>> = HashMap::new();
+        for (table, routes) in &mut self.sent {
+            let updates = out.entry(table.clone()).or_default();
+            for prefix in dirty {
+                let new = self
+                    .imports
+                    .get(prefix)
+                    .and_then(|i| i.get(table))
+                    .and_then(|imp| build_route(table, *prefix, imp, &self.resolved));
+                let old = routes.get(prefix);
+                log_change(table, *prefix, old, new.as_ref());
+                match new {
+                    Some(r) if old != Some(&r) => {
+                        updates.push(VpnRouteUpdate::Add(r.clone()));
+                        routes.insert(*prefix, r);
+                    }
+                    Some(_) => {}
+                    None => {
+                        if routes.remove(prefix).is_some() {
+                            updates.push(VpnRouteUpdate::Remove(*prefix));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+fn pes_of(imports: Option<&HashMap<String, VpnImport>>) -> HashSet<IpAddr> {
+    imports
+        .into_iter()
+        .flat_map(HashMap::values)
+        .flat_map(|i| i.paths.iter().map(|p| p.pe))
+        .collect()
 }
 
 async fn run(
@@ -63,42 +181,43 @@ async fn run(
     mut shutdown: watch::Receiver<bool>,
 ) {
     let mut conns: HashMap<String, Conn> = HashMap::new();
-    let mut shown: HashMap<String, Routes> = HashMap::new();
-    let mut resolved = Resolved::new();
-    let mut skipped = HashSet::new();
+    let mut mirror = Mirror::default();
     let mut changed = sessions.push_changed();
     while !*shutdown.borrow() {
         let mut unconnected = false;
-        // `None`: deferring (graceful restart), every VRF keeps what it has.
-        if let (underlay, Some(imports)) = sessions.vpn_import_snapshot().await {
+        // `None`: no VRF, or deferring (graceful restart): every VRF keeps
+        // what it has, the next consumer gets a `Full` built from scratch.
+        if let Some(d) = sessions.vpn_import_drain().await {
+            let underlay = d.underlay.clone();
+            let mut dirty = mirror.absorb(d);
             // A failed query keeps the last answers: dropping them would
             // withdraw every VPN route on a transient error.
-            if let Some(r) = resolve(&watchdog_socket, underlay, &imports).await {
-                resolved = r;
+            let pes: Vec<IpAddr> = mirror.pes.keys().copied().collect();
+            if let Some(r) = resolve(&watchdog_socket, underlay, pes).await {
+                dirty.extend(mirror.resolve(r));
             }
-            log_soo_skips(&mut skipped, sessions.vpn_soo_skipped().await);
-            let tables = build(&imports, &resolved);
-            log_changes(&shown, &tables);
-            shown.clone_from(&tables);
-            conns.retain(|t, c| tables.contains_key(t) && !c.reader.closed());
-            for (table, routes) in tables {
-                if let Some(conn) = conns.get_mut(&table) {
-                    let updates = diff(&conn.last_sent, &routes);
-                    if updates.is_empty() {
+            let mut updates = mirror.rebuild(&dirty);
+            conns.retain(|t, c| mirror.sent.contains_key(t) && !c.reader.closed());
+            for (table, routes) in &mirror.sent {
+                let u = updates.remove(table).unwrap_or_default();
+                if let Some(conn) = conns.get_mut(table) {
+                    if u.is_empty() {
                         continue;
                     }
-                    if send_frames(&mut conn.writer, updates).await {
-                        conn.last_sent = routes;
-                    } else {
+                    if !send_frames(&mut conn.writer, u).await {
                         warn!(table = %table, "write failure pushing vpn routes, reconnecting");
-                        conns.remove(&table);
+                        conns.remove(table);
+                        unconnected = true;
                     }
-                } else if let Some(conn) = connect(&watchdog_socket, &table, routes).await {
-                    conns.insert(table, conn);
+                } else if let Some(conn) = connect(&watchdog_socket, table, routes).await {
+                    conns.insert(table.clone(), conn);
                 } else {
                     unconnected = true;
                 }
             }
+        } else {
+            mirror = Mirror::default();
+            conns.clear();
         }
         let tick = if unconnected {
             RETRY_DELAY
@@ -120,18 +239,13 @@ async fn run(
     }
 }
 
-/// Resolves every distinct PE of `imports` in the `underlay` table; `None`
-/// when the query failed (no table yet, `nos-ribd` down).
+/// Resolves every distinct PE `pes` in the `underlay` table; `None` when the
+/// query failed (no table yet, `nos-ribd` down).
 async fn resolve(
     watchdog_socket: &Path,
     underlay: Option<String>,
-    imports: &VpnImports,
+    mut pes: Vec<IpAddr>,
 ) -> Option<Resolved> {
-    let mut pes: Vec<IpAddr> = imports
-        .values()
-        .flat_map(HashMap::values)
-        .flat_map(|i| i.paths.iter().map(|p| p.pe))
-        .collect();
     pes.sort_unstable();
     pes.dedup();
     if pes.is_empty() {
@@ -147,44 +261,32 @@ async fn resolve(
     )
 }
 
-/// Each VRF's routes as pushed: an import's paths whose PE resolved, their
-/// gateway the resolution (a route with none is withheld). Pure, unit-tested.
-fn build(imports: &VpnImports, resolved: &Resolved) -> HashMap<String, Routes> {
-    imports
+/// One prefix's route in `table` as pushed: the import's paths whose PE
+/// resolved, their gateway the resolution (`None`: withheld). Pure.
+fn build_route(
+    table: &str,
+    prefix: IpNet,
+    imp: &VpnImport,
+    resolved: &Resolved,
+) -> Option<VpnRoute> {
+    let paths: Vec<VpnPath> = imp
+        .paths
         .iter()
-        .map(|(table, routes)| {
-            let routes = routes
-                .iter()
-                .filter_map(|(prefix, imp)| {
-                    let paths: Vec<VpnPath> = imp
-                        .paths
-                        .iter()
-                        .filter_map(|p| {
-                            let Some(hop) = resolved.get(&p.pe) else {
-                                debug!(table = %table, prefix = %prefix, next_hop = %p.pe, "vpn route withheld, pe next hop unresolved in the underlay");
-                                return None;
-                            };
-                            Some(VpnPath {
-                                pe_next_hop: p.pe,
-                                rd: format_rd(&p.rd),
-                                gateway: hop.gateway,
-                                interface_id: hop.interface_id,
-                                labels: p.labels.clone(),
-                            })
-                        })
-                        .collect();
-                    (!paths.is_empty()).then_some((
-                        *prefix,
-                        VpnRoute {
-                            prefix: *prefix,
-                            paths,
-                        },
-                    ))
-                })
-                .collect();
-            (table.clone(), routes)
+        .filter_map(|p| {
+            let Some(hop) = resolved.get(&p.pe) else {
+                debug!(table = %table, prefix = %prefix, next_hop = %p.pe, "vpn route withheld, pe next hop unresolved in the underlay");
+                return None;
+            };
+            Some(VpnPath {
+                pe_next_hop: p.pe,
+                rd: format_rd(&p.rd),
+                gateway: hop.gateway,
+                interface_id: hop.interface_id,
+                labels: p.labels.clone(),
+            })
         })
-        .collect()
+        .collect();
+    (!paths.is_empty()).then_some(VpnRoute { prefix, paths })
 }
 
 /// Logs each path newly refused by Site of Origin, once; `held` becomes `now`.
@@ -195,35 +297,26 @@ fn log_soo_skips(held: &mut HashSet<SooSkip>, now: HashSet<SooSkip>) {
     *held = now;
 }
 
-/// The imported/unimported log lines between two pushes.
-fn log_changes(old: &HashMap<String, Routes>, new: &HashMap<String, Routes>) {
-    let empty = Routes::new();
-    for (table, routes) in new {
-        let before = old.get(table).unwrap_or(&empty);
-        for (prefix, r) in routes {
+/// The imported/unimported log lines of one prefix in one table.
+fn log_change(table: &str, prefix: IpNet, old: Option<&VpnRoute>, new: Option<&VpnRoute>) {
+    match (old, new) {
+        (None, Some(r)) => {
             // One line per next hop, the single-path format unchanged.
             for p in &r.paths {
-                match before.get(prefix) {
-                    None => {
-                        info!(table = %table, prefix = %prefix, labels = ?p.labels, rd = %p.rd, next_hop = %p.pe_next_hop, "vpn route imported");
-                    }
-                    Some(b) if b != r => {
-                        debug!(table = %table, prefix = %prefix, labels = ?p.labels, rd = %p.rd, next_hop = %p.pe_next_hop, "vpn route import changed");
-                    }
-                    Some(_) => {}
-                }
+                info!(table = %table, prefix = %prefix, labels = ?p.labels, rd = %p.rd, next_hop = %p.pe_next_hop, "vpn route imported");
             }
         }
-    }
-    for (table, routes) in old {
-        let after = new.get(table).unwrap_or(&empty);
-        for prefix in routes.keys().filter(|p| !after.contains_key(p)) {
-            info!(table = %table, prefix = %prefix, "vpn route unimported");
+        (Some(b), Some(r)) if b != r => {
+            for p in &r.paths {
+                debug!(table = %table, prefix = %prefix, labels = ?p.labels, rd = %p.rd, next_hop = %p.pe_next_hop, "vpn route import changed");
+            }
         }
+        (Some(_), None) => info!(table = %table, prefix = %prefix, "vpn route unimported"),
+        _ => {}
     }
 }
 
-async fn connect(watchdog_socket: &Path, table: &str, routes: Routes) -> Option<Conn> {
+async fn connect(watchdog_socket: &Path, table: &str, routes: &Routes) -> Option<Conn> {
     let socket = resolve_once(watchdog_socket, &ServiceRef::RibTable(table.to_string())).await?;
     let stream = match nos_pki::connect(&socket, Role::Ribd, table).await {
         Ok(s) => s,
@@ -240,11 +333,7 @@ async fn connect(watchdog_socket: &Path, table: &str, routes: Routes) -> Option<
         return None;
     }
     info!(table = %table, routes = routes.len(), "sent initial vpn snapshot to nos-ribd");
-    Some(Conn {
-        writer,
-        reader,
-        last_sent: routes,
-    })
+    Some(Conn { writer, reader })
 }
 
 /// Sends one push cut by `VpnRouteUpdate::frames` (an internet VRF's `Full`
@@ -263,7 +352,35 @@ where
     true
 }
 
-/// The `Add`/`Remove`s that bring `last_sent` up to `new`. Pure, unit-tested.
+/// Every table's routes built from whole imports (the test reference).
+#[cfg(test)]
+fn build(imports: &crate::rib::VpnImports, resolved: &Resolved) -> HashMap<String, Routes> {
+    imports
+        .iter()
+        .map(|(t, routes)| {
+            let built = routes
+                .iter()
+                .filter_map(|(p, imp)| Some((*p, build_route(t, *p, imp, resolved)?)))
+                .collect();
+            (t.clone(), built)
+        })
+        .collect()
+}
+
+/// `log_change` over two whole builds.
+#[cfg(test)]
+fn log_changes(old: &HashMap<String, Routes>, new: &HashMap<String, Routes>) {
+    let empty = Routes::new();
+    for t in old.keys().chain(new.keys()) {
+        let (o, n) = (old.get(t).unwrap_or(&empty), new.get(t).unwrap_or(&empty));
+        for p in o.keys().chain(n.keys()) {
+            log_change(t, *p, o.get(p), n.get(p));
+        }
+    }
+}
+
+/// The `Add`/`Remove`s that bring `last_sent` up to `new`.
+#[cfg(test)]
 fn diff(last_sent: &Routes, new: &Routes) -> Vec<VpnRouteUpdate> {
     let mut updates: Vec<VpnRouteUpdate> = new
         .iter()
@@ -282,7 +399,7 @@ fn diff(last_sent: &Routes, new: &Routes) -> Vec<VpnRouteUpdate> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rib::{VpnImport, VpnImportPath};
+    use crate::rib::{VpnImportPath, VpnImports};
     use nos_proto::RouteSourceKind;
 
     fn ip(s: &str) -> IpAddr {
@@ -433,6 +550,49 @@ mod tests {
         log_changes(&base, &HashMap::new());
     }
 
+    /// #1892: a drain rebuilds its prefixes, a PE resolution change only
+    /// the prefixes of that PE, and the mirror equals the whole build.
+    #[test]
+    fn a_pe_resolution_change_rebuilds_only_its_routes() {
+        let drain = |all: bool, imports: &VpnImports| {
+            let mut entries: HashMap<IpNet, (HashMap<String, VpnImport>, HashSet<SooSkip>)> =
+                HashMap::new();
+            for (t, routes) in imports {
+                for (p, i) in routes {
+                    entries
+                        .entry(*p)
+                        .or_default()
+                        .0
+                        .insert(t.clone(), i.clone());
+                }
+            }
+            VpnImportDrain {
+                tables: imports.keys().cloned().collect(),
+                underlay: None,
+                drained: crate::rib::Drained {
+                    all,
+                    entries: entries.into_iter().collect(),
+                },
+            }
+        };
+        let mut m = Mirror::default();
+        let dirty = m.absorb(drain(true, &imports(100)));
+        assert_eq!(dirty.len(), 2);
+        let mut dirty = dirty;
+        dirty.extend(m.resolve(resolved("10.0.0.1")));
+        m.rebuild(&dirty);
+        assert_eq!(m.sent, build(&imports(100), &resolved("10.0.0.1")));
+        // 192.0.2.1 moves: only 10.1.0.0/24 is rebuilt.
+        let moved = m.resolve(resolved("10.0.0.2"));
+        assert_eq!(moved, HashSet::from(["10.1.0.0/24".parse().unwrap()]));
+        let updates = m.rebuild(&moved);
+        assert!(matches!(&updates["red"][..], [VpnRouteUpdate::Add(_)]));
+        assert_eq!(updates["blue"], [] as [VpnRouteUpdate; 0]);
+        assert_eq!(m.sent, build(&imports(100), &resolved("10.0.0.2")));
+        // An unchanged answer rebuilds nothing.
+        assert!(m.resolve(resolved("10.0.0.2")).is_empty());
+    }
+
     #[tokio::test]
     async fn a_snapshot_over_the_frame_budget_goes_as_parts_then_a_full() {
         let routes: Vec<VpnRoute> = (0..20_000u32)
@@ -467,12 +627,12 @@ mod tests {
     #[tokio::test]
     async fn resolution_without_pes_or_underlay() {
         let tmp = tempfile::tempdir().unwrap();
-        let none: VpnImports = HashMap::new();
+
         assert_eq!(
-            resolve(tmp.path(), None, &none).await,
+            resolve(tmp.path(), None, vec![]).await,
             Some(Resolved::new())
         );
-        assert_eq!(resolve(tmp.path(), None, &imports(1)).await, None);
+        assert_eq!(resolve(tmp.path(), None, vec![ip("192.0.2.1")]).await, None);
     }
 
     /// Against a fake underlay `nos-ribd` (it resolves nothing) and a fake
@@ -486,7 +646,7 @@ mod tests {
         let underlay = FakeRibd::new(&tmp.path().join("rt1.sock"), "rt1");
         watchdog.set(ServiceRef::RibTable("rt1".into()), underlay.path().into());
         assert_eq!(
-            resolve(watchdog.path(), Some("rt1".into()), &imports(1)).await,
+            resolve(watchdog.path(), Some("rt1".into()), vec![ip("192.0.2.1")]).await,
             Some(Resolved::new())
         );
 

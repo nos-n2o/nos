@@ -119,6 +119,7 @@ mod rtc;
 mod shared;
 mod stats;
 mod vpn_import;
+mod vpn_in;
 mod vpn_out;
 pub use changes::{Changes, Drained};
 pub use evpn_in::EvpnGroup;
@@ -130,10 +131,9 @@ pub use outbox::{channel as outbox_channel, OutboxTx, OUTBOX_CAPACITY};
 pub use retain::{ChunkOutcome, ImportPolicies, ReevalPass, REEVAL_CHUNK};
 pub use rtc::{membership as rtc_membership, AdvertisedRtc, RtcKey};
 pub use shared::{RibGuard, SharedRib};
-pub use vpn_import::{SooSkip, VpnImport, VpnImportPath, VpnImports};
+pub use vpn_import::{SooSkip, VpnImport, VpnImportDrain, VpnImportPath, VpnImports};
 pub use vpn_out::AdvertisedVpn;
 pub(crate) use vpn_out::VpnCopy;
-use vpn_out::VpnTable;
 
 use adj_in::{evpn_mac_key, AddPathSent, PathCounts, PathKey, PeerTable};
 pub use decision::Hops;
@@ -861,7 +861,7 @@ pub struct BgpRib {
     flowspec_stale: HashMap<IpAddr, HashSet<FlowspecKey>>,
     /// Received VPN-IPv4/IPv6 paths per peer, keyed by (RD, prefix), every
     /// RT kept (see `vpn_out`).
-    vpn_adj_rib_in: HashMap<IpAddr, VpnTable>,
+    vpn_adj_rib_in: vpn_in::VpnIn,
     /// Received VPN Flowspec (SAFI 134) rules per peer (#1084).
     vpn_flow_adj_rib_in: HashMap<IpAddr, HashMap<VpnFlowCopy, FlowspecRoute>>,
     /// Per held SAFI 134 rule, its validity in each VRF table that imports it.
@@ -1056,7 +1056,7 @@ impl BgpRib {
             flowspec_export: HashMap::new(),
             flowspec_stale: HashMap::new(),
             flowspec_validation: HashMap::new(),
-            vpn_adj_rib_in: HashMap::new(),
+            vpn_adj_rib_in: vpn_in::VpnIn::default(),
             vpn_loc: HashMap::new(),
             vpn_local: HashMap::new(),
             vpn_adj_rib_out: HashMap::new(),
@@ -1185,6 +1185,8 @@ impl BgpRib {
             return;
         }
         self.maximum_paths = max;
+        // VRF import keeps up to `maximum-paths` next hops (#1892).
+        self.vpn_adj_rib_in.changes.mark_all();
         let prefixes: HashSet<IpNet> = self
             .adj_rib_in
             .values()
@@ -1890,6 +1892,8 @@ impl BgpRib {
             return;
         }
         self.igp = igp;
+        // VRF import: feasibility and step 7 read the IGP (#1892).
+        self.vpn_adj_rib_in.changes.mark_all();
         tracing::info!(costs = ?self.igp, "igp costs updated");
         let prefixes: HashSet<IpNet> = self
             .loc_rib

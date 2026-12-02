@@ -6565,6 +6565,32 @@ pub async fn vpn_dataplane(w: &mut World) -> anyhow::Result<()> {
     }
     host_sh(w, CE_HOST, &format!("ip route del {IP_B}/32")).await?;
 
+    // #1901: a restarted VRF `nos-ribd` gets the import again as a `Full`
+    // built from `nos-bgpd`'s mirror; the startup hold (#1894) keeps every
+    // route until all sources re-pushed, so "released, then nothing removed"
+    // proves the `Full` was complete.
+    log("router-a's VRF nos-ribd restarts: nos-bgpd resends the VPN import");
+    let sent = format!("sent initial vpn snapshot to nos-ribd table={VPN_TABLE}");
+    let released =
+        format!("startup hold released table={VPN_TABLE} reason=\"all sources re-pushed\"");
+    let labelled_gone =
+        format!("removed labelled route prefix={L3_SUBNET_B} labels=\\[\\[{VPN_LABEL}\\]\\]");
+    let withdrawn = format!("vpn route withdrawn peer={IP_A}");
+    let (sent_a, rel_a, gone_a, wd_b) = (
+        a.count_fresh(&sent).await,
+        a.count(&released),
+        a.count(&labelled_gone),
+        b.count_fresh(&withdrawn).await,
+    );
+    w.dock
+        .kill_process_matching("router-a", "nos-ribd", &format!("--table {VPN_TABLE} "))
+        .await?;
+    a.wait_new(&sent, sent_a, 60).await?;
+    a.wait_new(&released, rel_a, 120).await?;
+    a.assert_quiet(&labelled_gone, gone_a, 5).await?;
+    ping_until(w, CE_HOST, L3_HOST_IP_B.s(), 30).await?;
+    b.assert_quiet(&withdrawn, wd_b, 1).await?;
+
     log("router-b's label changes to 2000: both PEs re-program it");
     let new_label = 2000;
     let (base_rm, base_a) = (

@@ -869,14 +869,10 @@ impl SessionManager {
         }
     }
 
-    /// `BgpRib::vpn_soo_skipped`, for `vpn_push_client`'s log line.
-    pub async fn vpn_soo_skipped(&self) -> std::collections::HashSet<crate::rib::SooSkip> {
-        self.bgp_rib.lock().await.vpn_soo_skipped()
-    }
-
-    /// `BgpRib::vpn_import_snapshot`, for `vpn_push_client`.
-    pub async fn vpn_import_snapshot(&self) -> (Option<String>, Option<crate::rib::VpnImports>) {
-        self.bgp_rib.lock().await.vpn_import_snapshot()
+    /// `BgpRib::vpn_import_drain`, for `vpn_push_client`, drained without
+    /// waking the push tasks.
+    pub async fn vpn_import_drain(&self) -> Option<crate::rib::VpnImportDrain> {
+        self.bgp_rib.lock().await.quiet().vpn_import_drain()
     }
 
     /// `BgpInstance.aggregates` (RFC 4271 §9.2.2.2).
