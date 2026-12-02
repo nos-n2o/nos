@@ -1,6 +1,6 @@
 # nos-pam
 
-`pam_nos.so`: a PAM module (cdylib, `libpam_nos.so`; #998 installs it as `pam_nos.so`) built on `nonstick`. Part of #987; #996 is this crate, #992 hands the ticket to `nos` (docs/ssh-access.md), #998 wires `/etc/pam.d/nos-sshd`, the image and the `pamtester` e2e phase.
+`pam_nos.so`: a PAM module (cdylib, `libpam_nos.so`, installed as `pam_nos.so`) built on `nonstick`. Part of #987; #996 is this crate, #992 hands the ticket to `nos` (docs/ssh-access.md); `/etc/pam.d/nos-sshd` and the image come from the `Dockerfile`, the `pam` e2e phase tests them.
 
 ## Layout
 
@@ -9,7 +9,7 @@
 - `src/login.rs`: one `LoginTicket` round trip to the watchdog broker.
 - `src/options.rs`, `src/session.rs`: module arguments; `NosTicket`.
 - `edition = "2021"` in `Cargo.toml` on purpose: `pam_export!` emits a bare `#[no_mangle]`, an error in 2024.
-- Building needs `libpam.so` (`libpam0g-dev` / `pam-devel`) for `-lpam`, not the headers. CI installs it for test/coverage/mutants and `tools/ci/Dockerfile` has it; the release `Dockerfile` builds `--bin`s only, so #998 adds it there when it builds this crate.
+- Building needs `libpam.so` (`libpam0g-dev` / `pam-devel`) for `-lpam`, not the headers. CI installs it for test/coverage/mutants and `tools/ci/Dockerfile` has it; the release `Dockerfile` builds `nos-pam` and `nos-nss` explicitly.
 
 ## Options
 
@@ -49,5 +49,5 @@ Fail closed: no cache, no retry, one 10 s deadline over dial + TLS handshake + r
 
 ## Tests
 
-- `cargo test -p nos-pam` runs the logic against `nos_test_support::FakeLogin` (real mutual TLS, certificate-optional listener) with no real PAM stack. The `PamModule` adapters are covered end to end by #998's `pamtester` phase.
+- `cargo test -p nos-pam` runs the logic against `nos_test_support::FakeLogin` (real mutual TLS, certificate-optional listener) with no real PAM stack. The `PamModule` adapters are covered end to end by the `pam` e2e phase (`pamtester`).
 - Locally without the dev package: symlink `libpam.so.0` as `libpam.so` in a directory and export `LIBRARY_PATH` to it.

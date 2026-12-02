@@ -137,18 +137,8 @@ The RFC 4360 transitive bit is enforced on eBGP export (#162). RFC 1997: `decisi
 
 `bfd` stays out of `ResolvedPeer` (no reset on add/remove). `bfd_client.rs` acts only on Up to Down; `BfdDown { flush }` needs the C bit at both ends (RFC 5882 §4.3).
 
-## Modules
+- `server.rs`: `allowed(role, &request)` has no wildcard arm. Pushes wake on `SharedRib`'s write generation (#420); rib/fdb/vpn pushes EOF-watch via `push_conn` (#718). `page.rs` is the generic keyset paging (#722/#723).
 
-| Module | Role |
-|--------|------|
-| `main.rs`, `reconcile.rs` | Startup, resync on diffs + 10s tick (`classify_vrf`, `restart_check`) |
-| `session.rs`, `tcp.rs`, `collision.rs` | `SessionManager`, `diff_peers`, `ao_delta`; VRF-scoped sockets; `PeerSlot` |
-| `fsm.rs`, `status.rs`, `gr.rs`, `mrai.rs`, `damping.rs`, `mac_mobility.rs` | State machine and per-peer state |
-| `message.rs`, `evpn.rs`, `flowspec*.rs`, `vpn/`, `as_path.rs` | Wire codecs (`BgpCodec`) |
-| `rib.rs`, `rib/` | RIB core; `decision`, `adj_in`, `gr`, `aggregate`, `evpn_out`, `flowspec_out`, `vpn_out`, `vpn_import`, `rtc`, `shared`, `tests/` |
-| `page.rs` | Keyset paging (#722/#723), generic: `Snapshot<K>`, `Keyed`, `page` |
-| `rib_push_client.rs`, `fdb_push_client.rs`, `vpn_push_client.rs`, `acl_push_client.rs`, `igp_client.rs` | Pushes wake on `SharedRib`'s write generation (#420); rib/fdb/vpn EOF-watch via `push_conn` (#718) |
-| `rib_client.rs`, `interface_client.rs` | One-shot queries (`nos_daemon::ipc::one_shot`) |
-| `rpki/`, `server.rs` | `vrp.rs`/`rtr.rs`; `--listen-socket`, `allowed(role, &request)` with no wildcard arm |
+## Tests
 
-Tests: `bgp/tests/`, `reconcile_tests.rs`, `fsm_tests.rs` (#344).
+`bgp/tests/`, `reconcile_tests.rs`, `fsm_tests.rs` (#344).

@@ -8,7 +8,7 @@ use std::path::Path;
 use anyhow::Context;
 use nos_proto::broker::Role;
 
-/// `Some(uid)` for the fifteen roles `nos-watchdogd` spawns (`Sshd` is uid 0), `None` for
+/// `Some(uid)` for the sixteen roles `nos-watchdogd` spawns (`Sshd` is uid 0), `None` for
 /// `Watchdog` (its own uid, `nos-wd`) and `User` (a person, never a process).
 /// Exhaustive on purpose: a new `Role` fails to compile until it gets a uid.
 /// 10001+ in `Role` declaration order; new roles append, never renumber.

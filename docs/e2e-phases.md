@@ -14,7 +14,7 @@ Developer reference for the `nos-e2e` harness (`tools/e2e`): every phase, what i
   - no `self-contained` phase runs between a row and its listed phases, or, for `-`, between `up`/`established` and the row;
   - a group lists its members once, in table order.
 - How the harness provisions and asserts: root `CLAUDE.md`, "Two-router end-to-end verification".
-- Adding a phase: root `CLAUDE.md`, "New features require an end-to-end Docker verification phase". Add its row here, in `phases::ALL` order.
+- Adding a phase: [`tools/e2e/CLAUDE.md`](../tools/e2e/CLAUDE.md). Add its row here, in `phases::ALL` order.
 
 | Phase | Family | Groups | Requires | Proves |
 |---|---|---|---|---|

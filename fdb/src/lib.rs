@@ -1,3 +1,5 @@
+//! `nos-fdbd`: `fdb` (MAC table), `df` (DF election), `reconcile`, `server`, `driver/` and the BGP/interface clients.
+
 pub mod bgp_client;
 pub mod df;
 pub mod driver;

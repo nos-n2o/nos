@@ -1,3 +1,5 @@
+//! `nos-interfaced`: `state` (built from config), `reconcile` (diff-triggered resync), `server`, `driver/` (Linux or noop).
+
 pub mod driver;
 pub mod reconcile;
 pub mod server;
