@@ -3857,7 +3857,17 @@ pub async fn ospfv3_mtu_pagination(w: &mut World) -> anyhow::Result<()> {
         "added route prefix={}.*source=Some(Ospf)",
         prefix(OSPFV3_SPLIT_ROUTES - 1)
     );
+    let originated = "ospfv3 lsa originated.*lsa_type=16389";
+    let originated0 = a.count_fresh(originated).await;
     a.provision_flags(&with_base(A, a_flags)).await?;
+    // #1751: with hello 1 router-b's adjacency would start its exchange before
+    // router-a holds every AS-external LSA, and a short summary fits one chunk.
+    for _ in 0..60 {
+        if a.count(originated) >= originated0 + OSPFV3_SPLIT_ROUTES {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
     b.provision_flags(&with_base(
         B,
         mtu(ospfv3(OSPFV3_ADDRESS_B, OSPFV3_ROUTER_ID_B)),
