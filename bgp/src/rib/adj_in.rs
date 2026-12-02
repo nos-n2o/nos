@@ -109,7 +109,7 @@ pub(super) fn register_mobility(mac_mobility: &mut MacMobility, route: &EvpnRout
 /// all) rejects is treated as a withdrawal and never reaches mobility.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn learn_evpn(
-    table: &mut HashMap<EvpnNlri, EvpnRoute>,
+    table: &mut super::evpn_in::EvpnIn,
     mut retain: Option<&mut HashMap<EvpnNlri, EvpnRoute>>,
     mac_mobility: &mut MacMobility,
     from: IpAddr,
@@ -144,7 +144,7 @@ pub(super) fn learn_evpn(
             .or_else(|| nlri.ext_malformed(extended_communities))
         {
             bump(&mut stats.tw_prefixes, 1);
-            if table.remove(&nlri.route_key()).is_some()
+            if table.remove(from, &nlri.route_key()).is_some()
                 && let Some(h) = bmp
             {
                 h.evpn_post(from, nlri, None);
@@ -159,7 +159,7 @@ pub(super) fn learn_evpn(
             && evpn_rejected(policy, &route, from, peer_as, ibgp)
         {
             bump(&mut stats.rejected, 1);
-            if table.remove(&nlri.route_key()).is_some()
+            if table.remove(from, &nlri.route_key()).is_some()
                 && let Some(h) = bmp
             {
                 h.evpn_post(from, nlri, None);
@@ -174,7 +174,7 @@ pub(super) fn learn_evpn(
             r.remove(&nlri.route_key());
         }
         register_mobility(mac_mobility, &route);
-        if table.insert(nlri.route_key(), route.clone()) != Some(route.clone()) {
+        if table.insert(from, nlri.route_key(), route.clone()) != Some(route.clone()) {
             if let Some(h) = bmp {
                 h.evpn_post(from, nlri, Some(&route));
             }
@@ -808,8 +808,8 @@ impl BgpRib {
             // deliberately left alone here too — see peer_disconnected.
             let removed = self
                 .evpn_adj_rib_in
-                .get_mut(&from)
-                .is_some_and(|t| t.remove(&nlri.route_key()).is_some());
+                .remove(from, &nlri.route_key())
+                .is_some();
             if removed {
                 info!(peer = %from, route_type = nlri.route_type(), route = %nlri, "evpn route withdrawn");
                 if let Some(h) = super::bmp_tap::tap(self.bmp.as_ref()) {
@@ -979,7 +979,7 @@ impl BgpRib {
             }
             if !mp.evpn.is_empty() {
                 learn_evpn(
-                    self.evpn_adj_rib_in.entry(from).or_default(),
+                    &mut self.evpn_adj_rib_in,
                     retain.as_mut().map(|r| &mut *r.evpn),
                     &mut self.mac_mobility,
                     from,
@@ -1093,13 +1093,15 @@ impl BgpRib {
         for nlri in update.mp_reach.iter().flat_map(|m| &m.evpn) {
             self.retained.take_evpn(from, &nlri.route_key());
         }
-        if let Some(table) = self.evpn_adj_rib_in.get_mut(&from) {
-            for nlri in update.mp_reach.iter().flat_map(|m| &m.evpn) {
-                if table.remove(&nlri.route_key()).is_some() {
-                    info!(peer = %from, route_type = nlri.route_type(), route = %nlri, "evpn route withdrawn");
-                    if let Some(h) = super::bmp_tap::tap(self.bmp.as_ref()) {
-                        h.evpn_post(from, nlri, None);
-                    }
+        for nlri in update.mp_reach.iter().flat_map(|m| &m.evpn) {
+            if self
+                .evpn_adj_rib_in
+                .remove(from, &nlri.route_key())
+                .is_some()
+            {
+                info!(peer = %from, route_type = nlri.route_type(), route = %nlri, "evpn route withdrawn");
+                if let Some(h) = super::bmp_tap::tap(self.bmp.as_ref()) {
+                    h.evpn_post(from, nlri, None);
                 }
             }
         }

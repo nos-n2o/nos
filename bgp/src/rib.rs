@@ -104,7 +104,9 @@ mod adj_in;
 mod aggregate;
 mod bmp_out;
 mod bmp_tap;
+mod changes;
 mod decision;
+mod evpn_in;
 mod evpn_out;
 mod flowspec_out;
 mod flowspec_validate;
@@ -118,7 +120,9 @@ mod shared;
 mod stats;
 mod vpn_import;
 mod vpn_out;
-pub use evpn_out::{feeds as evpn_feeds, AdvertisedEvpn, EvpnSource};
+pub use changes::{Changes, Drained};
+pub use evpn_in::EvpnGroup;
+pub use evpn_out::{feeds as evpn_feeds, AdvertisedEvpn, EvpnDrained, EvpnSource};
 pub use flowspec_out::AdvertisedFlowspec;
 #[cfg(test)]
 pub use outbox::test_channel;
@@ -834,7 +838,7 @@ pub struct BgpRib {
     // no best-path or re-advertisement; add a Loc-RIB when a MAC-VRF needs one.
     /// Keyed by `EvpnNlri::route_key` (RFC 7432 §7.2: labels and ESI are
     /// attributes, not identity).
-    evpn_adj_rib_in: HashMap<IpAddr, HashMap<EvpnNlri, EvpnRoute>>,
+    evpn_adj_rib_in: evpn_in::EvpnIn,
     /// Peers with an EVPN import policy (`set_peer_evpn_import_policy`); a
     /// peer absent here accepts every EVPN route.
     evpn_import: HashMap<IpAddr, Arc<CompiledPolicy>>,
@@ -1037,7 +1041,7 @@ impl BgpRib {
             peer_stats: HashMap::new(),
             max_prefix: HashMap::new(),
             max_prefix_warned: HashSet::new(),
-            evpn_adj_rib_in: HashMap::new(),
+            evpn_adj_rib_in: evpn_in::EvpnIn::default(),
             evpn_import: HashMap::new(),
             flowspec_adj_rib_in: HashMap::new(),
             flowspec_loc: HashMap::new(),
@@ -1323,18 +1327,16 @@ impl BgpRib {
         };
         let peer_as = self.peer_asns.get(&peer).copied().unwrap_or(0);
         let bmp = bmp_tap::tap(self.bmp.as_ref());
-        if let Some(table) = self.evpn_adj_rib_in.get_mut(&peer) {
-            table.retain(|key, route| {
-                let rejected = adj_in::evpn_rejected(&policy, route, peer, peer_as, is_ibgp);
-                if rejected {
-                    warn!(peer = %peer, route_type = key.route_type(), route = %key, "evpn route rejected by import policy");
-                    if let Some(h) = bmp {
-                        h.evpn_post(peer, &route.nlri, None);
-                    }
+        self.evpn_adj_rib_in.retain(peer, |key, route| {
+            let rejected = adj_in::evpn_rejected(&policy, route, peer, peer_as, is_ibgp);
+            if rejected {
+                warn!(peer = %peer, route_type = key.route_type(), route = %key, "evpn route rejected by import policy");
+                if let Some(h) = bmp {
+                    h.evpn_post(peer, &route.nlri, None);
                 }
-                !rejected
-            });
-        }
+            }
+            !rejected
+        });
         self.evpn_import.insert(peer, policy);
     }
 
@@ -1886,7 +1888,11 @@ impl BgpRib {
     /// Expires old EVPN MAC-mobility move history and lifts any freeze whose
     /// window has passed quietly — see `mac_mobility`.
     pub fn mac_mobility_tick(&mut self) {
-        self.mac_mobility.tick(Instant::now());
+        // A forgotten (VNI, MAC) is held by nobody: its copies leave the
+        // feeds (#1892).
+        for (_, tag, mac) in self.mac_mobility.tick(Instant::now()) {
+            self.evpn_adj_rib_in.mark(EvpnGroup::Mac { tag, mac });
+        }
     }
 
     /// A session with `peer` ended (`kind` says how). Graceful restart
@@ -1982,7 +1988,7 @@ impl BgpRib {
             info!(peer = %peer, family = %k.0, route = %k.1, "flowspec route withdrawn");
             self.select_flow(&k);
         }
-        if let Some(routes) = self.evpn_adj_rib_in.remove(&peer) {
+        if let Some(routes) = self.evpn_adj_rib_in.remove_peer(peer) {
             // mac_mobility's record of this route's (vni, mac) is
             // deliberately left alone (see its own doc comment): a future
             // re-learn, local or remote, still needs to outrank it.

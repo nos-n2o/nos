@@ -502,6 +502,12 @@ impl SessionManager {
         }
     }
 
+    /// The shared RIB, for the push clients' tests.
+    #[cfg(test)]
+    pub(crate) fn rib(&self) -> &SharedRib {
+        &self.bgp_rib
+    }
+
     pub fn bfd_targets(&self) -> watch::Receiver<crate::bfd_client::Target> {
         self.bfd_targets.subscribe()
     }
@@ -768,30 +774,17 @@ impl SessionManager {
         self.bgp_rib.lock().await.vpn_local_len()
     }
 
-    /// The consumers `fdb_push_client` feeds and what to feed them: every
-    /// received Type-5 route to the IP-VRF routing tables (`to_tables`), every
-    /// other received EVPN route to the broadcast domains, and a symmetric IRB
-    /// MAC+IP to both (`rib::evpn_feeds`) — so `nos-fdbd` never sees a Type-5.
-    pub async fn evpn_feed_snapshot(
+    /// The consumers `fdb_push_client` feeds and what changed for them since
+    /// its last drain (`BgpRib::evpn_feed_drain`): every received Type-5
+    /// route to the IP-VRF routing tables (`to_tables`), every other received
+    /// EVPN route to the broadcast domains, and a symmetric IRB MAC+IP to both
+    /// (`rib::evpn_feeds`), so `nos-fdbd` never sees a Type-5. `None` while
+    /// deferring (the consumers keep what they hold) or with no consumer.
+    pub async fn evpn_feed_drain(
         &self,
         to_tables: bool,
-    ) -> (
-        Vec<String>,
-        HashMap<nos_proto::EvpnKey, nos_proto::EvpnRoute>,
-    ) {
-        let rib = self.bgp_rib.lock().await;
-        // Deferring (graceful restart): the consumers keep what they hold.
-        if rib.deferring() {
-            return (Vec::new(), HashMap::new());
-        }
-        let targets = if to_tables {
-            rib.evpn_tables()
-        } else {
-            rib.fdb_domains()
-        };
-        let mut routes = rib.evpn_push_snapshot();
-        routes.retain(|_, r| crate::rib::evpn_feeds(r, to_tables));
-        (targets.to_vec(), routes)
+    ) -> Option<(Vec<String>, crate::rib::EvpnDrained)> {
+        self.bgp_rib.lock().await.quiet().evpn_feed_drain(to_tables)
     }
 
     /// Decays flap-damping penalties and re-decides any released prefixes,

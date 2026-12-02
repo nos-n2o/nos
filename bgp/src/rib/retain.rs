@@ -569,7 +569,7 @@ impl BgpRib {
         let nlri = &route.nlri;
         let bmp = super::bmp_tap::tap(self.bmp.as_ref());
         if rejected {
-            self.evpn_adj_rib_in.entry(peer).or_default().remove(k);
+            self.evpn_adj_rib_in.remove(peer, k);
             if let Some(h) = bmp {
                 h.evpn_post(peer, k, None);
             }
@@ -587,10 +587,7 @@ impl BgpRib {
                 h.evpn_post(peer, k, Some(&route));
             }
             info!(peer = %peer, route_type = nlri.route_type(), route = %nlri, next_hop = %route.next_hop, local_pref = route.local_pref, communities = %format_args!("[{}]", nos_proto::bgp::fmt_communities(&route.communities)), "evpn route learned");
-            self.evpn_adj_rib_in
-                .entry(peer)
-                .or_default()
-                .insert(k.clone(), route);
+            self.evpn_adj_rib_in.insert(peer, k.clone(), route);
         }
     }
 

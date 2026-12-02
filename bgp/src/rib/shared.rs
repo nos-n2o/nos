@@ -77,6 +77,15 @@ impl DerefMut for RibGuard<'_> {
     }
 }
 
+impl RibGuard<'_> {
+    /// Mutable access that does not bump the generation (#1892): a push
+    /// task drains its change set here, or the drain itself would wake every
+    /// push task again one hold-down later.
+    pub fn quiet(&mut self) -> &mut BgpRib {
+        &mut self.guard
+    }
+}
+
 impl Drop for RibGuard<'_> {
     fn drop(&mut self) {
         if self.dirty {
@@ -98,6 +107,14 @@ mod tests {
         shared.lock().await.set_routing_table(Some("rt1".into()));
         assert!(rx.has_changed().unwrap());
         rx.changed().await.unwrap();
+        assert!(!rx.has_changed().unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_quiet_drain_does_not_bump() {
+        let shared = SharedRib::new(BgpRib::new());
+        let rx = shared.subscribe();
+        let _ = shared.lock().await.quiet().evpn_feed_drain(true);
         assert!(!rx.has_changed().unwrap());
     }
 
