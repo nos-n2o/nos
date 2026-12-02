@@ -835,6 +835,7 @@ The algorithm values are `HmacSha1_96` and `AesCmac96`. `exclude_options: true` 
 - Adding or removing `bfd` resets nothing; editing the profile applies through Poll/Final.
 - Sessions are registered as soon as the instance's VRF is known, so BFD is usually `up` before BGP is `Established`.
 - When a session goes `up` then `down`, an `Established` peer is closed with Cease subcode 10 (BFD Down, RFC 9384). The router logs `bgp: bfd session down, closing peer=<ip>`.
+- A `down` the peer caused by its own `AdminDown` (`remote_admin_down`, e.g. its `nos-bfdd` restarting; #620) does nothing either: keepalive/hold detects a real failure.
 - `init` and `admin-down` do nothing: BGP has its own keepalive liveness (RFC 5882 section 3.2). A session that was never `up` does nothing either.
 - Graceful restart (RFC 5882 section 4.3): what happens depends on the C bit (BFD independent of the control plane), which must be set at both ends.
   - Both set: BFD is a real forwarding verdict. With N exchanged the Cease/10 is wrapped in a Hard Reset so the peer flushes our routes (`sent cease notification … subcode=10 hard_reset=true`, the peer logs `hard_reset_subcode=10`; if the peer's own BFD Down was processed first it already closed and sends nothing), and routes already stale from a restart of the peer are purged at once.

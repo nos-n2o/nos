@@ -264,6 +264,10 @@ pub struct BfdSessionView {
     #[serde(default)]
     #[view(brief, order = 51, header = "Remote-Demand", unit = bool)]
     pub remote_demand: bool,
+    /// The last packet received carried `AdminDown`: the peer retired or shut the session on purpose (RFC 5880 §6.8.6).
+    #[serde(default)]
+    #[view(brief, order = 52, header = "Remote-Admin-Down", unit = bool)]
+    pub remote_admin_down: bool,
 }
 
 /// What a session is: a classical RFC 5880 peer, or an RFC 7880 S-BFD
@@ -395,6 +399,11 @@ pub enum BfdEvent {
         /// the last packet received. RFC 5882 §4.3: only then is a BFD Down a
         /// forwarding failure a graceful restart must not outlive.
         control_plane_independent: bool,
+        /// The last packet received carried `AdminDown`: a `Down` here is the
+        /// peer's administrative choice, not a path failure (RFC 5880 §6.8.6,
+        /// RFC 5882 §3.2). Clients with their own liveness detection (BGP,
+        /// OSPF) ignore it; one without (static routes) still acts.
+        remote_admin_down: bool,
     },
     /// Reply to `GetSessions`.
     Sessions(Vec<BfdSessionView>),
@@ -450,6 +459,7 @@ mod tests {
             state: BfdState::Up,
             diag: BfdDiag::NoDiagnostic,
             control_plane_independent: true,
+            remote_admin_down: false,
         };
         let mut b = BytesMut::new();
         c.encode(e.clone(), &mut b).unwrap();
@@ -485,13 +495,14 @@ mod tests {
             clients: vec![],
             demand: false,
             remote_demand: false,
+            remote_admin_down: false,
         };
-        // The eleven appended fields, all empty, are eleven zero bytes at the end.
+        // The twelve appended fields, all empty, are twelve zero bytes at the end.
         let mut c = IpcCodec::<BfdEvent>::default();
         let mut b = BytesMut::new();
         c.encode(BfdEvent::Sessions(vec![v.clone()]), &mut b)
             .unwrap();
-        assert_eq!(b[b.len() - 11..], [0u8; 11]);
+        assert_eq!(b[b.len() - 12..], [0u8; 12]);
         v.uptime_secs = Some(5);
         v.remote_detect_mult = Some(3);
         v.clients = vec!["bgp".into(), "static".into()];

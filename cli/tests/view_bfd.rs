@@ -41,6 +41,7 @@ fn base(peer: &str, state: BfdState, diag: BfdDiag, interface: Option<&str>) -> 
         clients: vec![],
         demand: false,
         remote_demand: false,
+        remote_admin_down: false,
     }
 }
 

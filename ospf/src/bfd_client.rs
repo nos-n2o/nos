@@ -138,8 +138,16 @@ impl Book {
     }
 
     /// A state event: whether it is a failure to act on, i.e. the session
-    /// was `Up` and is now `Down` (not `AdminDown`, RFC 5882 §3.2).
-    pub fn on_state(&mut self, key: &SessionKey, state: BfdState, diag: BfdDiag) -> bool {
+    /// was `Up` and is now `Down` (not `AdminDown`, RFC 5882 §3.2). A `Down` the peer
+    /// caused by its own `AdminDown` is not one either: hello/dead is the
+    /// independent liveness check (RFC 5882 §3.2, RFC 5880 §6.8.6).
+    pub fn on_state(
+        &mut self,
+        key: &SessionKey,
+        state: BfdState,
+        diag: BfdDiag,
+        remote_admin_down: bool,
+    ) -> bool {
         let peer = (key.peer, key.interface.clone());
         if key.table != self.table || !self.registered.contains_key(&peer) {
             return false;
@@ -149,7 +157,11 @@ impl Book {
                 self.was_up.insert(peer);
                 false
             }
-            BfdState::Down => self.was_up.remove(&peer) && diag != BfdDiag::AdministrativelyDown,
+            BfdState::Down => {
+                self.was_up.remove(&peer)
+                    && diag != BfdDiag::AdministrativelyDown
+                    && !remote_admin_down
+            }
             BfdState::Init | BfdState::AdminDown => {
                 self.was_up.remove(&peer);
                 false
@@ -238,8 +250,8 @@ async fn run<H: Host>(
                     }
                 }
                 ev = reader.next() => match ev {
-                    Some(Ok(BfdEvent::State { key, state, diag, .. })) => {
-                        if book.on_state(&key, state, diag) {
+                    Some(Ok(BfdEvent::State { key, state, diag, remote_admin_down, .. })) => {
+                        if book.on_state(&key, state, diag, remote_admin_down) {
                             host.down(key.peer, key.interface, diag).await;
                         }
                     }
@@ -363,12 +375,12 @@ mod tests {
             .all(|r| matches!(r, BfdRequest::Register { .. })));
         let d = BfdDiag::ControlDetectionTimeExpired;
         for i in ["eth0", "eth1"] {
-            assert!(!b.on_state(&ll_key(i), BfdState::Up, d));
+            assert!(!b.on_state(&ll_key(i), BfdState::Up, d, false));
         }
         // eth1 drops: only eth1's neighbor is killed, eth0's stays guarded.
-        assert!(b.on_state(&ll_key("eth1"), BfdState::Down, d));
-        assert!(!b.on_state(&ll_key("eth1"), BfdState::Down, d));
-        assert!(b.on_state(&ll_key("eth0"), BfdState::Down, d));
+        assert!(b.on_state(&ll_key("eth1"), BfdState::Down, d, false));
+        assert!(!b.on_state(&ll_key("eth1"), BfdState::Down, d, false));
+        assert!(b.on_state(&ll_key("eth0"), BfdState::Down, d, false));
         // Withdrawing one neighbor deregisters only its session.
         t.remove(&(ip("fe80::2"), Some("eth0".into())));
         assert!(matches!(
@@ -384,19 +396,32 @@ mod tests {
         let k = key("rt1", "192.0.2.1");
         let d = BfdDiag::ControlDetectionTimeExpired;
         // A fresh Register's initial Down is not a failure.
-        assert!(!b.on_state(&k, BfdState::Down, d));
-        assert!(!b.on_state(&k, BfdState::Init, d));
-        assert!(!b.on_state(&k, BfdState::Up, d));
-        assert!(b.on_state(&k, BfdState::Down, d));
-        assert!(!b.on_state(&k, BfdState::Down, d), "once per Up");
+        assert!(!b.on_state(&k, BfdState::Down, d, false));
+        assert!(!b.on_state(&k, BfdState::Init, d, false));
+        assert!(!b.on_state(&k, BfdState::Up, d, false));
+        assert!(b.on_state(&k, BfdState::Down, d, false));
+        assert!(!b.on_state(&k, BfdState::Down, d, false), "once per Up");
         // Local shutdown: AdminDown, then Down with the admin diag.
-        b.on_state(&k, BfdState::Up, d);
-        assert!(!b.on_state(&k, BfdState::AdminDown, BfdDiag::AdministrativelyDown));
-        assert!(!b.on_state(&k, BfdState::Down, BfdDiag::AdministrativelyDown));
+        b.on_state(&k, BfdState::Up, d, false);
+        assert!(!b.on_state(
+            &k,
+            BfdState::AdminDown,
+            BfdDiag::AdministrativelyDown,
+            false
+        ));
+        assert!(!b.on_state(&k, BfdState::Down, BfdDiag::AdministrativelyDown, false));
+        // The peer's AdminDown (a restarting nos-bfdd) is not a path failure.
+        b.on_state(&k, BfdState::Up, d, false);
+        assert!(!b.on_state(
+            &k,
+            BfdState::Down,
+            BfdDiag::NeighborSignaledSessionDown,
+            true
+        ));
         // Other tables and strangers.
-        b.on_state(&k, BfdState::Up, d);
-        assert!(!b.on_state(&key("rt2", "192.0.2.1"), BfdState::Down, d));
-        assert!(!b.on_state(&key("rt1", "192.0.2.9"), BfdState::Down, d));
+        b.on_state(&k, BfdState::Up, d, false);
+        assert!(!b.on_state(&key("rt2", "192.0.2.1"), BfdState::Down, d, false));
+        assert!(!b.on_state(&key("rt1", "192.0.2.9"), BfdState::Down, d, false));
     }
 
     #[test]

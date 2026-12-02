@@ -116,6 +116,16 @@ async fn session_json(r: &crate::router::Router, peer: &str) -> anyhow::Result<s
         .ok_or_else(|| anyhow::anyhow!("{}: no bfd session to {peer}: {body}", r.name()))
 }
 
+/// Puts every BFD profile of `r` in (or out of) `shutdown`: it sends AdminDown (#620).
+pub async fn set_shutdown(r: &crate::router::Router, on: bool) -> anyhow::Result<()> {
+    r.edit(|c| {
+        c.bfd_profiles.iter_mut().for_each(|p| p.shutdown = on);
+        Ok(())
+    })
+    .await?;
+    Ok(())
+}
+
 /// #659: router-a retiring its session tells router-b AdminDown, so b logs
 /// `neighbor-signaled-session-down` and never waits out its detection time.
 async fn graceful_down(
@@ -232,8 +242,40 @@ pub async fn bfd(w: &mut World) -> anyhow::Result<()> {
     // The diag is whatever last took the session down: it sticks while Up,
     // so Up is only asserted without one.
     session_is(a, IP_B.s(), "Up", None, 5).await?;
+    let up_json = session_json(a, IP_B.s()).await?;
+    anyhow::ensure!(
+        up_json["uptime_secs"].is_u64(),
+        "uptime after Up again: {up_json}"
+    );
+
+    // RFC 5882 §3.2: a static route has no liveness check of its own, so the
+    // peer's AdminDown (#620) still takes it out, unlike BGP and OSPF.
+    log(
+        "#620: router-b's profile in shutdown: router-a logs the AdminDown and withdraws the route",
+    );
+    let (n_sig, n_removed, n_up, n_added) = (
+        a.count(&format!(
+            "bfd session down peer={IP_B} diag=neighbor-signaled-session-down"
+        )),
+        a.count(&removed),
+        a.count(&up_a),
+        a.count(&added),
+    );
+    set_shutdown(b, true).await?;
+    a.wait_new(
+        &format!("bfd session down peer={IP_B} diag=neighbor-signaled-session-down"),
+        n_sig,
+        10,
+    )
+    .await?;
+    a.wait_new(&removed, n_removed, 10).await?;
+    let dj = session_json(a, IP_B.s()).await?;
+    anyhow::ensure!(dj["remote_admin_down"] == true, "remote_admin_down: {dj}");
+    set_shutdown(b, false).await?;
+    a.wait_new(&up_a, n_up, 30).await?;
+    a.wait_new(&added, n_added, 30).await?;
     let u = session_json(a, IP_B.s()).await?;
-    anyhow::ensure!(u["uptime_secs"].is_u64(), "uptime after Up again: {u}");
+    anyhow::ensure!(u["remote_admin_down"] == false, "flag cleared: {u}");
 
     log("#659: router-a's last client leaves: router-b sees AdminDown, not a timeout");
     graceful_down(b, a.provision(&["--remove-static-route", BFD_PREFIX_B])).await?;
@@ -450,10 +492,45 @@ pub async fn bgp_bfd(w: &mut World) -> anyhow::Result<()> {
     a.established().await?;
     session_is(a, IP_B.s(), "Up", None, 30).await?;
 
-    // #659: router-a retires its session first and says AdminDown, so
-    // router-b's BGP closes on `neighbor-signaled-session-down` (before this
-    // change b waited out its detection time, usually beaten by its own
-    // removal below). Removing bfd on one side is therefore not silent.
+    // #620, RFC 5882 §3.2: the peer's AdminDown (a profile `shutdown`, or
+    // `nos-bfdd` stopping) is not a path failure: keepalive/hold is BGP's own
+    // liveness, so router-a's BGP session must stay up through both.
+    log("#620: router-b's bfd profile in shutdown: router-a sees AdminDown, BGP stays up");
+    let sig = format!("bfd session down peer={IP_B} diag=neighbor-signaled-session-down");
+    let (n_sig, cease_a, est_a, n_up) = (
+        a.count(&sig),
+        a.count(cease),
+        a.count(est),
+        a.count(&format!("bfd session up peer={IP_B}")),
+    );
+    set_shutdown(b, true).await?;
+    a.wait_new(&sig, n_sig, 10).await?;
+    let sess = session_json(a, IP_B.s()).await?;
+    anyhow::ensure!(sess["remote_admin_down"] == true, "flag: {sess}");
+    a.assert_quiet(cease, cease_a, 5).await?;
+    set_shutdown(b, false).await?;
+    a.wait_new(&format!("bfd session up peer={IP_B}"), n_up, 30)
+        .await?;
+    a.assert_quiet(est, est_a, 0).await?;
+
+    log("#620: nos-bfdd stopping on router-b (AdminDown on SIGTERM): no BGP reset on router-a");
+    let (n_sig, cease_a, est_a, n_up) = (
+        a.count(&sig),
+        a.count(cease),
+        a.count(est),
+        a.count(&format!("bfd session up peer={IP_B}")),
+    );
+    w.dock
+        .signal_process("router-b", "nos-bfdd", "-TERM")
+        .await?;
+    a.wait_new(&sig, n_sig, 10).await?;
+    a.wait_new(&format!("bfd session up peer={IP_B}"), n_up, 60)
+        .await?;
+    a.assert_quiet(cease, cease_a, 3).await?;
+    a.assert_quiet(est, est_a, 0).await?;
+
+    // #659: router-a retires its session first and says AdminDown (router-b's
+    // BGP ignores it since #620; its own hold timer stays the detector).
     log("removing bfd on router-a alone: router-b sees AdminDown, not a detection timeout");
     graceful_down(b, a.provision(&["--no-bfd-bgp"])).await?;
     b.provision(&["--no-bfd-bgp"]).await?;

@@ -30,3 +30,4 @@ Pdu                       0 B
 Uptime                    1h02m
 Demand                    no
 Remote-Demand             no
+Remote-Admin-Down         no

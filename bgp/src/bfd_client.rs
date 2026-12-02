@@ -134,6 +134,7 @@ impl Book {
         key: &SessionKey,
         state: BfdState,
         control_plane_independent: bool,
+        remote_admin_down: bool,
     ) -> Option<bool> {
         if key.table != self.table || !self.registered.contains_key(&key.peer) {
             return None;
@@ -144,10 +145,13 @@ impl Book {
                 self.was_up.insert(key.peer);
                 None
             }
+            // The peer's own AdminDown (RFC 5882 §3.2: keepalive/hold is the
+            // independent liveness check) is not a failure.
             BfdState::Down => self
                 .was_up
                 .remove(&key.peer)
-                .then_some(control_plane_independent),
+                .then_some(control_plane_independent)
+                .filter(|_| !remote_admin_down),
             // BGP's own keepalive covers an administratively down session.
             BfdState::Init | BfdState::AdminDown => {
                 self.was_up.remove(&key.peer);
@@ -240,8 +244,8 @@ async fn run(
                     pending = true;
                 }
                 ev = reader.next() => match ev {
-                    Some(Ok(BfdEvent::State { key, state, diag, control_plane_independent })) => {
-                        let down = book.on_state(&key, state, control_plane_independent);
+                    Some(Ok(BfdEvent::State { key, state, diag, control_plane_independent, remote_admin_down })) => {
+                        let down = book.on_state(&key, state, control_plane_independent, remote_admin_down);
                         sessions.set_bfd_states(book.states());
                         if let Some(cpi) = down {
                             info!(peer = %key.peer, diag = %diag, control_plane_independent = cpi, "bgp: bfd session down, closing");
@@ -372,24 +376,36 @@ mod tests {
         b.sync(&target("rt1", &["192.0.2.1"]));
         let k = key("rt1", "192.0.2.1");
         // The state a fresh Register reports is not a failure.
-        assert_eq!(b.on_state(&k, BfdState::Down, true), None);
-        assert_eq!(b.on_state(&k, BfdState::Init, true), None);
-        assert_eq!(b.on_state(&k, BfdState::Up, true), None);
-        assert_eq!(b.on_state(&k, BfdState::Down, true), Some(true));
-        assert_eq!(b.on_state(&k, BfdState::Down, true), None, "once per Up");
-        b.on_state(&k, BfdState::Up, false);
-        assert_eq!(b.on_state(&k, BfdState::Down, false), Some(false));
-        // AdminDown does nothing; so do other tables and strangers.
-        b.on_state(&k, BfdState::Up, true);
-        assert_eq!(b.on_state(&k, BfdState::AdminDown, true), None);
-        assert_eq!(b.on_state(&k, BfdState::Down, true), None);
-        b.on_state(&k, BfdState::Up, true);
+        assert_eq!(b.on_state(&k, BfdState::Down, true, false), None);
+        assert_eq!(b.on_state(&k, BfdState::Init, true, false), None);
+        assert_eq!(b.on_state(&k, BfdState::Up, true, false), None);
+        assert_eq!(b.on_state(&k, BfdState::Down, true, false), Some(true));
         assert_eq!(
-            b.on_state(&key("rt2", "192.0.2.1"), BfdState::Down, true),
+            b.on_state(&k, BfdState::Down, true, false),
+            None,
+            "once per Up"
+        );
+        b.on_state(&k, BfdState::Up, false, false);
+        assert_eq!(b.on_state(&k, BfdState::Down, false, false), Some(false));
+        // AdminDown does nothing; so do other tables and strangers.
+        b.on_state(&k, BfdState::Up, true, false);
+        assert_eq!(b.on_state(&k, BfdState::AdminDown, true, false), None);
+        assert_eq!(b.on_state(&k, BfdState::Down, true, false), None);
+        // The peer's AdminDown is no failure, even from Up.
+        b.on_state(&k, BfdState::Up, true, false);
+        assert_eq!(b.on_state(&k, BfdState::Down, true, true), None);
+        assert_eq!(
+            b.on_state(&k, BfdState::Down, true, false),
+            None,
+            "was_up cleared"
+        );
+        b.on_state(&k, BfdState::Up, true, false);
+        assert_eq!(
+            b.on_state(&key("rt2", "192.0.2.1"), BfdState::Down, true, false),
             None
         );
         assert_eq!(
-            b.on_state(&key("rt1", "192.0.2.9"), BfdState::Down, true),
+            b.on_state(&key("rt1", "192.0.2.9"), BfdState::Down, true, false),
             None
         );
     }
@@ -400,20 +416,20 @@ mod tests {
         b.sync(&target("rt1", &["192.0.2.1"]));
         assert!(b.states().is_empty());
         let k = key("rt1", "192.0.2.1");
-        b.on_state(&k, BfdState::Init, true);
+        b.on_state(&k, BfdState::Init, true, false);
         assert_eq!(b.states()[&ip("192.0.2.1")], BfdState::Init);
-        b.on_state(&k, BfdState::Up, true);
+        b.on_state(&k, BfdState::Up, true, false);
         assert_eq!(b.states()[&ip("192.0.2.1")], BfdState::Up);
         // A stranger's event is not recorded.
-        b.on_state(&key("rt1", "192.0.2.9"), BfdState::Up, true);
+        b.on_state(&key("rt1", "192.0.2.9"), BfdState::Up, true, false);
         assert_eq!(b.states().len(), 1);
         b.sync(&target("rt2", &["192.0.2.1"]));
         assert!(b.states().is_empty(), "table move");
-        b.on_state(&key("rt2", "192.0.2.1"), BfdState::Up, true);
+        b.on_state(&key("rt2", "192.0.2.1"), BfdState::Up, true, false);
         b.sync(&target("rt2", &[]));
         assert!(b.states().is_empty(), "deregistered");
         b.sync(&target("rt2", &["192.0.2.1"]));
-        b.on_state(&key("rt2", "192.0.2.1"), BfdState::Up, true);
+        b.on_state(&key("rt2", "192.0.2.1"), BfdState::Up, true, false);
         b.reset();
         assert!(b.states().is_empty(), "connection lost");
     }
