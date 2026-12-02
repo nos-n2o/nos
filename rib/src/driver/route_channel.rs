@@ -22,8 +22,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use netlink_packet_core::{
-    NetlinkMessage, NetlinkPayload, NLM_F_ACK, NLM_F_CREATE, NLM_F_EXCL, NLM_F_REPLACE,
-    NLM_F_REQUEST,
+    NetlinkMessage, NetlinkPayload, NLM_F_ACK, NLM_F_APPEND, NLM_F_CREATE, NLM_F_EXCL,
+    NLM_F_REPLACE, NLM_F_REQUEST,
 };
 use netlink_packet_route::route::RouteMessage;
 use netlink_packet_route::RouteNetlinkMessage;
@@ -68,6 +68,16 @@ impl RouteChannel {
     /// installs when the route is already gone.
     pub async fn replace(&self, message: RouteMessage) -> Result<(), DriverError> {
         let flags = NLM_F_REQUEST | NLM_F_ACK | NLM_F_REPLACE | NLM_F_CREATE;
+        self.request(RouteNetlinkMessage::NewRoute(message), flags)
+            .await
+    }
+
+    /// Installs `message` behind any route already at its slot (#1895): an
+    /// IPv4 replace appends, then deletes the old route by protocol, so it
+    /// can never overwrite another protocol's route. `EEXIST` when the very
+    /// same route is already there.
+    pub async fn append(&self, message: RouteMessage) -> Result<(), DriverError> {
+        let flags = NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_APPEND;
         self.request(RouteNetlinkMessage::NewRoute(message), flags)
             .await
     }

@@ -16,7 +16,7 @@ use tracing::{debug, error, info, trace, warn};
 
 use crate::driver::RibDriver;
 use crate::evpn::EvpnState;
-use crate::reconcile::{KernelGate, Pending};
+use crate::reconcile::{GateGuard, KernelGate, Pending};
 use crate::rib::{BestPathChange, OspfOwner, Rib, RibEntry, RouteClass, RouteSource};
 use nos_proto::RoutePathClass;
 
@@ -319,8 +319,9 @@ async fn dispatch(ctx: &Context, v3: bool, req: RibRequest) -> Option<RibEvent> 
         } => {
             let guard = ctx.rib.read().await;
             let ifname = |i| ctx.driver.interface_name(i);
+            let installed = ctx.driver.installed_check(&ctx.table);
             let render = Render {
-                kernel_ok: !ctx.kernel.is_dirty(),
+                installed: &*installed,
                 ifname: &ifname,
             };
             Some(routes_page(
@@ -330,8 +331,9 @@ async fn dispatch(ctx: &Context, v3: bool, req: RibRequest) -> Option<RibEvent> 
         RibRequest::Lookup { addr } => {
             let guard = ctx.rib.read().await;
             let ifname = |i| ctx.driver.interface_name(i);
+            let installed = ctx.driver.installed_check(&ctx.table);
             let render = Render {
-                kernel_ok: !ctx.kernel.is_dirty(),
+                installed: &*installed,
                 ifname: &ifname,
             };
             Some(match guard.lookup(addr) {
@@ -503,10 +505,19 @@ async fn apply_vpn_route_update(ctx: &Context, updates: Vec<VpnRouteUpdate>) {
         r
     } else {
         drop(guard);
-        if deltas.is_empty() {
-            return;
+        if !deltas.is_empty() {
+            apply_deltas(
+                &ctx.table,
+                &ctx.rib,
+                &ctx.kernel,
+                &gate,
+                ctx.driver.as_ref(),
+                deltas,
+                "failed to apply vpn-pushed routes to kernel",
+            )
+            .await;
         }
-        ctx.driver.apply_delta(&ctx.table, &deltas).await
+        return;
     };
     if let Err(e) = result {
         error!(table = %ctx.table, error = %e, "failed to apply vpn-pushed routes to kernel");
@@ -570,10 +581,16 @@ pub(crate) async fn apply_evpn_route_update(
     };
     let deltas = HashMap::from([(prefix, delta)]);
     // On failure, `run` re-applies the whole table at once.
-    if let Err(e) = driver.apply_delta(table, &deltas).await {
-        error!(table = %table, error = %e, "failed to apply evpn route delta to kernel");
-        kernel.mark_dirty();
-    }
+    apply_deltas(
+        table,
+        rib,
+        kernel,
+        &gate,
+        driver,
+        deltas,
+        "failed to apply evpn route delta to kernel",
+    )
+    .await;
 }
 
 /// Applies one batch of BGP-pushed route updates (one poll tick's worth,
@@ -662,10 +679,16 @@ async fn apply_bgp_route_update(ctx: &Context, updates: Vec<BgpRouteUpdate>) {
         drop(guard);
         if !deltas.is_empty() {
             info!(table = %ctx.table, changed = deltas.len(), "applying bgp route deltas to kernel");
-            if let Err(e) = ctx.driver.apply_delta(&ctx.table, &deltas).await {
-                error!(table = %ctx.table, error = %e, "failed to apply bgp route deltas to kernel");
-                ctx.kernel.mark_dirty();
-            }
+            apply_deltas(
+                &ctx.table,
+                &ctx.rib,
+                &ctx.kernel,
+                &gate,
+                ctx.driver.as_ref(),
+                deltas,
+                "failed to apply bgp route deltas to kernel",
+            )
+            .await;
         }
     }
 }
@@ -745,11 +768,41 @@ async fn apply_ospf_route_update(ctx: &Context, owner: &OspfOwner, updates: Vec<
         drop(guard);
         if !deltas.is_empty() {
             info!(table = %ctx.table, changed = deltas.len(), "applying ospf route deltas to kernel");
-            if let Err(e) = ctx.driver.apply_delta(&ctx.table, &deltas).await {
-                error!(table = %ctx.table, error = %e, "failed to apply ospf route deltas to kernel");
-                ctx.kernel.mark_dirty();
-            }
+            apply_deltas(
+                &ctx.table,
+                &ctx.rib,
+                &ctx.kernel,
+                &gate,
+                ctx.driver.as_ref(),
+                deltas,
+                "failed to apply ospf route deltas to kernel",
+            )
+            .await;
         }
+    }
+}
+
+/// The only `apply_delta` caller here (#1891): every producer's per-prefix
+/// deltas pass `Rib::filter_kernel_deltas` first (a prefix whose link is down
+/// or whose winner is `Connected` never reaches the kernel, as in a full
+/// apply), then the driver; a failure marks the gate dirty. The caller holds
+/// the gate, under which alone `connected_down` changes (`resync`).
+pub(crate) async fn apply_deltas(
+    table: &str,
+    rib: &RwLock<Rib>,
+    kernel: &KernelGate,
+    _gate: &GateGuard<'_>,
+    driver: &dyn RibDriver,
+    mut deltas: HashMap<IpNet, Option<RibEntry>>,
+    failed: &str,
+) {
+    let held = rib.read().await.filter_kernel_deltas(&mut deltas);
+    for prefix in held {
+        info!(table = %table, %prefix, "route held back: connected link down");
+    }
+    if let Err(e) = driver.apply_delta(table, &deltas).await {
+        error!(table = %table, error = %e, "{failed}");
+        kernel.mark_dirty();
     }
 }
 
@@ -814,8 +867,9 @@ fn ospf_entry(r: OspfRoute) -> RibEntry {
 
 /// What `to_prefix_routes` needs beyond the `Rib`.
 struct Render<'a> {
-    /// No kernel write is pending a retry, so a winner counts as installed.
-    kernel_ok: bool,
+    /// The driver's record holds this winner (#1896,
+    /// `RibDriver::installed_check`).
+    installed: &'a (dyn Fn(&RibEntry) -> bool + Send + Sync),
     /// Kernel interface name for an ifindex.
     ifname: &'a dyn Fn(u32) -> Option<String>,
 }
@@ -823,7 +877,7 @@ struct Render<'a> {
 #[cfg(test)]
 fn plain() -> Render<'static> {
     Render {
-        kernel_ok: true,
+        installed: &|_| true,
         ifname: &|_| None,
     }
 }
@@ -854,11 +908,12 @@ fn to_prefix_routes(
                     })
                     .collect(),
                 // Candidates arrive best first: the first is the kernel winner
-                // (`best_routes_for_kernel`), except a `Connected` one.
-                installed: render.kernel_ok
-                    && i == 0
-                    && e.source != RouteSource::Connected
-                    && !rib.is_unresolved(&prefix, e),
+                // (`best_routes_for_kernel`), except a `Connected` one; the
+                // driver's record says whether it really went in (#1896).
+                installed: i == 0
+                    && rib.goes_to_kernel(&prefix, e)
+                    && !rib.is_unresolved(&prefix, e)
+                    && (render.installed)(e),
                 gateways: e.next_hops.iter().map(|h| h.gateway).collect(),
                 source: to_source_kind(e.source),
                 backup: e.backup,
@@ -1281,6 +1336,248 @@ mod authz_tests {
         assert!(dirty(&ctx));
     }
 
+    /// Records whether `keep_stale` was on at each full apply.
+    #[derive(Default)]
+    struct HoldProbe {
+        keep: std::sync::atomic::AtomicBool,
+        applies: std::sync::Mutex<Vec<bool>>,
+        deltas: std::sync::Mutex<Vec<HashMap<IpNet, Option<RibEntry>>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl RibDriver for HoldProbe {
+        async fn apply(
+            &self,
+            _: &str,
+            _: &HashMap<IpNet, RibEntry>,
+        ) -> Result<(), crate::driver::DriverError> {
+            let on = self.keep.load(std::sync::atomic::Ordering::SeqCst);
+            self.applies.lock().unwrap().push(on);
+            Ok(())
+        }
+        fn keep_stale(&self, on: bool) {
+            self.keep.store(on, std::sync::atomic::Ordering::SeqCst);
+        }
+        async fn apply_delta(
+            &self,
+            _: &str,
+            d: &HashMap<IpNet, Option<RibEntry>>,
+        ) -> Result<(), crate::driver::DriverError> {
+            self.deltas.lock().unwrap().push(d.clone());
+            Ok(())
+        }
+        async fn teardown(&self, _: &str) -> Result<(), crate::driver::DriverError> {
+            Ok(())
+        }
+        async fn vrf_name(&self, _: &str) -> Option<String> {
+            None
+        }
+        async fn table_id(&self, _: &str) -> Option<u32> {
+            None
+        }
+    }
+
+    /// A driver whose record lacks one prefix (#1896).
+    struct Lacks(IpNet);
+
+    #[async_trait::async_trait]
+    impl RibDriver for Lacks {
+        async fn apply(
+            &self,
+            _: &str,
+            _: &HashMap<IpNet, RibEntry>,
+        ) -> Result<(), crate::driver::DriverError> {
+            Ok(())
+        }
+        async fn apply_delta(
+            &self,
+            _: &str,
+            _: &HashMap<IpNet, Option<RibEntry>>,
+        ) -> Result<(), crate::driver::DriverError> {
+            Ok(())
+        }
+        fn installed_check(&self, _: &str) -> crate::driver::InstalledCheck<'_> {
+            Box::new(|e| e.prefix != self.0)
+        }
+        async fn teardown(&self, _: &str) -> Result<(), crate::driver::DriverError> {
+            Ok(())
+        }
+        async fn vrf_name(&self, _: &str) -> Option<String> {
+            None
+        }
+        async fn table_id(&self, _: &str) -> Option<u32> {
+            None
+        }
+    }
+
+    /// #1896: `installed` follows the driver's record, per prefix, in both
+    /// queries, and a query never waits for the kernel gate.
+    #[tokio::test]
+    async fn installed_follows_the_driver_record_without_the_gate() {
+        let skipped: IpNet = "10.71.0.0/24".parse().unwrap();
+        let ctx = Context {
+            table: "t".to_string(),
+            rib: Arc::new(RwLock::new(Rib::new())),
+            kernel: Arc::default(),
+            driver: Arc::new(Lacks(skipped)),
+        };
+        for p in ["10.70.0.0/24", "10.71.0.0/24"] {
+            ctx.rib.write().await.insert(RibEntry {
+                prefix: p.parse().unwrap(),
+                next_hops: vec![("10.0.0.2".parse().unwrap(), None).into()],
+                source: RouteSource::Static,
+                backup: None,
+                backup_interface_id: None,
+                backup_tunnel: false,
+                distance: None,
+                tag: None,
+                interfaces: std::collections::BTreeMap::new(),
+                class: None,
+            });
+        }
+        // A kernel write in progress holds the gate; queries do not wait.
+        let _gate = ctx.kernel.lock().await;
+        let page = RibRequest::GetRoutesPage {
+            after: None,
+            limit: 0,
+            filter: RouteFilter::default(),
+        };
+        let Some(RibEvent::RoutesPage { routes, .. }) = dispatch(&ctx, false, page).await else {
+            panic!("no page");
+        };
+        let shown: Vec<_> = routes
+            .iter()
+            .map(|r| (r.prefix, r.candidates[0].installed))
+            .collect();
+        assert_eq!(
+            shown,
+            [("10.70.0.0/24".parse().unwrap(), true), (skipped, false)]
+        );
+        let lookup = RibRequest::Lookup {
+            addr: "10.71.0.1".parse().unwrap(),
+        };
+        let Some(RibEvent::Match(m)) = dispatch(&ctx, false, lookup).await else {
+            panic!("no match");
+        };
+        assert!(!m.candidates[0].installed);
+        // `noop` keeps every winner installed.
+        let noop = crate::driver::NoopRibDriver::default();
+        let check = noop.installed_check("t");
+        assert!(check(&ctx.rib.read().await.best_routes()[&skipped]));
+    }
+
+    /// #1891: with a prefix's link down, no producer's delta installs it,
+    /// and `show route` does not mark its winner installed.
+    #[tokio::test]
+    async fn no_push_installs_a_prefix_whose_link_is_down() {
+        let p: IpNet = "10.61.1.0/24".parse().unwrap();
+        let fresh = || async {
+            let probe = Arc::new(HoldProbe::default());
+            let ctx = Context {
+                table: "t".to_string(),
+                rib: Arc::new(RwLock::new(Rib::new())),
+                kernel: Arc::default(),
+                driver: probe.clone(),
+            };
+            ctx.rib.write().await.connected_down.insert(p);
+            (probe, ctx)
+        };
+        // Each push changed the prefix's winner, yet reached the kernel only
+        // as a removal.
+        let held = |probe: &HoldProbe| {
+            let d = probe.deltas.lock().unwrap().clone();
+            d.len() == 1 && d[0].get(&p) == Some(&None)
+        };
+        let (probe, ctx) = fresh().await;
+        let bgp = BgpRoute {
+            tag: None,
+            ibgp: false,
+            prefix: p,
+            next_hops: vec!["10.0.0.2".parse().unwrap()],
+            backup_next_hop: None,
+            discard: false,
+            metric: None,
+        };
+        apply_bgp_route_update(&ctx, vec![BgpRouteUpdate::Add(bgp)]).await;
+        assert!(held(&probe), "bgp");
+        {
+            let rib = ctx.rib.read().await;
+            let (_, c) = rib.lookup(p.addr()).unwrap();
+            assert!(!to_prefix_routes(p, &c, &rib, &plain()).candidates[0].installed);
+        }
+        let ospf = |prefix: IpNet, hop: &str| OspfRoute {
+            tag: None,
+            class: None,
+            prefix,
+            next_hops: vec![(hop.parse().unwrap(), None)],
+            metric: 1,
+            discard: false,
+            backup_next_hop: None,
+            backup_tunnel: None,
+            backup_interface_id: None,
+            next_hop_labels: Vec::new(),
+        };
+        for v3 in [false, true] {
+            let (probe, ctx) = fresh().await;
+            let add = OspfRouteUpdate::Add(ospf(p, "10.0.0.3"));
+            apply_ospf_route_update(&ctx, &OspfOwner::new(v3, "o"), vec![add]).await;
+            assert!(held(&probe), "ospf v3={v3}");
+        }
+        let (probe, ctx) = fresh().await;
+        apply_vpn_route_update(
+            &ctx,
+            vec![VpnRouteUpdate::Add(vpn_route("10.61.1.0/24", 1))],
+        )
+        .await;
+        assert!(held(&probe), "vpn");
+
+        // A recursive static whose cover an OSPF push brings: its
+        // re-resolution is held too.
+        let (probe, ctx) = fresh().await;
+        ctx.rib.write().await.replace_source(
+            RouteSource::Static,
+            [RibEntry {
+                prefix: p,
+                next_hops: vec![("10.62.0.9".parse().unwrap(), None).into()],
+                source: RouteSource::Static,
+                backup: None,
+                backup_interface_id: None,
+                backup_tunnel: false,
+                distance: None,
+                tag: None,
+                interfaces: std::collections::BTreeMap::new(),
+                class: None,
+            }],
+        );
+        let _ = ctx.rib.write().await.reresolve();
+        let cover = OspfRouteUpdate::Add(ospf("10.62.0.0/24".parse().unwrap(), "10.0.0.4"));
+        apply_ospf_route_update(&ctx, &OspfOwner::new(false, "o"), vec![cover]).await;
+        let d = probe.deltas.lock().unwrap().clone();
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].get(&p), Some(&None), "recursive static: {d:?}");
+    }
+
+    /// #1894: a BGP `Full` that beats the first resync is applied with the
+    /// startup hold on (it removes only its own routes) and releases nothing.
+    #[tokio::test]
+    async fn a_full_before_the_first_resync_is_applied_under_the_hold() {
+        let probe = Arc::new(HoldProbe::default());
+        let ctx = Context {
+            table: "t".to_string(),
+            rib: Arc::new(RwLock::new(Rib::new())),
+            kernel: Arc::default(),
+            driver: probe.clone(),
+        };
+        ctx.kernel.start_hold("t", probe.as_ref()).await;
+        let full = RibRequest::PushBgpRoutes(vec![BgpRouteUpdate::Full(vec![])]);
+        assert!(dispatch(&ctx, false, full).await.is_none());
+        assert_eq!(*probe.applies.lock().unwrap(), [true], "one apply, hold on");
+        assert!(
+            probe.keep.load(std::sync::atomic::Ordering::SeqCst),
+            "not released"
+        );
+    }
+
     fn vpn_path(rd: &str, label: u32) -> nos_proto::VpnPath {
         nos_proto::VpnPath {
             pe_next_hop: "192.0.2.3".parse().unwrap(),
@@ -1401,7 +1698,7 @@ mod authz_tests {
         let name = |i: u32| (i == 7).then(|| "eth7".to_string());
         let show = |rib: &Rib, ok| {
             let r = Render {
-                kernel_ok: ok,
+                installed: &move |_: &RibEntry| ok,
                 ifname: &name,
             };
             let (_, c) = rib
@@ -1426,7 +1723,7 @@ mod authz_tests {
             [true, false]
         );
         assert_eq!(rib.best_routes_for_kernel()[&p].source, RouteSource::Static);
-        // A pending kernel retry: nothing counts as installed.
+        // Not in the driver record (#1896): not installed.
         assert!(show(&rib, false).iter().all(|e| !e.installed));
     }
 

@@ -130,14 +130,7 @@ async fn run(
         let (routes, ilm) = compute_routes(&links).await;
         // The initial snapshot is an SPF run (counted, `note_spf`).
         links.note_spf(started.elapsed());
-        if !push(
-            &mut writer,
-            &instance,
-            vec![OspfRouteUpdate::Full(to_routes(&routes))],
-            chunk,
-        )
-        .await
-        {
+        if !push_snapshot(&mut writer, &instance, to_routes(&routes), &ilm, chunk).await {
             warn!(table = %table, "failed to send initial ospf route snapshot to nos-ribd, retrying");
             if wait_or_shutdown(RETRY_DELAY, &mut shutdown).await {
                 break;
@@ -146,9 +139,6 @@ async fn run(
         }
         let mut last_sent = routes;
         let mut last_ilm = ilm;
-        if !last_ilm.is_empty() {
-            push_ilm(&mut writer, &instance, &last_ilm).await;
-        }
         debug!(table = %table, routes = last_sent.len(), "sent initial ospf route snapshot to nos-ribd");
 
         // Inner loop: same connection, same owning table, until the table
@@ -228,6 +218,27 @@ where
             }),
     )
     .await
+}
+
+/// The first snapshot on a new connection (#1897): the ILM set (when not
+/// empty), then the route `Full`. `nos-ribd` handles one connection in order,
+/// so the ILM set is in its `Rib` before that `Full` can end its startup
+/// hold. No `Full` when the ILM write fails. `false` means the connection is
+/// gone.
+async fn push_snapshot<S>(
+    writer: &mut S,
+    instance: &str,
+    routes: Vec<OspfRoute>,
+    ilm: &[IlmRoute],
+    chunk: usize,
+) -> bool
+where
+    S: futures::Sink<RibRequest> + Unpin,
+{
+    if !ilm.is_empty() && !push_ilm(writer, instance, ilm).await {
+        return false;
+    }
+    push(writer, instance, vec![OspfRouteUpdate::Full(routes)], chunk).await
 }
 
 /// Sends the instance's whole ILM set (`PushMplsRoutes` replaces it; empty
@@ -678,6 +689,28 @@ mod tests {
                 vec![OspfRouteUpdate::Full(expect(4))],
             ]
         );
+    }
+
+    /// #1897: the first snapshot sends the ILM set before the route `Full`;
+    /// an empty ILM set sends the `Full` only.
+    #[tokio::test]
+    async fn the_snapshot_sends_the_ilm_set_before_the_full() {
+        let mut pushed: Vec<RibRequest> = Vec::new();
+        let ilm = vec![IlmRoute {
+            label: 16005,
+            hops: Vec::new(),
+        }];
+        assert!(push_snapshot(&mut pushed, "i1", Vec::new(), &ilm, 4).await);
+        assert!(push_snapshot(&mut pushed, "i1", Vec::new(), &[], 4).await);
+        // A failed ILM write sends no `Full`.
+        let (mut gone, rx) = futures::channel::mpsc::unbounded::<RibRequest>();
+        drop(rx);
+        assert!(!push_snapshot(&mut gone, "i1", Vec::new(), &ilm, 4).await);
+        assert_eq!(pushed.len(), 3, "{pushed:?}");
+        assert!(matches!(&pushed[0], RibRequest::PushMplsRoutes { routes, .. } if *routes == ilm));
+        for p in pushed.into_iter().skip(1) {
+            assert_eq!(frames_of(p), vec![OspfRouteUpdate::Full(Vec::new())]);
+        }
     }
 
     fn frames_of(r: RibRequest) -> Vec<OspfRouteUpdate> {

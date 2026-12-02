@@ -604,10 +604,205 @@ pub async fn ribd_crash_hold(w: &mut World) -> anyhow::Result<()> {
     a.assert_quiet(&removed_gr_b, removed_a, 3).await?;
     a.established().await?;
 
+    Box::pin(hold_removes_own_routes(w)).await?;
+    Box::pin(hold_covers_an_early_push(w)).await?;
+    Box::pin(no_hold_on_an_empty_table(w)).await?;
+
+    let (a, b) = (w.a()?, w.b()?);
     log("router-b stops redistributing its own prefix");
     let removed_a = a.count(&removed_gr_b);
     b.provision(&["--remove-static-route", GR_B_PREFIX]).await?;
     a.wait_new(&removed_gr_b, removed_a, 60).await
+}
+
+const HOLD_KEEPING: &str = "startup hold: keeping existing kernel routes";
+const HOLD_RELEASED: &str = "startup hold released";
+/// The watchdog kills a frozen daemon after 15 to 25 s: no step may last that long.
+const HUNG: &str = "heartbeat missed, killing the hung process process=";
+
+/// `provision` until the REST API answers again (`nos-ribd` restarts under it).
+async fn provision_retry(r: &Router, flags: &[&str]) -> anyhow::Result<()> {
+    let mut last = None;
+    for _ in 0..30 {
+        match r.provision(flags).await {
+            Ok(()) => return Ok(()),
+            Err(e) => last = Some(e),
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    Err(last.unwrap_or_else(|| anyhow::anyhow!("no provision attempt")))
+}
+
+/// Fails when router-a's `docker logs` hold more `pattern` lines than
+/// `before`: lossless, while the REST log follower can miss lines when REST
+/// restarts with `nos-ribd`.
+async fn quiet_since(w: &World, pattern: &str, before: usize) -> anyhow::Result<()> {
+    let now = stdout_count(w, "router-a", pattern).await?;
+    if now > before {
+        bail!("router-a: {} new '{pattern}' line(s)", now - before);
+    }
+    Ok(())
+}
+
+/// `established` once the REST API answers again (it restarts with `nos-ribd`).
+pub(super) async fn established_retry(r: &Router) -> anyhow::Result<()> {
+    let mut last = None;
+    for _ in 0..30 {
+        match r.established().await {
+            Ok(()) => return Ok(()),
+            Err(e) => last = Some(e),
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    Err(last.unwrap_or_else(|| anyhow::anyhow!("no established attempt")))
+}
+
+/// Runs `body` with `router`'s `comm` frozen (SIGSTOP), then always thaws it.
+pub(super) async fn frozen<F, T>(w: &World, router: &str, comm: &str, body: F) -> anyhow::Result<T>
+where
+    F: std::future::Future<Output = anyhow::Result<T>>,
+{
+    w.dock.signal_process(router, comm, "-STOP").await?;
+    let r = body.await;
+    let thawed = w.dock.signal_process(router, comm, "-CONT").await;
+    let r = r?;
+    thawed?;
+    Ok(r)
+}
+
+fn hold_static() -> Vec<&'static str> {
+    vec![
+        "--static-route",
+        HOLD_STATIC,
+        "--static-gateway",
+        REDISTRIBUTE_GATEWAY.s(),
+    ]
+}
+
+/// #1894 part A: under the hold a restarted `nos-ribd` still removes a route
+/// it installed itself (`HOLD_STATIC`, withdrawn from config), and keeps only
+/// its predecessor's (router-b's, `nos-bgpd` frozen so it cannot re-push).
+async fn hold_removes_own_routes(w: &World) -> anyhow::Result<()> {
+    let a = w.a()?;
+    let added = format!("added route prefix={HOLD_STATIC} ");
+    let removed = format!("removed route prefix={HOLD_STATIC} ");
+    let removed_gr_b = format!("removed route prefix={GR_B_PREFIX} ");
+    let held = "reconciling kernel routes .*held=[1-9]";
+    let base = a.count(&added);
+    a.provision(&hold_static()).await?;
+    a.wait_new(&added, base, 60).await?;
+
+    log("#1894 A: freeze router-a's nos-bgpd, SIGKILL nos-ribd, then withdraw its own static");
+    let (hold_a, rel_a, rm_a, held_a) = (
+        a.count(HOLD_KEEPING),
+        a.count(HOLD_RELEASED),
+        a.count(&removed),
+        a.count(held),
+    );
+    let hung = format!("{HUNG}nos-bgpd");
+    let (rm_b, hung_a) = (
+        stdout_count(w, "router-a", &removed_gr_b).await?,
+        stdout_count(w, "router-a", &hung).await?,
+    );
+    Box::pin(frozen(w, "router-a", "nos-bgpd", async {
+        w.dock.kill_process("router-a", "nos-ribd").await?;
+        a.wait_new(HOLD_KEEPING, hold_a, 30).await?;
+        provision_retry(a, &["--remove-static-route", HOLD_STATIC]).await?;
+        a.wait_new(&removed, rm_a, 20).await?;
+        a.wait_new(held, held_a, 20).await?;
+        a.assert_quiet(HOLD_RELEASED, rel_a, 1).await?;
+        quiet_since(w, &removed_gr_b, rm_b).await
+    }))
+    .await?;
+    a.wait_new(HOLD_RELEASED, rel_a, 60).await?;
+    quiet_since(w, &hung, hung_a).await?;
+    quiet_since(w, &removed_gr_b, rm_b).await?;
+    established_retry(a).await
+}
+
+/// #1894 part D: a push that reaches a restarted `nos-ribd` before its first
+/// resync (`nos-configd` frozen: no resync can finish) is applied under the
+/// hold, so it does not delete the predecessor's statics.
+async fn hold_covers_an_early_push(w: &World) -> anyhow::Result<()> {
+    let a = w.a()?;
+    let added = format!("added route prefix={HOLD_STATIC} ");
+    let removed = format!("removed route prefix={HOLD_STATIC} ");
+    let push = "applying bgp-pushed routes to kernel table=rt1";
+    let base = a.count(&added);
+    a.provision(&hold_static()).await?;
+    a.wait_new(&added, base, 60).await?;
+
+    log("#1894 D: freeze router-a's nos-configd, SIGKILL nos-ribd: nos-bgpd pushes first");
+    let mark = a.log_mark();
+    let (push_a, hold_a, rel_a) = (a.count(push), a.count(HOLD_KEEPING), a.count(HOLD_RELEASED));
+    let hung = format!("{HUNG}nos-configd");
+    let (rm_a, hung_a) = (
+        stdout_count(w, "router-a", &removed).await?,
+        stdout_count(w, "router-a", &hung).await?,
+    );
+    frozen(w, "router-a", "nos-configd", async {
+        w.dock.kill_process("router-a", "nos-ribd").await?;
+        if a.wait_new(push, push_a, 12).await.is_err() {
+            log("router-a: no push line while nos-configd is frozen (logs unreadable?), went on after 12 s");
+        }
+        Ok(())
+    })
+    .await?;
+    a.wait_new(HOLD_RELEASED, rel_a, 60).await?;
+    a.wait_new(push, push_a, 30).await?;
+    let p = a.timeline_since(push, mark).await.first().map(|x| x.0);
+    let h = a
+        .timeline_since(HOLD_KEEPING, mark)
+        .await
+        .first()
+        .map(|x| x.0);
+    log(format!(
+        "router-a: first push at {p:?} ms, first hold line at {h:?} ms"
+    ));
+    if !matches!((p, h), (Some(p), Some(h)) if p <= h) {
+        bail!("router-a: the bgp push ({p:?}) did not come before the first resync's hold line ({h:?})");
+    }
+    if a.count(HOLD_KEEPING) <= hold_a {
+        bail!("router-a: no new startup hold line");
+    }
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    quiet_since(w, &hung, hung_a).await?;
+    quiet_since(w, &removed, rm_a).await?;
+    established_retry(a).await
+}
+
+/// #1894 part B: with no NOS route in its kernel table (a fresh boot), a
+/// restarted `nos-ribd` does not hold, so its first apply is a plain one.
+async fn no_hold_on_an_empty_table(w: &World) -> anyhow::Result<()> {
+    let a = w.a()?;
+    let added = format!("added route prefix={HOLD_STATIC} ");
+    let added_gr_b = format!("added route prefix={GR_B_PREFIX} ");
+    let table = RT1_KERNEL_TABLE.to_string();
+    let (add_a, add_b) = (a.count(&added), a.count(&added_gr_b));
+    // Lossless (docker logs): the REST follower can miss lines while REST restarts.
+    let hold_out = stdout_count(w, "router-a", HOLD_KEEPING).await?;
+    log("#1894 B: flush router-a's NOS routes behind a frozen nos-ribd, then SIGKILL it");
+    frozen(w, "router-a", "nos-ribd", async {
+        for v in [&["-4"][..], &["-6"][..]] {
+            let mut args = v.to_vec();
+            args.extend(["route", "flush", "table", &table, "proto", "200"]);
+            w.dock
+                .ip(NETNS_HELPER_IMAGE, Some("router-a"), false, &args)
+                .await?;
+        }
+        Ok(())
+    })
+    .await?;
+    w.dock.kill_process("router-a", "nos-ribd").await?;
+    a.wait_new(&added, add_a, 60).await?;
+    a.wait_new(&added_gr_b, add_b, 60).await?;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let held = stdout_count(w, "router-a", HOLD_KEEPING).await? - hold_out;
+    if held > 0 {
+        bail!("router-a: {held} new '{HOLD_KEEPING}' line(s) on an empty kernel table");
+    }
+    established_retry(a).await?;
+    provision_retry(a, &["--remove-static-route", HOLD_STATIC]).await
 }
 
 /// `CHUNKED_ROUTES` /32s in 100.64.0.0/16, as repeated `<flag>` arguments.
@@ -10930,6 +11125,12 @@ pub async fn vpn_export_chunked(w: &mut World) -> anyhow::Result<()> {
         "router-a exports {n} static /32s from {VPN_TABLE} with {} export RTs, {n} from {table2}",
         CHUNKED_EXTRA_RTS + 1
     ));
+    // #1893: no VPN route may be withdrawn from the edit until GoBGP has
+    // converged (a new table's loopback counted up before `lo<id>` existed,
+    // then down: the whole export went and came back). Lossless count.
+    let edit_withdrawn =
+        format!("vpn route advertisement withdrawn peer={IP_G} family=vpnv4 rd=.* prefix=100\\.");
+    let edit_wd_base = stdout_count(w, "router-a", &edit_withdrawn).await?;
     let started = std::time::Instant::now();
     a.edit(|config| {
         let red = config
@@ -11013,6 +11214,10 @@ pub async fn vpn_export_chunked(w: &mut World) -> anyhow::Result<()> {
     held = gobgp_vpnv4_count(w).await?;
     if held != want {
         bail!("GoBGP holds {held} VPNv4 routes, expected exactly {want}");
+    }
+    let edit_wd = stdout_count(w, "router-a", &edit_withdrawn).await? - edit_wd_base;
+    if edit_wd > 0 {
+        bail!("router-a withdrew {edit_wd} VPN routes between the edit and convergence");
     }
     log(format!(
         "GoBGP holds {held} VPNv4 routes after {}s",

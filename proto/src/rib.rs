@@ -243,9 +243,11 @@ pub struct RouteEntry {
     /// order; `None` where unknown (loopback, bond and SVI are not named).
     #[serde(default)]
     pub interfaces: Vec<Option<String>>,
-    /// The candidate is the one `nos-ribd` handed to the kernel (logical, not
-    /// read back: false for a `Connected` route, a loser, or while a kernel
-    /// write is pending retry).
+    /// The candidate's route is in the kernel: the winner, and the driver's
+    /// record of what it installed holds it with these next hops (false for a
+    /// `Connected` route, a loser, a down link's prefix, or a route the driver
+    /// skipped, kept back or failed to install; during a full apply the
+    /// previous pass shows). Not read back from the kernel.
     #[serde(default)]
     pub installed: bool,
     /// The route's tag (a static route's `tag`); `None` where the source has none.

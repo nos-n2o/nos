@@ -7614,7 +7614,7 @@
             "type": "array"
           },
           "installed": {
-            "description": "The candidate is the one `nos-ribd` handed to the kernel (logical, not\nread back: false for a `Connected` route, a loser, or while a kernel\nwrite is pending retry).",
+            "description": "The candidate's route is in the kernel: the winner, and the driver's\nrecord of what it installed holds it with these next hops (false for a\n`Connected` route, a loser, a down link's prefix, or a route the driver\nskipped, kept back or failed to install; during a full apply the\nprevious pass shows). Not read back from the kernel.",
             "type": "boolean"
           },
           "interfaces": {

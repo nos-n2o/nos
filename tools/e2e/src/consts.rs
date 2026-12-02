@@ -580,6 +580,9 @@ pub const BFD_PREFIX_F: &str = "198.18.232.0/24";
 /// `bgp-graceful-restart`: a static router-b redistributes, so router-a's
 /// `nos-ribd` holds a BGP route when its `nos-bgpd` restarts.
 pub const GR_B_PREFIX: &str = "198.18.211.0/24";
+/// `ribd-crash-hold` (#1894), `vrf-unknown`: a static router-a holds via
+/// `REDISTRIBUTE_GATEWAY`, so its kernel table has a NOS route of its own.
+pub const HOLD_STATIC: &str = "198.18.212.0/24";
 /// `vpn-export-chunked`/`evpn-l3-chunked`: static /32s per static routing
 /// instance. One instance is one list, a list must fit one REST `PUT`, and a
 /// route is about 140 B of JSON with its default members (#1747).
@@ -873,6 +876,8 @@ pub const ILM_SWAP: u32 = 16001;
 pub const ILM_SWAP_OUT: u32 = 16002;
 pub const ILM_PHP: u32 = 16003;
 pub const ILM_LOCAL: u32 = 16004;
+/// `mpls-ilm` (#1897): a predecessor's ILM entry no owner pushes again.
+pub const ILM_STALE: u32 = 16005;
 
 /// `ospf-sr` (#1383): each router's loopback (the Prefix-SID prefix) and SID
 /// index; labels are the default SRGB base 16000 + index. Prefixes no other

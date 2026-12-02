@@ -4,6 +4,7 @@
 //! #228). `LinuxRibDriver` sends what these build; kept out of `linux.rs` so
 //! it counts toward `COVERAGE_MIN`.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -176,6 +177,40 @@ pub fn ilm_of(route: &RouteMessage) -> Option<(u32, Vec<u32>)> {
     Some((label, oifs))
 }
 
+/// Which present ILM labels go (#1897): each one not wanted, unless the
+/// startup hold is on (`keep_stale`) and this process never installed it
+/// (not in `shadow`: a predecessor's, kept until its owner pushed again).
+/// Returns the labels to remove and how many are held.
+pub fn ilm_removals<V>(
+    present: &BTreeSet<u32>,
+    want: &BTreeMap<u32, V>,
+    shadow: &BTreeMap<u32, V>,
+    keep_stale: bool,
+) -> (Vec<u32>, usize) {
+    let mut held = 0;
+    let remove = present
+        .iter()
+        .filter(|l| !want.contains_key(l))
+        .filter(|l| {
+            let go = !keep_stale || shadow.contains_key(l);
+            held += usize::from(!go);
+            go
+        })
+        .copied()
+        .collect();
+    (remove, held)
+}
+
+/// `pop_route_of` for `sync_mpls`'s VPN pop routes only (#1897): an ILM
+/// entry (`ILM_PROTOCOL`, also a `dev <vrf>` pop for a local SID) is
+/// `sync_ilm`'s, never a stale VPN label.
+pub fn vpn_pop_of(route: &RouteMessage) -> Option<(u32, Option<u32>)> {
+    if route.header.protocol == ILM_PROTOCOL {
+        return None;
+    }
+    pop_route_of(route)
+}
+
 /// `(label, oif)` of a dumped `AF_MPLS` route.
 pub fn pop_route_of(route: &RouteMessage) -> Option<(u32, Option<u32>)> {
     let label = route.attributes.iter().find_map(|a| match a {
@@ -337,6 +372,43 @@ mod tests {
             (100, false, 200, true)
         );
         assert_eq!((s[1].ttl, s[1].traffic_class), (0, 0));
+    }
+
+    /// #1897: the hold keeps a predecessor's label and counts it, removes an
+    /// own withdrawn one; off, both go; a wanted label always stays.
+    #[test]
+    fn ilm_removals_follow_the_startup_hold() {
+        let present = BTreeSet::from([16001, 16004, 16005]);
+        let want = BTreeMap::from([(16001, 0u8)]);
+        let shadow = BTreeMap::from([(16001, 0u8), (16004, 0)]);
+        assert_eq!(
+            ilm_removals(&present, &want, &shadow, true),
+            (vec![16004], 1)
+        );
+        assert_eq!(
+            ilm_removals(&present, &want, &shadow, false),
+            (vec![16004, 16005], 0)
+        );
+        assert_eq!(
+            ilm_removals(&present, &want, &BTreeMap::new(), true),
+            (vec![], 2)
+        );
+    }
+
+    /// #1897: `sync_mpls` ignores an ILM local pop (`dev <vrf>`) and still
+    /// finds a stale VPN pop route.
+    #[test]
+    fn vpn_pops_skip_ilm_entries() {
+        let local = ilm_route_msg(
+            &IlmRoute {
+                label: 16004,
+                hops: Vec::new(),
+            },
+            7,
+        );
+        assert_eq!(pop_route_of(&local), Some((16004, Some(7))));
+        assert_eq!(vpn_pop_of(&local), None);
+        assert_eq!(vpn_pop_of(&pop_route_msg(1000, 7)), Some((1000, Some(7))));
     }
 
     #[test]
