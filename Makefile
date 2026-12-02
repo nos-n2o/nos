@@ -31,7 +31,7 @@ ifeq ($(shell rustc --version 2>/dev/null | awk '{print $$2}'),$(PIN))
 RUN :=
 else
 RUN := docker run --rm --user $(shell id -u):$(shell id -g) -v $(CURDIR):/src -w /src \
-	-e RUSTFLAGS -e MIRIFLAGS -e UPDATE_OPENAPI_SNAPSHOT -e CARGO_TERM_COLOR \
+	-e RUSTFLAGS -e MIRIFLAGS -e UPDATE_OPENAPI_SNAPSHOT -e UPDATE_YANG_SNAPSHOT -e UPDATE_DOCS_SNAPSHOT -e CARGO_TERM_COLOR \
 	-e HOME=/src/target/ci-home -e CARGO_HOME=/src/target/ci-cargo -e CARGO_TARGET_DIR=/src/target/ci \
 	$(CI_IMAGE)
 endif
