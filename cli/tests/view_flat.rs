@@ -80,7 +80,10 @@ fn acl_list_is_one_block_per_acl() {
     let two = render_detail_list(&vec![acl("EDGE", true), acl("LAB", false)], "no acls");
     assert!(two.contains("Packets") || two.contains("packets"), "{two}");
     assert!(two.contains("\n\n") && two.contains("LAB"), "{two}");
-    assert_eq!(render_detail_list(&Vec::<AclStatus>::new(), "no acls"), "no acls");
+    assert_eq!(
+        render_detail_list(&Vec::<AclStatus>::new(), "no acls"),
+        "no acls"
+    );
 }
 
 fn flow(f: &str, table: Option<&str>, unsupported: Option<&str>) -> FlowspecRuleStatus {
