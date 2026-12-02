@@ -525,12 +525,26 @@ impl Engine {
         }
     }
 
+    /// `port_id` is the port's own Port Identifier; for `Backup`/`Alternate`
+    /// the line also names the designated bridge and port whose info caused
+    /// it, so a looped own BPDU (own bridge id and port id) is told from a
+    /// peer's (#1923).
     fn log_role(&self, port: usize, role: Role) {
         let name = &self.ports[port].name;
+        let p = &self.bridge.ports[port];
+        let port_id = format!("{:04x}", p.port_id.to_u16());
+        let (db, dp) = match role {
+            Role::Backup | Role::Alternate => (
+                identity::show_ext(&p.port_priority.designated_bridge),
+                format!("{:04x}", p.port_priority.designated_port.to_u16()),
+            ),
+            _ => (String::new(), String::new()),
+        };
+        let (db, dp) = (db.as_str(), dp.as_str());
         if let Some(d) = &self.domain {
-            info!(domain = %d, port = %name, role = ?role, "{}", events::PVST_PORT_ROLE_CHANGED);
+            info!(domain = %d, port = %name, role = ?role, port_id = %port_id, designated_bridge = %db, designated_port = %dp, "{}", events::PVST_PORT_ROLE_CHANGED);
         } else {
-            info!(port = %name, role = ?role, "{}", events::PORT_ROLE_CHANGED);
+            info!(port = %name, role = ?role, port_id = %port_id, designated_bridge = %db, designated_port = %dp, "{}", events::PORT_ROLE_CHANGED);
         }
     }
 
@@ -1199,6 +1213,47 @@ mod tests {
             ext: 0,
             domain: None,
             pvst: None,
+        }
+    }
+
+    /// #1923 case A: whatever the edit sequence, live ports never share a
+    /// Port Identifier number.
+    #[test]
+    fn live_port_numbers_stay_pairwise_distinct_across_edits() {
+        let base = plan();
+        let with = |names: &[&str], prio: u16| {
+            let mut p = base.clone();
+            p.priority = prio;
+            p.ports = names
+                .iter()
+                .map(|n| PortCfg {
+                    name: (*n).into(),
+                    ..base.ports[0].clone()
+                })
+                .collect();
+            p
+        };
+        let (mut e, _) = Engine::new(&with(&["a", "b"], 32768), [2, 0, 0, 0, 0, 1]).unwrap();
+        let steps: [(&[&str], u16); 8] = [
+            (&["a", "b", "c"], 32768),
+            (&["a", "c"], 32768),
+            (&["a", "c", "b"], 32768),
+            (&["d", "e"], 32768),
+            (&["d", "e", "a"], 4096),
+            (&["e", "a"], 4096),
+            (&["f", "e", "a", "d"], 8192),
+            (&[], 8192),
+        ];
+        for (names, prio) in steps {
+            e.apply_plan(&with(names, prio)).unwrap();
+            let n = e.numbers();
+            assert_eq!(n.len(), names.len());
+            let set: std::collections::HashSet<_> = n.values().collect();
+            assert_eq!(
+                set.len(),
+                n.len(),
+                "duplicate numbers after {names:?}: {n:?}"
+            );
         }
     }
 
