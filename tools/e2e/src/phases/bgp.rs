@@ -10933,7 +10933,10 @@ fn chunked_prefix(t: usize, i: u32) -> nos_proto::IpNet {
 /// Polls `GET /v1/bgp/summary` until some peer's accepted EVPN prefixes
 /// (`accepted_prefixes.evpn`) reach `want`.
 async fn wait_evpn_accepted(r: &Router, want: usize, secs: u64) -> anyhow::Result<()> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(secs);
+    let start = tokio::time::Instant::now();
+    let deadline = start + Duration::from_secs(secs);
+    // #1892: the accepted count every 30 s shows the rate of a slow burst.
+    let mut next_log = start + Duration::from_secs(30);
     loop {
         let body = r
             .rest_expect(Method::GET, "/v1/bgp/summary", None, 200)
@@ -10956,8 +10959,17 @@ async fn wait_evpn_accepted(r: &Router, want: usize, secs: u64) -> anyhow::Resul
         if usize::try_from(best)? >= want {
             return Ok(());
         }
-        if tokio::time::Instant::now() >= deadline {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
             bail!("{}: only {best} of {want} evpn prefixes accepted", r.name());
+        }
+        if now >= next_log {
+            log(format!(
+                "{}: {best} of {want} evpn prefixes accepted after {}s",
+                r.name(),
+                (now - start).as_secs()
+            ));
+            next_log += Duration::from_secs(30);
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
