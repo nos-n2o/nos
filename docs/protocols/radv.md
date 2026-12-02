@@ -84,3 +84,8 @@ The fields and ranges are in the [schema reference](../schema-reference.md) (`ra
 - Unicast replies to a solicitation: the reply always goes to all nodes.
 
 Internals: [radv internals](../internals/radv.md).
+
+## Troubleshooting
+
+- First commands for a IPv6 router advertisement problem, and how to read the daemon's log: [Operations runbook](../operations.md#symptoms-and-first-commands).
+- A daemon that restarts in a loop: [Operations runbook](../operations.md#a-daemon-restarts-in-a-loop).

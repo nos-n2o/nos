@@ -317,3 +317,8 @@ Every REST path starts with `/v1/transactions/{tx}/`. The relative CLI forms are
 `tx-interval`, `tx-hold`, `management-address` and `system-description` are system-wide: they are typed the same way from anywhere in configuration mode.
 
 Implementation notes for developers are in [`docs/internals/lldp.md`](../internals/lldp.md).
+
+## Troubleshooting
+
+- First commands for a LLDP problem, and how to read the daemon's log: [Operations runbook](../operations.md#symptoms-and-first-commands).
+- A daemon that restarts in a loop: [Operations runbook](../operations.md#a-daemon-restarts-in-a-loop).
