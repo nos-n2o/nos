@@ -13,6 +13,7 @@ fn mac_route(mac: u8) -> nos_proto::EvpnRoute {
         esi: [0; 10],
         l3_vni: None,
         mcast: None,
+        flood_vtep: None,
     }
 }
 
@@ -211,6 +212,7 @@ fn local_ethernet_segment_route_is_originated_and_received_ones_reach_fdbd() {
         esi,
         l3_vni: None,
         mcast: None,
+        flood_vtep: None,
     };
     rib.apply_evpn_local("bd1", nos_proto::EvpnUpdate::Add(route));
     let updates = recv_all(&mut rx);
@@ -269,6 +271,7 @@ fn ethernet_ad_routes_are_originated_per_es_and_per_evi_and_received_ones_keep_t
         esi,
         l3_vni: None,
         mcast: None,
+        flood_vtep: None,
     };
     rib.apply_evpn_local("bd1", nos_proto::EvpnUpdate::Add(ad(AD_TAG_ES, 0)));
     rib.apply_evpn_local("bd1", nos_proto::EvpnUpdate::Add(ad(0, 10_100)));
@@ -347,6 +350,7 @@ fn type5(prefix: &str) -> nos_proto::EvpnRoute {
         esi: [0; 10],
         l3_vni: None,
         mcast: None,
+        flood_vtep: None,
     }
 }
 
@@ -911,7 +915,7 @@ fn evpn_import_policy_bypasses_types_7_and_8() {
     let route = |nlri| EvpnRoute {
         nlri,
         next_hop: addr("192.0.2.1"),
-        pmsi_vni: None,
+        pmsi: None,
         extended_communities: vec![],
         communities: vec![],
         local_pref: 100,
@@ -932,4 +936,48 @@ fn evpn_import_policy_bypasses_types_7_and_8() {
         65001,
         false
     ));
+}
+
+/// RFC 7432 §11.2 (#626): a Type-3's flood endpoint is its ingress-replication
+/// PMSI tunnel identifier, not the Originating Router IP; no PMSI (or a non-IR
+/// one, which decodes to none) and PMSI VNI 0 leave `flood_vtep` empty.
+#[test]
+fn imet_flood_endpoint_comes_from_the_pmsi() {
+    let imet = |origin: &str| EvpnNlri::InclusiveMulticast {
+        rd: [0, 0, 0xfd, 0xe8, 0, 0, 0, 1],
+        tag: 0,
+        origin: addr(origin),
+    };
+    let mut rib = new_rib(65000);
+    let _rx = register_peer(&mut rib, addr("10.0.0.1"), false, addr("10.0.0.254"));
+    for (origin, pmsi, vni, want) in [
+        (
+            "192.0.2.1",
+            Some((10100, "198.51.100.5")),
+            10100,
+            Some("198.51.100.5"),
+        ),
+        ("192.0.2.2", Some((0, "198.51.100.6")), 0, None),
+        ("192.0.2.3", None, 0, None),
+    ] {
+        let mut u = evpn_reach(vec![imet(origin)], vec![65001]);
+        u.attributes.as_mut().unwrap().pmsi = pmsi.map(|(vni, ip)| message::Pmsi {
+            vni,
+            tunnel_ip: addr(ip),
+        });
+        rib.handle_update(
+            addr("10.0.0.1"),
+            false,
+            v4("10.0.0.1"),
+            &u,
+            &deny_all_policy(),
+        );
+        let snap = rib.evpn_push_snapshot();
+        let got = snap
+            .values()
+            .find(|r| matches!(&r.key, nos_proto::EvpnKey::Imet { origin: o, .. } if *o == addr(origin)))
+            .unwrap();
+        assert_eq!(got.vni, vni, "{origin}");
+        assert_eq!(got.flood_vtep, want.map(addr), "{origin}");
+    }
 }

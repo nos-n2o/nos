@@ -2872,6 +2872,13 @@
             "format": "int32",
             "minimum": 0,
             "type": "integer"
+          },
+          "tunnel_endpoint": {
+            "description": "A Type-3's PMSI tunnel endpoint (RFC 7432 §11.2): where BUM traffic\nis flooded. `None` on other types and on a Type-3 without an\ningress-replication PMSI.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [

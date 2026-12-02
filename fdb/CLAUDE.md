@@ -18,14 +18,14 @@ Config is a `BroadcastDomain` (`vni`, `rd`, route targets, `vtep_source`, `redis
 - A forward-facing FDB entry must be **deleted before it changes form** (nexthop group vs plain): the kernel keeps the old form on `replace`.
 - Nexthops are hand-encoded netlink (`nos-nexthop`, tests pin the bytes); tc goes through `nos-tc` (`tc/CLAUDE.md`: VXLAN ingress 1-4, segment-port egress 1-2 are ours).
 - With the underlay in a VRF, receiving VXLAN needs `net.ipv4.udp_l3mdev_accept=1`; the e2e helper sets it, nos cannot.
-- `local_mac_ages` (`NDA_CACHEINFO` `used`, USER_HZ ticks) is read per `GetMacs`, never stored: `refresh_local` must not see a ticking age (#1463).
+- `local_mac_ages` (`NDA_CACHEINFO`) is read per `GetMacs`, never stored (#1463).
 - Loop guards: `local_macs` skips `extern_learn` entries, the VXLAN port, inactive segment pins.
 
 ## IPC
 
 - `--listen-socket` `/run/nos/fdb-<domain>.sock`; `allowed`: `PushEvpnRoutes` is `bgpd`'s, `GetMacs` is `user`/`restd`. `server::handle_connection` stages `EvpnUpdate::FullPart`s per connection and applies the assembled `Full` once (#720). The other direction, `bgp_client.rs`'s `RedistributeMacs`, cuts a big `Full` the same way (`send`, `EvpnUpdate::split_with`, #725).
 - `bgp_client.rs` originates this domain's Type-3, Type-2 (MAC and MAC+IP) into `ServiceRef::BgpInstance(mac_redistribute)`, `Full` on every (re)connect.
-- **Route-Target filtering is fdbd's** (`fdb::desired`): `nos-bgpd` pushes every received EVPN route.
+- **Route-Target filtering is fdbd's** (`fdb::desired`): `nos-bgpd` pushes every received EVPN route. A Type-3 floods to `flood_vtep` (PMSI endpoint), none = ignored (#626).
 - Symmetric IRB (#188): `Ready.irb` from `RibRequest::GetEvpnIrb`.
 - Type-5, the L3 VNI and the Router's MAC are `nos-ribd`'s (`docs/internals/rib.md` "EVPN IP-VRF"); MAC mobility is resolved in `nos-bgpd`.
 

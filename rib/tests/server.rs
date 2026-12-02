@@ -1049,6 +1049,7 @@ fn evpn_routes(n: u8) -> Vec<nos_proto::EvpnRoute> {
             esi: [0; 10],
             l3_vni: None,
             mcast: None,
+            flood_vtep: None,
         })
         .collect()
 }

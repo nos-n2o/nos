@@ -2826,6 +2826,7 @@ async fn bgp_evpn_and_flowspec_are_paged_per_instance_with_an_opaque_cursor() {
                 extended_communities: vec![limit.to_string()],
                 local_pref: 0,
                 communities: vec![0xFFFF_0000],
+                tunnel_endpoint: None,
             }],
             next: after.is_none().then(|| EvpnRouteCursor {
                 peer,

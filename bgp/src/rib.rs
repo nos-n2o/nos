@@ -476,8 +476,9 @@ pub struct EvpnRoute {
     /// labels and ESI live here.
     pub nlri: EvpnNlri,
     pub next_hop: IpAddr,
-    /// The VNI of a Type-3 route's PMSI Tunnel attribute, when it had one.
-    pub pmsi_vni: Option<u32>,
+    /// A Type-3 route's ingress-replication PMSI Tunnel attribute (VNI and
+    /// tunnel endpoint), when it had one; other tunnel types decode to `None`.
+    pub pmsi: Option<crate::message::Pmsi>,
     /// Raw 8-byte extended communities (Route Targets, Encapsulation, MAC
     /// Mobility, ...), exactly as received.
     pub extended_communities: Vec<u64>,

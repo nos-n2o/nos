@@ -54,6 +54,7 @@ async fn evpn_routes_are_walked_page_by_page() {
             extended_communities: vec![],
             local_pref: 100,
             communities: vec![],
+            tunnel_endpoint: None,
         };
         match after {
             None => BgpEvent::EvpnRoutesPage {

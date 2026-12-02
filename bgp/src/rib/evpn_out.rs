@@ -609,7 +609,7 @@ impl BgpRib {
                         origin: *origin,
                         tag: *tag,
                     },
-                    route.pmsi_vni.unwrap_or(0),
+                    route.pmsi.map_or(0, |p| p.vni),
                     [0; 10],
                 ),
                 EvpnNlri::EthernetSegment { rd, esi, origin } => (
@@ -675,6 +675,12 @@ impl BgpRib {
                 _ => None,
             };
             let mcast = mcast_attrs(nlri);
+            // RFC 7432 §11.2: the flood destination is the PMSI's tunnel
+            // endpoint, and a Type-3 with PMSI VNI 0 is unusable (#626).
+            let flood_vtep = match (nlri, route.pmsi) {
+                (EvpnNlri::InclusiveMulticast { .. }, Some(p)) if p.vni != 0 => Some(p.tunnel_ip),
+                _ => None,
+            };
             out.insert(
                 key.clone(),
                 WireRoute {
@@ -685,6 +691,7 @@ impl BgpRib {
                     esi,
                     l3_vni,
                     mcast,
+                    flood_vtep,
                 },
             );
         }
@@ -710,6 +717,7 @@ mod tests {
             esi: [0; 10],
             l3_vni,
             mcast: None,
+            flood_vtep: None,
         }
     }
 

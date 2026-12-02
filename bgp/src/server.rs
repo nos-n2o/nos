@@ -387,6 +387,7 @@ mod staging_tests {
             esi: nos_proto::fdb::Esi::default(),
             l3_vni: None,
             mcast: None,
+            flood_vtep: None,
         }
     }
 
