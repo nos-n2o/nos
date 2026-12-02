@@ -292,6 +292,7 @@ pub fn originated<S: BuildHasher>(
             esi: [0; 10],
             l3_vni: None,
             mcast: None,
+            flood_vtep: None,
         })
         .collect()
 }
@@ -327,6 +328,7 @@ mod tests {
             esi: [0; 10],
             l3_vni: None,
             mcast: None,
+            flood_vtep: None,
         };
         (key, r)
     }
@@ -390,6 +392,7 @@ mod tests {
                 esi: [0; 10],
                 l3_vni,
                 mcast: None,
+                flood_vtep: None,
             };
             (key, r)
         };
@@ -551,6 +554,7 @@ mod tests {
             esi: [0; 10],
             l3_vni: Some(5000),
             mcast: None,
+            flood_vtep: None,
         };
         let (p, ch, _) = add(&mut rib, &r).unwrap();
         assert_eq!(p, "10.72.0.20/32".parse::<IpNet>().unwrap());

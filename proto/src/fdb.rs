@@ -146,9 +146,8 @@ pub struct EvpnRoute {
     /// Route identity.
     pub key: EvpnKey,
     /// The VXLAN VNI. Always set on a Type-2; on a received Type-3 it is the
-    /// PMSI Tunnel attribute's label (RFC 6514 §5, ingress replication), or 0
-    /// when the route carried no PMSI — `nos-fdbd` then matches the domain by
-    /// Route Target alone.
+    /// PMSI Tunnel attribute's label (RFC 8365 §5.1.3), or 0 when the route
+    /// carried no usable PMSI (`nos-fdbd` then ignores it, #626).
     pub vni: u32,
     /// The remote VTEP (BGP next-hop).
     pub next_hop: IpAddr,
@@ -167,6 +166,13 @@ pub struct EvpnRoute {
     /// other type. Appended: `#[serde(default)]`.
     #[serde(default)]
     pub mcast: Option<McastAttrs>,
+    /// The BUM flood destination of a received Type-3: the Tunnel Identifier
+    /// of its ingress-replication PMSI Tunnel attribute (RFC 7432 §11.2),
+    /// not the Originating Router's IP. `None` on every other route, and on
+    /// a Type-3 without an ingress-replication PMSI or with PMSI VNI 0.
+    /// Appended: `#[serde(default)]`.
+    #[serde(default)]
+    pub flood_vtep: Option<IpAddr>,
 }
 
 /// A persistent, long-lived push in either direction (`nos-fdbd` ->
@@ -502,6 +508,7 @@ mod tests {
             esi: Esi::default(),
             l3_vni: None,
             mcast: None,
+            flood_vtep: None,
         }
     }
 

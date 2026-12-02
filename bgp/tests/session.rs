@@ -961,6 +961,7 @@ async fn bmp_dump_covers_evpn_and_its_end_of_rib() {
                 esi: [0; 10],
                 l3_vni: None,
                 mcast: None,
+                flood_vtep: None,
             }]),
         )
         .await;

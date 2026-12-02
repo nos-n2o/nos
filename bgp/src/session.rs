@@ -999,6 +999,7 @@ impl SessionManager {
                         .collect(),
                     local_pref: route.local_pref,
                     communities: route.communities.clone(),
+                    tunnel_endpoint: route.pmsi.map(|p| p.tunnel_ip),
                 })
             },
             nos_proto::page::wire_len,

@@ -438,6 +438,7 @@ fn local_route(key: nos_proto::EvpnKey, rt: u64) -> nos_proto::EvpnRoute {
         esi: [0; 10],
         l3_vni: None,
         mcast: None,
+        flood_vtep: None,
     }
 }
 

@@ -374,6 +374,12 @@ pub struct EvpnRouteSummary {
     pub local_pref: u32,
     /// Standard communities, packed `high << 16 | low`.
     pub communities: Vec<u32>,
+    /// A Type-3's PMSI tunnel endpoint (RFC 7432 §11.2): where BUM traffic
+    /// is flooded. `None` on other types and on a Type-3 without an
+    /// ingress-replication PMSI.
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    #[serde(default)]
+    pub tunnel_endpoint: Option<IpAddr>,
 }
 
 /// IANA well-known community names (RFC 1997, 3765, 7611, 7999, 8326), the

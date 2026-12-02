@@ -14,8 +14,8 @@ use tokio_util::codec::Encoder;
 use super::{frame, PeerUpInfo, Scope};
 use crate::evpn::EvpnNlri;
 use crate::message::{
-    BgpCodec, BgpMessage, MpReachNlri, MpUnreachNlri, PathAttributes, Pmsi, UpdateMessage,
-    AFI_IPV4, AFI_IPV6, AFI_L2VPN, SAFI_EVPN, SAFI_VPN,
+    BgpCodec, BgpMessage, MpReachNlri, MpUnreachNlri, PathAttributes, UpdateMessage, AFI_IPV4,
+    AFI_IPV6, AFI_L2VPN, SAFI_EVPN, SAFI_VPN,
 };
 use crate::rib::{EvpnRoute, FlowspecKey, FlowspecRoute, RibRoute, VpnCopy, VpnFlowCopy, VpnRoute};
 use crate::vpn::VpnNlri;
@@ -95,13 +95,9 @@ fn unreach(afi: u16, safi: u8) -> MpUnreachNlri {
 /// The UPDATE announcing a stored EVPN route. The store keeps neither
 /// `ORIGIN` nor `AS_PATH`, so the PDU says IGP and an empty path.
 pub fn evpn_to_update(r: &EvpnRoute) -> UpdateMessage {
-    let pmsi = match (&r.nlri, r.pmsi_vni) {
-        (EvpnNlri::InclusiveMulticast { origin, .. }, Some(vni)) => Some(Pmsi {
-            vni,
-            tunnel_ip: *origin,
-        }),
-        _ => None,
-    };
+    let pmsi = r
+        .pmsi
+        .filter(|_| matches!(r.nlri, EvpnNlri::InclusiveMulticast { .. }));
     let mut mp = reach(AFI_L2VPN, SAFI_EVPN, r.next_hop);
     mp.evpn = vec![r.nlri.clone()];
     UpdateMessage {
@@ -401,7 +397,7 @@ pub fn end_of_rib(scope: &Scope, p: &PeerUpInfo, post: bool, afi: u16, safi: u8)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::message::Origin;
+    use crate::message::{Origin, Pmsi};
     use std::sync::Arc;
     use tokio_util::codec::Decoder;
 
@@ -643,7 +639,7 @@ mod tests {
         let m = EvpnRoute {
             nlri: mac(1),
             next_hop: "192.0.2.9".parse().unwrap(),
-            pmsi_vni: None,
+            pmsi: None,
             extended_communities: vec![0x0002_fde8_0000_2710],
             communities: vec![0x0001_0002],
             local_pref: 0,
@@ -667,7 +663,10 @@ mod tests {
                 tag: 0,
                 origin,
             },
-            pmsi_vni: Some(10_100),
+            pmsi: Some(Pmsi {
+                vni: 10_100,
+                tunnel_ip: origin,
+            }),
             ..m
         };
         let a = back(&evpn_to_update(&imet)).attributes.unwrap();

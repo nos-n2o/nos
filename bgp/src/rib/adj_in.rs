@@ -133,7 +133,7 @@ pub(super) fn learn_evpn(
         let route = EvpnRoute {
             nlri: nlri.clone(),
             next_hop: mp.next_hop,
-            pmsi_vni: pmsi.map(|p| p.vni),
+            pmsi,
             extended_communities: extended_communities.to_vec(),
             communities: communities.clone(),
             local_pref,
