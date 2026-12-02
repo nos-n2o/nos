@@ -271,7 +271,7 @@ pub struct RoutingTableEvpn {
 /// families of `bgp_instance` (the underlay instance, never the table's
 /// own), plus an optional static MPLS label. Unset (all default) means the
 /// table is not a VPN; any field requires the others, see `valid_table_vpn`.
-/// No daemon consumes it yet (later sub-issues of #573).
+/// `nos-ribd` resolves the export side, `nos-bgpd` the import side.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Cli, Default)]

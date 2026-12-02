@@ -38,7 +38,7 @@ pub struct SwitchingProfileMember {
     pub tag: VlanTag,
 
     /// Spanning-tree port cost for the ports using this membership; `None`:
-    /// the profile's or automatic. Inert until `nos-stpd`.
+    /// the profile's or automatic.
     #[serde(default)]
     #[garde(inner(range(min = 1, max = 200_000_000)))]
     #[cli(topic = SwitchingProfileMemberStpCost, words = "stp-cost")]

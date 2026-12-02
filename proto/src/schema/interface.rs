@@ -199,8 +199,7 @@ pub struct Subinterface {
     #[cli(topic = InterfaceBfdUnsolicited, words = "bfd-unsolicited")]
     pub bfd_unsolicited: Option<String>,
 
-    /// Names a `RaProfile` for IPv6 Router Advertisements on this link. Inert
-    /// until `nos-radvd`.
+    /// Names a `RaProfile` for IPv6 Router Advertisements on this link.
     #[serde(default)]
     #[garde(custom(|p: &Option<String>, ctx: &Config| ra_profile_reference_valid(p.as_ref(), ctx)))]
     #[cli(topic = InterfaceRaProfile, words = "ra-profile")]
@@ -411,15 +410,14 @@ pub struct Interface {
     #[cli(topic = InterfacePortAggregate)]
     pub port_aggregate: Option<String>,
 
-    /// Names an `StpPortProfile` for this link as a spanning-tree port. Inert
-    /// until `nos-stpd`; refused on a bond member (the STP port is the bond).
+    /// Names an `StpPortProfile` for this link as a spanning-tree port.
+    /// Refused on a bond member (the STP port is the bond).
     #[serde(default)]
     #[garde(custom(|p: &Option<String>, ctx: &Config| stp_port_profile_reference_valid(p.as_ref(), ctx)))]
     #[cli(topic = InterfaceStpPortProfile, words = "stp-port-profile")]
     pub stp_port_profile: Option<String>,
 
-    /// Names a `RaProfile` for IPv6 Router Advertisements on this link. Inert
-    /// until `nos-radvd`.
+    /// Names a `RaProfile` for IPv6 Router Advertisements on this link.
     #[serde(default)]
     #[garde(custom(|p: &Option<String>, ctx: &Config| ra_profile_reference_valid(p.as_ref(), ctx)))]
     #[cli(topic = InterfaceRaProfile, words = "ra-profile")]
@@ -457,7 +455,7 @@ pub struct Interface {
 
     /// The 802.1AX-2014 `Link_Number` naming this link in its aggregate's
     /// conversation map, 1-65535 and unique among the aggregate's members;
-    /// `None` = nos-lacpd picks one. Accepted and shown; nothing reads it yet.
+    /// `None` = nos-lacpd picks one.
     #[serde(default)]
     #[garde(skip)]
     #[cli(topic = InterfaceLacpLinkNumber)]
@@ -539,7 +537,7 @@ pub struct Interface {
     pub subinterfaces: Vec<Subinterface>,
 
     /// Names an `LldpMedProfile` whose LLDP-MED settings this link advertises
-    /// (TIA-1057). Physical interfaces only. Inert until `nos-lldpd` reads it.
+    /// (TIA-1057). Physical interfaces only.
     #[serde(default)]
     #[garde(custom(|p: &Option<String>, ctx: &Config| lldp_med_profile_reference_valid(p.as_ref(), ctx)))]
     #[cli(topic = InterfaceLldpMedProfile, words = "lldp-med-profile")]

@@ -84,7 +84,6 @@ pub struct Ospfv3Profile {
     pub auth: Option<Vec<OspfCryptoKey>>,
 
     /// Name of a `BfdProfile` to run BFD with; `None` runs no BFD.
-    /// Inert until `nos-bfdd` exists.
     #[serde(default)]
     #[garde(custom(|b: &Option<String>, ctx: &Config| bfd_reference_valid(b.as_ref(), ctx)))]
     #[cli(topic = BfdReference)]
