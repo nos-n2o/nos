@@ -212,6 +212,10 @@ pub const EVPN_EXTRA_IP: &str = "192.0.2.11";
 /// How `nos_proto::bgp::community_name` renders RFC 8326 GRACEFUL_SHUTDOWN.
 pub const EVPN_GS_NAME: &str = "graceful-shutdown";
 pub const EVPN_PORT: &str = "evpn0";
+/// `evpn-fdb` (#626): the tunnel endpoint of GoBGP's ingress-replication PMSI,
+/// deliberately not GoBGP's own address (`IP_G`, the Originating Router IP and
+/// next hop): the flood entry must follow the PMSI.
+pub const EVPN_PMSI_ENDPOINT: &str = "10.50.0.77";
 /// `evpn-fdb`'s Type-2-with-IP checks: an ARP binding pinned on the bridge for
 /// `EVPN_LOCAL_MAC`, the domain's SVI address (`redistribute from connected`),
 /// and the address GoBGP's `macadv` carries (`macadv` in `evpn_fdb`).

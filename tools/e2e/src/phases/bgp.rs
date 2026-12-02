@@ -7882,12 +7882,60 @@ pub async fn evpn_fdb(w: &mut World) -> anyhow::Result<()> {
             rt_g,
             "encap",
             "vxlan",
+            "pmsi",
+            "ingress-repl",
+            &EVPN_VNI.to_string(),
+            EVPN_PMSI_ENDPOINT,
         ],
     )
     .await?;
+    log("the flood entry follows the PMSI tunnel endpoint, not the Originating Router IP (#626)");
     a.wait(&format!(
-        "flood entry installed domain={EVPN_DOMAIN} vtep={IP_G}"
+        "flood entry installed domain={EVPN_DOMAIN} vtep={EVPN_PMSI_ENDPOINT}"
     ))
+    .await?;
+    if a.count(&format!(
+        "flood entry installed domain={EVPN_DOMAIN} vtep={IP_G}"
+    )) != 0
+    {
+        bail!("a flood entry names the Originating Router IP instead of the PMSI endpoint");
+    }
+    let shown = a
+        .rest_expect(Method::GET, "/v1/bgp/evpn", None, 200)
+        .await?;
+    if !shown.contains(EVPN_PMSI_ENDPOINT) {
+        bail!("show bgp evpn lacks the tunnel endpoint {EVPN_PMSI_ENDPOINT}: {shown}");
+    }
+    // A Type-3 without a PMSI Tunnel attribute (another etag) is ignored.
+    let ignored = "imet ignored: no ingress-replication PMSI endpoint";
+    let ignored_base = a.count(ignored);
+    gobgp(
+        w,
+        &[
+            "global",
+            "rib",
+            "add",
+            "-a",
+            "evpn",
+            "multicast",
+            IP_G.s(),
+            "etag",
+            "1",
+            "rd",
+            rd_g,
+            "rt",
+            rt_g,
+            "encap",
+            "vxlan",
+        ],
+    )
+    .await?;
+    a.wait_new(ignored, ignored_base, 30).await?;
+    a.assert_quiet(
+        &format!("flood entry installed domain={EVPN_DOMAIN} vtep={IP_G}"),
+        0,
+        5,
+    )
     .await?;
     let macadv = |verb: &'static str, mac: &'static str, rt: &'static str| {
         let vni = EVPN_VNI.to_string();
@@ -12852,6 +12900,10 @@ pub async fn evpn_qinvni(w: &mut World) -> anyhow::Result<()> {
         v.extend(strings(&["rd", rd_g]));
         if verb == "add" {
             v.extend(strings(&["rt", EVPN_RT_IMPORT, "encap", "vxlan"]));
+            if kind == "multicast" {
+                // The flood destination is the PMSI endpoint (#626).
+                v.extend(strings(&["pmsi", "ingress-repl", &vni, IP_G.s()]));
+            }
         }
         v
     };
