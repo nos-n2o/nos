@@ -42,6 +42,7 @@ Per-protocol guides:
 - [BFD profiles](protocols/bfd.md): the `bfd-profile` section and the `bfd` reference on peer-groups, OSPF/OSPFv3 profiles and static routes
 - [EVPN/VXLAN, including multi-homing](protocols/evpn-vxlan.md)
 - [System: hostname, users, the REST API and logs](protocols/system.md)
+- [Users, roles and AAA](protocols/aaa.md): roles, login lockout, RADIUS, TACACS+, login order, accounting, external ssh users
 
 ## Conventions used in these pages
 

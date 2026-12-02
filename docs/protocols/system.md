@@ -41,7 +41,7 @@ A hostname is 1 to 253 characters: ASCII letters, digits and hyphens, not starti
 
 ## Users and passwords
 
-A local user has one of three roles: `admin` (the default, may do everything), `operator` and `read-only`. The last two see every secret as `<hidden>` and may not edit, commit or save, except to change their own password. Set one with `set user <name> role admin|operator|read-only`; the full rules are in ["Roles (#1147)" in the shell reference](../cli.md). A user logs in to the shell with a user name and password, and REST clients trade the same user name and password for a certificate (see [The REST API](../api.md#getting-a-client-certificate)).
+A local user has one of three roles: `admin` (the default, may do everything), `operator` and `read-only`. The last two see every secret as `<hidden>` and may not edit, commit or save, except to change their own password. Set one with `set user <name> role admin|operator|read-only`; the full rules, login lockout and RADIUS/TACACS+ are in [Users, roles and AAA](aaa.md). A user logs in to the shell with a user name and password, and REST clients trade the same user name and password for a certificate (see [The REST API](../api.md#getting-a-client-certificate)).
 
 A new router has one user, `admin`, with password `admin`. Replace it before the router is reachable by anyone else:
 
