@@ -13,11 +13,16 @@
 
 mod consts;
 mod docker;
+#[cfg(test)]
+mod fake_docker;
 mod hrw;
 mod lab;
 mod logd_mem;
 mod logs;
 mod modules;
+mod oom;
+#[cfg(test)]
+mod oom_tests;
 mod phases;
 mod rest;
 mod router;
@@ -91,7 +96,9 @@ async fn bounded(
 async fn run_phase(name: &str, w: &mut World, env: Option<u64>) -> anyhow::Result<()> {
     // Boxed: the future of all the phases is large.
     let phase = Box::pin(phases::run(name, w));
-    bounded(name, phase_limit(name, env), phase).await
+    let result = bounded(name, phase_limit(name, env), phase).await;
+    // Outside the phase limit; a kill fails the phase (#1886).
+    oom::verdict(result, &w.check_oom().await)
 }
 
 /// The failure log dump, given up after `DUMP_LIMIT`.
@@ -191,18 +198,23 @@ async fn run_group(w: &mut World, group: &str, n: usize, env: Option<u64>) -> an
     if let Err(e) = &result {
         bounded_dump(w.dump_docker_logs(n, &format!("{e:#}"), since)).await;
     }
+    let mut late = Vec::new();
     if std::env::var("VERIFY_E2E_KEEP").as_deref() != Ok("1") {
         w.down().await;
+        // A kill recorded while the routers were removed fails the group.
+        late = w.dock.take_oom();
     }
-    let outcomes = result?;
-    if keep {
-        let (text, err) = summarize(group, &outcomes);
-        eprint!("{text}");
-        if let Some(e) = err {
-            return Err(e);
+    let verdict = result.and_then(|outcomes| {
+        if keep {
+            let (text, err) = summarize(group, &outcomes);
+            eprint!("{text}");
+            if let Some(e) = err {
+                return Err(e);
+            }
         }
-    }
-    Ok(())
+        Ok(())
+    });
+    oom::verdict(verdict, &late)
 }
 
 async fn dispatch(cmd: &str, n: usize, env: Option<u64>) -> anyhow::Result<()> {
