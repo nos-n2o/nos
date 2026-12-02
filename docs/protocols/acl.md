@@ -45,7 +45,7 @@ router-a(edge)> commit
 
 ### Detach
 
-`delete interface eth1 acl in`, then `commit`. The filters of that direction are removed.
+`delete interface eth1 acl in`, then `commit`. The filters of that direction are removed (`acl detached interface=eth1 direction=in`).
 
 ### Do not lock yourself out
 
@@ -91,7 +91,7 @@ Rules about families and layers:
 | Where | Command |
 |---|---|
 | Interface | `set interface eth1 acl in EDGE` |
-| Subinterface (also under a port aggregate) | `set interface eth1 subinterface 100 acl in EDGE` |
+| Subinterface (also under a port aggregate) | `set interface eth1.100 acl in EDGE` |
 | Port aggregate | `set port-aggregate bond0 acl in EDGE` |
 | Trunk port with a switching profile | `set interface eth2 acl in EDGE` |
 
@@ -116,7 +116,7 @@ Rules about families and layers:
 
 ## Show and counters
 
-- `show acl` lists every ACL with its attach points, rules, counters, and a `shadowed` or `trailing` mark. `show acl EDGE` shows one.
+- `show acl` prints one block per ACL: name, default action, levels, filters, where it is attached, and per rule the packets and bytes it matched. A `shadowed` or `trailing` rule is marked. `show acl EDGE` shows one.
 - `clear acl counters` and `clear acl EDGE counters` reset them. Counters also reset on any recompile and when `nos-acld` restarts.
 - REST: `GET /v1/acl`, `GET /v1/acl/{name}`, `POST /v1/acl/counters/clear`, `POST /v1/acl/{name}/counters/clear`, `GET /v1/flowspec`.
 - A shadowed or dropped rule has no kernel filter, so its counters stay 0.
