@@ -1189,12 +1189,11 @@ impl LinuxInterfaceDriver {
                 info!(interface = %interface, sub_interface = %subname, mtu, "applied sub-interface mtu");
             }
 
-            if let TaggedMaster::Bridge(domain, _) = master {
-                self.trap_before_enslave(&subname, sub_link.header.index, Some(domain), stp)
-                    .await?;
-            }
             match master {
                 TaggedMaster::Bridge(domain, inner) => {
+                    let index = sub_link.header.index;
+                    self.trap_before_enslave(&subname, index, Some(domain), stp)
+                        .await?;
                     let bridge_ifname =
                         bridge_registry::lookup_bridge_id(&self.bridge_registry_path, domain)
                             .map(bridge_registry::bridge_ifname);

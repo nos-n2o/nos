@@ -2220,8 +2220,8 @@ impl Fdb {
                             v.iter().find(|i| match i {
                                 Installed::Mac {
                                     mac: m, vlan: None, ..
-                                } => m == mac,
-                                Installed::MacGroup { mac: m, .. } => m == mac,
+                                }
+                                | Installed::MacGroup { mac: m, .. } => m == mac,
                                 _ => false,
                             })
                         });
