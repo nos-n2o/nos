@@ -1084,6 +1084,10 @@ impl LinuxInterfaceDriver {
     /// single scan over the *union* of both kinds' tags is required —
     /// scanning each kind separately would see the other kind's live
     /// sub-link as stale and delete it.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one create/adopt/enslave/up sequence per sub-link"
+    )]
     async fn reconcile_tagged_subinterfaces(
         &self,
         interface: &str,

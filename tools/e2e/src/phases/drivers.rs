@@ -4441,6 +4441,8 @@ async fn pvst_provision(r: &Router, iface: &str, profile: &str, rapid: bool) -> 
 /// over the links themselves (SSTP plus the IEEE form). Cutting the root port
 /// of `pv-d1` moves it to the blocked link.
 pub async fn stp_pvst(w: &mut World) -> anyhow::Result<()> {
+    // Baseline of the looped-BPDU symptom (#1908): none may appear below.
+    const BACKUP: &str = "pvst port role changed domain=pv-d. port=.* role=Backup";
     const IN_PLACE: &str = "spanning tree plan updated in place";
     const REBUILT: &str = "spanning tree plan applied";
     let (a, b) = (w.a()?, w.b()?);
@@ -4464,8 +4466,6 @@ pub async fn stp_pvst(w: &mut World) -> anyhow::Result<()> {
                 .await?;
         }
     }
-    // Baseline of the looped-BPDU symptom (#1908): none may appear below.
-    const BACKUP: &str = "pvst port role changed domain=pv-d. port=.* role=Backup";
     let backup = [a.count(BACKUP), b.count(BACKUP)];
     for r in routers {
         pvst_provision(r, "eth2", "pvst-sp2", false).await?;
