@@ -1080,3 +1080,78 @@ fn dot1ad_vlan_id_reads_back() {
     assert!(shown.contains("vlan_id 10"), "{shown}");
     assert!(shown.contains("802.1ad"), "{shown}");
 }
+
+/// The filters `nos-fdbd` puts on a VXLAN device's ingress and egress (#1753):
+/// all IGMP (`ip_proto 2`) and MLD queries (`ip_proto 58`, `ICMPv6` type 130)
+/// are dropped, each at its own priority (one protocol per priority). Reads
+/// back through `tc`; a replace of the same handle swaps in place.
+#[test]
+#[ignore = "talks to the kernel; needs CAP_NET_ADMIN"]
+fn igmp_and_mld_query_drops_read_back() {
+    let (_, b) = pair("q0", "q1", 40);
+    for _ in 0..2 {
+        for (hook, prio, proto, keys) in [
+            (Hook::Ingress, 1, Protocol::Ip, query_keys(true)),
+            (Hook::Ingress, 2, Protocol::Ipv6, query_keys(false)),
+            (Hook::Egress, 1, Protocol::Ip, query_keys(true)),
+            (Hook::Egress, 2, Protocol::Ipv6, query_keys(false)),
+        ] {
+            send(
+                &Request::AddFilter(Filter {
+                    ifindex: b,
+                    hook,
+                    chain: 0,
+                    prio,
+                    protocol: proto,
+                    handle: 1,
+                    kind: Kind::Flower(keys),
+                    actions: gact(Verdict::Shot),
+                    replace: true,
+                }),
+                &[],
+            )
+            .unwrap();
+        }
+    }
+    for name in ["ingress", "egress"] {
+        let shown = show("q1", name);
+        println!("QUERY_DROPS {name} {shown}");
+        assert!(shown.contains("ip_proto 0x02"), "{shown}");
+        assert!(shown.contains("ip_proto icmpv6"), "{shown}");
+        assert!(shown.contains("icmp_type 130"), "{shown}");
+        assert_eq!(shown.matches("drop").count(), 2, "{shown}");
+    }
+    // Deleting a priority takes the protocol it was added with.
+    for (hook, name) in [(Hook::Ingress, "ingress"), (Hook::Egress, "egress")] {
+        for (prio, proto) in [(1, Protocol::Ip), (2, Protocol::Ipv6)] {
+            send(
+                &Request::DelFilter {
+                    ifindex: b,
+                    hook,
+                    chain: 0,
+                    prio,
+                    protocol: proto,
+                    handle: 0,
+                },
+                &[],
+            )
+            .unwrap();
+        }
+        assert!(!show("q1", name).contains("flower"), "{name}: left over");
+    }
+}
+
+fn query_keys(igmp: bool) -> FlowerKeys {
+    if igmp {
+        FlowerKeys {
+            ip_proto: Some(2),
+            ..FlowerKeys::default()
+        }
+    } else {
+        FlowerKeys {
+            ip_proto: Some(58),
+            icmp_type: Some(130),
+            ..FlowerKeys::default()
+        }
+    }
+}

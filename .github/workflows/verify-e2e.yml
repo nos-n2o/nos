@@ -126,6 +126,8 @@ jobs:
     needs: [plan, build-image, build-harness]
     name: "verify (${{ matrix.group }} #${{ matrix.run }})"
     runs-on: ubuntu-latest
+    # Ends a hang the harness cannot interrupt, e.g. a blocking call (#1753).
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
@@ -177,7 +179,8 @@ jobs:
           path: e2e-result/
           if-no-files-found: ignore
       - name: Container state and logs
-        if: failure()
+        # `cancelled()`: a job over its time limit.
+        if: failure() || cancelled()
         run: |
           docker ps -a
           docker logs router-a 2>&1 | tail -200 || true

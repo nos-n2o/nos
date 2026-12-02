@@ -198,15 +198,45 @@ fn truncate(line: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use std::io::Write;
     use std::path::Path;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    /// A child forked by another test while this process holds the file open for
+    /// writing keeps that descriptor until its `execve`, and exec of the script
+    /// then fails with `ETXTBSY`. A separate process writes it, so no descriptor leaks.
+    #[allow(
+        clippy::disallowed_types,
+        reason = "test: a separate process writes the fake sshd, so exec cannot hit ETXTBSY (#1884)"
+    )]
     fn script(dir: &Path, body: &str) -> PathBuf {
         let p = dir.join("fake-sshd");
-        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut sh = std::process::Command::new("/bin/sh")
+            .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
+            .arg(&p)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = sh.stdin.take().unwrap();
+        stdin
+            .write_all(format!("#!/bin/sh\n{body}\n").as_bytes())
+            .unwrap();
+        drop(stdin);
+        assert!(sh.wait().unwrap().success());
         p
+    }
+
+    /// Waits until the fake sshd wrote its first full line to `path`.
+    async fn wait_for_line(path: &Path) -> String {
+        for _ in 0..100 {
+            if let Ok(s) = std::fs::read_to_string(path)
+                && s.ends_with('\n')
+            {
+                return s;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("no sshd child started (spawn failed?)");
     }
 
     struct Rig {
@@ -217,6 +247,8 @@ mod tests {
     }
 
     async fn rig(bin: PathBuf, limits: Limits) -> Rig {
+        // Set once per test binary; a `warn!` from a connection task shows in the failed test.
+        let _ = tracing_subscriber::fmt().with_test_writer().try_init();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let lines = Arc::new(Mutex::new(Vec::new()));
@@ -286,7 +318,7 @@ mod tests {
         ] {
             let r = rig(bin.clone(), limits).await;
             let mut first = TcpStream::connect(r.addr).await.unwrap();
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            wait_for_line(&log).await;
             let mut second = TcpStream::connect(r.addr).await.unwrap();
             assert!(is_closed(&mut second).await);
             assert!(!is_closed_quick(&mut first).await);
@@ -346,21 +378,39 @@ mod tests {
         );
         let r = rig(bin, Limits::default()).await;
         let _c = TcpStream::connect(r.addr).await.unwrap();
-        for _ in 0..50 {
-            if std::fs::read_to_string(&pidfile).is_ok_and(|s| !s.is_empty()) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        let pid = std::fs::read_to_string(&pidfile)
-            .unwrap()
-            .trim()
-            .to_string();
+        let pid = wait_for_line(&pidfile).await.trim().to_string();
         let t = std::time::Instant::now();
         let _ = r.stop.send(true);
         r.task.await.unwrap();
         assert!(t.elapsed() < Duration::from_secs(5));
         assert!(!Path::new("/proc").join(pid).exists());
+    }
+
+    #[tokio::test]
+    async fn a_failed_spawn_frees_the_slot() {
+        let d = tempfile::tempdir().unwrap();
+        let r = rig(
+            d.path().join("fake-sshd"), // absent: the spawn fails
+            Limits {
+                global: 1,
+                per_source: 1,
+            },
+        )
+        .await;
+        let mut first = TcpStream::connect(r.addr).await.unwrap();
+        assert!(is_closed(&mut first).await);
+        script(d.path(), "exec cat");
+        let mut second = TcpStream::connect(r.addr).await.unwrap();
+        second.write_all(b"again").await.unwrap();
+        let mut buf = [0u8; 5];
+        tokio::time::timeout(Duration::from_secs(5), second.read_exact(&mut buf))
+            .await
+            .expect("both slots are free again")
+            .unwrap();
+        assert_eq!(&buf, b"again");
+        drop(second);
+        let _ = r.stop.send(true);
+        r.task.await.unwrap();
     }
 
     #[test]

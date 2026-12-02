@@ -37,6 +37,11 @@ struct DevArgs {
     /// trampoline's `/usr/local/bin`.
     #[cfg_attr(feature = "dev-args", arg(long))]
     no_sandbox: bool,
+
+    /// Unexpired IPC certificates one user may hold (default 1024, #1881);
+    /// `nos-e2e pki-rotation` reaches a small limit, `pki-crl` lifts it.
+    #[cfg_attr(feature = "dev-args", arg(long))]
+    pki_user_cert_limit: Option<usize>,
 }
 
 #[derive(Parser)]
@@ -346,6 +351,9 @@ async fn main() -> anyhow::Result<()> {
     .context("starting the ipc certificate authority")?;
     pki.set_rest_session_max(Duration::from_secs(args.pki_rest_session_max));
     pki.set_ipc_session_max(Duration::from_secs(args.pki_ipc_session_max));
+    if let Some(n) = args.dev.pki_user_cert_limit {
+        pki.set_cert_limits(n, nos_watchdog::pki::TOTAL_CERT_LIMIT);
+    }
     tracing_subscriber::registry()
         // `RUST_LOG` support: defaults to `trace`, i.e. exactly the
         // unfiltered behavior this process had before, so an unset

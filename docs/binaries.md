@@ -39,6 +39,7 @@ Audit of every flag and environment variable of every binary the `Dockerfile` sh
 | `nos-ospfv3d` | `--originate-lsinfinity`, `--router-lsa-max-links` (hidden) | e2e `ospfv3-lsinfinity*`, `ospfv3-router-lsa-split` |
 | `nos-lacpd`, `nos-watchdogd` | env `NOS_LACP_CHURN_SECS` (read by lacpd, forwarded by the watchdog) | e2e: set to 8 on every router |
 | `nos-watchdogd` | `--no-heartbeat-kill` | debugging under a debugger; no test |
+| `nos-watchdogd` | `--pki-user-cert-limit` | e2e `pki-rotation` (5), `pki-crl` (30,000) (#1881) |
 | `nos-provision` | `--pki-cert-out`, `--pki-cert-in`, `--renew-probe` | e2e `pki`, `pki-rotation` |
 
 Deleted: `nos-ribd --startup-hold` (no user).

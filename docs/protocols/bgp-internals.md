@@ -12,7 +12,7 @@ A `BgpInstance` carries a reflexive, read-only `routing_table: Option<String>` f
 
 This resolves to one of three states (`session::VrfRequirement`):
 - **`Invalid`** — no owning routing table at all. Treated as a config error, **not** a "run unscoped in the default VRF" fallback — BGP always belongs to a VRF in this system. Logged as an error every resync; no session or listener is ever opened while in this state.
-- **`Pending`** — an owning table exists but its VRF isn't allocated/known yet (the table's `nos-ribd` instance isn't up, or hasn't created its VRF yet). A normal, transient condition, logged at `debug`, retried by the periodic re-apply tick.
+- **`Pending`** — an owning table exists but its VRF isn't allocated/known yet (the table's `nos-ribd` instance isn't up, or hasn't created its VRF yet). A normal, transient condition, logged at `debug`. A resync that hands the sessions a `Pending` VRF (also while `restart_check` is undecided) brings the next resync forward to 1 s (`VRF_RETRY`, `reapply.reset_after`, no limit, #1894); the 10 s tick returns by itself once the VRF resolves.
 - **`Resolved(name)`** — the VRF's real Linux interface name. Only in this state does `nos-bgpd` open anything.
 
 ### Raw TCP session model

@@ -974,3 +974,32 @@ fn dot1ad_vlan_golden_ethertype_and_edges() {
         io::ErrorKind::InvalidInput
     );
 }
+
+/// What `nos-fdbd` drops on a VXLAN device's ingress (#1753): every IGMP
+/// message (flower has no IGMP type key), and the MLD queries (`ICMPv6` type 130).
+#[test]
+fn igmp_and_mld_query_keys() {
+    let igmp = flower(
+        Protocol::Ip,
+        FlowerKeys {
+            ip_proto: Some(2),
+            ..FlowerKeys::default()
+        },
+    );
+    assert_eq!(keys(&igmp)[1..], [(TCA_FLOWER_KEY_IP_PROTO, vec![2])]);
+    let mld = flower(
+        Protocol::Ipv6,
+        FlowerKeys {
+            ip_proto: Some(58),
+            icmp_type: Some(130),
+            ..FlowerKeys::default()
+        },
+    );
+    assert_eq!(
+        keys(&mld)[1..],
+        [
+            (TCA_FLOWER_KEY_IP_PROTO, vec![58]),
+            (TCA_FLOWER_KEY_ICMPV6_TYPE, vec![130]),
+        ]
+    );
+}

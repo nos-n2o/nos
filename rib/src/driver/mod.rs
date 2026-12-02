@@ -19,6 +19,9 @@ pub use linux::LinuxRibDriver;
 pub use mpls::Mpls;
 pub use noop::NoopRibDriver;
 
+/// `RibDriver::installed_check`'s answer: is this winner in the kernel?
+pub type InstalledCheck<'a> = Box<dyn Fn(&RibEntry) -> bool + Send + Sync + 'a>;
+
 /// Errors from applying `Rib` state to a real (or simulated) OS backend.
 /// Never fatal to the daemon — every call site logs and keeps running, the
 /// same resilience philosophy as a failed config fetch (see
@@ -69,12 +72,38 @@ pub trait RibDriver: Send + Sync {
         changes: &HashMap<IpNet, Option<RibEntry>>,
     ) -> Result<(), DriverError>;
 
-    /// Startup hold (#654): while `on`, `apply` only adds and replaces, and
-    /// leaves kernel routes it has no desired slot for (a crashed
-    /// predecessor's `Bgp`/`Ospf` routes, not yet re-pushed) in place. The
-    /// next `apply` after `keep_stale(false)` removes what is still stale.
-    /// The default does nothing.
+    /// Startup hold (#654): while `on`, `apply` leaves in place the kernel
+    /// routes that have no desired slot and that this process never
+    /// installed (a crashed predecessor's, not yet re-pushed). A route this
+    /// process installed and no longer wants is removed as usual (#1894).
+    /// `sync_ilm` treats the MPLS ILM entries the same way (#1897). The next
+    /// `apply` after `keep_stale(false)` removes what is still stale. The
+    /// default does nothing.
     fn keep_stale(&self, _on: bool) {}
+
+    /// Allocates `table_name`'s kernel table id and creates its VRF device
+    /// when missing (#1893), so `nos-interfaced` resolves the table's
+    /// loopback to `lo<id>` from the first resync on. Idempotent; touches no
+    /// route. The default does nothing.
+    async fn ensure_table(&self, _table_name: &str) -> Result<(), DriverError> {
+        Ok(())
+    }
+
+    /// Whether `table_name`'s kernel table holds a route of ours, or an MPLS
+    /// ILM entry over its VRF (#1897), a crashed predecessor's: read once at
+    /// process start to decide the startup hold (#1894). Never allocates a
+    /// table id. `true` when unsure; the default.
+    async fn has_nos_routes(&self, _table_name: &str) -> bool {
+        true
+    }
+
+    /// For `show route` (#1896): a check, built once per query, of whether the
+    /// driver's record holds an entry's primary route with exactly its next
+    /// hops. Reads memory and the table id registry only: no netlink, no
+    /// kernel gate. The default (`noop`) answers yes.
+    fn installed_check(&self, _table_name: &str) -> InstalledCheck<'_> {
+        Box::new(|_| true)
+    }
 
     /// The kernel name of interface `ifindex`, for `show route`.
     fn interface_name(&self, _ifindex: u32) -> Option<String> {
@@ -140,8 +169,11 @@ pub trait RibDriver: Send + Sync {
     /// Segment routing (#1165): converges this table's `AF_MPLS` ILM entries
     /// to exactly `routes` (the merged set of every pusher): installs or
     /// replaces what changed, removes the entries a previous call or a crashed
-    /// predecessor left that are no longer wanted. An entry whose next hop
-    /// has no egress interface yet is deferred to the next call. `Err` for a
+    /// predecessor left that are no longer wanted; under the startup hold
+    /// (`keep_stale`) a predecessor's entry stays until the hold ends (#1897).
+    /// A failed delete or replace keeps its record, so the next call retries.
+    /// An entry whose next hop has no egress interface yet is deferred to the
+    /// next call. `Err` for a
     /// label the kernel would refuse (`mpls::check_ilm`). The default builds
     /// nothing.
     async fn sync_ilm(&self, _table_name: &str, _routes: &[IlmRoute]) -> Result<(), DriverError> {

@@ -604,10 +604,205 @@ pub async fn ribd_crash_hold(w: &mut World) -> anyhow::Result<()> {
     a.assert_quiet(&removed_gr_b, removed_a, 3).await?;
     a.established().await?;
 
+    Box::pin(hold_removes_own_routes(w)).await?;
+    Box::pin(hold_covers_an_early_push(w)).await?;
+    Box::pin(no_hold_on_an_empty_table(w)).await?;
+
+    let (a, b) = (w.a()?, w.b()?);
     log("router-b stops redistributing its own prefix");
     let removed_a = a.count(&removed_gr_b);
     b.provision(&["--remove-static-route", GR_B_PREFIX]).await?;
     a.wait_new(&removed_gr_b, removed_a, 60).await
+}
+
+const HOLD_KEEPING: &str = "startup hold: keeping existing kernel routes";
+const HOLD_RELEASED: &str = "startup hold released";
+/// The watchdog kills a frozen daemon after 15 to 25 s: no step may last that long.
+const HUNG: &str = "heartbeat missed, killing the hung process process=";
+
+/// `provision` until the REST API answers again (`nos-ribd` restarts under it).
+async fn provision_retry(r: &Router, flags: &[&str]) -> anyhow::Result<()> {
+    let mut last = None;
+    for _ in 0..30 {
+        match r.provision(flags).await {
+            Ok(()) => return Ok(()),
+            Err(e) => last = Some(e),
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    Err(last.unwrap_or_else(|| anyhow::anyhow!("no provision attempt")))
+}
+
+/// Fails when router-a's `docker logs` hold more `pattern` lines than
+/// `before`: lossless, while the REST log follower can miss lines when REST
+/// restarts with `nos-ribd`.
+async fn quiet_since(w: &World, pattern: &str, before: usize) -> anyhow::Result<()> {
+    let now = stdout_count(w, "router-a", pattern).await?;
+    if now > before {
+        bail!("router-a: {} new '{pattern}' line(s)", now - before);
+    }
+    Ok(())
+}
+
+/// `established` once the REST API answers again (it restarts with `nos-ribd`).
+pub(super) async fn established_retry(r: &Router) -> anyhow::Result<()> {
+    let mut last = None;
+    for _ in 0..30 {
+        match r.established().await {
+            Ok(()) => return Ok(()),
+            Err(e) => last = Some(e),
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    Err(last.unwrap_or_else(|| anyhow::anyhow!("no established attempt")))
+}
+
+/// Runs `body` with `router`'s `comm` frozen (SIGSTOP), then always thaws it.
+pub(super) async fn frozen<F, T>(w: &World, router: &str, comm: &str, body: F) -> anyhow::Result<T>
+where
+    F: std::future::Future<Output = anyhow::Result<T>>,
+{
+    w.dock.signal_process(router, comm, "-STOP").await?;
+    let r = body.await;
+    let thawed = w.dock.signal_process(router, comm, "-CONT").await;
+    let r = r?;
+    thawed?;
+    Ok(r)
+}
+
+fn hold_static() -> Vec<&'static str> {
+    vec![
+        "--static-route",
+        HOLD_STATIC,
+        "--static-gateway",
+        REDISTRIBUTE_GATEWAY.s(),
+    ]
+}
+
+/// #1894 part A: under the hold a restarted `nos-ribd` still removes a route
+/// it installed itself (`HOLD_STATIC`, withdrawn from config), and keeps only
+/// its predecessor's (router-b's, `nos-bgpd` frozen so it cannot re-push).
+async fn hold_removes_own_routes(w: &World) -> anyhow::Result<()> {
+    let a = w.a()?;
+    let added = format!("added route prefix={HOLD_STATIC} ");
+    let removed = format!("removed route prefix={HOLD_STATIC} ");
+    let removed_gr_b = format!("removed route prefix={GR_B_PREFIX} ");
+    let held = "reconciling kernel routes .*held=[1-9]";
+    let base = a.count(&added);
+    a.provision(&hold_static()).await?;
+    a.wait_new(&added, base, 60).await?;
+
+    log("#1894 A: freeze router-a's nos-bgpd, SIGKILL nos-ribd, then withdraw its own static");
+    let (hold_a, rel_a, rm_a, held_a) = (
+        a.count(HOLD_KEEPING),
+        a.count(HOLD_RELEASED),
+        a.count(&removed),
+        a.count(held),
+    );
+    let hung = format!("{HUNG}nos-bgpd");
+    let (rm_b, hung_a) = (
+        stdout_count(w, "router-a", &removed_gr_b).await?,
+        stdout_count(w, "router-a", &hung).await?,
+    );
+    Box::pin(frozen(w, "router-a", "nos-bgpd", async {
+        w.dock.kill_process("router-a", "nos-ribd").await?;
+        a.wait_new(HOLD_KEEPING, hold_a, 30).await?;
+        provision_retry(a, &["--remove-static-route", HOLD_STATIC]).await?;
+        a.wait_new(&removed, rm_a, 20).await?;
+        a.wait_new(held, held_a, 20).await?;
+        a.assert_quiet(HOLD_RELEASED, rel_a, 1).await?;
+        quiet_since(w, &removed_gr_b, rm_b).await
+    }))
+    .await?;
+    a.wait_new(HOLD_RELEASED, rel_a, 60).await?;
+    quiet_since(w, &hung, hung_a).await?;
+    quiet_since(w, &removed_gr_b, rm_b).await?;
+    established_retry(a).await
+}
+
+/// #1894 part D: a push that reaches a restarted `nos-ribd` before its first
+/// resync (`nos-configd` frozen: no resync can finish) is applied under the
+/// hold, so it does not delete the predecessor's statics.
+async fn hold_covers_an_early_push(w: &World) -> anyhow::Result<()> {
+    let a = w.a()?;
+    let added = format!("added route prefix={HOLD_STATIC} ");
+    let removed = format!("removed route prefix={HOLD_STATIC} ");
+    let push = "applying bgp-pushed routes to kernel table=rt1";
+    let base = a.count(&added);
+    a.provision(&hold_static()).await?;
+    a.wait_new(&added, base, 60).await?;
+
+    log("#1894 D: freeze router-a's nos-configd, SIGKILL nos-ribd: nos-bgpd pushes first");
+    let mark = a.log_mark();
+    let (push_a, hold_a, rel_a) = (a.count(push), a.count(HOLD_KEEPING), a.count(HOLD_RELEASED));
+    let hung = format!("{HUNG}nos-configd");
+    let (rm_a, hung_a) = (
+        stdout_count(w, "router-a", &removed).await?,
+        stdout_count(w, "router-a", &hung).await?,
+    );
+    frozen(w, "router-a", "nos-configd", async {
+        w.dock.kill_process("router-a", "nos-ribd").await?;
+        if a.wait_new(push, push_a, 12).await.is_err() {
+            log("router-a: no push line while nos-configd is frozen (logs unreadable?), went on after 12 s");
+        }
+        Ok(())
+    })
+    .await?;
+    a.wait_new(HOLD_RELEASED, rel_a, 60).await?;
+    a.wait_new(push, push_a, 30).await?;
+    let p = a.timeline_since(push, mark).await.first().map(|x| x.0);
+    let h = a
+        .timeline_since(HOLD_KEEPING, mark)
+        .await
+        .first()
+        .map(|x| x.0);
+    log(format!(
+        "router-a: first push at {p:?} ms, first hold line at {h:?} ms"
+    ));
+    if !matches!((p, h), (Some(p), Some(h)) if p <= h) {
+        bail!("router-a: the bgp push ({p:?}) did not come before the first resync's hold line ({h:?})");
+    }
+    if a.count(HOLD_KEEPING) <= hold_a {
+        bail!("router-a: no new startup hold line");
+    }
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    quiet_since(w, &hung, hung_a).await?;
+    quiet_since(w, &removed, rm_a).await?;
+    established_retry(a).await
+}
+
+/// #1894 part B: with no NOS route in its kernel table (a fresh boot), a
+/// restarted `nos-ribd` does not hold, so its first apply is a plain one.
+async fn no_hold_on_an_empty_table(w: &World) -> anyhow::Result<()> {
+    let a = w.a()?;
+    let added = format!("added route prefix={HOLD_STATIC} ");
+    let added_gr_b = format!("added route prefix={GR_B_PREFIX} ");
+    let table = RT1_KERNEL_TABLE.to_string();
+    let (add_a, add_b) = (a.count(&added), a.count(&added_gr_b));
+    // Lossless (docker logs): the REST follower can miss lines while REST restarts.
+    let hold_out = stdout_count(w, "router-a", HOLD_KEEPING).await?;
+    log("#1894 B: flush router-a's NOS routes behind a frozen nos-ribd, then SIGKILL it");
+    frozen(w, "router-a", "nos-ribd", async {
+        for v in [&["-4"][..], &["-6"][..]] {
+            let mut args = v.to_vec();
+            args.extend(["route", "flush", "table", &table, "proto", "200"]);
+            w.dock
+                .ip(NETNS_HELPER_IMAGE, Some("router-a"), false, &args)
+                .await?;
+        }
+        Ok(())
+    })
+    .await?;
+    w.dock.kill_process("router-a", "nos-ribd").await?;
+    a.wait_new(&added, add_a, 60).await?;
+    a.wait_new(&added_gr_b, add_b, 60).await?;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let held = stdout_count(w, "router-a", HOLD_KEEPING).await? - hold_out;
+    if held > 0 {
+        bail!("router-a: {held} new '{HOLD_KEEPING}' line(s) on an empty kernel table");
+    }
+    established_retry(a).await?;
+    provision_retry(a, &["--remove-static-route", HOLD_STATIC]).await
 }
 
 /// `CHUNKED_ROUTES` /32s in 100.64.0.0/16, as repeated `<flag>` arguments.
@@ -7600,8 +7795,12 @@ async fn link_back(w: &World, router: &str, nets: &[&str], names: &[&str]) -> an
     for (net, name) in nets.iter().zip(names) {
         w.dock.network_connect(net, router).await;
         let mac = w.dock.mac(router, net).await?;
+        // A bond may hold the new NIC already: its `address` is then the bond's MAC,
+        // and its own one is `bonding_slave/perm_hwaddr` (#1753).
         let script = format!(
-            "for i in /sys/class/net/eth*; do [ \"$(cat $i/address)\" = {mac} ] && n=${{i##*/}}; done; \
+            "for i in /sys/class/net/eth*; do \
+             a=$(cat $i/bonding_slave/perm_hwaddr 2>/dev/null || cat $i/address); \
+             [ \"$a\" = {mac} ] && n=${{i##*/}}; done; \
              [ \"$n\" = {name} ] || {{ ip link set \"$n\" down && ip link set \"$n\" name {name}; }}"
         );
         w.dock
@@ -8720,10 +8919,16 @@ async fn start_frr_segment(
     );
     // A bond with an up member is the segment's port; the VXLAN device on its
     // bridge makes zebra's EVPN run.
+    // A `vtep` of its own on `lo` is the gateway's address, i.e. the harness host's: it is
+    // added only once router-f neither answers ARP for it nor sends ARP from it, or the
+    // routers send their REST replies to router-f (#1753).
     let lo_add = if vtep == addr {
         String::new()
     } else {
-        format!("ip addr add {vtep}/32 dev lo && ")
+        format!(
+            "until grep -qx 1 /proc/sys/net/ipv4/conf/all/arp_ignore; do sleep 0.1; done && \
+             ip addr add {vtep}/32 dev lo && "
+        )
     };
     let setup = format!(
         "sed -i 's/^bgpd=no/bgpd=yes/' /etc/frr/daemons && \
@@ -8748,6 +8953,21 @@ async fn start_frr_segment(
             &["NET_ADMIN", "NET_RAW", "SYS_ADMIN"],
         )
         .await?;
+    if vtep != addr {
+        // The container's own /proc/sys is read-only: a helper in its netns writes it.
+        // `arp_ignore` last: the setup script waits for it.
+        w.dock
+            .in_netns(
+                NETNS_HELPER_IMAGE,
+                "router-f",
+                &[
+                    "sh",
+                    "-c",
+                    "cd /proc/sys/net/ipv4/conf/all && echo 2 >arp_announce && echo 1 >arp_ignore",
+                ],
+            )
+            .await?;
+    }
     gobgp_owned(
         w,
         strings(&[
@@ -9153,9 +9373,16 @@ async fn dataplane_ce(w: &World, bond_opts: &str) -> anyhow::Result<()> {
 /// router-a reaches the listener. The leave withdraws everything; router-b
 /// turning snooping off drops its community, so router-a goes back to
 /// flooding (router port permanent, read back from the kernel).
+/// Both PEs run a querier (#1753): the bridge takes a query it hears over the
+/// VXLAN for another querier and then ignores the listener's leave, so each
+/// PE drops its peer's IGMP and MLD queries on `vx<vni>`'s ingress (the drop
+/// counters are read back), while selective, and holds the bridge's own entry
+/// for `vx<vni>` as the port of every remote group. An MLD group takes the
+/// same way (report, Type 6, entries, leave).
 /// Needs Linux >= 6.5 (VXLAN MDB) on the host kernel.
 pub async fn evpn_mcast(w: &mut World) -> anyhow::Result<()> {
     const GROUP: &str = "239.1.2.3";
+    const GROUP6: &str = "ff3e::1234";
     let vxlan = format!("vx{EVPN_VNI}");
     w.start_many(vec![
         (A, Some(evpn_pe_flags(A, EVPN_DP_RD_A)), &[]),
@@ -9185,16 +9412,23 @@ pub async fn evpn_mcast(w: &mut World) -> anyhow::Result<()> {
         w.dock.network_connect(net, router).await;
         w.dock.start_host(host, HOST_IMAGE, net).await?;
     }
-    let snooping = |id: Id, rd: &str, on: bool| {
+    let snooping_q = |id: Id, rd: &str, on: bool, querier: bool| {
         let mut f = evpn_pe_flags(id, rd);
         f.extend(bond_flags("bond2", false, "eth1"));
+        let flag = |b: bool| if b { "true" } else { "false" };
         f.extend(strings(&[
             "--igmp-snooping",
-            if on { "true" } else { "false" },
+            flag(on),
+            "--mld-snooping",
+            flag(on),
             "--multicast-querier",
-            if on { "true" } else { "false" },
+            flag(querier),
         ]));
         f
+    };
+    let snooping = |id: Id, rd: &str, on: bool| snooping_q(id, rd, on, on);
+    let query_drop = |igmp: bool, mld: bool| {
+        format!("vxlan query drop set domain={EVPN_DOMAIN} vxlan={vxlan} igmp={igmp} mld={mld}")
     };
     let router_port = |router: bool| {
         format!(
@@ -9202,6 +9436,17 @@ pub async fn evpn_mcast(w: &mut World) -> anyhow::Result<()> {
         )
     };
     let base_closed = a.count(&router_port(false));
+    // Snooping first, the queriers once both PEs drop their queries: a querier
+    // that starts before its peer's drop is up gets heard (it queries at
+    // once), and the bridge that heard it ignores leaves for 255 s. Both PEs
+    // change at the same moment here, so nothing is in place to stop it.
+    a.provision_flags(&snooping_q(A, EVPN_DP_RD_A, true, false))
+        .await?;
+    b.provision_flags(&snooping_q(B, EVPN_DP_RD_B, true, false))
+        .await?;
+    for r in [a, b] {
+        r.wait(&query_drop(true, true)).await?;
+    }
     a.provision_flags(&snooping(A, EVPN_DP_RD_A, true)).await?;
     b.provision_flags(&snooping(B, EVPN_DP_RD_B, true)).await?;
     for r in [a, b] {
@@ -9234,7 +9479,7 @@ pub async fn evpn_mcast(w: &mut World) -> anyhow::Result<()> {
     log(format!(
         "the listener joins {GROUP}: router-b originates a Type 6, router-a installs {IP_B} only"
     ));
-    let report = |action: &'static str| {
+    let report = |fam: &'static str, action: &'static str, group: &'static str| {
         let dock = &w.dock;
         async move {
             dock.in_netns(
@@ -9244,16 +9489,16 @@ pub async fn evpn_mcast(w: &mut World) -> anyhow::Result<()> {
                     "python3",
                     "-c",
                     include_str!("igmp_report.py"),
-                    "igmp",
+                    fam,
                     action,
-                    GROUP,
+                    group,
                     "eth0",
                 ],
             )
             .await
         }
     };
-    report("join").await?;
+    report("igmp", "join", GROUP).await?;
     b.wait(&format!(
         "local mdb group originated domain={EVPN_DOMAIN} group={GROUP}"
     ))
@@ -9278,6 +9523,13 @@ pub async fn evpn_mcast(w: &mut World) -> anyhow::Result<()> {
     if !mdb.lines().any(|l| l.contains(&format!("grp {GROUP} "))) {
         bail!("router-a's VXLAN MDB has no {GROUP} entry: {mdb}");
     }
+    // The bridge forwards the group into `vx10100` only with its own entry,
+    // next to the VXLAN one, not from a report flooded over the VXLAN (#1753).
+    a.wait(&format!(
+        "remote mdb port installed domain={EVPN_DOMAIN} group={GROUP} vxlan={vxlan}"
+    ))
+    .await?;
+    bridge_port_entry(w, "router-a", GROUP, true).await?;
 
     log("a stream from the sender reaches the listener across the VXLAN");
     host_sh(
@@ -9307,8 +9559,63 @@ pub async fn evpn_mcast(w: &mut World) -> anyhow::Result<()> {
         );
     }
 
+    // A querier behind router-a sends general queries, both families, and
+    // router-a floods them over the VXLAN. Without a drop, router-b's bridge
+    // takes one for the querier of the whole domain, sends no query of its own
+    // and ignores the leave below (#1753). Router-a drops them on its VXLAN
+    // egress; the second time that drop is removed by hand (a peer that does
+    // not filter) and router-b drops them on its VXLAN ingress.
+    let inject = |fam: &'static str| {
+        let dock = &w.dock;
+        async move {
+            dock.in_netns(
+                PYTHON_HELPER_IMAGE,
+                MS_HOST,
+                &[
+                    "python3",
+                    "-c",
+                    include_str!("igmp_report.py"),
+                    fam,
+                    "query",
+                    if fam == "igmp" { "0.0.0.0" } else { "::" },
+                    "eth0",
+                ],
+            )
+            .await
+        }
+    };
+    log("a querier behind router-a sends general queries: router-a drops them on the VXLAN egress");
+    let (before_a, before_b) = (
+        query_counts(w, "router-a", "egress").await?,
+        query_counts(w, "router-b", "ingress").await?,
+    );
+    for fam in ["igmp", "mld"] {
+        inject(fam).await?;
+    }
+    wait_query_drops(w, "router-a", "egress", before_a).await?;
+    if query_counts(w, "router-b", "ingress").await? != before_b {
+        bail!("a query reached router-b's {vxlan} through router-a's egress drop");
+    }
+    log("a peer that does not filter: router-b drops the queries on the VXLAN ingress");
+    w.dock
+        .in_netns(
+            NETNS_HELPER_IMAGE,
+            "router-a",
+            &[
+                "sh",
+                "-c",
+                "tc filter del dev vx10100 egress prio 1 protocol ip && \
+                 tc filter del dev vx10100 egress prio 2 protocol ipv6",
+            ],
+        )
+        .await?;
+    for fam in ["igmp", "mld"] {
+        inject(fam).await?;
+    }
+    wait_query_drops(w, "router-b", "ingress", before_b).await?;
+
     log("the leave withdraws the Type 6 and the VXLAN MDB entry");
-    report("leave").await?;
+    report("igmp", "leave", GROUP).await?;
     b.wait(&format!(
         "local mdb group withdrawn domain={EVPN_DOMAIN} group={GROUP}"
     ))
@@ -9325,11 +9632,63 @@ pub async fn evpn_mcast(w: &mut World) -> anyhow::Result<()> {
     if mdb.contains(GROUP) {
         bail!("router-a's VXLAN MDB still lists {GROUP}: {mdb}");
     }
+    a.wait(&format!(
+        "remote mdb port removed domain={EVPN_DOMAIN} group={GROUP} vxlan={vxlan}"
+    ))
+    .await?;
+    bridge_port_entry(w, "router-a", GROUP, false).await?;
+
+    log(format!(
+        "the same for an MLD group: {GROUP6} joins, is proxied, and its leave withdraws it"
+    ));
+    report("mld", "join", GROUP6).await?;
+    b.wait(&format!(
+        "local mdb group originated domain={EVPN_DOMAIN} group={GROUP6}"
+    ))
+    .await?;
+    a.wait(&format!(
+        "remote mdb installed domain={EVPN_DOMAIN} group={GROUP6} vtep={IP_B}"
+    ))
+    .await?;
+    a.wait(&format!(
+        "remote mdb port installed domain={EVPN_DOMAIN} group={GROUP6} vxlan={vxlan}"
+    ))
+    .await?;
+    bridge_port_entry(w, "router-a", GROUP6, true).await?;
+    report("mld", "leave", GROUP6).await?;
+    b.wait(&format!(
+        "local mdb group withdrawn domain={EVPN_DOMAIN} group={GROUP6}"
+    ))
+    .await?;
+    a.wait(&format!(
+        "remote mdb removed domain={EVPN_DOMAIN} group={GROUP6} vtep={IP_B}"
+    ))
+    .await?;
+    a.wait(&format!(
+        "remote mdb port removed domain={EVPN_DOMAIN} group={GROUP6} vxlan={vxlan}"
+    ))
+    .await?;
+    bridge_port_entry(w, "router-a", GROUP6, false).await?;
 
     log("router-b stops proxying: router-a floods again (vx is a permanent router port)");
     let base = a.count(&router_port(true));
+    let (base_a, base_b) = (
+        a.count(&query_drop(false, false)),
+        b.count(&query_drop(false, false)),
+    );
     b.provision_flags(&snooping(B, EVPN_DP_RD_B, false)).await?;
     a.wait_new(&router_port(true), base, 60).await?;
+    // Flooding again, a peer may elect: no drop left, on either PE.
+    a.wait_new(&query_drop(false, false), base_a, 60).await?;
+    b.wait_new(&query_drop(false, false), base_b, 60).await?;
+    for router in ["router-a", "router-b"] {
+        for hook in ["ingress", "egress"] {
+            let shown = tc_show_vxlan(w, router, hook).await?;
+            if shown.contains("ip_proto") {
+                bail!("{router}'s {vxlan} still drops queries on {hook} while flooding: {shown}");
+            }
+        }
+    }
     let link = kernel(
         "router-a",
         &["bridge", "-d", "link", "show", "dev", "vx10100"],
@@ -9339,8 +9698,16 @@ pub async fn evpn_mcast(w: &mut World) -> anyhow::Result<()> {
         bail!("router-a's {vxlan} is not a permanent router port while flooding: {link}");
     }
     let base = a.count(&router_port(false));
+    let base_drop = a.count(&query_drop(true, true));
     b.provision_flags(&snooping(B, EVPN_DP_RD_B, true)).await?;
     a.wait_new(&router_port(false), base, 60).await?;
+    a.wait_new(&query_drop(true, true), base_drop, 60).await?;
+    for hook in ["ingress", "egress"] {
+        let shown = tc_show_vxlan(w, "router-a", hook).await?;
+        if !(shown.contains(QUERY_KEY_IGMP) && shown.contains(QUERY_KEY_MLD)) {
+            bail!("router-a's {vxlan} lacks its query drops on {hook} when proxying came back: {shown}");
+        }
+    }
 
     for host in [MS_HOST, ML_HOST] {
         w.dock.container_remove(host).await;
@@ -9348,6 +9715,89 @@ pub async fn evpn_mcast(w: &mut World) -> anyhow::Result<()> {
     for (net, router) in [(NET_MS, "router-a"), (NET_ML, "router-b")] {
         w.dock.network_disconnect(net, router).await;
         w.dock.network_remove(net).await;
+    }
+    Ok(())
+}
+
+/// The keys `tc -s filter show` prints for the IGMP and the MLD query drop.
+const QUERY_KEY_IGMP: &str = "ip_proto 02";
+const QUERY_KEY_MLD: &str = "icmp_type 130";
+
+/// `dropped N` of the filter whose listing contains `key`, in `tc -s filter
+/// show` output.
+fn query_drops(show: &str, key: &str) -> Option<u64> {
+    let rest = &show[show.find(key)?..];
+    let at = rest.find("(dropped ")? + "(dropped ".len();
+    rest[at..]
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// `tc -s filter show dev vx<vni> <hook>` (`ingress` or `egress`) in
+/// `router`'s netns.
+async fn tc_show_vxlan(w: &World, router: &'static str, hook: &str) -> anyhow::Result<String> {
+    let vxlan = format!("vx{EVPN_VNI}");
+    w.dock
+        .in_netns(
+            NETNS_HELPER_IMAGE,
+            router,
+            &["tc", "-s", "filter", "show", "dev", &vxlan, hook],
+        )
+        .await
+}
+
+/// The IGMP and the MLD drop counts of `router`'s `vx<vni>` `hook`.
+async fn query_counts(w: &World, router: &'static str, hook: &str) -> anyhow::Result<(u64, u64)> {
+    let shown = tc_show_vxlan(w, router, hook).await?;
+    Ok((
+        query_drops(&shown, QUERY_KEY_IGMP).unwrap_or(0),
+        query_drops(&shown, QUERY_KEY_MLD).unwrap_or(0),
+    ))
+}
+
+/// Waits until both drop filters of `router`'s `vx<vni>` `hook` have dropped
+/// more than `above`: the queries arrived and the filters ate them.
+async fn wait_query_drops(
+    w: &World,
+    router: &'static str,
+    hook: &str,
+    above: (u64, u64),
+) -> anyhow::Result<()> {
+    for _ in 0..30 {
+        let now = query_counts(w, router, hook).await?;
+        if now.0 > above.0 && now.1 > above.1 {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    let shown = tc_show_vxlan(w, router, hook).await?;
+    bail!("{router}'s vx{EVPN_VNI} {hook} dropped no new IGMP and MLD query in 30 s (was {above:?}): {shown}")
+}
+
+/// Whether the bridge's own MDB of `router` holds `group` for the port
+/// `vx<vni>` as a permanent entry, as `want` says (the VXLAN device's MDB
+/// has the same words, but starts with `dev vx`).
+async fn bridge_port_entry(
+    w: &World,
+    router: &'static str,
+    group: &str,
+    want: bool,
+) -> anyhow::Result<()> {
+    let mdb = w
+        .dock
+        .in_netns(NETNS_HELPER_IMAGE, router, &["bridge", "mdb", "show"])
+        .await?;
+    let port = format!("port vx{EVPN_VNI} grp {group} permanent");
+    let held = mdb
+        .lines()
+        .any(|l| l.starts_with("dev br") && l.contains(&port));
+    if held != want {
+        bail!(
+            "{router}'s bridge MDB {} `{port}`: {mdb}",
+            if want { "lacks" } else { "still holds" }
+        );
     }
     Ok(())
 }
@@ -10691,6 +11141,12 @@ pub async fn vpn_export_chunked(w: &mut World) -> anyhow::Result<()> {
         "router-a exports {n} static /32s from {VPN_TABLE} with {} export RTs, {n} from {table2}",
         CHUNKED_EXTRA_RTS + 1
     ));
+    // #1893: no VPN route may be withdrawn from the edit until GoBGP has
+    // converged (a new table's loopback counted up before `lo<id>` existed,
+    // then down: the whole export went and came back). Lossless count.
+    let edit_withdrawn =
+        format!("vpn route advertisement withdrawn peer={IP_G} family=vpnv4 rd=.* prefix=100\\.");
+    let edit_wd_base = stdout_count(w, "router-a", &edit_withdrawn).await?;
     let started = std::time::Instant::now();
     a.edit(|config| {
         let red = config
@@ -10774,6 +11230,10 @@ pub async fn vpn_export_chunked(w: &mut World) -> anyhow::Result<()> {
     held = gobgp_vpnv4_count(w).await?;
     if held != want {
         bail!("GoBGP holds {held} VPNv4 routes, expected exactly {want}");
+    }
+    let edit_wd = stdout_count(w, "router-a", &edit_withdrawn).await? - edit_wd_base;
+    if edit_wd > 0 {
+        bail!("router-a withdrew {edit_wd} VPN routes between the edit and convergence");
     }
     log(format!(
         "GoBGP holds {held} VPNv4 routes after {}s",
@@ -12557,5 +13017,23 @@ mod tests {
         assert_eq!(tag(None), Some(&serde_json::Value::Null));
         // A path that is not listed is not an untagged one.
         assert_eq!(tag(Some("10.50.0.3")), None);
+    }
+
+    /// `tc -s filter show` of the two query drops: the count follows its own
+    /// filter, and a filter that is not there (or has no counter) is `None`.
+    #[test]
+    fn query_drops_reads_the_count_of_its_own_filter() {
+        let show = "filter protocol ip pref 1 flower chain 0 handle 0x1 \n  eth_type ipv4\n  \
+                    ip_proto 02\n\tnot_in_hw\n\taction order 1: gact action drop\n\t \
+                    Sent 128 bytes 4 pkt (dropped 4, overlimits 0 requeues 0) \n\
+                    filter protocol ipv6 pref 2 flower chain 0 handle 0x1 \n  eth_type ipv6\n  \
+                    ip_proto icmpv6\n  icmp_type 130\n\tnot_in_hw\n\taction order 1: gact action drop\n\t \
+                    Sent 64 bytes 2 pkt (dropped 2, overlimits 0 requeues 0) \n";
+        assert_eq!(query_drops(show, QUERY_KEY_IGMP), Some(4));
+        assert_eq!(query_drops(show, QUERY_KEY_MLD), Some(2));
+        assert_eq!(query_drops("", QUERY_KEY_IGMP), None);
+        assert_eq!(query_drops("ip_proto 02\n", QUERY_KEY_IGMP), None);
+        let mark = "filter protocol all pref 3 flower chain 0 handle 0x1\n  enc_src_ip 192.0.2.9\n";
+        assert_eq!(query_drops(mark, QUERY_KEY_MLD), None);
     }
 }

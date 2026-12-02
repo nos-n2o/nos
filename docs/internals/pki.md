@@ -37,4 +37,20 @@ How `nos-pki` is built, moved from `pki/CLAUDE.md` (#264) so the always-loaded f
 - `MAX_FRAME` (`ca.rs`) is 16 MiB, about 430k serials. The old 1 MiB cap held about 26k, reachable by a few hours of logins; reading a bigger frame costs the child up to 16 MiB of allocation, acceptable since the writer is the trusted watchdog.
 - After an oversize or short frame the stdin stream is desynchronised and cannot resume, so a read error on the rotation thread logs `identity pipe broke, exiting ...` and calls `exit(1)`: the supervisor respawns the daemon with a fresh identity. A clean EOF stays a quiet stop, and a bundle that merely fails to apply is only a warning.
 - `nos-e2e pki-crl` builds a ~1.2 MB CRL with `nos-provision --login-burst`.
+
+## Serials, certificate limits and the revocation counter (#1881)
+
+- **Serials**: every certificate (`issue`, `sign_csr`, `sign_csr_claiming`, `sign_server_csr`) gets 20 random octets from the aws-lc-rs provider's `secure_random`, top bit cleared and the next one set: positive and always 20 octets (RFC 5280 §4.1.2.2). Without it rcgen derives the serial from the public key, so two certificates for one key shared it. An RNG failure is an error, never a weak serial.
+- **Limits** (`watchdog/src/pki.rs`): at most `USER_CERT_LIMIT` (1024) unexpired IPC certificates per user and `TOTAL_CERT_LIMIT` (100,000) for all users together.
+  - A revoked certificate still counts until it expires: it stays in the CRL. So a password change frees nothing.
+  - Why: a user can change its own password, which moves its certificates to the CRL, and the CRL rides in the first identity frame of every spawn. 100,000 entries are about 3.9 MB, far below the 16 MiB frame (unit test `a_crl_at_the_total_limit_fits_an_identity_frame`).
+  - At the total, expired entries of every user are dropped and the count taken again.
+  - A refusal is `Denied(CERT_LIMIT)` (`certificate limit reached`) for `Login`, `RedeemTicket` and `RenewCert`; the watchdog logs `certificate refused, limit reached user=... limit=...` at most once per second. `nos` prints it at login and retries a renewal every 60 s.
+  - `--pki-user-cert-limit <n>` (`dev-args` only) sets the per-user value: `nos-e2e pki-rotation` uses 5, `pki-crl` 30,000.
+  - Daemon leaves are not counted; the total leaves room for about 330,000 of their CRL entries.
+  - REST certificates have no limit (no CRL); see the separate REST issue.
+- **Revocation counter**: each user entry holds `revocations`, bumped by `revoke_user` under the lock of the certificate list. An entry is never removed, so the counter never goes back to 0.
+  - A path reads the counter before its checks (password login and `LoginTicket`: before `authenticate`, the ticket stores it; `RenewCert`: in the same lock as the presented certificate; `RestLogin`/`RestRenew`: before their checks) and `sign_user`/`sign_rest_user` refuse when it moved.
+  - The refused request gets the usual reply of its path: `login unavailable` (login, REST login), `session expired` (renewals), `invalid ticket` (redeem). It logs `certificate refused, user revoked during the request user=...` and does not count as a failed password.
+  - `revoke_user` bumps the counter before it drops the REST sessions; lock order is REST sessions, then users, and `revoke_user` never holds both.
 - Known follow-up: the whole CRL is re-sent in every bundle (#858).

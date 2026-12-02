@@ -1,6 +1,7 @@
-"""Sends one hand-crafted IGMPv2 / MLDv1 report or leave out of eth1 (#1577).
+"""Sends one hand-crafted IGMPv2 / MLDv1 report, leave or general query out of eth1 (#1577).
 
-Usage: python3 -c <this> <igmp|mld> <join|leave> <group> [iface]
+Usage: python3 -c <this> <igmp|mld> <join|leave|query> <group> [iface]
+(`query` ignores the group: a general query to all hosts, as a foreign querier sends, #1753.)
 
 Runs in router-b's netns; the frame crosses the veth to router-a's eth1, a
 bridge port with snooping on. A kernel IP_ADD_MEMBERSHIP would send IGMPv3
@@ -28,9 +29,14 @@ def csum(data):
 
 
 if fam == "igmp":
-    # v2 report 0x16 to the group, leave 0x17 to 224.0.0.2.
-    typ, dst = (0x16, g) if action == "join" else (0x17, ipaddress.ip_address("224.0.0.2"))
-    igmp = struct.pack(">BBH4s", typ, 0, 0, g.packed)
+    # v2 report 0x16 to the group, leave 0x17 to 224.0.0.2, general query 0x11
+    # (max response 10 s) to 224.0.0.1.
+    resp = 0
+    if action == "query":
+        typ, dst, resp = 0x11, ipaddress.ip_address("224.0.0.1"), 100
+    else:
+        typ, dst = (0x16, g) if action == "join" else (0x17, ipaddress.ip_address("224.0.0.2"))
+    igmp = struct.pack(">BBH4s", typ, resp, 0, g.packed)
     igmp = igmp[:2] + struct.pack(">H", csum(igmp)) + igmp[4:]
     # IHL 6: one router-alert option (RFC 2113), TTL 1, protocol 2.
     ip = struct.pack(
@@ -42,10 +48,15 @@ if fam == "igmp":
     mac = bytes.fromhex("01005e") + (int(dst) & 0x7FFFFF).to_bytes(3, "big")
     frame = mac + SRC_MAC + struct.pack(">H", 0x0800) + ip + igmp
 else:
-    # v1 report 131 to the group, done 132 to ff02::2.
-    typ, dst = (131, g) if action == "join" else (132, ipaddress.ip_address("ff02::2"))
+    # v1 report 131 to the group, done 132 to ff02::2, general query 130
+    # (max response 10 s) to ff02::1.
+    delay = 0
+    if action == "query":
+        typ, dst, delay = 130, ipaddress.ip_address("ff02::1"), 10000
+    else:
+        typ, dst = (131, g) if action == "join" else (132, ipaddress.ip_address("ff02::2"))
     src = ipaddress.ip_address("fe80::b1")
-    mld = struct.pack(">BBHHH16s", typ, 0, 0, 0, 0, g.packed)
+    mld = struct.pack(">BBHHH16s", typ, 0, 0, delay, 0, g.packed)
     pseudo = src.packed + dst.packed + struct.pack(">IBBBB", len(mld), 0, 0, 0, 58)
     mld = mld[:2] + struct.pack(">H", csum(pseudo + mld)) + mld[4:]
     # Hop-by-hop: router alert (MLD) + PadN, then ICMPv6.

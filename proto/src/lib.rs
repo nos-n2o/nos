@@ -73,7 +73,7 @@ pub use bgp::{
     VpnRouteCursor, VpnRouteSummary, BGP_PAGE_MAX,
 };
 pub use broker::{
-    ticket_from_env, ticket_to_env, Role, ServiceRef, WatchdogEvent, WatchdogRequest,
+    ticket_from_env, ticket_to_env, Role, ServiceRef, WatchdogEvent, WatchdogRequest, CERT_LIMIT,
     INVALID_CREDENTIALS, INVALID_TICKET, LOGIN_BUSY, LOGIN_TICKET_ENV, LOGIN_TICKET_LEN,
     LOGIN_TICKET_TTL, NOS_LOGIN_SHELL, NOS_UID_RANGE, SESSION_EXPIRED,
 };

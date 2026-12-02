@@ -239,6 +239,14 @@ enum Installed {
         group: IpAddr,
         vtep: IpAddr,
     },
+    /// The bridge's own permanent entry for `vx<vni>` as the port of a remote
+    /// group, next to every `Group`: the bridge forwards the group into the
+    /// VXLAN device only with it (#1753). Shared by every VTEP of the group
+    /// (`holders`).
+    VxlanPortGroup {
+        source: Option<IpAddr>,
+        group: IpAddr,
+    },
     /// A permanent bridge MDB entry on a segment port: a membership another
     /// PE of the segment reported with a Type 7 (RFC 9251 §9.2).
     PortGroup {
@@ -247,6 +255,12 @@ enum Installed {
         source: Option<IpAddr>,
         group: IpAddr,
     },
+}
+
+/// The families whose queries `vx<vni>` drops while the domain is selective:
+/// those it snoops.
+fn query_drop_for(r: &Ready) -> (bool, bool) {
+    (r.igmp_snooping, r.mld_snooping)
 }
 
 /// What the Type-3 says about the IGMP / MLD proxy (RFC 9251 §9.4): `(igmp,
@@ -566,11 +580,17 @@ fn desired(
                 .mcast
                 .is_some_and(|m| valid_for(group.is_ipv6(), m.flags)) =>
         {
-            vec![Installed::Group {
-                source: *source,
-                group: *group,
-                vtep: *origin,
-            }]
+            vec![
+                Installed::Group {
+                    source: *source,
+                    group: *group,
+                    vtep: *origin,
+                },
+                Installed::VxlanPortGroup {
+                    source: *source,
+                    group: *group,
+                },
+            ]
         }
         // ponytail: the entry is permanent (the kernel gives a bridge entry no
         // timer a Type 7 refresh could extend), so a crashed fdbd leaves it; and
@@ -1140,6 +1160,14 @@ struct Inner {
     selective: bool,
     /// The router-port setting last applied to `vx<vni>` (`None`: unknown).
     router_port: Option<bool>,
+    /// The `(igmp, mld)` query drop last applied to `vx<vni>`'s ingress and
+    /// egress (`None`: unknown, e.g. a recreated device). ponytail: a bridge
+    /// that heard a peer's query before the drop went in (both PEs enabling
+    /// a querier within ~50 ms, or a flooding domain turning selective)
+    /// ignores leaves until its other-querier timer ends (255 s); fdbd does
+    /// not own the bridge's querier state, so it does not reset it. Enable
+    /// snooping before the querier.
+    query_drop: Option<(bool, bool)>,
     /// The memberships behind our segment ports, originated as Types 7/8.
     sync_out: BTreeMap<SyncKey, SyncOut>,
     /// Running Leave timers (RFC 9251 §9.3), by the Type 7 they would remove.
@@ -1303,6 +1331,7 @@ impl Fdb {
             debug!(domain = %self.domain, error = %e, "vxlan device not ready yet, retrying");
             g.neigh_suppress = false;
             g.ready = None;
+            g.query_drop = None;
             g.installed.clear();
             g.holders.clear();
             self.publish(&g);
@@ -1319,6 +1348,11 @@ impl Fdb {
             self.publish(&g);
         }
         refresh_ads(&mut g);
+        // Before any flood entry: a peer's queries must not be heard first (#1753).
+        let (ready, drop) = (g.ready.clone(), self.query_drop_wanted(&g));
+        if let Some(r) = ready {
+            self.apply_query_drop(&mut g, &r, drop).await;
+        }
         // Every key is re-synced below, so the ceiling bookkeeping restarts
         // from scratch (a changed or lifted ceiling included).
         g.admitted = None;
@@ -1342,7 +1376,7 @@ impl Fdb {
         if !r.igmp_snooping && !r.mld_snooping && !g.selective && g.router_port.is_none() {
             return;
         }
-        let want = !self.mdb_refused.load(Ordering::Relaxed) && selective(&r, &g.received);
+        let want = self.selective_wanted(&r, &g.received);
         let group_keys = |g: &Inner| -> Vec<EvpnKey> {
             g.received
                 .keys()
@@ -1351,6 +1385,8 @@ impl Fdb {
                 .collect()
         };
         if want {
+            // First: queries must not cross before the entries do (#1753).
+            self.apply_query_drop(g, &r, query_drop_for(&r)).await;
             if !g.selective {
                 g.selective = true;
                 let keys = group_keys(g);
@@ -1361,6 +1397,7 @@ impl Fdb {
                     self.apply_router_port(g, &r, true).await;
                     let keys = group_keys(g);
                     self.sync_keys(g, keys).await;
+                    self.apply_query_drop(g, &r, (false, false)).await;
                     return;
                 }
             }
@@ -1371,6 +1408,47 @@ impl Fdb {
                 g.selective = false;
                 let keys = group_keys(g);
                 self.sync_keys(g, keys).await;
+            }
+            // Last: flooding is back, a peer's queries may elect again.
+            self.apply_query_drop(g, &r, (false, false)).await;
+        }
+    }
+
+    /// Selective multicast is wanted: the kernel has the VXLAN MDB and every
+    /// other router of the domain proxies.
+    fn selective_wanted(&self, r: &Ready, received: &HashMap<EvpnKey, EvpnRoute>) -> bool {
+        !self.mdb_refused.load(Ordering::Relaxed) && selective(r, received)
+    }
+
+    /// The `(igmp, mld)` query drop `g` should have now.
+    fn query_drop_wanted(&self, g: &Inner) -> (bool, bool) {
+        match &g.ready {
+            Some(r) if self.selective_wanted(r, &g.received) => query_drop_for(r),
+            _ => (false, false),
+        }
+    }
+
+    /// Drops the IGMP (`igmp`) and MLD (`mld`) queries that cross `vx<vni>`,
+    /// in and out, while the domain is selective. The bridge takes any query
+    /// it hears, even from `0.0.0.0` and over the VXLAN, for another querier:
+    /// it then sends none of its own to its local ports and ignores a leave.
+    /// Each PE is its own querier on its own ports; a peer's would only elect
+    /// (#1753). Out as well as in: a PE that has just started sends a query
+    /// to its peers within milliseconds, before the peer's own drop is up.
+    /// The IGMP drop takes every IGMP message (flower has no IGMP type key):
+    /// membership comes from Types 6/7, not from flooded reports.
+    async fn apply_query_drop(&self, g: &mut Inner, r: &Ready, want: (bool, bool)) {
+        if g.query_drop == Some(want) || (g.query_drop.is_none() && want == (false, false)) {
+            return;
+        }
+        match self.driver.set_query_drop(r.vni, want.0, want.1).await {
+            Ok(()) => {
+                info!(domain = %self.domain, vxlan = %vxlan_name(r.vni), igmp = want.0, mld = want.1, "vxlan query drop set");
+                g.query_drop = Some(want);
+            }
+            Err(e) => {
+                debug!(domain = %self.domain, error = %e, "could not set the vxlan query drop yet, retrying");
+                g.query_drop = None;
             }
         }
     }
@@ -2093,7 +2171,12 @@ impl Fdb {
             });
         }
         if !g.selective {
-            want.retain(|i| !matches!(i, Installed::Group { .. }));
+            want.retain(|i| {
+                !matches!(
+                    i,
+                    Installed::Group { .. } | Installed::VxlanPortGroup { .. }
+                )
+            });
         }
         if g.leave_done.contains(key) {
             want.retain(|i| !matches!(i, Installed::PortGroup { .. }));
@@ -2139,6 +2222,11 @@ impl Fdb {
     }
 
     async fn install(&self, r: &Ready, i: &Installed, active: bool) -> bool {
+        // After its `Group`: a kernel without the VXLAN MDB has no use for it.
+        if matches!(i, Installed::VxlanPortGroup { .. }) && self.mdb_refused.load(Ordering::Relaxed)
+        {
+            return false;
+        }
         let res = match i {
             Installed::Mac { mac, vtep, vlan } => {
                 self.driver.set_remote_mac(r.vni, *mac, *vtep, *vlan).await
@@ -2161,6 +2249,11 @@ impl Fdb {
             } => {
                 self.driver
                     .set_remote_group(r.vni, *source, *group, *vtep)
+                    .await
+            }
+            Installed::VxlanPortGroup { source, group } => {
+                self.driver
+                    .set_port_group(&r.bridge, &vxlan_name(r.vni), *source, *group)
                     .await
             }
             Installed::PortGroup {
@@ -2214,6 +2307,10 @@ impl Fdb {
                 info!(domain = %self.domain, group = %group, vtep = %vtep, "remote mdb installed");
                 true
             }
+            (Ok(()), Installed::VxlanPortGroup { group, .. }) => {
+                info!(domain = %self.domain, group = %group, vxlan = %vxlan_name(r.vni), "remote mdb port installed");
+                true
+            }
             (
                 Ok(()),
                 Installed::PortGroup {
@@ -2259,6 +2356,11 @@ impl Fdb {
                     .del_remote_group(r.vni, *source, *group, *vtep)
                     .await
             }
+            Installed::VxlanPortGroup { source, group } => {
+                self.driver
+                    .del_port_group(&r.bridge, &vxlan_name(r.vni), *source, *group)
+                    .await
+            }
             Installed::PortGroup {
                 port,
                 source,
@@ -2291,6 +2393,9 @@ impl Fdb {
             }
             (Ok(()), Installed::Group { group, vtep, .. }) => {
                 info!(domain = %self.domain, group = %group, vtep = %vtep, "remote mdb removed");
+            }
+            (Ok(()), Installed::VxlanPortGroup { group, .. }) => {
+                info!(domain = %self.domain, group = %group, vxlan = %vxlan_name(r.vni), "remote mdb port removed");
             }
             (
                 Ok(()),
@@ -2584,6 +2689,7 @@ impl Fdb {
                 // The bridge entries above list it (per VLAN).
                 Installed::VxlanMac { .. }
                 | Installed::Group { .. }
+                | Installed::VxlanPortGroup { .. }
                 | Installed::PortGroup { .. } => {}
                 Installed::MacGroup { mac, vteps } => macs.push(MacEntry {
                     vlan: None,
@@ -3551,6 +3657,13 @@ mod tests {
         }
         async fn set_vxlan_router_port(&self, _: u32, router: bool) -> Result<(), DriverError> {
             self.0.lock().unwrap().push(format!("router {router}"));
+            Ok(())
+        }
+        async fn set_query_drop(&self, _: u32, igmp: bool, mld: bool) -> Result<(), DriverError> {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("queries igmp={igmp} mld={mld}"));
             Ok(())
         }
         fn watch_mdb(&self) -> Option<mpsc::Receiver<()>> {
@@ -5104,7 +5217,11 @@ mod tests {
             group: G4.parse().unwrap(),
             vtep: vtep.parse().unwrap(),
         };
-        assert_eq!(want(&r, &smet(G4, REMOTE, 0x02)), vec![g(REMOTE)]);
+        let port = Installed::VxlanPortGroup {
+            source: None,
+            group: G4.parse().unwrap(),
+        };
+        assert_eq!(want(&r, &smet(G4, REMOTE, 0x02)), vec![g(REMOTE), port]);
         // our own, another RT, a malformed Flags octet (IGMPv1 only, none)
         assert_eq!(want(&r, &smet(G4, VTEP, 0x02)).len(), 0);
         let mut other_rt = smet(G4, REMOTE, 0x02);
@@ -5114,7 +5231,7 @@ mod tests {
         assert_eq!(want(&r, &smet(G4, REMOTE, 0)).len(), 0);
         // a v3 flag is not valid for an IPv6 group
         assert_eq!(want(&r, &smet("ff3e::1", REMOTE, 0x04)).len(), 0);
-        assert_eq!(want(&r, &smet("ff3e::1", REMOTE, 0x02)).len(), 1);
+        assert_eq!(want(&r, &smet("ff3e::1", REMOTE, 0x02)).len(), 2);
         // Q-in-VNI has no Type 6
         let q = Ready {
             inner_vlans: vec![(10, 1)],
@@ -5558,30 +5675,53 @@ mod tests {
         let driver = Arc::new(Recorder::default());
         let fdb = Fdb::new("bd1".to_string(), driver.clone(), Duration::ZERO);
         fdb.set_ready(Some(snooping())).await;
-        assert_eq!(calls(&driver), ["ensure 10100", "router false"]);
-        // a peer without the community: flood, router port permanent
+        assert_eq!(
+            calls(&driver),
+            [
+                "ensure 10100",
+                "queries igmp=true mld=false",
+                "router false"
+            ]
+        );
+        // a peer without the community: flood, router port permanent, the
+        // queries elect again
         fdb.apply_push(EvpnUpdate::Add(proxy_imet(REMOTE, false, false)))
             .await;
         fdb.apply_push(EvpnUpdate::Add(smet(G4, REMOTE, 0x02)))
             .await;
         let c = calls(&driver);
-        assert_eq!(c.last().unwrap(), "router true", "{c:?}");
+        assert!(c.contains(&"router true".to_string()), "{c:?}");
+        assert!(
+            c.contains(&"queries igmp=false mld=false".to_string()),
+            "{c:?}"
+        );
         assert!(!c.iter().any(|c| c.starts_with("mdb+")), "{c:?}");
-        // the peer starts to proxy: entries first, router port last
+        // the peer starts to proxy: the queries are dropped first, then the
+        // entries, the router port last
         fdb.apply_push(EvpnUpdate::Add(proxy_imet(REMOTE, true, false)))
             .await;
         assert_eq!(
             calls(&driver),
             [
-                "flood+ 192.0.2.9",
+                "queries igmp=true mld=false",
                 "mdb+ 239.1.1.1 192.0.2.9",
+                "portgrp+ vx10100 239.1.1.1",
                 "router false"
-            ][1..]
+            ]
         );
-        // it stops again: router port first, then the entries come out
+        // it stops again: router port first, then the entries come out, the
+        // query drop last
         fdb.apply_push(EvpnUpdate::Add(proxy_imet(REMOTE, false, false)))
             .await;
-        assert_eq!(calls(&driver), ["router true", "mdb- 239.1.1.1 192.0.2.9"]);
+        assert_eq!(
+            calls(&driver),
+            [
+                "router true",
+                "mdb- 239.1.1.1 192.0.2.9",
+                "portgrp- vx10100 239.1.1.1",
+                "queries igmp=false mld=false"
+            ]
+        );
         // withdrawn while flooding: nothing to remove
         fdb.apply_push(EvpnUpdate::Remove(smet(G4, REMOTE, 0x02).key))
             .await;
@@ -5601,11 +5741,91 @@ mod tests {
         fdb.apply_push(EvpnUpdate::Add(smet(G4, REMOTE, 0x02)))
             .await;
         let c = calls(&driver);
-        // refused: the router port ends open, nothing is installed
-        assert_eq!(c.last().unwrap(), "router true", "{c:?}");
+        // refused: the router port ends open, nothing is installed (not the
+        // bridge entry either), the query drop is back off
+        assert!(c.contains(&"router true".to_string()), "{c:?}");
+        assert!(!c.iter().any(|c| c.starts_with("portgrp+")), "{c:?}");
+        assert_eq!(c.last().unwrap(), "queries igmp=false mld=false", "{c:?}");
         // and it stays flooding on the next tick
         fdb.refresh_local().await;
         assert!(!calls(&driver).iter().any(|c| c == "router false"));
+    }
+
+    /// One bridge entry for `vx<vni>` per group, however many VTEPs hold it:
+    /// the first installs it, the last one's removal takes it out (#1753).
+    #[tokio::test]
+    async fn the_vxlan_port_entry_is_shared_by_the_vteps_of_a_group() {
+        let driver = Arc::new(Recorder::default());
+        let fdb = Fdb::new("bd1".to_string(), driver.clone(), Duration::ZERO);
+        fdb.set_ready(Some(snooping())).await;
+        let other = "192.0.2.77";
+        for v in [REMOTE, other] {
+            fdb.apply_push(EvpnUpdate::Add(proxy_imet(v, true, false)))
+                .await;
+        }
+        calls(&driver);
+        fdb.apply_push(EvpnUpdate::Add(smet(G4, REMOTE, 0x02)))
+            .await;
+        assert_eq!(
+            calls(&driver),
+            ["mdb+ 239.1.1.1 192.0.2.9", "portgrp+ vx10100 239.1.1.1"]
+        );
+        fdb.apply_push(EvpnUpdate::Add(smet(G4, other, 0x02))).await;
+        assert_eq!(calls(&driver), ["mdb+ 239.1.1.1 192.0.2.77"]);
+        fdb.apply_push(EvpnUpdate::Remove(smet(G4, REMOTE, 0x02).key))
+            .await;
+        assert_eq!(calls(&driver), ["mdb- 239.1.1.1 192.0.2.9"]);
+        fdb.apply_push(EvpnUpdate::Remove(smet(G4, other, 0x02).key))
+            .await;
+        assert_eq!(
+            calls(&driver),
+            ["mdb- 239.1.1.1 192.0.2.77", "portgrp- vx10100 239.1.1.1"]
+        );
+    }
+
+    /// At (re)ready the drop goes in before the flood entries and the groups:
+    /// a peer's query heard in between would silence the leaves (#1753).
+    #[tokio::test]
+    async fn the_query_drop_is_in_before_the_flood_entries() {
+        let driver = Arc::new(Recorder::default());
+        let fdb = Fdb::new("bd1".to_string(), driver.clone(), Duration::ZERO);
+        fdb.apply_push(EvpnUpdate::Add(proxy_imet(REMOTE, true, false)))
+            .await;
+        fdb.set_ready(Some(snooping())).await;
+        let c = calls(&driver);
+        let at = |what: &str| c.iter().position(|x| x.starts_with(what));
+        assert!(
+            at("queries igmp=true").unwrap() < at("flood+").unwrap(),
+            "{c:?}"
+        );
+    }
+
+    /// The query drop follows the families the domain snoops, is asserted
+    /// once, and is lifted whenever the domain floods again (#1753).
+    #[tokio::test]
+    async fn the_query_drop_names_the_snooped_families_and_is_set_once() {
+        let driver = Arc::new(Recorder::default());
+        let fdb = Fdb::new("bd1".to_string(), driver.clone(), Duration::ZERO);
+        let both = Ready {
+            mld_snooping: true,
+            ..snooping()
+        };
+        fdb.set_ready(Some(both.clone())).await;
+        assert!(calls(&driver).contains(&"queries igmp=true mld=true".to_string()));
+        // the next resync and tick change nothing
+        fdb.set_ready(Some(both.clone())).await;
+        fdb.refresh_local().await;
+        assert!(!calls(&driver).iter().any(|c| c.starts_with("queries")));
+        // a peer that does not proxy MLD: flooding, no drop
+        fdb.apply_push(EvpnUpdate::Add(proxy_imet(REMOTE, true, false)))
+            .await;
+        assert_eq!(
+            calls(&driver).last().unwrap(),
+            "queries igmp=false mld=false"
+        );
+        // snooping off: still none, and nothing is asserted twice
+        fdb.set_ready(Some(ready())).await;
+        assert!(!calls(&driver).iter().any(|c| c.starts_with("queries")));
     }
 
     #[tokio::test]

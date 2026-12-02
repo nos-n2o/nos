@@ -46,6 +46,13 @@ struct Rec {
     fail_teardown: AtomicBool,
     /// Each `keep_stale` call, in order (#654).
     keep: Mutex<Vec<bool>>,
+    /// `has_nos_routes` answers no: a fresh boot (#1894).
+    empty_kernel: AtomicBool,
+    /// `ensure_table` calls (#1893); with `block_ensure` set the next one
+    /// signals `entered` then waits for `release`.
+    ensured: AtomicUsize,
+    block_ensure: AtomicBool,
+    fail_ensure: AtomicBool,
 }
 
 impl Rec {
@@ -80,6 +87,20 @@ impl RibDriver for Rec {
     }
     fn keep_stale(&self, on: bool) {
         self.keep.lock().unwrap().push(on);
+    }
+    async fn ensure_table(&self, _table: &str) -> Result<(), DriverError> {
+        self.ensured.fetch_add(1, Ordering::SeqCst);
+        if self.block_ensure.swap(false, Ordering::SeqCst) {
+            self.entered.notify_one();
+            self.release.notified().await;
+        }
+        if self.fail_ensure.load(Ordering::SeqCst) {
+            return Err(err());
+        }
+        Ok(())
+    }
+    async fn has_nos_routes(&self, _table: &str) -> bool {
+        !self.empty_kernel.load(Ordering::SeqCst)
     }
     async fn apply_delta(
         &self,
@@ -407,10 +428,37 @@ async fn resync_withdraws_and_restores_a_connected_prefix_with_its_link() {
     assert!(e.rib.read().await.connected_down.contains(&p));
     assert!(!e.rec.last_apply().unwrap().contains_key(&p));
 
+    // #1891: a BGP route for the down prefix wins in the `Rib`, but its delta
+    // never installs it.
+    {
+        let gate = e.kernel.lock().await;
+        let mut bgp = bgp_add("10.0.0.0/24");
+        bgp.next_hops = vec![("10.9.9.9".parse::<IpAddr>().unwrap(), None).into()];
+        let change = e.rib.write().await.upsert_and_diff(bgp);
+        let crate::rib::BestPathChange::Installed(won) = change else {
+            panic!("the bgp route did not win: {change:?}");
+        };
+        let d = HashMap::from([(p, Some(won))]);
+        crate::server::apply_deltas("rt1", &e.rib, &e.kernel, &gate, e.rec.as_ref(), d, "x").await;
+    }
+
     e.ifaced().set_interface(with_link(true));
     e.resync().await;
     assert_eq!(e.best().await[&p].source, RouteSource::Connected);
     assert!(e.rib.read().await.connected_down.is_empty());
+    let deltas = e.rec.deltas.lock().unwrap().clone();
+    assert_eq!(
+        deltas,
+        [HashMap::from([(p, None)])],
+        "held back, never installed"
+    );
+    assert!(e
+        .rec
+        .applies
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|a| !a.contains_key(&p)));
 }
 
 #[tokio::test]
@@ -742,6 +790,17 @@ async fn incremental_evpn_pushes_apply_deltas_and_sync_devices_only_on_remote_ch
     // A Full still resyncs the whole table.
     push(EvpnUpdate::Full(vec![route("10.2.0.0/24")])).await;
     assert_eq!(counts(), (applies + 1, l3 + 3, deltas + 4));
+    // #1891: a Type-5 for a prefix whose link is down is held back.
+    e.rib
+        .write()
+        .await
+        .connected_down
+        .insert(net("10.4.0.0/24"));
+    push(EvpnUpdate::Add(route("10.4.0.0/24"))).await;
+    assert_eq!(
+        e.rec.deltas.lock().unwrap().last().unwrap()[&net("10.4.0.0/24")],
+        None
+    );
     // A failed delta marks the table dirty (#653).
     assert!(!e.kernel.take_dirty_for_test());
     e.rec.fail_delta.store(true, Ordering::SeqCst);
@@ -1190,6 +1249,35 @@ async fn a_kernel_that_keeps_failing_is_retried_at_most_once_a_second() {
     r.stop().await;
 }
 
+/// #1893: the table id and VRF exist before the first interface lookup, so
+/// `nos-interfaced` never reports a new table's loopback as `link: None`.
+#[tokio::test]
+async fn the_table_is_created_before_nos_interfaced_is_asked() {
+    let e = Arc::new(Env::ready(base_cfg()));
+    e.rec.block_ensure.store(true, Ordering::SeqCst);
+    let env = e.clone();
+    let task = tokio::spawn(async move { env.resync().await });
+    e.rec.entered.notified().await;
+    assert_eq!(
+        e.ifaced().connections(),
+        0,
+        "interfaced asked before the table exists"
+    );
+    e.rec.release.notify_one();
+    task.await.unwrap();
+    assert_eq!(e.rec.ensured.load(Ordering::SeqCst), 1);
+    assert!(e.ifaced().connections() > 0);
+}
+
+/// #1893: a failed `ensure_table` only warns; the resync carries on.
+#[tokio::test]
+async fn a_failed_table_creation_only_warns() {
+    let e = Env::ready(base_cfg());
+    e.rec.fail_ensure.store(true, Ordering::SeqCst);
+    e.resync().await;
+    assert!(e.rec.last_apply().is_some());
+}
+
 // ------------------------------------------------- startup hold (#654)
 
 #[test]
@@ -1221,6 +1309,7 @@ fn configured_sources_follow_the_table() {
 #[tokio::test]
 async fn the_first_resync_holds_until_every_source_pushed() {
     let e = Env::ready(base_cfg());
+    e.kernel.start_hold("rt1", e.rec.as_ref()).await;
     e.resync().await;
     assert_eq!(*e.rec.keep.lock().unwrap(), [true]);
     // A later resync does not re-arm.
@@ -1258,8 +1347,77 @@ async fn a_table_without_producers_never_holds() {
     cfg.routing_tables[0].ospf_instance = None;
     cfg.routing_tables[0].ospfv3_instances.clear();
     let e = Env::ready(cfg);
+    e.kernel.start_hold("rt1", e.rec.as_ref()).await;
+    e.resync().await;
+    // Routes found at start, but nobody to wait for: on, then off at once,
+    // before the first apply removes the stale.
+    assert_eq!(*e.rec.keep.lock().unwrap(), [true, false]);
+    assert_eq!(e.rec.applies.lock().unwrap().len(), 1);
+}
+
+/// #1894: an empty kernel table (a fresh boot) never holds.
+#[tokio::test]
+async fn an_empty_kernel_table_never_holds() {
+    let e = Env::ready(base_cfg());
+    e.rec.empty_kernel.store(true, Ordering::SeqCst);
+    e.kernel.start_hold("rt1", e.rec.as_ref()).await;
     e.resync().await;
     assert!(e.rec.keep.lock().unwrap().is_empty());
+    assert!(!e.kernel.hold_expired(Instant::now() + STARTUP_HOLD * 2));
+}
+
+/// #1894: the hold is on from process start, so a push before the first
+/// resync removes only its own routes; its `Full` is remembered.
+#[tokio::test]
+async fn a_full_before_the_first_resync_counts_and_releases_nothing() {
+    let e = Env::ready(base_cfg());
+    e.kernel.start_hold("rt1", e.rec.as_ref()).await;
+    assert_eq!(*e.rec.keep.lock().unwrap(), [true]);
+    assert!(e.rec.applies.lock().unwrap().is_empty());
+    {
+        let gate = e.kernel.lock().await;
+        assert!(!e
+            .kernel
+            .source_done(&gate, &Pending::Source(RouteSource::Bgp)));
+        // No release before the first resync, and no time limit either.
+        e.kernel
+            .release_hold("rt1", &e.rib, &gate, e.rec.as_ref(), "test")
+            .await;
+    }
+    assert!(!e.kernel.hold_expired(Instant::now() + STARTUP_HOLD * 2));
+    assert_eq!(*e.rec.keep.lock().unwrap(), [true]);
+    e.resync().await;
+    // The first resync waits only for the two OSPF instances.
+    let gate = e.kernel.lock().await;
+    assert!(!e
+        .kernel
+        .source_done(&gate, &Pending::Ospf(OspfOwner::new(false, "o1"))));
+    assert!(e
+        .kernel
+        .source_done(&gate, &Pending::Ospf(OspfOwner::new(true, "o3"))));
+}
+
+/// #1894: every producer pushed before the first resync: that resync
+/// releases, and its one apply carries the statics.
+#[tokio::test]
+async fn every_full_before_the_first_resync_releases_there() {
+    let e = Env::ready(base_cfg());
+    e.kernel.start_hold("rt1", e.rec.as_ref()).await;
+    {
+        let gate = e.kernel.lock().await;
+        for p in [
+            Pending::Source(RouteSource::Bgp),
+            Pending::Ospf(OspfOwner::new(false, "o1")),
+            Pending::Ospf(OspfOwner::new(true, "o3")),
+        ] {
+            assert!(!e.kernel.source_done(&gate, &p));
+        }
+    }
+    e.resync().await;
+    assert_eq!(*e.rec.keep.lock().unwrap(), [true, false]);
+    let applies = e.rec.applies.lock().unwrap().clone();
+    assert_eq!(applies.len(), 1);
+    assert!(applies[0].contains_key(&net("10.9.0.0/24")));
 }
 
 #[tokio::test]
@@ -1267,6 +1425,9 @@ async fn the_hold_expires_at_its_deadline() {
     let mut e = Env::ready(base_cfg());
     e.kernel = Arc::new(KernelGate::new(Duration::from_secs(5)));
     assert!(!e.kernel.hold_expired(Instant::now()));
+    e.kernel.start_hold("rt1", e.rec.as_ref()).await;
+    // A second start changes nothing.
+    e.kernel.start_hold("rt1", e.rec.as_ref()).await;
     e.resync().await;
     assert!(!e.kernel.hold_expired(Instant::now()));
     assert!(e

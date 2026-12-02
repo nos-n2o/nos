@@ -417,6 +417,10 @@ async fn login(
                 );
                 return Ok(());
             }
+            // Not a failed guess: the user holds too many certificates (#1881).
+            Err(watchdog_client::WatchdogClientError::Denied(m)) if m == nos_proto::CERT_LIMIT => {
+                eprintln!("login refused: {m}");
+            }
             Err(watchdog_client::WatchdogClientError::Denied(_)) => eprintln!("login incorrect"),
             Err(e) => anyhow::bail!("cannot log in: {e}"),
         }
@@ -425,8 +429,8 @@ async fn login(
 }
 
 /// Renews the session's certificate at half its lifetime, with no password
-/// (the still-valid certificate is the proof), retrying every 30s if the
-/// watchdog can't be reached.
+/// (the still-valid certificate is the proof), retrying every 60s if the
+/// watchdog can't be reached or the certificate limit is reached.
 // A refusal (the IPC session cap, #637) is final: say so once and stop.
 // ponytail: if renewal keeps failing until the certificate expires, commands
 // start failing with connection errors and the user restarts the shell. A
@@ -445,6 +449,12 @@ fn keep_certificate_fresh(
                 let (csr, key) = nos_pki::generate_csr().ok()?;
                 let issued = match watchdog_client::renew(&watchdog_socket, csr).await {
                     Ok(issued) => issued,
+                    // Temporary: certificates leave the count as they expire (#1881).
+                    Err(watchdog_client::WatchdogClientError::Denied(m))
+                        if m == nos_proto::CERT_LIMIT =>
+                    {
+                        return None;
+                    }
                     // The session cap (or a deleted user): retrying is pointless.
                     Err(watchdog_client::WatchdogClientError::Denied(_)) => return Some(None),
                     Err(_) => return None,

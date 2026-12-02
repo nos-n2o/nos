@@ -331,6 +331,14 @@ fn form(disabled: bool, rejected: &HashSet<Key>, hops: &[NextHop], backup: bool)
     Form::Group
 }
 
+/// Startup hold (#654, #1894): whether the removal of a kernel `slot` waits.
+/// Only a slot nobody wants and this process never installed (`own`, the
+/// record before this pass): a predecessor's route. A slot re-added with new
+/// hops is in `desired` and goes (`EEXIST` otherwise).
+fn held_back<V>(slot: &Slot, desired: &HashMap<Slot, V>, own: &HashSet<Slot>) -> bool {
+    !desired.contains_key(slot) && !own.contains(slot)
+}
+
 fn slot_op<T: PartialEq>(old: Option<&T>, new: Option<&T>) -> SlotOp {
     match (old, new) {
         (None, None) => SlotOp::Keep,
@@ -770,9 +778,10 @@ impl LinuxRibDriver {
     /// `RTA_MULTIPATH` (ECMP) route. `backup` installs it at
     /// the family's backup metric instead of the default priority.
     ///
-    /// `replace` swaps the slot's installed route in one atomic request
-    /// instead of adding. Returns `false` when nothing was sent (the route is
-    /// deferred or skipped), so a caller replacing must remove the old one.
+    /// `old`, the delete message of the route the slot holds, makes this a
+    /// replace (`put_route`) instead of an add. Returns `Placed::Skipped`
+    /// when nothing was installed (deferred, skipped, or a kept kernel
+    /// route), so a caller replacing must remove the old one.
     #[allow(
         clippy::too_many_arguments,
         reason = "one install request; a struct would only rename the arguments"
@@ -785,8 +794,9 @@ impl LinuxRibDriver {
         source: Option<RouteSource>,
         backup: bool,
         tunnel: bool,
-        replace: bool,
+        old: Option<&RouteMessage>,
     ) -> Result<Placed, DriverError> {
+        let replace = old.is_some();
         let want_group = self.form_for(hops, backup) == Form::Group;
         let gateway = show_gateways(hops.iter().map(|h| &h.gateway));
         // An `Evpn` route leaves `onlink` through the L3 VNI's bridge: its
@@ -876,7 +886,7 @@ impl LinuxRibDriver {
             return Ok(Placed::Skipped);
         };
         let mut sent = self
-            .put_route(route.clone(), replace, (prefix, &gateway, table_id, backup))
+            .put_route(route.clone(), old, (prefix, &gateway, table_id, backup))
             .await;
         if gid.is_some()
             && let Err(DriverError::Netlink(rtnetlink::Error::NetlinkError(m))) = &sent
@@ -888,15 +898,19 @@ impl LinuxRibDriver {
             gid = None;
             sent = match build_route(prefix, &hops, table_id, backup, onlink) {
                 Some(r) => {
-                    self.put_route(r, replace, (prefix, &gateway, table_id, backup))
+                    self.put_route(r, old, (prefix, &gateway, table_id, backup))
                         .await
                 }
-                None => Ok(()),
+                None => Ok(true),
             };
         }
-        sent.inspect_err(|e| {
+        let sent = sent.inspect_err(|e| {
             warn!(%prefix, %gateway, table_id, backup, replace, error = %e, "failed to add route");
         })?;
+        if !sent {
+            // A kept kernel route holds the slot (#1891).
+            return Ok(Placed::Skipped);
+        }
         if labelled {
             let labels: Vec<_> = hops.iter().map(|h| &h.labels).collect();
             let gateway = show_gateways(hops.iter().map(|h| &h.gateway));
@@ -924,24 +938,84 @@ impl LinuxRibDriver {
         Ok(gid.map_or(Placed::Inline, Placed::Group))
     }
 
-    /// Sends one route: a replace, or an add that replaces a foreign route
-    /// (another protocol) holding the slot once (#1514).
+    /// Sends one route: a replace of `old` (its delete message), or an add
+    /// that replaces a foreign route (another protocol) holding the slot once
+    /// (#1514), except the kernel's own (`proto kernel`, a connected route):
+    /// that one is kept and nothing is sent (#1891). `Ok(false)` when nothing
+    /// was installed.
+    ///
+    /// An IPv4 replace (#1895) never uses `NLM_F_REPLACE`, which takes the
+    /// first route of the slot whatever its protocol: it appends the new route
+    /// behind the old one, then deletes the old one by protocol 200
+    /// (make-before-break). When the old route is already gone it removes
+    /// what it appended and falls back to the add path. IPv6 replaces as before.
     async fn put_route(
         &self,
         route: RouteMessage,
-        replace: bool,
+        old: Option<&RouteMessage>,
         (prefix, gateway, table_id, backup): (IpNet, &str, u32, bool),
-    ) -> Result<(), DriverError> {
-        if replace {
-            return self.route_channel.replace(route).await;
+    ) -> Result<bool, DriverError> {
+        if let Some(old) = old {
+            if !prefix.addr().is_ipv4() {
+                return self.route_channel.replace(route).await.map(|()| true);
+            }
+            match self.route_channel.append(route.clone()).await {
+                // The very same route is there already.
+                Err(e) if is_eexist(&e) => return Ok(true),
+                r => r?,
+            }
+            match self.route_channel.del(old.clone()).await {
+                Err(e) if already_gone(&e, has_nh_id(old)) => {
+                    info!(%prefix, table_id, backup, "replaced route was already gone");
+                    let mut appended = route.clone();
+                    appended.header.flags.remove(RouteFlags::Onlink);
+                    self.route_channel.del(appended).await?;
+                }
+                r => return r.map(|()| true),
+            }
         }
         match self.route_channel.add(route.clone()).await {
             Err(e) if is_eexist(&e) => {
+                // ponytail: one table dump per conflicting slot; cache it per
+                // apply pass if a mass takeover of foreign routes is slow.
+                if self
+                    .kernel_route_at(table_id, prefix, route_metric(&route))
+                    .await?
+                {
+                    warn!(%prefix, table_id, "kept kernel route");
+                    return Ok(false);
+                }
                 warn!(%prefix, %gateway, table_id, backup, "replaced foreign route");
-                self.route_channel.replace(route).await
+                self.route_channel.replace(route).await.map(|()| true)
             }
-            other => other,
+            other => other.map(|()| true),
         }
+    }
+
+    /// Whether table `table_id` holds a `proto kernel` route at `prefix` and
+    /// `metric` (#1891). A failed dump is an error: nothing is replaced.
+    async fn kernel_route_at(
+        &self,
+        table_id: u32,
+        prefix: IpNet,
+        metric: u32,
+    ) -> Result<bool, DriverError> {
+        let filter = if prefix.addr().is_ipv4() {
+            RouteMessageBuilder::<Ipv4Addr>::new()
+                .table_id(table_id)
+                .build()
+        } else {
+            RouteMessageBuilder::<Ipv6Addr>::new()
+                .table_id(table_id)
+                .build()
+        };
+        let mut dump = self.handle.route().get(filter).execute();
+        while let Some(route) = dump.try_next().await? {
+            if route_table(&route) == table_id && is_kernel_route_at(&route, prefix, metric) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The ifindex `gateway` leaves over in this table's underlay (`ip route
@@ -1011,42 +1085,36 @@ impl LinuxRibDriver {
     /// path still reuses the exact dumped `RouteMessage` instead, since it
     /// already has it on hand. A hop's interface id has the same load-bearing role
     /// for a link-local IPv6 gateway as `add_route`'s own doc comment
-    /// describes.
+    /// describes. `gone_ok`: a route already gone counts as removed, with no
+    /// log line (#1895, the old route of a replace that installed nothing).
     async fn remove_route(
         &self,
         table_id: u32,
         prefix: IpNet,
         hops: &[NextHop],
-        backup: bool,
-        gid: Option<u32>,
+        (backup, gid, gone_ok): (bool, Option<u32>, bool),
     ) -> Result<(), DriverError> {
         let key = key(hops);
         let gateway = show_gateways(key.iter().map(|(gw, _, _)| gw));
-        // No encap or onlink in the request: the kernel matches on what is
-        // given, and duplicate gateways of a multipath route still match.
-        let bare: Hops = hops
-            .iter()
-            .map(|h| (h.gateway, h.interface_id).into())
-            .collect();
-        let route = match gid {
-            Some(g) => group_route(prefix, table_id, g),
-            None => build_route(prefix, &bare, table_id, backup, false),
-        };
-        let Some(route) = route else {
+        let Some(route) = del_message(prefix, hops, table_id, backup, gid) else {
             warn!(%prefix, %gateway, table_id, "route prefix/gateway address family mismatch, skipping");
             return Ok(());
         };
-        self.route_channel.del(route).await.inspect_err(|e| {
-            warn!(%prefix, %gateway, table_id, backup, error = %e, "failed to remove route");
-        })?;
-        log_removed(prefix, &key, table_id, backup);
+        match self.route_channel.del(route).await {
+            Ok(()) => log_removed(prefix, &key, table_id, backup),
+            Err(e) if gone_ok && already_gone(&e, gid.is_some()) => {}
+            Err(e) => {
+                warn!(%prefix, %gateway, table_id, backup, error = %e, "failed to remove route");
+                return Err(e);
+            }
+        }
         Ok(())
     }
 
-    /// Installs `hops` at a slot: a replace when the slot holds `old` (its
-    /// install request replaces the kernel route in one step), then removes
-    /// `old` itself only if the install was deferred and left it behind.
-    /// Returns whether the new route is in the kernel.
+    /// Installs `hops` at a slot: a replace when the slot holds `old`
+    /// (`put_route`), then removes `old` itself only if nothing was
+    /// installed and it may still be there. Returns whether the new route is
+    /// in the kernel.
     async fn install(
         &self,
         table_id: u32,
@@ -1055,6 +1123,7 @@ impl LinuxRibDriver {
         old: Option<(&Hops, Option<u32>)>,
         (source, backup, tunnel): (Option<RouteSource>, bool, bool),
     ) -> Result<Placed, DriverError> {
+        let old_msg = old.and_then(|(h, g)| del_message(prefix, h, table_id, backup, g));
         let placed = self
             .add_route(
                 table_id,
@@ -1063,11 +1132,11 @@ impl LinuxRibDriver {
                 source,
                 backup,
                 tunnel,
-                old.is_some(),
+                old_msg.as_ref(),
             )
             .await?;
         if let (false, Some((old, gid))) = (placed.sent(), old) {
-            self.remove_route(table_id, prefix, old, backup, gid)
+            self.remove_route(table_id, prefix, old, (backup, gid, true))
                 .await?;
         }
         Ok(placed)
@@ -1167,7 +1236,7 @@ impl LinuxRibDriver {
                     let op = slot_op(old_shape.as_ref(), new_shape.as_ref());
                     let step = match (op, o, n) {
                         (SlotOp::Remove, Some((o, g)), _) => self
-                            .remove_route(table_id, prefix, o, slot.1, *g)
+                            .remove_route(table_id, prefix, o, (slot.1, *g, false))
                             .await
                             .map(|()| (None, None)),
                         (SlotOp::Add | SlotOp::Replace, o, Some(n)) => self
@@ -1317,6 +1386,14 @@ impl LinuxRibDriver {
         best_routes: &HashMap<IpNet, RibEntry>,
         keep_stale: bool,
     ) -> Result<(), DriverError> {
+        // Slots this process installed (#1894): read before this pass
+        // overwrites the record.
+        let own: HashSet<Slot> = self
+            .installed
+            .lock()
+            .unwrap()
+            .get(&table_id)
+            .map_or_default(|m| m.keys().copied().collect());
         // What the kernel has of ours, nexthops first: a route over a group
         // reads as that group's key, and the table adopts the objects (a
         // restarted `nos-ribd` finds its own groups instead of recreating them).
@@ -1330,6 +1407,24 @@ impl LinuxRibDriver {
             t.seed(&records);
         }
         let observed = self.dump_routes(table_id, &group_keys).await?;
+        // Duplicates first (#1895), also under the startup hold: then the
+        // diff, then the hold filter.
+        let (observed, duplicates) = split_duplicates(observed, |o| o.0);
+        let mut dup_error = None;
+        for ((prefix, backup), _, gid, mut message) in duplicates {
+            message.header.flags.remove(RouteFlags::Onlink);
+            let Some(message) = gid.map_or(Some(message), |g| group_route(prefix, table_id, g))
+            else {
+                continue;
+            };
+            match self.route_channel.del(message).await {
+                Ok(()) => info!(%prefix, table_id, backup, "removed duplicate route"),
+                Err(e) => {
+                    warn!(%prefix, table_id, backup, error = %e, "failed to remove duplicate route");
+                    dup_error.get_or_insert(e);
+                }
+            }
+        }
         let observed_map: HashMap<Slot, Shape> = observed
             .iter()
             .map(|(slot, key, gid, _)| (*slot, (key.clone(), form_of(*gid))))
@@ -1394,20 +1489,24 @@ impl LinuxRibDriver {
         let (to_add, mut to_remove) = diff_routes(&observed_map, &desired);
         // Routes the startup hold leaves in the kernel: their groups stay.
         let mut stale_groups = Vec::new();
+        let mut held = 0;
         if keep_stale {
-            // Only a slot we re-add (changed hops) goes: EEXIST otherwise.
+            let keep_back = |slot: &Slot| held_back(slot, &desired, &own);
             stale_groups.extend(
                 to_remove
                     .iter()
-                    .filter(|(slot, _)| !desired.contains_key(slot))
+                    .filter(|(slot, _)| keep_back(slot))
                     .filter_map(|(slot, _)| observed_gid.get(slot).copied()),
             );
-            to_remove.retain(|(slot, _)| desired.contains_key(slot));
+            let before = to_remove.len();
+            to_remove.retain(|(slot, _)| !keep_back(slot));
+            held = before - to_remove.len();
         }
         debug!(
             table_id,
             to_add = to_add.len(),
             to_remove = to_remove.len(),
+            held,
             "reconciling kernel routes"
         );
 
@@ -1468,21 +1567,34 @@ impl LinuxRibDriver {
                 )
             });
             async move {
-                let replace = gone.is_some();
+                // The dumped message deletes the old route (#1895); the
+                // kernel answers ESRCH to a delete that carries RTNH_F_ONLINK.
+                let old = gone.as_ref().and_then(|(m, _)| m.clone()).map(|mut m| {
+                    m.header.flags.remove(RouteFlags::Onlink);
+                    m
+                });
                 let put = self
-                    .add_route(table_id, slot.0, &want, source, slot.1, tunnel, replace)
+                    .add_route(
+                        table_id,
+                        slot.0,
+                        &want,
+                        source,
+                        slot.1,
+                        tunnel,
+                        old.as_ref(),
+                    )
                     .await
                     .map_err(|e| (slot, e))?;
                 placed_ref.lock().unwrap().push((slot, put));
-                // Deferred or skipped: the old route is still there, drop it.
-                match gone {
-                    Some((Some(mut message), key)) if !put.sent() => {
-                        message.header.flags.remove(RouteFlags::Onlink);
-                        self.route_channel
-                            .del(message)
-                            .await
-                            .map_err(|e| (slot, e))?;
-                        log_removed(slot.0, &key, table_id, slot.1);
+                // Nothing installed: drop the old route if it is still there.
+                match (old, gone) {
+                    (Some(message), Some((_, key))) if !put.sent() => {
+                        let by_group = has_nh_id(&message);
+                        match self.route_channel.del(message).await {
+                            Ok(()) => log_removed(slot.0, &key, table_id, slot.1),
+                            Err(e) if already_gone(&e, by_group) => {}
+                            Err(e) => return Err((slot, e)),
+                        }
                         Ok(())
                     }
                     _ => Ok(()),
@@ -1543,7 +1655,7 @@ impl LinuxRibDriver {
             t.reset_slots(gids, stale_groups);
         }
         self.collect_garbage(table_id).await;
-        first_error.map_or(Ok(()), Err)
+        first_error.or(dup_error).map_or(Ok(()), Err)
     }
 }
 
@@ -1568,6 +1680,51 @@ impl RibDriver for LinuxRibDriver {
 
     fn keep_stale(&self, on: bool) {
         self.keep_stale.store(on, Ordering::SeqCst);
+    }
+
+    fn installed_check(&self, table_name: &str) -> super::InstalledCheck<'_> {
+        // Once per query, not per prefix: a page holds up to 1000.
+        let Some(table_id) = table_registry::lookup_table_id(&self.registry_path, table_name)
+        else {
+            return Box::new(|_| false);
+        };
+        Box::new(move |entry| {
+            let installed = self.installed.lock().unwrap();
+            installed
+                .get(&table_id)
+                .is_some_and(|slots| installed_as(slots, entry))
+        })
+    }
+
+    async fn ensure_table(&self, table_name: &str) -> Result<(), DriverError> {
+        let table_id = table_registry::ensure_table_id(&self.registry_path, table_name)?;
+        self.ensure_vrf(&table_registry::vrf_ifname(table_id), table_id)
+            .await
+            .map(|_| ())
+    }
+
+    async fn has_nos_routes(&self, table_name: &str) -> bool {
+        let Some(table_id) = table_registry::lookup_table_id(&self.registry_path, table_name)
+        else {
+            return false;
+        };
+        let groups = group_keys(&self.nh_dump(table_id).await);
+        if self
+            .dump_routes(table_id, &groups)
+            .await
+            .map_or(true, |routes| !routes.is_empty())
+        {
+            return true;
+        }
+        // Or an MPLS ILM entry over the VRF (#1897).
+        match self.find_link(&table_registry::vrf_ifname(table_id)).await {
+            Ok(Some(vrf)) => self
+                .present_ilm(vrf.header.index)
+                .await
+                .map_or(true, |labels| !labels.is_empty()),
+            Ok(None) => false,
+            Err(_) => true,
+        }
     }
 
     #[allow(unsafe_code, reason = "if_indextoname(3) FFI")]
@@ -1617,7 +1774,7 @@ impl RibDriver for LinuxRibDriver {
             return Ok(());
         };
         self.remove_pop_route(table_name, table_id).await?;
-        self.sync_ilm(table_name, &[]).await?;
+        self.converge_ilm(table_name, &[], false).await?;
         self.reconcile_routes(table_id, &HashMap::new(), false)
             .await?;
         let l3 = self.l3.lock().unwrap().remove(&table_id);
@@ -1744,7 +1901,7 @@ impl RibDriver for LinuxRibDriver {
             .get(RouteMessageBuilder::<MplsLabel>::new().build())
             .execute();
         while let Some(route) = dump.try_next().await? {
-            if let Some(pop) = mpls::pop_route_of(&route) {
+            if let Some(pop) = mpls::vpn_pop_of(&route) {
                 existing.push(pop);
             }
         }
@@ -1776,6 +1933,22 @@ impl RibDriver for LinuxRibDriver {
     }
 
     async fn sync_ilm(&self, table_name: &str, routes: &[IlmRoute]) -> Result<(), DriverError> {
+        self.converge_ilm(table_name, routes, self.keep_stale.load(Ordering::SeqCst))
+            .await
+    }
+}
+
+impl LinuxRibDriver {
+    /// `sync_ilm` with the startup hold explicit (#1897): `teardown` passes
+    /// `false`, so every entry goes. Installs or replaces what changed and
+    /// removes what is not wanted, except, under the hold, a predecessor's
+    /// entry (`mpls::ilm_removals`).
+    async fn converge_ilm(
+        &self,
+        table_name: &str,
+        routes: &[IlmRoute],
+        keep_stale: bool,
+    ) -> Result<(), DriverError> {
         routes.iter().try_for_each(mpls::check_ilm)?;
         let table_id = if routes.is_empty() {
             match table_registry::lookup_table_id(&self.registry_path, table_name) {
@@ -1823,8 +1996,67 @@ impl RibDriver for LinuxRibDriver {
             want.insert(r.label, hops);
         }
 
-        // What of ours is in the kernel: our protocol, leaving over this
-        // VRF's interfaces (AF_MPLS is per netns, shared by every table).
+        let present = self.present_ilm(vrf).await?;
+        let shadow = self
+            .ilm
+            .lock()
+            .unwrap()
+            .get(&table_id)
+            .cloned()
+            .unwrap_or_default();
+        let (remove, held) = mpls::ilm_removals(&present, &want, &shadow, keep_stale);
+        if held > 0 {
+            debug!(table = %table_name, held, "keeping stale mpls ilm routes");
+        }
+        // The record follows each op that succeeded: a failed delete or
+        // replace keeps its entry, so the next pass tries again (#1897).
+        let mut done = shadow.clone();
+        done.retain(|l, _| present.contains(l));
+        let mut first_err: Option<DriverError> = None;
+        for label in remove {
+            match self.del_pop_route(label, vrf).await {
+                Ok(()) => {
+                    info!(table = %table_name, label, "removed mpls ilm route");
+                    done.remove(&label);
+                }
+                Err(e) => {
+                    warn!(table = %table_name, label, error = %e, "failed to remove mpls ilm route");
+                    first_err.get_or_insert(e);
+                }
+            }
+        }
+        for (label, hops) in want {
+            if present.contains(&label) && shadow.get(&label) == Some(&hops) {
+                continue;
+            }
+            let msg = mpls::ilm_route_msg(
+                &IlmRoute {
+                    label,
+                    hops: hops.clone(),
+                },
+                vrf,
+            );
+            match self.handle.route().add(msg).replace().execute().await {
+                Ok(()) => {
+                    let out: Vec<_> = hops.iter().map(|h| &h.labels).collect();
+                    let gateway = show_gateways(hops.iter().map(|h| &h.gateway));
+                    info!(table = %table_name, label, out = ?out, %gateway, "installed mpls ilm route");
+                    done.insert(label, hops);
+                }
+                Err(e) => {
+                    warn!(table = %table_name, label, error = %e, "failed to install mpls ilm route");
+                    first_err.get_or_insert(e.into());
+                }
+            }
+        }
+        self.ilm.lock().unwrap().insert(table_id, done);
+        first_err.map_or(Ok(()), Err)
+    }
+
+    /// The labels of ours in the kernel for VRF `vrf`: protocol
+    /// `ILM_PROTOCOL`, leaving over the VRF or one of its member links
+    /// (`AF_MPLS` is per netns, shared by every table).
+    async fn present_ilm(&self, vrf: u32) -> Result<BTreeSet<u32>, DriverError> {
         let mut owned = HashSet::from([vrf]);
         let mut links = self.handle.link().get().execute();
         while let Some(link) = links.try_next().await? {
@@ -1845,45 +2077,7 @@ impl RibDriver for LinuxRibDriver {
                 present.insert(label);
             }
         }
-        let shadow = self
-            .ilm
-            .lock()
-            .unwrap()
-            .remove(&table_id)
-            .unwrap_or_default();
-        let mut done = BTreeMap::new();
-        for label in present.iter().filter(|l| !want.contains_key(l)) {
-            self.del_pop_route(*label, vrf).await?;
-            info!(table = %table_name, label, "removed mpls ilm route");
-        }
-        let mut first_err = None;
-        for (label, hops) in want {
-            if present.contains(&label) && shadow.get(&label) == Some(&hops) {
-                done.insert(label, hops);
-                continue;
-            }
-            let msg = mpls::ilm_route_msg(
-                &IlmRoute {
-                    label,
-                    hops: hops.clone(),
-                },
-                vrf,
-            );
-            match self.handle.route().add(msg).replace().execute().await {
-                Ok(()) => {
-                    let out: Vec<_> = hops.iter().map(|h| &h.labels).collect();
-                    let gateway = show_gateways(hops.iter().map(|h| &h.gateway));
-                    info!(table = %table_name, label, out = ?out, %gateway, "installed mpls ilm route");
-                    done.insert(label, hops);
-                }
-                Err(e) => {
-                    warn!(table = %table_name, label, error = %e, "failed to install mpls ilm route");
-                    first_err.get_or_insert(e);
-                }
-            }
-        }
-        self.ilm.lock().unwrap().insert(table_id, done);
-        first_err.map_or(Ok(()), |e| Err(e.into()))
+        Ok(present)
     }
 }
 
@@ -2166,6 +2360,123 @@ impl LinuxRibDriver {
         info!(table = %table_name, vrf = %table_registry::vrf_ifname(table_id), label = st.label, "removed mpls pop route");
         Ok(())
     }
+}
+
+/// #1896: the record `slots` holds `entry`'s primary route with exactly its
+/// next hops (gateways, labels, the link of a link-local gateway). A pinned
+/// gateway (`entry.interfaces`) is compared without its ifindex: only the
+/// driver resolves it. A backup route does not count.
+fn installed_as(slots: &HashMap<Slot, Hops>, entry: &RibEntry) -> bool {
+    let norm = |hops: &[NextHop]| {
+        let mut k = key(hops);
+        for hop in &mut k {
+            if entry.interfaces.contains_key(&hop.0) {
+                hop.1 = None;
+            }
+        }
+        k.sort_unstable();
+        k
+    };
+    slots
+        .get(&(entry.prefix, false))
+        .is_some_and(|recorded| norm(recorded) == norm(&entry.next_hops))
+}
+
+/// A route's metric (`RTA_PRIORITY`), the way the kernel keys a slot by it:
+/// absent is 0 for IPv4 and the kernel's default 1024 for IPv6.
+fn route_metric(route: &RouteMessage) -> u32 {
+    route
+        .attributes
+        .iter()
+        .find_map(|a| match a {
+            RouteAttribute::Priority(p) => Some(*p),
+            _ => None,
+        })
+        .unwrap_or(if route.header.address_family == AddressFamily::Inet6 {
+            1024
+        } else {
+            0
+        })
+}
+
+/// A dumped route's table id (`RTA_TABLE`, else the header's).
+fn route_table(route: &RouteMessage) -> u32 {
+    route
+        .attributes
+        .iter()
+        .find_map(|a| match a {
+            RouteAttribute::Table(t) => Some(*t),
+            _ => None,
+        })
+        .unwrap_or(u32::from(route.header.table))
+}
+
+/// #1891: `route` is the kernel's own (`proto kernel`, a connected or local)
+/// route at `prefix` and `metric`, which NOS never replaces.
+fn is_kernel_route_at(route: &RouteMessage, prefix: IpNet, metric: u32) -> bool {
+    route.header.protocol == RouteProtocol::Kernel
+        && route.header.destination_prefix_length == prefix.prefix_len()
+        && route.attributes.iter().any(|a| {
+            matches!(a, RouteAttribute::Destination(d) if route_address_to_ip(d) == Some(prefix.addr()))
+        })
+        && route_metric(route) == metric
+}
+
+/// A delete found nothing to delete (#1895): `ESRCH`, or `EINVAL` when it
+/// names a nexthop group (`by_group`) that vanished with its route.
+fn already_gone(e: &DriverError, by_group: bool) -> bool {
+    matches!(e, DriverError::Netlink(rtnetlink::Error::NetlinkError(m))
+        if m.code.is_some_and(|c| c.get() == -ESRCH || (by_group && c.get() == -EINVAL)))
+}
+
+/// Whether `route` is expressed as `RTA_NH_ID` (a nexthop group, #1587).
+fn has_nh_id(route: &RouteMessage) -> bool {
+    route
+        .attributes
+        .iter()
+        .any(|a| matches!(a, RouteAttribute::NhId(_)))
+}
+
+/// The `RTM_DELROUTE` of the route a slot records (#1895, `remove_route`):
+/// no encap or onlink (the kernel matches on what is given, and duplicate
+/// gateways of a multipath route still match), the backup metric, a group
+/// route by its id alone.
+fn del_message(
+    prefix: IpNet,
+    hops: &[NextHop],
+    table_id: u32,
+    backup: bool,
+    gid: Option<u32>,
+) -> Option<RouteMessage> {
+    let bare: Hops = hops
+        .iter()
+        .map(|h| (h.gateway, h.interface_id).into())
+        .collect();
+    match gid {
+        Some(g) => group_route(prefix, table_id, g),
+        None => build_route(prefix, &bare, table_id, backup, false),
+    }
+}
+
+/// #1895: per slot, every dumped route but the last (dump order, so the most
+/// recently appended stays): a crash or a failed delete between the append
+/// and the delete of a replace leaves two NOS routes in one slot. Returns
+/// (kept, duplicates), each in dump order.
+fn split_duplicates<T>(observed: Vec<T>, slot: impl Fn(&T) -> Slot) -> (Vec<T>, Vec<T>) {
+    let last: HashMap<Slot, usize> = observed
+        .iter()
+        .enumerate()
+        .map(|(i, o)| (slot(o), i))
+        .collect();
+    let (mut kept, mut dups) = (Vec::new(), Vec::new());
+    for (i, o) in observed.into_iter().enumerate() {
+        if last[&slot(&o)] == i {
+            kept.push(o);
+        } else {
+            dups.push(o);
+        }
+    }
+    (kept, dups)
 }
 
 /// The kernel refused an add because the slot is taken (`EEXIST`).
@@ -2518,6 +2829,178 @@ mod tests {
             .map(|h| h.interface_id)
             .collect();
         assert!(back.contains(&Some(7)) && back.contains(&Some(9)));
+    }
+
+    /// #1896: an entry counts as installed when the record's primary slot has
+    /// exactly its next hops.
+    #[test]
+    fn installed_as_compares_the_recorded_primary_hops() {
+        let p = net("10.1.0.0/24");
+        let entry = |hops: Vec<NextHop>| RibEntry {
+            prefix: p,
+            next_hops: hops,
+            source: RouteSource::Static,
+            backup: None,
+            backup_interface_id: None,
+            backup_tunnel: false,
+            distance: None,
+            tag: None,
+            interfaces: BTreeMap::new(),
+            class: None,
+        };
+        let rec = |hops: Vec<NextHop>| HashMap::from([((p, false), hops)]);
+        let e = entry(vec![hop("10.0.0.2", None, &[16])]);
+        assert!(installed_as(
+            &rec(vec![hop("10.0.0.2", Some(3), &[16])]),
+            &e
+        ));
+        assert!(
+            !installed_as(&rec(vec![hop("10.0.0.3", None, &[16])]), &e),
+            "gateway"
+        );
+        assert!(
+            !installed_as(&rec(vec![hop("10.0.0.2", None, &[17])]), &e),
+            "labels"
+        );
+        assert!(!installed_as(&HashMap::new(), &e), "slot absent");
+        let backup_only = HashMap::from([((p, true), vec![hop("10.0.0.2", None, &[16])])]);
+        assert!(!installed_as(&backup_only, &e), "a backup is not the route");
+        assert!(installed_as(&rec(vec![]), &entry(vec![])), "discard");
+        // Link-local: a pinned hop has its ifindex only in the record.
+        let mut pinned = entry(vec![hop("fe80::1", None, &[])]);
+        pinned.interfaces.insert(addr("fe80::1"), "eth0".into());
+        assert!(installed_as(
+            &rec(vec![hop("fe80::1", Some(4), &[])]),
+            &pinned
+        ));
+        let unpinned = entry(vec![hop("fe80::1", Some(5), &[])]);
+        assert!(
+            !installed_as(&rec(vec![hop("fe80::1", Some(4), &[])]), &unpinned),
+            "other link"
+        );
+        assert!(installed_as(
+            &rec(vec![hop("fe80::1", Some(5), &[])]),
+            &unpinned
+        ));
+    }
+
+    /// #1895: of two or three NOS routes in one slot the last dumped stays;
+    /// primary and backup are separate slots.
+    #[test]
+    fn split_duplicates_keeps_the_last_route_of_each_slot() {
+        let p = (net("10.1.0.0/24"), false);
+        let b = (net("10.1.0.0/24"), true);
+        let q = (net("10.2.0.0/24"), false);
+        let dumped = vec![(p, 1), (b, 2), (q, 3), (p, 4), (p, 5)];
+        let (kept, dups) = split_duplicates(dumped, |o| o.0);
+        assert_eq!(kept, [(b, 2), (q, 3), (p, 5)]);
+        assert_eq!(dups, [(p, 1), (p, 4)]);
+        let (kept, dups) = split_duplicates(vec![(p, 1), (b, 2)], |o| o.0);
+        assert_eq!((kept.len(), dups.len()), (2, 0));
+    }
+
+    /// #1895: "already gone" is ESRCH, or EINVAL for a delete by group id.
+    #[test]
+    fn already_gone_is_esrch_or_einval_for_a_group() {
+        let err = |code: i32| {
+            let mut m = netlink_packet_core::ErrorMessage::default();
+            m.code = std::num::NonZeroI32::new(-code);
+            DriverError::Netlink(rtnetlink::Error::NetlinkError(m))
+        };
+        assert!(already_gone(&err(ESRCH), false));
+        assert!(already_gone(&err(ESRCH), true));
+        assert!(already_gone(&err(EINVAL), true));
+        assert!(!already_gone(&err(EINVAL), false));
+        assert!(!already_gone(&err(17), true));
+        assert!(!already_gone(&DriverError::Other("x".into()), true));
+    }
+
+    /// #1895: the delete of a recorded route: no encap, no onlink, the backup
+    /// metric, a group route by its id alone.
+    #[test]
+    fn the_delete_message_of_a_recorded_route() {
+        let p = net("10.1.0.0/24");
+        let labelled = vec![hop("10.0.0.2", Some(7), &[100])];
+        let m = del_message(p, &labelled, 100, true, None).unwrap();
+        assert!(!m.header.flags.contains(RouteFlags::Onlink));
+        assert!(!m
+            .attributes
+            .iter()
+            .any(|a| matches!(a, RouteAttribute::Encap(_) | RouteAttribute::EncapType(_))));
+        assert!(m
+            .attributes
+            .iter()
+            .any(|a| matches!(a, RouteAttribute::Priority(BACKUP_METRIC_V4))));
+        assert!(!has_nh_id(&m));
+        let g = del_message(p, &labelled, 100, false, Some(9)).unwrap();
+        assert!(has_nh_id(&g));
+        assert!(!g
+            .attributes
+            .iter()
+            .any(|a| matches!(a, RouteAttribute::Gateway(_))));
+    }
+
+    /// #1891: only a `proto kernel` route at the same prefix and metric is
+    /// the kernel's own; `boot` and NOS's 200 are not.
+    #[test]
+    fn a_kernel_route_is_matched_by_protocol_prefix_and_metric() {
+        let msg = |p: &str, proto: RouteProtocol, metric: Option<u32>| {
+            let n = net(p);
+            let mut m = RouteMessageBuilder::<IpAddr>::new()
+                .destination_prefix(n.addr(), n.prefix_len())
+                .unwrap()
+                .table_id(100)
+                .protocol(proto)
+                .build();
+            if let Some(x) = metric {
+                m.attributes.push(RouteAttribute::Priority(x));
+            }
+            m
+        };
+        let v4 = net("10.61.1.0/24");
+        let kernel = msg("10.61.1.0/24", RouteProtocol::Kernel, None);
+        assert!(is_kernel_route_at(&kernel, v4, 0));
+        assert_eq!(route_table(&kernel), 100);
+        assert!(!is_kernel_route_at(&kernel, v4, BACKUP_METRIC_V4));
+        assert!(!is_kernel_route_at(&kernel, net("10.61.0.0/16"), 0));
+        assert!(!is_kernel_route_at(&kernel, net("10.61.2.0/24"), 0));
+        assert!(!is_kernel_route_at(
+            &msg("10.61.1.0/24", RouteProtocol::Boot, None),
+            v4,
+            0
+        ));
+        assert!(!is_kernel_route_at(
+            &msg("10.61.1.0/24", NOS_RTPROT, None),
+            v4,
+            0
+        ));
+        // IPv6: no priority means the kernel default 1024; connected is 256.
+        let v6 = net("2001:db8:61::/64");
+        let ours = msg("2001:db8:61::/64", RouteProtocol::Kernel, None);
+        assert_eq!(route_metric(&ours), 1024);
+        let connected = msg("2001:db8:61::/64", RouteProtocol::Kernel, Some(256));
+        assert!(is_kernel_route_at(&connected, v6, 256));
+        assert!(!is_kernel_route_at(&connected, v6, route_metric(&ours)));
+    }
+
+    /// #1894: the hold keeps a predecessor's route, not one of ours.
+    #[test]
+    fn the_hold_keeps_only_routes_this_process_never_installed() {
+        let pred = (net("10.1.0.0/24"), false);
+        let mine = (net("10.2.0.0/24"), false);
+        let readded = (net("10.3.0.0/24"), false);
+        let desired = HashMap::from([(readded, 0u8)]);
+        let own = HashSet::from([mine, readded]);
+        assert!(held_back(&pred, &desired, &own), "predecessor slot held");
+        assert!(
+            !held_back(&mine, &desired, &own),
+            "own withdrawn slot removed"
+        );
+        assert!(
+            !held_back(&readded, &desired, &own),
+            "re-added with new hops"
+        );
+        assert!(!held_back(&readded, &desired, &HashSet::new()));
     }
 
     #[test]

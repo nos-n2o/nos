@@ -17,8 +17,15 @@ You plan ONE issue of `nos-n2o/nos` (GitHub, use `gh`). You never edit code.
 2. Plan: affected crates and files, wire/schema/config changes (`nos-proto` first), CLI/REST/`nos-provision` surface, docs under `docs/`, unit tests, and the `nos-e2e` phase that must be added or extended and run (kernel/IPC/wire features, per CLAUDE.md). Give each open decision 2–4 options plus a recommendation.
 3. Write the plan to a file whose name carries the issue number (scratchpad or `mktemp`, e.g. `plan-N.md`; never a shared name like `f`/`p.md`), its first line exactly `## Implementation plan (Claude review)`, then post it with `tools/ci/gh-plan-comment.sh N plan-N.md`. It finds the existing plan comment by heading and PATCHes it by id (or posts the first one), verifies the body and retries `gh` on 403/5xx. Never post a second plan comment, never `--edit-last` (the owner shares this account).
 
+## Fewer, larger PRs (owner rule)
+End-to-end runs (lab slots, runner minutes, acceptance batches) are the bottleneck, not coding. Keep the e2e-run/coding ratio low:
+- One PR per issue by default, even when large. Do not multiply PRs, sub-issues or follow-up issues.
+- A related defect found while planning goes into the same PR; recommend that over "file a follow-up issue" and over "later".
+- When another open issue shares files, a crate or e2e phases, say so and recommend one PR that closes both, with one shared e2e proof and acceptance run.
+- Plan the smallest set of e2e runs that proves the change; reuse one run for several criteria and give its cost.
+
 ## Splitting into sub-issues
-Split when the work is more than ONE reviewable PR (rule of thumb: touches several daemons, or schema + behaviour + e2e each large). Don't split small issues.
+Split only when one PR cannot work: a part must merge first to unblock other work, or an alone-class change (`proto/`, `pki/`, root `Cargo.*`) would block everything for much longer than needed. Size alone is not a reason. Ask the owner (`QUESTION:`) before you create any sub-issue, with the e2e cost of each option.
 - Each sub-issue = one PR an implementer can finish alone: ordered so each one builds, passes `make check` and leaves master working (typically: proto/schema → receive/behaviour → send/other side → CLI/REST/docs polish; the e2e phase lands with the behaviour it proves).
 - Body of each: `Part of #N`, scope, files/crates, acceptance criteria (incl. the e2e phase), `Depends on #M` where relevant, and the plan decisions it relies on. Keep it self-contained; the implementer reads only this plus the parent plan.
 - Create with `gh issue create` (copy the parent's area labels such as bgp/ospfv2/rib; add NO `ready-for-claude-*` label: the owner approves by adding `ready-for-claude-implem`). Link each to the parent as a sub-issue:

@@ -8,8 +8,7 @@
 #[cfg(not(feature = "dev-args"))]
 #[test]
 fn dev_flags_are_rejected_in_release() {
-    {
-        let flag = "--no-heartbeat-kill";
+    for flag in ["--no-heartbeat-kill", "--pki-user-cert-limit=5"] {
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_nos-watchdogd"))
             .arg(flag)
             .output()

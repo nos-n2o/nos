@@ -25,13 +25,15 @@ A leaf crate (only `netlink-sys`, no NOS dependencies, like `nos-l2-socket`): th
 
 | Owner | Hook | Prio | What |
 |---|---|---|---|
-| `nos-fdbd` | VXLAN ingress | 1, 2 | `flower enc_src_ip` + `skbedit mark` (peers, catch-all) |
+| `nos-fdbd` | VXLAN ingress and egress | 1, 2 | `flower ip_proto 2` + `gact drop` (IGMP, protocol `ip`), `flower ip_proto 58 icmp_type 130` + `gact drop` (MLD query, `ipv6`): on ingress before the marks, whose `pipe` ends the classification (#1753) |
+| `nos-fdbd` | VXLAN ingress | 3, 4 | `flower enc_src_ip` + `skbedit mark` (peers, catch-all) |
 | `nos-fdbd` | segment port egress | 1, 2 | `fw` + `gact drop` (local bias, DF) |
 | `nos-interfaced` | bridge port ingress | 1 | `flower dst_mac` + `gact drop`, protocol 802.2 |
 | `nos-interfaced` | bond egress / member ingress (#895) | 3 | `flower vlan_id` + `mirred` redirect / `gact drop` |
 | `nos-acld` flowspec (#561, part B) | ingress | 10..99 | one flower prio per rule, directly in chain 0 (a `goto chain` miss would skip the ACL); a stopping rule jumps to chain 999, which jumps to the live ACL chain |
 | `nos-acld` (#541) | ingress/egress | 100 | keyless flower `goto chain` 1000/1001 |
 
+- One protocol per priority: a delete names the protocol the filters were added with (the kernel answers `EINVAL`, which a caller that tolerates a missing priority hides).
 - Nobody deletes the `clsact` qdisc: every owner only ensures it.
 - Delete only your own priorities (or chains).
 

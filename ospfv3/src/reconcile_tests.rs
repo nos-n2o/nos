@@ -289,8 +289,8 @@ impl Env {
         self.fakes.configd.as_ref().unwrap()
     }
 
-    async fn resync(&mut self) {
-        resync(&mut self.ctx, &mut self.state).await;
+    async fn resync(&mut self) -> bool {
+        resync(&mut self.ctx, &mut self.state).await
     }
 
     async fn running(&self, link: &str) -> Option<LinkConfig> {
@@ -319,7 +319,7 @@ fn names(set: &HashSet<String>) -> Vec<&str> {
 #[tokio::test]
 async fn resync_p2p_subinterface_builds_link() {
     let mut e = Env::ready(p2p_cfg());
-    e.resync().await;
+    assert!(!e.resync().await, "vrf resolved: no 1 s retry");
 
     let l = e.running("nostst0.0").await.expect("link built");
     assert_eq!(l.vrf, "vrf100");
@@ -662,7 +662,7 @@ async fn resync_down_device_aborts_then_restores_the_link() {
 async fn resync_unresolvable_without_a_running_link_skips() {
     let mut e = Env::ready(p2p_cfg());
     e.ribd().set_vrf_name(None);
-    e.resync().await;
+    assert!(e.resync().await, "pending vrf: retry in 1 s (#1894)");
     assert!(e.running("nostst0.0").await.is_none());
     // The attach point is still watched: its device may come back.
     assert_eq!(names(&e.state.watched), [IF]);
@@ -1386,6 +1386,27 @@ async fn run_reapplies_on_the_tick_without_a_diff() {
         }
     }
     assert!(configd.gets() >= gets + 3, "ticks resync");
+    r.stop().await;
+}
+
+/// #1894: a VRF that `nos-ribd` creates just after a resync is seen within
+/// the 1 s retry, not the 10 s tick. Real time; frozen for the shutdown.
+#[tokio::test]
+async fn run_retries_a_pending_vrf_every_second() {
+    let e = Env::ready(p2p_cfg());
+    e.ribd().set_vrf_name(None);
+    let r = start(e, false);
+    let configd = r.fakes.configd.as_ref().unwrap();
+    until("first resync", || configd.gets() >= 1).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    r.fakes.ribd["rt1"].set_vrf_name(Some("vrf100".into()));
+    let t0 = std::time::Instant::now();
+    link_until(&r.links, "nostst0.0", |_| true).await;
+    assert!(
+        t0.elapsed() < Duration::from_secs(5),
+        "vrf not retried in 5 s"
+    );
+    tokio::time::pause();
     r.stop().await;
 }
 

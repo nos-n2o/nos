@@ -810,13 +810,18 @@ mod backoff_tests {
         async fn seen(spec: ProcessSpec, out: &std::path::Path) -> String {
             let (tx, rx) = watch::channel(false);
             let task = tokio::spawn(supervise_one(spec, BackoffPolicy::default(), rx));
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            let mut line = String::new();
+            for _ in 0..100 {
+                line = std::fs::read_to_string(out).unwrap_or_default();
+                if line.ends_with('\n') {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
             tx.send(true).unwrap();
             task.await.unwrap();
-            std::fs::read_to_string(out)
-                .unwrap_or_default()
-                .trim()
-                .to_string()
+            assert!(line.ends_with('\n'), "the child wrote nothing in 5 s");
+            line.trim().to_string()
         }
         let dir = tempfile::tempdir().unwrap();
         let spec = |name: &str| {

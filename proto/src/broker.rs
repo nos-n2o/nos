@@ -230,6 +230,11 @@ pub const SESSION_EXPIRED: &str = "session expired";
 /// whose user is gone: one opaque message, so `nos` falls back to the prompt.
 pub const INVALID_TICKET: &str = "invalid ticket";
 
+/// `Denied` text when a new IPC user certificate would pass the watchdog's
+/// per-user or total certificate limit (#1881). Temporary: certificates count
+/// until they expire, so `nos` keeps retrying its renewal.
+pub const CERT_LIMIT: &str = "certificate limit reached";
+
 /// Environment variable carrying a login ticket (`ticket_to_env`) from PAM to `nos`.
 pub const LOGIN_TICKET_ENV: &str = "NOS_LOGIN_TICKET";
 
