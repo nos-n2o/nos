@@ -3,7 +3,7 @@
 ## Build and test
 
 - Build natively: "Build natively" in [`README.md`](README.md). Toolchain pins and the container workflow: [`docs/architecture/development.md`](docs/architecture/development.md).
-- `make check` (build, fmt, clippy, test) must pass before you push; `make fix` auto-fixes formatting and clippy lints; `make docs-fix` regenerates `docs/openapi.json` and the YANG file.
+- `make check` (build, fmt, clippy, test) must pass before you push; `make fix` auto-fixes formatting and clippy lints; `make docs-fix` regenerates `docs/openapi.json`, the YANG file and `docs/generated/`.
 - `make coverage` needs `LLVM_COV` and `LLVM_PROFDATA` (e.g. `/usr/bin/llvm-cov`, `/usr/bin/llvm-profdata`) when there is no rustup. Never lower `COVERAGE_MIN` in the `Makefile`.
 - Pure logic (validators, codecs, bytecode) needs unit tests only.
 - `rtk` and CodeGraph are tooling for the coding agents; humans may ignore them. The `grep` hook in `.claude/` applies to agents only.

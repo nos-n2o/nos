@@ -374,7 +374,7 @@ The descriptions come from the router itself, so they always match the version y
 
 ## Operational commands
 
-These work in both modes. Only `clear` acts on anything, and it never changes configuration. The REST equivalent of each is in [CLI ↔ API mapping](cli-api-mapping.md#operational-commands).
+These work in both modes. Only `clear` acts on anything, and it never changes configuration. The REST equivalent of each is in [CLI ↔ API mapping](cli-api-mapping.md#operational-commands). The complete command list, generated from the shell's command table, is [generated/cli-commands.md](generated/cli-commands.md).
 
 - `show config`: the whole running config, and `show this` the object you are in. Both are written in the same words you type to set things, indented under their parent, so any line can be copied back after `set`. Only what is configured appears: a field left at its default is not shown, and an empty config prints `nothing configured`. Secrets (a user's password) show as `<hidden>`. The admin keystore is left out of `show config`: `show config admin` prints it, with every secret as `<hidden>`. The output is generated from the same schema as `edit`/`set`/`delete`, so a field you can set always shows.
 - `show config <path>` (any mode): the running config scoped to one object, named with the words `edit` accepts (`show config bgp instance b1`, aliases and REST spellings too), always from the root, and Tab completes it. Same header-and-children output as `show this` at that position. A path that names no existing object (unknown word, missing list element, scalar field) prints `error: no such object: <words>`; it never creates anything.
