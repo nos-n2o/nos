@@ -41,7 +41,7 @@ Audit of every flag and environment variable of every binary the `Dockerfile` sh
 | `nos-watchdogd` | `--no-heartbeat-kill` | debugging under a debugger; no test |
 | `nos-watchdogd` | `--no-sandbox` | `watchdog/tests/system.rs`: runs daemons from a target dir, outside `/usr/local/bin` |
 | `nos-watchdogd` | `--pki-user-cert-limit` | e2e `pki-rotation` (5), `pki-crl` (30,000) (#1881) |
-| `nos-provision` | `--pki-cert-out`, `--pki-cert-in`, `--renew-probe` | e2e `pki`, `pki-rotation` |
+| `nos-provision` | `--pki-cert-out`, `--pki-cert-in`, `--renew-probe`, `--renew-burst` | e2e `pki`, `pki-rotation`; `--renew-burst` e2e `pki-crl` (#1754) |
 
 ## Environment variables read outside `dev-args`
 
@@ -73,7 +73,7 @@ Deleted: `nos-ribd --startup-hold` (no user).
 | `nos-ospfd`, `nos-ospfv3d` | `--dbd-max-headers`, `--state-dir` | operator | e2e `ospf-dbd-pagination` (headers) |
 | `nos-sshd` | `--sshd-bin`, `--run-dir`, `--max-connections` | operator | defaults only in e2e (`ssh-login-shell`) |
 | `nos-bgpd`, `nos-restd`, `nos-lldpd`, `nos-radvd`, `nos-bfdd`, `nos-stpd` | only the common flags | | |
-| `nos-provision` (in both images) | `--login-user`, `--login-password`, env `NOS_LOGIN_PASSWORD`, `--watchdog-socket`, `--pki-ca`, `--login-burst`, `--config-socket`, ~300 config-building flags | operator/dev | `bench-bgp.sh`, system test, e2e `pki`/`pki-crl` (`run_provision`); e2e config seeding reuses `build_ops` |
+| `nos-provision` (in both images) | `--login-user`, `--login-password`, env `NOS_LOGIN_PASSWORD`, `--watchdog-socket`, `--pki-ca`, `--config-socket`, ~300 config-building flags | operator/dev | `bench-bgp.sh`, system test, e2e `pki`/`pki-crl` (`run_provision`); e2e config seeding reuses `build_ops` |
 | `nos-sandbox-exec` (both images) | `--profile <name> -- <program> [args...]` | supervisor | the watchdog execs every daemon through it |
 | `nos-rtr-stub` (lab image only) | positional `<listen> <prefix> <max-len> <asn> [<md5-key> <client-ip>]` | e2e/dev | `rpki` phase |
 | `nos-route-stub` (lab image only) | positional `add\|del <prefix> <gateway> <table> <proto>`, `has <prefix> <table>` | e2e/dev | `foreign-route` phase |

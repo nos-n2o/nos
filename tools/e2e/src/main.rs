@@ -71,8 +71,6 @@ fn parse_limit(var: Option<&str>) -> anyhow::Result<Option<u64>> {
 fn phase_limit(name: &str, env: Option<u64>) -> Duration {
     let default = match name {
         "evpn-l3-chunked" => 1800,
-        // Removed by #1754. The phase's own 45 min burst deadline stays below it.
-        "pki-crl" => 3600,
         _ => 900,
     };
     Duration::from_secs(env.unwrap_or(default))
@@ -185,7 +183,7 @@ fn summarize(group: &str, outcomes: &[Outcome]) -> (String, Option<anyhow::Error
     (text, err)
 }
 
-/// The groups `nos-e2e all` runs: CI's matrix minus the slow `pki-crl` (own job).
+/// The groups `nos-e2e all` runs: CI's matrix minus `pki-crl` (own job).
 const ALL_GROUPS: &[&str] = &["base", "drivers", "rpl", "ospf-suite", "multi", "pki-suite"];
 
 /// One self-contained group: dump the failing router's logs on error, tear down
@@ -348,7 +346,7 @@ mod tests {
 
     #[test]
     fn phase_limits() {
-        for (name, secs) in [("up", 900), ("evpn-l3-chunked", 1800), ("pki-crl", 3600)] {
+        for (name, secs) in [("up", 900), ("evpn-l3-chunked", 1800)] {
             assert!(phases::ALL.contains(&name), "{name}");
             assert_eq!(phase_limit(name, None).as_secs(), secs, "{name}");
             assert_eq!(phase_limit(name, Some(7)).as_secs(), 7, "{name}");
