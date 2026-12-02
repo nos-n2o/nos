@@ -161,7 +161,7 @@ jobs:
       - name: Run group
         env:
           # nightly only (#1294): run every phase, report all failures; dispatch/PRs stay fail-fast
-          NOS_E2E_KEEP_GOING: '1' # TEMPORARY (#1757): remove before the merge
+          NOS_E2E_KEEP_GOING: ${{ github.event_name == 'schedule' && '1' || '' }}
         run: |
           start=$(date +%s)
           set +e
