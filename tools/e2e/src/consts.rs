@@ -903,3 +903,8 @@ pub const OSPF_SR_INDEX_C: u32 = 13;
 /// each other under `default-action deny`.
 pub const ACL_ND_A: &str = "fd53:1530::1";
 pub const ACL_ND_B: &str = "fd53:1530::2";
+
+/// Hello and dead interval (s) the harness gives OSPF/OSPFv3 profiles and virtual
+/// links that set neither (#1751); the product default is 10/40.
+pub const OSPF_HELLO_SECS: u16 = 1;
+pub const OSPF_DEAD_SECS: u16 = 10;
