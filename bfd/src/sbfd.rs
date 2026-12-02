@@ -282,6 +282,7 @@ impl Initiator {
             remote: None,
             demand: false,
             remote_demand: false,
+            remote_admin_down: false,
         }
     }
 

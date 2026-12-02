@@ -908,6 +908,7 @@ impl Manager {
                     clients,
                     demand: s.demand,
                     remote_demand: s.remote_demand,
+                    remote_admin_down: s.remote_admin_down,
                 }
             })
             .collect();

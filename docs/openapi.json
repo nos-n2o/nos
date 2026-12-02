@@ -704,6 +704,10 @@
             "minimum": 0,
             "type": "integer"
           },
+          "remote_admin_down": {
+            "description": "The last packet received carried `AdminDown`: the peer retired or shut the session on purpose (RFC 5880 §6.8.6).",
+            "type": "boolean"
+          },
           "remote_demand": {
             "description": "The peer's Demand (D) bit in its last packet; false until one arrived.",
             "type": "boolean"

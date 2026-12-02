@@ -1054,6 +1054,7 @@ async fn show_bfd_sessions_filters_by_peer_and_rejects_a_bad_one() {
                     clients: vec![],
                     demand: false,
                     remote_demand: false,
+                    remote_admin_down: false,
                 })
                 .collect(),
         ),
