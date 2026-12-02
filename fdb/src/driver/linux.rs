@@ -1001,14 +1001,22 @@ impl FdbDriver for LinuxFdbDriver {
         mac: Mac,
         vteps: &[IpAddr],
     ) -> Result<(), DriverError> {
-        let nhid = self.ensure_group(vni, vteps).await?;
+        // The failing step is in the error: the log line has no other way to
+        // tell the nexthop add from the delete or the REPLACE (#1910).
+        let step = |what: &'static str| {
+            move |e: DriverError| DriverError::Other(format!("{what} for nexthop group: {e}"))
+        };
+        let nhid = self.ensure_group(vni, vteps).await.map_err(step("ensure"))?;
         let idx = self.vxlan_index(vni).await?;
         let msg = fdb_group_msg(idx, mac, nhid);
         // A REPLACE does not turn a `dst` entry into a nexthop one (or the
         // reverse): the kernel keeps the old form. Delete first.
-        self.neigh(msg.clone(), true, 0, ENOENT).await?;
+        self.neigh(msg.clone(), true, 0, ENOENT)
+            .await
+            .map_err(step("delete"))?;
         self.neigh(msg, false, NLM_F_CREATE | NLM_F_REPLACE, 0)
             .await
+            .map_err(step("replace"))
     }
 
     async fn del_remote_mac_group(&self, vni: u32, mac: Mac) -> Result<(), DriverError> {
