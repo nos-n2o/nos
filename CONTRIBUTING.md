@@ -18,6 +18,7 @@
 
 - One PR per issue; link it (`Closes #N`).
 - Tests for the change, and docs updated under `docs/`: bullets, how-to focus, tables only for tabular data.
+- A PR that adds a config keyword or a `show` command updates the operator page under `docs/protocols/`, not `docs/architecture/` or a `CLAUDE.md`.
 - No `std::process::Command` or `tokio::process::Command` in production code (clippy bans it, #228); an exception needs a justified `#[allow(..., reason = "...")]`.
 - Every `CLAUDE.md` has a size budget (`make claude-md-size`); move detail to `docs/` instead of raising it.
 

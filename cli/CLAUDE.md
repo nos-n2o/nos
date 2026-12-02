@@ -27,13 +27,13 @@ The main user-facing entry point of NOS. A small REPL (binary name `nos`) built 
 - Config commands (`edit`/`set`/`delete`) are not declared in this crate: every schema object and field is reachable, absolute or relative to the `edit` position, in the canonical `#[cli(words)]` spelling (`bgp instance`) or the REST segment (`bgp-instance`); `set`/a deep `edit` creates any missing object with its `Default`, like REST's `PUT`.
 - Matching is exact-token only.
 - Delete forms: `delete <field>` is relative-only (no qualified form); `edit eth0.100` cascade-creates the parent interface; OSPF profile names are unique across the whole config.
-- Full row table (every `show`, `edit`, `set`, `delete`): `docs/cli.md` "Command table".
+- Full row table (every `show`, `edit`, `set`, `delete`): `docs/internals/cli.md` "Command table".
 
 ## Help, `?`, Tab
 
 - `help`, `?` and Tab read the same two sources (`cmd!` rows filtered by `spec::availability_matches`, and the schema tree through `config_grammar`), so they always agree.
 - Help text is authored in `nos-config`'s `docs.rs` (`Request::Describe`), never here; only `spec::Doc::Local` mechanics are local. Each topic is fetched lazily, at most once per session, cached in `DocCache` (unreachable `nos-configd`: a placeholder).
-- `?` is a keybinding (`main.rs::keybindings()`), not a command; `HelpMenu` is read-only. Menu mechanics: `docs/cli.md` "Help, `?` and Tab mechanics".
+- `?` is a keybinding (`main.rs::keybindings()`), not a command; `HelpMenu` is read-only. Menu mechanics: `docs/internals/cli.md` "Help, `?` and Tab mechanics".
 
 ## Mode and connection
 
@@ -41,8 +41,8 @@ The main user-facing entry point of NOS. A small REPL (binary name `nos`) built 
 - Each command dials the daemon fresh. Two long-lived exceptions: `show log --follow` (foreground, not reconnected) and the hostname subscription task (`Request::Subscribe`, retry every 1s, repaints the prompt).
 - `nos-configd` is resolved once through the broker (`/run/nos/watchdog.sock`, `--watchdog-socket` in a `dev-args` build); unreachable, it warns and falls back to `/run/nos/config.sock`. Other daemons are resolved per command.
 
-Details: [CLI guide, command table and internals](../docs/cli.md#command-table-developer-reference).
+Details: [CLI guide, command table and internals](../docs/internals/cli.md#command-table-developer-reference).
 
-**Escape surface (#1215).** `nos` is a login shell: a new command must not take a path, spawn a process or read env (only `NOS_LOGIN_TICKET`, `NO_COLOR`). Guards: `tests/escape_surface.rs` (source scan), `cli/clippy.toml` (`disallowed-methods`, repeats the root thresholds: keep in sync), the `cli_parser`/`cli_format` fuzz targets (`nos-proto/arbitrary` is fuzz-only, `make no-arbitrary`). `docs/cli.md` "Escape surface".
+**Escape surface (#1215).** `nos` is a login shell: a new command must not take a path, spawn a process or read env (only `NOS_LOGIN_TICKET`, `NO_COLOR`). Guards: `tests/escape_surface.rs` (source scan), `cli/clippy.toml` (`disallowed-methods`, repeats the root thresholds: keep in sync), the `cli_parser`/`cli_format` fuzz targets (`nos-proto/arbitrary` is fuzz-only, `make no-arbitrary`). `docs/internals/cli.md` "Escape surface".
 
-Every input of the binary (flags, env, hidden `-c`, commands), who uses it (operator, e2e phase, tests) and its `dev-args` status: `docs/cli.md` "Input inventory of `nos`". Update it when an input is added or removed.
+Every input of the binary (flags, env, hidden `-c`, commands), who uses it (operator, e2e phase, tests) and its `dev-args` status: `docs/internals/cli.md` "Input inventory of `nos`". Update it when an input is added or removed.

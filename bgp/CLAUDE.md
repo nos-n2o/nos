@@ -2,7 +2,7 @@
 
 BGP-4 implementation for NOS (binary `nos-bgpd`, one process per `BgpInstance`, dynamically spawned by `nos-watchdog` — see `docs/architecture/supervision.md`).
 
-Details: `docs/protocols/{bgp,evpn-vxlan,routing-policy}.md`; build notes (log lines, `ponytail:` ceilings) in `docs/protocols/bgp-internals.md`; e2e in `docs/e2e-phases.md`. Editing rules only.
+Details: `docs/protocols/{bgp,evpn-vxlan,routing-policy}.md`; build notes (log lines, `ponytail:` ceilings) in `docs/internals/bgp.md`; e2e in `docs/e2e-phases.md`. Editing rules only.
 
 ## Scope
 

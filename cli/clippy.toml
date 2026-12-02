@@ -10,9 +10,9 @@ disallowed-types = [
 # `nos` is an SSH login shell: it reads only NOS_LOGIN_TICKET and NO_COLOR (#1185, #1215).
 # Workspace-wide this would hit ~25 sites in daemons and tests, so the ban lives in this crate only.
 disallowed-methods = [
-  { path = "std::env::var", reason = "the shell reads only NOS_LOGIN_TICKET and NO_COLOR (#1185); see docs/cli.md Escape surface" },
-  { path = "std::env::var_os", reason = "the shell reads only NOS_LOGIN_TICKET and NO_COLOR (#1185); see docs/cli.md Escape surface" },
-  { path = "std::env::vars", reason = "the shell reads only NOS_LOGIN_TICKET and NO_COLOR (#1185); see docs/cli.md Escape surface" },
-  { path = "std::env::vars_os", reason = "the shell reads only NOS_LOGIN_TICKET and NO_COLOR (#1185); see docs/cli.md Escape surface" },
-  { path = "std::env::args_os", reason = "the shell reads only NOS_LOGIN_TICKET and NO_COLOR (#1185); see docs/cli.md Escape surface" },
+  { path = "std::env::var", reason = "the shell reads only NOS_LOGIN_TICKET and NO_COLOR (#1185); see docs/internals/cli.md Escape surface" },
+  { path = "std::env::var_os", reason = "the shell reads only NOS_LOGIN_TICKET and NO_COLOR (#1185); see docs/internals/cli.md Escape surface" },
+  { path = "std::env::vars", reason = "the shell reads only NOS_LOGIN_TICKET and NO_COLOR (#1185); see docs/internals/cli.md Escape surface" },
+  { path = "std::env::vars_os", reason = "the shell reads only NOS_LOGIN_TICKET and NO_COLOR (#1185); see docs/internals/cli.md Escape surface" },
+  { path = "std::env::args_os", reason = "the shell reads only NOS_LOGIN_TICKET and NO_COLOR (#1185); see docs/internals/cli.md Escape surface" },
 ]
