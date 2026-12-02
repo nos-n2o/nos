@@ -4043,8 +4043,15 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
     let b1 = mst_wait(b, 1, 90, blocked("eth1")).await?;
     let a2 = mst_wait(a, 2, 90, blocked("eth1")).await?;
     // Each router is the root of the other tree, and forwards everywhere there.
-    let a1 = mst_wait(a, 1, 30, |i| i.root_port.is_none()).await?;
-    let b2 = mst_wait(b, 2, 30, |i| i.root_port.is_none()).await?;
+    // A root has no root port from the first sample: wait for its ports too.
+    let a1 = mst_wait(a, 1, 30, |i| {
+        i.root_port.is_none() && i.ports.iter().all(|p| p.state == StpState::Forwarding)
+    })
+    .await?;
+    let b2 = mst_wait(b, 2, 30, |i| {
+        i.root_port.is_none() && i.ports.iter().all(|p| p.state == StpState::Forwarding)
+    })
+    .await?;
     if a1.root_id != a1.bridge_id
         || b2.root_id != b2.bridge_id
         || b1.root_port.as_deref() != Some("eth2")
@@ -4457,6 +4464,9 @@ pub async fn stp_pvst(w: &mut World) -> anyhow::Result<()> {
                 .await?;
         }
     }
+    // Baseline of the looped-BPDU symptom (#1908): none may appear below.
+    const BACKUP: &str = "pvst port role changed domain=pv-d. port=.* role=Backup";
+    let backup = [a.count(BACKUP), b.count(BACKUP)];
     for r in routers {
         pvst_provision(r, "eth2", "pvst-sp2", false).await?;
         pvst_provision(r, "eth1", "pvst-sp1", true).await?;
@@ -4475,8 +4485,24 @@ pub async fn stp_pvst(w: &mut World) -> anyhow::Result<()> {
     };
     let b1 = pvst_wait(b, "pv-d1", 90, blocked("eth1")).await?;
     let a2 = pvst_wait(a, "pv-d2", 90, blocked("eth2")).await?;
-    let a1 = pvst_wait(a, "pv-d1", 30, |i| i.root_port.is_none()).await?;
-    let b2 = pvst_wait(b, "pv-d2", 30, |i| i.root_port.is_none()).await?;
+    // A root has no root port from the first sample, so wait for its ports
+    // too: a transient Backup port is over within 6 s (#1908).
+    let a1 = pvst_wait(a, "pv-d1", 30, |i| {
+        i.root_port.is_none() && i.ports.iter().all(|p| p.state == StpState::Forwarding)
+    })
+    .await?;
+    let b2 = pvst_wait(b, "pv-d2", 30, |i| {
+        i.root_port.is_none() && i.ports.iter().all(|p| p.state == StpState::Forwarding)
+    })
+    .await?;
+    for (r, base) in routers.into_iter().zip(backup) {
+        if r.count(BACKUP) != base {
+            bail!(
+                "{}: a pv-d* port was a Backup at start-up: its own BPDU came back",
+                r.name()
+            );
+        }
+    }
     // The VLAN rides in the bridge id: priority 4096 + VLAN 110 is 0x106e.
     if a1.root_id != a1.bridge_id
         || !a1.bridge_id.starts_with("106e.")
