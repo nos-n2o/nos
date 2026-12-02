@@ -36,12 +36,13 @@ jobs:
       - run: make claude-md-size
 
   docs-links:
-    name: Docs links
+    name: Docs checks
     runs-on: ubuntu-latest
     if: github.event_name != 'schedule'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: make docs-links
+      - run: make stale-phrases
 
   # Warn only (#1726): a schema, YANG or IPC change without a CHANGELOG.md line. Never fails
   # the build, so it is not in `alert.needs`. The `no-changelog` label skips it.

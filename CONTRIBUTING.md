@@ -26,6 +26,11 @@
 - A user-visible change adds one line to `Unreleased` in [`CHANGELOG.md`](CHANGELOG.md), at the end of its category (Added, Changed, Fixed, Security). A change that needs all routers upgraded together also goes in "Upgrade notes".
 - CI warns when a PR changes `proto/src/schema/`, `proto/src/yang/`, `docs/yang/nos-config.yang` or `proto/src/ipc*` and leaves `CHANGELOG.md` alone. The warning never fails the build. The `no-changelog` label skips it.
 
+### Status phrases
+
+- A doc states what exists; open work lives in the issue. `make stale-phrases` (part of `make check`) fails on "not yet", "no daemon yet", "will add" and similar.
+- A sentence that is true present-tense behaviour (for example "an object that does not exist yet is created") gets a line in `tools/ci/stale-phrases-allow.txt`: `path | substring of the line | ok: reason`. A real deferral names an open issue: `path | substring | #NNN`. An entry that matches no line fails the check.
+
 ### Limits in the documentation
 
 - A limit line on a protocol page names the open issue (`#NNNN`) or says "by design". The PR that closes the issue deletes the line.

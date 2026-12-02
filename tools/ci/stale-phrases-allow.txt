@@ -1,0 +1,23 @@
+# Allowlist for tools/ci/check-stale-phrases.sh (#1714).
+# Format: path | exact substring of the line | #NNN (open issue) or ok: reason
+# Use `ok:` only when the sentence is true present-tense behaviour; use #NNN for a real deferral.
+bgp/CLAUDE.md | VRF not yet created | ok: a state of the VRF at run time
+config/src/docs.rs | Full neighbor is not yet reachable | ok: run-time state of a neighbor
+docs/api.md | not yet saved to disk | ok: state of the running config before `save`
+docs/cli.md | does not exist yet is created | ok: run-time state of an object
+docs/cli.md | optional clauses not yet typed | ok: describes words the user has not typed
+docs/concepts.md | does not exist yet creates it | ok: run-time state of an object
+docs/internals/lacp.md | has not yet seen our v2 | ok: protocol timing, not project status
+docs/internals/lacp.md | A port not yet attached to the aggregator | ok: mux state
+docs/internals/lacp.md | Collecting but not yet Distributing | ok: mux state
+docs/internals/lacp-v2.md | A port not yet attached to the aggregator | ok: mux state
+docs/internals/rib.md | cannot yet know what an earlier run left | ok: run-time state
+docs/protocols/acl.md | The device does not exist yet | ok: run-time state of a device
+docs/protocols/interfaces.md | does not exist yet is created by | ok: run-time state of an object
+docs/protocols/ospf-internals.md | not yet SPF-reachable | ok: run-time state of a neighbor
+docs/protocols/ospf.md | has not yet seen the other ABR | ok: run-time state of a router
+docs/protocols/ospf.md | is not yet reachable in the NSSA | ok: run-time state of a neighbor
+docs/protocols/ospfv3.md | is not yet reachable in the NSSA | ok: run-time state of a neighbor
+docs/protocols/routing-policy.md | does not yet include this router's own AS | ok: order of steps in the export path
+docs/protocols/routing-tables.md | does not exist yet | ok: run-time state of an interface
+docs/schema-reference.md | but not yet applied to any kernel by any driver | ok: true limit, the address label is stored and not applied

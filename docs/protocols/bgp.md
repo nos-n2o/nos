@@ -1012,7 +1012,7 @@ $C -X PUT -H 'Content-Type: application/json' -d '"Customer"' \
 
 `nos-bgpd` can stream monitoring data to a BMP station (collector): Initiation, Peer Up, Route Monitoring of the Adj-RIB-In (every family but RT-Constraint, #864), Peer Down and Termination.
 
-Not yet exported: RT-Constraint routes (post-policy and dump).
+RT-Constraint routes are not exported (post-policy and dump).
 
 - Configure: `edit bgp instance r1`, then `set bmp-station col1 address 192.0.2.50 port 5000`. The port is mandatory (BMP has no default port): a station without one is refused at commit, as are port 0, an unspecified address and a duplicate name. Several stations are allowed; each gets the same stream.
 - The router dials the station (the station listens), inside the instance's VRF, like peers and RPKI caches. Nothing is dialled until the VRF is resolved.
