@@ -11741,6 +11741,30 @@ async fn kernel_c(w: &World, mac: &str) -> anyhow::Result<(String, String)> {
     Ok((nexthops, entry))
 }
 
+/// `kernel_c` until `ok(nexthops, entry)` holds, 30 s at most: a log line
+/// comes after the driver call, but the read can still lose a race with a
+/// later resync. The bail keeps the nexthops and the MAC's entries (#1910).
+async fn kernel_c_until(
+    w: &World,
+    mac: &str,
+    why: &str,
+    ok: impl Fn(&str, &str) -> bool,
+) -> anyhow::Result<(String, String)> {
+    let mut last = (String::new(), String::new());
+    for _ in 0..30 {
+        last = kernel_c(w, mac).await?;
+        if ok(&last.0, &last.1) {
+            return Ok(last);
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    bail!(
+        "{why}: nexthops `{}`, fdb entries for {mac} `{}`",
+        last.0.replace('\n', " | "),
+        last.1.replace('\n', " | ")
+    )
+}
+
 /// `evpn-v6`: no BUM from the CE once the host's address is resolved —
 /// static neighbours both ways and no IPv6 on the CE (no ND/MLD). Not for
 /// nos's sake: each CE link crosses a docker network, a *learning* bridge.
@@ -11960,10 +11984,13 @@ pub async fn evpn_v6(w: &mut World) -> anyhow::Result<()> {
     let group =
         format!("remote mac group installed domain={EVPN_DOMAIN} mac={ce_mac} vteps={V6_A},{V6_B}");
     c.wait(&group).await?;
-    let (nexthops, entry) = kernel_c(w, &ce_mac).await?;
-    if !entry.contains("nhid") {
-        bail!("the CE MAC's FDB entry on router-c does not use a nexthop group: {entry:?}");
-    }
+    let (nexthops, _) = kernel_c_until(
+        w,
+        &ce_mac,
+        "the CE MAC's FDB entry on router-c does not use a nexthop group",
+        |_, entry| entry.contains("nhid"),
+    )
+    .await?;
     if nexthops.lines().filter(|l| l.contains("group ")).count() != 1
         || !nexthops.contains(&format!("via {V6_A}"))
         || !nexthops.contains(&format!("via {V6_B}"))
@@ -12025,10 +12052,15 @@ pub async fn evpn_v6(w: &mut World) -> anyhow::Result<()> {
     c.provision_flags(&shut).await?;
     c.wait_new(&removed, base, 60).await?;
     c.wait_new(&only_b, base_b, 60).await?;
-    let (_, entry) = kernel_c(w, &ce_mac).await?;
-    if entry.contains("nhid") || (!entry.is_empty() && !entry.contains(&format!("dst {V6_B}"))) {
-        bail!("router-c still sends the CE's MAC to router-a: {entry:?}");
-    }
+    kernel_c_until(
+        w,
+        &ce_mac,
+        "router-c still sends the CE's MAC to router-a",
+        |_, entry| {
+            !entry.contains("nhid") && (entry.is_empty() || entry.contains(&format!("dst {V6_B}")))
+        },
+    )
+    .await?;
     // Router-a has lost router-c's routes too: the CE's link to it would
     // black-hole whatever the CE hashes onto it.
     host_sh(w, CE_HOST, "ip link set eth0 down; sleep 1").await?;
@@ -12042,10 +12074,13 @@ pub async fn evpn_v6(w: &mut World) -> anyhow::Result<()> {
     c.provision_flags(&unshut).await?;
     host_sh(w, CE_HOST, "ip link set eth0 up; sleep 1").await?;
     c.wait_new(&group, base, 60).await?;
-    let (_, entry) = kernel_c(w, &ce_mac).await?;
-    if !entry.contains("nhid") {
-        bail!("router-c's CE MAC entry did not go back to a group: {entry:?}");
-    }
+    kernel_c_until(
+        w,
+        &ce_mac,
+        "router-c's CE MAC entry did not go back to a group",
+        |_, entry| entry.contains("nhid"),
+    )
+    .await?;
     ping_until(w, H_HOST, CE_IP, 30).await?;
     ping_until(w, CE_HOST, H_IP, 30).await?;
 
@@ -13168,7 +13203,10 @@ mod tests {
             assert_eq!(query_drops(&show, QUERY_KEY_MLD), Some(2), "{proto}");
         }
         assert_eq!(query_drops("", QUERY_KEY_IGMP), None);
-        assert_eq!(query_drops("pref 1 flower chain 0 handle 0x1\n", QUERY_KEY_IGMP), None);
+        assert_eq!(
+            query_drops("pref 1 flower chain 0 handle 0x1\n", QUERY_KEY_IGMP),
+            None
+        );
         let mark = "filter protocol all pref 3 flower chain 0 handle 0x1\n  enc_src_ip 192.0.2.9\n";
         assert_eq!(query_drops(mark, QUERY_KEY_MLD), None);
     }
