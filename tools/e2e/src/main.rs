@@ -183,8 +183,8 @@ fn summarize(group: &str, outcomes: &[Outcome]) -> (String, Option<anyhow::Error
     (text, err)
 }
 
-/// The groups `nos-e2e all` runs: CI's matrix minus `pki-crl` and `multi` (own jobs; owner decision on #887).
-const ALL_GROUPS: &[&str] = &["base", "drivers", "rpl", "ospf-suite", "pki-suite"];
+/// The groups `nos-e2e all` runs: CI's matrix minus `pki-crl` (own job).
+const ALL_GROUPS: &[&str] = &["base", "drivers", "rpl", "ospf-suite", "multi", "pki-suite"];
 
 /// One self-contained group: dump the failing router's logs on error, tear down
 /// either way (`VERIFY_E2E_KEEP=1` keeps the containers for `nos-e2e logs`).
@@ -369,7 +369,7 @@ mod tests {
     #[test]
     fn all_groups_cover_every_phase() {
         let mut covered: std::collections::HashSet<&str> = std::collections::HashSet::new();
-        for g in ALL_GROUPS.iter().chain(&["pki-crl", "multi"]) {
+        for g in ALL_GROUPS.iter().chain(&["pki-crl"]) {
             covered.extend(
                 phases::group(g)
                     .unwrap_or_else(|| panic!("group {g}"))
