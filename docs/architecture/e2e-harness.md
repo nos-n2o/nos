@@ -20,8 +20,8 @@ Contributor-facing; moved from the root `CLAUDE.md` (#260). Phase list: [e2e-pha
 - **Reset between units (#1763).** A group runs as units: `up`/`established`, then each chain head with every phase whose `Requires` names it (transitively; `phases::order::units`, read from the table of [e2e-phases.md](../e2e-phases.md)). Before each unit the runner resets the lab, so no phase cleans up after itself for order's sake:
   - Untainted: one REST commit per router puts the running config back to the seed `up` booted with (`router::seed_config`, shared with `Router::launch`; the users are kept), then REST answers, BGP is Established on both and the log store is quiet (`Logs::barrier`). Phases take their own baselines after that.
   - Tainted: a fresh lab (`down`, then `up`, `established`). Every `Dock` call that changes the lab outside the config taints it (container start/remove, network connect/disconnect, volume, `exec_root`, `restart`, helper `ip`/`in_netns`, upload), and so does a failed or timed-out phase; the taint is derived from the calls, so no phase declares anything.
-  - Before a `self-contained` unit (it starts its own routers): only the teardown when tainted.
-  - Each reset logs `reset before <phase>: config|fresh lab|teardown|none, took <n> ms`.
+  - Before a `self-contained` unit (it starts its own routers): the fresh lab when tainted, else nothing.
+  - Each reset logs `reset before <phase>: config|fresh lab|none, took <n> ms`.
   - Inside a unit nothing is reset: a dependent runs on the state of what it requires. When a phase fails (keep-going), every phase that requires it is `SKIPPED (requires X failed)` instead of failing as a cascade; the summary counts them apart.
   - Declare `Requires` honestly: a phase that relies on an earlier phase's state without naming it now runs on a reset lab.
 - **Shuffle.** `NOS_E2E_SHUFFLE=<seed>` runs the units of a group (not `up`/`established`, not the phases inside a unit) in a seeded order and logs `shuffle seed <n>: <unit heads>`; a failed result line ends with `(seed <n>)` so the run can be replayed. Unset is table order. CI: dispatch input `shuffle` (cell `i` uses seed + `i`); the nightly is never shuffled.
@@ -85,7 +85,11 @@ A container cannot `modprobe`, so the docker host must have every module the lab
 
 ## Diagnosing and measuring flaky checks
 
-- **Quiet checks** (`assert_quiet`): take the baseline with `Router::count_fresh` (waits for the log store to go quiet first), never baseline 0 (take `count` at phase start), scope the pattern (neighbor id, link, prefix), anchor the window to a real convergence event, after a reset the test caused, wait for the re-establishment on BOTH routers before baselining, and widen a window at most 2x with a comment saying why.
+- **Negative checks (#1767)**: "X did not happen" needs a signal that the daemon processed the stimulus, not a window.
+  - `assert_absent_after(marker, marker_base, pattern, baseline)` waits for a positive marker line, lets the store go quiet (`Logs::barrier`), then counts `pattern` once; `assert_absent(pattern, baseline)` when the phase already awaited the marker.
+  - Markers: a line the daemon logs once it processed the change (`policy changed in place`, `config resolved`, `spanning tree plan updated in place`), or a marker sent after the stimulus through the same ordered channel: `Router::add_marker_static(n)` adds `marker_prefix(n)` (`100.127.<n>.0/24`), and its `learned`/`added route` line on the peer proves every earlier UPDATE on that session was processed. Each check takes its own `n`.
+  - REST counters: `snapshot` + `assert_unchanged(path, before, extract)`; for "no session reset" `bgp_flaps()` before the stimulus and `assert_no_flap(before)` after (a reset moves `flap_count` at once; the `established` line comes a connect-retry later).
+  - `assert_quiet` (a timed window) stays only with `// timer: <name> <value>` (a protocol timer is the subject: MRAI, damping, hold, GR, dead interval) or `// quiet: <reason>` (no sound marker yet) on the line above; a unit test enforces it in the phase files of `rpl`, `drivers`, `multi-*`, `ospf-*` and `base`. Baselines: `count_fresh`, never 0, scoped patterns.
 - **Races found in `multi` (#1753)**: each looked like a product failure and was a harness race.
   - A commit reply does not wait for the daemons: `evpn-esi-auto` polls `GET /v1/lacp` until the aggregate has an `actor_key` (`nos-lacpd` applies the diff after the reply).
   - A NIC reconnected to a docker network may be enslaved by `nos-interfaced` before the harness reads it, and a bond slave's `address` is the bond's: `link_back` reads `bonding_slave/perm_hwaddr` first.

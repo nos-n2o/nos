@@ -207,19 +207,17 @@ impl World {
     /// Puts the lab back to what `up` and `established` leave (#1763), before
     /// a unit of a group. Tainted (a docker, root or helper call, or a failed
     /// phase): a fresh lab, every container, network and volume removed first.
-    /// Otherwise one REST commit of the seed config per router. Before a
-    /// `self_contained` unit, which starts its own routers, only the cleanup.
-    /// Returns what it did, for the log line.
+    /// Otherwise one REST commit of the seed config per router; none before a
+    /// `self_contained` unit, which starts its own routers. Returns what it
+    /// did, for the log line.
     pub async fn reset(&mut self, self_contained: bool) -> anyhow::Result<&'static str> {
         crate::router::keep_ospfv3_profiles(false);
         let how = if self.dock.take_taint() {
             self.down().await;
-            if self_contained {
-                "teardown"
-            } else {
-                self.up(&[]).await?;
-                "fresh lab"
-            }
+            // Also before a self-contained unit: not every such phase starts
+            // both router-a and router-b itself.
+            self.up(&[]).await?;
+            "fresh lab"
         } else if self_contained {
             "none"
         } else {

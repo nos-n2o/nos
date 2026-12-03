@@ -929,6 +929,111 @@ impl Router {
         }
     }
 
+    /// #1767: "`pattern` did not happen" proven by a positive marker instead of
+    /// a window. Waits (60 s) for a new `marker` line past `marker_base` (a
+    /// line the daemon logs only once it has processed the stimulus, or a
+    /// marker sent after the stimulus through the same ordered channel), lets
+    /// the log store go quiet, then counts `pattern` once.
+    pub async fn assert_absent_after(
+        &self,
+        marker: &str,
+        marker_base: usize,
+        pattern: &str,
+        baseline: usize,
+    ) -> anyhow::Result<()> {
+        self.wait_new(marker, marker_base, 60).await?;
+        self.assert_absent(pattern, baseline).await
+    }
+
+    /// Adds the static `marker_prefix(n)` via `REDISTRIBUTE_GATEWAY` to `rt1`
+    /// (#1767), leaving every redistribute rule as it is: the marker leaves
+    /// this router only where the phase's own rules and policies export a
+    /// static. Returns the prefix.
+    pub async fn add_marker_static(&self, n: u8) -> anyhow::Result<String> {
+        let prefix = marker_prefix(n);
+        self.provision(&[
+            "--static-route",
+            &prefix,
+            "--static-gateway",
+            REDISTRIBUTE_GATEWAY.s(),
+        ])
+        .await?;
+        Ok(prefix)
+    }
+
+    /// `assert_absent_after` once the marker was already awaited: no new
+    /// `pattern` match past `baseline`, after the log store went quiet.
+    pub async fn assert_absent(&self, pattern: &str, baseline: usize) -> anyhow::Result<()> {
+        self.logs.barrier().await;
+        let new = self.logs.matches_since(pattern, baseline);
+        if new.is_empty() {
+            return Ok(());
+        }
+        let origin = self
+            .logs
+            .stamp_of(pattern, baseline.checked_sub(1))
+            .unwrap_or(0);
+        let mut before = self.logs.tail(pattern, new.len() + 3);
+        before.truncate(before.len().saturating_sub(new.len()));
+        bail!(
+            "{}",
+            quiet_failure(
+                self.name(),
+                pattern,
+                "after the stimulus was processed",
+                origin,
+                &new,
+                &before
+            )
+        )
+    }
+
+    /// One `GET path`, reduced by `extract`: the snapshot `assert_unchanged`
+    /// compares against (#1767).
+    pub async fn snapshot(
+        &self,
+        path: &str,
+        extract: impl Fn(&Value) -> Value,
+    ) -> anyhow::Result<Value> {
+        let body = self.rest_expect(Method::GET, path, None, 200).await?;
+        Ok(extract(&serde_json::from_str(&body)?))
+    }
+
+    /// The same `snapshot` again, after the log store went quiet, must equal
+    /// `before` (#1767): a REST counter that did not move, checked once the
+    /// positive marker of the stimulus was awaited.
+    pub async fn assert_unchanged(
+        &self,
+        path: &str,
+        before: &Value,
+        extract: impl Fn(&Value) -> Value,
+    ) -> anyhow::Result<()> {
+        self.logs.barrier().await;
+        let now = self.snapshot(path, extract).await?;
+        ensure!(
+            &now == before,
+            "{}: GET {path} changed: {before} -> {now}",
+            self.name()
+        );
+        Ok(())
+    }
+
+    /// Every BGP peer's `flap_count` (`{address: count}`): a session reset
+    /// moves it at once, unlike the `bgp session established` line, which
+    /// comes a connect-retry later.
+    pub async fn bgp_flaps(&self) -> anyhow::Result<Value> {
+        self.snapshot("/v1/bgp/summary", flaps_of).await
+    }
+
+    /// No BGP session of this router reset since `before` (`bgp_flaps`); a
+    /// peer added since is not compared.
+    pub async fn assert_no_flap(&self, before: &Value) -> anyhow::Result<()> {
+        self.assert_unchanged("/v1/bgp/summary", before, |v| {
+            keep_keys(&flaps_of(v), before)
+        })
+        .await
+    }
+
     /// Asserts no *new* match appears for `secs` seconds after `baseline`.
     pub async fn assert_quiet(
         &self,
@@ -962,10 +1067,46 @@ impl Router {
         };
         bail!(
             "{}{}",
-            quiet_failure(self.name(), pattern, secs, origin, &new, &before),
+            quiet_failure(
+                self.name(),
+                pattern,
+                &format!("within a {secs}s window"),
+                origin,
+                &new,
+                &before
+            ),
             self.lacp_dump(from).await
         )
     }
+}
+
+/// `{remote_address: flap_count}` of every peer of a `GET /v1/bgp/summary`
+/// (one report per instance).
+pub fn flaps_of(summary: &Value) -> Value {
+    summary
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|i| i["result"].as_array())
+        .flatten()
+        .filter_map(|p| {
+            Some((
+                p["remote_address"].as_str()?.to_string(),
+                p["flap_count"].clone(),
+            ))
+        })
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+/// `now` (an object) cut to the keys of `like`; a missing key is `null`.
+fn keep_keys(now: &Value, like: &Value) -> Value {
+    like.as_object()
+        .into_iter()
+        .flatten()
+        .map(|(k, _)| (k.clone(), now.get(k).cloned().unwrap_or(Value::Null)))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
 }
 
 /// One `wait_state` attempt: the body when the reply is a 200 whose JSON
@@ -1014,13 +1155,13 @@ pub fn neighbor_in(report: &Value, peer: &str, link: &str, state: &str) -> bool 
 fn quiet_failure(
     name: &str,
     pattern: &str,
-    secs: u64,
+    window: &str,
     origin: u64,
     new: &[(u64, String)],
     before: &[String],
 ) -> String {
     let mut s = format!(
-        "{name}: {} unexpected new log line(s) matching '{pattern}' within a {secs}s window:",
+        "{name}: {} unexpected new log line(s) matching '{pattern}' {window}:",
         new.len()
     );
     for (t, l) in new.iter().take(10) {
@@ -1214,13 +1355,31 @@ mod tests {
     #[test]
     fn quiet_failure_lists_offsets_and_caps_at_ten() {
         let new: Vec<_> = (0..12u64).map(|i| (1000 + i, format!("l{i}"))).collect();
-        let s = quiet_failure("a", "p", 5, 990, &new, &["old1".into()]);
+        let s = quiet_failure("a", "p", "within a 5s window", 990, &new, &["old1".into()]);
         assert!(s.contains("12 unexpected"));
         assert!(s.contains("5s window"));
         assert!(s.contains("+10ms l0"));
         assert!(s.contains("+19ms l9"));
         assert!(!s.contains("l10"));
         assert!(s.contains("and 2 more\n  preceding matches:\n    old1"));
+    }
+
+    #[test]
+    fn flaps_compare_only_the_peers_seen_before() {
+        let summary = |n: u64| {
+            serde_json::json!([{"result": [
+                {"remote_address": "10.50.0.3", "flap_count": n},
+                {"remote_address": "10.50.0.4", "flap_count": 0},
+            ]}])
+        };
+        let before = serde_json::json!({"10.50.0.3": 0});
+        assert_eq!(flaps_of(&summary(0))["10.50.0.4"], 0);
+        // A peer added since is not compared; a reset one moves.
+        assert_eq!(keep_keys(&flaps_of(&summary(0)), &before), before);
+        assert_ne!(keep_keys(&flaps_of(&summary(1)), &before), before);
+        // A peer gone since reads as null, so it differs too.
+        let gone = serde_json::json!([{"result": []}]);
+        assert_ne!(keep_keys(&flaps_of(&gone), &before), before);
     }
 
     fn routes(n: usize) -> Vec<Value> {

@@ -787,6 +787,46 @@ mod tests {
         }
     }
 
+    /// #1767: a timed `assert_quiet` stays only with a reason on the call: a
+    /// `// timer: <name> <value>` comment when a protocol timer is the
+    /// subject, or `// quiet: <why no marker>` for a window kept until a
+    /// marker exists. Every other negative check uses `assert_absent_after`,
+    /// `assert_absent`, `assert_unchanged` or `assert_no_flap`.
+    #[test]
+    fn every_timed_quiet_check_says_why() {
+        const FILES: &[(&str, &str)] = &[
+            ("bgp.rs", include_str!("bgp.rs")),
+            ("ospf.rs", include_str!("ospf.rs")),
+            ("drivers.rs", include_str!("drivers.rs")),
+            ("redistribute.rs", include_str!("redistribute.rs")),
+            ("bmp.rs", include_str!("bmp.rs")),
+            ("bfd.rs", include_str!("bfd.rs")),
+            ("bfd_auth.rs", include_str!("bfd_auth.rs")),
+            ("bfd_echo.rs", include_str!("bfd_echo.rs")),
+            ("bfd_link.rs", include_str!("bfd_link.rs")),
+            ("stp_interop.rs", include_str!("stp_interop.rs")),
+        ];
+        let mut missing = Vec::new();
+        for (file, src) in FILES {
+            let lines: Vec<&str> = src.lines().collect();
+            for (i, l) in lines.iter().enumerate() {
+                if l.contains(".assert_quiet(") || l.trim_start().starts_with("assert_quiet(") {
+                    let above = &lines[i.saturating_sub(3)..=i];
+                    if !above
+                        .iter()
+                        .any(|x| x.contains("// timer: ") || x.contains("// quiet: "))
+                    {
+                        missing.push(format!("{file}:{}", i + 1));
+                    }
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "assert_quiet without `// timer:` or `// quiet:` within 3 lines above: {missing:?}"
+        );
+    }
+
     /// The workflow's `all` matrix list is `CI_GROUPS`, so a new shard cannot
     /// be left out of CI.
     #[test]

@@ -426,6 +426,15 @@ pub const CONNECTED_LOOPBACK: &str = "203.0.113.150/32";
 pub const CONNECTED_LOOPBACK_V6: &str = "2001:db8:150::1/128";
 /// TEST-NET-2 — a fake redistributed prefix.
 pub const REDISTRIBUTE_PREFIX: &str = "198.51.100.0/24";
+
+/// #1767: the `n`th marker prefix (`100.127.<n>.0/24`, shared address space
+/// no phase or fixture uses). A marker sent after a stimulus through the same
+/// ordered channel (one BGP session, one OSPF adjacency) proves, when it
+/// arrives, that everything sent before it was processed. Each check takes its
+/// own `n`, so a marker never answers for another check.
+pub fn marker_prefix(n: u8) -> String {
+    format!("100.127.{n}.0/24")
+}
 /// `bgp-route-tag` (#1744): router-b's tagged static, outside `AGGREGATE_PREFIX`.
 pub const ROUTE_TAG_PREFIX_B: &str = "198.18.174.0/24";
 /// `routes-paging` (#1444): the interface `show route` names for a gateway in

@@ -95,7 +95,9 @@ pub async fn redistribute_ospf_bgp(w: &mut World) -> anyhow::Result<()> {
     log("a BGP-learned route is not taken for an OSPF one");
     let seen = a.count("redistributing ospf route into bgp.*prefix=198");
     gobgp(w, &["global", "rib", "add", BGP_ONLY, "-a", "ipv4"]).await?;
-    a.assert_quiet("redistributing ospf route into bgp.*prefix=198", seen, 15)
+    // nos-ribd holds the Bgp candidate: its redistribution decision is made.
+    a.wait_rt1_candidate(BGP_ONLY, "Bgp", 60).await?;
+    a.assert_absent("redistributing ospf route into bgp.*prefix=198", seen)
         .await?;
 
     log("withdraw: the OSPF route goes, so does the BGP one");
@@ -119,7 +121,7 @@ pub async fn redistribute_ospf_bgp(w: &mut World) -> anyhow::Result<()> {
     expect_route_tag(a, ASBR_PREFIX, None, Some(7)).await?;
 
     log("a redistribute policy changes the tag locally; the session stays up");
-    let est = a.count("bgp session established");
+    let flaps = a.bgp_flaps().await?;
     let file = policy_file("ospf-bgp-tag", "set this.bgp.tag = 9\naccept\n")?;
     let mut with_policy = with_tag.clone();
     with_policy.extend(strings(&[
@@ -132,7 +134,7 @@ pub async fn redistribute_ospf_bgp(w: &mut World) -> anyhow::Result<()> {
     ]));
     a.provision_flags(&with_policy).await?;
     expect_route_tag(a, ASBR_PREFIX, None, Some(9)).await?;
-    a.assert_quiet("bgp session established", est, 5).await?;
+    a.assert_no_flap(&flaps).await?;
     let adj = gobgp_adj_in(w, ASBR_PREFIX, true).await?;
     if adj.contains("Communities") {
         bail!("the policy tag reached GoBGP: {adj}");
@@ -219,7 +221,7 @@ pub async fn redistribute_loop(w: &mut World) -> anyhow::Result<()> {
         "skipped already-redistributed route table=rt1 prefix={TAGGED} tag={STAMP} source=Bgp"
     ))
     .await?;
-    a.assert_quiet(&lsa(TAGGED_LSID), before_r3, 25).await?;
+    a.assert_absent(&lsa(TAGGED_LSID), before_r3).await?;
 
     log("an OSPF route stamped by router-b is not redistributed into BGP");
     let mut tagged_b = fb.clone();

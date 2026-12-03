@@ -92,6 +92,7 @@ pub async fn bfd_auth(w: &mut World) -> anyhow::Result<()> {
     a.provision(&auth("meticulous-sha1", 1, "wrong")).await?;
     b.wait_new(&failed_b, n_failed, 20).await?;
     session_is(a, IP_B.s(), "Down", None, 40).await?;
+    // quiet: Up needs a peer packet that passes auth; no log proves none will come
     a.assert_quiet(&up_a, n_up, 10).await?;
     let (s, body) = session(b, IP_A.s()).await?;
     anyhow::ensure!(
@@ -113,6 +114,7 @@ pub async fn bfd_auth(w: &mut World) -> anyhow::Result<()> {
     let rotated = "r0tated-bfd-marker";
     let (n_down_a, n_down_b) = (a.count(&down_a), b.count(&down_b));
     both(a, b, &auth("meticulous-sha1", 1, rotated)).await?;
+    // timer: bfd detect time 300ms (a key mismatch shows as a detection Down)
     a.assert_quiet(&down_a, n_down_a, 20).await?;
     b.assert_quiet(&down_b, n_down_b, 0).await?;
     session_is(a, IP_B.s(), "Up", None, 10).await?;
@@ -123,9 +125,11 @@ pub async fn bfd_auth(w: &mut World) -> anyhow::Result<()> {
     log("live key change on both (id 2, new secret), then the method (keyed-md5, id 3): no flap");
     let (n_down_a, n_down_b) = (a.count(&down_a), b.count(&down_b));
     both(a, b, &auth("meticulous-sha1", 2, "n3w")).await?;
+    // timer: bfd detect time 300ms
     a.assert_quiet(&down_a, n_down_a, 20).await?;
     shows_auth(w, "MeticulousSha1", 2).await?;
     both(a, b, &auth("keyed-md5", 3, "n3w")).await?;
+    // timer: bfd detect time 300ms
     a.assert_quiet(&down_a, n_down_a, 20).await?;
     b.assert_quiet(&down_b, n_down_b, 0).await?;
     session_is(a, IP_B.s(), "Up", None, 10).await?;
@@ -159,6 +163,7 @@ pub async fn bfd_auth(w: &mut World) -> anyhow::Result<()> {
     a.provision(&route).await?;
     let up_g = format!("bfd session up peer={IP_G}");
     a.wait(&format!("bfd auth failed peer={IP_G}")).await?;
+    // timer: frr bfd tx interval 5s
     a.assert_quiet(&up_g, 0, 8).await?;
 
     log("authentication removed on both: FRR and router-b reach Up");

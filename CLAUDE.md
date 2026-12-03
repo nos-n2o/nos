@@ -157,13 +157,13 @@ Toolchain pins, bump procedure, system test, container workflow: [docs/architect
 
 ### Two-router end-to-end verification
 
-`tools/e2e` (`nos-e2e`, run as `cargo run -p nos-e2e -- <phase|group|all>`) stands up two independent `nos-watchdogd` containers on a shared docker network (via `bollard`, no `docker` CLI), configures each as a full BGP router peering the other purely over its REST API, and checks the logs (streamed back over the same REST API) and the real kernel for what each phase proves. Every phase, its requirements and the CI groups: [docs/e2e-phases.md](docs/e2e-phases.md) (unit-test-synced with `phases::ALL`). The self-contained groups run as parallel CI jobs by `.github/workflows/verify-e2e.yml`; `all` runs them in sequence on a fresh `up` each.
+`tools/e2e` (`nos-e2e`, run as `cargo run -p nos-e2e -- <phase|group|all>`) stands up two independent `nos-watchdogd` containers on a shared docker network (via `bollard`, no `docker` CLI), configures each as a full BGP router peering the other purely over its REST API, and checks the logs (streamed back over the same REST API) and the real kernel for what each phase proves. Every phase, its requirements and the CI groups: [docs/e2e-phases.md](docs/e2e-phases.md) (unit-test-synced with `phases::ALL`). CI runs the groups of `phases::CI_GROUPS` as parallel jobs: nightly every group, a non-draft PR the groups its paths need (`tools/ci/e2e-paths.txt`, `e2e gate` job). `all` runs them in sequence. Assert on REST state before log lines; a phase over 60 s gets a `tools/e2e/budgets.txt` line.
 
 ### New features require an end-to-end Docker verification phase
 
 `cargo test`/`clippy` only prove the pure logic (validators, ops, diffing, bytecode) is correct — they never touch a real kernel, a real `rtnetlink` call, or a real two-process IPC round trip: driver tests run against the `Noop*` drivers, not the `Linux*` ones. A feature that programs the kernel (a new `Driver` behavior), adds a new cross-daemon IPC call, or changes what gets advertised/learned over a real BGP session is **not done** until it's also proven against the real thing: add a new phase to `nos-e2e` (or extend an existing one if the feature is a variant of something already covered, e.g. a new RPL construct extends `policy`/`redistribute-policy`/`communities` rather than getting its own phase) and **run it** — don't just write it and assume it passes. A unit-test-only change here is only sufficient for pure logic with no OS/IPC surface.
 
-How to add a phase, the `wait`/`wait_new`/`assert_quiet` rules and the log-pattern rules: [tools/e2e/CLAUDE.md](tools/e2e/CLAUDE.md).
+How to add a phase, the state, log and negative-check rules: [tools/e2e/CLAUDE.md](tools/e2e/CLAUDE.md).
 
 <!-- rtk-instructions v2 -->
 # Command output
