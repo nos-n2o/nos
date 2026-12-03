@@ -1879,6 +1879,10 @@ async fn set_soft_reconfig(r: &Router, enabled: bool) -> anyhow::Result<()> {
 async fn soft_reconfig(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let flag = ["--soft-reconfiguration-inbound"];
+    // #396: router-a drops ROUTE-REFRESH beyond a burst of 2 plus one per
+    // 10 s, and `policy_in_place` just used the burst. Its quiet windows
+    // used to space this refresh out; `assert_no_flap` does not (#1767).
+    refresh_gap().await;
     let (flaps_a, flaps_b) = (a.bgp_flaps().await?, b.bgp_flaps().await?);
     let (enabled, refresh) = (
         b.count("soft reconfiguration: retention enabled"),
