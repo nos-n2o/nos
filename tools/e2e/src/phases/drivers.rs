@@ -2400,7 +2400,8 @@ pub async fn micro_bfd_lacp(w: &mut World) -> anyhow::Result<()> {
     log("both routers passive: LACP falls silent, the members leave Distributing, sessions stop");
     let timed_out =
         format!("bfd session down aggregate={MICRO_AGGREGATE} .*control-detection-time-expired");
-    let timed_out_base = a.count(&timed_out);
+    // Fresh: a late expiry line of the previous phase must not count (#887).
+    let timed_out_base = a.count_fresh(&timed_out).await;
     a.provision(&flags(MICRO_ADDRESS_A, ip_b, "passive"))
         .await?;
     b.provision(&flags(MICRO_ADDRESS_B, ip_a, "passive"))
