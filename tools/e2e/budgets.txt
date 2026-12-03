@@ -51,7 +51,7 @@ ospf-spf 80
 ospf-stub-router 190
 ospf-prefix-suppression 90
 ospf-lls 220
-ospf-mtu-mismatch 70
+ospf-mtu-mismatch 160
 ospf-bfd 330
 ospf-graceful-restart 100
 ospf-lls-resync 230
