@@ -109,6 +109,13 @@ A container cannot `modprobe`, so the docker host must have every module the lab
   - Cost: every cell is a runner-job (artifact download, then the group), so `runs=10` of `ospf` is 5 shards x 10 runner-jobs plus the two build jobs; use `base` x 2 to check a change to the workflow itself.
   - Versus the local lab: a runner is a stock Ubuntu VM, so its kernel may lack modules the host loads by hand; the `tools/ci/e2e-preflight.sh` step (the `make e2e-preflight` script) fails the cell naming them before the group runs, so a preflight failure is not a flake. Timings differ from the local host (2 vCPU; a local soak pins 2 cores per lab to get closer, see Soak), so a check that is flaky only on runners is a real timing finding, not a runner bug.
 
+## State before log lines (#1765)
+
+- Assert on state first: `Router::wait_state(path, secs, pred)` polls `GET path` every 250 ms until `pred` holds on the JSON body. A transport error or a non-200 reply is "not yet", so it survives daemon restarts and REST rebinds; the timeout error carries the last reply.
+  - Built on it: `established` (`/v1/bgp/summary`), `wait_connected` and `wait_ospf_route_present` (`/v1/routes/rt1?prefix=`, `wait_rt1_candidate`), the OSPF/OSPFv3 `Full` checks (`/v1/ospf/neighbors`, `/v1/ospfv3/neighbors`, `router::neighbor_in`), the LACP member checks (`/v1/lacp`) and the MST region check (`/v1/spanning-tree/mst-config`).
+- A log line only for what has no state: a transition (`reached full` after a re-form, `grace period entered`), a rejected packet (`instance id mismatch, dropping`), a line whose wording the phase checks, or a did-not-happen check.
+- A state check passes at once when the state was already there: when the stimulus first destroys the state and then rebuilds it (a link-config change that re-forms an adjacency), wait for the transition line, not the state.
+
 ## PR gate (#1761)
 
 - `verify-e2e.yml` runs on every non-draft PR (`opened`, `synchronize`, `reopened`, `ready_for_review`), only the groups the PR's paths need. A new push cancels the PR's stale run. Drafts run nothing: push once when ready.

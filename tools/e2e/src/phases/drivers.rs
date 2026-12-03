@@ -729,19 +729,13 @@ pub async fn lacp(w: &mut World) -> anyhow::Result<()> {
     a.provision(&on_a).await?;
     b.provision(&on_b).await?;
 
-    let reconciled =
-        format!("lacp reconciled aggregate members aggregate={LACP_AGGREGATE} members=2");
-    a.wait(&reconciled).await?;
-    b.wait(&reconciled).await?;
-
     log("waiting for real lacpdu negotiation to reach Distributing on both routers/both links");
+    // State (#1765): the aggregate's two members, each Distributing.
     for r in [a, b] {
-        for iface in ["eth1", "eth2"] {
-            r.wait(&format!(
-                "interface={iface} receive_state=Current mux_state=Distributing"
-            ))
-            .await?;
-        }
+        wait_lacp_ports_n(r, 2, "eth1 and eth2 Distributing", |p| {
+            p["mux_state"] == "Distributing"
+        })
+        .await?;
     }
 
     log("actor port numbers are allocated 1..n (not the ifindex), and the partner sees them");
@@ -1266,24 +1260,32 @@ async fn wait_lacp_ports(
     what: &str,
     want: impl Fn(&serde_json::Value) -> bool,
 ) -> anyhow::Result<()> {
-    let mut body = String::new();
-    for _ in 0..40 {
-        body = r
-            .rest_expect(reqwest::Method::GET, "/v1/lacp", None, 200)
-            .await?;
-        let summary: serde_json::Value = serde_json::from_str(&body)?;
-        if summary
-            .as_array()
-            .and_then(|v| v.iter().find(|s| s["aggregate"] == LACP_AGGREGATE))
-            .and_then(|s| s["ports"].as_array())
-            .is_some_and(|ports| !ports.is_empty() && ports.iter().all(&want))
-        {
-            return Ok(());
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    wait_lacp_ports_n(r, 0, what, want).await
+}
+
+/// `wait_lacp_ports` with exactly `n` ports (0: any number but none).
+async fn wait_lacp_ports_n(
+    r: &Router,
+    n: usize,
+    what: &str,
+    want: impl Fn(&serde_json::Value) -> bool,
+) -> anyhow::Result<()> {
+    let held = r
+        .wait_state("/v1/lacp", 40, |summary| {
+            summary
+                .as_array()
+                .and_then(|v| v.iter().find(|s| s["aggregate"] == LACP_AGGREGATE))
+                .and_then(|s| s["ports"].as_array())
+                .is_some_and(|ports| {
+                    !ports.is_empty() && (n == 0 || ports.len() == n) && ports.iter().all(&want)
+                })
+        })
+        .await;
+    if let Err(e) = held {
+        let dump = r.lacp_dump(r.log_mark().saturating_sub(40_000)).await;
+        bail!("{}: {what} never held: {e:#}{dump}", r.name())
     }
-    let dump = r.lacp_dump(r.log_mark().saturating_sub(40_000)).await;
-    bail!("{}: {what} never held: {body}{dump}", r.name())
+    Ok(())
 }
 
 /// State barrier (#1337): every port Distributing, in sync with its partner
@@ -3263,16 +3265,12 @@ pub async fn stp(w: &mut World) -> anyhow::Result<()> {
 
     log("waiting for one root bridge and exactly one blocking port");
     stp_settle(routers, 60).await?;
-    let root = "root bridge changed root=";
-    let (ra, rb) = (last_value(a, root, "root"), last_value(b, root, "root"));
-    if ra.is_none() || ra != rb || !ra.as_deref().is_some_and(|r| r.starts_with("1000.")) {
-        bail!(
-            "routers disagree on the root, or it is not router-a (priority 4096): {ra:?} vs {rb:?}"
-        );
-    }
-
-    // #328: `GET /v1/spanning-tree` on both routers agrees with the logs.
+    // #328, #1765: the root from `GET /v1/spanning-tree` on both routers, not
+    // from the last `root bridge changed` line.
     let (sa, sb) = (stp_summary(a).await?, stp_summary(b).await?);
+    if !sa.root_id.starts_with("1000.") {
+        bail!("the root is not router-a (priority 4096): {sa:?}");
+    }
     if !sa.enabled || sa.root_id != sb.root_id || sa.root_id != sa.bridge_id {
         bail!("summaries disagree on the root (router-a has priority 4096): {sa:?} vs {sb:?}");
     }
@@ -3964,7 +3962,6 @@ async fn mstp_provision_region(
 /// router-b makes the ports boundary ports with a single CIST (the second
 /// link blocked for both domains), restoring it rejoins the region.
 pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
-    const MATCH: &str = "mst region match port=eth1";
     const RG_ON: &str = "port root-inconsistent port=eth1 msti=1";
     const RG_OFF: &str = "port root-consistent port=eth1 msti=1";
     const BOUNDARY: &str = "mst boundary port port=eth1 reason=name";
@@ -3975,7 +3972,6 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
     const EXT_COST: &str = "1000";
     let (a, b) = (w.a()?, w.b()?);
     let routers = [a, b];
-    let matched = routers.map(|r| r.count(MATCH));
 
     w.link_veths().await?;
     // router-a's fresh veths stay admin-down, but earlier phases leave a bare
@@ -4005,9 +4001,17 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
     }
 
     log("waiting for both routers to join one MST region");
-    for (r, base) in routers.iter().zip(matched) {
-        r.wait_new(MATCH, base, 40).await?;
-        r.wait("mst configuration name=lab revision=1").await?;
+    // State (#1765): both report region `lab` revision 1 and no boundary port
+    // in MSTI 1 (a region mismatch makes every MSTI port a boundary port).
+    for r in routers {
+        r.wait_state("/v1/spanning-tree/mst-config", 40, |v| {
+            v["region_name"] == "lab" && v["revision"] == 1
+        })
+        .await?;
+        mst_wait(r, 1, 40, |i| {
+            !i.ports.is_empty() && i.ports.iter().all(|p| !p.boundary)
+        })
+        .await?;
     }
     // One REAPPLY tick later: no ENETDOWN retry loop on the admin-down parents.
     for (r, base) in routers.iter().zip(enetdown) {
@@ -4147,11 +4151,8 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
 
     // Restoring the revision rejoins the region and the per-tree blocking.
     log("region lab again: the region is back");
-    let matched = routers.map(|r| r.count(MATCH));
     mstp_provision_with(b, 1, &["--stp-profile-field", "cost="]).await?;
-    for (r, base) in routers.iter().zip(matched) {
-        r.wait_new(MATCH, base, 40).await?;
-    }
+    // `blocked` also requires no boundary port: the region is one again.
     mst_wait(b, 1, 90, blocked("eth1")).await?;
     mst_wait(a, 2, 90, blocked("eth1")).await?;
     kernel_wait(b, "eth1.10", true, 30).await?;

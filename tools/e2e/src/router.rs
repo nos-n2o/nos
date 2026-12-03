@@ -612,17 +612,38 @@ impl Router {
             .count())
     }
 
+    /// Polls `GET path` every 250 ms for up to `secs` until `pred` holds on the
+    /// JSON body (#1765): assert on state, not on a log line. A transport
+    /// error or a non-200 reply is "not yet" (a daemon restart, a REST rebind),
+    /// so it survives what the phase does. Returns the matching body; the
+    /// timeout error carries the last reply.
+    pub async fn wait_state(
+        &self,
+        path: &str,
+        secs: u64,
+        pred: impl Fn(&Value) -> bool,
+    ) -> anyhow::Result<Value> {
+        let mut last = String::new();
+        poll(Duration::from_secs(secs), async || {
+            let reply = self.rest(Method::GET, path, None).await;
+            judge(reply, &pred).map_err(|e| last = e)
+        })
+        .await
+        .map_err(|()| {
+            anyhow::anyhow!(
+                "{}: GET {path} did not reach the expected state within {secs}s; last reply: {}",
+                self.name(),
+                last.chars().take(2000).collect::<String>()
+            )
+        })
+    }
+
     /// Waits (up to 30s: nos-ribd re-reads nos-interfaced every 10s) until
     /// `rt1` lists `prefix` as a connected route.
     pub async fn wait_connected(&self, prefix: &str) -> anyhow::Result<()> {
-        for _ in 0..30 {
-            if self.rt1_has(prefix, "Connected").await? {
-                log(format!("{}: rt1 lists {prefix} as connected", self.name()));
-                return Ok(());
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-        bail!("{}: rt1 never listed {prefix} as connected", self.name())
+        self.wait_rt1_candidate(prefix, "Connected", 30).await?;
+        log(format!("{}: rt1 lists {prefix} as connected", self.name()));
+        Ok(())
     }
 
     /// Waits (up to `secs`) until `rt1` lists an OSPF candidate for `prefix`.
@@ -630,13 +651,23 @@ impl Router {
     /// ribd still holds may log no new "added route" line (hello 1 re-forms
     /// the adjacency before the old route is dropped).
     pub async fn wait_ospf_route_present(&self, prefix: &str, secs: u64) -> anyhow::Result<()> {
-        for _ in 0..secs {
-            if self.rt1_has(prefix, "Ospf").await? {
-                return Ok(());
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-        bail!("{}: no ospf route to {prefix} within {secs}s", self.name())
+        self.wait_rt1_candidate(prefix, "Ospf", secs)
+            .await
+            .map(drop)
+    }
+
+    /// `wait_state` on `rt1`'s entry for exactly `prefix` (`?prefix=` filter,
+    /// one page) until it has a `source` candidate.
+    pub async fn wait_rt1_candidate(
+        &self,
+        prefix: &str,
+        source: &str,
+        secs: u64,
+    ) -> anyhow::Result<Value> {
+        self.wait_state(&format!("/v1/routes/rt1?prefix={prefix}"), secs, |v| {
+            has_candidate(v, prefix, source)
+        })
+        .await
     }
 
     /// Waits (up to 90s) until `rt1` has had no OSPF candidate for `prefix`
@@ -867,21 +898,13 @@ impl Router {
     /// State-based, not log-based: a log-flooding phase evicts the
     /// "bgp session established" line from the ring while the session is up
     /// (#790). Peer-groups retry every `CONNECT_RETRY_SECS`, so a collision
-    /// costs seconds. A non-200 summary fails fast.
+    /// costs seconds.
     pub async fn established(&self) -> anyhow::Result<()> {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-        loop {
-            let body = self
-                .rest_expect(Method::GET, "/v1/bgp/summary", None, 200)
-                .await?;
-            if body.contains("\"state\":\"Established\"") {
-                return Ok(());
-            }
-            if tokio::time::Instant::now() >= deadline {
-                bail!("{}: no bgp peer Established after 60s: {body}", self.name());
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
+        self.wait_state("/v1/bgp/summary", 60, |v| {
+            v.to_string().contains("\"state\":\"Established\"")
+        })
+        .await
+        .map(drop)
     }
 
     /// Waits for more than `baseline` matches of the BRE `pattern`.
@@ -943,6 +966,47 @@ impl Router {
             self.lacp_dump(from).await
         )
     }
+}
+
+/// One `wait_state` attempt: the body when the reply is a 200 whose JSON
+/// satisfies `pred`, else the text to report if it was the last.
+fn judge(
+    reply: anyhow::Result<(u16, String)>,
+    pred: impl Fn(&Value) -> bool,
+) -> Result<Value, String> {
+    match reply {
+        Ok((200, body)) => match serde_json::from_str::<Value>(&body) {
+            Ok(v) if pred(&v) => Ok(v),
+            Ok(_) => Err(body),
+            Err(e) => Err(format!("not JSON ({e}): {body}")),
+        },
+        Ok((status, body)) => Err(format!("status {status}: {body}")),
+        Err(e) => Err(format!("{e:#}")),
+    }
+}
+
+/// Whether a `GET /v1/routes/<table>` page lists `prefix` with a `source`
+/// candidate.
+pub fn has_candidate(page: &Value, prefix: &str, source: &str) -> bool {
+    page["items"].as_array().into_iter().flatten().any(|p| {
+        p["prefix"] == prefix
+            && p["candidates"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|c| c["source"] == source)
+    })
+}
+
+/// `GET /v1/ospf/neighbors` or `/v1/ospfv3/neighbors` (one report per
+/// instance) lists `peer` on `link` in `state`.
+pub fn neighbor_in(report: &Value, peer: &str, link: &str, state: &str) -> bool {
+    report
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|r| r["result"].as_array().into_iter().flatten())
+        .any(|n| n["neighbor_router_id"] == peer && n["link"] == link && n["state"] == state)
 }
 
 /// The `assert_quiet` failure text: each offending line as `+<ms>ms <line>`
@@ -1094,6 +1158,48 @@ mod tests {
         .await;
         assert_eq!(got, Err(6));
         assert_eq!(t0.elapsed(), Duration::from_millis(5750));
+    }
+
+    #[test]
+    fn judge_takes_only_a_200_whose_json_matches() {
+        let ok = |b: &str| Ok((200, b.to_string()));
+        let full = |v: &Value| v["state"] == "Full";
+        assert_eq!(
+            judge(ok(r#"{"state":"Full"}"#), full).unwrap()["state"],
+            "Full"
+        );
+        // Not yet: the reply the timeout error will show.
+        assert_eq!(
+            judge(ok(r#"{"state":"Init"}"#), full).unwrap_err(),
+            r#"{"state":"Init"}"#
+        );
+        assert_eq!(
+            judge(Ok((503, "busy".into())), full).unwrap_err(),
+            "status 503: busy"
+        );
+        assert!(judge(ok("<html>"), full)
+            .unwrap_err()
+            .starts_with("not JSON"));
+        let e = judge(Err(anyhow::anyhow!("connection refused")), full);
+        assert_eq!(e.unwrap_err(), "connection refused");
+    }
+
+    #[test]
+    fn state_predicates() {
+        let page = serde_json::json!({"items": [
+            {"prefix": "10.0.0.0/24", "candidates": [{"source": "Connected"}]},
+            {"prefix": "10.9.0.0/24", "candidates": [{"source": "Ospf"}]},
+        ]});
+        assert!(has_candidate(&page, "10.9.0.0/24", "Ospf"));
+        assert!(!has_candidate(&page, "10.9.0.0/24", "Connected"));
+        assert!(!has_candidate(&page, "10.8.0.0/24", "Ospf"));
+        let report = serde_json::json!([{"result": [
+            {"neighbor_router_id": "2.2.2.2", "link": "eth0.0", "state": "Full"},
+            {"neighbor_router_id": "3.3.3.3", "link": "eth0.0", "state": "Init"},
+        ]}]);
+        assert!(neighbor_in(&report, "2.2.2.2", "eth0.0", "Full"));
+        assert!(!neighbor_in(&report, "3.3.3.3", "eth0.0", "Full"));
+        assert!(!neighbor_in(&report, "2.2.2.2", "eth1", "Full"));
     }
 
     #[test]
