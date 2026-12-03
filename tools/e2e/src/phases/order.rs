@@ -50,15 +50,11 @@ fn table() -> &'static [Row] {
 pub fn requires(name: &str) -> Vec<&'static str> {
     table()
         .iter()
-        .find(|r| r.phase == name)
-        .map(|r| {
-            r.requires
-                .iter()
-                .map(String::as_str)
-                .filter(|p| !matches!(*p, "up" | "established"))
-                .collect()
-        })
-        .unwrap_or_default()
+        .filter(|r| r.phase == name)
+        .flat_map(|r| &r.requires)
+        .map(String::as_str)
+        .filter(|p| !matches!(*p, "up" | "established"))
+        .collect()
 }
 
 /// Whether `name` starts its own routers.
