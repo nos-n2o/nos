@@ -2,24 +2,30 @@
 //! which enforces them on the `flowspec` devices of this instance's routing
 //! table. Same shape as `fdb_push_client` (woken by
 //! `SessionManager::push_changed`, `HOLD_DOWN`, `FALLBACK_TICK`,
-//! `RETRY_DELAY`, one persistent connection watched for EOF), but each push
-//! is a whole snapshot (`AclRequest::PushFlowspec`, answered by
-//! `AclEvent::Ack`): a lost one heals with the next, and a reconnect resends
-//! it. A snapshot equal to the last acknowledged one is not resent.
+//! `RETRY_DELAY`, one persistent connection watched for EOF). Each wake
+//! drains the changed rules (`BgpRib::flowspec_drain`, #1892) into a mirror
+//! per table in RFC 8955 section 5.1 order; on a live connection a table gets
+//! a change list (`AclRequest::ChangeFlowspec`, removals then puts naming
+//! the rule they go before), whatever its length. A new connection, or a
+//! table whose last sent set is empty, gets the whole set
+//! (`AclRequest::PushFlowspec`). Every request awaits `AclEvent::Ack`; none
+//! (`nos-acld` closes on a change it cannot apply) drops the connection and
+//! the reconnect sends every table whole.
 //!
 //! Graceful restart: while the RIB defers selection
-//! (`BgpRib::flowspec_push_snapshot` is `None`) nothing is pushed, so
+//! (`BgpRib::flowspec_drain` is `None`) nothing is pushed, so
 //! `nos-acld` keeps what it holds. On shutdown an empty snapshot removes
 //! this instance's rules.
 
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
 use nos_proto::{
-    AclEvent, AclRequest, AddressFamily, FlowBitOp, FlowComponent, FlowNumOp, FlowRule,
-    FlowRuleAction, FlowspecRuleStatus, FlowspecSet, IpcCodec, Role, ServiceRef,
+    AclEvent, AclRequest, AddressFamily, FlowBitOp, FlowChange, FlowComponent, FlowNumOp, FlowRule,
+    FlowRuleAction, FlowspecChanges, FlowspecRuleStatus, FlowspecSet, IpcCodec, Role, ServiceRef,
 };
 use tokio::io::{ReadHalf, WriteHalf};
 use tokio::sync::watch;
@@ -29,7 +35,7 @@ use tracing::{debug, info, warn};
 
 use crate::flowspec::{BitOp, Component, NumOp};
 use crate::flowspec_action::{decode_actions, decode_redirect_ipv6, ignored, FlowAction};
-use crate::rib::FlowspecRoute;
+use crate::rib::{FlowDrain, FlowspecKey, FlowspecRoute};
 use crate::session::SessionManager;
 use nos_daemon::ipc::one_shot;
 use nos_daemon::watchdog::resolve_once;
@@ -73,14 +79,10 @@ impl Conn {
         })
     }
 
-    /// Sends one snapshot; `true` once `nos-acld` acknowledged it.
-    async fn push(&mut self, set: FlowspecSet) -> bool {
-        if self
-            .writer
-            .send(AclRequest::PushFlowspec(set))
-            .await
-            .is_err()
-        {
+    /// Sends one set or change list; `true` once `nos-acld` acknowledged
+    /// it. A change list it cannot apply closes the connection (#1892).
+    async fn request(&mut self, req: AclRequest) -> bool {
+        if self.writer.send(req).await.is_err() {
             return false;
         }
         matches!(
@@ -89,9 +91,6 @@ impl Conn {
         )
     }
 }
-
-/// One set to push: the rules of `table` (`None` = the instance's own).
-type Sets = Vec<(Option<String>, Vec<FlowRule>)>;
 
 fn snapshot(instance: &str, table: Option<String>, rules: Vec<FlowRule>) -> FlowspecSet {
     FlowspecSet {
@@ -102,69 +101,176 @@ fn snapshot(instance: &str, table: Option<String>, rules: Vec<FlowRule>) -> Flow
     }
 }
 
+/// One rule of a table's mirror: its RIB key (the precedence) and the rule.
+type Entry = (FlowspecKey, FlowRule);
+
+/// Per table (`None`: the instance's own), the rules `nos-acld` holds, in
+/// RFC 8955 section 5.1 order, IPv4 first (#1892).
+pub(crate) type Mirror = HashMap<Option<String>, Vec<Entry>>;
+
+fn is_v6(f: AddressFamily) -> bool {
+    matches!(
+        f,
+        AddressFamily::Ipv6Flowspec | AddressFamily::Vpnv6Flowspec
+    )
+}
+
+/// The order `nos-acld` keeps: IPv4 first, then `cmp_precedence`.
+fn precedence(a: &FlowspecKey, b: &FlowspecKey) -> std::cmp::Ordering {
+    is_v6(a.0)
+        .cmp(&is_v6(b.0))
+        .then_with(|| crate::flowspec::cmp_precedence(&a.1, &b.1))
+}
+
+/// One table's new mirror after `changed` (with `all`: `changed` is the
+/// whole set), and the change list that brings `nos-acld` from `old` to it:
+/// removals first, then puts from the lowest precedence up, each naming the
+/// rule it goes before, which then exists. Pure, unit-tested.
+pub(crate) fn plan(
+    old: &[Entry],
+    moved: Vec<(FlowspecKey, Option<FlowRule>)>,
+    all: bool,
+) -> (Vec<Entry>, Vec<FlowChange>) {
+    let mut new: Vec<Entry> = if all {
+        Vec::new()
+    } else {
+        old.iter()
+            .filter(|(k, _)| !moved.iter().any(|(c, _)| c == k))
+            .cloned()
+            .collect()
+    };
+    for (k, rule) in moved {
+        if let Some(rule) = rule {
+            let at = new
+                .binary_search_by(|(e, _)| precedence(e, &k))
+                .unwrap_or_else(|i| i);
+            new.insert(at, (k, rule));
+        }
+    }
+    let mut list: Vec<FlowChange> = old
+        .iter()
+        .filter(|(k, _)| !new.iter().any(|(n, _)| n == k))
+        .map(|(_, r)| FlowChange::Remove(r.key()))
+        .collect();
+    for i in (0..new.len()).rev() {
+        if !old.contains(&new[i]) {
+            list.push(FlowChange::Put {
+                rule: new[i].1.clone(),
+                before: new.get(i + 1).map(|(_, r)| r.key()),
+            });
+        }
+    }
+    (new, list)
+}
+
+/// Takes one drain into `mirror` and returns what `nos-acld` must get, own
+/// table first: on a `fresh` connection every table whole; else a change
+/// list per changed table, or the whole set for a table whose last sent set
+/// is empty (`nos-acld` keeps no empty set, #1892 D15). A table that left the
+/// VRF set goes to `gone` and is pushed empty (the caller clears `gone` once
+/// acknowledged). Pure, unit-tested.
+pub(crate) fn absorb(
+    mirror: &mut Mirror,
+    gone: &mut HashSet<String>,
+    d: FlowDrain,
+    fresh: bool,
+    instance: &str,
+) -> Vec<AclRequest> {
+    mirror.entry(None).or_default();
+    let mut keep: HashSet<Option<String>> = d.tables.iter().cloned().map(Some).collect();
+    keep.insert(None);
+    for t in mirror.keys().filter(|t| !keep.contains(*t)).flatten() {
+        gone.insert(t.clone());
+    }
+    mirror.retain(|t, _| keep.contains(t));
+    let mut per_table: BTreeMap<Option<String>, Vec<(FlowspecKey, Option<FlowRule>)>> =
+        keep.into_iter().map(|t| (t, Vec::new())).collect();
+    for (t, k, r) in d.entries {
+        per_table.entry(t).or_default().push((k, r));
+    }
+    let mut pushes: Vec<AclRequest> = Vec::new();
+    for (table, moved) in per_table {
+        if moved.is_empty() && !d.all && !fresh {
+            continue;
+        }
+        let old = mirror.remove(&table).unwrap_or_default();
+        let (new, list) = plan(&old, moved, d.all);
+        if fresh || old.is_empty() {
+            if fresh || !new.is_empty() {
+                let rules = new.iter().map(|(_, r)| r.clone()).collect();
+                let set = snapshot(instance, table.clone(), rules);
+                pushes.push(AclRequest::PushFlowspec(set));
+            }
+        } else if !list.is_empty() {
+            // On a live connection: a change list, whatever its length.
+            pushes.push(AclRequest::ChangeFlowspec(FlowspecChanges {
+                instance: instance.to_string(),
+                table: table.clone(),
+                changes: list,
+            }));
+        }
+        mirror.insert(table, new);
+    }
+    let mut gone_sorted: Vec<&String> = gone.iter().collect();
+    gone_sorted.sort();
+    for t in gone_sorted {
+        let set = snapshot(instance, Some(t.clone()), Vec::new());
+        pushes.push(AclRequest::PushFlowspec(set));
+    }
+    pushes
+}
+
 async fn run(
     watchdog_socket: PathBuf,
     sessions: Arc<SessionManager>,
     mut shutdown: watch::Receiver<bool>,
 ) {
     let instance = sessions.instance().to_string();
-    // Subscribed before the first snapshot: a change after it is never lost.
+    // Subscribed before the first drain: a change after it is never lost.
     let mut changed = sessions.push_changed();
     let mut conn: Option<Conn> = None;
-    // The last snapshot taken outside a deferral, and the last one
-    // `nos-acld` acknowledged over `conn`.
-    let mut want: Option<Sets> = None;
-    let mut sent: Sets = Vec::new();
+    // What `nos-acld` holds once every push was acknowledged; a failed one
+    // drops `conn` and the reconnect sends every table whole.
+    let mut mirror = Mirror::new();
+    // VRF tables that left the set, still to be pushed empty once (#1086).
+    let mut gone: HashSet<String> = HashSet::new();
+    // A drain succeeded once: shutdown clears what was pushed.
+    let mut seen = false;
     while !*shutdown.borrow() {
-        if let Some(rules) = sessions.flowspec_push_snapshot().await {
-            let mut sets = vec![(None, rules)];
-            let vrfs = sessions.vpn_flowspec_push_snapshot().await;
-            sets.extend(vrfs.into_iter().flatten().map(|(t, r)| (Some(t), r)));
-            want = Some(sets);
-        }
-        if let Some(sets) = &want {
-            if conn.is_none() {
+        if let Some(d) = sessions.flowspec_drain().await {
+            seen = true;
+            let fresh = conn.is_none();
+            if fresh {
                 conn = Conn::connect(&watchdog_socket).await;
-                sent.clear();
-                if conn.is_some() {
-                    info!(instance = %instance, routes = sets[0].1.len(), "connected to nos-acld, pushing flowspec rules");
-                }
             }
-            // A table that left the VRF set (its `vpn` was removed) is
-            // pushed empty once, then forgotten (#1086).
-            let gone: Sets = sent
-                .iter()
-                .filter(|(t, _)| !sets.iter().any(|(w, _)| w == t))
-                .map(|(t, _)| (t.clone(), Vec::new()))
-                .collect();
-            for set in gone {
-                let Some(c) = conn.as_mut() else { break };
-                if c.push(snapshot(&instance, set.0.clone(), Vec::new())).await {
-                    sent.retain(|(t, _)| *t != set.0);
+            let pushes = absorb(&mut mirror, &mut gone, d, fresh, &instance);
+            if let Some(c) = conn.as_mut() {
+                if fresh {
+                    let own = mirror.get(&None).map_or(0, Vec::len);
+                    info!(instance = %instance, routes = own, "connected to nos-acld, pushing flowspec rules");
+                }
+                let mut ok = true;
+                for p in pushes {
+                    if !c.request(p).await {
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok {
+                    gone.clear();
+                    debug!(instance = %instance, routes = mirror.get(&None).map_or(0, Vec::len), "flowspec push");
                 } else {
                     warn!(instance = %instance, "flowspec push to nos-acld failed, reconnecting");
                     conn = None;
                 }
             }
-            for set in sets {
-                let Some(c) = conn.as_mut() else { break };
-                if sent.contains(set) {
-                    continue;
-                }
-                let (table, rules) = set;
-                if c.push(snapshot(&instance, table.clone(), rules.clone()))
-                    .await
-                {
-                    debug!(instance = %instance, routes = rules.len(), "flowspec push");
-                    sent.retain(|(t, _)| t != table);
-                    sent.push(set.clone());
-                } else {
-                    warn!(instance = %instance, "flowspec push to nos-acld failed, reconnecting");
-                    conn = None;
-                }
-            }
+        } else {
+            // Deferring: `nos-acld` keeps what it holds; the end of the
+            // deferral reconnects and sends every table whole.
+            mirror.clear();
+            conn = None;
         }
-        let tick = if want.is_some() && conn.is_none() {
+        let tick = if seen && conn.is_none() {
             RETRY_DELAY
         } else {
             FALLBACK_TICK
@@ -192,21 +298,21 @@ async fn run(
             _ = shutdown.changed() => {}
         }
     }
-    if want.is_some() {
+    if seen {
         let clear = async {
             let mut c = match conn {
                 Some(c) => c,
                 None => Conn::connect(&watchdog_socket).await?,
             };
-            let mut tables: Vec<&Option<String>> = want.iter().flatten().map(|(t, _)| t).collect();
-            tables.extend(
-                sent.iter()
-                    .map(|(t, _)| t)
-                    .filter(|t| !tables.contains(t))
-                    .collect::<Vec<_>>(),
-            );
+            let mut tables: Vec<Option<String>> = mirror.into_keys().collect();
+            tables.extend(gone.into_iter().map(Some));
+            if !tables.contains(&None) {
+                tables.push(None);
+            }
+            tables.sort();
             for table in tables {
-                if !c.push(snapshot(&instance, table.clone(), Vec::new())).await {
+                let set = snapshot(&instance, table, Vec::new());
+                if !c.request(AclRequest::PushFlowspec(set)).await {
                     return None;
                 }
             }
@@ -526,6 +632,171 @@ mod tests {
             &flow_rule(&r).actions[..],
             [FlowRuleAction::Unsupported(_)]
         ));
+    }
+
+    type Held = BTreeMap<Option<String>, Vec<FlowRule>>;
+
+    /// `nos-acld`'s handling of the two requests (`engine_flowspec`): a
+    /// change it cannot apply panics here.
+    fn receive(held: &mut Held, req: &AclRequest) {
+        match req {
+            AclRequest::PushFlowspec(s) if s.rules.is_empty() => {
+                held.remove(&s.table);
+            }
+            AclRequest::PushFlowspec(s) => {
+                held.insert(s.table.clone(), s.rules.clone());
+            }
+            AclRequest::ChangeFlowspec(c) => {
+                let set = held.get_mut(&c.table).expect("a change for an unknown set");
+                for ch in &c.changes {
+                    let pos = |set: &[FlowRule], k: &nos_proto::FlowKey| {
+                        set.iter().position(|r| r.key() == *k)
+                    };
+                    match ch {
+                        FlowChange::Remove(k) => {
+                            let i = pos(set, k).expect("an unknown removed rule");
+                            set.remove(i);
+                        }
+                        FlowChange::Put { rule, before } => {
+                            set.retain(|r| r.key() != rule.key());
+                            let at = before
+                                .as_ref()
+                                .map_or(set.len(), |b| pos(set, b).expect("an unknown before"));
+                            set.insert(at, rule.clone());
+                        }
+                    }
+                }
+                if set.is_empty() {
+                    held.remove(&c.table);
+                }
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn dest(p: &str, dscp: u8) -> (FlowspecKey, FlowRule) {
+        let mark = comm(MARKING, [0, 0, 0, 0, 0, dscp]);
+        let r = route(
+            AddressFamily::Ipv4Flowspec,
+            vec![Component::Dest(Prefix::v4(p.parse().unwrap()))],
+            vec![mark],
+        );
+        ((r.family, r.nlri.clone()), flow_rule(&r))
+    }
+
+    /// One drain through `absorb` and the fake receiver; the request kinds.
+    fn step(
+        mirror: &mut Mirror,
+        held: &mut Held,
+        gone: &mut HashSet<String>,
+        d: FlowDrain,
+        fresh: bool,
+    ) -> Vec<&'static str> {
+        let pushes = absorb(mirror, gone, d, fresh, "b1");
+        gone.clear();
+        for p in &pushes {
+            receive(held, p);
+        }
+        for (t, entries) in mirror.iter() {
+            let rules: Vec<FlowRule> = entries.iter().map(|(_, r)| r.clone()).collect();
+            assert_eq!(held.get(t).cloned().unwrap_or_default(), rules, "{t:?}");
+        }
+        pushes
+            .iter()
+            .map(|p| match p {
+                AclRequest::PushFlowspec(_) => "full",
+                _ => "changes",
+            })
+            .collect()
+    }
+
+    fn drain(
+        tables: &[&str],
+        all: bool,
+        entries: Vec<(Option<&str>, (FlowspecKey, FlowRule), bool)>,
+    ) -> FlowDrain {
+        FlowDrain {
+            tables: tables.iter().map(ToString::to_string).collect(),
+            all,
+            entries: entries
+                .into_iter()
+                .map(|(t, (k, r), present)| (t.map(str::to_string), k, present.then_some(r)))
+                .collect(),
+        }
+    }
+
+    /// #1892: change lists keep `nos-acld`'s order (an insert names the rule
+    /// it goes before); a full set goes on a new connection and after an
+    /// empty set; a change list longer than the set stays a change list.
+    #[test]
+    fn change_lists_keep_the_receivers_order() {
+        let (mut m, mut held, mut gone) = (Mirror::new(), Held::new(), HashSet::new());
+        let (net, host, other) = (
+            dest("10.1.0.0/16", 10),
+            dest("10.1.0.5/32", 10),
+            dest("192.0.2.0/24", 10),
+        );
+        let kinds = step(&mut m, &mut held, &mut gone, drain(&[], true, vec![]), true);
+        assert_eq!(kinds, ["full"], "a new connection: the own set, empty");
+        let d = drain(&[], false, vec![(None, net.clone(), true)]);
+        assert_eq!(
+            step(&mut m, &mut held, &mut gone, d, false),
+            ["full"],
+            "after an empty set"
+        );
+        let d = drain(&[], false, vec![(None, host.clone(), true)]);
+        assert_eq!(step(&mut m, &mut held, &mut gone, d, false), ["changes"]);
+        assert_eq!(m[&None][0].1, host.1, "the /32 sorts ahead");
+        let d = drain(&[], false, vec![(None, dest("10.1.0.5/32", 46), true)]);
+        assert_eq!(
+            step(&mut m, &mut held, &mut gone, d, false),
+            ["changes"],
+            "an action change"
+        );
+        let d = drain(
+            &[],
+            false,
+            vec![
+                (None, host.clone(), false),
+                (None, net.clone(), false),
+                (None, other.clone(), true),
+            ],
+        );
+        assert_eq!(
+            step(&mut m, &mut held, &mut gone, d, false),
+            ["changes"],
+            "longer than the set"
+        );
+        let d = drain(&[], false, vec![(None, other.clone(), false)]);
+        assert_eq!(step(&mut m, &mut held, &mut gone, d, false), ["changes"]);
+        assert!(held.is_empty(), "nos-acld dropped the emptied set");
+        let d = drain(&[], false, vec![(None, net.clone(), true)]);
+        assert_eq!(
+            step(&mut m, &mut held, &mut gone, d, false),
+            ["full"],
+            "a set emptied by changes"
+        );
+        // A new VRF table gets its set whole; one that leaves is emptied.
+        let d = drain(
+            &["red"],
+            true,
+            vec![(None, net.clone(), true), (Some("red"), host.clone(), true)],
+        );
+        assert_eq!(step(&mut m, &mut held, &mut gone, d, false), ["full"]);
+        let d = drain(&[], true, vec![(None, net.clone(), true)]);
+        assert_eq!(step(&mut m, &mut held, &mut gone, d, false), ["full"]);
+        assert!(!held.contains_key(&Some("red".to_string())));
+        // A new connection: every table whole.
+        assert_eq!(
+            step(
+                &mut m,
+                &mut held,
+                &mut gone,
+                drain(&[], false, vec![]),
+                true
+            ),
+            ["full"]
+        );
     }
 
     #[test]

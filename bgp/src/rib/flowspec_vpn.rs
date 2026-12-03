@@ -316,6 +316,10 @@ impl BgpRib {
     // nothing changed); O(peers x copies of k), gate on a changed candidate
     // set if `tools/bench-bgp.sh` shows it.
     pub(super) fn select_vpn_flow(&mut self, k: &VpnFlowKey) {
+        // Every copy and validity change of a SAFI 134 rule ends here: what
+        // each VRF enforces of it may have moved (#1892).
+        self.flow_changes
+            .mark(super::FlowMark::Vpn(k.0, (k.1).1.clone()));
         let new = self
             .best_vpn_flow_copy(k, |p, c| self.vpn_flow_usable(p, c))
             .and_then(|(p, id)| {
@@ -566,12 +570,24 @@ impl BgpRib {
     // ponytail: computed on read, O(copies of each held rule) per table per
     // snapshot; a cache per table if `tools/bench-bgp.sh` shows it.
     fn vpn_flows_of(&self, table: &str) -> Vec<(&VpnFlowCopy, IpAddr, &FlowspecRoute)> {
+        self.vpn_flows_matching(table, |_| true)
+    }
+
+    /// `vpn_flows_of` over the rules whose key `keep` accepts: one rule
+    /// across every RD for `acl_push_client`'s drain (#1892).
+    // ponytail: scans every held SAFI 134 copy per call (`nos-acld` holds at
+    // most 90 rules per device); index by (family, rule) if that grows.
+    pub(super) fn vpn_flows_matching(
+        &self,
+        table: &str,
+        keep: impl Fn(&VpnFlowKey) -> bool,
+    ) -> Vec<(&VpnFlowCopy, IpAddr, &FlowspecRoute)> {
         let mut best: HashMap<(AddressFamily, &FlowSpec), (&VpnFlowCopy, IpAddr, &FlowspecRoute)> =
             HashMap::new();
         let mut groups: HashMap<&VpnFlowKey, Vec<(&VpnFlowCopy, IpAddr, &FlowspecRoute)>> =
             HashMap::new();
         for (p, t) in &self.vpn_flow_adj_rib_in {
-            for (c, r) in t {
+            for (c, r) in t.iter().filter(|(c, _)| keep(&c.0)) {
                 let valid_here = self
                     .vpn_flow_validity
                     .get(&(*p, c.clone()))

@@ -5108,6 +5108,49 @@ pub async fn flowspec_vpn(w: &mut World) -> anyhow::Result<()> {
     a.assert_quiet("flowspec applied interface=eth0 ", own_table, 2)
         .await?;
 
+    // #1902: a /32 rule sorts ahead of the /24 one (RFC 8955 section 5.1);
+    // nos-bgpd sends the VRF set a change list naming the rule it goes
+    // before, then the action change, then the removal.
+    log("a VRF rule ahead of the first: inserted in order, changed, withdrawn");
+    let ahead = |verb: &'static str, rate: &'static str| {
+        let mut v = vec![
+            "global",
+            "rib",
+            verb,
+            "-a",
+            "ipv4-l3vpn-flowspec",
+            "rd",
+            "65001:1",
+            "rt",
+            "65000:1",
+            "match",
+            "destination",
+            "10.10.0.5/32",
+            "protocol",
+            "tcp",
+            "destination-port",
+            "==27",
+        ];
+        if verb == "add" {
+            v.extend(["then", "rate-limit", rate]);
+        }
+        v.into_iter().map(str::to_string).collect::<Vec<_>>()
+    };
+    gobgp_owned(w, ahead("add", "2000")).await?;
+    super::acl::fsd_order(a, "rate 2000 bytes/s", "rate 0 bytes/s").await?;
+    gobgp_owned(w, ahead("add", "3000")).await?;
+    super::acl::fsd_order(a, "rate 3000 bytes/s", "rate 0 bytes/s").await?;
+    gobgp_owned(w, ahead("del", "")).await?;
+    super::acl::fsd_rows_until(a, "the VRF rule withdrawn", |rows| {
+        !rows
+            .iter()
+            .any(|r| super::acl::fsd_has(r, "rate 3000 bytes/s"))
+            && rows
+                .iter()
+                .any(|r| super::acl::fsd_has(r, "rate 0 bytes/s"))
+    })
+    .await?;
+
     let show = |q: &str| {
         let path = format!("/v1/bgp/flowspec{q}");
         async move { a.rest_expect(Method::GET, &path, None, 200).await }

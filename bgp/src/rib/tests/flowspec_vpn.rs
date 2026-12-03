@@ -517,3 +517,42 @@ fn a_copy_without_a_path_id_is_id_zero_and_replaced_by_a_repeat() {
     feed(&mut rib, SRC, &flow_reach(65001, vec![RT], RD1, flow()));
     assert_eq!(rib.accepted_vpn_flow(addr(SRC)), [1, 0]);
 }
+
+/// 10.10.0.5/32, inside `flow()`'s prefix: sorts ahead of it.
+fn host_flow() -> FlowSpec {
+    FlowSpec::decode(Afi::V4, &[6, 1, 32, 10, 10, 0, 5])
+        .unwrap()
+        .0
+}
+
+/// #1892: the push mirror, in RFC 8955 order, follows both full snapshots;
+/// one rule change drains that rule once per VRF.
+#[test]
+fn the_flow_mirror_follows_the_snapshots_through_every_change() {
+    let mut rib = setup();
+    let mut m = crate::acl_push_client::Mirror::new();
+    flow_check(&mut rib, &mut m, "empty");
+    feed(&mut rib, SRC, &flow_reach(65001, vec![RT], RD1, flow()));
+    flow_check(&mut rib, &mut m, "invalid");
+    unicast(&mut rib, SRC, 65001, "10.10.0.0/24");
+    flow_check(&mut rib, &mut m, "validity");
+    feed(
+        &mut rib,
+        SRC,
+        &flow_reach(65001, vec![RT], RD1, host_flow()),
+    );
+    assert_eq!(flow_sync(&mut rib, &mut m), Some(2), "one rule, two VRFs");
+    flow_check(&mut rib, &mut m, "learn ahead");
+    assert_eq!(m[&Some("red".to_string())].len(), 2);
+    unicast(&mut rib, OTHER, 65002, "10.10.0.0/24");
+    feed(&mut rib, OTHER, &flow_reach(65002, vec![RT], RD2, flow()));
+    flow_check(&mut rib, &mut m, "second copy");
+    feed(&mut rib, SRC, &flow_unreach(RD1, flow()));
+    flow_check(&mut rib, &mut m, "withdraw");
+    rib.peer_disconnected(addr(OTHER), crate::gr::Disconnect::Hard);
+    flow_check(&mut rib, &mut m, "peer down");
+    rib.set_vpn_vrfs(VrfSet(vec![vrf("blue", vec![RT, RT2], None)]));
+    flow_check(&mut rib, &mut m, "vrf change");
+    assert!(!m.contains_key(&Some("red".to_string())));
+    assert_eq!(m[&Some("blue".to_string())].len(), 1);
+}

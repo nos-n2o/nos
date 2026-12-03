@@ -124,7 +124,7 @@ mod vpn_out;
 pub use changes::{Changes, Drained};
 pub use evpn_in::EvpnGroup;
 pub use evpn_out::{feeds as evpn_feeds, AdvertisedEvpn, EvpnDrained, EvpnSource};
-pub use flowspec_out::AdvertisedFlowspec;
+pub use flowspec_out::{AdvertisedFlowspec, FlowDrain, FlowMark};
 #[cfg(test)]
 pub use outbox::test_channel;
 pub use outbox::{channel as outbox_channel, OutboxTx, OUTBOX_CAPACITY};
@@ -844,6 +844,9 @@ pub struct BgpRib {
     /// The prefixes `rib_push_client` must resend (#1892), marked by
     /// `recompute_prefix`, the only writer of `loc_rib`/`multipaths`/`backups`.
     unicast_changes: changes::Changes<IpNet>,
+    /// The rules `acl_push_client` must resend (#1892), marked by
+    /// `select_flow` and `select_vpn_flow`.
+    flow_changes: changes::Changes<FlowMark>,
     /// Peers with an EVPN import policy (`set_peer_evpn_import_policy`); a
     /// peer absent here accepts every EVPN route.
     evpn_import: HashMap<IpAddr, Arc<CompiledPolicy>>,
@@ -1048,6 +1051,7 @@ impl BgpRib {
             max_prefix_warned: HashSet::new(),
             evpn_adj_rib_in: evpn_in::EvpnIn::default(),
             unicast_changes: changes::Changes::default(),
+            flow_changes: changes::Changes::default(),
             evpn_import: HashMap::new(),
             flowspec_adj_rib_in: HashMap::new(),
             flowspec_loc: HashMap::new(),

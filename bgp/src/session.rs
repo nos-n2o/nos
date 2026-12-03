@@ -897,6 +897,12 @@ impl SessionManager {
         self.bgp_rib.lock().await.flowspec_push_snapshot()
     }
 
+    /// `BgpRib::flowspec_drain`, for `acl_push_client`, drained without
+    /// waking the push tasks.
+    pub async fn flowspec_drain(&self) -> Option<crate::rib::FlowDrain> {
+        self.bgp_rib.lock().await.quiet().flowspec_drain()
+    }
+
     /// The VPN flowspec rules valid in each VRF of this instance (#1083).
     pub async fn vpn_flowspec_push_snapshot(
         &self,

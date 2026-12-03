@@ -471,3 +471,31 @@ fn held_ids(rib: &BgpRib, peer: IpAddr, p: &str) -> Vec<u32> {
     ids.sort_unstable();
     ids
 }
+
+/// `acl_push_client`'s mirror as one drain leaves it (#1892); the number
+/// of (table, rule) entries drained, `None` while deferring.
+fn flow_sync(rib: &mut BgpRib, m: &mut crate::acl_push_client::Mirror) -> Option<usize> {
+    let Some(d) = rib.flowspec_drain() else {
+        m.clear();
+        return None;
+    };
+    let n = d.entries.len();
+    crate::acl_push_client::absorb(m, &mut HashSet::new(), d, false, "b1");
+    Some(n)
+}
+
+/// The mirror, in order, equals both full snapshots.
+fn flow_check(rib: &mut BgpRib, m: &mut crate::acl_push_client::Mirror, step: &str) {
+    flow_sync(rib, m);
+    let rules = |t: Option<String>| -> Vec<nos_proto::FlowRule> {
+        m.get(&t)
+            .into_iter()
+            .flatten()
+            .map(|(_, r)| r.clone())
+            .collect()
+    };
+    assert_eq!(rules(None), rib.flowspec_push_snapshot().unwrap(), "{step}");
+    for (t, want) in rib.vpn_flowspec_push_snapshot().unwrap() {
+        assert_eq!(rules(Some(t.clone())), want, "{step}: {t}");
+    }
+}

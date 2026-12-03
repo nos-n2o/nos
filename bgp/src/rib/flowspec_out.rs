@@ -24,6 +24,26 @@ use super::{
 };
 use crate::flowspec::FlowSpec;
 
+/// A rule `acl_push_client` must resend (#1892): one of the instance's own
+/// table (`select_flow`), or a SAFI 134 rule in every VRF (`select_vpn_flow`;
+/// the VRF picks its copy among every RD).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum FlowMark {
+    Own(FlowspecKey),
+    Vpn(AddressFamily, FlowSpec),
+}
+
+/// `acl_push_client`'s drain (`BgpRib::flowspec_drain`).
+#[derive(Debug)]
+pub struct FlowDrain {
+    /// Every VRF table of the set.
+    pub tables: Vec<String>,
+    /// Every rule of every table is in `entries`.
+    pub all: bool,
+    /// (table, rule key, the rule now): `None` table is the instance's own.
+    pub entries: Vec<(Option<String>, FlowspecKey, Option<nos_proto::FlowRule>)>,
+}
+
 /// One Flowspec rule rewritten for one peer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AdvertisedFlowspec {
@@ -211,6 +231,9 @@ impl BgpRib {
     /// Re-decides rule `k`'s best path among the valid copies every peer
     /// holds and, when it changed, propagates it.
     pub(super) fn select_flow(&mut self, k: &FlowspecKey) {
+        // The only writer of `flowspec_loc`, what `acl_push_client` reads
+        // for the instance's own table (#1892).
+        self.flow_changes.mark(FlowMark::Own(k.clone()));
         let candidates: Vec<super::Candidate> = self
             .flowspec_adj_rib_in
             .iter()
@@ -359,6 +382,61 @@ impl BgpRib {
                 .map(crate::acl_push_client::flow_rule)
                 .collect(),
         )
+    }
+
+    /// What `acl_push_client` must resend (#1892): the VRF tables and, per
+    /// changed rule and table (`None`: the instance's own), the rule enforced
+    /// there now (`None`: gone). `FlowDrain::all`: every rule of every table
+    /// is listed. `None` while deferring: tracking goes off and the caller
+    /// clears its mirror. Run through `RibGuard::quiet`.
+    pub fn flowspec_drain(&mut self) -> Option<FlowDrain> {
+        self.flow_changes.set_on(!self.deferring());
+        let marks = match self.flow_changes.drain() {
+            super::Changes::Off => return None,
+            super::Changes::All => None,
+            super::Changes::Keys(k) => Some(k),
+        };
+        let tables: Vec<String> = self.vpn_vrfs.tables().map(str::to_string).collect();
+        let rule = crate::acl_push_client::flow_rule;
+        let mut entries = Vec::new();
+        let Some(marks) = marks else {
+            for (k, (_, r)) in &self.flowspec_loc {
+                entries.push((None, k.clone(), Some(rule(r))));
+            }
+            for t in &tables {
+                for (c, _, r) in self.vpn_flows_matching(t, |_| true) {
+                    let k = (c.0 .0, (c.0 .1).1.clone());
+                    entries.push((Some(t.clone()), k, Some(rule(r))));
+                }
+            }
+            return Some(FlowDrain {
+                tables,
+                all: true,
+                entries,
+            });
+        };
+        for m in marks {
+            match m {
+                FlowMark::Own(k) => {
+                    let r = self.flowspec_loc.get(&k).map(|(_, r)| rule(r));
+                    entries.push((None, k, r));
+                }
+                FlowMark::Vpn(family, flow) => {
+                    for t in &tables {
+                        let r = self
+                            .vpn_flows_matching(t, |k| k.0 == family && (k.1).1 == flow)
+                            .first()
+                            .map(|(_, _, r)| rule(r));
+                        entries.push((Some(t.clone()), (family, flow.clone()), r));
+                    }
+                }
+            }
+        }
+        Some(FlowDrain {
+            tables,
+            all: false,
+            entries,
+        })
     }
 
     /// `r`, held from `peer`, is the selected copy of its rule.

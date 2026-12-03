@@ -66,6 +66,7 @@ impl BgpRib {
         // every prefix (#1892).
         if vrfs != self.vpn_vrfs {
             self.vpn_adj_rib_in.changes.mark_all();
+            self.flow_changes.mark_all();
         }
         self.vpn_vrfs = vrfs;
         self.revalidate_all_vpn_flows();
