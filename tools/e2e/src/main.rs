@@ -13,11 +13,16 @@
 
 mod consts;
 mod docker;
+#[cfg(test)]
+mod fake_docker;
 mod hrw;
 mod lab;
 mod logd_mem;
 mod logs;
 mod modules;
+mod oom;
+#[cfg(test)]
+mod oom_tests;
 mod phases;
 mod rest;
 mod router;
@@ -66,8 +71,6 @@ fn parse_limit(var: Option<&str>) -> anyhow::Result<Option<u64>> {
 fn phase_limit(name: &str, env: Option<u64>) -> Duration {
     let default = match name {
         "evpn-l3-chunked" => 1800,
-        // Removed by #1754. The phase's own 45 min burst deadline stays below it.
-        "pki-crl" => 3600,
         _ => 900,
     };
     Duration::from_secs(env.unwrap_or(default))
@@ -91,7 +94,9 @@ async fn bounded(
 async fn run_phase(name: &str, w: &mut World, env: Option<u64>) -> anyhow::Result<()> {
     // Boxed: the future of all the phases is large.
     let phase = Box::pin(phases::run(name, w));
-    bounded(name, phase_limit(name, env), phase).await
+    let result = bounded(name, phase_limit(name, env), phase).await;
+    // Outside the phase limit; a kill fails the phase (#1886).
+    oom::verdict(result, &w.check_oom().await)
 }
 
 /// The failure log dump, given up after `DUMP_LIMIT`.
@@ -178,7 +183,7 @@ fn summarize(group: &str, outcomes: &[Outcome]) -> (String, Option<anyhow::Error
     (text, err)
 }
 
-/// The groups `nos-e2e all` runs: CI's matrix minus the slow `pki-crl` (own job).
+/// The groups `nos-e2e all` runs: CI's matrix minus `pki-crl` (own job).
 const ALL_GROUPS: &[&str] = &["base", "drivers", "rpl", "ospf-suite", "multi", "pki-suite"];
 
 /// One self-contained group: dump the failing router's logs on error, tear down
@@ -191,18 +196,23 @@ async fn run_group(w: &mut World, group: &str, n: usize, env: Option<u64>) -> an
     if let Err(e) = &result {
         bounded_dump(w.dump_docker_logs(n, &format!("{e:#}"), since)).await;
     }
+    let mut late = Vec::new();
     if std::env::var("VERIFY_E2E_KEEP").as_deref() != Ok("1") {
         w.down().await;
+        // A kill recorded while the routers were removed fails the group.
+        late = w.dock.take_oom();
     }
-    let outcomes = result?;
-    if keep {
-        let (text, err) = summarize(group, &outcomes);
-        eprint!("{text}");
-        if let Some(e) = err {
-            return Err(e);
+    let verdict = result.and_then(|outcomes| {
+        if keep {
+            let (text, err) = summarize(group, &outcomes);
+            eprint!("{text}");
+            if let Some(e) = err {
+                return Err(e);
+            }
         }
-    }
-    Ok(())
+        Ok(())
+    });
+    oom::verdict(verdict, &late)
 }
 
 async fn dispatch(cmd: &str, n: usize, env: Option<u64>) -> anyhow::Result<()> {
@@ -336,7 +346,7 @@ mod tests {
 
     #[test]
     fn phase_limits() {
-        for (name, secs) in [("up", 900), ("evpn-l3-chunked", 1800), ("pki-crl", 3600)] {
+        for (name, secs) in [("up", 900), ("evpn-l3-chunked", 1800)] {
             assert!(phases::ALL.contains(&name), "{name}");
             assert_eq!(phase_limit(name, None).as_secs(), secs, "{name}");
             assert_eq!(phase_limit(name, Some(7)).as_secs(), 7, "{name}");

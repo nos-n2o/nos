@@ -1109,6 +1109,34 @@ async fn withdraw_all_self_originated_flushes_every_area() {
     assert_eq!(manager.withdraw_all_self_originated().await, 0);
 }
 
+/// #1915: shutdown sends each flushed LSA a second time (a copy dropped
+/// `TooSoon` by the receiver is not left to the late retransmission).
+#[tokio::test]
+async fn reflood_withdrawn_sends_every_max_age_lsa_again() {
+    let manager = LinkManager::new(
+        1,
+        Some(exchange::DEFAULT_DBD_MAX_HEADERS),
+        crate::boot::BootCounter::in_memory(),
+    );
+    let area0 = Ipv4Addr::UNSPECIFIED;
+    let router_id = Ipv4Addr::new(1, 1, 1, 1);
+    manager
+        .reconcile(Vec::new(), HashMap::from([(area0, vec![])]), router_id)
+        .await;
+    manager.originate_router_lsas(router_id).await;
+    let withdrawn = manager.withdraw_all_self_originated().await;
+    assert!(withdrawn > 0);
+
+    let mut rx = manager.flood_rx_for(area0).await;
+    manager.reflood_withdrawn().await;
+    let mut seen = 0;
+    while let Ok(ev) = rx.try_recv() {
+        assert_eq!(ev.lsa.header.age, lsa::MAX_AGE);
+        seen += 1;
+    }
+    assert_eq!(seen, withdrawn);
+}
+
 #[tokio::test]
 async fn an_abr_copies_a_foreign_type5_into_its_other_areas_and_propagates_a_flush() {
     let (manager, router_id, l0, l1) = abr_with_external(false).await;

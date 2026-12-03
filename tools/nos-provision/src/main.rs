@@ -16,7 +16,7 @@ use futures::{SinkExt, StreamExt};
 use nos_pki::{Bundle, Identity};
 use nos_proto::{
     Event, IpcCodec, Request, Role, TransactionBase, WatchdogEvent, WatchdogRequest,
-    DEFAULT_PKI_CA, DEFAULT_WATCHDOG_SOCKET, LOGIN_BUSY,
+    DEFAULT_PKI_CA, DEFAULT_WATCHDOG_SOCKET,
 };
 use nos_provision::{bfd_paths, build_ops, Args};
 use std::path::PathBuf;
@@ -46,6 +46,14 @@ struct DevArgs {
     /// `nos-configd`. A refusal exits non-zero and prints its reason.
     #[cfg_attr(feature = "dev-args", arg(long, requires = "pki_cert_in"))]
     renew_probe: bool,
+
+    /// Test fixture (`nos-e2e pki-crl`, #677, #1754): log in once, then ask
+    /// for N-1 more certificates with `RenewCert` over the login certificate
+    /// (no password, so no argon2), and exit without touching `nos-configd`.
+    /// Each certificate is one serial the watchdog must list in the CRL when
+    /// the user's password changes.
+    #[cfg_attr(feature = "dev-args", arg(long, requires = "login_user", conflicts_with_all = ["pki_cert_in", "pki_cert_out", "renew_probe"]))]
+    renew_burst: Option<usize>,
 }
 
 #[derive(Parser)]
@@ -75,64 +83,49 @@ struct Cli {
     #[arg(long, default_value = DEFAULT_PKI_CA)]
     pki_ca: PathBuf,
 
-    /// Test fixture (`nos-e2e pki-crl`, #677): log in N times as
-    /// `--login-user`, discarding every certificate, then exit without
-    /// touching `nos-configd`. Each login is a certificate the watchdog must
-    /// list in the CRL when the user's password changes.
-    #[cfg_attr(feature = "dev-args", arg(long, requires = "login_user", conflicts_with_all = ["pki_cert_in", "pki_cert_out"]))]
-    #[cfg_attr(not(feature = "dev-args"), arg(long, requires = "login_user"))]
-    login_burst: Option<usize>,
-
     #[cfg_attr(feature = "dev-args", command(flatten))]
     #[cfg_attr(not(feature = "dev-args"), arg(skip))]
     dev: DevArgs,
 }
 
-/// Logins in flight at once: the broker verifies two passwords at a time
-/// (argon2id, 64 MiB each) and refuses with `LOGIN_BUSY` after 5s of queueing.
+/// Connections that renew at once.
 const BURST_IN_FLIGHT: usize = 4;
 
-/// One login on a fresh connection and key; retries while the broker is busy.
-async fn login_once(cli: &Cli, user: &str, password: &str) -> anyhow::Result<()> {
-    loop {
-        let (csr, _key) = nos_pki::generate_csr()?;
+/// One `RenewCert` exchange on an open connection: the new certificate for
+/// `csr`. Any reply but `Issued` is an error.
+async fn renew_on(
+    writer: &mut FramedWrite<WriteHalf<Stream>, IpcCodec<WatchdogRequest>>,
+    reader: &mut FramedRead<ReadHalf<Stream>, IpcCodec<WatchdogEvent>>,
+    csr_der: Vec<u8>,
+) -> anyhow::Result<Vec<u8>> {
+    writer.send(WatchdogRequest::RenewCert { csr_der }).await?;
+    match reader.next().await {
+        Some(Ok(WatchdogEvent::Issued { cert_der, .. })) => Ok(cert_der),
+        Some(Ok(WatchdogEvent::Denied(reason))) => bail!("renew refused: {reason}"),
+        other => bail!("unexpected reply to renew: {other:?}"),
+    }
+}
+
+/// `n` certificates of one login: the login's own, then `n - 1` renewals sent
+/// over `BURST_IN_FLIGHT` connections that all present the login certificate.
+async fn renew_burst(cli: &Cli, n: usize) -> anyhow::Result<()> {
+    log_in(cli).await?;
+    let renewals = n.saturating_sub(1);
+    let share = |i: usize| renewals / BURST_IN_FLIGHT + usize::from(i < renewals % BURST_IN_FLIGHT);
+    let one = |count: usize| async move {
         let stream = nos_pki::connect(&cli.watchdog_socket, Role::Watchdog, "").await?;
         let (r, w) = tokio::io::split(stream);
         let mut reader = FramedRead::new(r, IpcCodec::<WatchdogEvent>::default());
         let mut writer = FramedWrite::new(w, IpcCodec::<WatchdogRequest>::default());
-        writer
-            .send(WatchdogRequest::Login {
-                user: user.to_string(),
-                password: password.to_string(),
-                csr_der: csr,
-            })
-            .await?;
-        match reader.next().await {
-            Some(Ok(WatchdogEvent::Issued { .. })) => return Ok(()),
-            Some(Ok(WatchdogEvent::Denied(m))) if m == LOGIN_BUSY => {}
-            other => bail!("burst login failed: {other:?}"),
+        for _ in 0..count {
+            // A fresh key each time: the serial comes from the public key (#1881).
+            let (csr, _key) = nos_pki::generate_csr()?;
+            renew_on(&mut writer, &mut reader, csr).await?;
         }
-    }
-}
-
-async fn burst(cli: &Cli, n: usize) -> anyhow::Result<()> {
-    use futures::stream::{self, TryStreamExt};
-    let ca = std::fs::read(&cli.pki_ca)
-        .with_context(|| format!("reading the ipc trust anchor {}", cli.pki_ca.display()))?;
-    nos_pki::install(
-        Identity::anonymous_from_pem(&ca).context("the ipc trust anchor is unusable")?,
-    );
-    let user = cli.login_user.clone().context("--login-user is required")?;
-    let password = cli
-        .login_password
-        .clone()
-        .or_else(|| std::env::var("NOS_LOGIN_PASSWORD").ok())
-        .context("--login-password (or NOS_LOGIN_PASSWORD) is required")?;
-    let (user, password) = (&user, &password);
-    stream::iter((0..n).map(Ok))
-        .try_for_each_concurrent(BURST_IN_FLIGHT, |_| login_once(cli, user, password))
-        .await?;
-    println!("burst complete logins={n}");
+        anyhow::Ok(())
+    };
+    futures::future::try_join_all((0..BURST_IN_FLIGHT).map(|i| one(share(i)))).await?;
+    println!("burst complete certificates={n}");
     Ok(())
 }
 
@@ -194,36 +187,28 @@ async fn log_in(cli: &Cli) -> anyhow::Result<()> {
 async fn renew_probe(cli: &Cli) -> anyhow::Result<()> {
     log_in(cli).await?;
     let path = cli.dev.pki_cert_in.as_ref().context("--pki-cert-in")?;
-    let (csr, key) = nos_pki::generate_csr()?;
     let stream = nos_pki::connect(&cli.watchdog_socket, Role::Watchdog, "").await?;
     let (r, w) = tokio::io::split(stream);
     let mut reader = FramedRead::new(r, IpcCodec::<WatchdogEvent>::default());
     let mut writer = FramedWrite::new(w, IpcCodec::<WatchdogRequest>::default());
-    writer
-        .send(WatchdogRequest::RenewCert { csr_der: csr })
-        .await?;
-    match reader.next().await {
-        Some(Ok(WatchdogEvent::Issued { cert_der, .. })) => {
-            let saved = Bundle {
-                ca: Vec::new(),
-                cert: cert_der,
-                key,
-                crl: Vec::new(),
-            };
-            std::fs::write(path, saved.encode())?;
-            println!("renewed");
-            Ok(())
-        }
-        Some(Ok(WatchdogEvent::Denied(reason))) => bail!("renew refused: {reason}"),
-        other => bail!("unexpected reply to renew: {other:?}"),
-    }
+    let (csr, key) = nos_pki::generate_csr()?;
+    let cert = renew_on(&mut writer, &mut reader, csr).await?;
+    let saved = Bundle {
+        ca: Vec::new(),
+        cert,
+        key,
+        crl: Vec::new(),
+    };
+    std::fs::write(path, saved.encode())?;
+    println!("renewed");
+    Ok(())
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    if let Some(n) = cli.login_burst {
-        return burst(&cli, n).await;
+    if let Some(n) = cli.dev.renew_burst {
+        return renew_burst(&cli, n).await;
     }
     if cli.dev.renew_probe {
         return renew_probe(&cli).await;

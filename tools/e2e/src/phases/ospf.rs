@@ -2411,21 +2411,21 @@ pub async fn ospf_aging(w: &mut World) -> anyhow::Result<()> {
         a.count(&full_p2p(OSPF_ROUTER_ID_B)),
         b.count(&full_p2p(OSPF_ROUTER_ID)),
     );
-    // #1751: LSAs refresh every 10 s here, so traffic is never quiet. A flush
-    // sent within MinLSArrival (1 s) of router-b's last refresh is dropped by
-    // router-a: wait for a refresh of router-b's LSA, then 2 s, so the next
-    // refresh is about 8 s away.
+    // #1751/#1915: LSAs refresh every 10 s here, so a SIGTERM often lands within
+    // MinLSArrival (1 s) of router-b's last refresh. router-a then drops the first
+    // flush; router-b's second send 1.5 s later must still flush it. Right after a
+    // refresh is the worst case, so wait for one and signal at once.
     let b_lsa = format!("ospf lsa installed.*advertising_router={OSPF_ROUTER_ID_B}");
     let b_lsa0 = a.count_fresh(&b_lsa).await;
     a.wait_new(&b_lsa, b_lsa0, 20).await?;
-    tokio::time::sleep(Duration::from_secs(2)).await;
     log("sending SIGTERM to router-b's nos-ospfd; it must flush its lsas before exiting");
     w.dock
         .signal_process("router-b", "nos-ospfd", "-TERM")
         .await?;
     b.wait("ospf flushing self-originated lsas before shutdown")
         .await?;
-    a.wait_new(&flushed_pat, flushed, 30).await?;
+    // 7 s MaxAge hold + second send + margin.
+    a.wait_new(&flushed_pat, flushed, 45).await?;
     a.wait_new(&full_p2p(OSPF_ROUTER_ID_B), full_a, 90).await?;
     b.wait_new(&full_p2p(OSPF_ROUTER_ID), full_b, 90).await?;
 
