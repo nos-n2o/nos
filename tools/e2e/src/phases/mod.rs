@@ -55,7 +55,12 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "bfd-demand" => bfd::bfd_demand(w).await,
         "auth" => bgp::auth(w).await,
         "ao" => bgp::ao(w).await,
-        "gtsm" => bgp::gtsm(w).await,
+        // THROWAWAY (#1763 proof, cycle 1 only): a failed phase that changed
+        // the config; the next unit must still pass on its reset lab.
+        "gtsm" => {
+            bgp::gtsm(w).await?;
+            bail!("injected failure after gtsm (#1763 proof, throwaway)")
+        }
         "policy" => bgp::policy(w).await,
         "redistribute-policy" => bgp::redistribute_policy(w).await,
         "communities" => bgp::communities(w).await,
