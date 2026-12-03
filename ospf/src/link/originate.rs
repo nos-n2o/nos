@@ -1372,6 +1372,23 @@ impl LinkManager {
         }
         withdrawn
     }
+
+    /// Floods every self-originated `MaxAge` LSA once more (see
+    /// `LinkManager::shutdown`).
+    pub(super) async fn reflood_withdrawn(&self) {
+        let Some(router_id) = *self.router_id.lock().await else {
+            return;
+        };
+        let areas: Vec<Arc<Mutex<Lsdb>>> = self.lsdbs.lock().await.values().cloned().collect();
+        for lsdb in areas {
+            let lsdb = lsdb.lock().await;
+            for header in lsdb.headers() {
+                if header.advertising_router == router_id && header.age >= lsa::MAX_AGE {
+                    lsdb.reflood(&header.key());
+                }
+            }
+        }
+    }
 }
 
 /// One source area's contribution to `originate_summary_lsas`.
