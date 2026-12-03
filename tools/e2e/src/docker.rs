@@ -988,16 +988,33 @@ fn helper_dockerfile(tag: &str) -> Option<&'static str> {
 /// killed run never leaves it held.
 async fn helper_build_lock() -> anyhow::Result<std::fs::File> {
     tokio::task::spawn_blocking(|| {
+        let dir = lock_dir(std::env::var_os("XDG_CACHE_HOME"), std::env::var_os("HOME"));
+        std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         let f = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
-            .open("/tmp/nos-e2e-helper-build.lock")
+            .open(dir.join("helper-build.lock"))
             .context("opening the helper-image build lock")?;
         f.lock().context("taking the helper-image build lock")?;
         Ok(f)
     })
     .await?
+}
+
+/// The host-wide nos-e2e lock directory, shared with `tools/ci/e2e-lab.sh`:
+/// `${XDG_CACHE_HOME:-$HOME/.cache}/nos-e2e`, on disk, never `/tmp` (#1772);
+/// the temp dir only when neither variable is set.
+fn lock_dir(
+    xdg: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+) -> std::path::PathBuf {
+    let non_empty = |v: Option<std::ffi::OsString>| v.filter(|s| !s.is_empty());
+    let base = non_empty(xdg)
+        .map(std::path::PathBuf::from)
+        .or_else(|| non_empty(home).map(|h| std::path::PathBuf::from(h).join(".cache")))
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("nos-e2e")
 }
 
 /// A tar archive holding one regular file (mode 0644).
@@ -1014,8 +1031,19 @@ fn tar_one(path: &str, contents: &[u8]) -> anyhow::Result<Vec<u8>> {
 #[cfg(test)]
 mod image_tests {
     use super::{
-        helper_dockerfile, image_from, Dock, HOST_IMAGE, NETNS_HELPER_IMAGE, PYTHON_HELPER_IMAGE,
+        helper_dockerfile, image_from, lock_dir, Dock, HOST_IMAGE, NETNS_HELPER_IMAGE,
+        PYTHON_HELPER_IMAGE,
     };
+    use std::path::PathBuf;
+
+    #[test]
+    fn the_lock_dir_is_on_disk_under_the_cache_dir() {
+        let x = |s: &str| Some(s.into());
+        assert_eq!(lock_dir(x("/c"), x("/h")), PathBuf::from("/c/nos-e2e"));
+        assert_eq!(lock_dir(None, x("/h")), PathBuf::from("/h/.cache/nos-e2e"));
+        assert_eq!(lock_dir(x(""), x("/h")), PathBuf::from("/h/.cache/nos-e2e"));
+        assert_eq!(lock_dir(None, None), std::env::temp_dir().join("nos-e2e"));
+    }
 
     #[test]
     fn each_helper_image_installs_its_tool() {

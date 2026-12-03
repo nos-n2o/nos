@@ -2,7 +2,8 @@
 # Soak one nos-e2e group N times (#884): GROUP=<group> N=<n> tools/ci/e2e-soak.sh
 # Holds a lab slot (tools/ci/e2e-lab.sh, #1049) for the whole loop and runs on it
 # (NOS_E2E_LAB; NOS_E2E_IMAGE is passed through). Per-run logs and results.txt go
-# to $TMPDIR/e2e-soak/<group>-<ts>/; only the last 3 failed run logs are kept.
+# to ${NOS_E2E_SOAK_OUT:-${XDG_CACHE_HOME:-$HOME/.cache}/nos-e2e/soak}/<group>-<ts>/ (on
+# disk, never /tmp, #1772); only the last 3 failed run logs are kept.
 set -u
 
 GROUP=${GROUP:-}
@@ -16,7 +17,7 @@ lab=$(E2E_LAB_PID=$$ "$(dirname "$0")/e2e-lab.sh" acquire) || { echo "e2e-soak: 
 trap '"$(dirname "$0")/e2e-lab.sh" release "$lab"' EXIT
 export NOS_E2E_LAB=$lab
 
-OUT="${TMPDIR:-/tmp}/e2e-soak/$GROUP-$(date +%Y%m%d-%H%M%S)"
+OUT="${NOS_E2E_SOAK_OUT:-${XDG_CACHE_HOME:-$HOME/.cache}/nos-e2e/soak}/$GROUP-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$OUT"
 RESULTS="$OUT/results.txt"
 : >"$RESULTS"

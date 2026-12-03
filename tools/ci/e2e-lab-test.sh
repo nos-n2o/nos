@@ -27,4 +27,10 @@ sleep 0 & dead=$!; wait "$dead"
 [ "$(E2E_LAB_PID=$dead $lab acquire)" = 1 ] || fail "acquire with a pid"
 st; grep -q '^lab 1: .*STALE' "$d/st" || fail "dead pid is flagged stale"
 st; grep "^lab 0:" "$d/st" | grep -q STALE && fail "live slot flagged stale"
+
+# Default prefix: under $XDG_CACHE_HOME/nos-e2e, never /tmp (#1772).
+k=$(env -u NOS_E2E_LOCK_PREFIX XDG_CACHE_HOME="$d/cache" "$lab" acquire)
+[ -d "$d/cache/nos-e2e/lock.$k" ] || fail "default slot dir is under XDG_CACHE_HOME/nos-e2e"
+env -u NOS_E2E_LOCK_PREFIX XDG_CACHE_HOME="$d/cache" "$lab" release "$k"
+[ ! -d "$d/cache/nos-e2e/lock.$k" ] || fail "release removes the default slot dir"
 echo "e2e-lab-test: OK"
