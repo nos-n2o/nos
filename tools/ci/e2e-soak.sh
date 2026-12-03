@@ -32,6 +32,7 @@ for i in $(seq 1 "$N"); do
     cargo run -q -p nos-e2e -- "$GROUP" >"$log" 2>&1
     rc=$?
     "$(dirname "$0")/e2e-result-line.sh" "$i" "$rc" "$(($(date +%s) - start))" "$log" >>"$RESULTS"
+    "$(dirname "$0")/e2e-phase-times.sh" tsv "$GROUP" "$log" >>"$OUT/times.tsv" || true
     if [ "$rc" = 0 ]; then
         pass=$((pass + 1))
         rm -f "$log"
@@ -47,5 +48,8 @@ cat "$RESULTS"
 echo
 echo "Per-check failures ($GROUP):"
 grep ' FAIL ' "$RESULTS" | cut -d' ' -f4- | sort | uniq -c | sort -rn
+echo
+echo "Over-budget phases ($GROUP, #1771; warn only):"
+"$(dirname "$0")/e2e-phase-times.sh" warn "$OUT/times.tsv" 2>/dev/null | sed 's/^::warning:://' | sort | uniq -c || true
 echo
 echo "$GROUP: $pass/$N passed"
