@@ -218,7 +218,7 @@ mod tests {
             }
         }
         let u = units(crate::phases::group("ospf-resilience").unwrap(), requires);
-        assert_eq!(u[1].len(), 8, "{u:?}");
+        assert_eq!(u[1].len(), 7, "{u:?}");
         assert_eq!(u[1][0], "ospf");
     }
 }

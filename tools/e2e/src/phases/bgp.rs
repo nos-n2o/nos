@@ -2504,8 +2504,14 @@ pub async fn aggregate(w: &mut World) -> anyhow::Result<()> {
         log(format!("no leftover aggregate to clear: {e:#}"));
     }
 
+    // #1763: router-b redistributes its own copy of the prefix (earlier phases
+    // of the old fixed order left it so); a no-op when it already does.
+    b.provision(&redistribute()).await?;
+
     log("router-b: redistribute a second /24, stop redistributing its own copy of router-a's");
-    let (a_learned, b_loc) = (a.count(&learned_b), b.count(&loc_rib(REDISTRIBUTE_PREFIX)));
+    // Fresh: router-b's own copy may still be becoming its best path.
+    let b_loc = b.count_fresh(&loc_rib(REDISTRIBUTE_PREFIX)).await;
+    let a_learned = a.count(&learned_b);
     b.provision(&[
         "--static-route",
         AGGREGATE_CONTRIBUTOR_B,
@@ -3920,12 +3926,8 @@ pub async fn maximum_prefix(w: &mut World) -> anyhow::Result<()> {
         "commit with limit 0 warned: {body}"
     );
     a.wait_new(est, est_before, 30).await?;
-    // The limit is checked as each prefix is learned.
-    a.wait_state("/v1/bgp/summary", 30, |v| {
-        v.to_string().contains("\"accepted_prefixes\":{\"ipv4\":3,")
-    })
-    .await?;
-    a.assert_absent(cease1, ceases).await?;
+    // quiet: uncapped (limit 0) has no accepted-prefix count to mark the learning (cycle 1)
+    a.assert_quiet(cease1, ceases, 8).await?;
     Ok(())
 }
 
