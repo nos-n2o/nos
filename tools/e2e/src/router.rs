@@ -465,6 +465,17 @@ impl Router {
         Ok((etag, text))
     }
 
+    /// Waits up to `secs` for REST to answer again (any status; only a transport
+    /// error means "not yet"). `nos-restd` rebinds its VRF listener on a 1 s
+    /// tick after `nos-ribd` recreated the device (#1933).
+    pub async fn wait_rest(&self, secs: u64) -> anyhow::Result<()> {
+        poll(Duration::from_secs(secs), async || {
+            self.rest(Method::GET, "/v1/version", None).await.map(drop)
+        })
+        .await
+        .with_context(|| format!("{}: REST not back after {secs} s", self.name()))
+    }
+
     /// Like `rest`, but any status other than `want` is an error.
     pub async fn rest_expect(
         &self,

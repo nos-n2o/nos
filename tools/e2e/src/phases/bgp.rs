@@ -2777,6 +2777,8 @@ pub async fn communities(w: &mut World) -> anyhow::Result<()> {
 
     a.wait_new(&local_a, before_local_a, 60).await?;
     reestablished(a, est_a).await?;
+    // The ribd restart recreated the VRF: restd rebinds its listener within ~1 s (#1933).
+    a.wait_rest(30).await?;
     reestablished(b, est_b).await?;
     // The tagged route can land a moment after the session is up.
     b.wait(&format!(
