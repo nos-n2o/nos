@@ -3393,17 +3393,8 @@ pub async fn stp(w: &mut World) -> anyhow::Result<()> {
     w.set_link("router-b", root_if, true).await?;
     stp_settle(routers, 60).await?;
 
-    stp_live_edit(w).await?;
-
-    for r in routers {
-        for iface in ["eth1", "eth2"] {
-            r.provision(&["--link-interface", iface, "--delete-switching-profile"])
-                .await?;
-        }
-    }
-    w.unlink_veths().await;
-    a.established().await?;
-    b.established().await
+    // No cleanup: the runner resets the lab before the next unit (#1763).
+    stp_live_edit(w).await
 }
 
 /// #662: on the converged tree, router-a (the root) gets a port cost edit and
@@ -4352,27 +4343,8 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
     mstp_provision_with(b, 1, &["--stp-profile-field", "root-guard=false"]).await?;
     mst_wait(b, 0, 60, |i| i.ports.iter().all(|p| !p.root_inconsistent)).await?;
     mst_wait(b, 1, 60, |i| i.ports.iter().all(|p| !p.root_inconsistent)).await?;
-    b.wait_new(RG_OFF, rg_off, 20).await?;
-
-    for r in routers {
-        for iface in ["eth1", "eth2"] {
-            r.provision(&["--link-interface", iface, "--delete-switching-profile"])
-                .await?;
-        }
-    }
-    for r in routers {
-        r.provision(&[
-            "--stp-profile-interface",
-            "eth1",
-            "--stp-profile-detach",
-            "--stp-priority",
-            "32768",
-        ])
-        .await?;
-    }
-    w.unlink_veths().await;
-    a.established().await?;
-    b.established().await
+    // No cleanup: the runner resets the lab before the next unit (#1763).
+    b.wait_new(RG_OFF, rg_off, 20).await
 }
 
 /// `GET /v1/spanning-tree/domain/<bd>`.

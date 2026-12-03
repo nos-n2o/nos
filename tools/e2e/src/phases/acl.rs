@@ -810,12 +810,8 @@ pub async fn acl(w: &mut World) -> anyhow::Result<()> {
     nd_permit(w).await?;
 
     log("step 6: flowspec (#561): a drop rule ends the session, show counts it");
-    flowspec(&w.dock, a).await?;
-
-    // Leave the default hold time to the phases after this one.
-    let est = a.count(ESTABLISHED);
-    a.provision(&["--no-hold-time"]).await?;
-    a.wait_new(ESTABLISHED, est, 60).await
+    // No cleanup: the runner resets the lab before the next unit (#1763).
+    flowspec(&w.dock, a).await
 }
 
 /// `flowspec-dataplane` (#562): the destination of every rule, router-a's
@@ -1070,7 +1066,6 @@ pub async fn flowspec_dataplane(w: &mut World) -> anyhow::Result<()> {
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
 
-    // Leave router-a as the phases after this one expect it.
-    w.dock.container_remove("router-g").await;
-    w.a()?.provision_flags(&flags("off")).await
+    // No cleanup: the runner resets the lab before the next unit (#1763).
+    Ok(())
 }
