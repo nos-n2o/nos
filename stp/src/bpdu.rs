@@ -154,9 +154,7 @@ pub fn decode(b: &[u8]) -> Result<Bpdu, BpduError> {
         }
         TYPE_RST => {
             need(RST_LEN)?;
-            if b[2] < 2 {
-                return Err(BpduError::BadVersion(b[2]));
-            }
+            // An RST-type BPDU of version < 2 decodes as RST too (#1840).
             Ok(Bpdu::Rst(params(b)))
         }
         t => Err(BpduError::UnknownType(t)),
@@ -567,8 +565,10 @@ mod tests {
         b[3] = 0x42;
         assert_eq!(decode(&b), Err(BpduError::UnknownType(0x42)));
         let mut b = encode(&Bpdu::Rst(params()));
-        b[2] = 1;
-        assert_eq!(decode(&b), Err(BpduError::BadVersion(1)));
+        for v in [0, 1] {
+            b[2] = v;
+            assert!(matches!(decode(&b), Ok(Bpdu::Rst(_))), "version {v}");
+        }
         b[2] = 3; // MSTP: version 3 still decodes as RST.
         assert!(matches!(decode(&b), Ok(Bpdu::Rst(_))));
     }

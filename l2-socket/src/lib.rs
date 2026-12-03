@@ -165,7 +165,8 @@ impl L2Socket {
         group: [u8; 6],
         recv_buf_len: usize,
     ) -> io::Result<Self> {
-        Self::open_filtered(interface, ethertype, group, recv_buf_len, None)
+        let prog = drop_outgoing(vec![ins(0x06, 0, 0, 0xffff)]); // body: accept all
+        Self::open_filtered(interface, ethertype, group, recv_buf_len, Some(prog))
     }
 
     /// Like [`Self::open`], but a frame that carried an 802.1Q tag is dropped in
@@ -194,6 +195,7 @@ impl L2Socket {
         udp_dst_port: u16,
     ) -> io::Result<Self> {
         let prog = udp_port_program(ethertype, udp_dst_port)
+            .map(drop_outgoing)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "ethertype is not IP"))?;
         Self::open_filtered(interface, ethertype, group, recv_buf_len, Some(prog))
     }
@@ -281,10 +283,7 @@ impl L2Socket {
             let mut guard = self.inner.readable().await?;
             match guard.try_io(|inner| inner.get_ref().read(&mut buf)) {
                 Ok(Ok(n)) => {
-                    if n >= ETH_HEADER_LEN
-                        && buf[6..12] != self.own_hw_addr
-                        && self.ethertype_ok(&buf[..n])
-                    {
+                    if n >= ETH_HEADER_LEN && self.ethertype_ok(&buf[..n]) {
                         return Ok(buf[..n].to_vec());
                     }
                 }
@@ -433,7 +432,7 @@ impl L2Unicast {
             let mut guard = self.inner.readable().await?;
             match guard.try_io(|inner| inner.get_ref().read(&mut buf)) {
                 Ok(Ok(n)) => {
-                    if let Some(p) = payload_of_unicast_frame(&buf[..n], self.own_hw_addr) {
+                    if let Some(p) = payload_of_unicast_frame(&buf[..n]) {
                         return Ok(p.to_vec());
                     }
                 }
@@ -447,9 +446,10 @@ impl L2Unicast {
     }
 }
 
-/// The payload of a frame that is no runt and was not sent by `own`.
-fn payload_of_unicast_frame(frame: &[u8], own: [u8; 6]) -> Option<&[u8]> {
-    if frame.len() < ETH_HEADER_LEN || frame[6..12] == own {
+/// The payload of a frame that is no runt (our own outgoing frames never get
+/// here: the socket's BPF drops `PACKET_OUTGOING`).
+fn payload_of_unicast_frame(frame: &[u8]) -> Option<&[u8]> {
+    if frame.len() < ETH_HEADER_LEN {
         return None;
     }
     Some(&frame[ETH_HEADER_LEN..])
@@ -460,18 +460,35 @@ const VLAN_TAG_PRESENT: u32 = 0xFFFF_F030;
 /// `SKF_AD_OFF + SKF_AD_PKTTYPE`.
 const PKTTYPE: u32 = 0xFFFF_F004;
 const PACKET_OTHERHOST: u32 = 3;
+/// Our own transmitted frame, looped to a packet socket by `dev_queue_xmit_nit`.
+const PACKET_OUTGOING: u32 = 4;
 
 fn ins(code: u16, jt: u8, jf: u8, k: u32) -> libc::sock_filter {
     libc::sock_filter { code, jt, jf, k }
 }
 
+/// Wraps `body` so a frame this host sent (`PACKET_OUTGOING`) is dropped (#1840).
+fn drop_outgoing(body: Vec<libc::sock_filter>) -> Vec<libc::sock_filter> {
+    let n = u8::try_from(body.len()).expect("a short program");
+    let mut p = vec![
+        ins(0x20, 0, 0, PKTTYPE),         // ld  pkt_type
+        ins(0x15, n, 0, PACKET_OUTGOING), // jeq OUTGOING: drop
+    ];
+    p.extend(body);
+    p.push(ins(0x06, 0, 0, 0)); // drop
+    p
+}
+
 /// Wraps a classic-BPF `body` (relative jumps, a mismatch falls off its end)
-/// so a frame that carried an 802.1Q tag is dropped first (#690). Two checks:
+/// so a frame that carried an 802.1Q tag, or this host sent, is dropped first
+/// (#690, #1840). Checks:
 /// - the skb's VLAN-tag metadata (a NIC with rx-vlan-offload);
 /// - `pkt_type == PACKET_OTHERHOST`: on a veth pair (kernel 7.2.11) the tag is
 ///   stripped from the bytes and invisible to BPF, yet the frame arrives as
 ///   OTHERHOST (the kernel's "tag with no VLAN device" marking), which a
-///   group-multicast or own-MAC socket never sees otherwise.
+///   group-multicast or own-MAC socket never sees otherwise;
+/// - `pkt_type == PACKET_OUTGOING`: our own transmit, so a looped port still
+///   delivers our frame back (the protocols' own checks catch it).
 ///
 /// ponytail: real-NIC offload was not tested; the `pkt_type` check is what is
 /// proven (`nos-e2e lldp`/`lacp`).
@@ -479,9 +496,10 @@ fn drop_tagged(body: Vec<libc::sock_filter>) -> Vec<libc::sock_filter> {
     let n = u8::try_from(body.len()).expect("a short program");
     let mut p = vec![
         ins(0x20, 0, 0, VLAN_TAG_PRESENT), // ld  vlan_tag_present
-        ins(0x15, 0, n + 2, 0),            // jeq 0, else the drop below
+        ins(0x15, 0, n + 3, 0),            // jeq 0, else the drop below
         ins(0x20, 0, 0, PKTTYPE),          // ld  pkt_type
-        ins(0x15, n, 0, PACKET_OTHERHOST), // jeq OTHERHOST: drop
+        ins(0x15, n + 1, 0, PACKET_OTHERHOST), // jeq OTHERHOST: drop
+        ins(0x15, n, 0, PACKET_OUTGOING),  // jeq OUTGOING: drop
     ];
     p.extend(body);
     p.push(ins(0x06, 0, 0, 0)); // drop
@@ -605,9 +623,8 @@ fn ethertype_matches(frame: &[u8], bound: u16) -> bool {
 
 /// The payload of a received frame, or `None` for a runt, a frame not
 /// addressed to `group` (or, with `own_unicast`, to `own`), or one this port sent itself. An `AF_PACKET` socket
-/// also sees its own *outgoing* frames; treating those as the peer's makes a
-/// port "talk to itself" and, where each receive triggers a reply, loop at
-/// line rate.
+/// also sees its own *outgoing* frames; the socket's BPF drops those
+/// (`drop_outgoing`, #1840), so a frame carrying our MAC came from a loop.
 fn payload_of_foreign_frame(
     frame: &[u8],
     own: [u8; 6],
@@ -616,7 +633,6 @@ fn payload_of_foreign_frame(
 ) -> Option<&[u8]> {
     if frame.len() < ETH_HEADER_LEN
         || (frame[..6] != group && !(own_unicast && frame[..6] == own))
-        || frame[6..12] == own
     {
         return None;
     }
@@ -777,9 +793,10 @@ mod tests {
             payload_of_foreign_frame(&frame(GROUP, other), own, GROUP, false),
             Some(&b"pdu"[..])
         );
+        // A frame with our source MAC got here past the BPF: a looped link.
         assert_eq!(
             payload_of_foreign_frame(&frame(GROUP, own), own, GROUP, false),
-            None
+            Some(&b"pdu"[..])
         );
         // Addressed to a different group than this socket joined.
         assert_eq!(
@@ -806,10 +823,6 @@ mod tests {
             payload_of_foreign_frame(&frame([2, 0, 0, 0, 0, 9], other), own, GROUP, true),
             None
         );
-        assert_eq!(
-            payload_of_foreign_frame(&frame(own, own), own, GROUP, true),
-            None
-        );
     }
 
     #[test]
@@ -825,14 +838,11 @@ mod tests {
     }
 
     #[test]
-    fn unicast_frames_skip_runts_and_our_own() {
-        let own = [2, 0, 0, 0, 0, 1];
+    fn unicast_frames_skip_runts() {
         let mut f = vec![2, 0, 0, 0, 0, 9, 2, 0, 0, 0, 0, 2, 8, 0];
         f.extend_from_slice(b"ip");
-        assert_eq!(payload_of_unicast_frame(&f, own), Some(&b"ip"[..]));
-        f[6..12].copy_from_slice(&own);
-        assert_eq!(payload_of_unicast_frame(&f, own), None);
-        assert_eq!(payload_of_unicast_frame(&f[..13], own), None);
+        assert_eq!(payload_of_unicast_frame(&f), Some(&b"ip"[..]));
+        assert_eq!(payload_of_unicast_frame(&f[..13]), None);
     }
 
     const IEEE_BLOCK: ([u8; 6], [u8; 3]) = (BPDU_GROUP, [0x42, 0x42, 0x03]);
@@ -938,6 +948,12 @@ mod tests {
         assert!(!bpf_runs(&p, &frame, true));
         // tag invisible to BPF (veth), frame marked OTHERHOST
         assert!(!bpf_runs_pkt(&p, &frame, false, 3));
+        // our own transmit (PACKET_OUTGOING)
+        assert!(!bpf_runs_pkt(&p, &frame, false, 4));
+        let o = drop_outgoing(vec![ins(0x06, 0, 0, 0xffff)]);
+        assert!(bpf_runs_pkt(&o, &frame, false, 2));
+        assert!(bpf_runs_pkt(&o, &frame, false, 3));
+        assert!(!bpf_runs_pkt(&o, &frame, false, 4));
         // the wrapped UDP programs keep every jump in range
         for et in [ETH_P_IP, ETH_P_IPV6] {
             let p = drop_tagged(udp_port_program(et, 3785).unwrap());
@@ -948,6 +964,7 @@ mod tests {
             }
             assert_eq!(p[1].jf as usize, p.len() - 3);
             assert_eq!(usize::from(p[3].jt), p.len() - 5);
+            assert_eq!(usize::from(p[4].jt), p.len() - 6);
         }
     }
 

@@ -248,13 +248,13 @@ fn a_partner_lacpdu_makes_the_port_current_and_is_answered_once() {
 }
 
 #[test]
-fn unsupported_versions_are_counted_and_v1_v2_are_not() {
+fn version_zero_is_counted_and_v1_v2_v3_are_not() {
     let mut r = rig(true, LacpRate::Slow);
-    let mut v3 = partner_frame(ACTIVE_PARTNER);
-    v3[1] = 3;
-    r.port.on_frame(&v3, &r.sink);
+    let mut v0 = partner_frame(ACTIVE_PARTNER);
+    v0[1] = 0;
+    r.port.on_frame(&v0, &r.sink);
     assert_eq!(r.observed().counters.unsupported_version_pdus, 1);
-    assert!(r.observed().partner.is_none(), "a v3 PDU is not processed");
+    assert!(r.observed().partner.is_none(), "a v0 PDU is not processed");
     // Other decode errors are not counted.
     r.port.on_frame(&[1, 2, 3], &r.sink);
     assert_eq!(r.observed().counters.unsupported_version_pdus, 1);
@@ -273,9 +273,9 @@ fn unsupported_versions_are_counted_and_v1_v2_are_not() {
 async fn last_pdu_is_stamped_on_accepted_lacpdus_only() {
     let mut r = rig(true, LacpRate::Slow);
     assert!(r.observed().counters.last_pdu.is_none());
-    let mut v3 = partner_frame(ACTIVE_PARTNER);
-    v3[1] = 3;
-    r.port.on_frame(&v3, &r.sink);
+    let mut v0 = partner_frame(ACTIVE_PARTNER);
+    v0[1] = 0;
+    r.port.on_frame(&v0, &r.sink);
     assert!(r.observed().counters.last_pdu.is_none());
     r.port.on_frame(&partner_frame(ACTIVE_PARTNER), &r.sink);
     assert_eq!(r.observed().counters.last_pdu, Some(Instant::now()));
@@ -402,9 +402,9 @@ fn frame_counters_count_each_class_once() {
     let mut wrong = partner_frame(ACTIVE_PARTNER);
     wrong[0] = 5;
     r.port.on_frame(&wrong, &r.sink);
-    let mut v3 = partner_frame(ACTIVE_PARTNER);
-    v3[1] = 3;
-    r.port.on_frame(&v3, &r.sink);
+    let mut v0 = partner_frame(ACTIVE_PARTNER);
+    v0[1] = 0;
+    r.port.on_frame(&v0, &r.sink);
     let c = r.observed().counters;
     assert_eq!(
         (c.lacpdus_rx, c.illegal_pdus, c.unsupported_version_pdus),

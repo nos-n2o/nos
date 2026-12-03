@@ -274,9 +274,10 @@ pub fn decode(data: &[u8]) -> Result<Lacpdu, PacketError> {
     if data[0] != SUBTYPE_LACP {
         return Err(PacketError::WrongSubtype(data[0]));
     }
-    // Version 2 only appends TLVs after the v1 layout, so 1 and 2 decode
-    // identically; anything else is dropped (and counted by the caller).
-    if !matches!(data[1], 1 | 2) {
+    // 802.1AX: a later version keeps the v1 layout, so any version >= 1 is
+    // read as v1 (TLVs after it only for version 2); version 0 is dropped
+    // (and counted by the caller) (#1840).
+    if data[1] == 0 {
         return Err(PacketError::UnsupportedVersion(data[1]));
     }
     // Layout (802.1AX Figure 6-2): Subtype(1) + Version(1) = 2, then each
@@ -520,11 +521,15 @@ mod tests {
     }
 
     #[test]
-    fn other_versions_are_rejected() {
-        for v in [0u8, 3, 255] {
-            let mut b = encode(&sample_pdu());
+    fn version_zero_is_rejected_later_ones_read_as_v1() {
+        let mut b = encode(&sample_pdu());
+        b[1] = 0;
+        assert_eq!(decode(&b), Err(PacketError::UnsupportedVersion(0)));
+        for v in [3u8, 255] {
             b[1] = v;
-            assert_eq!(decode(&b), Err(PacketError::UnsupportedVersion(v)));
+            let pdu = decode(&b).unwrap();
+            assert_eq!(pdu.actor, sample_info());
+            assert!(pdu.v2.is_none());
         }
     }
 

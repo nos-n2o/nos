@@ -244,7 +244,8 @@ impl Bridge {
         if p.prot.bpdu_filter || p.err_disabled {
             return;
         }
-        if p.prot.bpdu_guard && p.oper_edge && p.port_enabled {
+        // A port that is, or may become, an edge port is guarded; `edge-port none` never (#1840).
+        if p.prot.bpdu_guard && (p.oper_edge || p.admin_edge || p.auto_edge) && p.port_enabled {
             p.err_disabled = true;
             p.err_remaining = p.prot.recovery;
             self.actions.push(Action::ErrDisable { port });
@@ -494,11 +495,26 @@ mod tests {
         b.clear_err_disabled(0);
         assert_eq!(b.err_disabled(0), None);
         assert!(b.ports[0].port_enabled, "the link never went down");
-        // A port that is not operEdge is not guarded (port 1 has no edge).
+        // `edge-port none` (port 1) is not guarded.
         b.set_protections(1, prot);
         b.set_port_enabled(1, true);
         superior(&mut b, 1);
         assert_eq!(b.err_disabled(1), None);
+    }
+
+    #[test]
+    fn bpdu_guard_trips_on_an_auto_edge_port_before_it_is_oper_edge() {
+        let prot = Protections {
+            bpdu_guard: true,
+            ..Default::default()
+        };
+        let mut b = bridge(5);
+        b.set_edge(0, false, true);
+        b.set_protections(0, prot);
+        b.set_port_enabled(0, true);
+        assert!(!b.ports[0].oper_edge);
+        superior(&mut b, 0);
+        assert_eq!(b.err_disabled(0), Some(None));
     }
 
     #[test]

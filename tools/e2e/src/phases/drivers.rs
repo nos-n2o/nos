@@ -872,10 +872,13 @@ pub async fn lacp(w: &mut World) -> anyhow::Result<()> {
     lacp_counter_reaches(a, "marker_responses_tx", marker_tx + 1).await?;
 
     // #688: a version-2 LACPDU (longer than 110 bytes, extra TLVs) must reach
-    // the Receive machine; a version-3 one is dropped and only counted.
-    log("router-a accepts an injected v2 LACPDU and counts a v3 one on eth1");
+    // the Receive machine, a version-3 one is read as v1 (#1840), and only a
+    // version-0 one is dropped and counted.
+    log("router-a accepts injected v2 and v3 LACPDUs and counts a v0 one on eth1");
     let v2_seen = "lacp lacpdu received interface=eth1 .*partner_system=\\[2, 0, 0, 0, 10, 2\\]";
     let v2_base = a.count(v2_seen);
+    let v3_base =
+        a.count("lacp lacpdu received interface=eth1 .*partner_system=\\[2, 0, 0, 0, 10, 3\\]");
     let illegal_before = lacp_counter(a, "illegal_pdus").await?;
     let resp_rx_before = lacp_counter(a, "marker_responses_rx").await?;
     let unsupported_before = lacp_port(a, "eth1").await?["unsupported_version_pdus"]
@@ -889,21 +892,27 @@ pub async fn lacp(w: &mut World) -> anyhow::Result<()> {
         )
         .await?;
     a.wait_new(v2_seen, v2_base, 15).await?;
+    a.wait_new(
+        "lacp lacpdu received interface=eth1 .*partner_system=\\[2, 0, 0, 0, 10, 3\\]",
+        v3_base,
+        15,
+    )
+    .await?;
     let unsupported_after = lacp_port(a, "eth1").await?["unsupported_version_pdus"]
         .as_u64()
         .context("unsupported_version_pdus missing from GET /v1/lacp")?;
     anyhow::ensure!(
         unsupported_after == unsupported_before + 1,
-        "v3 LACPDU should add exactly one: {unsupported_before} -> {unsupported_after}"
+        "v0 LACPDU should add exactly one: {unsupported_before} -> {unsupported_after}"
     );
     // The same script injected one short frame and one Marker Response; the
     // Marker Response must not count as illegal.
     lacp_counter_reaches(a, "illegal_pdus", illegal_before + 1).await?;
     lacp_counter_reaches(a, "marker_responses_rx", resp_rx_before + 1).await?;
     anyhow::ensure!(
-        a.count("lacp lacpdu received interface=eth1 .*partner_system=\\[2, 0, 0, 0, 10, 3\\]")
+        a.count("lacp lacpdu received interface=eth1 .*partner_system=\\[2, 0, 0, 0, 10, 0\\]")
             == 0,
-        "the v3 LACPDU must not reach the Receive machine"
+        "the v0 LACPDU must not reach the Receive machine"
     );
 
     // #658: a LACPDU carrying router-a's own system id (a looped link) is
