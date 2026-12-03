@@ -16,12 +16,14 @@ fi
 lab=$(E2E_LAB_PID=$$ "$(dirname "$0")/e2e-lab.sh" acquire) || { echo "e2e-soak: no free lab slot, another e2e run is active" >&2; exit 1; }
 trap '"$(dirname "$0")/e2e-lab.sh" release "$lab"' EXIT
 export NOS_E2E_LAB=$lab
+# Pinned to the slot's 2 cores like a CI runner (#1770); NOS_E2E_CPUSET= (empty) opts out.
+export NOS_E2E_CPUSET=${NOS_E2E_CPUSET-$("$(dirname "$0")/e2e-lab.sh" cpuset "$lab")}
 
 OUT="${NOS_E2E_SOAK_OUT:-${XDG_CACHE_HOME:-$HOME/.cache}/nos-e2e/soak}/$GROUP-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$OUT"
 RESULTS="$OUT/results.txt"
-: >"$RESULTS"
-echo "e2e-soak: $GROUP x$N on lab $lab, logs in $OUT"
+echo "# cpuset ${NOS_E2E_CPUSET:-none}" >"$RESULTS"
+echo "e2e-soak: $GROUP x$N on lab $lab, cpus ${NOS_E2E_CPUSET:-not pinned}, logs in $OUT"
 
 pass=0
 for i in $(seq 1 "$N"); do

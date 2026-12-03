@@ -28,6 +28,13 @@ sleep 0 & dead=$!; wait "$dead"
 st; grep -q '^lab 1: .*STALE' "$d/st" || fail "dead pid is flagged stale"
 st; grep "^lab 0:" "$d/st" | grep -q STALE && fail "live slot flagged stale"
 
+# cpuset: slot k = cores 2k,2k+1; a host too small for slot k pins nothing.
+[ "$(NOS_E2E_NPROC=8 $lab cpuset 0)" = 0-1 ] || fail "lab 0 cpuset"
+[ "$(NOS_E2E_NPROC=8 $lab cpuset 1)" = 2-3 ] || fail "lab 1 cpuset"
+[ "$(NOS_E2E_NPROC=6 $lab cpuset 2)" = 4-5 ] || fail "lab 2 cpuset on 6 cpus"
+[ -z "$(NOS_E2E_NPROC=5 $lab cpuset 2 2>/dev/null)" ] || fail "lab 2 on 5 cpus is not pinned"
+if $lab cpuset 3 2>/dev/null; then fail "cpuset of an out-of-range slot must fail"; fi
+
 # Default prefix: under $XDG_CACHE_HOME/nos-e2e, never /tmp (#1772).
 k=$(env -u NOS_E2E_LOCK_PREFIX XDG_CACHE_HOME="$d/cache" "$lab" acquire)
 [ -d "$d/cache/nos-e2e/lock.$k" ] || fail "default slot dir is under XDG_CACHE_HOME/nos-e2e"

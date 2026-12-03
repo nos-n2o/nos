@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# The nos-e2e lab slot pool (#1049): tools/ci/e2e-lab.sh acquire | release <k> | status
+# The nos-e2e lab slot pool (#1049): tools/ci/e2e-lab.sh acquire | release <k> | status | cpuset <k>
 #   acquire    take the first free slot k in 0..NOS_E2E_LABS-1 (default 3), print k, exit 0;
 #              exit 1 (nothing printed) when all are held
 #   release k  free slot k
 #   status     list every slot: free, or its owner (worktree, pid, age); a slot whose
 #              pid is gone is flagged STALE
+#   cpuset k   print slot k's cores for NOS_E2E_CPUSET (#1770): 2k-(2k+1), so each lab
+#              sees a 2-vCPU runner; nothing (and a notice) when the host has too few cpus
+#              (NOS_E2E_NPROC overrides nproc for the test)
 # Then run every nos-e2e command with NOS_E2E_LAB=<k> (and NOS_E2E_IMAGE=...) and release
 # when done. A slot is the directory ${XDG_CACHE_HOME:-$HOME/.cache}/nos-e2e/lock.<k> (mkdir is
 # atomic; on disk, never /tmp, #1772); the lab lock
@@ -19,7 +22,7 @@ PREFIX=${NOS_E2E_LOCK_PREFIX:-$DIR/lock}
 LABS=${NOS_E2E_LABS:-3}
 
 usage() {
-    echo "usage: e2e-lab.sh acquire | release <k> | status" >&2
+    echo "usage: e2e-lab.sh acquire | release <k> | status | cpuset <k>" >&2
     exit 2
 }
 
@@ -53,6 +56,15 @@ acquire)
 release)
     valid "${2:-}" || usage
     rm -rf "${PREFIX:?}.$2"
+    ;;
+cpuset)
+    valid "${2:-}" || usage
+    n=${NOS_E2E_NPROC:-$(nproc)}
+    if [ "$n" -lt $((2 * $2 + 2)) ]; then
+        echo "e2e-lab: host has $n cpus, not pinning lab $2" >&2
+    else
+        echo "$((2 * $2))-$((2 * $2 + 1))"
+    fi
     ;;
 status)
     k=0

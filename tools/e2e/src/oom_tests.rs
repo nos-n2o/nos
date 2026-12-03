@@ -129,6 +129,47 @@ async fn start_labels_the_router() {
     );
 }
 
+/// `NOS_E2E_CPUSET` (#1770) reaches the create body of a router, a fixture and
+/// an end host; unset, none carries it.
+#[tokio::test]
+async fn cpuset_pins_every_container_kind() {
+    for cpuset in [Some("2-3"), None] {
+        let st = State::new(0);
+        let mut f = fake(0, &st);
+        f.dock.cpuset = cpuset.map(String::from);
+        let spec = ContainerSpec {
+            name: "router-a",
+            network: "net",
+            ip: "10.0.0.2",
+            cmd: vec![],
+            seed: None,
+            memory: 1 << 30,
+        };
+        f.dock.start(&spec).await.unwrap();
+        f.dock
+            .start_plain(
+                "router-f",
+                "frr",
+                "net",
+                "10.0.0.9",
+                &[],
+                ("/etc", "x", b""),
+            )
+            .await
+            .unwrap();
+        f.dock.start_host("host-a", "h", "net").await.unwrap();
+        let bodies = f.bodies.lock().unwrap().clone();
+        let creates: Vec<_> = bodies
+            .iter()
+            .filter(|b| b.starts_with("/containers/create"))
+            .collect();
+        assert_eq!(creates.len(), 3, "{bodies:?}");
+        for c in creates {
+            assert_eq!(c.contains(r#""CpusetCpus":"2-3""#), cpuset.is_some(), "{c}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn check_reports_a_kill_and_filters_on_both_labels() {
     let st = State::new(0);

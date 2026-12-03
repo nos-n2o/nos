@@ -174,5 +174,5 @@ docker-build-release: docker-lint ## Production image (--target runtime, no dev 
 e2e-preflight: ## Kernel-module + image-capability checks nos-e2e needs (same script CI runs)
 	IMAGE=$(IMAGE) tools/ci/e2e-preflight.sh
 
-e2e-soak: ## Run one nos-e2e group N times under the lab lock: make e2e-soak GROUP=base N=10
+e2e-soak: ## Run one nos-e2e group N times under the lab lock, pinned to 2 cores per lab (NOS_E2E_CPUSET= opts out): make e2e-soak GROUP=base N=10
 	GROUP="$(GROUP)" N="$(N)" tools/ci/e2e-soak.sh

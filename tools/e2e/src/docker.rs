@@ -20,7 +20,7 @@ use bollard::{body_full, Docker};
 use futures::StreamExt;
 
 use crate::consts::{HOST_IMAGE, NETNS_HELPER_IMAGE, PYTHON_HELPER_IMAGE};
-use crate::lab::{lab_env, prefixed, LAB_LABEL};
+use crate::lab::{cpuset_env, lab_env, prefixed, LAB_LABEL};
 use crate::oom::{Ledger, Reading, ROUTER_LABEL};
 
 /// The nos image every router container runs: `NOS_E2E_IMAGE`, default `nos:local`
@@ -67,6 +67,9 @@ pub struct Dock {
     lab: u8,
     /// The OOM counters seen so far (#1886).
     oom: Mutex<Ledger>,
+    /// `NOS_E2E_CPUSET` (#1770): the cores every container of this lab is
+    /// pinned to (router, fixture, end host, helper); `None` = not pinned.
+    pub cpuset: Option<String>,
 }
 
 /// One read of a router's `memory.events` gives up after this long (#1886).
@@ -76,7 +79,11 @@ impl Dock {
     pub fn connect() -> anyhow::Result<Self> {
         let docker = Docker::connect_with_local_defaults().context("connecting to docker")?;
         let lab = lab_env().map_err(anyhow::Error::msg)?;
-        Ok(Self::with_docker(docker, lab))
+        let cpuset = cpuset_env().map_err(anyhow::Error::msg)?;
+        Ok(Self {
+            cpuset,
+            ..Self::with_docker(docker, lab)
+        })
     }
 
     pub fn with_docker(docker: Docker, lab: u8) -> Self {
@@ -84,6 +91,7 @@ impl Dock {
             docker,
             lab,
             oom: Mutex::new(Ledger::default()),
+            cpuset: None,
         }
     }
 
@@ -323,6 +331,7 @@ impl Dock {
                 "NOS_LACP_CHURN_SECS=8".to_string(),
             ]),
             host_config: Some(HostConfig {
+                cpuset_cpus: self.cpuset.clone(),
                 binds: Some(vec![
                     format!("{run_vol}:/run/nos"),
                     format!("{data_vol}:/var/lib/nos"),
@@ -502,6 +511,7 @@ impl Dock {
             entrypoint: entrypoint.map(|e| e.iter().map(|s| (*s).to_string()).collect()),
             cmd: Some(cmd.iter().map(|s| (*s).to_string()).collect()),
             host_config: Some(HostConfig {
+                cpuset_cpus: self.cpuset.clone(),
                 network_mode: Some(network.to_string()),
                 cap_add: Some(caps.iter().map(|c| (*c).to_string()).collect()),
                 ..Default::default()
@@ -556,6 +566,7 @@ impl Dock {
             labels: Some(self.labels()),
             cmd: Some(vec!["sleep".to_string(), "infinity".to_string()]),
             host_config: Some(HostConfig {
+                cpuset_cpus: self.cpuset.clone(),
                 cap_add: Some(["NET_ADMIN", "NET_RAW"].map(String::from).to_vec()),
                 network_mode: Some(network),
                 ..Default::default()
@@ -935,6 +946,7 @@ impl Dock {
             labels: Some(self.labels()),
             cmd: Some(cmd.iter().map(|s| (*s).to_string()).collect()),
             host_config: Some(HostConfig {
+                cpuset_cpus: self.cpuset.clone(),
                 privileged: Some(true),
                 network_mode: netns_of.map(|c| format!("container:{}", self.n(c))),
                 pid_mode: host_pid.then(|| "host".to_string()),
