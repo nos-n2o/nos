@@ -12,7 +12,7 @@ COVERAGE_MIN ?= 90
 
 .PHONY: help ci-image prune-merged toolchain-check build fmt fmt-fix clippy clippy-fix fix test test-plain \
         deny audit sast miri coverage mutants fuzz-smoke check ci tools docker-lint docker-build docker-build-release \
-        e2e-preflight e2e-soak docs-fix yang-check claude-md-size docs-links stale-phrases no-arbitrary
+        e2e-preflight e2e-soak e2e-soak-parallel docs-fix yang-check claude-md-size docs-links stale-phrases no-arbitrary
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) | sort | \
@@ -130,6 +130,7 @@ ci-scripts-test: ## Shell tests for tools/ci scripts (coverage-compare.sh, prune
 	tools/ci/coverage-compare-test.sh
 	tools/ci/prune-merged-test.sh
 	tools/ci/e2e-lab-test.sh
+	tools/ci/e2e-soak-area-test.sh
 	tools/ci/gh-plan-comment.test.sh
 	tools/ci/e2e-watchdog-test.sh
 	tools/ci/e2e-alert-test.sh
@@ -173,6 +174,9 @@ docker-build-release: docker-lint ## Production image (--target runtime, no dev 
 
 e2e-preflight: ## Kernel-module + image-capability checks nos-e2e needs (same script CI runs)
 	IMAGE=$(IMAGE) tools/ci/e2e-preflight.sh
+
+e2e-soak-parallel: ## Soak every shard of an area in parallel, one lab slot each: make e2e-soak-parallel AREA=ospf N=10
+	AREA="$(AREA)" N="$(N)" tools/ci/e2e-soak-area.sh
 
 e2e-soak: ## Run one nos-e2e group N times under the lab lock, pinned to 2 cores per lab (NOS_E2E_CPUSET= opts out): make e2e-soak GROUP=base N=10
 	GROUP="$(GROUP)" N="$(N)" tools/ci/e2e-soak.sh

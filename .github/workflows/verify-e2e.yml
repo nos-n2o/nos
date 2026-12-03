@@ -9,13 +9,15 @@ name: verify-e2e
 # Build once, then run (#1750): `build-image` and `build-harness` run in parallel
 # on the sha `plan` resolved; every `verify` cell downloads their two artifacts
 # (1 day retention) and needs no Rust toolchain.
-# Manual dispatch (#1050) soaks: `group` (one group or `all`), `runs` (1..20
-# independent runner jobs per group), `ref` (branch/tag/sha to test).
+# Manual dispatch (#1050) soaks: `group` (`all`, one group, an area word such as
+# `ospf` = every group equal to it or starting with `ospf-`, or a comma list, #1764),
+# `runs` (1..20 independent runner jobs per group), `ref` (branch/tag/sha to test).
+# The `all` list below is `phases::CI_GROUPS` (unit-tested).
 on:
   workflow_dispatch:
     inputs:
       group:
-        description: "Group to run (base, drivers, rpl, ospf-suite, multi, pki-suite, pki-crl) or all"
+        description: "all, a group (base, drivers, rpl, ospf-core, ospf-resilience, ospf-area, ospf-v3-core, ospf-v3-dr, multi-bgp, multi-vpn, multi-evpn, pki-suite, pki-crl), an area (ospf, multi, pki) or a comma list"
         default: all
       runs:
         description: "Runs per group (1-20), each on its own runner"
@@ -52,13 +54,17 @@ jobs:
           GROUP: ${{ inputs.group || 'all' }}
           RUNS: ${{ inputs.runs || '1' }}
         run: |
-          all='["base","drivers","rpl","ospf-suite","multi","pki-suite","pki-crl"]'
+          all='["base","drivers","rpl","ospf-core","ospf-resilience","ospf-area","ospf-v3-core","ospf-v3-dr","multi-bgp","multi-vpn","multi-evpn","pki-suite","pki-crl"]'
           case "$RUNS" in ''|*[!0-9]*) echo "runs must be 1-20" >&2; exit 1;; esac
           [ "$RUNS" -ge 1 ] && [ "$RUNS" -le 20 ] || { echo "runs must be 1-20" >&2; exit 1; }
           if [ "$GROUP" = all ]; then groups=$all
           else
-            echo "$all" | jq -e --arg g "$GROUP" 'index($g)' >/dev/null || { echo "unknown group '$GROUP'" >&2; exit 1; }
-            groups=$(jq -cn --arg g "$GROUP" '[$g]')
+            # Each comma-separated word is a group or an area (`ospf` -> `ospf`, `ospf-*`).
+            groups=$(jq -cn --argjson all "$all" --arg g "$GROUP" '
+              [$g | split(",")[] | gsub("^ +| +$"; "") | select(. != "") as $w
+               | ($all | map(select(. == $w or startswith($w + "-")))) as $m
+               | if ($m | length) == 0 then error("unknown group or area \($w)") else $m[] end]
+              | unique_by(.) as $u | $all | map(select(. as $x | $u | index($x)))') || exit 1
           fi
           echo "matrix=$(jq -cn --argjson g "$groups" --argjson n "$RUNS" '{include: [$g[] as $x | range(1; $n + 1) | {group: $x, run: .}]}')" >> "$GITHUB_OUTPUT"
 

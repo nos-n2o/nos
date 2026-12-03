@@ -229,8 +229,30 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
     }
 }
 
-/// The self-contained CI groups: each starts its own routers and tears them
-/// down on exit (unless `VERIFY_E2E_KEEP=1`).
+/// Every group CI runs, one job each (#1764): the one list `verify-e2e.yml`'s
+/// matrix, `nos-e2e all` (minus `pki-crl`), `nos-e2e groups` and
+/// `tools/ci/e2e-paths.txt` are checked against. An area (`ospf`, `multi`) is
+/// every group equal to it or starting with `<area>-`.
+pub const CI_GROUPS: &[&str] = &[
+    "base",
+    "drivers",
+    "rpl",
+    "ospf-core",
+    "ospf-resilience",
+    "ospf-area",
+    "ospf-v3-core",
+    "ospf-v3-dr",
+    "multi-bgp",
+    "multi-vpn",
+    "multi-evpn",
+    "pki-suite",
+    "pki-crl",
+];
+
+/// The self-contained groups: each starts its own routers and tears them
+/// down on exit (unless `VERIFY_E2E_KEEP=1`). A shard is a plain list: members
+/// in table order, each `Requires` earlier in the same group (`group_error`),
+/// so a phase may sit in two groups (`ospf`).
 pub fn group(name: &str) -> Option<&'static [&'static str]> {
     Some(match name {
         "base" => &[
@@ -311,7 +333,7 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "damping",
             "aggregate",
         ],
-        "ospf-suite" => &[
+        "ospf-core" => &[
             "up",
             "established",
             "ospf",
@@ -329,6 +351,16 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "ospf-sr-sid",
             "ospf-prefix-suppression",
             "abr",
+            "ospf-aging",
+            "ospf-throttle",
+            "ospf-dbd-pagination",
+            "ospf-mtu-pagination",
+            "ospf-push-chunked",
+        ],
+        "ospf-resilience" => &[
+            "up",
+            "established",
+            "ospf",
             "ospf-lls",
             "ospf-auth",
             "ospf-mtu-mismatch",
@@ -336,15 +368,15 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "ospf-bfd",
             "ospf-graceful-restart",
             "ospf-lls-resync",
-            "ospf-aging",
-            "ospf-throttle",
-            "ospf-dbd-pagination",
-            "ospf-mtu-pagination",
-            "ospf-push-chunked",
-            "ospfv3-lsinfinity",
-            "ospfv3-lsinfinity-asbr",
+            "ospf-forged-lsa",
+            "ospf-max-lsa",
+            "ospf-cost",
+            "ospf-remote-lfa",
+        ],
+        "ospf-area" => &[
+            "up",
+            "established",
             "ospfv3-abr-transit",
-            "ospfv3-flood",
             "ospf-stub",
             "ospfv3-stub",
             "ospf-nssa",
@@ -356,6 +388,10 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "ospf-sr",
             "ospf-opaque",
             "ospf-dr-frr",
+        ],
+        "ospf-v3-core" => &[
+            "up",
+            "established",
             "ospfv3",
             "ospfv3-asbr",
             "ospfv3-abr",
@@ -369,6 +405,13 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "ospfv3-p2p-rid-change",
             "ospfv3-p2mp",
             "ospfv3-bfd",
+        ],
+        "ospf-v3-dr" => &[
+            "up",
+            "established",
+            "ospfv3-lsinfinity",
+            "ospfv3-lsinfinity-asbr",
+            "ospfv3-flood",
             "ospfv3-bfd-two-link",
             "ospfv3-dr",
             "ospfv3-hybrid",
@@ -380,13 +423,11 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "ospfv3-flush",
             "ospfv3-mtu-pagination",
             "ospfv3-router-lsa-split",
-            "ospf-forged-lsa",
-            "ospf-max-lsa",
-            "ospf-cost",
             "ospfv3-cost",
-            "ospf-remote-lfa",
         ],
-        "multi" => &[
+        "multi-bgp" => &[
+            "up",
+            "established",
             "as4",
             "redistribute-ospf-bgp",
             "redistribute-loop",
@@ -401,7 +442,16 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "bgp-role",
             "rpki",
             "bmp",
-            "evpn",
+            "reflector",
+            "route-server",
+            "bgp-multipath",
+            "bgp-gr-frr",
+            "soft-reconfig-frr",
+            "bgp-v6-over-v4",
+        ],
+        "multi-vpn" => &[
+            "up",
+            "established",
             "flowspec",
             "flowspec-vpn",
             "flowspec-vpn-add-path",
@@ -412,24 +462,7 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "vpn-dataplane",
             "vpn-v6",
             "vpn-multipath",
-            "evpn-fdb",
-            "evpn-qinvni",
-            "evpn-mcast-nlri",
-            "evpn-mcast",
             "rtc",
-            "evpn-esi",
-            "evpn-esi-auto",
-            "evpn-dataplane",
-            "evpn-single-active",
-            "evpn-v6",
-            "evpn-l3",
-            "evpn-l3-chunked",
-            "reflector",
-            "route-server",
-            "bgp-multipath",
-            "bgp-gr-frr",
-            "soft-reconfig-frr",
-            "bgp-v6-over-v4",
             "bfd",
             "bgp-bfd",
             "bfd-auth",
@@ -439,6 +472,22 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "bfd-echo-unaffiliated",
             "bfd-unsolicited",
             "bfd-demand",
+        ],
+        "multi-evpn" => &[
+            "up",
+            "established",
+            "evpn",
+            "evpn-fdb",
+            "evpn-qinvni",
+            "evpn-mcast-nlri",
+            "evpn-mcast",
+            "evpn-esi",
+            "evpn-esi-auto",
+            "evpn-dataplane",
+            "evpn-single-active",
+            "evpn-v6",
+            "evpn-l3",
+            "evpn-l3-chunked",
         ],
         // Self-contained like `ospf-aging`: it needs its own short-lived
         // certificates, so it restarts the routers with them.
@@ -663,17 +712,50 @@ mod tests {
 
     /// Add new groups here. (`run`'s match is not introspectable, so a name in
     /// `ALL` that `run` does not dispatch only fails when run: "unknown phase".)
-    const GROUPS: [&str; 9] = [
-        "base",
-        "drivers",
-        "rpl",
-        "ospf-suite",
-        "multi",
-        "pki-suite",
-        "pki-crl",
-        "logd-memory-lab",
-        "config-memory-lab",
-    ];
+    fn groups() -> impl Iterator<Item = &'static str> {
+        CI_GROUPS
+            .iter()
+            .copied()
+            .chain(["logd-memory-lab", "config-memory-lab"])
+    }
+
+    /// A shard over this many phases makes a CI job long enough to want
+    /// another split (#1764).
+    const MAX_GROUP: usize = 25;
+
+    #[test]
+    fn no_group_is_too_long() {
+        for g in groups() {
+            // `drivers` stays whole (#1764 decision 3): its phases share
+            // interface fixtures and it is 29 min on its own.
+            if g == "drivers" {
+                continue;
+            }
+            let n = group(g).map_or(0, <[_]>::len);
+            assert!(n <= MAX_GROUP, "group `{g}` has {n} phases > {MAX_GROUP}");
+        }
+    }
+
+    /// The workflow's `all` matrix list is `CI_GROUPS`, so a new shard cannot
+    /// be left out of CI.
+    #[test]
+    fn workflow_runs_ci_groups() {
+        const WF: &str = include_str!("../../../../.github/workflows/verify-e2e.yml");
+        let line = WF
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("all='"))
+            .expect("verify-e2e.yml has an all='[...]' line");
+        let list = line.trim_end_matches('\'');
+        let want = format!(
+            "[{}]",
+            CI_GROUPS
+                .iter()
+                .map(|g| format!("\"{g}\""))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        assert_eq!(list, want);
+    }
 
     struct Row {
         phase: String,
@@ -812,7 +894,7 @@ mod tests {
             "table order must equal phases::ALL order (or a row is duplicated)"
         );
 
-        for g in GROUPS {
+        for g in groups() {
             let members = group(g).unwrap_or_else(|| panic!("group `{g}` missing"));
             for m in members {
                 assert!(ALL.contains(m), "group `{g}` member `{m}` is not in ALL");
@@ -822,8 +904,7 @@ mod tests {
             }
         }
         for (i, r) in rows.iter().enumerate() {
-            let mut want: Vec<&str> = GROUPS
-                .into_iter()
+            let mut want: Vec<&str> = groups()
                 .filter(|g| group(g).is_some_and(|m| m.contains(&r.phase.as_str())))
                 .collect();
             let mut have: Vec<&str> = r.groups.iter().map(String::as_str).collect();

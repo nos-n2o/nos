@@ -97,7 +97,7 @@ mod tests {
             vec![("mpls_router", vec!["vpn-v6"])]
         );
         // a group blocks its members; an unrelated phase is not blamed
-        assert!(missing_for("multi", without("mpls_router"))
+        assert!(missing_for("multi-vpn", without("mpls_router"))
             .iter()
             .any(|(m, _)| *m == "mpls_router"));
         assert_eq!(missing_for("gtsm", without("mpls_router")).len(), 0);

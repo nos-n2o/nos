@@ -184,7 +184,12 @@ fn summarize(group: &str, outcomes: &[Outcome]) -> (String, Option<anyhow::Error
 }
 
 /// The groups `nos-e2e all` runs: CI's matrix minus `pki-crl` (own job).
-const ALL_GROUPS: &[&str] = &["base", "drivers", "rpl", "ospf-suite", "multi", "pki-suite"];
+fn all_groups() -> impl Iterator<Item = &'static str> {
+    phases::CI_GROUPS
+        .iter()
+        .copied()
+        .filter(|g| *g != "pki-crl")
+}
 
 /// One self-contained group: dump the failing router's logs on error, tear down
 /// either way (`VERIFY_E2E_KEEP=1` keeps the containers for `nos-e2e logs`).
@@ -216,6 +221,11 @@ async fn run_group(w: &mut World, group: &str, n: usize, env: Option<u64>) -> an
 }
 
 async fn dispatch(cmd: &str, n: usize, env: Option<u64>) -> anyhow::Result<()> {
+    if cmd == "groups" {
+        // No docker: `tools/ci/e2e-soak-area.sh` lists an area's shards with it.
+        println!("{}", phases::CI_GROUPS.join("\n"));
+        return Ok(());
+    }
     let mut w = World::new().await?;
     match cmd {
         "down" => {
@@ -230,7 +240,7 @@ async fn dispatch(cmd: &str, n: usize, env: Option<u64>) -> anyhow::Result<()> {
         "all" => {
             let keep = keep_going();
             let mut errs = Vec::new();
-            for g in ALL_GROUPS {
+            for g in all_groups() {
                 match run_group(&mut w, g, n, env).await {
                     Err(e) if keep => errs.push(format!("{g}: {e:#}")),
                     r => r?,
@@ -252,7 +262,10 @@ async fn dispatch(cmd: &str, n: usize, env: Option<u64>) -> anyhow::Result<()> {
 async fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let Some(cmd) = args.next() else {
-        eprintln!("usage: nos-e2e <phase|base|drivers|rpl|ospf-suite|multi|all|up|down|logs [n]>");
+        eprintln!(
+            "usage: nos-e2e <phase|{}|all|groups|up|down|logs [n]>",
+            phases::CI_GROUPS.join("|")
+        );
         return ExitCode::from(2);
     };
     let n = args.next().and_then(|s| s.parse().ok()).unwrap_or(200);
@@ -369,7 +382,7 @@ mod tests {
     #[test]
     fn all_groups_cover_every_phase() {
         let mut covered: std::collections::HashSet<&str> = std::collections::HashSet::new();
-        for g in ALL_GROUPS.iter().chain(&["pki-crl"]) {
+        for g in all_groups().chain(["pki-crl"]) {
             covered.extend(
                 phases::group(g)
                     .unwrap_or_else(|| panic!("group {g}"))

@@ -9,7 +9,7 @@ set -u
 GROUP=${GROUP:-}
 N=${N:-}
 if [ -z "$GROUP" ] || [ -z "$N" ] || ! [ "$N" -ge 1 ] 2>/dev/null; then
-    echo "usage: make e2e-soak GROUP=<base|drivers|rpl|ospf-suite|multi|pki-suite> N=<runs>" >&2
+    echo "usage: make e2e-soak GROUP=<group of: cargo run -q -p nos-e2e -- groups> N=<runs>" >&2
     exit 2
 fi
 
