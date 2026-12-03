@@ -8,6 +8,7 @@ mod bfd_link;
 mod bgp;
 mod bmp;
 mod drivers;
+mod frr;
 pub mod order;
 mod ospf;
 mod pam;
