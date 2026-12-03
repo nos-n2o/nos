@@ -64,7 +64,7 @@ pub async fn loopback(w: &mut World) -> anyhow::Result<()> {
     .await?;
     a.wait_new(&removed_old, removed_old_base, 30).await?;
     a.wait_new(&added_new, added_base, 30).await?;
-    a.assert_quiet(failed, failed_base, 5).await?;
+    a.assert_absent(failed, failed_base).await?;
 
     log("removing router-a's loopback interface");
     a.provision(&["--delete-loopback"]).await?;
@@ -135,6 +135,7 @@ pub async fn vrf_unknown(w: &mut World) -> anyhow::Result<()> {
         w.dock.kill_process("router-a", "nos-ribd").await?;
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
+    // timer: nos-interfaced reapply tick 10s
     a.assert_quiet(removed, removed_base, 3).await?;
     // The last respawn's own release (#1894): a respawn decides its hold at
     // start and can release within the second it lives, so a release line
@@ -153,9 +154,20 @@ pub async fn vrf_unknown(w: &mut World) -> anyhow::Result<()> {
     if !done {
         bail!("router-a: the last nos-ribd respawn never logged '{released}'");
     }
+    // timer: nos-interfaced reapply tick 10s
     a.assert_quiet(removed, removed_base, 12).await?;
     super::bgp::established_retry(a).await?;
     a.provision(&["--remove-static-route", HOLD_STATIC]).await
+}
+
+/// #1767: no new `pattern` past `baseline` through one whole `nos-interfaced`
+/// resync that starts after this call: every apply of a resync logs before
+/// its `reconciled interfaces` line.
+async fn absent_through_resync(r: &Router, pattern: &str, baseline: usize) -> anyhow::Result<()> {
+    const RECONCILED: &str = "reconciled interfaces";
+    let base = r.count_fresh(RECONCILED).await;
+    r.assert_absent_after(RECONCILED, base + 1, pattern, baseline)
+        .await
 }
 
 async fn ip(w: &World, args: &[&str]) -> anyhow::Result<String> {
@@ -223,8 +235,8 @@ pub async fn adopted_link_guard(w: &mut World) -> anyhow::Result<()> {
     a.wait_new(&own_added, added_base, 30).await?;
     a.provision_flags(&sub(&[])).await?;
     a.wait_new(&sub_created, created_base, 30).await?;
-    a.assert_quiet(foreign_removed, fr, 25).await?;
-    a.assert_quiet(foreign_deleted, fd, 1).await?;
+    absent_through_resync(a, foreign_removed, fr).await?;
+    a.assert_absent(foreign_deleted, fd).await?;
 
     // Positive control: what NOS added is removed, the sub-link too.
     let (removed_base, deleted_base) = (a.count(&own_removed), a.count(&sub_deleted));
@@ -233,8 +245,8 @@ pub async fn adopted_link_guard(w: &mut World) -> anyhow::Result<()> {
         .await?;
     a.wait_new(&own_removed, removed_base, 30).await?;
     a.wait_new(&sub_deleted, deleted_base, 30).await?;
-    a.assert_quiet(foreign_removed, fr, 25).await?;
-    a.assert_quiet(foreign_deleted, fd, 1).await?;
+    absent_through_resync(a, foreign_removed, fr).await?;
+    a.assert_absent(foreign_deleted, fd).await?;
 
     // The marker survives a `nos-interfaced` restart: removing the address
     // from config afterwards still removes it, the foreign one stays.
@@ -247,8 +259,8 @@ pub async fn adopted_link_guard(w: &mut World) -> anyhow::Result<()> {
     a.provision(&["--address6", KEEP_ADDR, "--remove-address6-extra", OWN_ADDR])
         .await?;
     a.wait_new(&own_removed, removed_base, 90).await?;
-    a.assert_quiet(foreign_removed, fr, 25).await?;
-    a.assert_quiet(foreign_deleted, fd, 1).await?;
+    absent_through_resync(a, foreign_removed, fr).await?;
+    a.assert_absent(foreign_deleted, fd).await?;
 
     ip(w, &["addr", "del", FOREIGN_ADDR, "dev", "eth0"]).await?;
     ip(w, &["link", "del", "eth0.77"]).await?;
@@ -567,10 +579,10 @@ pub async fn evpn_esi_auto(w: &mut World) -> anyhow::Result<()> {
     a.provision_flags(&on_a).await?;
     log("no partner yet: the aggregate is a plain port, no segment");
     a.wait_new(&waiting, waiting_base, 60).await?;
-    a.assert_quiet(
+    // The same nos-fdbd pass found no ESI, so it has no segment to wait on.
+    a.assert_absent(
         &format!("df wait started domain={EVPN_DOMAIN}"),
         wait_started_base,
-        5,
     )
     .await?;
     b.provision(&on_b).await?;
@@ -729,19 +741,13 @@ pub async fn lacp(w: &mut World) -> anyhow::Result<()> {
     a.provision(&on_a).await?;
     b.provision(&on_b).await?;
 
-    let reconciled =
-        format!("lacp reconciled aggregate members aggregate={LACP_AGGREGATE} members=2");
-    a.wait(&reconciled).await?;
-    b.wait(&reconciled).await?;
-
     log("waiting for real lacpdu negotiation to reach Distributing on both routers/both links");
+    // State (#1765): the aggregate's two members, each Distributing.
     for r in [a, b] {
-        for iface in ["eth1", "eth2"] {
-            r.wait(&format!(
-                "interface={iface} receive_state=Current mux_state=Distributing"
-            ))
-            .await?;
-        }
+        wait_lacp_ports_n(r, 2, "eth1 and eth2 Distributing", |p| {
+            p["mux_state"] == "Distributing"
+        })
+        .await?;
     }
 
     log("actor port numbers are allocated 1..n (not the ifindex), and the partner sees them");
@@ -929,7 +935,7 @@ pub async fn lacp(w: &mut World) -> anyhow::Result<()> {
         let dump = a.lacp_dump(a.log_mark().saturating_sub(20_000)).await;
         bail!("the looped LACPDU disturbed eth1: {eth1}{dump}");
     }
-    a.assert_quiet(released, released_base, 5).await?;
+    a.assert_absent(released, released_base).await?;
 
     // Withdraw eth2 from router-b's aggregate (its veth stays up): router-a's
     // nos-lacpd must detect the silence via its real Receive Machine timeout
@@ -956,6 +962,7 @@ pub async fn lacp(w: &mut World) -> anyhow::Result<()> {
     // #687: Expired keeps the partner and the selection (the short timeout
     // gives it 3s before Defaulted), so the Mux must not fall to Detached yet.
     log("Expired does not detach the member (partner kept, still selected)");
+    // timer: lacp short timeout 3s (Expired to Defaulted)
     a.assert_quiet(detached, detached_base, 1).await?;
     a.wait_new(
         "removed interface from master enslavement interface=eth2",
@@ -1178,6 +1185,7 @@ async fn lacp_system_id_change(a: &Router, b: &Router, both: &[&str]) -> anyhow:
             )
             .await?;
         }
+        // timer: lacp fast periodic time 1s (the next LACPDU)
         a.assert_quiet(advanced, base, 1).await?;
         if a.count(mismatch) > mismatch_base {
             log("a stale partner view was seen and ignored");
@@ -1207,6 +1215,7 @@ async fn lacp_fallback(a: &Router, b: &Router, both: &[&str]) -> anyhow::Result<
     })
     .await?;
     // Defaulted is 3 s after the last LACPDU at the fast rate.
+    // timer: lacp short timeout 3s (Defaulted)
     a.assert_quiet("lacp fallback active", active_base, 10)
         .await?;
 
@@ -1266,24 +1275,32 @@ async fn wait_lacp_ports(
     what: &str,
     want: impl Fn(&serde_json::Value) -> bool,
 ) -> anyhow::Result<()> {
-    let mut body = String::new();
-    for _ in 0..40 {
-        body = r
-            .rest_expect(reqwest::Method::GET, "/v1/lacp", None, 200)
-            .await?;
-        let summary: serde_json::Value = serde_json::from_str(&body)?;
-        if summary
-            .as_array()
-            .and_then(|v| v.iter().find(|s| s["aggregate"] == LACP_AGGREGATE))
-            .and_then(|s| s["ports"].as_array())
-            .is_some_and(|ports| !ports.is_empty() && ports.iter().all(&want))
-        {
-            return Ok(());
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    wait_lacp_ports_n(r, 0, what, want).await
+}
+
+/// `wait_lacp_ports` with exactly `n` ports (0: any number but none).
+async fn wait_lacp_ports_n(
+    r: &Router,
+    n: usize,
+    what: &str,
+    want: impl Fn(&serde_json::Value) -> bool,
+) -> anyhow::Result<()> {
+    let held = r
+        .wait_state("/v1/lacp", 40, |summary| {
+            summary
+                .as_array()
+                .and_then(|v| v.iter().find(|s| s["aggregate"] == LACP_AGGREGATE))
+                .and_then(|s| s["ports"].as_array())
+                .is_some_and(|ports| {
+                    !ports.is_empty() && (n == 0 || ports.len() == n) && ports.iter().all(&want)
+                })
+        })
+        .await;
+    if let Err(e) = held {
+        let dump = r.lacp_dump(r.log_mark().saturating_sub(40_000)).await;
+        bail!("{}: {what} never held: {e:#}{dump}", r.name())
     }
-    let dump = r.lacp_dump(r.log_mark().saturating_sub(40_000)).await;
-    bail!("{}: {what} never held: {body}{dump}", r.name())
+    Ok(())
 }
 
 /// State barrier (#1337): every port Distributing, in sync with its partner
@@ -1361,6 +1378,7 @@ async fn lacp_min_links(w: &World, both: &[&str]) -> anyhow::Result<()> {
     let base = a.count_fresh(&reconciled).await;
     log("min-links 2 with both members Distributing changes nothing");
     a.provision(&min_links("2")).await?;
+    // quiet: no line proves nos-lacpd applied an unchanged min-links
     a.assert_quiet(&reconciled, base, 5).await?;
 
     log("router-b withdraws eth2: below min-links the bond is emptied, eth1 keeps negotiating");
@@ -1483,6 +1501,7 @@ async fn lacp_max_links(w: &World, both: &[&str]) -> anyhow::Result<()> {
         p["standby"] == true && p["selected"] == false
     })
     .await?;
+    // timer: lacp fast periodic time 1s (selection runs again per LACPDU)
     a.assert_quiet(standby, standby_base + 1, 8).await?;
     for i in ["eth1", "eth2"] {
         wait_lacp_ports_named(a, i, "selected, not standby", |p| {
@@ -1493,7 +1512,7 @@ async fn lacp_max_links(w: &World, both: &[&str]) -> anyhow::Result<()> {
     if lacp_aggregate(a).await?["max_links"] != 2 {
         bail!("GET /v1/lacp does not show max_links 2");
     }
-    a.assert_quiet(&enslaved("eth3"), eth3_base, 3).await?;
+    a.assert_absent(&enslaved("eth3"), eth3_base).await?;
 
     log("router-b withdraws eth1: the standby eth3 is promoted and enslaved");
     let promoted_base = a.count_fresh(promoted).await;
@@ -1513,6 +1532,7 @@ async fn lacp_max_links(w: &World, both: &[&str]) -> anyhow::Result<()> {
     let promoted_base = a.count_fresh(promoted).await;
     b.provision(&flags(&[], &three)).await?;
     a.wait_new(standby, standby_base, 60).await?;
+    // timer: lacp fast periodic time 1s (selection runs again per LACPDU)
     a.assert_quiet(promoted, promoted_base, 15).await?;
     wait_lacp_ports_named(a, "eth1", "eth1 standby", |p| p["standby"] == true).await?;
 
@@ -2062,6 +2082,7 @@ async fn lacp_passive(a: &Router, b: &Router, both: &[&str]) -> anyhow::Result<(
     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
     let rx = "lacp lacpdu received";
     let (rx_a, rx_b) = (a.count(rx), b.count(rx));
+    // timer: lacp fast periodic time 1s
     a.assert_quiet(rx, rx_a, 10).await?;
     b.assert_quiet(rx, rx_b, 0).await?;
 
@@ -2242,6 +2263,7 @@ pub async fn micro_bfd(w: &mut World) -> anyhow::Result<()> {
         micro_sessions_are(a, &[("eth1", "Up"), ("eth2", "Up")], 30).await?;
         micro_sessions_are(b, &[("eth1", "Up"), ("eth2", "Up")], 30).await?;
         let down_base = a.count_fresh(&down).await;
+        // timer: bfd detect time 300ms
         a.assert_quiet(&down, down_base, 5).await?;
         micro_sessions_are(a, &[("eth1", "Up"), ("eth2", "Up")], 10).await?;
         micro_sessions_are(b, &[("eth1", "Up"), ("eth2", "Up")], 10).await
@@ -2276,7 +2298,8 @@ pub async fn micro_bfd(w: &mut World) -> anyhow::Result<()> {
         a.wait_new(&down_eth2, down2, 10).await?;
         a.wait_new(&released("eth2"), rel2, 10).await?;
         micro_sessions_are(a, &[("eth1", "Up"), ("eth2", "Down")], 10).await?;
-        a.assert_quiet(&released("eth1"), rel1, 2).await
+        // eth1 rides the same BFD member push that released eth2.
+        a.assert_absent(&released("eth1"), rel1).await
     }
     .await;
     // Lift it whatever happened, so a failure does not leave the lab broken.
@@ -2412,7 +2435,8 @@ pub async fn micro_bfd_lacp(w: &mut World) -> anyhow::Result<()> {
         .await?;
     micro_sessions_are(a, &[], 10).await?;
     // Removed by the gate, not timed out: the peer heard AdminDown.
-    a.assert_quiet(&timed_out, timed_out_base, 2).await?;
+    // The sessions are gone, so none can time out later.
+    a.assert_absent(&timed_out, timed_out_base).await?;
 
     log("LACP back: the sessions restart and return Up");
     a.provision(&flags(MICRO_ADDRESS_A, ip_b, "active")).await?;
@@ -2643,8 +2667,9 @@ pub async fn lldp(w: &mut World) -> anyhow::Result<()> {
     b.wait_new(reopened, re_b, 20).await?;
     a.wait_new(&learned_a(""), base_a, 30).await?;
     b.wait_new(&learned_b(""), base_b, 30).await?;
-    a.assert_quiet(send_err, err_a, 5).await?;
-    b.assert_quiet(send_err, err_b, 5).await?;
+    // Each peer learned the other: both sent on the new socket.
+    a.assert_absent(send_err, err_a).await?;
+    b.assert_absent(send_err, err_b).await?;
 
     // #1519: carrier loss / admin-down flushes the neighbors at once (not at
     // the 15s TTL), keeps the socket, and the fast-start path relearns.
@@ -2814,6 +2839,7 @@ pub async fn radv(w: &mut World) -> anyhow::Result<()> {
     a.wait_new(final_ra, finals + 2, 20).await?;
     b.wait_new(&foreign_final, heard_final, 20).await?;
     let quiet = a.count(sent);
+    // quiet: a stray RA after the detach can come at any time; no marker
     a.assert_quiet(sent, quiet, 8).await?;
     if radv_eth1(a).await?.is_some() {
         bail!("router-a still lists eth1 after the profile was detached");
@@ -2996,7 +3022,7 @@ async fn lldp_med(w: &World) -> anyhow::Result<()> {
     let (base_med, base_none) = (b.count(&med), b.count(&none));
     a.provision(&host(&with("e2e-gated", false))).await?;
     b.wait_new(&none, base_none, 60).await?;
-    b.assert_quiet(&med, base_med, 10).await?;
+    b.assert_absent(&med, base_med).await?;
 
     let base = b.count(&none);
     a.provision(&host(&["--no-lldp-med-profile"])).await?;
@@ -3073,10 +3099,9 @@ async fn switching_qinvni(a: &Router) -> anyhow::Result<()> {
         .await?;
     // A second resync changes nothing.
     let applied = a.count("bridge port vlans applied");
-    a.assert_quiet("bridge port vlans applied", applied, 15)
-        .await?;
     let filtering = a.count("bridge vlan filtering applied");
-    a.assert_quiet("bridge vlan filtering applied", filtering, 15)
+    absent_through_resync(a, "bridge port vlans applied", applied).await?;
+    a.assert_absent("bridge vlan filtering applied", filtering)
         .await?;
 
     a.provision(&with(&["--remove-inner-vlan", "200"])).await?;
@@ -3264,16 +3289,12 @@ pub async fn stp(w: &mut World) -> anyhow::Result<()> {
 
     log("waiting for one root bridge and exactly one blocking port");
     stp_settle(routers, 60).await?;
-    let root = "root bridge changed root=";
-    let (ra, rb) = (last_value(a, root, "root"), last_value(b, root, "root"));
-    if ra.is_none() || ra != rb || !ra.as_deref().is_some_and(|r| r.starts_with("1000.")) {
-        bail!(
-            "routers disagree on the root, or it is not router-a (priority 4096): {ra:?} vs {rb:?}"
-        );
-    }
-
-    // #328: `GET /v1/spanning-tree` on both routers agrees with the logs.
+    // #328, #1765: the root from `GET /v1/spanning-tree` on both routers, not
+    // from the last `root bridge changed` line.
     let (sa, sb) = (stp_summary(a).await?, stp_summary(b).await?);
+    if !sa.root_id.starts_with("1000.") {
+        bail!("the root is not router-a (priority 4096): {sa:?}");
+    }
     if !sa.enabled || sa.root_id != sb.root_id || sa.root_id != sa.bridge_id {
         bail!("summaries disagree on the root (router-a has priority 4096): {sa:?} vs {sb:?}");
     }
@@ -3372,17 +3393,8 @@ pub async fn stp(w: &mut World) -> anyhow::Result<()> {
     w.set_link("router-b", root_if, true).await?;
     stp_settle(routers, 60).await?;
 
-    stp_live_edit(w).await?;
-
-    for r in routers {
-        for iface in ["eth1", "eth2"] {
-            r.provision(&["--link-interface", iface, "--delete-switching-profile"])
-                .await?;
-        }
-    }
-    w.unlink_veths().await;
-    a.established().await?;
-    b.established().await
+    // No cleanup: the runner resets the lab before the next unit (#1763).
+    stp_live_edit(w).await
 }
 
 /// #662: on the converged tree, router-a (the root) gets a port cost edit and
@@ -3478,7 +3490,8 @@ async fn stp_live_edit(w: &World) -> anyhow::Result<()> {
         bail!("router-a should be back to two STP ports: {sa:?}");
     }
 
-    a.assert_quiet(REBUILT, rebuilt, 5).await?;
+    a.assert_absent(REBUILT, rebuilt).await?;
+    // timer: stp hello time 2s (BPDUs carry a role change)
     a.assert_quiet(DISCARD, discard, 5).await?;
     b.assert_quiet("root bridge changed", root_b, 5).await?;
     let after = designated(&stp_summary(b).await?);
@@ -3618,6 +3631,7 @@ pub async fn stp_legacy(w: &mut World) -> anyhow::Result<()> {
     let stp_base = a.count(TO_STP);
     a.rest_expect(Method::POST, "/v1/spanning-tree/mcheck", None, 200)
         .await?;
+    // timer: stp migrate time 3s
     a.assert_quiet(TO_STP, stp_base, 10).await?;
 
     for r in routers {
@@ -3762,6 +3776,7 @@ pub async fn stp_protections(w: &mut World) -> anyhow::Result<()> {
     w.dock.kill_process("router-a", "nos-stpd").await?;
     a.wait_new("spanning tree plan applied", applied, 40)
         .await?;
+    // quiet: a restarted nos-stpd can push a release after its plan line
     a.assert_quiet(RECOVERED, up, 8).await?;
     let body = a
         .rest_expect(Method::GET, "/v1/interfaces/eth1", None, 200)
@@ -3965,7 +3980,6 @@ async fn mstp_provision_region(
 /// router-b makes the ports boundary ports with a single CIST (the second
 /// link blocked for both domains), restoring it rejoins the region.
 pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
-    const MATCH: &str = "mst region match port=eth1";
     const RG_ON: &str = "port root-inconsistent port=eth1 msti=1";
     const RG_OFF: &str = "port root-consistent port=eth1 msti=1";
     const BOUNDARY: &str = "mst boundary port port=eth1 reason=name";
@@ -3976,7 +3990,6 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
     const EXT_COST: &str = "1000";
     let (a, b) = (w.a()?, w.b()?);
     let routers = [a, b];
-    let matched = routers.map(|r| r.count(MATCH));
 
     w.link_veths().await?;
     // router-a's fresh veths stay admin-down, but earlier phases leave a bare
@@ -4006,13 +4019,21 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
     }
 
     log("waiting for both routers to join one MST region");
-    for (r, base) in routers.iter().zip(matched) {
-        r.wait_new(MATCH, base, 40).await?;
-        r.wait("mst configuration name=lab revision=1").await?;
+    // State (#1765): both report region `lab` revision 1 and no boundary port
+    // in MSTI 1 (a region mismatch makes every MSTI port a boundary port).
+    for r in routers {
+        r.wait_state("/v1/spanning-tree/mst-config", 40, |v| {
+            v["region_name"] == "lab" && v["revision"] == 1
+        })
+        .await?;
+        mst_wait(r, 1, 40, |i| {
+            !i.ports.is_empty() && i.ports.iter().all(|p| !p.boundary)
+        })
+        .await?;
     }
-    // One REAPPLY tick later: no ENETDOWN retry loop on the admin-down parents.
+    // One whole resync later: no ENETDOWN retry loop on the admin-down parents.
     for (r, base) in routers.iter().zip(enetdown) {
-        r.assert_quiet(APPLY_FAILED, base, 20).await?;
+        absent_through_resync(r, APPLY_FAILED, base).await?;
     }
     let (ca, cb) = (mst_config(a).await?, mst_config(b).await?);
     if ca.digest != cb.digest || ca.digest == "ac36177f50283cd4b83821d8ab26de62" {
@@ -4148,11 +4169,8 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
 
     // Restoring the revision rejoins the region and the per-tree blocking.
     log("region lab again: the region is back");
-    let matched = routers.map(|r| r.count(MATCH));
     mstp_provision_with(b, 1, &["--stp-profile-field", "cost="]).await?;
-    for (r, base) in routers.iter().zip(matched) {
-        r.wait_new(MATCH, base, 40).await?;
-    }
+    // `blocked` also requires no boundary port: the region is one again.
     mst_wait(b, 1, 90, blocked("eth1")).await?;
     mst_wait(a, 2, 90, blocked("eth1")).await?;
     kernel_wait(b, "eth1.10", true, 30).await?;
@@ -4262,7 +4280,7 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
         bail!("router-b should be back to the CIST and MSTIs 1 and 2: {ids:?}");
     }
 
-    b.assert_quiet(REBUILT, rebuilt, 5).await?;
+    b.assert_absent(REBUILT, rebuilt).await?;
     // The edits may re-elect for a moment: poll for the steady state to come
     // back (20s: two hello periods plus the 10s re-apply tick).
     let mut after = snap().await?;
@@ -4319,32 +4337,14 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
     {
         bail!("router-b roots MSTI 2: it must not report root_inconsistent");
     }
+    // timer: stp hello time 2s
     b.assert_quiet("port root-inconsistent port=eth1 msti=2", rg_on2, 2)
         .await?;
     mstp_provision_with(b, 1, &["--stp-profile-field", "root-guard=false"]).await?;
     mst_wait(b, 0, 60, |i| i.ports.iter().all(|p| !p.root_inconsistent)).await?;
     mst_wait(b, 1, 60, |i| i.ports.iter().all(|p| !p.root_inconsistent)).await?;
-    b.wait_new(RG_OFF, rg_off, 20).await?;
-
-    for r in routers {
-        for iface in ["eth1", "eth2"] {
-            r.provision(&["--link-interface", iface, "--delete-switching-profile"])
-                .await?;
-        }
-    }
-    for r in routers {
-        r.provision(&[
-            "--stp-profile-interface",
-            "eth1",
-            "--stp-profile-detach",
-            "--stp-priority",
-            "32768",
-        ])
-        .await?;
-    }
-    w.unlink_veths().await;
-    a.established().await?;
-    b.established().await
+    // No cleanup: the runner resets the lab before the next unit (#1763).
+    b.wait_new(RG_OFF, rg_off, 20).await
 }
 
 /// `GET /v1/spanning-tree/domain/<bd>`.
@@ -4682,7 +4682,7 @@ pub async fn stp_pvst(w: &mut World) -> anyhow::Result<()> {
         bail!("router-a should be back to three trees");
     }
 
-    a.assert_quiet(REBUILT, rebuilt, 5).await?;
+    a.assert_absent(REBUILT, rebuilt).await?;
     let after = [
         view(&pvst_domain(b, "pv-d2").await?),
         view(&pvst_domain(b, "pv-nat").await?),
@@ -4788,12 +4788,11 @@ pub async fn svi(w: &mut World) -> anyhow::Result<()> {
         30,
     )
     .await?;
-    a.assert_quiet("failed to ensure broadcast domain bridge", failed_before, 5)
+    a.assert_absent("failed to ensure broadcast domain bridge", failed_before)
         .await?;
-    a.assert_quiet(
+    a.assert_absent(
         &format!("created broadcast domain bridge domain=bd-svi bridge={bridge}"),
         created_before,
-        1,
     )
     .await?;
 
@@ -6879,7 +6878,7 @@ pub async fn sandbox_nnp(w: &mut World) -> anyhow::Result<()> {
     assert_sandbox(w, "nos-configd", 1, Some(CAP_EFF_NONE)).await?;
     assert_sandbox(w, "nos-logd", 1, Some(CAP_EFF_NONE)).await?;
     // #1217: no daemon was killed by the seccomp deny-list (SIGSYS) since the run began.
-    a.assert_quiet("exited.*signal: 31", 0, 1).await?;
+    a.assert_absent("exited.*signal: 31", 0).await?;
     Ok(())
 }
 
@@ -6916,6 +6915,7 @@ pub async fn mpls_ilm(w: &mut World) -> anyhow::Result<()> {
     // A steady state rewrites nothing: the 10 s re-apply finds each entry in
     // the kernel and in its shadow.
     let steady = a.count_fresh("installed mpls ilm route").await;
+    // timer: nos-ribd reapply tick 10s
     a.assert_quiet("installed mpls ilm route", steady, 25)
         .await?;
 
@@ -6997,13 +6997,13 @@ async fn ilm_startup_hold(w: &World) -> anyhow::Result<()> {
         if !mpls_labels().await?.contains(&ILM_STALE) {
             bail!("router-a: the held ILM entry {ILM_STALE} is gone");
         }
-        a.assert_quiet(&removed, rm_a, 0).await?;
-        a.assert_quiet(released, rel_a, 0).await
+        a.assert_absent(&removed, rm_a).await?;
+        a.assert_absent(released, rel_a).await
     }))
     .await?;
     a.wait_new(released, rel_a, 60).await?;
     a.wait_new(&removed, rm_a, 30).await?;
-    a.assert_quiet(hung, hung_a, 0).await?;
+    a.assert_absent(hung, hung_a).await?;
     let labels = mpls_labels().await?;
     if labels.contains(&ILM_STALE)
         || ![ILM_SWAP, ILM_PHP, ILM_LOCAL]
@@ -7127,21 +7127,21 @@ pub async fn ecmp_nexthop_groups(w: &mut World) -> anyhow::Result<()> {
         .await?;
     a.wait_new(&one, b_one, 60).await?;
     a.wait_new(removed_group, b_rg, 60).await?;
-    a.assert_quiet(&removed_route, b_rr, 5).await?;
-    a.assert_quiet(
-        &format!("removed nexthop group id={}", id1.unwrap_or(0)),
-        0,
-        3,
-    )
-    .await?;
+    a.assert_absent(&removed_route, b_rr).await?;
+    a.assert_absent(&format!("removed nexthop group id={}", id1.unwrap_or(0)), 0)
+        .await?;
 
     log("removals: the shared group goes with its last route");
+    let gone_p1 = format!("removed route prefix={NHG_P1} ");
+    let b_p1 = a.count(&gone_p1);
     a.provision(&["--remove-static-route", NHG_P3]).await?;
     a.provision(&["--remove-static-route", NHG_P1]).await?;
-    a.assert_quiet(
+    // The group collect runs in the pass that removes the route.
+    a.assert_absent_after(
+        &gone_p1,
+        b_p1,
         &format!("removed nexthop group id={}", id1.unwrap_or(0)),
         0,
-        15,
     )
     .await?;
     a.provision(&["--remove-static-route", NHG_P2]).await?;
@@ -7176,6 +7176,7 @@ pub async fn ecmp_nexthop_groups(w: &mut World) -> anyhow::Result<()> {
         .signal_process("router-a", "nos-ribd", "-KILL")
         .await?;
     a.wait_new("nos-ribd starting", starts, 60).await?;
+    // quiet: no line proves the restarted nos-ribd synced NHG_P1 again
     a.assert_quiet(installed, made, 25).await?;
     a.assert_quiet(&format!("added route prefix={NHG_P1} "), adds, 5)
         .await
@@ -7230,7 +7231,7 @@ pub async fn ecmp_nexthop_convergence(w: &mut World) -> anyhow::Result<()> {
         "nexthop group replaced {} ms after the commit",
         t0.elapsed().as_millis()
     ));
-    a.assert_quiet(per_prefix, b_prefix, 10).await?;
+    a.assert_absent(per_prefix, b_prefix).await?;
     let n = a.count_fresh(replaced).await - b_group;
     if n != 1 {
         bail!("router-a: {n} groups replaced for one shared hop set, expected 1");
@@ -7286,7 +7287,7 @@ pub async fn mpls_input(w: &mut World) -> anyhow::Result<()> {
     expect_sysctl(w, FILE, "1").await?;
     // Steady state: nothing to write over two re-apply ticks.
     let base = w.a()?.count("set mpls input");
-    w.a()?.assert_quiet("set mpls input", base, 25).await?;
+    absent_through_resync(w.a()?, "set mpls input", base).await?;
     let base = w.a()?.count(off);
     w.a()?
         .provision(&["--no-mpls-input-interface", "eth0"])
@@ -7345,11 +7346,9 @@ async fn interface_sysctl_body(w: &mut World) -> anyhow::Result<()> {
     expect_sysctl(w, SR_ALL, "0").await?;
     expect_sysctl(w, SR0, "0").await?;
 
-    // 3. A steady state writes nothing over two ticks.
+    // 3. A steady state writes nothing in a whole resync.
     let base = w.a()?.count("set sysctl interface=eth0");
-    w.a()?
-        .assert_quiet("set sysctl interface=eth0", base, 25)
-        .await?;
+    absent_through_resync(w.a()?, "set sysctl interface=eth0", base).await?;
 
     // 4. accept_ra is 2 on a forwarding link, 1 once IPv6 forwarding is off.
     let (two, one) = (set("eth0", RA0, "2"), set("eth0", RA0, "1"));
@@ -7391,13 +7390,13 @@ async fn interface_sysctl_body(w: &mut World) -> anyhow::Result<()> {
     tokio::time::sleep(Duration::from_secs(15)).await;
     // Already right after the restart: nothing is written.
     let base = w.a()?.count(&want);
-    w.a()?.assert_quiet(&want, base, 15).await?;
+    absent_through_resync(w.a()?, &want, base).await?;
     let left =
         format!("left sysctl interface=eth1 sysctl={PA1} value=1 reason=\"no recorded original\"");
     let (base_left, base_restored) = (w.a()?.count(&left), w.a()?.count(&restored));
     drop_eth1(w.a()?).await?;
     w.a()?.wait_new(&left, base_left, 60).await?;
-    w.a()?.assert_quiet(&restored, base_restored, 12).await?;
+    w.a()?.assert_absent(&restored, base_restored).await?;
     expect_sysctl(w, PA1, "1").await?;
     sysctl_put(w, PA1, &pre).await?;
 
@@ -7406,9 +7405,7 @@ async fn interface_sysctl_body(w: &mut World) -> anyhow::Result<()> {
     sysctl_put(w, RP_ALL, "2").await?; // a distro floor for NOS to neutralise
     let pre0 = sysctl_get(w, RP0).await?;
     let base = w.a()?.count("sysctl=net/ipv4/conf/.*/rp_filter");
-    w.a()?
-        .assert_quiet("sysctl=net/ipv4/conf/.*/rp_filter", base, 25)
-        .await?;
+    absent_through_resync(w.a()?, "sysctl=net/ipv4/conf/.*/rp_filter", base).await?;
     expect_sysctl(w, RP_ALL, "2").await?;
     for (mode, val) in [("strict", "1"), ("loose", "2"), ("off", "0")] {
         let want = set("eth0", RP0, val);
@@ -7450,7 +7447,7 @@ async fn interface_sysctl_body(w: &mut World) -> anyhow::Result<()> {
     w.a()?.edit(unset_urpf).await?;
     w.a()?.wait_new(&left, base_left, 60).await?;
     w.a()?
-        .assert_quiet("restored sysctl.*rp_filter", base_restored, 12)
+        .assert_absent("restored sysctl.*rp_filter", base_restored)
         .await?;
     expect_sysctl(w, RP0, "1").await?;
     expect_sysctl(w, RP_ALL, "0").await?;
@@ -7527,6 +7524,7 @@ pub async fn foreign_route(w: &mut World) -> anyhow::Result<()> {
         // Our own protocol, not wanted: removed by the reconcile.
         a.wait(&removed(OURS)).await?;
         // > 2 reapply ticks (10 s): the boot route is never touched.
+        // timer: nos-ribd reapply tick 10s
         a.assert_quiet(&removed(BOOT), boot_base, 25).await?;
         if !has(BOOT).await? {
             bail!("the proto boot route {BOOT} was removed");
@@ -7546,7 +7544,7 @@ pub async fn foreign_route(w: &mut World) -> anyhow::Result<()> {
         a.provision(&["--static-route", KERNEL, "--static-gateway", gw])
             .await?;
         a.wait_new(&kept, kept_base, 30).await?;
-        a.assert_quiet(&replaced, rep_base, 3).await?;
+        a.assert_absent(&replaced, rep_base).await?;
         expect_kernel_proto(w, KERNEL).await?;
         // #1896: the kept kernel route is not ours: not installed.
         wait_installed(a, KERNEL, "Static", false).await?;
@@ -7758,9 +7756,9 @@ async fn ipv4_replace_appends(w: &World) -> anyhow::Result<()> {
     .await?;
     a.wait_new(&gone, gone_a, 10).await?;
     a.wait_new(&kept, kept_a, 10).await?;
-    a.assert_quiet(&installed_b, inst_b_a, 3).await?;
-    a.assert_quiet(&to_b, to_b_a, 0).await?;
-    a.assert_quiet(hung, hung_a, 0).await?;
+    a.assert_absent(&installed_b, inst_b_a).await?;
+    a.assert_absent(&to_b, to_b_a).await?;
+    a.assert_absent(hung, hung_a).await?;
     one_route(w, STALE_PREFIX, &["proto kernel"]).await?;
     // #1896: the BGP winner is not in the kernel.
     wait_installed(a, STALE_PREFIX, "Bgp", false).await
@@ -7814,7 +7812,8 @@ pub async fn static_variants(w: &mut World) -> anyhow::Result<()> {
         if pref("Static") != Some(250.into()) || pref("Bgp") != Some(20.into()) {
             bail!("router-a: show route {FLOAT_PREFIX} lacks Static 250 beside Bgp 20");
         }
-        a.assert_quiet(&own, own_base, 15).await?;
+        // REST shows the resync applied the static: it chose no install.
+        a.assert_absent(&own, own_base).await?;
         b.provision(&["--remove-static-route", FLOAT_PREFIX]).await?;
         a.wait_new(&own, own_base, 60).await?;
         a.provision(&["--remove-static-route", FLOAT_PREFIX]).await?;
@@ -8130,8 +8129,8 @@ pub async fn connected_oper(w: &mut World) -> anyhow::Result<()> {
                     bail!("{name}: rt1 still lists {OPER_PREFIX} as Connected");
                 }
                 b.wait_new(&dropped, d_base, 60).await?;
-                a.assert_quiet(&installed, install_base, 3).await?;
-                a.assert_quiet(&lo_withdrawn, lo_base, 3).await?;
+                a.assert_absent(&installed, install_base).await?;
+                a.assert_absent(&lo_withdrawn, lo_base).await?;
                 if !a.rt1_has(LOOPBACK_ADDRESS, "Connected").await? {
                     bail!("{name}: rt1 lost the loopback {LOOPBACK_ADDRESS}");
                 }
@@ -8187,8 +8186,8 @@ async fn held_back_while_down(w: &World, installed: &str) -> anyhow::Result<()> 
     ])
     .await?;
     a.wait_new(&held, held_base, 60).await?;
-    a.assert_quiet(installed, add_base, 3).await?;
-    a.assert_quiet(&replaced, rep_base, 0).await?;
+    a.assert_absent(installed, add_base).await?;
+    a.assert_absent(&replaced, rep_base).await?;
     expect_kernel_proto(w, OPER_PREFIX).await?;
     b.provision(&["--remove-static-route", OPER_PREFIX]).await
 }

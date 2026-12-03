@@ -137,7 +137,8 @@ async fn graceful_down(
     let (n_sig, n_exp) = (b.count(&signaled), b.count(&expired));
     trigger.await?;
     b.wait_new(&signaled, n_sig, 5).await?;
-    b.assert_quiet(&expired, n_exp, 2).await
+    // Down already: an expiry needs an Up first.
+    b.assert_absent(&expired, n_exp).await
 }
 
 /// `bfd`, self-contained. Each router has a static route to a test prefix via
@@ -200,6 +201,7 @@ pub async fn bfd(w: &mut World) -> anyhow::Result<()> {
 
     log("reaching Up opens a Poll sequence (#694): it completes without a flap");
     let (any_down_a, any_down_b) = (a.count("bfd session down"), b.count("bfd session down"));
+    // timer: bfd detect time 300ms (Poll sequence after Up)
     a.assert_quiet("bfd session down", any_down_a, 5).await?;
     b.assert_quiet("bfd session down", any_down_b, 5).await?;
 
@@ -344,6 +346,7 @@ pub async fn bfd(w: &mut World) -> anyhow::Result<()> {
     // FRR answers the Up-time Poll sequence (P=1) with F and stays Up.
     let down_g = format!("bfd session down peer={IP_G}");
     let n_down_g = w.a()?.count(&down_g);
+    // timer: bfd detect time 300ms (FRR answers the Poll sequence)
     w.a()?.assert_quiet(&down_g, n_down_g, 5).await?;
     super::ospf::frr_until(w, "show bfd peers json", 60, |out| {
         out.contains("\"status\":\"up\"")
@@ -422,7 +425,6 @@ pub async fn bgp_bfd(w: &mut World) -> anyhow::Result<()> {
     w.start_many(vec![(A, None, &[]), (B, None, &[])]).await?;
     let (a, b) = (w.a()?, w.b()?);
     let cease = "sent cease notification";
-    let est = "bgp session established";
 
     a.established().await?;
     b.established().await?;
@@ -430,14 +432,7 @@ pub async fn bgp_bfd(w: &mut World) -> anyhow::Result<()> {
         wait_peer_bfd(r, peer.s(), "None", 10).await?;
     }
     log("adding bfd to the peer-group must not reset the session");
-    // `established` polls REST and the log stream can be behind it; no BFD
-    // session runs yet, so the stream goes quiet.
-    let (cease_a, cease_b, est_a, est_b) = (
-        a.count_fresh(cease).await,
-        b.count_fresh(cease).await,
-        a.count_fresh(est).await,
-        b.count_fresh(est).await,
-    );
+    let (flaps_a, flaps_b) = (a.bgp_flaps().await?, b.bgp_flaps().await?);
     a.provision(&["--bfd-bgp"]).await?;
     b.provision(&["--bfd-bgp"]).await?;
     session_is(a, IP_B.s(), "Up", None, 30).await?;
@@ -451,10 +446,8 @@ pub async fn bgp_bfd(w: &mut World) -> anyhow::Result<()> {
             .is_some_and(|l| l.iter().any(|x| x == "bgp")),
         "bgp is a client of the session: {sess}"
     );
-    a.assert_quiet(cease, cease_a, 3).await?;
-    b.assert_quiet(cease, cease_b, 0).await?;
-    a.assert_quiet(est, est_a, 0).await?;
-    b.assert_quiet(est, est_b, 0).await?;
+    a.assert_no_flap(&flaps_a).await?;
+    b.assert_no_flap(&flaps_b).await?;
 
     log("dropping UDP 3784 on router-a: BFD Down closes the BGP session within seconds");
     drop_udp_and_recover(w, "3784").await?;
@@ -502,28 +495,32 @@ pub async fn bgp_bfd(w: &mut World) -> anyhow::Result<()> {
     // liveness, so router-a's BGP session must stay up through both.
     log("#620: router-b's bfd profile in shutdown: router-a sees AdminDown, BGP stays up");
     let sig = format!("bfd session down peer={IP_B} diag=neighbor-signaled-session-down");
-    let (n_sig, cease_a, est_a, n_up) = (
+    let (n_sig, cease_a, n_up, flaps) = (
         a.count(&sig),
         a.count(cease),
-        a.count(est),
         a.count(&format!("bfd session up peer={IP_B}")),
+        a.bgp_flaps().await?,
     );
     set_shutdown(b, true).await?;
     a.wait_new(&sig, n_sig, 10).await?;
     let sess = session_json(a, IP_B.s()).await?;
     anyhow::ensure!(sess["remote_admin_down"] == true, "flag: {sess}");
-    a.assert_quiet(cease, cease_a, 5).await?;
+    // nos-bgpd took the Down event: it closes, if at all, on that event.
+    wait_peer_bfd(a, IP_B.s(), "Down", 10).await?;
+    a.assert_absent(cease, cease_a).await?;
+    a.assert_no_flap(&flaps).await?;
     set_shutdown(b, false).await?;
     a.wait_new(&format!("bfd session up peer={IP_B}"), n_up, 30)
         .await?;
-    a.assert_quiet(est, est_a, 0).await?;
+    wait_peer_bfd(a, IP_B.s(), "Up", 10).await?;
+    a.assert_no_flap(&flaps).await?;
 
     log("#620: nos-bfdd stopping on router-b (AdminDown on SIGTERM): no BGP reset on router-a");
-    let (n_sig, cease_a, est_a, n_up) = (
+    let (n_sig, cease_a, n_up, flaps) = (
         a.count(&sig),
         a.count(cease),
-        a.count(est),
         a.count(&format!("bfd session up peer={IP_B}")),
+        a.bgp_flaps().await?,
     );
     w.dock
         .signal_process("router-b", "nos-bfdd", "-TERM")
@@ -531,8 +528,11 @@ pub async fn bgp_bfd(w: &mut World) -> anyhow::Result<()> {
     a.wait_new(&sig, n_sig, 10).await?;
     a.wait_new(&format!("bfd session up peer={IP_B}"), n_up, 60)
         .await?;
-    a.assert_quiet(cease, cease_a, 3).await?;
-    a.assert_quiet(est, est_a, 0).await?;
+    // nos-bfdd sends the Down before the Up on one stream: Up in nos-bgpd
+    // means it took the Down too.
+    wait_peer_bfd(a, IP_B.s(), "Up", 10).await?;
+    a.assert_absent(cease, cease_a).await?;
+    a.assert_no_flap(&flaps).await?;
 
     // #659: router-a retires its session first and says AdminDown (router-b's
     // BGP ignores it since #620; its own hold timer stays the detector).
@@ -772,7 +772,7 @@ pub async fn bfd_sbfd(w: &mut World) -> anyhow::Result<()> {
         v["discarded"]["unknown_discriminator"].as_u64() > Some(0)
     })
     .await?;
-    a.assert_quiet(&frr_down, n_frr, 0).await?;
+    a.assert_absent(&frr_down, n_frr).await?;
 
     log("naming that discriminator on router-a: Up again, route re-added");
     a.provision(&[
@@ -785,6 +785,7 @@ pub async fn bfd_sbfd(w: &mut World) -> anyhow::Result<()> {
     a.wait_new(&up, n_up, 30).await?;
     a.wait_new(&added, n_added, 30).await?;
     session_is(a, IP_B.s(), "Up", None, 5).await?;
+    // timer: bfd detect time 300ms
     a.assert_quiet(&frr_down, n_frr, 3).await?;
 
     log("S-BFD authentication (#1534): an initiator with a key and a reflector without");
@@ -873,6 +874,7 @@ pub async fn bfd_sbfd(w: &mut World) -> anyhow::Result<()> {
     a.wait_new(&up, n_up, 30).await?;
     a.wait_new(&added, n_added, 30).await?;
     session_is(a, IP_B.s(), "Up", None, 5).await?;
+    // timer: bfd detect time 300ms
     a.assert_quiet(&frr_down, n_frr, 3).await?;
     w.dock.container_remove("router-f").await;
     Ok(())
@@ -970,6 +972,7 @@ pub async fn bfd_unsolicited(w: &mut World) -> anyhow::Result<()> {
     let (n_gone, n_created, n_up_b) = (a.count(&gone), a.count(&created(IP_B.s())), b.count(&up_b));
     a.provision(&["--no-bfd-unsolicited"]).await?;
     a.wait_new(&gone, n_gone, 30).await?;
+    // timer: bfd down-state tx interval 1s (router-b's next packet)
     a.assert_quiet(&created(IP_B.s()), n_created, 8).await?;
     b.assert_quiet(&up_b, n_up_b, 3).await?;
     let sessions = a
@@ -1025,6 +1028,7 @@ pub async fn bfd_demand(w: &mut World) -> anyhow::Result<()> {
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     let grown = tx_packets(b, IP_A.s()).await? - before;
     anyhow::ensure!(grown <= 20, "router-b sent {grown} packets in 3 s");
+    // timer: bfd detect time 300ms (demand: Poll sequences only)
     a.assert_quiet("bfd session down", n_a, 5).await?;
     b.assert_quiet("bfd session down", n_b, 1).await?;
 
@@ -1068,5 +1072,6 @@ pub async fn bfd_demand(w: &mut World) -> anyhow::Result<()> {
         tx_packets(b, IP_A.s()).await? - before >= 10,
         "router-b did not resume periodic packets"
     );
+    // timer: bfd detect time 300ms
     a.assert_quiet("bfd session down", n_down, 2).await
 }

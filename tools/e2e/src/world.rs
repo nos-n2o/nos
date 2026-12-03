@@ -204,6 +204,43 @@ impl World {
             .await
     }
 
+    /// Puts the lab back to what `up` and `established` leave (#1763), before
+    /// a unit of a group. Tainted (a docker, root or helper call, or a failed
+    /// phase): a fresh lab, every container, network and volume removed first.
+    /// Otherwise one REST commit of the seed config per router; none before a
+    /// `self_contained` unit, which starts its own routers. Returns what it
+    /// did, for the log line.
+    pub async fn reset(&mut self, self_contained: bool) -> anyhow::Result<&'static str> {
+        crate::router::keep_ospfv3_profiles(false);
+        let how = if self.dock.take_taint() {
+            self.down().await;
+            // Also before a self-contained unit: not every such phase starts
+            // both router-a and router-b itself.
+            self.up(&[]).await?;
+            "fresh lab"
+        } else if self_contained {
+            "none"
+        } else {
+            let (a, b) = (self.a()?, self.b()?);
+            let r = join_all([a.reset_config(), b.reset_config()]).await;
+            keep_all(r, drop)?;
+            "config"
+        };
+        if !self_contained {
+            let (a, b) = (self.a()?, self.b()?);
+            // A changed `rt1` makes nos-restd rebind (#1933).
+            for r in [a, b] {
+                r.wait_rest(30).await?;
+            }
+            let r = join_all([a.established(), b.established()]).await;
+            keep_all(r, drop)?;
+            join_all([a.logs.barrier(), b.logs.barrier()]).await;
+        }
+        // The reset's own docker calls are not a phase's taint.
+        self.dock.take_taint();
+        Ok(how)
+    }
+
     const CONTAINERS: [&'static str; 17] = [
         "router-a",
         "router-m",

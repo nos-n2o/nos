@@ -11,6 +11,7 @@
     clippy::too_many_lines
 )]
 
+mod budget;
 mod consts;
 mod docker;
 #[cfg(test)]
@@ -27,12 +28,14 @@ mod phases;
 mod rest;
 mod router;
 mod sshc;
+mod timing;
 mod world;
 
 use std::future::Future;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use phases::order;
 use world::World;
 
 /// Replaces every entry of `phase_limit` (#1753).
@@ -45,6 +48,8 @@ const DUMP_LIMIT: Duration = Duration::from_secs(120);
 struct Outcome<'a> {
     phase: &'a str,
     error: Option<String>,
+    /// Not run: a phase it requires failed (#1763).
+    skipped: Option<String>,
 }
 
 /// `NOS_E2E_KEEP_GOING=1` (the nightly only, #1294): run every phase, report at the end.
@@ -90,13 +95,29 @@ async fn bounded(
     })
 }
 
-/// One phase under its time limit.
+/// One phase under its time limit, then its time line (#1771).
 async fn run_phase(name: &str, w: &mut World, env: Option<u64>) -> anyhow::Result<()> {
+    let _ = timing::take();
+    let start = std::time::Instant::now();
     // Boxed: the future of all the phases is large.
     let phase = Box::pin(phases::run(name, w));
     let result = bounded(name, phase_limit(name, env), phase).await;
     // Outside the phase limit; a kill fails the phase (#1886).
-    oom::verdict(result, &w.check_oom().await)
+    let result = oom::verdict(result, &w.check_oom().await);
+    let took = start.elapsed();
+    let strict = budget::fail_on_overrun(std::env::var("NOS_E2E_BUDGET_FAIL").ok().as_deref());
+    let result = result.and_then(|()| budget::check(name, took, strict));
+    eprintln!(
+        "{}",
+        timing::line(
+            name,
+            result.is_ok(),
+            took,
+            timing::take(),
+            budget::budget(name)
+        )
+    );
+    result
 }
 
 /// The failure log dump, given up after `DUMP_LIMIT`.
@@ -112,7 +133,9 @@ async fn bounded_dump(dump: impl Future<Output = ()>) {
 /// `phase_start` tracks the unix second the running phase began. Fail-fast by
 /// default (first error returns). With `keep_going` a phase error is recorded and
 /// its docker logs dumped at once; only `up`/`established` stay fatal (nothing
-/// later can run without the lab).
+/// later can run without the lab). The group runs as units (#1763): the lab is
+/// reset before each, a phase whose requirement failed is skipped, and
+/// `shuffle` (a seed) reorders the units.
 async fn run_all<'a>(
     w: &mut World,
     names: &[&'a str],
@@ -120,27 +143,68 @@ async fn run_all<'a>(
     keep_going: bool,
     n: usize,
     env: Option<u64>,
+    shuffle: Option<u64>,
 ) -> anyhow::Result<Vec<Outcome<'a>>> {
     let mut outcomes = Vec::new();
-    for &name in names {
-        *phase_start = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| i32::try_from(d.as_secs()).unwrap_or(0));
-        match run_phase(name, w, env).await {
-            Ok(()) => outcomes.push(Outcome {
-                phase: name,
-                error: None,
-            }),
-            Err(e) if keep_going && !matches!(name, "up" | "established") => {
-                let err = format!("{e:#}");
-                eprintln!("[nos-e2e] phase {name} FAILED: {}", first_line(&err));
-                bounded_dump(w.dump_docker_logs(n, &err, *phase_start)).await;
+    #[allow(clippy::redundant_closure, reason = "coerces the 'static output to 'a")]
+    let mut units = order::units(names, |m| order::requires(m));
+    if let Some(seed) = shuffle {
+        order::shuffle(&mut units, seed);
+        let heads: Vec<&str> = units.iter().filter_map(|u| u.first().copied()).collect();
+        eprintln!("[nos-e2e] shuffle seed {seed}: {}", heads.join(" "));
+    }
+    // Failed or skipped: what a later phase of the same unit may require.
+    let mut bad = std::collections::HashSet::new();
+    for (i, unit) in units.iter().enumerate() {
+        // #1763: every unit after `up`/`established` starts from their lab.
+        if i > 0 {
+            let start = std::time::Instant::now();
+            let how = w.reset(order::self_contained(unit[0])).await?;
+            eprintln!(
+                "[nos-e2e] reset before {}: {how}, took {} ms",
+                unit[0],
+                start.elapsed().as_millis()
+            );
+        }
+        for &name in unit {
+            if let Some(why) = order::skip_reason(name, &order::requires(name), &bad) {
+                eprintln!("[nos-e2e] phase {name} {why}");
+                bad.insert(name.to_string());
                 outcomes.push(Outcome {
                     phase: name,
-                    error: Some(err),
+                    error: None,
+                    skipped: Some(why),
                 });
+                continue;
             }
-            Err(e) => return Err(e),
+            *phase_start = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| i32::try_from(d.as_secs()).unwrap_or(0));
+            match run_phase(name, w, env).await {
+                Ok(()) => outcomes.push(Outcome {
+                    phase: name,
+                    error: None,
+                    skipped: None,
+                }),
+                Err(e) if keep_going && !matches!(name, "up" | "established") => {
+                    let err = format!("{e:#}");
+                    eprintln!("[nos-e2e] phase {name} FAILED: {}", first_line(&err));
+                    bounded_dump(w.dump_docker_logs(n, &err, *phase_start)).await;
+                    // A failed or timed-out phase leaves what it set: a fresh lab next.
+                    w.dock.set_tainted();
+                    bad.insert(name.to_string());
+                    outcomes.push(Outcome {
+                        phase: name,
+                        error: Some(err),
+                        skipped: None,
+                    });
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        if i == 0 {
+            // `up` itself is not a taint: the next unit starts on its lab.
+            w.dock.take_taint();
         }
     }
     Ok(outcomes)
@@ -152,13 +216,17 @@ async fn run_all<'a>(
 fn summarize(group: &str, outcomes: &[Outcome]) -> (String, Option<anyhow::Error>) {
     use std::fmt::Write;
     let failed = outcomes.iter().filter(|o| o.error.is_some()).count();
+    let skipped = outcomes.iter().filter(|o| o.skipped.is_some()).count();
     let mut text = format!(
-        "[nos-e2e] {group} summary: {} run, {failed} failed\n",
-        outcomes.len()
+        "[nos-e2e] {group} summary: {} run, {failed} failed, {skipped} skipped\n",
+        outcomes.len() - skipped
     );
     let mut first: Option<(&str, &str)> = None;
     for o in outcomes {
         match &o.error {
+            None if o.skipped.is_some() => {
+                let _ = writeln!(text, "[nos-e2e]   SKIPPED {}", o.phase);
+            }
             None => {
                 let _ = writeln!(text, "[nos-e2e]   OK      {}", o.phase);
             }
@@ -184,7 +252,12 @@ fn summarize(group: &str, outcomes: &[Outcome]) -> (String, Option<anyhow::Error
 }
 
 /// The groups `nos-e2e all` runs: CI's matrix minus `pki-crl` (own job).
-const ALL_GROUPS: &[&str] = &["base", "drivers", "rpl", "ospf-suite", "multi", "pki-suite"];
+fn all_groups() -> impl Iterator<Item = &'static str> {
+    phases::CI_GROUPS
+        .iter()
+        .copied()
+        .filter(|g| *g != "pki-crl")
+}
 
 /// One self-contained group: dump the failing router's logs on error, tear down
 /// either way (`VERIFY_E2E_KEEP=1` keeps the containers for `nos-e2e logs`).
@@ -192,7 +265,11 @@ async fn run_group(w: &mut World, group: &str, n: usize, env: Option<u64>) -> an
     let mut since = 0;
     let keep = keep_going();
     let names = phases::group(group).unwrap_or_default();
-    let result = run_all(w, names, &mut since, keep, n, env).await;
+    let shuffle = order::shuffle_seed(std::env::var("NOS_E2E_SHUFFLE").ok().as_deref());
+    let result = match shuffle {
+        Ok(seed) => run_all(w, names, &mut since, keep, n, env, seed).await,
+        Err(e) => Err(e),
+    };
     if let Err(e) = &result {
         bounded_dump(w.dump_docker_logs(n, &format!("{e:#}"), since)).await;
     }
@@ -216,6 +293,11 @@ async fn run_group(w: &mut World, group: &str, n: usize, env: Option<u64>) -> an
 }
 
 async fn dispatch(cmd: &str, n: usize, env: Option<u64>) -> anyhow::Result<()> {
+    if cmd == "groups" {
+        // No docker: `tools/ci/e2e-soak-area.sh` lists an area's shards with it.
+        println!("{}", phases::CI_GROUPS.join("\n"));
+        return Ok(());
+    }
     let mut w = World::new().await?;
     match cmd {
         "down" => {
@@ -230,7 +312,7 @@ async fn dispatch(cmd: &str, n: usize, env: Option<u64>) -> anyhow::Result<()> {
         "all" => {
             let keep = keep_going();
             let mut errs = Vec::new();
-            for g in ALL_GROUPS {
+            for g in all_groups() {
                 match run_group(&mut w, g, n, env).await {
                     Err(e) if keep => errs.push(format!("{g}: {e:#}")),
                     r => r?,
@@ -252,7 +334,10 @@ async fn dispatch(cmd: &str, n: usize, env: Option<u64>) -> anyhow::Result<()> {
 async fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let Some(cmd) = args.next() else {
-        eprintln!("usage: nos-e2e <phase|base|drivers|rpl|ospf-suite|multi|all|up|down|logs [n]>");
+        eprintln!(
+            "usage: nos-e2e <phase|{}|all|groups|up|down|logs [n]>",
+            phases::CI_GROUPS.join("|")
+        );
         return ExitCode::from(2);
     };
     let n = args.next().and_then(|s| s.parse().ok()).unwrap_or(200);
@@ -285,7 +370,21 @@ mod tests {
         Outcome {
             phase,
             error: error.map(String::from),
+            skipped: None,
         }
+    }
+
+    #[test]
+    fn skipped_is_neither_run_nor_failed() {
+        let s = Outcome {
+            phase: "b",
+            error: None,
+            skipped: Some("SKIPPED (requires a failed): b".into()),
+        };
+        let (t, e) = summarize("g", &[o("a", Some("x")), s]);
+        assert!(t.contains("1 run, 1 failed, 1 skipped"), "{t}");
+        assert!(t.contains("[nos-e2e]   SKIPPED b\n"), "{t}");
+        assert_eq!(e.unwrap().to_string(), "1 phase(s) failed, first a: x");
     }
 
     #[test]
@@ -369,7 +468,7 @@ mod tests {
     #[test]
     fn all_groups_cover_every_phase() {
         let mut covered: std::collections::HashSet<&str> = std::collections::HashSet::new();
-        for g in ALL_GROUPS.iter().chain(&["pki-crl"]) {
+        for g in all_groups().chain(["pki-crl"]) {
             covered.extend(
                 phases::group(g)
                     .unwrap_or_else(|| panic!("group {g}"))

@@ -8,6 +8,7 @@ mod bfd_link;
 mod bgp;
 mod bmp;
 mod drivers;
+pub mod order;
 mod ospf;
 mod pam;
 mod pki;
@@ -229,8 +230,30 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
     }
 }
 
-/// The self-contained CI groups: each starts its own routers and tears them
-/// down on exit (unless `VERIFY_E2E_KEEP=1`).
+/// Every group CI runs, one job each (#1764): the one list `verify-e2e.yml`'s
+/// matrix, `nos-e2e all` (minus `pki-crl`), `nos-e2e groups` and
+/// `tools/ci/e2e-paths.txt` are checked against. An area (`ospf`, `multi`) is
+/// every group equal to it or starting with `<area>-`.
+pub const CI_GROUPS: &[&str] = &[
+    "base",
+    "drivers",
+    "rpl",
+    "ospf-core",
+    "ospf-resilience",
+    "ospf-area",
+    "ospf-v3-core",
+    "ospf-v3-dr",
+    "multi-bgp",
+    "multi-vpn",
+    "multi-evpn",
+    "pki-suite",
+    "pki-crl",
+];
+
+/// The self-contained groups: each starts its own routers and tears them
+/// down on exit (unless `VERIFY_E2E_KEEP=1`). A shard is a plain list: members
+/// in table order, each `Requires` earlier in the same group (`group_error`),
+/// so a phase may sit in two groups (`ospf`).
 pub fn group(name: &str) -> Option<&'static [&'static str]> {
     Some(match name {
         "base" => &[
@@ -311,7 +334,7 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "damping",
             "aggregate",
         ],
-        "ospf-suite" => &[
+        "ospf-core" => &[
             "up",
             "established",
             "ospf",
@@ -329,22 +352,32 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "ospf-sr-sid",
             "ospf-prefix-suppression",
             "abr",
-            "ospf-lls",
-            "ospf-auth",
             "ospf-mtu-mismatch",
-            "ospf-passive",
-            "ospf-bfd",
-            "ospf-graceful-restart",
-            "ospf-lls-resync",
             "ospf-aging",
             "ospf-throttle",
             "ospf-dbd-pagination",
             "ospf-mtu-pagination",
             "ospf-push-chunked",
-            "ospfv3-lsinfinity",
-            "ospfv3-lsinfinity-asbr",
+        ],
+        "ospf-resilience" => &[
+            "up",
+            "established",
+            "ospf",
+            "ospf-lls",
+            "ospf-auth",
+            "ospf-passive",
+            "ospf-bfd",
+            "ospf-graceful-restart",
+            "ospf-lls-resync",
+            "ospf-forged-lsa",
+            "ospf-max-lsa",
+            "ospf-cost",
+            "ospf-remote-lfa",
+        ],
+        "ospf-area" => &[
+            "up",
+            "established",
             "ospfv3-abr-transit",
-            "ospfv3-flood",
             "ospf-stub",
             "ospfv3-stub",
             "ospf-nssa",
@@ -356,6 +389,10 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "ospf-sr",
             "ospf-opaque",
             "ospf-dr-frr",
+        ],
+        "ospf-v3-core" => &[
+            "up",
+            "established",
             "ospfv3",
             "ospfv3-asbr",
             "ospfv3-abr",
@@ -369,6 +406,13 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "ospfv3-p2p-rid-change",
             "ospfv3-p2mp",
             "ospfv3-bfd",
+        ],
+        "ospf-v3-dr" => &[
+            "up",
+            "established",
+            "ospfv3-lsinfinity",
+            "ospfv3-lsinfinity-asbr",
+            "ospfv3-flood",
             "ospfv3-bfd-two-link",
             "ospfv3-dr",
             "ospfv3-hybrid",
@@ -380,13 +424,11 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "ospfv3-flush",
             "ospfv3-mtu-pagination",
             "ospfv3-router-lsa-split",
-            "ospf-forged-lsa",
-            "ospf-max-lsa",
-            "ospf-cost",
             "ospfv3-cost",
-            "ospf-remote-lfa",
         ],
-        "multi" => &[
+        "multi-bgp" => &[
+            "up",
+            "established",
             "as4",
             "redistribute-ospf-bgp",
             "redistribute-loop",
@@ -401,7 +443,16 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "bgp-role",
             "rpki",
             "bmp",
-            "evpn",
+            "reflector",
+            "route-server",
+            "bgp-multipath",
+            "bgp-gr-frr",
+            "soft-reconfig-frr",
+            "bgp-v6-over-v4",
+        ],
+        "multi-vpn" => &[
+            "up",
+            "established",
             "flowspec",
             "flowspec-vpn",
             "flowspec-vpn-add-path",
@@ -412,24 +463,7 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "vpn-dataplane",
             "vpn-v6",
             "vpn-multipath",
-            "evpn-fdb",
-            "evpn-qinvni",
-            "evpn-mcast-nlri",
-            "evpn-mcast",
             "rtc",
-            "evpn-esi",
-            "evpn-esi-auto",
-            "evpn-dataplane",
-            "evpn-single-active",
-            "evpn-v6",
-            "evpn-l3",
-            "evpn-l3-chunked",
-            "reflector",
-            "route-server",
-            "bgp-multipath",
-            "bgp-gr-frr",
-            "soft-reconfig-frr",
-            "bgp-v6-over-v4",
             "bfd",
             "bgp-bfd",
             "bfd-auth",
@@ -439,6 +473,22 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "bfd-echo-unaffiliated",
             "bfd-unsolicited",
             "bfd-demand",
+        ],
+        "multi-evpn" => &[
+            "up",
+            "established",
+            "evpn",
+            "evpn-fdb",
+            "evpn-qinvni",
+            "evpn-mcast-nlri",
+            "evpn-mcast",
+            "evpn-esi",
+            "evpn-esi-auto",
+            "evpn-dataplane",
+            "evpn-single-active",
+            "evpn-v6",
+            "evpn-l3",
+            "evpn-l3-chunked",
         ],
         // Self-contained like `ospf-aging`: it needs its own short-lived
         // certificates, so it restarts the routers with them.
@@ -657,53 +707,145 @@ pub const ALL: &[&str] = &[
 mod tests {
     use std::cmp::Ordering;
 
+    use super::order::{rows, Row};
     use super::*;
-
-    const DOC: &str = include_str!("../../../../docs/e2e-phases.md");
 
     /// Add new groups here. (`run`'s match is not introspectable, so a name in
     /// `ALL` that `run` does not dispatch only fails when run: "unknown phase".)
-    const GROUPS: [&str; 9] = [
-        "base",
-        "drivers",
-        "rpl",
-        "ospf-suite",
-        "multi",
-        "pki-suite",
-        "pki-crl",
-        "logd-memory-lab",
-        "config-memory-lab",
-    ];
-
-    struct Row {
-        phase: String,
-        groups: Vec<String>,
-        requires: Vec<String>,
-        self_contained: bool,
+    fn groups() -> impl Iterator<Item = &'static str> {
+        CI_GROUPS
+            .iter()
+            .copied()
+            .chain(["logd-memory-lab", "config-memory-lab"])
     }
 
-    /// The table rows of `docs/e2e-phases.md`: lines starting with ``| ` ``.
-    fn rows() -> Vec<Row> {
-        let list = |cell: &str| -> Vec<String> {
-            cell.split(',')
-                .map(|s| s.trim().trim_matches('`').to_owned())
-                .filter(|s| !s.is_empty() && s != "-" && s != "self-contained")
-                .collect()
-        };
-        DOC.lines()
-            .take_while(|l| !l.starts_with("## ")) // the phase table precedes every section
-            .filter(|l| l.starts_with("| `"))
+    /// A shard over this many phases makes a CI job long enough to want
+    /// another split (#1764).
+    const MAX_GROUP: usize = 25;
+
+    #[test]
+    fn no_group_is_too_long() {
+        for g in groups() {
+            // `drivers` stays whole (#1764 decision 3): its phases share
+            // interface fixtures and it is 29 min on its own.
+            if g == "drivers" {
+                continue;
+            }
+            let n = group(g).map_or(0, <[_]>::len);
+            assert!(n <= MAX_GROUP, "group `{g}` has {n} phases > {MAX_GROUP}");
+        }
+    }
+
+    /// `tools/ci/e2e-paths.txt` (#1761) names only CI groups, names each of
+    /// them, and covers every workspace member, so a new crate or shard must
+    /// decide which groups a PR touching it runs.
+    #[test]
+    fn path_map_is_in_sync() {
+        const MAP: &str = include_str!("../../../ci/e2e-paths.txt");
+        const CARGO: &str = include_str!("../../../../Cargo.toml");
+        let rules: Vec<(&str, Vec<&str>)> = MAP
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
             .map(|l| {
-                let cells: Vec<&str> = l.trim_matches('|').split('|').map(str::trim).collect();
-                assert_eq!(cells.len(), 5, "row needs 5 cells: {l}");
-                Row {
-                    phase: cells[0].trim_matches('`').to_owned(),
-                    groups: list(cells[2]),
-                    requires: list(cells[3]),
-                    self_contained: cells[3] == "self-contained",
-                }
+                let mut w = l.split_whitespace();
+                let pat = w.next().unwrap_or_default();
+                (pat, w.filter(|g| *g != "-").collect())
             })
-            .collect()
+            .collect();
+        for (pat, groups) in &rules {
+            for g in groups {
+                assert!(
+                    CI_GROUPS.contains(g),
+                    "e2e-paths.txt: `{pat}` names `{g}`, not a CI group"
+                );
+            }
+        }
+        for g in CI_GROUPS {
+            assert!(
+                rules.iter().any(|(_, gs)| gs.contains(g)),
+                "e2e-paths.txt names no rule for CI group `{g}`"
+            );
+        }
+        let members = CARGO
+            .split_once("members = [")
+            .and_then(|(_, rest)| rest.split_once(']'))
+            .map(|(m, _)| m)
+            .expect("Cargo.toml members");
+        for m in members
+            .split(',')
+            .map(|s| s.trim().trim_matches('"'))
+            .filter(|s| !s.is_empty())
+        {
+            let dir = format!("{m}/");
+            assert!(
+                rules
+                    .iter()
+                    .any(|(p, _)| dir.starts_with(p) && p.ends_with('/')),
+                "e2e-paths.txt has no rule covering workspace member `{m}`"
+            );
+        }
+    }
+
+    /// #1767: a timed `assert_quiet` stays only with a reason on the call: a
+    /// `// timer: <name> <value>` comment when a protocol timer is the
+    /// subject, or `// quiet: <why no marker>` for a window kept until a
+    /// marker exists. Every other negative check uses `assert_absent_after`,
+    /// `assert_absent`, `assert_unchanged` or `assert_no_flap`.
+    #[test]
+    fn every_timed_quiet_check_says_why() {
+        const FILES: &[(&str, &str)] = &[
+            ("bgp.rs", include_str!("bgp.rs")),
+            ("ospf.rs", include_str!("ospf.rs")),
+            ("drivers.rs", include_str!("drivers.rs")),
+            ("redistribute.rs", include_str!("redistribute.rs")),
+            ("bmp.rs", include_str!("bmp.rs")),
+            ("bfd.rs", include_str!("bfd.rs")),
+            ("bfd_auth.rs", include_str!("bfd_auth.rs")),
+            ("bfd_echo.rs", include_str!("bfd_echo.rs")),
+            ("bfd_link.rs", include_str!("bfd_link.rs")),
+            ("stp_interop.rs", include_str!("stp_interop.rs")),
+        ];
+        let mut missing = Vec::new();
+        for (file, src) in FILES {
+            let lines: Vec<&str> = src.lines().collect();
+            for (i, l) in lines.iter().enumerate() {
+                if l.contains(".assert_quiet(") || l.trim_start().starts_with("assert_quiet(") {
+                    let above = &lines[i.saturating_sub(3)..=i];
+                    if !above
+                        .iter()
+                        .any(|x| x.contains("// timer: ") || x.contains("// quiet: "))
+                    {
+                        missing.push(format!("{file}:{}", i + 1));
+                    }
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "assert_quiet without `// timer:` or `// quiet:` within 3 lines above: {missing:?}"
+        );
+    }
+
+    /// The workflow's `all` matrix list is `CI_GROUPS`, so a new shard cannot
+    /// be left out of CI.
+    #[test]
+    fn workflow_runs_ci_groups() {
+        const WF: &str = include_str!("../../../../.github/workflows/verify-e2e.yml");
+        let line = WF
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("all='"))
+            .expect("verify-e2e.yml has an all='[...]' line");
+        let list = line.trim_end_matches('\'');
+        let want = format!(
+            "[{}]",
+            CI_GROUPS
+                .iter()
+                .map(|g| format!("\"{g}\""))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        assert_eq!(list, want);
     }
 
     /// Why a group with these members, in this order, cannot work. `rows` are in
@@ -812,7 +954,7 @@ mod tests {
             "table order must equal phases::ALL order (or a row is duplicated)"
         );
 
-        for g in GROUPS {
+        for g in groups() {
             let members = group(g).unwrap_or_else(|| panic!("group `{g}` missing"));
             for m in members {
                 assert!(ALL.contains(m), "group `{g}` member `{m}` is not in ALL");
@@ -822,8 +964,7 @@ mod tests {
             }
         }
         for (i, r) in rows.iter().enumerate() {
-            let mut want: Vec<&str> = GROUPS
-                .into_iter()
+            let mut want: Vec<&str> = groups()
                 .filter(|g| group(g).is_some_and(|m| m.contains(&r.phase.as_str())))
                 .collect();
             let mut have: Vec<&str> = r.groups.iter().map(String::as_str).collect();

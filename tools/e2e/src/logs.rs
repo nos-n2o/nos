@@ -253,12 +253,15 @@ impl Logs {
 
     /// Waits until more than `baseline` lines match; `false` on timeout.
     pub async fn wait_over(&self, pattern: &str, baseline: usize, timeout: Duration) -> bool {
-        let deadline = tokio::time::Instant::now() + timeout;
+        let start = tokio::time::Instant::now();
+        let deadline = start + timeout;
         loop {
             if self.count(pattern) > baseline {
+                crate::timing::add_wait(start.elapsed());
                 return true;
             }
             if tokio::time::Instant::now() >= deadline {
+                crate::timing::add_wait(start.elapsed());
                 return false;
             }
             tokio::time::sleep(Duration::from_millis(250)).await;

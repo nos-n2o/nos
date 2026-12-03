@@ -32,6 +32,30 @@ pub fn lab_env() -> Result<u8, String> {
     lab_from(std::env::var("NOS_E2E_LAB").ok().as_deref())
 }
 
+/// Parses `NOS_E2E_CPUSET` (#1770): a docker cpu list (`0-1`, `2,3`) every lab
+/// container is pinned to; unset or empty is no pinning (CI, whose runners
+/// already have 2 vCPUs).
+pub fn cpuset_from(v: Option<&str>) -> Result<Option<String>, String> {
+    let Some(s) = v.filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let item = |i: &str| {
+        let mut ends = i.splitn(2, '-');
+        ends.all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    if s.split(',').all(item) {
+        Ok(Some(s.to_string()))
+    } else {
+        Err(format!(
+            "NOS_E2E_CPUSET={s}: expected a cpu list such as 0-1"
+        ))
+    }
+}
+
+pub fn cpuset_env() -> Result<Option<String>, String> {
+    cpuset_from(std::env::var("NOS_E2E_CPUSET").ok().as_deref())
+}
+
 /// The process's lab; an invalid value reads as 0 here because `Dock::connect`
 /// (the first thing every command does) rejects it.
 pub fn lab() -> u8 {
@@ -118,6 +142,18 @@ mod tests {
         assert_eq!(lab_from(Some("2")), Ok(2));
         assert!(lab_from(Some("3")).is_err());
         assert!(lab_from(Some("x")).is_err());
+    }
+
+    #[test]
+    fn cpuset_parse() {
+        assert_eq!(cpuset_from(None), Ok(None));
+        assert_eq!(cpuset_from(Some("")), Ok(None));
+        for ok in ["0-1", "2,3", "4-5", "7", "0-1,4"] {
+            assert_eq!(cpuset_from(Some(ok)), Ok(Some(ok.to_string())), "{ok}");
+        }
+        for bad in ["a", "1-", "-1", "0 1", "1-2-3", "1,,2", ","] {
+            assert!(cpuset_from(Some(bad)).is_err(), "{bad}");
+        }
     }
 
     #[test]

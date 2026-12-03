@@ -1,0 +1,116 @@
+# Which nos-e2e groups a PR runs (#1761): `<path pattern> <group>...` or `<pattern> -` (none).
+# A pattern ending in `/` is a directory prefix; any other is a shell glob on the whole path
+# (`*` also matches `/`). Every matching rule adds its groups (order does not matter); a path
+# that matches no rule runs `base`; the label `e2e-all` runs every group.
+# `cargo test -p nos-e2e` checks: each group is in phases::CI_GROUPS, each CI group is named,
+# each workspace member directory is covered. A new crate or phase file needs a rule.
+
+# Smoke: what every phase goes through (wire types, config, REST, logs, the harness itself).
+proto/ base drivers rpl ospf-core multi-bgp pki-suite
+proto-derive/ base drivers rpl ospf-core multi-bgp pki-suite
+config/ base drivers rpl ospf-core multi-bgp pki-suite
+daemon/ base drivers rpl ospf-core multi-bgp pki-suite
+rest/ base drivers rpl ospf-core multi-bgp pki-suite
+log/ base drivers rpl ospf-core multi-bgp pki-suite
+log-client/ base drivers rpl ospf-core multi-bgp pki-suite
+cli/ base drivers rpl ospf-core multi-bgp pki-suite
+tools/nos-provision/ base drivers rpl ospf-core multi-bgp pki-suite
+tools/e2e/ base drivers rpl ospf-core multi-bgp pki-suite
+tools/ci/e2e-* base drivers rpl ospf-core multi-bgp pki-suite
+.github/workflows/verify-e2e.yml base drivers rpl ospf-core multi-bgp pki-suite
+Cargo.lock base drivers rpl ospf-core multi-bgp pki-suite
+Cargo.toml base drivers rpl ospf-core multi-bgp pki-suite
+Dockerfile base drivers rpl ospf-core multi-bgp pki-suite
+.dockerignore base drivers rpl ospf-core multi-bgp pki-suite
+.cargo/ base drivers rpl ospf-core multi-bgp pki-suite
+docs/yang/ base drivers rpl ospf-core multi-bgp pki-suite
+tools/ci/dev-features.txt base drivers rpl ospf-core multi-bgp pki-suite
+
+# Phase files: every group with a phase in the file (bgp.rs and drivers.rs feed several).
+tools/e2e/src/phases/acl.rs drivers
+tools/e2e/src/phases/bfd.rs multi-vpn
+tools/e2e/src/phases/bfd_auth.rs multi-vpn
+tools/e2e/src/phases/bfd_echo.rs multi-vpn
+tools/e2e/src/phases/bfd_link.rs ospf-v3-dr
+tools/e2e/src/phases/bgp.rs base rpl ospf-core multi-bgp multi-vpn multi-evpn
+tools/e2e/src/phases/bmp.rs multi-bgp
+tools/e2e/src/phases/drivers.rs base drivers multi-evpn
+tools/e2e/src/phases/ospf.rs ospf-core ospf-resilience ospf-area ospf-v3-core ospf-v3-dr
+tools/e2e/src/phases/pam.rs base
+tools/e2e/src/phases/pki.rs pki-suite pki-crl
+tools/e2e/src/phases/redistribute.rs multi-bgp
+tools/e2e/src/phases/restconf.rs drivers
+tools/e2e/src/phases/ssh.rs base
+tools/e2e/src/phases/stp_interop.rs drivers
+tools/e2e/src/phases/mod.rs base drivers rpl ospf-core ospf-resilience ospf-area ospf-v3-core ospf-v3-dr multi-bgp multi-vpn multi-evpn pki-suite pki-crl
+# Python helpers: the groups of the phase files that load them.
+tools/e2e/src/phases/borr.py base rpl ospf-core multi-bgp multi-vpn multi-evpn
+tools/e2e/src/phases/evpn_mcast.py multi-evpn
+tools/e2e/src/phases/forged_lsa.py ospf-resilience
+tools/e2e/src/phases/igmp_report.py drivers multi-evpn
+tools/e2e/src/phases/individual.py drivers
+tools/e2e/src/phases/lacp*.py drivers
+tools/e2e/src/phases/lldp*.py drivers
+tools/e2e/src/phases/marker.py drivers
+tools/e2e/src/phases/max_lsa.py ospf-resilience
+tools/e2e/src/phases/unneg.py multi-bgp
+tools/e2e/src/phases/vpn_add_path.py multi-vpn
+tools/e2e/src/phases/vpnflow_add_path.py multi-vpn
+
+# Protocol areas.
+ospf/ ospf-core ospf-resilience ospf-area ospf-v3-core ospf-v3-dr
+ospfv3/ ospf-core ospf-resilience ospf-area ospf-v3-core ospf-v3-dr
+ospf-common/ ospf-core ospf-resilience ospf-area ospf-v3-core ospf-v3-dr
+bgp/ base rpl multi-bgp multi-vpn multi-evpn
+rpl/ base rpl multi-bgp multi-vpn multi-evpn
+fdb/ base rpl multi-bgp multi-vpn multi-evpn
+tcp-auth/ base
+tools/rtr-stub/ multi-bgp
+tools/route-stub/ base drivers multi-evpn
+
+# Kernel drivers and L2: `drivers` plus the shard holding the area's other phases.
+rib/ base drivers rpl ospf-core multi-vpn multi-evpn
+interface/ drivers multi-evpn
+lacp/ drivers multi-evpn
+lldp/ drivers
+stp/ drivers
+acl/ drivers multi-vpn
+tc/ drivers multi-vpn multi-evpn
+radv/ drivers
+radv-socket/ drivers
+l2-socket/ drivers
+nexthop/ drivers multi-vpn multi-evpn
+mdb/ drivers multi-evpn
+bfd/ drivers multi-vpn ospf-v3-dr
+bfd-socket/ drivers multi-vpn ospf-v3-dr
+
+# Security, login and process supervision.
+pki/ base pki-suite pki-crl
+watchdog/ base pki-suite
+pam/ base pki-suite
+nss/ base pki-suite
+ssh/ base pki-suite
+radius/ base pki-suite
+tacacs/ base pki-suite
+password/ base pki-suite
+sandbox/ base pki-suite
+
+# Nothing to run.
+test-support/ -
+fuzz/ -
+docs/ -
+*.md -
+.claude/ -
+.github/ -
+tools/ci/ -
+tools/bench-bgp.sh -
+LICENSE -
+Makefile -
+.gitignore -
+.semgrepignore -
+.config/ -
+clippy.toml -
+deny.toml -
+rustfmt.toml -
+docker-compose.yml -
+rust-toolchain.toml base drivers rpl ospf-core multi-bgp pki-suite

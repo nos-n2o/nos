@@ -20,7 +20,7 @@ use bollard::{body_full, Docker};
 use futures::StreamExt;
 
 use crate::consts::{HOST_IMAGE, NETNS_HELPER_IMAGE, PYTHON_HELPER_IMAGE};
-use crate::lab::{lab_env, prefixed, LAB_LABEL};
+use crate::lab::{cpuset_env, lab_env, prefixed, LAB_LABEL};
 use crate::oom::{Ledger, Reading, ROUTER_LABEL};
 
 /// The nos image every router container runs: `NOS_E2E_IMAGE`, default `nos:local`
@@ -67,6 +67,13 @@ pub struct Dock {
     lab: u8,
     /// The OOM counters seen so far (#1886).
     oom: Mutex<Ledger>,
+    /// `NOS_E2E_CPUSET` (#1770): the cores every container of this lab is
+    /// pinned to (router, fixture, end host, helper); `None` = not pinned.
+    pub cpuset: Option<String>,
+    /// Set by every call that changes the lab outside the routers' config
+    /// (#1763): a container, network or volume, a root exec, a helper, a
+    /// restart. The runner then resets with a fresh lab, not over REST.
+    tainted: std::sync::atomic::AtomicBool,
 }
 
 /// One read of a router's `memory.events` gives up after this long (#1886).
@@ -76,7 +83,11 @@ impl Dock {
     pub fn connect() -> anyhow::Result<Self> {
         let docker = Docker::connect_with_local_defaults().context("connecting to docker")?;
         let lab = lab_env().map_err(anyhow::Error::msg)?;
-        Ok(Self::with_docker(docker, lab))
+        let cpuset = cpuset_env().map_err(anyhow::Error::msg)?;
+        Ok(Self {
+            cpuset,
+            ..Self::with_docker(docker, lab)
+        })
     }
 
     pub fn with_docker(docker: Docker, lab: u8) -> Self {
@@ -84,7 +95,25 @@ impl Dock {
             docker,
             lab,
             oom: Mutex::new(Ledger::default()),
+            cpuset: None,
+            tainted: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    fn taint(&self) {
+        self.tainted
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Marks the lab as changed outside its config (a failed or timed-out phase).
+    pub fn set_tainted(&self) {
+        self.taint();
+    }
+
+    /// Whether the lab was tainted since the last call; clears the mark.
+    pub fn take_taint(&self) -> bool {
+        self.tainted
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
     }
 
     /// `name` (container, network or volume) as docker knows it in this lab.
@@ -218,6 +247,7 @@ impl Dock {
     }
 
     pub async fn network_connect(&self, network: &str, container: &str) {
+        self.taint();
         let req = NetworkConnectRequest {
             container: self.n(container),
             ..Default::default()
@@ -232,6 +262,7 @@ impl Dock {
         container: &str,
         ip: &str,
     ) -> anyhow::Result<()> {
+        self.taint();
         let req = NetworkConnectRequest {
             container: self.n(container),
             endpoint_config: Some(EndpointSettings {
@@ -249,6 +280,7 @@ impl Dock {
     }
 
     pub async fn network_disconnect(&self, network: &str, container: &str) {
+        self.taint();
         let req = NetworkDisconnectRequest {
             container: self.n(container),
             force: Some(true),
@@ -273,6 +305,7 @@ impl Dock {
     }
 
     pub async fn container_remove(&self, name: &str) {
+        self.taint();
         self.container_remove_raw(&self.n(name)).await;
     }
 
@@ -285,6 +318,7 @@ impl Dock {
     }
 
     pub async fn volume_remove(&self, name: &str) {
+        self.taint();
         self.volume_remove_raw(&self.n(name)).await;
     }
 
@@ -296,6 +330,7 @@ impl Dock {
     /// Replaces any existing container of that name (with fresh volumes, so no
     /// state — registries, log buffer — leaks between runs), seeds it, starts it.
     pub async fn start(&self, spec: &ContainerSpec<'_>) -> anyhow::Result<()> {
+        self.taint();
         let (name, network) = (self.n(spec.name), self.n(spec.network));
         let (name, network) = (name.as_str(), network.as_str());
         self.container_remove_raw(name).await;
@@ -323,6 +358,7 @@ impl Dock {
                 "NOS_LACP_CHURN_SECS=8".to_string(),
             ]),
             host_config: Some(HostConfig {
+                cpuset_cpus: self.cpuset.clone(),
                 binds: Some(vec![
                     format!("{run_vol}:/run/nos"),
                     format!("{data_vol}:/var/lib/nos"),
@@ -453,6 +489,7 @@ impl Dock {
         seed: Option<(&str, &str, &[u8])>,
         caps: &[&str],
     ) -> anyhow::Result<()> {
+        self.taint();
         // router-f (FRR) and router-g (ExaBGP) share `IP_G`: a leftover of
         // either clashes (403 "Address already in use", #1468). Clear both,
         // and retry once if the daemon still reports the clash. Only for that
@@ -502,6 +539,7 @@ impl Dock {
             entrypoint: entrypoint.map(|e| e.iter().map(|s| (*s).to_string()).collect()),
             cmd: Some(cmd.iter().map(|s| (*s).to_string()).collect()),
             host_config: Some(HostConfig {
+                cpuset_cpus: self.cpuset.clone(),
                 network_mode: Some(network.to_string()),
                 cap_add: Some(caps.iter().map(|c| (*c).to_string()).collect()),
                 ..Default::default()
@@ -534,6 +572,7 @@ impl Dock {
         file: &str,
         contents: &[u8],
     ) -> anyhow::Result<()> {
+        self.taint();
         let opts = UploadToContainerOptionsBuilder::default().path(dir).build();
         self.docker
             .upload_to_container(
@@ -549,6 +588,7 @@ impl Dock {
     /// `NET_RAW` (its own bonds, addresses, `tcpdump`), idling. Further
     /// networks are attached with `network_connect`.
     pub async fn start_host(&self, name: &str, image: &str, network: &str) -> anyhow::Result<()> {
+        self.taint();
         self.container_remove(name).await;
         let (full, network) = (self.n(name), self.n(network));
         let body = ContainerCreateBody {
@@ -556,6 +596,7 @@ impl Dock {
             labels: Some(self.labels()),
             cmd: Some(vec!["sleep".to_string(), "infinity".to_string()]),
             host_config: Some(HostConfig {
+                cpuset_cpus: self.cpuset.clone(),
                 cap_add: Some(["NET_ADMIN", "NET_RAW"].map(String::from).to_vec()),
                 network_mode: Some(network),
                 ..Default::default()
@@ -591,6 +632,7 @@ impl Dock {
     /// `exec` as root (it holds `CAP_KILL`/`DAC_OVERRIDE` in Docker's default
     /// set): to signal or read files of any daemon uid.
     pub async fn exec_root(&self, container: &str, cmd: &[&str]) -> anyhow::Result<(i64, String)> {
+        self.taint();
         self.exec_as(container, Some("root"), cmd).await
     }
 
@@ -640,6 +682,7 @@ impl Dock {
 
     /// Stops and starts the container (same volumes, new tmpfs): a full reboot of the router.
     pub async fn restart(&self, container: &str) -> anyhow::Result<()> {
+        self.taint();
         let full = self.n(container);
         let id = self.note_oom(&full).await;
         let opts = RestartContainerOptionsBuilder::default().t(15).build();
@@ -928,6 +971,7 @@ impl Dock {
         host_pid: bool,
         cmd: &[&str],
     ) -> anyhow::Result<String> {
+        self.taint();
         // Here, not in the callers: no phase can run a helper it never built (#1746).
         self.ensure_helper_image(helper_image).await?;
         let body = ContainerCreateBody {
@@ -935,6 +979,7 @@ impl Dock {
             labels: Some(self.labels()),
             cmd: Some(cmd.iter().map(|s| (*s).to_string()).collect()),
             host_config: Some(HostConfig {
+                cpuset_cpus: self.cpuset.clone(),
                 privileged: Some(true),
                 network_mode: netns_of.map(|c| format!("container:{}", self.n(c))),
                 pid_mode: host_pid.then(|| "host".to_string()),
@@ -988,16 +1033,33 @@ fn helper_dockerfile(tag: &str) -> Option<&'static str> {
 /// killed run never leaves it held.
 async fn helper_build_lock() -> anyhow::Result<std::fs::File> {
     tokio::task::spawn_blocking(|| {
+        let dir = lock_dir(std::env::var_os("XDG_CACHE_HOME"), std::env::var_os("HOME"));
+        std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         let f = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
-            .open("/tmp/nos-e2e-helper-build.lock")
+            .open(dir.join("helper-build.lock"))
             .context("opening the helper-image build lock")?;
         f.lock().context("taking the helper-image build lock")?;
         Ok(f)
     })
     .await?
+}
+
+/// The host-wide nos-e2e lock directory, shared with `tools/ci/e2e-lab.sh`:
+/// `${XDG_CACHE_HOME:-$HOME/.cache}/nos-e2e`, on disk, never `/tmp` (#1772);
+/// the temp dir only when neither variable is set.
+fn lock_dir(
+    xdg: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+) -> std::path::PathBuf {
+    let non_empty = |v: Option<std::ffi::OsString>| v.filter(|s| !s.is_empty());
+    let base = non_empty(xdg)
+        .map(std::path::PathBuf::from)
+        .or_else(|| non_empty(home).map(|h| std::path::PathBuf::from(h).join(".cache")))
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("nos-e2e")
 }
 
 /// A tar archive holding one regular file (mode 0644).
@@ -1014,8 +1076,19 @@ fn tar_one(path: &str, contents: &[u8]) -> anyhow::Result<Vec<u8>> {
 #[cfg(test)]
 mod image_tests {
     use super::{
-        helper_dockerfile, image_from, Dock, HOST_IMAGE, NETNS_HELPER_IMAGE, PYTHON_HELPER_IMAGE,
+        helper_dockerfile, image_from, lock_dir, Dock, HOST_IMAGE, NETNS_HELPER_IMAGE,
+        PYTHON_HELPER_IMAGE,
     };
+    use std::path::PathBuf;
+
+    #[test]
+    fn the_lock_dir_is_on_disk_under_the_cache_dir() {
+        let x = |s: &str| Some(s.into());
+        assert_eq!(lock_dir(x("/c"), x("/h")), PathBuf::from("/c/nos-e2e"));
+        assert_eq!(lock_dir(None, x("/h")), PathBuf::from("/h/.cache/nos-e2e"));
+        assert_eq!(lock_dir(x(""), x("/h")), PathBuf::from("/h/.cache/nos-e2e"));
+        assert_eq!(lock_dir(None, None), std::env::temp_dir().join("nos-e2e"));
+    }
 
     #[test]
     fn each_helper_image_installs_its_tool() {

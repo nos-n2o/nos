@@ -496,6 +496,7 @@ async fn scenarios(w: &World) -> anyhow::Result<()> {
     })
     .await?;
     let boundary = [a.count(BOUNDARY1), a.count(BOUNDARY2)];
+    // timer: stp hello time 2s (each BPDU could set the boundary again)
     a.assert_quiet(BOUNDARY1, boundary[0], 8).await?;
     a.assert_quiet(BOUNDARY2, boundary[1], 8).await?;
 

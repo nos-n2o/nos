@@ -160,6 +160,7 @@ async fn scenario(w: &mut World) -> anyhow::Result<()> {
         a.assert_delay_under((down, n_down), (&killing("eth1.0"), n_kill1), 1000)?;
         // The killed neighbor deregisters its session, so eth1 is absent from REST.
         session_on_interface(a, "eth0", "Up", 1).await?;
+        // timer: bfd detect time 300ms
         a.assert_quiet(&killing("eth0.0"), n_kill0, 5).await?;
         a.assert_quiet(down, n_down + 1, 5).await
     }

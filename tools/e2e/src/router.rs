@@ -236,6 +236,31 @@ fn parse(flags: &[String]) -> anyhow::Result<Args> {
         .context("parsing provisioning flags")
 }
 
+/// The config `id` boots with: `seed_flags` (`None`: the base ones) plus the
+/// e2e user, the `rest-api` pin and fast connect-retry. `launch` seeds it and
+/// the runner's reset (#1763) commits it back, so both share this one source.
+pub fn seed_config(id: Id, seed_flags: Option<Vec<String>>) -> anyhow::Result<Config> {
+    let mut flags = seed_flags.unwrap_or_else(|| id.base_flags());
+    flags.extend(strings(&[
+        "--user",
+        &format!("{E2E_USER}={E2E_PASSWORD}"),
+        "--rest-api-address",
+        id.ip.s(),
+        "--rest-api-port",
+        &REST_PORT.to_string(),
+    ]));
+    with_fast_retry(&mut flags);
+    let mut config = Config::default();
+    let args = parse(&flags)?;
+    for op in build_ops(&args)? {
+        op.apply(&mut config)
+            .map_err(|e| anyhow::anyhow!("seeding {}: {e}", id.name))?;
+    }
+    apply_bfd(&args, &mut config);
+    fill_ospf_timers(&mut config, &OspfKeys::default());
+    Ok(config)
+}
+
 /// Log-settle cap of a started or restarted router (#1757).
 const BOOT_SETTLE: Duration = Duration::from_secs(10);
 
@@ -314,25 +339,7 @@ impl Router {
         watchdog_args: &[&str],
         memory: i64,
     ) -> anyhow::Result<()> {
-        let mut flags = seed_flags.unwrap_or_else(|| id.base_flags());
-        flags.extend(strings(&[
-            "--user",
-            &format!("{E2E_USER}={E2E_PASSWORD}"),
-            "--rest-api-address",
-            id.ip.s(),
-            "--rest-api-port",
-            &REST_PORT.to_string(),
-        ]));
-        with_fast_retry(&mut flags);
-        let mut config = Config::default();
-        let args = parse(&flags)?;
-        for op in build_ops(&args)? {
-            op.apply(&mut config)
-                .map_err(|e| anyhow::anyhow!("seeding {}: {e}", id.name))?;
-        }
-        apply_bfd(&args, &mut config);
-        fill_ospf_timers(&mut config, &OspfKeys::default());
-        let yaml = serde_norway::to_string(&config)?;
+        let yaml = serde_norway::to_string(&seed_config(id, seed_flags)?)?;
 
         // A big log buffer, so the backlog re-read after a reconnect is complete.
         // `nos-acld` watches a flowspec file the `acl` phase writes (#561).
@@ -605,17 +612,38 @@ impl Router {
             .count())
     }
 
+    /// Polls `GET path` every 250 ms for up to `secs` until `pred` holds on the
+    /// JSON body (#1765): assert on state, not on a log line. A transport
+    /// error or a non-200 reply is "not yet" (a daemon restart, a REST rebind),
+    /// so it survives what the phase does. Returns the matching body; the
+    /// timeout error carries the last reply.
+    pub async fn wait_state(
+        &self,
+        path: &str,
+        secs: u64,
+        pred: impl Fn(&Value) -> bool,
+    ) -> anyhow::Result<Value> {
+        let mut last = String::new();
+        poll(Duration::from_secs(secs), async || {
+            let reply = self.rest(Method::GET, path, None).await;
+            judge(reply, &pred).map_err(|e| last = e)
+        })
+        .await
+        .map_err(|()| {
+            anyhow::anyhow!(
+                "{}: GET {path} did not reach the expected state within {secs}s; last reply: {}",
+                self.name(),
+                last.chars().take(2000).collect::<String>()
+            )
+        })
+    }
+
     /// Waits (up to 30s: nos-ribd re-reads nos-interfaced every 10s) until
     /// `rt1` lists `prefix` as a connected route.
     pub async fn wait_connected(&self, prefix: &str) -> anyhow::Result<()> {
-        for _ in 0..30 {
-            if self.rt1_has(prefix, "Connected").await? {
-                log(format!("{}: rt1 lists {prefix} as connected", self.name()));
-                return Ok(());
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-        bail!("{}: rt1 never listed {prefix} as connected", self.name())
+        self.wait_rt1_candidate(prefix, "Connected", 30).await?;
+        log(format!("{}: rt1 lists {prefix} as connected", self.name()));
+        Ok(())
     }
 
     /// Waits (up to `secs`) until `rt1` lists an OSPF candidate for `prefix`.
@@ -623,13 +651,23 @@ impl Router {
     /// ribd still holds may log no new "added route" line (hello 1 re-forms
     /// the adjacency before the old route is dropped).
     pub async fn wait_ospf_route_present(&self, prefix: &str, secs: u64) -> anyhow::Result<()> {
-        for _ in 0..secs {
-            if self.rt1_has(prefix, "Ospf").await? {
-                return Ok(());
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-        bail!("{}: no ospf route to {prefix} within {secs}s", self.name())
+        self.wait_rt1_candidate(prefix, "Ospf", secs)
+            .await
+            .map(drop)
+    }
+
+    /// `wait_state` on `rt1`'s entry for exactly `prefix` (`?prefix=` filter,
+    /// one page) until it has a `source` candidate.
+    pub async fn wait_rt1_candidate(
+        &self,
+        prefix: &str,
+        source: &str,
+        secs: u64,
+    ) -> anyhow::Result<Value> {
+        self.wait_state(&format!("/v1/routes/rt1?prefix={prefix}"), secs, |v| {
+            has_candidate(v, prefix, source)
+        })
+        .await
     }
 
     /// Waits (up to 90s) until `rt1` has had no OSPF candidate for `prefix`
@@ -656,6 +694,22 @@ impl Router {
             "{}: ospf route to {prefix} never went away for {stable}s",
             self.name()
         )
+    }
+
+    /// Puts the running config back to what `up` seeded (#1763), in one commit.
+    /// The users are carried over from the running config (their stored
+    /// hashes; re-sending the clear-text password would re-hash it).
+    pub async fn reset_config(&self) -> anyhow::Result<()> {
+        let seed = seed_config(self.id, None)?;
+        self.edit(|c| {
+            let users = std::mem::take(&mut c.users);
+            *c = seed;
+            c.users = users;
+            Ok(())
+        })
+        .await
+        .map(drop)
+        .with_context(|| format!("{}: resetting the config", self.name()))
     }
 
     /// Applies one provisioning to the running config: open a transaction from
@@ -844,21 +898,13 @@ impl Router {
     /// State-based, not log-based: a log-flooding phase evicts the
     /// "bgp session established" line from the ring while the session is up
     /// (#790). Peer-groups retry every `CONNECT_RETRY_SECS`, so a collision
-    /// costs seconds. A non-200 summary fails fast.
+    /// costs seconds.
     pub async fn established(&self) -> anyhow::Result<()> {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-        loop {
-            let body = self
-                .rest_expect(Method::GET, "/v1/bgp/summary", None, 200)
-                .await?;
-            if body.contains("\"state\":\"Established\"") {
-                return Ok(());
-            }
-            if tokio::time::Instant::now() >= deadline {
-                bail!("{}: no bgp peer Established after 60s: {body}", self.name());
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
+        self.wait_state("/v1/bgp/summary", 60, |v| {
+            v.to_string().contains("\"state\":\"Established\"")
+        })
+        .await
+        .map(drop)
     }
 
     /// Waits for more than `baseline` matches of the BRE `pattern`.
@@ -883,6 +929,111 @@ impl Router {
         }
     }
 
+    /// #1767: "`pattern` did not happen" proven by a positive marker instead of
+    /// a window. Waits (60 s) for a new `marker` line past `marker_base` (a
+    /// line the daemon logs only once it has processed the stimulus, or a
+    /// marker sent after the stimulus through the same ordered channel), lets
+    /// the log store go quiet, then counts `pattern` once.
+    pub async fn assert_absent_after(
+        &self,
+        marker: &str,
+        marker_base: usize,
+        pattern: &str,
+        baseline: usize,
+    ) -> anyhow::Result<()> {
+        self.wait_new(marker, marker_base, 60).await?;
+        self.assert_absent(pattern, baseline).await
+    }
+
+    /// Adds the static `marker_prefix(n)` via `REDISTRIBUTE_GATEWAY` to `rt1`
+    /// (#1767), leaving every redistribute rule as it is: the marker leaves
+    /// this router only where the phase's own rules and policies export a
+    /// static. Returns the prefix.
+    pub async fn add_marker_static(&self, n: u8) -> anyhow::Result<String> {
+        let prefix = marker_prefix(n);
+        self.provision(&[
+            "--static-route",
+            &prefix,
+            "--static-gateway",
+            REDISTRIBUTE_GATEWAY.s(),
+        ])
+        .await?;
+        Ok(prefix)
+    }
+
+    /// `assert_absent_after` once the marker was already awaited: no new
+    /// `pattern` match past `baseline`, after the log store went quiet.
+    pub async fn assert_absent(&self, pattern: &str, baseline: usize) -> anyhow::Result<()> {
+        self.logs.barrier().await;
+        let new = self.logs.matches_since(pattern, baseline);
+        if new.is_empty() {
+            return Ok(());
+        }
+        let origin = self
+            .logs
+            .stamp_of(pattern, baseline.checked_sub(1))
+            .unwrap_or(0);
+        let mut before = self.logs.tail(pattern, new.len() + 3);
+        before.truncate(before.len().saturating_sub(new.len()));
+        bail!(
+            "{}",
+            quiet_failure(
+                self.name(),
+                pattern,
+                "after the stimulus was processed",
+                origin,
+                &new,
+                &before
+            )
+        )
+    }
+
+    /// One `GET path`, reduced by `extract`: the snapshot `assert_unchanged`
+    /// compares against (#1767).
+    pub async fn snapshot(
+        &self,
+        path: &str,
+        extract: impl Fn(&Value) -> Value,
+    ) -> anyhow::Result<Value> {
+        let body = self.rest_expect(Method::GET, path, None, 200).await?;
+        Ok(extract(&serde_json::from_str(&body)?))
+    }
+
+    /// The same `snapshot` again, after the log store went quiet, must equal
+    /// `before` (#1767): a REST counter that did not move, checked once the
+    /// positive marker of the stimulus was awaited.
+    pub async fn assert_unchanged(
+        &self,
+        path: &str,
+        before: &Value,
+        extract: impl Fn(&Value) -> Value,
+    ) -> anyhow::Result<()> {
+        self.logs.barrier().await;
+        let now = self.snapshot(path, extract).await?;
+        ensure!(
+            &now == before,
+            "{}: GET {path} changed: {before} -> {now}",
+            self.name()
+        );
+        Ok(())
+    }
+
+    /// Every BGP peer's `flap_count` (`{address: count}`): a session reset
+    /// moves it at once, unlike the `bgp session established` line, which
+    /// comes a connect-retry later.
+    pub async fn bgp_flaps(&self) -> anyhow::Result<Value> {
+        self.snapshot("/v1/bgp/summary", flaps_of).await
+    }
+
+    /// No BGP session of this router reset since `before` (`bgp_flaps`); a
+    /// peer added since is not compared.
+    pub async fn assert_no_flap(&self, before: &Value) -> anyhow::Result<()> {
+        self.assert_unchanged("/v1/bgp/summary", before, |v| {
+            keep_keys(&flaps_of(v), before)
+        })
+        .await
+    }
+
     /// Asserts no *new* match appears for `secs` seconds after `baseline`.
     pub async fn assert_quiet(
         &self,
@@ -901,6 +1052,7 @@ impl Router {
             .stamp_of(pattern, baseline.checked_sub(1))
             .unwrap_or(0);
         tokio::time::sleep(Duration::from_secs(secs)).await;
+        crate::timing::add_quiet(Duration::from_secs(secs));
         let new = self.logs.matches_since(pattern, baseline);
         if new.is_empty() {
             return Ok(());
@@ -915,10 +1067,87 @@ impl Router {
         };
         bail!(
             "{}{}",
-            quiet_failure(self.name(), pattern, secs, origin, &new, &before),
+            quiet_failure(
+                self.name(),
+                pattern,
+                &format!("within a {secs}s window"),
+                origin,
+                &new,
+                &before
+            ),
             self.lacp_dump(from).await
         )
     }
+}
+
+/// `{remote_address: flap_count}` of every peer of a `GET /v1/bgp/summary`
+/// (one report per instance).
+pub fn flaps_of(summary: &Value) -> Value {
+    summary
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|i| i["result"].as_array())
+        .flatten()
+        .filter_map(|p| {
+            Some((
+                p["remote_address"].as_str()?.to_string(),
+                p["flap_count"].clone(),
+            ))
+        })
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+/// `now` (an object) cut to the keys of `like`; a missing key is `null`.
+fn keep_keys(now: &Value, like: &Value) -> Value {
+    like.as_object()
+        .into_iter()
+        .flatten()
+        .map(|(k, _)| (k.clone(), now.get(k).cloned().unwrap_or(Value::Null)))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+/// One `wait_state` attempt: the body when the reply is a 200 whose JSON
+/// satisfies `pred`, else the text to report if it was the last.
+fn judge(
+    reply: anyhow::Result<(u16, String)>,
+    pred: impl Fn(&Value) -> bool,
+) -> Result<Value, String> {
+    match reply {
+        Ok((200, body)) => match serde_json::from_str::<Value>(&body) {
+            Ok(v) if pred(&v) => Ok(v),
+            Ok(_) => Err(body),
+            Err(e) => Err(format!("not JSON ({e}): {body}")),
+        },
+        Ok((status, body)) => Err(format!("status {status}: {body}")),
+        Err(e) => Err(format!("{e:#}")),
+    }
+}
+
+/// Whether a `GET /v1/routes/<table>` page lists `prefix` with a `source`
+/// candidate.
+pub fn has_candidate(page: &Value, prefix: &str, source: &str) -> bool {
+    page["items"].as_array().into_iter().flatten().any(|p| {
+        p["prefix"] == prefix
+            && p["candidates"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|c| c["source"] == source)
+    })
+}
+
+/// `GET /v1/ospf/neighbors` or `/v1/ospfv3/neighbors` (one report per
+/// instance) lists `peer` on `link` in `state`.
+pub fn neighbor_in(report: &Value, peer: &str, link: &str, state: &str) -> bool {
+    report
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|r| r["result"].as_array().into_iter().flatten())
+        .any(|n| n["neighbor_router_id"] == peer && n["link"] == link && n["state"] == state)
 }
 
 /// The `assert_quiet` failure text: each offending line as `+<ms>ms <line>`
@@ -926,13 +1155,13 @@ impl Router {
 fn quiet_failure(
     name: &str,
     pattern: &str,
-    secs: u64,
+    window: &str,
     origin: u64,
     new: &[(u64, String)],
     before: &[String],
 ) -> String {
     let mut s = format!(
-        "{name}: {} unexpected new log line(s) matching '{pattern}' within a {secs}s window:",
+        "{name}: {} unexpected new log line(s) matching '{pattern}' {window}:",
         new.len()
     );
     for (t, l) in new.iter().take(10) {
@@ -1073,6 +1302,48 @@ mod tests {
     }
 
     #[test]
+    fn judge_takes_only_a_200_whose_json_matches() {
+        let ok = |b: &str| Ok((200, b.to_string()));
+        let full = |v: &Value| v["state"] == "Full";
+        assert_eq!(
+            judge(ok(r#"{"state":"Full"}"#), full).unwrap()["state"],
+            "Full"
+        );
+        // Not yet: the reply the timeout error will show.
+        assert_eq!(
+            judge(ok(r#"{"state":"Init"}"#), full).unwrap_err(),
+            r#"{"state":"Init"}"#
+        );
+        assert_eq!(
+            judge(Ok((503, "busy".into())), full).unwrap_err(),
+            "status 503: busy"
+        );
+        assert!(judge(ok("<html>"), full)
+            .unwrap_err()
+            .starts_with("not JSON"));
+        let e = judge(Err(anyhow::anyhow!("connection refused")), full);
+        assert_eq!(e.unwrap_err(), "connection refused");
+    }
+
+    #[test]
+    fn state_predicates() {
+        let page = serde_json::json!({"items": [
+            {"prefix": "10.0.0.0/24", "candidates": [{"source": "Connected"}]},
+            {"prefix": "10.9.0.0/24", "candidates": [{"source": "Ospf"}]},
+        ]});
+        assert!(has_candidate(&page, "10.9.0.0/24", "Ospf"));
+        assert!(!has_candidate(&page, "10.9.0.0/24", "Connected"));
+        assert!(!has_candidate(&page, "10.8.0.0/24", "Ospf"));
+        let report = serde_json::json!([{"result": [
+            {"neighbor_router_id": "2.2.2.2", "link": "eth0.0", "state": "Full"},
+            {"neighbor_router_id": "3.3.3.3", "link": "eth0.0", "state": "Init"},
+        ]}]);
+        assert!(neighbor_in(&report, "2.2.2.2", "eth0.0", "Full"));
+        assert!(!neighbor_in(&report, "3.3.3.3", "eth0.0", "Full"));
+        assert!(!neighbor_in(&report, "2.2.2.2", "eth1", "Full"));
+    }
+
+    #[test]
     fn ready_line_splits_the_two_waits() {
         let s = |ms| Duration::from_millis(ms);
         assert_eq!(
@@ -1084,13 +1355,31 @@ mod tests {
     #[test]
     fn quiet_failure_lists_offsets_and_caps_at_ten() {
         let new: Vec<_> = (0..12u64).map(|i| (1000 + i, format!("l{i}"))).collect();
-        let s = quiet_failure("a", "p", 5, 990, &new, &["old1".into()]);
+        let s = quiet_failure("a", "p", "within a 5s window", 990, &new, &["old1".into()]);
         assert!(s.contains("12 unexpected"));
         assert!(s.contains("5s window"));
         assert!(s.contains("+10ms l0"));
         assert!(s.contains("+19ms l9"));
         assert!(!s.contains("l10"));
         assert!(s.contains("and 2 more\n  preceding matches:\n    old1"));
+    }
+
+    #[test]
+    fn flaps_compare_only_the_peers_seen_before() {
+        let summary = |n: u64| {
+            serde_json::json!([{"result": [
+                {"remote_address": "10.50.0.3", "flap_count": n},
+                {"remote_address": "10.50.0.4", "flap_count": 0},
+            ]}])
+        };
+        let before = serde_json::json!({"10.50.0.3": 0});
+        assert_eq!(flaps_of(&summary(0))["10.50.0.4"], 0);
+        // A peer added since is not compared; a reset one moves.
+        assert_eq!(keep_keys(&flaps_of(&summary(0)), &before), before);
+        assert_ne!(keep_keys(&flaps_of(&summary(1)), &before), before);
+        // A peer gone since reads as null, so it differs too.
+        let gone = serde_json::json!([{"result": []}]);
+        assert_ne!(keep_keys(&flaps_of(&gone), &before), before);
     }
 
     fn routes(n: usize) -> Vec<Value> {

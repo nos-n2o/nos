@@ -251,7 +251,7 @@ A port of `nos-ospfv3d`'s RFC 5187 work ([OSPFv3 internals](ospfv3.md)), nos↔n
 - **Warning limit**: every `warn!` a bad Hello can trigger in `handle_hello` goes through one `WarnLimiter` per link run loop (burst 5, one more per second). The next allowed line is preceded by `ospf hello warnings were rate limited suppressed=N`.
 - OSPFv3 (#957): same table hygiene, also on point-to-point-multipoint eviction; see [OSPFv3 internals](ospfv3.md).
 - Same in `nos-ospfv3d`, except the source check is "must be link-local" (RFC 5340 §4.2.2) and applies to every packet type.
-- Tests: `link::tests::{handle_hello_caps_neighbors_but_keeps_refreshing_known_ones,source_on_link_exempts_p2p_and_virtual_links_only}` (v3: the first only), `ratelimit::tests`. No new e2e phase (drops only); `ospf-suite` and `ospfv3` cover the exemptions.
+- Tests: `link::tests::{handle_hello_caps_neighbors_but_keeps_refreshing_known_ones,source_on_link_exempts_p2p_and_virtual_links_only}` (v3: the first only), `ratelimit::tests`. No new e2e phase (drops only); the `ospf-*` shards and `ospfv3` cover the exemptions.
 
 ### Link state from `nos-interfaced` (#277)
 
