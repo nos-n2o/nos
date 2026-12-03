@@ -33,15 +33,16 @@ pub fn allowed(role: Role, request: &AclRequest) -> bool {
             matches!(role, Role::User | Role::Restd)
         }
         AclRequest::ShowFlowspec => matches!(role, Role::User | Role::Restd | Role::Bgpd),
-        AclRequest::PushFlowspec(_) => role == Role::Bgpd,
+        AclRequest::PushFlowspec(_) | AclRequest::ChangeFlowspec(_) => role == Role::Bgpd,
     }
 }
 
 /// Runs `request` under the engine lock (counters are a blocking netlink
-/// dump, a push a blocking install).
-fn answer<D: Driver>(engine: &Shared<D>, request: AclRequest) -> AclEvent {
+/// dump, a push a blocking install). `None`: a flowspec change that cannot
+/// apply; the caller closes the connection, so `nos-bgpd` pushes whole sets.
+fn answer<D: Driver>(engine: &Shared<D>, request: AclRequest) -> Option<AclEvent> {
     let mut engine = engine.lock().unwrap();
-    match request {
+    Some(match request {
         AclRequest::Show { name } => {
             trace!(?name, "serving acl query");
             AclEvent::Acls(engine.show(name.as_deref()))
@@ -55,7 +56,16 @@ fn answer<D: Driver>(engine: &Shared<D>, request: AclRequest) -> AclEvent {
             engine.push_flowspec(set);
             AclEvent::Ack
         }
-    }
+        AclRequest::ChangeFlowspec(c) => {
+            let (instance, table) = (c.instance.clone(), c.table.clone());
+            if let Err(reason) = engine.change_flowspec(c) {
+                let table = table.as_ref().map(tracing::field::display);
+                warn!(instance = %instance, table, reason = %reason, "flowspec change refused, closing the connection");
+                return None;
+            }
+            AclEvent::Ack
+        }
+    })
 }
 
 async fn accept_loop<D: Driver>(listener: Listener, engine: Shared<D>) {
@@ -90,7 +100,8 @@ async fn handle_connection<D: Driver>(stream: Stream, role: Role, peer: &str, en
             break;
         }
         let engine = engine.clone();
-        let Ok(event) = tokio::task::spawn_blocking(move || answer(&engine, request)).await else {
+        let Ok(Some(event)) = tokio::task::spawn_blocking(move || answer(&engine, request)).await
+        else {
             break;
         };
         if writer.send(event).await.is_err() {
@@ -139,7 +150,16 @@ mod tests {
                 "{role:?}"
             );
             assert_eq!(allowed(role, &push()), role == Role::Bgpd, "{role:?}");
+            assert_eq!(allowed(role, &change()), role == Role::Bgpd, "{role:?}");
         }
+    }
+
+    fn change() -> AclRequest {
+        AclRequest::ChangeFlowspec(nos_proto::FlowspecChanges {
+            instance: "b1".into(),
+            table: None,
+            changes: vec![],
+        })
     }
 
     /// `nos-bgpd` pushes and gets an ack; a person reads the rules back.
@@ -183,6 +203,17 @@ mod tests {
         assert_eq!((rows.len(), rows[0].flow.as_str()), (1, "f"));
         // A person may not push.
         assert!(ask(Role::User, push()).await.is_none());
+        // A change to a known set is acked; to an unknown one it closes
+        // the connection with no reply.
+        let ack = ask(Role::Bgpd, change()).await;
+        assert!(matches!(ack, Some(AclEvent::Ack)), "{ack:?}");
+        let AclRequest::ChangeFlowspec(mut unknown) = change() else {
+            unreachable!()
+        };
+        unknown.instance = "b2".into();
+        assert!(ask(Role::Bgpd, AclRequest::ChangeFlowspec(unknown))
+            .await
+            .is_none());
     }
 
     /// A refused role has the connection closed with no frame; an allowed

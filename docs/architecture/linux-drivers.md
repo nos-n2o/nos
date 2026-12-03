@@ -135,6 +135,7 @@ Several daemons put filters on the same device's `clsact` qdisc, all through the
 ```
 
 - Production pushes come from `nos-bgpd` as `AclRequest::PushFlowspec` (`Role::Bgpd` only, #562) with `devices` empty: `nos-acld` adds, per (instance, table), the devices of its own plan (`plan::flowspec_devices`: every `flowspec` interface, subinterface or port aggregate whose routing table that instance owns for `table: None`, or the VRF `t` whose `vpn.bgp-instance` is that instance for `Some(t)`; an aggregate resolved through its bond like an ACL). `nos-bgpd` sends the own-table set plus one set per VRF, holding the VPN flowspec rules valid in it (one copy per flow, the lowest RD's, #1086); a VRF that loses its `vpn` is pushed empty once. A config change re-attaches; a rule no device holds shows `unsupported: not attached`.
+- Changes to a set already pushed whole come as `AclRequest::ChangeFlowspec` (`Role::Bgpd` only, #1902): an ordered list of `Put { rule, before }` (`before` = the key of the rule it goes before, `None` = last; the sender keeps RFC 8955 section 5.1 order) and `Remove(key)`, applied all or none on a copy, then one pass; `devices` stay. An unknown set, `before` rule or removed rule changes nothing, logs `flowspec change refused, closing the connection`, and the connection closes with no reply, so `nos-bgpd` pushes full sets again.
 
 ## Bridge MDB (`nos-mdb`)
 

@@ -628,3 +628,26 @@ fn reevaluation_readmits_a_rejected_rule_and_never_rewrites_twice() {
     feed(&mut rib, SRC, false, "2.2.2.1", &u);
     assert_eq!(rib.retained_count(src), before - 1);
 }
+
+/// #1892: the push mirror of the instance's own table follows the
+/// snapshot; deferring records nothing.
+#[test]
+fn the_flow_mirror_follows_the_own_snapshot() {
+    let (mut rib, _rx) = setup();
+    let mut m = crate::acl_push_client::Mirror::new();
+    flow_check(&mut rib, &mut m, "empty");
+    valid_flow_from_src(&mut rib);
+    flow_check(&mut rib, &mut m, "learn");
+    assert_eq!(m[&None].len(), 1);
+    // A second copy that does not win changes nothing for nos-acld.
+    feed(
+        &mut rib,
+        I1,
+        true,
+        "2.2.2.6",
+        &flow_update(vec![], None, Some(50)),
+    );
+    flow_check(&mut rib, &mut m, "copy");
+    rib.peer_disconnected(addr(SRC), Disconnect::Hard);
+    flow_check(&mut rib, &mut m, "peer down");
+}

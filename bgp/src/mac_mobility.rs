@@ -234,9 +234,18 @@ impl MacMobility {
     /// clear-and-investigate; this is a time-boxed auto-recovery instead —
     /// upgrade path is a `clear mac-mobility` operator command if silent
     /// auto-recovery ever proves too permissive.
-    pub fn tick(&mut self, now: Instant) {
-        self.entries
-            .retain(|_, state| now.saturating_duration_since(state.last_seen) < EXPIRE);
+    ///
+    /// Returns the forgotten `(VNI, tag, MAC)`s: no copy of them is held any
+    /// more, so the push feeds must resend them (#1892).
+    pub fn tick(&mut self, now: Instant) -> Vec<(u32, u32, [u8; 6])> {
+        let mut forgotten = Vec::new();
+        self.entries.retain(|key, state| {
+            let keep = now.saturating_duration_since(state.last_seen) < EXPIRE;
+            if !keep {
+                forgotten.push(*key);
+            }
+            keep
+        });
         for state in self.entries.values_mut() {
             state
                 .moves
@@ -245,6 +254,7 @@ impl MacMobility {
                 state.frozen = false;
             }
         }
+        forgotten
     }
 }
 
@@ -443,7 +453,16 @@ mod tests {
         // a withdrawn route. A later local re-learn still outranks it.
         assert_eq!(m.local_seq(100, 0, [1; 6], ip("10.0.0.1"), Z), 6);
         // Only a long silence (EXPIRE) forgets it, resetting to 0.
-        m.tick(t0 + EXPIRE + Duration::from_secs(1));
+        assert_eq!(
+            m.tick(t0 + Duration::from_secs(EXPIRE.as_secs() - 1)),
+            vec![],
+            "not yet"
+        );
+        assert_eq!(
+            m.tick(t0 + EXPIRE + Duration::from_secs(1)),
+            vec![(100, 0, [1; 6])],
+            "the forgotten key is reported (#1892)"
+        );
         assert_eq!(m.local_seq(100, 0, [1; 6], ip("10.0.0.1"), Z), 0);
         assert_eq!(m.winner(100, 0, [1; 6]), None);
     }

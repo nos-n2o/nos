@@ -216,6 +216,55 @@ pub struct FlowRule {
     pub actions: Vec<FlowRuleAction>,
 }
 
+impl FlowRule {
+    /// The rule's identity in a set: its family and components.
+    #[must_use]
+    pub fn key(&self) -> FlowKey {
+        FlowKey {
+            ipv6: self.ipv6,
+            components: self.components.clone(),
+        }
+    }
+}
+
+/// A flow rule's identity: unique in a set, because the components mirror
+/// every operator field of the decoded NLRI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlowKey {
+    /// IPv6 flow (AFI 2), else IPv4.
+    pub ipv6: bool,
+    /// Components in increasing type order.
+    pub components: Vec<FlowComponent>,
+}
+
+/// One change to a pushed set of flow rules.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum FlowChange {
+    /// Drops any rule with the same key, then inserts `rule` right before
+    /// the rule whose key is `before` (`None` = last). RFC 8955 section 5.1
+    /// order does not depend on arrival order, so the sender names it.
+    Put {
+        /// The new or changed rule.
+        rule: FlowRule,
+        /// The rule it goes before; `None` appends.
+        before: Option<FlowKey>,
+    },
+    /// Drops the rule with this key.
+    Remove(FlowKey),
+}
+
+/// Ordered changes to one (instance, table) set already pushed whole;
+/// `devices` stay as that push set them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FlowspecChanges {
+    /// The pushing BGP instance.
+    pub instance: String,
+    /// The VRF; `None` = the instance's own table.
+    pub table: Option<String>,
+    /// Applied in order, all or none.
+    pub changes: Vec<FlowChange>,
+}
+
 /// One BGP instance's flow rules and the devices they filter (ingress), as
 /// a snapshot: it replaces that instance's previous one, empty clears it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -286,6 +335,11 @@ pub enum AclRequest {
         /// Restrict to this ACL.
         name: Option<String>,
     },
+    /// From `nos-bgpd`: changes to a set it pushed whole, answered by
+    /// `AclEvent::Ack`. A change that cannot apply (unknown set, `before`
+    /// or removed rule) changes nothing and closes the connection, so the
+    /// sender pushes its full sets again.
+    ChangeFlowspec(FlowspecChanges),
 }
 
 /// Messages sent from `nos-acld` to a query client.
@@ -399,5 +453,33 @@ mod tests {
             "rate 5 packets/s"
         );
         assert_eq!(FlowRuleAction::Dscp(46).to_string(), "dscp 46");
+    }
+
+    #[test]
+    fn change_flowspec_round_trips_and_is_the_last_variant() {
+        let rule = FlowRule {
+            flow: "f".into(),
+            ipv6: true,
+            components: vec![FlowComponent::Protocol(vec![])],
+            actions: vec![FlowRuleAction::Dscp(1)],
+        };
+        let c = FlowspecChanges {
+            instance: "b1".into(),
+            table: Some("red".into()),
+            changes: vec![
+                FlowChange::Put {
+                    rule: rule.clone(),
+                    before: Some(rule.key()),
+                },
+                FlowChange::Remove(rule.key()),
+            ],
+        };
+        let bytes = postcard::to_allocvec(&AclRequest::ChangeFlowspec(c.clone())).unwrap();
+        // Index 4: appended after `ClearCounters`.
+        assert_eq!(bytes[0], 4);
+        let AclRequest::ChangeFlowspec(back) = postcard::from_bytes(&bytes).unwrap() else {
+            panic!()
+        };
+        assert_eq!(back, c);
     }
 }

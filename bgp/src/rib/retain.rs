@@ -12,7 +12,7 @@ use super::adj_in::{
     PeerTable,
 };
 use super::flowspec_out::import_flow;
-use super::vpn_out::{copies, get_copy, insert_copy, remove_copy, vpn_family, VpnTable};
+use super::vpn_out::{copies, get_copy, vpn_family, VpnTable};
 use super::{
     apply_policy, family_index, info, ov_state, warn, Arc, BgpRib, CompiledPolicy, EvpnNlri,
     EvpnRoute, FlowspecKey, FlowspecRoute, HashMap, HashSet, IpAddr, IpNet, PolicyPeer, RibRoute,
@@ -569,7 +569,7 @@ impl BgpRib {
         let nlri = &route.nlri;
         let bmp = super::bmp_tap::tap(self.bmp.as_ref());
         if rejected {
-            self.evpn_adj_rib_in.entry(peer).or_default().remove(k);
+            self.evpn_adj_rib_in.remove(peer, k);
             if let Some(h) = bmp {
                 h.evpn_post(peer, k, None);
             }
@@ -587,10 +587,7 @@ impl BgpRib {
                 h.evpn_post(peer, k, Some(&route));
             }
             info!(peer = %peer, route_type = nlri.route_type(), route = %nlri, next_hop = %route.next_hop, local_pref = route.local_pref, communities = %format_args!("[{}]", nos_proto::bgp::fmt_communities(&route.communities)), "evpn route learned");
-            self.evpn_adj_rib_in
-                .entry(peer)
-                .or_default()
-                .insert(k.clone(), route);
+            self.evpn_adj_rib_in.insert(peer, k.clone(), route);
         }
     }
 
@@ -724,9 +721,14 @@ impl BgpRib {
         );
         let accepted = result.is_some();
         let bmp = super::bmp_tap::tap(self.bmp.as_ref());
-        let table = self.vpn_adj_rib_in.entry(peer).or_default();
+        let held = |rib: &Self| {
+            rib.vpn_adj_rib_in
+                .get(&peer)
+                .and_then(|t| get_copy(t, c))
+                .cloned()
+        };
         let changed = if let Some(mut route) = result {
-            if let Some(old) = get_copy(table, c)
+            if let Some(old) = held(self)
                 && old.labels == raw.labels
                 && (RibRoute {
                     received_at: old.route.received_at,
@@ -739,7 +741,7 @@ impl BgpRib {
                 labels: raw.labels,
                 route,
             };
-            let changed = get_copy(table, c) != Some(&new);
+            let changed = held(self).as_ref() != Some(&new);
             if changed {
                 if c.1 == 0 {
                     info!(peer = %peer, family = %vpn_family(k.1), rd = %format_rd(&k.0), prefix = %k.1, "vpn route learned");
@@ -749,11 +751,11 @@ impl BgpRib {
                 if let Some(h) = bmp {
                     h.vpn_post(peer, c, Some(&new));
                 }
-                insert_copy(table, *c, new);
+                self.vpn_adj_rib_in.insert(peer, *c, new);
             }
             changed
         } else {
-            let removed = remove_copy(table, c).is_some();
+            let removed = self.vpn_adj_rib_in.remove(peer, c).is_some();
             if removed {
                 warn!(peer = %peer, family = %vpn_family(k.1), rd = %format_rd(&k.0), prefix = %k.1, "vpn route rejected by import policy");
                 if let Some(h) = bmp {

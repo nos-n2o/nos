@@ -389,6 +389,9 @@ impl BgpRib {
         let Some((vni, tag, mac, esi)) = super::evpn_mac_key(&nlri_of(&r)) else {
             return (r, true);
         };
+        // A local claim can change which received copy holds the MAC (#1892).
+        self.evpn_adj_rib_in
+            .mark(super::EvpnGroup::Mac { tag, mac });
         let seq = self.mac_mobility.local_seq(vni, tag, mac, r.next_hop, esi);
         r.ext_communities
             .retain(|c| nos_proto::evpn_id::parse_mac_mobility(*c).is_none());
@@ -531,9 +534,53 @@ impl BgpRib {
     /// those, the highest `LOCAL_PREF` wins before the lowest VTEP, and a Type-5
     /// below its `(prefix, label)` group's best `LOCAL_PREF` is withheld.
     ///
-    /// Type-5 (`EvpnKey::IpPrefix`) routes are in it too; `fdb_push_snapshot`
-    /// and `rib_evpn_push_snapshot` split it per consumer.
+    /// Type-5 (`EvpnKey::IpPrefix`) routes are in it too; `feeds` splits it
+    /// per consumer. The test reference of `evpn_feed_drain`: it is
+    /// `evpn_select` over every group.
     pub fn evpn_push_snapshot(&self) -> HashMap<EvpnKey, WireRoute> {
+        self.evpn_adj_rib_in
+            .groups()
+            .flat_map(|g| self.evpn_select(g))
+            .collect()
+    }
+
+    /// What `fdb_push_client`'s feed (`to_tables`: `Feed::Tables`) must
+    /// resend: its targets and, per changed group, the routes it now gives
+    /// (`Drained::all`: every group, so a mirrored group absent here is
+    /// gone). `None` without a consumer (no target, or deferring): change
+    /// tracking goes off and the caller clears its mirror. Run through
+    /// `RibGuard::quiet`.
+    pub fn evpn_feed_drain(&mut self, to_tables: bool) -> Option<(Vec<String>, EvpnDrained)> {
+        let targets = if to_tables {
+            &self.evpn_tables
+        } else {
+            &self.fdb_domains
+        };
+        let consumer = !self.deferring() && !targets.is_empty();
+        let targets = targets.clone();
+        let changes = self.evpn_adj_rib_in.changes_mut(to_tables);
+        changes.set_on(consumer);
+        let (all, groups): (bool, Vec<super::EvpnGroup>) = match changes.drain() {
+            super::Changes::Off => return None,
+            super::Changes::All => (true, self.evpn_adj_rib_in.groups().cloned().collect()),
+            super::Changes::Keys(keys) => (false, keys.into_iter().collect()),
+        };
+        let entries = groups
+            .into_iter()
+            .map(|g| {
+                let mut routes = self.evpn_select(&g);
+                routes.retain(|_, r| feeds(r, to_tables));
+                (g, routes)
+            })
+            .collect();
+        Some((targets, super::changes::Drained { all, entries }))
+    }
+
+    /// The routes one selection group gives (`evpn_in`): RFC 7432 §15
+    /// holders and RFC 8326 ranks as described on `evpn_push_snapshot`;
+    /// where two copies give one output key, the lowest peer's wins.
+    fn evpn_select(&self, group: &super::EvpnGroup) -> HashMap<EvpnKey, WireRoute> {
+        let members = self.evpn_adj_rib_in.members(group);
         let held = |nlri: &EvpnNlri, next_hop: IpAddr| {
             super::evpn_mac_key(nlri).map(|(vni, tag, mac, esi)| {
                 (
@@ -552,7 +599,7 @@ impl BgpRib {
         // Type-5 has no mobility: a copy below the best LOCAL_PREF for its
         // (prefix, label) is withheld, a lone copy stays.
         let mut best_t5: HashMap<(IpNet, u32), u32> = HashMap::new();
-        for route in self.evpn_adj_rib_in.values().flat_map(HashMap::values) {
+        for &(_, route) in &members {
             let nlri = &route.nlri;
             if let Some((key, true)) = held(nlri, route.next_hop) {
                 let rank = (Reverse(route.local_pref), route.next_hop);
@@ -565,7 +612,7 @@ impl BgpRib {
             }
         }
         let mut out = HashMap::new();
-        for route in self.evpn_adj_rib_in.values().flat_map(HashMap::values) {
+        for &(_, route) in &members {
             let nlri = &route.nlri;
             if let Some((key, _)) = held(nlri, route.next_hop)
                 && chosen.get(&key).map(|c| c.1) != Some(route.next_hop)
@@ -681,23 +728,24 @@ impl BgpRib {
                 (EvpnNlri::InclusiveMulticast { .. }, Some(p)) if p.vni != 0 => Some(p.tunnel_ip),
                 _ => None,
             };
-            out.insert(
-                key.clone(),
-                WireRoute {
-                    key,
-                    vni,
-                    next_hop: route.next_hop,
-                    ext_communities: route.extended_communities.clone(),
-                    esi,
-                    l3_vni,
-                    mcast,
-                    flood_vtep,
-                },
-            );
+            // `members` is lowest peer first: the first copy of a key wins.
+            out.entry(key.clone()).or_insert(WireRoute {
+                key,
+                vni,
+                next_hop: route.next_hop,
+                ext_communities: route.extended_communities.clone(),
+                esi,
+                l3_vni,
+                mcast,
+                flood_vtep,
+            });
         }
         out
     }
 }
+
+/// One EVPN feed's drain: per changed group, the routes it gives now.
+pub type EvpnDrained = super::changes::Drained<super::EvpnGroup, HashMap<EvpnKey, WireRoute>>;
 
 #[cfg(test)]
 mod tests {

@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use nos_proto::{FlowRule, FlowspecRuleStatus, FlowspecSet};
+use nos_proto::{FlowChange, FlowKey, FlowRule, FlowspecChanges, FlowspecRuleStatus, FlowspecSet};
 use tracing::{error, info, warn};
 
 use super::{resolve, Engine};
@@ -85,13 +85,64 @@ impl<D: Driver> Engine<D> {
             devices,
             rules,
         } = set;
-        let owner: Key = (instance, table);
+        let lowered = rules.iter().map(|r| lower(r).map(Arc::new)).collect();
+        self.store_flowspec((instance, table), devices, rules, lowered);
+    }
+
+    /// Applies `nos-bgpd`'s changes to a set it pushed whole: all or none.
+    /// An unknown set, `before` rule or removed rule changes nothing.
+    pub fn change_flowspec(&mut self, c: FlowspecChanges) -> Result<(), String> {
+        let owner: Key = (c.instance, c.table);
+        let Some(set) = self.fs.sets.get(&owner) else {
+            return Err("unknown set".into());
+        };
+        let is = |r: &FlowRule, k: &FlowKey| r.ipv6 == k.ipv6 && r.components == k.components;
+        // ponytail: O(rules) per change (position scans); index by key if
+        // sets reach thousands of rules (the band holds RULE_CAP).
+        let mut rules: Vec<_> = set.rules.iter().cloned().zip(set.lowered.clone()).collect();
+        for change in c.changes {
+            match change {
+                FlowChange::Put { rule, before } => {
+                    rules.retain(|(r, _)| !is(r, &rule.key()));
+                    let at = match &before {
+                        None => rules.len(),
+                        Some(b) => rules
+                            .iter()
+                            .position(|(r, _)| is(r, b))
+                            .ok_or("unknown before rule")?,
+                    };
+                    let l = lower(&rule).map(Arc::new);
+                    rules.insert(at, (rule, l));
+                }
+                FlowChange::Remove(key) => {
+                    let at = rules
+                        .iter()
+                        .position(|(r, _)| is(r, &key))
+                        .ok_or("unknown removed rule")?;
+                    drop(rules.remove(at));
+                }
+            }
+        }
+        let devices = set.devices.clone();
+        let (rules, lowered) = rules.into_iter().unzip();
+        self.store_flowspec(owner, devices, rules, lowered);
+        Ok(())
+    }
+
+    /// Stores `owner`'s new rules (none and no devices removes the set),
+    /// logs them and applies.
+    fn store_flowspec(
+        &mut self,
+        owner: Key,
+        devices: Vec<String>,
+        rules: Vec<FlowRule>,
+        lowered: Vec<Result<Arc<Lowered>, String>>,
+    ) {
         let flows: BTreeSet<&str> = rules.iter().map(|r| r.flow.as_str()).collect();
         // A rule logs once while it stays in its instance's snapshots.
         self.fs
             .logged
             .retain(|(o, f, _)| *o != owner || flows.contains(f.as_str()));
-        let lowered: Vec<_> = rules.iter().map(|r| lower(r).map(Arc::new)).collect();
         for (r, l) in rules.iter().zip(&lowered) {
             if let Err(why) = l {
                 self.fs.log_unsupported(&owner, &r.flow, why);

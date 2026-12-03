@@ -502,6 +502,12 @@ impl SessionManager {
         }
     }
 
+    /// The shared RIB, for the push clients' tests.
+    #[cfg(test)]
+    pub(crate) fn rib(&self) -> &SharedRib {
+        &self.bgp_rib
+    }
+
     pub fn bfd_targets(&self) -> watch::Receiver<crate::bfd_client::Target> {
         self.bfd_targets.subscribe()
     }
@@ -768,30 +774,17 @@ impl SessionManager {
         self.bgp_rib.lock().await.vpn_local_len()
     }
 
-    /// The consumers `fdb_push_client` feeds and what to feed them: every
-    /// received Type-5 route to the IP-VRF routing tables (`to_tables`), every
-    /// other received EVPN route to the broadcast domains, and a symmetric IRB
-    /// MAC+IP to both (`rib::evpn_feeds`) — so `nos-fdbd` never sees a Type-5.
-    pub async fn evpn_feed_snapshot(
+    /// The consumers `fdb_push_client` feeds and what changed for them since
+    /// its last drain (`BgpRib::evpn_feed_drain`): every received Type-5
+    /// route to the IP-VRF routing tables (`to_tables`), every other received
+    /// EVPN route to the broadcast domains, and a symmetric IRB MAC+IP to both
+    /// (`rib::evpn_feeds`), so `nos-fdbd` never sees a Type-5. `None` while
+    /// deferring (the consumers keep what they hold) or with no consumer.
+    pub async fn evpn_feed_drain(
         &self,
         to_tables: bool,
-    ) -> (
-        Vec<String>,
-        HashMap<nos_proto::EvpnKey, nos_proto::EvpnRoute>,
-    ) {
-        let rib = self.bgp_rib.lock().await;
-        // Deferring (graceful restart): the consumers keep what they hold.
-        if rib.deferring() {
-            return (Vec::new(), HashMap::new());
-        }
-        let targets = if to_tables {
-            rib.evpn_tables()
-        } else {
-            rib.fdb_domains()
-        };
-        let mut routes = rib.evpn_push_snapshot();
-        routes.retain(|_, r| crate::rib::evpn_feeds(r, to_tables));
-        (targets.to_vec(), routes)
+    ) -> Option<(Vec<String>, crate::rib::EvpnDrained)> {
+        self.bgp_rib.lock().await.quiet().evpn_feed_drain(to_tables)
     }
 
     /// Decays flap-damping penalties and re-decides any released prefixes,
@@ -876,14 +869,10 @@ impl SessionManager {
         }
     }
 
-    /// `BgpRib::vpn_soo_skipped`, for `vpn_push_client`'s log line.
-    pub async fn vpn_soo_skipped(&self) -> std::collections::HashSet<crate::rib::SooSkip> {
-        self.bgp_rib.lock().await.vpn_soo_skipped()
-    }
-
-    /// `BgpRib::vpn_import_snapshot`, for `vpn_push_client`.
-    pub async fn vpn_import_snapshot(&self) -> (Option<String>, Option<crate::rib::VpnImports>) {
-        self.bgp_rib.lock().await.vpn_import_snapshot()
+    /// `BgpRib::vpn_import_drain`, for `vpn_push_client`, drained without
+    /// waking the push tasks.
+    pub async fn vpn_import_drain(&self) -> Option<crate::rib::VpnImportDrain> {
+        self.bgp_rib.lock().await.quiet().vpn_import_drain()
     }
 
     /// `BgpInstance.aggregates` (RFC 4271 §9.2.2.2).
@@ -908,6 +897,12 @@ impl SessionManager {
         self.bgp_rib.lock().await.flowspec_push_snapshot()
     }
 
+    /// `BgpRib::flowspec_drain`, for `acl_push_client`, drained without
+    /// waking the push tasks.
+    pub async fn flowspec_drain(&self) -> Option<crate::rib::FlowDrain> {
+        self.bgp_rib.lock().await.quiet().flowspec_drain()
+    }
+
     /// The VPN flowspec rules valid in each VRF of this instance (#1083).
     pub async fn vpn_flowspec_push_snapshot(
         &self,
@@ -916,9 +911,28 @@ impl SessionManager {
     }
 
     /// This instance's owning routing table name and current best-path
-    /// snapshot, for `rib_push_client`.
+    /// snapshot (`None` table while deferring): the test reference of what
+    /// `rib_push_client` holds.
     pub async fn bgp_push_snapshot(&self) -> (Option<String>, HashMap<IpNet, crate::rib::Hops>) {
         self.bgp_rib.lock().await.push_snapshot()
+    }
+
+    /// The owning routing table, `None` while deferring (`igp_client`):
+    /// `bgp_push_snapshot`'s table without its copy of every route.
+    pub async fn push_table(&self) -> Option<String> {
+        let rib = self.bgp_rib.lock().await;
+        if rib.deferring() {
+            return None;
+        }
+        rib.routing_table().map(str::to_string)
+    }
+
+    /// What `rib_push_client` must resend (`BgpRib::unicast_drain`), drained
+    /// without waking the push tasks.
+    pub async fn bgp_push_drain(
+        &self,
+    ) -> Result<(String, crate::rib::UnicastDrained), Option<String>> {
+        self.bgp_rib.lock().await.quiet().unicast_drain()
     }
 
     /// Delivers an operator-triggered `FsmCommand` to `peer`'s live session,

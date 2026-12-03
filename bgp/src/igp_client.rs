@@ -36,7 +36,7 @@ pub fn spawn(
 /// A failed poll (no table yet, ribd not up) keeps the last table: dropping
 /// it would flip every decision on a transient error.
 async fn poll_once(watchdog_socket: &std::path::Path, sessions: &SessionManager) {
-    let (Some(table), _) = sessions.bgp_push_snapshot().await else {
+    let Some(table) = sessions.push_table().await else {
         return;
     };
     let Some(socket) = resolve_once(watchdog_socket, &ServiceRef::RibTable(table)).await else {

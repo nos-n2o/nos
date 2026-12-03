@@ -57,7 +57,8 @@ pub use version::VersionInfo;
 
 pub use acl::{
     AclAttachment, AclDirection, AclEvent, AclRequest, AclRuleStatus, AclStatus, FlowBitOp,
-    FlowComponent, FlowNumOp, FlowRule, FlowRuleAction, FlowspecRuleStatus, FlowspecSet,
+    FlowChange, FlowComponent, FlowKey, FlowNumOp, FlowRule, FlowRuleAction, FlowspecChanges,
+    FlowspecRuleStatus, FlowspecSet,
 };
 pub use bfd::{
     BfdDiag, BfdEvent, BfdRequest, BfdSessionKind, BfdSessionView, BfdState, ReflectorDiscards,

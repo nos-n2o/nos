@@ -861,6 +861,22 @@ pub async fn bgp_push_chunked(w: &mut World) -> anyhow::Result<()> {
     b.assert_quiet("removed route", removed_b, 3).await?;
     wait_bgp_count(b, 30, |n| n > CHUNKED_ROUTES).await?;
 
+    // #1900: a restarted `nos-ribd` gets the whole set again as one chunked
+    // `Full`, built from `nos-bgpd`'s mirror. The startup hold (#1894) keeps
+    // every route until all sources re-pushed, so only "released, then
+    // nothing removed" proves the `Full` was complete.
+    log("router-b's nos-ribd restarts: nos-bgpd resends the chunked Full");
+    let released = "startup hold released table=rt1 reason=\"all sources re-pushed\"";
+    let (asm_b, rel_b) = (b.count_fresh(assembled).await, b.count(released));
+    w.dock
+        .kill_process_matching("router-b", "nos-ribd", "--table rt1 ")
+        .await?;
+    b.wait_new(assembled, asm_b, 120).await?;
+    b.wait_new(released, rel_b, 120).await?;
+    let removed_b = b.count_fresh("removed route").await;
+    b.assert_quiet("removed route", removed_b, 5).await?;
+    wait_bgp_count(b, 30, |n| n > CHUNKED_ROUTES).await?;
+
     log("router-a stops redistributing the extra statics");
     a.provision(&chunked_routes("--remove-static-route"))
         .await?;
@@ -5092,6 +5108,49 @@ pub async fn flowspec_vpn(w: &mut World) -> anyhow::Result<()> {
     a.assert_quiet("flowspec applied interface=eth0 ", own_table, 2)
         .await?;
 
+    // #1902: a /32 rule sorts ahead of the /24 one (RFC 8955 section 5.1);
+    // nos-bgpd sends the VRF set a change list naming the rule it goes
+    // before, then the action change, then the removal.
+    log("a VRF rule ahead of the first: inserted in order, changed, withdrawn");
+    let ahead = |verb: &'static str, rate: &'static str| {
+        let mut v = vec![
+            "global",
+            "rib",
+            verb,
+            "-a",
+            "ipv4-l3vpn-flowspec",
+            "rd",
+            "65001:1",
+            "rt",
+            "65000:1",
+            "match",
+            "destination",
+            "10.10.0.5/32",
+            "protocol",
+            "tcp",
+            "destination-port",
+            "==27",
+        ];
+        if verb == "add" {
+            v.extend(["then", "rate-limit", rate]);
+        }
+        v.into_iter().map(str::to_string).collect::<Vec<_>>()
+    };
+    gobgp_owned(w, ahead("add", "2000")).await?;
+    super::acl::fsd_order(a, "rate 2000 bytes/s", "rate 0 bytes/s").await?;
+    gobgp_owned(w, ahead("add", "3000")).await?;
+    super::acl::fsd_order(a, "rate 3000 bytes/s", "rate 0 bytes/s").await?;
+    gobgp_owned(w, ahead("del", "")).await?;
+    super::acl::fsd_rows_until(a, "the VRF rule withdrawn", |rows| {
+        !rows
+            .iter()
+            .any(|r| super::acl::fsd_has(r, "rate 3000 bytes/s"))
+            && rows
+                .iter()
+                .any(|r| super::acl::fsd_has(r, "rate 0 bytes/s"))
+    })
+    .await?;
+
     let show = |q: &str| {
         let path = format!("/v1/bgp/flowspec{q}");
         async move { a.rest_expect(Method::GET, &path, None, 200).await }
@@ -6548,6 +6607,32 @@ pub async fn vpn_dataplane(w: &mut World) -> anyhow::Result<()> {
         bail!("{CE_HOST} reached {IP_B} through {VPN_TABLE}: {out}");
     }
     host_sh(w, CE_HOST, &format!("ip route del {IP_B}/32")).await?;
+
+    // #1901: a restarted VRF `nos-ribd` gets the import again as a `Full`
+    // built from `nos-bgpd`'s mirror; the startup hold (#1894) keeps every
+    // route until all sources re-pushed, so "released, then nothing removed"
+    // proves the `Full` was complete.
+    log("router-a's VRF nos-ribd restarts: nos-bgpd resends the VPN import");
+    let sent = format!("sent initial vpn snapshot to nos-ribd table={VPN_TABLE}");
+    let released =
+        format!("startup hold released table={VPN_TABLE} reason=\"all sources re-pushed\"");
+    let labelled_gone =
+        format!("removed labelled route prefix={L3_SUBNET_B} labels=\\[\\[{VPN_LABEL}\\]\\]");
+    let withdrawn = format!("vpn route withdrawn peer={IP_A}");
+    let (sent_a, rel_a, gone_a, wd_b) = (
+        a.count_fresh(&sent).await,
+        a.count(&released),
+        a.count(&labelled_gone),
+        b.count_fresh(&withdrawn).await,
+    );
+    w.dock
+        .kill_process_matching("router-a", "nos-ribd", &format!("--table {VPN_TABLE} "))
+        .await?;
+    a.wait_new(&sent, sent_a, 60).await?;
+    a.wait_new(&released, rel_a, 120).await?;
+    a.assert_quiet(&labelled_gone, gone_a, 5).await?;
+    ping_until(w, CE_HOST, L3_HOST_IP_B.s(), 30).await?;
+    b.assert_quiet(&withdrawn, wd_b, 1).await?;
 
     log("router-b's label changes to 2000: both PEs re-program it");
     let new_label = 2000;
@@ -10933,7 +11018,10 @@ fn chunked_prefix(t: usize, i: u32) -> nos_proto::IpNet {
 /// Polls `GET /v1/bgp/summary` until some peer's accepted EVPN prefixes
 /// (`accepted_prefixes.evpn`) reach `want`.
 async fn wait_evpn_accepted(r: &Router, want: usize, secs: u64) -> anyhow::Result<()> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(secs);
+    let start = tokio::time::Instant::now();
+    let deadline = start + Duration::from_secs(secs);
+    // #1892: the accepted count every 30 s shows the rate of a slow burst.
+    let mut next_log = start + Duration::from_secs(30);
     loop {
         let body = r
             .rest_expect(Method::GET, "/v1/bgp/summary", None, 200)
@@ -10956,8 +11044,17 @@ async fn wait_evpn_accepted(r: &Router, want: usize, secs: u64) -> anyhow::Resul
         if usize::try_from(best)? >= want {
             return Ok(());
         }
-        if tokio::time::Instant::now() >= deadline {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
             bail!("{}: only {best} of {want} evpn prefixes accepted", r.name());
+        }
+        if now >= next_log {
+            log(format!(
+                "{}: {best} of {want} evpn prefixes accepted after {}s",
+                r.name(),
+                (now - start).as_secs()
+            ));
+            next_log += Duration::from_secs(30);
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
@@ -10998,13 +11095,14 @@ fn chunked_table_flags(id: Id, table: &str, vni: u32) -> Vec<String> {
 /// direction (#725): router-b's tenant routes carry `CHUNKED_EXTRA_RTS` more
 /// RTs, so a restart of its `nos-ribd` sends a chunked
 /// `RedistributeEvpnPrefixes` `Full`, which router-b's bgpd assembles with
-/// nothing withdrawn on router-a. Both routers run under `CHUNKED_MEMORY` and
-/// are removed at the end.
+/// nothing withdrawn on router-a. Before that, a second burst (#1892):
+/// router-b clears its session once more, so router-a removes the routes and
+/// re-learns all 75 000 with its six tables as consumers (600 s, time
+/// logged). Both routers run under `CHUNKED_MEMORY` and are removed at the
+/// end.
 ///
-/// Why the order: the same routes arriving as individual `Add`s are applied
-/// one by one, each rebuilding and reconciling the whole table
-/// (`apply_evpn_route_update`), which is quadratic and takes hours; that
-/// path is out of scope here (own issue) and this phase must not depend on it.
+/// Since #763 `nos-ribd` applies an EVPN `Add`/`Remove` per prefix, so the
+/// second burst reaches the tables as individual changes.
 pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
     let base = |id: Id| {
         let mut f = id.base_flags();
@@ -11220,6 +11318,54 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
         );
     }
 
+    // The second burst (#1892): the same 75 000 routes again, now with six
+    // consumers on router-a. Before #1892 each push task copied the whole
+    // EVPN set per RIB change, so the receive path slowed to about one
+    // UPDATE per copy.
+    log("router-b clears its session again: router-a re-learns with six consumers");
+    let removed_out = stdout_count(w, a.name(), "removed route").await?;
+    let est_base = b.count(established);
+    let second = std::time::Instant::now();
+    b.rest_expect(
+        Method::POST,
+        &format!("/v1/bgp/r1/peer/{IP_A}/clear"),
+        None,
+        200,
+    )
+    .await?;
+    b.wait_new(established, est_base, 60).await?;
+    // Counted on stdout: 75 000 removals overrun the REST log follower.
+    let deadline = std::time::Instant::now() + Duration::from_secs(300);
+    while stdout_count(w, a.name(), "removed route").await? <= removed_out {
+        if std::time::Instant::now() > deadline {
+            bail!("router-a: no route removed within 300s of the session clear");
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    wait_evpn_accepted(a, total, 600).await?;
+    log(format!(
+        "router-a's bgpd holds all {total} Type-5 routes again after {}s (second burst)",
+        second.elapsed().as_secs()
+    ));
+    for ((table, vni), last) in CHUNKED_TABLES.iter().zip(&lasts) {
+        let mut found = false;
+        for _ in 0..120 {
+            if table_has_evpn(a, table, *vni, &last.to_string()).await? {
+                found = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+        if !found {
+            bail!("router-a: {table} never listed {last} again after the second burst");
+        }
+    }
+    log(format!(
+        "router-a's tables hold the second burst {}s after the clear",
+        second.elapsed().as_secs()
+    ));
+    let _ = crate::logd_mem::sample(&*w, a, "second-burst").await;
+
     // The origination direction (#725): router-b's tenant `nos-ribd` pushed
     // its statics as `Add`s (it was connected before the commit); a restart
     // makes it send them as one `RedistributeEvpnPrefixes` `Full`, ~7.5 MiB
@@ -11229,8 +11375,12 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
     let originated = format!(
         "assembled chunked evpn route snapshot source=table:{L3_TABLE} routes=125[0-9][0-9] parts=[2-9]"
     );
-    let (orig_base, removed) = (b.count(&originated), a.count("removed route"));
-    let withdrawn = a.count("evpn route withdrawn");
+    // Baselines once the follower caught up with the second burst's lines.
+    let (orig_base, removed) = (
+        b.count_fresh(&originated).await,
+        a.count_fresh("removed route").await,
+    );
+    let withdrawn = a.count_fresh("evpn route withdrawn").await;
     w.dock
         .kill_process_matching("router-b", "nos-ribd", &format!("--table {L3_TABLE} "))
         .await?;

@@ -210,14 +210,9 @@ async fn two_instances_peer_exchange_a_route_and_follow_config_changes() {
             .await,
         (vec![], None)
     );
-    assert_eq!(
-        b.manager.evpn_feed_snapshot(false).await.0,
-        [] as [std::string::String; 0]
-    );
-    assert_eq!(
-        b.manager.evpn_feed_snapshot(true).await.0,
-        [] as [std::string::String; 0]
-    );
+    // No consumer: nothing to drain.
+    assert!(b.manager.evpn_feed_drain(false).await.is_none());
+    assert!(b.manager.evpn_feed_drain(true).await.is_none());
 
     // An unconfigured source is turned away by the listener.
     let stranger = tokio::net::TcpSocket::new_v4().unwrap();

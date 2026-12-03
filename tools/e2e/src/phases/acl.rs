@@ -876,6 +876,44 @@ async fn fsd_counted(w: &World, script: &str, action: &str) -> anyhow::Result<se
     }
 }
 
+/// Whether a `GET /v1/flowspec` row's actions contain `action`.
+pub(crate) fn fsd_has(row: &serde_json::Value, action: &str) -> bool {
+    row["actions"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|x| x == action))
+}
+
+/// Polls `GET /v1/flowspec` (30 s) until `ok` holds for its rows.
+pub(crate) async fn fsd_rows_until(
+    a: &Router,
+    what: &str,
+    ok: impl Fn(&[serde_json::Value]) -> bool,
+) -> anyhow::Result<Vec<serde_json::Value>> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let body = a
+            .rest_expect(Method::GET, "/v1/flowspec", None, 200)
+            .await?;
+        let rows: Vec<serde_json::Value> = serde_json::from_str(&body)?;
+        if ok(&rows) {
+            return Ok(rows);
+        }
+        anyhow::ensure!(Instant::now() < deadline, "{what}: never true: {body}");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+/// `nos-acld` holds the rule with action `first` ahead of the one with
+/// `then`, in its row order (the order it enforces, #1902).
+pub(crate) async fn fsd_order(a: &Router, first: &str, then: &str) -> anyhow::Result<()> {
+    fsd_rows_until(a, &format!("'{first}' ahead of '{then}'"), |rows| {
+        let at = |x| rows.iter().position(|r| fsd_has(r, x));
+        matches!((at(first), at(then)), (Some(i), Some(j)) if i < j)
+    })
+    .await
+    .map(|_| ())
+}
+
 /// `show bgp flowspec` over REST must contain `want`.
 async fn fsd_show_contains(a: &Router, want: &str) -> anyhow::Result<()> {
     let body = a
@@ -972,6 +1010,32 @@ pub async fn flowspec_dataplane(w: &mut World) -> anyhow::Result<()> {
     super::bgp::gobgp_owned(w, fsd_rule("add", &len, &["discard"])).await?;
     a.wait_new(&unsupported, base, 60).await?;
     fsd_show_contains(a, "unsupported (packet length: no flower key)").await?;
+
+    log("step 3b: a rule ahead of the UDP one: inserted in order, changed, withdrawn (#1902)");
+    // A source makes it sort ahead of the UDP rule (RFC 8955 section 5.1):
+    // nos-bgpd sends it as a change list that names the rule it goes before.
+    let ahead = [
+        "destination",
+        FSD_DEST.s(),
+        "source",
+        &format!("{IP_G}/32"),
+        "protocol",
+        "udp",
+    ];
+    super::bgp::gobgp_owned(w, fsd_rule("add", &ahead, &["rate-limit", "2000"])).await?;
+    fsd_order(a, "rate 2000 bytes/s", "rate 1000 bytes/s").await?;
+    super::bgp::gobgp_owned(w, fsd_rule("add", &ahead, &["rate-limit", "3000"])).await?;
+    fsd_order(a, "rate 3000 bytes/s", "rate 1000 bytes/s").await?;
+    fsd_rows_until(a, "the old action gone", |rows| {
+        !rows.iter().any(|r| fsd_has(r, "rate 2000 bytes/s"))
+    })
+    .await?;
+    super::bgp::gobgp_owned(w, fsd_rule("del", &ahead, &[])).await?;
+    fsd_rows_until(a, "the inserted rule withdrawn", |rows| {
+        !rows.iter().any(|r| fsd_has(r, "rate 3000 bytes/s"))
+            && rows.iter().any(|r| fsd_has(r, "rate 1000 bytes/s"))
+    })
+    .await?;
 
     log("step 4: nos-acld is killed: nos-bgpd reconnects and re-pushes, rules count again");
     let reconnect = "connected to nos-acld, pushing flowspec rules";

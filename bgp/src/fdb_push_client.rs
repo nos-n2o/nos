@@ -13,6 +13,10 @@
 //! Change-driven like `rib_push_client` (#420): woken by
 //! `SessionManager::push_changed`, a short hold-down, a `FALLBACK_TICK`
 //! safety net, and `RETRY_DELAY` while a consumer is not connected yet.
+//! Each wake drains the feed's change set (`BgpRib::evpn_feed_drain`, #1892):
+//! only the changed selection groups are recomputed, under the RIB lock,
+//! into one mirror per feed; their `Add`/`Remove`s go to every consumer and a
+//! new connection gets a `Full` of the mirror.
 //! Route-Target filtering is the receiver's job, so every consumer of a feed
 //! gets every route of it. The write-only connection is also watched for
 //! EOF, so a restarted consumer (which lost what it was told) gets a fresh
@@ -32,6 +36,7 @@ use tokio_util::codec::FramedWrite;
 use tracing::{debug, info, warn};
 
 use crate::push_conn::{any_eof, split, PushReader};
+use crate::rib::{EvpnDrained, EvpnGroup};
 use crate::session::SessionManager;
 use nos_daemon::watchdog::resolve_once;
 
@@ -115,8 +120,11 @@ pub fn spawn(
 struct Conn {
     writer: Writer,
     reader: PushReader,
-    last_sent: Routes,
 }
+
+/// What every consumer of the feed holds, per selection group (#1892): one
+/// copy per feed, kept up to date from the RIB's change set.
+type Mirror = HashMap<EvpnGroup, Routes>;
 
 async fn run(
     watchdog_socket: PathBuf,
@@ -125,31 +133,38 @@ async fn run(
     mut shutdown: watch::Receiver<bool>,
 ) {
     let mut conns: HashMap<String, Conn> = HashMap::new();
-    // Subscribed before the first snapshot: a change after it is never lost.
+    let mut mirror = Mirror::new();
+    // Subscribed before the first drain: a change after it is never lost.
     let mut changed = sessions.push_changed();
     while !*shutdown.borrow() {
-        let (targets, routes) = sessions.evpn_feed_snapshot(feed == Feed::Tables).await;
+        let mut unconnected = false;
+        // No consumer (or deferring): the RIB records nothing, the next
+        // consumer gets a `Full` built from scratch.
+        let Some((targets, drained)) = sessions.evpn_feed_drain(feed == Feed::Tables).await else {
+            mirror.clear();
+            conns.clear();
+            if wait(&mut changed, &mut shutdown, &mut conns, FALLBACK_TICK).await {
+                break;
+            }
+            continue;
+        };
+        // Up to date before any `Full` is built from it.
+        let updates = apply(&mut mirror, drained);
         // A consumer no longer attached (or whose write failed, or that
-        // closed the connection) just loses it; the next tick reconnects
+        // closed the connection) just loses it; the next pass reconnects
         // with a `Full`.
         conns.retain(|t, c| targets.contains(t) && !c.reader.closed());
-        let mut unconnected = false;
         for target in targets {
             if let Some(conn) = conns.get_mut(&target) {
-                let mut failed = false;
-                for u in diff(&conn.last_sent, &routes) {
-                    if !conn.writer.send(u).await {
+                for u in &updates {
+                    if !conn.writer.send(u.clone()).await {
                         warn!(target = %target, peer = feed.peer(), "write failure pushing evpn routes, reconnecting");
-                        failed = true;
+                        conns.remove(&target);
+                        unconnected = true;
                         break;
                     }
                 }
-                if failed {
-                    conns.remove(&target);
-                } else {
-                    conn.last_sent.clone_from(&routes);
-                }
-            } else if let Some(conn) = connect(&watchdog_socket, feed, &target, &routes).await {
+            } else if let Some(conn) = connect(&watchdog_socket, feed, &target, &mirror).await {
                 conns.insert(target, conn);
             } else {
                 unconnected = true;
@@ -160,27 +175,66 @@ async fn run(
         } else {
             FALLBACK_TICK
         };
-        let eof = any_eof(conns.values_mut().map(|c| &mut c.reader));
-        tokio::select! {
-            () = tokio::time::sleep(tick) => {}
-            r = changed.changed() => {
-                if r.is_ok() {
-                    tokio::time::sleep(HOLD_DOWN).await;
-                    // Covered by the snapshot taken next.
-                    changed.borrow_and_update();
-                }
-            }
-            () = eof => {}
-            _ = shutdown.changed() => {}
+        if wait(&mut changed, &mut shutdown, &mut conns, tick).await {
+            break;
         }
     }
+}
+
+/// Waits for a RIB change (plus `HOLD_DOWN`), `tick`, a consumer closing
+/// its connection or shutdown; `true` to stop.
+async fn wait(
+    changed: &mut watch::Receiver<u64>,
+    shutdown: &mut watch::Receiver<bool>,
+    conns: &mut HashMap<String, Conn>,
+    tick: Duration,
+) -> bool {
+    let eof = any_eof(conns.values_mut().map(|c| &mut c.reader));
+    tokio::select! {
+        () = tokio::time::sleep(tick) => {}
+        r = changed.changed() => {
+            if r.is_ok() {
+                tokio::time::sleep(HOLD_DOWN).await;
+                // Covered by the drain taken next.
+                changed.borrow_and_update();
+            }
+        }
+        () = eof => {}
+        _ = shutdown.changed() => {}
+    }
+    *shutdown.borrow()
+}
+
+/// Brings `mirror` up to `drained` and returns the `Add`/`Remove`s that do
+/// the same to a consumer holding the old mirror. Pure, unit-tested.
+fn apply(mirror: &mut Mirror, drained: EvpnDrained) -> Vec<EvpnUpdate> {
+    let mut gone = if drained.all {
+        std::mem::take(mirror)
+    } else {
+        Mirror::new()
+    };
+    let mut updates = Vec::new();
+    for (group, routes) in drained.entries {
+        let old = gone
+            .remove(&group)
+            .or_else(|| mirror.remove(&group))
+            .unwrap_or_default();
+        updates.extend(diff(&old, &routes));
+        if !routes.is_empty() {
+            mirror.insert(group, routes);
+        }
+    }
+    for old in gone.into_values() {
+        updates.extend(old.into_keys().map(EvpnUpdate::Remove));
+    }
+    updates
 }
 
 async fn connect(
     watchdog_socket: &Path,
     feed: Feed,
     target: &str,
-    routes: &Routes,
+    mirror: &Mirror,
 ) -> Option<Conn> {
     let socket = resolve_once(watchdog_socket, &feed.service(target)).await?;
     let stream = match nos_pki::connect(&socket, feed.role(), target).await {
@@ -195,26 +249,21 @@ async fn connect(
         Feed::Domains => Writer::Fdb(FramedWrite::new(write_half, IpcCodec::default())),
         Feed::Tables => Writer::Rib(FramedWrite::new(write_half, IpcCodec::default())),
     };
-    if !writer
-        .send(EvpnUpdate::Full(routes.values().cloned().collect()))
-        .await
-    {
+    let routes: Vec<EvpnRoute> = mirror.values().flat_map(|r| r.values().cloned()).collect();
+    let count = routes.len();
+    if !writer.send(EvpnUpdate::Full(routes)).await {
         warn!(target = %target, peer = feed.peer(), "failed to send the initial evpn snapshot, retrying");
         return None;
     }
     match feed {
         Feed::Domains => {
-            info!(domain = %target, routes = routes.len(), "sent initial evpn snapshot to nos-fdbd");
+            info!(domain = %target, routes = count, "sent initial evpn snapshot to nos-fdbd");
         }
         Feed::Tables => {
-            info!(table = %target, routes = routes.len(), "sent initial evpn snapshot to nos-ribd");
+            info!(table = %target, routes = count, "sent initial evpn snapshot to nos-ribd");
         }
     }
-    Some(Conn {
-        writer,
-        reader,
-        last_sent: routes.clone(),
-    })
+    Some(Conn { writer, reader })
 }
 
 /// The `Add`/`Remove`s that bring `last_sent` up to `new`. Pure, unit-tested.
@@ -313,6 +362,93 @@ mod tests {
             .await
         );
         assert_eq!(one_frame.len(), 1);
+    }
+
+    fn group(mac: u8) -> EvpnGroup {
+        EvpnGroup::Mac {
+            tag: 0,
+            mac: [0, 0, 0, 0, 0, mac],
+        }
+    }
+
+    fn drained(all: bool, entries: Vec<(EvpnGroup, Routes)>) -> EvpnDrained {
+        crate::rib::Drained { all, entries }
+    }
+
+    #[test]
+    fn apply_sends_the_changed_groups_and_an_all_drain_drops_the_rest() {
+        let mut mirror = Mirror::new();
+        let one = |m, v| Routes::from([route(m, v)]);
+        let u = apply(
+            &mut mirror,
+            drained(true, vec![(group(1), one(1, 10)), (group(2), one(2, 10))]),
+        );
+        assert_eq!(u.len(), 2);
+        // Only the group that changed, and only its change.
+        let u = apply(&mut mirror, drained(false, vec![(group(2), one(2, 20))]));
+        assert!(matches!(&u[..], [EvpnUpdate::Add(r)] if r.vni == 20));
+        let u = apply(&mut mirror, drained(false, vec![(group(1), Routes::new())]));
+        assert_eq!(u, vec![EvpnUpdate::Remove(route(1, 0).0)]);
+        assert!(!mirror.contains_key(&group(1)));
+        // An all drain without group 2: it is gone.
+        let u = apply(&mut mirror, drained(true, vec![(group(3), one(3, 10))]));
+        let mut u: Vec<_> = u.iter().map(|u| format!("{u:?}")).collect();
+        u.sort();
+        assert_eq!(u.len(), 2);
+        assert!(
+            u[0].starts_with("Add") && u[1].starts_with("Remove"),
+            "{u:?}"
+        );
+        assert_eq!(mirror.len(), 1);
+    }
+
+    /// Against a fake `nos-ribd` behind a fake broker: a `Full` on connect,
+    /// again after it drops the connection, nothing while nothing changed.
+    #[tokio::test]
+    async fn a_consumer_gets_a_full_on_connect_and_on_reconnect() {
+        use nos_test_support::{serve, FakeWatchdog, Reply};
+        let tmp = tempfile::tempdir().unwrap();
+        let watchdog = FakeWatchdog::new(&tmp.path().join("wd.sock"));
+        let t1_path = tmp.path().join("t1.sock");
+        let t1 = serve(&t1_path, "ribd", "t1", |_: &RibRequest| Reply::<()>::None);
+        watchdog.set(ServiceRef::RibTable("t1".into()), t1_path);
+        let sessions = SessionManager::new("r1".into());
+        sessions
+            .rib()
+            .lock()
+            .await
+            .set_evpn_tables(vec!["t1".into()]);
+        let (tx, rx) = watch::channel(false);
+        let task = spawn(
+            watchdog.path().to_path_buf(),
+            sessions.clone(),
+            Feed::Tables,
+            rx,
+        );
+        let seen = || async {
+            for _ in 0..100 {
+                let seen = t1.take_seen();
+                if !seen.is_empty() {
+                    return seen;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            panic!("no push");
+        };
+        let empty_full = |s: &[RibRequest]| matches!(s, [RibRequest::PushEvpnRoutes(EvpnUpdate::Full(r))] if r.is_empty());
+        assert!(empty_full(&seen().await));
+        // A wake with no change sends nothing.
+        sessions
+            .rib()
+            .lock()
+            .await
+            .set_evpn_tables(vec!["t1".into()]);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(t1.take_seen().is_empty());
+        t1.close_connections();
+        assert!(empty_full(&seen().await));
+        tx.send(true).unwrap();
+        task.await.unwrap();
     }
 
     #[test]

@@ -490,12 +490,9 @@ impl BgpRib {
         let Some(set) = self.evpn_stale.remove(&peer) else {
             return 0;
         };
-        let Some(table) = self.evpn_adj_rib_in.get_mut(&peer) else {
-            return 0;
-        };
         let mut count = 0;
         for key in set {
-            if let Some(EvpnRoute { nlri, .. }) = table.remove(&key) {
+            if let Some(EvpnRoute { nlri, .. }) = self.evpn_adj_rib_in.remove(peer, &key) {
                 count += 1;
                 info!(peer = %peer, route_type = nlri.route_type(), route = %nlri, "evpn route withdrawn");
                 if let Some(h) = super::bmp_tap::tap(self.bmp.as_ref()) {
@@ -721,7 +718,7 @@ impl BgpRib {
                     .or_default()
                     .extend(table.keys().cloned());
             }
-        } else if let Some(routes) = self.evpn_adj_rib_in.remove(&peer) {
+        } else if let Some(routes) = self.evpn_adj_rib_in.remove_peer(peer) {
             for EvpnRoute { nlri, .. } in routes.values() {
                 info!(peer = %peer, route_type = nlri.route_type(), route = %nlri, "evpn route withdrawn");
             }

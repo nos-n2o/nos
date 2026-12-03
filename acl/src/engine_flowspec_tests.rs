@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 
-use nos_proto::{FlowComponent, FlowNumOp, FlowRule, FlowRuleAction, FlowspecSet, LinkState};
+use nos_proto::{
+    FlowChange, FlowComponent, FlowNumOp, FlowRule, FlowRuleAction, FlowspecChanges, FlowspecSet,
+    LinkState,
+};
 
 use crate::driver::{Call, NoopDriver};
 use crate::engine::Engine;
@@ -282,4 +285,99 @@ fn an_instances_table_and_vrf_sets_are_independent() {
     e.push_flowspec(vrf(&[], vec![]));
     assert_eq!(take(&mut e), [clear(4, 11)]);
     assert_eq!(e.show_flowspec().len(), 1);
+}
+
+/// #1902: random change lists leave the same rules in the band and the
+/// same `show` rows as a full push of the result.
+#[test]
+fn change_lists_match_the_equivalent_full_push() {
+    let mut seed = 0x1892_u64;
+    let mut next = |n: usize| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(seed >> 33).unwrap() % n
+    };
+    let mut engine = ready();
+    let mut model = vec![rule(6), unsupported()];
+    engine.push_flowspec(set("b1", &["eth0"], model.clone()));
+    for _ in 0..300 {
+        let mut changes = Vec::new();
+        for _ in 0..=next(4) {
+            if !model.is_empty() && next(3) == 0 {
+                let r = model.remove(next(model.len()));
+                changes.push(FlowChange::Remove(r.key()));
+                continue;
+            }
+            let mut r = if next(10) == 0 {
+                unsupported()
+            } else {
+                rule(u64::try_from(next(12)).unwrap())
+            };
+            if next(2) == 0 {
+                r.actions = vec![FlowRuleAction::Dscp(u8::try_from(next(60)).unwrap())];
+            }
+            model.retain(|m| m.key() != r.key());
+            let at = next(model.len() + 1);
+            let before = model.get(at).map(FlowRule::key);
+            model.insert(at, r.clone());
+            changes.push(FlowChange::Put { rule: r, before });
+        }
+        engine.change_flowspec(changes_for("b1", changes)).unwrap();
+        let mut full = ready();
+        full.push_flowspec(set("b1", &["eth0"], model.clone()));
+        assert_eq!(engine.show_flowspec(), full.show_flowspec());
+        // The noop driver keeps a device it emptied as an empty map.
+        let band = |e: &Engine<NoopDriver>| {
+            let mut f = e.driver().flowspec.clone();
+            f.retain(|_, prios| !prios.is_empty());
+            f
+        };
+        assert_eq!(band(&engine), band(&full));
+    }
+}
+
+fn changes_for(instance: &str, changes: Vec<FlowChange>) -> FlowspecChanges {
+    FlowspecChanges {
+        instance: instance.into(),
+        table: None,
+        changes,
+    }
+}
+
+/// An unknown set, `before` rule or removed rule changes nothing, even
+/// after a valid change earlier in the same list.
+#[test]
+fn a_change_that_cannot_apply_changes_nothing() {
+    let mut e = ready();
+    e.push_flowspec(set("b1", &["eth0"], vec![rule(6), rule(17)]));
+    take(&mut e);
+    let before = e.show_flowspec();
+    let put1 = FlowChange::Put {
+        rule: rule(1),
+        before: None,
+    };
+    for c in [
+        changes_for("b2", vec![]),
+        changes_for(
+            "b1",
+            vec![
+                put1.clone(),
+                FlowChange::Put {
+                    rule: rule(2),
+                    before: Some(rule(99).key()),
+                },
+            ],
+        ),
+        changes_for("b1", vec![put1, FlowChange::Remove(rule(99).key())]),
+    ] {
+        assert!(e.change_flowspec(c).is_err());
+        assert_eq!(take(&mut e), []);
+        assert_eq!(e.show_flowspec(), before);
+    }
+    // Removing the last rule of a device-less set drops the set.
+    e.push_flowspec(set("b3", &[], vec![rule(6)]));
+    e.change_flowspec(changes_for("b3", vec![FlowChange::Remove(rule(6).key())]))
+        .unwrap();
+    assert!(e.change_flowspec(changes_for("b3", vec![])).is_err());
 }
