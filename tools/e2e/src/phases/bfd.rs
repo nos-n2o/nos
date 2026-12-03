@@ -818,22 +818,21 @@ pub async fn bfd_sbfd(w: &mut World) -> anyhow::Result<()> {
     a.wait_new(&up, n_up, 30).await?;
     a.wait_new(&added, n_added, 30).await?;
     session_is(a, IP_B.s(), "Up", None, 5).await?;
-    let body = a
-        .rest_expect(
-            Method::GET,
-            &format!("/v1/bfd/sessions?peer={IP_B}"),
-            None,
-            200,
-        )
-        .await?;
+    let sess_path = format!("/v1/bfd/sessions?peer={IP_B}");
+    let body = a.rest_expect(Method::GET, &sess_path, None, 200).await?;
     let sess: serde_json::Value = serde_json::from_str(&body)?;
+    // The first lines are cut at 200 chars: failing fields first, JSON last.
     anyhow::ensure!(
         sess[0]["auth_method"] == "KeyedSha1"
             && sess[0]["auth_key_id"] == 1
-            && sess[0]["auth_failures"] == 0
             && !body.contains("secretA"),
-        "expected an authenticated session without failures: {body}"
+        "auth_method={} key_id={} -> expected keyed-sha1 key 1, no secret: {body}",
+        sess[0]["auth_method"],
+        sess[0]["auth_key_id"]
     );
+    // `auth_failures` is cumulative: one unsigned reflection read right after
+    // the key applied is counted (#1932). Require it to stop growing instead.
+    let failures = sess[0]["auth_failures"].as_u64();
     let before = reflector_is(b, 10, "replies", |_| true).await?["replied"]
         .as_u64()
         .unwrap_or(0);
@@ -841,6 +840,12 @@ pub async fn bfd_sbfd(w: &mut World) -> anyhow::Result<()> {
         v["replied"].as_u64() > Some(before)
     })
     .await?;
+    let body = a.rest_expect(Method::GET, &sess_path, None, 200).await?;
+    let again = serde_json::from_str::<serde_json::Value>(&body)?[0]["auth_failures"].as_u64();
+    anyhow::ensure!(
+        failures.is_some() && failures == again,
+        "auth_failures grew once keys matched: {failures:?} -> {again:?}: {body}"
+    );
     anyhow::ensure!(
         v["discarded"]["auth_failed"] == 0,
         "no probe fails verification: {v}"
