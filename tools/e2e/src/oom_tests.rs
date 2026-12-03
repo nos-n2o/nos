@@ -129,6 +129,24 @@ async fn start_labels_the_router() {
     );
 }
 
+/// A docker call that changes the lab taints it (#1763); the OOM read does not.
+#[tokio::test]
+async fn lab_changes_taint_and_reads_do_not() {
+    let st = State::new(0);
+    let f = fake(0, &st);
+    let _ = f.dock.check_oom().await;
+    assert!(!f.dock.take_taint(), "an OOM read is not a taint");
+    f.dock.start_host("host-a", "h", "net").await.unwrap();
+    assert!(f.dock.take_taint());
+    assert!(!f.dock.take_taint(), "take clears it");
+    f.dock.network_connect("n", "router-a").await;
+    assert!(f.dock.take_taint());
+    f.dock.exec_root("router-a", &["true"]).await.unwrap();
+    assert!(f.dock.take_taint());
+    f.dock.set_tainted();
+    assert!(f.dock.take_taint());
+}
+
 /// `NOS_E2E_CPUSET` (#1770) reaches the create body of a router, a fixture and
 /// an end host; unset, none carries it.
 #[tokio::test]

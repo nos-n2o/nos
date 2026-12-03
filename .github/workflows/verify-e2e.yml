@@ -35,6 +35,9 @@ on:
         description: "Run every phase of a group and report all failures (NOS_E2E_KEEP_GOING; the nightly always does)"
         type: boolean
         default: false
+      shuffle:
+        description: "Shuffle seed (empty: table order): cell run i uses seed + i (NOS_E2E_SHUFFLE, #1763)"
+        default: 
   schedule:
     - cron: "0 4 * * *"
   # Drafts run nothing (the jobs skip them). The `e2e-all` label is read at plan
@@ -205,7 +208,9 @@ jobs:
           # nightly (#1294) or a dispatch with keep_going (#1771): run every phase, report all
           # failures; other dispatches and PRs stay fail-fast
           NOS_E2E_KEEP_GOING: ${{ (github.event_name == 'schedule' || inputs.keep_going) && '1' || '' }}
+          SHUFFLE: ${{ inputs.shuffle }}
         run: |
+          if [ -n "$SHUFFLE" ]; then export NOS_E2E_SHUFFLE=$((SHUFFLE + ${{ matrix.run }})); fi
           start=$(date +%s)
           set +e
           "$RUNNER_TEMP/nos-e2e" ${{ matrix.group }} 2>&1 | tee e2e-run.log

@@ -20,4 +20,6 @@ phase=$(grep -v 'docker logs' "$log" | sed -n 's/.*=== \(.*\) ===.*/\1/p' | tail
 first=$(sed -n 's/.*phase(s) failed, first \([^:]*\):.*/\1/p' "$log" | head -1)
 [ -n "$first" ] && phase=$first
 err=$(sed -n 's/.*\] [^ ]*: FAILED: //p' "$log" | head -1 | cut -c1-200)
-echo "$i FAIL ${secs}s $phase | $err"
+# A shuffled run (#1763) names its seed, so the failure can be replayed.
+seed=$(sed -n 's/^\[nos-e2e\] shuffle seed \([0-9]*\):.*/ (seed \1)/p' "$log" | head -1)
+echo "$i FAIL ${secs}s $phase | $err$seed"

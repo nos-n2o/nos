@@ -8,6 +8,7 @@ mod bfd_link;
 mod bgp;
 mod bmp;
 mod drivers;
+pub mod order;
 mod ospf;
 mod pam;
 mod pki;
@@ -706,9 +707,8 @@ pub const ALL: &[&str] = &[
 mod tests {
     use std::cmp::Ordering;
 
+    use super::order::{rows, Row};
     use super::*;
-
-    const DOC: &str = include_str!("../../../../docs/e2e-phases.md");
 
     /// Add new groups here. (`run`'s match is not introspectable, so a name in
     /// `ALL` that `run` does not dispatch only fails when run: "unknown phase".)
@@ -806,37 +806,6 @@ mod tests {
                 .join(",")
         );
         assert_eq!(list, want);
-    }
-
-    struct Row {
-        phase: String,
-        groups: Vec<String>,
-        requires: Vec<String>,
-        self_contained: bool,
-    }
-
-    /// The table rows of `docs/e2e-phases.md`: lines starting with ``| ` ``.
-    fn rows() -> Vec<Row> {
-        let list = |cell: &str| -> Vec<String> {
-            cell.split(',')
-                .map(|s| s.trim().trim_matches('`').to_owned())
-                .filter(|s| !s.is_empty() && s != "-" && s != "self-contained")
-                .collect()
-        };
-        DOC.lines()
-            .take_while(|l| !l.starts_with("## ")) // the phase table precedes every section
-            .filter(|l| l.starts_with("| `"))
-            .map(|l| {
-                let cells: Vec<&str> = l.trim_matches('|').split('|').map(str::trim).collect();
-                assert_eq!(cells.len(), 5, "row needs 5 cells: {l}");
-                Row {
-                    phase: cells[0].trim_matches('`').to_owned(),
-                    groups: list(cells[2]),
-                    requires: list(cells[3]),
-                    self_contained: cells[3] == "self-contained",
-                }
-            })
-            .collect()
     }
 
     /// Why a group with these members, in this order, cannot work. `rows` are in

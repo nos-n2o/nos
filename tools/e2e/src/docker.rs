@@ -70,6 +70,10 @@ pub struct Dock {
     /// `NOS_E2E_CPUSET` (#1770): the cores every container of this lab is
     /// pinned to (router, fixture, end host, helper); `None` = not pinned.
     pub cpuset: Option<String>,
+    /// Set by every call that changes the lab outside the routers' config
+    /// (#1763): a container, network or volume, a root exec, a helper, a
+    /// restart. The runner then resets with a fresh lab, not over REST.
+    tainted: std::sync::atomic::AtomicBool,
 }
 
 /// One read of a router's `memory.events` gives up after this long (#1886).
@@ -92,7 +96,24 @@ impl Dock {
             lab,
             oom: Mutex::new(Ledger::default()),
             cpuset: None,
+            tainted: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    fn taint(&self) {
+        self.tainted
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Marks the lab as changed outside its config (a failed or timed-out phase).
+    pub fn set_tainted(&self) {
+        self.taint();
+    }
+
+    /// Whether the lab was tainted since the last call; clears the mark.
+    pub fn take_taint(&self) -> bool {
+        self.tainted
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
     }
 
     /// `name` (container, network or volume) as docker knows it in this lab.
@@ -226,6 +247,7 @@ impl Dock {
     }
 
     pub async fn network_connect(&self, network: &str, container: &str) {
+        self.taint();
         let req = NetworkConnectRequest {
             container: self.n(container),
             ..Default::default()
@@ -240,6 +262,7 @@ impl Dock {
         container: &str,
         ip: &str,
     ) -> anyhow::Result<()> {
+        self.taint();
         let req = NetworkConnectRequest {
             container: self.n(container),
             endpoint_config: Some(EndpointSettings {
@@ -257,6 +280,7 @@ impl Dock {
     }
 
     pub async fn network_disconnect(&self, network: &str, container: &str) {
+        self.taint();
         let req = NetworkDisconnectRequest {
             container: self.n(container),
             force: Some(true),
@@ -281,6 +305,7 @@ impl Dock {
     }
 
     pub async fn container_remove(&self, name: &str) {
+        self.taint();
         self.container_remove_raw(&self.n(name)).await;
     }
 
@@ -293,6 +318,7 @@ impl Dock {
     }
 
     pub async fn volume_remove(&self, name: &str) {
+        self.taint();
         self.volume_remove_raw(&self.n(name)).await;
     }
 
@@ -304,6 +330,7 @@ impl Dock {
     /// Replaces any existing container of that name (with fresh volumes, so no
     /// state — registries, log buffer — leaks between runs), seeds it, starts it.
     pub async fn start(&self, spec: &ContainerSpec<'_>) -> anyhow::Result<()> {
+        self.taint();
         let (name, network) = (self.n(spec.name), self.n(spec.network));
         let (name, network) = (name.as_str(), network.as_str());
         self.container_remove_raw(name).await;
@@ -462,6 +489,7 @@ impl Dock {
         seed: Option<(&str, &str, &[u8])>,
         caps: &[&str],
     ) -> anyhow::Result<()> {
+        self.taint();
         // router-f (FRR) and router-g (ExaBGP) share `IP_G`: a leftover of
         // either clashes (403 "Address already in use", #1468). Clear both,
         // and retry once if the daemon still reports the clash. Only for that
@@ -544,6 +572,7 @@ impl Dock {
         file: &str,
         contents: &[u8],
     ) -> anyhow::Result<()> {
+        self.taint();
         let opts = UploadToContainerOptionsBuilder::default().path(dir).build();
         self.docker
             .upload_to_container(
@@ -559,6 +588,7 @@ impl Dock {
     /// `NET_RAW` (its own bonds, addresses, `tcpdump`), idling. Further
     /// networks are attached with `network_connect`.
     pub async fn start_host(&self, name: &str, image: &str, network: &str) -> anyhow::Result<()> {
+        self.taint();
         self.container_remove(name).await;
         let (full, network) = (self.n(name), self.n(network));
         let body = ContainerCreateBody {
@@ -602,6 +632,7 @@ impl Dock {
     /// `exec` as root (it holds `CAP_KILL`/`DAC_OVERRIDE` in Docker's default
     /// set): to signal or read files of any daemon uid.
     pub async fn exec_root(&self, container: &str, cmd: &[&str]) -> anyhow::Result<(i64, String)> {
+        self.taint();
         self.exec_as(container, Some("root"), cmd).await
     }
 
@@ -651,6 +682,7 @@ impl Dock {
 
     /// Stops and starts the container (same volumes, new tmpfs): a full reboot of the router.
     pub async fn restart(&self, container: &str) -> anyhow::Result<()> {
+        self.taint();
         let full = self.n(container);
         let id = self.note_oom(&full).await;
         let opts = RestartContainerOptionsBuilder::default().t(15).build();
@@ -939,6 +971,7 @@ impl Dock {
         host_pid: bool,
         cmd: &[&str],
     ) -> anyhow::Result<String> {
+        self.taint();
         // Here, not in the callers: no phase can run a helper it never built (#1746).
         self.ensure_helper_image(helper_image).await?;
         let body = ContainerCreateBody {

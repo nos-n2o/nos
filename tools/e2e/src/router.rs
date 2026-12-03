@@ -236,6 +236,31 @@ fn parse(flags: &[String]) -> anyhow::Result<Args> {
         .context("parsing provisioning flags")
 }
 
+/// The config `id` boots with: `seed_flags` (`None`: the base ones) plus the
+/// e2e user, the `rest-api` pin and fast connect-retry. `launch` seeds it and
+/// the runner's reset (#1763) commits it back, so both share this one source.
+pub fn seed_config(id: Id, seed_flags: Option<Vec<String>>) -> anyhow::Result<Config> {
+    let mut flags = seed_flags.unwrap_or_else(|| id.base_flags());
+    flags.extend(strings(&[
+        "--user",
+        &format!("{E2E_USER}={E2E_PASSWORD}"),
+        "--rest-api-address",
+        id.ip.s(),
+        "--rest-api-port",
+        &REST_PORT.to_string(),
+    ]));
+    with_fast_retry(&mut flags);
+    let mut config = Config::default();
+    let args = parse(&flags)?;
+    for op in build_ops(&args)? {
+        op.apply(&mut config)
+            .map_err(|e| anyhow::anyhow!("seeding {}: {e}", id.name))?;
+    }
+    apply_bfd(&args, &mut config);
+    fill_ospf_timers(&mut config, &OspfKeys::default());
+    Ok(config)
+}
+
 /// Log-settle cap of a started or restarted router (#1757).
 const BOOT_SETTLE: Duration = Duration::from_secs(10);
 
@@ -314,25 +339,7 @@ impl Router {
         watchdog_args: &[&str],
         memory: i64,
     ) -> anyhow::Result<()> {
-        let mut flags = seed_flags.unwrap_or_else(|| id.base_flags());
-        flags.extend(strings(&[
-            "--user",
-            &format!("{E2E_USER}={E2E_PASSWORD}"),
-            "--rest-api-address",
-            id.ip.s(),
-            "--rest-api-port",
-            &REST_PORT.to_string(),
-        ]));
-        with_fast_retry(&mut flags);
-        let mut config = Config::default();
-        let args = parse(&flags)?;
-        for op in build_ops(&args)? {
-            op.apply(&mut config)
-                .map_err(|e| anyhow::anyhow!("seeding {}: {e}", id.name))?;
-        }
-        apply_bfd(&args, &mut config);
-        fill_ospf_timers(&mut config, &OspfKeys::default());
-        let yaml = serde_norway::to_string(&config)?;
+        let yaml = serde_norway::to_string(&seed_config(id, seed_flags)?)?;
 
         // A big log buffer, so the backlog re-read after a reconnect is complete.
         // `nos-acld` watches a flowspec file the `acl` phase writes (#561).
@@ -656,6 +663,22 @@ impl Router {
             "{}: ospf route to {prefix} never went away for {stable}s",
             self.name()
         )
+    }
+
+    /// Puts the running config back to what `up` seeded (#1763), in one commit.
+    /// The users are carried over from the running config (their stored
+    /// hashes; re-sending the clear-text password would re-hash it).
+    pub async fn reset_config(&self) -> anyhow::Result<()> {
+        let seed = seed_config(self.id, None)?;
+        self.edit(|c| {
+            let users = std::mem::take(&mut c.users);
+            *c = seed;
+            c.users = users;
+            Ok(())
+        })
+        .await
+        .map(drop)
+        .with_context(|| format!("{}: resetting the config", self.name()))
     }
 
     /// Applies one provisioning to the running config: open a transaction from
