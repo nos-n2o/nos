@@ -154,6 +154,15 @@ impl<L: Lsa> Lsdb<L> {
         self.flood_tx = Some(tx);
     }
 
+    /// Sends the held instance of `key` to the flood sink again (no state
+    /// change): a second send for a copy the receiver may have dropped as
+    /// `TooSoon` (§13 step 5a) while the sender's retransmission is far off.
+    pub fn reflood(&self, key: &Key<L>) {
+        if let Some(lsa) = self.entries.get(key) {
+            self.emit(lsa, None, InstallOutcome::Superseded);
+        }
+    }
+
     fn emit(&self, lsa: &Arc<L>, origin: Option<Origin>, outcome: InstallOutcome) {
         if let Some(tx) = &self.flood_tx {
             // A send error means no receiver is subscribed: fine.

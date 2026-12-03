@@ -55,7 +55,7 @@ use crate::lsa::{
     RouterLink, RouterLsaBody, SummaryLsaBody, LINK_TYPE_POINT_TO_POINT, LINK_TYPE_STUB_NETWORK,
     LINK_TYPE_TRANSIT_NETWORK, LINK_TYPE_VIRTUAL,
 };
-use crate::lsdb::{InstallOutcome, Lsdb};
+use crate::lsdb::{InstallOutcome, Lsdb, MIN_LS_ARRIVAL};
 use crate::neighbor::{self, NeighborState};
 use crate::packet::{self, DbdPacket, LsAckPacket, LsrPacket, LsuPacket, OspfPacket, PacketError};
 use crate::socket::OspfSocket;
@@ -2219,7 +2219,18 @@ impl LinkManager {
                 withdrawn,
                 "ospf flushing self-originated lsas before shutdown"
             );
-            tokio::time::sleep(PREMATURE_AGE_FLOOD_WINDOW).await;
+            // A flush within MinLSArrival of the receiver's last accepted copy is
+            // dropped unacked (§13 step 5a) and the retransmission (5 to 10 s)
+            // may come after the window: send each once more after it (#1915).
+            let again =
+                (MIN_LS_ARRIVAL + Duration::from_millis(500)).min(PREMATURE_AGE_FLOOD_WINDOW);
+            tokio::time::sleep(again).await;
+            self.reflood_withdrawn().await;
+            tokio::time::sleep(
+                PREMATURE_AGE_FLOOD_WINDOW
+                    .saturating_sub(MIN_LS_ARRIVAL + Duration::from_millis(500)),
+            )
+            .await;
         }
         for (_, entry) in self.links.lock().await.drain() {
             entry.task.abort();
