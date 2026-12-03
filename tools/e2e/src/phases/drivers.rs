@@ -4443,8 +4443,8 @@ async fn pvst_provision(r: &Router, iface: &str, profile: &str, rapid: bool) -> 
 /// over the links themselves (SSTP plus the IEEE form). Cutting the root port
 /// of `pv-d1` moves it to the blocked link.
 pub async fn stp_pvst(w: &mut World) -> anyhow::Result<()> {
-    // Baseline of the looped-BPDU symptom (#1908): none may appear below. It still
-    // fires about 1 run in 5 until the nos-stpd duplicate Port Identifier is fixed (#1923).
+    // Baseline of the looped-BPDU symptom (#1908, #1923): none may appear at
+    // start-up or after the veth restore below.
     const BACKUP: &str = "pvst port role changed domain=pv-d. port=.* role=Backup";
     const IN_PLACE: &str = "spanning tree plan updated in place";
     const REBUILT: &str = "spanning tree plan applied";
@@ -4498,14 +4498,18 @@ pub async fn stp_pvst(w: &mut World) -> anyhow::Result<()> {
         i.root_port.is_none() && i.ports.iter().all(|p| p.state == StpState::Forwarding)
     })
     .await?;
-    for (r, base) in routers.into_iter().zip(backup) {
-        if r.count(BACKUP) != base {
-            bail!(
-                "{}: a pv-d* port was a Backup at start-up: its own BPDU came back",
-                r.name()
-            );
+    let no_backup = |when: &str| -> anyhow::Result<()> {
+        for (r, base) in routers.into_iter().zip(backup) {
+            if r.count(BACKUP) != base {
+                bail!(
+                    "{}: a pv-d* port was a Backup {when}: its own BPDU came back",
+                    r.name()
+                );
+            }
         }
-    }
+        Ok(())
+    };
+    no_backup("at start-up")?;
     // The VLAN rides in the bridge id: priority 4096 + VLAN 110 is 0x106e.
     if a1.root_id != a1.bridge_id
         || !a1.bridge_id.starts_with("106e.")
@@ -4588,6 +4592,7 @@ pub async fn stp_pvst(w: &mut World) -> anyhow::Result<()> {
     w.ensure_veth("eth2").await?;
     pvst_wait(b, "pv-d1", 90, blocked("eth1")).await?;
     pvst_wait(a, "pv-d2", 90, blocked("eth2")).await?;
+    no_backup("after the veth restore")?;
 
     // #1122: edits of router-a's plan are applied in place, tree by tree, and
     // router-b's untouched trees (pv-d2, pv-nat) do not move.

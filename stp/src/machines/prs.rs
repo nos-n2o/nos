@@ -64,6 +64,7 @@ fn updt_roles_tree(b: &mut Bridge) {
     let zero = PortId::from_u16(0);
     let mut best = PriorityVector::rstp(me, 0, me, zero, zero);
     let aware = b.region_aware;
+    let msti = b.msti;
     let mut root_port = None;
     for (i, p) in b.ports.iter().enumerate() {
         if p.info_is == InfoIs::Received
@@ -138,7 +139,8 @@ fn updt_roles_tree(b: &mut Bridge) {
                     .info_view(p.designated_priority)
                     .worse_than(&p.info_view(p.port_priority))
                 {
-                    p.selected_role = if p.port_priority.designated_bridge.same_address(&me) {
+                    let own = &p.port_priority.designated_bridge;
+                    p.selected_role = if (msti && own.same_address(&me)) || (!msti && *own == me) {
                         Role::Backup
                     } else {
                         Role::Alternate
@@ -229,6 +231,26 @@ mod tests {
             crate::machines::tests::bid(1)
         );
         assert_eq!(b.root_times.message_age, 1);
+    }
+
+    #[test]
+    fn own_mac_with_another_priority_is_alternate_not_backup_except_on_an_msti() {
+        // 13.36: the CIST and PVST trees compare the full Bridge Identifier.
+        for msti in [false, true] {
+            let mut b = bridge(1);
+            b.msti = msti;
+            let old = crate::vector::BridgeId::new(4096, 0, b.id.mac()).unwrap();
+            b.ports[0].info_is = InfoIs::Mine;
+            b.ports[0].port_priority =
+                PriorityVector::rstp(b.id, 0, b.id, b.ports[0].port_id, b.ports[0].port_id);
+            b.ports[1].info_is = InfoIs::Received;
+            b.ports[1].port_priority =
+                PriorityVector::rstp(old, 0, old, b.ports[0].port_id, b.ports[1].port_id);
+            b.ports[1].reselect = true;
+            assert!(step(&mut b));
+            let want = if msti { Role::Backup } else { Role::Alternate };
+            assert_eq!(b.ports[1].selected_role, want, "msti={msti}");
+        }
     }
 
     #[test]

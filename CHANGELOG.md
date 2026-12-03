@@ -28,6 +28,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 
 ### Fixed
 
+- **Spanning tree**: a BPDU carrying the bridge's own Bridge ID and one of its own Port IDs is dropped, so a looped transmit no longer makes a port `Backup`.
 - **OSPF**: a stopped `nos-ospfd` now floods its MaxAge flush a second time, so a neighbour that dropped the first copy (MinLSArrival) no longer keeps the LSAs for up to an hour.
 
 ### Security
