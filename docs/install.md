@@ -25,7 +25,7 @@ This page takes you from a Linux host to a router with one BGP session. It links
 - Kernel modules `vrf` and `dummy` on every host. Other protocols need more modules (`bonding`, `vxlan`, `8021q`, `bridge`, ...): see [Kernel modules](e2e-phases.md#kernel-modules).
 - Set the host sysctl `kernel.yama.ptrace_scope=2`. The container cannot set it. See [IPC security](architecture/ipc-security.md).
 - Capabilities `NET_ADMIN`, `NET_RAW` and `NET_BIND_SERVICE`, a read-only root filesystem and two volumes (`/run/nos`, `/var/lib/nos`). The repository's `docker-compose.yml` sets all of them.
-- The compose file also sets `systempaths=unconfined` and `apparmor=unconfined`. Read the [security warning](protocols/system.md#security-warning) before you start.
+- The compose file also sets `systempaths=unconfined` and `apparmor=unconfined`; `docker run` can use narrower read-only paths. Read the [security warning](protocols/system.md#security-warning) before you start.
 - Check the host: `IMAGE=nos:local tools/ci/e2e-preflight.sh` prints the missing modules and capabilities.
 
 ## Build and start

@@ -33,6 +33,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 
 ### Security
 
+- The container security text (#1872) now says what is tested: with `docker run`, `/proc/sys` can stay read-only except `net`. `docker-compose.yml` still uses `systempaths=unconfined`. See the [security warning](docs/protocols/system.md#security-warning).
 - No advisory yet. Report vulnerabilities as described in [`SECURITY.md`](SECURITY.md).
 
 ### Upgrade notes

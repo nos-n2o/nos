@@ -7340,6 +7340,41 @@ async fn interface_sysctl_body(w: &mut World) -> anyhow::Result<()> {
     w.a()?.wait_new(&want, base, 60).await?;
     expect_sysctl(w, PA0, "1").await?;
 
+    // 1b. #1872: container root writes net.* but nothing else under /proc/sys,
+    // nor /proc/sysrq-trigger. An empty append opens the file for writing and
+    // sends no byte, so a regression cannot change the lab host.
+    let mpls = "net/mpls/platform_labels";
+    if w.dock
+        .exec_root("router-a", &["test", "-e", &format!("/proc/sys/{mpls}")])
+        .await?
+        .0
+        == 0
+    {
+        let v = sysctl_get(w, mpls).await?;
+        sysctl_put(w, mpls, &v).await?;
+    }
+    for path in [
+        "/proc/sys/kernel/core_pattern",
+        "/proc/sys/kernel/modprobe",
+        "/proc/sys/vm/drop_caches",
+        "/proc/sysrq-trigger",
+    ] {
+        let cmd = format!(": >> {path}");
+        let (code, out) = w.dock.exec_root("router-a", &["sh", "-c", &cmd]).await?;
+        anyhow::ensure!(
+            code != 0 && out.contains("Read-only file system"),
+            "root could open {path} for writing (exit {code}): {out}"
+        );
+    }
+    let (code, out) = w
+        .dock
+        .exec_root("router-a", &["sh", "-c", "wc -c < /proc/kcore"])
+        .await?;
+    anyhow::ensure!(
+        code == 0 && out.trim() == "0",
+        "/proc/kcore is not masked (exit {code}): {out}"
+    );
+
     // 2. `conf.all` is held at the neutral 0 (the kernel ORs it with the
     // device's), so the device's own send_redirects 0 takes effect.
     w.a()?.wait(&set("all", SR_ALL, "0")).await?;

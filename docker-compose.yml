@@ -53,11 +53,13 @@ services:
     # `systempaths=unconfined` removes Docker's read-only and masked paths, and
     # `apparmor=unconfined` drops Docker's `docker-default` AppArmor profile,
     # which denies those writes whatever the capabilities are.
-    # SECURITY (#1872, not fixed): `net.*` writes stay in the container's network
-    # namespace, but global files (/proc/sys/kernel/core_pattern,
-    # /proc/sysrq-trigger, ...) are reachable by container root (`nos-sshd` runs
-    # as root), which can probably change the host. `apparmor=unconfined` removes
-    # every `docker-default` rule, not only the /proc/sys one.
+    # SECURITY (#1872): this form keeps the hole. Container root (`nos-sshd`
+    # runs as root) can probably write host-wide files such as
+    # /proc/sys/kernel/core_pattern. The hardened form is for `docker run`
+    # (compose has no field for path lists): no `systempaths`, Docker's default
+    # masked paths, and read-only /proc/sys/{abi,debug,dev,fs,kernel,user,vm}
+    # (see docs/protocols/system.md). `apparmor=unconfined` removes every
+    # `docker-default` rule, not only the /proc/sys one.
     security_opt:
       - systempaths=unconfined
       - apparmor=unconfined

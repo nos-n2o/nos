@@ -18,7 +18,7 @@ This page lists what NOS does not do. It owns the limits of the whole platform a
 | SSH | Password only (keyboard-interactive through PAM). No public keys, no `ssh host command`. See [SSH access](ssh-access.md). | by design |
 | Roles | Three fixed roles. `operator` and `read-only` behave the same today. See [Users, roles and AAA](protocols/aaa.md#local-users-and-roles). | by design |
 | Management | Management is the shell, REST, RESTCONF and syslog. No SNMP, NETCONF, gNMI or metrics endpoint. BMP is a BGP feature only. See [RESTCONF](restconf.md). | by design |
-| Container | The router container is not a security boundary against its own root user. See the [security warning](protocols/system.md#security-warning). | #1872 |
+| Container | The router container is not a security boundary against its own root user. See the [security warning](protocols/system.md#security-warning). The compose file keeps `systempaths=unconfined`; `docker run` can be narrower. | #1872 |
 
 ## Protocol pages
 
