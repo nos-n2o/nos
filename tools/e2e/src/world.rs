@@ -47,7 +47,12 @@ impl World {
     /// Connects to docker and attaches to any router that is already running,
     /// so a single phase can be run against containers `up` left behind.
     pub async fn new() -> anyhow::Result<Self> {
-        let dock = Dock::connect()?;
+        Self::with_dock(Dock::connect()?).await
+    }
+
+    /// `new` on a given `Dock` (a test passes its own). Reads the OOM counters
+    /// once and drops the result: kills of an earlier run are not blamed (#1886).
+    pub async fn with_dock(dock: Dock) -> anyhow::Result<Self> {
         let mut routers = BTreeMap::new();
         for id in [A, B, C, D, E] {
             if dock.running(id.name).await {
@@ -57,7 +62,16 @@ impl World {
                 routers.insert(id.name, router);
             }
         }
+        dock.check_oom().await;
         Ok(Self { dock, routers })
+    }
+
+    /// OOM kills since the last check, plus every router the harness holds that
+    /// the check did not read (#1886).
+    pub async fn check_oom(&self) -> Vec<String> {
+        let (mut found, read) = self.dock.check_oom().await;
+        found.extend(crate::oom::unread(self.routers.keys().copied(), &read));
+        found
     }
 
     pub fn get(&self, id: Id) -> anyhow::Result<&Router> {
@@ -211,9 +225,13 @@ impl World {
     ];
 
     /// The container `err` names (a failed assertion starts with its router's
-    /// name), if any.
+    /// name), if any; with several, the one named first.
     pub fn failing_container(err: &str) -> Option<&'static str> {
-        Self::CONTAINERS.into_iter().find(|c| err.contains(c))
+        Self::CONTAINERS
+            .into_iter()
+            .filter_map(|c| err.find(c).map(|at| (at, c)))
+            .min_by_key(|(at, _)| *at)
+            .map(|(_, c)| c)
     }
 
     /// On a group failure: the last `n` `docker logs` lines of the container
@@ -424,5 +442,8 @@ mod tests {
         let e = "router-a: no new log line matching 'x' within 30s";
         assert_eq!(World::failing_container(e), Some("router-a"));
         assert_eq!(World::failing_container("boom"), None);
+        // Two names: the first in the text, not the first in the list.
+        let e = "router-b: OOM kill; router-a: x";
+        assert_eq!(World::failing_container(e), Some("router-b"));
     }
 }
