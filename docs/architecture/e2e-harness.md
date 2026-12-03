@@ -102,6 +102,17 @@ A container cannot `modprobe`, so the docker host must have every module the lab
   - Cost: every cell is a runner-job (artifact download, then the group), so `runs=10` of `ospf` is 5 shards x 10 runner-jobs plus the two build jobs; use `base` x 2 to check a change to the workflow itself.
   - Versus the local lab: a runner is a stock Ubuntu VM, so its kernel may lack modules the host loads by hand; the `tools/ci/e2e-preflight.sh` step (the `make e2e-preflight` script) fails the cell naming them before the group runs, so a preflight failure is not a flake. Timings differ from the local host (2 vCPU; a local soak pins 2 cores per lab to get closer, see Soak), so a check that is flaky only on runners is a real timing finding, not a runner bug.
 
+## PR gate (#1761)
+
+- `verify-e2e.yml` runs on every non-draft PR (`opened`, `synchronize`, `reopened`, `ready_for_review`), only the groups the PR's paths need. A new push cancels the PR's stale run. Drafts run nothing: push once when ready.
+- Path map: `tools/ci/e2e-paths.txt`, one rule per line, `<pattern> <group>...` or `<pattern> -` (no group). A pattern ending in `/` is a directory prefix, any other a shell glob on the whole path. Every matching rule adds its groups; a path that matches no rule runs `base`. `tools/ci/e2e-affected.sh <base> <head>` (or `-` with paths on stdin) prints the JSON group list.
+  - A docs-only PR maps to no group: no runner starts and the gate passes.
+  - A phase file maps to every group with a phase in it (`bgp.rs`, `drivers.rs` feed several).
+  - A unit test (`cargo test -p nos-e2e`) fails when a rule names a group outside `phases::CI_GROUPS`, a CI group has no rule, or a workspace member directory has no rule: a new crate or shard must decide.
+- Label `e2e-all` runs every group. The plan job reads the labels when it runs, so add the label, then push or re-run the workflow.
+- `e2e gate` (job `e2e-gate`) always runs: it fails when a build or cell failed or was cancelled, and passes when they were skipped. It is the only job to make required (ruleset `master`, "Require status checks", context `e2e gate`, without "up to date"); it stays advisory for about 10 PRs first.
+- A PR run is fail-fast (`NOS_E2E_KEEP_GOING` stays nightly or `keep_going` dispatch). The nightly is unchanged: it is the only run of every group on master and the only one that writes `ci-red` alerts.
+
 ## Phase time budgets (#1771)
 
 - Every phase prints one line after its verdict: `[nos-e2e] phase <name> PASS|FAIL <secs>s (waits <w>s, quiet <q>s) budget <b>s [OVER]`.

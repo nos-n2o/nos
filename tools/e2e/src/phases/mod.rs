@@ -736,6 +736,57 @@ mod tests {
         }
     }
 
+    /// `tools/ci/e2e-paths.txt` (#1761) names only CI groups, names each of
+    /// them, and covers every workspace member, so a new crate or shard must
+    /// decide which groups a PR touching it runs.
+    #[test]
+    fn path_map_is_in_sync() {
+        const MAP: &str = include_str!("../../../ci/e2e-paths.txt");
+        const CARGO: &str = include_str!("../../../../Cargo.toml");
+        let rules: Vec<(&str, Vec<&str>)> = MAP
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(|l| {
+                let mut w = l.split_whitespace();
+                let pat = w.next().unwrap_or_default();
+                (pat, w.filter(|g| *g != "-").collect())
+            })
+            .collect();
+        for (pat, groups) in &rules {
+            for g in groups {
+                assert!(
+                    CI_GROUPS.contains(g),
+                    "e2e-paths.txt: `{pat}` names `{g}`, not a CI group"
+                );
+            }
+        }
+        for g in CI_GROUPS {
+            assert!(
+                rules.iter().any(|(_, gs)| gs.contains(g)),
+                "e2e-paths.txt names no rule for CI group `{g}`"
+            );
+        }
+        let members = CARGO
+            .split_once("members = [")
+            .and_then(|(_, rest)| rest.split_once(']'))
+            .map(|(m, _)| m)
+            .expect("Cargo.toml members");
+        for m in members
+            .split(',')
+            .map(|s| s.trim().trim_matches('"'))
+            .filter(|s| !s.is_empty())
+        {
+            let dir = format!("{m}/");
+            assert!(
+                rules
+                    .iter()
+                    .any(|(p, _)| dir.starts_with(p) && p.ends_with('/')),
+                "e2e-paths.txt has no rule covering workspace member `{m}`"
+            );
+        }
+    }
+
     /// The workflow's `all` matrix list is `CI_GROUPS`, so a new shard cannot
     /// be left out of CI.
     #[test]
