@@ -123,7 +123,8 @@ pub fn ttl_ok(multihop: bool, ttl: Option<u8>, min_ttl: u8) -> bool {
 
 /// Called for a single-hop packet with Your Discriminator 0 that no session
 /// claims (table, source, TTL, packet): whether it made a session (RFC 9468).
-type Unsolicited = Arc<dyn Fn(&str, IpAddr, Option<u8>, &Packet) -> bool + Send + Sync>;
+type Unsolicited =
+    Arc<dyn Fn(&str, IpAddr, Option<&str>, Option<u8>, &Packet) -> bool + Send + Sync>;
 
 #[derive(Default)]
 struct Tables {
@@ -275,7 +276,7 @@ impl Demux {
         {
             drop(t);
             // The hook registers a session (taking this lock): look again.
-            hook(table, src, ttl, &p);
+            hook(table, src, arrival, ttl, &p);
             t = self.0.lock().unwrap();
         }
         let session = if p.your_discriminator == 0 {
@@ -309,6 +310,29 @@ impl Demux {
     }
 }
 
+/// RFC 9764 §4.2: clients of one session may disagree. The most aggressive
+/// timers and multiplier win; every other field is the first registrant's.
+fn merge_profiles(list: &[(u64, BfdProfile)]) -> BfdProfile {
+    let mut m = list[0].1.clone();
+    for (_, p) in &list[1..] {
+        m.min_tx_interval = m.min_tx_interval.min(p.min_tx_interval);
+        m.min_rx_interval = m.min_rx_interval.min(p.min_rx_interval);
+        m.detect_multiplier = m.detect_multiplier.min(p.detect_multiplier);
+    }
+    m
+}
+
+/// Whether a field other than the merged ones differs between two profiles.
+fn conflicts(a: &BfdProfile, b: &BfdProfile) -> bool {
+    let norm = BfdProfile {
+        min_tx_interval: a.min_tx_interval,
+        min_rx_interval: a.min_rx_interval,
+        detect_multiplier: a.detect_multiplier,
+        ..b.clone()
+    };
+    norm != *a
+}
+
 struct Entry {
     /// Client id to its role label.
     clients: HashMap<u64, &'static str>,
@@ -319,6 +343,8 @@ struct Entry {
     /// Since when an unsolicited session has not been Up (`unsolicited::age_step`).
     idle_since: Option<Instant>,
     profile: BfdProfile,
+    /// Each client's own profile in registration order (the first one is the base of the merge, #1839).
+    profiles: Vec<(u64, BfdProfile)>,
     disc: u32,
     cmd: mpsc::Sender<session::Cmd>,
     status: watch::Receiver<Status>,
@@ -362,10 +388,11 @@ impl Manager {
             lacp_changed: Notify::new(),
         });
         let weak = Arc::downgrade(&m);
-        m.demux.0.lock().unwrap().unsolicited = Some(Arc::new(move |table, src, ttl, p| {
-            weak.upgrade()
-                .is_some_and(|m| m.unsolicited_rx(table, src, ttl, p))
-        }));
+        m.demux.0.lock().unwrap().unsolicited =
+            Some(Arc::new(move |table, src, arrival, ttl, p| {
+                weak.upgrade()
+                    .is_some_and(|m| m.unsolicited_rx(table, src, arrival, ttl, p))
+            }));
         m
     }
 
@@ -476,8 +503,8 @@ impl Manager {
 
     /// Adds `client` to the session `key`, starting it if it is new, and
     /// applies `profile` (a changed one runs Poll/Final). The status receiver
-    /// holds the session's current state. ponytail: the last registration's
-    /// profile wins when two clients disagree about one key.
+    /// holds the session's current state. Clients that disagree get
+    /// `merge_profiles`.
     pub fn register(
         &self,
         client: u64,
@@ -522,16 +549,25 @@ impl Manager {
             self.release_all(sessions, key);
         }
         if let Some(e) = sessions.get_mut(key) {
+            let mut merged = profile.clone();
             if let Some(c) = client {
                 e.clients.insert(c, self.label_of(c));
                 e.unsolicited = false;
                 e.idle_since = None;
+                match e.profiles.iter_mut().find(|(i, _)| *i == c) {
+                    Some(p) => p.1 = profile.clone(),
+                    None => e.profiles.push((c, profile.clone())),
+                }
+                merged = merge_profiles(&e.profiles);
+                if e.profiles
+                    .iter()
+                    .any(|(_, p)| conflicts(p, &e.profiles[0].1))
+                    && merged != e.profile
+                {
+                    warn!(peer = %key.peer, clients = e.profiles.len(), "bfd profile conflict: timers merged, other fields from the first client");
+                }
             }
-            if e.profile != *profile {
-                e.profile = profile.clone();
-                self.demux.set_min_ttl(e.disc, key, profile.minimum_ttl);
-                let _ = e.cmd.try_send((profile.clone(), self.resolve(profile)));
-            }
+            self.apply_profile(e, key, merged);
             return e.status.clone();
         }
         let disc = Self::alloc_disc(sessions);
@@ -642,6 +678,7 @@ impl Manager {
                 unsolicited,
                 idle_since: None,
                 profile: profile.clone(),
+                profiles: client.map(|c| (c, profile.clone())).into_iter().collect(),
                 disc,
                 cmd: cmd_tx,
                 status: status_rx.clone(),
@@ -649,6 +686,15 @@ impl Manager {
             },
         );
         status_rx
+    }
+
+    /// Runs a changed effective profile (Poll/Final, no flap).
+    fn apply_profile(&self, e: &mut Entry, key: &SessionKey, profile: BfdProfile) {
+        if e.profile != profile {
+            self.demux.set_min_ttl(e.disc, key, profile.minimum_ttl);
+            let _ = e.cmd.try_send((profile.clone(), self.resolve(&profile)));
+            e.profile = profile;
+        }
     }
 
     /// Drops the session `key` whatever clients hold it.
@@ -726,9 +772,13 @@ impl Manager {
             return;
         }
         e.clients.remove(&client);
+        e.profiles.retain(|(c, _)| *c != client);
         if e.clients.is_empty() {
             let e = sessions.remove(key).expect("just seen");
             self.retire(e, key);
+        } else if !e.profiles.is_empty() {
+            let merged = merge_profiles(&e.profiles);
+            self.apply_profile(e, key, merged);
         }
     }
 
@@ -753,11 +803,19 @@ impl Manager {
 
     /// RFC 9468: a packet that matched no session. Creates a passive session
     /// when a rule of `table` covers `src` and `unsolicited::decide` agrees.
-    fn unsolicited_rx(&self, table: &str, src: IpAddr, ttl: Option<u8>, p: &Packet) -> bool {
+    fn unsolicited_rx(
+        &self,
+        table: &str,
+        src: IpAddr,
+        arrival: Option<&str>,
+        ttl: Option<u8>,
+        p: &Packet,
+    ) -> bool {
         // Sessions first, as `set_unsolicited` does: a rule dropped meanwhile
         // must not create a session after its sessions were released (#659).
         let mut sessions = self.sessions.lock().unwrap();
-        let Some(rule) = unsolicited::rule_for(&self.rules.lock().unwrap(), table, src).cloned()
+        let Some(rule) =
+            unsolicited::rule_for(&self.rules.lock().unwrap(), table, src, arrival).cloned()
         else {
             return false;
         };
@@ -767,7 +825,7 @@ impl Manager {
                 e.unsolicited && k.table == table && k.interface.as_deref() == Some(&rule.interface)
             })
             .count();
-        match unsolicited::decide(p, src, ttl, &rule, existing) {
+        match unsolicited::decide(p, src, arrival, ttl, &rule, existing) {
             Decision::Ignore => false,
             Decision::Capped => {
                 let mut last = self.last_cap_warn.lock().unwrap();
@@ -807,7 +865,7 @@ impl Manager {
             let rule = rules.iter().find(|r| {
                 r.table == key.table
                     && key.interface.as_deref() == Some(&r.interface)
-                    && r.subnets.iter().any(|n| n.contains(&key.peer))
+                    && r.accepts(key.peer, Some(&r.interface))
             });
             match rule {
                 None => {
@@ -1513,6 +1571,43 @@ pub(crate) mod tests {
         })
         .await
         .expect("session went admin-down");
+    }
+
+    #[test]
+    fn merged_profile_is_the_most_aggressive() {
+        let p = |tx, rx, m, passive| BfdProfile {
+            min_tx_interval: tx,
+            min_rx_interval: rx,
+            detect_multiplier: m,
+            passive,
+            ..BfdProfile::default()
+        };
+        let l = [(1, p(300, 100, 5, false)), (2, p(100, 400, 3, true))];
+        let m = merge_profiles(&l);
+        assert_eq!(
+            (m.min_tx_interval, m.min_rx_interval, m.detect_multiplier),
+            (100, 100, 3)
+        );
+        assert!(!m.passive, "other fields: first registrant");
+        assert!(conflicts(&l[1].1, &l[0].1));
+        assert!(!conflicts(&p(1, 2, 3, false), &p(9, 8, 7, false)));
+    }
+
+    #[tokio::test]
+    async fn two_clients_merge_and_leaving_restores() {
+        let (m, _, _) = mgr(false);
+        let (a, b) = (m.new_client("static"), m.new_client("bgp"));
+        let k = key("192.0.2.1");
+        let p = |tx| BfdProfile {
+            min_tx_interval: tx,
+            ..BfdProfile::default()
+        };
+        m.register(a, &k, &p(300_000));
+        m.register(b, &k, &p(100_000));
+        let tx = |m: &Manager| m.sessions.lock().unwrap()[&k].profile.min_tx_interval;
+        assert_eq!(tx(&m), 100_000);
+        m.deregister(b, &k);
+        assert_eq!(tx(&m), 300_000);
     }
 
     fn rule() -> unsolicited::Rule {

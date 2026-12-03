@@ -578,6 +578,15 @@ impl Core {
         if changed && ev == Event::DetectTimeout {
             self.remote_disc = 0;
         }
+        // RFC 9468 §2 (#1839): a passive side stops sending once the peer
+        // signals Down; the peer's next packet (Your Discriminator 0) re-teaches it.
+        if changed
+            && next == BfdState::Down
+            && self.profile.passive
+            && matches!(ev, Event::RxState(BfdState::Down | BfdState::AdminDown))
+        {
+            self.remote_disc = 0;
+        }
         changed
     }
 
@@ -1735,5 +1744,40 @@ mod tests {
         p.required_min_rx = 0;
         c.on_packet(now, &p, 100);
         assert!(c.on_timer(now + Duration::from_secs(5), 100).is_none());
+    }
+
+    #[test]
+    fn passive_stops_after_peer_down_and_relearns() {
+        let now = Instant::now();
+        let mut pr = profile(100, 100);
+        pr.passive = true;
+        let mut c = core(pr, 7, now);
+        let mut p = core(profile(100, 100), 9, now).packet(false);
+        c.on_packet(now, &p, 100);
+        p.state = BfdState::Init;
+        p.your_discriminator = 7;
+        c.on_packet(now, &p, 100);
+        assert_eq!(c.state, BfdState::Up);
+        assert_eq!(c.remote_disc, 9);
+        p.state = BfdState::Down;
+        c.on_packet(now, &p, 100);
+        assert_eq!((c.state, c.remote_disc), (BfdState::Down, 0));
+        p.your_discriminator = 0;
+        c.on_packet(now, &p, 100);
+        assert_eq!(c.remote_disc, 9, "relearned");
+    }
+
+    #[test]
+    fn active_keeps_remote_after_peer_down() {
+        let now = Instant::now();
+        let mut c = core(profile(100, 100), 7, now);
+        let mut p = core(profile(100, 100), 9, now).packet(false);
+        c.on_packet(now, &p, 100);
+        p.state = BfdState::Init;
+        p.your_discriminator = 7;
+        c.on_packet(now, &p, 100);
+        p.state = BfdState::Down;
+        c.on_packet(now, &p, 100);
+        assert_eq!(c.remote_disc, 9);
     }
 }
