@@ -1,0 +1,6 @@
+# Phase time budgets (#1771): `<phase> <secs>`, in phases::ALL order.
+# A phase not listed has 60 s. Only phases that need more get a line: first
+# values are 1.5 x the worst of 3 GitHub-runner samples, rounded up to 10 s
+# (`tools/ci/e2e-phase-times.sh --suggest`). A PR that makes a phase slower
+# raises its line and says why; one that makes it faster lowers it.
+# An overrun prints OVER and warns; NOS_E2E_BUDGET_FAIL=1 makes it a failure.

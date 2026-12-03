@@ -131,6 +131,7 @@ ci-scripts-test: ## Shell tests for tools/ci scripts (coverage-compare.sh, prune
 	tools/ci/prune-merged-test.sh
 	tools/ci/e2e-lab-test.sh
 	tools/ci/e2e-soak-area-test.sh
+	tools/ci/e2e-phase-times-test.sh
 	tools/ci/gh-plan-comment.test.sh
 	tools/ci/e2e-watchdog-test.sh
 	tools/ci/e2e-alert-test.sh

@@ -901,6 +901,7 @@ impl Router {
             .stamp_of(pattern, baseline.checked_sub(1))
             .unwrap_or(0);
         tokio::time::sleep(Duration::from_secs(secs)).await;
+        crate::timing::add_quiet(Duration::from_secs(secs));
         let new = self.logs.matches_since(pattern, baseline);
         if new.is_empty() {
             return Ok(());

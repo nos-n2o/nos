@@ -11,6 +11,7 @@
     clippy::too_many_lines
 )]
 
+mod budget;
 mod consts;
 mod docker;
 #[cfg(test)]
@@ -27,6 +28,7 @@ mod phases;
 mod rest;
 mod router;
 mod sshc;
+mod timing;
 mod world;
 
 use std::future::Future;
@@ -90,13 +92,29 @@ async fn bounded(
     })
 }
 
-/// One phase under its time limit.
+/// One phase under its time limit, then its time line (#1771).
 async fn run_phase(name: &str, w: &mut World, env: Option<u64>) -> anyhow::Result<()> {
+    let _ = timing::take();
+    let start = std::time::Instant::now();
     // Boxed: the future of all the phases is large.
     let phase = Box::pin(phases::run(name, w));
     let result = bounded(name, phase_limit(name, env), phase).await;
     // Outside the phase limit; a kill fails the phase (#1886).
-    oom::verdict(result, &w.check_oom().await)
+    let result = oom::verdict(result, &w.check_oom().await);
+    let took = start.elapsed();
+    let strict = budget::fail_on_overrun(std::env::var("NOS_E2E_BUDGET_FAIL").ok().as_deref());
+    let result = result.and_then(|()| budget::check(name, took, strict));
+    eprintln!(
+        "{}",
+        timing::line(
+            name,
+            result.is_ok(),
+            took,
+            timing::take(),
+            budget::budget(name)
+        )
+    );
+    result
 }
 
 /// The failure log dump, given up after `DUMP_LIMIT`.

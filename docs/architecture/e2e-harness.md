@@ -102,6 +102,17 @@ A container cannot `modprobe`, so the docker host must have every module the lab
   - Cost: every cell is a runner-job (artifact download, then the group), so `runs=10` of `ospf` is 5 shards x 10 runner-jobs plus the two build jobs; use `base` x 2 to check a change to the workflow itself.
   - Versus the local lab: a runner is a stock Ubuntu VM, so its kernel may lack modules the host loads by hand; the `tools/ci/e2e-preflight.sh` step (the `make e2e-preflight` script) fails the cell naming them before the group runs, so a preflight failure is not a flake. Timings differ from the local host (2 vCPU; a local soak pins 2 cores per lab to get closer, see Soak), so a check that is flaky only on runners is a real timing finding, not a runner bug.
 
+## Phase time budgets (#1771)
+
+- Every phase prints one line after its verdict: `[nos-e2e] phase <name> PASS|FAIL <secs>s (waits <w>s, quiet <q>s) budget <b>s [OVER]`.
+  - `waits` is the summed time of every log wait (`wait`, `wait_new`), `quiet` the summed `assert_quiet` windows. Concurrent waits (`join_all` over two routers) add up, so `waits` can exceed the phase time. REST polls are not counted.
+  - A timed-out phase prints a `FAIL` line too.
+- Budgets: `tools/e2e/budgets.txt`, `<phase> <secs>`, sparse. A phase not listed has 60 s. A unit test keeps the file in `phases::ALL` order, every value above 60 s and at or under the phase's hang limit.
+- An overrun prints `OVER` and warns; the phase still passes. `NOS_E2E_BUDGET_FAIL=1` makes it a phase failure (`phase X took 140s, budget 120s`). CI sets nothing yet.
+- CI: each cell writes `e2e-result/<group>-<run>.times` (TSV, `tools/ci/e2e-phase-times.sh tsv`); the `Results summary` job renders the over-budget phases and the 10 slowest per group into the run summary and emits one `::warning::` per over-budget phase. `e2e-soak.sh` collects the same TSV in `times.tsv` and prints the over-budget phases.
+- Measuring budgets: dispatch `group=all runs=3 keep_going=true` (`keep_going` sets `NOS_E2E_KEEP_GOING` for a dispatch, so a red phase does not leave holes), download the `.times` files, then `tools/ci/e2e-phase-times.sh suggest *.times` prints 1.5 x the worst sample, rounded up to 10 s, for phases above 60 s, in table order: paste it into `budgets.txt`.
+- A new phase that takes more than 60 s adds a line and the PR says why; a PR that makes a phase faster lowers its line.
+
 ## Nightly alerts (#1760, #1758)
 
 Two paths write `ci-red` issues. Both write through `tools/ci/ci-red.sh <title> <body>`: it comments on the open issue with that exact title, or creates it, with 3 tries on any `gh` error. A closed issue is never reopened: a signature that comes back gets a new issue.
