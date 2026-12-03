@@ -28,7 +28,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 
 ### Fixed
 
-- Nothing yet.
+- **OSPF**: a stopped `nos-ospfd` now floods its MaxAge flush a second time, so a neighbour that dropped the first copy (MinLSArrival) no longer keeps the LSAs for up to an hour.
 
 ### Security
 
