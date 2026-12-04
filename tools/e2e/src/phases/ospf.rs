@@ -3344,14 +3344,16 @@ async fn wait_lsa(
     bail!("{}: no {what} in its database: {last}", r.name())
 }
 
-/// #608 / RFC 2328 A.3.2 against an independent implementation, self-contained.
-/// FRR (`router-f`, priority 0, so never DR/BDR) joins the OSPF broadcast
-/// domain through a dot1q 400 sub-interface of its `NET` interface; router-b
-/// (higher router-id) becomes DR and router-a BDR. Router IDs (9.9.9.x) differ
-/// from the bridge addresses (203.0.113.x), so FRR only identifies the DR/BDR,
-/// and only forms Full adjacencies as a DROther, if router-a/b's Hellos carry
-/// their interface addresses: FRR's own `drAddress`/`bdrAddress` must be those.
-pub async fn ospf_dr_frr(w: &mut World) -> anyhow::Result<()> {
+/// The `ospf-dr-frr` set-up, shared with `ospf-gr-dr-frr`: router-a/b on the
+/// broadcast domain (`a_extra`/`b_extra` flags added), FRR (`router-f`,
+/// priority 0, `frr_router` extra `router ospf` lines) cold-started, and
+/// waits for router-b DR and Full with FRR on both NOS routers.
+async fn ospf_bcast_frr_up(
+    w: &mut World,
+    a_extra: Vec<String>,
+    b_extra: Vec<String>,
+    frr_router: &str,
+) -> anyhow::Result<()> {
     w.up(&[]).await?;
     // #887: a router-c left running by an earlier phase is still on the
     // bd-ospf segment (9.9.9.8, priority 1); whoever comes up first wins the
@@ -3361,9 +3363,11 @@ pub async fn ospf_dr_frr(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let mut fa = ospf_instance_only(OSPF_ROUTER_ID);
     fa.extend(ospf_broadcast(OSPF_BROADCAST_ADDRESS_A));
+    fa.extend(a_extra);
     a.provision_flags(&with_base(A, fa)).await?;
     let mut fb = ospf_instance_only(OSPF_ROUTER_ID_B);
     fb.extend(ospf_broadcast(OSPF_BROADCAST_ADDRESS_B));
+    fb.extend(b_extra);
     b.provision_flags(&with_base(B, fb)).await?;
 
     w.dock.container_remove("router-g").await;
@@ -3379,7 +3383,7 @@ pub async fn ospf_dr_frr(w: &mut World) -> anyhow::Result<()> {
     let conf = format!(
         "frr defaults traditional\nhostname router-f\n!\n\
          interface eth0.{OSPF_BROADCAST_TAG}\n ip ospf area {OSPF_AREA}\n ip ospf priority 0\n ip ospf hello-interval {OSPF_HELLO_SECS}\n ip ospf dead-interval {OSPF_DEAD_SECS}\nexit\n!\n\
-         router ospf\n ospf router-id {OSPF_ROUTER_ID_F}\nexit\n"
+         router ospf\n ospf router-id {OSPF_ROUTER_ID_F}\n{frr_router}exit\n"
     );
     let setup = format!(
         "ip link add link eth0 name eth0.{OSPF_BROADCAST_TAG} type vlan id {OSPF_BROADCAST_TAG} && \
@@ -3413,6 +3417,18 @@ pub async fn ospf_dr_frr(w: &mut World) -> anyhow::Result<()> {
         )
         .await);
     }
+    Ok(())
+}
+
+/// #608 / RFC 2328 A.3.2 against an independent implementation, self-contained.
+/// FRR (`router-f`, priority 0, so never DR/BDR) joins the OSPF broadcast
+/// domain through a dot1q 400 sub-interface of its `NET` interface; router-b
+/// (higher router-id) becomes DR and router-a BDR. Router IDs (9.9.9.x) differ
+/// from the bridge addresses (203.0.113.x), so FRR only identifies the DR/BDR,
+/// and only forms Full adjacencies as a DROther, if router-a/b's Hellos carry
+/// their interface addresses: FRR's own `drAddress`/`bdrAddress` must be those.
+pub async fn ospf_dr_frr(w: &mut World) -> anyhow::Result<()> {
+    ospf_bcast_frr_up(w, vec![], vec![], "").await?;
     let ifc = format!("show ip ospf interface eth0.{OSPF_BROADCAST_TAG} json");
     let dr = OSPF_BROADCAST_ADDRESS_B.split('/').next().unwrap();
     let bdr = OSPF_BROADCAST_ADDRESS_A.split('/').next().unwrap();
@@ -3423,6 +3439,118 @@ pub async fn ospf_dr_frr(w: &mut World) -> anyhow::Result<()> {
             && out.contains(&format!("\"drId\":\"{OSPF_ROUTER_ID_B}\""))
     })
     .await
+}
+
+/// #1795, #1803 against FRR on the OSPF broadcast domain (a BDR, b DR, FRR
+/// priority 0): (1) router-b (the DR) takes a SIGTERM with a 120 s grace
+/// period; router-a helps and b takes DR back (RFC 3623 §2.2 (3), never
+/// `became dr-other`), FRR converges back to b as DR. FRR as a helper of a LAN
+/// DR is not asserted: it re-elects while b's Hellos are one-way. (2) SIGSTOP b past the
+/// dead interval so a becomes DR, SIGCONT: b wins again, a (DR for a while)
+/// drops its now unneeded adjacency with FRR back to 2-Way (RFC 2328 §10.3,
+/// log) and re-forms it as BDR.
+pub async fn ospf_gr_dr_frr(w: &mut World) -> anyhow::Result<()> {
+    let lo = OSPF_SPF_LOOPBACK_ADDRESS;
+    let b_extra = strings(&[
+        "--ospf-graceful-restart-grace-period",
+        "120",
+        "--loopback-address",
+        lo,
+        "--ospf-loopback-profile",
+        OSPF_PROFILE,
+    ]);
+    ospf_bcast_frr_up(w, vec![], b_extra, " graceful-restart helper enable\n").await?;
+    let (a, b) = (w.a()?, w.b()?);
+    let link = format!("link=broadcast-domain:{BD}");
+    let rest_link = format!("broadcast-domain:{BD}");
+    let ifc = format!("show ip ospf interface eth0.{OSPF_BROADCAST_TAG} json");
+    let b_is_dr = format!("\"drId\":\"{OSPF_ROUTER_ID_B}\"");
+    frr_until(w, "show ip ospf route", 60, |out| out.contains(lo)).await?;
+
+    log("(1) the DR restarts with a grace period: a helps, b takes DR back");
+    let dr_pat = format!("ospf interface became dr {link} dr={OSPF_ROUTER_ID_B}");
+    let dr_other = format!("ospf interface became dr-other {link}");
+    let restart_out = "ospf restart mode: exited reason=";
+    let helped = format!("ospf helper: grace period entered {link} neighbor={OSPF_ROUTER_ID_B}");
+    let full_f = format!("ospf neighbor reached full {link} neighbor={OSPF_ROUTER_ID_F}");
+    let full_a = format!("ospf neighbor reached full {link} neighbor={OSPF_ROUTER_ID}");
+    let (dr0, other0, out0, ff0, fa0, helped0) = (
+        b.count_fresh(&dr_pat).await,
+        b.count_fresh(&dr_other).await,
+        b.count_fresh(restart_out).await,
+        b.count_fresh(&full_f).await,
+        b.count_fresh(&full_a).await,
+        a.count_fresh(&helped).await,
+    );
+    w.dock
+        .signal_process("router-b", "nos-ospfd", "-TERM")
+        .await?;
+    let restart = async {
+        a.wait_new(&helped, helped0, 30).await?;
+        b.wait_new(&dr_pat, dr0, 90).await?;
+        b.wait_new(&full_f, ff0, 90).await?;
+        b.wait_new(&full_a, fa0, 90).await?;
+        b.wait_new(restart_out, out0, 90).await
+    };
+    // ponytail: no "FRR helps and keeps b as DR and b's route" check. FRR
+    // (10.x) elects again while b's Hellos are one-way and its own LSAs
+    // change, which ends the grace period early (lab loops 1 to 3); this
+    // phase asserts what NOS does (a helps, b takes DR back) and that FRR
+    // converges back to b.
+    let outcome = restart.await;
+    let pat = "ospf interface\\|ospf neighbor\\|ospf helper\\|ospf restart";
+    let cmds = [
+        "show ip ospf neighbor",
+        "show ip ospf interface",
+        "show ip ospf graceful-restart helper detail",
+    ];
+    if let Err(e) = outcome {
+        return Err(frr_dump_on_err(w, e, &cmds, &[(a, pat), (b, pat)]).await);
+    }
+    frr_until(w, &ifc, 60, |out| {
+        out.chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+            .contains(&b_is_dr)
+    })
+    .await?;
+    b.assert_absent(&dr_other, other0).await?;
+
+    log("(2) a SIGSTOPped DR returns: the unneeded adjacency drops to 2-Way, then re-forms");
+    let not_needed = format!(
+        "ospf neighbor adjacency not needed, back to two-way {link} neighbor={OSPF_ROUTER_ID_F}"
+    );
+    let a_dr = format!("ospf interface became dr {link} dr={OSPF_ROUTER_ID}");
+    let (nn0, adr0) = (a.count_fresh(&not_needed).await, a.count_fresh(&a_dr).await);
+    w.dock
+        .signal_process("router-b", "nos-ospfd", "-STOP")
+        .await?;
+    // a elects itself DR once b's dead interval (10 s) ran out.
+    let stopped = a.wait_new(&a_dr, adr0, 60).await;
+    w.dock
+        .signal_process("router-b", "nos-ospfd", "-CONT")
+        .await?;
+    let tail = async {
+        stopped?;
+        a.wait_new(&not_needed, nn0, 90).await?;
+        // b is DR and a BDR again, so the adjacency with FRR is needed
+        // again: it re-forms. (A TwoWay state check would race that.)
+        a.wait_state("/v1/ospf/neighbors", 90, |v| {
+            crate::router::neighbor_in(v, OSPF_ROUTER_ID_F, &rest_link, "Full")
+        })
+        .await?;
+        a.wait_state("/v1/ospf/neighbors", 90, |v| {
+            crate::router::neighbor_in(v, OSPF_ROUTER_ID_B, &rest_link, "Full")
+        })
+        .await
+        .map(drop)
+    }
+    .await;
+    if let Err(e) = tail {
+        return Err(frr_dump_on_err(w, e, &cmds, &[(a, pat), (b, pat)]).await);
+    }
+    w.dock.container_remove("router-f").await;
+    Ok(())
 }
 
 /// RFC 5250 opaque LSAs against a real third-party router, self-contained.
@@ -6587,13 +6715,26 @@ async fn ospfv3_graceful_restart_run(w: &mut World) -> anyhow::Result<()> {
     let full_on_b = format!("ospfv3 neighbor reached full link=eth0.0 neighbor={OSPFV3_ROUTER_ID}");
     let full_on_a =
         format!("ospfv3 neighbor reached full link=eth0.0 neighbor={OSPFV3_ROUTER_ID_B}");
+    // #1813: four redistributed prefixes (one always gets ID 1, which a
+    // counter handles); their AS-External Link State IDs must survive a restart.
+    let ext_prefix = |i: usize| format!("2001:db8:{:x}::/48", 0x200 + i);
+    // Earlier phases of the group left AS-External originations in the log.
+    let ext_orig = either_form(LSA_TYPE_AS_EXTERNAL_V3, LSA_TYPE_E_AS_EXTERNAL, |t| {
+        format!("ospfv3 lsa originated lsa_type={t} link_state_id=")
+    });
+    let ext_base = a.count_fresh(&ext_orig).await;
+    let mut grace = strings(&["--ospfv3-graceful-restart-grace-period", "120"]);
+    for i in 0..4 {
+        grace.extend(strings(&["--static-route", &ext_prefix(i)]));
+    }
+    grace.extend(strings(&[
+        "--static-gateway",
+        OSPFV3_ASBR_GATEWAY,
+        "--redistribute-to-ospfv3",
+    ]));
     a.provision_flags(&with_base(
         A,
-        [
-            ospfv3(OSPFV3_ADDRESS_A, OSPFV3_ROUTER_ID),
-            strings(&["--ospfv3-graceful-restart-grace-period", "120"]),
-        ]
-        .concat(),
+        [ospfv3(OSPFV3_ADDRESS_A, OSPFV3_ROUTER_ID), grace].concat(),
     ))
     .await?;
     // No link config changed, so the adjacency from `ospfv3` stays up.
@@ -6636,6 +6777,25 @@ async fn ospfv3_graceful_restart_run(w: &mut World) -> anyhow::Result<()> {
         b.count(&full_on_b),
         a.count(&full_on_a),
     );
+    let ext_aged = either_form(LSA_TYPE_AS_EXTERNAL_V3, LSA_TYPE_E_AS_EXTERNAL, |t| {
+        format!("ospfv3 lsa prematurely aged lsa_type={t} ")
+    });
+    let ext_ids = |from: usize| -> std::collections::BTreeSet<String> {
+        a.logs
+            .matches_since(&ext_orig, from)
+            .iter()
+            .filter_map(|(_, l)| l.split("link_state_id=").nth(1)?.split(' ').next())
+            .map(str::to_string)
+            .collect()
+    };
+    a.wait_new(&ext_orig, ext_base + 3, 60).await?;
+    let ext_before = ext_ids(ext_base);
+    // (A prefix left by an earlier phase may add one more ID; it must be stable too.)
+    anyhow::ensure!(
+        ext_before.len() >= 4,
+        "want 4 AS-External Link State IDs, got {ext_before:?}"
+    );
+    let (ext_orig0, ext_aged0) = (a.count_fresh(&ext_orig).await, a.count(&ext_aged));
     log("sending SIGTERM to router-a's nos-ospfv3d; it must announce a grace period first");
     w.dock
         .signal_process("router-a", "nos-ospfv3d", "-TERM")
@@ -6666,6 +6826,14 @@ async fn ospfv3_graceful_restart_run(w: &mut World) -> anyhow::Result<()> {
         .await?;
     quiet_settled(b, &torn, torn_before).await?;
     b.assert_absent(&removed, removed_before).await?;
+    // #1813 (RFC 5187 §3.1): the respawn originates the same IDs, flushes none.
+    a.wait_new(&ext_orig, ext_orig0 + 3, 60).await?;
+    let ext_after = ext_ids(ext_orig0);
+    anyhow::ensure!(
+        ext_after == ext_before,
+        "AS-External Link State IDs changed across the restart: {ext_after:?} vs {ext_before:?}"
+    );
+    a.assert_absent(&ext_aged, ext_aged0).await?;
 
     // RFC 3623 §3.2 item 3: restart router-a again; while router-b helps, its
     // own Intra-Area-Prefix-LSA gains a prefix (a topology change; the address is the one later phases use) and the
@@ -6752,7 +6920,14 @@ async fn ospfv3_graceful_restart_run(w: &mut World) -> anyhow::Result<()> {
     a.wait_new(&full_on_a, full_a0, 90).await?;
     quiet_settled(b, &torn, torn0).await?;
     a.assert_absent(&removed_a, removed0).await?;
-    b.provision_flags(&clear).await
+    b.provision_flags(&clear).await?;
+    // Leaves router-a with no redistribute rule and none of #1813's statics.
+    let prefixes: Vec<String> = (0..4).map(ext_prefix).collect();
+    let mut undo = vec!["--clear-redistribute-to-ospfv3"];
+    for p in &prefixes {
+        undo.extend(["--remove-static-route", p]);
+    }
+    a.provision(&undo).await
 }
 
 /// RFC 5340 §4.5.1 (#46): every Link-LSA (legacy 8 or RFC 8362 E-Link

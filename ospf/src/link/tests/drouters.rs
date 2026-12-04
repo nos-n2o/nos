@@ -116,3 +116,97 @@ fn wire_fields_are_interface_addresses_not_router_ids() {
         id(3)
     );
 }
+
+#[test]
+fn adjacency_not_needed_drops_a_full_neighbor_but_not_a_helped_one() {
+    let cfg = wired_link([10, 0, 0, 1], 24, NetworkType::Broadcast);
+    let status = watch::channel(LinkStatus::new(NetworkType::Broadcast)).0;
+    neighbor(&status, 2, 100, true);
+    neighbor(&status, 3, 99, false);
+    for n in [4u8, 5] {
+        let mut info = neighbor_info(NeighborState::Full, Ipv4Addr::new(10, 0, 0, n));
+        info.priority = 0;
+        if n == 5 {
+            info.grace_deadline = Some(Instant::now() + Duration::from_secs(60));
+        }
+        status.send_modify(|s| {
+            s.neighbors.insert(id(n), info);
+        });
+    }
+    run_election(&cfg, id(1), &status);
+    let s = status.borrow();
+    assert_eq!(s.interface_state, InterfaceState::DrOther);
+    assert_eq!(s.neighbors[&id(2)].state, NeighborState::TwoWay);
+    assert_eq!(s.neighbors[&id(4)].state, NeighborState::TwoWay, "dropped");
+    assert_eq!(s.neighbors[&id(5)].state, NeighborState::Full, "helped");
+}
+
+#[test]
+fn restarter_claims_dr_only_when_waiting_restarting_and_listed() {
+    let cfg = wired_link([10, 0, 0, 1], 24, NetworkType::Broadcast);
+    let status = watch::channel(LinkStatus::new(NetworkType::Broadcast)).0;
+    let mut hello = matching_hello(&cfg, id(2));
+    assert!(!rx::restarter_claims_dr(
+        &cfg,
+        id(1),
+        &status,
+        &hello,
+        true,
+        true
+    ));
+    hello.designated_router = cfg.local_addr;
+    assert!(!rx::restarter_claims_dr(
+        &cfg,
+        id(1),
+        &status,
+        &hello,
+        true,
+        false
+    ));
+    assert!(!rx::restarter_claims_dr(
+        &cfg,
+        id(1),
+        &status,
+        &hello,
+        false,
+        true
+    ));
+    assert_eq!(status.borrow().dr, None);
+    assert!(rx::restarter_claims_dr(
+        &cfg,
+        id(1),
+        &status,
+        &hello,
+        true,
+        true
+    ));
+    assert_eq!(status.borrow().dr, Some(id(1)));
+    // The election keeps us DR against a higher-priority BDR neighbor.
+    neighbor(&status, 2, 100, false);
+    run_election(&cfg, id(1), &status);
+    assert_eq!(status.borrow().interface_state, InterfaceState::Dr);
+}
+
+#[tokio::test]
+async fn helped_neighbor_keeps_its_declared_dr() {
+    let cfg = wired_link([10, 0, 0, 1], 24, NetworkType::Broadcast);
+    let status = watch::channel(LinkStatus::new(NetworkType::Broadcast)).0;
+    let mut info = neighbor_info(NeighborState::Full, Ipv4Addr::new(10, 0, 0, 2));
+    info.declared_dr = id(2);
+    info.grace_deadline = Some(Instant::now() + Duration::from_secs(60));
+    status.send_modify(|s| {
+        s.neighbors.insert(id(2), info);
+    });
+    let mut hello = matching_hello(&cfg, id(2));
+    hello.neighbors = vec![id(1)];
+    handle_hello(
+        &cfg,
+        id(1),
+        &status,
+        Ipv4Addr::new(10, 0, 0, 2),
+        &hello,
+        false,
+        &mut nos_ospf_common::ratelimit::WarnLimiter::default(),
+    );
+    assert_eq!(status.borrow().neighbors[&id(2)].declared_dr, id(2));
+}

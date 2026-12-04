@@ -19,8 +19,8 @@ use self::grace::{exit_grace_on_topology_change, expire_grace, send_grace_lsas};
 use self::originate::local_subnet;
 use self::rx::{
     accept_crypto_sequence, advance_adjacencies, execute_actions, expire_oob_resync, handle_dbd,
-    handle_hello, handle_lsack, handle_lsr, handle_lsu, initial_crypto_seq, run_election,
-    send_hello, send_hello_eof, start_oob_resync, sync_all_drouters,
+    handle_hello, handle_lsack, handle_lsr, handle_lsu, initial_crypto_seq, restarter_claims_dr,
+    run_election, send_hello, send_hello_eof, start_oob_resync, sync_all_drouters,
 };
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -567,11 +567,15 @@ fn should_form_adjacency(
     dr: Option<Ipv4Addr>,
     bdr: Option<Ipv4Addr>,
 ) -> bool {
-    matches!(
-        interface_state,
-        InterfaceState::PointToPoint | InterfaceState::Dr | InterfaceState::Backup
-    ) || dr == Some(neighbor_id)
-        || bdr == Some(neighbor_id)
+    nos_ospf_common::election::adjacency_needed(
+        matches!(
+            interface_state,
+            InterfaceState::PointToPoint | InterfaceState::Dr | InterfaceState::Backup
+        ),
+        neighbor_id,
+        dr,
+        bdr,
+    )
 }
 
 /// A sequence number unlikely to collide with whatever this router last
@@ -718,6 +722,7 @@ pub async fn run(
     boot_count: u32,
     mut commands: mpsc::UnboundedReceiver<LinkCommand>,
     mut feed: FloodFeed,
+    restart_on: Arc<AtomicBool>,
 ) {
     let socket = match socket {
         Ok(s) => s,
@@ -809,10 +814,18 @@ pub async fn run(
                                 }
                                 match pkt {
                                     OspfPacket::Hello(hello) => {
-                                        let left_waiting = handle_hello(
+                                        let claims = restarter_claims_dr(
+                                            &cfg, local_router_id, &status, &hello, waiting,
+                                            restart_on.load(Ordering::Relaxed),
+                                        );
+                                        let mut left_waiting = handle_hello(
                                             &cfg, local_router_id, &status, source, &hello,
                                             waiting, &mut warn_limiter,
                                         );
+                                        if claims && !left_waiting {
+                                            run_election(&cfg, local_router_id, &status);
+                                            left_waiting = true;
+                                        }
                                         if left_waiting {
                                             waiting = false;
                                         }
@@ -1083,7 +1096,7 @@ pub struct LinkManager {
     /// pre-restart neighbors `Full` again. Mirrored in `restart_on` for the
     /// lock-free reads of the origination pass and the route push.
     restart: std::sync::Mutex<Option<grace::RestartState>>,
-    restart_on: AtomicBool,
+    restart_on: Arc<AtomicBool>,
     /// RFC 6987 stub router (`OspfInstance.max_metric_*`), see
     /// `max_metric_active`.
     max_metric: std::sync::Mutex<MaxMetric>,
@@ -1230,7 +1243,7 @@ impl LinkManager {
             host_bit_state: Mutex::new(HashMap::new()),
             restarting: AtomicBool::new(false),
             restart: std::sync::Mutex::new(None),
-            restart_on: AtomicBool::new(false),
+            restart_on: Arc::new(AtomicBool::new(false)),
             max_metric: std::sync::Mutex::new(MaxMetric::default()),
             area_settings: Mutex::new(HashMap::new()),
             active_ranges: Mutex::new(HashMap::new()),
@@ -1918,6 +1931,7 @@ impl LinkManager {
                 boot_count,
                 commands_rx,
                 feed,
+                Arc::clone(&self.restart_on),
             ));
             links.insert(
                 key,
