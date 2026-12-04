@@ -1286,6 +1286,8 @@ async fn rest_cert_limit(w: &World) -> anyhow::Result<()> {
     let refused = format!(
         "certificate refused, limit reached user=\"{LIMITED_USER}\" limit={PKI_USER_CERT_LIMIT}"
     );
+    // timer: the broker's limit warning is rate limited to one per second
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
     let before = a.count(&refused);
     match a.rest.login(LIMITED_USER, "first-password").await? {
         Err(503) => {}
@@ -1294,6 +1296,8 @@ async fn rest_cert_limit(w: &World) -> anyhow::Result<()> {
     }
     a.wait_new(&refused, before, 15).await?;
 
+    // timer: the broker's limit warning is rate limited to one per second
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
     let before = a.count(&refused);
     let (csr, _key) = nos_pki::generate_csr_for(nos_pki::KeyAlg::EcdsaP256)?;
     let resp = a
