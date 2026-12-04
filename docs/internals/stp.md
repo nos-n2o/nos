@@ -169,8 +169,9 @@ How to check by hand, in a throwaway namespace (`unshare -Urn`): `ip link add br
 
 ## Port protections (#320)
 
-- `Bridge::receive` is the one place BPDU guard and filter act: a filtered or err-disabled port drops the BPDU; a guarded port that is `operEdge` and enabled is err-disabled (`Action::ErrDisable`, `portEnabled` forced false) before PRX sees the frame. `transmit` returns early on a filtered port.
+- `Bridge::receive` is the one place BPDU guard and filter act: a filtered or err-disabled port drops the BPDU; a guarded port that is `operEdge`, admin edge or auto edge (not `edge-port disabled`, #1840) and enabled is err-disabled (`Action::ErrDisable`, `portEnabled` forced false) before PRX sees the frame. `transmit` returns early on a filtered port.
 - Err-disable is held in the core (`err_disabled`, `err_remaining`): `set_port_enabled(true)` is ignored while it is set, `tick` counts the recovery down, `clear_err_disabled` (`clear`, timer) emits `Action::ErrRecover`.
+- An RST-type BPDU with version below 2 decodes as RST (#1840); `setSyncTree` keeps its documented deviation (see "Deviations"), pinned by a unit test.
 - Root guard: PRS skips a `root_guard` port as a root candidate; if it would have won, `root_inconsistent` is set and the port is selected Alternate (the existing "received info worse than ours" arm). It clears when the superior info ages out.
 - Loop guard: PIM entering AGED on a Root/Alternate/Backup `loop_guard` port sets `loop_inconsistent`; PRS selects such an aged port Alternate instead of Designated, and PIM leaves AGED (via UPDATE) when a BPDU arrives. A link down clears it (PIM DISABLED).
 - Restricted TCN: TCM NOTIFIED_TC skips `setTcPropTree` on a `restricted_tcn` port (a locally detected change still propagates).

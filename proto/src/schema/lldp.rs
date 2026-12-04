@@ -64,11 +64,13 @@ impl LldpSettings {
         self.tx_hold.unwrap_or(TX_HOLD_DEFAULT)
     }
 
-    /// The TTL advertised in every LLDPDU: `msgTxHold × msgTxInterval`.
-    /// Saturates rather than overflowing; `check` rejects a config that would.
+    /// The TTL advertised in every LLDPDU: `msgTxHold × msgTxInterval + 1`
+    /// (802.1AB txTTL, #1840). Saturates at 65535; `check` rejects a product above it.
     pub fn effective_ttl_secs(&self) -> u16 {
-        u16::try_from(u32::from(self.effective_interval_secs()) * u32::from(self.effective_hold()))
-            .unwrap_or(u16::MAX)
+        u16::try_from(
+            u32::from(self.effective_interval_secs()) * u32::from(self.effective_hold()) + 1,
+        )
+        .unwrap_or(u16::MAX)
     }
 
     /// The System Description advertised: the configured one, else `SYSTEM_DESCRIPTION_DEFAULT`.
@@ -528,13 +530,13 @@ mod tests {
     fn defaults_are_the_802_1ab_values() {
         let s = LldpSettings::default();
         assert_eq!(s.effective_interval_secs(), 30);
-        assert_eq!(s.effective_ttl_secs(), 120);
+        assert_eq!(s.effective_ttl_secs(), 121);
         assert!(s.check().is_ok());
     }
 
     #[test]
-    fn ttl_is_hold_times_interval() {
-        assert_eq!(settings(Some(5), Some(3), None).effective_ttl_secs(), 15);
+    fn ttl_is_hold_times_interval_plus_one() {
+        assert_eq!(settings(Some(5), Some(3), None).effective_ttl_secs(), 16);
     }
 
     #[test]

@@ -326,27 +326,24 @@ struct UdpTx {
     vrf: String,
     key: SessionKey,
     dport: u16,
-    /// Rebind the same source port on a rebuild (S-BFD's reflections return to it).
-    keep_port: bool,
     st: Mutex<TxState>,
 }
 
 impl UdpTx {
-    fn new(
-        device: &str,
-        vrf: &str,
-        key: &SessionKey,
-        dport: u16,
-        keep_port: bool,
-    ) -> io::Result<Self> {
+    fn new(device: &str, vrf: &str, key: &SessionKey, dport: u16) -> io::Result<Self> {
         let have = (ifindex(device), ifindex(vrf));
         let sock = Arc::new(tx_socket(device, vrf, key, dport, None)?);
+        let sport = sock
+            .local_addr()
+            .ok()
+            .and_then(|a| a.as_socket())
+            .map_or(0, |a| a.port());
+        info!(peer = %key.peer, table = %key.table, dport, sport, "bfd transmit socket opened");
         Ok(UdpTx {
             device: device.to_string(),
             vrf: vrf.to_string(),
             key: key.clone(),
             dport,
-            keep_port,
             st: Mutex::new(TxState {
                 sock,
                 have,
@@ -378,22 +375,25 @@ impl UdpTx {
         if !needs_rebuild(st.have, now, since, st.err) {
             return;
         }
-        let port = if self.keep_port {
-            st.sock
-                .local_addr()
-                .ok()
-                .and_then(|a| a.as_socket())
-                .map(|a| a.port())
-        } else {
-            None
-        };
+        // RFC 5881 §4: the source port stays for the session's life (#1839).
+        let port = st
+            .sock
+            .local_addr()
+            .ok()
+            .and_then(|a| a.as_socket())
+            .map(|a| a.port());
         match tx_socket(&self.device, &self.vrf, &self.key, self.dport, port) {
             Ok(s) => {
+                let sport = s
+                    .local_addr()
+                    .ok()
+                    .and_then(|a| a.as_socket())
+                    .map_or(0, |a| a.port());
                 st.sock = Arc::new(s);
                 st.have = now;
                 st.epoch = st.epoch.wrapping_add(1);
                 st.err = false;
-                info!(peer = %self.key.peer, table = %self.key.table, "bfd transmit socket recreated");
+                info!(peer = %self.key.peer, table = %self.key.table, dport = self.dport, sport, "bfd transmit socket recreated");
             }
             Err(e) => {
                 debug!(peer = %self.key.peer, error = %e, "bfd transmit socket not recreated");
@@ -997,7 +997,7 @@ impl UdpNet {
         ));
         let kick = if unaffiliated {
             let device = key.interface.as_deref().unwrap_or(&vrf);
-            Some(UdpTx::new(device, &vrf, key, echo::ECHO_PORT, false)?)
+            Some(UdpTx::new(device, &vrf, key, echo::ECHO_PORT)?)
         } else {
             None
         };
@@ -1096,13 +1096,7 @@ impl Net for UdpNet {
             .as_deref()
             .filter(|_| !key.multihop)
             .unwrap_or(&vrf);
-        Ok(Arc::new(UdpTx::new(
-            device,
-            &vrf,
-            key,
-            port(key.multihop),
-            false,
-        )?))
+        Ok(Arc::new(UdpTx::new(device, &vrf, key, port(key.multihop))?))
     }
 
     async fn listen(&self, table: &str, v6: bool) -> io::Result<()> {
@@ -1123,7 +1117,7 @@ impl Net for UdpNet {
             .unwrap_or(&vrf);
         // Its own source port (never 7784, unique per session: `bind` fails
         // on a port in use) so the reflections find their way back.
-        let tx = Arc::new(UdpTx::new(device, &vrf, key, sbfd::PORT, true)?);
+        let tx = Arc::new(UdpTx::new(device, &vrf, key, sbfd::PORT)?);
         let rx = register_fd(tx.socket().try_clone()?)?;
         let (out, rx_chan) = tokio::sync::mpsc::channel(64);
         let task = tokio::spawn(sbfd_rx_loop(rx, tx.clone(), key.peer, out));

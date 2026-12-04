@@ -3,8 +3,8 @@
 //! `manager`'s, the config follow loop `micro_sessions`'.
 //!
 //! - §2: a packet with Your Discriminator 0 that matches no session creates
-//!   one unless local policy prohibits it; on a numbered interface its source
-//!   must be in the interface's subnet. The passive side stays silent until
+//!   one unless local policy prohibits it; it must arrive on the rule's
+//!   interface from the interface's subnet or an IPv6 link-local address. The passive side stays silent until
 //!   it has seen the active side (`Core` with `passive`), and stops sending
 //!   when the session fails or goes down (`Core` forgets the remote
 //!   discriminator on detection expiry), then deletes it (`age_step`).
@@ -70,6 +70,16 @@ pub fn wanted(cfg: &Config) -> Vec<Rule> {
     out
 }
 
+impl Rule {
+    /// RFC 9468 §2: `src` arrived on this rule's interface (when the arrival
+    /// is known) and is in one of its subnets or is IPv6 link-local.
+    pub fn accepts(&self, src: IpAddr, arrival: Option<&str>) -> bool {
+        arrival.is_none_or(|a| a == self.interface)
+            && (self.subnets.iter().any(|n| n.contains(&src))
+                || matches!(src, IpAddr::V6(a) if a.segments()[0] & 0xffc0 == 0xfe80))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
     Create,
@@ -82,13 +92,20 @@ pub enum Decision {
 /// Whether `p`, which matched no session, arriving from `src` with `ttl`,
 /// makes a session under `rule` (the subinterface whose subnet holds `src`).
 /// `existing`: the unsolicited sessions already on that interface.
-pub fn decide(p: &Packet, src: IpAddr, ttl: Option<u8>, rule: &Rule, existing: usize) -> Decision {
+pub fn decide(
+    p: &Packet,
+    src: IpAddr,
+    arrival: Option<&str>,
+    ttl: Option<u8>,
+    rule: &Rule,
+    existing: usize,
+) -> Decision {
     // §6.8.6: a zero Your Discriminator is only valid from Down/AdminDown, and
     // AdminDown says the peer wants no session.
     if p.your_discriminator != 0
         || p.state != BfdState::Down
         || ttl != Some(255)
-        || !rule.subnets.iter().any(|n| n.contains(&src))
+        || !rule.accepts(src, arrival)
     {
         return Decision::Ignore;
     }
@@ -99,11 +116,16 @@ pub fn decide(p: &Packet, src: IpAddr, ttl: Option<u8>, rule: &Rule, existing: u
     }
 }
 
-/// The first rule of `table` whose subnet holds `src`.
-pub fn rule_for<'a>(rules: &'a [Rule], table: &str, src: IpAddr) -> Option<&'a Rule> {
+/// The first rule of `table` that accepts `src` (see `Rule::accepts`).
+pub fn rule_for<'a>(
+    rules: &'a [Rule],
+    table: &str,
+    src: IpAddr,
+    arrival: Option<&str>,
+) -> Option<&'a Rule> {
     rules
         .iter()
-        .find(|r| r.table == table && r.subnets.iter().any(|n| n.contains(&src)))
+        .find(|r| r.table == table && r.accepts(src, arrival))
 }
 
 /// One look at a session: `since` is when it stopped being Up (None while Up
@@ -157,7 +179,7 @@ pub(crate) mod tests {
     fn decide_cases() {
         let r = rule();
         let src: IpAddr = "10.0.0.2".parse().unwrap();
-        let d = |p: &Packet, s: IpAddr, ttl, n| decide(p, s, ttl, &r, n);
+        let d = |p: &Packet, s: IpAddr, ttl, n| decide(p, s, Some("eth1"), ttl, &r, n);
         let down = pkt(BfdState::Down, 0);
         assert_eq!(d(&down, src, Some(255), 0), Decision::Create);
         assert_eq!(d(&down, src, Some(254), 0), Decision::Ignore, "GTSM");
@@ -190,9 +212,23 @@ pub(crate) mod tests {
     fn rule_lookup_is_per_table_and_subnet() {
         let rules = [rule()];
         let a: IpAddr = "10.0.0.9".parse().unwrap();
-        assert!(rule_for(&rules, "rt1", a).is_some());
-        assert!(rule_for(&rules, "rt2", a).is_none());
-        assert!(rule_for(&rules, "rt1", "10.9.0.1".parse().unwrap()).is_none());
+        let r = |t, a, i| rule_for(&rules, t, a, i);
+        assert!(r("rt1", a, None).is_some(), "arrival unknown: subnet only");
+        assert!(r("rt1", a, Some("eth1")).is_some());
+        assert!(r("rt1", a, Some("eth2")).is_none(), "wrong interface");
+        assert!(r("rt2", a, None).is_none());
+        assert!(r("rt1", "10.9.0.1".parse().unwrap(), None).is_none());
+    }
+
+    #[test]
+    fn link_local_is_accepted_on_the_right_interface() {
+        let rule = rule();
+        let ll: IpAddr = "fe80::1".parse().unwrap();
+        assert!(rule.accepts(ll, Some("eth1")));
+        assert!(rule.accepts(ll, None));
+        assert!(!rule.accepts(ll, Some("eth2")));
+        assert!(!rule.accepts("2001:db8::1".parse().unwrap(), Some("eth1")));
+        assert!(!rule.accepts("fec0::1".parse().unwrap(), Some("eth1")));
     }
 
     #[test]

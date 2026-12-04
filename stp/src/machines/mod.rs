@@ -583,6 +583,15 @@ pub mod tests {
     use crate::bridge::PortParams;
     use crate::timers::Timers;
 
+    /// L2-6 (#1840): the deliberate deviation from 13.30, see docs/internals/stp.md.
+    #[test]
+    fn set_sync_tree_clears_synced_so_a_synced_port_cannot_stall() {
+        let mut b = bridge(1);
+        b.ports[0].synced = true;
+        set_sync_tree(&mut b);
+        assert!(b.ports.iter().all(|p| p.sync && !p.synced));
+    }
+
     pub fn bid(mac: u8) -> BridgeId {
         BridgeId::new(32768, 0, [0, 0, 0, 0, 0, mac]).unwrap()
     }
