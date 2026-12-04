@@ -32,7 +32,7 @@ use crate::socket::ReflectorNet;
 
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 /// Insurance against a missed diff, like `nos-lacpd`'s.
-const REAPPLY_INTERVAL: Duration = Duration::from_secs(10);
+const REAPPLY_INTERVAL: Duration = Duration::from_secs(60);
 
 /// The sessions `cfg` asks for: per aggregate with `bfd` and `bfd-peer`, one
 /// per member interface, sourced from the bond's untagged address of the

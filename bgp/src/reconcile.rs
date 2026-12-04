@@ -27,7 +27,7 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 /// needed because VRF readiness (the owning `nos-ribd` instance having
 /// created its VRF) is an external condition no config commit signals, same
 /// as `nos-interface`'s `reconcile::REAPPLY_INTERVAL`.
-const REAPPLY_INTERVAL: Duration = Duration::from_secs(10);
+const REAPPLY_INTERVAL: Duration = Duration::from_secs(60);
 
 /// The next resync after one that found the VRF still pending (#1894): a
 /// `nos-ribd` that creates the VRF a moment later is seen within a second,

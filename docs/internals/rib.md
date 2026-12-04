@@ -68,7 +68,7 @@ There is an external query API: `server.rs` serves `nos_proto::rib::{RibRequest,
 - A dump decodes a next hop's encap as opaque (`netlink-packet-route` uses the route-level encap type, which a multipath route lacks): `mpls::labels_of` re-decodes it as MPLS.
 - A hop with no answer is dropped (`labelled next hop skipped: unresolved`, `mpls::onlink_hops`); with none left the route is skipped (`labelled route skipped: next hop unresolved`). Both are retried by the next `apply`.
 - Logs: `installed labelled route prefix=… labels=[[…], …] gateway=<gw>,<gw> interfaces=[…]` and `removed labelled route prefix=… labels=[[…], …] gateway=…`, one entry per hop, in the same order. A changed hop set at an installed slot is replaced in place (trailing `replaced=true` on the `installed`/`added` line, no `removed` line for the old key); only a slot that vanishes logs `removed` (#598, [Route replace](../architecture/linux-drivers.md)).
-- Re-resolution is `nos-bgpd`'s: its `vpn_push_client` re-resolves every PE on each push wake-up and on a 10s tick, and a changed gateway or a lost resolution reaches this daemon as `Add`/`Remove`. A link going down makes the kernel flush the route; the next `apply` (10s tick) re-adds it once the link is up.
+- Re-resolution is `nos-bgpd`'s: its `vpn_push_client` re-resolves every PE on each push wake-up and on a 60s tick, and a changed gateway or a lost resolution reaches this daemon as `Add`/`Remove`. A link going down makes the kernel flush the route; the next `apply` (10s tick) re-adds it once the link is up.
 - `NoopRibDriver` records each table's label (`mpls_label`), for tests.
 
 ## EVPN IP-VRF (L3 VNI)
