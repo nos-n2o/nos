@@ -62,10 +62,12 @@ async fn exchange(
         if sock.connect(s.addr).await.is_err() {
             continue;
         }
-        // Fresh authenticator per attempt: a retransmission is a new request.
+        // RFC 2865 §3 (#1826): a retransmission is the same request, byte for
+        // byte (same Identifier and Request Authenticator): build and encode once.
+        let (req, ra) = build(&s.secret);
+        let wire_req = req.encode(&s.secret);
         for _ in 0..=s.retries {
-            let (req, ra) = build(&s.secret);
-            if sock.send(&req.encode(&s.secret)).await.is_err() {
+            if sock.send(&wire_req).await.is_err() {
                 break;
             }
             let deadline = Instant::now() + s.timeout;
@@ -238,6 +240,26 @@ mod tests {
     async fn long_password_is_refused_locally() {
         let r = authenticate(&[], "a", &"x".repeat(129), "nos").await;
         assert_eq!(r.unwrap_err(), AuthError::PasswordTooLong);
+    }
+
+    #[tokio::test]
+    async fn retransmissions_are_byte_identical() {
+        // #1826
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = sock.local_addr().unwrap();
+        let mut s = server(addr, SECRET);
+        s.retries = 2;
+        s.timeout = Duration::from_millis(80);
+        let task = tokio::spawn(async move { authenticate(&[s], "a", "p", "nos").await });
+        let mut seen = Vec::new();
+        let mut buf = [0u8; 4096];
+        for _ in 0..3 {
+            let (n, _) = sock.recv_from(&mut buf).await.unwrap();
+            seen.push(buf[..n].to_vec());
+        }
+        assert_eq!(seen[0], seen[1]);
+        assert_eq!(seen[1], seen[2]);
+        assert_eq!(task.await.unwrap().unwrap_err(), AuthError::Unreachable);
     }
 
     #[tokio::test]

@@ -1,4 +1,4 @@
-//! `nos-tacacs-stub --listen 0.0.0.0:49 --key K --user name:password:role ...`
+//! `nos-tacacs-stub --listen 0.0.0.0:49 --key K --user name:password:role[:follow|restart] ...`
 //! The e2e lab's TACACS+ server.
 
 use nos_tacacs::StubUser;
@@ -13,12 +13,18 @@ async fn main() -> std::io::Result<()> {
             "--listen" => listen = value,
             "--key" => key = value,
             "--user" => {
-                let mut p = value.splitn(3, ':');
+                let mut p = value.splitn(4, ':');
                 if let (Some(name), Some(password), Some(role)) = (p.next(), p.next(), p.next()) {
+                    let fail_with = match p.next() {
+                        Some("follow") => Some(0x21),
+                        Some("restart") => Some(6),
+                        _ => None,
+                    };
                     users.push(StubUser {
                         name: name.into(),
                         password: password.into(),
                         role: role.into(),
+                        fail_with,
                     });
                 }
             }

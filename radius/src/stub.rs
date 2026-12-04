@@ -16,8 +16,32 @@ pub struct StubUser {
 }
 
 /// The reply to one request datagram, plus a line describing what happened.
+///
+/// Strict like FreeRADIUS 3.2 (#1849): an Access-Request needs User-Name, a NAS
+/// identity and a valid Message-Authenticator; an Accounting-Request needs
+/// Acct-Status-Type, Acct-Session-Id and a NAS identity. Else: silent drop.
 fn answer(secret: &[u8], users: &[StubUser], wire: &[u8]) -> Option<(Vec<u8>, String)> {
     let req = Packet::decode(wire).ok()?;
+    let nas = req
+        .attr(attr::NAS_IDENTIFIER)
+        .or(req.attr(attr::NAS_IP_ADDRESS));
+    let complete = match req.code {
+        Code::AccessRequest => {
+            req.attr(attr::USER_NAME).is_some()
+                && nas.is_some()
+                && Packet::request_ma_valid(wire, secret)
+        }
+        Code::AccountingRequest => {
+            req.attr(attr::ACCT_STATUS_TYPE).is_some()
+                && req.attr(attr::ACCT_SESSION_ID).is_some()
+                && nas.is_some()
+        }
+        _ => true,
+    };
+    if !complete {
+        println!("radius-stub: dropped incomplete {:?}", req.code);
+        return None;
+    }
     match req.code {
         Code::AccessRequest => {
             let name = String::from_utf8_lossy(req.attr(attr::USER_NAME)?).into_owned();
@@ -83,6 +107,55 @@ mod tests {
     use crate::client::{account, authenticate, AuthError, Server};
     use std::time::Duration;
 
+    #[test]
+    fn strict_stub_drops_incomplete_requests() {
+        let s = b"k";
+        let full = |attrs: Vec<(u8, Vec<u8>)>| Packet::access_request(1, s, attrs).encode(s);
+        let u = vec![StubUser {
+            name: "a".into(),
+            password: "p".into(),
+            role: "admin".into(),
+        }];
+        let base = vec![
+            (attr::USER_NAME, b"a".to_vec()),
+            (attr::USER_PASSWORD, b"p".to_vec()),
+            (attr::NAS_IDENTIFIER, b"n".to_vec()),
+        ];
+        assert!(answer(s, &u, &full(base.clone())).is_some());
+        assert!(
+            answer(s, &u, &full(base[..2].to_vec())).is_none(),
+            "no NAS id"
+        );
+        assert!(
+            answer(s, &u, &full(base[1..].to_vec())).is_none(),
+            "no User-Name"
+        );
+        let mut bad = full(base);
+        let n = bad.len();
+        bad[n - 1] ^= 1;
+        assert!(answer(s, &u, &bad).is_none(), "bad Message-Authenticator");
+        let acct = |attrs: Vec<(u8, Vec<u8>)>| {
+            Packet {
+                code: Code::AccountingRequest,
+                id: 1,
+                authenticator: [0; 16],
+                attrs,
+            }
+            .encode(s)
+        };
+        let a = vec![
+            (attr::NAS_IDENTIFIER, b"n".to_vec()),
+            (attr::ACCT_STATUS_TYPE, vec![0, 0, 0, 1]),
+            (attr::ACCT_SESSION_ID, b"x".to_vec()),
+        ];
+        assert!(answer(s, &u, &acct(a.clone())).is_some());
+        for i in 0..3 {
+            let mut v = a.clone();
+            v.remove(i);
+            assert!(answer(s, &u, &acct(v)).is_none(), "missing attr {i}");
+        }
+    }
+
     #[tokio::test]
     async fn stub_serves_the_client_end_to_end() {
         let probe = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -108,6 +181,11 @@ mod tests {
             authenticate(&s, "alice", "bad", "t").await.unwrap_err(),
             AuthError::Rejected
         );
-        assert!(account(&s, vec![(attr::ACCT_STATUS_TYPE, vec![0, 0, 0, 1])]).await);
+        let acct = vec![
+            (attr::NAS_IDENTIFIER, b"t".to_vec()),
+            (attr::ACCT_STATUS_TYPE, vec![0, 0, 0, 1]),
+            (attr::ACCT_SESSION_ID, b"s".to_vec()),
+        ];
+        assert!(account(&s, acct).await);
     }
 }
