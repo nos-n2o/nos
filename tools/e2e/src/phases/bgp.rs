@@ -1097,7 +1097,24 @@ pub async fn bgp_gr_frr(w: &mut World) -> anyhow::Result<()> {
 }
 
 pub async fn auth(w: &mut World) -> anyhow::Result<()> {
+    let res = auth_steps(w).await;
+    if res.is_err() {
+        // #1936: evidence for a session that never re-established.
+        dump_bgp_state(w).await;
+        for r in [w.a(), w.b()].into_iter().flatten() {
+            let body = r.rest(Method::GET, "/v1/bgp/summary", None).await;
+            log(format!("{}: /v1/bgp/summary: {body:?}", r.name()));
+        }
+    }
+    res
+}
+
+async fn auth_steps(w: &World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
+    // #1936: both sessions Established (state, not a log line) before the
+    // first provision, so a previous phase's flood or flap is over.
+    a.established().await?;
+    b.established().await?;
     let password = "correct-horse-battery-staple";
     // Baselines first: the matching-password change itself re-establishes the
     // session, and that (delayed) event must not count as a mismatched one.
