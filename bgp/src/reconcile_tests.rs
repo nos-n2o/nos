@@ -742,11 +742,14 @@ async fn run_resyncs_on_connect_and_on_diff_and_stops_on_shutdown() {
     let r = start(Env::ready(simple_cfg()), false);
     let configd = r.fakes.configd.as_ref().unwrap();
     until("connected resync", || configd.gets() >= 1).await;
-    until("peer applied", || {
-        // The connect-time resync and the stream's synthesized first diff.
-        configd.gets() >= 2
-    })
-    .await;
+    // The connect-time resync and the stream's synthesized first diff (the
+    // 60 s tick is too far off to be the second one).
+    for _ in 0..600 {
+        if r.sessions.applied().await.peers.len() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     assert_eq!(r.sessions.applied().await.peers.len(), 1);
     let gets = configd.gets();
     configd.push_diff(ConfigDiff::default());

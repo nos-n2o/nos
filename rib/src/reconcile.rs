@@ -235,7 +235,16 @@ impl KernelGate {
         }
     }
 
+    /// When the running startup hold ends, if one runs.
+    fn hold_deadline(&self) -> Option<Instant> {
+        match &*self.hold.lock().unwrap() {
+            HoldState::Holding(h) => Some(h.deadline),
+            _ => None,
+        }
+    }
+
     /// The deadline passed.
+    #[cfg(test)]
     fn hold_expired(&self, now: Instant) -> bool {
         matches!(&*self.hold.lock().unwrap(), HoldState::Holding(h) if now >= h.deadline)
     }
@@ -364,11 +373,16 @@ pub async fn run(
                                 resync(&config_socket, &watchdog_socket, &table, &rib, &kernel, driver.as_ref(), &redistribute_tx, &ospf_redistribute_tx, &evpn_tx, &vpn, &bfd_target_tx, &bfd_up).await;
                             }
                         }
-                        _ = reapply.tick() => {
-                            if kernel.hold_expired(Instant::now()) {
-                                let gate = kernel.lock().await;
-                                kernel.release_hold(&table, &rib, &gate, driver.as_ref(), "timeout").await;
+                        () = async {
+                            match kernel.hold_deadline() {
+                                Some(d) => tokio::time::sleep_until(d.into()).await,
+                                None => std::future::pending().await,
                             }
+                        } => {
+                            let gate = kernel.lock().await;
+                            kernel.release_hold(&table, &rib, &gate, driver.as_ref(), "timeout").await;
+                        }
+                        _ = reapply.tick() => {
                             resync(&config_socket, &watchdog_socket, &table, &rib, &kernel, driver.as_ref(), &redistribute_tx, &ospf_redistribute_tx, &evpn_tx, &vpn, &bfd_target_tx, &bfd_up).await;
                         }
                         () = kernel.notified() => {

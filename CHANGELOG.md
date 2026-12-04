@@ -27,6 +27,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - **OSPF DR/BDR change**: an adjacency the new DR/BDR pair no longer needs drops back to 2-Way (RFC 2328 §10.3) (#1803).
 - **OSPFv3 restart**: Link State IDs of Inter-Area-Prefix, AS-External and NSSA LSAs are derived from the prefix and survive a restart (RFC 5187 §3.1) (#1813).
 - **OSPF Waiting**: BackupSeen needs two-way and the BDR test (RFC 2328 §9.2) (#1802).
+- Faster boot convergence: `nos-interfaced` enslaves to a VRF as soon as it appears, and the safety-net ticks of `nos-bgpd`, `nos-lacpd`, `nos-lldpd` and `nos-bfdd` are 60 s instead of 10 s (#1768).
 
 ### Changed
 

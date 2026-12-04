@@ -26,7 +26,7 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 /// Same justification as `nos-lacp`'s: cheap insurance against a missed diff,
 /// and what retries a link whose interface didn't exist yet when it was first
 /// configured.
-const REAPPLY_INTERVAL: Duration = Duration::from_secs(10);
+const REAPPLY_INTERVAL: Duration = Duration::from_secs(60);
 
 /// How long a stopping link gets to send its shutdown LLDPDU before it is
 /// aborted.

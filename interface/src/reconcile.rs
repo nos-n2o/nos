@@ -4,10 +4,11 @@ use std::time::Duration;
 
 use futures::StreamExt;
 use nos_proto::{DiffScope, Event};
-use tokio::sync::{watch, RwLock};
+use tokio::sync::{broadcast, watch, RwLock};
 use tokio::time::sleep;
 use tracing::{debug, info, warn};
 
+use crate::driver::links::LinkEvent;
 use crate::driver::InterfaceDriver;
 use crate::state::{build_from_config, Interfaces};
 use nos_daemon::config;
@@ -24,6 +25,10 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 /// VRF, reported over IPC (see `driver::linux`) — that no config commit
 /// ever signals; this is what makes that dependency eventually converge.
 const REAPPLY_INTERVAL: Duration = Duration::from_secs(10);
+
+/// A new netdev (the VRF `nos-ribd` just created is one) wakes a resync
+/// (#1768); the delay lets a burst of devices (our own bridges, bonds) settle.
+const LINK_ADDED_DEBOUNCE: Duration = Duration::from_millis(200);
 
 /// Runs until `shutdown` fires. Subscribes to `Interfaces`, `BroadcastDomains`,
 /// `SwitchingProfiles`, and `PortAggregates` diffs purely as an edge
@@ -62,8 +67,15 @@ pub async fn run(
                 // synthesized first `Event::Diff` already triggers a
                 // resync, so this would otherwise be a redundant duplicate.
                 reapply.tick().await;
+                let mut link_rx = driver.watch_links().rx;
                 loop {
                     tokio::select! {
+                        added = next_link_added(&mut link_rx) => {
+                            if added {
+                                sleep(LINK_ADDED_DEBOUNCE).await;
+                                resync(&config_socket, &interfaces, driver.as_ref()).await;
+                            }
+                        }
                         event = reader.next() => match event {
                             Some(Ok(Event::Diff(_))) => {
                                 resync(&config_socket, &interfaces, driver.as_ref()).await;
@@ -101,6 +113,20 @@ pub async fn run(
     }
 
     info!("reconciliation loop stopped");
+}
+
+/// Resolves `true` once a device was added (or events were missed); pends
+/// forever without a receiver (noop driver). `false` for other events.
+async fn next_link_added(rx: &mut Option<broadcast::Receiver<LinkEvent>>) -> bool {
+    let Some(rx) = rx else {
+        return std::future::pending().await;
+    };
+    match rx.recv().await {
+        Ok(LinkEvent::Added(_)) | Err(broadcast::error::RecvError::Lagged(_)) => true,
+        Ok(_) => false,
+        // Hub gone (driver dropped): stop waking, the tick stays.
+        Err(broadcast::error::RecvError::Closed) => std::future::pending().await,
+    }
 }
 
 async fn resync(
