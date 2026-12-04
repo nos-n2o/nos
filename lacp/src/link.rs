@@ -640,7 +640,7 @@ impl Port {
             recorded.state &= !state_bit::SYNCHRONIZATION;
         }
         self.partner = Some(recorded);
-        // Decode only accepts versions 1 and 2, so byte 1 is the partner's.
+        // Decode accepts any version >= 1, so byte 1 is the partner's.
         let v2 = pdu.v2.as_ref();
         self.partner_v2 = PartnerV2 {
             version: bytes.get(1).copied(),
