@@ -32,7 +32,7 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 /// `nos-ribd`/`nos-interfaced` having resolved it) is an external condition
 /// no config commit signals, same as `nos-bgp`'s own `reconcile::
 /// REAPPLY_INTERVAL`.
-const REAPPLY_INTERVAL: Duration = Duration::from_secs(10);
+const REAPPLY_INTERVAL: Duration = Duration::from_secs(60);
 
 /// The next resync after one that found a link's VRF still pending (#1894):
 /// a `nos-ribd` that creates the VRF a moment later is seen within a second.
@@ -45,6 +45,8 @@ const LINK_DEBOUNCE: Duration = Duration::from_millis(200);
 /// What `resync` remembers between passes (owned by `run`, single task).
 #[derive(Default)]
 struct State {
+    /// `LinkTable::generation` at the last link-woken resync (#1768).
+    generation: u64,
     /// Kernel devices of every attach point resolved by the last resync, before
     /// gating: an absent device that returns must still be watched.
     watched: HashSet<String>,
@@ -137,7 +139,10 @@ pub async fn run(
                             }
                             tokio::time::sleep(LINK_DEBOUNCE).await;
                             let table = ctx.link_rx.borrow_and_update().clone();
-                            if signature(&table, &state.watched) != state.signature {
+                            if table.generation != state.generation
+                                || signature(&table, &state.watched) != state.signature
+                            {
+                                state.generation = table.generation;
                                 resync_or_retry(&mut ctx, &mut state, &mut reapply).await;
                             }
                         }

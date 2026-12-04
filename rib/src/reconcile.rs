@@ -38,7 +38,10 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 /// routes are installed into may not exist yet if `nos-interfaced` races
 /// this daemon's own VRF creation on startup; nothing about *our* config
 /// changes when that happens, so nothing else would ever retry it.
-const REAPPLY_INTERVAL: Duration = Duration::from_secs(10);
+const REAPPLY_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Bursts of OSPF pushes (one SPF) fold into one resync.
+const OSPF_PUSH_DEBOUNCE: Duration = Duration::from_millis(200);
 
 /// Serialises every kernel write of this `nos-ribd` (#653). A producer
 /// (`server.rs`) or a resync holds the gate across "mutate the `Rib`, take
@@ -54,6 +57,8 @@ pub struct KernelGate {
     lock: Mutex<()>,
     dirty: AtomicBool,
     notify: Notify,
+    /// An OSPF push landed: `run` forwards it to redistribution (#1768).
+    ospf_pushed: Notify,
     hold: std::sync::Mutex<HoldState>,
     hold_timeout: Duration,
 }
@@ -147,6 +152,7 @@ impl KernelGate {
             lock: Mutex::default(),
             dirty: AtomicBool::default(),
             notify: Notify::default(),
+            ospf_pushed: Notify::default(),
             hold: std::sync::Mutex::default(),
             hold_timeout,
         }
@@ -154,6 +160,11 @@ impl KernelGate {
 
     pub async fn lock(&self) -> GateGuard<'_> {
         self.lock.lock().await
+    }
+
+    /// Wakes `run` after an OSPF push (redistribution reads the OSPF routes).
+    pub fn mark_ospf_pushed(&self) {
+        self.ospf_pushed.notify_one();
     }
 
     /// A kernel write failed: the kernel may differ from the `Rib`.
@@ -296,7 +307,7 @@ const DIRTY_RETRY: Duration = Duration::from_secs(1);
 /// The `Connected` candidates are rebuilt the same way, from what
 /// `nos-interfaced` (resolved through `watchdog_socket`) reports it applied
 /// — so a new address is visible to `show route` and to `nos-bgpd`'s
-/// next-hop check within one `REAPPLY_INTERVAL` at worst.
+/// next-hop check at once (`InterfaceEvent::Applied`, #1768; `REAPPLY_INTERVAL` is the net).
 ///
 /// On exit, tears down this table's kernel VRF/routes via `driver` (see
 /// `RibDriver::teardown`) — the same SIGINT `nos-watchdog` sends both for
@@ -372,6 +383,10 @@ pub async fn run(
                             if r.is_ok() {
                                 resync(&config_socket, &watchdog_socket, &table, &rib, &kernel, driver.as_ref(), &redistribute_tx, &ospf_redistribute_tx, &evpn_tx, &vpn, &bfd_target_tx, &bfd_up).await;
                             }
+                        }
+                        () = kernel.ospf_pushed.notified() => {
+                            tokio::time::sleep(OSPF_PUSH_DEBOUNCE).await;
+                            resync(&config_socket, &watchdog_socket, &table, &rib, &kernel, driver.as_ref(), &redistribute_tx, &ospf_redistribute_tx, &evpn_tx, &vpn, &bfd_target_tx, &bfd_up).await;
                         }
                         () = async {
                             match kernel.hold_deadline() {
@@ -542,8 +557,7 @@ async fn resync(
                 apply_to_kernel(table, rib, kernel, &gate, driver).await;
             }
             drop(gate);
-            // ponytail: OSPF pushes do not wake this; the 10 s reapply tick
-            // forwards them (ceiling: that latency). A wake-up channel fixes it.
+            // OSPF pushes wake `run` through `KernelGate::mark_ospf_pushed` (#1768).
             let target = compute_redistribute_target(&cfg, table, &redistributable, &ospf);
             if bgp_rule(&cfg, table).is_some_and(|r| r.from == RedistributeSource::Ospf) {
                 let old = redistribute_tx.borrow();
