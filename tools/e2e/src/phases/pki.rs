@@ -92,7 +92,119 @@ pub async fn pki(w: &mut World) -> anyhow::Result<()> {
     login_policy(w).await?;
     revoke_user(w).await?;
     user_roles(w).await?;
-    revoke_restarted_daemon(w).await
+    revoke_restarted_daemon(w).await?;
+    admin_reset(w).await
+}
+
+/// `sh -c` text running `bin --reset-admin` with `password` on stdin.
+fn reset_script(bin: &str, password: &str) -> String {
+    format!("printf '{password}\\n' | {bin} --reset-admin")
+}
+
+const WATCHDOGD: &str = "/usr/local/bin/nos-watchdogd";
+const CONFIGD: &str = "/usr/local/bin/nos-configd";
+const SAVED_CONFIG_FILE: &str = "/var/lib/nos/configd/config.yaml";
+/// The watchdog's and `nos-configd`'s audit line (never the password).
+const RESET_AUDIT: &str = "admin password reset audit user=\"admin\" actor=\"root\"";
+
+/// #1917: `admin` may log in as `password`, or is refused.
+async fn admin_login(w: &World, password: &str) -> anyhow::Result<bool> {
+    let (code, out) =
+        run_provision(w, &["--login-user", "admin", "--login-password", password]).await?;
+    if code == 0 && !out.contains("provisioning complete") {
+        bail!("admin login exited 0 without provisioning: {out}");
+    }
+    Ok(code == 0)
+}
+
+/// #1917: the console password reset, online (`nos-watchdogd --reset-admin`)
+/// and offline (`nos-configd --reset-admin`, router stopped).
+async fn admin_reset(w: &mut World) -> anyhow::Result<()> {
+    log("admin reset: a non-root user is refused");
+    let (code, out) = w
+        .dock
+        .exec(
+            "router-a",
+            &["sh", "-c", &reset_script(WATCHDOGD, "nope-pw")],
+        )
+        .await?;
+    if code == 0 || !out.contains("must run as root") {
+        bail!("--reset-admin as a non-root user must be refused, got exit {code}: {out}");
+    }
+    if admin_login(w, "nope-pw").await? {
+        bail!("a refused reset still changed the admin password");
+    }
+
+    log("admin reset: root resets the password through the running watchdog");
+    let a = w.a()?;
+    let audits = a.count(RESET_AUDIT);
+    let (code, out) = w
+        .dock
+        .exec_root(
+            "router-a",
+            &["sh", "-c", &reset_script(WATCHDOGD, "reset-pw")],
+        )
+        .await?;
+    if code != 0 {
+        bail!("--reset-admin as root failed: exit {code}: {out}");
+    }
+    a.wait_new(RESET_AUDIT, audits, 15).await?;
+    if !admin_login(w, "reset-pw").await? {
+        bail!("admin cannot log in with the reset password");
+    }
+    if admin_login(w, "admin").await? {
+        bail!("the old default password still logs in after a reset");
+    }
+    // The rest of the config and its users are intact, and the reset is on disk.
+    let (code, out) = provision_as(w, E2E_PASSWORD).await?;
+    if code != 0 {
+        bail!("{E2E_USER} cannot log in after the admin reset: exit {code}: {out}");
+    }
+    let (_, saved) = w
+        .dock
+        .exec_root("router-a", &["cat", SAVED_CONFIG_FILE])
+        .await?;
+    if !saved.contains("name: admin") {
+        bail!("the reset admin is not in the saved config");
+    }
+    if w.a()?.count("reset-pw") != 0 {
+        bail!("the new password reached the logs");
+    }
+
+    log("admin reset: the offline command refuses while the router runs");
+    let (code, out) = w
+        .dock
+        .exec_root("router-a", &["sh", "-c", &reset_script(CONFIGD, "x-pw")])
+        .await?;
+    if code == 0 || !out.contains("running") {
+        bail!("nos-configd --reset-admin must refuse on a running router, got exit {code}: {out}");
+    }
+
+    log("admin reset: offline, on the stopped router's state volume");
+    let (code, out) = w
+        .offline(crate::router::A, &reset_script(CONFIGD, "off-pw"))
+        .await?;
+    if code != 0 {
+        bail!("nos-configd --reset-admin on a stopped router failed: exit {code}: {out}");
+    }
+    w.a()?.wait("ipc identity loaded").await?;
+    if !admin_login(w, "off-pw").await? {
+        bail!("admin cannot log in with the offline-reset password");
+    }
+    if admin_login(w, "reset-pw").await? {
+        bail!("the previous password still logs in after the offline reset");
+    }
+    let (code, out) = provision_as(w, E2E_PASSWORD).await?;
+    if code != 0 {
+        bail!("{E2E_USER} cannot log in after the offline reset: exit {code}: {out}");
+    }
+    w.a()?
+        .edit(|config| {
+            config.users.retain(|u| u.name != "admin");
+            Ok(())
+        })
+        .await
+        .map(drop)
 }
 
 /// Starts the RADIUS stub with `users` (`name:password:role`), points `aaa` at it with
@@ -1137,6 +1249,8 @@ async fn user_cert_limit(w: &World) -> anyhow::Result<()> {
     let probe = run_provision(w, &["--pki-cert-in", LIMITED_CERT, "--renew-probe"]).await?;
     limited("a renewal", probe)?;
 
+    rest_cert_limit(w).await?;
+
     log("a password change revokes those certificates but frees no room");
     let revoked = format!("certificates revoked role=user name={LIMITED_USER} ");
     let revocations = a.count(&revoked);
@@ -1151,6 +1265,58 @@ async fn user_cert_limit(w: &World) -> anyhow::Result<()> {
         Ok(())
     })
     .await?;
+    Ok(())
+}
+
+/// #1887: REST sessions have the same per-user limit; IPC certificates of
+/// other users are unaffected. Its own list: the user's IPC certificates are
+/// already at the limit here.
+async fn rest_cert_limit(w: &World) -> anyhow::Result<()> {
+    let a = w.a()?;
+    log(format!(
+        "{LIMITED_USER} logs in over REST {PKI_USER_CERT_LIMIT} times, up to its limit"
+    ));
+    let mut last = None;
+    for i in 1..=PKI_USER_CERT_LIMIT {
+        match a.rest.login(LIMITED_USER, "first-password").await? {
+            Ok(identity) => last = Some(identity),
+            Err(status) => bail!("REST login {i} under the limit -> {status}"),
+        }
+    }
+    let refused = format!(
+        "certificate refused, limit reached user=\"{LIMITED_USER}\" limit={PKI_USER_CERT_LIMIT}"
+    );
+    let before = a.count(&refused);
+    match a.rest.login(LIMITED_USER, "first-password").await? {
+        Err(503) => {}
+        Err(status) => bail!("a REST login past the limit -> {status}, want 503"),
+        Ok(_) => bail!("a REST login past the limit must be refused"),
+    }
+    a.wait_new(&refused, before, 15).await?;
+
+    let before = a.count(&refused);
+    let (csr, _key) = nos_pki::generate_csr_for(nos_pki::KeyAlg::EcdsaP256)?;
+    let resp = a
+        .rest
+        .with_identity(&last.context("no REST identity")?)?
+        .post(format!("{}/v1/renew", a.rest.base()))
+        .json(&serde_json::json!({
+            "csr": base64::engine::general_purpose::STANDARD.encode(csr),
+        }))
+        .send()
+        .await?;
+    if resp.status() != 503 {
+        bail!(
+            "a REST renewal past the limit -> {}, want 503",
+            resp.status()
+        );
+    }
+    a.wait_new(&refused, before, 15).await?;
+
+    let (code, out) = provision_as(w, E2E_PASSWORD).await?;
+    if code != 0 {
+        bail!("{E2E_USER}'s IPC login failed beside the limited user: exit {code}: {out}");
+    }
     Ok(())
 }
 

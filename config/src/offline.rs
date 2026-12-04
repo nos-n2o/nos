@@ -20,7 +20,27 @@ pub fn refusal(euid: u32, socket_live: bool) -> Option<&'static str> {
 /// when missing), through the same store path as the online reset.
 pub async fn reset_admin(path: &Path, hash: String) -> Result<(), ConfigError> {
     let store = ConfigStore::new(persistence::load_or_default(path), Some(path.to_path_buf()));
-    store.reset_user_password("admin", hash, "offline").await
+    store.reset_user_password("admin", hash, "offline").await?;
+    // Root wrote the file, history and backup: hand them back to the directory's
+    // owner, or the unprivileged `nos-configd` could not read its config at boot.
+    if let Some(dir) = path.parent() {
+        chown_like(dir, dir)?;
+    }
+    Ok(())
+}
+
+/// Gives every entry below `dir` the owner and group of `dir` itself.
+fn chown_like(dir: &Path, owner_of: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(owner_of)?;
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        std::os::unix::fs::lchown(&path, Some(m.uid()), Some(m.gid()))?;
+        if path.is_dir() {
+            chown_like(&path, owner_of)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

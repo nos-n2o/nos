@@ -680,6 +680,71 @@ impl Dock {
         Ok((code.unwrap_or(-1), out))
     }
 
+    /// Stops `container` (SIGINT, then SIGKILL after 15 s) and leaves it stopped.
+    pub async fn stop(&self, container: &str) -> anyhow::Result<()> {
+        self.taint();
+        let opts = bollard::query_parameters::StopContainerOptionsBuilder::default()
+            .t(15)
+            .build();
+        self.docker
+            .stop_container(&self.n(container), Some(opts))
+            .await
+            .with_context(|| format!("stopping {container}"))
+    }
+
+    /// Starts a container that `stop` left behind (same volumes, new tmpfs).
+    pub async fn start_stopped(&self, container: &str) -> anyhow::Result<()> {
+        self.taint();
+        self.docker
+            .start_container(&self.n(container), None)
+            .await
+            .with_context(|| format!("starting {container}"))
+    }
+
+    /// Runs `script` (`sh -c`) as root in a throwaway container of the nos image
+    /// on `container`'s data volume (`/var/lib/nos`), with no network: the router
+    /// itself is stopped. `(exit code, stdout+stderr)`.
+    pub async fn run_once(&self, container: &str, script: &str) -> anyhow::Result<(i64, String)> {
+        self.taint();
+        let name = format!("{}-once", self.n(container));
+        self.container_remove_raw(&name).await;
+        let body = ContainerCreateBody {
+            image: Some(image()),
+            labels: Some(self.labels()),
+            user: Some("root".to_string()),
+            entrypoint: Some(vec!["sh".to_string(), "-c".to_string()]),
+            cmd: Some(vec![script.to_string()]),
+            host_config: Some(HostConfig {
+                binds: Some(vec![format!("{}-data:/var/lib/nos", self.n(container))]),
+                network_mode: Some("none".to_string()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let opts = CreateContainerOptionsBuilder::default().name(&name).build();
+        self.docker
+            .create_container(Some(opts), body)
+            .await
+            .context("creating the one-shot container")?;
+        self.docker.start_container(&name, None).await?;
+        let mut wait = self.docker.wait_container(
+            &name,
+            None::<bollard::query_parameters::WaitContainerOptions>,
+        );
+        let mut code = -1;
+        while let Some(r) = wait.next().await {
+            code = match r {
+                Ok(r) => r.status_code,
+                // bollard reports a non-zero exit as an error carrying the code.
+                Err(bollard::errors::Error::DockerContainerWaitError { code, .. }) => code,
+                Err(e) => return Err(e.into()),
+            };
+        }
+        let out = self.logs_raw(&name).await.unwrap_or_default();
+        self.container_remove_raw(&name).await;
+        Ok((code, out))
+    }
+
     /// Stops and starts the container (same volumes, new tmpfs): a full reboot of the router.
     pub async fn restart(&self, container: &str) -> anyhow::Result<()> {
         self.taint();
