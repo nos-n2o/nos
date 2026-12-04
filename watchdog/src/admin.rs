@@ -31,7 +31,7 @@ pub fn client_refusal(euid: u32) -> Option<&'static str> {
     (euid != 0).then_some("must run as root")
 }
 
-/// Binds the root-only admin socket (`0700` directory, `0600` socket) and serves it.
+/// Binds the admin socket (`0700` directory and `0600` socket owned by the watchdog's uid: only it and root can open it) and serves it.
 pub fn start(socket: &Path, pki: Arc<Pki>, config_socket: PathBuf) -> io::Result<JoinHandle<()>> {
     use std::os::unix::fs::PermissionsExt;
     if let Some(dir) = socket.parent() {

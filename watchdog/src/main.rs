@@ -278,8 +278,8 @@ struct Args {
     #[arg(long)]
     reset_admin: bool,
 
-    /// Root-only socket (`0700` directory) serving `--reset-admin`.
-    #[arg(long, default_value = "/run/nos-admin/reset.sock")]
+    /// Socket in a `0700` directory (watchdog uid and root only) serving `--reset-admin`.
+    #[arg(long, default_value = "/run/nos/admin/reset.sock")]
     admin_socket: PathBuf,
 
     /// Directory the watchdog publishes `ca.crt` in — the public trust

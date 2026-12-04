@@ -85,13 +85,39 @@ How a bad file is handled:
 
 ## Password recovery
 
-There is no console login, no reset command and no recovery mode. A `docker exec` as root gives no bypass: the shell still asks for a login. A supported root-only reset of the admin password is tracked in #1917. Until then the only way is to edit the saved config in the volume, which needs root on the Docker host.
+There is no console login and no recovery mode: a `docker exec` as root gives no bypass, the shell still asks for a login. Root on the Docker host can reset the password of the local user `admin`, with the router running or stopped.
 
 Read this first:
 
-- Whoever can write the volume owns the router. There is no break-glass role and no audit trail of a recovery. Protect the volume and the host.
+- Whoever is root on the container or can write the volume owns the router. There is no break-glass role. A reset leaves an audit line (`admin password reset audit user="admin" actor="root"`) in the log, never the password. Protect the volume and the host.
+- The password comes from stdin (one line) or from a no-echo prompt asked twice on a terminal. Never type it as an argument.
+- An empty password or one over 1024 bytes is refused.
+- `admin` is created with role `admin` when it does not exist. Other users and the rest of the config are kept.
 - A typo in the file can cost the config: copy it first.
 - RADIUS and TACACS+ users recover at their server. A local user still logs in when `login-order` contains `local`: see [Users, roles and AAA](protocols/aaa.md).
+
+### Router running
+
+```sh
+docker exec -it <router> nos-watchdogd --reset-admin
+```
+
+- Must run as root. The command talks to the running `nos-watchdogd` over a socket only the watchdog's uid and root can open (`/run/nos/admin/reset.sock`), which hands the new hash to `nos-configd`.
+- The new hash is committed and saved at once. Every certificate and session of `admin` is revoked: log in again.
+- A non-root user is refused with `must run as root`.
+
+### Router stopped
+
+```sh
+docker compose stop watchdog
+docker run --rm -it -v <project>_nos-data:/var/lib/nos --user 0 --entrypoint nos-configd nos:local --reset-admin
+docker compose start watchdog
+```
+
+- Writes the hash into `configd/config.yaml` (and keeps the owner of the directory, so `nos-configd` can read it).
+- It refuses to run when the configd socket answers: use the running form then.
+
+### Last resort: edit the volume
 
 Reset to `admin`/`admin`:
 

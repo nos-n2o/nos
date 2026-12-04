@@ -22,6 +22,8 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - **Authentication**: local users with three roles, login lockout, RADIUS and TACACS+ login with accounting. See [Users, roles and AAA](docs/protocols/aaa.md).
 - **Security**: post-quantum mutual TLS on every IPC connection and on the REST API (hybrid ML-KEM key exchange, ML-DSA-65 certificates).
 
+- **Password recovery**: `nos-watchdogd --reset-admin` (router running) and `nos-configd --reset-admin` (router stopped) set the `admin` password as root. See [Password recovery](docs/backup-restore.md#password-recovery).
+
 ### Changed
 
 - Nothing yet: there is no earlier release to change from.
@@ -33,6 +35,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 
 ### Security
 
+- REST login sessions are now limited like IPC certificates (1024 per user, 100,000 in total): one user can no longer grow the watchdog's memory by renewing in a loop. The 1025th session is refused with HTTP 503 `certificate limit reached`.
 - No advisory yet. Report vulnerabilities as described in [`SECURITY.md`](SECURITY.md).
 
 ### Upgrade notes
