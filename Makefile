@@ -11,7 +11,7 @@ comma := ,
 COVERAGE_MIN ?= 90
 
 .PHONY: help ci-image prune-merged toolchain-check build fmt fmt-fix clippy clippy-fix fix test test-plain \
-        deny audit sast miri coverage mutants fuzz-smoke check ci tools docker-lint docker-build docker-build-release \
+        deny audit sast miri coverage mutants fuzz-smoke fuzz-check check ci tools docker-lint docker-build docker-build-release \
         e2e-preflight e2e-soak e2e-soak-parallel docs-fix yang-check claude-md-size docs-links stale-phrases no-arbitrary
 
 help: ## Show this help
@@ -113,6 +113,9 @@ FUZZ_SECS ?= 60
 FUZZ_RSS_MB ?= 2048
 FUZZ_CARGO ?= cargo +nightly
 FUZZ_TARGETS ?= bgp_codec ospfv3_lsa ospfv3_packet ospf_packet evpn_nlris rtr_codec lldp_packet radv_packet lacp_packet cli_parser cli_format
+
+fuzz-check: ## Compile the fuzz crate (PR-time guard, stable ok; #1931)
+	cargo check --manifest-path fuzz/Cargo.toml --all-targets
 
 fuzz-smoke: ## Fuzz every wire decoder FUZZ_SECS (default 60) each (needs nightly + cargo-fuzz; nightly CI job, not part of check)
 	@command -v cargo-fuzz >/dev/null 2>&1 || { echo "cargo-fuzz not found — run 'make tools'"; exit 1; }

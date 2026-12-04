@@ -58,6 +58,7 @@ fuzz_target!(|data: &[u8]| {
             detail: String::new(),
         }),
         Box::new(|| Some(config().clone())),
+        Box::new(Vec::new),
     );
     let mut pos = (line.len() / 2 + sel as usize % 3).min(line.len());
     while !line.is_char_boundary(pos) {
