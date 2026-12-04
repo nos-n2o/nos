@@ -66,6 +66,41 @@ pub fn verify_or_dummy(password: &str, stored: Option<&str>) -> bool {
     }
 }
 
+/// Longest password a console reset accepts, in bytes.
+pub const MAX_RESET_LEN: usize = 1024;
+
+/// Why `password` may not be set by a console reset: empty or over [`MAX_RESET_LEN`].
+pub fn check_new_password(password: &str) -> Result<(), &'static str> {
+    if password.is_empty() {
+        Err("the password is empty")
+    } else if password.len() > MAX_RESET_LEN {
+        Err("the password is longer than 1024 bytes")
+    } else {
+        Ok(())
+    }
+}
+
+/// The new password of a console recovery command (`--reset-admin`), never from
+/// argv: one stdin line when stdin is not a terminal, else a no-echo prompt asked
+/// twice. Checked with [`check_new_password`].
+pub fn read_new_password() -> std::io::Result<String> {
+    use std::io::{Error, ErrorKind, IsTerminal};
+    let bad = |m: &str| Error::new(ErrorKind::InvalidInput, m.to_string());
+    let pw = if std::io::stdin().is_terminal() {
+        let first = rpassword::prompt_password("new password: ")?;
+        if first != rpassword::prompt_password("repeat it: ")? {
+            return Err(bad("the two passwords differ"));
+        }
+        first
+    } else {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        line.trim_end_matches(['\r', '\n']).to_string()
+    };
+    check_new_password(&pw).map_err(bad)?;
+    Ok(pw)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,6 +152,14 @@ mod tests {
         for bad in ["", "garbage", "$argon2id$"] {
             assert!(!needs_rehash(bad), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn new_password_bounds() {
+        assert!(check_new_password("x").is_ok());
+        assert!(check_new_password(&"x".repeat(MAX_RESET_LEN)).is_ok());
+        assert!(check_new_password("").is_err());
+        assert!(check_new_password(&"x".repeat(MAX_RESET_LEN + 1)).is_err());
     }
 
     #[test]

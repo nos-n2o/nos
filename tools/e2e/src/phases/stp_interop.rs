@@ -99,8 +99,22 @@ async fn mstpctl(w: &World, args: &[&str]) -> anyhow::Result<String> {
 async fn mstpctl_json(w: &World, args: &[&str]) -> anyhow::Result<Value> {
     let mut full = vec!["-f", "json"];
     full.extend_from_slice(args);
-    let out = mstpctl(w, &full).await?;
-    serde_json::from_str(out.trim()).with_context(|| format!("mstpctl json: {out:?}"))
+    // #1937: mstpd sometimes answers empty with exit 0; retry like any poll.
+    let mut last = None;
+    for _ in 0..10 {
+        let r = mstpctl(w, &full).await.and_then(|out| {
+            serde_json::from_str::<Value>(out.trim())
+                .with_context(|| format!("mstpctl json: {out:?}"))
+        });
+        match r {
+            Ok(v) => return Ok(v),
+            Err(e) => last = Some(e),
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    Err(last
+        .unwrap()
+        .context(format!("mstpctl {} not answering in 10s", full.join(" "))))
 }
 
 /// A string field of a json object, or of the single object of a json array.
@@ -267,6 +281,12 @@ async fn setup(w: &World) -> anyhow::Result<()> {
         Ok((r.is_ok(), format!("{r:?}")))
     })
     .await?;
+    // #1937: the first json query right after addbridge raced mstpd.
+    until("mstpd json answering", 30, || async {
+        let r = mstpctl_json(w, &["showbridge", BR]).await;
+        Ok((r.is_ok(), format!("{r:?}")))
+    })
+    .await?;
     for cmd in [
         &["setforcevers", BR, "mstp"][..],
         &["createtree", BR, "1"],
@@ -325,6 +345,16 @@ pub async fn stp_mstp_interop(w: &mut World) -> anyhow::Result<()> {
         scenarios(w).await
     }
     .await;
+    // #1937: mstpd's own log decides fixture race vs product on a failure.
+    let res = match res {
+        Err(e) => {
+            let logs = w.dock.logs(M).await.unwrap_or_default();
+            let mut tail: Vec<&str> = logs.lines().rev().take(200).collect();
+            tail.reverse();
+            Err(e.context(format!("router-m log tail:\n{}", tail.join("\n"))))
+        }
+        ok => ok,
+    };
     // Both paths: the earlier and later stp phases need the world back.
     let down = teardown(w).await;
     res.and(down)

@@ -10,3 +10,4 @@ workspace = true
 
 [dependencies]
 argon2 = { version = "0.5", features = ["std", "password-hash", "rand"] }
+rpassword = { workspace = true }

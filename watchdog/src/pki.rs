@@ -424,7 +424,8 @@ impl Pki {
     /// to `nos-restd` (a different trust domain from IPC). `started` is when
     /// the password login behind it happened; the serial is allowlisted.
     /// `claim` as on `sign_user` (#1360): kept in the session and the SAN.
-    /// `seen` as on `sign_user`; REST certificates have no limit.
+    /// `seen` as on `sign_user`; the same per-user and total limits apply to
+    /// the live sessions (`QuotaExceeded`, the limit as message, #1887).
     pub fn sign_rest_user(
         &self,
         csr_der: &[u8],
@@ -446,7 +447,30 @@ impl Pki {
         if self.revocations(user) != seen {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "revoked"));
         }
-        sessions.retain(|_, s| !s.cert.expired());
+        let (per_user, total) = (
+            self.user_cert_limit.load(Ordering::Relaxed),
+            self.total_cert_limit.load(Ordering::Relaxed),
+        );
+        // Full scan only when the total is reached; expired entries do not count.
+        if sessions.len() >= total {
+            sessions.retain(|_, s| !s.cert.expired());
+            if sessions.len() >= total {
+                return Err(io::Error::new(
+                    io::ErrorKind::QuotaExceeded,
+                    total.to_string(),
+                ));
+            }
+        }
+        let live = sessions
+            .values()
+            .filter(|s| s.user == user && !s.cert.expired())
+            .count();
+        if live >= per_user {
+            return Err(io::Error::new(
+                io::ErrorKind::QuotaExceeded,
+                per_user.to_string(),
+            ));
+        }
         sessions.insert(
             serial.to_string(),
             RestSession {
@@ -749,6 +773,33 @@ mod tests {
 
         pki.set_rest_session_max(Duration::ZERO);
         assert!(pki.rest_session(&b, "bob").is_none(), "past the cap");
+    }
+
+    fn rest_sign(pki: &Pki, user: &str) -> io::Result<Vec<u8>> {
+        let (csr, _) = generate_csr_for(KeyAlg::EcdsaP256).unwrap();
+        pki.sign_rest_user(&csr, user, Instant::now(), None, pki.revocations(user))
+    }
+
+    #[test]
+    fn rest_per_user_limit_refuses_without_inserting_and_revoke_frees_room() {
+        let (_tmp, pki) = pki();
+        pki.set_cert_limits(2, 100);
+        rest_sign(&pki, "alice").unwrap();
+        rest_sign(&pki, "alice").unwrap();
+        assert_eq!(limit_hit(rest_sign(&pki, "alice")), "2");
+        assert_eq!(lock(&pki.rest_sessions).len(), 2);
+        rest_sign(&pki, "bob").unwrap();
+        pki.revoke_user("alice");
+        rest_sign(&pki, "alice").unwrap();
+    }
+
+    #[test]
+    fn rest_total_limit_spans_users() {
+        let (_tmp, pki) = pki();
+        pki.set_cert_limits(5, 2);
+        rest_sign(&pki, "alice").unwrap();
+        rest_sign(&pki, "bob").unwrap();
+        assert_eq!(limit_hit(rest_sign(&pki, "carol")), "2");
     }
 
     #[test]

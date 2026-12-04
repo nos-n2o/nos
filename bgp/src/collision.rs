@@ -37,7 +37,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch, Mutex, Notify};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
-use tracing::warn;
+use tracing::{info, warn};
 
 use crate::session::{ResolvedAuth, ResolvedPeer};
 use crate::status::{PeerStatus, StatusHandle};
@@ -524,17 +524,23 @@ impl PeerSlot {
                 this.began = Some(Instant::now());
                 return true;
             }
-            match this
+            let Some(replaced) = this
                 .connection
                 .as_ref()
                 .and_then(|c| c.replaced_by(Some(Instant::now())))
-            {
-                Some(replaced) => replaced,
-                None => return false,
-            }
+            else {
+                info!(
+                    peer = %self.peer.remote_address, ?role,
+                    established_age_ms = this.connection.as_ref().and_then(|c| c.established.as_ref()).map(|(at, _, _)| at.elapsed().as_millis()),
+                    "bgp collision: begin rejected, role occupied"
+                );
+                return false;
+            };
+            replaced
         };
         replaced.notify_one();
         if !self.wait_cleared(role).await {
+            info!(peer = %self.peer.remote_address, ?role, "bgp collision: begin rejected, replaced connection did not end within grace");
             return false;
         }
         let mut state = self.state.lock().await;
@@ -592,8 +598,14 @@ impl PeerSlot {
         });
 
         let Some(other_conn) = other.connection.take() else {
+            info!(peer = %self.peer.remote_address, ?role, %local_router_id, %remote_bgp_id, "bgp collision: on_open, no other connection, proceed");
             return Decision::Proceed;
         };
+        info!(
+            peer = %self.peer.remote_address, ?role, %local_router_id, %remote_bgp_id,
+            other_stage = ?other_conn.stage, other_remote_id = %other_conn.remote_bgp_id,
+            "bgp collision: on_open, other role has a connection"
+        );
 
         if other_conn.stage == Stage::Established {
             if let Some(replaced) = other_conn
@@ -617,7 +629,13 @@ impl PeerSlot {
             return Decision::Lose;
         }
 
-        match collision_winner(local_router_id, other_conn.remote_bgp_id, role) {
+        let verdict = collision_winner(local_router_id, other_conn.remote_bgp_id, role);
+        info!(
+            peer = %self.peer.remote_address, ?role,
+            proceed = matches!(verdict, Decision::Proceed),
+            "bgp collision: decision"
+        );
+        match verdict {
             Decision::Proceed => {
                 other_conn.cease.notify_one();
                 Decision::Proceed
@@ -658,6 +676,7 @@ impl PeerSlot {
     }
 
     pub async fn clear(&self, role: Role) {
+        info!(peer = %self.peer.remote_address, ?role, "bgp collision: role cleared (session exit)");
         let mut state = self.state.lock().await;
         let this = role_state_mut(&mut state, role);
         this.occupied = false;

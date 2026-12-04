@@ -1451,6 +1451,10 @@ impl SessionManager {
         task_slot.set_passive_task(task).await;
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one reconcile pass, split would hide the order"
+    )]
     async fn reconcile_peers(self: &Arc<Self>, desired: Vec<ResolvedPeer>) {
         let desired: HashMap<IpAddr, ResolvedPeer> =
             desired.into_iter().map(|p| (p.remote_address, p)).collect();
@@ -1588,6 +1592,7 @@ impl SessionManager {
         .await;
 
         for (addr, slot, subcode, _) in stopped {
+            info!(peer = %addr, ?subcode, "bgp reconcile: stopping both roles of peer");
             // Both roles must stop: the active-connect loop owned here, and
             // any passively-accepted session, which is spawned per accepted
             // connection and tracked on the slot. Missing the passive one
@@ -1621,6 +1626,7 @@ impl SessionManager {
             self.bgp_rib.lock().await.peer_disconnected(addr, kind);
         }
         for peer in to_spawn {
+            info!(peer = %peer.remote_address, "bgp reconcile: spawning peer");
             let slot = PeerSlot::new(peer.clone());
             self.peers
                 .write()

@@ -275,6 +275,16 @@ pub enum Request {
         /// As on `OpenTransaction`.
         actor: Option<Actor>,
     },
+    /// Watchdog-only console recovery: replace `user`'s password hash with
+    /// `hash` (an argon2id hash made by the watchdog), straight in the running
+    /// config, saving it to disk. Creates `user` as an admin when absent.
+    /// Refused when `hash` is not a hash.
+    ResetUserPassword {
+        /// User to reset (`admin`).
+        user: String,
+        /// New argon2id password hash.
+        hash: String,
+    },
 }
 
 /// Messages sent from the config daemon to a component client.

@@ -18,6 +18,7 @@ Rules only; mechanisms are in [supervision](../docs/architecture/supervision.md)
 ## Broker (`broker.rs`)
 
 - `allowed(peer, &request)` has no wildcard arm: a new `WatchdogRequest` must be classified. An unauthenticated peer may send only `Login`, `LoginTicket`, `RedeemTicket`. `ResolveEndpoint`: any authenticated peer. `AccountCommit`/`AccountCommand`: `configd`. `RenewCert`: `User`. `IssueRestServerCert`/`RestLogin`/`RestRenew`/`RestCertCheck`: `restd`. `Heartbeat`: any role but `User`.
+- `ResetAdminPassword` (#1917): refused on the broker socket for every peer; only `admin.rs`'s `0700` socket serves it ([password recovery](../docs/backup-restore.md#password-recovery)).
 - AAA walk (`authenticate`): a server reject from TACACS+ or RADIUS ends the walk with "invalid credentials" and never falls to the next backend. Only `Unreachable` falls through, or after `local` a name that is no local user. That case still runs `verify_password`, so it takes the same time as a wrong password.
 - Login failures close the connection at `LoginPolicy.max_failures` (default 5); each costs `FAILED_LOGIN_DELAY`.
 - An AAA accept allocates an ssh account only when `should_allocate` holds (passwd-safe name, no local entry).

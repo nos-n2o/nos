@@ -324,6 +324,18 @@ async fn dispatch_unmasked(
                 }
             }
         }
+        Request::ResetUserPassword { user, hash } => {
+            match store.reset_user_password(&user, hash, "online").await {
+                Ok(()) => Event::Committed {
+                    warnings: vec![],
+                    unsaved: store.unsaved(),
+                },
+                Err(e) => {
+                    warn!(user = ?user, error = %e, "password reset refused");
+                    Event::Error(e.to_string())
+                }
+            }
+        }
         Request::SetSshHostKey { seed } => match store.set_ssh_host_key(seed).await {
             Ok(()) => Event::Committed {
                 warnings: vec![],

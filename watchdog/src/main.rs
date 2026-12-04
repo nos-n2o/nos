@@ -272,6 +272,17 @@ struct Args {
     #[arg(long, default_value = DEFAULT_WATCHDOG_SOCKET)]
     listen_socket: PathBuf,
 
+    /// Console recovery: set the `admin` password through a running
+    /// nos-watchdogd (root only). Reads the password from stdin (one line), or
+    /// prompts twice without echo on a terminal; never from argv.
+    #[arg(long)]
+    reset_admin: bool,
+
+    /// Socket in a `0700` directory (watchdog uid and root only) serving `--reset-admin`.
+    /// Default: `admin/reset.sock` next to `--listen-socket`.
+    #[arg(long)]
+    admin_socket: Option<PathBuf>,
+
     /// Directory the watchdog publishes `ca.crt` in — the public trust
     /// anchor every IPC client (including `nos-cli`, from another container
     /// sharing this volume) bootstraps from.
@@ -332,9 +343,43 @@ struct Args {
     dev: DevArgs,
 }
 
+/// `--reset-admin`: the client half; nothing is supervised or started.
+async fn reset_admin(args: &Args) -> anyhow::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let euid = std::fs::metadata("/proc/self")?.uid();
+    if let Some(why) = nos_watchdog::admin::client_refusal(euid) {
+        anyhow::bail!("--reset-admin refused: {why}");
+    }
+    let ca_path = args.pki_dir.join("ca.crt");
+    let ca = std::fs::read(&ca_path).with_context(|| {
+        format!(
+            "cannot read {}: is nos-watchdogd running?",
+            ca_path.display()
+        )
+    })?;
+    let password = nos_password::read_new_password().context("reading the new password")?;
+    nos_watchdog::admin::send_reset(&ca, &args.admin_socket(), password)
+        .await
+        .context("the running nos-watchdogd refused or did not answer")?;
+    eprintln!("admin password reset");
+    Ok(())
+}
+
+impl Args {
+    fn admin_socket(&self) -> PathBuf {
+        self.admin_socket.clone().unwrap_or_else(|| {
+            let dir = self.listen_socket.parent().unwrap_or(Path::new("."));
+            dir.join("admin/reset.sock")
+        })
+    }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
+    if args.reset_admin {
+        return reset_admin(&args).await;
+    }
     // W^X for the watchdog and, by inheritance, every daemon (#1210): fail
     // closed, nothing starts without it.
     nos_watchdog::supervisor::enable_mdwe()
@@ -445,11 +490,12 @@ async fn main() -> anyhow::Result<()> {
     };
     tasks.extend(sup.spawn_all(&args));
 
+    let admin_socket = args.admin_socket();
     let broker_task = broker::start(
         &args.listen_socket,
         registry,
         Sockets {
-            config: args.config_socket,
+            config: args.config_socket.clone(),
             interfaces: args.interfaced_listen_socket,
             log: args.log_socket,
             lacp: args.lacpd_listen_socket,
@@ -463,6 +509,9 @@ async fn main() -> anyhow::Result<()> {
     )
     .inspect_err(|e| tracing::error!(error = %e, "failed to start broker IPC server"))
     .context("starting broker IPC server")?;
+    let admin_task =
+        nos_watchdog::admin::start(&admin_socket, pki.clone(), args.config_socket.clone())
+            .context("starting the admin reset socket")?;
 
     info!(task_count = tasks.len(), "nos-watchdogd supervising tasks");
 
@@ -480,6 +529,7 @@ async fn main() -> anyhow::Result<()> {
     // aborting it directly avoids blocking shutdown on a loop that would
     // otherwise run forever.
     broker_task.abort();
+    admin_task.abort();
 
     info!("shutting down");
     Ok(())
