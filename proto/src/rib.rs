@@ -82,6 +82,7 @@ pub struct RouteFilter {
     pub source: Option<RouteSourceKind>,
     /// Only this prefix (exact), or with `longer` it and everything under it.
     #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    #[cfg_attr(feature = "arbitrary", arbitrary(with = crate::arbitrary_support::opt_ip_net))]
     pub prefix: Option<IpNet>,
     /// With `prefix`: match the prefix and every longer prefix it covers.
     /// Ignored without `prefix`.

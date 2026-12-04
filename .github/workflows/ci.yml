@@ -97,6 +97,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: make clippy
+      - run: make fuzz-check
 
   clippy-canary:
     name: Clippy (stable canary)

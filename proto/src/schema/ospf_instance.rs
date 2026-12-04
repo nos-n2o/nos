@@ -214,6 +214,7 @@ pub const MAX_SRGB_LABEL: u32 = 1_048_574;
 /// (a static label block, so every router can agree on it, RFC 8402) and the
 /// Prefix-SIDs it originates. Only algorithm 0 (SPF).
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Cli)]
 pub struct SegmentRouting {
     /// Advertise the SR-Algorithm and SID/Label Range TLVs in the Router
@@ -249,9 +250,11 @@ impl SegmentRouting {
 /// One RFC 8665 §5 Prefix-SID, keyed by its /32; the label other routers push
 /// toward it is their view of our SRGB base plus `index`.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Cli)]
 pub struct OspfPrefixSid {
     #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    #[cfg_attr(feature = "arbitrary", arbitrary(with = crate::arbitrary_support::ipv4_net))]
     #[cli(key)]
     /// The host prefix (a /32, typically a loopback); the key.
     pub prefix: Ipv4Net,
