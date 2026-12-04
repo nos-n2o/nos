@@ -685,7 +685,7 @@ pub async fn evpn_esi_auto(w: &mut World) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn lacp_flags(extra: &[&str]) -> Vec<String> {
+pub(super) fn lacp_flags(extra: &[&str]) -> Vec<String> {
     let mut f = strings(&[
         "--port-aggregate",
         LACP_AGGREGATE,
@@ -1288,7 +1288,7 @@ async fn wait_lacp_ports(
 }
 
 /// `wait_lacp_ports` with exactly `n` ports (0: any number but none).
-async fn wait_lacp_ports_n(
+pub(super) async fn wait_lacp_ports_n(
     r: &Router,
     n: usize,
     what: &str,
@@ -1350,7 +1350,7 @@ async fn lacp_counter_reaches(r: &Router, field: &str, want: u64) -> anyhow::Res
     bail!("{}: eth1 {field} is {got}, want {want}", r.name())
 }
 
-async fn lacp_port(r: &Router, name: &str) -> anyhow::Result<serde_json::Value> {
+pub(super) async fn lacp_port(r: &Router, name: &str) -> anyhow::Result<serde_json::Value> {
     let body = r
         .rest_expect(reqwest::Method::GET, "/v1/lacp", None, 200)
         .await?;
@@ -2586,6 +2586,15 @@ pub async fn lldp(w: &mut World) -> anyhow::Result<()> {
 
     lldp_org_tlvs(w).await?;
     lldp_med(w).await?;
+    // #1945: a's link restarted at the last MED detach and its table is empty
+    // until b sends again. Freeze b only once a holds it, or nothing can expire.
+    a.wait_state("/v1/lldp/neighbors", 30, |v| {
+        v.as_array().is_some_and(|n| {
+            n.iter()
+                .any(|x| x["local_interface"] == "eth1" && x["system_name"] == "router-b")
+        })
+    })
+    .await?;
 
     // 802.1AB counters over REST: both sides sent and received real frames,
     // none of them bad, and nos sends only TLVs nos recognizes.

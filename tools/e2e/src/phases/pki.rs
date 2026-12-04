@@ -33,7 +33,7 @@ async fn provision_as(w: &World, password: &str) -> anyhow::Result<(i64, String)
 
 /// `nos-provision` on router-a with `auth` (how it gets a certificate) and
 /// router-a's own base flags — an idempotent re-apply of its config.
-async fn run_provision(w: &World, auth: &[&str]) -> anyhow::Result<(i64, String)> {
+pub(super) async fn run_provision(w: &World, auth: &[&str]) -> anyhow::Result<(i64, String)> {
     let mut cmd = vec![
         "nos-provision".to_string(),
         "--config-socket".to_string(),
@@ -43,6 +43,15 @@ async fn run_provision(w: &World, auth: &[&str]) -> anyhow::Result<(i64, String)
     cmd.extend(A.base_flags());
     let cmd: Vec<&str> = cmd.iter().map(String::as_str).collect();
     w.dock.exec("router-a", &cmd).await
+}
+
+/// `run_provision`, which must succeed.
+pub(super) async fn run_provision_ok(w: &World, auth: &[&str]) -> anyhow::Result<()> {
+    let (code, out) = run_provision(w, auth).await?;
+    if code != 0 || !out.contains("provisioning complete") {
+        bail!("login {auth:?} should provision, got exit {code}: {out}");
+    }
+    Ok(())
 }
 
 /// Each daemon holds the identity the watchdog minted for it, login works, and
@@ -480,8 +489,40 @@ async fn tacacs(w: &World) -> anyhow::Result<()> {
     a.wait_new(&rejected, before, 15).await?;
 
     tacacs_ascii_single_connect(w).await?;
+    tacacs_follow(w).await?;
     w.dock.container_remove(TACACS_STUB).await;
     Ok(())
+}
+
+/// #1828: a server that answers FOLLOW did answer and did not accept the user:
+/// the login ends in a reject, the local user with that password does not log in.
+async fn tacacs_follow(w: &World) -> anyhow::Result<()> {
+    w.dock.container_remove(TACACS_STUB).await;
+    w.dock
+        .start_nos_tool(
+            TACACS_STUB,
+            NET,
+            IP_TACACS_STUB.s(),
+            &[
+                "nos-tacacs-stub",
+                "--listen",
+                &format!("0.0.0.0:{TACACS_PORT}"),
+                "--key",
+                TACACS_KEY,
+                "--user",
+                &format!("{E2E_USER}:{E2E_PASSWORD}:admin:follow"),
+            ],
+            &[],
+        )
+        .await?;
+    let a = w.a()?;
+    let rejected = format!("tacacs login rejected user=\"{E2E_USER}\"");
+    let before = a.count(&rejected);
+    let (code, out) = provision_as(w, E2E_PASSWORD).await?;
+    if code == 0 || !out.contains("login refused") {
+        bail!("FOLLOW must end the login (no local fallback), got exit {code}: {out}");
+    }
+    a.wait_new(&rejected, before, 15).await
 }
 
 /// Occurrences of `needle` in the stub's log.
