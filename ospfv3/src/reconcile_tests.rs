@@ -1164,9 +1164,13 @@ async fn resolve_local_address_cases() {
         resolve_local_address(&wd, "eth0", 1, false).await.is_none(),
         "no link-local address yet"
     );
+    let ll_only = resolve_local_address(&wd, "eth0", 2, false)
+        .await
+        .expect("link-local only (#1845)");
+    assert!(ll_only.prefixes.is_empty(), "no global prefix to advertise");
     assert!(
-        resolve_local_address(&wd, "eth0", 2, false).await.is_none(),
-        "IPv4 only"
+        resolve_local_address(&wd, "eth0", 1, true).await.is_none(),
+        "an ipv4-unicast instance needs its IPv4 address"
     );
     assert!(resolve_local_address(&wd, "nope", 0, false).await.is_none());
 

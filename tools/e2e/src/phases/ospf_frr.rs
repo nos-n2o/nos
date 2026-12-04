@@ -600,23 +600,13 @@ pub async fn ospfv3_linklocal_frr(w: &mut World) -> anyhow::Result<()> {
         route.to_string().contains("fe80::"),
         "router-a's next hop for {FRR_EXTERNAL6} is not link-local: {route}"
     );
-    let lo = OSPFV3_LOOPBACK_ADDRESS;
-    frr_until(w, "show ipv6 route ospf6", 60, |o| o.contains(lo)).await?;
-    let seen = w
-        .dock
-        .exec("router-f", &["vtysh", "-c", "show ipv6 route ospf6"])
-        .await?
-        .1;
-    let line: String = seen
-        .lines()
-        .skip_while(|l| !l.contains(lo))
-        .take(3)
-        .collect::<Vec<_>>()
-        .join("\n");
-    anyhow::ensure!(
-        line.contains("fe80::"),
-        "FRR's next hop for {lo} is not link-local:\n{seen}"
-    );
+    // FRR's side: router-a's Link-LSA carries its link-local address, the next
+    // hop FRR uses (router-a advertises no global prefix, so no route to it).
+    frr_until(w, "show ipv6 ospf6 database", 60, |o| {
+        o.lines()
+            .any(|l| l.starts_with("Lnk") && l.contains(OSPF_ROUTER_ID) && l.contains("fe80::"))
+    })
+    .await?;
     down3(w).await;
     Ok(())
 }

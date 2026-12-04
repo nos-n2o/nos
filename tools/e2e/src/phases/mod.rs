@@ -518,6 +518,7 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "ospf-sr-frr",
             "ospfv3-frr",
             "ospfv3-auth-frr",
+            "ospfv3-linklocal-frr",
             "bfd-timers-frr",
             "bfd-multihop-frr",
             "bfd-admindown-frr",

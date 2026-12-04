@@ -218,6 +218,8 @@ pub struct LinkConfig {
 
 impl LinkConfig {
     /// The first (primary) prefix: its address is the router's own.
+    /// The first prefix; only for an IPv4-AF link, which always has one (an IPv6
+    /// link may have none, #1845).
     fn primary(&self) -> Ipv6Net {
         self.prefixes[0]
     }
@@ -3761,7 +3763,7 @@ impl LinkManager {
             .await
             .values()
             .filter(|e| e.config.area_id == area_id)
-            .map(|e| e.config.primary().addr())
+            .filter_map(|e| e.config.prefixes.first().map(ipnet::Ipv6Net::addr))
             .min();
         match link {
             Some(addr) => Some(addr),
