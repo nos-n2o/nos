@@ -10,6 +10,7 @@ pub mod attr {
     pub const FILTER_ID: u8 = 11;
     pub const REPLY_MESSAGE: u8 = 18;
     pub const CLASS: u8 = 25;
+    pub const NAS_IP_ADDRESS: u8 = 4;
     pub const NAS_IDENTIFIER: u8 = 32;
     pub const ACCT_STATUS_TYPE: u8 = 40;
     pub const ACCT_SESSION_ID: u8 = 44;
@@ -222,6 +223,24 @@ impl Packet {
             authenticator: buf[4..20].try_into().expect("16 bytes"),
             attrs,
         })
+    }
+
+    /// Whether the Access-Request `wire` carries a valid Message-Authenticator
+    /// (RFC 3579 §3.2: HMAC-MD5 over the packet with the MA zeroed in place).
+    pub fn request_ma_valid(wire: &[u8], secret: &[u8]) -> bool {
+        let Ok(p) = Packet::decode(wire) else {
+            return false;
+        };
+        let len = usize::from(u16::from_be_bytes([wire[2], wire[3]]));
+        let (Some(got), Some(pos)) = (
+            p.attr(attr::MESSAGE_AUTHENTICATOR),
+            find_attr(&wire[..len], attr::MESSAGE_AUTHENTICATOR),
+        ) else {
+            return false;
+        };
+        let mut copy = wire[..len].to_vec();
+        copy[pos + 2..pos + 18].fill(0);
+        hmac_md5(secret, &copy)[..] == *got
     }
 
     /// Whether `wire` is a genuine reply to the request that had Request

@@ -1120,6 +1120,7 @@ async fn tacacs_stub() -> std::net::SocketAddr {
         name: n.into(),
         password: "pw".into(),
         role: role.into(),
+        fail_with: None,
     };
     tokio::spawn(nos_tacacs::serve_listener(
         l,

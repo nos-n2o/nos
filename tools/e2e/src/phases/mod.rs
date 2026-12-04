@@ -1,5 +1,6 @@
 //! Every phase, by its command-line name, and the CI groups that chain them.
 
+mod aaa_interop;
 mod acl;
 mod bfd;
 mod bfd_auth;
@@ -9,7 +10,10 @@ mod bfd_link;
 mod bgp;
 mod bmp;
 mod drivers;
+mod evpn_frr;
+mod evpn_srl;
 mod frr;
+mod l2_interop;
 pub mod order;
 mod ospf;
 mod ospf_frr;
@@ -19,6 +23,7 @@ mod redistribute;
 mod restconf;
 mod ssh;
 mod stp_interop;
+mod thirdparty;
 
 use anyhow::bail;
 
@@ -195,6 +200,13 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "bfd-timers-frr" => bfd_frr::bfd_timers_frr(w).await,
         "bfd-multihop-frr" => bfd_frr::bfd_multihop_frr(w).await,
         "bfd-admindown-frr" => bfd_frr::bfd_admindown_frr(w).await,
+        "lacp-linux-bond" => l2_interop::lacp_linux_bond(w).await,
+        "lldp-lldpd" => l2_interop::lldp_lldpd(w).await,
+        "aaa-freeradius" => aaa_interop::aaa_freeradius(w).await,
+        "aaa-tacplus" => aaa_interop::aaa_tacplus(w).await,
+        "evpn-esi-frr" => evpn_frr::evpn_esi_frr(w).await,
+        "evpn-mobility-frr" => evpn_frr::evpn_mobility_frr(w).await,
+        "evpn-esi-srl" => evpn_srl::evpn_esi_srl(w).await,
         "ospfv3" => ospf::ospfv3_phase(w).await,
         "ospfv3-asbr" => ospf::ospfv3_asbr(w).await,
         "ospfv3-abr" => ospf::ospfv3_abr(w).await,
@@ -497,6 +509,9 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "evpn-mcast-nlri",
             "evpn-mcast",
             "evpn-esi",
+            "evpn-esi-frr",
+            "evpn-mobility-frr",
+            "evpn-esi-srl",
             "evpn-esi-auto",
             "evpn-dataplane",
             "evpn-single-active",
@@ -522,6 +537,10 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "bfd-timers-frr",
             "bfd-multihop-frr",
             "bfd-admindown-frr",
+            "lacp-linux-bond",
+            "lldp-lldpd",
+            "aaa-freeradius",
+            "aaa-tacplus",
         ],
         // Not run by CI (minutes of runtime, memory thresholds are the flakiest
         // class): `cargo run -p nos-e2e -- logd-memory-lab` by hand (#756).
@@ -631,6 +650,9 @@ pub const ALL: &[&str] = &[
     "evpn-mcast",
     "rtc",
     "evpn-esi",
+    "evpn-esi-frr",
+    "evpn-mobility-frr",
+    "evpn-esi-srl",
     "evpn-esi-auto",
     "evpn-dataplane",
     "evpn-single-active",
@@ -739,6 +761,10 @@ pub const ALL: &[&str] = &[
     "bfd-timers-frr",
     "bfd-multihop-frr",
     "bfd-admindown-frr",
+    "lacp-linux-bond",
+    "lldp-lldpd",
+    "aaa-freeradius",
+    "aaa-tacplus",
 ];
 
 #[cfg(test)]

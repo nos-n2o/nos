@@ -1108,3 +1108,43 @@ async fn no_digest_tlv_before_the_port_is_attached() {
     r.port.mux_state = MuxState::Attached;
     assert_eq!(r.port.pdu().v2.unwrap().conv_digest.unwrap().link_number, 1);
 }
+
+#[test]
+fn a_failed_send_is_not_recorded_as_sent_and_is_retried() {
+    // #1824
+    let mut r = rig(true, LacpRate::Fast);
+    r.refill();
+    *r.sink.fail_with.lock().unwrap() = Some(EIO);
+    r.port.on_frame(&partner_frame(BOTH), &r.sink);
+    assert!(
+        r.port.tx.last_sent.is_none(),
+        "a failed send is not last_sent"
+    );
+    *r.sink.fail_with.lock().unwrap() = None;
+    let before = r.sink.count();
+    r.port.on_frame(&partner_frame(BOTH), &r.sink);
+    assert!(
+        r.sink.count() > before,
+        "the retry goes out on the next event"
+    );
+    assert!(r.port.tx.last_sent.is_some());
+}
+
+#[test]
+fn a_stale_partner_view_forces_a_send_even_when_our_pdu_is_unchanged() {
+    // #1824 update_NTT
+    let mut r = distributing_rig();
+    r.refill();
+    let stale = PortInfo {
+        system: [2; 6],
+        ..our_view()
+    };
+    r.port.on_frame(&frame_with_view(BOTH, stale), &r.sink);
+    r.refill();
+    let before = r.sink.count();
+    r.port.on_frame(&frame_with_view(BOTH, stale), &r.sink);
+    assert!(
+        r.sink.count() > before,
+        "NTT: the stale partner hears us again"
+    );
+}

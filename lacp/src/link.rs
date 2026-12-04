@@ -373,6 +373,16 @@ impl Port {
     }
 
     /// NTT send, then publish the counters (`lacpdus_tx` moves on a send).
+    /// Records whether the partner's view of us is current. 802.1AX §6.4.12
+    /// `update_NTT` (#1824): a stale view means it must hear from us again even
+    /// if our PDU did not change.
+    fn record_view(&mut self, view_matches: bool) {
+        self.partner_view_matches = view_matches;
+        if !view_matches {
+            self.tx.last_sent = None;
+        }
+    }
+
     fn send_if_changed(&mut self, sink: &dyn FrameSink) {
         self.tx
             .send_if_changed(sink, &self.config.interface, self.pdu());
@@ -634,7 +644,7 @@ impl Port {
         if self.partner_view_matches && !matched {
             info!(interface = %self.config.interface, partner_system = ?pdu.actor.system, "lacp partner view mismatch");
         }
-        self.partner_view_matches = matched;
+        self.record_view(matched);
         let mut recorded = pdu.actor;
         if !matched {
             recorded.state &= !state_bit::SYNCHRONIZATION;
@@ -1129,8 +1139,12 @@ impl TxState {
             return;
         }
         if self.limiter.try_take(Instant::now()) {
-            self.sent += u64::from(send_lacpdu(socket, interface, &pdu));
-            self.last_sent = Some(pdu);
+            // #1824: a failed send is not "sent": the next event or periodic
+            // tick sends it again.
+            if send_lacpdu(socket, interface, &pdu) {
+                self.sent += 1;
+                self.last_sent = Some(pdu);
+            }
         } else {
             debug!(interface = %interface, "lacpdu rate limit hit, deferring");
             self.next_periodic_send = self.limiter.next_refill();

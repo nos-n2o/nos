@@ -19,7 +19,7 @@ use bollard::query_parameters::{
 use bollard::{body_full, Docker};
 use futures::StreamExt;
 
-use crate::consts::{HOST_IMAGE, NETNS_HELPER_IMAGE, PYTHON_HELPER_IMAGE};
+use crate::consts::{ETHTOOL_HELPER_IMAGE, HOST_IMAGE, NETNS_HELPER_IMAGE, PYTHON_HELPER_IMAGE};
 use crate::lab::{cpuset_env, lab_env, prefixed, LAB_LABEL};
 use crate::oom::{Ledger, Reading, ROUTER_LABEL};
 
@@ -477,7 +477,7 @@ impl Dock {
         ip: &str,
         cmd: &[&str],
     ) -> anyhow::Result<()> {
-        self.start_plain_inner(name, image, network, ip, None, cmd, None, &[])
+        self.start_plain_inner(name, image, network, ip, None, cmd, &[], &[], None)
             .await
     }
 
@@ -494,8 +494,36 @@ impl Dock {
         seed: (&str, &str, &[u8]),
         caps: &[&str],
     ) -> anyhow::Result<()> {
-        self.start_plain_inner(name, image, network, ip, None, cmd, Some(seed), caps)
+        self.start_plain_inner(name, image, network, ip, None, cmd, &[seed], caps, None)
             .await
+    }
+
+    /// A third-party container (#1848): several seeded files, and optionally
+    /// `privileged` plus sysctls (SR Linux needs both).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn start_third_party(
+        &self,
+        name: &str,
+        image: &str,
+        network: &str,
+        ip: &str,
+        cmd: &[&str],
+        seeds: &[(&str, &str, &[u8])],
+        caps: &[&str],
+        priv_sysctls: Option<&[(&str, &str)]>,
+    ) -> anyhow::Result<()> {
+        self.start_plain_inner(
+            name,
+            image,
+            network,
+            ip,
+            None,
+            cmd,
+            seeds,
+            caps,
+            priv_sysctls,
+        )
+        .await
     }
 
     /// A tool shipped in the nos image (`image()`) run in place of its
@@ -508,8 +536,18 @@ impl Dock {
         argv: &[&str],
         caps: &[&str],
     ) -> anyhow::Result<()> {
-        self.start_plain_inner(name, &image(), network, ip, Some(argv), &[], None, caps)
-            .await
+        self.start_plain_inner(
+            name,
+            &image(),
+            network,
+            ip,
+            Some(argv),
+            &[],
+            &[],
+            caps,
+            None,
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -521,8 +559,9 @@ impl Dock {
         ip: &str,
         entrypoint: Option<&[&str]>,
         cmd: &[&str],
-        seed: Option<(&str, &str, &[u8])>,
+        seeds: &[(&str, &str, &[u8])],
         caps: &[&str],
+        priv_sysctls: Option<&[(&str, &str)]>,
     ) -> anyhow::Result<()> {
         self.taint();
         // router-f (FRR) and router-g (ExaBGP) share `IP_G`: a leftover of
@@ -534,7 +573,19 @@ impl Dock {
             self.container_remove("router-f").await;
             self.container_remove("router-g").await;
         }
-        let run = || self.start_plain_once(name, image, network, ip, entrypoint, cmd, seed, caps);
+        let run = || {
+            self.start_plain_once(
+                name,
+                image,
+                network,
+                ip,
+                entrypoint,
+                cmd,
+                seeds,
+                caps,
+                priv_sysctls,
+            )
+        };
         match run().await {
             Err(e) if clash && format!("{e:#}").contains("Address already in use") => {
                 self.container_remove("router-f").await;
@@ -555,8 +606,9 @@ impl Dock {
         ip: &str,
         entrypoint: Option<&[&str]>,
         cmd: &[&str],
-        seed: Option<(&str, &str, &[u8])>,
+        seeds: &[(&str, &str, &[u8])],
         caps: &[&str],
+        priv_sysctls: Option<&[(&str, &str)]>,
     ) -> anyhow::Result<()> {
         self.container_remove(name).await;
         let (full, network) = (self.n(name), self.n(network));
@@ -577,6 +629,12 @@ impl Dock {
                 cpuset_cpus: self.cpuset.clone(),
                 network_mode: Some(network.to_string()),
                 cap_add: Some(caps.iter().map(|c| (*c).to_string()).collect()),
+                privileged: priv_sysctls.map(|_| true),
+                sysctls: priv_sysctls.map(|l| {
+                    l.iter()
+                        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                        .collect()
+                }),
                 ..Default::default()
             }),
             networking_config: Some(NetworkingConfig {
@@ -589,7 +647,7 @@ impl Dock {
             .create_container(Some(opts), body)
             .await
             .with_context(|| format!("creating container {name}"))?;
-        if let Some((dir, file, contents)) = seed {
+        for (dir, file, contents) in seeds {
             self.upload(name, dir, file, contents).await?;
         }
         self.docker
@@ -657,9 +715,9 @@ impl Dock {
     /// `nos` can neither `kill` them nor read their state (`exec_root` does).
     /// Other containers keep their own.
     pub async fn exec(&self, container: &str, cmd: &[&str]) -> anyhow::Result<(i64, String)> {
-        // router-f (FRR), router-g (ExaBGP) and router-m (mstpd) are third-party images with no `nos` user.
+        // Third-party images (`consts::THIRD_PARTY`) have no `nos` user.
         let user = (container.starts_with("router-")
-            && !matches!(container, "router-f" | "router-g" | "router-m"))
+            && !crate::consts::THIRD_PARTY.contains(&container))
         .then_some("nos");
         self.exec_as(container, user, cmd).await
     }
@@ -996,13 +1054,39 @@ impl Dock {
         if self.docker.inspect_image(image).await.is_ok() {
             return Ok(());
         }
-        let opts = bollard::query_parameters::CreateImageOptionsBuilder::default()
-            .from_image(image)
-            .build();
-        let mut stream = self.docker.create_image(Some(opts), None, None);
-        while let Some(step) = stream.next().await {
-            step.with_context(|| format!("pulling image {image}"))?;
+        // #1848: a registry hiccup must not fail a run: 3 tries, 5 s and 15 s apart.
+        let mut last = None;
+        for wait in [0, 5, 15] {
+            tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+            let opts = bollard::query_parameters::CreateImageOptionsBuilder::default()
+                .from_image(image)
+                .build();
+            let mut stream = self.docker.create_image(Some(opts), None, None);
+            let mut res = Ok(());
+            while let Some(step) = stream.next().await {
+                if let Err(e) = step.with_context(|| format!("pulling image {image}")) {
+                    res = Err(e);
+                    break;
+                }
+            }
+            match res {
+                Ok(()) => return Ok(()),
+                Err(e) => last = Some(e),
+            }
         }
+        Err(last.expect("three attempts ran"))
+    }
+
+    /// `docker pause` / `unpause` (SIGSTOP of the whole cgroup): a server that
+    /// is up but silent.
+    pub async fn pause(&self, container: &str) -> anyhow::Result<()> {
+        self.taint();
+        self.docker.pause_container(&self.n(container)).await?;
+        Ok(())
+    }
+
+    pub async fn unpause(&self, container: &str) -> anyhow::Result<()> {
+        self.docker.unpause_container(&self.n(container)).await?;
         Ok(())
     }
 
@@ -1114,6 +1198,11 @@ fn helper_dockerfile(tag: &str) -> Option<&'static str> {
             RUN apt-get update && apt-get install -y --no-install-recommends iproute2 \\\n \
             && rm -rf /var/lib/apt/lists/*\n",
         ),
+        ETHTOOL_HELPER_IMAGE => Some(
+            "FROM debian:trixie-slim\n\
+            RUN apt-get update && apt-get install -y --no-install-recommends iproute2 ethtool \\\n \
+            && rm -rf /var/lib/apt/lists/*\n",
+        ),
         PYTHON_HELPER_IMAGE => Some(
             "FROM debian:trixie-slim\n\
             RUN apt-get update && apt-get install -y --no-install-recommends python3-minimal \\\n \
@@ -1176,8 +1265,8 @@ fn tar_one(path: &str, contents: &[u8]) -> anyhow::Result<Vec<u8>> {
 #[cfg(test)]
 mod image_tests {
     use super::{
-        helper_dockerfile, image_from, lock_dir, Dock, HOST_IMAGE, NETNS_HELPER_IMAGE,
-        PYTHON_HELPER_IMAGE,
+        helper_dockerfile, image_from, lock_dir, Dock, ETHTOOL_HELPER_IMAGE, HOST_IMAGE,
+        NETNS_HELPER_IMAGE, PYTHON_HELPER_IMAGE,
     };
     use std::path::PathBuf;
 
@@ -1194,6 +1283,7 @@ mod image_tests {
     fn each_helper_image_installs_its_tool() {
         for (tag, tool) in [
             (NETNS_HELPER_IMAGE, "iproute2"),
+            (ETHTOOL_HELPER_IMAGE, "ethtool"),
             (PYTHON_HELPER_IMAGE, "python3-minimal"),
             (HOST_IMAGE, "tcpdump"),
         ] {

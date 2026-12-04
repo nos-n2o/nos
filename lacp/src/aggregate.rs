@@ -617,6 +617,9 @@ async fn selection_loop(
         prev = verdict;
 
         let mut active_members = active_set(&snapshot, &selected);
+        // 802.1AX §6.4.12 PORT_DISABLED (#1821): a member without carrier carries
+        // nothing, whatever its (still current) receive state says.
+        without_down_links(&mut active_members, &links.borrow());
         active_members.sort();
         // Standby links are probed too (RFC 7130 section 3, #1548).
         let mut bfd_members = active_members.clone();
@@ -904,6 +907,11 @@ fn active_set(
         .collect()
 }
 
+/// Drops members whose kernel link is down (no carrier, admin down, gone).
+fn without_down_links(active: &mut Vec<String>, table: &link_client::LinkTable) {
+    active.retain(|i| !matches!(link_client::gate(table, i), Gate::Down(_)));
+}
+
 /// `min-links` gate: 0 and 1 both mean "any one active port is enough".
 fn min_links_met(active: usize, min_links: u16) -> bool {
     active >= usize::from(min_links)
@@ -1093,6 +1101,28 @@ mod tests {
             counters: crate::link::Counters::default(),
             v2: crate::cscd::PartnerV2::default(),
         }
+    }
+
+    #[test]
+    fn a_member_without_carrier_leaves_the_active_set() {
+        // #1821
+        let mut t = link_client::LinkTable {
+            snapshot: true,
+            observed: true,
+            ..Default::default()
+        };
+        let ls = |n: &str, carrier| nos_proto::LinkState {
+            name: n.into(),
+            ifindex: 1,
+            admin_up: true,
+            carrier,
+            port_aggregate: None,
+        };
+        t.links.insert("eth1".into(), ls("eth1", true));
+        t.links.insert("eth2".into(), ls("eth2", false));
+        let mut active = vec!["eth1".to_string(), "eth2".to_string()];
+        without_down_links(&mut active, &t);
+        assert_eq!(active, ["eth1"]);
     }
 
     /// The next `Members` push (conversation pushes are skipped).

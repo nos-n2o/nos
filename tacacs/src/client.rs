@@ -14,13 +14,16 @@ use tokio::time::timeout;
 use crate::packet::{
     self, acct_request, authen_continue, authen_start, authen_start_ascii, author_request, open,
     parse_acct_reply, parse_authen_reply, parse_author_response, seal, session_id, AcctFlags,
-    Header, ACCT_SUCCESS, AUTHEN_FAIL, AUTHEN_GETDATA, AUTHEN_GETPASS, AUTHEN_GETUSER, AUTHEN_PASS,
-    AUTHOR_PASS_ADD, AUTHOR_PASS_REPL, FLAG_SINGLE_CONNECT, HEADER, MAX_BODY, TYPE_ACCT,
-    TYPE_AUTHEN, TYPE_AUTHOR, VERSION_ASCII, VERSION_PAP,
+    Header, ACCT_SUCCESS, AUTHEN_ERROR, AUTHEN_FAIL, AUTHEN_FOLLOW, AUTHEN_GETDATA, AUTHEN_GETPASS,
+    AUTHEN_GETUSER, AUTHEN_PASS, AUTHEN_RESTART, AUTHOR_ERROR, AUTHOR_FOLLOW, AUTHOR_PASS_ADD,
+    AUTHOR_PASS_REPL, FLAG_SINGLE_CONNECT, HEADER, MAX_BODY, TYPE_ACCT, TYPE_AUTHEN, TYPE_AUTHOR,
+    VERSION_ASCII, VERSION_PAP,
 };
 
 /// A pooled connection unused for this long is dropped, not reused.
 const IDLE: Duration = Duration::from_secs(60);
+/// AV pair names `login` understands; any other mandatory one is refused.
+const KNOWN_ARGS: [&str; 3] = ["service", "protocol", "role"];
 /// CONTINUE packets an ASCII login may exchange before it is aborted.
 const MAX_ROUNDS: usize = 6;
 
@@ -218,8 +221,8 @@ fn too_long(parts: &[&str]) -> bool {
 }
 
 /// PAP or ASCII authentication on `s`: `Some(true)` PASS, `Some(false)` FAIL,
-/// `None` the server failed (silent, ERROR, a prompt PAP cannot answer, too
-/// many rounds).
+/// `None` the server failed (silent, a prompt PAP cannot answer, too many
+/// rounds). RESTART, ERROR and FOLLOW count as FAIL (#1828).
 async fn authenticate(s: &Server, user: &str, password: &str, rem_addr: &str) -> Option<bool> {
     let (version, start) = if s.ascii {
         (VERSION_ASCII, authen_start_ascii(user, rem_addr))
@@ -234,7 +237,10 @@ async fn authenticate(s: &Server, user: &str, password: &str, rem_addr: &str) ->
                 sess.finish();
                 return Some(true);
             }
-            AUTHEN_FAIL => {
+            // FAIL; RFC 8907 §5.4.3 (#1828): the server answered and did not
+            // accept the user, and a client without FOLLOW/RESTART treats
+            // those (and ERROR) as FAIL.
+            AUTHEN_FAIL | AUTHEN_RESTART | AUTHEN_ERROR | AUTHEN_FOLLOW => {
                 sess.finish();
                 return Some(false);
             }
@@ -269,7 +275,7 @@ pub async fn login(
             None => continue,
         }
         let args = ["service=nos".to_string(), "protocol=login".to_string()];
-        let Some(mut sess) = Session::begin(s, TYPE_AUTHOR, VERSION_PAP).await else {
+        let Some(mut sess) = Session::begin(s, TYPE_AUTHOR, VERSION_ASCII).await else {
             continue;
         };
         let Some(r) = sess
@@ -280,12 +286,29 @@ pub async fn login(
         };
         sess.finish();
         match parse_author_response(&r) {
-            Ok((AUTHOR_PASS_ADD | AUTHOR_PASS_REPL, args)) => return Ok(args),
-            Ok((packet::AUTHOR_FAIL, _)) => return Err(AuthError::Rejected),
+            Ok((AUTHOR_PASS_ADD | AUTHOR_PASS_REPL, args)) => {
+                // RFC 8907 §6.1 (#1829): a mandatory AV pair we do not
+                // implement fails the authorization; `name*value` is optional.
+                return if args.iter().any(refused_arg) {
+                    Err(AuthError::Rejected)
+                } else {
+                    Ok(args)
+                };
+            }
+            // FAIL, ERROR and FOLLOW: the server answered, no fallback (#1828).
+            Ok((packet::AUTHOR_FAIL | AUTHOR_ERROR | AUTHOR_FOLLOW, _)) => {
+                return Err(AuthError::Rejected)
+            }
             _ => {}
         }
     }
     Err(AuthError::Unreachable)
+}
+
+/// A mandatory (`name=value`) AV pair `login` does not implement.
+fn refused_arg(a: &String) -> bool {
+    a.split_once(['=', '*'])
+        .is_some_and(|(n, _)| a.as_bytes()[n.len()] == b'=' && !KNOWN_ARGS.contains(&n))
 }
 
 /// The value of AV pair `name` (`name=value` or the optional `name*value`).
@@ -302,7 +325,7 @@ pub async fn account(servers: &[Server], flags: AcctFlags, user: &str, args: &[S
         return false;
     }
     for s in servers {
-        let Some(mut sess) = Session::begin(s, TYPE_ACCT, VERSION_PAP).await else {
+        let Some(mut sess) = Session::begin(s, TYPE_ACCT, VERSION_ASCII).await else {
             continue;
         };
         if let Some(r) = sess.step(acct_request(flags, user, "nos", args)).await {
@@ -319,7 +342,8 @@ pub async fn account(servers: &[Server], flags: AcctFlags, user: &str, args: &[S
 mod tests {
     use super::*;
     use crate::packet::{
-        authen_prompt, authen_reply, parse_authen_continue, AUTHEN_GETDATA as GETDATA,
+        authen_prompt, authen_reply, author_response, parse_authen_continue,
+        AUTHEN_GETDATA as GETDATA,
     };
     use crate::stub::{serve_conn, serve_listener, StubUser};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -333,11 +357,13 @@ mod tests {
                 name: "alice".into(),
                 password: "pw".into(),
                 role: "admin".into(),
+                fail_with: None,
             },
             StubUser {
                 name: "norole".into(),
                 password: "pw".into(),
                 role: String::new(),
+                fail_with: None,
             },
         ]
     }
@@ -507,14 +533,70 @@ mod tests {
             Some(&(String::new(), true)),
             "ends with an abort"
         );
+    }
 
-        let (addr, _t) = scripted(vec![authen_reply(7, "")]).await;
-        let mut s = server(addr, KEY);
+    /// One scripted reply per connection (authen and author use their own).
+    async fn per_conn(replies: Vec<Vec<u8>>) -> SocketAddr {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            for reply in replies {
+                let (mut c, _) = l.accept().await.unwrap();
+                let mut head = [0u8; HEADER];
+                c.read_exact(&mut head).await.unwrap();
+                let h = Header::decode(&head);
+                let mut body = vec![0u8; h.len as usize];
+                c.read_exact(&mut body).await.unwrap();
+                let r = Header {
+                    seq: h.seq + 1,
+                    flags: 0,
+                    len: 0,
+                    ..h
+                };
+                c.write_all(&seal(&r, KEY, reply)).await.unwrap();
+            }
+        });
+        addr
+    }
+
+    #[tokio::test]
+    async fn follow_restart_and_error_are_rejects_not_unreachable() {
+        // #1828: the server answered; no fallback to the next backend.
+        for st in [AUTHEN_FOLLOW, AUTHEN_RESTART, AUTHEN_ERROR] {
+            let (addr, _t) = scripted(vec![authen_reply(st, "")]).await;
+            let r = login(&[server(addr, KEY)], "u", "p", "x").await;
+            assert_eq!(r.unwrap_err(), AuthError::Rejected, "status {st}");
+        }
+        for st in [AUTHOR_FOLLOW, AUTHOR_ERROR] {
+            let addr = per_conn(vec![
+                authen_reply(AUTHEN_PASS, ""),
+                author_response(st, &[]),
+            ])
+            .await;
+            let r = login(&[server(addr, KEY)], "u", "p", "x").await;
+            assert_eq!(r.unwrap_err(), AuthError::Rejected, "author {st}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unknown_mandatory_arg_fails_the_login_an_optional_one_does_not() {
+        // #1829
+        for (arg, ok) in [("acl=5", false), ("acl*5", true), ("role=admin", true)] {
+            let reply = author_response(AUTHOR_PASS_ADD, &[arg.to_string()]);
+            let addr = per_conn(vec![authen_reply(AUTHEN_PASS, ""), reply]).await;
+            let r = login(&[server(addr, KEY)], "u", "p", "x").await;
+            assert_eq!(r.is_ok(), ok, "{arg}");
+        }
+    }
+
+    #[tokio::test]
+    async fn minor_version_follows_the_packet_type() {
+        // #1825: the strict stub drops a wrong version; all four paths pass.
+        let mut s = server(stub(KEY).await, KEY);
+        assert!(login(&[s.clone()], "alice", "pw", "x").await.is_ok());
         s.ascii = true;
-        assert_eq!(
-            login(&[s], "u", "p", "x").await.unwrap_err(),
-            AuthError::Unreachable
-        );
+        assert!(login(&[s.clone()], "alice", "pw", "x").await.is_ok());
+        assert!(account(&[s], AcctFlags::Start, "alice", &["a=b".into()]).await);
     }
 
     #[tokio::test]
