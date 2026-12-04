@@ -8600,6 +8600,15 @@ async fn evpn_mobility_leg(w: &World) -> anyhow::Result<()> {
     let a = w.a()?;
     let est = a.count("bgp session established");
     w.dock.container_remove("router-g").await;
+    w.dock
+        .ensure_image(
+            PY_SPEAKER_IMAGE,
+            &format!(
+                "FROM ghcr.io/exa-networks/exabgp:{EXABGP_VERSION}\n\
+                 ENTRYPOINT [\"python3\", \"-u\"]\n"
+            ),
+        )
+        .await?;
     let script = include_str!("evpn_mobility.py")
         .replace("@IP_A@", IP_A.s())
         .replace("@ASN@", &ASN_G.to_string())
