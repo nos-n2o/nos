@@ -227,6 +227,11 @@ pub const EVPN_REMOTE_IP: &str = "192.0.2.10";
 /// one first, then the local helper pins the *same* MAC on `EVPN_PORT` — a
 /// local-vs-remote conflict — and router-a's own local claim must win.
 pub const EVPN_MOBILE_MAC: &str = "aa:bb:cc:00:00:03";
+/// `evpn-fdb`'s mobility-across-a-withdraw leg (#1785, `evpn_mobility.py`): one
+/// MAC announced from two VTEPs in turn.
+pub const EVPN_MOVE_MAC: &str = "aa:bb:cc:00:00:09";
+pub const EVPN_MOVE_PE1: &str = "10.50.0.78";
+pub const EVPN_MOVE_PE2: &str = "10.50.0.79";
 /// `lacp`: each router's configured LACP Actor System ID (`lacp-system-id`).
 pub const LACP_SYSTEM_ID_A: &str = "02:00:00:00:0a:01";
 pub const LACP_SYSTEM_ID_B: &str = "02:00:00:00:0b:01";

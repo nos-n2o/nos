@@ -58,6 +58,20 @@ def t3():
     return nlri(3, RD + struct.pack("!I", 0) + ip(NEXT_HOP))
 
 
+RD2 = struct.pack("!HHI", 0, 65010, 2)  # 65010:2
+
+
+def t2(mac_len=48):
+    # RD ESI tag mac-len mac ip-len label (33 bytes); #1789 uses mac_len 47.
+    return nlri(2, RD2 + bytes(10) + struct.pack("!I", 0) + bytes([mac_len])
+                + bytes([0, 0, 0, 0, 0x2A, 0x01]) + bytes([0]) + bytes([0x00, 0x27, 0x10]))
+
+
+def t5_bad():
+    # #1789: a Type-5 body of 40 bytes (valid ones are 34 or 58).
+    return nlri(5, bytes(40))
+
+
 def t6(src, grp, flags):
     return nlri(6, RD + struct.pack("!I", 0) + group(src, grp) + bytes([flags]))
 
@@ -140,6 +154,12 @@ sock.sendall(reach(t6(None, "ff0e::9", 0x04), [RT, ENCAP]))
 time.sleep(2)
 # Withdraw the Type 6 (S,G) carrying flags different from the announced ones.
 sock.sendall(unreach(t6("10.0.0.5", "232.1.1.1", 0x04)))
+time.sleep(2)
+# #1789: bad NLRI between valid ones: a Type 3 (RD 65010:2), a Type 2 with MAC
+# length 47, a Type 5 with a 40-byte body, a valid Type 2 (RD 65010:2).
+sock.sendall(reach(
+    nlri(3, RD2 + struct.pack("!I", 0) + ip(NEXT_HOP)) + t2(47) + t5_bad() + t2(),
+    [RT, ENCAP]))
 print("evpnmcast: done", flush=True)
 while True:
     time.sleep(60)
