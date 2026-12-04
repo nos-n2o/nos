@@ -4,13 +4,13 @@
 //! `damping::Damping` — the RIB decides when a candidate arrives and applies
 //! the verdict.
 //!
-//! There is deliberately no "withdraw" here: a route disappearing from
-//! `evpn_adj_rib_in`/`evpn_local` doesn't erase what this module remembers
-//! about its `(VNI, MAC)` — RFC 7432's sequence numbers only ever mean
-//! anything relative to the last one seen, so forgetting on withdrawal would
-//! let a stale, lower-sequence re-announcement win a tie-break it shouldn't.
-//! `tick`'s `EXPIRE` bounds memory for a MAC that stops being advertised
-//! entirely instead.
+//! An entry lives exactly as long as a route for its `(VNI, tag, MAC)` exists
+//! (Adj-RIB-In, graceful-restart stale copies included, or `evpn_local`):
+//! when the holder's route goes, the RIB calls `reelect` with the routes that
+//! remain, and the entry is re-elected among them or removed (#1785). There
+//! is no idle timer, so a live route is never forgotten (#1784). Only the
+//! RFC 7432 §15.2 move history outlives an entry, for `MOVE_WINDOW`, so
+//! duplicate detection counts across a withdraw.
 //!
 //! A MAC is held by one owner *or* by one Ethernet Segment: every PE
 //! advertising it with the holder's non-zero ESI is on the same multi-homed
@@ -29,9 +29,11 @@ use tracing::warn;
 pub const MOVE_LIMIT: usize = 5;
 pub const MOVE_WINDOW: Duration = Duration::from_secs(180);
 
-/// An entry with no candidate at all for this long is forgotten, so a MAC
-/// that stops being advertised entirely doesn't sit in memory forever.
-const EXPIRE: Duration = Duration::from_secs(3600);
+type Key = (u32, u32, [u8; 6]);
+
+/// One remaining route of a `(VNI, tag, MAC)`: owner (VTEP), ESI, sequence,
+/// sticky bit.
+pub type Candidate = (IpAddr, [u8; 10], u32, bool);
 
 struct MacState {
     seq: u32,
@@ -41,7 +43,6 @@ struct MacState {
     esi: [u8; 10],
     moves: VecDeque<Instant>,
     frozen: bool,
-    last_seen: Instant,
 }
 
 impl MacState {
@@ -57,7 +58,9 @@ impl MacState {
 /// One `(VNI, MAC)`'s current mobility state.
 #[derive(Default)]
 pub struct MacMobility {
-    entries: HashMap<(u32, u32, [u8; 6]), MacState>,
+    entries: HashMap<Key, MacState>,
+    /// Move timestamps of removed entries, kept for `MOVE_WINDOW`.
+    history: HashMap<Key, VecDeque<Instant>>,
 }
 
 impl MacMobility {
@@ -92,21 +95,26 @@ impl MacMobility {
     ) -> bool {
         let key = (vni, tag, mac);
         let Some(state) = self.entries.get_mut(&key) else {
-            self.entries.insert(
-                key,
-                MacState {
-                    seq,
-                    sticky,
-                    owner,
-                    esi,
-                    moves: VecDeque::new(),
-                    frozen: false,
-                    last_seen: now,
-                },
-            );
+            // Moves made before a withdraw still count: this arrival is one.
+            let mut moves = self.history.remove(&key).unwrap_or_default();
+            moves.retain(|t| now.saturating_duration_since(*t) < MOVE_WINDOW);
+            let mut st = MacState {
+                seq,
+                sticky,
+                owner,
+                esi,
+                frozen: false,
+                moves,
+            };
+            if !st.moves.is_empty() {
+                st.moves.push_back(now);
+                if st.moves.len() > MOVE_LIMIT {
+                    Self::freeze(&mut st.moves, &mut st.frozen, vni, tag, mac, now, false);
+                }
+            }
+            self.entries.insert(key, st);
             return true;
         };
-        state.last_seen = now;
 
         if state.frozen {
             return state.holds(owner, esi);
@@ -226,26 +234,65 @@ impl MacMobility {
         self.entries.get(&(vni, tag, mac)).map(|s| s.owner)
     }
 
-    /// Expires old move timestamps and lifts a freeze once `MOVE_WINDOW` has
-    /// passed with no further contention; forgets any `(VNI, MAC)` with no
-    /// candidate at all for `EXPIRE`.
+    /// A route of `(vni, tag, mac)` is gone; `candidates` are all that remain
+    /// (any source). None left: the entry is removed, its moves kept as
+    /// history. The holder (or its segment) still among them: nothing
+    /// changes. Else the best candidate (sticky, higher sequence, lower IP)
+    /// takes over without counting a move. Returns whether anything changed.
+    pub fn reelect(
+        &mut self,
+        vni: u32,
+        tag: u32,
+        mac: [u8; 6],
+        candidates: &[Candidate],
+        now: Instant,
+    ) -> bool {
+        let key = (vni, tag, mac);
+        let Some(state) = self.entries.get_mut(&key) else {
+            return false;
+        };
+        if candidates.is_empty() {
+            self.forget(key, now);
+            return true;
+        }
+        if candidates.iter().any(|c| state.holds(c.0, c.1)) {
+            return false;
+        }
+        let &(owner, esi, seq, sticky) = candidates
+            .iter()
+            .min_by_key(|c| (!c.3, std::cmp::Reverse(c.2), c.0))
+            .expect("non-empty");
+        (state.owner, state.esi, state.seq, state.sticky) = (owner, esi, seq, sticky);
+        true
+    }
+
+    fn forget(&mut self, key: Key, now: Instant) {
+        if let Some(mut s) = self.entries.remove(&key) {
+            s.moves
+                .retain(|t| now.saturating_duration_since(*t) < MOVE_WINDOW);
+            if !s.moves.is_empty() {
+                self.history.insert(key, s.moves);
+            }
+        }
+    }
+
+    /// Prunes old move timestamps and lifts a freeze once `MOVE_WINDOW` has
+    /// passed with no further contention. Also sweeps every entry with no
+    /// live route (`live`): a backstop for a removal that missed `reelect`,
+    /// and the memory bound. A live entry is never removed (#1784).
     ///
     /// ponytail: RFC 7432 §15.2's real remedy is administrative
     /// clear-and-investigate; this is a time-boxed auto-recovery instead —
     /// upgrade path is a `clear mac-mobility` operator command if silent
     /// auto-recovery ever proves too permissive.
     ///
-    /// Returns the forgotten `(VNI, tag, MAC)`s: no copy of them is held any
+    /// Returns the removed `(VNI, tag, MAC)`s: no copy of them is held any
     /// more, so the push feeds must resend them (#1892).
-    pub fn tick(&mut self, now: Instant) -> Vec<(u32, u32, [u8; 6])> {
-        let mut forgotten = Vec::new();
-        self.entries.retain(|key, state| {
-            let keep = now.saturating_duration_since(state.last_seen) < EXPIRE;
-            if !keep {
-                forgotten.push(*key);
-            }
-            keep
-        });
+    pub fn tick(&mut self, now: Instant, live: impl Fn(&Key) -> bool) -> Vec<Key> {
+        let dead: Vec<Key> = self.entries.keys().filter(|k| !live(k)).copied().collect();
+        for k in &dead {
+            self.forget(*k, now);
+        }
         for state in self.entries.values_mut() {
             state
                 .moves
@@ -254,7 +301,11 @@ impl MacMobility {
                 state.frozen = false;
             }
         }
-        forgotten
+        self.history.retain(|_, h| {
+            h.retain(|t| now.saturating_duration_since(*t) < MOVE_WINDOW);
+            !h.is_empty()
+        });
+        dead
     }
 }
 
@@ -440,30 +491,91 @@ mod tests {
         assert_eq!(m.winner(100, 0, [1; 6]), frozen_winner);
         // After the window passes quietly, it recovers and accepts a fresh candidate.
         let t_after = t_extra + MOVE_WINDOW + Duration::from_secs(1);
-        m.tick(t_after);
+        m.tick(t_after, |_| true);
         assert!(m.candidate(100, 0, [1; 6], ip("10.0.0.3"), Z, 1001, false, t_after));
     }
 
+    const A: &str = "10.0.0.1";
+    const B: &str = "10.0.0.2";
+    const C: &str = "10.0.0.3";
+    const M: [u8; 6] = [1; 6];
+
+    fn cand(o: &str, esi: [u8; 10], seq: u32) -> Candidate {
+        (ip(o), esi, seq, false)
+    }
+
     #[test]
-    fn a_withdrawal_does_not_forget_the_sequence_but_a_long_silence_does() {
+    fn a_live_route_is_never_forgotten_however_long_it_is_quiet() {
         let mut m = MacMobility::default();
         let t0 = Instant::now();
-        m.candidate(100, 0, [1; 6], ip("10.0.0.9"), Z, 5, false, t0);
-        // No `withdraw` API at all: the RIB just stops feeding candidates for
-        // a withdrawn route. A later local re-learn still outranks it.
-        assert_eq!(m.local_seq(100, 0, [1; 6], ip("10.0.0.1"), Z), 6);
-        // Only a long silence (EXPIRE) forgets it, resetting to 0.
-        assert_eq!(
-            m.tick(t0 + Duration::from_secs(EXPIRE.as_secs() - 1)),
-            vec![],
-            "not yet"
-        );
-        assert_eq!(
-            m.tick(t0 + EXPIRE + Duration::from_secs(1)),
-            vec![(100, 0, [1; 6])],
-            "the forgotten key is reported (#1892)"
-        );
-        assert_eq!(m.local_seq(100, 0, [1; 6], ip("10.0.0.1"), Z), 0);
-        assert_eq!(m.winner(100, 0, [1; 6]), None);
+        m.candidate(100, 0, M, ip(A), Z, 5, false, t0);
+        let day = Duration::from_hours(24);
+        assert_eq!(m.tick(t0 + Duration::from_hours(2), |_| true), vec![]);
+        assert_eq!(m.tick(t0 + day, |_| true), vec![]);
+        assert_eq!(m.winner(100, 0, M), Some(ip(A)));
+        // Withdrawn and swept: gone, reported (#1892).
+        assert_eq!(m.tick(t0 + day, |_| false), vec![(100, 0, M)]);
+        assert_eq!(m.local_seq(100, 0, M, ip(B), Z), 0);
+    }
+
+    #[test]
+    fn a_withdraw_lets_a_lower_sequence_claim_hold() {
+        let mut m = MacMobility::default();
+        let t0 = Instant::now();
+        m.candidate(100, 0, M, ip(A), Z, 3, false, t0);
+        assert!(m.reelect(100, 0, M, &[], t0));
+        assert!(m.candidate(100, 0, M, ip(B), Z, 0, false, t0));
+        assert!(m.holds(100, 0, M, ip(B), Z));
+    }
+
+    #[test]
+    fn the_best_remaining_route_takes_over() {
+        let mut m = MacMobility::default();
+        let t0 = Instant::now();
+        m.candidate(100, 0, M, ip(A), Z, 3, false, t0);
+        m.candidate(100, 0, M, ip(B), Z, 1, false, t0);
+        m.candidate(100, 0, M, ip(C), Z, 2, false, t0);
+        // A (holder) is gone: B (seq 1) and C (seq 2) remain; C wins.
+        assert!(m.reelect(100, 0, M, &[cand(B, Z, 1), cand(C, Z, 2)], t0));
+        assert_eq!(m.winner(100, 0, M), Some(ip(C)));
+        // The holder still present: nothing changes.
+        assert!(!m.reelect(100, 0, M, &[cand(B, Z, 1), cand(C, Z, 2)], t0));
+        // Sticky beats a higher sequence.
+        let sticky = (ip(B), Z, 0, true);
+        assert!(m.reelect(100, 0, M, &[sticky, cand(A, Z, 9)], t0));
+        assert_eq!(m.winner(100, 0, M), Some(ip(B)));
+    }
+
+    #[test]
+    fn a_segment_peer_keeps_holding_when_the_other_withdraws() {
+        let mut m = MacMobility::default();
+        let t0 = Instant::now();
+        m.candidate(100, 0, M, ip(A), E1, 0, false, t0);
+        m.candidate(100, 0, M, ip(B), E1, 0, false, t0);
+        assert!(!m.reelect(100, 0, M, &[cand(B, E1, 0)], t0));
+        assert!(m.holds(100, 0, M, ip(B), E1));
+        assert!(m.reelect(100, 0, M, &[], t0));
+        assert_eq!(m.winner(100, 0, M), None);
+    }
+
+    #[test]
+    fn moves_count_across_a_withdraw_and_freeze() {
+        let mut m = MacMobility::default();
+        let t0 = Instant::now();
+        m.candidate(100, 0, M, ip(A), Z, 0, false, t0);
+        // One real move, then the holder withdraws and the old PE returns.
+        m.candidate(100, 0, M, ip(B), Z, 1, false, t0);
+        for i in 0..=MOVE_LIMIT {
+            m.reelect(100, 0, M, &[], t0);
+            let owner = if i % 2 == 0 { ip(A) } else { ip(B) };
+            assert!(m.candidate(100, 0, M, owner, Z, 0, false, t0));
+        }
+        assert!(m.entries[&(100, 0, M)].frozen, "flapping froze it");
+        // A frozen entry survives a withdraw with a route left, and the
+        // window lifts it.
+        m.reelect(100, 0, M, &[cand(C, Z, 0)], t0);
+        assert!(m.entries[&(100, 0, M)].frozen);
+        m.tick(t0 + MOVE_WINDOW + Duration::from_secs(1), |_| true);
+        assert!(!m.entries[&(100, 0, M)].frozen);
     }
 }

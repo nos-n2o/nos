@@ -1,6 +1,6 @@
 # `unnegotiated-family` (#622): a scripted BGP speaker that negotiates IPv4
 # unicast only, then announces NLRI of families it never negotiated (SAFI 2
-# multicast, AFI 2 unicast) followed by a control IPv4 unicast prefix. No real
+# multicast, AFI 2 unicast, EVPN #1858) followed by a control IPv4 unicast prefix. No real
 # implementation sends a family the peer did not agree to. Placeholders
 # (@IP_A@ ...) are filled in by the phase.
 import socket, struct, threading, time
@@ -55,6 +55,21 @@ def update_mp(afi, safi, next_hop, prefix, family):
     return msg(2, struct.pack("!HH", 0, len(attrs)) + attrs)
 
 
+def update_evpn():
+    # #1858: a valid Type-2 (RD, MAC, label, RT) on a session that never
+    # negotiated EVPN.
+    rd = struct.pack("!HHI", 0, ASN & 0xFFFF, 1)
+    body = rd + bytes(10) + struct.pack("!I", 0) + bytes([48]) + bytes([0, 0, 0, 0, 0x16, 0x58])
+    body += bytes([0]) + bytes([0x00, 0x27, 0x10])
+    route = bytes([2, len(body)]) + body
+    value = struct.pack("!HBB", 25, 70, 4) + socket.inet_aton(NEXT_HOP) + b"\x00" + route
+    rt = struct.pack("!HHI", 0x0002, ASN & 0xFFFF, 10000)
+    attrs = bytes([0x40, 1, 1, 0]) + bytes([0x40, 2, 6, 2, 1]) + struct.pack("!I", ASN)
+    attrs += bytes([0x80, 14, len(value)]) + value
+    attrs += bytes([0xC0, 16, len(rt)]) + rt
+    return msg(2, struct.pack("!HH", 0, len(attrs)) + attrs)
+
+
 caps = (
     bytes([1, 4, 0, 1, 0, 1])  # multiprotocol ipv4 unicast only
     + bytes([65, 4]) + struct.pack("!I", ASN)  # four-octet AS
@@ -93,6 +108,7 @@ time.sleep(2)
 
 sock.sendall(update_mp(1, 2, socket.inet_aton(NEXT_HOP), MCAST, socket.AF_INET))
 sock.sendall(update_mp(2, 1, socket.inet_pton(socket.AF_INET6, "2001:db8::1"), V6, socket.AF_INET6))
+sock.sendall(update_evpn())
 sock.sendall(update_legacy(CONTROL))
 print("unneg: sent", flush=True)
 while True:

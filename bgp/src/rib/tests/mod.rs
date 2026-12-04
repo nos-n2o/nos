@@ -21,6 +21,7 @@ mod evpn;
 mod evpn_feed;
 mod evpn_gs;
 mod evpn_import;
+mod evpn_mobility;
 mod first_as;
 mod flowspec;
 mod flowspec_select;
@@ -70,9 +71,13 @@ fn new_rib_with_identity(local_asn: u32, router_id: Ipv4Addr, cluster_id: Ipv4Ad
 }
 
 fn all_afs() -> HashSet<AddressFamily> {
-    [AddressFamily::Ipv4Unicast, AddressFamily::Ipv6Unicast]
-        .into_iter()
-        .collect()
+    [
+        AddressFamily::Ipv4Unicast,
+        AddressFamily::Ipv6Unicast,
+        AddressFamily::L2vpnEvpn,
+    ]
+    .into_iter()
+    .collect()
 }
 
 fn register_peer(

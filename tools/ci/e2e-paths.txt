@@ -49,6 +49,7 @@ tools/e2e/src/phases/mod.rs base drivers rpl ospf-core ospf-resilience ospf-area
 # Python helpers: the groups of the phase files that load them.
 tools/e2e/src/phases/borr.py base rpl ospf-core multi-bgp multi-vpn multi-evpn
 tools/e2e/src/phases/evpn_mcast.py multi-evpn
+tools/e2e/src/phases/evpn_mobility.py multi-evpn
 tools/e2e/src/phases/forged_lsa.py ospf-resilience
 tools/e2e/src/phases/igmp_report.py drivers multi-evpn
 tools/e2e/src/phases/individual.py drivers

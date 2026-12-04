@@ -493,6 +493,8 @@ A host behind an all-active (or single-active) Ethernet Segment reports to one P
 
 When a host moves from one router to another, both may briefly advertise its MAC address. NOS follows RFC 7432 §15: each advertisement carries a sequence number in a MAC Mobility community, the highest number wins (on a tie, the router with the lower tunnel address), and a router that learns the MAC locally again advertises it with a higher number than the one it saw, so a real move always wins over a stale copy. A MAC address that changes router more than 5 times within 3 minutes is treated as a duplicate: NOS keeps its last location and ignores further moves until it has been quiet for 3 minutes. The mobility identity is the bridge table, `(VNI, Ethernet Tag, MAC)`: the same MAC under two tags of one VNI is two independent MACs (#1568).
 
+A MAC's mobility state lives as long as a route for it exists (#1784, #1785). When the holder withdraws or its session goes down, the best remaining advertisement (sticky first, then higher sequence, then lower tunnel address) holds the MAC, and a router that advertises it locally announces it again; with none left the state is dropped, so a new router with a lower sequence holds the MAC. Only the move history of the last 3 minutes is kept after that, so duplicate detection still counts across a withdraw. A route that stays is never forgotten, however long it is quiet.
+
 A MAC address behind a multi-homed Ethernet Segment is not a move: every router on the segment advertises it with the same ESI, and they all keep their advertisement and share one sequence number. Only an advertisement behind a different ESI (or a single-homed one, ESI 0) competes as above.
 
 ### The designated forwarder

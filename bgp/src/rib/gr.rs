@@ -500,6 +500,7 @@ impl BgpRib {
                 }
             }
         }
+        self.settle_mobility();
         count
     }
 
@@ -722,6 +723,7 @@ impl BgpRib {
             for EvpnRoute { nlri, .. } in routes.values() {
                 info!(peer = %peer, route_type = nlri.route_type(), route = %nlri, "evpn route withdrawn");
             }
+            self.settle_mobility();
         }
         let (keep, drop): (Vec<_>, Vec<_>) = self
             .flowspec_adj_rib_in

@@ -104,7 +104,6 @@ pub(crate) const AFI_IPV6: u16 = 2;
 /// RFC 7432 EVPN: AFI L2VPN (25) / SAFI EVPN (70).
 pub(crate) const AFI_L2VPN: u16 = 25;
 pub(crate) const SAFI_UNICAST: u8 = 1;
-pub(crate) const SAFI_MULTICAST: u8 = 2;
 pub(crate) const SAFI_EVPN: u8 = 70;
 /// RFC 4364 MPLS-labelled VPN unicast (VPNv4/VPNv6): SAFI 128.
 pub(crate) const SAFI_VPN: u8 = 128;
@@ -3846,6 +3845,15 @@ mod tests {
             WireError::MalformedMpAttribute.notification(),
             (3, 9, Bytes::new())
         );
+    }
+
+    /// #1789: a malformed EVPN NLRI inside `MP_REACH` is skipped, not a reset.
+    #[test]
+    fn mp_reach_with_a_bad_evpn_nlri_decodes() {
+        let mut v = vec![0, 25, 70, 4, 192, 0, 2, 1, 0];
+        v.extend_from_slice(&[2, 3, 1, 2, 3]); // Type 2, body too short
+        let m = decode_mp_reach(&v, &HashSet::new()).unwrap();
+        assert_eq!(m.evpn, vec![]);
     }
 
     #[test]

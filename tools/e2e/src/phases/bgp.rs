@@ -3223,6 +3223,19 @@ pub async fn unnegotiated_family(w: &mut World) -> anyhow::Result<()> {
             "router-a learned {p}, a family never negotiated"
         );
     }
+    // #1858: the EVPN Type-2 (AFI 25) went in before the control, so it has
+    // been processed too: nothing learned, nothing shown.
+    anyhow::ensure!(
+        a.count(&format!("evpn route learned peer={IP_G}")) == 0,
+        "router-a learned an EVPN route on a session without EVPN"
+    );
+    let body = a
+        .rest_expect(Method::GET, "/v1/bgp/evpn", None, 200)
+        .await?;
+    anyhow::ensure!(
+        !body.contains(IP_G.s()),
+        "show bgp evpn lists a route from {IP_G}: {body}"
+    );
     anyhow::ensure!(
         a.count("bgp session established") == established,
         "the ignored families reset the session"
@@ -5484,6 +5497,19 @@ pub async fn evpn_mcast_nlri(w: &mut World) -> anyhow::Result<()> {
             && body.contains("\"route_type\":8"),
         "expected only the (S,G) Type 6 gone: {body}"
     );
+
+    log("a malformed NLRI inside one UPDATE is skipped, its valid neighbours are kept (#1789)");
+    let skipped = |t: u8| format!("evpn nlri malformed: skipped route_type={t}");
+    a.wait(&skipped(2)).await?;
+    a.wait(&skipped(5)).await?;
+    a.wait(&format!(
+        "evpn route learned peer={IP_G} route_type=3 route=\\[3\\]:\\[65010:2\\]"
+    ))
+    .await?;
+    a.wait(&format!(
+        "evpn route learned peer={IP_G} route_type=2 route=\\[2\\]:\\[65010:2\\]"
+    ))
+    .await?;
     a.assert_no_flap(&flaps).await?;
     Ok(())
 }
@@ -8532,6 +8558,8 @@ pub async fn evpn_fdb(w: &mut World) -> anyhow::Result<()> {
     a.wait_new(&removed(EVPN_MOBILE_MAC), removed_base, 30)
         .await?;
 
+    evpn_mobility_leg(w).await?;
+
     log("unsetting the vni stops nos-fdbd and deletes the vxlan device");
     netns_a(w, &["ip", "link", "del", EVPN_PORT]).await?;
     let mut clear = evpn_flags();
@@ -8560,6 +8588,64 @@ pub async fn evpn_fdb(w: &mut World) -> anyhow::Result<()> {
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
     bail!("nos-fdbd never logged deleting {vxlan}")
+}
+
+/// `evpn-fdb`, MAC mobility across a withdraw (#1785, #1784): the scripted
+/// speaker `evpn_mobility.py` replaces GoBGP as router-g. PE1 announces a MAC
+/// with sequence 3; it is withdrawn; PE2 announces it with no sequence and must
+/// now hold it (before #1785 the old sequence outranked it for an hour); the
+/// route stays installed across several mobility sweeps (#1784).
+async fn evpn_mobility_leg(w: &World) -> anyhow::Result<()> {
+    log("mac mobility across a withdraw: a lower sequence from a new PE holds once the old holder withdrew");
+    let a = w.a()?;
+    let est = a.count("bgp session established");
+    w.dock.container_remove("router-g").await;
+    let script = include_str!("evpn_mobility.py")
+        .replace("@IP_A@", IP_A.s())
+        .replace("@ASN@", &ASN_G.to_string())
+        .replace("@RID@", RID_G)
+        .replace("@PE1@", EVPN_MOVE_PE1)
+        .replace("@PE2@", EVPN_MOVE_PE2)
+        .replace("@MAC@", EVPN_MOVE_MAC)
+        .replace("@VNI@", &EVPN_VNI.to_string())
+        .replace("@RT_AS@", "65010")
+        .replace("@RT_NUM@", "10000");
+    w.dock
+        .start_plain(
+            "router-g",
+            PY_SPEAKER_IMAGE,
+            NET,
+            IP_G.s(),
+            &["/etc/evpn_mobility.py"],
+            ("/etc", "evpn_mobility.py", script.as_bytes()),
+        )
+        .await?;
+    a.wait_new("bgp session established", est, 90).await?;
+    let installed = |pe: &str| {
+        format!("remote mac installed domain={EVPN_DOMAIN} mac={EVPN_MOVE_MAC} vtep={pe}")
+    };
+    let removed =
+        |pe: &str| format!("remote mac removed domain={EVPN_DOMAIN} mac={EVPN_MOVE_MAC} vtep={pe}");
+    a.wait(&installed(EVPN_MOVE_PE1)).await?;
+    release_withdraw(w).await?;
+    a.wait(&removed(EVPN_MOVE_PE1)).await?;
+    release_withdraw(w).await?;
+    a.wait(&installed(EVPN_MOVE_PE2)).await?;
+    let body = a
+        .rest_expect(Method::GET, &format!("/v1/fdb/{EVPN_DOMAIN}"), None, 200)
+        .await?;
+    anyhow::ensure!(
+        body.contains(EVPN_MOVE_MAC) && body.contains(EVPN_MOVE_PE2),
+        "show fdb lacks {EVPN_MOVE_MAC} behind {EVPN_MOVE_PE2}: {body}"
+    );
+    // timer: mac-mobility sweep 5s (twice over)
+    a.assert_quiet(
+        &removed(EVPN_MOVE_PE2),
+        a.count(&removed(EVPN_MOVE_PE2)),
+        12,
+    )
+    .await?;
+    Ok(())
 }
 
 /// GoBGP's spelling of `ESI` (`arbitrary` + the nine value bytes).

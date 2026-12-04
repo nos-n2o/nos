@@ -48,6 +48,9 @@ pub struct EvpnIn {
     groups: HashMap<EvpnGroup, HashSet<(IpAddr, EvpnNlri)>>,
     /// The `Feed::Domains` and `Feed::Tables` sets, in that order.
     changes: [Changes<EvpnGroup>; 2],
+    /// `(VNI, tag, MAC)` of every Type-2 removed since `take_vanished`: the
+    /// mobility entry of each must be re-elected (#1785).
+    vanished: Vec<(u32, u32, [u8; 6])>,
 }
 
 impl Deref for EvpnIn {
@@ -84,6 +87,7 @@ impl EvpnIn {
 
     pub fn remove(&mut self, peer: IpAddr, key: &EvpnNlri) -> Option<EvpnRoute> {
         let gone = self.peers.get_mut(&peer)?.remove(key)?;
+        self.note(&gone);
         self.unindex(peer, key);
         Some(gone)
     }
@@ -91,7 +95,8 @@ impl EvpnIn {
     /// Every route of `peer`, all their groups marked.
     pub fn remove_peer(&mut self, peer: IpAddr) -> Option<Table> {
         let table = self.peers.remove(&peer)?;
-        for key in table.keys() {
+        for (key, route) in &table {
+            self.note(route);
             self.unindex(peer, key);
         }
         Some(table)
@@ -106,13 +111,28 @@ impl EvpnIn {
         table.retain(|k, r| {
             let kept = keep(k, r);
             if !kept {
-                gone.push(k.clone());
+                gone.push((k.clone(), r.clone()));
             }
             kept
         });
-        for key in gone {
+        for (key, route) in gone {
+            self.note(&route);
             self.unindex(peer, &key);
         }
+    }
+
+    fn note(&mut self, route: &EvpnRoute) {
+        if let Some((vni, tag, mac, _)) = super::evpn_mac_key(&route.nlri) {
+            self.vanished.push((vni, tag, mac));
+        }
+    }
+
+    /// The Type-2 keys removed since the last call, each once.
+    pub fn take_vanished(&mut self) -> Vec<(u32, u32, [u8; 6])> {
+        let mut v = std::mem::take(&mut self.vanished);
+        v.sort_unstable();
+        v.dedup();
+        v
     }
 
     fn unindex(&mut self, peer: IpAddr, key: &EvpnNlri) {
