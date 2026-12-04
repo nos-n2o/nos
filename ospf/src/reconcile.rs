@@ -107,7 +107,12 @@ pub async fn run(
     while !*shutdown.borrow() {
         match config::subscribe_diff(
             &ctx.config_socket,
-            vec![DiffScope::OspfInstances, DiffScope::Admin],
+            vec![
+                DiffScope::OspfInstances,
+                DiffScope::Interfaces,
+                DiffScope::BroadcastDomains,
+                DiffScope::Admin,
+            ],
         )
         .await
         {
