@@ -26,12 +26,12 @@ enum Input {
     Logs(Vec<p::LogEntry>),
     Routes(Vec<p::PrefixRoutes>),
     RouteHeader(p::RibSummary),
-    BgpSummary(String, Vec<p::PeerSummary>),
+    BgpSummary(Vec<p::PeerSummary>),
     Evpn(String, Vec<p::EvpnRouteSummary>),
     Vpn(String, p::AddressFamily, Vec<p::VpnRouteSummary>),
     FlowRoutes(String, Vec<p::FlowspecRouteSummary>),
     BgpRoutes(String, Vec<p::BgpRouteSummary>),
-    Rpki(String, Vec<p::RpkiCacheStatus>),
+    Rpki(Vec<p::RpkiCacheStatus>),
     Bmp(String, Vec<p::BmpStationStatus>),
     Ospf(String, Vec<p::NeighborSummary>, Vec<p::LsaSummary>),
     Ospfv3(
@@ -74,7 +74,7 @@ fuzz_target!(|input: Input| {
         Input::LldpStats(x) => outs.push(nos_cli::view::render(&x, "")),
         Input::LldpDetail(x) => outs.push(f::render_lldp_neighbors_detail(&x)),
         Input::BfdReflector(x) => outs.push(f::render_bfd_reflector(&x)),
-        Input::BfdSessions(x) => outs.push(f::render_bfd_sessions(&x)),
+        Input::BfdSessions(x) => outs.push(nos_cli::view::render(&x, "")),
         Input::Acls(x) => outs.push(nos_cli::view::render(&x, "")),
         Input::Flowspec(x) => outs.push(nos_cli::view::render(&x, "")),
         Input::Stp(s, id, dom, has_id, has_dom) => {
@@ -97,7 +97,7 @@ fuzz_target!(|input: Input| {
         Input::Logs(x) => outs.push(f::render_log_entries(&x)),
         Input::Routes(x) => outs.push(f::render_prefix_routes(&x)),
         Input::RouteHeader(x) => outs.push(f::render_route_header(&x)),
-        Input::BgpSummary(i, x) => outs.push(f::render_bgp_summary(&i, &x)),
+        Input::BgpSummary(x) => outs.push(nos_cli::view::render(&x, "")),
         Input::Evpn(i, x) => {
             outs.extend([f::render_bgp_evpn(&i, &x), f::render_bgp_evpn_lines(&x)])
         }
@@ -113,7 +113,7 @@ fuzz_target!(|input: Input| {
             f::render_bgp_routes_header(&i),
             f::render_bgp_route_lines(&x),
         ]),
-        Input::Rpki(_, x) => outs.push(nos_cli::view::render(&x, "")),
+        Input::Rpki(x) => outs.push(nos_cli::view::render(&x, "")),
         Input::Bmp(i, x) => outs.push(f::render_bgp_bmp(&i, &x)),
         Input::Ospf(i, n, d) => outs.extend([
             nos_cli::view::render(&n, ""),
