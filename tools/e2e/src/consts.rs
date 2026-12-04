@@ -577,7 +577,7 @@ pub const OSPF_GR_PEER_LOOPBACK_ADDRESS: &str = "203.0.113.114/32";
 /// `ospf-opaque`: an FRR router (`router-f`, pulled, same tag as
 /// `tools/bench-bgp.sh`'s `FRR_IMAGE`) on its own network with router-a's
 /// eth1 only, so router-b can hear FRR's LSAs only through router-a.
-pub const FRR_IMAGE: &str = "quay.io/frrouting/frr:10.7.1";
+pub const FRR_IMAGE: &str = "quay.io/frrouting/frr:10.7.1@sha256:e995beaa50fdc9edb35eadcfefa29b7f062cc06f2b812613789b68fa541554d2";
 /// `bgp-gr-frr`: the prefix FRR (`router-f`, at `IP_G` on `NET`) announces to
 /// router-a over eBGP.
 pub const FRR_BGP_PREFIX: &str = "198.18.210.0/24";
@@ -929,3 +929,32 @@ pub const NET_BFD_Y: &str = "nos-verify-net-bfd-y";
 pub const BFD_Y_SUBNET: Addr = Addr("10.55.0.0/24");
 pub const BFD_Y_IP_H: Addr = Addr("10.55.0.3");
 pub const BFD_Y_IP_F: Addr = Addr("10.55.0.6");
+
+/// Third-party fixtures of #1848/#1849/#1850. Every pulled image is pinned by
+/// digest (a moved tag cannot change a run; `thirdparty::tests` checks it).
+pub const DEBIAN_BASE: &str =
+    "debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2";
+pub const FREERADIUS_IMAGE: &str = "freeradius/freeradius-server:3.2.8@sha256:bbb399476d804b710c8289559c5a6ce4ac20cb81113554ea371614f30ee0ad41";
+/// Nokia SR Linux 26.7.2 (`evpn-esi-srl`, #1850), public on ghcr.io.
+pub const SRL_IMAGE: &str = "ghcr.io/nokia/srlinux:26.7.2@sha256:0096fe3ebcafabb7253492e2060425fe027a168e0e066766d1e85efbb0b48be8";
+/// Images the harness pulls.
+pub const PULLED_IMAGES: [&str; 3] = [FRR_IMAGE, FREERADIUS_IMAGE, SRL_IMAGE];
+/// Built by the harness: Debian + iproute2 + lldpd (`lacp-linux-bond`,
+/// `lldp-lldpd`), and tac_plus-ng (`aaa-tacplus`).
+pub const L2PEER_IMAGE: &str = "nos-e2e-l2peer:local";
+pub const TACPLUS_COMMIT: &str = "b2bdda5c7ccb7aec57ef1439a4b6bfa148851fd6";
+pub const TACPLUS_IMAGE: &str = "nos-e2e-tacplus:b2bdda5c";
+/// SHA-256 of `https://github.com/tacplus-ng/event-driven-servers/archive/<TACPLUS_COMMIT>.tar.gz`.
+pub const TACPLUS_SHA256: &str = "cb6a69f5212f921b3ccc07b0ca8c78268f37c936a677c6c988f08458b42c0158";
+/// Containers with no `nos` user: `Dock::exec` runs them as their image's user.
+/// `router-f` FRR, `router-g` ExaBGP/GoBGP, `router-m` mstpd, `router-l` lldpd
+/// and the Linux bond peer, `router-q` FreeRADIUS, `router-t` tac_plus-ng,
+/// `router-s` SR Linux.
+pub const THIRD_PARTY: [&str; 7] = [
+    "router-f", "router-g", "router-m", "router-l", "router-q", "router-t", "router-s",
+];
+/// Their addresses (unused elsewhere; `IP_RADIUS_STUB`/`IP_TACACS_STUB` are .16/.17).
+pub const IP_L: Addr = Addr("10.50.0.61");
+pub const IP_Q: Addr = Addr("10.50.0.62");
+pub const IP_T: Addr = Addr("10.50.0.63");
+pub const IP_S: Addr = Addr("10.50.0.64");

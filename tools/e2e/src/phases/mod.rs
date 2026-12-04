@@ -19,6 +19,7 @@ mod redistribute;
 mod restconf;
 mod ssh;
 mod stp_interop;
+mod thirdparty;
 
 use anyhow::bail;
 
