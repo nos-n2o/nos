@@ -1,6 +1,7 @@
 //! Shared helpers for phases that run an FRR container (`router-f`) next to
 //! the NOS routers (#1845, #1846).
 
+use std::fmt::Write as _;
 use std::time::Duration;
 
 use anyhow::bail;
@@ -29,7 +30,7 @@ pub(super) async fn frr_start(
         script.push_str(" && ");
     }
     for d in daemons {
-        script.push_str(&format!("sed -i 's/^{d}=no/{d}=yes/' /etc/frr/daemons && "));
+        let _ = write!(script, "sed -i 's/^{d}=no/{d}=yes/' /etc/frr/daemons && ");
     }
     script.push_str("exec /usr/lib/frr/docker-start");
     w.dock
@@ -66,7 +67,13 @@ pub(super) async fn frr_until(
 /// One `vtysh -c <cmd>` on router-f, parsed as JSON (`... json` commands).
 pub(super) async fn frr_vtysh_json(w: &World, cmd: &str) -> anyhow::Result<serde_json::Value> {
     let out = w.dock.exec("router-f", &["vtysh", "-c", cmd]).await?.1;
-    serde_json::from_str(&out).map_err(|e| anyhow::anyhow!("FRR `{cmd}` is not JSON ({e}): {out}"))
+    // vtysh may print a warning line before the JSON.
+    let json = out
+        .match_indices(['{', '['])
+        .map(|(i, _)| i)
+        .find(|&i| i == 0 || out.as_bytes()[i - 1] == b'\n')
+        .map_or("", |i| &out[i..]);
+    serde_json::from_str(json).map_err(|e| anyhow::anyhow!("FRR `{cmd}` is not JSON ({e}): {out}"))
 }
 
 /// Failure dump: FRR `show` output plus the log tail of each router.

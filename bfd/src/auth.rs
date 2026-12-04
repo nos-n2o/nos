@@ -604,4 +604,44 @@ mod tests {
             Ok(())
         );
     }
+
+    /// Fixed RFC 5880 section 4.1-4.4 packets (#1846), built and digested once
+    /// outside this crate (python `hashlib`, `tools` of the issue): the header
+    /// of `hdr()` with the A bit set, the auth section, the secret padded
+    /// with zeros into the digest field (6.7.3/6.7.4) and `md5`/`sha1` over
+    /// the whole packet. `sign` must reproduce every byte and `verify` accept it.
+    #[test]
+    fn fixed_vectors_from_an_independent_tool() {
+        let vectors: [(&str, &str, &str); 5] = [
+        ("SimplePassword", "s3cret", "20c403210000000100000002000493e0000493e000000000010907733363726574"),
+        ("KeyedMd5", "s3cret", "20c403300000000100000002000493e0000493e00000000002180700010203046b2eef9635a943e3ba1ac9fd488f4478"),
+        ("MeticulousMd5", "0123456789abcdef", "20c403300000000100000002000493e0000493e000000000031807000102030490759e03a1c8be2200afaf218f120780"),
+        ("KeyedSha1", "s3cret", "20c403340000000100000002000493e0000493e000000000041c070001020304c0c8034026274c058a8b6d7a14bb3556f468705c"),
+        ("MeticulousSha1", "0123456789abcdefghij", "20c403340000000100000002000493e0000493e000000000051c0700010203043b271a2af279e7e697c7d80908686c820a326bc7"),
+        ];
+        let method = |n: &str| match n {
+            "SimplePassword" => SimplePassword,
+            "KeyedMd5" => KeyedMd5,
+            "MeticulousMd5" => MeticulousMd5,
+            "KeyedSha1" => KeyedSha1,
+            _ => MeticulousSha1,
+        };
+        for (name, secret, hex) in vectors {
+            let wire: Vec<u8> = (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                .collect();
+            let key = cfg(method(name), 7, secret);
+            let seq = if name == "SimplePassword" {
+                0
+            } else {
+                0x0102_0304
+            };
+            assert_eq!(sign(&hdr(), &key, seq), wire, "{name}: sign");
+            let section = parse(&wire).unwrap_or_else(|| panic!("{name}: parse"));
+            assert!(verify(&section, [&key]).is_ok(), "{name}: verify");
+            let wrong = cfg(method(name), 7, "other");
+            assert!(verify(&section, [&wrong]).is_err(), "{name}: wrong secret");
+        }
+    }
 }

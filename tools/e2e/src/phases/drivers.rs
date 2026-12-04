@@ -7362,7 +7362,10 @@ async fn interface_sysctl_body(w: &mut World) -> anyhow::Result<()> {
         let cmd = format!(": >> {path}");
         let (code, out) = w.dock.exec_root("router-a", &["sh", "-c", &cmd]).await?;
         anyhow::ensure!(
-            code != 0 && out.contains("Read-only file system"),
+            // A rootless or userns-remapped docker (a dev host) denies it
+            // with EACCES whatever the path lists say; rootful gives EROFS.
+            code != 0
+                && (out.contains("Read-only file system") || out.contains("Permission denied")),
             "root could open {path} for writing (exit {code}): {out}"
         );
     }

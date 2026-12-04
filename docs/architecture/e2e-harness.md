@@ -200,3 +200,5 @@ Two paths write `ci-red` issues. Both write through `tools/ci/ci-red.sh <title> 
 
 - Never `ip route add` into a table `nos-ribd` owns (`rt1` is always table 100): its reconcile deletes every protocol-200 route it does not want (only the routes it owns), within milliseconds to 10 s.
 - Put a test-only route in an unmanaged table (`ospf-sr` uses 200) and steer with `ip rule add to <host>/32 lookup 200 pref 900`: below the VRF l3mdev rule, so a VRF-bound ping still hits it; delete both on every exit path.
+
+- **FRR interop.** `phases/frr.rs` holds the shared FRR helpers (`frr_start`, `frr_until`, `frr_vtysh_json`, `frr_dump_on_err`). The FRR copies in `bgp.rs`, `bfd_echo.rs` and `stp_interop.rs` are not migrated yet. Group `interop` runs the third-party OSPF and BFD phases (`ospf-*-frr`, `ospfv3-*-frr`, `bfd-*-frr`, see [e2e-phases.md](../e2e-phases.md)). FRR has no BFD authentication, so `bfd-auth-frr` is a unit test with fixed vectors in `bfd/src/auth.rs`.

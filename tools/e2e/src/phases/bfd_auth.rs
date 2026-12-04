@@ -3,8 +3,8 @@
 use reqwest::Method;
 
 use super::bfd::{bfd_route, session_is};
-use super::frr::frr_start;
 use super::bgp::no_leak;
+use super::frr::frr_start;
 use crate::consts::*;
 use crate::router::{log, strings, Router, A, B};
 use crate::world::World;

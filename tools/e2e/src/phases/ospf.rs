@@ -20,7 +20,7 @@ const BD: &str = OSPF_BROADCAST_DOMAIN;
 // --- provisioning flags (each mirrors one `provision_*` of the old script) ---
 
 /// An OSPF instance + area + profile, attached to eth0's tag-0 subinterface.
-fn ospf(router_id: &str) -> Vec<String> {
+pub(super) fn ospf(router_id: &str) -> Vec<String> {
     let mut f = ospf_instance_only(router_id);
     f.extend(strings(&["--ospf-interface-profile", OSPF_PROFILE]));
     f
@@ -110,7 +110,7 @@ fn ospf_broadcast_profile(svi: &str, profile: &str) -> Vec<String> {
     ])
 }
 
-fn ospfv3_instance_only(router_id: &str) -> Vec<String> {
+pub(super) fn ospfv3_instance_only(router_id: &str) -> Vec<String> {
     strings(&[
         "--ospfv3-instance",
         OSPFV3_INSTANCE,

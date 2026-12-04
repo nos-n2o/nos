@@ -28,21 +28,24 @@ tools/ci/dev-features.txt base drivers rpl ospf-core multi-bgp pki-suite
 
 # Phase files: every group with a phase in the file (bgp.rs and drivers.rs feed several).
 tools/e2e/src/phases/acl.rs drivers
-tools/e2e/src/phases/bfd.rs multi-vpn
-tools/e2e/src/phases/bfd_auth.rs multi-vpn
+tools/e2e/src/phases/bfd.rs multi-vpn interop
+tools/e2e/src/phases/bfd_auth.rs multi-vpn interop
 tools/e2e/src/phases/bfd_echo.rs multi-vpn
+tools/e2e/src/phases/bfd_frr.rs interop
+tools/e2e/src/phases/frr.rs multi-vpn ospf-area interop
+tools/e2e/src/phases/ospf_frr.rs interop
 tools/e2e/src/phases/bfd_link.rs ospf-v3-dr
 tools/e2e/src/phases/bgp.rs base rpl ospf-core multi-bgp multi-vpn multi-evpn
 tools/e2e/src/phases/bmp.rs multi-bgp
 tools/e2e/src/phases/drivers.rs base drivers multi-evpn
-tools/e2e/src/phases/ospf.rs ospf-core ospf-resilience ospf-area ospf-v3-core ospf-v3-dr
+tools/e2e/src/phases/ospf.rs ospf-core ospf-resilience ospf-area ospf-v3-core ospf-v3-dr interop
 tools/e2e/src/phases/pam.rs base
 tools/e2e/src/phases/pki.rs pki-suite pki-crl
 tools/e2e/src/phases/redistribute.rs multi-bgp
 tools/e2e/src/phases/restconf.rs drivers
 tools/e2e/src/phases/ssh.rs base
 tools/e2e/src/phases/stp_interop.rs drivers
-tools/e2e/src/phases/mod.rs base drivers rpl ospf-core ospf-resilience ospf-area ospf-v3-core ospf-v3-dr multi-bgp multi-vpn multi-evpn pki-suite pki-crl
+tools/e2e/src/phases/mod.rs base drivers rpl ospf-core ospf-resilience ospf-area ospf-v3-core ospf-v3-dr multi-bgp multi-vpn multi-evpn pki-suite pki-crl interop
 # Python helpers: the groups of the phase files that load them.
 tools/e2e/src/phases/borr.py base rpl ospf-core multi-bgp multi-vpn multi-evpn
 tools/e2e/src/phases/evpn_mcast.py multi-evpn

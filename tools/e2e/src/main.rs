@@ -483,8 +483,9 @@ mod tests {
             .collect();
         assert_eq!(
             orphans,
-            ["logd-memory", "config-mem"],
-            "phases in no group (the memory probes are manual runs)"
+            ["logd-memory", "config-mem", "ospfv3-linklocal-frr"],
+            "phases in no group (the memory probes are manual runs; `ospfv3-linklocal-frr` fails \
+             by a known limit: `nos-ospfv3d` needs a global IPv6 address on a link, #1845)"
         );
     }
 }

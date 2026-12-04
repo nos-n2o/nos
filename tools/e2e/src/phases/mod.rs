@@ -4,6 +4,7 @@ mod acl;
 mod bfd;
 mod bfd_auth;
 mod bfd_echo;
+mod bfd_frr;
 mod bfd_link;
 mod bgp;
 mod bmp;
@@ -11,6 +12,7 @@ mod drivers;
 mod frr;
 pub mod order;
 mod ospf;
+mod ospf_frr;
 mod pam;
 mod pki;
 mod redistribute;
@@ -183,6 +185,16 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "ospfv3-flood" => ospf::ospfv3_flood(w).await,
         "ospf-opaque" => ospf::ospf_opaque(w).await,
         "ospf-dr-frr" => ospf::ospf_dr_frr(w).await,
+        "ospf-auth-frr" => ospf_frr::ospf_auth_frr(w).await,
+        "ospf-nssa-frr" => ospf_frr::ospf_nssa_frr(w).await,
+        "ospf-gr-frr" => ospf_frr::ospf_gr_frr(w).await,
+        "ospf-sr-frr" => ospf_frr::ospf_sr_frr(w).await,
+        "ospfv3-frr" => ospf_frr::ospfv3_frr(w).await,
+        "ospfv3-auth-frr" => ospf_frr::ospfv3_auth_frr(w).await,
+        "ospfv3-linklocal-frr" => ospf_frr::ospfv3_linklocal_frr(w).await,
+        "bfd-timers-frr" => bfd_frr::bfd_timers_frr(w).await,
+        "bfd-multihop-frr" => bfd_frr::bfd_multihop_frr(w).await,
+        "bfd-admindown-frr" => bfd_frr::bfd_admindown_frr(w).await,
         "ospfv3" => ospf::ospfv3_phase(w).await,
         "ospfv3-asbr" => ospf::ospfv3_asbr(w).await,
         "ospfv3-abr" => ospf::ospfv3_abr(w).await,
@@ -249,6 +261,7 @@ pub const CI_GROUPS: &[&str] = &[
     "multi-evpn",
     "pki-suite",
     "pki-crl",
+    "interop",
 ];
 
 /// The self-contained groups: each starts its own routers and tears them
@@ -496,6 +509,19 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
         "pki-suite" => &["up", "established", "pki", "aaa", "pki-rotation"],
         // Its own CI job and group, off the fast pki-suite (#677): 30,000 certificates (1 login, the rest renewals, #1754), and a fresh `up` for the default 24 h IPC session cap.
         "pki-crl" => &["up", "established", "pki-crl"],
+        "interop" => &[
+            "up",
+            "established",
+            "ospf-auth-frr",
+            "ospf-nssa-frr",
+            "ospf-gr-frr",
+            "ospf-sr-frr",
+            "ospfv3-frr",
+            "ospfv3-auth-frr",
+            "bfd-timers-frr",
+            "bfd-multihop-frr",
+            "bfd-admindown-frr",
+        ],
         // Not run by CI (minutes of runtime, memory thresholds are the flakiest
         // class): `cargo run -p nos-e2e -- logd-memory-lab` by hand (#756).
         "logd-memory-lab" => &["up", "established", "logd-memory"],
@@ -702,6 +728,16 @@ pub const ALL: &[&str] = &[
     "pki-crl",
     "logd-memory",
     "config-mem",
+    "ospf-auth-frr",
+    "ospf-nssa-frr",
+    "ospf-gr-frr",
+    "ospf-sr-frr",
+    "ospfv3-frr",
+    "ospfv3-auth-frr",
+    "ospfv3-linklocal-frr",
+    "bfd-timers-frr",
+    "bfd-multihop-frr",
+    "bfd-admindown-frr",
 ];
 
 #[cfg(test)]
@@ -806,6 +842,8 @@ mod tests {
             ("bfd_echo.rs", include_str!("bfd_echo.rs")),
             ("bfd_link.rs", include_str!("bfd_link.rs")),
             ("stp_interop.rs", include_str!("stp_interop.rs")),
+            ("ospf_frr.rs", include_str!("ospf_frr.rs")),
+            ("bfd_frr.rs", include_str!("bfd_frr.rs")),
         ];
         let mut missing = Vec::new();
         for (file, src) in FILES {

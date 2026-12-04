@@ -82,3 +82,6 @@ ospf-remote-lfa 160
 pki 110
 pki-rotation 80
 pki-crl 190
+ospf-nssa-frr 140
+ospf-sr-frr 100
+ospfv3-frr 110
