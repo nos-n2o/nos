@@ -6718,6 +6718,11 @@ async fn ospfv3_graceful_restart_run(w: &mut World) -> anyhow::Result<()> {
     // #1813: four redistributed prefixes (one always gets ID 1, which a
     // counter handles); their AS-External Link State IDs must survive a restart.
     let ext_prefix = |i: usize| format!("2001:db8:{:x}::/48", 0x200 + i);
+    // Earlier phases of the group left AS-External originations in the log.
+    let ext_orig = either_form(LSA_TYPE_AS_EXTERNAL_V3, LSA_TYPE_E_AS_EXTERNAL, |t| {
+        format!("ospfv3 lsa originated lsa_type={t} link_state_id=")
+    });
+    let ext_base = a.count_fresh(&ext_orig).await;
     let mut grace = strings(&["--ospfv3-graceful-restart-grace-period", "120"]);
     for i in 0..4 {
         grace.extend(strings(&["--static-route", &ext_prefix(i)]));
@@ -6772,9 +6777,6 @@ async fn ospfv3_graceful_restart_run(w: &mut World) -> anyhow::Result<()> {
         b.count(&full_on_b),
         a.count(&full_on_a),
     );
-    let ext_orig = either_form(LSA_TYPE_AS_EXTERNAL_V3, LSA_TYPE_E_AS_EXTERNAL, |t| {
-        format!("ospfv3 lsa originated lsa_type={t} link_state_id=")
-    });
     let ext_aged = either_form(LSA_TYPE_AS_EXTERNAL_V3, LSA_TYPE_E_AS_EXTERNAL, |t| {
         format!("ospfv3 lsa prematurely aged lsa_type={t} ")
     });
@@ -6786,9 +6788,11 @@ async fn ospfv3_graceful_restart_run(w: &mut World) -> anyhow::Result<()> {
             .map(str::to_string)
             .collect()
     };
-    let ext_before = ext_ids(0);
+    a.wait_new(&ext_orig, ext_base + 3, 60).await?;
+    let ext_before = ext_ids(ext_base);
+    // (A prefix left by an earlier phase may add one more ID; it must be stable too.)
     anyhow::ensure!(
-        ext_before.len() == 4,
+        ext_before.len() >= 4,
         "want 4 AS-External Link State IDs, got {ext_before:?}"
     );
     let (ext_orig0, ext_aged0) = (a.count_fresh(&ext_orig).await, a.count(&ext_aged));
@@ -6824,10 +6828,10 @@ async fn ospfv3_graceful_restart_run(w: &mut World) -> anyhow::Result<()> {
     b.assert_absent(&removed, removed_before).await?;
     // #1813 (RFC 5187 §3.1): the respawn originates the same IDs, flushes none.
     a.wait_new(&ext_orig, ext_orig0 + 3, 60).await?;
+    let ext_after = ext_ids(ext_orig0);
     anyhow::ensure!(
-        ext_ids(ext_orig0) == ext_before,
-        "AS-External Link State IDs changed across the restart: {:?} vs {ext_before:?}",
-        ext_ids(ext_orig0)
+        ext_after == ext_before,
+        "AS-External Link State IDs changed across the restart: {ext_after:?} vs {ext_before:?}"
     );
     a.assert_absent(&ext_aged, ext_aged0).await?;
 
