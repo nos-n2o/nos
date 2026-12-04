@@ -279,8 +279,9 @@ struct Args {
     reset_admin: bool,
 
     /// Socket in a `0700` directory (watchdog uid and root only) serving `--reset-admin`.
-    #[arg(long, default_value = "/run/nos/admin/reset.sock")]
-    admin_socket: PathBuf,
+    /// Default: `admin/reset.sock` next to `--listen-socket`.
+    #[arg(long)]
+    admin_socket: Option<PathBuf>,
 
     /// Directory the watchdog publishes `ca.crt` in — the public trust
     /// anchor every IPC client (including `nos-cli`, from another container
@@ -357,11 +358,20 @@ async fn reset_admin(args: &Args) -> anyhow::Result<()> {
         )
     })?;
     let password = nos_password::read_new_password().context("reading the new password")?;
-    nos_watchdog::admin::send_reset(&ca, &args.admin_socket, password)
+    nos_watchdog::admin::send_reset(&ca, &args.admin_socket(), password)
         .await
         .context("the running nos-watchdogd refused or did not answer")?;
     eprintln!("admin password reset");
     Ok(())
+}
+
+impl Args {
+    fn admin_socket(&self) -> PathBuf {
+        self.admin_socket.clone().unwrap_or_else(|| {
+            let dir = self.listen_socket.parent().unwrap_or(Path::new("."));
+            dir.join("admin/reset.sock")
+        })
+    }
 }
 
 #[tokio::main]
@@ -480,6 +490,7 @@ async fn main() -> anyhow::Result<()> {
     };
     tasks.extend(sup.spawn_all(&args));
 
+    let admin_socket = args.admin_socket();
     let broker_task = broker::start(
         &args.listen_socket,
         registry,
@@ -499,7 +510,7 @@ async fn main() -> anyhow::Result<()> {
     .inspect_err(|e| tracing::error!(error = %e, "failed to start broker IPC server"))
     .context("starting broker IPC server")?;
     let admin_task =
-        nos_watchdog::admin::start(&args.admin_socket, pki.clone(), args.config_socket.clone())
+        nos_watchdog::admin::start(&admin_socket, pki.clone(), args.config_socket.clone())
             .context("starting the admin reset socket")?;
 
     info!(task_count = tasks.len(), "nos-watchdogd supervising tasks");

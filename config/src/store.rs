@@ -2830,6 +2830,7 @@ mod tests {
         commit_password(&store, "t1", "admin", "old").await;
         commit_password(&store, "t2", "bob", "bobpw").await;
         open_current(&store, &["open"]).await;
+        store.apply_op("open", ensure_op("r1")).await.unwrap();
         store
             .apply_op("open", set_asn_op("r1", 65001))
             .await
