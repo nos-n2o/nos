@@ -23,6 +23,10 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - **Security**: post-quantum mutual TLS on every IPC connection and on the REST API (hybrid ML-KEM key exchange, ML-DSA-65 certificates).
 
 - **Password recovery**: `nos-watchdogd --reset-admin` (router running) and `nos-configd --reset-admin` (router stopped) set the `admin` password as root. See [Password recovery](docs/backup-restore.md#password-recovery).
+- **OSPF graceful restart on a LAN**: a restarted DR takes the DR role back and a helper keeps it as DR (RFC 3623 §2.2, §3) (#1795).
+- **OSPF DR/BDR change**: an adjacency the new DR/BDR pair no longer needs drops back to 2-Way (RFC 2328 §10.3) (#1803).
+- **OSPFv3 restart**: Link State IDs of Inter-Area-Prefix, AS-External and NSSA LSAs are derived from the prefix and survive a restart (RFC 5187 §3.1) (#1813).
+- **OSPF Waiting**: BackupSeen needs two-way and the BDR test (RFC 2328 §9.2) (#1802).
 
 ### Changed
 

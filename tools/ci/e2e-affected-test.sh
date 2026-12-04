@@ -8,7 +8,7 @@ a() { printf '%s\n' "$@" | "$here/e2e-affected.sh" -; }
 [ "$(a docs/protocols/bgp.md CHANGELOG.md)" = '[]' ] || fail "docs only runs nothing: $(a docs/protocols/bgp.md)"
 [ "$(a README.md .claude/commands/issue.md)" = '[]' ] || fail "md and .claude run nothing"
 [ "$(a some/new/file.rs)" = '["base"]' ] || fail "an unmapped path runs base"
-[ "$(a ospf/src/lib.rs)" = '["ospf-area","ospf-core","ospf-resilience","ospf-v3-core","ospf-v3-dr"]' ] || fail "ospf: $(a ospf/src/lib.rs)"
+[ "$(a ospf/src/lib.rs)" = '["interop","ospf-area","ospf-core","ospf-resilience","ospf-v3-core","ospf-v3-dr"]' ] || fail "ospf: $(a ospf/src/lib.rs)"
 [ "$(a bfd/src/lib.rs)" = '["drivers","multi-vpn","ospf-v3-dr"]' ] || fail "bfd: $(a bfd/src/lib.rs)"
 [ "$(a lldp/src/a.rs stp/src/b.rs)" = '["drivers"]' ] || fail "lldp+stp"
 [ "$(a tools/ci/coverage-compare.sh)" = '[]' ] || fail "non-e2e CI script runs nothing"

@@ -422,6 +422,29 @@ pub(super) fn hello_options(cfg: &LinkConfig) -> u8 {
     }
 }
 
+/// RFC 3623 §2.2 (3): a restarting router in Waiting whose neighbor's Hello
+/// lists it as DR was DR before the restart. Sets `status.dr` to itself so
+/// the election keeps it DR; the caller then leaves Waiting at once.
+pub(super) fn restarter_claims_dr(
+    cfg: &LinkConfig,
+    local_router_id: Ipv4Addr,
+    status: &StatusHandle,
+    hello: &packet::HelloPacket,
+    waiting: bool,
+    restarting: bool,
+) -> bool {
+    let claims = cfg.network_type == NetworkType::Broadcast
+        && election::restarter_claims_dr(
+            restarting,
+            waiting,
+            hello.designated_router == cfg.local_addr,
+        );
+    if claims {
+        status.send_modify(|s| s.dr = Some(local_router_id));
+    }
+    claims
+}
+
 /// Returns whether this Hello caused a broadcast link to leave `Waiting`
 /// early (RFC 2328's "`BackupSeen`" shortcut — a neighbor already declaring
 /// itself DR means the election result is already knowable).
@@ -552,6 +575,9 @@ pub(super) fn handle_hello(
     {
         warn!(link = %cfg.attach_point, neighbor = %hello.router_id, "ospf neighbor adjacency torn down, back to init");
     }
+    // RFC 3623 §3: a neighbor in grace keeps the DR/BDR it declared before
+    // the restart; its first Hellos after the respawn list none.
+    let helping = in_grace(status, hello.router_id);
     let (dr_id, bdr_id) = {
         let current = status.borrow();
         let resolve = |a| {
@@ -591,8 +617,10 @@ pub(super) fn handle_hello(
         note_lls(cfg, hello.router_id, entry, hello.lls.as_ref());
         entry.set_state(new_state);
         entry.priority = hello.router_priority;
-        entry.declared_dr = dr_id;
-        entry.declared_bdr = bdr_id;
+        if !helping {
+            entry.declared_dr = dr_id;
+            entry.declared_bdr = bdr_id;
+        }
         entry.last_hello_received = Instant::now();
         entry.last_heard = Instant::now();
         entry.address = source;
@@ -604,8 +632,12 @@ pub(super) fn handle_hello(
     match cfg.network_type {
         NetworkType::Broadcast | NetworkType::Hybrid
             if waiting
-                && (hello.designated_router == source
-                    || hello.backup_designated_router == source) =>
+                && election::backup_seen(
+                    saw_self,
+                    hello.designated_router,
+                    hello.backup_designated_router,
+                    source,
+                ) =>
         {
             run_election(cfg, local_router_id, status);
             true
@@ -1288,6 +1320,21 @@ pub(super) fn run_election(cfg: &LinkConfig, local_router_id: Ipv4Addr, status: 
         s.dr = result.dr;
         s.bdr = result.bdr;
         s.interface_state = new_interface_state;
+        // RFC 2328 §10.3 AdjOK?: a neighbor past TwoWay that the new DR/BDR
+        // pair no longer needs goes back to TwoWay. Helped neighbors stay.
+        let (iface, dr, bdr) = (s.interface_state, s.dr, s.bdr);
+        for (id, info) in &mut s.neighbors {
+            if info.state >= NeighborState::ExStart
+                && info.grace_deadline.is_none()
+                && info.oob_deadline.is_none()
+                && !super::should_form_adjacency(iface, *id, dr, bdr)
+            {
+                info!(link = %cfg.attach_point, neighbor = %id, "ospf neighbor adjacency not needed, back to two-way");
+                info.set_state(neighbor::step(info.state, neighbor::Event::AdjacencyNotNeeded));
+                info.adjacency = None;
+                super::flood::clear_replay_state(info);
+            }
+        }
     });
 }
 
