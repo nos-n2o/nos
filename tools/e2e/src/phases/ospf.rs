@@ -6920,7 +6920,14 @@ async fn ospfv3_graceful_restart_run(w: &mut World) -> anyhow::Result<()> {
     a.wait_new(&full_on_a, full_a0, 90).await?;
     quiet_settled(b, &torn, torn0).await?;
     a.assert_absent(&removed_a, removed0).await?;
-    b.provision_flags(&clear).await
+    b.provision_flags(&clear).await?;
+    // Leaves router-a with no redistribute rule and none of #1813's statics.
+    let prefixes: Vec<String> = (0..4).map(ext_prefix).collect();
+    let mut undo = vec!["--clear-redistribute-to-ospfv3"];
+    for p in &prefixes {
+        undo.extend(["--remove-static-route", p]);
+    }
+    a.provision(&undo).await
 }
 
 /// RFC 5340 §4.5.1 (#46): every Link-LSA (legacy 8 or RFC 8362 E-Link
