@@ -3,9 +3,9 @@
 
 use md5::{Digest, Md5};
 
-/// PAP and CHAP are minor version 1 (RFC 8907 §4.1).
+/// PAP and CHAP authentication START: minor version 1 (RFC 8907 §5.4.1).
 pub const VERSION_PAP: u8 = 0xc1;
-/// ASCII authentication is the default minor version, 0.
+/// ASCII authentication, authorization and accounting: minor version 0 (#1825).
 pub const VERSION_ASCII: u8 = 0xc0;
 /// `TAC_PLUS_SINGLE_CONNECT_FLAG` (§4.5): set by the client on the first
 /// packet of a connection, echoed by a server that agrees.
@@ -30,6 +30,11 @@ pub const AUTHEN_FAIL: u8 = 2;
 pub const AUTHEN_GETDATA: u8 = 3;
 pub const AUTHEN_GETUSER: u8 = 4;
 pub const AUTHEN_GETPASS: u8 = 5;
+pub const AUTHEN_RESTART: u8 = 6;
+pub const AUTHEN_ERROR: u8 = 7;
+pub const AUTHEN_FOLLOW: u8 = 0x21;
+pub const AUTHOR_ERROR: u8 = 0x11;
+pub const AUTHOR_FOLLOW: u8 = 0x21;
 pub const AUTHOR_PASS_ADD: u8 = 1;
 pub const AUTHOR_PASS_REPL: u8 = 2;
 pub const AUTHOR_FAIL: u8 = 0x10;

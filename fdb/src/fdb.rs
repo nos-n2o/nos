@@ -1013,18 +1013,28 @@ fn plan_df(
                     })
                     .or_insert((alg, ac_df));
             }
-            let ac_df = origins.values().all(|(_, ac)| *ac);
+            // RFC 8584 §2.2.1 (#1787): one flag. Unless every Type-4 (ours
+            // included) carries the same algorithm and AC-DF, the whole segment
+            // runs the default election: modulo, AC-DF off.
+            let uniform = origins
+                .values()
+                .all(|(alg, ac)| *ac && *alg == Some(p.df_algorithm));
+            let ac_df = uniform;
             let peers: BTreeSet<IpAddr> = origins
                 .keys()
                 .filter(|o| !ac_df || ads.get(&p.esi).is_some_and(|a| a.evi.contains(o)))
                 .copied()
                 .collect();
             let key = df_value(r, received, &p.esi);
-            let algorithm = df::effective(
-                p.df_algorithm,
-                r.vtep,
-                peers.iter().map(|o| (*o, origins[o].0)),
-            );
+            let algorithm = if uniform {
+                df::effective(
+                    p.df_algorithm,
+                    r.vtep,
+                    peers.iter().map(|o| (*o, origins[o].0)),
+                )
+            } else {
+                DfAlgorithm::Modulo
+            };
             let winner = match algorithm {
                 DfAlgorithm::Modulo => df::elect(r.vtep, &peers, key),
                 DfAlgorithm::Hrw => df::elect_hrw(r.vtep, &peers, key, &p.esi),
@@ -4271,6 +4281,30 @@ mod tests {
         // We are on modulo, the peer on HRW: modulo.
         let s = plan_one(Modulo, peer(hrw));
         assert_eq!((s.algorithm, s.df), (Modulo, false));
+    }
+
+    #[test]
+    fn mixed_algorithm_or_capability_falls_back_to_modulo_without_ac_df() {
+        // #1787, RFC 8584 §2.2.1: one flag for the whole segment.
+        use DfAlgorithm::{Hrw, Modulo};
+        let hrw = |ac| Some(df_election_ext(DF_ALG_HRW, ac));
+        let cases = [
+            // HRW everywhere, but one PE lacks AC-DF.
+            vec![hrw(true), hrw(false)],
+            // HRW + AC-DF on two PEs, a legacy PE with no community.
+            vec![hrw(true), None],
+            // HRW + AC-DF on one PE, modulo + AC-DF on the other.
+            vec![hrw(true), Some(df_election_ext(DF_ALG_MODULO, true))],
+        ];
+        for peers in cases {
+            let routes = peers
+                .iter()
+                .zip([LOW_PE, REMOTE])
+                .flat_map(|(c, o)| [es_route_df(ESI, o, *c), evi_ad(ESI, o)])
+                .collect();
+            let s = plan_one(Hrw, routes);
+            assert_eq!((s.algorithm, s.ac_df), (Modulo, false), "{peers:?}");
+        }
     }
 
     #[test]

@@ -36,6 +36,7 @@ Each came from `nos-e2e lacp`:
 - `max-links` (#1548): standby feeds the Mux `selected: false` and counts as in sync for churn; not pushed (`docs/internals/lacp.md`).
 - Fallback (#1575): a push-level injection in `selection_loop`, never in `selection::select`; dwell from `Counters.last_pdu`.
 - Changing rate, system id, system priority, version or algorithm restarts every member link; a port priority change restarts only that member; `lacp-mode`, `min-links` and `max-links` restart nothing (`Port::on_activity`).
+- A member whose kernel link is down (`link_client::gate`) is out of the active set whatever its Receive state (#1821); a failed send is not `last_sent`, a stale partner view clears it (`update_NTT`, #1824).
 
 ## Rules
 

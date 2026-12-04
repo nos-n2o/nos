@@ -32,8 +32,13 @@ tools/e2e/src/phases/bfd.rs multi-vpn interop
 tools/e2e/src/phases/bfd_auth.rs multi-vpn interop
 tools/e2e/src/phases/bfd_echo.rs multi-vpn
 tools/e2e/src/phases/bfd_frr.rs interop
-tools/e2e/src/phases/frr.rs multi-vpn ospf-area interop
+tools/e2e/src/phases/frr.rs multi-vpn ospf-area interop multi-evpn
 tools/e2e/src/phases/ospf_frr.rs interop
+tools/e2e/src/phases/aaa_interop.rs interop
+tools/e2e/src/phases/evpn_frr.rs multi-evpn
+tools/e2e/src/phases/evpn_srl.rs multi-evpn
+tools/e2e/src/phases/l2_interop.rs interop
+tools/e2e/src/phases/thirdparty.rs multi-vpn ospf-area interop multi-evpn
 tools/e2e/src/phases/bfd_link.rs ospf-v3-dr
 tools/e2e/src/phases/bgp.rs base rpl ospf-core multi-bgp multi-vpn multi-evpn
 tools/e2e/src/phases/bmp.rs multi-bgp
@@ -74,18 +79,18 @@ tools/route-stub/ base drivers multi-evpn
 # Kernel drivers and L2: `drivers` plus the shard holding the area's other phases.
 rib/ base drivers rpl ospf-core multi-vpn multi-evpn
 interface/ drivers multi-evpn
-lacp/ drivers multi-evpn
-lldp/ drivers
+lacp/ drivers multi-evpn interop
+lldp/ drivers interop
 stp/ drivers
 acl/ drivers multi-vpn
 tc/ drivers multi-vpn multi-evpn
 radv/ drivers
 radv-socket/ drivers
-l2-socket/ drivers multi-vpn
+l2-socket/ drivers multi-vpn interop
 nexthop/ drivers multi-vpn multi-evpn
 mdb/ drivers multi-evpn
-bfd/ drivers multi-vpn ospf-v3-dr
-bfd-socket/ drivers multi-vpn ospf-v3-dr
+bfd/ drivers multi-vpn ospf-v3-dr interop
+bfd-socket/ drivers multi-vpn ospf-v3-dr interop
 
 # Security, login and process supervision.
 pki/ base pki-suite pki-crl
@@ -93,8 +98,8 @@ watchdog/ base pki-suite
 pam/ base pki-suite
 nss/ base pki-suite
 ssh/ base pki-suite
-radius/ base pki-suite
-tacacs/ base pki-suite
+radius/ base pki-suite interop
+tacacs/ base pki-suite interop
 password/ base pki-suite
 sandbox/ base pki-suite
 

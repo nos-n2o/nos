@@ -35,6 +35,7 @@ vpn 150
 vpn-export 70
 vpn-export-chunked 70
 evpn-esi 130
+evpn-esi-srl 240
 evpn-esi-auto 100
 evpn-dataplane 140
 evpn-v6 120
@@ -86,3 +87,7 @@ ospf-nssa-frr 140
 ospf-gr-dr-frr 220
 ospf-sr-frr 100
 ospfv3-frr 110
+lacp-linux-bond 150
+lldp-lldpd 110
+aaa-freeradius 120
+aaa-tacplus 150
