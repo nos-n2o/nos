@@ -10,7 +10,7 @@ Config is two independent booleans on `Interface` (`lldp_transmit`, `lldp_receiv
 
 Four more knobs, none of which enable LLDP by themselves:
 
-- **Timers** (system-wide, `Config.lldp`, `nos_proto::LldpSettings`): `set lldp tx-interval <secs>` (`msgTxInterval`, 1–3600, default 30) and `set lldp tx-hold <n>` (`msgTxHold`, 1–100, default 4). The advertised TTL is `hold × interval` (default 120s) and `LldpSettings::check` rejects a product over 65535, since the TTL field is 16 bits and the two ranges alone allow 360000. The daemon reads them through `LldpSettings::effective_*`, the same helpers the validator uses.
+- **Timers** (system-wide, `Config.lldp`, `nos_proto::LldpSettings`): `set lldp tx-interval <secs>` (`msgTxInterval`, 1–3600, default 30) and `set lldp tx-hold <n>` (`msgTxHold`, 1–100, default 4). The advertised TTL is `hold × interval + 1` (default 121s, 802.1AB txTTL) and `LldpSettings::check` rejects a product over 65535, since the TTL field is 16 bits and the two ranges alone allow 360000. The daemon reads them through `LldpSettings::effective_*`, the same helpers the validator uses.
 - **Management addresses** (system-wide, `LldpSettings.management_addresses`): `set lldp management-address <ip>` adds one, `delete lldp management-address <ip>` removes one. Up to `MAX_MANAGEMENT_ADDRESSES` (4, in `nos-proto` so the sender's and receiver's caps are the same number) unique IPv4/IPv6 unicast addresses, each in its own TLV on every LLDP-enabled link. Taken as configured, never checked against kernel state at commit. A config saved before the list existed (`management_address: <ip>`) still loads, via a serde alias plus a scalar-or-list deserializer.
 - **System Description** (system-wide, `LldpSettings.system_description`): `set lldp system-description <text>`, 1-255 bytes, no control characters, default `nos` (never a version). Part of `LinkConfig`, so a change restarts the links.
 - **Destination group** (per interface, `Interface.lldp_destination`): `set interface <name> lldp destination nearest-bridge|non-tpmr|customer-bridge` → `01:80:C2:00:00:{0E,03,00}`. Physical interfaces only, like the on/off flags.
@@ -24,7 +24,7 @@ A change to any of these restarts the affected links (`LinkConfig` equality): a 
 ## Explicitly deferred (documented, not silently missing)
 
 - **DCBX and other organizationally-specific TLVs** (received ones are skipped, never stored). LLDP-MED is sent (#1572, `LinkConfig.med`); the schema is in [internals](../docs/internals/lldp.md#lldp-med-configuration).
-- **Port VLAN ID and 802.3 MAC/PHY transmit** — decoded only, see "What is sent" in [internals](../docs/internals/lldp.md).
+- **Port VLAN ID transmit** — decoded only (802.3 MAC/PHY goes out static "unknown" with LLDP-MED), see "What is sent" in [internals](../docs/internals/lldp.md).
 - **Several destination groups per interface** — one group each, chosen in config.
 
 
@@ -34,7 +34,7 @@ A change to any of these restarts the affected links (`LinkConfig` equality): a 
 - Fast start (802.1AB §9.2.5.19-21) and `txCredit` (`TX_CREDIT_MAX` 5, +1/s) bound transmits; only a `New` neighbor restarts a burst, so two systems settle.
 - `handle_rx` logs `neighbor learned`/shutdown `removed` at `info` only while the link's `LogBucket` has a credit (burst 5, +1 per 10s), else `debug`; the table is never affected.
 - Neighbor identity is (chassis id, port id); `NeighborTable` is capped at `MAX_NEIGHBORS_PER_LINK` (32), since input is untrusted.
-- Own frames are dropped twice (source MAC in `socket::payload_of_foreign_frame`, own chassis id in `link::handle_rx`); a down link is retried (`LINK_DOWN_RETRY` 1s), never fatal; never leave an elapsed deadline armed (as in `nos-lacp`).
+- Own frames are dropped twice (`PACKET_OUTGOING` in the socket's BPF, own chassis id in `link::handle_rx`); a down link is retried (`LINK_DOWN_RETRY` 1s), never fatal; never leave an elapsed deadline armed (as in `nos-lacp`).
 - The chassis MAC is derived (FNV-1a of hostname + machine-id, `reconcile::local_system_id`, `ponytail:` collision caveat as in `nos-lacp`).
 - Sockets follow `nos-interfaced`'s `LinkRemoved`/`LinkAdded` (`link_client`, #1431, no polling): `absent` closes the socket and clears neighbors, a new epoch reopens it with a fast-start burst; the task survives. `no-carrier` and `admin-down` flush the neighbor table once per transition (`lldp neighbors flushed … reason=`, 802.1AB portEnabled false, #1519) and keep the socket; frames received meanwhile are dropped (#1879), by the last link table, so after a lost stream a returned link stays deaf until the next snapshot.
 - LLDP-MED TLVs are gated: sent only after a neighbor's MED Capabilities was heard (then a 4-frame fast start), unless the profile has `advertise_always`; never in the shutdown LLDPDU.

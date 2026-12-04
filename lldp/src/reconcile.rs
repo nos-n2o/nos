@@ -408,7 +408,7 @@ mod tests {
         cfg.lldp.management_addresses = vec!["10.0.0.1".parse().unwrap()];
         let before = desired_links(&cfg, [2, 0, 0, 0, 0, 1]);
         assert_eq!(before[0].tx_interval, Duration::from_secs(5));
-        assert_eq!(before[0].ttl_secs, 15);
+        assert_eq!(before[0].ttl_secs, 16);
         assert_eq!(
             before[0].management_addresses,
             ["10.0.0.1".parse::<std::net::IpAddr>().unwrap()]

@@ -86,7 +86,7 @@ mod tests {
                 .apply(&mut cfg)
                 .unwrap();
         }
-        assert_eq!(cfg.lldp.effective_ttl_secs(), 15);
+        assert_eq!(cfg.lldp.effective_ttl_secs(), 16);
         assert_eq!(cfg.lldp.management_addresses, [a, b]);
         LldpOp::RemoveManagementAddress { address: a }
             .apply(&mut cfg)

@@ -322,6 +322,17 @@ fn merge_profiles(list: &[(u64, BfdProfile)]) -> BfdProfile {
     m
 }
 
+/// Warns once per change when clients differ in a field that is not merged.
+fn warn_conflict(e: &Entry, key: &SessionKey, merged: &BfdProfile) {
+    if e.profiles
+        .iter()
+        .any(|(_, p)| conflicts(p, &e.profiles[0].1))
+        && *merged != e.profile
+    {
+        warn!(peer = %key.peer, clients = e.profiles.len(), "bfd profile conflict: timers merged, other fields from the first client");
+    }
+}
+
 /// Whether a field other than the merged ones differs between two profiles.
 fn conflicts(a: &BfdProfile, b: &BfdProfile) -> bool {
     let norm = BfdProfile {
@@ -559,13 +570,7 @@ impl Manager {
                     None => e.profiles.push((c, profile.clone())),
                 }
                 merged = merge_profiles(&e.profiles);
-                if e.profiles
-                    .iter()
-                    .any(|(_, p)| conflicts(p, &e.profiles[0].1))
-                    && merged != e.profile
-                {
-                    warn!(peer = %key.peer, clients = e.profiles.len(), "bfd profile conflict: timers merged, other fields from the first client");
-                }
+                warn_conflict(e, key, &merged);
             }
             self.apply_profile(e, key, merged);
             return e.status.clone();
@@ -1596,17 +1601,17 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn two_clients_merge_and_leaving_restores() {
         let (m, _, _) = mgr(false);
-        let (a, b) = (m.new_client("static"), m.new_client("bgp"));
+        let (c1, c2) = (m.new_client("static"), m.new_client("bgp"));
         let k = key("192.0.2.1");
         let p = |tx| BfdProfile {
             min_tx_interval: tx,
             ..BfdProfile::default()
         };
-        m.register(a, &k, &p(300_000));
-        m.register(b, &k, &p(100_000));
+        m.register(c1, &k, &p(300_000));
+        m.register(c2, &k, &p(100_000));
         let tx = |m: &Manager| m.sessions.lock().unwrap()[&k].profile.min_tx_interval;
         assert_eq!(tx(&m), 100_000);
-        m.deregister(b, &k);
+        m.deregister(c2, &k);
         assert_eq!(tx(&m), 300_000);
     }
 

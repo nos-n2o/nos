@@ -2498,14 +2498,14 @@ pub async fn lldp(w: &mut World) -> anyhow::Result<()> {
     b.provision(&host("router-b", &on)).await?;
 
     log("waiting for both routers' nos-lldpd to learn the other over the real veth");
-    // ttl=120 is the 802.1AB default (tx-interval 30 x tx-hold 4), and the
+    // ttl=121 is the 802.1AB default (tx-interval 30 x tx-hold 4, plus 1), and the
     // System Description defaults to a bare "nos" (no version).
     let dflt = |p: String| {
         p.replace(".* system_name", ".* port_id=eth1 system_name")
             .replace("system_description=.* ttl", "system_description=nos ttl")
     };
-    a.wait_new(&dflt(learned_a(" ttl=120")), base_a, 60).await?;
-    b.wait_new(&dflt(learned_b(" ttl=120")), base_b, 60).await?;
+    a.wait_new(&dflt(learned_a(" ttl=121")), base_a, 60).await?;
+    b.wait_new(&dflt(learned_b(" ttl=121")), base_b, 60).await?;
     // Link start and the new neighbor each open a fast-start burst: all four
     // frames go out within seconds (at 1s spacing), not one per 30s interval.
     a.wait_new(burst_done, burst_a, 15).await?;
@@ -2514,7 +2514,7 @@ pub async fn lldp(w: &mut World) -> anyhow::Result<()> {
     lldp_tagged(w).await?;
 
     // Tunable timers + Management Address TLVs: tx-interval 5 x tx-hold 3 must
-    // show up as the TTL the neighbor learned (15), and each router's own
+    // show up as the TTL the neighbor learned (16), and each router's own
     // address as a management address carrying its eth0's real ifIndex
     // (resolved in the sender's netns; docker keeps the veth's host-side
     // index, so only non-zero is checked). router-b also advertises an
@@ -2522,11 +2522,11 @@ pub async fn lldp(w: &mut World) -> anyhow::Result<()> {
     // one LLDPDU.
     let on_if = |ip: &str| format!("{ip} (ifindex [1-9][0-9]*)");
     let mgmt_a = learned_a(&format!(
-        " ttl=15 management_addresses={},{MGMT_NOWHERE} capabilities=",
+        " ttl=16 management_addresses={},{MGMT_NOWHERE} capabilities=",
         on_if(IP_B.s())
     ));
     let mgmt_b = learned_b(&format!(
-        " ttl=15 management_addresses={} capabilities=",
+        " ttl=16 management_addresses={} capabilities=",
         on_if(IP_A.s())
     ));
     let (base_ma, base_mb) = (a.count(&mgmt_a), b.count(&mgmt_b));
@@ -2562,7 +2562,7 @@ pub async fn lldp(w: &mut World) -> anyhow::Result<()> {
     // Removing one address restarts router-b's link; router-a relearns it
     // with only the other.
     let only_b = learned_a(&format!(
-        " ttl=15 management_addresses={} capabilities=",
+        " ttl=16 management_addresses={} capabilities=",
         on_if(IP_B.s())
     ));
     let base_ob = a.count(&only_b);
@@ -2575,7 +2575,7 @@ pub async fn lldp(w: &mut World) -> anyhow::Result<()> {
 
     // The System Description knob: router-b learns router-a's custom text
     // (the link restarts on the change).
-    let custom = learned_b(" ttl=15").replace("description=.* ttl", "description=e2e-edge ttl");
+    let custom = learned_b(" ttl=16").replace("description=.* ttl", "description=e2e-edge ttl");
     let base_custom = b.count(&custom);
     a.provision(&host(
         "router-a",
@@ -2605,7 +2605,7 @@ pub async fn lldp(w: &mut World) -> anyhow::Result<()> {
     // it again once it resumes.
     let expired = "lldp neighbor removed interface=eth1 .* reason=\"expired\"";
     let (base_exp, ageouts) = (a.count(expired), lldp_eth1_stats(a).await?.ageouts);
-    log("freezing router-b's nos-lldpd: router-a must age it out within its 15s ttl");
+    log("freezing router-b's nos-lldpd: router-a must age it out within its 16s ttl");
     w.dock
         .signal_process("router-b", "nos-lldpd", "-STOP")
         .await?;
@@ -3021,6 +3021,14 @@ async fn lldp_med(w: &World) -> anyhow::Result<()> {
     let base = b.count(&med);
     a.provision(&host(&with("e2e-always", true))).await?;
     b.wait_new(&med, base, 60).await?;
+    // #1840: MED comes with the 802.3 MAC/PHY TLV (static "unknown").
+    let body = b
+        .rest_expect(Method::GET, "/v1/lldp/neighbors", None, 200)
+        .await?;
+    anyhow::ensure!(
+        body.contains("\"mac_phy\":{") || body.contains("\"mac_phy\": {"),
+        "no mac_phy from router-a with MED: {body}"
+    );
 
     log("lldp-med: detaching the profile, router-b relearns without MED");
     let base = b.count(&none);
@@ -3813,6 +3821,15 @@ pub async fn stp_protections(w: &mut World) -> anyhow::Result<()> {
         !p.err_disabled && !p.bpdu_guard && p.role == StpRole::Root
     })
     .await?;
+
+    // #1840: an `edge-port auto` port is guarded too, not only an operEdge one.
+    log("bpdu guard on an auto edge port trips on router-b's BPDU");
+    let down = a.count(DISABLED);
+    stp_prot_provision(a, "32768", &["edge-port=\"Auto\"", "bpdu-guard=true"]).await?;
+    a.wait_new(DISABLED, down, 40).await?;
+    let up = a.count(RECOVERED);
+    stp_prot_provision(a, "32768", &["bpdu-guard=false"]).await?;
+    a.wait_new(RECOVERED, up, 10).await?;
 
     for r in [a, b] {
         r.provision(&[

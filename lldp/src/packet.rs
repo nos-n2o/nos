@@ -431,6 +431,14 @@ pub struct TlvCounts {
     pub unrecognized: u64,
 }
 
+fn keep_first<T>(slot: &mut Option<T>, v: T, counts: &mut TlvCounts) {
+    if slot.is_none() {
+        *slot = Some(v);
+    } else {
+        counts.discarded += 1;
+    }
+}
+
 /// Decodes an LLDPDU. The first three TLVs must be Chassis ID, Port ID and TTL
 /// in that order; unknown optional TLVs are skipped; anything after the End TLV
 /// (Ethernet padding) is ignored.
@@ -488,10 +496,11 @@ pub fn decode_counted(mut data: &[u8]) -> Result<(Lldpdu, TlvCounts), DecodeErro
                 continue;
             }
             (TLV_TTL, true, true, false) => {
-                let bytes: [u8; 2] = value
-                    .try_into()
-                    .map_err(|_| DecodeError::Malformed("ttl"))?;
-                ttl = Some(u16::from_be_bytes(bytes));
+                // 802.1AB: the first 2 octets; extra ones are ignored (#1840).
+                let [a, b, ..] = *value else {
+                    return Err(DecodeError::Malformed("ttl"));
+                };
+                ttl = Some(u16::from_be_bytes([a, b]));
                 continue;
             }
             (TLV_CHASSIS_ID | TLV_PORT_ID | TLV_TTL, ..) if ttl.is_some() => {
@@ -503,20 +512,29 @@ pub fn decode_counted(mut data: &[u8]) -> Result<(Lldpdu, TlvCounts), DecodeErro
         }
 
         match tlv_type {
-            TLV_PORT_DESCRIPTION => pdu.port_description = Some(lossy(value)),
-            TLV_SYSTEM_NAME => pdu.system_name = Some(lossy(value)),
-            TLV_SYSTEM_DESCRIPTION => pdu.system_description = Some(lossy(value)),
+            // A repeated optional TLV: the first is kept, the repeat counted (#1840).
+            TLV_PORT_DESCRIPTION => {
+                keep_first(&mut pdu.port_description, lossy(value), &mut counts);
+            }
+            TLV_SYSTEM_NAME => keep_first(&mut pdu.system_name, lossy(value), &mut counts),
+            TLV_SYSTEM_DESCRIPTION => {
+                keep_first(&mut pdu.system_description, lossy(value), &mut counts);
+            }
             TLV_SYSTEM_CAPABILITIES => {
-                // Matches lldpd (lldp.c, LLDP_TLV_SYSTEM_CAP): shorter than 4
-                // bytes rejects the LLDPDU, extra bytes are ignored, and a
-                // repeat silently overwrites (last wins).
-                let [a, b, c, d, ..] = *value else {
-                    return Err(DecodeError::Malformed("system capabilities"));
-                };
-                pdu.capabilities = Some(Capabilities {
-                    supported: u16::from_be_bytes([a, b]),
-                    enabled: u16::from_be_bytes([c, d]),
-                });
+                // Shorter than 4 octets: skipped and counted, the LLDPDU stays
+                // valid (#692); extra octets are ignored.
+                if let [a, b, c, d, ..] = *value {
+                    keep_first(
+                        &mut pdu.capabilities,
+                        Capabilities {
+                            supported: u16::from_be_bytes([a, b]),
+                            enabled: u16::from_be_bytes([c, d]),
+                        },
+                        &mut counts,
+                    );
+                } else {
+                    counts.discarded += 1;
+                }
             }
             // Optional and untrusted: a malformed or non-IP one is skipped
             // rather than rejecting the whole LLDPDU (and its neighbor).
@@ -944,9 +962,10 @@ mod tests {
             push_tlv(&mut bytes, TLV_END, &[]);
             decode_counted(&bytes)
         };
-        // Shorter than 4 bytes: the LLDPDU is rejected.
+        // Shorter than 4 bytes: the TLV is skipped and counted, the LLDPDU stays valid (#692).
         for bad in [&[][..], &[0; 3]] {
-            assert!(matches!(with(&[bad]), Err(DecodeError::Malformed(_))));
+            let (got, counts) = with(&[bad]).unwrap();
+            assert_eq!((got.capabilities, counts.discarded), (None, 1));
         }
         // Longer: the first 4 bytes are used, the rest ignored.
         let (got, counts) = with(&[&[0, 1, 0, 2, 9, 9]]).unwrap();
@@ -958,15 +977,45 @@ mod tests {
             })
         );
         assert_eq!(counts.discarded, 0);
-        // Repeat: last wins.
-        let (got, _) = with(&[&[0, 1, 0, 1], &[0, 3, 0, 4]]).unwrap();
+        // Repeat: the first is kept, the repeat is counted.
+        let (got, counts) = with(&[&[0, 1, 0, 1], &[0, 3, 0, 4]]).unwrap();
         assert_eq!(
             got.capabilities,
             Some(Capabilities {
-                supported: 3,
-                enabled: 4
+                supported: 1,
+                enabled: 1
             })
         );
+        assert_eq!(counts.discarded, 1);
+    }
+
+    #[test]
+    fn a_repeated_text_tlv_keeps_the_first() {
+        for ty in [
+            TLV_PORT_DESCRIPTION,
+            TLV_SYSTEM_NAME,
+            TLV_SYSTEM_DESCRIPTION,
+        ] {
+            let mut bytes = encode(&Lldpdu {
+                port_description: None,
+                system_name: None,
+                system_description: None,
+                capabilities: None,
+                ..sample()
+            });
+            bytes.truncate(bytes.len() - 2);
+            push_tlv(&mut bytes, ty, b"first");
+            push_tlv(&mut bytes, ty, b"second");
+            push_tlv(&mut bytes, TLV_END, &[]);
+            let (pdu, counts) = decode_counted(&bytes).unwrap();
+            let got = match ty {
+                TLV_PORT_DESCRIPTION => pdu.port_description,
+                TLV_SYSTEM_NAME => pdu.system_name,
+                _ => pdu.system_description,
+            };
+            assert_eq!(got.as_deref(), Some("first"), "type {ty}");
+            assert_eq!(counts.discarded, 1);
+        }
     }
 
     #[test]
@@ -1007,6 +1056,13 @@ mod tests {
         push_id(&mut bytes, TLV_PORT_ID, &sample().port_id);
         push_tlv(&mut bytes, TLV_TTL, &[1]); // 1 byte, not 2
         assert_eq!(decode(&bytes), Err(DecodeError::Malformed("ttl")));
+        // Longer than 2: the first 2 octets are the TTL (#1840).
+        let mut bytes = Vec::new();
+        push_id(&mut bytes, TLV_CHASSIS_ID, &sample().chassis_id);
+        push_id(&mut bytes, TLV_PORT_ID, &sample().port_id);
+        push_tlv(&mut bytes, TLV_TTL, &[0, 9, 7, 7]);
+        push_tlv(&mut bytes, TLV_END, &[]);
+        assert_eq!(decode(&bytes).unwrap().ttl, 9);
 
         let mut bytes = Vec::new();
         push_tlv(&mut bytes, TLV_CHASSIS_ID, &[CHASSIS_SUBTYPE_MAC]); // subtype, no value

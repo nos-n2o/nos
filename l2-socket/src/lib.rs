@@ -495,11 +495,11 @@ fn drop_outgoing(body: Vec<libc::sock_filter>) -> Vec<libc::sock_filter> {
 fn drop_tagged(body: Vec<libc::sock_filter>) -> Vec<libc::sock_filter> {
     let n = u8::try_from(body.len()).expect("a short program");
     let mut p = vec![
-        ins(0x20, 0, 0, VLAN_TAG_PRESENT), // ld  vlan_tag_present
-        ins(0x15, 0, n + 3, 0),            // jeq 0, else the drop below
-        ins(0x20, 0, 0, PKTTYPE),          // ld  pkt_type
+        ins(0x20, 0, 0, VLAN_TAG_PRESENT),     // ld  vlan_tag_present
+        ins(0x15, 0, n + 3, 0),                // jeq 0, else the drop below
+        ins(0x20, 0, 0, PKTTYPE),              // ld  pkt_type
         ins(0x15, n + 1, 0, PACKET_OTHERHOST), // jeq OTHERHOST: drop
-        ins(0x15, n, 0, PACKET_OUTGOING),  // jeq OUTGOING: drop
+        ins(0x15, n, 0, PACKET_OUTGOING),      // jeq OUTGOING: drop
     ];
     p.extend(body);
     p.push(ins(0x06, 0, 0, 0)); // drop
@@ -631,8 +631,7 @@ fn payload_of_foreign_frame(
     group: [u8; 6],
     own_unicast: bool,
 ) -> Option<&[u8]> {
-    if frame.len() < ETH_HEADER_LEN
-        || (frame[..6] != group && !(own_unicast && frame[..6] == own))
+    if frame.len() < ETH_HEADER_LEN || (frame[..6] != group && !(own_unicast && frame[..6] == own))
     {
         return None;
     }

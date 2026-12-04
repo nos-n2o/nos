@@ -24,6 +24,13 @@ pub(super) async fn tc(dock: &crate::docker::Dock, args: &[&str]) -> anyhow::Res
     dock.in_netns(NETNS_HELPER_IMAGE, "router-a", &cmd).await
 }
 
+/// `tc <args>` in `router`'s network namespace.
+async fn tc_in(dock: &crate::docker::Dock, router: &str, args: &[&str]) -> anyhow::Result<String> {
+    let mut cmd = vec!["tc"];
+    cmd.extend_from_slice(args);
+    dock.in_netns(NETNS_HELPER_IMAGE, router, &cmd).await
+}
+
 /// Polls the BGP summary on `r` until `peer`'s `bfd_state` is `state` (#1442).
 async fn wait_peer_bfd(
     r: &crate::router::Router,
@@ -315,6 +322,18 @@ pub async fn bfd(w: &mut World) -> anyhow::Result<()> {
     a.wait_new("bfd receive socket recreated table=", n_rx, 30)
         .await?;
     a.wait_new(&up_a, n_up_a, 30).await?;
+    // RFC 5881 §4 (#1839): the rebuilt socket keeps the session's source port.
+    let sport = |what: &str| -> anyhow::Result<String> {
+        let pat = format!("bfd transmit socket {what} peer={IP_B} .*dport=3784 sport=");
+        let line = a.tail(&pat, 1).pop();
+        line.and_then(|l| l.rsplit("sport=").next().map(|s| s.trim().to_string()))
+            .ok_or_else(|| anyhow::anyhow!("no `{pat}` line"))
+    };
+    let (before, after) = (sport("opened")?, sport("recreated")?);
+    anyhow::ensure!(
+        before == after,
+        "source port changed across the rebuild: {before} -> {after}"
+    );
 
     log("interop: FRR bfdd reaches Up with router-a");
     let conf = format!(
@@ -936,8 +955,32 @@ pub async fn bfd_unsolicited(w: &mut World) -> anyhow::Result<()> {
     session_is(a, IP_G.s(), "Up", None, 5).await?;
     w.dock.container_remove("router-f").await;
 
-    log("UDP 3784 dropped on router-a: Down, then aged out after the aging time");
+    // RFC 9468 §2 (#1839): router-b stops hearing router-a and signals Down;
+    // the passive router-a goes Down on the signal (not on its detection time)
+    // and re-learns the peer from its next packet, so the session returns.
+    log("UDP 3784 dropped on router-b: router-a is told Down, then recovers");
     w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
+    let sig = format!("bfd session down peer={IP_B} diag=neighbor-signaled-session-down");
+    let (n_sig, n_up_a) = (a.count(&sig), a.count(&up_a(IP_B.s())));
+    let in_b = |args: &'static [&'static str]| tc_in(&w.dock, "router-b", args);
+    in_b(&["qdisc", "add", "dev", "eth0", "clsact"]).await?;
+    let dropped_b = in_b(&[
+        "filter", "add", "dev", "eth0", "ingress", "protocol", "ip", "u32", "match", "ip",
+        "protocol", "17", "0xff", "match", "ip", "dport", "3784", "0xffff", "action", "drop",
+    ])
+    .await;
+    let signalled = async {
+        dropped_b?;
+        a.wait_new(&sig, n_sig, 30).await
+    }
+    .await;
+    let lifted_b = in_b(&["qdisc", "del", "dev", "eth0", "clsact"]).await;
+    signalled?;
+    lifted_b?;
+    a.wait_new(&up_a(IP_B.s()), n_up_a, 30).await?;
+    session_is(a, IP_B.s(), "Up", None, 30).await?;
+
+    log("UDP 3784 dropped on router-a: Down, then aged out after the aging time");
     let aged = format!("bfd unsolicited session aged out peer={IP_B}");
     let (n_aged, n_created) = (a.count(&aged), a.count(&created(IP_B.s())));
     let n_up_b0 = b.count(&up_b);

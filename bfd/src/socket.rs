@@ -333,6 +333,12 @@ impl UdpTx {
     fn new(device: &str, vrf: &str, key: &SessionKey, dport: u16) -> io::Result<Self> {
         let have = (ifindex(device), ifindex(vrf));
         let sock = Arc::new(tx_socket(device, vrf, key, dport, None)?);
+        let sport = sock
+            .local_addr()
+            .ok()
+            .and_then(|a| a.as_socket())
+            .map_or(0, |a| a.port());
+        info!(peer = %key.peer, table = %key.table, dport, sport, "bfd transmit socket opened");
         Ok(UdpTx {
             device: device.to_string(),
             vrf: vrf.to_string(),
@@ -387,7 +393,7 @@ impl UdpTx {
                 st.have = now;
                 st.epoch = st.epoch.wrapping_add(1);
                 st.err = false;
-                info!(peer = %self.key.peer, table = %self.key.table, sport, "bfd transmit socket recreated");
+                info!(peer = %self.key.peer, table = %self.key.table, dport = self.dport, sport, "bfd transmit socket recreated");
             }
             Err(e) => {
                 debug!(peer = %self.key.peer, error = %e, "bfd transmit socket not recreated");

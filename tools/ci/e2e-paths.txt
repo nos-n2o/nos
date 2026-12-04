@@ -78,7 +78,7 @@ acl/ drivers multi-vpn
 tc/ drivers multi-vpn multi-evpn
 radv/ drivers
 radv-socket/ drivers
-l2-socket/ drivers
+l2-socket/ drivers multi-vpn
 nexthop/ drivers multi-vpn multi-evpn
 mdb/ drivers multi-evpn
 bfd/ drivers multi-vpn ospf-v3-dr

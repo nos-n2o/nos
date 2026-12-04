@@ -4,7 +4,7 @@
 //! The transmit interval and advertised TTL come from `LinkConfig`
 //! (`lldp tx-interval`/`tx-hold`, defaulting to the 802.1AB 30s × 4 = 120s).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::net::IpAddr;
 use std::path::Path;
@@ -118,6 +118,15 @@ impl MedAdvert {
         org.med_policies.clone_from(&self.policies);
         org.med_locations.clone_from(&self.locations);
         org.med_power = self.poe;
+        // TIA-1057 requires the 802.3 MAC/PHY TLV with MED. Static "unknown":
+        // autoneg not supported, advertised bit 15, MAU type 0 (#1840).
+        // ponytail: not read from the NIC (ethtool); add when real speed matters.
+        org.mac_phy = Some(crate::packet::MacPhy {
+            autoneg_supported: false,
+            autoneg_enabled: false,
+            advertised: 0x8000,
+            mau_type: 0,
+        });
     }
 }
 
@@ -241,6 +250,20 @@ pub fn local_pdu(
             .collect(),
         org,
     }
+}
+
+/// 802.1AB reinitDelay: after a shutdown LLDPDU the next transmit on that
+/// interface waits this long (#1840). A constant, no config knob.
+const REINIT_DELAY: Duration = Duration::from_secs(2);
+
+/// When each interface last sent a shutdown LLDPDU: a restarted link task
+/// (config change, transmit off/on) has no memory of its predecessor.
+static LAST_SHUTDOWN: std::sync::Mutex<BTreeMap<String, Instant>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// The first transmit time of a link that starts at `now`.
+fn first_tx(last_shutdown: Option<Instant>, now: Instant) -> Instant {
+    last_shutdown.map_or(now, |t| (t + REINIT_DELAY).max(now))
 }
 
 /// A shutdown LLDPDU (802.1AB): identity only, TTL 0, telling
@@ -588,7 +611,8 @@ pub async fn run(
 
     // A (re)started link is 802.1AB's "somethingChangedLocal": it opens with
     // a fast-start burst, the first frame right away.
-    let mut next_tx = Instant::now();
+    let last_shutdown = LAST_SHUTDOWN.lock().unwrap().get(&cfg.interface).copied();
+    let mut next_tx = first_tx(last_shutdown, Instant::now());
     let mut tx_fast = TX_FAST_INIT;
     let (mut tx_credit, mut last_refill) = (TX_CREDIT_MAX, Instant::now());
     let mut log_bucket = LogBucket::new(Instant::now());
@@ -677,6 +701,10 @@ pub async fn run(
 
     if let (true, Some(socket)) = (cfg.transmit, &socket) {
         send(socket, &cfg.interface, &ports, &shutdown_pdu(&cfg));
+        LAST_SHUTDOWN
+            .lock()
+            .unwrap()
+            .insert(cfg.interface.clone(), Instant::now());
     }
     if let Some(port) = ports.lock().unwrap().get_mut(&cfg.interface) {
         port.neighbors = NeighborTable::default();
@@ -1232,6 +1260,30 @@ mod tests {
         assert_eq!(wire_org(&c, false).med_caps.unwrap().caps, 0b11);
         c.med.as_mut().unwrap().policies.clear();
         assert_eq!(wire_org(&c, false).med_caps.unwrap().caps, 0b1);
+    }
+
+    #[test]
+    fn a_link_restarted_after_a_shutdown_waits_the_reinit_delay() {
+        let t = Instant::now();
+        assert_eq!(first_tx(None, t), t);
+        assert_eq!(first_tx(Some(t), t), t + REINIT_DELAY);
+        let late = t + Duration::from_secs(5);
+        assert_eq!(first_tx(Some(t), late), late, "already past it");
+    }
+
+    #[test]
+    fn med_adds_a_static_mac_phy_tlv() {
+        let c = med_cfg(true);
+        let pdu = packet::decode(&packet::encode(&local_pdu(&c, |_| None, None, false))).unwrap();
+        let m = pdu.org.mac_phy.expect("mac/phy with MED");
+        assert_eq!(
+            (m.autoneg_supported, m.advertised, m.mau_type),
+            (false, 0x8000, 0)
+        );
+        assert!(local_pdu(&cfg(1), |_| None, None, false)
+            .org
+            .mac_phy
+            .is_none());
     }
 
     #[test]
