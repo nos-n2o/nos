@@ -136,6 +136,23 @@ pub async fn upgrade_password_hash(
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "nos-configd did not answer"))?
 }
 
+/// Asks `nos-configd` to set `user`'s password hash (see `Request::ResetUserPassword`).
+pub async fn reset_user_password(
+    identity: &Identity,
+    socket_path: &Path,
+    user: &str,
+    hash: String,
+) -> io::Result<()> {
+    let req = Request::ResetUserPassword {
+        user: user.to_string(),
+        hash,
+    };
+    match call(identity, socket_path, req).await? {
+        Event::Committed { .. } => Ok(()),
+        other => Err(io::Error::other(format!("{other:?}"))),
+    }
+}
+
 /// One request to `nos-configd` and its single reply.
 async fn call(identity: &Identity, socket_path: &Path, req: Request) -> io::Result<Event> {
     let call = async {

@@ -1,4 +1,5 @@
 pub mod accounting;
+pub mod admin;
 pub mod broker;
 pub mod heartbeat;
 pub mod instances;
