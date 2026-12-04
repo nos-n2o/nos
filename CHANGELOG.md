@@ -34,6 +34,10 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - **Spanning tree**: a BPDU carrying the bridge's own Bridge ID and one of its own Port IDs is dropped, so a looped transmit no longer makes a port `Backup`.
 - **LACP, STP, LLDP, BFD**: low-severity conformance fixes. LACP reads any LACPDU version of 1 or more as v1; BPDU guard also covers `edge-port auto`; an RST BPDU of version 0 or 1 is accepted; the LLDP TTL is `tx-interval × tx-hold + 1`, a repeated optional TLV keeps the first, LLDP-MED adds the 802.3 MAC/PHY TLV, and a restarted link waits 2 s after its shutdown frame; BFD keeps its source port, a passive session stops on the peer's Down, unsolicited BFD accepts IPv6 link-local peers on the right interface, and two clients with different profiles get the most aggressive timers. The raw sockets of LACP, LLDP, STP and BFD no longer filter by source MAC but drop their own transmitted frames in the kernel (#1840, #1839).
 - **OSPF**: a stopped `nos-ospfd` now floods its MaxAge flush a second time, so a neighbour that dropped the first copy (MinLSArrival) no longer keeps the LSAs for up to an hour.
+- **TACACS+**: authorization and accounting use minor version 0 (RFC 8907 section 5.4.1); an authorization reply with a mandatory attribute NOS does not implement refuses the login (`name*value` is ignored); FOLLOW, RESTART and ERROR answers are a refused login, not an unreachable server, so the local user no longer takes over.
+- **RADIUS**: a retransmission is byte-identical to the first request (RFC 2865 section 3), so a server's duplicate cache and one-time-password backends work.
+- **LACP**: a member without carrier leaves the active set at once, not after the LACP timeout (up to 90 s at the slow rate); a LACPDU that failed to send is sent again, and a partner with a stale view of us is told again (802.1AX `update_NTT`).
+- **EVPN**: when the Type-4 routes of a segment differ in DF algorithm or AC-DF capability, every PE runs the default election (modulo, no AC-DF), RFC 8584 section 2.2.1; before, the two choices were made apart.
 
 ### Security
 

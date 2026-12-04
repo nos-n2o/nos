@@ -677,3 +677,8 @@ MAC mobility / duplicate-MAC selection is resolved in `nos-bgpd`, not here — s
 
 - First commands for a EVPN/VXLAN problem, and how to read the daemon's log: [Operations runbook](../operations.md#symptoms-and-first-commands).
 - A daemon that restarts in a loop: [Operations runbook](../operations.md#a-daemon-restarts-in-a-loop).
+
+### Interoperability
+
+- FRR 10.x elects the DF by preference only (`es-df-pref`, algorithm 2); it has no RFC 7432 modulo and no RFC 8584 HRW. NOS reads FRR's algorithm as none, so the segment runs modulo without AC-DF (RFC 8584 section 2.2.1), and FRR goes non-DF against a PE that is not preference-based: on a mixed NOS/FRR segment the two can disagree about the DF.
+- Nokia SR Linux runs the default modulo election over the EVI value; with EVI equal to the VNI both carve on the same number and agree.
