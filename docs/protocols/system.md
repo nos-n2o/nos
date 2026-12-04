@@ -254,11 +254,13 @@ If one of the router's services stops unexpectedly, it is restarted after 1 seco
 
 ### Security warning
 
-The router container is not a security boundary against its own root user. This is open: [issue #1872](https://github.com/nos-n2o/nos/issues/1872).
+The router container is not a security boundary against its own root user.
 
-- With `systempaths=unconfined` and `apparmor=unconfined`, root in the container can probably write host-wide files such as `/proc/sys/kernel/core_pattern` and `/proc/sysrq-trigger`, and so take over the host. This follows from the kernel permission model; it has not been tested.
+- `docker-compose.yml` uses `systempaths=unconfined` and `apparmor=unconfined`. With them, root in the container can probably write host-wide files such as `/proc/sys/kernel/core_pattern` and `/proc/sysrq-trigger`, and so take over the host. This follows from the kernel permission model; the compose form is not tested for it.
+- A narrower form is tested ([issue #1872](https://github.com/nos-n2o/nos/issues/1872)): do not use `systempaths=unconfined`. Keep Docker's default masked paths, and make read-only `/proc/bus`, `/proc/fs`, `/proc/irq`, `/proc/sysrq-trigger` and every `/proc/sys/*` entry except `net` (`abi`, `debug`, `dev`, `fs`, `kernel`, `user`, `vm`). The e2e router containers use it: root can write `/proc/sys/net`, and opening `kernel/core_pattern`, `kernel/modprobe`, `vm/drop_caches` or `/proc/sysrq-trigger` for writing fails with `Read-only file system`. Do not list `/proc/sys` itself: the read-only bind is recursive and would lock `net` too.
+- Residual in the narrow form: a few files under `/proc/sys/net` are global to the host (for example `tcp_mem`). Root can change them; this only moves resource limits.
+- The narrow form was tested without AppArmor only. `apparmor=unconfined` stays in both forms, because Docker's default profile denies the `/proc/sys/net` writes.
 - `nos-sshd` runs as root.
-- Writes under `/proc/sys/net` stay in the container's own network namespace. Other global files do not.
 - `apparmor=unconfined` removes every rule of Docker's default AppArmor profile, not only the `/proc/sys` one. The seccomp profile, the capability set and the read-only root filesystem stay.
 - Run the router only on a host you are ready to trust it with.
 

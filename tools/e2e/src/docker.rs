@@ -35,6 +35,38 @@ fn image_from(v: Option<String>) -> String {
         .unwrap_or_else(|| "nos:local".to_string())
 }
 
+/// Docker's default masked paths (`systempaths` unset).
+const DEFAULT_MASKED_PATHS: [&str; 12] = [
+    "/proc/asound",
+    "/proc/acpi",
+    "/proc/interrupts",
+    "/proc/kcore",
+    "/proc/keys",
+    "/proc/latency_stats",
+    "/proc/timer_list",
+    "/proc/timer_stats",
+    "/proc/sched_debug",
+    "/proc/scsi",
+    "/sys/firmware",
+    "/sys/devices/virtual/powercap",
+];
+
+/// Docker's default read-only paths, with `/proc/sys` replaced by every
+/// entry except `net` (#1872).
+const READONLY_PATHS: [&str; 11] = [
+    "/proc/bus",
+    "/proc/fs",
+    "/proc/irq",
+    "/proc/sysrq-trigger",
+    "/proc/sys/abi",
+    "/proc/sys/debug",
+    "/proc/sys/dev",
+    "/proc/sys/fs",
+    "/proc/sys/kernel",
+    "/proc/sys/user",
+    "/proc/sys/vm",
+];
+
 /// Daemons default to `trace`, which includes `mio`/`hyper`/rtnetlink packet
 /// dumps. Over REST that is self-amplifying — serving the log stream makes
 /// `nos-restd` log poller activity, which is forwarded and streamed again — and
@@ -380,11 +412,14 @@ impl Dock {
                     ("/run/nos-users".to_string(), String::new()),
                     ("/run/nos-sshd".to_string(), String::new()),
                 ])),
-                // Mirrors docker-compose.yml: /proc/sys/net writable for the daemons (#1536, #1869).
-                // `--security-opt systempaths=unconfined` is the CLI spelling of two empty path lists;
-                // Docker's default AppArmor profile denies the writes too (no AppArmor: ignored).
-                masked_paths: Some(Vec::new()),
-                readonly_paths: Some(Vec::new()),
+                // /proc/sys/net writable for the daemons (#1536, #1869), the rest of
+                // /proc/sys read-only (#1872). Not `systempaths=unconfined` (two empty
+                // lists, the compose spelling): Docker's default lists, except that
+                // `/proc/sys` is split per entry, because the read-only bind is
+                // recursive and one `/proc/sys` entry would lock `net` too.
+                // Residual: init-namespace-global files under /proc/sys/net (`tcp_mem`).
+                masked_paths: Some(DEFAULT_MASKED_PATHS.map(String::from).to_vec()),
+                readonly_paths: Some(READONLY_PATHS.map(String::from).to_vec()),
                 security_opt: Some(vec!["apparmor=unconfined".to_string()]),
                 network_mode: Some(network.to_string()),
                 ..Default::default()

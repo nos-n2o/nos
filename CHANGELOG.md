@@ -30,12 +30,14 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 
 ### Fixed
 
+- **OSPFv3**: a link with only a link-local IPv6 address now forms adjacencies (no prefix is advertised for it); before, the link never started.
 - **Spanning tree**: a BPDU carrying the bridge's own Bridge ID and one of its own Port IDs is dropped, so a looped transmit no longer makes a port `Backup`.
 - **LACP, STP, LLDP, BFD**: low-severity conformance fixes. LACP reads any LACPDU version of 1 or more as v1; BPDU guard also covers `edge-port auto`; an RST BPDU of version 0 or 1 is accepted; the LLDP TTL is `tx-interval × tx-hold + 1`, a repeated optional TLV keeps the first, LLDP-MED adds the 802.3 MAC/PHY TLV, and a restarted link waits 2 s after its shutdown frame; BFD keeps its source port, a passive session stops on the peer's Down, unsolicited BFD accepts IPv6 link-local peers on the right interface, and two clients with different profiles get the most aggressive timers. The raw sockets of LACP, LLDP, STP and BFD no longer filter by source MAC but drop their own transmitted frames in the kernel (#1840, #1839).
 - **OSPF**: a stopped `nos-ospfd` now floods its MaxAge flush a second time, so a neighbour that dropped the first copy (MinLSArrival) no longer keeps the LSAs for up to an hour.
 
 ### Security
 
+- The container security text (#1872) now says what is tested: with `docker run`, `/proc/sys` can stay read-only except `net`. `docker-compose.yml` still uses `systempaths=unconfined`. See the [security warning](docs/protocols/system.md#security-warning).
 - REST login sessions are now limited like IPC certificates (1024 per user, 100,000 in total): one user can no longer grow the watchdog's memory by renewing in a loop. The 1025th session is refused with HTTP 503 `certificate limit reached`.
 - No advisory yet. Report vulnerabilities as described in [`SECURITY.md`](SECURITY.md).
 

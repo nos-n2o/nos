@@ -40,7 +40,7 @@ Prefix options (RFC 5340 A.4.1.1):
 - the P and DN bits are never set.
 - a bad LSA inside a Link State Update (wrong checksum or unparseable body) is discarded alone: the other LSAs of the packet are processed and acked, the sender retransmits only the bad one, and the daemon logs `lsu: discarded LSAs that failed to decode` (rate limited); an LSA header whose length cannot be framed still drops the whole packet.
 
-A link needs an IPv6 address to be advertised. Neighbours talk over IPv6 link-local addresses, which the kernel creates for every interface, so the next hops of OSPFv3 routes are link-local addresses.
+A link with no global IPv6 address still runs: the Hellos and the adjacency use the link-local address, and no prefix is advertised for it (an `ipv4-unicast` instance still needs an IPv4 address). Neighbours talk over IPv6 link-local addresses, which the kernel creates for every interface, so the next hops of OSPFv3 routes are link-local addresses.
 
 Routes are recomputed right away on every LSDB change and pushed to the routing table, with the same timing notes as OSPFv2 (see "Shortest paths and costs" in `ospf.md`). A link's cost is its profile `cost` when set, else derived from the link speed like OSPFv2 (`reference-bandwidth`, default 10 Gbit/s).
 
@@ -419,7 +419,7 @@ on router-c (`9.9.9.10` is router-b's router ID), and the mirror image on router
 Neighbour discovery, DR/BDR election, timers, costs, network types, the MTU override and database exchange, LSA ageing and withdrawal, and loop-free alternates behave as in [OSPF](ospf.md#features-and-behaviour). The differences:
 
 - The Interface MTU check (RFC 5340 A.3.3) and `mtu-ignore` work as in OSPF; the log line is `ospfv3 dbd rejected` (with the `link`). A broadcast-domain attach point uses the bridge's observed MTU.
-- **IPv6 only.** Only IPv6 prefixes are advertised, and neighbours are reached through their link-local addresses. On a link with several IPv6 addresses, every global one is advertised (link-local excluded, two addresses in one /64 give one prefix); adding or removing an address restarts the link. A loopback still advertises only its first IPv6 address.
+- **IPv6 only.** Only IPv6 prefixes are advertised, and neighbours are reached through their link-local addresses. On a link with no global address, only the link-local address is used and no prefix is advertised. On a link with several IPv6 addresses, every global one is advertised (link-local excluded, two addresses in one /64 give one prefix); adding or removing an address restarts the link. A loopback still advertises only its first IPv6 address.
 - **Loop-free alternates.** The backup next hop is a link-local address too, and may leave through a different interface from the primary; it is installed with its own interface, at a worse metric than the primary.
 - **Authentication** is RFC 7166's authentication trailer, with HMAC-SHA-1, -256, -384 or -512 only. A packet that fails is dropped and logged (`ospfv3 packet authentication failed`).
 - **Link-local flooding scope.** A link LSA is only ever sent on the link it belongs to (RFC 5340 §4.5.1).

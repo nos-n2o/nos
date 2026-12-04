@@ -8,6 +8,9 @@ use anyhow::{bail, Context};
 use reqwest::Method;
 
 use super::bgp::no_leak;
+use super::frr::{frr_dump_on_err, frr_start};
+// Kept for `bgp.rs`, which PR #1940 still edits.
+pub(super) use super::frr::frr_until;
 use crate::consts::*;
 use crate::router::{keep_ospfv3_profiles, log, strings, Id, Router, A, B, C, D, E};
 use crate::world::World;
@@ -17,7 +20,7 @@ const BD: &str = OSPF_BROADCAST_DOMAIN;
 // --- provisioning flags (each mirrors one `provision_*` of the old script) ---
 
 /// An OSPF instance + area + profile, attached to eth0's tag-0 subinterface.
-fn ospf(router_id: &str) -> Vec<String> {
+pub(super) fn ospf(router_id: &str) -> Vec<String> {
     let mut f = ospf_instance_only(router_id);
     f.extend(strings(&["--ospf-interface-profile", OSPF_PROFILE]));
     f
@@ -107,7 +110,7 @@ fn ospf_broadcast_profile(svi: &str, profile: &str) -> Vec<String> {
     ])
 }
 
-fn ospfv3_instance_only(router_id: &str) -> Vec<String> {
+pub(super) fn ospfv3_instance_only(router_id: &str) -> Vec<String> {
     strings(&[
         "--ospfv3-instance",
         OSPFV3_INSTANCE,
@@ -3363,9 +3366,7 @@ pub async fn ospf_dr_frr(w: &mut World) -> anyhow::Result<()> {
     fb.extend(ospf_broadcast(OSPF_BROADCAST_ADDRESS_B));
     b.provision_flags(&with_base(B, fb)).await?;
 
-    w.dock.container_remove("router-f").await;
     w.dock.container_remove("router-g").await;
-    w.dock.ensure_pulled(FRR_IMAGE).await?;
     let full0 = format!(
         "ospf neighbor reached full link=broadcast-domain:{BD} neighbor={OSPF_ROUTER_ID_F}"
     );
@@ -3383,20 +3384,9 @@ pub async fn ospf_dr_frr(w: &mut World) -> anyhow::Result<()> {
     let setup = format!(
         "ip link add link eth0 name eth0.{OSPF_BROADCAST_TAG} type vlan id {OSPF_BROADCAST_TAG} && \
          ip addr add {OSPF_BROADCAST_ADDRESS_F} dev eth0.{OSPF_BROADCAST_TAG} && \
-         ip link set eth0.{OSPF_BROADCAST_TAG} up && \
-         sed -i 's/^ospfd=no/ospfd=yes/' /etc/frr/daemons && exec /usr/lib/frr/docker-start"
+         ip link set eth0.{OSPF_BROADCAST_TAG} up"
     );
-    w.dock
-        .start_plain_caps(
-            "router-f",
-            FRR_IMAGE,
-            NET,
-            IP_G.s(),
-            &["sh", "-c", &setup],
-            ("/etc/frr", "frr.conf", conf.as_bytes()),
-            &["NET_ADMIN", "NET_RAW", "SYS_ADMIN"],
-        )
-        .await?;
+    frr_start(w, "router-f", NET, IP_G.s(), &["ospfd"], &setup, &conf).await?;
 
     let link = format!("link=broadcast-domain:{BD}");
     let full = format!("ospf neighbor reached full {link} neighbor={OSPF_ROUTER_ID_F}");
@@ -3414,25 +3404,14 @@ pub async fn ospf_dr_frr(w: &mut World) -> anyhow::Result<()> {
     }
     .await;
     if let Err(e) = waited {
-        let mut dump: Vec<String> = Vec::new();
-        for c in ["show ip ospf neighbor", "show ip ospf interface"] {
-            let out = w.dock.exec("router-f", &["vtysh", "-c", c]).await;
-            dump.push(format!(
-                "\n--- FRR `{c}`:\n{}",
-                out.map_or_else(|e| e.to_string(), |o| o.1)
-            ));
-        }
-        for (r, pat) in [
-            (a, "ospf interface\\|ospf neighbor"),
-            (b, "ospf interface\\|ospf neighbor"),
-        ] {
-            dump.push(format!(
-                "\n--- {} last lines:\n{}",
-                r.name(),
-                r.tail(pat, 15).join("\n")
-            ));
-        }
-        bail!("{e:#}{}", dump.join(""));
+        let pat = "ospf interface\\|ospf neighbor";
+        return Err(frr_dump_on_err(
+            w,
+            e,
+            &["show ip ospf neighbor", "show ip ospf interface"],
+            &[(a, pat), (b, pat)],
+        )
+        .await);
     }
     let ifc = format!("show ip ospf interface eth0.{OSPF_BROADCAST_TAG} json");
     let dr = OSPF_BROADCAST_ADDRESS_B.split('/').next().unwrap();
@@ -3490,7 +3469,6 @@ pub async fn ospf_opaque(w: &mut World) -> anyhow::Result<()> {
     both_full_p2p(a, b).await?;
 
     log("starting FRR (router-f) on router-a's eth1");
-    w.dock.ensure_pulled(FRR_IMAGE).await?;
     // Not `mpls-te` for the type 10: FRR 10.7.1's ospfd segfaults with it
     // here (in `ospf_read`, and with `router-info as` in type-11 origination).
     let conf = format!(
@@ -3500,21 +3478,16 @@ pub async fn ospf_opaque(w: &mut World) -> anyhow::Result<()> {
          router-info as\n segment-routing on\n \
          graceful-restart grace-period 120\nexit\n"
     );
-    w.dock
-        .start_plain_caps(
-            "router-f",
-            FRR_IMAGE,
-            NET_OSPF_FRR,
-            OSPF_FRR_IP_F.s(),
-            &[
-                "sh",
-                "-c",
-                "sed -i 's/^ospfd=no/ospfd=yes/' /etc/frr/daemons && exec /usr/lib/frr/docker-start",
-            ],
-            ("/etc/frr", "frr.conf", conf.as_bytes()),
-            &["NET_ADMIN", "NET_RAW", "SYS_ADMIN"],
-        )
-        .await?;
+    frr_start(
+        w,
+        "router-f",
+        NET_OSPF_FRR,
+        OSPF_FRR_IP_F.s(),
+        &["ospfd"],
+        "",
+        &conf,
+    )
+    .await?;
 
     let link = "link=eth1.0";
     a.wait(&format!(
@@ -3790,7 +3763,6 @@ fn specific(mut f: Vec<String>) -> Vec<String> {
     f
 }
 
-/// Polls `vtysh -c <cmd>` on router-f every second until `ok` holds.
 /// The cost FRR's `show ip ospf route` lists for `prefix`
 /// (`N    203.0.113.80/32    [65537] area: 0.0.0.0`).
 fn frr_route_cost(out: &str, prefix: &str) -> Option<u32> {
@@ -3804,23 +3776,6 @@ fn frr_route_cost(out: &str, prefix: &str) -> Option<u32> {
             .parse()
             .ok()
     })
-}
-
-pub(super) async fn frr_until(
-    w: &World,
-    cmd: &str,
-    secs: u64,
-    ok: impl Fn(&str) -> bool,
-) -> anyhow::Result<()> {
-    let mut out = String::new();
-    for _ in 0..secs {
-        out = w.dock.exec("router-f", &["vtysh", "-c", cmd]).await?.1;
-        if ok(&out) {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!("FRR `{cmd}` never matched within {secs}s:\n{out}")
 }
 
 // --- OSPFv3 (RFC 5340) ---

@@ -1148,7 +1148,13 @@ async fn resolve_local_address(
     let (mtu, speed_mbps) = (status.mtu, status.speed_mbps);
     let sub = status.subinterfaces.into_iter().find(|s| s.tag == tag)?;
     let link_local_address = sub.link_local_address?;
-    let prefixes = pick_prefixes(sub.addresses.into_iter().map(|a| a.address), ipv4)?;
+    // An IPv6 instance runs on the link-local address alone (#1845): no global
+    // prefix is advertised. An `ipv4-unicast` instance still needs its IPv4 address.
+    let prefixes = match pick_prefixes(sub.addresses.into_iter().map(|a| a.address), ipv4) {
+        Some(p) => p,
+        None if !ipv4 => Vec::new(),
+        None => return None,
+    };
     Some(ResolvedLink {
         link_local_address,
         prefixes,

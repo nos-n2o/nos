@@ -917,3 +917,15 @@ pub const ACL_ND_B: &str = "fd53:1530::2";
 /// links that set neither (#1751); the product default is 10/40.
 pub const OSPF_HELLO_SECS: u16 = 1;
 pub const OSPF_DEAD_SECS: u16 = 10;
+
+/// `bfd-multihop-frr` (#1846): router-a (eth1) - network X - `router-h` (FRR
+/// image used as a forwarder, so the packet crosses one hop and arrives with
+/// TTL 254) - network Y - FRR `router-f`.
+pub const NET_BFD_X: &str = "nos-verify-net-bfd-x";
+pub const BFD_X_SUBNET: Addr = Addr("10.54.0.0/24");
+pub const BFD_X_IP_A: Addr = Addr("10.54.0.2");
+pub const BFD_X_IP_H: Addr = Addr("10.54.0.3");
+pub const NET_BFD_Y: &str = "nos-verify-net-bfd-y";
+pub const BFD_Y_SUBNET: Addr = Addr("10.55.0.0/24");
+pub const BFD_Y_IP_H: Addr = Addr("10.55.0.3");
+pub const BFD_Y_IP_F: Addr = Addr("10.55.0.6");

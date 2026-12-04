@@ -4,6 +4,7 @@ use reqwest::Method;
 
 use super::bfd::{bfd_route, session_is};
 use super::bgp::no_leak;
+use super::frr::frr_start;
 use crate::consts::*;
 use crate::router::{log, strings, Router, A, B};
 use crate::world::World;
@@ -141,23 +142,7 @@ pub async fn bfd_auth(w: &mut World) -> anyhow::Result<()> {
          detect-multiplier 3\n  receive-interval 5000\n  transmit-interval 5000\n  \
          no shutdown\n exit\nexit\n"
     );
-    w.dock.container_remove("router-f").await;
-    w.dock.ensure_pulled(FRR_IMAGE).await?;
-    w.dock
-        .start_plain_caps(
-            "router-f",
-            FRR_IMAGE,
-            NET,
-            IP_G.s(),
-            &[
-                "sh",
-                "-c",
-                "sed -i 's/^bfdd=no/bfdd=yes/' /etc/frr/daemons && exec /usr/lib/frr/docker-start",
-            ],
-            ("/etc/frr", "frr.conf", conf.as_bytes()),
-            &["NET_ADMIN", "NET_RAW", "SYS_ADMIN"],
-        )
-        .await?;
+    frr_start(w, "router-f", NET, IP_G.s(), &["bfdd"], "", &conf).await?;
     let mut route = bfd_route(BFD_PREFIX_F, IP_G.s());
     route.extend(strings(&["--bfd-interval-ms", "5000"]));
     a.provision(&route).await?;

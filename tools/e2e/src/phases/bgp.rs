@@ -2033,7 +2033,6 @@ pub async fn soft_reconfig_frr(w: &mut World) -> anyhow::Result<()> {
     ]));
     w.start(A, Some(tight), &[]).await?;
     w.dock.container_remove("router-g").await;
-    w.dock.ensure_pulled(FRR_IMAGE).await?;
     let conf = format!(
         "frr defaults traditional\nhostname router-f\n!\n\
          router bgp {ASN_G}\n bgp router-id {RID_G}\n no bgp ebgp-requires-policy\n \
@@ -2041,21 +2040,7 @@ pub async fn soft_reconfig_frr(w: &mut World) -> anyhow::Result<()> {
          neighbor {IP_A} dont-capability-negotiate\n \
          address-family ipv4 unicast\n  network {FRR_BGP_PREFIX}\n exit-address-family\nexit\n"
     );
-    w.dock
-        .start_plain_caps(
-            "router-f",
-            FRR_IMAGE,
-            NET,
-            IP_G.s(),
-            &[
-                "sh",
-                "-c",
-                "sed -i 's/^bgpd=no/bgpd=yes/' /etc/frr/daemons && exec /usr/lib/frr/docker-start",
-            ],
-            ("/etc/frr", "frr.conf", conf.as_bytes()),
-            &["NET_ADMIN", "NET_RAW", "SYS_ADMIN"],
-        )
-        .await?;
+    super::frr::frr_start(w, "router-f", NET, IP_G.s(), &["bgpd"], "", &conf).await?;
     let a = w.a()?;
     let learned_frr = format!("learned route for {FRR_BGP_PREFIX} into adj-rib-in");
     let learned_base = w.a()?.count(&learned_frr);

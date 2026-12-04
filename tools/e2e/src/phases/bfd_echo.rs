@@ -108,23 +108,7 @@ pub async fn bfd_echo(w: &mut World) -> anyhow::Result<()> {
          detect-multiplier 3\n  receive-interval 100\n  transmit-interval 100\n  \
          echo receive-interval 50\n  no shutdown\n exit\nexit\n"
     );
-    w.dock.container_remove("router-f").await;
-    w.dock.ensure_pulled(FRR_IMAGE).await?;
-    w.dock
-        .start_plain_caps(
-            "router-f",
-            FRR_IMAGE,
-            NET,
-            IP_G.s(),
-            &[
-                "sh",
-                "-c",
-                "sed -i 's/^bfdd=no/bfdd=yes/' /etc/frr/daemons && exec /usr/lib/frr/docker-start",
-            ],
-            ("/etc/frr", "frr.conf", conf.as_bytes()),
-            &["NET_ADMIN", "NET_RAW", "SYS_ADMIN"],
-        )
-        .await?;
+    super::frr::frr_start(w, "router-f", NET, IP_G.s(), &["bfdd"], "", &conf).await?;
     a.provision(&bfd_route(BFD_PREFIX_F, IP_G.s())).await?;
     a.wait(&format!("bfd session up peer={IP_G}")).await?;
     a.wait(&format!("bfd echo active peer={IP_G}")).await?;

@@ -2,6 +2,7 @@
 
 use reqwest::Method;
 
+use super::frr::frr_start;
 use crate::consts::*;
 use crate::router::{log, strings, A, B};
 use crate::world::World;
@@ -341,23 +342,7 @@ pub async fn bfd(w: &mut World) -> anyhow::Result<()> {
          detect-multiplier 3\n  receive-interval 100\n  transmit-interval 100\n  \
          no shutdown\n exit\nexit\n"
     );
-    w.dock.container_remove("router-f").await;
-    w.dock.ensure_pulled(FRR_IMAGE).await?;
-    w.dock
-        .start_plain_caps(
-            "router-f",
-            FRR_IMAGE,
-            NET,
-            IP_G.s(),
-            &[
-                "sh",
-                "-c",
-                "sed -i 's/^bfdd=no/bfdd=yes/' /etc/frr/daemons && exec /usr/lib/frr/docker-start",
-            ],
-            ("/etc/frr", "frr.conf", conf.as_bytes()),
-            &["NET_ADMIN", "NET_RAW", "SYS_ADMIN"],
-        )
-        .await?;
+    frr_start(w, "router-f", NET, IP_G.s(), &["bfdd"], "", &conf).await?;
     // FRR only answers sessions it has configured; router-a registers one
     // when a BFD static route points at FRR.
     w.a()?.provision(&bfd_route(BFD_PREFIX_F, IP_G.s())).await?;
@@ -367,7 +352,7 @@ pub async fn bfd(w: &mut World) -> anyhow::Result<()> {
     let n_down_g = w.a()?.count(&down_g);
     // timer: bfd detect time 300ms (FRR answers the Poll sequence)
     w.a()?.assert_quiet(&down_g, n_down_g, 5).await?;
-    super::ospf::frr_until(w, "show bfd peers json", 60, |out| {
+    super::frr::frr_until(w, "show bfd peers json", 60, |out| {
         out.contains("\"status\":\"up\"")
     })
     .await?;
@@ -624,23 +609,7 @@ pub async fn bfd_padded(w: &mut World) -> anyhow::Result<()> {
          detect-multiplier 3\n  receive-interval 100\n  transmit-interval 100\n  \
          no shutdown\n exit\nexit\n"
     );
-    w.dock.container_remove("router-f").await;
-    w.dock.ensure_pulled(FRR_IMAGE).await?;
-    w.dock
-        .start_plain_caps(
-            "router-f",
-            FRR_IMAGE,
-            NET,
-            IP_G.s(),
-            &[
-                "sh",
-                "-c",
-                "sed -i 's/^bfdd=no/bfdd=yes/' /etc/frr/daemons && exec /usr/lib/frr/docker-start",
-            ],
-            ("/etc/frr", "frr.conf", conf.as_bytes()),
-            &["NET_ADMIN", "NET_RAW", "SYS_ADMIN"],
-        )
-        .await?;
+    frr_start(w, "router-f", NET, IP_G.s(), &["bfdd"], "", &conf).await?;
     a.provision(&bfd_route(BFD_PREFIX_F, IP_G.s())).await?;
     a.wait(&format!("bfd session up peer={IP_G}")).await?;
     session_is(a, IP_G.s(), "Up", None, 5).await?;
@@ -655,23 +624,7 @@ async fn start_frr_bfd(w: &World) -> anyhow::Result<()> {
          detect-multiplier 3\n  receive-interval 100\n  transmit-interval 100\n  \
          no shutdown\n exit\nexit\n"
     );
-    w.dock.container_remove("router-f").await;
-    w.dock.ensure_pulled(FRR_IMAGE).await?;
-    w.dock
-        .start_plain_caps(
-            "router-f",
-            FRR_IMAGE,
-            NET,
-            IP_G.s(),
-            &[
-                "sh",
-                "-c",
-                "sed -i 's/^bfdd=no/bfdd=yes/' /etc/frr/daemons && exec /usr/lib/frr/docker-start",
-            ],
-            ("/etc/frr", "frr.conf", conf.as_bytes()),
-            &["NET_ADMIN", "NET_RAW", "SYS_ADMIN"],
-        )
-        .await
+    frr_start(w, "router-f", NET, IP_G.s(), &["bfdd"], "", &conf).await
 }
 
 /// Polls `GET /v1/bfd/reflector` on `r` until `done` holds for it.
