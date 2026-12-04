@@ -17,9 +17,9 @@ pub struct StubUser {
 
 /// The reply to one request datagram, plus a line describing what happened.
 ///
-/// Strict like FreeRADIUS 3.2 (#1849): an Access-Request needs User-Name, a NAS
-/// identity and a valid Message-Authenticator; an Accounting-Request needs
-/// Acct-Status-Type, Acct-Session-Id and a NAS identity. Else: silent drop.
+/// Strict like `FreeRADIUS` 3.2 (#1849): an `Access-Request` needs `User-Name`, a NAS
+/// identity and a valid `Message-Authenticator`; an `Accounting-Request` needs
+/// `Acct-Status-Type`, `Acct-Session-Id` and a NAS identity. Else: silent drop.
 fn answer(secret: &[u8], users: &[StubUser], wire: &[u8]) -> Option<(Vec<u8>, String)> {
     let req = Packet::decode(wire).ok()?;
     let nas = req
@@ -109,9 +109,9 @@ mod tests {
 
     #[test]
     fn strict_stub_drops_incomplete_requests() {
-        let s = b"k";
-        let full = |attrs: Vec<(u8, Vec<u8>)>| Packet::access_request(1, s, attrs).encode(s);
-        let u = vec![StubUser {
+        let sec = b"k";
+        let full = |attrs: Vec<(u8, Vec<u8>)>| Packet::access_request(1, sec, attrs).encode(sec);
+        let usr = vec![StubUser {
             name: "a".into(),
             password: "p".into(),
             role: "admin".into(),
@@ -121,19 +121,22 @@ mod tests {
             (attr::USER_PASSWORD, b"p".to_vec()),
             (attr::NAS_IDENTIFIER, b"n".to_vec()),
         ];
-        assert!(answer(s, &u, &full(base.clone())).is_some());
+        assert!(answer(sec, &usr, &full(base.clone())).is_some());
         assert!(
-            answer(s, &u, &full(base[..2].to_vec())).is_none(),
+            answer(sec, &usr, &full(base[..2].to_vec())).is_none(),
             "no NAS id"
         );
         assert!(
-            answer(s, &u, &full(base[1..].to_vec())).is_none(),
+            answer(sec, &usr, &full(base[1..].to_vec())).is_none(),
             "no User-Name"
         );
         let mut bad = full(base);
         let n = bad.len();
         bad[n - 1] ^= 1;
-        assert!(answer(s, &u, &bad).is_none(), "bad Message-Authenticator");
+        assert!(
+            answer(sec, &usr, &bad).is_none(),
+            "bad Message-Authenticator"
+        );
         let acct = |attrs: Vec<(u8, Vec<u8>)>| {
             Packet {
                 code: Code::AccountingRequest,
@@ -141,18 +144,18 @@ mod tests {
                 authenticator: [0; 16],
                 attrs,
             }
-            .encode(s)
+            .encode(sec)
         };
-        let a = vec![
+        let recs = vec![
             (attr::NAS_IDENTIFIER, b"n".to_vec()),
             (attr::ACCT_STATUS_TYPE, vec![0, 0, 0, 1]),
             (attr::ACCT_SESSION_ID, b"x".to_vec()),
         ];
-        assert!(answer(s, &u, &acct(a.clone())).is_some());
+        assert!(answer(sec, &usr, &acct(recs.clone())).is_some());
         for i in 0..3 {
-            let mut v = a.clone();
+            let mut v = recs.clone();
             v.remove(i);
-            assert!(answer(s, &u, &acct(v)).is_none(), "missing attr {i}");
+            assert!(answer(sec, &usr, &acct(v)).is_none(), "missing attr {i}");
         }
     }
 
