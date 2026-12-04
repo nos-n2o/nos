@@ -1097,7 +1097,24 @@ pub async fn bgp_gr_frr(w: &mut World) -> anyhow::Result<()> {
 }
 
 pub async fn auth(w: &mut World) -> anyhow::Result<()> {
+    let res = auth_steps(w).await;
+    if res.is_err() {
+        // #1936: evidence for a session that never re-established.
+        dump_bgp_state(w).await;
+        for r in [w.a(), w.b()].into_iter().flatten() {
+            let body = r.rest(Method::GET, "/v1/bgp/summary", None).await;
+            log(format!("{}: /v1/bgp/summary: {body:?}", r.name()));
+        }
+    }
+    res
+}
+
+async fn auth_steps(w: &World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
+    // #1936: both sessions Established (state, not a log line) before the
+    // first provision, so a previous phase's flood or flap is over.
+    a.established().await?;
+    b.established().await?;
     let password = "correct-horse-battery-staple";
     // Baselines first: the matching-password change itself re-establishes the
     // session, and that (delayed) event must not count as a mismatched one.
@@ -2016,7 +2033,6 @@ pub async fn soft_reconfig_frr(w: &mut World) -> anyhow::Result<()> {
     ]));
     w.start(A, Some(tight), &[]).await?;
     w.dock.container_remove("router-g").await;
-    w.dock.ensure_pulled(FRR_IMAGE).await?;
     let conf = format!(
         "frr defaults traditional\nhostname router-f\n!\n\
          router bgp {ASN_G}\n bgp router-id {RID_G}\n no bgp ebgp-requires-policy\n \
@@ -2024,21 +2040,7 @@ pub async fn soft_reconfig_frr(w: &mut World) -> anyhow::Result<()> {
          neighbor {IP_A} dont-capability-negotiate\n \
          address-family ipv4 unicast\n  network {FRR_BGP_PREFIX}\n exit-address-family\nexit\n"
     );
-    w.dock
-        .start_plain_caps(
-            "router-f",
-            FRR_IMAGE,
-            NET,
-            IP_G.s(),
-            &[
-                "sh",
-                "-c",
-                "sed -i 's/^bgpd=no/bgpd=yes/' /etc/frr/daemons && exec /usr/lib/frr/docker-start",
-            ],
-            ("/etc/frr", "frr.conf", conf.as_bytes()),
-            &["NET_ADMIN", "NET_RAW", "SYS_ADMIN"],
-        )
-        .await?;
+    super::frr::frr_start(w, "router-f", NET, IP_G.s(), &["bgpd"], "", &conf).await?;
     let a = w.a()?;
     let learned_frr = format!("learned route for {FRR_BGP_PREFIX} into adj-rib-in");
     let learned_base = w.a()?.count(&learned_frr);

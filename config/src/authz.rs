@@ -17,9 +17,9 @@ pub fn allowed(role: Role, req: &Request) -> bool {
         Request::AccountCommand { .. } => matches!(role, Role::User | Role::Restd),
         // `AllocateExternalUser` is the AAA accept path (#1374): only the broker, never a
         // person or another daemon.
-        Request::UpgradePasswordHash { .. } | Request::AllocateExternalUser { .. } => {
-            role == Role::Watchdog
-        }
+        Request::UpgradePasswordHash { .. }
+        | Request::ResetUserPassword { .. }
+        | Request::AllocateExternalUser { .. } => role == Role::Watchdog,
         // The broker also reads the list, to refuse a ticket of a cleared name (#1376).
         Request::ListExternalUsers => matches!(role, Role::User | Role::Restd | Role::Watchdog),
         Request::SetSshHostKey { .. } => role == Role::Sshd,
@@ -81,6 +81,7 @@ pub fn permitted(user_role: UserRole, actor: &str, req: &Request) -> bool {
         | Request::ListOspfv3Instances
         | Request::GetRestApi { .. }
         | Request::UpgradePasswordHash { .. }
+        | Request::ResetUserPassword { .. }
         | Request::SetSshHostKey { .. }
         | Request::AccountCommand { .. }
         | Request::AllocateExternalUser { .. } => true,
@@ -155,6 +156,15 @@ mod tests {
                 new: "b".into(),
             };
             assert_eq!(allowed(role, &upgrade), role == Role::Watchdog, "{role:?}");
+            let reset = Request::ResetUserPassword {
+                user: "admin".into(),
+                hash: "h".into(),
+            };
+            assert_eq!(
+                allowed(role, &reset),
+                role == Role::Watchdog,
+                "{role:?} reset"
+            );
             let ssh = Request::SetSshHostKey { seed: "s".into() };
             assert_eq!(allowed(role, &ssh), role == Role::Sshd, "{role:?} ssh key");
             assert_eq!(

@@ -279,6 +279,8 @@ fn allowed(peer: Option<&PeerId>, request: &WatchdogRequest) -> bool {
         | WatchdogRequest::RestCertCheck { .. } => role == Some(Role::Restd.as_str()),
         // Any supervised daemon (a person has no process to supervise).
         WatchdogRequest::Heartbeat => role.is_some_and(|r| r != Role::User.as_str()),
+        // Only the root-only admin socket (`admin.rs`) serves it, never this one.
+        WatchdogRequest::ResetAdminPassword { .. } => false,
     }
 }
 
@@ -350,6 +352,8 @@ async fn dispatch(
             accounting::offer(&ctx.acct, Record::Command { actor, command });
             WatchdogEvent::Ok
         }
+        // `allowed` refused it above; the arm only keeps the match exhaustive.
+        WatchdogRequest::ResetAdminPassword { .. } => WatchdogEvent::Denied("not permitted".into()),
         WatchdogRequest::ResolveEndpoint { service } => {
             let s = &ctx.sockets;
             let resolved = ctx
@@ -1040,6 +1044,18 @@ mod tests {
         nos_proto::User {
             name: name.into(),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_admin_reset_is_refused_on_the_normal_socket_for_every_peer() {
+        let req = WatchdogRequest::ResetAdminPassword {
+            password: "x".into(),
+        };
+        assert!(!allowed(None, &req));
+        for role in [Role::Watchdog, Role::Configd, Role::Restd, Role::User] {
+            let peer = PeerId::new(role.as_str(), "x");
+            assert!(!allowed(Some(&peer), &req), "{role:?}");
         }
     }
 

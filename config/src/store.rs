@@ -1099,6 +1099,59 @@ impl ConfigStore {
         Ok(())
     }
 
+    /// Console recovery (see `Request::ResetUserPassword`): sets `user`'s hash to
+    /// `hash`, creating `user` as an admin when absent, broadcasts it like a
+    /// commit and saves to disk (a reset a restart undoes is useless). `mode` is
+    /// only for the audit line. Never logs the hash.
+    pub async fn reset_user_password(
+        &self,
+        user: &str,
+        hash: String,
+        mode: &str,
+    ) -> Result<(), ConfigError> {
+        if !nos_password::is_hash(&hash) {
+            return Err(ConfigError::PasswordResetRefused);
+        }
+        let set = |c: &mut Config| match c.users.iter_mut().find(|u| u.name == user) {
+            Some(u) => u.password.clone_from(&hash),
+            None => c.users.push(nos_proto::User {
+                name: user.to_string(),
+                password: hash.clone(),
+                role: nos_proto::UserRole::Admin,
+            }),
+        };
+        // `transactions` first (lock order): open transactions follow the reset.
+        let mut txs = self.0.transactions.lock().await;
+        let mut running = self.0.running.write().await;
+        let mut config = Arc::clone(&running);
+        set(Arc::make_mut(&mut config));
+        for t in txs.values_mut() {
+            let Some(base) = t.base.as_mut() else {
+                continue;
+            };
+            let same_cfg = Arc::ptr_eq(&t.config, base);
+            if Arc::ptr_eq(base, &running) {
+                *base = Arc::clone(&config);
+                if same_cfg {
+                    t.config = Arc::clone(&config);
+                    continue;
+                }
+            } else {
+                set(Arc::make_mut(base));
+            }
+            // An edit that dropped the user keeps it dropped.
+            if t.config.users.iter().any(|u| u.name == user) {
+                set(Arc::make_mut(&mut t.config));
+            }
+        }
+        drop(txs);
+        let prev = std::mem::replace(&mut *running, Arc::clone(&config));
+        info!("admin password reset audit user=\"{user}\" actor=\"root\" mode=\"{mode}\"");
+        self.broadcast(config, prev);
+        drop(running);
+        self.save_to_disk().await
+    }
+
     /// Stores `seed` as the admin key `ssh-host-key` unless one exists (see
     /// `Request::SetSshHostKey`), broadcasting it like a commit.
     pub async fn set_ssh_host_key(&self, seed: String) -> Result<(), ConfigError> {
@@ -2767,6 +2820,61 @@ mod tests {
             .unwrap();
         assert_eq!(store.running_snapshot().await.users[0].password, new);
         assert_eq!(rx.recv().await.unwrap().config.users[0].password, new);
+    }
+
+    #[tokio::test]
+    async fn reset_replaces_only_that_hash_saves_and_keeps_open_transactions_valid() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let store = ConfigStore::new(Config::default(), Some(path.clone()));
+        commit_password(&store, "t1", "admin", "old").await;
+        commit_password(&store, "t2", "bob", "bobpw").await;
+        open_current(&store, &["open"]).await;
+        store.apply_op("open", ensure_op("r1")).await.unwrap();
+        store
+            .apply_op("open", set_asn_op("r1", 65001))
+            .await
+            .unwrap();
+        let bob = store.running_snapshot().await.users[1].password.clone();
+
+        assert!(store
+            .reset_user_password("admin", "clear".into(), "online")
+            .await
+            .is_err());
+        let new = nos_password::hash("new");
+        store
+            .reset_user_password("admin", new.clone(), "online")
+            .await
+            .unwrap();
+        let users = store.running_snapshot().await.users.clone();
+        assert_eq!(users[0].password, new);
+        assert_eq!(users[1].password, bob);
+        // Saved: a fresh load sees the new hash.
+        assert_eq!(
+            crate::persistence::load_or_default(&path).users[0].password,
+            new
+        );
+        // The open transaction still commits, with no stale-base conflict.
+        store.commit_transaction("open", None).await.unwrap();
+        let running = store.running_snapshot().await;
+        assert_eq!(running.users[0].password, new);
+        assert_eq!(running.bgp_instances.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn reset_creates_a_missing_admin() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::new(Config::default(), Some(dir.path().join("config.yaml")));
+        commit_password(&store, "t1", "bob", "bobpw").await;
+        let h = nos_password::hash("x");
+        store
+            .reset_user_password("admin", h.clone(), "offline")
+            .await
+            .unwrap();
+        let users = store.running_snapshot().await.users.clone();
+        let admin = users.iter().find(|u| u.name == "admin").unwrap();
+        assert_eq!(admin.password, h);
+        assert_eq!(admin.role, nos_proto::UserRole::Admin);
     }
 
     #[tokio::test]

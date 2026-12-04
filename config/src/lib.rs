@@ -4,6 +4,7 @@ pub mod docs;
 pub mod error;
 pub mod history;
 pub mod nss_users;
+pub mod offline;
 mod path_edit;
 pub mod persistence;
 mod secrets;

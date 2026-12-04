@@ -83,15 +83,14 @@ pub async fn bfd_echo(w: &mut World) -> anyhow::Result<()> {
     let result = async {
         dropped?;
         a.wait_new(&failed_a, n_failed, 5).await?;
-        // Control still flows, so the session re-Ups at once and fails again
-        // (the REST snapshot may show either state): the diag is what sticks.
+        // Control still flows, so the session re-Ups at once and fails again.
+        // The drop also kills router-b's Echo, so the diag alternates between
+        // EchoFunctionFailed and NeighborSignaledSessionDown: poll for the
+        // Echo diag instead of reading one snapshot (#1939).
         let path = format!("/v1/bfd/sessions?peer={IP_B}");
-        let body = a.rest_expect(Method::GET, &path, None, 200).await?;
-        anyhow::ensure!(
-            body.contains("\"diag\":\"EchoFunctionFailed\""),
-            "expected diag EchoFunctionFailed: {body}"
-        );
-        Ok(())
+        a.wait_state(&path, 5, |v| v[0]["diag"] == "EchoFunctionFailed")
+            .await?;
+        anyhow::Ok(())
     }
     .await;
     let lifted = tc(&w.dock, &["qdisc", "del", "dev", "eth0", "clsact"]).await;
@@ -109,23 +108,7 @@ pub async fn bfd_echo(w: &mut World) -> anyhow::Result<()> {
          detect-multiplier 3\n  receive-interval 100\n  transmit-interval 100\n  \
          echo receive-interval 50\n  no shutdown\n exit\nexit\n"
     );
-    w.dock.container_remove("router-f").await;
-    w.dock.ensure_pulled(FRR_IMAGE).await?;
-    w.dock
-        .start_plain_caps(
-            "router-f",
-            FRR_IMAGE,
-            NET,
-            IP_G.s(),
-            &[
-                "sh",
-                "-c",
-                "sed -i 's/^bfdd=no/bfdd=yes/' /etc/frr/daemons && exec /usr/lib/frr/docker-start",
-            ],
-            ("/etc/frr", "frr.conf", conf.as_bytes()),
-            &["NET_ADMIN", "NET_RAW", "SYS_ADMIN"],
-        )
-        .await?;
+    super::frr::frr_start(w, "router-f", NET, IP_G.s(), &["bfdd"], "", &conf).await?;
     a.provision(&bfd_route(BFD_PREFIX_F, IP_G.s())).await?;
     a.wait(&format!("bfd session up peer={IP_G}")).await?;
     a.wait(&format!("bfd echo active peer={IP_G}")).await?;

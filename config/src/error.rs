@@ -20,6 +20,8 @@ pub enum ConfigError {
         "validation failed: password hash upgrade refused: no such user, stale hash, or not a hash"
     )]
     HashUpgradeRefused,
+    #[error("validation failed: password reset refused: not a password hash")]
+    PasswordResetRefused,
     #[error(
         "validation failed: ssh host key refused: already set, or not the base64 of a 32-byte seed"
     )]
@@ -114,6 +116,7 @@ mod tests {
                 reason: "r".into(),
             },
             ConfigError::HashUpgradeRefused,
+            ConfigError::PasswordResetRefused,
             ConfigError::SshHostKeyRefused,
             ConfigError::MaskedSecret("user 'u'".into()),
             ConfigError::TooManyClearPasswords(4),

@@ -1644,6 +1644,21 @@ async fn every_role_is_gated_live_for_reads_edits_and_hash_upgrades() {
             role != Role::Watchdog,
             "{role:?} hash upgrade: {reply:?}"
         );
+
+        let (mut reader, mut writer) = connect_as(&path, role.as_str(), "x").await;
+        writer
+            .send(Request::ResetUserPassword {
+                user: "admin".into(),
+                hash: "clear".into(),
+            })
+            .await
+            .unwrap();
+        let reply = next(&mut reader).await;
+        assert_eq!(
+            denied(reply.as_ref()),
+            role != Role::Watchdog,
+            "{role:?} password reset: {reply:?}"
+        );
     }
 }
 

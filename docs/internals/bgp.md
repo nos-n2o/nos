@@ -128,6 +128,8 @@ A `BgpPeerGroup`'s `damping` (`nos_proto::BgpDamping { half_life, reuse, suppres
 
 ### Collision resolution (RFC 4271 §6.8)
 
+Diagnostic INFO lines (#1936, never any key): `bgp collision: begin rejected` (role, established age), `on_open` (role, local and remote id, other role's stage), `decision` (`proceed=true|false`), `role cleared (session exit)`, and `bgp reconcile: stopping both roles` / `spawning peer`. Grep them to see why an active loop is parked after a config change.
+
 `collision::PeerSlot` (one per configured peer, shared between its active-connect task and the passive accept handler) implements real router-ID-based collision resolution — not a "first TCP connection wins" simplification. Both an active and a passive connection for the same peer are allowed to proceed through OPEN exchange; `PeerSlot::on_open` records each connection's BGP Identifier and, once both sides have one, resolves the winner:
 
 - higher local BGP Identifier keeps the connection this system initiated (active); closes the accepted (passive) one; the reverse if the peer's ID is higher.

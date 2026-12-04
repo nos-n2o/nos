@@ -370,6 +370,14 @@ pub enum WatchdogRequest {
         /// The command line.
         command: String,
     },
+    /// Console recovery (`nos-watchdogd --reset-admin`): set the local user
+    /// `admin`'s password. Accepted only on the root-only admin socket (0600
+    /// root, no certificate needed), never on the normal broker socket.
+    /// Answered with `Ok` or `Denied`.
+    ResetAdminPassword {
+        /// The new cleartext password.
+        password: String,
+    },
 }
 
 // Manual `Debug`: a `Login` is one log line away from leaking a password.
@@ -424,6 +432,10 @@ impl fmt::Debug for WatchdogRequest {
                 .debug_struct("AccountCommand")
                 .field("actor", actor)
                 .field("command", command)
+                .finish(),
+            WatchdogRequest::ResetAdminPassword { .. } => f
+                .debug_struct("ResetAdminPassword")
+                .field("password", &"<hidden>")
                 .finish(),
         }
     }
@@ -560,6 +572,14 @@ mod tests {
         };
         let shown = format!("{req:?}");
         assert!(shown.contains("alice") && !shown.contains("hunter2"));
+    }
+
+    #[test]
+    fn reset_admin_debug_never_shows_the_password() {
+        let req = WatchdogRequest::ResetAdminPassword {
+            password: "hunter2".into(),
+        };
+        assert!(!format!("{req:?}").contains("hunter2"));
     }
 
     #[test]

@@ -190,6 +190,21 @@ impl World {
         Ok(())
     }
 
+    /// Stops `id`'s container, runs `script` as root on its data volume (see
+    /// `Dock::run_once`), boots it again and re-attaches like `restart`.
+    pub async fn offline(&mut self, id: Id, script: &str) -> anyhow::Result<(i64, String)> {
+        self.routers.remove(id.name);
+        self.dock
+            .exec_root(id.name, &["rm", "-f", crate::consts::REST_CA_PATH])
+            .await?;
+        self.dock.stop(id.name).await?;
+        let out = self.dock.run_once(id.name, script).await?;
+        self.dock.start_stopped(id.name).await?;
+        let router = Router::ready(&self.dock, id).await?;
+        self.routers.insert(id.name, router);
+        Ok(out)
+    }
+
     /// Stops following `id`'s logs and removes its container and volumes.
     pub async fn remove(&mut self, id: Id) {
         self.routers.remove(id.name);

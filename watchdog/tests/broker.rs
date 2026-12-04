@@ -149,6 +149,21 @@ fn stub_reply(
                 None => Event::Error("stale".into()),
             }
         }
+        Request::ResetUserPassword { user, hash } => {
+            let mut users = users.lock().unwrap();
+            match users.iter_mut().find(|u| u.name == user) {
+                Some(u) => u.password = hash,
+                None => users.push(User {
+                    name: user,
+                    password: hash,
+                    ..Default::default()
+                }),
+            }
+            Event::Committed {
+                warnings: vec![],
+                unsaved: true,
+            }
+        }
         _ => return None,
     })
 }
@@ -1597,4 +1612,39 @@ async fn a_revocation_during_a_request_leaves_no_new_certificate() {
     )
     .await;
     assert!(matches!(ev, WatchdogEvent::Issued { .. }), "{}", brief(&ev));
+}
+
+/// #1917: the root-only admin socket resets `admin`'s password (creating it),
+/// refuses a bad password, and the normal broker socket refuses the request.
+#[tokio::test]
+async fn the_admin_socket_resets_the_admin_password() {
+    let e = env(vec![]).await;
+    let socket = e.tmp.path().join("admin/reset.sock");
+    let task = nos_watchdog::admin::start(&socket, e.pki.clone(), e.tmp.path().join("config.sock"))
+        .unwrap();
+    let ca = std::fs::read(e.tmp.path().join("ca.crt")).unwrap();
+
+    nos_watchdog::admin::send_reset(&ca, &socket, "new-pw".into())
+        .await
+        .unwrap();
+    let hash = e.users.lock().unwrap()[0].password.clone();
+    assert!(nos_password::verify("new-pw", &hash));
+    assert_eq!(e.users.lock().unwrap()[0].name, "admin");
+
+    let err = nos_watchdog::admin::send_reset(&ca, &socket, String::new())
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("empty"), "{err}");
+
+    // The normal broker socket never serves it, for anyone.
+    let mut conn = dial(&e.anonymous(), &e.broker).await;
+    let event = ask(
+        &mut conn,
+        WatchdogRequest::ResetAdminPassword {
+            password: "x".into(),
+        },
+    )
+    .await;
+    assert!(matches!(event, WatchdogEvent::Denied(_)), "{event:?}");
+    task.abort();
 }
