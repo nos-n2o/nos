@@ -46,6 +46,13 @@ struct Args {
     #[arg(long)]
     watchdog_socket: Option<PathBuf>,
 
+    /// Offline recovery (stopped router, root only): read a new password
+    /// (stdin line, or a no-echo prompt on a terminal), set `admin`'s hash in
+    /// `--config-file` (creating `admin` if missing), and exit. Use
+    /// `nos-watchdogd --reset-admin` while the router runs.
+    #[arg(long)]
+    reset_admin: bool,
+
     /// Only present when built with `--features dhat-heap`. Path to write
     /// the dhat heap-profile report to on exit (SIGINT).
     #[cfg(feature = "dhat-heap")]
@@ -56,6 +63,9 @@ struct Args {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
+    if args.reset_admin {
+        return offline_reset(&args).await;
+    }
     #[cfg(feature = "dhat-heap")]
     let _profiler = dhat::Profiler::builder()
         .file_name(args.profile_memory_out.clone())
@@ -114,6 +124,23 @@ async fn main() -> anyhow::Result<()> {
         .context("waiting for Ctrl-C")?;
 
     tracing::info!("shutting down");
+    Ok(())
+}
+
+/// `--reset-admin`: no socket, no identity; a router that runs is refused.
+async fn offline_reset(args: &Args) -> anyhow::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    tracing_subscriber::fmt().init();
+    let euid = std::fs::metadata("/proc/self")?.uid();
+    let ListenAddr::Unix(socket) = &args.listen;
+    let live = std::os::unix::net::UnixStream::connect(socket).is_ok();
+    if let Some(why) = nos_config::offline::refusal(euid, live) {
+        anyhow::bail!("--reset-admin refused: {why}");
+    }
+    let password = nos_password::read_new_password().context("reading the new password")?;
+    let hash = tokio::task::spawn_blocking(move || nos_password::hash(&password)).await?;
+    nos_config::offline::reset_admin(&args.config_file, hash).await?;
+    eprintln!("admin password reset in {}", args.config_file.display());
     Ok(())
 }
 

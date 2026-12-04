@@ -47,6 +47,8 @@ All **wire types** (`Config`, `BgpInstance`, `Request`, `Event`, `ConfigOp`, `Ip
 
 **Half-closed subscriber connections stay open.** A `Subscribe`/`SubscribeDiff` client is documented (see `client::subscribe` in `nos-cli`) to send its request then never write to the connection again — "the caller owns its lifetime." Tearing down on request-side EOF would cut every such client off after its first event, so once a subscription (`sub_task`) is active, EOF/an error on `reader` only disables further request reads (`reader_open = false`); the connection keeps draining `sub_rx` into `writer` until a write fails, then closes and aborts the forwarder. Without an active subscription, EOF/error still ends the connection immediately, as before.
 
+`--reset-admin` (`offline.rs`, #1917): offline `reset_user_password`.
+
 ## Socket path convention
 
 The socket is `/run/nos/config.sock`; tests use a tempdir.
