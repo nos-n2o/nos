@@ -923,7 +923,7 @@ pub async fn ospf_dr(w: &mut World) -> anyhow::Result<()> {
     // The baseline is taken once the previous steps' lines have landed (#886).
     let subnet_pat = format!("route prefix={SUBNET}");
     let subnet0 = c.count_fresh(&subnet_pat).await;
-    // timer: ribd reapply tick 10s
+    // timer: ribd resync on OSPF push (200 ms wake, tick 60 s)
     c.assert_quiet(&subnet_pat, subnet0, 15).await?;
 
     // RFC 2328 §13.4 (#731): router-b, the bridge's DR, restarts under
@@ -2726,7 +2726,7 @@ pub async fn ospf_stub(w: &mut World) -> anyhow::Result<()> {
     log("confirming router-b's discard route survives a reapply");
     let failed = format!("failed to add route prefix={range}");
     let (failed0, discard0) = (b.count_fresh(&failed).await, b.count_fresh(&discard).await);
-    // timer: ribd reapply tick 10s
+    // timer: ribd resync on OSPF push (200 ms wake, tick 60 s)
     b.assert_quiet(&failed, failed0, 15).await?;
     quiet_settled(b, &discard, discard0).await?;
 

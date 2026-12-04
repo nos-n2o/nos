@@ -516,6 +516,9 @@ pub enum InterfaceEvent {
     LinkAdded(LinkState),
     /// Reply to `GetMdb` when the domain exists. Appended last.
     Mdb(MdbView),
+    /// On `SubscribeLinks`: an address, bridge, bond or sub-interface was
+    /// applied (#1768). Appended last (wire index).
+    Applied,
 }
 
 /// Most groups one `MdbView` carries (`truncated` beyond).
@@ -749,6 +752,11 @@ mod tests {
         assert!(matches!(
             postcard::from_bytes::<InterfaceEvent>(&b).unwrap(),
             InterfaceEvent::LinkAdded(l) if l == ls(true, true)
+        ));
+        let b = postcard::to_allocvec(&InterfaceEvent::Applied).unwrap();
+        assert!(matches!(
+            postcard::from_bytes::<InterfaceEvent>(&b).unwrap(),
+            InterfaceEvent::Applied
         ));
         assert_eq!(
             postcard::to_allocvec(&InterfaceEvent::NotFound).unwrap()[0],

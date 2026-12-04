@@ -4,7 +4,7 @@ A single fixed process (like `nos-stpd`): every `acl in`/`acl out` on an `Interf
 
 ## Flow
 
-- `reconcile.rs`: `SubscribeDiff` on `Acls`/`Interfaces`/`PortAggregates` is only a trigger; every diff (and a 10 s tick) re-fetches the config into a `plan::Plan`.
+- `reconcile.rs`: `SubscribeDiff` on `Acls`/`Interfaces`/`PortAggregates` is only a trigger; every diff (and a 60 s tick) re-fetches the config into a `plan::Plan`.
 - `plan.rs` (pure): `Compiler` compiles each ACL once per change (logs `compiled acl acl= rules= filters= levels= shadowed= trailing=`, the e2e anchor); a failed compile keeps the last good one (fail closed). `attachments` lists every attach point as a `Device` (`Kernel(name)` or `Aggregate { name, tag }`).
 - `link_client.rs`: `nos-interfaced`'s `SubscribeLinks` stream, reimplemented per crate (`LinkAdded` folds like `LinkChanged`). Until a snapshot with `observed: true` arrives nothing is applied (a `noop` interfaced never gives one).
 - `engine.rs`: per (device, direction) holds `{ifindex, chain, name, compiled}`; a pass resolves devices (a bond through `LinkState.port_aggregate`, never by deriving `bond<id>`), detaches what is no longer wanted, installs what changed. Driver calls block: the engine is a `Shared<D>` (`Arc<Mutex<Engine>>`) and a pass runs on `spawn_blocking` under the lock.
