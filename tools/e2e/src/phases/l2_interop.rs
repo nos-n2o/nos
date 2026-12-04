@@ -424,10 +424,10 @@ async fn nos_neighbor(a: &Router, pred: impl Fn(&Value) -> bool) -> anyhow::Resu
                 .is_some_and(|n| n.iter().any(|x| x["local_interface"] == "eth1" && pred(x)))
         })
         .await?;
-    Ok(v.as_array()
+    v.as_array()
         .and_then(|n| n.iter().find(|x| x["local_interface"] == "eth1"))
         .cloned()
-        .context("neighbor vanished")?)
+        .context("neighbor vanished")
 }
 
 fn nos_lldp(extra: &[&str]) -> Vec<String> {
@@ -456,6 +456,10 @@ pub async fn lldp_lldpd(w: &mut World) -> anyhow::Result<()> {
     }
 }
 
+#[allow(
+    clippy::many_single_char_names,
+    reason = "router and view handles, as in the other phases"
+)]
 async fn lldp_lldpd_steps(w: &World) -> anyhow::Result<()> {
     let a = w.a()?;
     tp_until(w, L, &["ip", "-4", "addr", "show", "eth1"], 30, |o| {

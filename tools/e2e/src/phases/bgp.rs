@@ -7823,7 +7823,12 @@ pub async fn evpn(w: &mut World) -> anyhow::Result<()> {
 /// non-DF (`!df`) has unicast flood off but multicast and broadcast flood *on*
 /// (EVPN local bias, #24: it delivers what its own hosts send, and the egress
 /// filters drop what the other PEs of the segment sent).
-async fn bridge_port_flood(w: &World, container: &str, dev: &str, df: bool) -> anyhow::Result<()> {
+pub(super) async fn bridge_port_flood(
+    w: &World,
+    container: &str,
+    dev: &str,
+    df: bool,
+) -> anyhow::Result<()> {
     let (uni, bum) = if df { ("on", "on") } else { ("off", "on") };
     let mut last = String::new();
     for _ in 0..30 {
@@ -7990,7 +7995,7 @@ pub(super) async fn gobgp_owned(w: &World, args: Vec<String>) -> anyhow::Result<
 }
 
 /// Runs an iproute2 command inside router-a's network namespace.
-async fn netns_a(w: &World, cmd: &[&str]) -> anyhow::Result<String> {
+pub(super) async fn netns_a(w: &World, cmd: &[&str]) -> anyhow::Result<String> {
     w.dock.in_netns(NETNS_HELPER_IMAGE, "router-a", cmd).await
 }
 

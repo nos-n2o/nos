@@ -11,7 +11,6 @@
 
 use std::time::Duration;
 
-use anyhow::bail;
 use nos_proto::{LoginBackend, RadiusServer, TacacsAuthentication, TacacsServer};
 
 use super::pki::{run_provision, run_provision_ok};

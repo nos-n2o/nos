@@ -19,7 +19,7 @@ use bollard::query_parameters::{
 use bollard::{body_full, Docker};
 use futures::StreamExt;
 
-use crate::consts::{HOST_IMAGE, NETNS_HELPER_IMAGE, PYTHON_HELPER_IMAGE};
+use crate::consts::{ETHTOOL_HELPER_IMAGE, HOST_IMAGE, NETNS_HELPER_IMAGE, PYTHON_HELPER_IMAGE};
 use crate::lab::{cpuset_env, lab_env, prefixed, LAB_LABEL};
 use crate::oom::{Ledger, Reading, ROUTER_LABEL};
 
@@ -1198,6 +1198,11 @@ fn helper_dockerfile(tag: &str) -> Option<&'static str> {
             RUN apt-get update && apt-get install -y --no-install-recommends iproute2 \\\n \
             && rm -rf /var/lib/apt/lists/*\n",
         ),
+        ETHTOOL_HELPER_IMAGE => Some(
+            "FROM debian:trixie-slim\n\
+            RUN apt-get update && apt-get install -y --no-install-recommends iproute2 ethtool \\\n \
+            && rm -rf /var/lib/apt/lists/*\n",
+        ),
         PYTHON_HELPER_IMAGE => Some(
             "FROM debian:trixie-slim\n\
             RUN apt-get update && apt-get install -y --no-install-recommends python3-minimal \\\n \
@@ -1260,8 +1265,8 @@ fn tar_one(path: &str, contents: &[u8]) -> anyhow::Result<Vec<u8>> {
 #[cfg(test)]
 mod image_tests {
     use super::{
-        helper_dockerfile, image_from, lock_dir, Dock, HOST_IMAGE, NETNS_HELPER_IMAGE,
-        PYTHON_HELPER_IMAGE,
+        helper_dockerfile, image_from, lock_dir, Dock, ETHTOOL_HELPER_IMAGE, HOST_IMAGE,
+        NETNS_HELPER_IMAGE, PYTHON_HELPER_IMAGE,
     };
     use std::path::PathBuf;
 
@@ -1278,6 +1283,7 @@ mod image_tests {
     fn each_helper_image_installs_its_tool() {
         for (tag, tool) in [
             (NETNS_HELPER_IMAGE, "iproute2"),
+            (ETHTOOL_HELPER_IMAGE, "ethtool"),
             (PYTHON_HELPER_IMAGE, "python3-minimal"),
             (HOST_IMAGE, "tcpdump"),
         ] {

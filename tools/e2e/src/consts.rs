@@ -779,6 +779,8 @@ pub const MICRO_ADDRESS_A: &str = "203.0.113.201/30";
 pub const MICRO_ADDRESS_B: &str = "203.0.113.202/30";
 pub const NETNS_HELPER_IMAGE: &str = "nos-verify-netns-helper:local";
 /// Debian + python3 (raw `AF_PACKET` injection, `lacp`'s Marker PDU).
+/// Debian + iproute2 + ethtool (`evpn-esi-srl`: tx checksum offload off on veths).
+pub const ETHTOOL_HELPER_IMAGE: &str = "nos-verify-ethtool-helper:local";
 pub const PYTHON_HELPER_IMAGE: &str = "nos-verify-python-helper:local";
 
 pub const COMMUNITY_AA: u32 = 65001;
@@ -938,6 +940,7 @@ pub const FREERADIUS_IMAGE: &str = "freeradius/freeradius-server:3.2.8@sha256:bb
 /// Nokia SR Linux 26.7.2 (`evpn-esi-srl`, #1850), public on ghcr.io.
 pub const SRL_IMAGE: &str = "ghcr.io/nokia/srlinux:26.7.2@sha256:0096fe3ebcafabb7253492e2060425fe027a168e0e066766d1e85efbb0b48be8";
 /// Images the harness pulls.
+#[cfg(test)]
 pub const PULLED_IMAGES: [&str; 3] = [FRR_IMAGE, FREERADIUS_IMAGE, SRL_IMAGE];
 /// Built by the harness: Debian + iproute2 + lldpd (`lacp-linux-bond`,
 /// `lldp-lldpd`), and tac_plus-ng (`aaa-tacplus`).

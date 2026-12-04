@@ -15,5 +15,6 @@ RFC 8907 over TCP: PAP or ASCII login with `service=nos` authorization, accounti
 
 - MD5 is the protocol's body obfuscation (§4.5), not a choice. A reply that fails the checks (type, sequence 2, session id, length cap, a body that does not parse under the key) is a failed server, never a reject: a wrong key looks like an unreachable server.
 - One TCP connection per session unless `pool` is set and the server echoes the single-connect flag on the first reply (a stale pooled connection is retried once on a fresh one, idle over 60 s is dropped). Per-command authorization is not built.
+- RFC 8907: only a PAP/CHAP authentication START is minor version 1 (the stub drops a wrong version, `bad version`); an authorization reply with an unknown mandatory `name=value` is `Rejected` (`name*value` is ignored); FOLLOW, RESTART and ERROR are `Rejected` (#1825, #1828, #1829).
 - The client binds in the default network namespace unless `Server.vrf` names a Linux VRF device (`SO_BINDTODEVICE`).
 - `nos-tacacs-stub` ships in the `lab` image stage only, never in a production image.

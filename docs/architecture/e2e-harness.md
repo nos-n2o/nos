@@ -37,6 +37,11 @@ Contributor-facing; moved from the root `CLAUDE.md` (#260). Phase list: [e2e-pha
   - A phase that changes the hello interval restores both timers (`ospf`, `ospfv3`, `abr`: broken 5/10, restore 1/10). `ospf-forged-lsa` and `ospf-aging` set 1/40 where they create the profile (a frozen daemon must stay silent). `ospf-bfd` and `ospfv3-bfd` switch the lab to 10/40, wait until it is settled, run, and restore 1/10 (also on failure). `ospfv3-graceful-restart` runs at 10/40 and restores 1/10. `ospf-flood` and `ospfv3-flood` wait for the LSAs to settle before their quiet baseline, and `ospfv3-mtu-pagination` starts router-b only after router-a holds its AS-external LSAs: with hello 1 the adjacency otherwise beats them. FRR phases set `ip ospf hello-interval 1` and `dead-interval 10`.
   - BGP has the same kind of default: `connect-retry-time` 3 s on every peer-group (root `CLAUDE.md`).
 
+## Third-party fixtures (#1848)
+
+- `phases/thirdparty.rs` starts them (`tp_start`, `tp_until`, `tp_json`, `tp_dump_on_err`); `frr.rs` keeps the `frr_*` names. Their container names are in `consts::THIRD_PARTY` (no `nos` user for `Dock::exec`).
+- Pulled images (FRR, FreeRADIUS, SR Linux) are pinned by digest and pulled with 3 tries (5 s, 15 s). Built images: `nos-e2e-l2peer` (Debian + iproute2 + lldpd, base by digest) and `nos-e2e-tacplus` (tac_plus-ng from a commit tarball, `sha256sum -c`), like mstpd. Not shipped.
+
 ## Parallel labs (#1049)
 
 Three labs run side by side on one docker host (`NOS_E2E_LAB=<k>`, `k` in 0..2); lab 0 is the historical lab, byte for byte, and is what CI uses.

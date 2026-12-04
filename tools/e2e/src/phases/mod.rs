@@ -10,6 +10,8 @@ mod bfd_link;
 mod bgp;
 mod bmp;
 mod drivers;
+mod evpn_frr;
+mod evpn_srl;
 mod frr;
 mod l2_interop;
 pub mod order;
@@ -202,6 +204,9 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "lldp-lldpd" => l2_interop::lldp_lldpd(w).await,
         "aaa-freeradius" => aaa_interop::aaa_freeradius(w).await,
         "aaa-tacplus" => aaa_interop::aaa_tacplus(w).await,
+        "evpn-esi-frr" => evpn_frr::evpn_esi_frr(w).await,
+        "evpn-mobility-frr" => evpn_frr::evpn_mobility_frr(w).await,
+        "evpn-esi-srl" => evpn_srl::evpn_esi_srl(w).await,
         "ospfv3" => ospf::ospfv3_phase(w).await,
         "ospfv3-asbr" => ospf::ospfv3_asbr(w).await,
         "ospfv3-abr" => ospf::ospfv3_abr(w).await,
@@ -504,6 +509,9 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "evpn-mcast-nlri",
             "evpn-mcast",
             "evpn-esi",
+            "evpn-esi-frr",
+            "evpn-mobility-frr",
+            "evpn-esi-srl",
             "evpn-esi-auto",
             "evpn-dataplane",
             "evpn-single-active",
@@ -642,6 +650,9 @@ pub const ALL: &[&str] = &[
     "evpn-mcast",
     "rtc",
     "evpn-esi",
+    "evpn-esi-frr",
+    "evpn-mobility-frr",
+    "evpn-esi-srl",
     "evpn-esi-auto",
     "evpn-dataplane",
     "evpn-single-active",
