@@ -1256,9 +1256,10 @@ fn parse_open(body: &[u8]) -> Result<OpenMessage, WireError> {
     let my_as = u16::from_be_bytes([body[1], body[2]]);
     let hold_time = u16::from_be_bytes([body[3], body[4]]);
     let bgp_identifier = Ipv4Addr::new(body[5], body[6], body[7], body[8]);
-    // RFC 9072: `opt_param_len == 255` followed by a `255` type octet marks the
-    // extended form — a 2-byte total length, then parameters with 2-byte lengths.
-    let extended = body[9] == 255 && body.get(10) == Some(&255);
+    // RFC 9072 §2: a non-zero one-octet length (ignored once the form is known;
+    // senders use 255) followed by a `255` type octet marks the extended form —
+    // a 2-byte total length, then parameters with 2-byte lengths.
+    let extended = body[9] != 0 && body.get(10) == Some(&255);
     let (opt_param_len, opt_params) = if extended {
         if body.len() < 13 {
             return Err(WireError::MalformedOpen);
@@ -1802,7 +1803,8 @@ fn parse_one_attribute(
             acc.out.originator_id = Some(Ipv4Addr::new(value[0], value[1], value[2], value[3]));
         }
         ATTR_CLUSTER_LIST => {
-            if !value.len().is_multiple_of(4) {
+            // RFC 7606 §7: a non-zero multiple of 4.
+            if value.is_empty() || !value.len().is_multiple_of(4) {
                 acc.out.withdraw = true;
                 return Ok(());
             }
@@ -1814,7 +1816,8 @@ fn parse_one_attribute(
                 .collect();
         }
         ATTR_COMMUNITY => {
-            if !value.len().is_multiple_of(4) {
+            // RFC 7606 §7: a non-zero multiple of 4.
+            if value.is_empty() || !value.len().is_multiple_of(4) {
                 acc.out.withdraw = true;
                 return Ok(());
             }
@@ -1826,7 +1829,8 @@ fn parse_one_attribute(
                 .collect();
         }
         ATTR_EXTENDED_COMMUNITIES => {
-            if !value.len().is_multiple_of(8) {
+            // RFC 7606 §7: a non-zero multiple of 8.
+            if value.is_empty() || !value.len().is_multiple_of(8) {
                 acc.out.withdraw = true;
                 return Ok(());
             }
@@ -1838,7 +1842,8 @@ fn parse_one_attribute(
                 .collect();
         }
         ATTR_LARGE_COMMUNITY => {
-            if !value.len().is_multiple_of(12) {
+            // RFC 7606 §7: a non-zero multiple of 12.
+            if value.is_empty() || !value.len().is_multiple_of(12) {
                 acc.out.withdraw = true;
                 return Ok(());
             }
@@ -1880,6 +1885,11 @@ fn parse_one_attribute(
                 asn: u32::from_be_bytes(value[0..4].try_into().unwrap()),
                 router_id: Ipv4Addr::new(value[4], value[5], value[6], value[7]),
             });
+        }
+        // RFC 6793 §4.1: a 4-octet session never carries these; discard (also a
+        // malformed AS4_AGGREGATOR on a 2-octet session), keep the UPDATE.
+        ATTR_AS4_PATH | ATTR_AS4_AGGREGATOR => {
+            debug!(attr_type, "discarding as4_path/as4_aggregator attribute");
         }
         ATTR_OTC => {
             let Ok(v) = <[u8; 4]>::try_from(value) else {
@@ -1959,25 +1969,33 @@ fn parse_path_attributes(
     let mut seen = [false; 256];
 
     while !data.is_empty() {
+        // RFC 7606 §4: fewer than three octets left cannot hold an attribute.
         if data.len() < 2 {
-            return Err(WireError::MalformedUpdate);
+            debug!("one stray octet after the path attributes");
+            acc.out.withdraw = true;
+            break;
         }
         let flags = data[0];
         let attr_type = data[1];
-        let (len, header_len) = if flags & ATTR_FLAG_EXTENDED_LENGTH != 0 {
-            if data.len() < 4 {
-                return Err(WireError::MalformedUpdate);
-            }
-            (usize::from(u16::from_be_bytes([data[2], data[3]])), 4)
+        // RFC 7606 §4: a length conflicting with the Total Path Attribute
+        // Length is treat-as-withdraw (the NLRI is located by that total), but
+        // MP_* has no NLRI to withdraw: reset. The walk stops here.
+        let header = if flags & ATTR_FLAG_EXTENDED_LENGTH != 0 {
+            (data.len() >= 4).then(|| (usize::from(u16::from_be_bytes([data[2], data[3]])), 4))
         } else {
-            if data.len() < 3 {
+            (data.len() >= 3).then(|| (usize::from(data[2]), 3))
+        };
+        let Some((len, header_len)) = header.filter(|(l, h)| data.len() >= h + l) else {
+            if matches!(attr_type, ATTR_MP_REACH_NLRI | ATTR_MP_UNREACH_NLRI) {
                 return Err(WireError::MalformedUpdate);
             }
-            (usize::from(data[2]), 3)
+            debug!(
+                attr_type,
+                "path attribute length overruns the attribute block"
+            );
+            acc.out.withdraw = true;
+            break;
         };
-        if data.len() < header_len + len {
-            return Err(WireError::MalformedUpdate);
-        }
         let value = &data[header_len..header_len + len];
 
         'attr: {
@@ -2901,17 +2919,7 @@ fn encode_path_attrs(
 /// `MP_UNREACH_NLRI` attribute per batch.
 fn encode_attributes(update: &UpdateMessage, two_octet_as: bool) -> Vec<u8> {
     let mut out = Vec::new();
-    if let Some(attrs) = &update.attributes {
-        encode_path_attrs(&mut out, attrs, !update.nlri.is_empty(), two_octet_as);
-    }
-    if let Some(pmsi) = update.attributes.as_ref().and_then(|a| a.pmsi.as_ref()) {
-        encode_attribute(
-            &mut out,
-            ATTR_FLAG_OPTIONAL_TRANSITIVE,
-            ATTR_PMSI_TUNNEL,
-            &encode_pmsi(pmsi),
-        );
-    }
+    // RFC 7606 §5.1: MP_REACH/MP_UNREACH first.
     for mp in &update.mp_reach {
         encode_attribute(
             &mut out,
@@ -2926,6 +2934,17 @@ fn encode_attributes(update: &UpdateMessage, two_octet_as: bool) -> Vec<u8> {
             ATTR_FLAG_OPTIONAL_NON_TRANSITIVE,
             ATTR_MP_UNREACH_NLRI,
             &encode_mp_unreach(mp),
+        );
+    }
+    if let Some(attrs) = &update.attributes {
+        encode_path_attrs(&mut out, attrs, !update.nlri.is_empty(), two_octet_as);
+    }
+    if let Some(pmsi) = update.attributes.as_ref().and_then(|a| a.pmsi.as_ref()) {
+        encode_attribute(
+            &mut out,
+            ATTR_FLAG_OPTIONAL_TRANSITIVE,
+            ATTR_PMSI_TUNNEL,
+            &encode_pmsi(pmsi),
         );
     }
     out
@@ -3390,6 +3409,26 @@ mod tests {
             data = &data[hdr + len..];
         }
         types
+    }
+
+    /// RFC 7606 §5.1: MP_REACH/MP_UNREACH come before every other attribute.
+    #[test]
+    fn mp_attributes_are_encoded_first() {
+        let mut update = as_path_update(vec![65001]);
+        update.mp_unreach.push(MpUnreachNlri {
+            afi: AFI_IPV6,
+            safi: 1,
+            withdrawn: vec!["2001:db8::/32".parse().unwrap()],
+            withdrawn_path_ids: vec![],
+            evpn: vec![],
+            flowspec: vec![],
+            flowspec_vpn: vec![],
+            vpn: vec![],
+            rtc: vec![],
+        });
+        let types = attr_types(&update, false);
+        assert_eq!(types[0], ATTR_MP_UNREACH_NLRI);
+        assert!(types.contains(&ATTR_ORIGIN));
     }
 
     #[test]
@@ -4277,8 +4316,10 @@ mod tests {
         };
         let mut wire = encoded(BgpMessage::Update(update));
         // The last NLRI is `[5, 1, 24, 192, 0, 2]`: claim 6 octets, 5 follow.
-        let at = wire.len() - 6;
-        assert_eq!(wire[at], 5);
+        let at = wire
+            .windows(6)
+            .position(|w| w == [5, 1, 24, 192, 0, 2])
+            .unwrap();
         wire[at] = 6;
         let mut buf = BytesMut::from(wire.as_slice());
         assert!(BgpCodec::default().decode(&mut buf).is_err());
@@ -5173,13 +5214,14 @@ mod tests {
     }
 
     #[test]
-    fn malformed_attribute_framing_still_resets() {
-        // Attribute claims 5 value bytes but only 1 remains.
+    fn attribute_overrun_is_treat_as_withdraw() {
+        // Attribute claims 5 value bytes but only 1 remains: the NLRI after
+        // the attribute block is located by the total, and withdrawn.
         let attrs = [0x40, ATTR_ORIGIN, 5, 0];
-        assert!(matches!(
-            parse_update(&body_with(&attrs), &HashSet::new(), false),
-            Err(WireError::MalformedUpdate)
-        ));
+        let u = parse_update(&body_with(&attrs), &HashSet::new(), false).unwrap();
+        assert!(u.attributes.is_none());
+        assert_eq!(u.withdrawn_routes.len(), 1);
+        assert!(u.nlri.is_empty());
     }
 
     #[test]
@@ -5561,34 +5603,33 @@ mod shutdown_message_tests {
     #[test]
     fn attribute_header_boundary() {
         assert!(attrs(&[]).is_ok());
-        // One byte, then flags+type without a length byte.
-        assert!(matches!(attrs(&[0x40]), Err(WireError::MalformedUpdate)));
-        assert!(matches!(
-            attrs(&[0x40, ATTR_ORIGIN]),
-            Err(WireError::MalformedUpdate)
-        ));
+        // RFC 7606 §4: a short header or an overrun is treat-as-withdraw.
+        assert!(attrs(&[0x40]).unwrap().withdraw);
+        assert!(attrs(&[0x40, ATTR_ORIGIN]).unwrap().withdraw);
         // Exact: header of 3, value of 1.
         assert_eq!(
             attrs(&[0x40, ATTR_ORIGIN, 1, 0]).unwrap().origin,
             Some(Origin::Igp)
         );
-        assert!(matches!(
-            attrs(&[0x40, ATTR_ORIGIN, 1]),
-            Err(WireError::MalformedUpdate)
-        ));
+        assert!(attrs(&[0x40, ATTR_ORIGIN, 1]).unwrap().withdraw);
         // Extended length: header of 4.
-        assert!(matches!(
-            attrs(&[0x50, ATTR_ORIGIN, 0]),
-            Err(WireError::MalformedUpdate)
-        ));
+        assert!(attrs(&[0x50, ATTR_ORIGIN, 0]).unwrap().withdraw);
         assert_eq!(
             attrs(&[0x50, ATTR_ORIGIN, 0, 1, 2]).unwrap().origin,
             Some(Origin::Incomplete)
         );
-        assert!(matches!(
-            attrs(&[0x50, ATTR_ORIGIN, 0, 1]),
-            Err(WireError::MalformedUpdate)
-        ));
+        assert!(attrs(&[0x50, ATTR_ORIGIN, 0, 1]).unwrap().withdraw);
+        // MP_* has no NLRI to withdraw: a short one resets the session.
+        for t in [ATTR_MP_REACH_NLRI, ATTR_MP_UNREACH_NLRI] {
+            assert!(matches!(
+                attrs(&[0x80, t, 9, 0]),
+                Err(WireError::MalformedUpdate)
+            ));
+            assert!(matches!(
+                attrs(&[0x90, t, 0]),
+                Err(WireError::MalformedUpdate)
+            ));
+        }
         // Header only, zero-length value: framing is fine, content is not.
         assert!(attrs(&[0x50, ATTR_ORIGIN, 0, 0]).unwrap().withdraw);
     }
@@ -5913,5 +5954,64 @@ mod shutdown_message_tests {
         );
         let un = decode_mp_unreach(&[0, 1, 1, 24, 198, 51, 100], &HashSet::new()).unwrap();
         assert_eq!(un.withdrawn.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod conformance_tests {
+    use super::*;
+
+    fn attrs(data: &[u8], two_octet_as: bool) -> ParsedAttributes {
+        parse_path_attributes(data, &HashSet::new(), two_octet_as).unwrap()
+    }
+
+    /// RFC 6793 §4.1 (#1780): AS4_PATH/AS4_AGGREGATOR are discarded on a
+    /// 4-octet session, and a malformed AS4_AGGREGATOR on a 2-octet one.
+    #[test]
+    fn as4_attributes_are_discarded() {
+        let mut a = Vec::new();
+        encode_attribute(&mut a, 0xC0, ATTR_AS4_PATH, &[2, 1, 0, 0, 0xFD, 0xE9]);
+        encode_attribute(
+            &mut a,
+            0xC0,
+            ATTR_AS4_AGGREGATOR,
+            &[0, 0, 0xFD, 0xE9, 1, 1, 1, 1],
+        );
+        let p = attrs(&a, false);
+        assert!(p.unknown.is_empty() && !p.withdraw);
+        assert!(p.aggregator.is_none());
+        // 2-octet session, AS4_AGGREGATOR of the wrong length.
+        let mut b = Vec::new();
+        encode_attribute(&mut b, 0xC0, ATTR_AS4_AGGREGATOR, &[1, 2, 3]);
+        assert!(attrs(&b, true).unknown.is_empty());
+    }
+
+    /// RFC 7606 §7: a zero-length attribute is treat-as-withdraw.
+    #[test]
+    fn zero_length_list_attributes_are_withdrawn() {
+        for t in [
+            ATTR_COMMUNITY,
+            ATTR_EXTENDED_COMMUNITIES,
+            ATTR_LARGE_COMMUNITY,
+            ATTR_CLUSTER_LIST,
+        ] {
+            // flags are checked first: CLUSTER_LIST is non-transitive
+            let flags = if t == ATTR_CLUSTER_LIST { 0x80 } else { 0xC0 };
+            let mut a2 = Vec::new();
+            encode_attribute(&mut a2, flags, t, &[]);
+            assert!(attrs(&a2, false).withdraw, "type {t}");
+        }
+    }
+
+    /// RFC 9072 §2: the extended form is recognised by the type octet 255
+    /// whenever the one-octet length is non-zero.
+    #[test]
+    fn extended_open_is_detected_by_the_type_octet() {
+        // Version, AS, hold, id, non-ext length 200 (not 255), type 255, len 0.
+        let body = [4, 0xFD, 0xE9, 0, 90, 1, 1, 1, 1, 200, 255, 0, 0];
+        assert!(parse_open(&body).unwrap().capabilities.is_empty());
+        // Length 0: not extended, the trailing octets are not read.
+        let body = [4, 0xFD, 0xE9, 0, 90, 1, 1, 1, 1, 0, 255, 0, 0];
+        assert!(parse_open(&body).unwrap().capabilities.is_empty());
     }
 }

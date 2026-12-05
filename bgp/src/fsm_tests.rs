@@ -234,6 +234,7 @@ fn a_cross_family_unicast_needs_the_peers_extended_next_hop() {
         add_path: None,
         role: None,
         strict_mode: false,
+        own_ibgp_id: None,
     };
     let mut open = message::build_open(65002, Ipv4Addr::new(2, 2, 2, 2), 90);
     open.capabilities.extend([
@@ -276,6 +277,7 @@ fn rtc_is_negotiated_only_when_configured_and_advertised() {
         add_path: None,
         role: None,
         strict_mode: false,
+        own_ibgp_id: None,
     };
     let mut open = message::build_open(65002, Ipv4Addr::new(2, 2, 2, 2), 90);
     let both = vec![AddressFamily::Vpnv4Unicast, AddressFamily::RtConstraint];
@@ -353,6 +355,7 @@ fn a_malformed_message_in_any_state_sends_its_notification_and_closes() {
             add_path: None,
             role: None,
             strict_mode: false,
+            own_ibgp_id: None,
         },
     );
     assert_eq!(next, None);
