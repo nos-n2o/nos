@@ -347,6 +347,8 @@ pub async fn run(
                 DiffScope::RoutingTables,
                 DiffScope::StaticRoutingInstances,
                 DiffScope::OspfInstances,
+                // A BFD profile's timers reach the session target (#1768).
+                DiffScope::BfdProfiles,
             ],
         )
         .await
