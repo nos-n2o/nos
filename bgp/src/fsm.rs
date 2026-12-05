@@ -111,16 +111,6 @@ fn afi_of_addr(addr: IpAddr) -> u16 {
     }
 }
 
-/// The `AddressFamily` a `ROUTE_REFRESH`'s wire AFI names, if it's one this
-/// crate understands.
-fn family_of_afi(afi: u16) -> Option<AddressFamily> {
-    match afi {
-        AFI_IPV4 => Some(AddressFamily::Ipv4Unicast),
-        AFI_IPV6 => Some(AddressFamily::Ipv6Unicast),
-        _ => None,
-    }
-}
-
 /// Builds the `MultiProtocol`/`ExtendedNextHop` capabilities this session's
 /// own OPEN should advertise, from its peer-group's configured
 /// `address_families` and this session's own transport AFI. RFC 8950: an AF
@@ -910,24 +900,20 @@ async fn resend_loc_rib(
         );
         return;
     }
-    // A Flowspec, VPN or EVPN refresh names its own family (resent by
-    // `resend_all`); any other SAFI keeps meaning unicast of its AFI.
-    let family = if matches!(
-        rr.safi,
-        message::SAFI_FLOWSPEC
-            | message::SAFI_FLOWSPEC_VPN
-            | message::SAFI_VPN
-            | message::SAFI_EVPN
-            | message::SAFI_RTC
-    ) {
-        gr::family_of(rr.afi, rr.safi)
-    } else {
-        family_of_afi(rr.afi)
+    // RFC 2918 §4: a refresh for an <AFI, SAFI> not negotiated on this
+    // session is ignored (no fallback to IPv4 unicast).
+    let family = match state {
+        State::Established(remote)
+            if negotiated_wire_families(remote).contains(&(rr.afi, rr.safi)) =>
+        {
+            gr::family_of(rr.afi, rr.safi)
+        }
+        _ => None,
     };
     let Some(family) = family else {
         debug!(
             peer = %peer.remote_address, afi = rr.afi,
-            "ignoring route-refresh for unrecognized afi"
+            "ignoring route-refresh for a family not negotiated"
         );
         return;
     };
@@ -1012,6 +998,29 @@ async fn send_counted(
     Ok(())
 }
 
+/// The `(AFI, SAFI)` pairs this session negotiated.
+fn negotiated_wire_families(remote: &RemoteInfo) -> Vec<(u16, u8)> {
+    [
+        remote.negotiated_ipv4_unicast.then_some((AFI_IPV4, 1)),
+        remote.negotiated_ipv6_unicast.then_some((AFI_IPV6, 1)),
+        remote.negotiated_vpn[0].then_some((AFI_IPV4, message::SAFI_VPN)),
+        remote.negotiated_vpn[1].then_some((AFI_IPV6, message::SAFI_VPN)),
+        remote.negotiated_flowspec_vpn[0].then_some((AFI_IPV4, message::SAFI_FLOWSPEC_VPN)),
+        remote.negotiated_flowspec_vpn[1].then_some((AFI_IPV6, message::SAFI_FLOWSPEC_VPN)),
+        remote
+            .negotiated_evpn
+            .then_some((message::AFI_L2VPN, message::SAFI_EVPN)),
+        remote.negotiated_flowspec[0].then_some((AFI_IPV4, message::SAFI_FLOWSPEC)),
+        remote.negotiated_flowspec[1].then_some((AFI_IPV6, message::SAFI_FLOWSPEC)),
+        remote
+            .negotiated_rtc
+            .then_some((AFI_IPV4, message::SAFI_RTC)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
 /// RFC 2918 outbound: request a refresh for every address family this
 /// session actually negotiated.
 async fn send_route_refresh(
@@ -1030,23 +1039,8 @@ async fn send_route_refresh(
         );
         return;
     }
-    let families = [
-        remote.negotiated_ipv4_unicast.then_some((AFI_IPV4, 1)),
-        remote.negotiated_ipv6_unicast.then_some((AFI_IPV6, 1)),
-        remote.negotiated_vpn[0].then_some((AFI_IPV4, message::SAFI_VPN)),
-        remote.negotiated_vpn[1].then_some((AFI_IPV6, message::SAFI_VPN)),
-        remote.negotiated_flowspec_vpn[0].then_some((AFI_IPV4, message::SAFI_FLOWSPEC_VPN)),
-        remote.negotiated_flowspec_vpn[1].then_some((AFI_IPV6, message::SAFI_FLOWSPEC_VPN)),
-        remote
-            .negotiated_evpn
-            .then_some((message::AFI_L2VPN, message::SAFI_EVPN)),
-        remote.negotiated_flowspec[0].then_some((AFI_IPV4, message::SAFI_FLOWSPEC)),
-        remote.negotiated_flowspec[1].then_some((AFI_IPV6, message::SAFI_FLOWSPEC)),
-        remote
-            .negotiated_rtc
-            .then_some((AFI_IPV4, message::SAFI_RTC)),
-    ];
-    for (afi, safi) in families.into_iter().flatten() {
+    let families = negotiated_wire_families(remote);
+    for (afi, safi) in families {
         let _ = send_counted(
             counters,
             writer,
