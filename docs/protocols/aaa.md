@@ -120,7 +120,7 @@ Example with `login-order radius local`:
 |---|---|---|
 | A login is accepted (shell, REST, redeemed ssh ticket) | Start | START |
 | The session ends (up to 5 s late) | Stop | STOP with the elapsed time |
-| A config commit | Interim-Update, `commit:<transaction>` | STOP, `commit:<transaction>` |
+| A config commit | Start then Stop, `commit:<transaction>` | STOP, `commit:<transaction>` |
 | `save`, `rollback`, `commit confirm`, `commit cancel` | not sent | STOP with the command |
 | A `show` or operational line in the shell | not sent | STOP, `cmd:<line>` |
 

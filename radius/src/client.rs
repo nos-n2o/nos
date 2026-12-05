@@ -133,6 +133,9 @@ pub async fn authenticate(
                 (attr::USER_NAME, user.as_bytes().to_vec()),
                 (attr::USER_PASSWORD, password.as_bytes().to_vec()),
                 (attr::NAS_IDENTIFIER, nas_identifier.as_bytes().to_vec()),
+                // RFC 2865 §5.6 Login, §5.41 Virtual (#1842); no NAS-Port.
+                (attr::SERVICE_TYPE, 1u32.to_be_bytes().to_vec()),
+                (attr::NAS_PORT_TYPE, 5u32.to_be_bytes().to_vec()),
             ],
         );
         let ra = p.authenticator;

@@ -592,10 +592,12 @@ async fn account_worker(ctx: Arc<Ctx>, mut rx: tokio::sync::mpsc::Receiver<Recor
         let servers = radius_servers(&ctx, &cfg, true).await;
         // RADIUS has no command record.
         if !servers.is_empty() && !matches!(record, Record::Command { .. }) {
-            if nos_radius::account(&servers, accounting::attrs(&record)).await {
-                debug!(?record, "radius accounting acknowledged");
-            } else {
-                warn!(?record, "radius accounting not acknowledged by any server");
+            for a in accounting::attrs_seq(&record) {
+                if nos_radius::account(&servers, a).await {
+                    debug!(?record, "radius accounting acknowledged");
+                } else {
+                    warn!(?record, "radius accounting not acknowledged by any server");
+                }
             }
         }
         let servers = tacacs_servers(&ctx, &cfg).await;
@@ -891,7 +893,8 @@ async fn radius_login(
     password: &str,
 ) -> Result<UserRole, nos_radius::AuthError> {
     let servers = radius_servers(ctx, cfg, false).await;
-    let accepted = nos_radius::authenticate(&servers, user, password, "nos").await?;
+    let accepted =
+        nos_radius::authenticate(&servers, user, password, &accounting::nas_identifier()).await?;
     let ty = match cfg.aaa.role_attribute {
         RoleAttribute::FilterId => nos_radius::attr::FILTER_ID,
         RoleAttribute::Class => nos_radius::attr::CLASS,

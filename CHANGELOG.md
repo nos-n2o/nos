@@ -31,6 +31,8 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 
 ### Changed
 
+- **AAA**: RADIUS Access-Requests carry Service-Type Login and NAS-Port-Type Virtual, NAS-Identifier is the hostname, and a config commit sends an accounting Start then Stop (was a lone Interim-Update). The TACACS+ client ignores a reply with a wrong version or the unencrypted flag.
+
 - Nothing yet: there is no earlier release to change from.
 
 ### Fixed

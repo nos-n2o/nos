@@ -306,10 +306,10 @@ pub async fn aaa(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
 
-    log("accounting: a Start for the login and an Interim-Update for its commit reach the server");
+    log("accounting: a Start for the login and a Start then Stop for its commit reach the server");
     for needle in [
         "accounting status=1 user=rad-admin",
-        "accounting status=3 user=rad-admin session=commit:",
+        "accounting status=2 user=rad-admin session=commit:",
     ] {
         let mut seen = false;
         for _ in 0..15 {
@@ -735,8 +735,8 @@ async fn rest_radius(w: &World) -> anyhow::Result<()> {
     if (s, put, commit) != (201, 200, 200) {
         bail!("rad-admin over REST: open {s}, edit {put}, commit {commit}, want 201/200/200");
     }
-    log("accounting: the REST login has its own Start, its commit an Interim-Update");
-    let interim = "accounting status=3 user=rad-admin session=commit:rad-rest";
+    log("accounting: the REST login has its own Start, its commit a Start and a Stop");
+    let interim = "accounting status=2 user=rad-admin session=commit:rad-rest";
     for _ in 0..15 {
         let logs = w.dock.logs(RADIUS_STUB).await?;
         if starts(&logs) > starts_before && logs.contains(interim) {

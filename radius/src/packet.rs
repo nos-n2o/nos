@@ -11,6 +11,8 @@ pub mod attr {
     pub const REPLY_MESSAGE: u8 = 18;
     pub const CLASS: u8 = 25;
     pub const NAS_IP_ADDRESS: u8 = 4;
+    pub const SERVICE_TYPE: u8 = 6;
+    pub const NAS_PORT_TYPE: u8 = 61;
     pub const NAS_IDENTIFIER: u8 = 32;
     pub const ACCT_STATUS_TYPE: u8 = 40;
     pub const ACCT_SESSION_ID: u8 = 44;
