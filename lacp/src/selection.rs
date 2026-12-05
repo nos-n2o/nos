@@ -33,6 +33,13 @@ pub struct PortCandidate {
     /// the tie-break in [`select`]).
     pub actor_port_priority: u16,
     pub actor_port_number: u16,
+    /// Our Actor System ID (priority, MAC) and the partner's: the lower one
+    /// decides which links stay active under a limit (802.1AX §6.4.14, #1822).
+    pub actor_system: (u16, [u8; 6]),
+    pub partner_system_priority: u16,
+    /// The partner's own Port Priority and number for this link.
+    pub partner_port_priority: u16,
+    pub partner_port_number: u16,
 }
 
 /// [`select`]'s verdict: ports in neither set are unselected.
@@ -62,12 +69,18 @@ pub fn select(
     prev_selected: &HashSet<String>,
 ) -> Selected {
     let mut group = winning_group(all);
+    // §6.4.14: the system with the lower System ID (priority, then MAC)
+    // decides; equal IDs go to us. When the partner is lower, its port order wins.
+    let partner_decides = group
+        .first()
+        .is_some_and(|c| (c.partner_system_priority, c.partner_system_id) < c.actor_system);
     group.sort_by_key(|c| {
-        (
-            !prev_selected.contains(&c.interface),
-            c.actor_port_priority,
-            c.actor_port_number,
-        )
+        let (priority, number) = if partner_decides {
+            (c.partner_port_priority, c.partner_port_number)
+        } else {
+            (c.actor_port_priority, c.actor_port_number)
+        };
+        (!prev_selected.contains(&c.interface), priority, number)
     });
     let cap = max_links.map_or(usize::MAX, |m| usize::from(m.max(1)));
     let mut out = Selected::default();
@@ -202,7 +215,35 @@ mod tests {
             partner_individual: false,
             actor_port_priority: 32768,
             actor_port_number: 1,
+            actor_system: (32768, [0; 6]),
+            partner_system_priority: 32768,
+            partner_port_priority: 32768,
+            partner_port_number: 1,
         }
+    }
+
+    /// #1822: with a lower partner System ID its port order picks the active links.
+    #[test]
+    fn lower_partner_system_id_orders_the_links() {
+        // Actor order eth3, eth2, eth1 (by priority); partner order eth1, eth2, eth3.
+        let ports = |actor: (u16, [u8; 6]), partner_prio: u16| -> Vec<PortCandidate> {
+            (1..=3u16)
+                .map(|n| PortCandidate {
+                    actor_system: actor,
+                    partner_system_priority: partner_prio,
+                    partner_port_priority: 100,
+                    partner_port_number: n,
+                    ..with_port(candidate(&format!("eth{n}"), true, 1, 1), 100 - n, n)
+                })
+                .collect()
+        };
+        let two = |c: &[PortCandidate]| select_capped(c, Some(2), &HashSet::new()).selected;
+        // Partner priority 100 beats ours (32768): the partner order wins.
+        assert_eq!(two(&ports((32768, [0; 6]), 100)), set(&["eth1", "eth2"]));
+        // We are lower: our order (eth3, eth2) wins.
+        assert_eq!(two(&ports((1, [0; 6]), 100)), set(&["eth2", "eth3"]));
+        // Equal priority, partner MAC lower... here equal MACs: actor decides.
+        assert_eq!(two(&ports((100, [0; 6]), 100)), set(&["eth2", "eth3"]));
     }
 
     fn with_port(mut c: PortCandidate, priority: u16, number: u16) -> PortCandidate {

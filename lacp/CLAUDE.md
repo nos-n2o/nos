@@ -33,7 +33,7 @@ Each came from `nos-e2e lacp`:
 - Selection is config-scoped, permanently (`selection.rs`): it never discovers membership.
 - Actor System ID is derived (FNV-1a of hostname + machine-id, `aggregate::local_system_id`), never from a member port (bonding rewrites slave MACs), overridable by `lacp-system-id`; no persisted registry. Internal state types are never `nos_proto::lacp`'s wire types.
 - LACP v2 (#894, 6.6, `docs/internals/lacp-v2.md`): default `lacp-version 1`, `2` opt-in (downgrades per port on a v1 PDU). The digest is of the config-only admin map (never link state); `cscd::resolve` over the Collecting ports gives agreement, `Link_Number` adoption and the per-link masks; steering whenever a map exists, `discard_wrong` only when agreed. `nos-interfaced` applies the masks (#895).
-- `max-links` (#1548): standby feeds the Mux `selected: false` and counts as in sync for churn; not pushed (`docs/internals/lacp.md`).
+- `max-links` (#1548, #1822): the lower System ID picks the links; standby feeds the Mux `selected: false` and counts as in sync for churn; not pushed.
 - Fallback (#1575): a push-level injection in `selection_loop`, never in `selection::select`; dwell from `Counters.last_pdu`.
 - Changing rate, system id, system priority, version or algorithm restarts every member link; a port priority change restarts only that member; `lacp-mode`, `min-links` and `max-links` restart nothing (`Port::on_activity`).
 - A member whose kernel link is down (`link_client::gate`) is out of the active set whatever its Receive state (#1821); a failed send is not `last_sent`, a stale partner view clears it (`update_NTT`, #1824).

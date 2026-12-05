@@ -363,6 +363,44 @@ async fn lacp_linux_bond_steps(w: &World) -> anyhow::Result<()> {
         },
     )
     .await?;
+
+    log("step 5 (#1822): the kernel has the lower System ID, so its port order picks the links");
+    let (code, out) = w
+        .dock
+        .exec(
+            L,
+            &[
+                "sh",
+                "-c",
+                &format!("echo 100 > /sys/class/net/{BOND}/bonding/ad_actor_sys_prio"),
+            ],
+        )
+        .await?;
+    anyhow::ensure!(code == 0, "ad_actor_sys_prio: {out}");
+    a.provision(&nos_flags(
+        "fast",
+        &["eth1", "eth2", "eth3"],
+        &["--max-links", "2", "--lacp-system-priority", "65535"],
+    ))
+    .await?;
+    a.wait_state("/v1/lacp", 60, |v| {
+        v.as_array().is_some_and(|s| {
+            s.iter().any(|g| {
+                g["ports"].as_array().is_some_and(|p| {
+                    p.iter()
+                        .any(|x| x["interface"] == "eth3" && x["standby"] == true)
+                        && p.iter()
+                            .filter(|x| x["mux_state"] == "Distributing")
+                            .count()
+                            == 2
+                })
+            })
+        })
+    })
+    .await?;
+    // ponytail: the kernel numbers its ports eth1..eth3, so this agrees with the
+    // actor order too; the unit test `lower_partner_system_id_orders_the_links`
+    // is what tells the two rules apart. Ceiling: per-port priorities in nos-provision.
     Ok(())
 }
 

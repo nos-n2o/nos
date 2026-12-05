@@ -125,12 +125,12 @@ pub fn build_ra(p: &RaParams) -> Result<Vec<u8>, BuildError> {
     let mut o = Vec::with_capacity(128);
     o.extend_from_slice(&[TYPE_RA, 0, 0, 0, prof.hop_limit]);
     // RFC 4191 §2.2: a Router Lifetime of 0 means the preference MUST be 00.
-    let prf = if lifetime == 0 {
+    let pref_bits = if lifetime == 0 {
         0
     } else {
         prf_bits(prof.preference)
     };
-    o.push(u8::from(prof.managed) << 7 | u8::from(prof.other_config) << 6 | prf << 3);
+    o.push(u8::from(prof.managed) << 7 | u8::from(prof.other_config) << 6 | pref_bits << 3);
     o.extend_from_slice(&lifetime.to_be_bytes());
     o.extend_from_slice(&prof.reachable_time.to_be_bytes());
     o.extend_from_slice(&prof.retrans_timer.to_be_bytes());
