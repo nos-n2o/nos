@@ -198,8 +198,8 @@ fn dump_reads_the_current_paths_and_skips_withdrawn_keys() {
     assert_eq!(updates[0].nlri, vec!["1.0.0.0/24".parse().unwrap()]);
     assert_eq!(
         rib.bmp_families(peer).len(),
-        2,
-        "both unicast families negotiated"
+        3,
+        "unicast and EVPN negotiated"
     );
     assert_eq!(rib.bmp_families(addr("10.9.9.9")), Vec::<(u16, u8)>::new());
 }

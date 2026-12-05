@@ -112,7 +112,7 @@ The RFC 4360 transitive bit is enforced on eBGP export (#162). RFC 1997: `decisi
 ## EVPN and MAC mobility
 
 - `AddressFamily::L2vpnEvpn` is appended last in the enum (postcard indexes by position). `evpn_adj_rib_in` is keyed by `EvpnNlri::route_key` (attribute fields zeroed, #188); best path does not apply (RFC 7432 §15 aside). `evpn_import_policy` (#502, `None` = accept all) gates Type-1/2/3/5 in `learn_evpn` before mobility (reject = withdraw, Type-4 exempt).
-- MAC mobility has **no withdraw**: a sequence only means something relative to the last one seen, so `MacMobility` forgets a `(VNI, MAC)` only after an hour of silence (`EXPIRE`).
+- MAC mobility state follows the routes (#1784, #1785): an entry lives while a route for its `(VNI, tag, MAC)` exists (Adj-RIB-In incl. GR-stale, or `evpn_local`); every Adj-RIB-In removal must reach `settle_mobility` (`EvpnIn` records vanished keys) so `MacMobility::reelect` runs. No idle timer; only the `MOVE_WINDOW` history outlives an entry.
 - Same ESI is not a move (#172): `MacMobility::holds`; else PEs on one segment freeze each other as duplicates.
 - Flowspec, VPN (copies by (RD, prefix, id); send per copy, #1134), VRF import (`vpn::VrfSet`; PE via the underlay's `ResolveNextHop`): internals page.
 - `nos-bgpd` never originates on its own: `nos-fdbd`/`nos-ribd` supply RD, RTs, VTEP, VNI, label (`evpn_local`, `vpn_local` by table).

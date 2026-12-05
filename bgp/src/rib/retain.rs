@@ -493,6 +493,7 @@ impl BgpRib {
         for (vni, tag, mac) in macs {
             self.mac_mobility_recheck(vni, tag, mac);
         }
+        self.settle_mobility();
         if end >= pass.keys.len() {
             ChunkOutcome::Done
         } else {

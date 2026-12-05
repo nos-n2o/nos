@@ -75,7 +75,7 @@ pub fn feeds(r: &WireRoute, to_tables: bool) -> bool {
 /// A MAC's rank among holders: highest `LOCAL_PREF`, then lowest VTEP.
 type Best = (Reverse<u32>, IpAddr);
 
-fn nlri_of(r: &WireRoute) -> EvpnNlri {
+pub(super) fn nlri_of(r: &WireRoute) -> EvpnNlri {
     match &r.key {
         EvpnKey::Mac { rd, tag, mac } => EvpnNlri::MacIp {
             rd: *rd,
@@ -431,6 +431,70 @@ impl BgpRib {
         for r in stale {
             self.withdraw_evpn(&nlri_of(&r));
             warn!(vni, tag, mac = %format_mac(mac), "local mac mobility lost: remote advertisement now wins");
+        }
+    }
+
+    /// A Type-2 route of `(vni, tag, mac)` is gone (#1785): re-elects the
+    /// mobility holder among the routes that remain (received, GR-stale
+    /// included, and local), marks the group for the feeds (#1892), and
+    /// re-announces a local route that holds the MAC again. Then
+    /// `mac_mobility_recheck` withdraws any local route that lost.
+    pub(super) fn reelect_mac(&mut self, vni: u32, tag: u32, mac: [u8; 6]) {
+        let seq_of = |ecs: &[u64]| {
+            ecs.iter()
+                .find_map(|c| nos_proto::evpn_id::parse_mac_mobility(*c))
+                .unwrap_or((0, false))
+        };
+        let mut cands: Vec<crate::mac_mobility::Candidate> = self
+            .evpn_adj_rib_in
+            .members(&super::EvpnGroup::Mac { tag, mac })
+            .into_iter()
+            .filter_map(|(_, r)| {
+                let (v, _, _, esi) = super::evpn_mac_key(&r.nlri)?;
+                let (seq, sticky) = seq_of(&r.extended_communities);
+                (v == vni).then_some((r.next_hop, esi, seq, sticky))
+            })
+            .collect();
+        let local: Vec<WireRoute> = self
+            .evpn_local
+            .values()
+            .flat_map(HashMap::values)
+            .filter(|r| {
+                super::evpn_mac_key(&nlri_of(r))
+                    .is_some_and(|(v, t, m, _)| (v, t, m) == (vni, tag, mac))
+            })
+            .cloned()
+            .collect();
+        for r in &local {
+            if let Some((_, _, _, esi)) = super::evpn_mac_key(&nlri_of(r)) {
+                let (seq, sticky) = seq_of(&r.ext_communities);
+                cands.push((r.next_hop, esi, seq, sticky));
+            }
+        }
+        if self
+            .mac_mobility
+            .reelect(vni, tag, mac, &cands, Instant::now())
+        {
+            self.evpn_adj_rib_in
+                .mark(super::EvpnGroup::Mac { tag, mac });
+        }
+        self.mac_mobility_recheck(vni, tag, mac);
+        // A local route that holds the MAC again (the remote winner is gone)
+        // was withdrawn when it lost: announce it again (idempotent).
+        for r in local {
+            if let Some((_, _, _, esi)) = super::evpn_mac_key(&nlri_of(&r))
+                && self.mac_mobility.holds(vni, tag, mac, r.next_hop, esi)
+            {
+                self.announce_evpn(&r);
+            }
+        }
+    }
+
+    /// Re-elects every Type-2 removed from the Adj-RIB-In since the last
+    /// call. Call it after any batch of removals.
+    pub(super) fn settle_mobility(&mut self) {
+        for (vni, tag, mac) in self.evpn_adj_rib_in.take_vanished() {
+            self.reelect_mac(vni, tag, mac);
         }
     }
 

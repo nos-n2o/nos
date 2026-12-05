@@ -1354,6 +1354,7 @@ impl BgpRib {
             }
             !rejected
         });
+        self.settle_mobility();
         self.evpn_import.insert(peer, policy);
     }
 
@@ -1943,7 +1944,21 @@ impl BgpRib {
     pub fn mac_mobility_tick(&mut self) {
         // A forgotten (VNI, MAC) is held by nobody: its copies leave the
         // feeds (#1892).
-        for (_, tag, mac) in self.mac_mobility.tick(Instant::now()) {
+        self.settle_mobility();
+        let (adj, local) = (&self.evpn_adj_rib_in, &self.evpn_local);
+        let live = |&(vni, tag, mac): &(u32, u32, [u8; 6])| {
+            let has = |nlri: &EvpnNlri| {
+                evpn_mac_key(nlri).is_some_and(|(v, t, m, _)| (v, t, m) == (vni, tag, mac))
+            };
+            adj.members(&EvpnGroup::Mac { tag, mac })
+                .iter()
+                .any(|(_, r)| has(&r.nlri))
+                || local
+                    .values()
+                    .flat_map(HashMap::values)
+                    .any(|r| has(&evpn_out::nlri_of(r)))
+        };
+        for (_, tag, mac) in self.mac_mobility.tick(Instant::now(), live) {
             self.evpn_adj_rib_in.mark(EvpnGroup::Mac { tag, mac });
         }
     }
@@ -2042,13 +2057,11 @@ impl BgpRib {
             self.select_flow(&k);
         }
         if let Some(routes) = self.evpn_adj_rib_in.remove_peer(peer) {
-            // mac_mobility's record of this route's (vni, mac) is
-            // deliberately left alone (see its own doc comment): a future
-            // re-learn, local or remote, still needs to outrank it.
             for EvpnRoute { nlri, .. } in routes.values() {
                 info!(peer = %peer, route_type = nlri.route_type(), route = %nlri, "evpn route withdrawn");
             }
         }
+        self.settle_mobility();
         let removed = self.adj_rib_in.remove(&peer);
         if let Some(routes) = removed {
             for prefix in routes.into_keys() {

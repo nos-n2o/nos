@@ -88,3 +88,45 @@ fn safi2_batches_neither_learn_nor_withdraw_unicast() {
     feed(&mut rib, &u);
     assert!(has(&rib, "198.51.100.0/24"));
 }
+
+/// #1858: EVPN on a session that did not negotiate it is dropped, `MP_UNREACH`
+/// too; the control with EVPN negotiated is learned.
+#[test]
+fn evpn_dropped_unless_negotiated() {
+    let (mut rib, _rx) = rib_with(&[AddressFamily::Ipv4Unicast]);
+    feed(&mut rib, &evpn_reach(vec![evpn_nlri(1)], vec![65001]));
+    assert!(rib.evpn_push_snapshot().is_empty());
+
+    let (mut rib, _rx) = rib_with(&[AddressFamily::Ipv4Unicast, AddressFamily::L2vpnEvpn]);
+    feed(&mut rib, &evpn_reach(vec![evpn_nlri(1)], vec![65001]));
+    assert_eq!(rib.evpn_push_snapshot().len(), 1, "control");
+    let mut u = ebgp_update(vec![], vec![65001], "192.0.2.1");
+    u.mp_unreach = vec![message::MpUnreachNlri {
+        afi: message::AFI_L2VPN,
+        safi: message::SAFI_EVPN,
+        withdrawn: vec![],
+        withdrawn_path_ids: vec![],
+        evpn: vec![evpn_nlri(1)],
+        flowspec: vec![],
+        flowspec_vpn: vec![],
+        vpn: vec![],
+        rtc: vec![],
+    }];
+    // EVPN-negotiated session: the withdraw lands.
+    feed(&mut rib, &u);
+    assert!(rib.evpn_push_snapshot().is_empty());
+    // Unicast-only session: it is dropped before any EVPN handling.
+    let (mut off, _rx) = rib_with(&[AddressFamily::Ipv4Unicast]);
+    feed(&mut off, &u);
+    assert!(off.evpn_push_snapshot().is_empty());
+}
+
+#[test]
+fn unknown_family_is_dropped() {
+    let (mut rib, _rx) = rib_with(&[AddressFamily::Ipv4Unicast]);
+    let mut u = evpn_reach(vec![evpn_nlri(1)], vec![65001]);
+    u.mp_reach[0].afi = 99;
+    u.mp_reach[0].safi = 99;
+    feed(&mut rib, &u);
+    assert!(rib.evpn_push_snapshot().is_empty());
+}
