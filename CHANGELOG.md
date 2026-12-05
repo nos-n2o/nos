@@ -31,6 +31,8 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 
 ### Changed
 
+- **RESTCONF**: PATCH with `application/yang-data+json` merges lists by key and leaf-lists by union instead of replacing them (RFC 8040); `application/merge-patch+json` keeps RFC 7396. The YANG library also lists `ietf-yang-library`, `ietf-restconf` and `ietf-datastores`.
+
 - **LACP**: under `max-links`, the system with the lower System ID decides which links stay active (802.1AX 6.4.14); when the partner is lower, its port order wins.
 
 - **RA**: the default RDNSS/DNSSL lifetime is three times `max-interval` (RFC 8106) and the validator has no upper bound; a Router Lifetime of 0 sends preference 00 (RFC 4191).

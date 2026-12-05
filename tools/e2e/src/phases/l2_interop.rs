@@ -370,9 +370,14 @@ async fn lacp_linux_bond_steps(w: &World) -> anyhow::Result<()> {
         .exec(
             L,
             &[
-                "sh",
-                "-c",
-                &format!("echo 100 > /sys/class/net/{BOND}/bonding/ad_actor_sys_prio"),
+                "ip",
+                "link",
+                "set",
+                BOND,
+                "type",
+                "bond",
+                "ad_actor_sys_prio",
+                "100",
             ],
         )
         .await?;

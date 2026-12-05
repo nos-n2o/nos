@@ -429,14 +429,16 @@ impl Router {
         let mut req = client.request(method.clone(), format!("{}{path}", self.rest.base()));
         if let Some(b) = body {
             // RFC 7396 merge-patch for PATCH (#1151), plain JSON otherwise.
-            let ctype = if method == Method::PATCH {
+            let ctype = if let Some(("content-type", t)) = extra {
+                t
+            } else if method == Method::PATCH {
                 "application/merge-patch+json"
             } else {
                 "application/json"
             };
             req = req.header("content-type", ctype).body(b.to_string());
         }
-        if let Some((name, value)) = extra {
+        if let Some((name, value)) = extra.filter(|(n, _)| *n != "content-type") {
             req = req.header(name, value);
         }
         let resp = req.send().await?;
