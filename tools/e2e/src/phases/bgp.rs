@@ -3014,6 +3014,10 @@ pub async fn as4(w: &mut World) -> anyhow::Result<()> {
 /// beside a good one; router-a (no redistribution, so nothing that crashes
 /// ExaBGP's AS4 merge, see `as4`) must learn only the good one and stay up.
 /// A third route with next hop 240.0.0.1 (RFC 4271 §6.3) must be withdrawn too.
+/// A zero-length COMMUNITY is a withdraw (RFC 7606 §7.8); an AS4_PATH on a
+/// four-octet session and an eBGP ORIGINATOR_ID are discarded and the route
+/// stays (RFC 6793 §4.1, RFC 7606 §7.9). A truncated attribute (RFC 7606 §4)
+/// is a unit test: ExaBGP always writes a consistent length.
 pub async fn malformed_update(w: &mut World) -> anyhow::Result<()> {
     let flags = strings(&[
         "--address",
@@ -3035,7 +3039,13 @@ pub async fn malformed_update(w: &mut World) -> anyhow::Result<()> {
          static {{\n        route {AS4_LEARNED_PREFIX} next-hop {IP_G} as-path [ {ASN_G} ];\n        \
          route {AS4_BAD_PREFIX} next-hop {IP_G} as-path [ {ASN_G} ] \
          attribute [ 0x08 0xc0 0x010203 ];\n        \
-         route {BAD_NEXT_HOP_PREFIX} next-hop 240.0.0.1 as-path [ {ASN_G} ];\n    }}\n}}\n"
+         route {BAD_NEXT_HOP_PREFIX} next-hop 240.0.0.1 as-path [ {ASN_G} ];\n        \
+         route {AS4_FORGED_PREFIX} next-hop {IP_G} as-path [ {ASN_G} ] \
+         attribute [ 0x11 0xc0 0x02010000fde9 ];\n        \
+         route {ORIGINATOR_EBGP_PREFIX} next-hop {IP_G} as-path [ {ASN_G} ] \
+         attribute [ 0x09 0x80 0x01010101 ];\n        \
+         route {EMPTY_COMMUNITY_PREFIX} next-hop {IP_G} as-path [ {ASN_G} ] \
+         attribute [ 0x08 0xc0 0x ];\n    }}\n}}\n"
     );
     w.dock
         .start_plain(
@@ -3065,11 +3075,66 @@ pub async fn malformed_update(w: &mut World) -> anyhow::Result<()> {
         a.count(&format!("loc-rib best path for {AS4_BAD_PREFIX}")) == 0,
         "router-a learned {AS4_BAD_PREFIX} despite its malformed COMMUNITY"
     );
+    log("RFC 6793 §4.1 / RFC 7606 §7.9: AS4_PATH and an eBGP ORIGINATOR_ID are discarded, the routes stay");
+    // REST first: the route is listed, and no unknown attribute survives.
+    for prefix in [AS4_FORGED_PREFIX, ORIGINATOR_EBGP_PREFIX] {
+        let mut listed = false;
+        for _ in 0..30 {
+            let json: serde_json::Value = serde_json::from_str(
+                &a.rest_expect(Method::GET, "/v1/bgp/routes", None, 200)
+                    .await?,
+            )?;
+            let routes: Vec<&serde_json::Value> = json
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|i| i["result"]["items"].as_array().into_iter().flatten())
+                .filter(|rt| rt["prefix"] == prefix)
+                .collect();
+            if let Some(rt) = routes.first() {
+                anyhow::ensure!(
+                    rt["unknown_attributes"]
+                        .as_array()
+                        .is_none_or(Vec::is_empty),
+                    "{prefix} kept an attribute it must discard: {rt}"
+                );
+                listed = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        anyhow::ensure!(listed, "router-a never learned {prefix}");
+    }
+    anyhow::ensure!(
+        a.count("dropping bgp update: originator_id is our own router-id") == 0,
+        "an eBGP ORIGINATOR_ID tripped the reflection loop check"
+    );
+    // ponytail: the withdraw log is not a per-route proof (one line can stand for
+    // both bad routes), so the zero-length COMMUNITY is shown by its route's
+    // absence only; the parser test is the positive proof.
+    anyhow::ensure!(
+        a.count(&format!("loc-rib best path for {EMPTY_COMMUNITY_PREFIX}")) == 0,
+        "router-a learned {EMPTY_COMMUNITY_PREFIX} despite its zero-length COMMUNITY"
+    );
     anyhow::ensure!(
         a.count("bgp session established") == established,
         "the malformed UPDATE reset the session"
     );
     Ok(())
+}
+
+/// Every JSON object under `v` whose `route_type` is `ty`, rendered as text.
+fn collect_route_type(v: &serde_json::Value, ty: u64, out: &mut Vec<String>) {
+    match v {
+        serde_json::Value::Object(m) => {
+            if m.get("route_type").and_then(serde_json::Value::as_u64) == Some(ty) {
+                out.push(v.to_string());
+            }
+            m.values().for_each(|x| collect_route_type(x, ty, out));
+        }
+        serde_json::Value::Array(a) => a.iter().for_each(|x| collect_route_type(x, ty, out)),
+        _ => {}
+    }
 }
 
 /// RFC 7313 §4 (#80): a scripted speaker (`borr.py`, router-g) sends a BoRR,
@@ -8863,10 +8928,17 @@ pub async fn evpn_esi(w: &mut World) -> anyhow::Result<()> {
     // Type-1 (RFC 7432 §8.2/§8.4): per-ES is MAX-ET with an ESI Label community
     // (all-active here), per-EVI is tag 0 with the VNI in the label.
     log("Type-1: GoBGP sees router-a's per-ES A-D (MAX-ET, ESI Label) and per-EVI A-D (VNI)");
+    // The per-ES A-D has a type 1 RD from the VTEP and the VNI (RFC 7432 §8.2.1);
+    // the per-EVI one keeps the domain RD.
     let ad_route = |rib: &str, per_es: bool| {
+        let rd = if per_es {
+            format!("rd:{IP_A}:{}", EVPN_VNI & 0xffff)
+        } else {
+            format!("rd:{EVPN_RD}")
+        };
         rib.lines().any(|l| {
             l.contains("[type:A-D]")
-                && l.contains(&format!("rd:{EVPN_RD}"))
+                && l.contains(&rd)
                 && l.contains(GOBGP_ESI_TEXT)
                 && l.contains(EVPN_RT_EXPORT)
                 && if per_es {
@@ -10447,6 +10519,22 @@ pub async fn evpn_dataplane(w: &mut World) -> anyhow::Result<()> {
         ndf.bond
     ))
     .await?;
+    // RFC 9251 §9.5 (#1788): the Type 7 on the peer carries the ES-Import RT and
+    // the EVI-RT, no route target of the domain.
+    let t7 = ndfr
+        .wait_state("/v1/bgp/evpn", 30, |v| {
+            let mut found = Vec::new();
+            collect_route_type(v, 7, &mut found);
+            !found.is_empty()
+        })
+        .await?;
+    let mut found = Vec::new();
+    collect_route_type(&t7, 7, &mut found);
+    for r in &found {
+        if !r.contains("ES-Import") || !r.contains("evi-rt:") || r.contains("RT:") {
+            bail!("{ndfn}'s Type 7 must carry ES-Import and evi-rt only: {r}");
+        }
+    }
     let table = ndfr
         .rest_expect(Method::GET, &format!("/v1/fdb/{EVPN_DOMAIN}"), None, 200)
         .await?;

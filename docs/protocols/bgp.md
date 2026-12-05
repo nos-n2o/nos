@@ -366,7 +366,7 @@ Every OPEN advertises these capabilities, with no option to turn them off:
 - extended optional parameters (RFC 9072), used in an OPEN only when its capabilities exceed 255 bytes;
 - multiprotocol extensions (RFC 4760) for each configured address family.
 
-A malformed attribute in a received UPDATE does not reset the session: the routes in that UPDATE are treated as withdrawn and logged (RFC 7606). Attributes whose flags conflict with their type are treated the same way; a repeated attribute keeps its first occurrence (a repeated multiprotocol attribute resets the session). Only a message that cannot be parsed at all closes the session.
+A malformed attribute in a received UPDATE does not reset the session (a truncated attribute or one whose length overruns the attribute list included, RFC 7606 section 4; a zero-length community or cluster list too): the routes in that UPDATE are treated as withdrawn and logged (RFC 7606). Attributes whose flags conflict with their type are treated the same way; a repeated attribute keeps its first occurrence (a repeated multiprotocol attribute resets the session). Only a message that cannot be parsed at all closes the session.
 
 Unrecognized path attributes (RFC 4271 sections 5 and 6.3):
 - Optional transitive: kept with the route and passed to every peer (iBGP, eBGP, route-reflector client, route-server client, confederation) with the Partial bit set; an already-set Partial bit stays set. Policies cannot see or strip them, and aggregates and locally originated routes carry none.
@@ -928,7 +928,7 @@ error: nos-configd reported an error: validation failed:
 bgp_instances: route-reflector-client requires an iBGP peer-group (remote-as must equal this instance's asn)
 ```
 
-Reflected routes carry an `ORIGINATOR_ID` and a `CLUSTER_LIST`. The cluster ID defaults to the instance's router ID; if several reflectors serve the same clients, give them the same cluster ID with `set cluster-id <a.b.c.d>` on the instance (`delete cluster-id` restores the default). A route that comes back with the reflector's own cluster ID or router ID is dropped, which prevents reflection loops.
+Reflected routes carry an `ORIGINATOR_ID` and a `CLUSTER_LIST`. The cluster ID defaults to the instance's router ID; if several reflectors serve the same clients, give them the same cluster ID with `set cluster-id <a.b.c.d>` on the instance (`delete cluster-id` restores the default). A route that comes back with the reflector's own cluster ID or router ID is dropped, which prevents reflection loops. When two routes tie on everything else, the lower `ORIGINATOR_ID` (in place of the advertising router's ID) and then the shorter `CLUSTER_LIST` win. `ORIGINATOR_ID` and `CLUSTER_LIST` received from an eBGP peer are discarded.
 
 Over REST, `route_reflector_client` is a boolean on the peer-group and `cluster_id` a string on the instance:
 

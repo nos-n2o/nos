@@ -194,10 +194,6 @@ fn family_and_afi_mappings() {
     assert_eq!(afi_of_addr(ip("2001:db8::1")), AFI_IPV6);
     assert_eq!(afi_of_ipnet("10.0.0.0/8".parse().unwrap()), AFI_IPV4);
     assert_eq!(afi_of_ipnet("2001:db8::/32".parse().unwrap()), AFI_IPV6);
-    assert_eq!(family_of_afi(1), Some(AddressFamily::Ipv4Unicast));
-    assert_eq!(family_of_afi(2), Some(AddressFamily::Ipv6Unicast));
-    assert_eq!(family_of_afi(25), None, "EVPN has no ROUTE_REFRESH here");
-    assert_eq!(family_of_afi(99), None);
 }
 
 #[test]
@@ -234,6 +230,7 @@ fn a_cross_family_unicast_needs_the_peers_extended_next_hop() {
         add_path: None,
         role: None,
         strict_mode: false,
+        own_ibgp_id: None,
     };
     let mut open = message::build_open(65002, Ipv4Addr::new(2, 2, 2, 2), 90);
     open.capabilities.extend([
@@ -276,6 +273,7 @@ fn rtc_is_negotiated_only_when_configured_and_advertised() {
         add_path: None,
         role: None,
         strict_mode: false,
+        own_ibgp_id: None,
     };
     let mut open = message::build_open(65002, Ipv4Addr::new(2, 2, 2, 2), 90);
     let both = vec![AddressFamily::Vpnv4Unicast, AddressFamily::RtConstraint];
@@ -353,6 +351,7 @@ fn a_malformed_message_in_any_state_sends_its_notification_and_closes() {
             add_path: None,
             role: None,
             strict_mode: false,
+            own_ibgp_id: None,
         },
     );
     assert_eq!(next, None);
@@ -981,15 +980,19 @@ async fn route_refresh_resends_the_loc_rib_once_established() {
     // Not established, or an unknown family: nothing resent.
     c.feed(request(), &State::OpenConfirm(remote(true, true)))
         .await;
-    c.feed(
-        BgpMessage::RouteRefresh(RouteRefreshMessage {
-            afi: 99,
-            subtype: message::REFRESH_REQUEST,
-            safi: 1,
-        }),
-        &State::Established(remote(true, true)),
-    )
-    .await;
+    // RFC 2918 §4: also a family not negotiated (EVPN, multicast), never
+    // answered as IPv4 unicast.
+    for (afi, safi) in [(99, 1), (25, 70), (1, 2)] {
+        c.feed(
+            BgpMessage::RouteRefresh(RouteRefreshMessage {
+                afi,
+                subtype: message::REFRESH_REQUEST,
+                safi,
+            }),
+            &State::Established(remote(true, true)),
+        )
+        .await;
+    }
     assert_eq!(c.queued().len(), 0);
 
     // Established without enhanced refresh: routes only.

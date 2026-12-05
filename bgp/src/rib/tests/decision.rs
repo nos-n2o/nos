@@ -1161,3 +1161,32 @@ fn ebgp_local_pref_loses_to_ibgp_150_and_policy_can_still_set_it() {
     assert_eq!(rib.loc_rib[&p].local_pref, 150);
     assert_eq!(rib.loc_rib[&p].origin, RouteOrigin::Peer(i));
 }
+
+/// RFC 4456 §9: `ORIGINATOR_ID` stands in for the router id at step 9, then
+/// the shorter `CLUSTER_LIST` wins before the peer address.
+#[test]
+fn originator_id_and_cluster_list_length_break_the_tie() {
+    use crate::rib::decision::{decision_cmp, redistributed_route};
+    use std::cmp::Ordering::Greater;
+    let route = |peer: &str, rid: &str, orig: Option<&str>, clusters: usize| {
+        let mut r = redistributed_route();
+        r.origin = RouteOrigin::Peer(addr(peer));
+        r.router_id = Some(v4(rid));
+        r.originator_id = orig.map(v4);
+        r.cluster_list = vec![v4("7.7.7.7"); clusters].into();
+        (r, 0)
+    };
+    let igp = HashMap::new();
+    // The lower ORIGINATOR_ID wins although the advertising router id is higher.
+    let a = route("10.0.0.2", "9.9.9.9", Some("1.1.1.1"), 0);
+    let b = route("10.0.0.1", "2.2.2.2", None, 0);
+    assert_eq!(decision_cmp(&a, &b, &igp), Greater);
+    // Same identifier: the shorter CLUSTER_LIST wins over the lower peer address.
+    let a = route("10.0.0.2", "2.2.2.2", None, 1);
+    let b = route("10.0.0.1", "2.2.2.2", None, 2);
+    assert_eq!(decision_cmp(&a, &b, &igp), Greater);
+    // Equal cluster lists: the peer address decides as before.
+    let a = route("10.0.0.1", "2.2.2.2", None, 2);
+    let b = route("10.0.0.2", "2.2.2.2", None, 2);
+    assert_eq!(decision_cmp(&a, &b, &igp), Greater);
+}

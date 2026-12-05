@@ -262,6 +262,11 @@ async fn esi_steps(w: &World) -> anyhow::Result<()> {
         bgp.to_string().contains("esi-label:all-active"),
         "FRR's per-ES A-D carries no ESI Label: {bgp}"
     );
+    // RFC 7432 §7.6: NOS's Type-4 carries a type 1 RD `<vtep>:0`.
+    frr_json_until(w, "show bgp l2vpn evpn route type es json", 60, |v| {
+        v.to_string().contains(&format!("\"{ip_a}:0\""))
+    })
+    .await?;
     frr_json_until(w, "show bgp l2vpn evpn es json", 60, |v| {
         es_of(v)["vteps"].to_string().contains(ip_a)
             && es_of(v)["vteps"].to_string().contains("esr")
