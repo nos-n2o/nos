@@ -32,7 +32,7 @@ Config is a `BroadcastDomain` (`vni`, `rd`, route targets, `vtep_source`, `redis
 ## Ethernet Segments, DF and local bias: invariants
 
 - `df.rs` is pure. `Fdb::sync_df` re-runs the election on every received Type-4/per-EVI A-D change and every resync; an algorithm change re-elects without a new DF wait.
-- One capability flag per segment (#1787): unless every Type-4 (ours too) has the same algorithm and AC-DF, it is modulo without AC-DF. RFC 9785 (#1946) needs the algorithm only, not AC-DF.
+- One capability flag per segment (#1787): unless every Type-4 (ours too) has the same algorithm and AC-DF, it is modulo without AC-DF.
 - DF wait blocks the port first; the election is applied only when it ends.
 - `desired` pins a remote Type-2 for a local segment only while the port can carry unicast (`pinnable`).
 - ESI = `esi`, or for `esi-auto` `derived_esi` (`interface_client::port_aggregate`, #1546); none = plain port, logged once per transition.
