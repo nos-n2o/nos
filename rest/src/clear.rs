@@ -101,6 +101,7 @@ pub async fn bgp_soft_in(
         | BgpEvent::FlowspecRoutesPage { .. }
         | BgpEvent::VpnRoutesPage { .. }
         | BgpEvent::RpkiSummary(_)
+        | BgpEvent::MacMobilityCleared { .. }
         | BgpEvent::BmpStatus(_)) => Err(unexpected("nos-bgpd", &other)),
     }
 }
@@ -162,8 +163,72 @@ pub async fn bgp_clear_peer(
         | BgpEvent::FlowspecRoutesPage { .. }
         | BgpEvent::VpnRoutesPage { .. }
         | BgpEvent::RpkiSummary(_)
+        | BgpEvent::MacMobilityCleared { .. }
         | BgpEvent::BmpStatus(_)) => Err(unexpected("nos-bgpd", &other)),
     }
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ClearMacMobilityResult {
+    instance: String,
+    /// Frozen MACs released.
+    released: u32,
+}
+
+#[derive(serde::Deserialize, utoipa::IntoParams)]
+pub struct ClearMacMobilityQuery {
+    /// One MAC (`aa:bb:cc:dd:ee:ff`); absent: every frozen MAC.
+    mac: Option<String>,
+}
+
+/// `clear mac-mobility [mac <m>]` (#1835): release the EVPN duplicate-MAC
+/// freeze of one MAC (any VNI) or of every MAC.
+#[utoipa::path(
+    post, path = "/v1/bgp/{instance}/clear-mac-mobility", tag = "clear",
+    summary = "Release frozen EVPN duplicate MACs",
+    params(
+        ("instance" = String, Path, description = "BGP instance name"),
+        ClearMacMobilityQuery
+    ),
+    responses(
+        (status = 200, body = ClearMacMobilityResult),
+        (status = 400, body = ErrorBody, description = "mac is not a MAC address"),
+        (status = 503, body = ErrorBody, description = "that instance's nos-bgpd is not running")
+    )
+)]
+pub async fn bgp_clear_mac_mobility(
+    State(d): State<Daemons>,
+    Path(instance): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<ClearMacMobilityQuery>,
+) -> ApiResult<Json<ClearMacMobilityResult>> {
+    let mac = match q.mac.as_deref() {
+        None => None,
+        Some(m) => Some(parse_mac(m).ok_or_else(|| {
+            ApiError::BadRequest(format!("'{m}' is not a MAC address (aa:bb:cc:dd:ee:ff)"))
+        })?),
+    };
+    match d
+        .service(
+            ServiceRef::BgpInstance(instance.clone()),
+            BgpRequest::ClearMacMobility { mac },
+        )
+        .await?
+    {
+        BgpEvent::MacMobilityCleared { released } => {
+            Ok(Json(ClearMacMobilityResult { instance, released }))
+        }
+        BgpEvent::Error(why) => Err(ApiError::Unavailable(why)),
+        other => Err(unexpected("nos-bgpd", &other)),
+    }
+}
+
+fn parse_mac(s: &str) -> Option<[u8; 6]> {
+    let mut out = [0u8; 6];
+    let mut parts = s.split(':');
+    for b in &mut out {
+        *b = u8::from_str_radix(parts.next()?, 16).ok()?;
+    }
+    parts.next().is_none().then_some(out)
 }
 
 #[derive(Serialize, ToSchema)]

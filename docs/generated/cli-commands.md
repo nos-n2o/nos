@@ -143,4 +143,5 @@ Every command row of the `nos` shell, with the help text of its `?` menu. The `e
 | `clear spanning-tree detected-protocols interface <name>` | any | Re-probe one spanning-tree port for RSTP (802.1Q mcheck). |
 | `clear spanning-tree err-disabled <name>` | any | Bring a port that BPDU guard shut down back up. |
 | `clear bgp <instance> <peer> soft-in` | any | Ask a peer to resend its routes (RFC 2918 route refresh). |
+| `clear bgp <instance> mac-mobility` | any | Release EVPN MACs frozen as duplicates. |
 | `clear bgp <instance> <peer>` | any | Reset one BGP peer's session. |

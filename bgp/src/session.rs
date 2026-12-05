@@ -833,6 +833,16 @@ impl SessionManager {
         self.bgp_rib.lock().await.set_maximum_paths(maximum_paths);
     }
 
+    /// `BgpInstance.mac_mobility` thresholds, applied live (#1835 item 2).
+    pub async fn set_mac_mobility(&self, m: nos_proto::BgpMacMobility) {
+        self.bgp_rib.lock().await.set_mac_mobility(m);
+    }
+
+    /// Operator `clear mac-mobility`: lifts the freeze of one MAC or all; how many were frozen.
+    pub async fn clear_mac_mobility(&self, mac: Option<[u8; 6]>) -> usize {
+        self.bgp_rib.lock().await.clear_mac_mobility(mac)
+    }
+
     /// RFC 8326 knobs (`reconcile::gs_knobs`), applied live: a sender change
     /// re-advertises inside the RIB, and any change asks established peers
     /// to re-send, since rewritten routes are not retained. A peer without

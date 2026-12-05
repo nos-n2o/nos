@@ -1330,7 +1330,8 @@ fn collect_inter_area_route(
     p: &InterAreaPrefixLsaBody,
     out: &mut HashMap<(Ipv6Addr, u8), RouteEntry>,
 ) {
-    if p.metric >= LS_INFINITY {
+    // RFC 5340 §4.8.3 / A.4.1 (#1838 V3-7): an NU prefix is not routed.
+    if p.metric >= LS_INFINITY || p.prefix_options & lsa::PREFIX_OPT_NU != 0 {
         return;
     }
     if let Some(via) = graph.router(abr) {
@@ -1389,7 +1390,7 @@ fn collect_external_route(
     e: &AsExternalLsaBody,
     out: &mut HashMap<(Ipv6Addr, u8), RouteEntry>,
 ) {
-    if asbr == graph.root || e.metric >= LS_INFINITY {
+    if asbr == graph.root || e.metric >= LS_INFINITY || e.prefix_options & lsa::PREFIX_OPT_NU != 0 {
         return;
     }
     // RFC 5340 §4.8.5 / RFC 2328 §16.4 (3) (#1812): a global forwarding address
@@ -1697,6 +1698,38 @@ mod tests {
             link_lsa(r2, 1, "fe80::2".parse().unwrap()),
             link_lsa(r3, 1, "fe80::3".parse().unwrap()),
         ]
+    }
+
+    /// RFC 5340 A.4.1 (#1838 V3-7): inter-area and external prefixes with NU are not routed.
+    #[test]
+    fn nu_prefixes_are_not_routed_from_summaries_or_externals() {
+        let mk = |opts: u8| {
+            let mut lsas = two_asbrs();
+            lsas.push(Arc::new(Lsa {
+                header: header(
+                    lsa::LSA_TYPE_INTER_AREA_PREFIX,
+                    router_id(100),
+                    router_id(2),
+                ),
+                body: LsaBody::InterAreaPrefix(InterAreaPrefixLsaBody {
+                    metric: 3,
+                    prefix_options: opts,
+                    prefix: "2001:db8:9::/64".parse().unwrap(),
+                }),
+            }));
+            lsas.push(ext_lsa(
+                lsa::LSA_TYPE_AS_EXTERNAL,
+                router_id(2),
+                "2001:db8:e::/48",
+                false,
+                10,
+                opts,
+                None,
+            ));
+            compute(router_id(1), &lsas).len()
+        };
+        assert_eq!(mk(0), 2);
+        assert_eq!(mk(lsa::PREFIX_OPT_NU), 0);
     }
 
     /// RFC 5340 §4.8.1 (#1809): a router with R or V6 clear takes no transit traffic.

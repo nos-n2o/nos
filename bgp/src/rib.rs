@@ -1181,6 +1181,25 @@ impl BgpRib {
         self.cluster_id = cluster_id;
     }
 
+    /// Applies `BgpInstance.mac_mobility` (#1835 item 2).
+    pub fn set_mac_mobility(&mut self, m: nos_proto::BgpMacMobility) {
+        self.mac_mobility.set_params(crate::mac_mobility::Params {
+            limit: usize::from(m.limit()),
+            window: std::time::Duration::from_secs(u64::from(m.window())),
+            auto_release: m.auto_release(),
+        });
+    }
+
+    /// `clear mac-mobility [mac <m>]`: lifts the freezes and re-evaluates those
+    /// MACs. Returns how many MACs were frozen.
+    pub fn clear_mac_mobility(&mut self, mac: Option<[u8; 6]>) -> usize {
+        let lifted = self.mac_mobility.clear(mac);
+        for &(_, tag, mac) in &lifted {
+            self.evpn_adj_rib_in.mark(EvpnGroup::Mac { tag, mac });
+        }
+        lifted.len()
+    }
+
     /// Sets `BgpInstance.maximum_paths` (`None`: 1) and, on a change,
     /// re-decides every received prefix's multipath set.
     pub fn set_maximum_paths(&mut self, maximum_paths: Option<u8>) {

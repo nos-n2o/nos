@@ -3572,7 +3572,8 @@ impl LinkManager {
                     Ipv4Addr::UNSPECIFIED,
                     LsaBody::IntraAreaPrefix(IntraAreaPrefixLsaBody {
                         referenced_ls_type: types.router,
-                        referenced_link_state_id: local_router_id,
+                        // RFC 5340 section 4.4.3.9 (#1838 V3-8): 0 for a Router-LSA reference.
+                        referenced_link_state_id: Ipv4Addr::UNSPECIFIED,
                         referenced_advertising_router: local_router_id,
                         prefixes: router_prefixes,
                     }),

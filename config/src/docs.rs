@@ -2178,6 +2178,10 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Ignore a reply that has no Message-Authenticator.",
             "`true` by default (BlastRADIUS, CVE-2024-3596): a reply without it is dropped and the server counts as unreachable. Set `false` only for an old server that cannot send it. `delete` restores `true`.",
         ),
+        Topic::BgpInstanceMacMobility => (
+            "Set EVPN MAC mobility duplicate detection.",
+            "`move-limit` (default 5) moves of one MAC inside `move-window` seconds (default 180) freeze it. `auto-release` (default true) lifts the freeze when the window passes quietly; with `false` only `clear mac-mobility` does.",
+        ),
         Topic::LoginPolicy => (
             "Set the login lockout.",
             "Failed logins are counted per source address and user over a window; reaching the limit locks that pair out (HTTP 429 on the REST API) until the window ends. Applied live by `nos-restd` and `nos-watchdogd`.",
