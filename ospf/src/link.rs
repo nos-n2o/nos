@@ -350,10 +350,14 @@ fn resolve_virtual_link(
 /// shares the transit link's addresses. Any other area mismatch goes on to
 /// `handle_hello`'s warning.
 fn accepts_packet(cfg: &LinkConfig, source: Ipv4Addr, data: &[u8]) -> bool {
-    let backbone = packet::area_id(data) == Some(Ipv4Addr::UNSPECIFIED);
+    let area = packet::area_id(data);
+    let backbone = area == Some(Ipv4Addr::UNSPECIFIED);
     match cfg.virtual_link {
         Some(v) => backbone && source == v.neighbor,
-        None => !backbone || cfg.area_id.is_unspecified(),
+        // §8.2 (#1836): the Area ID must match on every packet type. A Hello
+        // of another non-backbone area still reaches `handle_hello`, which
+        // logs the mismatch.
+        None => area == Some(cfg.area_id) || (!backbone && data.get(1) == Some(&1)),
     }
 }
 
@@ -738,7 +742,7 @@ pub async fn run(
         dbd_max_headers.unwrap_or_else(|| exchange::mtu_based_max_headers(cfg.mtu));
 
     let mut hello_ticker =
-        tokio::time::interval(Duration::from_secs(u64::from(cfg.hello_interval)));
+        tokio::time::interval(Duration::from_secs(u64::from(cfg.hello_interval.max(1))));
     hello_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     let is_broadcast = cfg.network_type == NetworkType::Broadcast;

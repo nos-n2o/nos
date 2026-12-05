@@ -645,7 +645,7 @@ pub async fn run(
     };
 
     let mut hello_ticker = tokio::time::interval(std::time::Duration::from_secs(u64::from(
-        cfg.hello_interval,
+        cfg.hello_interval.max(1),
     )));
     hello_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -961,6 +961,15 @@ fn handle_hello(
             limiter,
             link = %cfg.attach_point, area = %hello.area_id, expected = %cfg.area_id,
             "dropping ospfv3 hello with mismatched area"
+        );
+        return false;
+    }
+    // RFC 5340 §4.2.2.1 / RFC 2328 §8.2 (#1836): our own Router ID in a Hello.
+    if hello.router_id == local_router_id {
+        warn_limited!(
+            limiter,
+            link = %cfg.attach_point, router_id = %hello.router_id, source = %source,
+            "dropping ospfv3 hello with our own router id"
         );
         return false;
     }

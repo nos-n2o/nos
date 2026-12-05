@@ -338,6 +338,7 @@ fn diff_ignores_cost_but_not_the_virtual_neighbor() {
 fn accepts_packet_demuxes_virtual_link_traffic_by_area_and_source() {
     let packet = |area: [u8; 4]| {
         let mut data = vec![0u8; 24];
+        data[1] = 1; // a Hello
         data[8..12].copy_from_slice(&area);
         data
     };

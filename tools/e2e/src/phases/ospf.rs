@@ -366,6 +366,18 @@ pub async fn ospf_phase(w: &mut World) -> anyhow::Result<()> {
     ))
     .await?;
 
+    // #1806: a hello-interval of 0 is refused at commit; the session is untouched.
+    let refused = a
+        .edit(|c| {
+            c.ospf_instances[0].areas[0].profiles[0].hello_interval = Some(0);
+            Ok(())
+        })
+        .await;
+    match refused {
+        Err(e) if format!("{e:#}").contains("hello-interval must be at least 1") => {}
+        other => bail!("hello-interval 0 must be refused at commit, got {other:?}"),
+    }
+
     // nos-watchdogd really spawned a nos-ospfd for the new OspfInstance, and
     // it resolved its own instance/area/profile over IPC to nos-configd.
     a.wait(&format!(

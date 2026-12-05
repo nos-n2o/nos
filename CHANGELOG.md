@@ -31,6 +31,8 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 
 ### Changed
 
+- **OSPF/OSPFv3**: `hello-interval` 0 is refused, and the dead interval must exceed the hello interval counting the defaults (10 and 40): `hello-interval 50` or `dead-interval 5` alone no longer commit. A Hello with our own Router ID is dropped and logged, and a packet of another area is dropped on every packet type. The sender of a newer LSA instance no longer gets the older one retransmitted (RFC 2328 13 (5)(c)).
+
 - **RESTCONF**: PATCH with `application/yang-data+json` merges lists by key and leaf-lists by union instead of replacing them (RFC 8040); `application/merge-patch+json` keeps RFC 7396. The YANG library also lists `ietf-yang-library`, `ietf-restconf` and `ietf-datastores`.
 
 - **LACP**: under `max-links`, the system with the lower System ID decides which links stay active (802.1AX 6.4.14); when the partner is lower, its port order wins.
