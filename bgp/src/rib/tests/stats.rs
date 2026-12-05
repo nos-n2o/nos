@@ -15,6 +15,10 @@ fn feed(rib: &mut BgpRib, u: &UpdateMessage) {
     rib.handle_update(addr(PEER), false, v4("1.1.1.1"), u, &accept_all_policy());
 }
 
+fn feed_ibgp(rib: &mut BgpRib, u: &UpdateMessage) {
+    rib.handle_update(addr(PEER), true, v4("1.1.1.1"), u, &accept_all_policy());
+}
+
 fn stats(rib: &BgpRib) -> PeerStats {
     rib.peer_stats(addr(PEER))
 }
@@ -52,10 +56,11 @@ fn loops_are_counted_per_kind() {
     );
     let mut u = ebgp_update(vec![P], vec![65001], "192.0.2.1");
     u.attributes.as_mut().unwrap().cluster_list = vec![v4("8.8.8.8")];
-    feed(&mut rib, &u);
+    // Reflection attributes only count from an iBGP peer (RFC 7606 §7.9/7.10).
+    feed_ibgp(&mut rib, &u);
     let mut u = ebgp_update(vec![P], vec![65001], "192.0.2.1");
     u.attributes.as_mut().unwrap().originator_id = Some(v4("9.9.9.9"));
-    feed(&mut rib, &u);
+    feed_ibgp(&mut rib, &u);
     let s = stats(&rib);
     assert_eq!((s.as_loop, s.cluster_loop, s.originator), (1, 1, 1));
     assert_eq!(s.confed_loop, 0);
@@ -150,4 +155,21 @@ fn gauges_total_the_adj_rib_in_and_the_loc_rib() {
     assert_eq!(per_family(&s, 10, 2), Some(0));
     // The counters come first, in type order.
     assert_eq!(s[0], Stat::Counter(0, 0));
+}
+
+/// RFC 7606 §7.9/§7.10: ORIGINATOR_ID and CLUSTER_LIST from an eBGP peer are
+/// discarded: no loop drop, and the stored route carries neither.
+#[test]
+fn reflection_attributes_from_an_ebgp_peer_are_discarded() {
+    let mut rib = rib();
+    let mut u = ebgp_update(vec![P], vec![65001], "192.0.2.1");
+    let a = u.attributes.as_mut().unwrap();
+    a.cluster_list = vec![v4("8.8.8.8")];
+    a.originator_id = Some(v4("9.9.9.9"));
+    feed(&mut rib, &u);
+    let s = stats(&rib);
+    assert_eq!((s.cluster_loop, s.originator), (0, 0));
+    let paths = &rib.adj_rib_in[&addr(PEER)][&prefix(P)];
+    let (_, route) = paths.iter().next().expect("learned");
+    assert!(route.originator_id.is_none() && route.cluster_list.is_empty());
 }

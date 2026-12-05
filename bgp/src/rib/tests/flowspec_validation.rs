@@ -135,11 +135,9 @@ fn originator_id_and_peer_down_are_honoured() {
     );
     // The same flow re-sent with ORIGINATOR_ID = P2 is valid (re-announcement
     // revalidates).
-    feed(
-        &mut rib,
-        P1,
-        &flow_update(65001, Some(P2), vec![flow_in_10_1()]),
-    );
+    // ORIGINATOR_ID is only honoured from an iBGP peer (RFC 7606 §7.9).
+    let u = flow_update(65001, Some(P2), vec![flow_in_10_1()]);
+    rib.handle_update(addr(P1), true, v4(P1), &u, &nos_rpl::ACCEPT_ALL);
     assert_eq!(validity(&rib, &flow_in_10_1()), VALID);
     // P2 going down removes the unicast route.
     rib.peer_disconnected(addr(P2), Disconnect::Transport);
