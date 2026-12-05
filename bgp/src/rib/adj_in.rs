@@ -579,6 +579,24 @@ impl BgpRib {
                 return;
             };
             let from_confed = self.confed_peers.contains(&from);
+            // RFC 7606 §7.9/§7.10 (RFC 4456 §8): ORIGINATOR_ID and CLUSTER_LIST
+            // from an external neighbor are discarded, so they neither trip
+            // the reflection loop checks nor reach the decision process.
+            let sanitized;
+            let attrs = if !remote_is_ibgp
+                && !from_confed
+                && (attrs.originator_id.is_some() || !attrs.cluster_list.is_empty())
+            {
+                debug!(peer = %from, "discarding originator_id/cluster_list from an external peer");
+                sanitized = message::PathAttributes {
+                    originator_id: None,
+                    cluster_list: Vec::new(),
+                    ..attrs.clone()
+                };
+                &sanitized
+            } else {
+                attrs
+            };
             // RFC 9234 §5 applies to unicast only, never EVPN.
             let unicast =
                 !update.nlri.is_empty() || update.mp_reach.iter().any(|m| !m.nlri.is_empty());

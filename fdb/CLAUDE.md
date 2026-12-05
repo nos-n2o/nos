@@ -47,6 +47,7 @@ Config is a `BroadcastDomain` (`vni`, `rd`, route targets, `vtep_source`, `redis
 - IGMP/MLD proxy (#1579): Type 6 in `local_routes`/`desired`; I/M by one gate, `proxy_flags` (not with Q-in-VNI + segments). `sync_mcast` keeps the order: flooding opens first, `Installed::Group` (VXLAN MDB) and the ordinary router port close last. Never turn `mcast_flood` off on `vx<vni>` (breaks ND). Details: evpn-vxlan.md "IGMP/MLD proxy".
 - While selective (#1753): `vx<vni>` drops IGMP and MLD queries in and out (`apply_query_drop`, tc prio 1/2, before the ingress marks; out too, a starting PE queries its peers within ms): a query heard over the VXLAN makes the bridge ignore leaves. Each `Group` comes with `VxlanPortGroup`, the bridge's own entry for the vx port (`port_add`): the VXLAN MDB alone does not make the bridge forward.
 - Types 7/8 (#1580): `refresh_sync` polls segment-port MDB timers (a leave raises no event); `sync_routes` originates, `synced_group` installs `Installed::PortGroup` (permanent MDB entry); never `max_remote_macs`. evpn-vxlan.md.
+- ES route RDs: `es_rd`.
 - Ceilings are `ponytail:` comments in `fdb/src` (HRW only nos-to-nos, 255 nexthops + groups per domain, 16 segments, reserved mark bits, `del_segment_mac`).
 
 `nos-e2e evpn-fdb`, `evpn-mcast`, `evpn-qinvni`, `evpn-esi`, `evpn-single-active`, `evpn-dataplane`, `evpn-v6` are the end-to-end proof.

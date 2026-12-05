@@ -210,12 +210,19 @@ pub(super) fn decision_cmp(
             }
         })
         .then_with(|| {
-            // Step 9: lowest advertising peer's BGP Identifier.
-            match (a.router_id, b.router_id) {
+            // Step 9: lowest advertising peer's BGP Identifier; RFC 4456 §9
+            // reads a route's ORIGINATOR_ID in its place.
+            match (
+                a.originator_id.or(a.router_id),
+                b.originator_id.or(b.router_id),
+            ) {
                 (Some(a_id), Some(b_id)) => b_id.cmp(&a_id),
                 _ => std::cmp::Ordering::Equal,
             }
         })
+        // RFC 4456 §9: between the identifier and the peer address, the
+        // shorter CLUSTER_LIST wins.
+        .then_with(|| b.cluster_list.len().cmp(&a.cluster_list.len()))
         .then_with(|| {
             // Step 10: lowest peer address, then lowest RFC 7911 path
             // id (two paths of one peer tie on steps 9 and 10), so the
