@@ -87,6 +87,14 @@ pub const AS4_AGGREGATOR_ID: &str = "192.0.2.9";
 /// RFC 7606: ExaBGP announces this with a 3-byte (malformed) COMMUNITY, which
 /// router-a must treat as a withdraw instead of resetting the session.
 pub const AS4_BAD_PREFIX: &str = "203.0.114.0/24";
+/// `malformed-update`, RFC 6793 §4.1: ExaBGP sends an AS4_PATH on a four-octet
+/// session; router-a learns the route and drops the attribute.
+pub const AS4_FORGED_PREFIX: &str = "203.0.134.0/24";
+/// `malformed-update`, RFC 7606 §7.9: an ORIGINATOR_ID equal to router-a's own
+/// id from an eBGP peer is discarded, not a reflection loop; the route is learned.
+pub const ORIGINATOR_EBGP_PREFIX: &str = "203.0.135.0/24";
+/// `malformed-update`, RFC 7606 §7.8: a zero-length COMMUNITY is a withdraw.
+pub const EMPTY_COMMUNITY_PREFIX: &str = "203.0.136.0/24";
 /// RFC 4271 §6.3: ExaBGP announces this with the class-E next hop `240.0.0.1`,
 /// which router-a must treat as a withdraw (session kept).
 pub const BAD_NEXT_HOP_PREFIX: &str = "203.0.130.0/24";

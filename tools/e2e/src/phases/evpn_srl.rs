@@ -320,6 +320,14 @@ async fn steps(w: &World) -> anyhow::Result<()> {
     )
     .await?;
     log(format!("SR Linux ES: {es}"));
+    // RFC 7432 §7.6: NOS's Type-4 carries a type 1 RD `<vtep>:0`.
+    srl_until(
+        w,
+        "show network-instance default protocols bgp routes evpn route-type 4 summary",
+        60,
+        |o| o.contains(&format!("{ip_a}:0")),
+    )
+    .await?;
 
     log("DF agreement: one DF by the modulo rule, both sides report the same");
     anyhow::ensure!(t["segments"][0]["df_algorithm"] == "Modulo", "{t}");

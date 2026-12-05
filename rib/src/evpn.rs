@@ -84,6 +84,12 @@ fn candidate(r: &EvpnRoute, l3: &L3Vni) -> Option<(IpNet, IpAddr, Mac)> {
         debug!(%prefix, vtep = %r.next_hop, route_type, "evpn route without a router's mac skipped");
         return None;
     };
+    // RFC 9135 §6 / RFC 9136 §4.1: a Router's MAC is a unicast address; a
+    // group bit or all zeros is malformed, so the route is a withdraw.
+    if rmac[0] & 1 != 0 || rmac == [0; 6] {
+        debug!(%prefix, vtep = %r.next_hop, route_type, "evpn route with an invalid router's mac skipped");
+        return None;
+    }
     Some((prefix, r.next_hop, rmac))
 }
 
@@ -344,6 +350,19 @@ mod tests {
             route("10.5.0.0/24", "10.50.0.3", vec![RT], 5000),
             route("10.6.0.0/24", "10.50.0.2", vec![RT, rmac], 5000),
             route("2001:db8::/64", "10.50.0.3", vec![RT, rmac], 5000),
+            // A multicast or all-zero Router's MAC is malformed (withdraw).
+            route(
+                "10.7.0.0/24",
+                "10.50.0.3",
+                vec![RT, router_mac_ext([1, 0, 0, 0, 0, 3])],
+                5000,
+            ),
+            route(
+                "10.8.0.0/24",
+                "10.50.0.3",
+                vec![RT, router_mac_ext([0; 6])],
+                5000,
+            ),
             // The same prefix from a second PE: the lower VTEP wins.
             route("10.2.0.0/24", "10.50.0.33", vec![RT, rmac], 5000),
         ]

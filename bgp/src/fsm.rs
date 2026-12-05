@@ -111,16 +111,6 @@ fn afi_of_addr(addr: IpAddr) -> u16 {
     }
 }
 
-/// The `AddressFamily` a `ROUTE_REFRESH`'s wire AFI names, if it's one this
-/// crate understands.
-fn family_of_afi(afi: u16) -> Option<AddressFamily> {
-    match afi {
-        AFI_IPV4 => Some(AddressFamily::Ipv4Unicast),
-        AFI_IPV6 => Some(AddressFamily::Ipv6Unicast),
-        _ => None,
-    }
-}
-
 /// Builds the `MultiProtocol`/`ExtendedNextHop` capabilities this session's
 /// own OPEN should advertise, from its peer-group's configured
 /// `address_families` and this session's own transport AFI. RFC 8950: an AF
@@ -510,6 +500,9 @@ struct NegotiationContext {
     role: Option<nos_proto::BgpRole>,
     /// RFC 9234 §4.2 strict mode: a peer with no Role capability is refused.
     strict_mode: bool,
+    /// RFC 6286 §2.1: our BGP Identifier on an iBGP session, which the peer's
+    /// OPEN must not repeat; `None` on an eBGP session.
+    own_ibgp_id: Option<Ipv4Addr>,
 }
 
 /// RFC 9234 §4.2: the peer's Role must be our role's counterpart (Table 2).
@@ -522,6 +515,18 @@ fn negotiate_role(
     let Some(ours) = ctx.role else {
         return Ok(None);
     };
+    // RFC 9234 §4.2: several Role capabilities that differ are a mismatch.
+    if open
+        .capabilities
+        .iter()
+        .filter_map(|c| match c {
+            message::Capability::Role(r) => Some(*r),
+            _ => None,
+        })
+        .any(|r| Some(r) != message::peer_role(open))
+    {
+        return Err(());
+    }
     match message::peer_role(open) {
         None if ctx.strict_mode => Err(()),
         None => Ok(None),
@@ -577,8 +582,14 @@ fn step(state: State, event: Event, ctx: &NegotiationContext) -> (Option<State>,
                 Action::Close,
             ],
         ),
+        // RFC 4271 §8.2.2 Event 11: also in OpenConfirm, send a KEEPALIVE and
+        // stay (the run loop re-arms the timer before it raises the event).
         (State::Established(remote), Event::KeepaliveTimerExpires) => (
             Some(State::Established(remote)),
+            vec![Action::SendKeepalive],
+        ),
+        (State::OpenConfirm(remote), Event::KeepaliveTimerExpires) => (
+            Some(State::OpenConfirm(remote)),
             vec![Action::SendKeepalive],
         ),
         (_, Event::MalformedMessage(e)) => {
@@ -591,8 +602,8 @@ fn step(state: State, event: Event, ctx: &NegotiationContext) -> (Option<State>,
                 ],
             )
         }
-        // Anything else (an OPEN arriving twice, a KeepaliveTimerExpires
-        // while not yet Established, ...) is a protocol sequencing error.
+        // Anything else (an OPEN arriving twice, ...) is a protocol
+        // sequencing error.
         (state, _) => {
             let subcode = match state {
                 State::OpenSent => FsmSubcode::UnexpectedInOpenSent,
@@ -612,7 +623,18 @@ fn step(state: State, event: Event, ctx: &NegotiationContext) -> (Option<State>,
 
 fn handle_open(open: &OpenMessage, ctx: &NegotiationContext) -> (Option<State>, Vec<Action>) {
     if open.version != message::BGP_VERSION {
-        return reject(OpenMessageSubcode::UnsupportedVersionNumber);
+        // RFC 4271 §6.2: the data is the largest version we support (2 octets).
+        return (
+            None,
+            vec![
+                Action::SendNotificationData(
+                    ErrorCode::OpenMessage as u8,
+                    OpenMessageSubcode::UnsupportedVersionNumber as u8,
+                    Bytes::copy_from_slice(&u16::from(message::BGP_VERSION).to_be_bytes()),
+                ),
+                Action::Close,
+            ],
+        );
     }
     if open.my_as == message::AS_TRANS && message::four_octet_asn(open).is_none() {
         // AS_TRANS with no capability backing it is meaningless per RFC 6793.
@@ -623,7 +645,10 @@ fn handle_open(open: &OpenMessage, ctx: &NegotiationContext) -> (Option<State>, 
     if remote_asn == 0 || remote_asn != ctx.expected_remote_as {
         return reject(OpenMessageSubcode::BadPeerAs);
     }
-    if !message::is_valid_bgp_identifier(open.bgp_identifier) {
+    // RFC 6286 §2.1: an iBGP peer must not share our BGP Identifier.
+    if !message::is_valid_bgp_identifier(open.bgp_identifier)
+        || ctx.own_ibgp_id == Some(open.bgp_identifier)
+    {
         return reject(OpenMessageSubcode::BadBgpIdentifier);
     }
     // RFC 4271 §6.2: a speaker MAY reject hold time 0; we do unless we configured 0 ourselves.
@@ -875,24 +900,20 @@ async fn resend_loc_rib(
         );
         return;
     }
-    // A Flowspec, VPN or EVPN refresh names its own family (resent by
-    // `resend_all`); any other SAFI keeps meaning unicast of its AFI.
-    let family = if matches!(
-        rr.safi,
-        message::SAFI_FLOWSPEC
-            | message::SAFI_FLOWSPEC_VPN
-            | message::SAFI_VPN
-            | message::SAFI_EVPN
-            | message::SAFI_RTC
-    ) {
-        gr::family_of(rr.afi, rr.safi)
-    } else {
-        family_of_afi(rr.afi)
+    // RFC 2918 §4: a refresh for an <AFI, SAFI> not negotiated on this
+    // session is ignored (no fallback to IPv4 unicast).
+    let family = match state {
+        State::Established(remote)
+            if negotiated_wire_families(remote).contains(&(rr.afi, rr.safi)) =>
+        {
+            gr::family_of(rr.afi, rr.safi)
+        }
+        _ => None,
     };
     let Some(family) = family else {
         debug!(
             peer = %peer.remote_address, afi = rr.afi,
-            "ignoring route-refresh for unrecognized afi"
+            "ignoring route-refresh for a family not negotiated"
         );
         return;
     };
@@ -977,6 +998,29 @@ async fn send_counted(
     Ok(())
 }
 
+/// The `(AFI, SAFI)` pairs this session negotiated.
+fn negotiated_wire_families(remote: &RemoteInfo) -> Vec<(u16, u8)> {
+    [
+        remote.negotiated_ipv4_unicast.then_some((AFI_IPV4, 1)),
+        remote.negotiated_ipv6_unicast.then_some((AFI_IPV6, 1)),
+        remote.negotiated_vpn[0].then_some((AFI_IPV4, message::SAFI_VPN)),
+        remote.negotiated_vpn[1].then_some((AFI_IPV6, message::SAFI_VPN)),
+        remote.negotiated_flowspec_vpn[0].then_some((AFI_IPV4, message::SAFI_FLOWSPEC_VPN)),
+        remote.negotiated_flowspec_vpn[1].then_some((AFI_IPV6, message::SAFI_FLOWSPEC_VPN)),
+        remote
+            .negotiated_evpn
+            .then_some((message::AFI_L2VPN, message::SAFI_EVPN)),
+        remote.negotiated_flowspec[0].then_some((AFI_IPV4, message::SAFI_FLOWSPEC)),
+        remote.negotiated_flowspec[1].then_some((AFI_IPV6, message::SAFI_FLOWSPEC)),
+        remote
+            .negotiated_rtc
+            .then_some((AFI_IPV4, message::SAFI_RTC)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
 /// RFC 2918 outbound: request a refresh for every address family this
 /// session actually negotiated.
 async fn send_route_refresh(
@@ -995,23 +1039,8 @@ async fn send_route_refresh(
         );
         return;
     }
-    let families = [
-        remote.negotiated_ipv4_unicast.then_some((AFI_IPV4, 1)),
-        remote.negotiated_ipv6_unicast.then_some((AFI_IPV6, 1)),
-        remote.negotiated_vpn[0].then_some((AFI_IPV4, message::SAFI_VPN)),
-        remote.negotiated_vpn[1].then_some((AFI_IPV6, message::SAFI_VPN)),
-        remote.negotiated_flowspec_vpn[0].then_some((AFI_IPV4, message::SAFI_FLOWSPEC_VPN)),
-        remote.negotiated_flowspec_vpn[1].then_some((AFI_IPV6, message::SAFI_FLOWSPEC_VPN)),
-        remote
-            .negotiated_evpn
-            .then_some((message::AFI_L2VPN, message::SAFI_EVPN)),
-        remote.negotiated_flowspec[0].then_some((AFI_IPV4, message::SAFI_FLOWSPEC)),
-        remote.negotiated_flowspec[1].then_some((AFI_IPV6, message::SAFI_FLOWSPEC)),
-        remote
-            .negotiated_rtc
-            .then_some((AFI_IPV4, message::SAFI_RTC)),
-    ];
-    for (afi, safi) in families.into_iter().flatten() {
+    let families = negotiated_wire_families(remote);
+    for (afi, safi) in families {
         let _ = send_counted(
             counters,
             writer,
@@ -1883,6 +1912,7 @@ pub async fn run(
         add_path: slot.peer.add_path,
         role: slot.peer.role,
         strict_mode: slot.peer.strict_mode,
+        own_ibgp_id: remote_is_ibgp.then_some(local.router_id),
     };
 
     let mut state = State::OpenSent;
@@ -2581,6 +2611,7 @@ mod tests {
             add_path: None,
             role: None,
             strict_mode: false,
+            own_ibgp_id: None,
         }
     }
 
@@ -2598,6 +2629,7 @@ mod tests {
             add_path: None,
             role: None,
             strict_mode: false,
+            own_ibgp_id: None,
         }
     }
 
@@ -2677,6 +2709,7 @@ mod tests {
             add_path: mode,
             role: None,
             strict_mode: false,
+            own_ibgp_id: None,
             ..ctx_with_afs(
                 vec![AddressFamily::Ipv4Unicast, AddressFamily::Ipv6Unicast],
                 AFI_IPV4,
@@ -3006,9 +3039,10 @@ mod tests {
         open.version = 3;
         let (next, actions) = step(State::OpenSent, Event::OpenReceived(open), &ctx(65002));
         assert_eq!(next, None);
-        assert!(actions.contains(&Action::SendNotification(
+        assert!(actions.contains(&Action::SendNotificationData(
             ErrorCode::OpenMessage as u8,
-            OpenMessageSubcode::UnsupportedVersionNumber as u8
+            OpenMessageSubcode::UnsupportedVersionNumber as u8,
+            Bytes::from_static(&[0, 4])
         )));
     }
 
@@ -3296,6 +3330,36 @@ mod tests {
     }
 
     #[test]
+    fn open_confirm_keepalive_tick_sends_keepalive_and_stays() {
+        let remote = RemoteInfo {
+            asn: 65002,
+            bgp_id: Ipv4Addr::new(2, 2, 2, 2),
+            mp_bgp_negotiated: false,
+            negotiated_ipv4_unicast: true,
+            negotiated_ipv6_unicast: false,
+            negotiated_evpn: false,
+            negotiated_flowspec: [false; 2],
+            negotiated_vpn: [false; 2],
+            negotiated_flowspec_vpn: [false; 2],
+            negotiated_rtc: false,
+            add_path: [AddPathDir::default(); 6],
+            role: None,
+            four_octet_as: true,
+            extended_message: false,
+            enhanced_refresh: false,
+            route_refresh: false,
+            gr: None,
+        };
+        let (next, actions) = step(
+            State::OpenConfirm(remote),
+            Event::KeepaliveTimerExpires,
+            &ctx(65002),
+        );
+        assert_eq!(next, Some(State::OpenConfirm(remote)));
+        assert_eq!(actions, vec![Action::SendKeepalive]);
+    }
+
+    #[test]
     fn established_keepalive_tick_stays_established_and_sends_keepalive() {
         let remote = RemoteInfo {
             asn: 65002,
@@ -3477,6 +3541,43 @@ mod tests {
         assert_eq!(data(AddressFamily::Ipv4Unicast), [0, 1, 1, 0, 0, 3, 0xe8]);
         assert_eq!(data(AddressFamily::Ipv6Unicast), [0, 2, 1, 0, 0, 3, 0xe8]);
         assert_eq!(data(AddressFamily::L2vpnEvpn), [0, 25, 70, 0, 0, 3, 0xe8]);
+    }
+
+    /// RFC 6286 §2.1: our own BGP Identifier from an iBGP peer is refused.
+    #[test]
+    fn own_bgp_identifier_from_ibgp_peer_is_refused() {
+        let open = valid_open(65002, 90);
+        let mut c = ctx(65002);
+        assert!(handle_open(&open, &c).0.is_some());
+        c.own_ibgp_id = Some(open.bgp_identifier);
+        let (next, actions) = handle_open(&open, &c);
+        assert_eq!(next, None);
+        assert_eq!(
+            actions[0],
+            Action::SendNotification(2, OpenMessageSubcode::BadBgpIdentifier as u8)
+        );
+        c.own_ibgp_id = Some(Ipv4Addr::new(9, 9, 9, 9));
+        assert!(handle_open(&open, &c).0.is_some());
+    }
+
+    /// RFC 9234 §4.2: repeated identical Roles are one; differing ones mismatch.
+    #[test]
+    fn repeated_role_capabilities() {
+        use nos_proto::BgpRole::{Customer, Provider};
+        let c = NegotiationContext {
+            role: Some(Provider),
+            ..ctx(65002)
+        };
+        let with = |roles: &[u8]| {
+            let mut open = valid_open(65002, 90);
+            open.capabilities
+                .extend(roles.iter().map(|r| message::Capability::Role(*r)));
+            handle_open(&open, &c).0
+        };
+        let cust = Customer.wire();
+        assert!(with(&[cust, cust]).is_some());
+        assert!(with(&[cust, Provider.wire()]).is_none());
+        assert!(with(&[Provider.wire(), cust]).is_none());
     }
 
     #[test]
