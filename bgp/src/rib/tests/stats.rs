@@ -157,7 +157,7 @@ fn gauges_total_the_adj_rib_in_and_the_loc_rib() {
     assert_eq!(s[0], Stat::Counter(0, 0));
 }
 
-/// RFC 7606 §7.9/§7.10: ORIGINATOR_ID and CLUSTER_LIST from an eBGP peer are
+/// RFC 7606 §7.9/§7.10: `ORIGINATOR_ID` and `CLUSTER_LIST` from an eBGP peer are
 /// discarded: no loop drop, and the stored route carries neither.
 #[test]
 fn reflection_attributes_from_an_ebgp_peer_are_discarded() {

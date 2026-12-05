@@ -1739,6 +1739,7 @@ struct AttrAcc {
 /// Decodes one path attribute's `value` into `acc` — the per-type `match` of
 /// `parse_path_attributes`, split out for length (#425). A malformed value
 /// sets `acc.out.withdraw` (RFC 7606); only MP_* decode failures are errors.
+#[allow(clippy::too_many_lines, reason = "one match arm per attribute type")]
 fn parse_one_attribute(
     flags: u8,
     attr_type: u8,
@@ -1803,7 +1804,6 @@ fn parse_one_attribute(
             acc.out.originator_id = Some(Ipv4Addr::new(value[0], value[1], value[2], value[3]));
         }
         ATTR_CLUSTER_LIST => {
-            // RFC 7606 §7: a non-zero multiple of 4.
             if value.is_empty() || !value.len().is_multiple_of(4) {
                 acc.out.withdraw = true;
                 return Ok(());
@@ -1816,7 +1816,6 @@ fn parse_one_attribute(
                 .collect();
         }
         ATTR_COMMUNITY => {
-            // RFC 7606 §7: a non-zero multiple of 4.
             if value.is_empty() || !value.len().is_multiple_of(4) {
                 acc.out.withdraw = true;
                 return Ok(());
@@ -1829,7 +1828,6 @@ fn parse_one_attribute(
                 .collect();
         }
         ATTR_EXTENDED_COMMUNITIES => {
-            // RFC 7606 §7: a non-zero multiple of 8.
             if value.is_empty() || !value.len().is_multiple_of(8) {
                 acc.out.withdraw = true;
                 return Ok(());
@@ -1842,7 +1840,6 @@ fn parse_one_attribute(
                 .collect();
         }
         ATTR_LARGE_COMMUNITY => {
-            // RFC 7606 §7: a non-zero multiple of 12.
             if value.is_empty() || !value.len().is_multiple_of(12) {
                 acc.out.withdraw = true;
                 return Ok(());
@@ -3411,7 +3408,7 @@ mod tests {
         types
     }
 
-    /// RFC 7606 §5.1: MP_REACH/MP_UNREACH come before every other attribute.
+    /// RFC 7606 §5.1: `MP_REACH`/`MP_UNREACH` come before every other attribute.
     #[test]
     fn mp_attributes_are_encoded_first() {
         let mut update = as_path_update(vec![65001]);
@@ -5221,7 +5218,7 @@ mod tests {
         let u = parse_update(&body_with(&attrs), &HashSet::new(), false).unwrap();
         assert!(u.attributes.is_none());
         assert_eq!(u.withdrawn_routes.len(), 1);
-        assert!(u.nlri.is_empty());
+        assert_eq!(u.nlri.len(), 0);
     }
 
     #[test]
@@ -5965,8 +5962,8 @@ mod conformance_tests {
         parse_path_attributes(data, &HashSet::new(), two_octet_as).unwrap()
     }
 
-    /// RFC 6793 §4.1 (#1780): AS4_PATH/AS4_AGGREGATOR are discarded on a
-    /// 4-octet session, and a malformed AS4_AGGREGATOR on a 2-octet one.
+    /// RFC 6793 §4.1 (#1780): `AS4_PATH`/`AS4_AGGREGATOR` are discarded on a
+    /// 4-octet session, and a malformed `AS4_AGGREGATOR` on a 2-octet one.
     #[test]
     fn as4_attributes_are_discarded() {
         let mut a = Vec::new();
@@ -5983,7 +5980,7 @@ mod conformance_tests {
         // 2-octet session, AS4_AGGREGATOR of the wrong length.
         let mut b = Vec::new();
         encode_attribute(&mut b, 0xC0, ATTR_AS4_AGGREGATOR, &[1, 2, 3]);
-        assert!(attrs(&b, true).unknown.is_empty());
+        assert_eq!(attrs(&b, true).unknown.len(), 0);
     }
 
     /// RFC 7606 §7: a zero-length attribute is treat-as-withdraw.
@@ -6009,9 +6006,9 @@ mod conformance_tests {
     fn extended_open_is_detected_by_the_type_octet() {
         // Version, AS, hold, id, non-ext length 200 (not 255), type 255, len 0.
         let body = [4, 0xFD, 0xE9, 0, 90, 1, 1, 1, 1, 200, 255, 0, 0];
-        assert!(parse_open(&body).unwrap().capabilities.is_empty());
+        assert_eq!(parse_open(&body).unwrap().capabilities.len(), 0);
         // Length 0: not extended, the trailing octets are not read.
         let body = [4, 0xFD, 0xE9, 0, 90, 1, 1, 1, 1, 0, 255, 0, 0];
-        assert!(parse_open(&body).unwrap().capabilities.is_empty());
+        assert_eq!(parse_open(&body).unwrap().capabilities.len(), 0);
     }
 }

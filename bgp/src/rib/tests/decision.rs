@@ -1162,8 +1162,8 @@ fn ebgp_local_pref_loses_to_ibgp_150_and_policy_can_still_set_it() {
     assert_eq!(rib.loc_rib[&p].origin, RouteOrigin::Peer(i));
 }
 
-/// RFC 4456 §9: ORIGINATOR_ID stands in for the router id at step 9, then
-/// the shorter CLUSTER_LIST wins before the peer address.
+/// RFC 4456 §9: `ORIGINATOR_ID` stands in for the router id at step 9, then
+/// the shorter `CLUSTER_LIST` wins before the peer address.
 #[test]
 fn originator_id_and_cluster_list_length_break_the_tie() {
     use crate::rib::decision::{decision_cmp, redistributed_route};

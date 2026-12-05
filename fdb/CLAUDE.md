@@ -46,8 +46,8 @@ Config is a `BroadcastDomain` (`vni`, `rd`, route targets, `vtep_source`, `redis
 - Q-in-VNI (#1569): a remote Mac/MacIp/Imet needs RT, VNI and a linked tag (`Ready.inner_vlans`); `Installed::Mac{vlan}` + refcounted `VxlanMac`.
 - IGMP/MLD proxy (#1579): Type 6 in `local_routes`/`desired`; I/M by one gate, `proxy_flags` (not with Q-in-VNI + segments). `sync_mcast` keeps the order: flooding opens first, `Installed::Group` (VXLAN MDB) and the ordinary router port close last. Never turn `mcast_flood` off on `vx<vni>` (breaks ND). Details: evpn-vxlan.md "IGMP/MLD proxy".
 - While selective (#1753): `vx<vni>` drops IGMP and MLD queries in and out (`apply_query_drop`, tc prio 1/2, before the ingress marks; out too, a starting PE queries its peers within ms): a query heard over the VXLAN makes the bridge ignore leaves. Each `Group` comes with `VxlanPortGroup`, the bridge's own entry for the vx port (`port_add`): the VXLAN MDB alone does not make the bridge forward.
-- Types 7/8 (#1580): `refresh_sync` polls segment-port MDB timers (a leave raises no event); `sync_routes` originates (ES-Import RT + EVI-RT only, #1788), `synced_group` installs `Installed::PortGroup` (permanent MDB entry); never `max_remote_macs`. evpn-vxlan.md.
-- Type-4 and per-ES A-D carry a type 1 RD built from the VTEP (`es_rd`; Type-4 `<vtep>:0`, per-ES A-D `<vtep>:<vni mod 65536>`; an IPv6 VTEP keeps the domain RD); per-EVI A-D keeps the domain RD. `desired` ignores a route whose Encapsulation communities exclude VXLAN.
+- Types 7/8 (#1580): `refresh_sync` polls segment-port MDB timers (a leave raises no event); `sync_routes` originates, `synced_group` installs `Installed::PortGroup` (permanent MDB entry); never `max_remote_macs`. evpn-vxlan.md.
+- Type-4/per-ES A-D RD: `es_rd` (type 1, VTEP); `desired` skips non-VXLAN encapsulation.
 - Ceilings are `ponytail:` comments in `fdb/src` (HRW only nos-to-nos, 255 nexthops + groups per domain, 16 segments, reserved mark bits, `del_segment_mac`).
 
 `nos-e2e evpn-fdb`, `evpn-mcast`, `evpn-qinvni`, `evpn-esi`, `evpn-single-active`, `evpn-dataplane`, `evpn-v6` are the end-to-end proof.

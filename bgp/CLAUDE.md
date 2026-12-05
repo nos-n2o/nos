@@ -49,7 +49,7 @@ All in `rib/aggregate.rs`: runs before `fan_out` in `recompute_and_propagate`; t
 
 ## Malformed UPDATE (RFC 7606)
 
-`parse_update` resets only for framing errors; a bad value or missing mandatory attribute is treat-as-withdraw, rewritten there (NLRI -> `withdrawn_routes`, `mp_reach` -> `mp_unreach`, `attributes = None`), so `handle_update` needs no special case. An attribute-length overrun or short header ends the walk as treat-as-withdraw (reset only for `MP_*`, RFC 7606 §4). Unknown attributes (#1035): well-known 3/2, transitive kept in `unknown` (1 KiB cap).
+`parse_update` resets only for framing errors; a bad value or missing mandatory attribute is treat-as-withdraw, rewritten there (NLRI -> `withdrawn_routes`, `mp_reach` -> `mp_unreach`, `attributes = None`), so `handle_update` needs no special case. A length overrun is treat-as-withdraw too (`MP_*`: reset). Unknown attributes (#1035): well-known 3/2, transitive kept in `unknown` (1 KiB cap).
 
 ## Damping
 
