@@ -1078,7 +1078,7 @@ mod tests {
             "df-election:alg4,ac-df"
         );
         assert_eq!(
-            format_ext_community(0x0606_02c0_0000_C350),
+            format_ext_community(0x0606_02c0_0000_c350),
             "df-election:preference,ac-df,dp,pref=50000"
         );
         assert_eq!(

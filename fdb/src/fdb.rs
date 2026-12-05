@@ -872,13 +872,7 @@ fn local_routes(
         // A Type-4 carries its ES-Import Route Target (RFC 7432 §7.6) — it is
         // for the PEs on the segment, not for a MAC-VRF's import — and the DF
         // Election community (RFC 8584 §2.2), always with AC-DF.
-        let alg = match alg {
-            DfAlgorithm::Modulo => DF_ALG_MODULO,
-            DfAlgorithm::Hrw => DF_ALG_HRW,
-            DfAlgorithm::Preference => DF_ALG_PREF,
-            DfAlgorithm::LowestPreference => DF_ALG_LOWEST_PREF,
-        };
-        let pref = if alg >= DF_ALG_PREF { pref } else { 0 };
+        let (alg, pref) = df_alg_code(alg, pref);
         out.insert(
             key.clone(),
             EvpnRoute {
@@ -964,6 +958,16 @@ fn df_value(r: &Ready, received: &HashMap<EvpnKey, EvpnRoute>, esi: &Esi) -> u32
         .chain(remote)
         .min()
         .unwrap_or(r.vni)
+}
+
+/// The DF Alg code and DF Preference our Type-4 carries (0 unless RFC 9785).
+fn df_alg_code(alg: DfAlgorithm, pref: u16) -> (u8, u16) {
+    match alg {
+        DfAlgorithm::Modulo => (DF_ALG_MODULO, 0),
+        DfAlgorithm::Hrw => (DF_ALG_HRW, 0),
+        DfAlgorithm::Preference => (DF_ALG_PREF, pref),
+        DfAlgorithm::LowestPreference => (DF_ALG_LOWEST_PREF, pref),
+    }
 }
 
 /// What one PE's Type-4 routes for a segment ask for (RFC 8584 §2.2, RFC 9785
