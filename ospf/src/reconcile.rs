@@ -113,6 +113,7 @@ pub async fn run(
                 DiffScope::BroadcastDomains,
                 DiffScope::RoutingTables,
                 DiffScope::PolicyDefinitions,
+                DiffScope::BfdProfiles,
                 DiffScope::Admin,
             ],
         )
