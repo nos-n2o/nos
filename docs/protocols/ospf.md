@@ -819,3 +819,8 @@ A physical interface such as `eth0` never takes a profile itself; `set interface
 
 - First commands for a OSPF problem, and how to read the daemon's log: [Operations runbook](../operations.md#symptoms-and-first-commands).
 - A daemon that restarts in a loop: [Operations runbook](../operations.md#a-daemon-restarts-in-a-loop).
+
+## Authentication key note (RFC 5709)
+
+- RFC 5709 section 3.3 says a key longer than the digest is hashed first. NOS uses plain HMAC, as FRR does; a peer that follows the RFC literally fails with such a key. Keep an HMAC-SHA key at most as long as its digest.
+- RFC 7474 (AuType 3) headers follow Figure 1: three zero octets, the Auth Data Length, then the 32-bit Key ID. Routers on an older NOS build do not authenticate against this one.

@@ -31,6 +31,8 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 
 ### Changed
 
+- **OSPFv2**: the RFC 7474 (AuType 3) authentication header now has Auth Data Len before the Key ID (RFC 7474 Figure 1). This breaks authentication with a NOS router on an older build. Also: Prefix-SID and Adj-SID sub-TLVs use the RFC 8665 octet positions (MT-ID, then Algorithm or Weight), Type-3 LSAs at LSInfinity or equal to our active area range are not routes, and an NSSA ABR ignores another router's Type-7 default with the P-bit clear.
+
 - **OSPF/OSPFv3**: `hello-interval` 0 is refused, and the dead interval must exceed the hello interval counting the defaults (10 and 40): `hello-interval 50` or `dead-interval 5` alone no longer commit. A Hello with our own Router ID is dropped and logged, and a packet of another area is dropped on every packet type. The sender of a newer LSA instance no longer gets the older one retransmitted (RFC 2328 13 (5)(c)).
 
 - **RESTCONF**: PATCH with `application/yang-data+json` merges lists by key and leaf-lists by union instead of replacing them (RFC 8040); `application/merge-patch+json` keeps RFC 7396. The YANG library also lists `ietf-yang-library`, `ietf-restconf` and `ietf-datastores`.

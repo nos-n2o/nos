@@ -1165,6 +1165,8 @@ impl LinkManager {
                     skip_summaries: false,
                     virtual_links: &virtual_hops,
                     remote_lfa: false,
+                    active_ranges: &[],
+                    abr: false,
                 };
                 let (intra, inter, inter_asbrs) = if backbone {
                     let v = spf::backbone_view(local_router_id, &lsas, &ctx);
