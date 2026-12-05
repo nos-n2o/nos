@@ -119,3 +119,19 @@ async fn retransmit_pending_splits_the_retransmission_list() {
     }
     assert_eq!((got, packets > 1), (20, true));
 }
+
+/// #1768: a pushed update is filtered at once; it used to wait for the next resync tick.
+#[tokio::test]
+async fn a_redistribute_update_is_filtered_without_a_resync() {
+    let wire = Arc::new(wire::Wire::default());
+    let m = router(&wire);
+    m.apply_redistribute_update(RedistributeUpdate::Full(vec![
+        nos_proto::RedistributedRoute {
+            tag: None,
+            prefix: "198.51.100.0/24".parse().unwrap(),
+            gateway: "10.9.9.9".parse().unwrap(),
+        },
+    ]))
+    .await;
+    assert_eq!(m.redistribute_filtered.lock().await.len(), 1);
+}

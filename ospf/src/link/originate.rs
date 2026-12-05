@@ -1318,6 +1318,9 @@ impl LinkManager {
             // closing `Full` gets here.
             RedistributeUpdate::FullPart(_) => {}
         }
+        drop(raw);
+        // Filter now: waiting for the next resync tick delayed the Type-5 (#1768).
+        self.refilter_redistributed().await;
     }
 
     /// Re-filters every raw redistributed prefix through `policy`, storing
@@ -1327,6 +1330,12 @@ impl LinkManager {
     /// eagerly" contract, so a policy edit takes effect promptly rather than
     /// waiting on the next raw update).
     pub async fn set_redistribute_policy(&self, policy: Arc<CompiledPolicy>) {
+        *self.redistribute_policy.lock().await = policy;
+        self.refilter_redistributed().await;
+    }
+
+    async fn refilter_redistributed(&self) {
+        let policy = Arc::clone(&*self.redistribute_policy.lock().await);
         let raw = self.redistribute_raw.lock().await.clone();
         let mut filtered = HashSet::new();
         let mut tags = HashMap::new();
