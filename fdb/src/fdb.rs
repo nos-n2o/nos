@@ -14,8 +14,9 @@ use std::time::Duration;
 use nos_proto::evpn_id::mcast_flags::valid_for;
 use nos_proto::evpn_id::{
     df_election_ext, es_import_rt, esi_label_ext, evi_rt_ext, format_esi, multicast_flags_ext,
-    parse_df_election, parse_esi_label, parse_evi_rt, parse_multicast_flags, router_mac_ext, Esi,
-    DEFAULT_GATEWAY, DF_ALG_HRW, DF_ALG_MODULO, ENCAP_VXLAN,
+    parse_df_election, parse_df_pref, parse_esi_label, parse_evi_rt, parse_multicast_flags, router_mac_ext, Esi,
+    DEFAULT_GATEWAY, DF_ALG_HRW, DF_ALG_LOWEST_PREF, DF_ALG_MODULO, DF_ALG_PREF, DF_PREF_DEFAULT,
+    ENCAP_VXLAN,
 };
 use nos_proto::fdb::AD_TAG_ES;
 use nos_proto::rib::EvpnIrb;
@@ -118,6 +119,8 @@ pub struct EsPort {
     pub single_active: bool,
     /// `df-algorithm` on the aggregate: what we ask for in our Type-4.
     pub df_algorithm: DfAlgorithm,
+    /// `df-preference` (RFC 9785), default 32767.
+    pub df_preference: u16,
 }
 
 /// One attached segment's election outcome for this domain. The four bools
@@ -853,13 +856,14 @@ fn local_routes(
         }
         out.insert(key, evpn_route);
     }
-    let mut esis: BTreeMap<Esi, (bool, DfAlgorithm)> = BTreeMap::new();
+    let mut esis: BTreeMap<Esi, (bool, DfAlgorithm, u16)> = BTreeMap::new();
     for p in r.es_ports.iter().filter(|p| !down.contains(&p.port)) {
         let e = esis.entry(p.esi).or_default();
         e.0 |= p.single_active;
         e.1 = p.df_algorithm;
+        e.2 = p.df_preference;
     }
-    for (esi, (single_active, alg)) in esis {
+    for (esi, (single_active, alg, pref)) in esis {
         let key = EvpnKey::EthernetSegment {
             rd: r.rd,
             esi,
@@ -871,14 +875,17 @@ fn local_routes(
         let alg = match alg {
             DfAlgorithm::Modulo => DF_ALG_MODULO,
             DfAlgorithm::Hrw => DF_ALG_HRW,
+            DfAlgorithm::Preference => DF_ALG_PREF,
+            DfAlgorithm::LowestPreference => DF_ALG_LOWEST_PREF,
         };
+        let pref = if alg >= DF_ALG_PREF { pref } else { 0 };
         out.insert(
             key.clone(),
             EvpnRoute {
                 key,
                 vni: 0,
                 next_hop: r.vtep,
-                ext_communities: vec![es_import_rt(&esi), df_election_ext(alg, true)],
+                ext_communities: vec![es_import_rt(&esi), df_election_ext(alg, true, pref)],
                 esi,
                 l3_vni: None,
                 mcast: None,
@@ -959,22 +966,45 @@ fn df_value(r: &Ready, received: &HashMap<EvpnKey, EvpnRoute>, esi: &Esi) -> u32
         .unwrap_or(r.vni)
 }
 
-/// What one PE's Type-4 routes for a segment ask for (RFC 8584 §2.2): the DF
-/// algorithm (`None`: no DF Election community, or one we don't implement)
-/// and the AC-DF capability. A PE has one Type-4 per domain (per RD); if they
-/// disagree, the conservative reading wins (no algorithm, no AC-DF).
-fn df_capabilities(route: &EvpnRoute) -> (Option<DfAlgorithm>, bool) {
+/// What one PE's Type-4 routes for a segment ask for (RFC 8584 §2.2, RFC 9785
+/// §3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PeerDf {
+    /// `None`: no DF Election community, or an algorithm we don't implement.
+    alg: Option<DfAlgorithm>,
+    ac_df: bool,
+    pref: u16,
+    /// Don't-Preempt bit (read only).
+    dp: bool,
+}
+
+/// A PE has one Type-4 per domain (per RD); if they disagree, the
+/// conservative reading wins (no algorithm, no AC-DF).
+fn df_capabilities(route: &EvpnRoute) -> PeerDf {
+    let none = PeerDf {
+        alg: None,
+        ac_df: false,
+        pref: DF_PREF_DEFAULT,
+        dp: false,
+    };
     route
         .ext_communities
         .iter()
-        .find_map(|c| parse_df_election(*c))
-        .map_or((None, false), |(alg, ac_df)| {
-            let alg = match alg {
-                DF_ALG_MODULO => Some(DfAlgorithm::Modulo),
-                DF_ALG_HRW => Some(DfAlgorithm::Hrw),
-                _ => None,
-            };
-            (alg, ac_df)
+        .find_map(|c| parse_df_election(*c).map(|(alg, ac_df)| (*c, alg, ac_df)))
+        .map_or(none, |(c, alg, ac_df)| {
+            let (pref, dp) = parse_df_pref(c).unwrap_or((DF_PREF_DEFAULT, false));
+            PeerDf {
+                alg: match alg {
+                    DF_ALG_MODULO => Some(DfAlgorithm::Modulo),
+                    DF_ALG_HRW => Some(DfAlgorithm::Hrw),
+                    DF_ALG_PREF => Some(DfAlgorithm::Preference),
+                    DF_ALG_LOWEST_PREF => Some(DfAlgorithm::LowestPreference),
+                    _ => None,
+                },
+                ac_df,
+                pref,
+                dp,
+            }
         })
 }
 
@@ -997,7 +1027,7 @@ fn plan_df(
     r.es_ports
         .iter()
         .map(|p| {
-            let mut origins: BTreeMap<IpAddr, (Option<DfAlgorithm>, bool)> = BTreeMap::new();
+            let mut origins: BTreeMap<IpAddr, PeerDf> = BTreeMap::new();
             for route in received.values() {
                 let EvpnKey::EthernetSegment { esi, origin, .. } = &route.key else {
                     continue;
@@ -1005,35 +1035,45 @@ fn plan_df(
                 if *esi != p.esi || *origin == r.vtep || !es_import_ok(route, esi) {
                     continue;
                 }
-                let (alg, ac_df) = df_capabilities(route);
+                let c = df_capabilities(route);
                 origins
                     .entry(*origin)
                     .and_modify(|e| {
-                        if e.0 != alg {
-                            e.0 = None;
+                        if e.alg != c.alg {
+                            e.alg = None;
                         }
-                        e.1 &= ac_df;
+                        e.ac_df &= c.ac_df;
+                        e.dp &= c.dp;
                     })
-                    .or_insert((alg, ac_df));
+                    .or_insert(c);
             }
             // RFC 8584 §2.2.1 (#1787): one flag. Unless every Type-4 (ours
             // included) carries the same algorithm and AC-DF, the whole segment
             // runs the default election: modulo, AC-DF off.
-            let uniform = origins
-                .values()
-                .all(|(alg, ac)| *ac && *alg == Some(p.df_algorithm));
-            let ac_df = uniform;
+            // RFC 9785: Preference algorithms ride with or without AC-DF
+            // (FRR sends none), so they ignore it for the choice; AC-DF is
+            // still computed on its own and restricts the candidates.
+            let by_pref = matches!(
+                p.df_algorithm,
+                DfAlgorithm::Preference | DfAlgorithm::LowestPreference
+            );
+            let same_alg = origins.values().all(|c| c.alg == Some(p.df_algorithm));
+            let all_ac = origins.values().all(|c| c.ac_df);
+            let uniform = same_alg && (by_pref || all_ac);
+            let ac_df = if by_pref { all_ac } else { uniform };
             let peers: BTreeSet<IpAddr> = origins
                 .keys()
                 .filter(|o| !ac_df || ads.get(&p.esi).is_some_and(|a| a.evi.contains(o)))
                 .copied()
                 .collect();
             let key = df_value(r, received, &p.esi);
-            let algorithm = if uniform {
+            let algorithm = if uniform && by_pref {
+                p.df_algorithm
+            } else if uniform {
                 df::effective(
                     p.df_algorithm,
                     r.vtep,
-                    peers.iter().map(|o| (*o, origins[o].0)),
+                    peers.iter().map(|o| (*o, origins[o].alg)),
                 )
             } else {
                 DfAlgorithm::Modulo
@@ -1041,6 +1081,17 @@ fn plan_df(
             let winner = match algorithm {
                 DfAlgorithm::Modulo => df::elect(r.vtep, &peers, key),
                 DfAlgorithm::Hrw => df::elect_hrw(r.vtep, &peers, key, &p.esi),
+                DfAlgorithm::Preference | DfAlgorithm::LowestPreference => {
+                    let others: Vec<df::PrefEntry> = peers
+                        .iter()
+                        .map(|o| (*o, origins[o].pref, origins[o].dp))
+                        .collect();
+                    df::elect_pref(
+                        (r.vtep, p.df_preference, false),
+                        &others,
+                        algorithm == DfAlgorithm::LowestPreference,
+                    )
+                }
             };
             let up = !down.contains(&p.port);
             Segment {
@@ -1103,6 +1154,8 @@ fn algorithm_name(a: DfAlgorithm) -> &'static str {
     match a {
         DfAlgorithm::Modulo => "modulo",
         DfAlgorithm::Hrw => "hrw",
+        DfAlgorithm::Preference => "preference",
+        DfAlgorithm::LowestPreference => "lowest-preference",
     }
 }
 
@@ -2919,6 +2972,7 @@ mod tests {
                 esi: ESI,
                 single_active: false,
                 df_algorithm: DfAlgorithm::Modulo,
+                df_preference: 32767,
             }],
             ..ready()
         }
@@ -3091,6 +3145,7 @@ mod tests {
                 esi: ESI,
                 single_active: false,
                 df_algorithm: DfAlgorithm::Modulo,
+                df_preference: 32767,
             }],
             ..qinvni()
         };
@@ -4196,7 +4251,7 @@ mod tests {
 
     /// A Type-4 as another nos PE sends it: modulo, AC-DF.
     fn es_route(esi: Esi, origin: &str) -> EvpnRoute {
-        es_route_df(esi, origin, Some(df_election_ext(DF_ALG_MODULO, true)))
+        es_route_df(esi, origin, Some(df_election_ext(DF_ALG_MODULO, true, 0)))
     }
 
     /// A Type-4 with the given DF Election community, or none (as `GoBGP` sends).
@@ -4238,7 +4293,7 @@ mod tests {
     #[test]
     fn a_type4_without_the_es_import_rt_is_no_df_candidate() {
         let no_rt = |esi, o| EvpnRoute {
-            ext_communities: vec![df_election_ext(DF_ALG_MODULO, true)],
+            ext_communities: vec![df_election_ext(DF_ALG_MODULO, true, 0)],
             ..es_route(esi, o)
         };
         let wrong_rt = EvpnRoute {
@@ -4269,14 +4324,14 @@ mod tests {
     fn hrw_runs_only_when_every_pe_asks_for_it() {
         use DfAlgorithm::{Hrw, Modulo};
         let peer = |c: Option<u64>| vec![es_route_df(ESI, LOW_PE, c), evi_ad(ESI, LOW_PE)];
-        let hrw = Some(df_election_ext(DF_ALG_HRW, true));
+        let hrw = Some(df_election_ext(DF_ALG_HRW, true, 0));
         let s = plan_one(Hrw, peer(hrw));
         assert_eq!((s.algorithm, s.df, s.ac_df), (Hrw, true, true));
         // A peer with no community, or alg 2 (Preference), or modulo: fallback.
         for c in [
             None,
-            Some(df_election_ext(2, true)),
-            Some(df_election_ext(DF_ALG_MODULO, true)),
+            Some(df_election_ext(2, true, 0)),
+            Some(df_election_ext(DF_ALG_MODULO, true, 0)),
         ] {
             let s = plan_one(Hrw, peer(c));
             assert_eq!((s.algorithm, s.df), (Modulo, false), "{c:?}");
@@ -4287,17 +4342,64 @@ mod tests {
     }
 
     #[test]
+    fn preference_election_ignores_ac_df_and_follows_the_preference() {
+        // RFC 9785: a peer like FRR announces alg 2 + pref and no AC-DF.
+        use DfAlgorithm::{LowestPreference, Modulo, Preference};
+        let run = |ours: DfAlgorithm, mine: u16, alg: u8, theirs: u16, origin: &str| {
+            let mut r = ready_with_segment();
+            r.es_ports[0].df_algorithm = ours;
+            r.es_ports[0].df_preference = mine;
+            let routes = [
+                es_route_df(ESI, origin, Some(df_election_ext(alg, false, theirs))),
+                evi_ad(ESI, origin),
+            ];
+            let received: HashMap<EvpnKey, EvpnRoute> =
+                routes.into_iter().map(|x| (x.key.clone(), x)).collect();
+            let ads = ad_index(&r, &received);
+            plan_df(&r, &received, &ads, &BTreeSet::new()).remove(0)
+        };
+        let s = run(Preference, 40000, DF_ALG_PREF, 50000, LOW_PE);
+        assert_eq!((s.algorithm, s.df, s.ac_df), (Preference, false, false));
+        let s = run(Preference, 60000, DF_ALG_PREF, 50000, LOW_PE);
+        assert!(s.df);
+        // Tie: the lower address wins (LOW_PE is below us, REMOTE above).
+        assert!(!run(Preference, 50000, DF_ALG_PREF, 50000, LOW_PE).df);
+        assert!(run(Preference, 50000, DF_ALG_PREF, 50000, REMOTE).df);
+        // Alg 3: the lowest preference wins.
+        let s = run(LowestPreference, 40000, DF_ALG_LOWEST_PREF, 50000, LOW_PE);
+        assert_eq!((s.algorithm, s.df), (LowestPreference, true));
+        // A peer on another algorithm: everyone falls back to modulo.
+        let s = run(Preference, 60000, DF_ALG_MODULO, 0, LOW_PE);
+        assert_eq!(s.algorithm, Modulo);
+        let s = run(Preference, 60000, DF_ALG_LOWEST_PREF, 0, LOW_PE);
+        assert_eq!(s.algorithm, Modulo);
+    }
+
+    #[test]
+    fn our_type4_carries_the_preference() {
+        let mut r = ready_with_segment();
+        r.es_ports[0].df_algorithm = DfAlgorithm::Preference;
+        r.es_ports[0].df_preference = 40000;
+        let routes = local_routes(&r, &BTreeMap::new(), &BTreeSet::new(), &BTreeSet::new());
+        let c = routes
+            .values()
+            .find(|x| matches!(x.key, EvpnKey::EthernetSegment { .. }))
+            .and_then(|x| x.ext_communities.iter().find_map(|c| parse_df_pref(*c)));
+        assert_eq!(c, Some((40000, false)));
+    }
+
+    #[test]
     fn mixed_algorithm_or_capability_falls_back_to_modulo_without_ac_df() {
         // #1787, RFC 8584 §2.2.1: one flag for the whole segment.
         use DfAlgorithm::{Hrw, Modulo};
-        let hrw = |ac| Some(df_election_ext(DF_ALG_HRW, ac));
+        let hrw = |ac| Some(df_election_ext(DF_ALG_HRW, ac, 0));
         let cases = [
             // HRW everywhere, but one PE lacks AC-DF.
             vec![hrw(true), hrw(false)],
             // HRW + AC-DF on two PEs, a legacy PE with no community.
             vec![hrw(true), None],
             // HRW + AC-DF on one PE, modulo + AC-DF on the other.
-            vec![hrw(true), Some(df_election_ext(DF_ALG_MODULO, true))],
+            vec![hrw(true), Some(df_election_ext(DF_ALG_MODULO, true, 0))],
         ];
         for peers in cases {
             let routes = peers
@@ -4347,7 +4449,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             es.ext_communities,
-            vec![es_import_rt(&ESI), df_election_ext(DF_ALG_HRW, true)]
+            vec![es_import_rt(&ESI), df_election_ext(DF_ALG_HRW, true, 0)]
         );
     }
 
@@ -4684,7 +4786,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             es.ext_communities,
-            vec![es_import_rt(&ESI), df_election_ext(DF_ALG_MODULO, true)]
+            vec![es_import_rt(&ESI), df_election_ext(DF_ALG_MODULO, true, 0)]
         );
         // Per-ES A-D: MAX-ET, the RTs, encapsulation and an all-active ESI Label.
         let per_es = t

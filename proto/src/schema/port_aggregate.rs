@@ -95,6 +95,10 @@ pub enum DfAlgorithm {
     Modulo,
     /// RFC 8584 §3 Highest Random Weight.
     Hrw,
+    /// RFC 9785 DF algorithm 2: Highest-Preference (`df-preference`).
+    Preference,
+    /// RFC 9785 DF algorithm 3: Lowest-Preference (`df-preference`).
+    LowestPreference,
 }
 
 /// The 802.1AX-2014 LACP version an aggregate advertises (`1` or `2` in the CLI).
@@ -224,6 +228,14 @@ pub struct PortAggregate {
     #[garde(skip)]
     #[cli(topic = PortAggregateDfAlgorithm)]
     pub df_algorithm: DfAlgorithm,
+
+    /// RFC 9785 DF Preference (0-65535) announced in the Type-4 route; only
+    /// with `df-algorithm preference` or `lowest-preference`. `None` = 32767,
+    /// the RFC default.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = PortAggregateDfPreference)]
+    pub df_preference: Option<u16>,
 
     /// Overrides `nos-lacpd`'s derived LACP Actor System ID for this bond, so
     /// two PEs sharing an ESI can present the same actor to the customer
@@ -382,6 +394,7 @@ impl Default for PortAggregate {
             esi: None,
             redundancy_mode: EsRedundancy::default(),
             df_algorithm: DfAlgorithm::default(),
+            df_preference: None,
             lacp_system_id: None,
             lacp_system_priority: None,
             lacp_version: LacpVersion::default(),
@@ -471,6 +484,17 @@ pub(crate) fn valid_port_aggregates(aggregates: &[PortAggregate], ctx: &Config) 
         if agg.df_algorithm != DfAlgorithm::Modulo && !agg.has_esi() {
             return Err(garde::Error::new(format!(
                 "port aggregate {} sets a df-algorithm but has no esi",
+                agg.name
+            )));
+        }
+        if agg.df_preference.is_some()
+            && !matches!(
+                agg.df_algorithm,
+                DfAlgorithm::Preference | DfAlgorithm::LowestPreference
+            )
+        {
+            return Err(garde::Error::new(format!(
+                "port aggregate {} sets a df-preference without df-algorithm preference",
                 agg.name
             )));
         }
@@ -655,6 +679,7 @@ mod tests {
             esi: None,
             redundancy_mode: EsRedundancy::default(),
             df_algorithm: DfAlgorithm::default(),
+            df_preference: None,
             lacp_system_id: None,
             lacp_system_priority: None,
             lacp_version: LacpVersion::default(),

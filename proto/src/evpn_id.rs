@@ -174,15 +174,30 @@ pub fn parse_esi_label(c: u64) -> Option<bool> {
 pub const DF_ALG_MODULO: u8 = 0;
 /// DF election algorithm code for Highest Random Weight (RFC 8584 section 3.2).
 pub const DF_ALG_HRW: u8 = 1;
+/// RFC 9785 DF Alg 2, Highest-Preference.
+pub const DF_ALG_PREF: u8 = 2;
+/// RFC 9785 DF Alg 3, Lowest-Preference.
+pub const DF_ALG_LOWEST_PREF: u8 = 3;
+/// RFC 9785 default DF Preference.
+pub const DF_PREF_DEFAULT: u16 = 32767;
 
 /// The DF Election extended community (RFC 8584 §2.2, type 0x06 subtype 0x06)
 /// a Type-4 route carries: the DF Alg in the low 5 bits of octet 2, then a
 /// 2-octet capability bitmap whose bit 1 (`0x4000`) is AC-DF.
 #[must_use]
-pub fn df_election_ext(alg: u8, ac_df: bool) -> u64 {
+pub fn df_election_ext(alg: u8, ac_df: bool, pref: u16) -> u64 {
     let bitmap: u16 = if ac_df { 0x4000 } else { 0 };
     let b = bitmap.to_be_bytes();
-    u64::from_be_bytes([0x06, 0x06, alg & 0x1f, b[0], b[1], 0, 0, 0])
+    let p = pref.to_be_bytes();
+    u64::from_be_bytes([0x06, 0x06, alg & 0x1f, b[0], b[1], 0, p[0], p[1]])
+}
+
+/// RFC 9785 §3: `(preference, don't-preempt)` of a DF Election community
+/// (octets 6-7, bitmap bit 0x8000).
+#[must_use]
+pub fn parse_df_pref(c: u64) -> Option<(u16, bool)> {
+    let b = c.to_be_bytes();
+    (b[0] == 0x06 && b[1] == 0x06).then(|| (u16::from_be_bytes([b[6], b[7]]), b[3] & 0x80 != 0))
 }
 
 /// `Some((alg, ac_df))` when `c` is a DF Election extended community.
@@ -389,11 +404,16 @@ mod tests {
 
     #[test]
     fn df_election_round_trips() {
-        assert_eq!(df_election_ext(DF_ALG_HRW, true), 0x0606_0140_0000_0000);
-        assert_eq!(df_election_ext(DF_ALG_MODULO, false), 0x0606_0000_0000_0000);
+        assert_eq!(df_election_ext(DF_ALG_HRW, true, 0), 0x0606_0140_0000_0000);
+        assert_eq!(df_election_ext(DF_ALG_MODULO, false, 0), 0x0606_0000_0000_0000);
+        let c = df_election_ext(DF_ALG_PREF, false, 50000);
+        assert_eq!(c, 0x0606_0200_0000_C350);
+        assert_eq!(parse_df_pref(c), Some((50000, false)));
+        assert_eq!(parse_df_pref(0x0606_0280_0000_0001), Some((1, true)));
+        assert_eq!(parse_df_pref(ENCAP_VXLAN), None);
         for alg in [DF_ALG_MODULO, DF_ALG_HRW, 2] {
             for ac in [false, true] {
-                assert_eq!(parse_df_election(df_election_ext(alg, ac)), Some((alg, ac)));
+                assert_eq!(parse_df_election(df_election_ext(alg, ac, 0)), Some((alg, ac)));
             }
         }
         assert_eq!(parse_df_election(esi_label_ext(true)), None);
