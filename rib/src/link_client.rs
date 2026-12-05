@@ -33,6 +33,13 @@ pub fn apply(up: &mut LinkUp, event: InterfaceEvent) -> bool {
             up.insert(l.name.clone(), l.is_up()) != Some(l.is_up())
         }
         InterfaceEvent::LinkRemoved { name } => up.remove(&name).is_some(),
+        // An applied address: flip a sentinel entry so `changed()` fires and
+        // `resync` re-reads `GetInterfaces` (#1768).
+        InterfaceEvent::Applied => {
+            let e = up.entry(String::new()).or_default();
+            *e = !*e;
+            true
+        }
         _ => false,
     }
 }
@@ -129,5 +136,7 @@ mod tests {
             InterfaceEvent::LinkRemoved { name: "b".into() }
         ));
         assert!(!apply(&mut up, InterfaceEvent::NotFound));
+        assert!(apply(&mut up, InterfaceEvent::Applied));
+        assert!(apply(&mut up, InterfaceEvent::Applied));
     }
 }

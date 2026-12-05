@@ -934,6 +934,7 @@ impl LinuxInterfaceDriver {
                 match self.handle.address().del(msg.clone()).execute().await {
                     Ok(()) => {
                         info!(interface = %interface, address = %net, "removed interface address");
+                        self.links.applied();
                     }
                     Err(e) => {
                         warn!(interface = %interface, address = %net, error = %e, "failed to remove interface address");
@@ -945,6 +946,7 @@ impl LinuxInterfaceDriver {
             match self.stamped_add(index, net).replace().execute().await {
                 Ok(()) => {
                     info!(interface = %interface, address = %net, "adopted interface address");
+                    self.links.applied();
                 }
                 Err(e) => {
                     warn!(interface = %interface, address = %net, error = %e, "failed to adopt interface address");
@@ -953,7 +955,10 @@ impl LinuxInterfaceDriver {
         }
         for net in to_add {
             match self.stamped_add(index, net).execute().await {
-                Ok(()) => info!(interface = %interface, address = %net, "added interface address"),
+                Ok(()) => {
+                    info!(interface = %interface, address = %net, "added interface address");
+                    self.links.applied();
+                }
                 Err(e) => {
                     warn!(interface = %interface, address = %net, error = %e, "failed to add interface address");
                 }
@@ -1156,6 +1161,7 @@ impl LinuxInterfaceDriver {
                     .push(LinkAttribute::IfAlias(LINK_ALIAS.to_string()));
                 self.handle.link().add(msg).execute().await?;
                 info!(interface = %interface, sub_interface = %subname, tag, "created vlan sub-interface");
+                self.links.applied();
                 self.find_link(&subname)
                     .await?
                     .ok_or_else(|| DriverError::LinkNotFoundAfterCreate(subname.clone()))?
@@ -1558,6 +1564,7 @@ impl InterfaceDriver for LinuxInterfaceDriver {
                 .execute()
                 .await?;
             info!(domain = %desired.name, bridge = %ifname, "created broadcast domain bridge");
+            self.links.applied();
             self.find_link(&ifname)
                 .await?
                 .ok_or_else(|| DriverError::LinkNotFoundAfterCreate(ifname.clone()))?
@@ -1636,6 +1643,7 @@ impl InterfaceDriver for LinuxInterfaceDriver {
                 .execute()
                 .await?;
             info!(port_aggregate = %desired.name, bond = %ifname, mode = ?desired.mode, "created port aggregate bond");
+            self.links.applied();
             self.find_link(&ifname)
                 .await?
                 .ok_or_else(|| DriverError::LinkNotFoundAfterCreate(ifname.clone()))?

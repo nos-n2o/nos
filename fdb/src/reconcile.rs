@@ -50,14 +50,17 @@ pub async fn run(
                 }
             }
         };
-        resync(
-            &config_socket,
-            &watchdog_socket,
-            &domain,
-            &fdb,
-            &mut waiting,
-        )
-        .await;
+        let mut retry = next_retry(
+            None,
+            resync(
+                &config_socket,
+                &watchdog_socket,
+                &domain,
+                &fdb,
+                &mut waiting,
+            )
+            .await,
+        );
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -74,9 +77,15 @@ pub async fn run(
                     }
                 },
                 _ = tick.tick() => {}
+                () = async {
+                    match retry {
+                        Some(d) => tokio::time::sleep(d).await,
+                        None => std::future::pending().await,
+                    }
+                } => {}
                 _ = shutdown.changed() => break 'outer,
             }
-            resync(
+            let complete = resync(
                 &config_socket,
                 &watchdog_socket,
                 &domain,
@@ -84,6 +93,7 @@ pub async fn run(
                 &mut waiting,
             )
             .await;
+            retry = next_retry(retry, complete);
         }
     }
     info!(domain = %domain, "reconciliation loop stopped");
@@ -95,21 +105,50 @@ async fn resync(
     domain: &str,
     fdb: &Fdb,
     waiting: &mut HashSet<String>,
-) {
+) -> bool {
     let cfg = match config::fetch_config(config_socket).await {
         Ok(c) => c,
         Err(e) => {
             warn!(error = %e, "failed to fetch running config, keeping previous state");
-            return;
+            return false;
         }
     };
+    let mut pending = false;
     let ready = match cfg.broadcast_domains.iter().find(|d| d.name == domain) {
-        Some(d) => resolve(&cfg, d, watchdog_socket, waiting).await,
+        Some(d) => resolve(&cfg, d, watchdog_socket, waiting, &mut pending).await,
         // The watchdog stops this process when the domain goes; until it does,
         // hold nothing.
         None => None,
     };
+    let complete = ready.is_some() && !pending;
     fdb.set_ready(ready).await;
+    complete
+}
+
+/// Delay before the next retry while something this domain needs is missing
+/// (the VTEP address, the bridge, a bond, the IP-VRF; no event reaches this
+/// daemon): 1 s doubling to `TICK`; `None` once complete (#1768).
+fn next_retry(prev: Option<Duration>, complete: bool) -> Option<Duration> {
+    if complete {
+        return None;
+    }
+    Some(prev.map_or(Duration::from_secs(1), |d| (d * 2).min(TICK)))
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+
+    #[test]
+    fn backoff_doubles_to_the_tick_and_resets() {
+        let mut d = next_retry(None, false);
+        assert_eq!(d, Some(Duration::from_secs(1)));
+        for want in [2, 4, 8, 16, 32, 60, 60] {
+            d = next_retry(d, false);
+            assert_eq!(d, Some(Duration::from_secs(want)));
+        }
+        assert_eq!(next_retry(d, true), None);
+    }
 }
 
 /// `None` while anything needed is missing — logged at `debug`, retried by the
@@ -119,6 +158,7 @@ async fn resolve(
     d: &BroadcastDomain,
     watchdog_socket: &Path,
     waiting: &mut HashSet<String>,
+    pending: &mut bool,
 ) -> Option<Ready> {
     let vni = d.vni?;
     let (Some(rd), Some(source), Some(instance)) = (
@@ -145,7 +185,7 @@ async fn resolve(
         return None;
     };
     let rts = |v: &[String]| v.iter().filter_map(|r| parse_rt(r)).collect();
-    let es_ports = es_ports(cfg, &d.name, watchdog_socket, waiting).await;
+    let es_ports = es_ports(cfg, &d.name, watchdog_socket, waiting, pending).await;
     // RFC 9135 symmetric IRB: the SVI's table is an IP-VRF on our instance
     // (validated at commit). Unanswered = asymmetric for now; the tick retries.
     let irb_table = d.routing_table.as_deref().filter(|t| {
@@ -159,6 +199,7 @@ async fn resolve(
         Some(t) => {
             let irb = interface_client::evpn_irb(watchdog_socket, t).await;
             if irb.is_none() {
+                *pending = true;
                 debug!(domain = %d.name, table = %t, "ip-vrf not up yet, mac+ip routes asymmetric");
             }
             irb
@@ -206,6 +247,7 @@ async fn es_ports(
     domain: &str,
     watchdog_socket: &Path,
     waiting: &mut HashSet<String>,
+    pending: &mut bool,
 ) -> Vec<EsPort> {
     let mut out = Vec::new();
     for agg in &cfg.port_aggregates {
@@ -228,10 +270,12 @@ async fn es_ports(
             continue;
         };
         let Some(info) = interface_client::port_aggregate(watchdog_socket, &agg.name).await else {
+            *pending = true;
             continue;
         };
         let Some(bond) = info.bond_name else {
             debug!(aggregate = %agg.name, "bond not created by nos-interfaced yet");
+            *pending = true;
             continue;
         };
         let derived = info.derived_esi.as_deref().and_then(|s| {
@@ -246,6 +290,7 @@ async fn es_ports(
             info!(aggregate = %agg.name, "esi-auto waiting for lacp partner");
         }
         let Some(esi) = esi else {
+            *pending = true;
             continue;
         };
         let port = match member.tag {
