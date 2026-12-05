@@ -1401,6 +1401,14 @@ pub struct Args {
     #[arg(long, requires = "ra_profile")]
     pub ra_managed: bool,
 
+    /// Router preference `high` of `--ra-profile`.
+    #[arg(long, requires = "ra_profile")]
+    pub ra_high_preference: bool,
+
+    /// `router-lifetime` (seconds) of `--ra-profile`.
+    #[arg(long, requires = "ra_profile")]
+    pub ra_router_lifetime: Option<u32>,
+
     /// Sets the O flag of `--ra-profile`.
     #[arg(long, requires = "ra_profile")]
     pub ra_other_config: bool,
@@ -2755,6 +2763,10 @@ fn ra_profile_from_args(args: &Args) -> Option<nos_proto::schema::RaProfile> {
     if let Some(m) = args.ra_max_interval {
         p.max_interval = m;
     }
+    if args.ra_high_preference {
+        p.preference = nos_proto::schema::RaPreference::High;
+    }
+    p.router_lifetime = args.ra_router_lifetime;
     p.prefixes = args
         .ra_prefix
         .iter()

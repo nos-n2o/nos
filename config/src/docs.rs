@@ -2620,11 +2620,11 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
         ),
         Topic::RaRdnssLifetime => (
             "Set the lifetime of the DNS server.",
-            "0 or `max-interval` to twice `max-interval` seconds. Unset is twice `max-interval`.",
+            "0, or `max-interval` and up (no upper limit). Unset is three times `max-interval`.",
         ),
         Topic::RaDnsslLifetime => (
             "Set the lifetime of the search domain.",
-            "0 or `max-interval` to twice `max-interval` seconds. Unset is twice `max-interval`.",
+            "0, or `max-interval` and up (no upper limit). Unset is three times `max-interval`.",
         ),
         Topic::InterfaceRaProfile => (
             "Attach an IPv6 Router Advertisement profile.",

@@ -802,7 +802,12 @@ async fn rest_radius(w: &World) -> anyhow::Result<()> {
         bail!("a RADIUS reject over REST must end the login with 401");
     }
     tokio::time::sleep(std::time::Duration::from_secs(6)).await;
-    if (w.dock.logs(RADIUS_STUB).await?).contains(&format!("accounting status=1 user={E2E_USER}")) {
+    // A commit by that user is a Start too (#1842): only a login Start counts.
+    let want = format!("accounting status=1 user={E2E_USER} session=");
+    if (w.dock.logs(RADIUS_STUB).await?)
+        .lines()
+        .any(|l| l.contains(&want) && !l.contains("session=commit:"))
+    {
         bail!("a rejected REST login must not be accounted");
     }
     Ok(())

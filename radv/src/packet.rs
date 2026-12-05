@@ -110,7 +110,8 @@ fn push_dnssl_names(out: &mut Vec<u8>, domain: &str) -> Result<(), BuildError> {
 }
 
 fn lifetime_or_default(l: Option<u32>, max_interval: u32) -> u32 {
-    l.unwrap_or(2 * max_interval)
+    // RFC 8106 §5.1/§5.2: at least 3 * MaxRtrAdvInterval.
+    l.unwrap_or_else(|| max_interval.saturating_mul(3))
 }
 
 /// Encodes the RA. Options in order: SLLA, MTU, Prefix Information, RDNSS, DNSSL.
@@ -123,11 +124,13 @@ pub fn build_ra(p: &RaParams) -> Result<Vec<u8>, BuildError> {
     };
     let mut o = Vec::with_capacity(128);
     o.extend_from_slice(&[TYPE_RA, 0, 0, 0, prof.hop_limit]);
-    o.push(
-        u8::from(prof.managed) << 7
-            | u8::from(prof.other_config) << 6
-            | prf_bits(prof.preference) << 3,
-    );
+    // RFC 4191 §2.2: a Router Lifetime of 0 means the preference MUST be 00.
+    let prf = if lifetime == 0 {
+        0
+    } else {
+        prf_bits(prof.preference)
+    };
+    o.push(u8::from(prof.managed) << 7 | u8::from(prof.other_config) << 6 | prf << 3);
     o.extend_from_slice(&lifetime.to_be_bytes());
     o.extend_from_slice(&prof.reachable_time.to_be_bytes());
     o.extend_from_slice(&prof.retrans_timer.to_be_bytes());
@@ -369,9 +372,9 @@ mod tests {
         assert_eq!(&b[36..40], &2_592_000u32.to_be_bytes());
         assert_eq!(&b[40..44], &604_800u32.to_be_bytes());
         assert_eq!(&b[48..52], &[0x20, 0x01, 0x0d, 0xb8]);
-        // RDNSS: type 25, len 3, lifetime 1200 (2 x 600 default)
+        // RDNSS: type 25, len 3, lifetime 1800 (3 x 600 default)
         assert_eq!(&b[64..68], &[25, 3, 0, 0]);
-        assert_eq!(&b[68..72], &1200u32.to_be_bytes());
+        assert_eq!(&b[68..72], &1800u32.to_be_bytes());
         // DNSSL: 7"example"3"com"0 = 13 bytes -> 8 + 13 -> 24 bytes, len 3
         assert_eq!(&b[88..92], &[31, 3, 0, 0]);
         assert_eq!(&b[96..109], b"\x07example\x03com\x00");
@@ -398,6 +401,20 @@ mod tests {
         let mut p = params(profile());
         p.final_ra = true;
         assert_eq!(parse_ra(&build_ra(&p).unwrap()).unwrap().router_lifetime, 0);
+    }
+
+    #[test]
+    fn preference_is_zero_when_lifetime_is_zero() {
+        // RFC 4191 §2.2 (#1842 RA-2): lifetime 0 forces preference 00.
+        let mut pr = profile();
+        pr.preference = RaPreference::High;
+        let ra = parse_ra(&build_ra(&params(pr.clone())).unwrap()).unwrap();
+        assert_eq!(ra.prf, prf_bits(RaPreference::High));
+        let mut p = params(pr.clone());
+        p.final_ra = true;
+        assert_eq!(parse_ra(&build_ra(&p).unwrap()).unwrap().prf, 0);
+        pr.router_lifetime = Some(0);
+        assert_eq!(parse_ra(&build_ra(&params(pr)).unwrap()).unwrap().prf, 0);
     }
 
     #[test]

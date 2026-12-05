@@ -6829,7 +6829,7 @@
             "type": "string"
           },
           "lifetime": {
-            "description": "Lifetime in seconds; `None` is twice `max-interval`.",
+            "description": "Lifetime in seconds; `None` is three times `max-interval`.",
             "format": "int32",
             "minimum": 0,
             "type": [
@@ -6985,7 +6985,7 @@
             "type": "string"
           },
           "lifetime": {
-            "description": "Lifetime in seconds; `None` is twice `max-interval`.",
+            "description": "Lifetime in seconds; `None` is three times `max-interval`.",
             "format": "int32",
             "minimum": 0,
             "type": [
@@ -129021,7 +129021,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Lifetime in seconds; `None` is twice `max-interval`.",
+                  "description": "Lifetime in seconds; `None` is three times `max-interval`.",
                   "format": "int32",
                   "minimum": 0,
                   "type": [
@@ -129105,7 +129105,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Lifetime in seconds; `None` is twice `max-interval`.",
+                  "description": "Lifetime in seconds; `None` is three times `max-interval`.",
                   "format": "int32",
                   "minimum": 0,
                   "type": [
@@ -129156,7 +129156,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "description": "Lifetime in seconds; `None` is twice `max-interval`.",
+                "description": "Lifetime in seconds; `None` is three times `max-interval`.",
                 "format": "int32",
                 "minimum": 0,
                 "type": [
@@ -129173,7 +129173,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Lifetime in seconds; `None` is twice `max-interval`.",
+                  "description": "Lifetime in seconds; `None` is three times `max-interval`.",
                   "format": "int32",
                   "minimum": 0,
                   "type": [
@@ -132299,7 +132299,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Lifetime in seconds; `None` is twice `max-interval`.",
+                  "description": "Lifetime in seconds; `None` is three times `max-interval`.",
                   "format": "int32",
                   "minimum": 0,
                   "type": [
@@ -132383,7 +132383,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Lifetime in seconds; `None` is twice `max-interval`.",
+                  "description": "Lifetime in seconds; `None` is three times `max-interval`.",
                   "format": "int32",
                   "minimum": 0,
                   "type": [
@@ -132434,7 +132434,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "description": "Lifetime in seconds; `None` is twice `max-interval`.",
+                "description": "Lifetime in seconds; `None` is three times `max-interval`.",
                 "format": "int32",
                 "minimum": 0,
                 "type": [
@@ -132451,7 +132451,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Lifetime in seconds; `None` is twice `max-interval`.",
+                  "description": "Lifetime in seconds; `None` is three times `max-interval`.",
                   "format": "int32",
                   "minimum": 0,
                   "type": [
