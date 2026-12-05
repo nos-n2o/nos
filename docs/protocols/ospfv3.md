@@ -40,7 +40,7 @@ Prefix options (RFC 5340 A.4.1.1):
 - the P and DN bits are never set.
 - a bad LSA inside a Link State Update (wrong checksum or unparseable body) is discarded alone: the other LSAs of the packet are processed and acked, the sender retransmits only the bad one, and the daemon logs `lsu: discarded LSAs that failed to decode` (rate limited); an LSA header whose length cannot be framed still drops the whole packet.
 
-A link with no global IPv6 address still runs: the Hellos and the adjacency use the link-local address, and no prefix is advertised for it (an `ipv4-unicast` instance still needs an IPv4 address). Neighbours talk over IPv6 link-local addresses, which the kernel creates for every interface, so the next hops of OSPFv3 routes are link-local addresses.
+A link (a subinterface or a broadcast domain) with no global IPv6 address still runs: the Hellos and the adjacency use the link-local address, and no prefix is advertised for it (an `ipv4-unicast` instance still needs an IPv4 address). Neighbours talk over IPv6 link-local addresses, which the kernel creates for every interface, so the next hops of OSPFv3 routes are link-local addresses.
 
 Routes are recomputed right away on every LSDB change and pushed to the routing table, with the same timing notes as OSPFv2 (see "Shortest paths and costs" in `ospf.md`). A link's cost is its profile `cost` when set, else derived from the link speed like OSPFv2 (`reference-bandwidth`, default 10 Gbit/s).
 

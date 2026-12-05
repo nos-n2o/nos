@@ -1300,7 +1300,12 @@ async fn resolve_broadcast_domain(
     let bridge_name = status.bridge_name?;
     let link_local_address = status.link_local_address?;
     let mtu = status.mtu;
-    let prefixes = pick_prefixes(status.addresses.into_iter().map(|a| a.address), ipv4)?;
+    // A link-local-only bridge works for an IPv6 instance, as on a subinterface (#1814).
+    let prefixes = match pick_prefixes(status.addresses.into_iter().map(|a| a.address), ipv4) {
+        Some(p) => p,
+        None if !ipv4 => Vec::new(),
+        None => return None,
+    };
     Some((
         ResolvedLink {
             link_local_address,

@@ -510,7 +510,11 @@ fn start_negotiation(cfg: &LinkConfig, local_router_id: Ipv4Addr) -> (AdjacencyD
         router_id: local_router_id,
         area_id: cfg.area_id,
         options: link_options(cfg),
-        interface_mtu: cfg.mtu,
+        interface_mtu: if cfg.virtual_link.is_some() {
+            0
+        } else {
+            cfg.mtu
+        },
         init: true,
         resync: false,
         more: true,
