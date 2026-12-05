@@ -7,7 +7,7 @@
 //!
 //! The segment: both PEs attach a bond/LAG with the same ESI, SR Linux's EVI
 //! equals NOS's VNI (so both carve on 10100). Control plane and DF state only,
-//! no forwarding. Not covered: HRW, AC-DF, single-active, preference DF.
+//! no forwarding. Also RFC 9785 Highest-Preference (#1946). Not covered: HRW, AC-DF, single-active.
 
 use std::net::Ipv4Addr;
 use std::time::Duration;
@@ -262,6 +262,7 @@ async fn steps(w: &World) -> anyhow::Result<()> {
         "--enslave-interface-into-port-aggregate",
         "eth2",
     ]));
+    let nos_flags_again = flags.clone();
     a.provision_flags(&flags).await?;
     let bond = bond_name(a, "bond1").await?;
 
@@ -386,6 +387,47 @@ async fn steps(w: &World) -> anyhow::Result<()> {
         })
     })
     .await?;
+
+    log("RFC 9785 preference: SR Linux 50000 against NOS 40000, then NOS 60000: both name the same DF");
+    let es = "set / system network-instance protocols evpn ethernet-segments bgp-instance 1 ethernet-segment ES1 df-election algorithm";
+    let out = srl(
+        w,
+        &format!(
+            "enter candidate\n{es} type preference\n{es} preference-alg preference-value 50000\ncommit now"
+        ),
+    )
+    .await?;
+    anyhow::ensure!(
+        out.contains("All changes have been committed"),
+        "SR Linux: {out}"
+    );
+    for (nos_pref, nos_wins) in [(40000, false), (60000, true)] {
+        let mut f = nos_flags_again.clone();
+        f.extend(strings(&[
+            "--port-aggregate-df-algorithm",
+            "preference",
+            "--port-aggregate-df-preference",
+            &nos_pref.to_string(),
+        ]));
+        a.provision_flags(&f).await?;
+        let (df_ip, other) = if nos_wins {
+            (ip_a, SYSTEM_IP)
+        } else {
+            (SYSTEM_IP, ip_a)
+        };
+        fdb_wait(a, 40, |t| {
+            t["segments"][0]["designated_forwarder"] == nos_wins
+                && t["segments"][0]["df_algorithm"] == "Preference"
+        })
+        .await?;
+        srl_until(
+            w,
+            "show system network-instance ethernet-segments",
+            60,
+            |o| o.contains(&format!("{df_ip} (DF)")) && !o.contains(&format!("{other} (DF)")),
+        )
+        .await?;
+    }
     let _ = (bond, netns_a);
     Ok(())
 }
