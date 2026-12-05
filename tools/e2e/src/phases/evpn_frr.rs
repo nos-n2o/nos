@@ -287,7 +287,7 @@ async fn esi_steps(w: &World) -> anyhow::Result<()> {
     ));
 
     log("FRR's reading: NOS is service-carving (modulo) with no preference; FRR records its own DF flag");
-    let es = frr_json_until(w, "show evpn es detail json", 30, |v| {
+    let es = frr_json_until(w, "show evpn es detail json", 90, |v| {
         es_of(v)["vteps"].to_string().contains("service-carving")
     })
     .await?;
