@@ -1870,6 +1870,10 @@ pub struct Args {
     /// (`OspfAreaOp::SetNssaTranslatorHoldDown`); `0` translates at once.
     #[arg(long, requires = "ospf_area")]
     pub ospf_nssa_translator_hold_down: Option<u16>,
+    /// The NSSA ABR originates a Type-7 default into `--ospf-area`
+    /// (`OspfAreaOp::SetNssaDefaultOriginate`).
+    #[arg(long, requires = "ospf_area")]
+    pub ospf_nssa_default_originate: bool,
     /// `<cidr>[:not-advertise]`: an RFC 2328 §3.5 range on `--ospf-area`
     /// (`OspfAreaOp::SetRange`, upserted).
     #[arg(long, requires = "ospf_area")]
@@ -5442,6 +5446,13 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
                 instance: instance.clone(),
                 area_id,
                 cost: (cost != 0).then_some(cost),
+            }));
+        }
+        if args.ospf_nssa_default_originate {
+            ops.push(ConfigOp::OspfArea(OspfAreaOp::SetNssaDefaultOriginate {
+                instance: instance.clone(),
+                area_id,
+                enabled: true,
             }));
         }
         if let Some(seconds) = args.ospf_nssa_translator_hold_down {

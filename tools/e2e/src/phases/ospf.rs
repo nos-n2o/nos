@@ -2950,6 +2950,42 @@ pub async fn ospf_nssa(w: &mut World) -> anyhow::Result<()> {
     b.wait_new(&role(true), b_on0, 90).await?;
     b.wait_new(&b_orig, b_orig0, 30).await?;
 
+    // #1794, RFC 3101 §2.5: both ABRs originate a Type-7 default (P-bit clear);
+    // neither installs the other's, only the internal router-c routes by it.
+    log("both ABRs originate a Type-7 default: only the internal router routes by it");
+    let d7 = "ospf lsa originated.*lsa_type=7 link_state_id=0.0.0.0";
+    let (d7_a, d7_b) = (a.count_fresh(d7).await, b.count_fresh(d7).await);
+    a.provision(&area_flags(
+        OSPF_ROUTER_ID,
+        &["--ospf-nssa-default-originate"],
+    ))
+    .await?;
+    b.provision(&area_flags(
+        OSPF_ROUTER_ID_B,
+        &["--ospf-nssa-default-originate"],
+    ))
+    .await?;
+    a.wait_new(d7, d7_a, 60).await?;
+    b.wait_new(d7, d7_b, 60).await?;
+    let mut c_default = false;
+    for _ in 0..40 {
+        if c.rt1_has("0.0.0.0/0", "Ospf").await? {
+            c_default = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    anyhow::ensure!(c_default, "router-c never routed by the Type-7 default");
+    // timer: ospf spf delay 5s (a wrongly installed default would show by then)
+    tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+    for r in [a, b] {
+        anyhow::ensure!(
+            !r.rt1_has("0.0.0.0/0", "Ospf").await?,
+            "{}: an NSSA ABR installed the other ABR's Type-7 default",
+            r.name()
+        );
+    }
+
     // Redistribution removed: the Type-7 and the Type-5 translated from it
     // are both flushed (RFC 2328 §14.1) and router-a's route goes.
     let removed = format!("removed route prefix={ASBR_PREFIX}");
