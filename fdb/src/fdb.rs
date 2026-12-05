@@ -33,7 +33,10 @@ use crate::driver::{is_advertisable_ip, max_resp_units, vxlan_name, FdbDriver, G
 /// How often local MACs and kernel state are re-checked regardless of
 /// notifications — the netlink feed can overflow, and readiness (bridge,
 /// VTEP address) is an external condition no config diff signals.
-pub const TICK: Duration = Duration::from_secs(10);
+pub const TICK: Duration = Duration::from_secs(60);
+
+/// Spacing of the local-bias heal (was `TICK / 2` when `TICK` was 10 s).
+const BIAS_HEAL: Duration = Duration::from_secs(5);
 /// A burst of neighbour events is answered by one FDB dump.
 const DEBOUNCE: Duration = Duration::from_millis(200);
 
@@ -1597,7 +1600,7 @@ impl Fdb {
         let mut filtered: BTreeSet<String> = BTreeSet::new();
         let mut marked = true;
         if let Some((vni, b)) = &bias {
-            let heal = g.bias_healed.is_none_or(|t| now - t >= TICK / 2);
+            let heal = g.bias_healed.is_none_or(|t| now - t >= BIAS_HEAL);
             if heal {
                 g.bias_healed = Some(now);
             }

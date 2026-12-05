@@ -1101,7 +1101,18 @@ async fn run_reapplies_on_the_tick_and_reconnects_after_a_close() {
     let configd = r.env.configd();
     until("first resync", || configd.gets() >= 1).await;
     let gets = configd.gets();
-    until("tick resync", || configd.gets() > gets + 1).await;
+    // The tick is 60 s: `until` only spans 30 s.
+    for _ in 0..20 {
+        if configd.gets() > gets + 1 {
+            break;
+        }
+        tokio::time::advance(Duration::from_secs(60)).await;
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    assert!(configd.gets() > gets + 1, "tick resync");
 
     let connections = configd.connections();
     configd.close_stream();

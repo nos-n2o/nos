@@ -23,6 +23,8 @@ pub struct LinkTable {
     /// False when the driver does not watch the kernel (noop): no gating.
     pub observed: bool,
     pub links: HashMap<String, LinkState>,
+    /// Counts `InterfaceEvent::Applied`: an address or bridge was applied (#1768).
+    pub generation: u64,
 }
 
 /// What the table says about one kernel device.
@@ -60,6 +62,10 @@ pub fn apply(table: &mut LinkTable, event: InterfaceEvent) -> bool {
             table.links.insert(l.name.clone(), l.clone()) != Some(l)
         }
         InterfaceEvent::LinkRemoved { name } => table.links.remove(&name).is_some(),
+        InterfaceEvent::Applied => {
+            table.generation += 1;
+            true
+        }
         _ => false,
     }
 }
@@ -128,6 +134,14 @@ mod tests {
             observed: true,
             links,
         }
+    }
+
+    #[test]
+    fn applied_bumps_the_generation() {
+        let mut t = LinkTable::default();
+        assert!(apply(&mut t, InterfaceEvent::Applied));
+        assert!(apply(&mut t, InterfaceEvent::Applied));
+        assert_eq!(t.generation, 2);
     }
 
     #[test]

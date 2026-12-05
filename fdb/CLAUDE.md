@@ -4,7 +4,7 @@
 
 Like `nos-ribd` (per `RoutingTable`), it deletes what it owns on shutdown; `nos-bgpd` pushes received EVPN routes in (`FdbRequest::PushEvpnRoutes`), it pushes local MACs out (`BgpRequest::RedistributeMacs`).
 
-Config is a `BroadcastDomain` (`vni`, `rd`, route targets, `vtep_source`, `redistribute from mac|arp|connected to bgp <instance>`, `neigh_suppress`). The daemon is only *ready* (`fdb::Ready`) when `rd`, `vtep_source`, `mac_redistribute`, the bridge (`nos-interfaced` `GetBroadcastDomain`) and the VTEP address (`GetInterface`) all resolve; until then it idles and the 10s tick retries. A `neigh_suppress` or `irb`-only change is applied in place, never a rebuild.
+Config is a `BroadcastDomain` (`vni`, `rd`, route targets, `vtep_source`, `redistribute from mac|arp|connected to bgp <instance>`, `neigh_suppress`). The daemon is only *ready* (`fdb::Ready`) when `rd`, `vtep_source`, `mac_redistribute`, the bridge (`nos-interfaced` `GetBroadcastDomain`) and the VTEP address (`GetInterface`) all resolve; until then it idles and retries after 1 s, 2 s, 4 s … up to the 60s tick (no event reaches it, #1768). A `neigh_suppress` or `irb`-only change is applied in place, never a rebuild.
 
 ## Kernel pitfalls (`driver/`)
 

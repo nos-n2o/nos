@@ -1040,6 +1040,9 @@ pub struct LinkManager {
     /// mirroring `bgp::BgpRib::set_redistribute_policy`'s "called
     /// unconditionally, re-filters eagerly" contract.
     redistribute_filtered: Mutex<HashSet<Ipv4Net>>,
+    /// The policy of the last resync (accept-all before the first): an update
+    /// from `nos-ribd` is re-filtered with it at once, not at the next tick (#1768).
+    redistribute_policy: Mutex<Arc<CompiledPolicy>>,
     /// `(metric, e_type2)` put in the Type-5/Type-7 LSAs of `redistribute_filtered`
     /// (`OspfInstance.redistribute_metric`/`_type`, set every resync).
     redistribute_metric: Mutex<(u32, bool)>,
@@ -1224,6 +1227,7 @@ impl LinkManager {
             redistribute_raw: Mutex::new(HashMap::new()),
             redistribute_tags: Mutex::new(HashMap::new()),
             redistribute_filtered: Mutex::new(HashSet::new()),
+            redistribute_policy: Mutex::new(Arc::new(nos_rpl::ACCEPT_ALL.clone())),
             redistribute_metric: Mutex::new((spf::DEFAULT_EXTERNAL_METRIC, false)),
             shutting_down: AtomicBool::new(false),
             grace_period: AtomicU16::new(0),

@@ -29,6 +29,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - **OSPF Waiting**: BackupSeen needs two-way and the BDR test (RFC 2328 §9.2) (#1802).
 - Faster boot convergence: `nos-interfaced` enslaves to a VRF as soon as it appears, and the safety-net ticks of `nos-bgpd`, `nos-lacpd`, `nos-lldpd` and `nos-bfdd` are 60 s instead of 10 s (#1768).
 - **BGP and EVPN conformance**: attribute-length errors, zero-length communities and AS4 attributes on 4-octet sessions are handled per RFC 7606 and RFC 6793; ROUTE-REFRESH for an unnegotiated family is ignored; best-path selection uses ORIGINATOR_ID and CLUSTER_LIST (RFC 4456); EVPN Types 7/8 carry only the ES-Import and EVI route targets; Type-4 and per-ES Ethernet A-D routes use a type 1 RD. See [BGP](docs/protocols/bgp.md), [EVPN/VXLAN](docs/protocols/evpn-vxlan.md).
+- Faster boot convergence: `nos-interfaced` enslaves to a VRF as soon as it appears, `nos-ribd`, `nos-ospfd` and `nos-ospfv3d` see a new address or bridge at once (new link event), OSPF routes reach redistribution at once, and the safety-net ticks of `nos-bgpd`, `nos-ribd`, `nos-ospfd`, `nos-ospfv3d`, `nos-fdbd`, `nos-acld`, `nos-lacpd`, `nos-lldpd` and `nos-bfdd` are 60 s instead of 10 s (#1768).
 
 ### Changed
 

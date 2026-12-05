@@ -35,7 +35,7 @@ This page covers what the Rust docs cannot say: framing, connection life cycle a
 ## Connection life cycle
 
 - One-shot: connect, send one request, read one reply. Most `Get*` requests.
-- Streaming: `Subscribe`, `SubscribeDiff`, `Tail`, `SubscribeLinks`. The client sends its request once and never writes again; the server must not close on request-side EOF.
+- Streaming: `Subscribe`, `SubscribeDiff`, `Tail`, `SubscribeLinks` (also `InterfaceEvent::Applied` after an applied address or bridge, #1768). The client sends its request once and never writes again; the server must not close on request-side EOF.
 - Fire-and-forget: `Push*` requests get no reply (for example `PushBgpRoutes`, `PushLacpMembers`). A daemon keeps one long-lived connection for them.
 - `nos-logd` takes `Push` over one long-lived connection from every daemon.
 

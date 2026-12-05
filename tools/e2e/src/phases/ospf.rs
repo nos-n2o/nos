@@ -553,8 +553,8 @@ pub async fn asbr_phase(w: &mut World) -> anyhow::Result<()> {
     // RFC 2328 §14.1: dropping the redistribute rule must flush the Type-5 —
     // prematurely aged on router-a, MaxAge-flushed on router-b and its kernel
     // route removed — in seconds, not after the 3600s MaxAge. The static route
-    // itself stays. (nos-ospfd re-filters its redistributed set on its 10s
-    // resync, so the bound is that plus one resend period plus the MaxAge hold.)
+    // itself stays. (nos-ospfd re-filters its redistributed set on its
+    // resync (a RoutingTables diff wakes it, #1768), so the bound is one resend period plus the MaxAge hold.)
     let aged = a.count("ospf lsa prematurely aged.*lsa_type=5");
     let flushed_pat =
         format!("ospf lsa maxage flushed.*lsa_type=5.*advertising_router={OSPF_ROUTER_ID}");
@@ -923,7 +923,7 @@ pub async fn ospf_dr(w: &mut World) -> anyhow::Result<()> {
     // The baseline is taken once the previous steps' lines have landed (#886).
     let subnet_pat = format!("route prefix={SUBNET}");
     let subnet0 = c.count_fresh(&subnet_pat).await;
-    // timer: ribd reapply tick 10s
+    // timer: ribd resync on OSPF push (200 ms wake, tick 60 s)
     c.assert_quiet(&subnet_pat, subnet0, 15).await?;
 
     // RFC 2328 §13.4 (#731): router-b, the bridge's DR, restarts under
@@ -2726,7 +2726,7 @@ pub async fn ospf_stub(w: &mut World) -> anyhow::Result<()> {
     log("confirming router-b's discard route survives a reapply");
     let failed = format!("failed to add route prefix={range}");
     let (failed0, discard0) = (b.count_fresh(&failed).await, b.count_fresh(&discard).await);
-    // timer: ribd reapply tick 10s
+    // timer: ribd resync on OSPF push (200 ms wake, tick 60 s)
     b.assert_quiet(&failed, failed0, 15).await?;
     quiet_settled(b, &discard, discard0).await?;
 

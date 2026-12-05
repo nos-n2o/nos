@@ -325,6 +325,7 @@ where
             Ok(LinkEvent::Added(l)) => InterfaceEvent::LinkAdded(l),
             Ok(LinkEvent::Changed(l)) => InterfaceEvent::LinkChanged(l),
             Ok(LinkEvent::Removed(name)) => InterfaceEvent::LinkRemoved { name },
+            Ok(LinkEvent::Applied) => InterfaceEvent::Applied,
             Err(broadcast::error::RecvError::Lagged(n)) => {
                 warn!(skipped = n, "link subscriber lagged, resending snapshot");
                 let w = watch();
