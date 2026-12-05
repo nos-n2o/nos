@@ -457,6 +457,28 @@ pub(super) fn learn_prefix(
     touched.insert(prefix);
 }
 
+/// The negotiable family a wire (AFI, SAFI) names; `None` for SAFI 2 and
+/// anything unknown (never negotiated).
+fn family_of(afi: u16, safi: u8) -> Option<AddressFamily> {
+    use message::{
+        AFI_IPV4 as V4, AFI_IPV6 as V6, AFI_L2VPN, SAFI_EVPN, SAFI_FLOWSPEC, SAFI_FLOWSPEC_VPN,
+        SAFI_RTC, SAFI_UNICAST, SAFI_VPN,
+    };
+    Some(match (afi, safi) {
+        (V4, SAFI_UNICAST) => AddressFamily::Ipv4Unicast,
+        (V6, SAFI_UNICAST) => AddressFamily::Ipv6Unicast,
+        (AFI_L2VPN, SAFI_EVPN) => AddressFamily::L2vpnEvpn,
+        (V4, SAFI_FLOWSPEC) => AddressFamily::Ipv4Flowspec,
+        (V6, SAFI_FLOWSPEC) => AddressFamily::Ipv6Flowspec,
+        (V4, SAFI_VPN) => AddressFamily::Vpnv4Unicast,
+        (V6, SAFI_VPN) => AddressFamily::Vpnv6Unicast,
+        (V4, SAFI_RTC) => AddressFamily::RtConstraint,
+        (V4, SAFI_FLOWSPEC_VPN) => AddressFamily::Vpnv4Flowspec,
+        (V6, SAFI_FLOWSPEC_VPN) => AddressFamily::Vpnv6Flowspec,
+        _ => return None,
+    })
+}
+
 impl BgpRib {
     /// #622: a copy of `update` without the unicast NLRI of families this
     /// session never negotiated (legacy NLRI count as IPv4 unicast) and
@@ -465,15 +487,9 @@ impl BgpRib {
     /// RIB without an outbox has no session to check against.
     fn drop_unnegotiated(&mut self, from: IpAddr, update: &UpdateMessage) -> Option<UpdateMessage> {
         let o = self.peer_outboxes.get(&from)?;
-        let bad = |afi: u16, safi: u8| match (afi, safi) {
-            (message::AFI_IPV4, message::SAFI_UNICAST) => {
-                !o.negotiated_afs.contains(&AddressFamily::Ipv4Unicast)
-            }
-            (message::AFI_IPV6, message::SAFI_UNICAST) => {
-                !o.negotiated_afs.contains(&AddressFamily::Ipv6Unicast)
-            }
-            (message::AFI_IPV4 | message::AFI_IPV6, message::SAFI_MULTICAST) => true,
-            _ => false,
+        // #1858: not negotiated = dropped, so a new family is safe by default.
+        let bad = |afi: u16, safi: u8| {
+            family_of(afi, safi).is_none_or(|f| !o.negotiated_afs.contains(&f))
         };
         let v4_off = !o.negotiated_afs.contains(&AddressFamily::Ipv4Unicast);
         let legacy = v4_off && (!update.nlri.is_empty() || !update.withdrawn_routes.is_empty());
@@ -804,8 +820,6 @@ impl BgpRib {
 
         for nlri in update.mp_unreach.iter().flat_map(|u| &u.evpn) {
             self.retained.take_evpn(from, &nlri.route_key());
-            // mac_mobility's record of this route's (vni, mac) is
-            // deliberately left alone here too — see peer_disconnected.
             let removed = self
                 .evpn_adj_rib_in
                 .remove(from, &nlri.route_key())
@@ -817,6 +831,7 @@ impl BgpRib {
                 }
             }
         }
+        self.settle_mobility();
         for u in &update.mp_unreach {
             self.drop_rtcs(from, &u.rtc);
             for n in &u.vpn {
@@ -1044,6 +1059,7 @@ impl BgpRib {
         for (vni, tag, mac) in evpn_recheck {
             self.mac_mobility_recheck(vni, tag, mac);
         }
+        self.settle_mobility();
         self.learn_rtc(update, &base_route, from);
         self.learn_vpn(update, &base_route, (from, peer_as), import_policy);
         self.learn_flowspec_vpn(

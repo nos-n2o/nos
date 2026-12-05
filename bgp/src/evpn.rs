@@ -456,7 +456,8 @@ impl<'a> Reader<'a> {
 /// whole of an `MP_UNREACH_NLRI` for AFI 25 / SAFI 70).
 ///
 /// # Errors
-/// `InvalidNetworkField` on any truncated or inconsistent length.
+/// `InvalidNetworkField` when a length octet runs past the data (framing);
+/// a malformed body under a good length is skipped and logged.
 pub fn decode_nlris(mut data: &[u8]) -> Result<Vec<EvpnNlri>, WireError> {
     let mut out = Vec::new();
     while !data.is_empty() {
@@ -467,7 +468,13 @@ pub fn decode_nlris(mut data: &[u8]) -> Result<Vec<EvpnNlri>, WireError> {
         if data.len() < 2 + len {
             return Err(WireError::InvalidNetworkField);
         }
-        out.push(decode_one(route_type, &data[2..2 + len])?);
+        // RFC 7606 §5.3 / RFC 9135 §9.1.1: a bad body under a good length
+        // octet is skipped (it has no key, so "withdraw" = never stored).
+        if let Ok(n) = decode_one(route_type, &data[2..2 + len]) {
+            out.push(n);
+        } else {
+            tracing::warn!(route_type, len, "evpn nlri malformed: skipped");
+        }
         data = &data[2 + len..];
     }
     Ok(out)
@@ -966,6 +973,29 @@ mod tests {
         assert_eq!((labels, esi), (vec![], [0; 10]));
     }
 
+    /// #1789: a bad body under a good length octet is skipped; its valid
+    /// neighbours still decode.
+    #[test]
+    fn bad_nlri_between_valid_ones_is_skipped() {
+        let (mut t3, mut t2) = (Vec::new(), Vec::new());
+        encode_nlri(&samples()[4], &mut t3);
+        encode_nlri(&samples()[1], &mut t2);
+        let mut bad_mac = t2.clone();
+        bad_mac[24] = 47;
+        let mut bad_ip = t2.clone();
+        bad_ip[24 + 7] = 33;
+        let mut t5_40 = vec![5, 40];
+        t5_40.extend_from_slice(&[0; 40]);
+        for bad in [bad_mac, bad_ip, t5_40] {
+            let wire = [t3.clone(), bad, t2.clone()].concat();
+            let got = decode_nlris(&wire).unwrap();
+            assert_eq!(got.len(), 2);
+            assert_eq!(got[0].route_type(), samples()[4].route_type());
+        }
+        // A length octet past the data is still a framing error.
+        assert!(decode_nlris(&[2, 200, 0]).is_err());
+    }
+
     #[test]
     fn malformed_is_rejected() {
         let mut good = Vec::new();
@@ -977,21 +1007,21 @@ mod tests {
         let mut extra = good.clone();
         extra[1] += 1;
         extra.push(0);
-        assert!(decode_nlris(&extra).is_err());
+        assert_eq!(decode_nlris(&extra).unwrap(), vec![]);
         // Type 2 with a MAC length other than 48, and with 2 stray label bytes.
         let mut bad_mac = Vec::new();
         encode_nlri(&samples()[1], &mut bad_mac);
         bad_mac[24] = 32;
-        assert!(decode_nlris(&bad_mac).is_err());
+        assert_eq!(decode_nlris(&bad_mac).unwrap(), vec![]);
         let mut bad_labels = Vec::new();
         encode_nlri(&samples()[1], &mut bad_labels);
         bad_labels[1] += 2;
         bad_labels.extend_from_slice(&[0, 0]);
-        assert!(decode_nlris(&bad_labels).is_err());
+        assert_eq!(decode_nlris(&bad_labels).unwrap(), vec![]);
         // Type 3 with an impossible IP length.
         let mut bad_ip = good.clone();
         bad_ip[2 + 12] = 24;
-        assert!(decode_nlris(&bad_ip).is_err());
+        assert_eq!(decode_nlris(&bad_ip).unwrap(), vec![]);
     }
 
     #[test]
@@ -1152,7 +1182,7 @@ mod tests {
         for (off, val) in [(14, 24), (14, 128), (19, 24), (24, 0)] {
             let mut bad = ok.clone();
             bad[off] = val;
-            assert!(decode_nlris(&bad).is_err(), "{off} {val}");
+            assert_eq!(decode_nlris(&bad).unwrap(), vec![], "{off} {val}");
         }
         // IPv4 source with an IPv6 group.
         let mut mixed = Vec::new();
@@ -1170,7 +1200,7 @@ mod tests {
             },
             &mut mixed,
         );
-        assert!(decode_nlris(&mixed).is_err());
+        assert_eq!(decode_nlris(&mixed).unwrap(), vec![]);
         assert!(decode_nlris(&ok[..ok.len() - 1]).is_err());
     }
 
