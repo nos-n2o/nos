@@ -623,6 +623,8 @@ InterfaceL3Urpf,
     RadiusTimeout,
     /// `RadiusServer.retries`
     RadiusRetries,
+    /// `RadiusServer.require_message_authenticator`
+    RadiusRequireMessageAuthenticator,
     /// `Config.login_policy`
     LoginPolicy,
     /// `LoginPolicy.max_failures`

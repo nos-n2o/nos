@@ -242,6 +242,7 @@ pub(super) async fn radius_up(w: &World, users: &[&str]) -> anyhow::Result<()> {
                 secret_ref: "radius".into(),
                 timeout_secs: Some(1),
                 retries: Some(0),
+                require_message_authenticator: None,
             }];
             c.aaa.accounting = true;
             c.aaa.login_order = vec![
@@ -351,6 +352,48 @@ pub async fn aaa(w: &mut World) -> anyhow::Result<()> {
 
     log("#1376: a RADIUS accept allocates the ssh account, a reject or unsafe name none");
     external_users(w).await?;
+
+    log("#1860: a server that sends no Message-Authenticator is ignored, unless opted out");
+    w.dock.container_remove(RADIUS_STUB).await;
+    w.dock
+        .start_nos_tool(
+            RADIUS_STUB,
+            NET,
+            IP_RADIUS_STUB.s(),
+            &[
+                "nos-radius-stub",
+                "--secret",
+                RADIUS_SECRET,
+                "--omit-reply-ma",
+                "--user",
+                "rad-admin:pw-admin:admin",
+            ],
+            &[],
+        )
+        .await?;
+    let silent = a.count("no radius server answered");
+    let (code, out) = run_provision(
+        w,
+        &["--login-user", "rad-admin", "--login-password", "pw-admin"],
+    )
+    .await?;
+    if code == 0 {
+        bail!("a reply without Message-Authenticator must fail the login: {out}");
+    }
+    a.wait_new("no radius server answered", silent, 15).await?;
+    a.edit(|c| {
+        c.aaa.servers[0].require_message_authenticator = Some(false);
+        Ok(())
+    })
+    .await?;
+    let (code, out) = run_provision(
+        w,
+        &["--login-user", "rad-admin", "--login-password", "pw-admin"],
+    )
+    .await?;
+    if code != 0 || !out.contains("provisioning complete") {
+        bail!("the opt-out must accept a reply without MA, got exit {code}: {out}");
+    }
 
     log("with the server gone the local user logs in");
     w.dock.container_remove(RADIUS_STUB).await;

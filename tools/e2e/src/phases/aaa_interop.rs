@@ -80,6 +80,7 @@ async fn radius_config(a: &Router, timeout: u8, retries: u8) -> anyhow::Result<(
             secret_ref: "radius".into(),
             timeout_secs: Some(timeout),
             retries: Some(retries),
+            require_message_authenticator: None,
         }];
         c.aaa.accounting = true;
         c.aaa.login_order = vec![LoginBackend::Radius, LoginBackend::Local];

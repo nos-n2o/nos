@@ -22,6 +22,9 @@ pub struct Server {
     pub retries: u8,
     /// Linux VRF device to send through (`SO_BINDTODEVICE`); `None` is the default netns.
     pub vrf: Option<String>,
+    /// Ignore an Access reply without a Message-Authenticator (`BlastRADIUS`,
+    /// CVE-2024-3596, #1860). Not applied to accounting.
+    pub require_message_authenticator: bool,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -52,6 +55,7 @@ impl Accepted {
 async fn exchange(
     servers: &[Server],
     id: u8,
+    access: bool,
     build: impl Fn(&[u8]) -> (Packet, [u8; 16]),
 ) -> Option<Packet> {
     for s in servers {
@@ -76,7 +80,12 @@ async fn exchange(
                 let wire = &buf[..n];
                 if n >= 4
                     && wire[1] == id
-                    && Packet::reply_is_genuine(wire, &s.secret, &ra)
+                    && Packet::reply_is_genuine(
+                        wire,
+                        &s.secret,
+                        &ra,
+                        access && s.require_message_authenticator,
+                    )
                     && let Ok(p) = Packet::decode(wire)
                 {
                     return Some(p);
@@ -116,7 +125,7 @@ pub async fn authenticate(
         return Err(AuthError::PasswordTooLong);
     }
     let id = random16()[0];
-    let reply = exchange(servers, id, |secret| {
+    let reply = exchange(servers, id, true, |secret| {
         let p = Packet::access_request(
             id,
             secret,
@@ -141,7 +150,7 @@ pub async fn authenticate(
 /// acknowledged it.
 pub async fn account(servers: &[Server], attrs: Vec<(u8, Vec<u8>)>) -> bool {
     let id = random16()[0];
-    exchange(servers, id, |secret| {
+    exchange(servers, id, false, |secret| {
         let p = Packet {
             code: Code::AccountingRequest,
             id,
@@ -192,6 +201,7 @@ mod tests {
             timeout: Duration::from_millis(150),
             retries: 0,
             vrf: None,
+            require_message_authenticator: true,
         }
     }
 

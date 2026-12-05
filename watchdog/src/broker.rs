@@ -781,6 +781,7 @@ async fn radius_servers(
             )),
             retries: s.retries.unwrap_or(RADIUS_RETRIES_DEFAULT),
             vrf,
+            require_message_authenticator: s.require_message_authenticator.unwrap_or(true),
         });
     }
     servers

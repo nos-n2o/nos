@@ -47,6 +47,8 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 
 ### Security
 
+- **RADIUS (BlastRADIUS, CVE-2024-3596)**: the client now requires a Message-Authenticator in every Access reply and sends it first in every request. A server that sends none is ignored: set `aaa radius-server <name> require-message-authenticator false` for it.
+
 - The container security text (#1872) now says what is tested: with `docker run`, `/proc/sys` can stay read-only except `net`. `docker-compose.yml` still uses `systempaths=unconfined`. See the [security warning](docs/protocols/system.md#security-warning).
 - REST login sessions are now limited like IPC certificates (1024 per user, 100,000 in total): one user can no longer grow the watchdog's memory by renewing in a loop. The 1025th session is refused with HTTP 503 `certificate limit reached`.
 - No advisory yet. Report vulnerabilities as described in [`SECURITY.md`](SECURITY.md).

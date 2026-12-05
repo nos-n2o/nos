@@ -46,6 +46,13 @@ impl Code {
         }
     }
 
+    fn is_access_reply(self) -> bool {
+        matches!(
+            self,
+            Code::AccessAccept | Code::AccessReject | Code::AccessChallenge
+        )
+    }
+
     fn from_byte(b: u8) -> Option<Self> {
         Some(match b {
             1 => Code::AccessRequest,
@@ -139,6 +146,12 @@ impl Packet {
 
     fn raw(&self, authenticator: &[u8; 16], ma: Option<&[u8; 16]>) -> Vec<u8> {
         let mut body = Vec::new();
+        // BlastRADIUS (CVE-2024-3596, #1860): the Message-Authenticator comes
+        // FIRST, so an attacker cannot append attributes under a chosen MD5 prefix.
+        if let Some(ma) = ma {
+            body.extend_from_slice(&[attr::MESSAGE_AUTHENTICATOR, 18]);
+            body.extend_from_slice(ma);
+        }
         for (t, v) in &self.attrs {
             if *t == attr::MESSAGE_AUTHENTICATOR {
                 continue;
@@ -146,10 +159,6 @@ impl Packet {
             body.push(*t);
             body.push(u8::try_from(v.len() + 2).expect("attribute fits in 253 bytes"));
             body.extend_from_slice(v);
-        }
-        if let Some(ma) = ma {
-            body.extend_from_slice(&[attr::MESSAGE_AUTHENTICATOR, 18]);
-            body.extend_from_slice(ma);
         }
         let mut out = vec![self.code.byte(), self.id];
         let len = u16::try_from(HEADER + body.len()).expect("under 4096");
@@ -246,7 +255,9 @@ impl Packet {
     /// Whether `wire` is a genuine reply to the request that had Request
     /// Authenticator `ra` (RFC 2865 §3 Response Authenticator, and the
     /// Message-Authenticator when the reply carries one, RFC 3579 §3.2).
-    pub fn reply_is_genuine(wire: &[u8], secret: &[u8], ra: &[u8; 16]) -> bool {
+    /// With `require_ma`, an Access-Accept/Reject/Challenge without a
+    /// Message-Authenticator is not genuine (`BlastRADIUS`, #1860).
+    pub fn reply_is_genuine(wire: &[u8], secret: &[u8], ra: &[u8; 16], require_ma: bool) -> bool {
         let Ok(p) = Packet::decode(wire) else {
             return false;
         };
@@ -256,7 +267,7 @@ impl Packet {
             return false;
         }
         match p.attr(attr::MESSAGE_AUTHENTICATOR) {
-            None => true,
+            None => !(require_ma && p.code.is_access_reply()),
             Some(got) => {
                 // Over the reply with the Request Authenticator in the
                 // authenticator field and the MA zeroed in place.
@@ -350,6 +361,7 @@ mod tests {
     #[test]
     fn replies_are_verified() {
         let req = Packet::access_request(1, SECRET, vec![]);
+        let ra = req.authenticator;
         for ma in [false, true] {
             let wire = make_reply(
                 Code::AccessAccept,
@@ -358,22 +370,41 @@ mod tests {
                 vec![(attr::FILTER_ID, b"admin".to_vec())],
                 ma,
             );
-            assert!(Packet::reply_is_genuine(&wire, SECRET, &req.authenticator));
-            assert!(!Packet::reply_is_genuine(
-                &wire,
-                b"other",
-                &req.authenticator
-            ));
-            assert!(!Packet::reply_is_genuine(&wire, SECRET, &[9; 16]));
+            // Without MA: genuine only under the opt-out (#1860).
+            assert_eq!(Packet::reply_is_genuine(&wire, SECRET, &ra, true), ma);
+            assert!(Packet::reply_is_genuine(&wire, SECRET, &ra, false));
+            assert!(!Packet::reply_is_genuine(&wire, b"other", &ra, false));
+            assert!(!Packet::reply_is_genuine(&wire, SECRET, &[9; 16], false));
             let mut forged = wire.clone();
             let last = forged.len() - 1;
             forged[last] ^= 1;
-            assert!(!Packet::reply_is_genuine(
-                &forged,
-                SECRET,
-                &req.authenticator
-            ));
+            assert!(!Packet::reply_is_genuine(&forged, SECRET, &ra, false));
         }
+    }
+
+    #[test]
+    fn accounting_response_needs_no_ma() {
+        let req = Packet {
+            code: Code::AccountingRequest,
+            id: 1,
+            authenticator: [3; 16],
+            attrs: vec![],
+        };
+        let wire = make_reply(Code::AccountingResponse, &req, SECRET, vec![], false);
+        assert!(Packet::reply_is_genuine(
+            &wire,
+            SECRET,
+            &req.authenticator,
+            true
+        ));
+    }
+
+    #[test]
+    fn request_carries_ma_first() {
+        let p = Packet::access_request(7, SECRET, vec![(attr::USER_NAME, b"alice".to_vec())]);
+        let wire = p.encode(SECRET);
+        assert_eq!(wire[HEADER], attr::MESSAGE_AUTHENTICATOR);
+        assert!(Packet::request_ma_valid(&wire, SECRET));
     }
 
     #[test]

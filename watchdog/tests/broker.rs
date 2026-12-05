@@ -1106,6 +1106,7 @@ fn use_radius(e: &Env, addr: std::net::SocketAddr, order: Vec<nos_proto::LoginBa
             secret_ref: "radius".into(),
             timeout_secs: Some(1),
             retries: Some(0),
+            require_message_authenticator: None,
         }],
         login_order: order,
         ..Aaa::default()

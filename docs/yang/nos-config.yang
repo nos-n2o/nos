@@ -10,7 +10,7 @@ module nos-config {
   description
     "NOS configuration tree, generated from the nos-proto schema.";
 
-  revision 2026-12-02 {
+  revision 2026-12-05 {
     description "Generated.";
   }
 
@@ -2291,6 +2291,10 @@ module nos-config {
       leaf retries {
         type uint8;
         description "Set the extra attempts before the next server.";
+      }
+      leaf require_message_authenticator {
+        type boolean;
+        description "Ignore a reply that has no Message-Authenticator.";
       }
     }
     list tacacs_servers {
