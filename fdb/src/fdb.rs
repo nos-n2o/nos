@@ -14,9 +14,9 @@ use std::time::Duration;
 use nos_proto::evpn_id::mcast_flags::valid_for;
 use nos_proto::evpn_id::{
     df_election_ext, es_import_rt, esi_label_ext, evi_rt_ext, format_esi, multicast_flags_ext,
-    parse_df_election, parse_df_pref, parse_esi_label, parse_evi_rt, parse_multicast_flags, router_mac_ext, Esi,
-    DEFAULT_GATEWAY, DF_ALG_HRW, DF_ALG_LOWEST_PREF, DF_ALG_MODULO, DF_ALG_PREF, DF_PREF_DEFAULT,
-    ENCAP_VXLAN,
+    parse_df_election, parse_df_pref, parse_esi_label, parse_evi_rt, parse_multicast_flags,
+    router_mac_ext, Esi, DEFAULT_GATEWAY, DF_ALG_HRW, DF_ALG_LOWEST_PREF, DF_ALG_MODULO,
+    DF_ALG_PREF, DF_PREF_DEFAULT, ENCAP_VXLAN,
 };
 use nos_proto::fdb::AD_TAG_ES;
 use nos_proto::rib::EvpnIrb;

@@ -302,7 +302,9 @@ async fn es_ports(
             esi,
             single_active: agg.redundancy_mode == nos_proto::EsRedundancy::SingleActive,
             df_algorithm: agg.df_algorithm,
-            df_preference: agg.df_preference.unwrap_or(nos_proto::evpn_id::DF_PREF_DEFAULT),
+            df_preference: agg
+                .df_preference
+                .unwrap_or(nos_proto::evpn_id::DF_PREF_DEFAULT),
         });
     }
     out

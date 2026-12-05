@@ -405,7 +405,10 @@ mod tests {
     #[test]
     fn df_election_round_trips() {
         assert_eq!(df_election_ext(DF_ALG_HRW, true, 0), 0x0606_0140_0000_0000);
-        assert_eq!(df_election_ext(DF_ALG_MODULO, false, 0), 0x0606_0000_0000_0000);
+        assert_eq!(
+            df_election_ext(DF_ALG_MODULO, false, 0),
+            0x0606_0000_0000_0000
+        );
         let c = df_election_ext(DF_ALG_PREF, false, 50000);
         assert_eq!(c, 0x0606_0200_0000_C350);
         assert_eq!(parse_df_pref(c), Some((50000, false)));
@@ -413,7 +416,10 @@ mod tests {
         assert_eq!(parse_df_pref(ENCAP_VXLAN), None);
         for alg in [DF_ALG_MODULO, DF_ALG_HRW, 2] {
             for ac in [false, true] {
-                assert_eq!(parse_df_election(df_election_ext(alg, ac, 0)), Some((alg, ac)));
+                assert_eq!(
+                    parse_df_election(df_election_ext(alg, ac, 0)),
+                    Some((alg, ac))
+                );
             }
         }
         assert_eq!(parse_df_election(esi_label_ext(true)), None);
