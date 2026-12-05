@@ -610,8 +610,10 @@ impl Core {
             your_discriminator: self.remote_disc,
             desired_min_tx,
             required_min_rx,
+            // #1817: only a single-hop session has an Echo path.
             required_min_echo_rx: if self.profile.echo_mode == EchoMode::Affiliated
                 && !self.profile.shutdown
+                && self.echo_path
             {
                 self.profile.echo_interval * MS
             } else {
@@ -736,10 +738,16 @@ impl Core {
                 Event::AdminUp
             });
         self.sync_echo(now);
+        let before = self.timers.tx_interval_us(self.state);
         self.timers
             .change(self.effective_tx(), self.profile.min_rx_interval * MS);
+        // A faster transmit rate re-arms the schedule now (#1816).
+        let faster = matches!(
+            (before, self.timers.tx_interval_us(self.state)),
+            (Some(b), Some(a)) if a < b
+        );
         let kick = self.demand_sync(now);
-        if moved || kick || (!was_polling && self.timers.poll()) {
+        if moved || kick || faster || (!was_polling && self.timers.poll()) {
             self.timers.schedule_tx(now, self.state, rand_pct);
             return Some(self.packet(false));
         }
@@ -1327,6 +1335,13 @@ mod tests {
             p.step();
         }
         assert_eq!((p.a.state, p.b.state), (BfdState::Up, BfdState::Up));
+    }
+
+    /// #1817: a session with no Echo path (multihop, micro) never advertises Echo.
+    #[test]
+    fn no_echo_path_advertises_no_echo() {
+        let p = Pair::new(echoing(100, 100, 50), echoing(100, 100, 50));
+        assert_eq!(p.a.packet(false).required_min_echo_rx, 0);
     }
 
     #[test]

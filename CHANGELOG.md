@@ -31,6 +31,8 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 
 ### Changed
 
+- **BFD**: lowering the transmit interval of a session that is Up applies at once (no flap); a multihop or micro-BFD session no longer advertises Echo; an S-BFD initiator answers a Poll from the reflector with a Final; micro-BFD receives padded PDUs up to 2048 octets.
+
 - **OSPFv3**: SPF takes no transit through a router with the R or V6 bit clear (RFC 5340 4.8.1), an AS-external route follows its global forwarding address when an internal route to it exists, a broadcast domain with only a link-local address runs an IPv6 instance, and a virtual link sends DBD Interface MTU 0.
 
 - **OSPFv2**: the RFC 7474 (AuType 3) authentication header now has Auth Data Len before the Key ID (RFC 7474 Figure 1). This breaks authentication with a NOS router on an older build. Also: Prefix-SID and Adj-SID sub-TLVs use the RFC 8665 octet positions (MT-ID, then Algorithm or Weight), Type-3 LSAs at LSInfinity or equal to our active area range are not routes, and an NSSA ABR ignores another router's Type-7 default with the P-bit clear.

@@ -45,6 +45,7 @@ evpn-l3-chunked 280
 bfd 110
 bgp-bfd 110
 bfd-auth 170
+bfd-sbfd 130
 ospf-flood 110
 ospf-p2mp 110
 asbr 140
