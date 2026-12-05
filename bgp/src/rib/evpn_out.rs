@@ -190,12 +190,17 @@ fn advertise(outbox: &PeerOutbox, local_asn: u32, r: &WireRoute) -> Option<Adver
         return None;
     }
     // RFC 4684 filters VPN NLRI; Type-4 (ES-Import) is never held back
-    // (RFC 7432 section 7.6, #875).
-    if !matches!(r.key, EvpnKey::EthernetSegment { .. })
-        && outbox
-            .rtc_interest
-            .as_ref()
-            .is_some_and(|i| !i.permits(&r.ext_communities))
+    // (RFC 7432 section 7.6, #875), nor are Types 7/8, which carry no domain
+    // RT either (RFC 9251 §9.5, #1788).
+    if !matches!(
+        r.key,
+        EvpnKey::EthernetSegment { .. }
+            | EvpnKey::McastMembershipSync { .. }
+            | EvpnKey::McastLeaveSync { .. }
+    ) && outbox
+        .rtc_interest
+        .as_ref()
+        .is_some_and(|i| !i.permits(&r.ext_communities))
     {
         return None;
     }

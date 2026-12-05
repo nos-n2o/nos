@@ -434,6 +434,13 @@ fn pinnable(segments: &[Segment]) -> HashMap<Esi, String> {
         .collect()
 }
 
+/// RFC 9012 Tunnel Encapsulation extended community (type 0x03, sub-type
+/// 0x0c): true when the route carries some and none of them is VXLAN.
+fn is_non_vxlan_encap(ext: &[u64]) -> bool {
+    let mut encaps = ext.iter().filter(|c| **c >> 48 == ENCAP_VXLAN >> 48);
+    encaps.clone().next().is_some() && !encaps.any(|c| *c == ENCAP_VXLAN)
+}
+
 // Calls of `desired` on this thread (the unit tests count them, #604).
 #[cfg(test)]
 thread_local!(static DESIRED_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
@@ -461,6 +468,12 @@ fn desired(
         .iter()
         .any(|c| r.rt_import.contains(c))
     {
+        return Vec::new();
+    }
+    // RFC 9012 / RFC 8365 §5.1: a route that names tunnel types and not VXLAN
+    // is not for this VXLAN domain. No Encapsulation community stays accepted.
+    if is_non_vxlan_encap(&route.ext_communities) {
+        debug!(vni = r.vni, "evpn route ignored: no VXLAN encapsulation");
         return Vec::new();
     }
     // Q-in-VNI: a MAC, MAC+IP or Type-3 is only for an inner VLAN linked here
@@ -660,11 +673,11 @@ fn esi_of(r: &Ready, port: Option<&String>) -> Esi {
 }
 
 /// RFC 9251 §9.2/§9.3: the memberships behind our segment ports, as Types 7
-/// (and 8) for the other PEs of the segment. `ext` is the domain's export RTs
-/// plus the encapsulation; a down port withdraws them (like Type-4).
+/// (and 8) for the other PEs of the segment. They carry the ES-Import RT and
+/// the EVI-RT only, never the domain's export RTs or the encapsulation (RFC
+/// 9251 §9.5, #1788); a down port withdraws them (like Type-4).
 fn sync_routes(
     r: &Ready,
-    ext: &[u64],
     down: &BTreeSet<String>,
     sync: &BTreeMap<SyncKey, SyncOut>,
     out: &mut HashMap<EvpnKey, EvpnRoute>,
@@ -679,9 +692,7 @@ fn sync_routes(
         return;
     };
     for ((esi, source, group), o) in sync.iter().filter(|(_, o)| !down.contains(&o.port)) {
-        let mut ext_communities = ext.to_vec();
-        ext_communities.push(es_import_rt(esi));
-        ext_communities.push(evi);
+        let ext_communities = vec![es_import_rt(esi), evi];
         let route = |key: EvpnKey, mcast: McastAttrs| EvpnRoute {
             key,
             vni: 0,
@@ -802,7 +813,7 @@ fn local_routes(
             out.insert(key, v);
         }
     }
-    sync_routes(r, &ext, down, sync, &mut out);
+    sync_routes(r, down, sync, &mut out);
     for ((vlan, m), port) in macs {
         // A MAC in a VLAN this domain does not link is not advertised.
         let Some(tag) = r.tag_of_vlan(*vlan) else {
@@ -858,7 +869,8 @@ fn local_routes(
     }
     for (esi, (single_active, alg)) in esis {
         let key = EvpnKey::EthernetSegment {
-            rd: r.rd,
+            // One Type-4 per ES: `<vtep>:0`, the same from every domain.
+            rd: es_rd(r, 0),
             esi,
             origin: r.vtep,
         };
@@ -886,7 +898,9 @@ fn local_routes(
         // the segment, and the ESI Label community (RFC 8365 §8.3.1: no label
         // with VXLAN, only its flags octet).
         let key = EvpnKey::EthernetAd {
-            rd: r.rd,
+            // The route carries this domain's RTs, so the discriminator is
+            // the VNI's low 16 bits: two domains on one ES stay two routes.
+            rd: es_rd(r, u16::try_from(r.vni & 0xffff).unwrap_or(0)),
             esi,
             tag: AD_TAG_ES,
             origin: r.vtep,
@@ -921,10 +935,25 @@ fn local_routes(
     out
 }
 
+/// RFC 7432 §7.6 / §8.2.1: a Type-4 or per-ES Ethernet A-D route carries a
+/// Type 1 RD, `<vtep>:<discriminator>`. An IPv6 VTEP has no type 1 RD (the
+/// administrator field is IPv4), so it keeps the domain's RD.
+fn es_rd(r: &Ready, discriminator: u16) -> [u8; 8] {
+    let IpAddr::V4(v4) = r.vtep else {
+        return r.rd;
+    };
+    let o = v4.octets();
+    let d = discriminator.to_be_bytes();
+    [0, 1, o[0], o[1], o[2], o[3], d[0], d[1]]
+}
+
 /// The value the DF election carves on for segment `esi`: for a Q-in-VNI
 /// domain the numerically lowest Ethernet tag of the bundle on that segment
 /// (RFC 7432 §8.5 step 3), over our inner VLANs and every other PE's per-EVI
-/// A-D tags for the ESI; else the VNI (RFC 8365 §8.3.1).
+/// A-D tags for the ESI; else the VNI. RFC 8365 §8.1.5 lets the election use
+/// "configured IDs such as VNI, EVI, normalized VIDs" when every PE of the
+/// segment is configured alike, and says it is done on VNIs where VXLAN
+/// frames are received; the VNI is that consistent ID (VNI = EVI on SR Linux).
 fn df_value(r: &Ready, received: &HashMap<EvpnKey, EvpnRoute>, esi: &Esi) -> u32 {
     if r.inner_vlans.is_empty() {
         return r.vni;
@@ -2983,6 +3012,25 @@ mod tests {
         }
     }
 
+    /// RFC 9012: a route naming only other tunnel types is ignored; one with
+    /// no Encapsulation community, or one naming VXLAN, is accepted.
+    #[test]
+    fn a_route_with_only_a_foreign_encapsulation_is_ignored() {
+        let r = ready();
+        let none = BTreeMap::new();
+        let pins = HashMap::new();
+        let accepted = |ext: Vec<u64>| {
+            let mut route = mac_route(1, 10100, RT, "192.0.2.9");
+            route.ext_communities = ext;
+            !desired(&r, &route, &Ads::new(), &none, &pins).is_empty()
+        };
+        let mpls = 0x030c_0000_0000_0010; // a tunnel type other than 8
+        assert!(accepted(vec![RT]));
+        assert!(accepted(vec![RT, ENCAP_VXLAN]));
+        assert!(accepted(vec![RT, mpls, ENCAP_VXLAN]));
+        assert!(!accepted(vec![RT, mpls]));
+    }
+
     fn imet_route(origin: &str, rt: u64) -> EvpnRoute {
         EvpnRoute {
             key: EvpnKey::Imet {
@@ -4701,6 +4749,27 @@ mod tests {
             .unwrap();
         assert_eq!(per_evi.vni, 10100);
         assert_eq!(per_evi.ext_communities, vec![RT, ENCAP_VXLAN]);
+        // RFC 7432 §7.6/§8.2.1: a Type 1 RD from the VTEP; the Type-4's
+        // discriminator is 0, the per-ES A-D's the VNI (10100 = 0x2774).
+        let vtep: std::net::Ipv4Addr = VTEP.parse().unwrap();
+        let o = vtep.octets();
+        assert_eq!(
+            es.key,
+            EvpnKey::EthernetSegment {
+                rd: [0, 1, o[0], o[1], o[2], o[3], 0, 0],
+                esi: ESI,
+                origin: vtep.into()
+            }
+        );
+        assert!(matches!(
+            per_es.key,
+            EvpnKey::EthernetAd { rd, .. } if rd == [0, 1, o[0], o[1], o[2], o[3], 0x27, 0x74]
+        ));
+        // Per-EVI A-D keeps the domain's RD.
+        assert!(matches!(
+            per_evi.key,
+            EvpnKey::EthernetAd { rd, .. } if rd == ready().rd
+        ));
         assert_eq!(
             fdb.table().await.macs[0].esi.as_deref(),
             Some("00:01:02:03:04:05:06:07:08:09")
@@ -5538,7 +5607,9 @@ mod tests {
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].esi, ESI);
         assert_eq!(v[0].mcast.unwrap().flags, 0x02);
-        // Exactly one ES-Import RT and one EVI-RT (RFC 9251 §9.5).
+        // Exactly the ES-Import RT and the EVI-RT: no domain RT, no
+        // encapsulation (RFC 9251 §9.5, #1788).
+        assert_eq!(v[0].ext_communities, vec![es_import_rt(&ESI), evi]);
         assert_eq!(
             v[0].ext_communities
                 .iter()

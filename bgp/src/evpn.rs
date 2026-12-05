@@ -413,6 +413,15 @@ impl<'a> Reader<'a> {
             _ => Err(WireError::InvalidNetworkField),
         }
     }
+    /// An IP Address Length octet in bits (RFC 7432 §7.3, §7.4: 32 or 128)
+    /// and the address it announces; any other value is malformed.
+    fn ip_bits(&mut self) -> Result<IpAddr, WireError> {
+        match self.u8()? {
+            32 => self.ip(4),
+            128 => self.ip(16),
+            _ => Err(WireError::InvalidNetworkField),
+        }
+    }
     /// RFC 9251 `Source Len, Source, Group Len, Group, Orig Len, Orig`: source
     /// length 0 (wildcard) / 32 / 128, group and originator 32 / 128, and
     /// source and group in one family.
@@ -519,20 +528,18 @@ fn decode_one(route_type: u8, body: &[u8]) -> Result<EvpnNlri, WireError> {
         }
         ROUTE_INCLUSIVE_MULTICAST => {
             let (rd, tag) = (r.array()?, r.u32()?);
-            let bits = r.u8()?;
             EvpnNlri::InclusiveMulticast {
                 rd,
                 tag,
-                origin: r.ip(usize::from(bits) / 8)?,
+                origin: r.ip_bits()?,
             }
         }
         ROUTE_ETHERNET_SEGMENT => {
             let (rd, esi) = (r.array()?, r.array()?);
-            let bits = r.u8()?;
             EvpnNlri::EthernetSegment {
                 rd,
                 esi,
-                origin: r.ip(usize::from(bits) / 8)?,
+                origin: r.ip_bits()?,
             }
         }
         ROUTE_IP_PREFIX => {
@@ -1022,6 +1029,14 @@ mod tests {
         let mut bad_ip = good.clone();
         bad_ip[2 + 12] = 24;
         assert_eq!(decode_nlris(&bad_ip).unwrap(), vec![]);
+        // RFC 7432 §7.3: only 32 or 128 bits; 0, 33 and 39 (read as IPv4
+        // before) and 129 are malformed.
+        for bits in [0, 33, 39, 129] {
+            let mut b = good.clone();
+            b[2 + 12] = bits;
+            assert_eq!(decode_nlris(&b).unwrap(), vec![], "bits {bits}");
+        }
+        assert_eq!(decode_nlris(&good).unwrap().len(), 1);
     }
 
     #[test]
