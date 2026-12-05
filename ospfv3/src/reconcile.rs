@@ -101,6 +101,8 @@ pub async fn run(
                 DiffScope::Ospfv3Instances,
                 DiffScope::Interfaces,
                 DiffScope::BroadcastDomains,
+                DiffScope::RoutingTables,
+                DiffScope::PolicyDefinitions,
                 DiffScope::Admin,
             ],
         )

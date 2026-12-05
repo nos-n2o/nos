@@ -553,8 +553,8 @@ pub async fn asbr_phase(w: &mut World) -> anyhow::Result<()> {
     // RFC 2328 §14.1: dropping the redistribute rule must flush the Type-5 —
     // prematurely aged on router-a, MaxAge-flushed on router-b and its kernel
     // route removed — in seconds, not after the 3600s MaxAge. The static route
-    // itself stays. (nos-ospfd re-filters its redistributed set on its 10s
-    // resync, so the bound is that plus one resend period plus the MaxAge hold.)
+    // itself stays. (nos-ospfd re-filters its redistributed set on its
+    // resync (a RoutingTables diff wakes it, #1768), so the bound is one resend period plus the MaxAge hold.)
     let aged = a.count("ospf lsa prematurely aged.*lsa_type=5");
     let flushed_pat =
         format!("ospf lsa maxage flushed.*lsa_type=5.*advertising_router={OSPF_ROUTER_ID}");
