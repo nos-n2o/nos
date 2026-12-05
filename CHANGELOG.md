@@ -35,6 +35,8 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 
 ### Changed
 
+- **OSPFv3**: the Intra-Area-Prefix TLV of the extended LSAs carries a 24-bit metric (RFC 8362), LA prefixes advertise metric 0, the Network-LSA Options are the OR of the Link-LSA Options of the DR and its Full neighbors, and at the 32-bit wrap of the authentication sequence number the persisted boot count is bumped and the low half restarts at 0.
+
 - **BFD**: lowering the transmit interval of a session that is Up applies at once (no flap); a multihop or micro-BFD session no longer advertises Echo; an S-BFD initiator answers a Poll from the reflector with a Final; micro-BFD receives padded PDUs up to 2048 octets.
 
 - **OSPFv3**: SPF takes no transit through a router with the R or V6 bit clear (RFC 5340 4.8.1), an AS-external route follows its global forwarding address when an internal route to it exists, a broadcast domain with only a link-local address runs an IPv6 instance, and a virtual link sends DBD Interface MTU 0.

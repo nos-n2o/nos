@@ -432,7 +432,7 @@ pub fn intra_area_routes(
             .iter()
             .filter(|e| e.options & lsa::PREFIX_OPT_NU == 0)
         {
-            let cost = d.saturating_add(u32::from(entry.metric));
+            let cost = d.saturating_add(entry.metric);
             prefixes
                 .entry(entry.prefix.trunc())
                 .and_modify(|c| *c = (*c).min(cost))
@@ -1279,7 +1279,7 @@ fn collect_prefix_routes(
                 RouteEntry::new(
                     entry.prefix,
                     hops.clone(),
-                    d.saturating_add(u32::from(entry.metric)),
+                    d.saturating_add(entry.metric),
                     vertex,
                 ),
             );
@@ -1551,7 +1551,7 @@ mod tests {
                     .into_iter()
                     .map(|(prefix, metric)| IntraAreaPrefixEntry {
                         options: 0,
-                        metric,
+                        metric: u32::from(metric),
                         prefix,
                     })
                     .collect(),
@@ -1579,7 +1579,7 @@ mod tests {
                     .into_iter()
                     .map(|(prefix, metric)| IntraAreaPrefixEntry {
                         options: 0,
-                        metric,
+                        metric: u32::from(metric),
                         prefix,
                     })
                     .collect(),
