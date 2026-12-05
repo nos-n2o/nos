@@ -463,10 +463,13 @@ fn desired(
 ) -> Vec<Installed> {
     #[cfg(test)]
     DESIRED_CALLS.with(|c| c.set(c.get() + 1));
-    if !route
-        .ext_communities
-        .iter()
-        .any(|c| r.rt_import.contains(c))
+    // A Type 7 carries no domain RT (RFC 9251 §9.5): `synced_group` checks its
+    // EVI-RT instead.
+    if !matches!(route.key, EvpnKey::McastMembershipSync { .. })
+        && !route
+            .ext_communities
+            .iter()
+            .any(|c| r.rt_import.contains(c))
     {
         return Vec::new();
     }
@@ -5637,7 +5640,8 @@ mod tests {
     }
 
     fn t7(esi: Esi, origin: &str, group: &str, flags: u8) -> EvpnRoute {
-        let ext = vec![RT, es_import_rt(&esi), evi_rt_ext(RT).unwrap()];
+        // What a PE sends (RFC 9251 §9.5): no route target of the domain.
+        let ext = vec![es_import_rt(&esi), evi_rt_ext(RT).unwrap()];
         EvpnRoute {
             key: EvpnKey::McastMembershipSync {
                 rd: [0, 0, 0xfd, 0xe8, 0, 0, 0, 2],
@@ -5717,7 +5721,7 @@ mod tests {
         no_es.ext_communities.retain(|c| *c != es_import_rt(&ESI));
         assert_eq!(want(&r, &no_es).len(), 0);
         let mut other_evi = t7(ESI, REMOTE, G4, 0x02);
-        other_evi.ext_communities = vec![RT, es_import_rt(&ESI), evi_rt_ext(RT + 1).unwrap()];
+        other_evi.ext_communities = vec![es_import_rt(&ESI), evi_rt_ext(RT + 1).unwrap()];
         assert_eq!(want(&r, &other_evi).len(), 0);
         let q = Ready {
             inner_vlans: vec![(10, 1)],
