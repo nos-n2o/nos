@@ -34,7 +34,7 @@ use crate::session::SessionManager;
 use nos_daemon::watchdog::resolve_once;
 
 /// Safety-net re-diff when no change was signalled.
-const FALLBACK_TICK: Duration = Duration::from_secs(10);
+const FALLBACK_TICK: Duration = Duration::from_secs(60);
 /// Coalesces a burst of RIB mutations into one snapshot + diff.
 const HOLD_DOWN: Duration = Duration::from_millis(50);
 /// Matches every other reconnect/resolve loop in this codebase.

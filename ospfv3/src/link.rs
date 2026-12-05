@@ -484,11 +484,15 @@ fn should_form_adjacency(
     dr: Option<Ipv4Addr>,
     bdr: Option<Ipv4Addr>,
 ) -> bool {
-    matches!(
-        interface_state,
-        InterfaceState::PointToPoint | InterfaceState::Dr | InterfaceState::Backup
-    ) || dr == Some(neighbor_id)
-        || bdr == Some(neighbor_id)
+    election::adjacency_needed(
+        matches!(
+            interface_state,
+            InterfaceState::PointToPoint | InterfaceState::Dr | InterfaceState::Backup
+        ),
+        neighbor_id,
+        dr,
+        bdr,
+    )
 }
 
 /// Mirrors `ospf::link::initial_dd_sequence_number` verbatim.
@@ -622,6 +626,7 @@ pub async fn run(
     mut topology_rx: mpsc::UnboundedReceiver<Vec<Ipv4Addr>>,
     mut bfd_rx: mpsc::UnboundedReceiver<Ipv6Addr>,
     mut feed: FloodFeed,
+    restart_on: Arc<AtomicBool>,
 ) {
     let stores = Stores {
         area: &lsdb,
@@ -720,10 +725,18 @@ pub async fn run(
                                 }
                                 match pkt {
                                     OspfPacket::Hello(hello) => {
-                                        let left_waiting = handle_hello(
+                                        let claims = restarter_claims_dr(
+                                            &cfg, local_router_id, &status, &hello, waiting,
+                                            restart_on.load(Ordering::Relaxed),
+                                        );
+                                        let mut left_waiting = handle_hello(
                                             &socket, &cfg, local_router_id, &status, source, &hello,
                                             waiting, &mut warn_limiter,
                                         );
+                                        if claims && !left_waiting {
+                                            run_election(&socket, &cfg, local_router_id, &status);
+                                            left_waiting = true;
+                                        }
                                         if left_waiting {
                                             waiting = false;
                                         }
@@ -922,6 +935,10 @@ macro_rules! warn_limited {
 /// now `Ipv6Addr`, and records the neighbor's own `interface_id` from the
 /// Hello (needed for SPF next-hop derivation, see `NeighborInfo`).
 #[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one Hello validation + neighbor update sequence"
+)]
 fn handle_hello(
     socket: &LinkSocket,
     cfg: &LinkConfig,
@@ -1031,7 +1048,10 @@ fn handle_hello(
         .map_or(NeighborState::Down, |n| n.state);
     // RFC 5187 §3: a restarting neighbor's fresh Hellos don't list us yet —
     // that must not tear the adjacency down while we're helping it.
-    let new_state = if !saw_self && in_grace(status, hello.router_id) {
+    // RFC 3623 §3: a neighbor in grace keeps the DR/BDR it declared before
+    // the restart; its first Hellos after the respawn list none.
+    let helping = in_grace(status, hello.router_id);
+    let new_state = if !saw_self && helping {
         old_state
     } else {
         neighbor::step(old_state, neighbor::Event::HelloReceived { saw_self })
@@ -1068,8 +1088,10 @@ fn handle_hello(
             });
         entry.set_state(new_state);
         entry.priority = hello.router_priority;
-        entry.declared_dr = hello.designated_router;
-        entry.declared_bdr = hello.backup_designated_router;
+        if !helping {
+            entry.declared_dr = hello.designated_router;
+            entry.declared_bdr = hello.backup_designated_router;
+        }
         entry.interface_id = hello.interface_id;
         entry.last_hello_received = Instant::now();
         entry.last_heard = Instant::now();
@@ -1081,7 +1103,13 @@ fn handle_hello(
 
     match cfg.network_type {
         NetworkType::Broadcast | NetworkType::Hybrid
-            if waiting && hello.designated_router == hello.router_id =>
+            if waiting
+                && election::backup_seen(
+                    saw_self,
+                    hello.designated_router,
+                    hello.backup_designated_router,
+                    hello.router_id,
+                ) =>
         {
             run_election(socket, cfg, local_router_id, status);
             true
@@ -1096,6 +1124,29 @@ fn handle_hello(
         | NetworkType::PointToPoint
         | NetworkType::PointToMultipoint => false,
     }
+}
+
+/// RFC 3623 §2.2 (3): a restarting router in Waiting whose neighbor's Hello
+/// lists it as DR was DR before the restart. Sets `status.dr` to itself so
+/// the election keeps it DR; the caller then leaves Waiting at once.
+fn restarter_claims_dr(
+    cfg: &LinkConfig,
+    local_router_id: Ipv4Addr,
+    status: &StatusHandle,
+    hello: &packet::HelloPacket,
+    waiting: bool,
+    restarting: bool,
+) -> bool {
+    let claims = elects_dr(cfg.network_type)
+        && election::restarter_claims_dr(
+            restarting,
+            waiting,
+            hello.designated_router == local_router_id,
+        );
+    if claims {
+        status.send_modify(|s| s.dr = Some(local_router_id));
+    }
+    claims
 }
 
 fn advance_adjacencies(
@@ -2315,6 +2366,23 @@ fn run_election(
         s.dr = result.dr;
         s.bdr = result.bdr;
         s.interface_state = new_interface_state;
+        // RFC 2328 §10.3 AdjOK?: a neighbor past TwoWay that the new DR/BDR
+        // pair no longer needs goes back to TwoWay. Helped neighbors stay.
+        let (iface, dr, bdr) = (s.interface_state, s.dr, s.bdr);
+        for (id, info) in &mut s.neighbors {
+            if info.state >= NeighborState::ExStart
+                && info.grace_deadline.is_none()
+                && !should_form_adjacency(iface, *id, dr, bdr)
+            {
+                info!(link = %cfg.attach_point, neighbor = %id, "ospfv3 neighbor adjacency not needed, back to two-way");
+                info.set_state(neighbor::step(
+                    info.state,
+                    neighbor::Event::AdjacencyNotNeeded,
+                ));
+                info.adjacency = None;
+                clear_replay_state(info);
+            }
+        }
     });
 
     // RFC 5340 §A.1: only the DR and BDR listen on AllDRouters (FF02::6).
@@ -2409,10 +2477,9 @@ pub struct LinkManager {
     redistribute_policy: Mutex<Arc<CompiledPolicy>>,
     /// Link State IDs of prefix-keyed LSAs (Inter-Area-Prefix,
     /// AS-External), which are opaque in v3 (RFC 5340 §4.4.3.3/§4.4.3.5):
-    /// one per `(legacy LS type, prefix)`, handed out from a monotonic
-    /// counter (never reused) and pruned by `originate_all` once the prefix
-    /// is no longer originated. A restart or re-advertise may hand out
-    /// another ID; the stateless `withdraw_undesired` flushes the old one.
+    /// one per `(legacy LS type, prefix)`, derived from a hash of the key
+    /// (stable across restarts, #1813) and pruned by `originate_all` once the
+    /// prefix is no longer originated.
     lsids: Mutex<Lsids>,
     router_id: Mutex<Option<Ipv4Addr>>,
     /// `max-lsa`, shared with every store (`set_max_lsa`).
@@ -2468,7 +2535,7 @@ pub struct LinkManager {
     /// `restart_on` for the lock-free reads of the origination pass and the
     /// route push.
     restart: std::sync::Mutex<Option<restart::RestartState>>,
-    restart_on: AtomicBool,
+    restart_on: Arc<AtomicBool>,
     /// Each attach point's `bfd` profile (`set_bfd`, every resync); a link
     /// missing here has no BFD.
     bfd: std::sync::Mutex<HashMap<String, BfdProfile>>,
@@ -2554,7 +2621,46 @@ const OWNED_TYPES: [u16; 16] = [
 #[derive(Default)]
 struct Lsids {
     map: HashMap<(u16, Ipv6Net), (Ipv4Addr, bool)>,
-    next: u32,
+}
+
+impl Lsids {
+    /// The ID of `key`: derived from `hash`, probing `hash+1, ...` while a
+    /// live entry of another key holds it. Marks the entry used.
+    fn id_for(&mut self, key: (u16, Ipv6Net), hash: u32) -> Ipv4Addr {
+        if let Some((id, used)) = self.map.get_mut(&key) {
+            *used = true;
+            return *id;
+        }
+        let mut h = hash;
+        // ponytail: probe order follows first use, so after a 2^-32 hash
+        // clash a restart may hand the later prefix another ID; the
+        // stateless `withdraw_undesired` then flushes the old one.
+        let id = loop {
+            let cand = lsa::interface_id_key(h);
+            if !self.map.values().any(|(i, _)| *i == cand) {
+                break cand;
+            }
+            h = h.wrapping_add(1);
+        };
+        self.map.insert(key, (id, true));
+        id
+    }
+}
+
+/// FNV-1a over `(LS type, prefix address, prefix length)`; written out
+/// because `DefaultHasher` is not stable across Rust versions (#1813: the ID
+/// must survive a restart, RFC 5187 §3.1).
+fn lsid_hash(lsa_type: u16, prefix: Ipv6Net) -> u32 {
+    let mut h: u32 = 0x811c_9dc5;
+    let bytes = lsa_type
+        .to_be_bytes()
+        .into_iter()
+        .chain(prefix.addr().octets())
+        .chain([prefix.prefix_len()]);
+    for b in bytes {
+        h = (h ^ u32::from(b)).wrapping_mul(0x0100_0193);
+    }
+    h
 }
 
 /// The keys one origination tick originated, per store.
@@ -2898,7 +3004,7 @@ impl LinkManager {
             router_lsa_max_links: AtomicUsize::new(0),
             grace_period: AtomicU16::new(0),
             restart: std::sync::Mutex::new(None),
-            restart_on: AtomicBool::new(false),
+            restart_on: Arc::new(AtomicBool::new(false)),
             bfd: std::sync::Mutex::new(HashMap::new()),
             spf_runs: AtomicU64::new(0),
             last_spf: std::sync::Mutex::new(None),
@@ -3152,19 +3258,12 @@ impl LinkManager {
     /// The Link State ID for a prefix-keyed LSA — see `lsids`.
     async fn lsid(&self, lsa_type: u16, prefix: Ipv6Net) -> Ipv4Addr {
         let mut lsids = self.lsids.lock().await;
-        let Lsids { map, next } = &mut *lsids;
-        let (id, used) = map.entry((lsa_type, prefix)).or_insert_with(|| {
-            // ponytail: u32 wrap after 2^32 allocations is ignored.
-            *next = next.wrapping_add(1);
-            (lsa::interface_id_key(*next), false)
-        });
-        *used = true;
-        *id
+        lsids.id_for((lsa_type, prefix), lsid_hash(lsa_type, prefix))
     }
 
     /// Drops the IDs of prefixes `lsid` was not asked for since the last
-    /// prune (not originated this tick); the counter never goes back, so a
-    /// live entry's ID is never handed out again.
+    /// prune (not originated this tick); the same prefix hashes to the same
+    /// ID again, a live entry's ID is never shared.
     async fn prune_lsids(&self) {
         let mut lsids = self.lsids.lock().await;
         lsids.map.retain(|_, (_, used)| std::mem::take(used));
@@ -4178,6 +4277,7 @@ impl LinkManager {
                 topology_rx,
                 bfd_rx,
                 feed,
+                Arc::clone(&self.restart_on),
             ));
             links.insert(
                 key,
@@ -5325,6 +5425,76 @@ pub(crate) mod tests {
         send(1000, &mut limiter);
         assert_eq!(status.borrow().neighbors.len(), 1);
         assert_eq!(limiter.take_suppressed(), 0);
+    }
+
+    /// #1795/#1803/#1802 on a LAN: the restarter claims DR, a helped
+    /// neighbor keeps its declared DR, `AdjOK?` drops an unneeded adjacency.
+    #[tokio::test(start_paused = true)]
+    async fn lan_restart_claims_dr_helper_keeps_dr_and_adjok_drops() {
+        let mut cfg = link("eth0.0", 10);
+        cfg.network_type = NetworkType::Broadcast;
+        let me = Ipv4Addr::new(1, 1, 1, 1);
+        let (status, _rx) = watch::channel(LinkStatus::new(NetworkType::Broadcast));
+        let hello = |id: Ipv4Addr| packet::HelloPacket {
+            router_id: id,
+            area_id: cfg.area_id,
+            interface_id: 4,
+            router_priority: 1,
+            options: lsa::OPTION_E,
+            hello_interval: cfg.hello_interval,
+            dead_interval: cfg.dead_interval,
+            designated_router: Ipv4Addr::UNSPECIFIED,
+            backup_designated_router: Ipv4Addr::UNSPECIFIED,
+            neighbors: vec![me],
+        };
+        let n2 = Ipv4Addr::new(2, 2, 2, 2);
+        let mut h = hello(n2);
+        // Not restarting, or not listed: no claim.
+        assert!(!restarter_claims_dr(&cfg, me, &status, &h, true, true));
+        h.designated_router = me;
+        assert!(!restarter_claims_dr(&cfg, me, &status, &h, true, false));
+        assert!(restarter_claims_dr(&cfg, me, &status, &h, true, true));
+        assert_eq!(status.borrow().dr, Some(me));
+
+        // Helper side: a neighbor in grace keeps declared_dr.
+        let mut info = neighbor_info(NeighborState::Full, Ipv6Addr::LOCALHOST, 4);
+        info.declared_dr = n2;
+        info.grace_deadline = Some(Instant::now() + std::time::Duration::from_secs(60));
+        status.send_modify(|s| {
+            s.neighbors.insert(n2, info);
+        });
+        handle_hello(
+            &mem_socket(&cfg),
+            &cfg,
+            me,
+            &status,
+            Ipv6Addr::LOCALHOST,
+            &hello(n2),
+            false,
+            &mut nos_ospf_common::ratelimit::WarnLimiter::default(),
+        );
+        assert_eq!(status.borrow().neighbors[&n2].declared_dr, n2);
+
+        // AdjOK?: n4 (priority 0) is Full but unneeded once we are DrOther.
+        let n3 = Ipv4Addr::new(3, 3, 3, 3);
+        let n4 = Ipv4Addr::new(4, 4, 4, 4);
+        status.send_modify(|s| {
+            s.dr = None;
+            s.neighbors.get_mut(&n2).unwrap().grace_deadline = None;
+            s.neighbors.get_mut(&n2).unwrap().state = NeighborState::TwoWay;
+            s.neighbors.get_mut(&n2).unwrap().priority = 100;
+            let mut i3 = neighbor_info(NeighborState::TwoWay, Ipv6Addr::LOCALHOST, 4);
+            i3.priority = 99;
+            i3.declared_bdr = n3;
+            s.neighbors.insert(n3, i3);
+            let mut i4 = neighbor_info(NeighborState::Full, Ipv6Addr::LOCALHOST, 4);
+            i4.priority = 0;
+            s.neighbors.insert(n4, i4);
+        });
+        run_election(&mem_socket(&cfg), &cfg, me, &status);
+        let s = status.borrow();
+        assert_eq!(s.interface_state, InterfaceState::DrOther);
+        assert_eq!(s.neighbors[&n4].state, NeighborState::TwoWay);
     }
 
     #[tokio::test(start_paused = true)]
@@ -6509,11 +6679,11 @@ pub(crate) mod tests {
         format!("2001:db8:{n:x}::/48").parse().unwrap()
     }
 
-    /// #685: `lsids` tracks the live prefix set (no growth under churn), two
-    /// live prefixes never share an ID after a prune, and a re-advertised
-    /// prefix gets a fresh ID while its old LSA is MaxAge-flushed.
+    /// #685/#1813: `lsids` tracks the live prefix set (no growth under
+    /// churn), live prefixes never share an ID, and a prefix keeps its
+    /// hash-derived ID across a prune and a fresh manager.
     #[tokio::test]
-    async fn lsids_are_pruned_and_never_reused() {
+    async fn lsids_are_pruned_and_stable() {
         let manager = LinkManager::new(1, None, nos_ospf_common::boot::BootCounter::in_memory());
         let me = Ipv4Addr::new(1, 1, 1, 1);
 
@@ -6522,31 +6692,39 @@ pub(crate) mod tests {
         let (id1, id2) = (ext_lsid(&manager, 1).await, ext_lsid(&manager, 2).await);
         assert_ne!(id1, id2);
 
-        // Prefix 1 goes away; 3 arrives. len()+1 would hand 3 the ID of 2.
         set_redist(&manager, &[2, 3]).await;
         manager.originate_all(me).await;
         assert_eq!(manager.lsids.lock().await.map.len(), 2);
         assert_eq!(ext_lsid(&manager, 2).await, id2);
-        let id3 = ext_lsid(&manager, 3).await;
-        assert_ne!(id3, id2);
-        assert_ne!(id3, id1);
 
-        // Churn: the map stays bounded by the live set.
         for n in 10..60 {
             set_redist(&manager, &[2, n]).await;
             manager.originate_all(me).await;
             assert_eq!(manager.lsids.lock().await.map.len(), 2);
         }
 
-        // Re-advertise 1: fresh ID, and the old LSA was flushed.
+        // Re-advertise 1: the same ID again.
         set_redist(&manager, &[1]).await;
         manager.originate_all(me).await;
-        assert_ne!(ext_lsid(&manager, 1).await, id1);
-        let as_lsdb = manager.as_lsdb.lock().await;
-        assert_eq!(
-            age_of(&as_lsdb, lsa::LSA_TYPE_AS_EXTERNAL, id1, me),
-            Some(lsa::MAX_AGE)
-        );
+        assert_eq!(ext_lsid(&manager, 1).await, id1);
+
+        // A fresh manager (a restart) fed in the other order agrees.
+        let fresh = LinkManager::new(1, None, nos_ospf_common::boot::BootCounter::in_memory());
+        set_redist(&fresh, &[2, 1]).await;
+        fresh.originate_all(me).await;
+        assert_eq!(ext_lsid(&fresh, 1).await, id1);
+        assert_eq!(ext_lsid(&fresh, 2).await, id2);
+    }
+
+    #[test]
+    fn lsid_clash_probes_and_stays_stable() {
+        let mut l = Lsids::default();
+        let (k1, k2) = ((5u16, ext_prefix(1)), (5u16, ext_prefix(2)));
+        let a = l.id_for(k1, 7);
+        let b = l.id_for(k2, 7);
+        assert_ne!(a, b);
+        assert_eq!(l.id_for(k1, 7), a);
+        assert_eq!(l.id_for(k2, 7), b);
     }
 
     /// #1561: the pushed stamp is the AS-External-LSA's route tag (T bit),

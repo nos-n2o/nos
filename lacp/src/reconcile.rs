@@ -30,7 +30,7 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 /// Same justification as `interface::reconcile::REAPPLY_INTERVAL`: cheap
 /// insurance against a missed diff, even though this daemon has no
 /// external-readiness dependency the way `nos-interfaced`/`nos-ribd` do.
-const REAPPLY_INTERVAL: Duration = Duration::from_secs(10);
+const REAPPLY_INTERVAL: Duration = Duration::from_secs(60);
 
 pub async fn run(
     config_socket: PathBuf,
@@ -50,8 +50,19 @@ pub async fn run(
                 let mut reapply = tokio::time::interval(REAPPLY_INTERVAL);
                 reapply.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 reapply.tick().await;
+                // A link appearing/vanishing (netdev recreated, #1333) wakes
+                // the resync that respawns a dead port task (#1768).
+                let mut link_changed = links.clone();
+                let mut link_open = true;
                 loop {
                     tokio::select! {
+                        r = link_changed.changed(), if link_open => {
+                            if r.is_ok() {
+                                resync(&config_socket, &aggregates, &mut next_key, &push_tx, &port_numbers, &links).await;
+                            } else {
+                                link_open = false;
+                            }
+                        }
                         event = reader.next() => match event {
                             Some(Ok(Event::Diff(_))) => {
                                 resync(&config_socket, &aggregates, &mut next_key, &push_tx, &port_numbers, &links).await;

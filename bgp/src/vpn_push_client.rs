@@ -39,7 +39,7 @@ use crate::session::SessionManager;
 use crate::vpn::{format_rd, format_soo};
 use nos_daemon::watchdog::resolve_once;
 
-const FALLBACK_TICK: Duration = Duration::from_secs(10);
+const FALLBACK_TICK: Duration = Duration::from_secs(60);
 const HOLD_DOWN: Duration = Duration::from_millis(50);
 const RETRY_DELAY: Duration = Duration::from_secs(1);
 

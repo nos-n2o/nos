@@ -49,6 +49,9 @@ pub enum Event {
     /// The neighbor relationship failed outright (link down, or any other
     /// condition immediately invalidating the adjacency).
     AdjacencyLost,
+    /// RFC 2328 §10.3 AdjOK?: after a DR/BDR change the adjacency is no
+    /// longer needed; `ExStart` and above drop back to `TwoWay`.
+    AdjacencyNotNeeded,
 }
 
 /// RFC 2328 §10.7/§13/§13.7: LSR, LSU and `LSAck` are ignored from a neighbor
@@ -96,6 +99,13 @@ pub fn step(state: NeighborState, event: Event) -> NeighborState {
             NeighborState::TwoWay => NeighborState::ExStart,
             other => other,
         },
+        Event::AdjacencyNotNeeded => match state {
+            NeighborState::ExStart
+            | NeighborState::Exchange
+            | NeighborState::Loading
+            | NeighborState::Full => NeighborState::TwoWay,
+            other => other,
+        },
         Event::NegotiationDone => match state {
             NeighborState::ExStart => NeighborState::Exchange,
             other => other,
@@ -127,6 +137,25 @@ pub fn step(state: NeighborState, event: Event) -> NeighborState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adjacency_not_needed_drops_to_two_way() {
+        for s in [
+            NeighborState::ExStart,
+            NeighborState::Exchange,
+            NeighborState::Loading,
+            NeighborState::Full,
+        ] {
+            assert_eq!(step(s, Event::AdjacencyNotNeeded), NeighborState::TwoWay);
+        }
+        for s in [
+            NeighborState::Down,
+            NeighborState::Init,
+            NeighborState::TwoWay,
+        ] {
+            assert_eq!(step(s, Event::AdjacencyNotNeeded), s);
+        }
+    }
 
     #[test]
     fn down_to_init_on_first_hello() {

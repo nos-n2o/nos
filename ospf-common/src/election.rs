@@ -105,6 +105,35 @@ pub fn elect(self_: Candidate, neighbors: &[Candidate]) -> ElectionResult {
     }
 }
 
+/// RFC 2328 §9.2 / §10.5 `BackupSeen`: a Hello that lists us (`saw_self`) from
+/// a neighbor that declares itself BDR, or declares itself DR with no BDR,
+/// lets the interface leave Waiting. `dr`/`bdr` are the Hello's fields and
+/// `neighbor` the sender, all in one address space.
+#[must_use]
+pub fn backup_seen(saw_self: bool, dr: Ipv4Addr, bdr: Ipv4Addr, neighbor: Ipv4Addr) -> bool {
+    saw_self && (bdr == neighbor || (dr == neighbor && bdr == Ipv4Addr::UNSPECIFIED))
+}
+
+/// RFC 3623 §2.2 (3): a restarting router in Waiting whose neighbor's Hello
+/// lists it as DR was DR before the restart and takes the role again.
+#[must_use]
+pub fn restarter_claims_dr(restarting: bool, waiting: bool, hello_dr_is_us: bool) -> bool {
+    restarting && waiting && hello_dr_is_us
+}
+
+/// RFC 2328 §10.4 / §10.3 AdjOK?: whether an adjacency with the neighbor is
+/// needed (`we_are_p2p_dr_or_bdr`: point-to-point, or this router is
+/// DR/BDR) or the neighbor is the DR/BDR.
+#[must_use]
+pub fn adjacency_needed(
+    we_are_p2p_dr_or_bdr: bool,
+    neighbor: Ipv4Addr,
+    dr: Option<Ipv4Addr>,
+    bdr: Option<Ipv4Addr>,
+) -> bool {
+    we_are_p2p_dr_or_bdr || dr == Some(neighbor) || bdr == Some(neighbor)
+}
+
 /// Highest `(priority, router_id)`, both maximized — RFC 2328 §9.4's
 /// tie-break rule. `candidates` must be non-empty.
 fn best(candidates: &[Candidate]) -> Ipv4Addr {
@@ -118,6 +147,36 @@ fn best(candidates: &[Candidate]) -> Ipv4Addr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backup_seen_cases() {
+        let n: Ipv4Addr = "2.2.2.2".parse().unwrap();
+        let o: Ipv4Addr = "3.3.3.3".parse().unwrap();
+        let z = Ipv4Addr::UNSPECIFIED;
+        // no 2-way: never
+        assert!(!backup_seen(false, n, z, n));
+        assert!(!backup_seen(false, o, n, n));
+        // declares BDR
+        assert!(backup_seen(true, o, n, n));
+        // declares DR with no BDR
+        assert!(backup_seen(true, n, z, n));
+        // declares DR with a BDR set: not yet
+        assert!(!backup_seen(true, n, o, n));
+        assert!(!backup_seen(true, z, z, n));
+    }
+
+    #[test]
+    fn restarter_and_adjacency_rules() {
+        assert!(restarter_claims_dr(true, true, true));
+        assert!(!restarter_claims_dr(false, true, true));
+        assert!(!restarter_claims_dr(true, false, true));
+        assert!(!restarter_claims_dr(true, true, false));
+        let n: Ipv4Addr = "2.2.2.2".parse().unwrap();
+        assert!(adjacency_needed(true, n, None, None));
+        assert!(adjacency_needed(false, n, Some(n), None));
+        assert!(adjacency_needed(false, n, None, Some(n)));
+        assert!(!adjacency_needed(false, n, None, None));
+    }
 
     fn candidate(router_id: &str, priority: u8) -> Candidate {
         Candidate {

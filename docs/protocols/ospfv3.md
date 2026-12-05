@@ -273,6 +273,9 @@ $C -X POST $B/v1/transactions/v3gr/commit
 
 How it behaves:
 
+- **Link State IDs (RFC 5187 §3.1).** The Link State ID of an Inter-Area-Prefix, AS-External or NSSA LSA is a hash of its LS type and prefix, so a restart (planned, `kill -9` or cold) originates the same IDs again.
+- **LAN.** A restarted DR (a neighbour's Hello lists it as DR while it is in Waiting) takes the DR role back at once; a helper keeps the restarting neighbour as DR for the grace period.
+
 - **Restarting router, planned.** `nos-ospfv3d` receiving SIGTERM sends a Grace-LSA to every Full neighbour (log `ospfv3 graceful restart: grace-lsa sent`), then exits and is restarted by the watchdog. Stopping the router or removing the instance (SIGINT) announces nothing, since nothing comes back, and deletes the marker.
 - **Restarting router, unplanned (a crash or `kill -9`).** While a grace period is configured the daemon keeps `/var/lib/nos/ospfv3d/<instance>.gr` fresh (deadline now + grace, the Full neighbours, rewritten every grace/4 seconds; log `ospfv3 running marker written` once). The respawn that finds an unexpired marker sends a Grace-LSA with restart reason 0 (unknown; planned uses 1) on every link before its first Hello (`ospfv3 graceful restart: grace-lsa sent at startup`). Without a grace period no marker exists and a crash is a cold start. A crash during restart mode, or one right after a neighbour went Full, is waited for only as far as the last refresh.
 - **Restart mode** (planned and unplanned respawns, `ospfv3 restart mode: entered` / `exited reason=<complete|timeout|topology-change>`): the respawn originates nothing and pushes no routes to `nos-ribd`, so its kernel routes stay, until every neighbour that was Full is Full again, the remaining grace runs out, or another router changes an LSA it already held (strict LSA checking). It then flushes its Grace-LSA and resumes normally.
@@ -439,7 +442,7 @@ Also not supported: the multicast address families of RFC 5838 (IPv4 unicast wor
 Limits against the RFCs:
 
 - Limit: the RFC 7166 authentication trailer is located without the LLS block, so a packet that carries both does not verify (#1810).
-- Limit: Link State IDs of prefix LSAs are not kept across a graceful restart (RFC 5187 §3.1, #1813).
+- Limit: if two prefixes hash to the same Link State ID (probability 2^-32 per pair), the later one probes the next ID; after a restart the order of first use may differ and the two IDs may swap once.
 
 ## Configuration reference
 
