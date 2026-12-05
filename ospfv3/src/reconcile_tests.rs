@@ -1383,7 +1383,7 @@ async fn run_reapplies_on_the_tick_without_a_diff() {
         if configd.gets() >= gets + 3 {
             break;
         }
-        tokio::time::advance(Duration::from_secs(10)).await;
+        tokio::time::advance(Duration::from_secs(60)).await;
         for _ in 0..20 {
             tokio::task::yield_now().await;
             std::thread::sleep(Duration::from_millis(5));

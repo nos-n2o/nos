@@ -264,6 +264,21 @@ pub fn seed_config(id: Id, seed_flags: Option<Vec<String>>) -> anyhow::Result<Co
 /// Log-settle cap of a started or restarted router (#1757).
 const BOOT_SETTLE: Duration = Duration::from_secs(10);
 
+/// A REST API slower than this after launch is a failure (#1768): a boot that
+/// waits on a 10 s tick shows at 9-12 s; a loaded runner stays under 3 s.
+const REST_LIMIT: Duration = Duration::from_secs(6);
+
+/// Fails a start whose REST API took longer than `REST_LIMIT`.
+fn check_rest_limit(name: &str, rest: Duration) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        rest <= REST_LIMIT,
+        "{name}: REST ready after {:.1} s, over the {} s limit (a reconcile tick on the boot path? #1768)",
+        rest.as_secs_f64(),
+        REST_LIMIT.as_secs()
+    );
+    Ok(())
+}
+
 /// Runs `attempt` every 250ms until it succeeds; its last error once `limit`
 /// is over.
 async fn poll<T, E>(
@@ -369,6 +384,7 @@ impl Router {
         let rest = since.elapsed();
         router.logs.settle(BOOT_SETTLE).await;
         log(ready_line(id.name, rest, since.elapsed()));
+        check_rest_limit(id.name, rest)?;
         Ok(router)
     }
 
@@ -1352,6 +1368,16 @@ mod tests {
             ready_line("router-a", s(1500), s(11_600)),
             "router-a: REST ready after 1.5 s, logs settled after 10.1 s"
         );
+    }
+
+    #[test]
+    fn rest_limit_is_six_seconds() {
+        let s = |ms| Duration::from_millis(ms);
+        assert!(check_rest_limit("router-a", s(6000)).is_ok());
+        let e = check_rest_limit("router-a", s(9500))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("router-a") && e.contains("9.5 s"));
     }
 
     #[test]

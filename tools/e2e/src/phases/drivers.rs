@@ -232,9 +232,9 @@ pub async fn adopted_link_guard(w: &mut World) -> anyhow::Result<()> {
     let (added_base, created_base) = (a.count(&own_added), a.count(&sub_created));
     a.provision(&["--address6", KEEP_ADDR, "--address6-extra", OWN_ADDR])
         .await?;
-    a.wait_new(&own_added, added_base, 30).await?;
+    a.wait_new(&own_added, added_base, 2).await?;
     a.provision_flags(&sub(&[])).await?;
-    a.wait_new(&sub_created, created_base, 30).await?;
+    a.wait_new(&sub_created, created_base, 2).await?;
     absent_through_resync(a, foreign_removed, fr).await?;
     a.assert_absent(foreign_deleted, fd).await?;
 

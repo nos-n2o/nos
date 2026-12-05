@@ -700,6 +700,8 @@ async fn apply_bgp_route_update(ctx: &Context, updates: Vec<BgpRouteUpdate>) {
 /// writers only ever touch disjoint `RouteSource` candidates.
 async fn apply_ospf_route_update(ctx: &Context, owner: &OspfOwner, updates: Vec<OspfRouteUpdate>) {
     let gate = ctx.kernel.lock().await;
+    // The resync (redistribution) waits for the gate held until we return.
+    ctx.kernel.mark_ospf_pushed();
     let mut guard = ctx.rib.write().await;
     let mut deltas: HashMap<IpNet, Option<RibEntry>> = HashMap::new();
     let mut full_replace = false;

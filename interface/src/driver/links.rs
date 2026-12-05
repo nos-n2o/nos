@@ -26,6 +26,8 @@ pub enum LinkEvent {
     /// Flags/carrier/aggregate of the same device.
     Changed(LinkState),
     Removed(String),
+    /// `nos-interfaced` applied an address, bridge, bond or sub-interface (#1768).
+    Applied,
 }
 
 /// What `InterfaceDriver::watch_links` hands a subscriber. `rx: None` means
@@ -119,6 +121,11 @@ impl LinkHub {
         for e in events {
             let _ = self.tx.send(e);
         }
+    }
+
+    /// Tells subscribers that applied state changed (#1768).
+    pub fn applied(&self) {
+        let _ = self.tx.send(LinkEvent::Applied);
     }
 
     pub fn upsert(&self, link: LinkState) {

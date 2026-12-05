@@ -14,7 +14,7 @@ use crate::plan::{Compiler, Plan};
 
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 /// Cheap insurance against a missed diff, as in `stp::reconcile`.
-const REAPPLY_INTERVAL: Duration = Duration::from_secs(10);
+const REAPPLY_INTERVAL: Duration = Duration::from_secs(60);
 
 pub async fn run(
     config_socket: PathBuf,
