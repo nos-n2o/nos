@@ -28,6 +28,8 @@ pub mod lldp_med_profile;
 pub mod logging;
 /// Login lockout settings (`LoginPolicy`).
 pub mod login_policy;
+/// Port mirroring sessions (`MirrorSession`, #1777).
+pub mod mirror_session;
 /// `OSPFv2` areas (`OspfArea`): type, ranges, virtual links and interface profiles.
 pub mod ospf_area;
 /// An `OSPFv2` speaker (`OspfInstance`), one `nos-ospfd` process each.
@@ -108,6 +110,7 @@ pub use logging::{
     parse_fingerprint, LoggingSettings, SyslogFacility, SyslogServer, SyslogTls, SyslogTransport,
 };
 pub use login_policy::{LoginPolicy, LOCKOUT_WINDOW_SECS_DEFAULT, MAX_FAILURES_DEFAULT};
+pub use mirror_session::{ErspanVersion, MirrorDirection, MirrorSession, MirrorSource};
 pub use ospf_area::{OspfArea, OspfAreaRange, OspfAreaType, OspfVirtualLink};
 pub use ospf_instance::{OspfInstance, OspfPrefixSid, SegmentRouting, SpfThrottle};
 pub use ospf_profile::{
@@ -318,6 +321,15 @@ pub struct Config {
     #[cli(topic = RaProfile, words = "ra-profile")]
     pub ra_profiles: Vec<RaProfile>,
 
+    /// Port mirroring sessions (SPAN and ERSPAN), at most four (#1777).
+    #[serde(default)]
+    #[garde(
+        dive,
+        custom(|s: &Vec<MirrorSession>, ctx: &Config| mirror_session::valid_mirror_sessions(s, ctx))
+    )]
+    #[cli(topic = MirrorSession, words = "mirror-session")]
+    pub mirror_sessions: Vec<MirrorSession>,
+
     /// Named, ordered access lists, attached to interfaces with `acl in` /
     /// `acl out`. `serde(default)` so on-disk config saved before this field
     /// existed still loads.
@@ -396,6 +408,7 @@ impl Default for Config {
             spanning_tree: SpanningTree::default(),
             stp_port_profiles: Vec::new(),
             ra_profiles: Vec::new(),
+            mirror_sessions: Vec::new(),
             lldp_med_profiles: Vec::new(),
             acls: Vec::new(),
             admin: Admin::default(),
