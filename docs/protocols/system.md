@@ -9,6 +9,7 @@ This page covers what is configured once per router rather than per protocol: it
   - [Sending logs to a syslog collector](#sending-logs-to-a-syslog-collector)
 - [Saving the configuration](#saving-the-configuration)
 - [Zero-touch provisioning](#zero-touch-provisioning)
+- [Time (NTP and NTS)](#time-ntp-and-nts)
 - [Running the router](#running-the-router)
   - [Start-up options](#start-up-options)
 - [Configuration reference](#configuration-reference)
@@ -278,6 +279,21 @@ option ztp-hash 11:22:...:99;
 
 - **Not covered.** Signed config files. DHCPv6. IPv6 leases. A rogue DHCP server (see above).
 
+## Time (NTP and NTS)
+
+`nos-ntpd` polls the configured servers and sets the router clock. With no server it does nothing. It is the only process that may change the clock (`cap_sys_time`).
+
+- **Configure.** `set ntp server <name> address <ip-or-name>`; a DNS name needs `dns server`. Up to 8 servers. `routing-table <t>` sends from inside that VRF. `prefer true` breaks ties. `port <n>` changes the NTP port (default 123). `set ntp source-address <ip>` binds the queries to a local address.
+- **NTS (RFC 8915).** `set ntp server <name> nts true` runs NTS-KE (TCP 4460, TLS 1.3, ALPN `ntske/1`) and then sends authenticated NTP (AEAD_AES_SIV_CMAC_256). Cookies are used once; the router asks for new ones when they run out or when authentication fails.
+- **NTS trust.** By default the public web roots (`webpki-roots`). For a private server set `tls ca <pem>` or `tls fingerprint SHA-256:AB:CD:...` (one of them, only with `nts`). This is the one place besides syslog, REST and ZTP where NOS speaks classical TLS 1.3: the NTS-KE servers are third parties and do not support post-quantum key exchange. IPC stays post-quantum.
+- **Selection.** Eight samples per server (lowest delay wins). With 3 or more servers a server whose interval does not meet the majority is a falseticker and is not used. With 1 or 2 servers the best one is used, without a cross-check.
+- **Step policy.** First sync: any offset is stepped. Later: up to 125 ms slew; up to 1000 s step, logged at `warn`; above 1000 s refused, `error` log `ntp panic`, shown in `show ntp`, clock unchanged. A backward step is always logged at `warn`.
+- **Certificates after a step.** After a step above 60 s, `nos-watchdogd` mints every daemon certificate again and re-signs the CRL at once. The CA is not re-issued.
+- **Kiss-o'-Death.** `DENY` and `RSTR` stop that server (log at `warn`); `RATE` doubles its poll interval.
+- **Docker.** The container needs `--cap-add SYS_TIME` (`docker-compose.yml` has it). Without it `nos-ntpd` cannot start.
+- **Check.** `show ntp` (REST `GET /v1/ntp`): per server reachable, selected, stratum, offset, delay, jitter, poll, last sync, NTS cookies left, last error; globally synchronized, last step, last slew, panic, clock driver. Log lines: `ntp synchronized`, `ntp step`, `ntp panic`.
+- **Not built.** NTP server role, PTP, leap-second smearing, a stored drift or cookie file.
+
 ## Running the router
 
 A router is one container running `nos-watchdogd`, which starts everything else. The step-by-step path from a host to a first BGP session is in [Install a router](../install.md). With the repository's `docker-compose.yml`:
@@ -353,8 +369,15 @@ REST paths are relative to `/v1/transactions/{tx}/`.
 | logging syslog tls allow-tls12 | `set logging syslog <name> tls allow-tls12` | `logging/syslog/{name}/tls/allow_tls12`, `true` | off | none | Also allows classical TLS 1.2 for this collector | `docker logs`: `syslog tls12 classical key exchange` |
 | ztp disable | `set ztp disable` | `ztp/disable`, `true` | bool, `false` | none | Stops `nos-ztpd` from running at factory default | `show ztp`, the log |
 | ztp interface | `set ztp interface <name>` / `delete ztp interface <name>` | `ztp/interfaces`, `["eth0"]` | list, empty (every physical interface) | none; an unknown name is ignored | Limits the links ZTP tries | `show ztp` |
+| ntp server | `set ntp server <name> address <ip-or-name>` / `delete ntp server <name>` | `ntp/servers/{name}`, `{"name":"t1","address":"192.0.2.1"}` | list, empty | at most 8; a name needs `dns server` | A server to poll | `show ntp` |
+| ntp server routing-table | `set ntp server <name> routing-table <t>` | `ntp/servers/{name}/routing_table`, `"mgmt"` | unset | an existing routing table | Polls from inside that VRF | `show ntp` |
+| ntp server nts | `set ntp server <name> nts true` | `ntp/servers/{name}/nts`, `true` | bool, `false` | none | NTS-KE and authenticated NTP | `show ntp` |
+| ntp server prefer | `set ntp server <name> prefer true` | `ntp/servers/{name}/prefer`, `true` | bool, `false` | none | Wins ties between servers | `show ntp` |
+| ntp server port | `set ntp server <name> port <n>` | `ntp/servers/{name}/port`, `1123` | 123 | at least 1 | NTP UDP port | `show ntp` |
+| ntp server tls | `set ntp server <name> tls ca <pem>` / `tls fingerprint SHA-256:AB:...` | `ntp/servers/{name}/tls`, `{"fingerprint":"SHA-256:..."}` | unset (web roots) | exactly one of the two; needs `nts` | Trust for NTS-KE | `show ntp` |
+| ntp source-address | `set ntp source-address <ip>` | `ntp/source_address`, `"192.0.2.2"` | unset | an IP address | Local address of the queries | `show ntp` |
 | routing-table rest-api | `set routing-table <t> rest-api address <ip> [port <n>]` / `delete routing-table <t> rest-api` | `routing-table/{t}/rest-api`, `{"address":"192.0.2.10","port":8443}` | unset; port 8080 | unicast address; port 1-65535 | Runs the REST API on that address | `show log nos-restd[<t>]` |
 
-The operational commands on this page have no configuration: `save` (shell only), `show ztp` (`GET /v1/ztp`), `show log [<source>] [last <n>] [level <l>] [--follow] [match <text>]` (`GET /v1/logs`, `GET /v1/logs/follow`).
+The operational commands on this page have no configuration: `save` (shell only), `show ztp` (`GET /v1/ztp`), `show ntp` (`GET /v1/ntp`), `show log [<source>] [last <n>] [level <l>] [--follow] [match <text>]` (`GET /v1/logs`, `GET /v1/logs/follow`).
 
 How users, certificates and the log work inside the router is described in [`CLAUDE.md`](../../CLAUDE.md), [`pki/CLAUDE.md`](../../pki/CLAUDE.md) and [`rest/CLAUDE.md`](../../rest/CLAUDE.md).

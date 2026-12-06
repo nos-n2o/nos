@@ -53,7 +53,7 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "bgp-gr-frr" => bgp::bgp_gr_frr(w).await,
         "soft-reconfig-frr" => bgp::soft_reconfig_frr(w).await,
         "bgp-v6-over-v4" => bgp::bgp_v6_over_v4(w).await,
-        "bfd" => bfd::bfd(w).await,
+        "bfd" => Box::pin(bfd::bfd(w)).await,
         "bgp-bfd" => bfd::bgp_bfd(w).await,
         "bfd-auth" => bfd_auth::bfd_auth(w).await,
         "bfd-padded" => bfd::bfd_padded(w).await,

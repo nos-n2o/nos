@@ -106,6 +106,7 @@ Every command row of the `nos` shell, with the help text of its `?` menu. The `e
 | `clear fdb <domain> mac <mac>` | any | Delete one dynamic MAC entry of a broadcast domain. |
 | `clear fdb <domain> interface <name>` | any | Delete the dynamic MAC entries behind one port. |
 | `show ztp` | any | Show the zero-touch provisioning status. |
+| `show ntp` | any | Show the NTP/NTS time status. |
 | `show udld` | any | Show every UDLD-enabled interface. |
 | `clear udld <name>` | any | Release an interface UDLD holds down and restart detection. |
 | `clear lldp unidirectional <name>` | any | Alias of `clear udld <interface>`. |

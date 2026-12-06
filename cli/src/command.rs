@@ -58,6 +58,8 @@ pub enum Command {
     ShowUdld,
     /// `show ztp` (#1841).
     ShowZtp,
+    /// `show ntp` (#1769).
+    ShowNtp,
     /// `clear udld <if>` / `clear lldp unidirectional <if>` (#1859).
     ClearUdld {
         interface: String,

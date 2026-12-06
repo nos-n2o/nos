@@ -39,6 +39,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - `show fdb` and `clear fdb` for plain broadcast domains: the bridge MAC table with kind, port, VLAN and age (#1738).
 - QinQ: a switching-profile member tag `dot1ad <S-VID>` (802.1ad sub-link `<port>.ad<N>`), and `isolated` on a member (private-VLAN style isolated ports); kernel state is read back, frames on the wire are not covered by the tests (#1851, #1855).
 - UDLD (`nos-udldd`, RFC 5171): `udld off|log|shutdown`, `udld-recovery`, `show udld`, `clear udld` (alias `clear lldp unidirectional`). No interoperability with Cisco or other vendors is claimed: the Echo TLV layout and several constants are not in the RFC, and the proof is NOS to NOS plus unit vectors (#1859).
+- **NTP and NTS**: `nos-ntpd` sets the clock from NTP servers, with NTS (RFC 8915); `ntp server ...`, `show ntp`. See [Time](docs/protocols/system.md#time-ntp-and-nts).
 
 ### Changed
 

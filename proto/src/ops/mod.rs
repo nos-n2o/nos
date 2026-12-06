@@ -180,6 +180,15 @@ pub enum ConfigOp {
     LldpMedProfile(LldpMedProfileOp),
     /// Delegates to a `RaProfileOp` edit.
     RaProfile(RaProfileOp),
+    /// Creates the NTP server `name` if missing and sets its address and NTS flag (#1769).
+    EnsureNtpServer {
+        /// Server name.
+        name: String,
+        /// IP literal or DNS name.
+        address: crate::schema::Host,
+        /// Use NTS.
+        nts: bool,
+    },
 }
 
 impl ConfigOp {
@@ -220,6 +229,7 @@ impl ConfigOp {
             ConfigOp::PortAggregateConversation(..) => "PortAggregateConversation",
             ConfigOp::LldpMedProfile(..) => "LldpMedProfile",
             ConfigOp::RaProfile(..) => "RaProfile",
+            ConfigOp::EnsureNtpServer { .. } => "EnsureNtpServer",
         }
     }
 
@@ -264,6 +274,22 @@ impl ConfigOp {
             ConfigOp::PortAggregateConversation(op) => op.apply(config),
             ConfigOp::LldpMedProfile(op) => op.apply(config),
             ConfigOp::RaProfile(op) => op.apply(config),
+            ConfigOp::EnsureNtpServer { name, address, nts } => {
+                let list = &mut config.ntp.servers;
+                match list.iter_mut().find(|s| &s.name == name) {
+                    Some(s) => {
+                        s.address = address.clone();
+                        s.nts = *nts;
+                    }
+                    None => list.push(crate::schema::NtpServer {
+                        name: name.clone(),
+                        address: address.clone(),
+                        nts: *nts,
+                        ..Default::default()
+                    }),
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -632,5 +658,19 @@ mod tests {
             secret: "hunter2".into(),
         });
         assert_eq!(op.kind(), "Admin");
+    }
+
+    #[test]
+    fn ensure_ntp_server_is_idempotent() {
+        let mut c = Config::default();
+        let op = ConfigOp::EnsureNtpServer {
+            name: "t".into(),
+            address: "192.0.2.1".parse().unwrap(),
+            nts: true,
+        };
+        op.apply(&mut c).unwrap();
+        op.apply(&mut c).unwrap();
+        assert_eq!(c.ntp.servers.len(), 1);
+        assert!(c.ntp.servers[0].nts);
     }
 }

@@ -1213,6 +1213,16 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         },
         Always,
         Command::ShowZtp),
+    cmd!(["show" "ntp"],
+        Doc::Local {
+            summary: "Show the NTP/NTS time status.",
+            detail: "Queries nos-ntpd (resolved via nos-watchdogd): whether the clock is \
+                     synchronized, the last step and slew, a panic refusal, the clock \
+                     driver, and per server: reachable, selected, stratum, offset, delay, \
+                     jitter, poll interval, last sync, NTS cookies left and the last error.",
+        },
+        Always,
+        Command::ShowNtp),
     cmd!(["show" "udld"],
         Doc::Local {
             summary: "Show every UDLD-enabled interface.",

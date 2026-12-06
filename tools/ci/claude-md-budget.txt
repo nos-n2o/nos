@@ -35,3 +35,4 @@ udld/CLAUDE.md 2005
 ztp/CLAUDE.md 2907
 dns/CLAUDE.md 1485
 dhcp/CLAUDE.md 749
+ntp/CLAUDE.md 3000

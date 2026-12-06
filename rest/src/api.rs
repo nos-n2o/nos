@@ -60,6 +60,7 @@ fn openapi_routes() -> (Router<Daemons>, utoipa::openapi::OpenApi) {
         .routes(routes!(show::fdb))
         .routes(routes!(show::udld))
         .routes(routes!(show::ztp))
+        .routes(routes!(show::ntp))
         .routes(routes!(show::arp))
         .routes(routes!(show::ipv6_neighbors))
         .routes(routes!(show::interfaces))

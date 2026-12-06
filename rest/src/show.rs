@@ -22,7 +22,7 @@ use nos_proto::{
     VersionInfo, BGP_PAGE_MAX, ROUTES_PAGE_MAX,
 };
 use nos_proto::{NeighbourFamily, NeighbourTable, UdldEvent, UdldPortStatus, UdldRequest};
-use nos_proto::{ZtpEvent, ZtpRequest, ZtpStatus};
+use nos_proto::{NtpEvent, NtpRequest, NtpStatus, ZtpEvent, ZtpRequest, ZtpStatus};
 use serde::{Deserialize, Serialize};
 
 use utoipa::ToSchema;
@@ -119,6 +119,12 @@ pub async fn udld(State(d): State<Daemons>) -> ApiResult<Json<Vec<UdldPortStatus
 #[utoipa::path(get, path = "/v1/ztp", tag = "show", summary = "Zero-touch provisioning: state, interface, URL, last error, attempts", responses((status = 200, body = ZtpStatus), (status = 503, body = ErrorBody, description = "nos-ztpd is not running")))]
 pub async fn ztp(State(d): State<Daemons>) -> ApiResult<Json<ZtpStatus>> {
     let ZtpEvent::Status(s) = d.service(ServiceRef::Ztp, ZtpRequest::Status).await?;
+    Ok(Json(s))
+}
+
+#[utoipa::path(get, path = "/v1/ntp", tag = "show", summary = "NTP/NTS time status: synchronized, step, slew, per-server state", responses((status = 200, body = NtpStatus), (status = 503, body = ErrorBody, description = "nos-ntpd is not running")))]
+pub async fn ntp(State(d): State<Daemons>) -> ApiResult<Json<NtpStatus>> {
+    let NtpEvent::Status(s) = d.service(ServiceRef::Ntp, NtpRequest::Status).await?;
     Ok(Json(s))
 }
 

@@ -1743,6 +1743,14 @@ pub struct Args {
     #[arg(long = "no-lldp-management-address")]
     pub no_lldp_management_addresses: Vec<IpAddr>,
 
+    /// Ensures an NTP server, `name=address` (`--ntp-nts` turns NTS on); repeatable.
+    #[arg(long = "ntp-server")]
+    pub ntp_servers: Vec<String>,
+
+    /// NTS for every `--ntp-server` of this run.
+    #[arg(long)]
+    pub ntp_nts: bool,
+
     /// Ensures this remote syslog collector (`LoggingOp::EnsureSyslog`); every
     /// other `--syslog-*` flag of the invocation applies to it. One per run.
     #[arg(long)]
@@ -5040,6 +5048,18 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
         }));
     }
 
+    for s in &args.ntp_servers {
+        let (name, addr) = s
+            .split_once('=')
+            .ok_or_else(|| anyhow::anyhow!("--ntp-server is name=address, not '{s}'"))?;
+        ops.push(ConfigOp::EnsureNtpServer {
+            name: name.to_string(),
+            address: addr
+                .parse()
+                .map_err(|e| anyhow::anyhow!("--ntp-server '{s}': {e}"))?,
+            nts: args.ntp_nts,
+        });
+    }
     if let Some(hostname) = args.hostname.clone() {
         ops.push(ConfigOp::SetHostname(hostname));
     }

@@ -5923,6 +5923,101 @@
         ],
         "type": "object"
       },
+      "NtpServerStatus": {
+        "description": "One configured time server, as `nos-ntpd` sees it.",
+        "properties": {
+          "delay_us": {
+            "description": "Round-trip delay of the best sample, microseconds.",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "jitter_us": {
+            "description": "Spread of the filter samples, microseconds.",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "last_error": {
+            "description": "The last failure on this server.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_sync": {
+            "description": "Seconds since the Unix epoch of the last good reply.",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "The server name from the config.",
+            "type": "string"
+          },
+          "nts_cookies": {
+            "description": "NTS cookies left (`None` without NTS).",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "offset_us": {
+            "description": "Clock offset of the best sample, microseconds (server minus us).",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "poll_secs": {
+            "description": "Seconds between two polls now.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reachable": {
+            "description": "The server answered one of the last eight polls.",
+            "type": "boolean"
+          },
+          "selected": {
+            "description": "Its time is the one the clock follows.",
+            "type": "boolean"
+          },
+          "stopped": {
+            "description": "The server asked us to stop (`DENY` or `RSTR`).",
+            "type": "boolean"
+          },
+          "stratum": {
+            "description": "Stratum of the last good reply.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "reachable",
+          "selected",
+          "poll_secs",
+          "stopped"
+        ],
+        "type": "object"
+      },
       "NtpSettings": {
         "description": "The time client: no server means `nos-ntpd` idles.",
         "properties": {
@@ -5941,6 +6036,57 @@
             ]
           }
         },
+        "type": "object"
+      },
+      "NtpStatus": {
+        "description": "What `show ntp` prints.",
+        "properties": {
+          "clock_driver": {
+            "description": "`linux` or `noop`.",
+            "type": "string"
+          },
+          "last_slew": {
+            "description": "Seconds since the Unix epoch of the last slew.",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "last_step": {
+            "description": "Seconds since the Unix epoch of the last step.",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "panic": {
+            "description": "Set when an offset above the panic limit was refused.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "servers": {
+            "description": "Every server.",
+            "items": {
+              "$ref": "#/components/schemas/NtpServerStatus"
+            },
+            "type": "array"
+          },
+          "synchronized": {
+            "description": "The clock follows a server.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "synchronized",
+          "clock_driver",
+          "servers"
+        ],
         "type": "object"
       },
       "NtpTls": {
@@ -13185,6 +13331,37 @@
           }
         },
         "summary": "Multicast groups, listening ports and router ports of one broadcast domain's bridge",
+        "tags": [
+          "show"
+        ]
+      }
+    },
+    "/v1/ntp": {
+      "get": {
+        "operationId": "ntp",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NtpStatus"
+                }
+              }
+            },
+            "description": ""
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "nos-ntpd is not running"
+          }
+        },
+        "summary": "NTP/NTS time status: synchronized, step, slew, per-server state",
         "tags": [
           "show"
         ]

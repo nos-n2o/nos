@@ -50,6 +50,7 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | GET | `/v1/logs/follow` | Follow the log (Server-Sent Events) | show |
 | GET | `/v1/multicast-snooping` | Multicast groups learned by every broadcast domain with IGMP or MLD snooping on (config order) | show |
 | GET | `/v1/multicast-snooping/{domain}` | Multicast groups, listening ports and router ports of one broadcast domain's bridge | show |
+| GET | `/v1/ntp` | NTP/NTS time status: synchronized, step, slew, per-server state | show |
 | GET | `/v1/ospf/database` | OSPF LSDB summary, per instance | show |
 | GET | `/v1/ospf/instance` | OSPF instance summary (router id, ABR/ASBR, SPF, areas), per instance | show |
 | GET | `/v1/ospf/interfaces` | OSPF interfaces, per instance | show |
