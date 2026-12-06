@@ -131,6 +131,8 @@ fn p2p_cfg() -> Config {
 
 fn status(name: &str, mtu: u32, subs: Vec<SubinterfaceStatus>) -> InterfaceStatus {
     InterfaceStatus {
+        description: None,
+        shutdown: false,
         name: name.into(),
         addresses: vec![],
         routing_table: None,
@@ -147,6 +149,8 @@ fn status(name: &str, mtu: u32, subs: Vec<SubinterfaceStatus>) -> InterfaceStatu
 
 fn sub_status(tag: u16, addrs: &[&str]) -> SubinterfaceStatus {
     SubinterfaceStatus {
+        description: None,
+        shutdown: false,
         mtu: 1500,
         tag,
         addresses: addrs.iter().map(|a| addr(a)).collect(),

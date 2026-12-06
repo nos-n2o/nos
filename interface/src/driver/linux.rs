@@ -247,6 +247,8 @@ enum TaggedMaster {
         addresses: Vec<InterfaceAddress>,
         /// Per-subinterface MTU override; `None` follows the parent.
         mtu: Option<u32>,
+        /// `Subinterface.shutdown`: the sub-link is written down.
+        shutdown: bool,
     },
 }
 
@@ -271,6 +273,19 @@ fn is_nos_link(link: &LinkMessage) -> bool {
     link.attributes
         .iter()
         .any(|a| matches!(a, LinkAttribute::IfAlias(s) if s == LINK_ALIAS))
+}
+
+/// The `IFLA_IFALIAS` write that makes the kernel alias match `want`, if
+/// any. Only for links NOS does not mark with its own alias (physical,
+/// bond, bridge, loopback); a removed description leaves the alias as is.
+/// ponytail: no clear on removal, the alias may be an operator's.
+fn alias_change(link: &LinkMessage, want: Option<&str>) -> Option<String> {
+    let want = want?;
+    let cur = link.attributes.iter().find_map(|a| match a {
+        LinkAttribute::IfAlias(s) => Some(s.as_str()),
+        _ => None,
+    });
+    (cur != Some(want)).then(|| want.to_string())
 }
 
 fn loopback_ifname(table_id: u32) -> String {
@@ -1103,7 +1118,7 @@ impl LinuxInterfaceDriver {
 
         if !desired.is_empty()
             && let Some(parent) = self.find_link(interface).await?
-            && parent_needs_up(parent.header.flags, stp.err_disabled)
+            && parent_needs_up(parent.header.flags, stp.err_disabled || stp.shutdown)
         {
             self.handle
                 .link()
@@ -1235,13 +1250,18 @@ impl LinuxInterfaceDriver {
                 }
             }
 
+            let sub_down = matches!(master, TaggedMaster::Vrf { shutdown: true, .. });
+            let sub_set = LinkUnspec::new_with_index(sub_link.header.index);
             match self
                 .handle
                 .link()
                 .set(
-                    LinkUnspec::new_with_index(sub_link.header.index)
-                        .up()
-                        .build(),
+                    if sub_down {
+                        sub_set.down()
+                    } else {
+                        sub_set.up()
+                    }
+                    .build(),
                 )
                 .execute()
                 .await
@@ -1384,6 +1404,7 @@ impl LinuxInterfaceDriver {
                     routing_table: s.routing_table.clone(),
                     addresses: s.addresses.clone(),
                     mtu: s.mtu,
+                    shutdown: s.shutdown,
                 },
             )
         }));
@@ -1475,7 +1496,7 @@ impl InterfaceDriver for LinuxInterfaceDriver {
         }
 
         let mut link_set = LinkUnspec::new_with_index(index);
-        link_set = if desired.stp.err_disabled {
+        link_set = if desired.stp.err_disabled || desired.shutdown {
             link_set.down()
         } else {
             link_set.up()
@@ -1483,6 +1504,10 @@ impl InterfaceDriver for LinuxInterfaceDriver {
         if let Some(mtu) = want.and_then(|want| mtu_change(&link, want)) {
             link_set = link_set.mtu(mtu);
             info!(interface = %desired.name, mtu, "applied interface mtu");
+        }
+        if let Some(alias) = alias_change(&link, desired.description.as_deref()) {
+            link_set = link_set.append_extra_attribute(LinkAttribute::IfAlias(alias));
+            info!(interface = %desired.name, "applied interface description");
         }
         self.handle.link().set(link_set.build()).execute().await?;
         trace!(interface = %desired.name, "ensuring interface administratively up");
@@ -1584,11 +1609,11 @@ impl InterfaceDriver for LinuxInterfaceDriver {
         self.reconcile_master_lookup(&ifname, &link, vrf_ifname, MasterKind::Vrf)
             .await?;
 
-        self.handle
-            .link()
-            .set(LinkUnspec::new_with_index(link.header.index).up().build())
-            .execute()
-            .await?;
+        let mut link_set = LinkUnspec::new_with_index(link.header.index).up();
+        if let Some(alias) = alias_change(&link, desired.description.as_deref()) {
+            link_set = link_set.append_extra_attribute(LinkAttribute::IfAlias(alias));
+        }
+        self.handle.link().set(link_set.build()).execute().await?;
         Ok(ifname)
     }
 
@@ -1662,7 +1687,7 @@ impl InterfaceDriver for LinuxInterfaceDriver {
         .await?;
 
         let mut link_set = LinkUnspec::new_with_index(index);
-        link_set = if desired.stp.err_disabled {
+        link_set = if desired.stp.err_disabled || desired.shutdown {
             link_set.down()
         } else {
             link_set.up()
@@ -1670,6 +1695,10 @@ impl InterfaceDriver for LinuxInterfaceDriver {
         if let Some(mtu) = mtu_change(&link, desired.mtu.unwrap_or(DEFAULT_MTU)) {
             link_set = link_set.mtu(mtu);
             info!(port_aggregate = %desired.name, mtu, "applied port aggregate mtu");
+        }
+        if let Some(alias) = alias_change(&link, desired.description.as_deref()) {
+            link_set = link_set.append_extra_attribute(LinkAttribute::IfAlias(alias));
+            info!(port_aggregate = %desired.name, "applied port aggregate description");
         }
         self.handle.link().set(link_set.build()).execute().await?;
         self.reconcile_stp_port(
@@ -2235,6 +2264,7 @@ mod tests {
         let desired = [(
             10u16,
             TaggedMaster::Vrf {
+                shutdown: false,
                 routing_table: None,
                 addresses: vec![],
                 mtu: None,

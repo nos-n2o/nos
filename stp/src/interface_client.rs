@@ -196,6 +196,8 @@ mod tests {
     fn held_names_unions_interfaces_and_aggregates() {
         use nos_proto::{InterfaceStatus, PortAggregateStatus};
         let i = |n: &str, d| InterfaceStatus {
+            description: None,
+            shutdown: false,
             name: n.into(),
             addresses: vec![],
             routing_table: None,
@@ -209,6 +211,8 @@ mod tests {
             link: None,
         };
         let a = |n: &str, d| PortAggregateStatus {
+            description: None,
+            shutdown: false,
             name: n.into(),
             mode: nos_proto::PortAggregateMode::Xor,
             switching_profile: None,

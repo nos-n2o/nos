@@ -39,6 +39,10 @@ pub struct SubinterfaceState {
     pub link_local_address: Option<Ipv6Addr>,
     /// Kernel L3 sysctls of the `<interface>.<tag>` device (tag > 0).
     pub l3: L3Settings,
+    /// Admin down (`shutdown`): the link is written down.
+    pub shutdown: bool,
+    /// Configured description (the kernel alias on a physical link).
+    pub description: Option<String>,
 }
 
 /// A `BroadcastDomain`'s desired state, mirroring `nos_proto::BroadcastDomain`
@@ -48,6 +52,8 @@ pub struct SubinterfaceState {
 #[allow(clippy::struct_excessive_bools)] // each bool is an independent config flag
 pub struct BroadcastDomainState {
     pub name: String,
+    /// Configured description, the bridge's kernel alias.
+    pub description: Option<String>,
     pub addresses: Vec<InterfaceAddress>,
     pub routing_table: Option<String>,
     /// The real kernel bridge device name, filled in from
@@ -84,6 +90,9 @@ pub struct StpPorts {
     pub on: bool,
     /// BPDU guard shut the port (`SetErrDisabled`): the link stays down.
     pub err_disabled: bool,
+    /// Config `shutdown` of the parent link (#1734): it stays down like an
+    /// err-disabled port, and its sub-links are not raised.
+    pub shutdown: bool,
     pub states: HashMap<String, StpPortState>,
 }
 
@@ -137,6 +146,10 @@ pub struct InterfaceState {
     pub stp: StpPorts,
     /// Kernel L3 sysctls of the link itself (#1536).
     pub l3: L3Settings,
+    /// Admin down (`shutdown`): the link is written down.
+    pub shutdown: bool,
+    /// Configured description (the kernel alias on a physical link).
+    pub description: Option<String>,
 }
 
 /// A `PortAggregate`'s desired state, mirroring `nos_proto::PortAggregate` —
@@ -144,6 +157,7 @@ pub struct InterfaceState {
 /// `addresses`/`routing_table` — all L3 config lives under
 /// `subinterfaces`), plus `mode`.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // each bool is an independent config flag
 pub struct PortAggregateState {
     pub name: String,
     pub mode: PortAggregateMode,
@@ -173,6 +187,10 @@ pub struct PortAggregateState {
     pub esi_auto: bool,
     /// The ESI `nos-lacpd` last pushed; always `None` unless `esi_auto`.
     pub derived_esi: Option<String>,
+    /// Admin down (`shutdown`): the link is written down.
+    pub shutdown: bool,
+    /// Configured description (the kernel alias on a physical link).
+    pub description: Option<String>,
 }
 
 /// What `Interfaces::adopt_pushed` found changed under a resync.
@@ -548,6 +566,7 @@ async fn ensure_broadcast_domains(
     for domain in &cfg.broadcast_domains {
         let mut state = BroadcastDomainState {
             name: domain.name.clone(),
+            description: domain.description.clone(),
             addresses: domain.addresses.clone(),
             routing_table: domain.routing_table.clone(),
             bridge_name: None,
@@ -594,6 +613,7 @@ pub async fn build_from_config(
 ) -> Interfaces {
     let stp_on = cfg.spanning_tree.mode != StpMode::Disabled;
     let port_stp = |port: &str| StpPorts {
+        shutdown: false,
         on: stp_on,
         err_disabled: previous.err_disabled.contains(port),
         states: previous
@@ -625,6 +645,8 @@ pub async fn build_from_config(
         let switching_profile_members =
             resolve_switching_profile_members(cfg, agg.switching_profile.as_deref());
         let subinterfaces = build_subinterfaces(driver, &agg.name, &agg.subinterfaces).await;
+        let agg_shutdown =
+            agg.shutdown || agg.subinterfaces.iter().any(|s| s.tag == 0 && s.shutdown);
         let mut state = PortAggregateState {
             name: agg.name.clone(),
             mode: agg.mode,
@@ -637,7 +659,12 @@ pub async fn build_from_config(
             link_local_address: None,
             bfd: agg.bfd.is_some(),
             s_vlan: agg.lacp_port_algorithm == LacpPortAlgorithm::SVlan,
-            stp: port_stp(&agg.name),
+            shutdown: agg_shutdown,
+            description: agg.description.clone(),
+            stp: StpPorts {
+                shutdown: agg_shutdown,
+                ..port_stp(&agg.name)
+            },
             esi_auto: agg.esi_auto,
             derived_esi: previous
                 .lacp_esi
@@ -681,6 +708,8 @@ pub async fn build_from_config(
             &previous.lacp_active_members,
             &previous.bfd_up_members,
         );
+        let link_shutdown =
+            iface.shutdown || iface.subinterfaces.iter().any(|s| s.tag == 0 && s.shutdown);
         let state = InterfaceState {
             name: iface.name.clone(),
             addresses: iface.addresses.clone(),
@@ -697,8 +726,13 @@ pub async fn build_from_config(
             port_aggregate_active,
             mtu: iface.mtu,
             subinterfaces,
-            stp: port_stp(&iface.name),
+            stp: StpPorts {
+                shutdown: link_shutdown,
+                ..port_stp(&iface.name)
+            },
             l3: iface.l3,
+            shutdown: link_shutdown,
+            description: iface.description.clone(),
         };
         trace!(
             interface = %state.name,
@@ -861,6 +895,8 @@ async fn build_subinterfaces(
             mtu: s.mtu,
             link_local_address: driver.link_local_address(&kernel_interface).await,
             l3: s.l3,
+            shutdown: s.shutdown,
+            description: s.description.clone(),
         });
     }
     subinterfaces
@@ -1111,6 +1147,8 @@ pub(crate) mod tests {
         };
         let mut iface = interface("eth0");
         iface.subinterfaces = vec![nos_proto::Subinterface {
+            description: None,
+            shutdown: false,
             l3: nos_proto::L3Settings::default(),
             ra_profile: None,
             mtu: None,
@@ -1137,6 +1175,8 @@ pub(crate) mod tests {
     async fn build_from_config_maps_tagged_subinterface_untouched() {
         let mut iface = interface("eth0");
         iface.subinterfaces = vec![nos_proto::Subinterface {
+            description: None,
+            shutdown: false,
             l3: nos_proto::L3Settings::default(),
             ra_profile: None,
             mtu: None,
@@ -1361,6 +1401,7 @@ pub(crate) mod tests {
         build_from_config(&config, &driver, &Interfaces::new()).await;
         let calls = driver.calls.lock().unwrap().clone();
         assert!(calls.contains(&Call::EnsureDomain(BroadcastDomainState {
+            description: None,
             name: "bd1".to_string(),
             addresses: vec![addr],
             routing_table: Some("rt1".to_string()),
@@ -1849,6 +1890,20 @@ pub(crate) mod tests {
         // The #317 default is rstp: an untouched config blocks new ports.
         let default = Config::default();
         assert_eq!(default.spanning_tree.mode, StpMode::Rstp);
+    }
+
+    #[tokio::test]
+    async fn shutdown_comes_from_config_on_every_build() {
+        let mut config = stp_config(StpMode::Rstp);
+        config.interfaces[0].shutdown = true;
+        config.interfaces[0].description = Some("uplink".into());
+        let i = build_from_config(&config, &NoopInterfaceDriver, &Interfaces::new()).await;
+        let st = i.get("eth0").unwrap();
+        assert!(st.shutdown && st.stp.shutdown && !st.stp.err_disabled);
+        assert_eq!(st.description.as_deref(), Some("uplink"));
+        config.interfaces[0].shutdown = false;
+        let i = build_from_config(&config, &NoopInterfaceDriver, &i).await;
+        assert!(!i.get("eth0").unwrap().shutdown);
     }
 
     #[tokio::test]

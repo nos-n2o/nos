@@ -232,6 +232,19 @@ pub struct Subinterface {
     #[garde(dive)]
     #[cli(topic = InterfaceL3, words = "l3")]
     pub l3: L3Settings,
+
+    /// Administratively down (#1734): the link is written down and stays
+    /// down across restarts and resyncs, like an err-disabled port.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = SubinterfaceShutdown, words = "shutdown")]
+    pub shutdown: bool,
+
+    /// Free-text description, 1 to 255 printable ASCII characters (#1734).
+    #[serde(default)]
+    #[garde(inner(custom(|d: &String, _ctx: &Config| crate::validators::description(d))))]
+    #[cli(topic = SubinterfaceDescription, words = "description")]
+    pub description: Option<String>,
 }
 
 fn valid_subinterface_tag(tag: u16) -> garde::Result {
@@ -557,6 +570,19 @@ pub struct Interface {
     #[garde(dive)]
     #[cli(topic = InterfaceL3, words = "l3")]
     pub l3: L3Settings,
+
+    /// Administratively down (#1734): the link is written down and stays
+    /// down across restarts and resyncs, like an err-disabled port.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = InterfaceShutdown, words = "shutdown")]
+    pub shutdown: bool,
+
+    /// Free-text description, 1 to 255 printable ASCII characters (#1734).
+    #[serde(default)]
+    #[garde(inner(custom(|d: &String, _ctx: &Config| crate::validators::description(d))))]
+    #[cli(topic = InterfaceDescription, words = "description")]
+    pub description: Option<String>,
 }
 
 pub(crate) fn valid_lacp_fallback_timeout(t: Option<u16>) -> garde::Result {
@@ -857,6 +883,8 @@ mod tests {
 
     fn interface(name: &str, addresses: &[&str], routing_table: Option<&str>) -> Interface {
         Interface {
+            description: None,
+            shutdown: false,
             ra_profile: None,
             acl_in: None,
             acl_out: None,
@@ -898,6 +926,8 @@ mod tests {
     fn physical_with_l3(name: &str, addresses: &[&str], routing_table: Option<&str>) -> Interface {
         let mut iface = interface(name, &[], None);
         iface.subinterfaces = vec![Subinterface {
+            description: None,
+            shutdown: false,
             ra_profile: None,
             mtu: None,
             acl_in: None,
@@ -922,6 +952,7 @@ mod tests {
 
     fn table(name: &str) -> RoutingTable {
         RoutingTable {
+            description: None,
             distance: crate::schema::RoutingTableDistance::default(),
             rest_api: None,
             ssh_server: None,
@@ -1105,6 +1136,8 @@ mod tests {
     fn duplicate_address_different_label_still_conflicts() {
         let mut iface = interface("eth0", &[], None);
         iface.subinterfaces = vec![Subinterface {
+            description: None,
+            shutdown: false,
             ra_profile: None,
             mtu: None,
             acl_in: None,
@@ -1135,6 +1168,8 @@ mod tests {
     fn loopback_with_subinterfaces_fails() {
         let mut iface = interface("loopback-rt1", &[], None);
         iface.subinterfaces = vec![Subinterface {
+            description: None,
+            shutdown: false,
             ra_profile: None,
             mtu: None,
             acl_in: None,
@@ -1172,6 +1207,8 @@ mod tests {
         let mut iface = interface("eth0", &[], None);
         iface.subinterfaces = vec![
             Subinterface {
+                description: None,
+                shutdown: false,
                 l3: crate::schema::L3Settings::default(),
                 ra_profile: None,
                 mtu: None,
@@ -1186,6 +1223,8 @@ mod tests {
                 ospf_profile: None,
             },
             Subinterface {
+                description: None,
+                shutdown: false,
                 l3: crate::schema::L3Settings::default(),
                 ra_profile: None,
                 mtu: None,
@@ -1208,6 +1247,8 @@ mod tests {
     fn subinterface_tag_4095_fails() {
         let mut iface = interface("eth0", &[], None);
         iface.subinterfaces = vec![Subinterface {
+            description: None,
+            shutdown: false,
             ra_profile: None,
             mtu: None,
             acl_in: None,
@@ -1230,6 +1271,8 @@ mod tests {
         let mut iface = interface("eth0", &[], None);
         iface.subinterfaces = vec![
             Subinterface {
+                description: None,
+                shutdown: false,
                 l3: crate::schema::L3Settings::default(),
                 ra_profile: None,
                 mtu: None,
@@ -1244,6 +1287,8 @@ mod tests {
                 ospf_profile: None,
             },
             Subinterface {
+                description: None,
+                shutdown: false,
                 l3: crate::schema::L3Settings::default(),
                 ra_profile: None,
                 mtu: None,
@@ -1282,6 +1327,7 @@ mod tests {
 
     fn domain(name: &str) -> crate::schema::BroadcastDomain {
         crate::schema::BroadcastDomain {
+            description: None,
             ospfv3_profiles: Vec::new(),
             vni: None,
             rd: None,
@@ -1466,6 +1512,8 @@ mod tests {
 
     fn aggregate(name: &str) -> crate::schema::PortAggregate {
         crate::schema::PortAggregate {
+            description: None,
+            shutdown: false,
             acl_in: None,
             acl_out: None,
             flowspec: false,

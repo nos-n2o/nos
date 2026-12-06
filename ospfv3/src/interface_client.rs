@@ -71,6 +71,8 @@ mod tests {
         let path = tmp.path().join("interface.sock");
         serve_once(&path, |_req| {
             Some(InterfaceEvent::Interface(InterfaceStatus {
+                description: None,
+                shutdown: false,
                 link_local_address: None,
                 name: "eth0".to_string(),
                 addresses: vec![InterfaceAddress {

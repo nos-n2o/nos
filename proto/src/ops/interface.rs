@@ -435,6 +435,8 @@ mod tests {
 
     fn interface(name: &str) -> Interface {
         Interface {
+            description: None,
+            shutdown: false,
             l3: crate::schema::L3Settings::default(),
             ra_profile: None,
             lldp_med_profile: None,
@@ -492,6 +494,8 @@ mod tests {
     fn ensure_is_noop_when_present() {
         let mut cfg = Config {
             interfaces: vec![Interface {
+                description: None,
+                shutdown: false,
                 l3: crate::schema::L3Settings::default(),
                 ra_profile: None,
                 lldp_med_profile: None,

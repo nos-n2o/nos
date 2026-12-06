@@ -761,6 +761,22 @@ InterfaceL3Urpf,
     SwitchingProfileMemberInnerVlan,
     /// `SwitchingProfileMember.isolated`
     SwitchingProfileMemberIsolated,
+    /// `Subinterface.shutdown`
+    SubinterfaceShutdown,
+    /// `Subinterface.description`
+    SubinterfaceDescription,
+    /// `Interface.shutdown`
+    InterfaceShutdown,
+    /// `Interface.description`
+    InterfaceDescription,
+    /// `PortAggregate.shutdown`
+    PortAggregateShutdown,
+    /// `PortAggregate.description`
+    PortAggregateDescription,
+    /// `BroadcastDomain.description`
+    BroadcastDomainDescription,
+    /// `RoutingTable.description`
+    RoutingTableDescription,
     /// `InnerVlan.ethernet_tag`
     SwitchingProfileMemberInnerVlanEthernetTag,
     /// `Interface.flowspec` (also `Subinterface`/`PortAggregate`)

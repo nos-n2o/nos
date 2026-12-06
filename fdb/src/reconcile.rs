@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use futures::StreamExt;
 use nos_proto::evpn_id::{parse_esi, parse_rd, parse_rt};
-use nos_proto::{BroadcastDomain, Config, DiffScope, Event, VlanTag};
+use nos_proto::{BroadcastDomain, Config, DiffScope, Event};
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
 

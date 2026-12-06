@@ -2447,6 +2447,18 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Set the spanning-tree port cost.",
             "1 to 200000000, for the ports using this membership. Unset: automatic.",
         ),
+        Topic::SubinterfaceShutdown | Topic::InterfaceShutdown | Topic::PortAggregateShutdown => (
+            "Administratively shut the link down.",
+            "The link is written down and stays down across restarts. An err-disabled port stays down too; removing `shutdown` brings the link up again.",
+        ),
+        Topic::SubinterfaceDescription
+        | Topic::InterfaceDescription
+        | Topic::PortAggregateDescription
+        | Topic::BroadcastDomainDescription
+        | Topic::RoutingTableDescription => (
+            "Set a description.",
+            "1 to 255 printable ASCII characters. On a physical interface, bond or bridge it is also the kernel interface alias.",
+        ),
         Topic::SwitchingProfileMemberIsolated => (
             "Make the member an isolated port.",
             "Isolated members of one bridge cannot exchange frames with each other, only with non-isolated ports (uplink, VXLAN port, SVI). Use a second profile with the same domain and `isolated` off for the uplink.",

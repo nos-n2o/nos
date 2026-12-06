@@ -1255,6 +1255,8 @@ mod tests {
         subs: &[(u16, &[&str], Option<&str>)],
     ) -> InterfaceStatus {
         InterfaceStatus {
+            description: None,
+            shutdown: false,
             name: name.into(),
             addresses: addrs(flat.0),
             routing_table: flat.1.map(String::from),
@@ -1264,6 +1266,8 @@ mod tests {
             subinterfaces: subs
                 .iter()
                 .map(|(tag, a, rt)| nos_proto::SubinterfaceStatus {
+                    description: None,
+                    shutdown: false,
                     mtu: 1500,
                     tag: *tag,
                     addresses: addrs(a),
@@ -1311,6 +1315,8 @@ mod tests {
             domain("bd-other", &["203.0.113.81/28"], Some("rt2")),
         ];
         let aggregates = vec![nos_proto::PortAggregateStatus {
+            description: None,
+            shutdown: false,
             name: "bond1".into(),
             mode: nos_proto::PortAggregateMode::Xor,
             switching_profile: None,
@@ -1393,6 +1399,8 @@ mod tests {
         );
         bond.subinterfaces[0].link = Some(down());
         let aggregates = vec![nos_proto::PortAggregateStatus {
+            description: None,
+            shutdown: false,
             name: "bond1".into(),
             mode: nos_proto::PortAggregateMode::Xor,
             switching_profile: None,
@@ -1484,6 +1492,7 @@ mod tests {
     #[test]
     fn no_redistribute_rule_publishes_bgp_instance_with_empty_routes() {
         let table = RoutingTable {
+            description: None,
             distance: nos_proto::RoutingTableDistance::default(),
             rest_api: None,
             ssh_server: None,
@@ -1509,6 +1518,7 @@ mod tests {
     #[test]
     fn active_rule_redistributes_static_ipv4_routes() {
         let table = RoutingTable {
+            description: None,
             distance: nos_proto::RoutingTableDistance::default(),
             rest_api: None,
             ssh_server: None,
@@ -1547,6 +1557,7 @@ mod tests {
     #[test]
     fn active_rule_skips_bgp_sourced_routes() {
         let table = RoutingTable {
+            description: None,
             distance: nos_proto::RoutingTableDistance::default(),
             rest_api: None,
             ssh_server: None,
@@ -1593,6 +1604,7 @@ mod tests {
     #[test]
     fn active_rule_redistributes_static_ipv6_routes_too() {
         let table = RoutingTable {
+            description: None,
             distance: nos_proto::RoutingTableDistance::default(),
             rest_api: None,
             ssh_server: None,
@@ -1681,6 +1693,7 @@ mod tests {
     #[test]
     fn ospf_no_redistribute_rule_publishes_ospf_instance_with_empty_routes() {
         let table = RoutingTable {
+            description: None,
             distance: nos_proto::RoutingTableDistance::default(),
             rest_api: None,
             ssh_server: None,
@@ -1707,6 +1720,7 @@ mod tests {
     #[test]
     fn ospf_active_rule_redistributes_static_ipv4_routes() {
         let table = RoutingTable {
+            description: None,
             distance: nos_proto::RoutingTableDistance::default(),
             rest_api: None,
             ssh_server: None,
@@ -1751,6 +1765,7 @@ mod tests {
             metric_type: None,
         };
         let table = RoutingTable {
+            description: None,
             distance: nos_proto::RoutingTableDistance::default(),
             rest_api: None,
             ssh_server: None,
@@ -1791,6 +1806,7 @@ mod tests {
     #[test]
     fn ospf_active_rule_skips_bgp_sourced_routes() {
         let table = RoutingTable {
+            description: None,
             distance: nos_proto::RoutingTableDistance::default(),
             rest_api: None,
             ssh_server: None,
@@ -2044,6 +2060,7 @@ mod tests {
     #[test]
     fn ospfv3_rule_redistributes_static_ipv6_routes_only() {
         let table = RoutingTable {
+            description: None,
             distance: nos_proto::RoutingTableDistance::default(),
             rest_api: None,
             ssh_server: None,
@@ -2086,6 +2103,7 @@ mod tests {
     #[test]
     fn ospf_rule_does_not_redistribute_when_target_is_bgp() {
         let table = RoutingTable {
+            description: None,
             distance: nos_proto::RoutingTableDistance::default(),
             rest_api: None,
             ssh_server: None,

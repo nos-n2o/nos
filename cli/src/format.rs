@@ -3872,6 +3872,8 @@ mod tests {
 
     fn sub_status(tag: u16, addresses: Vec<InterfaceAddress>) -> SubinterfaceStatus {
         SubinterfaceStatus {
+            description: None,
+            shutdown: false,
             mtu: 1500,
             tag,
             addresses,
@@ -3893,6 +3895,8 @@ mod tests {
 
     fn iface(name: &str) -> InterfaceStatus {
         InterfaceStatus {
+            description: None,
+            shutdown: false,
             name: name.to_string(),
             addresses: vec![addr("10.9.0.1/32", None)],
             routing_table: None,
@@ -3912,6 +3916,8 @@ mod tests {
 
     fn agg() -> PortAggregateStatus {
         PortAggregateStatus {
+            description: None,
+            shutdown: false,
             name: "bond1".to_string(),
             mode: nos_proto::PortAggregateMode::Xor,
             switching_profile: None,
@@ -4755,6 +4761,8 @@ mod tests {
     #[test]
     fn names_in_bgp_and_interface_output_are_escaped() {
         let status = InterfaceStatus {
+            description: None,
+            shutdown: false,
             link_local_address: None,
             name: EVIL.to_string(),
             addresses: Vec::new(),

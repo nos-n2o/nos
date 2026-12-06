@@ -38,6 +38,8 @@ fn status(
     tags: &[(u16, Vec<InterfaceAddress>)],
 ) -> InterfaceStatus {
     InterfaceStatus {
+        description: None,
+        shutdown: false,
         name: name.into(),
         addresses: flat,
         routing_table: None,
@@ -47,6 +49,8 @@ fn status(
         subinterfaces: tags
             .iter()
             .map(|(tag, addresses)| SubinterfaceStatus {
+                description: None,
+                shutdown: false,
                 mtu: 1500,
                 tag: *tag,
                 addresses: addresses.clone(),

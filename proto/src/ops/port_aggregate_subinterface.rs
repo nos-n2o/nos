@@ -286,6 +286,8 @@ fn ensure_subinterface_mut<'a>(
     let agg = find_aggregate_mut(config, port_aggregate)?;
     if !agg.subinterfaces.iter().any(|s| s.tag == tag) {
         agg.subinterfaces.push(Subinterface {
+            description: None,
+            shutdown: false,
             l3: crate::schema::L3Settings::default(),
             ra_profile: None,
             mtu: None,
@@ -310,6 +312,8 @@ mod tests {
 
     fn aggregate(name: &str, subinterfaces: Vec<Subinterface>) -> PortAggregate {
         PortAggregate {
+            description: None,
+            shutdown: false,
             acl_in: None,
             acl_out: None,
             flowspec: false,
@@ -479,6 +483,8 @@ mod tests {
     #[test]
     fn set_and_clear_touch_only_the_tagged_subinterface() {
         let sub = |tag| Subinterface {
+            description: None,
+            shutdown: false,
             l3: crate::schema::L3Settings::default(),
             ra_profile: None,
             mtu: None,
@@ -556,6 +562,8 @@ mod tests {
             port_aggregates: vec![aggregate(
                 "bond1",
                 vec![Subinterface {
+                    description: None,
+                    shutdown: false,
                     l3: crate::schema::L3Settings::default(),
                     ra_profile: None,
                     mtu: None,

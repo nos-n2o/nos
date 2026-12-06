@@ -66,6 +66,14 @@ pub struct InterfaceStatus {
     /// Observed link state; `None` = not observed (noop driver). Appended last.
     #[view(nested)]
     pub link: Option<LinkOper>,
+    /// Configured `shutdown` (admin down); `link.admin_up` stays the observed value.
+    #[serde(default)]
+    #[view()]
+    pub shutdown: bool,
+    /// Configured description.
+    #[serde(default)]
+    #[view()]
+    pub description: Option<String>,
 }
 
 /// The wire twin of `schema::Subinterface` — one VLAN-scoped L3 attachment
@@ -96,6 +104,14 @@ pub struct SubinterfaceStatus {
     /// observed (noop driver). Appended last.
     #[view(nested)]
     pub link: Option<LinkOper>,
+    /// Configured `shutdown` (admin down); `link.admin_up` stays the observed value.
+    #[serde(default)]
+    #[view(brief)]
+    pub shutdown: bool,
+    /// Configured description.
+    #[serde(default)]
+    #[view(brief)]
+    pub description: Option<String>,
 }
 
 /// Observed admin/oper state of one kernel device, with the age of its last
@@ -238,6 +254,12 @@ pub struct PortAggregateStatus {
     /// Appended last.
     #[serde(default)]
     pub derived_esi: Option<String>,
+    /// Configured `shutdown` (admin down); `link.admin_up` stays the observed value.
+    #[serde(default)]
+    pub shutdown: bool,
+    /// Configured description.
+    #[serde(default)]
+    pub description: Option<String>,
 }
 
 /// One member link's installed conversation steering and its tc counters.
@@ -605,6 +627,8 @@ mod tests {
     #[test]
     fn interface_status_wire_ends_with_speed_then_link() {
         let st = |speed_mbps, link| InterfaceStatus {
+            description: None,
+            shutdown: false,
             name: "e".into(),
             addresses: vec![],
             routing_table: None,
@@ -646,6 +670,8 @@ mod tests {
     #[test]
     fn sub_and_aggregate_wire_end_with_link() {
         let sub = SubinterfaceStatus {
+            description: None,
+            shutdown: false,
             tag: 10,
             addresses: vec![],
             routing_table: None,
@@ -655,6 +681,8 @@ mod tests {
         };
         assert_eq!(postcard::to_allocvec(&sub).unwrap().last(), Some(&0));
         let agg = PortAggregateStatus {
+            description: None,
+            shutdown: false,
             name: "a".into(),
             mode: crate::schema::PortAggregateMode::Xor,
             switching_profile: None,
@@ -697,6 +725,8 @@ mod tests {
             }),
         };
         let st = InterfaceStatus {
+            description: None,
+            shutdown: false,
             name: "e".into(),
             addresses: vec![],
             routing_table: None,
@@ -704,6 +734,8 @@ mod tests {
             port_aggregate: None,
             mtu: 1500,
             subinterfaces: vec![SubinterfaceStatus {
+                description: None,
+                shutdown: false,
                 tag: 1,
                 addresses: vec![],
                 routing_table: None,

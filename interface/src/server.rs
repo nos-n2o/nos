@@ -400,6 +400,8 @@ fn sub_status(s: crate::state::SubinterfaceState, parent_mtu: u32) -> Subinterfa
         mtu: s.mtu.unwrap_or(parent_mtu),
         link_local_address: s.link_local_address,
         link: None,
+        shutdown: s.shutdown,
+        description: s.description,
     }
 }
 
@@ -468,6 +470,8 @@ fn to_status(iface: InterfaceState) -> InterfaceStatus {
         err_disabled: iface.stp.err_disabled,
         speed_mbps: None,
         link: None,
+        shutdown: iface.shutdown,
+        description: iface.description,
     }
 }
 
@@ -523,6 +527,8 @@ fn to_port_aggregate_status(agg: PortAggregateState) -> PortAggregateStatus {
         speed_mbps: None,
         link: None,
         derived_esi: agg.derived_esi,
+        shutdown: agg.shutdown,
+        description: agg.description,
     }
 }
 
@@ -534,6 +540,8 @@ mod mtu_tests {
     #[test]
     fn sub_status_mtu_is_override_else_parent() {
         let sub = |mtu| SubinterfaceState {
+            description: None,
+            shutdown: false,
             l3: nos_proto::L3Settings::default(),
             tag: 100,
             addresses: Vec::new(),

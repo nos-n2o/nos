@@ -6,6 +6,8 @@ use tokio_util::codec::{FramedRead, FramedWrite};
 
 fn sample_status() -> InterfaceStatus {
     InterfaceStatus {
+        description: None,
+        shutdown: false,
         link_local_address: None,
         name: "eth0".to_string(),
         addresses: vec![InterfaceAddress {

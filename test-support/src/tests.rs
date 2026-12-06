@@ -62,6 +62,8 @@ fn link(name: &str, up: bool) -> LinkState {
 
 fn iface(name: &str) -> InterfaceStatus {
     InterfaceStatus {
+        description: None,
+        shutdown: false,
         name: name.into(),
         addresses: vec![],
         routing_table: None,
@@ -292,6 +294,8 @@ async fn interfaced_lookups_links_and_pushed() {
     i.set_port_aggregate(
         "bond",
         PortAggregateStatus {
+            description: None,
+            shutdown: false,
             name: "bond".into(),
             mode: PortAggregateMode::Xor,
             switching_profile: None,

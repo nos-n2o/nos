@@ -297,8 +297,28 @@ pub fn device_name(value: &str) -> garde::Result {
     Ok(())
 }
 
+/// An interface, domain or table description: 1 to 255 printable ASCII
+/// characters (it is copied to the kernel `ifalias`).
+pub fn description(value: &str) -> garde::Result {
+    if value.is_empty() || value.len() > 255 || !value.bytes().all(|b| (0x20..0x7f).contains(&b)) {
+        return Err(garde::Error::new(
+            "description must be 1 to 255 printable ASCII characters",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn description_rules() {
+        assert!(super::description("uplink to core-1").is_ok());
+        assert!(super::description("").is_err());
+        assert!(super::description(&"x".repeat(256)).is_err());
+        assert!(super::description("tab\there").is_err());
+        assert!(super::description("caf\u{e9}").is_err());
+    }
+
     use super::*;
 
     #[test]
