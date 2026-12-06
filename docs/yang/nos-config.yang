@@ -644,6 +644,10 @@ module nos-config {
       type string;
       description "Associate an OSPF instance with a routing table.";
     }
+    leaf isis_instance {
+      type string;
+      description "Bind an IS-IS instance to this table.";
+    }
     leaf-list ospfv3_instances {
       type string;
       description "Associate OSPFv3 instances with a routing table.";
@@ -665,6 +669,7 @@ module nos-config {
           enum "Bgp";
           enum "Ospf";
           enum "Ospfv3";
+          enum "Isis";
         }
       }
       leaf policy {
@@ -813,6 +818,10 @@ module nos-config {
         description "Set the administrative distance of this route source.";
       }
       leaf vpn {
+        type uint8;
+        description "Set the administrative distance of this route source.";
+      }
+      leaf isis {
         type uint8;
         description "Set the administrative distance of this route source.";
       }
@@ -1352,6 +1361,101 @@ module nos-config {
       description "Choose the RFC 5838 address family this OSPFv3 instance routes.";
     }
   }
+  list isis_instances {
+    key "name";
+    description "Create or delete an IS-IS instance.";
+    leaf name {
+      type string;
+    }
+    leaf net {
+      type string;
+      description "Set the Network Entity Title.";
+    }
+    leaf is_type {
+      type enumeration {
+        enum "Level1";
+        enum "Level2";
+        enum "Level1And2";
+      }
+      description "Set the levels this router takes part in.";
+    }
+    leaf hostname {
+      type string;
+      description "Set the dynamic hostname.";
+    }
+    leaf metric_style {
+      type enumeration {
+        enum "Wide";
+      }
+      description "Set the metric format.";
+    }
+    leaf overload {
+      type boolean;
+      description "Set the overload bit.";
+    }
+    leaf leak_level_2_into_level_1 {
+      type boolean;
+      description "Leak level-2 routes into level 1.";
+    }
+  }
+  list isis_profiles {
+    key "name";
+    description "Create or delete an IS-IS circuit profile.";
+    leaf name {
+      type string;
+    }
+    leaf circuit_type {
+      type enumeration {
+        enum "Level1";
+        enum "Level2";
+        enum "Level1And2";
+      }
+      description "Set the levels of the circuit.";
+    }
+    leaf network_type {
+      type enumeration {
+        enum "Broadcast";
+        enum "PointToPoint";
+      }
+      description "Set the link type.";
+    }
+    leaf metric_level_1 {
+      type uint32;
+      description "Set the link metric of a level.";
+    }
+    leaf metric_level_2 {
+      type uint32;
+      description "Set the link metric of a level.";
+    }
+    leaf hello_interval_level_1 {
+      type uint16;
+      description "Set the hello interval of a level.";
+    }
+    leaf hello_interval_level_2 {
+      type uint16;
+      description "Set the hello interval of a level.";
+    }
+    leaf hello_multiplier {
+      type uint8;
+      description "Set the hello multiplier.";
+    }
+    leaf priority_level_1 {
+      type uint8;
+      description "Set the DIS priority of a level.";
+    }
+    leaf priority_level_2 {
+      type uint8;
+      description "Set the DIS priority of a level.";
+    }
+    leaf passive {
+      type boolean;
+      description "Make the circuit passive.";
+    }
+    leaf padding {
+      type boolean;
+      description "Pad hellos to the MTU.";
+    }
+  }
   list static_routing_instances {
     key "name";
     description "Create a static routing instance in the transaction if it doesn't already exist.";
@@ -1429,6 +1533,10 @@ module nos-config {
     leaf ospf_profile {
       type string;
       description "Associate an OSPF profile with an interface, subinterface, or broadcast domain.";
+    }
+    leaf isis_profile {
+      type string;
+      description "Attach an IS-IS profile.";
     }
     leaf-list ospfv3_profiles {
       type string;
@@ -1533,6 +1641,10 @@ module nos-config {
       leaf ospf_profile {
         type string;
         description "Associate an OSPF profile with an interface, subinterface, or broadcast domain.";
+      }
+      leaf isis_profile {
+        type string;
+        description "Attach an IS-IS profile.";
       }
       leaf-list ospfv3_profiles {
         type string;
@@ -2171,6 +2283,10 @@ module nos-config {
       leaf ospf_profile {
         type string;
         description "Associate an OSPF profile with an interface, subinterface, or broadcast domain.";
+      }
+      leaf isis_profile {
+        type string;
+        description "Attach an IS-IS profile.";
       }
       leaf-list ospfv3_profiles {
         type string;

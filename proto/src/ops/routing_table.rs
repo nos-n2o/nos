@@ -77,6 +77,18 @@ pub enum RoutingTableOp {
         /// Name of the routing table this op targets.
         name: String,
     },
+    /// Sets the IS-IS instance of the routing table.
+    SetIsisInstance {
+        /// Name of the routing table this op targets.
+        name: String,
+        /// Name of the IS-IS instance to bind.
+        isis_instance: String,
+    },
+    /// Clears the IS-IS instance of the routing table.
+    ClearIsisInstance {
+        /// Name of the routing table this op targets.
+        name: String,
+    },
     /// Idempotently makes the table claim one more `OSPFv3` instance.
     AddOspfv3Instance {
         /// Name of the routing table this op targets.
@@ -222,6 +234,21 @@ impl RoutingTableOp {
                 find_table_mut(config, name)?.ospf_instance = None;
                 Ok(())
             }
+            RoutingTableOp::SetIsisInstance {
+                name,
+                isis_instance,
+            } => {
+                find_table_mut(config, name)?.isis_instance = Some(isis_instance.clone());
+                Ok(())
+            }
+            RoutingTableOp::ClearIsisInstance { name } => {
+                let table = find_table_mut(config, name)?;
+                table.isis_instance = None;
+                table
+                    .redistribute
+                    .retain(|r| r.to != RedistributeTarget::Isis);
+                Ok(())
+            }
             RoutingTableOp::AddOspfv3Instance {
                 name,
                 ospfv3_instance,
@@ -328,6 +355,7 @@ mod tests {
             name: name.to_string(),
             bgp_instance: None,
             ospf_instance: None,
+            isis_instance: None,
             static_routing_instance: None,
             redistribute: Vec::new(),
         }
@@ -360,6 +388,7 @@ mod tests {
                 name: "rt1".to_string(),
                 bgp_instance: Some("r1".to_string()),
                 ospf_instance: None,
+                isis_instance: None,
                 static_routing_instance: None,
                 redistribute: Vec::new(),
             }],

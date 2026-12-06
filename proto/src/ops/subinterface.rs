@@ -73,6 +73,22 @@ pub enum SubinterfaceOp {
         /// Name of the OSPF profile to attach.
         ospf_profile: String,
     },
+    /// Sets the IS-IS profile of the subinterface (creating it if missing).
+    SetIsisProfile {
+        /// Name of the parent interface.
+        interface: String,
+        /// 802.1Q VLAN tag identifying the subinterface on its parent.
+        tag: u16,
+        /// Name of the IS-IS profile to attach.
+        isis_profile: String,
+    },
+    /// Clears the IS-IS profile of the subinterface.
+    ClearIsisProfile {
+        /// Name of the parent interface.
+        interface: String,
+        /// 802.1Q VLAN tag identifying the subinterface on its parent.
+        tag: u16,
+    },
     /// Clears the OSPF profile of the subinterface so it reverts to the default.
     ClearOspfProfile {
         /// Name of the parent interface.
@@ -223,6 +239,19 @@ impl SubinterfaceOp {
                 find_subinterface_mut(config, interface, *tag)?.ospf_profile = None;
                 Ok(())
             }
+            SubinterfaceOp::SetIsisProfile {
+                interface,
+                tag,
+                isis_profile,
+            } => {
+                ensure_subinterface_mut(config, interface, *tag)?.isis_profile =
+                    Some(isis_profile.clone());
+                Ok(())
+            }
+            SubinterfaceOp::ClearIsisProfile { interface, tag } => {
+                find_subinterface_mut(config, interface, *tag)?.isis_profile = None;
+                Ok(())
+            }
             SubinterfaceOp::AddOspfv3Profile {
                 interface,
                 tag,
@@ -338,6 +367,7 @@ pub(super) fn ensure_subinterface_mut<'a>(
             addresses: Vec::new(),
             routing_table: None,
             ospf_profile: None,
+            isis_profile: None,
             ospfv3_profiles: Vec::new(),
             switching_profile: None,
             port_aggregate: None,
@@ -370,6 +400,7 @@ pub(super) fn ensure_subinterface_mut<'a>(
             addresses: Vec::new(),
             routing_table: None,
             ospf_profile: None,
+            isis_profile: None,
             ospfv3_profiles: Vec::new(),
             bfd_unsolicited: None,
         });
@@ -403,6 +434,7 @@ mod tests {
             addresses: Vec::new(),
             routing_table: None,
             ospf_profile: None,
+            isis_profile: None,
             ospfv3_profiles: Vec::new(),
             switching_profile: None,
             port_aggregate: None,
@@ -478,6 +510,7 @@ mod tests {
                     }],
                     routing_table: None,
                     ospf_profile: None,
+                    isis_profile: None,
                     ospfv3_profiles: Vec::new(),
                     bfd_unsolicited: None,
                 }],
@@ -723,6 +756,7 @@ mod tests {
                         addresses: Vec::new(),
                         routing_table: None,
                         ospf_profile: None,
+                        isis_profile: None,
                         ospfv3_profiles: Vec::new(),
                         bfd_unsolicited: None,
                     },
@@ -739,6 +773,7 @@ mod tests {
                         addresses: Vec::new(),
                         routing_table: None,
                         ospf_profile: None,
+                        isis_profile: None,
                         ospfv3_profiles: Vec::new(),
                         bfd_unsolicited: None,
                     },

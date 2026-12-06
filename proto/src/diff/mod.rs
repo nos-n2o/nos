@@ -130,6 +130,10 @@ pub struct ConfigDiff {
     pub ra_profiles: Vec<SectionDiff>,
     /// Mirror session changes.
     pub mirror_sessions: Vec<SectionDiff>,
+    /// IS-IS instance changes.
+    pub isis_instances: Vec<SectionDiff>,
+    /// IS-IS profile changes.
+    pub isis_profiles: Vec<SectionDiff>,
 }
 
 impl ConfigDiff {
@@ -164,6 +168,8 @@ impl ConfigDiff {
             && self.admin.is_empty()
             && self.ra_profiles.is_empty()
             && self.mirror_sessions.is_empty()
+            && self.isis_instances.is_empty()
+            && self.isis_profiles.is_empty()
     }
 
     /// A copy of this diff keeping only the sections/fields covered by
@@ -317,6 +323,16 @@ impl ConfigDiff {
             } else {
                 Vec::new()
             },
+            isis_instances: if scopes.contains(&DiffScope::IsisInstances) {
+                self.isis_instances.clone()
+            } else {
+                Vec::new()
+            },
+            isis_profiles: if scopes.contains(&DiffScope::IsisProfiles) {
+                self.isis_profiles.clone()
+            } else {
+                Vec::new()
+            },
         }
     }
 }
@@ -385,6 +401,10 @@ pub enum DiffScope {
     RaProfiles,
     /// Mirror sessions.
     MirrorSessions,
+    /// IS-IS instances.
+    IsisInstances,
+    /// IS-IS profiles.
+    IsisProfiles,
 }
 
 /// The `FieldDiff` label `nos-watchdogd` keys on to decide whether a routing
@@ -475,7 +495,7 @@ mod tests {
             subsections: Vec::new(),
         };
         assert!(ConfigDiff::default().is_empty());
-        let setters: [Set; 29] = [
+        let setters: [Set; 31] = [
             |d, f, _| d.hostname = Some(f),
             |d, _, s| d.bgp_instances.push(s),
             |d, _, s| d.routing_tables.push(s),
@@ -505,6 +525,8 @@ mod tests {
             |d, f, _| d.admin.push(f),
             |d, _, s| d.ra_profiles.push(s),
             |d, _, s| d.mirror_sessions.push(s),
+            |d, _, s| d.isis_instances.push(s),
+            |d, _, s| d.isis_profiles.push(s),
         ];
         for (i, set) in setters.iter().enumerate() {
             let mut d = ConfigDiff::default();

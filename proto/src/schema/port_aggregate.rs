@@ -931,6 +931,7 @@ mod tests {
             }],
             routing_table: Some("rt1".to_string()),
             ospf_profile: None,
+            isis_profile: None,
             ospfv3_profiles: Vec::new(),
             bfd_unsolicited: None,
         }];
@@ -946,6 +947,7 @@ mod tests {
             name: "rt1".to_string(),
             bgp_instance: None,
             ospf_instance: None,
+            isis_instance: None,
             static_routing_instance: None,
             redistribute: Vec::new(),
         }];
@@ -973,6 +975,7 @@ mod tests {
                 }],
                 routing_table: None,
                 ospf_profile: None,
+                isis_profile: None,
                 ospfv3_profiles: Vec::new(),
                 bfd_unsolicited: None,
             }];
