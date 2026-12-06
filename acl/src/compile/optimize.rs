@@ -52,7 +52,7 @@ pub(super) fn pack(acl: &Acl) -> Packed {
             kept.push(j);
         }
     }
-    // A `log` rule is observable, so it stays even when it equals the default.
+    // A `log` or `mirror` rule is observable, so it stays even when it equals the default.
     let deny = acl.default_action == AclAction::Deny;
     let nd = if deny {
         rule::implicit_nd()
@@ -70,6 +70,7 @@ pub(super) fn pack(acl: &Acl) -> Packed {
             r.action == AclAction::Deny && all[last].iter().any(|f| f.protocol == Protocol::All);
         if r.action != acl.default_action
             || r.log
+            || r.mirror.is_some()
             || non_ip_deny
             || (deny && overlaps(&all[last], &nd))
         {
@@ -255,6 +256,20 @@ mod tests {
         let p = pack(&a);
         assert_eq!(p.trailing.len(), 0);
         assert_eq!(rules_at(&p), [vec![0, 1], vec![2]]);
+    }
+
+    #[test]
+    fn a_mirror_rule_is_never_trailing() {
+        let a = acl(
+            Permit,
+            vec![
+                r("deny", Deny, dst("10.1.0.0/24")),
+                r("copy", Permit, |r| r.mirror = Some("s1".into())),
+            ],
+        );
+        let p = pack(&a);
+        assert_eq!(p.trailing.len(), 0);
+        assert_eq!(rules_at(&p), [vec![0], vec![1]]);
     }
 
     #[test]
