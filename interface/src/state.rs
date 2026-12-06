@@ -2086,6 +2086,58 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn mac_limit_targets_are_the_limited_ports_per_membership() {
+        let mut config = stp_config(StpMode::Rstp);
+        config.switching_profiles = vec![nos_proto::SwitchingProfile {
+            name: "sp".into(),
+            members: vec![
+                nos_proto::SwitchingProfileMember {
+                    broadcast_domain: "a".into(),
+                    tag: VlanTag::Untagged,
+                    ..Default::default()
+                },
+                nos_proto::SwitchingProfileMember {
+                    broadcast_domain: "b".into(),
+                    tag: VlanTag::Dot1ad(7),
+                    ..Default::default()
+                },
+            ],
+            mac_limit: Some(8),
+            mac_limit_action: MacLimitAction::Drop,
+            ..Default::default()
+        }];
+        config.interfaces[0].switching_profile = Some("sp".into());
+        config.broadcast_domains = ["a", "b"]
+            .map(|n| nos_proto::BroadcastDomain {
+                name: n.into(),
+                ..Default::default()
+            })
+            .to_vec();
+        let built = build_from_config(&config, &NoopInterfaceDriver, &Interfaces::new()).await;
+        let targets = built.mac_limit_targets();
+        // One limit per bridge-port membership (a trunk of two tags has two).
+        let mut want: Vec<_> = targets
+            .iter()
+            .map(|t| (t.domain.clone(), t.port.tag, t.limit, t.action))
+            .collect();
+        want.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            want,
+            [
+                ("a".to_string(), VlanTag::Untagged, 8, MacLimitAction::Drop),
+                ("b".to_string(), VlanTag::Dot1ad(7), 8, MacLimitAction::Drop),
+            ]
+        );
+        assert!(targets
+            .iter()
+            .all(|t| !t.port.aggregate && !t.bridge.is_empty()));
+        // No limit, no target.
+        config.switching_profiles[0].mac_limit = None;
+        let built = build_from_config(&config, &NoopInterfaceDriver, &Interfaces::new()).await;
+        assert!(built.mac_limit_targets().is_empty());
+    }
+
+    #[tokio::test]
     async fn shutdown_comes_from_config_on_every_build() {
         let mut config = stp_config(StpMode::Rstp);
         config.interfaces[0].shutdown = true;
