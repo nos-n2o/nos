@@ -90,6 +90,24 @@ Every command row of the `nos` shell, with the help text of its `?` menu. The `e
 | `show lacp <name> detail` | any | Show one LACP port aggregate and its member ports in full. |
 | `show lacp <name> counters` | any | Show one LACP port aggregate's member port frame counters. |
 | `show interface` | any | Show every interface's link state and reconciled status. |
+| `show arp` | any | Show the kernel ARP table. |
+| `show arp interface <name>` | any | Show the kernel ARP table of one interface. |
+| `show arp routing-table <table>` | any | Show the kernel ARP table of one routing table. |
+| `clear arp` | any | Delete the dynamic entries of the kernel ARP table. |
+| `clear arp interface <name>` | any | Delete the dynamic entries of one interface. |
+| `clear arp address <address>` | any | Delete one dynamic entry by address. |
+| `show ipv6 neighbors` | any | Show the kernel IPv6 neighbour (ND) table. |
+| `show ipv6 neighbors interface <name>` | any | Show the kernel IPv6 neighbour (ND) table of one interface. |
+| `show ipv6 neighbors routing-table <table>` | any | Show the kernel IPv6 neighbour (ND) table of one routing table. |
+| `clear ipv6 neighbors` | any | Delete the dynamic entries of the kernel IPv6 neighbour (ND) table. |
+| `clear ipv6 neighbors interface <name>` | any | Delete the dynamic entries of one interface. |
+| `clear ipv6 neighbors address <address>` | any | Delete one dynamic entry by address. |
+| `clear fdb <domain>` | any | Delete a broadcast domain's dynamic MAC entries. |
+| `clear fdb <domain> mac <mac>` | any | Delete one dynamic MAC entry of a broadcast domain. |
+| `clear fdb <domain> interface <name>` | any | Delete the dynamic MAC entries behind one port. |
+| `show udld` | any | Show every UDLD-enabled interface. |
+| `clear udld <name>` | any | Release an interface UDLD holds down and restart detection. |
+| `clear lldp unidirectional <name>` | any | Alias of `clear udld <interface>`. |
 | `show multicast-snooping` | any | Show the multicast groups of every broadcast domain with snooping on. |
 | `show multicast-snooping <domain>` | any | Show the multicast groups learned by one broadcast domain's bridge. |
 | `show interface brief` | any | Show a one-line-per-interface table: state, speed, MTU, VRF, addresses. |
