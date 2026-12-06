@@ -2967,4 +2967,44 @@ mod tests {
         rib.set_distances(dist(|d| d.r#static = Some(255)));
         assert_eq!(cost(&rib), 7);
     }
+
+    // ------------------------------------------------ IS-IS owners (#1966)
+
+    #[test]
+    fn isis_and_ospf_owners_keep_separate_candidates_and_isis_is_115() {
+        let mut rib = Rib::new();
+        let isis = IgpOwner::isis("i");
+        let p: IpNet = "10.9.0.0/24".parse().unwrap();
+        rib.replace_igp(&isis, [(entry("10.9.0.0/24", "10.0.0.5", RouteSource::Isis), 30)]);
+        rib.replace_igp(
+            &owner(false, "o"),
+            [(entry("10.9.0.0/24", "10.0.0.6", RouteSource::Ospf), 5)],
+        );
+        // OSPF (110) beats IS-IS (115) whatever the metric; both stay candidates.
+        assert_eq!(rib.best_route(&p).unwrap().source, RouteSource::Ospf);
+        assert_eq!(rib.metric(&p, RouteSource::Isis), Some(30));
+        assert_eq!(rib.metric(&p, RouteSource::Ospf), Some(5));
+        rib.set_distances(dist(|d| d.ospf_intra = Some(200)));
+        assert_eq!(rib.best_route(&p).unwrap().source, RouteSource::Isis);
+        rib.set_distances(dist(|d| d.isis = Some(250)));
+        assert_eq!(rib.best_route(&p).unwrap().source, RouteSource::Ospf);
+    }
+
+    #[test]
+    fn isis_owner_lifecycle_and_igp_cost() {
+        let mut rib = Rib::new();
+        let isis = IgpOwner::isis("i");
+        let p: IpNet = "10.9.0.0/24".parse().unwrap();
+        let hop = entry("10.9.0.0/24", "10.0.0.5", RouteSource::Isis);
+        assert!(matches!(
+            rib.upsert_igp_and_diff(&isis, hop, 12),
+            BestPathChange::Installed(_)
+        ));
+        assert_eq!(rib.igp_costs().into_iter().find(|(n, _)| *n == p).unwrap().1, 12);
+        assert_eq!(rib.remove_igp_and_diff(&isis, &p), BestPathChange::Removed);
+        rib.replace_igp(&isis, [(entry("10.9.0.0/24", "10.0.0.5", RouteSource::Isis), 3)]);
+        let gone = rib.retain_igp_owners(&HashSet::new());
+        assert_eq!(gone, vec![isis]);
+        assert_eq!(rib.count_source(RouteSource::Isis), 0);
+    }
 }

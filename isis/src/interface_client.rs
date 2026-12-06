@@ -19,7 +19,8 @@ pub struct AttachInfo {
     /// The kernel's IPv6 link-local address (TLV 232), if observed.
     pub ipv6_link_local: Option<Ipv6Addr>,
     /// The connected prefixes to advertise (TLV 135, 236): every address
-    /// but a loopback or IPv6 link-local one, host bits cleared.
+    /// but a loopback or IPv6 link-local one, host bits kept (they are the
+    /// interface addresses of TLV 132 and 232; the prefix is the truncation).
     pub prefixes: Vec<IpNet>,
 }
 
@@ -30,7 +31,7 @@ fn advertised(addresses: &[nos_proto::InterfaceAddress]) -> Vec<IpNet> {
             IpAddr::V4(x) => !x.is_loopback(),
             IpAddr::V6(x) => !x.is_loopback() && !x.is_unicast_link_local(),
         })
-        .map(|a| a.address.trunc())
+        .map(|a| a.address)
         .collect();
     v.sort();
     v.dedup();
@@ -131,12 +132,12 @@ mod tests {
         assert_eq!(i.ipv4, vec!["10.0.0.1".parse::<Ipv4Addr>().unwrap()]);
         assert_eq!(i.ipv6_link_local, Some("fe80::1".parse().unwrap()));
         assert!(attach_info(&status, 7).is_none());
-        // Link-local and loopback addresses are not advertised; host bits go.
+        // Link-local and loopback addresses are not advertised.
         assert_eq!(
             i.prefixes,
             vec![
-                "10.0.0.0/24".parse::<IpNet>().unwrap(),
-                "2001:db8::/64".parse().unwrap()
+                "10.0.0.1/24".parse::<IpNet>().unwrap(),
+                "2001:db8::1/64".parse().unwrap()
             ]
         );
         // A plain interface answers for tag 0 with its own addresses.

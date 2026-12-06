@@ -10,7 +10,7 @@ proto/ base drivers rpl ospf-core multi-bgp pki-suite
 udld/ drivers
 proto-derive/ base drivers rpl ospf-core multi-bgp pki-suite
 config/ base drivers rpl ospf-core multi-bgp pki-suite
-daemon/ base drivers rpl ospf-core multi-bgp pki-suite
+daemon/ base drivers rpl ospf-core multi-bgp pki-suite isis
 rest/ base drivers rpl ospf-core multi-bgp pki-suite
 log/ base drivers rpl ospf-core multi-bgp pki-suite
 log-client/ base drivers rpl ospf-core multi-bgp pki-suite
@@ -84,7 +84,7 @@ tools/rtr-stub/ multi-bgp
 tools/route-stub/ base drivers multi-evpn
 
 # Kernel drivers and L2: `drivers` plus the shard holding the area's other phases.
-rib/ base drivers rpl ospf-core multi-vpn multi-evpn
+rib/ base drivers rpl ospf-core multi-vpn multi-evpn isis
 interface/ drivers multi-evpn
 lacp/ drivers multi-evpn interop
 lldp/ drivers interop

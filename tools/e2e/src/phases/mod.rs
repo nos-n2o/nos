@@ -206,6 +206,8 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "isis-frr-lan" => isis_frr::isis_frr_lan(w).await,
         "isis-frr-p2p" => isis_frr::isis_frr_p2p(w).await,
         "isis-frr-holdtimer" => isis_frr::isis_frr_holdtimer(w).await,
+        "isis-frr-routes" => isis_frr::isis_frr_routes(w).await,
+        "isis-frr-lsp" => isis_frr::isis_frr_lsp(w).await,
         "ospfv3-auth-frr" => ospf_frr::ospfv3_auth_frr(w).await,
         "ospfv3-linklocal-frr" => ospf_frr::ospfv3_linklocal_frr(w).await,
         "bfd-timers-frr" => bfd_frr::bfd_timers_frr(w).await,
@@ -567,6 +569,8 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "isis-frr-lan",
             "isis-frr-p2p",
             "isis-frr-holdtimer",
+            "isis-frr-routes",
+            "isis-frr-lsp",
         ],
         // Not run by CI (minutes of runtime, memory thresholds are the flakiest
         // class): `cargo run -p nos-e2e -- logd-memory-lab` by hand (#756).
@@ -799,6 +803,8 @@ pub const ALL: &[&str] = &[
     "isis-frr-lan",
     "isis-frr-p2p",
     "isis-frr-holdtimer",
+    "isis-frr-routes",
+    "isis-frr-lsp",
 ];
 
 #[cfg(test)]

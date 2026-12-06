@@ -1332,6 +1332,16 @@ mod authz_tests {
             assert_eq!(
                 allowed(
                     role,
+                    &RibRequest::PushIsisRoutes {
+                        instance: String::new(),
+                        updates: vec![]
+                    }
+                ),
+                role == Role::Isisd
+            );
+            assert_eq!(
+                allowed(
+                    role,
                     &RibRequest::PushMplsRoutes {
                         instance: String::new(),
                         routes: vec![]
@@ -1348,6 +1358,65 @@ mod authz_tests {
                 role == Role::Bgpd
             );
         }
+    }
+
+    fn isis_route(prefix: &str, metric: u32) -> nos_proto::IsisRoute {
+        nos_proto::IsisRoute {
+            prefix: prefix.parse().unwrap(),
+            next_hops: vec![("10.0.0.2".parse().unwrap(), Some(4)), ("fe80::2".parse().unwrap(), Some(5))],
+            metric,
+            level: nos_proto::IsisLevel::L2,
+            external: false,
+            up_down: false,
+            tag: Some(7),
+            next_hop_labels: vec![],
+            backup_next_hop: None,
+            backup_interface_id: None,
+            backup_tunnel: None,
+        }
+    }
+
+    #[test]
+    fn an_isis_route_becomes_an_isis_candidate_with_its_class() {
+        let e = isis_entry(isis_route("10.9.0.0/24", 20));
+        assert_eq!(e.source, RouteSource::Isis);
+        assert_eq!(e.class, Some(RouteClass::Isis));
+        assert_eq!(e.next_hops.len(), 2);
+        assert_eq!(e.next_hops[0].interface_id, Some(4));
+        assert_eq!(e.tag, Some(7));
+        assert!(!e.backup_tunnel && e.backup.is_none());
+        assert_eq!(to_source_kind(RouteSource::Isis), RouteSourceKind::Isis);
+    }
+
+    #[test]
+    fn isis_updates_map_to_igp_updates() {
+        use nos_proto::IsisRouteUpdate as U;
+        let full = isis_update(U::Full(vec![isis_route("10.9.0.0/24", 20)]));
+        assert!(matches!(full, IgpUpdate::Full(v) if v.len() == 1 && v[0].1 == 20));
+        assert!(matches!(isis_update(U::FullPart(vec![])), IgpUpdate::Part));
+        assert!(matches!(isis_update(U::Add(isis_route("10.9.0.0/24", 9))), IgpUpdate::Add(_, 9)));
+        assert!(matches!(isis_update(U::Remove("10.9.0.0/24".parse().unwrap())), IgpUpdate::Remove(_)));
+    }
+
+    #[test]
+    fn a_chunked_isis_full_is_staged_per_instance_until_the_closing_full() {
+        use nos_proto::IsisRouteUpdate as U;
+        let mut st = FullStaging::default();
+        let part = |i: &str, r: Vec<nos_proto::IsisRoute>| RibRequest::PushIsisRoutes {
+            instance: i.into(),
+            updates: vec![U::FullPart(r)],
+        };
+        assert!(st.absorb("rt", part("a", vec![isis_route("10.1.0.0/24", 1)])).is_some_and(
+            |r| matches!(r, RibRequest::PushIsisRoutes { updates, .. } if updates.is_empty())
+        ));
+        let closing = RibRequest::PushIsisRoutes {
+            instance: "a".into(),
+            updates: vec![U::Full(vec![isis_route("10.2.0.0/24", 1)])],
+        };
+        let Some(RibRequest::PushIsisRoutes { updates, .. }) = st.absorb("rt", closing) else {
+            panic!("no push");
+        };
+        assert!(matches!(&updates[0], U::Full(r) if r.len() == 2));
     }
 
     #[test]

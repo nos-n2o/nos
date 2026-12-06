@@ -2,9 +2,9 @@
 
 From-scratch IS-IS (ISO 10589, RFC 1195, 5301, 5303, 5305, 5308): binary `nos-isisd`, one process per `IsisInstance`, spawned by `nos-watchdogd` from `SubscribeDiff` (`DiffScope::IsisInstances`, `ServiceRef::IsisInstance`, `Role::Isisd`, uid 10016). `CAP_NET_RAW` only: a raw `AF_PACKET` socket per circuit (`L2Socket::open_isis`), never rtnetlink, never a subprocess.
 
-## Scope today (#1965)
+## Scope today (#1966)
 
-Adjacencies only: LAN (DIS election, IS Neighbors check) and point-to-point (RFC 5303 three-way), levels 1 and 2. No LSP origination, flooding, SPF or route install (#1966); no authentication, BFD, graceful restart, multi-topology, segment routing or LFA (#1967, #1968). The LSP/SNP codec, the Fletcher checksum, `IsisRoute` and `nos-spf` are already here so those parts need no `proto/` change.
+Adjacencies (#1965), LSP origination and flooding, the SPF, route install, redistribution and leaking (#1966). No authentication, BFD, graceful restart, multi-topology, segment routing or LFA (#1967, #1968).
 
 ## Rules that bite
 
@@ -13,8 +13,13 @@ Adjacencies only: LAN (DIS election, IS Neighbors check) and point-to-point (RFC
 - Never leave an elapsed deadline armed (`circuit::Task::wake_at`): an expired adjacency is removed by `expire`, a socket that cannot open sets `open_after`.
 - A circuit follows `link_client` (`SubscribeLinks`): `absent`, `admin-down` and `no-carrier` flush adjacencies and close the socket; a new ifindex reopens it.
 - PDU type numbers, multicast groups and the padding rule are ISO 10589 only, not in an RFC: their source is FRR `isisd/isis_constants.h` and the Wireshark `isis` dissector, named in code comments.
-- `allowed(role, &request)` in `server.rs` has no wildcard arm. `RedistributeRoutes` is accepted from `nos-ribd` and ignored until #1966.
-- IS-IS routes will use kernel protocol 200 (`NOS_RTPROT`); `nos-ribd` ignores `PushIsisRoutes` until #1966.
-- `ponytail:` no hello jitter; a loopback gets no circuit (prefix advertisement comes with the LSDB); the DIS sends no pseudonode LSP or CSNP yet (FRR accepts the adjacency without).
+- `allowed(role, &request)` in `server.rs` has no wildcard arm. `RedistributeRoutes` comes from `nos-ribd` only.
+- IS-IS routes use kernel protocol 200 (`NOS_RTPROT`), distance 115. `rib_push_client` sends `PushIsisRoutes`.
+- `lsdb.rs`, `originate.rs`, `engine.rs`, `spf.rs` are pure (injected clock): keep sockets out of them. The engine sits behind one mutex (`instance::EngineHandle`); lock order: engine, then `Shared` (`instance::build_info`); a circuit never locks the engine inside a `Shared` closure.
+- An LSDB entry keeps the PDU bytes as received and forwards them with only the lifetime patched (a peer's TLV layout and checksum survive); never re-encode a received LSP.
+- Every purge is built by `lsdb::build_purge`; the accept rule is `purge_acceptable` (#1967 extends both for authentication).
+- Our own edges in the SPF come from the adjacencies, not from our LSP; a LAN neighbor is a direct root edge. Narrow TLVs 2, 128, 130 are read from `Tlv::Unknown` in `spf.rs`.
+- MaxAge 1200, ZeroAge 60, refresh 900 are the FRR values (ISO 10589 clause 7.3 was not read); `--isis-age-multiplier` (dev-args) scales our own timers, never the 1200 s wire clamp.
+- `ponytail:` no hello jitter; minimum LSP generation interval 5 s (ISO says 30 s); a full SPF per change; `originate::pack` clones per item; a PSNP request for an LSP we lack is ignored; a passive attach point advertises while its link is down; no CLI `show isis database|route` (REST only).
 
 Details: [internals](../docs/internals/isis.md), [operator guide](../docs/protocols/isis.md), [e2e phases](../docs/e2e-phases.md) (`isis-frr-*`).

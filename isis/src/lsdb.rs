@@ -17,6 +17,11 @@ use nos_proto::IsisLevel;
 
 use crate::packet::{Lsp, LspEntry, LspId, SystemId, Tlv};
 
+/// The largest remaining lifetime accepted on the wire (`MaxAge`); a larger
+/// one is clamped. Not scaled by the test multiplier: a peer's LSP must not
+/// age out early because our own timers run fast.
+pub const MAX_AGE_WIRE: u16 = 1200;
+
 /// Purge Originator Identification TLV type (RFC 6232 section 3).
 pub const TLV_POI: u8 = 13;
 

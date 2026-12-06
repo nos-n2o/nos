@@ -4,8 +4,9 @@
 //! values, so the whole of it runs under unit tests with a fake clock. The
 //! circuit tasks and `run` (in `instance.rs`) do the I/O.
 //!
-//! One `Engine` per `nos-isisd`, behind one mutex. Lock order: the circuits'
-//! `Shared` map first, never the engine while holding it.
+//! One `Engine` per `nos-isisd`, behind one mutex. Lock order: the engine,
+//! then the circuits' `Shared` map (`instance::build_info`); never the engine
+//! from inside a `Shared` closure.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Instant;
@@ -345,7 +346,7 @@ impl Engine {
         if !purge_acceptable(&lsp, self.auth_on) {
             return;
         }
-        lsp.remaining_lifetime = lsp.remaining_lifetime.min(self.timers.max_age);
+        lsp.remaining_lifetime = lsp.remaining_lifetime.min(crate::lsdb::MAX_AGE_WIRE);
         let id = lsp.lsp_id;
         if id.system_id == self.sid() {
             self.on_own_lsp(circuit, &lsp, now);
@@ -497,7 +498,11 @@ impl Engine {
                 },
             }
         }
-        // What we hold in the range and the sender did not list.
+        // What we hold in the range and the sender did not list. A reversed
+        // range (hostile) panics `BTreeMap::range_mut`: it covers nothing.
+        if csnp.start > csnp.end {
+            return;
+        }
         for (id, e) in self.db[l].map.range_mut(csnp.start..=csnp.end) {
             if !mentioned.contains(id) {
                 e.srm.insert(circuit.to_string(), None);
@@ -1257,6 +1262,19 @@ mod tests {
         let p = sent(&mut e, now);
         assert!(p.iter().any(|x| matches!(x, Pdu::Csnp(_))));
         assert!(!sent(&mut e, now + Duration::from_secs(30)).iter().any(|x| matches!(x, Pdu::Csnp(_))));
+    }
+
+    #[test]
+    fn a_reversed_csnp_range_is_ignored() {
+        let (mut e, now) = engine();
+        let csnp = Csnp {
+            level: IsisLevel::L2,
+            source: LanId::default(),
+            start: ID_MAX,
+            end: LspId::default(),
+            tlvs: vec![],
+        };
+        e.on_pdu("eth1", Pdu::Csnp(csnp), &[], now);
     }
 
     #[test]

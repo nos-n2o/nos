@@ -21,7 +21,7 @@ use nos_proto::IsisAdjState;
 /// How often the task wakes.
 const TICK: Duration = Duration::from_millis(100);
 /// How often it re-checks the refresh timer.
-const REFRESH_CHECK: Duration = Duration::from_secs(5);
+const REFRESH_CHECK: Duration = Duration::from_secs(1);
 
 /// The engine and the way to wake the circuit tasks.
 #[derive(Debug)]
