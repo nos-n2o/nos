@@ -1126,6 +1126,7 @@ mod tests {
             routing_tables: vec![sec("rt")],
             ospf_instances: vec![sec("ospf")],
             ospfv3_instances: vec![sec("ospfv3")],
+            isis_instances: vec![sec("isis")],
             broadcast_domains: vec![sec("bd")],
             ..ConfigDiff::default()
         };
@@ -1133,7 +1134,10 @@ mod tests {
             .iter()
             .map(|m| (m.section)(&diff)[0].name.clone())
             .collect();
-        assert_eq!(got, ["bgp", "rt", "ospf", "ospfv3", "bd", "rt", "rt"]);
+        assert_eq!(
+            got,
+            ["bgp", "rt", "ospf", "ospfv3", "isis", "bd", "rt", "rt"]
+        );
     }
 
     /// #1279: nos-ospfv3d is driven by the `ospfv3_instances` sections, so two
