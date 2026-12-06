@@ -58,6 +58,9 @@ pub struct OspfSocket {
     drouters: nos_ospf_common::drouters::AllDRouters,
 }
 
+/// IP precedence 6, Internetwork Control (`0xC0`).
+const IP_TOS_INTERNETWORK_CONTROL: u32 = 0xC0;
+
 impl OspfSocket {
     /// Opens the socket, scopes it to `interface` (this link's own kernel
     /// device — see `link::LinkConfig::kernel_interface`), and joins
@@ -79,6 +82,8 @@ impl OspfSocket {
         // Link-local scope only (a virtual link has its own socket, above).
         socket.set_ttl_v4(1)?;
         socket.set_multicast_ttl_v4(1)?;
+        // RFC 2328 §4.3 (#1836): IP precedence Internetwork Control.
+        socket.set_tos_v4(IP_TOS_INTERNETWORK_CONTROL)?;
         socket.set_nonblocking(true)?;
         Ok(Self {
             inner: register_fd(socket)?,
@@ -106,6 +111,7 @@ impl OspfSocket {
         let socket = Socket::new(Domain::IPV4, Type::RAW, Some(Protocol::from(OSPF_IP_PROTO)))?;
         socket.bind_device(Some(vrf.as_bytes()))?;
         socket.bind(&SockAddr::from(SocketAddrV4::new(local_addr, 0)))?;
+        socket.set_tos_v4(IP_TOS_INTERNETWORK_CONTROL)?;
         socket.set_nonblocking(true)?;
         Ok(Self {
             inner: register_fd(socket)?,

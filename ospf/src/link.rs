@@ -350,10 +350,14 @@ fn resolve_virtual_link(
 /// shares the transit link's addresses. Any other area mismatch goes on to
 /// `handle_hello`'s warning.
 fn accepts_packet(cfg: &LinkConfig, source: Ipv4Addr, data: &[u8]) -> bool {
-    let backbone = packet::area_id(data) == Some(Ipv4Addr::UNSPECIFIED);
+    let area = packet::area_id(data);
+    let backbone = area == Some(Ipv4Addr::UNSPECIFIED);
     match cfg.virtual_link {
         Some(v) => backbone && source == v.neighbor,
-        None => !backbone || cfg.area_id.is_unspecified(),
+        // §8.2 (#1836): the Area ID must match on every packet type. A Hello
+        // of another non-backbone area still reaches `handle_hello`, which
+        // logs the mismatch.
+        None => area == Some(cfg.area_id) || (!backbone && data.get(1) == Some(&1)),
     }
 }
 
@@ -393,18 +397,21 @@ impl LinkAuthConfig {
         matches!(self, LinkAuthConfig::Crypto { extended: true, .. })
     }
 
-    /// Bytes the authentication trailer adds to every packet (RFC 5709 digest;
+    /// Bytes the authentication trailer adds to every packet (RFC 5709 digest,
+    /// plus the 8-octet sequence number of RFC 7474 §3 when extended, #1836;
     /// Simple's password sits in the header, so 0).
     fn digest_len(&self) -> usize {
         match self {
             LinkAuthConfig::Crypto {
                 keys,
                 current_key_id,
-                ..
-            } => keys
-                .iter()
-                .find(|(id, _, _)| id == current_key_id)
-                .map_or(0, |(_, alg, _)| alg.digest_len()),
+                extended,
+            } => {
+                keys.iter()
+                    .find(|(id, _, _)| id == current_key_id)
+                    .map_or(0, |(_, alg, _)| alg.digest_len())
+                    + if *extended { 8 } else { 0 }
+            }
             _ => 0,
         }
     }
@@ -738,7 +745,7 @@ pub async fn run(
         dbd_max_headers.unwrap_or_else(|| exchange::mtu_based_max_headers(cfg.mtu));
 
     let mut hello_ticker =
-        tokio::time::interval(Duration::from_secs(u64::from(cfg.hello_interval)));
+        tokio::time::interval(Duration::from_secs(u64::from(cfg.hello_interval.max(1))));
     hello_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     let is_broadcast = cfg.network_type == NetworkType::Broadcast;
@@ -2131,6 +2138,8 @@ impl LinkManager {
         // The prefixes whose route is the backbone's, which §16.3 may improve.
         let mut backbone_routes: HashSet<Ipv4Net> = HashSet::new();
         let mut transit: Vec<spf::RouteEntry> = Vec::new();
+        let active_range_prefixes: Vec<Ipv4Net> =
+            self.active_ranges.lock().await.keys().copied().collect();
         for (area_id, lsdb) in areas {
             let backbone = area_id.is_unspecified();
             let mut lsas = lsdb.lock().await.all();
@@ -2154,6 +2163,8 @@ impl LinkManager {
                 skip_summaries: backbone_abr && !backbone,
                 virtual_links: &virtual_hops,
                 remote_lfa: self.remote_lfa.load(Ordering::Relaxed),
+                active_ranges: &active_range_prefixes,
+                abr: backbone_abr,
             };
             for mut entry in spf::compute_in(router_id, &lsas, &ctx) {
                 entry.area = area_id;

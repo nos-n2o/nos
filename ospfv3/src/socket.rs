@@ -96,6 +96,9 @@ pub struct OspfSocket {
     /// A virtual link's far end (`open_virtual`): every send, Hello
     /// included, is unicast there with no scope id.
     virtual_dest: Option<Ipv6Addr>,
+    /// The persisted boot count: when the 32-bit low half of the sequence would
+    /// wrap, it is bumped and the low half restarts at 0 (#1838 V3-12).
+    boots: std::sync::OnceLock<std::sync::Arc<nos_ospf_common::boot::BootCounter>>,
 }
 
 /// RFC 5340 §4.4.3.1: a virtual link's packets cross routers, so unlike
@@ -106,6 +109,29 @@ pub const VIRTUAL_HOP_LIMIT: u32 = 64;
 /// high 32 bits, zero below.
 fn initial_seq(boot_count: u32) -> u64 {
     u64::from(boot_count) << 32
+}
+
+/// The next outgoing sequence: one past `seq`. At the 32-bit low-half wrap the
+/// persisted boot count is bumped and the low half restarts at 0 (#1838 V3-12);
+/// without a counter the carry into the high half does the same in memory.
+fn bump_seq(seq: &AtomicU64, boots: Option<&nos_ospf_common::boot::BootCounter>) -> u64 {
+    loop {
+        let cur = seq.load(Ordering::SeqCst);
+        let next = if cur & 0xFFFF_FFFF == 0xFFFF_FFFF {
+            boots
+                .map(|b| u64::from(b.next().count) << 32)
+                .filter(|n| *n > cur)
+                .unwrap_or_else(|| cur.saturating_add(1))
+        } else {
+            cur + 1
+        };
+        if seq
+            .compare_exchange(cur, next, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            return next;
+        }
+    }
 }
 
 impl OspfSocket {
@@ -142,6 +168,7 @@ impl OspfSocket {
             instance_id,
             drouters: nos_ospf_common::drouters::AllDRouters::default(),
             virtual_dest: None,
+            boots: std::sync::OnceLock::new(),
         })
     }
 
@@ -174,6 +201,7 @@ impl OspfSocket {
             instance_id,
             drouters: nos_ospf_common::drouters::AllDRouters::default(),
             virtual_dest: Some(dest),
+            boots: std::sync::OnceLock::new(),
         })
     }
 
@@ -195,6 +223,11 @@ impl OspfSocket {
         )
     }
 
+    /// Lets the socket bump the persisted boot count when the sequence's low half wraps.
+    pub fn set_boot_counter(&self, boots: std::sync::Arc<nos_ospf_common::boot::BootCounter>) {
+        let _ = self.boots.set(boots);
+    }
+
     /// `payload` with the link's Instance ID stamped in and, when
     /// authenticated, the RFC 7166 trailer appended (after the stamp: the
     /// digest covers the header) — the sequence number is one past the
@@ -206,7 +239,7 @@ impl OspfSocket {
         let mut packet = payload.to_vec();
         packet::set_instance_id(&mut packet, self.instance_id);
         if let Some((keys, source, seq)) = &self.auth {
-            let next = seq.fetch_add(1, Ordering::SeqCst).saturating_add(1);
+            let next = bump_seq(seq, self.boots.get().map(|b| &**b));
             keys.sign(&mut packet, next, *source);
         }
         Cow::Owned(packet)
@@ -288,6 +321,21 @@ impl AsRawFd for OspfSocket {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn low_half_wrap_bumps_the_boot_count_and_restarts_at_zero() {
+        let boots = nos_ospf_common::boot::BootCounter::in_memory();
+        assert_eq!(boots.next().count, 1);
+        let seq = AtomicU64::new(initial_seq(1) + u64::from(u32::MAX) - 1);
+        let b = Some(&boots);
+        assert_eq!(bump_seq(&seq, b), initial_seq(1) + u64::from(u32::MAX));
+        // The next send would wrap: boot count 2, low half 0.
+        assert_eq!(bump_seq(&seq, b), initial_seq(2));
+        assert_eq!(bump_seq(&seq, b), initial_seq(2) + 1);
+        // Without a counter the carry does the same in memory.
+        let plain = AtomicU64::new(initial_seq(5) + u64::from(u32::MAX));
+        assert_eq!(bump_seq(&plain, None), initial_seq(6));
+    }
 
     #[test]
     fn seed_is_boot_count_in_the_high_half_and_increases_across_reopen() {

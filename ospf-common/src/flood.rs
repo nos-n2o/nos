@@ -70,6 +70,9 @@ pub fn flood_on_link<L: Lsa>(
             p.adj.request_list.retain(|k| *k != key);
         }
         if rx.is_some_and(|r| r.from == p.id) {
+            // §13 (5)(c): the sender holds the new instance now; an older one
+            // still queued for it must not be retransmitted (#1799).
+            p.adj.retransmission_list.remove(&key);
             continue;
         }
         p.adj.retransmission_list.insert(

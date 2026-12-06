@@ -1231,7 +1231,19 @@ async fn resolve_broadcast_domain_cases() {
     assert_eq!(l.link_local_address, LL.parse::<Ipv6Addr>().unwrap());
     assert_eq!(l.prefixes[0], V6.parse::<Ipv6Net>().unwrap());
     assert_eq!(l.mtu, Some(1400), "the bridge's observed MTU");
-    for name in ["nobridge", "noll", "noaddr", "v4", "gone"] {
+    // #1814: a bridge with only a link-local address still runs an IPv6 instance.
+    let (l, _) = resolve_broadcast_domain(&wd, "noaddr", false)
+        .await
+        .expect("link-local only");
+    assert_eq!(l.prefixes, vec![]);
+    assert!(resolve_broadcast_domain(&wd, "noaddr", true)
+        .await
+        .is_none());
+    // Only an IPv4 address: an IPv6 instance still runs on the link-local one.
+    assert!(resolve_broadcast_domain(&wd, "v4", false)
+        .await
+        .is_some_and(|(l, _)| l.prefixes.is_empty()));
+    for name in ["nobridge", "noll", "gone"] {
         assert!(
             resolve_broadcast_domain(&wd, name, false).await.is_none(),
             "{name}"

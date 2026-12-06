@@ -376,7 +376,7 @@ pub struct LinkLsaBody {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IntraAreaPrefixEntry {
     pub options: u8,
-    pub metric: u16,
+    pub metric: u32,
     pub prefix: Ipv6Net,
 }
 
@@ -615,20 +615,21 @@ fn fixed_word(first: u8, options: u32) -> [u8; 4] {
     [first, o[1], o[2], o[3]]
 }
 
-fn prefix_tlv_value(metric: u16, options: u8, prefix: &Ipv6Net) -> Vec<u8> {
+/// RFC 8362 §3.7: one reserved octet, then a 24-bit metric (#1838 V3-10).
+fn prefix_tlv_value(metric: u32, options: u8, prefix: &Ipv6Net) -> Vec<u8> {
     let mut v = vec![0, 0, 0, 0];
-    v[2..4].copy_from_slice(&metric.to_be_bytes());
+    v[1..4].copy_from_slice(&metric.min(0x00FF_FFFF).to_be_bytes()[1..4]);
     v.extend_from_slice(&[prefix.trunc().prefix_len(), options, 0, 0]);
     encode_prefix(&mut v, prefix);
     v
 }
 
 /// Reads an Intra-Area-Prefix TLV value: `(metric, options, prefix)`.
-fn parse_prefix_tlv(v: &[u8]) -> Result<(u16, u8, Ipv6Net), PacketError> {
+fn parse_prefix_tlv(v: &[u8]) -> Result<(u32, u8, Ipv6Net), PacketError> {
     if v.len() < 8 {
         return Err(PacketError::TruncatedBody);
     }
-    let metric = u16::from_be_bytes([v[2], v[3]]);
+    let metric = u32::from_be_bytes([0, v[1], v[2], v[3]]);
     let (prefix, _) = decode_prefix(&v[8..], v[4])?;
     Ok((metric, v[5], prefix))
 }
@@ -1047,7 +1048,8 @@ fn encode_body(lsa_type: u16, body: &LsaBody) -> Vec<u8> {
                 let truncated = p.prefix.trunc();
                 buf.push(truncated.prefix_len());
                 buf.push(p.options);
-                buf.extend_from_slice(&p.metric.to_be_bytes());
+                // The RFC 5340 form carries 16 bits: clamp.
+                buf.extend_from_slice(&u16::try_from(p.metric).unwrap_or(u16::MAX).to_be_bytes());
                 encode_prefix(&mut buf, &p.prefix);
             }
             buf
@@ -1198,7 +1200,7 @@ fn decode_body(lsa_type: u16, data: &[u8]) -> Result<LsaBody, PacketError> {
                 }
                 let prefix_len = rest[0];
                 let options = rest[1];
-                let metric = u16::from_be_bytes([rest[2], rest[3]]);
+                let metric = u32::from(u16::from_be_bytes([rest[2], rest[3]]));
                 let (prefix, consumed) = decode_prefix(&rest[4..], prefix_len)?;
                 prefixes.push(IntraAreaPrefixEntry {
                     options,
@@ -1399,12 +1401,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn prefix_tlv_metric_ignores_the_reserved_byte() {
+    fn prefix_tlv_metric_is_24_bits_after_a_reserved_byte() {
+        // RFC 8362 section 3.7 (#1838 V3-10).
         let prefix: Ipv6Net = "2001:db8::/64".parse().unwrap();
         let mut v = prefix_tlv_value(300, 0x2, &prefix);
         assert_eq!(parse_prefix_tlv(&v).unwrap(), (300, 0x2, prefix));
-        v[1] = 0x7f;
-        assert_eq!(parse_prefix_tlv(&v).unwrap().0, 300);
+        assert_eq!(&v[..4], &[0, 0, 0x01, 0x2c]);
+        v[0] = 0x7f;
+        assert_eq!(
+            parse_prefix_tlv(&v).unwrap().0,
+            300,
+            "reserved octet ignored"
+        );
+        let big = prefix_tlv_value(0x0012_3456, 0, &prefix);
+        assert_eq!(parse_prefix_tlv(&big).unwrap().0, 0x0012_3456);
     }
 
     #[test]

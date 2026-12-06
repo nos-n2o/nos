@@ -24,6 +24,55 @@ pub fn apply(target: Value, patch: Value) -> Value {
     Value::Object(target)
 }
 
+/// RESTCONF PATCH of `application/yang-data+json` (RFC 8040 §4.6.1, #1832):
+/// objects merge member by member; an array of objects merges by element key
+/// (same key merges, a new key appends, absent keys stay); a scalar array
+/// (leaf-list) gains the values it lacks and loses none. `null` is no YANG
+/// value (RFC 7951): it is an error.
+pub fn yang_merge(target: Value, patch: Value) -> Result<Value, String> {
+    match (target, patch) {
+        (_, Value::Null) => Err("null is not a YANG value (RFC 7951); use DELETE".to_string()),
+        (Value::Null, p @ Value::Object(_)) => yang_merge(Value::Object(Map::new()), p),
+        (Value::Object(mut t), Value::Object(p)) => {
+            for (k, v) in p {
+                let old = t.remove(&k).unwrap_or(Value::Null);
+                t.insert(k, yang_merge(old, v)?);
+            }
+            Ok(Value::Object(t))
+        }
+        (Value::Array(mut t), Value::Array(p)) => {
+            for item in p {
+                let key = item.as_object().and_then(|o| {
+                    let k = nos_proto::config_path::key_field(o.keys().map(String::as_str))?;
+                    Some((k.to_string(), o[k].clone()))
+                });
+                let at = key
+                    .as_ref()
+                    .and_then(|(k, kv)| t.iter().position(|e| e.get(k).is_some_and(|v| v == kv)));
+                if let Some(i) = at {
+                    let old = std::mem::take(&mut t[i]);
+                    t[i] = yang_merge(old, item)?;
+                } else if key.is_some() || !t.contains(&item) {
+                    // A new key appends; a leaf-list value is added only if absent.
+                    t.push(yang_merge(Value::Null, item)?);
+                }
+            }
+            Ok(Value::Array(t))
+        }
+        (_, p) => no_null(p),
+    }
+}
+
+/// `p` unless it is, or holds in an array, a `null`.
+fn no_null(p: Value) -> Result<Value, String> {
+    let bad = p.is_null() || p.as_array().is_some_and(|a| a.iter().any(Value::is_null));
+    if bad {
+        Err("null is not a YANG value (RFC 7951); use DELETE".to_string())
+    } else {
+        Ok(p)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -68,5 +117,17 @@ mod tests {
                 "{target} <- {patch}"
             );
         }
+    }
+
+    #[test]
+    fn yang_merge_by_key_and_leaf_list_union() {
+        let t = json!({"peers": [{"name": "a", "asn": 1}, {"name": "b", "asn": 2}], "tags": ["x"]});
+        let p = json!({"peers": [{"name": "a", "asn": 9}, {"name": "c", "asn": 3}], "tags": ["y", "x"]});
+        let r = yang_merge(t, p).unwrap();
+        assert_eq!(
+            r,
+            json!({"peers": [{"name": "a", "asn": 9}, {"name": "b", "asn": 2}, {"name": "c", "asn": 3}], "tags": ["x", "y"]})
+        );
+        assert!(yang_merge(json!({"a": 1}), json!({"a": null})).is_err());
     }
 }

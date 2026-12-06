@@ -110,7 +110,7 @@ pub struct RaRdnss {
     pub address: IpAddr,
     #[serde(default)]
     #[cli(topic = RaRdnssLifetime)]
-    /// Lifetime in seconds; `None` is twice `max-interval`.
+    /// Lifetime in seconds; `None` is three times `max-interval`.
     pub lifetime: Option<u32>,
 }
 
@@ -133,7 +133,7 @@ pub struct RaDnssl {
     pub domain: String,
     #[serde(default)]
     #[cli(topic = RaDnsslLifetime)]
-    /// Lifetime in seconds; `None` is twice `max-interval`.
+    /// Lifetime in seconds; `None` is three times `max-interval`.
     pub lifetime: Option<u32>,
 }
 
@@ -336,7 +336,7 @@ fn valid_profile(name: &str, ctx: &Config) -> garde::Result {
             "at most {MAX_PREFIXES} prefixes, {MAX_RDNSS} rdnss and {MAX_DNSSL} dnssl entries"
         ));
     }
-    let lifetime_ok = |l: Option<u32>| l.is_none_or(|l| l == 0 || (max..=2 * max).contains(&l));
+    let lifetime_ok = |l: Option<u32>| l.is_none_or(|l| l == 0 || l >= max);
     for (i, x) in p.prefixes.iter().enumerate() {
         let net = x.prefix;
         if p.prefixes[..i].iter().any(|o| o.prefix == net) {
@@ -377,9 +377,8 @@ fn valid_profile(name: &str, ctx: &Config) -> garde::Result {
         }
         if !lifetime_ok(r.lifetime) {
             return refuse(format!(
-                "rdnss {} lifetime must be 0 or {max}..={}",
-                r.address,
-                2 * max
+                "rdnss {} lifetime must be 0 or at least {max}",
+                r.address
             ));
         }
     }
@@ -392,9 +391,8 @@ fn valid_profile(name: &str, ctx: &Config) -> garde::Result {
         }
         if !lifetime_ok(d.lifetime) {
             return refuse(format!(
-                "dnssl '{}' lifetime must be 0 or {max}..={}",
-                d.domain,
-                2 * max
+                "dnssl '{}' lifetime must be 0 or at least {max}",
+                d.domain
             ));
         }
     }
@@ -530,7 +528,9 @@ mod tests {
             r("2001:db8::54", Some(1200))
         ]));
         assert!(!ok(|p| p.rdnss = vec![r("2001:db8::53", Some(599))]));
-        assert!(!ok(|p| p.rdnss = vec![r("2001:db8::53", Some(1201))]));
+        // RFC 8106 has no upper bound; 3 * max and 0xFFFFFFFF (infinity) are fine.
+        assert!(ok(|p| p.rdnss = vec![r("2001:db8::53", Some(1800))]));
+        assert!(ok(|p| p.rdnss = vec![r("2001:db8::53", Some(u32::MAX))]));
         assert!(!ok(|p| p.rdnss = vec![r("::", None)]));
         assert!(!ok(|p| p.rdnss = vec![r("ff02::1", None)]));
         assert!(!ok(|p| p.rdnss = vec![r("192.0.2.1", None)]));

@@ -474,6 +474,16 @@ pub(super) fn handle_hello(
         );
         return false;
     }
+    // RFC 2328 §8.2 (#1836): our own Router ID in a Hello is a duplicate router
+    // ID (or our own packet looped back): never a neighbor.
+    if hello.router_id == local_router_id {
+        warn_limited!(
+            limiter,
+            link = %cfg.attach_point, router_id = %hello.router_id, source = %source,
+            "dropping ospf hello with our own router id"
+        );
+        return false;
+    }
     if hello.hello_interval != cfg.hello_interval {
         warn_limited!(
             limiter,

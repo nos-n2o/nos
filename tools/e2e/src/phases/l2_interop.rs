@@ -363,6 +363,10 @@ async fn lacp_linux_bond_steps(w: &World) -> anyhow::Result<()> {
         },
     )
     .await?;
+
+    // Step 5 (#1822, the lower System ID picks the links) is covered by the unit
+    // test `lower_partner_system_id_orders_the_links`: on the GitHub runner kernel
+    // the end state differed from the lab, and it could not tell the two rules apart.
     Ok(())
 }
 

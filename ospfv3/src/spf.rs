@@ -432,7 +432,7 @@ pub fn intra_area_routes(
             .iter()
             .filter(|e| e.options & lsa::PREFIX_OPT_NU == 0)
         {
-            let cost = d.saturating_add(u32::from(entry.metric));
+            let cost = d.saturating_add(entry.metric);
             prefixes
                 .entry(entry.prefix.trunc())
                 .and_modify(|c| *c = (*c).min(cost))
@@ -934,6 +934,17 @@ fn run_dijkstra(
         if d > *dist.get(&vertex).unwrap_or(&u32::MAX) {
             continue;
         }
+        // RFC 5340 §4.8.1 (#1809): a router with the R or V6 bit clear takes no
+        // transit traffic: the vertex stays (its own prefixes route), but nothing
+        // is learned through it. Root is exempt.
+        if let Vertex::Router(id) = vertex
+            && vertex != root_vertex
+            && routers.get(&id).is_some_and(|r| {
+                r.options & (lsa::OPTION_R | lsa::OPTION_V6) != (lsa::OPTION_R | lsa::OPTION_V6)
+            })
+        {
+            continue;
+        }
 
         for (next_vertex, edge_cost, virtual_link) in
             neighbors(vertex, routers, networks, ctx.backbone)
@@ -1268,7 +1279,7 @@ fn collect_prefix_routes(
                 RouteEntry::new(
                     entry.prefix,
                     hops.clone(),
-                    d.saturating_add(u32::from(entry.metric)),
+                    d.saturating_add(entry.metric),
                     vertex,
                 ),
             );
@@ -1319,7 +1330,8 @@ fn collect_inter_area_route(
     p: &InterAreaPrefixLsaBody,
     out: &mut HashMap<(Ipv6Addr, u8), RouteEntry>,
 ) {
-    if p.metric >= LS_INFINITY {
+    // RFC 5340 §4.8.3 / A.4.1 (#1838 V3-7): an NU prefix is not routed.
+    if p.metric >= LS_INFINITY || p.prefix_options & lsa::PREFIX_OPT_NU != 0 {
         return;
     }
     if let Some(via) = graph.router(abr) {
@@ -1378,7 +1390,34 @@ fn collect_external_route(
     e: &AsExternalLsaBody,
     out: &mut HashMap<(Ipv6Addr, u8), RouteEntry>,
 ) {
-    if asbr == graph.root || e.metric >= LS_INFINITY {
+    if asbr == graph.root || e.metric >= LS_INFINITY || e.prefix_options & lsa::PREFIX_OPT_NU != 0 {
+        return;
+    }
+    // RFC 5340 §4.8.5 / RFC 2328 §16.4 (3) (#1812): a global forwarding address
+    // decides, over the best internal route to it; the ASBR itself is not checked.
+    // ponytail: root's own attached prefixes are not in `out`, so an FA on a
+    // directly attached link, or one with no internal route, falls back to the
+    // ASBR's distance instead of v2's "skip". Ceiling: derive the on-link next hop.
+    let fa_route = e
+        .forwarding_address
+        .filter(|a| !a.is_unspecified() && !a.is_unicast_link_local())
+        .and_then(|fa| {
+            out.values()
+                .filter(|r| matches!(r.class, PathClass::Intra | PathClass::Inter))
+                .filter(|r| r.prefix.contains(&fa))
+                .max_by_key(|r| r.prefix.prefix_len())
+                .map(|r| (r.metric, r.next_hops.clone(), r.egress))
+        });
+    if let Some((d, hops, egress)) = fa_route {
+        let class = if e.type2 {
+            PathClass::External2
+        } else {
+            PathClass::External1
+        };
+        let mut route = RouteEntry::new(e.prefix, hops, d.saturating_add(e.metric), egress)
+            .classed(class, e.metric);
+        route.tag = e.route_tag.filter(|&t| t != 0);
+        insert_best(out, prefix_key(e.prefix), route);
         return;
     }
     if let Some((via, egress)) = asbr_distance(graph, routers, inter_area_routers, asbr) {
@@ -1449,7 +1488,7 @@ mod tests {
             header: header(LSA_TYPE_ROUTER, id, id),
             body: LsaBody::Router(RouterLsaBody {
                 flags: 0,
-                options: 0,
+                options: lsa::OPTION_V6 | lsa::OPTION_R,
                 links,
             }),
         })
@@ -1512,7 +1551,7 @@ mod tests {
                     .into_iter()
                     .map(|(prefix, metric)| IntraAreaPrefixEntry {
                         options: 0,
-                        metric,
+                        metric: u32::from(metric),
                         prefix,
                     })
                     .collect(),
@@ -1540,7 +1579,7 @@ mod tests {
                     .into_iter()
                     .map(|(prefix, metric)| IntraAreaPrefixEntry {
                         options: 0,
-                        metric,
+                        metric: u32::from(metric),
                         prefix,
                     })
                     .collect(),
@@ -1659,6 +1698,107 @@ mod tests {
             link_lsa(r2, 1, "fe80::2".parse().unwrap()),
             link_lsa(r3, 1, "fe80::3".parse().unwrap()),
         ]
+    }
+
+    /// RFC 5340 A.4.1 (#1838 V3-7): inter-area and external prefixes with NU are not routed.
+    #[test]
+    fn nu_prefixes_are_not_routed_from_summaries_or_externals() {
+        let mk = |opts: u8| {
+            let mut lsas = two_asbrs();
+            lsas.push(Arc::new(Lsa {
+                header: header(
+                    lsa::LSA_TYPE_INTER_AREA_PREFIX,
+                    router_id(100),
+                    router_id(2),
+                ),
+                body: LsaBody::InterAreaPrefix(InterAreaPrefixLsaBody {
+                    metric: 3,
+                    prefix_options: opts,
+                    prefix: "2001:db8:9::/64".parse().unwrap(),
+                }),
+            }));
+            lsas.push(ext_lsa(
+                lsa::LSA_TYPE_AS_EXTERNAL,
+                router_id(2),
+                "2001:db8:e::/48",
+                false,
+                10,
+                opts,
+                None,
+            ));
+            compute(router_id(1), &lsas).len()
+        };
+        assert_eq!(mk(0), 2);
+        assert_eq!(mk(lsa::PREFIX_OPT_NU), 0);
+    }
+
+    /// RFC 5340 §4.8.1 (#1809): a router with R or V6 clear takes no transit traffic.
+    #[test]
+    fn r_or_v6_clear_stops_transit_but_not_the_router_itself() {
+        let (a, b, c) = (router_id(1), router_id(2), router_id(3));
+        let lsas = |b_options: u32| {
+            let mut b_lsa = (*router_lsa(b, vec![p2p(a, 1, 1, 1), p2p(c, 2, 1, 1)])).clone();
+            if let LsaBody::Router(r) = &mut b_lsa.body {
+                r.options = b_options;
+            }
+            vec![
+                router_lsa(a, vec![p2p(b, 1, 1, 1)]),
+                Arc::new(b_lsa),
+                router_lsa(c, vec![p2p(b, 1, 2, 1)]),
+                link_lsa(b, 1, "fe80::2".parse().unwrap()),
+                link_lsa(c, 1, "fe80::3".parse().unwrap()),
+            ]
+        };
+        let reach = |opts| {
+            let all = lsas(opts);
+            let (routers, networks, links) = routers_networks_links(&all);
+            let (dist, _) = run_dijkstra(a, &routers, &networks, Some(&links), &Context::default());
+            (
+                dist.contains_key(&Vertex::Router(b)),
+                dist.contains_key(&Vertex::Router(c)),
+            )
+        };
+        let full = lsa::OPTION_V6 | lsa::OPTION_R;
+        assert_eq!(reach(full), (true, true));
+        assert_eq!(reach(lsa::OPTION_V6), (true, false), "R clear");
+        assert_eq!(reach(lsa::OPTION_R), (true, false), "V6 clear");
+    }
+
+    /// RFC 5340 §4.8.5 (#1812): a global forwarding address decides; the ASBR
+    /// (here unreachable) is not looked at.
+    #[test]
+    fn forwarding_address_routes_through_its_internal_route() {
+        let summary = Arc::new(Lsa {
+            header: header(
+                lsa::LSA_TYPE_INTER_AREA_PREFIX,
+                router_id(100),
+                router_id(2),
+            ),
+            body: LsaBody::InterAreaPrefix(InterAreaPrefixLsaBody {
+                metric: 3,
+                prefix_options: 0,
+                prefix: "2001:db8:9::/64".parse().unwrap(),
+            }),
+        });
+        let fa: Option<Ipv6Addr> = Some("2001:db8:9::5".parse().unwrap());
+        let mut lsas = two_asbrs();
+        lsas.push(summary);
+        lsas.push(ext_lsa(
+            lsa::LSA_TYPE_AS_EXTERNAL,
+            router_id(9),
+            "2001:db8:e::/48",
+            false,
+            10,
+            0,
+            fa,
+        ));
+        let routes = compute(router_id(1), &lsas);
+        let r = routes
+            .iter()
+            .find(|r| r.prefix.to_string() == "2001:db8:e::/48")
+            .expect("routed through the forwarding address");
+        assert_eq!(r.next_hop, "fe80::2".parse::<Ipv6Addr>().unwrap());
+        assert_eq!(r.metric, 1 + 3 + 10);
     }
 
     /// RFC 2328 §16.4 (#614): a type-1 external beats a type-2 whatever the
@@ -2180,7 +2320,7 @@ mod tests {
                 ("2001:db8:2::/128".parse().unwrap(), 7),
             ]
         );
-        assert_eq!(view.asbrs, vec![(r2, 5, 0)]);
+        assert_eq!(view.asbrs, vec![(r2, 5, lsa::OPTION_V6 | lsa::OPTION_R)]);
     }
 
     #[test]
@@ -2534,7 +2674,7 @@ mod tests {
             r3,
             RouterLsaBody {
                 flags: 0,
-                options: 0,
+                options: lsa::OPTION_V6 | lsa::OPTION_R,
                 links: vec![transit(3, 1, r1, 1)],
             },
         )]

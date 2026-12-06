@@ -373,6 +373,7 @@ async fn resync(
     });
     let pending = vrf == VrfRequirement::Pending;
     sessions.set_maximum_paths(own.maximum_paths).await;
+    sessions.set_mac_mobility(own.mac_mobility).await;
     sessions.set_graceful_shutdown(gs_knobs(own)).await;
     sessions
         .set_gr_stale_time(own.graceful_restart.stale_time())

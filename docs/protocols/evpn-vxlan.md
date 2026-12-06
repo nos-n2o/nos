@@ -496,6 +496,19 @@ When a host moves from one router to another, both may briefly advertise its MAC
 
 A MAC's mobility state lives as long as a route for it exists (#1784, #1785). When the holder withdraws or its session goes down, the best remaining advertisement (sticky first, then higher sequence, then lower tunnel address) holds the MAC, and a router that advertises it locally announces it again; with none left the state is dropped, so a new router with a lower sequence holds the MAC. Only the move history of the last 3 minutes is kept after that, so duplicate detection still counts across a withdraw. A route that stays is never forgotten, however long it is quiet.
 
+Duplicate-MAC detection is tunable per BGP instance (RFC 7432 section 15.2):
+
+```
+set bgp instance r1 mac-mobility move-limit 5
+set bgp instance r1 mac-mobility move-window 180
+set bgp instance r1 mac-mobility auto-release true
+clear bgp r1 mac-mobility
+```
+
+- More than `move-limit` moves (default 5, at least 1) of one MAC inside `move-window` seconds (default 180, 1 to 3600) freeze it: the current holder stays and later claims are ignored.
+- `auto-release` (default true) lifts the freeze when a whole window passes without a move. With `false` only `clear bgp <instance> mac-mobility` lifts it (the RFC 7432 section 15.2 behaviour). REST: `POST /v1/bgp/{instance}/clear-mac-mobility`, optional `?mac=aa:bb:cc:dd:ee:ff`.
+- The sticky bit is not set: NOS has no static MAC entry.
+
 A MAC address behind a multi-homed Ethernet Segment is not a move: every router on the segment advertises it with the same ESI, and they all keep their advertisement and share one sequence number. Only an advertisement behind a different ESI (or a single-homed one, ESI 0) competes as above.
 
 ### The designated forwarder

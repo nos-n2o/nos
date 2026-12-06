@@ -1,4 +1,4 @@
-//! `nos-radius-stub --listen 0.0.0.0:1812 --secret S --user name:password:role ...`
+//! `nos-radius-stub --listen 0.0.0.0:1812 --secret S --user name:password:role ... [--omit-reply-ma]`
 //! The e2e lab's RADIUS server.
 
 use nos_radius::StubUser;
@@ -7,7 +7,13 @@ use nos_radius::StubUser;
 async fn main() -> std::io::Result<()> {
     let mut args = std::env::args().skip(1);
     let (mut listen, mut secret, mut users) = ("0.0.0.0:1812".to_string(), String::new(), vec![]);
+    let mut omit_ma = false;
     while let Some(flag) = args.next() {
+        // Test the client's BlastRADIUS reply check (#1860): replies carry no MA.
+        if flag == "--omit-reply-ma" {
+            omit_ma = true;
+            continue;
+        }
         let value = args.next().unwrap_or_default();
         match flag.as_str() {
             "--listen" => listen = value,
@@ -29,5 +35,5 @@ async fn main() -> std::io::Result<()> {
         }
     }
     let addr = listen.parse().expect("--listen is host:port");
-    nos_radius::serve_stub(addr, secret.as_bytes(), &users).await
+    nos_radius::serve_stub(addr, secret.as_bytes(), &users, omit_ma).await
 }

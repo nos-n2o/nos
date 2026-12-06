@@ -4,7 +4,8 @@
 //! own body obfuscation, not a choice (see `docs/architecture/auth.md`).
 
 mod client;
-mod packet;
+#[doc(hidden)]
+pub mod packet;
 mod stub;
 
 pub use client::{account, av, login, AuthError, Pool, Server};

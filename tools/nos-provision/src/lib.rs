@@ -1405,6 +1405,14 @@ pub struct Args {
     #[arg(long, requires = "ra_profile")]
     pub ra_managed: bool,
 
+    /// Router preference `high` of `--ra-profile`.
+    #[arg(long, requires = "ra_profile")]
+    pub ra_high_preference: bool,
+
+    /// `router-lifetime` (seconds) of `--ra-profile`.
+    #[arg(long, requires = "ra_profile")]
+    pub ra_router_lifetime: Option<u32>,
+
     /// Sets the O flag of `--ra-profile`.
     #[arg(long, requires = "ra_profile")]
     pub ra_other_config: bool,
@@ -1872,6 +1880,10 @@ pub struct Args {
     /// (`OspfAreaOp::SetNssaTranslatorHoldDown`); `0` translates at once.
     #[arg(long, requires = "ospf_area")]
     pub ospf_nssa_translator_hold_down: Option<u16>,
+    /// The NSSA ABR originates a Type-7 default into `--ospf-area`
+    /// (`OspfAreaOp::SetNssaDefaultOriginate`).
+    #[arg(long, requires = "ospf_area")]
+    pub ospf_nssa_default_originate: bool,
     /// `<cidr>[:not-advertise]`: an RFC 2328 §3.5 range on `--ospf-area`
     /// (`OspfAreaOp::SetRange`, upserted).
     #[arg(long, requires = "ospf_area")]
@@ -2765,6 +2777,10 @@ fn ra_profile_from_args(args: &Args) -> Option<nos_proto::schema::RaProfile> {
     if let Some(m) = args.ra_max_interval {
         p.max_interval = m;
     }
+    if args.ra_high_preference {
+        p.preference = nos_proto::schema::RaPreference::High;
+    }
+    p.router_lifetime = args.ra_router_lifetime;
     p.prefixes = args
         .ra_prefix
         .iter()
@@ -5447,6 +5463,13 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
                 instance: instance.clone(),
                 area_id,
                 cost: (cost != 0).then_some(cost),
+            }));
+        }
+        if args.ospf_nssa_default_originate {
+            ops.push(ConfigOp::OspfArea(OspfAreaOp::SetNssaDefaultOriginate {
+                instance: instance.clone(),
+                area_id,
+                enabled: true,
             }));
         }
         if let Some(seconds) = args.ospf_nssa_translator_hold_down {

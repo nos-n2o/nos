@@ -54,6 +54,7 @@ mod tests {
             cluster_id: None,
             maximum_paths: None,
             confederation: nos_proto::BgpConfederation::default(),
+            mac_mobility: nos_proto::BgpMacMobility::default(),
             rpki_caches: Vec::new(),
             bmp_stations: Vec::new(),
             aggregates: Vec::new(),

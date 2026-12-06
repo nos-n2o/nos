@@ -157,13 +157,7 @@ pub(crate) fn valid_profile_timers(profiles: &[Ospfv3Profile]) -> garde::Result 
         if p.passive && p.network_type == Some(NetworkType::Hybrid) {
             return Err(garde::Error::new("passive excludes hybrid"));
         }
-        if let (Some(hello), Some(dead)) = (p.hello_interval, p.dead_interval)
-            && dead <= hello
-        {
-            return Err(garde::Error::new(
-                "dead-interval must be greater than hello-interval when both are set",
-            ));
-        }
+        super::ospf_profile::valid_intervals(p.hello_interval, p.dead_interval)?;
     }
     Ok(())
 }

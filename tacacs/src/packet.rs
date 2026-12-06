@@ -10,6 +10,8 @@ pub const VERSION_ASCII: u8 = 0xc0;
 /// `TAC_PLUS_SINGLE_CONNECT_FLAG` (§4.5): set by the client on the first
 /// packet of a connection, echoed by a server that agrees.
 pub const FLAG_SINGLE_CONNECT: u8 = 4;
+/// `TAC_PLUS_UNENCRYPTED_FLAG` (RFC 8907 §4.1).
+pub const FLAG_UNENCRYPTED: u8 = 1;
 pub const TYPE_AUTHEN: u8 = 1;
 pub const TYPE_AUTHOR: u8 = 2;
 pub const TYPE_ACCT: u8 = 3;

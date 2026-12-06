@@ -16,8 +16,8 @@ use crate::packet::{
     parse_acct_reply, parse_authen_reply, parse_author_response, seal, session_id, AcctFlags,
     Header, ACCT_SUCCESS, AUTHEN_ERROR, AUTHEN_FAIL, AUTHEN_FOLLOW, AUTHEN_GETDATA, AUTHEN_GETPASS,
     AUTHEN_GETUSER, AUTHEN_PASS, AUTHEN_RESTART, AUTHOR_ERROR, AUTHOR_FOLLOW, AUTHOR_PASS_ADD,
-    AUTHOR_PASS_REPL, FLAG_SINGLE_CONNECT, HEADER, MAX_BODY, TYPE_ACCT, TYPE_AUTHEN, TYPE_AUTHOR,
-    VERSION_ASCII, VERSION_PAP,
+    AUTHOR_PASS_REPL, FLAG_SINGLE_CONNECT, FLAG_UNENCRYPTED, HEADER, MAX_BODY, TYPE_ACCT,
+    TYPE_AUTHEN, TYPE_AUTHOR, VERSION_ASCII, VERSION_PAP,
 };
 
 /// A pooled connection unused for this long is dropped, not reused.
@@ -190,6 +190,9 @@ impl<'a> Session<'a> {
             if r.ty != h.ty || r.seq != seq.wrapping_add(1) || r.session != h.session {
                 return None;
             }
+            if !reply_version_ok(&h, &r) {
+                return None;
+            }
             if r.len as usize > MAX_BODY {
                 return None;
             }
@@ -214,6 +217,14 @@ impl<'a> Session<'a> {
             p.put(self.s, self.conn);
         }
     }
+}
+
+/// RFC 8907 §4.1 (#1842): same major version, minor not above the request's,
+/// and a reply is never unencrypted (we always encrypt).
+fn reply_version_ok(req: &Header, reply: &Header) -> bool {
+    reply.version >> 4 == req.version >> 4
+        && reply.version & 0xf <= req.version & 0xf
+        && reply.flags & FLAG_UNENCRYPTED == 0
 }
 
 fn too_long(parts: &[&str]) -> bool {
@@ -415,6 +426,27 @@ mod tests {
             login(&both[..1], "alice", "pw", "x").await.unwrap_err(),
             AuthError::Unreachable
         );
+    }
+
+    #[test]
+    fn reply_version_and_flags_are_checked() {
+        let h = |version, flags| Header {
+            version,
+            ty: 1,
+            seq: 1,
+            flags,
+            session: 1,
+            len: 0,
+        };
+        let req = h(0xc1, 0);
+        assert!(reply_version_ok(&req, &h(0xc1, 0)));
+        assert!(reply_version_ok(&req, &h(0xc0, 0)));
+        assert!(!reply_version_ok(&req, &h(0xd1, 0)), "major");
+        assert!(
+            !reply_version_ok(&h(0xc0, 0), &h(0xc1, 0)),
+            "minor above ours"
+        );
+        assert!(!reply_version_ok(&req, &h(0xc1, FLAG_UNENCRYPTED)));
     }
 
     #[tokio::test]
