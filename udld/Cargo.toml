@@ -9,4 +9,22 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-thiserror = { workspace = true }
+thiserror     = { workspace = true }
+nos-pki       = { workspace = true }
+nos-proto     = { workspace = true }
+nos-daemon    = { workspace = true }
+nos-l2-socket = { workspace = true }
+tokio         = { workspace = true, features = ["signal"] }
+tokio-util    = { workspace = true }
+futures       = { workspace = true }
+tracing       = { workspace = true }
+clap          = { workspace = true }
+anyhow        = { workspace = true }
+
+[[bin]]
+name = "nos-udldd"
+path = "src/main.rs"
+
+[dev-dependencies]
+nos-pki  = { workspace = true, features = ["testing"] }
+tempfile = { workspace = true }

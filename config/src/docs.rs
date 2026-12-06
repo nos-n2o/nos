@@ -2459,6 +2459,14 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Set a description.",
             "1 to 255 printable ASCII characters. On a physical interface, bond or bridge it is also the kernel interface alias.",
         ),
+        Topic::InterfaceUdld => (
+            "Run UDLD (unidirectional link detection) on the interface.",
+            "`off` (default), `log` (log a unidirectional link) or `shutdown` (also take the link down, err-disabled, until `clear udld` or the recovery timer). UDLD is the Cisco protocol of RFC 5171; no interoperability with other vendors is claimed. Both ends need it on. Physical interfaces only.",
+        ),
+        Topic::InterfaceUdldRecovery => (
+            "Release a UDLD err-disabled link after a delay.",
+            "Seconds, 30 to 86400. Unset: only `clear udld <interface>` releases it. If the cause is still there the link is err-disabled again.",
+        ),
         Topic::SwitchingProfileMemberIsolated => (
             "Make the member an isolated port.",
             "Isolated members of one bridge cannot exchange frames with each other, only with non-isolated ports (uplink, VXLAN port, SVI). Use a second profile with the same domain and `isolated` off for the uplink.",

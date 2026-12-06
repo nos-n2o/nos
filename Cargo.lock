@@ -2515,7 +2515,18 @@ dependencies = [
 name = "nos-udld"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "clap",
+ "futures",
+ "nos-daemon",
+ "nos-l2-socket",
+ "nos-pki",
+ "nos-proto",
+ "tempfile",
  "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
 ]
 
 [[package]]

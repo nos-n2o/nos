@@ -21,8 +21,8 @@ use crate::session::{self, Mode, Resolved};
 use crate::spec::{self, Doc};
 use crate::{
     acl_client, bfd_client, bgp_client, client, fdb_client, format, interface_client, lacp_client,
-    lldp_client, log_client, ospf_client, ospfv3_client, radv_client, rib_client, stp_client, view,
-    watchdog_client,
+    lldp_client, log_client, ospf_client, ospfv3_client, radv_client, rib_client, stp_client,
+    udld_client, view, watchdog_client,
 };
 
 /// Per-session cache of operation documentation fetched from `nos-configd`,
@@ -407,6 +407,8 @@ async fn handle_text_action(
         | Resolved::ShowNeighbours { .. }
         | Resolved::ClearNeighbours { .. }
         | Resolved::ClearFdb { .. }
+        | Resolved::ShowUdld
+        | Resolved::ClearUdld { .. }
         | Resolved::ShowInterface { .. }
         | Resolved::ShowInterfaceBrief
         | Resolved::ShowPortAggregate { .. }
@@ -509,6 +511,14 @@ async fn run_query(action: Resolved, mode: Mode, socket: &Path, watchdog_socket:
             address,
         } => {
             clear_neighbours(watchdog_socket, family, interface, address).await;
+            Outcome::Continue(mode)
+        }
+        Resolved::ShowUdld => {
+            show_udld(watchdog_socket).await;
+            Outcome::Continue(mode)
+        }
+        Resolved::ClearUdld { interface } => {
+            clear_udld(watchdog_socket, interface).await;
             Outcome::Continue(mode)
         }
         Resolved::ClearFdb {
@@ -1763,6 +1773,31 @@ async fn show_router_advertisements(watchdog_socket: &Path, detail: bool, interf
                 println!("{}", format::render_radv_advertisements(&links));
             }
         }
+        Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
+    }
+}
+
+async fn show_udld(watchdog_socket: &Path) {
+    let Some(socket) =
+        resolve_service(watchdog_socket, nos_proto::ServiceRef::Udld, "nos-udldd").await
+    else {
+        return;
+    };
+    match udld_client::get_ports(&socket).await {
+        Ok(ports) => emit(&ports, &format::none(None, "interfaces running udld")),
+        Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
+    }
+}
+
+async fn clear_udld(watchdog_socket: &Path, interface: String) {
+    let Some(socket) =
+        resolve_service(watchdog_socket, nos_proto::ServiceRef::Udld, "nos-udldd").await
+    else {
+        return;
+    };
+    match udld_client::clear(&socket, interface.clone()).await {
+        Ok(true) => println!("udld cleared on {interface}"),
+        Ok(false) => eprintln!("error: udld is not running on {interface}"),
         Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
     }
 }

@@ -440,6 +440,38 @@ pub async fn ipv6_neighbors_clear(
     clear_neighbours(&d, nos_proto::NeighbourFamily::V6, q).await
 }
 
+/// `clear udld <interface>`.
+#[utoipa::path(
+    post, path = "/v1/udld/{interface}/clear", tag = "clear",
+    summary = "Release an interface UDLD holds down and restart detection",
+    params(("interface" = String, Path, description = "interface name")),
+    responses(
+        (status = 200, body = ClearedCount),
+        (status = 404, body = ErrorBody, description = "UDLD does not run on the interface"),
+        (status = 503, body = ErrorBody, description = "nos-udldd is not running")
+    )
+)]
+pub async fn udld_clear(
+    State(d): State<Daemons>,
+    Path(interface): Path<String>,
+) -> ApiResult<Json<ClearedCount>> {
+    match d
+        .service(
+            ServiceRef::Udld,
+            nos_proto::UdldRequest::Clear {
+                interface: interface.clone(),
+            },
+        )
+        .await?
+    {
+        nos_proto::UdldEvent::Cleared(true) => Ok(Json(ClearedCount { count: 1 })),
+        nos_proto::UdldEvent::Cleared(false) => Err(ApiError::NotFound(format!(
+            "udld does not run on '{interface}'"
+        ))),
+        other => Err(unexpected("nos-udldd", &other)),
+    }
+}
+
 /// Filters of `clear fdb`.
 #[derive(serde::Deserialize)]
 pub struct FdbClearQuery {

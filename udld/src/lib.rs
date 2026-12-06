@@ -6,5 +6,7 @@
 // `MAX_ID_LEN`) and the echo list is capped at `MAX_ECHO_PAIRS`.
 #![allow(clippy::cast_possible_truncation)]
 
+pub mod daemon;
 pub mod machine;
 pub mod packet;
+pub mod server;

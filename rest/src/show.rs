@@ -21,7 +21,7 @@ use nos_proto::{
     ServiceRef, StpEvent, StpInstance, StpMst, StpPortCounters, StpRequest, StpSummary,
     VersionInfo, BGP_PAGE_MAX, ROUTES_PAGE_MAX,
 };
-use nos_proto::{NeighbourFamily, NeighbourTable};
+use nos_proto::{NeighbourFamily, NeighbourTable, UdldEvent, UdldPortStatus, UdldRequest};
 use serde::{Deserialize, Serialize};
 
 use utoipa::ToSchema;
@@ -105,6 +105,14 @@ pub async fn ipv6_neighbors(
     Query(q): Query<NeighbourQuery>,
 ) -> ApiResult<Json<NeighbourTable>> {
     Ok(Json(neighbours_of(&d, NeighbourFamily::V6, q).await?))
+}
+
+#[utoipa::path(get, path = "/v1/udld", tag = "show", summary = "Every UDLD-enabled interface: mode, verdict, neighbours, err-disabled", responses((status = 200, body = Vec<UdldPortStatus>), (status = 503, body = ErrorBody, description = "nos-udldd is not running")))]
+pub async fn udld(State(d): State<Daemons>) -> ApiResult<Json<Vec<UdldPortStatus>>> {
+    match d.service(ServiceRef::Udld, UdldRequest::GetPorts).await? {
+        UdldEvent::Ports(p) => Ok(Json(p)),
+        other @ UdldEvent::Cleared(_) => Err(unexpected("nos-udldd", &other)),
+    }
 }
 
 #[derive(Deserialize)]

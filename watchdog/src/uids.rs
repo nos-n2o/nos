@@ -8,7 +8,7 @@ use std::path::Path;
 use anyhow::Context;
 use nos_proto::broker::Role;
 
-/// `Some(uid)` for the sixteen roles `nos-watchdogd` spawns (`Sshd` is uid 0), `None` for
+/// `Some(uid)` for the seventeen roles `nos-watchdogd` spawns (`Sshd` is uid 0), `None` for
 /// `Watchdog` (its own uid, `nos-wd`) and `User` (a person, never a process).
 /// Exhaustive on purpose: a new `Role` fails to compile until it gets a uid.
 /// 10001+ in `Role` declaration order; new roles append, never renumber.
@@ -30,6 +30,7 @@ pub const fn role_uid(role: Role) -> Option<u32> {
         Role::Stpd => Some(10013),
         Role::Acld => Some(10014),
         Role::Radvd => Some(10015),
+        Role::Udldd => Some(10016),
         // Root on purpose (#994): `nos-sshd` hands each connection to `sshd`, which
         // needs uid 0 to authenticate and setuid; it drops its capability set itself.
         Role::Sshd => Some(0),

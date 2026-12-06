@@ -1148,6 +1148,49 @@ async fn show_multicast_snooping_serves_one_and_the_snooping_domains() {
 }
 
 #[tokio::test]
+async fn udld_is_served_and_cleared() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("udld.sock");
+    serve(
+        &sock,
+        ("udldd", ""),
+        |req: nos_proto::UdldRequest| match req {
+            nos_proto::UdldRequest::GetPorts => {
+                nos_proto::UdldEvent::Ports(vec![nos_proto::UdldPortStatus {
+                    interface: "eth1".into(),
+                    mode: nos_proto::UdldMode::Shutdown,
+                    state: nos_proto::UdldState::Unidirectional,
+                    neighbours: vec!["0200000000b2 eth2".into()],
+                    err_disabled: true,
+                }])
+            }
+            nos_proto::UdldRequest::Clear { interface } => {
+                nos_proto::UdldEvent::Cleared(interface == "eth1")
+            }
+        },
+    );
+    let f = fixture(vec![(ServiceRef::Udld, sock)]).await;
+    let (s, v) = send(&f.app, Method::GET, "/v1/udld", None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v[0]["state"], "unidirectional");
+    assert_eq!(v[0]["mode"], "shutdown");
+    assert_eq!(v[0]["err_disabled"], true);
+    let (s, v) = send(&f.app, Method::POST, "/v1/udld/eth1/clear", None).await;
+    assert_eq!((s, &v["count"]), (StatusCode::OK, &serde_json::json!(1)));
+    assert_eq!(
+        send(&f.app, Method::POST, "/v1/udld/eth9/clear", None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    let none = fixture(vec![]).await;
+    assert_eq!(
+        send(&none.app, Method::GET, "/v1/udld", None).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+}
+
+#[tokio::test]
 async fn neighbours_are_served_and_cleared_with_their_filters() {
     let dir = tempfile::tempdir().unwrap();
     let ifd = dir.path().join("interfaced.sock");

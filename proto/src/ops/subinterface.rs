@@ -323,6 +323,8 @@ pub(super) fn ensure_subinterface_mut<'a>(
 ) -> Result<&'a mut Subinterface, OpError> {
     if !config.interfaces.iter().any(|i| i.name == interface) {
         config.interfaces.push(Interface {
+            udld: crate::schema::UdldMode::default(),
+            udld_recovery: None,
             description: None,
             shutdown: false,
             l3: crate::schema::L3Settings::default(),
@@ -386,6 +388,8 @@ mod tests {
 
     fn interface(name: &str, subinterfaces: Vec<Subinterface>) -> Interface {
         Interface {
+            udld: crate::schema::UdldMode::default(),
+            udld_recovery: None,
             description: None,
             shutdown: false,
             l3: crate::schema::L3Settings::default(),

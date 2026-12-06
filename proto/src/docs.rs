@@ -761,6 +761,10 @@ InterfaceL3Urpf,
     SwitchingProfileMemberInnerVlan,
     /// `SwitchingProfileMember.isolated`
     SwitchingProfileMemberIsolated,
+    /// `Interface.udld`
+    InterfaceUdld,
+    /// `Interface.udld_recovery`
+    InterfaceUdldRecovery,
     /// `Subinterface.shutdown`
     SubinterfaceShutdown,
     /// `Subinterface.description`

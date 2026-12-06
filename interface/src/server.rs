@@ -102,6 +102,7 @@ fn allowed(role: Role, req: &InterfaceRequest) -> bool {
                     | Role::Lacpd
                     | Role::Lldpd
                     | Role::Radvd
+                    | Role::Udldd
                     | Role::Ribd
             )
         }
@@ -110,8 +111,7 @@ fn allowed(role: Role, req: &InterfaceRequest) -> bool {
         }
         InterfaceRequest::SetErrDisabled { source, .. } => match source {
             ErrDisableSource::Stp => role == Role::Stpd,
-            // ponytail: no Udld role until `nos-udldd` exists (batch 8).
-            ErrDisableSource::Udld => false,
+            ErrDisableSource::Udld => role == Role::Udldd,
         },
     }
 }
@@ -827,6 +827,7 @@ mod authz_tests {
                         | Role::Lacpd
                         | Role::Lldpd
                         | Role::Radvd
+                        | Role::Udldd
                         | Role::Ribd
                 ),
                 "{role:?} subscribe"

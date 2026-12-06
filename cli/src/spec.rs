@@ -1202,6 +1202,34 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
             mac: None,
             interface: Some(name.to_string()),
         }),
+    cmd!(["show" "udld"],
+        Doc::Local {
+            summary: "Show every UDLD-enabled interface.",
+            detail: "Queries nos-udldd (resolved via nos-watchdogd) for each interface with \
+                     udld on: the mode, the verdict (unknown, bidirectional or \
+                     unidirectional), the neighbours heard and whether UDLD holds the link \
+                     down. UDLD is the Cisco protocol of RFC 5171; interoperability with \
+                     other vendors is not claimed.",
+        },
+        Always,
+        Command::ShowUdld),
+    cmd!(["clear" "udld" (name: InterfaceName)],
+        Doc::Local {
+            summary: "Release an interface UDLD holds down and restart detection.",
+            detail: "Lifts the err-disabled state UDLD put on <name> at once, instead of \
+                     waiting for 'udld-recovery'. If the cause is still there the link is \
+                     err-disabled again. Reported as an error if UDLD does not run on <name>.",
+        },
+        Always,
+        |name| Command::ClearUdld { interface: name.to_string() }),
+    cmd!(["clear" "lldp" "unidirectional" (name: InterfaceName)],
+        Doc::Local {
+            summary: "Alias of `clear udld <interface>`.",
+            detail: "The same action under the name some operators expect: release an \
+                     interface UDLD holds down and restart detection.",
+        },
+        Always,
+        |name| Command::ClearUdld { interface: name.to_string() }),
     cmd!(["show" "multicast-snooping"],
         Doc::Local {
             summary: "Show the multicast groups of every broadcast domain with snooping on.",

@@ -54,6 +54,12 @@ pub enum Command {
         interface: Option<String>,
         address: Option<std::net::IpAddr>,
     },
+    /// `show udld` (#1859).
+    ShowUdld,
+    /// `clear udld <if>` / `clear lldp unidirectional <if>` (#1859).
+    ClearUdld {
+        interface: String,
+    },
     /// `clear fdb <domain> [mac <mac>] [interface <if>]` (#1738).
     ClearFdb {
         domain: String,
@@ -499,6 +505,16 @@ mod tests {
                 name: Some("EDGE".into())
             }
         );
+    }
+
+    #[test]
+    fn udld_commands_parse() {
+        assert_eq!(Command::parse("show udld"), Command::ShowUdld);
+        let clear = Command::ClearUdld {
+            interface: "eth1".into(),
+        };
+        assert_eq!(Command::parse("clear udld eth1"), clear);
+        assert_eq!(Command::parse("clear lldp unidirectional eth1"), clear);
     }
 
     #[test]
