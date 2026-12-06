@@ -64,6 +64,12 @@ pub enum ServiceRef {
     Udld,
     /// The single `nos-ztpd` instance, resolved directly like `Udld`.
     Ztp,
+    /// The single `nos-ntpd` instance, resolved directly like `Ztp`.
+    Ntp,
+    /// The single `nos-relayd` instance, resolved directly like `Ztp`.
+    Relay,
+    /// The single `nos-probed` instance, resolved directly like `Ztp`.
+    Probe,
 }
 
 impl ServiceRef {
@@ -87,6 +93,9 @@ impl ServiceRef {
             ServiceRef::Radv => Role::Radvd,
             ServiceRef::Udld => Role::Udldd,
             ServiceRef::Ztp => Role::Ztpd,
+            ServiceRef::Ntp => Role::Ntpd,
+            ServiceRef::Relay => Role::Relayd,
+            ServiceRef::Probe => Role::Probed,
         }
     }
 
@@ -109,7 +118,10 @@ impl ServiceRef {
             | ServiceRef::Acl
             | ServiceRef::Radv
             | ServiceRef::Udld
-            | ServiceRef::Ztp => "",
+            | ServiceRef::Ztp
+            | ServiceRef::Ntp
+            | ServiceRef::Relay
+            | ServiceRef::Probe => "",
         }
     }
 }
@@ -164,13 +176,19 @@ pub enum Role {
     Udldd,
     /// `nos-ztpd`.
     Ztpd,
+    /// `nos-ntpd`.
+    Ntpd,
+    /// `nos-relayd`.
+    Relayd,
+    /// `nos-probed`.
+    Probed,
     /// A person, authenticated by login; the certificate's name is the username.
     User,
 }
 
 impl Role {
     /// Every role, in declaration order.
-    pub const ALL: [Role; 20] = [
+    pub const ALL: [Role; 23] = [
         Role::Watchdog,
         Role::Configd,
         Role::Logd,
@@ -190,6 +208,9 @@ impl Role {
         Role::Sshd,
         Role::Udldd,
         Role::Ztpd,
+        Role::Ntpd,
+        Role::Relayd,
+        Role::Probed,
         Role::User,
     ];
 
@@ -215,6 +236,9 @@ impl Role {
             Role::Sshd => "sshd",
             Role::Udldd => "udldd",
             Role::Ztpd => "ztpd",
+            Role::Ntpd => "ntpd",
+            Role::Relayd => "relayd",
+            Role::Probed => "probed",
             Role::User => "user",
         }
     }
@@ -394,6 +418,15 @@ pub enum WatchdogRequest {
         /// The new cleartext password.
         password: String,
     },
+    /// `nos-ntpd` only (#1769): the system clock moved from `old` to `new`
+    /// (Unix seconds) by a step. The watchdog then rotates every daemon
+    /// leaf certificate and re-signs the CRL at once. Answered with `Ok`.
+    ClockStepped {
+        /// The time before the step.
+        old: i64,
+        /// The time after the step.
+        new: i64,
+    },
 }
 
 // Manual `Debug`: a `Login` is one log line away from leaking a password.
@@ -452,6 +485,11 @@ impl fmt::Debug for WatchdogRequest {
             WatchdogRequest::ResetAdminPassword { .. } => f
                 .debug_struct("ResetAdminPassword")
                 .field("password", &"<hidden>")
+                .finish(),
+            WatchdogRequest::ClockStepped { old, new } => f
+                .debug_struct("ClockStepped")
+                .field("old", old)
+                .field("new", new)
                 .finish(),
         }
     }

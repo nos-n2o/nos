@@ -298,6 +298,15 @@ pub enum Request {
     /// with no user in its config and nothing changed since)? Replies
     /// `Event::FactoryDefault`.
     IsFactoryDefault,
+    /// `nos-probed`-only (#1735): the role of the person `name` (the
+    /// certificate's user, with the `claim` role an external backend put in
+    /// it), same lookup as the permission check. Replies `Event::UserRole`.
+    GetUserRole {
+        /// The user's name.
+        name: String,
+        /// The role claim in the user's certificate.
+        claim: Option<crate::UserRole>,
+    },
 }
 
 /// Messages sent from the config daemon to a component client.
@@ -370,6 +379,8 @@ pub enum Event {
     Accounted,
     /// Reply to `IsFactoryDefault` (#1841).
     FactoryDefault(bool),
+    /// Reply to `GetUserRole` (#1735).
+    UserRole(crate::UserRole),
 }
 
 /// `^[a-z_][a-z0-9_-]{0,31}$`: what a passwd name may be (no `:`, newline,

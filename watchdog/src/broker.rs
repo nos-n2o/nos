@@ -283,6 +283,7 @@ fn allowed(peer: Option<&PeerId>, request: &WatchdogRequest) -> bool {
         WatchdogRequest::Heartbeat => role.is_some_and(|r| r != Role::User.as_str()),
         // Only the root-only admin socket (`admin.rs`) serves it, never this one.
         WatchdogRequest::ResetAdminPassword { .. } => false,
+        WatchdogRequest::ClockStepped { .. } => role == Some(Role::Ntpd.as_str()),
     }
 }
 
@@ -307,6 +308,11 @@ async fn dispatch(
             if let Some(p) = peer {
                 crate::heartbeat::record(&p.role, &p.name);
             }
+            WatchdogEvent::Ok
+        }
+        WatchdogRequest::ClockStepped { old, new } => {
+            // ponytail: leaf rotation and CRL re-sign land with the ntp step.
+            warn!(old, new, "clock stepped");
             WatchdogEvent::Ok
         }
         WatchdogRequest::Login {

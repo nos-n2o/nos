@@ -108,6 +108,146 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Limit zero-touch provisioning to some interfaces.",
             "Adds a physical interface that ZTP may use. With none listed, every physical interface is used. `delete` removes one.",
         ),
+        Topic::Dns => (
+            "DNS resolver settings.",
+            "The resolver every daemon uses for a server given by name (syslog, RADIUS, TACACS+, BMP, NTP, ping). A name needs at least one `dns server`. There is no DNSSEC and no resolv.conf.",
+        ),
+        Topic::DnsServers => (
+            "Add a DNS server.",
+            "Servers are tried in order, at most 3. The key is the address. `delete` removes one.",
+        ),
+        Topic::DnsServerRoutingTable => (
+            "Query a DNS server inside a VRF.",
+            "Names a routing table; the query leaves through its VRF. Default: the default namespace.",
+        ),
+        Topic::DnsSearch => (
+            "Add a DNS search domain.",
+            "A name with no dot is tried with each search domain first. At most 6, each a valid DNS name. `delete` removes one.",
+        ),
+        Topic::Ntp => (
+            "NTP and NTS time client settings.",
+            "With no server, `nos-ntpd` does nothing. `show ntp` gives the state.",
+        ),
+        Topic::NtpServers => (
+            "Add a time server.",
+            "At most 8. Each has a name (the key) and an address. `delete` removes one.",
+        ),
+        Topic::NtpSourceAddress => (
+            "Set the source address of NTP queries.",
+            "The address must be local: the daemon binds to it. Default: chosen by the kernel.",
+        ),
+        Topic::NtpAddress => (
+            "Set the address of a time server.",
+            "An IP address or a DNS name. A name needs a `dns server`.",
+        ),
+        Topic::NtpRoutingTable => (
+            "Query a time server inside a VRF.",
+            "Names a routing table. Default: the default namespace.",
+        ),
+        Topic::NtpNts => (
+            "Use NTS for this server.",
+            "Network Time Security (RFC 8915): NTS-KE over TLS 1.3 gets keys and cookies, then NTP packets are authenticated.",
+        ),
+        Topic::NtpPrefer => (
+            "Prefer this server.",
+            "Breaks a tie in favour of this server when selecting the source.",
+        ),
+        Topic::NtpPort => (
+            "Set the NTP port of a server.",
+            "Default 123. With NTS the port comes from NTS-KE.",
+        ),
+        Topic::NtpTls => (
+            "Set how the NTS-KE server is authenticated.",
+            "Only with `nts`. Default: the public web root certificates. Set `ca` or `fingerprint` to replace them for this server.",
+        ),
+        Topic::NtpTlsCa => (
+            "Set the CA certificate for NTS-KE.",
+            "PEM text. The server certificate must chain to it. Exactly one of `ca` and `fingerprint`.",
+        ),
+        Topic::NtpTlsFingerprint => (
+            "Set the certificate fingerprint for NTS-KE.",
+            "`SHA-256:` plus 32 hex octets separated by colons: the hash of the server certificate. Exactly one of `ca` and `fingerprint`.",
+        ),
+        Topic::DhcpRelayProfile => (
+            "Named DHCP relay settings.",
+            "A profile is attached to an interface, subinterface or broadcast domain with `dhcp-relay <profile>`. `nos-relayd` relays DHCPv4 (RFC 2131) and DHCPv6 (RFC 8415).",
+        ),
+        Topic::DhcpRelayServers => (
+            "Add a DHCP server to a profile.",
+            "1 to 8. A v4 address enables the DHCPv4 relay, a v6 address the DHCPv6 relay. Not unspecified, loopback or multicast.",
+        ),
+        Topic::DhcpRelayServerRoutingTable => (
+            "Reach a DHCP server inside a VRF.",
+            "Names a routing table. Default: the table of the client link.",
+        ),
+        Topic::DhcpRelaySourceInterface => (
+            "Set the source interface of relayed packets.",
+            "An interface (usually a loopback). Its address is the source of relayed packets and the DHCPv4 giaddr. With v4 servers it needs option 82 or link selection.",
+        ),
+        Topic::DhcpRelayOption82 => (
+            "Relay agent information option (RFC 3046).",
+            "Off by default.",
+        ),
+        Topic::DhcpRelayOption82Enable => (
+            "Add option 82 to relayed requests.",
+            "Default false. The option is removed from replies before the client sees them.",
+        ),
+        Topic::DhcpRelayCircuitId => (
+            "Set the circuit ID.",
+            "Sub-option 1 and the DHCPv6 Interface-Id. Default: the interface name.",
+        ),
+        Topic::DhcpRelayRemoteId => (
+            "Set the remote ID.",
+            "Sub-option 2. Sent only when set. It must be unique in the network.",
+        ),
+        Topic::DhcpRelayLinkSelection => (
+            "Add link selection (RFC 3527).",
+            "DHCPv4 only. Sub-option 5 holds the client subnet. Needs a v4 server.",
+        ),
+        Topic::DhcpRelayServerIdOverride => (
+            "Add server identifier override (RFC 5107).",
+            "DHCPv4 only. Sub-option 11; renewals then go to the relay. Needs a v4 server.",
+        ),
+        Topic::DhcpRelayMaxHops => (
+            "Set the relay hop limit.",
+            "1 to 16, default 8. A packet at the limit is dropped.",
+        ),
+        Topic::DhcpRelayRateLimit => (
+            "Set the relay rate limit.",
+            "Packets per second per link, 1 to 100000, default 100. More are dropped and counted.",
+        ),
+        Topic::InterfaceDhcpRelay => (
+            "Attach a DHCP relay profile.",
+            "Names a `dhcp-relay-profile`. The link then relays DHCP to the profile servers.",
+        ),
+        Topic::ProbePolicy => (
+            "Limits of ping, traceroute and mtr.",
+            "Every value has a default and a fixed ceiling that no config can pass. `nos-probed` enforces them.",
+        ),
+        Topic::ProbePolicyMaxSessions => (
+            "Set the probe sessions allowed at once.",
+            "1 to 32, default 8. One session per user at a time.",
+        ),
+        Topic::ProbePolicyMaxCount => (
+            "Set the probes allowed per session.",
+            "1 to 1000, default 100.",
+        ),
+        Topic::ProbePolicyMaxSize => (
+            "Set the largest probe payload.",
+            "0 to 9000 bytes, default 1400.",
+        ),
+        Topic::ProbePolicyMinInterval => (
+            "Set the shortest interval between probes.",
+            "20 to 10000 ms, default 100.",
+        ),
+        Topic::ProbePolicyMaxDuration => (
+            "Set the longest probe session.",
+            "1 to 600 seconds, default 120. A longer session is refused up front.",
+        ),
+        Topic::ProbePolicyRate => (
+            "Set the probe packet rate.",
+            "1 to 200 packets per second per session, default 20.",
+        ),
         Topic::Lldp => (
             "System-wide LLDP settings.",
             "The LLDP timers and management address every LLDP-enabled interface advertises with; per-interface transmit/receive and destination are set on the interface itself.",

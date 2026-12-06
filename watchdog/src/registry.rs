@@ -110,6 +110,8 @@ impl EndpointRegistry {
             ServiceRef::Radv => return Some(radv_socket.to_path_buf()),
             ServiceRef::Udld => return Some(udld_socket.to_path_buf()),
             ServiceRef::Ztp => return Some(ztp_socket.to_path_buf()),
+            // ponytail: wired with the daemons (ntp, relay, probe steps); None until then.
+            ServiceRef::Ntp | ServiceRef::Relay | ServiceRef::Probe => return None,
             ServiceRef::RibTable(name) => (EndpointKind::RibTable, name),
             ServiceRef::BgpInstance(name) => (EndpointKind::BgpInstance, name),
             ServiceRef::OspfInstance(name) => (EndpointKind::OspfInstance, name),

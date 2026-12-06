@@ -20,6 +20,12 @@ pub mod broadcast_domain;
 pub mod community_alias;
 /// Named groups of community aliases (`CommunityGroup`) for RPL scripts.
 pub mod community_group;
+/// DHCP relay profiles (`DhcpRelayProfile`, #1743).
+pub mod dhcp_relay_profile;
+/// DNS resolver settings (`DnsSettings`, #1773).
+pub mod dns;
+/// `Host`: an IP or a DNS name.
+pub mod host;
 /// Interfaces and subinterfaces (`Interface`) with their L3 attachment points.
 pub mod interface;
 pub mod lldp;
@@ -28,6 +34,8 @@ pub mod lldp_med_profile;
 pub mod logging;
 /// Login lockout settings (`LoginPolicy`).
 pub mod login_policy;
+/// NTP / NTS client settings (`NtpSettings`, #1769).
+pub mod ntp;
 /// `OSPFv2` areas (`OspfArea`): type, ranges, virtual links and interface profiles.
 pub mod ospf_area;
 /// An `OSPFv2` speaker (`OspfInstance`), one `nos-ospfd` process each.
@@ -48,6 +56,8 @@ pub mod policy_symbols;
 pub mod port_aggregate;
 /// Named prefix match lists (`PrefixList`) for RPL scripts.
 pub mod prefix_list;
+/// Probe limits (`ProbePolicy`, #1735).
+pub mod probe_policy;
 /// Per-role visibility of secrets (`Config::for_role`, #384).
 pub mod ra_profile;
 pub mod redact;
@@ -94,6 +104,9 @@ pub use bgp_peer_group::{
 pub use broadcast_domain::BroadcastDomain;
 pub use community_alias::CommunityAlias;
 pub use community_group::CommunityGroup;
+pub use dhcp_relay_profile::{DhcpRelayOption82, DhcpRelayProfile, DhcpRelayServer};
+pub use dns::{DnsServer, DnsSettings};
+pub use host::Host;
 pub use interface::{
     loopback_table_name, Forwarding, Interface, InterfaceAddress, L3Settings, Subinterface, Urpf,
     LOOPBACK_PREFIX,
@@ -109,6 +122,7 @@ pub use logging::{
     parse_fingerprint, LoggingSettings, SyslogFacility, SyslogServer, SyslogTls, SyslogTransport,
 };
 pub use login_policy::{LoginPolicy, LOCKOUT_WINDOW_SECS_DEFAULT, MAX_FAILURES_DEFAULT};
+pub use ntp::{NtpServer, NtpSettings, NtpTls};
 pub use ospf_area::{OspfArea, OspfAreaRange, OspfAreaType, OspfVirtualLink};
 pub use ospf_instance::{OspfInstance, OspfPrefixSid, SegmentRouting, SpfThrottle};
 pub use ospf_profile::{
@@ -125,6 +139,7 @@ pub use port_aggregate::{
     LacpVersion, PortAggregate, PortAggregateMode,
 };
 pub use prefix_list::{PrefixList, PrefixListEntry};
+pub use probe_policy::ProbePolicy;
 pub use ra_profile::{RaDnssl, RaPreference, RaPrefix, RaProfile, RaRdnss};
 pub use routing_table::{
     effective_tag, Redistribute, RedistributeSource, RedistributeTarget, RestApi, RoutingTable,
@@ -353,6 +368,31 @@ pub struct Config {
     #[garde(skip)]
     #[cli(topic = Ztp, words = "ztp")]
     pub ztp: ZtpSettings,
+
+    /// DNS resolver (`nos-dns`): names in a `Host` field resolve through it.
+    #[serde(default)]
+    #[garde(dive)]
+    #[cli(topic = Dns, words = "dns")]
+    pub dns: DnsSettings,
+
+    /// NTP / NTS time client (`nos-ntpd`).
+    #[serde(default)]
+    #[garde(dive)]
+    #[cli(topic = Ntp, words = "ntp")]
+    pub ntp: NtpSettings,
+
+    /// Named DHCP relay settings, referenced by `dhcp-relay` from interfaces,
+    /// subinterfaces and broadcast domains.
+    #[serde(default)]
+    #[garde(dive, custom(|v: &Vec<DhcpRelayProfile>, _ctx: &Config| v.iter().try_for_each(|p| p.check().map_err(garde::Error::new))))]
+    #[cli(topic = DhcpRelayProfile, words = "dhcp-relay-profile")]
+    pub dhcp_relay_profiles: Vec<DhcpRelayProfile>,
+
+    /// Limits of `ping`, `traceroute` and `mtr` (`nos-probed`).
+    #[serde(default)]
+    #[garde(dive)]
+    #[cli(topic = ProbePolicy, words = "probe-policy")]
+    pub probe_policy: ProbePolicy,
 }
 
 impl Config {
@@ -407,6 +447,10 @@ impl Default for Config {
             acls: Vec::new(),
             admin: Admin::default(),
             ztp: ZtpSettings::default(),
+            dns: DnsSettings::default(),
+            ntp: NtpSettings::default(),
+            dhcp_relay_profiles: Vec::new(),
+            probe_policy: ProbePolicy::default(),
         }
     }
 }

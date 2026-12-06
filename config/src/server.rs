@@ -336,6 +336,9 @@ async fn dispatch_unmasked(
                 }
             }
         }
+        Request::GetUserRole { name, claim } => {
+            Event::UserRole(store.user_role(&name, claim).await)
+        }
         Request::IsFactoryDefault => Event::FactoryDefault(store.factory_default()),
         Request::ZtpApply { config } => match store.ztp_apply(*config).await {
             Ok(warnings) => {

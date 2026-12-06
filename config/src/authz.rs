@@ -24,6 +24,7 @@ pub fn allowed(role: Role, req: &Request) -> bool {
         Request::ListExternalUsers => matches!(role, Role::User | Role::Restd | Role::Watchdog),
         Request::SetSshHostKey { .. } => role == Role::Sshd,
         Request::ZtpApply { .. } | Request::IsFactoryDefault => role == Role::Ztpd,
+        Request::GetUserRole { .. } => role == Role::Probed,
         Request::AdminAllocateExternalUser { .. } | Request::ClearExternalUser { .. } => {
             matches!(role, Role::User | Role::Restd)
         }
@@ -99,7 +100,8 @@ pub fn permitted(user_role: UserRole, actor: &str, req: &Request) -> bool {
         | Request::ClearExternalUser { .. }
         | Request::ListExternalUsers
         | Request::ZtpApply { .. }
-        | Request::IsFactoryDefault => false,
+        | Request::IsFactoryDefault
+        | Request::GetUserRole { .. } => false,
         Request::ApplyOp { op, .. } => {
             matches!(op, ConfigOp::User(UserOp::SetPassword { name, .. }) if name == actor)
         }

@@ -120,6 +120,14 @@ pub struct ConfigDiff {
     pub spanning_tree: Vec<FieldDiff>,
     /// Field-level, like `lldp`: `Config.ztp` is one singleton section.
     pub ztp: Vec<FieldDiff>,
+    /// Field-level, like `ztp`: `Config.dns`.
+    pub dns: Vec<FieldDiff>,
+    /// Field-level, like `ztp`: `Config.ntp`.
+    pub ntp: Vec<FieldDiff>,
+    /// Field-level, like `ztp`: `Config.probe_policy`.
+    pub probe_policy: Vec<FieldDiff>,
+    /// DHCP relay profile changes.
+    pub dhcp_relay_profiles: Vec<SectionDiff>,
     /// STP port profile changes.
     pub stp_port_profiles: Vec<SectionDiff>,
     /// LLDP-MED profile changes.
@@ -159,6 +167,10 @@ impl ConfigDiff {
             && self.sbfd_reflector.is_empty()
             && self.spanning_tree.is_empty()
             && self.ztp.is_empty()
+            && self.dns.is_empty()
+            && self.ntp.is_empty()
+            && self.probe_policy.is_empty()
+            && self.dhcp_relay_profiles.is_empty()
             && self.stp_port_profiles.is_empty()
             && self.lldp_med_profiles.is_empty()
             && self.acls.is_empty()
@@ -170,6 +182,10 @@ impl ConfigDiff {
     /// `scopes` — sections not requested are treated as unchanged (empty),
     /// even if they did change.
     #[must_use]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm per section, like `is_empty`"
+    )]
     pub fn scoped(&self, scopes: &[DiffScope]) -> ConfigDiff {
         ConfigDiff {
             hostname: if scopes.contains(&DiffScope::Hostname) {
@@ -292,6 +308,26 @@ impl ConfigDiff {
             } else {
                 Vec::new()
             },
+            dns: if scopes.contains(&DiffScope::Dns) {
+                self.dns.clone()
+            } else {
+                Vec::new()
+            },
+            ntp: if scopes.contains(&DiffScope::Ntp) {
+                self.ntp.clone()
+            } else {
+                Vec::new()
+            },
+            probe_policy: if scopes.contains(&DiffScope::ProbePolicy) {
+                self.probe_policy.clone()
+            } else {
+                Vec::new()
+            },
+            dhcp_relay_profiles: if scopes.contains(&DiffScope::DhcpRelayProfiles) {
+                self.dhcp_relay_profiles.clone()
+            } else {
+                Vec::new()
+            },
             stp_port_profiles: if scopes.contains(&DiffScope::StpPortProfiles) {
                 self.stp_port_profiles.clone()
             } else {
@@ -375,6 +411,14 @@ pub enum DiffScope {
     SpanningTree,
     /// The ztp section.
     Ztp,
+    /// The dns section.
+    Dns,
+    /// The ntp section.
+    Ntp,
+    /// The probe-policy section.
+    ProbePolicy,
+    /// DHCP relay profiles.
+    DhcpRelayProfiles,
     /// STP port profiles.
     StpPortProfiles,
     /// LLDP-MED profiles.
@@ -475,7 +519,7 @@ mod tests {
             subsections: Vec::new(),
         };
         assert!(ConfigDiff::default().is_empty());
-        let setters: [Set; 29] = [
+        let setters: [Set; 33] = [
             |d, f, _| d.hostname = Some(f),
             |d, _, s| d.bgp_instances.push(s),
             |d, _, s| d.routing_tables.push(s),
@@ -500,6 +544,10 @@ mod tests {
             |d, f, _| d.sbfd_reflector.push(f),
             |d, f, _| d.spanning_tree.push(f),
             |d, f, _| d.ztp.push(f),
+            |d, f, _| d.dns.push(f),
+            |d, f, _| d.ntp.push(f),
+            |d, f, _| d.probe_policy.push(f),
+            |d, _, s| d.dhcp_relay_profiles.push(s),
             |d, _, s| d.stp_port_profiles.push(s),
             |d, _, s| d.lldp_med_profiles.push(s),
             |d, _, s| d.acls.push(s),

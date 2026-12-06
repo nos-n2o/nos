@@ -2745,6 +2745,10 @@ pub fn render_diff(diff: &ConfigDiff, color: bool) -> String {
         ra_profiles,
         lldp_med_profiles,
         ztp,
+        dns,
+        ntp,
+        probe_policy,
+        dhcp_relay_profiles,
     } = diff;
     let mut lines = Vec::new();
 
@@ -2759,6 +2763,9 @@ pub fn render_diff(diff: &ConfigDiff, color: bool) -> String {
         .chain(sbfd_reflector)
         .chain(spanning_tree)
         .chain(ztp)
+        .chain(dns)
+        .chain(ntp)
+        .chain(probe_policy)
         .chain(admin)
     {
         render_field_diff(&mut lines, field, "", color);
@@ -2785,6 +2792,7 @@ pub fn render_diff(diff: &ConfigDiff, color: bool) -> String {
         acls,
         ra_profiles,
         lldp_med_profiles,
+        dhcp_relay_profiles,
     ] {
         for section in sections {
             render_section(&mut lines, section, 0, color);

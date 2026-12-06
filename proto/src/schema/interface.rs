@@ -9,6 +9,7 @@ use crate::validators::{
     unique_key_in,
 };
 
+use super::dhcp_relay_profile::dhcp_relay_reference_valid;
 use super::{Config, LldpDestination, LldpLocation, VlanTag};
 use nos_proto_derive::Cli;
 
@@ -204,6 +205,12 @@ pub struct Subinterface {
     #[garde(custom(|p: &Option<String>, ctx: &Config| ra_profile_reference_valid(p.as_ref(), ctx)))]
     #[cli(topic = InterfaceRaProfile, words = "ra-profile")]
     pub ra_profile: Option<String>,
+
+    /// Names a `DhcpRelayProfile`: relay DHCP from this link (#1743).
+    #[serde(default)]
+    #[garde(custom(|p: &Option<String>, ctx: &Config| dhcp_relay_reference_valid(p.as_ref(), ctx)))]
+    #[cli(topic = InterfaceDhcpRelay, words = "dhcp-relay")]
+    pub dhcp_relay: Option<String>,
 
     /// Names an `Acl` filtering IP packets arriving on this subinterface; the
     /// placement rules are `acl::valid_acl_references`.
@@ -435,6 +442,12 @@ pub struct Interface {
     #[garde(custom(|p: &Option<String>, ctx: &Config| ra_profile_reference_valid(p.as_ref(), ctx)))]
     #[cli(topic = InterfaceRaProfile, words = "ra-profile")]
     pub ra_profile: Option<String>,
+
+    /// Names a `DhcpRelayProfile`: relay DHCP from this link (#1743).
+    #[serde(default)]
+    #[garde(custom(|p: &Option<String>, ctx: &Config| dhcp_relay_reference_valid(p.as_ref(), ctx)))]
+    #[cli(topic = InterfaceDhcpRelay, words = "dhcp-relay")]
+    pub dhcp_relay: Option<String>,
 
     /// Names an `Acl` filtering IP packets arriving on this link; the placement
     /// rules are `acl::valid_acl_references`.
@@ -917,6 +930,7 @@ mod tests {
             description: None,
             shutdown: false,
             ra_profile: None,
+            dhcp_relay: None,
             acl_in: None,
             acl_out: None,
             flowspec: false,
@@ -960,6 +974,7 @@ mod tests {
             description: None,
             shutdown: false,
             ra_profile: None,
+            dhcp_relay: None,
             mtu: None,
             acl_in: None,
             acl_out: None,
@@ -1170,6 +1185,7 @@ mod tests {
             description: None,
             shutdown: false,
             ra_profile: None,
+            dhcp_relay: None,
             mtu: None,
             acl_in: None,
             acl_out: None,
@@ -1202,6 +1218,7 @@ mod tests {
             description: None,
             shutdown: false,
             ra_profile: None,
+            dhcp_relay: None,
             mtu: None,
             acl_in: None,
             acl_out: None,
@@ -1242,6 +1259,7 @@ mod tests {
                 shutdown: false,
                 l3: crate::schema::L3Settings::default(),
                 ra_profile: None,
+                dhcp_relay: None,
                 mtu: None,
                 acl_in: None,
                 acl_out: None,
@@ -1258,6 +1276,7 @@ mod tests {
                 shutdown: false,
                 l3: crate::schema::L3Settings::default(),
                 ra_profile: None,
+                dhcp_relay: None,
                 mtu: None,
                 acl_in: None,
                 acl_out: None,
@@ -1281,6 +1300,7 @@ mod tests {
             description: None,
             shutdown: false,
             ra_profile: None,
+            dhcp_relay: None,
             mtu: None,
             acl_in: None,
             acl_out: None,
@@ -1306,6 +1326,7 @@ mod tests {
                 shutdown: false,
                 l3: crate::schema::L3Settings::default(),
                 ra_profile: None,
+                dhcp_relay: None,
                 mtu: None,
                 acl_in: None,
                 acl_out: None,
@@ -1322,6 +1343,7 @@ mod tests {
                 shutdown: false,
                 l3: crate::schema::L3Settings::default(),
                 ra_profile: None,
+                dhcp_relay: None,
                 mtu: None,
                 acl_in: None,
                 acl_out: None,
@@ -1370,6 +1392,7 @@ mod tests {
             connected_redistribute: None,
             neigh_suppress: false,
             max_remote_macs: None,
+            dhcp_relay: None,
             stp_instance: None,
             stp_priority: None,
             stp_hello_time: None,
@@ -1652,6 +1675,7 @@ mod tests {
             tag: 0,
             routing_table: Some("rt1".into()),
             ra_profile: Some("r".into()),
+            dhcp_relay: None,
             ..Default::default()
         }];
         assert!(cfg.validate_with(&cfg).is_err(), "unknown profile");
@@ -1669,6 +1693,7 @@ mod tests {
         cfg.interfaces[0].subinterfaces = vec![Subinterface {
             tag: 0,
             ra_profile: Some("r".into()),
+            dhcp_relay: None,
             ..Default::default()
         }];
         assert!(cfg.validate_with(&cfg).is_err());

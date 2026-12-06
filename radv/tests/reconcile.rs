@@ -21,6 +21,7 @@ fn config(attached: bool) -> Config {
         interfaces: vec![Interface {
             name: "nos-no-such0".into(),
             ra_profile: attached.then(|| "lan".to_string()),
+            dhcp_relay: None,
             ..Default::default()
         }],
         ..Default::default()
