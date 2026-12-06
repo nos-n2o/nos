@@ -1003,3 +1003,51 @@ fn igmp_and_mld_query_keys() {
         ]
     );
 }
+
+#[test]
+fn mirror_is_a_mirred_egress_mirror_with_pipe_verdict() {
+    let m = one(
+        Protocol::All,
+        FlowerKeys::default(),
+        ActionKind::Mirror { ifindex: 9 },
+    );
+    let act = action_attrs(&m, 0);
+    assert_eq!(act[0].1, b"mirred\0");
+    let opts = nested_attrs(&act[1].1);
+    assert_eq!(opts[0].0, TCA_MIRRED_PARMS);
+    let p = &opts[0].1;
+    assert_eq!(u32_at(p, 8), TC_ACT_PIPE as u32, "verdict pipe");
+    assert_eq!(u32_at(p, 20), TCA_EGRESS_MIRROR as u32);
+    assert_eq!(u32_at(p, 24), 9);
+}
+
+#[test]
+fn mirror_ifindex_zero_is_refused() {
+    let f = filter(
+        Protocol::All,
+        Kind::Flower(FlowerKeys::default()),
+        vec![Action::new(ActionKind::Mirror { ifindex: 0 })],
+    );
+    assert!(encode(&Request::AddFilter(f), 1).is_err());
+}
+
+#[test]
+fn storm_police_exceeds_to_pipe_and_conforms_to_continue() {
+    for unit in [RateUnit::Bytes, RateUnit::Packets] {
+        let m = one(
+            Protocol::All,
+            FlowerKeys::default(),
+            ActionKind::PoliceStorm {
+                rate: 100,
+                burst: 10,
+                unit,
+            },
+        );
+        let act = action_attrs(&m, 0);
+        assert_eq!(act[0].1, b"police\0");
+        let opts = nested_attrs(&act[1].1);
+        assert_eq!(u32_at(&opts[0].1, 4), TC_ACT_PIPE as u32, "exceed pipe");
+        let res = opts.iter().find(|o| o.0 == TCA_POLICE_RESULT).unwrap();
+        assert_eq!(res.1, TC_ACT_UNSPEC.to_ne_bytes(), "conform continue");
+    }
+}

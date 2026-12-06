@@ -127,6 +127,7 @@ pub const TCA_CSUM_UPDATE_FLAG_IPV4HDR: u32 = 1;
 // include/uapi/linux/tc_act/tc_mirred.h
 pub const TCA_MIRRED_PARMS: u16 = 2;
 pub const TCA_EGRESS_REDIR: i32 = 1;
+pub const TCA_EGRESS_MIRROR: i32 = 2;
 
 // include/uapi/linux/tc_act/tc_sample.h
 pub const TCA_SAMPLE_PARMS: u16 = 2;
