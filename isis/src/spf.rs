@@ -17,9 +17,7 @@ use nos_proto::IsisLevel;
 use nos_spf::{compute, Edge, Graph, Vertex};
 
 use crate::lsdb::Lsdb;
-use crate::originate::{
-    idx, OwnInfo, FLAG_OL, FLAGS_ATT_MASK, MAX_LINK_METRIC, MAX_PATH_METRIC,
-};
+use crate::originate::{idx, OwnInfo, FLAGS_ATT_MASK, FLAG_OL, MAX_LINK_METRIC, MAX_PATH_METRIC};
 use crate::packet::{LanId, SystemId, Tlv};
 
 /// One SPF route of one level.
@@ -136,14 +134,17 @@ fn parse_nodes(db: &Lsdb) -> BTreeMap<LanId, Node> {
             match t {
                 Tlv::AreaAddresses(a) => node.areas.extend(a.iter().cloned()),
                 Tlv::ExtendedIsReach(r) => {
-                    node.neighbors.extend(r.iter().map(|x| (x.neighbor, x.metric)));
+                    node.neighbors
+                        .extend(r.iter().map(|x| (x.neighbor, x.metric)));
                 }
-                Tlv::ExtendedIpReach(r) => node
-                    .prefixes
-                    .extend(r.iter().map(|x| (IpNet::V4(x.prefix), x.metric, x.up_down, false))),
-                Tlv::Ipv6Reach(r) => node
-                    .prefixes
-                    .extend(r.iter().map(|x| (IpNet::V6(x.prefix), x.metric, x.up_down, x.external))),
+                Tlv::ExtendedIpReach(r) => node.prefixes.extend(
+                    r.iter()
+                        .map(|x| (IpNet::V4(x.prefix), x.metric, x.up_down, false)),
+                ),
+                Tlv::Ipv6Reach(r) => node.prefixes.extend(
+                    r.iter()
+                        .map(|x| (IpNet::V6(x.prefix), x.metric, x.up_down, x.external)),
+                ),
                 Tlv::Unknown { ty, data } => narrow(*ty, data, node),
                 _ => {}
             }
@@ -209,7 +210,9 @@ pub fn run(db: &Lsdb, info: &OwnInfo, level: IsisLevel) -> SpfResult {
             if *nbr == me {
                 continue;
             }
-            let back = nodes.get(nbr).is_some_and(|m| m.neighbors.iter().any(|(b, _)| b == k));
+            let back = nodes
+                .get(nbr)
+                .is_some_and(|m| m.neighbors.iter().any(|(b, _)| b == k));
             if !back {
                 continue;
             }
@@ -251,7 +254,9 @@ pub fn run(db: &Lsdb, info: &OwnInfo, level: IsisLevel) -> SpfResult {
         if k.pseudonode != 0 || *k == me {
             continue;
         }
-        let Some(dist) = spf.distance(v) else { continue };
+        let Some(dist) = spf.distance(v) else {
+            continue;
+        };
         let Some(node) = nodes.get(k) else { continue };
         result
             .reach
@@ -482,12 +487,19 @@ mod tests {
     #[test]
     fn a_neighbor_prefix_is_reached_through_the_adjacency() {
         let lsps = two_way(1, 2, 10, Some(pfx("192.0.2.0/24", 5, false)));
-        let r = run(&l2(lsps), &info(vec![circuit(2, 10, &[(2, 2)])]), IsisLevel::L2);
+        let r = run(
+            &l2(lsps),
+            &info(vec![circuit(2, 10, &[(2, 2)])]),
+            IsisLevel::L2,
+        );
         assert_eq!(r.routes.len(), 1);
         let route = &r.routes[0];
         assert_eq!(route.prefix.to_string(), "192.0.2.0/24");
         assert_eq!(route.metric, 15);
-        assert_eq!(route.next_hops, vec![(IpAddr::V4(Ipv4Addr::new(10, 0, 2, 2)), 2)]);
+        assert_eq!(
+            route.next_hops,
+            vec![(IpAddr::V4(Ipv4Addr::new(10, 0, 2, 2)), 2)]
+        );
         assert_eq!(r.reach[&sid(2)], 10);
     }
 
@@ -496,8 +508,18 @@ mod tests {
         // 2 lists 3, 3 does not list 2.
         let mut lsps = two_way(1, 2, 10, None);
         lsps[0].tlvs.push(reach(&[(lan(3, 0), 10)]));
-        lsps.push(lsp(IsisLevel::L2, 3, 0, 3, vec![pfx("198.51.100.0/24", 1, false)]));
-        let r = run(&l2(lsps), &info(vec![circuit(2, 10, &[(2, 2)])]), IsisLevel::L2);
+        lsps.push(lsp(
+            IsisLevel::L2,
+            3,
+            0,
+            3,
+            vec![pfx("198.51.100.0/24", 1, false)],
+        ));
+        let r = run(
+            &l2(lsps),
+            &info(vec![circuit(2, 10, &[(2, 2)])]),
+            IsisLevel::L2,
+        );
         assert_eq!(r.routes, []);
         assert!(!r.reach.contains_key(&sid(3)));
     }
@@ -506,7 +528,13 @@ mod tests {
     fn a_pseudonode_joins_systems_on_a_lan() {
         // 1 - LAN(2,pn5) - 3. We hear 2 as the DIS' neighbor via the LAN.
         let lsps = vec![
-            lsp(IsisLevel::L2, 2, 5, 3, vec![reach(&[(lan(2, 0), 0), (lan(1, 0), 0), (lan(3, 0), 0)])]),
+            lsp(
+                IsisLevel::L2,
+                2,
+                5,
+                3,
+                vec![reach(&[(lan(2, 0), 0), (lan(1, 0), 0), (lan(3, 0), 0)])],
+            ),
             lsp(IsisLevel::L2, 2, 0, 3, vec![reach(&[(lan(2, 5), 10)])]),
             lsp(
                 IsisLevel::L2,
@@ -519,9 +547,16 @@ mod tests {
         // We are adjacent to both 2 and 3 on the LAN.
         let c = circuit(2, 10, &[(2, 2), (3, 3)]);
         let r = run(&l2(lsps), &info(vec![c]), IsisLevel::L2);
-        let route = r.routes.iter().find(|x| x.prefix.to_string() == "203.0.113.0/24").unwrap();
+        let route = r
+            .routes
+            .iter()
+            .find(|x| x.prefix.to_string() == "203.0.113.0/24")
+            .unwrap();
         assert_eq!(route.metric, 11);
-        assert_eq!(route.next_hops, vec![(IpAddr::V4(Ipv4Addr::new(10, 0, 2, 3)), 2)]);
+        assert_eq!(
+            route.next_hops,
+            vec![(IpAddr::V4(Ipv4Addr::new(10, 0, 2, 3)), 2)]
+        );
     }
 
     #[test]
@@ -548,7 +583,11 @@ mod tests {
         ));
         let i = info(vec![circuit(2, 10, &[(2, 2)]), circuit(3, 10, &[(3, 3)])]);
         let r = run(&l2(lsps), &i, IsisLevel::L2);
-        let route = r.routes.iter().find(|x| x.prefix.to_string() == "192.0.2.0/24").unwrap();
+        let route = r
+            .routes
+            .iter()
+            .find(|x| x.prefix.to_string() == "192.0.2.0/24")
+            .unwrap();
         assert_eq!(route.metric, 20);
         assert_eq!(route.next_hops.len(), 2);
     }
@@ -562,7 +601,10 @@ mod tests {
                 2,
                 0,
                 3 | 0x04,
-                vec![reach(&[(lan(1, 0), 10), (lan(3, 0), 10)]), pfx("192.0.2.0/24", 1, false)],
+                vec![
+                    reach(&[(lan(1, 0), 10), (lan(3, 0), 10)]),
+                    pfx("192.0.2.0/24", 1, false),
+                ],
             ),
             lsp(
                 IsisLevel::L2,
@@ -572,9 +614,19 @@ mod tests {
                 vec![reach(&[(lan(2, 0), 10)]), pfx("198.51.100.0/24", 1, false)],
             ),
         ];
-        let r = run(&l2(lsps), &info(vec![circuit(2, 10, &[(2, 2)])]), IsisLevel::L2);
-        assert!(r.routes.iter().any(|x| x.prefix.to_string() == "192.0.2.0/24"));
-        assert!(!r.routes.iter().any(|x| x.prefix.to_string() == "198.51.100.0/24"));
+        let r = run(
+            &l2(lsps),
+            &info(vec![circuit(2, 10, &[(2, 2)])]),
+            IsisLevel::L2,
+        );
+        assert!(r
+            .routes
+            .iter()
+            .any(|x| x.prefix.to_string() == "192.0.2.0/24"));
+        assert!(!r
+            .routes
+            .iter()
+            .any(|x| x.prefix.to_string() == "198.51.100.0/24"));
     }
 
     #[test]
@@ -591,12 +643,20 @@ mod tests {
             ],
         )];
         // The edge back to us has the maximum metric but we use our own edge.
-        let r = run(&l2(lsps), &info(vec![circuit(2, 10, &[(2, 2)])]), IsisLevel::L2);
+        let r = run(
+            &l2(lsps),
+            &info(vec![circuit(2, 10, &[(2, 2)])]),
+            IsisLevel::L2,
+        );
         let got: Vec<String> = r.routes.iter().map(|x| x.prefix.to_string()).collect();
         assert_eq!(got, vec!["192.0.2.0/24"]);
         // Our own maximum metric link carries nothing.
         let lsps = two_way(1, 2, 10, Some(pfx("192.0.2.0/24", 1, false)));
-        let r = run(&l2(lsps), &info(vec![circuit(2, MAX_LINK_METRIC, &[(2, 2)])]), IsisLevel::L2);
+        let r = run(
+            &l2(lsps),
+            &info(vec![circuit(2, MAX_LINK_METRIC, &[(2, 2)])]),
+            IsisLevel::L2,
+        );
         assert_eq!(r.routes, []);
     }
 
@@ -619,11 +679,22 @@ mod tests {
             3,
             vec![
                 Tlv::Unknown { ty: 2, data: n2 },
-                Tlv::Unknown { ty: 128, data: n128 },
+                Tlv::Unknown {
+                    ty: 128,
+                    data: n128,
+                },
             ],
         )];
-        let r = run(&l2(lsps), &info(vec![circuit(2, 10, &[(2, 2)])]), IsisLevel::L2);
-        let route = r.routes.iter().find(|x| x.prefix.to_string() == "192.0.2.0/24").unwrap();
+        let r = run(
+            &l2(lsps),
+            &info(vec![circuit(2, 10, &[(2, 2)])]),
+            IsisLevel::L2,
+        );
+        let route = r
+            .routes
+            .iter()
+            .find(|x| x.prefix.to_string() == "192.0.2.0/24")
+            .unwrap();
         assert_eq!(route.metric, 19);
         assert!(!route.up_down);
     }
@@ -671,13 +742,29 @@ mod tests {
     #[test]
     fn an_l1_router_defaults_to_the_nearest_attached_system() {
         let lsps = vec![
-            lsp(IsisLevel::L1, 2, 0, 1 | 0x08, vec![reach(&[(lan(1, 0), 10)])]),
-            lsp(IsisLevel::L1, 3, 0, 1 | 0x08, vec![reach(&[(lan(1, 0), 30)])]),
+            lsp(
+                IsisLevel::L1,
+                2,
+                0,
+                1 | 0x08,
+                vec![reach(&[(lan(1, 0), 10)])],
+            ),
+            lsp(
+                IsisLevel::L1,
+                3,
+                0,
+                1 | 0x08,
+                vec![reach(&[(lan(1, 0), 30)])],
+            ),
         ];
         let mut i = info(vec![circuit(2, 10, &[(2, 2)]), circuit(3, 30, &[(3, 3)])]);
         i.is_type = Some(IsisType::Level1);
         let r = run(&db(IsisLevel::L1, lsps.clone()), &i, IsisLevel::L1);
-        let d4 = r.routes.iter().find(|x| x.prefix.to_string() == "0.0.0.0/0").unwrap();
+        let d4 = r
+            .routes
+            .iter()
+            .find(|x| x.prefix.to_string() == "0.0.0.0/0")
+            .unwrap();
         assert_eq!(d4.next_hops.len(), 1);
         assert_eq!(d4.metric, 10);
         assert!(r.routes.iter().any(|x| x.prefix.to_string() == "::/0"));
@@ -691,7 +778,11 @@ mod tests {
     fn other_area_and_leaking() {
         let mut far = lsp(IsisLevel::L2, 2, 0, 3, vec![reach(&[(lan(1, 0), 10)])]);
         far.tlvs.push(Tlv::AreaAddresses(vec![vec![0x49, 0, 2]]));
-        let r = run(&l2(vec![far]), &info(vec![circuit(2, 10, &[(2, 2)])]), IsisLevel::L2);
+        let r = run(
+            &l2(vec![far]),
+            &info(vec![circuit(2, 10, &[(2, 2)])]),
+            IsisLevel::L2,
+        );
         assert!(r.other_area);
 
         let route = |level, up_down, synthetic| Route {

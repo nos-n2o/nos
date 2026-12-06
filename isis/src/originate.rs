@@ -432,7 +432,10 @@ mod tests {
             levels: [true, true],
             metric: [10, 20],
             circuit_id: 7,
-            prefixes: vec!["10.0.0.1/24".parse().unwrap(), "2001:db8::1/64".parse().unwrap()],
+            prefixes: vec![
+                "10.0.0.1/24".parse().unwrap(),
+                "2001:db8::1/64".parse().unwrap(),
+            ],
             adjacencies: vec![
                 AdjInfo {
                     level: IsisLevel::L1,
@@ -475,7 +478,10 @@ mod tests {
 
     #[test]
     fn a_p2p_lsp_lists_the_neighbor_and_the_prefixes() {
-        let lsps = build(&info(circuit(IsisNetworkType::PointToPoint, false)), IsisLevel::L2);
+        let lsps = build(
+            &info(circuit(IsisNetworkType::PointToPoint, false)),
+            IsisLevel::L2,
+        );
         assert_eq!(lsps.len(), 1);
         let (flags, tlvs) = &lsps[&LspId {
             system_id: me(),
@@ -486,21 +492,32 @@ mod tests {
         assert!(tlvs.iter().any(
             |t| matches!(t, Tlv::ExtendedIsReach(r) if r.len() == 1 && r[0].metric == 20 && r[0].neighbor.pseudonode == 0)
         ));
-        assert!(tlvs.iter().any(|t| matches!(t, Tlv::ExtendedIpReach(r) if r[0].prefix.to_string() == "10.0.0.0/24")));
-        assert!(tlvs.iter().any(|t| matches!(t, Tlv::Ipv6Reach(r) if r[0].prefix.to_string() == "2001:db8::/64")));
-        assert!(tlvs.iter().any(|t| matches!(t, Tlv::Hostname(h) if h == "r1")));
+        assert!(tlvs.iter().any(
+            |t| matches!(t, Tlv::ExtendedIpReach(r) if r[0].prefix.to_string() == "10.0.0.0/24")
+        ));
+        assert!(tlvs
+            .iter()
+            .any(|t| matches!(t, Tlv::Ipv6Reach(r) if r[0].prefix.to_string() == "2001:db8::/64")));
+        assert!(tlvs
+            .iter()
+            .any(|t| matches!(t, Tlv::Hostname(h) if h == "r1")));
     }
 
     #[test]
     fn a_dis_originates_the_pseudonode_lsp_and_lists_it() {
-        let lsps = build(&info(circuit(IsisNetworkType::Broadcast, true)), IsisLevel::L1);
+        let lsps = build(
+            &info(circuit(IsisNetworkType::Broadcast, true)),
+            IsisLevel::L1,
+        );
         assert_eq!(lsps.len(), 2);
         let pn = &lsps[&LspId {
             system_id: me(),
             pseudonode: 7,
             fragment: 0,
         }];
-        assert!(matches!(&pn.1[0], Tlv::ExtendedIsReach(r) if r.len() == 2 && r.iter().all(|x| x.metric == 0)));
+        assert!(
+            matches!(&pn.1[0], Tlv::ExtendedIsReach(r) if r.len() == 2 && r.iter().all(|x| x.metric == 0))
+        );
         let own = &lsps[&LspId {
             system_id: me(),
             pseudonode: 0,
@@ -510,7 +527,10 @@ mod tests {
             |t| matches!(t, Tlv::ExtendedIsReach(r) if r[0].neighbor.pseudonode == 7 && r[0].metric == 10)
         ));
         // Not the DIS: no pseudonode LSP.
-        let lsps = build(&info(circuit(IsisNetworkType::Broadcast, false)), IsisLevel::L1);
+        let lsps = build(
+            &info(circuit(IsisNetworkType::Broadcast, false)),
+            IsisLevel::L1,
+        );
         assert_eq!(lsps.len(), 1);
     }
 
@@ -521,7 +541,10 @@ mod tests {
         i.attached = true;
         let l1 = build(&i, IsisLevel::L1);
         let l2 = build(&i, IsisLevel::L2);
-        assert_eq!(l1.values().next().unwrap().0, IS_TYPE_L1 | FLAG_OL | FLAG_ATT);
+        assert_eq!(
+            l1.values().next().unwrap().0,
+            IS_TYPE_L1 | FLAG_OL | FLAG_ATT
+        );
         assert_eq!(l2.values().next().unwrap().0, IS_TYPE_L2 | FLAG_OL);
     }
 
@@ -557,9 +580,15 @@ mod tests {
                 .flatten()
                 .collect()
         };
-        assert!(reach(&l2).iter().any(|r| r.prefix.to_string() == "192.0.2.0/24" && r.metric == 5));
-        assert!(!reach(&l1).iter().any(|r| r.prefix.to_string() == "192.0.2.0/24"));
-        assert!(reach(&l1).iter().any(|r| r.prefix.to_string() == "198.51.100.0/24" && r.up_down));
+        assert!(reach(&l2)
+            .iter()
+            .any(|r| r.prefix.to_string() == "192.0.2.0/24" && r.metric == 5));
+        assert!(!reach(&l1)
+            .iter()
+            .any(|r| r.prefix.to_string() == "192.0.2.0/24"));
+        assert!(reach(&l1)
+            .iter()
+            .any(|r| r.prefix.to_string() == "198.51.100.0/24" && r.up_down));
     }
 
     #[test]
@@ -576,7 +605,10 @@ mod tests {
         assert!(lsps.len() > 3);
         for (id, (flags, tlvs)) in &lsps {
             let len = encoded_len(IsisLevel::L2, tlvs);
-            assert!(len <= 600 || tlvs.len() == 1, "fragment {id} is {len} bytes");
+            assert!(
+                len <= 600 || tlvs.len() == 1,
+                "fragment {id} is {len} bytes"
+            );
             let _ = flags;
         }
         let total: usize = lsps
@@ -587,12 +619,21 @@ mod tests {
                 _ => 0,
             })
             .sum();
-        assert_eq!(total, 400, "the redistributed 10.0.0.0/24 is also the connected one");
+        assert_eq!(
+            total, 400,
+            "the redistributed 10.0.0.0/24 is also the connected one"
+        );
     }
 
     #[test]
     fn a_metric_above_the_maximum_path_metric_is_not_advertised() {
-        assert!(ip_item("10.0.0.0/8".parse().unwrap(), MAX_PATH_METRIC + 1, false, false).is_none());
+        assert!(ip_item(
+            "10.0.0.0/8".parse().unwrap(),
+            MAX_PATH_METRIC + 1,
+            false,
+            false
+        )
+        .is_none());
         assert!(ip_item("10.0.0.0/8".parse().unwrap(), MAX_PATH_METRIC, false, false).is_some());
     }
 }

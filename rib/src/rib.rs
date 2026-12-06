@@ -151,7 +151,7 @@ impl RouteSource {
 
 /// The IGP daemon family of an [`IgpOwner`]. The family is part of the key
 /// because `ospf_instances`, `ospfv3_instances` and `isis_instances` are
-/// separate sections that may reuse a name (#1277). Orders OSPFv2, OSPFv3,
+/// separate sections that may reuse a name (#1277). Orders `OSPFv2`, `OSPFv3`,
 /// IS-IS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum IgpFamily {
@@ -173,7 +173,11 @@ impl IgpOwner {
     /// The OSPF owner for `nos-ospfd` (`v3` false) or `nos-ospfv3d` pushing as `instance`.
     pub fn new(v3: bool, instance: impl Into<String>) -> Self {
         Self {
-            family: if v3 { IgpFamily::Ospfv3 } else { IgpFamily::Ospf },
+            family: if v3 {
+                IgpFamily::Ospfv3
+            } else {
+                IgpFamily::Ospf
+            },
             name: instance.into(),
         }
     }
@@ -2975,7 +2979,10 @@ mod tests {
         let mut rib = Rib::new();
         let isis = IgpOwner::isis("i");
         let p: IpNet = "10.9.0.0/24".parse().unwrap();
-        rib.replace_igp(&isis, [(entry("10.9.0.0/24", "10.0.0.5", RouteSource::Isis), 30)]);
+        rib.replace_igp(
+            &isis,
+            [(entry("10.9.0.0/24", "10.0.0.5", RouteSource::Isis), 30)],
+        );
         rib.replace_igp(
             &owner(false, "o"),
             [(entry("10.9.0.0/24", "10.0.0.6", RouteSource::Ospf), 5)],
@@ -3000,9 +3007,19 @@ mod tests {
             rib.upsert_igp_and_diff(&isis, hop, 12),
             BestPathChange::Installed(_)
         ));
-        assert_eq!(rib.igp_costs().into_iter().find(|(n, _)| *n == p).unwrap().1, 12);
+        assert_eq!(
+            rib.igp_costs()
+                .into_iter()
+                .find(|(n, _)| *n == p)
+                .unwrap()
+                .1,
+            12
+        );
         assert_eq!(rib.remove_igp_and_diff(&isis, &p), BestPathChange::Removed);
-        rib.replace_igp(&isis, [(entry("10.9.0.0/24", "10.0.0.5", RouteSource::Isis), 3)]);
+        rib.replace_igp(
+            &isis,
+            [(entry("10.9.0.0/24", "10.0.0.5", RouteSource::Isis), 3)],
+        );
         let gone = rib.retain_igp_owners(&HashSet::new());
         assert_eq!(gone, vec![isis]);
         assert_eq!(rib.count_source(RouteSource::Isis), 0);

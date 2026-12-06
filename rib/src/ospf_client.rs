@@ -15,7 +15,8 @@ use std::time::Duration;
 use futures::SinkExt;
 use ipnet::IpNet;
 use nos_proto::{
-    IpcCodec, IsisRequest, OspfRequest, Ospfv3Request, RedistributeUpdate, RedistributedRoute, Role, ServiceRef,
+    IpcCodec, IsisRequest, OspfRequest, Ospfv3Request, RedistributeUpdate, RedistributedRoute,
+    Role, ServiceRef,
 };
 use serde::Serialize;
 use tokio::io::AsyncReadExt;

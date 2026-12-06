@@ -13,9 +13,7 @@ use tracing::info;
 use crate::circuit::Shared;
 use crate::engine::Engine;
 use crate::lsdb::Timers;
-use crate::originate::{
-    idx, AdjInfo, CircuitInfo, OwnInfo, DEFAULT_LSP_SIZE,
-};
+use crate::originate::{idx, AdjInfo, CircuitInfo, OwnInfo, DEFAULT_LSP_SIZE};
 use nos_proto::IsisAdjState;
 
 /// How often the task wakes.
@@ -211,4 +209,3 @@ pub async fn run(inst: Instance, mut shutdown: watch::Receiver<bool>) {
         }
     }
 }
-

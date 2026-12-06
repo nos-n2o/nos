@@ -34,7 +34,6 @@ use tracing::{debug, info, warn};
 use nos_ospf_common::drouters::{flood_dest, Dest};
 
 use crate::bfd;
-use nos_daemon::bfd_client::{Host, Target, Want};
 use crate::election;
 use crate::exchange::{self, AdjacencyData};
 use crate::lsa::{
@@ -43,6 +42,7 @@ use crate::lsa::{
     LsaHeader, LsaKey, NetworkLsaBody, RouterLsaBody, RouterLsaLink, LINK_TYPE_POINT_TO_POINT,
     LINK_TYPE_TRANSIT_NETWORK, LINK_TYPE_VIRTUAL,
 };
+use nos_daemon::bfd_client::{Host, Target, Want};
 mod restart;
 use crate::lsdb::Lsdb;
 use crate::neighbor::{self, NeighborState};

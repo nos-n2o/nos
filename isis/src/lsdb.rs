@@ -92,7 +92,11 @@ pub enum Cmp {
 #[must_use]
 pub fn compare(a_seq: u32, a_life: u16, b_seq: u32, b_life: u16) -> Cmp {
     if a_seq != b_seq {
-        return if a_seq > b_seq { Cmp::Newer } else { Cmp::Older };
+        return if a_seq > b_seq {
+            Cmp::Newer
+        } else {
+            Cmp::Older
+        };
     }
     match (a_life == 0, b_life == 0) {
         (true, false) => Cmp::Newer,

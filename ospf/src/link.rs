@@ -46,7 +46,6 @@ use tracing::{debug, info, warn};
 use nos_ospf_common::drouters::Dest;
 
 use crate::bfd;
-use nos_daemon::bfd_client::{Host, Target, Want};
 use crate::election::{self, Candidate};
 use crate::exchange::{self, AdjacencyData};
 use crate::lls::{self, Lls};
@@ -60,6 +59,7 @@ use crate::neighbor::{self, NeighborState};
 use crate::packet::{self, DbdPacket, LsAckPacket, LsrPacket, LsuPacket, OspfPacket, PacketError};
 use crate::socket::OspfSocket;
 use crate::spf;
+use nos_daemon::bfd_client::{Host, Target, Want};
 
 /// What a link task sends and receives on: the real raw socket, or (in
 /// tests) an in-memory wire — the one seam that lets `run` and

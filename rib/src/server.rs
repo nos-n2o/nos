@@ -5,9 +5,9 @@ use std::sync::Arc;
 use futures::{SinkExt, StreamExt};
 use nos_pki::{Identity, Incoming, Listener};
 use nos_proto::{
-    BgpRoute, BgpRouteUpdate, EvpnRouteInfo, EvpnUpdate, IpNet, IpcCodec, NextHop, OspfRoute,
-    OspfRouteUpdate, IsisRouteUpdate, PrefixRoutes, RibEvent, RibRequest, RibSummary, Role, RouteEntry, RouteFilter,
-    RouteSourceKind, VpnRoute, VpnRouteInfo, VpnRouteUpdate, ROUTES_PAGE_MAX,
+    BgpRoute, BgpRouteUpdate, EvpnRouteInfo, EvpnUpdate, IpNet, IpcCodec, IsisRouteUpdate, NextHop,
+    OspfRoute, OspfRouteUpdate, PrefixRoutes, RibEvent, RibRequest, RibSummary, Role, RouteEntry,
+    RouteFilter, RouteSourceKind, VpnRoute, VpnRouteInfo, VpnRouteUpdate, ROUTES_PAGE_MAX,
 };
 use tokio::sync::RwLock;
 use tokio::task::JoinHandle;
@@ -786,7 +786,11 @@ fn isis_update(u: IsisRouteUpdate) -> IgpUpdate {
 
 /// Applies one batch of pushed IGP updates (OSPF or IS-IS, by `owner`).
 async fn apply_igp_update(ctx: &Context, owner: &IgpOwner, updates: Vec<IgpUpdate>) {
-    let label = if owner.source() == RouteSource::Isis { "isis" } else { "ospf" };
+    let label = if owner.source() == RouteSource::Isis {
+        "isis"
+    } else {
+        "ospf"
+    };
     let gate = ctx.kernel.lock().await;
     // The resync (redistribution) waits for the gate held until we return.
     ctx.kernel.mark_igp_pushed();
@@ -1363,7 +1367,10 @@ mod authz_tests {
     fn isis_route(prefix: &str, metric: u32) -> nos_proto::IsisRoute {
         nos_proto::IsisRoute {
             prefix: prefix.parse().unwrap(),
-            next_hops: vec![("10.0.0.2".parse().unwrap(), Some(4)), ("fe80::2".parse().unwrap(), Some(5))],
+            next_hops: vec![
+                ("10.0.0.2".parse().unwrap(), Some(4)),
+                ("fe80::2".parse().unwrap(), Some(5)),
+            ],
             metric,
             level: nos_proto::IsisLevel::L2,
             external: false,
@@ -1394,8 +1401,14 @@ mod authz_tests {
         let full = isis_update(U::Full(vec![isis_route("10.9.0.0/24", 20)]));
         assert!(matches!(full, IgpUpdate::Full(v) if v.len() == 1 && v[0].1 == 20));
         assert!(matches!(isis_update(U::FullPart(vec![])), IgpUpdate::Part));
-        assert!(matches!(isis_update(U::Add(isis_route("10.9.0.0/24", 9))), IgpUpdate::Add(_, 9)));
-        assert!(matches!(isis_update(U::Remove("10.9.0.0/24".parse().unwrap())), IgpUpdate::Remove(_)));
+        assert!(matches!(
+            isis_update(U::Add(isis_route("10.9.0.0/24", 9))),
+            IgpUpdate::Add(_, 9)
+        ));
+        assert!(matches!(
+            isis_update(U::Remove("10.9.0.0/24".parse().unwrap())),
+            IgpUpdate::Remove(_)
+        ));
     }
 
     #[test]
@@ -1406,9 +1419,11 @@ mod authz_tests {
             instance: i.into(),
             updates: vec![U::FullPart(r)],
         };
-        assert!(st.absorb("rt", part("a", vec![isis_route("10.1.0.0/24", 1)])).is_some_and(
-            |r| matches!(r, RibRequest::PushIsisRoutes { updates, .. } if updates.is_empty())
-        ));
+        assert!(st
+            .absorb("rt", part("a", vec![isis_route("10.1.0.0/24", 1)]))
+            .is_some_and(
+                |r| matches!(r, RibRequest::PushIsisRoutes { updates, .. } if updates.is_empty())
+            ));
         let closing = RibRequest::PushIsisRoutes {
             instance: "a".into(),
             updates: vec![U::Full(vec![isis_route("10.2.0.0/24", 1)])],

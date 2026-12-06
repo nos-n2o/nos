@@ -13,14 +13,10 @@ use std::time::Instant;
 
 use nos_l2_socket::{ISIS_ALL_ISS, ISIS_ALL_L1, ISIS_ALL_L2};
 use nos_proto::schema::{IsisNetworkType, IsisType};
-use nos_proto::{
-    IsisLevel, IsisLspSummary, IsisRoute, IsisRouteSummary, RedistributedRoute,
-};
+use nos_proto::{IsisLevel, IsisLspSummary, IsisRoute, IsisRouteSummary, RedistributedRoute};
 use tracing::{debug, info, warn};
 
-use crate::lsdb::{
-    build_purge, compare, purge_acceptable, seal, Cmp, Lsdb, Timers,
-};
+use crate::lsdb::{build_purge, compare, purge_acceptable, seal, Cmp, Lsdb, Timers};
 use crate::originate::{self, idx, Leaked, OwnInfo, Redist};
 use crate::packet::{Csnp, LanId, Lsp, LspEntry, LspId, Pdu, Psnp, SystemId, Tlv};
 use crate::spf::{self, Route, SpfResult};
@@ -205,7 +201,9 @@ impl Engine {
     }
 
     fn sid(&self) -> SystemId {
-        self.cfg.as_ref().map_or_else(SystemId::default, |c| c.system_id)
+        self.cfg
+            .as_ref()
+            .map_or_else(SystemId::default, |c| c.system_id)
     }
 
     fn hostname(&self) -> Option<String> {
@@ -231,17 +229,20 @@ impl Engine {
     /// Records the circuit's state; floods the database over a circuit that
     /// just got an adjacency (ISO 10589 section 7.3.17).
     pub fn update_circuit(&mut self, name: &str, view: &CircuitView, now: Instant) {
-        let st = self.circuits.entry(name.to_string()).or_insert_with(|| CircuitState {
-            view: CircuitView {
-                up: [false; 2],
-                is_dis: [false; 2],
-                ..view.clone()
-            },
-            ssn: [BTreeMap::new(), BTreeMap::new()],
-            ssn_since: [None, None],
-            next_csnp: [None, None],
-            csnp_now: [false, false],
-        });
+        let st = self
+            .circuits
+            .entry(name.to_string())
+            .or_insert_with(|| CircuitState {
+                view: CircuitView {
+                    up: [false; 2],
+                    is_dis: [false; 2],
+                    ..view.clone()
+                },
+                ssn: [BTreeMap::new(), BTreeMap::new()],
+                ssn_since: [None, None],
+                next_csnp: [None, None],
+                csnp_now: [false, false],
+            });
         let old = std::mem::replace(&mut st.view, view.clone());
         for l in 0..2 {
             if view.up[l] && !old.up[l] {
@@ -334,10 +335,13 @@ impl Engine {
         if !self.circuit_ok(circuit, l) || self.cfg.is_none() || raw.len() < 27 {
             return;
         }
-        let raw = &raw[..raw.len().min(usize::from(u16::from_be_bytes([raw[8], raw[9]])))];
+        let raw = &raw[..raw
+            .len()
+            .min(usize::from(u16::from_be_bytes([raw[8], raw[9]])))];
         // A purge without a checksum is accepted; any other LSP must verify
         // (ISO 10589 section 7.3.15.1 a).
-        if (lsp.remaining_lifetime != 0 || lsp.checksum != 0) && !crate::fletcher::lsp_checksum_ok(raw)
+        if (lsp.remaining_lifetime != 0 || lsp.checksum != 0)
+            && !crate::fletcher::lsp_checksum_ok(raw)
         {
             self.stats.bad_checksum += 1;
             debug!(circuit, lsp = %lsp.lsp_id, "isis lsp dropped: bad checksum");
@@ -352,8 +356,13 @@ impl Engine {
             self.on_own_lsp(circuit, &lsp, now);
             return;
         }
-        let cur = self.db[l].map.get(&id).map(|e| (e.lsp.sequence, e.remaining(now)));
-        let cmp = cur.map_or(Cmp::Newer, |(s, r)| compare(lsp.sequence, lsp.remaining_lifetime, s, r));
+        let cur = self.db[l]
+            .map
+            .get(&id)
+            .map(|e| (e.lsp.sequence, e.remaining(now)));
+        let cmp = cur.map_or(Cmp::Newer, |(s, r)| {
+            compare(lsp.sequence, lsp.remaining_lifetime, s, r)
+        });
         let p2p = self.is_p2p(circuit);
         let header = LspEntry {
             remaining_lifetime: lsp.remaining_lifetime,
@@ -415,7 +424,10 @@ impl Engine {
             sequence: lsp.sequence,
             checksum: lsp.checksum,
         };
-        let cur = self.db[l].map.get(&id).map(|e| (e.lsp.sequence, e.remaining(now)));
+        let cur = self.db[l]
+            .map
+            .get(&id)
+            .map(|e| (e.lsp.sequence, e.remaining(now)));
         if !self.own[l].contains(&id) {
             // We do not originate it (any more): purge it.
             if lsp.remaining_lifetime == 0 {
@@ -436,7 +448,9 @@ impl Engine {
             }
             return;
         }
-        let cmp = cur.map_or(Cmp::Newer, |(s, r)| compare(lsp.sequence, lsp.remaining_lifetime, s, r));
+        let cmp = cur.map_or(Cmp::Newer, |(s, r)| {
+            compare(lsp.sequence, lsp.remaining_lifetime, s, r)
+        });
         match cmp {
             Cmp::Newer => {
                 let f = self.floor.entry((lsp.level, id)).or_insert(0);
@@ -484,7 +498,12 @@ impl Engine {
                         self.ssn_add(circuit, l, req, now);
                     }
                 }
-                Some(e) => match compare(h.sequence, h.remaining_lifetime, e.lsp.sequence, e.remaining(now)) {
+                Some(e) => match compare(
+                    h.sequence,
+                    h.remaining_lifetime,
+                    e.lsp.sequence,
+                    e.remaining(now),
+                ) {
                     Cmp::Same => {
                         e.srm.remove(circuit);
                     }
@@ -521,7 +540,12 @@ impl Engine {
                 // (ISO 10589 7.3.15.2 would create a placeholder).
                 continue;
             };
-            match compare(h.sequence, h.remaining_lifetime, e.lsp.sequence, e.remaining(now)) {
+            match compare(
+                h.sequence,
+                h.remaining_lifetime,
+                e.lsp.sequence,
+                e.remaining(now),
+            ) {
                 Cmp::Same => {
                     e.srm.remove(circuit);
                 }
@@ -595,9 +619,8 @@ impl Engine {
             let Some(st) = self.circuits.get_mut(circuit) else {
                 continue;
             };
-            let psnp_due = st.ssn_since[l].is_some_and(|t| {
-                p2p || now.saturating_duration_since(t) >= self.timers.psnp
-            });
+            let psnp_due = st.ssn_since[l]
+                .is_some_and(|t| p2p || now.saturating_duration_since(t) >= self.timers.psnp);
             if psnp_due && !st.ssn[l].is_empty() {
                 let per_pdu = ((mtu_pdu.saturating_sub(17)) / 242).max(1) * ENTRIES_PER_TLV;
                 let all: Vec<LspEntry> = std::mem::take(&mut st.ssn[l]).into_values().collect();
@@ -661,7 +684,8 @@ impl Engine {
                         && e.lsp.tlvs == *tlvs
                         && e.lsp.sequence > floor
                 });
-                let refresh_due = cur.is_some_and(|e| now.saturating_duration_since(e.originated) >= refresh);
+                let refresh_due =
+                    cur.is_some_and(|e| now.saturating_duration_since(e.originated) >= refresh);
                 if same && !refresh_due {
                     continue;
                 }
@@ -689,11 +713,15 @@ impl Engine {
             let gone: Vec<LspId> = self.db[l]
                 .map
                 .iter()
-                .filter(|(id, e)| id.system_id == sid && e.own && !e.is_purged() && !desired.contains_key(id))
+                .filter(|(id, e)| {
+                    id.system_id == sid && e.own && !e.is_purged() && !desired.contains_key(id)
+                })
                 .map(|(id, _)| *id)
                 .collect();
             for id in gone {
-                let Some(e) = self.db[l].map.get(&id) else { continue };
+                let Some(e) = self.db[l].map.get(&id) else {
+                    continue;
+                };
                 let mut p = build_purge(&e.lsp, sid, host.as_deref(), None);
                 p.sequence = e.lsp.sequence.saturating_add(1);
                 let (p, raw) = seal(p);
@@ -780,11 +808,7 @@ impl Engine {
             .iter()
             .map(|r| IsisRoute {
                 prefix: r.prefix,
-                next_hops: r
-                    .next_hops
-                    .iter()
-                    .map(|(a, i)| (*a, Some(*i)))
-                    .collect(),
+                next_hops: r.next_hops.iter().map(|(a, i)| (*a, Some(*i))).collect(),
                 metric: r.metric,
                 level: r.level,
                 external: r.external,
@@ -822,10 +846,7 @@ impl Engine {
     pub fn redistributed(&self, metric: u32) -> Vec<Redist> {
         self.redistributed
             .keys()
-            .map(|p| Redist {
-                prefix: *p,
-                metric,
-            })
+            .map(|p| Redist { prefix: *p, metric })
             .collect()
     }
 
@@ -990,7 +1011,11 @@ mod tests {
         let now = Instant::now();
         let mut e = Engine::new(Timers::default());
         e.set_config(Some(cfg(1)), now);
-        e.update_circuit("eth1", &view(IsisNetworkType::PointToPoint, true, false), now);
+        e.update_circuit(
+            "eth1",
+            &view(IsisNetworkType::PointToPoint, true, false),
+            now,
+        );
         (e, now)
     }
 
@@ -1037,7 +1062,11 @@ mod tests {
     #[test]
     fn a_new_lsp_is_installed_flooded_elsewhere_and_acked_on_p2p() {
         let (mut e, now) = engine();
-        e.update_circuit("eth2", &view(IsisNetworkType::PointToPoint, true, false), now);
+        e.update_circuit(
+            "eth2",
+            &view(IsisNetworkType::PointToPoint, true, false),
+            now,
+        );
         let l = remote_lsp(IsisLevel::L2, 2, 5, 1000);
         feed(&mut e, &l, now);
         let id = l.0.lsp_id;
@@ -1045,9 +1074,13 @@ mod tests {
         assert!(entry.srm.contains_key("eth2") && !entry.srm.contains_key("eth1"));
         // eth1 acknowledges with a PSNP; eth2 gets the LSP.
         let p = sent(&mut e, now);
-        assert!(p.iter().any(|x| matches!(x, Pdu::Psnp(s) if entries_of(&s.tlvs)[0].sequence == 5)));
+        assert!(p
+            .iter()
+            .any(|x| matches!(x, Pdu::Psnp(s) if entries_of(&s.tlvs)[0].sequence == 5)));
         let p2 = e.poll_tx("eth2", now);
-        assert!(p2.iter().any(|t| matches!(decode(&t.pdu), Ok(Pdu::Lsp(l)) if l.sequence == 5)));
+        assert!(p2
+            .iter()
+            .any(|t| matches!(decode(&t.pdu), Ok(Pdu::Lsp(l)) if l.sequence == 5)));
     }
 
     #[test]
@@ -1086,7 +1119,11 @@ mod tests {
     #[test]
     fn a_purge_replaces_the_lsp_and_is_flooded() {
         let (mut e, now) = engine();
-        e.update_circuit("eth2", &view(IsisNetworkType::PointToPoint, true, false), now);
+        e.update_circuit(
+            "eth2",
+            &view(IsisNetworkType::PointToPoint, true, false),
+            now,
+        );
         let l = remote_lsp(IsisLevel::L2, 2, 5, 1000);
         feed(&mut e, &l, now);
         feed(&mut e, &remote_lsp(IsisLevel::L2, 2, 6, 0), now);
@@ -1138,7 +1175,11 @@ mod tests {
     fn p2p_retransmits_until_a_psnp_and_broadcast_sends_once() {
         let (mut e, now) = engine();
         let l = remote_lsp(IsisLevel::L2, 2, 5, 1000);
-        e.update_circuit("eth2", &view(IsisNetworkType::PointToPoint, true, false), now);
+        e.update_circuit(
+            "eth2",
+            &view(IsisNetworkType::PointToPoint, true, false),
+            now,
+        );
         e.update_circuit("lan", &view(IsisNetworkType::Broadcast, true, false), now);
         feed(&mut e, &l, now);
         let id = l.0.lsp_id;
@@ -1254,14 +1295,20 @@ mod tests {
         e.update_circuit("lan", &view(IsisNetworkType::Broadcast, true, true), now);
         e.regenerate(&info(true), now);
         let first = e.poll_tx("lan", now);
-        assert!(first.iter().any(|t| matches!(decode(&t.pdu), Ok(Pdu::Csnp(_)))));
+        assert!(first
+            .iter()
+            .any(|t| matches!(decode(&t.pdu), Ok(Pdu::Csnp(_)))));
         assert_eq!(e.poll_tx("lan", now + Duration::from_secs(5)), []);
         let again = e.poll_tx("lan", now + Duration::from_secs(10));
-        assert!(again.iter().any(|t| matches!(decode(&t.pdu), Ok(Pdu::Csnp(_)))));
+        assert!(again
+            .iter()
+            .any(|t| matches!(decode(&t.pdu), Ok(Pdu::Csnp(_)))));
         // P2P: one CSNP when the adjacency came up, none after.
         let p = sent(&mut e, now);
         assert!(p.iter().any(|x| matches!(x, Pdu::Csnp(_))));
-        assert!(!sent(&mut e, now + Duration::from_secs(30)).iter().any(|x| matches!(x, Pdu::Csnp(_))));
+        assert!(!sent(&mut e, now + Duration::from_secs(30))
+            .iter()
+            .any(|x| matches!(x, Pdu::Csnp(_))));
     }
 
     #[test]
@@ -1296,7 +1343,9 @@ mod tests {
         let mut prev_end = None;
         let mut n = 0;
         for t in &tx {
-            let Ok(Pdu::Csnp(c)) = decode(&t.pdu) else { panic!() };
+            let Ok(Pdu::Csnp(c)) = decode(&t.pdu) else {
+                panic!()
+            };
             match prev_end {
                 None => assert_eq!(c.start, LspId::default()),
                 Some(p) => assert_eq!(Some(c.start), successor(p)),
@@ -1347,24 +1396,41 @@ mod tests {
         assert!(e.spf_ready(now + Duration::from_secs(1)));
         i.attached = false;
         let changed = e.run_spf(&i);
-        assert!(changed, "an L2 system in another area sets the attached bit");
+        assert!(
+            changed,
+            "an L2 system in another area sets the attached bit"
+        );
         assert!(e.attached);
         let routes = e.rib_routes();
         assert_eq!(routes.len(), 1);
         assert_eq!(routes[0].metric, 11);
-        assert_eq!(routes[0].next_hops, vec![("10.0.0.2".parse().unwrap(), Some(2))]);
+        assert_eq!(
+            routes[0].next_hops,
+            vec![("10.0.0.2".parse().unwrap(), Some(2))]
+        );
         assert!(!e.run_spf(&i), "the same input changes nothing");
-        assert_eq!(e.route_summaries(&|_| "eth1".into())[0].next_hops, vec!["10.0.0.2 dev eth1"]);
+        assert_eq!(
+            e.route_summaries(&|_| "eth1".into())[0].next_hops,
+            vec!["10.0.0.2 dev eth1"]
+        );
     }
 
     #[test]
     fn a_circuit_that_goes_down_loses_its_flags() {
         let (mut e, now) = engine();
         let l = remote_lsp(IsisLevel::L2, 2, 5, 1000);
-        e.update_circuit("eth2", &view(IsisNetworkType::PointToPoint, true, false), now);
+        e.update_circuit(
+            "eth2",
+            &view(IsisNetworkType::PointToPoint, true, false),
+            now,
+        );
         feed(&mut e, &l, now);
         assert!(e.db[1].map[&l.0.lsp_id].srm.contains_key("eth2"));
-        e.update_circuit("eth2", &view(IsisNetworkType::PointToPoint, false, false), now);
+        e.update_circuit(
+            "eth2",
+            &view(IsisNetworkType::PointToPoint, false, false),
+            now,
+        );
         assert!(!e.db[1].map[&l.0.lsp_id].srm.contains_key("eth2"));
         // An LSP on a circuit without an adjacency is ignored.
         e.on_pdu("eth2", Pdu::Lsp(l.0.clone()), &l.1, now);

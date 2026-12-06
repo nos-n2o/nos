@@ -276,7 +276,8 @@ pub async fn isis_frr_p2p(w: &mut World) -> anyhow::Result<()> {
         .await?;
         // FRR names a neighbor by hostname once it has its LSP (#1966), else by system id.
         frr_until(w, "show isis neighbor", 60, |o| {
-            o.lines().any(|l| (l.contains(NOS_SID) || l.contains("nos-a")) && l.contains("Up"))
+            o.lines()
+                .any(|l| (l.contains(NOS_SID) || l.contains("nos-a")) && l.contains("Up"))
         })
         .await
     }
@@ -432,11 +433,9 @@ fn isis_candidate<'a>(page: &'a Value, prefix: &str) -> Option<&'a Value> {
 /// The sequence number of FRR's LSP (`0000.0000.00f1.00-00`) at `level` in a
 /// `show isis database` reply.
 fn frr_seq(v: &Value, level: &str) -> Option<u64> {
-    rows(v)
-        .into_iter()
-        .find(|r| {
-            r["level"] == level && r["lsp_id"].as_str().is_some_and(|i| i.starts_with(FRR_SID))
-        })?["sequence"]
+    rows(v).into_iter().find(|r| {
+        r["level"] == level && r["lsp_id"].as_str().is_some_and(|i| i.starts_with(FRR_SID))
+    })?["sequence"]
         .as_u64()
 }
 
@@ -451,11 +450,7 @@ async fn nos_circuits(w: &World, is_type: &str, circuit: &str) -> anyhow::Result
         .await?;
     // A loopback cannot run a broadcast profile: it joins the point-to-point one.
     let mut p2p = widen("point-to-point", "e2e-isis-p2p");
-    p2p.extend(strings(&[
-        "--loopback-address",
-        NOS_LO4,
-        "--isis-loopback",
-    ]));
+    p2p.extend(strings(&["--loopback-address", NOS_LO4, "--isis-loopback"]));
     a.provision_flags(&eth1("10.78.0.1/24", Some("fd00:78::1/64"), p2p))
         .await?;
     a.provision_flags(&with_base(
@@ -515,90 +510,96 @@ async fn routes_dump(w: &World, e: anyhow::Error) -> anyhow::Error {
 /// then the kernel (protocol 200) and last FRR's own view of router-a.
 pub async fn isis_frr_routes(w: &mut World) -> anyhow::Result<()> {
     routes_up(w, &[], &frr_conf_routes()).await?;
-    let a = w.a()?;
+    let nos = w.a()?;
     let steps = async {
         log("level-1-2: four adjacencies, ECMP route to FRR's loopback over both circuits");
-        a.wait_state(SHOW_NEIGHBORS, 90, four_up).await?;
-        let v = a
-            .wait_state(SHOW_ROUTES, 90, |v| hops_at(v, FRR_LO4, "L1") == 2)
+        nos.wait_state(SHOW_NEIGHBORS, 90, four_up).await?;
+        let reply = nos
+            .wait_state(SHOW_ROUTES, 90, |reply| hops_at(reply, FRR_LO4, "L1") == 2)
             .await?;
-        let row = route_row(&v, FRR_LO4).expect("row");
+        let row = route_row(&reply, FRR_LO4).expect("row");
         anyhow::ensure!(row["metric"] == 20, "wanted metric 10 + 10: {row}");
 
         log("the RIB candidate: source Isis, preference 115, installed");
-        let page = a.wait_rt1_candidate(FRR_LO4, "Isis", 30).await?;
-        let c = isis_candidate(&page, FRR_LO4).expect("candidate");
+        let page = nos.wait_rt1_candidate(FRR_LO4, "Isis", 30).await?;
+        let cand = isis_candidate(&page, FRR_LO4).expect("candidate");
         anyhow::ensure!(
-            c["preference"] == 115 && c["metric"] == 20,
-            "wrong candidate: {c}"
+            cand["preference"] == 115 && cand["metric"] == 20,
+            "wrong candidate: {cand}"
         );
 
         log("the kernel holds one multipath route, protocol 200, over both interfaces");
-        let k = kernel_until(w, FRR_LO4, 30, |o| {
-            o.contains("dev eth0") && o.contains("dev eth1") && o.contains("proto 200")
+        let kern = kernel_until(w, FRR_LO4, 30, |out| {
+            out.contains("dev eth0") && out.contains("dev eth1") && out.contains("proto 200")
         })
         .await?;
-        log(format!("kernel {FRR_LO4}: {}", k.replace('\n', " | ")));
+        log(format!("kernel {FRR_LO4}: {}", kern.replace('\n', " | ")));
 
         log("IPv6: FRR's IPv6 loopback over a link-local next hop");
-        a.wait_state(SHOW_ROUTES, 60, |v| route_row(v, FRR_LO6).is_some())
+        nos.wait_state(SHOW_ROUTES, 60, |reply| route_row(reply, FRR_LO6).is_some())
             .await?;
-        let k6 = kernel_until(w, FRR_LO6, 30, |o| {
-            o.contains("fe80:") && o.contains("proto 200")
+        let k6 = kernel_until(w, FRR_LO6, 30, |out| {
+            out.contains("fe80:") && out.contains("proto 200")
         })
         .await?;
         log(format!("kernel {FRR_LO6}: {}", k6.replace('\n', " | ")));
 
         log("FRR learns router-a's loopback and sees its LSP (our checksum and flooding)");
-        frr_until(w, "show isis route", 60, |o| o.contains(NOS_LO4)).await?;
-        frr_until(w, "show isis database", 60, |o| o.contains("nos-a.00-00")).await?;
-
-        log("distance isis 130 moves the candidate, 115 puts it back");
-        a.provision_flags(&with_base(A, strings(&["--distance-isis", "130"])))
-            .await?;
-        a.wait_state(&format!("{SHOW_RIB}?prefix={FRR_LO4}"), 30, |p| {
-            isis_candidate(p, FRR_LO4).is_some_and(|c| c["preference"] == 130)
+        frr_until(w, "show isis route", 60, |out| out.contains(NOS_LO4)).await?;
+        frr_until(w, "show isis database", 60, |out| {
+            out.contains("nos-a.00-00")
         })
         .await?;
-        a.provision_flags(&with_base(A, strings(&["--distance-isis", "115"])))
+
+        log("distance isis 130 moves the candidate, 115 puts it back");
+        nos.provision_flags(&with_base(A, strings(&["--distance-isis", "130"])))
             .await?;
-        a.wait_state(&format!("{SHOW_RIB}?prefix={FRR_LO4}"), 30, |p| {
-            isis_candidate(p, FRR_LO4).is_some_and(|c| c["preference"] == 115)
+        nos.wait_state(&format!("{SHOW_RIB}?prefix={FRR_LO4}"), 30, |page| {
+            isis_candidate(page, FRR_LO4).is_some_and(|cand| cand["preference"] == 130)
+        })
+        .await?;
+        nos.provision_flags(&with_base(A, strings(&["--distance-isis", "115"])))
+            .await?;
+        nos.wait_state(&format!("{SHOW_RIB}?prefix={FRR_LO4}"), 30, |page| {
+            isis_candidate(page, FRR_LO4).is_some_and(|cand| cand["preference"] == 115)
         })
         .await?;
 
         log("level 2 only: the route is a level-2 route");
         nos_circuits(w, "level-2", "level-2").await?;
-        a.wait_state(SHOW_ROUTES, 90, |v| hops_at(v, FRR_LO4, "L2") == 2)
+        nos.wait_state(SHOW_ROUTES, 90, |reply| hops_at(reply, FRR_LO4, "L2") == 2)
             .await?;
         log("level 1 only: the route is a level-1 route");
         nos_circuits(w, "level-1", "level-1").await?;
-        a.wait_state(SHOW_ROUTES, 90, |v| hops_at(v, FRR_LO4, "L1") == 2)
+        nos.wait_state(SHOW_ROUTES, 90, |reply| hops_at(reply, FRR_LO4, "L1") == 2)
             .await?;
         log("both levels again");
         nos_circuits(w, "level-1-2", "level-1-2").await?;
-        a.wait_state(SHOW_NEIGHBORS, 90, four_up).await?;
+        nos.wait_state(SHOW_NEIGHBORS, 90, four_up).await?;
 
         log("FRR sends narrow metrics (TLVs 2 and 128): the route stays");
-        let before = a
-            .wait_state(SHOW_DATABASE, 30, |v| frr_seq(v, "L1").is_some())
+        let before = nos
+            .wait_state(SHOW_DATABASE, 30, |reply| frr_seq(reply, "L1").is_some())
             .await?;
         let seq0 = frr_seq(&before, "L1").unwrap_or(0);
         frr_conf_t(w, &["router isis 1", "metric-style narrow"]).await?;
-        a.wait_state(SHOW_DATABASE, 60, |v| {
-            frr_seq(v, "L1").is_some_and(|s| s > seq0)
+        nos.wait_state(SHOW_DATABASE, 60, |reply| {
+            frr_seq(reply, "L1").is_some_and(|seq| seq > seq0)
         })
         .await?;
-        frr_until(w, &format!("show isis database detail {FRR_SID}.00-00"), 30, |o| {
-            o.contains("IP Reachability") && !o.contains("Extended IP Reachability")
-        })
+        frr_until(
+            w,
+            &format!("show isis database detail {FRR_SID}.00-00"),
+            30,
+            |out| out.contains("IP Reachability") && !out.contains("Extended IP Reachability"),
+        )
         .await?;
-        let v = a
-            .wait_state(SHOW_ROUTES, 60, |v| hops_at(v, FRR_LO4, "L1") == 2)
+        let reply = nos
+            .wait_state(SHOW_ROUTES, 60, |reply| hops_at(reply, FRR_LO4, "L1") == 2)
             .await?;
         anyhow::ensure!(
-            route_row(&v, FRR_LO4).is_some_and(|r| r["metric"] == 20),
-            "the narrow-metric route has the wrong metric: {v}"
+            route_row(&reply, FRR_LO4).is_some_and(|row| row["metric"] == 20),
+            "the narrow-metric route has the wrong metric: {reply}"
         );
         frr_conf_t(w, &["router isis 1", "metric-style wide"]).await?;
         anyhow::Ok(())
@@ -616,19 +617,28 @@ pub async fn isis_frr_routes(w: &mut World) -> anyhow::Result<()> {
 /// adjacency flap. The attached bit is unit-tested only: FRR sets it in some
 /// runs and not in others, so the lab cannot assert it. Removes FRR and the veth.
 pub async fn isis_frr_lsp(w: &mut World) -> anyhow::Result<()> {
-    routes_up(w, &["--isisd-arg=--isis-age-multiplier=100"], &frr_conf_routes()).await?;
+    routes_up(
+        w,
+        &["--isisd-arg=--isis-age-multiplier=100"],
+        &frr_conf_routes(),
+    )
+    .await?;
     let a = w.a()?;
     let steps = async {
         a.wait_state(SHOW_NEIGHBORS, 90, four_up).await?;
         log("our LSP refreshes every 9 s: the sequence climbs and no adjacency flaps");
         let flaps = a.count("isis adjacency down");
         a.wait_state(SHOW_DATABASE, 60, |v| {
-            rows(v)
-                .iter()
-                .any(|r| r["lsp_id"].as_str().is_some_and(|i| i.starts_with(NOS_SID)) && r["sequence"].as_u64() > Some(4))
+            rows(v).iter().any(|r| {
+                r["lsp_id"].as_str().is_some_and(|i| i.starts_with(NOS_SID))
+                    && r["sequence"].as_u64() > Some(4)
+            })
         })
         .await?;
-        frr_until(w, "show isis neighbor", 5, |o| o.contains("nos-a") && o.contains("Up")).await?;
+        frr_until(w, "show isis neighbor", 5, |o| {
+            o.contains("nos-a") && o.contains("Up")
+        })
+        .await?;
         anyhow::ensure!(
             a.count("isis adjacency down") == flaps,
             "an adjacency flapped while our LSP refreshed"
@@ -655,8 +665,11 @@ pub async fn isis_frr_lsp(w: &mut World) -> anyhow::Result<()> {
         log("FRR's overload bit: its own prefixes still count");
         frr_conf_t(w, &["router isis 1", "set-overload-bit"]).await?;
         frr_until(w, "show isis database", 90, |o| {
-            o.lines()
-                .any(|l| l.contains(".00-00") && l.split_whitespace().nth(1) == Some("*") && l.trim_end().ends_with("0/0/1"))
+            o.lines().any(|l| {
+                l.contains(".00-00")
+                    && l.split_whitespace().nth(1) == Some("*")
+                    && l.trim_end().ends_with("0/0/1")
+            })
         })
         .await?;
         a.wait_state(SHOW_ROUTES, 30, |v| hops_at(v, FRR_LO4, "L1") == 2)
