@@ -189,6 +189,8 @@ async fn run_all<'a>(
                 Err(e) if keep_going && !matches!(name, "up" | "established") => {
                     let err = format!("{e:#}");
                     eprintln!("[nos-e2e] phase {name} FAILED: {}", first_line(&err));
+                    // The summary keeps 200 characters; the CI log needs the whole error (#1972).
+                    eprintln!("[nos-e2e] phase {name} full error:\n{err}");
                     bounded_dump(w.dump_docker_logs(n, &err, *phase_start)).await;
                     // A failed or timed-out phase leaves what it set: a fresh lab next.
                     w.dock.set_tainted();
