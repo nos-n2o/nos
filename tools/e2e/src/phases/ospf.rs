@@ -3448,7 +3448,7 @@ pub async fn ospf_dr_frr(w: &mut World) -> anyhow::Result<()> {
 /// DR is not asserted: it re-elects while b's Hellos are one-way. (2) SIGSTOP b past the
 /// dead interval so a becomes DR, SIGCONT: b wins again, a (DR for a while)
 /// drops its now unneeded adjacency with FRR back to 2-Way (RFC 2328 §10.3,
-/// log) and re-forms it as BDR.
+/// log) and re-forms it as BDR; FRR ends with b Full/DR and a Full/Backup.
 pub async fn ospf_gr_dr_frr(w: &mut World) -> anyhow::Result<()> {
     let lo = OSPF_SPF_LOOPBACK_ADDRESS;
     let b_extra = strings(&[
@@ -3492,11 +3492,12 @@ pub async fn ospf_gr_dr_frr(w: &mut World) -> anyhow::Result<()> {
         b.wait_new(&full_a, fa0, 90).await?;
         b.wait_new(restart_out, out0, 90).await
     };
-    // ponytail: no "FRR helps and keeps b as DR and b's route" check. FRR
-    // (10.x) elects again while b's Hellos are one-way and its own LSAs
-    // change, which ends the grace period early (lab loops 1 to 3); this
-    // phase asserts what NOS does (a helps, b takes DR back) and that FRR
-    // converges back to b.
+    // FRR (10.7.1, `helper enable`, strict LSA check off) and BIRD (2.17.6,
+    // `graceful restart aware`) both run their neighbour FSM on b's first
+    // one-way Hello after the respawn (Full to Init, then DR re-election),
+    // with or without a Grace-LSA (#1951 lab probes). So no "third party
+    // helps and keeps b as DR" check: only what NOS does (a helps, b takes
+    // DR back) and that FRR converges back to b.
     let outcome = restart.await;
     let pat = "ospf interface\\|ospf neighbor\\|ospf helper\\|ospf restart";
     let cmds = [
@@ -3542,8 +3543,16 @@ pub async fn ospf_gr_dr_frr(w: &mut World) -> anyhow::Result<()> {
         a.wait_state("/v1/ospf/neighbors", 90, |v| {
             crate::router::neighbor_in(v, OSPF_ROUTER_ID_B, &rest_link, "Full")
         })
+        .await?;
+        // FRR's own view: b DR and a BDR again, both Full with FRR (a DROther).
+        frr_until(w, "show ip ospf neighbor", 60, |out| {
+            let full = |id: &str, role: &str| {
+                out.lines()
+                    .any(|l| l.contains(id) && l.contains(&format!("Full/{role}")))
+            };
+            full(OSPF_ROUTER_ID_B, "DR") && full(OSPF_ROUTER_ID, "Backup")
+        })
         .await
-        .map(drop)
     }
     .await;
     if let Err(e) = tail {
