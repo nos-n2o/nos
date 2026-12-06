@@ -691,7 +691,7 @@ fn a_clock_step_past_the_ca_and_the_crl_dates_does_not_break_verification() {
     let leaf = ca
         .issue(
             &PeerId::new("bgpd", "r1"),
-            Duration::from_secs(11 * 365 * 86400),
+            Duration::from_hours(11 * 365 * 24),
         )
         .unwrap();
     let crl = ca.crl_der().unwrap();
@@ -717,8 +717,8 @@ fn a_clock_step_past_the_ca_and_the_crl_dates_does_not_break_verification() {
     let name = ServerName::try_from(crate::ca::SERVER_NAME).unwrap();
     let ee = CertificateDer::from(leaf.cert.clone());
     let at = |secs: i64| {
-        let now = UnixTime::now().as_secs() as i64;
-        let t = UnixTime::since_unix_epoch(Duration::from_secs((now + secs) as u64));
+        let now = UnixTime::now().as_secs();
+        let t = UnixTime::since_unix_epoch(Duration::from_secs(now.saturating_add_signed(secs)));
         (
             client_v.verify_client_cert(&ee, &[], t).is_ok(),
             server_v.verify_server_cert(&ee, &[], &name, &[], t).is_ok(),

@@ -368,8 +368,8 @@ pub fn check(r: &Reply) -> Result<Plan, Refusal> {
 
 #[cfg(test)]
 mod tests {
-    use nos_dhcp::{HEADER_LEN, OPT_END, OPT_PAD};
     use super::*;
+    use nos_dhcp::{HEADER_LEN, OPT_END, OPT_PAD};
 
     const MAC: [u8; 6] = [2, 0, 0, 0, 0, 1];
 
