@@ -139,6 +139,16 @@ pub const SSTP_GROUP: [u8; 6] = [0x01, 0x00, 0x0C, 0xCC, 0xCC, 0xCD];
 
 /// The UDLD destination group (`01:00:0C:CC:CC:CC`, also CDP's).
 pub const UDLD_GROUP: [u8; 6] = [0x01, 0x00, 0x0C, 0xCC, 0xCC, 0xCC];
+/// IS-IS all-level-1 intermediate systems (ISO 10589 table 8; FRR
+/// `isisd/isis_pfpacket.c` `ALL_L1_ISS`). Outside the 01:80:C2:00:00:00..0F
+/// range a Linux bridge keeps link-local, so it crosses one.
+pub const ISIS_ALL_L1: [u8; 6] = [0x01, 0x80, 0xC2, 0x00, 0x00, 0x14];
+/// IS-IS all-level-2 intermediate systems (FRR `ALL_L2_ISS`).
+pub const ISIS_ALL_L2: [u8; 6] = [0x01, 0x80, 0xC2, 0x00, 0x00, 0x15];
+/// IS-IS all intermediate systems, used by point-to-point IIHs (FRR `ALL_ISS`).
+pub const ISIS_ALL_ISS: [u8; 6] = [0x09, 0x00, 0x2B, 0x00, 0x00, 0x05];
+/// The 802.2 LLC header of every IS-IS frame: DSAP 0xFE, SSAP 0xFE, UI.
+pub const ISIS_LLC: [u8; 3] = [0xFE, 0xFE, 0x03];
 const ETH_P_ALL: u16 = 0x0003;
 /// An 802.3 header, LLC and a BPDU: an MST BPDU with 64 MSTI messages is the
 /// longest (14 + 3 + 102 + 64 * 16 = 1143 bytes); 1500 is the 802.3 maximum.
@@ -290,6 +300,34 @@ impl L2Socket {
             ifindex,
             ethertype: ETH_P_ALL,
             group: if sstp { SSTP_GROUP } else { BPDU_GROUP },
+            recv_buf_len: BPDU_RECV_BUF_LEN,
+            accept_own_unicast: false,
+        })
+    }
+
+    /// Opens the IS-IS socket on `interface`: 802.3 + LLC `FE FE 03` frames
+    /// addressed to one of `groups` (use [`ISIS_ALL_L1`], [`ISIS_ALL_L2`],
+    /// [`ISIS_ALL_ISS`]; a level-1-only circuit must not pass `ISIS_ALL_L2`).
+    /// Like [`Self::open_bpdu`] it is an `ETH_P_ALL` socket with outgoing and
+    /// VLAN-tagged frames dropped by the kernel filter; the NLPID 0x83 and the
+    /// 802.3 length are the codec's to check. Send with [`Self::send_frame`]
+    /// and a per-PDU destination.
+    pub fn open_isis(interface: &str, groups: &[[u8; 6]]) -> io::Result<Self> {
+        let own_hw_addr = read_hw_addr(interface)?;
+        let ifindex = if_index(interface)?;
+        let blocks: Vec<([u8; 6], [u8; 3])> = groups.iter().map(|g| (*g, ISIS_LLC)).collect();
+        let socket = open_raw(ifindex, ETH_P_ALL, Some(bpdu_program(&blocks, true)))?;
+        for g in groups {
+            join_multicast(&socket, ifindex, *g)?;
+        }
+        socket.set_nonblocking(true)?;
+        Ok(Self {
+            inner: register_fd(socket)?,
+            interface: interface.to_owned(),
+            own_hw_addr,
+            ifindex,
+            ethertype: ETH_P_ALL,
+            group: groups.first().copied().unwrap_or(ISIS_ALL_ISS),
             recv_buf_len: BPDU_RECV_BUF_LEN,
             accept_own_unicast: false,
         })
@@ -920,6 +958,31 @@ mod tests {
         other_llc[16] = 0x04;
         assert!(!bpf_accepts(&other_llc));
         assert!(!bpf_accepts(&f[..10]), "a runt never matches");
+    }
+
+    #[test]
+    fn isis_filter_takes_its_groups_with_the_isis_llc_only() {
+        let blocks = [(ISIS_ALL_L1, ISIS_LLC), (ISIS_ALL_ISS, ISIS_LLC)];
+        let prog = bpdu_program(&blocks, true);
+        let frame = |g: [u8; 6], llc: [u8; 3]| {
+            let mut f = g.to_vec();
+            f.extend_from_slice(&[2, 0, 0, 0, 0, 1, 0, 30]);
+            f.extend_from_slice(&llc);
+            f.push(0x83);
+            f
+        };
+        assert!(bpf_runs(&prog, &frame(ISIS_ALL_L1, ISIS_LLC), false));
+        assert!(bpf_runs(&prog, &frame(ISIS_ALL_ISS, ISIS_LLC), false));
+        // a level-1-only circuit never joins ALL_L2
+        assert!(!bpf_runs(&prog, &frame(ISIS_ALL_L2, ISIS_LLC), false));
+        // STP's LLC to an IS-IS group is not IS-IS
+        assert!(!bpf_runs(&prog, &frame(ISIS_ALL_L1, [0x42, 0x42, 0x03]), false));
+        // tagged frames are dropped
+        assert!(!bpf_runs(&prog, &frame(ISIS_ALL_L1, ISIS_LLC), true));
+        // group constants (ISO 10589 / FRR isis_constants.h)
+        assert_eq!(ISIS_ALL_L1[5], 0x14);
+        assert_eq!(ISIS_ALL_L2[5], 0x15);
+        assert_eq!(ISIS_ALL_ISS, [0x09, 0x00, 0x2B, 0x00, 0x00, 0x05]);
     }
 
     #[test]

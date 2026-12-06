@@ -1,5 +1,5 @@
 [workspace]
-members = ["proto", "proto-derive", "config", "bgp", "rib", "interface", "log", "ospf", "ospf-common", "ospfv3", "cli", "watchdog", "tools/nos-provision", "tools/e2e", "tcp-auth", "rpl", "log-client", "daemon", "l2-socket", "bfd-socket", "radv-socket", "radv", "sandbox", "tc", "nexthop", "mdb", "acl", "lacp", "stp", "lldp", "udld", "bfd", "fdb", "rest", "password", "pki", "test-support", "tools/rtr-stub", "tools/route-stub", "pam", "nss", "ssh", "radius", "tacacs"]
+members = ["proto", "proto-derive", "config", "bgp", "rib", "interface", "log", "ospf", "ospf-common", "ospfv3", "cli", "watchdog", "tools/nos-provision", "tools/e2e", "tcp-auth", "rpl", "spf", "isis", "log-client", "daemon", "l2-socket", "bfd-socket", "radv-socket", "radv", "sandbox", "tc", "nexthop", "mdb", "acl", "lacp", "stp", "lldp", "udld", "bfd", "fdb", "rest", "password", "pki", "test-support", "tools/rtr-stub", "tools/route-stub", "pam", "nss", "ssh", "radius", "tacacs"]
 resolver = "3"
 
 [workspace.package]
@@ -41,6 +41,7 @@ nos-tc             = { path = "tc", version = "0.1.0" }
 nos-nexthop        = { path = "nexthop", version = "0.1.0" }
 nos-mdb            = { path = "mdb", version = "0.1.0" }
 nos-rpl            = { path = "rpl", version = "0.1.0" }
+nos-spf            = { path = "spf", version = "0.1.0" }
 nos-log-client     = { path = "log-client", version = "0.1.0" }
 nos-daemon         = { path = "daemon", version = "0.1.0" }
 nos-ssh            = { path = "ssh", version = "0.1.0" }

@@ -2008,6 +2008,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "nos-isis"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "futures",
+ "ipnet",
+ "nos-daemon",
+ "nos-l2-socket",
+ "nos-log-client",
+ "nos-pki",
+ "nos-proto",
+ "nos-spf",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "nos-l2-socket"
 version = "0.1.0"
 dependencies = [
@@ -2426,6 +2448,10 @@ dependencies = [
  "libc",
  "seccompiler",
 ]
+
+[[package]]
+name = "nos-spf"
+version = "0.1.0"
 
 [[package]]
 name = "nos-ssh"
