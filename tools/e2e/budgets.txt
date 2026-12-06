@@ -34,6 +34,7 @@ flowspec 80
 vpn 150
 vpn-export 70
 vpn-export-chunked 70
+vpn-v6 100
 evpn-fdb 120
 evpn-esi 190
 evpn-esi-srl 240

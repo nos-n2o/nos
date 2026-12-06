@@ -8123,7 +8123,7 @@ async fn link_back(w: &World, router: &str, nets: &[&str], names: &[&str]) -> an
         let find = format!(
             "for i in /sys/class/net/eth*; do \
              a=$(cat $i/bonding_slave/perm_hwaddr 2>/dev/null || cat $i/address); \
-             [ \"$a\" = {mac} ] && echo ${{i##*/}}; done"
+             [ \"$a\" = {mac} ] && echo ${{i##*/}}; done; true"
         );
         let found = poll(Duration::from_secs(15), async || {
             let out = w
