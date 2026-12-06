@@ -1910,6 +1910,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "futures",
+ "nos-dns",
  "nos-log-client",
  "nos-pki",
  "nos-proto",

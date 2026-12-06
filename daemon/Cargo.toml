@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 nos-proto          = { workspace = true }
 nos-pki            = { workspace = true }
+nos-dns            = { workspace = true }
 nos-log-client     = { workspace = true }
 futures            = { workspace = true }
 tokio              = { workspace = true }

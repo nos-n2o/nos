@@ -1,5 +1,6 @@
-//! Records the build time: `fetch.rs` skips a certificate's `notBefore` only
-//! while the clock is before it (a router with no NTP boots at 1970).
+//! Records the build time (`nos_daemon::clock::BUILD_UNIX`): a certificate's
+//! `notBefore` is skipped only while the clock is before it (a router with no
+//! NTP boots at 1970).
 
 fn main() {
     let secs = std::time::SystemTime::now()

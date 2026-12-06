@@ -20,28 +20,11 @@ use tokio::net::TcpStream;
 use crate::dhcp::Plan;
 use crate::http::{self, FETCH_TIMEOUT};
 
-/// When this binary was built (seconds since the epoch, from `build.rs`).
-pub const BUILD_UNIX: i64 = {
-    // `parse` is not const; the env text is a decimal literal.
-    let b = env!("NOS_BUILD_UNIX").as_bytes();
-    let mut i = 0;
-    let mut n: i64 = 0;
-    while i < b.len() {
-        n = n * 10 + (b[i] - b'0') as i64;
-        i += 1;
-    }
-    n
-};
+pub use nos_daemon::clock::{dates_ok, BUILD_UNIX};
 
 /// SHA-256 of `data`.
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     Sha256::digest(data).into()
-}
-
-/// Date check. A clock before the build time is not trusted (a router with no
-/// NTP boots at 1970): then `notBefore` is skipped. `notAfter` always applies.
-pub fn dates_ok(not_before: i64, not_after: i64, now: i64, build: i64) -> bool {
-    now <= not_after && (now < build || now >= not_before)
 }
 
 /// The leaf checks, pure so tests need no handshake: pin and dates.
