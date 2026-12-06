@@ -2471,6 +2471,30 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Make the member an isolated port.",
             "Isolated members of one bridge cannot exchange frames with each other, only with non-isolated ports (uplink, VXLAN port, SVI). Use a second profile with the same domain and `isolated` off for the uplink.",
         ),
+        Topic::SwitchingProfileMacLimit => (
+            "Limit the MAC addresses learned per port.",
+            "At most this many dynamic MAC addresses per bridge port that uses the profile, 1 to 65535 (a trunk with two tags has two limits). The kernel has no per-port limit: `nos-interfaced` counts and turns learning off at the limit.",
+        ),
+        Topic::SwitchingProfileMacLimitAction => (
+            "Choose what happens at the MAC limit.",
+            "`log` stops learning (new sources still flood), `drop` also drops frames from unknown sources, `shutdown` err-disables the port. Known entries keep forwarding but are no longer refreshed, so they age out.",
+        ),
+        Topic::SwitchingProfileStormBroadcast => (
+            "Limit broadcast frames per port, in packets per second.",
+            "Applied on the physical or bond-member ingress by `nos-acld`; the excess is dropped. Unicast and the control plane are untouched.",
+        ),
+        Topic::SwitchingProfileStormMulticast => (
+            "Limit multicast frames per port, in packets per second.",
+            "Counts IPv4 (`01:00:5e`) and IPv6 (`33:33`) multicast MACs; broadcast frames are never counted twice. Unknown-unicast storm control does not exist (tc cannot match it on ingress).",
+        ),
+        Topic::SwitchingProfileStormBurst => (
+            "Allow a burst above the storm rate.",
+            "Packets, 1 or more; unset means the rate (one second of traffic).",
+        ),
+        Topic::SwitchingProfileStormAction => (
+            "Choose what happens above a storm limit.",
+            "`drop` drops the excess and logs it every 5 seconds; `shutdown` err-disables the port (source `storm`) on the first excess.",
+        ),
         Topic::SwitchingProfileMemberInnerVlan => (
             "Carry an inner (customer) VLAN of the domain inside its VNI.",
             "1 to 4094 (QinVNI, RFC 7432 section 6.3 VLAN-aware bundle). The domain needs a `vni` and no `address`, and every member of it must list inner VLANs. A VLAN maps to one Ethernet Tag across all profiles. Inert until `nos-interfaced` consumes it.",

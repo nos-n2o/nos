@@ -449,6 +449,7 @@ mod tests {
                     member("bd-x", VlanTag::Dot1q(100)),
                     member("bd-native", VlanTag::Untagged),
                 ],
+                ..Default::default()
             }],
             port_aggregates: vec![PortAggregate {
                 name: "po1".to_string(),

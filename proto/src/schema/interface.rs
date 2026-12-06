@@ -1345,6 +1345,7 @@ mod tests {
         crate::schema::SwitchingProfile {
             name: name.to_string(),
             members,
+            ..Default::default()
         }
     }
 

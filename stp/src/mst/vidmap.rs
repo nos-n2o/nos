@@ -106,6 +106,7 @@ mod tests {
                         ..Default::default()
                     })
                     .collect(),
+                ..Default::default()
             }],
             interfaces: vec![Interface {
                 name: "eth1".into(),

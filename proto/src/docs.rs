@@ -761,6 +761,18 @@ InterfaceL3Urpf,
     SwitchingProfileMemberInnerVlan,
     /// `SwitchingProfileMember.isolated`
     SwitchingProfileMemberIsolated,
+    /// `SwitchingProfile.mac_limit`
+    SwitchingProfileMacLimit,
+    /// `SwitchingProfile.mac_limit_action`
+    SwitchingProfileMacLimitAction,
+    /// `SwitchingProfile.storm_broadcast`
+    SwitchingProfileStormBroadcast,
+    /// `SwitchingProfile.storm_multicast`
+    SwitchingProfileStormMulticast,
+    /// `SwitchingProfile.storm_burst`
+    SwitchingProfileStormBurst,
+    /// `SwitchingProfile.storm_action`
+    SwitchingProfileStormAction,
     /// `Interface.udld`
     InterfaceUdld,
     /// `Interface.udld_recovery`

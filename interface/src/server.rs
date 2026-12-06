@@ -112,6 +112,9 @@ fn allowed(role: Role, req: &InterfaceRequest) -> bool {
         InterfaceRequest::SetErrDisabled { source, .. } => match source {
             ErrDisableSource::Stp => role == Role::Stpd,
             ErrDisableSource::Udld => role == Role::Udldd,
+            // Mac is set by interfaced itself (never over IPC).
+            ErrDisableSource::Mac => false,
+            ErrDisableSource::Storm => role == Role::Acld,
         },
     }
 }
