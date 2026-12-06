@@ -342,6 +342,7 @@ mod tests {
             addresses: Vec::new(),
             routing_table: None,
             ospf_profile: None,
+            isis_profile: None,
             ospfv3_profiles: Vec::new(),
             switching_profile: None,
             port_aggregate: None,

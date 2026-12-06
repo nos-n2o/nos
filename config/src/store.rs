@@ -1933,6 +1933,7 @@ mod tests {
                     name: "rt1".to_string(),
                     bgp_instance: Some("r1".to_string()),
                     ospf_instance: None,
+                    isis_instance: None,
                     static_routing_instance: None,
                     redistribute: Vec::new(),
                 }],

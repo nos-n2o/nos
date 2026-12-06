@@ -1394,6 +1394,7 @@ mod tests {
         iface.subinterfaces = vec![Subinterface {
             description: None,
             shutdown: false,
+            isis_profile: None,
             l3: nos_proto::L3Settings::default(),
             ra_profile: None,
             mtu: None,
@@ -1455,6 +1456,7 @@ mod tests {
         iface.subinterfaces = vec![Subinterface {
             description: None,
             shutdown: false,
+            isis_profile: None,
             l3: nos_proto::L3Settings::default(),
             ra_profile: None,
             mtu: None,
@@ -1551,6 +1553,7 @@ mod tests {
         iface.subinterfaces = vec![Subinterface {
             description: None,
             shutdown: false,
+            isis_profile: None,
             l3: nos_proto::L3Settings::default(),
             ra_profile: None,
             mtu: None,
@@ -1595,6 +1598,7 @@ mod tests {
         iface.subinterfaces = vec![Subinterface {
             description: None,
             shutdown: false,
+            isis_profile: None,
             l3: nos_proto::L3Settings::default(),
             ra_profile: None,
             mtu: None,
@@ -1707,6 +1711,7 @@ mod tests {
             Subinterface {
                 description: None,
                 shutdown: false,
+                isis_profile: None,
                 l3: nos_proto::L3Settings::default(),
                 ra_profile: None,
                 mtu: None,
@@ -1723,6 +1728,7 @@ mod tests {
             Subinterface {
                 description: None,
                 shutdown: false,
+                isis_profile: None,
                 l3: nos_proto::L3Settings::default(),
                 ra_profile: None,
                 mtu: None,

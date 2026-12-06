@@ -1505,6 +1505,7 @@ mod tests {
             name: "rt1".into(),
             bgp_instance: Some("bgp1".into()),
             ospf_instance: None,
+            isis_instance: None,
             static_routing_instance: None,
             redistribute: Vec::new(),
         };
@@ -1531,6 +1532,7 @@ mod tests {
             name: "rt1".into(),
             bgp_instance: Some("bgp1".into()),
             ospf_instance: None,
+            isis_instance: None,
             static_routing_instance: None,
             redistribute: vec![Redistribute {
                 tag: None,
@@ -1570,6 +1572,7 @@ mod tests {
             name: "rt1".into(),
             bgp_instance: Some("bgp1".into()),
             ospf_instance: None,
+            isis_instance: None,
             static_routing_instance: None,
             redistribute: vec![Redistribute {
                 tag: None,
@@ -1617,6 +1620,7 @@ mod tests {
             name: "rt1".into(),
             bgp_instance: Some("bgp1".into()),
             ospf_instance: None,
+            isis_instance: None,
             static_routing_instance: None,
             redistribute: vec![Redistribute {
                 tag: None,
@@ -1697,6 +1701,7 @@ mod tests {
     fn ospf_no_redistribute_rule_publishes_ospf_instance_with_empty_routes() {
         let table = RoutingTable {
             description: None,
+            isis_instance: None,
             distance: nos_proto::RoutingTableDistance::default(),
             rest_api: None,
             ssh_server: None,
@@ -1724,6 +1729,7 @@ mod tests {
     fn ospf_active_rule_redistributes_static_ipv4_routes() {
         let table = RoutingTable {
             description: None,
+            isis_instance: None,
             distance: nos_proto::RoutingTableDistance::default(),
             rest_api: None,
             ssh_server: None,
@@ -1769,6 +1775,7 @@ mod tests {
         };
         let table = RoutingTable {
             description: None,
+            isis_instance: None,
             distance: nos_proto::RoutingTableDistance::default(),
             rest_api: None,
             ssh_server: None,
@@ -1810,6 +1817,7 @@ mod tests {
     fn ospf_active_rule_skips_bgp_sourced_routes() {
         let table = RoutingTable {
             description: None,
+            isis_instance: None,
             distance: nos_proto::RoutingTableDistance::default(),
             rest_api: None,
             ssh_server: None,
@@ -2064,6 +2072,7 @@ mod tests {
     fn ospfv3_rule_redistributes_static_ipv6_routes_only() {
         let table = RoutingTable {
             description: None,
+            isis_instance: None,
             distance: nos_proto::RoutingTableDistance::default(),
             rest_api: None,
             ssh_server: None,
@@ -2107,6 +2116,7 @@ mod tests {
     fn ospf_rule_does_not_redistribute_when_target_is_bgp() {
         let table = RoutingTable {
             description: None,
+            isis_instance: None,
             distance: nos_proto::RoutingTableDistance::default(),
             rest_api: None,
             ssh_server: None,

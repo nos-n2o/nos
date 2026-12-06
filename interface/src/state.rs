@@ -1067,6 +1067,7 @@ pub(crate) mod tests {
             addresses: Vec::new(),
             routing_table: None,
             ospf_profile: None,
+            isis_profile: None,
             ospfv3_profiles: Vec::new(),
             switching_profile: None,
             port_aggregate: None,
@@ -1301,6 +1302,7 @@ pub(crate) mod tests {
             addresses: vec![iface_addr.clone()],
             routing_table: Some("rt1".to_string()),
             ospf_profile: None,
+            isis_profile: None,
             ospfv3_profiles: Vec::new(),
             bfd_unsolicited: None,
         }];
@@ -1329,6 +1331,7 @@ pub(crate) mod tests {
             addresses: Vec::new(),
             routing_table: Some("rt1".to_string()),
             ospf_profile: None,
+            isis_profile: None,
             ospfv3_profiles: Vec::new(),
             bfd_unsolicited: None,
         }];

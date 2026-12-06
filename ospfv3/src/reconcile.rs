@@ -1372,6 +1372,7 @@ mod tests {
             addresses: Vec::new(),
             routing_table: None,
             ospf_profile: None,
+            isis_profile: None,
             ospfv3_profiles: ospfv3_profile.map(str::to_string).into_iter().collect(),
             switching_profile: None,
             port_aggregate: None,
@@ -1415,6 +1416,7 @@ mod tests {
             addresses: Vec::new(),
             routing_table: None,
             ospf_profile: None,
+            isis_profile: None,
             ospfv3_profiles: vec!["p1".to_string()],
             bfd_unsolicited: None,
         }];
@@ -1476,6 +1478,7 @@ mod tests {
             addresses: Vec::new(),
             routing_table: Some("rt1".to_string()),
             ospf_profile: None,
+            isis_profile: None,
             ospfv3_profiles: vec!["p1".to_string()],
             bfd_unsolicited: None,
         }];
@@ -1700,6 +1703,7 @@ mod tests {
             addresses,
             routing_table: Some("rt1".into()),
             ospf_profile: None,
+            isis_profile: None,
             ospfv3_profiles: vec!["p1".into()],
             bfd_unsolicited: None,
         };

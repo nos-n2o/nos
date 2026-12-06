@@ -34,6 +34,7 @@ pub const fn role_uid(role: Role) -> Option<u32> {
         // Root on purpose (#994): `nos-sshd` hands each connection to `sshd`, which
         // needs uid 0 to authenticate and setuid; it drops its capability set itself.
         Role::Sshd => Some(0),
+        Role::Isisd => Some(10016),
     }
 }
 

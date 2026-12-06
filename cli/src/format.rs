@@ -1906,6 +1906,7 @@ fn render_route_source(source: RouteSourceKind) -> &'static str {
         RouteSourceKind::Connected => "connected",
         RouteSourceKind::Evpn => "evpn",
         RouteSourceKind::Vpn => "vpn",
+        RouteSourceKind::Isis => "isis",
     }
 }
 
@@ -2745,6 +2746,8 @@ pub fn render_diff(diff: &ConfigDiff, color: bool) -> String {
         ra_profiles,
         lldp_med_profiles,
         mirror_sessions,
+        isis_instances,
+        isis_profiles,
     } = diff;
     let mut lines = Vec::new();
 
@@ -2785,6 +2788,8 @@ pub fn render_diff(diff: &ConfigDiff, color: bool) -> String {
         ra_profiles,
         lldp_med_profiles,
         mirror_sessions,
+        isis_instances,
+        isis_profiles,
     ] {
         for section in sections {
             render_section(&mut lines, section, 0, color);

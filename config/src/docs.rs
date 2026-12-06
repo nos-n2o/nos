@@ -2727,6 +2727,78 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Set the lifetime of the search domain.",
             "0, or `max-interval` and up (no upper limit). Unset is three times `max-interval`.",
         ),
+        Topic::IsisInstance => (
+            "Create or delete an IS-IS instance.",
+            "An IS-IS (ISO 10589, RFC 1195) router. `nos-isisd` runs one process per instance. A routing table claims it with `isis-instance`; interfaces join it through an `isis-profile`. `edit` creates it with defaults (level-1-2, wide metrics) if missing.",
+        ),
+        Topic::IsisInstanceNet => (
+            "Set the Network Entity Title.",
+            "`area.system-id.00` in hex, for example `49.0001.0000.0000.0001.00`. The area is 1 to 13 bytes, the system ID exactly 6 bytes and the NSEL must be `00`. The system ID must differ between instances on this host.",
+        ),
+        Topic::IsisInstanceType => (
+            "Set the levels this router takes part in.",
+            "`level-1`, `level-2` or `level-1-2` (default). A profile's circuit type must lie inside it.",
+        ),
+        Topic::IsisInstanceHostname => (
+            "Set the dynamic hostname.",
+            "Advertised in the Dynamic Hostname TLV (RFC 5301) so neighbors show a name instead of the system ID. Unset advertises none.",
+        ),
+        Topic::IsisInstanceMetricStyle => (
+            "Set the metric format.",
+            "Only `wide` (RFC 5305, 24-bit metrics) exists.",
+        ),
+        Topic::IsisInstanceOverload => (
+            "Set the overload bit.",
+            "When on, every LSP carries the overload bit (ISO 10589 section 7.3.19) so other routers send no transit traffic through this one.",
+        ),
+        Topic::IsisInstanceLeak => (
+            "Leak level-2 routes into level 1.",
+            "RFC 5302 route leaking, with the up/down bit set. Off by default.",
+        ),
+        Topic::IsisProfile => (
+            "Create or delete an IS-IS circuit profile.",
+            "A named set of IS-IS circuit parameters: levels, link type, metrics, hello timers, DIS priority. Interfaces and subinterfaces reference it with `isis <name>`. `edit` creates it with defaults (level-1-2, broadcast, metric 10, hello 10 s x 3, priority 64, padding on).",
+        ),
+        Topic::IsisProfileCircuitType => (
+            "Set the levels of the circuit.",
+            "`level-1`, `level-2` or `level-1-2` (default). Must lie inside the instance's `is-type`.",
+        ),
+        Topic::IsisProfileNetworkType => (
+            "Set the link type.",
+            "`broadcast` (LAN IIHs, DIS election; default) or `point-to-point` (RFC 5303 three-way handshake). A loopback cannot be `broadcast`.",
+        ),
+        Topic::IsisProfileMetric => (
+            "Set the link metric of a level.",
+            "1 to 16777214 (RFC 5305). Default 10.",
+        ),
+        Topic::IsisProfileHelloInterval => (
+            "Set the hello interval of a level.",
+            "Seconds, 1 to 600. Default 10.",
+        ),
+        Topic::IsisProfileHelloMultiplier => (
+            "Set the hello multiplier.",
+            "2 to 100, default 3. The holding time sent in hellos is multiplier x interval; a neighbor that stays silent that long goes down.",
+        ),
+        Topic::IsisProfilePriority => (
+            "Set the DIS priority of a level.",
+            "0 to 127, default 64. The highest priority wins the Designated IS election on a broadcast circuit; the highest MAC address breaks a tie.",
+        ),
+        Topic::IsisProfilePassive => (
+            "Make the circuit passive.",
+            "A passive circuit sends and accepts no hellos.",
+        ),
+        Topic::IsisProfilePadding => (
+            "Pad hellos to the MTU.",
+            "On by default (ISO 10589 section 8.4.2.1): hellos are padded with TLV 8 so a link that cannot carry full-size frames never reaches Up.",
+        ),
+        Topic::InterfaceIsisProfile => (
+            "Attach an IS-IS profile.",
+            "The name of an `isis-profile`. The commit is refused when it does not exist or when the same interface or subinterface has no `routing-table`.",
+        ),
+        Topic::RoutingTableIsisInstance => (
+            "Bind an IS-IS instance to this table.",
+            "One IS-IS instance per table and one table per instance. The commit is refused when the instance does not exist or another table claims it.",
+        ),
         Topic::InterfaceRaProfile => (
             "Attach an IPv6 Router Advertisement profile.",
             "The name of an `ra-profile`. The commit is refused when it does not exist, on a loopback, on a port aggregate member, and, on a subinterface, without a `routing-table` on that subinterface.",

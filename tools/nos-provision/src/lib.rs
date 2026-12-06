@@ -1188,6 +1188,11 @@ pub struct Args {
     #[arg(long = "distance-vpn")]
     pub distance_vpn: Option<u8>,
 
+    /// Administrative distance of `isis` routes in `--routing-table`
+    /// (`RoutingTableOp::SetDistance`).
+    #[arg(long = "distance-isis")]
+    pub distance_isis: Option<u8>,
+
     /// L3VPN: the routing table (ensured) `--vpn-*` apply to.
     #[arg(long, default_value = "vrf-red")]
     pub vpn_table: String,
@@ -2560,6 +2565,7 @@ fn distance_ops(args: &Args) -> Vec<ConfigOp> {
         ospf_external: args.distance_ospf_external,
         evpn: args.distance_evpn,
         vpn: args.distance_vpn,
+        isis: args.distance_isis,
     };
     if distance == nos_proto::RoutingTableDistance::default() {
         return Vec::new();
