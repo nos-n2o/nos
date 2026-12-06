@@ -232,7 +232,7 @@ mod tests {
         g.add_edge(0, 1, 1);
         let s = compute(&g, 0);
         assert_eq!(s.distance(2), None);
-        assert!(s.first_hops(2).is_empty());
+        assert_eq!(s.first_hops(2), &[] as &[usize]);
     }
 
     #[test]

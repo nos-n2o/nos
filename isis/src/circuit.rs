@@ -1,0 +1,563 @@
+//! One circuit task: owns the raw socket and the timers of one attach point,
+//! feeds received hellos to [`Adjacencies`] and sends ours. It holds
+//! adjacencies `Up` only: no LSP origination, flooding or SPF (#1966).
+//!
+//! The task follows `nos-interfaced`'s link table (`link_client`): carrier or
+//! admin loss flushes every adjacency and closes the socket, a returning link
+//! reopens it. Never leave an elapsed deadline armed: the expiry branch is
+//! disabled by its guard when no adjacency exists, and `expire` removes the
+//! entry the deadline belonged to.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use nos_l2_socket::{L2Socket, ISIS_ALL_ISS, ISIS_ALL_L1, ISIS_ALL_L2};
+use nos_proto::schema::{IsisNetworkType, IsisType};
+use nos_proto::{IsisLevel, ServiceRef};
+use tokio::sync::watch;
+use tokio::time::sleep_until;
+use tracing::{debug, info, warn};
+
+use crate::adjacency::{Adjacencies, CircuitConfig, Event, Outcome};
+use crate::interface_client::{get_attach_info, AttachInfo};
+use crate::link_client::{gate, Gate, LinkTable};
+use crate::packet::{self, Pdu, SystemId};
+
+/// Retry delay of a socket that could not be opened.
+const OPEN_RETRY: Duration = Duration::from_secs(1);
+/// How often the addresses and MTU are re-read from `nos-interfaced`.
+const INFO_REFRESH: Duration = Duration::from_secs(15);
+
+/// Everything that makes a circuit what it is; a change restarts the task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CircuitSpec {
+    /// The attach point's display name, `<interface>` or `<interface>.<tag>`.
+    pub name: String,
+    /// The kernel device.
+    pub device: String,
+    /// The parent interface (the `nos-interfaced` key).
+    pub interface: String,
+    /// The subinterface tag (0 for the untagged link).
+    pub tag: u16,
+    /// Broadcast or point-to-point.
+    pub network: IsisNetworkType,
+    /// The levels this circuit runs (profile and instance intersected).
+    pub circuit_type: IsisType,
+    /// Our system ID.
+    pub system_id: SystemId,
+    /// Our area addresses.
+    pub areas: Vec<Vec<u8>>,
+    /// Our dynamic hostname.
+    pub hostname: Option<String>,
+    /// Hello interval per level, seconds.
+    pub hello_interval: [u16; 2],
+    /// Hello multiplier.
+    pub hello_multiplier: u8,
+    /// DIS priority per level.
+    pub priority: [u8; 2],
+    /// Metric per level.
+    pub metric: [u32; 2],
+    /// Passive: no hellos either way.
+    pub passive: bool,
+    /// Pad hellos to the MTU.
+    pub padding: bool,
+}
+
+/// Counters of one circuit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// Hellos sent.
+    pub hellos_sent: u64,
+    /// Hellos padded to the MTU.
+    pub padded_hellos: u64,
+    /// Hellos dropped because they exceeded the MTU.
+    pub oversize_dropped: u64,
+    /// Hellos received and discarded (see `adjacency::Reject`).
+    pub hellos_rejected: u64,
+    /// Frames that were not a decodable IS-IS PDU.
+    pub decode_errors: u64,
+    /// Valid PDUs that are not hellos (LSP and SNP arrive with #1966).
+    pub other_pdus: u64,
+}
+
+/// One circuit as the IPC server sees it.
+#[derive(Debug)]
+pub struct CircuitShared {
+    /// The configuration the task runs.
+    pub spec: CircuitSpec,
+    /// The adjacency tables; `None` until the socket first opened (the SNPA
+    /// is not known before).
+    pub adj: Option<Adjacencies>,
+    /// Counters.
+    pub stats: Stats,
+    /// The link is up and the socket open.
+    pub up: bool,
+}
+
+/// The circuits of this instance, by name.
+pub type Shared = Arc<Mutex<BTreeMap<String, CircuitShared>>>;
+
+fn level_index(level: IsisLevel) -> usize {
+    match level {
+        IsisLevel::L1 => 0,
+        IsisLevel::L2 => 1,
+    }
+}
+
+fn dst_for(level: IsisLevel) -> [u8; 6] {
+    match level {
+        IsisLevel::L1 => ISIS_ALL_L1,
+        IsisLevel::L2 => ISIS_ALL_L2,
+    }
+}
+
+fn log_events(name: &str, events: &[Event]) {
+    for e in events {
+        match e {
+            Event::Up {
+                level, system_id, ..
+            } => info!(interface = %name, level = %level, neighbor = %system_id, "isis adjacency up"),
+            Event::Down {
+                level,
+                system_id,
+                reason,
+            } => info!(interface = %name, level = %level, neighbor = %system_id, reason, "isis adjacency down"),
+            Event::Dis { level, dis } => {
+                let dis = dis.map(|d| d.to_string()).unwrap_or_default();
+                info!(interface = %name, level = %level, dis = %dis, "isis dis elected");
+            }
+        }
+    }
+}
+
+/// Wiring of one running task.
+struct Task {
+    spec: CircuitSpec,
+    shared: Shared,
+    watchdog_socket: PathBuf,
+    socket: Option<(L2Socket, u32)>,
+    mtu: u32,
+    next_hello: [Instant; 2],
+    next_info: Instant,
+    open_after: Instant,
+    generation: u64,
+}
+
+impl Task {
+    fn with_adj<R>(&self, f: impl FnOnce(&mut CircuitShared) -> R) -> Option<R> {
+        self.shared.lock().unwrap().get_mut(&self.spec.name).map(f)
+    }
+
+    fn levels(&self) -> Vec<IsisLevel> {
+        let mut v = Vec::new();
+        if self.spec.circuit_type.has_l1() {
+            v.push(IsisLevel::L1);
+        }
+        if self.spec.circuit_type.has_l2() {
+            v.push(IsisLevel::L2);
+        }
+        v
+    }
+
+    /// Opens the socket if it is closed and the link allows it.
+    fn ensure_open(&mut self, table: &LinkTable) {
+        let want = match gate(table, &self.spec.device) {
+            Gate::Down(reason) => {
+                if self.socket.take().is_some() {
+                    info!(interface = %self.spec.name, reason, "isis circuit link down");
+                }
+                let events = self
+                    .with_adj(|c| {
+                        c.up = false;
+                        c.adj.as_mut().map(|a| a.flush("link down"))
+                    })
+                    .flatten()
+                    .unwrap_or_default();
+                log_events(&self.spec.name, &events);
+                return;
+            }
+            Gate::Up(ifindex) => Some(ifindex),
+            Gate::Ungated => None,
+        };
+        let stale = match (&self.socket, want) {
+            (Some((_, open)), Some(i)) => *open != i,
+            _ => false,
+        };
+        if stale {
+            self.socket = None;
+        }
+        if self.socket.is_some() || Instant::now() < self.open_after || self.spec.passive {
+            return;
+        }
+        let groups: Vec<[u8; 6]> = match self.spec.network {
+            IsisNetworkType::PointToPoint => vec![ISIS_ALL_ISS],
+            IsisNetworkType::Broadcast => self.levels().into_iter().map(dst_for).collect(),
+        };
+        match L2Socket::open_isis(&self.spec.device, &groups) {
+            Ok(s) => {
+                let ifindex = u32::try_from(s.ifindex()).unwrap_or(0);
+                info!(interface = %self.spec.name, device = %self.spec.device, ifindex, "isis socket open");
+                self.install(&s, ifindex);
+                self.socket = Some((s, ifindex));
+                self.next_hello = [Instant::now(); 2];
+                self.next_info = Instant::now();
+            }
+            Err(e) => {
+                debug!(interface = %self.spec.name, error = %e, "isis socket not open yet");
+                self.open_after = Instant::now() + OPEN_RETRY;
+            }
+        }
+    }
+
+    /// Creates the adjacency tables once the SNPA is known.
+    fn install(&self, s: &L2Socket, ifindex: u32) {
+        let snpa = s.own_hw_addr();
+        let spec = &self.spec;
+        let cfg = CircuitConfig {
+            network: spec.network,
+            circuit_type: spec.circuit_type,
+            system_id: spec.system_id,
+            areas: spec.areas.clone(),
+            hello_interval: spec.hello_interval,
+            hello_multiplier: spec.hello_multiplier,
+            priority: spec.priority,
+            snpa,
+            circuit_id: u8::try_from(ifindex % 255 + 1).unwrap_or(1),
+            ext_circuit_id: ifindex,
+            hostname: spec.hostname.clone(),
+        };
+        self.with_adj(|c| {
+            c.up = true;
+            if c.adj.as_ref().is_none_or(|a| a.config().snpa != snpa) {
+                c.adj = Some(Adjacencies::new(cfg));
+            }
+        });
+    }
+
+    async fn refresh_info(&mut self) {
+        self.next_info = Instant::now() + INFO_REFRESH;
+        let Some(sock) = nos_daemon::watchdog::resolve_once(
+            &self.watchdog_socket,
+            &ServiceRef::Interfaces,
+        )
+        .await
+        else {
+            return;
+        };
+        let Some(info) = get_attach_info(&sock, &self.spec.interface, self.spec.tag).await else {
+            return;
+        };
+        self.apply_info(info);
+    }
+
+    fn apply_info(&mut self, info: AttachInfo) {
+        self.mtu = info.mtu;
+        self.with_adj(|c| {
+            if let Some(a) = c.adj.as_mut() {
+                a.set_addresses(info.ipv4, info.ipv6_link_local);
+            }
+        });
+    }
+
+    fn send_hello(&mut self, level: Option<IsisLevel>) {
+        let Some((socket, _)) = &self.socket else {
+            return;
+        };
+        let src = socket.own_hw_addr();
+        let mtu = usize::try_from(self.mtu.max(576)).unwrap_or(1500);
+        let pdus: Vec<(Vec<u8>, [u8; 6])> = {
+            let guard = self.shared.lock().unwrap();
+            let Some(adj) = guard
+                .get(&self.spec.name)
+                .and_then(|c| c.adj.as_ref())
+            else {
+                return;
+            };
+            match self.spec.network {
+                IsisNetworkType::PointToPoint => adj
+                    .build_p2p_iih()
+                    .map(|i| (i.encode(), ISIS_ALL_ISS))
+                    .into_iter()
+                    .collect(),
+                IsisNetworkType::Broadcast => level
+                    .and_then(|l| adj.build_lan_iih(l))
+                    .map(|i| (i.encode(), dst_for(i.level)))
+                    .into_iter()
+                    .collect(),
+            }
+        };
+        for (mut pdu, dst) in pdus {
+            // PDU plus LLC must fit the MTU (ISO 10589 section 8.4.2.1).
+            let target = mtu.saturating_sub(packet::LLC_LEN);
+            let mut padded = false;
+            if self.spec.padding && pdu.len() < target {
+                packet::pad_iih(&mut pdu, target);
+                padded = true;
+            }
+            if pdu.len() > target {
+                warn!(interface = %self.spec.name, len = pdu.len(), mtu, "isis hello over the MTU dropped");
+                self.with_adj(|c| c.stats.oversize_dropped += 1);
+                continue;
+            }
+            let frame = packet::frame(dst, src, &pdu);
+            match socket.send_frame(&frame) {
+                Ok(()) => {
+                    self.with_adj(|c| {
+                        c.stats.hellos_sent += 1;
+                        if padded {
+                            c.stats.padded_hellos += 1;
+                        }
+                    });
+                }
+                Err(e) => debug!(interface = %self.spec.name, error = %e, "isis hello not sent"),
+            }
+        }
+    }
+
+    fn hello_due(&mut self, now: Instant) {
+        match self.spec.network {
+            IsisNetworkType::PointToPoint => {
+                if now >= self.next_hello[0] {
+                    self.send_hello(None);
+                    let secs = u64::from(self.spec.hello_interval[0]);
+                    self.next_hello[0] = now + Duration::from_secs(secs);
+                }
+            }
+            IsisNetworkType::Broadcast => {
+                for level in self.levels() {
+                    let i = level_index(level);
+                    if now >= self.next_hello[i] {
+                        self.send_hello(Some(level));
+                        let every = self
+                            .with_adj(|c| c.adj.as_ref().map(|a| a.hello_interval(level)))
+                            .flatten()
+                            .unwrap_or(Duration::from_secs(u64::from(
+                                self.spec.hello_interval[i],
+                            )));
+                        self.next_hello[i] = now + every;
+                    }
+                }
+            }
+        }
+    }
+
+    fn handle_frame(&mut self, frame: &[u8], now: Instant) {
+        let Some((src, body)) = packet::unframe(frame) else {
+            return;
+        };
+        let pdu = match packet::decode(body) {
+            Ok(p) => p,
+            Err(e) => {
+                debug!(interface = %self.spec.name, error = %e, "isis pdu dropped");
+                self.with_adj(|c| c.stats.decode_errors += 1);
+                return;
+            }
+        };
+        let name = self.spec.name.clone();
+        let out: Option<Outcome> = self
+            .with_adj(|c| {
+                let adj = c.adj.as_mut()?;
+                match &pdu {
+                    Pdu::IihLan(i) => Some(adj.on_lan_iih(now, src, i)),
+                    Pdu::IihP2p(i) => Some(adj.on_p2p_iih(now, src, i)),
+                    _ => {
+                        c.stats.other_pdus += 1;
+                        None
+                    }
+                }
+            })
+            .flatten();
+        let Some(out) = out else { return };
+        if let Some(r) = out.rejected {
+            debug!(interface = %name, reason = ?r, "isis hello discarded");
+            self.with_adj(|c| c.stats.hellos_rejected += 1);
+        }
+        log_events(&name, &out.events);
+        // An election can change the hello pace: send ours now when it did.
+        if out.events.iter().any(|e| matches!(e, Event::Dis { .. })) {
+            self.next_hello = [now; 2];
+        }
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        self.with_adj(|c| c.adj.as_ref().and_then(Adjacencies::next_deadline))
+            .flatten()
+    }
+
+    fn expire(&mut self, now: Instant) {
+        let events = self
+            .with_adj(|c| c.adj.as_mut().map(|a| a.expire(now)))
+            .flatten()
+            .unwrap_or_default();
+        log_events(&self.spec.name, &events);
+    }
+
+    /// The next moment this task has something to do besides receive.
+    fn wake_at(&self) -> Instant {
+        let mut at = self.next_info;
+        if self.socket.is_some() {
+            let mut hellos: Vec<Instant> = match self.spec.network {
+                IsisNetworkType::PointToPoint => vec![self.next_hello[0]],
+                IsisNetworkType::Broadcast => self
+                    .levels()
+                    .into_iter()
+                    .map(|l| self.next_hello[level_index(l)])
+                    .collect(),
+            };
+            hellos.push(at);
+            at = hellos.into_iter().min().unwrap_or(at);
+        } else if self.open_after > Instant::now() {
+            at = at.min(self.open_after);
+        }
+        if let Some(d) = self.deadline() {
+            at = at.min(d);
+        }
+        at
+    }
+}
+
+/// Runs one circuit until `stop` fires.
+pub async fn run(
+    spec: CircuitSpec,
+    shared: Shared,
+    watchdog_socket: PathBuf,
+    mut stop: watch::Receiver<bool>,
+    mut links: watch::Receiver<LinkTable>,
+) {
+    let name = spec.name.clone();
+    shared.lock().unwrap().insert(
+        name.clone(),
+        CircuitShared {
+            spec: spec.clone(),
+            adj: None,
+            stats: Stats::default(),
+            up: false,
+        },
+    );
+    info!(interface = %name, device = %spec.device, network = spec.network.as_str(), "isis circuit started");
+    let now = Instant::now();
+    let mut t = Task {
+        spec,
+        shared: shared.clone(),
+        watchdog_socket,
+        socket: None,
+        mtu: 1500,
+        next_hello: [now; 2],
+        next_info: now,
+        open_after: now,
+        generation: 0,
+    };
+    loop {
+        let table = links.borrow().clone();
+        if table.generation != t.generation {
+            t.generation = table.generation;
+            t.next_info = Instant::now();
+        }
+        t.ensure_open(&table);
+        let wake = t.wake_at();
+        tokio::select! {
+            _ = stop.changed() => break,
+            Ok(()) = links.changed() => {
+                links.borrow_and_update();
+            }
+            () = sleep_until(tokio::time::Instant::from_std(wake)) => {
+                let now = Instant::now();
+                t.expire(now);
+                if now >= t.next_info {
+                    t.refresh_info().await;
+                }
+                if t.socket.is_some() {
+                    t.hello_due(now);
+                }
+            }
+            frame = async {
+                match &t.socket {
+                    Some((s, _)) => s.recv_frame().await,
+                    None => std::future::pending().await,
+                }
+            } => match frame {
+                Ok(f) => t.handle_frame(&f, Instant::now()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotConnected => t.socket = None,
+                Err(e) => {
+                    warn!(interface = %name, error = %e, "isis receive failed");
+                    t.socket = None;
+                    t.open_after = Instant::now() + OPEN_RETRY;
+                }
+            },
+        }
+    }
+    let events = t
+        .with_adj(|c| {
+            c.up = false;
+            c.adj.as_mut().map(|a| a.flush("shutdown"))
+        })
+        .flatten()
+        .unwrap_or_default();
+    log_events(&name, &events);
+    info!(interface = %name, "isis circuit stopped");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(network: IsisNetworkType) -> CircuitSpec {
+        CircuitSpec {
+            name: "eth1".into(),
+            device: "eth1".into(),
+            interface: "eth1".into(),
+            tag: 0,
+            network,
+            circuit_type: IsisType::Level1And2,
+            system_id: SystemId([0, 0, 0, 0, 0, 1]),
+            areas: vec![vec![0x49, 0, 1]],
+            hostname: None,
+            hello_interval: [10, 10],
+            hello_multiplier: 3,
+            priority: [64, 64],
+            metric: [10, 10],
+            passive: false,
+            padding: true,
+        }
+    }
+
+    #[test]
+    fn wake_is_the_earliest_of_hello_info_and_expiry() {
+        let shared: Shared = Arc::default();
+        let now = Instant::now();
+        shared.lock().unwrap().insert(
+            "eth1".into(),
+            CircuitShared {
+                spec: spec(IsisNetworkType::PointToPoint),
+                adj: None,
+                stats: Stats::default(),
+                up: false,
+            },
+        );
+        let mut t = Task {
+            spec: spec(IsisNetworkType::PointToPoint),
+            shared,
+            watchdog_socket: PathBuf::new(),
+            socket: None,
+            mtu: 1500,
+            next_hello: [now + Duration::from_secs(5); 2],
+            next_info: now + Duration::from_secs(9),
+            open_after: now + Duration::from_secs(30),
+            generation: 0,
+        };
+        // no socket: only the info refresh and the open retry count
+        assert!(t.wake_at() <= now + Duration::from_secs(9));
+        assert_eq!(t.levels(), vec![IsisLevel::L1, IsisLevel::L2]);
+        t.spec.circuit_type = IsisType::Level2;
+        assert_eq!(t.levels(), vec![IsisLevel::L2]);
+    }
+
+    #[test]
+    fn destination_groups() {
+        assert_eq!(dst_for(IsisLevel::L1), ISIS_ALL_L1);
+        assert_eq!(dst_for(IsisLevel::L2), ISIS_ALL_L2);
+        assert_eq!(level_index(IsisLevel::L2), 1);
+    }
+}
