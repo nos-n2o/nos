@@ -46,7 +46,7 @@ use tracing::{debug, info, warn};
 use nos_ospf_common::drouters::Dest;
 
 use crate::bfd;
-use crate::bfd_client::{Host, Target, Want};
+use nos_daemon::bfd_client::{Host, Target, Want};
 use crate::election::{self, Candidate};
 use crate::exchange::{self, AdjacencyData};
 use crate::lls::{self, Lls};
@@ -2435,7 +2435,7 @@ fn diff_links(
     (to_stop, to_spawn)
 }
 
-/// `nos-ospfd`'s side of `crate::bfd_client`: one session per neighbor at
+/// `nos-ospfd`'s side of `nos_daemon::bfd_client`: one session per neighbor at
 /// 2-Way or later on a link with a `bfd` profile (on a broadcast link too,
 /// not one per link).
 impl Host for LinkManager {

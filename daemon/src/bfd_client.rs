@@ -5,8 +5,8 @@
 //! neighbors alone (RFC 5882 §3.2), so a missing `nos-bfdd` leaves OSPF
 //! working as before.
 //!
-//! Shared by `nos-ospf` and `nos-ospfv3` (`ospfv3/src/lib.rs` includes this
-//! file); the daemon plugs in through [`Host`].
+//! Lives in `nos-daemon` (`nos_daemon::bfd_client`), shared by `nos-ospf`,
+//! `nos-ospfv3` and `nos-isis`; the daemon plugs in through [`Host`].
 //!
 //! ponytail: the wanted set is polled every `POLL` instead of pushed, so a
 //! neighbor reaching 2-Way is registered up to 250ms later; push it from the
@@ -27,7 +27,7 @@ use tokio::task::JoinHandle;
 use tokio_util::codec::{FramedRead, FramedWrite};
 use tracing::{debug, info, warn};
 
-use nos_daemon::watchdog::resolve_once;
+use crate::watchdog::resolve_once;
 
 const RETRY_DELAY: Duration = Duration::from_secs(1);
 const POLL: Duration = Duration::from_millis(250);

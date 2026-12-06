@@ -3,6 +3,7 @@
 //! queries and the `main()` tracing/identity bootstrap. Depends only on
 //! `nos-proto`, `nos-pki` and `nos-log-client`, never on another component.
 
+pub mod bfd_client;
 pub mod bootstrap;
 pub mod config;
 pub mod ipc;

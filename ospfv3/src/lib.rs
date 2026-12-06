@@ -3,10 +3,6 @@
 // CLAUDE.md's "New features require an end-to-end Docker verification
 // phase" and the OSPFv3 Phase 1 plan for scope.
 
-// One client for both daemons: ospf link semantics, not generic daemon
-// plumbing, so the files stay in `ospf/src` (not `nos-daemon`).
-#[path = "../../ospf/src/bfd_client.rs"]
-pub mod bfd_client;
 // The RFC 5187 graceful-restart marker (`<instance>.gr`) is shared with
 // `nos-ospfd`; v3 does not use the boot counter (RFC 7166 keeps its sequence
 // in the socket).
