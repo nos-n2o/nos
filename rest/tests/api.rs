@@ -123,6 +123,8 @@ async fn fixture_with(services: Vec<(ServiceRef, PathBuf)>, config_file: Option<
             .map(|(name, snoop)| nos_proto::BroadcastDomain {
                 name: name.into(),
                 igmp_snooping: snoop,
+                // bd2 is an EVPN domain: its table is nos-fdbd's.
+                vni: (name == "bd2").then_some(5000),
                 ..Default::default()
             })
             .into(),
@@ -1144,6 +1146,75 @@ async fn show_multicast_snooping_serves_one_and_the_snooping_domains() {
             .await
             .0,
         StatusCode::SERVICE_UNAVAILABLE
+    );
+}
+
+#[tokio::test]
+async fn fdb_goes_to_interfaced_for_a_plain_domain_and_to_fdbd_for_a_vni_domain() {
+    let dir = tempfile::tempdir().unwrap();
+    let ifd = dir.path().join("interfaced.sock");
+    let fdbd = dir.path().join("fdb.sock");
+    let table = |domain: &str, vni| nos_proto::FdbTable {
+        domain: domain.into(),
+        vni,
+        bridge: None,
+        vxlan: None,
+        macs: Vec::new(),
+        neighbours: Vec::new(),
+        flood: Vec::new(),
+        segments: Vec::new(),
+        neigh_suppress: false,
+        inner_vlans: Vec::new(),
+        mcast_sync: Vec::new(),
+        truncated: false,
+    };
+    serve(
+        &ifd,
+        ("interfaced", ""),
+        move |req: InterfaceRequest| match req {
+            InterfaceRequest::GetFdb { domain, .. } => InterfaceEvent::Fdb(table(&domain, 0)),
+            InterfaceRequest::ClearFdb { domain, .. } if domain == "bd1" => {
+                InterfaceEvent::Cleared { count: 4 }
+            }
+            _ => InterfaceEvent::NotFound,
+        },
+    );
+    serve(&fdbd, ("fdbd", "bd2"), move |_: nos_proto::FdbRequest| {
+        nos_proto::FdbEvent::Table(table("bd2", 5000))
+    });
+    let f = fixture(vec![
+        (ServiceRef::Interfaces, ifd),
+        (ServiceRef::FdbDomain("bd2".into()), fdbd),
+    ])
+    .await;
+    let (s, v) = send(&f.app, Method::GET, "/v1/fdb/bd1", None).await;
+    assert_eq!((s, &v["vni"]), (StatusCode::OK, &serde_json::json!(0)));
+    let (s, v) = send(&f.app, Method::GET, "/v1/fdb/bd2", None).await;
+    assert_eq!((s, &v["vni"]), (StatusCode::OK, &serde_json::json!(5000)));
+    assert_eq!(
+        send(&f.app, Method::GET, "/v1/fdb/nope", None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let (s, v) = send(
+        &f.app,
+        Method::POST,
+        "/v1/fdb/bd1/clear?mac=02:00:00:00:00:01",
+        None,
+    )
+    .await;
+    assert_eq!((s, &v["count"]), (StatusCode::OK, &serde_json::json!(4)));
+    // An EVPN domain is not cleared here, an unknown one does not exist.
+    assert_eq!(
+        send(&f.app, Method::POST, "/v1/fdb/bd2/clear", None)
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(&f.app, Method::POST, "/v1/fdb/nope/clear", None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
     );
 }
 

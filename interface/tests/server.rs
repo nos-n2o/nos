@@ -106,6 +106,11 @@ struct RecordingDriver {
     steered: std::sync::Mutex<Vec<SteeringState>>,
     /// What `mdb` answers (#1577).
     mdb: Option<nos_interface::driver::MdbSnapshot>,
+    /// What the neighbour and FDB dumps answer (#1737, #1738).
+    neighbours: Vec<nos_interface::driver::neighbours::RawNeighbour>,
+    fdb: Vec<nos_interface::driver::bridge_fdb::RawFdbEntry>,
+    /// What was asked to be deleted: `<port> <address or mac>`.
+    deleted: std::sync::Mutex<Vec<String>>,
 }
 
 #[async_trait::async_trait]
@@ -191,6 +196,40 @@ impl InterfaceDriver for RecordingDriver {
     }
     async fn steering_stats(&self, a: &str) -> Vec<nos_proto::LacpLinkSteering> {
         NoopInterfaceDriver.steering_stats(a).await
+    }
+    async fn neighbours(
+        &self,
+        _family: nos_proto::NeighbourFamily,
+    ) -> Result<Vec<nos_interface::driver::neighbours::RawNeighbour>, DriverError> {
+        Ok(self.neighbours.clone())
+    }
+    async fn delete_neighbour(
+        &self,
+        interface: &str,
+        address: std::net::IpAddr,
+    ) -> Result<(), DriverError> {
+        self.deleted
+            .lock()
+            .unwrap()
+            .push(format!("{interface} {address}"));
+        Ok(())
+    }
+    async fn bridge_fdb(
+        &self,
+        _bridge: &str,
+    ) -> Result<Vec<nos_interface::driver::bridge_fdb::RawFdbEntry>, DriverError> {
+        Ok(self.fdb.clone())
+    }
+    async fn delete_bridge_fdb(
+        &self,
+        _bridge: &str,
+        e: &nos_interface::driver::bridge_fdb::RawFdbEntry,
+    ) -> Result<(), DriverError> {
+        self.deleted
+            .lock()
+            .unwrap()
+            .push(format!("{} {}", e.port, e.mac));
+        Ok(())
     }
     async fn mdb(&self, _bridge: &str) -> Result<nos_interface::driver::MdbSnapshot, DriverError> {
         self.mdb
@@ -943,4 +982,225 @@ async fn get_mdb_is_refused_to_other_roles() {
         .await
         .expect("no close within 5s");
     assert!(end.is_none() || end.unwrap().is_err());
+}
+
+/// A server over domain `bd1` and interface `eth0` (table `rt1`), with a fake
+/// kernel holding neighbours and FDB entries; a client connected as `role`.
+async fn dump_server(
+    role: &str,
+    dir: &std::path::Path,
+) -> (
+    FramedRead<tokio::io::ReadHalf<nos_pki::Stream>, IpcCodec<InterfaceEvent>>,
+    FramedWrite<tokio::io::WriteHalf<nos_pki::Stream>, IpcCodec<InterfaceRequest>>,
+    Arc<RecordingDriver>,
+    tokio::task::JoinHandle<()>,
+) {
+    use nos_interface::driver::bridge_fdb::RawFdbEntry;
+    use nos_interface::driver::neighbours::RawNeighbour;
+    use nos_proto::{NeighbourOrigin, NeighbourState};
+    let path = dir.join("interface.sock");
+    let cfg = nos_proto::Config {
+        broadcast_domains: vec![nos_proto::BroadcastDomain {
+            name: "bd1".to_string(),
+            ..Default::default()
+        }],
+        interfaces: vec![nos_proto::Interface {
+            name: "eth0".to_string(),
+            subinterfaces: vec![nos_proto::Subinterface {
+                tag: 0,
+                routing_table: Some("rt1".to_string()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let interfaces = Arc::new(RwLock::new(
+        nos_interface::state::build_from_config(&cfg, &NoopInterfaceDriver, &Interfaces::new())
+            .await,
+    ));
+    let neigh = |a: &str, ifname: &str, origin| RawNeighbour {
+        address: a.parse().unwrap(),
+        mac: Some("02:00:00:00:00:02".to_string()),
+        interface: ifname.to_string(),
+        state: NeighbourState::Reachable,
+        origin,
+    };
+    let fdb = |mac: &str, port: &str, permanent: bool| RawFdbEntry {
+        mac: mac.to_string(),
+        port: port.to_string(),
+        vlan: 0,
+        permanent,
+        extern_learn: false,
+        noarp: false,
+        age_secs: Some(4),
+    };
+    let driver = Arc::new(RecordingDriver {
+        neighbours: vec![
+            neigh("10.0.0.2", "eth0", NeighbourOrigin::Dynamic),
+            neigh("10.0.0.3", "eth0", NeighbourOrigin::Static),
+            neigh("10.0.1.2", "eth1", NeighbourOrigin::Dynamic),
+        ],
+        fdb: vec![
+            fdb("02:00:00:00:00:0a", "eth1", false),
+            fdb("02:00:00:00:00:0b", "vx100", false),
+            fdb("02:00:00:00:00:0c", "br1", true),
+        ],
+        ..Default::default()
+    });
+    let server = server::start(
+        &path,
+        interfaces,
+        driver.clone(),
+        &shared().identity("interfaced", ""),
+    )
+    .unwrap();
+    let stream = shared()
+        .identity(role, "")
+        .connect(&path, &nos_pki::PeerId::new("interfaced", ""))
+        .await
+        .unwrap();
+    let (r, w) = tokio::io::split(stream);
+    (
+        FramedRead::new(r, IpcCodec::<InterfaceEvent>::default()),
+        FramedWrite::new(w, IpcCodec::<InterfaceRequest>::default()),
+        driver,
+        server,
+    )
+}
+
+fn neighbours_req(table: Option<&str>, interface: Option<&str>) -> InterfaceRequest {
+    InterfaceRequest::GetNeighbours {
+        family: nos_proto::NeighbourFamily::V4,
+        routing_table: table.map(str::to_string),
+        interface: interface.map(str::to_string),
+    }
+}
+
+#[tokio::test]
+async fn get_neighbours_filters_by_interface_and_routing_table() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut r, mut w, _d, _s) = dump_server("user", tmp.path()).await;
+    for (table, iface, want) in [
+        (None, None, 3),
+        (None, Some("eth0"), 2),
+        (Some("rt1"), None, 2),
+        (Some("nope"), None, 0),
+    ] {
+        w.send(neighbours_req(table, iface)).await.unwrap();
+        let InterfaceEvent::Neighbours(t) = next_event(&mut r).await else {
+            panic!("expected Neighbours");
+        };
+        assert_eq!(
+            (t.rows.len(), t.truncated),
+            (want, false),
+            "{table:?} {iface:?}"
+        );
+        if table == Some("rt1") {
+            assert!(t
+                .rows
+                .iter()
+                .all(|e| e.routing_table.as_deref() == Some("rt1")));
+        }
+    }
+}
+
+#[tokio::test]
+async fn clear_neighbours_deletes_dynamic_entries_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut r, mut w, d, _s) = dump_server("restd", tmp.path()).await;
+    w.send(InterfaceRequest::ClearNeighbours {
+        family: nos_proto::NeighbourFamily::V4,
+        routing_table: None,
+        interface: Some("eth0".into()),
+        address: None,
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        next_event(&mut r).await,
+        InterfaceEvent::Cleared { count: 1 }
+    ));
+    // A named static entry is refused; a named dynamic one goes.
+    for (addr, want) in [("10.0.0.3", 0), ("10.0.1.2", 1)] {
+        w.send(InterfaceRequest::ClearNeighbours {
+            family: nos_proto::NeighbourFamily::V4,
+            routing_table: None,
+            interface: None,
+            address: Some(addr.parse().unwrap()),
+        })
+        .await
+        .unwrap();
+        let InterfaceEvent::Cleared { count } = next_event(&mut r).await else {
+            panic!("expected Cleared");
+        };
+        assert_eq!(count, want, "{addr}");
+    }
+    assert_eq!(
+        *d.deleted.lock().unwrap(),
+        ["eth0 10.0.0.2", "eth1 10.0.1.2"]
+    );
+}
+
+#[tokio::test]
+async fn get_fdb_lists_a_plain_domain_without_vxlan_ports() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut r, mut w, _d, _s) = dump_server("user", tmp.path()).await;
+    w.send(InterfaceRequest::GetFdb {
+        domain: "bd1".into(),
+        mac: None,
+    })
+    .await
+    .unwrap();
+    let InterfaceEvent::Fdb(t) = next_event(&mut r).await else {
+        panic!("expected Fdb");
+    };
+    assert_eq!((t.domain.as_str(), t.vni), ("bd1", 0));
+    let macs: Vec<_> = t.macs.iter().map(|m| m.mac.as_str()).collect();
+    assert_eq!(macs, ["02:00:00:00:00:0a", "02:00:00:00:00:0c"]);
+    w.send(InterfaceRequest::GetFdb {
+        domain: "bd1".into(),
+        mac: Some("02:00:00:00:00:0c".into()),
+    })
+    .await
+    .unwrap();
+    let InterfaceEvent::Fdb(t) = next_event(&mut r).await else {
+        panic!("expected Fdb");
+    };
+    assert_eq!(t.macs.len(), 1);
+    w.send(InterfaceRequest::GetFdb {
+        domain: "nope".into(),
+        mac: None,
+    })
+    .await
+    .unwrap();
+    assert!(matches!(next_event(&mut r).await, InterfaceEvent::NotFound));
+}
+
+#[tokio::test]
+async fn clear_fdb_deletes_dynamic_entries_and_knows_unknown_domains() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut r, mut w, d, _s) = dump_server("user", tmp.path()).await;
+    let clear =
+        |domain: &str, mac: Option<&str>, interface: Option<&str>| InterfaceRequest::ClearFdb {
+            domain: domain.into(),
+            mac: mac.map(str::to_string),
+            interface: interface.map(str::to_string),
+        };
+    // The permanent entry and the VXLAN-port entry stay.
+    w.send(clear("bd1", None, None)).await.unwrap();
+    assert!(matches!(
+        next_event(&mut r).await,
+        InterfaceEvent::Cleared { count: 1 }
+    ));
+    w.send(clear("bd1", Some("02:00:00:00:00:0a"), Some("eth9")))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_event(&mut r).await,
+        InterfaceEvent::Cleared { count: 0 }
+    ));
+    w.send(clear("nope", None, None)).await.unwrap();
+    assert!(matches!(next_event(&mut r).await, InterfaceEvent::NotFound));
+    assert_eq!(*d.deleted.lock().unwrap(), ["eth1 02:00:00:00:00:0a"]);
 }

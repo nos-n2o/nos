@@ -100,7 +100,77 @@ async fn event_of(rx: Reply) -> Option<UdldEvent> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
+    use nos_pki::PeerId;
+
+    type Reader = FramedRead<tokio::io::ReadHalf<Stream>, IpcCodec<UdldEvent>>;
+    type Writer = FramedWrite<tokio::io::WriteHalf<Stream>, IpcCodec<UdldRequest>>;
+
+    async fn connect(path: &Path, role: Role) -> (Reader, Writer) {
+        let id = nos_pki::testing::shared().identity(role.as_str(), "x");
+        let s = id.connect(path, &PeerId::new("udldd", "")).await.unwrap();
+        let (r, w) = tokio::io::split(s);
+        (
+            FramedRead::new(r, IpcCodec::default()),
+            FramedWrite::new(w, IpcCodec::default()),
+        )
+    }
+
+    /// A stand-in for the actor: answers every command from a fixed table.
+    fn fake_actor(mut rx: mpsc::Receiver<Cmd>) {
+        tokio::spawn(async move {
+            while let Some(c) = rx.recv().await {
+                match c {
+                    Cmd::Get(tx) => {
+                        let _ = tx.send(Answer::Ports(Vec::new()));
+                    }
+                    Cmd::Clear(name, tx) => {
+                        let _ = tx.send(Answer::Cleared(name == "eth1"));
+                    }
+                }
+            }
+        });
+    }
+
+    /// `User` and `Restd` are served, every other role gets no reply.
+    #[tokio::test]
+    async fn only_people_are_served() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("udld.sock");
+        let (tx, rx) = mpsc::channel(4);
+        fake_actor(rx);
+        let id = nos_pki::testing::shared().identity("udldd", "");
+        let _server = start(&path, tx, &id).unwrap();
+        for role in Role::ALL {
+            let (mut r, mut w) = connect(&path, role).await;
+            w.send(UdldRequest::GetPorts).await.unwrap();
+            let reply = tokio::time::timeout(Duration::from_secs(5), r.next())
+                .await
+                .unwrap_or_else(|_| panic!("{role:?}: connection left open"));
+            if matches!(role, Role::User | Role::Restd) {
+                assert!(matches!(reply, Some(Ok(UdldEvent::Ports(_)))), "{role:?}");
+                w.send(UdldRequest::Clear {
+                    interface: "eth1".into(),
+                })
+                .await
+                .unwrap();
+                assert!(matches!(r.next().await, Some(Ok(UdldEvent::Cleared(true)))));
+                w.send(UdldRequest::Clear {
+                    interface: "eth9".into(),
+                })
+                .await
+                .unwrap();
+                assert!(matches!(
+                    r.next().await,
+                    Some(Ok(UdldEvent::Cleared(false)))
+                ));
+            } else {
+                assert!(reply.is_none(), "{role:?} must get no reply");
+            }
+        }
+    }
 
     #[test]
     fn only_users_and_restd_may_ask() {

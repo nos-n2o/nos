@@ -8809,6 +8809,62 @@ mod tests {
     }
 
     #[test]
+    fn shutdown_description_udld_and_isolated_flags_edit_the_config() {
+        let cfg = seeded(&[
+            "--shutdown-interface",
+            "eth1",
+            "--interface-description",
+            "eth1=uplink to core",
+            "--interface-description",
+            "eth2=",
+            "--udld",
+            "eth1=shutdown:60",
+            "--udld",
+            "eth2=log",
+            "--no-shutdown-interface",
+            "eth2",
+        ]);
+        let eth = |n: &str| cfg.interfaces.iter().find(|i| i.name == n).unwrap();
+        assert!(eth("eth1").shutdown && !eth("eth2").shutdown);
+        assert_eq!(eth("eth1").description.as_deref(), Some("uplink to core"));
+        assert_eq!(eth("eth2").description, None);
+        assert_eq!(eth("eth1").udld, nos_proto::UdldMode::Shutdown);
+        assert_eq!(eth("eth1").udld_recovery, Some(60));
+        assert_eq!(eth("eth2").udld, nos_proto::UdldMode::Log);
+        for bad in ["eth1", "eth1=maybe", "eth1=log:x"] {
+            let args = parse(&["--udld", bad]);
+            assert!(build_ops(&args).is_err(), "{bad}");
+        }
+        assert!(build_ops(&parse(&["--interface-description", "eth1"])).is_err());
+    }
+
+    #[test]
+    fn isolated_and_dot1ad_members_are_set_on_the_profile() {
+        let cfg = seeded(&[
+            "--link-interface",
+            "eth1",
+            "--switching-profile",
+            "sp",
+            "--switching-profile-member",
+            "bd-a:dot1ad:100",
+            "--member-isolated",
+            "true",
+        ]);
+        let m = &cfg.switching_profiles[0].members[0];
+        assert!(m.isolated);
+        assert_eq!(m.tag, nos_proto::VlanTag::Dot1ad(100));
+        let bad = parse(&[
+            "--link-interface",
+            "eth1",
+            "--switching-profile",
+            "sp",
+            "--switching-profile-member",
+            "bd-a:dot1ad:x",
+        ]);
+        assert!(build_ops(&bad).is_err());
+    }
+
+    #[test]
     fn l3_flags_fold_per_interface() {
         let cfg = seeded(&[
             "--proxy-arp-interface",

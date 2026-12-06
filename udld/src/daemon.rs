@@ -416,6 +416,168 @@ impl Actor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::machine::Port;
+    use crate::packet::{Opcode, Pdu};
+
+    fn actor() -> (Actor, mpsc::Receiver<Rx>) {
+        let (rx_tx, rx) = mpsc::channel(8);
+        let dir = std::env::temp_dir().join("nos-udld-test-no-sockets");
+        (
+            Actor {
+                config_socket: dir.join("config.sock"),
+                watchdog_socket: dir.join("watchdog.sock"),
+                device_id: "0200000000a1".into(),
+                device_name: "ra".into(),
+                start: Instant::now(),
+                ports: BTreeMap::new(),
+                rx_tx,
+                pushed: BTreeSet::new(),
+                push_due: false,
+            },
+            rx,
+        )
+    }
+
+    fn rt(mode: UdldMode, recovery: Option<u32>) -> PortRt {
+        PortRt {
+            machine: Port::new("0200000000a1", "eth1", "ra"),
+            mode,
+            recovery,
+            socket: None,
+            reader: None,
+            held_since: None,
+        }
+    }
+
+    fn probe_frame(echo: &[(&str, &str)]) -> Vec<u8> {
+        Pdu {
+            opcode: Opcode::Probe,
+            rt: false,
+            rsy: false,
+            device_id: "0200000000b2".into(),
+            port_id: "eth2".into(),
+            echo: echo
+                .iter()
+                .map(|(d, p)| ((*d).into(), (*p).into()))
+                .collect(),
+            message_interval: 7,
+            timeout_interval: None,
+            device_name: "rb".into(),
+            sequence: None,
+        }
+        .frame([2, 0, 0, 0, 0, 0xb2])
+    }
+
+    async fn ports_of(a: &mut Actor) -> Vec<UdldPortStatus> {
+        let (tx, rx) = oneshot::channel();
+        a.on_cmd(Cmd::Get(tx));
+        match rx.await.unwrap() {
+            Answer::Ports(p) => p,
+            Answer::Cleared(_) => panic!("wrong answer"),
+        }
+    }
+
+    #[tokio::test]
+    async fn get_reports_the_machine_state_and_neighbours() {
+        let (mut a, _rx) = actor();
+        a.ports.insert("eth1".into(), rt(UdldMode::Log, None));
+        assert_eq!(ports_of(&mut a).await[0].state, UdldState::Unknown);
+        // A neighbour that echoes us: bidirectional, listed.
+        a.on_rx(Rx::Frame(
+            "eth1".into(),
+            probe_frame(&[("0200000000a1", "eth1")]),
+        ));
+        let p = &ports_of(&mut a).await[0];
+        assert_eq!(p.state, UdldState::Bidirectional);
+        assert_eq!(p.neighbours, ["0200000000b2 eth2"]);
+        assert!(!p.err_disabled);
+        // Garbage and frames for unknown ports are ignored.
+        a.on_rx(Rx::Frame("eth1".into(), vec![1, 2, 3]));
+        a.on_rx(Rx::Frame("nope".into(), probe_frame(&[])));
+    }
+
+    #[tokio::test]
+    async fn a_one_way_verdict_holds_the_link_only_in_shutdown_mode() {
+        let (mut a, _rx) = actor();
+        a.ports.insert("eth1".into(), rt(UdldMode::Shutdown, None));
+        a.ports.insert("eth2".into(), rt(UdldMode::Log, None));
+        for name in ["eth1", "eth2"] {
+            a.apply(name, vec![Action::State(LinkState::Unidirectional)], 9);
+        }
+        assert_eq!(a.ports["eth1"].held_since, Some(9));
+        assert_eq!(a.ports["eth2"].held_since, None);
+        assert!(a.push_due);
+        let p = ports_of(&mut a).await;
+        assert!(p[0].err_disabled && !p[1].err_disabled);
+        // The other verdicts only log; a vanished port is skipped.
+        a.apply("eth1", vec![Action::State(LinkState::Bidirectional)], 10);
+        a.apply("eth1", vec![Action::State(LinkState::Unknown)], 11);
+        a.apply("gone", vec![Action::State(LinkState::Unidirectional)], 12);
+        assert_eq!(a.ports["eth1"].held_since, Some(9));
+    }
+
+    #[tokio::test]
+    async fn clear_releases_resets_and_always_pushes() {
+        let (mut a, _rx) = actor();
+        let mut p = rt(UdldMode::Shutdown, Some(60));
+        p.held_since = Some(3);
+        a.ports.insert("eth1".into(), p);
+        let (tx, rx) = oneshot::channel();
+        a.on_cmd(Cmd::Clear("eth1".into(), tx));
+        assert!(matches!(rx.await.unwrap(), Answer::Cleared(true)));
+        assert_eq!(a.ports["eth1"].held_since, None);
+        assert!(a.push_due && a.pushed.contains("eth1"));
+        let (tx, rx) = oneshot::channel();
+        a.on_cmd(Cmd::Clear("eth9".into(), tx));
+        assert!(matches!(rx.await.unwrap(), Answer::Cleared(false)));
+    }
+
+    #[tokio::test]
+    async fn a_dead_socket_is_forgotten_and_a_tick_probes_without_one() {
+        let (mut a, _rx) = actor();
+        a.ports.insert("eth1".into(), rt(UdldMode::Log, None));
+        a.on_rx(Rx::Dead("eth1".into()));
+        assert!(a.ports["eth1"].socket.is_none());
+        // No socket (no CAP_NET_RAW or no such interface in the test): the tick
+        // must neither panic nor block, and the config fetch failure is logged.
+        a.on_tick().await;
+        a.open_if_needed("nope");
+        assert!(!a.push_due || a.pushed.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_interfaced_leaves_the_push_pending() {
+        let (mut a, _rx) = actor();
+        let mut p = rt(UdldMode::Shutdown, None);
+        p.held_since = Some(1);
+        a.ports.insert("eth1".into(), p);
+        a.push_due = true;
+        a.push_all().await;
+        assert!(a.push_due, "nothing was delivered, so it stays due");
+        assert!(a.pushed.is_empty());
+    }
+
+    #[tokio::test]
+    async fn run_stops_on_shutdown_and_flushes() {
+        let (cmd_tx, cmd_rx) = mpsc::channel(1);
+        let (sd_tx, sd_rx) = watch::channel(false);
+        let dir = std::env::temp_dir().join("nos-udld-test-no-sockets");
+        let task = tokio::spawn(run(
+            dir.join("config.sock"),
+            dir.join("watchdog.sock"),
+            cmd_rx,
+            sd_rx,
+        ));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let (tx, rx) = oneshot::channel();
+        cmd_tx.send(Cmd::Get(tx)).await.unwrap();
+        assert!(matches!(rx.await.unwrap(), Answer::Ports(p) if p.is_empty()));
+        sd_tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .unwrap()
+            .unwrap();
+    }
 
     #[test]
     fn only_non_off_interfaces_run_udld() {

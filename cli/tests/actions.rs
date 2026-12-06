@@ -172,6 +172,7 @@ fn lab() -> Lab {
         ("lacp", "lacpd", ""),
         ("lldp", "lldpd", ""),
         ("radv", "radvd", ""),
+        ("udld", "udldd", ""),
         ("stp", "stpd", ""),
         ("bfd", "bfdd", ""),
         ("log", "logd", ""),
@@ -206,6 +207,18 @@ fn lab() -> Lab {
                     InterfaceRequest::GetPortAggregates => {
                         InterfaceEvent::PortAggregates(Vec::new())
                     }
+                    InterfaceRequest::GetNeighbours { .. } => {
+                        InterfaceEvent::Neighbours(nos_proto::NeighbourTable {
+                            rows: Vec::new(),
+                            truncated: true,
+                        })
+                    }
+                    InterfaceRequest::ClearNeighbours { .. } => {
+                        InterfaceEvent::Cleared { count: 2 }
+                    }
+                    InterfaceRequest::ClearFdb { domain, .. } if domain == "plain" => {
+                        InterfaceEvent::Cleared { count: 1 }
+                    }
                     _ => InterfaceEvent::NotFound,
                 }]
             }),
@@ -214,6 +227,22 @@ fn lab() -> Lab {
             }),
             "lldp" => serve(role, name, &path, |_: LldpRequest| {
                 vec![LldpEvent::Neighbors(Vec::new())]
+            }),
+            "udld" => serve(role, name, &path, |r: nos_proto::UdldRequest| {
+                vec![match r {
+                    nos_proto::UdldRequest::GetPorts => {
+                        nos_proto::UdldEvent::Ports(vec![nos_proto::UdldPortStatus {
+                            interface: "eth1".to_string(),
+                            mode: nos_proto::UdldMode::Log,
+                            state: nos_proto::UdldState::Bidirectional,
+                            neighbours: vec!["0200000000b2 eth2".to_string()],
+                            err_disabled: false,
+                        }])
+                    }
+                    nos_proto::UdldRequest::Clear { interface } => {
+                        nos_proto::UdldEvent::Cleared(interface == "eth1")
+                    }
+                }]
             }),
             "radv" => serve(role, name, &path, |_: RadvRequest| {
                 vec![RadvEvent::Advertisements(Vec::new())]
@@ -301,6 +330,7 @@ fn lab() -> Lab {
                 ServiceRef::Lacp => "lacp",
                 ServiceRef::Lldp => "lldp",
                 ServiceRef::Radv => "radv",
+                ServiceRef::Udld => "udld",
                 ServiceRef::Stp => "stp",
                 ServiceRef::Bfd => "bfd",
                 ServiceRef::Log => "log",
@@ -373,6 +403,23 @@ async fn every_show_command_runs_against_its_daemon() {
             "show lldp neighbors interface eth0",
             "show lldp neighbors interface eth0 detail",
             "show lldp neighbors",
+            "show arp",
+            "show arp interface eth0",
+            "show arp routing-table rt1",
+            "show ipv6 neighbors",
+            "show ipv6 neighbors interface eth0",
+            "clear arp",
+            "clear arp interface eth0",
+            "clear arp address 10.0.0.2",
+            "clear ipv6 neighbors",
+            "clear fdb bd1",
+            "clear fdb bd1 mac 02:00:00:00:00:01",
+            "clear fdb bd1 interface eth1",
+            "clear fdb nope",
+            "show udld",
+            "clear udld eth1",
+            "clear udld eth9",
+            "clear lldp unidirectional eth1",
             "show ipv6 router-advertisements",
             "show ipv6 router-advertisements interface eth1",
             "show spanning-tree",
