@@ -36,3 +36,5 @@ ztp/CLAUDE.md 2907
 dns/CLAUDE.md 1485
 dhcp/CLAUDE.md 749
 ntp/CLAUDE.md 3000
+probe/CLAUDE.md 3000
+probe-socket/CLAUDE.md 1000

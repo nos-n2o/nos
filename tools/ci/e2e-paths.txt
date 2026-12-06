@@ -94,6 +94,8 @@ acl/ drivers multi-vpn
 tc/ drivers multi-vpn multi-evpn
 radv/ drivers
 radv-socket/ drivers
+probe/ base
+probe-socket/ base
 l2-socket/ drivers multi-vpn interop
 nexthop/ drivers multi-vpn multi-evpn
 mdb/ drivers multi-evpn

@@ -18,7 +18,7 @@ use utoipa_swagger_ui::{Config, SwaggerUi};
 use crate::auth::{client_auth, MutualTlsScheme};
 use crate::error::ApiError;
 use crate::ipc::Daemons;
-use crate::{clear, login, openapi, show, tx};
+use crate::{clear, login, openapi, probe, show, tx};
 
 #[derive(OpenApi)]
 #[openapi(
@@ -44,7 +44,8 @@ use crate::{clear, login, openapi, show, tx};
         (name = "auth", description = "Getting a client certificate"),
         (name = "show", description = "Read-only operational state"),
         (name = "transactions", description = "Named config transactions"),
-        (name = "clear", description = "Operator actions on live state (never config)")
+        (name = "clear", description = "Operator actions on live state (never config)"),
+        (name = "probe", description = "ping, traceroute and mtr (Server-Sent Events)")
     )
 )]
 struct ApiDoc;
@@ -106,6 +107,9 @@ fn openapi_routes() -> (Router<Daemons>, utoipa::openapi::OpenApi) {
         .routes(routes!(show::ospfv3_database))
         .routes(routes!(show::ospfv3_routes))
         .routes(routes!(show::ospfv3_instance))
+        .routes(routes!(probe::ping))
+        .routes(routes!(probe::traceroute))
+        .routes(routes!(probe::mtr))
         .routes(routes!(clear::bgp_soft_in))
         .routes(routes!(clear::bgp_clear_peer))
         .routes(routes!(clear::bgp_clear_mac_mobility))

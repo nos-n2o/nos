@@ -11,6 +11,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 
 ### Added
 
+- **ping, traceroute, mtr**: `ping`, `traceroute` and `mtr` in operational mode and `POST /v1/ping|traceroute|mtr` (Server-Sent Events), VRF-aware, run by the new `nos-probed`; limits in the `probe-policy` section. See [ping](docs/protocols/ping.md).
 - **EVPN**: `mac-mobility move-limit`, `move-window` and `auto-release` per BGP instance, and `clear bgp <instance> mac-mobility` (REST `POST /v1/bgp/{instance}/clear-mac-mobility`) to release a frozen duplicate MAC.
 
 - **BGP-4**: sessions with MD5 and TCP-AO authentication, GTSM, route reflection, route-server mode, four-octet ASNs, route flap damping, graceful restart, flowspec (including VPN flowspec) enforced through ACLs, RPKI, BMP, L3VPN and MPLS/segment routing. See [BGP](docs/protocols/bgp.md).

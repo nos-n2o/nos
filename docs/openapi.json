@@ -7539,6 +7539,15 @@
         ],
         "type": "object"
       },
+      "ProbeKind": {
+        "description": "Which tool a session runs.",
+        "enum": [
+          "ping",
+          "traceroute",
+          "mtr"
+        ],
+        "type": "string"
+      },
       "ProbePolicy": {
         "description": "Probe limits.",
         "properties": {
@@ -7579,6 +7588,116 @@
             "type": "integer"
           }
         },
+        "type": "object"
+      },
+      "ProbeSpec": {
+        "description": "One probe session. Every `None` takes the daemon's default; the daemon\nchecks every value against `Config.probe_policy` and its fixed ranges.",
+        "properties": {
+          "count": {
+            "description": "Probes (ping) or cycles (mtr).",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "df_bit": {
+            "description": "Set the don't-fragment bit.",
+            "type": "boolean"
+          },
+          "host": {
+            "description": "Destination: an IP or a name (resolved with `Config.dns`).",
+            "type": "string"
+          },
+          "interval_ms": {
+            "description": "Milliseconds between probes.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ProbeKind",
+            "description": "The tool."
+          },
+          "max_hops": {
+            "description": "Last hop of a traceroute or mtr.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "method": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TraceMethod",
+                "description": "Traceroute packet type."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "queries": {
+            "description": "Probes per hop of a traceroute.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "routing_table": {
+            "description": "Routing table to send from (default: the default VRF).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "size": {
+            "description": "Payload bytes.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "source": {
+            "description": "Source: a local address or an interface name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "timeout_ms": {
+            "description": "Milliseconds to wait for one reply.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ttl": {
+            "description": "TTL / hop limit of a ping.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "host"
+        ],
         "type": "object"
       },
       "RaDnssl": {
@@ -10651,6 +10770,14 @@
         ],
         "type": "object"
       },
+      "TraceMethod": {
+        "description": "The probe packet of a traceroute.",
+        "enum": [
+          "udp",
+          "icmp"
+        ],
+        "type": "string"
+      },
       "TransactionSnapshot": {
         "description": "A named transaction's current state, returned after `OpenTransaction`,\n`ApplyOp`, and `GetTransaction`.",
         "properties": {
@@ -13250,6 +13377,78 @@
         ]
       }
     },
+    "/v1/mtr": {
+      "post": {
+        "operationId": "mtr",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProbeSpec"
+              }
+            }
+          },
+          "description": "options; `kind` is set by the path",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "`event: started|reply|timeout|send_error|hop|done|error`, data = JSON"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "bad input or over a probe-policy limit"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "the user is read-only"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "a session limit is full"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "nos-probed is not running"
+          }
+        },
+        "summary": "Per-hop loss and delay (Server-Sent Events)",
+        "tags": [
+          "probe"
+        ]
+      }
+    },
     "/v1/multicast-snooping": {
       "get": {
         "operationId": "multicast_snooping",
@@ -13705,6 +13904,78 @@
         "summary": "OSPFv3 routes, per instance",
         "tags": [
           "show"
+        ]
+      }
+    },
+    "/v1/ping": {
+      "post": {
+        "operationId": "ping",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProbeSpec"
+              }
+            }
+          },
+          "description": "options; `kind` is set by the path",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "`event: started|reply|timeout|send_error|hop|done|error`, data = JSON"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "bad input or over a probe-policy limit"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "the user is read-only"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "a session limit is full"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "nos-probed is not running"
+          }
+        },
+        "summary": "ICMP echo to a host (Server-Sent Events)",
+        "tags": [
+          "probe"
         ]
       }
     },
@@ -14470,6 +14741,78 @@
         "summary": "Re-probe one spanning-tree port for RSTP (mcheck)",
         "tags": [
           "clear"
+        ]
+      }
+    },
+    "/v1/traceroute": {
+      "post": {
+        "operationId": "traceroute",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProbeSpec"
+              }
+            }
+          },
+          "description": "options; `kind` is set by the path",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "`event: started|reply|timeout|send_error|hop|done|error`, data = JSON"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "bad input or over a probe-policy limit"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "the user is read-only"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "a session limit is full"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "nos-probed is not running"
+          }
+        },
+        "summary": "Path to a host (Server-Sent Events)",
+        "tags": [
+          "probe"
         ]
       }
     },
@@ -173824,6 +174167,10 @@
     {
       "description": "Operator actions on live state (never config)",
       "name": "clear"
+    },
+    {
+      "description": "ping, traceroute and mtr (Server-Sent Events)",
+      "name": "probe"
     }
   ]
 }

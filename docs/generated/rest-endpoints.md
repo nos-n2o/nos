@@ -48,6 +48,7 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | POST | `/v1/login` | Trade a password for a client certificate | auth |
 | GET | `/v1/logs` | Log buffer snapshot | show |
 | GET | `/v1/logs/follow` | Follow the log (Server-Sent Events) | show |
+| POST | `/v1/mtr` | Per-hop loss and delay (Server-Sent Events) | probe |
 | GET | `/v1/multicast-snooping` | Multicast groups learned by every broadcast domain with IGMP or MLD snooping on (config order) | show |
 | GET | `/v1/multicast-snooping/{domain}` | Multicast groups, listening ports and router ports of one broadcast domain's bridge | show |
 | GET | `/v1/ntp` | NTP/NTS time status: synchronized, step, slew, per-server state | show |
@@ -62,6 +63,7 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | GET | `/v1/ospfv3/interfaces` | OSPFv3 interfaces, per instance | show |
 | GET | `/v1/ospfv3/neighbors` | OSPFv3 neighbors, per instance | show |
 | GET | `/v1/ospfv3/routes` | OSPFv3 routes, per instance | show |
+| POST | `/v1/ping` | ICMP echo to a host (Server-Sent Events) | probe |
 | GET | `/v1/port-aggregates` | Every port aggregate | show |
 | GET | `/v1/port-aggregates/{name}` | One port aggregate | show |
 | POST | `/v1/renew` | Renew the client certificate | auth |
@@ -78,6 +80,7 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | GET | `/v1/spanning-tree/mst-config` | The MST region name, revision, digest and the instance to VLAN map | show |
 | POST | `/v1/spanning-tree/port/{interface}/err-disabled/clear` | Bring a port that BPDU guard shut down back up | clear |
 | POST | `/v1/spanning-tree/port/{interface}/mcheck` | Re-probe one spanning-tree port for RSTP (mcheck) | clear |
+| POST | `/v1/traceroute` | Path to a host (Server-Sent Events) | probe |
 | DELETE | `/v1/transactions/{tx}` | Discard the transaction | transactions |
 | GET | `/v1/transactions/{tx}` | The whole in-progress config | transactions |
 | PATCH | `/v1/transactions/{tx}` | Merge-patch the whole config (or one subsection) | transactions |

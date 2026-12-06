@@ -21,8 +21,8 @@ use crate::session::{self, Mode, Resolved};
 use crate::spec::{self, Doc};
 use crate::{
     acl_client, bfd_client, bgp_client, client, fdb_client, format, interface_client, lacp_client,
-    lldp_client, log_client, ntp_client, ospf_client, ospfv3_client, radv_client, rib_client,
-    stp_client, udld_client, view, watchdog_client, ztp_client,
+    lldp_client, log_client, ntp_client, ospf_client, ospfv3_client, probe_client, radv_client,
+    rib_client, stp_client, udld_client, view, watchdog_client, ztp_client,
 };
 
 /// Per-session cache of operation documentation fetched from `nos-configd`,
@@ -430,6 +430,7 @@ async fn handle_text_action(
         | Resolved::ShowBfdReflector
         | Resolved::ShowBfdSessions { .. }
         | Resolved::ShowLog { .. }
+        | Resolved::Probe(_)
         | Resolved::ShowBgpSummary { .. }
         | Resolved::ShowBgpNeighbor { .. }
         | Resolved::ShowBgpEvpn
@@ -633,6 +634,10 @@ async fn run_query(action: Resolved, mode: Mode, socket: &Path, watchdog_socket:
                     emit(&r, &format::none(None, "bfd sessions"));
                 }
             }
+            Outcome::Continue(mode)
+        }
+        Resolved::Probe(spec) => {
+            probe(watchdog_socket, spec).await;
             Outcome::Continue(mode)
         }
         Resolved::ShowLog {
@@ -1796,6 +1801,56 @@ async fn show_ztp(watchdog_socket: &Path) {
     match ztp_client::get_status(&socket).await {
         Ok(status) => emit(&status, &format::none(None, "ztp status")),
         Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
+    }
+}
+
+/// `ping`/`traceroute`/`mtr`: print the stream; Ctrl-C (or leaving) closes the
+/// connection, which cancels the session in `nos-probed`.
+async fn probe(watchdog_socket: &Path, spec: nos_proto::ProbeSpec) {
+    let Some(socket) =
+        resolve_service(watchdog_socket, nos_proto::ServiceRef::Probe, "nos-probed").await
+    else {
+        return;
+    };
+    let mut printer = probe_client::Printer::new(spec.kind);
+    let (mut reader, _writer) = match probe_client::start(&socket, spec).await {
+        Ok(rw) => rw,
+        Err(e) => {
+            eprintln!("error: {}", format::sanitize(&e.to_string()));
+            return;
+        }
+    };
+    loop {
+        tokio::select! {
+            event = reader.next() => match event {
+                Some(Ok(e)) => {
+                    for line in printer.event(&e) {
+                        println!("{line}");
+                    }
+                    if matches!(
+                        e,
+                        nos_proto::ProbeEvent::Done(_) | nos_proto::ProbeEvent::Refused { .. }
+                    ) {
+                        break;
+                    }
+                }
+                Some(Err(e)) => {
+                    eprintln!("error: {}", format::sanitize(&e.to_string()));
+                    break;
+                }
+                None => {
+                    eprintln!("connection to nos-probed closed");
+                    break;
+                }
+            },
+            _ = tokio::signal::ctrl_c() => {
+                println!();
+                if let Some(t) = printer.table() {
+                    println!("{t}");
+                }
+                break;
+            }
+        }
     }
 }
 

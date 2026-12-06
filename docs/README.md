@@ -57,6 +57,7 @@ Per-protocol guides:
 - [LLDP](protocols/lldp.md)
 - [IPv6 Router Advertisements](protocols/radv.md)
 - [UDLD (unidirectional link detection)](protocols/udld.md)
+- [ping, traceroute and mtr](protocols/ping.md)
 - [Spanning tree](protocols/stp.md): bridge settings, port profiles, enabling RSTP, choosing the root, `show spanning-tree`, MSTP and Rapid-PVST+
 - [BFD profiles](protocols/bfd.md): the `bfd-profile` section and the `bfd` reference on peer-groups, OSPF/OSPFv3 profiles and static routes
 - [EVPN/VXLAN, including multi-homing](protocols/evpn-vxlan.md)

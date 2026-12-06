@@ -98,6 +98,7 @@ impl EndpointRegistry {
         udld_socket: &Path,
         ztp_socket: &Path,
         ntp_socket: &Path,
+        probe_socket: &Path,
     ) -> Option<PathBuf> {
         let (kind, name) = match service {
             ServiceRef::Config => return Some(config_socket.to_path_buf()),
@@ -112,8 +113,9 @@ impl EndpointRegistry {
             ServiceRef::Udld => return Some(udld_socket.to_path_buf()),
             ServiceRef::Ztp => return Some(ztp_socket.to_path_buf()),
             ServiceRef::Ntp => return Some(ntp_socket.to_path_buf()),
-            // ponytail: wired with their daemons (relay, probe steps); None until then.
-            ServiceRef::Relay | ServiceRef::Probe => return None,
+            ServiceRef::Probe => return Some(probe_socket.to_path_buf()),
+            // ponytail: wired with the relay daemon (relay step); None until then.
+            ServiceRef::Relay => return None,
             ServiceRef::RibTable(name) => (EndpointKind::RibTable, name),
             ServiceRef::BgpInstance(name) => (EndpointKind::BgpInstance, name),
             ServiceRef::OspfInstance(name) => (EndpointKind::OspfInstance, name),
@@ -171,7 +173,8 @@ mod tests {
                     radv_socket,
                     udld_socket,
                     ztp_socket,
-                    ntp_socket
+                    ntp_socket,
+                    Path::new("/run/nos/probe.sock")
                 )
                 .await,
             Some(config_socket.to_path_buf())
@@ -197,7 +200,8 @@ mod tests {
                     p(RADV_SOCKET),
                     p(UDLD_SOCKET),
                     p(ZTP_SOCKET),
-                    p(NTP_SOCKET)
+                    p(NTP_SOCKET),
+                    p("/run/nos/probe.sock")
                 )
                 .await,
             Some(PathBuf::from(BFD_SOCKET))
@@ -223,7 +227,8 @@ mod tests {
                     p(RADV_SOCKET),
                     p(UDLD_SOCKET),
                     p(ZTP_SOCKET),
-                    p(NTP_SOCKET)
+                    p(NTP_SOCKET),
+                    p("/run/nos/probe.sock")
                 )
                 .await,
             Some(PathBuf::from(ACL_SOCKET))
@@ -260,7 +265,8 @@ mod tests {
                     radv_socket,
                     udld_socket,
                     ztp_socket,
-                    ntp_socket
+                    ntp_socket,
+                    Path::new("/run/nos/probe.sock")
                 )
                 .await,
             Some(interfaces_socket.to_path_buf())
@@ -297,7 +303,8 @@ mod tests {
                     radv_socket,
                     udld_socket,
                     ztp_socket,
-                    ntp_socket
+                    ntp_socket,
+                    Path::new("/run/nos/probe.sock")
                 )
                 .await,
             Some(log_socket.to_path_buf())
@@ -334,7 +341,8 @@ mod tests {
                     radv_socket,
                     udld_socket,
                     ztp_socket,
-                    ntp_socket
+                    ntp_socket,
+                    Path::new("/run/nos/probe.sock")
                 )
                 .await,
             Some(lacp_socket.to_path_buf())
@@ -373,7 +381,8 @@ mod tests {
                     radv_socket,
                     udld_socket,
                     ztp_socket,
-                    ntp_socket
+                    ntp_socket,
+                    Path::new("/run/nos/probe.sock")
                 )
                 .await,
             None
@@ -401,7 +410,8 @@ mod tests {
                     radv_socket,
                     udld_socket,
                     ztp_socket,
-                    ntp_socket
+                    ntp_socket,
+                    Path::new("/run/nos/probe.sock")
                 )
                 .await,
             Some(PathBuf::from("/run/nos/rib-rt1.sock"))
@@ -423,7 +433,8 @@ mod tests {
                     radv_socket,
                     udld_socket,
                     ztp_socket,
-                    ntp_socket
+                    ntp_socket,
+                    Path::new("/run/nos/probe.sock")
                 )
                 .await,
             None
@@ -462,7 +473,8 @@ mod tests {
                     radv_socket,
                     udld_socket,
                     ztp_socket,
-                    ntp_socket
+                    ntp_socket,
+                    Path::new("/run/nos/probe.sock")
                 )
                 .await,
             None
@@ -490,7 +502,8 @@ mod tests {
                     radv_socket,
                     udld_socket,
                     ztp_socket,
-                    ntp_socket
+                    ntp_socket,
+                    Path::new("/run/nos/probe.sock")
                 )
                 .await,
             Some(PathBuf::from("/run/nos/bgp-r1.sock"))
@@ -512,7 +525,8 @@ mod tests {
                     radv_socket,
                     udld_socket,
                     ztp_socket,
-                    ntp_socket
+                    ntp_socket,
+                    Path::new("/run/nos/probe.sock")
                 )
                 .await,
             None
@@ -551,7 +565,8 @@ mod tests {
                     radv_socket,
                     udld_socket,
                     ztp_socket,
-                    ntp_socket
+                    ntp_socket,
+                    Path::new("/run/nos/probe.sock")
                 )
                 .await,
             None
@@ -579,7 +594,8 @@ mod tests {
                     radv_socket,
                     udld_socket,
                     ztp_socket,
-                    ntp_socket
+                    ntp_socket,
+                    Path::new("/run/nos/probe.sock")
                 )
                 .await,
             Some(PathBuf::from("/run/nos/ospf-o1.sock"))
@@ -601,7 +617,8 @@ mod tests {
                     radv_socket,
                     udld_socket,
                     ztp_socket,
-                    ntp_socket
+                    ntp_socket,
+                    Path::new("/run/nos/probe.sock")
                 )
                 .await,
             None

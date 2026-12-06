@@ -288,6 +288,18 @@ struct Args {
     #[arg(long, default_value = "/run/nos/ntp.sock")]
     ntpd_listen_socket: PathBuf,
 
+    /// Path to the nos-probed binary to supervise (ping/traceroute/mtr, #1735).
+    #[arg(long, default_value = "/usr/local/bin/nos-probed")]
+    probed_bin: PathBuf,
+
+    /// Extra arguments forwarded to nos-probed.
+    #[arg(long = "probed-arg", allow_hyphen_values = true)]
+    probed_flags: Vec<String>,
+
+    /// Unix socket nos-probed listens on; served out for `ServiceRef::Probe`.
+    #[arg(long, default_value = "/run/nos/probe.sock")]
+    probed_listen_socket: PathBuf,
+
     /// Path to nos-configd's IPC Unix socket, used by the watchdog itself to
     /// subscribe to BGP instance and routing table changes. Independent of
     /// `--configd-arg`, which is an opaque pass-through to the child — if
@@ -546,6 +558,7 @@ async fn main() -> anyhow::Result<()> {
             udld: args.udldd_listen_socket,
             ztp: args.ztpd_listen_socket,
             ntp: args.ntpd_listen_socket,
+            probe: args.probed_listen_socket,
         },
         pki.clone(),
     )
@@ -663,6 +676,13 @@ impl FixedSupervision<'_> {
                 Role::Ntpd,
                 Some(&args.ntpd_listen_socket),
                 args.ntpd_flags.clone(),
+            ),
+            (
+                "nos-probed",
+                args.probed_bin.clone(),
+                Role::Probed,
+                Some(&args.probed_listen_socket),
+                args.probed_flags.clone(),
             ),
         ];
         fixed

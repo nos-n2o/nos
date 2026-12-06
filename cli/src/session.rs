@@ -199,6 +199,8 @@ pub enum Resolved {
     ShowBfdReflector,
     /// `show log [<source>] [last <n>] [level <l>] [--follow] [match <text>]`
     /// — data-plane, valid in any mode.
+    /// `ping`/`traceroute`/`mtr` — operational mode only.
+    Probe(nos_proto::ProbeSpec),
     ShowLog {
         source: Option<String>,
         follow: bool,
@@ -409,6 +411,7 @@ impl Resolved {
             | Resolved::ShowSpanningTreeDetail { .. }
             | Resolved::ShowBfdReflector
             | Resolved::ShowLog { .. }
+            | Resolved::Probe(_)
             | Resolved::ShowBgpSummary { .. }
             | Resolved::ShowBgpEvpn
             | Resolved::ShowBgpFlowspec { .. }
@@ -558,6 +561,7 @@ pub fn resolve(mode: &Mode, cmd: Command) -> Resolved {
         }
         Command::ShowBfdSessions { peer, detail } => Resolved::ShowBfdSessions { peer, detail },
         Command::ShowBfdReflector => Resolved::ShowBfdReflector,
+        Command::Probe(spec) => Resolved::Probe(spec),
         Command::ShowLog {
             source,
             follow,
@@ -733,6 +737,7 @@ fn resolve_in_transaction(path: &Path, cmd: Command) -> Resolved {
         | Command::ShowBfdSessions { .. }
         | Command::ShowBfdReflector
         | Command::ShowLog { .. }
+        | Command::Probe(_)
         | Command::ShowBgpSummary { .. }
         | Command::ShowBgpNeighbor { .. }
         | Command::ShowBgpEvpn

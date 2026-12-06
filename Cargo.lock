@@ -2366,6 +2366,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "nos-probe"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "futures",
+ "getrandom 0.2.17",
+ "nos-daemon",
+ "nos-dns",
+ "nos-pki",
+ "nos-probe-socket",
+ "nos-proto",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "nos-probe-socket"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "socket2",
+ "tokio",
+]
+
+[[package]]
 name = "nos-proto"
 version = "0.1.0"
 dependencies = [

@@ -22,6 +22,7 @@ pub mod ntp_client;
 pub mod ospf_client;
 pub mod ospfv3_client;
 pub mod pipe;
+pub mod probe_client;
 pub mod radv_client;
 pub mod rib_client;
 pub mod session;
