@@ -141,7 +141,7 @@ fn a_previous_runs_filters_are_adopted_and_removed() {
     );
     let mut e = Engine::new(driver);
     e.sync(&Plan::default(), &links(&[link("eth0", 4, None)]));
-    assert!(e.driver().l2.is_empty());
+    assert_eq!(e.driver().l2.len(), 0);
 }
 
 #[test]
@@ -213,7 +213,7 @@ fn an_aggregate_source_is_the_bond_and_a_missing_one_is_pending() {
     bond.port_aggregate = Some("agg".into());
     // The bond is unknown: nothing installs and the row reads pending.
     e.sync(&plan, &links(&[link("eth1", 5, None)]));
-    assert!(e.driver().l2.is_empty());
+    assert_eq!(e.driver().l2.len(), 0);
     let shown = e.show_mirror();
     assert_eq!(shown.len(), 1);
     assert_eq!(shown[0].state.as_deref(), Some("pending"));
@@ -231,9 +231,9 @@ fn an_aggregate_source_is_the_bond_and_a_missing_one_is_pending() {
 fn a_rule_mirror_resolves_through_the_session_destination() {
     use std::sync::Arc;
     let mut e = Engine::new(NoopDriver::default());
-    let plan = mirror(MirrorDest::Interface("eth1".into()), MirrorDirection::In);
+    let wanted = mirror(MirrorDest::Interface("eth1".into()), MirrorDirection::In);
     e.sync(
-        &plan,
+        &wanted,
         &links(&[link("eth0", 4, None), link("eth1", 5, None)]),
     );
     let mut c = crate::compile::compile(&nos_proto::schema::Acl::default()).unwrap();
@@ -242,8 +242,8 @@ fn a_rule_mirror_resolves_through_the_session_destination() {
     let resolved = e.with_mirrors(&c);
     assert_eq!(resolved.mirror_dests.get(&0), Some(&5));
     assert_eq!(resolved.mirror_dests.len(), 1);
-    let plain = Arc::new(crate::compile::compile(&nos_proto::schema::Acl::default()).unwrap());
-    assert!(Arc::ptr_eq(&e.with_mirrors(&plain), &plain));
+    let bare = Arc::new(crate::compile::compile(&nos_proto::schema::Acl::default()).unwrap());
+    assert!(Arc::ptr_eq(&e.with_mirrors(&bare), &bare));
 }
 
 #[test]
@@ -259,6 +259,6 @@ fn a_failed_install_is_retried_and_a_vanished_device_is_forgotten() {
     assert!(e.driver().l2.keys().any(|k| k.0 == 9));
     // Counters that cannot be read are skipped, not fatal.
     e.driver_mut().fail_counters = true;
-    assert!(e.show_storm().is_empty());
+    assert_eq!(e.show_storm().len(), 0);
     assert_eq!(e.poll_storm(), StormActions::default());
 }
