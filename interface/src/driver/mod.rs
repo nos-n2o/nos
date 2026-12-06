@@ -94,6 +94,11 @@ pub trait InterfaceDriver: Send + Sync {
     /// retry.
     async fn apply(&self, desired: &InterfaceState) -> Result<(), DriverError>;
 
+    /// Tells `SubscribeLinks` subscribers that applied state changed. `resync`
+    /// calls it once after the new state is published, so a woken daemon never
+    /// reads the old `GetInterfaces` answer (#1963).
+    fn applied(&self) {}
+
     /// Called once per resync for every interface name present in the
     /// *previous* resync's `Interfaces` but absent from the current one
     /// (removed from config outright). Un-enslaves from any VRF and
