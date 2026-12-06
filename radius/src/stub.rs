@@ -20,7 +20,12 @@ pub struct StubUser {
 /// Strict like `FreeRADIUS` 3.2 (#1849): an `Access-Request` needs `User-Name`, a NAS
 /// identity and a valid `Message-Authenticator`; an `Accounting-Request` needs
 /// `Acct-Status-Type`, `Acct-Session-Id` and a NAS identity. Else: silent drop.
-fn answer(secret: &[u8], users: &[StubUser], wire: &[u8]) -> Option<(Vec<u8>, String)> {
+fn answer(
+    secret: &[u8],
+    users: &[StubUser],
+    wire: &[u8],
+    with_ma: bool,
+) -> Option<(Vec<u8>, String)> {
     let req = Packet::decode(wire).ok()?;
     let nas = req
         .attr(attr::NAS_IDENTIFIER)
@@ -58,7 +63,7 @@ fn answer(secret: &[u8], users: &[StubUser], wire: &[u8]) -> Option<(Vec<u8>, St
                 None => (Code::AccessReject, vec![], "reject"),
             };
             Some((
-                make_reply(code, &req, secret, attrs, true),
+                make_reply(code, &req, secret, attrs, with_ma),
                 format!("{what} user={name}"),
             ))
         }
@@ -89,12 +94,13 @@ pub async fn serve_stub(
     addr: SocketAddr,
     secret: &[u8],
     users: &[StubUser],
+    omit_reply_ma: bool,
 ) -> std::io::Result<()> {
     let sock = UdpSocket::bind(addr).await?;
     let mut buf = [0u8; 4096];
     loop {
         let (n, from) = sock.recv_from(&mut buf).await?;
-        if let Some((reply, line)) = answer(secret, users, &buf[..n]) {
+        if let Some((reply, line)) = answer(secret, users, &buf[..n], !omit_reply_ma) {
             println!("radius-stub: {line}");
             let _ = sock.send_to(&reply, from).await;
         }
@@ -121,20 +127,20 @@ mod tests {
             (attr::USER_PASSWORD, b"p".to_vec()),
             (attr::NAS_IDENTIFIER, b"n".to_vec()),
         ];
-        assert!(answer(sec, &usr, &full(base.clone())).is_some());
+        assert!(answer(sec, &usr, &full(base.clone()), true).is_some());
         assert!(
-            answer(sec, &usr, &full(base[..2].to_vec())).is_none(),
+            answer(sec, &usr, &full(base[..2].to_vec()), true).is_none(),
             "no NAS id"
         );
         assert!(
-            answer(sec, &usr, &full(base[1..].to_vec())).is_none(),
+            answer(sec, &usr, &full(base[1..].to_vec()), true).is_none(),
             "no User-Name"
         );
         let mut bad = full(base);
         let n = bad.len();
         bad[n - 1] ^= 1;
         assert!(
-            answer(sec, &usr, &bad).is_none(),
+            answer(sec, &usr, &bad, true).is_none(),
             "bad Message-Authenticator"
         );
         let acct = |attrs: Vec<(u8, Vec<u8>)>| {
@@ -151,11 +157,14 @@ mod tests {
             (attr::ACCT_STATUS_TYPE, vec![0, 0, 0, 1]),
             (attr::ACCT_SESSION_ID, b"x".to_vec()),
         ];
-        assert!(answer(sec, &usr, &acct(recs.clone())).is_some());
+        assert!(answer(sec, &usr, &acct(recs.clone()), true).is_some());
         for i in 0..3 {
             let mut v = recs.clone();
             v.remove(i);
-            assert!(answer(sec, &usr, &acct(v)).is_none(), "missing attr {i}");
+            assert!(
+                answer(sec, &usr, &acct(v), true).is_none(),
+                "missing attr {i}"
+            );
         }
     }
 
@@ -169,7 +178,7 @@ mod tests {
             password: "pw".into(),
             role: "admin".into(),
         }];
-        tokio::spawn(async move { serve_stub(addr, b"k", &users).await });
+        tokio::spawn(async move { serve_stub(addr, b"k", &users, false).await });
         tokio::time::sleep(Duration::from_millis(100)).await;
         let s = [Server {
             addr,
@@ -177,6 +186,7 @@ mod tests {
             timeout: Duration::from_millis(500),
             retries: 1,
             vrf: None,
+            require_message_authenticator: true,
         }];
         let ok = authenticate(&s, "alice", "pw", "t").await.unwrap();
         assert_eq!(ok.attr(attr::FILTER_ID), Some(&b"admin"[..]));
@@ -190,5 +200,33 @@ mod tests {
             (attr::ACCT_SESSION_ID, b"s".to_vec()),
         ];
         assert!(account(&s, acct).await);
+    }
+
+    #[tokio::test]
+    async fn reply_without_ma_needs_the_opt_out() {
+        let probe = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = probe.local_addr().unwrap();
+        drop(probe);
+        let users = vec![StubUser {
+            name: "alice".into(),
+            password: "pw".into(),
+            role: "admin".into(),
+        }];
+        tokio::spawn(async move { serve_stub(addr, b"k", &users, true).await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut s = [Server {
+            addr,
+            secret: b"k".to_vec(),
+            timeout: Duration::from_millis(200),
+            retries: 0,
+            vrf: None,
+            require_message_authenticator: true,
+        }];
+        assert_eq!(
+            authenticate(&s, "alice", "pw", "t").await.unwrap_err(),
+            AuthError::Unreachable
+        );
+        s[0].require_message_authenticator = false;
+        assert!(authenticate(&s, "alice", "pw", "t").await.is_ok());
     }
 }

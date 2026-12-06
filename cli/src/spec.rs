@@ -1466,6 +1466,17 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
             instance: instance.to_string(),
             peer: peer.parse().ok()?,
         }),
+    cmd!(["clear" "bgp" (instance: BgpInstanceName) "mac-mobility"],
+        Doc::Local {
+            summary: "Release EVPN MACs frozen as duplicates.",
+            detail: "Lifts the duplicate-MAC freeze (RFC 7432 section 15.2) of every MAC on \
+                     <instance> and forgets their move history. Needed when \
+                     'mac-mobility auto-release' is false; harmless otherwise.",
+        },
+        Always,
+        |instance| Command::ClearBgpMacMobility {
+            instance: instance.to_string(),
+        }),
     cmd!(["clear" "bgp" (instance: BgpInstanceName) (peer: IpAddr)],
         Doc::FromConfig(Topic::BgpClearPeer),
         Always,

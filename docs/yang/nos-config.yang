@@ -495,6 +495,21 @@ module nos-config {
         description "Tune or turn off a BGP instance's graceful restart (RFC 4724, RFC 8538).";
       }
     }
+    container mac_mobility {
+      description "Set EVPN MAC mobility duplicate detection.";
+      leaf move_limit {
+        type uint16;
+        description "Set EVPN MAC mobility duplicate detection.";
+      }
+      leaf move_window {
+        type uint16;
+        description "Set EVPN MAC mobility duplicate detection.";
+      }
+      leaf auto_release {
+        type boolean;
+        description "Set EVPN MAC mobility duplicate detection.";
+      }
+    }
     list rpki_caches {
       key "address";
       description "Take RPKI origin validation data from an RPKI-to-Router cache.";
@@ -2297,6 +2312,10 @@ module nos-config {
       leaf retries {
         type uint8;
         description "Set the extra attempts before the next server.";
+      }
+      leaf require_message_authenticator {
+        type boolean;
+        description "Ignore a reply that has no Message-Authenticator.";
       }
     }
     list tacacs_servers {

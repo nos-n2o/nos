@@ -78,8 +78,8 @@ const fn port(multihop: bool) -> u16 {
     }
 }
 const TTL: u32 = 255;
-/// Largest micro-BFD frame worth reading (Ethernet + IP + UDP + a 24-byte-plus-auth PDU).
-const RX_FRAME: usize = 256;
+/// Largest micro-BFD frame read: a padded PDU (RFC 9764) can fill the MTU (#1820).
+const RX_FRAME: usize = 2048;
 
 fn domain(v6: bool) -> Domain {
     if v6 {

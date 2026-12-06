@@ -510,7 +510,11 @@ fn start_negotiation(cfg: &LinkConfig, local_router_id: Ipv4Addr) -> (AdjacencyD
         router_id: local_router_id,
         area_id: cfg.area_id,
         options: link_options(cfg),
-        interface_mtu: cfg.mtu,
+        interface_mtu: if cfg.virtual_link.is_some() {
+            0
+        } else {
+            cfg.mtu
+        },
         init: true,
         resync: false,
         more: true,
@@ -645,7 +649,7 @@ pub async fn run(
     };
 
     let mut hello_ticker = tokio::time::interval(std::time::Duration::from_secs(u64::from(
-        cfg.hello_interval,
+        cfg.hello_interval.max(1),
     )));
     hello_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -961,6 +965,15 @@ fn handle_hello(
             limiter,
             link = %cfg.attach_point, area = %hello.area_id, expected = %cfg.area_id,
             "dropping ospfv3 hello with mismatched area"
+        );
+        return false;
+    }
+    // RFC 5340 §4.2.2.1 / RFC 2328 §8.2 (#1836): our own Router ID in a Hello.
+    if hello.router_id == local_router_id {
+        warn_limited!(
+            limiter,
+            link = %cfg.attach_point, router_id = %hello.router_id, source = %source,
+            "dropping ospfv3 hello with our own router id"
         );
         return false;
     }
@@ -2547,7 +2560,7 @@ pub struct LinkManager {
     last_spf: std::sync::Mutex<Option<(Instant, Duration)>>,
     opener: Opener,
     /// RFC 7166 §4.1 boot count, taken per authenticated link (re)start.
-    boots: nos_ospf_common::boot::BootCounter,
+    boots: Arc<nos_ospf_common::boot::BootCounter>,
 }
 
 /// RFC 6987 `MaxLinkMetric`.
@@ -3009,7 +3022,7 @@ impl LinkManager {
             spf_runs: AtomicU64::new(0),
             last_spf: std::sync::Mutex::new(None),
             opener,
-            boots,
+            boots: Arc::new(boots),
         });
         let background = Arc::clone(&manager);
         tokio::spawn(async move {
@@ -3271,6 +3284,10 @@ impl LinkManager {
 
     /// Recomputes and (re)installs this router's own Router-LSA per area —
     /// pure topology only, no addresses (see the module doc comment).
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one pass: Router-LSA fragments, then the DR's Network-LSA"
+    )]
     async fn originate_router_lsas(&self, local_router_id: Ipv4Addr, done: &mut Originated) {
         let snapshot: Vec<(LinkConfig, LinkStatus)> = self
             .links
@@ -3415,13 +3432,36 @@ impl LinkManager {
                 let attached: Vec<Ipv4Addr> = std::iter::once(local_router_id)
                     .chain(full_neighbors)
                     .collect();
+                // RFC 5340 §4.4.3.3 (#1838 V3-8): the OR of the Options of the
+                // Link-LSAs of the DR and its Full neighbors.
+                let link_store = self.link_local_lsdb_for(&cfg.attach_point).await;
+                let network_options = {
+                    let store = link_store.lock().await;
+                    let or = store
+                        .all()
+                        .iter()
+                        .filter(|l| {
+                            l.header.lsa_type == types.link
+                                && attached.contains(&l.header.advertising_router)
+                        })
+                        .filter_map(|l| match &l.body {
+                            LsaBody::Link(b) => Some(b.options),
+                            _ => None,
+                        })
+                        .fold(0, |a, o| a | o);
+                    if or == 0 {
+                        own_options(stub, nssa, cfg.ipv4_af)
+                    } else {
+                        or
+                    }
+                };
                 done.insert(install_self_originated(
                     &mut lsdb,
                     local_router_id,
                     types.network,
                     lsa::interface_id_key(cfg.interface_id),
                     LsaBody::Network(NetworkLsaBody {
-                        options: own_options(stub, nssa, cfg.ipv4_af),
+                        options: network_options,
                         attached_routers: attached,
                     }),
                 ));
@@ -3512,9 +3552,14 @@ impl LinkManager {
                             || !network_prefix_originated(status))
                 })
                 .flat_map(|(cfg, _)| {
+                    // RFC 5340 §4.4.3.9 (#1838 V3-8): an LA prefix has metric 0.
                     let own = |options, prefix| IntraAreaPrefixEntry {
                         options,
-                        metric: cfg.cost,
+                        metric: if options & lsa::PREFIX_OPT_LA != 0 {
+                            0
+                        } else {
+                            u32::from(cfg.cost)
+                        },
                         prefix,
                     };
                     if cfg.network_type == NetworkType::Hybrid {
@@ -3547,7 +3592,11 @@ impl LinkManager {
                     } else {
                         0
                     },
-                    metric: *cost,
+                    metric: if prefix.prefix_len() == host_len {
+                        0
+                    } else {
+                        u32::from(*cost)
+                    },
                     prefix: *prefix,
                 });
             }
@@ -3559,7 +3608,8 @@ impl LinkManager {
                     Ipv4Addr::UNSPECIFIED,
                     LsaBody::IntraAreaPrefix(IntraAreaPrefixLsaBody {
                         referenced_ls_type: types.router,
-                        referenced_link_state_id: local_router_id,
+                        // RFC 5340 section 4.4.3.9 (#1838 V3-8): 0 for a Router-LSA reference.
+                        referenced_link_state_id: Ipv4Addr::UNSPECIFIED,
                         referenced_advertising_router: local_router_id,
                         prefixes: router_prefixes,
                     }),
@@ -4263,8 +4313,17 @@ impl LinkManager {
                 0
             };
             let feed = self.flood_feed(&cfg).await;
+            #[allow(
+                irrefutable_let_patterns,
+                reason = "the in-memory variant exists only under cfg(test)"
+            )]
+            let socket = (self.opener)(&cfg, boot_count).inspect(|s| {
+                if let LinkSocket::Os(os) = s {
+                    os.set_boot_counter(Arc::clone(&self.boots));
+                }
+            });
             let task = tokio::spawn(run(
-                (self.opener)(&cfg, boot_count),
+                socket,
                 cfg.clone(),
                 local_router_id,
                 lsdb,
@@ -7153,7 +7212,7 @@ pub(crate) mod tests {
         assert_eq!(body.referenced_ls_type, lsa::LSA_TYPE_ROUTER);
         assert_eq!(body.prefixes.len(), 1);
         assert_eq!(body.prefixes[0].prefix, stub);
-        assert_eq!(body.prefixes[0].metric, 5);
+        assert_eq!(body.prefixes[0].metric, 0, "LA prefix: metric 0");
         // RFC 5340 A.4.1.1: a /128 loopback is flagged LA, a shorter one is not.
         assert_eq!(body.prefixes[0].options, lsa::PREFIX_OPT_LA);
     }
@@ -8353,7 +8412,7 @@ pub(crate) mod tests {
         let route = |p: Ipv6Net| routes.iter().find(|r| r.prefix == p);
         let inter = route(loopback).unwrap_or_else(|| panic!("{routes:?}"));
         assert_eq!(inter.next_hop, "fe80::2".parse::<Ipv6Addr>().unwrap());
-        assert_eq!(inter.metric, 3);
+        assert_eq!(inter.metric, 2);
         let ext = route(external).unwrap_or_else(|| panic!("{routes:?}"));
         assert_eq!(ext.metric, 2 + spf::EXTERNAL_METRIC);
         assert_eq!(

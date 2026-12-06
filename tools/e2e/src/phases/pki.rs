@@ -242,6 +242,7 @@ pub(super) async fn radius_up(w: &World, users: &[&str]) -> anyhow::Result<()> {
                 secret_ref: "radius".into(),
                 timeout_secs: Some(1),
                 retries: Some(0),
+                require_message_authenticator: None,
             }];
             c.aaa.accounting = true;
             c.aaa.login_order = vec![
@@ -305,10 +306,10 @@ pub async fn aaa(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
 
-    log("accounting: a Start for the login and an Interim-Update for its commit reach the server");
+    log("accounting: a Start for the login and a Start then Stop for its commit reach the server");
     for needle in [
         "accounting status=1 user=rad-admin",
-        "accounting status=3 user=rad-admin session=commit:",
+        "accounting status=2 user=rad-admin session=commit:",
     ] {
         let mut seen = false;
         for _ in 0..15 {
@@ -351,6 +352,48 @@ pub async fn aaa(w: &mut World) -> anyhow::Result<()> {
 
     log("#1376: a RADIUS accept allocates the ssh account, a reject or unsafe name none");
     external_users(w).await?;
+
+    log("#1860: a server that sends no Message-Authenticator is ignored, unless opted out");
+    w.dock.container_remove(RADIUS_STUB).await;
+    w.dock
+        .start_nos_tool(
+            RADIUS_STUB,
+            NET,
+            IP_RADIUS_STUB.s(),
+            &[
+                "nos-radius-stub",
+                "--secret",
+                RADIUS_SECRET,
+                "--omit-reply-ma",
+                "--user",
+                "rad-admin:pw-admin:admin",
+            ],
+            &[],
+        )
+        .await?;
+    let silent = a.count("no radius server answered");
+    let (code, out) = run_provision(
+        w,
+        &["--login-user", "rad-admin", "--login-password", "pw-admin"],
+    )
+    .await?;
+    if code == 0 {
+        bail!("a reply without Message-Authenticator must fail the login: {out}");
+    }
+    a.wait_new("no radius server answered", silent, 15).await?;
+    a.edit(|c| {
+        c.aaa.servers[0].require_message_authenticator = Some(false);
+        Ok(())
+    })
+    .await?;
+    let (code, out) = run_provision(
+        w,
+        &["--login-user", "rad-admin", "--login-password", "pw-admin"],
+    )
+    .await?;
+    if code != 0 || !out.contains("provisioning complete") {
+        bail!("the opt-out must accept a reply without MA, got exit {code}: {out}");
+    }
 
     log("with the server gone the local user logs in");
     w.dock.container_remove(RADIUS_STUB).await;
@@ -692,8 +735,8 @@ async fn rest_radius(w: &World) -> anyhow::Result<()> {
     if (s, put, commit) != (201, 200, 200) {
         bail!("rad-admin over REST: open {s}, edit {put}, commit {commit}, want 201/200/200");
     }
-    log("accounting: the REST login has its own Start, its commit an Interim-Update");
-    let interim = "accounting status=3 user=rad-admin session=commit:rad-rest";
+    log("accounting: the REST login has its own Start, its commit a Start and a Stop");
+    let interim = "accounting status=2 user=rad-admin session=commit:rad-rest";
     for _ in 0..15 {
         let logs = w.dock.logs(RADIUS_STUB).await?;
         if starts(&logs) > starts_before && logs.contains(interim) {
@@ -759,7 +802,12 @@ async fn rest_radius(w: &World) -> anyhow::Result<()> {
         bail!("a RADIUS reject over REST must end the login with 401");
     }
     tokio::time::sleep(std::time::Duration::from_secs(6)).await;
-    if (w.dock.logs(RADIUS_STUB).await?).contains(&format!("accounting status=1 user={E2E_USER}")) {
+    // A commit by that user is a Start too (#1842): only a login Start counts.
+    let want = format!("accounting status=1 user={E2E_USER} session=");
+    if (w.dock.logs(RADIUS_STUB).await?)
+        .lines()
+        .any(|l| l.contains(&want) && !l.contains("session=commit:"))
+    {
         bail!("a rejected REST login must not be accounted");
     }
     Ok(())

@@ -90,6 +90,14 @@ pub struct BgpInstance {
     #[cli(topic = BgpInstanceGracefulRestart)]
     pub graceful_restart: BgpGracefulRestart,
 
+    /// EVPN MAC mobility duplicate detection (RFC 7432 section 15.2): how many
+    /// moves in which window freeze a MAC, and whether the freeze lifts by
+    /// itself. A plain struct so each field is set and deleted on its own.
+    #[serde(default)]
+    #[garde(custom(|m: &BgpMacMobility, _ctx: &Config| valid_mac_mobility(m)))]
+    #[cli(topic = BgpInstanceMacMobility)]
+    pub mac_mobility: BgpMacMobility,
+
     /// RFC 8210 RPKI-to-Router caches this instance's `nos-bgpd` takes its
     /// validated ROA payloads from, reached inside the instance's VRF. One
     /// is used at a time: the lowest `preference` that answers (RFC 8210
@@ -384,6 +392,57 @@ impl BgpConfederation {
     }
 }
 
+/// RFC 7432 section 15.2 example thresholds: more than 5 moves in 180 s.
+pub const MAC_MOBILITY_MOVE_LIMIT_DEFAULT: u16 = 5;
+/// The move window in seconds.
+pub const MAC_MOBILITY_MOVE_WINDOW_DEFAULT: u16 = 180;
+
+/// EVPN MAC mobility duplicate detection of one BGP instance.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Cli)]
+pub struct BgpMacMobility {
+    /// More than this many moves of one MAC inside the window freeze it
+    /// (unset: 5, at least 1).
+    #[serde(default)]
+    #[cli(topic = BgpInstanceMacMobility, words = "move-limit")]
+    pub move_limit: Option<u16>,
+    /// The window in seconds (unset: 180, 1 to 3600).
+    #[serde(default)]
+    #[cli(topic = BgpInstanceMacMobility, words = "move-window")]
+    pub move_window: Option<u16>,
+    /// A frozen MAC is released when the window passes quietly (unset: yes).
+    /// With `false` only `clear mac-mobility` releases it (RFC 7432 15.2).
+    #[serde(default)]
+    #[cli(topic = BgpInstanceMacMobility, words = "auto-release")]
+    pub auto_release: Option<bool>,
+}
+
+impl BgpMacMobility {
+    /// The move limit in force.
+    pub fn limit(&self) -> u16 {
+        self.move_limit.unwrap_or(MAC_MOBILITY_MOVE_LIMIT_DEFAULT)
+    }
+    /// The window in force, seconds.
+    pub fn window(&self) -> u16 {
+        self.move_window.unwrap_or(MAC_MOBILITY_MOVE_WINDOW_DEFAULT)
+    }
+    /// Whether a quiet window releases a freeze.
+    pub fn auto_release(&self) -> bool {
+        self.auto_release.unwrap_or(true)
+    }
+}
+
+fn valid_mac_mobility(m: &BgpMacMobility) -> garde::Result {
+    if m.move_limit == Some(0) {
+        return Err(garde::Error::new("move-limit must be at least 1"));
+    }
+    if m.move_window.is_some_and(|w| !(1..=3600).contains(&w)) {
+        return Err(garde::Error::new("move-window must be 1 to 3600 seconds"));
+    }
+    Ok(())
+}
+
 /// RFC 4724 §3: the default Restart Time (seconds) a peer gets to come back.
 pub const GR_RESTART_TIME_DEFAULT: u16 = 120;
 /// How long a returned peer's retained routes wait for its End-of-RIB.
@@ -489,6 +548,7 @@ impl Default for BgpInstance {
             cluster_id: None,
             maximum_paths: None,
             confederation: crate::schema::BgpConfederation::default(),
+            mac_mobility: crate::schema::BgpMacMobility::default(),
             rpki_caches: Vec::new(),
             bmp_stations: Vec::new(),
             aggregates: Vec::new(),
@@ -654,6 +714,7 @@ mod tests {
             cluster_id: None,
             maximum_paths: None,
             confederation: crate::schema::BgpConfederation::default(),
+            mac_mobility: crate::schema::BgpMacMobility::default(),
             rpki_caches: Vec::new(),
             bmp_stations: Vec::new(),
             aggregates: Vec::new(),

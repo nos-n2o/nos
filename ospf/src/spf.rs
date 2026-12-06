@@ -203,6 +203,10 @@ impl RouteEntry {
 
 /// What one area's SPF needs beyond its LSDB (RFC 2328 §16.1/§16.2).
 #[derive(Debug, Default, Clone, Copy)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent SPF switches, one per RFC rule"
+)]
 pub struct Context<'a> {
     /// The area is the backbone: type-4 (virtual) links are edges (§16.1).
     pub backbone: bool,
@@ -214,6 +218,12 @@ pub struct Context<'a> {
     pub virtual_links: &'a [VirtualNextHops],
     /// RFC 7490: look for a remote LFA for routes without a basic one.
     pub remote_lfa: bool,
+    /// Our active area ranges: a Type-3 for exactly one is not a route
+    /// (§16.2 (2), #1797); the discard route stands.
+    pub active_ranges: &'a [Ipv4Net],
+    /// We are an ABR: a Type-7 default with the P-bit clear is not installed
+    /// (RFC 3101 §2.5, #1794).
+    pub abr: bool,
 }
 
 /// One virtual link's §16.7 next hops, for `Context`.
@@ -277,7 +287,7 @@ pub fn transit_summaries(root: Ipv4Addr, lsas: &[Arc<Lsa>]) -> Vec<RouteEntry> {
         })
         .collect();
     let mut out = HashMap::new();
-    collect_summary_routes(root, &summaries, &dist, &next_hop, &mut out);
+    collect_summary_routes(root, &summaries, &[], &dist, &next_hop, &mut out);
     out.into_values().collect()
 }
 
@@ -429,7 +439,16 @@ pub fn compute_in(root: Ipv4Addr, lsas: &[Arc<Lsa>], ctx: &Context) -> Vec<Route
         .iter()
         .filter_map(|l| match &l.body {
             LsaBody::AsExternal(e) => {
-                Some((l.header.advertising_router, l.header.link_state_id, e))
+                // RFC 3101 §2.5 (#1794): an NSSA ABR installs another router's
+                // Type-7 default only with the P-bit set.
+                let default7 = l.header.lsa_type == LSA_TYPE_NSSA_EXTERNAL
+                    && l.header.link_state_id.is_unspecified()
+                    && l.header.options & OPTION_P == 0;
+                (!(ctx.abr && default7)).then_some((
+                    l.header.advertising_router,
+                    l.header.link_state_id,
+                    e,
+                ))
             }
             LsaBody::Router(_)
             | LsaBody::Network(_)
@@ -467,7 +486,14 @@ pub fn compute_in(root: Ipv4Addr, lsas: &[Arc<Lsa>], ctx: &Context) -> Vec<Route
     } else {
         (network_summaries, asbr_summaries)
     };
-    collect_summary_routes(root, &network_summaries, &dist, &next_hop, &mut out);
+    collect_summary_routes(
+        root,
+        &network_summaries,
+        ctx.active_ranges,
+        &dist,
+        &next_hop,
+        &mut out,
+    );
     let attached = root_attached_prefixes(root, &routers, &networks);
     collect_external_routes(
         root,
@@ -1547,12 +1573,17 @@ fn collect_intra_area_stub_routes(
 fn collect_summary_routes(
     root: Ipv4Addr,
     summaries: &[(Ipv4Addr, Ipv4Addr, &SummaryLsaBody)],
+    active_ranges: &[Ipv4Net],
     dist: &HashMap<Vertex, u32>,
     next_hop: &HashMap<Vertex, Vec<NextHop>>,
     out: &mut HashMap<Ipv4Net, RouteEntry>,
 ) {
     for &(abr, link_state_id, s) in summaries {
-        if abr == root {
+        // §16.2 (1): LSInfinity is unreachable; (2): our own active range wins.
+        if abr == root
+            || s.metric >= LS_INFINITY
+            || active_ranges.contains(&net_from(link_state_id, s.network_mask))
+        {
             continue;
         }
         let vertex = Vertex::Router(abr);
@@ -1608,6 +1639,9 @@ fn asbr_distance(
         .filter(|&&(_, target, _)| target == asbr)
         .filter_map(|&(abr, _, s)| {
             let vertex = Vertex::Router(abr);
+            if s.metric >= LS_INFINITY {
+                return None;
+            }
             let &d = dist.get(&vertex)?;
             let hops = router_hops(next_hop, vertex);
             (!hops.is_empty()).then_some((d.saturating_add(s.metric), hops, vertex))
@@ -1982,6 +2016,8 @@ mod tests {
             skip_summaries: false,
             virtual_links: &hops,
             remote_lfa: false,
+            active_ranges: &[],
+            abr: false,
         };
         let routes = compute_in(root, &virtual_backbone(true), &ctx);
         for (prefix, metric) in [
@@ -2804,6 +2840,61 @@ mod tests {
         assert_eq!(routes[0].prefix, "192.0.2.0/24".parse().unwrap());
         assert_eq!(routes[0].next_hops, vec![addr(10, 0, 0, 2)]);
         assert_eq!(routes[0].metric, 15);
+    }
+
+    /// RFC 2328 §16.2 (1) and (2) (#1798, #1797).
+    #[test]
+    fn type3_at_lsinfinity_or_equal_to_an_active_range_is_not_a_route() {
+        let (root, abr) = (router_id(1), router_id(2));
+        let (net, mask) = (addr(192, 0, 2, 0), addr(255, 255, 255, 0));
+        let base = |metric| {
+            [
+                router_lsa(root, vec![p2p(abr, addr(10, 0, 0, 1), 5)]),
+                router_lsa(abr, vec![p2p(root, addr(10, 0, 0, 2), 5)]),
+                network_summary_lsa(net, mask, abr, metric),
+            ]
+        };
+        assert_eq!(compute(root, &base(LS_INFINITY)), []);
+        assert_eq!(compute(root, &base(10)).len(), 1);
+        let range: Ipv4Net = "192.0.2.0/24".parse().unwrap();
+        let ctx = Context {
+            active_ranges: &[range],
+            ..Context::default()
+        };
+        assert_eq!(compute_in(root, &base(10), &ctx), []);
+    }
+
+    /// RFC 3101 §2.5 (#1794): an ABR drops another router's P-clear Type-7 default.
+    #[test]
+    fn nssa_abr_ignores_a_type7_default_with_the_p_bit_clear() {
+        let (root, asbr) = (router_id(1), router_id(2));
+        let lsas = |p_bit| {
+            [
+                router_lsa(
+                    root,
+                    vec![
+                        p2p(asbr, addr(10, 0, 0, 1), 5),
+                        stub(addr(10, 0, 0, 0), addr(255, 255, 255, 0), 5),
+                    ],
+                ),
+                router_lsa(asbr, vec![p2p(root, addr(10, 0, 0, 2), 5)]),
+                {
+                    let mut l = (*type7(addr(0, 0, 0, 0), asbr, p_bit, addr(10, 0, 0, 2))).clone();
+                    if let LsaBody::AsExternal(e) = &mut l.body {
+                        e.network_mask = addr(0, 0, 0, 0);
+                    }
+                    Arc::new(l)
+                },
+            ]
+        };
+        let as_abr = Context {
+            abr: true,
+            ..Context::default()
+        };
+        assert_eq!(compute_in(root, &lsas(false), &as_abr), []);
+        assert_eq!(compute(root, &lsas(true)).len(), 1, "non-ABR, P set");
+        assert_eq!(compute_in(root, &lsas(true), &as_abr).len(), 1);
+        assert_eq!(compute(root, &lsas(false)).len(), 1, "a non-ABR keeps it");
     }
 
     #[test]

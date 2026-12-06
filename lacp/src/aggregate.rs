@@ -583,6 +583,7 @@ async fn selection_loop(
 
         let snapshot: HashMap<String, PortObservation> = observations.lock().unwrap().clone();
         let priorities = port_priorities.lock().unwrap().clone();
+        let actor_system = *v2.actor.lock().unwrap();
         let candidates: Vec<PortCandidate> = snapshot
             .iter()
             .map(|(interface, obs)| PortCandidate {
@@ -596,6 +597,10 @@ async fn selection_loop(
                     .copied()
                     .unwrap_or(DEFAULT_PRIORITY),
                 actor_port_number: obs.actor_port,
+                actor_system,
+                partner_system_priority: obs.partner.map_or_default(|p| p.system_priority),
+                partner_port_priority: obs.partner.map_or_default(|p| p.port_priority),
+                partner_port_number: obs.partner.map_or_default(|p| p.port),
             })
             .collect();
         let max = Some(max_links.load(Ordering::Relaxed)).filter(|m| *m > 0);

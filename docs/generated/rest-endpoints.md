@@ -20,6 +20,7 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | GET | `/v1/bgp/summary` | BGP session summary, per instance | show |
 | GET | `/v1/bgp/vpnv4` | One page of received VPN-IPv4 routes (SAFI 128), per instance, optionally of one Route Distinguisher | show |
 | GET | `/v1/bgp/vpnv6` | One page of received VPN-IPv6 routes (SAFI 128), per instance, optionally of one Route Distinguisher | show |
+| POST | `/v1/bgp/{instance}/clear-mac-mobility` | Release frozen EVPN duplicate MACs | clear |
 | POST | `/v1/bgp/{instance}/peer/{peer}/clear` | Reset a BGP peer (and release a maximum-prefix hold) | clear |
 | POST | `/v1/bgp/{instance}/peer/{peer}/soft-in` | Soft-reset a BGP peer inbound (ROUTE-REFRESH) | clear |
 | POST | `/v1/commit/cancel` | Cancel a pending confirmed commit | transactions |
@@ -78,4 +79,4 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | PUT | `/v1/transactions/{tx}` | Set the whole config (or one subsection) | transactions |
 | GET | `/v1/version` | Build version and revision of nos-restd | show |
 
-662 more paths address the configuration tree, one per schema node, under `/v1/transactions/{tx}/<path>`. They are listed in `openapi.json` only.
+667 more paths address the configuration tree, one per schema node, under `/v1/transactions/{tx}/<path>`. They are listed in `openapi.json` only.

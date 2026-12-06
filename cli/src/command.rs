@@ -205,6 +205,10 @@ pub enum Command {
         instance: String,
         peer: IpAddr,
     },
+    /// `clear bgp <instance> mac-mobility` — release every frozen EVPN duplicate MAC.
+    ClearBgpMacMobility {
+        instance: String,
+    },
     /// `clear bgp <instance> <peer>` — release `<peer>`'s maximum-prefix
     /// hold and reset its session (Cease/Administrative Reset).
     ClearBgpPeer {

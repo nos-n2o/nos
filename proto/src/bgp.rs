@@ -902,6 +902,12 @@ pub enum BgpRequest {
         /// The BGP instance asked; a daemon of another instance refuses.
         instance: String,
     },
+    /// Operator `clear mac-mobility [mac <m>]` (#1835): lift the EVPN duplicate-MAC
+    /// freeze of one MAC (any VNI) or of every MAC. Replies `MacMobilityCleared`.
+    ClearMacMobility {
+        /// The MAC, or `None` for all.
+        mac: Option<[u8; 6]>,
+    },
 }
 
 /// Most routes `nos-bgpd` returns in one page of any paged query, and the
@@ -1067,6 +1073,11 @@ pub enum BgpEvent {
     },
     /// Reply to `ShowBmp`: one entry per configured `bmp-station`.
     BmpStatus(Vec<BmpStationStatus>),
+    /// Reply to `ClearMacMobility`: how many frozen MACs were released.
+    MacMobilityCleared {
+        /// Frozen MACs released.
+        released: u32,
+    },
 }
 
 /// Connection state of one `bmp-station`.

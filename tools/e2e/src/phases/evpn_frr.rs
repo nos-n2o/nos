@@ -529,5 +529,65 @@ async fn mobility_steps(w: &World) -> anyhow::Result<()> {
         !has_mac(&t, m, "Remote"),
         "NOS keeps a ghost remote entry for its own MAC: {t}"
     );
+
+    // #1835 items 2 and 3: a lowered move limit and no auto-release freeze the
+    // MAC after repeated moves; `clear bgp <instance> mac-mobility` (REST) lifts it.
+    log("move-limit 2, auto-release off: repeated moves freeze the MAC");
+    let mut instance = String::new();
+    a.edit(|c| {
+        let i = c.bgp_instances.first_mut().context("no bgp instance")?;
+        instance.clone_from(&i.name);
+        i.mac_mobility.move_limit = Some(2);
+        i.mac_mobility.auto_release = Some(false);
+        Ok(())
+    })
+    .await?;
+    let frozen = "duplicate mac detected, freezing";
+    let frozen0 = a.count(frozen);
+    for _ in 0..4 {
+        if a.count(frozen) > frozen0 {
+            break;
+        }
+        // FRR claims the MAC (a higher sequence each time), then NOS pins it again.
+        frr_sh(w, &format!("bridge fdb del {m} dev vx{EVPN_VNI} master 2>/dev/null; bridge fdb del {m} dev d2 master 2>/dev/null; bridge fdb add {m} dev d2 master dynamic")).await?;
+        let _ = fdb_wait(a, 20, |t| has_mac(t, m, "Remote")).await;
+        let _ = netns_a(
+            w,
+            &[
+                "bridge",
+                "fdb",
+                "del",
+                m,
+                "dev",
+                &format!("vx{EVPN_VNI}"),
+                "master",
+            ],
+        )
+        .await;
+        let _ = netns_a(
+            w,
+            &[
+                "bridge", "fdb", "add", m, "dev", EVPN_PORT, "master", "static",
+            ],
+        )
+        .await;
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    }
+    a.wait_new(frozen, frozen0, 60).await?;
+    log("clear bgp mac-mobility releases it");
+    let (status, body) = a
+        .rest(
+            Method::POST,
+            &format!("/v1/bgp/{instance}/clear-mac-mobility?mac={m}"),
+            None,
+        )
+        .await?;
+    let released = serde_json::from_str::<Value>(&body)
+        .ok()
+        .and_then(|v| v["released"].as_u64());
+    anyhow::ensure!(
+        status == 200 && released.is_some_and(|n| n >= 1),
+        "clear mac-mobility -> {status} {body}"
+    );
     Ok(())
 }

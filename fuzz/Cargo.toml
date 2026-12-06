@@ -20,6 +20,10 @@ nos-ospfv3    = { path = "../ospfv3" }
 nos-lldp      = { path = "../lldp" }
 nos-radv      = { path = "../radv" }
 nos-lacp      = { path = "../lacp" }
+nos-bfd       = { path = "../bfd" }
+nos-stp       = { path = "../stp" }
+nos-radius    = { path = "../radius" }
+nos-tacacs    = { path = "../tacacs" }
 nos-cli       = { path = "../cli" }
 nos-proto     = { path = "../proto", features = ["arbitrary"] }
 serde_json    = "1"
@@ -102,6 +106,34 @@ bench = false
 [[bin]]
 name = "radv_packet"
 path = "fuzz_targets/radv_packet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bfd_packet"
+path = "fuzz_targets/bfd_packet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stp_bpdu"
+path = "fuzz_targets/stp_bpdu.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "radius_packet"
+path = "fuzz_targets/radius_packet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tacacs_packet"
+path = "fuzz_targets/tacacs_packet.rs"
 test = false
 doc = false
 bench = false

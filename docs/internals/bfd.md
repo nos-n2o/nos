@@ -149,3 +149,11 @@ How `nos-bfd` is built. The library (#296) plus the daemon `nos-bfdd` (#297). Ru
 - Limit: a system that is not in demand and faces a demand peer detects nothing by itself (inherent to the RFC); that is why the suspended detection timer restarts when the peer leaves demand.
 - Logs: `bfd demand active|ended peer=` (we set / clear D), `bfd remote demand peer=` (the peer's D suspended our packets). One line per transition.
 - `cargo run -p nos-e2e -- bfd-demand` proves the quiet link, the Poll-only detection (a `tc` drop on UDP 3784 at the demand side) and the return to periodic packets.
+
+## Rate changes, Echo, S-BFD Poll (#1816 to #1820)
+
+- A decrease of Desired Min TX applies to the local transmit interval at once (RFC 5880 6.8.3), and the Poll sequence still runs; the Required Min RX part waits for the Final. `Core::update_profile` re-arms the transmit clock when the rate got faster.
+- Required Min Echo RX is advertised only when the session has an Echo path (`echo_path`): never on multihop or micro-BFD.
+- An S-BFD initiator that gets a reflection with P set sends one packet with F set and P clear (RFC 7880 7.5) at once.
+- Micro-BFD frames are read into a 2048-octet buffer, so a padded PDU (RFC 9764) is not cut.
+

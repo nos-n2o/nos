@@ -125,6 +125,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "async-trait"
+version = "0.1.92"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "82f6aeea286b8eb4dd3431a1be1b59d290ace00f5bfd8e2a159bc2a05e2c1667"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+]
+
+[[package]]
 name = "atomic-polyfill"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1013,6 +1024,53 @@ dependencies = [
 ]
 
 [[package]]
+name = "netlink-packet-core"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2d6e2daf9a8c2e21302714706860a0e6be02e03d17294ecc66b354ea7d4059dd"
+
+[[package]]
+name = "netlink-packet-route"
+version = "0.33.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "59d48ffc8b73a506e1ff0878528c72668f2bfbc3d875b6be890a96be5d0d5576"
+dependencies = [
+ "bitflags",
+ "libc",
+ "log",
+ "netlink-packet-core",
+ "zerocopy",
+]
+
+[[package]]
+name = "netlink-proto"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "97e03ae6247c6cdb499e8f14e98c72b83954d85822b687056e3a21150b438f2b"
+dependencies = [
+ "bytes",
+ "futures-channel",
+ "futures-util",
+ "log",
+ "netlink-packet-core",
+ "netlink-sys",
+ "thiserror",
+]
+
+[[package]]
+name = "netlink-sys"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c99d38e00b420df49e940fe0826e667c3dad82ac68eb4c2bbf754c1c14a83a10"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "libc",
+ "log",
+ "tokio",
+]
+
+[[package]]
 name = "nix"
 version = "0.30.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1033,6 +1091,41 @@ checksum = "d273983c5a657a70a3e8f2a01329822f3b8c8172b73826411a55751e404a0a4a"
 dependencies = [
  "memchr",
  "minimal-lexical",
+]
+
+[[package]]
+name = "nos-bfd"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "clap",
+ "futures",
+ "ipnet",
+ "libc",
+ "md-5",
+ "netlink-packet-route",
+ "nix",
+ "nos-bfd-socket",
+ "nos-daemon",
+ "nos-l2-socket",
+ "nos-pki",
+ "nos-proto",
+ "rtnetlink",
+ "sha1",
+ "socket2",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "nos-bfd-socket"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "socket2",
 ]
 
 [[package]]
@@ -1106,6 +1199,7 @@ dependencies = [
  "arbitrary",
  "bytes",
  "libfuzzer-sys",
+ "nos-bfd",
  "nos-bgp",
  "nos-cli",
  "nos-lacp",
@@ -1113,7 +1207,10 @@ dependencies = [
  "nos-ospf",
  "nos-ospfv3",
  "nos-proto",
+ "nos-radius",
  "nos-radv",
+ "nos-stp",
+ "nos-tacacs",
  "reedline",
  "serde_json",
  "tokio-util",
@@ -1296,6 +1393,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nos-radius"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.2.17",
+ "hmac",
+ "md-5",
+ "socket2",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "nos-radv"
 version = "0.1.0"
 dependencies = [
@@ -1328,6 +1437,35 @@ dependencies = [
  "ipnet",
  "regex",
  "thiserror",
+]
+
+[[package]]
+name = "nos-stp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "futures",
+ "hmac",
+ "md-5",
+ "nos-daemon",
+ "nos-l2-socket",
+ "nos-pki",
+ "nos-proto",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "nos-tacacs"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.2.17",
+ "md-5",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]
@@ -1688,6 +1826,24 @@ dependencies = [
  "libc",
  "rtoolbox",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rtnetlink"
+version = "0.23.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "90f60a3ee149005c5819e03e3d73ba4a470bc18b52b0c8422cfe1bea2cae63c6"
+dependencies = [
+ "futures-channel",
+ "futures-util",
+ "log",
+ "netlink-packet-core",
+ "netlink-packet-route",
+ "netlink-proto",
+ "netlink-sys",
+ "nix",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]
@@ -2524,6 +2680,26 @@ dependencies = [
  "quote",
  "syn 3.0.9",
  "synstructure 0.14.0",
+]
+
+[[package]]
+name = "zerocopy"
+version = "0.8.66"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cba8a86aee14fc8cc6c208af60854b3d4ab7185a9a369a12c648faa2716ff42a"
+dependencies = [
+ "zerocopy-derive",
+]
+
+[[package]]
+name = "zerocopy-derive"
+version = "0.8.66"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f89bca3b96ceb3cfcb4572790402f977442270d252b9a8504ebc258760c55f94"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

@@ -122,6 +122,25 @@ fn sender_is_skipped_and_entry_is_stamped() {
 }
 
 #[test]
+fn the_sender_drops_its_older_queued_instance() {
+    // #1799, RFC 2328 §13 (5)(c): the neighbor that sent instance N+1 no
+    // longer needs instance N retransmitted.
+    let now = Instant::now();
+    let mut sender = full(1);
+    sender.2.retransmission_list.insert(
+        7,
+        Rxmt {
+            lsa: lsa(0),
+            last_sent: now,
+        },
+    );
+    let mut set = [sender, full(2)];
+    flood(P2P, from(1, false), &mut set, now);
+    assert!(set[0].2.retransmission_list.is_empty());
+    assert!(set[1].2.retransmission_list.contains_key(&7));
+}
+
+#[test]
 fn steps_3_and_4_suppress_the_send_but_not_the_lists() {
     let now = Instant::now();
     // Step 3: received from the DR or BDR on a broadcast link.

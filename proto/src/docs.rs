@@ -623,8 +623,12 @@ InterfaceL3Urpf,
     RadiusSecretRef,
     /// `RadiusServer.timeout_secs`
     RadiusTimeout,
+    /// `BgpInstance.mac_mobility`
+    BgpInstanceMacMobility,
     /// `RadiusServer.retries`
     RadiusRetries,
+    /// `RadiusServer.require_message_authenticator`
+    RadiusRequireMessageAuthenticator,
     /// `Config.login_policy`
     LoginPolicy,
     /// `LoginPolicy.max_failures`

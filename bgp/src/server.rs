@@ -50,6 +50,7 @@ fn allowed(role: Role, req: &BgpRequest) -> bool {
         | BgpRequest::GetVpnRoutes { .. }
         | BgpRequest::SendRouteRefresh { .. }
         | BgpRequest::ClearPeer { .. }
+        | BgpRequest::ClearMacMobility { .. }
         | BgpRequest::GetRoutes
         | BgpRequest::GetRoutesPage { .. }
         | BgpRequest::GetEvpnRoutesPage { .. }
@@ -274,6 +275,15 @@ async fn handle_connection(stream: Stream, role: Role, name: String, ctx: Ctx) {
                             BgpEvent::PeerNotFound
                         }
                     }
+                };
+                if writer.send(event).await.is_err() {
+                    break;
+                }
+            }
+            BgpRequest::ClearMacMobility { mac } => {
+                let released = sessions.clear_mac_mobility(mac).await;
+                let event = BgpEvent::MacMobilityCleared {
+                    released: u32::try_from(released).unwrap_or(u32::MAX),
                 };
                 if writer.send(event).await.is_err() {
                     break;

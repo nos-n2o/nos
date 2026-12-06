@@ -163,6 +163,13 @@ pub struct RadiusServer {
     #[garde(custom(|t: &Option<u8>, _ctx: &Config| zero_to(*t, 10, "retries")))]
     #[cli(topic = RadiusRetries)]
     pub retries: Option<u8>,
+
+    /// Ignore an Access reply without a Message-Authenticator (`BlastRADIUS`,
+    /// CVE-2024-3596). `None` is `true`; set `false` only for an old server.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = RadiusRequireMessageAuthenticator, words = "require-message-authenticator")]
+    pub require_message_authenticator: Option<bool>,
 }
 
 /// One TACACS+ server.
@@ -251,6 +258,7 @@ impl Default for RadiusServer {
             secret_ref: String::new(),
             timeout_secs: None,
             retries: None,
+            require_message_authenticator: None,
         }
     }
 }
@@ -354,6 +362,7 @@ mod tests {
                     secret_ref: label.into(),
                     timeout_secs: None,
                     retries: None,
+                    require_message_authenticator: None,
                 }],
                 tacacs_servers: vec![TacacsServer {
                     name: "t1".into(),

@@ -164,6 +164,45 @@ fn handle_hello_accepts_a_matching_hello() {
 }
 
 #[test]
+fn handle_hello_drops_our_own_router_id() {
+    let cfg = link("eth0.0", 10);
+    let local_router_id = Ipv4Addr::new(1, 1, 1, 1);
+    let (status, _rx) = watch::channel(LinkStatus::new(NetworkType::PointToPoint));
+    assert!(!handle_hello(
+        &cfg,
+        local_router_id,
+        &status,
+        Ipv4Addr::new(10, 0, 0, 2),
+        &matching_hello(&cfg, local_router_id),
+        false,
+        &mut nos_ospf_common::ratelimit::WarnLimiter::default(),
+    ));
+    assert!(status.borrow().neighbors.is_empty());
+}
+
+#[test]
+fn accepts_packet_checks_the_area_on_every_type() {
+    let cfg = link("eth0.0", 10);
+    let pkt = |ty: u8, area: [u8; 4]| {
+        let mut p = vec![0u8; 24];
+        p[1] = ty;
+        p[8..12].copy_from_slice(&area);
+        p
+    };
+    let src = Ipv4Addr::new(10, 0, 0, 2);
+    let own = cfg.area_id.octets();
+    assert!(accepts_packet(&cfg, src, &pkt(2, own)));
+    assert!(
+        !accepts_packet(&cfg, src, &pkt(2, [0, 0, 0, 9])),
+        "DBD, wrong area"
+    );
+    assert!(
+        accepts_packet(&cfg, src, &pkt(1, [0, 0, 0, 9])),
+        "Hello: logged by handle_hello"
+    );
+}
+
+#[test]
 fn p2mp_link_status_is_point_to_point_state_and_hello_has_no_dr() {
     let status = LinkStatus::new(NetworkType::PointToMultipoint);
     assert_eq!(status.interface_state, InterfaceState::PointToPoint);

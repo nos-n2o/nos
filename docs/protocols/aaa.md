@@ -73,6 +73,7 @@ commit
 - `address` must be a unicast IP address. There is no resolver.
 - `port` (default 1812), `accounting-port` (default 1813), `timeout-secs` (1 to 30, default 3), `retries` (0 to 10, default 2).
 - `routing-table` sends from inside that VRF. The default is the default network namespace.
+- `require-message-authenticator` (default `true`): NOS drops an Access-Accept, Access-Reject or Access-Challenge that has no Message-Authenticator (BlastRADIUS, CVE-2024-3596). The server then counts as silent. Every Access-Request carries the Message-Authenticator as its first attribute. Set `false` only for an old server that cannot send it: `set aaa radius-server rad1 require-message-authenticator false`. A reply with a wrong Message-Authenticator is always ignored. Accounting is not affected (RFC 2866 has none).
 - Servers are tried in list order. A silent server hands over to the next after `timeout-secs` times `retries + 1`.
 - Keep servers times timeout times (retries + 1) under 20 s. This is the REST call limit; a longer chain gives a REST login error.
 - The role comes from the reply attribute that `role-attribute` names: `filter-id` (default), `class` or `reply-message`. The text must be `admin`, `operator` or `read-only`. Any other text gives `read-only`.
@@ -119,7 +120,7 @@ Example with `login-order radius local`:
 |---|---|---|
 | A login is accepted (shell, REST, redeemed ssh ticket) | Start | START |
 | The session ends (up to 5 s late) | Stop | STOP with the elapsed time |
-| A config commit | Interim-Update, `commit:<transaction>` | STOP, `commit:<transaction>` |
+| A config commit | Start then Stop, `commit:<transaction>` | STOP, `commit:<transaction>` |
 | `save`, `rollback`, `commit confirm`, `commit cancel` | not sent | STOP with the command |
 | A `show` or operational line in the shell | not sent | STOP, `cmd:<line>` |
 

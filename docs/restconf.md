@@ -22,7 +22,7 @@ RESTCONF (RFC 8040) over the running config, served by `nos-restd` next to `/v1`
 | GET, HEAD | Read; `depth`, `content=config\|nonconfig` (nonconfig: 204), `fields=a;b(c)`; secrets stay `<hidden>` |
 | POST | Create the child in the body under the target: 201 + `Location`, 409 if it exists |
 | PUT | Replace the target: 201 if created, 204 otherwise |
-| PATCH | Merge into an existing target (RFC 7396 merge, `null` deletes a key, arrays replace): 204 |
+| PATCH | Merge into an existing target: 204. `application/yang-data+json` (and `application/json`) merges objects member by member, a list by element key (same key merges, a new key is added, the others stay) and a leaf-list by union; `null` is 400 `invalid-value`. `application/merge-patch+json` is RFC 7396 (`null` deletes a key, arrays replace) |
 | DELETE | 204, 404 if absent |
 | OPTIONS | `Allow`, `Accept-Patch` |
 
@@ -53,5 +53,7 @@ Authentication failures (401) come from the shared client-certificate layer and 
 
 ## Discovery
 
-- `GET /restconf`, `/restconf/yang-library-version`, `/restconf/data/ietf-yang-library:yang-library` (RFC 8525, module `nos-config` at the embedded revision, the real date of the last schema change; `content-id` is that date and a hash of the module text, so two schemas of one day differ).
+- `GET /restconf`, `/restconf/yang-library-version`, `/restconf/data/ietf-yang-library:yang-library` (RFC 8525, module `nos-config` at the embedded revision, plus `ietf-yang-library`, `ietf-restconf` and the import-only `ietf-datastores` listed by name only: their `.yang` files are not served, the real date of the last schema change; `content-id` is that date and a hash of the module text, so two schemas of one day differ).
 - `GET /restconf/yang/nos-config.yang` serves the module; `GET /.well-known/host-meta` points at `/restconf`.
+
+- A body that is not JSON gives error tag `malformed-message`; a 405 gives `operation-not-supported`.
