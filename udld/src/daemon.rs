@@ -557,6 +557,124 @@ mod tests {
         assert!(a.pushed.is_empty());
     }
 
+    /// Serves every connection on `path`: reads requests of type `Req` and
+    /// answers each with `reply(&request)`; `Some(event)` only.
+    #[allow(clippy::excessive_nesting, reason = "a test fixture accept loop")]
+    fn serve_fake<Req, Ev>(
+        path: &std::path::Path,
+        role: &'static str,
+        reply: impl Fn(Req) -> Option<Ev> + Send + Sync + 'static,
+    ) where
+        Req: serde::de::DeserializeOwned + Send + 'static,
+        Ev: serde::Serialize + Send + 'static,
+    {
+        use futures::StreamExt as _;
+        use tokio_util::codec::FramedRead;
+        let listener = nos_pki::testing::shared()
+            .identity(role, "")
+            .listen(path)
+            .unwrap();
+        let reply = Arc::new(reply);
+        tokio::spawn(async move {
+            loop {
+                let Ok(incoming) = listener.accept().await else {
+                    return;
+                };
+                let Ok((stream, _)) = incoming.handshake().await else {
+                    continue;
+                };
+                let reply = reply.clone();
+                tokio::spawn(async move {
+                    let (r, w) = tokio::io::split(stream);
+                    let mut reader = FramedRead::new(r, IpcCodec::<Req>::default());
+                    let mut writer = FramedWrite::new(w, IpcCodec::<Ev>::default());
+                    while let Some(Ok(req)) = reader.next().await {
+                        let Some(ev) = reply(req) else { continue };
+                        if writer.send(ev).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    #[tokio::test]
+    async fn resync_follows_the_config_and_pushes_the_holds() {
+        use nos_proto::{Event, Request, WatchdogEvent, WatchdogRequest};
+        let dir = tempfile::tempdir().unwrap();
+        let (cfg_sock, wd_sock, if_sock) = (
+            dir.path().join("config.sock"),
+            dir.path().join("wd.sock"),
+            dir.path().join("if.sock"),
+        );
+        let cfg = Arc::new(std::sync::Mutex::new(Config::default()));
+        let served = cfg.clone();
+        serve_fake(&cfg_sock, "configd", move |r: Request| {
+            matches!(r, Request::Get).then(|| Event::Config((*served.lock().unwrap()).clone()))
+        });
+        let interfaced = if_sock.clone();
+        serve_fake(&wd_sock, "watchdog", move |r: WatchdogRequest| match r {
+            WatchdogRequest::ResolveEndpoint { .. } => {
+                Some(WatchdogEvent::Endpoint(interfaced.clone()))
+            }
+            _ => None,
+        });
+        let (pushes_tx, mut pushes) = mpsc::unbounded_channel();
+        serve_fake(&if_sock, "interfaced", move |r: InterfaceRequest| {
+            if let InterfaceRequest::SetErrDisabled {
+                port,
+                disabled,
+                source,
+            } = r
+            {
+                assert_eq!(source, ErrDisableSource::Udld);
+                let _ = pushes_tx.send((port, disabled));
+            }
+            None::<nos_proto::InterfaceEvent>
+        });
+
+        let (mut a, _rx) = actor();
+        a.config_socket = cfg_sock;
+        a.watchdog_socket = wd_sock;
+        cfg.lock().unwrap().interfaces = vec![
+            nos_proto::Interface {
+                name: "eth1".into(),
+                udld: UdldMode::Shutdown,
+                ..Default::default()
+            },
+            nos_proto::Interface {
+                name: "eth2".into(),
+                udld: UdldMode::Log,
+                udld_recovery: Some(45),
+                ..Default::default()
+            },
+        ];
+        a.resync().await;
+        assert_eq!(a.ports.len(), 2);
+        assert_eq!(a.ports["eth2"].recovery, Some(45));
+        // eth1 is held: the push sends the hold, and only the hold.
+        a.ports.get_mut("eth1").unwrap().held_since = Some(5);
+        a.push_all().await;
+        assert_eq!(pushes.recv().await.unwrap(), ("eth1".to_string(), true));
+        assert!(!a.push_due && a.pushed.contains("eth1"));
+        // eth1 leaves the config while held: it is flushed, forgotten and released.
+        cfg.lock().unwrap().interfaces.remove(0);
+        a.resync().await;
+        assert_eq!(a.ports.keys().collect::<Vec<_>>(), ["eth2"]);
+        assert!(a.push_due);
+        a.push_all().await;
+        assert_eq!(pushes.recv().await.unwrap(), ("eth1".to_string(), false));
+        assert!(a.pushed.is_empty());
+        // The recovery timer releases a hold once it has run for `recovery` seconds.
+        let p = a.ports.get_mut("eth2").unwrap();
+        p.mode = UdldMode::Shutdown;
+        p.held_since = Some(0);
+        a.start -= Duration::from_secs(50);
+        a.on_tick().await;
+        assert_eq!(a.ports["eth2"].held_since, None);
+    }
+
     #[tokio::test]
     async fn run_stops_on_shutdown_and_flushes() {
         let (cmd_tx, cmd_rx) = mpsc::channel(1);
