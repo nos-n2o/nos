@@ -172,7 +172,7 @@ pub enum Role {
 
 impl Role {
     /// Every role, in declaration order.
-    pub const ALL: [Role; 19] = [
+    pub const ALL: [Role; 20] = [
         Role::Watchdog,
         Role::Configd,
         Role::Logd,

@@ -71,6 +71,8 @@ mod tests {
             mtu,
             link_local_address: Some("fe80::1".parse().unwrap()),
             link: None,
+            shutdown: false,
+            description: None,
         };
         let status = InterfaceStatus {
             name: "eth1".into(),
@@ -84,6 +86,9 @@ mod tests {
             err_disabled: false,
             speed_mbps: None,
             link: None,
+            shutdown: false,
+            description: None,
+            err_disable_sources: vec![],
         };
         let i = attach_info(&status, 100).unwrap();
         assert_eq!(i.mtu, 1400);
