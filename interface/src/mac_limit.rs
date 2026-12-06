@@ -55,7 +55,9 @@ fn key(t: &MacTarget) -> Key {
         t.port.name.clone(),
         t.port.aggregate,
         format!("{:?}", t.port.tag),
-        t.domain.clone(),
+        // The limit and action are part of the identity: changing either
+        // releases the old cut and starts again.
+        format!("{}:{}:{:?}", t.domain, t.limit, t.action),
     )
 }
 
@@ -270,6 +272,7 @@ mod tests {
             pass(&k, &targets, &mut cut).await;
         }
         let calls = k.calls.lock().unwrap().clone();
+        #[allow(clippy::let_and_return, reason = "the lock guard must drop before k")]
         calls
     }
 
@@ -301,6 +304,24 @@ mod tests {
         assert_eq!(
             calls,
             ["learning=false locked=false", "learning=true locked=false"]
+        );
+    }
+
+    #[tokio::test]
+    async fn changing_the_action_while_cut_restarts_from_the_new_one() {
+        let k = Fake::default();
+        let mut cut = HashMap::new();
+        *k.count.lock().unwrap() = 8;
+        pass(&k, &[target(MacLimitAction::Drop)], &mut cut).await;
+        pass(&k, &[target(MacLimitAction::Shutdown)], &mut cut).await;
+        let calls = k.calls.lock().unwrap().clone();
+        assert_eq!(
+            calls,
+            [
+                "learning=false locked=true",
+                "learning=true locked=false",
+                "hold=true"
+            ]
         );
     }
 }
