@@ -2531,6 +2531,10 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Choose the ERSPAN version.",
             "`ii` (type II, the default) or `iii` (type III).",
         ),
+        Topic::AclRuleMirror => (
+            "Copy the matched packets to a mirror session.",
+            "Names a `mirror-session`. The rule still permits or denies as set; the copy is made before the verdict. Without the session (or its ERSPAN device) the rule installs without the copy and `nos-acld` logs `mirror pending`.",
+        ),
         Topic::SwitchingProfileMemberInnerVlan => (
             "Carry an inner (customer) VLAN of the domain inside its VNI.",
             "1 to 4094 (QinVNI, RFC 7432 section 6.3 VLAN-aware bundle). The domain needs a `vni` and no `address`, and every member of it must list inner VLANs. A VLAN maps to one Ethernet Tag across all profiles. Inert until `nos-interfaced` consumes it.",

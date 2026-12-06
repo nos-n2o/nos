@@ -58,6 +58,11 @@ pub struct Compiled {
     pub implicit: usize,
     /// Name and action of every user rule, by index (`show acl`, #543).
     pub rule_names: Vec<(String, AclAction)>,
+    /// The `mirror-session` each user rule copies to, by index (#1777).
+    pub rule_mirrors: Vec<Option<String>>,
+    /// Filled by the engine: rule index -> the session's destination ifindex
+    /// (only the sessions that resolve; the rest install without the copy).
+    pub mirror_dests: std::collections::BTreeMap<u32, u32>,
 }
 
 impl Compiled {
@@ -114,6 +119,8 @@ pub fn compile_within(acl: &Acl, max_levels: usize) -> Result<Compiled, String> 
             .iter()
             .map(|r| (r.name.clone(), r.action))
             .collect(),
+        rule_mirrors: acl.rules.iter().map(|r| r.mirror.clone()).collect(),
+        mirror_dests: std::collections::BTreeMap::new(),
     })
 }
 

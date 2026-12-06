@@ -251,6 +251,7 @@ pub fn link_state(msg: &LinkMessage) -> Option<LinkState> {
         carrier: msg.header.flags.contains(LinkFlags::LowerUp)
             && matches!(oper, State::Up | State::Unknown),
         port_aggregate: None,
+        mirror_session: None,
     })
 }
 
@@ -290,6 +291,7 @@ mod tests {
             admin_up: up,
             carrier: up,
             port_aggregate: None,
+            mirror_session: None,
         }
     }
 

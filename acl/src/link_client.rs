@@ -102,6 +102,7 @@ mod tests {
             admin_up: true,
             carrier: true,
             port_aggregate: aggregate.map(Into::into),
+            mirror_session: None,
         }
     }
 

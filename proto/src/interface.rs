@@ -416,6 +416,10 @@ pub struct LinkState {
     /// The `PortAggregate` this device is the bond of (its config name; the
     /// kernel name is `nos-interfaced`'s own `bond<id>`), `None` otherwise.
     pub port_aggregate: Option<String>,
+    /// The `MirrorSession` this device is the ERSPAN tunnel of (#1777), so
+    /// `nos-acld` finds it without deriving the `erspan<n>` name.
+    #[serde(default)]
+    pub mirror_session: Option<String>,
 }
 
 impl LinkState {
@@ -799,6 +803,7 @@ mod tests {
             admin_up,
             carrier,
             port_aggregate: None,
+            mirror_session: None,
         }
     }
 

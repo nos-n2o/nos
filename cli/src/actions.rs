@@ -416,6 +416,8 @@ async fn handle_text_action(
         | Resolved::ShowLacpCounters { .. }
         | Resolved::ShowLldpNeighbors { .. }
         | Resolved::ShowLldpStatistics
+        | Resolved::ShowStormControl
+        | Resolved::ShowMirrorSession
         | Resolved::ShowRouterAdvertisements { .. }
         | Resolved::ShowRouterAdvertisementsStatistics
         | Resolved::ShowAcl { .. }
@@ -569,6 +571,14 @@ async fn run_query(action: Resolved, mode: Mode, socket: &Path, watchdog_socket:
         }
         Resolved::ShowLldpStatistics => {
             show_lldp_statistics(watchdog_socket).await;
+            Outcome::Continue(mode)
+        }
+        Resolved::ShowStormControl => {
+            show_storm_control(watchdog_socket).await;
+            Outcome::Continue(mode)
+        }
+        Resolved::ShowMirrorSession => {
+            show_mirror_session(watchdog_socket).await;
             Outcome::Continue(mode)
         }
         Resolved::ShowRouterAdvertisements { detail, interface } => {
@@ -1734,6 +1744,30 @@ async fn show_acl(watchdog_socket: &Path, name: Option<&str>) {
             }
             Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
         }
+    }
+}
+
+async fn show_storm_control(watchdog_socket: &Path) {
+    let Some(acl_socket) =
+        resolve_service(watchdog_socket, nos_proto::ServiceRef::Acl, "nos-acld").await
+    else {
+        return;
+    };
+    match acl_client::show_storm(&acl_socket).await {
+        Ok(rows) => emit(&rows, &format::none(None, "storm-control limits")),
+        Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
+    }
+}
+
+async fn show_mirror_session(watchdog_socket: &Path) {
+    let Some(acl_socket) =
+        resolve_service(watchdog_socket, nos_proto::ServiceRef::Acl, "nos-acld").await
+    else {
+        return;
+    };
+    match acl_client::show_mirror(&acl_socket).await {
+        Ok(rows) => emit(&rows, &format::none(None, "mirror sessions")),
+        Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
     }
 }
 

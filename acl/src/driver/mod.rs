@@ -32,6 +32,7 @@ use nos_tc::{
 
 use crate::compile::{prio, Compiled, DEFAULT_COOKIE};
 use crate::flowspec::{self, Lowered};
+pub use crate::l2::L2Filter;
 
 /// Chain 0 priority of the entry filter: above every priority `nos-fdbd` and
 /// `nos-interfaced` use (1, 2), so theirs run first.
@@ -119,6 +120,19 @@ pub trait Driver: Send + 'static {
     fn flowspec_prios(&mut self, ifindex: u32) -> io::Result<Vec<u16>>;
     /// Matched `(packets, bytes)` per flowspec priority.
     fn flowspec_counters(&mut self, ifindex: u32) -> io::Result<BTreeMap<u16, (u64, u64)>>;
+    /// Replaces mirror/storm priority `prio` on `ifindex`/`dir` (#1777,
+    /// #1778): removes what it holds, then (with `filter`) installs it.
+    fn l2_set(
+        &mut self,
+        ifindex: u32,
+        dir: Direction,
+        prio: u16,
+        filter: Option<&L2Filter>,
+    ) -> io::Result<()>;
+    /// The mirror/storm priorities holding filters (the start sweep).
+    fn l2_prios(&mut self, ifindex: u32, dir: Direction) -> io::Result<Vec<u16>>;
+    /// The chain-0 rows of `ifindex`/`dir`, for the mirror and storm counters.
+    fn l2_rows(&mut self, ifindex: u32, dir: Direction) -> io::Result<Vec<FilterStats>>;
 }
 
 /// One filter's `gact` counters: the action cookie (a rule index, or
@@ -195,12 +209,16 @@ pub fn sample_kind(trunc: u32, group: u32) -> ActionKind {
 /// filters sample one packet in [`SAMPLE_RATE`] (the daemon rate-limits the
 /// lines) before the verdict, with the same cookie.
 pub fn chain_requests(ifindex: u32, dir: Direction, chain: u32, acl: &Compiled) -> Vec<Request> {
-    let filter = |level, protocol, keys, action, cookie: u32, log: bool| {
-        let cookie = cookie.to_be_bytes().to_vec();
+    let filter = |level, protocol, keys, action, rule_idx: u32, log: bool| {
+        let cookie = rule_idx.to_be_bytes().to_vec();
         let sample = log.then(|| Action {
             kind: sample_kind(LOG_TRUNC, ACL_PSAMPLE_GROUP),
             cookie: cookie.clone(),
         });
+        let mirror = acl
+            .mirror_dests
+            .get(&rule_idx)
+            .map(|d| Action::new(ActionKind::Mirror { ifindex: *d }));
         let gact = Action {
             kind: ActionKind::Gact(verdict(action)),
             cookie,
@@ -213,7 +231,7 @@ pub fn chain_requests(ifindex: u32, dir: Direction, chain: u32, acl: &Compiled) 
             protocol,
             handle: 0,
             kind: Kind::Flower(keys),
-            actions: sample.into_iter().chain([gact]).collect(),
+            actions: mirror.into_iter().chain(sample).chain([gact]).collect(),
             replace: false,
         })
     };
@@ -524,6 +542,37 @@ mod tests {
                 (2, Protocol::Ipv6, act(Verdict::Ok, 0)),
                 (4, Protocol::Ip, act(Verdict::Shot, DEFAULT_COOKIE)),
                 (5, Protocol::Ipv6, act(Verdict::Shot, DEFAULT_COOKIE)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_mirror_rule_copies_before_its_verdict() {
+        let acl = Acl {
+            rules: vec![AclRule {
+                name: "m".into(),
+                action: AclAction::Permit,
+                protocol: Some(nos_proto::schema::AclProtocol::Tcp),
+                mirror: Some("s1".into()),
+                ..Default::default()
+            }],
+            default_action: AclAction::Deny,
+            ..Default::default()
+        };
+        let mut c = compile(&acl).unwrap();
+        assert_eq!(c.rule_mirrors, [Some("s1".to_string())]);
+        // Unresolved session: no copy.
+        let kinds = |c: &Compiled| match &chain_requests(9, Direction::In, ACL_CHAIN_A, c)[0] {
+            Request::AddFilter(f) => f.actions.iter().map(|a| a.kind.clone()).collect::<Vec<_>>(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(kinds(&c), [ActionKind::Gact(Verdict::Ok)]);
+        c.mirror_dests.insert(0, 12);
+        assert_eq!(
+            kinds(&c),
+            [
+                ActionKind::Mirror { ifindex: 12 },
+                ActionKind::Gact(Verdict::Ok)
             ]
         );
     }

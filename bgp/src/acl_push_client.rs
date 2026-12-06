@@ -867,7 +867,10 @@ mod tests {
                 Reply::One(AclEvent::Ack)
             }
             AclRequest::ShowFlowspec => Reply::One(AclEvent::Flowspec(shown.clone())),
-            AclRequest::Show { .. } | AclRequest::ClearCounters { .. } => Reply::Close,
+            AclRequest::Show { .. }
+            | AclRequest::ClearCounters { .. }
+            | AclRequest::ShowStorm
+            | AclRequest::ShowMirror => Reply::Close,
         });
         let watchdog = FakeWatchdog::new(&tmp.path().join("wd.sock"));
         assert_eq!(show(watchdog.path()).await, None);

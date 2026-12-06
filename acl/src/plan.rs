@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use nos_proto::schema::{flowspec_points, Acl, Config, Subinterface};
+use nos_proto::schema::{flowspec_points, Acl, Config, MirrorDirection, StormAction, Subinterface};
 use tracing::{error, info};
 
 use crate::compile::{compile_within, Compiled, MAX_LEVELS};
@@ -38,6 +38,107 @@ pub struct Plan {
     /// table, `Some(t)` = those in VRF `t`, a table whose `vpn` rides the
     /// instance.
     pub flowspec: FlowspecDevices,
+    /// Storm control per kernel device (#1778): physical interfaces of a
+    /// switch port or of a switched aggregate.
+    pub storm: BTreeMap<String, StormPlan>,
+    /// Mirror sessions (#1777), in config order.
+    pub mirrors: Vec<MirrorPlan>,
+}
+
+/// One device's storm limits, from its `SwitchingProfile`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StormPlan {
+    /// The config port (`Interface` or `PortAggregate` name) holding the
+    /// profile: what an err-disable names.
+    pub port: String,
+    pub broadcast: Option<u32>,
+    pub multicast: Option<u32>,
+    pub burst: Option<u32>,
+    pub action: StormAction,
+}
+
+/// Where a session's copies go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MirrorDest {
+    /// SPAN: this interface.
+    Interface(String),
+    /// ERSPAN: the device `nos-interfaced` marks with this session's name.
+    Erspan,
+}
+
+/// One mirror session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirrorPlan {
+    pub session: String,
+    pub sources: Vec<(Device, MirrorDirection)>,
+    pub dest: MirrorDest,
+}
+
+/// Every device that carries storm control: a switch port's interface, or
+/// the members of a switched aggregate (the bond itself sees no tagged
+/// frames of its members' own counters, the members do).
+pub fn storm_plans(cfg: &Config) -> BTreeMap<String, StormPlan> {
+    let mut out = BTreeMap::new();
+    let plan = |port: &str, profile: &Option<String>| {
+        let p = cfg
+            .switching_profiles
+            .iter()
+            .find(|p| Some(&p.name) == profile.as_ref())?;
+        (p.storm_broadcast.is_some() || p.storm_multicast.is_some()).then(|| StormPlan {
+            port: port.to_string(),
+            broadcast: p.storm_broadcast,
+            multicast: p.storm_multicast,
+            burst: p.storm_burst,
+            action: p.storm_action,
+        })
+    };
+    for i in &cfg.interfaces {
+        if let Some(s) = plan(&i.name, &i.switching_profile) {
+            out.insert(i.name.clone(), s);
+        }
+    }
+    for a in &cfg.port_aggregates {
+        let Some(s) = plan(&a.name, &a.switching_profile) else {
+            continue;
+        };
+        for m in cfg
+            .interfaces
+            .iter()
+            .filter(|i| i.port_aggregate.as_deref() == Some(a.name.as_str()))
+        {
+            out.insert(m.name.clone(), s.clone());
+        }
+    }
+    out
+}
+
+/// Every mirror session as sources and destination.
+pub fn mirror_plans(cfg: &Config) -> Vec<MirrorPlan> {
+    cfg.mirror_sessions
+        .iter()
+        .map(|s| MirrorPlan {
+            session: s.name.clone(),
+            sources: s
+                .sources
+                .iter()
+                .map(|src| {
+                    let device = if cfg.port_aggregates.iter().any(|a| a.name == src.name) {
+                        Device::Aggregate {
+                            name: src.name.clone(),
+                            tag: 0,
+                        }
+                    } else {
+                        Device::Kernel(src.name.clone())
+                    };
+                    (device, src.direction)
+                })
+                .collect(),
+            dest: match &s.destination_interface {
+                Some(i) => MirrorDest::Interface(i.clone()),
+                None => MirrorDest::Erspan,
+            },
+        })
+        .collect()
 }
 
 /// `Plan::flowspec`.
@@ -168,6 +269,8 @@ impl Compiler {
             acls,
             attachments: attachments(cfg),
             flowspec: flowspec_devices(cfg),
+            storm: storm_plans(cfg),
+            mirrors: mirror_plans(cfg),
         }
     }
 }

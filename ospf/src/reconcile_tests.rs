@@ -194,6 +194,7 @@ fn table(links: &[(&str, u32, bool)]) -> LinkTable {
                     admin_up: *up,
                     carrier: *up,
                     port_aggregate: None,
+                    mirror_session: None,
                 })
                 .collect(),
         },
@@ -1363,6 +1364,7 @@ async fn run_resyncs_on_a_link_change_only_when_the_signature_moves() {
             admin_up: true,
             carrier: true,
             port_aggregate: None,
+            mirror_session: None,
         },
     );
     link_tx.send(unrelated).unwrap();
