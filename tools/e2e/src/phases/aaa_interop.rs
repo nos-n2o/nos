@@ -80,6 +80,7 @@ async fn radius_config(a: &Router, timeout: u8, retries: u8) -> anyhow::Result<(
             secret_ref: "radius".into(),
             timeout_secs: Some(timeout),
             retries: Some(retries),
+            require_message_authenticator: None,
         }];
         c.aaa.accounting = true;
         c.aaa.login_order = vec![LoginBackend::Radius, LoginBackend::Local];
@@ -129,24 +130,24 @@ async fn freeradius_steps(w: &World) -> anyhow::Result<()> {
     .await?;
     a.wait_new(accepted, base, 15).await?;
 
-    log("accounting: Start for the login, Interim-Update for its commit");
+    log("accounting: Start for the login, Start then Stop for its commit");
     let mut last = String::new();
     for _ in 0..30 {
         last = detail(w).await?;
         if last.contains("Acct-Status-Type = Start")
-            && last.contains("Acct-Status-Type = Interim-Update")
+            && last.contains("Acct-Status-Type = Stop")
             && last.contains("Acct-Session-Id")
         {
             break;
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
-    // #1842 AAA-7: NOS sends an Interim-Update with no Start for the commit
-    // session; assert what the file holds, no more.
+    // #1842 AAA-7: a commit is a Start then a Stop under `commit:<id>`.
     anyhow::ensure!(
         last.contains("Acct-Status-Type = Start")
-            && last.contains("Acct-Status-Type = Interim-Update"),
-        "FreeRADIUS detail file lacks Start or Interim-Update:\n{last}"
+            && last.contains("Acct-Status-Type = Stop")
+            && last.contains("Acct-Session-Id = \"commit:"),
+        "FreeRADIUS detail file lacks the commit Start/Stop:\n{last}"
     );
 
     log("reject: a wrong password and a read-only role, no local fallback");

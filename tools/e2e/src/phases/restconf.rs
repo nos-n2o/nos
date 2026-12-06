@@ -199,7 +199,89 @@ pub async fn restconf_conformance(w: &mut World) -> anyhow::Result<()> {
     }
     log("router-a: duplicate POST is 409 data-exists, a referenced DELETE 422 with the daemon's text");
 
+    patch_merges_by_key(a).await?;
     read_only_user(a).await?;
+    Ok(())
+}
+
+/// #1832: PATCH with `application/yang-data+json` merges a list by key and
+/// refuses `null` (400 `invalid-value`); `merge-patch+json` (RFC 7396) still
+/// deletes a key; a body that is not JSON is `malformed-message`; the YANG
+/// library names the other modules.
+async fn patch_merges_by_key(a: &Router) -> anyhow::Result<()> {
+    const YANG: &str = "application/yang-data+json";
+    let c = a.rest.client().await?;
+    let members = "/restconf/data/nos-config:switching_profiles=rc-sp/members";
+    let before = a.rest_expect(Method::GET, members, None, 200).await?;
+    let body = json!({"nos-config:members": [
+        {"broadcast_domain": "rc-d", "tag": {"Dot1q": 9}}
+    ]})
+    .to_string();
+    let (s, _, t) = a
+        .rest_full(
+            &c,
+            Method::PATCH,
+            members,
+            Some(&body),
+            Some(("content-type", YANG)),
+        )
+        .await?;
+    if s != 204 {
+        bail!("router-a: yang-data PATCH of a list entry -> {s} {t}, want 204");
+    }
+    let after = a.rest_expect(Method::GET, members, None, 200).await?;
+    if !after.contains("rc-d") || after.contains("Untagged") {
+        bail!("router-a: PATCH did not merge the entry by key: {before} -> {after}");
+    }
+    let with_null = json!({"nos-config:members": [
+        {"broadcast_domain": "rc-d", "tag": null}
+    ]})
+    .to_string();
+    let (s, _, t) = a
+        .rest_full(
+            &c,
+            Method::PATCH,
+            members,
+            Some(&with_null),
+            Some(("content-type", YANG)),
+        )
+        .await?;
+    if s != 400 || error_tag(&t)? != "invalid-value" {
+        bail!("router-a: yang-data PATCH with null -> {s} {t}, want 400 invalid-value");
+    }
+    let (s, _, t) = a
+        .rest_full(
+            &c,
+            Method::PATCH,
+            members,
+            Some("{not json"),
+            Some(("content-type", YANG)),
+        )
+        .await?;
+    if s != 400 || error_tag(&t)? != "malformed-message" {
+        bail!("router-a: unparsable PATCH body -> {s} {t}, want 400 malformed-message");
+    }
+    let lib = a
+        .rest_expect(
+            Method::GET,
+            "/restconf/data/ietf-yang-library:yang-library",
+            None,
+            200,
+        )
+        .await?;
+    for m in ["ietf-yang-library", "ietf-restconf", "ietf-datastores"] {
+        if !lib.contains(m) {
+            bail!("router-a: the YANG library does not list {m}: {lib}");
+        }
+    }
+    // Put the Untagged member back for the checks that follow.
+    let restore = json!({"nos-config:members": [
+        {"broadcast_domain": "rc-d", "tag": {"Untagged": [null]}}
+    ]})
+    .to_string();
+    a.rest_expect_full(Method::PUT, members, Some(&restore), None, 204)
+        .await?;
+    log("router-a: yang-data PATCH merges by key, null is 400, malformed body tagged, library lists the modules");
     Ok(())
 }
 

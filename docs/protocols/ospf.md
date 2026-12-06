@@ -782,8 +782,8 @@ Absolute forms start with `set ospf instance <name> area <area-id> profile <prof
 | Field | CLI | Config-tree path (under `ospf-instance/<name>/area/<area-id>/profile/<p>/`) | Type, range, default | Validation | Effect | Check with |
 |---|---|---|---|---|---|---|
 | name | `edit … profile <p>`; `delete ospf instance <name> area <area-id> profile <p>`; relative `delete profile <p>` | (the profile itself) | string, 1 to 64 characters | unique across all OSPF profiles in the config; deleting a profile that a link still uses is refused at commit | the name links attach to | `show config` |
-| hello interval | `set … profile <p> hello-interval <s>`; relative `set hello-interval <s>` / `delete hello-interval` *(relative only)* | `hello-interval` | integer seconds, 0 to 65535; default 10 | if both are set, dead interval must be greater | interval between Hellos; must match the neighbour's | `show ospf neigh` |
-| dead interval | `set … profile <p> dead-interval <s>`; relative `set dead-interval <s>` / `delete dead-interval` *(relative only)* | `dead-interval` | integer seconds, 0 to 65535; default 40 | greater than the hello interval when both are set | how long a silent neighbour is kept; must match the neighbour's; also the LAN wait time before the first election | `show ospf neigh` |
+| hello interval | `set … profile <p> hello-interval <s>`; relative `set hello-interval <s>` / `delete hello-interval` *(relative only)* | `hello-interval` | integer seconds, 1 to 65535; default 10 | the resolved dead interval (default 40) must be greater, so `hello-interval 50` alone is refused | interval between Hellos; must match the neighbour's | `show ospf neigh` |
+| dead interval | `set … profile <p> dead-interval <s>`; relative `set dead-interval <s>` / `delete dead-interval` *(relative only)* | `dead-interval` | integer seconds, 0 to 65535; default 40 | greater than the resolved hello interval (default 10), so `dead-interval 5` alone is refused | how long a silent neighbour is kept; must match the neighbour's; also the LAN wait time before the first election | `show ospf neigh` |
 | cost | `set … profile <p> cost <n>`; relative `set cost <n>` / `delete cost` *(relative only)* | `cost` | integer 1 to 65535; derived from the reference bandwidth when unset | 0 is refused | explicit cost of the link in SPF, overriding the derived one | `show route <table>` on other routers, `GET /v1/routes/{table}` |
 | priority | `set … profile <p> priority <n>`; relative `set priority <n>` / `delete priority` *(relative only)* | `priority` | integer 0 to 255; default 1 | | DR/BDR election; 0 never becomes DR or BDR; no effect on point-to-point | `show ospf neigh` |
 | Passive | `set … profile <p> passive enable`; relative `set passive enable` / `delete passive` | `passive` | `true`/`false`; default `false` | | Advertise the attach point's subnet as a stub network, no Hello, no adjacency; excludes auth, bfd, point-to-multipoint | `GET …/profile/<p>/passive` |
@@ -819,3 +819,8 @@ A physical interface such as `eth0` never takes a profile itself; `set interface
 
 - First commands for a OSPF problem, and how to read the daemon's log: [Operations runbook](../operations.md#symptoms-and-first-commands).
 - A daemon that restarts in a loop: [Operations runbook](../operations.md#a-daemon-restarts-in-a-loop).
+
+## Authentication key note (RFC 5709)
+
+- RFC 5709 section 3.3 says a key longer than the digest is hashed first. NOS uses plain HMAC, as FRR does; a peer that follows the RFC literally fails with such a key. Keep an HMAC-SHA key at most as long as its digest.
+- RFC 7474 (AuType 3) headers follow Figure 1: three zero octets, the Auth Data Length, then the 32-bit Key ID. Routers on an older NOS build do not authenticate against this one.

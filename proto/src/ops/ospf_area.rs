@@ -97,6 +97,15 @@ pub enum OspfAreaOp {
         /// Hold-down in seconds; `None` is the default (5).
         seconds: Option<u16>,
     },
+    /// Sets whether the NSSA ABR originates a Type-7 default into the area.
+    SetNssaDefaultOriginate {
+        /// Name of the instance owning the target.
+        instance: String,
+        /// Area ID in dotted-quad form.
+        area_id: Ipv4Addr,
+        /// Originate the default.
+        enabled: bool,
+    },
 }
 
 impl OspfAreaOp {
@@ -127,6 +136,14 @@ impl OspfAreaOp {
                 seconds,
             } => {
                 find_area_mut(config, instance, *area_id)?.nssa_translator_hold_down = *seconds;
+                Ok(())
+            }
+            OspfAreaOp::SetNssaDefaultOriginate {
+                instance,
+                area_id,
+                enabled,
+            } => {
+                find_area_mut(config, instance, *area_id)?.nssa_default_originate = *enabled;
                 Ok(())
             }
             OspfAreaOp::SetStubDefaultCost {

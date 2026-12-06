@@ -1106,6 +1106,7 @@ fn use_radius(e: &Env, addr: std::net::SocketAddr, order: Vec<nos_proto::LoginBa
             secret_ref: "radius".into(),
             timeout_secs: Some(1),
             retries: Some(0),
+            require_message_authenticator: None,
         }],
         login_order: order,
         ..Aaa::default()
@@ -1435,10 +1436,13 @@ async fn accounting_sends_start_and_stop_and_a_commit_record_from_configd() {
         transaction: "tx9".into(),
     };
     assert!(matches!(ask(&mut cfgd, commit()).await, WatchdogEvent::Ok));
-    assert_eq!(
-        records.recv().await.unwrap(),
-        (3, "carol".into(), "commit:tx9".into())
-    );
+    // A commit is a Start then a Stop (#1842).
+    for status in [1, 2] {
+        assert_eq!(
+            records.recv().await.unwrap(),
+            (status, "carol".into(), "commit:tx9".into())
+        );
+    }
     let mut other = dial(&e.daemon(Role::Bgpd, "r1"), &e.broker).await;
     assert!(matches!(
         ask(&mut other, commit()).await,

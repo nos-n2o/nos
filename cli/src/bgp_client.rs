@@ -232,6 +232,20 @@ pub async fn clear_peer(bgp_socket: &Path, peer: IpAddr) -> Result<bool, BgpClie
     }
 }
 
+/// Releases every frozen duplicate MAC; how many were frozen.
+pub async fn clear_mac_mobility(bgp_socket: &Path) -> Result<u32, BgpClientError> {
+    let (mut reader, mut writer) = connect(bgp_socket).await?;
+    writer
+        .send(BgpRequest::ClearMacMobility { mac: None })
+        .await?;
+    match reader.next().await {
+        Some(Ok(BgpEvent::MacMobilityCleared { released })) => Ok(released),
+        Some(Ok(other)) => Err(BgpClientError::UnexpectedReply(other)),
+        Some(Err(e)) => Err(BgpClientError::Io(e)),
+        None => Err(BgpClientError::ConnectionClosed),
+    }
+}
+
 /// What `clear bgp ... soft-in` did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum SoftIn {

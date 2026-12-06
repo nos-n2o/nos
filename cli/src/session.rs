@@ -252,6 +252,10 @@ pub enum Resolved {
         instance: String,
         peer: IpAddr,
     },
+    /// `clear bgp <instance> mac-mobility` — valid in any mode.
+    ClearBgpMacMobility {
+        instance: String,
+    },
     /// `clear bgp <instance> <peer>` — likewise valid in any mode.
     ClearBgpPeer {
         instance: String,
@@ -390,6 +394,7 @@ impl Resolved {
             | Resolved::ShowOspfv3Database { .. }
             | Resolved::ClearBgpSoftIn { .. }
             | Resolved::ClearBgpPeer { .. }
+            | Resolved::ClearBgpMacMobility { .. }
             | Resolved::ClearStpMcheck { .. }
             | Resolved::ClearStpErrDisabled { .. }
             | Resolved::SaveRunningConfig
@@ -542,6 +547,7 @@ pub fn resolve(mode: &Mode, cmd: Command) -> Resolved {
         },
         Command::ClearBgpSoftIn { instance, peer } => Resolved::ClearBgpSoftIn { instance, peer },
         Command::ClearBgpPeer { instance, peer } => Resolved::ClearBgpPeer { instance, peer },
+        Command::ClearBgpMacMobility { instance } => Resolved::ClearBgpMacMobility { instance },
         Command::ClearStpMcheck { interface } => Resolved::ClearStpMcheck { interface },
         Command::ClearStpErrDisabled { interface } => Resolved::ClearStpErrDisabled { interface },
         Command::Unknown(s) => {
@@ -682,6 +688,7 @@ fn resolve_in_transaction(path: &Path, cmd: Command) -> Resolved {
         | Command::ShowOspfv3Database { .. }
         | Command::ClearBgpSoftIn { .. }
         | Command::ClearBgpPeer { .. }
+        | Command::ClearBgpMacMobility { .. }
         | Command::ClearStpMcheck { .. }
         | Command::ClearStpErrDisabled { .. }
         | Command::Unknown(_)

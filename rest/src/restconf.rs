@@ -498,7 +498,8 @@ enum Op {
     /// PUT: replace the target (creating it).
     Replace(Value),
     /// PATCH: merge into the existing target.
-    Merge(Value),
+    /// `true`: `application/yang-data+json` merge (by key); `false`: RFC 7396.
+    Merge(Value, bool),
     Delete,
 }
 
@@ -574,14 +575,18 @@ async fn edit_and_commit(
             let had = exists(&root, &t.segs);
             (t.segs.clone(), Some(v), !had, None)
         }
-        Op::Merge(delta) => {
+        Op::Merge(delta, yang) => {
             let cur = config_path::get(&root, &t.segs).map_err(path_err)?;
             if !exists(&root, &t.segs) {
                 return Err(ApiError::NotFound(format!("no data at {}", uri.path())));
             }
             (
                 t.segs.clone(),
-                Some(merge_patch::apply(cur.clone(), delta)),
+                Some(if yang {
+                    merge_patch::yang_merge(cur.clone(), delta).map_err(ApiError::BadRequest)?
+                } else {
+                    merge_patch::apply(cur.clone(), delta)
+                }),
                 false,
                 None,
             )
@@ -695,7 +700,10 @@ async fn modify(
         }
         _ => {
             require_json_body(&headers, true)?;
-            Op::Merge(target_body(&t, &body)?)
+            let plain = headers
+                .get(header::CONTENT_TYPE)
+                .is_some_and(|v| media(v) == "application/merge-patch+json");
+            Op::Merge(target_body(&t, &body)?, !plain)
         }
     };
     let w = write(&d, actor, &headers, &uri, &t, op).await?;
@@ -760,11 +768,24 @@ async fn yang_library() -> Response {
                     "revision": rev,
                     "namespace": "urn:nos:params:xml:ns:yang:nos-config",
                     "location": [format!("/restconf/yang/{MODULE}.yang")],
+                }, {
+                    // Implemented by this server but not served as files (#1832).
+                    "name": "ietf-yang-library",
+                    "revision": "2019-01-04",
+                    "namespace": "urn:ietf:params:xml:ns:yang:ietf-yang-library",
+                }, {
+                    "name": "ietf-restconf",
+                    "revision": "2017-01-26",
+                    "namespace": "urn:ietf:params:xml:ns:yang:ietf-restconf",
                 }],
                 "import-only-module": [{
                     "name": "ietf-inet-types",
                     "revision": "2013-07-15",
                     "namespace": "urn:ietf:params:xml:ns:yang:ietf-inet-types",
+                }, {
+                    "name": "ietf-datastores",
+                    "revision": "2018-02-14",
+                    "namespace": "urn:ietf:params:xml:ns:yang:ietf-datastores",
                 }],
             }],
             "schema": [{"name": "nos", "module-set": ["nos"]}],
@@ -800,6 +821,7 @@ async fn host_meta() -> Response {
 fn error_tag(status: StatusCode) -> (&'static str, &'static str) {
     match status.as_u16() {
         400 | 406 | 415 => ("protocol", "invalid-value"),
+        405 => ("protocol", "operation-not-supported"),
         401 | 403 => ("protocol", "access-denied"),
         404 => ("application", "missing-element"),
         409 => ("application", "data-exists"),
@@ -828,6 +850,12 @@ pub async fn errors_as_yang_data(resp: Response) -> Response {
         .and_then(|v| v["detail"].as_str().map(str::to_string))
         .unwrap_or_default();
     let (kind, tag) = error_tag(status);
+    // A body that does not parse is a malformed message, not a bad value (#1832).
+    let tag = if status == StatusCode::BAD_REQUEST && detail.starts_with("body is not JSON") {
+        "malformed-message"
+    } else {
+        tag
+    };
     parts.headers.remove(header::CONTENT_LENGTH);
     parts
         .headers
@@ -873,6 +901,15 @@ mod tests {
 
     fn segs(p: &str) -> Vec<String> {
         parse_path(p).unwrap().segs
+    }
+
+    #[test]
+    fn error_tags_follow_rfc_8040() {
+        assert_eq!(
+            error_tag(StatusCode::METHOD_NOT_ALLOWED),
+            ("protocol", "operation-not-supported")
+        );
+        assert_eq!(error_tag(StatusCode::BAD_REQUEST).1, "invalid-value");
     }
 
     #[test]

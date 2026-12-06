@@ -444,6 +444,7 @@ async fn handle_text_action(
         | Resolved::ShowOspfv3Database { .. }
         | Resolved::ClearBgpSoftIn { .. }
         | Resolved::ClearBgpPeer { .. }
+        | Resolved::ClearBgpMacMobility { .. }
         | Resolved::ClearStpMcheck { .. }
         | Resolved::ClearStpErrDisabled { .. }) => {
             run_query(action, mode, socket, watchdog_socket).await
@@ -693,6 +694,10 @@ async fn run_query(action: Resolved, mode: Mode, socket: &Path, watchdog_socket:
         }
         Resolved::ClearBgpSoftIn { instance, peer } => {
             clear_bgp(socket, watchdog_socket, &instance, peer, true).await;
+            Outcome::Continue(mode)
+        }
+        Resolved::ClearBgpMacMobility { instance } => {
+            clear_mac_mobility(socket, watchdog_socket, &instance).await;
             Outcome::Continue(mode)
         }
         Resolved::ClearBgpPeer { instance, peer } => {
@@ -2600,6 +2605,37 @@ async fn show_ospfv3_database(
             ),
             Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
         }
+    }
+}
+
+/// `clear bgp <instance> mac-mobility` (#1835).
+async fn clear_mac_mobility(config_socket: &Path, watchdog_socket: &Path, instance: &str) {
+    let cfg = match client::fetch_running_config(config_socket).await {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            eprintln!("error: {}", format::sanitize(&e.to_string()));
+            return;
+        }
+    };
+    if !cfg.bgp_instances.iter().any(|i| i.name == instance) {
+        eprintln!("error: no bgp instance named '{instance}' in the running config");
+        return;
+    }
+    match watchdog_client::resolve(
+        watchdog_socket,
+        nos_proto::ServiceRef::BgpInstance(instance.to_string()),
+    )
+    .await
+    {
+        Ok(Some(bgp_socket)) => match bgp_client::clear_mac_mobility(&bgp_socket).await {
+            Ok(n) => println!("released {n} frozen mac(s) on '{instance}'"),
+            Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
+        },
+        Ok(None) => eprintln!(
+            "{}",
+            format::not_running(&format!("bgp instance '{instance}'"))
+        ),
+        Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
     }
 }
 

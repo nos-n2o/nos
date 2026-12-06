@@ -72,6 +72,13 @@ impl Timers {
             .pending
             .unwrap_or((self.desired_min_tx, self.required_min_rx));
         if new != current {
+            // §6.8.3 (#1816): a decrease of Desired Min TX applies at once; the
+            // peer already times us out on the advertised value, so keeping the
+            // old slower rate until Final would flap the session. The Poll
+            // sequence still runs (pending), and the RX part still waits for F.
+            if new.0 < self.desired_min_tx {
+                self.desired_min_tx = new.0;
+            }
             self.pending = Some(new);
         }
     }
@@ -204,6 +211,27 @@ mod tests {
         x.on_state(BfdState::Up);
         x.on_rx(now, R, false, true);
         x
+    }
+
+    #[test]
+    fn a_tx_decrease_applies_at_once_and_the_rx_part_waits_for_final() {
+        let now = Instant::now();
+        let mut x = t(now);
+        let r = Remote {
+            required_min_rx: 50_000,
+            ..R
+        };
+        x.on_rx(now, r, false, false);
+        let before = x.tx_interval_us(BfdState::Up).unwrap();
+        x.change(100_000, 900_000);
+        assert!(x.poll());
+        assert!(x.tx_interval_us(BfdState::Up).unwrap() < before);
+        assert_eq!(x.advertised(BfdState::Up), (100_000, 900_000));
+        // The RX part is not in force before Final: detection still uses 400 ms.
+        assert_eq!(x.detection_time_us(), Some(4 * 400_000));
+        x.on_rx(now, r, false, true);
+        assert!(!x.poll());
+        assert_eq!(x.detection_time_us(), Some(4 * 900_000));
     }
 
     #[test]

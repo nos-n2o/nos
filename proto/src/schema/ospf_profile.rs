@@ -388,12 +388,19 @@ pub(crate) fn valid_profile_timers(profiles: &[OspfProfile]) -> garde::Result {
 
 /// Shared with `OspfVirtualLink`.
 pub(crate) fn valid_intervals(hello: Option<u16>, dead: Option<u16>) -> garde::Result {
-    match (hello, dead) {
-        (Some(h), Some(d)) if d <= h => Err(garde::Error::new(
-            "dead-interval must be greater than hello-interval when both are set",
-        )),
-        _ => Ok(()),
+    // The defaults count on both sides (#1806): `dead-interval 5` with the
+    // default hello of 10 is refused, and a hello of 0 never is valid.
+    let h = hello.unwrap_or(HELLO_INTERVAL_DEFAULT);
+    let d = dead.unwrap_or(DEAD_INTERVAL_DEFAULT);
+    if h == 0 {
+        return Err(garde::Error::new("hello-interval must be at least 1"));
     }
+    if d <= h {
+        return Err(garde::Error::new(
+            "dead-interval must be greater than hello-interval (defaults: 10 and 40)",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -405,6 +412,18 @@ mod tests {
     use crate::schema::{Config, OspfArea, OspfInstance};
 
     use super::{NetworkType, OspfAuth, OspfCryptoAlgorithm, OspfCryptoKey, OspfProfile};
+
+    #[test]
+    fn intervals_resolve_defaults_on_both_sides() {
+        use super::valid_intervals as v;
+        assert!(v(None, None).is_ok());
+        assert!(v(Some(1), Some(10)).is_ok());
+        assert!(v(Some(0), Some(10)).is_err(), "hello 0");
+        assert!(v(Some(50), None).is_err(), "hello 50 vs default dead 40");
+        assert!(v(None, Some(5)).is_err(), "dead 5 vs default hello 10");
+        assert!(v(Some(5), Some(5)).is_err());
+        assert!(v(None, Some(11)).is_ok());
+    }
 
     fn profile(name: &str) -> OspfProfile {
         OspfProfile {

@@ -191,6 +191,8 @@ pub struct Initiator {
     /// Failures since the last good reply; the first of a run is `warn!`ed.
     auth_streak: bool,
     auth_note: Option<bool>,
+    /// An authentic reflection had P set: the next packet answers with F (RFC 7880 §7.5, #1818).
+    final_due: bool,
 }
 
 impl Initiator {
@@ -220,6 +222,7 @@ impl Initiator {
             auth_failures: 0,
             auth_streak: false,
             auth_note: None,
+            final_due: false,
         };
         i.settle(now);
         i
@@ -312,6 +315,15 @@ impl Initiator {
         self.auth_note.take()
     }
 
+    /// The Final answering a Poll from the reflector, once (RFC 7880 §7.5):
+    /// F set, P clear, sent at once.
+    pub fn take_final(&mut self) -> Option<Packet> {
+        std::mem::take(&mut self.final_due).then(|| Packet {
+            final_: true,
+            ..self.packet()
+        })
+    }
+
     /// §11: an authenticated profile takes only a reflection signed with its
     /// key whose sequence number is one of the recent probes'; an
     /// unauthenticated one takes none with the A bit.
@@ -348,6 +360,7 @@ impl Initiator {
         if !self.reply_authentic(p) {
             return false;
         }
+        self.final_due |= p.poll;
         match p.state {
             BfdState::Up => {
                 self.backoff = false;
@@ -494,10 +507,11 @@ pub async fn run(
                             Some(false) => debug!(peer = %key.peer, "bfd sbfd reply discarded: auth"),
                             None => {}
                         }
+                        core.take_final()
                     } else {
                         debug!(peer = %key.peer, ttl = ?ttl, "bfd sbfd reply discarded: ttl");
+                        None
                     }
-                    None
                 }
                 None => break,
             },
@@ -752,6 +766,21 @@ mod tests {
         // No 1 s wait while Down: S-BFD removes the seam.
         assert_eq!(i.deadline() - now, Duration::from_millis(100));
         assert!(crate::packet::decode(&p.encode()).is_ok());
+    }
+
+    #[test]
+    fn a_poll_from_the_reflector_gets_one_final() {
+        let t0 = Instant::now();
+        let mut i = Initiator::new(&profile(100), None, MINE, Some(DISC), t0);
+        i.on_timer(t0, 100);
+        let mut polled = reply(BfdState::Up, REFLECTOR_RX_US);
+        polled.poll = true;
+        i.on_packet(t0, &polled);
+        let f = i.take_final().expect("a Final is due");
+        assert!(f.final_ && !f.poll);
+        assert!(i.take_final().is_none(), "only once");
+        i.on_packet(t0, &reply(BfdState::Up, REFLECTOR_RX_US));
+        assert!(i.take_final().is_none(), "no Poll, no Final");
     }
 
     #[test]

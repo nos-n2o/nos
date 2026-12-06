@@ -2850,6 +2850,24 @@ pub async fn radv(w: &mut World) -> anyhow::Result<()> {
         }
     }
 
+    // #1842 RA-2 (RFC 4191 s2.2): high preference is heard, but with router
+    // lifetime 0 the RA carries preference 00 whatever the profile says.
+    a.provision(&profile(&["--ra-high-preference"])).await?;
+    radv_heard_by_b(b, |l, p| {
+        l > 0 && p == nos_proto::schema::RaPreference::High
+    })
+    .await?;
+    a.provision(&profile(&[
+        "--ra-high-preference",
+        "--ra-router-lifetime",
+        "0",
+    ]))
+    .await?;
+    radv_heard_by_b(b, |l, p| {
+        l == 0 && p == nos_proto::schema::RaPreference::Medium
+    })
+    .await?;
+
     // Detaching the profile: three final RAs, router-b sees lifetime 0, then silence.
     let heard_final = b.count(&foreign_final);
     a.provision(&strings(&["--clear-ra-profile", "--ra-interface", "eth1"]))
@@ -2863,6 +2881,28 @@ pub async fn radv(w: &mut World) -> anyhow::Result<()> {
         bail!("router-a still lists eth1 after the profile was detached");
     }
     Ok(())
+}
+
+/// Waits up to 30 s until the first foreign router on `r`'s eth1 satisfies `ok(lifetime, preference)`.
+async fn radv_heard_by_b(
+    r: &Router,
+    ok: impl Fn(u16, nos_proto::schema::RaPreference) -> bool,
+) -> anyhow::Result<()> {
+    for _ in 0..30 {
+        let heard = radv_eth1(r).await?.and_then(|l| {
+            l.foreign_routers
+                .first()
+                .map(|f| (f.router_lifetime, f.preference))
+        });
+        if heard.is_some_and(|(l, p)| ok(l, p)) {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    bail!(
+        "{}: the peer's RA never showed the expected lifetime/preference",
+        r.name()
+    )
 }
 
 /// `eth1`'s entry of `GET /v1/ipv6/router-advertisements`, if it advertises.

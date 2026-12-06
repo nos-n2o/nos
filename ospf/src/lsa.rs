@@ -506,7 +506,8 @@ pub fn encode_prefix_sid(index: u32, no_php: bool, explicit_null: bool) -> Vec<u
     if explicit_null {
         flags |= PREFIX_SID_FLAG_E;
     }
-    let mut v = vec![flags, 0, SR_ALGO_SPF, 0];
+    // RFC 8665 §5: Flags, Reserved, MT-ID (0), Algorithm (#1805).
+    let mut v = vec![flags, 0, 0, SR_ALGO_SPF];
     v.extend_from_slice(&index.to_be_bytes());
     let mut buf = Vec::new();
     put_tlv(&mut buf, SUB_PREFIX_SID, &v);
@@ -516,7 +517,8 @@ pub fn encode_prefix_sid(index: u32, no_php: bool, explicit_null: bool) -> Vec<u
 /// The first well-formed Prefix-SID in an Extended Prefix TLV's sub-TLV run.
 pub fn decode_prefix_sid(sub_tlvs: &[u8]) -> Option<PrefixSid> {
     tlvs(sub_tlvs)?.into_iter().find_map(|(t, v)| {
-        if t != SUB_PREFIX_SID || v.len() < 7 {
+        // Only the SPF algorithm is supported: a Prefix-SID for another one is ignored.
+        if t != SUB_PREFIX_SID || v.len() < 7 || v[3] != SR_ALGO_SPF {
             return None;
         }
         let absolute = v[0] & PREFIX_FLAG_V != 0 && v[0] & PREFIX_FLAG_L != 0;
@@ -527,7 +529,7 @@ pub fn decode_prefix_sid(sub_tlvs: &[u8]) -> Option<PrefixSid> {
         };
         Some(PrefixSid {
             flags: v[0],
-            algorithm: v[2],
+            algorithm: v[3],
             value,
             absolute,
         })
@@ -548,7 +550,8 @@ pub struct AdjSid {
 /// L set, 3 octets).
 pub fn encode_adj_sid(label: u32, weight: u8, backup: bool, neighbor: Option<Ipv4Addr>) -> Vec<u8> {
     let flags = ADJ_FLAG_V | ADJ_FLAG_L | if backup { ADJ_SID_FLAG_B } else { 0 };
-    let mut v = vec![flags, 0, weight, 0];
+    // RFC 8665 §6.1: Flags, Reserved, MT-ID (0), Weight (#1805).
+    let mut v = vec![flags, 0, 0, weight];
     if let Some(n) = neighbor {
         v.extend_from_slice(&n.octets());
     }
@@ -588,7 +591,7 @@ pub fn decode_adj_sids(sub_tlvs: &[u8]) -> Vec<AdjSid> {
         };
         out.push(AdjSid {
             flags: v[0],
-            weight: v[2],
+            weight: v[3],
             neighbor,
             value,
             absolute,
@@ -1189,6 +1192,27 @@ pub fn is_newer(a: &LsaHeader, b: &LsaHeader) -> Ordering {
 
 #[cfg(test)]
 mod tests {
+    /// RFC 8665 §5 and §6.1 figures, bytes written by hand (#1805): the Prefix-SID
+    /// has MT-ID at 2 and Algorithm at 3; the Adj-SID has MT-ID at 2 and Weight at 3.
+    #[test]
+    fn sr_sub_tlvs_use_the_rfc_8665_octet_positions() {
+        let mut prefix = Vec::new();
+        put_tlv(&mut prefix, SUB_PREFIX_SID, &[0, 0, 0, 0, 0, 0, 0, 5]);
+        let sid = decode_prefix_sid(&prefix).unwrap();
+        assert_eq!((sid.value, sid.algorithm), (5, 0));
+        // Algorithm 1 (strict SPF) is not supported: ignored.
+        let mut other = Vec::new();
+        put_tlv(&mut other, SUB_PREFIX_SID, &[0, 0, 0, 1, 0, 0, 0, 5]);
+        assert!(decode_prefix_sid(&other).is_none());
+        // The encoder writes the same layout.
+        assert_eq!(&encode_prefix_sid(5, false, false)[4..8], &[0, 0, 0, 0]);
+        let mut adj = Vec::new();
+        put_tlv(&mut adj, SUB_ADJ_SID, &[0x60, 0, 0, 7, 0, 0, 9]);
+        let a = decode_adj_sids(&adj);
+        assert_eq!((a[0].weight, a[0].value), (7, 9));
+        assert_eq!(&encode_adj_sid(9, 7, false, None)[4..8], &[0x60, 0, 0, 7]);
+    }
+
     use super::*;
 
     /// #382: no body length may panic, for any LSA type; an `Err` is fine.

@@ -55,15 +55,58 @@ impl MacState {
     }
 }
 
+/// The §15.2 thresholds in force (#1835 item 2): more than `limit` moves within
+/// `window` freeze a MAC; `auto_release` lifts the freeze when the window passes quietly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Params {
+    pub limit: usize,
+    pub window: Duration,
+    pub auto_release: bool,
+}
+
+impl Default for Params {
+    fn default() -> Self {
+        Params {
+            limit: MOVE_LIMIT,
+            window: MOVE_WINDOW,
+            auto_release: true,
+        }
+    }
+}
+
 /// One `(VNI, MAC)`'s current mobility state.
 #[derive(Default)]
 pub struct MacMobility {
+    params: Params,
     entries: HashMap<Key, MacState>,
     /// Move timestamps of removed entries, kept for `MOVE_WINDOW`.
     history: HashMap<Key, VecDeque<Instant>>,
 }
 
 impl MacMobility {
+    /// Replaces the thresholds (a config change); frozen entries stay frozen.
+    pub fn set_params(&mut self, params: Params) {
+        self.params = params;
+    }
+
+    /// Operator `clear mac-mobility [mac <m>]`: lifts the freeze and forgets the
+    /// move history of one MAC (any VNI) or of all. Returns the keys that were
+    /// frozen; the caller re-evaluates those MACs.
+    pub fn clear(&mut self, mac: Option<[u8; 6]>) -> Vec<Key> {
+        let mut lifted = Vec::new();
+        for (key, state) in &mut self.entries {
+            if mac.is_none_or(|m| m == key.2) {
+                if state.frozen {
+                    lifted.push(*key);
+                }
+                state.frozen = false;
+                state.moves.clear();
+            }
+        }
+        self.history.retain(|k, _| mac.is_some_and(|m| m != k.2));
+        lifted
+    }
+
     /// A candidate advertisement for `(vni, mac)` from `owner` (its VTEP —
     /// used consistently as "which PE" throughout `fdb/`'s own ESI/DF-election
     /// code), carrying `seq`/`sticky` decoded from its extended communities
@@ -97,7 +140,7 @@ impl MacMobility {
         let Some(state) = self.entries.get_mut(&key) else {
             // Moves made before a withdraw still count: this arrival is one.
             let mut moves = self.history.remove(&key).unwrap_or_default();
-            moves.retain(|t| now.saturating_duration_since(*t) < MOVE_WINDOW);
+            moves.retain(|t| now.saturating_duration_since(*t) < self.params.window);
             let mut st = MacState {
                 seq,
                 sticky,
@@ -108,7 +151,7 @@ impl MacMobility {
             };
             if !st.moves.is_empty() {
                 st.moves.push_back(now);
-                if st.moves.len() > MOVE_LIMIT {
+                if st.moves.len() > self.params.limit {
                     Self::freeze(&mut st.moves, &mut st.frozen, vni, tag, mac, now, false);
                 }
             }
@@ -163,13 +206,13 @@ impl MacMobility {
 
         state
             .moves
-            .retain(|t| now.saturating_duration_since(*t) < MOVE_WINDOW);
+            .retain(|t| now.saturating_duration_since(*t) < self.params.window);
         state.moves.push_back(now);
         state.seq = seq;
         state.sticky = sticky;
         state.owner = owner;
         state.esi = esi;
-        if state.moves.len() > MOVE_LIMIT {
+        if state.moves.len() > self.params.limit {
             Self::freeze(
                 &mut state.moves,
                 &mut state.frozen,
@@ -267,9 +310,10 @@ impl MacMobility {
     }
 
     fn forget(&mut self, key: Key, now: Instant) {
+        let window = self.params.window;
         if let Some(mut s) = self.entries.remove(&key) {
             s.moves
-                .retain(|t| now.saturating_duration_since(*t) < MOVE_WINDOW);
+                .retain(|t| now.saturating_duration_since(*t) < window);
             if !s.moves.is_empty() {
                 self.history.insert(key, s.moves);
             }
@@ -293,16 +337,22 @@ impl MacMobility {
         for k in &dead {
             self.forget(*k, now);
         }
+        let Params {
+            window,
+            auto_release,
+            ..
+        } = self.params;
         for state in self.entries.values_mut() {
             state
                 .moves
-                .retain(|t| now.saturating_duration_since(*t) < MOVE_WINDOW);
-            if state.frozen && state.moves.is_empty() {
+                .retain(|t| now.saturating_duration_since(*t) < window);
+            // Off: only `clear mac-mobility` lifts a freeze (RFC 7432 §15.2).
+            if auto_release && state.frozen && state.moves.is_empty() {
                 state.frozen = false;
             }
         }
         self.history.retain(|_, h| {
-            h.retain(|t| now.saturating_duration_since(*t) < MOVE_WINDOW);
+            h.retain(|t| now.saturating_duration_since(*t) < window);
             !h.is_empty()
         });
         dead
@@ -577,5 +627,32 @@ mod tests {
         assert!(m.entries[&(100, 0, M)].frozen);
         m.tick(t0 + MOVE_WINDOW + Duration::from_secs(1), |_| true);
         assert!(!m.entries[&(100, 0, M)].frozen);
+    }
+
+    #[test]
+    fn params_set_the_limit_and_clear_lifts_a_freeze() {
+        let (a, b) = (ip("10.0.0.1"), ip("10.0.0.2"));
+        let mac = [2, 0, 0, 0, 0, 1];
+        let t0 = Instant::now();
+        let mut m = MacMobility::default();
+        m.set_params(Params {
+            limit: 2,
+            window: Duration::from_secs(60),
+            auto_release: false,
+        });
+        m.candidate(1, 0, mac, a, Z, 0, false, t0);
+        // Three real moves (seq rising, owner alternating) exceed a limit of 2.
+        for (i, (owner, seq)) in [(b, 1), (a, 2), (b, 3)].into_iter().enumerate() {
+            let at = t0 + Duration::from_secs(i as u64 + 1);
+            m.candidate(1, 0, mac, owner, Z, seq, false, at);
+        }
+        assert!(m.entries[&(1, 0, mac)].frozen);
+        // Auto-release off: a quiet window does not lift it.
+        m.tick(t0 + Duration::from_secs(600), |_| true);
+        assert!(m.entries[&(1, 0, mac)].frozen);
+        // The operator command lifts it, for that MAC only.
+        assert_eq!(m.clear(Some([9; 6])), vec![]);
+        assert_eq!(m.clear(Some(mac)), vec![(1, 0, mac)]);
+        assert!(!m.entries[&(1, 0, mac)].frozen);
     }
 }

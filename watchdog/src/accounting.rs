@@ -13,7 +13,8 @@ pub const QUEUE: usize = 256;
 /// Acct-Status-Type values (RFC 2866 §5.1).
 const START: u32 = 1;
 const STOP: u32 = 2;
-const INTERIM: u32 = 3;
+/// Acct-Terminate-Cause 1: User-Request.
+const USER_REQUEST: u32 = 1;
 /// Acct-Terminate-Cause 5: Session-Timeout (the certificate lapsed or was revoked).
 const SESSION_TIMEOUT: u32 = 5;
 
@@ -56,11 +57,54 @@ pub fn offer(tx: &Sender, record: Record) {
     }
 }
 
-/// The Accounting-Request attributes of `record`.
+/// NAS-Identifier: the hostname, `nos` when unreadable or empty (#1842).
+pub fn nas_identifier() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .ok()
+        .map(|h| h.trim().to_string())
+        .filter(|h| !h.is_empty() && h.len() <= 253)
+        .unwrap_or_else(|| "nos".into())
+}
+
+/// The Accounting-Requests of `record`, in send order. A commit is a Start
+/// then a Stop (a valid RFC 2866 sequence, #1842), every other record one packet.
+pub fn attrs_seq(record: &Record) -> Vec<Vec<(u8, Vec<u8>)>> {
+    match record {
+        Record::Commit { actor, transaction } => {
+            let id = format!("commit:{transaction}");
+            let one = |status: u32, extra: Vec<(u8, Vec<u8>)>| {
+                let mut a = vec![
+                    (attr::NAS_IDENTIFIER, nas_identifier().into_bytes()),
+                    (attr::ACCT_STATUS_TYPE, status.to_be_bytes().to_vec()),
+                    (attr::USER_NAME, actor.as_bytes().to_vec()),
+                    (attr::ACCT_SESSION_ID, id.as_bytes().to_vec()),
+                ];
+                a.extend(extra);
+                a
+            };
+            vec![
+                one(START, vec![]),
+                one(
+                    STOP,
+                    vec![
+                        (attr::ACCT_SESSION_TIME, 0u32.to_be_bytes().to_vec()),
+                        (
+                            attr::ACCT_TERMINATE_CAUSE,
+                            USER_REQUEST.to_be_bytes().to_vec(),
+                        ),
+                    ],
+                ),
+            ]
+        }
+        r => vec![attrs(r)],
+    }
+}
+
+/// The Accounting-Request attributes of one non-commit `record`.
 pub fn attrs(record: &Record) -> Vec<(u8, Vec<u8>)> {
     let text = |ty, s: &str| (ty, s.as_bytes().to_vec());
     let num = |ty, n: u32| (ty, n.to_be_bytes().to_vec());
-    let mut out = vec![text(attr::NAS_IDENTIFIER, "nos")];
+    let mut out = vec![(attr::NAS_IDENTIFIER, nas_identifier().into_bytes())];
     match record {
         Record::Start { user, session } => out.extend([
             num(attr::ACCT_STATUS_TYPE, START),
@@ -78,12 +122,7 @@ pub fn attrs(record: &Record) -> Vec<(u8, Vec<u8>)> {
             num(attr::ACCT_SESSION_TIME, *secs),
             num(attr::ACCT_TERMINATE_CAUSE, SESSION_TIMEOUT),
         ]),
-        Record::Commit { actor, transaction } => out.extend([
-            num(attr::ACCT_STATUS_TYPE, INTERIM),
-            text(attr::USER_NAME, actor),
-            text(attr::ACCT_SESSION_ID, &format!("commit:{transaction}")),
-        ]),
-        Record::Command { .. } => {}
+        Record::Commit { .. } | Record::Command { .. } => {}
     }
     out
 }
@@ -140,15 +179,19 @@ mod tests {
         });
         assert_eq!(get(&stop, attr::ACCT_STATUS_TYPE), Some(&[0, 0, 0, 2][..]));
         assert_eq!(get(&stop, attr::ACCT_SESSION_TIME), Some(&[0, 0, 0, 7][..]));
-        let commit = attrs(&Record::Commit {
+        // A commit is a Start then a Stop under one session id (#1842).
+        let commit = attrs_seq(&Record::Commit {
             actor: "a".into(),
             transaction: "t".into(),
         });
+        assert_eq!(commit.len(), 2);
+        let status = |i: usize| get(&commit[i], attr::ACCT_STATUS_TYPE).map(<[u8]>::to_vec);
+        assert_eq!(status(0), Some(vec![0, 0, 0, 1]));
+        assert_eq!(status(1), Some(vec![0, 0, 0, 2]));
         assert_eq!(
-            get(&commit, attr::ACCT_STATUS_TYPE),
-            Some(&[0, 0, 0, 3][..])
+            get(&commit[1], attr::ACCT_SESSION_ID),
+            Some(&b"commit:t"[..])
         );
-        assert_eq!(get(&commit, attr::ACCT_SESSION_ID), Some(&b"commit:t"[..]));
     }
 
     #[test]

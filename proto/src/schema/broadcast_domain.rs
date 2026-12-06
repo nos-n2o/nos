@@ -712,6 +712,7 @@ mod tests {
             cluster_id: None,
             maximum_paths: None,
             confederation: crate::schema::BgpConfederation::default(),
+            mac_mobility: crate::schema::BgpMacMobility::default(),
             rpki_caches: Vec::new(),
             bmp_stations: Vec::new(),
             aggregates: Vec::new(),

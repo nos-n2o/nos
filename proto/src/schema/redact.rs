@@ -304,6 +304,7 @@ mod tests {
             secret_ref: "radius".into(),
             timeout_secs: None,
             retries: None,
+            require_message_authenticator: None,
         }];
         c.bfd_profiles = vec![BfdProfile {
             auth: Some(BfdAuth {

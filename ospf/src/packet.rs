@@ -122,6 +122,10 @@ impl CryptoAlgorithm {
     /// Length/sequence number already filled in and checksum left at
     /// zero, plus body) — never the trailing digest itself.
     fn digest(self, data: &[u8], key: &[u8]) -> Vec<u8> {
+        // ponytail: RFC 5709 §3.3 (1) wants Ko = H(K) for a key longer than the
+        // digest L; we use plain HMAC, as FRR does (`ospf-auth-frr` reaches Full
+        // with a 48-octet HMAC-SHA-256 key). Ceiling: a peer that follows the RFC
+        // to the letter fails on a key longer than L (#1807, documented).
         // HMAC's key-length handling (short keys zero-padded, long keys
         // hashed down first) means it's defined for every key length — the
         // `new_from_slice` calls below never actually fail.
@@ -708,9 +712,10 @@ fn encode_packet(
             ..
         } => {
             buf.extend_from_slice(&AUTH_TYPE_CRYPTO_EXT.to_be_bytes());
-            buf.extend_from_slice(&u32::from(*key_id).to_be_bytes()); // 32-bit Key ID
-            buf.extend_from_slice(&[0u8; 3]); // reserved
+            // RFC 7474 §3 Figure 1 (#1792): 24 zero bits, Auth Data Len, then the Key ID.
+            buf.extend_from_slice(&[0u8; 3]);
             buf.push(u8::try_from(algorithm.digest_len()).unwrap_or(0));
+            buf.extend_from_slice(&u32::from(*key_id).to_be_bytes());
         }
         OutgoingAuth::Crypto {
             key_id, algorithm, ..
@@ -860,8 +865,8 @@ fn verify_auth<'a>(data: &'a [u8], auth: &AuthPolicy<'_>) -> Result<&'a [u8], Pa
             if data.len() < length + 8 {
                 return Err(PacketError::TruncatedBody);
             }
-            let key_id = u32::from_be_bytes([data[16], data[17], data[18], data[19]]);
-            let auth_data_len = usize::from(data[23]);
+            let key_id = u32::from_be_bytes([data[20], data[21], data[22], data[23]]);
+            let auth_data_len = usize::from(data[19]);
             let Some((_, algorithm, key)) = keys.iter().find(|(id, _, _)| u32::from(*id) == key_id)
             else {
                 return Err(PacketError::AuthFailed);
@@ -1909,6 +1914,31 @@ mod tests {
         }
     }
 
+    /// RFC 7474 §3 Figure 1, written out by hand (#1792): bytes 16-18 zero,
+    /// byte 19 the Auth Data Len, bytes 20-23 the Key ID.
+    #[test]
+    fn hmac_with_a_key_longer_than_the_digest_is_plain_hmac() {
+        // Value computed outside NOS: python hmac.new(b"k" * 40, b"message", sha256).
+        let d = CryptoAlgorithm::HmacSha256.digest(b"message", &[b'k'; 40]);
+        let want = "cf2f1b4725fa5e892f213413c776f8ff126633653c01863fe0084b32f1ab9a05";
+        let want: Vec<u8> = (0..want.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&want[i..i + 2], 16).unwrap())
+            .collect();
+        assert_eq!(d, want);
+    }
+
+    #[test]
+    fn rfc7474_header_layout_matches_figure_1() {
+        let (wire, _) = crypto_wire(true, &[0u8; 8]);
+        assert_eq!(&wire[16..19], &[0, 0, 0]);
+        assert_eq!(
+            usize::from(wire[19]),
+            CryptoAlgorithm::HmacSha256.digest_len()
+        );
+        assert_eq!(&wire[20..24], &[0, 0, 0, 1]);
+    }
+
     #[test]
     fn crypto_digest_length_and_truncation_both_arms() {
         for extended in [false, true] {
@@ -1918,7 +1948,9 @@ mod tests {
                 extended: extended.then_some(EXT_SRC),
             };
             assert!(verify_auth(&wire, &policy).is_ok());
-            let len_at = if extended { 23 } else { 19 };
+            // Auth Data Len is byte 19 in both layouts (RFC 7474 §3 Figure 1: 24 zero
+            // bits, Auth Data Len, then the Key ID in bytes 20-23).
+            let len_at = 19;
             let digest_len = wire[len_at];
             for bad in [digest_len - 1, digest_len + 1] {
                 let mut w = wire.clone();

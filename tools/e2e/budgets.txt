@@ -35,7 +35,7 @@ vpn 150
 vpn-export 70
 vpn-export-chunked 70
 evpn-fdb 120
-evpn-esi 130
+evpn-esi 190
 evpn-esi-srl 240
 evpn-esi-auto 100
 evpn-dataplane 140
@@ -45,6 +45,7 @@ evpn-l3-chunked 280
 bfd 110
 bgp-bfd 110
 bfd-auth 170
+bfd-sbfd 130
 ospf-flood 110
 ospf-p2mp 110
 asbr 140

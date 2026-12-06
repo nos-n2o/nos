@@ -11,6 +11,8 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 
 ### Added
 
+- **EVPN**: `mac-mobility move-limit`, `move-window` and `auto-release` per BGP instance, and `clear bgp <instance> mac-mobility` (REST `POST /v1/bgp/{instance}/clear-mac-mobility`) to release a frozen duplicate MAC.
+
 - **BGP-4**: sessions with MD5 and TCP-AO authentication, GTSM, route reflection, route-server mode, four-octet ASNs, route flap damping, graceful restart, flowspec (including VPN flowspec) enforced through ACLs, RPKI, BMP, L3VPN and MPLS/segment routing. See [BGP](docs/protocols/bgp.md).
 - **OSPFv2 and OSPFv3**: adjacencies on point-to-point and broadcast links, areas, ABR and ASBR, SPF with loop-free alternates, authentication (RFC 2328 appendix D, RFC 5709, RFC 7166), graceful restart. See [OSPF](docs/protocols/ospf.md) and [OSPFv3](docs/protocols/ospfv3.md).
 - **Routing policy**: the RPL language for BGP import and export policy, prefix lists, community and AS-path lists. See [Routing policy](docs/protocols/routing-policy.md).
@@ -34,6 +36,24 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 
 ### Changed
 
+- **OSPFv3**: the Intra-Area-Prefix TLV of the extended LSAs carries a 24-bit metric (RFC 8362), LA prefixes advertise metric 0, the Network-LSA Options are the OR of the Link-LSA Options of the DR and its Full neighbors, and at the 32-bit wrap of the authentication sequence number the persisted boot count is bumped and the low half restarts at 0.
+
+- **BFD**: lowering the transmit interval of a session that is Up applies at once (no flap); a multihop or micro-BFD session no longer advertises Echo; an S-BFD initiator answers a Poll from the reflector with a Final; micro-BFD receives padded PDUs up to 2048 octets.
+
+- **OSPFv3**: SPF takes no transit through a router with the R or V6 bit clear (RFC 5340 4.8.1), an AS-external route follows its global forwarding address when an internal route to it exists, a broadcast domain with only a link-local address runs an IPv6 instance, and a virtual link sends DBD Interface MTU 0.
+
+- **OSPFv2**: the RFC 7474 (AuType 3) authentication header now has Auth Data Len before the Key ID (RFC 7474 Figure 1). This breaks authentication with a NOS router on an older build. Also: Prefix-SID and Adj-SID sub-TLVs use the RFC 8665 octet positions (MT-ID, then Algorithm or Weight), Type-3 LSAs at LSInfinity or equal to our active area range are not routes, and an NSSA ABR ignores another router's Type-7 default with the P-bit clear.
+
+- **OSPF/OSPFv3**: `hello-interval` 0 is refused, and the dead interval must exceed the hello interval counting the defaults (10 and 40): `hello-interval 50` or `dead-interval 5` alone no longer commit. A Hello with our own Router ID is dropped and logged, and a packet of another area is dropped on every packet type. The sender of a newer LSA instance no longer gets the older one retransmitted (RFC 2328 13 (5)(c)).
+
+- **RESTCONF**: PATCH with `application/yang-data+json` merges lists by key and leaf-lists by union instead of replacing them (RFC 8040); `application/merge-patch+json` keeps RFC 7396. The YANG library also lists `ietf-yang-library`, `ietf-restconf` and `ietf-datastores`.
+
+- **LACP**: under `max-links`, the system with the lower System ID decides which links stay active (802.1AX 6.4.14); when the partner is lower, its port order wins.
+
+- **RA**: the default RDNSS/DNSSL lifetime is three times `max-interval` (RFC 8106) and the validator has no upper bound; a Router Lifetime of 0 sends preference 00 (RFC 4191).
+
+- **AAA**: RADIUS Access-Requests carry Service-Type Login and NAS-Port-Type Virtual, NAS-Identifier is the hostname, and a config commit sends an accounting Start then Stop (was a lone Interim-Update). The TACACS+ client ignores a reply with a wrong version or the unencrypted flag.
+
 - Nothing yet: there is no earlier release to change from.
 
 ### Fixed
@@ -49,6 +69,8 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - **EVPN**: when the Type-4 routes of a segment differ in DF algorithm or AC-DF capability, every PE runs the default election (modulo, no AC-DF), RFC 8584 section 2.2.1; before, the two choices were made apart.
 
 ### Security
+
+- **RADIUS (BlastRADIUS, CVE-2024-3596)**: the client now requires a Message-Authenticator in every Access reply and sends it first in every request. A server that sends none is ignored: set `aaa radius-server <name> require-message-authenticator false` for it.
 
 - The container security text (#1872) now says what is tested: with `docker run`, `/proc/sys` can stay read-only except `net`. `docker-compose.yml` still uses `systempaths=unconfined`. See the [security warning](docs/protocols/system.md#security-warning).
 - REST login sessions are now limited like IPC certificates (1024 per user, 100,000 in total): one user can no longer grow the watchdog's memory by renewing in a loop. The 1025th session is refused with HTTP 503 `certificate limit reached`.
