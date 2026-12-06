@@ -188,7 +188,22 @@ pub enum ActionKind {
         burst: u32,
         unit: RateUnit,
     },
+    /// Storm control (#1778): within `rate`/`burst` the packet leaves the
+    /// police (`continue`: the next action is skipped, the next filter runs
+    /// when this filter ends in no verdict); over it the action goes on
+    /// (`pipe`) to the next action, a `Gact(Shot)` with its own cookie that
+    /// counts the drops. Same limits as `Police`.
+    PoliceStorm {
+        rate: u64,
+        burst: u32,
+        unit: RateUnit,
+    },
     Pedit(Pedit),
+    /// `act_mirred` egress mirror (`TCA_EGRESS_MIRROR`, verdict `pipe`, #1777):
+    /// a copy goes to `ifindex` (non-zero), the packet carries on.
+    Mirror {
+        ifindex: u32,
+    },
     /// `act_mirred` egress redirect to `ifindex` (non-zero), verdict
     /// `TC_ACT_STOLEN`.
     Mirred {
@@ -292,9 +307,12 @@ fn check(f: &Filter) -> io::Result<()> {
         }
         match a.kind {
             ActionKind::Gact(v) | ActionKind::Skbedit { verdict: v, .. } => check_verdict(v)?,
-            ActionKind::Mirred { ifindex: 0 } => return Err(invalid("mirred ifindex 0")),
-            ActionKind::Sample { .. } | ActionKind::Mirred { .. } => {}
-            ActionKind::Police { rate, burst, .. } => {
+            ActionKind::Mirred { ifindex: 0 } | ActionKind::Mirror { ifindex: 0 } => {
+                return Err(invalid("mirred ifindex 0"))
+            }
+            ActionKind::Sample { .. } | ActionKind::Mirred { .. } | ActionKind::Mirror { .. } => {}
+            ActionKind::Police { rate, burst, .. }
+            | ActionKind::PoliceStorm { rate, burst, .. } => {
                 if rate == 0 || burst == 0 {
                     return Err(invalid("police rate and burst must be above 0"));
                 }
@@ -406,12 +424,13 @@ fn rate_table(rate: u64) -> Vec<u8> {
         .collect()
 }
 
-fn police(p: &mut Vec<u8>, rate: u64, burst: u32, unit: RateUnit) {
+/// `exceed` is `tc_police.action`, `conform` is `TCA_POLICE_RESULT`.
+fn police(p: &mut Vec<u8>, rate: u64, burst: u32, unit: RateUnit, exceed: i32, conform: i32) {
     match unit {
         RateUnit::Bytes => {
             let small = u32::try_from(rate).ok();
             let tbf = tc_police(
-                TC_ACT_SHOT,
+                exceed,
                 small.unwrap_or(u32::MAX),
                 POLICE_CELL_LOG,
                 burst_ticks(u64::from(burst), rate),
@@ -425,14 +444,12 @@ fn police(p: &mut Vec<u8>, rate: u64, burst: u32, unit: RateUnit) {
         RateUnit::Packets => {
             // The kernel meters both modes against the one TBF burst.
             let ticks = burst_ticks(u64::from(burst), rate);
-            nla(p, TCA_POLICE_TBF, &tc_police(TC_ACT_SHOT, 0, 0, ticks));
+            nla(p, TCA_POLICE_TBF, &tc_police(exceed, 0, 0, ticks));
             nla(p, TCA_POLICE_PKTRATE64, &rate.to_ne_bytes());
             nla(p, TCA_POLICE_PKTBURST64, &u64::from(ticks).to_ne_bytes());
         }
     }
-    #[allow(clippy::cast_sign_loss, reason = "TC_ACT_PIPE is 3")]
-    let pipe = TC_ACT_PIPE as u32;
-    nla(p, TCA_POLICE_RESULT, &pipe.to_ne_bytes());
+    nla(p, TCA_POLICE_RESULT, &conform.to_ne_bytes());
 }
 
 /// One `set` key on the first 32-bit word of the IP header: `(old & mask) ^
@@ -487,9 +504,9 @@ fn action(tab: &mut Vec<u8>, index: u16, a: &Action) {
             ActionKind::Gact(_) => "gact",
             ActionKind::Skbedit { .. } => "skbedit",
             ActionKind::Sample { .. } => "sample",
-            ActionKind::Police { .. } => "police",
+            ActionKind::Police { .. } | ActionKind::PoliceStorm { .. } => "police",
             ActionKind::Pedit(_) => "pedit",
-            ActionKind::Mirred { .. } => "mirred",
+            ActionKind::Mirred { .. } | ActionKind::Mirror { .. } => "mirred",
         };
         nla(act, TCA_ACT_KIND, &cstr(name));
         nested(act, TCA_ACT_OPTIONS, |p| match a.kind {
@@ -509,7 +526,18 @@ fn action(tab: &mut Vec<u8>, index: u16, a: &Action) {
                 nla(p, TCA_SAMPLE_TRUNC_SIZE, &trunc.to_ne_bytes());
                 nla(p, TCA_SAMPLE_PSAMPLE_GROUP, &group.to_ne_bytes());
             }
-            ActionKind::Police { rate, burst, unit } => police(p, rate, burst, unit),
+            ActionKind::Police { rate, burst, unit } => {
+                police(p, rate, burst, unit, TC_ACT_SHOT, TC_ACT_PIPE);
+            }
+            ActionKind::PoliceStorm { rate, burst, unit } => {
+                police(p, rate, burst, unit, TC_ACT_PIPE, TC_ACT_UNSPEC);
+            }
+            ActionKind::Mirror { ifindex } => {
+                let mut v = tc_gen(TC_ACT_PIPE);
+                v.extend_from_slice(&TCA_EGRESS_MIRROR.to_ne_bytes());
+                v.extend_from_slice(&ifindex.to_ne_bytes());
+                nla(p, TCA_MIRRED_PARMS, &v);
+            }
             ActionKind::Pedit(Pedit::Dscp { value, family }) => pedit(p, value, family),
             ActionKind::Mirred { ifindex } => {
                 // struct tc_mirred: tc_gen, eaction, ifindex.
