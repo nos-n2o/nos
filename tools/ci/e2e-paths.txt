@@ -10,6 +10,7 @@ proto/ base drivers rpl ospf-core multi-bgp pki-suite
 udld/ drivers
 ztp/ drivers
 dns/ drivers
+dhcp/ base drivers
 tools/ztp-stub/ drivers
 proto-derive/ base drivers rpl ospf-core multi-bgp pki-suite
 config/ base drivers rpl ospf-core multi-bgp pki-suite

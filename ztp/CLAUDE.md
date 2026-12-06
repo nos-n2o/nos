@@ -4,7 +4,7 @@ One fixed process (`ServiceRef::Ztp`, `Role::Ztpd`, uid 10017, file caps `cap_ne
 
 ## Modules
 
-- `dhcp.rs`: pure DHCPv4 codec (RFC 2131/2132), `Client` (DISCOVER, first usable OFFER, REQUEST, ACK), and `check` (the offer rules, `Refusal`). Private options: `OPT_SPKI_SHA256` 224, `OPT_FILE_SHA256` 225, 32 raw bytes each. Option 67 is the URL.
+- `dhcp.rs`: ZTP's DHCPv4 reply fields on `nos-dhcp` (header, options), `Client` (DISCOVER, first usable OFFER, REQUEST, ACK), and `check` (the offer rules, `Refusal`). Private options: `OPT_SPKI_SHA256` 224, `OPT_FILE_SHA256` 225, 32 raw bytes each. Option 67 is the URL.
 - DNS: `nos-dns` `Resolver` (A, servers from option 6), no own resolver.
 - `http.rs`: `Url::parse`, and an HTTP/1.0 GET over any stream (no chunking, no redirect, 2 MiB body).
 - `fetch.rs`: the SPKI-pinned rustls verifier, hash check, `parse_config`.

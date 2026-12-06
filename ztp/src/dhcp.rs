@@ -5,67 +5,16 @@
 
 use std::net::Ipv4Addr;
 
-/// Server port.
-pub const SERVER_PORT: u16 = 67;
-/// Client port.
-pub const CLIENT_PORT: u16 = 68;
+use nos_dhcp::{
+    Builder, OPT_BOOTFILE, OPT_DNS, OPT_LEASE_TIME, OPT_MSG_TYPE, OPT_PARAM_LIST, OPT_REQUESTED_IP,
+    OPT_ROUTER, OPT_SERVER_ID, OPT_SUBNET_MASK,
+};
+pub use nos_dhcp::{MsgType, CLIENT_PORT, MAX_PACKET, SERVER_PORT};
+
 /// Private option (RFC 3942 range): SHA-256 of the server's SPKI, 32 raw bytes.
 pub const OPT_SPKI_SHA256: u8 = 224;
 /// Private option (RFC 3942 range): SHA-256 of the config file, 32 raw bytes.
 pub const OPT_FILE_SHA256: u8 = 225;
-
-const OPT_SUBNET_MASK: u8 = 1;
-const OPT_ROUTER: u8 = 3;
-const OPT_DNS: u8 = 6;
-const OPT_REQUESTED_IP: u8 = 50;
-const OPT_LEASE_TIME: u8 = 51;
-const OPT_MSG_TYPE: u8 = 53;
-const OPT_SERVER_ID: u8 = 54;
-const OPT_PARAM_LIST: u8 = 55;
-const OPT_BOOTFILE: u8 = 67;
-const OPT_END: u8 = 255;
-const OPT_PAD: u8 = 0;
-const COOKIE: [u8; 4] = [99, 130, 83, 99];
-const HEADER_LEN: usize = 236;
-/// Largest packet read (a DHCP message is at most 576 bytes by default; 1500 is MTU).
-pub const MAX_PACKET: usize = 1500;
-
-/// DHCP message types (option 53) this client uses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MsgType {
-    /// DHCPDISCOVER.
-    Discover,
-    /// DHCPOFFER.
-    Offer,
-    /// DHCPREQUEST.
-    Request,
-    /// DHCPACK.
-    Ack,
-    /// DHCPNAK.
-    Nak,
-}
-
-impl MsgType {
-    fn code(self) -> u8 {
-        match self {
-            MsgType::Discover => 1,
-            MsgType::Offer => 2,
-            MsgType::Request => 3,
-            MsgType::Ack => 5,
-            MsgType::Nak => 6,
-        }
-    }
-    fn from_code(c: u8) -> Option<Self> {
-        Some(match c {
-            1 => MsgType::Discover,
-            2 => MsgType::Offer,
-            3 => MsgType::Request,
-            5 => MsgType::Ack,
-            6 => MsgType::Nak,
-            _ => return None,
-        })
-    }
-}
 
 /// What a server sent, reduced to the fields ZTP uses.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,30 +75,18 @@ fn addrs(v: &[u8]) -> Vec<Ipv4Addr> {
 /// Decodes a server-to-client packet. `None` for anything that is not a
 /// well-formed BOOTREPLY with the DHCP cookie.
 pub fn parse(pkt: &[u8]) -> Option<Reply> {
-    if pkt.len() < HEADER_LEN + 4 || pkt[0] != 2 || pkt[1] != 1 || pkt[2] != 6 {
+    if pkt.len() < 236 + 4 || pkt[0] != 2 || pkt[1] != 1 || pkt[2] != 6 {
         return None;
     }
-    if pkt[HEADER_LEN..HEADER_LEN + 4] != COOKIE {
-        return None;
-    }
+    let opts = nos_dhcp::options(pkt)?;
     let mut r = Reply {
         xid: u32::from_be_bytes(pkt[4..8].try_into().ok()?),
         yiaddr: Ipv4Addr::new(pkt[16], pkt[17], pkt[18], pkt[19]),
         ..Reply::default()
     };
     r.chaddr.copy_from_slice(&pkt[28..34]);
-    let mut i = HEADER_LEN + 4;
-    while i < pkt.len() {
-        let code = pkt[i];
-        if code == OPT_END {
-            break;
-        }
-        if code == OPT_PAD {
-            i += 1;
-            continue;
-        }
-        let len = usize::from(*pkt.get(i + 1)?);
-        let val = pkt.get(i + 2..i + 2 + len)?;
+    for (code, val) in opts {
+        let len = val.len();
         match code {
             OPT_MSG_TYPE if len == 1 => r.kind = MsgType::from_code(val[0]),
             OPT_SERVER_ID if len == 4 => r.server_id = addrs(val).first().copied(),
@@ -164,7 +101,6 @@ pub fn parse(pkt: &[u8]) -> Option<Reply> {
             OPT_FILE_SHA256 => r.file_sha256 = Some(val.to_vec()),
             _ => {}
         }
-        i += 2 + len;
     }
     Some(r)
 }
@@ -177,34 +113,27 @@ fn encode(
     mac: [u8; 6],
     requested: Option<(Ipv4Addr, Ipv4Addr)>,
 ) -> Vec<u8> {
-    let mut p = vec![0u8; HEADER_LEN];
-    p[0] = 1; // BOOTREQUEST
-    p[1] = 1; // Ethernet
-    p[2] = 6;
-    p[4..8].copy_from_slice(&xid.to_be_bytes());
-    p[10] = 0x80; // broadcast flag
-    p[28..34].copy_from_slice(&mac);
-    p.extend_from_slice(&COOKIE);
-    p.extend_from_slice(&[OPT_MSG_TYPE, 1, kind.code()]);
+    let mut b = Builder::new(1, xid, mac)
+        .broadcast()
+        .option(OPT_MSG_TYPE, &[kind.code()]);
     if let Some((ip, server)) = requested {
-        p.extend_from_slice(&[OPT_REQUESTED_IP, 4]);
-        p.extend_from_slice(&ip.octets());
-        p.extend_from_slice(&[OPT_SERVER_ID, 4]);
-        p.extend_from_slice(&server.octets());
+        b = b
+            .option(OPT_REQUESTED_IP, &ip.octets())
+            .option(OPT_SERVER_ID, &server.octets());
     }
-    p.extend_from_slice(&[
+    b.option(
         OPT_PARAM_LIST,
-        7,
-        OPT_SUBNET_MASK,
-        OPT_ROUTER,
-        OPT_DNS,
-        OPT_LEASE_TIME,
-        OPT_BOOTFILE,
-        OPT_SPKI_SHA256,
-        OPT_FILE_SHA256,
-    ]);
-    p.push(OPT_END);
-    p
+        &[
+            OPT_SUBNET_MASK,
+            OPT_ROUTER,
+            OPT_DNS,
+            OPT_LEASE_TIME,
+            OPT_BOOTFILE,
+            OPT_SPKI_SHA256,
+            OPT_FILE_SHA256,
+        ],
+    )
+    .finish()
 }
 
 /// What `Client::on_packet` wants done.
@@ -295,81 +224,49 @@ impl Client {
 
 /// A server reply as the lab stub (and the tests) build it.
 pub fn encode_reply(kind: MsgType, xid: u32, mac: [u8; 6], r: &Reply) -> Vec<u8> {
-    let mut p = vec![0u8; HEADER_LEN];
-    p[0] = 2;
-    p[1] = 1;
-    p[2] = 6;
-    p[4..8].copy_from_slice(&xid.to_be_bytes());
-    p[10] = 0x80;
-    p[16..20].copy_from_slice(&r.yiaddr.octets());
-    p[28..34].copy_from_slice(&mac);
-    p.extend_from_slice(&COOKIE);
-    p.extend_from_slice(&[OPT_MSG_TYPE, 1, kind.code()]);
-    let mut opt = |code: u8, v: &[u8]| {
-        p.push(code);
-        p.push(u8::try_from(v.len()).unwrap_or(255));
-        p.extend_from_slice(&v[..v.len().min(255)]);
-    };
+    let oct = |v: &[Ipv4Addr]| v.iter().flat_map(Ipv4Addr::octets).collect::<Vec<_>>();
+    let mut b = Builder::new(2, xid, mac)
+        .broadcast()
+        .yiaddr(r.yiaddr)
+        .option(OPT_MSG_TYPE, &[kind.code()]);
     if let Some(s) = r.server_id {
-        opt(OPT_SERVER_ID, &s.octets());
+        b = b.option(OPT_SERVER_ID, &s.octets());
     }
     if let Some(m) = r.subnet_mask {
-        opt(OPT_SUBNET_MASK, &m.octets());
+        b = b.option(OPT_SUBNET_MASK, &m.octets());
     }
     if !r.routers.is_empty() {
-        opt(
-            OPT_ROUTER,
-            &r.routers
-                .iter()
-                .flat_map(Ipv4Addr::octets)
-                .collect::<Vec<_>>(),
-        );
+        b = b.option(OPT_ROUTER, &oct(&r.routers));
     }
     if !r.dns.is_empty() {
-        opt(
-            OPT_DNS,
-            &r.dns.iter().flat_map(Ipv4Addr::octets).collect::<Vec<_>>(),
-        );
+        b = b.option(OPT_DNS, &oct(&r.dns));
     }
     if let Some(l) = r.lease_secs {
-        opt(OPT_LEASE_TIME, &l.to_be_bytes());
+        b = b.option(OPT_LEASE_TIME, &l.to_be_bytes());
     }
-    if let Some(b) = &r.bootfile {
-        opt(OPT_BOOTFILE, b);
+    if let Some(v) = &r.bootfile {
+        b = b.option(OPT_BOOTFILE, v);
     }
-    if let Some(b) = &r.spki_sha256 {
-        opt(OPT_SPKI_SHA256, b);
+    if let Some(v) = &r.spki_sha256 {
+        b = b.option(OPT_SPKI_SHA256, v);
     }
-    if let Some(b) = &r.file_sha256 {
-        opt(OPT_FILE_SHA256, b);
+    if let Some(v) = &r.file_sha256 {
+        b = b.option(OPT_FILE_SHA256, v);
     }
-    p.push(OPT_END);
-    p
+    b.finish()
 }
 
 /// The client packet's `(xid, mac, type)`, for a server (the lab stub).
 pub fn parse_request(pkt: &[u8]) -> Option<(u32, [u8; 6], MsgType)> {
-    if pkt.len() < HEADER_LEN + 4 || pkt[0] != 1 || pkt[HEADER_LEN..HEADER_LEN + 4] != COOKIE {
+    if pkt.len() < 236 + 4 || pkt[0] != 1 {
         return None;
     }
     let xid = u32::from_be_bytes(pkt[4..8].try_into().ok()?);
     let mac: [u8; 6] = pkt[28..34].try_into().ok()?;
-    let mut i = HEADER_LEN + 4;
-    while i + 1 < pkt.len() {
-        match pkt[i] {
-            OPT_END => break,
-            OPT_PAD => i += 1,
-            code => {
-                let len = usize::from(pkt[i + 1]);
-                let v = pkt.get(i + 2..i + 2 + len)?;
-                if code == OPT_MSG_TYPE && len == 1 {
-                    return Some((xid, mac, MsgType::from_code(v[0])?));
-                }
-                i += 2 + len;
-            }
-        }
-    }
-    None
+    let (_, v) = nos_dhcp::options(pkt)?
+        .into_iter()
+        .find(|(c, v)| *c == OPT_MSG_TYPE && v.len() == 1)?;
+    Some((xid, mac, MsgType::from_code(v[0])?))
 }
 
 /// Why an offer is not used.
@@ -471,6 +368,7 @@ pub fn check(r: &Reply) -> Result<Plan, Refusal> {
 
 #[cfg(test)]
 mod tests {
+    use nos_dhcp::{HEADER_LEN, OPT_END, OPT_PAD};
     use super::*;
 
     const MAC: [u8; 6] = [2, 0, 0, 0, 0, 1];

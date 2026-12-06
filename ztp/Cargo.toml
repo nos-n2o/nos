@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 nos-pki            = { workspace = true }
 nos-dns            = { workspace = true }
+nos-dhcp           = { workspace = true }
 tokio              = { workspace = true, features = ["signal"] }
 tracing            = { workspace = true }
 clap               = { workspace = true }
