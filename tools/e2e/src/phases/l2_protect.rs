@@ -63,7 +63,24 @@ pub(super) async fn start_l(w: &World, n: usize) -> anyhow::Result<()> {
         let e = format!("eth{i}");
         w.ensure_veth_to("router-a", &e, L, &e).await?;
         w.set_link("router-a", &e, true).await?;
-        w.dock.exec(L, &["ip", "link", "set", &e, "up"]).await?;
+        // router-l's own IPv6 chatter would add its real MAC to the port's
+        // learned entries and shift every count by one.
+        w.dock
+            .exec(
+                L,
+                &[
+                    "ip",
+                    "link",
+                    "set",
+                    &e,
+                    "arp",
+                    "off",
+                    "multicast",
+                    "off",
+                    "up",
+                ],
+            )
+            .await?;
     }
     Ok(())
 }
@@ -257,7 +274,14 @@ pub async fn l2_protect(w: &mut World) -> anyhow::Result<()> {
                 .rest(Method::GET, "/v1/fdb/d1", None)
                 .await
                 .map_or_else(|e| e.to_string(), |r| r.1);
-            Err(e.context(format!("router-a l2 log tail:\n{tail}\nfdb d1: {fdb}")))
+            let (_, links) = w
+                .dock
+                .exec(L, &["ip", "-br", "link"])
+                .await
+                .unwrap_or_default();
+            Err(e.context(format!(
+                "router-a l2 log tail:\n{tail}\nfdb d1: {fdb}\nrouter-l links:\n{links}"
+            )))
         }
         ok => ok,
     };
@@ -327,9 +351,13 @@ async fn steps(w: &World) -> anyhow::Result<()> {
         .ok();
     tokio::time::sleep(Duration::from_secs(1)).await;
     let seen = send_and_count(w, "eth1", "eth2", 12, 250, "0200000000", BCAST, false, 6).await?;
+    // router-l's kernel may add its own MAC (an RS, an NS) to the port's
+    // entries: the limit counts it, so it takes one slot of the 8.
+    let held = dynamic_on(a, "eth1").await?;
+    let others = held.saturating_sub(seen.macs.len());
     ensure!(
-        seen.frames == 8 && seen.macs.len() == 8,
-        "drop mode must pass exactly the 8 learned sources: {seen:?}"
+        held == 8 && others <= 1 && seen.frames == 8 - others && seen.macs.len() == 8 - others,
+        "drop mode must pass exactly the sources that fit the 8 entries ({held} held, {others} foreign): {seen:?}"
     );
     // A source that already has an entry keeps forwarding while the limit holds.
     let known = send_and_count(w, "eth1", "eth2", 3, 100, "0200000000", BCAST, true, 3).await?;
