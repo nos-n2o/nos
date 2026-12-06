@@ -399,7 +399,7 @@ pub async fn run<D: Driver>(
                     if e.has_storm() {
                         e.poll_storm()
                     } else {
-                        Default::default()
+                        l2_src::StormActions::default()
                     }
                 })
                 .await

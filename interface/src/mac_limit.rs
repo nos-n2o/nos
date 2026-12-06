@@ -16,6 +16,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use nos_proto::{ErrDisableSource, MacLimitAction};
 use tokio::sync::{watch, RwLock};
 use tracing::{info, warn};
@@ -58,6 +59,67 @@ fn key(t: &MacTarget) -> Key {
     )
 }
 
+/// The three kernel-side operations one tick needs; the test fakes them.
+#[async_trait]
+pub trait Kernel: Sync {
+    /// Dynamic entries of the target's port.
+    async fn count(&self, t: &MacTarget) -> Result<usize, String>;
+    /// `learning` and `locked` of the port.
+    async fn learning(
+        &self,
+        port: &BridgePortRef,
+        learning: bool,
+        locked: bool,
+    ) -> Result<(), String>;
+    /// Holds (`true`) or releases the port err-disabled with source `mac`.
+    async fn hold(&self, port: &BridgePortRef, on: bool);
+}
+
+struct Real<'a> {
+    interfaces: &'a RwLock<Interfaces>,
+    driver: &'a dyn InterfaceDriver,
+}
+
+#[async_trait]
+impl Kernel for Real<'_> {
+    async fn count(&self, t: &MacTarget) -> Result<usize, String> {
+        self.driver
+            .port_dynamic_macs(&t.port, &t.bridge)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn learning(
+        &self,
+        port: &BridgePortRef,
+        learning: bool,
+        locked: bool,
+    ) -> Result<(), String> {
+        self.driver
+            .set_port_learning(port, learning, locked)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn hold(&self, port: &BridgePortRef, on: bool) {
+        let (iface, agg) =
+            self.interfaces
+                .write()
+                .await
+                .set_err_disabled(&port.name, on, ErrDisableSource::Mac);
+        if let Some(i) = iface
+            && let Err(e) = self.driver.apply(&i).await
+        {
+            warn!(interface = %port.name, error = %e, "failed to apply the mac err-disable");
+        }
+        if let Some(a) = agg
+            && let Err(e) = self.driver.ensure_port_aggregate(&a).await
+        {
+            warn!(port_aggregate = %port.name, error = %e, "failed to apply the mac err-disable");
+        }
+    }
+}
+
 /// Runs until `shutdown` fires.
 pub async fn run(
     interfaces: Arc<RwLock<Interfaces>>,
@@ -73,24 +135,23 @@ pub async fn run(
             _ = shutdown.changed() => break,
         }
         let targets = interfaces.read().await.mac_limit_targets();
-        pass(&interfaces, &*driver, &targets, &mut cut).await;
+        let kernel = Real {
+            interfaces: &interfaces,
+            driver: &*driver,
+        };
+        pass(&kernel, &targets, &mut cut).await;
     }
 }
 
 /// One tick over `targets`; `cut` remembers the ports held cut.
 #[allow(clippy::implicit_hasher, reason = "the run loop owns the one map")]
-pub async fn pass(
-    interfaces: &RwLock<Interfaces>,
-    driver: &dyn InterfaceDriver,
-    targets: &[MacTarget],
-    cut: &mut HashMap<Key, MacTarget>,
-) {
+pub async fn pass(kernel: &dyn Kernel, targets: &[MacTarget], cut: &mut HashMap<Key, MacTarget>) {
     // A limit that left the config: give the port back.
     let live: BTreeSet<Key> = targets.iter().map(key).collect();
     let gone: Vec<Key> = cut.keys().filter(|k| !live.contains(*k)).cloned().collect();
     for k in gone {
         if let Some(t) = cut.remove(&k) {
-            release(interfaces, driver, &t).await;
+            release(kernel, &t).await;
         }
     }
     for t in targets {
@@ -98,7 +159,7 @@ pub async fn pass(
         if t.action == MacLimitAction::Shutdown && cut.contains_key(&k) {
             continue; // held down until the limit leaves the config
         }
-        let count = match driver.port_dynamic_macs(&t.port, &t.bridge).await {
+        let count = match kernel.count(t).await {
             Ok(n) => n,
             Err(e) => {
                 warn!(interface = %t.port.name, error = %e, "could not count the learned MACs");
@@ -111,9 +172,9 @@ pub async fn pass(
                 info!(interface = %t.port.name, domain = %t.domain, limit = t.limit, learned = count, "mac limit reached");
                 cut.insert(k, t.clone());
                 if t.action == MacLimitAction::Shutdown {
-                    disable(interfaces, driver, &t.port, true).await;
-                } else if let Err(e) = driver
-                    .set_port_learning(&t.port, false, t.action == MacLimitAction::Drop)
+                    kernel.hold(&t.port, true).await;
+                } else if let Err(e) = kernel
+                    .learning(&t.port, false, t.action == MacLimitAction::Drop)
                     .await
                 {
                     warn!(interface = %t.port.name, error = %e, "could not stop learning");
@@ -122,7 +183,7 @@ pub async fn pass(
             Step::Restore => {
                 info!(interface = %t.port.name, domain = %t.domain, limit = t.limit, learned = count, "mac limit cleared");
                 cut.remove(&k);
-                if let Err(e) = driver.set_port_learning(&t.port, true, false).await {
+                if let Err(e) = kernel.learning(&t.port, true, false).await {
                     warn!(interface = %t.port.name, error = %e, "could not resume learning");
                 }
             }
@@ -130,35 +191,11 @@ pub async fn pass(
     }
 }
 
-async fn release(interfaces: &RwLock<Interfaces>, driver: &dyn InterfaceDriver, t: &MacTarget) {
+async fn release(kernel: &dyn Kernel, t: &MacTarget) {
     if t.action == MacLimitAction::Shutdown {
-        disable(interfaces, driver, &t.port, false).await;
-    } else if let Err(e) = driver.set_port_learning(&t.port, true, false).await {
+        kernel.hold(&t.port, false).await;
+    } else if let Err(e) = kernel.learning(&t.port, true, false).await {
         warn!(interface = %t.port.name, error = %e, "could not resume learning");
-    }
-}
-
-/// Holds or releases the port err-disabled with source `mac`.
-async fn disable(
-    interfaces: &RwLock<Interfaces>,
-    driver: &dyn InterfaceDriver,
-    port: &BridgePortRef,
-    on: bool,
-) {
-    let (iface, agg) =
-        interfaces
-            .write()
-            .await
-            .set_err_disabled(&port.name, on, ErrDisableSource::Mac);
-    if let Some(i) = iface
-        && let Err(e) = driver.apply(&i).await
-    {
-        warn!(interface = %port.name, error = %e, "failed to apply the mac err-disable");
-    }
-    if let Some(a) = agg
-        && let Err(e) = driver.ensure_port_aggregate(&a).await
-    {
-        warn!(port_aggregate = %port.name, error = %e, "failed to apply the mac err-disable");
     }
 }
 
@@ -174,5 +211,96 @@ mod tests {
         assert_eq!(decide(8, 8, true), Step::Hold);
         assert_eq!(decide(7, 8, true), Step::Restore);
         assert_eq!(decide(0, 8, false), Step::Hold);
+    }
+
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Fake {
+        count: Mutex<usize>,
+        calls: Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl Kernel for Fake {
+        async fn count(&self, _t: &MacTarget) -> Result<usize, String> {
+            Ok(*self.count.lock().unwrap())
+        }
+        async fn learning(&self, _p: &BridgePortRef, l: bool, k: bool) -> Result<(), String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("learning={l} locked={k}"));
+            Ok(())
+        }
+        async fn hold(&self, _p: &BridgePortRef, on: bool) {
+            self.calls.lock().unwrap().push(format!("hold={on}"));
+        }
+    }
+
+    fn target(action: MacLimitAction) -> MacTarget {
+        MacTarget {
+            port: BridgePortRef {
+                name: "eth1".into(),
+                aggregate: false,
+                tag: nos_proto::VlanTag::Untagged,
+            },
+            domain: "d1".into(),
+            bridge: "br1".into(),
+            limit: 8,
+            action,
+        }
+    }
+
+    async fn run_ticks(
+        action: MacLimitAction,
+        counts: &[usize],
+        gone_at: Option<usize>,
+    ) -> Vec<String> {
+        let k = Fake::default();
+        let mut cut = HashMap::new();
+        let t = target(action);
+        for (i, c) in counts.iter().enumerate() {
+            *k.count.lock().unwrap() = *c;
+            let targets = if gone_at == Some(i) {
+                vec![]
+            } else {
+                vec![t.clone()]
+            };
+            pass(&k, &targets, &mut cut).await;
+        }
+        let calls = k.calls.lock().unwrap().clone();
+        calls
+    }
+
+    #[tokio::test]
+    async fn log_cuts_learning_at_the_limit_and_restores_below_it() {
+        let calls = run_ticks(MacLimitAction::Log, &[3, 8, 9, 8, 7, 2], None).await;
+        assert_eq!(
+            calls,
+            ["learning=false locked=false", "learning=true locked=false"]
+        );
+    }
+
+    #[tokio::test]
+    async fn drop_also_locks_the_port() {
+        let calls = run_ticks(MacLimitAction::Drop, &[8, 8], None).await;
+        assert_eq!(calls, ["learning=false locked=true"]);
+    }
+
+    #[tokio::test]
+    async fn shutdown_holds_once_and_releases_when_the_limit_leaves_the_config() {
+        // Held at the limit; later ticks (count 0 on a down port) do not release it.
+        let calls = run_ticks(MacLimitAction::Shutdown, &[8, 0, 0, 0], Some(3)).await;
+        assert_eq!(calls, ["hold=true", "hold=false"]);
+    }
+
+    #[tokio::test]
+    async fn a_limit_removed_while_cut_gives_learning_back() {
+        let calls = run_ticks(MacLimitAction::Log, &[9, 9], Some(1)).await;
+        assert_eq!(
+            calls,
+            ["learning=false locked=false", "learning=true locked=false"]
+        );
     }
 }
