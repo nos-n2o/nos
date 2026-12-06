@@ -41,7 +41,9 @@ pub(super) fn dockerfile() -> String {
 }
 
 /// Starts router-l with veths `eth1..ethN` to router-a, all up.
-pub(super) async fn start_l(w: &World, n: usize) -> anyhow::Result<()> {
+/// `quiet` turns ARP and multicast off on every link (router-l then sends no
+/// frame of its own, so no counted entry but the test sources).
+pub(super) async fn start_l(w: &World, n: usize, quiet: bool) -> anyhow::Result<()> {
     w.ensure_network().await?;
     w.link_veths().await?;
     w.unlink_veths().await;
@@ -63,24 +65,12 @@ pub(super) async fn start_l(w: &World, n: usize) -> anyhow::Result<()> {
         let e = format!("eth{i}");
         w.ensure_veth_to("router-a", &e, L, &e).await?;
         w.set_link("router-a", &e, true).await?;
-        // router-l's own IPv6 chatter would add its real MAC to the port's
-        // learned entries and shift every count by one.
-        w.dock
-            .exec(
-                L,
-                &[
-                    "ip",
-                    "link",
-                    "set",
-                    &e,
-                    "arp",
-                    "off",
-                    "multicast",
-                    "off",
-                    "up",
-                ],
-            )
-            .await?;
+        let mut up = vec!["ip", "link", "set", &e];
+        if quiet {
+            up.extend(["arp", "off", "multicast", "off"]);
+        }
+        up.push("up");
+        w.dock.exec(L, &up).await?;
     }
     Ok(())
 }
@@ -262,7 +252,7 @@ async fn clear_fdb(a: &Router) -> anyhow::Result<()> {
 /// `l2-protect`, see the module doc.
 pub async fn l2_protect(w: &mut World) -> anyhow::Result<()> {
     let w: &World = w;
-    start_l(w, 2).await?;
+    start_l(w, 2, true).await?;
     let res = steps(w).await;
     let res = match res {
         Err(e) => {

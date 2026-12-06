@@ -205,18 +205,24 @@ async fn erspan_step(w: &World, dev: &str, what: &str) -> anyhow::Result<()> {
 
 pub async fn mirror(w: &mut World) -> anyhow::Result<()> {
     let w: &World = w;
-    start_l(w, 4).await?;
+    start_l(w, 4, false).await?;
     let res = steps(w).await;
     let res = match res {
         Err(e) => {
             let a = w.a()?;
-            let tail = a.tail("mirror\\|erspan\\|l2 filter", 30).join("\n");
+            let tail = a.tail("mirror\\|erspan\\|l2 filter\\|acl ", 40).join("\n");
             let (_, l) = w
                 .dock
                 .exec(L, &["sh", "-c", "ip -s link; ip route; ip -6 route"])
                 .await
                 .unwrap_or_default();
-            Err(e.context(format!("router-a log tail:\n{tail}\nrouter-l:\n{l}")))
+            let acl = a
+                .rest(Method::GET, "/v1/acl", None)
+                .await
+                .map_or_else(|e| e.to_string(), |r| r.1);
+            Err(e.context(format!(
+                "router-a log tail:\n{tail}\nacl: {acl}\nrouter-l:\n{l}"
+            )))
         }
         ok => ok,
     };
