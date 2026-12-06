@@ -164,9 +164,10 @@ impl Port {
                 first_seen,
             },
         );
-        // A new neighbour or a resync request restarts detection: answer at
-        // once with an echo (at most one per second), and probe soon.
-        if (is_new || p.rsy) && p.opcode == Opcode::Probe && self.last_echo != Some(now) {
+        // A new neighbour (heard in a Probe or in an Echo) or a resync request
+        // restarts detection: answer at once with an echo (at most one per
+        // second). An Echo answers a Probe, so the exchange ends after one round.
+        if (is_new || p.rsy) && self.last_echo != Some(now) {
             self.last_echo = Some(now);
             let e = self.pdu(Opcode::Echo, false);
             out.push(Action::Send(e));
@@ -274,6 +275,18 @@ mod tests {
             panic!()
         };
         assert_eq!(pdu.echo, [("B".to_string(), "eth2".to_string())]);
+    }
+
+    #[test]
+    fn an_echo_from_a_new_neighbour_is_answered_once() {
+        let mut p = Port::new("A", "eth1", "ra");
+        let mut e = probe("B", "eth2", &[("A", "eth1")], false);
+        e.opcode = Opcode::Echo;
+        // Learned from an Echo: the other end must hear us before its next
+        // 7 s probe, or it would judge the link one-way within 5 s.
+        assert_eq!(sends(&p.on_pdu(1, &e)), 1);
+        assert_eq!(p.state(), LinkState::Bidirectional);
+        assert_eq!(sends(&p.on_pdu(2, &e)), 0);
     }
 
     #[test]

@@ -25,7 +25,7 @@ impl BridgePortFlag {
     /// The `IFLA_BRPORT_*` attribute number.
     fn nla_kind(self) -> u16 {
         match self {
-            BridgePortFlag::Isolated => 62,
+            BridgePortFlag::Isolated => 33,
         }
     }
 
@@ -137,7 +137,7 @@ mod tests {
                 attr.emit(&mut buf);
                 buf[4..].to_vec()
             };
-            self.sets.lock().unwrap().push((index, 62, value));
+            self.sets.lock().unwrap().push((index, 33, value));
             if !self.sticky {
                 *self.state.lock().unwrap() = Some(attr_on(&buf));
             }
@@ -207,12 +207,16 @@ mod tests {
     }
 
     #[test]
-    fn the_attribute_is_a_one_byte_flag() {
+    fn the_attribute_is_what_the_netlink_crate_emits_for_isolated() {
         use netlink_packet_core::Emitable;
-        let nla = BridgePortFlag::Isolated.nla(true);
-        let mut buf = vec![0; nla.buffer_len()];
-        nla.emit(&mut buf);
-        assert_eq!(u16::from_ne_bytes([buf[2], buf[3]]), 62);
-        assert_eq!(buf[4], 1);
+        let ours = BridgePortFlag::Isolated.nla(true);
+        let mut a = vec![0; ours.buffer_len()];
+        ours.emit(&mut a);
+        // The library's own encoding of the same flag is the oracle for the
+        // attribute number (IFLA_BRPORT_ISOLATED is 33) and the one-byte value.
+        let theirs = InfoBridgePort::Isolated(true);
+        let mut b = vec![0; theirs.buffer_len()];
+        theirs.emit(&mut b);
+        assert_eq!(a, b);
     }
 }
