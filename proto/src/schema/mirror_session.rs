@@ -226,6 +226,36 @@ fn check_session(s: &MirrorSession, ctx: &Config) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn versions_map_to_the_kernel_and_sessions_know_their_kind() {
+        assert_eq!(ErspanVersion::Ii.kernel(), 1);
+        assert_eq!(ErspanVersion::Iii.kernel(), 2);
+        assert!(erspan("10.0.0.1", "10.0.0.2").is_erspan());
+        assert!(!span("eth1").is_erspan());
+    }
+
+    #[test]
+    fn more_destination_and_source_rules() {
+        let mut s = span("eth1");
+        s.erspan_source = Some("10.0.0.1".into());
+        assert!(!ok(s), "erspan settings without an erspan destination");
+        let mut s = span("eth1");
+        s.sources.push(MirrorSource {
+            name: "eth0".into(),
+            ..Default::default()
+        });
+        assert!(!ok(s), "a source repeated");
+        let mut s = erspan("10.0.0.1", "10.0.0.2");
+        s.erspan_source = None;
+        assert!(!ok(s), "erspan needs a source");
+        let mut c = cfg(vec![span("eth1")]);
+        c.interfaces[1].switching_profile = Some("sp".into());
+        assert!(
+            c.validate_with(&c).is_err(),
+            "a bridge port is no destination"
+        );
+    }
+
     use super::*;
     use crate::schema::{Interface, RoutingTable};
 

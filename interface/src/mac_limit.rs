@@ -324,4 +324,33 @@ mod tests {
             ]
         );
     }
+
+    #[tokio::test]
+    async fn the_real_kernel_adapter_works_against_the_noop_driver() {
+        let interfaces = RwLock::new(Interfaces::new());
+        let driver = crate::driver::NoopInterfaceDriver;
+        let k = Real {
+            interfaces: &interfaces,
+            driver: &driver,
+        };
+        let t = target(MacLimitAction::Log);
+        assert_eq!(k.count(&t).await, Ok(0));
+        assert_eq!(k.learning(&t.port, false, true).await, Ok(()));
+        // An unknown port holds nothing, and holding it again is harmless.
+        k.hold(&t.port, true).await;
+        k.hold(&t.port, false).await;
+    }
+
+    #[tokio::test]
+    async fn the_task_stops_with_its_shutdown_signal() {
+        let (tx, rx) = watch::channel(false);
+        let task = tokio::spawn(run(
+            Arc::new(RwLock::new(Interfaces::new())),
+            Arc::new(crate::driver::NoopInterfaceDriver),
+            rx,
+        ));
+        tokio::time::sleep(TICK * 2).await;
+        tx.send(true).unwrap();
+        task.await.unwrap();
+    }
 }

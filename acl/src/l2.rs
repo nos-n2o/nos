@@ -188,6 +188,25 @@ pub fn mirror_counts(rows: &[FilterStats]) -> std::collections::BTreeMap<u32, (u
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn delete_names_the_priority_and_the_storm_classes_are_named() {
+        let Request::DelFilter {
+            prio,
+            protocol,
+            handle,
+            ..
+        } = delete(3, Direction::Out, 6)
+        else {
+            panic!("a delete");
+        };
+        assert_eq!((prio, protocol, handle), (6, Protocol::All, 0));
+        assert_eq!(StormClass::Broadcast.name(), "broadcast");
+        assert_eq!(StormClass::Multicast6.name(), "multicast");
+        assert_eq!(StormClass::Multicast6.prio(), PRIO_MULTICAST6);
+        let rows = [row(7, "gact", DROP_COOKIE, 1), row(100, "gact", &[], 1)];
+        assert_eq!(prios_from(&rows), [7]);
+    }
+
     use nos_tc::Hook;
 
     use super::*;

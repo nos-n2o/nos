@@ -154,6 +154,40 @@ pub fn info_data(spec: &ErspanSpec, link: Option<u32>) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn specs_come_from_the_erspan_sessions_only() {
+        use nos_proto::schema::{ErspanVersion, MirrorSession};
+        let cfg = Config {
+            mirror_sessions: vec![
+                MirrorSession {
+                    name: "span".into(),
+                    destination_interface: Some("eth1".into()),
+                    ..Default::default()
+                },
+                MirrorSession {
+                    name: "tun".into(),
+                    erspan_source: Some("10.0.0.1".into()),
+                    erspan_destination: Some("10.0.0.2".into()),
+                    erspan_routing_table: Some("mgmt".into()),
+                    erspan_id: 9,
+                    erspan_version: ErspanVersion::Iii,
+                    ..Default::default()
+                },
+                MirrorSession {
+                    name: "bad".into(),
+                    erspan_source: Some("nope".into()),
+                    erspan_destination: Some("10.0.0.2".into()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let s = specs(&cfg);
+        assert_eq!(s.len(), 1);
+        assert_eq!((s[0].id, s[0].version), (9, 2));
+        assert_eq!(s[0].table.as_deref(), Some("mgmt"));
+    }
+
     use super::*;
 
     fn spec(local: &str, remote: &str, version: u8) -> ErspanSpec {

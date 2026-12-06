@@ -756,6 +756,45 @@ pub(crate) fn valid_flowspec_placements(_acls: &[Acl], ctx: &Config) -> garde::R
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_acl_mirror_names_an_existing_session() {
+        use crate::schema::{MirrorSession, MirrorSource};
+        let mut c = Config {
+            acls: vec![Acl {
+                name: "m".into(),
+                rules: vec![AclRule {
+                    name: "r".into(),
+                    mirror: Some("s1".into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let err = c.validate_with(&c).unwrap_err().to_string();
+        assert!(err.contains("mirror-session 's1' does not exist"), "{err}");
+        c.interfaces = vec![
+            crate::schema::Interface {
+                name: "eth0".into(),
+                ..Default::default()
+            },
+            crate::schema::Interface {
+                name: "eth1".into(),
+                ..Default::default()
+            },
+        ];
+        c.mirror_sessions = vec![MirrorSession {
+            name: "s1".into(),
+            sources: vec![MirrorSource {
+                name: "eth0".into(),
+                ..Default::default()
+            }],
+            destination_interface: Some("eth1".into()),
+            ..Default::default()
+        }];
+        assert!(c.validate_with(&c).is_ok());
+    }
+
     use super::*;
     use crate::schema::{Interface, PortAggregate, Subinterface};
 

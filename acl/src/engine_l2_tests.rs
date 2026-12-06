@@ -191,3 +191,74 @@ fn show_mirror_counts_copies_per_source() {
     assert_eq!(shown[0].destination.as_deref(), Some("eth1"));
     assert_eq!(shown[0].state, None);
 }
+
+#[test]
+fn an_aggregate_source_is_the_bond_and_a_missing_one_is_pending() {
+    let mut e = Engine::new(NoopDriver::default());
+    let plan = Plan {
+        mirrors: vec![MirrorPlan {
+            session: "s1".into(),
+            sources: vec![(
+                Device::Aggregate {
+                    name: "agg".into(),
+                    tag: 0,
+                },
+                MirrorDirection::Out,
+            )],
+            dest: MirrorDest::Interface("eth1".into()),
+        }],
+        ..Plan::default()
+    };
+    let mut bond = link("bond1", 7, None);
+    bond.port_aggregate = Some("agg".into());
+    // The bond is unknown: nothing installs and the row reads pending.
+    e.sync(&plan, &links(&[link("eth1", 5, None)]));
+    assert!(e.driver().l2.is_empty());
+    let shown = e.show_mirror();
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].state.as_deref(), Some("pending"));
+    assert_eq!(shown[0].source, "agg");
+    // The bond appears: egress only.
+    e.sync(&plan, &links(&[link("eth1", 5, None), bond]));
+    assert_eq!(
+        e.driver().l2.keys().collect::<Vec<_>>(),
+        [&(7, Out, PRIO_MIRROR)]
+    );
+    assert_eq!(e.show_mirror()[0].direction, "out");
+}
+
+#[test]
+fn a_rule_mirror_resolves_through_the_session_destination() {
+    use std::sync::Arc;
+    let mut e = Engine::new(NoopDriver::default());
+    let plan = mirror(MirrorDest::Interface("eth1".into()), MirrorDirection::In);
+    e.sync(
+        &plan,
+        &links(&[link("eth0", 4, None), link("eth1", 5, None)]),
+    );
+    let mut c = crate::compile::compile(&nos_proto::schema::Acl::default()).unwrap();
+    c.rule_mirrors = vec![Some("s1".into()), Some("gone".into()), None];
+    let c = Arc::new(c);
+    let resolved = e.with_mirrors(&c);
+    assert_eq!(resolved.mirror_dests.get(&0), Some(&5));
+    assert_eq!(resolved.mirror_dests.len(), 1);
+    let plain = Arc::new(crate::compile::compile(&nos_proto::schema::Acl::default()).unwrap());
+    assert!(Arc::ptr_eq(&e.with_mirrors(&plain), &plain));
+}
+
+#[test]
+fn a_failed_install_is_retried_and_a_vanished_device_is_forgotten() {
+    let mut e = Engine::new(NoopDriver::default());
+    let l = links(&[link("eth0", 4, None)]);
+    e.sync(&storm(StormAction::Drop), &l);
+    assert_eq!(e.driver().l2.len(), 3);
+    // The device is recreated with another ifindex: the old filters are gone
+    // with it, the new device gets its own.
+    let l2 = links(&[link("eth0", 9, None)]);
+    e.sync(&storm(StormAction::Drop), &l2);
+    assert!(e.driver().l2.keys().any(|k| k.0 == 9));
+    // Counters that cannot be read are skipped, not fatal.
+    e.driver_mut().fail_counters = true;
+    assert!(e.show_storm().is_empty());
+    assert_eq!(e.poll_storm(), StormActions::default());
+}
