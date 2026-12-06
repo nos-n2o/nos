@@ -6952,6 +6952,7 @@ pub async fn sandbox_nnp(w: &mut World) -> anyhow::Result<()> {
     assert_sandbox(w, "nos-bgpd", 1, Some(CAP_EFF_NET_RAW_BIND)).await?;
     assert_sandbox(w, "nos-configd", 1, Some(CAP_EFF_NONE)).await?;
     assert_sandbox(w, "nos-logd", 1, Some(CAP_EFF_NONE)).await?;
+    assert_sandbox(w, "nos-ntpd", 1, Some(CAP_EFF_SYS_TIME)).await?;
     // #1217: no daemon was killed by the seccomp deny-list (SIGSYS) since the run began.
     a.assert_absent("exited.*signal: 31", 0).await?;
     Ok(())

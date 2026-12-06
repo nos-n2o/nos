@@ -1,0 +1,41 @@
+[package]
+name    = "nos-ntp"
+publish = false
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+nos-pki            = { workspace = true }
+nos-dns            = { workspace = true }
+nos-proto          = { workspace = true }
+nos-daemon         = { workspace = true }
+tokio              = { workspace = true, features = ["signal", "net", "time"] }
+tracing            = { workspace = true }
+clap               = { workspace = true }
+anyhow             = { workspace = true }
+tokio-util         = { workspace = true }
+futures            = { workspace = true }
+thiserror          = { workspace = true }
+socket2            = { workspace = true }
+getrandom          = { workspace = true }
+sha2               = { workspace = true }
+libc               = { workspace = true }
+rustls             = { workspace = true }
+tokio-rustls       = { workspace = true }
+aes-siv            = { workspace = true }
+webpki-roots       = { workspace = true }
+
+[features]
+dev-args = []
+
+[[bin]]
+name = "nos-ntpd"
+path = "src/main.rs"
+
+[dev-dependencies]
+nos-pki  = { workspace = true, features = ["testing"] }
+tempfile = { workspace = true }

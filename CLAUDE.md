@@ -54,6 +54,7 @@ The project's Claude tooling is tracked in `.claude/`, so every worktree (incl. 
 | `dhcp/` | `nos-dhcp` | Shared `DHCPv4` header, option walker/builder, IPv4/UDP frame; no deps — `dhcp/CLAUDE.md` |
 | `dns/` | `nos-dns` | Stub DNS resolver (UDP+EDNS0, TCP on TC, VRF-bound, TTL cache); no NOS deps — `dns/CLAUDE.md` |
 | `ztp/` | `nos-ztp` | Zero-touch provisioning (`nos-ztpd`), one fixed process: DHCPv4, `nos-dns`, pinned fetch, `ZtpApply` at factory default only — `ztp/CLAUDE.md` |
+| `ntp/` | `nos-ntp` | NTP/NTS client (`nos-ntpd`), the only process with `cap_sys_time` — `ntp/CLAUDE.md` |
 | `radv/` | `nos-radv` | IPv6 Router Advertisements (`nos-radvd`), one fixed process, raw ICMPv6 per `ra-profile` link — `radv/CLAUDE.md` |
 | `radv-socket/` | `nos-radv-socket` | Raw ICMPv6 socket FFI for `nos-radv`; no NOS deps |
 | `bfd/` | `nos-bfd` | BFD (RFC 5880) core plus `nos-bfdd`, one fixed process — see `bfd/CLAUDE.md` |

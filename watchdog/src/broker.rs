@@ -80,6 +80,7 @@ pub struct Sockets {
     pub radv: PathBuf,
     pub udld: PathBuf,
     pub ztp: PathBuf,
+    pub ntp: PathBuf,
 }
 
 /// Everything one broker connection needs.
@@ -311,8 +312,7 @@ async fn dispatch(
             WatchdogEvent::Ok
         }
         WatchdogRequest::ClockStepped { old, new } => {
-            // ponytail: leaf rotation and CRL re-sign land with the ntp step.
-            warn!(old, new, "clock stepped");
+            ctx.pki.clock_stepped(old, new);
             WatchdogEvent::Ok
         }
         WatchdogRequest::Login {
@@ -379,6 +379,7 @@ async fn dispatch(
                     &s.radv,
                     &s.udld,
                     &s.ztp,
+                    &s.ntp,
                 )
                 .await;
             if let Some(path) = resolved {
@@ -772,6 +773,7 @@ async fn vrf_name(ctx: &Ctx, table: &str) -> Option<String> {
             &s.radv,
             &s.udld,
             &s.ztp,
+            &s.ntp,
         )
         .await?;
     let call = async {

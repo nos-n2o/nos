@@ -884,6 +884,8 @@ pub const CAP_EFF_NET_ADMIN_RAW: &str = "0000000000003000";
 pub const CAP_EFF_NET_RAW_BIND: &str = "0000000000002400";
 pub const CAP_EFF_NET_RAW: &str = "0000000000002000";
 pub const CAP_EFF_NONE: &str = "0000000000000000";
+/// `nos-ntpd` (#1769): CAP_SYS_TIME is capability 25, so bit 25.
+pub const CAP_EFF_SYS_TIME: &str = "0000000002000000";
 
 // `ospfv3-instance-id`'s extra instances on router-a/b's one link (#1280). The
 // daemon's log lines do not name the instance, so each gets its own router-id
