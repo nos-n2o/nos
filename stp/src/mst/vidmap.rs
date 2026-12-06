@@ -28,6 +28,8 @@ pub fn domains(cfg: &Config) -> Vec<(String, u16, u16)> {
             let vid = match m.tag {
                 VlanTag::Untagged => 1,
                 VlanTag::Dot1q(n) => n,
+                // Rejected at commit with MSTP (`valid_domain_vids`).
+                VlanTag::Dot1ad(_) => continue,
             };
             let mstid = cfg
                 .broadcast_domains

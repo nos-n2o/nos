@@ -367,6 +367,19 @@ pub struct PortAggregate {
     #[garde(skip)]
     #[cli(topic = PortAggregateEsiAuto, words = "esi-auto")]
     pub esi_auto: bool,
+
+    /// Administratively down (#1734): the link is written down and stays
+    /// down across restarts and resyncs, like an err-disabled port.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = PortAggregateShutdown, words = "shutdown")]
+    pub shutdown: bool,
+
+    /// Free-text description, 1 to 255 printable ASCII characters (#1734).
+    #[serde(default)]
+    #[garde(inner(custom(|d: &String, _ctx: &Config| crate::validators::description(d))))]
+    #[cli(topic = PortAggregateDescription, words = "description")]
+    pub description: Option<String>,
 }
 
 impl PortAggregate {
@@ -385,6 +398,8 @@ fn default_min_links() -> u16 {
 impl Default for PortAggregate {
     fn default() -> Self {
         Self {
+            description: None,
+            shutdown: false,
             acl_in: None,
             acl_out: None,
             flowspec: false,
@@ -578,6 +593,7 @@ pub(crate) fn valid_port_aggregates(aggregates: &[PortAggregate], ctx: &Config) 
             let collides = profile.members.iter().any(|m| match m.tag {
                 VlanTag::Untagged => sub.tag == 0,
                 VlanTag::Dot1q(n) => sub.tag == n,
+                VlanTag::Dot1ad(_) => false,
             });
             if collides {
                 return Err(garde::Error::new(format!(
@@ -670,6 +686,8 @@ mod tests {
 
     fn aggregate(name: &str) -> PortAggregate {
         PortAggregate {
+            description: None,
+            shutdown: false,
             acl_in: None,
             acl_out: None,
             flowspec: false,
@@ -898,6 +916,8 @@ mod tests {
     fn valid_subinterface_with_routing_table_passes() {
         let mut agg = aggregate("bond1");
         agg.subinterfaces = vec![crate::schema::Subinterface {
+            description: None,
+            shutdown: false,
             l3: crate::schema::L3Settings::default(),
             ra_profile: None,
             mtu: None,
@@ -916,6 +936,7 @@ mod tests {
         }];
         let mut cfg = config_with(vec![agg]);
         cfg.routing_tables = vec![crate::schema::RoutingTable {
+            description: None,
             distance: crate::schema::RoutingTableDistance::default(),
             rest_api: None,
             ssh_server: None,
@@ -937,6 +958,8 @@ mod tests {
         a.bfd_peer = peer.map(|p| p.parse().unwrap());
         if let Some(addr) = addr {
             a.subinterfaces = vec![crate::schema::Subinterface {
+                description: None,
+                shutdown: false,
                 l3: crate::schema::L3Settings::default(),
                 ra_profile: None,
                 mtu: None,

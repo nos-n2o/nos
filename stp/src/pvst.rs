@@ -42,7 +42,7 @@ pub enum Wire {
 pub fn tx_wires(tag: VlanTag) -> &'static [Wire] {
     match tag {
         VlanTag::Untagged => &[Wire::Sstp, Wire::Ieee],
-        VlanTag::Dot1q(_) => &[Wire::Sstp],
+        VlanTag::Dot1q(_) | VlanTag::Dot1ad(_) => &[Wire::Sstp],
     }
 }
 
@@ -53,10 +53,7 @@ pub fn accepts(tag: VlanTag, wire: Wire) -> bool {
 
 /// The kernel device carrying a member's BPDUs.
 pub fn link_name(port: &str, tag: VlanTag) -> String {
-    match tag {
-        VlanTag::Untagged => port.to_string(),
-        VlanTag::Dot1q(v) => format!("{port}.{v}"),
-    }
+    tag.link_name(port)
 }
 
 pub struct Tree {

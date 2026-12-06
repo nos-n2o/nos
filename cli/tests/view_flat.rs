@@ -275,12 +275,14 @@ fn ospf_views() {
 
 fn fdb() -> FdbTable {
     FdbTable {
+        truncated: false,
         domain: "bd".into(),
         vni: 100,
         bridge: Some("br100".into()),
         vxlan: None,
         macs: vec![
             MacEntry {
+                kind: None,
                 mac: "02:00:00:00:00:01".into(),
                 source: MacSource::Local,
                 vtep: None,
@@ -291,6 +293,7 @@ fn fdb() -> FdbTable {
                 vlan: Some(100),
             },
             MacEntry {
+                kind: None,
                 mac: "02:00:00:00:00:02".into(),
                 source: MacSource::Remote,
                 vtep: Some("192.0.2.9".parse().unwrap()),

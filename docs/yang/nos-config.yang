@@ -10,7 +10,7 @@ module nos-config {
   description
     "NOS configuration tree, generated from the nos-proto schema.";
 
-  revision 2026-12-05 {
+  revision 2026-12-06 {
     description "Generated.";
   }
 
@@ -817,6 +817,10 @@ module nos-config {
         description "Set the administrative distance of this route source.";
       }
     }
+    leaf description {
+      type string;
+      description "Set a description.";
+    }
   }
   list ospf_instances {
     key "name";
@@ -1595,6 +1599,14 @@ module nos-config {
           description "Reverse-path filtering of IPv4 traffic received on this link.";
         }
       }
+      leaf shutdown {
+        type boolean;
+        description "Administratively shut the link down.";
+      }
+      leaf description {
+        type string;
+        description "Set a description.";
+      }
     }
     leaf lldp_med_profile {
       type string;
@@ -1707,6 +1719,26 @@ module nos-config {
         }
         description "Reverse-path filtering of IPv4 traffic received on this link.";
       }
+    }
+    leaf shutdown {
+      type boolean;
+      description "Administratively shut the link down.";
+    }
+    leaf description {
+      type string;
+      description "Set a description.";
+    }
+    leaf udld {
+      type enumeration {
+        enum "Off";
+        enum "Log";
+        enum "Shutdown";
+      }
+      description "Run UDLD (unidirectional link detection) on the interface.";
+    }
+    leaf udld_recovery {
+      type uint32;
+      description "Release a UDLD err-disabled link after a delay.";
     }
   }
   list policy_definitions {
@@ -1903,6 +1935,10 @@ module nos-config {
       type uint32;
       description "Extra seconds an EVPN multicast Leave Synch waits, default 1.";
     }
+    leaf description {
+      type string;
+      description "Set a description.";
+    }
   }
   list switching_profiles {
     key "name";
@@ -1929,6 +1965,11 @@ module nos-config {
               type uint16;
             }
           }
+          case Dot1ad {
+            leaf Dot1ad {
+              type uint16;
+            }
+          }
         }
       }
       leaf stp_cost {
@@ -1949,6 +1990,10 @@ module nos-config {
           type uint32;
           description "Set the EVPN Ethernet Tag ID of the inner VLAN.";
         }
+      }
+      leaf isolated {
+        type boolean;
+        description "Make the member an isolated port.";
       }
     }
   }
@@ -2161,6 +2206,14 @@ module nos-config {
           description "Reverse-path filtering of IPv4 traffic received on this link.";
         }
       }
+      leaf shutdown {
+        type boolean;
+        description "Administratively shut the link down.";
+      }
+      leaf description {
+        type string;
+        description "Set a description.";
+      }
     }
     leaf max_links {
       type uint16;
@@ -2169,6 +2222,14 @@ module nos-config {
     leaf esi_auto {
       type boolean;
       description "Derive a port aggregate's Ethernet Segment Identifier from its LACP partner.";
+    }
+    leaf shutdown {
+      type boolean;
+      description "Administratively shut the link down.";
+    }
+    leaf description {
+      type string;
+      description "Set a description.";
     }
   }
   leaf hostname {

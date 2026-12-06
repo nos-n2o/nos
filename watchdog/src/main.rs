@@ -249,6 +249,19 @@ struct Args {
     #[arg(long, default_value = "/run/nos/radv.sock")]
     radvd_listen_socket: PathBuf,
 
+    /// Path to the nos-udldd binary to supervise. One fixed instance, like
+    /// nos-lldpd -- see `udld/CLAUDE.md`.
+    #[arg(long, default_value = "/usr/local/bin/nos-udldd")]
+    udldd_bin: PathBuf,
+
+    /// Extra arguments forwarded to nos-udldd.
+    #[arg(long = "udldd-arg", allow_hyphen_values = true)]
+    udldd_flags: Vec<String>,
+
+    /// Unix socket nos-udldd listens on; served out for `ServiceRef::Udld`.
+    #[arg(long, default_value = "/run/nos/udld.sock")]
+    udldd_listen_socket: PathBuf,
+
     /// Path to nos-configd's IPC Unix socket, used by the watchdog itself to
     /// subscribe to BGP instance and routing table changes. Independent of
     /// `--configd-arg`, which is an opaque pass-through to the child — if
@@ -504,6 +517,7 @@ async fn main() -> anyhow::Result<()> {
             stp: args.stpd_listen_socket,
             acl: args.acld_listen_socket,
             radv: args.radvd_listen_socket,
+            udld: args.udldd_listen_socket,
         },
         pki.clone(),
     )
@@ -600,6 +614,13 @@ impl FixedSupervision<'_> {
                 Role::Radvd,
                 Some(&args.radvd_listen_socket),
                 args.radvd_flags.clone(),
+            ),
+            (
+                "nos-udldd",
+                args.udldd_bin.clone(),
+                Role::Udldd,
+                Some(&args.udldd_listen_socket),
+                args.udldd_flags.clone(),
             ),
         ];
         fixed

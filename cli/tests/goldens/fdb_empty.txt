@@ -9,3 +9,4 @@ Segments
 neigh-suppress  yes
 Inner-Vlans     
 Mcast-Sync      
+Truncated       no

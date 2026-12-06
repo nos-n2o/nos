@@ -204,6 +204,12 @@ pub struct BroadcastDomain {
     #[garde(skip)]
     #[cli(topic = BroadcastDomainLeaveSyncDelta, words = "leave-sync-delta")]
     pub leave_sync_delta: Option<u32>,
+
+    /// Free-text description, 1 to 255 printable ASCII characters (#1734).
+    #[serde(default)]
+    #[garde(inner(custom(|d: &String, _ctx: &Config| crate::validators::description(d))))]
+    #[cli(topic = BroadcastDomainDescription, words = "description")]
+    pub description: Option<String>,
 }
 
 /// Bridge multicast knobs: a version needs its family's snooping flag and a
@@ -450,6 +456,7 @@ mod tests {
 
     fn domain(name: &str) -> BroadcastDomain {
         BroadcastDomain {
+            description: None,
             ospfv3_profiles: Vec::new(),
             name: name.to_string(),
             addresses: Vec::new(),
@@ -481,6 +488,7 @@ mod tests {
 
     fn table(name: &str) -> RoutingTable {
         RoutingTable {
+            description: None,
             distance: crate::schema::RoutingTableDistance::default(),
             rest_api: None,
             ssh_server: None,

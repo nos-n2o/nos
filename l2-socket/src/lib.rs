@@ -136,6 +136,9 @@ fn open_raw(
 pub const BPDU_GROUP: [u8; 6] = [0x01, 0x80, 0xC2, 0x00, 0x00, 0x00];
 /// Cisco's PVST+/Rapid-PVST+ group (SSTP, #322).
 pub const SSTP_GROUP: [u8; 6] = [0x01, 0x00, 0x0C, 0xCC, 0xCC, 0xCD];
+
+/// The UDLD destination group (`01:00:0C:CC:CC:CC`, also CDP's).
+pub const UDLD_GROUP: [u8; 6] = [0x01, 0x00, 0x0C, 0xCC, 0xCC, 0xCC];
 const ETH_P_ALL: u16 = 0x0003;
 /// An 802.3 header, LLC and a BPDU: an MST BPDU with 64 MSTI messages is the
 /// longest (14 + 3 + 102 + 64 * 16 = 1143 bytes); 1500 is the 802.3 maximum.
@@ -240,6 +243,29 @@ impl L2Socket {
     /// IEEE BPDU group. Like [`Self::open_bpdu`] otherwise.
     pub fn open_pvst(interface: &str, ieee: bool) -> io::Result<Self> {
         Self::open_stp(interface, ieee, true)
+    }
+
+    /// Opens the UDLD socket on `interface` (RFC 5171: 802.3 + LLC/SNAP to
+    /// [`UDLD_GROUP`]). Like [`Self::open_bpdu`] an `ETH_P_ALL` tap; the SNAP
+    /// protocol id (UDLD `0x0111` against CDP `0x2000`) is checked by the
+    /// decoder. Use [`Self::send_frame`]/[`Self::recv_frame`].
+    pub fn open_udld(interface: &str) -> io::Result<Self> {
+        let own_hw_addr = read_hw_addr(interface)?;
+        let ifindex = if_index(interface)?;
+        let blocks = [(UDLD_GROUP, [0xAA, 0xAA, 0x03])];
+        let socket = open_raw(ifindex, ETH_P_ALL, Some(bpdu_program(&blocks, true)))?;
+        join_multicast(&socket, ifindex, UDLD_GROUP)?;
+        socket.set_nonblocking(true)?;
+        Ok(Self {
+            inner: register_fd(socket)?,
+            interface: interface.to_owned(),
+            own_hw_addr,
+            ifindex,
+            ethertype: ETH_P_ALL,
+            group: UDLD_GROUP,
+            recv_buf_len: BPDU_RECV_BUF_LEN,
+            accept_own_unicast: false,
+        })
     }
 
     fn open_stp(interface: &str, ieee: bool, sstp: bool) -> io::Result<Self> {

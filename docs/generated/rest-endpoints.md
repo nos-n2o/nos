@@ -10,6 +10,8 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | POST | `/v1/acl/counters/clear` | Reset the counters of every ACL | clear |
 | GET | `/v1/acl/{name}` | One ACL with its counters | show |
 | POST | `/v1/acl/{name}/counters/clear` | Reset the counters of one ACL | clear |
+| GET | `/v1/arp` | The kernel ARP table | show |
+| POST | `/v1/arp/clear` | Delete dynamic ARP entries | clear |
 | GET | `/v1/bfd/reflector` | The S-BFD reflector's discriminators and counters | show |
 | GET | `/v1/bfd/sessions` | Every BFD session, or those to one peer | show |
 | GET | `/v1/bgp/bmp` | BMP station connections and frame counters (RFC 7854), per instance | show |
@@ -29,11 +31,14 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | POST | `/v1/config/save` | Save the running config to disk | transactions |
 | GET | `/v1/config/status` | Is the running config saved? | transactions |
 | GET | `/v1/fdb/{domain}` | A broadcast domain's forwarding database: local and EVPN-learned MACs, flood list | show |
+| POST | `/v1/fdb/{domain}/clear` | Delete the dynamic MAC entries of a plain broadcast domain's bridge | clear |
 | GET | `/v1/flowspec` | Every flowspec rule nos-acld holds: installed or why not, with packet and byte counters | show |
 | GET | `/v1/history` | Commit history (what `rollback` can restore) | transactions |
 | GET | `/v1/history/{index}` | The config n commits back (0 = running) | transactions |
 | GET | `/v1/interfaces` | Every interface | show |
 | GET | `/v1/interfaces/{name}` | One interface | show |
+| GET | `/v1/ipv6/neighbors` | The kernel IPv6 neighbour (ND) table | show |
+| POST | `/v1/ipv6/neighbors/clear` | Delete dynamic IPv6 neighbour entries | clear |
 | GET | `/v1/ipv6/router-advertisements` | What every advertising link sends in its Router Advertisements, with the other routers heard | show |
 | GET | `/v1/ipv6/router-advertisements/statistics` | Every advertising link's Router Advertisement counters | show |
 | GET | `/v1/lacp` | LACP state of every aggregate | show |
@@ -77,6 +82,8 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | PATCH | `/v1/transactions/{tx}` | Merge-patch the whole config (or one subsection) | transactions |
 | POST | `/v1/transactions/{tx}` | Open (or resume) a transaction | transactions |
 | PUT | `/v1/transactions/{tx}` | Set the whole config (or one subsection) | transactions |
+| GET | `/v1/udld` | Every UDLD-enabled interface: mode, verdict, neighbours, err-disabled | show |
+| POST | `/v1/udld/{interface}/clear` | Release an interface UDLD holds down and restart detection | clear |
 | GET | `/v1/version` | Build version and revision of nos-restd | show |
 
-667 more paths address the configuration tree, one per schema node, under `/v1/transactions/{tx}/<path>`. They are listed in `openapi.json` only.
+680 more paths address the configuration tree, one per schema node, under `/v1/transactions/{tx}/<path>`. They are listed in `openapi.json` only.

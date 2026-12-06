@@ -1392,6 +1392,8 @@ mod tests {
     fn finds_subinterface_attachment() {
         let mut iface = interface("eth0", None);
         iface.subinterfaces = vec![Subinterface {
+            description: None,
+            shutdown: false,
             l3: nos_proto::L3Settings::default(),
             ra_profile: None,
             mtu: None,
@@ -1451,6 +1453,8 @@ mod tests {
     fn subinterface_attach_points_finds_routing_table() {
         let mut iface = interface("eth0", None);
         iface.subinterfaces = vec![Subinterface {
+            description: None,
+            shutdown: false,
             l3: nos_proto::L3Settings::default(),
             ra_profile: None,
             mtu: None,
@@ -1545,6 +1549,8 @@ mod tests {
     fn loopback_attach_points_ignores_subinterface_and_broadcast_domain() {
         let mut iface = interface("eth0", None);
         iface.subinterfaces = vec![Subinterface {
+            description: None,
+            shutdown: false,
             l3: nos_proto::L3Settings::default(),
             ra_profile: None,
             mtu: None,
@@ -1587,6 +1593,8 @@ mod tests {
     fn broadcast_domain_attach_points_ignores_loopback_and_subinterface() {
         let mut iface = interface("eth0", None);
         iface.subinterfaces = vec![Subinterface {
+            description: None,
+            shutdown: false,
             l3: nos_proto::L3Settings::default(),
             ra_profile: None,
             mtu: None,
@@ -1697,6 +1705,8 @@ mod tests {
         let mut iface = interface("eth0", None);
         iface.subinterfaces = vec![
             Subinterface {
+                description: None,
+                shutdown: false,
                 l3: nos_proto::L3Settings::default(),
                 ra_profile: None,
                 mtu: None,
@@ -1711,6 +1721,8 @@ mod tests {
                 ospf_profile: Some("p1".into()),
             },
             Subinterface {
+                description: None,
+                shutdown: false,
                 l3: nos_proto::L3Settings::default(),
                 ra_profile: None,
                 mtu: None,

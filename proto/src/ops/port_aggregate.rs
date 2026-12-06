@@ -198,11 +198,14 @@ pub enum PortAggregateOp {
 
 impl PortAggregateOp {
     /// Applies this edit to `config`; fails with an `OpError` when its target is missing.
+    #[allow(clippy::too_many_lines, reason = "one arm per op")]
     pub fn apply(&self, config: &mut Config) -> Result<(), OpError> {
         match self {
             PortAggregateOp::Ensure { name, mode } => {
                 if !config.port_aggregates.iter().any(|a| &a.name == name) {
                     config.port_aggregates.push(PortAggregate {
+                        description: None,
+                        shutdown: false,
                         acl_in: None,
                         acl_out: None,
                         flowspec: false,
@@ -368,6 +371,8 @@ mod tests {
 
     fn aggregate(name: &str) -> PortAggregate {
         PortAggregate {
+            description: None,
+            shutdown: false,
             acl_in: None,
             acl_out: None,
             flowspec: false,

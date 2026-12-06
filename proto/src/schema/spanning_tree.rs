@@ -303,6 +303,11 @@ fn valid_domain_vids(ctx: &Config) -> garde::Result {
             let vid = match m.tag {
                 VlanTag::Untagged => 1,
                 VlanTag::Dot1q(n) => n,
+                VlanTag::Dot1ad(_) => {
+                    return Err(garde::Error::new(
+                        "a dot1ad member cannot be in an MSTP or Rapid-PVST+ domain",
+                    ))
+                }
             };
             if let Some((_, other)) = vids
                 .iter()

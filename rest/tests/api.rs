@@ -123,6 +123,8 @@ async fn fixture_with(services: Vec<(ServiceRef, PathBuf)>, config_file: Option<
             .map(|(name, snoop)| nos_proto::BroadcastDomain {
                 name: name.into(),
                 igmp_snooping: snoop,
+                // bd2 is an EVPN domain: its table is nos-fdbd's.
+                vni: (name == "bd2").then_some(5000),
                 ..Default::default()
             })
             .into(),
@@ -1143,6 +1145,173 @@ async fn show_multicast_snooping_serves_one_and_the_snooping_domains() {
         send(&none.app, Method::GET, "/v1/multicast-snooping/bd1", None)
             .await
             .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+}
+
+#[tokio::test]
+async fn fdb_goes_to_interfaced_for_a_plain_domain_and_to_fdbd_for_a_vni_domain() {
+    let dir = tempfile::tempdir().unwrap();
+    let ifd = dir.path().join("interfaced.sock");
+    let fdbd = dir.path().join("fdb.sock");
+    let table = |domain: &str, vni| nos_proto::FdbTable {
+        domain: domain.into(),
+        vni,
+        bridge: None,
+        vxlan: None,
+        macs: Vec::new(),
+        neighbours: Vec::new(),
+        flood: Vec::new(),
+        segments: Vec::new(),
+        neigh_suppress: false,
+        inner_vlans: Vec::new(),
+        mcast_sync: Vec::new(),
+        truncated: false,
+    };
+    serve(
+        &ifd,
+        ("interfaced", ""),
+        move |req: InterfaceRequest| match req {
+            InterfaceRequest::GetFdb { domain, .. } => InterfaceEvent::Fdb(table(&domain, 0)),
+            InterfaceRequest::ClearFdb { domain, .. } if domain == "bd1" => {
+                InterfaceEvent::Cleared { count: 4 }
+            }
+            _ => InterfaceEvent::NotFound,
+        },
+    );
+    serve(&fdbd, ("fdbd", "bd2"), move |_: nos_proto::FdbRequest| {
+        nos_proto::FdbEvent::Table(table("bd2", 5000))
+    });
+    let f = fixture(vec![
+        (ServiceRef::Interfaces, ifd),
+        (ServiceRef::FdbDomain("bd2".into()), fdbd),
+    ])
+    .await;
+    let (s, v) = send(&f.app, Method::GET, "/v1/fdb/bd1", None).await;
+    assert_eq!((s, &v["vni"]), (StatusCode::OK, &serde_json::json!(0)));
+    let (s, v) = send(&f.app, Method::GET, "/v1/fdb/bd2", None).await;
+    assert_eq!((s, &v["vni"]), (StatusCode::OK, &serde_json::json!(5000)));
+    assert_eq!(
+        send(&f.app, Method::GET, "/v1/fdb/nope", None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let (s, v) = send(
+        &f.app,
+        Method::POST,
+        "/v1/fdb/bd1/clear?mac=02:00:00:00:00:01",
+        None,
+    )
+    .await;
+    assert_eq!((s, &v["count"]), (StatusCode::OK, &serde_json::json!(4)));
+    // An EVPN domain is not cleared here, an unknown one does not exist.
+    assert_eq!(
+        send(&f.app, Method::POST, "/v1/fdb/bd2/clear", None)
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(&f.app, Method::POST, "/v1/fdb/nope/clear", None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn udld_is_served_and_cleared() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("udld.sock");
+    serve(
+        &sock,
+        ("udldd", ""),
+        |req: nos_proto::UdldRequest| match req {
+            nos_proto::UdldRequest::GetPorts => {
+                nos_proto::UdldEvent::Ports(vec![nos_proto::UdldPortStatus {
+                    interface: "eth1".into(),
+                    mode: nos_proto::UdldMode::Shutdown,
+                    state: nos_proto::UdldState::Unidirectional,
+                    neighbours: vec!["0200000000b2 eth2".into()],
+                    err_disabled: true,
+                }])
+            }
+            nos_proto::UdldRequest::Clear { interface } => {
+                nos_proto::UdldEvent::Cleared(interface == "eth1")
+            }
+        },
+    );
+    let f = fixture(vec![(ServiceRef::Udld, sock)]).await;
+    let (s, v) = send(&f.app, Method::GET, "/v1/udld", None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v[0]["state"], "unidirectional");
+    assert_eq!(v[0]["mode"], "Shutdown");
+    assert_eq!(v[0]["err_disabled"], true);
+    let (s, v) = send(&f.app, Method::POST, "/v1/udld/eth1/clear", None).await;
+    assert_eq!((s, &v["count"]), (StatusCode::OK, &serde_json::json!(1)));
+    assert_eq!(
+        send(&f.app, Method::POST, "/v1/udld/eth9/clear", None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    let none = fixture(vec![]).await;
+    assert_eq!(
+        send(&none.app, Method::GET, "/v1/udld", None).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+}
+
+#[tokio::test]
+async fn neighbours_are_served_and_cleared_with_their_filters() {
+    let dir = tempfile::tempdir().unwrap();
+    let ifd = dir.path().join("interfaced.sock");
+    serve(
+        &ifd,
+        ("interfaced", ""),
+        |req: InterfaceRequest| match req {
+            InterfaceRequest::GetNeighbours {
+                family,
+                routing_table,
+                interface,
+            } => {
+                assert_eq!(routing_table.as_deref(), Some("vrf1"));
+                assert_eq!(interface.as_deref(), Some("eth0"));
+                let v4 = family == nos_proto::NeighbourFamily::V4;
+                InterfaceEvent::Neighbours(nos_proto::NeighbourTable {
+                    rows: vec![nos_proto::NeighbourEntry {
+                        address: if v4 { "10.0.0.2" } else { "fe80::2" }.parse().unwrap(),
+                        mac: Some("02:00:00:00:00:02".into()),
+                        interface: "eth0".into(),
+                        routing_table: Some("vrf1".into()),
+                        state: nos_proto::NeighbourState::Reachable,
+                        origin: nos_proto::NeighbourOrigin::Dynamic,
+                    }],
+                    truncated: false,
+                })
+            }
+            InterfaceRequest::ClearNeighbours { address, .. } => {
+                assert_eq!(address, Some("10.0.0.2".parse().unwrap()));
+                InterfaceEvent::Cleared { count: 1 }
+            }
+            _ => panic!("only neighbour queries are asked"),
+        },
+    );
+    let f = fixture(vec![(ServiceRef::Interfaces, ifd)]).await;
+    let q = "?routing-table=vrf1&interface=eth0";
+    let (s, v) = send(&f.app, Method::GET, &format!("/v1/arp{q}"), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["rows"][0]["address"], "10.0.0.2");
+    assert_eq!(v["rows"][0]["state"], "reachable");
+    assert_eq!(v["truncated"], false);
+    let (s, v) = send(&f.app, Method::GET, &format!("/v1/ipv6/neighbors{q}"), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["rows"][0]["address"], "fe80::2");
+    let (s, v) = send(&f.app, Method::POST, "/v1/arp/clear?address=10.0.0.2", None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["count"], 1);
+    let none = fixture(vec![]).await;
+    assert_eq!(
+        send(&none.app, Method::GET, "/v1/arp", None).await.0,
         StatusCode::SERVICE_UNAVAILABLE
     );
 }

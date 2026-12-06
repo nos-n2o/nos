@@ -323,6 +323,10 @@ pub(super) fn ensure_subinterface_mut<'a>(
 ) -> Result<&'a mut Subinterface, OpError> {
     if !config.interfaces.iter().any(|i| i.name == interface) {
         config.interfaces.push(Interface {
+            udld: crate::schema::UdldMode::default(),
+            udld_recovery: None,
+            description: None,
+            shutdown: false,
             l3: crate::schema::L3Settings::default(),
             ra_profile: None,
             lldp_med_profile: None,
@@ -354,6 +358,8 @@ pub(super) fn ensure_subinterface_mut<'a>(
     let iface = find_interface_mut(config, interface)?;
     if !iface.subinterfaces.iter().any(|s| s.tag == tag) {
         iface.subinterfaces.push(Subinterface {
+            description: None,
+            shutdown: false,
             l3: crate::schema::L3Settings::default(),
             ra_profile: None,
             mtu: None,
@@ -382,6 +388,10 @@ mod tests {
 
     fn interface(name: &str, subinterfaces: Vec<Subinterface>) -> Interface {
         Interface {
+            udld: crate::schema::UdldMode::default(),
+            udld_recovery: None,
+            description: None,
+            shutdown: false,
             l3: crate::schema::L3Settings::default(),
             ra_profile: None,
             lldp_med_profile: None,
@@ -453,6 +463,8 @@ mod tests {
             interfaces: vec![interface(
                 "eth0",
                 vec![Subinterface {
+                    description: None,
+                    shutdown: false,
                     l3: crate::schema::L3Settings::default(),
                     ra_profile: None,
                     mtu: None,
@@ -699,6 +711,8 @@ mod tests {
                 "eth0",
                 vec![
                     Subinterface {
+                        description: None,
+                        shutdown: false,
                         l3: crate::schema::L3Settings::default(),
                         ra_profile: None,
                         mtu: None,
@@ -713,6 +727,8 @@ mod tests {
                         bfd_unsolicited: None,
                     },
                     Subinterface {
+                        description: None,
+                        shutdown: false,
                         l3: crate::schema::L3Settings::default(),
                         ra_profile: None,
                         mtu: None,
