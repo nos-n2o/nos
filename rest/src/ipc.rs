@@ -348,6 +348,11 @@ impl Daemons {
         self.names(Request::ListOspfv3Instances).await
     }
 
+    /// Names of the running config's IS-IS instances.
+    pub async fn isis_instance_names(&self) -> ApiResult<Vec<String>> {
+        self.names(Request::ListIsisInstances).await
+    }
+
     /// `rest_api` pinned to routing table `table` (#759, #758).
     pub async fn rest_api(&self, table: &str) -> ApiResult<Option<nos_proto::RestApi>> {
         match self
