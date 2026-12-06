@@ -2471,6 +2471,70 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Make the member an isolated port.",
             "Isolated members of one bridge cannot exchange frames with each other, only with non-isolated ports (uplink, VXLAN port, SVI). Use a second profile with the same domain and `isolated` off for the uplink.",
         ),
+        Topic::SwitchingProfileMacLimit => (
+            "Limit the MAC addresses learned per port.",
+            "At most this many dynamic MAC addresses per bridge port that uses the profile, 1 to 65535 (a trunk with two tags has two limits). The kernel has no per-port limit: `nos-interfaced` counts and turns learning off at the limit.",
+        ),
+        Topic::SwitchingProfileMacLimitAction => (
+            "Choose what happens at the MAC limit.",
+            "`log` stops learning (new sources still flood), `drop` also drops frames from unknown sources, `shutdown` err-disables the port. Known entries keep forwarding but are no longer refreshed, so they age out.",
+        ),
+        Topic::SwitchingProfileStormBroadcast => (
+            "Limit broadcast frames per port, in packets per second.",
+            "Applied on the physical or bond-member ingress by `nos-acld`; the excess is dropped. Unicast and the control plane are untouched.",
+        ),
+        Topic::SwitchingProfileStormMulticast => (
+            "Limit multicast frames per port, in packets per second.",
+            "Counts IPv4 (`01:00:5e`) and IPv6 (`33:33`) multicast MACs; broadcast frames are never counted twice. Unknown-unicast storm control does not exist (tc cannot match it on ingress).",
+        ),
+        Topic::SwitchingProfileStormBurst => (
+            "Allow a burst above the storm rate.",
+            "Packets, 1 or more; unset means the rate (one second of traffic).",
+        ),
+        Topic::SwitchingProfileStormAction => (
+            "Choose what happens above a storm limit.",
+            "`drop` drops the excess and logs it every 5 seconds; `shutdown` err-disables the port (source `storm`) on the first excess.",
+        ),
+        Topic::MirrorSession => (
+            "Mirror traffic to an interface or an ERSPAN collector.",
+            "A session copies the frames of its sources (in, out or both) to a local interface (SPAN) or through an ERSPAN type II/III tunnel to a collector. At most four sessions. The copy happens in `tc` on the source's clsact, before storm control and the ACL; the original frame is unchanged.",
+        ),
+        Topic::MirrorSessionSource => (
+            "Add a mirrored interface.",
+            "An interface or port aggregate (the aggregate, not its members, is the source). The destination interface cannot be a source.",
+        ),
+        Topic::MirrorSessionSourceDirection => (
+            "Choose the mirrored direction.",
+            "`in` copies received frames, `out` sent frames, `both` (the default) both.",
+        ),
+        Topic::MirrorSessionDestinationInterface => (
+            "Mirror to a local interface (SPAN).",
+            "An existing physical interface that is neither a bridge port nor a bond member. Exclusive with `erspan-destination`.",
+        ),
+        Topic::MirrorSessionErspanSource => (
+            "Set the ERSPAN tunnel's local address.",
+            "An IP address of this router, in the same family as the destination.",
+        ),
+        Topic::MirrorSessionErspanDestination => (
+            "Mirror to an ERSPAN collector.",
+            "The collector's unicast IP address. Exclusive with `destination-interface`. `nos-interfaced` creates the tunnel device (`erspan<n>`), `nos-acld` mirrors into it.",
+        ),
+        Topic::MirrorSessionErspanRoutingTable => (
+            "Route the ERSPAN underlay in a VRF.",
+            "The routing table the tunnel's route lookup uses; unset: the default VRF.",
+        ),
+        Topic::MirrorSessionErspanId => (
+            "Set the ERSPAN session id.",
+            "0 to 1023; the collector tells sessions apart by it.",
+        ),
+        Topic::MirrorSessionErspanVersion => (
+            "Choose the ERSPAN version.",
+            "`ii` (type II, the default) or `iii` (type III).",
+        ),
+        Topic::AclRuleMirror => (
+            "Copy the matched packets to a mirror session.",
+            "Names a `mirror-session`. The rule still permits or denies as set; the copy is made before the verdict. Without the session (or its ERSPAN device) the rule installs without the copy and `nos-acld` logs `mirror pending`.",
+        ),
         Topic::SwitchingProfileMemberInnerVlan => (
             "Carry an inner (customer) VLAN of the domain inside its VNI.",
             "1 to 4094 (QinVNI, RFC 7432 section 6.3 VLAN-aware bundle). The domain needs a `vni` and no `address`, and every member of it must list inner VLANs. A VLAN maps to one Ethernet Tag across all profiles. Inert until `nos-interfaced` consumes it.",

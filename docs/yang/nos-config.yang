@@ -1996,6 +1996,37 @@ module nos-config {
         description "Make the member an isolated port.";
       }
     }
+    leaf mac_limit {
+      type uint32;
+      description "Limit the MAC addresses learned per port.";
+    }
+    leaf mac_limit_action {
+      type enumeration {
+        enum "Log";
+        enum "Drop";
+        enum "Shutdown";
+      }
+      description "Choose what happens at the MAC limit.";
+    }
+    leaf storm_broadcast {
+      type uint32;
+      description "Limit broadcast frames per port, in packets per second.";
+    }
+    leaf storm_multicast {
+      type uint32;
+      description "Limit multicast frames per port, in packets per second.";
+    }
+    leaf storm_burst {
+      type uint32;
+      description "Allow a burst above the storm rate.";
+    }
+    leaf storm_action {
+      type enumeration {
+        enum "Drop";
+        enum "Shutdown";
+      }
+      description "Choose what happens above a storm limit.";
+    }
   }
   list port_aggregates {
     key "name";
@@ -2799,6 +2830,55 @@ module nos-config {
       }
     }
   }
+  list mirror_sessions {
+    key "name";
+    description "Mirror traffic to an interface or an ERSPAN collector.";
+    leaf name {
+      type string;
+    }
+    list sources {
+      key "name";
+      description "Add a mirrored interface.";
+      leaf name {
+        type string;
+      }
+      leaf direction {
+        type enumeration {
+          enum "In";
+          enum "Out";
+          enum "Both";
+        }
+        description "Choose the mirrored direction.";
+      }
+    }
+    leaf destination_interface {
+      type string;
+      description "Mirror to a local interface (SPAN).";
+    }
+    leaf erspan_source {
+      type string;
+      description "Set the ERSPAN tunnel's local address.";
+    }
+    leaf erspan_destination {
+      type string;
+      description "Mirror to an ERSPAN collector.";
+    }
+    leaf erspan_routing_table {
+      type string;
+      description "Route the ERSPAN underlay in a VRF.";
+    }
+    leaf erspan_id {
+      type uint16;
+      description "Set the ERSPAN session id.";
+    }
+    leaf erspan_version {
+      type enumeration {
+        enum "Ii";
+        enum "Iii";
+      }
+      description "Choose the ERSPAN version.";
+    }
+  }
   list acls {
     key "name";
     description "Create or delete an access list.";
@@ -2884,6 +2964,10 @@ module nos-config {
       leaf ethertype {
         type string;
         description "Match the EtherType of the frame.";
+      }
+      leaf mirror {
+        type string;
+        description "Copy the matched packets to a mirror session.";
       }
     }
   }

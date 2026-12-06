@@ -1999,6 +1999,142 @@ impl InterfaceDriver for LinuxInterfaceDriver {
         Ok(out)
     }
 
+    async fn ensure_mirror_devices(
+        &self,
+        specs: &[super::erspan::ErspanSpec],
+    ) -> Result<(), DriverError> {
+        use super::erspan::{info_data, ALIAS_PREFIX};
+        use rtnetlink::packet_route::link::{InfoData, InfoKind, LinkInfo};
+
+        // The devices we own: name -> (ifindex, alias).
+        let mut ours: HashMap<String, (u32, String)> = HashMap::new();
+        let mut links = self.handle.link().get().execute();
+        while let Some(l) = links.try_next().await? {
+            let alias = l.attributes.iter().find_map(|a| match a {
+                LinkAttribute::IfAlias(s) if s.starts_with(ALIAS_PREFIX) => Some(s.clone()),
+                _ => None,
+            });
+            if let (Some(alias), Some(name)) = (alias, link_name(&l)) {
+                ours.insert(name.to_string(), (l.header.index, alias));
+            }
+        }
+        let mut wanted = BTreeSet::new();
+        for spec in specs {
+            let dev = spec.device();
+            wanted.insert(dev.clone());
+            let link_index = match &spec.table {
+                None => None,
+                Some(t) => match self.vrf_lookup(Some(t)).await {
+                    Lookup::Found(vrf) => self.find_link(&vrf).await?.map(|l| l.header.index),
+                    _ => None,
+                },
+            };
+            if spec.table.is_some() && link_index.is_none() {
+                debug!(session = %spec.session, "erspan underlay vrf not resolvable yet");
+                continue;
+            }
+            match ours.get(&dev) {
+                Some((_, alias)) if *alias == spec.alias() => {
+                    self.links.set_mirror_session(&dev, Some(&spec.session));
+                    continue;
+                }
+                Some((index, _)) => {
+                    self.handle.link().del(*index).execute().await?;
+                }
+                None => {}
+            }
+            // A device of that name without our marker (a half-made one): redo it.
+            if let Some(stale) = self.find_link(&dev).await? {
+                self.handle.link().del(stale.header.index).execute().await?;
+            }
+            let mut msg = LinkMessage::default();
+            msg.attributes.push(LinkAttribute::IfName(dev.clone()));
+            msg.attributes.push(LinkAttribute::IfAlias(spec.alias()));
+            msg.attributes.push(LinkAttribute::LinkInfo(vec![
+                LinkInfo::Kind(InfoKind::Other(spec.kind().to_string())),
+                LinkInfo::Data(InfoData::Other(info_data(spec, link_index))),
+            ]));
+            self.handle.link().add(msg).execute().await.map_err(|e| {
+                DriverError::Other(format!(
+                    "add {} {dev} (link {link_index:?}): {e}",
+                    spec.kind()
+                ))
+            })?;
+            let link = self
+                .find_link(&dev)
+                .await?
+                .ok_or_else(|| DriverError::LinkNotFoundAfterCreate(dev.clone()))?;
+            self.handle
+                .link()
+                .set(
+                    LinkUnspec::new_with_index(link.header.index)
+                        .up()
+                        .append_extra_attribute(LinkAttribute::IfAlias(spec.alias()))
+                        .build(),
+                )
+                .execute()
+                .await?;
+            info!(session = %spec.session, device = %dev, "created erspan device");
+            self.links.set_mirror_session(&dev, Some(&spec.session));
+            self.links.applied();
+        }
+        for (dev, (index, _)) in ours {
+            if wanted.contains(&dev) {
+                continue;
+            }
+            self.handle.link().del(index).execute().await?;
+            self.links.set_mirror_session(&dev, None);
+            info!(device = %dev, "removed erspan device");
+        }
+        Ok(())
+    }
+
+    async fn port_dynamic_macs(
+        &self,
+        port: &BridgePortRef,
+        bridge: &str,
+    ) -> Result<usize, DriverError> {
+        let Some(link) = self.find_port_link(port).await? else {
+            return Ok(0);
+        };
+        let name = link_name(&link).unwrap_or_default();
+        Ok(self
+            .bridge_fdb(bridge)
+            .await?
+            .iter()
+            .filter(|e| e.port == name && e.dynamic())
+            .count())
+    }
+
+    async fn set_port_learning(
+        &self,
+        port: &BridgePortRef,
+        learning: bool,
+        locked: bool,
+    ) -> Result<(), DriverError> {
+        let Some(link) = self.find_port_link(port).await? else {
+            return Ok(());
+        };
+        let (name, index) = (link_name(&link).unwrap_or_default(), link.header.index);
+        // Learning off first when cutting, locked off first when restoring:
+        // a locked port with learning on would drop what it just learned.
+        let steps = if learning {
+            [
+                (bridge_port::BridgePortFlag::Locked, locked),
+                (bridge_port::BridgePortFlag::Learning, true),
+            ]
+        } else {
+            [
+                (bridge_port::BridgePortFlag::Learning, false),
+                (bridge_port::BridgePortFlag::Locked, locked),
+            ]
+        };
+        for (flag, want) in steps {
+            bridge_port::reconcile_flag(self, name, index, flag, want).await?;
+        }
+        Ok(())
+    }
+
     async fn delete_bridge_fdb(
         &self,
         _bridge: &str,

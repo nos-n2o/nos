@@ -28,6 +28,9 @@ pub async fn run(
         // Which instance owns a `flowspec` device's table.
         DiffScope::BgpInstances,
         DiffScope::RoutingTables,
+        // Storm control (#1778) and mirror sessions (#1777).
+        DiffScope::SwitchingProfiles,
+        DiffScope::MirrorSessions,
     ];
     let mut compiler = Compiler::default();
     while !*shutdown.borrow() {

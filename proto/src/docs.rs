@@ -759,8 +759,40 @@ InterfaceL3Urpf,
     SwitchingProfileMemberStpPriority,
     /// `SwitchingProfileMember.inner_vlans`
     SwitchingProfileMemberInnerVlan,
+    /// `AclRule.mirror`
+    AclRuleMirror,
     /// `SwitchingProfileMember.isolated`
     SwitchingProfileMemberIsolated,
+    /// `Config.mirror_sessions`
+    MirrorSession,
+    /// `MirrorSession.sources`
+    MirrorSessionSource,
+    /// `MirrorSource.direction`
+    MirrorSessionSourceDirection,
+    /// `MirrorSession.destination_interface`
+    MirrorSessionDestinationInterface,
+    /// `MirrorSession.erspan_source`
+    MirrorSessionErspanSource,
+    /// `MirrorSession.erspan_destination`
+    MirrorSessionErspanDestination,
+    /// `MirrorSession.erspan_routing_table`
+    MirrorSessionErspanRoutingTable,
+    /// `MirrorSession.erspan_id`
+    MirrorSessionErspanId,
+    /// `MirrorSession.erspan_version`
+    MirrorSessionErspanVersion,
+    /// `SwitchingProfile.mac_limit`
+    SwitchingProfileMacLimit,
+    /// `SwitchingProfile.mac_limit_action`
+    SwitchingProfileMacLimitAction,
+    /// `SwitchingProfile.storm_broadcast`
+    SwitchingProfileStormBroadcast,
+    /// `SwitchingProfile.storm_multicast`
+    SwitchingProfileStormMulticast,
+    /// `SwitchingProfile.storm_burst`
+    SwitchingProfileStormBurst,
+    /// `SwitchingProfile.storm_action`
+    SwitchingProfileStormAction,
     /// `Interface.udld`
     InterfaceUdld,
     /// `Interface.udld_recovery`

@@ -156,6 +156,72 @@ pub struct SwitchingProfile {
     #[cli(topic = SwitchingProfileMember, words = "broadcast-domain")]
     /// Broadcast domains a port using this profile carries.
     pub members: Vec<SwitchingProfileMember>,
+
+    /// Learned-MAC limit per bridge port using this profile (#1779); `None`:
+    /// unlimited.
+    #[serde(default)]
+    #[garde(inner(range(min = 1, max = 65_535)))]
+    #[cli(topic = SwitchingProfileMacLimit, words = "mac-limit")]
+    pub mac_limit: Option<u32>,
+
+    /// What happens at the MAC limit.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = SwitchingProfileMacLimitAction, words = "mac-limit-action")]
+    pub mac_limit_action: MacLimitAction,
+
+    /// Broadcast storm control, packets per second per physical port (#1778);
+    /// `None`: off.
+    #[serde(default)]
+    #[garde(inner(range(min = 1, max = 100_000_000)))]
+    #[cli(topic = SwitchingProfileStormBroadcast, words = "storm-broadcast")]
+    pub storm_broadcast: Option<u32>,
+
+    /// Multicast storm control (IPv4 and IPv6 multicast MAC ranges), packets
+    /// per second; `None`: off. Broadcast frames are never counted here.
+    #[serde(default)]
+    #[garde(inner(range(min = 1, max = 100_000_000)))]
+    #[cli(topic = SwitchingProfileStormMulticast, words = "storm-multicast")]
+    pub storm_multicast: Option<u32>,
+
+    /// Burst allowed above the storm rate, in packets; `None`: the rate
+    /// (one second).
+    #[serde(default)]
+    #[garde(inner(range(min = 1, max = 100_000_000)))]
+    #[cli(topic = SwitchingProfileStormBurst, words = "storm-burst")]
+    pub storm_burst: Option<u32>,
+
+    /// What happens above a storm limit (the excess is always dropped).
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = SwitchingProfileStormAction, words = "storm-action")]
+    pub storm_action: StormAction,
+}
+
+/// What a port does at its MAC limit (#1779).
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Cli)]
+pub enum MacLimitAction {
+    /// Stop learning; frames from new sources are still flooded. Logged.
+    #[default]
+    Log,
+    /// Stop learning and drop frames from unknown sources (`locked` port).
+    Drop,
+    /// Err-disable the port (source `mac`).
+    Shutdown,
+}
+
+/// What a port does when a storm limit is hit (#1778).
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Cli)]
+pub enum StormAction {
+    /// Drop the excess and log it.
+    #[default]
+    Drop,
+    /// Err-disable the port (source `storm`) on the first excess.
+    Shutdown,
 }
 
 /// No two members of the same profile may reference the same broadcast
@@ -244,6 +310,7 @@ mod tests {
             vec![SwitchingProfile {
                 name: "sp1".to_string(),
                 members: Vec::new(),
+                ..Default::default()
             }],
             vec![],
         );
@@ -259,6 +326,7 @@ mod tests {
                     member("bd1", VlanTag::Dot1q(100)),
                     member("bd2", VlanTag::Untagged),
                 ],
+                ..Default::default()
             }],
             vec![domain("bd1"), domain("bd2")],
         );
@@ -272,10 +340,12 @@ mod tests {
                 SwitchingProfile {
                     name: "sp1".to_string(),
                     members: Vec::new(),
+                    ..Default::default()
                 },
                 SwitchingProfile {
                     name: "sp1".to_string(),
                     members: Vec::new(),
+                    ..Default::default()
                 },
             ],
             vec![],
@@ -289,6 +359,7 @@ mod tests {
             vec![SwitchingProfile {
                 name: "sp1".to_string(),
                 members: vec![member("does-not-exist", VlanTag::Untagged)],
+                ..Default::default()
             }],
             vec![],
         );
@@ -304,6 +375,7 @@ mod tests {
                     member("bd1", VlanTag::Dot1q(100)),
                     member("bd1", VlanTag::Dot1q(200)),
                 ],
+                ..Default::default()
             }],
             vec![domain("bd1")],
         );
@@ -317,10 +389,12 @@ mod tests {
                 SwitchingProfile {
                     name: "sp1".to_string(),
                     members: vec![member("bd1", VlanTag::Dot1q(100))],
+                    ..Default::default()
                 },
                 SwitchingProfile {
                     name: "sp2".to_string(),
                     members: vec![member("bd1", VlanTag::Dot1q(100))],
+                    ..Default::default()
                 },
             ],
             vec![domain("bd1")],
@@ -334,6 +408,7 @@ mod tests {
             vec![SwitchingProfile {
                 name: "sp1".to_string(),
                 members: vec![member("bd1", VlanTag::Dot1q(0))],
+                ..Default::default()
             }],
             vec![domain("bd1")],
         );
@@ -346,6 +421,7 @@ mod tests {
             vec![SwitchingProfile {
                 name: "sp1".to_string(),
                 members: vec![member("bd1", VlanTag::Dot1q(4095))],
+                ..Default::default()
             }],
             vec![domain("bd1")],
         );
@@ -361,6 +437,7 @@ mod tests {
                     member("bd1", VlanTag::Dot1q(1)),
                     member("bd2", VlanTag::Dot1q(4094)),
                 ],
+                ..Default::default()
             }],
             vec![domain("bd1"), domain("bd2")],
         );
@@ -379,6 +456,7 @@ mod tests {
                         stp_priority: prio,
                         ..Default::default()
                     }],
+                    ..Default::default()
                 }],
                 vec![domain("bd1")],
             );
@@ -389,5 +467,25 @@ mod tests {
         assert!(!ok(Some(0), None));
         assert!(!ok(Some(200_000_001), None));
         assert!(!ok(None, Some(100)));
+    }
+
+    #[test]
+    fn mac_limit_and_storm_ranges() {
+        let with = |f: &dyn Fn(&mut SwitchingProfile)| {
+            let mut p = SwitchingProfile {
+                name: "sp1".to_string(),
+                ..Default::default()
+            };
+            f(&mut p);
+            let cfg = config_with(vec![p], vec![]);
+            cfg.validate_with(&cfg).is_ok()
+        };
+        assert!(with(&|p| p.mac_limit = Some(8)));
+        assert!(with(&|p| p.mac_limit = Some(65_535)));
+        assert!(!with(&|p| p.mac_limit = Some(0)));
+        assert!(!with(&|p| p.mac_limit = Some(65_536)));
+        assert!(with(&|p| p.storm_broadcast = Some(100)));
+        assert!(!with(&|p| p.storm_multicast = Some(0)));
+        assert!(!with(&|p| p.storm_burst = Some(0)));
     }
 }

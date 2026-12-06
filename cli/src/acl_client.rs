@@ -1,7 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use futures::{SinkExt, StreamExt};
-use nos_proto::{AclEvent, AclRequest, AclStatus, FlowspecRuleStatus, IpcCodec, Role};
+use nos_proto::{
+    AclEvent, AclRequest, AclStatus, FlowspecRuleStatus, IpcCodec, MirrorStatus, Role, StormStatus,
+};
 use thiserror::Error;
 use tokio_util::codec::{FramedRead, FramedWrite};
 
@@ -45,9 +47,11 @@ pub async fn show(acl_socket: &Path, name: Option<&str>) -> Result<Vec<AclStatus
     let name = name.map(Into::into);
     match ask(acl_socket, AclRequest::Show { name }).await? {
         AclEvent::Acls(acls) => Ok(acls),
-        AclEvent::Ack | AclEvent::Flowspec(_) | AclEvent::Cleared { .. } => {
-            Err(AclClientError::Unexpected)
-        }
+        AclEvent::Ack
+        | AclEvent::Flowspec(_)
+        | AclEvent::Cleared { .. }
+        | AclEvent::Storm(_)
+        | AclEvent::Mirror(_) => Err(AclClientError::Unexpected),
     }
 }
 
@@ -55,9 +59,11 @@ pub async fn show(acl_socket: &Path, name: Option<&str>) -> Result<Vec<AclStatus
 pub async fn show_flowspec(acl_socket: &Path) -> Result<Vec<FlowspecRuleStatus>, AclClientError> {
     match ask(acl_socket, AclRequest::ShowFlowspec).await? {
         AclEvent::Flowspec(rules) => Ok(rules),
-        AclEvent::Ack | AclEvent::Acls(_) | AclEvent::Cleared { .. } => {
-            Err(AclClientError::Unexpected)
-        }
+        AclEvent::Ack
+        | AclEvent::Acls(_)
+        | AclEvent::Cleared { .. }
+        | AclEvent::Storm(_)
+        | AclEvent::Mirror(_) => Err(AclClientError::Unexpected),
     }
 }
 
@@ -70,8 +76,26 @@ pub async fn clear_counters(
     let name = name.map(Into::into);
     match ask(acl_socket, AclRequest::ClearCounters { name }).await? {
         AclEvent::Cleared { found, attachments } => Ok((found, attachments)),
-        AclEvent::Ack | AclEvent::Acls(_) | AclEvent::Flowspec(_) => {
-            Err(AclClientError::Unexpected)
-        }
+        AclEvent::Ack
+        | AclEvent::Acls(_)
+        | AclEvent::Flowspec(_)
+        | AclEvent::Storm(_)
+        | AclEvent::Mirror(_) => Err(AclClientError::Unexpected),
+    }
+}
+
+/// Fetches every storm-control limit with its counters.
+pub async fn show_storm(acl_socket: &Path) -> Result<Vec<StormStatus>, AclClientError> {
+    match ask(acl_socket, AclRequest::ShowStorm).await? {
+        AclEvent::Storm(rows) => Ok(rows),
+        _ => Err(AclClientError::Unexpected),
+    }
+}
+
+/// Fetches every mirror session source with its counters.
+pub async fn show_mirror(acl_socket: &Path) -> Result<Vec<MirrorStatus>, AclClientError> {
+    match ask(acl_socket, AclRequest::ShowMirror).await? {
+        AclEvent::Mirror(rows) => Ok(rows),
+        _ => Err(AclClientError::Unexpected),
     }
 }

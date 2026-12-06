@@ -16,6 +16,9 @@ use crate::logger;
 use crate::plan::{Device, Plan};
 use crate::status;
 
+/// How often the storm drop counters are read while a limit exists.
+const STORM_POLL: std::time::Duration = std::time::Duration::from_secs(5);
+
 type Key = (String, Direction);
 
 /// What one (device, direction) holds.
@@ -42,6 +45,8 @@ pub struct Engine<D> {
     links: LinkTable,
     /// Flowspec rules per pushing instance, and what each device holds.
     fs: flowspec_src::State,
+    /// Mirror and storm filters, and the plan they follow (#1777, #1778).
+    l2: l2_src::State,
 }
 
 /// The kernel name of `device`; while its bond is unknown, `Err` with a
@@ -73,6 +78,7 @@ impl<D: Driver> Engine<D> {
             swept: false,
             links: LinkTable::default(),
             fs: flowspec_src::State::default(),
+            l2: l2_src::State::default(),
         }
     }
 
@@ -106,6 +112,7 @@ impl<D: Driver> Engine<D> {
                 }
             }
             self.sweep_flowspec(&l.name, l.ifindex);
+            self.sweep_l2(&l.name, l.ifindex);
         }
         self.swept = true;
     }
@@ -114,6 +121,7 @@ impl<D: Driver> Engine<D> {
     pub fn sync(&mut self, plan: &Plan, links: &LinkTable) {
         self.acls.clone_from(&plan.acls);
         self.fs.attached.clone_from(&plan.flowspec);
+        self.l2.set_plan(plan);
         self.links.clone_from(links);
         if !links.known {
             return;
@@ -158,10 +166,12 @@ impl<D: Driver> Engine<D> {
         for (key, (ifindex, name, acl)) in desired {
             // No compile yet (it failed): leave the kernel as it is.
             if let Some(acl) = acl {
-                self.apply(&key, ifindex, name, acl);
+                let acl = self.with_mirrors(acl);
+                self.apply(&key, ifindex, name, &acl);
             }
         }
         self.apply_flowspec();
+        self.apply_l2();
     }
 
     fn apply(&mut self, key: &Key, ifindex: u32, name: &str, acl: &Arc<Compiled>) {
@@ -225,6 +235,9 @@ impl<D: Driver> Engine<D> {
             name: Some(name.to_string()),
             acl: Some(acl.clone()),
         };
+        if acl.rule_mirrors.iter().flatten().count() > acl.mirror_dests.len() {
+            info!(interface = %dev, direction = %dir, acl = %name, "mirror pending");
+        }
         self.installed.insert(key.clone(), at);
         info!(interface = %dev, direction = %dir, acl = %name, chain, "acl attached");
     }
@@ -359,7 +372,10 @@ pub async fn run<D: Driver>(
     mut links_rx: watch::Receiver<LinkTable>,
     mut shutdown: watch::Receiver<bool>,
     mut log: bool,
+    watchdog_socket: std::path::PathBuf,
 ) -> anyhow::Result<()> {
+    let mut storm_poll = tokio::time::interval(STORM_POLL);
+    storm_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         let plan = plan_rx.borrow_and_update().clone();
         let links = links_rx.borrow_and_update().clone();
@@ -376,6 +392,25 @@ pub async fn run<D: Driver>(
         tokio::select! {
             r = plan_rx.changed() => if r.is_err() { anyhow::bail!("plan feed closed") },
             r = links_rx.changed() => if r.is_err() { anyhow::bail!("link feed closed") },
+            _ = storm_poll.tick() => {
+                let pass = engine.clone();
+                let ports = tokio::task::spawn_blocking(move || {
+                    let mut e = pass.lock().unwrap();
+                    if e.has_storm() {
+                        e.poll_storm()
+                    } else {
+                        l2_src::StormActions::default()
+                    }
+                })
+                .await
+                .expect("storm poll panicked");
+                for port in ports.disable {
+                    crate::err_disable::storm(&watchdog_socket, &port, true).await;
+                }
+                for port in ports.release {
+                    crate::err_disable::storm(&watchdog_socket, &port, false).await;
+                }
+            }
             _ = shutdown.changed() => break,
         }
     }
@@ -385,6 +420,9 @@ pub async fn run<D: Driver>(
 
 #[path = "engine_flowspec.rs"]
 mod flowspec_src;
+
+#[path = "engine_l2.rs"]
+mod l2_src;
 
 #[cfg(test)]
 #[path = "engine_tests.rs"]

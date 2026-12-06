@@ -22,11 +22,10 @@ A single fixed process (like `nos-stpd`): every `acl in`/`acl out` on an `Interf
 - Never delete the `clsact` qdisc; stay off other owners' priorities (`tc/CLAUDE.md`).
 - `switch` also keeps chain 999 (`flowspec::EXIT_CHAIN`) pointing at the live ACL chain: a flowspec rule without the T bit jumps there, so the ACL still runs.
 
-## Optimiser (`compile/optimize.rs`, `keys.rs`)
+## Optimiser and L2 protection
 
-- Passes, in order: split rules into filters (`rule.rs`) -> drop shadowed (all filters of a rule inside filters of ONE earlier kept rule) -> pop trailing rules whose action is the default's (never a `log` rule) -> pack: level = 1 + max level of earlier kept rules that overlap, else 0.
-- Invariant: overlap may over-approximate (costs levels), never under-approximate; contains may under-approximate (a shadowed rule is kept). `tests/equivalence.rs` (proptest: naive first-match vs flower evaluation of the levels) guards it.
-- `ponytail:` ceilings: O(n^2) pair tests; single-rule shadow cover (no union); no cross-rule prefix merge. Levels beyond `MAX_LEVELS` fail the compile (previous ACL stays).
+- Optimiser passes, invariants and `ponytail:` ceilings: [docs/internals/acl-optimiser.md](../docs/internals/acl-optimiser.md); `tests/equivalence.rs` guards it.
+- Mirror and storm control (#1777, #1778): `l2.rs` (pure, chain-0 prios 4 to 7), `engine_l2.rs`, `err_disable.rs`; ACL `mirror` is `Compiled.mirror_dests`. Details: [docs/internals/l2-protect.md](../docs/internals/l2-protect.md).
 
 ## Rules that bite
 

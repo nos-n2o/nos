@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use nos_proto::schema::{Acl, AclAction, AclRule};
@@ -18,6 +19,7 @@ fn link(name: &str, ifindex: u32, aggregate: Option<&str>) -> LinkState {
         admin_up: true,
         carrier: true,
         port_aggregate: aggregate.map(Into::into),
+        mirror_session: None,
     }
 }
 
@@ -49,6 +51,8 @@ fn plan(acl: &Arc<Compiled>, at: &[(Device, Direction)]) -> Plan {
             })
             .collect(),
         flowspec: BTreeMap::new(),
+        storm: BTreeMap::default(),
+        mirrors: Vec::new(),
     }
 }
 
@@ -303,7 +307,14 @@ async fn run_applies_changes_and_leaves_filters_on_shutdown() {
     let (links_tx, links_rx) = watch::channel(LinkTable::default());
     let (stop_tx, stop_rx) = watch::channel(false);
     let engine = Arc::new(Mutex::new(Engine::new(NoopDriver::default())));
-    let task = tokio::spawn(run(engine.clone(), plan_rx, links_rx, stop_rx, false));
+    let task = tokio::spawn(run(
+        engine.clone(),
+        plan_rx,
+        links_rx,
+        stop_rx,
+        false,
+        PathBuf::new(),
+    ));
     plan_tx
         .send(Some(plan(&compiled(1), &[(eth("eth0"), In)])))
         .unwrap();
@@ -333,13 +344,21 @@ async fn run_fails_when_its_inputs_close() {
         links_rx.clone(),
         stop_rx,
         false,
+        PathBuf::new(),
     ));
     drop(plan_tx);
     assert!(task.await.unwrap().is_err());
     assert_eq!(engine.lock().unwrap().driver().calls, NONE);
     let (_p, plan_rx) = watch::channel(None);
     let (_s, stop_rx) = watch::channel(false);
-    let task = tokio::spawn(run(engine, plan_rx, links_rx, stop_rx, false));
+    let task = tokio::spawn(run(
+        engine,
+        plan_rx,
+        links_rx,
+        stop_rx,
+        false,
+        PathBuf::new(),
+    ));
     drop(links_tx);
     assert!(task.await.unwrap().is_err());
 }

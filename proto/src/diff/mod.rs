@@ -128,6 +128,8 @@ pub struct ConfigDiff {
     pub admin: Vec<FieldDiff>,
     /// RA profile changes.
     pub ra_profiles: Vec<SectionDiff>,
+    /// Mirror session changes.
+    pub mirror_sessions: Vec<SectionDiff>,
 }
 
 impl ConfigDiff {
@@ -161,6 +163,7 @@ impl ConfigDiff {
             && self.acls.is_empty()
             && self.admin.is_empty()
             && self.ra_profiles.is_empty()
+            && self.mirror_sessions.is_empty()
     }
 
     /// A copy of this diff keeping only the sections/fields covered by
@@ -309,6 +312,11 @@ impl ConfigDiff {
             } else {
                 Vec::new()
             },
+            mirror_sessions: if scopes.contains(&DiffScope::MirrorSessions) {
+                self.mirror_sessions.clone()
+            } else {
+                Vec::new()
+            },
         }
     }
 }
@@ -375,6 +383,8 @@ pub enum DiffScope {
     Admin,
     /// RA profiles.
     RaProfiles,
+    /// Mirror sessions.
+    MirrorSessions,
 }
 
 /// The `FieldDiff` label `nos-watchdogd` keys on to decide whether a routing
@@ -465,7 +475,7 @@ mod tests {
             subsections: Vec::new(),
         };
         assert!(ConfigDiff::default().is_empty());
-        let setters: [Set; 28] = [
+        let setters: [Set; 29] = [
             |d, f, _| d.hostname = Some(f),
             |d, _, s| d.bgp_instances.push(s),
             |d, _, s| d.routing_tables.push(s),
@@ -494,6 +504,7 @@ mod tests {
             |d, _, s| d.acls.push(s),
             |d, f, _| d.admin.push(f),
             |d, _, s| d.ra_profiles.push(s),
+            |d, _, s| d.mirror_sessions.push(s),
         ];
         for (i, set) in setters.iter().enumerate() {
             let mut d = ConfigDiff::default();

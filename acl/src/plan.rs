@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use nos_proto::schema::{flowspec_points, Acl, Config, Subinterface};
+use nos_proto::schema::{flowspec_points, Acl, Config, MirrorDirection, StormAction, Subinterface};
 use tracing::{error, info};
 
 use crate::compile::{compile_within, Compiled, MAX_LEVELS};
@@ -38,6 +38,107 @@ pub struct Plan {
     /// table, `Some(t)` = those in VRF `t`, a table whose `vpn` rides the
     /// instance.
     pub flowspec: FlowspecDevices,
+    /// Storm control per kernel device (#1778): physical interfaces of a
+    /// switch port or of a switched aggregate.
+    pub storm: BTreeMap<String, StormPlan>,
+    /// Mirror sessions (#1777), in config order.
+    pub mirrors: Vec<MirrorPlan>,
+}
+
+/// One device's storm limits, from its `SwitchingProfile`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StormPlan {
+    /// The config port (`Interface` or `PortAggregate` name) holding the
+    /// profile: what an err-disable names.
+    pub port: String,
+    pub broadcast: Option<u32>,
+    pub multicast: Option<u32>,
+    pub burst: Option<u32>,
+    pub action: StormAction,
+}
+
+/// Where a session's copies go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MirrorDest {
+    /// SPAN: this interface.
+    Interface(String),
+    /// ERSPAN: the device `nos-interfaced` marks with this session's name.
+    Erspan,
+}
+
+/// One mirror session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirrorPlan {
+    pub session: String,
+    pub sources: Vec<(Device, MirrorDirection)>,
+    pub dest: MirrorDest,
+}
+
+/// Every device that carries storm control: a switch port's interface, or
+/// the members of a switched aggregate (the bond itself sees no tagged
+/// frames of its members' own counters, the members do).
+pub fn storm_plans(cfg: &Config) -> BTreeMap<String, StormPlan> {
+    let mut out = BTreeMap::new();
+    let plan = |port: &str, profile: &Option<String>| {
+        let p = cfg
+            .switching_profiles
+            .iter()
+            .find(|p| Some(&p.name) == profile.as_ref())?;
+        (p.storm_broadcast.is_some() || p.storm_multicast.is_some()).then(|| StormPlan {
+            port: port.to_string(),
+            broadcast: p.storm_broadcast,
+            multicast: p.storm_multicast,
+            burst: p.storm_burst,
+            action: p.storm_action,
+        })
+    };
+    for i in &cfg.interfaces {
+        if let Some(s) = plan(&i.name, &i.switching_profile) {
+            out.insert(i.name.clone(), s);
+        }
+    }
+    for a in &cfg.port_aggregates {
+        let Some(s) = plan(&a.name, &a.switching_profile) else {
+            continue;
+        };
+        for m in cfg
+            .interfaces
+            .iter()
+            .filter(|i| i.port_aggregate.as_deref() == Some(a.name.as_str()))
+        {
+            out.insert(m.name.clone(), s.clone());
+        }
+    }
+    out
+}
+
+/// Every mirror session as sources and destination.
+pub fn mirror_plans(cfg: &Config) -> Vec<MirrorPlan> {
+    cfg.mirror_sessions
+        .iter()
+        .map(|s| MirrorPlan {
+            session: s.name.clone(),
+            sources: s
+                .sources
+                .iter()
+                .map(|src| {
+                    let device = if cfg.port_aggregates.iter().any(|a| a.name == src.name) {
+                        Device::Aggregate {
+                            name: src.name.clone(),
+                            tag: 0,
+                        }
+                    } else {
+                        Device::Kernel(src.name.clone())
+                    };
+                    (device, src.direction)
+                })
+                .collect(),
+            dest: match &s.destination_interface {
+                Some(i) => MirrorDest::Interface(i.clone()),
+                None => MirrorDest::Erspan,
+            },
+        })
+        .collect()
 }
 
 /// `Plan::flowspec`.
@@ -168,6 +269,8 @@ impl Compiler {
             acls,
             attachments: attachments(cfg),
             flowspec: flowspec_devices(cfg),
+            storm: storm_plans(cfg),
+            mirrors: mirror_plans(cfg),
         }
     }
 }
@@ -191,6 +294,101 @@ fn compile_logged(acl: &Acl, max_levels: usize) -> Option<Compiled> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn storm_limits_follow_the_profile_and_reach_aggregate_members() {
+        use nos_proto::schema::SwitchingProfile;
+        let profile = |name: &str, bc, mc| SwitchingProfile {
+            name: name.into(),
+            storm_broadcast: bc,
+            storm_multicast: mc,
+            storm_burst: Some(5),
+            storm_action: nos_proto::schema::StormAction::Shutdown,
+            ..Default::default()
+        };
+        let iface = |name: &str, sp: Option<&str>, agg: Option<&str>| Interface {
+            name: name.into(),
+            switching_profile: sp.map(Into::into),
+            port_aggregate: agg.map(Into::into),
+            ..Default::default()
+        };
+        let cfg = Config {
+            switching_profiles: vec![
+                profile("p1", Some(100), None),
+                profile("p2", None, Some(50)),
+                profile("none", None, None),
+            ],
+            interfaces: vec![
+                iface("eth0", Some("p1"), None),
+                iface("eth1", Some("none"), None),
+                iface("eth2", None, Some("agg")),
+                iface("eth3", None, Some("agg")),
+            ],
+            port_aggregates: vec![PortAggregate {
+                name: "agg".into(),
+                switching_profile: Some("p2".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let plans = storm_plans(&cfg);
+        assert_eq!(plans.keys().collect::<Vec<_>>(), ["eth0", "eth2", "eth3"]);
+        assert_eq!(plans["eth0"].broadcast, Some(100));
+        assert_eq!(plans["eth0"].port, "eth0");
+        assert_eq!(plans["eth3"].multicast, Some(50));
+        assert_eq!(plans["eth3"].port, "agg", "the port an err-disable names");
+        assert_eq!(plans["eth3"].burst, Some(5));
+    }
+
+    #[test]
+    fn mirror_sessions_resolve_sources_and_destination_kinds() {
+        use nos_proto::schema::{MirrorSession, MirrorSource};
+        let cfg = Config {
+            port_aggregates: vec![PortAggregate {
+                name: "agg".into(),
+                ..Default::default()
+            }],
+            mirror_sessions: vec![
+                MirrorSession {
+                    name: "span".into(),
+                    sources: vec![
+                        MirrorSource {
+                            name: "eth0".into(),
+                            direction: MirrorDirection::In,
+                        },
+                        MirrorSource {
+                            name: "agg".into(),
+                            ..Default::default()
+                        },
+                    ],
+                    destination_interface: Some("eth9".into()),
+                    ..Default::default()
+                },
+                MirrorSession {
+                    name: "tun".into(),
+                    erspan_destination: Some("10.0.0.2".into()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let plans = mirror_plans(&cfg);
+        assert_eq!(plans[0].dest, MirrorDest::Interface("eth9".into()));
+        assert_eq!(
+            plans[0].sources,
+            [
+                (Device::Kernel("eth0".into()), MirrorDirection::In),
+                (
+                    Device::Aggregate {
+                        name: "agg".into(),
+                        tag: 0
+                    },
+                    MirrorDirection::Both
+                ),
+            ]
+        );
+        assert_eq!(plans[1].dest, MirrorDest::Erspan);
+    }
+
     use nos_proto::schema::{AclAction, AclRule, Interface, PortAggregate, PortRange};
 
     use super::*;

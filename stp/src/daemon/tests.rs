@@ -206,6 +206,7 @@ fn table(links: &[(&str, bool)]) -> LinkTable {
                         admin_up: true,
                         carrier: up,
                         port_aggregate: None,
+                        mirror_session: None,
                     },
                 )
             })

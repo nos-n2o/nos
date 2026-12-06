@@ -128,7 +128,14 @@ async fn serve<D: Driver>(
         .flowspec_file
         .clone()
         .map(|p| tokio::spawn(flowspec_file::run(p, engine.clone(), shutdown_rx.clone())));
-    let mut engine_task = tokio::spawn(engine::run(engine, plan_rx, links_rx, shutdown_rx, log));
+    let mut engine_task = tokio::spawn(engine::run(
+        engine,
+        plan_rx,
+        links_rx,
+        shutdown_rx,
+        log,
+        args.watchdog_socket.clone(),
+    ));
 
     // The engine only ends on its own when a feeder task died: exit non-zero
     // so the watchdog restarts us (filters keep enforcing meanwhile, #663).

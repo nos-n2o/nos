@@ -143,6 +143,7 @@ mod tests {
             admin_up,
             carrier,
             port_aggregate: None,
+            mirror_session: None,
         }
     }
 
