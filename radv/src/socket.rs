@@ -242,6 +242,7 @@ mod tests {
                 admin_up: true,
                 carrier: true,
                 port_aggregate: None,
+                mirror_session: None,
             }),
         );
         let mut socket = None;

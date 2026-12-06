@@ -218,6 +218,7 @@ fn table(links: &[(&str, u32, bool)]) -> LinkTable {
                     admin_up: *up,
                     carrier: *up,
                     port_aggregate: None,
+                    mirror_session: None,
                 })
                 .collect(),
         },

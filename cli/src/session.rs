@@ -152,6 +152,8 @@ pub enum Resolved {
     },
     /// `show lldp statistics` — data-plane, valid in any mode.
     ShowLldpStatistics,
+    ShowStormControl,
+    ShowMirrorSession,
     /// `show ipv6 router-advertisements [interface <if>] [detail]` — data-plane,
     /// valid in any mode.
     ShowRouterAdvertisements {
@@ -394,6 +396,8 @@ impl Resolved {
             | Resolved::ShowLacpCounters { .. }
             | Resolved::ShowLldpNeighbors { .. }
             | Resolved::ShowLldpStatistics
+            | Resolved::ShowStormControl
+            | Resolved::ShowMirrorSession
             | Resolved::ShowRouterAdvertisements { .. }
             | Resolved::ShowRouterAdvertisementsStatistics
             | Resolved::ShowVersion
@@ -536,6 +540,8 @@ pub fn resolve(mode: &Mode, cmd: Command) -> Resolved {
             Resolved::ShowLldpNeighbors { detail, interface }
         }
         Command::ShowLldpStatistics => Resolved::ShowLldpStatistics,
+        Command::ShowStormControl => Resolved::ShowStormControl,
+        Command::ShowMirrorSession => Resolved::ShowMirrorSession,
         Command::ShowRouterAdvertisements { detail, interface } => {
             Resolved::ShowRouterAdvertisements { detail, interface }
         }
@@ -712,6 +718,8 @@ fn resolve_in_transaction(path: &Path, cmd: Command) -> Resolved {
         | Command::ShowLacpCounters { .. }
         | Command::ShowLldpNeighbors { .. }
         | Command::ShowLldpStatistics
+        | Command::ShowStormControl
+        | Command::ShowMirrorSession
         | Command::ShowRouterAdvertisements { .. }
         | Command::ShowRouterAdvertisementsStatistics
         | Command::ShowVersion

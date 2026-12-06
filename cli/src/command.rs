@@ -101,6 +101,10 @@ pub enum Command {
     },
     /// `show lldp statistics` — every LLDP-enabled interface's counters.
     ShowLldpStatistics,
+    /// `show storm-control` — every storm limit with its counters (#1778).
+    ShowStormControl,
+    /// `show mirror-session` — every mirror session source (#1777).
+    ShowMirrorSession,
     /// `show ipv6 router-advertisements [interface <if>] [detail]` — what each
     /// advertising link sends and the routers heard on it.
     ShowRouterAdvertisements {

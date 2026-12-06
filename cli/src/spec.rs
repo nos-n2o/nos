@@ -881,6 +881,26 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         },
         Always,
         Command::ShowLldpStatistics),
+    cmd!(["show" "storm-control"],
+        Doc::Local {
+            summary: "Show every storm-control limit and its counters.",
+            detail: "Lists, per device and class (broadcast, multicast), the limit in packets \
+                     per second, the burst, the action, the frames of the class seen and the \
+                     frames dropped above the limit. Limits come from the `storm-broadcast` \
+                     and `storm-multicast` fields of a switching profile; counters restart \
+                     when the limit changes.",
+        },
+        Always,
+        Command::ShowStormControl),
+    cmd!(["show" "mirror-session"],
+        Doc::Local {
+            summary: "Show every mirror session source and its counters.",
+            detail: "Lists, per session and mirrored interface, the direction, the destination \
+                     device, the state (`pending` while the destination device does not exist) \
+                     and the packets and bytes copied.",
+        },
+        Always,
+        Command::ShowMirrorSession),
     cmd!(["show" "spanning-tree"],
         Doc::Local {
             summary: "Show the spanning-tree bridge and every port's role and state.",

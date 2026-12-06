@@ -567,6 +567,7 @@ fn lsx(name: &str, ifindex: u32, carrier: bool) -> nos_proto::LinkState {
         admin_up: true,
         carrier,
         port_aggregate: None,
+        mirror_session: None,
     }
 }
 

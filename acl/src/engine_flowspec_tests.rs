@@ -22,6 +22,7 @@ fn links(l: &[(&str, u32)]) -> LinkTable {
                     admin_up: true,
                     carrier: true,
                     port_aggregate: None,
+                    mirror_session: None,
                 };
                 ((*name).to_string(), s)
             })

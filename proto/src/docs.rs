@@ -759,6 +759,8 @@ InterfaceL3Urpf,
     SwitchingProfileMemberStpPriority,
     /// `SwitchingProfileMember.inner_vlans`
     SwitchingProfileMemberInnerVlan,
+    /// `AclRule.mirror`
+    AclRuleMirror,
     /// `SwitchingProfileMember.isolated`
     SwitchingProfileMemberIsolated,
     /// `Config.mirror_sessions`

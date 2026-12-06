@@ -417,6 +417,12 @@ pub struct AclRule {
     #[cli(topic = AclRuleEthertype)]
     /// `EtherType`: `ipv4`, `ipv6`, `arp`, `lldp`, `mpls` or `0x0600`-`0xffff`.
     pub ethertype: Option<AclEthertype>,
+
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = AclRuleMirror)]
+    /// Also copy the packets this rule matches to this `mirror-session` (#1777); the rule's own action still applies.
+    pub mirror: Option<String>,
 }
 
 /// A named list of rules evaluated in order; the first match wins.
@@ -550,6 +556,18 @@ pub(crate) fn valid_acl_references(_acls: &[Acl], ctx: &Config) -> garde::Result
         }
         _ => Ok(()),
     };
+    for a in &ctx.acls {
+        for r in &a.rules {
+            if let Some(m) = &r.mirror
+                && !ctx.mirror_sessions.iter().any(|s| &s.name == m)
+            {
+                return Err(garde::Error::new(format!(
+                    "acl {} rule {}: mirror-session '{m}' does not exist",
+                    a.name, r.name
+                )));
+            }
+        }
+    }
     for i in &ctx.interfaces {
         known(&i.acl_in)?;
         known(&i.acl_out)?;

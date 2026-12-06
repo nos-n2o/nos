@@ -14,12 +14,12 @@ use nos_proto::{
     Config, EvpnRouteSummary, FdbEvent, FdbRequest, FdbTable, FlowspecRouteSummary,
     FlowspecRuleStatus, InterfaceEvent, InterfaceRequest, InterfaceStatus, LacpEvent, LacpRequest,
     LldpEvent, LldpLinkStats, LldpNeighbor, LldpRequest, LogEntry, LogEvent, LogLevel, LogRequest,
-    LsaSummary, MdbView, NeighborSummary, OspfEvent, OspfRequest, Ospfv3Event, Ospfv3LsaSummary,
-    Ospfv3NeighborSummary, Ospfv3Request, PeerSummary, PortAggregateLacpSummary,
+    LsaSummary, MdbView, MirrorStatus, NeighborSummary, OspfEvent, OspfRequest, Ospfv3Event,
+    Ospfv3LsaSummary, Ospfv3NeighborSummary, Ospfv3Request, PeerSummary, PortAggregateLacpSummary,
     PortAggregateStatus, PrefixRoutes, RadvEvent, RadvLinkAdvertisement, RadvLinkStats,
     RadvRequest, ReflectorView, RibEvent, RibRequest, RibSummary, RouteFilter, RouteSourceKind,
-    ServiceRef, StpEvent, StpInstance, StpMst, StpPortCounters, StpRequest, StpSummary,
-    VersionInfo, BGP_PAGE_MAX, ROUTES_PAGE_MAX,
+    ServiceRef, StormStatus, StpEvent, StpInstance, StpMst, StpPortCounters, StpRequest,
+    StpSummary, VersionInfo, BGP_PAGE_MAX, ROUTES_PAGE_MAX,
 };
 use nos_proto::{NeighbourFamily, NeighbourTable, UdldEvent, UdldPortStatus, UdldRequest};
 use serde::{Deserialize, Serialize};
@@ -430,9 +430,11 @@ async fn acls(d: &Daemons, name: Option<String>) -> ApiResult<Vec<AclStatus>> {
         .await?
     {
         AclEvent::Acls(v) => Ok(v),
-        other @ (AclEvent::Ack | AclEvent::Flowspec(_) | AclEvent::Cleared { .. }) => {
-            Err(unexpected("nos-acld", &other))
-        }
+        other @ (AclEvent::Ack
+        | AclEvent::Flowspec(_)
+        | AclEvent::Cleared { .. }
+        | AclEvent::Storm(_)
+        | AclEvent::Mirror(_)) => Err(unexpected("nos-acld", &other)),
     }
 }
 
@@ -440,9 +442,27 @@ async fn acls(d: &Daemons, name: Option<String>) -> ApiResult<Vec<AclStatus>> {
 pub async fn flowspec_rules(State(d): State<Daemons>) -> ApiResult<Json<Vec<FlowspecRuleStatus>>> {
     match d.service(ServiceRef::Acl, AclRequest::ShowFlowspec).await? {
         AclEvent::Flowspec(v) => Ok(Json(v)),
-        other @ (AclEvent::Ack | AclEvent::Acls(_) | AclEvent::Cleared { .. }) => {
-            Err(unexpected("nos-acld", &other))
-        }
+        other @ (AclEvent::Ack
+        | AclEvent::Acls(_)
+        | AclEvent::Cleared { .. }
+        | AclEvent::Storm(_)
+        | AclEvent::Mirror(_)) => Err(unexpected("nos-acld", &other)),
+    }
+}
+
+#[utoipa::path(get, path = "/v1/storm-control", tag = "show", summary = "Every storm-control limit with its matched and dropped packet counters", responses((status = 200, body = Vec<StormStatus>), (status = 503, body = ErrorBody, description = "a daemon this query needs is not running")))]
+pub async fn storm_control(State(d): State<Daemons>) -> ApiResult<Json<Vec<StormStatus>>> {
+    match d.service(ServiceRef::Acl, AclRequest::ShowStorm).await? {
+        AclEvent::Storm(v) => Ok(Json(v)),
+        other => Err(unexpected("nos-acld", &other)),
+    }
+}
+
+#[utoipa::path(get, path = "/v1/mirror-session", tag = "show", summary = "Every mirror session source with its state and copied packet and byte counters", responses((status = 200, body = Vec<MirrorStatus>), (status = 503, body = ErrorBody, description = "a daemon this query needs is not running")))]
+pub async fn mirror_sessions(State(d): State<Daemons>) -> ApiResult<Json<Vec<MirrorStatus>>> {
+    match d.service(ServiceRef::Acl, AclRequest::ShowMirror).await? {
+        AclEvent::Mirror(v) => Ok(Json(v)),
+        other => Err(unexpected("nos-acld", &other)),
     }
 }
 
