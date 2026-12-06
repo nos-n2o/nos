@@ -97,3 +97,6 @@ lacp-linux-bond 150
 lldp-lldpd 110
 aaa-freeradius 120
 aaa-tacplus 150
+isis-frr-lan 150
+isis-frr-p2p 90
+isis-frr-holdtimer 90
