@@ -421,7 +421,7 @@ mod tests {
 
     fn actor() -> (Actor, mpsc::Receiver<Rx>) {
         let (rx_tx, rx) = mpsc::channel(8);
-        let dir = std::env::temp_dir().join("nos-udld-test-no-sockets");
+        let dir = std::path::PathBuf::from("/nonexistent/nos-udld-test");
         (
             Actor {
                 config_socket: dir.join("config.sock"),
@@ -679,7 +679,7 @@ mod tests {
     async fn run_stops_on_shutdown_and_flushes() {
         let (cmd_tx, cmd_rx) = mpsc::channel(1);
         let (sd_tx, sd_rx) = watch::channel(false);
-        let dir = std::env::temp_dir().join("nos-udld-test-no-sockets");
+        let dir = std::path::PathBuf::from("/nonexistent/nos-udld-test");
         let task = tokio::spawn(run(
             dir.join("config.sock"),
             dir.join("watchdog.sock"),
