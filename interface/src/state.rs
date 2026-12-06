@@ -2134,7 +2134,7 @@ pub(crate) mod tests {
         // No limit, no target.
         config.switching_profiles[0].mac_limit = None;
         let built = build_from_config(&config, &NoopInterfaceDriver, &Interfaces::new()).await;
-        assert!(built.mac_limit_targets().is_empty());
+        assert_eq!(built.mac_limit_targets().len(), 0);
     }
 
     #[tokio::test]
