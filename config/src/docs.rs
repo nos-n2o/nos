@@ -293,8 +293,8 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
         ),
         Topic::SyslogAddress => (
             "Set a syslog collector's address.",
-            "The collector's IPv4 or IPv6 unicast address (a name is not resolved: there is no \
-             resolver inside a VRF).",
+            "The collector: an IPv4 or IPv6 unicast address, or a DNS name (a name needs a `dns server`). \
+             A TLS collector given by name is verified against that name unless `server-name` is set.",
         ),
         Topic::SyslogPort => (
             "Set a syslog collector's port.",
@@ -1921,7 +1921,7 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
         ),
         Topic::BgpInstanceBmpStationAddress => (
             "Set the BMP station's address.",
-            "The collector's IPv4 or IPv6 address; reached inside the instance's VRF.",
+            "The collector: an IPv4 or IPv6 address, or a DNS name (a name needs a `dns server`); reached inside the instance's VRF.",
         ),
         Topic::BgpInstanceBmpStationPort => (
             "Set the BMP station's TCP port.",
@@ -2269,7 +2269,7 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
         ),
         Topic::TacacsAddress => (
             "Set a TACACS+ server's address.",
-            "An IP address (there is no resolver).",
+            "An IP address or a DNS name (a name needs a `dns server`).",
         ),
         Topic::TacacsPort => (
             "Set a TACACS+ server's TCP port.",
@@ -2313,7 +2313,7 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
         ),
         Topic::RadiusAddress => (
             "Set a RADIUS server's address.",
-            "An IP address (there is no resolver). See `routing-table` for the VRF it is reached through.",
+            "An IP address or a DNS name (a name needs a `dns server`). See `routing-table` for the VRF it is reached through.",
         ),
         Topic::RadiusPort => (
             "Set a RADIUS server's UDP port.",

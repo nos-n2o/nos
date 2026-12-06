@@ -1891,7 +1891,7 @@
         "description": "One BMP station (RFC 7854), keyed by its name.",
         "properties": {
           "address": {
-            "description": "Address of the BMP station (collector).",
+            "description": "The BMP station (collector): an IP or a DNS name (a name needs `dns server`).",
             "type": "string"
           },
           "monitor": {
@@ -7626,7 +7626,7 @@
             ]
           },
           "address": {
-            "description": "The server's address (an IP: there is no resolver).",
+            "description": "The server: an IP or a DNS name (a name needs `dns server`).",
             "type": "string"
           },
           "name": {
@@ -10334,7 +10334,7 @@
         "description": "One remote syslog collector (RFC 5424 messages).",
         "properties": {
           "address": {
-            "description": "The collector's address. An IP, not a name: there is no resolver\ninside a VRF.",
+            "description": "The collector: an IP or a DNS name (a name needs `dns server`).",
             "type": "string"
           },
           "facility": {
@@ -10453,7 +10453,7 @@
         "description": "One TACACS+ server.",
         "properties": {
           "address": {
-            "description": "The server's address (an IP: there is no resolver).",
+            "description": "The server: an IP or a DNS name (a name needs `dns server`).",
             "type": "string"
           },
           "authentication": {
@@ -16438,7 +16438,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The server's address (an IP: there is no resolver).",
+                  "description": "The server: an IP or a DNS name (a name needs `dns server`).",
                   "type": "string"
                 }
               }
@@ -16508,7 +16508,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The server's address (an IP: there is no resolver).",
+                  "description": "The server: an IP or a DNS name (a name needs `dns server`).",
                   "type": "string"
                 }
               }
@@ -16554,7 +16554,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "description": "The server's address (an IP: there is no resolver).",
+                "description": "The server: an IP or a DNS name (a name needs `dns server`).",
                 "type": "string"
               }
             }
@@ -16566,7 +16566,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The server's address (an IP: there is no resolver).",
+                  "description": "The server: an IP or a DNS name (a name needs `dns server`).",
                   "type": "string"
                 }
               }
@@ -18389,7 +18389,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The server's address (an IP: there is no resolver).",
+                  "description": "The server: an IP or a DNS name (a name needs `dns server`).",
                   "type": "string"
                 }
               }
@@ -18459,7 +18459,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The server's address (an IP: there is no resolver).",
+                  "description": "The server: an IP or a DNS name (a name needs `dns server`).",
                   "type": "string"
                 }
               }
@@ -18505,7 +18505,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "description": "The server's address (an IP: there is no resolver).",
+                "description": "The server: an IP or a DNS name (a name needs `dns server`).",
                 "type": "string"
               }
             }
@@ -18517,7 +18517,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The server's address (an IP: there is no resolver).",
+                  "description": "The server: an IP or a DNS name (a name needs `dns server`).",
                   "type": "string"
                 }
               }
@@ -32083,7 +32083,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Address of the BMP station (collector).",
+                  "description": "The BMP station (collector): an IP or a DNS name (a name needs `dns server`).",
                   "type": "string"
                 }
               }
@@ -32162,7 +32162,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Address of the BMP station (collector).",
+                  "description": "The BMP station (collector): an IP or a DNS name (a name needs `dns server`).",
                   "type": "string"
                 }
               }
@@ -32208,7 +32208,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "description": "Address of the BMP station (collector).",
+                "description": "The BMP station (collector): an IP or a DNS name (a name needs `dns server`).",
                 "type": "string"
               }
             }
@@ -32220,7 +32220,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Address of the BMP station (collector).",
+                  "description": "The BMP station (collector): an IP or a DNS name (a name needs `dns server`).",
                   "type": "string"
                 }
               }
@@ -94916,7 +94916,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The collector's address. An IP, not a name: there is no resolver\ninside a VRF.",
+                  "description": "The collector: an IP or a DNS name (a name needs `dns server`).",
                   "type": "string"
                 }
               }
@@ -94986,7 +94986,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The collector's address. An IP, not a name: there is no resolver\ninside a VRF.",
+                  "description": "The collector: an IP or a DNS name (a name needs `dns server`).",
                   "type": "string"
                 }
               }
@@ -95032,7 +95032,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "description": "The collector's address. An IP, not a name: there is no resolver\ninside a VRF.",
+                "description": "The collector: an IP or a DNS name (a name needs `dns server`).",
                 "type": "string"
               }
             }
@@ -95044,7 +95044,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "The collector's address. An IP, not a name: there is no resolver\ninside a VRF.",
+                  "description": "The collector: an IP or a DNS name (a name needs `dns server`).",
                   "type": "string"
                 }
               }

@@ -291,13 +291,27 @@ pub fn next_backoff(current: Duration) -> Duration {
     (current * 2).min(BACKOFF_MAX)
 }
 
+/// How to resolve a station's DNS name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resolve {
+    /// The DNS name.
+    pub host: String,
+    /// The resolver settings (a change restarts the station).
+    pub dns: nos_proto::schema::DnsSettings,
+    /// The watchdog socket, for the DNS servers' VRFs.
+    pub watchdog_socket: std::path::PathBuf,
+}
+
 /// Everything a station task needs; a change restarts the task.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StationCfg {
     /// The `bmp-station` name.
     pub name: String,
-    /// Where to dial.
+    /// Where to dial. For a station given by name only the port counts (the
+    /// address is unspecified until `resolve` finds one on each dial).
     pub addr: SocketAddr,
+    /// A station given by name: resolved before every dial (#1773).
+    pub resolve: Option<Resolve>,
     /// VRF to scope the socket into, `None` outside the VRF (tests).
     pub vrf: Option<String>,
     /// sysName: the BGP instance name.
@@ -784,6 +798,8 @@ enum Ended {
 
 async fn run_station(hub: Arc<Hub>, cfg: StationCfg, shared: Arc<Shared>) {
     let mut backoff = BACKOFF_INITIAL;
+    let mut resolver: Option<nos_dns::Resolver> = None;
+    let mut cfg = cfg;
     loop {
         if shared.stopping() {
             return;
@@ -793,6 +809,27 @@ async fn run_station(hub: Arc<Hub>, cfg: StationCfg, shared: Arc<Shared>) {
             c.dials += 1;
             c.state = BmpStationState::Connecting;
             c.since = None;
+        }
+        if let Some(r) = cfg.resolve.clone() {
+            let res = match &resolver {
+                Some(x) => x,
+                None => {
+                    resolver.insert(nos_daemon::dns::resolver(&r.watchdog_socket, &r.dns).await)
+                }
+            };
+            match res.resolve(&r.host, nos_dns::Family::Any).await {
+                Ok(a) if !a.is_empty() => cfg.addr.set_ip(a[0]),
+                other => {
+                    let why = other.map_or_else(|e| e.to_string(), |_| "no address".into());
+                    resolver = None;
+                    shared.set_state(BmpStationState::Backoff, Some(format!("dns: {why}")));
+                    if pause(&shared, backoff).await {
+                        return;
+                    }
+                    backoff = next_backoff(backoff);
+                    continue;
+                }
+            }
         }
         let dial = crate::tcp::connect(cfg.addr, None, cfg.vrf.as_deref(), None, None);
         let stream = match tokio::time::timeout(CONNECT_TIMEOUT, dial).await {

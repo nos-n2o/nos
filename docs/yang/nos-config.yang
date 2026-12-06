@@ -581,7 +581,7 @@ module nos-config {
         type string;
       }
       leaf address {
-        type inet:ip-address;
+        type string;
         description "Set the BMP station's address.";
       }
       leaf port {
@@ -2280,7 +2280,7 @@ module nos-config {
         type string;
       }
       leaf address {
-        type inet:ip-address;
+        type string;
         description "Set a syslog collector's address.";
       }
       leaf port {
@@ -2363,7 +2363,7 @@ module nos-config {
         type string;
       }
       leaf address {
-        type inet:ip-address;
+        type string;
         description "Set a RADIUS server's address.";
       }
       leaf port {
@@ -2402,7 +2402,7 @@ module nos-config {
         type string;
       }
       leaf address {
-        type inet:ip-address;
+        type string;
         description "Set a TACACS+ server's address.";
       }
       leaf port {

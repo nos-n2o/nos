@@ -611,6 +611,8 @@ impl SessionManager {
         stations: &[nos_proto::BmpStation],
         table: Option<String>,
         rd: Option<[u8; 8]>,
+        dns: &nos_proto::schema::DnsSettings,
+        watchdog_socket: &std::path::Path,
     ) {
         let vrf = match &*self.vrf.borrow() {
             VrfRequirement::Resolved(name) => Some(name.clone()),
@@ -621,7 +623,20 @@ impl SessionManager {
                 .iter()
                 .map(|s| crate::bmp::StationCfg {
                     name: s.name.clone(),
-                    addr: SocketAddr::new(s.address, s.port),
+                    addr: SocketAddr::new(
+                        s.address
+                            .ip()
+                            .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)),
+                        s.port,
+                    ),
+                    resolve: match &s.address {
+                        nos_proto::schema::Host::Name(n) => Some(crate::bmp::Resolve {
+                            host: n.clone(),
+                            dns: dns.clone(),
+                            watchdog_socket: watchdog_socket.to_path_buf(),
+                        }),
+                        nos_proto::schema::Host::Ip(_) => None,
+                    },
                     vrf: self.bind_vrf.then(|| vrf.clone()),
                     sys_name: self.instance.clone(),
                     table: table.clone(),

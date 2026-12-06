@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use futures::StreamExt;
+use nos_proto::schema::{DnsSettings, Host};
 use nos_proto::{Config, DiffScope, ServiceRef, SyslogServer};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -17,25 +18,32 @@ use super::client;
 use super::sink::{self, SinkConfig};
 use crate::LogStore;
 
+/// A collector, its message hostname and, for a collector given by name, the
+/// resolver settings it started with (a DNS change then restarts it).
+pub type Spec = (SyslogServer, String, Option<DnsSettings>);
+
 const RETRY: Duration = Duration::from_secs(1);
 /// How long a stopping TCP sink gets to send `FIN` before it is aborted.
 const STOP_GRACE: Duration = Duration::from_secs(2);
 
 /// What should be running for `cfg`: collector name → its settings and the
 /// hostname its messages carry.
-pub fn desired(cfg: &Config) -> HashMap<String, (SyslogServer, String)> {
+pub fn desired(cfg: &Config) -> HashMap<String, Spec> {
     cfg.logging
         .syslog
         .iter()
-        .map(|s| (s.name.clone(), (s.clone(), cfg.hostname.clone())))
+        .map(|s| {
+            let dns = matches!(s.address, Host::Name(_)).then(|| cfg.dns.clone());
+            (s.name.clone(), (s.clone(), cfg.hostname.clone(), dns))
+        })
         .collect()
 }
 
 /// Which sinks to stop and which to (re)start to get from `running` to `want`.
 #[allow(clippy::implicit_hasher)] // only ever the std HashMap
 pub fn plan<'a>(
-    running: impl Iterator<Item = (&'a String, &'a (SyslogServer, String))>,
-    want: &HashMap<String, (SyslogServer, String)>,
+    running: impl Iterator<Item = (&'a String, &'a Spec)>,
+    want: &HashMap<String, Spec>,
 ) -> (Vec<String>, Vec<String>) {
     let mut stop = Vec::new();
     let mut have = Vec::new();
@@ -51,7 +59,7 @@ pub fn plan<'a>(
 }
 
 struct Running {
-    spec: (SyslogServer, String),
+    spec: Spec,
     stop: watch::Sender<bool>,
     task: JoinHandle<()>,
 }
@@ -124,7 +132,7 @@ pub async fn run(watchdog_socket: PathBuf, store: LogStore, mut shutdown: watch:
 
 async fn apply(
     sinks: &mut HashMap<String, Running>,
-    want: &HashMap<String, (SyslogServer, String)>,
+    want: &HashMap<String, Spec>,
     watchdog_socket: &Path,
     store: &LogStore,
 ) {
@@ -141,6 +149,7 @@ async fn apply(
         let cfg = SinkConfig {
             server: spec.0.clone(),
             hostname: spec.1.clone(),
+            dns: spec.2.clone().unwrap_or_default(),
             watchdog_socket: watchdog_socket.to_path_buf(),
         };
         let task = tokio::spawn(sink::run(cfg, store.clone(), stop_rx));
@@ -175,9 +184,9 @@ mod tests {
         }
     }
 
-    fn map(v: &[(&str, Option<u16>, &str)]) -> HashMap<String, (SyslogServer, String)> {
+    fn map(v: &[(&str, Option<u16>, &str)]) -> HashMap<String, Spec> {
         v.iter()
-            .map(|(n, p, h)| ((*n).to_string(), (s(n, *p), (*h).to_string())))
+            .map(|(n, p, h)| ((*n).to_string(), (s(n, *p), (*h).to_string(), None)))
             .collect()
     }
 

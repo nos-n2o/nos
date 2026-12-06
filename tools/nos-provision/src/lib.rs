@@ -4225,7 +4225,7 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
             name: args.bgp_instance.clone(),
             station: nos_proto::BmpStation {
                 name: format!("bmp-{}", i + 1),
-                address: station.ip(),
+                address: nos_proto::schema::Host::Ip(station.ip()),
                 port: station.port(),
                 monitor: args.bmp_monitor.map_or_else(Default::default, Into::into),
                 statistics_interval: args.bmp_statistics_interval,

@@ -399,7 +399,13 @@ async fn resync(
             .and_then(nos_proto::evpn_id::parse_rd)
     });
     sessions
-        .set_bmp_stations(&own.bmp_stations, own.routing_table.clone(), table_rd)
+        .set_bmp_stations(
+            &own.bmp_stations,
+            own.routing_table.clone(),
+            table_rd,
+            &cfg.dns,
+            watchdog_socket,
+        )
         .await;
     // After `reconcile`, which sets the local ASN/router-id the AGGREGATOR
     // attribute carries.

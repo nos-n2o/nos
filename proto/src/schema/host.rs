@@ -36,16 +36,30 @@ pub fn valid_dns_name(name: &str) -> bool {
     labels_ok && name.bytes().any(|c| c.is_ascii_alphabetic())
 }
 
+/// `Host::from_str` failed: not an IP and not a DNS name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostError(pub String);
+
+impl fmt::Display for HostError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for HostError {}
+
 impl FromStr for Host {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, String> {
+    type Err = HostError;
+    fn from_str(s: &str) -> Result<Self, HostError> {
         if let Ok(ip) = s.parse::<IpAddr>() {
             return Ok(Host::Ip(ip));
         }
         if valid_dns_name(s) {
             return Ok(Host::Name(s.to_string()));
         }
-        Err(format!("'{s}' is neither an IP address nor a DNS name"))
+        Err(HostError(format!(
+            "'{s}' is neither an IP address nor a DNS name"
+        )))
     }
 }
 

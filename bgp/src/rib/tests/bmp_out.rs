@@ -40,6 +40,7 @@ async fn setup(out: nos_proto::BmpMonitorOut) -> (BgpRib, Arc<Hub>, TcpStream) {
     hub.set_stations(vec![StationCfg {
         name: "s".into(),
         addr: listener.local_addr().unwrap(),
+        resolve: None,
         vrf: None,
         sys_name: "x".into(),
         table: None,

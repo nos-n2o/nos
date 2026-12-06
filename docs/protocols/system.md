@@ -179,7 +179,7 @@ $C -X PUT -H 'Content-Type: application/json' \
    $B/v1/transactions/syslog/logging/syslog/c1
 ```
 
-- **Address.** An IPv4 or IPv6 unicast address, not a name: there is no resolver inside a routing table.
+- **Address.** An IPv4 or IPv6 unicast address, or a DNS name (a name needs a `dns server`, see "DNS resolver"). A name is resolved again at every connect attempt.
 - **Transport and port.** `udp` (the default, port 514, [RFC 5426](https://www.rfc-editor.org/rfc/rfc5426): one message per datagram, cut to 1180 bytes) or `tcp` (port 601, [RFC 6587](https://www.rfc-editor.org/rfc/rfc6587) octet-counting frames, cut to 8192 bytes). `port` overrides the default.
 - **TLS.** `transport tls` (port 6514, [RFC 5425](https://www.rfc-editor.org/rfc/rfc5425)) sends the same octet-counted frames inside TLS 1.3, with the post-quantum key exchange `X25519MLKEM768`. The router checks the collector, and presents no certificate of its own. Set exactly one of:
   - `tls trust-anchor`: PEM CA certificate(s) the collector's certificate must chain to. Its name is checked against the certificate's IP address entries (the collector's `address`), or against the DNS name given with `tls server-name`.

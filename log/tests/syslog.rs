@@ -43,7 +43,7 @@ fn start_tls(
     let cfg = SinkConfig {
         server: SyslogServer {
             name: "c1".into(),
-            address: addr.ip(),
+            address: nos_proto::schema::Host::Ip(addr.ip()),
             port: Some(addr.port()),
             transport,
             level,
@@ -52,6 +52,7 @@ fn start_tls(
         },
         hostname: "r1".into(),
         watchdog_socket: "/nonexistent".into(),
+        dns: nos_proto::schema::DnsSettings::default(),
     };
     tokio::spawn(sink::run(cfg, store.clone(), stop_rx));
     (store, stop)

@@ -41,6 +41,7 @@ async fn setup() -> (BgpRib, Arc<Hub>, TcpStream) {
     hub.set_stations(vec![StationCfg {
         name: "s".into(),
         addr: listener.local_addr().unwrap(),
+        resolve: None,
         vrf: None,
         sys_name: "x".into(),
         table: None,

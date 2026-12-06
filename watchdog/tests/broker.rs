@@ -1101,7 +1101,7 @@ fn use_radius(e: &Env, addr: std::net::SocketAddr, order: Vec<nos_proto::LoginBa
     g.0 = Aaa {
         servers: vec![nos_proto::RadiusServer {
             name: "r1".into(),
-            address: addr.ip(),
+            address: nos_proto::schema::Host::Ip(addr.ip()),
             port: Some(addr.port()),
             accounting_port: Some(addr.port()),
             routing_table: None,
@@ -1152,7 +1152,7 @@ fn use_tacacs_with(
     g.0 = Aaa {
         tacacs_servers: vec![nos_proto::TacacsServer {
             name: "t1".into(),
-            address: addr.ip(),
+            address: nos_proto::schema::Host::Ip(addr.ip()),
             port: Some(addr.port()),
             routing_table: None,
             key_ref: "tac".into(),

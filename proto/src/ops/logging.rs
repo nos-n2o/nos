@@ -3,7 +3,7 @@ use std::net::IpAddr;
 use serde::{Deserialize, Serialize};
 
 use crate::log::LogLevel;
-use crate::schema::{Config, SyslogFacility, SyslogServer, SyslogTransport};
+use crate::schema::{Config, Host, SyslogFacility, SyslogServer, SyslogTransport};
 
 use super::OpError;
 
@@ -135,7 +135,7 @@ impl LoggingOp {
             LoggingOp::RemoveSyslog { .. } => {
                 list.remove(pos);
             }
-            LoggingOp::SetSyslogAddress { address, .. } => s.address = *address,
+            LoggingOp::SetSyslogAddress { address, .. } => s.address = Host::Ip(*address),
             LoggingOp::SetSyslogPort { port, .. } => s.port = *port,
             LoggingOp::SetSyslogTransport { transport, .. } => s.transport = *transport,
             LoggingOp::SetSyslogRoutingTable { routing_table, .. } => {
@@ -214,7 +214,7 @@ mod tests {
             op.apply(&mut cfg).unwrap();
         }
         let s = &cfg.logging.syslog[0];
-        assert_eq!(s.address, addr);
+        assert_eq!(s.address, Host::Ip(addr));
         assert_eq!(s.effective_port(), 1514);
         assert_eq!(s.transport, SyslogTransport::Tcp);
         assert_eq!(s.routing_table.as_deref(), Some("rt1"));
