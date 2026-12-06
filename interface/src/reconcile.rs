@@ -56,6 +56,8 @@ pub async fn run(
         DiffScope::SwitchingProfiles,
         DiffScope::PortAggregates,
         DiffScope::SpanningTree,
+        DiffScope::MirrorSessions,
+        DiffScope::RoutingTables,
     ];
     while !*shutdown.borrow() {
         match config::subscribe_diff(&config_socket, scopes.clone()).await {
@@ -136,6 +138,12 @@ async fn resync(
 ) {
     match config::fetch_config(config_socket).await {
         Ok(cfg) => {
+            if let Err(e) = driver
+                .ensure_mirror_devices(&crate::driver::erspan::specs(&cfg))
+                .await
+            {
+                warn!(error = %e, "failed to reconcile the erspan devices");
+            }
             let previous = interfaces.read().await.clone();
             let mut new_interfaces = build_from_config(&cfg, driver, &previous).await;
             debug!(count = cfg.interfaces.len(), "reconciled interfaces");

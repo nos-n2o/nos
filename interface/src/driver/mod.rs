@@ -13,6 +13,7 @@ pub mod bridge_mcast;
 pub mod bridge_port;
 pub mod bridge_registry;
 pub mod bridge_vlan;
+pub mod erspan;
 pub mod links;
 pub mod linux;
 pub mod mdb;
@@ -266,6 +267,17 @@ pub trait InterfaceDriver: Send + Sync {
         _port: &BridgePortRef,
         _learning: bool,
         _locked: bool,
+    ) -> Result<(), DriverError> {
+        Ok(())
+    }
+
+    /// Makes the ERSPAN tunnel devices exactly `specs` (#1777): creates the
+    /// missing ones (marked, `IFLA_GRE_LINK` = the session's VRF), recreates a
+    /// changed one, removes the marked ones no session wants. The default
+    /// (noop, fakes) does nothing.
+    async fn ensure_mirror_devices(
+        &self,
+        _specs: &[erspan::ErspanSpec],
     ) -> Result<(), DriverError> {
         Ok(())
     }
