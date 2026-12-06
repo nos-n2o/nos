@@ -14,7 +14,7 @@ use nos_proto::{
 
 use crate::consts::*;
 use crate::logs::bre;
-use crate::router::{log, strings, Id, Router, A, B, C};
+use crate::router::{log, poll, strings, Id, Router, A, B, C};
 use crate::world::World;
 
 /// `--static-route` + `--redistribute` flags: router-a (or a client) redistributes
@@ -7307,7 +7307,18 @@ async fn vpn_dp_setup(w: &mut World, v6: bool) -> anyhow::Result<()> {
     b.wait(&dp_pop(VPN_LABEL)).await?;
     a.wait(&dp_labelled(sites[0].6, VPN_LABEL, IP_B.s()))
         .await?;
-    b.wait(&dp_labelled(sites[1].6, VPN_LABEL, IP_A.s())).await
+    b.wait(&dp_labelled(sites[1].6, VPN_LABEL, IP_A.s()))
+        .await?;
+    if v6 {
+        // #1969: the PE's eth1 address (`nos-interfaced`) can land after the CE's
+        // first NS: the CE's neighbour entry for the PE then sits in FAILED, the
+        // kernel skips that router for the `via` route and falls back to docker's
+        // default gateway for 10-25 s. Ping the on-link PE address first.
+        for (host, gw6) in [(CE_HOST, L3V6_GW_A), (H_HOST, L3V6_GW_B)] {
+            ping_until(w, host, gw6.s(), 30).await?;
+        }
+    }
+    Ok(())
 }
 
 /// Removes `vpn_dp_setup`'s hosts and networks.
@@ -8118,16 +8129,45 @@ async fn link_back(w: &World, router: &str, nets: &[&str], names: &[&str]) -> an
         w.dock.network_connect(net, router).await;
         let mac = w.dock.mac(router, net).await?;
         // A bond may hold the new NIC already: its `address` is then the bond's MAC,
-        // and its own one is `bonding_slave/perm_hwaddr` (#1753).
-        let script = format!(
+        // and its own one is `bonding_slave/perm_hwaddr` (#1753). Docker returns
+        // before the NIC is moved into the netns: poll for it (#1959).
+        let find = format!(
             "for i in /sys/class/net/eth*; do \
              a=$(cat $i/bonding_slave/perm_hwaddr 2>/dev/null || cat $i/address); \
-             [ \"$a\" = {mac} ] && n=${{i##*/}}; done; \
-             [ \"$n\" = {name} ] || {{ ip link set \"$n\" down && ip link set \"$n\" name {name}; }}"
+             [ \"$a\" = {mac} ] && echo ${{i##*/}}; done; true"
         );
-        w.dock
-            .in_netns(NETNS_HELPER_IMAGE, router, &["sh", "-c", &script])
-            .await?;
+        let found = poll(Duration::from_secs(15), async || {
+            let out = w
+                .dock
+                .in_netns(NETNS_HELPER_IMAGE, router, &["sh", "-c", &find])
+                .await?;
+            match out.trim() {
+                "" => Err(anyhow::anyhow!("no NIC with MAC {mac} yet")),
+                n => Ok(n.to_owned()),
+            }
+        })
+        .await;
+        let nic = match found {
+            Ok(n) => n,
+            Err(e) => {
+                let seen = w
+                    .dock
+                    .in_netns(
+                        NETNS_HELPER_IMAGE,
+                        router,
+                        &["sh", "-c", "ip -o link; head /sys/class/net/*/address"],
+                    )
+                    .await
+                    .unwrap_or_default();
+                bail!("{router}: {e} on network {net} within 15 s; saw:\n{seen}");
+            }
+        };
+        if nic != *name {
+            let script = format!("ip link set {nic} down && ip link set {nic} name {name}");
+            w.dock
+                .in_netns(NETNS_HELPER_IMAGE, router, &["sh", "-c", &script])
+                .await?;
+        }
     }
     Ok(())
 }
@@ -10908,20 +10948,70 @@ async fn bridge_port_state(
 }
 
 /// Pings `ip` from `host` until one reply comes back, for at most `secs`.
+/// A ping that needs over `SLOW_PING` tries dumps the CE's and its PE's
+/// addresses, neighbours and routes once (#1969), so a slow data plane names
+/// its cause in the log instead of only failing.
 async fn ping_until(w: &World, host: &str, ip: &str, secs: u32) -> anyhow::Result<()> {
+    const SLOW_PING: u32 = 4;
     let mut last = String::new();
-    for _ in 0..secs {
+    let mut dumped = false;
+    for n in 0..secs {
         let (code, out) = w
             .dock
             .exec(host, &["ping", "-c", "1", "-W", "1", ip])
             .await?;
         if code == 0 {
+            if dumped {
+                log(format!("SLOW PING: {host} reached {ip} after {n} tries"));
+                dp_dump(w, host).await;
+            }
             return Ok(());
         }
         last = out;
+        if n + 1 == SLOW_PING {
+            log(format!(
+                "SLOW PING: {host} has not reached {ip} after {SLOW_PING} tries"
+            ));
+            dp_dump(w, host).await;
+            dumped = true;
+        }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
+    dp_dump(w, host).await;
     bail!("{host} never reached {ip} within {secs}s: {}", last.trim())
+}
+
+/// Logs `host`'s and its PE's L3 state (the PE through the helper image, which
+/// has iproute2); best effort, never fails.
+async fn dp_dump(w: &World, host: &str) {
+    let script = "ip addr; ip -6 neigh; ip neigh; ip route; ip -6 route; \
+                  ip route show table all | head -40; ip -6 route show table all | head -40; \
+                  ip -f mpls route";
+    let mut rows = vec![(
+        host.to_string(),
+        w.dock.exec(host, &["sh", "-c", script]).await,
+    )];
+    let pe = if host == CE_HOST {
+        Some("router-a")
+    } else if host == H_HOST {
+        Some("router-b")
+    } else {
+        None
+    };
+    if let Some(pe) = pe {
+        let r = w
+            .dock
+            .in_netns(NETNS_HELPER_IMAGE, pe, &["sh", "-c", script])
+            .await
+            .map(|o| (0, o));
+        rows.push((pe.to_string(), r));
+    }
+    for (who, r) in rows {
+        match r {
+            Ok((_, out)) => log(format!("DUMP {who}:\n{out}")),
+            Err(e) => log(format!("DUMP {who}: {e}")),
+        }
+    }
 }
 
 /// `evpn-single-active`: EVPN single-active multi-homing (RFC 7432 §8.5), for

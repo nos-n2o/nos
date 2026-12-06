@@ -1159,6 +1159,7 @@ impl LinuxInterfaceDriver {
                 .execute()
                 .await?;
             info!(interface = %interface, mtu, "set parent mtu before vlan sub-interfaces");
+            self.links.applied();
         }
 
         let mut links = self.handle.link().get().execute();
@@ -1241,6 +1242,7 @@ impl LinuxInterfaceDriver {
                     .execute()
                     .await?;
                 info!(interface = %interface, sub_interface = %subname, mtu, "applied sub-interface mtu");
+                self.links.applied();
             }
 
             match master {
@@ -1508,6 +1510,10 @@ impl bridge_port::PortKernel for LinuxInterfaceDriver {
 
 #[async_trait]
 impl InterfaceDriver for LinuxInterfaceDriver {
+    fn applied(&self) {
+        self.links.applied();
+    }
+
     async fn apply(&self, desired: &InterfaceState) -> Result<(), DriverError> {
         let loopback_table = loopback_table_name(&desired.name);
 
@@ -1567,15 +1573,22 @@ impl InterfaceDriver for LinuxInterfaceDriver {
         } else {
             link_set.up()
         };
-        if let Some(mtu) = want.and_then(|want| mtu_change(&link, want)) {
+        let mtu_changed = if let Some(mtu) = want.and_then(|want| mtu_change(&link, want)) {
             link_set = link_set.mtu(mtu);
             info!(interface = %desired.name, mtu, "applied interface mtu");
-        }
+            true
+        } else {
+            false
+        };
         if let Some(alias) = alias_change(&link, desired.description.as_deref()) {
             link_set = link_set.append_extra_attribute(LinkAttribute::IfAlias(alias));
             info!(interface = %desired.name, "applied interface description");
         }
         self.handle.link().set(link_set.build()).execute().await?;
+        if mtu_changed {
+            // The kernel has the new MTU: wake ospfd and friends (#1963).
+            self.links.applied();
+        }
         trace!(interface = %desired.name, "ensuring interface administratively up");
         if loopback_table.is_none() {
             // Up means the kernel opened a freshly enslaved port: close it.
@@ -1759,15 +1772,21 @@ impl InterfaceDriver for LinuxInterfaceDriver {
         } else {
             link_set.up()
         };
-        if let Some(mtu) = mtu_change(&link, desired.mtu.unwrap_or(DEFAULT_MTU)) {
+        let mtu_changed = if let Some(mtu) = mtu_change(&link, desired.mtu.unwrap_or(DEFAULT_MTU)) {
             link_set = link_set.mtu(mtu);
             info!(port_aggregate = %desired.name, mtu, "applied port aggregate mtu");
-        }
+            true
+        } else {
+            false
+        };
         if let Some(alias) = alias_change(&link, desired.description.as_deref()) {
             link_set = link_set.append_extra_attribute(LinkAttribute::IfAlias(alias));
             info!(port_aggregate = %desired.name, "applied port aggregate description");
         }
         self.handle.link().set(link_set.build()).execute().await?;
+        if mtu_changed {
+            self.links.applied();
+        }
         self.reconcile_stp_port(
             &ifname,
             untagged_domain(&desired.switching_profile_members),

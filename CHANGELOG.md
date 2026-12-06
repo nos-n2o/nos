@@ -71,6 +71,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - **TACACS+**: authorization and accounting use minor version 0 (RFC 8907 section 5.4.1); an authorization reply with a mandatory attribute NOS does not implement refuses the login (`name*value` is ignored); FOLLOW, RESTART and ERROR answers are a refused login, not an unreachable server, so the local user no longer takes over.
 - **RADIUS**: a retransmission is byte-identical to the first request (RFC 2865 section 3), so a server's duplicate cache and one-time-password backends work.
 - **LACP**: a member without carrier leaves the active set at once, not after the LACP timeout (up to 90 s at the slow rate); a LACPDU that failed to send is sent again, and a partner with a stale view of us is told again (802.1AX `update_NTT`).
+- **Interfaces, RIB, OSPF**: a changed interface address or MTU now wakes `nos-ribd` and `nos-ospfd` at once, after `nos-interfaced` published the new state; since the 60 s re-sync tick (#1953) the wake could be missed and cost up to 60 s (#1963).
 - **EVPN**: when the Type-4 routes of a segment differ in DF algorithm or AC-DF capability, every PE runs the default election (modulo, no AC-DF), RFC 8584 section 2.2.1; before, the two choices were made apart.
 
 ### Security
