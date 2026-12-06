@@ -2024,6 +2024,10 @@ impl InterfaceDriver for LinuxInterfaceDriver {
                 }
                 None => {}
             }
+            // A device of that name without our marker (a half-made one): redo it.
+            if let Some(stale) = self.find_link(&dev).await? {
+                self.handle.link().del(stale.header.index).execute().await?;
+            }
             let mut msg = LinkMessage::default();
             msg.attributes.push(LinkAttribute::IfName(dev.clone()));
             msg.attributes.push(LinkAttribute::IfAlias(spec.alias()));
@@ -2043,7 +2047,12 @@ impl InterfaceDriver for LinuxInterfaceDriver {
                 .ok_or_else(|| DriverError::LinkNotFoundAfterCreate(dev.clone()))?;
             self.handle
                 .link()
-                .set(LinkUnspec::new_with_index(link.header.index).up().build())
+                .set(
+                    LinkUnspec::new_with_index(link.header.index)
+                        .up()
+                        .append_extra_attribute(LinkAttribute::IfAlias(spec.alias()))
+                        .build(),
+                )
                 .execute()
                 .await?;
             info!(session = %spec.session, device = %dev, "created erspan device");
