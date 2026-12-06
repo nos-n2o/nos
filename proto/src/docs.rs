@@ -761,6 +761,24 @@ InterfaceL3Urpf,
     SwitchingProfileMemberInnerVlan,
     /// `SwitchingProfileMember.isolated`
     SwitchingProfileMemberIsolated,
+    /// `Config.mirror_sessions`
+    MirrorSession,
+    /// `MirrorSession.sources`
+    MirrorSessionSource,
+    /// `MirrorSource.direction`
+    MirrorSessionSourceDirection,
+    /// `MirrorSession.destination_interface`
+    MirrorSessionDestinationInterface,
+    /// `MirrorSession.erspan_source`
+    MirrorSessionErspanSource,
+    /// `MirrorSession.erspan_destination`
+    MirrorSessionErspanDestination,
+    /// `MirrorSession.erspan_routing_table`
+    MirrorSessionErspanRoutingTable,
+    /// `MirrorSession.erspan_id`
+    MirrorSessionErspanId,
+    /// `MirrorSession.erspan_version`
+    MirrorSessionErspanVersion,
     /// `SwitchingProfile.mac_limit`
     SwitchingProfileMacLimit,
     /// `SwitchingProfile.mac_limit_action`

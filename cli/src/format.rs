@@ -2744,6 +2744,7 @@ pub fn render_diff(diff: &ConfigDiff, color: bool) -> String {
         admin,
         ra_profiles,
         lldp_med_profiles,
+        mirror_sessions,
     } = diff;
     let mut lines = Vec::new();
 
@@ -2783,6 +2784,7 @@ pub fn render_diff(diff: &ConfigDiff, color: bool) -> String {
         acls,
         ra_profiles,
         lldp_med_profiles,
+        mirror_sessions,
     ] {
         for section in sections {
             render_section(&mut lines, section, 0, color);
