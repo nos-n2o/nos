@@ -121,6 +121,8 @@ pub struct InterfaceState {
     /// `(domain, tag, inner VLANs)` of the members that declare inner VLANs
     /// (#1589); the bridge-port VLAN table the driver keeps on that port.
     pub member_inner_vlans: Vec<(String, VlanTag, Vec<u16>)>,
+    /// `(domain, tag)` of the members that are `isolated` ports (#1855).
+    pub isolated_members: Vec<(String, VlanTag)>,
     /// The raw `Interface.port_aggregate` name, same shape as
     /// `switching_profile` — resolved to a real bond device name by the
     /// driver itself (via its own port-aggregate-id registry), not here,
@@ -168,6 +170,8 @@ pub struct PortAggregateState {
     /// `(domain, tag, inner VLANs)` of the members that declare inner VLANs
     /// (#1589); the bridge-port VLAN table the driver keeps on that port.
     pub member_inner_vlans: Vec<(String, VlanTag, Vec<u16>)>,
+    /// `(domain, tag)` of the members that are `isolated` ports (#1855).
+    pub isolated_members: Vec<(String, VlanTag)>,
     pub mtu: Option<u32>,
     pub subinterfaces: Vec<SubinterfaceState>,
     /// The real kernel bond device name, filled in from
@@ -705,6 +709,7 @@ pub async fn build_from_config(
             mode: agg.mode,
             switching_profile: agg.switching_profile.clone(),
             member_inner_vlans: resolve_member_inner_vlans(cfg, agg.switching_profile.as_deref()),
+            isolated_members: resolve_isolated_members(cfg, agg.switching_profile.as_deref()),
             switching_profile_members,
             mtu: agg.mtu,
             subinterfaces,
@@ -774,6 +779,7 @@ pub async fn build_from_config(
                 .or_else(|| iface.routing_table.clone()),
             switching_profile: iface.switching_profile.clone(),
             member_inner_vlans: resolve_member_inner_vlans(cfg, iface.switching_profile.as_deref()),
+            isolated_members: resolve_isolated_members(cfg, iface.switching_profile.as_deref()),
             switching_profile_members,
             port_aggregate: iface.port_aggregate.clone(),
             port_aggregate_active,
@@ -905,6 +911,22 @@ fn resolve_switching_profile_members(
 }
 
 /// The members of `switching_profile` that declare inner VLANs (#1589).
+/// `(domain, tag)` of the `isolated` members of `switching_profile`.
+fn resolve_isolated_members(
+    cfg: &Config,
+    switching_profile: Option<&str>,
+) -> Vec<(String, VlanTag)> {
+    switching_profile
+        .and_then(|name| cfg.switching_profiles.iter().find(|p| p.name == name))
+        .map_or_default(|p| {
+            p.members
+                .iter()
+                .filter(|m| m.isolated)
+                .map(|m| (m.broadcast_domain.clone(), m.tag))
+                .collect()
+        })
+}
+
 fn resolve_member_inner_vlans(
     cfg: &Config,
     switching_profile: Option<&str>,
@@ -1964,6 +1986,32 @@ pub(crate) mod tests {
         let t = i.kernel_tables();
         assert_eq!(t.get("eth0").map(String::as_str), Some("rt0"));
         assert_eq!(t.get("eth0.7").map(String::as_str), Some("rt7"));
+    }
+
+    #[test]
+    fn isolated_members_come_from_the_profile() {
+        let mut cfg = stp_config(StpMode::Rstp);
+        cfg.switching_profiles = vec![nos_proto::SwitchingProfile {
+            name: "sp".into(),
+            members: vec![
+                nos_proto::SwitchingProfileMember {
+                    broadcast_domain: "a".into(),
+                    tag: VlanTag::Untagged,
+                    isolated: true,
+                    ..Default::default()
+                },
+                nos_proto::SwitchingProfileMember {
+                    broadcast_domain: "b".into(),
+                    tag: VlanTag::Dot1ad(7),
+                    ..Default::default()
+                },
+            ],
+        }];
+        assert_eq!(
+            resolve_isolated_members(&cfg, Some("sp")),
+            vec![("a".to_string(), VlanTag::Untagged)]
+        );
+        assert_eq!(resolve_isolated_members(&cfg, None), []);
     }
 
     #[tokio::test]

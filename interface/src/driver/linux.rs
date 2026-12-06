@@ -31,7 +31,7 @@ use super::links::{self, Delta, LinkHub};
 use super::ownership::{plan_addresses, ADDR_PROTO, LINK_ALIAS};
 use super::MdbSnapshot;
 use super::{
-    bridge_registry, bridge_vlan, port_aggregate_registry, rib_client,
+    bridge_port, bridge_registry, bridge_vlan, port_aggregate_registry, rib_client,
     steering::{self, Op, SteeringState, Wanted, STEERING_PRIO},
     BridgePortRef, DriverError, InterfaceDriver, LinkWatch, Lookup, DEFAULT_MTU,
 };
@@ -240,7 +240,7 @@ enum TaggedMaster {
     /// A domain name, resolved to its bridge the same way as an `Untagged`
     /// member on the physical link itself.
     /// plus the inner VLANs the port carries in it (Q-in-VNI, #1589).
-    Bridge(String, Vec<u16>),
+    Bridge(String, Vec<u16>, bool),
     /// A routing table name (VRF assignment) and this subinterface's own
     /// addresses. `routing_table: None` still creates/addresses the
     /// sub-link, just with no master enslavement — mirrors the physical
@@ -289,6 +289,17 @@ fn alias_change(link: &LinkMessage, want: Option<&str>) -> Option<String> {
         _ => None,
     });
     (cur != Some(want)).then(|| want.to_string())
+}
+
+/// Kernel `IFNAMSIZ` minus the NUL.
+const IFNAMSIZ_MAX: usize = 15;
+
+/// The tag a sub-link name suffix carries: `100` is 802.1Q, `ad100` 802.1ad.
+fn sub_link_tag(suffix: &str) -> Option<VlanTag> {
+    match suffix.strip_prefix("ad") {
+        Some(id) => id.parse().ok().map(VlanTag::Dot1ad),
+        None => suffix.parse().ok().map(VlanTag::Dot1q),
+    }
 }
 
 /// Whether a tagged sub-link is configured `shutdown` (L3 subinterfaces only).
@@ -1117,12 +1128,12 @@ impl LinuxInterfaceDriver {
         &self,
         interface: &str,
         physical_index: u32,
-        desired: &[(u16, TaggedMaster)],
+        desired: &[(VlanTag, TaggedMaster)],
         parent_mtu: Option<u32>,
         stp: &StpPorts,
     ) -> Result<(), DriverError> {
         let prefix = format!("{interface}.");
-        let desired_tags: Vec<u16> = desired.iter().map(|(tag, _)| *tag).collect();
+        let desired_tags: Vec<VlanTag> = desired.iter().map(|(tag, _)| *tag).collect();
 
         if !desired.is_empty()
             && let Some(parent) = self.find_link(interface).await?
@@ -1155,10 +1166,7 @@ impl LinuxInterfaceDriver {
             let Some(name) = link_name(&link) else {
                 continue;
             };
-            let Some(tag) = name
-                .strip_prefix(&prefix)
-                .and_then(|t| t.parse::<u16>().ok())
-            else {
+            let Some(tag) = name.strip_prefix(&prefix).and_then(sub_link_tag) else {
                 continue;
             };
             if !desired_tags.contains(&tag) {
@@ -1172,15 +1180,31 @@ impl LinuxInterfaceDriver {
         }
 
         for (tag, master) in desired {
-            let subname = format!("{prefix}{tag}");
+            let subname = tag.link_name(interface);
+            if subname.len() > IFNAMSIZ_MAX {
+                warn!(interface = %interface, sub_interface = %subname, "sub-link name is longer than 15 bytes, not created");
+                continue;
+            }
+            let (vid, ad) = match tag {
+                VlanTag::Dot1ad(id) => (*id, true),
+                VlanTag::Dot1q(id) => (*id, false),
+                VlanTag::Untagged => continue,
+            };
             let sub_link = if let Some(link) = self.find_link(&subname).await? {
                 link
             } else {
-                let mut msg = LinkVlan::new(&subname, physical_index, *tag).build();
+                let builder = LinkVlan::new(&subname, physical_index, vid);
+                let mut msg = if ad {
+                    builder
+                        .protocol(rtnetlink::packet_route::link::VlanProtocol::Ieee8021Ad)
+                        .build()
+                } else {
+                    builder.build()
+                };
                 msg.attributes
                     .push(LinkAttribute::IfAlias(LINK_ALIAS.to_string()));
                 self.handle.link().add(msg).execute().await?;
-                info!(interface = %interface, sub_interface = %subname, tag, "created vlan sub-interface");
+                info!(interface = %interface, sub_interface = %subname, vid, ad, "created vlan sub-interface");
                 self.links.applied();
                 self.find_link(&subname)
                     .await?
@@ -1220,7 +1244,7 @@ impl LinuxInterfaceDriver {
             }
 
             match master {
-                TaggedMaster::Bridge(domain, inner) => {
+                TaggedMaster::Bridge(domain, inner, isolated) => {
                     let index = sub_link.header.index;
                     self.trap_before_enslave(&subname, index, Some(domain), stp)
                         .await?;
@@ -1241,6 +1265,14 @@ impl LinuxInterfaceDriver {
                             &subname,
                             sub_link.header.index,
                             inner,
+                        )
+                        .await?;
+                        bridge_port::reconcile_flag(
+                            self,
+                            &subname,
+                            index,
+                            bridge_port::BridgePortFlag::Isolated,
+                            *isolated,
                         )
                         .await?;
                     }
@@ -1283,7 +1315,7 @@ impl LinuxInterfaceDriver {
             }
             // Up means the kernel opened the port: close it again at once.
             let domain = match master {
-                TaggedMaster::Bridge(domain, _) => Some(domain.as_str()),
+                TaggedMaster::Bridge(domain, ..) => Some(domain.as_str()),
                 TaggedMaster::Vrf { .. } => None,
             };
             self.reconcile_stp_port(&subname, domain, stp).await?;
@@ -1316,6 +1348,7 @@ impl LinuxInterfaceDriver {
         link: &LinkMessage,
         switching_profile_members: &[(String, VlanTag)],
         member_inner_vlans: &[(String, VlanTag, Vec<u16>)],
+        isolated_members: &[(String, VlanTag)],
         port_aggregate: Option<&str>,
         port_aggregate_active: bool,
         subinterfaces: &[SubinterfaceState],
@@ -1381,6 +1414,14 @@ impl LinuxInterfaceDriver {
                 &inner_for(member_inner_vlans, domain, VlanTag::Untagged),
             )
             .await?;
+            bridge_port::reconcile_flag(
+                self,
+                name,
+                index,
+                bridge_port::BridgePortFlag::Isolated,
+                isolated_members.contains(&(domain.to_string(), VlanTag::Untagged)),
+            )
+            .await?;
         }
         // Fail-safe, as soon as the enslaved port exists: before the caller's
         // trailing `up` where the link is still down (the kernel keeps it
@@ -1391,23 +1432,23 @@ impl LinuxInterfaceDriver {
         // Union of L2 dot1q switching-profile members and L3 subinterfaces
         // (tag>0) — commit-time validation guarantees the two sets of tags
         // are disjoint, so each tag appears in at most one of the two.
-        let mut tagged: Vec<(u16, TaggedMaster)> = switching_profile_members
+        let mut tagged: Vec<(VlanTag, TaggedMaster)> = switching_profile_members
             .iter()
             .filter_map(|(domain, tag)| match tag {
-                VlanTag::Dot1q(id) => Some((
-                    *id,
+                VlanTag::Dot1q(_) | VlanTag::Dot1ad(_) => Some((
+                    *tag,
                     TaggedMaster::Bridge(
                         domain.clone(),
                         inner_for(member_inner_vlans, domain, *tag),
+                        isolated_members.contains(&(domain.clone(), *tag)),
                     ),
                 )),
-                // ponytail: 802.1ad sub-links arrive with the QinQ batch.
-                VlanTag::Untagged | VlanTag::Dot1ad(_) => None,
+                VlanTag::Untagged => None,
             })
             .collect();
         tagged.extend(subinterfaces.iter().filter(|s| s.tag > 0).map(|s| {
             (
-                s.tag,
+                VlanTag::Dot1q(s.tag),
                 TaggedMaster::Vrf {
                     routing_table: s.routing_table.clone(),
                     addresses: s.addresses.clone(),
@@ -1447,6 +1488,22 @@ fn untagged_domain(members: &[(String, VlanTag)]) -> Option<&str> {
         .iter()
         .find(|(_, tag)| *tag == VlanTag::Untagged)
         .map(|(domain, _)| domain.as_str())
+}
+
+#[async_trait]
+impl bridge_port::PortKernel for LinuxInterfaceDriver {
+    async fn link(&self, index: u32) -> Result<Option<LinkMessage>, DriverError> {
+        let mut links = self.handle.link().get().match_index(index).execute();
+        match links.try_next().await {
+            Ok(l) => Ok(l),
+            Err(rtnetlink::Error::NetlinkError(e)) if e.raw_code() == -ENODEV => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    async fn set_attr(&self, index: u32, attr: DefaultNla) -> Result<(), DriverError> {
+        self.set_port_attr(index, attr).await
+    }
 }
 
 #[async_trait]
@@ -1494,6 +1551,7 @@ impl InterfaceDriver for LinuxInterfaceDriver {
                 &link,
                 &desired.switching_profile_members,
                 &desired.member_inner_vlans,
+                &desired.isolated_members,
                 desired.port_aggregate.as_deref(),
                 desired.port_aggregate_active,
                 &desired.subinterfaces,
@@ -1686,6 +1744,7 @@ impl InterfaceDriver for LinuxInterfaceDriver {
             &link,
             &desired.switching_profile_members,
             &desired.member_inner_vlans,
+            &desired.isolated_members,
             None,
             true,
             &desired.subinterfaces,
@@ -2225,6 +2284,16 @@ mod tests {
     }
 
     #[test]
+    fn sub_link_names_round_trip_and_fit() {
+        assert_eq!(sub_link_tag("100"), Some(VlanTag::Dot1q(100)));
+        assert_eq!(sub_link_tag("ad100"), Some(VlanTag::Dot1ad(100)));
+        assert_eq!(sub_link_tag("adx"), None);
+        assert_eq!(sub_link_tag("x"), None);
+        assert!(VlanTag::Dot1ad(4094).link_name("eth1").len() <= IFNAMSIZ_MAX);
+        assert!(VlanTag::Dot1ad(4094).link_name("long-port").len() > IFNAMSIZ_MAX);
+    }
+
+    #[test]
     fn sub_link_shutdown_only_for_l3_subinterfaces() {
         let vrf = |shutdown| TaggedMaster::Vrf {
             routing_table: None,
@@ -2236,7 +2305,8 @@ mod tests {
         assert!(!sub_link_down(&vrf(false)));
         assert!(!sub_link_down(&TaggedMaster::Bridge(
             "d".into(),
-            Vec::new()
+            Vec::new(),
+            false
         )));
     }
 
@@ -2477,7 +2547,7 @@ mod tests {
         )
         .unwrap();
         let desired = [(
-            10u16,
+            VlanTag::Dot1q(10),
             TaggedMaster::Vrf {
                 shutdown: false,
                 routing_table: None,

@@ -10,6 +10,7 @@
 
 pub mod bridge_fdb;
 pub mod bridge_mcast;
+pub mod bridge_port;
 pub mod bridge_registry;
 pub mod bridge_vlan;
 pub mod links;
