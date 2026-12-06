@@ -68,7 +68,10 @@ async fn handle_connection(stream: Stream, role: Role, shared: Shared) {
             }
         };
         if !allowed(role, &req) {
-            warn!(role = role.as_str(), "isis request refused: this role may not send it");
+            warn!(
+                role = role.as_str(),
+                "isis request refused: this role may not send it"
+            );
             break;
         }
         let event = match req {
@@ -88,7 +91,7 @@ async fn handle_connection(stream: Stream, role: Role, shared: Shared) {
     }
 }
 
-fn mac(m: &[u8; 6]) -> String {
+fn mac(m: [u8; 6]) -> String {
     format!(
         "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
         m[0], m[1], m[2], m[3], m[4], m[5]
@@ -96,7 +99,11 @@ fn mac(m: &[u8; 6]) -> String {
 }
 
 fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
+    use std::fmt::Write as _;
+    b.iter().fold(String::new(), |mut s, x| {
+        let _ = write!(s, "{x:02x}");
+        s
+    })
 }
 
 /// Every adjacency of every circuit, ordered by interface, level, system ID.
@@ -112,7 +119,7 @@ pub fn neighbors(shared: &Shared, now: Instant) -> Vec<IsisNeighborSummary> {
                 interface: name.clone(),
                 level,
                 state: n.state,
-                snpa: mac(&n.snpa),
+                snpa: mac(n.snpa),
                 hold_time_secs: u32::try_from(n.deadline.saturating_duration_since(now).as_secs())
                     .unwrap_or(u32::MAX),
                 area_addresses: n.areas.iter().map(|a| hex(a)).collect(),
@@ -141,12 +148,8 @@ fn interface_row(name: &str, c: &CircuitShared) -> IsisInterfaceSummary {
         circuit_type: c.spec.circuit_type.as_str().to_string(),
         network_type: c.spec.network.as_str().to_string(),
         state: if c.up { "up" } else { "down" }.to_string(),
-        dis_level_1: broadcast
-            .then(|| dis_text(adj, IsisLevel::L1))
-            .flatten(),
-        dis_level_2: broadcast
-            .then(|| dis_text(adj, IsisLevel::L2))
-            .flatten(),
+        dis_level_1: broadcast.then(|| dis_text(adj, IsisLevel::L1)).flatten(),
+        dis_level_2: broadcast.then(|| dis_text(adj, IsisLevel::L2)).flatten(),
         metric_level_1: c.spec.metric[0],
         metric_level_2: c.spec.metric[1],
         adjacency_count: u32::try_from(adj.map_or(0, Adjacencies::up_count)).unwrap_or(u32::MAX),
@@ -293,24 +296,24 @@ mod tests {
         let _server = start(&path, shared, &id).unwrap();
         for role in [Role::User, Role::Bgpd] {
             let id = nos_pki::testing::shared().identity(role.as_str(), "x");
-            let s = id.connect(&path, &PeerId::new("isisd", "i")).await.unwrap();
-            let (r, w) = tokio::io::split(s);
-            let mut r = FramedRead::new(r, IpcCodec::<IsisEvent>::default());
-            let mut w = FramedWrite::new(w, IpcCodec::<IsisRequest>::default());
+            let conn = id.connect(&path, &PeerId::new("isisd", "i")).await.unwrap();
+            let (rd, wr) = tokio::io::split(conn);
+            let mut r = FramedRead::new(rd, IpcCodec::<IsisEvent>::default());
+            let mut w = FramedWrite::new(wr, IpcCodec::<IsisRequest>::default());
             w.send(IsisRequest::GetInterfaces).await.unwrap();
             let reply = tokio::time::timeout(Duration::from_secs(5), r.next())
                 .await
                 .unwrap();
             if role == Role::User {
-                let Some(Ok(IsisEvent::Interfaces(i))) = reply else {
+                let Some(Ok(IsisEvent::Interfaces(rows))) = reply else {
                     panic!("no interfaces");
                 };
-                assert_eq!(i.len(), 1);
+                assert_eq!(rows.len(), 1);
                 w.send(IsisRequest::GetNeighbors).await.unwrap();
-                let Some(Ok(IsisEvent::Neighbors(n))) = r.next().await else {
+                let Some(Ok(IsisEvent::Neighbors(rows))) = r.next().await else {
                     panic!("no neighbors");
                 };
-                assert_eq!(n.len(), 2);
+                assert_eq!(rows.len(), 2);
             } else {
                 assert!(reply.is_none(), "refused role must get no reply");
             }

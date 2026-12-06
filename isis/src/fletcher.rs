@@ -38,7 +38,10 @@ pub fn create(region: &[u8], offset: usize) -> [u8; 2] {
     if y > 255 {
         y -= 255;
     }
-    [u8::try_from(x).unwrap_or(0xff), u8::try_from(y).unwrap_or(0xff)]
+    [
+        u8::try_from(x).unwrap_or(0xff),
+        u8::try_from(y).unwrap_or(0xff),
+    ]
 }
 
 /// Whether `region` (checksum bytes included) verifies: both sums are 0.
@@ -54,10 +57,7 @@ pub fn verify(region: &[u8]) -> bool {
 pub fn set_lsp_checksum(pdu: &mut [u8]) {
     pdu[LSP_CHECKSUM_AT] = 0;
     pdu[LSP_CHECKSUM_AT + 1] = 0;
-    let c = create(
-        &pdu[LSP_COVERED_FROM..],
-        LSP_CHECKSUM_AT - LSP_COVERED_FROM,
-    );
+    let c = create(&pdu[LSP_COVERED_FROM..], LSP_CHECKSUM_AT - LSP_COVERED_FROM);
     pdu[LSP_CHECKSUM_AT] = c[0];
     pdu[LSP_CHECKSUM_AT + 1] = c[1];
 }
@@ -78,7 +78,7 @@ mod tests {
         for seed in 0u32..200 {
             let len = 27 + (seed as usize % 60);
             let mut pdu: Vec<u8> = (0..len)
-                .map(|i| u8::try_from((i as u32 * 31 + seed * 7) % 256).unwrap())
+                .map(|i| u8::try_from((u32::try_from(i).unwrap() * 31 + seed * 7) % 256).unwrap())
                 .collect();
             set_lsp_checksum(&mut pdu);
             assert!(lsp_checksum_ok(&pdu), "seed {seed}");

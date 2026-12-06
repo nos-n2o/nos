@@ -15,6 +15,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - **EVPN**: `mac-mobility move-limit`, `move-window` and `auto-release` per BGP instance, and `clear bgp <instance> mac-mobility` (REST `POST /v1/bgp/{instance}/clear-mac-mobility`) to release a frozen duplicate MAC.
 
 - **BGP-4**: sessions with MD5 and TCP-AO authentication, GTSM, route reflection, route-server mode, four-octet ASNs, route flap damping, graceful restart, flowspec (including VPN flowspec) enforced through ACLs, RPKI, BMP, L3VPN and MPLS/segment routing. See [BGP](docs/protocols/bgp.md).
+- **IS-IS** (foundation): `isis instance` and `isis profile` config, `nos-isisd` forms level-1 and level-2 adjacencies on LAN and point-to-point links (RFC 5303 three-way), `show isis neighbor|interface`, `GET /v1/isis/*`. LSDB, SPF and routes follow. See [IS-IS](docs/protocols/isis.md).
 - **OSPFv2 and OSPFv3**: adjacencies on point-to-point and broadcast links, areas, ABR and ASBR, SPF with loop-free alternates, authentication (RFC 2328 appendix D, RFC 5709, RFC 7166), graceful restart. See [OSPF](docs/protocols/ospf.md) and [OSPFv3](docs/protocols/ospfv3.md).
 - **Routing policy**: the RPL language for BGP import and export policy, prefix lists, community and AS-path lists. See [Routing policy](docs/protocols/routing-policy.md).
 - **Routing tables and RIB**: one VRF per routing table, static routes, redistribution, best-path selection programmed into the Linux kernel. See [Routing tables](docs/protocols/routing-tables.md).

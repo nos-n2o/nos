@@ -67,7 +67,8 @@ pub struct Net {
 /// bytes before it are the system ID, the rest is the area (1 to 13 bytes).
 pub fn parse_net(s: &str) -> Result<Net, String> {
     let hex: String = s.chars().filter(|c| *c != '.').collect();
-    if hex.is_empty() || hex.len() % 2 != 0 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if hex.is_empty() || !hex.len().is_multiple_of(2) || !hex.bytes().all(|b| b.is_ascii_hexdigit())
+    {
         return Err("a NET is hex digits in whole bytes, e.g. 49.0001.0000.0000.0001.00".into());
     }
     let bytes: Vec<u8> = (0..hex.len())

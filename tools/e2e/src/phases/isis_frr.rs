@@ -75,9 +75,9 @@ fn rows(v: &Value) -> Vec<&Value> {
 
 /// Whether the reply holds FRR as an `Up` neighbor at `level`.
 fn up_at(v: &Value, level: &str) -> bool {
-    rows(v).iter().any(|r| {
-        r["system_id"] == FRR_SID && r["level"] == level && r["state"] == "Up"
-    })
+    rows(v)
+        .iter()
+        .any(|r| r["system_id"] == FRR_SID && r["level"] == level && r["state"] == "Up")
 }
 
 /// Whether the reply holds FRR as a neighbor (any state) at `level`.
@@ -120,18 +120,16 @@ async fn dump(w: &World, e: anyhow::Error) -> anyhow::Error {
 /// blocks level 1 only, and the hellos are padded and never over the MTU.
 pub async fn isis_frr_lan(w: &mut World) -> anyhow::Result<()> {
     w.up(&[]).await?;
-    let conf = frr_conf(
-        "eth0",
-        "broadcast",
-        FRR_NET,
-        " isis priority 100\n",
-    );
+    let conf = frr_conf("eth0", "broadcast", FRR_NET, " isis priority 100\n");
     frr_start(w, "router-f", NET, IP_G.s(), &["isisd"], "", &conf).await?;
     let a = w.a()?;
     let steps = async {
         log("level-1-2 on both sides: both levels Up");
-        a.provision_flags(&with_base(A, nos_flags("level-1-2", "level-1-2", "broadcast")))
-            .await?;
+        a.provision_flags(&with_base(
+            A,
+            nos_flags("level-1-2", "level-1-2", "broadcast"),
+        ))
+        .await?;
         a.wait_state(SHOW_NEIGHBORS, 60, |v| up_at(v, "L1") && up_at(v, "L2"))
             .await?;
 
@@ -167,9 +165,10 @@ pub async fn isis_frr_lan(w: &mut World) -> anyhow::Result<()> {
         log("hellos are padded to the MTU and none was over it");
         let v = a
             .wait_state(SHOW_INTERFACES, 30, |v| {
-                v.as_array().into_iter().flatten().any(|i| {
-                    i["result"][0]["padded_hellos"].as_u64().unwrap_or(0) > 0
-                })
+                v.as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|i| i["result"][0]["padded_hellos"].as_u64().unwrap_or(0) > 0)
             })
             .await?;
         anyhow::ensure!(
@@ -178,23 +177,32 @@ pub async fn isis_frr_lan(w: &mut World) -> anyhow::Result<()> {
         );
 
         log("NOS runs level 1 only: only the level-1 adjacency");
-        a.provision_flags(&with_base(A, nos_flags("level-1-2", "level-1", "broadcast")))
-            .await?;
+        a.provision_flags(&with_base(
+            A,
+            nos_flags("level-1-2", "level-1", "broadcast"),
+        ))
+        .await?;
         a.wait_state(SHOW_NEIGHBORS, 60, |v| {
             up_at(v, "L1") && !present_at(v, "L2")
         })
         .await?;
         log("NOS runs level 2 only: only the level-2 adjacency");
-        a.provision_flags(&with_base(A, nos_flags("level-1-2", "level-2", "broadcast")))
-            .await?;
+        a.provision_flags(&with_base(
+            A,
+            nos_flags("level-1-2", "level-2", "broadcast"),
+        ))
+        .await?;
         a.wait_state(SHOW_NEIGHBORS, 60, |v| {
             up_at(v, "L2") && !present_at(v, "L1")
         })
         .await?;
 
         log("both levels again, then FRR moves to another area: level 1 stays down");
-        a.provision_flags(&with_base(A, nos_flags("level-1-2", "level-1-2", "broadcast")))
-            .await?;
+        a.provision_flags(&with_base(
+            A,
+            nos_flags("level-1-2", "level-1-2", "broadcast"),
+        ))
+        .await?;
         a.wait_state(SHOW_NEIGHBORS, 60, |v| up_at(v, "L1") && up_at(v, "L2"))
             .await?;
         w.dock
@@ -288,15 +296,18 @@ pub async fn isis_frr_holdtimer(w: &mut World) -> anyhow::Result<()> {
         a.wait_state(SHOW_NEIGHBORS, 30, |v| up_at(v, "L1")).await?;
         log("FRR isisd stops: the adjacency leaves Up within the 3 s hold time");
         w.dock.signal_process("router-f", "isisd", "-STOP").await?;
-        a.wait_state(SHOW_NEIGHBORS, 15, |v| !present_at(v, "L1") && !present_at(v, "L2"))
-            .await?;
+        a.wait_state(SHOW_NEIGHBORS, 15, |v| {
+            !present_at(v, "L1") && !present_at(v, "L2")
+        })
+        .await?;
         log("FRR isisd runs again: Up again");
         w.dock.signal_process("router-f", "isisd", "-CONT").await?;
         a.wait_state(SHOW_NEIGHBORS, 60, |v| up_at(v, "L1") && up_at(v, "L2"))
             .await?;
         log("router-a's link goes admin-down: the adjacency is flushed at once");
         w.set_link("router-a", "eth1", false).await?;
-        a.wait_state(SHOW_NEIGHBORS, 5, |v| rows(v).is_empty()).await?;
+        a.wait_state(SHOW_NEIGHBORS, 5, |v| rows(v).is_empty())
+            .await?;
         w.set_link("router-a", "eth1", true).await?;
         a.wait_state(SHOW_NEIGHBORS, 60, |v| up_at(v, "L1") && up_at(v, "L2"))
             .await?;
@@ -317,13 +328,13 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn reply(rows: Value) -> Value {
+    fn reply(rows: &Value) -> Value {
         json!([{"instance": "isis1", "result": rows}])
     }
 
     #[test]
     fn row_helpers_read_the_rest_shape() {
-        let v = reply(json!([
+        let v = reply(&json!([
             {"system_id": FRR_SID, "level": "L1", "state": "Up"},
             {"system_id": FRR_SID, "level": "L2", "state": "Initializing"},
             {"system_id": "0000.0000.0009", "level": "L2", "state": "Up"},
@@ -332,12 +343,15 @@ mod tests {
         assert!(!up_at(&v, "L2"), "Init is not Up");
         assert!(present_at(&v, "L2"));
         assert_eq!(rows(&v).len(), 3);
-        assert!(rows(&json!([{"instance": "i", "error": "down"}])).is_empty());
+        assert_eq!(
+            rows(&json!([{"instance": "i", "error": "down"}])),
+            Vec::<&Value>::new()
+        );
     }
 
     #[test]
     fn dis_is_read_per_circuit_and_level() {
-        let v = reply(json!([
+        let v = reply(&json!([
             {"interface": "eth0", "dis_level_1": "0000.0000.00f1.01", "dis_level_2": null},
         ]));
         assert_eq!(dis_of(&v, "eth0", 1).as_deref(), Some("0000.0000.00f1.01"));
@@ -348,7 +362,9 @@ mod tests {
     #[test]
     fn flags_and_conf_carry_the_levels() {
         let f = nos_flags("level-1-2", "level-1", "broadcast");
-        assert!(f.windows(2).any(|w| w[0] == "--isis-circuit-type" && w[1] == "level-1"));
+        assert!(f
+            .windows(2)
+            .any(|w| w[0] == "--isis-circuit-type" && w[1] == "level-1"));
         let c = frr_conf("eth1", "point-to-point", FRR_NET, "");
         assert!(c.contains("isis network point-to-point") && c.contains("net 49.0001"));
         assert!(c.contains("metric-style wide"));

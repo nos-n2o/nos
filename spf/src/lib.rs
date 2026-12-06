@@ -62,11 +62,14 @@ impl Graph {
     /// # Panics
     /// When `from` or `to` is not a vertex.
     pub fn add_edge(&mut self, from: usize, to: usize, metric: u32) -> usize {
-        self.add_edge_with(from, Edge {
-            to,
-            metric,
-            usable: true,
-        })
+        self.add_edge_with(
+            from,
+            Edge {
+                to,
+                metric,
+                usable: true,
+            },
+        )
     }
 
     /// Adds `edge` to `from`'s list; returns its position there.
@@ -155,7 +158,11 @@ pub fn compute(graph: &Graph, root: usize) -> Spf {
                 continue;
             }
             let nd = d + u64::from(e.metric);
-            let inherited: Vec<usize> = if u == root { vec![idx] } else { hops[u].clone() };
+            let inherited: Vec<usize> = if u == root {
+                vec![idx]
+            } else {
+                hops[u].clone()
+            };
             match dist[e.to] {
                 Some(old) if old < nd => {}
                 Some(old) if old == nd => {
@@ -254,11 +261,14 @@ mod tests {
     #[test]
     fn unusable_edge_is_skipped() {
         let mut g = line(3);
-        g.add_edge_with(0, Edge {
-            to: 1,
-            metric: 1,
-            usable: false,
-        });
+        g.add_edge_with(
+            0,
+            Edge {
+                to: 1,
+                metric: 1,
+                usable: false,
+            },
+        );
         let alt = g.add_edge(0, 2, 5);
         g.add_edge(2, 1, 5);
         let s = compute(&g, 0);
@@ -285,7 +295,10 @@ mod tests {
         g.add_edge(1, 2, 1);
         let d = reverse_distances(&g, 2);
         assert_eq!(d[1], Some(1));
-        assert_eq!(d[0], None, "0 would have to transit the overloaded vertex 1");
+        assert_eq!(
+            d[0], None,
+            "0 would have to transit the overloaded vertex 1"
+        );
     }
 
     #[test]

@@ -167,6 +167,7 @@ pub enum RoutingTableOp {
 
 impl RoutingTableOp {
     /// Applies this edit to `config`; fails with an `OpError` when its target is missing.
+    #[allow(clippy::too_many_lines, reason = "one arm per table edit")]
     pub fn apply(&self, config: &mut Config) -> Result<(), OpError> {
         match self {
             RoutingTableOp::Ensure { name } => {

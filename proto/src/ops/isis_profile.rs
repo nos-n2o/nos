@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::schema::{Config, IsisNetworkType, IsisProfile, IsisType};
+use crate::schema::{Config, IsisNetworkType, IsisPadding, IsisProfile, IsisType};
 
 use super::OpError;
 
@@ -138,7 +138,13 @@ impl IsisProfileOp {
                 p.priority_level_2 = *level_2;
             }
             Self::SetPassive { name, enabled } => find_mut(config, name)?.passive = *enabled,
-            Self::SetPadding { name, enabled } => find_mut(config, name)?.padding = *enabled,
+            Self::SetPadding { name, enabled } => {
+                find_mut(config, name)?.padding = if *enabled {
+                    IsisPadding::Enabled
+                } else {
+                    IsisPadding::Disabled
+                };
+            }
             Self::Delete { name } => {
                 let before = config.isis_profiles.len();
                 config.isis_profiles.retain(|p| &p.name != name);
@@ -208,7 +214,7 @@ mod tests {
         assert_eq!((p.hello_interval_level_1, p.hello_interval_level_2), (1, 2));
         assert_eq!(p.hello_multiplier, 5);
         assert_eq!((p.priority_level_1, p.priority_level_2), (7, 8));
-        assert!(p.passive && !p.padding);
+        assert!(p.passive && p.padding == IsisPadding::Disabled);
         IsisProfileOp::Delete { name: n() }.apply(&mut c).unwrap();
         assert!(matches!(
             IsisProfileOp::Delete { name: n() }.apply(&mut c),

@@ -118,14 +118,18 @@ fn log_events(name: &str, events: &[Event]) {
         match e {
             Event::Up {
                 level, system_id, ..
-            } => info!(interface = %name, level = %level, neighbor = %system_id, "isis adjacency up"),
+            } => {
+                info!(interface = %name, level = %level, neighbor = %system_id, "isis adjacency up");
+            }
             Event::Down {
                 level,
                 system_id,
                 reason,
-            } => info!(interface = %name, level = %level, neighbor = %system_id, reason, "isis adjacency down"),
+            } => {
+                info!(interface = %name, level = %level, neighbor = %system_id, reason, "isis adjacency down");
+            }
             Event::Dis { level, dis } => {
-                let dis = dis.map(|d| d.to_string()).unwrap_or_default();
+                let dis = dis.map_or_else(String::new, |d| d.to_string());
                 info!(interface = %name, level = %level, dis = %dis, "isis dis elected");
             }
         }
@@ -238,11 +242,9 @@ impl Task {
 
     async fn refresh_info(&mut self) {
         self.next_info = Instant::now() + INFO_REFRESH;
-        let Some(sock) = nos_daemon::watchdog::resolve_once(
-            &self.watchdog_socket,
-            &ServiceRef::Interfaces,
-        )
-        .await
+        let Some(sock) =
+            nos_daemon::watchdog::resolve_once(&self.watchdog_socket, &ServiceRef::Interfaces)
+                .await
         else {
             return;
         };
@@ -269,10 +271,7 @@ impl Task {
         let mtu = usize::try_from(self.mtu.max(576)).unwrap_or(1500);
         let pdus: Vec<(Vec<u8>, [u8; 6])> = {
             let guard = self.shared.lock().unwrap();
-            let Some(adj) = guard
-                .get(&self.spec.name)
-                .and_then(|c| c.adj.as_ref())
-            else {
+            let Some(adj) = guard.get(&self.spec.name).and_then(|c| c.adj.as_ref()) else {
                 return;
             };
             match self.spec.network {
@@ -333,9 +332,7 @@ impl Task {
                         let every = self
                             .with_adj(|c| c.adj.as_ref().map(|a| a.hello_interval(level)))
                             .flatten()
-                            .unwrap_or(Duration::from_secs(u64::from(
-                                self.spec.hello_interval[i],
-                            )));
+                            .unwrap_or(Duration::from_secs(u64::from(self.spec.hello_interval[i])));
                         self.next_hello[i] = now + every;
                     }
                 }

@@ -16,9 +16,7 @@ use std::time::{Duration, Instant};
 use nos_proto::schema::{IsisNetworkType, IsisType};
 use nos_proto::{IsisAdjState, IsisLevel, IsisThreeWay};
 
-use crate::packet::{
-    IihLan, IihP2p, LanId, SystemId, ThreeWayTlv, Tlv, NLPID_IPV4, NLPID_IPV6,
-};
+use crate::packet::{IihLan, IihP2p, LanId, SystemId, ThreeWayTlv, Tlv, NLPID_IPV4, NLPID_IPV6};
 
 /// Index of a level into the per-level arrays.
 const fn idx(level: IsisLevel) -> usize {
@@ -180,11 +178,10 @@ pub fn three_way_transition(local: IsisAdjState, received: IsisThreeWay) -> Thre
     use IsisThreeWay as R;
     use ThreeWayAction as A;
     match (local, received) {
-        (L::Down, R::Down) | (L::Initializing, R::Down) | (L::Up, R::Down) => A::Initialize,
-        (L::Down, R::Initializing) | (L::Initializing, R::Initializing) => A::Up,
+        (_, R::Down) => A::Initialize,
+        (L::Down | L::Initializing, R::Initializing) | (L::Initializing, R::Up) => A::Up,
         (L::Down, R::Up) => A::Down,
-        (L::Initializing, R::Up) => A::Up,
-        (L::Up, R::Initializing) | (L::Up, R::Up) => A::Accept,
+        (L::Up, R::Initializing | R::Up) => A::Accept,
     }
 }
 
@@ -253,9 +250,9 @@ fn hostname_of(tlvs: &[Tlv]) -> Option<String> {
     })
 }
 
-fn lists_snpa(tlvs: &[Tlv], snpa: &[u8; 6]) -> bool {
+fn lists_snpa(tlvs: &[Tlv], snpa: [u8; 6]) -> bool {
     tlvs.iter().any(|t| match t {
-        Tlv::IsNeighbors(n) => n.contains(snpa),
+        Tlv::IsNeighbors(n) => n.contains(&snpa),
         _ => false,
     })
 }
@@ -419,18 +416,16 @@ impl Adjacencies {
         if self.lan[i]
             .get(&src_snpa)
             .is_some_and(|n| n.system_id != iih.source)
+            && let Some(old) = self.lan[i].remove(&src_snpa)
+            && old.state == IsisAdjState::Up
         {
-            if let Some(old) = self.lan[i].remove(&src_snpa)
-                && old.state == IsisAdjState::Up
-            {
-                out.events.push(Event::Down {
-                    level,
-                    system_id: old.system_id,
-                    reason: "system id changed",
-                });
-            }
+            out.events.push(Event::Down {
+                level,
+                system_id: old.system_id,
+                reason: "system id changed",
+            });
         }
-        let listed = lists_snpa(&iih.tlvs, &self.cfg.snpa);
+        let listed = lists_snpa(&iih.tlvs, self.cfg.snpa);
         let prev = self.lan[i].get(&src_snpa).map(|n| n.state);
         let state = if listed {
             IsisAdjState::Up
@@ -498,10 +493,7 @@ impl Adjacencies {
             return out;
         }
         let areas = collect_areas(&iih.tlvs);
-        let levels = self.p2p_levels(
-            iih.circuit_type,
-            areas_intersect(&areas, &self.cfg.areas),
-        );
+        let levels = self.p2p_levels(iih.circuit_type, areas_intersect(&areas, &self.cfg.areas));
         if levels.is_empty() {
             let reject = if (self.runs(IsisLevel::L1) && bits_have(iih.circuit_type, IsisLevel::L1))
                 || (self.runs(IsisLevel::L2) && bits_have(iih.circuit_type, IsisLevel::L2))
@@ -630,11 +622,7 @@ impl Adjacencies {
             }
             self.reelect(level, &mut events);
         }
-        if self
-            .p2p
-            .as_ref()
-            .is_some_and(|(n, _)| n.deadline <= now)
-        {
+        if self.p2p.as_ref().is_some_and(|(n, _)| n.deadline <= now) {
             self.drop_p2p("hold time expired", &mut events);
         }
         events
@@ -923,7 +911,7 @@ mod tests {
         let mut a = Adjacencies::new(cfg(IsisNetworkType::Broadcast, IsisType::Level1));
         a.on_lan_iih(t0, THEM_MAC, &lan_iih(IsisLevel::L1, true, &AREA, 64));
         assert_eq!(a.next_deadline(), Some(t0 + Duration::from_secs(30)));
-        assert!(a.expire(t0 + Duration::from_secs(29)).is_empty());
+        assert_eq!(a.expire(t0 + Duration::from_secs(29)), []);
         let ev = a.expire(t0 + Duration::from_secs(30));
         assert!(ev.iter().any(|e| matches!(
             e,
@@ -942,10 +930,7 @@ mod tests {
         let mut a = Adjacencies::new(cfg(IsisNetworkType::Broadcast, IsisType::Level1));
         // alone: we are the DIS, hellos go out three times as often
         assert!(a.is_dis(IsisLevel::L1));
-        assert_eq!(
-            a.hello_interval(IsisLevel::L1),
-            Duration::from_millis(3333)
-        );
+        assert_eq!(a.hello_interval(IsisLevel::L1), Duration::from_millis(3333));
         // a neighbor with a higher priority wins
         let o = a.on_lan_iih(t0, THEM_MAC, &lan_iih(IsisLevel::L1, true, &AREA, 100));
         assert!(!a.is_dis(IsisLevel::L1));
@@ -1001,7 +986,7 @@ mod tests {
             THEM_MAC,
             &p2p_iih(3, &AREA, Some(tw(IsisThreeWay::Down, false))),
         );
-        assert!(o.events.is_empty());
+        assert_eq!(o.events, []);
         assert_eq!(a.neighbors()[0].1.state, IsisAdjState::Initializing);
         // our hello now reports Initializing and their circuit id
         let mine = a.build_p2p_iih().unwrap();
@@ -1056,7 +1041,7 @@ mod tests {
         };
         let o = a.on_p2p_iih(t0, THEM_MAC, &p2p_iih(3, &AREA, Some(wrong)));
         assert_eq!(o.rejected, Some(Reject::ThreeWayMismatch));
-        assert!(a.neighbors().is_empty());
+        assert_eq!(a.neighbors(), []);
         let wrong_circuit = ThreeWayTlv {
             neighbor: Some((sid(1), 8)),
             ..wrong
@@ -1070,7 +1055,7 @@ mod tests {
             &p2p_iih(3, &AREA, Some(tw(IsisThreeWay::Up, true))),
         );
         assert_eq!(o.rejected, Some(Reject::ThreeWayRestart));
-        assert!(a.neighbors().is_empty());
+        assert_eq!(a.neighbors(), []);
     }
 
     #[test]
@@ -1090,6 +1075,7 @@ mod tests {
 
     #[test]
     fn p2p_level_selection_follows_iso_8_2_4_2() {
+        use IsisLevel::{L1, L2};
         let other = [0x49, 0, 9];
         let levels = |ours: IsisType, bits: u8, area: &[u8]| {
             let mut a = Adjacencies::new(cfg(IsisNetworkType::PointToPoint, ours));
@@ -1105,7 +1091,6 @@ mod tests {
             v.sort();
             (v, o.rejected)
         };
-        use IsisLevel::{L1, L2};
         // both L1/L2: area match gives both levels, no match gives level 2 only
         assert_eq!(levels(IsisType::Level1And2, 3, &AREA).0, vec![L1, L2]);
         assert_eq!(levels(IsisType::Level1And2, 3, &other).0, vec![L2]);

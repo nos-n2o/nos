@@ -105,8 +105,8 @@ pub use interface::{
 };
 pub use isis_instance::{parse_net, IsisInstance, IsisMetricStyle, IsisType, Net};
 pub use isis_profile::{
-    IsisNetworkType, IsisProfile, ISIS_HELLO_INTERVAL_DEFAULT, ISIS_HELLO_MULTIPLIER_DEFAULT,
-    ISIS_METRIC_DEFAULT, ISIS_METRIC_MAX, ISIS_PRIORITY_DEFAULT,
+    IsisNetworkType, IsisPadding, IsisProfile, ISIS_HELLO_INTERVAL_DEFAULT,
+    ISIS_HELLO_MULTIPLIER_DEFAULT, ISIS_METRIC_DEFAULT, ISIS_METRIC_MAX, ISIS_PRIORITY_DEFAULT,
 };
 pub use lldp::{
     LldpAltitudeUnit, LldpCivicAddress, LldpCivicElement, LldpCoordinate, LldpDatum,

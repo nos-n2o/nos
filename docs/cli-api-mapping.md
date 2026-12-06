@@ -56,6 +56,8 @@ The REST examples use the `$B`/`$C` variables from [The REST API](api.md#a-compl
 | `show ospfv3 interface` | `GET /v1/ospfv3/interfaces` |
 | `show ospf route` | `GET /v1/ospf/routes` |
 | `show ospfv3 route` | `GET /v1/ospfv3/routes` |
+| `show isis neighbor` | `GET /v1/isis/neighbors` |
+| `show isis interface` | `GET /v1/isis/interfaces` |
 | `show ospf neigh` / `show ospf database` | `GET /v1/ospf/neighbors` / `GET /v1/ospf/database` |
 | `show ospf` / `show ospf instance` | `GET /v1/ospf/instance` |
 | `show ospfv3` / `show ospfv3 instance` | `GET /v1/ospfv3/instance` |

@@ -156,6 +156,10 @@ Every command row of the `nos` shell, with the help text of its `?` menu. The `e
 | `show ospfv3 interface` | any | Show every running OSPFv3 interface across every instance. |
 | `show ospfv3 interfaces` | any | Show every running OSPFv3 interface across every instance. |
 | `show ospfv3 route` | any | Show the OSPFv3 routes across every instance. |
+| `show isis neighbor` | any | Show the IS-IS adjacencies across every instance. |
+| `show isis neighbors` | any | Show the IS-IS adjacencies across every instance. |
+| `show isis interface` | any | Show the IS-IS circuits across every instance. |
+| `show isis interfaces` | any | Show the IS-IS circuits across every instance. |
 | `show ospfv3 database` | any | Show every installed LSA's header across every OSPFv3 instance, optionally of one type and advertising router. |
 | `show ospfv3 database <type>` | any | Show every installed LSA's header across every OSPFv3 instance, optionally of one type and advertising router. |
 | `show ospfv3 database <type> <adv_router>` | any | Show every installed LSA's header across every OSPFv3 instance, optionally of one type and advertising router. |

@@ -51,8 +51,17 @@ fn default_multiplier() -> u8 {
 fn default_priority() -> u8 {
     ISIS_PRIORITY_DEFAULT
 }
-fn default_true() -> bool {
-    true
+/// Whether hellos are padded to the MTU. An enum, not a bool: the default is
+/// on, and the CLI's bool is a flag that is off by default (like `Forwarding`).
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Cli)]
+pub enum IsisPadding {
+    /// Pad hellos with TLV 8 up to the MTU.
+    #[default]
+    Enabled,
+    /// Send hellos unpadded.
+    Disabled,
 }
 
 /// A named set of IS-IS circuit parameters, referenced by bare name from an
@@ -136,10 +145,10 @@ pub struct IsisProfile {
     pub passive: bool,
 
     /// Pad IIHs with TLV 8 up to the interface MTU (ISO 10589 section 8.4.2.1).
-    #[serde(default = "default_true")]
+    #[serde(default)]
     #[garde(skip)]
     #[cli(topic = IsisProfilePadding)]
-    pub padding: bool,
+    pub padding: IsisPadding,
 }
 
 impl Default for IsisProfile {
@@ -156,7 +165,7 @@ impl Default for IsisProfile {
             priority_level_1: ISIS_PRIORITY_DEFAULT,
             priority_level_2: ISIS_PRIORITY_DEFAULT,
             passive: false,
-            padding: true,
+            padding: IsisPadding::Enabled,
         }
     }
 }

@@ -987,7 +987,9 @@ mod tests {
         )
         .unwrap();
         let mut cli_args = vec!["x".to_string()];
-        for f in ["bgpd", "ribd", "ospfd", "ospfv3d", "isisd", "fdbd", "restd", "sshd"] {
+        for f in [
+            "bgpd", "ribd", "ospfd", "ospfv3d", "isisd", "fdbd", "restd", "sshd",
+        ] {
             cli_args.push(format!("--{f}-bin"));
             cli_args.push(format!("/bin/{f}"));
             cli_args.push(format!("--{f}-arg"));

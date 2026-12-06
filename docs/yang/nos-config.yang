@@ -1452,7 +1452,10 @@ module nos-config {
       description "Make the circuit passive.";
     }
     leaf padding {
-      type boolean;
+      type enumeration {
+        enum "Enabled";
+        enum "Disabled";
+      }
       description "Pad hellos to the MTU.";
     }
   }

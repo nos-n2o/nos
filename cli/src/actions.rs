@@ -20,8 +20,8 @@ use crate::pipe::{self, JqStream, JsonArray, Output};
 use crate::session::{self, Mode, Resolved};
 use crate::spec::{self, Doc};
 use crate::{
-    acl_client, bfd_client, bgp_client, client, fdb_client, format, interface_client, lacp_client,
-    isis_client, lldp_client, log_client, ospf_client, ospfv3_client, radv_client, rib_client, stp_client,
+    acl_client, bfd_client, bgp_client, client, fdb_client, format, interface_client, isis_client, lacp_client,
+    lldp_client, log_client, ospf_client, ospfv3_client, radv_client, rib_client, stp_client,
     udld_client, view, watchdog_client,
 };
 

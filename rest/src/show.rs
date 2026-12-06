@@ -1415,7 +1415,9 @@ pub async fn isis_neighbors(State(d): State<Daemons>) -> ApiResult<Json<IsisNeig
             |_| nos_proto::IsisRequest::GetNeighbors,
             |e| match e {
                 nos_proto::IsisEvent::Neighbors(v) => Some(v),
-                nos_proto::IsisEvent::Interfaces(_) | nos_proto::IsisEvent::Database(_) | nos_proto::IsisEvent::Routes(_) => None,
+                nos_proto::IsisEvent::Interfaces(_)
+                | nos_proto::IsisEvent::Database(_)
+                | nos_proto::IsisEvent::Routes(_) => None,
             },
         )
         .await,
@@ -1433,7 +1435,9 @@ pub async fn isis_interfaces(State(d): State<Daemons>) -> ApiResult<Json<IsisInt
             |_| nos_proto::IsisRequest::GetInterfaces,
             |e| match e {
                 nos_proto::IsisEvent::Interfaces(v) => Some(v),
-                nos_proto::IsisEvent::Neighbors(_) | nos_proto::IsisEvent::Database(_) | nos_proto::IsisEvent::Routes(_) => None,
+                nos_proto::IsisEvent::Neighbors(_)
+                | nos_proto::IsisEvent::Database(_)
+                | nos_proto::IsisEvent::Routes(_) => None,
             },
         )
         .await,
@@ -1451,7 +1455,9 @@ pub async fn isis_database(State(d): State<Daemons>) -> ApiResult<Json<IsisDatab
             |_| nos_proto::IsisRequest::GetDatabase,
             |e| match e {
                 nos_proto::IsisEvent::Database(v) => Some(v),
-                nos_proto::IsisEvent::Neighbors(_) | nos_proto::IsisEvent::Interfaces(_) | nos_proto::IsisEvent::Routes(_) => None,
+                nos_proto::IsisEvent::Neighbors(_)
+                | nos_proto::IsisEvent::Interfaces(_)
+                | nos_proto::IsisEvent::Routes(_) => None,
             },
         )
         .await,
@@ -1469,7 +1475,9 @@ pub async fn isis_routes(State(d): State<Daemons>) -> ApiResult<Json<IsisRoutesR
             |_| nos_proto::IsisRequest::GetRoutes,
             |e| match e {
                 nos_proto::IsisEvent::Routes(v) => Some(v),
-                nos_proto::IsisEvent::Neighbors(_) | nos_proto::IsisEvent::Interfaces(_) | nos_proto::IsisEvent::Database(_) => None,
+                nos_proto::IsisEvent::Neighbors(_)
+                | nos_proto::IsisEvent::Interfaces(_)
+                | nos_proto::IsisEvent::Database(_) => None,
             },
         )
         .await,

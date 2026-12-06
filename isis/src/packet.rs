@@ -451,26 +451,18 @@ fn decode_tlv(ty: u8, v: &[u8]) -> Option<Tlv> {
             Tlv::AreaAddresses(areas)
         }
         tlv_type::IS_NEIGHBORS_LAN => {
-            if v.len() % 6 != 0 {
+            if !v.len().is_multiple_of(6) {
                 return None;
             }
-            Tlv::IsNeighbors(
-                v.chunks_exact(6)
-                    .map(|c| {
-                        let mut a = [0u8; 6];
-                        a.copy_from_slice(c);
-                        a
-                    })
-                    .collect(),
-            )
+            Tlv::IsNeighbors(v.as_chunks::<6>().0.to_vec())
         }
         tlv_type::PADDING => Tlv::Padding(v.len()),
         tlv_type::LSP_ENTRIES => {
-            if v.len() % 16 != 0 {
+            if !v.len().is_multiple_of(16) {
                 return None;
             }
             let mut out = Vec::new();
-            for c in v.chunks_exact(16) {
+            for c in v.as_chunks::<16>().0 {
                 let mut r = Reader { b: c, at: 0 };
                 out.push(LspEntry {
                     remaining_lifetime: r.u16().ok()?,
@@ -505,12 +497,14 @@ fn decode_tlv(ty: u8, v: &[u8]) -> Option<Tlv> {
         }
         tlv_type::PROTOCOLS_SUPPORTED => Tlv::ProtocolsSupported(v.to_vec()),
         tlv_type::IPV4_ADDRESSES => {
-            if v.len() % 4 != 0 {
+            if !v.len().is_multiple_of(4) {
                 return None;
             }
             Tlv::Ipv4Addresses(
-                v.chunks_exact(4)
-                    .map(|c| Ipv4Addr::new(c[0], c[1], c[2], c[3]))
+                v.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|c| Ipv4Addr::from(*c))
                     .collect(),
             )
         }
@@ -550,16 +544,14 @@ fn decode_tlv(ty: u8, v: &[u8]) -> Option<Tlv> {
         }
         tlv_type::HOSTNAME => Tlv::Hostname(String::from_utf8_lossy(v).into_owned()),
         tlv_type::IPV6_ADDRESSES => {
-            if v.len() % 16 != 0 {
+            if !v.len().is_multiple_of(16) {
                 return None;
             }
             Tlv::Ipv6Addresses(
-                v.chunks_exact(16)
-                    .map(|c| {
-                        let mut a = [0u8; 16];
-                        a.copy_from_slice(c);
-                        Ipv6Addr::from(a)
-                    })
+                v.as_chunks::<16>()
+                    .0
+                    .iter()
+                    .map(|c| Ipv6Addr::from(*c))
                     .collect(),
             )
         }
@@ -669,29 +661,20 @@ pub fn decode(buf: &[u8]) -> Result<Pdu, DecodeError> {
         b: buf,
         at: COMMON_HDR,
     };
-    // PDU length position: right after circuit type/source/holding for IIHs,
-    // directly after the common header for the others.
-    let pdu_len_at;
+    // The PDU Length sits right after circuit type, source ID and holding
+    // time for IIHs, directly after the common header for the others.
     let mut hold = (0u8, SystemId::default(), 0u16);
-    match ty {
-        PDU_L1_LAN_IIH | PDU_L2_LAN_IIH | PDU_P2P_IIH => {
-            hold.0 = r.u8()?;
-            hold.1 = r.system_id()?;
-            hold.2 = r.u16()?;
-            pdu_len_at = r.at;
-        }
-        _ => pdu_len_at = r.at,
+    if matches!(ty, PDU_L1_LAN_IIH | PDU_L2_LAN_IIH | PDU_P2P_IIH) {
+        hold.0 = r.u8()?;
+        hold.1 = r.system_id()?;
+        hold.2 = r.u16()?;
     }
     let pdu_len = usize::from(r.u16()?);
     if pdu_len < hdr || pdu_len > buf.len() {
         return Err(DecodeError::Length);
     }
-    let _ = pdu_len_at;
     let body = &buf[..pdu_len];
-    let mut r = Reader {
-        b: body,
-        at: r.at,
-    };
+    let mut r = Reader { b: body, at: r.at };
     let level = level_of(ty);
     let pdu = match ty {
         PDU_L1_LAN_IIH | PDU_L2_LAN_IIH => {
@@ -1258,7 +1241,13 @@ mod tests {
         };
         assert_eq!(back.checksum, u16::from_be_bytes([bytes[24], bytes[25]]));
         assert_ne!(back.checksum, 0);
-        assert_eq!(Lsp { checksum: 0, ..back }, lsp);
+        assert_eq!(
+            Lsp {
+                checksum: 0,
+                ..back
+            },
+            lsp
+        );
     }
 
     #[test]
@@ -1337,25 +1326,25 @@ mod tests {
         // an IPv4 address TLV with 3 bytes
         let mut bad = p.clone();
         bad.extend_from_slice(&[132, 3, 1, 2, 3]);
-        let n = bad.len() as u16;
+        let n = u16::try_from(bad.len()).unwrap();
         bad[17..19].copy_from_slice(&n.to_be_bytes());
         assert_eq!(decode(&bad), Err(DecodeError::Tlv(132)));
         // a TLV whose length runs past the PDU
         let mut over = p.clone();
         over.extend_from_slice(&[137, 50, 1]);
-        let n = over.len() as u16;
+        let n = u16::try_from(over.len()).unwrap();
         over[17..19].copy_from_slice(&n.to_be_bytes());
         assert_eq!(decode(&over), Err(DecodeError::Tlv(137)));
         // an area address of 14 bytes
         let mut area = p.clone();
         area.extend_from_slice(&[1, 15, 14]);
         area.extend_from_slice(&[0; 14]);
-        let n = area.len() as u16;
+        let n = u16::try_from(area.len()).unwrap();
         area[17..19].copy_from_slice(&n.to_be_bytes());
         assert_eq!(decode(&area), Err(DecodeError::Tlv(1)));
         // an unknown TLV survives
         p.extend_from_slice(&[200, 2, 9, 9]);
-        let n = p.len() as u16;
+        let n = u16::try_from(p.len()).unwrap();
         p[17..19].copy_from_slice(&n.to_be_bytes());
         let Pdu::IihP2p(i) = decode(&p).unwrap() else {
             panic!()

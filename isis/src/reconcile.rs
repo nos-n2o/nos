@@ -96,7 +96,7 @@ pub fn desired_circuits(cfg: &Config, instance: &str) -> Vec<CircuitSpec> {
                 priority: [p.priority_level_1, p.priority_level_2],
                 metric: [p.metric_level_1, p.metric_level_2],
                 passive: p.passive,
-                padding: p.padding,
+                padding: p.padding == nos_proto::schema::IsisPadding::Enabled,
             });
         }
     }
@@ -267,6 +267,10 @@ mod tests {
     use nos_proto::schema::{IsisNetworkType, Subinterface};
     use nos_proto::{Interface, IsisInstance, IsisProfile, RoutingTable};
 
+    #[allow(
+        clippy::field_reassign_with_default,
+        reason = "a fixture built field by field"
+    )]
     fn base() -> Config {
         let mut cfg = Config::default();
         cfg.isis_instances = vec![IsisInstance {
@@ -295,7 +299,10 @@ mod tests {
         cfg.interfaces = vec![
             Interface {
                 name: "eth1".into(),
-                subinterfaces: vec![sub(0, Some("rt"), Some("p")), sub(100, Some("rt"), Some("p"))],
+                subinterfaces: vec![
+                    sub(0, Some("rt"), Some("p")),
+                    sub(100, Some("rt"), Some("p")),
+                ],
                 ..Default::default()
             },
             Interface {
@@ -331,28 +338,31 @@ mod tests {
     fn circuit_type_is_the_intersection_with_the_instance() {
         let mut cfg = base();
         cfg.isis_instances[0].is_type = IsisType::Level2;
-        assert_eq!(desired_circuits(&cfg, "i")[0].circuit_type, IsisType::Level2);
+        assert_eq!(
+            desired_circuits(&cfg, "i")[0].circuit_type,
+            IsisType::Level2
+        );
         cfg.isis_profiles[0].circuit_type = IsisType::Level1;
-        assert!(desired_circuits(&cfg, "i").is_empty());
+        assert_eq!(desired_circuits(&cfg, "i"), []);
     }
 
     #[test]
     fn unknown_instance_unclaimed_instance_and_bad_net_give_nothing() {
         let cfg = base();
-        assert!(desired_circuits(&cfg, "nope").is_empty());
+        assert_eq!(desired_circuits(&cfg, "nope"), []);
         let mut unclaimed = base();
         unclaimed.routing_tables[0].isis_instance = None;
-        assert!(desired_circuits(&unclaimed, "i").is_empty());
+        assert_eq!(desired_circuits(&unclaimed, "i"), []);
         let mut bad = base();
         bad.isis_instances[0].net = "zz".into();
-        assert!(desired_circuits(&bad, "i").is_empty());
+        assert_eq!(desired_circuits(&bad, "i"), []);
     }
 
     #[test]
     fn port_aggregate_members_are_skipped() {
         let mut cfg = base();
         cfg.interfaces[0].port_aggregate = Some("bond".into());
-        assert!(desired_circuits(&cfg, "i").is_empty());
+        assert_eq!(desired_circuits(&cfg, "i"), []);
     }
 
     #[test]

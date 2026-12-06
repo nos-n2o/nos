@@ -4,15 +4,17 @@
 
 use anyhow::{anyhow, bail};
 use nos_proto::schema::{IsisNetworkType, IsisType};
-use nos_proto::{
-    ConfigOp, IsisInstanceOp, IsisProfileOp, RoutingTableOp, SubinterfaceOp,
-};
+use nos_proto::{ConfigOp, IsisInstanceOp, IsisProfileOp, RoutingTableOp, SubinterfaceOp};
 
 use crate::Args;
 
 /// The IS-IS flags, flattened into [`Args`].
 #[derive(clap::Args, Default)]
-#[allow(clippy::struct_excessive_bools)] // one CLI flag per independent toggle
+#[allow(
+    clippy::struct_excessive_bools,
+    clippy::struct_field_names,
+    reason = "one CLI flag per independent toggle; the `isis_` prefix is the flag name"
+)]
 pub struct IsisArgs {
     /// Creates this IS-IS instance and binds it to `--routing-table`
     /// (`RoutingTableOp::SetIsisInstance`); needs `--isis-net`.
@@ -222,7 +224,7 @@ mod tests {
 
     #[test]
     fn no_flags_no_ops() {
-        assert!(ops(&args(&[])).unwrap().is_empty());
+        assert_eq!(ops(&args(&[])).unwrap(), []);
     }
 
     #[test]
@@ -259,14 +261,17 @@ mod tests {
             op.apply(&mut cfg).unwrap();
         }
         let i = &cfg.isis_instances[0];
-        assert_eq!((i.name.as_str(), i.net.as_str()), ("i1", "49.0001.0000.0000.0001.00"));
+        assert_eq!(
+            (i.name.as_str(), i.net.as_str()),
+            ("i1", "49.0001.0000.0000.0001.00")
+        );
         assert_eq!(i.hostname.as_deref(), Some("r1"));
         let p = &cfg.isis_profiles[0];
         assert_eq!(p.network_type, IsisNetworkType::PointToPoint);
         assert_eq!((p.metric_level_1, p.metric_level_2), (20, 20));
         assert_eq!(p.hello_interval_level_1, 1);
         assert_eq!(p.priority_level_2, 100);
-        assert!(p.passive && !p.padding);
+        assert!(p.passive && p.padding == nos_proto::schema::IsisPadding::Disabled);
         assert_eq!(cfg.routing_tables[0].isis_instance.as_deref(), Some("i1"));
         assert_eq!(
             cfg.interfaces[0].subinterfaces[0].isis_profile.as_deref(),
@@ -276,7 +281,10 @@ mod tests {
 
     #[test]
     fn errors() {
-        assert!(ops(&args(&["--isis-instance", "i"])).is_err(), "net is required");
+        assert!(
+            ops(&args(&["--isis-instance", "i"])).is_err(),
+            "net is required"
+        );
         assert!(ops(&args(&[
             "--isis-profile",
             "p",

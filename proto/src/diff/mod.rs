@@ -176,6 +176,10 @@ impl ConfigDiff {
     /// `scopes` — sections not requested are treated as unchanged (empty),
     /// even if they did change.
     #[must_use]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one field-by-field arm per config section, like `is_empty`"
+    )]
     pub fn scoped(&self, scopes: &[DiffScope]) -> ConfigDiff {
         ConfigDiff {
             hostname: if scopes.contains(&DiffScope::Hostname) {

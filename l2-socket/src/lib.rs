@@ -976,7 +976,11 @@ mod tests {
         // a level-1-only circuit never joins ALL_L2
         assert!(!bpf_runs(&prog, &frame(ISIS_ALL_L2, ISIS_LLC), false));
         // STP's LLC to an IS-IS group is not IS-IS
-        assert!(!bpf_runs(&prog, &frame(ISIS_ALL_L1, [0x42, 0x42, 0x03]), false));
+        assert!(!bpf_runs(
+            &prog,
+            &frame(ISIS_ALL_L1, [0x42, 0x42, 0x03]),
+            false
+        ));
         // tagged frames are dropped
         assert!(!bpf_runs(&prog, &frame(ISIS_ALL_L1, ISIS_LLC), true));
         // group constants (ISO 10589 / FRR isis_constants.h)
