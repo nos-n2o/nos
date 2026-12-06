@@ -1491,4 +1491,46 @@ mod tests {
             "0000.0000.0001.00-03"
         );
     }
+
+    /// The constants checked against FRR `isisd/isis_pdu.h`, `isis_pfpacket.c`
+    /// and the Wireshark `packet-isis.h` (#1965): a change must be deliberate.
+    #[test]
+    fn wire_constants_match_frr_and_wireshark() {
+        assert_eq!(DISCRIMINATOR, 0x83);
+        assert_eq!(
+            [
+                PDU_L1_LAN_IIH,
+                PDU_L2_LAN_IIH,
+                PDU_P2P_IIH,
+                PDU_L1_LSP,
+                PDU_L2_LSP,
+                PDU_L1_CSNP,
+                PDU_L2_CSNP,
+                PDU_L1_PSNP,
+                PDU_L2_PSNP
+            ],
+            [15, 16, 17, 18, 20, 24, 25, 26, 27]
+        );
+        // FRR: fixed header 8 plus ISIS_LANHELLO_HDRLEN 19, P2PHELLO 12, LSP 19,
+        // CSNP 25, PSNP 9.
+        assert_eq!(
+            [HDR_LAN_IIH, HDR_P2P_IIH, HDR_LSP, HDR_CSNP, HDR_PSNP],
+            [8 + 19, 8 + 12, 8 + 19, 8 + 25, 8 + 9]
+        );
+        assert_eq!(COMMON_HDR, 8);
+        assert_eq!(ID_LEN, 6);
+        assert_eq!(nos_l2_socket::ISIS_LLC, [0xFE, 0xFE, 0x03]);
+        assert_eq!(
+            nos_l2_socket::ISIS_ALL_L1,
+            [0x01, 0x80, 0xC2, 0x00, 0x00, 0x14]
+        );
+        assert_eq!(
+            nos_l2_socket::ISIS_ALL_L2,
+            [0x01, 0x80, 0xC2, 0x00, 0x00, 0x15]
+        );
+        assert_eq!(
+            nos_l2_socket::ISIS_ALL_ISS,
+            [0x09, 0x00, 0x2B, 0x00, 0x00, 0x05]
+        );
+    }
 }
