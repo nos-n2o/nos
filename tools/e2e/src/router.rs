@@ -279,9 +279,12 @@ fn check_rest_limit(name: &str, rest: Duration) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A log wait longer than this is reported (warn only, #1963).
+const SLOW_WAIT: Duration = Duration::from_secs(30);
+
 /// Runs `attempt` every 250ms until it succeeds; its last error once `limit`
 /// is over.
-async fn poll<T, E>(
+pub(crate) async fn poll<T, E>(
     limit: Duration,
     mut attempt: impl AsyncFnMut() -> Result<T, E>,
 ) -> Result<T, E> {
@@ -931,11 +934,20 @@ impl Router {
             "{}: waiting for '{pattern}' baseline={baseline}",
             self.name()
         ));
+        let started = tokio::time::Instant::now();
         if self
             .logs
             .wait_over(pattern, baseline, Duration::from_secs(secs))
             .await
         {
+            let took = started.elapsed();
+            if took > SLOW_WAIT {
+                log(format!(
+                    "{}: SLOW WAIT {:.1} s for '{pattern}' (a reconcile tick? #1963)",
+                    self.name(),
+                    took.as_secs_f64()
+                ));
+            }
             log(format!("{}: saw '{pattern}'", self.name()));
             Ok(())
         } else {
