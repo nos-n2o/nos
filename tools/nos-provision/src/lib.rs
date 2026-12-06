@@ -8680,6 +8680,7 @@ mod tests {
                 broadcast_domain: "bd1".into(),
                 ..Default::default()
             }],
+            ..Default::default()
         });
         apply_bfd(&args, &mut cfg);
         assert_eq!(cfg.broadcast_domains[0].stp_priority, Some(4096));

@@ -436,6 +436,7 @@ mod tests {
                         ..Default::default()
                     })
                     .collect(),
+                ..Default::default()
             });
         }
         c.interfaces = profiles

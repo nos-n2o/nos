@@ -15,6 +15,12 @@ pub enum ErrDisableSource {
     Stp,
     /// `nos-udldd`: a unidirectional link.
     Udld,
+    /// `nos-interfaced`: the port's MAC limit with `action shutdown` was hit
+    /// (#1779).
+    Mac,
+    /// `nos-acld`: storm control with `action shutdown` hit its limit
+    /// (#1778).
+    Storm,
 }
 
 impl ErrDisableSource {
@@ -23,6 +29,8 @@ impl ErrDisableSource {
         match self {
             ErrDisableSource::Stp => "stp",
             ErrDisableSource::Udld => "udld",
+            ErrDisableSource::Mac => "mac",
+            ErrDisableSource::Storm => "storm",
         }
     }
 }

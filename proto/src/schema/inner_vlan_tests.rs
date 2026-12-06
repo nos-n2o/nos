@@ -18,6 +18,7 @@ fn profile(name: &str, v: Vec<InnerVlan>) -> SwitchingProfile {
             inner_vlans: v,
             ..Default::default()
         }],
+        ..Default::default()
     }
 }
 

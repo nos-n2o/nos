@@ -1341,6 +1341,7 @@ pub(crate) mod tests {
                 tag: VlanTag::Dot1q(100),
                 ..Default::default()
             }],
+            ..Default::default()
         }];
         let interfaces = build_from_config(&config, &NoopInterfaceDriver, &Interfaces::new()).await;
         let iface = interfaces.get("eth0").unwrap();
@@ -1372,6 +1373,7 @@ pub(crate) mod tests {
                     .to_vec(),
                 ..Default::default()
             }],
+            ..Default::default()
         }];
         let i = build_from_config(&config, &NoopInterfaceDriver, &Interfaces::new()).await;
         assert!(i.get_domain("bd1").unwrap().vlan_aware);
@@ -1936,6 +1938,7 @@ pub(crate) mod tests {
                 tag: VlanTag::Untagged,
                 ..Default::default()
             }],
+            ..Default::default()
         }];
         config
     }
@@ -2006,6 +2009,7 @@ pub(crate) mod tests {
                     ..Default::default()
                 },
             ],
+            ..Default::default()
         }];
         assert_eq!(
             resolve_isolated_members(&cfg, Some("sp")),
