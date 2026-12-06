@@ -66,6 +66,7 @@ mod tests {
         let path = tmp.path().join("interface.sock");
         serve_once(&path, |_req| {
             Some(InterfaceEvent::Interface(InterfaceStatus {
+                err_disable_sources: Vec::new(),
                 description: None,
                 shutdown: false,
                 link_local_address: None,

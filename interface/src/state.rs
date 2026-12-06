@@ -1,10 +1,10 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::net::Ipv6Addr;
 
 use nos_proto::{
-    loopback_table_name, Config, InterfaceAddress, L3Settings, LacpAggregateConversations,
-    LacpAggregateEsi, LacpPortAlgorithm, PortAggregateMode, StpMode, StpPortAssignment,
-    StpPortState, VlanTag,
+    loopback_table_name, Config, ErrDisableSource, InterfaceAddress, L3Settings,
+    LacpAggregateConversations, LacpAggregateEsi, LacpPortAlgorithm, PortAggregateMode, StpMode,
+    StpPortAssignment, StpPortState, VlanTag,
 };
 use tracing::{debug, trace, warn};
 
@@ -90,6 +90,8 @@ pub struct StpPorts {
     pub on: bool,
     /// BPDU guard shut the port (`SetErrDisabled`): the link stays down.
     pub err_disabled: bool,
+    /// Names of the sources holding the port err-disabled (status).
+    pub err_sources: Vec<String>,
     /// Config `shutdown` of the parent link (#1734): it stays down like an
     /// err-disabled port, and its sub-links are not raised.
     pub shutdown: bool,
@@ -252,7 +254,7 @@ pub struct Interfaces {
     stp_port_states: HashMap<(String, String), StpPortState>,
     /// Ports `nos-stpd` err-disabled (#320); carried forward like
     /// `stp_port_states`, so a resync never brings such a link back up.
-    err_disabled: HashSet<String>,
+    err_disabled: BTreeSet<(ErrDisableSource, String)>,
 }
 
 impl Interfaces {
@@ -428,22 +430,38 @@ impl Interfaces {
     /// Applies a `nos-stpd` push (`InterfaceRequest::SetErrDisabled`) and
     /// returns the updated state of the port (an interface or an aggregate)
     /// for the caller to apply at once.
+    /// The sources holding `port`, for status.
+    pub fn err_disable_sources(&self, port: &str) -> Vec<String> {
+        self.err_disabled
+            .iter()
+            .filter(|(_, p)| p == port)
+            .map(|(s, _)| s.name().to_string())
+            .collect()
+    }
+
     pub fn set_err_disabled(
         &mut self,
         port: &str,
         disabled: bool,
+        source: ErrDisableSource,
     ) -> (Option<InterfaceState>, Option<PortAggregateState>) {
+        let key = (source, port.to_string());
         if disabled {
-            self.err_disabled.insert(port.to_string());
+            self.err_disabled.insert(key);
         } else {
-            self.err_disabled.remove(port);
+            self.err_disabled.remove(&key);
         }
+        // The link is held down while any source holds the port.
+        let held = self.err_disabled.iter().any(|(_, p)| p == port);
+        let sources = self.err_disable_sources(port);
         if let Some(i) = self.by_name.get_mut(port) {
-            i.stp.err_disabled = disabled;
+            i.stp.err_disabled = held;
+            i.stp.err_sources = sources;
             return (Some(i.clone()), None);
         }
         if let Some(a) = self.by_port_aggregate.get_mut(port) {
-            a.stp.err_disabled = disabled;
+            a.stp.err_disabled = held;
+            a.stp.err_sources = sources;
             return (None, Some(a.clone()));
         }
         (None, None)
@@ -455,13 +473,14 @@ impl Interfaces {
     /// aggregate or port no longer configured are not adopted.
     pub fn adopt_pushed(&mut self, live: &Interfaces) -> Adopted {
         let (mut interfaces, mut aggregates) = (Vec::new(), Vec::new());
-        let changed: Vec<String> = self
+        let changed: Vec<(ErrDisableSource, String)> = self
             .err_disabled
             .symmetric_difference(&live.err_disabled)
             .cloned()
             .collect();
-        for port in changed {
-            match self.set_err_disabled(&port, live.err_disabled.contains(&port)) {
+        for (source, port) in changed {
+            let on = live.err_disabled.contains(&(source, port.clone()));
+            match self.set_err_disabled(&port, on, source) {
                 (Some(i), _) => interfaces.push(i),
                 (_, Some(a)) => aggregates.push(a),
                 _ => {}
@@ -615,7 +634,8 @@ pub async fn build_from_config(
     let port_stp = |port: &str| StpPorts {
         shutdown: false,
         on: stp_on,
-        err_disabled: previous.err_disabled.contains(port),
+        err_disabled: previous.err_disabled.iter().any(|(_, p)| p == port),
+        err_sources: previous.err_disable_sources(port),
         states: previous
             .stp_port_states
             .iter()
@@ -1907,21 +1927,41 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn each_err_disable_source_keeps_its_own_set() {
+        let config = stp_config(StpMode::Rstp);
+        let mut i = build_from_config(&config, &NoopInterfaceDriver, &Interfaces::new()).await;
+        i.set_err_disabled("eth0", true, ErrDisableSource::Stp);
+        let (st, _) = i.set_err_disabled("eth0", true, ErrDisableSource::Udld);
+        assert_eq!(st.unwrap().stp.err_sources, ["stp", "udld"]);
+        // Releasing one source keeps the link held by the other.
+        let (st, _) = i.set_err_disabled("eth0", false, ErrDisableSource::Stp);
+        let st = st.unwrap();
+        assert!(st.stp.err_disabled);
+        assert_eq!(st.stp.err_sources, ["udld"]);
+        let (st, _) = i.set_err_disabled("eth0", false, ErrDisableSource::Udld);
+        assert!(!st.unwrap().stp.err_disabled);
+    }
+
+    #[tokio::test]
     async fn err_disabled_survives_a_resync_until_lifted() {
         let config = stp_config(StpMode::Rstp);
         let mut interfaces =
             build_from_config(&config, &NoopInterfaceDriver, &Interfaces::new()).await;
-        let (iface, agg) = interfaces.set_err_disabled("eth0", true);
+        let (iface, agg) =
+            interfaces.set_err_disabled("eth0", true, nos_proto::ErrDisableSource::Stp);
         assert!(iface.unwrap().stp.err_disabled && agg.is_none());
-        assert_eq!(interfaces.set_err_disabled("nope", true), (None, None));
+        assert_eq!(
+            interfaces.set_err_disabled("nope", true, nos_proto::ErrDisableSource::Stp),
+            (None, None)
+        );
         let mut interfaces = build_from_config(&config, &NoopInterfaceDriver, &interfaces).await;
         assert!(interfaces.get("eth0").unwrap().stp.err_disabled);
-        interfaces.set_err_disabled("eth0", false);
+        interfaces.set_err_disabled("eth0", false, nos_proto::ErrDisableSource::Stp);
         let mut interfaces = build_from_config(&config, &NoopInterfaceDriver, &interfaces).await;
         assert!(!interfaces.get("eth0").unwrap().stp.err_disabled);
         // A resync that raced a push adopts the live set and re-applies.
         let mut live = interfaces.clone();
-        live.set_err_disabled("eth0", true);
+        live.set_err_disabled("eth0", true, nos_proto::ErrDisableSource::Stp);
         let a = interfaces.adopt_pushed(&live);
         assert_eq!(a.interfaces.len(), 1);
         assert!(a.interfaces[0].stp.err_disabled && a.aggregates.is_empty());

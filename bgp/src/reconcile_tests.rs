@@ -38,6 +38,7 @@ fn status(
     tags: &[(u16, Vec<InterfaceAddress>)],
 ) -> InterfaceStatus {
     InterfaceStatus {
+        err_disable_sources: Vec::new(),
         description: None,
         shutdown: false,
         name: name.into(),

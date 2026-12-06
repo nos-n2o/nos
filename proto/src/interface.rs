@@ -5,6 +5,28 @@ use serde::{Deserialize, Serialize};
 
 use crate::schema::InterfaceAddress;
 
+/// Who holds a port err-disabled (#1859). Each source keeps its own set;
+/// neither releases the other's.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum ErrDisableSource {
+    /// `nos-stpd`: BPDU guard, root guard or loop guard.
+    Stp,
+    /// `nos-udldd`: a unidirectional link.
+    Udld,
+}
+
+impl ErrDisableSource {
+    /// The name shown in `err_disable_sources`.
+    pub fn name(self) -> &'static str {
+        match self {
+            ErrDisableSource::Stp => "stp",
+            ErrDisableSource::Udld => "udld",
+        }
+    }
+}
+
 /// One interface's current state, as reconciled by `nos-interfaced` from the
 /// running config. Most fields reflect *desired* config; the observed kernel
 /// state is in `link_local_address`, `speed_mbps` and `link`.
@@ -74,6 +96,10 @@ pub struct InterfaceStatus {
     #[serde(default)]
     #[view()]
     pub description: Option<String>,
+    /// Sources holding the port err-disabled (`stp`, `udld`); empty when none.
+    #[serde(default)]
+    #[view()]
+    pub err_disable_sources: Vec<String>,
 }
 
 /// The wire twin of `schema::Subinterface` — one VLAN-scoped L3 attachment
@@ -260,6 +286,9 @@ pub struct PortAggregateStatus {
     /// Configured description.
     #[serde(default)]
     pub description: Option<String>,
+    /// Sources holding the port err-disabled (`stp`, `udld`); empty when none.
+    #[serde(default)]
+    pub err_disable_sources: Vec<String>,
 }
 
 /// One member link's installed conversation steering and its tc counters.
@@ -459,6 +488,9 @@ pub enum InterfaceRequest {
         port: String,
         /// `true` puts the port into err-disabled, `false` releases it.
         disabled: bool,
+        /// Which daemon holds the port down (#1859): one set per source; the
+        /// link stays down while any source or the config `shutdown` holds it.
+        source: ErrDisableSource,
     },
     /// Fire-and-forget, sent by `nos-lacpd` (#865): the per-link conversation
     /// masks of an aggregate. Appended last. No reply.
@@ -627,6 +659,7 @@ mod tests {
     #[test]
     fn interface_status_wire_ends_with_speed_then_link() {
         let st = |speed_mbps, link| InterfaceStatus {
+            err_disable_sources: Vec::new(),
             description: None,
             shutdown: false,
             name: "e".into(),
@@ -681,6 +714,7 @@ mod tests {
         };
         assert_eq!(postcard::to_allocvec(&sub).unwrap().last(), Some(&0));
         let agg = PortAggregateStatus {
+            err_disable_sources: Vec::new(),
             description: None,
             shutdown: false,
             name: "a".into(),
@@ -725,6 +759,7 @@ mod tests {
             }),
         };
         let st = InterfaceStatus {
+            err_disable_sources: Vec::new(),
             description: None,
             shutdown: false,
             name: "e".into(),

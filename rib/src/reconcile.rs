@@ -1255,6 +1255,7 @@ mod tests {
         subs: &[(u16, &[&str], Option<&str>)],
     ) -> InterfaceStatus {
         InterfaceStatus {
+            err_disable_sources: Vec::new(),
             description: None,
             shutdown: false,
             name: name.into(),
@@ -1315,6 +1316,7 @@ mod tests {
             domain("bd-other", &["203.0.113.81/28"], Some("rt2")),
         ];
         let aggregates = vec![nos_proto::PortAggregateStatus {
+            err_disable_sources: Vec::new(),
             description: None,
             shutdown: false,
             name: "bond1".into(),
@@ -1399,6 +1401,7 @@ mod tests {
         );
         bond.subinterfaces[0].link = Some(down());
         let aggregates = vec![nos_proto::PortAggregateStatus {
+            err_disable_sources: Vec::new(),
             description: None,
             shutdown: false,
             name: "bond1".into(),

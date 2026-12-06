@@ -18,7 +18,7 @@ pub enum VlanTag {
     Untagged,
     /// Frames carry this 802.1Q tag, 1 to 4094.
     Dot1q(u16),
-    /// Frames carry this 802.1ad S-tag (TPID `0x88a8`), 1 to 4094 (QinQ,
+    /// Frames carry this 802.1ad S-tag (TPID `0x88a8`), 1 to 4094 (`QinQ`,
     /// #1851): the port-local provider tag; the customer tag stays untouched.
     Dot1ad(u16),
 }

@@ -324,7 +324,7 @@ async fn get_interfaces_reports_the_err_disabled_flag() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("interface.sock");
     let mut held = sample_interfaces().await;
-    held.set_err_disabled("eth0", true);
+    held.set_err_disabled("eth0", true, nos_proto::ErrDisableSource::Stp);
     let _server = server::start(
         &path,
         Arc::new(RwLock::new(held)),

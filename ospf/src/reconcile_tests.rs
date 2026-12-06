@@ -131,6 +131,7 @@ fn p2p_cfg() -> Config {
 
 fn status(name: &str, mtu: u32, subs: Vec<SubinterfaceStatus>) -> InterfaceStatus {
     InterfaceStatus {
+        err_disable_sources: Vec::new(),
         description: None,
         shutdown: false,
         name: name.into(),

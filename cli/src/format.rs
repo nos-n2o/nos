@@ -3895,6 +3895,7 @@ mod tests {
 
     fn iface(name: &str) -> InterfaceStatus {
         InterfaceStatus {
+            err_disable_sources: Vec::new(),
             description: None,
             shutdown: false,
             name: name.to_string(),
@@ -3916,6 +3917,7 @@ mod tests {
 
     fn agg() -> PortAggregateStatus {
         PortAggregateStatus {
+            err_disable_sources: Vec::new(),
             description: None,
             shutdown: false,
             name: "bond1".to_string(),
@@ -4761,6 +4763,7 @@ mod tests {
     #[test]
     fn names_in_bgp_and_interface_output_are_escaped() {
         let status = InterfaceStatus {
+            err_disable_sources: Vec::new(),
             description: None,
             shutdown: false,
             link_local_address: None,

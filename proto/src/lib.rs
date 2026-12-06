@@ -90,10 +90,10 @@ pub use fdb::{
     MacEntry, MacSource, McastAttrs, McastSyncEntry, NeighEntry,
 };
 pub use interface::{
-    BfdAggregateMembers, BroadcastDomainStatus, InterfaceEvent, InterfaceRequest, InterfaceStatus,
-    LacpAggregateConversations, LacpAggregateEsi, LacpAggregateMembers, LacpLinkConversations,
-    LacpLinkSteering, LinkCounters, LinkOper, LinkState, MdbGroup, MdbMode, MdbPort, MdbView,
-    PortAggregateStatus, StpPortAssignment, StpPortState, SubinterfaceStatus,
+    BfdAggregateMembers, BroadcastDomainStatus, ErrDisableSource, InterfaceEvent, InterfaceRequest,
+    InterfaceStatus, LacpAggregateConversations, LacpAggregateEsi, LacpAggregateMembers,
+    LacpLinkConversations, LacpLinkSteering, LinkCounters, LinkOper, LinkState, MdbGroup, MdbMode,
+    MdbPort, MdbView, PortAggregateStatus, StpPortAssignment, StpPortState, SubinterfaceStatus,
 };
 pub use ipc::{
     safe_name, Actor, Event, HistoryEntry, Request, TransactionBase, TransactionSnapshot,

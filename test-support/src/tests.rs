@@ -62,6 +62,7 @@ fn link(name: &str, up: bool) -> LinkState {
 
 fn iface(name: &str) -> InterfaceStatus {
     InterfaceStatus {
+        err_disable_sources: Vec::new(),
         description: None,
         shutdown: false,
         name: name.into(),
@@ -294,6 +295,7 @@ async fn interfaced_lookups_links_and_pushed() {
     i.set_port_aggregate(
         "bond",
         PortAggregateStatus {
+            err_disable_sources: Vec::new(),
             description: None,
             shutdown: false,
             name: "bond".into(),
@@ -351,6 +353,7 @@ async fn interfaced_lookups_links_and_pushed() {
     tx.send(InterfaceRequest::SetErrDisabled {
         port: "eth0".into(),
         disabled: true,
+        source: nos_proto::ErrDisableSource::Stp,
     })
     .await
     .unwrap();

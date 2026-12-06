@@ -4,8 +4,8 @@ use std::sync::Arc;
 use futures::{Sink, SinkExt, Stream as FStream, StreamExt};
 use nos_pki::{Identity, Incoming, Listener, Stream};
 use nos_proto::{
-    BroadcastDomainStatus, InterfaceEvent, InterfaceRequest, InterfaceStatus, IpcCodec,
-    PortAggregateStatus, Role, SubinterfaceStatus,
+    BroadcastDomainStatus, ErrDisableSource, InterfaceEvent, InterfaceRequest, InterfaceStatus,
+    IpcCodec, PortAggregateStatus, Role, SubinterfaceStatus,
 };
 use tokio::sync::{broadcast, RwLock};
 use tokio::task::JoinHandle;
@@ -101,9 +101,14 @@ fn allowed(role: Role, req: &InterfaceRequest) -> bool {
                     | Role::Ribd
             )
         }
-        InterfaceRequest::SetStpPortStates(_)
-        | InterfaceRequest::FlushFdb { .. }
-        | InterfaceRequest::SetErrDisabled { .. } => role == Role::Stpd,
+        InterfaceRequest::SetStpPortStates(_) | InterfaceRequest::FlushFdb { .. } => {
+            role == Role::Stpd
+        }
+        InterfaceRequest::SetErrDisabled { source, .. } => match source {
+            ErrDisableSource::Stp => role == Role::Stpd,
+            // ponytail: no Udld role until `nos-udldd` exists (batch 8).
+            ErrDisableSource::Udld => false,
+        },
     }
 }
 
@@ -256,12 +261,16 @@ async fn dispatch(ctx: &Context, req: InterfaceRequest) -> Option<InterfaceEvent
             }
             None
         }
-        InterfaceRequest::SetErrDisabled { port, disabled } => {
+        InterfaceRequest::SetErrDisabled {
+            port,
+            disabled,
+            source,
+        } => {
             let (iface, agg) = ctx
                 .interfaces
                 .write()
                 .await
-                .set_err_disabled(&port, disabled);
+                .set_err_disabled(&port, disabled, source);
             info!(port = %port, disabled, "err-disabled changed");
             if let Some(i) = iface
                 && let Err(e) = ctx.driver.apply(&i).await
@@ -468,6 +477,7 @@ fn to_status(iface: InterfaceState) -> InterfaceStatus {
         // never populated for this attach-point kind.
         link_local_address: None,
         err_disabled: iface.stp.err_disabled,
+        err_disable_sources: iface.stp.err_sources,
         speed_mbps: None,
         link: None,
         shutdown: iface.shutdown,
@@ -523,6 +533,7 @@ fn to_port_aggregate_status(agg: PortAggregateState) -> PortAggregateStatus {
         link_local_address: agg.link_local_address,
         bond_name: agg.bond_name,
         err_disabled: agg.stp.err_disabled,
+        err_disable_sources: agg.stp.err_sources,
         steering: Vec::new(),
         speed_mbps: None,
         link: None,
@@ -725,6 +736,7 @@ mod authz_tests {
         let err = InterfaceRequest::SetErrDisabled {
             port: String::new(),
             disabled: true,
+            source: ErrDisableSource::Stp,
         };
         for role in Role::ALL {
             assert_eq!(allowed(role, &err), role == Role::Stpd, "{role:?} err");

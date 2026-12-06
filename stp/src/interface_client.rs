@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use futures::SinkExt;
 use nos_proto::{
-    InterfaceEvent, InterfaceRequest, IpcCodec, Role, ServiceRef, StpPortAssignment, StpPortState,
+    ErrDisableSource, InterfaceEvent, InterfaceRequest, IpcCodec, Role, ServiceRef,
+    StpPortAssignment, StpPortState,
 };
 use tokio::sync::{mpsc, watch};
 use tokio_util::codec::FramedWrite;
@@ -69,9 +70,13 @@ fn held_names(ifaces: &InterfaceEvent, aggs: &InterfaceEvent) -> Option<HashSet<
     };
     Some(
         i.iter()
-            .filter(|s| s.err_disabled)
+            .filter(|s| s.err_disable_sources.iter().any(|x| x == "stp"))
             .map(|s| s.name.clone())
-            .chain(a.iter().filter(|s| s.err_disabled).map(|s| s.name.clone()))
+            .chain(
+                a.iter()
+                    .filter(|s| s.err_disable_sources.iter().any(|x| x == "stp"))
+                    .map(|s| s.name.clone()),
+            )
             .collect(),
     )
 }
@@ -138,7 +143,11 @@ pub async fn run(
                         } else {
                             err_disabled.remove(&port);
                         }
-                        w.send(InterfaceRequest::SetErrDisabled { port, disabled })
+                        w.send(InterfaceRequest::SetErrDisabled {
+                            port,
+                            disabled,
+                            source: ErrDisableSource::Stp,
+                        })
                             .await
                     }
                 };
@@ -160,6 +169,7 @@ async fn send_all(
         w.send(InterfaceRequest::SetErrDisabled {
             port: port.clone(),
             disabled: true,
+            source: ErrDisableSource::Stp,
         })
         .await?;
     }
@@ -196,6 +206,11 @@ mod tests {
     fn held_names_unions_interfaces_and_aggregates() {
         use nos_proto::{InterfaceStatus, PortAggregateStatus};
         let i = |n: &str, d| InterfaceStatus {
+            err_disable_sources: if d {
+                vec!["stp".to_string()]
+            } else {
+                Vec::new()
+            },
             description: None,
             shutdown: false,
             name: n.into(),
@@ -211,6 +226,11 @@ mod tests {
             link: None,
         };
         let a = |n: &str, d| PortAggregateStatus {
+            err_disable_sources: if d {
+                vec!["stp".to_string()]
+            } else {
+                Vec::new()
+            },
             description: None,
             shutdown: false,
             name: n.into(),
