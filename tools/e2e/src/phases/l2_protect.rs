@@ -253,7 +253,11 @@ pub async fn l2_protect(w: &mut World) -> anyhow::Result<()> {
             let tail = a
                 .tail("mac limit\\|storm control\\|bridge port flag", 30)
                 .join("\n");
-            Err(e.context(format!("router-a l2 log tail:\n{tail}")))
+            let fdb = a
+                .rest(Method::GET, "/v1/fdb/d1", None)
+                .await
+                .map_or_else(|e| e.to_string(), |r| r.1);
+            Err(e.context(format!("router-a l2 log tail:\n{tail}\nfdb d1: {fdb}")))
         }
         ok => ok,
     };
