@@ -99,7 +99,7 @@ pub use interface::{
 };
 pub use lldp::{
     LldpAltitudeUnit, LldpCivicAddress, LldpCivicElement, LldpCoordinate, LldpDatum,
-    LldpDestination, LldpLocation, LldpSettings,
+    LldpDestination, LldpLocation, LldpSettings, UdldMode,
 };
 pub use lldp_med_profile::{
     LldpMedAppType, LldpMedNetworkPolicy, LldpMedPoe, LldpMedProfile, PoePriority, PoeSource,

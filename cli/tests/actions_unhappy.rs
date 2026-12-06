@@ -80,6 +80,9 @@ fn prefix_routes() -> PrefixRoutes {
 
 fn interface_status() -> InterfaceStatus {
     InterfaceStatus {
+        err_disable_sources: Vec::new(),
+        description: None,
+        shutdown: false,
         link_local_address: None,
         name: "eth0".to_string(),
         addresses: Vec::new(),
@@ -322,6 +325,9 @@ fn world(wd: Wd, daemons: Daemons, configd: Configd) -> Lab {
                         }
                         InterfaceRequest::GetPortAggregate { name } if name == "bond0" => {
                             InterfaceEvent::PortAggregate(nos_proto::PortAggregateStatus {
+                                err_disable_sources: Vec::new(),
+                                description: None,
+                                shutdown: false,
                                 name: "bond0".to_string(),
                                 mode: nos_proto::PortAggregateMode::Xor,
                                 switching_profile: None,

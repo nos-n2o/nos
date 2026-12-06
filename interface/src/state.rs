@@ -1,10 +1,10 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::net::Ipv6Addr;
 
 use nos_proto::{
-    loopback_table_name, Config, InterfaceAddress, L3Settings, LacpAggregateConversations,
-    LacpAggregateEsi, LacpPortAlgorithm, PortAggregateMode, StpMode, StpPortAssignment,
-    StpPortState, VlanTag,
+    loopback_table_name, Config, ErrDisableSource, InterfaceAddress, L3Settings,
+    LacpAggregateConversations, LacpAggregateEsi, LacpPortAlgorithm, PortAggregateMode, StpMode,
+    StpPortAssignment, StpPortState, VlanTag,
 };
 use tracing::{debug, trace, warn};
 
@@ -39,6 +39,10 @@ pub struct SubinterfaceState {
     pub link_local_address: Option<Ipv6Addr>,
     /// Kernel L3 sysctls of the `<interface>.<tag>` device (tag > 0).
     pub l3: L3Settings,
+    /// Admin down (`shutdown`): the link is written down.
+    pub shutdown: bool,
+    /// Configured description (the kernel alias on a physical link).
+    pub description: Option<String>,
 }
 
 /// A `BroadcastDomain`'s desired state, mirroring `nos_proto::BroadcastDomain`
@@ -48,6 +52,8 @@ pub struct SubinterfaceState {
 #[allow(clippy::struct_excessive_bools)] // each bool is an independent config flag
 pub struct BroadcastDomainState {
     pub name: String,
+    /// Configured description, the bridge's kernel alias.
+    pub description: Option<String>,
     pub addresses: Vec<InterfaceAddress>,
     pub routing_table: Option<String>,
     /// The real kernel bridge device name, filled in from
@@ -84,6 +90,11 @@ pub struct StpPorts {
     pub on: bool,
     /// BPDU guard shut the port (`SetErrDisabled`): the link stays down.
     pub err_disabled: bool,
+    /// Names of the sources holding the port err-disabled (status).
+    pub err_sources: Vec<String>,
+    /// Config `shutdown` of the parent link (#1734): it stays down like an
+    /// err-disabled port, and its sub-links are not raised.
+    pub shutdown: bool,
     pub states: HashMap<String, StpPortState>,
 }
 
@@ -110,6 +121,8 @@ pub struct InterfaceState {
     /// `(domain, tag, inner VLANs)` of the members that declare inner VLANs
     /// (#1589); the bridge-port VLAN table the driver keeps on that port.
     pub member_inner_vlans: Vec<(String, VlanTag, Vec<u16>)>,
+    /// `(domain, tag)` of the members that are `isolated` ports (#1855).
+    pub isolated_members: Vec<(String, VlanTag)>,
     /// The raw `Interface.port_aggregate` name, same shape as
     /// `switching_profile` — resolved to a real bond device name by the
     /// driver itself (via its own port-aggregate-id registry), not here,
@@ -137,6 +150,10 @@ pub struct InterfaceState {
     pub stp: StpPorts,
     /// Kernel L3 sysctls of the link itself (#1536).
     pub l3: L3Settings,
+    /// Admin down (`shutdown`): the link is written down.
+    pub shutdown: bool,
+    /// Configured description (the kernel alias on a physical link).
+    pub description: Option<String>,
 }
 
 /// A `PortAggregate`'s desired state, mirroring `nos_proto::PortAggregate` —
@@ -144,6 +161,7 @@ pub struct InterfaceState {
 /// `addresses`/`routing_table` — all L3 config lives under
 /// `subinterfaces`), plus `mode`.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // each bool is an independent config flag
 pub struct PortAggregateState {
     pub name: String,
     pub mode: PortAggregateMode,
@@ -152,6 +170,8 @@ pub struct PortAggregateState {
     /// `(domain, tag, inner VLANs)` of the members that declare inner VLANs
     /// (#1589); the bridge-port VLAN table the driver keeps on that port.
     pub member_inner_vlans: Vec<(String, VlanTag, Vec<u16>)>,
+    /// `(domain, tag)` of the members that are `isolated` ports (#1855).
+    pub isolated_members: Vec<(String, VlanTag)>,
     pub mtu: Option<u32>,
     pub subinterfaces: Vec<SubinterfaceState>,
     /// The real kernel bond device name, filled in from
@@ -173,6 +193,10 @@ pub struct PortAggregateState {
     pub esi_auto: bool,
     /// The ESI `nos-lacpd` last pushed; always `None` unless `esi_auto`.
     pub derived_esi: Option<String>,
+    /// Admin down (`shutdown`): the link is written down.
+    pub shutdown: bool,
+    /// Configured description (the kernel alias on a physical link).
+    pub description: Option<String>,
 }
 
 /// What `Interfaces::adopt_pushed` found changed under a resync.
@@ -234,7 +258,7 @@ pub struct Interfaces {
     stp_port_states: HashMap<(String, String), StpPortState>,
     /// Ports `nos-stpd` err-disabled (#320); carried forward like
     /// `stp_port_states`, so a resync never brings such a link back up.
-    err_disabled: HashSet<String>,
+    err_disabled: BTreeSet<(ErrDisableSource, String)>,
 }
 
 impl Interfaces {
@@ -269,6 +293,39 @@ impl Interfaces {
         let mut interfaces: Vec<InterfaceState> = self.by_name.values().cloned().collect();
         interfaces.sort_by(|a, b| a.name.cmp(&b.name));
         interfaces
+    }
+
+    /// Kernel interface name to routing table, for every interface with L3
+    /// config in a table: physical links and their VLAN sub-links, bond
+    /// devices and theirs, and domain bridges (SVIs).
+    pub fn kernel_tables(&self) -> HashMap<String, String> {
+        let mut out = HashMap::new();
+        let mut subs = |base: &str, subs: &[SubinterfaceState]| {
+            for s in subs {
+                if let Some(t) = &s.routing_table {
+                    let name = if s.tag == 0 {
+                        base.to_string()
+                    } else {
+                        format!("{base}.{}", s.tag)
+                    };
+                    out.insert(name, t.clone());
+                }
+            }
+        };
+        for i in self.by_name.values() {
+            subs(&i.name, &i.subinterfaces);
+        }
+        for a in self.by_port_aggregate.values() {
+            if let Some(b) = &a.bond_name {
+                subs(b, &a.subinterfaces);
+            }
+        }
+        for d in self.by_domain.values() {
+            if let (Some(b), Some(t)) = (&d.bridge_name, &d.routing_table) {
+                out.insert(b.clone(), t.clone());
+            }
+        }
+        out
     }
 
     pub fn is_empty(&self) -> bool {
@@ -410,22 +467,38 @@ impl Interfaces {
     /// Applies a `nos-stpd` push (`InterfaceRequest::SetErrDisabled`) and
     /// returns the updated state of the port (an interface or an aggregate)
     /// for the caller to apply at once.
+    /// The sources holding `port`, for status.
+    pub fn err_disable_sources(&self, port: &str) -> Vec<String> {
+        self.err_disabled
+            .iter()
+            .filter(|(_, p)| p == port)
+            .map(|(s, _)| s.name().to_string())
+            .collect()
+    }
+
     pub fn set_err_disabled(
         &mut self,
         port: &str,
         disabled: bool,
+        source: ErrDisableSource,
     ) -> (Option<InterfaceState>, Option<PortAggregateState>) {
+        let key = (source, port.to_string());
         if disabled {
-            self.err_disabled.insert(port.to_string());
+            self.err_disabled.insert(key);
         } else {
-            self.err_disabled.remove(port);
+            self.err_disabled.remove(&key);
         }
+        // The link is held down while any source holds the port.
+        let held = self.err_disabled.iter().any(|(_, p)| p == port);
+        let sources = self.err_disable_sources(port);
         if let Some(i) = self.by_name.get_mut(port) {
-            i.stp.err_disabled = disabled;
+            i.stp.err_disabled = held;
+            i.stp.err_sources = sources;
             return (Some(i.clone()), None);
         }
         if let Some(a) = self.by_port_aggregate.get_mut(port) {
-            a.stp.err_disabled = disabled;
+            a.stp.err_disabled = held;
+            a.stp.err_sources = sources;
             return (None, Some(a.clone()));
         }
         (None, None)
@@ -437,13 +510,14 @@ impl Interfaces {
     /// aggregate or port no longer configured are not adopted.
     pub fn adopt_pushed(&mut self, live: &Interfaces) -> Adopted {
         let (mut interfaces, mut aggregates) = (Vec::new(), Vec::new());
-        let changed: Vec<String> = self
+        let changed: Vec<(ErrDisableSource, String)> = self
             .err_disabled
             .symmetric_difference(&live.err_disabled)
             .cloned()
             .collect();
-        for port in changed {
-            match self.set_err_disabled(&port, live.err_disabled.contains(&port)) {
+        for (source, port) in changed {
+            let on = live.err_disabled.contains(&(source, port.clone()));
+            match self.set_err_disabled(&port, on, source) {
                 (Some(i), _) => interfaces.push(i),
                 (_, Some(a)) => aggregates.push(a),
                 _ => {}
@@ -548,6 +622,7 @@ async fn ensure_broadcast_domains(
     for domain in &cfg.broadcast_domains {
         let mut state = BroadcastDomainState {
             name: domain.name.clone(),
+            description: domain.description.clone(),
             addresses: domain.addresses.clone(),
             routing_table: domain.routing_table.clone(),
             bridge_name: None,
@@ -594,8 +669,10 @@ pub async fn build_from_config(
 ) -> Interfaces {
     let stp_on = cfg.spanning_tree.mode != StpMode::Disabled;
     let port_stp = |port: &str| StpPorts {
+        shutdown: false,
         on: stp_on,
-        err_disabled: previous.err_disabled.contains(port),
+        err_disabled: previous.err_disabled.iter().any(|(_, p)| p == port),
+        err_sources: previous.err_disable_sources(port),
         states: previous
             .stp_port_states
             .iter()
@@ -625,11 +702,14 @@ pub async fn build_from_config(
         let switching_profile_members =
             resolve_switching_profile_members(cfg, agg.switching_profile.as_deref());
         let subinterfaces = build_subinterfaces(driver, &agg.name, &agg.subinterfaces).await;
+        let agg_shutdown =
+            agg.shutdown || agg.subinterfaces.iter().any(|s| s.tag == 0 && s.shutdown);
         let mut state = PortAggregateState {
             name: agg.name.clone(),
             mode: agg.mode,
             switching_profile: agg.switching_profile.clone(),
             member_inner_vlans: resolve_member_inner_vlans(cfg, agg.switching_profile.as_deref()),
+            isolated_members: resolve_isolated_members(cfg, agg.switching_profile.as_deref()),
             switching_profile_members,
             mtu: agg.mtu,
             subinterfaces,
@@ -637,7 +717,12 @@ pub async fn build_from_config(
             link_local_address: None,
             bfd: agg.bfd.is_some(),
             s_vlan: agg.lacp_port_algorithm == LacpPortAlgorithm::SVlan,
-            stp: port_stp(&agg.name),
+            shutdown: agg_shutdown,
+            description: agg.description.clone(),
+            stp: StpPorts {
+                shutdown: agg_shutdown,
+                ..port_stp(&agg.name)
+            },
             esi_auto: agg.esi_auto,
             derived_esi: previous
                 .lacp_esi
@@ -681,6 +766,8 @@ pub async fn build_from_config(
             &previous.lacp_active_members,
             &previous.bfd_up_members,
         );
+        let link_shutdown =
+            iface.shutdown || iface.subinterfaces.iter().any(|s| s.tag == 0 && s.shutdown);
         let state = InterfaceState {
             name: iface.name.clone(),
             addresses: iface.addresses.clone(),
@@ -692,13 +779,19 @@ pub async fn build_from_config(
                 .or_else(|| iface.routing_table.clone()),
             switching_profile: iface.switching_profile.clone(),
             member_inner_vlans: resolve_member_inner_vlans(cfg, iface.switching_profile.as_deref()),
+            isolated_members: resolve_isolated_members(cfg, iface.switching_profile.as_deref()),
             switching_profile_members,
             port_aggregate: iface.port_aggregate.clone(),
             port_aggregate_active,
             mtu: iface.mtu,
             subinterfaces,
-            stp: port_stp(&iface.name),
+            stp: StpPorts {
+                shutdown: link_shutdown,
+                ..port_stp(&iface.name)
+            },
             l3: iface.l3,
+            shutdown: link_shutdown,
+            description: iface.description.clone(),
         };
         trace!(
             interface = %state.name,
@@ -818,6 +911,22 @@ fn resolve_switching_profile_members(
 }
 
 /// The members of `switching_profile` that declare inner VLANs (#1589).
+/// `(domain, tag)` of the `isolated` members of `switching_profile`.
+fn resolve_isolated_members(
+    cfg: &Config,
+    switching_profile: Option<&str>,
+) -> Vec<(String, VlanTag)> {
+    switching_profile
+        .and_then(|name| cfg.switching_profiles.iter().find(|p| p.name == name))
+        .map_or_default(|p| {
+            p.members
+                .iter()
+                .filter(|m| m.isolated)
+                .map(|m| (m.broadcast_domain.clone(), m.tag))
+                .collect()
+        })
+}
+
 fn resolve_member_inner_vlans(
     cfg: &Config,
     switching_profile: Option<&str>,
@@ -861,6 +970,8 @@ async fn build_subinterfaces(
             mtu: s.mtu,
             link_local_address: driver.link_local_address(&kernel_interface).await,
             l3: s.l3,
+            shutdown: s.shutdown,
+            description: s.description.clone(),
         });
     }
     subinterfaces
@@ -1111,6 +1222,8 @@ pub(crate) mod tests {
         };
         let mut iface = interface("eth0");
         iface.subinterfaces = vec![nos_proto::Subinterface {
+            description: None,
+            shutdown: false,
             l3: nos_proto::L3Settings::default(),
             ra_profile: None,
             mtu: None,
@@ -1137,6 +1250,8 @@ pub(crate) mod tests {
     async fn build_from_config_maps_tagged_subinterface_untouched() {
         let mut iface = interface("eth0");
         iface.subinterfaces = vec![nos_proto::Subinterface {
+            description: None,
+            shutdown: false,
             l3: nos_proto::L3Settings::default(),
             ra_profile: None,
             mtu: None,
@@ -1361,6 +1476,7 @@ pub(crate) mod tests {
         build_from_config(&config, &driver, &Interfaces::new()).await;
         let calls = driver.calls.lock().unwrap().clone();
         assert!(calls.contains(&Call::EnsureDomain(BroadcastDomainState {
+            description: None,
             name: "bd1".to_string(),
             addresses: vec![addr],
             routing_table: Some("rt1".to_string()),
@@ -1852,21 +1968,102 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn kernel_tables_maps_sub_links_to_their_table() {
+        let mut config = stp_config(StpMode::Rstp);
+        config.interfaces[0].subinterfaces = vec![
+            nos_proto::Subinterface {
+                tag: 0,
+                routing_table: Some("rt0".into()),
+                ..Default::default()
+            },
+            nos_proto::Subinterface {
+                tag: 7,
+                routing_table: Some("rt7".into()),
+                ..Default::default()
+            },
+        ];
+        let i = build_from_config(&config, &NoopInterfaceDriver, &Interfaces::new()).await;
+        let t = i.kernel_tables();
+        assert_eq!(t.get("eth0").map(String::as_str), Some("rt0"));
+        assert_eq!(t.get("eth0.7").map(String::as_str), Some("rt7"));
+    }
+
+    #[test]
+    fn isolated_members_come_from_the_profile() {
+        let mut cfg = stp_config(StpMode::Rstp);
+        cfg.switching_profiles = vec![nos_proto::SwitchingProfile {
+            name: "sp".into(),
+            members: vec![
+                nos_proto::SwitchingProfileMember {
+                    broadcast_domain: "a".into(),
+                    tag: VlanTag::Untagged,
+                    isolated: true,
+                    ..Default::default()
+                },
+                nos_proto::SwitchingProfileMember {
+                    broadcast_domain: "b".into(),
+                    tag: VlanTag::Dot1ad(7),
+                    ..Default::default()
+                },
+            ],
+        }];
+        assert_eq!(
+            resolve_isolated_members(&cfg, Some("sp")),
+            vec![("a".to_string(), VlanTag::Untagged)]
+        );
+        assert_eq!(resolve_isolated_members(&cfg, None), []);
+    }
+
+    #[tokio::test]
+    async fn shutdown_comes_from_config_on_every_build() {
+        let mut config = stp_config(StpMode::Rstp);
+        config.interfaces[0].shutdown = true;
+        config.interfaces[0].description = Some("uplink".into());
+        let i = build_from_config(&config, &NoopInterfaceDriver, &Interfaces::new()).await;
+        let st = i.get("eth0").unwrap();
+        assert!(st.shutdown && st.stp.shutdown && !st.stp.err_disabled);
+        assert_eq!(st.description.as_deref(), Some("uplink"));
+        config.interfaces[0].shutdown = false;
+        let i = build_from_config(&config, &NoopInterfaceDriver, &i).await;
+        assert!(!i.get("eth0").unwrap().shutdown);
+    }
+
+    #[tokio::test]
+    async fn each_err_disable_source_keeps_its_own_set() {
+        let config = stp_config(StpMode::Rstp);
+        let mut i = build_from_config(&config, &NoopInterfaceDriver, &Interfaces::new()).await;
+        i.set_err_disabled("eth0", true, ErrDisableSource::Stp);
+        let (st, _) = i.set_err_disabled("eth0", true, ErrDisableSource::Udld);
+        assert_eq!(st.unwrap().stp.err_sources, ["stp", "udld"]);
+        // Releasing one source keeps the link held by the other.
+        let (st, _) = i.set_err_disabled("eth0", false, ErrDisableSource::Stp);
+        let st = st.unwrap();
+        assert!(st.stp.err_disabled);
+        assert_eq!(st.stp.err_sources, ["udld"]);
+        let (st, _) = i.set_err_disabled("eth0", false, ErrDisableSource::Udld);
+        assert!(!st.unwrap().stp.err_disabled);
+    }
+
+    #[tokio::test]
     async fn err_disabled_survives_a_resync_until_lifted() {
         let config = stp_config(StpMode::Rstp);
         let mut interfaces =
             build_from_config(&config, &NoopInterfaceDriver, &Interfaces::new()).await;
-        let (iface, agg) = interfaces.set_err_disabled("eth0", true);
+        let (iface, agg) =
+            interfaces.set_err_disabled("eth0", true, nos_proto::ErrDisableSource::Stp);
         assert!(iface.unwrap().stp.err_disabled && agg.is_none());
-        assert_eq!(interfaces.set_err_disabled("nope", true), (None, None));
+        assert_eq!(
+            interfaces.set_err_disabled("nope", true, nos_proto::ErrDisableSource::Stp),
+            (None, None)
+        );
         let mut interfaces = build_from_config(&config, &NoopInterfaceDriver, &interfaces).await;
         assert!(interfaces.get("eth0").unwrap().stp.err_disabled);
-        interfaces.set_err_disabled("eth0", false);
+        interfaces.set_err_disabled("eth0", false, nos_proto::ErrDisableSource::Stp);
         let mut interfaces = build_from_config(&config, &NoopInterfaceDriver, &interfaces).await;
         assert!(!interfaces.get("eth0").unwrap().stp.err_disabled);
         // A resync that raced a push adopts the live set and re-applies.
         let mut live = interfaces.clone();
-        live.set_err_disabled("eth0", true);
+        live.set_err_disabled("eth0", true, nos_proto::ErrDisableSource::Stp);
         let a = interfaces.adopt_pushed(&live);
         assert_eq!(a.interfaces.len(), 1);
         assert!(a.interfaces[0].stp.err_disabled && a.aggregates.is_empty());

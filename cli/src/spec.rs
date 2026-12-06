@@ -1087,6 +1087,149 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         },
         Always,
         Command::ShowInterface { name: None }),
+    cmd!(["show" "arp"],
+        Doc::Local {
+            summary: "Show the kernel ARP table.",
+            detail: "Asks nos-interfaced for the kernel entries: address, MAC, interface, routing table, state (reachable, stale, ...) and origin (dynamic, static, evpn). At most 20000 entries; filter to see more.",
+        },
+        Always,
+        Command::ShowNeighbours { family: nos_proto::NeighbourFamily::V4, routing_table: None, interface: None }),
+    cmd!(["show" "arp" "interface" (name: InterfaceName)],
+        Doc::Local {
+            summary: "Show the kernel ARP table of one interface.",
+            detail: "Like the unfiltered form, keeping only the entries on the interface.",
+        },
+        Always,
+        |name| Command::ShowNeighbours { family: nos_proto::NeighbourFamily::V4, routing_table: None, interface: Some(name.to_string()) }),
+    cmd!(["show" "arp" "routing-table" (table: RoutingTableName)],
+        Doc::Local {
+            summary: "Show the kernel ARP table of one routing table.",
+            detail: "Like the unfiltered form, keeping only the entries on interfaces in the routing table.",
+        },
+        Always,
+        |table| Command::ShowNeighbours { family: nos_proto::NeighbourFamily::V4, routing_table: Some(table.to_string()), interface: None }),
+    cmd!(["clear" "arp"],
+        Doc::Local {
+            summary: "Delete the dynamic entries of the kernel ARP table.",
+            detail: "Static and EVPN-learned entries are never deleted. Prints how many entries were removed.",
+        },
+        Always,
+        Command::ClearNeighbours { family: nos_proto::NeighbourFamily::V4, interface: None, address: None }),
+    cmd!(["clear" "arp" "interface" (name: InterfaceName)],
+        Doc::Local {
+            summary: "Delete the dynamic entries of one interface.",
+            detail: "Static and EVPN-learned entries are never deleted.",
+        },
+        Always,
+        |name| Command::ClearNeighbours { family: nos_proto::NeighbourFamily::V4, interface: Some(name.to_string()), address: None }),
+    cmd!(["clear" "arp" "address" (address: IpAddr)],
+        Doc::Local {
+            summary: "Delete one dynamic entry by address.",
+            detail: "Static and EVPN-learned entries are never deleted.",
+        },
+        Always,
+        |address| Command::ClearNeighbours { family: nos_proto::NeighbourFamily::V4, interface: None, address: Some(address.parse().ok()?) }),
+    cmd!(["show" "ipv6" "neighbors"],
+        Doc::Local {
+            summary: "Show the kernel IPv6 neighbour (ND) table.",
+            detail: "Asks nos-interfaced for the kernel entries: address, MAC, interface, routing table, state (reachable, stale, ...) and origin (dynamic, static, evpn). At most 20000 entries; filter to see more.",
+        },
+        Always,
+        Command::ShowNeighbours { family: nos_proto::NeighbourFamily::V6, routing_table: None, interface: None }),
+    cmd!(["show" "ipv6" "neighbors" "interface" (name: InterfaceName)],
+        Doc::Local {
+            summary: "Show the kernel IPv6 neighbour (ND) table of one interface.",
+            detail: "Like the unfiltered form, keeping only the entries on the interface.",
+        },
+        Always,
+        |name| Command::ShowNeighbours { family: nos_proto::NeighbourFamily::V6, routing_table: None, interface: Some(name.to_string()) }),
+    cmd!(["show" "ipv6" "neighbors" "routing-table" (table: RoutingTableName)],
+        Doc::Local {
+            summary: "Show the kernel IPv6 neighbour (ND) table of one routing table.",
+            detail: "Like the unfiltered form, keeping only the entries on interfaces in the routing table.",
+        },
+        Always,
+        |table| Command::ShowNeighbours { family: nos_proto::NeighbourFamily::V6, routing_table: Some(table.to_string()), interface: None }),
+    cmd!(["clear" "ipv6" "neighbors"],
+        Doc::Local {
+            summary: "Delete the dynamic entries of the kernel IPv6 neighbour (ND) table.",
+            detail: "Static and EVPN-learned entries are never deleted. Prints how many entries were removed.",
+        },
+        Always,
+        Command::ClearNeighbours { family: nos_proto::NeighbourFamily::V6, interface: None, address: None }),
+    cmd!(["clear" "ipv6" "neighbors" "interface" (name: InterfaceName)],
+        Doc::Local {
+            summary: "Delete the dynamic entries of one interface.",
+            detail: "Static and EVPN-learned entries are never deleted.",
+        },
+        Always,
+        |name| Command::ClearNeighbours { family: nos_proto::NeighbourFamily::V6, interface: Some(name.to_string()), address: None }),
+    cmd!(["clear" "ipv6" "neighbors" "address" (address: IpAddr)],
+        Doc::Local {
+            summary: "Delete one dynamic entry by address.",
+            detail: "Static and EVPN-learned entries are never deleted.",
+        },
+        Always,
+        |address| Command::ClearNeighbours { family: nos_proto::NeighbourFamily::V6, interface: None, address: Some(address.parse().ok()?) }),
+    cmd!(["clear" "fdb" (domain: BroadcastDomainName)],
+        Doc::Local {
+            summary: "Delete a broadcast domain's dynamic MAC entries.",
+            detail: "Deletes the entries the bridge learned (kind dynamic) from the domain's \
+                     bridge FDB. Static, permanent and EVPN-learned entries stay. A domain \
+                     with a vni is refused. Prints how many entries were removed.",
+        },
+        Always,
+        |domain| Command::ClearFdb { domain: domain.to_string(), mac: None, interface: None }),
+    cmd!(["clear" "fdb" (domain: BroadcastDomainName) "mac" (mac: Mac)],
+        Doc::Local {
+            summary: "Delete one dynamic MAC entry of a broadcast domain.",
+            detail: "Like `clear fdb <domain>`, for one MAC address.",
+        },
+        Always,
+        |domain, mac| Command::ClearFdb {
+            domain: domain.to_string(),
+            mac: Some(fdb_mac(mac)?),
+            interface: None,
+        }),
+    cmd!(["clear" "fdb" (domain: BroadcastDomainName) "interface" (name: InterfaceName)],
+        Doc::Local {
+            summary: "Delete the dynamic MAC entries behind one port.",
+            detail: "Like `clear fdb <domain>`, keeping only entries learned on the port.",
+        },
+        Always,
+        |domain, name| Command::ClearFdb {
+            domain: domain.to_string(),
+            mac: None,
+            interface: Some(name.to_string()),
+        }),
+    cmd!(["show" "udld"],
+        Doc::Local {
+            summary: "Show every UDLD-enabled interface.",
+            detail: "Queries nos-udldd (resolved via nos-watchdogd) for each interface with \
+                     udld on: the mode, the verdict (unknown, bidirectional or \
+                     unidirectional), the neighbours heard and whether UDLD holds the link \
+                     down. UDLD is the Cisco protocol of RFC 5171; interoperability with \
+                     other vendors is not claimed.",
+        },
+        Always,
+        Command::ShowUdld),
+    cmd!(["clear" "udld" (name: InterfaceName)],
+        Doc::Local {
+            summary: "Release an interface UDLD holds down and restart detection.",
+            detail: "Lifts the err-disabled state UDLD put on <name> at once, instead of \
+                     waiting for 'udld-recovery'. If the cause is still there the link is \
+                     err-disabled again. Reported as an error if UDLD does not run on <name>.",
+        },
+        Always,
+        |name| Command::ClearUdld { interface: name.to_string() }),
+    cmd!(["clear" "lldp" "unidirectional" (name: InterfaceName)],
+        Doc::Local {
+            summary: "Alias of `clear udld <interface>`.",
+            detail: "The same action under the name some operators expect: release an \
+                     interface UDLD holds down and restart detection.",
+        },
+        Always,
+        |name| Command::ClearUdld { interface: name.to_string() }),
     cmd!(["show" "multicast-snooping"],
         Doc::Local {
             summary: "Show the multicast groups of every broadcast domain with snooping on.",

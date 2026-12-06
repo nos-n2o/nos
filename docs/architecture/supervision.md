@@ -25,6 +25,8 @@ Interfaces are supervised differently: unlike `nos-bgpd`/`nos-ribd`, `nos-interf
 
 `nos-radvd` is supervised the same way: one fixed process for every link that attaches an `ra-profile`, `CAP_NET_RAW` only (uid 10015), reading config and `nos-interfaced`'s link stream like `nos-lldpd`. On a profile edit it re-advertises in place; on removal or SIGINT it sends the final lifetime-0 RAs inside the 10 s stop budget. See `radv/CLAUDE.md`.
 
+`nos-udldd` (UDLD, RFC 5171) is supervised the same way: one fixed process for every `udld` interface, `CAP_NET_RAW` only (uid 10016); it pushes `SetErrDisabled { source: Udld }` to `nos-interfaced`.
+
 `nos-bfdd` is supervised the same way — one fixed process (`--bfdd-listen-socket`, `ServiceRef::Bfd`), since BFD sessions are shared by every client daemon and keyed by `(table, peer, ...)`, not by a config object. It resolves each session's `nos-ribd` through the broker to learn the table's VRF device and binds its sockets there; for micro-BFD it subscribes to `Interfaces`, `PortAggregates`, `BfdProfiles`, `SbfdReflector`, `RoutingTables` and `Admin` (auth keys); client daemons send their session profile in `Register`. It has `CAP_NET_RAW` and `CAP_NET_BIND_SERVICE`. See `bfd/CLAUDE.md`.
 
 `nos-stpd` is supervised the same way — one fixed process (`--stpd-listen-socket`, `ServiceRef::Stp`), since spanning tree is bridge-wide: one core handles every STP port. It resolves `nos-configd` (ports and parameters) and `nos-interfaced` (the kernel link stream, and the port states it pushes) through the broker. It has `CAP_NET_RAW` only and never touches rtnetlink. See `stp/CLAUDE.md`.

@@ -5,6 +5,28 @@ use serde::{Deserialize, Serialize};
 
 use crate::schema::InterfaceAddress;
 
+/// Who holds a port err-disabled (#1859). Each source keeps its own set;
+/// neither releases the other's.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum ErrDisableSource {
+    /// `nos-stpd`: BPDU guard, root guard or loop guard.
+    Stp,
+    /// `nos-udldd`: a unidirectional link.
+    Udld,
+}
+
+impl ErrDisableSource {
+    /// The name shown in `err_disable_sources`.
+    pub fn name(self) -> &'static str {
+        match self {
+            ErrDisableSource::Stp => "stp",
+            ErrDisableSource::Udld => "udld",
+        }
+    }
+}
+
 /// One interface's current state, as reconciled by `nos-interfaced` from the
 /// running config. Most fields reflect *desired* config; the observed kernel
 /// state is in `link_local_address`, `speed_mbps` and `link`.
@@ -66,6 +88,18 @@ pub struct InterfaceStatus {
     /// Observed link state; `None` = not observed (noop driver). Appended last.
     #[view(nested)]
     pub link: Option<LinkOper>,
+    /// Configured `shutdown` (admin down); `link.admin_up` stays the observed value.
+    #[serde(default)]
+    #[view()]
+    pub shutdown: bool,
+    /// Configured description.
+    #[serde(default)]
+    #[view()]
+    pub description: Option<String>,
+    /// Sources holding the port err-disabled (`stp`, `udld`); empty when none.
+    #[serde(default)]
+    #[view()]
+    pub err_disable_sources: Vec<String>,
 }
 
 /// The wire twin of `schema::Subinterface` — one VLAN-scoped L3 attachment
@@ -96,6 +130,14 @@ pub struct SubinterfaceStatus {
     /// observed (noop driver). Appended last.
     #[view(nested)]
     pub link: Option<LinkOper>,
+    /// Configured `shutdown` (admin down); `link.admin_up` stays the observed value.
+    #[serde(default)]
+    #[view(brief)]
+    pub shutdown: bool,
+    /// Configured description.
+    #[serde(default)]
+    #[view(brief)]
+    pub description: Option<String>,
 }
 
 /// Observed admin/oper state of one kernel device, with the age of its last
@@ -238,6 +280,15 @@ pub struct PortAggregateStatus {
     /// Appended last.
     #[serde(default)]
     pub derived_esi: Option<String>,
+    /// Configured `shutdown` (admin down); `link.admin_up` stays the observed value.
+    #[serde(default)]
+    pub shutdown: bool,
+    /// Configured description.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Sources holding the port err-disabled (`stp`, `udld`); empty when none.
+    #[serde(default)]
+    pub err_disable_sources: Vec<String>,
 }
 
 /// One member link's installed conversation steering and its tc counters.
@@ -437,6 +488,9 @@ pub enum InterfaceRequest {
         port: String,
         /// `true` puts the port into err-disabled, `false` releases it.
         disabled: bool,
+        /// Which daemon holds the port down (#1859): one set per source; the
+        /// link stays down while any source or the config `shutdown` holds it.
+        source: ErrDisableSource,
     },
     /// Fire-and-forget, sent by `nos-lacpd` (#865): the per-link conversation
     /// masks of an aggregate. Appended last. No reply.
@@ -450,6 +504,46 @@ pub enum InterfaceRequest {
     GetMdb {
         /// Broadcast domain name.
         domain: String,
+    },
+    /// One-shot (#1737): the kernel neighbour table (ARP or ND), filtered.
+    /// Appended last. Replies `Neighbours`.
+    GetNeighbours {
+        /// Which table.
+        family: NeighbourFamily,
+        /// Only interfaces enslaved to this routing table.
+        routing_table: Option<String>,
+        /// Only this interface.
+        interface: Option<String>,
+    },
+    /// One-shot (#1737): deletes the matching dynamic neighbour entries.
+    /// Appended last. Replies `Cleared`.
+    ClearNeighbours {
+        /// Which table.
+        family: NeighbourFamily,
+        /// Only interfaces enslaved to this routing table.
+        routing_table: Option<String>,
+        /// Only this interface.
+        interface: Option<String>,
+        /// Only this address.
+        address: Option<IpAddr>,
+    },
+    /// One-shot (#1738): the bridge FDB of a plain (no `vni`) broadcast
+    /// domain. Appended last. Replies `Fdb` or `NotFound`.
+    GetFdb {
+        /// Broadcast domain name.
+        domain: String,
+        /// Only this MAC (`aa:bb:cc:dd:ee:ff`).
+        mac: Option<String>,
+    },
+    /// One-shot (#1738): deletes the dynamic FDB entries of a domain's
+    /// bridge that match. Appended last. Replies `Cleared` or `NotFound`.
+    ClearFdb {
+        /// Broadcast domain name.
+        domain: String,
+        /// Only this MAC.
+        mac: Option<String>,
+        /// Only entries behind this port.
+        interface: Option<String>,
     },
 }
 
@@ -519,6 +613,104 @@ pub enum InterfaceEvent {
     /// On `SubscribeLinks`: an address, bridge, bond or sub-interface was
     /// applied (#1768). Appended last (wire index).
     Applied,
+    /// Reply to `GetNeighbours`. Appended last.
+    Neighbours(NeighbourTable),
+    /// Reply to a `Clear*` request: how many entries were removed. Appended last.
+    Cleared {
+        /// Entries deleted.
+        count: u32,
+    },
+    /// Reply to `GetFdb`: an `FdbTable` with `vni: 0`. Appended last.
+    Fdb(crate::FdbTable),
+}
+
+/// Most rows a neighbour or bridge-FDB dump carries (`truncated` beyond).
+pub const DUMP_MAX_ROWS: usize = 20_000;
+
+/// Which kernel neighbour table.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NeighbourFamily {
+    /// ARP (IPv4).
+    V4,
+    /// Neighbour discovery (IPv6).
+    V6,
+}
+
+/// Kernel NUD state of a neighbour entry.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NeighbourState {
+    /// Confirmed reachable.
+    Reachable,
+    /// Valid but not recently confirmed.
+    Stale,
+    /// Waiting for a confirmation before probing.
+    Delay,
+    /// Being probed.
+    Probe,
+    /// Resolution failed.
+    Failed,
+    /// Resolution in progress.
+    Incomplete,
+    /// Static entry.
+    Permanent,
+    /// No resolution needed.
+    Noarp,
+}
+
+/// How a neighbour entry came to be.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NeighbourOrigin {
+    /// Learned by ARP or ND.
+    Dynamic,
+    /// Configured (permanent).
+    Static,
+    /// Installed by `nos-fdbd` from an EVPN route (`NTF_EXT_LEARNED`).
+    Evpn,
+}
+
+/// One kernel neighbour entry.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, View)]
+pub struct NeighbourEntry {
+    /// The IP address.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    #[view(brief, text)]
+    pub address: IpAddr,
+    /// Link-layer address; `None` while unresolved.
+    #[view(brief, text)]
+    pub mac: Option<String>,
+    /// Kernel interface name.
+    #[view(brief, text)]
+    pub interface: String,
+    /// Routing table the interface is enslaved to, if any.
+    #[view(brief, text)]
+    pub routing_table: Option<String>,
+    /// NUD state.
+    #[view(brief, text)]
+    pub state: NeighbourState,
+    /// Where the entry came from.
+    #[view(brief, text)]
+    pub origin: NeighbourOrigin,
+}
+
+/// A neighbour dump, capped at `DUMP_MAX_ROWS`.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NeighbourTable {
+    /// The entries, sorted by interface then address.
+    pub rows: Vec<NeighbourEntry>,
+    /// More than `DUMP_MAX_ROWS` entries matched.
+    pub truncated: bool,
 }
 
 /// Most groups one `MdbView` carries (`truncated` beyond).
@@ -605,6 +797,9 @@ mod tests {
     #[test]
     fn interface_status_wire_ends_with_speed_then_link() {
         let st = |speed_mbps, link| InterfaceStatus {
+            err_disable_sources: Vec::new(),
+            description: None,
+            shutdown: false,
             name: "e".into(),
             addresses: vec![],
             routing_table: None,
@@ -624,10 +819,15 @@ mod tests {
             last_change_secs: Some(5),
             counters: None,
         };
-        // ... speed_mbps (None = 0x00), then link (None = trailing 0x00).
+        // ... speed_mbps (None = 0x00), then link (None = 0x00), then the
+        // appended shutdown, description and err_disable_sources (0, 0, 0).
         let none = postcard::to_allocvec(&st(None, None)).unwrap();
-        assert_eq!(&none[none.len() - 2..], &[0, 0]);
+        assert_eq!(&none[none.len() - 5..], &[0, 0, 0, 0, 0]);
         let some = postcard::to_allocvec(&st(Some(1000), Some(oper.clone()))).unwrap();
+        let some = &some[..];
+        let appended = &some[some.len() - 3..];
+        assert_eq!(appended, &[0, 0, 0]);
+        let some = &some[..some.len() - 3];
         // link: Some, admin_up, oper_up, Some("no-carrier"), Some(5).
         let mut tail = vec![1, 1, 0, 1, 10];
         tail.extend_from_slice(b"no-carrier");
@@ -637,8 +837,9 @@ mod tests {
             &some[some.len() - tail.len() - 3..some.len() - tail.len()],
             &[1, 0xE8, 0x07]
         );
+        let full = postcard::to_allocvec(&st(Some(1000), Some(oper.clone()))).unwrap();
         assert_eq!(
-            postcard::from_bytes::<InterfaceStatus>(&some).unwrap(),
+            postcard::from_bytes::<InterfaceStatus>(&full).unwrap(),
             st(Some(1000), Some(oper))
         );
     }
@@ -646,6 +847,8 @@ mod tests {
     #[test]
     fn sub_and_aggregate_wire_end_with_link() {
         let sub = SubinterfaceStatus {
+            description: None,
+            shutdown: false,
             tag: 10,
             addresses: vec![],
             routing_table: None,
@@ -655,6 +858,9 @@ mod tests {
         };
         assert_eq!(postcard::to_allocvec(&sub).unwrap().last(), Some(&0));
         let agg = PortAggregateStatus {
+            err_disable_sources: Vec::new(),
+            description: None,
+            shutdown: false,
             name: "a".into(),
             mode: crate::schema::PortAggregateMode::Xor,
             switching_profile: None,
@@ -675,7 +881,8 @@ mod tests {
             derived_esi: None,
         };
         let b = postcard::to_allocvec(&agg).unwrap();
-        assert_eq!(&b[b.len() - 8..], &[0, 1, 0, 0, 0, 0, 0, 0]);
+        // ... link, derived_esi, then shutdown, description, err_disable_sources.
+        assert_eq!(&b[b.len() - 11..], &[0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     }
 
     #[test]
@@ -697,6 +904,9 @@ mod tests {
             }),
         };
         let st = InterfaceStatus {
+            err_disable_sources: Vec::new(),
+            description: None,
+            shutdown: false,
             name: "e".into(),
             addresses: vec![],
             routing_table: None,
@@ -704,6 +914,8 @@ mod tests {
             port_aggregate: None,
             mtu: 1500,
             subinterfaces: vec![SubinterfaceStatus {
+                description: None,
+                shutdown: false,
                 tag: 1,
                 addresses: vec![],
                 routing_table: None,

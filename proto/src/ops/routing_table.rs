@@ -318,6 +318,7 @@ mod tests {
 
     fn table(name: &str) -> RoutingTable {
         RoutingTable {
+            description: None,
             rest_api: None,
             ssh_server: None,
             evpn: crate::schema::RoutingTableEvpn::default(),
@@ -349,6 +350,7 @@ mod tests {
     fn ensure_is_noop_when_present() {
         let mut cfg = Config {
             routing_tables: vec![RoutingTable {
+                description: None,
                 rest_api: None,
                 ssh_server: None,
                 evpn: crate::schema::RoutingTableEvpn::default(),

@@ -369,6 +369,170 @@ fn acl_cleared(
     }
 }
 
+/// Result of a neighbour `clear`.
+#[derive(Serialize, ToSchema)]
+pub struct ClearedCount {
+    /// Entries removed.
+    count: u32,
+}
+
+async fn clear_neighbours(
+    d: &Daemons,
+    family: nos_proto::NeighbourFamily,
+    q: crate::show::NeighbourQuery,
+) -> ApiResult<Json<ClearedCount>> {
+    match d
+        .service(
+            ServiceRef::Interfaces,
+            nos_proto::InterfaceRequest::ClearNeighbours {
+                family,
+                routing_table: q.routing_table,
+                interface: q.interface,
+                address: q.address,
+            },
+        )
+        .await?
+    {
+        nos_proto::InterfaceEvent::Cleared { count } => Ok(Json(ClearedCount { count })),
+        other => Err(unexpected("nos-interfaced", &other)),
+    }
+}
+
+/// `clear arp`.
+#[utoipa::path(
+    post, path = "/v1/arp/clear", tag = "clear",
+    summary = "Delete dynamic ARP entries",
+    params(
+        ("routing-table" = Option<String>, Query, description = "only interfaces in this routing table"),
+        ("interface" = Option<String>, Query, description = "only this interface"),
+        ("address" = Option<String>, Query, description = "only this address")
+    ),
+    responses(
+        (status = 200, body = ClearedCount),
+        (status = 503, body = ErrorBody, description = "nos-interfaced is not running")
+    )
+)]
+pub async fn arp_clear(
+    State(d): State<Daemons>,
+    axum::extract::Query(q): axum::extract::Query<crate::show::NeighbourQuery>,
+) -> ApiResult<Json<ClearedCount>> {
+    clear_neighbours(&d, nos_proto::NeighbourFamily::V4, q).await
+}
+
+/// `clear ipv6 neighbors`.
+#[utoipa::path(
+    post, path = "/v1/ipv6/neighbors/clear", tag = "clear",
+    summary = "Delete dynamic IPv6 neighbour entries",
+    params(
+        ("routing-table" = Option<String>, Query, description = "only interfaces in this routing table"),
+        ("interface" = Option<String>, Query, description = "only this interface"),
+        ("address" = Option<String>, Query, description = "only this address")
+    ),
+    responses(
+        (status = 200, body = ClearedCount),
+        (status = 503, body = ErrorBody, description = "nos-interfaced is not running")
+    )
+)]
+pub async fn ipv6_neighbors_clear(
+    State(d): State<Daemons>,
+    axum::extract::Query(q): axum::extract::Query<crate::show::NeighbourQuery>,
+) -> ApiResult<Json<ClearedCount>> {
+    clear_neighbours(&d, nos_proto::NeighbourFamily::V6, q).await
+}
+
+/// `clear udld <interface>`.
+#[utoipa::path(
+    post, path = "/v1/udld/{interface}/clear", tag = "clear",
+    summary = "Release an interface UDLD holds down and restart detection",
+    params(("interface" = String, Path, description = "interface name")),
+    responses(
+        (status = 200, body = ClearedCount),
+        (status = 404, body = ErrorBody, description = "UDLD does not run on the interface"),
+        (status = 503, body = ErrorBody, description = "nos-udldd is not running")
+    )
+)]
+pub async fn udld_clear(
+    State(d): State<Daemons>,
+    Path(interface): Path<String>,
+) -> ApiResult<Json<ClearedCount>> {
+    match d
+        .service(
+            ServiceRef::Udld,
+            nos_proto::UdldRequest::Clear {
+                interface: interface.clone(),
+            },
+        )
+        .await?
+    {
+        nos_proto::UdldEvent::Cleared(true) => Ok(Json(ClearedCount { count: 1 })),
+        nos_proto::UdldEvent::Cleared(false) => Err(ApiError::NotFound(format!(
+            "udld does not run on '{interface}'"
+        ))),
+        other => Err(unexpected("nos-udldd", &other)),
+    }
+}
+
+/// Filters of `clear fdb`.
+#[derive(serde::Deserialize)]
+pub struct FdbClearQuery {
+    mac: Option<String>,
+    interface: Option<String>,
+}
+
+/// `clear fdb <domain>`.
+#[utoipa::path(
+    post, path = "/v1/fdb/{domain}/clear", tag = "clear",
+    summary = "Delete the dynamic MAC entries of a plain broadcast domain's bridge",
+    params(
+        ("domain" = String, Path, description = "broadcast domain name (without a vni)"),
+        ("mac" = Option<String>, Query, description = "only this MAC"),
+        ("interface" = Option<String>, Query, description = "only entries behind this port")
+    ),
+    responses(
+        (status = 200, body = ClearedCount),
+        (status = 400, body = ErrorBody, description = "the domain has a vni: EVPN entries are not cleared"),
+        (status = 404, body = ErrorBody, description = "no such broadcast domain"),
+        (status = 503, body = ErrorBody, description = "nos-interfaced is not running")
+    )
+)]
+pub async fn fdb_clear(
+    State(d): State<Daemons>,
+    Path(domain): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<FdbClearQuery>,
+) -> ApiResult<Json<ClearedCount>> {
+    let cfg = d.running_config().await?;
+    match cfg.broadcast_domains.iter().find(|b| b.name == domain) {
+        None => {
+            return Err(ApiError::NotFound(format!(
+                "no broadcast domain '{domain}'"
+            )))
+        }
+        Some(b) if b.vni.is_some() => {
+            return Err(ApiError::BadRequest(format!(
+                "'{domain}' has a vni: EVPN entries are not cleared"
+            )))
+        }
+        Some(_) => {}
+    }
+    match d
+        .service(
+            ServiceRef::Interfaces,
+            nos_proto::InterfaceRequest::ClearFdb {
+                domain: domain.clone(),
+                mac: q.mac,
+                interface: q.interface,
+            },
+        )
+        .await?
+    {
+        nos_proto::InterfaceEvent::Cleared { count } => Ok(Json(ClearedCount { count })),
+        nos_proto::InterfaceEvent::NotFound => Err(ApiError::NotFound(format!(
+            "no broadcast domain '{domain}'"
+        ))),
+        other => Err(unexpected("nos-interfaced", &other)),
+    }
+}
+
 /// `clear acl counters`.
 #[utoipa::path(
     post, path = "/v1/acl/counters/clear", tag = "clear",

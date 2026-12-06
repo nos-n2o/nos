@@ -232,6 +232,19 @@ pub struct Subinterface {
     #[garde(dive)]
     #[cli(topic = InterfaceL3, words = "l3")]
     pub l3: L3Settings,
+
+    /// Administratively down (#1734): the link is written down and stays
+    /// down across restarts and resyncs, like an err-disabled port.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = SubinterfaceShutdown, words = "shutdown")]
+    pub shutdown: bool,
+
+    /// Free-text description, 1 to 255 printable ASCII characters (#1734).
+    #[serde(default)]
+    #[garde(inner(custom(|d: &String, _ctx: &Config| crate::validators::description(d))))]
+    #[cli(topic = SubinterfaceDescription, words = "description")]
+    pub description: Option<String>,
 }
 
 fn valid_subinterface_tag(tag: u16) -> garde::Result {
@@ -557,6 +570,33 @@ pub struct Interface {
     #[garde(dive)]
     #[cli(topic = InterfaceL3, words = "l3")]
     pub l3: L3Settings,
+
+    /// Administratively down (#1734): the link is written down and stays
+    /// down across restarts and resyncs, like an err-disabled port.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = InterfaceShutdown, words = "shutdown")]
+    pub shutdown: bool,
+
+    /// Free-text description, 1 to 255 printable ASCII characters (#1734).
+    #[serde(default)]
+    #[garde(inner(custom(|d: &String, _ctx: &Config| crate::validators::description(d))))]
+    #[cli(topic = InterfaceDescription, words = "description")]
+    pub description: Option<String>,
+    /// UDLD (RFC 5171) on this link: `off`, `log` or `shutdown` (#1859).
+    /// Physical interfaces only. Not interoperable with Cisco UDLD in a
+    /// proven way: see `docs/protocols/udld.md`.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = InterfaceUdld, words = "udld")]
+    pub udld: crate::schema::UdldMode,
+
+    /// Seconds after which an err-disabled-by-UDLD link is released and
+    /// probed again; `None`: only `clear udld` releases it.
+    #[serde(default)]
+    #[garde(inner(range(min = 30, max = 86400)))]
+    #[cli(topic = InterfaceUdldRecovery, words = "udld-recovery")]
+    pub udld_recovery: Option<u32>,
 }
 
 pub(crate) fn valid_lacp_fallback_timeout(t: Option<u16>) -> garde::Result {
@@ -707,6 +747,7 @@ pub(crate) fn valid_subinterface_and_switching_profile_tags(
             let collides = profile.members.iter().any(|m| match m.tag {
                 VlanTag::Untagged => sub.tag == 0,
                 VlanTag::Dot1q(n) => sub.tag == n,
+                VlanTag::Dot1ad(_) => false,
             });
             if collides {
                 return Err(garde::Error::new(format!(
@@ -769,6 +810,20 @@ fn valid_lldp_physical_only(interfaces: &[Interface]) -> garde::Result {
     Ok(())
 }
 
+/// UDLD runs on a physical link, like LLDP.
+fn valid_udld_physical_only(interfaces: &[Interface]) -> garde::Result {
+    for iface in interfaces {
+        let configured =
+            iface.udld != crate::schema::UdldMode::Off || iface.udld_recovery.is_some();
+        if configured && loopback_table_name(&iface.name).is_some() {
+            return Err(garde::Error::new(
+                "udld can only be configured on a physical interface, not a loopback",
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// A location is advertised by the MED machinery, which the profile switches on.
 fn valid_lldp_location_needs_profile(interfaces: &[Interface]) -> garde::Result {
     if interfaces
@@ -811,6 +866,7 @@ pub(crate) fn valid_interfaces(interfaces: &[Interface], ctx: &Config) -> garde:
     valid_subinterface_and_switching_profile_tags(interfaces, ctx)?;
     valid_port_aggregate_membership(interfaces)?;
     valid_lldp_physical_only(interfaces)?;
+    valid_udld_physical_only(interfaces)?;
     valid_lldp_location_needs_profile(interfaces)?;
     valid_l3_settings(interfaces)?;
     Ok(())
@@ -856,6 +912,10 @@ mod tests {
 
     fn interface(name: &str, addresses: &[&str], routing_table: Option<&str>) -> Interface {
         Interface {
+            udld: crate::schema::UdldMode::default(),
+            udld_recovery: None,
+            description: None,
+            shutdown: false,
             ra_profile: None,
             acl_in: None,
             acl_out: None,
@@ -897,6 +957,8 @@ mod tests {
     fn physical_with_l3(name: &str, addresses: &[&str], routing_table: Option<&str>) -> Interface {
         let mut iface = interface(name, &[], None);
         iface.subinterfaces = vec![Subinterface {
+            description: None,
+            shutdown: false,
             ra_profile: None,
             mtu: None,
             acl_in: None,
@@ -921,6 +983,7 @@ mod tests {
 
     fn table(name: &str) -> RoutingTable {
         RoutingTable {
+            description: None,
             distance: crate::schema::RoutingTableDistance::default(),
             rest_api: None,
             ssh_server: None,
@@ -1104,6 +1167,8 @@ mod tests {
     fn duplicate_address_different_label_still_conflicts() {
         let mut iface = interface("eth0", &[], None);
         iface.subinterfaces = vec![Subinterface {
+            description: None,
+            shutdown: false,
             ra_profile: None,
             mtu: None,
             acl_in: None,
@@ -1134,6 +1199,8 @@ mod tests {
     fn loopback_with_subinterfaces_fails() {
         let mut iface = interface("loopback-rt1", &[], None);
         iface.subinterfaces = vec![Subinterface {
+            description: None,
+            shutdown: false,
             ra_profile: None,
             mtu: None,
             acl_in: None,
@@ -1171,6 +1238,8 @@ mod tests {
         let mut iface = interface("eth0", &[], None);
         iface.subinterfaces = vec![
             Subinterface {
+                description: None,
+                shutdown: false,
                 l3: crate::schema::L3Settings::default(),
                 ra_profile: None,
                 mtu: None,
@@ -1185,6 +1254,8 @@ mod tests {
                 ospf_profile: None,
             },
             Subinterface {
+                description: None,
+                shutdown: false,
                 l3: crate::schema::L3Settings::default(),
                 ra_profile: None,
                 mtu: None,
@@ -1207,6 +1278,8 @@ mod tests {
     fn subinterface_tag_4095_fails() {
         let mut iface = interface("eth0", &[], None);
         iface.subinterfaces = vec![Subinterface {
+            description: None,
+            shutdown: false,
             ra_profile: None,
             mtu: None,
             acl_in: None,
@@ -1229,6 +1302,8 @@ mod tests {
         let mut iface = interface("eth0", &[], None);
         iface.subinterfaces = vec![
             Subinterface {
+                description: None,
+                shutdown: false,
                 l3: crate::schema::L3Settings::default(),
                 ra_profile: None,
                 mtu: None,
@@ -1243,6 +1318,8 @@ mod tests {
                 ospf_profile: None,
             },
             Subinterface {
+                description: None,
+                shutdown: false,
                 l3: crate::schema::L3Settings::default(),
                 ra_profile: None,
                 mtu: None,
@@ -1281,6 +1358,7 @@ mod tests {
 
     fn domain(name: &str) -> crate::schema::BroadcastDomain {
         crate::schema::BroadcastDomain {
+            description: None,
             ospfv3_profiles: Vec::new(),
             vni: None,
             rd: None,
@@ -1465,6 +1543,8 @@ mod tests {
 
     fn aggregate(name: &str) -> crate::schema::PortAggregate {
         crate::schema::PortAggregate {
+            description: None,
+            shutdown: false,
             acl_in: None,
             acl_out: None,
             flowspec: false,
