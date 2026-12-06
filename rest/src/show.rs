@@ -21,6 +21,7 @@ use nos_proto::{
     ServiceRef, StpEvent, StpInstance, StpMst, StpPortCounters, StpRequest, StpSummary,
     VersionInfo, BGP_PAGE_MAX, ROUTES_PAGE_MAX,
 };
+use nos_proto::{NeighbourFamily, NeighbourTable};
 use serde::{Deserialize, Serialize};
 
 use utoipa::ToSchema;
@@ -58,6 +59,52 @@ pub struct RoutesPage {
     /// Prefixes in ascending CIDR order, each with its candidates best to worst.
     items: Vec<PrefixRoutes>,
     pagination: Pagination,
+}
+
+/// Filters of the neighbour dumps and their `clear` twins.
+#[derive(Deserialize)]
+pub struct NeighbourQuery {
+    #[serde(rename = "routing-table")]
+    pub(crate) routing_table: Option<String>,
+    pub(crate) interface: Option<String>,
+    pub(crate) address: Option<IpAddr>,
+}
+
+async fn neighbours_of(
+    d: &Daemons,
+    family: NeighbourFamily,
+    q: NeighbourQuery,
+) -> ApiResult<NeighbourTable> {
+    match d
+        .service(
+            ServiceRef::Interfaces,
+            InterfaceRequest::GetNeighbours {
+                family,
+                routing_table: q.routing_table,
+                interface: q.interface,
+            },
+        )
+        .await?
+    {
+        InterfaceEvent::Neighbours(t) => Ok(t),
+        other => Err(unexpected("nos-interfaced", &other)),
+    }
+}
+
+#[utoipa::path(get, path = "/v1/arp", tag = "show", summary = "The kernel ARP table", params(("routing-table" = Option<String>, Query, description = "only interfaces in this routing table"), ("interface" = Option<String>, Query, description = "only this interface")), responses((status = 200, body = NeighbourTable), (status = 503, body = ErrorBody, description = "a daemon this query needs is not running")))]
+pub async fn arp(
+    State(d): State<Daemons>,
+    Query(q): Query<NeighbourQuery>,
+) -> ApiResult<Json<NeighbourTable>> {
+    Ok(Json(neighbours_of(&d, NeighbourFamily::V4, q).await?))
+}
+
+#[utoipa::path(get, path = "/v1/ipv6/neighbors", tag = "show", summary = "The kernel IPv6 neighbour (ND) table", params(("routing-table" = Option<String>, Query, description = "only interfaces in this routing table"), ("interface" = Option<String>, Query, description = "only this interface")), responses((status = 200, body = NeighbourTable), (status = 503, body = ErrorBody, description = "a daemon this query needs is not running")))]
+pub async fn ipv6_neighbors(
+    State(d): State<Daemons>,
+    Query(q): Query<NeighbourQuery>,
+) -> ApiResult<Json<NeighbourTable>> {
+    Ok(Json(neighbours_of(&d, NeighbourFamily::V6, q).await?))
 }
 
 #[derive(Deserialize)]

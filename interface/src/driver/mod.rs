@@ -15,6 +15,7 @@ pub mod links;
 pub mod linux;
 pub mod mdb;
 pub mod mpls_input;
+pub mod neighbours;
 pub mod noop;
 pub mod ownership;
 pub mod port_aggregate_registry;
@@ -229,6 +230,25 @@ pub trait InterfaceDriver: Send + Sync {
     /// query. The default (noop, fakes) is empty.
     async fn mdb(&self, _bridge: &str) -> Result<MdbSnapshot, DriverError> {
         Ok(MdbSnapshot::default())
+    }
+
+    /// The kernel neighbour table of `family` (#1737), a pure read per
+    /// query. The default (noop, fakes) is empty.
+    async fn neighbours(
+        &self,
+        _family: nos_proto::NeighbourFamily,
+    ) -> Result<Vec<neighbours::RawNeighbour>, DriverError> {
+        Ok(Vec::new())
+    }
+
+    /// Deletes the neighbour entry `address` on `interface`. The default
+    /// (noop, fakes) does nothing.
+    async fn delete_neighbour(
+        &self,
+        _interface: &str,
+        _address: std::net::IpAddr,
+    ) -> Result<(), DriverError> {
+        Ok(())
     }
 
     /// Snapshot of the kernel's link table plus a receiver for later changes,

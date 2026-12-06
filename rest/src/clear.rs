@@ -369,6 +369,77 @@ fn acl_cleared(
     }
 }
 
+/// Result of a neighbour `clear`.
+#[derive(Serialize, ToSchema)]
+pub struct ClearedCount {
+    /// Entries removed.
+    count: u32,
+}
+
+async fn clear_neighbours(
+    d: &Daemons,
+    family: nos_proto::NeighbourFamily,
+    q: crate::show::NeighbourQuery,
+) -> ApiResult<Json<ClearedCount>> {
+    match d
+        .service(
+            ServiceRef::Interfaces,
+            nos_proto::InterfaceRequest::ClearNeighbours {
+                family,
+                routing_table: q.routing_table,
+                interface: q.interface,
+                address: q.address,
+            },
+        )
+        .await?
+    {
+        nos_proto::InterfaceEvent::Cleared { count } => Ok(Json(ClearedCount { count })),
+        other => Err(unexpected("nos-interfaced", &other)),
+    }
+}
+
+/// `clear arp`.
+#[utoipa::path(
+    post, path = "/v1/arp/clear", tag = "clear",
+    summary = "Delete dynamic ARP entries",
+    params(
+        ("routing-table" = Option<String>, Query, description = "only interfaces in this routing table"),
+        ("interface" = Option<String>, Query, description = "only this interface"),
+        ("address" = Option<String>, Query, description = "only this address")
+    ),
+    responses(
+        (status = 200, body = ClearedCount),
+        (status = 503, body = ErrorBody, description = "nos-interfaced is not running")
+    )
+)]
+pub async fn arp_clear(
+    State(d): State<Daemons>,
+    axum::extract::Query(q): axum::extract::Query<crate::show::NeighbourQuery>,
+) -> ApiResult<Json<ClearedCount>> {
+    clear_neighbours(&d, nos_proto::NeighbourFamily::V4, q).await
+}
+
+/// `clear ipv6 neighbors`.
+#[utoipa::path(
+    post, path = "/v1/ipv6/neighbors/clear", tag = "clear",
+    summary = "Delete dynamic IPv6 neighbour entries",
+    params(
+        ("routing-table" = Option<String>, Query, description = "only interfaces in this routing table"),
+        ("interface" = Option<String>, Query, description = "only this interface"),
+        ("address" = Option<String>, Query, description = "only this address")
+    ),
+    responses(
+        (status = 200, body = ClearedCount),
+        (status = 503, body = ErrorBody, description = "nos-interfaced is not running")
+    )
+)]
+pub async fn ipv6_neighbors_clear(
+    State(d): State<Daemons>,
+    axum::extract::Query(q): axum::extract::Query<crate::show::NeighbourQuery>,
+) -> ApiResult<Json<ClearedCount>> {
+    clear_neighbours(&d, nos_proto::NeighbourFamily::V6, q).await
+}
+
 /// `clear acl counters`.
 #[utoipa::path(
     post, path = "/v1/acl/counters/clear", tag = "clear",

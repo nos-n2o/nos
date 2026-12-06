@@ -93,7 +93,9 @@ pub use interface::{
     BfdAggregateMembers, BroadcastDomainStatus, ErrDisableSource, InterfaceEvent, InterfaceRequest,
     InterfaceStatus, LacpAggregateConversations, LacpAggregateEsi, LacpAggregateMembers,
     LacpLinkConversations, LacpLinkSteering, LinkCounters, LinkOper, LinkState, MdbGroup, MdbMode,
-    MdbPort, MdbView, PortAggregateStatus, StpPortAssignment, StpPortState, SubinterfaceStatus,
+    MdbPort, MdbView, NeighbourEntry, NeighbourFamily, NeighbourOrigin, NeighbourState,
+    NeighbourTable, PortAggregateStatus, StpPortAssignment, StpPortState, SubinterfaceStatus,
+    DUMP_MAX_ROWS,
 };
 pub use ipc::{
     safe_name, Actor, Event, HistoryEntry, Request, TransactionBase, TransactionSnapshot,

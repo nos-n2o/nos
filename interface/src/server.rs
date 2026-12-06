@@ -69,7 +69,9 @@ fn allowed(role: Role, req: &InterfaceRequest) -> bool {
             )
         }
         // A kernel dump per query: people and their REST daemon only.
-        InterfaceRequest::GetMdb { .. } => matches!(role, Role::User | Role::Restd),
+        InterfaceRequest::GetMdb { .. }
+        | InterfaceRequest::GetNeighbours { .. }
+        | InterfaceRequest::ClearNeighbours { .. } => matches!(role, Role::User | Role::Restd),
         InterfaceRequest::GetInterface { .. }
         | InterfaceRequest::GetBroadcastDomain { .. }
         | InterfaceRequest::GetPortAggregate { .. } => {
@@ -159,6 +161,7 @@ async fn handle_connection(stream: Stream, role: Role, name: String, ctx: Arc<Co
     }
 }
 
+#[allow(clippy::too_many_lines, reason = "one arm per request")]
 async fn dispatch(ctx: &Context, req: InterfaceRequest) -> Option<InterfaceEvent> {
     trace!(request = ?req, "serving interface query");
     match req {
@@ -195,6 +198,46 @@ async fn dispatch(ctx: &Context, req: InterfaceRequest) -> Option<InterfaceEvent
                 Some(d) => InterfaceEvent::Mdb(mdb_view(ctx, &d).await),
                 None => InterfaceEvent::NotFound,
             })
+        }
+        InterfaceRequest::GetNeighbours {
+            family,
+            routing_table,
+            interface,
+        } => Some(
+            match neighbour_rows(ctx, family, routing_table, interface).await {
+                Ok((rows, truncated)) => {
+                    InterfaceEvent::Neighbours(nos_proto::NeighbourTable { rows, truncated })
+                }
+                Err(e) => {
+                    warn!(error = %e, "neighbour dump failed");
+                    InterfaceEvent::NotFound
+                }
+            },
+        ),
+        InterfaceRequest::ClearNeighbours {
+            family,
+            routing_table,
+            interface,
+            address,
+        } => {
+            let rows = neighbour_rows(ctx, family, routing_table, interface).await;
+            let mut count = 0u32;
+            for r in rows.map(|(r, _)| r).unwrap_or_default() {
+                // Static and EVPN entries are never cleared.
+                if r.origin != nos_proto::NeighbourOrigin::Dynamic
+                    || address.is_some_and(|a| a != r.address)
+                {
+                    continue;
+                }
+                match ctx.driver.delete_neighbour(&r.interface, r.address).await {
+                    Ok(()) => count += 1,
+                    Err(e) => {
+                        warn!(interface = %r.interface, error = %e, "neighbour delete failed");
+                    }
+                }
+            }
+            info!(count, "cleared neighbours");
+            Some(InterfaceEvent::Cleared { count })
         }
         InterfaceRequest::GetPortAggregates => {
             let aggregates = ctx.interfaces.read().await.all_port_aggregates();
@@ -487,6 +530,23 @@ fn to_status(iface: InterfaceState) -> InterfaceStatus {
 
 /// A domain with snooping off, or no bridge yet, answers without a groups
 /// list; a kernel read that fails does too (logged), never an error.
+/// The filtered neighbour dump rows (`select`) and whether it was cut.
+async fn neighbour_rows(
+    ctx: &Context,
+    family: nos_proto::NeighbourFamily,
+    routing_table: Option<String>,
+    interface: Option<String>,
+) -> Result<(Vec<nos_proto::NeighbourEntry>, bool), crate::driver::DriverError> {
+    let raw = ctx.driver.neighbours(family).await?;
+    let tables = ctx.interfaces.read().await.kernel_tables();
+    Ok(crate::driver::neighbours::select(
+        raw,
+        &tables,
+        routing_table.as_deref(),
+        interface.as_deref(),
+    ))
+}
+
 async fn mdb_view(ctx: &Context, d: &BroadcastDomainState) -> nos_proto::MdbView {
     let snooping = d.igmp_snooping || d.mld_snooping;
     let Some(bridge) = d.bridge_name.as_deref().filter(|_| snooping) else {
@@ -738,7 +798,21 @@ mod authz_tests {
             disabled: true,
             source: ErrDisableSource::Stp,
         };
+        let neigh = InterfaceRequest::GetNeighbours {
+            family: nos_proto::NeighbourFamily::V4,
+            routing_table: None,
+            interface: None,
+        };
+        let clear = InterfaceRequest::ClearNeighbours {
+            family: nos_proto::NeighbourFamily::V6,
+            routing_table: None,
+            interface: None,
+            address: None,
+        };
         for role in Role::ALL {
+            let user = matches!(role, Role::User | Role::Restd);
+            assert_eq!(allowed(role, &neigh), user, "{role:?} neighbours");
+            assert_eq!(allowed(role, &clear), user, "{role:?} clear neighbours");
             assert_eq!(allowed(role, &err), role == Role::Stpd, "{role:?} err");
             assert_eq!(allowed(role, &set), role == Role::Stpd, "{role:?} set");
             assert_eq!(allowed(role, &flush), role == Role::Stpd, "{role:?} flush");

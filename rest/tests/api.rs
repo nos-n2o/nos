@@ -1148,6 +1148,61 @@ async fn show_multicast_snooping_serves_one_and_the_snooping_domains() {
 }
 
 #[tokio::test]
+async fn neighbours_are_served_and_cleared_with_their_filters() {
+    let dir = tempfile::tempdir().unwrap();
+    let ifd = dir.path().join("interfaced.sock");
+    serve(
+        &ifd,
+        ("interfaced", ""),
+        |req: InterfaceRequest| match req {
+            InterfaceRequest::GetNeighbours {
+                family,
+                routing_table,
+                interface,
+            } => {
+                assert_eq!(routing_table.as_deref(), Some("vrf1"));
+                assert_eq!(interface.as_deref(), Some("eth0"));
+                let v4 = family == nos_proto::NeighbourFamily::V4;
+                InterfaceEvent::Neighbours(nos_proto::NeighbourTable {
+                    rows: vec![nos_proto::NeighbourEntry {
+                        address: if v4 { "10.0.0.2" } else { "fe80::2" }.parse().unwrap(),
+                        mac: Some("02:00:00:00:00:02".into()),
+                        interface: "eth0".into(),
+                        routing_table: Some("vrf1".into()),
+                        state: nos_proto::NeighbourState::Reachable,
+                        origin: nos_proto::NeighbourOrigin::Dynamic,
+                    }],
+                    truncated: false,
+                })
+            }
+            InterfaceRequest::ClearNeighbours { address, .. } => {
+                assert_eq!(address, Some("10.0.0.2".parse().unwrap()));
+                InterfaceEvent::Cleared { count: 1 }
+            }
+            _ => panic!("only neighbour queries are asked"),
+        },
+    );
+    let f = fixture(vec![(ServiceRef::Interfaces, ifd)]).await;
+    let q = "?routing-table=vrf1&interface=eth0";
+    let (s, v) = send(&f.app, Method::GET, &format!("/v1/arp{q}"), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["rows"][0]["address"], "10.0.0.2");
+    assert_eq!(v["rows"][0]["state"], "reachable");
+    assert_eq!(v["truncated"], false);
+    let (s, v) = send(&f.app, Method::GET, &format!("/v1/ipv6/neighbors{q}"), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["rows"][0]["address"], "fe80::2");
+    let (s, v) = send(&f.app, Method::POST, "/v1/arp/clear?address=10.0.0.2", None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["count"], 1);
+    let none = fixture(vec![]).await;
+    assert_eq!(
+        send(&none.app, Method::GET, "/v1/arp", None).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+}
+
+#[tokio::test]
 async fn show_router_advertisements_serves_both_queries_and_503s_without_radvd() {
     let dir = tempfile::tempdir().unwrap();
     let radv = dir.path().join("radv.sock");

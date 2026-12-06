@@ -291,6 +291,39 @@ impl Interfaces {
         interfaces
     }
 
+    /// Kernel interface name to routing table, for every interface with L3
+    /// config in a table: physical links and their VLAN sub-links, bond
+    /// devices and theirs, and domain bridges (SVIs).
+    pub fn kernel_tables(&self) -> HashMap<String, String> {
+        let mut out = HashMap::new();
+        let mut subs = |base: &str, subs: &[SubinterfaceState]| {
+            for s in subs {
+                if let Some(t) = &s.routing_table {
+                    let name = if s.tag == 0 {
+                        base.to_string()
+                    } else {
+                        format!("{base}.{}", s.tag)
+                    };
+                    out.insert(name, t.clone());
+                }
+            }
+        };
+        for i in self.by_name.values() {
+            subs(&i.name, &i.subinterfaces);
+        }
+        for a in self.by_port_aggregate.values() {
+            if let Some(b) = &a.bond_name {
+                subs(b, &a.subinterfaces);
+            }
+        }
+        for d in self.by_domain.values() {
+            if let (Some(b), Some(t)) = (&d.bridge_name, &d.routing_table) {
+                out.insert(b.clone(), t.clone());
+            }
+        }
+        out
+    }
+
     pub fn is_empty(&self) -> bool {
         self.by_name.is_empty()
     }
@@ -1910,6 +1943,27 @@ pub(crate) mod tests {
         // The #317 default is rstp: an untouched config blocks new ports.
         let default = Config::default();
         assert_eq!(default.spanning_tree.mode, StpMode::Rstp);
+    }
+
+    #[tokio::test]
+    async fn kernel_tables_maps_sub_links_to_their_table() {
+        let mut config = stp_config(StpMode::Rstp);
+        config.interfaces[0].subinterfaces = vec![
+            nos_proto::Subinterface {
+                tag: 0,
+                routing_table: Some("rt0".into()),
+                ..Default::default()
+            },
+            nos_proto::Subinterface {
+                tag: 7,
+                routing_table: Some("rt7".into()),
+                ..Default::default()
+            },
+        ];
+        let i = build_from_config(&config, &NoopInterfaceDriver, &Interfaces::new()).await;
+        let t = i.kernel_tables();
+        assert_eq!(t.get("eth0").map(String::as_str), Some("rt0"));
+        assert_eq!(t.get("eth0.7").map(String::as_str), Some("rt7"));
     }
 
     #[tokio::test]

@@ -90,6 +90,56 @@ pub async fn get_mdb(
     }
 }
 
+/// The kernel neighbour table (#1737).
+pub async fn get_neighbours(
+    interface_socket: &Path,
+    family: nos_proto::NeighbourFamily,
+    routing_table: Option<String>,
+    interface: Option<String>,
+) -> Result<nos_proto::NeighbourTable, InterfaceClientError> {
+    match ask(
+        interface_socket,
+        InterfaceRequest::GetNeighbours {
+            family,
+            routing_table,
+            interface,
+        },
+    )
+    .await?
+    {
+        InterfaceEvent::Neighbours(t) => Ok(t),
+        _ => Err(InterfaceClientError::Daemon(
+            "unexpected event in reply to GetNeighbours".to_string(),
+        )),
+    }
+}
+
+/// Deletes dynamic neighbour entries; returns how many (#1737).
+pub async fn clear_neighbours(
+    interface_socket: &Path,
+    family: nos_proto::NeighbourFamily,
+    routing_table: Option<String>,
+    interface: Option<String>,
+    address: Option<std::net::IpAddr>,
+) -> Result<u32, InterfaceClientError> {
+    match ask(
+        interface_socket,
+        InterfaceRequest::ClearNeighbours {
+            family,
+            routing_table,
+            interface,
+            address,
+        },
+    )
+    .await?
+    {
+        InterfaceEvent::Cleared { count } => Ok(count),
+        _ => Err(InterfaceClientError::Daemon(
+            "unexpected event in reply to ClearNeighbours".to_string(),
+        )),
+    }
+}
+
 /// Fetches every configured port aggregate's reconciled status.
 pub async fn get_port_aggregates(
     interface_socket: &Path,

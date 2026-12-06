@@ -404,6 +404,8 @@ async fn handle_text_action(
         | Resolved::ShowRouteSummary { .. }
         | Resolved::ShowFdb { .. }
         | Resolved::ShowMulticastSnooping { .. }
+        | Resolved::ShowNeighbours { .. }
+        | Resolved::ClearNeighbours { .. }
         | Resolved::ShowInterface { .. }
         | Resolved::ShowInterfaceBrief
         | Resolved::ShowPortAggregate { .. }
@@ -490,6 +492,22 @@ async fn run_query(action: Resolved, mode: Mode, socket: &Path, watchdog_socket:
         }
         Resolved::ShowFdb { domain, mac } => {
             show_fdb(socket, watchdog_socket, domain.as_deref(), mac.as_deref()).await;
+            Outcome::Continue(mode)
+        }
+        Resolved::ShowNeighbours {
+            family,
+            routing_table,
+            interface,
+        } => {
+            show_neighbours(watchdog_socket, family, routing_table, interface).await;
+            Outcome::Continue(mode)
+        }
+        Resolved::ClearNeighbours {
+            family,
+            interface,
+            address,
+        } => {
+            clear_neighbours(watchdog_socket, family, interface, address).await;
             Outcome::Continue(mode)
         }
         Resolved::ShowMulticastSnooping { domain } => {
@@ -1464,6 +1482,56 @@ async fn clear_stp_mcheck(watchdog_socket: &Path, interface: Option<String>) {
             interface.as_deref().unwrap_or("any interface")
         ),
         Ok(n) => println!("mcheck sent to {n} port(s)"),
+        Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
+    }
+}
+
+async fn show_neighbours(
+    watchdog_socket: &Path,
+    family: nos_proto::NeighbourFamily,
+    routing_table: Option<String>,
+    interface: Option<String>,
+) {
+    let Some(socket) = resolve_service(
+        watchdog_socket,
+        nos_proto::ServiceRef::Interfaces,
+        "nos-interfaced",
+    )
+    .await
+    else {
+        return;
+    };
+    match interface_client::get_neighbours(&socket, family, routing_table, interface).await {
+        Ok(t) => {
+            emit(&t.rows, "No neighbours.");
+            if t.truncated {
+                eprintln!(
+                    "note: output truncated at {} entries; narrow it with a filter",
+                    nos_proto::DUMP_MAX_ROWS
+                );
+            }
+        }
+        Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
+    }
+}
+
+async fn clear_neighbours(
+    watchdog_socket: &Path,
+    family: nos_proto::NeighbourFamily,
+    interface: Option<String>,
+    address: Option<std::net::IpAddr>,
+) {
+    let Some(socket) = resolve_service(
+        watchdog_socket,
+        nos_proto::ServiceRef::Interfaces,
+        "nos-interfaced",
+    )
+    .await
+    else {
+        return;
+    };
+    match interface_client::clear_neighbours(&socket, family, None, interface, address).await {
+        Ok(n) => println!("cleared {n} entries"),
         Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
     }
 }

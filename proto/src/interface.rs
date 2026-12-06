@@ -505,6 +505,28 @@ pub enum InterfaceRequest {
         /// Broadcast domain name.
         domain: String,
     },
+    /// One-shot (#1737): the kernel neighbour table (ARP or ND), filtered.
+    /// Appended last. Replies `Neighbours`.
+    GetNeighbours {
+        /// Which table.
+        family: NeighbourFamily,
+        /// Only interfaces enslaved to this routing table.
+        routing_table: Option<String>,
+        /// Only this interface.
+        interface: Option<String>,
+    },
+    /// One-shot (#1737): deletes the matching dynamic neighbour entries.
+    /// Appended last. Replies `Cleared`.
+    ClearNeighbours {
+        /// Which table.
+        family: NeighbourFamily,
+        /// Only interfaces enslaved to this routing table.
+        routing_table: Option<String>,
+        /// Only this interface.
+        interface: Option<String>,
+        /// Only this address.
+        address: Option<IpAddr>,
+    },
 }
 
 /// The kernel state `nos-stpd` wants a bridge port in.
@@ -573,6 +595,102 @@ pub enum InterfaceEvent {
     /// On `SubscribeLinks`: an address, bridge, bond or sub-interface was
     /// applied (#1768). Appended last (wire index).
     Applied,
+    /// Reply to `GetNeighbours`. Appended last.
+    Neighbours(NeighbourTable),
+    /// Reply to a `Clear*` request: how many entries were removed. Appended last.
+    Cleared {
+        /// Entries deleted.
+        count: u32,
+    },
+}
+
+/// Most rows a neighbour or bridge-FDB dump carries (`truncated` beyond).
+pub const DUMP_MAX_ROWS: usize = 20_000;
+
+/// Which kernel neighbour table.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NeighbourFamily {
+    /// ARP (IPv4).
+    V4,
+    /// Neighbour discovery (IPv6).
+    V6,
+}
+
+/// Kernel NUD state of a neighbour entry.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NeighbourState {
+    /// Confirmed reachable.
+    Reachable,
+    /// Valid but not recently confirmed.
+    Stale,
+    /// Waiting for a confirmation before probing.
+    Delay,
+    /// Being probed.
+    Probe,
+    /// Resolution failed.
+    Failed,
+    /// Resolution in progress.
+    Incomplete,
+    /// Static entry.
+    Permanent,
+    /// No resolution needed.
+    Noarp,
+}
+
+/// How a neighbour entry came to be.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NeighbourOrigin {
+    /// Learned by ARP or ND.
+    Dynamic,
+    /// Configured (permanent).
+    Static,
+    /// Installed by `nos-fdbd` from an EVPN route (`NTF_EXT_LEARNED`).
+    Evpn,
+}
+
+/// One kernel neighbour entry.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, View)]
+pub struct NeighbourEntry {
+    /// The IP address.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    #[view(brief, text)]
+    pub address: IpAddr,
+    /// Link-layer address; `None` while unresolved.
+    #[view(brief, text)]
+    pub mac: Option<String>,
+    /// Kernel interface name.
+    #[view(brief, text)]
+    pub interface: String,
+    /// Routing table the interface is enslaved to, if any.
+    #[view(brief, text)]
+    pub routing_table: Option<String>,
+    /// NUD state.
+    #[view(brief, text)]
+    pub state: NeighbourState,
+    /// Where the entry came from.
+    #[view(brief, text)]
+    pub origin: NeighbourOrigin,
+}
+
+/// A neighbour dump, capped at `DUMP_MAX_ROWS`.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NeighbourTable {
+    /// The entries, sorted by interface then address.
+    pub rows: Vec<NeighbourEntry>,
+    /// More than `DUMP_MAX_ROWS` entries matched.
+    pub truncated: bool,
 }
 
 /// Most groups one `MdbView` carries (`truncated` beyond).

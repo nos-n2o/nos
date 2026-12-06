@@ -103,6 +103,16 @@ pub enum Resolved {
         mac: Option<String>,
     },
     /// `show multicast-snooping [<domain>]` — data-plane, valid in any mode.
+    ShowNeighbours {
+        family: nos_proto::NeighbourFamily,
+        routing_table: Option<String>,
+        interface: Option<String>,
+    },
+    ClearNeighbours {
+        family: nos_proto::NeighbourFamily,
+        interface: Option<String>,
+        address: Option<std::net::IpAddr>,
+    },
     ShowMulticastSnooping {
         domain: Option<String>,
     },
@@ -363,6 +373,8 @@ impl Resolved {
             | Resolved::ShowOspfv3Instance
             | Resolved::ShowFdb { .. }
             | Resolved::ShowMulticastSnooping { .. }
+            | Resolved::ShowNeighbours { .. }
+            | Resolved::ClearNeighbours { .. }
             | Resolved::ShowInterface { .. }
             | Resolved::ShowInterfaceBrief
             | Resolved::ShowPortAggregate { .. }
@@ -474,6 +486,24 @@ pub fn resolve(mode: &Mode, cmd: Command) -> Resolved {
         Command::ShowRouteSummary { table } => Resolved::ShowRouteSummary { table },
         Command::ShowFdb { domain, mac } => Resolved::ShowFdb { domain, mac },
         Command::ShowMulticastSnooping { domain } => Resolved::ShowMulticastSnooping { domain },
+        Command::ShowNeighbours {
+            family,
+            routing_table,
+            interface,
+        } => Resolved::ShowNeighbours {
+            family,
+            routing_table,
+            interface,
+        },
+        Command::ClearNeighbours {
+            family,
+            interface,
+            address,
+        } => Resolved::ClearNeighbours {
+            family,
+            interface,
+            address,
+        },
         Command::ShowInterface { name } => Resolved::ShowInterface { name },
         Command::ShowInterfaceBrief => Resolved::ShowInterfaceBrief,
         Command::ShowPortAggregate { name } => Resolved::ShowPortAggregate { name },
@@ -647,6 +677,8 @@ fn resolve_in_transaction(path: &Path, cmd: Command) -> Resolved {
         | Command::ShowRouteSummary { .. }
         | Command::ShowFdb { .. }
         | Command::ShowMulticastSnooping { .. }
+        | Command::ShowNeighbours { .. }
+        | Command::ClearNeighbours { .. }
         | Command::ShowInterface { .. }
         | Command::ShowInterfaceBrief
         | Command::ShowPortAggregate { .. }

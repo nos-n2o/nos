@@ -415,6 +415,15 @@ impl FakeInterfaced {
                 }
                 // No multicast groups are modelled: every domain is unknown.
                 InterfaceRequest::GetMdb { .. } => Reply::One(InterfaceEvent::NotFound),
+                InterfaceRequest::GetNeighbours { .. } => {
+                    Reply::One(InterfaceEvent::Neighbours(nos_proto::NeighbourTable {
+                        rows: Vec::new(),
+                        truncated: false,
+                    }))
+                }
+                InterfaceRequest::ClearNeighbours { .. } => {
+                    Reply::One(InterfaceEvent::Cleared { count: 0 })
+                }
                 InterfaceRequest::SubscribeLinks => Reply::Stream(
                     vec![InterfaceEvent::LinkSnapshot {
                         observed: s.observed,

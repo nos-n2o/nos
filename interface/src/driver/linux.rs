@@ -18,6 +18,9 @@ use rtnetlink::packet_route::link::{
     BondMode, InfoBridgePort, InfoKind, InfoPortData, InfoPortKind, LinkAttribute, LinkFlags,
     LinkInfo, LinkMessage, LinkProtoInfoBridge,
 };
+use rtnetlink::packet_route::neighbour::{
+    NeighbourAddress, NeighbourAttribute, NeighbourFlags, NeighbourMessage, NeighbourState,
+};
 use rtnetlink::packet_route::{AddressFamily, RouteNetlinkMessage};
 use rtnetlink::{Handle, LinkBond, LinkBridge, LinkDummy, LinkUnspec, LinkVlan, MulticastGroup};
 use tracing::{debug, info, trace, warn};
@@ -1791,6 +1794,99 @@ impl InterfaceDriver for LinuxInterfaceDriver {
         })
     }
 
+    async fn neighbours(
+        &self,
+        family: nos_proto::NeighbourFamily,
+    ) -> Result<Vec<super::neighbours::RawNeighbour>, DriverError> {
+        use nos_proto::{NeighbourFamily, NeighbourState as S};
+        let mut names: HashMap<u32, String> = HashMap::new();
+        let mut links = self.handle.link().get().execute();
+        while let Some(l) = links.try_next().await? {
+            if let Some(n) = l.attributes.iter().find_map(|a| match a {
+                LinkAttribute::IfName(n) => Some(n.clone()),
+                _ => None,
+            }) {
+                names.insert(l.header.index, n);
+            }
+        }
+        let af = match family {
+            NeighbourFamily::V4 => AddressFamily::Inet,
+            NeighbourFamily::V6 => AddressFamily::Inet6,
+        };
+        let mut dump = self
+            .handle
+            .neighbours()
+            .get()
+            .set_address_family(af)
+            .execute();
+        let mut out = Vec::new();
+        while let Some(m) = dump.try_next().await? {
+            let mut address = None;
+            let mut mac = None;
+            for a in &m.attributes {
+                match a {
+                    NeighbourAttribute::Destination(NeighbourAddress::Inet(a)) => {
+                        address = Some(IpAddr::V4(*a));
+                    }
+                    NeighbourAttribute::Destination(NeighbourAddress::Inet6(a)) => {
+                        address = Some(IpAddr::V6(*a));
+                    }
+                    NeighbourAttribute::LinkLayerAddress(b) => {
+                        mac = super::neighbours::mac_text(b);
+                    }
+                    _ => {}
+                }
+            }
+            let (Some(address), Some(interface)) = (address, names.get(&m.header.ifindex)) else {
+                continue;
+            };
+            let state = match m.header.state {
+                NeighbourState::Reachable => S::Reachable,
+                NeighbourState::Stale => S::Stale,
+                NeighbourState::Delay => S::Delay,
+                NeighbourState::Probe => S::Probe,
+                NeighbourState::Failed => S::Failed,
+                NeighbourState::Permanent => S::Permanent,
+                NeighbourState::Noarp => S::Noarp,
+                _ => S::Incomplete,
+            };
+            out.push(super::neighbours::RawNeighbour {
+                address,
+                mac,
+                interface: interface.clone(),
+                state,
+                origin: super::neighbours::origin(
+                    m.header.state == NeighbourState::Permanent,
+                    m.header.flags.contains(NeighbourFlags::ExtLearned),
+                ),
+            });
+        }
+        Ok(out)
+    }
+
+    async fn delete_neighbour(&self, interface: &str, address: IpAddr) -> Result<(), DriverError> {
+        let Some(link) = self.find_link(interface).await? else {
+            return Ok(());
+        };
+        let mut m = NeighbourMessage::default();
+        m.header.ifindex = link.header.index;
+        m.header.family = match address {
+            IpAddr::V4(_) => AddressFamily::Inet,
+            IpAddr::V6(_) => AddressFamily::Inet6,
+        };
+        m.attributes
+            .push(NeighbourAttribute::Destination(match address {
+                IpAddr::V4(a) => NeighbourAddress::Inet(a),
+                IpAddr::V6(a) => NeighbourAddress::Inet6(a),
+            }));
+        match self.handle.neighbours().del(m).execute().await {
+            Ok(()) => Ok(()),
+            // Gone meanwhile (ENOENT): the goal is reached.
+            Err(rtnetlink::Error::NetlinkError(e)) if e.raw_code() == -2 => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     async fn mdb(&self, bridge: &str) -> Result<MdbSnapshot, DriverError> {
         let index = self
             .find_link(bridge)
@@ -2052,7 +2148,10 @@ mod tests {
         };
         assert!(sub_link_down(&vrf(true)));
         assert!(!sub_link_down(&vrf(false)));
-        assert!(!sub_link_down(&TaggedMaster::Bridge("d".into(), Vec::new())));
+        assert!(!sub_link_down(&TaggedMaster::Bridge(
+            "d".into(),
+            Vec::new()
+        )));
     }
 
     #[test]
