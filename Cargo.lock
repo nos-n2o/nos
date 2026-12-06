@@ -2512,6 +2512,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nos-udld"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
 name = "nos-watchdog"
 version = "0.1.0"
 dependencies = [
