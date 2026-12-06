@@ -1474,6 +1474,7 @@ mod tests {
             esi: None,
             redundancy_mode: crate::schema::EsRedundancy::default(),
             df_algorithm: crate::schema::DfAlgorithm::default(),
+            df_preference: None,
             lacp_system_id: None,
             lacp_system_priority: None,
             lacp_version: crate::schema::LacpVersion::default(),

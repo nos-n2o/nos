@@ -749,7 +749,7 @@ pub fn encode_nlri(nlri: &EvpnNlri, out: &mut Vec<u8>) {
 /// Route Target / Route Origin as `RT:65000:10000`, VXLAN-style Encapsulation
 /// as `encap:8`, ES-Import as `ES-Import:…`, an ESI Label as
 /// `esi-label:single-active|all-active`, the §7.8 Default Gateway flag as
-/// `default-gw`, an RFC 8584 DF Election as `df-election:modulo|hrw|alg<N>`
+/// `default-gw`, an RFC 8584 DF Election as `df-election:modulo|hrw|preference|lowest-preference|alg<N>`
 /// (`,ac-df` when that capability is set), an RFC 9135 Router's MAC as
 /// `rmac:aa:bb:cc:dd:ee:ff`; anything else as raw hex.
 #[must_use]
@@ -799,10 +799,19 @@ pub fn format_ext_community(c: u64) -> String {
             let alg = match b[2] & 0x1f {
                 0 => "modulo".to_string(),
                 1 => "hrw".to_string(),
+                // RFC 9785: the DF Preference rides in octets 6-7.
+                2 => "preference".to_string(),
+                3 => "lowest-preference".to_string(),
                 n => format!("alg{n}"),
             };
             let ac_df = if b[3] & 0x40 != 0 { ",ac-df" } else { "" };
-            format!("df-election:{alg}{ac_df}")
+            let dp = if b[3] & 0x80 != 0 { ",dp" } else { "" };
+            let pref = if matches!(b[2] & 0x1f, 2 | 3) {
+                format!(",pref={}", u16::from_be_bytes([b[6], b[7]]))
+            } else {
+                String::new()
+            };
+            format!("df-election:{alg}{ac_df}{dp}{pref}")
         }
         // RFC 9251 §9.4 Multicast Flags (both bits 0 is malformed: raw).
         (0x06, _) if nos_proto::evpn_id::parse_multicast_flags(c).is_some() => {
@@ -1080,8 +1089,16 @@ mod tests {
             "df-election:modulo"
         );
         assert_eq!(
-            format_ext_community(0x0606_0200_0000_0000),
-            "df-election:alg2"
+            format_ext_community(0x0606_0440_0000_0000),
+            "df-election:alg4,ac-df"
+        );
+        assert_eq!(
+            format_ext_community(0x0606_02c0_0000_c350),
+            "df-election:preference,ac-df,dp,pref=50000"
+        );
+        assert_eq!(
+            format_ext_community(0x0606_0300_0000_0001),
+            "df-election:lowest-preference,pref=1"
         );
         assert_eq!(samples()[4].to_string(), "[3]:[65000:1]:[0]:[192.0.2.1]");
     }

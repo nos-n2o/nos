@@ -10,7 +10,7 @@ module nos-config {
   description
     "NOS configuration tree, generated from the nos-proto schema.";
 
-  revision 2026-12-02 {
+  revision 2026-12-05 {
     description "Generated.";
   }
 
@@ -1972,8 +1972,14 @@ module nos-config {
       type enumeration {
         enum "Modulo";
         enum "Hrw";
+        enum "Preference";
+        enum "LowestPreference";
       }
       description "Set the Designated Forwarder election algorithm of a port aggregate's Ethernet Segment.";
+    }
+    leaf df_preference {
+      type uint16;
+      description "Set the RFC 9785 DF Preference of a port aggregate's Ethernet Segment.";
     }
     leaf lacp_system_id {
       type string;

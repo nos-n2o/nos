@@ -2,11 +2,11 @@
 //! 10.7 zebra/bgpd (`router-f`, at `IP_G`, peering router-a directly), group
 //! `multi-evpn`.
 //!
-//! FRR's EVPN multi-homing elects the DF by preference only (`es-df-pref`, the
-//! draft-ietf-bess-evpn-pref-df algorithm 2); it has no RFC 7432 modulo and no
-//! RFC 8584 HRW. NOS runs modulo (or HRW) and reads FRR's algorithm as "none",
-//! so the two never agree on a DF by construction: `evpn-esi-frr` asserts what
-//! each side reports, it makes no agreement claim. Forwarding is not tested.
+//! FRR's EVPN multi-homing elects the DF by preference only (`es-df-pref`, RFC
+//! 9785 algorithm 2); it has no RFC 7432 modulo and no RFC 8584 HRW. Against
+//! NOS's modulo default the two never agree on a DF: the first steps assert what
+//! each side reports. With `df-algorithm preference` (#1946) both name the same
+//! DF whatever the preferences. Forwarding is not tested.
 
 use std::time::Duration;
 
@@ -253,7 +253,9 @@ async fn esi_steps(w: &World) -> anyhow::Result<()> {
     let bgp = a
         .wait_state("/v1/bgp/evpn", 60, |v| {
             let s = v.to_string();
-            s.contains("df-election:alg2") && s.contains("ES-Import:11:22:33:44:55:66")
+            s.contains("df-election:preference")
+                && s.contains("pref=50000")
+                && s.contains("ES-Import:11:22:33:44:55:66")
         })
         .await?;
     anyhow::ensure!(
@@ -290,7 +292,7 @@ async fn esi_steps(w: &World) -> anyhow::Result<()> {
     ));
 
     log("FRR's reading: NOS is service-carving (modulo) with no preference; FRR records its own DF flag");
-    let es = frr_json_until(w, "show evpn es detail json", 30, |v| {
+    let es = frr_json_until(w, "show evpn es detail json", 90, |v| {
         es_of(v)["vteps"].to_string().contains("service-carving")
     })
     .await?;
@@ -302,6 +304,19 @@ async fn esi_steps(w: &World) -> anyhow::Result<()> {
     anyhow::ensure!(
         flags_of(&es).contains("nonDF"),
         "FRR is expected non-DF against a modulo peer: {es}"
+    );
+
+    log("RFC 9785: df-algorithm preference, NOS 40000 against FRR's 50000: FRR is the DF");
+    let nos_df = preference_step(w, a, &bond, &ordered, 40000).await?;
+    anyhow::ensure!(!nos_df, "NOS must lose with the lower preference");
+    log("NOS 60000: NOS is the DF (FRR is revertive)");
+    let nos_df = preference_step(w, a, &bond, &ordered, 60000).await?;
+    anyhow::ensure!(nos_df, "NOS must win with the higher preference");
+    log("equal preference (50000): the lower address wins on both sides");
+    let nos_df = preference_step(w, a, &bond, &ordered, FRR_DF_PREF).await?;
+    anyhow::ensure!(
+        nos_df == (ip_u32(ip_a) < ip_u32(ip_g)),
+        "tie must go to the lower address"
     );
 
     log("mass withdraw and aliasing: a MAC behind FRR's bond reaches NOS with the ESI while FRR's per-ES A-D is held");
@@ -357,6 +372,51 @@ async fn esi_steps(w: &World) -> anyhow::Result<()> {
     })
     .await?;
     Ok(())
+}
+
+/// Sets NOS's `df-preference` and checks both sides name the same DF. Returns
+/// whether NOS is the DF. NOS's DF wait is over by then, so it re-elects at once.
+async fn preference_step(
+    w: &World,
+    a: &Router,
+    bond: &str,
+    ordered: &[&str],
+    pref: u32,
+) -> anyhow::Result<bool> {
+    let mut f = nos_flags(true);
+    f.extend(strings(&[
+        "--port-aggregate-df-algorithm",
+        "preference",
+        "--port-aggregate-df-preference",
+        &pref.to_string(),
+    ]));
+    a.provision_flags(&f).await?;
+    // Deterministic: the winner is the higher preference, a tie the lower address.
+    let nos_df = pref > FRR_DF_PREF || (pref == FRR_DF_PREF && ip_u32(IP_A.s()) < ip_u32(IP_G.s()));
+    let role = if nos_df { "df" } else { "non-df" };
+    a.wait(&format!(
+        "df elected domain={EVPN_DOMAIN} esi={ESI} port={bond} role={role} algorithm=preference ac_df=[a-z]* pes={}",
+        ordered.join(",")
+    ))
+    .await?;
+    let t = fdb_wait(a, 40, |t| {
+        t["segments"][0]["designated_forwarder"] == nos_df
+            && t["segments"][0]["df_algorithm"] == "Preference"
+    })
+    .await?;
+    anyhow::ensure!(t["segments"][0]["df_algorithm"] == "Preference", "{t}");
+    let bgp = a
+        .rest_expect(Method::GET, "/v1/bgp/evpn", None, 200)
+        .await?;
+    anyhow::ensure!(
+        bgp.contains("df-election:preference") && bgp.contains("pref=50000"),
+        "FRR's preference is not read as 50000: {bgp}"
+    );
+    frr_json_until(w, "show evpn es detail json", 40, |v| {
+        flags_of(&es_of(v)).contains("nonDF") == nos_df
+    })
+    .await?;
+    Ok(nos_df)
 }
 
 pub async fn evpn_mobility_frr(w: &mut World) -> anyhow::Result<()> {

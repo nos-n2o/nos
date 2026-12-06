@@ -84,6 +84,23 @@ pub fn elect_hrw(own: IpAddr, peers: &BTreeSet<IpAddr>, vni: u32, esi: &Esi) -> 
     })
 }
 
+/// One PE's RFC 9785 election inputs: address, DF Preference, Don't-Preempt.
+pub type PrefEntry = (IpAddr, u16, bool);
+
+/// RFC 9785 §4.1 DF among `own` and `peers`: highest preference
+/// (`lowest`: the lowest, DF Alg 3), a tie going to a Don't-Preempt PE, then
+/// to the lowest address (IPv4 before IPv6).
+#[must_use]
+pub fn elect_pref(own: PrefEntry, peers: &[PrefEntry], lowest: bool) -> IpAddr {
+    std::iter::once(&own)
+        .chain(peers)
+        .min_by_key(|(a, pref, dp)| {
+            let rank = if lowest { *pref } else { u16::MAX - *pref };
+            (rank, !*dp, *a)
+        })
+        .map_or(own.0, |e| e.0)
+}
+
 /// The highest-weight address of `ascending`, a tie going to the lowest
 /// address (RFC 8584 §3.2). `max_by_key` keeps the last maximum, hence `rev`.
 fn highest(ascending: &[IpAddr], weight: impl Fn(&IpAddr) -> u32) -> IpAddr {
@@ -188,6 +205,24 @@ mod tests {
             highest(&pes, |a| if *a == ip("192.0.2.1") { 1 } else { 5 }),
             ip("192.0.2.2")
         );
+    }
+
+    #[test]
+    fn preference_election_orders_by_pref_then_dp_then_address() {
+        let (a, b, c) = (ip("192.0.2.1"), ip("192.0.2.5"), ip("2001:db8::1"));
+        // Alone, and the highest wins.
+        assert_eq!(elect_pref((a, 1, false), &[], false), a);
+        assert_eq!(elect_pref((a, 10, false), &[(b, 20, false)], false), b);
+        assert_eq!(elect_pref((b, 20, false), &[(a, 10, false)], false), b);
+        // Tie: lowest address, IPv4 before IPv6.
+        assert_eq!(elect_pref((b, 5, false), &[(a, 5, false)], false), a);
+        assert_eq!(elect_pref((c, 5, false), &[(b, 5, false)], false), b);
+        // Tie: Don't-Preempt beats a lower address.
+        assert_eq!(elect_pref((a, 5, false), &[(b, 5, true)], false), b);
+        // Alg 3: the lowest preference wins, same tie-breaks.
+        assert_eq!(elect_pref((a, 10, false), &[(b, 20, false)], true), a);
+        assert_eq!(elect_pref((a, 20, false), &[(b, 10, false)], true), b);
+        assert_eq!(elect_pref((b, 5, false), &[(a, 5, false)], true), a);
     }
 
     #[test]
