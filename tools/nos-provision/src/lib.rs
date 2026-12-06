@@ -217,11 +217,13 @@ impl From<EsRedundancyArg> for EsRedundancy {
     }
 }
 
-/// Clap-facing mirror of `nos_proto::DfAlgorithm` (`modulo` / `hrw`).
+/// Clap-facing mirror of `nos_proto::DfAlgorithm` (`modulo` / `hrw` / `preference` / `lowest-preference`).
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub enum DfAlgorithmArg {
     Modulo,
     Hrw,
+    Preference,
+    LowestPreference,
 }
 
 impl From<DfAlgorithmArg> for nos_proto::DfAlgorithm {
@@ -229,6 +231,8 @@ impl From<DfAlgorithmArg> for nos_proto::DfAlgorithm {
         match a {
             DfAlgorithmArg::Modulo => nos_proto::DfAlgorithm::Modulo,
             DfAlgorithmArg::Hrw => nos_proto::DfAlgorithm::Hrw,
+            DfAlgorithmArg::Preference => nos_proto::DfAlgorithm::Preference,
+            DfAlgorithmArg::LowestPreference => nos_proto::DfAlgorithm::LowestPreference,
         }
     }
 }
@@ -1524,6 +1528,12 @@ pub struct Args {
     /// needs an ESI at commit time. `modulo` resets it.
     #[arg(long, value_enum)]
     pub port_aggregate_df_algorithm: Option<DfAlgorithmArg>,
+
+    /// If set (requires `--port-aggregate`), the RFC 9785 DF Preference
+    /// (`PortAggregateOp::SetDfPreference`); needs `preference` or
+    /// `lowest-preference` as the algorithm at commit time.
+    #[arg(long)]
+    pub port_aggregate_df_preference: Option<u16>,
 
     /// If set (requires `--port-aggregate`), overrides the aggregate's LACP
     /// Actor System ID (`PortAggregateOp::SetLacpSystemId`).
@@ -4798,6 +4808,12 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
                 algorithm: algorithm.into(),
             }));
         }
+        if let Some(preference) = args.port_aggregate_df_preference {
+            ops.push(ConfigOp::PortAggregate(PortAggregateOp::SetDfPreference {
+                name: name.clone(),
+                preference,
+            }));
+        }
         if let Some(system_id) = args.lacp_system_id.clone() {
             ops.push(ConfigOp::PortAggregate(PortAggregateOp::SetLacpSystemId {
                 name: name.clone(),
@@ -4951,6 +4967,7 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
         || args.delete_port_aggregate_esi_auto
         || args.port_aggregate_redundancy_mode.is_some()
         || args.port_aggregate_df_algorithm.is_some()
+        || args.port_aggregate_df_preference.is_some()
         || args.lacp_system_id.is_some()
         || args.lacp_system_priority.is_some()
         || args.min_links.is_some()
@@ -4971,7 +4988,7 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
         || !args.port_aggregate_members.is_empty()
     {
         bail!(
-            "--port-aggregate-mtu/--port-aggregate-address/--port-aggregate-vlan-address/--port-aggregate-esi/--port-aggregate-esi-auto/--port-aggregate-redundancy-mode/--port-aggregate-df-algorithm/--lacp-system-id/--lacp-system-priority/--min-links/--max-links/--port-aggregate-bfd/--port-aggregate-bfd-peer/--lacp-port-priority/--lacp-version/--lacp-port-algorithm/--lacp-conversation-map/--lacp-link-number/--lacp-mode/--port-aggregate-untagged-domain/--lacp-rate/--enslave-interface-into-port-aggregate require --port-aggregate to also be set"
+            "--port-aggregate-mtu/--port-aggregate-address/--port-aggregate-vlan-address/--port-aggregate-esi/--port-aggregate-esi-auto/--port-aggregate-redundancy-mode/--port-aggregate-df-algorithm/--port-aggregate-df-preference/--lacp-system-id/--lacp-system-priority/--min-links/--max-links/--port-aggregate-bfd/--port-aggregate-bfd-peer/--lacp-port-priority/--lacp-version/--lacp-port-algorithm/--lacp-conversation-map/--lacp-link-number/--lacp-mode/--port-aggregate-untagged-domain/--lacp-rate/--enslave-interface-into-port-aggregate require --port-aggregate to also be set"
         );
     }
 
@@ -8851,6 +8868,8 @@ mod tests {
         for (arg, want) in [
             (DfAlgorithmArg::Modulo, "Modulo"),
             (DfAlgorithmArg::Hrw, "Hrw"),
+            (DfAlgorithmArg::Preference, "Preference"),
+            (DfAlgorithmArg::LowestPreference, "LowestPreference"),
         ] {
             assert_eq!(format!("{:?}", nos_proto::DfAlgorithm::from(arg)), want);
         }
@@ -9574,7 +9593,9 @@ mod tests {
             "--port-aggregate-redundancy-mode",
             "single-active",
             "--port-aggregate-df-algorithm",
-            "hrw",
+            "preference",
+            "--port-aggregate-df-preference",
+            "40000",
             "--lacp-system-id",
             "00:aa:bb:cc:dd:ee",
             "--lacp-system-priority",
@@ -9673,6 +9694,7 @@ mod tests {
             "ClearEsiAuto",
             "SetRedundancyMode",
             "SetDfAlgorithm",
+            "SetDfPreference",
             "SetLacpSystemId",
             "SetLacpSystemPriority",
             "SetMinLinks",

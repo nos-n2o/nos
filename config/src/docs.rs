@@ -1297,10 +1297,19 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
         Topic::PortAggregateDfAlgorithm => (
             "Set the Designated Forwarder election algorithm of a port aggregate's Ethernet Segment.",
             "Sets the df-algorithm of the named port aggregate: `modulo` (the default, RFC 7432 \
-             service carving) or `hrw` (RFC 8584 Highest Random Weight). The choice is advertised \
-             in the segment's Type-4 route; HRW only takes effect when every PE on the segment \
+             service carving), `hrw` (RFC 8584 Highest Random Weight), `preference` or \
+             `lowest-preference` (RFC 9785, see `df-preference`). The choice is advertised \
+             in the segment's Type-4 route; a non-default algorithm only takes effect when every PE on the segment \
              asks for it, otherwise every PE falls back to modulo. Needs an `esi` (checked at \
              commit time).",
+        ),
+        Topic::PortAggregateDfPreference => (
+            "Set the RFC 9785 DF Preference of a port aggregate's Ethernet Segment.",
+            "Sets the df-preference (0-65535, default 32767) announced in the segment's Type-4 \
+             route. With `df-algorithm preference` the highest preference is the Designated \
+             Forwarder (a tie goes to the lowest PE address); with `lowest-preference` the lowest. \
+             Only valid with one of those two algorithms (checked at commit time). NOS reads the \
+             Don't-Preempt bit of other PEs for the tie-break but never sends it.",
         ),
         Topic::OspfInstance => (
             "Create an OSPF instance in the transaction if it doesn't already exist.",

@@ -182,6 +182,18 @@ pub enum PortAggregateOp {
         /// Name of the port aggregate this op targets.
         name: String,
     },
+    /// RFC 9785 DF Preference. Appended (postcard indexes variants by position).
+    SetDfPreference {
+        /// Name of the port aggregate this op targets.
+        name: String,
+        /// DF Preference, 0-65535.
+        preference: u16,
+    },
+    /// Back to the default preference (32767).
+    ClearDfPreference {
+        /// Name of the port aggregate this op targets.
+        name: String,
+    },
 }
 
 impl PortAggregateOp {
@@ -200,6 +212,7 @@ impl PortAggregateOp {
                         esi: None,
                         redundancy_mode: EsRedundancy::default(),
                         df_algorithm: DfAlgorithm::default(),
+                        df_preference: None,
                         lacp_system_id: None,
                         lacp_system_priority: None,
                         lacp_version: crate::schema::LacpVersion::default(),
@@ -298,6 +311,14 @@ impl PortAggregateOp {
                 find_aggregate_mut(config, name)?.df_algorithm = *algorithm;
                 Ok(())
             }
+            PortAggregateOp::SetDfPreference { name, preference } => {
+                find_aggregate_mut(config, name)?.df_preference = Some(*preference);
+                Ok(())
+            }
+            PortAggregateOp::ClearDfPreference { name } => {
+                find_aggregate_mut(config, name)?.df_preference = None;
+                Ok(())
+            }
             PortAggregateOp::SetLacpVersion { name, version } => {
                 find_aggregate_mut(config, name)?.lacp_version = *version;
                 Ok(())
@@ -356,6 +377,7 @@ mod tests {
             esi: None,
             redundancy_mode: EsRedundancy::default(),
             df_algorithm: DfAlgorithm::default(),
+            df_preference: None,
             lacp_system_id: None,
             lacp_system_priority: None,
             lacp_version: crate::schema::LacpVersion::default(),

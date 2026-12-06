@@ -10648,6 +10648,37 @@ pub async fn evpn_dataplane(w: &mut World) -> anyhow::Result<()> {
         bail!("{ndfn}'s show fdb still lists {GROUP} after the leave: {table}");
     }
 
+    // RFC 9785 Highest-Preference, nos against nos: router-b announces the
+    // higher preference, so it is the DF on every lab, read back from the kernel.
+    log("df-algorithm preference: router-b (60000 against 30000) becomes the DF");
+    let pref = |id: Id, rd: &str, p: &str| {
+        let mut f = evpn_pe_flags(id, rd);
+        f.extend(bond_flags("bond1", true, "eth1"));
+        f.extend(strings(&[
+            "--port-aggregate-df-algorithm",
+            "preference",
+            "--port-aggregate-df-preference",
+            p,
+        ]));
+        f
+    };
+    let pref_role = |bond: &str, r: &str| {
+        format!(
+            "df elected domain={EVPN_DOMAIN} esi={ESI} port={bond} role={r} \
+             algorithm=preference ac_df=true pes={IP_A},{IP_B}"
+        )
+    };
+    let (base_a, base_b) = (
+        a.count(&pref_role(bond_a, "non-df")),
+        b.count(&pref_role(bond_b, "df")),
+    );
+    a.provision_flags(&pref(A, EVPN_DP_RD_A, "30000")).await?;
+    b.provision_flags(&pref(B, EVPN_DP_RD_B, "60000")).await?;
+    a.wait_new(&pref_role(bond_a, "non-df"), base_a, 60).await?;
+    b.wait_new(&pref_role(bond_b, "df"), base_b, 60).await?;
+    local_bias_readback(w, "router-a", bond_a, &vxlan, IP_B.s(), true).await?;
+    local_bias_readback(w, "router-b", bond_b, &vxlan, IP_A.s(), false).await?;
+
     log(format!(
         "the CE's link to {} goes down: it is bridged locally on {}",
         other_pe.id.name, host_pe.id.name

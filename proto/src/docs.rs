@@ -303,6 +303,8 @@ InterfaceL3Urpf,
     PortAggregateRedundancyMode,
     /// `PortAggregate.df_algorithm`
     PortAggregateDfAlgorithm,
+    /// `PortAggregate.df_preference`
+    PortAggregateDfPreference,
     /// `Config.ospf_instances`
     OspfInstance,
     /// `OspfInstance.router_id`

@@ -79,4 +79,4 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | PUT | `/v1/transactions/{tx}` | Set the whole config (or one subsection) | transactions |
 | GET | `/v1/version` | Build version and revision of nos-restd | show |
 
-666 more paths address the configuration tree, one per schema node, under `/v1/transactions/{tx}/<path>`. They are listed in `openapi.json` only.
+667 more paths address the configuration tree, one per schema node, under `/v1/transactions/{tx}/<path>`. They are listed in `openapi.json` only.
