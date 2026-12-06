@@ -102,6 +102,7 @@ async fn env_with_limits(users: Vec<User>, limits: Limits) -> Env {
             acl: PathBuf::from("/run/nos/acl.sock"),
             radv: PathBuf::from("/run/nos/radv.sock"),
             udld: PathBuf::from("/run/nos/udld.sock"),
+            ztp: PathBuf::from("/run/nos/ztp.sock"),
         },
         pki.clone(),
         limits,

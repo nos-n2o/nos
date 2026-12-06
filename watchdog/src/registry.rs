@@ -96,6 +96,7 @@ impl EndpointRegistry {
         acl_socket: &Path,
         radv_socket: &Path,
         udld_socket: &Path,
+        ztp_socket: &Path,
     ) -> Option<PathBuf> {
         let (kind, name) = match service {
             ServiceRef::Config => return Some(config_socket.to_path_buf()),
@@ -108,6 +109,7 @@ impl EndpointRegistry {
             ServiceRef::Acl => return Some(acl_socket.to_path_buf()),
             ServiceRef::Radv => return Some(radv_socket.to_path_buf()),
             ServiceRef::Udld => return Some(udld_socket.to_path_buf()),
+            ServiceRef::Ztp => return Some(ztp_socket.to_path_buf()),
             ServiceRef::RibTable(name) => (EndpointKind::RibTable, name),
             ServiceRef::BgpInstance(name) => (EndpointKind::BgpInstance, name),
             ServiceRef::OspfInstance(name) => (EndpointKind::OspfInstance, name),
@@ -132,6 +134,7 @@ mod tests {
     const ACL_SOCKET: &str = "/run/nos/acl.sock";
     const RADV_SOCKET: &str = "/run/nos/radv.sock";
     const UDLD_SOCKET: &str = "/run/nos/udld.sock";
+    const ZTP_SOCKET: &str = "/run/nos/ztp.sock";
 
     #[tokio::test]
     async fn config_always_resolves() {
@@ -146,6 +149,7 @@ mod tests {
         let acl_socket = Path::new(ACL_SOCKET);
         let radv_socket = Path::new(RADV_SOCKET);
         let udld_socket = Path::new(UDLD_SOCKET);
+        let ztp_socket = Path::new(ZTP_SOCKET);
         assert_eq!(
             registry
                 .resolve(
@@ -159,7 +163,8 @@ mod tests {
                     stp_socket,
                     acl_socket,
                     radv_socket,
-                    udld_socket
+                    udld_socket,
+                    ztp_socket
                 )
                 .await,
             Some(config_socket.to_path_buf())
@@ -183,7 +188,8 @@ mod tests {
                     p(STP_SOCKET),
                     p(ACL_SOCKET),
                     p(RADV_SOCKET),
-                    p(UDLD_SOCKET)
+                    p(UDLD_SOCKET),
+                    p(ZTP_SOCKET)
                 )
                 .await,
             Some(PathBuf::from(BFD_SOCKET))
@@ -207,7 +213,8 @@ mod tests {
                     p(STP_SOCKET),
                     p(ACL_SOCKET),
                     p(RADV_SOCKET),
-                    p(UDLD_SOCKET)
+                    p(UDLD_SOCKET),
+                    p(ZTP_SOCKET)
                 )
                 .await,
             Some(PathBuf::from(ACL_SOCKET))
@@ -227,6 +234,7 @@ mod tests {
         let acl_socket = Path::new(ACL_SOCKET);
         let radv_socket = Path::new(RADV_SOCKET);
         let udld_socket = Path::new(UDLD_SOCKET);
+        let ztp_socket = Path::new(ZTP_SOCKET);
         assert_eq!(
             registry
                 .resolve(
@@ -240,7 +248,8 @@ mod tests {
                     stp_socket,
                     acl_socket,
                     radv_socket,
-                    udld_socket
+                    udld_socket,
+                    ztp_socket
                 )
                 .await,
             Some(interfaces_socket.to_path_buf())
@@ -260,6 +269,7 @@ mod tests {
         let acl_socket = Path::new(ACL_SOCKET);
         let radv_socket = Path::new(RADV_SOCKET);
         let udld_socket = Path::new(UDLD_SOCKET);
+        let ztp_socket = Path::new(ZTP_SOCKET);
         assert_eq!(
             registry
                 .resolve(
@@ -273,7 +283,8 @@ mod tests {
                     stp_socket,
                     acl_socket,
                     radv_socket,
-                    udld_socket
+                    udld_socket,
+                    ztp_socket
                 )
                 .await,
             Some(log_socket.to_path_buf())
@@ -293,6 +304,7 @@ mod tests {
         let acl_socket = Path::new(ACL_SOCKET);
         let radv_socket = Path::new(RADV_SOCKET);
         let udld_socket = Path::new(UDLD_SOCKET);
+        let ztp_socket = Path::new(ZTP_SOCKET);
         assert_eq!(
             registry
                 .resolve(
@@ -306,7 +318,8 @@ mod tests {
                     stp_socket,
                     acl_socket,
                     radv_socket,
-                    udld_socket
+                    udld_socket,
+                    ztp_socket
                 )
                 .await,
             Some(lacp_socket.to_path_buf())
@@ -326,6 +339,7 @@ mod tests {
         let acl_socket = Path::new(ACL_SOCKET);
         let radv_socket = Path::new(RADV_SOCKET);
         let udld_socket = Path::new(UDLD_SOCKET);
+        let ztp_socket = Path::new(ZTP_SOCKET);
         let service = ServiceRef::RibTable("rt1".to_string());
 
         assert_eq!(
@@ -341,7 +355,8 @@ mod tests {
                     stp_socket,
                     acl_socket,
                     radv_socket,
-                    udld_socket
+                    udld_socket,
+                    ztp_socket
                 )
                 .await,
             None
@@ -367,7 +382,8 @@ mod tests {
                     stp_socket,
                     acl_socket,
                     radv_socket,
-                    udld_socket
+                    udld_socket,
+                    ztp_socket
                 )
                 .await,
             Some(PathBuf::from("/run/nos/rib-rt1.sock"))
@@ -387,7 +403,8 @@ mod tests {
                     stp_socket,
                     acl_socket,
                     radv_socket,
-                    udld_socket
+                    udld_socket,
+                    ztp_socket
                 )
                 .await,
             None
@@ -407,6 +424,7 @@ mod tests {
         let acl_socket = Path::new(ACL_SOCKET);
         let radv_socket = Path::new(RADV_SOCKET);
         let udld_socket = Path::new(UDLD_SOCKET);
+        let ztp_socket = Path::new(ZTP_SOCKET);
         let service = ServiceRef::BgpInstance("r1".to_string());
 
         assert_eq!(
@@ -422,7 +440,8 @@ mod tests {
                     stp_socket,
                     acl_socket,
                     radv_socket,
-                    udld_socket
+                    udld_socket,
+                    ztp_socket
                 )
                 .await,
             None
@@ -448,7 +467,8 @@ mod tests {
                     stp_socket,
                     acl_socket,
                     radv_socket,
-                    udld_socket
+                    udld_socket,
+                    ztp_socket
                 )
                 .await,
             Some(PathBuf::from("/run/nos/bgp-r1.sock"))
@@ -468,7 +488,8 @@ mod tests {
                     stp_socket,
                     acl_socket,
                     radv_socket,
-                    udld_socket
+                    udld_socket,
+                    ztp_socket
                 )
                 .await,
             None
@@ -488,6 +509,7 @@ mod tests {
         let acl_socket = Path::new(ACL_SOCKET);
         let radv_socket = Path::new(RADV_SOCKET);
         let udld_socket = Path::new(UDLD_SOCKET);
+        let ztp_socket = Path::new(ZTP_SOCKET);
         let service = ServiceRef::OspfInstance("o1".to_string());
 
         assert_eq!(
@@ -503,7 +525,8 @@ mod tests {
                     stp_socket,
                     acl_socket,
                     radv_socket,
-                    udld_socket
+                    udld_socket,
+                    ztp_socket
                 )
                 .await,
             None
@@ -529,7 +552,8 @@ mod tests {
                     stp_socket,
                     acl_socket,
                     radv_socket,
-                    udld_socket
+                    udld_socket,
+                    ztp_socket
                 )
                 .await,
             Some(PathBuf::from("/run/nos/ospf-o1.sock"))
@@ -549,7 +573,8 @@ mod tests {
                     stp_socket,
                     acl_socket,
                     radv_socket,
-                    udld_socket
+                    udld_socket,
+                    ztp_socket
                 )
                 .await,
             None

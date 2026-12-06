@@ -79,6 +79,7 @@ pub struct Sockets {
     pub acl: PathBuf,
     pub radv: PathBuf,
     pub udld: PathBuf,
+    pub ztp: PathBuf,
 }
 
 /// Everything one broker connection needs.
@@ -371,6 +372,7 @@ async fn dispatch(
                     &s.acl,
                     &s.radv,
                     &s.udld,
+                    &s.ztp,
                 )
                 .await;
             if let Some(path) = resolved {
@@ -729,6 +731,7 @@ async fn vrf_name(ctx: &Ctx, table: &str) -> Option<String> {
             &s.acl,
             &s.radv,
             &s.udld,
+            &s.ztp,
         )
         .await?;
     let call = async {

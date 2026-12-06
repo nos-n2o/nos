@@ -26,6 +26,9 @@ pub enum ConfigError {
         "validation failed: ssh host key refused: already set, or not the base64 of a 32-byte seed"
     )]
     SshHostKeyRefused,
+    /// `ZtpApply` refused (#1841); the prefix keeps the 422 mapping.
+    #[error("validation failed: ztp apply refused: {0}")]
+    ZtpRefused(&'static str),
     /// An external-user allocation or removal refused (#1374).
     #[error("external user refused: {0}")]
     ExternalUser(#[from] crate::nss_users::ExternalUserError),
@@ -118,6 +121,7 @@ mod tests {
             ConfigError::HashUpgradeRefused,
             ConfigError::PasswordResetRefused,
             ConfigError::SshHostKeyRefused,
+            ConfigError::ZtpRefused("x"),
             ConfigError::MaskedSecret("user 'u'".into()),
             ConfigError::TooManyClearPasswords(4),
             ConfigError::MergedInvalid(Box::new(ConfigError::NoUsersLeft)),

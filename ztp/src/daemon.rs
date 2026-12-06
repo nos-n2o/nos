@@ -1,0 +1,329 @@
+//! The ZTP actor: wait for factory default, then per link DHCP, lease, fetch,
+//! `ZtpApply`, retry with back-off. The status it keeps is what `show ztp`
+//! prints. Real sockets and the real kernel: `nos-e2e ztp` is its test; the
+//! decisions are in `dhcp.rs`, `fetch.rs` and `plan_retry`.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use nos_daemon::ipc;
+use nos_proto::{Config, Event, Request, Role, ZtpState, ZtpStatus};
+use tokio::net::UdpSocket;
+use tokio::sync::watch;
+use tracing::{info, warn};
+
+use crate::dhcp::{self, Client, Plan, Reply, Step};
+use crate::lease::{Candidate, Kernel};
+use crate::{dns, fetch};
+
+/// First and last wait between rounds.
+pub const RETRY_MIN: Duration = Duration::from_secs(30);
+const RETRY_MAX: Duration = Duration::from_mins(15);
+
+/// The status `show ztp` reads.
+#[derive(Clone)]
+pub struct Shared(Arc<Mutex<ZtpStatus>>);
+
+impl Shared {
+    /// Starts at `Waiting`.
+    pub fn new() -> Self {
+        Self(Arc::new(Mutex::new(ZtpStatus {
+            state: ZtpState::Waiting,
+            interface: None,
+            url: None,
+            last_error: None,
+            attempts: 0,
+            applied_at: None,
+        })))
+    }
+    /// A copy of the status.
+    pub fn get(&self) -> ZtpStatus {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+    fn set(&self, f: impl FnOnce(&mut ZtpStatus)) {
+        f(&mut self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner));
+    }
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Wait before round `n` (0 is the first retry): doubling from `min` to 15 min.
+pub fn plan_retry(min: Duration, n: u32) -> Duration {
+    min.saturating_mul(1u32 << n.min(10))
+        .min(RETRY_MAX.max(min))
+}
+
+/// What the daemon needs to run.
+pub struct Params {
+    /// `nos-configd`'s socket.
+    pub config_socket: PathBuf,
+    /// How long one interface may wait for DHCP.
+    pub dhcp_timeout: Duration,
+    /// First wait between rounds.
+    pub retry_min: Duration,
+}
+
+async fn config_call(socket: &Path, req: Request) -> Option<Event> {
+    ipc::request::<Request, Event>(socket, Role::Configd, req)
+        .await
+        .map_err(|e| tracing::debug!(error = %e, "nos-configd call failed"))
+        .ok()
+}
+
+async fn sleep_or_stop(d: Duration, shutdown: &mut watch::Receiver<bool>) -> bool {
+    tokio::select! {
+        () = tokio::time::sleep(d) => false,
+        _ = shutdown.changed() => true,
+    }
+}
+
+/// Runs until applied, no longer at factory default, disabled, or shutdown.
+pub async fn run(p: Params, status: Shared, mut shutdown: watch::Receiver<bool>) {
+    let kernel = match Kernel::new() {
+        Ok(k) => k,
+        Err(e) => {
+            warn!(error = %e, "ztp: netlink unavailable");
+            status.set(|s| s.last_error = Some(format!("netlink: {e}")));
+            return;
+        }
+    };
+    let mut round = 0u32;
+    loop {
+        status.set(|s| s.state = ZtpState::Waiting);
+        match config_call(&p.config_socket, Request::IsFactoryDefault).await {
+            Some(Event::FactoryDefault(true)) => {}
+            Some(Event::FactoryDefault(false)) => {
+                info!("ztp: not at factory default, nothing to do");
+                status.set(|s| {
+                    if s.state != ZtpState::Applied {
+                        s.state = ZtpState::Idle;
+                    }
+                });
+                return;
+            }
+            _ => {
+                if sleep_or_stop(Duration::from_secs(2), &mut shutdown).await {
+                    return;
+                }
+                continue;
+            }
+        }
+        let Some(Event::Config(c)) = config_call(&p.config_socket, Request::Get).await else {
+            if sleep_or_stop(Duration::from_secs(2), &mut shutdown).await {
+                return;
+            }
+            continue;
+        };
+        let settings = c.ztp;
+        if settings.disable {
+            info!("ztp: disabled by config");
+            status.set(|s| s.state = ZtpState::Idle);
+            return;
+        }
+        status.set(|s| {
+            s.attempts += 1;
+            s.state = ZtpState::Discovering;
+        });
+        match round_over(&kernel, &p, &settings.interfaces, &status).await {
+            Ok(()) => {
+                info!("ztp: config applied");
+                status.set(|s| {
+                    s.state = ZtpState::Applied;
+                    s.last_error = None;
+                    s.applied_at = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .ok()
+                        .map(|d| d.as_secs());
+                });
+                return;
+            }
+            Err(e) => {
+                warn!(error = %e, "ztp: attempt failed");
+                status.set(|s| {
+                    s.state = ZtpState::Failed;
+                    s.last_error = Some(e);
+                });
+            }
+        }
+        let wait = plan_retry(p.retry_min, round);
+        round = round.saturating_add(1);
+        if sleep_or_stop(wait, &mut shutdown).await {
+            return;
+        }
+    }
+}
+
+/// Every candidate link in turn; the first full success wins. The error is the
+/// most informative one seen (a refusal beats "no answer").
+async fn round_over(
+    kernel: &Kernel,
+    p: &Params,
+    only: &[String],
+    status: &Shared,
+) -> Result<(), String> {
+    let cands = kernel
+        .candidates(only)
+        .await
+        .map_err(|e| format!("listing links: {e}"))?;
+    if cands.is_empty() {
+        return Err("no usable interface".into());
+    }
+    let mut best = String::from("no DHCP answer on any interface");
+    for c in &cands {
+        status.set(|s| {
+            s.interface = Some(c.name.clone());
+            s.state = ZtpState::Discovering;
+        });
+        match one_link(kernel, p, c, status).await {
+            Ok(()) => return Ok(()),
+            Err(Skip::Silent) => {}
+            Err(Skip::Why(e)) => best = format!("{}: {e}", c.name),
+        }
+    }
+    Err(best)
+}
+
+enum Skip {
+    /// Nothing answered: not worth reporting over a real error.
+    Silent,
+    Why(String),
+}
+
+async fn one_link(kernel: &Kernel, p: &Params, c: &Candidate, status: &Shared) -> Result<(), Skip> {
+    let why = |e: String| Skip::Why(e);
+    kernel
+        .up(c.index)
+        .await
+        .map_err(|e| why(format!("link up: {e}")))?;
+    let reply = match exchange(c, p.dhcp_timeout).await {
+        Ok(r) => r,
+        Err(None) => return Err(Skip::Silent),
+        Err(Some(e)) => return Err(why(e)),
+    };
+    let plan = dhcp::check(&reply).map_err(|r| why(format!("offer refused: {r}")))?;
+    info!(interface = %c.name, address = %plan.address, url = %plan.url.host, "ztp: lease usable");
+    status.set(|s| {
+        s.url = reply
+            .bootfile
+            .as_ref()
+            .map(|b| String::from_utf8_lossy(b).into_owned());
+        s.state = ZtpState::Fetching;
+    });
+    kernel
+        .add_lease(c.index, &plan)
+        .await
+        .map_err(|e| why(format!("applying the lease: {e}")))?;
+    let got = download(&plan).await;
+    // Always take the lease off again, whatever the download did.
+    if let Err(e) = kernel.remove_lease(c.index, &plan).await {
+        warn!(error = %e, "ztp: could not remove the lease");
+    }
+    let body = got.map_err(why)?;
+    let config = fetch::parse_config(&body).map_err(why)?;
+    apply(&p.config_socket, config).await.map_err(why)
+}
+
+async fn download(plan: &Plan) -> Result<Vec<u8>, String> {
+    let ip = match plan.url.host.parse::<IpAddr>() {
+        Ok(ip) => ip,
+        Err(_) => dns::resolve(&plan.url.host, &plan.dns)
+            .await
+            .ok_or_else(|| format!("cannot resolve {}", plan.url.host))?,
+    };
+    fetch::get(plan, ip).await
+}
+
+async fn apply(socket: &Path, config: Config) -> Result<(), String> {
+    match config_call(
+        socket,
+        Request::ZtpApply {
+            config: Box::new(config),
+        },
+    )
+    .await
+    {
+        Some(Event::Committed { .. }) => Ok(()),
+        Some(Event::Error(e)) => Err(format!("nos-configd refused the config: {e}")),
+        _ => Err("nos-configd did not answer".into()),
+    }
+}
+
+/// DISCOVER to ACK on one link. `Err(None)`: nobody answered.
+async fn exchange(c: &Candidate, timeout: Duration) -> Result<Reply, Option<String>> {
+    let err = |e: std::io::Error| Some(format!("DHCP socket: {e}"));
+    let sock = socket(&c.name).map_err(err)?;
+    let mut xid = [0u8; 4];
+    getrandom::getrandom(&mut xid).map_err(|e| Some(e.to_string()))?;
+    let mut client = Client::new(u32::from_be_bytes(xid), c.mac);
+    let dest = SocketAddr::from((Ipv4Addr::BROADCAST, dhcp::SERVER_PORT));
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut buf = [0u8; dhcp::MAX_PACKET];
+    let mut resend = Duration::from_secs(2);
+    loop {
+        if let Some(pkt) = client.outgoing() {
+            sock.send_to(&pkt, dest).await.map_err(err)?;
+        }
+        let step_end = (tokio::time::Instant::now() + resend).min(deadline);
+        while let Ok(got) = tokio::time::timeout_at(step_end, sock.recv(&mut buf)).await {
+            let n = got.map_err(err)?;
+            match client.on_packet(&buf[..n]) {
+                Step::Bound(r) => return Ok(r),
+                Step::Refused => return Err(Some("DHCP server sent a NAK".into())),
+                Step::Send(pkt) => {
+                    sock.send_to(&pkt, dest).await.map_err(err)?;
+                }
+                Step::Ignore => {}
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(None);
+        }
+        resend = resend.saturating_mul(2);
+    }
+}
+
+/// UDP 68 bound to one device, broadcast allowed.
+fn socket(device: &str) -> std::io::Result<UdpSocket> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+    s.set_reuse_address(true)?;
+    s.set_broadcast(true)?;
+    s.bind_device(Some(device.as_bytes()))?;
+    s.set_nonblocking(true)?;
+    s.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, dhcp::CLIENT_PORT)).into())?;
+    UdpSocket::from_std(s.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_doubles_to_the_cap() {
+        let m = Duration::from_secs(30);
+        let w: Vec<u64> = (0..8).map(|n| plan_retry(m, n).as_secs()).collect();
+        assert_eq!(w, [30, 60, 120, 240, 480, 900, 900, 900]);
+        assert_eq!(plan_retry(m, u32::MAX).as_secs(), 900);
+        assert_eq!(plan_retry(Duration::from_secs(2000), 0).as_secs(), 2000);
+    }
+
+    #[test]
+    fn status_starts_waiting() {
+        let s = Shared::new();
+        assert_eq!(s.get().state, ZtpState::Waiting);
+        s.set(|x| x.attempts = 3);
+        assert_eq!(s.get().attempts, 3);
+    }
+}

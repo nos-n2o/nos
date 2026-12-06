@@ -54,6 +54,7 @@ pub mod view;
 #[cfg(test)]
 mod view_annot_tests;
 pub mod yang;
+pub mod ztp;
 pub use version::VersionInfo;
 
 pub use acl::{
@@ -169,3 +170,4 @@ pub use stp::{
     StpRole, StpState, StpSummary, StpTcCause, StpTopology,
 };
 pub use udld::{UdldEvent, UdldPortStatus, UdldRequest, UdldState};
+pub use ztp::{ZtpEvent, ZtpRequest, ZtpState, ZtpStatus};

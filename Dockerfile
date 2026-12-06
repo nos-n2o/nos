@@ -29,7 +29,7 @@ FROM chef AS deps
 ARG CARGO_FEATURES=
 # The one list of image binaries. The cook and the build step must select the same
 # packages and features, or the dependencies compile twice.
-ARG BINS="--bin nos-configd --bin nos-bgpd --bin nos-ribd --bin nos-interfaced --bin nos-logd --bin nos-ospfd --bin nos-ospfv3d --bin nos-lacpd --bin nos-lldpd --bin nos-udldd --bin nos-stpd --bin nos-acld --bin nos-radvd --bin nos-bfdd --bin nos-fdbd --bin nos-restd --bin nos-sshd --bin nos-watchdogd --bin nos-sandbox-exec --bin nos --bin nos-provision --bin nos-rtr-stub --bin nos-route-stub --bin nos-radius-stub --bin nos-tacacs-stub"
+ARG BINS="--bin nos-configd --bin nos-bgpd --bin nos-ribd --bin nos-interfaced --bin nos-logd --bin nos-ospfd --bin nos-ospfv3d --bin nos-lacpd --bin nos-lldpd --bin nos-udldd --bin nos-ztpd --bin nos-stpd --bin nos-acld --bin nos-radvd --bin nos-bfdd --bin nos-fdbd --bin nos-restd --bin nos-sshd --bin nos-watchdogd --bin nos-sandbox-exec --bin nos --bin nos-provision --bin nos-rtr-stub --bin nos-route-stub --bin nos-radius-stub --bin nos-tacacs-stub --bin nos-ztp-stub"
 COPY --from=planner /app/recipe.json .
 # BINS is a flag list: it must split into words.
 # hadolint ignore=SC2086
@@ -79,6 +79,7 @@ RUN groupadd --system --gid 991 nos \
     && useradd --system --uid 10014 --gid nos --no-create-home --home-dir /nonexistent nos-acld \
     && useradd --system --uid 10015 --gid nos --no-create-home --home-dir /nonexistent nos-radvd \
     && useradd --system --uid 10016 --gid nos --no-create-home --home-dir /nonexistent nos-udldd \
+    && useradd --system --uid 10017 --gid nos --no-create-home --home-dir /nonexistent nos-ztpd \
     && mkdir -p /run/nos /var/lib/nos \
     && chown nos-wd:nos /run/nos && chmod 1770 /run/nos \
     && chown nos-wd:nos /var/lib/nos
@@ -96,6 +97,7 @@ COPY --from=builder /app/target/release/nos-stpd       /usr/local/bin/nos-stpd
 COPY --from=builder /app/target/release/nos-acld       /usr/local/bin/nos-acld
 COPY --from=builder /app/target/release/nos-radvd      /usr/local/bin/nos-radvd
 COPY --from=builder /app/target/release/nos-udldd      /usr/local/bin/nos-udldd
+COPY --from=builder /app/target/release/nos-ztpd       /usr/local/bin/nos-ztpd
 COPY --from=builder /app/target/release/nos-bfdd       /usr/local/bin/nos-bfdd
 COPY --from=builder /app/target/release/nos-fdbd       /usr/local/bin/nos-fdbd
 COPY --from=builder /app/target/release/nos-restd      /usr/local/bin/nos-restd
@@ -125,6 +127,8 @@ COPY --from=builder /app/target/release/nos-provision  /usr/local/bin/nos-provis
 # socket per LLDP-enabled interface (see lldp/CLAUDE.md).
 # nos-udldd needs CAP_NET_RAW for one raw AF_PACKET socket per UDLD-enabled
 # interface (see udld/CLAUDE.md).
+# nos-ztpd needs CAP_NET_ADMIN (address and route on the DHCP link, rtnetlink),
+# CAP_NET_RAW (SO_BINDTODEVICE) and CAP_NET_BIND_SERVICE (UDP port 68), see ztp/CLAUDE.md.
 # nos-radvd needs CAP_NET_RAW for one raw ICMPv6 socket per advertising
 # link (see radv/CLAUDE.md).
 # nos-stpd needs CAP_NET_RAW for its ETH_P_ALL AF_PACKET BPDU socket per STP
@@ -160,6 +164,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && setcap 'cap_net_raw=ep' /usr/local/bin/nos-lldpd \
     && setcap 'cap_net_raw=ep' /usr/local/bin/nos-radvd \
     && setcap 'cap_net_raw=ep' /usr/local/bin/nos-udldd \
+    && setcap 'cap_net_admin,cap_net_raw,cap_net_bind_service=ep' /usr/local/bin/nos-ztpd \
     && setcap 'cap_net_raw=ep' /usr/local/bin/nos-stpd \
     && setcap 'cap_net_admin=ep' /usr/local/bin/nos-acld \
     && setcap 'cap_net_raw,cap_net_bind_service=ep' /usr/local/bin/nos-bfdd \
@@ -229,10 +234,12 @@ COPY --from=builder /app/target/release/nos-rtr-stub   /usr/local/bin/nos-rtr-st
 COPY --from=builder /app/target/release/nos-route-stub /usr/local/bin/nos-route-stub
 COPY --from=builder /app/target/release/nos-radius-stub /usr/local/bin/nos-radius-stub
 COPY --from=builder /app/target/release/nos-tacacs-stub /usr/local/bin/nos-tacacs-stub
+COPY --from=builder /app/target/release/nos-ztp-stub /usr/local/bin/nos-ztp-stub
 # hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends \
         pamtester libcap2-bin \
     && setcap 'cap_net_admin=ep' /usr/local/bin/nos-rtr-stub \
+    && setcap 'cap_net_bind_service=ep' /usr/local/bin/nos-ztp-stub \
     && apt-get purge -y --auto-remove libcap2-bin \
     && rm -rf /var/lib/apt/lists/*
 USER nos-wd

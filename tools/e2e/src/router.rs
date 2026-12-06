@@ -126,6 +126,16 @@ pub const R: Id = Id {
     remote_as: ASN_A,
 };
 
+/// The `ztp` phase's router: it boots with no config (#1841).
+pub const Z: Id = Id {
+    name: "router-z",
+    ip: IP_Z,
+    asn: ASN_C,
+    rid: RID_C,
+    peer_ip: IP_A,
+    remote_as: ASN_A,
+};
+
 impl Id {
     /// The flags every provisioning starts from: one address on eth0 in `rt1`,
     /// one BGP instance/peer-group/peer.

@@ -285,6 +285,19 @@ pub enum Request {
         /// New argon2id password hash.
         hash: String,
     },
+    /// `nos-ztpd`-only (#1841): replace the running config with `config`
+    /// (the parsed ZTP file) and save it. Accepted only while the router is
+    /// at factory default (no `config.yaml` at start, no commit since); the
+    /// config must define at least one user and pass commit validation.
+    /// Replies `Event::Committed`.
+    ZtpApply {
+        /// The provisioned config.
+        config: Box<Config>,
+    },
+    /// `nos-ztpd`-only (#1841): is the router at factory default (it started
+    /// with no user in its config and nothing changed since)? Replies
+    /// `Event::FactoryDefault`.
+    IsFactoryDefault,
 }
 
 /// Messages sent from the config daemon to a component client.
@@ -355,6 +368,8 @@ pub enum Event {
     ExternalUsers(Vec<(String, u32)>),
     /// Reply to `AccountCommand` (#1155): the command was queued.
     Accounted,
+    /// Reply to `IsFactoryDefault` (#1841).
+    FactoryDefault(bool),
 }
 
 /// `^[a-z_][a-z0-9_-]{0,31}$`: what a passwd name may be (no `:`, newline,

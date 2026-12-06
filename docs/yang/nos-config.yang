@@ -2970,4 +2970,15 @@ module nos-config {
       description "Send the LLDP-MED TLVs without waiting for a neighbor.";
     }
   }
+  container ztp {
+    description "Zero-touch provisioning settings.";
+    leaf disable {
+      type boolean;
+      description "Turn zero-touch provisioning off.";
+    }
+    leaf-list interfaces {
+      type string;
+      description "Limit zero-touch provisioning to some interfaces.";
+    }
+  }
 }

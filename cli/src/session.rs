@@ -104,6 +104,7 @@ pub enum Resolved {
     },
     /// `show multicast-snooping [<domain>]` — data-plane, valid in any mode.
     ShowUdld,
+    ShowZtp,
     ClearUdld {
         interface: String,
     },
@@ -386,6 +387,7 @@ impl Resolved {
             | Resolved::ClearNeighbours { .. }
             | Resolved::ClearFdb { .. }
             | Resolved::ShowUdld
+            | Resolved::ShowZtp
             | Resolved::ClearUdld { .. }
             | Resolved::ShowInterface { .. }
             | Resolved::ShowInterfaceBrief
@@ -499,6 +501,7 @@ pub fn resolve(mode: &Mode, cmd: Command) -> Resolved {
         Command::ShowFdb { domain, mac } => Resolved::ShowFdb { domain, mac },
         Command::ShowMulticastSnooping { domain } => Resolved::ShowMulticastSnooping { domain },
         Command::ShowUdld => Resolved::ShowUdld,
+        Command::ShowZtp => Resolved::ShowZtp,
         Command::ClearUdld { interface } => Resolved::ClearUdld { interface },
         Command::ClearFdb {
             domain,
@@ -704,6 +707,7 @@ fn resolve_in_transaction(path: &Path, cmd: Command) -> Resolved {
         | Command::ClearNeighbours { .. }
         | Command::ClearFdb { .. }
         | Command::ShowUdld
+        | Command::ShowZtp
         | Command::ClearUdld { .. }
         | Command::ShowInterface { .. }
         | Command::ShowInterfaceBrief

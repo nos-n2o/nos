@@ -65,6 +65,7 @@ pub mod sugar;
 pub mod switching_profile;
 /// Local login users (`User`) with argon2id password hashes.
 pub mod user;
+pub mod ztp;
 
 pub use aaa::{
     Aaa, LoginBackend, RadiusServer, RoleAttribute, TacacsAuthentication, TacacsServer,
@@ -137,6 +138,7 @@ pub use static_routing_instance::StaticRoutingInstance;
 pub use stp_port_profile::{EdgePort, LinkType, StpPortMstInstance, StpPortProfile};
 pub use switching_profile::{InnerVlan, SwitchingProfile, SwitchingProfileMember, VlanTag};
 pub use user::{User, UserRole, PASSWORD_HASH_PREFIX};
+pub use ztp::ZtpSettings;
 
 use garde::Validate;
 use serde::{Deserialize, Serialize};
@@ -344,6 +346,13 @@ pub struct Config {
     #[garde(dive)]
     #[cli(topic = LldpMedProfile, words = "lldp-med-profile")]
     pub lldp_med_profiles: Vec<LldpMedProfile>,
+
+    /// Zero-touch provisioning (`nos-ztpd`). `serde(default)` so on-disk
+    /// config saved before this field existed still loads.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = Ztp, words = "ztp")]
+    pub ztp: ZtpSettings,
 }
 
 impl Config {
@@ -397,6 +406,7 @@ impl Default for Config {
             lldp_med_profiles: Vec::new(),
             acls: Vec::new(),
             admin: Admin::default(),
+            ztp: ZtpSettings::default(),
         }
     }
 }

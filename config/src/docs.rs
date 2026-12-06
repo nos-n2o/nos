@@ -96,6 +96,18 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Set a key's secret.",
             "1 to 80 bytes, stored in clear text in the daemon's config file (mode 0600) because the daemons that use it need the real value. Write-only: it can be replaced but never read back. `<hidden>` is the mask text and is refused as a new secret.",
         ),
+        Topic::Ztp => (
+            "Zero-touch provisioning settings.",
+            "While the router is at factory default (it started with no saved config), `nos-ztpd` asks DHCP for a config file and applies it. Use this only on a trusted segment: DHCP is not authenticated.",
+        ),
+        Topic::ZtpDisable => (
+            "Turn zero-touch provisioning off.",
+            "Default false (ZTP runs while the router is at factory default). Set it to true in a seeded config file that has no user to keep the router from fetching a config.",
+        ),
+        Topic::ZtpInterfaces => (
+            "Limit zero-touch provisioning to some interfaces.",
+            "Adds a physical interface that ZTP may use. With none listed, every physical interface is used. `delete` removes one.",
+        ),
         Topic::Lldp => (
             "System-wide LLDP settings.",
             "The LLDP timers and management address every LLDP-enabled interface advertises with; per-interface transmit/receive and destination are set on the interface itself.",

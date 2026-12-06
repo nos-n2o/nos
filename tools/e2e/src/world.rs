@@ -256,8 +256,10 @@ impl World {
         Ok(how)
     }
 
-    const CONTAINERS: [&'static str; 17] = [
+    const CONTAINERS: [&'static str; 19] = [
         "router-a",
+        "router-z",
+        ZTP_STUB,
         "router-m",
         "router-b",
         "router-c",

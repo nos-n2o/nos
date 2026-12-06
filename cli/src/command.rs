@@ -56,6 +56,8 @@ pub enum Command {
     },
     /// `show udld` (#1859).
     ShowUdld,
+    /// `show ztp` (#1841).
+    ShowZtp,
     /// `clear udld <if>` / `clear lldp unidirectional <if>` (#1859).
     ClearUdld {
         interface: String,
@@ -505,6 +507,11 @@ mod tests {
                 name: Some("EDGE".into())
             }
         );
+    }
+
+    #[test]
+    fn show_ztp_parses() {
+        assert_eq!(Command::parse("show ztp"), Command::ShowZtp);
     }
 
     #[test]

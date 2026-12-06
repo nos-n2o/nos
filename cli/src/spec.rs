@@ -1202,6 +1202,17 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
             mac: None,
             interface: Some(name.to_string()),
         }),
+    cmd!(["show" "ztp"],
+        Doc::Local {
+            summary: "Show the zero-touch provisioning status.",
+            detail: "Queries nos-ztpd (resolved via nos-watchdogd): the state (waiting, \
+                     discovering, fetching, applied, failed or idle), the interface and URL \
+                     of the current or last attempt, the last error, the number of attempts \
+                     and when the config was applied. The result is only here and in the \
+                     log. ZTP runs only while the router is at factory default.",
+        },
+        Always,
+        Command::ShowZtp),
     cmd!(["show" "udld"],
         Doc::Local {
             summary: "Show every UDLD-enabled interface.",

@@ -2744,6 +2744,7 @@ pub fn render_diff(diff: &ConfigDiff, color: bool) -> String {
         admin,
         ra_profiles,
         lldp_med_profiles,
+        ztp,
     } = diff;
     let mut lines = Vec::new();
 
@@ -2757,6 +2758,7 @@ pub fn render_diff(diff: &ConfigDiff, color: bool) -> String {
         .chain(aaa)
         .chain(sbfd_reflector)
         .chain(spanning_tree)
+        .chain(ztp)
         .chain(admin)
     {
         render_field_diff(&mut lines, field, "", color);

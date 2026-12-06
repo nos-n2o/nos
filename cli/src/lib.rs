@@ -30,3 +30,4 @@ pub mod table;
 pub mod udld_client;
 pub mod view;
 pub mod watchdog_client;
+pub mod ztp_client;

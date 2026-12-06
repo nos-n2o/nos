@@ -931,6 +931,12 @@ InterfaceL3Urpf,
     BgpPeerGroupSendHoldTime,
     /// the `commit confirmed [minutes]` command (`CommitTransaction`, armed)
     CommitConfirmed,
+    /// `Config.ztp`
+    Ztp,
+    /// `ZtpSettings.disable`
+    ZtpDisable,
+    /// `ZtpSettings.interfaces`
+    ZtpInterfaces,
 }
 
 /// What an operation does, authored by `nos-config` and served to any client

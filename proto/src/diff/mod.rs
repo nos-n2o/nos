@@ -118,6 +118,8 @@ pub struct ConfigDiff {
     pub sbfd_reflector: Vec<FieldDiff>,
     /// Field-level, like `lldp`: `Config.spanning_tree` is one singleton section.
     pub spanning_tree: Vec<FieldDiff>,
+    /// Field-level, like `lldp`: `Config.ztp` is one singleton section.
+    pub ztp: Vec<FieldDiff>,
     /// STP port profile changes.
     pub stp_port_profiles: Vec<SectionDiff>,
     /// LLDP-MED profile changes.
@@ -156,6 +158,7 @@ impl ConfigDiff {
             && self.bfd_profiles.is_empty()
             && self.sbfd_reflector.is_empty()
             && self.spanning_tree.is_empty()
+            && self.ztp.is_empty()
             && self.stp_port_profiles.is_empty()
             && self.lldp_med_profiles.is_empty()
             && self.acls.is_empty()
@@ -284,6 +287,11 @@ impl ConfigDiff {
             } else {
                 Vec::new()
             },
+            ztp: if scopes.contains(&DiffScope::Ztp) {
+                self.ztp.clone()
+            } else {
+                Vec::new()
+            },
             stp_port_profiles: if scopes.contains(&DiffScope::StpPortProfiles) {
                 self.stp_port_profiles.clone()
             } else {
@@ -365,6 +373,8 @@ pub enum DiffScope {
     SbfdReflector,
     /// The spanning-tree section.
     SpanningTree,
+    /// The ztp section.
+    Ztp,
     /// STP port profiles.
     StpPortProfiles,
     /// LLDP-MED profiles.
@@ -465,7 +475,7 @@ mod tests {
             subsections: Vec::new(),
         };
         assert!(ConfigDiff::default().is_empty());
-        let setters: [Set; 28] = [
+        let setters: [Set; 29] = [
             |d, f, _| d.hostname = Some(f),
             |d, _, s| d.bgp_instances.push(s),
             |d, _, s| d.routing_tables.push(s),
@@ -489,6 +499,7 @@ mod tests {
             |d, _, s| d.bfd_profiles.push(s),
             |d, f, _| d.sbfd_reflector.push(f),
             |d, f, _| d.spanning_tree.push(f),
+            |d, f, _| d.ztp.push(f),
             |d, _, s| d.stp_port_profiles.push(s),
             |d, _, s| d.lldp_med_profiles.push(s),
             |d, _, s| d.acls.push(s),

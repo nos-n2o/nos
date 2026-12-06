@@ -25,6 +25,7 @@ daemon-heartbeat 70
 interface-sysctl 150
 mpls-ilm 80
 ecmp-nexthop-groups 100
+ztp 100
 policy 140
 redistribute-ospf-bgp 120
 redistribute-loop 150

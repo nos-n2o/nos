@@ -27,6 +27,8 @@ Interfaces are supervised differently: unlike `nos-bgpd`/`nos-ribd`, `nos-interf
 
 `nos-udldd` (UDLD, RFC 5171) is supervised the same way: one fixed process for every `udld` interface, `CAP_NET_RAW` only (uid 10016); it pushes `SetErrDisabled { source: Udld }` to `nos-interfaced`.
 
+`nos-ztpd` (zero-touch provisioning, #1841) is supervised the same way: one fixed process, uid 10017, file caps `CAP_NET_ADMIN` (address and default route on the DHCP link, rtnetlink), `CAP_NET_RAW` (`SO_BINDTODEVICE`) and `CAP_NET_BIND_SERVICE` (UDP port 68). It runs on every start but acts only while `nos-configd` says the router is at factory default (`Request::IsFactoryDefault`); it then sends `Request::ZtpApply` to `nos-configd`. See `ztp/CLAUDE.md`.
+
 `nos-bfdd` is supervised the same way — one fixed process (`--bfdd-listen-socket`, `ServiceRef::Bfd`), since BFD sessions are shared by every client daemon and keyed by `(table, peer, ...)`, not by a config object. It resolves each session's `nos-ribd` through the broker to learn the table's VRF device and binds its sockets there; for micro-BFD it subscribes to `Interfaces`, `PortAggregates`, `BfdProfiles`, `SbfdReflector`, `RoutingTables` and `Admin` (auth keys); client daemons send their session profile in `Register`. It has `CAP_NET_RAW` and `CAP_NET_BIND_SERVICE`. See `bfd/CLAUDE.md`.
 
 `nos-stpd` is supervised the same way — one fixed process (`--stpd-listen-socket`, `ServiceRef::Stp`), since spanning tree is bridge-wide: one core handles every STP port. It resolves `nos-configd` (ports and parameters) and `nos-interfaced` (the kernel link stream, and the port states it pushes) through the broker. It has `CAP_NET_RAW` only and never touches rtnetlink. See `stp/CLAUDE.md`.

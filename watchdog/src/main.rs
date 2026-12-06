@@ -262,6 +262,19 @@ struct Args {
     #[arg(long, default_value = "/run/nos/udld.sock")]
     udldd_listen_socket: PathBuf,
 
+    /// Path to the nos-ztpd binary to supervise. One fixed instance, like
+    /// nos-lldpd -- see `ztp/CLAUDE.md`.
+    #[arg(long, default_value = "/usr/local/bin/nos-ztpd")]
+    ztpd_bin: PathBuf,
+
+    /// Extra arguments forwarded to nos-ztpd.
+    #[arg(long = "ztpd-arg", allow_hyphen_values = true)]
+    ztpd_flags: Vec<String>,
+
+    /// Unix socket nos-ztpd listens on; served out for `ServiceRef::Ztp`.
+    #[arg(long, default_value = "/run/nos/ztp.sock")]
+    ztpd_listen_socket: PathBuf,
+
     /// Path to nos-configd's IPC Unix socket, used by the watchdog itself to
     /// subscribe to BGP instance and routing table changes. Independent of
     /// `--configd-arg`, which is an opaque pass-through to the child — if
@@ -518,6 +531,7 @@ async fn main() -> anyhow::Result<()> {
             acl: args.acld_listen_socket,
             radv: args.radvd_listen_socket,
             udld: args.udldd_listen_socket,
+            ztp: args.ztpd_listen_socket,
         },
         pki.clone(),
     )
@@ -621,6 +635,13 @@ impl FixedSupervision<'_> {
                 Role::Udldd,
                 Some(&args.udldd_listen_socket),
                 args.udldd_flags.clone(),
+            ),
+            (
+                "nos-ztpd",
+                args.ztpd_bin.clone(),
+                Role::Ztpd,
+                Some(&args.ztpd_listen_socket),
+                args.ztpd_flags.clone(),
             ),
         ];
         fixed

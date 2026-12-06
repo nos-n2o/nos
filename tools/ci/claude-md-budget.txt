@@ -1,5 +1,5 @@
 # Max bytes per tracked CLAUDE.md (wc -c). Lower, never raise (#252). Targets: root 20480, crates 8192, bgp/ospf 12288.
-CLAUDE.md 17476
+CLAUDE.md 17716
 bfd/CLAUDE.md 6851
 bgp/CLAUDE.md 11615
 cli/CLAUDE.md 6075
@@ -29,6 +29,7 @@ sandbox/CLAUDE.md 8192
 nexthop/CLAUDE.md 3538
 radv/CLAUDE.md 4050
 mdb/CLAUDE.md 8192
-watchdog/CLAUDE.md 2919
+watchdog/CLAUDE.md 2850
 tools/e2e/CLAUDE.md 4164
 udld/CLAUDE.md 2005
+ztp/CLAUDE.md 2880

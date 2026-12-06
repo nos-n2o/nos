@@ -8,6 +8,8 @@
 # Smoke: what every phase goes through (wire types, config, REST, logs, the harness itself).
 proto/ base drivers rpl ospf-core multi-bgp pki-suite
 udld/ drivers
+ztp/ drivers
+tools/ztp-stub/ drivers
 proto-derive/ base drivers rpl ospf-core multi-bgp pki-suite
 config/ base drivers rpl ospf-core multi-bgp pki-suite
 daemon/ base drivers rpl ospf-core multi-bgp pki-suite
@@ -50,6 +52,7 @@ tools/e2e/src/phases/pki.rs pki-suite pki-crl
 tools/e2e/src/phases/redistribute.rs multi-bgp
 tools/e2e/src/phases/restconf.rs drivers
 tools/e2e/src/phases/ssh.rs base
+tools/e2e/src/phases/ztp.rs drivers
 tools/e2e/src/phases/stp_interop.rs drivers
 tools/e2e/src/phases/mod.rs base drivers rpl ospf-core ospf-resilience ospf-area ospf-v3-core ospf-v3-dr multi-bgp multi-vpn multi-evpn pki-suite pki-crl interop
 # Python helpers: the groups of the phase files that load them.

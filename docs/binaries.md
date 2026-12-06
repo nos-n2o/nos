@@ -11,7 +11,7 @@ Audit of every flag and environment variable of every binary the `Dockerfile` sh
 - `tools/e2e` starts one `nos-watchdogd` container per router from the lab image (entrypoint `nos-watchdogd --child-gid 991`) and appends `--logd-arg=--capacity=200000`, `--acld-arg=--flowspec-file=...` and per-phase `--<daemon>-arg=...` flags. It starts no daemon directly; the stubs below have their own entrypoints.
 - The watchdog starts children with `--watchdog-socket`, `--log-socket`, per object `--table`/`--instance`/`--domain`, `--listen-socket` as needed, and clears their environment except `RUST_LOG`, `PATH`, `TZ` (and `NOS_LACP_CHURN_SECS` in a `dev-args` build).
 - `watchdog/tests/system.rs` runs the real binaries with relocated sockets/dirs and `--driver=noop`; it is built only with the dev features.
-- Images: `make docker-build` = lab target, dev features, the four stubs (`nos-rtr-stub`, `nos-route-stub`, `nos-radius-stub`, `nos-tacacs-stub`), `pamtester` (e2e, `bench-bgp.sh`); `make docker-build-release` and `docker-compose.yml` = `runtime` target, no dev flags, no stubs.
+- Images: `make docker-build` = lab target, dev features, the five stubs (`nos-rtr-stub`, `nos-route-stub`, `nos-radius-stub`, `nos-tacacs-stub`, `nos-ztp-stub`), `pamtester` (e2e, `bench-bgp.sh`); `make docker-build-release` and `docker-compose.yml` = `runtime` target, no dev flags, no stubs.
 
 ## Flags common to the daemons (kept)
 
@@ -81,6 +81,7 @@ Deleted: `nos-ribd --startup-hold` (no user).
 | `nos-route-stub` (lab image only) | positional `add\|del <prefix> <gateway> <table> <proto>`, `has <prefix> <table>` | e2e/dev | `foreign-route` phase |
 | `nos-radius-stub` (lab image only) | `--listen`, `--secret`, `--user name:password:role` | e2e/dev | `aaa` phase |
 | `nos-tacacs-stub` (lab image only) | `--listen`, `--key`, `--user name:password:role` | e2e/dev | `aaa` phase |
+| `nos-ztp-stub` (lab image only) | `--ip`, `--offer`, `--scheme`, `--host-name`, `--spki`, `--file-sha`, `--config-b64`, `--no-url` | e2e/dev | `ztp` phase |
 | `pam_nos.so`, `libnss_nos.so.2` | none | operator | `pam`, `ssh-login-shell` |
 
 e2e uses no flag of `nos-bgpd`, `nos-restd`, `nos-lldpd`, `nos-radvd`, `nos-bfdd`, `nos-stpd`, `nos-sshd` beyond the supervisor ones.

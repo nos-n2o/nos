@@ -45,6 +45,14 @@ pub const IP_B: Addr = Addr("10.50.0.3");
 pub const IP_C: Addr = Addr("10.50.0.4");
 /// The throwaway router of the `rest` phase's destructive checks.
 pub const IP_R: Addr = Addr("10.50.0.5");
+/// The `ztp` phase (#1841): the router that boots with no config, the stub that
+/// serves it (DHCP, DNS, HTTP, HTTPS), the address the stub leases, and the
+/// host name its DNS answers.
+pub const IP_Z: Addr = Addr("10.50.0.70");
+pub const ZTP_STUB: &str = "ztp-stub";
+pub const IP_ZTP_STUB: Addr = Addr("10.50.0.71");
+pub const IP_ZTP_OFFER: Addr = Addr("10.50.0.72");
+pub const ZTP_HOST: &str = "ztp.lab";
 /// `ospf-remote-lfa`'s fourth and fifth ring routers.
 pub const IP_D: Addr = Addr("10.50.0.13");
 pub const IP_E: Addr = Addr("10.50.0.14");

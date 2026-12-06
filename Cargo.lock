@@ -2558,6 +2558,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "nos-ztp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "futures",
+ "getrandom 0.2.17",
+ "nos-daemon",
+ "nos-pki",
+ "nos-proto",
+ "rcgen",
+ "rtnetlink",
+ "rustls",
+ "serde_norway",
+ "sha2",
+ "socket2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "tracing",
+ "x509-parser",
+]
+
+[[package]]
+name = "nos-ztp-stub"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "clap",
+ "nos-ztp",
+ "rcgen",
+ "rustls",
+ "sha2",
+ "tokio",
+ "tokio-rustls",
+ "x509-parser",
+]
+
+[[package]]
 name = "nu-ansi-term"
 version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

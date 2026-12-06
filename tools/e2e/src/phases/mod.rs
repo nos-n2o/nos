@@ -24,6 +24,7 @@ mod restconf;
 mod ssh;
 mod stp_interop;
 mod thirdparty;
+mod ztp;
 
 use anyhow::bail;
 
@@ -146,6 +147,7 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "svi" => drivers::svi(w).await,
         "l2-mcast-snooping" => drivers::l2_mcast_snooping(w).await,
         "udld" => drivers::udld(w).await,
+        "ztp" => ztp::ztp(w).await,
         "l2-qinq-pvlan" => drivers::l2_qinq_pvlan(w).await,
         "routed-subinterface" => drivers::routed_subinterface(w).await,
         "source-address" => drivers::source_address(w).await,
@@ -351,6 +353,7 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "mpls-input",
             "ecmp-nexthop-groups",
             "ecmp-nexthop-convergence",
+            "ztp",
         ],
         "rpl" => &[
             "up",
@@ -619,6 +622,7 @@ pub const ALL: &[&str] = &[
     "mpls-input",
     "ecmp-nexthop-groups",
     "ecmp-nexthop-convergence",
+    "ztp",
     "bgp-route-tag",
     "policy",
     "redistribute-policy",
