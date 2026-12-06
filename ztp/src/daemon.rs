@@ -15,8 +15,9 @@ use tokio::sync::watch;
 use tracing::{info, warn};
 
 use crate::dhcp::{self, Client, Plan, Reply, Step};
+use crate::fetch;
 use crate::lease::{Candidate, Kernel};
-use crate::{dns, fetch};
+use nos_dns::{Family, Resolver, Server};
 
 /// First and last wait between rounds.
 pub const RETRY_MIN: Duration = Duration::from_secs(30);
@@ -236,12 +237,18 @@ async fn one_link(kernel: &Kernel, p: &Params, c: &Candidate, status: &Shared) -
 }
 
 async fn download(plan: &Plan) -> Result<Vec<u8>, String> {
-    let ip = match plan.url.host.parse::<IpAddr>() {
-        Ok(ip) => ip,
-        Err(_) => dns::resolve(&plan.url.host, &plan.dns)
-            .await
-            .ok_or_else(|| format!("cannot resolve {}", plan.url.host))?,
-    };
+    // A literal IP needs no server: the resolver returns it as is.
+    let servers = plan
+        .dns
+        .iter()
+        .map(|d| Server::new(IpAddr::V4(*d), None))
+        .collect();
+    let ip = Resolver::new(servers, vec![])
+        .resolve(&plan.url.host, Family::V4)
+        .await
+        .ok()
+        .and_then(|v| v.into_iter().next())
+        .ok_or_else(|| format!("cannot resolve {}", plan.url.host))?;
     fetch::get(plan, ip).await
 }
 

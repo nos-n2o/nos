@@ -23,6 +23,7 @@ nos-lacp      = { path = "../lacp" }
 nos-bfd       = { path = "../bfd" }
 nos-stp       = { path = "../stp" }
 nos-radius    = { path = "../radius" }
+nos-dns       = { path = "../dns" }
 nos-tacacs    = { path = "../tacacs" }
 nos-cli       = { path = "../cli" }
 nos-proto     = { path = "../proto", features = ["arbitrary"] }
@@ -134,6 +135,13 @@ bench = false
 [[bin]]
 name = "tacacs_packet"
 path = "fuzz_targets/tacacs_packet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dns_codec"
+path = "fuzz_targets/dns_codec.rs"
 test = false
 doc = false
 bench = false

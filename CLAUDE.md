@@ -51,7 +51,8 @@ The project's Claude tooling is tracked in `.claude/`, so every worktree (incl. 
 | `nexthop/` | `nos-nexthop` | Hand-encoded nexthop netlink (gateway, MPLS, groups) for `nos-fdbd`, `nos-ribd`; no NOS deps — `nexthop/CLAUDE.md` |
 | `acl/` | `nos-acl` | Access lists (`nos-acld`), one fixed process: every attached ACL compiled to tc flower filters (clsact, A/B chains, `nos-tc`) — see `acl/CLAUDE.md` |
 | `udld/` | `nos-udld` | UDLD (RFC 5171) daemon (`nos-udldd`), one fixed process: raw `AF_PACKET` per `udld` interface, err-disables a unidirectional link through `nos-interfaced` (source set `Udld`) — `udld/CLAUDE.md` |
-| `ztp/` | `nos-ztp` | Zero-touch provisioning (`nos-ztpd`), one fixed process: DHCPv4 (options 67/224/225), stub DNS, SPKI-pinned or hash-checked fetch, `ZtpApply` to `nos-configd` at factory default only — `ztp/CLAUDE.md` |
+| `dns/` | `nos-dns` | Stub DNS resolver (UDP+EDNS0, TCP on TC, VRF-bound, TTL cache); no NOS deps — `dns/CLAUDE.md` |
+| `ztp/` | `nos-ztp` | Zero-touch provisioning (`nos-ztpd`), one fixed process: DHCPv4 (options 67/224/225), `nos-dns`, SPKI-pinned or hash-checked fetch, `ZtpApply` to `nos-configd` at factory default only — `ztp/CLAUDE.md` |
 | `radv/` | `nos-radv` | IPv6 Router Advertisements (`nos-radvd`), one fixed process, raw ICMPv6 per `ra-profile` link — `radv/CLAUDE.md` |
 | `radv-socket/` | `nos-radv-socket` | Raw ICMPv6 socket FFI for `nos-radv`; no NOS deps |
 | `bfd/` | `nos-bfd` | BFD (RFC 5880) core plus `nos-bfdd`, one fixed process — see `bfd/CLAUDE.md` |
