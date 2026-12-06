@@ -673,6 +673,65 @@ fn an_ml_dsa_crl_is_enforced_by_both_verifiers() {
     assert_eq!(check(&gone), (false, false));
 }
 
+/// NTP stop rule (#1769): a clock step must not break the IPC through the
+/// trust anchor or the CRL. Production verifiers (same builder calls as
+/// `identity.rs`) are asked at a time past the CA's `notAfter` and the CRL's
+/// `next_update`: both must still pass. A leaf is only checked on its own
+/// dates, so a step outside them is refused (the watchdog then re-issues
+/// every leaf, see `WatchdogRequest::ClockStepped`).
+#[test]
+fn a_clock_step_past_the_ca_and_the_crl_dates_does_not_break_verification() {
+    use rustls::client::danger::ServerCertVerifier;
+    use rustls::client::WebPkiServerVerifier;
+    use rustls::pki_types::{CertificateDer, CertificateRevocationListDer, ServerName, UnixTime};
+    use rustls::server::WebPkiClientVerifier;
+
+    let ca = Ca::new(KeyAlg::MlDsa65).unwrap();
+    // A leaf valid for 11 years: outlives the CA (10 years) and the CRL.
+    let leaf = ca
+        .issue(
+            &PeerId::new("bgpd", "r1"),
+            Duration::from_secs(11 * 365 * 86400),
+        )
+        .unwrap();
+    let crl = ca.crl_der().unwrap();
+    let provider = crate::policy::provider(crate::Policy::Ipc);
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(CertificateDer::from(ca.cert_der().to_vec()))
+        .unwrap();
+    let roots = std::sync::Arc::new(roots);
+    let crls = vec![CertificateRevocationListDer::from(crl)];
+    let client_v = WebPkiClientVerifier::builder_with_provider(roots.clone(), provider.clone())
+        .with_crls(crls.clone())
+        .only_check_end_entity_revocation()
+        .allow_unknown_revocation_status()
+        .build()
+        .unwrap();
+    let server_v = WebPkiServerVerifier::builder_with_provider(roots, provider)
+        .with_crls(crls)
+        .only_check_end_entity_revocation()
+        .allow_unknown_revocation_status()
+        .build()
+        .unwrap();
+    let name = ServerName::try_from(crate::ca::SERVER_NAME).unwrap();
+    let ee = CertificateDer::from(leaf.cert.clone());
+    let at = |secs: i64| {
+        let now = UnixTime::now().as_secs() as i64;
+        let t = UnixTime::since_unix_epoch(Duration::from_secs((now + secs) as u64));
+        (
+            client_v.verify_client_cert(&ee, &[], t).is_ok(),
+            server_v.verify_server_cert(&ee, &[], &name, &[], t).is_ok(),
+        )
+    };
+    let day = 86400;
+    assert_eq!(at(0), (true, true));
+    // 10.5 years ahead: CA cert and CRL are past their dates, the leaf is not.
+    assert_eq!(at(3830 * day), (true, true));
+    // A leaf outside its own dates is refused (a step back before notBefore).
+    assert_eq!(at(-30 * day), (false, false));
+}
+
 /// Revocation end to end over real handshakes: a listener made *before* the
 /// CRL arrived refuses a revoked client, a client refuses a revoked server,
 /// an unrevoked peer still gets in, and a connection opened before the
