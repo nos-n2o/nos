@@ -249,6 +249,27 @@ pub trait InterfaceDriver: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// The dynamic (learned, ageing) FDB entries of bridge port `port` in
+    /// `bridge` (#1779). The default (noop, fakes) is 0.
+    async fn port_dynamic_macs(
+        &self,
+        _port: &BridgePortRef,
+        _bridge: &str,
+    ) -> Result<usize, DriverError> {
+        Ok(0)
+    }
+
+    /// Sets bridge port `port`'s `learning` and `locked` flags (#1779); the
+    /// default does nothing.
+    async fn set_port_learning(
+        &self,
+        _port: &BridgePortRef,
+        _learning: bool,
+        _locked: bool,
+    ) -> Result<(), DriverError> {
+        Ok(())
+    }
+
     /// Deletes one FDB entry of `bridge`. The default does nothing.
     async fn delete_bridge_fdb(
         &self,

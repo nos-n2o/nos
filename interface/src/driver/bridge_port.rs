@@ -19,6 +19,11 @@ pub enum BridgePortFlag {
     /// `IFLA_BRPORT_ISOLATED`: isolated ports exchange no frames with each
     /// other, only with non-isolated ports.
     Isolated,
+    /// `IFLA_BRPORT_LEARNING` (#1779): the port learns source MACs.
+    Learning,
+    /// `IFLA_BRPORT_LOCKED` (#1779): frames from sources without an FDB entry
+    /// on the port are dropped.
+    Locked,
 }
 
 impl BridgePortFlag {
@@ -26,6 +31,8 @@ impl BridgePortFlag {
     fn nla_kind(self) -> u16 {
         match self {
             BridgePortFlag::Isolated => 33,
+            BridgePortFlag::Learning => 8,
+            BridgePortFlag::Locked => 39,
         }
     }
 
@@ -43,7 +50,9 @@ impl BridgePortFlag {
             infos.iter().find_map(|i| match i {
                 LinkInfo::PortData(InfoPortData::BridgePort(ports)) => {
                     ports.iter().find_map(|p| match (self, p) {
-                        (BridgePortFlag::Isolated, InfoBridgePort::Isolated(v)) => Some(*v),
+                        (BridgePortFlag::Isolated, InfoBridgePort::Isolated(v))
+                        | (BridgePortFlag::Learning, InfoBridgePort::Learning(v))
+                        | (BridgePortFlag::Locked, InfoBridgePort::Locked(v)) => Some(*v),
                         _ => None,
                     })
                 }
@@ -55,6 +64,8 @@ impl BridgePortFlag {
     fn name(self) -> &'static str {
         match self {
             BridgePortFlag::Isolated => "isolated",
+            BridgePortFlag::Learning => "learning",
+            BridgePortFlag::Locked => "locked",
         }
     }
 }
