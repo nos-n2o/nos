@@ -8,8 +8,9 @@ use nos_proto::{ErrDisableSource, InterfaceRequest, IpcCodec, Role, ServiceRef};
 use tokio_util::codec::FramedWrite;
 use tracing::{info, warn};
 
-/// Err-disables `port` (an `Interface` or `PortAggregate` name).
-pub async fn storm(watchdog_socket: &Path, port: &str) {
+/// Err-disables (`disabled`) or releases `port` (an `Interface` or
+/// `PortAggregate` name): the `storm` source only.
+pub async fn storm(watchdog_socket: &Path, port: &str, disabled: bool) {
     let Some(socket) =
         nos_daemon::watchdog::resolve_once(watchdog_socket, &ServiceRef::Interfaces).await
     else {
@@ -26,7 +27,7 @@ pub async fn storm(watchdog_socket: &Path, port: &str) {
     let mut w = FramedWrite::new(conn, IpcCodec::<InterfaceRequest>::default());
     let request = InterfaceRequest::SetErrDisabled {
         port: port.to_string(),
-        disabled: true,
+        disabled,
         source: ErrDisableSource::Storm,
     };
     match w.send(request).await {

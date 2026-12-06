@@ -150,7 +150,7 @@ fn drops_are_logged_once_and_shutdown_asks_for_the_port_once() {
     let l = links(&[link("eth0", 4, None)]);
     e.sync(&storm(StormAction::Shutdown), &l);
     assert!(e.has_storm());
-    assert!(e.poll_storm().is_empty(), "no drops yet");
+    assert_eq!(e.poll_storm(), StormActions::default(), "no drops yet");
     e.driver_mut().l2_counts.insert(
         (4, In),
         vec![
@@ -158,12 +158,21 @@ fn drops_are_logged_once_and_shutdown_asks_for_the_port_once() {
             row(PRIO_BROADCAST, "gact", DROP_COOKIE, 90),
         ],
     );
-    assert_eq!(e.poll_storm(), ["eth0"]);
-    assert!(e.poll_storm().is_empty(), "no new drops, already asked");
+    assert_eq!(e.poll_storm().disable, ["eth0"]);
+    assert_eq!(
+        e.poll_storm(),
+        StormActions::default(),
+        "no new drops, already asked"
+    );
     let shown = e.show_storm();
     let b = shown.iter().find(|s| s.class == "broadcast").unwrap();
     assert_eq!((b.matched, b.dropped, b.rate_pps), (100, 90, 100));
     assert_eq!(b.action, "shutdown");
+    // The limit leaves the config: the port is released once.
+    e.sync(&Plan::default(), &l);
+    assert!(e.has_storm());
+    assert_eq!(e.poll_storm().release, ["eth0"]);
+    assert!(!e.has_storm());
 }
 
 #[test]

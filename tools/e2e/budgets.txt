@@ -18,6 +18,8 @@ stp-mstp 130
 stp-mstp-interop 120
 l2-mcast-snooping 120
 udld 70
+l2-protect 150
+mirror 150
 rest 150
 syslog 120
 acl 260

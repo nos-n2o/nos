@@ -17,6 +17,15 @@ use crate::plan::{MirrorDest, MirrorPlan, Plan, StormPlan};
 
 type Key = (String, Direction, u16);
 
+/// What a storm poll asks of `nos-interfaced`.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct StormActions {
+    /// Ports whose `action shutdown` limit was hit: err-disable (source storm).
+    pub disable: Vec<String>,
+    /// Ports whose limit left the config: release.
+    pub release: Vec<String>,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct State {
     storm: BTreeMap<String, StormPlan>,
@@ -206,7 +215,25 @@ impl<D: Driver> Engine<D> {
     /// Reads the storm drop counters (5 s poll while a limit exists): one log
     /// line per device and class with new drops; returns the ports whose
     /// `action shutdown` limit was hit, once each.
-    pub fn poll_storm(&mut self) -> Vec<String> {
+    pub fn poll_storm(&mut self) -> StormActions {
+        let live: BTreeSet<&String> = self
+            .l2
+            .storm
+            .values()
+            .filter(|s| s.action == StormAction::Shutdown)
+            .map(|s| &s.port)
+            .collect();
+        // A port err-disabled by a limit that left the config is released.
+        let release: Vec<String> = self
+            .l2
+            .disabled
+            .iter()
+            .filter(|p| !live.contains(*p))
+            .cloned()
+            .collect();
+        for p in &release {
+            self.l2.disabled.remove(p);
+        }
         let keys: Vec<(Key, u32)> = self
             .l2
             .held
@@ -233,24 +260,23 @@ impl<D: Driver> Engine<D> {
                 self.l2.to_disable.insert(sp.port.clone());
             }
         }
-        std::mem::take(&mut self.l2.to_disable)
-            .into_iter()
-            .collect()
+        StormActions {
+            disable: std::mem::take(&mut self.l2.to_disable)
+                .into_iter()
+                .collect(),
+            release,
+        }
     }
 
-    /// Whether any storm limit is held (the poll runs only then).
+    /// Whether the storm poll has work: a limit is held, or a port is still
+    /// err-disabled by one.
     pub fn has_storm(&self) -> bool {
-        self.l2
-            .held
-            .values()
-            .any(|(_, f)| matches!(f, Some(L2Filter::Storm { .. })))
-    }
-
-    /// Forgets the ports a shutdown asked for when the plan no longer has
-    /// that limit, so a later limit can trip again.
-    pub fn storm_ports_still_limited(&mut self) {
-        let ports: BTreeSet<&String> = self.l2.storm.values().map(|s| &s.port).collect();
-        self.l2.disabled.retain(|p| ports.contains(p));
+        !self.l2.disabled.is_empty()
+            || self
+                .l2
+                .held
+                .values()
+                .any(|(_, f)| matches!(f, Some(L2Filter::Storm { .. })))
     }
 
     /// Every storm limit with its counters.
