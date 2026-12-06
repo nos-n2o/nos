@@ -1124,8 +1124,17 @@ async fn auth_steps(w: &World) -> anyhow::Result<()> {
     );
     a.provision(&["--md5-password", password]).await?;
     b.provision(&["--md5-password", password]).await?;
+    let t = std::time::Instant::now();
     reestablished(a, base_a).await?;
     reestablished(b, base_b).await?;
+    let took = t.elapsed();
+    log(format!("md5 on both peers: Established after {took:?}"));
+    // #1936: measured 0.3 s in 15 lab runs. A dial dropped while the peer
+    // had no key costs connect-retry (3 s) plus the jittered sleep (~6 s):
+    // that limbo must fail here, with the dump, not hide in the 60 s wait.
+    if took > Duration::from_secs(4) {
+        bail!("md5 on both peers: session took {took:?} to re-establish (expected < 4s)");
+    }
 
     let (before_a, before_b) = (
         a.count("bgp session established"),
