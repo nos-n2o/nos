@@ -1980,6 +1980,52 @@ impl InterfaceDriver for LinuxInterfaceDriver {
         Ok(out)
     }
 
+    async fn port_dynamic_macs(
+        &self,
+        port: &BridgePortRef,
+        bridge: &str,
+    ) -> Result<usize, DriverError> {
+        let Some(link) = self.find_port_link(port).await? else {
+            return Ok(0);
+        };
+        let name = link_name(&link).unwrap_or_default();
+        Ok(self
+            .bridge_fdb(bridge)
+            .await?
+            .iter()
+            .filter(|e| e.port == name && e.dynamic())
+            .count())
+    }
+
+    async fn set_port_learning(
+        &self,
+        port: &BridgePortRef,
+        learning: bool,
+        locked: bool,
+    ) -> Result<(), DriverError> {
+        let Some(link) = self.find_port_link(port).await? else {
+            return Ok(());
+        };
+        let (name, index) = (link_name(&link).unwrap_or_default(), link.header.index);
+        // Learning off first when cutting, locked off first when restoring:
+        // a locked port with learning on would drop what it just learned.
+        let steps = if learning {
+            [
+                (bridge_port::BridgePortFlag::Locked, locked),
+                (bridge_port::BridgePortFlag::Learning, true),
+            ]
+        } else {
+            [
+                (bridge_port::BridgePortFlag::Learning, false),
+                (bridge_port::BridgePortFlag::Locked, locked),
+            ]
+        };
+        for (flag, want) in steps {
+            bridge_port::reconcile_flag(self, name, index, flag, want).await?;
+        }
+        Ok(())
+    }
+
     async fn delete_bridge_fdb(
         &self,
         _bridge: &str,

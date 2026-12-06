@@ -133,7 +133,12 @@ async fn main() -> anyhow::Result<()> {
         config_socket,
         interfaces.clone(),
         driver.clone(),
-        shutdown_rx,
+        shutdown_rx.clone(),
+    ));
+    let mac_task = tokio::spawn(nos_interface::mac_limit::run(
+        interfaces.clone(),
+        driver.clone(),
+        shutdown_rx.clone(),
     ));
     let server_task = server::start(&args.listen_socket, interfaces, driver, &identity)
         .inspect_err(|e| tracing::error!(error = %e, "failed to start interface IPC server"))
@@ -147,6 +152,9 @@ async fn main() -> anyhow::Result<()> {
     let _ = shutdown_tx.send(true);
     if let Err(e) = reconcile_task.await {
         warn!(error = %e, "reconcile task ended abnormally");
+    }
+    if let Err(e) = mac_task.await {
+        warn!(error = %e, "mac limit task ended abnormally");
     }
     server_task.abort();
 

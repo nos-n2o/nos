@@ -3,8 +3,8 @@ use std::net::Ipv6Addr;
 
 use nos_proto::{
     loopback_table_name, Config, ErrDisableSource, InterfaceAddress, L3Settings,
-    LacpAggregateConversations, LacpAggregateEsi, LacpPortAlgorithm, PortAggregateMode, StpMode,
-    StpPortAssignment, StpPortState, VlanTag,
+    LacpAggregateConversations, LacpAggregateEsi, LacpPortAlgorithm, MacLimitAction,
+    PortAggregateMode, StpMode, StpPortAssignment, StpPortState, VlanTag,
 };
 use tracing::{debug, trace, warn};
 
@@ -154,6 +154,8 @@ pub struct InterfaceState {
     pub shutdown: bool,
     /// Configured description (the kernel alias on a physical link).
     pub description: Option<String>,
+    /// The switching profile's per-port MAC limit (#1779).
+    pub mac_limit: Option<(u32, MacLimitAction)>,
 }
 
 /// A `PortAggregate`'s desired state, mirroring `nos_proto::PortAggregate` —
@@ -197,6 +199,8 @@ pub struct PortAggregateState {
     pub shutdown: bool,
     /// Configured description (the kernel alias on a physical link).
     pub description: Option<String>,
+    /// The switching profile's per-port MAC limit (#1779).
+    pub mac_limit: Option<(u32, MacLimitAction)>,
 }
 
 /// What `Interfaces::adopt_pushed` found changed under a resync.
@@ -259,6 +263,17 @@ pub struct Interfaces {
     /// Ports `nos-stpd` err-disabled (#320); carried forward like
     /// `stp_port_states`, so a resync never brings such a link back up.
     err_disabled: BTreeSet<(ErrDisableSource, String)>,
+}
+
+/// One bridge port under a MAC limit (#1779).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MacTarget {
+    pub port: BridgePortRef,
+    pub domain: String,
+    /// The kernel bridge of `domain`.
+    pub bridge: String,
+    pub limit: u32,
+    pub action: MacLimitAction,
 }
 
 impl Interfaces {
@@ -418,6 +433,46 @@ impl Interfaces {
         self.bfd_up_members
             .insert(aggregate.to_string(), up_members);
         self.recompute_members(aggregate)
+    }
+
+    /// Every bridge port with a MAC limit (#1779): the port, its domain's
+    /// bridge, the limit and the action. Per membership, so a trunk with two
+    /// tags has two limits.
+    pub fn mac_limit_targets(&self) -> Vec<MacTarget> {
+        let mut out = Vec::new();
+        let mut add = |name: &str,
+                       aggregate: bool,
+                       members: &[(String, VlanTag)],
+                       l: Option<(u32, MacLimitAction)>| {
+            let Some((limit, action)) = l else { return };
+            for (domain, tag) in members {
+                let Some(bridge) = self
+                    .by_domain
+                    .get(domain)
+                    .and_then(|d| d.bridge_name.clone())
+                else {
+                    continue;
+                };
+                out.push(MacTarget {
+                    port: BridgePortRef {
+                        name: name.to_string(),
+                        aggregate,
+                        tag: *tag,
+                    },
+                    domain: domain.clone(),
+                    bridge,
+                    limit,
+                    action,
+                });
+            }
+        };
+        for i in self.by_name.values() {
+            add(&i.name, false, &i.switching_profile_members, i.mac_limit);
+        }
+        for a in self.by_port_aggregate.values() {
+            add(&a.name, true, &a.switching_profile_members, a.mac_limit);
+        }
+        out
     }
 
     /// The bridge port `port` (an interface or an aggregate) has in `domain`,
@@ -710,6 +765,7 @@ pub async fn build_from_config(
             switching_profile: agg.switching_profile.clone(),
             member_inner_vlans: resolve_member_inner_vlans(cfg, agg.switching_profile.as_deref()),
             isolated_members: resolve_isolated_members(cfg, agg.switching_profile.as_deref()),
+            mac_limit: resolve_mac_limit(cfg, agg.switching_profile.as_deref()),
             switching_profile_members,
             mtu: agg.mtu,
             subinterfaces,
@@ -780,6 +836,7 @@ pub async fn build_from_config(
             switching_profile: iface.switching_profile.clone(),
             member_inner_vlans: resolve_member_inner_vlans(cfg, iface.switching_profile.as_deref()),
             isolated_members: resolve_isolated_members(cfg, iface.switching_profile.as_deref()),
+            mac_limit: resolve_mac_limit(cfg, iface.switching_profile.as_deref()),
             switching_profile_members,
             port_aggregate: iface.port_aggregate.clone(),
             port_aggregate_active,
@@ -911,6 +968,16 @@ fn resolve_switching_profile_members(
 }
 
 /// The members of `switching_profile` that declare inner VLANs (#1589).
+/// The MAC limit of `switching_profile` (#1779).
+fn resolve_mac_limit(
+    cfg: &Config,
+    switching_profile: Option<&str>,
+) -> Option<(u32, MacLimitAction)> {
+    let p = switching_profile
+        .and_then(|name| cfg.switching_profiles.iter().find(|p| p.name == name))?;
+    p.mac_limit.map(|l| (l, p.mac_limit_action))
+}
+
 /// `(domain, tag)` of the `isolated` members of `switching_profile`.
 fn resolve_isolated_members(
     cfg: &Config,
