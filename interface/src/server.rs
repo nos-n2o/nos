@@ -224,7 +224,7 @@ async fn dispatch(ctx: &Context, req: InterfaceRequest) -> Option<InterfaceEvent
         } => {
             let rows = neighbour_rows(ctx, family, routing_table, interface).await;
             let mut count = 0u32;
-            for r in rows.map(|(r, _)| r).unwrap_or_default() {
+            for r in rows.map_or_default(|(r, _)| r) {
                 // Static and EVPN entries are never cleared.
                 if r.origin != nos_proto::NeighbourOrigin::Dynamic
                     || address.is_some_and(|a| a != r.address)
