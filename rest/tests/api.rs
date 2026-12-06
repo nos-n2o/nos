@@ -1173,7 +1173,7 @@ async fn udld_is_served_and_cleared() {
     let (s, v) = send(&f.app, Method::GET, "/v1/udld", None).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(v[0]["state"], "unidirectional");
-    assert_eq!(v[0]["mode"], "shutdown");
+    assert_eq!(v[0]["mode"], "Shutdown");
     assert_eq!(v[0]["err_disabled"], true);
     let (s, v) = send(&f.app, Method::POST, "/v1/udld/eth1/clear", None).await;
     assert_eq!((s, &v["count"]), (StatusCode::OK, &serde_json::json!(1)));

@@ -10189,9 +10189,9 @@
       "UdldMode": {
         "description": "What `nos-udldd` does when it judges a link unidirectional (UDLD, RFC 5171).",
         "enum": [
-          "off",
-          "log",
-          "shutdown"
+          "Off",
+          "Log",
+          "Shutdown"
         ],
         "type": "string"
       },
