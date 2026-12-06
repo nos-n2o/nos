@@ -252,7 +252,7 @@ impl<D: Driver> Engine<D> {
                 continue;
             }
             let class = StormClass::of_prio(prio).map_or("", StormClass::name);
-            warn!(interface = %dev, class, dropped = new, "storm control limit hit");
+            warn!(interface = %dev, class = %class, dropped = new, "storm control limit hit");
             if let Some(sp) = self.l2.storm.get(&dev)
                 && sp.action == StormAction::Shutdown
                 && self.l2.disabled.insert(sp.port.clone())
@@ -399,7 +399,7 @@ impl<D: Driver> Engine<D> {
 fn log_set(key: &Key, f: &L2Filter, st: &State, links: &crate::link_client::LinkTable) {
     match f {
         L2Filter::Storm { class, rate, burst } => {
-            info!(interface = %key.0, class = class.name(), rate_pps = rate, burst, "storm control installed");
+            info!(interface = %key.0, class = %class.name(), rate_pps = rate, burst, "storm control installed");
         }
         L2Filter::Mirror(dests) => {
             for m in &st.mirrors {
@@ -412,7 +412,7 @@ fn log_set(key: &Key, f: &L2Filter, st: &State, links: &crate::link_client::Link
                 };
                 for d in dests {
                     if let Some(n) = name(d) {
-                        info!(session = %m.session, source = %key.0, direction = %key.1, dest = n, "mirror session installed");
+                        info!(session = %m.session, source = %key.0, direction = %key.1, dest = %n, "mirror session installed");
                     }
                 }
             }
