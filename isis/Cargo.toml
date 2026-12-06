@@ -1,0 +1,39 @@
+[package]
+name    = "nos-isis"
+publish = false
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[features]
+# Test-only flags (e2e, system test); never in a release build (#1214).
+dev-args = []
+
+[lints]
+workspace = true
+
+[dependencies]
+nos-pki            = { workspace = true }
+nos-daemon         = { workspace = true }
+nos-proto          = { workspace = true }
+nos-log-client     = { workspace = true }
+nos-l2-socket      = { workspace = true }
+nos-spf            = { workspace = true }
+tokio              = { workspace = true, features = ["signal"] }
+tokio-util         = { workspace = true }
+futures            = { workspace = true }
+tracing            = { workspace = true }
+thiserror          = { workspace = true }
+clap               = { workspace = true }
+anyhow             = { workspace = true }
+tracing-subscriber = { workspace = true }
+ipnet              = { workspace = true }
+
+[[bin]]
+name = "nos-isisd"
+path = "src/main.rs"
+
+[dev-dependencies]
+nos-pki  = { workspace = true, features = ["testing"] }
+tokio    = { workspace = true, features = ["test-util"] }
+tempfile = { workspace = true }
