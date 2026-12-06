@@ -1171,6 +1171,37 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         },
         Always,
         |address| Command::ClearNeighbours { family: nos_proto::NeighbourFamily::V6, interface: None, address: Some(address.parse().ok()?) }),
+    cmd!(["clear" "fdb" (domain: BroadcastDomainName)],
+        Doc::Local {
+            summary: "Delete a broadcast domain's dynamic MAC entries.",
+            detail: "Deletes the entries the bridge learned (kind dynamic) from the domain's \
+                     bridge FDB. Static, permanent and EVPN-learned entries stay. A domain \
+                     with a vni is refused. Prints how many entries were removed.",
+        },
+        Always,
+        |domain| Command::ClearFdb { domain: domain.to_string(), mac: None, interface: None }),
+    cmd!(["clear" "fdb" (domain: BroadcastDomainName) "mac" (mac: Mac)],
+        Doc::Local {
+            summary: "Delete one dynamic MAC entry of a broadcast domain.",
+            detail: "Like `clear fdb <domain>`, for one MAC address.",
+        },
+        Always,
+        |domain, mac| Command::ClearFdb {
+            domain: domain.to_string(),
+            mac: Some(fdb_mac(mac)?),
+            interface: None,
+        }),
+    cmd!(["clear" "fdb" (domain: BroadcastDomainName) "interface" (name: InterfaceName)],
+        Doc::Local {
+            summary: "Delete the dynamic MAC entries behind one port.",
+            detail: "Like `clear fdb <domain>`, keeping only entries learned on the port.",
+        },
+        Always,
+        |domain, name| Command::ClearFdb {
+            domain: domain.to_string(),
+            mac: None,
+            interface: Some(name.to_string()),
+        }),
     cmd!(["show" "multicast-snooping"],
         Doc::Local {
             summary: "Show the multicast groups of every broadcast domain with snooping on.",

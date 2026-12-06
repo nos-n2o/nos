@@ -406,6 +406,7 @@ async fn handle_text_action(
         | Resolved::ShowMulticastSnooping { .. }
         | Resolved::ShowNeighbours { .. }
         | Resolved::ClearNeighbours { .. }
+        | Resolved::ClearFdb { .. }
         | Resolved::ShowInterface { .. }
         | Resolved::ShowInterfaceBrief
         | Resolved::ShowPortAggregate { .. }
@@ -508,6 +509,14 @@ async fn run_query(action: Resolved, mode: Mode, socket: &Path, watchdog_socket:
             address,
         } => {
             clear_neighbours(watchdog_socket, family, interface, address).await;
+            Outcome::Continue(mode)
+        }
+        Resolved::ClearFdb {
+            domain,
+            mac,
+            interface,
+        } => {
+            clear_fdb(socket, watchdog_socket, domain, mac, interface).await;
             Outcome::Continue(mode)
         }
         Resolved::ShowMulticastSnooping { domain } => {
@@ -1009,6 +1018,31 @@ async fn fdb_table(
         .map_err(|e| e.to_string())
 }
 
+/// One domain's table: `nos-fdbd`'s for a `vni` domain, else the bridge FDB
+/// from `nos-interfaced` (#1738).
+async fn fdb_table_any(
+    watchdog_socket: &Path,
+    domain: &str,
+    vni: bool,
+    mac: Option<&str>,
+) -> Result<Option<nos_proto::FdbTable>, String> {
+    if vni {
+        return fdb_table(watchdog_socket, domain).await;
+    }
+    let Some(socket) = resolve_service(
+        watchdog_socket,
+        nos_proto::ServiceRef::Interfaces,
+        "nos-interfaced",
+    )
+    .await
+    else {
+        return Ok(None);
+    };
+    interface_client::get_fdb(&socket, domain, mac)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// `show fdb [<domain>] [mac <mac>]`. A named domain without a MAC prints its
 /// full block; every other form is the flat table across domains (#1464).
 async fn show_fdb(
@@ -1017,29 +1051,42 @@ async fn show_fdb(
     domain: Option<&str>,
     mac: Option<&str>,
 ) {
-    let domains: Vec<String> = match domain {
-        Some(d) => vec![d.to_string()],
-        None => match client::fetch_running_config(config_socket).await {
-            Ok(cfg) => cfg
-                .broadcast_domains
-                .iter()
-                .filter(|d| d.vni.is_some())
-                .map(|d| d.name.clone())
-                .collect(),
-            Err(e) => {
-                eprintln!("error: {}", format::sanitize(&e.to_string()));
+    let cfg = match client::fetch_running_config(config_socket).await {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            eprintln!("error: {}", format::sanitize(&e.to_string()));
+            return;
+        }
+    };
+    // (name, has a vni): a vni domain is nos-fdbd's, a plain one nos-interfaced's.
+    let domains: Vec<(String, bool)> = match domain {
+        Some(d) => {
+            let Some(b) = cfg.broadcast_domains.iter().find(|b| b.name == d) else {
+                eprintln!("{}", format::not_found("broadcast domain", d));
                 return;
-            }
-        },
+            };
+            vec![(b.name.clone(), b.vni.is_some())]
+        }
+        None => cfg
+            .broadcast_domains
+            .iter()
+            .map(|d| (d.name.clone(), d.vni.is_some()))
+            .collect(),
     };
     if let (Some(d), None) = (domain, mac) {
-        match fdb_table(watchdog_socket, d).await {
-            Ok(Some(t)) => emit(&t, ""),
+        match fdb_table_any(watchdog_socket, d, domains[0].1, None).await {
+            Ok(Some(t)) => {
+                emit(&t, "");
+                if t.truncated {
+                    eprintln!(
+                        "note: output truncated at {} entries",
+                        nos_proto::DUMP_MAX_ROWS
+                    );
+                }
+            }
             Ok(None) => eprintln!(
                 "{}",
-                format::not_running(&format!(
-                    "nos-fdbd for broadcast domain '{d}' (needs a vni)"
-                ))
+                format::not_running(&format!("nos-fdbd for broadcast domain '{d}'"))
             ),
             Err(e) => eprintln!("error: {}", format::sanitize(&e)),
         }
@@ -1047,8 +1094,8 @@ async fn show_fdb(
     }
     let mut macs = Vec::new();
     let mut neighbours = Vec::new();
-    for d in &domains {
-        match fdb_table(watchdog_socket, d).await {
+    for (d, vni) in &domains {
+        match fdb_table_any(watchdog_socket, d, *vni, mac).await {
             Ok(Some(t)) => {
                 let mut rows: Vec<_> = t
                     .macs
@@ -1069,7 +1116,7 @@ async fn show_fdb(
             Ok(None) => eprintln!(
                 "fdb domain '{}': {}",
                 format::sanitize(d),
-                format::not_running("nos-fdbd")
+                format::not_running(if *vni { "nos-fdbd" } else { "nos-interfaced" })
             ),
             Err(e) => eprintln!(
                 "fdb domain '{}': {}",
@@ -1532,6 +1579,46 @@ async fn clear_neighbours(
     };
     match interface_client::clear_neighbours(&socket, family, None, interface, address).await {
         Ok(n) => println!("cleared {n} entries"),
+        Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
+    }
+}
+
+async fn clear_fdb(
+    config_socket: &Path,
+    watchdog_socket: &Path,
+    domain: String,
+    mac: Option<String>,
+    interface: Option<String>,
+) {
+    match client::fetch_running_config(config_socket).await {
+        Ok(cfg) => match cfg.broadcast_domains.iter().find(|b| b.name == domain) {
+            Some(b) if b.vni.is_some() => {
+                eprintln!("error: '{domain}' has a vni: EVPN entries are not cleared here");
+                return;
+            }
+            Some(_) => {}
+            None => {
+                eprintln!("{}", format::not_found("broadcast domain", &domain));
+                return;
+            }
+        },
+        Err(e) => {
+            eprintln!("error: {}", format::sanitize(&e.to_string()));
+            return;
+        }
+    }
+    let Some(socket) = resolve_service(
+        watchdog_socket,
+        nos_proto::ServiceRef::Interfaces,
+        "nos-interfaced",
+    )
+    .await
+    else {
+        return;
+    };
+    match interface_client::clear_fdb(&socket, &domain, mac, interface).await {
+        Ok(Some(n)) => println!("cleared {n} entries"),
+        Ok(None) => eprintln!("{}", format::not_found("broadcast domain", &domain)),
         Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
     }
 }

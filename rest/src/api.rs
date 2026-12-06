@@ -106,6 +106,7 @@ fn openapi_routes() -> (Router<Daemons>, utoipa::openapi::OpenApi) {
         .routes(routes!(clear::bgp_soft_in))
         .routes(routes!(clear::bgp_clear_peer))
         .routes(routes!(clear::bgp_clear_mac_mobility))
+        .routes(routes!(clear::fdb_clear))
         .routes(routes!(clear::arp_clear))
         .routes(routes!(clear::ipv6_neighbors_clear))
         .routes(routes!(clear::acl_clear_all))

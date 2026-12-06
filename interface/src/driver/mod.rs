@@ -8,6 +8,7 @@
 //! so a future non-Linux/hardware backend can be added without touching
 //! `state.rs`/`reconcile.rs`.
 
+pub mod bridge_fdb;
 pub mod bridge_mcast;
 pub mod bridge_registry;
 pub mod bridge_vlan;
@@ -239,6 +240,21 @@ pub trait InterfaceDriver: Send + Sync {
         _family: nos_proto::NeighbourFamily,
     ) -> Result<Vec<neighbours::RawNeighbour>, DriverError> {
         Ok(Vec::new())
+    }
+
+    /// The FDB of bridge `bridge` (#1738), a pure read per query. The
+    /// default (noop, fakes) is empty.
+    async fn bridge_fdb(&self, _bridge: &str) -> Result<Vec<bridge_fdb::RawFdbEntry>, DriverError> {
+        Ok(Vec::new())
+    }
+
+    /// Deletes one FDB entry of `bridge`. The default does nothing.
+    async fn delete_bridge_fdb(
+        &self,
+        _bridge: &str,
+        _entry: &bridge_fdb::RawFdbEntry,
+    ) -> Result<(), DriverError> {
+        Ok(())
     }
 
     /// Deletes the neighbour entry `address` on `interface`. The default

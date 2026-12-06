@@ -421,6 +421,9 @@ impl FakeInterfaced {
                         truncated: false,
                     }))
                 }
+                InterfaceRequest::GetFdb { .. } | InterfaceRequest::ClearFdb { .. } => {
+                    Reply::One(InterfaceEvent::NotFound)
+                }
                 InterfaceRequest::ClearNeighbours { .. } => {
                     Reply::One(InterfaceEvent::Cleared { count: 0 })
                 }

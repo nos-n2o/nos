@@ -527,6 +527,24 @@ pub enum InterfaceRequest {
         /// Only this address.
         address: Option<IpAddr>,
     },
+    /// One-shot (#1738): the bridge FDB of a plain (no `vni`) broadcast
+    /// domain. Appended last. Replies `Fdb` or `NotFound`.
+    GetFdb {
+        /// Broadcast domain name.
+        domain: String,
+        /// Only this MAC (`aa:bb:cc:dd:ee:ff`).
+        mac: Option<String>,
+    },
+    /// One-shot (#1738): deletes the dynamic FDB entries of a domain's
+    /// bridge that match. Appended last. Replies `Cleared` or `NotFound`.
+    ClearFdb {
+        /// Broadcast domain name.
+        domain: String,
+        /// Only this MAC.
+        mac: Option<String>,
+        /// Only entries behind this port.
+        interface: Option<String>,
+    },
 }
 
 /// The kernel state `nos-stpd` wants a bridge port in.
@@ -602,6 +620,8 @@ pub enum InterfaceEvent {
         /// Entries deleted.
         count: u32,
     },
+    /// Reply to `GetFdb`: an `FdbTable` with `vni: 0`. Appended last.
+    Fdb(crate::FdbTable),
 }
 
 /// Most rows a neighbour or bridge-FDB dump carries (`truncated` beyond).
@@ -799,10 +819,15 @@ mod tests {
             last_change_secs: Some(5),
             counters: None,
         };
-        // ... speed_mbps (None = 0x00), then link (None = trailing 0x00).
+        // ... speed_mbps (None = 0x00), then link (None = 0x00), then the
+        // appended shutdown, description and err_disable_sources (0, 0, 0).
         let none = postcard::to_allocvec(&st(None, None)).unwrap();
-        assert_eq!(&none[none.len() - 2..], &[0, 0]);
+        assert_eq!(&none[none.len() - 5..], &[0, 0, 0, 0, 0]);
         let some = postcard::to_allocvec(&st(Some(1000), Some(oper.clone()))).unwrap();
+        let some = &some[..];
+        let appended = &some[some.len() - 3..];
+        assert_eq!(appended, &[0, 0, 0]);
+        let some = &some[..some.len() - 3];
         // link: Some, admin_up, oper_up, Some("no-carrier"), Some(5).
         let mut tail = vec![1, 1, 0, 1, 10];
         tail.extend_from_slice(b"no-carrier");
@@ -812,8 +837,9 @@ mod tests {
             &some[some.len() - tail.len() - 3..some.len() - tail.len()],
             &[1, 0xE8, 0x07]
         );
+        let full = postcard::to_allocvec(&st(Some(1000), Some(oper.clone()))).unwrap();
         assert_eq!(
-            postcard::from_bytes::<InterfaceStatus>(&some).unwrap(),
+            postcard::from_bytes::<InterfaceStatus>(&full).unwrap(),
             st(Some(1000), Some(oper))
         );
     }
@@ -855,7 +881,8 @@ mod tests {
             derived_esi: None,
         };
         let b = postcard::to_allocvec(&agg).unwrap();
-        assert_eq!(&b[b.len() - 8..], &[0, 1, 0, 0, 0, 0, 0, 0]);
+        // ... link, derived_esi, then shutdown, description, err_disable_sources.
+        assert_eq!(&b[b.len() - 11..], &[0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     }
 
     #[test]

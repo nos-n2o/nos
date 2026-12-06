@@ -71,7 +71,9 @@ fn allowed(role: Role, req: &InterfaceRequest) -> bool {
         // A kernel dump per query: people and their REST daemon only.
         InterfaceRequest::GetMdb { .. }
         | InterfaceRequest::GetNeighbours { .. }
-        | InterfaceRequest::ClearNeighbours { .. } => matches!(role, Role::User | Role::Restd),
+        | InterfaceRequest::ClearNeighbours { .. }
+        | InterfaceRequest::GetFdb { .. }
+        | InterfaceRequest::ClearFdb { .. } => matches!(role, Role::User | Role::Restd),
         InterfaceRequest::GetInterface { .. }
         | InterfaceRequest::GetBroadcastDomain { .. }
         | InterfaceRequest::GetPortAggregate { .. } => {
@@ -237,6 +239,52 @@ async fn dispatch(ctx: &Context, req: InterfaceRequest) -> Option<InterfaceEvent
                 }
             }
             info!(count, "cleared neighbours");
+            Some(InterfaceEvent::Cleared { count })
+        }
+        InterfaceRequest::GetFdb { domain, mac } => {
+            let d = ctx.interfaces.read().await.get_domain(&domain).cloned();
+            Some(match d {
+                Some(d) => {
+                    let bridge = d.bridge_name.clone();
+                    let entries = match &bridge {
+                        Some(b) => ctx.driver.bridge_fdb(b).await.unwrap_or_else(|e| {
+                            warn!(domain = %domain, error = %e, "fdb dump failed");
+                            Vec::new()
+                        }),
+                        None => Vec::new(),
+                    };
+                    InterfaceEvent::Fdb(crate::driver::bridge_fdb::table(
+                        &domain,
+                        bridge.as_deref(),
+                        &entries,
+                        mac.as_deref(),
+                    ))
+                }
+                None => InterfaceEvent::NotFound,
+            })
+        }
+        InterfaceRequest::ClearFdb {
+            domain,
+            mac,
+            interface,
+        } => {
+            let d = ctx.interfaces.read().await.get_domain(&domain).cloned();
+            let Some(bridge) = d.and_then(|d| d.bridge_name) else {
+                return Some(InterfaceEvent::NotFound);
+            };
+            let entries = ctx.driver.bridge_fdb(&bridge).await.unwrap_or_default();
+            let mut count = 0u32;
+            // Dynamic entries only: static, permanent and EVPN ones stay.
+            for e in
+                crate::driver::bridge_fdb::matching(&entries, mac.as_deref(), interface.as_deref())
+                    .filter(|e| e.dynamic())
+            {
+                match ctx.driver.delete_bridge_fdb(&bridge, e).await {
+                    Ok(()) => count += 1,
+                    Err(err) => warn!(port = %e.port, error = %err, "fdb delete failed"),
+                }
+            }
+            info!(domain = %domain, count, "cleared fdb entries");
             Some(InterfaceEvent::Cleared { count })
         }
         InterfaceRequest::GetPortAggregates => {
@@ -813,6 +861,17 @@ mod authz_tests {
             let user = matches!(role, Role::User | Role::Restd);
             assert_eq!(allowed(role, &neigh), user, "{role:?} neighbours");
             assert_eq!(allowed(role, &clear), user, "{role:?} clear neighbours");
+            let fdb = InterfaceRequest::GetFdb {
+                domain: String::new(),
+                mac: None,
+            };
+            let fdb_clear = InterfaceRequest::ClearFdb {
+                domain: String::new(),
+                mac: None,
+                interface: None,
+            };
+            assert_eq!(allowed(role, &fdb), user, "{role:?} get fdb");
+            assert_eq!(allowed(role, &fdb_clear), user, "{role:?} clear fdb");
             assert_eq!(allowed(role, &err), role == Role::Stpd, "{role:?} err");
             assert_eq!(allowed(role, &set), role == Role::Stpd, "{role:?} set");
             assert_eq!(allowed(role, &flush), role == Role::Stpd, "{role:?} flush");

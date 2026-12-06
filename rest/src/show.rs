@@ -243,6 +243,31 @@ pub async fn fdb(
     State(d): State<Daemons>,
     Path(domain): Path<String>,
 ) -> ApiResult<Json<FdbTable>> {
+    let cfg = d.running_config().await?;
+    let Some(b) = cfg.broadcast_domains.iter().find(|b| b.name == domain) else {
+        return Err(ApiError::NotFound(format!(
+            "no broadcast domain '{domain}'"
+        )));
+    };
+    // A domain with a vni is `nos-fdbd`'s; a plain one is the bridge FDB.
+    if b.vni.is_none() {
+        return match d
+            .service(
+                ServiceRef::Interfaces,
+                InterfaceRequest::GetFdb {
+                    domain: domain.clone(),
+                    mac: None,
+                },
+            )
+            .await?
+        {
+            InterfaceEvent::Fdb(t) => Ok(Json(t)),
+            InterfaceEvent::NotFound => Err(ApiError::NotFound(format!(
+                "no broadcast domain '{domain}'"
+            ))),
+            other => Err(unexpected("nos-interfaced", &other)),
+        };
+    }
     match d
         .service(ServiceRef::FdbDomain(domain), FdbRequest::GetMacs)
         .await?

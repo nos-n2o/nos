@@ -90,6 +90,54 @@ pub async fn get_mdb(
     }
 }
 
+/// A plain domain's bridge FDB (#1738). `Ok(None)`: no such domain.
+pub async fn get_fdb(
+    interface_socket: &Path,
+    domain: &str,
+    mac: Option<&str>,
+) -> Result<Option<nos_proto::FdbTable>, InterfaceClientError> {
+    match ask(
+        interface_socket,
+        InterfaceRequest::GetFdb {
+            domain: domain.to_string(),
+            mac: mac.map(str::to_string),
+        },
+    )
+    .await?
+    {
+        InterfaceEvent::Fdb(t) => Ok(Some(t)),
+        InterfaceEvent::NotFound => Ok(None),
+        _ => Err(InterfaceClientError::Daemon(
+            "unexpected event in reply to GetFdb".to_string(),
+        )),
+    }
+}
+
+/// Deletes a plain domain's dynamic FDB entries (#1738); `Ok(None)`: no such domain.
+pub async fn clear_fdb(
+    interface_socket: &Path,
+    domain: &str,
+    mac: Option<String>,
+    interface: Option<String>,
+) -> Result<Option<u32>, InterfaceClientError> {
+    match ask(
+        interface_socket,
+        InterfaceRequest::ClearFdb {
+            domain: domain.to_string(),
+            mac,
+            interface,
+        },
+    )
+    .await?
+    {
+        InterfaceEvent::Cleared { count } => Ok(Some(count)),
+        InterfaceEvent::NotFound => Ok(None),
+        _ => Err(InterfaceClientError::Daemon(
+            "unexpected event in reply to ClearFdb".to_string(),
+        )),
+    }
+}
+
 /// The kernel neighbour table (#1737).
 pub async fn get_neighbours(
     interface_socket: &Path,

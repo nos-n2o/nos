@@ -1864,6 +1864,92 @@ impl InterfaceDriver for LinuxInterfaceDriver {
         Ok(out)
     }
 
+    async fn bridge_fdb(
+        &self,
+        bridge: &str,
+    ) -> Result<Vec<super::bridge_fdb::RawFdbEntry>, DriverError> {
+        let bridge_index = self
+            .find_link(bridge)
+            .await?
+            .map(|l| l.header.index)
+            .ok_or_else(|| DriverError::Other(format!("bridge {bridge} does not exist")))?;
+        let mut names: HashMap<u32, String> = HashMap::new();
+        let mut links = self.handle.link().get().execute();
+        while let Some(l) = links.try_next().await? {
+            if let Some(n) = l.attributes.iter().find_map(|a| match a {
+                LinkAttribute::IfName(n) => Some(n.clone()),
+                _ => None,
+            }) {
+                names.insert(l.header.index, n);
+            }
+        }
+        let mut dump = self
+            .handle
+            .neighbours()
+            .get()
+            .set_address_family(AddressFamily::Bridge)
+            .execute();
+        let mut out = Vec::new();
+        while let Some(m) = dump.try_next().await? {
+            let (mut mac, mut vlan, mut master, mut used) = (None, 0, None, None);
+            for a in &m.attributes {
+                match a {
+                    NeighbourAttribute::LinkLayerAddress(b) => {
+                        mac = super::neighbours::mac_text(b);
+                    }
+                    NeighbourAttribute::Vlan(v) => vlan = *v,
+                    NeighbourAttribute::Controller(i) => master = Some(*i),
+                    // `used` is in USER_HZ ticks (100 per second).
+                    NeighbourAttribute::CacheInfo(c) => used = Some(c.used / 100),
+                    _ => {}
+                }
+            }
+            let ours = master == Some(bridge_index) || m.header.ifindex == bridge_index;
+            let (Some(mac), Some(port), true) = (mac, names.get(&m.header.ifindex), ours) else {
+                continue;
+            };
+            out.push(super::bridge_fdb::RawFdbEntry {
+                mac,
+                port: port.clone(),
+                vlan,
+                permanent: m.header.state == NeighbourState::Permanent,
+                extern_learn: m.header.flags.contains(NeighbourFlags::ExtLearned),
+                noarp: m.header.state == NeighbourState::Noarp,
+                age_secs: used,
+            });
+        }
+        Ok(out)
+    }
+
+    async fn delete_bridge_fdb(
+        &self,
+        _bridge: &str,
+        entry: &super::bridge_fdb::RawFdbEntry,
+    ) -> Result<(), DriverError> {
+        let Some(port) = self.find_link(&entry.port).await? else {
+            return Ok(());
+        };
+        let bytes: Vec<u8> = entry
+            .mac
+            .split(':')
+            .filter_map(|h| u8::from_str_radix(h, 16).ok())
+            .collect();
+        let mut m = NeighbourMessage::default();
+        m.header.family = AddressFamily::Bridge;
+        m.header.ifindex = port.header.index;
+        m.header.flags = NeighbourFlags::Controller;
+        m.attributes
+            .push(NeighbourAttribute::LinkLayerAddress(bytes));
+        if entry.vlan != 0 {
+            m.attributes.push(NeighbourAttribute::Vlan(entry.vlan));
+        }
+        match self.handle.neighbours().del(m).execute().await {
+            Ok(()) => Ok(()),
+            Err(rtnetlink::Error::NetlinkError(e)) if e.raw_code() == -2 => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     async fn delete_neighbour(&self, interface: &str, address: IpAddr) -> Result<(), DriverError> {
         let Some(link) = self.find_link(interface).await? else {
             return Ok(());

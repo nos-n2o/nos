@@ -2778,6 +2778,7 @@ impl Fdb {
             .local
             .iter()
             .map(|((vlan, m), port)| MacEntry {
+                kind: Some(nos_proto::MacKind::Dynamic),
                 vlan: Some(*vlan).filter(|v| *v != 0),
                 mac: format_mac(*m),
                 source: MacSource::Local,
@@ -2814,6 +2815,7 @@ impl Fdb {
         for i in items {
             match i {
                 Installed::Mac { mac, vtep, vlan } => macs.push(MacEntry {
+                    kind: None,
                     vlan: *vlan,
                     mac: format_mac(*mac),
                     source: MacSource::Remote,
@@ -2829,6 +2831,7 @@ impl Fdb {
                 | Installed::VxlanPortGroup { .. }
                 | Installed::PortGroup { .. } => {}
                 Installed::MacGroup { mac, vteps } => macs.push(MacEntry {
+                    kind: None,
                     vlan: None,
                     mac: format_mac(*mac),
                     source: MacSource::Remote,
@@ -2847,6 +2850,7 @@ impl Fdb {
                 Installed::Flood { vtep } => flood.push(*vtep),
                 // Behind our own segment port: no VTEP.
                 Installed::SegmentMac { mac, port } => macs.push(MacEntry {
+                    kind: None,
                     vlan: None,
                     mac: format_mac(*mac),
                     source: MacSource::Remote,
@@ -2863,6 +2867,7 @@ impl Fdb {
         flood.sort();
         let mcast_sync = synced_entries(&g.installed);
         FdbTable {
+            truncated: false,
             domain: self.domain.clone(),
             vni: g.ready.as_ref().map_or(0, |r| r.vni),
             bridge: g.ready.as_ref().map(|r| r.bridge.clone()),

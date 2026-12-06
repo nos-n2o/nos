@@ -126,11 +126,13 @@ fn fake_configd(path: &Path) {
 
 fn fdb_table() -> FdbEvent {
     FdbEvent::Table(nos_proto::FdbTable {
+        truncated: false,
         domain: "bd1".to_string(),
         vni: 1,
         bridge: None,
         vxlan: None,
         macs: vec![nos_proto::MacEntry {
+            kind: None,
             mac: "02:00:00:00:00:01".to_string(),
             source: nos_proto::MacSource::Local,
             vtep: None,

@@ -54,6 +54,12 @@ pub enum Command {
         interface: Option<String>,
         address: Option<std::net::IpAddr>,
     },
+    /// `clear fdb <domain> [mac <mac>] [interface <if>]` (#1738).
+    ClearFdb {
+        domain: String,
+        mac: Option<String>,
+        interface: Option<String>,
+    },
     /// `show multicast-snooping [<domain>]` — the groups a bridge learned (#1577).
     ShowMulticastSnooping {
         domain: Option<String>,
