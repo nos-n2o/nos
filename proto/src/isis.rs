@@ -236,3 +236,51 @@ pub enum IsisEvent {
     /// Reply with the routes.
     Routes(Vec<IsisRouteSummary>),
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_forms_and_wire_round_trip() {
+        assert_eq!(IsisLevel::L1.to_string(), "L1");
+        assert_eq!(IsisLevel::L2.to_string(), "L2");
+        for (s, text) in [
+            (IsisAdjState::Down, "Down"),
+            (IsisAdjState::Initializing, "Init"),
+            (IsisAdjState::Up, "Up"),
+        ] {
+            assert_eq!(s.to_string(), text);
+        }
+        for (s, text) in [
+            (IsisThreeWay::Up, "Up"),
+            (IsisThreeWay::Initializing, "Init"),
+            (IsisThreeWay::Down, "Down"),
+        ] {
+            assert_eq!(s.to_string(), text);
+        }
+        let ev = IsisEvent::Neighbors(vec![IsisNeighborSummary {
+            system_id: "0000.0000.0001".into(),
+            hostname: None,
+            interface: "eth1".into(),
+            level: IsisLevel::L2,
+            state: IsisAdjState::Up,
+            snpa: "02:00:00:00:00:01".into(),
+            hold_time_secs: 9,
+            area_addresses: vec!["490001".into()],
+            priority: 64,
+            three_way: Some(IsisThreeWay::Up),
+            ipv4_address: None,
+            ipv6_address: None,
+        }]);
+        let bytes = postcard::to_allocvec(&ev).unwrap();
+        assert!(matches!(
+            postcard::from_bytes::<IsisEvent>(&bytes).unwrap(),
+            IsisEvent::Neighbors(n) if n.len() == 1
+        ));
+        for req in [IsisRequest::GetNeighbors, IsisRequest::GetDatabase] {
+            let b = postcard::to_allocvec(&req).unwrap();
+            postcard::from_bytes::<IsisRequest>(&b).unwrap();
+        }
+    }
+}

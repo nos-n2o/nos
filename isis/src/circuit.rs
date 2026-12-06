@@ -557,4 +557,216 @@ mod tests {
         assert_eq!(dst_for(IsisLevel::L2), ISIS_ALL_L2);
         assert_eq!(level_index(IsisLevel::L2), 1);
     }
+
+    fn lan_task(spec: CircuitSpec) -> Task {
+        let cfg = CircuitConfig {
+            network: spec.network,
+            circuit_type: spec.circuit_type,
+            system_id: spec.system_id,
+            areas: spec.areas.clone(),
+            hello_interval: spec.hello_interval,
+            hello_multiplier: spec.hello_multiplier,
+            priority: spec.priority,
+            snpa: [2, 0, 0, 0, 0, 1],
+            circuit_id: 1,
+            ext_circuit_id: 7,
+            hostname: None,
+        };
+        let shared: Shared = Arc::default();
+        shared.lock().unwrap().insert(
+            spec.name.clone(),
+            CircuitShared {
+                spec: spec.clone(),
+                adj: Some(Adjacencies::new(cfg)),
+                stats: Stats::default(),
+                up: true,
+            },
+        );
+        let now = Instant::now();
+        Task {
+            spec,
+            shared,
+            watchdog_socket: PathBuf::new(),
+            socket: None,
+            mtu: 1500,
+            next_hello: [now; 2],
+            next_info: now + Duration::from_secs(60),
+            open_after: now,
+            generation: 0,
+        }
+    }
+
+    fn hello_from(sid: u8, lists_us: bool) -> Vec<u8> {
+        use crate::packet::{IihLan, LanId, Tlv};
+        let mut tlvs = vec![Tlv::AreaAddresses(vec![vec![0x49, 0, 1]])];
+        if lists_us {
+            tlvs.push(Tlv::IsNeighbors(vec![[2, 0, 0, 0, 0, 1]]));
+        }
+        let pdu = IihLan {
+            level: IsisLevel::L1,
+            circuit_type: 3,
+            source: SystemId([0, 0, 0, 0, 0, sid]),
+            holding_time: 30,
+            priority: 64,
+            lan_id: LanId::default(),
+            tlvs,
+        }
+        .encode();
+        packet::frame(ISIS_ALL_L1, [2, 0, 0, 0, 0, sid], &pdu)
+    }
+
+    #[test]
+    fn received_pdus_feed_the_adjacency_and_the_counters() {
+        let mut t = lan_task(spec(IsisNetworkType::Broadcast));
+        let now = Instant::now();
+        t.handle_frame(&hello_from(2, true), now);
+        // our own system id, a corrupt PDU, a not-IS-IS frame, an LSP
+        t.handle_frame(&hello_from(1, true), now);
+        let mut bad = hello_from(3, true);
+        bad[packet::ETH_LEN + packet::LLC_LEN] = 0x84;
+        t.handle_frame(&bad, now);
+        t.handle_frame(&[0u8; 8], now);
+        let lsp = crate::packet::Lsp {
+            level: IsisLevel::L1,
+            remaining_lifetime: 1200,
+            lsp_id: crate::packet::LspId::default(),
+            sequence: 1,
+            checksum: 0,
+            flags: 0,
+            tlvs: vec![],
+        }
+        .encode();
+        t.handle_frame(&packet::frame(ISIS_ALL_L1, [2, 0, 0, 0, 0, 9], &lsp), now);
+        let g = t.shared.lock().unwrap();
+        let c = &g["eth1"];
+        assert_eq!(c.adj.as_ref().unwrap().up_count(), 1);
+        assert_eq!(c.stats.hellos_rejected, 1);
+        assert_eq!(c.stats.decode_errors, 1);
+        assert_eq!(c.stats.other_pdus, 1);
+    }
+
+    #[test]
+    fn expiry_removes_the_adjacency_and_the_deadline_follows_it() {
+        let mut t = lan_task(spec(IsisNetworkType::Broadcast));
+        let now = Instant::now();
+        assert_eq!(t.deadline(), None);
+        t.handle_frame(&hello_from(2, true), now);
+        assert_eq!(t.deadline(), Some(now + Duration::from_secs(30)));
+        t.expire(now + Duration::from_secs(31));
+        assert_eq!(t.deadline(), None);
+        let g = t.shared.lock().unwrap();
+        assert_eq!(g["eth1"].adj.as_ref().unwrap().up_count(), 0);
+    }
+
+    #[test]
+    fn a_down_link_flushes_the_adjacencies() {
+        use crate::link_client::apply;
+        use nos_proto::{InterfaceEvent, LinkState};
+        let mut t = lan_task(spec(IsisNetworkType::Broadcast));
+        t.handle_frame(&hello_from(2, true), Instant::now());
+        let mut table = LinkTable::default();
+        apply(
+            &mut table,
+            InterfaceEvent::LinkSnapshot {
+                observed: true,
+                links: vec![LinkState {
+                    name: "eth1".into(),
+                    ifindex: 3,
+                    admin_up: false,
+                    carrier: false,
+                    port_aggregate: None,
+                    mirror_session: None,
+                }],
+            },
+        );
+        t.ensure_open(&table);
+        let g = t.shared.lock().unwrap();
+        assert!(!g["eth1"].up);
+        assert_eq!(g["eth1"].adj.as_ref().unwrap().up_count(), 0);
+    }
+
+    #[test]
+    fn interface_info_reaches_the_hellos_and_without_a_socket_nothing_is_sent() {
+        let mut t = lan_task(spec(IsisNetworkType::Broadcast));
+        t.apply_info(AttachInfo {
+            mtu: 1400,
+            ipv4: vec!["10.0.0.1".parse().unwrap()],
+            ipv6_link_local: None,
+        });
+        assert_eq!(t.mtu, 1400);
+        t.hello_due(Instant::now());
+        t.send_hello(Some(IsisLevel::L1));
+        let g = t.shared.lock().unwrap();
+        let iih = g["eth1"].adj.as_ref().unwrap().build_lan_iih(IsisLevel::L1);
+        assert!(iih.is_some_and(|i| i
+            .tlvs
+            .iter()
+            .any(|x| matches!(x, crate::packet::Tlv::Ipv4Addresses(a) if a.len() == 1))));
+        assert_eq!(g["eth1"].stats.hellos_sent, 0);
+    }
+
+    #[test]
+    fn log_events_covers_every_event() {
+        log_events(
+            "eth1",
+            &[
+                Event::Up {
+                    level: IsisLevel::L1,
+                    system_id: SystemId([0; 6]),
+                    snpa: [0; 6],
+                },
+                Event::Down {
+                    level: IsisLevel::L2,
+                    system_id: SystemId([0; 6]),
+                    reason: "test",
+                },
+                Event::Dis {
+                    level: IsisLevel::L1,
+                    dis: None,
+                },
+            ],
+        );
+    }
+
+    #[tokio::test]
+    async fn a_passive_circuit_runs_and_stops() {
+        let mut sp = spec(IsisNetworkType::Broadcast);
+        sp.passive = true;
+        let shared: Shared = Arc::default();
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let (_links_tx, links_rx) = watch::channel(LinkTable::default());
+        let task = tokio::spawn(run(
+            sp,
+            shared.clone(),
+            PathBuf::from("/nonexistent/watchdog.sock"),
+            stop_rx,
+            links_rx,
+        ));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(shared.lock().unwrap().contains_key("eth1"));
+        stop_tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_unopenable_device_backs_off_and_a_passive_circuit_never_opens() {
+        let mut sp = spec(IsisNetworkType::PointToPoint);
+        sp.device = "nosnodev0".into();
+        let mut t = lan_task(sp);
+        t.ensure_open(&LinkTable::default());
+        assert!(t.socket.is_none());
+        assert!(t.open_after > Instant::now());
+        assert!(t.wake_at() <= t.open_after.max(t.next_info));
+        let mut passive = spec(IsisNetworkType::Broadcast);
+        passive.passive = true;
+        let mut p = lan_task(passive);
+        p.ensure_open(&LinkTable::default());
+        assert!(p.socket.is_none());
+        // no daemon to ask: the refresh only moves the next attempt out
+        p.refresh_info().await;
+        assert!(p.next_info > Instant::now());
+    }
 }

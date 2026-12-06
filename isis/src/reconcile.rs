@@ -373,4 +373,57 @@ mod tests {
         assert_eq!(intersect(Level2, Level1And2), Some(Level2));
         assert_eq!(intersect(Level1, Level2), None);
     }
+
+    async fn until(mut ok: impl FnMut() -> bool) {
+        for _ in 0..100 {
+            if ok() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("condition not reached in 5 s");
+    }
+
+    #[tokio::test]
+    async fn run_builds_circuits_from_the_config_and_removes_them_with_it() {
+        use nos_test_support::{Fake, Fakes};
+        let mut cfg = base();
+        // passive: no raw socket in a unit test
+        cfg.isis_profiles[0].passive = true;
+        let fakes = Fakes::start(&[Fake::Configd(cfg)]);
+        let configd = fakes.configd.as_ref().unwrap();
+        let shared = Shared::default();
+        let (_links_tx, links_rx) = watch::channel(LinkTable::default());
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let task = tokio::spawn(run(
+            configd.path().to_path_buf(),
+            PathBuf::from("/nonexistent/watchdog.sock"),
+            "i".into(),
+            shared.clone(),
+            links_rx,
+            stop_rx,
+        ));
+        until(|| shared.lock().unwrap().len() == 2).await;
+        // a changed spec restarts the circuit, a removed instance stops them all
+        let mut changed = configd.config();
+        changed.isis_profiles[0].metric_level_1 = 99;
+        configd.set_config(changed);
+        configd.push_diff(nos_proto::ConfigDiff::default());
+        until(|| {
+            shared
+                .lock()
+                .unwrap()
+                .values()
+                .all(|c| c.spec.metric[0] == 99)
+        })
+        .await;
+        configd.set_config(Config::default());
+        configd.push_diff(nos_proto::ConfigDiff::default());
+        until(|| shared.lock().unwrap().is_empty()).await;
+        stop_tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap();
+    }
 }

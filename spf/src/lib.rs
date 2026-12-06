@@ -310,4 +310,13 @@ mod tests {
         let s = compute(&g, 0);
         assert_eq!(s.distance(2), Some(0));
     }
+
+    #[test]
+    fn size_accessors() {
+        let mut g = Graph::new();
+        assert!(g.is_empty());
+        g.add_vertex(Vertex::default());
+        assert_eq!(g.len(), 1);
+        assert!(!g.is_empty());
+    }
 }

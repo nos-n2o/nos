@@ -319,4 +319,55 @@ mod tests {
             }
         }
     }
+
+    #[tokio::test]
+    async fn database_and_route_queries_answer_empty_and_ribd_feed_gets_no_reply() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("isis.sock");
+        let id = nos_pki::testing::shared().identity("isisd", "i");
+        let _server = start(&path, Shared::default(), &id).unwrap();
+        let connect = |role: Role| {
+            let path = path.clone();
+            async move {
+                let id = nos_pki::testing::shared().identity(role.as_str(), "x");
+                let conn = id.connect(&path, &PeerId::new("isisd", "i")).await.unwrap();
+                let (rd, wr) = tokio::io::split(conn);
+                (
+                    FramedRead::new(rd, IpcCodec::<IsisEvent>::default()),
+                    FramedWrite::new(wr, IpcCodec::<IsisRequest>::default()),
+                )
+            }
+        };
+        let (mut r, mut w) = connect(Role::User).await;
+        w.send(IsisRequest::GetDatabase).await.unwrap();
+        assert!(matches!(
+            r.next().await,
+            Some(Ok(IsisEvent::Database(d))) if d.is_empty()
+        ));
+        w.send(IsisRequest::GetRoutes).await.unwrap();
+        assert!(matches!(
+            r.next().await,
+            Some(Ok(IsisEvent::Routes(d))) if d.is_empty()
+        ));
+        // ribd's feed is accepted, answered with nothing, the connection stays open
+        let (mut rr, mut rw) = connect(Role::Ribd).await;
+        rw.send(IsisRequest::RedistributeRoutes(
+            nos_proto::bgp::RedistributeUpdate::Full(vec![]),
+        ))
+        .await
+        .unwrap();
+        rw.send(IsisRequest::RedistributeRoutes(
+            nos_proto::bgp::RedistributeUpdate::Full(vec![]),
+        ))
+        .await
+        .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), rr.next())
+                .await
+                .is_err(),
+            "no reply to a fire-and-forget feed"
+        );
+        assert_eq!(hex(&[0x49, 0x00, 0x01]), "490001");
+        assert_eq!(mac([2, 0, 0, 0, 0, 0xab]), "02:00:00:00:00:ab");
+    }
 }

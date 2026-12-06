@@ -96,4 +96,30 @@ mod tests {
         assert_eq!(i.ipv6_link_local, Some("fe80::1".parse().unwrap()));
         assert!(attach_info(&status, 7).is_none());
     }
+
+    #[tokio::test]
+    async fn get_attach_info_reads_the_reply_and_tolerates_silence() {
+        use futures::{SinkExt, StreamExt};
+        use nos_proto::IpcCodec;
+        use tokio_util::codec::{FramedRead, FramedWrite};
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("interface.sock");
+        let listener = nos_pki::testing::shared()
+            .identity("interfaced", "")
+            .listen(&path)
+            .unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap().handshake().await.unwrap();
+            let (r, w) = tokio::io::split(stream);
+            let mut reader = FramedRead::new(r, IpcCodec::<InterfaceRequest>::default());
+            let mut writer = FramedWrite::new(w, IpcCodec::<InterfaceEvent>::default());
+            let _ = reader.next().await;
+            let _ = writer.send(InterfaceEvent::NotFound).await;
+        });
+        assert_eq!(get_attach_info(&path, "eth1", 0).await, None);
+        assert_eq!(
+            get_attach_info(&tmp.path().join("missing.sock"), "eth1", 0).await,
+            None
+        );
+    }
 }

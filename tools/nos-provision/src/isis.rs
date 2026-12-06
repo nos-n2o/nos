@@ -303,4 +303,32 @@ mod tests {
         .is_err());
         assert!(try_args(&["--isis-net", "x"]).is_err());
     }
+
+    #[test]
+    fn instance_flags_overload_and_levels() {
+        let o = ops(&args(&[
+            "--isis-instance",
+            "i",
+            "--isis-net",
+            "49.0001.0000.0000.0002.00",
+            "--isis-type",
+            "level-2",
+            "--isis-overload",
+            "--isis-profile",
+            "p",
+            "--isis-circuit-type",
+            "level-1",
+            "--isis-network-type",
+            "broadcast",
+        ]))
+        .unwrap();
+        let mut cfg = nos_proto::Config::default();
+        for op in &o {
+            op.apply(&mut cfg).unwrap();
+        }
+        assert!(cfg.isis_instances[0].overload);
+        assert_eq!(cfg.isis_instances[0].is_type, IsisType::Level2);
+        assert_eq!(cfg.isis_profiles[0].circuit_type, IsisType::Level1);
+        assert_eq!(level_type("level-1-2").unwrap(), IsisType::Level1And2);
+    }
 }

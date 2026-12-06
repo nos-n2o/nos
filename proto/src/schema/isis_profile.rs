@@ -196,4 +196,23 @@ mod tests {
             assert!(p.validate_with(&cfg).is_err());
         }
     }
+
+    #[test]
+    fn spellings_and_serde_defaults() {
+        assert_eq!(IsisNetworkType::Broadcast.as_str(), "broadcast");
+        assert_eq!(IsisNetworkType::PointToPoint.as_str(), "point-to-point");
+        assert_eq!(IsisType::Level1.as_str(), "level-1");
+        assert_eq!(IsisType::Level2.as_str(), "level-2");
+        assert_eq!(IsisType::Level1And2.as_str(), "level-1-2");
+        let p: IsisProfile = serde_json::from_str(r#"{"name":"p"}"#).unwrap();
+        assert_eq!(
+            p,
+            IsisProfile {
+                name: "p".into(),
+                ..Default::default()
+            }
+        );
+        assert_eq!(p.padding, IsisPadding::Enabled);
+        assert_eq!(p.hello_multiplier, ISIS_HELLO_MULTIPLIER_DEFAULT);
+    }
 }
