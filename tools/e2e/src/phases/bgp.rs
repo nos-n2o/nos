@@ -14,7 +14,7 @@ use nos_proto::{
 
 use crate::consts::*;
 use crate::logs::bre;
-use crate::router::{log, strings, Id, Router, A, B, C};
+use crate::router::{log, poll, strings, Id, Router, A, B, C};
 use crate::world::World;
 
 /// `--static-route` + `--redistribute` flags: router-a (or a client) redistributes
@@ -8118,16 +8118,45 @@ async fn link_back(w: &World, router: &str, nets: &[&str], names: &[&str]) -> an
         w.dock.network_connect(net, router).await;
         let mac = w.dock.mac(router, net).await?;
         // A bond may hold the new NIC already: its `address` is then the bond's MAC,
-        // and its own one is `bonding_slave/perm_hwaddr` (#1753).
-        let script = format!(
+        // and its own one is `bonding_slave/perm_hwaddr` (#1753). Docker returns
+        // before the NIC is moved into the netns: poll for it (#1959).
+        let find = format!(
             "for i in /sys/class/net/eth*; do \
              a=$(cat $i/bonding_slave/perm_hwaddr 2>/dev/null || cat $i/address); \
-             [ \"$a\" = {mac} ] && n=${{i##*/}}; done; \
-             [ \"$n\" = {name} ] || {{ ip link set \"$n\" down && ip link set \"$n\" name {name}; }}"
+             [ \"$a\" = {mac} ] && echo ${{i##*/}}; done"
         );
-        w.dock
-            .in_netns(NETNS_HELPER_IMAGE, router, &["sh", "-c", &script])
-            .await?;
+        let found = poll(Duration::from_secs(15), async || {
+            let out = w
+                .dock
+                .in_netns(NETNS_HELPER_IMAGE, router, &["sh", "-c", &find])
+                .await?;
+            match out.trim() {
+                "" => Err(anyhow::anyhow!("no NIC with MAC {mac} yet")),
+                n => Ok(n.to_owned()),
+            }
+        })
+        .await;
+        let nic = match found {
+            Ok(n) => n,
+            Err(e) => {
+                let seen = w
+                    .dock
+                    .in_netns(
+                        NETNS_HELPER_IMAGE,
+                        router,
+                        &["sh", "-c", "ip -o link; head /sys/class/net/*/address"],
+                    )
+                    .await
+                    .unwrap_or_default();
+                bail!("{router}: {e} on network {net} within 15 s; saw:\n{seen}");
+            }
+        };
+        if nic != *name {
+            let script = format!("ip link set {nic} down && ip link set {nic} name {name}");
+            w.dock
+                .in_netns(NETNS_HELPER_IMAGE, router, &["sh", "-c", &script])
+                .await?;
+        }
     }
     Ok(())
 }

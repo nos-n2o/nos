@@ -145,6 +145,7 @@ async fn resync(
             let adopted = new_interfaces.adopt_pushed(&live);
             *live = new_interfaces;
             drop(live);
+            driver.applied();
             for i in adopted.interfaces {
                 if let Err(e) = driver.apply(&i).await {
                     warn!(interface = %i.name, error = %e, "failed to re-apply pushed state");
