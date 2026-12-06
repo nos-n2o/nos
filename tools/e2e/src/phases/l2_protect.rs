@@ -231,7 +231,7 @@ async fn dynamic_on(a: &Router, port: &str) -> anyhow::Result<usize> {
     let v: Value = serde_json::from_str(&text)?;
     Ok(v["macs"].as_array().map_or(0, |m| {
         m.iter()
-            .filter(|e| e["interface"] == port && e["kind"] == "Dynamic")
+            .filter(|e| e["interface"] == port && e["kind"] == "dynamic")
             .count()
     }))
 }
