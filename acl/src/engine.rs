@@ -397,16 +397,18 @@ pub async fn run<D: Driver>(
                 let ports = tokio::task::spawn_blocking(move || {
                     let mut e = pass.lock().unwrap();
                     if e.has_storm() {
-                        e.storm_ports_still_limited();
                         e.poll_storm()
                     } else {
-                        Vec::new()
+                        Default::default()
                     }
                 })
                 .await
                 .expect("storm poll panicked");
-                for port in ports {
-                    crate::err_disable::storm(&watchdog_socket, &port).await;
+                for port in ports.disable {
+                    crate::err_disable::storm(&watchdog_socket, &port, true).await;
+                }
+                for port in ports.release {
+                    crate::err_disable::storm(&watchdog_socket, &port, false).await;
                 }
             }
             _ = shutdown.changed() => break,

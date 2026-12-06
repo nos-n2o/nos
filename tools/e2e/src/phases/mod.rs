@@ -14,6 +14,8 @@ mod evpn_frr;
 mod evpn_srl;
 mod frr;
 mod l2_interop;
+mod l2_protect;
+mod mirror;
 pub mod order;
 mod ospf;
 mod ospf_frr;
@@ -142,6 +144,8 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "stp-mstp" => drivers::stp_mstp(w).await,
         "stp-pvst" => drivers::stp_pvst(w).await,
         "stp-mstp-interop" => stp_interop::stp_mstp_interop(w).await,
+        "l2-protect" => l2_protect::l2_protect(w).await,
+        "mirror" => mirror::mirror(w).await,
         "stp" => drivers::stp(w).await,
         "svi" => drivers::svi(w).await,
         "l2-mcast-snooping" => drivers::l2_mcast_snooping(w).await,
@@ -334,6 +338,8 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "stp-mstp",
             "stp-pvst",
             "stp-mstp-interop",
+            "l2-protect",
+            "mirror",
             "svi",
             "l2-mcast-snooping",
             "udld",
@@ -602,6 +608,8 @@ pub const ALL: &[&str] = &[
     "stp-mstp",
     "stp-pvst",
     "stp-mstp-interop",
+    "l2-protect",
+    "mirror",
     "svi",
     "l2-mcast-snooping",
     "udld",
