@@ -48,6 +48,7 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | POST | `/v1/login` | Trade a password for a client certificate | auth |
 | GET | `/v1/logs` | Log buffer snapshot | show |
 | GET | `/v1/logs/follow` | Follow the log (Server-Sent Events) | show |
+| GET | `/v1/mirror-session` | Every mirror session source with its state and copied packet and byte counters | show |
 | GET | `/v1/multicast-snooping` | Multicast groups learned by every broadcast domain with IGMP or MLD snooping on (config order) | show |
 | GET | `/v1/multicast-snooping/{domain}` | Multicast groups, listening ports and router ports of one broadcast domain's bridge | show |
 | GET | `/v1/ospf/database` | OSPF LSDB summary, per instance | show |
@@ -77,6 +78,7 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | GET | `/v1/spanning-tree/mst-config` | The MST region name, revision, digest and the instance to VLAN map | show |
 | POST | `/v1/spanning-tree/port/{interface}/err-disabled/clear` | Bring a port that BPDU guard shut down back up | clear |
 | POST | `/v1/spanning-tree/port/{interface}/mcheck` | Re-probe one spanning-tree port for RSTP (mcheck) | clear |
+| GET | `/v1/storm-control` | Every storm-control limit with its matched and dropped packet counters | show |
 | DELETE | `/v1/transactions/{tx}` | Discard the transaction | transactions |
 | GET | `/v1/transactions/{tx}` | The whole in-progress config | transactions |
 | PATCH | `/v1/transactions/{tx}` | Merge-patch the whole config (or one subsection) | transactions |
@@ -86,4 +88,4 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | POST | `/v1/udld/{interface}/clear` | Release an interface UDLD holds down and restart detection | clear |
 | GET | `/v1/version` | Build version and revision of nos-restd | show |
 
-680 more paths address the configuration tree, one per schema node, under `/v1/transactions/{tx}/<path>`. They are listed in `openapi.json` only.
+698 more paths address the configuration tree, one per schema node, under `/v1/transactions/{tx}/<path>`. They are listed in `openapi.json` only.
