@@ -1204,7 +1204,7 @@ impl LinuxInterfaceDriver {
                 msg.attributes
                     .push(LinkAttribute::IfAlias(LINK_ALIAS.to_string()));
                 self.handle.link().add(msg).execute().await?;
-                info!(interface = %interface, sub_interface = %subname, vid, ad, "created vlan sub-interface");
+                info!(interface = %interface, sub_interface = %subname, tag = vid, ad, "created vlan sub-interface");
                 self.links.applied();
                 self.find_link(&subname)
                     .await?
