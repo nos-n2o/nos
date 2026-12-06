@@ -219,6 +219,10 @@ pub enum Command {
     ShowOspfv3Neigh,
     /// `show ospfv3 interface` (#1438).
     ShowOspfv3Interface,
+    /// `show isis neighbor`: adjacencies across every configured `IsisInstance`.
+    ShowIsisNeigh,
+    /// `show isis interface`: the circuits of every configured `IsisInstance`.
+    ShowIsisInterface,
     /// `show ospfv3 route` (#1453).
     ShowOspfv3Route,
     /// `show ospfv3 database` — mirrors `ShowOspfDatabase`, across every
