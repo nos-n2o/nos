@@ -1,5 +1,6 @@
 //! Binds `--listen-socket` and serves `IsisRequest` from the live circuit
-//! state: `show isis neighbor` and `show isis interface`.
+//! state: `show isis neighbor`, `interface`, `database` and `route`, and takes
+//! the redistributed routes `nos-ribd` pushes.
 
 use std::path::Path;
 use std::time::Instant;
@@ -15,16 +16,17 @@ use tracing::{debug, info, trace, warn};
 
 use crate::adjacency::Adjacencies;
 use crate::circuit::{CircuitShared, Shared};
+use crate::instance::Instance;
 
 /// Binds the listener and serves until aborted.
 pub fn start(
     listen_socket: &Path,
-    shared: Shared,
+    inst: Instance,
     identity: &Identity,
 ) -> std::io::Result<JoinHandle<()>> {
     let listener = identity.listen(listen_socket)?;
     info!(socket = %listen_socket.display(), "isis IPC server listening");
-    Ok(tokio::spawn(accept_loop(listener, shared)))
+    Ok(tokio::spawn(accept_loop(listener, inst)))
 }
 
 /// Who may send what; no wildcard arm, so a new request must be classified.
@@ -41,21 +43,24 @@ pub fn allowed(role: Role, req: &IsisRequest) -> bool {
     }
 }
 
-async fn accept_loop(listener: Listener, shared: Shared) {
+async fn accept_loop(listener: Listener, inst: Instance) {
     loop {
         let incoming = listener.accept_resilient().await;
-        tokio::spawn(serve(incoming, shared.clone()));
+        tokio::spawn(serve(incoming, inst.clone()));
     }
 }
 
-async fn serve(incoming: Incoming, shared: Shared) {
+async fn serve(incoming: Incoming, inst: Instance) {
     match incoming.handshake_as(Role::parse).await {
-        Ok((stream, role, _)) => handle_connection(stream, role, shared).await,
+        Ok((stream, role, _)) => handle_connection(stream, role, inst).await,
         Err(e) => debug!(error = %e, "isis IPC handshake refused"),
     }
 }
 
-async fn handle_connection(stream: Stream, role: Role, shared: Shared) {
+async fn handle_connection(stream: Stream, role: Role, inst: Instance) {
+    let shared = inst.shared.clone();
+    // The parts of a chunked `Full`, until its closing frame.
+    let mut staged: Vec<nos_proto::RedistributedRoute> = Vec::new();
     let (read_half, write_half) = tokio::io::split(stream);
     let mut reader = FramedRead::new(read_half, IpcCodec::<IsisRequest>::default());
     let mut writer = FramedWrite::new(write_half, IpcCodec::<IsisEvent>::default());
@@ -80,15 +85,46 @@ async fn handle_connection(stream: Stream, role: Role, shared: Shared) {
                 IsisEvent::Neighbors(neighbors(&shared, Instant::now()))
             }
             IsisRequest::GetInterfaces => IsisEvent::Interfaces(interfaces(&shared)),
-            // ponytail: the LSDB and SPF arrive with #1966; empty until then.
-            IsisRequest::GetDatabase => IsisEvent::Database(Vec::new()),
-            IsisRequest::GetRoutes => IsisEvent::Routes(Vec::new()),
-            IsisRequest::RedistributeRoutes(_) => continue,
+            IsisRequest::GetDatabase => {
+                IsisEvent::Database(inst.engine.lock().database(Instant::now()))
+            }
+            IsisRequest::GetRoutes => {
+                let names = ifnames(&shared);
+                let name = |i: u32| names.get(&i).cloned().unwrap_or_else(|| i.to_string());
+                IsisEvent::Routes(inst.engine.lock().route_summaries(&name))
+            }
+            IsisRequest::RedistributeRoutes(update) => {
+                use nos_proto::RedistributeUpdate::{Full, FullPart};
+                let update = match update {
+                    FullPart(r) => {
+                        staged.extend(r);
+                        continue;
+                    }
+                    Full(r) => {
+                        staged.extend(r);
+                        Full(std::mem::take(&mut staged))
+                    }
+                    u => u,
+                };
+                inst.engine.lock().redistribute(update);
+                continue;
+            }
         };
         if writer.send(event).await.is_err() {
             break;
         }
     }
+}
+
+/// Kernel interface index to circuit name, for `show isis route`.
+fn ifnames(shared: &Shared) -> std::collections::HashMap<u32, String> {
+    shared
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, c)| c.ifindex != 0)
+        .map(|(n, c)| (c.ifindex, n.clone()))
+        .collect()
 }
 
 fn mac(m: [u8; 6]) -> String {
@@ -241,6 +277,9 @@ mod tests {
                     ..Stats::default()
                 },
                 up: true,
+                ifindex: 2,
+                mtu: 1500,
+                prefixes: Vec::new(),
             },
         );
         shared
@@ -291,9 +330,10 @@ mod tests {
     async fn serves_queries_and_closes_other_roles() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("isis.sock");
-        let shared = shared_with_neighbor(Instant::now());
+        let mut inst = Instance::new(crate::lsdb::Timers::default());
+        inst.shared = shared_with_neighbor(Instant::now());
         let id = nos_pki::testing::shared().identity("isisd", "i");
-        let _server = start(&path, shared, &id).unwrap();
+        let _server = start(&path, inst, &id).unwrap();
         for role in [Role::User, Role::Bgpd] {
             let id = nos_pki::testing::shared().identity(role.as_str(), "x");
             let conn = id.connect(&path, &PeerId::new("isisd", "i")).await.unwrap();

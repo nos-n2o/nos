@@ -15,7 +15,7 @@ use std::time::Duration;
 use futures::SinkExt;
 use ipnet::IpNet;
 use nos_proto::{
-    IpcCodec, OspfRequest, Ospfv3Request, RedistributeUpdate, RedistributedRoute, Role, ServiceRef,
+    IpcCodec, IsisRequest, OspfRequest, Ospfv3Request, RedistributeUpdate, RedistributedRoute, Role, ServiceRef,
 };
 use serde::Serialize;
 use tokio::io::AsyncReadExt;
@@ -60,6 +60,13 @@ pub const OSPFV3: Peer<Ospfv3Request> = Peer {
     service: ServiceRef::Ospfv3Instance,
     wrap: Ospfv3Request::RedistributeRoutes,
     role: Role::Ospfv3d,
+};
+
+/// `nos-isisd` (`redistribute … to isis`).
+pub const ISIS: Peer<IsisRequest> = Peer {
+    service: ServiceRef::IsisInstance,
+    wrap: IsisRequest::RedistributeRoutes,
+    role: Role::Isisd,
 };
 
 /// The desired redistribution state for this table, published by

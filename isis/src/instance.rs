@@ -1,0 +1,214 @@
+//! The instance-level task: every tick it ages the LSDBs, regenerates our
+//! LSPs when what they depend on changed, runs the SPF after its hold-down and
+//! publishes the routes for `rib_push_client`. Circuit tasks feed the engine
+//! through `EngineHandle`; this task reads the circuits' state from `Shared`.
+
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use nos_proto::{IsisLevel, IsisRoute};
+use tokio::sync::watch;
+use tracing::info;
+
+use crate::circuit::Shared;
+use crate::engine::Engine;
+use crate::lsdb::Timers;
+use crate::originate::{
+    idx, AdjInfo, CircuitInfo, OwnInfo, DEFAULT_LSP_SIZE,
+};
+use nos_proto::IsisAdjState;
+
+/// How often the task wakes.
+const TICK: Duration = Duration::from_millis(100);
+/// How often it re-checks the refresh timer.
+const REFRESH_CHECK: Duration = Duration::from_secs(5);
+
+/// The engine and the way to wake the circuit tasks.
+#[derive(Debug)]
+pub struct EngineHandle {
+    engine: Mutex<Engine>,
+    wake: watch::Sender<u64>,
+}
+
+impl EngineHandle {
+    /// A handle around a fresh engine.
+    #[must_use]
+    pub fn new(timers: Timers) -> Arc<Self> {
+        Arc::new(Self {
+            engine: Mutex::new(Engine::new(timers)),
+            wake: watch::channel(0).0,
+        })
+    }
+
+    /// Locks the engine.
+    ///
+    /// # Panics
+    /// When a thread panicked while holding the lock.
+    pub fn lock(&self) -> MutexGuard<'_, Engine> {
+        self.engine.lock().unwrap()
+    }
+
+    /// Wakes every circuit task: there may be something to send.
+    pub fn kick(&self) {
+        self.wake.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// A receiver that changes on every `kick`.
+    #[must_use]
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
+        self.wake.subscribe()
+    }
+}
+
+/// Everything the daemon's tasks share.
+#[derive(Debug, Clone)]
+pub struct Instance {
+    /// The circuits.
+    pub shared: Shared,
+    /// The link-state engine.
+    pub engine: Arc<EngineHandle>,
+    /// The SPF routes, for the RIB push.
+    pub routes: watch::Sender<Vec<IsisRoute>>,
+    /// The routing table that claims this instance.
+    pub table: watch::Sender<Option<String>>,
+}
+
+impl Instance {
+    /// A new instance with the given timers.
+    #[must_use]
+    pub fn new(timers: Timers) -> Self {
+        Self {
+            shared: Shared::default(),
+            engine: EngineHandle::new(timers),
+            routes: watch::channel(Vec::new()).0,
+            table: watch::channel(None).0,
+        }
+    }
+}
+
+/// What our LSPs and the SPF depend on, read from the circuits.
+#[must_use]
+pub fn build_info(shared: &Shared, engine: &Engine) -> Option<OwnInfo> {
+    let cfg = engine.cfg.clone()?;
+    let mut circuits = Vec::new();
+    let mut lsp_size = usize::MAX;
+    for c in shared.lock().unwrap().values() {
+        if !c.up {
+            continue;
+        }
+        let spec = &c.spec;
+        let levels = [spec.circuit_type.has_l1(), spec.circuit_type.has_l2()];
+        let mut adjacencies = Vec::new();
+        let (mut dis, mut is_dis) = ([None, None], [false, false]);
+        if let Some(adj) = &c.adj {
+            for (level, n) in adj.neighbors() {
+                if n.state == IsisAdjState::Up {
+                    adjacencies.push(AdjInfo {
+                        level,
+                        system_id: n.system_id,
+                        nh4: n.ipv4.first().copied(),
+                        nh6: n.ipv6.first().copied(),
+                    });
+                }
+            }
+            for level in [IsisLevel::L1, IsisLevel::L2] {
+                dis[idx(level)] = adj.dis(level);
+                is_dis[idx(level)] = adj.is_dis(level);
+            }
+        }
+        if !spec.passive && c.mtu > 0 {
+            lsp_size = lsp_size.min(usize::try_from(c.mtu).unwrap_or(1500).saturating_sub(3));
+        }
+        adjacencies.sort_by_key(|a| (a.level, a.system_id));
+        circuits.push(CircuitInfo {
+            name: spec.name.clone(),
+            ifindex: c.ifindex,
+            network: spec.network,
+            levels,
+            metric: spec.metric,
+            circuit_id: c.adj.as_ref().map_or(1, |a| a.config().circuit_id),
+            prefixes: c.prefixes.clone(),
+            adjacencies,
+            dis,
+            is_dis,
+        });
+    }
+    circuits.sort_by(|a, b| a.name.cmp(&b.name));
+    Some(OwnInfo {
+        system_id: cfg.system_id,
+        areas: cfg.areas.clone(),
+        hostname: cfg.hostname.clone(),
+        is_type: Some(cfg.is_type),
+        overload: cfg.overload,
+        leak_l2_into_l1: cfg.leak_l2_into_l1,
+        lsp_size: if lsp_size == usize::MAX {
+            DEFAULT_LSP_SIZE
+        } else {
+            lsp_size
+        },
+        circuits,
+        redistributed: engine.redistributed(cfg.redistribute_metric),
+        leaked: engine.leaked.clone(),
+        attached: engine.attached,
+    })
+}
+
+/// Runs until `shutdown`.
+pub async fn run(inst: Instance, mut shutdown: watch::Receiver<bool>) {
+    let mut tick = tokio::time::interval(TICK);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut last: Option<OwnInfo> = None;
+    let mut last_check = Instant::now();
+    loop {
+        tokio::select! {
+            _ = tick.tick() => {}
+            _ = shutdown.changed() => break,
+        }
+        let now = Instant::now();
+        let info = {
+            let e = inst.engine.lock();
+            build_info(&inst.shared, &e)
+        };
+        let Some(info) = info else {
+            last = None;
+            continue;
+        };
+        let mut kick = false;
+        {
+            let mut e = inst.engine.lock();
+            e.age(now);
+            let changed = last.as_ref() != Some(&info);
+            let refresh_check = now.saturating_duration_since(last_check) >= REFRESH_CHECK;
+            if (changed && e.regen_due(now)) || e.force_regen || refresh_check {
+                e.regenerate(&info, now);
+                if changed {
+                    last = Some(info.clone());
+                }
+                if refresh_check {
+                    last_check = now;
+                }
+                kick = true;
+            }
+            if e.spf_ready(now) {
+                let leak_changed = e.run_spf(&info);
+                let routes = e.rib_routes();
+                if leak_changed {
+                    info!(attached = e.attached, "isis leak or attached state changed");
+                }
+                inst.routes.send_if_modified(|cur| {
+                    if *cur == routes {
+                        false
+                    } else {
+                        *cur = routes;
+                        true
+                    }
+                });
+                kick = true;
+            }
+        }
+        if kick {
+            inst.engine.kick();
+        }
+    }
+}
+

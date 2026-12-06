@@ -16,7 +16,9 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
-use crate::circuit::{self, CircuitSpec, Shared};
+use crate::circuit::{self, CircuitSpec};
+use crate::engine::InstanceCfg;
+use crate::instance::Instance;
 use crate::link_client::LinkTable;
 use crate::packet::SystemId;
 
@@ -37,9 +39,34 @@ fn intersect(a: IsisType, b: IsisType) -> Option<IsisType> {
     }
 }
 
+/// The instance configuration the engine runs on; `None` without a valid NET.
+#[must_use]
+pub fn desired_instance(cfg: &Config, instance: &str) -> Option<InstanceCfg> {
+    let inst = cfg.isis_instances.iter().find(|i| i.name == instance)?;
+    let net = parse_net(&inst.net).ok()?;
+    Some(InstanceCfg {
+        system_id: SystemId(net.system_id),
+        areas: vec![net.area],
+        hostname: inst.hostname.clone(),
+        is_type: inst.is_type,
+        overload: inst.overload,
+        leak_l2_into_l1: inst.leak_level_2_into_level_1,
+        redistribute_metric: inst.redistribute_metric.unwrap_or(0),
+    })
+}
+
+/// The routing table that claims `instance`.
+#[must_use]
+pub fn desired_table(cfg: &Config, instance: &str) -> Option<String> {
+    cfg.routing_tables
+        .iter()
+        .find(|t| t.isis_instance.as_deref() == Some(instance))
+        .map(|t| t.name.clone())
+}
+
 /// Every circuit that should run for `instance`: the attach points of the
-/// routing table that claims it. A loopback only carries prefixes (advertised
-/// once LSPs exist, #1966), so it gets no circuit here.
+/// routing table that claims it. A loopback becomes a passive circuit: no
+/// socket, it only advertises its addresses.
 #[must_use]
 pub fn desired_circuits(cfg: &Config, instance: &str) -> Vec<CircuitSpec> {
     let Some(inst) = cfg.isis_instances.iter().find(|i| i.name == instance) else {
@@ -100,6 +127,40 @@ pub fn desired_circuits(cfg: &Config, instance: &str) -> Vec<CircuitSpec> {
             });
         }
     }
+    for iface in &cfg.interfaces {
+        if iface.routing_table.as_deref() != Some(table.name.as_str())
+            || iface.port_aggregate.is_some()
+        {
+            continue;
+        }
+        let Some(p) = iface
+            .isis_profile
+            .as_ref()
+            .and_then(|n| cfg.isis_profiles.iter().find(|p| &p.name == n))
+        else {
+            continue;
+        };
+        let Some(circuit_type) = intersect(p.circuit_type, inst.is_type) else {
+            continue;
+        };
+        out.push(CircuitSpec {
+            name: iface.name.clone(),
+            device: iface.name.clone(),
+            interface: iface.name.clone(),
+            tag: 0,
+            network: p.network_type,
+            circuit_type,
+            system_id: SystemId(net.system_id),
+            areas: vec![net.area.clone()],
+            hostname: inst.hostname.clone(),
+            hello_interval: [p.hello_interval_level_1, p.hello_interval_level_2],
+            hello_multiplier: p.hello_multiplier,
+            priority: [p.priority_level_1, p.priority_level_2],
+            metric: [p.metric_level_1, p.metric_level_2],
+            passive: true,
+            padding: false,
+        });
+    }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
 }
@@ -123,7 +184,7 @@ impl Handle {
 }
 
 struct Circuits {
-    shared: Shared,
+    inst: Instance,
     watchdog_socket: PathBuf,
     link_table: watch::Receiver<LinkTable>,
     handles: HashMap<String, Handle>,
@@ -143,9 +204,10 @@ impl Circuits {
             if let Some(h) = self.handles.remove(&name) {
                 h.stop().await;
             }
-            self.shared.lock().unwrap().remove(&name);
+            self.inst.shared.lock().unwrap().remove(&name);
         }
-        self.shared
+        self.inst
+            .shared
             .lock()
             .unwrap()
             .retain(|name, _| desired.iter().any(|d| &d.name == name));
@@ -161,8 +223,9 @@ impl Circuits {
         let (stop, stop_rx) = watch::channel(false);
         let task = tokio::spawn(circuit::run(
             spec.clone(),
-            self.shared.clone(),
+            self.inst.shared.clone(),
             self.watchdog_socket.clone(),
+            self.inst.engine.clone(),
             stop_rx,
             self.link_table.clone(),
         ));
@@ -181,7 +244,7 @@ pub async fn run(
     config_socket: PathBuf,
     watchdog_socket: PathBuf,
     instance: String,
-    shared: Shared,
+    inst: Instance,
     links: watch::Receiver<LinkTable>,
     mut shutdown: watch::Receiver<bool>,
 ) {
@@ -192,7 +255,7 @@ pub async fn run(
         DiffScope::Interfaces,
     ];
     let mut circuits = Circuits {
-        shared,
+        inst,
         watchdog_socket,
         link_table: links,
         handles: HashMap::new(),
@@ -255,6 +318,20 @@ async fn resync(config_socket: &Path, instance: &str, circuits: &mut Circuits) {
             return;
         }
     };
+    circuits
+        .inst
+        .engine
+        .lock()
+        .set_config(desired_instance(&cfg, instance), std::time::Instant::now());
+    circuits.inst.table.send_if_modified(|t| {
+        let new = desired_table(&cfg, instance);
+        if *t == new {
+            false
+        } else {
+            *t = new;
+            true
+        }
+    });
     let desired = desired_circuits(&cfg, instance);
     let count = desired.len();
     circuits.reconcile(desired).await;
@@ -324,7 +401,8 @@ mod tests {
     fn circuits_follow_the_table_the_profile_and_the_tags() {
         let c = desired_circuits(&base(), "i");
         let names: Vec<_> = c.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["eth1", "eth1.100"]);
+        assert_eq!(names, ["eth1", "eth1.100", "loopback-rt"]);
+        assert!(c[2].passive && !c[0].passive);
         assert_eq!(c[1].device, "eth1.100");
         assert_eq!((c[1].interface.as_str(), c[1].tag), ("eth1", 100));
         assert_eq!(c[0].system_id, SystemId([0, 0, 0, 0, 0, 1]));
@@ -362,6 +440,7 @@ mod tests {
     fn port_aggregate_members_are_skipped() {
         let mut cfg = base();
         cfg.interfaces[0].port_aggregate = Some("bond".into());
+        cfg.interfaces[2].isis_profile = None;
         assert_eq!(desired_circuits(&cfg, "i"), []);
     }
 

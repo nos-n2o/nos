@@ -1098,8 +1098,8 @@ fn compute_redistribute_target(
     }
 }
 
-/// One OSPF redistribution feed: the rule target it serves (`Ospf` or
-/// `Ospfv3`) and its `ospf_client` task.
+/// One IGP redistribution feed: the rule target it serves (`Ospf`, `Ospfv3` or
+/// `Isis`) and its `ospf_client` task.
 /// The VPN export channel and the label registry (`--table-registry-path`).
 pub type VpnFeed = (watch::Sender<VpnTarget>, PathBuf);
 
@@ -1127,10 +1127,10 @@ fn compute_redistribute_targets_ospf(
         return Vec::new();
     };
     let v3 = to == RedistributeTarget::Ospfv3;
-    let instances: Vec<String> = if v3 {
-        table.ospfv3_instances.clone()
-    } else {
-        table.ospf_instance.iter().cloned().collect()
+    let instances: Vec<String> = match to {
+        RedistributeTarget::Ospfv3 => table.ospfv3_instances.clone(),
+        RedistributeTarget::Isis => table.isis_instance.iter().cloned().collect(),
+        _ => table.ospf_instance.iter().cloned().collect(),
     };
     let rule = |r: &&nos_proto::Redistribute| {
         r.to == to
