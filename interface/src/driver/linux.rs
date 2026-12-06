@@ -2031,7 +2031,12 @@ impl InterfaceDriver for LinuxInterfaceDriver {
                 LinkInfo::Kind(InfoKind::Other(spec.kind().to_string())),
                 LinkInfo::Data(InfoData::Other(info_data(spec, link_index))),
             ]));
-            self.handle.link().add(msg).execute().await?;
+            self.handle.link().add(msg).execute().await.map_err(|e| {
+                DriverError::Other(format!(
+                    "add {} {dev} (link {link_index:?}): {e}",
+                    spec.kind()
+                ))
+            })?;
             let link = self
                 .find_link(&dev)
                 .await?

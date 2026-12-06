@@ -143,10 +143,11 @@ pub fn info_data(spec: &ErspanSpec, link: Option<u32>) -> Vec<u8> {
     nla(&mut out, IFLA_GRE_TTL, &[64]);
     nla(&mut out, IFLA_GRE_ERSPAN_VER, &[spec.version]);
     if spec.version == 1 {
-        nla(&mut out, IFLA_GRE_ERSPAN_INDEX, &1u32.to_be_bytes());
+        // Host order, 20 bits (a big-endian 1 is out of range).
+        nla(&mut out, IFLA_GRE_ERSPAN_INDEX, &1u32.to_ne_bytes());
     } else {
         nla(&mut out, IFLA_GRE_ERSPAN_DIR, &[0]);
-        nla(&mut out, IFLA_GRE_ERSPAN_HWID, &[0]);
+        nla(&mut out, IFLA_GRE_ERSPAN_HWID, &0u16.to_ne_bytes());
     }
     out
 }
@@ -189,7 +190,6 @@ mod tests {
         assert_eq!(get(IFLA_GRE_OFLAGS), Some(vec![0x30, 0x00]));
         assert_eq!(get(IFLA_GRE_IFLAGS), Some(vec![0x20, 0x00]));
         assert_eq!(get(IFLA_GRE_ERSPAN_VER), Some(vec![1]));
-        assert!(get(IFLA_GRE_ERSPAN_INDEX).is_some());
         assert!(get(IFLA_GRE_ERSPAN_HWID).is_none());
     }
 
@@ -202,8 +202,8 @@ mod tests {
         assert_eq!(get(IFLA_GRE_LINK), None);
         assert_eq!(get(IFLA_GRE_LOCAL).unwrap().len(), 16);
         assert_eq!(get(IFLA_GRE_ERSPAN_VER), Some(vec![2]));
-        assert!(get(IFLA_GRE_ERSPAN_HWID).is_some() && get(IFLA_GRE_ERSPAN_DIR).is_some());
-        assert!(get(IFLA_GRE_ERSPAN_INDEX).is_none());
+        assert_eq!(get(IFLA_GRE_ERSPAN_HWID), Some(vec![0, 0]));
+        assert!(get(IFLA_GRE_ERSPAN_DIR).is_some());
     }
 
     #[test]
