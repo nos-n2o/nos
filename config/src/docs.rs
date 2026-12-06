@@ -2447,6 +2447,10 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Set the spanning-tree port cost.",
             "1 to 200000000, for the ports using this membership. Unset: automatic.",
         ),
+        Topic::SwitchingProfileMemberIsolated => (
+            "Make the member an isolated port.",
+            "Isolated members of one bridge cannot exchange frames with each other, only with non-isolated ports (uplink, VXLAN port, SVI). Use a second profile with the same domain and `isolated` off for the uplink.",
+        ),
         Topic::SwitchingProfileMemberInnerVlan => (
             "Carry an inner (customer) VLAN of the domain inside its VNI.",
             "1 to 4094 (QinVNI, RFC 7432 section 6.3 VLAN-aware bundle). The domain needs a `vni` and no `address`, and every member of it must list inner VLANs. A VLAN maps to one Ethernet Tag across all profiles. Inert until `nos-interfaced` consumes it.",

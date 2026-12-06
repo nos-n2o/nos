@@ -707,6 +707,7 @@ pub(crate) fn valid_subinterface_and_switching_profile_tags(
             let collides = profile.members.iter().any(|m| match m.tag {
                 VlanTag::Untagged => sub.tag == 0,
                 VlanTag::Dot1q(n) => sub.tag == n,
+                VlanTag::Dot1ad(_) => false,
             });
             if collides {
                 return Err(garde::Error::new(format!(

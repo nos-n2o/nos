@@ -188,7 +188,7 @@ fn vlan_names(cfg: &Config, i: &Interface) -> Vec<(u16, String)> {
                 tag,
                 packet::truncate_at_char(&m.broadcast_domain, packet::MAX_VLAN_NAME).to_string(),
             )),
-            VlanTag::Untagged => None,
+            VlanTag::Untagged | VlanTag::Dot1ad(_) => None,
         })
         .collect();
     names.sort();

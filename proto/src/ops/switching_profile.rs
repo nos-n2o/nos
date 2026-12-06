@@ -94,6 +94,7 @@ impl SwitchingProfileOp {
                         stp_cost: None,
                         stp_priority: None,
                         inner_vlans: Vec::new(),
+                        isolated: false,
                     }),
                 }
                 Ok(())

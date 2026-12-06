@@ -578,6 +578,7 @@ pub(crate) fn valid_port_aggregates(aggregates: &[PortAggregate], ctx: &Config) 
             let collides = profile.members.iter().any(|m| match m.tag {
                 VlanTag::Untagged => sub.tag == 0,
                 VlanTag::Dot1q(n) => sub.tag == n,
+                VlanTag::Dot1ad(_) => false,
             });
             if collides {
                 return Err(garde::Error::new(format!(

@@ -1929,6 +1929,11 @@ module nos-config {
               type uint16;
             }
           }
+          case Dot1ad {
+            leaf Dot1ad {
+              type uint16;
+            }
+          }
         }
       }
       leaf stp_cost {
@@ -1949,6 +1954,10 @@ module nos-config {
           type uint32;
           description "Set the EVPN Ethernet Tag ID of the inner VLAN.";
         }
+      }
+      leaf isolated {
+        type boolean;
+        description "Make the member an isolated port.";
       }
     }
   }

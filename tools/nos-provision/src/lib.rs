@@ -4652,6 +4652,10 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
             })?;
             let tag = if tag.eq_ignore_ascii_case("untagged") {
                 VlanTag::Untagged
+            } else if let Some(id) = tag.strip_prefix("dot1ad:") {
+                VlanTag::Dot1ad(id.parse().with_context(|| {
+                    format!("invalid dot1ad tag '{id}' in --switching-profile-member {member}")
+                })?)
             } else {
                 VlanTag::Dot1q(tag.parse().with_context(|| {
                     format!("invalid vlan tag '{tag}' in --switching-profile-member {member}")

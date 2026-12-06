@@ -165,10 +165,7 @@ fn is_stp_port(link: &LinkMessage) -> bool {
 /// The `<link>` or `<link>.<tag>` name `port` has in the kernel, given its
 /// parent link's name.
 fn port_link_name(parent: &str, tag: VlanTag) -> String {
-    match tag {
-        VlanTag::Untagged => parent.to_string(),
-        VlanTag::Dot1q(id) => format!("{parent}.{id}"),
-    }
+    tag.link_name(parent)
 }
 
 /// What this process has done to the kernel for spanning tree, by ifindex —
@@ -1376,7 +1373,8 @@ impl LinuxInterfaceDriver {
                         inner_for(member_inner_vlans, domain, *tag),
                     ),
                 )),
-                VlanTag::Untagged => None,
+                // ponytail: 802.1ad sub-links arrive with the QinQ batch.
+                VlanTag::Untagged | VlanTag::Dot1ad(_) => None,
             })
             .collect();
         tagged.extend(subinterfaces.iter().filter(|s| s.tag > 0).map(|s| {

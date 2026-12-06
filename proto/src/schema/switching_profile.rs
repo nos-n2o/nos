@@ -18,6 +18,22 @@ pub enum VlanTag {
     Untagged,
     /// Frames carry this 802.1Q tag, 1 to 4094.
     Dot1q(u16),
+    /// Frames carry this 802.1ad S-tag (TPID 0x88a8), 1 to 4094 (QinQ,
+    /// #1851): the port-local provider tag; the customer tag stays untouched.
+    Dot1ad(u16),
+}
+
+impl VlanTag {
+    /// The kernel device that carries this member on `port`: the port itself,
+    /// `<port>.<id>` (802.1Q) or `<port>.ad<id>` (802.1ad). One place for
+    /// stp, fdb and interfaced.
+    pub fn link_name(self, port: &str) -> String {
+        match self {
+            VlanTag::Untagged => port.to_string(),
+            VlanTag::Dot1q(id) => format!("{port}.{id}"),
+            VlanTag::Dot1ad(id) => format!("{port}.ad{id}"),
+        }
+    }
 }
 
 /// One broadcast domain's membership in a `SwitchingProfile`, tagged as
@@ -56,6 +72,13 @@ pub struct SwitchingProfileMember {
     #[garde(dive, custom(|v, _ctx: &Config| unique_inner_vlans(v)))]
     #[cli(topic = SwitchingProfileMemberInnerVlan, words = "inner-vlan")]
     pub inner_vlans: Vec<InnerVlan>,
+
+    /// Isolated port (#1855): isolated members of one bridge cannot exchange
+    /// frames with each other, only with non-isolated ports.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = SwitchingProfileMemberIsolated, words = "isolated")]
+    pub isolated: bool,
 }
 
 /// One inner (customer) VLAN of a VLAN-aware-bundle member and the EVPN
@@ -107,6 +130,8 @@ fn valid_vlan_tag(tag: VlanTag) -> garde::Result {
         VlanTag::Untagged => Ok(()),
         VlanTag::Dot1q(id) if (1..=4094).contains(&id) => Ok(()),
         VlanTag::Dot1q(_) => Err(garde::Error::new("dot1q tag must be between 1 and 4094")),
+        VlanTag::Dot1ad(id) if (1..=4094).contains(&id) => Ok(()),
+        VlanTag::Dot1ad(_) => Err(garde::Error::new("dot1ad tag must be between 1 and 4094")),
     }
 }
 
@@ -152,6 +177,16 @@ fn unique_broadcast_domains(members: &[SwitchingProfileMember]) -> garde::Result
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn link_names_and_dot1ad_range() {
+        assert_eq!(VlanTag::Untagged.link_name("eth1"), "eth1");
+        assert_eq!(VlanTag::Dot1q(10).link_name("eth1"), "eth1.10");
+        assert_eq!(VlanTag::Dot1ad(100).link_name("bond3"), "bond3.ad100");
+        assert!(valid_vlan_tag(VlanTag::Dot1ad(4094)).is_ok());
+        assert!(valid_vlan_tag(VlanTag::Dot1ad(0)).is_err());
+        assert!(valid_vlan_tag(VlanTag::Dot1ad(4095)).is_err());
+    }
+
     use super::*;
     use crate::schema::BroadcastDomain;
 

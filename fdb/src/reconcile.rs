@@ -293,10 +293,7 @@ async fn es_ports(
             *pending = true;
             continue;
         };
-        let port = match member.tag {
-            VlanTag::Untagged => bond,
-            VlanTag::Dot1q(tag) => format!("{bond}.{tag}"),
-        };
+        let port = member.tag.link_name(&bond);
         out.push(EsPort {
             port,
             esi,

@@ -759,6 +759,8 @@ InterfaceL3Urpf,
     SwitchingProfileMemberStpPriority,
     /// `SwitchingProfileMember.inner_vlans`
     SwitchingProfileMemberInnerVlan,
+    /// `SwitchingProfileMember.isolated`
+    SwitchingProfileMemberIsolated,
     /// `InnerVlan.ethernet_tag`
     SwitchingProfileMemberInnerVlanEthernetTag,
     /// `Interface.flowspec` (also `Subinterface`/`PortAggregate`)
