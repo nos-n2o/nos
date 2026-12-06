@@ -149,6 +149,20 @@ fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<IpAddr>, D:
     })
 }
 
+/// What `nos-udldd` does when it judges a link unidirectional (UDLD, RFC 5171).
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Cli)]
+pub enum UdldMode {
+    /// UDLD does not run on the interface.
+    #[default]
+    Off,
+    /// Run UDLD and log a unidirectional link; the link stays up.
+    Log,
+    /// Run UDLD and err-disable (link down) a unidirectional link.
+    Shutdown,
+}
+
 /// Which 802.1AB destination group an interface's LLDPDUs use. Both ends of a
 /// link must agree: a frame to a different group is never seen.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]

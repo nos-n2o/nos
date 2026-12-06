@@ -320,6 +320,10 @@ pub struct FdbTable {
     #[serde(default)]
     #[view(nested)]
     pub mcast_sync: Vec<McastSyncEntry>,
+    /// More than `DUMP_MAX_ROWS` MACs matched; the list is cut (#1738).
+    #[serde(default)]
+    #[view(text)]
+    pub truncated: bool,
 }
 
 /// One multicast membership another PE reported for a local Ethernet Segment.
@@ -447,6 +451,11 @@ pub struct MacEntry {
     #[serde(default)]
     #[view(text)]
     pub vlan: Option<u16>,
+    /// Kernel entry kind of a local entry (#1738); `None` for a remote or
+    /// segment-pinned entry. Appended: postcard is positional.
+    #[serde(default)]
+    #[view(brief, text)]
+    pub kind: Option<MacKind>,
 }
 
 /// One IP-to-MAC neighbor entry of an IP-VRF.
@@ -468,6 +477,20 @@ pub struct NeighEntry {
     #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
     #[view(brief, text)]
     pub vtep: Option<IpAddr>,
+}
+
+/// Kernel kind of a bridge FDB entry.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MacKind {
+    /// Learned by the bridge; ages out.
+    Dynamic,
+    /// Configured, does not age out (`NUD_NOARP`).
+    Static,
+    /// The bridge's own address (`NUD_PERMANENT`).
+    Permanent,
 }
 
 /// How a MAC or neighbor entry was learned.

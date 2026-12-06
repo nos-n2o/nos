@@ -172,6 +172,9 @@ fn addr(a: &str, label: Option<&str>) -> InterfaceAddress {
 
 fn if_status(name: &str, flat: &[&str], tag0: &[&str]) -> InterfaceStatus {
     InterfaceStatus {
+        err_disable_sources: Vec::new(),
+        description: None,
+        shutdown: false,
         name: name.into(),
         addresses: flat.iter().map(|a| addr(a, None)).collect(),
         routing_table: (!flat.is_empty()).then(|| "rt1".to_string()),
@@ -182,6 +185,8 @@ fn if_status(name: &str, flat: &[&str], tag0: &[&str]) -> InterfaceStatus {
             vec![]
         } else {
             vec![SubinterfaceStatus {
+                description: None,
+                shutdown: false,
                 mtu: 1500,
                 tag: 0,
                 addresses: tag0.iter().map(|a| addr(a, None)).collect(),
@@ -895,6 +900,9 @@ async fn fetch_connected_asks_for_aggregates_and_domains_only_when_the_table_use
     ifaced.set_port_aggregate(
         "bond1",
         PortAggregateStatus {
+            err_disable_sources: Vec::new(),
+            description: None,
+            shutdown: false,
             name: "bond1".into(),
             mode: nos_proto::PortAggregateMode::Xor,
             switching_profile: None,

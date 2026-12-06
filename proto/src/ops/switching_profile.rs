@@ -61,6 +61,15 @@ pub enum SwitchingProfileOp {
         /// Inner dot1q VLAN id.
         vlan: u16,
     },
+    /// Sets `isolated` on an existing member (#1855).
+    SetMemberIsolated {
+        /// Name of the switching profile this op targets.
+        name: String,
+        /// Name of the member broadcast domain.
+        broadcast_domain: String,
+        /// `true` makes the port isolated.
+        isolated: bool,
+    },
 }
 
 impl SwitchingProfileOp {
@@ -94,6 +103,7 @@ impl SwitchingProfileOp {
                         stp_cost: None,
                         stp_priority: None,
                         inner_vlans: Vec::new(),
+                        isolated: false,
                     }),
                 }
                 Ok(())
@@ -129,6 +139,14 @@ impl SwitchingProfileOp {
                         ethernet_tag: *ethernet_tag,
                     }),
                 }
+                Ok(())
+            }
+            SwitchingProfileOp::SetMemberIsolated {
+                name,
+                broadcast_domain,
+                isolated,
+            } => {
+                find_member_mut(config, name, broadcast_domain)?.isolated = *isolated;
                 Ok(())
             }
             SwitchingProfileOp::RemoveInnerVlan {

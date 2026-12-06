@@ -33,6 +33,11 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - **BGP and EVPN conformance**: attribute-length errors, zero-length communities and AS4 attributes on 4-octet sessions are handled per RFC 7606 and RFC 6793; ROUTE-REFRESH for an unnegotiated family is ignored; best-path selection uses ORIGINATOR_ID and CLUSTER_LIST (RFC 4456); EVPN Types 7/8 carry only the ES-Import and EVI route targets; Type-4 and per-ES Ethernet A-D routes use a type 1 RD. See [BGP](docs/protocols/bgp.md), [EVPN/VXLAN](docs/protocols/evpn-vxlan.md).
 - Faster boot convergence: `nos-interfaced` enslaves to a VRF as soon as it appears, `nos-ribd`, `nos-ospfd` and `nos-ospfv3d` see a new address or bridge at once (new link event), OSPF routes reach redistribution at once, and the safety-net ticks of `nos-bgpd`, `nos-ribd`, `nos-ospfd`, `nos-ospfv3d`, `nos-fdbd`, `nos-acld`, `nos-lacpd`, `nos-lldpd` and `nos-bfdd` are 60 s instead of 10 s (#1768).
 - **EVPN DF election**: `df-algorithm preference` and `lowest-preference` (RFC 9785 algorithms 2 and 3) with `df-preference 0-65535` (default 32767); interoperates with FRR, which is preference-only (#1946).
+- `shutdown` and `description` on interfaces, subinterfaces and port aggregates (description also on broadcast domains and routing tables; kernel alias on physical links, bonds, bridges, loopback) (#1734).
+- `show arp`, `show ipv6 neighbors` and `clear arp` / `clear ipv6 neighbors`, with REST `GET /v1/arp`, `GET /v1/ipv6/neighbors` (#1737).
+- `show fdb` and `clear fdb` for plain broadcast domains: the bridge MAC table with kind, port, VLAN and age (#1738).
+- QinQ: a switching-profile member tag `dot1ad <S-VID>` (802.1ad sub-link `<port>.ad<N>`), and `isolated` on a member (private-VLAN style isolated ports); kernel state is read back, frames on the wire are not covered by the tests (#1851, #1855).
+- UDLD (`nos-udldd`, RFC 5171): `udld off|log|shutdown`, `udld-recovery`, `show udld`, `clear udld` (alias `clear lldp unidirectional`). No interoperability with Cisco or other vendors is claimed: the Echo TLV layout and several constants are not in the RFC, and the proof is NOS to NOS plus unit vectors (#1859).
 
 ### Changed
 

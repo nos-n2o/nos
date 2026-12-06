@@ -4,8 +4,8 @@ use std::sync::Arc;
 use futures::{Sink, SinkExt, Stream as FStream, StreamExt};
 use nos_pki::{Identity, Incoming, Listener, Stream};
 use nos_proto::{
-    BroadcastDomainStatus, InterfaceEvent, InterfaceRequest, InterfaceStatus, IpcCodec,
-    PortAggregateStatus, Role, SubinterfaceStatus,
+    BroadcastDomainStatus, ErrDisableSource, InterfaceEvent, InterfaceRequest, InterfaceStatus,
+    IpcCodec, PortAggregateStatus, Role, SubinterfaceStatus,
 };
 use tokio::sync::{broadcast, RwLock};
 use tokio::task::JoinHandle;
@@ -69,7 +69,11 @@ fn allowed(role: Role, req: &InterfaceRequest) -> bool {
             )
         }
         // A kernel dump per query: people and their REST daemon only.
-        InterfaceRequest::GetMdb { .. } => matches!(role, Role::User | Role::Restd),
+        InterfaceRequest::GetMdb { .. }
+        | InterfaceRequest::GetNeighbours { .. }
+        | InterfaceRequest::ClearNeighbours { .. }
+        | InterfaceRequest::GetFdb { .. }
+        | InterfaceRequest::ClearFdb { .. } => matches!(role, Role::User | Role::Restd),
         InterfaceRequest::GetInterface { .. }
         | InterfaceRequest::GetBroadcastDomain { .. }
         | InterfaceRequest::GetPortAggregate { .. } => {
@@ -98,12 +102,17 @@ fn allowed(role: Role, req: &InterfaceRequest) -> bool {
                     | Role::Lacpd
                     | Role::Lldpd
                     | Role::Radvd
+                    | Role::Udldd
                     | Role::Ribd
             )
         }
-        InterfaceRequest::SetStpPortStates(_)
-        | InterfaceRequest::FlushFdb { .. }
-        | InterfaceRequest::SetErrDisabled { .. } => role == Role::Stpd,
+        InterfaceRequest::SetStpPortStates(_) | InterfaceRequest::FlushFdb { .. } => {
+            role == Role::Stpd
+        }
+        InterfaceRequest::SetErrDisabled { source, .. } => match source {
+            ErrDisableSource::Stp => role == Role::Stpd,
+            ErrDisableSource::Udld => role == Role::Udldd,
+        },
     }
 }
 
@@ -154,6 +163,7 @@ async fn handle_connection(stream: Stream, role: Role, name: String, ctx: Arc<Co
     }
 }
 
+#[allow(clippy::too_many_lines, reason = "one arm per request")]
 async fn dispatch(ctx: &Context, req: InterfaceRequest) -> Option<InterfaceEvent> {
     trace!(request = ?req, "serving interface query");
     match req {
@@ -190,6 +200,92 @@ async fn dispatch(ctx: &Context, req: InterfaceRequest) -> Option<InterfaceEvent
                 Some(d) => InterfaceEvent::Mdb(mdb_view(ctx, &d).await),
                 None => InterfaceEvent::NotFound,
             })
+        }
+        InterfaceRequest::GetNeighbours {
+            family,
+            routing_table,
+            interface,
+        } => Some(
+            match neighbour_rows(ctx, family, routing_table, interface).await {
+                Ok((rows, truncated)) => {
+                    InterfaceEvent::Neighbours(nos_proto::NeighbourTable { rows, truncated })
+                }
+                Err(e) => {
+                    warn!(error = %e, "neighbour dump failed");
+                    InterfaceEvent::NotFound
+                }
+            },
+        ),
+        InterfaceRequest::ClearNeighbours {
+            family,
+            routing_table,
+            interface,
+            address,
+        } => {
+            let rows = neighbour_rows(ctx, family, routing_table, interface).await;
+            let mut count = 0u32;
+            for r in rows.map_or_default(|(r, _)| r) {
+                // Static and EVPN entries are never cleared.
+                if r.origin != nos_proto::NeighbourOrigin::Dynamic
+                    || address.is_some_and(|a| a != r.address)
+                {
+                    continue;
+                }
+                match ctx.driver.delete_neighbour(&r.interface, r.address).await {
+                    Ok(()) => count += 1,
+                    Err(e) => {
+                        warn!(interface = %r.interface, error = %e, "neighbour delete failed");
+                    }
+                }
+            }
+            info!(count, "cleared neighbours");
+            Some(InterfaceEvent::Cleared { count })
+        }
+        InterfaceRequest::GetFdb { domain, mac } => {
+            let d = ctx.interfaces.read().await.get_domain(&domain).cloned();
+            Some(match d {
+                Some(d) => {
+                    let bridge = d.bridge_name.clone();
+                    let entries = match &bridge {
+                        Some(b) => ctx.driver.bridge_fdb(b).await.unwrap_or_else(|e| {
+                            warn!(domain = %domain, error = %e, "fdb dump failed");
+                            Vec::new()
+                        }),
+                        None => Vec::new(),
+                    };
+                    InterfaceEvent::Fdb(crate::driver::bridge_fdb::table(
+                        &domain,
+                        bridge.as_deref(),
+                        &entries,
+                        mac.as_deref(),
+                    ))
+                }
+                None => InterfaceEvent::NotFound,
+            })
+        }
+        InterfaceRequest::ClearFdb {
+            domain,
+            mac,
+            interface,
+        } => {
+            let d = ctx.interfaces.read().await.get_domain(&domain).cloned();
+            let Some(bridge) = d.and_then(|d| d.bridge_name) else {
+                return Some(InterfaceEvent::NotFound);
+            };
+            let entries = ctx.driver.bridge_fdb(&bridge).await.unwrap_or_default();
+            let mut count = 0u32;
+            // Dynamic entries only: static, permanent and EVPN ones stay.
+            for e in
+                crate::driver::bridge_fdb::matching(&entries, mac.as_deref(), interface.as_deref())
+                    .filter(|e| e.dynamic())
+            {
+                match ctx.driver.delete_bridge_fdb(&bridge, e).await {
+                    Ok(()) => count += 1,
+                    Err(err) => warn!(port = %e.port, error = %err, "fdb delete failed"),
+                }
+            }
+            info!(domain = %domain, count, "cleared fdb entries");
+            Some(InterfaceEvent::Cleared { count })
         }
         InterfaceRequest::GetPortAggregates => {
             let aggregates = ctx.interfaces.read().await.all_port_aggregates();
@@ -256,12 +352,16 @@ async fn dispatch(ctx: &Context, req: InterfaceRequest) -> Option<InterfaceEvent
             }
             None
         }
-        InterfaceRequest::SetErrDisabled { port, disabled } => {
+        InterfaceRequest::SetErrDisabled {
+            port,
+            disabled,
+            source,
+        } => {
             let (iface, agg) = ctx
                 .interfaces
                 .write()
                 .await
-                .set_err_disabled(&port, disabled);
+                .set_err_disabled(&port, disabled, source);
             info!(port = %port, disabled, "err-disabled changed");
             if let Some(i) = iface
                 && let Err(e) = ctx.driver.apply(&i).await
@@ -400,6 +500,8 @@ fn sub_status(s: crate::state::SubinterfaceState, parent_mtu: u32) -> Subinterfa
         mtu: s.mtu.unwrap_or(parent_mtu),
         link_local_address: s.link_local_address,
         link: None,
+        shutdown: s.shutdown,
+        description: s.description,
     }
 }
 
@@ -466,13 +568,33 @@ fn to_status(iface: InterfaceState) -> InterfaceStatus {
         // never populated for this attach-point kind.
         link_local_address: None,
         err_disabled: iface.stp.err_disabled,
+        err_disable_sources: iface.stp.err_sources,
         speed_mbps: None,
         link: None,
+        shutdown: iface.shutdown,
+        description: iface.description,
     }
 }
 
 /// A domain with snooping off, or no bridge yet, answers without a groups
 /// list; a kernel read that fails does too (logged), never an error.
+/// The filtered neighbour dump rows (`select`) and whether it was cut.
+async fn neighbour_rows(
+    ctx: &Context,
+    family: nos_proto::NeighbourFamily,
+    routing_table: Option<String>,
+    interface: Option<String>,
+) -> Result<(Vec<nos_proto::NeighbourEntry>, bool), crate::driver::DriverError> {
+    let raw = ctx.driver.neighbours(family).await?;
+    let tables = ctx.interfaces.read().await.kernel_tables();
+    Ok(crate::driver::neighbours::select(
+        raw,
+        &tables,
+        routing_table.as_deref(),
+        interface.as_deref(),
+    ))
+}
+
 async fn mdb_view(ctx: &Context, d: &BroadcastDomainState) -> nos_proto::MdbView {
     let snooping = d.igmp_snooping || d.mld_snooping;
     let Some(bridge) = d.bridge_name.as_deref().filter(|_| snooping) else {
@@ -519,10 +641,13 @@ fn to_port_aggregate_status(agg: PortAggregateState) -> PortAggregateStatus {
         link_local_address: agg.link_local_address,
         bond_name: agg.bond_name,
         err_disabled: agg.stp.err_disabled,
+        err_disable_sources: agg.stp.err_sources,
         steering: Vec::new(),
         speed_mbps: None,
         link: None,
         derived_esi: agg.derived_esi,
+        shutdown: agg.shutdown,
+        description: agg.description,
     }
 }
 
@@ -534,6 +659,8 @@ mod mtu_tests {
     #[test]
     fn sub_status_mtu_is_override_else_parent() {
         let sub = |mtu| SubinterfaceState {
+            description: None,
+            shutdown: false,
             l3: nos_proto::L3Settings::default(),
             tag: 100,
             addresses: Vec::new(),
@@ -700,6 +827,7 @@ mod authz_tests {
                         | Role::Lacpd
                         | Role::Lldpd
                         | Role::Radvd
+                        | Role::Udldd
                         | Role::Ribd
                 ),
                 "{role:?} subscribe"
@@ -717,8 +845,34 @@ mod authz_tests {
         let err = InterfaceRequest::SetErrDisabled {
             port: String::new(),
             disabled: true,
+            source: ErrDisableSource::Stp,
+        };
+        let neigh = InterfaceRequest::GetNeighbours {
+            family: nos_proto::NeighbourFamily::V4,
+            routing_table: None,
+            interface: None,
+        };
+        let clear = InterfaceRequest::ClearNeighbours {
+            family: nos_proto::NeighbourFamily::V6,
+            routing_table: None,
+            interface: None,
+            address: None,
         };
         for role in Role::ALL {
+            let user = matches!(role, Role::User | Role::Restd);
+            assert_eq!(allowed(role, &neigh), user, "{role:?} neighbours");
+            assert_eq!(allowed(role, &clear), user, "{role:?} clear neighbours");
+            let fdb = InterfaceRequest::GetFdb {
+                domain: String::new(),
+                mac: None,
+            };
+            let fdb_clear = InterfaceRequest::ClearFdb {
+                domain: String::new(),
+                mac: None,
+                interface: None,
+            };
+            assert_eq!(allowed(role, &fdb), user, "{role:?} get fdb");
+            assert_eq!(allowed(role, &fdb_clear), user, "{role:?} clear fdb");
             assert_eq!(allowed(role, &err), role == Role::Stpd, "{role:?} err");
             assert_eq!(allowed(role, &set), role == Role::Stpd, "{role:?} set");
             assert_eq!(allowed(role, &flush), role == Role::Stpd, "{role:?} flush");

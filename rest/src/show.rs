@@ -21,6 +21,7 @@ use nos_proto::{
     ServiceRef, StpEvent, StpInstance, StpMst, StpPortCounters, StpRequest, StpSummary,
     VersionInfo, BGP_PAGE_MAX, ROUTES_PAGE_MAX,
 };
+use nos_proto::{NeighbourFamily, NeighbourTable, UdldEvent, UdldPortStatus, UdldRequest};
 use serde::{Deserialize, Serialize};
 
 use utoipa::ToSchema;
@@ -58,6 +59,60 @@ pub struct RoutesPage {
     /// Prefixes in ascending CIDR order, each with its candidates best to worst.
     items: Vec<PrefixRoutes>,
     pagination: Pagination,
+}
+
+/// Filters of the neighbour dumps and their `clear` twins.
+#[derive(Deserialize)]
+pub struct NeighbourQuery {
+    #[serde(rename = "routing-table")]
+    pub(crate) routing_table: Option<String>,
+    pub(crate) interface: Option<String>,
+    pub(crate) address: Option<IpAddr>,
+}
+
+async fn neighbours_of(
+    d: &Daemons,
+    family: NeighbourFamily,
+    q: NeighbourQuery,
+) -> ApiResult<NeighbourTable> {
+    match d
+        .service(
+            ServiceRef::Interfaces,
+            InterfaceRequest::GetNeighbours {
+                family,
+                routing_table: q.routing_table,
+                interface: q.interface,
+            },
+        )
+        .await?
+    {
+        InterfaceEvent::Neighbours(t) => Ok(t),
+        other => Err(unexpected("nos-interfaced", &other)),
+    }
+}
+
+#[utoipa::path(get, path = "/v1/arp", tag = "show", summary = "The kernel ARP table", params(("routing-table" = Option<String>, Query, description = "only interfaces in this routing table"), ("interface" = Option<String>, Query, description = "only this interface")), responses((status = 200, body = NeighbourTable), (status = 503, body = ErrorBody, description = "a daemon this query needs is not running")))]
+pub async fn arp(
+    State(d): State<Daemons>,
+    Query(q): Query<NeighbourQuery>,
+) -> ApiResult<Json<NeighbourTable>> {
+    Ok(Json(neighbours_of(&d, NeighbourFamily::V4, q).await?))
+}
+
+#[utoipa::path(get, path = "/v1/ipv6/neighbors", tag = "show", summary = "The kernel IPv6 neighbour (ND) table", params(("routing-table" = Option<String>, Query, description = "only interfaces in this routing table"), ("interface" = Option<String>, Query, description = "only this interface")), responses((status = 200, body = NeighbourTable), (status = 503, body = ErrorBody, description = "a daemon this query needs is not running")))]
+pub async fn ipv6_neighbors(
+    State(d): State<Daemons>,
+    Query(q): Query<NeighbourQuery>,
+) -> ApiResult<Json<NeighbourTable>> {
+    Ok(Json(neighbours_of(&d, NeighbourFamily::V6, q).await?))
+}
+
+#[utoipa::path(get, path = "/v1/udld", tag = "show", summary = "Every UDLD-enabled interface: mode, verdict, neighbours, err-disabled", responses((status = 200, body = Vec<UdldPortStatus>), (status = 503, body = ErrorBody, description = "nos-udldd is not running")))]
+pub async fn udld(State(d): State<Daemons>) -> ApiResult<Json<Vec<UdldPortStatus>>> {
+    match d.service(ServiceRef::Udld, UdldRequest::GetPorts).await? {
+        UdldEvent::Ports(p) => Ok(Json(p)),
+        other @ UdldEvent::Cleared(_) => Err(unexpected("nos-udldd", &other)),
+    }
 }
 
 #[derive(Deserialize)]
@@ -196,6 +251,31 @@ pub async fn fdb(
     State(d): State<Daemons>,
     Path(domain): Path<String>,
 ) -> ApiResult<Json<FdbTable>> {
+    let cfg = d.running_config().await?;
+    let Some(b) = cfg.broadcast_domains.iter().find(|b| b.name == domain) else {
+        return Err(ApiError::NotFound(format!(
+            "no broadcast domain '{domain}'"
+        )));
+    };
+    // A domain with a vni is `nos-fdbd`'s; a plain one is the bridge FDB.
+    if b.vni.is_none() {
+        return match d
+            .service(
+                ServiceRef::Interfaces,
+                InterfaceRequest::GetFdb {
+                    domain: domain.clone(),
+                    mac: None,
+                },
+            )
+            .await?
+        {
+            InterfaceEvent::Fdb(t) => Ok(Json(t)),
+            InterfaceEvent::NotFound => Err(ApiError::NotFound(format!(
+                "no broadcast domain '{domain}'"
+            ))),
+            other => Err(unexpected("nos-interfaced", &other)),
+        };
+    }
     match d
         .service(ServiceRef::FdbDomain(domain), FdbRequest::GetMacs)
         .await?

@@ -60,6 +60,8 @@ pub enum ServiceRef {
     Acl,
     /// The single `nos-radvd` instance, resolved directly like `Acl`.
     Radv,
+    /// The single `nos-udldd` instance, resolved directly like `Radv`.
+    Udld,
 }
 
 impl ServiceRef {
@@ -81,6 +83,7 @@ impl ServiceRef {
             ServiceRef::Stp => Role::Stpd,
             ServiceRef::Acl => Role::Acld,
             ServiceRef::Radv => Role::Radvd,
+            ServiceRef::Udld => Role::Udldd,
         }
     }
 
@@ -101,7 +104,8 @@ impl ServiceRef {
             | ServiceRef::Bfd
             | ServiceRef::Stp
             | ServiceRef::Acl
-            | ServiceRef::Radv => "",
+            | ServiceRef::Radv
+            | ServiceRef::Udld => "",
         }
     }
 }
@@ -152,13 +156,15 @@ pub enum Role {
     Radvd,
     /// `nos-sshd`.
     Sshd,
+    /// `nos-udldd`.
+    Udldd,
     /// A person, authenticated by login; the certificate's name is the username.
     User,
 }
 
 impl Role {
     /// Every role, in declaration order.
-    pub const ALL: [Role; 18] = [
+    pub const ALL: [Role; 19] = [
         Role::Watchdog,
         Role::Configd,
         Role::Logd,
@@ -176,6 +182,7 @@ impl Role {
         Role::Acld,
         Role::Radvd,
         Role::Sshd,
+        Role::Udldd,
         Role::User,
     ];
 
@@ -199,6 +206,7 @@ impl Role {
             Role::Acld => "acld",
             Role::Radvd => "radvd",
             Role::Sshd => "sshd",
+            Role::Udldd => "udldd",
             Role::User => "user",
         }
     }

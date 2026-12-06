@@ -18,6 +18,9 @@ use rtnetlink::packet_route::link::{
     BondMode, InfoBridgePort, InfoKind, InfoPortData, InfoPortKind, LinkAttribute, LinkFlags,
     LinkInfo, LinkMessage, LinkProtoInfoBridge,
 };
+use rtnetlink::packet_route::neighbour::{
+    NeighbourAddress, NeighbourAttribute, NeighbourFlags, NeighbourMessage, NeighbourState,
+};
 use rtnetlink::packet_route::{AddressFamily, RouteNetlinkMessage};
 use rtnetlink::{Handle, LinkBond, LinkBridge, LinkDummy, LinkUnspec, LinkVlan, MulticastGroup};
 use tracing::{debug, info, trace, warn};
@@ -28,7 +31,7 @@ use super::links::{self, Delta, LinkHub};
 use super::ownership::{plan_addresses, ADDR_PROTO, LINK_ALIAS};
 use super::MdbSnapshot;
 use super::{
-    bridge_registry, bridge_vlan, port_aggregate_registry, rib_client,
+    bridge_port, bridge_registry, bridge_vlan, port_aggregate_registry, rib_client,
     steering::{self, Op, SteeringState, Wanted, STEERING_PRIO},
     BridgePortRef, DriverError, InterfaceDriver, LinkWatch, Lookup, DEFAULT_MTU,
 };
@@ -165,10 +168,7 @@ fn is_stp_port(link: &LinkMessage) -> bool {
 /// The `<link>` or `<link>.<tag>` name `port` has in the kernel, given its
 /// parent link's name.
 fn port_link_name(parent: &str, tag: VlanTag) -> String {
-    match tag {
-        VlanTag::Untagged => parent.to_string(),
-        VlanTag::Dot1q(id) => format!("{parent}.{id}"),
-    }
+    tag.link_name(parent)
 }
 
 /// What this process has done to the kernel for spanning tree, by ifindex —
@@ -240,7 +240,7 @@ enum TaggedMaster {
     /// A domain name, resolved to its bridge the same way as an `Untagged`
     /// member on the physical link itself.
     /// plus the inner VLANs the port carries in it (Q-in-VNI, #1589).
-    Bridge(String, Vec<u16>),
+    Bridge(String, Vec<u16>, bool),
     /// A routing table name (VRF assignment) and this subinterface's own
     /// addresses. `routing_table: None` still creates/addresses the
     /// sub-link, just with no master enslavement — mirrors the physical
@@ -250,6 +250,8 @@ enum TaggedMaster {
         addresses: Vec<InterfaceAddress>,
         /// Per-subinterface MTU override; `None` follows the parent.
         mtu: Option<u32>,
+        /// `Subinterface.shutdown`: the sub-link is written down.
+        shutdown: bool,
     },
 }
 
@@ -274,6 +276,35 @@ fn is_nos_link(link: &LinkMessage) -> bool {
     link.attributes
         .iter()
         .any(|a| matches!(a, LinkAttribute::IfAlias(s) if s == LINK_ALIAS))
+}
+
+/// The `IFLA_IFALIAS` write that makes the kernel alias match `want`, if
+/// any. Only for links NOS does not mark with its own alias (physical,
+/// bond, bridge, loopback); a removed description leaves the alias as is.
+/// ponytail: no clear on removal, the alias may be an operator's.
+fn alias_change(link: &LinkMessage, want: Option<&str>) -> Option<String> {
+    let want = want?;
+    let cur = link.attributes.iter().find_map(|a| match a {
+        LinkAttribute::IfAlias(s) => Some(s.as_str()),
+        _ => None,
+    });
+    (cur != Some(want)).then(|| want.to_string())
+}
+
+/// Kernel `IFNAMSIZ` minus the NUL.
+const IFNAMSIZ_MAX: usize = 15;
+
+/// The tag a sub-link name suffix carries: `100` is 802.1Q, `ad100` 802.1ad.
+fn sub_link_tag(suffix: &str) -> Option<VlanTag> {
+    match suffix.strip_prefix("ad") {
+        Some(id) => id.parse().ok().map(VlanTag::Dot1ad),
+        None => suffix.parse().ok().map(VlanTag::Dot1q),
+    }
+}
+
+/// Whether a tagged sub-link is configured `shutdown` (L3 subinterfaces only).
+fn sub_link_down(master: &TaggedMaster) -> bool {
+    matches!(master, TaggedMaster::Vrf { shutdown: true, .. })
 }
 
 fn loopback_ifname(table_id: u32) -> String {
@@ -1097,16 +1128,16 @@ impl LinuxInterfaceDriver {
         &self,
         interface: &str,
         physical_index: u32,
-        desired: &[(u16, TaggedMaster)],
+        desired: &[(VlanTag, TaggedMaster)],
         parent_mtu: Option<u32>,
         stp: &StpPorts,
     ) -> Result<(), DriverError> {
         let prefix = format!("{interface}.");
-        let desired_tags: Vec<u16> = desired.iter().map(|(tag, _)| *tag).collect();
+        let desired_tags: Vec<VlanTag> = desired.iter().map(|(tag, _)| *tag).collect();
 
         if !desired.is_empty()
             && let Some(parent) = self.find_link(interface).await?
-            && parent_needs_up(parent.header.flags, stp.err_disabled)
+            && parent_needs_up(parent.header.flags, stp.err_disabled || stp.shutdown)
         {
             self.handle
                 .link()
@@ -1136,10 +1167,7 @@ impl LinuxInterfaceDriver {
             let Some(name) = link_name(&link) else {
                 continue;
             };
-            let Some(tag) = name
-                .strip_prefix(&prefix)
-                .and_then(|t| t.parse::<u16>().ok())
-            else {
+            let Some(tag) = name.strip_prefix(&prefix).and_then(sub_link_tag) else {
                 continue;
             };
             if !desired_tags.contains(&tag) {
@@ -1153,15 +1181,31 @@ impl LinuxInterfaceDriver {
         }
 
         for (tag, master) in desired {
-            let subname = format!("{prefix}{tag}");
+            let subname = tag.link_name(interface);
+            if subname.len() > IFNAMSIZ_MAX {
+                warn!(interface = %interface, sub_interface = %subname, "sub-link name is longer than 15 bytes, not created");
+                continue;
+            }
+            let (vid, ad) = match tag {
+                VlanTag::Dot1ad(id) => (*id, true),
+                VlanTag::Dot1q(id) => (*id, false),
+                VlanTag::Untagged => continue,
+            };
             let sub_link = if let Some(link) = self.find_link(&subname).await? {
                 link
             } else {
-                let mut msg = LinkVlan::new(&subname, physical_index, *tag).build();
+                let builder = LinkVlan::new(&subname, physical_index, vid);
+                let mut msg = if ad {
+                    builder
+                        .protocol(rtnetlink::packet_route::link::VlanProtocol::Ieee8021Ad)
+                        .build()
+                } else {
+                    builder.build()
+                };
                 msg.attributes
                     .push(LinkAttribute::IfAlias(LINK_ALIAS.to_string()));
                 self.handle.link().add(msg).execute().await?;
-                info!(interface = %interface, sub_interface = %subname, tag, "created vlan sub-interface");
+                info!(interface = %interface, sub_interface = %subname, tag = vid, ad, "created vlan sub-interface");
                 self.links.applied();
                 self.find_link(&subname)
                     .await?
@@ -1202,7 +1246,7 @@ impl LinuxInterfaceDriver {
             }
 
             match master {
-                TaggedMaster::Bridge(domain, inner) => {
+                TaggedMaster::Bridge(domain, inner, isolated) => {
                     let index = sub_link.header.index;
                     self.trap_before_enslave(&subname, index, Some(domain), stp)
                         .await?;
@@ -1225,6 +1269,14 @@ impl LinuxInterfaceDriver {
                             inner,
                         )
                         .await?;
+                        bridge_port::reconcile_flag(
+                            self,
+                            &subname,
+                            index,
+                            bridge_port::BridgePortFlag::Isolated,
+                            *isolated,
+                        )
+                        .await?;
                     }
                 }
                 TaggedMaster::Vrf {
@@ -1240,13 +1292,18 @@ impl LinuxInterfaceDriver {
                 }
             }
 
+            let sub_down = sub_link_down(master);
+            let sub_set = LinkUnspec::new_with_index(sub_link.header.index);
             match self
                 .handle
                 .link()
                 .set(
-                    LinkUnspec::new_with_index(sub_link.header.index)
-                        .up()
-                        .build(),
+                    if sub_down {
+                        sub_set.down()
+                    } else {
+                        sub_set.up()
+                    }
+                    .build(),
                 )
                 .execute()
                 .await
@@ -1260,7 +1317,7 @@ impl LinuxInterfaceDriver {
             }
             // Up means the kernel opened the port: close it again at once.
             let domain = match master {
-                TaggedMaster::Bridge(domain, _) => Some(domain.as_str()),
+                TaggedMaster::Bridge(domain, ..) => Some(domain.as_str()),
                 TaggedMaster::Vrf { .. } => None,
             };
             self.reconcile_stp_port(&subname, domain, stp).await?;
@@ -1293,6 +1350,7 @@ impl LinuxInterfaceDriver {
         link: &LinkMessage,
         switching_profile_members: &[(String, VlanTag)],
         member_inner_vlans: &[(String, VlanTag, Vec<u16>)],
+        isolated_members: &[(String, VlanTag)],
         port_aggregate: Option<&str>,
         port_aggregate_active: bool,
         subinterfaces: &[SubinterfaceState],
@@ -1358,6 +1416,14 @@ impl LinuxInterfaceDriver {
                 &inner_for(member_inner_vlans, domain, VlanTag::Untagged),
             )
             .await?;
+            bridge_port::reconcile_flag(
+                self,
+                name,
+                index,
+                bridge_port::BridgePortFlag::Isolated,
+                isolated_members.contains(&(domain.to_string(), VlanTag::Untagged)),
+            )
+            .await?;
         }
         // Fail-safe, as soon as the enslaved port exists: before the caller's
         // trailing `up` where the link is still down (the kernel keeps it
@@ -1368,14 +1434,15 @@ impl LinuxInterfaceDriver {
         // Union of L2 dot1q switching-profile members and L3 subinterfaces
         // (tag>0) — commit-time validation guarantees the two sets of tags
         // are disjoint, so each tag appears in at most one of the two.
-        let mut tagged: Vec<(u16, TaggedMaster)> = switching_profile_members
+        let mut tagged: Vec<(VlanTag, TaggedMaster)> = switching_profile_members
             .iter()
             .filter_map(|(domain, tag)| match tag {
-                VlanTag::Dot1q(id) => Some((
-                    *id,
+                VlanTag::Dot1q(_) | VlanTag::Dot1ad(_) => Some((
+                    *tag,
                     TaggedMaster::Bridge(
                         domain.clone(),
                         inner_for(member_inner_vlans, domain, *tag),
+                        isolated_members.contains(&(domain.clone(), *tag)),
                     ),
                 )),
                 VlanTag::Untagged => None,
@@ -1383,11 +1450,12 @@ impl LinuxInterfaceDriver {
             .collect();
         tagged.extend(subinterfaces.iter().filter(|s| s.tag > 0).map(|s| {
             (
-                s.tag,
+                VlanTag::Dot1q(s.tag),
                 TaggedMaster::Vrf {
                     routing_table: s.routing_table.clone(),
                     addresses: s.addresses.clone(),
                     mtu: s.mtu,
+                    shutdown: s.shutdown,
                 },
             )
         }));
@@ -1422,6 +1490,22 @@ fn untagged_domain(members: &[(String, VlanTag)]) -> Option<&str> {
         .iter()
         .find(|(_, tag)| *tag == VlanTag::Untagged)
         .map(|(domain, _)| domain.as_str())
+}
+
+#[async_trait]
+impl bridge_port::PortKernel for LinuxInterfaceDriver {
+    async fn link(&self, index: u32) -> Result<Option<LinkMessage>, DriverError> {
+        let mut links = self.handle.link().get().match_index(index).execute();
+        match links.try_next().await {
+            Ok(l) => Ok(l),
+            Err(rtnetlink::Error::NetlinkError(e)) if e.raw_code() == -ENODEV => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    async fn set_attr(&self, index: u32, attr: DefaultNla) -> Result<(), DriverError> {
+        self.set_port_attr(index, attr).await
+    }
 }
 
 #[async_trait]
@@ -1473,6 +1557,7 @@ impl InterfaceDriver for LinuxInterfaceDriver {
                 &link,
                 &desired.switching_profile_members,
                 &desired.member_inner_vlans,
+                &desired.isolated_members,
                 desired.port_aggregate.as_deref(),
                 desired.port_aggregate_active,
                 &desired.subinterfaces,
@@ -1483,7 +1568,7 @@ impl InterfaceDriver for LinuxInterfaceDriver {
         }
 
         let mut link_set = LinkUnspec::new_with_index(index);
-        link_set = if desired.stp.err_disabled {
+        link_set = if desired.stp.err_disabled || desired.shutdown {
             link_set.down()
         } else {
             link_set.up()
@@ -1495,6 +1580,10 @@ impl InterfaceDriver for LinuxInterfaceDriver {
         } else {
             false
         };
+        if let Some(alias) = alias_change(&link, desired.description.as_deref()) {
+            link_set = link_set.append_extra_attribute(LinkAttribute::IfAlias(alias));
+            info!(interface = %desired.name, "applied interface description");
+        }
         self.handle.link().set(link_set.build()).execute().await?;
         if mtu_changed {
             // The kernel has the new MTU: wake ospfd and friends (#1963).
@@ -1599,11 +1688,11 @@ impl InterfaceDriver for LinuxInterfaceDriver {
         self.reconcile_master_lookup(&ifname, &link, vrf_ifname, MasterKind::Vrf)
             .await?;
 
-        self.handle
-            .link()
-            .set(LinkUnspec::new_with_index(link.header.index).up().build())
-            .execute()
-            .await?;
+        let mut link_set = LinkUnspec::new_with_index(link.header.index).up();
+        if let Some(alias) = alias_change(&link, desired.description.as_deref()) {
+            link_set = link_set.append_extra_attribute(LinkAttribute::IfAlias(alias));
+        }
+        self.handle.link().set(link_set.build()).execute().await?;
         Ok(ifname)
     }
 
@@ -1668,6 +1757,7 @@ impl InterfaceDriver for LinuxInterfaceDriver {
             &link,
             &desired.switching_profile_members,
             &desired.member_inner_vlans,
+            &desired.isolated_members,
             None,
             true,
             &desired.subinterfaces,
@@ -1677,7 +1767,7 @@ impl InterfaceDriver for LinuxInterfaceDriver {
         .await?;
 
         let mut link_set = LinkUnspec::new_with_index(index);
-        link_set = if desired.stp.err_disabled {
+        link_set = if desired.stp.err_disabled || desired.shutdown {
             link_set.down()
         } else {
             link_set.up()
@@ -1689,6 +1779,10 @@ impl InterfaceDriver for LinuxInterfaceDriver {
         } else {
             false
         };
+        if let Some(alias) = alias_change(&link, desired.description.as_deref()) {
+            link_set = link_set.append_extra_attribute(LinkAttribute::IfAlias(alias));
+            info!(port_aggregate = %desired.name, "applied port aggregate description");
+        }
         self.handle.link().set(link_set.build()).execute().await?;
         if mtu_changed {
             self.links.applied();
@@ -1776,6 +1870,185 @@ impl InterfaceDriver for LinuxInterfaceDriver {
             LinkAttribute::Mtu(mtu) => Some(*mtu),
             _ => None,
         })
+    }
+
+    async fn neighbours(
+        &self,
+        family: nos_proto::NeighbourFamily,
+    ) -> Result<Vec<super::neighbours::RawNeighbour>, DriverError> {
+        use nos_proto::{NeighbourFamily, NeighbourState as S};
+        let mut names: HashMap<u32, String> = HashMap::new();
+        let mut links = self.handle.link().get().execute();
+        while let Some(l) = links.try_next().await? {
+            if let Some(n) = l.attributes.iter().find_map(|a| match a {
+                LinkAttribute::IfName(n) => Some(n.clone()),
+                _ => None,
+            }) {
+                names.insert(l.header.index, n);
+            }
+        }
+        let af = match family {
+            NeighbourFamily::V4 => AddressFamily::Inet,
+            NeighbourFamily::V6 => AddressFamily::Inet6,
+        };
+        let mut dump = self
+            .handle
+            .neighbours()
+            .get()
+            .set_address_family(af)
+            .execute();
+        let mut out = Vec::new();
+        while let Some(m) = dump.try_next().await? {
+            let mut address = None;
+            let mut mac = None;
+            for a in &m.attributes {
+                match a {
+                    NeighbourAttribute::Destination(NeighbourAddress::Inet(a)) => {
+                        address = Some(IpAddr::V4(*a));
+                    }
+                    NeighbourAttribute::Destination(NeighbourAddress::Inet6(a)) => {
+                        address = Some(IpAddr::V6(*a));
+                    }
+                    NeighbourAttribute::LinkLayerAddress(b) => {
+                        mac = super::neighbours::mac_text(b);
+                    }
+                    _ => {}
+                }
+            }
+            let (Some(address), Some(interface)) = (address, names.get(&m.header.ifindex)) else {
+                continue;
+            };
+            let state = match m.header.state {
+                NeighbourState::Reachable => S::Reachable,
+                NeighbourState::Stale => S::Stale,
+                NeighbourState::Delay => S::Delay,
+                NeighbourState::Probe => S::Probe,
+                NeighbourState::Failed => S::Failed,
+                NeighbourState::Permanent => S::Permanent,
+                NeighbourState::Noarp => S::Noarp,
+                _ => S::Incomplete,
+            };
+            out.push(super::neighbours::RawNeighbour {
+                address,
+                mac,
+                interface: interface.clone(),
+                state,
+                origin: super::neighbours::origin(
+                    m.header.state == NeighbourState::Permanent,
+                    m.header.flags.contains(NeighbourFlags::ExtLearned),
+                ),
+            });
+        }
+        Ok(out)
+    }
+
+    async fn bridge_fdb(
+        &self,
+        bridge: &str,
+    ) -> Result<Vec<super::bridge_fdb::RawFdbEntry>, DriverError> {
+        let bridge_index = self
+            .find_link(bridge)
+            .await?
+            .map(|l| l.header.index)
+            .ok_or_else(|| DriverError::Other(format!("bridge {bridge} does not exist")))?;
+        let mut names: HashMap<u32, String> = HashMap::new();
+        let mut links = self.handle.link().get().execute();
+        while let Some(l) = links.try_next().await? {
+            if let Some(n) = l.attributes.iter().find_map(|a| match a {
+                LinkAttribute::IfName(n) => Some(n.clone()),
+                _ => None,
+            }) {
+                names.insert(l.header.index, n);
+            }
+        }
+        let mut dump = self
+            .handle
+            .neighbours()
+            .get()
+            .set_address_family(AddressFamily::Bridge)
+            .execute();
+        let mut out = Vec::new();
+        while let Some(m) = dump.try_next().await? {
+            let (mut mac, mut vlan, mut master, mut used) = (None, 0, None, None);
+            for a in &m.attributes {
+                match a {
+                    NeighbourAttribute::LinkLayerAddress(b) => {
+                        mac = super::neighbours::mac_text(b);
+                    }
+                    NeighbourAttribute::Vlan(v) => vlan = *v,
+                    NeighbourAttribute::Controller(i) => master = Some(*i),
+                    // `used` is in USER_HZ ticks (100 per second).
+                    NeighbourAttribute::CacheInfo(c) => used = Some(c.used / 100),
+                    _ => {}
+                }
+            }
+            let ours = master == Some(bridge_index) || m.header.ifindex == bridge_index;
+            let (Some(mac), Some(port), true) = (mac, names.get(&m.header.ifindex), ours) else {
+                continue;
+            };
+            out.push(super::bridge_fdb::RawFdbEntry {
+                mac,
+                port: port.clone(),
+                vlan,
+                permanent: m.header.state == NeighbourState::Permanent,
+                extern_learn: m.header.flags.contains(NeighbourFlags::ExtLearned),
+                noarp: m.header.state == NeighbourState::Noarp,
+                age_secs: used,
+            });
+        }
+        Ok(out)
+    }
+
+    async fn delete_bridge_fdb(
+        &self,
+        _bridge: &str,
+        entry: &super::bridge_fdb::RawFdbEntry,
+    ) -> Result<(), DriverError> {
+        let Some(port) = self.find_link(&entry.port).await? else {
+            return Ok(());
+        };
+        let bytes: Vec<u8> = entry
+            .mac
+            .split(':')
+            .filter_map(|h| u8::from_str_radix(h, 16).ok())
+            .collect();
+        let mut m = NeighbourMessage::default();
+        m.header.family = AddressFamily::Bridge;
+        m.header.ifindex = port.header.index;
+        m.header.flags = NeighbourFlags::Controller;
+        m.attributes
+            .push(NeighbourAttribute::LinkLayerAddress(bytes));
+        if entry.vlan != 0 {
+            m.attributes.push(NeighbourAttribute::Vlan(entry.vlan));
+        }
+        match self.handle.neighbours().del(m).execute().await {
+            Ok(()) => Ok(()),
+            Err(rtnetlink::Error::NetlinkError(e)) if e.raw_code() == -2 => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    async fn delete_neighbour(&self, interface: &str, address: IpAddr) -> Result<(), DriverError> {
+        let Some(link) = self.find_link(interface).await? else {
+            return Ok(());
+        };
+        let mut m = NeighbourMessage::default();
+        m.header.ifindex = link.header.index;
+        m.header.family = match address {
+            IpAddr::V4(_) => AddressFamily::Inet,
+            IpAddr::V6(_) => AddressFamily::Inet6,
+        };
+        m.attributes
+            .push(NeighbourAttribute::Destination(match address {
+                IpAddr::V4(a) => NeighbourAddress::Inet(a),
+                IpAddr::V6(a) => NeighbourAddress::Inet6(a),
+            }));
+        match self.handle.neighbours().del(m).execute().await {
+            Ok(()) => Ok(()),
+            // Gone meanwhile (ENOENT): the goal is reached.
+            Err(rtnetlink::Error::NetlinkError(e)) if e.raw_code() == -2 => Ok(()),
+            Err(e) => Err(e.into()),
+        }
     }
 
     async fn mdb(&self, bridge: &str) -> Result<MdbSnapshot, DriverError> {
@@ -2018,6 +2291,45 @@ mod tests {
     }
 
     #[test]
+    fn alias_is_written_only_when_it_differs() {
+        let mut link = LinkMessage::default();
+        assert_eq!(alias_change(&link, None), None);
+        assert_eq!(alias_change(&link, Some("up")).as_deref(), Some("up"));
+        link.attributes.push(LinkAttribute::IfAlias("up".into()));
+        assert_eq!(alias_change(&link, Some("up")), None);
+        assert_eq!(alias_change(&link, Some("down")).as_deref(), Some("down"));
+        // A removed description leaves the alias alone.
+        assert_eq!(alias_change(&link, None), None);
+    }
+
+    #[test]
+    fn sub_link_names_round_trip_and_fit() {
+        assert_eq!(sub_link_tag("100"), Some(VlanTag::Dot1q(100)));
+        assert_eq!(sub_link_tag("ad100"), Some(VlanTag::Dot1ad(100)));
+        assert_eq!(sub_link_tag("adx"), None);
+        assert_eq!(sub_link_tag("x"), None);
+        assert!(VlanTag::Dot1ad(4094).link_name("eth1").len() <= IFNAMSIZ_MAX);
+        assert!(VlanTag::Dot1ad(4094).link_name("long-port").len() > IFNAMSIZ_MAX);
+    }
+
+    #[test]
+    fn sub_link_shutdown_only_for_l3_subinterfaces() {
+        let vrf = |shutdown| TaggedMaster::Vrf {
+            routing_table: None,
+            addresses: Vec::new(),
+            mtu: None,
+            shutdown,
+        };
+        assert!(sub_link_down(&vrf(true)));
+        assert!(!sub_link_down(&vrf(false)));
+        assert!(!sub_link_down(&TaggedMaster::Bridge(
+            "d".into(),
+            Vec::new(),
+            false
+        )));
+    }
+
+    #[test]
     fn parent_is_raised_only_when_down_and_not_err_disabled() {
         assert!(parent_needs_up(LinkFlags::empty(), false));
         assert!(!parent_needs_up(LinkFlags::empty(), true));
@@ -2254,8 +2566,9 @@ mod tests {
         )
         .unwrap();
         let desired = [(
-            10u16,
+            VlanTag::Dot1q(10),
             TaggedMaster::Vrf {
+                shutdown: false,
                 routing_table: None,
                 addresses: vec![],
                 mtu: None,

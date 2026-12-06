@@ -6,11 +6,13 @@ use tokio_util::codec::{FramedRead, FramedWrite};
 
 fn sample() -> FdbTable {
     FdbTable {
+        truncated: false,
         domain: "bd1".to_string(),
         vni: 10100,
         bridge: Some("br1".to_string()),
         vxlan: Some("vx10100".to_string()),
         macs: vec![MacEntry {
+            kind: None,
             mac: "02:00:00:00:00:01".to_string(),
             source: MacSource::Remote,
             vtep: Some("192.0.2.9".parse().unwrap()),

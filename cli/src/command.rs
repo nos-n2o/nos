@@ -42,6 +42,30 @@ pub enum Command {
         domain: Option<String>,
         mac: Option<String>,
     },
+    /// `show arp` / `show ipv6 neighbors` with optional filters (#1737).
+    ShowNeighbours {
+        family: nos_proto::NeighbourFamily,
+        routing_table: Option<String>,
+        interface: Option<String>,
+    },
+    /// `clear arp` / `clear ipv6 neighbors` (#1737).
+    ClearNeighbours {
+        family: nos_proto::NeighbourFamily,
+        interface: Option<String>,
+        address: Option<std::net::IpAddr>,
+    },
+    /// `show udld` (#1859).
+    ShowUdld,
+    /// `clear udld <if>` / `clear lldp unidirectional <if>` (#1859).
+    ClearUdld {
+        interface: String,
+    },
+    /// `clear fdb <domain> [mac <mac>] [interface <if>]` (#1738).
+    ClearFdb {
+        domain: String,
+        mac: Option<String>,
+        interface: Option<String>,
+    },
     /// `show multicast-snooping [<domain>]` — the groups a bridge learned (#1577).
     ShowMulticastSnooping {
         domain: Option<String>,
@@ -479,6 +503,53 @@ mod tests {
             Command::parse("clear acl EDGE counters"),
             Command::ClearAclCounters {
                 name: Some("EDGE".into())
+            }
+        );
+    }
+
+    #[test]
+    fn udld_commands_parse() {
+        assert_eq!(Command::parse("show udld"), Command::ShowUdld);
+        let clear = Command::ClearUdld {
+            interface: "eth1".into(),
+        };
+        assert_eq!(Command::parse("clear udld eth1"), clear);
+        assert_eq!(Command::parse("clear lldp unidirectional eth1"), clear);
+    }
+
+    #[test]
+    fn neighbour_commands_parse() {
+        use nos_proto::NeighbourFamily::{V4, V6};
+        let show = |family, routing_table: Option<&str>, interface: Option<&str>| {
+            Command::ShowNeighbours {
+                family,
+                routing_table: routing_table.map(Into::into),
+                interface: interface.map(Into::into),
+            }
+        };
+        assert_eq!(Command::parse("show arp"), show(V4, None, None));
+        assert_eq!(
+            Command::parse("show arp interface eth0"),
+            show(V4, None, Some("eth0"))
+        );
+        assert_eq!(
+            Command::parse("show ipv6 neighbors routing-table rt1"),
+            show(V6, Some("rt1"), None)
+        );
+        assert_eq!(
+            Command::parse("clear arp address 10.0.0.2"),
+            Command::ClearNeighbours {
+                family: V4,
+                interface: None,
+                address: Some("10.0.0.2".parse().unwrap())
+            }
+        );
+        assert_eq!(
+            Command::parse("clear ipv6 neighbors interface eth1"),
+            Command::ClearNeighbours {
+                family: V6,
+                interface: Some("eth1".into()),
+                address: None
             }
         );
     }

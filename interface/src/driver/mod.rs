@@ -8,13 +8,16 @@
 //! so a future non-Linux/hardware backend can be added without touching
 //! `state.rs`/`reconcile.rs`.
 
+pub mod bridge_fdb;
 pub mod bridge_mcast;
+pub mod bridge_port;
 pub mod bridge_registry;
 pub mod bridge_vlan;
 pub mod links;
 pub mod linux;
 pub mod mdb;
 pub mod mpls_input;
+pub mod neighbours;
 pub mod noop;
 pub mod ownership;
 pub mod port_aggregate_registry;
@@ -234,6 +237,40 @@ pub trait InterfaceDriver: Send + Sync {
     /// query. The default (noop, fakes) is empty.
     async fn mdb(&self, _bridge: &str) -> Result<MdbSnapshot, DriverError> {
         Ok(MdbSnapshot::default())
+    }
+
+    /// The kernel neighbour table of `family` (#1737), a pure read per
+    /// query. The default (noop, fakes) is empty.
+    async fn neighbours(
+        &self,
+        _family: nos_proto::NeighbourFamily,
+    ) -> Result<Vec<neighbours::RawNeighbour>, DriverError> {
+        Ok(Vec::new())
+    }
+
+    /// The FDB of bridge `bridge` (#1738), a pure read per query. The
+    /// default (noop, fakes) is empty.
+    async fn bridge_fdb(&self, _bridge: &str) -> Result<Vec<bridge_fdb::RawFdbEntry>, DriverError> {
+        Ok(Vec::new())
+    }
+
+    /// Deletes one FDB entry of `bridge`. The default does nothing.
+    async fn delete_bridge_fdb(
+        &self,
+        _bridge: &str,
+        _entry: &bridge_fdb::RawFdbEntry,
+    ) -> Result<(), DriverError> {
+        Ok(())
+    }
+
+    /// Deletes the neighbour entry `address` on `interface`. The default
+    /// (noop, fakes) does nothing.
+    async fn delete_neighbour(
+        &self,
+        _interface: &str,
+        _address: std::net::IpAddr,
+    ) -> Result<(), DriverError> {
+        Ok(())
     }
 
     /// Snapshot of the kernel's link table plus a receiver for later changes,

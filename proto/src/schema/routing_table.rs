@@ -452,6 +452,12 @@ pub struct RoutingTable {
     #[garde(custom(|d: &RoutingTableDistance, _ctx: &Config| valid_table_distance(d)))]
     #[cli(topic = RoutingTableDistance)]
     pub distance: RoutingTableDistance,
+
+    /// Free-text description, 1 to 255 printable ASCII characters (#1734).
+    #[serde(default)]
+    #[garde(inner(custom(|d: &String, _ctx: &Config| crate::validators::description(d))))]
+    #[cli(topic = RoutingTableDescription, words = "description")]
+    pub description: Option<String>,
 }
 
 /// If set, `bgp_instance` must name an existing `BgpInstance` (cf.
@@ -851,6 +857,7 @@ mod tests {
 
     fn table(name: &str, bgp_instance: Option<&str>, sri: Option<&str>) -> RoutingTable {
         RoutingTable {
+            description: None,
             distance: crate::schema::RoutingTableDistance::default(),
             rest_api: None,
             ssh_server: None,

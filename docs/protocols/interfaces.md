@@ -140,6 +140,19 @@ An interface with no `mtu` is held at 1500, not left at whatever the link had:
 - A link whose platform default is not 1500 (1450 on some VXLAN or overlay underlays, 9001 on some cloud NICs) drops to 1500 as soon as it is added to the configuration. Set `mtu` explicitly on such links.
 - A port aggregate member is the exception: the bond sets its members' MTU, so set `mtu` on the port aggregate instead.
 
+### Shut an interface down and describe it
+
+- `set interface <if> shutdown` writes the link down. It stays down across the 10 s re-apply tick and a restart of `nos-interfaced`; routing daemons follow the link event (a connected prefix is withdrawn). `delete interface <if> shutdown` brings it up.
+- `shutdown` exists on an interface, a subinterface and a port aggregate (not on a broadcast domain: its bridge carries every member). On subinterface tag 0 it downs the physical link.
+- A link is down while `shutdown` or any err-disable source (`stp`, `udld`) holds it; none releases another. `show interface` shows `shutdown`, the description and `err_disable_sources`, apart from the observed `link` state.
+- `set interface <if> description <text>` (1 to 255 printable ASCII characters; also on a subinterface, aggregate, broadcast domain and routing table). On a physical interface, bond, bridge and loopback it is also the kernel alias (`ip -d link`); on a VLAN sub-link it stays in the config, because the alias there marks NOS's ownership. Removing the description leaves the kernel alias as it was.
+
+### Show the ARP and neighbour tables
+
+- `show arp` and `show ipv6 neighbors`, each with `interface <if>` or `routing-table <t>`: address, MAC, interface, routing table, state (`reachable`, `stale`, `delay`, `probe`, `failed`, `incomplete`, `permanent`, `noarp`) and origin (`dynamic`, `static`, `evpn`). REST: `GET /v1/arp` and `GET /v1/ipv6/neighbors` with `?routing-table=&interface=`.
+- At most 20000 rows are returned (`truncated` says so); filter to see the rest.
+- `clear arp [interface <if>] [address <a>]` and `clear ipv6 neighbors ...` delete dynamic entries only (REST: `POST /v1/arp/clear`, `POST /v1/ipv6/neighbors/clear`). Static and EVPN-learned entries stay.
+
 ### Accept MPLS packets on a link
 
 The kernel drops MPLS-labelled packets that arrive on a link unless that link accepts them. Set `mpls input` on every physical interface a labelled packet arrives on: the links between routers that run [segment routing](ospf.md#run-segment-routing-rfc-8665) or an L3VPN underlay.
@@ -162,7 +175,7 @@ REST: `PUT $B/v1/transactions/mpls/interface/eth0/mpls-input` with body `true`, 
 
 ## How interfaces behave
 
-**NOS owns what you configure, and only that.** Interfaces that are not in the configuration are left alone. On an interface that is, the configured addresses are the complete list: NOS adds the missing ones and removes any other address it finds, except IPv6 link-local addresses, which it never touches. A configured interface is always brought up. There is no `shutdown` for an interface.
+**NOS owns what you configure, and only that.** Interfaces that are not in the configuration are left alone. On an interface that is, the configured addresses are the complete list: NOS adds the missing ones and removes any other address it finds, except IPv6 link-local addresses, which it never touches. A configured interface is brought up, unless it has `shutdown` or a protocol (BPDU guard, UDLD) holds it down.
 
 **Names.** An interface name is 1 to 64 characters and cannot contain `.`, which is reserved for the `<interface>.<tag>` form. A name starting with `loopback-` is a loopback, and the rest of the name must be an existing routing table.
 

@@ -2447,6 +2447,30 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Set the spanning-tree port cost.",
             "1 to 200000000, for the ports using this membership. Unset: automatic.",
         ),
+        Topic::SubinterfaceShutdown | Topic::InterfaceShutdown | Topic::PortAggregateShutdown => (
+            "Administratively shut the link down.",
+            "The link is written down and stays down across restarts. An err-disabled port stays down too; removing `shutdown` brings the link up again.",
+        ),
+        Topic::SubinterfaceDescription
+        | Topic::InterfaceDescription
+        | Topic::PortAggregateDescription
+        | Topic::BroadcastDomainDescription
+        | Topic::RoutingTableDescription => (
+            "Set a description.",
+            "1 to 255 printable ASCII characters. On a physical interface, bond or bridge it is also the kernel interface alias.",
+        ),
+        Topic::InterfaceUdld => (
+            "Run UDLD (unidirectional link detection) on the interface.",
+            "`off` (default), `log` (log a unidirectional link) or `shutdown` (also take the link down, err-disabled, until `clear udld` or the recovery timer). UDLD is the Cisco protocol of RFC 5171; no interoperability with other vendors is claimed. Both ends need it on. Physical interfaces only.",
+        ),
+        Topic::InterfaceUdldRecovery => (
+            "Release a UDLD err-disabled link after a delay.",
+            "Seconds, 30 to 86400. Unset: only `clear udld <interface>` releases it. If the cause is still there the link is err-disabled again.",
+        ),
+        Topic::SwitchingProfileMemberIsolated => (
+            "Make the member an isolated port.",
+            "Isolated members of one bridge cannot exchange frames with each other, only with non-isolated ports (uplink, VXLAN port, SVI). Use a second profile with the same domain and `isolated` off for the uplink.",
+        ),
         Topic::SwitchingProfileMemberInnerVlan => (
             "Carry an inner (customer) VLAN of the domain inside its VNI.",
             "1 to 4094 (QinVNI, RFC 7432 section 6.3 VLAN-aware bundle). The domain needs a `vni` and no `address`, and every member of it must list inner VLANs. A VLAN maps to one Ethernet Tag across all profiles. Inert until `nos-interfaced` consumes it.",

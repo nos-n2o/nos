@@ -226,6 +226,29 @@ pub enum InterfaceOp {
         /// The complete settings to store.
         l3: L3Settings,
     },
+    /// Sets `shutdown` (admin down) of the interface (#1734).
+    SetShutdown {
+        /// Name of the interface this op targets.
+        name: String,
+        /// `true` writes the link down.
+        enabled: bool,
+    },
+    /// Sets or clears the description of the interface (#1734).
+    SetDescription {
+        /// Name of the interface this op targets.
+        name: String,
+        /// The text, or `None` to clear it.
+        description: Option<String>,
+    },
+    /// Sets UDLD mode and recovery delay of the interface (#1859).
+    SetUdld {
+        /// Name of the interface this op targets.
+        name: String,
+        /// The mode.
+        mode: crate::schema::UdldMode,
+        /// Recovery delay in seconds.
+        recovery: Option<u32>,
+    },
 }
 
 impl InterfaceOp {
@@ -301,6 +324,26 @@ impl InterfaceOp {
             }
             InterfaceOp::SetMplsInput { name, enabled } => {
                 find_interface_mut(config, name)?.mpls_input = *enabled;
+                Ok(())
+            }
+            InterfaceOp::SetShutdown { name, enabled } => {
+                find_interface_mut(config, name)?.shutdown = *enabled;
+                Ok(())
+            }
+            InterfaceOp::SetDescription { name, description } => {
+                find_interface_mut(config, name)?
+                    .description
+                    .clone_from(description);
+                Ok(())
+            }
+            InterfaceOp::SetUdld {
+                name,
+                mode,
+                recovery,
+            } => {
+                let i = find_interface_mut(config, name)?;
+                i.udld = *mode;
+                i.udld_recovery = *recovery;
                 Ok(())
             }
             InterfaceOp::SetLldpReceive { name, enabled } => {
@@ -435,6 +478,10 @@ mod tests {
 
     fn interface(name: &str) -> Interface {
         Interface {
+            udld: crate::schema::UdldMode::default(),
+            udld_recovery: None,
+            description: None,
+            shutdown: false,
             l3: crate::schema::L3Settings::default(),
             ra_profile: None,
             lldp_med_profile: None,
@@ -492,6 +539,10 @@ mod tests {
     fn ensure_is_noop_when_present() {
         let mut cfg = Config {
             interfaces: vec![Interface {
+                udld: crate::schema::UdldMode::default(),
+                udld_recovery: None,
+                description: None,
+                shutdown: false,
                 l3: crate::schema::L3Settings::default(),
                 ra_profile: None,
                 lldp_med_profile: None,

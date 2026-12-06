@@ -8259,9 +8259,12 @@ pub async fn connected_oper(w: &mut World) -> anyhow::Result<()> {
                 expect_kernel_proto(w, OPER_PREFIX).await?;
             }
         }
+        oper_shutdown(w, &withdrawn, &restored).await?;
+        oper_arp(w).await?;
         Ok(())
     }
     .await;
+    let _ = a.provision(&["--no-shutdown-interface", "eth1"]).await;
     let _ = b.provision(&["--remove-static-route", OPER_PREFIX]).await;
     let _ = a.provision(&super::bgp::redistribute()).await;
     let _ = a.provision(&["--delete-interface", "eth1"]).await;
@@ -8426,6 +8429,7 @@ pub async fn l2_mcast_snooping(w: &mut World) -> anyhow::Result<()> {
             bail!("`bridge mdb show` does not list {group} on eth1 while the REST view does");
         }
     }
+    mcast_fdb(w).await?;
     for (fam, group) in GROUPS {
         send(fam, "leave", group).await?;
         view(20, false, group).await?;
@@ -8471,5 +8475,399 @@ pub async fn l2_mcast_snooping(w: &mut World) -> anyhow::Result<()> {
     a.provision(&["--link-interface", "eth1", "--delete-switching-profile"])
         .await?;
     w.unlink_veths().await;
+    Ok(())
+}
+
+/// `connected-oper`, configured `shutdown` (#1734): the link goes down and stays
+/// down across a re-apply tick and a `nos-interfaced` restart, the description
+/// is the kernel alias, and removing `shutdown` brings the route back.
+async fn oper_shutdown(w: &World, withdrawn: &str, restored: &str) -> anyhow::Result<()> {
+    const TEXT: &str = "uplink to router-b";
+    let a = w.a()?;
+    let (w_base, r_base) = (a.count(withdrawn), a.count(restored));
+    a.provision(&[
+        "--shutdown-interface",
+        "eth1",
+        "--interface-description",
+        &format!("eth1={TEXT}"),
+    ])
+    .await?;
+    a.wait_new(withdrawn, w_base, 30).await?;
+    let st = a
+        .wait_state("/v1/interfaces/eth1", 20, |v| {
+            v["shutdown"] == true && v["link"]["admin_up"] == false
+        })
+        .await?;
+    if st["description"] != TEXT {
+        bail!("router-a: eth1 description is not {TEXT:?}: {st}");
+    }
+    let out = w
+        .dock
+        .in_netns(
+            NETNS_HELPER_IMAGE,
+            "router-a",
+            &["ip", "-d", "link", "show", "eth1"],
+        )
+        .await?;
+    let flags = out
+        .split('<')
+        .nth(1)
+        .and_then(|s| s.split('>').next())
+        .unwrap_or_default();
+    if flags.split(',').any(|f| f == "UP") {
+        bail!("router-a: eth1 is not admin down: {out}");
+    }
+    if !out.contains(TEXT) {
+        bail!("router-a: eth1 alias is not {TEXT:?}: {out}");
+    }
+    // A re-apply tick (10 s) must not fight the config.
+    // timer: REAPPLY_INTERVAL 10s
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    a.wait_state("/v1/interfaces/eth1", 5, |v| v["link"]["admin_up"] == false)
+        .await?;
+    // A restart re-derives the shutdown from the config.
+    w.dock
+        .signal_process("router-a", "nos-interfaced", "-KILL")
+        .await?;
+    a.wait_state("/v1/interfaces/eth1", 60, |v| {
+        v["shutdown"] == true && v["link"]["admin_up"] == false
+    })
+    .await?;
+    a.provision(&["--no-shutdown-interface", "eth1"]).await?;
+    a.wait_new(restored, r_base, 40).await?;
+    a.wait_state("/v1/interfaces/eth1", 20, |v| {
+        v["shutdown"] == false && v["link"]["admin_up"] == true
+    })
+    .await?;
+    Ok(())
+}
+
+/// `connected-oper`, `GET /v1/arp` and `POST /v1/arp/clear` (#1737) on the
+/// management interface, where router-b is a live neighbour.
+async fn oper_arp(w: &World) -> anyhow::Result<()> {
+    let a = w.a()?;
+    let body = a
+        .rest_expect(Method::GET, "/v1/arp?interface=eth0", None, 200)
+        .await?;
+    let v: serde_json::Value = serde_json::from_str(&body)?;
+    let rows = v["rows"].as_array().cloned().unwrap_or_default();
+    let Some(peer) = rows
+        .iter()
+        .find(|r| r["address"] == IP_B.s() && r["mac"].is_string())
+    else {
+        bail!(
+            "router-a: /v1/arp lists no resolved row for router-b ({}): {body}",
+            IP_B.s()
+        );
+    };
+    if !matches!(
+        peer["state"].as_str(),
+        Some("reachable" | "stale" | "delay" | "probe")
+    ) {
+        bail!("router-a: router-b's ARP row is not live: {peer}");
+    }
+    let none = a
+        .rest_expect(
+            Method::GET,
+            "/v1/arp?interface=eth0&routing-table=no-such",
+            None,
+            200,
+        )
+        .await?;
+    if !serde_json::from_str::<serde_json::Value>(&none)?["rows"]
+        .as_array()
+        .is_some_and(Vec::is_empty)
+    {
+        bail!("router-a: a wrong routing-table filter still lists rows: {none}");
+    }
+    let cleared = a
+        .rest_expect(
+            Method::POST,
+            &format!("/v1/arp/clear?interface=eth0&address={}", IP_B.s()),
+            None,
+            200,
+        )
+        .await?;
+    if serde_json::from_str::<serde_json::Value>(&cleared)?["count"] != 1 {
+        bail!("router-a: clearing router-b's ARP entry did not report 1: {cleared}");
+    }
+    // The v6 table answers too (shape only: no IPv6 traffic is guaranteed).
+    a.rest_expect(Method::GET, "/v1/ipv6/neighbors?interface=eth0", None, 200)
+        .await?;
+    Ok(())
+}
+
+/// `l2-mcast-snooping`, plain-domain MAC table (#1738): router-b's frames teach
+/// router-a's `mc-d` bridge a dynamic MAC on `eth1`; `GET /v1/fdb/mc-d` lists
+/// it and agrees with `bridge fdb show`; `POST /v1/fdb/mc-d/clear?mac=` removes it.
+async fn mcast_fdb(w: &World) -> anyhow::Result<()> {
+    let a = w.a()?;
+    let oracle = |mac: String| async move {
+        let out = w
+            .dock
+            .in_netns(NETNS_HELPER_IMAGE, "router-a", &["bridge", "fdb", "show"])
+            .await?;
+        anyhow::Ok(
+            out.lines()
+                .any(|l| l.starts_with(&mac) && l.contains("dev eth1")),
+        )
+    };
+    let v = a
+        .wait_state("/v1/fdb/mc-d", 15, |v| {
+            v["macs"].as_array().is_some_and(|m| {
+                m.iter()
+                    .any(|e| e["interface"] == "eth1" && e["kind"] == "dynamic")
+            })
+        })
+        .await?;
+    if v["vni"] != 0 {
+        bail!("router-a: a plain domain's table has a vni: {v}");
+    }
+    let mac = v["macs"]
+        .as_array()
+        .and_then(|m| {
+            m.iter()
+                .find(|e| e["interface"] == "eth1" && e["kind"] == "dynamic")
+        })
+        .and_then(|e| e["mac"].as_str())
+        .map(str::to_string)
+        .context("no mac")?;
+    if !oracle(mac.clone()).await? {
+        bail!("`bridge fdb show` does not list {mac} on eth1 while the REST view does");
+    }
+    let cleared = a
+        .rest_expect(
+            Method::POST,
+            &format!("/v1/fdb/mc-d/clear?mac={mac}"),
+            None,
+            200,
+        )
+        .await?;
+    if serde_json::from_str::<serde_json::Value>(&cleared)?["count"] != 1 {
+        bail!("router-a: clear fdb mc-d did not report 1: {cleared}");
+    }
+    if oracle(mac.clone()).await? {
+        bail!("`bridge fdb show` still lists {mac} after the clear");
+    }
+    a.rest_expect(Method::GET, "/v1/fdb/no-such-domain", None, 404)
+        .await?;
+    Ok(())
+}
+
+/// `udld` (#1859): NOS to NOS over the `link_veths` pair, with a one-way `tc`
+/// drop. No third-party peer exists: no interoperability is claimed.
+pub async fn udld(w: &mut World) -> anyhow::Result<()> {
+    let (a, b) = (w.a()?, w.b()?);
+    w.link_veths().await?;
+    w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
+    let res = udld_steps(w, a, b).await;
+    // Cleanup, whatever happened: no drop, no UDLD, no interface.
+    let _ = w
+        .dock
+        .in_netns(
+            NETNS_HELPER_IMAGE,
+            "router-a",
+            &["tc", "qdisc", "del", "dev", "eth1", "clsact"],
+        )
+        .await;
+    for r in [a, b] {
+        let _ = r.provision(&["--udld", "eth1=off"]).await;
+        let _ = r.provision(&["--delete-interface", "eth1"]).await;
+    }
+    w.unlink_veths().await;
+    res?;
+    a.established().await
+}
+
+async fn udld_steps(w: &World, a: &Router, b: &Router) -> anyhow::Result<()> {
+    let state_is = |want: &'static str| {
+        move |v: &serde_json::Value| {
+            v.as_array().is_some_and(|p| {
+                p.iter()
+                    .any(|e| e["interface"] == "eth1" && e["state"] == want)
+            })
+        }
+    };
+    for r in [a, b] {
+        r.provision(&["--link-interface", "eth1", "--udld", "eth1=shutdown"])
+            .await?;
+    }
+    // router-b's end carries no address: bring both ends up by config only.
+    for r in [a, b] {
+        r.wait_state("/v1/udld", 60, state_is("bidirectional"))
+            .await?;
+    }
+    log("udld: both ends bidirectional");
+
+    // One-way: nothing leaves router-a's eth1, so router-b hears nothing from it. Egress,
+    // not ingress: the UDLD socket is an AF_PACKET tap, which sees a frame before tc ingress.
+    let base = a.count("udld err-disabled the link");
+    let dock = &w.dock;
+    for cmd in [
+        &["tc", "qdisc", "add", "dev", "eth1", "clsact"][..],
+        &[
+            "tc", "filter", "add", "dev", "eth1", "egress", "matchall", "action", "drop",
+        ][..],
+    ] {
+        dock.in_netns(NETNS_HELPER_IMAGE, "router-a", cmd).await?;
+    }
+    // timer: holdtime 3 x 7 s message interval, then one tick
+    a.wait_state("/v1/udld", 60, state_is("unidirectional"))
+        .await?;
+    a.wait_new("udld err-disabled the link", base, 10).await?;
+    let st = a
+        .wait_state("/v1/interfaces/eth1", 20, |v| {
+            v["err_disabled"] == true
+                && v["err_disable_sources"] == serde_json::json!(["udld"])
+                && v["link"]["admin_up"] == false
+        })
+        .await?;
+    log(format!("udld: router-a err-disabled eth1: {st}"));
+    // Normal mode: router-b only lost its neighbour.
+    let bp = b.rest_expect(Method::GET, "/v1/udld", None, 200).await?;
+    let bp: serde_json::Value = serde_json::from_str(&bp)?;
+    if bp[0]["err_disabled"] != false || bp[0]["state"] == "unidirectional" {
+        bail!("router-b judged the link unidirectional or err-disabled it: {bp}");
+    }
+
+    // Repair: remove the drop, release, both ends relearn each other.
+    dock.in_netns(
+        NETNS_HELPER_IMAGE,
+        "router-a",
+        &["tc", "qdisc", "del", "dev", "eth1", "clsact"],
+    )
+    .await?;
+    let cleared = a
+        .rest_expect(Method::POST, "/v1/udld/eth1/clear", None, 200)
+        .await?;
+    if serde_json::from_str::<serde_json::Value>(&cleared)?["count"] != 1 {
+        bail!("router-a: clear udld did not report 1: {cleared}");
+    }
+    for r in [a, b] {
+        r.wait_state("/v1/udld", 90, state_is("bidirectional"))
+            .await?;
+    }
+    a.wait_state("/v1/interfaces/eth1", 30, |v| {
+        v["err_disabled"] == false && v["link"]["admin_up"] == true
+    })
+    .await?;
+    a.rest_expect(Method::POST, "/v1/udld/no-such/clear", None, 404)
+        .await?;
+    Ok(())
+}
+
+/// `l2-qinq-pvlan` (#1851, #1855): isolated bridge ports and 802.1ad sub-links,
+/// read back from the kernel in router-a's netns (`ip -d link`, `bridge -d link`).
+pub async fn l2_qinq_pvlan(w: &mut World) -> anyhow::Result<()> {
+    let a = w.a()?;
+    w.link_veths().await?;
+    w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
+    let res = qinq_steps(w, a).await;
+    for (link, profile) in [("eth1", "qp-iso"), ("eth2", "qp-q")] {
+        let _ = a
+            .provision(&["--link-interface", link, "--delete-switching-profile"])
+            .await;
+        let _ = profile;
+    }
+    let _ = a.provision(&["--stp-mode", "disabled"]).await;
+    w.unlink_veths().await;
+    res?;
+    a.established().await
+}
+
+/// Polls `cmd` in router-a's netns until its output satisfies `pred`.
+async fn netns_wait(
+    w: &World,
+    secs: u64,
+    cmd: &[&str],
+    what: &str,
+    pred: impl Fn(&str) -> bool,
+) -> anyhow::Result<String> {
+    let mut last = String::new();
+    for _ in 0..secs {
+        last = w
+            .dock
+            .in_netns(NETNS_HELPER_IMAGE, "router-a", cmd)
+            .await
+            .unwrap_or_else(|e| format!("error: {e}"));
+        if pred(&last) {
+            return Ok(last);
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    bail!(
+        "router-a: {what}: `{}` says {last:?} after {secs}s",
+        cmd.join(" ")
+    )
+}
+
+async fn qinq_steps(w: &World, a: &Router) -> anyhow::Result<()> {
+    // Isolated: an untagged member of a plain domain.
+    a.provision(&[
+        "--link-interface",
+        "eth1",
+        "--switching-profile",
+        "qp-iso",
+        "--switching-profile-member",
+        "bd-iso:untagged",
+        "--broadcast-domain",
+        "bd-iso",
+        "--member-isolated",
+        "true",
+    ])
+    .await?;
+    let bl = ["bridge", "-d", "link", "show", "dev", "eth1"];
+    netns_wait(w, 30, &bl, "eth1 isolated", |o| o.contains("isolated on")).await?;
+    a.provision(&[
+        "--link-interface",
+        "eth1",
+        "--switching-profile",
+        "qp-iso",
+        "--switching-profile-member",
+        "bd-iso:untagged",
+        "--member-isolated",
+        "false",
+    ])
+    .await?;
+    netns_wait(w, 30, &bl, "eth1 no longer isolated", |o| {
+        o.contains("isolated off")
+    })
+    .await?;
+    log("l2-qinq-pvlan: isolated set and cleared on eth1");
+
+    // QinQ: an S-tagged member.
+    a.provision(&[
+        "--link-interface",
+        "eth2",
+        "--switching-profile",
+        "qp-q",
+        "--switching-profile-member",
+        "bd-q:dot1ad:100",
+        "--broadcast-domain",
+        "bd-q",
+    ])
+    .await?;
+    let sub = ["ip", "-d", "link", "show", "eth2.ad100"];
+    let out = netns_wait(w, 30, &sub, "eth2.ad100 created", |o| {
+        o.contains("802.1ad") && o.contains("id 100") && o.contains(" master br")
+    })
+    .await?;
+    log(format!(
+        "l2-qinq-pvlan: {}",
+        out.lines().next().unwrap_or_default()
+    ));
+
+    // Rapid-PVST+ cannot carry an S-tag member: refused at commit.
+    if a.provision(&["--stp-mode", "rapid-pvst"]).await.is_ok() {
+        bail!("router-a: rapid-pvst was accepted with a dot1ad member");
+    }
+
+    // Removing the profile removes the sub-link.
+    a.provision(&["--link-interface", "eth2", "--delete-switching-profile"])
+        .await?;
+    netns_wait(w, 30, &["ip", "link", "show"], "eth2.ad100 deleted", |o| {
+        !o.contains("eth2.ad100")
+    })
+    .await?;
     Ok(())
 }

@@ -1643,6 +1643,29 @@ pub struct Args {
     #[arg(long)]
     pub hostname: Option<String>,
 
+    /// One interface name per repetition: ensured, then `shutdown` set (#1734).
+    #[arg(long = "shutdown-interface")]
+    pub shutdown_interfaces: Vec<String>,
+
+    /// Same as `--shutdown-interface`, clearing `shutdown`.
+    #[arg(long = "no-shutdown-interface")]
+    pub no_shutdown_interfaces: Vec<String>,
+
+    /// `NAME=TEXT` per repetition: the interface is ensured, then its
+    /// description set (#1734); `NAME=` clears it.
+    #[arg(long = "interface-description")]
+    pub interface_descriptions: Vec<String>,
+
+    /// `NAME=MODE[:RECOVERY_SECS]` per repetition: UDLD mode `off|log|shutdown`
+    /// on an ensured interface (#1859).
+    #[arg(long = "udld")]
+    pub udld_interfaces: Vec<String>,
+
+    /// With `--switching-profile-member`: sets `isolated` on the members
+    /// (`true` or `false`, #1855). Unset: untouched.
+    #[arg(long = "member-isolated")]
+    pub member_isolated: Option<bool>,
+
     /// One interface name per repetition: ensured, then `mpls input` enabled
     /// (`InterfaceOp::SetMplsInput`).
     #[arg(long = "mpls-input-interface")]
@@ -4652,6 +4675,10 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
             })?;
             let tag = if tag.eq_ignore_ascii_case("untagged") {
                 VlanTag::Untagged
+            } else if let Some(id) = tag.strip_prefix("dot1ad:") {
+                VlanTag::Dot1ad(id.parse().with_context(|| {
+                    format!("invalid dot1ad tag '{id}' in --switching-profile-member {member}")
+                })?)
             } else {
                 VlanTag::Dot1q(tag.parse().with_context(|| {
                     format!("invalid vlan tag '{tag}' in --switching-profile-member {member}")
@@ -4665,6 +4692,15 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
                 broadcast_domain: domain.to_string(),
                 tag,
             }));
+            if let Some(isolated) = args.member_isolated {
+                ops.push(ConfigOp::SwitchingProfile(
+                    SwitchingProfileOp::SetMemberIsolated {
+                        name: profile.clone(),
+                        broadcast_domain: domain.to_string(),
+                        isolated,
+                    },
+                ));
+            }
             for vlan in &args.remove_inner_vlans {
                 ops.push(ConfigOp::SwitchingProfile(
                     SwitchingProfileOp::RemoveInnerVlan {
@@ -5039,6 +5075,55 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
         ops.push(ConfigOp::Admin(AdminOp::SetKey {
             label: label.clone(),
             secret: secret.clone(),
+        }));
+    }
+
+    for (names, enabled) in [
+        (&args.shutdown_interfaces, true),
+        (&args.no_shutdown_interfaces, false),
+    ] {
+        for name in names {
+            ops.push(ConfigOp::Interface(InterfaceOp::Ensure {
+                name: name.clone(),
+            }));
+            ops.push(ConfigOp::Interface(InterfaceOp::SetShutdown {
+                name: name.clone(),
+                enabled,
+            }));
+        }
+    }
+    for d in &args.interface_descriptions {
+        let (name, text) = d
+            .split_once('=')
+            .with_context(|| format!("--interface-description {d} must be NAME=TEXT"))?;
+        ops.push(ConfigOp::Interface(InterfaceOp::Ensure {
+            name: name.to_string(),
+        }));
+        ops.push(ConfigOp::Interface(InterfaceOp::SetDescription {
+            name: name.to_string(),
+            description: Some(text.to_string()).filter(|t| !t.is_empty()),
+        }));
+    }
+    for u in &args.udld_interfaces {
+        let bad = || format!("--udld {u} must be NAME=off|log|shutdown[:RECOVERY_SECS]");
+        let (name, rest) = u.split_once('=').with_context(bad)?;
+        let (mode, recovery) = match rest.split_once(':') {
+            Some((m, r)) => (m, Some(r.parse::<u32>().with_context(bad)?)),
+            None => (rest, None),
+        };
+        let mode = match mode {
+            "off" => nos_proto::UdldMode::Off,
+            "log" => nos_proto::UdldMode::Log,
+            "shutdown" => nos_proto::UdldMode::Shutdown,
+            _ => bail!(bad()),
+        };
+        ops.push(ConfigOp::Interface(InterfaceOp::Ensure {
+            name: name.to_string(),
+        }));
+        ops.push(ConfigOp::Interface(InterfaceOp::SetUdld {
+            name: name.to_string(),
+            mode,
+            recovery,
         }));
     }
 
@@ -8721,6 +8806,62 @@ mod tests {
         }
         apply_bfd(&args, &mut cfg);
         cfg
+    }
+
+    #[test]
+    fn shutdown_description_udld_and_isolated_flags_edit_the_config() {
+        let cfg = seeded(&[
+            "--shutdown-interface",
+            "eth1",
+            "--interface-description",
+            "eth1=uplink to core",
+            "--interface-description",
+            "eth2=",
+            "--udld",
+            "eth1=shutdown:60",
+            "--udld",
+            "eth2=log",
+            "--no-shutdown-interface",
+            "eth2",
+        ]);
+        let eth = |n: &str| cfg.interfaces.iter().find(|i| i.name == n).unwrap();
+        assert!(eth("eth1").shutdown && !eth("eth2").shutdown);
+        assert_eq!(eth("eth1").description.as_deref(), Some("uplink to core"));
+        assert_eq!(eth("eth2").description, None);
+        assert_eq!(eth("eth1").udld, nos_proto::UdldMode::Shutdown);
+        assert_eq!(eth("eth1").udld_recovery, Some(60));
+        assert_eq!(eth("eth2").udld, nos_proto::UdldMode::Log);
+        for bad in ["eth1", "eth1=maybe", "eth1=log:x"] {
+            let args = parse(&["--udld", bad]);
+            assert!(build_ops(&args).is_err(), "{bad}");
+        }
+        assert!(build_ops(&parse(&["--interface-description", "eth1"])).is_err());
+    }
+
+    #[test]
+    fn isolated_and_dot1ad_members_are_set_on_the_profile() {
+        let cfg = seeded(&[
+            "--link-interface",
+            "eth1",
+            "--switching-profile",
+            "sp",
+            "--switching-profile-member",
+            "bd-a:dot1ad:100",
+            "--member-isolated",
+            "true",
+        ]);
+        let m = &cfg.switching_profiles[0].members[0];
+        assert!(m.isolated);
+        assert_eq!(m.tag, nos_proto::VlanTag::Dot1ad(100));
+        let bad = parse(&[
+            "--link-interface",
+            "eth1",
+            "--switching-profile",
+            "sp",
+            "--switching-profile-member",
+            "bd-a:dot1ad:x",
+        ]);
+        assert!(build_ops(&bad).is_err());
     }
 
     #[test]
