@@ -288,6 +288,11 @@ fn alias_change(link: &LinkMessage, want: Option<&str>) -> Option<String> {
     (cur != Some(want)).then(|| want.to_string())
 }
 
+/// Whether a tagged sub-link is configured `shutdown` (L3 subinterfaces only).
+fn sub_link_down(master: &TaggedMaster) -> bool {
+    matches!(master, TaggedMaster::Vrf { shutdown: true, .. })
+}
+
 fn loopback_ifname(table_id: u32) -> String {
     format!("lo{table_id}")
 }
@@ -1250,7 +1255,7 @@ impl LinuxInterfaceDriver {
                 }
             }
 
-            let sub_down = matches!(master, TaggedMaster::Vrf { shutdown: true, .. });
+            let sub_down = sub_link_down(master);
             let sub_set = LinkUnspec::new_with_index(sub_link.header.index);
             match self
                 .handle
@@ -2023,6 +2028,31 @@ mod tests {
         assert_eq!(pick_master(U, f("b"), f("br")), (U, MasterKind::Vrf));
         assert_eq!(pick_master(N, U, f("br")), (U, MasterKind::Bond));
         assert_eq!(pick_master(N, f("b"), U), (f("b"), MasterKind::Bond));
+    }
+
+    #[test]
+    fn alias_is_written_only_when_it_differs() {
+        let mut link = LinkMessage::default();
+        assert_eq!(alias_change(&link, None), None);
+        assert_eq!(alias_change(&link, Some("up")).as_deref(), Some("up"));
+        link.attributes.push(LinkAttribute::IfAlias("up".into()));
+        assert_eq!(alias_change(&link, Some("up")), None);
+        assert_eq!(alias_change(&link, Some("down")).as_deref(), Some("down"));
+        // A removed description leaves the alias alone.
+        assert_eq!(alias_change(&link, None), None);
+    }
+
+    #[test]
+    fn sub_link_shutdown_only_for_l3_subinterfaces() {
+        let vrf = |shutdown| TaggedMaster::Vrf {
+            routing_table: None,
+            addresses: Vec::new(),
+            mtu: None,
+            shutdown,
+        };
+        assert!(sub_link_down(&vrf(true)));
+        assert!(!sub_link_down(&vrf(false)));
+        assert!(!sub_link_down(&TaggedMaster::Bridge("d".into(), Vec::new())));
     }
 
     #[test]
