@@ -5,7 +5,7 @@ use libfuzzer_sys::fuzz_target;
 use nos_isis::engine::{CircuitView, Engine, InstanceCfg};
 use nos_isis::lsdb::Timers;
 use nos_isis::originate::OwnInfo;
-use nos_isis::packet::{decode, LanId, SystemId};
+use nos_isis::packet::{adj_sids, decode, prefix_sids, LanId, Pdu, SystemId, Tlv};
 use nos_proto::schema::{IsisNetworkType, IsisType};
 
 fuzz_target!(|data: &[u8]| {
@@ -13,6 +13,35 @@ fuzz_target!(|data: &[u8]| {
     // decode again (TLV grouping may differ, so no equality).
     let Ok(pdu) = decode(data) else { return };
     decode(&pdu.encode()).expect("an encoded PDU decodes");
+
+    // The sub-TLV readers of #1967/#1968 (SR, restart flags) never panic.
+    let tlvs = match &pdu {
+        Pdu::IihLan(p) => &p.tlvs,
+        Pdu::IihP2p(p) => &p.tlvs,
+        Pdu::Lsp(p) => &p.tlvs,
+        Pdu::Csnp(p) => &p.tlvs,
+        Pdu::Psnp(p) => &p.tlvs,
+    };
+    for t in tlvs {
+        match t {
+            Tlv::ExtendedIsReach(n) | Tlv::MtIsReach(_, n) => {
+                n.iter().for_each(|x| drop(adj_sids(&x.sub_tlvs)));
+            }
+            Tlv::ExtendedIpReach(p) | Tlv::MtIpReach(_, p) => {
+                p.iter().for_each(|x| drop(prefix_sids(&x.sub_tlvs)));
+            }
+            Tlv::Ipv6Reach(p) | Tlv::MtIpv6Reach(_, p) => {
+                p.iter().for_each(|x| drop(prefix_sids(&x.sub_tlvs)));
+            }
+            Tlv::RouterCapability(c) => {
+                let _ = (c.sr_capabilities(), c.sr_algorithms());
+            }
+            Tlv::Restart(r) => {
+                let _ = r.valid_combination();
+            }
+            _ => {}
+        }
+    }
 
     // The LSDB path (#1966): the checksum, flooding, ageing, the SPF and what a
     // circuit sends next never panic on whatever decoded.
