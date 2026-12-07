@@ -89,6 +89,30 @@ async fn udp_sends_one_datagram_per_message_and_filters_by_level() {
     }
 }
 
+/// A collector given by a name nobody resolves: the sink reports a `dns` state
+/// and keeps retrying until it is stopped.
+#[tokio::test]
+async fn an_unresolvable_name_is_retried_until_stopped() {
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let store = LogStore::new(100, Vec::new(), tx);
+    let (stop, stop_rx) = watch::channel(false);
+    let cfg = SinkConfig {
+        server: SyslogServer {
+            name: "c1".into(),
+            address: nos_proto::schema::Host::Name("no-such-host.invalid".into()),
+            ..SyslogServer::default()
+        },
+        hostname: "r1".into(),
+        watchdog_socket: "/nonexistent".into(),
+        dns: nos_proto::schema::DnsSettings::default(),
+    };
+    let t = tokio::spawn(sink::run(cfg, store, stop_rx));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!t.is_finished());
+    stop.send(true).unwrap();
+    tokio::time::timeout(WAIT, t).await.unwrap().unwrap();
+}
+
 #[tokio::test]
 async fn udp_debug_level_lets_debug_through() {
     let collector = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
