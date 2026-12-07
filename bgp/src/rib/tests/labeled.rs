@@ -121,9 +121,10 @@ fn a_received_route_is_pushed_with_its_label_and_withdrawn() {
     assert_eq!(rib.push_snapshot().1[&prefix(P)].6, Vec::<u32>::new());
 
     feed(&mut rib, SRC, &unreach(P));
-    assert!(rib
-        .labeled_routes(AddressFamily::Ipv4LabeledUnicast)
-        .is_empty());
+    assert_eq!(
+        rib.labeled_routes(AddressFamily::Ipv4LabeledUnicast).len(),
+        0
+    );
     assert!(!rib.push_snapshot().1.contains_key(&prefix(P)));
 }
 
@@ -226,7 +227,8 @@ fn an_unnegotiated_family_is_ignored() {
         tx,
     );
     feed(&mut rib, SRC, &reach(SRC, 3001, P));
-    assert!(rib
-        .labeled_routes(AddressFamily::Ipv4LabeledUnicast)
-        .is_empty());
+    assert_eq!(
+        rib.labeled_routes(AddressFamily::Ipv4LabeledUnicast).len(),
+        0
+    );
 }
