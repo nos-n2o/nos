@@ -133,3 +133,31 @@ async fn ztp_status_round_trip_and_failures() {
     );
     let _ = (tmp,);
 }
+
+#[tokio::test]
+async fn probe_start_reports_a_missing_daemon() {
+    let tmp = tempfile::tempdir().unwrap();
+    let spec = nos_proto::ProbeSpec {
+        kind: nos_proto::ProbeKind::Ping,
+        host: "192.0.2.1".parse().unwrap(),
+        routing_table: None,
+        source: None,
+        count: None,
+        size: None,
+        interval_ms: None,
+        timeout_ms: None,
+        ttl: None,
+        max_hops: None,
+        queries: None,
+        method: None,
+        df_bit: false,
+    };
+    let e = nos_cli::probe_client::start(&tmp.path().join("missing.sock"), spec)
+        .await
+        .err()
+        .expect("must fail");
+    assert!(
+        e.to_string().contains("could not connect to nos-probed"),
+        "{e}"
+    );
+}

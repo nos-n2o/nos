@@ -689,4 +689,18 @@ mod tests {
         assert_eq!(ticket_from_env("not base64!"), None);
         assert_eq!(ticket_from_env(""), None);
     }
+
+    #[test]
+    fn the_system_service_refs_map_to_their_roles_and_the_step_notice_prints() {
+        for (r, role) in [
+            (ServiceRef::Ztp, Role::Ztpd),
+            (ServiceRef::Ntp, Role::Ntpd),
+            (ServiceRef::Relay, Role::Relayd),
+            (ServiceRef::Probe, Role::Probed),
+        ] {
+            assert_eq!(r.role(), role);
+        }
+        let dbg = format!("{:?}", WatchdogRequest::ClockStepped { old: 1, new: 2 });
+        assert!(dbg.contains("ClockStepped") && dbg.contains("old"), "{dbg}");
+    }
 }

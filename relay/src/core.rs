@@ -526,4 +526,15 @@ mod tests {
         );
         assert!(pick_v6(&links, &r6(Some(b"nope"), "::")).is_none());
     }
+
+    #[test]
+    fn a_v6_message_is_wrapped_only_with_a_global_link_address() {
+        let peer: Ipv6Addr = "fe80::2".parse().unwrap();
+        let solicit = [1, 0, 0, 1];
+        let l = link(profile("p"));
+        assert!(matches!(l.forward_v6(&solicit, peer), Some(Ok(_))));
+        let mut ll = link(profile("p"));
+        ll.addrs = vec![net("fe80::1/64")];
+        assert!(ll.forward_v6(&solicit, peer).is_none());
+    }
 }
