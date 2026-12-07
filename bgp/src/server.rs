@@ -154,6 +154,11 @@ impl Snapshots {
                 let (routes, next) = sessions.vpn_page(&mut self.vpn, &ask, PAGE_BYTES).await;
                 BgpEvent::VpnRoutesPage { routes, next }
             }
+            // ponytail: no labeled Loc-RIB yet (#1819), so every page is empty.
+            BgpRequest::GetLabeledRoutesPage { .. } => BgpEvent::LabeledRoutesPage {
+                routes: Vec::new(),
+                next: None,
+            },
             _ => return None,
         })
     }
@@ -669,5 +674,23 @@ mod authz_tests {
                 "{role:?} vpn routes"
             );
         }
+    }
+
+    /// #1819: no labeled Loc-RIB yet, so the page is empty and final.
+    #[tokio::test]
+    async fn labeled_routes_page_is_empty() {
+        let sessions = crate::session::SessionManager::new("r1".into());
+        let req = BgpRequest::GetLabeledRoutesPage {
+            family: nos_proto::AddressFamily::Ipv4LabeledUnicast,
+            after: None,
+            limit: 10,
+        };
+        let page = Snapshots::default()
+            .page(&req, &sessions, std::path::Path::new("/nonexistent"))
+            .await;
+        assert!(matches!(
+            page,
+            Some(BgpEvent::LabeledRoutesPage { routes, next: None }) if routes.is_empty()
+        ));
     }
 }

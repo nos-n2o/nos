@@ -433,7 +433,10 @@ async fn dispatch(ctx: &Context, v3: bool, req: RibRequest) -> Option<RibEvent> 
             None
         }
         RibRequest::GetEvpnIrb => Some(RibEvent::EvpnIrb(ctx.rib.read().await.evpn.irb())),
-        RibRequest::AllocateBgpLabels { .. } => Some(RibEvent::Error("todo".into())),
+        // ponytail: labeled-unicast label allocation is not built yet (#1819).
+        RibRequest::AllocateBgpLabels { .. } => Some(RibEvent::Error(
+            "bgp label allocation is not supported yet (#1819)".into(),
+        )),
         RibRequest::PushVpnRoutes(updates) => {
             apply_vpn_route_update(ctx, updates).await;
             None
