@@ -166,3 +166,50 @@ fn default_route(index: u32, gw: Ipv4Addr) -> rtnetlink::packet_route::route::Ro
         .priority(ROUTE_METRIC)
         .build()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan() -> Plan {
+        Plan {
+            address: Ipv4Addr::new(192, 0, 2, 9),
+            prefix_len: 24,
+            router: Some(Ipv4Addr::new(192, 0, 2, 1)),
+            dns: vec![],
+            url: crate::http::Url {
+                https: false,
+                host: "h".into(),
+                port: 80,
+                path: "/".into(),
+            },
+            spki: None,
+            file_hash: None,
+        }
+    }
+
+    // Netlink reads need no privilege; the writes below fail (no such link or no
+    // right), which is what these tests prove: an error, never a hang or panic.
+    #[tokio::test]
+    async fn kernel_reads_and_failing_writes() {
+        let Ok(k) = Kernel::new() else { return };
+        let all = k.candidates(&[]).await.unwrap();
+        assert!(all.windows(2).all(|w| w[0].name <= w[1].name));
+        assert!(k
+            .candidates(&["no-such-link0".into()])
+            .await
+            .unwrap()
+            .is_empty());
+        let bad = u32::MAX - 1;
+        assert!(k.up(bad).await.is_err());
+        assert!(k.add_lease(bad, &plan()).await.is_err());
+        assert!(k.remove_lease(bad, &plan()).await.is_err());
+        assert!(!k.has_address(bad, Ipv4Addr::new(192, 0, 2, 9)).await);
+        assert_eq!(
+            default_route(2, Ipv4Addr::new(192, 0, 2, 1))
+                .header
+                .destination_prefix_length,
+            0
+        );
+    }
+}

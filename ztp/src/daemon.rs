@@ -333,4 +333,112 @@ mod tests {
         s.set(|x| x.attempts = 3);
         assert_eq!(s.get().attempts, 3);
     }
+
+    fn plan(port: u16, hash: Option<[u8; 32]>) -> Plan {
+        Plan {
+            address: Ipv4Addr::new(10, 0, 0, 5),
+            prefix_len: 24,
+            router: None,
+            dns: vec![],
+            url: crate::http::Url {
+                https: false,
+                host: "127.0.0.1".into(),
+                port,
+                path: "/ztp.yaml".into(),
+            },
+            spki: None,
+            file_hash: hash,
+        }
+    }
+
+    async fn file_server(body: &'static [u8]) -> u16 {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let (mut s, _) = l.accept().await.unwrap();
+                let mut b = [0u8; 512];
+                let _ = s.read(&mut b).await;
+                let _ = s.write_all(b"HTTP/1.0 200 OK\r\n\r\n").await;
+                let _ = s.write_all(body).await;
+                let _ = s.shutdown().await;
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn download_resolves_a_literal_and_checks_the_hash() {
+        use sha2::{Digest, Sha256};
+        let port = file_server(b"hostname: x\n").await;
+        let good: [u8; 32] = Sha256::digest(b"hostname: x\n").into();
+        assert_eq!(
+            download(&plan(port, Some(good))).await.unwrap(),
+            b"hostname: x\n"
+        );
+        let err = download(&plan(port, Some([0; 32]))).await.unwrap_err();
+        assert!(err.contains("SHA-256"), "{err}");
+        let mut named = plan(port, None);
+        named.url.host = "no-such-host.invalid".into();
+        assert!(download(&named)
+            .await
+            .unwrap_err()
+            .contains("cannot resolve"));
+    }
+
+    #[tokio::test]
+    async fn apply_without_configd_says_so() {
+        let e = apply(
+            Path::new("/nonexistent/nos-configd.sock"),
+            Config::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(e.contains("did not answer"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn round_over_reports_no_usable_interface() {
+        let Ok(kernel) = Kernel::new() else { return };
+        let p = Params {
+            config_socket: "/nonexistent".into(),
+            dhcp_timeout: Duration::from_millis(10),
+            retry_min: Duration::from_secs(1),
+        };
+        let st = Shared::new();
+        let e = round_over(&kernel, &p, &["no-such-link0".into()], &st)
+            .await
+            .unwrap_err();
+        assert_eq!(e, "no usable interface");
+        // A link that cannot be brought up is a reported reason, not a hang.
+        let c = Candidate {
+            name: "ghost0".into(),
+            index: u32::MAX - 1,
+            mac: [2, 0, 0, 0, 0, 1],
+        };
+        match one_link(&kernel, &p, &c, &st).await {
+            Err(Skip::Why(e)) => assert!(e.starts_with("link up"), "{e}"),
+            _ => panic!("expected a reason"),
+        }
+    }
+
+    #[tokio::test]
+    async fn run_stops_on_shutdown_while_configd_is_away() {
+        let (tx, rx) = watch::channel(false);
+        let st = Shared::new();
+        let p = Params {
+            config_socket: "/nonexistent".into(),
+            dhcp_timeout: Duration::from_millis(10),
+            retry_min: Duration::from_secs(1),
+        };
+        let t = tokio::spawn(run(p, st.clone(), rx));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), t)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(st.get().state, ZtpState::Waiting);
+    }
 }
