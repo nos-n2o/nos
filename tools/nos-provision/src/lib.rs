@@ -14,6 +14,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 
 mod acl;
+mod isis;
 mod lldp_med;
 pub use acl::{any as acl_flags, apply_acl};
 
@@ -1188,6 +1189,11 @@ pub struct Args {
     #[arg(long = "distance-vpn")]
     pub distance_vpn: Option<u8>,
 
+    /// Administrative distance of `isis` routes in `--routing-table`
+    /// (`RoutingTableOp::SetDistance`).
+    #[arg(long = "distance-isis")]
+    pub distance_isis: Option<u8>,
+
     /// L3VPN: the routing table (ensured) `--vpn-*` apply to.
     #[arg(long, default_value = "vrf-red")]
     pub vpn_table: String,
@@ -1592,6 +1598,10 @@ pub struct Args {
     /// The LACP v2 flags (#892), flattened to keep `Args`' derive frame small.
     #[command(flatten)]
     pub lacp_v2: LacpV2Args,
+
+    /// The IS-IS flags (#1965), flattened like `lacp_v2`.
+    #[command(flatten)]
+    pub isis: isis::IsisArgs,
 
     /// If set (requires `--port-aggregate`), sets the LACP mode of every
     /// `--enslave-interface-into-port-aggregate` member
@@ -2560,6 +2570,7 @@ fn distance_ops(args: &Args) -> Vec<ConfigOp> {
         ospf_external: args.distance_ospf_external,
         evpn: args.distance_evpn,
         vpn: args.distance_vpn,
+        isis: args.distance_isis,
     };
     if distance == nos_proto::RoutingTableDistance::default() {
         return Vec::new();
@@ -6127,6 +6138,7 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
             },
         ));
     }
+    ops.extend(isis::ops(args)?);
     Ok(ops)
 }
 

@@ -187,6 +187,20 @@ pub fn ospf_profile_reference_valid(
     Ok(())
 }
 
+/// If set, `isis_profile` must name an existing `IsisProfile`.
+pub fn isis_profile_reference_valid(
+    isis_profile: Option<&String>,
+    ctx: &crate::schema::Config,
+) -> garde::Result {
+    let Some(name) = isis_profile else {
+        return Ok(());
+    };
+    if !ctx.isis_profiles.iter().any(|p| &p.name == name) {
+        return Err(garde::Error::new("referenced isis profile does not exist"));
+    }
+    Ok(())
+}
+
 /// Every name in `ospfv3_profiles` must name an existing `Ospfv3Profile`
 /// (flattened across every instance's areas), appear once, and an attach
 /// point carries at most one profile per instance with pairwise distinct

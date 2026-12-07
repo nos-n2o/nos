@@ -26,7 +26,26 @@ pub fn sync_routing_table_refs(config: &mut Config) {
         instance.routing_table = None;
         instance.redistribute_policy = None;
     }
+    for instance in &mut config.isis_instances {
+        instance.routing_table = None;
+        instance.redistribute_policy = None;
+        instance.redistribute_metric = None;
+    }
     for table in &config.routing_tables {
+        if let Some(isis_instance) = &table.isis_instance
+            && let Some(instance) = config
+                .isis_instances
+                .iter_mut()
+                .find(|i| &i.name == isis_instance)
+        {
+            instance.routing_table = Some(table.name.clone());
+            let rule = table
+                .redistribute
+                .iter()
+                .find(|r| r.to == RedistributeTarget::Isis);
+            instance.redistribute_policy = rule.and_then(|r| r.policy.clone());
+            instance.redistribute_metric = rule.and_then(|r| r.metric);
+        }
         if let Some(bgp_instance) = &table.bgp_instance
             && let Some(instance) = config
                 .bgp_instances
@@ -144,6 +163,7 @@ mod tests {
             name: name.to_string(),
             bgp_instance: bgp_instance.map(str::to_string),
             ospf_instance: None,
+            isis_instance: None,
             static_routing_instance: None,
             redistribute: Vec::new(),
         }
@@ -423,5 +443,36 @@ mod tests {
         // Unclaimed instance keeps no table.
         assert_eq!(cfg.ospfv3_instances[2].routing_table, None);
         assert_eq!(pol(&cfg, 2), None);
+    }
+
+    #[test]
+    fn isis_instance_mirrors_table_claim_and_rule() {
+        use crate::schema::{IsisInstance, Redistribute};
+        let mut cfg = Config {
+            isis_instances: vec![IsisInstance {
+                name: "i".into(),
+                ..Default::default()
+            }],
+            routing_tables: vec![crate::schema::RoutingTable {
+                name: "rt".into(),
+                isis_instance: Some("i".into()),
+                redistribute: vec![Redistribute {
+                    to: RedistributeTarget::Isis,
+                    policy: Some("p".into()),
+                    metric: Some(7),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        sync_routing_table_refs(&mut cfg);
+        let i = &cfg.isis_instances[0];
+        assert_eq!(i.routing_table.as_deref(), Some("rt"));
+        assert_eq!(i.redistribute_policy.as_deref(), Some("p"));
+        assert_eq!(i.redistribute_metric, Some(7));
+        cfg.routing_tables[0].isis_instance = None;
+        sync_routing_table_refs(&mut cfg);
+        assert_eq!(cfg.isis_instances[0].routing_table, None);
     }
 }

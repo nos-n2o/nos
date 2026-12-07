@@ -3248,7 +3248,8 @@ async fn show_routes_and_listener_never_fetch_the_config() {
             Request::UserExists { name } => Event::UserExists(name == USER),
             Request::ListBgpInstances
             | Request::ListOspfInstances
-            | Request::ListOspfv3Instances => {
+            | Request::ListOspfv3Instances
+            | Request::ListIsisInstances => {
                 l.fetch_add(1, Ordering::SeqCst);
                 Event::InstanceNames(vec![])
             }
@@ -3282,11 +3283,15 @@ async fn show_routes_and_listener_never_fetch_the_config() {
         "/v1/ospfv3/neighbors",
         "/v1/ospfv3/database",
         "/v1/ospfv3/routes",
+        "/v1/isis/neighbors",
+        "/v1/isis/interfaces",
+        "/v1/isis/database",
+        "/v1/isis/routes",
     ] {
         let (s, _) = send(&app, Method::GET, uri, None).await;
         assert_eq!(s, StatusCode::OK, "{uri}");
     }
-    assert_eq!(lists.load(Ordering::SeqCst), 13);
+    assert_eq!(lists.load(Ordering::SeqCst), 17);
     assert_eq!(daemons.rest_api("rt1").await.unwrap(), None);
     assert_eq!(apis.load(Ordering::SeqCst), 1);
     assert_eq!(gets.load(Ordering::SeqCst), 0, "no Request::Get");

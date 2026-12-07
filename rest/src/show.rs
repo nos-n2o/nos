@@ -767,6 +767,14 @@ pub type OspfRoutesReport = Vec<InstanceReport<Vec<nos_proto::RouteSummary>>>;
 pub type Ospfv3RoutesReport = Vec<InstanceReport<Vec<nos_proto::Ospfv3RouteSummary>>>;
 pub type Ospfv3InterfacesReport = Vec<InstanceReport<Vec<nos_proto::Ospfv3InterfaceSummary>>>;
 pub type Ospfv3DatabaseReport = Vec<InstanceReport<Vec<Ospfv3LsaSummary>>>;
+/// `GET /v1/isis/neighbors`.
+pub type IsisNeighborsReport = Vec<InstanceReport<Vec<nos_proto::IsisNeighborSummary>>>;
+/// `GET /v1/isis/interfaces`.
+pub type IsisInterfacesReport = Vec<InstanceReport<Vec<nos_proto::IsisInterfaceSummary>>>;
+/// `GET /v1/isis/database`.
+pub type IsisDatabaseReport = Vec<InstanceReport<Vec<nos_proto::IsisLspSummary>>>;
+/// `GET /v1/isis/routes`.
+pub type IsisRoutesReport = Vec<InstanceReport<Vec<nos_proto::IsisRouteSummary>>>;
 
 #[derive(Deserialize)]
 pub struct FollowQuery {
@@ -1390,6 +1398,86 @@ pub async fn ospfv3_routes(State(d): State<Daemons>) -> ApiResult<Json<Ospfv3Rou
                 | Ospfv3Event::Database(_)
                 | Ospfv3Event::Interfaces(_)
                 | Ospfv3Event::Instance(_) => None,
+            },
+        )
+        .await,
+    ))
+}
+
+#[utoipa::path(get, path = "/v1/isis/neighbors", tag = "show", summary = "IS-IS neighbors, per instance", responses((status = 200, body = IsisNeighborsReport), (status = 503, body = ErrorBody, description = "a daemon this query needs is not running")))]
+pub async fn isis_neighbors(State(d): State<Daemons>) -> ApiResult<Json<IsisNeighborsReport>> {
+    let names = d.isis_instance_names().await?;
+    Ok(Json(
+        per_instance(
+            &d,
+            names,
+            ServiceRef::IsisInstance,
+            |_| nos_proto::IsisRequest::GetNeighbors,
+            |e| match e {
+                nos_proto::IsisEvent::Neighbors(v) => Some(v),
+                nos_proto::IsisEvent::Interfaces(_)
+                | nos_proto::IsisEvent::Database(_)
+                | nos_proto::IsisEvent::Routes(_) => None,
+            },
+        )
+        .await,
+    ))
+}
+
+#[utoipa::path(get, path = "/v1/isis/interfaces", tag = "show", summary = "IS-IS interfaces, per instance", responses((status = 200, body = IsisInterfacesReport), (status = 503, body = ErrorBody, description = "a daemon this query needs is not running")))]
+pub async fn isis_interfaces(State(d): State<Daemons>) -> ApiResult<Json<IsisInterfacesReport>> {
+    let names = d.isis_instance_names().await?;
+    Ok(Json(
+        per_instance(
+            &d,
+            names,
+            ServiceRef::IsisInstance,
+            |_| nos_proto::IsisRequest::GetInterfaces,
+            |e| match e {
+                nos_proto::IsisEvent::Interfaces(v) => Some(v),
+                nos_proto::IsisEvent::Neighbors(_)
+                | nos_proto::IsisEvent::Database(_)
+                | nos_proto::IsisEvent::Routes(_) => None,
+            },
+        )
+        .await,
+    ))
+}
+
+#[utoipa::path(get, path = "/v1/isis/database", tag = "show", summary = "IS-IS database, per instance", responses((status = 200, body = IsisDatabaseReport), (status = 503, body = ErrorBody, description = "a daemon this query needs is not running")))]
+pub async fn isis_database(State(d): State<Daemons>) -> ApiResult<Json<IsisDatabaseReport>> {
+    let names = d.isis_instance_names().await?;
+    Ok(Json(
+        per_instance(
+            &d,
+            names,
+            ServiceRef::IsisInstance,
+            |_| nos_proto::IsisRequest::GetDatabase,
+            |e| match e {
+                nos_proto::IsisEvent::Database(v) => Some(v),
+                nos_proto::IsisEvent::Neighbors(_)
+                | nos_proto::IsisEvent::Interfaces(_)
+                | nos_proto::IsisEvent::Routes(_) => None,
+            },
+        )
+        .await,
+    ))
+}
+
+#[utoipa::path(get, path = "/v1/isis/routes", tag = "show", summary = "IS-IS routes, per instance", responses((status = 200, body = IsisRoutesReport), (status = 503, body = ErrorBody, description = "a daemon this query needs is not running")))]
+pub async fn isis_routes(State(d): State<Daemons>) -> ApiResult<Json<IsisRoutesReport>> {
+    let names = d.isis_instance_names().await?;
+    Ok(Json(
+        per_instance(
+            &d,
+            names,
+            ServiceRef::IsisInstance,
+            |_| nos_proto::IsisRequest::GetRoutes,
+            |e| match e {
+                nos_proto::IsisEvent::Routes(v) => Some(v),
+                nos_proto::IsisEvent::Neighbors(_)
+                | nos_proto::IsisEvent::Interfaces(_)
+                | nos_proto::IsisEvent::Database(_) => None,
             },
         )
         .await,

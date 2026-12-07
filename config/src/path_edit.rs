@@ -335,7 +335,8 @@ macro_rules! sections {
 }
 
 sections! {
-    lists: bgp_instances, routing_tables, ospf_instances, ospfv3_instances,
+    lists: bgp_instances, routing_tables, ospf_instances, ospfv3_instances, isis_instances,
+        isis_profiles,
         static_routing_instances, interfaces, policy_definitions, community_aliases,
         community_groups, prefix_lists, as_path_lists, broadcast_domains,
         switching_profiles, port_aggregates, bfd_profiles, stp_port_profiles, acls, users,

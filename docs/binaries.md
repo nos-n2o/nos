@@ -60,7 +60,7 @@ Deleted: `nos-ribd --startup-hold` (no user).
 | Binary | Flag / env | Class | Used by |
 |---|---|---|---|
 | `nos-watchdogd` | `--sandbox-exec` (default `/usr/local/bin/nos-sandbox-exec`; a path override, not an off switch) | operator | `Dockerfile` default |
-| `nos-watchdogd` | `--<daemon>-bin`, `--<daemon>-arg` (configd, bgpd, ribd, fdbd, ospfd, ospfv3d, restd, sshd, interfaced, logd, lacpd, lldpd, bfdd, stpd, acld, radvd) | operator | e2e (every `--*-arg` above), `bench-bgp.sh`; root-only opaque passthrough, the carrier of every child dev flag |
+| `nos-watchdogd` | `--<daemon>-bin`, `--<daemon>-arg` (configd, bgpd, ribd, fdbd, ospfd, ospfv3d, isisd, restd, sshd, interfaced, logd, lacpd, lldpd, bfdd, stpd, acld, radvd) | operator | e2e (every `--*-arg` above), `bench-bgp.sh`; root-only opaque passthrough, the carrier of every child dev flag |
 | | `--<daemon>-listen-socket`, `--config-socket`, `--listen-socket`, `--log-socket`, `--run-dir`, `--state-dir`, `--users-dir`, `--pki-dir` | operator | system test relocates them; `--pki-dir` in `protocols/system.md` |
 | | `--child-gid` | operator | `Dockerfile` ENTRYPOINT (991) |
 | | `--pki-leaf-lifetime`, `--pki-rotate-every`, `--pki-ipc-session-max`, `--pki-user-lifetime`, `--pki-rest-session-max` | operator (tunables) | e2e `pki-rotation` (leaf, rotate, ipc-session-max) |

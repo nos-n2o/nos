@@ -17,7 +17,7 @@ A router is one container. `nos-watchdogd` starts and supervises every other pro
 | Kind | Processes |
 |---|---|
 | One fixed process | `nos-configd`, `nos-interfaced`, `nos-logd`, `nos-lacpd`, `nos-lldpd`, `nos-stpd`, `nos-radvd`, `nos-bfdd`, `nos-acld` |
-| One per object in the config | `nos-bgpd[<instance>]`, `nos-ribd[<table>]`, `nos-ospfd[<instance>]`, `nos-ospfv3d[<instance>]`, `nos-fdbd[<domain>]` |
+| One per object in the config | `nos-bgpd[<instance>]`, `nos-ribd[<table>]`, `nos-ospfd[<instance>]`, `nos-ospfv3d[<instance>]`, `nos-isisd[<instance>]`, `nos-fdbd[<domain>]` |
 | One per routing table, if enabled | `nos-restd[<table>]` (`rest-api`), `nos-sshd[<table>]` (`ssh-server`) |
 
 - A crashed process restarts after 1 s. The delay doubles up to 30 s while it keeps failing. The other processes keep running.

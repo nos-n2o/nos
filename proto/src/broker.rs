@@ -62,6 +62,10 @@ pub enum ServiceRef {
     Radv,
     /// The single `nos-udldd` instance, resolved directly like `Radv`.
     Udld,
+    /// The `nos-isisd` instance serving one IS-IS instance, named by the
+    /// instance's config key, resolved through the registry like
+    /// `OspfInstance`. Appended (postcard indexes variants by position).
+    IsisInstance(String),
 }
 
 impl ServiceRef {
@@ -84,6 +88,7 @@ impl ServiceRef {
             ServiceRef::Acl => Role::Acld,
             ServiceRef::Radv => Role::Radvd,
             ServiceRef::Udld => Role::Udldd,
+            ServiceRef::IsisInstance(_) => Role::Isisd,
         }
     }
 
@@ -95,6 +100,7 @@ impl ServiceRef {
             | ServiceRef::BgpInstance(n)
             | ServiceRef::OspfInstance(n)
             | ServiceRef::Ospfv3Instance(n)
+            | ServiceRef::IsisInstance(n)
             | ServiceRef::FdbDomain(n) => n,
             ServiceRef::Config
             | ServiceRef::Interfaces
@@ -160,11 +166,13 @@ pub enum Role {
     Udldd,
     /// A person, authenticated by login; the certificate's name is the username.
     User,
+    /// `nos-isisd`. Appended after `User` (postcard indexes variants by position).
+    Isisd,
 }
 
 impl Role {
     /// Every role, in declaration order.
-    pub const ALL: [Role; 19] = [
+    pub const ALL: [Role; 20] = [
         Role::Watchdog,
         Role::Configd,
         Role::Logd,
@@ -184,6 +192,7 @@ impl Role {
         Role::Sshd,
         Role::Udldd,
         Role::User,
+        Role::Isisd,
     ];
 
     /// The role's name as used in `nos://<role>/<name>` identities.
@@ -208,6 +217,7 @@ impl Role {
             Role::Sshd => "sshd",
             Role::Udldd => "udldd",
             Role::User => "user",
+            Role::Isisd => "isisd",
         }
     }
 

@@ -34,6 +34,7 @@ pub const fn role_uid(role: Role) -> Option<u32> {
         // Root on purpose (#994): `nos-sshd` hands each connection to `sshd`, which
         // needs uid 0 to authenticate and setuid; it drops its capability set itself.
         Role::Sshd => Some(0),
+        Role::Isisd => Some(10017),
     }
 }
 
@@ -82,8 +83,8 @@ mod tests {
     #[test]
     fn table_covers_every_daemon_role_uniquely() {
         let uids: Vec<_> = Role::ALL.into_iter().filter_map(role_uid).collect();
-        assert_eq!(uids.len(), 17);
-        assert_eq!(uids.iter().collect::<HashSet<_>>().len(), 17);
+        assert_eq!(uids.len(), 18);
+        assert_eq!(uids.iter().collect::<HashSet<_>>().len(), 18);
         assert!(uids.iter().all(|u| *u >= 10_000 || *u == 0));
         assert_eq!(role_uid(Role::Sshd), Some(0));
         assert_eq!(

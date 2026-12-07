@@ -20,10 +20,10 @@ use nos_cli::session::{self, Mode};
 use nos_pki::testing::shared;
 use nos_proto::{
     BfdEvent, BfdRequest, BgpEvent, BgpRequest, CommandDoc, ConfigDiff, Event, FdbEvent,
-    FdbRequest, InterfaceEvent, InterfaceRequest, LacpEvent, LacpRequest, LldpEvent, LldpRequest,
-    LogEvent, LogRequest, OspfEvent, OspfRequest, Ospfv3Event, Ospfv3Request, RadvEvent,
-    RadvRequest, Request, RibEvent, RibRequest, ServiceRef, StpEvent, StpRequest, StpSummary,
-    Topic, WatchdogEvent, WatchdogRequest,
+    FdbRequest, InterfaceEvent, InterfaceRequest, IsisEvent, IsisRequest, LacpEvent, LacpRequest,
+    LldpEvent, LldpRequest, LogEvent, LogRequest, OspfEvent, OspfRequest, Ospfv3Event,
+    Ospfv3Request, RadvEvent, RadvRequest, Request, RibEvent, RibRequest, ServiceRef, StpEvent,
+    StpRequest, StpSummary, Topic, WatchdogEvent, WatchdogRequest,
 };
 
 /// Every request the fake `nos-logd` received (tests tell theirs apart by source).
@@ -179,6 +179,7 @@ fn lab() -> Lab {
         ("bgp", "bgpd", "b1"),
         ("ospf", "ospfd", "o1"),
         ("ospfv3", "ospfv3d", "v3"),
+        ("isis", "isisd", "i1"),
     ] {
         let path = sock(service);
         endpoints.insert(service.to_string(), path.clone());
@@ -302,6 +303,12 @@ fn lab() -> Lab {
                     _ => OspfEvent::Neighbors(Vec::new()),
                 }]
             }),
+            "isis" => serve(role, name, &path, |r: IsisRequest| {
+                vec![match r {
+                    IsisRequest::GetInterfaces => IsisEvent::Interfaces(Vec::new()),
+                    _ => IsisEvent::Neighbors(Vec::new()),
+                }]
+            }),
             _ => serve(role, name, &path, |r: Ospfv3Request| {
                 vec![match r {
                     Ospfv3Request::GetDatabase => Ospfv3Event::Database(Vec::new()),
@@ -337,6 +344,7 @@ fn lab() -> Lab {
                 ServiceRef::BgpInstance(_) => "bgp",
                 ServiceRef::OspfInstance(_) => "ospf",
                 ServiceRef::Ospfv3Instance(_) => "ospfv3",
+                ServiceRef::IsisInstance(_) => "isis",
                 _ => return vec![WatchdogEvent::NotAvailable],
             };
             vec![WatchdogEvent::Endpoint(endpoints[key].clone())]
@@ -473,6 +481,8 @@ async fn every_show_command_runs_against_its_daemon() {
             "show ospfv3 database",
             "show ospfv3 database link 0x2001",
             "show ospfv3 database bogus",
+            "show isis neighbor",
+            "show isis interfaces",
             "clear bgp b1 192.0.2.2 soft-in",
             "clear bgp b1 192.0.2.9 soft-in",
             "clear bgp nope 192.0.2.2 soft-in",

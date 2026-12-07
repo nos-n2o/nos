@@ -297,6 +297,7 @@ impl FakeRibd {
                 }
                 RibRequest::PushBgpRoutes(_)
                 | RibRequest::PushOspfRoutes { .. }
+                | RibRequest::PushIsisRoutes { .. }
                 | RibRequest::PushMplsRoutes { .. }
                 | RibRequest::PushEvpnRoutes(_)
                 | RibRequest::PushVpnRoutes(_) => Reply::None,

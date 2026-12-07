@@ -1,0 +1,224 @@
+use serde::{Deserialize, Serialize};
+
+use crate::schema::{Config, IsisNetworkType, IsisPadding, IsisProfile, IsisType};
+
+use super::OpError;
+
+/// An edit to a named `IsisProfile`. Applied without validation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IsisProfileOp {
+    /// Creates the profile with defaults if missing; no-op otherwise.
+    Ensure {
+        /// Name of the IS-IS profile this op targets.
+        name: String,
+    },
+    /// Sets the circuit type (levels).
+    SetCircuitType {
+        /// Name of the IS-IS profile this op targets.
+        name: String,
+        /// The new circuit type.
+        circuit_type: IsisType,
+    },
+    /// Sets the network type.
+    SetNetworkType {
+        /// Name of the IS-IS profile this op targets.
+        name: String,
+        /// The new network type.
+        network_type: IsisNetworkType,
+    },
+    /// Sets the metric of both levels.
+    SetMetric {
+        /// Name of the IS-IS profile this op targets.
+        name: String,
+        /// Level-1 metric.
+        level_1: u32,
+        /// Level-2 metric.
+        level_2: u32,
+    },
+    /// Sets the hello interval (seconds) of both levels.
+    SetHelloInterval {
+        /// Name of the IS-IS profile this op targets.
+        name: String,
+        /// Level-1 interval.
+        level_1: u16,
+        /// Level-2 interval.
+        level_2: u16,
+    },
+    /// Sets the hello multiplier.
+    SetHelloMultiplier {
+        /// Name of the IS-IS profile this op targets.
+        name: String,
+        /// The multiplier.
+        multiplier: u8,
+    },
+    /// Sets the DIS priority of both levels.
+    SetPriority {
+        /// Name of the IS-IS profile this op targets.
+        name: String,
+        /// Level-1 priority.
+        level_1: u8,
+        /// Level-2 priority.
+        level_2: u8,
+    },
+    /// Turns the passive flag on or off.
+    SetPassive {
+        /// Name of the IS-IS profile this op targets.
+        name: String,
+        /// `true` makes the circuit passive.
+        enabled: bool,
+    },
+    /// Turns hello padding on or off.
+    SetPadding {
+        /// Name of the IS-IS profile this op targets.
+        name: String,
+        /// `true` pads hellos to the MTU.
+        enabled: bool,
+    },
+    /// Deletes the profile.
+    Delete {
+        /// Name of the IS-IS profile this op targets.
+        name: String,
+    },
+}
+
+fn find_mut<'a>(config: &'a mut Config, name: &str) -> Result<&'a mut IsisProfile, OpError> {
+    config
+        .isis_profiles
+        .iter_mut()
+        .find(|p| p.name == name)
+        .ok_or_else(|| OpError::IsisProfileNotFound(name.to_string()))
+}
+
+impl IsisProfileOp {
+    /// Applies this edit to `config`; fails with an `OpError` when its target is missing.
+    pub fn apply(&self, config: &mut Config) -> Result<(), OpError> {
+        match self {
+            Self::Ensure { name } => {
+                if !config.isis_profiles.iter().any(|p| &p.name == name) {
+                    config.isis_profiles.push(IsisProfile {
+                        name: name.clone(),
+                        ..Default::default()
+                    });
+                }
+            }
+            Self::SetCircuitType { name, circuit_type } => {
+                find_mut(config, name)?.circuit_type = *circuit_type;
+            }
+            Self::SetNetworkType { name, network_type } => {
+                find_mut(config, name)?.network_type = *network_type;
+            }
+            Self::SetMetric {
+                name,
+                level_1,
+                level_2,
+            } => {
+                let p = find_mut(config, name)?;
+                p.metric_level_1 = *level_1;
+                p.metric_level_2 = *level_2;
+            }
+            Self::SetHelloInterval {
+                name,
+                level_1,
+                level_2,
+            } => {
+                let p = find_mut(config, name)?;
+                p.hello_interval_level_1 = *level_1;
+                p.hello_interval_level_2 = *level_2;
+            }
+            Self::SetHelloMultiplier { name, multiplier } => {
+                find_mut(config, name)?.hello_multiplier = *multiplier;
+            }
+            Self::SetPriority {
+                name,
+                level_1,
+                level_2,
+            } => {
+                let p = find_mut(config, name)?;
+                p.priority_level_1 = *level_1;
+                p.priority_level_2 = *level_2;
+            }
+            Self::SetPassive { name, enabled } => find_mut(config, name)?.passive = *enabled,
+            Self::SetPadding { name, enabled } => {
+                find_mut(config, name)?.padding = if *enabled {
+                    IsisPadding::Enabled
+                } else {
+                    IsisPadding::Disabled
+                };
+            }
+            Self::Delete { name } => {
+                let before = config.isis_profiles.len();
+                config.isis_profiles.retain(|p| &p.name != name);
+                if config.isis_profiles.len() == before {
+                    return Err(OpError::IsisProfileNotFound(name.clone()));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ensure_set_delete() {
+        let mut c = Config::default();
+        let n = || "p".to_string();
+        IsisProfileOp::Ensure { name: n() }.apply(&mut c).unwrap();
+        IsisProfileOp::Ensure { name: n() }.apply(&mut c).unwrap();
+        assert_eq!(c.isis_profiles.len(), 1);
+        for op in [
+            IsisProfileOp::SetCircuitType {
+                name: n(),
+                circuit_type: IsisType::Level1,
+            },
+            IsisProfileOp::SetNetworkType {
+                name: n(),
+                network_type: IsisNetworkType::PointToPoint,
+            },
+            IsisProfileOp::SetMetric {
+                name: n(),
+                level_1: 20,
+                level_2: 30,
+            },
+            IsisProfileOp::SetHelloInterval {
+                name: n(),
+                level_1: 1,
+                level_2: 2,
+            },
+            IsisProfileOp::SetHelloMultiplier {
+                name: n(),
+                multiplier: 5,
+            },
+            IsisProfileOp::SetPriority {
+                name: n(),
+                level_1: 7,
+                level_2: 8,
+            },
+            IsisProfileOp::SetPassive {
+                name: n(),
+                enabled: true,
+            },
+            IsisProfileOp::SetPadding {
+                name: n(),
+                enabled: false,
+            },
+        ] {
+            op.apply(&mut c).unwrap();
+        }
+        let p = &c.isis_profiles[0];
+        assert_eq!(p.circuit_type, IsisType::Level1);
+        assert_eq!(p.network_type, IsisNetworkType::PointToPoint);
+        assert_eq!((p.metric_level_1, p.metric_level_2), (20, 30));
+        assert_eq!((p.hello_interval_level_1, p.hello_interval_level_2), (1, 2));
+        assert_eq!(p.hello_multiplier, 5);
+        assert_eq!((p.priority_level_1, p.priority_level_2), (7, 8));
+        assert!(p.passive && p.padding == IsisPadding::Disabled);
+        IsisProfileOp::Delete { name: n() }.apply(&mut c).unwrap();
+        assert!(matches!(
+            IsisProfileOp::Delete { name: n() }.apply(&mut c),
+            Err(OpError::IsisProfileNotFound(_))
+        ));
+    }
+}

@@ -1,0 +1,145 @@
+use serde::{Deserialize, Serialize};
+
+use crate::schema::{Config, IsisInstance, IsisType};
+
+use super::OpError;
+
+/// An edit to a single named `IsisInstance` within a transaction's
+/// in-progress config. Applied without validation (`garde` runs at commit).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IsisInstanceOp {
+    /// Creates the instance with defaults if missing; no-op otherwise.
+    Ensure {
+        /// Name of the IS-IS instance this op targets.
+        name: String,
+    },
+    /// Sets the NET (`area.system-id.00`).
+    SetNet {
+        /// Name of the IS-IS instance this op targets.
+        name: String,
+        /// The NET, hex with optional dots.
+        net: String,
+    },
+    /// Sets the levels the router takes part in.
+    SetIsType {
+        /// Name of the IS-IS instance this op targets.
+        name: String,
+        /// The new level set.
+        is_type: IsisType,
+    },
+    /// Sets (`Some`) or clears (`None`) the dynamic hostname (RFC 5301).
+    SetHostname {
+        /// Name of the IS-IS instance this op targets.
+        name: String,
+        /// The hostname to advertise.
+        hostname: Option<String>,
+    },
+    /// Turns the overload bit on or off.
+    SetOverload {
+        /// Name of the IS-IS instance this op targets.
+        name: String,
+        /// `true` sets the overload bit.
+        enabled: bool,
+    },
+    /// Turns RFC 5302 level-2 to level-1 leaking on or off.
+    SetLeakLevel2IntoLevel1 {
+        /// Name of the IS-IS instance this op targets.
+        name: String,
+        /// `true` turns leaking on.
+        enabled: bool,
+    },
+    /// Deletes the instance.
+    Delete {
+        /// Name of the IS-IS instance this op targets.
+        name: String,
+    },
+}
+
+fn find_mut<'a>(config: &'a mut Config, name: &str) -> Result<&'a mut IsisInstance, OpError> {
+    config
+        .isis_instances
+        .iter_mut()
+        .find(|i| i.name == name)
+        .ok_or_else(|| OpError::IsisInstanceNotFound(name.to_string()))
+}
+
+impl IsisInstanceOp {
+    /// Applies this edit to `config`; fails with an `OpError` when its target is missing.
+    pub fn apply(&self, config: &mut Config) -> Result<(), OpError> {
+        match self {
+            Self::Ensure { name } => {
+                if !config.isis_instances.iter().any(|i| &i.name == name) {
+                    config.isis_instances.push(IsisInstance {
+                        name: name.clone(),
+                        ..Default::default()
+                    });
+                }
+            }
+            Self::SetNet { name, net } => find_mut(config, name)?.net.clone_from(net),
+            Self::SetIsType { name, is_type } => find_mut(config, name)?.is_type = *is_type,
+            Self::SetHostname { name, hostname } => {
+                find_mut(config, name)?.hostname.clone_from(hostname);
+            }
+            Self::SetOverload { name, enabled } => find_mut(config, name)?.overload = *enabled,
+            Self::SetLeakLevel2IntoLevel1 { name, enabled } => {
+                find_mut(config, name)?.leak_level_2_into_level_1 = *enabled;
+            }
+            Self::Delete { name } => {
+                let before = config.isis_instances.len();
+                config.isis_instances.retain(|i| &i.name != name);
+                if config.isis_instances.len() == before {
+                    return Err(OpError::IsisInstanceNotFound(name.clone()));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ensure_set_delete() {
+        let mut c = Config::default();
+        let n = || "i".to_string();
+        IsisInstanceOp::Ensure { name: n() }.apply(&mut c).unwrap();
+        IsisInstanceOp::Ensure { name: n() }.apply(&mut c).unwrap();
+        assert_eq!(c.isis_instances.len(), 1);
+        for op in [
+            IsisInstanceOp::SetNet {
+                name: n(),
+                net: "49.0001.0000.0000.0001.00".into(),
+            },
+            IsisInstanceOp::SetIsType {
+                name: n(),
+                is_type: IsisType::Level2,
+            },
+            IsisInstanceOp::SetHostname {
+                name: n(),
+                hostname: Some("r1".into()),
+            },
+            IsisInstanceOp::SetOverload {
+                name: n(),
+                enabled: true,
+            },
+            IsisInstanceOp::SetLeakLevel2IntoLevel1 {
+                name: n(),
+                enabled: true,
+            },
+        ] {
+            op.apply(&mut c).unwrap();
+        }
+        let i = &c.isis_instances[0];
+        assert_eq!(i.net, "49.0001.0000.0000.0001.00");
+        assert_eq!(i.is_type, IsisType::Level2);
+        assert_eq!(i.hostname.as_deref(), Some("r1"));
+        assert!(i.overload && i.leak_level_2_into_level_1);
+        IsisInstanceOp::Delete { name: n() }.apply(&mut c).unwrap();
+        assert!(matches!(
+            IsisInstanceOp::Delete { name: n() }.apply(&mut c),
+            Err(OpError::IsisInstanceNotFound(_))
+        ));
+    }
+}

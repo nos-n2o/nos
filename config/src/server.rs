@@ -144,6 +144,7 @@ async fn dispatch_unmasked(
         Request::ListBgpInstances => Event::InstanceNames(store.bgp_instance_names().await),
         Request::ListOspfInstances => Event::InstanceNames(store.ospf_instance_names().await),
         Request::ListOspfv3Instances => Event::InstanceNames(store.ospfv3_instance_names().await),
+        Request::ListIsisInstances => Event::InstanceNames(store.isis_instance_names().await),
         Request::GetRestApi { table } => Event::RestApi(store.rest_api(&table).await),
         Request::UserExists { name } => Event::UserExists(store.user_exists(&name).await),
         Request::SaveStatus => Event::SaveStatus {

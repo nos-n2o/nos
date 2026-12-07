@@ -962,7 +962,42 @@ InterfaceL3Urpf,
     /// `BgpPeerGroup.send_hold_time`
     BgpPeerGroupSendHoldTime,
     /// the `commit confirmed [minutes]` command (`CommitTransaction`, armed)
-    CommitConfirmed,
+    CommitConfirmed,    /// `Config.isis_instances`
+    IsisInstance,
+    /// `IsisInstance.net`
+    IsisInstanceNet,
+    /// `IsisInstance.is_type`
+    IsisInstanceType,
+    /// `IsisInstance.hostname`
+    IsisInstanceHostname,
+    /// `IsisInstance.metric_style`
+    IsisInstanceMetricStyle,
+    /// `IsisInstance.overload`
+    IsisInstanceOverload,
+    /// `IsisInstance.leak_level_2_into_level_1`
+    IsisInstanceLeak,
+    /// `Config.isis_profiles`
+    IsisProfile,
+    /// `IsisProfile.circuit_type`
+    IsisProfileCircuitType,
+    /// `IsisProfile.network_type`
+    IsisProfileNetworkType,
+    /// `IsisProfile.metric_level_1` and `metric_level_2`
+    IsisProfileMetric,
+    /// `IsisProfile.hello_interval_level_1` and `hello_interval_level_2`
+    IsisProfileHelloInterval,
+    /// `IsisProfile.hello_multiplier`
+    IsisProfileHelloMultiplier,
+    /// `IsisProfile.priority_level_1` and `priority_level_2`
+    IsisProfilePriority,
+    /// `IsisProfile.passive`
+    IsisProfilePassive,
+    /// `IsisProfile.padding`
+    IsisProfilePadding,
+    /// `Interface.isis_profile` (also a subinterface's)
+    InterfaceIsisProfile,
+    /// `RoutingTable.isis_instance`
+    RoutingTableIsisInstance,
 }
 
 /// What an operation does, authored by `nos-config` and served to any client

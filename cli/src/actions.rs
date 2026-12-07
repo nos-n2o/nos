@@ -20,9 +20,9 @@ use crate::pipe::{self, JqStream, JsonArray, Output};
 use crate::session::{self, Mode, Resolved};
 use crate::spec::{self, Doc};
 use crate::{
-    acl_client, bfd_client, bgp_client, client, fdb_client, format, interface_client, lacp_client,
-    lldp_client, log_client, ospf_client, ospfv3_client, radv_client, rib_client, stp_client,
-    udld_client, view, watchdog_client,
+    acl_client, bfd_client, bgp_client, client, fdb_client, format, interface_client, isis_client,
+    lacp_client, lldp_client, log_client, ospf_client, ospfv3_client, radv_client, rib_client,
+    stp_client, udld_client, view, watchdog_client,
 };
 
 /// Per-session cache of operation documentation fetched from `nos-configd`,
@@ -448,6 +448,8 @@ async fn handle_text_action(
         | Resolved::ShowOspfv3Neigh
         | Resolved::ShowOspfv3Interface
         | Resolved::ShowOspfv3Route
+        | Resolved::ShowIsisNeigh
+        | Resolved::ShowIsisInterface
         | Resolved::ShowOspfv3Database { .. }
         | Resolved::ClearBgpSoftIn { .. }
         | Resolved::ClearBgpPeer { .. }
@@ -695,6 +697,14 @@ async fn run_query(action: Resolved, mode: Mode, socket: &Path, watchdog_socket:
         }
         Resolved::ShowOspfv3Interface => {
             show_ospfv3_interface(socket, watchdog_socket).await;
+            Outcome::Continue(mode)
+        }
+        Resolved::ShowIsisNeigh => {
+            show_isis(socket, watchdog_socket, true).await;
+            Outcome::Continue(mode)
+        }
+        Resolved::ShowIsisInterface => {
+            show_isis(socket, watchdog_socket, false).await;
             Outcome::Continue(mode)
         }
         Resolved::ShowOspfInstance => {
@@ -2426,6 +2436,51 @@ async fn show_ospf_interface(config_socket: &Path, watchdog_socket: &Path) {
             Ok(None) => eprintln!(
                 "{}",
                 format::not_running(&format!("ospf instance \'{}\'", instance.name))
+            ),
+            Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
+        }
+    }
+}
+
+/// `show isis neighbor` / `show isis interface`: per instance, the adjacencies
+/// or the circuits.
+async fn show_isis(config_socket: &Path, watchdog_socket: &Path, neighbors: bool) {
+    let cfg = match client::fetch_running_config(config_socket).await {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            eprintln!("error: {}", format::sanitize(&e.to_string()));
+            return;
+        }
+    };
+    if cfg.isis_instances.is_empty() {
+        println!("{}", format::none(None, "isis instances"));
+        return;
+    }
+    for instance in &cfg.isis_instances {
+        match watchdog_client::resolve(
+            watchdog_socket,
+            nos_proto::ServiceRef::IsisInstance(instance.name.clone()),
+        )
+        .await
+        {
+            Ok(Some(sock)) => {
+                println!("isis instance {}:", instance.name);
+                let r = if neighbors {
+                    isis_client::get_neighbors(&sock)
+                        .await
+                        .map(|n| emit(&n, &format::none(None, "isis neighbors")))
+                } else {
+                    isis_client::get_interfaces(&sock)
+                        .await
+                        .map(|i| emit(&i, &format::none(None, "isis interfaces running")))
+                };
+                if let Err(e) = r {
+                    eprintln!("error: {}", format::sanitize(&e.to_string()));
+                }
+            }
+            Ok(None) => eprintln!(
+                "{}",
+                format::not_running(&format!("isis instance '{}'", instance.name))
             ),
             Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
         }

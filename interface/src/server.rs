@@ -86,6 +86,7 @@ fn allowed(role: Role, req: &InterfaceRequest) -> bool {
                     | Role::Ospfd
                     | Role::Ospfv3d
                     | Role::Fdbd
+                    | Role::Isisd
             )
         }
         InterfaceRequest::PushLacpMembers(_)
@@ -97,6 +98,7 @@ fn allowed(role: Role, req: &InterfaceRequest) -> bool {
                 role,
                 Role::Ospfd
                     | Role::Ospfv3d
+                    | Role::Isisd
                     | Role::Stpd
                     | Role::Acld
                     | Role::Lacpd
@@ -776,7 +778,7 @@ mod authz_tests {
                         name: String::new()
                     }
                 ),
-                query,
+                query || role == Role::Isisd,
                 "{role:?} single query"
             );
             assert_eq!(
@@ -786,7 +788,7 @@ mod authz_tests {
                         name: String::new()
                     }
                 ),
-                query,
+                query || role == Role::Isisd,
                 "{role:?} single aggregate query"
             );
             assert_eq!(
@@ -796,7 +798,7 @@ mod authz_tests {
                         name: String::new()
                     }
                 ),
-                query,
+                query || role == Role::Isisd,
                 "{role:?} domain query"
             );
         }
@@ -825,6 +827,7 @@ mod authz_tests {
                     role,
                     Role::Ospfd
                         | Role::Ospfv3d
+                        | Role::Isisd
                         | Role::Stpd
                         | Role::Acld
                         | Role::Lacpd

@@ -259,6 +259,10 @@ pub enum Resolved {
     ShowOspfv3Neigh,
     /// `show ospfv3 interface` (#1438).
     ShowOspfv3Interface,
+    /// `show isis neighbor`.
+    ShowIsisNeigh,
+    /// `show isis interface`.
+    ShowIsisInterface,
     /// `show ospfv3 route` (#1453).
     ShowOspfv3Route,
     /// `show ospfv3 database` — mirrors `ShowOspfDatabase`, across every
@@ -450,6 +454,8 @@ impl Resolved {
             | Resolved::ShowOspfRoute
             | Resolved::ShowOspfv3Interface
             | Resolved::ShowOspfv3Route
+            | Resolved::ShowIsisNeigh
+            | Resolved::ShowIsisInterface
             | Resolved::Error(_) => false,
         }
     }
@@ -596,6 +602,8 @@ pub fn resolve(mode: &Mode, cmd: Command) -> Resolved {
         Command::ShowOspfv3Instance => Resolved::ShowOspfv3Instance,
         Command::ShowOspfv3Neigh => Resolved::ShowOspfv3Neigh,
         Command::ShowOspfv3Interface => Resolved::ShowOspfv3Interface,
+        Command::ShowIsisNeigh => Resolved::ShowIsisNeigh,
+        Command::ShowIsisInterface => Resolved::ShowIsisInterface,
         Command::ShowOspfv3Route => Resolved::ShowOspfv3Route,
         Command::ShowOspfv3Database {
             lsa_type,
@@ -750,6 +758,8 @@ fn resolve_in_transaction(path: &Path, cmd: Command) -> Resolved {
         | Command::ShowOspfv3Instance
         | Command::ShowOspfv3Neigh
         | Command::ShowOspfv3Interface
+        | Command::ShowIsisNeigh
+        | Command::ShowIsisInterface
         | Command::ShowOspfv3Route
         | Command::ShowOspfv3Database { .. }
         | Command::ClearBgpSoftIn { .. }

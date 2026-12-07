@@ -45,6 +45,8 @@ The project's Claude tooling is tracked in `.claude/`, so every worktree (incl. 
 | `ospf/` | `nos-ospf` | OSPF daemon — one process per `OspfInstance`; RFC 2328 Hello discovery and DBD/LSR/LSU/LSAck adjacencies to `Full` with a per-area LSDB over point-to-point and broadcast links, plus §16 SPF pushed to `nos-ribd` — see `ospf/CLAUDE.md` |
 | `ospf-common/` | `nos-ospf-common` | AF-agnostic logic for `nos-ospf`/`nos-ospfv3` — §9.4 DR/BDR election, §10.5 neighbor FSM, the generic LSA store (§13/§14), DBD exchange (§10.6-10.8), AllDRouters join/leave; no NOS deps — `ospf-common/CLAUDE.md` |
 | `ospfv3/` | `nos-ospfv3` | OSPFv3 (RFC 5340, IPv6 OSPF) daemon — one process per `Ospfv3Instance`, mirroring `nos-ospfd` over IPv6 raw protocol-89 sockets (RFC 7166 auth, ABR, ASBR) — see `ospfv3/CLAUDE.md` |
+| `isis/` | `nos-isis` | IS-IS daemon (`nos-isisd`) — one process per `IsisInstance`; ISO 10589 hellos and adjacencies (LAN with DIS, point-to-point three-way, levels 1 and 2) over raw `AF_PACKET`; LSDB, SPF and route install follow (#1966) — see `isis/CLAUDE.md` |
+| `spf/` | `nos-spf` | Generic Dijkstra with ECMP first hops and reverse distances (transit and usable flags); no NOS deps, used by `nos-isis` from #1966 |
 | `lacp/` | `nos-lacp` | LACP daemon (`nos-lacpd`) — one fixed process: IEEE 802.1AX LACPDUs over raw `AF_PACKET` for every `Lacp`-mode `PortAggregate` member, pushing the active set to `nos-interfaced` (owns the bond) — see `lacp/CLAUDE.md` |
 | `stp/` | `nos-stp` | Spanning tree: pure RSTP/MSTP/Rapid-PVST+ core plus `nos-stpd`, one fixed process with a raw `AF_PACKET` BPDU socket per port, pushing states to `nos-interfaced` — see `stp/CLAUDE.md` |
 | `lldp/` | `nos-lldp` | LLDP daemon (`nos-lldpd`), one fixed process: IEEE 802.1AB over raw `AF_PACKET` per `Interface` with `lldp transmit`/`receive`; no rtnetlink — see `lldp/CLAUDE.md` |
@@ -113,7 +115,7 @@ Mechanisms live in [`docs/architecture/`](docs/architecture/README.md) (also ben
 - A subscriber sends its request and never writes again: the server must not close a subscribed connection on request-side EOF.
 
 **Process supervision** ([page](docs/architecture/supervision.md))
-- `nos-watchdogd` supervises everything; per-object families (`nos-bgpd`, `nos-ribd`, `nos-ospfd`, `nos-ospfv3d`, `nos-fdbd`, `nos-restd`, `nos-sshd` (opt-in per table, root)) are spawned from `Request::SubscribeDiff`; `nos-interfaced`, `nos-logd`, `nos-lacpd`, `nos-lldpd`, `nos-stpd`, `nos-bfdd`, `nos-acld`, `nos-radvd`, `nos-udldd` are single fixed processes.
+- `nos-watchdogd` supervises everything; per-object families (`nos-bgpd`, `nos-ribd`, `nos-ospfd`, `nos-ospfv3d`, `nos-isisd`, `nos-fdbd`, `nos-restd`, `nos-sshd` (opt-in per table, root)) are spawned from `Request::SubscribeDiff`; `nos-interfaced`, `nos-logd`, `nos-lacpd`, `nos-lldpd`, `nos-stpd`, `nos-bfdd`, `nos-acld`, `nos-radvd`, `nos-udldd` are single fixed processes.
 - The first diff on a connection is authoritative (stop anything not in it); `Modified` is a no-op at watchdog level because daemons re-resolve their own config.
 - Crash backoff is exponential (1s to 30s); SIGINT then 10s then kill; `docker-compose.yml` keeps `stop_grace_period: 15s`.
 - Every supervised process gets its identity on stdin (`ProcessSpec::with_identity`).

@@ -375,6 +375,12 @@ impl ConfigStore {
         r.ospfv3_instances.iter().map(|i| i.name.clone()).collect()
     }
 
+    /// IS-IS instance names of the running config (no config clone).
+    pub async fn isis_instance_names(&self) -> Vec<String> {
+        let r = self.0.running.read().await;
+        r.isis_instances.iter().map(|i| i.name.clone()).collect()
+    }
+
     /// `rest_api` pinned to routing table `table` in the running config (#759).
     pub async fn rest_api(&self, table: &str) -> Option<nos_proto::RestApi> {
         let r = self.0.running.read().await;
@@ -1933,6 +1939,7 @@ mod tests {
                     name: "rt1".to_string(),
                     bgp_instance: Some("r1".to_string()),
                     ospf_instance: None,
+                    isis_instance: None,
                     static_routing_instance: None,
                     redistribute: Vec::new(),
                 }],

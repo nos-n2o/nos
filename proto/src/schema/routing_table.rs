@@ -59,6 +59,8 @@ pub enum RedistributeTarget {
     Ospf,
     /// Appended last: postcard encodes variants by index.
     Ospfv3,
+    /// Redistribute into an IS-IS instance. Appended (postcard indexes variants).
+    Isis,
 }
 
 impl RedistributeTarget {
@@ -68,6 +70,7 @@ impl RedistributeTarget {
             RedistributeTarget::Bgp => "bgp",
             RedistributeTarget::Ospf => "ospf",
             RedistributeTarget::Ospfv3 => "ospfv3",
+            RedistributeTarget::Isis => "isis",
         }
     }
 }
@@ -340,6 +343,10 @@ pub struct RoutingTableDistance {
     #[serde(default)]
     #[cli(topic = RoutingTableDistanceValue, words = "vpn")]
     pub vpn: Option<u8>,
+    /// IS-IS routes (default 115).
+    #[serde(default)]
+    #[cli(topic = RoutingTableDistanceValue, words = "isis")]
+    pub isis: Option<u8>,
 }
 
 fn valid_table_distance(d: &RoutingTableDistance) -> garde::Result {
@@ -352,6 +359,7 @@ fn valid_table_distance(d: &RoutingTableDistance) -> garde::Result {
         d.ospf_external,
         d.evpn,
         d.vpn,
+        d.isis,
     ];
     if all.contains(&Some(0)) {
         return Err(garde::Error::new(
@@ -393,6 +401,13 @@ pub struct RoutingTable {
     #[cli(topic = RoutingTableOspfInstance)]
     /// `OSPFv2` instance bound to this table, if any.
     pub ospf_instance: Option<String>,
+
+    /// IS-IS instance bound to this table, if any (one instance per table,
+    /// one table per instance).
+    #[serde(default)]
+    #[garde(custom(|ii: &Option<String>, ctx: &Config| isis_instance_reference_valid(ii.as_ref(), ctx)))]
+    #[cli(topic = RoutingTableIsisInstance)]
+    pub isis_instance: Option<String>,
 
     /// Associates this table with `Ospfv3Instance`s (RFC 5340): a separate
     /// field, not a widened `ospf_instance`, since `nos-ospfd`/`nos-ospfv3d`
@@ -504,6 +519,27 @@ fn ospf_instance_reference_valid(ospf_instance: Option<&String>, ctx: &Config) -
     if claims > 1 {
         return Err(garde::Error::new(
             "ospf instance is already associated with another routing table",
+        ));
+    }
+    Ok(())
+}
+
+/// Same shape as `ospf_instance_reference_valid`, checked against `ctx.isis_instances`.
+fn isis_instance_reference_valid(isis_instance: Option<&String>, ctx: &Config) -> garde::Result {
+    let Some(name) = isis_instance else {
+        return Ok(());
+    };
+    if !ctx.isis_instances.iter().any(|i| &i.name == name) {
+        return Err(garde::Error::new("referenced isis instance does not exist"));
+    }
+    let claims = ctx
+        .routing_tables
+        .iter()
+        .filter(|t| t.isis_instance.as_deref() == Some(name.as_str()))
+        .count();
+    if claims > 1 {
+        return Err(garde::Error::new(
+            "isis instance is already associated with another routing table",
         ));
     }
     Ok(())
@@ -630,6 +666,11 @@ fn valid_redistribute_rule(
                 "redistribute to bgp requires bgp-instance to be set",
             ));
         }
+        if redistribute.to == RedistributeTarget::Isis && table.isis_instance.is_none() {
+            return Err(garde::Error::new(
+                "redistribute to isis requires isis-instance to be set",
+            ));
+        }
         if redistribute.to == RedistributeTarget::Ospf && table.ospf_instance.is_none() {
             return Err(garde::Error::new(
                 "redistribute to ospf requires ospf-instance to be set",
@@ -698,11 +739,19 @@ fn valid_redistribute_rule(
             ));
         }
         redistribute_policy_reference_valid(redistribute.policy.as_ref(), ctx)?;
-        if (redistribute.metric.is_some() || redistribute.metric_type.is_some())
-            && redistribute.to != RedistributeTarget::Ospf
+        if redistribute.metric_type.is_some() && redistribute.to != RedistributeTarget::Ospf {
+            return Err(garde::Error::new(
+                "redistribute metric-type applies to 'to ospf' only",
+            ));
+        }
+        if redistribute.metric.is_some()
+            && !matches!(
+                redistribute.to,
+                RedistributeTarget::Ospf | RedistributeTarget::Isis
+            )
         {
             return Err(garde::Error::new(
-                "redistribute metric/metric-type apply to 'to ospf' only",
+                "redistribute metric applies to 'to ospf' and 'to isis' only",
             ));
         }
         if redistribute
@@ -867,6 +916,7 @@ mod tests {
             name: name.to_string(),
             bgp_instance: bgp_instance.map(str::to_string),
             ospf_instance: None,
+            isis_instance: None,
             static_routing_instance: sri.map(str::to_string),
             redistribute: Vec::new(),
         }

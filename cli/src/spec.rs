@@ -302,6 +302,20 @@ const OSPFV3_INSTANCE_DOC: Doc = Doc::Local {
              Ospfv3Instance's nos-ospfv3d.",
 };
 
+const ISIS_NEIGH_DOC: Doc = Doc::Local {
+    summary: "Show the IS-IS adjacencies across every instance.",
+    detail: "Queries every configured IsisInstance's nos-isisd (each resolved via \
+             nos-watchdogd): one row per neighbor and level with system id, hostname, \
+             interface, state, hold time and the RFC 5303 three-way state.",
+};
+
+const ISIS_IF_DOC: Doc = Doc::Local {
+    summary: "Show the IS-IS circuits across every instance.",
+    detail: "Queries every configured IsisInstance's nos-isisd: one row per circuit with \
+             its levels, link type, state, Designated IS per level, metrics and the number \
+             of adjacencies that are Up.",
+};
+
 const OSPFV3_NEIGH_DOC: Doc = Doc::Local {
     summary: "Show a one-line-per-neighbor OSPFv3 adjacency summary across every instance.",
     detail: "Mirrors 'show ospf neigh' for OSPFv3 (RFC 5340): queries every configured \
@@ -1570,6 +1584,10 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
     cmd!(["show" "ospfv3" "interface"], OSPFV3_IF_DOC, Always, Command::ShowOspfv3Interface),
     cmd!(["show" "ospfv3" "interfaces"], OSPFV3_IF_DOC, Always, Command::ShowOspfv3Interface),
     cmd!(["show" "ospfv3" "route"], OSPFV3_ROUTE_DOC, Always, Command::ShowOspfv3Route),
+    cmd!(["show" "isis" "neighbor"], ISIS_NEIGH_DOC, Always, Command::ShowIsisNeigh),
+    cmd!(["show" "isis" "neighbors"], ISIS_NEIGH_DOC, Always, Command::ShowIsisNeigh),
+    cmd!(["show" "isis" "interface"], ISIS_IF_DOC, Always, Command::ShowIsisInterface),
+    cmd!(["show" "isis" "interfaces"], ISIS_IF_DOC, Always, Command::ShowIsisInterface),
     cmd!(["show" "ospfv3" "database"],
         OSPFV3_DB_DOC,
         Always,

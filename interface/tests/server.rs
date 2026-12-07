@@ -29,6 +29,7 @@ async fn sample_interfaces() -> Interfaces {
                 addresses: vec![],
                 routing_table: None,
                 ospf_profile: None,
+                isis_profile: None,
                 switching_profile: None,
                 port_aggregate: None,
                 lacp_port_priority: None,
@@ -56,6 +57,7 @@ async fn sample_interfaces() -> Interfaces {
                     addresses: vec![sample_address()],
                     routing_table: Some("rt1".to_string()),
                     ospf_profile: None,
+                    isis_profile: None,
                 }],
                 ..Default::default()
             },
@@ -65,6 +67,7 @@ async fn sample_interfaces() -> Interfaces {
                 addresses: vec![],
                 routing_table: None,
                 ospf_profile: None,
+                isis_profile: None,
                 switching_profile: None,
                 port_aggregate: None,
                 lacp_port_priority: None,

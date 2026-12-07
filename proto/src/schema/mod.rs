@@ -22,6 +22,10 @@ pub mod community_alias;
 pub mod community_group;
 /// Interfaces and subinterfaces (`Interface`) with their L3 attachment points.
 pub mod interface;
+/// An IS-IS speaker (`IsisInstance`), one `nos-isisd` process each.
+pub mod isis_instance;
+/// IS-IS circuit profiles (`IsisProfile`): level, link type, metrics, timers.
+pub mod isis_profile;
 pub mod lldp;
 /// Named LLDP-MED settings (`LldpMedProfile`) that interfaces attach.
 pub mod lldp_med_profile;
@@ -98,6 +102,11 @@ pub use community_group::CommunityGroup;
 pub use interface::{
     loopback_table_name, Forwarding, Interface, InterfaceAddress, L3Settings, Subinterface, Urpf,
     LOOPBACK_PREFIX,
+};
+pub use isis_instance::{parse_net, IsisInstance, IsisMetricStyle, IsisType, Net};
+pub use isis_profile::{
+    IsisNetworkType, IsisPadding, IsisProfile, ISIS_HELLO_INTERVAL_DEFAULT,
+    ISIS_HELLO_MULTIPLIER_DEFAULT, ISIS_METRIC_DEFAULT, ISIS_METRIC_MAX, ISIS_PRIORITY_DEFAULT,
 };
 pub use lldp::{
     LldpAltitudeUnit, LldpCivicAddress, LldpCivicElement, LldpCoordinate, LldpDatum,
@@ -183,6 +192,20 @@ pub struct Config {
     #[cli(topic = Ospfv3Instance, words = "ospfv3 instance")]
     /// `OSPFv3` speakers; each gets its own `nos-ospfv3d` process.
     pub ospfv3_instances: Vec<Ospfv3Instance>,
+
+    /// IS-IS speakers; each gets its own `nos-isisd` process. `serde(default)`
+    /// so on-disk config saved before this field existed still loads.
+    #[serde(default)]
+    #[garde(dive)]
+    #[cli(topic = IsisInstance, words = "isis instance")]
+    pub isis_instances: Vec<IsisInstance>,
+
+    /// Named IS-IS circuit parameter sets, referenced by `isis-profile` from
+    /// interfaces and subinterfaces.
+    #[serde(default)]
+    #[garde(dive)]
+    #[cli(topic = IsisProfile, words = "isis profile")]
+    pub isis_profiles: Vec<IsisProfile>,
 
     #[garde(dive)]
     #[cli(topic = StaticRoutingInstance)]
@@ -387,6 +410,8 @@ impl Default for Config {
             routing_tables: Vec::new(),
             ospf_instances: Vec::new(),
             ospfv3_instances: Vec::new(),
+            isis_instances: Vec::new(),
+            isis_profiles: Vec::new(),
             static_routing_instances: Vec::new(),
             interfaces: Vec::new(),
             policy_definitions: Vec::new(),
