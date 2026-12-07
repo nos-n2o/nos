@@ -1450,6 +1450,43 @@ async fn a_daemon_role_can_read_but_not_edit() {
     );
 }
 
+/// `nos-ztpd` asks whether the router is at factory default and applies a
+/// provisioned config; `nos-probed` asks for a user's role (#1841, #1735).
+#[tokio::test]
+async fn ztp_and_probe_requests_over_ipc() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("config.sock");
+    let store = ConfigStore::new(Config::default(), None);
+    let _srv = store
+        .start_ipc_server(&ListenAddr::Unix(path.clone()), &server_identity())
+        .unwrap();
+
+    let (mut reader, mut writer) = connect_as(&path, "ztpd", "").await;
+    writer.send(Request::IsFactoryDefault).await.unwrap();
+    assert!(matches!(
+        next_event(&mut reader).await,
+        Event::FactoryDefault(_)
+    ));
+    // A config with no user is refused by the apply.
+    writer
+        .send(Request::ZtpApply {
+            config: Box::new(Config::default()),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(next_event(&mut reader).await, Event::Error(_)));
+
+    let (mut reader, mut writer) = connect_as(&path, "probed", "").await;
+    writer
+        .send(Request::GetUserRole {
+            name: "nobody".into(),
+            claim: None,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(next_event(&mut reader).await, Event::UserRole(_)));
+}
+
 /// `Restd` edits on behalf of a user, so it must be let through.
 #[tokio::test]
 async fn restd_and_users_can_edit() {
