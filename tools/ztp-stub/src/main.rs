@@ -18,8 +18,27 @@ use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UdpSocket};
 
+/// `nos-ztp-stub <serve flags>` runs the fixture; `nos-ztp-stub client <iface>
+/// <mac>` is a DHCP client on one link (#1743).
 #[derive(Parser)]
-#[command(name = "nos-ztp-stub")]
+#[command(
+    name = "nos-ztp-stub",
+    args_conflicts_with_subcommands = true,
+    subcommand_negates_reqs = true
+)]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Option<Cmd>,
+    #[command(flatten)]
+    serve: Option<Args>,
+}
+
+#[derive(clap::Subcommand)]
+enum Cmd {
+    Client { iface: String, mac: String },
+}
+
+#[derive(clap::Args)]
 struct Args {
     /// This server's address: DHCP server id, router, DNS server, name target.
     #[arg(long)]
@@ -67,15 +86,14 @@ fn pick(opt: &str, auto: [u8; 32]) -> anyhow::Result<Option<Vec<u8>>> {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    // `nos-ztp-stub client <iface> <mac>`: a DHCP client on one link (#1743).
-    let raw: Vec<String> = std::env::args_os()
-        .skip(1)
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect();
-    if raw.first().map(String::as_str) == Some("client") {
-        return client(&raw[1..], &Net::default()).await;
+    match Cli::parse() {
+        Cli {
+            cmd: Some(Cmd::Client { iface, mac }),
+            ..
+        } => client(&[iface, mac], &Net::default()).await,
+        Cli { serve: Some(a), .. } => serve_all(&a, [67, 53, 80, 443]).await,
+        _ => anyhow::bail!("usage: nos-ztp-stub <serve flags> | client <iface> <mac>"),
     }
-    serve_all(&Args::parse(), [67, 53, 80, 443]).await
 }
 
 /// DHCP, DNS, HTTP and HTTPS on `ports` (in that order).
@@ -529,7 +547,7 @@ mod tests {
             "aG9zdG5hbWU6IHgK",
         ];
         v.extend_from_slice(extra);
-        Args::parse_from(v)
+        Cli::parse_from(v).serve.unwrap()
     }
 
     #[test]
@@ -636,5 +654,23 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         assert!(!t.is_finished(), "a listener failed to bind");
         t.abort();
+    }
+
+    #[test]
+    fn the_command_line_is_a_fixture_or_a_client() {
+        let c = Cli::try_parse_from(["nos-ztp-stub", "client", "eth1", "020000000009"]).unwrap();
+        assert!(matches!(c.cmd, Some(Cmd::Client { .. })) && c.serve.is_none());
+        let s = Cli::try_parse_from([
+            "nos-ztp-stub",
+            "--ip",
+            "10.0.0.1",
+            "--offer",
+            "10.0.0.2",
+            "--config-b64",
+            "eA==",
+        ])
+        .unwrap();
+        assert!(s.cmd.is_none() && s.serve.is_some());
+        assert!(Cli::try_parse_from(["nos-ztp-stub", "--ip", "10.0.0.1"]).is_err());
     }
 }
