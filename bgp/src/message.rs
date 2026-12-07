@@ -2159,6 +2159,7 @@ fn encode_rtc_nlris(nlris: &[RtcNlri], out: &mut Vec<u8>) {
 /// skipped by their own declared lengths (this crate never emits any, but
 /// stays tolerant of a peer that does). `add_path_afis` decides whether this
 /// batch's own `afi` carries a leading Path Identifier per NLRI entry.
+#[allow(clippy::too_many_lines, reason = "one arm per SAFI, each a struct literal")]
 fn decode_mp_reach(
     data: &[u8],
     add_path_afis: &HashSet<(u16, u8)>,
