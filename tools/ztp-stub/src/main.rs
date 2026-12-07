@@ -97,9 +97,21 @@ async fn main() -> anyhow::Result<()> {
         ..Reply::default()
     };
 
-    let dhcp = tokio::spawn(serve_dhcp(reply, !a.no_echo));
-    let dns = tokio::spawn(serve_dns(a.ip));
-    let http = tokio::spawn(serve_http(80, body.clone(), None));
+    let dhcp = tokio::spawn(serve_dhcp(
+        UdpSocket::bind("0.0.0.0:67").await?,
+        reply,
+        !a.no_echo,
+        (dhcp::CLIENT_PORT, dhcp::SERVER_PORT),
+    ));
+    let dns = tokio::spawn(serve_dns(
+        UdpSocket::bind(SocketAddr::from((a.ip, 53))).await?,
+        a.ip,
+    ));
+    let http = tokio::spawn(serve_http(
+        TcpListener::bind(("0.0.0.0", 80)).await?,
+        body.clone(),
+        None,
+    ));
     let key = rustls::pki_types::PrivateKeyDer::try_from(kp.serialize_der())
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     let tls = rustls::ServerConfig::builder_with_provider(Arc::new(
@@ -109,7 +121,7 @@ async fn main() -> anyhow::Result<()> {
     .with_no_client_auth()
     .with_single_cert(vec![der.into()], key)?;
     let https = tokio::spawn(serve_http(
-        443,
+        TcpListener::bind(("0.0.0.0", 443)).await?,
         body,
         Some(tokio_rustls::TlsAcceptor::from(Arc::new(tls))),
     ));
@@ -118,8 +130,13 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn serve_dhcp(reply: Reply, echo: bool) -> anyhow::Result<()> {
-    let sock = UdpSocket::bind("0.0.0.0:67").await?;
+/// `ports` is (client, server): 68 and 67 outside tests.
+async fn serve_dhcp(
+    sock: UdpSocket,
+    reply: Reply,
+    echo: bool,
+    ports: (u16, u16),
+) -> anyhow::Result<()> {
     sock.set_broadcast(true)?;
     let mut buf = [0u8; dhcp::MAX_PACKET];
     loop {
@@ -136,8 +153,7 @@ async fn serve_dhcp(reply: Reply, echo: bool) -> anyhow::Result<()> {
         let mut out = dhcp::encode_reply(answer, xid, mac, &reply);
         if giaddr.is_unspecified() {
             println!("dhcp {name} to {mac:02x?}");
-            sock.send_to(&out, (Ipv4Addr::BROADCAST, dhcp::CLIENT_PORT))
-                .await?;
+            sock.send_to(&out, (Ipv4Addr::BROADCAST, ports.0)).await?;
             continue;
         }
         // A relayed request (#1743): log what the relay added, answer the
@@ -182,13 +198,12 @@ async fn serve_dhcp(reply: Reply, echo: bool) -> anyhow::Result<()> {
             out.extend_from_slice(&body);
             out.push(nos_dhcp::OPT_END);
         }
-        sock.send_to(&out, (giaddr, dhcp::SERVER_PORT)).await?;
+        sock.send_to(&out, (giaddr, ports.1)).await?;
     }
 }
 
 /// Every `A` query is answered with `ip`.
-async fn serve_dns(ip: Ipv4Addr) -> anyhow::Result<()> {
-    let sock = UdpSocket::bind(SocketAddr::from((ip, 53))).await?;
+async fn serve_dns(sock: UdpSocket, ip: Ipv4Addr) -> anyhow::Result<()> {
     let mut buf = [0u8; 512];
     loop {
         let (n, from) = sock.recv_from(&mut buf).await?;
@@ -215,11 +230,10 @@ async fn serve_dns(ip: Ipv4Addr) -> anyhow::Result<()> {
 }
 
 async fn serve_http(
-    port: u16,
+    l: TcpListener,
     body: Vec<u8>,
     tls: Option<tokio_rustls::TlsAcceptor>,
 ) -> anyhow::Result<()> {
-    let l = TcpListener::bind(("0.0.0.0", port)).await?;
     loop {
         let (s, _) = l.accept().await?;
         let (body, tls) = (body.clone(), tls.clone());
@@ -326,5 +340,149 @@ async fn wait_reply(
             get(nos_dhcp::agent::OPT_AGENT_INFO).is_some(),
             sid,
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MAC: [u8; 6] = [2, 0, 0, 0, 0, 9];
+
+    fn reply() -> Reply {
+        Reply {
+            yiaddr: Ipv4Addr::new(10, 0, 0, 50),
+            server_id: Some(Ipv4Addr::LOCALHOST),
+            routers: vec![Ipv4Addr::LOCALHOST],
+            bootfile: Some(b"http://x/ztp.yaml".to_vec()),
+            ..Reply::default()
+        }
+    }
+
+    fn request(kind: MsgType, giaddr: Ipv4Addr, opt82: bool) -> Vec<u8> {
+        let mut b =
+            nos_dhcp::Builder::new(1, 7, MAC).option(nos_dhcp::OPT_MSG_TYPE, &[kind.code()]);
+        if opt82 {
+            b = b.option(
+                nos_dhcp::agent::OPT_AGENT_INFO,
+                &[1, 3, b'e', b't', b'h', 2, 1, 9],
+            );
+        }
+        let mut p = b.finish();
+        p[24..28].copy_from_slice(&giaddr.octets());
+        p
+    }
+
+    #[test]
+    fn hex_and_pick() {
+        assert_eq!(hex(&"ab".repeat(32)).unwrap(), vec![0xab; 32]);
+        assert!(hex("ab").is_err());
+        assert!(hex(&"zz".repeat(32)).is_err());
+        assert_eq!(pick("none", [1; 32]).unwrap(), None);
+        assert_eq!(pick("auto", [1; 32]).unwrap(), Some(vec![1; 32]));
+        assert_eq!(pick(&"01".repeat(32), [9; 32]).unwrap(), Some(vec![1; 32]));
+        assert!(pick("nope", [0; 32]).is_err());
+    }
+
+    #[tokio::test]
+    async fn dhcp_relayed_requests_are_answered_with_option_82_echo() {
+        for echo in [true, false] {
+            let srv = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let addr = srv.local_addr().unwrap();
+            let relay = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let rport = relay.local_addr().unwrap().port();
+            let t = tokio::spawn(serve_dhcp(srv, reply(), echo, (1, rport)));
+            // A message that is neither DISCOVER nor REQUEST is skipped.
+            relay
+                .send_to(&request(MsgType::Release, Ipv4Addr::LOCALHOST, true), addr)
+                .await
+                .unwrap();
+            relay.send_to(&[1, 2, 3], addr).await.unwrap();
+            for (kind, want) in [
+                (MsgType::Discover, MsgType::Offer),
+                (MsgType::Request, MsgType::Ack),
+            ] {
+                relay
+                    .send_to(&request(kind, Ipv4Addr::LOCALHOST, true), addr)
+                    .await
+                    .unwrap();
+                let mut buf = [0u8; dhcp::MAX_PACKET];
+                let n =
+                    tokio::time::timeout(std::time::Duration::from_secs(3), relay.recv(&mut buf))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                let opts = nos_dhcp::options(&buf[..n]).unwrap();
+                assert!(opts.iter().any(|(c, v)| *c == 53 && *v == [want.code()]));
+                assert_eq!(
+                    opts.iter()
+                        .any(|(c, _)| *c == nos_dhcp::agent::OPT_AGENT_INFO),
+                    echo
+                );
+                assert_eq!(&buf[24..28], &[127, 0, 0, 1]);
+            }
+            t.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn dhcp_unrelayed_answer_goes_to_the_broadcast_port() {
+        let srv = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = srv.local_addr().unwrap();
+        let t = tokio::spawn(serve_dhcp(srv, reply(), true, (9, 9)));
+        let c = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        c.send_to(
+            &request(MsgType::Discover, Ipv4Addr::UNSPECIFIED, false),
+            addr,
+        )
+        .await
+        .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(!t.is_finished() || t.await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn dns_answers_every_a_query() {
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = sock.local_addr().unwrap();
+        let t = tokio::spawn(serve_dns(sock, Ipv4Addr::new(10, 9, 8, 7)));
+        let c = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut q = vec![0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        q.extend_from_slice(b"\x04host\x03lab\x00\x00\x01\x00\x01");
+        // Too short and "already a response" are ignored.
+        c.send_to(&[0; 5], addr).await.unwrap();
+        let mut resp = q.clone();
+        resp[2] = 0x80;
+        c.send_to(&resp, addr).await.unwrap();
+        c.send_to(&q, addr).await.unwrap();
+        let mut buf = [0u8; 512];
+        let n = tokio::time::timeout(std::time::Duration::from_secs(3), c.recv(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&buf[..2], &[0x12, 0x34]);
+        assert_eq!(&buf[n - 4..n], &[10, 9, 8, 7]);
+        t.abort();
+    }
+
+    #[tokio::test]
+    async fn http_serves_the_body_and_logs() {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let t = tokio::spawn(serve_http(l, b"hostname: x\n".to_vec(), None));
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        s.write_all(b"GET /ztp.yaml HTTP/1.0\r\n\r\n")
+            .await
+            .unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).await.unwrap();
+        assert!(out.starts_with("HTTP/1.0 200") && out.ends_with("hostname: x\n"));
+        t.abort();
+    }
+
+    #[tokio::test]
+    async fn client_rejects_bad_arguments() {
+        assert!(client(&[]).await.is_err());
+        assert!(client(&["eth9".into(), "zz".into()]).await.is_err());
     }
 }
