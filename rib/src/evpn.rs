@@ -663,8 +663,7 @@ mod tests {
 
     fn hops(rib: &Rib, p: &str) -> Vec<IpAddr> {
         rib.best_route(&p.parse().unwrap())
-            .map(|e| e.next_hops.iter().map(|h| h.gateway).collect())
-            .unwrap_or_default()
+            .map_or_default(|e| e.next_hops.iter().map(|h| h.gateway).collect())
     }
 
     #[test]
