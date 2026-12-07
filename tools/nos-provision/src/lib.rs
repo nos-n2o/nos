@@ -642,6 +642,11 @@ pub struct Args {
     #[arg(long)]
     pub vpn: bool,
 
+    /// If set, adds `address-family ipv4-labeled-unicast` and
+    /// `ipv6-labeled-unicast` (RFC 8277, SAFI 4) to `--peer-group` (#1819).
+    #[arg(long)]
+    pub labeled_unicast: bool,
+
     /// If set, adds `address-family vpnv4-flowspec` and `vpnv6-flowspec`
     /// (RFC 8955 section 8, SAFI 134) to `--peer-group`; needs `--vpn`.
     #[arg(long)]
@@ -4177,7 +4182,12 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
     let vpn = [AddressFamily::Vpnv4Unicast, AddressFamily::Vpnv6Unicast];
     let vpn_flowspec = [AddressFamily::Vpnv4Flowspec, AddressFamily::Vpnv6Flowspec];
     let rtc = [AddressFamily::RtConstraint];
+    let labeled = [
+        AddressFamily::Ipv4LabeledUnicast,
+        AddressFamily::Ipv6LabeledUnicast,
+    ];
     for (on, families) in [
+        (args.labeled_unicast, &labeled[..]),
         (args.flowspec, &flowspec[..]),
         (args.vpn, &vpn[..]),
         (args.vpn_flowspec, &vpn_flowspec[..]),
@@ -6541,8 +6551,17 @@ mod tests {
             "eth1",
             "--remove-interface-peer",
             "eth2",
+            "--labeled-unicast",
         ])
         .unwrap();
+        has(
+            &o,
+            &ConfigOp::BgpPeerGroup(BgpPeerGroupOp::AddAddressFamily {
+                instance: "r1".into(),
+                name: "pg1".into(),
+                af: AddressFamily::Ipv4LabeledUnicast,
+            }),
+        );
         has(
             &o,
             &ConfigOp::BgpPeer(BgpPeerOp::Delete {

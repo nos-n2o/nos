@@ -2221,11 +2221,22 @@ async fn show_bgp_vpn(
         {
             Ok(Some(bgp_socket)) => {
                 let mut out = PagedOut::new(&instance.name);
-                let walked =
+                let labeled = matches!(
+                    family,
+                    nos_proto::AddressFamily::Ipv4LabeledUnicast
+                        | nos_proto::AddressFamily::Ipv6LabeledUnicast
+                );
+                let walked = if labeled {
+                    bgp_client::for_each_labeled_routes_page(&bgp_socket, family, |page| {
+                        out.page(page.is_empty(), || format::render_bgp_labeled_lines(page));
+                    })
+                    .await
+                } else {
                     bgp_client::for_each_vpn_routes_page(&bgp_socket, family, rd, |page| {
                         out.page(page.is_empty(), || format::render_bgp_vpn_lines(page));
                     })
-                    .await;
+                    .await
+                };
                 out.finish(walked, &format::render_bgp_vpn(&instance.name, family, &[]));
             }
             Ok(None) => eprintln!(

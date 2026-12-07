@@ -17,6 +17,8 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | GET | `/v1/bgp/bmp` | BMP station connections and frame counters (RFC 7854), per instance | show |
 | GET | `/v1/bgp/evpn` | One page of received EVPN routes, per instance | show |
 | GET | `/v1/bgp/flowspec` | One page of received Flowspec routes, per instance | show |
+| GET | `/v1/bgp/ipv4-labeled-unicast` | One page of received IPv4 labeled-unicast routes (RFC 8277, SAFI 4), per instance | show |
+| GET | `/v1/bgp/ipv6-labeled-unicast` | One page of received IPv6 labeled-unicast routes (RFC 8277, SAFI 4), per instance | show |
 | GET | `/v1/bgp/routes` | One page of IPv4/IPv6 unicast routes with RPKI origin validation state, per instance | show |
 | GET | `/v1/bgp/rpki` | RPKI cache sessions (RFC 8210), per instance | show |
 | GET | `/v1/bgp/summary` | BGP session summary, per instance | show |

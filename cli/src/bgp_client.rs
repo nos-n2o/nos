@@ -165,6 +165,29 @@ pub async fn for_each_vpn_routes_page(
     .await
 }
 
+/// Walks the instance's received labeled-unicast paths of `family`
+/// (`show bgp ipv4|ipv6 labeled-unicast`, #1819).
+pub async fn for_each_labeled_routes_page(
+    bgp_socket: &Path,
+    family: nos_proto::AddressFamily,
+    on_page: impl FnMut(&[nos_proto::LabeledRouteSummary]),
+) -> Result<(), BgpClientError> {
+    walk(
+        bgp_socket,
+        |after| BgpRequest::GetLabeledRoutesPage {
+            family,
+            after,
+            limit: nos_proto::BGP_PAGE_MAX,
+        },
+        |e| match e {
+            BgpEvent::LabeledRoutesPage { routes, next } => Ok((routes, next)),
+            other => Err(other),
+        },
+        on_page,
+    )
+    .await
+}
+
 /// Walks the instance's unicast routes (`show bgp routes`).
 pub async fn for_each_routes_page(
     bgp_socket: &Path,

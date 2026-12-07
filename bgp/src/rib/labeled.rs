@@ -55,6 +55,17 @@ pub(super) struct Labeled {
     pub(super) wanted: BTreeSet<IpNet>,
 }
 
+impl LabeledPath {
+    /// A local path with `label`, for tests outside the RIB.
+    #[cfg(test)]
+    pub(crate) fn local(label: u32) -> Self {
+        Self {
+            label,
+            route: super::decision::redistributed_route(),
+        }
+    }
+}
+
 /// The labeled family of `prefix`.
 pub(crate) fn labeled_family(prefix: IpNet) -> AddressFamily {
     match prefix {

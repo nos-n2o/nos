@@ -154,11 +154,14 @@ impl Snapshots {
                 let (routes, next) = sessions.vpn_page(&mut self.vpn, &ask, PAGE_BYTES).await;
                 BgpEvent::VpnRoutesPage { routes, next }
             }
-            // ponytail: no labeled Loc-RIB yet (#1819), so every page is empty.
-            BgpRequest::GetLabeledRoutesPage { .. } => BgpEvent::LabeledRoutesPage {
-                routes: Vec::new(),
-                next: None,
-            },
+            BgpRequest::GetLabeledRoutesPage {
+                family,
+                after,
+                limit,
+            } => {
+                let (routes, next) = sessions.labeled_page(*family, after.as_ref(), *limit).await;
+                BgpEvent::LabeledRoutesPage { routes, next }
+            }
             _ => return None,
         })
     }
@@ -676,7 +679,7 @@ mod authz_tests {
         }
     }
 
-    /// #1819: no labeled Loc-RIB yet, so the page is empty and final.
+    /// #1819: an empty labeled table gives an empty, final page.
     #[tokio::test]
     async fn labeled_routes_page_is_empty() {
         let sessions = crate::session::SessionManager::new("r1".into());

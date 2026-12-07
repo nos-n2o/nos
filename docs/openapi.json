@@ -4239,6 +4239,53 @@
         },
         "type": "object"
       },
+      "LabeledRouteSummary": {
+        "description": "One RFC 8277 labeled-unicast path, for `show bgp ipv4|ipv6 labeled-unicast`.",
+        "properties": {
+          "as_path": {
+            "description": "The AS path as text.",
+            "type": "string"
+          },
+          "best": {
+            "description": "This path is the best one for its prefix.",
+            "type": "boolean"
+          },
+          "label": {
+            "description": "The label as received.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "local_pref": {
+            "description": "Effective `LOCAL_PREF`.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "next_hop": {
+            "description": "The BGP next hop.",
+            "type": "string"
+          },
+          "peer": {
+            "description": "The advertising peer.",
+            "type": "string"
+          },
+          "prefix": {
+            "description": "The prefix.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "peer",
+          "prefix",
+          "label",
+          "next_hop",
+          "as_path",
+          "local_pref",
+          "best"
+        ],
+        "type": "object"
+      },
       "LacpAgreement": {
         "description": "Whether both ends agreed on conversation-sensitive operation.",
         "enum": [
@@ -11806,6 +11853,172 @@
           }
         },
         "summary": "One page of received Flowspec routes, per instance",
+        "tags": [
+          "show"
+        ]
+      }
+    },
+    "/v1/bgp/ipv4-labeled-unicast": {
+      "get": {
+        "description": "Each instance's `result` is `{items, pagination}`, paths in (peer, prefix) order with the label as received and the best-path flag. Without `instance`, every instance's FIRST page is returned; continue with `?instance=<name>&after=<pagination.next>` until it is null.",
+        "operationId": "bgp_ipv4_labeled",
+        "parameters": [
+          {
+            "description": "only this BGP instance; required with after or limit",
+            "in": "query",
+            "name": "instance",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "cursor: the previous page's pagination.next (opaque)",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "page size, 1 to 1000 (default 1000)",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Vec"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "after is not a cursor, or after/limit without instance"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "no such bgp instance"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "a daemon this query needs is not running"
+          }
+        },
+        "summary": "One page of received IPv4 labeled-unicast routes (RFC 8277, SAFI 4), per instance",
+        "tags": [
+          "show"
+        ]
+      }
+    },
+    "/v1/bgp/ipv6-labeled-unicast": {
+      "get": {
+        "description": "Same as `/v1/bgp/ipv4-labeled-unicast`, for IPv6.",
+        "operationId": "bgp_ipv6_labeled",
+        "parameters": [
+          {
+            "description": "only this BGP instance; required with after or limit",
+            "in": "query",
+            "name": "instance",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "cursor: the previous page's pagination.next (opaque)",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "page size, 1 to 1000 (default 1000)",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Vec"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "after is not a cursor, or after/limit without instance"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "no such bgp instance"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "a daemon this query needs is not running"
+          }
+        },
+        "summary": "One page of received IPv6 labeled-unicast routes (RFC 8277, SAFI 4), per instance",
         "tags": [
           "show"
         ]

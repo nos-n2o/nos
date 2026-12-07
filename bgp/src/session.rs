@@ -946,6 +946,25 @@ impl SessionManager {
         self.bgp_rib.lock().await.mac_mobility_tick();
     }
 
+    /// One page of `family`'s labeled paths after `after`, for
+    /// `GetLabeledRoutesPage` (no snapshot: the table is small, a walk reads
+    /// the live order).
+    pub async fn labeled_page(
+        &self,
+        family: nos_proto::AddressFamily,
+        after: Option<&nos_proto::LabeledRouteCursor>,
+        limit: u32,
+    ) -> (
+        Vec<nos_proto::LabeledRouteSummary>,
+        Option<nos_proto::LabeledRouteCursor>,
+    ) {
+        labeled_page_of(
+            self.bgp_rib.lock().await.labeled_routes(family),
+            after,
+            limit,
+        )
+    }
+
     /// Labeled unicast (#1819): the prefixes waiting for a label of ours.
     pub async fn take_label_requests(&self) -> Vec<IpNet> {
         self.bgp_rib.lock().await.take_label_requests()
@@ -2153,6 +2172,47 @@ async fn cease_established(slot: &PeerSlot, subcode: CeaseSubcode, data: Bytes) 
     }
 }
 
+/// `SessionManager::labeled_page` over `rows` (in (peer, prefix) order).
+fn labeled_page_of(
+    rows: Vec<(IpAddr, IpNet, crate::rib::LabeledPath, bool)>,
+    after: Option<&nos_proto::LabeledRouteCursor>,
+    limit: u32,
+) -> (
+    Vec<nos_proto::LabeledRouteSummary>,
+    Option<nos_proto::LabeledRouteCursor>,
+) {
+    let limit = usize::try_from(limit.clamp(1, nos_proto::BGP_PAGE_MAX)).unwrap_or(1);
+    let mut page: Vec<_> = rows
+        .into_iter()
+        .filter(|(peer, prefix, ..)| after.is_none_or(|a| (*peer, *prefix) > (a.peer, a.prefix)))
+        .take(limit + 1)
+        .collect();
+    let more = page.len() > limit;
+    page.truncate(limit);
+    let next = more
+        .then(|| {
+            page.last()
+                .map(|(peer, prefix, ..)| nos_proto::LabeledRouteCursor {
+                    peer: *peer,
+                    prefix: *prefix,
+                })
+        })
+        .flatten();
+    let routes = page
+        .into_iter()
+        .map(|(peer, prefix, p, best)| nos_proto::LabeledRouteSummary {
+            peer,
+            prefix: prefix.to_string(),
+            label: p.label,
+            next_hop: p.route.next_hop.unwrap_or(peer),
+            as_path: p.route.as_path.to_string(),
+            local_pref: p.route.local_pref,
+            best,
+        })
+        .collect();
+    (routes, next)
+}
+
 /// Where to dial `peer`: a link-local address carries its interface as the
 /// scope id (#1742).
 fn peer_socket_addr(peer: &ResolvedPeer, port: u16) -> SocketAddr {
@@ -2919,6 +2979,26 @@ mod tests {
 
     /// RFC 5065 §4: the OPEN carries the confederation identifier only to a
     /// peer outside the confederation.
+    #[test]
+    fn labeled_pages_walk_every_row_once() {
+        let path = crate::rib::LabeledPath::local;
+        let rows: Vec<_> = (1..=3)
+            .map(|i| {
+                (
+                    format!("10.0.0.{i}").parse().unwrap(),
+                    "10.9.0.0/16".parse().unwrap(),
+                    path(1000 + i),
+                    i == 1,
+                )
+            })
+            .collect();
+        let (p1, next) = labeled_page_of(rows.clone(), None, 2);
+        assert_eq!(p1.len(), 2);
+        assert!(p1[0].best && !p1[1].best);
+        let (p2, last) = labeled_page_of(rows, next.as_ref(), 2);
+        assert_eq!((p2.len(), p2[0].label, last), (1, 1003, None));
+    }
+
     #[test]
     fn a_link_local_peer_is_dialed_and_matched_on_its_interface() {
         let mut p = peer("fe80::2");
