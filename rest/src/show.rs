@@ -775,6 +775,10 @@ pub type IsisInterfacesReport = Vec<InstanceReport<Vec<nos_proto::IsisInterfaceS
 pub type IsisDatabaseReport = Vec<InstanceReport<Vec<nos_proto::IsisLspSummary>>>;
 /// `GET /v1/isis/routes`.
 pub type IsisRoutesReport = Vec<InstanceReport<Vec<nos_proto::IsisRouteSummary>>>;
+/// `GET /v1/isis/status`.
+pub type IsisStatusReport = Vec<InstanceReport<nos_proto::IsisStatus>>;
+/// `GET /v1/isis/segment-routing`.
+pub type IsisSegmentRoutingReport = Vec<InstanceReport<nos_proto::IsisSrSummary>>;
 
 #[derive(Deserialize)]
 pub struct FollowQuery {
@@ -1417,7 +1421,9 @@ pub async fn isis_neighbors(State(d): State<Daemons>) -> ApiResult<Json<IsisNeig
                 nos_proto::IsisEvent::Neighbors(v) => Some(v),
                 nos_proto::IsisEvent::Interfaces(_)
                 | nos_proto::IsisEvent::Database(_)
-                | nos_proto::IsisEvent::Routes(_) => None,
+                | nos_proto::IsisEvent::Routes(_)
+                | nos_proto::IsisEvent::Status(_)
+                | nos_proto::IsisEvent::SegmentRouting(_) => None,
             },
         )
         .await,
@@ -1437,7 +1443,9 @@ pub async fn isis_interfaces(State(d): State<Daemons>) -> ApiResult<Json<IsisInt
                 nos_proto::IsisEvent::Interfaces(v) => Some(v),
                 nos_proto::IsisEvent::Neighbors(_)
                 | nos_proto::IsisEvent::Database(_)
-                | nos_proto::IsisEvent::Routes(_) => None,
+                | nos_proto::IsisEvent::Routes(_)
+                | nos_proto::IsisEvent::Status(_)
+                | nos_proto::IsisEvent::SegmentRouting(_) => None,
             },
         )
         .await,
@@ -1457,7 +1465,9 @@ pub async fn isis_database(State(d): State<Daemons>) -> ApiResult<Json<IsisDatab
                 nos_proto::IsisEvent::Database(v) => Some(v),
                 nos_proto::IsisEvent::Neighbors(_)
                 | nos_proto::IsisEvent::Interfaces(_)
-                | nos_proto::IsisEvent::Routes(_) => None,
+                | nos_proto::IsisEvent::Routes(_)
+                | nos_proto::IsisEvent::Status(_)
+                | nos_proto::IsisEvent::SegmentRouting(_) => None,
             },
         )
         .await,
@@ -1477,7 +1487,55 @@ pub async fn isis_routes(State(d): State<Daemons>) -> ApiResult<Json<IsisRoutesR
                 nos_proto::IsisEvent::Routes(v) => Some(v),
                 nos_proto::IsisEvent::Neighbors(_)
                 | nos_proto::IsisEvent::Interfaces(_)
-                | nos_proto::IsisEvent::Database(_) => None,
+                | nos_proto::IsisEvent::Database(_)
+                | nos_proto::IsisEvent::Status(_)
+                | nos_proto::IsisEvent::SegmentRouting(_) => None,
+            },
+        )
+        .await,
+    ))
+}
+
+#[utoipa::path(get, path = "/v1/isis/status", tag = "show", summary = "IS-IS restart and authentication state, per instance", responses((status = 200, body = IsisStatusReport), (status = 503, body = ErrorBody, description = "a daemon this query needs is not running")))]
+pub async fn isis_status(State(d): State<Daemons>) -> ApiResult<Json<IsisStatusReport>> {
+    let names = d.isis_instance_names().await?;
+    Ok(Json(
+        per_instance(
+            &d,
+            names,
+            ServiceRef::IsisInstance,
+            |_| nos_proto::IsisRequest::GetStatus,
+            |e| match e {
+                nos_proto::IsisEvent::Status(v) => Some(v),
+                nos_proto::IsisEvent::Neighbors(_)
+                | nos_proto::IsisEvent::Interfaces(_)
+                | nos_proto::IsisEvent::Database(_)
+                | nos_proto::IsisEvent::Routes(_)
+                | nos_proto::IsisEvent::SegmentRouting(_) => None,
+            },
+        )
+        .await,
+    ))
+}
+
+#[utoipa::path(get, path = "/v1/isis/segment-routing", tag = "show", summary = "IS-IS segment routing (SRGB, Prefix-SIDs, Adj-SIDs), per instance", responses((status = 200, body = IsisSegmentRoutingReport), (status = 503, body = ErrorBody, description = "a daemon this query needs is not running")))]
+pub async fn isis_segment_routing(
+    State(d): State<Daemons>,
+) -> ApiResult<Json<IsisSegmentRoutingReport>> {
+    let names = d.isis_instance_names().await?;
+    Ok(Json(
+        per_instance(
+            &d,
+            names,
+            ServiceRef::IsisInstance,
+            |_| nos_proto::IsisRequest::GetSegmentRouting,
+            |e| match e {
+                nos_proto::IsisEvent::SegmentRouting(v) => Some(v),
+                nos_proto::IsisEvent::Neighbors(_)
+                | nos_proto::IsisEvent::Interfaces(_)
+                | nos_proto::IsisEvent::Database(_)
+                | nos_proto::IsisEvent::Routes(_)
+                | nos_proto::IsisEvent::Status(_) => None,
             },
         )
         .await,

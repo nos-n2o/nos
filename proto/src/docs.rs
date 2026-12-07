@@ -998,6 +998,40 @@ InterfaceL3Urpf,
     InterfaceIsisProfile,
     /// `RoutingTable.isis_instance`
     RoutingTableIsisInstance,
+    /// `IsisInstance.area_authentication`
+    IsisInstanceAreaAuthentication,
+    /// `IsisInstance.domain_authentication`
+    IsisInstanceDomainAuthentication,
+    /// `IsisAuth.keys` and the fields of one `IsisAuthKey`
+    IsisAuthKey,
+    /// `IsisAuth.send_only`
+    IsisAuthSendOnly,
+    /// `IsisInstance.graceful_restart` and its `mode`
+    IsisInstanceGracefulRestart,
+    /// `IsisGracefulRestart` timers (`t1`, `t2`, `hold-time`)
+    IsisInstanceGracefulRestartTimers,
+    /// `IsisInstance.multi_topology_ipv6`
+    IsisInstanceMultiTopology,
+    /// `IsisInstance.segment_routing`
+    IsisInstanceSegmentRouting,
+    /// `IsisSegmentRouting.enabled`
+    IsisInstanceSegmentRoutingEnabled,
+    /// `IsisSegmentRouting.srgb_start` and `srgb_range`
+    IsisInstanceSegmentRoutingSrgb,
+    /// `IsisSegmentRouting.prefix_sids` and `IsisPrefixSid.index`
+    IsisPrefixSid,
+    /// `IsisPrefixSid.no_php` and `explicit_null`
+    IsisPrefixSidNoPhp,
+    /// `IsisInstance.lfa`
+    IsisInstanceLfa,
+    /// `IsisInstance.remote_lfa`
+    IsisInstanceRemoteLfa,
+    /// `IsisProfile.hello_authentication`
+    IsisProfileHelloAuthentication,
+    /// `IsisProfile.bfd`
+    IsisProfileBfd,
+    /// `IsisProfile.multi_topology_ipv6`
+    IsisProfileMultiTopology,
 }
 
 /// What an operation does, authored by `nos-config` and served to any client

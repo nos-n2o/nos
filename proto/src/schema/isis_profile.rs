@@ -2,9 +2,9 @@ use garde::Validate;
 use nos_proto_derive::Cli;
 use serde::{Deserialize, Serialize};
 
-use crate::validators::unique_key_in;
+use crate::validators::{bfd_reference_valid, unique_key_in};
 
-use super::{Config, IsisType};
+use super::{Config, IsisAuth, IsisType};
 
 /// Default interface metric (ISO 10589 section 7.2.7 suggests 10 for wide metrics too).
 pub const ISIS_METRIC_DEFAULT: u32 = 10;
@@ -149,6 +149,40 @@ pub struct IsisProfile {
     #[garde(skip)]
     #[cli(topic = IsisProfilePadding)]
     pub padding: IsisPadding,
+
+    /// RFC 5304/5310 authentication of this circuit's IIHs (the link key).
+    #[serde(default)]
+    #[garde(custom(|a: &IsisAuth, ctx: &Config| super::isis_instance::valid_isis_auth(a, ctx)))]
+    #[cli(topic = IsisProfileHelloAuthentication, words = "hello-authentication")]
+    pub hello_authentication: IsisAuth,
+
+    /// The `bfd-profile` of the BFD sessions to this circuit's neighbors
+    /// (RFC 6213: TLV 148 is sent and the adjacency follows the session).
+    /// `None` runs no BFD.
+    #[serde(default)]
+    #[garde(custom(|b: &Option<String>, ctx: &Config| bfd_reference_valid(b.as_ref(), ctx)))]
+    #[cli(topic = IsisProfileBfd, words = "bfd-profile")]
+    pub bfd: Option<String>,
+
+    /// Whether this circuit takes part in the IPv6 topology (MT 2) when the
+    /// instance runs `multi-topology ipv6`. On by default.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = IsisProfileMultiTopology, words = "multi-topology-ipv6")]
+    pub multi_topology_ipv6: IsisCircuitMt,
+}
+
+/// Whether a circuit joins the IPv6 topology (MT 2). An enum for the same
+/// reason as [`IsisPadding`]: the default is on.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Cli)]
+pub enum IsisCircuitMt {
+    /// The circuit is in MT 2 (and MT 0).
+    #[default]
+    Enabled,
+    /// The circuit is in MT 0 only: no IPv6 route uses it.
+    Disabled,
 }
 
 impl Default for IsisProfile {
@@ -166,6 +200,9 @@ impl Default for IsisProfile {
             priority_level_2: ISIS_PRIORITY_DEFAULT,
             passive: false,
             padding: IsisPadding::Enabled,
+            hello_authentication: IsisAuth::default(),
+            bfd: None,
+            multi_topology_ipv6: IsisCircuitMt::Enabled,
         }
     }
 }

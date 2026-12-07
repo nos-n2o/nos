@@ -103,9 +103,12 @@ pub use interface::{
     loopback_table_name, Forwarding, Interface, InterfaceAddress, L3Settings, Subinterface, Urpf,
     LOOPBACK_PREFIX,
 };
-pub use isis_instance::{parse_net, IsisInstance, IsisMetricStyle, IsisType, Net};
+pub use isis_instance::{
+    parse_net, IsisAuth, IsisAuthAlgorithm, IsisAuthKey, IsisGracefulRestart, IsisInstance,
+    IsisMetricStyle, IsisPrefixSid, IsisRestartMode, IsisSegmentRouting, IsisType, Net,
+};
 pub use isis_profile::{
-    IsisNetworkType, IsisPadding, IsisProfile, ISIS_HELLO_INTERVAL_DEFAULT,
+    IsisCircuitMt, IsisNetworkType, IsisPadding, IsisProfile, ISIS_HELLO_INTERVAL_DEFAULT,
     ISIS_HELLO_MULTIPLIER_DEFAULT, ISIS_METRIC_DEFAULT, ISIS_METRIC_MAX, ISIS_PRIORITY_DEFAULT,
 };
 pub use lldp::{

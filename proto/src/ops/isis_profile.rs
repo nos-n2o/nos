@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-use crate::schema::{Config, IsisNetworkType, IsisPadding, IsisProfile, IsisType};
+use crate::schema::{
+    Config, IsisAuth, IsisCircuitMt, IsisNetworkType, IsisPadding, IsisProfile, IsisType,
+};
 
 use super::OpError;
 
@@ -79,6 +81,27 @@ pub enum IsisProfileOp {
         /// Name of the IS-IS profile this op targets.
         name: String,
     },
+    /// Replaces the hello authentication (#1967).
+    SetHelloAuthentication {
+        /// Name of the IS-IS profile this op targets.
+        name: String,
+        /// The new keys; an empty list turns authentication off.
+        auth: IsisAuth,
+    },
+    /// Sets (`Some`) or clears (`None`) the `bfd-profile` (#1967).
+    SetBfd {
+        /// Name of the IS-IS profile this op targets.
+        name: String,
+        /// The BFD profile name.
+        bfd: Option<String>,
+    },
+    /// Puts the circuit in the IPv6 topology (MT 2) or takes it out (#1967).
+    SetMultiTopologyIpv6 {
+        /// Name of the IS-IS profile this op targets.
+        name: String,
+        /// `true` (the default) keeps the circuit in MT 2.
+        enabled: bool,
+    },
 }
 
 fn find_mut<'a>(config: &'a mut Config, name: &str) -> Result<&'a mut IsisProfile, OpError> {
@@ -152,6 +175,17 @@ impl IsisProfileOp {
                     return Err(OpError::IsisProfileNotFound(name.clone()));
                 }
             }
+            Self::SetHelloAuthentication { name, auth } => {
+                find_mut(config, name)?.hello_authentication = auth.clone();
+            }
+            Self::SetBfd { name, bfd } => find_mut(config, name)?.bfd.clone_from(bfd),
+            Self::SetMultiTopologyIpv6 { name, enabled } => {
+                find_mut(config, name)?.multi_topology_ipv6 = if *enabled {
+                    IsisCircuitMt::Enabled
+                } else {
+                    IsisCircuitMt::Disabled
+                };
+            }
         }
         Ok(())
     }
@@ -204,6 +238,21 @@ mod tests {
                 name: n(),
                 enabled: false,
             },
+            IsisProfileOp::SetHelloAuthentication {
+                name: n(),
+                auth: IsisAuth {
+                    keys: vec![],
+                    send_only: true,
+                },
+            },
+            IsisProfileOp::SetBfd {
+                name: n(),
+                bfd: Some("b".into()),
+            },
+            IsisProfileOp::SetMultiTopologyIpv6 {
+                name: n(),
+                enabled: false,
+            },
         ] {
             op.apply(&mut c).unwrap();
         }
@@ -215,6 +264,18 @@ mod tests {
         assert_eq!(p.hello_multiplier, 5);
         assert_eq!((p.priority_level_1, p.priority_level_2), (7, 8));
         assert!(p.passive && p.padding == IsisPadding::Disabled);
+        assert!(p.hello_authentication.send_only && p.bfd.as_deref() == Some("b"));
+        assert_eq!(p.multi_topology_ipv6, IsisCircuitMt::Disabled);
+        IsisProfileOp::SetMultiTopologyIpv6 {
+            name: n(),
+            enabled: true,
+        }
+        .apply(&mut c)
+        .unwrap();
+        assert_eq!(
+            c.isis_profiles[0].multi_topology_ipv6,
+            IsisCircuitMt::Enabled
+        );
         IsisProfileOp::Delete { name: n() }.apply(&mut c).unwrap();
         assert!(matches!(
             IsisProfileOp::Delete { name: n() }.apply(&mut c),

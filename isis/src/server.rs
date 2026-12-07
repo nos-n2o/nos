@@ -38,7 +38,9 @@ pub fn allowed(role: Role, req: &IsisRequest) -> bool {
         IsisRequest::GetNeighbors
         | IsisRequest::GetInterfaces
         | IsisRequest::GetDatabase
-        | IsisRequest::GetRoutes => matches!(role, Role::User | Role::Restd),
+        | IsisRequest::GetRoutes
+        | IsisRequest::GetStatus
+        | IsisRequest::GetSegmentRouting => matches!(role, Role::User | Role::Restd),
         IsisRequest::RedistributeRoutes(_) => role == Role::Ribd,
     }
 }
@@ -85,6 +87,10 @@ async fn handle_connection(stream: Stream, role: Role, inst: Instance) {
                 IsisEvent::Neighbors(neighbors(&shared, Instant::now()))
             }
             IsisRequest::GetInterfaces => IsisEvent::Interfaces(interfaces(&shared)),
+            IsisRequest::GetStatus => IsisEvent::Status(nos_proto::IsisStatus::default()),
+            IsisRequest::GetSegmentRouting => {
+                IsisEvent::SegmentRouting(nos_proto::IsisSrSummary::default())
+            }
             IsisRequest::GetDatabase => {
                 IsisEvent::Database(inst.engine.lock().database(Instant::now()))
             }
@@ -163,6 +169,9 @@ pub fn neighbors(shared: &Shared, now: Instant) -> Vec<IsisNeighborSummary> {
                 three_way: n.three_way,
                 ipv4_address: n.ipv4.first().copied(),
                 ipv6_address: n.ipv6.first().copied(),
+                bfd: None,
+                topologies: vec![0],
+                restart_hold_secs: None,
             });
         }
     }
@@ -191,6 +200,7 @@ fn interface_row(name: &str, c: &CircuitShared) -> IsisInterfaceSummary {
         adjacency_count: u32::try_from(adj.map_or(0, Adjacencies::up_count)).unwrap_or(u32::MAX),
         padded_hellos: c.stats.padded_hellos,
         oversize_dropped: c.stats.oversize_dropped,
+        auth_failures: 0,
     }
 }
 

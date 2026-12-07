@@ -37,7 +37,12 @@ use crate::{clear, login, openapi, show, tx};
         license(name = "GPL-3.0-only", identifier = "GPL-3.0-only")
     ),
     // The generic `InstanceReport<T>` aliases do not register their payload.
-    components(schemas(nos_proto::InstanceSummary, nos_proto::AreaSummary)),
+    components(schemas(
+        nos_proto::InstanceSummary,
+        nos_proto::AreaSummary,
+        nos_proto::IsisStatus,
+        nos_proto::IsisSrSummary
+    )),
     modifiers(&MutualTlsScheme),
     security(("mtls" = [])),
     tags(
@@ -110,6 +115,8 @@ fn openapi_routes() -> (Router<Daemons>, utoipa::openapi::OpenApi) {
         .routes(routes!(show::isis_interfaces))
         .routes(routes!(show::isis_database))
         .routes(routes!(show::isis_routes))
+        .routes(routes!(show::isis_status))
+        .routes(routes!(show::isis_segment_routing))
         .routes(routes!(clear::bgp_soft_in))
         .routes(routes!(clear::bgp_clear_peer))
         .routes(routes!(clear::bgp_clear_mac_mobility))

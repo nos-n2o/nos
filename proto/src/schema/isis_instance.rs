@@ -1,8 +1,11 @@
 use garde::Validate;
+use ipnet::IpNet;
 use nos_proto_derive::Cli;
 use serde::{Deserialize, Serialize};
 
 use crate::validators::unique_key_in;
+
+use super::ospf_instance::{DEFAULT_SRGB_RANGE, DEFAULT_SRGB_START, MAX_SRGB_LABEL};
 
 use super::Config;
 
@@ -171,6 +174,334 @@ pub struct IsisInstance {
     #[garde(skip)]
     #[cli(hidden)]
     pub redistribute_metric: Option<u32>,
+
+    /// RFC 5304/5310 authentication of level-1 LSPs and SNPs (the area key).
+    /// No key means no authentication.
+    #[serde(default)]
+    #[garde(custom(|a: &IsisAuth, ctx: &Config| valid_isis_auth(a, ctx)))]
+    #[cli(topic = IsisInstanceAreaAuthentication, words = "area-authentication")]
+    pub area_authentication: IsisAuth,
+
+    /// RFC 5304/5310 authentication of level-2 LSPs and SNPs (the domain key).
+    #[serde(default)]
+    #[garde(custom(|a: &IsisAuth, ctx: &Config| valid_isis_auth(a, ctx)))]
+    #[cli(topic = IsisInstanceDomainAuthentication, words = "domain-authentication")]
+    pub domain_authentication: IsisAuth,
+
+    /// RFC 8706 graceful restart. Helper on, restarter off by default.
+    #[serde(default)]
+    #[garde(custom(|g: &IsisGracefulRestart, _ctx: &Config| valid_graceful_restart(g)))]
+    #[cli(topic = IsisInstanceGracefulRestart, words = "graceful-restart")]
+    pub graceful_restart: IsisGracefulRestart,
+
+    /// RFC 5120 multi-topology: IPv6 is routed in topology 2 (TLVs 222, 229,
+    /// 237) instead of the shared topology 0. Off by default.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = IsisInstanceMultiTopology, words = "multi-topology ipv6")]
+    pub multi_topology_ipv6: bool,
+
+    /// RFC 8667 segment routing: SRGB and Prefix-SIDs. Off by default.
+    #[serde(default)]
+    #[garde(custom(|s: &IsisSegmentRouting, ctx: &Config| valid_isis_segment_routing(s, ctx)))]
+    #[cli(topic = IsisInstanceSegmentRouting, words = "segment-routing")]
+    pub segment_routing: IsisSegmentRouting,
+
+    /// RFC 5286 loop-free alternates: a pre-installed backup next hop per
+    /// route. Off by default.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = IsisInstanceLfa, words = "lfa")]
+    pub lfa: bool,
+
+    /// RFC 7490 remote LFA (with `lfa`): IP-in-IP to the PQ node, or an SR
+    /// tunnel with its Prefix-SID label when `segment-routing` is enabled.
+    /// Enable it on every router of the level. Off by default.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = IsisInstanceRemoteLfa, words = "remote-lfa")]
+    pub remote_lfa: bool,
+}
+
+/// The HMAC of one IS-IS authentication key: RFC 5304 (MD5) or RFC 5310 (SHA).
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Cli)]
+pub enum IsisAuthAlgorithm {
+    /// RFC 5304 HMAC-MD5 (auth type 54, no key id on the wire).
+    #[default]
+    HmacMd5,
+    /// RFC 5310 HMAC-SHA-1.
+    HmacSha1,
+    /// RFC 5310 HMAC-SHA-224.
+    HmacSha224,
+    /// RFC 5310 HMAC-SHA-256.
+    HmacSha256,
+    /// RFC 5310 HMAC-SHA-384.
+    HmacSha384,
+    /// RFC 5310 HMAC-SHA-512.
+    HmacSha512,
+}
+
+/// One IS-IS authentication key. The secret is a label of the admin keystore.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, Cli)]
+pub struct IsisAuthKey {
+    #[cli(key)]
+    /// Key ID: on the wire for RFC 5310; for MD5 it only names the key.
+    pub key_id: u16,
+    #[serde(default)]
+    #[cli(topic = IsisAuthKey)]
+    /// HMAC algorithm of this key.
+    pub algorithm: IsisAuthAlgorithm,
+    #[serde(default)]
+    #[cli(topic = IsisAuthKey)]
+    /// Label of the admin key holding the shared secret.
+    pub key: String,
+    #[serde(default)]
+    #[cli(topic = IsisAuthKey, words = "current")]
+    /// This key signs what we send; every key is accepted on receive.
+    pub is_current: bool,
+}
+
+/// One authentication scope (area, domain or circuit hellos). No key means
+/// no authentication.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, Cli)]
+pub struct IsisAuth {
+    /// The keys; exactly one is current when the list is not empty.
+    #[serde(default)]
+    #[cli(topic = IsisAuthKey, words = "key")]
+    pub keys: Vec<IsisAuthKey>,
+    /// Transition mode: sign what we send but also accept PDUs without (or
+    /// with a bad) authentication, so keys can be rolled out router by router.
+    #[serde(default)]
+    #[cli(topic = IsisAuthSendOnly, words = "send-only")]
+    pub send_only: bool,
+}
+
+impl IsisAuth {
+    /// Whether this scope authenticates at all.
+    #[must_use]
+    pub fn enabled(&self) -> bool {
+        !self.keys.is_empty()
+    }
+}
+
+/// Longest admin secret an IS-IS key may use.
+const ISIS_AUTH_KEY_MAX: usize = 80;
+
+/// Unique key ids, exactly one current key, known non-empty admin secrets.
+pub(crate) fn valid_isis_auth(a: &IsisAuth, cfg: &Config) -> garde::Result {
+    if a.keys.is_empty() {
+        return Ok(());
+    }
+    for (i, k) in a.keys.iter().enumerate() {
+        if a.keys[..i].iter().any(|o| o.key_id == k.key_id) {
+            return Err(garde::Error::new("authentication key-ids must be unique"));
+        }
+        match cfg.key(&k.key) {
+            None => {
+                return Err(garde::Error::new(format!(
+                    "authentication key references unknown admin key '{}'",
+                    k.key
+                )))
+            }
+            Some(s) if s.is_empty() || s.len() > ISIS_AUTH_KEY_MAX => {
+                return Err(garde::Error::new(format!(
+                    "admin key '{}' must be 1 to {ISIS_AUTH_KEY_MAX} bytes long",
+                    k.key
+                )))
+            }
+            Some(_) => {}
+        }
+    }
+    if a.keys.iter().filter(|k| k.is_current).count() != 1 {
+        return Err(garde::Error::new(
+            "authentication needs exactly one current key",
+        ));
+    }
+    Ok(())
+}
+
+/// The RFC 8706 role of this router.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Cli)]
+pub enum IsisRestartMode {
+    /// Help restarting neighbors (keep the adjacency, answer RA); never
+    /// restart gracefully ourselves.
+    #[default]
+    Helper,
+    /// Help neighbors and restart gracefully ourselves (SIGTERM or crash).
+    Restarter,
+    /// No graceful restart: TLV 211 is neither sent nor honoured.
+    Off,
+}
+
+impl IsisRestartMode {
+    /// Whether this router helps a restarting neighbor.
+    #[must_use]
+    pub const fn helps(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+}
+
+/// Default RFC 8706 T1 (per interface), seconds.
+pub const ISIS_GR_T1_DEFAULT: u16 = 3;
+/// Default RFC 8706 T2 (per level LSDB sync), seconds.
+pub const ISIS_GR_T2_DEFAULT: u16 = 60;
+/// Default planned-restart hold (the PR remaining time), seconds.
+pub const ISIS_GR_HOLD_DEFAULT: u16 = 60;
+
+/// RFC 8706 graceful restart settings; unset timers keep the defaults.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Cli)]
+pub struct IsisGracefulRestart {
+    /// `helper` (default), `restarter` or `off`.
+    #[serde(default)]
+    #[cli(topic = IsisInstanceGracefulRestart, words = "mode")]
+    pub mode: IsisRestartMode,
+    /// T1, seconds (1 to 60): resend RR until acknowledged; `None` is 3.
+    #[serde(default)]
+    #[cli(topic = IsisInstanceGracefulRestartTimers, words = "t1")]
+    pub t1_secs: Option<u16>,
+    /// T2, seconds (5 to 3600): LSDB sync per level; `None` is 60.
+    #[serde(default)]
+    #[cli(topic = IsisInstanceGracefulRestartTimers, words = "t2")]
+    pub t2_secs: Option<u16>,
+    /// Planned restart: how long neighbors keep us (PR remaining time),
+    /// seconds (5 to 3600); `None` is 60.
+    #[serde(default)]
+    #[cli(topic = IsisInstanceGracefulRestartTimers, words = "hold-time")]
+    pub hold_secs: Option<u16>,
+}
+
+impl IsisGracefulRestart {
+    /// `(t1, t2, hold)` in seconds with the defaults applied.
+    #[must_use]
+    pub fn timers(&self) -> (u16, u16, u16) {
+        (
+            self.t1_secs.unwrap_or(ISIS_GR_T1_DEFAULT),
+            self.t2_secs.unwrap_or(ISIS_GR_T2_DEFAULT),
+            self.hold_secs.unwrap_or(ISIS_GR_HOLD_DEFAULT),
+        )
+    }
+}
+
+fn valid_graceful_restart(g: &IsisGracefulRestart) -> garde::Result {
+    let (t1, t2, hold) = g.timers();
+    if !(1..=60).contains(&t1) || !(5..=3600).contains(&t2) || !(5..=3600).contains(&hold) {
+        return Err(garde::Error::new(
+            "graceful-restart needs t1 1 to 60, t2 and hold-time 5 to 3600 seconds",
+        ));
+    }
+    Ok(())
+}
+
+/// RFC 8667 segment routing of one IS-IS instance: SRGB and Prefix-SIDs.
+/// Only algorithm 0 (SPF).
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Cli)]
+pub struct IsisSegmentRouting {
+    /// Advertise the SR-Capabilities in TLV 242, the Prefix-SIDs and Adj-SIDs.
+    #[serde(default)]
+    #[cli(topic = IsisInstanceSegmentRoutingEnabled, words = "enabled")]
+    pub enabled: bool,
+    /// First label of the SRGB; `None` means 16000.
+    #[serde(default)]
+    #[cli(topic = IsisInstanceSegmentRoutingSrgb, words = "srgb start")]
+    pub srgb_start: Option<u32>,
+    /// Number of labels in the SRGB; `None` means 8000.
+    #[serde(default)]
+    #[cli(topic = IsisInstanceSegmentRoutingSrgb, words = "srgb range")]
+    pub srgb_range: Option<u32>,
+    /// Prefix-SIDs, keyed by host prefix.
+    #[serde(default)]
+    #[cli(topic = IsisPrefixSid, words = "prefix-sid")]
+    pub prefix_sids: Vec<IsisPrefixSid>,
+}
+
+impl IsisSegmentRouting {
+    /// The effective SRGB as `(start, range)`.
+    #[must_use]
+    pub fn srgb(&self) -> (u32, u32) {
+        (
+            self.srgb_start.unwrap_or(DEFAULT_SRGB_START),
+            self.srgb_range.unwrap_or(DEFAULT_SRGB_RANGE),
+        )
+    }
+}
+
+/// One RFC 8667 Prefix-SID (a Node-SID: N flag) on a /32 or /128.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Cli)]
+pub struct IsisPrefixSid {
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    #[cfg_attr(feature = "arbitrary", arbitrary(with = crate::arbitrary_support::ip_net))]
+    #[cli(key)]
+    /// The host prefix (/32 or /128, typically a loopback); the key.
+    pub prefix: IpNet,
+    /// Index into the SRGB, below its range; unique among the SIDs.
+    #[cli(topic = IsisPrefixSid)]
+    pub index: u32,
+    /// P flag: the penultimate hop keeps the label (PHP is the default).
+    #[serde(default)]
+    #[cli(topic = IsisPrefixSidNoPhp, words = "no-php")]
+    pub no_php: bool,
+    /// E flag: the penultimate hop swaps to explicit null. Needs `no-php`.
+    #[serde(default)]
+    #[cli(topic = IsisPrefixSidNoPhp, words = "explicit-null")]
+    pub explicit_null: bool,
+}
+
+/// SRGB inside the label space and clear of every `vpn.label`; Prefix-SIDs
+/// host prefixes, in range, unique, `explicit-null` with `no-php`.
+fn valid_isis_segment_routing(s: &IsisSegmentRouting, cfg: &Config) -> garde::Result {
+    let (start, range) = s.srgb();
+    if start < 16 || range == 0 || start.saturating_add(range - 1) > MAX_SRGB_LABEL {
+        return Err(garde::Error::new(
+            "the srgb must lie within labels 16 to 1048574",
+        ));
+    }
+    let end = start + range - 1;
+    if cfg
+        .routing_tables
+        .iter()
+        .filter_map(|t| t.vpn.label)
+        .any(|l| (start..=end).contains(&l))
+    {
+        return Err(garde::Error::new("the srgb covers a vpn label"));
+    }
+    for (i, p) in s.prefix_sids.iter().enumerate() {
+        if p.prefix.prefix_len() != p.prefix.max_prefix_len() {
+            return Err(garde::Error::new(
+                "a prefix-sid prefix must be a /32 or a /128",
+            ));
+        }
+        if p.index >= range {
+            return Err(garde::Error::new(
+                "a prefix-sid index must be inside the srgb",
+            ));
+        }
+        if p.explicit_null && !p.no_php {
+            return Err(garde::Error::new("explicit-null needs no-php"));
+        }
+        if s.prefix_sids[..i]
+            .iter()
+            .any(|o| o.prefix == p.prefix || o.index == p.index)
+        {
+            return Err(garde::Error::new(
+                "prefix-sid prefixes and indexes must be unique",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn valid_net_unique(net: &str, ctx: &Config) -> garde::Result {
@@ -230,5 +561,120 @@ mod tests {
             ..Default::default()
         };
         assert!(cfg2.isis_instances[0].validate_with(&cfg2).is_ok());
+    }
+
+    fn with_key(secret: &str) -> Config {
+        let mut cfg = Config::default();
+        cfg.admin.keys.push(crate::schema::AdminKey {
+            label: "k".into(),
+            secret: secret.into(),
+        });
+        cfg
+    }
+
+    fn key(id: u16, current: bool, label: &str) -> IsisAuthKey {
+        IsisAuthKey {
+            key_id: id,
+            algorithm: IsisAuthAlgorithm::HmacSha256,
+            key: label.into(),
+            is_current: current,
+        }
+    }
+
+    #[test]
+    fn auth_rules() {
+        let cfg = with_key("s3cret");
+        let ok = |keys: Vec<IsisAuthKey>, cfg: &Config| {
+            valid_isis_auth(
+                &IsisAuth {
+                    keys,
+                    send_only: false,
+                },
+                cfg,
+            )
+            .is_ok()
+        };
+        assert!(ok(vec![], &cfg));
+        assert!(!IsisAuth::default().enabled());
+        assert!(ok(vec![key(1, true, "k"), key(2, false, "k")], &cfg));
+        assert!(!ok(vec![key(1, true, "k"), key(1, false, "k")], &cfg));
+        assert!(!ok(vec![key(1, false, "k")], &cfg), "no current key");
+        assert!(!ok(vec![key(1, true, "k"), key(2, true, "k")], &cfg));
+        assert!(!ok(vec![key(1, true, "nope")], &cfg), "unknown label");
+        assert!(!ok(vec![key(1, true, "k")], &with_key("")), "empty secret");
+    }
+
+    #[test]
+    fn graceful_restart_rules() {
+        let g = IsisGracefulRestart::default();
+        assert_eq!(g.timers(), (3, 60, 60));
+        assert!(g.mode.helps());
+        assert!(IsisRestartMode::Restarter.helps());
+        assert!(!IsisRestartMode::Off.helps());
+        assert!(valid_graceful_restart(&g).is_ok());
+        for bad in [
+            IsisGracefulRestart {
+                t1_secs: Some(0),
+                ..g
+            },
+            IsisGracefulRestart {
+                t2_secs: Some(4),
+                ..g
+            },
+            IsisGracefulRestart {
+                hold_secs: Some(3601),
+                ..g
+            },
+        ] {
+            assert!(valid_graceful_restart(&bad).is_err());
+        }
+    }
+
+    #[test]
+    fn segment_routing_rules() {
+        let sid = |p: &str, index| IsisPrefixSid {
+            prefix: p.parse().unwrap(),
+            index,
+            no_php: false,
+            explicit_null: false,
+        };
+        let cfg = Config::default();
+        let check = |sids: Vec<IsisPrefixSid>, start: Option<u32>| {
+            valid_isis_segment_routing(
+                &IsisSegmentRouting {
+                    enabled: true,
+                    srgb_start: start,
+                    srgb_range: None,
+                    prefix_sids: sids,
+                },
+                &cfg,
+            )
+            .is_ok()
+        };
+        assert!(check(
+            vec![sid("10.0.0.1/32", 1), sid("2001:db8::1/128", 2)],
+            None
+        ));
+        assert!(!check(vec![sid("10.0.0.0/24", 1)], None), "not a host");
+        assert!(!check(vec![sid("10.0.0.1/32", 8000)], None), "out of range");
+        assert!(!check(
+            vec![sid("10.0.0.1/32", 1), sid("10.0.0.2/32", 1)],
+            None
+        ));
+        assert!(!check(vec![], Some(15)), "below 16");
+        assert!(!check(vec![], Some(1_048_574)), "past the label space");
+        let mut en = sid("10.0.0.1/32", 1);
+        en.explicit_null = true;
+        assert!(!check(vec![en], None), "explicit-null without no-php");
+        en.no_php = true;
+        assert!(check(vec![en], None));
+        let mut vpn = Config::default();
+        vpn.routing_tables.push(crate::schema::RoutingTable {
+            name: "t".into(),
+            ..Default::default()
+        });
+        vpn.routing_tables[0].vpn.label = Some(16_005);
+        assert!(valid_isis_segment_routing(&IsisSegmentRouting::default(), &vpn).is_err());
+        assert_eq!(IsisSegmentRouting::default().srgb(), (16_000, 8_000));
     }
 }

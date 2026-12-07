@@ -818,6 +818,7 @@ impl Engine {
                 backup_next_hop: None,
                 backup_interface_id: None,
                 backup_tunnel: None,
+                backup_next_hop_labels: Vec::new(),
             })
             .collect()
     }
@@ -884,6 +885,8 @@ impl Engine {
                     .iter()
                     .map(|(a, i)| format!("{a} dev {}", ifname(*i)))
                     .collect(),
+                backup: None,
+                labels: Vec::new(),
             })
             .collect()
     }

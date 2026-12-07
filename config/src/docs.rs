@@ -2799,6 +2799,74 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Bind an IS-IS instance to this table.",
             "One IS-IS instance per table and one table per instance. The commit is refused when the instance does not exist or another table claims it.",
         ),
+        Topic::IsisInstanceAreaAuthentication => (
+            "Authenticate level-1 LSPs and SNPs (area key).",
+            "RFC 5304 HMAC-MD5 or RFC 5310 HMAC-SHA. A level-1 LSP or SNP that fails the check is dropped and counted; a purge without authentication is refused.",
+        ),
+        Topic::IsisInstanceDomainAuthentication => (
+            "Authenticate level-2 LSPs and SNPs (domain key).",
+            "Same rules as `area-authentication`, for level 2.",
+        ),
+        Topic::IsisAuthKey => (
+            "One authentication key.",
+            "A key id, an algorithm (`hmac-md5`, `hmac-sha-1`, `-224`, `-256`, `-384`, `-512`), the label of an admin key holding the secret, and `current` on exactly one key. Every key is accepted on receive, so keys roll over without a flap. The id is on the wire for SHA only.",
+        ),
+        Topic::IsisAuthSendOnly => (
+            "Sign but do not check.",
+            "Transition mode: what we send is signed, what we receive is accepted with or without valid authentication. Turn it off once every router has the key.",
+        ),
+        Topic::IsisInstanceGracefulRestart => (
+            "RFC 8706 graceful restart.",
+            "`helper` (default) keeps a restarting neighbor's adjacency and routes; `restarter` also restarts gracefully itself after a SIGTERM or a crash; `off` ignores TLV 211.",
+        ),
+        Topic::IsisInstanceGracefulRestartTimers => (
+            "Graceful restart timers, seconds.",
+            "`t1` (default 3) resends the restart request; `t2` (default 60) bounds the database sync per level; `hold-time` (default 60) is how long neighbors keep us during a planned restart.",
+        ),
+        Topic::IsisInstanceMultiTopology => (
+            "Route IPv6 in its own topology.",
+            "RFC 5120 MT 2: IPv6 reachability and links go in TLVs 222, 237 and 229, and the IPv6 SPF uses only circuits in MT 2. Results go to the normal IPv6 table.",
+        ),
+        Topic::IsisInstanceSegmentRouting => (
+            "RFC 8667 segment routing.",
+            "The SRGB and the Prefix-SIDs this router advertises in IS-IS. Give OSPF and IS-IS different SRGB ranges.",
+        ),
+        Topic::IsisInstanceSegmentRoutingEnabled => (
+            "Turn segment routing on.",
+            "Advertises TLV 242 SR capabilities, the Prefix-SIDs and an Adj-SID per adjacency, and installs labelled routes and MPLS entries.",
+        ),
+        Topic::IsisInstanceSegmentRoutingSrgb => (
+            "The SRGB, the label block of Prefix-SIDs.",
+            "`start` (default 16000) and `range` (default 8000). It must lie within labels 16 to 1048574 and cover no VPN label.",
+        ),
+        Topic::IsisPrefixSid => (
+            "A Prefix-SID on a host prefix.",
+            "A /32 or /128 (usually a loopback) and its index in the SRGB, unique in this instance.",
+        ),
+        Topic::IsisPrefixSidNoPhp => (
+            "Penultimate-hop popping of this SID.",
+            "`no-php` makes the hop before us keep the label; `explicit-null` (needs `no-php`) makes it send explicit null.",
+        ),
+        Topic::IsisInstanceLfa => (
+            "Pre-install loop-free alternates.",
+            "RFC 5286: each route with one next hop gets a backup next hop that does not loop back, used as soon as the primary link fails.",
+        ),
+        Topic::IsisInstanceRemoteLfa => (
+            "Remote LFA through a PQ node.",
+            "RFC 7490, with `lfa`: when no direct backup exists, tunnel to a PQ node, by IP-in-IP or, with `segment-routing enabled`, by the PQ node's Prefix-SID label. Enable it on every router of the level.",
+        ),
+        Topic::IsisProfileHelloAuthentication => (
+            "Authenticate this circuit's hellos.",
+            "Same key rules as `area-authentication`, for IIHs only: a neighbor with another key never comes Up.",
+        ),
+        Topic::IsisProfileBfd => (
+            "BFD for this circuit's adjacencies.",
+            "The name of a `bfd-profile`. RFC 6213: TLV 148 is sent; when both ends send it, the adjacency waits for the BFD session and goes down with it.",
+        ),
+        Topic::IsisProfileMultiTopology => (
+            "Join the IPv6 topology.",
+            "On by default. `disabled` keeps the circuit in MT 0 only, so no IPv6 route uses it when the instance runs `multi-topology ipv6`.",
+        ),
         Topic::InterfaceRaProfile => (
             "Attach an IPv6 Router Advertisement profile.",
             "The name of an `ra-profile`. The commit is refused when it does not exist, on a loopback, on a port aggregate member, and, on a subinterface, without a `routing-table` on that subinterface.",

@@ -173,6 +173,7 @@ mod tests {
             backup_next_hop: None,
             backup_interface_id: None,
             backup_tunnel: None,
+            backup_next_hop_labels: Vec::new(),
         }
     }
 
