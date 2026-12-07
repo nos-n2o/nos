@@ -166,6 +166,29 @@ pub trait RibDriver: Send + Sync {
         Ok(())
     }
 
+    /// The label of each of `prefixes` that BGP `instance` re-advertises as
+    /// labeled unicast (#1819), allocated once and kept. The default keeps
+    /// them in memory only (the noop and test drivers).
+    async fn bgp_labels(
+        &self,
+        instance: &str,
+        prefixes: &[IpNet],
+    ) -> Result<Vec<u32>, DriverError> {
+        static MEM: std::sync::Mutex<Option<HashMap<(String, IpNet), u32>>> =
+            std::sync::Mutex::new(None);
+        let mut guard = MEM
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mem = guard.get_or_insert_with(HashMap::new);
+        Ok(prefixes
+            .iter()
+            .map(|p| {
+                let next = table_registry::BGP_LABEL_BASE + u32::try_from(mem.len()).unwrap_or(0);
+                *mem.entry((instance.to_string(), *p)).or_insert(next)
+            })
+            .collect())
+    }
+
     /// Segment routing (#1165): converges this table's `AF_MPLS` ILM entries
     /// to exactly `routes` (the merged set of every pusher): installs or
     /// replaces what changed, removes the entries a previous call or a crashed

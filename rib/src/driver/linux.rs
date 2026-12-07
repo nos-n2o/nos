@@ -1661,6 +1661,18 @@ impl LinuxRibDriver {
 
 #[async_trait]
 impl RibDriver for LinuxRibDriver {
+    async fn bgp_labels(
+        &self,
+        instance: &str,
+        prefixes: &[IpNet],
+    ) -> Result<Vec<u32>, DriverError> {
+        Ok(table_registry::ensure_bgp_labels(
+            &self.registry_path,
+            instance,
+            prefixes,
+        )?)
+    }
+
     async fn apply(
         &self,
         table_name: &str,
