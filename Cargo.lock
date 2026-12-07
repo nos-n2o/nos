@@ -2280,12 +2280,19 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "clap",
+ "futures",
+ "nos-daemon",
  "nos-ntp",
+ "nos-pki",
+ "nos-proto",
  "rcgen",
  "rustls",
+ "serde",
  "sha2",
+ "tempfile",
  "tokio",
  "tokio-rustls",
+ "tokio-util",
 ]
 
 [[package]]

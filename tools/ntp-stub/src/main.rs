@@ -574,4 +574,94 @@ mod tests {
         }
         panic!("serve never answered on its control port");
     }
+
+    /// A tiny `nos-configd` that serves one `Config`.
+    fn fake_configd(path: &std::path::Path, cfg: nos_proto::Config) {
+        use futures::{SinkExt, StreamExt};
+        use nos_proto::{Event, IpcCodec, Request, Role};
+        use tokio_util::codec::{FramedRead, FramedWrite};
+        let listener = nos_pki::testing::shared()
+            .identity("configd", "")
+            .listen(path)
+            .unwrap();
+        tokio::spawn(async move {
+            loop {
+                let incoming = listener.accept_resilient().await;
+                let cfg = cfg.clone();
+                tokio::spawn(async move {
+                    let Ok((s, _, _)) = incoming.handshake_as(Role::parse).await else {
+                        return;
+                    };
+                    let (r, w) = tokio::io::split(s);
+                    let mut r = FramedRead::new(r, IpcCodec::<Request>::default());
+                    let mut w = FramedWrite::new(w, IpcCodec::<Event>::default());
+                    while let Some(Ok(_)) = r.next().await {
+                        let _ = w.send(Event::Config(cfg.clone())).await;
+                    }
+                });
+            }
+        });
+    }
+
+    /// The daemon's own loop against this stub: NTS-KE on the real NTS-KE
+    /// port of loopback, cookies, authenticated NTP, synchronized.
+    #[tokio::test]
+    async fn the_daemon_syncs_over_nts_from_the_stub() {
+        use nos_ntp::clock::Noop;
+        use nos_ntp::daemon::{run, Params, Shared as Status};
+        nos_pki::testing::shared().install("ntpd", "");
+        let ip: IpAddr = "127.0.0.1".parse().unwrap();
+        let (tls, fp, _pem) = tls_server(ip).unwrap();
+        let Ok(ke) = TcpListener::bind("127.0.0.1:4460").await else {
+            return; // the NTS-KE port is taken on this host: nothing to prove here
+        };
+        let port = free_udp();
+        let shared = start_knobs(&[port]);
+        tokio::spawn(serve_ke(
+            ke,
+            tokio_rustls::TlsAcceptor::from(Arc::new(tls)),
+            vec![port],
+        ));
+        tokio::spawn(serve_ntp(ip, port, shared));
+        let mut config = nos_proto::Config::default();
+        config.ntp.servers = vec![nos_proto::schema::NtpServer {
+            name: "n1".into(),
+            address: nos_proto::schema::Host::Ip(ip),
+            nts: true,
+            tls: Some(nos_proto::schema::NtpTls {
+                fingerprint: Some(format!(
+                    "SHA-256:{}",
+                    (0..32)
+                        .map(|i| fp[2 * i..2 * i + 2].to_string())
+                        .collect::<Vec<_>>()
+                        .join(":")
+                )),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }];
+        let tmp = tempfile::tempdir().unwrap();
+        let cs = tmp.path().join("cs");
+        fake_configd(&cs, config);
+        let status = Status::new("noop");
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let p = Params {
+            config_socket: cs,
+            watchdog_socket: tmp.path().join("wd"),
+            clock: Arc::new(Noop::default()),
+            min_poll_exp: 6,
+            burst_secs: 1,
+        };
+        let t = tokio::spawn(run(p, status.clone(), rx));
+        for _ in 0..80 {
+            let s = status.get();
+            if s.synchronized && s.servers.first().is_some_and(|x| x.nts_cookies > Some(0)) {
+                tx.send(true).unwrap();
+                t.await.unwrap();
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        panic!("never synchronized over NTS: {:?}", status.get());
+    }
 }
