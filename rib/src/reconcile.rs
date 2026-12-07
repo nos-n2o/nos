@@ -697,11 +697,11 @@ async fn resolve_l3vni(watchdog_socket: &Path, cfg: &Config, table: &str) -> Opt
     else {
         return Some(None);
     };
-    let underlay_table = cfg
-        .bgp_instances
-        .iter()
-        .find(|i| &i.name == bgp_instance)
-        .and_then(|i| i.routing_table.as_deref());
+    let instance = cfg.bgp_instances.iter().find(|i| &i.name == bgp_instance);
+    let underlay_table = instance.and_then(|i| i.routing_table.as_deref());
+    let max_paths = instance
+        .and_then(|i| i.maximum_paths)
+        .map_or(1, usize::from);
     let Some((vtep, underlay)) =
         interface_client::resolve_vtep(watchdog_socket, underlay_table, source).await
     else {
@@ -725,6 +725,7 @@ async fn resolve_l3vni(watchdog_socket: &Path, cfg: &Config, table: &str) -> Opt
         bgp_instance: bgp_instance.clone(),
         vtep,
         underlay,
+        max_paths,
     }))
 }
 
