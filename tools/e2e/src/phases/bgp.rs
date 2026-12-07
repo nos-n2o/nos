@@ -12092,6 +12092,81 @@ pub async fn evpn_l3(w: &mut World) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `evpn-l3`'s ECMP stage (#1745): GoBGP announces router-b's own Type-5 too, with
+/// its own VTEP and Router's MAC. By default the lowest VTEP wins alone
+/// (one next hop); with `maximum-paths 2` on the IP-VRF's BGP instance the
+/// route gets both VTEPs as one nexthop group. A withdrawn path shrinks the
+/// group by replace: the route is never removed, and the hosts still ping.
+async fn l3_ecmp(w: &World) -> anyhow::Result<()> {
+    log("ecmp: GoBGP announces router-b's subnet as a second path");
+    let a = w.a()?;
+    let p = L3_SUBNET_B.s();
+    let both = format!("added route prefix={p} gateway={IP_B},{IP_G} next_hops=2 .*nexthop_group=");
+    let one = format!("added route prefix={p} gateway={IP_B} next_hops=1 ");
+    let removed = format!("removed route prefix={p}");
+    let learned = format!("evpn route learned peer={IP_G} route_type=5 .*{p}");
+    let (learned_base, both_base) = (a.count(&learned), a.count(&both));
+    gobgp(
+        w,
+        &[
+            "global",
+            "rib",
+            "add",
+            "-a",
+            "evpn",
+            "prefix",
+            p,
+            "gw",
+            "0.0.0.0",
+            "etag",
+            "0",
+            "label",
+            &L3_VNI.to_string(),
+            "rd",
+            "65010:8",
+            "rt",
+            L3_RT,
+            "encap",
+            "vxlan",
+            "router-mac",
+            L3_GOBGP_RMAC,
+        ],
+    )
+    .await?;
+    a.wait_new(&learned, learned_base, 30).await?;
+    // Default maximum-paths 1: the lowest VTEP alone, never a group.
+    a.assert_absent(&both, both_base).await?;
+
+    log("ecmp: maximum-paths 2 on the IP-VRF's bgp-instance, one group of both VTEPs");
+    a.provision_flags(&strings(&[
+        "--address",
+        &format!("{IP_A}/24"),
+        "--asn",
+        &ASN_A.to_string(),
+        "--router-id",
+        RID_A,
+        "--peer-group",
+        "pg-gobgp",
+        "--remote-as",
+        &ASN_G.to_string(),
+        "--peer",
+        IP_G.s(),
+        "--evpn",
+        "--maximum-paths",
+        "2",
+    ]))
+    .await?;
+    a.wait_new(&both, both_base, 60).await?;
+
+    log("ecmp: the second path withdrawn, the group shrinks without a route flap");
+    let (one_base, removed_base) = (a.count(&one), a.count(&removed));
+    gobgp(w, &["global", "rib", "del", "all", "-a", "evpn"]).await?;
+    a.wait_new(&one, one_base, 60).await?;
+    a.assert_absent(&removed, removed_base).await?;
+    ping_until(w, CE_HOST, L3_HOST_IP_B.s(), 30).await?;
+    Ok(())
+}
+
 /// `evpn-l3`'s burst stage (#763): GoBGP announces `L3_BURST_ROUTES` Type-5
 /// host routes (several `gobgp` CLI processes in parallel, so far faster than
 /// the 12 routes/s `nos-ribd` used to manage) into router-a's IP-VRF. They must
@@ -12197,6 +12272,7 @@ async fn l3_gobgp_burst(w: &World) -> anyhow::Result<()> {
     for (e, base) in errors.iter().zip(error_base) {
         a.assert_absent(e, base).await?;
     }
+    l3_ecmp(w).await?;
     w.dock.container_remove("router-g").await;
     Ok(())
 }

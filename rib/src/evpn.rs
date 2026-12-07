@@ -28,6 +28,8 @@ pub struct L3Vni {
     pub bgp_instance: String,
     pub vtep: IpAddr,
     pub underlay: String,
+    /// ECMP width: the IP-VRF's `bgp-instance` `maximum-paths` (at least 1).
+    pub max_paths: usize,
 }
 
 /// The EVPN side of a table's `Rib`.
@@ -46,8 +48,9 @@ pub struct EvpnState {
     /// Reverse index of `received`: prefix -> the keys naming it (#763), so an
     /// incremental update recomputes one prefix, not the table.
     pub(crate) index: HashMap<IpNet, HashSet<EvpnKey>>,
-    /// The installed winner per prefix: `(vtep, rmac)`.
-    pub(crate) winners: BTreeMap<IpNet, (IpAddr, Mac)>,
+    /// The installed paths per prefix: sorted `(vtep, rmac)`, one per VTEP,
+    /// at most `L3Vni.max_paths` (#1745).
+    pub(crate) winners: BTreeMap<IpNet, Vec<(IpAddr, Mac)>>,
     /// `winners` grouped by VTEP (its entry count is the VTEP's refcount).
     pub(crate) by_vtep: BTreeMap<IpAddr, BTreeMap<IpNet, Mac>>,
 }
@@ -93,42 +96,54 @@ fn candidate(r: &EvpnRoute, l3: &L3Vni) -> Option<(IpNet, IpAddr, Mac)> {
     Some((prefix, r.next_hop, rmac))
 }
 
-/// The winner for one prefix among the `keys` naming it: the lowest VTEP
-/// (then lowest Router's MAC, so it is deterministic).
+/// The paths for one prefix among the `keys` naming it: lowest `(VTEP,
+/// Router's MAC)` first, one per VTEP, at most `l3.max_paths`; empty if none.
 // ponytail: same-family only (an IPv6 prefix over an IPv4 underlay needs the
-// RFC 5549-style `RTA_VIA` route), and one PE per prefix — the lowest VTEP —
-// rather than ECMP over every PE advertising it (a multi-homed host's ESI is
-// ignored here: no aliasing for host routes).
+// RFC 5549-style `RTA_VIA` route); only PEs advertising the MAC+IP or Type-5
+// route are members (no aliasing from Type-1 A-D routes, #1745).
 pub(crate) fn best_for<'a, S: BuildHasher>(
     received: &HashMap<EvpnKey, EvpnRoute, S>,
     keys: impl IntoIterator<Item = &'a EvpnKey>,
     l3: &L3Vni,
-) -> Option<(IpAddr, Mac)> {
-    keys.into_iter()
-        .filter_map(|k| candidate(received.get(k)?, l3))
-        .map(|(_, vtep, rmac)| (vtep, rmac))
-        .min()
+) -> Vec<(IpAddr, Mac)> {
+    pick(
+        keys.into_iter()
+            .filter_map(|k| candidate(received.get(k)?, l3))
+            .map(|(_, vtep, rmac)| (vtep, rmac)),
+        l3.max_paths,
+    )
 }
 
-/// The winner per prefix of everything `received` gives `l3`.
+fn pick(c: impl IntoIterator<Item = (IpAddr, Mac)>, max: usize) -> Vec<(IpAddr, Mac)> {
+    let mut v: Vec<_> = c.into_iter().collect();
+    v.sort_unstable();
+    v.dedup_by_key(|(vtep, _)| *vtep);
+    v.truncate(max.max(1));
+    v
+}
+
+/// The paths per prefix of everything `received` gives `l3`.
 fn winners<S: BuildHasher>(
     received: &HashMap<EvpnKey, EvpnRoute, S>,
     l3: &L3Vni,
-) -> BTreeMap<IpNet, (IpAddr, Mac)> {
-    let mut best: BTreeMap<IpNet, (IpAddr, Mac)> = BTreeMap::new();
+) -> BTreeMap<IpNet, Vec<(IpAddr, Mac)>> {
+    let mut all: BTreeMap<IpNet, Vec<(IpAddr, Mac)>> = BTreeMap::new();
     for (prefix, vtep, rmac) in received.values().filter_map(|r| candidate(r, l3)) {
-        let e = best.entry(prefix).or_insert((vtep, rmac));
-        *e = (*e).min((vtep, rmac));
+        all.entry(prefix).or_default().push((vtep, rmac));
     }
-    best
+    all.into_iter()
+        .map(|(p, c)| (p, pick(c, l3.max_paths)))
+        .collect()
 }
 
 fn group_by_vtep(
-    winners: &BTreeMap<IpNet, (IpAddr, Mac)>,
+    winners: &BTreeMap<IpNet, Vec<(IpAddr, Mac)>>,
 ) -> BTreeMap<IpAddr, BTreeMap<IpNet, Mac>> {
     let mut by_vtep: BTreeMap<IpAddr, BTreeMap<IpNet, Mac>> = BTreeMap::new();
-    for (prefix, (vtep, rmac)) in winners {
-        by_vtep.entry(*vtep).or_default().insert(*prefix, *rmac);
+    for (prefix, paths) in winners {
+        for (vtep, rmac) in paths {
+            by_vtep.entry(*vtep).or_default().insert(*prefix, *rmac);
+        }
     }
     by_vtep
 }
@@ -141,10 +156,10 @@ fn remotes_of(by_vtep: &BTreeMap<IpAddr, BTreeMap<IpNet, Mac>>) -> BTreeMap<IpAd
         .collect()
 }
 
-pub(crate) fn entry_for(prefix: IpNet, vtep: IpAddr) -> RibEntry {
+pub(crate) fn entry_for(prefix: IpNet, vteps: &[IpAddr]) -> RibEntry {
     RibEntry {
         prefix,
-        next_hops: vec![(vtep, None).into()],
+        next_hops: vteps.iter().map(|v| (*v, None).into()).collect(),
         source: RouteSource::Evpn,
         backup: None,
         backup_interface_id: None,
@@ -156,13 +171,17 @@ pub(crate) fn entry_for(prefix: IpNet, vtep: IpAddr) -> RibEntry {
     }
 }
 
+fn vteps(w: &[(IpAddr, Mac)]) -> Vec<IpAddr> {
+    w.iter().map(|(v, _)| *v).collect()
+}
+
 /// The `Evpn` candidates `received` gives `l3`, and the remote VTEPs they use.
 pub fn desired<S: BuildHasher>(
     received: &HashMap<EvpnKey, EvpnRoute, S>,
     l3: &L3Vni,
 ) -> (Vec<RibEntry>, BTreeMap<IpAddr, Mac>) {
     let best = winners(received, l3);
-    let entries = best.iter().map(|(p, (v, _))| entry_for(*p, *v)).collect();
+    let entries = best.iter().map(|(p, w)| entry_for(*p, &vteps(w))).collect();
     (entries, remotes_of(&group_by_vtep(&best)))
 }
 
@@ -184,7 +203,7 @@ impl EvpnState {
         self.remotes = remotes_of(&self.by_vtep);
         self.winners
             .iter()
-            .map(|(p, (v, _))| entry_for(*p, *v))
+            .map(|(p, w)| entry_for(*p, &vteps(w)))
             .collect()
     }
 
@@ -201,13 +220,13 @@ impl EvpnState {
     }
 
     /// Records `route` (`Some`) or forgets `key` (`None`) in `received` and the
-    /// index, and recomputes that one prefix: `Some((prefix, new winner's VTEP,
-    /// remotes changed))` when the prefix's winner changed.
+    /// index, and recomputes that one prefix: `Some((prefix, new paths' VTEPs
+    /// (empty: withdrawn), remotes changed))` when the prefix's paths changed.
     pub(crate) fn apply(
         &mut self,
         key: &EvpnKey,
         route: Option<EvpnRoute>,
-    ) -> Option<(IpNet, Option<IpAddr>, bool)> {
+    ) -> Option<(IpNet, Vec<IpAddr>, bool)> {
         let prefix = key_prefix(key);
         if let Some(r) = route {
             self.received.insert(key.clone(), r);
@@ -229,31 +248,30 @@ impl EvpnState {
         let new = self
             .index
             .get(&prefix)
-            .and_then(|keys| best_for(&self.received, keys, l3));
-        let old = self.winners.get(&prefix).copied();
+            .map_or_default(|keys| best_for(&self.received, keys, l3));
+        let old = self.winners.get(&prefix).cloned().unwrap_or_default();
         if new == old {
-            // Same VTEP and Router's MAC: nothing to install.
+            // Same paths and Router's MACs: nothing to install.
             return None;
         }
-        let mut touched = Vec::new();
-        if let Some((v, _)) = old {
-            if let Some(m) = self.by_vtep.get_mut(&v) {
+        let mut touched: Vec<IpAddr> = old.iter().chain(&new).map(|(v, _)| *v).collect();
+        touched.sort_unstable();
+        touched.dedup();
+        for (v, _) in &old {
+            if let Some(m) = self.by_vtep.get_mut(v) {
                 m.remove(&prefix);
                 if m.is_empty() {
-                    self.by_vtep.remove(&v);
+                    self.by_vtep.remove(v);
                 }
             }
-            touched.push(v);
         }
-        match new {
-            Some((v, rmac)) => {
-                self.winners.insert(prefix, (v, rmac));
-                self.by_vtep.entry(v).or_default().insert(prefix, rmac);
-                touched.push(v);
-            }
-            None => {
-                self.winners.remove(&prefix);
-            }
+        for (v, rmac) in &new {
+            self.by_vtep.entry(*v).or_default().insert(prefix, *rmac);
+        }
+        if new.is_empty() {
+            self.winners.remove(&prefix);
+        } else {
+            self.winners.insert(prefix, new.clone());
         }
         let mut remotes_changed = false;
         for v in touched {
@@ -271,7 +289,7 @@ impl EvpnState {
                 };
             }
         }
-        Some((prefix, new.map(|(v, _)| v), remotes_changed))
+        Some((prefix, vteps(&new), remotes_changed))
     }
 }
 
@@ -318,6 +336,7 @@ mod tests {
             bgp_instance: "r1".into(),
             vtep: "10.50.0.2".parse().unwrap(),
             underlay: "eth0".into(),
+            max_paths: 1,
         }
     }
 
@@ -625,6 +644,98 @@ mod tests {
                 prop_assert_eq!(&inc.evpn.winners, &fresh.evpn.winners);
                 prop_assert_eq!(&inc.evpn.by_vtep, &fresh.evpn.by_vtep);
                 prop_assert_eq!(&inc.evpn.index, &fresh.evpn.index);
+                for p in prefixes {
+                    let p: IpNet = p.parse().unwrap();
+                    prop_assert_eq!(inc.best_route(&p), fresh.best_route(&p));
+                }
+            }
+        }
+    }
+
+    // ---- ECMP (#1745) ----
+
+    fn rib_ecmp(max_paths: usize) -> Rib {
+        let mut rib = Rib::new();
+        rib.evpn.local = Some(L3Vni { max_paths, ..l3() });
+        rib.refresh_evpn();
+        rib
+    }
+
+    fn hops(rib: &Rib, p: &str) -> Vec<IpAddr> {
+        rib.best_route(&p.parse().unwrap())
+            .map_or_default(|e| e.next_hops.iter().map(|h| h.gateway).collect())
+    }
+
+    #[test]
+    fn ecmp_caps_at_max_paths_lowest_vtep_first() {
+        let p = "10.2.0.0/24";
+        for (max, want) in [(1, 1), (2, 2), (8, 3)] {
+            let mut rib = rib_ecmp(max);
+            for (i, v) in ["10.50.0.9", "10.50.0.3", "10.50.0.4"].iter().enumerate() {
+                add(&mut rib, &rt5(p, v, u8::try_from(i).unwrap(), 3));
+            }
+            let h = hops(&rib, p);
+            assert_eq!(h.len(), want);
+            assert_eq!(h[0], "10.50.0.3".parse::<IpAddr>().unwrap());
+            if want == 2 {
+                assert_eq!(h[1], "10.50.0.4".parse::<IpAddr>().unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn ecmp_withdraw_shrinks_by_replace_not_remove() {
+        let mut rib = rib_ecmp(2);
+        let a = rt5("10.2.0.0/24", "10.50.0.3", 1, 3);
+        let b = rt5("10.2.0.0/24", "10.50.0.4", 2, 4);
+        add(&mut rib, &a);
+        add(&mut rib, &b);
+        assert_eq!(hops(&rib, "10.2.0.0/24").len(), 2);
+        assert_eq!(rib.evpn.remotes.len(), 2);
+        let (_, ch, remotes) = rib.apply_evpn_diff(&b.key, None).unwrap();
+        assert!(matches!(ch, BestPathChange::Installed(ref e) if e.next_hops.len() == 1));
+        assert!(remotes);
+        assert_eq!(hops(&rib, "10.2.0.0/24").len(), 1);
+    }
+
+    #[test]
+    fn ecmp_same_vtep_two_rmacs_is_one_member_with_lowest_rmac() {
+        let mut rib = rib_ecmp(4);
+        add(&mut rib, &rt5("10.2.0.0/24", "10.50.0.3", 1, 9));
+        add(&mut rib, &rt5("10.2.0.0/24", "10.50.0.3", 2, 2));
+        assert_eq!(hops(&rib, "10.2.0.0/24").len(), 1);
+        let v: IpAddr = "10.50.0.3".parse().unwrap();
+        assert_eq!(rib.evpn.remotes[&v], [2, 0, 0, 0, 0, 2]);
+    }
+
+    #[test]
+    fn ecmp_mixed_family_candidate_is_ignored() {
+        let mut rib = rib_ecmp(4);
+        add(&mut rib, &rt5("10.2.0.0/24", "10.50.0.3", 1, 3));
+        let mut v6 = rt5("10.2.0.0/24", "10.50.0.4", 2, 3);
+        v6.next_hop = "2001:db8::1".parse().unwrap();
+        assert!(add(&mut rib, &v6).is_none());
+        assert_eq!(hops(&rib, "10.2.0.0/24").len(), 1);
+    }
+
+    proptest! {
+        #[test]
+        fn ecmp_incremental_equals_from_scratch(
+            max in 1usize..4,
+            ops in proptest::collection::vec((0u8..2, 0u8..4, 0u8..2, 0u8..3, any::<bool>()), 0..40)
+        ) {
+            let prefixes = ["10.2.0.0/24", "10.3.0.0/24"];
+            let vteps = ["10.50.0.3", "10.50.0.4", "10.50.0.5", "10.50.0.6"];
+            let mut inc = rib_ecmp(max);
+            for (p, v, rd, rmac, is_add) in ops {
+                let r = rt5(prefixes[p as usize], vteps[v as usize], rd, rmac + 1);
+                if is_add { add(&mut inc, &r); } else { inc.apply_evpn_diff(&r.key, None); }
+                let mut fresh = rib_ecmp(max);
+                fresh.evpn.received = inc.evpn.received.clone();
+                fresh.refresh_evpn();
+                prop_assert_eq!(&inc.evpn.winners, &fresh.evpn.winners);
+                prop_assert_eq!(&inc.evpn.remotes, &fresh.evpn.remotes);
+                prop_assert_eq!(&inc.evpn.by_vtep, &fresh.evpn.by_vtep);
                 for p in prefixes {
                     let p: IpNet = p.parse().unwrap();
                     prop_assert_eq!(inc.best_route(&p), fresh.best_route(&p));
