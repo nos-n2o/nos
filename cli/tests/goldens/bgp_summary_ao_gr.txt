@@ -72,3 +72,7 @@ Dynamic                   no
 Listen-Range              -
 Interface                 -
 Ra-Age-Secs               -
+Allowas-In                -
+As-Override               no
+Remove-Private-As         -
+Default-Originate         -
