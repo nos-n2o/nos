@@ -45,7 +45,7 @@ tools/e2e/src/phases/thirdparty.rs multi-vpn ospf-area interop multi-evpn
 tools/e2e/src/phases/bfd_link.rs ospf-v3-dr
 tools/e2e/src/phases/bgp.rs base rpl ospf-core multi-bgp multi-vpn multi-evpn
 tools/e2e/src/phases/bmp.rs multi-bgp
-tools/e2e/src/phases/bgp_peering.rs multi-bgp
+tools/e2e/src/phases/bgp_peering.rs multi-bgp multi-vpn
 tools/e2e/src/phases/drivers.rs base drivers multi-evpn
 tools/e2e/src/phases/ospf.rs ospf-core ospf-resilience ospf-area ospf-v3-core ospf-v3-dr interop
 tools/e2e/src/phases/pam.rs base

@@ -2202,7 +2202,9 @@ fn decode_mp_reach(
             // RFC 4798 mapped hop: unmapped here; `adj_in` rejects it on an
             // IPv6 session (no way to know the transport in the codec).
             match a.to_ipv4_mapped() {
-                Some(v4) if afi == AFI_IPV6 && safi == SAFI_UNICAST => v4.into(),
+                Some(v4) if afi == AFI_IPV6 && (safi == SAFI_UNICAST || safi == SAFI_LABELED) => {
+                    v4.into()
+                }
                 _ => a.into(),
             }
         }

@@ -7,7 +7,7 @@ use reqwest::Method;
 use serde_json::Value;
 
 use crate::consts::*;
-use crate::router::{log, strings, Router};
+use crate::router::{log, strings, Router, A, B};
 use crate::world::World;
 
 /// A `nos-provision` flag list for router-a with `peer` as its `--peer`.
@@ -388,6 +388,178 @@ pub async fn peer_group_as_knobs(w: &mut World) -> anyhow::Result<()> {
     b.wait_rt1_candidate("0.0.0.0/0", "Bgp", 60).await?;
     if a.count(&learned("0.0.0.0/0")) != 0 {
         bail!("router-a has a default in its own Loc-RIB");
+    }
+    Ok(())
+}
+
+/// Polls `router`'s netns command `cmd` until its output contains `want`.
+async fn netns_until(w: &World, router: &str, cmd: &[&str], want: &str) -> anyhow::Result<String> {
+    let mut last = String::new();
+    for _ in 0..60 {
+        last = w.dock.in_netns(NETNS_HELPER_IMAGE, router, cmd).await?;
+        if last.contains(want) {
+            return Ok(last);
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    bail!("{router}: `{}` never showed {want}: {last}", cmd.join(" "))
+}
+
+/// #1819 RFC 8277 labeled unicast. router-a peers GoBGP (`router-g`,
+/// `ipv4-labelled-unicast`, `ipv6-labelled-unicast`) and router-b (eBGP,
+/// both labeled families).
+/// - Receive: GoBGP's IPv4 route with label 3001 is in REST with its label
+///   and in router-a's kernel as `encap mpls 3001` toward GoBGP; its IPv6
+///   route (label 3002) is in REST (an IPv6 route over an IPv4 next hop is
+///   never installed, #623).
+/// - Local: router-a's redistributed static route reaches GoBGP with label 3
+///   (implicit null).
+/// - Re-advertised next-hop-self toward router-b: `nos-ribd` allocates a
+///   label (from 100000), router-b installs GoBGP's prefix `encap mpls
+///   <label>` via router-a, and router-a's ILM swaps it to 3001 toward GoBGP.
+/// - Withdrawal removes the route from REST and the kernel.
+pub async fn bgp_lu(w: &mut World) -> anyhow::Result<()> {
+    let a_flags = strings(&[
+        "--address",
+        &format!("{IP_A}/24"),
+        "--asn",
+        &ASN_A.to_string(),
+        "--router-id",
+        RID_A,
+        "--peer-group",
+        "pg-lu",
+        "--remote-as",
+        &ASN_G.to_string(),
+        "--peer",
+        IP_G.s(),
+        "--labeled-unicast",
+        "--static-route",
+        LU_LOCAL,
+        "--static-gateway",
+        REDISTRIBUTE_GATEWAY.s(),
+        "--redistribute",
+    ]);
+    let mut b_flags = B.base_flags();
+    b_flags.push("--labeled-unicast".into());
+    w.start_many(vec![(A, Some(a_flags), &[]), (B, Some(b_flags), &[])])
+        .await?;
+    crate::phases::bgp::start_gobgp(w, &["ipv4-labelled-unicast", "ipv6-labelled-unicast"]).await?;
+    crate::phases::bgp::mpls_ready(w, &["router-a", "router-b"]).await?;
+    let (a, b) = (w.a()?, w.b()?);
+    log("router-a also peers router-b with both labeled families");
+    a.provision(&["--labeled-unicast"]).await?;
+    b.established().await?;
+
+    log("GoBGP announces an IPv4 (label 3001) and an IPv6 (label 3002) route");
+    crate::phases::bgp::gobgp(
+        w,
+        &["global", "rib", "-a", "ipv4-mpls", "add", LU_V4, "3001"],
+    )
+    .await?;
+    crate::phases::bgp::gobgp(
+        w,
+        &["global", "rib", "-a", "ipv6-mpls", "add", LU_V6, "3002"],
+    )
+    .await?;
+    let has = |path: &'static str, prefix: &'static str, label: u32| async move {
+        a.wait_state(path, 60, |v| {
+            let t = v.to_string();
+            t.contains(&format!("\"prefix\":\"{prefix}\""))
+                && t.contains(&format!("\"label\":{label}"))
+        })
+        .await
+    };
+    has("/v1/bgp/ipv4-labeled-unicast", LU_V4, 3001).await?;
+    has("/v1/bgp/ipv6-labeled-unicast", LU_V6, 3002).await?;
+    log("router-a's kernel pushes label 3001 toward GoBGP");
+    let table = RT1_KERNEL_TABLE.to_string();
+    let route = netns_until(
+        w,
+        "router-a",
+        &["ip", "route", "show", "table", &table, LU_V4],
+        "encap mpls",
+    )
+    .await?;
+    if !route.contains("3001") {
+        bail!("router-a's {LU_V4} does not push 3001: {route}");
+    }
+
+    log("router-a's local route reaches GoBGP with implicit null (label 3)");
+    let mut out = String::new();
+    for _ in 0..60 {
+        out = crate::phases::bgp::gobgp(w, &["global", "rib", "-a", "ipv4-mpls"]).await?;
+        if out.contains(LU_LOCAL) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    if !out.contains(LU_LOCAL) || !out.contains("[3]") {
+        bail!("GoBGP does not hold {LU_LOCAL} with label 3: {out}");
+    }
+
+    log("router-b gets GoBGP's route next-hop-self with a label of router-a's");
+    let b_route = netns_until(
+        w,
+        "router-b",
+        &["ip", "route", "show", "table", &table, LU_V4],
+        "encap mpls",
+    )
+    .await?;
+    let label: String = b_route
+        .split("encap mpls ")
+        .nth(1)
+        .and_then(|s| s.split_whitespace().next())
+        .unwrap_or_default()
+        .to_string();
+    if label.parse::<u32>().map_or(true, |l| l < 100_000) {
+        bail!("router-b's {LU_V4} does not carry an allocated label: {b_route}");
+    }
+    let ilm = netns_until(
+        w,
+        "router-a",
+        &["ip", "-f", "mpls", "route", "show"],
+        &label,
+    )
+    .await?;
+    if !ilm
+        .lines()
+        .any(|l| l.starts_with(&label) && l.contains("3001"))
+    {
+        bail!("router-a's ILM does not swap {label} to 3001: {ilm}");
+    }
+    b.wait_state("/v1/bgp/ipv4-labeled-unicast", 30, |v| {
+        v.to_string().contains(&format!("\"label\":{label}"))
+    })
+    .await?;
+
+    log("GoBGP withdraws: gone from REST and the kernel");
+    crate::phases::bgp::gobgp(
+        w,
+        &["global", "rib", "-a", "ipv4-mpls", "del", LU_V4, "3001"],
+    )
+    .await?;
+    a.wait_state("/v1/bgp/ipv4-labeled-unicast", 30, |v| {
+        !v.to_string().contains(&format!("\"prefix\":\"{LU_V4}\""))
+    })
+    .await?;
+    let mut gone = false;
+    for _ in 0..30 {
+        let r = w
+            .dock
+            .in_netns(
+                NETNS_HELPER_IMAGE,
+                "router-a",
+                &["ip", "route", "show", "table", &table, LU_V4],
+            )
+            .await?;
+        if r.trim().is_empty() {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    if !gone {
+        bail!("router-a kept {LU_V4} in its kernel table after the withdrawal");
     }
     Ok(())
 }
