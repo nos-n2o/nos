@@ -269,12 +269,38 @@ async fn apply(socket: &Path, config: Config) -> Result<(), String> {
 
 /// DISCOVER to ACK on one link. `Err(None)`: nobody answered.
 async fn exchange(c: &Candidate, timeout: Duration) -> Result<Reply, Option<String>> {
+    exchange_on(c, timeout, &Wire::default()).await
+}
+
+/// Where the DHCP client talks; the default is the real wire.
+struct Wire {
+    client_port: u16,
+    dest: SocketAddr,
+    /// Bind the socket to the candidate's device.
+    device: bool,
+}
+
+impl Default for Wire {
+    fn default() -> Self {
+        Self {
+            client_port: dhcp::CLIENT_PORT,
+            dest: SocketAddr::from((Ipv4Addr::BROADCAST, dhcp::SERVER_PORT)),
+            device: true,
+        }
+    }
+}
+
+async fn exchange_on(
+    c: &Candidate,
+    timeout: Duration,
+    wire: &Wire,
+) -> Result<Reply, Option<String>> {
     let err = |e: std::io::Error| Some(format!("DHCP socket: {e}"));
-    let sock = socket(&c.name).map_err(err)?;
+    let sock = socket(wire.device.then_some(c.name.as_str()), wire.client_port).map_err(err)?;
     let mut xid = [0u8; 4];
     getrandom::getrandom(&mut xid).map_err(|e| Some(e.to_string()))?;
     let mut client = Client::new(u32::from_be_bytes(xid), c.mac);
-    let dest = SocketAddr::from((Ipv4Addr::BROADCAST, dhcp::SERVER_PORT));
+    let dest = wire.dest;
     let deadline = tokio::time::Instant::now() + timeout;
     let mut buf = [0u8; dhcp::MAX_PACKET];
     let mut resend = Duration::from_secs(2);
@@ -301,15 +327,17 @@ async fn exchange(c: &Candidate, timeout: Duration) -> Result<Reply, Option<Stri
     }
 }
 
-/// UDP 68 bound to one device, broadcast allowed.
-fn socket(device: &str) -> std::io::Result<UdpSocket> {
+/// UDP `port` bound to one device (when given), broadcast allowed.
+fn socket(device: Option<&str>, port: u16) -> std::io::Result<UdpSocket> {
     use socket2::{Domain, Protocol, Socket, Type};
     let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
     s.set_reuse_address(true)?;
     s.set_broadcast(true)?;
-    s.bind_device(Some(device.as_bytes()))?;
+    if let Some(d) = device {
+        s.bind_device(Some(d.as_bytes()))?;
+    }
     s.set_nonblocking(true)?;
-    s.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, dhcp::CLIENT_PORT)).into())?;
+    s.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)).into())?;
     UdpSocket::from_std(s.into())
 }
 
@@ -524,5 +552,80 @@ mod tests {
         assert_eq!(st.state, ZtpState::Failed);
         assert_eq!(st.attempts, 1);
         assert_eq!(st.last_error.as_deref(), Some("no usable interface"));
+    }
+
+    /// A DHCP server on loopback: OFFER to a DISCOVER, ACK (or NAK) to a REQUEST.
+    async fn dhcp_server(nak: bool) -> SocketAddr {
+        let sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = sock.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buf = [0u8; dhcp::MAX_PACKET];
+            let reply = Reply {
+                yiaddr: Ipv4Addr::new(10, 0, 0, 50),
+                server_id: Some(Ipv4Addr::new(10, 0, 0, 1)),
+                subnet_mask: Some(Ipv4Addr::new(255, 255, 255, 0)),
+                routers: vec![Ipv4Addr::new(10, 0, 0, 1)],
+                bootfile: Some(b"https://10.0.0.1/ztp.yaml".to_vec()),
+                ..Reply::default()
+            };
+            loop {
+                let (n, from) = sock.recv_from(&mut buf).await.unwrap();
+                let Some((xid, mac, kind)) = dhcp::parse_request(&buf[..n]) else {
+                    continue;
+                };
+                let answer = match kind {
+                    dhcp::MsgType::Discover => dhcp::MsgType::Offer,
+                    dhcp::MsgType::Request if nak => dhcp::MsgType::Nak,
+                    dhcp::MsgType::Request => dhcp::MsgType::Ack,
+                    _ => continue,
+                };
+                let out = dhcp::encode_reply(answer, xid, mac, &reply);
+                sock.send_to(&out, from).await.unwrap();
+            }
+        });
+        addr
+    }
+
+    fn cand() -> Candidate {
+        Candidate {
+            name: "veth0".into(),
+            index: 2,
+            mac: [2, 0, 0, 0, 0, 7],
+        }
+    }
+
+    #[tokio::test]
+    async fn the_dhcp_exchange_binds_and_a_nak_is_refused() {
+        let wire = |dest| Wire {
+            client_port: 0,
+            dest,
+            device: false,
+        };
+        let r = exchange_on(
+            &cand(),
+            Duration::from_secs(5),
+            &wire(dhcp_server(false).await),
+        )
+        .await
+        .unwrap();
+        assert_eq!(r.yiaddr, Ipv4Addr::new(10, 0, 0, 50));
+        let e = exchange_on(
+            &cand(),
+            Duration::from_secs(5),
+            &wire(dhcp_server(true).await),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(e.as_deref(), Some("DHCP server sent a NAK"));
+        // Nobody answers: silence, not an error.
+        let quiet = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let e = exchange_on(
+            &cand(),
+            Duration::from_millis(300),
+            &wire(quiet.local_addr().unwrap()),
+        )
+        .await
+        .unwrap_err();
+        assert!(e.is_none());
     }
 }
