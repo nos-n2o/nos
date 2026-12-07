@@ -57,6 +57,44 @@ pub async fn resolve_next_hops(
     }
 }
 
+/// One-shot `RibRequest::AllocateBgpLabels` (#1819): the label of each of
+/// `prefixes`, in order. `None` on any failure (the caller retries).
+pub async fn allocate_bgp_labels(
+    rib_socket: &Path,
+    instance: &str,
+    prefixes: &[IpNet],
+) -> Option<Vec<(IpNet, u32)>> {
+    let req = RibRequest::AllocateBgpLabels {
+        instance: instance.to_string(),
+        keys: prefixes
+            .iter()
+            .map(|&prefix| nos_proto::rib::LabelKey { prefix })
+            .collect(),
+    };
+    match one_shot(rib_socket, Role::Ribd, req).await? {
+        RibEvent::BgpLabels(l) if l.len() == prefixes.len() => {
+            Some(l.into_iter().map(|(k, l)| (k.prefix, l)).collect())
+        }
+        _ => None,
+    }
+}
+
+/// Sends this instance's whole ILM set (`RibRequest::PushMplsRoutes`, no
+/// reply). `false` when it could not be written.
+pub async fn push_ilm(rib_socket: &Path, instance: &str, routes: Vec<nos_proto::IlmRoute>) -> bool {
+    use futures::SinkExt;
+    let Ok(stream) = nos_pki::connect_role(rib_socket, Role::Ribd).await else {
+        return false;
+    };
+    let mut writer =
+        tokio_util::codec::FramedWrite::new(stream, nos_proto::IpcCodec::<RibRequest>::default());
+    let req = RibRequest::PushMplsRoutes {
+        instance: instance.to_string(),
+        routes,
+    };
+    writer.send(req).await.is_ok() && writer.close().await.is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -360,6 +360,11 @@ impl BgpRib {
             .collect()
     }
 
+    /// Puts back requests that could not be sent.
+    pub fn request_labels(&mut self, prefixes: Vec<IpNet>) {
+        self.labeled.wanted.extend(prefixes);
+    }
+
     /// Labels `nos-ribd` allocated: every peer of those prefixes is synced.
     pub fn set_local_labels(&mut self, labels: Vec<(IpNet, u32)>) {
         let prefixes: Vec<IpNet> = labels.iter().map(|(p, _)| *p).collect();

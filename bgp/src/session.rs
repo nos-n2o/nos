@@ -946,6 +946,26 @@ impl SessionManager {
         self.bgp_rib.lock().await.mac_mobility_tick();
     }
 
+    /// Labeled unicast (#1819): the prefixes waiting for a label of ours.
+    pub async fn take_label_requests(&self) -> Vec<IpNet> {
+        self.bgp_rib.lock().await.take_label_requests()
+    }
+
+    /// Puts back label requests `labeled_client` could not send.
+    pub async fn request_labels(&self, prefixes: Vec<IpNet>) {
+        self.bgp_rib.lock().await.request_labels(prefixes);
+    }
+
+    /// Labels allocated by `nos-ribd`.
+    pub async fn set_local_labels(&self, labels: Vec<(IpNet, u32)>) {
+        self.bgp_rib.lock().await.set_local_labels(labels);
+    }
+
+    /// The ILM set of labeled unicast.
+    pub async fn labeled_ilm(&self) -> Vec<nos_proto::IlmRoute> {
+        self.bgp_rib.lock().await.labeled_ilm()
+    }
+
     /// Installs the IGP cost table polled by `igp_client`.
     pub async fn set_igp(&self, igp: std::collections::HashMap<IpNet, u32>) {
         self.bgp_rib.lock().await.set_igp(igp);
