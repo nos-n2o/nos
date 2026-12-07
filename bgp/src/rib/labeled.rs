@@ -1,0 +1,440 @@
+//! RFC 8277 labeled unicast (SAFI 4, #1819): its own Adj-RIB-In and Loc-RIB
+//! per prefix (a SAFI 4 path never competes with a SAFI 1 one in selection),
+//! picked with the unicast decision process. `push_entry` sends `nos-ribd`
+//! the labeled winner (with its label) when it is not worse than the
+//! unicast one: the labeled path is preferred on a tie.
+//!
+//! Send side: a locally originated route (the unicast Loc-RIB winner of
+//! `Local` origin) goes out with implicit null (3); a received one keeps its
+//! label while its next hop is passed unchanged, and gets a label allocated
+//! by `nos-ribd` when the advertisement rewrites the next hop to ours (the
+//! ILM entry then swaps it to the received label). Until that label is
+//! known the route is not advertised (`wanted`, drained by
+//! `labeled_client`).
+
+use std::collections::{BTreeSet, HashMap};
+use std::net::IpAddr;
+
+use ipnet::IpNet;
+use nos_proto::{AddressFamily, IlmRoute};
+use nos_rpl::CompiledPolicy;
+
+use super::{
+    apply_policy, best_index, build_advertisement, info, message, warn, AdvertisedRoute, BgpRib,
+    Candidate, OutboundUpdate, PolicyPeer, RibRoute, RouteOrigin,
+};
+use crate::labeled::IMPLICIT_NULL;
+
+/// One held labeled path: the label as received (or implicit null for a
+/// local one) and the post-policy route.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LabeledPath {
+    pub label: u32,
+    pub route: RibRoute,
+}
+
+/// A labeled route rewritten for one peer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AdvertisedLabeled {
+    pub label: u32,
+    pub route: AdvertisedRoute,
+}
+
+/// Labeled-unicast state of a `BgpRib`.
+#[derive(Debug, Default)]
+pub(super) struct Labeled {
+    /// Per peer, per prefix, the path it sent.
+    pub(super) adj_in: HashMap<IpAddr, HashMap<IpNet, LabeledPath>>,
+    /// The selected path per prefix.
+    pub(super) loc: HashMap<IpNet, LabeledPath>,
+    /// What each peer was last sent.
+    pub(super) out: HashMap<IpAddr, HashMap<IpNet, AdvertisedLabeled>>,
+    /// Our label per prefix re-advertised next-hop-self (from `nos-ribd`).
+    pub(super) local_labels: HashMap<IpNet, u32>,
+    /// Prefixes waiting for a label from `nos-ribd`.
+    pub(super) wanted: BTreeSet<IpNet>,
+}
+
+/// The labeled family of `prefix`.
+pub(crate) fn labeled_family(prefix: IpNet) -> AddressFamily {
+    match prefix {
+        IpNet::V4(_) => AddressFamily::Ipv4LabeledUnicast,
+        IpNet::V6(_) => AddressFamily::Ipv6LabeledUnicast,
+    }
+}
+
+/// The labels to push toward a received path's next hop: none for implicit null.
+pub(crate) fn push_labels(label: u32) -> Vec<u32> {
+    if label == IMPLICIT_NULL {
+        Vec::new()
+    } else {
+        vec![label]
+    }
+}
+
+impl BgpRib {
+    /// Whether any labeled state exists or any session negotiated a labeled
+    /// family: unicast changes re-select labeled prefixes only then.
+    fn labeled_active(&self) -> bool {
+        !self.labeled.adj_in.is_empty()
+            || !self.labeled.loc.is_empty()
+            || self.peer_outboxes.values().any(|o| {
+                o.negotiated_afs
+                    .contains(&AddressFamily::Ipv4LabeledUnicast)
+                    || o.negotiated_afs
+                        .contains(&AddressFamily::Ipv6LabeledUnicast)
+            })
+    }
+
+    /// Stores every SAFI 4 path of `update` through the import policy, then
+    /// re-selects each prefix. A batch of a family the session did not
+    /// negotiate is ignored.
+    pub(super) fn learn_labeled(
+        &mut self,
+        update: &message::UpdateMessage,
+        base: &RibRoute,
+        peer: (IpAddr, u32),
+        import_policy: &CompiledPolicy,
+    ) {
+        let from = peer.0;
+        let mut touched = Vec::new();
+        for mp in update.mp_reach.iter().filter(|m| !m.labeled.is_empty()) {
+            let family = labeled_family(mp.labeled[0].prefix);
+            if self
+                .peer_outboxes
+                .get(&from)
+                .is_some_and(|o| !o.negotiated_afs.contains(&family))
+            {
+                warn!(peer = %from, family = %family, "labeled routes for a family not negotiated, ignored");
+                continue;
+            }
+            for n in &mp.labeled {
+                touched.push(n.prefix);
+                let candidate = RibRoute {
+                    next_hop: Some(mp.next_hop),
+                    ..base.clone()
+                };
+                let table = self.labeled.adj_in.entry(from).or_default();
+                let Some(mut route) = apply_policy(
+                    n.prefix,
+                    candidate,
+                    import_policy,
+                    Some(PolicyPeer::new(peer.0, peer.1)),
+                    None,
+                ) else {
+                    if table.remove(&n.prefix).is_some() {
+                        info!(peer = %from, family = %family, prefix = %n.prefix, "labeled route withdrawn");
+                    }
+                    warn!(peer = %from, family = %family, prefix = %n.prefix, "labeled route rejected by import policy");
+                    continue;
+                };
+                let old = table.get(&n.prefix);
+                if let Some(old) = old
+                    && old.label == n.label
+                    && (RibRoute {
+                        received_at: old.route.received_at,
+                        ..route.clone()
+                    }) == old.route
+                {
+                    route.received_at = old.route.received_at;
+                }
+                let new = LabeledPath {
+                    label: n.label,
+                    route,
+                };
+                if table.insert(n.prefix, new.clone()) != Some(new) {
+                    info!(peer = %from, family = %family, prefix = %n.prefix, labels = ?[n.label], next_hop = %mp.next_hop, "labeled route learned");
+                }
+            }
+        }
+        for prefix in touched {
+            self.select_labeled(prefix);
+        }
+    }
+
+    /// Removes `prefix` from `peer`'s labeled Adj-RIB-In (logged) and
+    /// re-selects it.
+    pub(super) fn drop_labeled(&mut self, peer: IpAddr, prefix: IpNet) {
+        let removed = self
+            .labeled
+            .adj_in
+            .get_mut(&peer)
+            .and_then(|t| t.remove(&prefix))
+            .is_some();
+        if removed {
+            info!(peer = %peer, family = %labeled_family(prefix), prefix = %prefix, "labeled route withdrawn");
+            self.select_labeled(prefix);
+        }
+    }
+
+    /// Every withdrawal of `update` (explicit, or treat-as-withdraw of what
+    /// it announced when `announced`).
+    pub(super) fn drop_labeled_of(
+        &mut self,
+        peer: IpAddr,
+        update: &message::UpdateMessage,
+        announced: bool,
+    ) {
+        let prefixes: Vec<IpNet> = if announced {
+            update
+                .mp_reach
+                .iter()
+                .flat_map(|m| m.labeled.iter().map(|n| n.prefix))
+                .collect()
+        } else {
+            update
+                .mp_unreach
+                .iter()
+                .flat_map(|m| m.labeled.iter().map(|n| n.prefix))
+                .collect()
+        };
+        for p in prefixes {
+            self.drop_labeled(peer, p);
+        }
+    }
+
+    /// A session ended: its labeled paths and what it was sent go.
+    // ponytail: no graceful restart for SAFI 4, its paths go at once.
+    pub(super) fn labeled_peer_down(&mut self, peer: IpAddr) {
+        self.labeled.out.remove(&peer);
+        let Some(table) = self.labeled.adj_in.remove(&peer) else {
+            return;
+        };
+        for prefix in table.into_keys() {
+            info!(peer = %peer, family = %labeled_family(prefix), prefix = %prefix, "labeled route withdrawn");
+            self.select_labeled(prefix);
+        }
+    }
+
+    /// Re-decides `prefix`'s labeled best path (every peer's path with a
+    /// feasible next hop, plus the unicast winner when it is local) and
+    /// syncs every peer. Called on any unicast change too (`recompute_prefix`).
+    pub(super) fn select_labeled(&mut self, prefix: IpNet) {
+        if !self.labeled_active() {
+            return;
+        }
+        let mut paths: Vec<LabeledPath> = self
+            .labeled
+            .adj_in
+            .values()
+            .filter_map(|t| t.get(&prefix))
+            .filter(|p| self.next_hop_feasible(p.route.next_hop))
+            .cloned()
+            .collect();
+        if let Some(r) = self
+            .loc_rib
+            .get(&prefix)
+            .filter(|r| r.origin == RouteOrigin::Local)
+        {
+            paths.push(LabeledPath {
+                label: IMPLICIT_NULL,
+                route: r.clone(),
+            });
+        }
+        let candidates: Vec<Candidate> = paths.iter().map(|p| (p.route.clone(), 0)).collect();
+        let new = best_index(&candidates, &self.igp).map(|i| paths[i].clone());
+        if self.labeled.loc.get(&prefix) != new.as_ref() {
+            match new {
+                Some(n) => self.labeled.loc.insert(prefix, n),
+                None => self.labeled.loc.remove(&prefix),
+            };
+            // `push_entry` reads it.
+            self.unicast_changes.mark(prefix);
+        }
+        if self.deferring() {
+            return;
+        }
+        let peers: Vec<IpAddr> = self.peer_outboxes.keys().copied().collect();
+        for peer in peers {
+            self.sync_labeled_to(peer, prefix, false);
+        }
+    }
+
+    /// `loc`'s path of `prefix` rewritten for `peer`: `Err(())` when it needs
+    /// a label of ours that `nos-ribd` has not given yet.
+    fn advertise_labeled(
+        &self,
+        peer: IpAddr,
+        prefix: IpNet,
+        path: &LabeledPath,
+    ) -> Result<Option<AdvertisedLabeled>, ()> {
+        let Some(outbox) = self.peer_outboxes.get(&peer) else {
+            return Ok(None);
+        };
+        let family = labeled_family(prefix);
+        let Some(route) = build_advertisement(
+            prefix,
+            &path.route,
+            peer,
+            outbox,
+            self.local_asn,
+            self.source_is_rr_client(&path.route),
+            self.cluster_id,
+            Some((family, outbox.export_policy.as_ref(), None)),
+        ) else {
+            return Ok(None);
+        };
+        let label = match path.route.origin {
+            RouteOrigin::Local => IMPLICIT_NULL,
+            // A reflected path keeps its next hop, so its label stays valid.
+            RouteOrigin::Peer(_) if path.route.next_hop == Some(route.next_hop) => path.label,
+            RouteOrigin::Peer(_) => *self.labeled.local_labels.get(&prefix).ok_or(())?,
+        };
+        Ok(Some(AdvertisedLabeled { label, route }))
+    }
+
+    /// Brings `peer` in line with `prefix`, diffed against what it was last
+    /// sent (`force` re-sends an unchanged state).
+    pub(super) fn sync_labeled_to(&mut self, peer: IpAddr, prefix: IpNet, force: bool) {
+        let family = labeled_family(prefix);
+        let Some(outbox) = self.peer_outboxes.get(&peer) else {
+            return;
+        };
+        if !outbox.negotiated_afs.contains(&family) {
+            return;
+        }
+        let tx = outbox.tx.clone();
+        let adv = self
+            .labeled
+            .loc
+            .get(&prefix)
+            .map(|p| self.advertise_labeled(peer, prefix, p));
+        let adv = match adv {
+            Some(Ok(a)) => a,
+            Some(Err(())) => {
+                self.labeled.wanted.insert(prefix);
+                None
+            }
+            None => None,
+        };
+        let sent = self.labeled.out.entry(peer).or_default();
+        match adv {
+            Some(a) => {
+                if force || sent.get(&prefix) != Some(&a) {
+                    info!(peer = %peer, family = %family, prefix = %prefix, labels = ?[a.label], next_hop = %a.route.next_hop, "labeled route advertised");
+                    sent.insert(prefix, a.clone());
+                    tx.send(OutboundUpdate::AnnounceLabeled(a));
+                }
+            }
+            None => {
+                if sent.remove(&prefix).is_some() {
+                    info!(peer = %peer, family = %family, prefix = %prefix, "labeled route advertisement withdrawn");
+                    tx.send(OutboundUpdate::WithdrawLabeled(prefix));
+                }
+            }
+        }
+    }
+
+    /// Initial advertisement of every labeled path to a just-established peer.
+    pub(super) fn announce_labeled_to(&mut self, peer: IpAddr) {
+        self.labeled.out.remove(&peer);
+        let prefixes: Vec<IpNet> = self.labeled.loc.keys().copied().collect();
+        for prefix in prefixes {
+            self.sync_labeled_to(peer, prefix, false);
+        }
+    }
+
+    /// Route refresh of a labeled family: re-sends what `peer` was last sent.
+    pub(super) fn resend_labeled(&self, peer: IpAddr, family: AddressFamily) {
+        let Some(outbox) = self.peer_outboxes.get(&peer) else {
+            return;
+        };
+        for (_, a) in self
+            .labeled
+            .out
+            .get(&peer)
+            .into_iter()
+            .flatten()
+            .filter(|(p, _)| labeled_family(**p) == family)
+        {
+            outbox.tx.send(OutboundUpdate::AnnounceLabeled(a.clone()));
+        }
+    }
+
+    /// The prefixes waiting for a label of ours, drained.
+    pub fn take_label_requests(&mut self) -> Vec<IpNet> {
+        let wanted = std::mem::take(&mut self.labeled.wanted);
+        wanted
+            .into_iter()
+            .filter(|p| !self.labeled.local_labels.contains_key(p))
+            .collect()
+    }
+
+    /// Labels `nos-ribd` allocated: every peer of those prefixes is synced.
+    pub fn set_local_labels(&mut self, labels: Vec<(IpNet, u32)>) {
+        let prefixes: Vec<IpNet> = labels.iter().map(|(p, _)| *p).collect();
+        self.labeled.local_labels.extend(labels);
+        let peers: Vec<IpAddr> = self.peer_outboxes.keys().copied().collect();
+        for prefix in prefixes {
+            for &peer in &peers {
+                self.sync_labeled_to(peer, prefix, false);
+            }
+        }
+    }
+
+    /// The ILM set: each label of ours whose prefix's best path is a
+    /// received one swaps to its label (pops for implicit null) toward its
+    /// next hop. Sorted by label.
+    pub fn labeled_ilm(&self) -> Vec<IlmRoute> {
+        let mut out: Vec<IlmRoute> = self
+            .labeled
+            .local_labels
+            .iter()
+            .filter_map(|(prefix, &label)| {
+                let path = self.labeled.loc.get(prefix)?;
+                if path.route.origin == RouteOrigin::Local {
+                    return None;
+                }
+                Some(IlmRoute {
+                    label,
+                    hops: vec![nos_proto::NextHop {
+                        gateway: path.route.next_hop?,
+                        interface_id: None,
+                        labels: push_labels(path.label),
+                    }],
+                })
+            })
+            .collect();
+        out.sort_by_key(|r| r.label);
+        out
+    }
+
+    /// The labeled best path of `prefix` when `nos-ribd` should get it
+    /// instead of the unicast one: received (a local one is no route to
+    /// install) and not worse than the unicast winner.
+    pub(super) fn labeled_push(&self, prefix: IpNet) -> Option<&LabeledPath> {
+        let path = self.labeled.loc.get(&prefix)?;
+        if path.route.origin == RouteOrigin::Local {
+            return None;
+        }
+        match self.loc_rib.get(&prefix) {
+            // A tie on decision steps 1-7 (age and identifiers aside).
+            Some(u) if u.origin != RouteOrigin::Local => {
+                super::decision::multipath_cmp(u, &path.route, &self.igp)
+                    .is_le()
+                    .then_some(path)
+            }
+            _ => Some(path),
+        }
+    }
+
+    /// Every labeled path held, for `show bgp ipv4|ipv6 labeled-unicast`,
+    /// in (peer, prefix) order with the best flag.
+    pub fn labeled_routes(&self, family: AddressFamily) -> Vec<(IpAddr, IpNet, LabeledPath, bool)> {
+        let mut out: Vec<_> = self
+            .labeled
+            .adj_in
+            .iter()
+            .flat_map(|(peer, t)| {
+                t.iter()
+                    .filter(|(p, _)| labeled_family(**p) == family)
+                    .map(|(p, path)| {
+                        let best = self.labeled.loc.get(p) == Some(path);
+                        (*peer, *p, path.clone(), best)
+                    })
+            })
+            .collect();
+        out.sort_by_key(|(peer, p, ..)| (*peer, *p));
+        out
+    }
+}

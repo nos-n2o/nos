@@ -269,7 +269,7 @@ async fn wait_or_shutdown(delay: Duration, shutdown: &mut watch::Receiver<bool>)
 
 fn to_route(
     prefix: IpNet,
-    (next_hops, backup_next_hop, discard, metric, ibgp, tag): &crate::rib::Hops,
+    (next_hops, backup_next_hop, discard, metric, ibgp, tag, labels): &crate::rib::Hops,
     ifaces: &Ifaces,
 ) -> BgpRoute {
     BgpRoute {
@@ -287,7 +287,12 @@ fn to_route(
             .chain(backup_next_hop)
             .filter_map(|h| Some((*h, ifaces.get(h)?.clone())))
             .collect(),
-        next_hop_labels: Vec::new(),
+        // RFC 8277 (#1819): the label stack toward the single next hop.
+        next_hop_labels: if labels.is_empty() {
+            Vec::new()
+        } else {
+            vec![labels.clone()]
+        },
     }
 }
 
@@ -326,6 +331,7 @@ mod tests {
             None,
             false,
             None,
+            Vec::new(),
         );
         let ifaces = Ifaces::from([(ll, "eth1".to_string())]);
         let r = to_route("198.51.100.0/24".parse().unwrap(), &hops, &ifaces);
@@ -405,7 +411,15 @@ mod tests {
             .map(|(p, gw)| {
                 (
                     p.parse().unwrap(),
-                    (vec![gw.parse().unwrap()], None, false, None, false, None),
+                    (
+                        vec![gw.parse().unwrap()],
+                        None,
+                        false,
+                        None,
+                        false,
+                        None,
+                        Vec::new(),
+                    ),
                 )
             })
             .collect()
@@ -532,8 +546,9 @@ mod tests {
     fn diff_blackhole_flip_is_add_with_discard() {
         let gw: IpAddr = "10.0.0.1".parse().unwrap();
         let p: IpNet = "10.0.0.1/32".parse().unwrap();
-        let last_sent = HashMap::from([(p, (vec![gw], None, false, None, false, None))]);
-        let new_routes = HashMap::from([(p, (vec![], None, true, None, false, None))]);
+        let last_sent =
+            HashMap::from([(p, (vec![gw], None, false, None, false, None, Vec::new()))]);
+        let new_routes = HashMap::from([(p, (vec![], None, true, None, false, None, Vec::new()))]);
         let want = BgpRoute {
             interfaces: std::collections::BTreeMap::new(),
             next_hop_labels: Vec::new(),
@@ -555,8 +570,10 @@ mod tests {
     fn diff_ibgp_flip_is_add_with_flag() {
         let gw: IpAddr = "10.0.0.1".parse().unwrap();
         let p: IpNet = "10.0.0.0/24".parse().unwrap();
-        let last_sent = HashMap::from([(p, (vec![gw], None, false, None, false, None))]);
-        let new_routes = HashMap::from([(p, (vec![gw], None, false, None, true, None))]);
+        let last_sent =
+            HashMap::from([(p, (vec![gw], None, false, None, false, None, Vec::new()))]);
+        let new_routes =
+            HashMap::from([(p, (vec![gw], None, false, None, true, None, Vec::new()))]);
         let mut want = route("10.0.0.0/24", &["10.0.0.1"], None);
         want.ibgp = true;
         assert_eq!(
@@ -571,8 +588,12 @@ mod tests {
         let gw: IpAddr = "10.0.0.1".parse().unwrap();
         let bk: IpAddr = "10.0.9.9".parse().unwrap();
         let p: IpNet = "10.0.0.0/24".parse().unwrap();
-        let last_sent = HashMap::from([(p, (vec![gw], None, false, None, false, None))]);
-        let new_routes = HashMap::from([(p, (vec![gw], Some(bk), false, None, false, None))]);
+        let last_sent =
+            HashMap::from([(p, (vec![gw], None, false, None, false, None, Vec::new()))]);
+        let new_routes = HashMap::from([(
+            p,
+            (vec![gw], Some(bk), false, None, false, None, Vec::new()),
+        )]);
         assert_eq!(
             diff_routes(&last_sent, &new_routes),
             vec![BgpRouteUpdate::Add(route(
@@ -588,8 +609,12 @@ mod tests {
         let gw: IpAddr = "10.0.0.1".parse().unwrap();
         let gw2: IpAddr = "10.0.0.2".parse().unwrap();
         let p: IpNet = "10.0.0.0/24".parse().unwrap();
-        let last_sent = HashMap::from([(p, (vec![gw], None, false, None, false, None))]);
-        let new_routes = HashMap::from([(p, (vec![gw, gw2], None, false, None, false, None))]);
+        let last_sent =
+            HashMap::from([(p, (vec![gw], None, false, None, false, None, Vec::new()))]);
+        let new_routes = HashMap::from([(
+            p,
+            (vec![gw, gw2], None, false, None, false, None, Vec::new()),
+        )]);
         assert_eq!(
             diff_routes(&last_sent, &new_routes),
             vec![BgpRouteUpdate::Add(route(

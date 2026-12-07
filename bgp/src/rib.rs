@@ -113,9 +113,11 @@ mod flowspec_out;
 mod flowspec_validate;
 mod flowspec_vpn;
 mod gr;
+mod labeled;
 mod outbox;
 mod retain;
 pub use gr::GsKnobs;
+pub use labeled::{AdvertisedLabeled, LabeledPath};
 mod rtc;
 mod shared;
 mod stats;
@@ -638,6 +640,9 @@ pub enum OutboundUpdate {
     WithdrawFlowspec(AddressFamily, FlowSpec),
     /// A selected VPN path (see `vpn_out`).
     AnnounceVpn(AdvertisedVpn),
+    /// A labeled-unicast route (see `labeled`).
+    AnnounceLabeled(AdvertisedLabeled),
+    WithdrawLabeled(IpNet),
     /// The trailing id is the RFC 7911 path id, `Some` exactly toward a peer
     /// we send ADD-PATH to for the family.
     WithdrawVpn(VpnKey<IpNet>, Option<u32>),
@@ -956,6 +961,8 @@ pub struct BgpRib {
     /// Received VPN-IPv4/IPv6 paths per peer, keyed by (RD, prefix), every
     /// RT kept (see `vpn_out`).
     vpn_adj_rib_in: vpn_in::VpnIn,
+    /// RFC 8277 labeled unicast (#1819), see `labeled`.
+    labeled: labeled::Labeled,
     /// Received VPN Flowspec (SAFI 134) rules per peer (#1084).
     vpn_flow_adj_rib_in: HashMap<IpAddr, HashMap<VpnFlowCopy, FlowspecRoute>>,
     /// Per held SAFI 134 rule, its validity in each VRF table that imports it.
@@ -1154,6 +1161,7 @@ impl BgpRib {
             flowspec_stale: HashMap::new(),
             flowspec_validation: HashMap::new(),
             vpn_adj_rib_in: vpn_in::VpnIn::default(),
+            labeled: labeled::Labeled::default(),
             vpn_loc: HashMap::new(),
             vpn_local: HashMap::new(),
             vpn_adj_rib_out: HashMap::new(),
@@ -1603,6 +1611,7 @@ impl BgpRib {
         let routes = self
             .loc_rib
             .keys()
+            .chain(self.labeled.loc.keys())
             .filter_map(|p| Some((*p, self.push_entry(*p)?)))
             .collect();
         (self.owning_routing_table.clone(), routes)
@@ -1612,10 +1621,23 @@ impl BgpRib {
     /// Loc-RIB winner with a real next hop. `push_snapshot` is it over every
     /// prefix (the test reference of `unicast_drain`).
     fn push_entry(&self, prefix: IpNet) -> Option<Hops> {
+        // RFC 8277 (#1819): the labeled winner, preferred on a tie.
+        if let Some(p) = self.labeled_push(prefix) {
+            let r = &p.route;
+            return Some((
+                vec![r.next_hop?],
+                None,
+                false,
+                r.med,
+                r.learned_via_ibgp && !r.learned_via_confed,
+                r.tag,
+                labeled::push_labels(p.label),
+            ));
+        }
         let route = self.loc_rib.get(&prefix)?;
         let next_hop = route.next_hop?;
         if self.is_blackhole(prefix, route) {
-            return Some((vec![], None, true, None, false, None));
+            return Some((vec![], None, true, None, false, None, Vec::new()));
         }
         let hops = self
             .multipaths
@@ -1630,6 +1652,7 @@ impl BgpRib {
             // Confed-external counts as eBGP for distance.
             route.learned_via_ibgp && !route.learned_via_confed,
             route.tag,
+            Vec::new(),
         ))
     }
 
@@ -1651,7 +1674,16 @@ impl BgpRib {
         self.unicast_changes.set_on(true);
         let (all, prefixes): (bool, Vec<IpNet>) = match self.unicast_changes.drain() {
             Changes::Off => unreachable!("switched on above"),
-            Changes::All => (true, self.loc_rib.keys().copied().collect()),
+            Changes::All => (
+                true,
+                self.loc_rib
+                    .keys()
+                    .chain(self.labeled.loc.keys())
+                    .copied()
+                    .collect::<HashSet<_>>()
+                    .into_iter()
+                    .collect(),
+            ),
             Changes::Keys(keys) => (false, keys.into_iter().collect()),
         };
         let entries = prefixes
@@ -2101,6 +2133,7 @@ impl BgpRib {
     /// `reconcile_peers` after an abort), only a `Hard` end changes anything.
     pub fn peer_disconnected(&mut self, peer: IpAddr, kind: Disconnect) {
         self.peer_stats.remove(&peer);
+        self.labeled_peer_down(peer);
         // ponytail: a deferral this ends (its last waiting peer gone hard)
         // is noticed by the next `gr_tick`, up to 5s later.
         if let Some(deferral) = self.deferral.as_mut() {
@@ -2353,6 +2386,8 @@ impl BgpRib {
     /// registered peer as appropriate.
     fn recompute_and_propagate(&mut self, prefix: IpNet) {
         self.recompute_prefix(prefix);
+        // A local route is also a labeled candidate (#1819).
+        self.select_labeled(prefix);
         // Every unicast change funnels through here, `unchanged` or not
         // (rule (c) reads non-best paths too).
         self.revalidate_around(prefix);

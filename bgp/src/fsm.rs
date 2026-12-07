@@ -2445,6 +2445,45 @@ pub(crate) fn outbound_update_to_message(update: OutboundUpdate) -> BgpMessage {
                 ..Default::default()
             })
         }
+        OutboundUpdate::AnnounceLabeled(a) => {
+            let (label, prefix, next_hop) = (a.label, a.route.prefix, a.route.next_hop);
+            BgpMessage::Update(message::UpdateMessage {
+                attributes: Some(advertised_attributes(
+                    a.route,
+                    Ipv4Addr::UNSPECIFIED,
+                    Vec::new(),
+                )),
+                mp_reach: vec![message::MpReachNlri {
+                    afi: afi_of_ipnet(prefix),
+                    safi: message::SAFI_LABELED,
+                    next_hop,
+                    nlri: Vec::new(),
+                    nlri_path_ids: Vec::new(),
+                    evpn: Vec::new(),
+                    flowspec: Vec::new(),
+                    flowspec_vpn: Vec::new(),
+                    vpn: Vec::new(),
+                    rtc: Vec::new(),
+                    labeled: vec![crate::labeled::LabeledNlri { label, prefix }],
+                }],
+                ..Default::default()
+            })
+        }
+        OutboundUpdate::WithdrawLabeled(prefix) => BgpMessage::Update(message::UpdateMessage {
+            mp_unreach: vec![message::MpUnreachNlri {
+                afi: afi_of_ipnet(prefix),
+                safi: message::SAFI_LABELED,
+                withdrawn: Vec::new(),
+                withdrawn_path_ids: Vec::new(),
+                evpn: Vec::new(),
+                flowspec: Vec::new(),
+                flowspec_vpn: Vec::new(),
+                vpn: Vec::new(),
+                rtc: Vec::new(),
+                labeled: vec![crate::labeled::LabeledNlri { label: 0, prefix }],
+            }],
+            ..Default::default()
+        }),
         OutboundUpdate::WithdrawVpn((rd, prefix), path_id) => {
             BgpMessage::Update(message::UpdateMessage {
                 withdrawn_routes: Vec::new(),

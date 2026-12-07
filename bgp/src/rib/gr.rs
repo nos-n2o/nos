@@ -135,6 +135,7 @@ impl BgpRib {
         self.announce_evpn_to(peer);
         self.announce_flowspec_to(peer);
         self.announce_vpn_to(peer);
+        self.announce_labeled_to(peer);
         self.announce_vpn_flow_to(peer);
         if add_path {
             let prefixes: Vec<IpNet> = self.loc_rib.keys().copied().collect();
@@ -235,6 +236,11 @@ impl BgpRib {
             self.resend_vpn_flow(peer, family);
         } else if crate::fsm::is_vpn(family) {
             self.resend_vpn(peer, family);
+        } else if matches!(
+            family,
+            AddressFamily::Ipv4LabeledUnicast | AddressFamily::Ipv6LabeledUnicast
+        ) {
+            self.resend_labeled(peer, family);
         } else if family == AddressFamily::RtConstraint {
             self.resend_rtc(peer);
         } else if outbox.add_path_tx.contains(&family) {
