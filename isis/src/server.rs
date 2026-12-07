@@ -169,7 +169,7 @@ pub fn neighbors(shared: &Shared, now: Instant) -> Vec<IsisNeighborSummary> {
                 three_way: n.three_way,
                 ipv4_address: n.ipv4.first().copied(),
                 ipv6_address: n.ipv6.first().copied(),
-                bfd: None,
+                bfd: adj.bfd_state(n).map(str::to_string),
                 topologies: vec![0],
                 restart_hold_secs: None,
             });

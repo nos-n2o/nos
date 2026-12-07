@@ -113,6 +113,12 @@ async fn main() -> anyhow::Result<()> {
         shutdown_rx.clone(),
     ));
     let engine_task = tokio::spawn(instance::run(inst.clone(), shutdown_rx.clone()));
+    let bfd_task = nos_daemon::bfd_client::spawn(
+        args.watchdog_socket.clone(),
+        std::sync::Arc::new(inst.clone()),
+        inst.table.subscribe(),
+        shutdown_rx.clone(),
+    );
     let push_task = tokio::spawn(rib_push_client::run(
         args.watchdog_socket.clone(),
         inst.table.subscribe(),
@@ -136,6 +142,7 @@ async fn main() -> anyhow::Result<()> {
     server_task.abort();
     engine_task.abort();
     push_task.abort();
+    bfd_task.abort();
     info!(instance = %args.instance, "shutting down");
     Ok(())
 }

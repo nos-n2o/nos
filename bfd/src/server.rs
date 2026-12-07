@@ -105,6 +105,7 @@ fn client_label(role: Role) -> &'static str {
         Role::Bgpd => "bgp",
         Role::Ospfd => "ospf",
         Role::Ospfv3d => "ospfv3",
+        Role::Isisd => "isis",
         Role::Lacpd => "lacp",
         _ => "other",
     }
@@ -181,6 +182,13 @@ mod tests {
     use nos_proto::schema::BfdProfile;
     use nos_proto::{BfdDiag, BfdSessionKind, BfdState};
     use std::time::Duration;
+
+    #[test]
+    fn client_labels() {
+        assert_eq!(client_label(Role::Isisd), "isis");
+        assert_eq!(client_label(Role::Ospfd), "ospf");
+        assert_eq!(client_label(Role::User), "other");
+    }
 
     type Reader = FramedRead<tokio::io::ReadHalf<Stream>, IpcCodec<BfdEvent>>;
     type Writer = FramedWrite<tokio::io::WriteHalf<Stream>, IpcCodec<BfdRequest>>;

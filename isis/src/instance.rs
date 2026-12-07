@@ -10,7 +10,7 @@ use nos_proto::{IsisLevel, IsisRoute};
 use tokio::sync::watch;
 use tracing::info;
 
-use crate::circuit::Shared;
+use crate::circuit::{BfdWants, Shared};
 use crate::engine::Engine;
 use crate::lsdb::Timers;
 use crate::originate::{idx, AdjInfo, CircuitInfo, OwnInfo, DEFAULT_LSP_SIZE};
@@ -69,6 +69,8 @@ pub struct Instance {
     pub routes: watch::Sender<Vec<IsisRoute>>,
     /// The routing table that claims this instance.
     pub table: watch::Sender<Option<String>>,
+    /// The `bfd-profile` per circuit (RFC 6213).
+    pub bfd: BfdWants,
 }
 
 impl Instance {
@@ -80,6 +82,7 @@ impl Instance {
             engine: EngineHandle::new(timers),
             routes: watch::channel(Vec::new()).0,
             table: watch::channel(None).0,
+            bfd: BfdWants::default(),
         }
     }
 }

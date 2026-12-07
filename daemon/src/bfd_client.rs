@@ -62,6 +62,12 @@ pub trait Host: Send + Sync + 'static {
         interface: Option<String>,
         diag: BfdDiag,
     ) -> impl Future<Output = ()> + Send;
+    /// The session to `peer` on `interface` reached `Up` (RFC 6213: an IS-IS
+    /// adjacency waits for it). Nothing by default.
+    fn up(&self, peer: IpAddr, interface: Option<String>) -> impl Future<Output = ()> + Send {
+        let _ = (peer, interface);
+        std::future::ready(())
+    }
 }
 
 /// Pure bookkeeping of what is registered and what has been `Up`.
@@ -169,6 +175,15 @@ impl Book {
         }
     }
 
+    /// Whether `key` is a session this book registered (in its table).
+    #[must_use]
+    pub fn knows(&self, key: &SessionKey) -> bool {
+        key.table == self.table
+            && self
+                .registered
+                .contains_key(&(key.peer, key.interface.clone()))
+    }
+
     /// The connection is gone: the next one registers everything again.
     pub fn reset(&mut self) {
         self.registered.clear();
@@ -253,6 +268,8 @@ async fn run<H: Host>(
                     Some(Ok(BfdEvent::State { key, state, diag, remote_admin_down, .. })) => {
                         if book.on_state(&key, state, diag, remote_admin_down) {
                             host.down(key.peer, key.interface, diag).await;
+                        } else if state == BfdState::Up && book.knows(&key) {
+                            host.up(key.peer, key.interface).await;
                         }
                     }
                     Some(Ok(BfdEvent::Sessions(_) | BfdEvent::Reflector(_))) => {}
@@ -420,8 +437,34 @@ mod tests {
         ));
         // Other tables and strangers.
         b.on_state(&k, BfdState::Up, d, false);
+        assert!(b.knows(&k));
+        assert!(!b.knows(&key("rt2", "192.0.2.1")));
+        assert!(!b.knows(&key("rt1", "192.0.2.9")));
         assert!(!b.on_state(&key("rt2", "192.0.2.1"), BfdState::Down, d, false));
         assert!(!b.on_state(&key("rt1", "192.0.2.9"), BfdState::Down, d, false));
+    }
+
+    struct Quiet;
+    impl Host for Quiet {
+        fn target(&self) -> impl Future<Output = Target> + Send {
+            std::future::ready(Target::new())
+        }
+        fn down(
+            &self,
+            _: IpAddr,
+            _: Option<String>,
+            _: BfdDiag,
+        ) -> impl Future<Output = ()> + Send {
+            std::future::ready(())
+        }
+    }
+
+    #[tokio::test]
+    async fn the_default_up_does_nothing() {
+        let q = Quiet;
+        q.up(ip("192.0.2.1"), None).await;
+        assert!(q.target().await.is_empty());
+        q.down(ip("192.0.2.1"), None, BfdDiag::NoDiagnostic).await;
     }
 
     #[test]

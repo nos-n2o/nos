@@ -22,13 +22,14 @@ use tokio::sync::watch;
 use tokio::time::sleep_until;
 use tracing::{debug, info, warn};
 
-use crate::adjacency::{Adjacencies, CircuitConfig, Event, Outcome};
+use crate::adjacency::{Adjacencies, CircuitConfig, Event, Outcome, BFD_DOWN};
 use crate::auth::{KeySet, LogLimit};
 use crate::engine::CircuitView;
 use crate::instance::EngineHandle;
 use crate::interface_client::{get_attach_info, AttachInfo};
 use crate::link_client::{gate, Gate, LinkTable};
 use crate::packet::{self, Pdu, SystemId};
+use nos_proto::schema::BfdProfile;
 
 /// Retry delay of a socket that could not be opened.
 const OPEN_RETRY: Duration = Duration::from_secs(1);
@@ -130,7 +131,13 @@ fn dst_for(level: IsisLevel) -> [u8; 6] {
     }
 }
 
-fn log_events(name: &str, events: &[Event]) {
+/// The `bfd-profile` of each circuit that has one, by circuit name; set by
+/// the resync, read by the circuit tasks and the BFD client (never part of
+/// [`CircuitSpec`], so adding BFD does not restart a circuit: RFC 6213
+/// section 4).
+pub type BfdWants = Arc<Mutex<std::collections::HashMap<String, BfdProfile>>>;
+
+pub(crate) fn log_events(name: &str, events: &[Event]) {
     for e in events {
         match e {
             Event::Up {
@@ -142,8 +149,18 @@ fn log_events(name: &str, events: &[Event]) {
                 level,
                 system_id,
                 reason,
+            } if *reason == BFD_DOWN => {
+                info!(interface = %name, level = %level, neighbor = %system_id, "isis adjacency down: bfd session down");
+            }
+            Event::Down {
+                level,
+                system_id,
+                reason,
             } => {
                 info!(interface = %name, level = %level, neighbor = %system_id, reason, "isis adjacency down");
+            }
+            Event::BfdWait { level, system_id } => {
+                info!(interface = %name, level = %level, neighbor = %system_id, "isis adjacency waiting for bfd");
             }
             Event::Dis { level, dis } => {
                 let dis = dis.map_or_else(String::new, |d| d.to_string());
@@ -166,6 +183,7 @@ struct Task {
     open_after: Instant,
     generation: u64,
     auth_log: LogLimit,
+    bfd: BfdWants,
 }
 
 impl Task {
@@ -240,6 +258,16 @@ impl Task {
                 self.open_after = Instant::now() + OPEN_RETRY;
             }
         }
+    }
+
+    /// Follows the circuit's `bfd-profile` (RFC 6213: TLV 148 and the gate).
+    fn sync_bfd(&self) {
+        let on = self.bfd.lock().unwrap().contains_key(&self.spec.name);
+        self.with_adj(|c| {
+            if let Some(a) = c.adj.as_mut() {
+                a.set_bfd(on);
+            }
+        });
     }
 
     /// Creates the adjacency tables once the SNPA is known.
@@ -535,6 +563,7 @@ pub async fn run(
     engine: Arc<EngineHandle>,
     mut stop: watch::Receiver<bool>,
     mut links: watch::Receiver<LinkTable>,
+    bfd: BfdWants,
 ) {
     let name = spec.name.clone();
     shared.lock().unwrap().insert(
@@ -563,6 +592,7 @@ pub async fn run(
         open_after: now,
         generation: 0,
         auth_log: LogLimit::default(),
+        bfd,
     };
     let mut wake_rx = engine.subscribe();
     let mut poll = tokio::time::interval(TX_POLL);
@@ -574,6 +604,7 @@ pub async fn run(
             t.next_info = Instant::now();
         }
         t.ensure_open(&table);
+        t.sync_bfd();
         let wake = t.wake_at();
         tokio::select! {
             _ = stop.changed() => break,
@@ -680,6 +711,7 @@ mod tests {
             open_after: now + Duration::from_secs(30),
             generation: 0,
             auth_log: LogLimit::default(),
+            bfd: BfdWants::default(),
         };
         // no socket: only the info refresh and the open retry count
         assert!(t.wake_at() <= now + Duration::from_secs(9));
@@ -735,6 +767,7 @@ mod tests {
             open_after: now,
             generation: 0,
             auth_log: LogLimit::default(),
+            bfd: BfdWants::default(),
         }
     }
 
@@ -905,8 +938,47 @@ mod tests {
                     level: IsisLevel::L1,
                     dis: None,
                 },
+                Event::Down {
+                    level: IsisLevel::L1,
+                    system_id: SystemId([0; 6]),
+                    reason: BFD_DOWN,
+                },
+                Event::BfdWait {
+                    level: IsisLevel::L1,
+                    system_id: SystemId([0; 6]),
+                },
             ],
         );
+    }
+
+    #[test]
+    fn the_bfd_profile_turns_tlv_148_on_and_off() {
+        let t = lan_task(spec(IsisNetworkType::Broadcast));
+        t.with_adj(|c| {
+            c.adj
+                .as_mut()
+                .unwrap()
+                .set_addresses(vec!["10.0.0.1".parse().unwrap()], None);
+        });
+        let has_148 = |t: &Task| {
+            let g = t.shared.lock().unwrap();
+            let iih = g["eth1"].adj.as_ref().unwrap().build_lan_iih(IsisLevel::L1);
+            iih.unwrap()
+                .tlvs
+                .iter()
+                .any(|x| matches!(x, crate::packet::Tlv::BfdEnabled(_)))
+        };
+        t.sync_bfd();
+        assert!(!has_148(&t));
+        t.bfd
+            .lock()
+            .unwrap()
+            .insert("eth1".into(), BfdProfile::default());
+        t.sync_bfd();
+        assert!(has_148(&t));
+        t.bfd.lock().unwrap().clear();
+        t.sync_bfd();
+        assert!(!has_148(&t));
     }
 
     #[tokio::test]
@@ -923,6 +995,7 @@ mod tests {
             EngineHandle::new(crate::lsdb::Timers::default()),
             stop_rx,
             links_rx,
+            BfdWants::default(),
         ));
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(shared.lock().unwrap().contains_key("eth1"));

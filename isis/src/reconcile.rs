@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use futures::StreamExt;
-use nos_proto::schema::{parse_net, IsisType};
+use nos_proto::schema::{parse_net, BfdProfile, IsisType};
 use nos_proto::{Config, DiffScope, Event};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -174,6 +174,48 @@ pub fn desired_circuits(cfg: &Config, instance: &str) -> Vec<CircuitSpec> {
     out
 }
 
+/// The `bfd-profile` of every non-passive circuit that names one (RFC 6213),
+/// by circuit name. Kept out of [`CircuitSpec`]: adding BFD must not restart
+/// a circuit (section 4).
+#[must_use]
+pub fn desired_bfd(cfg: &Config, instance: &str) -> HashMap<String, BfdProfile> {
+    let Some(table) = desired_table(cfg, instance) else {
+        return HashMap::new();
+    };
+    let mut out = HashMap::new();
+    for iface in cfg.interfaces.iter().filter(|i| i.port_aggregate.is_none()) {
+        for sub in &iface.subinterfaces {
+            if sub.routing_table.as_deref() != Some(table.as_str()) {
+                continue;
+            }
+            let Some(p) = sub
+                .isis_profile
+                .as_ref()
+                .and_then(|n| cfg.isis_profiles.iter().find(|p| &p.name == n))
+            else {
+                continue;
+            };
+            let Some(bfd) = p
+                .bfd
+                .as_ref()
+                .and_then(|b| cfg.bfd_profiles.iter().find(|x| &x.name == b))
+            else {
+                continue;
+            };
+            if p.passive {
+                continue;
+            }
+            let name = if sub.tag == 0 {
+                iface.name.clone()
+            } else {
+                format!("{}.{}", iface.name, sub.tag)
+            };
+            out.insert(name, bfd.clone());
+        }
+    }
+    out
+}
+
 struct Handle {
     spec: CircuitSpec,
     stop: watch::Sender<bool>,
@@ -237,6 +279,7 @@ impl Circuits {
             self.inst.engine.clone(),
             stop_rx,
             self.link_table.clone(),
+            self.inst.bfd.clone(),
         ));
         Handle { spec, stop, task }
     }
@@ -262,6 +305,7 @@ pub async fn run(
         DiffScope::IsisProfiles,
         DiffScope::RoutingTables,
         DiffScope::Interfaces,
+        DiffScope::BfdProfiles,
     ];
     let mut circuits = Circuits {
         inst,
@@ -341,6 +385,7 @@ async fn resync(config_socket: &Path, instance: &str, circuits: &mut Circuits) {
             true
         }
     });
+    *circuits.inst.bfd.lock().unwrap() = desired_bfd(&cfg, instance);
     let desired = desired_circuits(&cfg, instance);
     let count = desired.len();
     circuits.reconcile(desired).await;
@@ -404,6 +449,30 @@ mod tests {
             },
         ];
         cfg
+    }
+
+    #[test]
+    fn bfd_profiles_follow_the_non_passive_circuits_of_the_table() {
+        use nos_proto::schema::BfdProfile;
+        let mut cfg = base();
+        assert!(desired_bfd(&cfg, "i").is_empty());
+        cfg.bfd_profiles = vec![BfdProfile {
+            name: "fast".into(),
+            ..Default::default()
+        }];
+        cfg.isis_profiles[0].bfd = Some("fast".into());
+        let b = desired_bfd(&cfg, "i");
+        let mut names: Vec<_> = b.keys().cloned().collect();
+        names.sort();
+        assert_eq!(names, ["eth1", "eth1.100"]);
+        assert_eq!(b["eth1"].name, "fast");
+        // A dangling name, a passive profile, an unknown instance: nothing.
+        cfg.isis_profiles[0].bfd = Some("gone".into());
+        assert!(desired_bfd(&cfg, "i").is_empty());
+        cfg.isis_profiles[0].bfd = Some("fast".into());
+        cfg.isis_profiles[0].passive = true;
+        assert!(desired_bfd(&cfg, "i").is_empty());
+        assert!(desired_bfd(&cfg, "nope").is_empty());
     }
 
     #[test]
