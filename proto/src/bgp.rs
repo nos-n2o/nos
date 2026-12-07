@@ -181,6 +181,10 @@ pub enum ResetReason {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, View)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "a flat wire view: each flag is an independent peer attribute"
+)]
 pub struct PeerSummary {
     /// The peer's address.
     #[cfg_attr(feature = "openapi", schema(value_type = String))]

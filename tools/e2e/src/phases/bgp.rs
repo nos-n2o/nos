@@ -3587,7 +3587,7 @@ pub async fn local_as(w: &mut World) -> anyhow::Result<()> {
 /// Waits for ExaBGP's parser log (router-g) to show a line matching `want`
 /// among the lines after the first `skip`; with `leak`, fails if any
 /// `as-path` line there contains it.
-async fn exabgp_parsed(
+pub(crate) async fn exabgp_parsed(
     w: &World,
     want: &str,
     skip: usize,
@@ -4035,7 +4035,7 @@ fn rpki_vrps(asn: u32) -> String {
 
 /// The ExaBGP image every ExaBGP phase runs as `router-g`, with its parser's
 /// debug log on stdout.
-async fn ensure_exabgp(w: &World) -> anyhow::Result<()> {
+pub(crate) async fn ensure_exabgp(w: &World) -> anyhow::Result<()> {
     w.dock
         .ensure_image(
             EXABGP_IMAGE,

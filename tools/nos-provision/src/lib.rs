@@ -756,6 +756,15 @@ pub struct Args {
     /// `listen-idle`, seconds (#1741).
     #[arg(long)]
     pub listen_idle: Option<u32>,
+    /// Deletes this static peer of `--bgp-instance` (applied after `--peer`).
+    #[arg(long)]
+    pub remove_peer: Option<IpAddr>,
+    /// Adds an unnumbered peer on this interface in `--peer-group` (#1742).
+    #[arg(long)]
+    pub interface_peer: Option<String>,
+    /// Removes the unnumbered peer on this interface (#1742).
+    #[arg(long)]
+    pub remove_interface_peer: Option<String>,
 
     /// If set, sets `--peer-group`'s RFC 7911 ADD-PATH (`receive`, `send`
     /// or `both`; `BgpPeerGroupOp::SetAddPath`).
@@ -4542,6 +4551,27 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
             prefix,
         }));
     }
+    if let Some(remote_address) = args.remove_peer {
+        ops.push(ConfigOp::BgpPeer(BgpPeerOp::Delete {
+            instance: args.bgp_instance.clone(),
+            remote_address,
+        }));
+    }
+    if let Some(interface) = &args.interface_peer {
+        ops.push(ConfigOp::BgpInstance(BgpInstanceOp::SetInterfacePeer {
+            name: args.bgp_instance.clone(),
+            peer: nos_proto::BgpInterfacePeer {
+                interface: interface.clone(),
+                peer_group: args.peer_group.clone(),
+            },
+        }));
+    }
+    if let Some(interface) = &args.remove_interface_peer {
+        ops.push(ConfigOp::BgpInstance(BgpInstanceOp::RemoveInterfacePeer {
+            name: args.bgp_instance.clone(),
+            interface: interface.clone(),
+        }));
+    }
     if args.listen_limit.is_some() || args.listen_idle.is_some() {
         ops.push(ConfigOp::BgpInstance(BgpInstanceOp::SetListenLimits {
             name: args.bgp_instance.clone(),
@@ -6505,8 +6535,38 @@ mod tests {
             "7",
             "--remove-listen-range",
             "10.8.0.0/16",
+            "--remove-peer",
+            "10.0.0.9",
+            "--interface-peer",
+            "eth1",
+            "--remove-interface-peer",
+            "eth2",
         ])
         .unwrap();
+        has(
+            &o,
+            &ConfigOp::BgpPeer(BgpPeerOp::Delete {
+                instance: "r1".into(),
+                remote_address: "10.0.0.9".parse().unwrap(),
+            }),
+        );
+        has(
+            &o,
+            &ConfigOp::BgpInstance(BgpInstanceOp::SetInterfacePeer {
+                name: "r1".into(),
+                peer: nos_proto::BgpInterfacePeer {
+                    interface: "eth1".into(),
+                    peer_group: "pg1".into(),
+                },
+            }),
+        );
+        has(
+            &o,
+            &ConfigOp::BgpInstance(BgpInstanceOp::RemoveInterfacePeer {
+                name: "r1".into(),
+                interface: "eth2".into(),
+            }),
+        );
         let pg = |op| ConfigOp::BgpPeerGroup(op);
         has(
             &o,

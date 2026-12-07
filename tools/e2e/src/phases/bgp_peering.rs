@@ -1,0 +1,390 @@
+//! Peering without a configured neighbour address and the eBGP AS-path knobs
+//! (#1740, #1741, #1742): `peer-group-as-knobs`, `bgp-listen-range`,
+//! `bgp-unnumbered`.
+
+use anyhow::bail;
+use reqwest::Method;
+use serde_json::Value;
+
+use crate::consts::*;
+use crate::router::{log, strings, Router};
+use crate::world::World;
+
+/// A `nos-provision` flag list for router-a with `peer` as its `--peer`.
+fn a_flags(peer: &str, extra: &[&str]) -> Vec<String> {
+    let mut f = strings(&[
+        "--address",
+        &format!("{IP_A}/24"),
+        "--asn",
+        &ASN_A.to_string(),
+        "--router-id",
+        RID_A,
+        "--remote-as",
+        &ASN_B.to_string(),
+        "--peer",
+        peer,
+    ]);
+    f.extend(strings(extra));
+    f
+}
+
+/// Every object in `v` (any depth) for which `pred` holds.
+fn objects<'a>(v: &'a Value, pred: &dyn Fn(&Value) -> bool, out: &mut Vec<&'a Value>) {
+    match v {
+        Value::Object(m) => {
+            if pred(v) {
+                out.push(v);
+            }
+            m.values().for_each(|x| objects(x, pred, out));
+        }
+        Value::Array(a) => a.iter().for_each(|x| objects(x, pred, out)),
+        _ => {}
+    }
+}
+
+/// The `/v1/bgp/summary` peers for which `pred` holds.
+fn peers<'a>(v: &'a Value, pred: &dyn Fn(&Value) -> bool) -> Vec<&'a Value> {
+    let mut out = Vec::new();
+    objects(
+        v,
+        &|o| o.get("remote_address").is_some() && pred(o),
+        &mut out,
+    );
+    out
+}
+
+fn established(p: &Value) -> bool {
+    p["state"] == "Established"
+}
+
+/// Waits until `r`'s summary has a peer matching `pred`.
+async fn wait_peer(r: &Router, what: &str, pred: impl Fn(&Value) -> bool) -> anyhow::Result<Value> {
+    log(format!("{}: waiting for a peer: {what}", r.name()));
+    r.wait_state("/v1/bgp/summary", 60, |v| !peers(v, &pred).is_empty())
+        .await
+}
+
+/// Waits until no peer of `r`'s summary matches `pred`.
+async fn wait_no_peer(
+    r: &Router,
+    what: &str,
+    secs: u64,
+    pred: impl Fn(&Value) -> bool,
+) -> anyhow::Result<()> {
+    log(format!("{}: waiting for no peer: {what}", r.name()));
+    r.wait_state("/v1/bgp/summary", secs, |v| peers(v, &pred).is_empty())
+        .await
+        .map(drop)
+}
+
+/// #1741 dynamic neighbours: router-a has no static peer for router-b, only a
+/// `listen-range` holding its address (and an unreachable static peer, as
+/// `nos-provision` always writes one). router-b dials in and becomes a
+/// dynamic peer (REST `dynamic`, `listen_range`); `clear` deletes the slot and
+/// the reconnect makes a new one; a range that no longer holds router-b
+/// ends the session and refuses the reconnect; `listen-idle` deletes the slot
+/// of a peer that stays down; an MD5 key on the range (a prefix key on the
+/// listener) carries the next session.
+pub async fn bgp_listen_range(w: &mut World) -> anyhow::Result<()> {
+    w.up(&[]).await?;
+    let (a, b) = (w.a()?, w.b()?);
+    let range = "10.50.0.0/29";
+    let narrow = "10.50.0.4/32";
+    let ip_b = IP_B.s();
+    let dynamic_b = move |p: &Value| {
+        p["remote_address"] == ip_b && p["dynamic"] == true && p["listen_range"] == range
+    };
+    let created = format!("bgp dynamic peer created from listen-range .*peer={IP_B} range={range}");
+    let base = |extra: &[&str]| a_flags(DUMMY_PEER, extra);
+
+    log("router-a: the static peer for router-b goes, a listen-range covers it");
+    let created_0 = a.count(&created);
+    a.provision_flags(&base(&[
+        "--remove-peer",
+        IP_B.s(),
+        "--listen-range",
+        range,
+        "--listen-range-peer-group",
+        "pg1",
+        "--listen-limit",
+        "10",
+        "--listen-idle",
+        "5",
+    ]))
+    .await?;
+    wait_peer(a, "router-b dynamic and established", |p| {
+        dynamic_b(p) && established(p)
+    })
+    .await?;
+    a.wait_new(&created, created_0, 30).await?;
+
+    log("clear: Cease, slot deleted, router-b's reconnect makes a new one");
+    let created_1 = a.count(&created);
+    a.rest_expect(
+        Method::POST,
+        &format!("/v1/bgp/r1/peer/{IP_B}/clear"),
+        None,
+        200,
+    )
+    .await?;
+    a.wait(&format!(
+        "bgp dynamic peer stopped .*peer={IP_B} subcode=AdministrativeReset"
+    ))
+    .await?;
+    a.wait_new(&created, created_1, 60).await?;
+    wait_peer(a, "router-b dynamic again", |p| {
+        dynamic_b(p) && established(p)
+    })
+    .await?;
+
+    log("a range that no longer holds router-b: Cease, then its reconnect is refused");
+    let outside = format!(
+        "rejecting inbound tcp connection from an address outside every listen-range .*peer={IP_B}"
+    );
+    let outside_0 = a.count(&outside);
+    a.provision_flags(&base(&[
+        "--remove-listen-range",
+        range,
+        "--listen-range",
+        narrow,
+        "--listen-range-peer-group",
+        "pg1",
+    ]))
+    .await?;
+    a.wait(&format!(
+        "bgp dynamic peer stopped .*peer={IP_B} subcode=PeerDeconfigured"
+    ))
+    .await?;
+    a.wait_new(&outside, outside_0, 60).await?;
+    wait_no_peer(a, "router-b gone", 10, |p| p["remote_address"] == IP_B.s()).await?;
+
+    log("the range back: router-b is a dynamic peer again");
+    let created_2 = a.count(&created);
+    a.provision_flags(&base(&[
+        "--remove-listen-range",
+        narrow,
+        "--listen-range",
+        range,
+        "--listen-range-peer-group",
+        "pg1",
+    ]))
+    .await?;
+    a.wait_new(&created, created_2, 60).await?;
+    wait_peer(a, "router-b dynamic again", |p| {
+        dynamic_b(p) && established(p)
+    })
+    .await?;
+
+    log("router-b shuts its peer: after listen-idle (5 s) router-a deletes the slot");
+    b.provision(&["--shutdown-peer", ""]).await?;
+    a.wait(&format!(
+        "bgp dynamic peer deleted after listen-idle .*peer={IP_B}"
+    ))
+    .await?;
+    wait_no_peer(a, "router-b slot deleted", 10, |p| {
+        p["remote_address"] == IP_B.s()
+    })
+    .await?;
+
+    log("MD5 on the range (a prefix key on the listener) and on router-b");
+    let created_3 = a.count(&created);
+    a.provision_flags(&base(&["--md5-password", "e2e-range-md5"]))
+        .await?;
+    b.provision(&["--unshutdown-peer", "--md5-password", "e2e-range-md5"])
+        .await?;
+    a.wait_new(&created, created_3, 60).await?;
+    wait_peer(a, "router-b dynamic over MD5", |p| {
+        dynamic_b(p) && established(p)
+    })
+    .await
+    .map(drop)
+}
+
+/// #1742 unnumbered peers on the `eth1` veth: each router has an `ra-profile`
+/// on `eth1`, an `interface-peer eth1` in a `remote-as external` group and no
+/// static peer. Each learns the other's link-local address from `nos-radvd`
+/// and peers over it (REST: `interface` `eth1`, an RA age); router-b's IPv4
+/// route reaches router-a's `nos-ribd` via router-b's link-local address
+/// (RFC 8950). `eth1` carries a ULA /64 only because `nos-provision` puts an
+/// address on every interface it joins to the table; BGP never uses it.
+/// Admin-down of router-a's `eth1` removes the peer at once (no hold-timer
+/// wait); admin-up brings it back.
+pub async fn bgp_unnumbered(w: &mut World) -> anyhow::Result<()> {
+    w.up(&[]).await?;
+    w.link_veths().await?;
+    let (a, b) = (w.a()?, w.b()?);
+    let unnumbered = |addr: &str, asn: u32, rid: &str, peer: &str, extra: &[&str]| {
+        let mut f = strings(&[
+            "--interface",
+            "eth1",
+            "--address",
+            addr,
+            "--asn",
+            &asn.to_string(),
+            "--router-id",
+            rid,
+            "--remote-as",
+            "0",
+            "--remote-as-kind",
+            "external",
+            "--peer",
+            peer,
+            "--remove-peer",
+            peer,
+            "--interface-peer",
+            "eth1",
+            "--ra-profile",
+            "unnumbered",
+            "--ra-interface",
+            "eth1",
+            "--ra-prefix",
+            "fd00:1742::/64",
+        ]);
+        f.extend(strings(extra));
+        f
+    };
+    let found = "bgp unnumbered: neighbour discovered interface=eth1";
+    let found_a = a.count(found);
+    a.provision_flags(&unnumbered("fd00:1742::a/64", ASN_A, RID_A, IP_B.s(), &[]))
+        .await?;
+    b.provision_flags(&unnumbered(
+        "fd00:1742::b/64",
+        ASN_B,
+        RID_B,
+        IP_A.s(),
+        &[
+            "--static-route",
+            REDISTRIBUTE_PREFIX,
+            "--static-gateway",
+            REDISTRIBUTE_GATEWAY.s(),
+            "--redistribute",
+        ],
+    ))
+    .await?;
+    a.wait_new(found, found_a, 60).await?;
+    let on_eth1 = |p: &Value| p["interface"] == "eth1";
+    let v = wait_peer(a, "unnumbered peer on eth1 established", |p| {
+        on_eth1(p) && established(p) && p["ra_age_secs"].is_u64()
+    })
+    .await?;
+    let peer = peers(&v, &on_eth1)[0]["remote_address"].clone();
+    if !peer.as_str().is_some_and(|s| s.starts_with("fe80:")) {
+        bail!("unnumbered peer is not link-local: {peer}");
+    }
+    wait_peer(b, "unnumbered peer on eth1 established", |p| {
+        on_eth1(p) && established(p)
+    })
+    .await?;
+
+    log("router-b's IPv4 route is in router-a's table via router-b's link-local address");
+    let route = a.wait_rt1_candidate(REDISTRIBUTE_PREFIX, "Bgp", 60).await?;
+    if !route.to_string().contains("fe80:") {
+        bail!("{REDISTRIBUTE_PREFIX} not via a link-local next hop: {route}");
+    }
+
+    log("admin-down of eth1 on router-a: the peer goes at once");
+    a.provision(&["--shutdown-interface", "eth1"]).await?;
+    // Well under the 90 s hold time: the link event, not the hold timer.
+    wait_no_peer(a, "no peer on eth1", 15, on_eth1).await?;
+    a.provision(&["--no-shutdown-interface", "eth1"]).await?;
+    wait_peer(a, "unnumbered peer back", |p| on_eth1(p) && established(p)).await?;
+
+    w.unlink_veths().await;
+    Ok(())
+}
+
+/// #1740 against ExaBGP (`router-g`, local AS `ASN_B`, so it joins router-a's
+/// `pg1` beside router-b): router-b's redistributed route reaches ExaBGP as
+/// `[ASN_A, ASN_B]`; `as-override` rewrites `ASN_B` (the peer's AS) to
+/// `[ASN_A, ASN_A]`; `remove-private-as` (every AS here is private) strips it
+/// to `[ASN_A]`, `replace-as` keeps the length as `[ASN_A, ASN_A]`.
+/// `allowas-in 2`: ExaBGP's route holding `ASN_A` twice is dropped by
+/// default and stored with the knob; one holding it three times is dropped
+/// either way. `default-originate ipv4`: router-b (same group) installs
+/// `0.0.0.0/0` from router-a with no default in router-a's Loc-RIB.
+pub async fn peer_group_as_knobs(w: &mut World) -> anyhow::Result<()> {
+    w.up(&[]).await?;
+    let (a, b) = (w.a()?, w.b()?);
+    b.provision(&[
+        "--static-route",
+        REDISTRIBUTE_PREFIX,
+        "--static-gateway",
+        REDISTRIBUTE_GATEWAY.s(),
+        "--redistribute",
+    ])
+    .await?;
+    a.provision_flags(&a_flags(IP_G.s(), &[])).await?;
+    crate::phases::bgp::ensure_exabgp(w).await?;
+    let conf = format!(
+        "neighbor {IP_A} {{\n    router-id {RID_G};\n    local-address {IP_G};\n    \
+         local-as {ASN_B};\n    peer-as {ASN_A};\n    family {{ ipv4 unicast; }}\n    \
+         static {{\n        route {ALLOWAS_TWICE_PREFIX} next-hop {IP_G} as-path [ {ASN_B} {ASN_A} {ASN_A} ];\n        \
+         route {ALLOWAS_THRICE_PREFIX} next-hop {IP_G} as-path [ {ASN_B} {ASN_A} {ASN_A} {ASN_A} ];\n    }}\n}}\n"
+    );
+    w.dock
+        .start_plain(
+            "router-g",
+            EXABGP_IMAGE,
+            NET,
+            IP_G.s(),
+            &["/etc/exabgp.conf"],
+            ("/etc", "exabgp.conf", conf.as_bytes()),
+        )
+        .await?;
+    let a = w.a()?;
+    let est = format!("bgp session established peer={IP_G} remote_asn={ASN_B}");
+    a.wait(&est).await?;
+    let path = |asns: &[u32]| {
+        let body = asns
+            .iter()
+            .map(|x| format!("0000 {x:04X}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!(
+            "as-path .* len 0x{:02x} payload 02{:02X} {body}",
+            2 + 4 * asns.len(),
+            asns.len()
+        )
+    };
+    let learned = |p: &str| format!("loc-rib best path for {p} updated");
+
+    log("defaults: router-b's route reaches ExaBGP as [ASN_A, ASN_B]; both looped routes dropped");
+    crate::phases::bgp::exabgp_parsed(w, &path(&[ASN_A, ASN_B]), 0, None).await?;
+    a.wait(&format!(
+        "dropping bgp update: as_path already contains our own asn .*peer={IP_G}"
+    ))
+    .await?;
+    if a.count(&learned(ALLOWAS_TWICE_PREFIX)) != 0 {
+        bail!("{ALLOWAS_TWICE_PREFIX} stored without allowas-in");
+    }
+
+    log("allowas-in 2 + as-override: a new session");
+    let seen = w.dock.logs("router-g").await?.lines().count();
+    let before = a.count(&est);
+    a.provision_flags(&a_flags(IP_G.s(), &["--allowas-in", "2", "--as-override"]))
+        .await?;
+    a.wait_new(&est, before, 60).await?;
+    a.wait(&learned(ALLOWAS_TWICE_PREFIX)).await?;
+    crate::phases::bgp::exabgp_parsed(w, &path(&[ASN_A, ASN_A]), seen, None).await?;
+    if a.count(&learned(ALLOWAS_THRICE_PREFIX)) != 0 {
+        bail!("{ALLOWAS_THRICE_PREFIX} stored with allowas-in 2");
+    }
+
+    log("remove-private-as (no as-override): ExaBGP sees [ASN_A] alone");
+    let seen = w.dock.logs("router-g").await?.lines().count();
+    let before = a.count(&est);
+    a.provision_flags(&a_flags(IP_G.s(), &["--remove-private-as"]))
+        .await?;
+    a.wait_new(&est, before, 60).await?;
+    crate::phases::bgp::exabgp_parsed(w, &path(&[ASN_A]), seen, Some(&format!("{ASN_B:04X}")))
+        .await?;
+
+    log("default-originate ipv4: router-b installs 0.0.0.0/0 from router-a");
+    a.provision_flags(&a_flags(IP_G.s(), &["--default-originate-ipv4"]))
+        .await?;
+    b.wait_rt1_candidate("0.0.0.0/0", "Bgp", 60).await?;
+    if a.count(&learned("0.0.0.0/0")) != 0 {
+        bail!("router-a has a default in its own Loc-RIB");
+    }
+    Ok(())
+}
