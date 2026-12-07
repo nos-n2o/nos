@@ -207,7 +207,11 @@ fn slots(prefix: IpNet, entry: &RibEntry) -> Vec<(Slot, Hops)> {
     if let Some(backup) = entry.backup {
         out.push((
             (prefix, true),
-            vec![(backup, entry.backup_interface_id).into()],
+            vec![NextHop {
+                gateway: backup,
+                interface_id: entry.backup_interface_id,
+                labels: entry.backup_labels.clone(),
+            }],
         ));
     }
     out
@@ -808,7 +812,9 @@ impl LinuxRibDriver {
         // resolved to: the gateway is not reachable inside this VRF.
         let evpn = source == Some(RouteSource::Evpn);
         let tunnel = tunnel && backup;
-        let labelled = !backup && hops.iter().any(|h| !h.labels.is_empty());
+        // A labelled backup is an SR repair tunnel (IS-IS, #1968): pushed
+        // `onlink` toward the backup neighbour like any labelled hop.
+        let labelled = !tunnel && hops.iter().any(|h| !h.labels.is_empty());
         let mut hops = hops.to_vec();
         let shared_dev = if evpn {
             let Some(bridge) = self.l3.lock().unwrap().get(&table_id).map(|s| s.bridge) else {
@@ -917,10 +923,10 @@ impl LinuxRibDriver {
             let interfaces: Vec<_> = hops.iter().filter_map(|h| h.interface_id).collect();
             match gid {
                 Some(g) => {
-                    info!(%prefix, labels = ?labels, %gateway, interfaces = ?interfaces, table_id, replaced = replace, nexthop_group = g, "installed labelled route");
+                    info!(%prefix, labels = ?labels, %gateway, interfaces = ?interfaces, table_id, backup, replaced = replace, nexthop_group = g, "installed labelled route");
                 }
                 None => {
-                    info!(%prefix, labels = ?labels, %gateway, interfaces = ?interfaces, table_id, replaced = replace, "installed labelled route");
+                    info!(%prefix, labels = ?labels, %gateway, interfaces = ?interfaces, table_id, backup, replaced = replace, "installed labelled route");
                 }
             }
         } else {
@@ -2788,6 +2794,7 @@ mod tests {
             backup: None,
             backup_interface_id: None,
             backup_tunnel: false,
+            backup_labels: Vec::new(),
             distance: None,
             tag: None,
             interfaces: [(addr("fe80::1"), "eth1".to_string())].into(),
@@ -2811,6 +2818,7 @@ mod tests {
             backup: None,
             backup_interface_id: None,
             backup_tunnel: false,
+            backup_labels: Vec::new(),
             distance: None,
             tag: None,
             interfaces: [
@@ -2843,6 +2851,7 @@ mod tests {
             backup: None,
             backup_interface_id: None,
             backup_tunnel: false,
+            backup_labels: Vec::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -3157,6 +3166,7 @@ mod tests {
             backup: Some(addr("10.0.0.2")),
             backup_interface_id: None,
             backup_tunnel: false,
+            backup_labels: Vec::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -3169,6 +3179,31 @@ mod tests {
                 ((p, true), vec![plain("10.0.0.2")]),
             ]
         );
+    }
+
+    /// An IS-IS SR repair tunnel (#1968): the backup slot pushes its labels,
+    /// at the backup metric, and a dump reads the same slot and key back.
+    #[test]
+    fn a_labelled_backup_round_trips_at_the_backup_metric() {
+        let p = net("10.9.0.0/24");
+        let entry = RibEntry {
+            prefix: p,
+            next_hops: vec![plain("10.0.0.1")],
+            source: RouteSource::Isis,
+            backup: Some(addr("10.0.0.3")),
+            backup_interface_id: Some(7),
+            backup_tunnel: false,
+            backup_labels: vec![16004, 16009],
+            distance: None,
+            tag: None,
+            interfaces: BTreeMap::new(),
+            class: None,
+        };
+        let backup = hop("10.0.0.3", Some(7), &[16004, 16009]);
+        assert_eq!(slots(p, &entry)[1], ((p, true), vec![backup.clone()]));
+        let route = wire(&build_route(p, std::slice::from_ref(&backup), 100, true, true).unwrap());
+        assert!(route.header.flags.contains(RouteFlags::Onlink));
+        assert_eq!(extract_route(&route), Some(((p, true), key(&[backup]))));
     }
 
     #[test]
@@ -3453,6 +3488,7 @@ mod tests {
             backup: None,
             backup_interface_id: None,
             backup_tunnel: false,
+            backup_labels: Vec::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),

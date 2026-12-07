@@ -477,6 +477,7 @@ async fn resync_without_a_config_leaves_everything_alone() {
         backup: None,
         backup_interface_id: None,
         backup_tunnel: false,
+        backup_labels: Vec::new(),
         distance: None,
         tag: None,
         interfaces: BTreeMap::new(),
@@ -501,6 +502,7 @@ async fn resync_of_a_table_missing_from_config_clears_the_statics() {
         backup: None,
         backup_interface_id: None,
         backup_tunnel: false,
+        backup_labels: Vec::new(),
         distance: None,
         tag: None,
         interfaces: BTreeMap::new(),
@@ -611,6 +613,28 @@ async fn remote_lfa_asks_the_driver_for_the_tunnel_device() {
     let e = Env::ready(cfg);
     e.resync().await;
     assert_eq!(*e.rec.tunnels.lock().unwrap(), [("rt1".to_string(), true)]);
+}
+
+/// #1968: an IS-IS instance's IP-in-IP remote LFA needs the device too; with
+/// segment routing on it repairs over labels and the device goes.
+#[tokio::test]
+async fn isis_remote_lfa_without_sr_asks_for_the_tunnel_device() {
+    let mut cfg = base_cfg();
+    cfg.routing_tables[0].isis_instance = Some("i1".into());
+    cfg.isis_instances = vec![nos_proto::IsisInstance {
+        name: "i1".into(),
+        remote_lfa: true,
+        ..Default::default()
+    }];
+    let e = Env::ready(cfg.clone());
+    e.resync().await;
+    cfg.isis_instances[0].segment_routing.enabled = true;
+    e.configd().set_config(cfg);
+    e.resync().await;
+    assert_eq!(
+        *e.rec.tunnels.lock().unwrap(),
+        [("rt1".to_string(), true), ("rt1".to_string(), false)]
+    );
 }
 
 // --------------------------------------------------------------------- vpn
@@ -1194,6 +1218,7 @@ fn bgp_add(prefix: &str) -> RibEntry {
         backup: None,
         backup_interface_id: None,
         backup_tunnel: false,
+        backup_labels: Vec::new(),
         distance: None,
         tag: None,
         interfaces: BTreeMap::new(),
@@ -1465,6 +1490,7 @@ async fn a_resync_withdraws_only_unconfigured_ospf_owners() {
         backup: None,
         backup_interface_id: None,
         backup_tunnel: false,
+        backup_labels: Vec::new(),
         distance: None,
         tag: None,
         interfaces: BTreeMap::new(),

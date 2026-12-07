@@ -169,6 +169,7 @@ mod tests {
             backup: None,
             backup_interface_id: None,
             backup_tunnel: false,
+            backup_labels: Vec::new(),
             distance: None,
             tag: None,
             interfaces: std::collections::BTreeMap::new(),
