@@ -60,15 +60,14 @@ async fn sync_once(
         return;
     };
     if !wanted.is_empty() {
-        match rib_client::allocate_bgp_labels(&socket, sessions.instance(), &wanted).await {
-            Some(labels) => {
-                info!(table = %table, count = labels.len(), "labeled unicast: labels allocated");
-                sessions.set_local_labels(labels).await;
-            }
-            None => {
-                warn!(table = %table, count = wanted.len(), "labeled unicast: label allocation failed, retrying");
-                sessions.request_labels(wanted).await;
-            }
+        if let Some(labels) =
+            rib_client::allocate_bgp_labels(&socket, sessions.instance(), &wanted).await
+        {
+            info!(table = %table, count = labels.len(), "labeled unicast: labels allocated");
+            sessions.set_local_labels(labels).await;
+        } else {
+            warn!(table = %table, count = wanted.len(), "labeled unicast: label allocation failed, retrying");
+            sessions.request_labels(wanted).await;
         }
     }
     let ilm = sessions.labeled_ilm().await;
