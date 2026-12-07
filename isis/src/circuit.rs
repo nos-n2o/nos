@@ -678,6 +678,9 @@ mod tests {
                 adj: Some(Adjacencies::new(cfg)),
                 stats: Stats::default(),
                 up: true,
+                ifindex: 2,
+                mtu: 1500,
+                prefixes: Vec::new(),
             },
         );
         let now = Instant::now();
@@ -685,6 +688,7 @@ mod tests {
             spec,
             shared,
             watchdog_socket: PathBuf::new(),
+            engine: EngineHandle::new(crate::lsdb::Timers::default()),
             socket: None,
             mtu: 1500,
             next_hello: [now; 2],
@@ -740,7 +744,7 @@ mod tests {
         assert_eq!(c.adj.as_ref().unwrap().up_count(), 1);
         assert_eq!(c.stats.hellos_rejected, 1);
         assert_eq!(c.stats.decode_errors, 1);
-        assert_eq!(c.stats.other_pdus, 1);
+        assert_eq!(c.stats.lsdb_pdus, 1);
     }
 
     #[test]
@@ -790,6 +794,7 @@ mod tests {
             mtu: 1400,
             ipv4: vec!["10.0.0.1".parse().unwrap()],
             ipv6_link_local: None,
+            prefixes: vec![],
         });
         assert_eq!(t.mtu, 1400);
         t.hello_due(Instant::now());
@@ -837,6 +842,7 @@ mod tests {
             sp,
             shared.clone(),
             PathBuf::from("/nonexistent/watchdog.sock"),
+            EngineHandle::new(crate::lsdb::Timers::default()),
             stop_rx,
             links_rx,
         ));

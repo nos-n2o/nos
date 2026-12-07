@@ -365,7 +365,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("isis.sock");
         let id = nos_pki::testing::shared().identity("isisd", "i");
-        let _server = start(&path, Shared::default(), &id).unwrap();
+        let _server = start(&path, Instance::new(crate::lsdb::Timers::default()), &id).unwrap();
         let connect = |role: Role| {
             let path = path.clone();
             async move {

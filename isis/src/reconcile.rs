@@ -471,19 +471,20 @@ mod tests {
         cfg.isis_profiles[0].passive = true;
         let fakes = Fakes::start(&[Fake::Configd(cfg)]);
         let configd = fakes.configd.as_ref().unwrap();
-        let shared = Shared::default();
+        let inst = Instance::new(crate::lsdb::Timers::default());
+        let shared = inst.shared.clone();
         let (_links_tx, links_rx) = watch::channel(LinkTable::default());
         let (stop_tx, stop_rx) = watch::channel(false);
         let task = tokio::spawn(run(
             configd.path().to_path_buf(),
             PathBuf::from("/nonexistent/watchdog.sock"),
             "i".into(),
-            shared.clone(),
+            inst,
             links_rx,
             stop_rx,
         ));
-        until(|| shared.lock().unwrap().len() == 2).await;
-        // a changed spec restarts the circuit, a removed instance stops them all
+        until(|| shared.lock().unwrap().len() == 3).await; // eth1, eth1.100 and the loopback
+                                                           // a changed spec restarts the circuit, a removed instance stops them all
         let mut changed = configd.config();
         changed.isis_profiles[0].metric_level_1 = 99;
         configd.set_config(changed);
