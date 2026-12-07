@@ -10418,4 +10418,54 @@ mod tests {
         ])
         .contains("TAG"));
     }
+
+    #[test]
+    fn system_service_flags_become_ops() {
+        let args = parse(&[
+            "--dhcp-relay-profile",
+            "p",
+            "--dhcp-relay-server",
+            "192.0.2.9",
+            "--dhcp-relay-interface",
+            "eth1",
+            "--dhcp-relay-source-interface",
+            "lo0",
+            "--dhcp-relay-option82",
+            "--dhcp-relay-link-selection",
+            "--dhcp-relay-server-id-override",
+            "--clear-dhcp-relay",
+            "eth2",
+            "--dns-server",
+            "192.0.2.53@rt1",
+            "--dns-server",
+            "192.0.2.54",
+            "--dns-search",
+            "lab.example",
+            "--ztp-disable",
+            "--ztp-interface",
+            "eth1",
+            "--ntp-server",
+            "s1=192.0.2.1",
+            "--ntp-nts",
+        ]);
+        let ops = build_ops(&args).unwrap();
+        let kinds: Vec<&str> = ops.iter().map(ConfigOp::kind).collect();
+        for want in [
+            "EnsureDhcpRelay",
+            "ClearDhcpRelay",
+            "EnsureDnsServer",
+            "EnsureDnsSearch",
+            "SetZtp",
+            "EnsureNtpServer",
+        ] {
+            assert!(kinds.contains(&want), "{want} missing in {kinds:?}");
+        }
+        assert_eq!(kinds.iter().filter(|k| **k == "EnsureDnsServer").count(), 2);
+        for bad in [
+            ["--dns-server", "not-an-address"],
+            ["--ntp-server", "no-equals-sign"],
+        ] {
+            assert!(build_ops(&parse(&bad)).is_err(), "{bad:?}");
+        }
+    }
 }
