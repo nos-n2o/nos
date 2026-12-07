@@ -455,9 +455,7 @@ mod tests {
                     let mut r = FramedRead::new(r, IpcCodec::<Req>::default());
                     let mut w = FramedWrite::new(w, IpcCodec::<Ev>::default());
                     while let Some(Ok(req)) = r.next().await {
-                        if w.send(handler(req)).await.is_err() {
-                            return;
-                        }
+                        let _ = w.send(handler(req)).await;
                     }
                 });
             }
@@ -482,7 +480,7 @@ mod tests {
         });
         fake("configd", &cs, move |r: Request| match r {
             Request::GetUserRole { .. } => Event::UserRole(role),
-            Request::Get => Event::Config(cfg.clone().into()),
+            Request::Get => Event::Config(cfg.clone()),
             _ => Event::Error("unexpected".into()),
         });
         let id = nos_pki::testing::shared().identity("probed", "");

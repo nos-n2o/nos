@@ -195,11 +195,7 @@ mod tests {
         let Ok(k) = Kernel::new() else { return };
         let all = k.candidates(&[]).await.unwrap();
         assert!(all.windows(2).all(|w| w[0].name <= w[1].name));
-        assert!(k
-            .candidates(&["no-such-link0".into()])
-            .await
-            .unwrap()
-            .is_empty());
+        assert_eq!(k.candidates(&["no-such-link0".into()]).await.unwrap(), []);
         let bad = u32::MAX - 1;
         assert!(k.up(bad).await.is_err());
         assert!(k.add_lease(bad, &plan()).await.is_err());

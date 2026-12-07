@@ -225,7 +225,7 @@ mod tests {
         assert_eq!(r.len(), 1);
         assert_eq!(r[0].cfg.device, "eth0");
         assert_eq!(r[0].srv4.len(), 1);
-        assert!(r[0].srv6.is_empty());
+        assert_eq!(r[0].srv6, []);
         assert!(broadcast_domains(gone, &cfg()).await.is_empty());
         let mut cache = HashMap::new();
         assert_eq!(vrf(gone, &mut cache, None).await, Ok(None));
@@ -291,11 +291,8 @@ mod tests {
                     let mut r = FramedRead::new(r, IpcCodec::<Req>::default());
                     let mut w = FramedWrite::new(w, IpcCodec::<Ev>::default());
                     while let Some(Ok(req)) = r.next().await {
-                        for e in handler(req) {
-                            if w.send(e).await.is_err() {
-                                return;
-                            }
-                        }
+                        let mut evs = futures::stream::iter(handler(req).into_iter().map(Ok));
+                        let _ = w.send_all(&mut evs).await;
                     }
                     // A subscriber stays connected until the client leaves.
                 });
@@ -347,7 +344,7 @@ mod tests {
         let config = cfg();
         fake("configd", &cs, move |r: Request| match r {
             Request::SubscribeDiff { .. } => vec![Event::Diff(ConfigDiff::default())],
-            Request::Get => vec![Event::Config(config.clone().into())],
+            Request::Get => vec![Event::Config(config.clone())],
             _ => vec![],
         });
         let bds = broadcast_domains(&wd, &cfg()).await;

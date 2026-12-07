@@ -495,13 +495,11 @@ mod tests {
                     while let Some(Ok(req)) = r.next().await {
                         let ev = match req {
                             Request::IsFactoryDefault => Event::FactoryDefault(factory_default),
-                            Request::Get => Event::Config(cfg.clone().into()),
+                            Request::Get => Event::Config(cfg.clone()),
                             Request::ZtpApply { .. } => Event::Error("no".into()),
                             _ => Event::Error("unexpected".into()),
                         };
-                        if w.send(ev).await.is_err() {
-                            return;
-                        }
+                        let _ = w.send(ev).await;
                     }
                 });
             }

@@ -682,7 +682,7 @@ mod tests {
         assert!(s.last_error.is_some());
     }
 
-    fn env_for<'a>(r: &'a nos_dns::Resolver) -> Env<'a> {
+    fn env_for(r: &nos_dns::Resolver) -> Env<'_> {
         Env {
             watchdog: Path::new("/nonexistent"),
             resolver: r,
@@ -853,9 +853,7 @@ mod tests {
                     let mut r = FramedRead::new(r, IpcCodec::<Req>::default());
                     let mut w = FramedWrite::new(w, IpcCodec::<Ev>::default());
                     while let Some(Ok(req)) = r.next().await {
-                        if w.send(handler(req)).await.is_err() {
-                            return;
-                        }
+                        let _ = w.send(handler(req)).await;
                     }
                 });
             }
@@ -897,7 +895,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (cs, wd) = (tmp.path().join("cs"), tmp.path().join("wd"));
         fake("configd", &cs, move |r: Request| match r {
-            Request::Get => Event::Config(config.clone().into()),
+            Request::Get => Event::Config(config.clone()),
             _ => Event::Error("unexpected".into()),
         });
         let stepped = Arc::new(Mutex::new(Vec::new()));
