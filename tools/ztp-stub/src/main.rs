@@ -70,7 +70,7 @@ async fn main() -> anyhow::Result<()> {
     // `nos-ztp-stub client <iface> <mac>`: a DHCP client on one link (#1743).
     let raw: Vec<String> = std::env::args().skip(1).collect();
     if raw.first().map(String::as_str) == Some("client") {
-        return client(&raw[1..]).await;
+        return client(&raw[1..], &Net::default()).await;
     }
     let a = Args::parse();
     let (reply, body, tls, _spki) = prepare(&a)?;
@@ -271,10 +271,27 @@ async fn answer<S: AsyncReadExt + AsyncWriteExt + Unpin>(
     s.shutdown().await
 }
 
+/// Where the client talks; the default is the real wire.
+struct Net {
+    port: u16,
+    to: SocketAddr,
+    device: bool,
+}
+
+impl Default for Net {
+    fn default() -> Self {
+        Self {
+            port: dhcp::CLIENT_PORT,
+            to: SocketAddr::from((Ipv4Addr::BROADCAST, dhcp::SERVER_PORT)),
+            device: true,
+        }
+    }
+}
+
 /// One DHCP exchange as a client on `iface` with `mac` (hex, 12 digits): a
 /// DISCOVER with the broadcast flag, the OFFER, a REQUEST, the ACK. One stdout
 /// line per step; exit 1 when a reply does not come in 5 s.
-async fn client(args: &[String]) -> anyhow::Result<()> {
+async fn client(args: &[String], net: &Net) -> anyhow::Result<()> {
     let [iface, mac_hex] = args else {
         anyhow::bail!("client <iface> <mac-hex>");
     };
@@ -289,8 +306,10 @@ async fn client(args: &[String]) -> anyhow::Result<()> {
     )?;
     sock.set_reuse_address(true)?;
     sock.set_broadcast(true)?;
-    sock.bind_device(Some(iface.as_bytes()))?;
-    sock.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, dhcp::CLIENT_PORT)).into())?;
+    if net.device {
+        sock.bind_device(Some(iface.as_bytes()))?;
+    }
+    sock.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, net.port)).into())?;
     sock.set_nonblocking(true)?;
     let sock = UdpSocket::from_std(sock.into())?;
     let xid = 0x1743_0001;
@@ -303,7 +322,7 @@ async fn client(args: &[String]) -> anyhow::Result<()> {
         }
         b.finish()
     };
-    let to = (Ipv4Addr::BROADCAST, dhcp::SERVER_PORT);
+    let to = net.to;
     let mut buf = [0u8; dhcp::MAX_PACKET];
     sock.send_to(&send(MsgType::Discover, &[]), to).await?;
     let offer = wait_reply(&sock, &mut buf, 2).await?;
@@ -486,8 +505,10 @@ mod tests {
 
     #[tokio::test]
     async fn client_rejects_bad_arguments() {
-        assert!(client(&[]).await.is_err());
-        assert!(client(&["eth9".into(), "zz".into()]).await.is_err());
+        assert!(client(&[], &Net::default()).await.is_err());
+        assert!(client(&["eth9".into(), "zz".into()], &Net::default())
+            .await
+            .is_err());
     }
 
     fn args(extra: &[&str]) -> Args {
@@ -555,5 +576,35 @@ mod tests {
             .await
             .is_err());
         t.abort();
+    }
+
+    #[tokio::test]
+    async fn the_client_gets_a_lease_from_a_server() {
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let to = sock.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buf = [0u8; dhcp::MAX_PACKET];
+            loop {
+                let (n, from) = sock.recv_from(&mut buf).await.unwrap();
+                let Some((xid, mac, kind)) = dhcp::parse_request(&buf[..n]) else {
+                    continue;
+                };
+                let answer = match kind {
+                    MsgType::Discover => MsgType::Offer,
+                    MsgType::Request => MsgType::Ack,
+                    _ => continue,
+                };
+                let out = dhcp::encode_reply(answer, xid, mac, &reply());
+                sock.send_to(&out, from).await.unwrap();
+            }
+        });
+        let net = Net {
+            port: 0,
+            to,
+            device: false,
+        };
+        client(&["lo".into(), "020000000009".into()], &net)
+            .await
+            .unwrap();
     }
 }
