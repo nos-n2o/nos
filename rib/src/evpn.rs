@@ -248,8 +248,7 @@ impl EvpnState {
         let new = self
             .index
             .get(&prefix)
-            .map(|keys| best_for(&self.received, keys, l3))
-            .unwrap_or_default();
+            .map_or_default(|keys| best_for(&self.received, keys, l3));
         let old = self.winners.get(&prefix).cloned().unwrap_or_default();
         if new == old {
             // Same paths and Router's MACs: nothing to install.
