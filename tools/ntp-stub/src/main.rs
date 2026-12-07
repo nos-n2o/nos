@@ -325,34 +325,38 @@ fn start_knobs(ports: &[u16]) -> Shared {
 async fn main() -> anyhow::Result<()> {
     match Args::parse().cmd {
         Cmd::Ctl { port, key, value } => ctl_client(CTL_PORT, port, &key, &value).await,
-        Cmd::Serve { ip, ports } => {
-            let (tls, fp, pem) = tls_server(ip)?;
-            println!("ntp-stub up fingerprint={fp}");
-            println!("ntp-stub ca-b64={}", {
-                use base64::Engine as _;
-                base64::engine::general_purpose::STANDARD.encode(pem)
-            });
-            let shared = start_knobs(&ports);
-            let mut tasks = vec![
-                tokio::spawn(ctl_server(
-                    UdpSocket::bind(("127.0.0.1", CTL_PORT)).await?,
-                    shared.clone(),
-                )),
-                tokio::spawn(serve_ke(
-                    TcpListener::bind(SocketAddr::new(ip, 4460)).await?,
-                    tokio_rustls::TlsAcceptor::from(Arc::new(tls)),
-                    ports.clone(),
-                )),
-            ];
-            for p in ports {
-                tasks.push(tokio::spawn(serve_ntp(ip, p, shared.clone())));
-            }
-            for t in tasks {
-                t.await??;
-            }
-            Ok(())
-        }
+        Cmd::Serve { ip, ports } => serve(ip, ports, CTL_PORT, 4460).await,
     }
+}
+
+/// Everything `nos-ntp-stub serve` runs: the control port, NTS-KE, one NTP
+/// server per port.
+async fn serve(ip: IpAddr, ports: Vec<u16>, ctl: u16, ke: u16) -> anyhow::Result<()> {
+    let (tls, fp, pem) = tls_server(ip)?;
+    println!("ntp-stub up fingerprint={fp}");
+    println!("ntp-stub ca-b64={}", {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(pem)
+    });
+    let shared = start_knobs(&ports);
+    let mut tasks = vec![
+        tokio::spawn(ctl_server(
+            UdpSocket::bind(("127.0.0.1", ctl)).await?,
+            shared.clone(),
+        )),
+        tokio::spawn(serve_ke(
+            TcpListener::bind(SocketAddr::new(ip, ke)).await?,
+            tokio_rustls::TlsAcceptor::from(Arc::new(tls)),
+            ports.clone(),
+        )),
+    ];
+    for p in ports {
+        tasks.push(tokio::spawn(serve_ntp(ip, p, shared.clone())));
+    }
+    for t in tasks {
+        t.await??;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -551,5 +555,23 @@ mod tests {
         .await
         .is_err());
         t.abort();
+    }
+
+    #[tokio::test]
+    async fn serve_starts_every_listener() {
+        let (ntp, ctl) = (free_udp(), free_udp());
+        let ke = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let t = tokio::spawn(serve("127.0.0.1".parse().unwrap(), vec![ntp], ctl, ke));
+        for _ in 0..40 {
+            if ctl_client(ctl, ntp, "stratum", "3").await.is_ok() {
+                t.abort();
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        panic!("serve never answered on its control port");
     }
 }
