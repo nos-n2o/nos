@@ -990,6 +990,22 @@ edge-1(t9/bgp-instance:r1/peer-group:pg1)> set remove-private-as all replace-as
 
 Check with `show bgp` on the peer: the path it receives.
 
+### Labeled unicast (RFC 8277)
+
+Labeled unicast carries an MPLS label with each IPv4 or IPv6 route (SAFI 4), for example toward a seamless-MPLS or inter-AS border.
+
+- `set address-family ipv4-labeled-unicast` (and `ipv6-labeled-unicast`) on the peer-group. Both peers must enable it. ADD-PATH with a labeled family is refused at commit.
+- Labeled paths have their own selection per prefix (the unicast decision process). When a prefix has both a labeled and a unicast winner, the labeled one is installed unless the unicast one is better on steps 1 to 7.
+- A received route is installed with its label pushed toward the next hop (`encap mpls <label>`); implicit null (3) pushes no label.
+- What this router sends:
+  - its own routes (redistributed, connected) with implicit null (label 3);
+  - a received route with the next hop unchanged (iBGP default) with the received label;
+  - a received route with next-hop-self (eBGP default, or `next-hop self`) with a label of its own. `nos-ribd` allocates it (from 100000, one per prefix, kept across restarts) and installs an MPLS entry that swaps it to the received label (pops it for label 3). The route is sent only once the label is known.
+- One label per route: a route with a label stack is malformed (the Multiple Labels capability is not supported).
+- `show bgp ipv4 labeled-unicast` / `show bgp ipv6 labeled-unicast` (REST `GET /v1/bgp/ipv4-labeled-unicast`, `/v1/bgp/ipv6-labeled-unicast`): one line per received path with its label, next hop, peer and the best-path mark.
+- Log lines: `labeled route learned`, `labeled route withdrawn`, `labeled route advertised`, `labeled unicast: labels allocated`, `labeled unicast: ilm set pushed`.
+- Not supported yet: graceful restart for the labeled families (their paths go when the session ends), an IPv6 labeled route over an IPv4 next hop is shown but not installed (as for unicast).
+
 ### Dynamic neighbours (listen-range)
 
 A `listen-range` accepts sessions from every address of a prefix without a `peer` for each one. The peers dial in; this router never dials them.

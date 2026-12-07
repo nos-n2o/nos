@@ -11,6 +11,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 
 ### Added
 
+- **BGP**: RFC 8277 labeled unicast (`address-family ipv4-labeled-unicast|ipv6-labeled-unicast`): received labels installed as MPLS push, local routes sent with implicit null, re-advertised routes get a label from `nos-ribd` with an MPLS swap, `show bgp ipv4|ipv6 labeled-unicast`. See [BGP](docs/protocols/bgp.md#labeled-unicast-rfc-8277).
 - **BGP**: dynamic neighbours (`listen-range`, `listen-limit`, `listen-idle`, MD5/TCP-AO keys on the whole prefix) and unnumbered peers (`interface-peer`, the link-local neighbour learned from `nos-radvd`, IPv4 over it with RFC 8950). See [BGP](docs/protocols/bgp.md#dynamic-neighbours-listen-range).
 - **BGP**: peer-group `allowas-in`, `as-override`, `remove-private-as [all] [replace-as]`, `default-originate-ipv4|ipv6 [policy]` and `remote-as internal|external`. See [BGP](docs/protocols/bgp.md#as-path-knobs-and-default-originate).
 - **Layer 2 protection**: per-port MAC limit (`mac-limit`, actions `log`, `drop`, `shutdown`), broadcast and multicast storm control (`storm-broadcast`, `storm-multicast`, `storm-action drop|shutdown`, `show storm-control`), and SPAN/ERSPAN type II and III port mirroring in a VRF underlay (`mirror-session`, ACL `mirror`, `show mirror-session`). See [Port mirroring](docs/protocols/mirror.md) and [L2 switching](docs/protocols/l2-switching.md).

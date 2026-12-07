@@ -290,6 +290,15 @@ Performance: run `tools/bench-bgp.sh` around RIB changes; `--features dhat-heap`
 - Log anchors: `bgp: bfd session down, closing peer=`, `sent cease notification … subcode=10 hard_reset=`, `bgp: bfd down, aborting graceful restart`.
 - Verified by `nos-e2e bgp-bfd`.
 
+### Labeled unicast (RFC 8277, #1819)
+
+- Codec: `labeled.rs` (one label, S=1 required, withdrawal Compatibility field 0x800000); `MpReachNlri`/`MpUnreachNlri.labeled`.
+- RIB: `rib/labeled.rs`. Own Adj-RIB-In per peer and Loc-RIB per prefix (`select_labeled`, the unicast `best_index`); a unicast change re-selects too, since a local unicast winner is a labeled candidate with implicit null.
+- Push: `push_entry` prefers the labeled winner unless the unicast one wins on steps 1-7 (`multipath_cmp`); `Hops`' last element is the label stack, `BgpRoute.next_hop_labels` in the push.
+- Send: `sync_labeled_to` per (peer, prefix), diffed against `labeled.out`; next-hop-self needs a label of ours (`wanted`), so the route waits for `labeled_client` (`AllocateBgpLabels`, then `set_local_labels`).
+- ILM: `labeled_ilm` swaps each label of ours to the received one (pop for 3) toward the next hop; `labeled_client` pushes the whole set with `PushMplsRoutes` when it changes. `nos-ribd` keeps it as its own owner (`IgpOwner::bgp`) while the table names the instance.
+- ponytail: no GR or stale marking for SAFI 4; the outbox backlog re-syncs labeled prefixes unbatched.
+
 ### Dynamic peers (listen-range, #1741)
 
 - Slots live in `SessionManager.peers` with `ResolvedPeer::dynamic_range` set, never in `peer_tasks`: no active loop, passive only.
