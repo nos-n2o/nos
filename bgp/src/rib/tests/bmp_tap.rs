@@ -218,6 +218,7 @@ fn flow_reach(rule: FlowSpec) -> UpdateMessage {
     let mut u = ebgp_update(vec![], vec![65001], "0.0.0.0");
     u.attributes.as_mut().unwrap().extended_communities = vec![0x8006_0000_0000_0000];
     u.mp_reach = vec![message::MpReachNlri {
+        labeled: Vec::new(),
         afi: 1,
         safi: message::SAFI_FLOWSPEC,
         next_hop: addr("0.0.0.0"),
@@ -234,6 +235,7 @@ fn flow_reach(rule: FlowSpec) -> UpdateMessage {
 
 fn mp_unreach(afi: u16, safi: u8) -> message::MpUnreachNlri {
     message::MpUnreachNlri {
+        labeled: Vec::new(),
         afi,
         safi,
         withdrawn: vec![],

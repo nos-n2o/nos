@@ -2597,6 +2597,7 @@ mod tests {
             nlri_path_ids: vec![],
             attributes: Some(attrs),
             mp_reach: vec![crate::message::MpReachNlri {
+                labeled: Vec::new(),
                 afi: 1,
                 safi: crate::message::SAFI_VPN,
                 next_hop: peer,
@@ -2749,6 +2750,7 @@ mod tests {
             ..Default::default()
         };
         let mp = |afi, safi| crate::message::MpReachNlri {
+            labeled: Vec::new(),
             afi,
             safi,
             next_hop: peer,

@@ -688,6 +688,7 @@ async fn fake_evpn_peer(
             pmsi: None,
         }),
         mp_reach: vec![message::MpReachNlri {
+            labeled: Vec::new(),
             afi: 25,
             safi: 70,
             next_hop: "192.0.2.2".parse().unwrap(),

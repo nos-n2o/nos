@@ -607,6 +607,8 @@ pub struct MpReachNlri {
     pub vpn: Vec<VpnNlri>,
     /// AFI 1 / SAFI 132 membership (RFC 4684); `nlri` is empty for such a batch.
     pub rtc: Vec<RtcNlri>,
+    /// AFI 1|2 / SAFI 4 routes (RFC 8277, #1819); `nlri` is empty for such a batch.
+    pub labeled: Vec<crate::labeled::LabeledNlri>,
 }
 
 /// RFC 4760 `MP_UNREACH_NLRI`: one AFI/SAFI batch of withdrawn routes.
@@ -629,6 +631,8 @@ pub struct MpUnreachNlri {
     pub vpn: Vec<VpnNlri>,
     /// AFI 1 / SAFI 132 membership; `withdrawn` is empty for such a batch.
     pub rtc: Vec<RtcNlri>,
+    /// AFI 1|2 / SAFI 4 routes (labels 0); `withdrawn` is empty for such a batch.
+    pub labeled: Vec<crate::labeled::LabeledNlri>,
 }
 
 /// An RFC 4271 UPDATE message. `withdrawn_routes`/`nlri`/`attributes.next_hop`
@@ -2222,6 +2226,7 @@ fn decode_mp_reach(
     }
     if (afi, safi) == (AFI_L2VPN, SAFI_EVPN) {
         return Ok(MpReachNlri {
+            labeled: Vec::new(),
             afi,
             safi,
             next_hop,
@@ -2236,6 +2241,7 @@ fn decode_mp_reach(
     }
     if safi == SAFI_RTC {
         return Ok(MpReachNlri {
+            labeled: Vec::new(),
             afi,
             safi,
             next_hop,
@@ -2252,6 +2258,7 @@ fn decode_mp_reach(
         let (flowspec_vpn, nlri_path_ids) =
             decode_flowspec_vpn(afi, &data[pos..], add_path_afis.contains(&(afi, safi)))?;
         return Ok(MpReachNlri {
+            labeled: Vec::new(),
             afi,
             safi,
             next_hop,
@@ -2266,6 +2273,7 @@ fn decode_mp_reach(
     }
     if safi == SAFI_FLOWSPEC {
         return Ok(MpReachNlri {
+            labeled: Vec::new(),
             afi,
             safi,
             next_hop,
@@ -2278,8 +2286,24 @@ fn decode_mp_reach(
             rtc: Vec::new(),
         });
     }
+    if safi == SAFI_LABELED {
+        return Ok(MpReachNlri {
+            afi,
+            safi,
+            next_hop,
+            nlri: Vec::new(),
+            nlri_path_ids: Vec::new(),
+            evpn: Vec::new(),
+            flowspec: Vec::new(),
+            flowspec_vpn: Vec::new(),
+            vpn: Vec::new(),
+            rtc: Vec::new(),
+            labeled: crate::labeled::decode_reach(afi, &data[pos..])?,
+        });
+    }
     if safi == SAFI_VPN {
         return Ok(MpReachNlri {
+            labeled: Vec::new(),
             afi,
             safi,
             next_hop,
@@ -2301,6 +2325,7 @@ fn decode_mp_reach(
         decode_prefixes(afi, &[], false)?
     };
     Ok(MpReachNlri {
+        labeled: Vec::new(),
         afi,
         safi,
         next_hop,
@@ -2328,6 +2353,7 @@ fn decode_mp_unreach(
     let safi = data[2];
     if (afi, safi) == (AFI_L2VPN, SAFI_EVPN) {
         return Ok(MpUnreachNlri {
+            labeled: Vec::new(),
             afi,
             safi,
             withdrawn: Vec::new(),
@@ -2341,6 +2367,7 @@ fn decode_mp_unreach(
     }
     if safi == SAFI_RTC {
         return Ok(MpUnreachNlri {
+            labeled: Vec::new(),
             afi,
             safi,
             withdrawn: Vec::new(),
@@ -2356,6 +2383,7 @@ fn decode_mp_unreach(
         let (flowspec_vpn, withdrawn_path_ids) =
             decode_flowspec_vpn(afi, &data[3..], add_path_afis.contains(&(afi, safi)))?;
         return Ok(MpUnreachNlri {
+            labeled: Vec::new(),
             afi,
             safi,
             withdrawn: Vec::new(),
@@ -2369,6 +2397,7 @@ fn decode_mp_unreach(
     }
     if safi == SAFI_FLOWSPEC {
         return Ok(MpUnreachNlri {
+            labeled: Vec::new(),
             afi,
             safi,
             withdrawn: Vec::new(),
@@ -2380,8 +2409,23 @@ fn decode_mp_unreach(
             rtc: Vec::new(),
         });
     }
+    if safi == SAFI_LABELED {
+        return Ok(MpUnreachNlri {
+            afi,
+            safi,
+            withdrawn: Vec::new(),
+            withdrawn_path_ids: Vec::new(),
+            evpn: Vec::new(),
+            flowspec: Vec::new(),
+            flowspec_vpn: Vec::new(),
+            vpn: Vec::new(),
+            rtc: Vec::new(),
+            labeled: crate::labeled::decode_unreach(afi, &data[3..])?,
+        });
+    }
     if safi == SAFI_VPN {
         return Ok(MpUnreachNlri {
+            labeled: Vec::new(),
             afi,
             safi,
             withdrawn: Vec::new(),
@@ -2400,6 +2444,7 @@ fn decode_mp_unreach(
         decode_prefixes(afi, &[], false)?
     };
     Ok(MpUnreachNlri {
+        labeled: Vec::new(),
         afi,
         safi,
         withdrawn,
@@ -2516,6 +2561,7 @@ fn encode_mp_reach(mp: &MpReachNlri) -> Vec<u8> {
     encode_flowspec_vpn(&mp.flowspec_vpn, &mp.nlri_path_ids, &mut out);
     vpn::encode_vpn_reach(&mp.vpn, &mut out);
     encode_rtc_nlris(&mp.rtc, &mut out);
+    crate::labeled::encode_reach(&mp.labeled, &mut out);
     out
 }
 
@@ -2529,6 +2575,7 @@ fn encode_mp_unreach(mp: &MpUnreachNlri) -> Vec<u8> {
     encode_flowspec_vpn(&mp.flowspec_vpn, &mp.withdrawn_path_ids, &mut out);
     vpn::encode_vpn_unreach(&mp.vpn, &mut out);
     encode_rtc_nlris(&mp.rtc, &mut out);
+    crate::labeled::encode_unreach(&mp.labeled, &mut out);
     out
 }
 
@@ -2681,6 +2728,7 @@ fn parse_update(
         let reach = std::mem::take(&mut update.mp_reach);
         update.mp_unreach.extend(reach.into_iter().map(|m| {
             MpUnreachNlri {
+                labeled: Vec::new(),
                 afi: m.afi,
                 safi: m.safi,
                 withdrawn: m.nlri,
@@ -2989,6 +3037,7 @@ mod tests {
     #[test]
     fn v6_mp_reach_with_v4_next_hop_is_sent_mapped_and_unmapped_on_receive() {
         let mp = MpReachNlri {
+            labeled: Vec::new(),
             afi: AFI_IPV6,
             safi: SAFI_UNICAST,
             next_hop: Ipv4Addr::new(192, 0, 2, 1).into(),
@@ -3361,6 +3410,7 @@ mod tests {
         let mut update = as_path_update(vec![65001]);
         update.nlri = vec![];
         update.mp_unreach = vec![MpUnreachNlri {
+            labeled: Vec::new(),
             afi: 2,
             safi: 1,
             withdrawn: (0..1000u128)
@@ -3420,6 +3470,7 @@ mod tests {
     fn mp_attributes_are_encoded_first() {
         let mut update = as_path_update(vec![65001]);
         update.mp_unreach.push(MpUnreachNlri {
+            labeled: Vec::new(),
             afi: AFI_IPV6,
             safi: 1,
             withdrawn: vec!["2001:db8::/32".parse().unwrap()],
@@ -3575,6 +3626,7 @@ mod tests {
             0x80,
             ATTR_MP_REACH_NLRI,
             &encode_mp_reach(&MpReachNlri {
+                labeled: Vec::new(),
                 afi: AFI_IPV4,
                 safi: SAFI_FLOWSPEC,
                 next_hop: Ipv4Addr::UNSPECIFIED.into(),
@@ -4030,6 +4082,7 @@ mod tests {
                 ..attrs(vec![65001], Some(150))
             }),
             mp_reach: vec![MpReachNlri {
+                labeled: Vec::new(),
                 afi: AFI_IPV6,
                 safi: 1,
                 next_hop: "2001:db8::1".parse().unwrap(),
@@ -4069,6 +4122,7 @@ mod tests {
     fn mp_unreach_ipv6_withdraw_roundtrips() {
         let update = UpdateMessage {
             mp_unreach: vec![MpUnreachNlri {
+                labeled: Vec::new(),
                 afi: AFI_IPV6,
                 safi: 1,
                 withdrawn: vec!["2001:db8:1::/48".parse().unwrap()],
@@ -4117,6 +4171,7 @@ mod tests {
                 ..attrs(vec![65001], Some(100))
             }),
             mp_reach: vec![MpReachNlri {
+                labeled: Vec::new(),
                 afi: AFI_L2VPN,
                 safi: SAFI_EVPN,
                 next_hop: "192.0.2.1".parse().unwrap(),
@@ -4140,6 +4195,7 @@ mod tests {
     fn mp_unreach_evpn_roundtrips() {
         let update = UpdateMessage {
             mp_unreach: vec![MpUnreachNlri {
+                labeled: Vec::new(),
                 afi: AFI_L2VPN,
                 safi: SAFI_EVPN,
                 withdrawn: vec![],
@@ -4197,6 +4253,7 @@ mod tests {
                     ..attrs(vec![65001], Some(100))
                 }),
                 mp_reach: vec![MpReachNlri {
+                    labeled: Vec::new(),
                     afi: fa,
                     safi: SAFI_FLOWSPEC,
                     next_hop: if fa == AFI_IPV4 {
@@ -4232,6 +4289,7 @@ mod tests {
                 ..attrs(vec![65001], Some(100))
             }),
             mp_reach: vec![MpReachNlri {
+                labeled: Vec::new(),
                 afi: AFI_IPV4,
                 safi: SAFI_FLOWSPEC,
                 next_hop: Ipv4Addr::UNSPECIFIED.into(),
@@ -4265,6 +4323,7 @@ mod tests {
     fn mp_unreach_flowspec_roundtrips() {
         let update = UpdateMessage {
             mp_unreach: vec![MpUnreachNlri {
+                labeled: Vec::new(),
                 afi: AFI_IPV4,
                 safi: SAFI_FLOWSPEC,
                 withdrawn: vec![],
@@ -4309,6 +4368,7 @@ mod tests {
         let update = UpdateMessage {
             attributes: Some(attrs(vec![65001], Some(100))),
             mp_reach: vec![MpReachNlri {
+                labeled: Vec::new(),
                 afi: AFI_IPV4,
                 safi: SAFI_FLOWSPEC,
                 next_hop: Ipv4Addr::UNSPECIFIED.into(),
@@ -4355,6 +4415,7 @@ mod tests {
     fn vpn_flowspec_path_ids_follow_the_negotiation() {
         let rules = vpn_flow_rules(flowspec::Afi::V4);
         let reach = |ids: Vec<u32>| MpReachNlri {
+            labeled: Vec::new(),
             afi: AFI_IPV4,
             safi: SAFI_FLOWSPEC_VPN,
             next_hop: Ipv4Addr::UNSPECIFIED.into(),
@@ -4388,6 +4449,7 @@ mod tests {
         assert!(decode_mp_reach(&[0, 1, 134, 0, 0, 1, 2], &on).is_err());
         // Withdrawals carry ids the same way.
         let un = MpUnreachNlri {
+            labeled: Vec::new(),
             afi: AFI_IPV4,
             safi: SAFI_FLOWSPEC_VPN,
             withdrawn: vec![],
@@ -4414,6 +4476,7 @@ mod tests {
         let update = UpdateMessage {
             attributes: Some(attrs(vec![65001], Some(100))),
             mp_reach: vec![MpReachNlri {
+                labeled: Vec::new(),
                 afi: AFI_IPV4,
                 safi: SAFI_FLOWSPEC_VPN,
                 next_hop: Ipv4Addr::UNSPECIFIED.into(),
@@ -4461,6 +4524,7 @@ mod tests {
         let update = UpdateMessage {
             attributes: Some(attrs(vec![65001], Some(100))),
             mp_reach: vec![MpReachNlri {
+                labeled: Vec::new(),
                 afi: AFI_IPV4,
                 safi: SAFI_FLOWSPEC,
                 next_hop: Ipv4Addr::UNSPECIFIED.into(),
@@ -4516,6 +4580,7 @@ mod tests {
                     ..attrs(vec![65001], Some(100))
                 }),
                 mp_reach: vec![MpReachNlri {
+                    labeled: Vec::new(),
                     afi: fa,
                     safi: SAFI_FLOWSPEC_VPN,
                     next_hop: unspec,
@@ -4528,6 +4593,7 @@ mod tests {
                     rtc: Vec::new(),
                 }],
                 mp_unreach: vec![MpUnreachNlri {
+                    labeled: Vec::new(),
                     afi: fa,
                     safi: SAFI_FLOWSPEC_VPN,
                     withdrawn: vec![],
@@ -4653,6 +4719,7 @@ mod tests {
                 ..attrs(vec![65001], Some(100))
             }),
             mp_reach: vec![MpReachNlri {
+                labeled: Vec::new(),
                 afi: AFI_IPV4,
                 safi: SAFI_FLOWSPEC_VPN,
                 next_hop: Ipv4Addr::UNSPECIFIED.into(),
@@ -4690,6 +4757,7 @@ mod tests {
         let update = UpdateMessage {
             attributes: Some(attrs(vec![65001], Some(100))),
             mp_reach: vec![MpReachNlri {
+                labeled: Vec::new(),
                 afi: AFI_IPV4,
                 safi: SAFI_FLOWSPEC_VPN,
                 next_hop: Ipv4Addr::UNSPECIFIED.into(),
@@ -4740,6 +4808,7 @@ mod tests {
 
     fn vpn_reach(afi: u16, next_hop: IpAddr, vpn: Vec<VpnNlri>) -> MpReachNlri {
         MpReachNlri {
+            labeled: Vec::new(),
             afi,
             safi: SAFI_VPN,
             next_hop,
@@ -4776,6 +4845,7 @@ mod tests {
     fn a_negotiated_vpn_send_set_fills_missing_ids_with_zero() {
         let update = UpdateMessage {
             mp_unreach: vec![MpUnreachNlri {
+                labeled: Vec::new(),
                 afi: AFI_IPV4,
                 safi: SAFI_VPN,
                 withdrawn: vec![],
@@ -4811,6 +4881,7 @@ mod tests {
             prefix: format!("2001:db8:{i}::/48").parse().unwrap(),
         };
         let withdrawn = |afi, vpn: Vec<VpnNlri>| MpUnreachNlri {
+            labeled: Vec::new(),
             afi,
             safi: SAFI_VPN,
             withdrawn: vec![],
@@ -4965,6 +5036,7 @@ mod tests {
                 routes.clone(),
             )],
             mp_unreach: vec![MpUnreachNlri {
+                labeled: Vec::new(),
                 afi: AFI_IPV4,
                 safi: SAFI_VPN,
                 withdrawn: vec![],
@@ -5019,6 +5091,7 @@ mod tests {
                 ..attrs(vec![], None)
             }),
             mp_reach: vec![MpReachNlri {
+                labeled: Vec::new(),
                 afi: AFI_IPV4,
                 safi: 1,
                 next_hop: "2001:db8::1".parse().unwrap(),
@@ -5792,6 +5865,7 @@ mod shutdown_message_tests {
         for nh in ["192.0.2.1", "2001:db8::1"] {
             let next_hop: IpAddr = nh.parse().unwrap();
             let reach = MpReachNlri {
+                labeled: Vec::new(),
                 afi: AFI_IPV4,
                 safi: SAFI_RTC,
                 next_hop,
@@ -5806,6 +5880,7 @@ mod shutdown_message_tests {
             let back = decode_mp_reach(&encode_mp_reach(&reach), &HashSet::new()).unwrap();
             assert_eq!(back, reach);
             let un = MpUnreachNlri {
+                labeled: Vec::new(),
                 afi: AFI_IPV4,
                 safi: SAFI_RTC,
                 withdrawn: vec![],
@@ -5832,6 +5907,7 @@ mod shutdown_message_tests {
             attributes: None,
             mp_reach: vec![],
             mp_unreach: vec![MpUnreachNlri {
+                labeled: Vec::new(),
                 afi: AFI_IPV4,
                 safi: SAFI_RTC,
                 withdrawn: vec![],

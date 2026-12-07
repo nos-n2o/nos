@@ -120,6 +120,7 @@ fn withdrawing_one_copy_withdraws_only_its_id() {
     sent(&mut add);
     let mut w = empty_update();
     w.mp_unreach = vec![message::MpUnreachNlri {
+        labeled: Vec::new(),
         afi: 1,
         safi: message::SAFI_FLOWSPEC_VPN,
         withdrawn: vec![],

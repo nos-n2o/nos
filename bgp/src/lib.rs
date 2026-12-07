@@ -15,6 +15,7 @@ pub mod fsm;
 pub mod gr;
 pub mod igp_client;
 pub mod interface_client;
+pub mod labeled;
 pub mod mac_mobility;
 pub mod message;
 pub mod mrai;

@@ -2227,6 +2227,7 @@ pub(crate) fn outbound_update_to_message(update: OutboundUpdate) -> BgpMessage {
                     Vec::new(),
                 )),
                 mp_reach: vec![message::MpReachNlri {
+                    labeled: Vec::new(),
                     afi: afi_of_ipnet(prefix),
                     safi: 1,
                     next_hop,
@@ -2268,6 +2269,7 @@ pub(crate) fn outbound_update_to_message(update: OutboundUpdate) -> BgpMessage {
                 f.ipv6_extended_communities,
             )),
             mp_reach: vec![message::MpReachNlri {
+                labeled: Vec::new(),
                 afi: afi_of(f.family),
                 safi: message::SAFI_FLOWSPEC,
                 next_hop: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
@@ -2291,6 +2293,7 @@ pub(crate) fn outbound_update_to_message(update: OutboundUpdate) -> BgpMessage {
                 attributes: None,
                 mp_reach: Vec::new(),
                 mp_unreach: vec![message::MpUnreachNlri {
+                    labeled: Vec::new(),
                     afi: afi_of(family),
                     safi: message::SAFI_FLOWSPEC,
                     withdrawn: Vec::new(),
@@ -2318,6 +2321,7 @@ pub(crate) fn outbound_update_to_message(update: OutboundUpdate) -> BgpMessage {
                     f.ipv6_extended_communities,
                 )),
                 mp_reach: vec![message::MpReachNlri {
+                    labeled: Vec::new(),
                     afi: afi_of(f.family),
                     safi: message::SAFI_FLOWSPEC_VPN,
                     next_hop: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
@@ -2342,6 +2346,7 @@ pub(crate) fn outbound_update_to_message(update: OutboundUpdate) -> BgpMessage {
                 attributes: None,
                 mp_reach: Vec::new(),
                 mp_unreach: vec![message::MpUnreachNlri {
+                    labeled: Vec::new(),
                     afi: afi_of(family),
                     safi: message::SAFI_FLOWSPEC_VPN,
                     withdrawn: Vec::new(),
@@ -2368,6 +2373,7 @@ pub(crate) fn outbound_update_to_message(update: OutboundUpdate) -> BgpMessage {
                     Vec::new(),
                 )),
                 mp_reach: vec![message::MpReachNlri {
+                    labeled: Vec::new(),
                     afi: AFI_IPV4,
                     safi: message::SAFI_RTC,
                     next_hop,
@@ -2391,6 +2397,7 @@ pub(crate) fn outbound_update_to_message(update: OutboundUpdate) -> BgpMessage {
             attributes: None,
             mp_reach: Vec::new(),
             mp_unreach: vec![message::MpUnreachNlri {
+                labeled: Vec::new(),
                 afi: AFI_IPV4,
                 safi: message::SAFI_RTC,
                 withdrawn: Vec::new(),
@@ -2417,6 +2424,7 @@ pub(crate) fn outbound_update_to_message(update: OutboundUpdate) -> BgpMessage {
                     Vec::new(),
                 )),
                 mp_reach: vec![message::MpReachNlri {
+                    labeled: Vec::new(),
                     afi: afi_of_ipnet(prefix),
                     safi: message::SAFI_VPN,
                     next_hop,
@@ -2446,6 +2454,7 @@ pub(crate) fn outbound_update_to_message(update: OutboundUpdate) -> BgpMessage {
                 attributes: None,
                 mp_reach: Vec::new(),
                 mp_unreach: vec![message::MpUnreachNlri {
+                    labeled: Vec::new(),
                     afi: afi_of_ipnet(prefix),
                     safi: message::SAFI_VPN,
                     withdrawn: Vec::new(),
@@ -2474,6 +2483,7 @@ pub(crate) fn outbound_update_to_message(update: OutboundUpdate) -> BgpMessage {
                 attributes: None,
                 mp_reach: Vec::new(),
                 mp_unreach: vec![message::MpUnreachNlri {
+                    labeled: Vec::new(),
                     afi: afi_of_ipnet(prefix),
                     safi: 1,
                     withdrawn: vec![prefix],
@@ -2522,6 +2532,7 @@ pub(crate) fn outbound_update_to_message(update: OutboundUpdate) -> BgpMessage {
                 pmsi: route.pmsi,
             }),
             mp_reach: vec![message::MpReachNlri {
+                labeled: Vec::new(),
                 afi: message::AFI_L2VPN,
                 safi: message::SAFI_EVPN,
                 next_hop: route.next_hop,
@@ -2544,6 +2555,7 @@ pub(crate) fn outbound_update_to_message(update: OutboundUpdate) -> BgpMessage {
             attributes: None,
             mp_reach: Vec::new(),
             mp_unreach: vec![message::MpUnreachNlri {
+                labeled: Vec::new(),
                 afi: message::AFI_L2VPN,
                 safi: message::SAFI_EVPN,
                 withdrawn: Vec::new(),

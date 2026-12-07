@@ -1009,6 +1009,7 @@ fn prefix_counters_match_a_recount_through_every_mutation() {
     let withdraw = UpdateMessage {
         withdrawn_routes: vec!["1.0.0.0/24".parse().unwrap()],
         mp_unreach: vec![message::MpUnreachNlri {
+            labeled: Vec::new(),
             afi: 2,
             safi: 1,
             withdrawn: vec![prefix("2001:db8:1::/48")],

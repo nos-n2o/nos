@@ -79,6 +79,7 @@ fn announce(rib: &mut BgpRib, n: u8, hop: u8, nlris: Vec<EvpnNlri>, seq: u32) {
 fn withdraw(rib: &mut BgpRib, n: u8, nlris: Vec<EvpnNlri>) {
     let mut w = empty_update();
     w.mp_unreach = vec![message::MpUnreachNlri {
+        labeled: Vec::new(),
         afi: message::AFI_L2VPN,
         safi: message::SAFI_EVPN,
         withdrawn: vec![],

@@ -258,6 +258,7 @@ fn evpn_reach(nlris: Vec<EvpnNlri>, as_path: Vec<u32>) -> UpdateMessage {
     let mut u = ebgp_update(vec![], as_path, "0.0.0.0");
     u.attributes.as_mut().unwrap().extended_communities = vec![0x0002_fde8_0000_2710];
     u.mp_reach = vec![message::MpReachNlri {
+        labeled: Vec::new(),
         afi: message::AFI_L2VPN,
         safi: message::SAFI_EVPN,
         next_hop: addr("192.0.2.1"),
@@ -323,6 +324,7 @@ const RT: u64 = 0x0002_fde8_0000_0064;
 fn v6_update(nlri: Vec<&str>) -> UpdateMessage {
     let mut u = ebgp_update(vec![], vec![65001], "0.0.0.0");
     u.mp_reach = vec![message::MpReachNlri {
+        labeled: Vec::new(),
         afi: 2,
         safi: 1,
         next_hop: addr("2001:db8::1"),
