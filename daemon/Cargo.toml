@@ -14,7 +14,7 @@ nos-pki            = { workspace = true }
 nos-dns            = { workspace = true }
 nos-log-client     = { workspace = true }
 futures            = { workspace = true }
-tokio              = { workspace = true }
+tokio              = { workspace = true, features = ["signal"] }
 tokio-util         = { workspace = true }
 tracing            = { workspace = true }
 tracing-subscriber = { workspace = true }
@@ -23,6 +23,7 @@ anyhow             = { workspace = true }
 serde              = { workspace = true }
 
 [dev-dependencies]
+libc     = { workspace = true }
 nos-pki  = { workspace = true, features = ["testing"] }
 tokio    = { workspace = true, features = ["test-util"] }
 tempfile = { workspace = true }

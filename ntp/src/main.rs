@@ -8,7 +8,6 @@ use nos_ntp::clock::{Clock, Linux, Noop};
 use nos_ntp::daemon::{self, Params, Shared};
 use nos_ntp::server;
 use nos_proto::{ServiceRef, DEFAULT_LOG_SOCKET, DEFAULT_WATCHDOG_SOCKET};
-use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::watch;
 use tracing::{info, warn};
 
@@ -120,7 +119,7 @@ async fn main() -> anyhow::Result<()> {
         shutdown_rx.clone(),
     ));
 
-    wait_for_shutdown_signal()
+    bootstrap::shutdown_signal()
         .await
         .context("waiting for shutdown signal")?;
     info!("shutdown signal received");
@@ -130,17 +129,6 @@ async fn main() -> anyhow::Result<()> {
     }
     server_task.abort();
     info!("shutting down");
-    Ok(())
-}
-
-/// SIGINT is what `nos-watchdog` sends; SIGTERM is handled too.
-async fn wait_for_shutdown_signal() -> anyhow::Result<()> {
-    let mut sigterm = signal(SignalKind::terminate()).context("installing SIGTERM handler")?;
-    let mut sigint = signal(SignalKind::interrupt()).context("installing SIGINT handler")?;
-    tokio::select! {
-        _ = sigterm.recv() => {}
-        _ = sigint.recv() => {}
-    }
     Ok(())
 }
 

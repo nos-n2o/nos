@@ -5,7 +5,6 @@ use clap::Parser;
 use nos_daemon::bootstrap;
 use nos_probe::server;
 use nos_proto::{DEFAULT_LOG_SOCKET, DEFAULT_WATCHDOG_SOCKET};
-use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::watch;
 use tracing::info;
 
@@ -46,12 +45,9 @@ async fn main() -> anyhow::Result<()> {
         .inspect_err(|e| tracing::error!(error = %e, "failed to start probe IPC server"))
         .context("starting probe IPC server")?;
 
-    let mut sigterm = signal(SignalKind::terminate()).context("installing SIGTERM handler")?;
-    let mut sigint = signal(SignalKind::interrupt()).context("installing SIGINT handler")?;
-    tokio::select! {
-        _ = sigterm.recv() => {}
-        _ = sigint.recv() => {}
-    }
+    bootstrap::shutdown_signal()
+        .await
+        .context("waiting for shutdown signal")?;
     info!("shutdown signal received");
     let _ = shutdown_tx.send(true);
     server_task.abort();
