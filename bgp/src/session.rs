@@ -489,6 +489,8 @@ pub struct SessionManager {
     /// `ResolvedPeer::dynamic_range`, never in `peer_tasks`.
     listen: std::sync::Mutex<ListenRanges>,
     dynamic: std::sync::Mutex<Dynamic>,
+    /// What `unnumbered` learned about the links of unnumbered peers (#1742).
+    discovery: watch::Sender<crate::unnumbered::Discovery>,
 }
 
 /// `SessionManager::applied`.
@@ -569,6 +571,7 @@ impl SessionManager {
             bfd_states: std::sync::Mutex::default(),
             listen: std::sync::Mutex::default(),
             dynamic: std::sync::Mutex::default(),
+            discovery: watch::channel(crate::unnumbered::Discovery::default()).0,
         })
     }
 
@@ -599,6 +602,28 @@ impl SessionManager {
     #[cfg(test)]
     pub(crate) fn rib(&self) -> &SharedRib {
         &self.bgp_rib
+    }
+
+    /// What is known about unnumbered peers' links; `reconcile::run` resyncs
+    /// on every change.
+    pub fn discovery(&self) -> watch::Receiver<crate::unnumbered::Discovery> {
+        self.discovery.subscribe()
+    }
+
+    /// Edits the discovery state; watchers wake when `f` returns true.
+    pub fn update_discovery(&self, f: impl FnOnce(&mut crate::unnumbered::Discovery) -> bool) {
+        self.discovery.send_if_modified(f);
+    }
+
+    /// Each unnumbered peer's link-local address and interface, for the
+    /// device of a link-local next hop pushed to `nos-ribd` (#1742).
+    pub async fn link_local_interfaces(&self) -> HashMap<IpAddr, String> {
+        self.peers
+            .read()
+            .await
+            .values()
+            .filter_map(|s| Some((s.peer.remote_address, s.peer.interface.clone()?)))
+            .collect()
     }
 
     pub fn bfd_targets(&self) -> watch::Receiver<crate::bfd_client::Target> {
@@ -1086,9 +1111,19 @@ impl SessionManager {
     pub async fn peer_summaries(&self) -> Vec<PeerSummary> {
         let peers = self.peers.read().await;
         let rib = self.bgp_rib.lock().await;
+        let discovery = self.discovery.borrow().clone();
+        let now = Instant::now();
         peers
             .values()
-            .map(|slot| to_peer_summary(slot, &rib, self.bfd_state(slot.peer.remote_address)))
+            .map(|slot| {
+                let mut s = to_peer_summary(slot, &rib, self.bfd_state(slot.peer.remote_address));
+                s.ra_age_secs = slot
+                    .peer
+                    .interface
+                    .as_deref()
+                    .and_then(|i| discovery.ra_age(i, now));
+                s
+            })
             .collect()
     }
 
@@ -1451,7 +1486,7 @@ impl SessionManager {
             match listener.accept().await {
                 Ok((stream, addr)) => {
                     failing = None;
-                    self.handle_inbound(stream, addr.ip()).await;
+                    self.handle_inbound(stream, addr).await;
                 }
                 Err(e) => {
                     if failing.is_none() {
@@ -1466,7 +1501,8 @@ impl SessionManager {
     }
 
     #[allow(clippy::similar_names)] // is_rr_client (reflector) vs. is_rs_client (server)
-    async fn handle_inbound(self: &Arc<Self>, stream: TcpStream, remote: IpAddr) {
+    async fn handle_inbound(self: &Arc<Self>, stream: TcpStream, from: SocketAddr) {
+        let remote = from.ip();
         let slot = self.peers.read().await.get(&remote).cloned();
         let slot = match slot {
             Some(slot) => Some(slot),
@@ -1475,6 +1511,13 @@ impl SessionManager {
         let Some(slot) = slot else {
             return;
         };
+        if !scope_matches(&slot.peer, from) {
+            debug!(
+                instance = %self.instance, peer = %from,
+                "rejecting inbound tcp connection: link-local peer on another interface"
+            );
+            return;
+        }
         if slot.peer.shutdown.is_some() {
             debug!(
                 instance = %self.instance, peer = %remote,
@@ -2090,6 +2133,25 @@ async fn cease_established(slot: &PeerSlot, subcode: CeaseSubcode, data: Bytes) 
     }
 }
 
+/// Where to dial `peer`: a link-local address carries its interface as the
+/// scope id (#1742).
+fn peer_socket_addr(peer: &ResolvedPeer, port: u16) -> SocketAddr {
+    match (peer.remote_address, peer.scope_id) {
+        (IpAddr::V6(a), Some(scope)) => {
+            SocketAddr::V6(std::net::SocketAddrV6::new(a, port, 0, scope))
+        }
+        (a, _) => SocketAddr::new(a, port),
+    }
+}
+
+/// An inbound connection from a link-local peer must arrive on its interface.
+fn scope_matches(peer: &ResolvedPeer, from: SocketAddr) -> bool {
+    match (peer.scope_id, from) {
+        (Some(scope), SocketAddr::V6(v6)) => v6.scope_id() == scope,
+        _ => true,
+    }
+}
+
 /// Which of a `Listeners`' two raw fds matches `addr`'s IP version —
 /// `TCP_MD5SIG`/TCP-AO keys are scoped to one socket family, so a peer's key
 /// only ever goes on the listener actually reachable by its address.
@@ -2359,7 +2421,7 @@ async fn active_connect_loop(
                 // change) and check again, rather than actually connecting.
                 // Held down by its maximum-prefix limit: not until released.
             } else if slot.begin(Role::Active).await {
-                let remote = SocketAddr::new(slot.peer.remote_address, peer_port);
+                let remote = peer_socket_addr(&slot.peer, peer_port);
                 // RFC 4271 §8.2.2: ConnectRetryTimer expiring in Connect drops
                 // the attempt — an unanswered SYN would otherwise hold the
                 // Active role for the kernel's whole SYN-retry budget (~2min).
@@ -2813,6 +2875,21 @@ mod tests {
 
     /// RFC 5065 §4: the OPEN carries the confederation identifier only to a
     /// peer outside the confederation.
+    #[test]
+    fn a_link_local_peer_is_dialed_and_matched_on_its_interface() {
+        let mut p = peer("fe80::2");
+        assert_eq!(peer_socket_addr(&p, 179).to_string(), "[fe80::2]:179");
+        p.scope_id = Some(7);
+        let addr = peer_socket_addr(&p, 179);
+        assert_eq!(addr.to_string(), "[fe80::2%7]:179");
+        assert!(scope_matches(&p, addr));
+        assert!(!scope_matches(&p, "[fe80::2%8]:179".parse().unwrap()));
+        assert!(scope_matches(
+            &peer("10.0.0.1"),
+            "10.0.0.1:179".parse().unwrap()
+        ));
+    }
+
     #[test]
     fn listen_range_picks_the_most_specific_range_per_family() {
         let range = |p: &str, group: &str| ResolvedPeer {

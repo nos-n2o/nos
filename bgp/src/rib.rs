@@ -2050,16 +2050,14 @@ impl BgpRib {
     /// own (a locally-redistributed route), if no IGP table has been fetched
     /// yet (startup), or if some route in that table covers its next hop —
     /// which includes `nos-ribd`'s `Connected` routes, so a directly
-    /// connected next hop resolves. No link-local exception is needed:
-    /// `RibRoute.next_hop` can never be a link-local address, because
-    /// `message::decode_mp_reach` keeps only the global half of an RFC 2545
-    /// next-hop field (see `message.rs`'s
-    /// `mp_reach_accepts_global_plus_link_local_next_hop` test) and the
-    /// legacy `NEXT_HOP` attribute is IPv4 — revisit this if that parsing
-    /// ever changes.
+    /// connected next hop resolves. A link-local next hop (from an
+    /// unnumbered peer, #1742: a 16-byte fe80 or a 32-byte field with an
+    /// unspecified global) is on-link, so always feasible.
     fn next_hop_feasible(&self, next_hop: Option<IpAddr>) -> bool {
         match next_hop {
             None => true,
+            // A link-local next hop (an unnumbered peer, #1742) is on-link.
+            Some(IpAddr::V6(a)) if a.is_unicast_link_local() => true,
             Some(addr) => !self.igp_ready || igp_lookup(&self.igp, addr).is_some(),
         }
     }

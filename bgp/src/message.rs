@@ -2181,10 +2181,15 @@ fn decode_mp_reach(
         }
         4 => Ipv4Addr::new(data[4], data[5], data[6], data[7]).into(),
         // RFC 2545 §3: 32 = global address followed by link-local.
-        // ponytail: the link-local is dropped, `next_hop` is a single address.
+        // ponytail: `next_hop` is one address: the global, or the link-local
+        // when the global is unspecified (an unnumbered peer with no global
+        // address, #1742). Keeping both needs `MpReachNlri.link_local`.
         16 | 32 => {
             let mut octets = [0u8; 16];
             octets.copy_from_slice(&data[4..20]);
+            if nh_len == 32 && Ipv6Addr::from(octets).is_unspecified() {
+                octets.copy_from_slice(&data[20..36]);
+            }
             let a = Ipv6Addr::from(octets);
             // RFC 4798 mapped hop: unmapped here; `adj_in` rejects it on an
             // IPv6 session (no way to know the transport in the codec).
@@ -4054,6 +4059,10 @@ mod tests {
         let mp = decode_mp_reach(&v, &HashSet::new()).unwrap();
         assert_eq!(mp.next_hop, "2001:db8::1".parse::<IpAddr>().unwrap());
         assert_eq!(mp.nlri, vec!["2001:db8:1::/48".parse().unwrap()]);
+        // An unnumbered peer with no global address (#1742): the link-local.
+        v[4..20].fill(0);
+        let mp = decode_mp_reach(&v, &HashSet::new()).unwrap();
+        assert_eq!(mp.next_hop, "fe80::1".parse::<IpAddr>().unwrap());
     }
 
     #[test]

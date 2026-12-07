@@ -905,7 +905,17 @@ fn bgp_entry(r: BgpRoute) -> RibEntry {
         next_hops: if r.discard {
             Vec::new()
         } else {
-            r.next_hops.into_iter().map(|h| (h, None).into()).collect()
+            // RFC 8277 (#1819): the label stack to push toward each hop.
+            let labels = r.next_hop_labels;
+            r.next_hops
+                .into_iter()
+                .enumerate()
+                .map(|(i, h)| {
+                    let mut hop: nos_proto::NextHop = (h, None).into();
+                    hop.labels = labels.get(i).cloned().unwrap_or_default();
+                    hop
+                })
+                .collect()
         },
         source: RouteSource::Bgp,
         backup: r.backup_next_hop.filter(|_| !r.discard),
@@ -913,7 +923,8 @@ fn bgp_entry(r: BgpRoute) -> RibEntry {
         backup_tunnel: false,
         distance: None,
         tag: r.tag,
-        interfaces: std::collections::BTreeMap::new(),
+        // #1742: the device of each link-local gateway (unnumbered peers).
+        interfaces: r.interfaces,
         class: Some(if r.ibgp {
             RouteClass::Ibgp
         } else {
@@ -1242,6 +1253,27 @@ mod authz_tests {
         assert!(!ospf_entry(route(Some(ip), None, false)).backup_tunnel);
         assert!(!ospf_entry(route(Some(ip), Some(ip), false)).backup_tunnel);
         assert!(!ospf_entry(route(None, Some(ip), true)).backup_tunnel);
+    }
+
+    /// #1742/#1819: a pushed BGP route keeps the device of its link-local
+    /// gateway and the label stack of each hop.
+    #[test]
+    fn a_bgp_route_keeps_its_interfaces_and_labels() {
+        let ll: std::net::IpAddr = "fe80::2".parse().unwrap();
+        let e = bgp_entry(BgpRoute {
+            interfaces: [(ll, "eth1".to_string())].into(),
+            next_hop_labels: vec![vec![3001]],
+            tag: None,
+            ibgp: false,
+            prefix: "198.51.100.0/24".parse().unwrap(),
+            next_hops: vec![ll, "10.0.0.2".parse().unwrap()],
+            backup_next_hop: None,
+            discard: false,
+            metric: None,
+        });
+        assert_eq!(e.interfaces[&ll], "eth1");
+        assert_eq!(e.next_hops[0].labels, vec![3001]);
+        assert_eq!(e.next_hops[1].labels, [] as [u32; 0]);
     }
 
     /// RFC 7999: a BGP discard has no hop or backup and is reported as a

@@ -51,6 +51,8 @@ pub fn spawn(
 }
 
 type Routes = HashMap<IpNet, crate::rib::Hops>;
+/// Link-local next hop to kernel device (`SessionManager::link_local_interfaces`).
+type Ifaces = HashMap<std::net::IpAddr, String>;
 type Writer = FramedWrite<tokio::io::WriteHalf<nos_pki::Stream>, IpcCodec<RibRequest>>;
 
 /// The live connection: its table, writer and EOF watch.
@@ -73,6 +75,7 @@ async fn run(
     let mut changed = sessions.push_changed();
     while !*shutdown.borrow() {
         let mut retry = false;
+        let ifaces = sessions.link_local_interfaces().await;
         match sessions.bgp_push_drain().await {
             Err(table) => {
                 mirror.clear();
@@ -86,7 +89,7 @@ async fn run(
                 }
             }
             Ok((table, drained)) => {
-                let updates = apply(&mut mirror, drained);
+                let updates = apply(&mut mirror, drained, &ifaces);
                 if let Some(mut c) = conn.take_if(|c| c.table != table) {
                     let _ = send(&mut c.writer, vec![BgpRouteUpdate::Full(Vec::new())]).await;
                 }
@@ -101,7 +104,7 @@ async fn run(
                         retry = true;
                     }
                 } else {
-                    conn = connect(&watchdog_socket, &table, &mirror).await;
+                    conn = connect(&watchdog_socket, &table, &mirror, &ifaces).await;
                     retry = conn.is_none();
                 }
             }
@@ -126,7 +129,12 @@ async fn run(
 }
 
 /// Connects to `table`'s `nos-ribd` and sends it a `Full` of `mirror`.
-async fn connect(watchdog_socket: &Path, table: &str, mirror: &Routes) -> Option<Conn> {
+async fn connect(
+    watchdog_socket: &Path,
+    table: &str,
+    mirror: &Routes,
+    ifaces: &Ifaces,
+) -> Option<Conn> {
     let Some(rib_socket) =
         resolve_once(watchdog_socket, &ServiceRef::RibTable(table.to_string())).await
     else {
@@ -147,9 +155,12 @@ async fn connect(watchdog_socket: &Path, table: &str, mirror: &Routes) -> Option
     };
     let (write_half, reader) = split(stream);
     let mut writer = FramedWrite::new(write_half, IpcCodec::<RibRequest>::default());
-    if send(&mut writer, vec![BgpRouteUpdate::Full(to_routes(mirror))])
-        .await
-        .is_err()
+    if send(
+        &mut writer,
+        vec![BgpRouteUpdate::Full(to_routes(mirror, ifaces))],
+    )
+    .await
+    .is_err()
     {
         warn!(table = %table, "failed to send initial bgp route snapshot to nos-ribd, retrying");
         return None;
@@ -167,6 +178,7 @@ async fn connect(watchdog_socket: &Path, table: &str, mirror: &Routes) -> Option
 fn apply(
     mirror: &mut Routes,
     drained: Drained<IpNet, Option<crate::rib::Hops>>,
+    ifaces: &Ifaces,
 ) -> Vec<BgpRouteUpdate> {
     let mut gone = if drained.all {
         std::mem::take(mirror)
@@ -179,7 +191,7 @@ fn apply(
         match hops {
             Some(h) => {
                 if old.as_ref() != Some(&h) {
-                    updates.push(BgpRouteUpdate::Add(to_route(prefix, &h)));
+                    updates.push(BgpRouteUpdate::Add(to_route(prefix, &h, ifaces)));
                 }
                 mirror.insert(prefix, h);
             }
@@ -258,6 +270,7 @@ async fn wait_or_shutdown(delay: Duration, shutdown: &mut watch::Receiver<bool>)
 fn to_route(
     prefix: IpNet,
     (next_hops, backup_next_hop, discard, metric, ibgp, tag): &crate::rib::Hops,
+    ifaces: &Ifaces,
 ) -> BgpRoute {
     BgpRoute {
         tag: *tag,
@@ -267,15 +280,21 @@ fn to_route(
         backup_next_hop: *backup_next_hop,
         discard: *discard,
         metric: *metric,
-        interfaces: std::collections::BTreeMap::new(),
+        // ponytail: a link-local next hop that is not an unnumbered peer's
+        // own address (a third-party next hop) has no device here.
+        interfaces: next_hops
+            .iter()
+            .chain(backup_next_hop)
+            .filter_map(|h| Some((*h, ifaces.get(h)?.clone())))
+            .collect(),
         next_hop_labels: Vec::new(),
     }
 }
 
-fn to_routes(routes: &HashMap<IpNet, crate::rib::Hops>) -> Vec<BgpRoute> {
+fn to_routes(routes: &HashMap<IpNet, crate::rib::Hops>, ifaces: &Ifaces) -> Vec<BgpRoute> {
     routes
         .iter()
-        .map(|(&prefix, hops)| to_route(prefix, hops))
+        .map(|(&prefix, hops)| to_route(prefix, hops, ifaces))
         .collect()
 }
 
@@ -292,9 +311,26 @@ mod tests {
             .iter()
             .map(|(p, h)| (*p, Some(h.clone())))
             .collect();
-        let updates = apply(&mut mirror, Drained { all: true, entries });
+        let updates = apply(&mut mirror, Drained { all: true, entries }, &Ifaces::new());
         assert_eq!(&mirror, new_routes);
         updates
+    }
+
+    #[test]
+    fn a_link_local_next_hop_carries_its_peers_interface() {
+        let ll: IpAddr = "fe80::2".parse().unwrap();
+        let hops = (
+            vec![ll, "10.0.0.1".parse().unwrap()],
+            None,
+            false,
+            None,
+            false,
+            None,
+        );
+        let ifaces = Ifaces::from([(ll, "eth1".to_string())]);
+        let r = to_route("198.51.100.0/24".parse().unwrap(), &hops, &ifaces);
+        assert_eq!(r.interfaces.len(), 1);
+        assert_eq!(r.interfaces[&ll], "eth1");
     }
 
     #[test]
@@ -307,6 +343,7 @@ mod tests {
                 all: false,
                 entries: vec![(p, None), ("10.9.0.0/24".parse().unwrap(), None)],
             },
+            &Ifaces::new(),
         );
         assert_eq!(none, vec![BgpRouteUpdate::Remove(p)]);
         assert_eq!(mirror.len(), 1);

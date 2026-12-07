@@ -1042,3 +1042,44 @@ fn listen_ranges_resolve_their_group_and_defaults() {
     );
     assert_eq!((listen.limit, listen.idle), (2, Duration::from_secs(5)));
 }
+
+#[test]
+fn interface_peers_appear_once_their_neighbour_is_known() {
+    let cfg = config(instance(json!({
+        "peer_groups": [group("g", json!({"remote_as": 0, "remote_as_kind": "External"}))],
+        "interface_peers": [
+            {"interface": "eth1", "peer_group": "g"},
+            {"interface": "eth2", "peer_group": "g"},
+            {"interface": "eth3", "peer_group": "g"},
+            {"interface": "eth4", "peer_group": "missing"},
+        ],
+    })));
+    let n = |i: &str, s: &str| nos_proto::RadvNeighbour {
+        interface: i.into(),
+        ifindex: 7,
+        source: s.parse().unwrap(),
+        age_secs: 1,
+    };
+    let discovery = crate::unnumbered::Discovery {
+        // eth3 reuses eth1's link-local: refused (peers are keyed by address).
+        neighbours: vec![
+            n("eth1", "fe80::1"),
+            n("eth3", "fe80::1"),
+            n("eth4", "fe80::4"),
+        ],
+        received: None,
+        links: None,
+    };
+    let mut cache = PolicyCache::default();
+    let peers =
+        crate::reconcile::resolve_interface_peers(own(&cfg), &discovery, &[], &mut cache, &cfg);
+    assert_eq!(peers.len(), 1, "eth2 waits for an RA, eth3 is a duplicate");
+    let p = &peers[0];
+    assert_eq!(p.remote_address, ip("fe80::1"));
+    assert_eq!(
+        (p.interface.as_deref(), p.scope_id),
+        (Some("eth1"), Some(7))
+    );
+    assert_eq!(p.source_address, None);
+    assert_eq!(p.remote_as_kind, Some(nos_proto::RemoteAsKind::External));
+}

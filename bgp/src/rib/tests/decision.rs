@@ -544,6 +544,16 @@ fn unresolved_next_hop_not_excluded_before_first_igp_poll() {
     assert!(rib.loc_rib.is_empty());
 }
 
+/// #1742: an unnumbered peer's link-local next hop is on-link, so it is
+/// feasible even when no IGP route covers it.
+#[test]
+fn a_link_local_next_hop_is_always_feasible() {
+    let mut rib = new_rib(65000);
+    rib.set_igp(HashMap::new());
+    assert!(rib.next_hop_feasible(Some(addr("fe80::1"))));
+    assert!(!rib.next_hop_feasible(Some(addr("2001:db8::1"))));
+}
+
 #[test]
 fn local_redistributed_route_never_filtered() {
     let mut rib = new_rib(65000);

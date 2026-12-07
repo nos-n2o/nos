@@ -71,6 +71,7 @@ pub async fn run(
         {
             Ok(mut reader) => {
                 info!(instance = %instance, "connected to nos-configd diff stream");
+                let mut discovery = sessions.discovery();
                 let mut reapply = tokio::time::interval(REAPPLY_INTERVAL);
                 reapply.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 // The diff stream's own synthesized first event already
@@ -95,6 +96,12 @@ pub async fn run(
                                 break;
                             }
                         },
+                        // An unnumbered peer's neighbour or link changed (#1742).
+                        Ok(()) = discovery.changed() => {
+                            if resync(&config_socket, &watchdog_socket, &instance, &sessions, &mut policy_cache, &mut restart_decided).await {
+                                reapply.reset_after(VRF_RETRY);
+                            }
+                        }
                         _ = reapply.tick() => {
                             if resync(&config_socket, &watchdog_socket, &instance, &sessions, &mut policy_cache, &mut restart_decided).await {
                                 reapply.reset_after(VRF_RETRY);
@@ -145,6 +152,46 @@ fn resolve_peers(
             policy_cache,
             cfg,
         ));
+    }
+    peers
+}
+
+/// Each `interface-peer` whose neighbour is known (#1742), as a peer at its
+/// link-local address scoped to the interface; one still waiting for a
+/// Router Advertisement (or on a down link) has no slot at all.
+fn resolve_interface_peers(
+    own: &nos_proto::BgpInstance,
+    discovery: &crate::unnumbered::Discovery,
+    configured: &[ResolvedPeer],
+    policy_cache: &mut PolicyCache,
+    cfg: &nos_proto::Config,
+) -> Vec<ResolvedPeer> {
+    let mut peers: Vec<ResolvedPeer> = Vec::new();
+    for p in &own.interface_peers {
+        let Some(group) = own.peer_groups.iter().find(|g| g.name == p.peer_group) else {
+            continue;
+        };
+        let Some(n) = discovery.neighbour(&p.interface) else {
+            debug!(interface = %p.interface, "bgp unnumbered: waiting for router advertisement");
+            continue;
+        };
+        let addr = IpAddr::V6(n.source);
+        // ponytail: peers are keyed by address alone, so the same link-local
+        // on two interfaces of one instance is refused; an (address, scope)
+        // key is the upgrade (about 160 sites).
+        if configured
+            .iter()
+            .chain(&peers)
+            .any(|q| q.remote_address == addr)
+        {
+            warn!(interface = %p.interface, neighbour = %addr, "bgp unnumbered: link-local address already used by another peer, ignoring");
+            continue;
+        }
+        // No source address: the kernel picks the interface's link-local.
+        let mut peer = resolve_one(own, group, addr, None, &HashMap::new(), policy_cache, cfg);
+        peer.interface = Some(p.interface.clone());
+        peer.scope_id = Some(n.ifindex);
+        peers.push(peer);
     }
     peers
 }
@@ -381,7 +428,10 @@ async fn resync(
         }
     }
 
-    let peers = resolve_peers(own, &source_addrs, policy_cache, &cfg);
+    let mut peers = resolve_peers(own, &source_addrs, policy_cache, &cfg);
+    let discovery = sessions.discovery().borrow().clone();
+    let unnumbered = resolve_interface_peers(own, &discovery, &peers, policy_cache, &cfg);
+    peers.extend(unnumbered);
     let listen = resolve_listen(own, &source_addrs, policy_cache, &cfg);
 
     let local = LocalIdentity {
