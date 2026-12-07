@@ -16,6 +16,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
+use crate::auth::KeySet;
 use crate::circuit::{self, CircuitSpec};
 use crate::engine::InstanceCfg;
 use crate::instance::Instance;
@@ -52,6 +53,12 @@ pub fn desired_instance(cfg: &Config, instance: &str) -> Option<InstanceCfg> {
         overload: inst.overload,
         leak_l2_into_l1: inst.leak_level_2_into_level_1,
         redistribute_metric: inst.redistribute_metric.unwrap_or(0),
+        auth: [
+            KeySet::from_config(&inst.area_authentication, cfg),
+            KeySet::from_config(&inst.domain_authentication, cfg),
+        ],
+        restart_mode: inst.graceful_restart.mode,
+        mt_ipv6: inst.multi_topology_ipv6,
     })
 }
 
@@ -124,6 +131,7 @@ pub fn desired_circuits(cfg: &Config, instance: &str) -> Vec<CircuitSpec> {
                 metric: [p.metric_level_1, p.metric_level_2],
                 passive: p.passive,
                 padding: p.padding == nos_proto::schema::IsisPadding::Enabled,
+                hello_auth: KeySet::from_config(&p.hello_authentication, cfg),
             });
         }
     }
@@ -159,6 +167,7 @@ pub fn desired_circuits(cfg: &Config, instance: &str) -> Vec<CircuitSpec> {
             metric: [p.metric_level_1, p.metric_level_2],
             passive: true,
             padding: false,
+            hello_auth: None,
         });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -395,6 +404,36 @@ mod tests {
             },
         ];
         cfg
+    }
+
+    #[test]
+    fn authentication_keys_resolve_per_scope() {
+        use nos_proto::schema::{AdminKey, IsisAuth, IsisAuthAlgorithm, IsisAuthKey};
+        let mut cfg = base();
+        cfg.admin.keys.push(AdminKey {
+            label: "k".into(),
+            secret: "s".into(),
+        });
+        let auth = |id| IsisAuth {
+            keys: vec![IsisAuthKey {
+                key_id: id,
+                algorithm: IsisAuthAlgorithm::HmacMd5,
+                key: "k".into(),
+                is_current: true,
+            }],
+            send_only: false,
+        };
+        assert_eq!(desired_instance(&cfg, "i").unwrap().auth, [None, None]);
+        cfg.isis_instances[0].area_authentication = auth(1);
+        cfg.isis_instances[0].domain_authentication = auth(2);
+        cfg.isis_profiles[0].hello_authentication = auth(3);
+        let i = desired_instance(&cfg, "i").unwrap();
+        let ids = i.auth.map(|k| k.map(|k| k.current().id));
+        assert_eq!(ids, [Some(1), Some(2)]);
+        let c = desired_circuits(&cfg, "i");
+        assert_eq!(c[0].hello_auth.as_ref().map(|k| k.current().id), Some(3));
+        // The loopback is passive: it sends no hello.
+        assert!(c[2].passive && c[2].hello_auth.is_none());
     }
 
     #[test]

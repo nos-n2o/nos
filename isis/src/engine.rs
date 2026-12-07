@@ -12,10 +12,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Instant;
 
 use nos_l2_socket::{ISIS_ALL_ISS, ISIS_ALL_L1, ISIS_ALL_L2};
-use nos_proto::schema::{IsisNetworkType, IsisType};
+use nos_proto::schema::{IsisNetworkType, IsisRestartMode, IsisType};
 use nos_proto::{IsisLevel, IsisLspSummary, IsisRoute, IsisRouteSummary, RedistributedRoute};
 use tracing::{debug, info, warn};
 
+use crate::auth::{AuthError, KeySet, LogLimit};
 use crate::lsdb::{build_purge, compare, purge_acceptable, seal, Cmp, Lsdb, Timers};
 use crate::originate::{self, idx, Leaked, OwnInfo, Redist};
 use crate::packet::{Csnp, LanId, Lsp, LspEntry, LspId, Pdu, Psnp, SystemId, Tlv};
@@ -43,6 +44,13 @@ pub struct InstanceCfg {
     pub leak_l2_into_l1: bool,
     /// The metric of redistributed prefixes.
     pub redistribute_metric: u32,
+    /// The keys of level 1 (`area-authentication`) and level 2
+    /// (`domain-authentication`), for LSPs and SNPs (RFC 5304 section 2).
+    pub auth: [Option<KeySet>; 2],
+    /// The configured graceful-restart mode (`GetStatus`).
+    pub restart_mode: IsisRestartMode,
+    /// Multi-topology IPv6 (MT 2) is configured (`GetStatus`).
+    pub mt_ipv6: bool,
 }
 
 /// What a circuit tells the engine about itself.
@@ -89,6 +97,11 @@ pub struct EngineStats {
     pub over_cap: u64,
     /// SPF runs.
     pub spf_runs: u64,
+    /// LSPs and SNPs dropped by authentication, per level.
+    pub auth_failures: [u64; 2],
+    /// RFC 5304 section 2.1 sequence raises: an own LSP that failed
+    /// authentication carried a higher sequence number than ours.
+    pub auth_seq_raises: u64,
 }
 
 /// The link-state engine.
@@ -98,8 +111,10 @@ pub struct Engine {
     pub cfg: Option<InstanceCfg>,
     /// The timers.
     pub timers: Timers,
-    /// Authentication is configured (#1967): purges are checked harder.
-    pub auth_on: bool,
+    /// Rate limit of the authentication failure log lines.
+    auth_log: LogLimit,
+    /// The keys changed: our LSPs are re-originated and so re-signed.
+    resign: bool,
     /// The databases, level 1 then level 2.
     pub db: [Lsdb; 2],
     circuits: BTreeMap<String, CircuitState>,
@@ -183,7 +198,8 @@ impl Engine {
         Self {
             cfg: None,
             timers,
-            auth_on: false,
+            auth_log: LogLimit::default(),
+            resign: false,
             db: [Lsdb::new(IsisLevel::L1), Lsdb::new(IsisLevel::L2)],
             circuits: BTreeMap::new(),
             floor: HashMap::new(),
@@ -210,10 +226,41 @@ impl Engine {
         self.cfg.as_ref().and_then(|c| c.hostname.clone())
     }
 
+    /// The keys of level index `l`.
+    fn keys(&self, l: usize) -> Option<KeySet> {
+        self.cfg.as_ref().and_then(|c| c.auth[l].clone())
+    }
+
+    /// Authentication is enforced at level index `l` (on, not send-only).
+    fn auth_on(&self, l: usize) -> bool {
+        self.cfg
+            .as_ref()
+            .and_then(|c| c.auth[l].as_ref())
+            .is_some_and(|k| !k.send_only)
+    }
+
+    /// Bytes the authentication TLV takes in an LSP or SNP of either level,
+    /// so the packing leaves room for it.
+    #[must_use]
+    pub fn auth_overhead(&self) -> usize {
+        self.cfg.as_ref().map_or(0, |c| {
+            c.auth
+                .iter()
+                .flatten()
+                .map(KeySet::tlv_len)
+                .max()
+                .unwrap_or(0)
+        })
+    }
+
     /// Applies the instance configuration; a new system ID drops everything.
     pub fn set_config(&mut self, cfg: Option<InstanceCfg>, now: Instant) {
         if self.cfg == cfg {
             return;
+        }
+        if self.cfg.as_ref().map(|c| &c.auth) != cfg.as_ref().map(|c| &c.auth) {
+            self.resign = true;
+            self.force_regen = true;
         }
         if self.cfg.as_ref().map(|c| c.system_id) != cfg.as_ref().map(|c| c.system_id) {
             for db in &mut self.db {
@@ -303,11 +350,60 @@ impl Engine {
     /// Handles a PDU received on `circuit`. `raw` is the LSP as received
     /// (empty for an SNP).
     pub fn on_pdu(&mut self, circuit: &str, pdu: Pdu, raw: &[u8], now: Instant) {
+        // Authentication first (RFC 5304 section 2, RFC 5310 section 3.5).
+        let level = match &pdu {
+            Pdu::Lsp(x) => Some(x.level),
+            Pdu::Csnp(x) => Some(x.level),
+            Pdu::Psnp(x) => Some(x.level),
+            Pdu::IihLan(_) | Pdu::IihP2p(_) => None,
+        };
+        if let Some(level) = level {
+            let l = idx(level);
+            if let Some(Err(e)) = self.keys(l).map(|k| k.verify(raw)) {
+                self.auth_failed(circuit, &pdu, l, e, now);
+                return;
+            }
+        }
         match pdu {
             Pdu::Lsp(l) => self.on_lsp(circuit, l, raw, now),
             Pdu::Csnp(c) => self.on_csnp(circuit, &c, now),
             Pdu::Psnp(p) => self.on_psnp(circuit, &p, now),
             Pdu::IihLan(_) | Pdu::IihP2p(_) => {}
+        }
+    }
+
+    /// Counts and logs (rate-limited) a PDU that failed authentication;
+    /// RFC 5304 section 2.1: an own LSP with a higher sequence number
+    /// raises ours.
+    fn auth_failed(&mut self, circuit: &str, pdu: &Pdu, l: usize, e: AuthError, now: Instant) {
+        self.stats.auth_failures[l] += 1;
+        let kind = match pdu {
+            Pdu::Lsp(_) => "lsp",
+            Pdu::Csnp(_) => "csnp",
+            Pdu::Psnp(_) => "psnp",
+            Pdu::IihLan(_) | Pdu::IihP2p(_) => "iih",
+        };
+        let level = level_of_idx(l);
+        if self.auth_log.allow(l, e, now) {
+            warn!(pdu = kind, level = %level, interface = circuit, reason = %e, "isis authentication failed");
+        }
+        let Pdu::Lsp(lsp) = pdu else { return };
+        let id = lsp.lsp_id;
+        let ours = self.db[l].map.get(&id).map_or(0, |e| e.lsp.sequence);
+        if self.cfg.is_some()
+            && id.system_id == self.sid()
+            && self.own[l].contains(&id)
+            && lsp.sequence > ours
+        {
+            // ponytail: no cap; an attacker that replays our LSP ID with a
+            // high sequence number pushes ours up. `auth_seq_raises` and
+            // the log show it; rate-limit the raise if that is ever abused.
+            let f = self.floor.entry((level, id)).or_insert(0);
+            *f = (*f).max(lsp.sequence);
+            self.force_regen = true;
+            self.stats.auth_seq_raises += 1;
+            warn!(lsp = %id, seq = lsp.sequence, raises = self.stats.auth_seq_raises,
+                "isis own lsp failed authentication with a higher sequence, raising ours");
         }
     }
 
@@ -347,7 +443,8 @@ impl Engine {
             debug!(circuit, lsp = %lsp.lsp_id, "isis lsp dropped: bad checksum");
             return;
         }
-        if !purge_acceptable(&lsp, self.auth_on) {
+        if !purge_acceptable(&lsp, self.auth_on(l)) {
+            debug!(circuit, lsp = %lsp.lsp_id, "isis purge dropped: not authenticated or carries other TLVs");
             return;
         }
         lsp.remaining_lifetime = lsp.remaining_lifetime.min(crate::lsdb::MAX_AGE_WIRE);
@@ -438,8 +535,7 @@ impl Engine {
             }
             let sid = self.sid();
             let host = self.hostname();
-            let purge = build_purge(lsp, sid, host.as_deref(), None);
-            let raw = purge.encode();
+            let (purge, raw) = build_purge(lsp, sid, host.as_deref(), self.keys(l).as_ref());
             let to = self.all_circuits(l);
             info!(lsp = %id, seq = lsp.sequence, "isis purging an lsp of ours that we do not originate");
             self.db[l].install(purge, Some(raw), now, true, &to);
@@ -576,6 +672,8 @@ impl Engine {
             if !view.levels[l] || !view.up[l] {
                 continue;
             }
+            let keys = self.keys(l);
+            let room = mtu_pdu.saturating_sub(keys.as_ref().map_or(0, KeySet::tlv_len));
             let level = level_of_idx(l);
             let dst = dst_for(view.network, level);
             // LSPs.
@@ -622,16 +720,19 @@ impl Engine {
             let psnp_due = st.ssn_since[l]
                 .is_some_and(|t| p2p || now.saturating_duration_since(t) >= self.timers.psnp);
             if psnp_due && !st.ssn[l].is_empty() {
-                let per_pdu = ((mtu_pdu.saturating_sub(17)) / 242).max(1) * ENTRIES_PER_TLV;
+                let per_pdu = ((room.saturating_sub(17)) / 242).max(1) * ENTRIES_PER_TLV;
                 let all: Vec<LspEntry> = std::mem::take(&mut st.ssn[l]).into_values().collect();
                 for chunk in all.chunks(per_pdu) {
+                    let mut tlvs = vec![Tlv::LspEntries(chunk.to_vec())];
                     out.push(Tx {
-                        pdu: Psnp {
-                            level,
-                            source: view.source,
-                            tlvs: vec![Tlv::LspEntries(chunk.to_vec())],
-                        }
-                        .encode(),
+                        pdu: signed(&mut tlvs, keys.as_ref(), |tlvs| {
+                            Psnp {
+                                level,
+                                source: view.source,
+                                tlvs,
+                            }
+                            .encode()
+                        }),
                         dst,
                     });
                 }
@@ -645,7 +746,14 @@ impl Engine {
                     st.next_csnp[l] = Some(now + self.timers.csnp);
                 }
                 let headers = self.db[l].headers(now);
-                out.extend(csnps(level, view.source, &headers, mtu_pdu, dst));
+                out.extend(csnps(
+                    level,
+                    view.source,
+                    &headers,
+                    room,
+                    dst,
+                    keys.as_ref(),
+                ));
             }
         }
         let _ = sid;
@@ -670,8 +778,10 @@ impl Engine {
         let mut any = false;
         let sid = self.sid();
         let host = self.hostname();
+        let resign = std::mem::take(&mut self.resign);
         for l in 0..2 {
             let level = level_of_idx(l);
+            let keys = self.keys(l);
             let desired = originate::build(info, level);
             let to = self.all_circuits(l);
             let refresh = std::time::Duration::from_secs(u64::from(self.timers.refresh));
@@ -681,12 +791,12 @@ impl Engine {
                 let same = cur.is_some_and(|e| {
                     !e.is_purged()
                         && e.lsp.flags == *flags
-                        && e.lsp.tlvs == *tlvs
+                        && unsigned(&e.lsp.tlvs).eq(tlvs.iter())
                         && e.lsp.sequence > floor
                 });
                 let refresh_due =
                     cur.is_some_and(|e| now.saturating_duration_since(e.originated) >= refresh);
-                if same && !refresh_due {
+                if same && !refresh_due && !resign {
                     continue;
                 }
                 let base = cur.map_or(0, |e| e.lsp.sequence).max(floor);
@@ -694,15 +804,18 @@ impl Engine {
                     warn!(lsp = %id, "isis lsp sequence number exhausted");
                     continue;
                 }
-                let (lsp, raw) = seal(Lsp {
-                    level,
-                    remaining_lifetime: self.timers.max_age,
-                    lsp_id: *id,
-                    sequence: base + 1,
-                    checksum: 0,
-                    flags: *flags,
-                    tlvs: tlvs.clone(),
-                });
+                let (lsp, raw) = seal(
+                    Lsp {
+                        level,
+                        remaining_lifetime: self.timers.max_age,
+                        lsp_id: *id,
+                        sequence: base + 1,
+                        checksum: 0,
+                        flags: *flags,
+                        tlvs: tlvs.clone(),
+                    },
+                    keys.as_ref(),
+                );
                 debug!(lsp = %id, seq = lsp.sequence, "isis lsp originated");
                 self.db[l].install(lsp, Some(raw), now, true, &to);
                 any = true;
@@ -722,9 +835,11 @@ impl Engine {
                 let Some(e) = self.db[l].map.get(&id) else {
                     continue;
                 };
-                let mut p = build_purge(&e.lsp, sid, host.as_deref(), None);
-                p.sequence = e.lsp.sequence.saturating_add(1);
-                let (p, raw) = seal(p);
+                let next = Lsp {
+                    sequence: e.lsp.sequence.saturating_add(1),
+                    ..e.lsp.clone()
+                };
+                let (p, raw) = build_purge(&next, sid, host.as_deref(), keys.as_ref());
                 debug!(lsp = %id, seq = p.sequence, "isis lsp purged");
                 self.db[l].install(p, Some(raw), now, true, &to);
                 any = true;
@@ -743,7 +858,8 @@ impl Engine {
         let host = self.hostname();
         for l in 0..2 {
             let all = self.all_circuits(l);
-            if self.db[l].age(now, &self.timers, sid, host.as_deref(), &all) {
+            let keys = self.keys(l);
+            if self.db[l].age(now, &self.timers, sid, host.as_deref(), &all, keys.as_ref()) {
                 self.spf_due.get_or_insert(now);
             }
         }
@@ -892,14 +1008,38 @@ impl Engine {
     }
 }
 
+/// The TLVs of `tlvs` but the authentication TLV.
+fn unsigned(tlvs: &[Tlv]) -> impl Iterator<Item = &Tlv> {
+    tlvs.iter().filter(|t| !matches!(t, Tlv::Authentication(_)))
+}
+
+/// Encodes an SNP whose TLVs are `tlvs` and, with `keys`, adds the
+/// authentication TLV and signs it.
+fn signed(
+    tlvs: &mut Vec<Tlv>,
+    keys: Option<&KeySet>,
+    encode: impl FnOnce(Vec<Tlv>) -> Vec<u8>,
+) -> Vec<u8> {
+    if let Some(k) = keys {
+        k.add_placeholder(tlvs);
+    }
+    let mut pdu = encode(std::mem::take(tlvs));
+    if let Some(k) = keys {
+        k.sign(&mut pdu);
+    }
+    pdu
+}
+
 /// CSNPs covering `headers` (sorted by LSP ID): contiguous ranges from
-/// `00..00` to `ff..ff`, each PDU at most `mtu_pdu` bytes.
+/// `00..00` to `ff..ff`, each PDU at most `mtu_pdu` bytes (the
+/// authentication TLV excluded), signed with `keys`.
 fn csnps(
     level: IsisLevel,
     source: LanId,
     headers: &[LspEntry],
     mtu_pdu: usize,
     dst: [u8; 6],
+    keys: Option<&KeySet>,
 ) -> Vec<Tx> {
     let per_pdu = ((mtu_pdu.saturating_sub(33)) / 242).max(1) * ENTRIES_PER_TLV;
     let chunks: Vec<&[LspEntry]> = if headers.is_empty() {
@@ -916,19 +1056,22 @@ fn csnps(
         } else {
             chunk.last().map_or(ID_MAX, |h| h.lsp_id)
         };
+        let mut tlvs = if chunk.is_empty() {
+            Vec::new()
+        } else {
+            vec![Tlv::LspEntries(chunk.to_vec())]
+        };
         out.push(Tx {
-            pdu: Csnp {
-                level,
-                source,
-                start,
-                end,
-                tlvs: if chunk.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![Tlv::LspEntries(chunk.to_vec())]
-                },
-            }
-            .encode(),
+            pdu: signed(&mut tlvs, keys, |tlvs| {
+                Csnp {
+                    level,
+                    source,
+                    start,
+                    end,
+                    tlvs,
+                }
+                .encode()
+            }),
             dst,
         });
         if let Some(n) = successor(end) {
@@ -959,6 +1102,9 @@ mod tests {
             overload: false,
             leak_l2_into_l1: false,
             redistribute_metric: 0,
+            auth: [None, None],
+            restart_mode: IsisRestartMode::Helper,
+            mt_ipv6: false,
         }
     }
 
@@ -1039,7 +1185,7 @@ mod tests {
         if life == 0 {
             lsp.tlvs.clear();
         }
-        seal(lsp)
+        seal(lsp, None)
     }
 
     fn feed(e: &mut Engine, lsp: &(Lsp, Vec<u8>), now: Instant) {
@@ -1256,7 +1402,7 @@ mod tests {
         };
         let mut theirs = e.db[1].map[&ours].lsp.clone();
         theirs.sequence = 57;
-        let (theirs, raw) = seal(theirs);
+        let (theirs, raw) = seal(theirs, None);
         e.on_pdu("eth1", Pdu::Lsp(theirs), &raw, now);
         assert!(e.force_regen);
         e.regenerate(&info(true), now + Duration::from_secs(1));
@@ -1274,7 +1420,7 @@ mod tests {
         };
         let mut old = e.db[1].map[&ours].lsp.clone();
         old.sequence = 0;
-        let (old, raw) = seal(old);
+        let (old, raw) = seal(old, None);
         e.on_pdu("eth1", Pdu::Lsp(old), &raw, now);
         assert!(e.db[1].map[&ours].srm.contains_key("eth1"));
         // A fragment we do not originate.
@@ -1285,7 +1431,7 @@ mod tests {
         let mut s = e.db[1].map[&ours].lsp.clone();
         s.lsp_id = stray;
         s.sequence = 4;
-        let (s, raw) = seal(s);
+        let (s, raw) = seal(s, None);
         e.on_pdu("eth1", Pdu::Lsp(s), &raw, now);
         let purged = &e.db[1].map[&stray];
         assert!(purged.is_purged());
@@ -1341,7 +1487,7 @@ mod tests {
                 checksum: 1,
             })
             .collect();
-        let tx = csnps(IsisLevel::L2, LanId::default(), &headers, 130, [0; 6]);
+        let tx = csnps(IsisLevel::L2, LanId::default(), &headers, 130, [0; 6], None);
         assert!(tx.len() > 1);
         let mut prev_end = None;
         let mut n = 0;
@@ -1394,7 +1540,7 @@ mod tests {
             ],
         };
         far.checksum = 0;
-        let (far, raw) = seal(far);
+        let (far, raw) = seal(far, None);
         e.on_pdu("eth1", Pdu::Lsp(far), &raw, now);
         assert!(e.spf_ready(now + Duration::from_secs(1)));
         i.attached = false;
@@ -1512,7 +1658,7 @@ mod tests {
         ] {
             let mut l = base.clone();
             l.sequence = seq;
-            let (l, raw) = seal(l);
+            let (l, raw) = seal(l, None);
             e.on_pdu("eth1", Pdu::Lsp(l), &raw, now);
             assert_eq!(e.force_regen, force);
         }
@@ -1522,7 +1668,7 @@ mod tests {
         stray.lsp_id.fragment = 7;
         stray.remaining_lifetime = 0;
         stray.tlvs.clear();
-        let (stray, raw) = seal(stray);
+        let (stray, raw) = seal(stray, None);
         let id = stray.lsp_id;
         e.on_pdu("eth1", Pdu::Lsp(stray), &raw, now);
         assert!(!e.db[1].map.contains_key(&id));
@@ -1533,16 +1679,207 @@ mod tests {
             ..ours
         };
         stray.fragment = 7;
-        let (purge, raw) = seal(Lsp {
-            level: IsisLevel::L2,
-            remaining_lifetime: 0,
-            lsp_id: stray,
-            sequence: 3,
-            checksum: 0,
-            flags: 3,
-            tlvs: vec![],
-        });
+        let (purge, raw) = seal(
+            Lsp {
+                level: IsisLevel::L2,
+                remaining_lifetime: 0,
+                lsp_id: stray,
+                sequence: 3,
+                checksum: 0,
+                flags: 3,
+                tlvs: vec![],
+            },
+            None,
+        );
         p.on_pdu("eth1", Pdu::Lsp(purge), &raw, now);
         assert!(sent(&mut p, now).iter().any(|x| matches!(x, Pdu::Psnp(_))));
+    }
+
+    // ---- authentication (#1967) -----------------------------------------
+
+    fn keys(secret: &str) -> KeySet {
+        use nos_proto::schema::IsisAuthAlgorithm;
+        KeySet::new(
+            vec![crate::auth::Key::new(
+                1,
+                IsisAuthAlgorithm::HmacSha256,
+                secret.as_bytes(),
+            )],
+            1,
+            false,
+        )
+        .unwrap()
+    }
+
+    fn auth_engine(k: &KeySet) -> (Engine, Instant) {
+        let (mut e, now) = engine();
+        e.set_config(
+            Some(InstanceCfg {
+                auth: [Some(k.clone()), Some(k.clone())],
+                ..cfg(1)
+            }),
+            now,
+        );
+        (e, now)
+    }
+
+    fn signed_lsp(k: &KeySet, n: u8, seq: u32, life: u16) -> (Lsp, Vec<u8>) {
+        let (l, _) = remote_lsp(IsisLevel::L2, n, seq, life);
+        seal(l, Some(k))
+    }
+
+    #[test]
+    fn with_auth_every_pdu_we_send_is_signed_and_unsigned_ones_are_dropped() {
+        let k = keys("area");
+        let (mut e, now) = auth_engine(&k);
+        assert!(e.regen_due(now));
+        e.regenerate(&info(true), now);
+        // An unsigned LSP is dropped and counted; a signed one is installed.
+        feed(&mut e, &remote_lsp(IsisLevel::L2, 7, 1, 1000), now);
+        assert_eq!(e.stats.auth_failures, [0, 1]);
+        feed(&mut e, &remote_lsp(IsisLevel::L2, 7, 1, 1000), now);
+        assert_eq!(e.stats.auth_failures, [0, 2], "every failure counts");
+        let theirs = signed_lsp(&k, 8, 1, 1000);
+        feed(&mut e, &theirs, now);
+        assert_eq!(e.db[1].map.len(), 2);
+        // Received LSPs are stored and flooded byte for byte.
+        let id = theirs.0.lsp_id;
+        assert_eq!(e.db[1].map[&id].raw, theirs.1);
+        // An SNP without authentication is dropped too.
+        e.on_pdu(
+            "eth1",
+            Pdu::Psnp(Psnp {
+                level: IsisLevel::L1,
+                source: LanId::default(),
+                tlvs: vec![],
+            }),
+            &[],
+            now,
+        );
+        assert_eq!(e.stats.auth_failures, [1, 2]);
+        // Everything we send verifies: our LSPs, CSNPs, PSNPs.
+        let tx = e.poll_tx("eth1", now);
+        assert!(tx.len() >= 4);
+        for t in &tx {
+            assert_eq!(k.verify(&t.pdu), Ok(()), "{:?}", decode(&t.pdu));
+        }
+        let kinds: Vec<_> = tx.iter().map(|t| t.pdu[4]).collect();
+        assert!(kinds.contains(&crate::packet::PDU_L2_CSNP));
+        assert!(kinds.contains(&crate::packet::PDU_L2_PSNP));
+        assert!(kinds.contains(&crate::packet::PDU_L2_LSP));
+        // Room for the TLV 10: 5 + 32 bytes.
+        assert_eq!(e.auth_overhead(), 37);
+    }
+
+    #[test]
+    fn with_auth_purges_carry_the_tlv_and_bad_purges_are_refused() {
+        let k = keys("area");
+        let (mut e, now) = auth_engine(&k);
+        feed(&mut e, &signed_lsp(&k, 7, 1, 1000), now);
+        let id = remote_lsp(IsisLevel::L2, 7, 1, 1000).0.lsp_id;
+        // An unauthenticated purge fails authentication.
+        feed(&mut e, &remote_lsp(IsisLevel::L2, 7, 2, 0), now);
+        assert!(!e.db[1].map[&id].is_purged());
+        // A signed purge that carries another TLV is refused.
+        let (mut p, _) = remote_lsp(IsisLevel::L2, 7, 2, 0);
+        p.tlvs.push(Tlv::ProtocolsSupported(vec![0xcc]));
+        feed(&mut e, &seal(p, Some(&k)), now);
+        assert!(!e.db[1].map[&id].is_purged());
+        assert_eq!(e.stats.auth_failures, [0, 1]);
+        // A signed bare purge is accepted.
+        feed(&mut e, &signed_lsp(&k, 7, 2, 0), now);
+        assert!(e.db[1].map[&id].is_purged());
+        // Our own purge of an aged-out LSP is signed.
+        feed(&mut e, &signed_lsp(&k, 9, 1, 10), now);
+        e.age(now + Duration::from_secs(11));
+        let gone = remote_lsp(IsisLevel::L2, 9, 1, 10).0.lsp_id;
+        assert!(e.db[1].map[&gone].is_purged());
+        assert_eq!(k.verify(&e.db[1].map[&gone].raw), Ok(()));
+        // An LSP of ours we no longer originate is purged, signed.
+        let mut stray = signed_lsp(&k, 1, 4, 1000);
+        stray.0.lsp_id.fragment = 9;
+        let stray = seal(stray.0, Some(&k));
+        feed(&mut e, &stray, now);
+        let s = &e.db[1].map[&stray.0.lsp_id];
+        assert!(s.is_purged());
+        assert_eq!(k.verify(&s.raw), Ok(()));
+    }
+
+    #[test]
+    fn a_key_change_re_signs_our_lsps_and_a_removed_level_purges_signed() {
+        let a = keys("old");
+        let (mut e, now) = auth_engine(&a);
+        e.regenerate(&info(true), now);
+        let ours = LspId {
+            system_id: sid(1),
+            pseudonode: 0,
+            fragment: 0,
+        };
+        assert_eq!(e.db[1].map[&ours].lsp.sequence, 1);
+        assert_eq!(a.verify(&e.db[1].map[&ours].raw), Ok(()));
+        // Unchanged content and keys: no new sequence (the TLV 10 is ignored).
+        e.regenerate(&info(true), now + Duration::from_secs(10));
+        assert_eq!(e.db[1].map[&ours].lsp.sequence, 1);
+        // New keys: re-originated at once, signed with them.
+        let b = keys("new");
+        e.set_config(
+            Some(InstanceCfg {
+                auth: [Some(b.clone()), Some(b.clone())],
+                ..cfg(1)
+            }),
+            now,
+        );
+        assert!(e.regen_due(now));
+        e.regenerate(&info(true), now + Duration::from_secs(11));
+        assert_eq!(e.db[1].map[&ours].lsp.sequence, 2);
+        assert_eq!(b.verify(&e.db[1].map[&ours].raw), Ok(()));
+        // Level 1 goes away: the purge is signed.
+        let mut gone = info(true);
+        gone.is_type = Some(IsisType::Level2);
+        e.regenerate(&gone, now + Duration::from_secs(20));
+        let l1 = &e.db[0].map[&ours];
+        assert!(l1.is_purged());
+        assert_eq!(b.verify(&l1.raw), Ok(()));
+    }
+
+    #[test]
+    fn an_own_lsp_failing_auth_with_a_higher_sequence_raises_ours() {
+        let k = keys("now");
+        let (mut e, now) = auth_engine(&k);
+        e.regenerate(&info(true), now);
+        // Our pre-restart LSP, signed with the old key, sequence 50.
+        let (mut old, _) = remote_lsp(IsisLevel::L2, 1, 50, 1000);
+        old.tlvs = vec![];
+        let old = seal(old, Some(&keys("before")));
+        feed(&mut e, &old, now);
+        assert_eq!(e.stats.auth_failures, [0, 1]);
+        assert_eq!(e.stats.auth_seq_raises, 1);
+        assert!(e.regen_due(now));
+        e.regenerate(&info(true), now + Duration::from_secs(1));
+        assert_eq!(e.db[1].map[&old.0.lsp_id].lsp.sequence, 51);
+        // A lower one, or one of another system, raises nothing.
+        let (mut low, _) = remote_lsp(IsisLevel::L2, 1, 3, 1000);
+        low.tlvs = vec![];
+        feed(&mut e, &seal(low, Some(&keys("before"))), now);
+        feed(&mut e, &signed_lsp(&keys("before"), 5, 90, 1000), now);
+        assert_eq!(e.stats.auth_seq_raises, 1);
+        assert_eq!(e.stats.auth_failures, [0, 3]);
+    }
+
+    #[test]
+    fn send_only_signs_but_accepts_unsigned_pdus_and_purges() {
+        let mut k = keys("area");
+        k.send_only = true;
+        let (mut e, now) = auth_engine(&k);
+        e.regenerate(&info(true), now);
+        feed(&mut e, &remote_lsp(IsisLevel::L2, 7, 1, 1000), now);
+        feed(&mut e, &remote_lsp(IsisLevel::L2, 7, 2, 0), now);
+        let id = remote_lsp(IsisLevel::L2, 7, 1, 1000).0.lsp_id;
+        assert!(e.db[1].map[&id].is_purged());
+        assert_eq!(e.stats.auth_failures, [0, 0]);
+        let strict = keys("area");
+        for t in e.poll_tx("eth1", now) {
+            assert_eq!(strict.verify(&t.pdu), Ok(()));
+        }
     }
 }

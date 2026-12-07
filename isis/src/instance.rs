@@ -139,11 +139,13 @@ pub fn build_info(shared: &Shared, engine: &Engine) -> Option<OwnInfo> {
         is_type: Some(cfg.is_type),
         overload: cfg.overload,
         leak_l2_into_l1: cfg.leak_l2_into_l1,
+        // Room for the authentication TLV (RFC 5304/5310).
         lsp_size: if lsp_size == usize::MAX {
             DEFAULT_LSP_SIZE
         } else {
             lsp_size
-        },
+        }
+        .saturating_sub(engine.auth_overhead()),
         circuits,
         redistributed: engine.redistributed(cfg.redistribute_metric),
         leaked: engine.leaked.clone(),
@@ -227,6 +229,9 @@ mod tests {
             overload: true,
             leak_l2_into_l1: false,
             redistribute_metric: 0,
+            auth: [None, None],
+            restart_mode: nos_proto::schema::IsisRestartMode::Helper,
+            mt_ipv6: false,
         }
     }
 
@@ -248,6 +253,7 @@ mod tests {
                 metric: [10, 10],
                 passive,
                 padding: false,
+                hello_auth: None,
             },
             adj: None,
             stats: Stats::default(),

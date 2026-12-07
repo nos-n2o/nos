@@ -6,6 +6,7 @@
 pub const DAEMON: &str = "nos-isisd";
 
 pub mod adjacency;
+pub mod auth;
 pub mod circuit;
 pub mod engine;
 pub mod fletcher;

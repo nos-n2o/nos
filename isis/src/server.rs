@@ -87,7 +87,7 @@ async fn handle_connection(stream: Stream, role: Role, inst: Instance) {
                 IsisEvent::Neighbors(neighbors(&shared, Instant::now()))
             }
             IsisRequest::GetInterfaces => IsisEvent::Interfaces(interfaces(&shared)),
-            IsisRequest::GetStatus => IsisEvent::Status(nos_proto::IsisStatus::default()),
+            IsisRequest::GetStatus => IsisEvent::Status(status(&inst.engine.lock())),
             IsisRequest::GetSegmentRouting => {
                 IsisEvent::SegmentRouting(nos_proto::IsisSrSummary::default())
             }
@@ -200,7 +200,33 @@ fn interface_row(name: &str, c: &CircuitShared) -> IsisInterfaceSummary {
         adjacency_count: u32::try_from(adj.map_or(0, Adjacencies::up_count)).unwrap_or(u32::MAX),
         padded_hellos: c.stats.padded_hellos,
         oversize_dropped: c.stats.oversize_dropped,
-        auth_failures: 0,
+        auth_failures: c.stats.auth_failures,
+    }
+}
+
+/// The instance status: the authentication failure counters per level, the
+/// configured restart mode (the restart state is "normal" until graceful
+/// restart fills it) and the configured topologies.
+#[must_use]
+pub fn status(engine: &crate::engine::Engine) -> nos_proto::IsisStatus {
+    use nos_proto::schema::IsisRestartMode;
+    let cfg = engine.cfg.as_ref();
+    let mode = match cfg.map_or(IsisRestartMode::default(), |c| c.restart_mode) {
+        IsisRestartMode::Helper => "helper",
+        IsisRestartMode::Restarter => "restarter",
+        IsisRestartMode::Off => "off",
+    };
+    let mut topologies = vec![0];
+    if cfg.is_some_and(|c| c.mt_ipv6) {
+        topologies.push(crate::packet::MT_IPV6);
+    }
+    nos_proto::IsisStatus {
+        restart_mode: mode.to_string(),
+        restart_state: "normal".to_string(),
+        auth_failures_level_1: engine.stats.auth_failures[0],
+        auth_failures_level_2: engine.stats.auth_failures[1],
+        topologies,
+        ..nos_proto::IsisStatus::default()
     }
 }
 
@@ -244,6 +270,7 @@ mod tests {
             metric: [10, 20],
             passive: false,
             padding: true,
+            hello_auth: None,
         }
     }
 
@@ -284,6 +311,7 @@ mod tests {
                 adj: Some(adj),
                 stats: Stats {
                     padded_hellos: 5,
+                    auth_failures: 3,
                     ..Stats::default()
                 },
                 up: true,
@@ -314,7 +342,41 @@ mod tests {
         assert_eq!(i[0].adjacency_count, 2);
         assert_eq!((i[0].metric_level_1, i[0].metric_level_2), (10, 20));
         assert_eq!(i[0].padded_hellos, 5);
+        assert_eq!(i[0].auth_failures, 3);
         assert!(i[0].dis_level_1.is_none());
+    }
+
+    #[test]
+    fn status_reports_auth_failures_restart_mode_and_topologies() {
+        use crate::engine::{Engine, InstanceCfg};
+        use nos_proto::schema::IsisRestartMode;
+        let mut e = Engine::new(crate::lsdb::Timers::default());
+        let s = status(&e);
+        assert_eq!(
+            (s.restart_mode.as_str(), s.restart_state.as_str()),
+            ("helper", "normal")
+        );
+        assert_eq!(s.topologies, vec![0]);
+        let cfg = |restart_mode, mt_ipv6| InstanceCfg {
+            system_id: SystemId([0, 0, 0, 0, 0, 1]),
+            areas: vec![vec![0x49, 0, 1]],
+            hostname: None,
+            is_type: IsisType::Level1And2,
+            overload: false,
+            leak_l2_into_l1: false,
+            redistribute_metric: 0,
+            auth: [None, None],
+            restart_mode,
+            mt_ipv6,
+        };
+        e.set_config(Some(cfg(IsisRestartMode::Restarter, true)), Instant::now());
+        e.stats.auth_failures = [4, 9];
+        let s = status(&e);
+        assert_eq!(s.restart_mode, "restarter");
+        assert_eq!(s.topologies, vec![0, 2]);
+        assert_eq!((s.auth_failures_level_1, s.auth_failures_level_2), (4, 9));
+        e.set_config(Some(cfg(IsisRestartMode::Off, false)), Instant::now());
+        assert_eq!(status(&e).restart_mode, "off");
     }
 
     #[test]

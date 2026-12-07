@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use nos_proto::IsisLevel;
 
+use crate::auth::KeySet;
 use crate::packet::{Lsp, LspEntry, LspId, SystemId, Tlv};
 
 /// The largest remaining lifetime accepted on the wire (`MaxAge`); a larger
@@ -105,52 +106,60 @@ pub fn compare(a_seq: u32, a_life: u16, b_seq: u32, b_life: u16) -> Cmp {
     }
 }
 
-/// The hook #1967 fills with the authentication signer.
-#[derive(Debug, Clone, Copy)]
-pub struct AuthSigner(());
-
-/// A purge of `lsp` (RFC 6232): lifetime 0, no TLVs but the Purge
-/// Originator Identification (and the hostname when given). With `auth`
-/// the authentication TLV is added by #1967; today `auth` is always `None`.
+/// A purge of `lsp` (RFC 6232), sealed: lifetime 0, no TLVs but the Purge
+/// Originator Identification (and the hostname when given), and with `auth`
+/// the authentication TLV, signed (RFC 5304 section 2: an authenticating IS
+/// "MUST remove the body of the LSP and add the authentication TLV"; RFC
+/// 6233 allows the POI and the hostname next to it).
 #[must_use]
 pub fn build_purge(
     lsp: &Lsp,
     origin: SystemId,
     hostname: Option<&str>,
-    _auth: Option<&AuthSigner>,
-) -> Lsp {
+    auth: Option<&KeySet>,
+) -> (Lsp, Vec<u8>) {
     let mut data = vec![1u8];
     data.extend_from_slice(&origin.0);
     let mut tlvs = vec![Tlv::Unknown { ty: TLV_POI, data }];
     if let Some(h) = hostname {
         tlvs.push(Tlv::Hostname(h.to_string()));
     }
-    seal(Lsp {
-        remaining_lifetime: 0,
-        tlvs,
-        ..lsp.clone()
-    })
-    .0
+    seal(
+        Lsp {
+            remaining_lifetime: 0,
+            tlvs,
+            ..lsp.clone()
+        },
+        auth,
+    )
 }
 
-/// Encodes `lsp` and stores the checksum the encoder computed in it.
+/// Encodes `lsp` (with `auth`, after putting the authentication TLV first,
+/// and signed) and stores the checksum of the bytes in it.
 #[must_use]
-pub fn seal(mut lsp: Lsp) -> (Lsp, Vec<u8>) {
-    let raw = lsp.encode();
+pub fn seal(mut lsp: Lsp, auth: Option<&KeySet>) -> (Lsp, Vec<u8>) {
+    if let Some(k) = auth {
+        k.add_placeholder(&mut lsp.tlvs);
+    }
+    let mut raw = lsp.encode();
+    if let Some(k) = auth {
+        k.sign(&mut raw);
+    }
     lsp.checksum = u16::from_be_bytes([raw[24], raw[25]]);
     (lsp, raw)
 }
 
 /// Whether a received purge is acceptable. Without authentication every
-/// purge is (its body is dropped). With it, RFC 5304 section 2.2 and
-/// RFC 6232 allow only the authentication TLV, the POI and the hostname.
+/// purge is (its body is dropped). With it (RFC 5304 section 2, RFC 6233
+/// section 3) a purge must carry the authentication TLV and nothing else
+/// but the POI and the hostname.
 #[must_use]
 pub fn purge_acceptable(lsp: &Lsp, auth_on: bool) -> bool {
-    if lsp.remaining_lifetime != 0 {
+    if lsp.remaining_lifetime != 0 || !auth_on {
         return true;
     }
-    !auth_on
-        || lsp.tlvs.iter().all(|t| {
+    lsp.tlvs.iter().any(|t| matches!(t, Tlv::Authentication(_)))
+        && lsp.tlvs.iter().all(|t| {
             matches!(
                 t,
                 Tlv::Authentication(_) | Tlv::Hostname(_) | Tlv::Unknown { ty: TLV_POI, .. }
@@ -286,6 +295,7 @@ impl Lsdb {
         origin: SystemId,
         hostname: Option<&str>,
         all: &[String],
+        auth: Option<&KeySet>,
     ) -> bool {
         let mut changed = false;
         let zero = Duration::from_secs(u64::from(timers.zero_age));
@@ -296,8 +306,7 @@ impl Lsdb {
                     gone.push(*id);
                 }
             } else if e.remaining(now) == 0 {
-                e.lsp = build_purge(&e.lsp, origin, hostname, None);
-                e.raw = e.lsp.encode();
+                (e.lsp, e.raw) = build_purge(&e.lsp, origin, hostname, auth);
                 e.at = now;
                 e.purged_at = Some(now);
                 e.srm = all.iter().map(|c| (c.clone(), None)).collect();
@@ -381,18 +390,18 @@ mod tests {
         let mut db = Lsdb::new(IsisLevel::L2);
         db.install(lsp(7, 10), None, now, false, &[]);
         let all = vec!["eth1".to_string()];
-        assert!(!db.age(now + Duration::from_secs(5), &t, me, None, &all));
+        assert!(!db.age(now + Duration::from_secs(5), &t, me, None, &all, None));
         let later = now + Duration::from_secs(11);
-        assert!(db.age(later, &t, me, Some("r1"), &all));
+        assert!(db.age(later, &t, me, Some("r1"), &all, None));
         let e = db.map.values().next().unwrap();
         assert!(e.is_purged());
         assert_eq!(e.lsp.sequence, 7);
         assert_eq!(e.lsp.remaining_lifetime, 0);
         assert!(matches!(&e.lsp.tlvs[0], Tlv::Unknown { ty: TLV_POI, data } if data[0] == 1));
         // The purge stays for the zero-age time, then goes.
-        db.age(later + Duration::from_secs(59), &t, me, None, &all);
+        db.age(later + Duration::from_secs(59), &t, me, None, &all, None);
         assert_eq!(db.map.len(), 1);
-        db.age(later + Duration::from_secs(61), &t, me, None, &all);
+        db.age(later + Duration::from_secs(61), &t, me, None, &all, None);
         assert!(db.map.is_empty());
     }
 
@@ -408,15 +417,52 @@ mod tests {
         assert!(!db.install(other, None, now, false, &[]));
     }
 
+    fn keys() -> KeySet {
+        use nos_proto::schema::IsisAuthAlgorithm;
+        KeySet::new(
+            vec![crate::auth::Key::new(1, IsisAuthAlgorithm::HmacMd5, b"k")],
+            1,
+            false,
+        )
+        .unwrap()
+    }
+
     #[test]
     fn purge_rules() {
-        let mut p = build_purge(&lsp(9, 1000), SystemId([0, 0, 0, 0, 0, 1]), None, None);
+        let me = SystemId([0, 0, 0, 0, 0, 1]);
+        let (p, _) = build_purge(&lsp(9, 1000), me, None, None);
         assert_eq!(p.remaining_lifetime, 0);
-        assert!(purge_acceptable(&p, true));
+        assert!(purge_acceptable(&p, false));
+        // RFC 5304 section 2: an unauthenticated purge is refused when
+        // authentication is on.
+        assert!(!purge_acceptable(&p, true));
         assert!(purge_acceptable(&lsp(9, 5), true));
+        // Our authenticated purge: TLV 10 first, POI, hostname; signed.
+        let k = keys();
+        let (mut p, raw) = build_purge(&lsp(9, 1000), me, Some("r1"), Some(&k));
+        assert!(matches!(p.tlvs[0], Tlv::Authentication(_)));
+        assert_eq!(k.verify(&raw), Ok(()));
+        assert!(crate::fletcher::lsp_checksum_ok(&raw));
+        assert_eq!(p.checksum, u16::from_be_bytes([raw[24], raw[25]]));
+        assert!(purge_acceptable(&p, true));
+        // A purge with any other TLV is refused.
         p.tlvs.push(Tlv::ProtocolsSupported(vec![0xcc]));
         assert!(purge_acceptable(&p, false));
         assert!(!purge_acceptable(&p, true));
+    }
+
+    #[test]
+    fn an_expired_lsp_becomes_a_signed_purge() {
+        let now = Instant::now();
+        let k = keys();
+        let mut db = Lsdb::new(IsisLevel::L2);
+        db.install(lsp(7, 10), None, now, false, &[]);
+        let me = SystemId([0, 0, 0, 0, 0, 1]);
+        let later = now + Duration::from_secs(11);
+        assert!(db.age(later, &Timers::default(), me, None, &[], Some(&k)));
+        let e = db.map.values().next().unwrap();
+        assert_eq!(k.verify(&e.raw), Ok(()));
+        assert!(purge_acceptable(&e.lsp, true));
     }
 
     #[test]

@@ -23,6 +23,7 @@ use tokio::time::sleep_until;
 use tracing::{debug, info, warn};
 
 use crate::adjacency::{Adjacencies, CircuitConfig, Event, Outcome};
+use crate::auth::{KeySet, LogLimit};
 use crate::engine::CircuitView;
 use crate::instance::EngineHandle;
 use crate::interface_client::{get_attach_info, AttachInfo};
@@ -69,6 +70,8 @@ pub struct CircuitSpec {
     pub passive: bool,
     /// Pad hellos to the MTU.
     pub padding: bool,
+    /// The hello keys (`hello-authentication`, RFC 5304/5310 link level).
+    pub hello_auth: Option<KeySet>,
 }
 
 /// Counters of one circuit.
@@ -86,6 +89,8 @@ pub struct Stats {
     pub decode_errors: u64,
     /// LSPs and SNPs handed to the engine.
     pub lsdb_pdus: u64,
+    /// Hellos dropped by authentication.
+    pub auth_failures: u64,
 }
 
 /// One circuit as the IPC server sees it.
@@ -160,6 +165,7 @@ struct Task {
     next_info: Instant,
     open_after: Instant,
     generation: u64,
+    auth_log: LogLimit,
 }
 
 impl Task {
@@ -299,15 +305,27 @@ impl Task {
             let Some(adj) = guard.get(&self.spec.name).and_then(|c| c.adj.as_ref()) else {
                 return;
             };
+            let auth = self.spec.hello_auth.as_ref();
+            let place = |tlvs: &mut Vec<packet::Tlv>| {
+                if let Some(k) = auth {
+                    k.add_placeholder(tlvs);
+                }
+            };
             match self.spec.network {
                 IsisNetworkType::PointToPoint => adj
                     .build_p2p_iih()
-                    .map(|i| (i.encode(), ISIS_ALL_ISS))
+                    .map(|mut i| {
+                        place(&mut i.tlvs);
+                        (i.encode(), ISIS_ALL_ISS)
+                    })
                     .into_iter()
                     .collect(),
                 IsisNetworkType::Broadcast => level
                     .and_then(|l| adj.build_lan_iih(l))
-                    .map(|i| (i.encode(), dst_for(i.level)))
+                    .map(|mut i| {
+                        place(&mut i.tlvs);
+                        (i.encode(), dst_for(i.level))
+                    })
                     .into_iter()
                     .collect(),
             }
@@ -324,6 +342,10 @@ impl Task {
                 warn!(interface = %self.spec.name, len = pdu.len(), mtu, "isis hello over the MTU dropped");
                 self.with_adj(|c| c.stats.oversize_dropped += 1);
                 continue;
+            }
+            // Signed after the padding (RFC 5304 section 2, RFC 5310 section 3.2).
+            if let Some(k) = &self.spec.hello_auth {
+                k.sign(&mut pdu);
             }
             let frame = packet::frame(dst, src, &pdu);
             match socket.send_frame(&frame) {
@@ -378,6 +400,20 @@ impl Task {
             }
         };
         let name = self.spec.name.clone();
+        let level = match &pdu {
+            Pdu::IihLan(i) => Some(i.level.to_string()),
+            Pdu::IihP2p(_) => Some("p2p".to_string()),
+            _ => None,
+        };
+        if let (Some(level), Some(k)) = (level, &self.spec.hello_auth)
+            && let Err(e) = k.verify(body)
+        {
+            self.with_adj(|c| c.stats.auth_failures += 1);
+            if self.auth_log.allow(0, e, now) {
+                warn!(pdu = "iih", level = %level, interface = %name, reason = %e, "isis authentication failed");
+            }
+            return;
+        }
         let out: Option<Outcome> = self
             .with_adj(|c| {
                 let adj = c.adj.as_mut()?;
@@ -526,6 +562,7 @@ pub async fn run(
         next_info: now,
         open_after: now,
         generation: 0,
+        auth_log: LogLimit::default(),
     };
     let mut wake_rx = engine.subscribe();
     let mut poll = tokio::time::interval(TX_POLL);
@@ -611,6 +648,7 @@ mod tests {
             metric: [10, 10],
             passive: false,
             padding: true,
+            hello_auth: None,
         }
     }
 
@@ -641,6 +679,7 @@ mod tests {
             next_info: now + Duration::from_secs(9),
             open_after: now + Duration::from_secs(30),
             generation: 0,
+            auth_log: LogLimit::default(),
         };
         // no socket: only the info refresh and the open retry count
         assert!(t.wake_at() <= now + Duration::from_secs(9));
@@ -695,6 +734,7 @@ mod tests {
             next_info: now + Duration::from_secs(60),
             open_after: now,
             generation: 0,
+            auth_log: LogLimit::default(),
         }
     }
 
@@ -745,6 +785,44 @@ mod tests {
         assert_eq!(c.stats.hellos_rejected, 1);
         assert_eq!(c.stats.decode_errors, 1);
         assert_eq!(c.stats.lsdb_pdus, 1);
+    }
+
+    #[test]
+    fn hello_authentication_drops_and_counts_bad_hellos() {
+        use crate::auth::{Key, KeySet};
+        use nos_proto::schema::IsisAuthAlgorithm;
+        let k = KeySet::new(
+            vec![Key::new(1, IsisAuthAlgorithm::HmacMd5, b"hello")],
+            1,
+            false,
+        )
+        .unwrap();
+        let mut sp = spec(IsisNetworkType::Broadcast);
+        sp.hello_auth = Some(k.clone());
+        let mut t = lan_task(sp);
+        let now = Instant::now();
+        // Unsigned, twice: dropped and counted each time.
+        t.handle_frame(&hello_from(2, true), now);
+        t.handle_frame(&hello_from(2, true), now);
+        {
+            let g = t.shared.lock().unwrap();
+            assert_eq!(g["eth1"].stats.auth_failures, 2);
+            assert_eq!(g["eth1"].adj.as_ref().unwrap().up_count(), 0);
+        }
+        // Signed (after padding, as `send_hello` does): accepted.
+        let f = hello_from(2, true);
+        let Ok(Pdu::IihLan(mut iih)) = packet::decode(&f[packet::ETH_LEN + packet::LLC_LEN..])
+        else {
+            panic!()
+        };
+        k.add_placeholder(&mut iih.tlvs);
+        let mut pdu = iih.encode();
+        packet::pad_iih(&mut pdu, 1497);
+        assert!(k.sign(&mut pdu));
+        t.handle_frame(&packet::frame(ISIS_ALL_L1, [2, 0, 0, 0, 0, 2], &pdu), now);
+        let g = t.shared.lock().unwrap();
+        assert_eq!(g["eth1"].stats.auth_failures, 2);
+        assert_eq!(g["eth1"].adj.as_ref().unwrap().up_count(), 1);
     }
 
     #[test]

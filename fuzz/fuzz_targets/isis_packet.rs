@@ -2,13 +2,23 @@
 use std::time::Instant;
 
 use libfuzzer_sys::fuzz_target;
+use nos_isis::auth::{Key, KeySet};
 use nos_isis::engine::{CircuitView, Engine, InstanceCfg};
 use nos_isis::lsdb::Timers;
 use nos_isis::originate::OwnInfo;
 use nos_isis::packet::{adj_sids, decode, prefix_sids, LanId, Pdu, SystemId, Tlv};
-use nos_proto::schema::{IsisNetworkType, IsisType};
+use nos_proto::schema::{IsisAuthAlgorithm, IsisNetworkType, IsisRestartMode, IsisType};
 
 fuzz_target!(|data: &[u8]| {
+    // Authentication (#1967) reads untrusted bytes before the decoder does:
+    // never a panic, whatever the TLV 10 holds.
+    for alg in [IsisAuthAlgorithm::HmacMd5, IsisAuthAlgorithm::HmacSha256] {
+        let keys = KeySet::new(vec![Key::new(1, alg, b"k")], 1, false).expect("one key");
+        let _ = keys.verify(data);
+        let mut copy = data.to_vec();
+        let _ = keys.sign(&mut copy);
+    }
+
     // Decoding never panics; whatever decoded re-encodes into bytes that
     // decode again (TLV grouping may differ, so no equality).
     let Ok(pdu) = decode(data) else { return };
@@ -57,6 +67,9 @@ fuzz_target!(|data: &[u8]| {
             overload: false,
             leak_l2_into_l1: false,
             redistribute_metric: 0,
+            auth: [None, None],
+            restart_mode: IsisRestartMode::Helper,
+            mt_ipv6: false,
         }),
         now,
     );
