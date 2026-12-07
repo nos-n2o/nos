@@ -688,6 +688,7 @@ mod tests {
         fail_lease: bool,
     }
 
+    #[allow(clippy::unused_async_trait_impl, reason = "the fake answers at once")]
     impl Link for FakeLink {
         async fn candidates(&self, only: &[String]) -> Result<Vec<Candidate>, String> {
             Ok(self
