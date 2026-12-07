@@ -172,3 +172,94 @@ async fn resync(config_socket: &Path, watchdog_socket: &Path, hub: &Hub) {
     };
     hub.apply(resolve(watchdog_socket, &cfg).await);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nos_proto::schema::{DhcpRelayProfile, DhcpRelayServer};
+    use nos_proto::{Config, Interface};
+
+    fn cfg() -> Config {
+        Config {
+            dhcp_relay_profiles: vec![DhcpRelayProfile {
+                name: "p".into(),
+                servers: vec![
+                    DhcpRelayServer {
+                        address: "192.0.2.9".parse().unwrap(),
+                        routing_table: None,
+                    },
+                    DhcpRelayServer {
+                        address: "2001:db8::9".parse().unwrap(),
+                        routing_table: Some("red".into()),
+                    },
+                ],
+                ..Default::default()
+            }],
+            interfaces: vec![
+                Interface {
+                    name: "eth0".into(),
+                    dhcp_relay: Some("p".into()),
+                    ..Default::default()
+                },
+                Interface {
+                    name: "eth1".into(),
+                    dhcp_relay: Some("p".into()),
+                    routing_table: Some("red".into()),
+                    ..Default::default()
+                },
+            ],
+            broadcast_domains: vec![nos_proto::BroadcastDomain {
+                name: "bd1".into(),
+                dhcp_relay: Some("p".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn links_in_an_unknown_vrf_wait_and_servers_in_one_are_left_out() {
+        let gone = Path::new("/nonexistent/watchdog.sock");
+        let r = resolve(gone, &cfg()).await;
+        // eth1 sits in table `red`, which has no device: it waits.
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].cfg.device, "eth0");
+        assert_eq!(r[0].srv4.len(), 1);
+        assert!(r[0].srv6.is_empty());
+        assert!(broadcast_domains(gone, &cfg()).await.is_empty());
+        let mut cache = HashMap::new();
+        assert_eq!(vrf(gone, &mut cache, None).await, Ok(None));
+        assert!(vrf(gone, &mut cache, Some(&"red".to_string()))
+            .await
+            .is_err());
+        cache.insert("red".into(), Some("vrf-red".into()));
+        assert_eq!(
+            vrf(gone, &mut cache, Some(&"red".to_string())).await,
+            Ok(Some("vrf-red".into()))
+        );
+    }
+
+    #[tokio::test]
+    async fn the_loop_survives_a_missing_configd_and_stops() {
+        let hub = Hub::new(crate::state::Shared::default());
+        let (tx, rx) = watch::channel(false);
+        let t = tokio::spawn(run(
+            "/nonexistent/c.sock".into(),
+            "/nonexistent/w.sock".into(),
+            hub.clone(),
+            rx,
+        ));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), t)
+            .await
+            .unwrap()
+            .unwrap();
+        resync(
+            Path::new("/nonexistent/c"),
+            Path::new("/nonexistent/w"),
+            &hub,
+        )
+        .await;
+    }
+}
