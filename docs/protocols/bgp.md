@@ -990,6 +990,43 @@ edge-1(t9/bgp-instance:r1/peer-group:pg1)> set remove-private-as all replace-as
 
 Check with `show bgp` on the peer: the path it receives.
 
+### Dynamic neighbours (listen-range)
+
+A `listen-range` accepts sessions from every address of a prefix without a `peer` for each one. The peers dial in; this router never dials them.
+
+- `set bgp instance <i> listen-range <prefix> peer-group <g>`: an inbound session from an address in the prefix gets the peer-group's settings. The most specific range wins. A configured `peer` for the same address always wins and is not counted.
+- `set bgp instance <i> listen-limit <n>` (1 to 5000, default 100): the most dynamic peers at once. A lowered limit keeps the live sessions and refuses new ones.
+- `set bgp instance <i> listen-idle <s>` (default 60): a dynamic peer that stays down this long is deleted.
+- The prefix is unique across every instance, and its family must be one of the peer-group's address families.
+- MD5 or TCP-AO of the peer-group is installed on the listener for the whole prefix, so every peer of the range shares one key list.
+- `clear bgp <i> <addr>` on a dynamic peer sends a Cease and deletes it; its next connection makes a new one.
+- Removing the range, or changing its peer-group, ends its sessions with a Cease (a changed policy too: the peer reconnects with the new one).
+- `show bgp summary` shows `Dynamic yes` and the `Listen-Range` of each dynamic peer (REST `dynamic`, `listen_range`).
+- Log lines: `bgp dynamic peer created from listen-range`, `bgp dynamic peer stopped`, `bgp dynamic peer deleted after listen-idle`, `bgp listen-limit reached, refusing dynamic peer` and `rejecting inbound tcp connection from an address outside every listen-range` (at most one per 10 s per range, with the refusals counted).
+- Not supported yet: BFD on dynamic peers, and RFC 8326 graceful shutdown knobs on them.
+
+```
+edge-1(t9/bgp-instance:r1)> set listen-range 10.9.0.0/16 peer-group spokes
+edge-1(t9/bgp-instance:r1)> set listen-limit 200
+```
+
+### Unnumbered peers (interface-peer)
+
+An unnumbered peer is found by its Router Advertisements: no neighbour address is configured.
+
+- `set bgp instance <i> interface-peer <ifname> peer-group <g>`. The interface needs an `ra-profile` (both ends send RAs) and must be in the instance's routing table.
+- `nos-bgpd` learns the neighbour's link-local address from `nos-radvd` (pushed, no polling) and peers with it over the interface. With several routers on one link, the most recently heard one wins.
+- The peer-group usually sets `remote-as external` (any AS but ours) or `remote-as internal`, since the neighbour's AS is not known in advance.
+- IPv4 routes go over the IPv6 session with a link-local next hop (RFC 8950); `nos-ribd` installs them `via fe80::… dev <ifname>`.
+- A link that goes down (admin-down, no carrier) ends the session at once. A neighbour that stops sending RAs keeps its session; `show bgp summary` shows the RA age (`Ra-Age-Secs`, REST `ra_age_secs`) and the `Interface`.
+- Until an RA is heard the peer is not listed. The log line `bgp unnumbered: neighbour discovered` marks the discovery.
+- Not supported: MD5 or TCP-AO (refused at commit), and the same link-local address on two interfaces of one instance (refused with a log line).
+
+```
+edge-1(t9/bgp-instance:r1)> set interface-peer eth1 peer-group fabric
+edge-1(t9/bgp-instance:r1/peer-group:fabric)> set remote-as external
+```
+
 ### BGP roles (RFC 9234)
 
 A role says what the peer-group's peers are to this router, so a misconfigured pair is caught when the session opens instead of leaking routes later. The role goes in the OPEN as a Role capability.
@@ -1312,6 +1349,10 @@ Created with `edit bgp instance <name>`; deleted with `delete bgp instance <name
 | graceful-restart restart-time | `set bgp instance <i> graceful-restart restart-time <s>` / `set graceful-restart restart-time <s>`; `delete … graceful-restart restart-time` | `…/graceful-restart/restart-time`, number or `null` | seconds; default 120 | at most 4095 | The restart time we advertise. Restarts the sessions | `show bgp summary` on the peer (`| json`, `graceful_restart`) |
 | graceful-restart stale-time | `set bgp instance <i> graceful-restart stale-time <s>` / `set graceful-restart stale-time <s>`; `delete … graceful-restart stale-time` | `…/graceful-restart/stale-time`, number or `null` | seconds; default 180 | at least 1 | How long a returned peer's stale routes wait for its End-of-RIB | `show log nos-bgpd[<i>]` |
 | graceful-restart selection-deferral-time | `set bgp instance <i> graceful-restart selection-deferral-time <s>`; `delete … graceful-restart selection-deferral-time` | `…/graceful-restart/selection-deferral-time`, number or `null` | seconds; default 360 | at least 1 | How long a restarted `nos-bgpd` waits for its peers' End-of-RIB before sending its routes | `show config` |
+| listen-range | `set bgp instance <i> listen-range <prefix> peer-group <g>`; `delete … listen-range <prefix>` | `…/listen-range/<prefix with %2F>`, `{"prefix":"10.9.0.0/16","peer_group":"spokes"}` | list, keyed by prefix; default: none | unique across instances; group exists; family in the group's address families | Accepts dynamic peers; see [Dynamic neighbours](#dynamic-neighbours-listen-range) | `show bgp summary` (`Dynamic`) |
+| listen-limit | `set bgp instance <i> listen-limit <n>`; `delete … listen-limit` | `…/listen-limit`, number or `null` | 1 to 5000; default 100 | none | Most dynamic peers at once | `show log nos-bgpd[<i>]` |
+| listen-idle | `set bgp instance <i> listen-idle <s>`; `delete … listen-idle` | `…/listen-idle`, number or `null` | seconds, at least 1; default 60 | none | How long a down dynamic peer is kept | `show bgp summary` |
+| interface-peer | `set bgp instance <i> interface-peer <ifname> peer-group <g>`; `delete … interface-peer <ifname>` | `…/interface-peer/<ifname>`, `{"interface":"eth1","peer_group":"fabric"}` | list, keyed by interface; default: none | interface exists with an ra-profile; group exists, no MD5/TCP-AO | Unnumbered peer; see [Unnumbered peers](#unnumbered-peers-interface-peer) | `show bgp summary` (`Interface`) |
 | routing table | `set routing-table <t> bgp-instance <i>`; `delete routing-table <t> bgp-instance` | `routing-table/<t>/bgp-instance`, `"r1"` | name; default: none | instance must exist; one table per instance | Runs the instance in that table's VRF. Without it, the instance opens no session | `show bgp summary` |
 
 `bgp-instance/<name>/routing-table` and `bgp-instance/<name>/redistribute-policy` also appear in the REST tree. They are read-only copies of the routing table's settings, recomputed at every commit; set the routing table's fields instead.

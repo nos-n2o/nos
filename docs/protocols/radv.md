@@ -57,6 +57,7 @@ router-a> show ipv6 router-advertisements interface eth1 detail
 - Foreign routers are forgotten when not heard for 2.5 hours. At most 64 are kept per link.
 - A link that stops advertising disappears from the output, and its counters with it.
 - REST: `GET /v1/ipv6/router-advertisements` (the JSON always includes the foreign routers).
+- `nos-bgpd` subscribes to the foreign routers (`SubscribeNeighbours`, a push on every change) to find unnumbered BGP peers: see [BGP unnumbered peers](bgp.md#unnumbered-peers-interface-peer).
 
 ### Read the counters
 

@@ -290,6 +290,24 @@ Performance: run `tools/bench-bgp.sh` around RIB changes; `--features dhat-heap`
 - Log anchors: `bgp: bfd session down, closing peer=`, `sent cease notification … subcode=10 hard_reset=`, `bgp: bfd down, aborting graceful restart`.
 - Verified by `nos-e2e bgp-bfd`.
 
+### Dynamic peers (listen-range, #1741)
+
+- Slots live in `SessionManager.peers` with `ResolvedPeer::dynamic_range` set, never in `peer_tasks`: no active loop, passive only.
+- `handle_inbound` asks `dynamic_slot` for an address with no slot: the most specific range (`ListenRanges::peer_for`), the template's settings, the limit counted over dynamic slots.
+- `reconcile_dynamic` runs before `reconcile_peers`, so a static peer for the same address wins; a dynamic peer whose range is gone or whose template changed is stopped (`stop_dynamic`: Cease, `stop_passive`, BMP down, `peer_disconnected`).
+- Idle reaping: `Dynamic::bump` at every session start and end; `reap_dynamic` deletes the slot only if the epoch it saw did not move. ponytail: a connection accepted between the check and the removal runs on a slot no longer in `peers`.
+- Range keys: `sync_range_auth` keeps one prefix key per range on the listener (`tcp::apply_range_auth`, `TCP_MD5SIG_EXT` with the prefix flag, TCP-AO `prefix`).
+- Refusal lines are rate-limited per range (`Dynamic::refused`, 10 s).
+
+### Unnumbered peers (#1742)
+
+- `unnumbered.rs` follows `nos-radvd`'s `SubscribeNeighbours` push and `nos-interfaced`'s `SubscribeLinks` into `SessionManager`'s `Discovery` watch; `reconcile::run` resyncs on every change.
+- `resolve_interface_peers` makes an ordinary `ResolvedPeer` (link-local `remote_address`, `interface`, `scope_id` = ifindex, no source address) once a neighbour is known on an up link; a down link drops it from the desired set, so the session ends at once.
+- `peer_socket_addr` dials with the scope id; `scope_matches` refuses an inbound connection from the same address on another interface.
+- The peer key stays `IpAddr`. ponytail: the same fe80 on two interfaces of one instance is refused; an `(address, scope)` key is the upgrade.
+- A link-local next hop is always feasible (`next_hop_feasible`). `rib_push_client` maps each link-local next hop that is an unnumbered peer's address to its interface (`BgpRoute.interfaces`); `nos-ribd` pins the oif and installs a v4 prefix via a v6 gateway as one `RTA_VIA` hop.
+- `decode_mp_reach`: a 32-byte next hop whose global half is `::` yields the link-local half. ponytail: `MpReachNlri` holds one next-hop address.
+
 ### Confederations (RFC 5065)
 
 `BgpInstance.confederation { identifier, peers }` (`set bgp instance <i> confederation identifier <asn>` / `... peer <asn>`): once `identifier` is set, `asn` is this router's **member AS** and each peer is one of `session::PeerKind` — `Internal` (`remote_as == asn`), `ConfedExternal` (`remote_as` in `peers`), `External` (anything else). `reconcile::resync` puts the identifier and the peer's membership on `ResolvedPeer`, so a change restarts the session; `LocalIdentity.confed_id` reaches the RIB (`BgpRib::set_confederation`), and `fsm::run` tells it which peers are confed-external (`set_peer_confed`) before `peer_established`.
