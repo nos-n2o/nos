@@ -66,3 +66,5 @@ router-a> mtr 192.0.2.1 count 10
 - Flood mode, a user payload pattern, a raw IP header, a spoofed source.
 - ICMP extensions (MPLS label stacks) in Time Exceeded.
 - An mtr curses mode.
+
+Internals: [probe internals](../internals/probe.md).

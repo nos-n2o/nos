@@ -1,6 +1,6 @@
 # nos-relay — DHCP relay (`nos-relayd`, #1743)
 
-One fixed process (uid 10019, `Role::Relayd`, file caps `cap_net_raw,cap_net_bind_service`). Operator page: `docs/protocols/dhcp-relay.md`. Packet edits are pure and live in `nos-dhcp` (`agent`, `v6`).
+One fixed process (uid 10020, `Role::Relayd`, file caps `cap_net_raw,cap_net_bind_service`). Operator page: `docs/protocols/dhcp-relay.md`. Packet edits are pure and live in `nos-dhcp` (`agent`, `v6`).
 
 ## Rules that bite
 

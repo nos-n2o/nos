@@ -31,10 +31,10 @@ pub const fn role_uid(role: Role) -> Option<u32> {
         Role::Acld => Some(10014),
         Role::Radvd => Some(10015),
         Role::Udldd => Some(10016),
-        Role::Ztpd => Some(10017),
-        Role::Ntpd => Some(10018),
-        Role::Relayd => Some(10019),
-        Role::Probed => Some(10020),
+        Role::Ztpd => Some(10018),
+        Role::Ntpd => Some(10019),
+        Role::Relayd => Some(10020),
+        Role::Probed => Some(10021),
         // Root on purpose (#994): `nos-sshd` hands each connection to `sshd`, which
         // needs uid 0 to authenticate and setuid; it drops its capability set itself.
         Role::Sshd => Some(0),

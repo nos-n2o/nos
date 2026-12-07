@@ -1,6 +1,6 @@
 # nos-ztp — zero-touch provisioning (`nos-ztpd`, #1841)
 
-One fixed process (`ServiceRef::Ztp`, `Role::Ztpd`, uid 10017, file caps `cap_net_admin,cap_net_raw,cap_net_bind_service`). While `nos-configd` says the router is at factory default it asks DHCP for a config file, fetches it and sends it to `nos-configd` with `Request::ZtpApply`. Operator page: [Zero-touch provisioning](../docs/protocols/system.md#zero-touch-provisioning).
+One fixed process (`ServiceRef::Ztp`, `Role::Ztpd`, uid 10018, file caps `cap_net_admin,cap_net_raw,cap_net_bind_service`). While `nos-configd` says the router is at factory default it asks DHCP for a config file, fetches it and sends it to `nos-configd` with `Request::ZtpApply`. Operator page: [Zero-touch provisioning](../docs/protocols/system.md#zero-touch-provisioning).
 
 ## Modules
 

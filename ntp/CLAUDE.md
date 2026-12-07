@@ -1,6 +1,6 @@
 # nos-ntp — NTP and NTS client (`nos-ntpd`, #1769)
 
-One fixed process (`ServiceRef::Ntp`, `Role::Ntpd`, uid 10018, file cap `cap_sys_time=ep` only). Reads `Config.ntp`, polls every server, disciplines the clock, serves `show ntp` (`User`/`Restd`). Operator page: `docs/protocols/system.md`.
+One fixed process (`ServiceRef::Ntp`, `Role::Ntpd`, uid 10019, file cap `cap_sys_time=ep` only). Reads `Config.ntp`, polls every server, disciplines the clock, serves `show ntp` (`User`/`Restd`). Operator page: `docs/protocols/system.md`.
 
 ## Modules
 

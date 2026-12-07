@@ -778,7 +778,7 @@ impl Router {
         let mut flags = flags.to_vec();
         with_fast_retry(&mut flags);
         log(format!("provisioning {}: {}", self.name(), flags.join(" ")));
-        let args = parse(&flags)?;
+        let args = Box::new(parse(&flags)?);
         let ops = build_ops(&args)?;
         // A pooled connection keeps the MSS of the old MTU (#1975): open new ones.
         let mtu = flags.iter().any(|f| f == "--mtu" || f == "--clear-mtu");

@@ -1,6 +1,6 @@
 # nos-probe — ping, traceroute, mtr (`nos-probed`, #1735)
 
-One fixed process (`ServiceRef::Probe`, `Role::Probed`, uid 10020, file cap `cap_net_raw=ep` only). A request opens a session, the daemon streams `ProbeEvent`s. Operator page: `docs/protocols/ping.md`.
+One fixed process (`ServiceRef::Probe`, `Role::Probed`, uid 10021, file cap `cap_net_raw=ep` only). A request opens a session, the daemon streams `ProbeEvent`s. Operator page: `docs/protocols/ping.md`.
 
 ## Modules
 

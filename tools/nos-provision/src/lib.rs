@@ -1761,6 +1761,22 @@ pub struct Args {
     #[arg(long)]
     pub ntp_nts: bool,
 
+    /// Ensures a DNS server, `<address>[@<routing-table>]`; repeatable (#1773).
+    #[arg(long = "dns-server")]
+    pub dns_servers: Vec<String>,
+
+    /// Ensures a DNS search domain; repeatable (#1773).
+    #[arg(long = "dns-search")]
+    pub dns_search: Vec<String>,
+
+    /// Turns zero-touch provisioning off (`ztp disable`, #1841).
+    #[arg(long)]
+    pub ztp_disable: bool,
+
+    /// Restricts zero-touch provisioning to this interface; repeatable (#1841).
+    #[arg(long = "ztp-interface")]
+    pub ztp_interfaces: Vec<String>,
+
     /// Ensures the DHCP relay profile of this name (#1743); the other
     /// `--dhcp-relay-*` flags of the run apply to it.
     #[arg(long)]
@@ -5106,6 +5122,29 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
     if let Some(interface) = &args.clear_dhcp_relay {
         ops.push(ConfigOp::ClearDhcpRelay {
             interface: interface.clone(),
+        });
+    }
+    for s in &args.dns_servers {
+        let (addr, table) = match s.split_once('@') {
+            Some((a, t)) => (a, Some(t.to_string())),
+            None => (s.as_str(), None),
+        };
+        ops.push(ConfigOp::EnsureDnsServer {
+            address: addr
+                .parse()
+                .map_err(|e| anyhow::anyhow!("--dns-server '{s}': {e}"))?,
+            routing_table: table,
+        });
+    }
+    for domain in &args.dns_search {
+        ops.push(ConfigOp::EnsureDnsSearch {
+            domain: domain.clone(),
+        });
+    }
+    if args.ztp_disable || !args.ztp_interfaces.is_empty() {
+        ops.push(ConfigOp::SetZtp {
+            disable: args.ztp_disable,
+            interfaces: args.ztp_interfaces.clone(),
         });
     }
     for s in &args.ntp_servers {

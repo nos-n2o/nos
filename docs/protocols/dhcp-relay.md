@@ -65,3 +65,5 @@ NOS can relay DHCPv4 and DHCPv6 between clients on a link and servers that sit e
 - Layer-2 relay (RFC 6221 LDRA), relay-supplied options (RFC 6422), DHCPv6 multicast server address `ff05::1:3`.
 - One `giaddr` per link: secondary subnets use the first address.
 - Option 82 sub-option 10 (RFC 5010) and the DHCPv4 `hops` rule beyond `max-hops`.
+
+Internals: [DHCP relay internals](../internals/dhcp-relay.md).

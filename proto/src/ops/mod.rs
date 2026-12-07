@@ -221,6 +221,25 @@ pub enum ConfigOp {
         /// Interface to detach.
         interface: String,
     },
+    /// Creates the DNS server `address` if missing and sets its routing table (#1773).
+    EnsureDnsServer {
+        /// Server address (the key).
+        address: std::net::IpAddr,
+        /// Table the queries go through.
+        routing_table: Option<String>,
+    },
+    /// Adds the DNS search domain `domain` if missing (#1773).
+    EnsureDnsSearch {
+        /// Domain suffix.
+        domain: String,
+    },
+    /// Sets `ztp disable` and `ztp interfaces` (#1841).
+    SetZtp {
+        /// `ztp disable`.
+        disable: bool,
+        /// `ztp interfaces`; empty means every physical link.
+        interfaces: Vec<String>,
+    },
 }
 
 impl ConfigOp {
@@ -266,6 +285,9 @@ impl ConfigOp {
             ConfigOp::EnsureNtpServer { .. } => "EnsureNtpServer",
             ConfigOp::EnsureDhcpRelay { .. } => "EnsureDhcpRelay",
             ConfigOp::ClearDhcpRelay { .. } => "ClearDhcpRelay",
+            ConfigOp::EnsureDnsServer { .. } => "EnsureDnsServer",
+            ConfigOp::EnsureDnsSearch { .. } => "EnsureDnsSearch",
+            ConfigOp::SetZtp { .. } => "SetZtp",
         }
     }
 
@@ -360,6 +382,34 @@ impl ConfigOp {
                     .find(|i| &i.name == interface)
                     .ok_or_else(|| OpError::InterfaceNotFound(interface.clone()))?
                     .dhcp_relay = None;
+                Ok(())
+            }
+            ConfigOp::EnsureDnsServer {
+                address,
+                routing_table,
+            } => {
+                let list = &mut config.dns.servers;
+                match list.iter_mut().find(|s| &s.address == address) {
+                    Some(s) => s.routing_table.clone_from(routing_table),
+                    None => list.push(crate::schema::DnsServer {
+                        address: *address,
+                        routing_table: routing_table.clone(),
+                    }),
+                }
+                Ok(())
+            }
+            ConfigOp::EnsureDnsSearch { domain } => {
+                if !config.dns.search.contains(domain) {
+                    config.dns.search.push(domain.clone());
+                }
+                Ok(())
+            }
+            ConfigOp::SetZtp {
+                disable,
+                interfaces,
+            } => {
+                config.ztp.disable = *disable;
+                config.ztp.interfaces.clone_from(interfaces);
                 Ok(())
             }
             ConfigOp::EnsureNtpServer { name, address, nts } => {
@@ -801,5 +851,29 @@ mod tests {
         op.apply(&mut c).unwrap();
         assert_eq!(c.ntp.servers.len(), 1);
         assert!(c.ntp.servers[0].nts);
+    }
+
+    #[test]
+    fn dns_and_ztp_ops_are_idempotent() {
+        let mut c = Config::default();
+        let dns = ConfigOp::EnsureDnsServer {
+            address: "192.0.2.53".parse().unwrap(),
+            routing_table: Some("rt1".into()),
+        };
+        let search = ConfigOp::EnsureDnsSearch {
+            domain: "lab.example".into(),
+        };
+        for op in [&dns, &dns, &search, &search] {
+            op.apply(&mut c).unwrap();
+        }
+        assert_eq!(c.dns.servers.len(), 1);
+        assert_eq!(c.dns.search, ["lab.example"]);
+        let ztp = ConfigOp::SetZtp {
+            disable: true,
+            interfaces: vec!["eth1".into()],
+        };
+        ztp.apply(&mut c).unwrap();
+        assert!(c.ztp.disable && c.ztp.interfaces == ["eth1"]);
+        assert_eq!(ztp.kind(), "SetZtp");
     }
 }

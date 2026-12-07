@@ -138,8 +138,6 @@ deny.toml -
 rustfmt.toml -
 docker-compose.yml -
 rust-toolchain.toml base drivers rpl ospf-core multi-bgp pki-suite
-dns/ drivers
-dhcp/ base drivers
 tools/ntp-stub/ base
 tools/ztp-stub/ base
 tools/e2e/src/phases/ntp.rs base
