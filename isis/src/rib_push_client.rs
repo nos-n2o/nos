@@ -187,4 +187,41 @@ mod tests {
         assert!(d.contains(&IsisRouteUpdate::Add(route("10.2.0.0/24", 5))));
         assert_eq!(diff(&new, &new), []);
     }
+
+    #[tokio::test]
+    async fn push_sends_nothing_for_no_updates_and_frames_otherwise() {
+        let (mut tx, mut rx) = futures::channel::mpsc::unbounded::<RibRequest>();
+        assert!(push(&mut tx, "i", vec![]).await);
+        assert!(rx.try_recv().is_err());
+        assert!(
+            push(
+                &mut tx,
+                "i",
+                vec![IsisRouteUpdate::Add(route("10.0.0.0/24", 5))]
+            )
+            .await
+        );
+        let Ok(RibRequest::PushIsisRoutes { instance, updates }) = rx.try_recv() else {
+            panic!("expected a push");
+        };
+        assert_eq!(instance, "i");
+        assert_eq!(updates.len(), 1);
+        drop(rx);
+        assert!(
+            !push(
+                &mut tx,
+                "i",
+                vec![IsisRouteUpdate::Remove("10.0.0.0/24".parse().unwrap())]
+            )
+            .await
+        );
+    }
+
+    #[tokio::test]
+    async fn wait_returns_on_shutdown() {
+        let (tx, mut rx) = watch::channel(false);
+        assert!(!wait(Duration::from_millis(1), &mut rx).await);
+        tx.send(true).unwrap();
+        assert!(wait(Duration::from_secs(60), &mut rx).await);
+    }
 }

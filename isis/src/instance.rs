@@ -209,3 +209,97 @@ pub async fn run(inst: Instance, mut shutdown: watch::Receiver<bool>) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::circuit::{CircuitShared, CircuitSpec, Stats};
+    use crate::engine::InstanceCfg;
+    use crate::packet::SystemId;
+    use nos_proto::{IsisNetworkType, IsisType};
+
+    fn cfg() -> InstanceCfg {
+        InstanceCfg {
+            system_id: SystemId([0, 0, 0, 0, 0, 1]),
+            areas: vec![vec![0x49, 0, 1]],
+            hostname: Some("r1".into()),
+            is_type: IsisType::Level1And2,
+            overload: true,
+            leak_l2_into_l1: false,
+            redistribute_metric: 0,
+        }
+    }
+
+    fn circuit(name: &str, up: bool, passive: bool, mtu: u32) -> CircuitShared {
+        CircuitShared {
+            spec: CircuitSpec {
+                name: name.into(),
+                device: name.into(),
+                interface: name.into(),
+                tag: 0,
+                network: IsisNetworkType::PointToPoint,
+                circuit_type: IsisType::Level1And2,
+                system_id: SystemId([0, 0, 0, 0, 0, 1]),
+                areas: vec![vec![0x49, 0, 1]],
+                hostname: None,
+                hello_interval: [10, 10],
+                hello_multiplier: 3,
+                priority: [64, 64],
+                metric: [10, 10],
+                passive,
+                padding: false,
+            },
+            adj: None,
+            stats: Stats::default(),
+            up,
+            ifindex: 2,
+            mtu,
+            prefixes: vec!["10.0.0.1/24".parse().unwrap()],
+        }
+    }
+
+    #[test]
+    fn build_info_needs_a_config_and_skips_down_circuits() {
+        let inst = Instance::new(Timers::default());
+        assert!(build_info(&inst.shared, &inst.engine.lock()).is_none());
+        inst.engine.lock().set_config(Some(cfg()), Instant::now());
+        {
+            let mut s = inst.shared.lock().unwrap();
+            s.insert("eth2".into(), circuit("eth2", true, false, 1500));
+            s.insert("eth1".into(), circuit("eth1", true, true, 9000));
+            s.insert("eth3".into(), circuit("eth3", false, false, 1500));
+        }
+        let info = build_info(&inst.shared, &inst.engine.lock()).unwrap();
+        let names: Vec<_> = info.circuits.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["eth1", "eth2"]);
+        assert_eq!(info.lsp_size, 1497);
+        assert!(info.overload);
+        assert_eq!(info.circuits[0].circuit_id, 1);
+        // Passive links do not bound the LSP size: with only one, the default.
+        inst.shared.lock().unwrap().remove("eth2");
+        let info = build_info(&inst.shared, &inst.engine.lock()).unwrap();
+        assert_eq!(info.lsp_size, DEFAULT_LSP_SIZE);
+    }
+
+    #[tokio::test]
+    async fn run_originates_kicks_and_stops_on_shutdown() {
+        let inst = Instance::new(Timers::default());
+        let mut wake = inst.engine.subscribe();
+        let (stop, shutdown) = watch::channel(false);
+        let task = tokio::spawn(run(inst.clone(), shutdown));
+        // No config yet: nothing happens.
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert!(!wake.has_changed().unwrap());
+        inst.engine.lock().set_config(Some(cfg()), Instant::now());
+        inst.shared
+            .lock()
+            .unwrap()
+            .insert("eth1".into(), circuit("eth1", true, false, 1500));
+        tokio::time::timeout(Duration::from_secs(5), wake.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        stop.send(true).unwrap();
+        task.await.unwrap();
+    }
+}

@@ -163,4 +163,15 @@ mod tests {
         assert_eq!(args.instance, "i1");
         assert!(Args::try_parse_from(["nos-isisd"]).is_err());
     }
+
+    #[test]
+    fn dev_args_shape_the_timers() {
+        let base = DevArgs::default().timers();
+        let dev = DevArgs {
+            isis_age_multiplier: 1,
+            isis_spf_delay_ms: Some(7),
+        };
+        assert_eq!(dev.timers().spf_delay, std::time::Duration::from_millis(7));
+        assert_eq!(base.max_age, Timers::default().max_age);
+    }
 }

@@ -1463,4 +1463,83 @@ mod tests {
         assert!(e.db[1].map.is_empty());
         assert_eq!(e.database(now), []);
     }
+
+    fn lan_engine() -> (Engine, Instant) {
+        let now = Instant::now();
+        let mut e = Engine::new(Timers::default());
+        e.set_config(Some(cfg(1)), now);
+        e.update_circuit("eth1", &view(IsisNetworkType::Broadcast, true, false), now);
+        (e, now)
+    }
+
+    #[test]
+    fn on_a_broadcast_circuit_receipt_is_not_acked_and_the_database_lists_everything() {
+        let (mut e, now) = lan_engine();
+        let l = remote_lsp(IsisLevel::L2, 2, 5, 1000);
+        feed(&mut e, &l, now);
+        // Same copy again, then an older one.
+        feed(&mut e, &remote_lsp(IsisLevel::L2, 2, 5, 1000), now);
+        feed(&mut e, &remote_lsp(IsisLevel::L2, 2, 4, 1000), now);
+        assert!(e.db[1].map[&l.0.lsp_id].srm.contains_key("eth1"));
+        assert!(e.circuits["eth1"].ssn[1].is_empty());
+        let db = e.database(now);
+        assert_eq!(db.len(), 1);
+        assert_eq!(db[0].sequence, 5);
+        e.remove_circuit("eth1", now);
+        assert!(e.db[1].map[&l.0.lsp_id].srm.is_empty());
+        e.remove_circuit("eth1", now);
+    }
+
+    #[test]
+    fn own_lsp_copies_on_a_broadcast_circuit_and_unknown_purges() {
+        let (mut e, now) = lan_engine();
+        e.regenerate(&info(false), now);
+        let ours = LspId {
+            system_id: sid(1),
+            pseudonode: 0,
+            fragment: 0,
+        };
+        let base = e.db[1].map[&ours].lsp.clone();
+        // The same copy clears SRM, an older one sets it, a newer one forces
+        // a re-origination.
+        for (seq, force) in [
+            (base.sequence, false),
+            (0, false),
+            (base.sequence + 9, true),
+        ] {
+            let mut l = base.clone();
+            l.sequence = seq;
+            let (l, raw) = seal(l);
+            e.on_pdu("eth1", Pdu::Lsp(l), &raw, now);
+            assert_eq!(e.force_regen, force);
+        }
+        assert!(e.circuits["eth1"].ssn[1].is_empty());
+        // A purge of a fragment we do not originate is only acknowledged.
+        let mut stray = base;
+        stray.lsp_id.fragment = 7;
+        stray.remaining_lifetime = 0;
+        stray.tlvs.clear();
+        let (stray, raw) = seal(stray);
+        let id = stray.lsp_id;
+        e.on_pdu("eth1", Pdu::Lsp(stray), &raw, now);
+        assert!(!e.db[1].map.contains_key(&id));
+        // On point-to-point the same purge is acknowledged with a PSNP.
+        let (mut p, now) = engine();
+        let mut stray = LspId {
+            fragment: 7,
+            ..ours
+        };
+        stray.fragment = 7;
+        let (purge, raw) = seal(Lsp {
+            level: IsisLevel::L2,
+            remaining_lifetime: 0,
+            lsp_id: stray,
+            sequence: 3,
+            checksum: 0,
+            flags: 3,
+            tlvs: vec![],
+        });
+        p.on_pdu("eth1", Pdu::Lsp(purge), &raw, now);
+        assert!(sent(&mut p, now).iter().any(|x| matches!(x, Pdu::Psnp(_))));
+    }
 }
