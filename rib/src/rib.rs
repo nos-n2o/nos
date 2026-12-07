@@ -1078,10 +1078,11 @@ impl Rib {
         key: &nos_proto::EvpnKey,
         route: Option<nos_proto::EvpnRoute>,
     ) -> Option<(IpNet, BestPathChange, bool)> {
-        let (prefix, vtep, remotes_changed) = self.evpn.apply(key, route)?;
-        let change = match vtep {
-            Some(v) => self.upsert_and_diff(crate::evpn::entry_for(prefix, v)),
-            None => self.remove_and_diff(&prefix, RouteSource::Evpn),
+        let (prefix, vteps, remotes_changed) = self.evpn.apply(key, route)?;
+        let change = if vteps.is_empty() {
+            self.remove_and_diff(&prefix, RouteSource::Evpn)
+        } else {
+            self.upsert_and_diff(crate::evpn::entry_for(prefix, &vteps))
         };
         Some((prefix, change, remotes_changed))
     }
@@ -1417,6 +1418,7 @@ mod tests {
             bgp_instance: "r1".into(),
             vtep: "10.50.0.2".parse().unwrap(),
             underlay: "eth0".into(),
+            max_paths: 1,
         });
         rib.refresh_evpn();
         assert_eq!(rib.best_route(&prefix).unwrap().source, RouteSource::Evpn);
