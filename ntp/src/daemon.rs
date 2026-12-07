@@ -681,4 +681,150 @@ mod tests {
         poll_one(&mut s, &env, &clock, 6, 1).await;
         assert!(s.last_error.is_some());
     }
+
+    fn env_for<'a>(r: &'a nos_dns::Resolver) -> Env<'a> {
+        Env {
+            watchdog: Path::new("/nonexistent"),
+            resolver: r,
+            source: None,
+        }
+    }
+
+    /// A one-shot server answering with a Kiss-o'-Death `code`.
+    async fn kod_server(code: &'static str) -> u16 {
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let port = server.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let mut buf = [0u8; 64];
+            let (n, from) = server.recv_from(&mut buf).await.unwrap();
+            let req = Header::decode(&buf[..n]).unwrap();
+            let mut ref_id = [0u8; 4];
+            ref_id[..code.len()].copy_from_slice(code.as_bytes());
+            let reply = Header {
+                vn: 4,
+                mode: 4,
+                stratum: 0,
+                ref_id,
+                origin: req.transmit,
+                ..Header::default()
+            };
+            server.send_to(&reply.encode(), from).await.unwrap();
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn kiss_of_death_codes_stop_slow_or_note() {
+        let clock = Noop::default();
+        let resolver = nos_dns::Resolver::new(vec![], vec![]);
+        for code in ["DENY", "RATE", "XYZW"] {
+            let mut c = cfg("lo", false);
+            c.address = "127.0.0.1".parse().unwrap();
+            c.port = Some(kod_server(code).await);
+            let mut s = Srv::new(c, 6);
+            poll_one(&mut s, &env_for(&resolver), &clock, 6, 1).await;
+            assert!(s.last_error.as_deref().unwrap().contains(code));
+            match code {
+                "DENY" => assert!(s.stopped),
+                "RATE" => assert_eq!((s.poll_exp, s.burst_left), (7, 0)),
+                _ => assert!(!s.stopped && s.poll_exp == 6),
+            }
+        }
+    }
+
+    #[test]
+    fn trust_choice() {
+        use nos_proto::schema::NtpTls;
+        let mut c = cfg("t", false);
+        assert_eq!(trust_of(&c).unwrap(), Trust::Roots);
+        c.tls = Some(NtpTls::default());
+        assert_eq!(trust_of(&c).unwrap(), Trust::Roots);
+        c.tls = Some(NtpTls {
+            ca: Some("PEM".into()),
+            ..NtpTls::default()
+        });
+        assert_eq!(trust_of(&c).unwrap(), Trust::CaPem("PEM".into()));
+        c.tls = Some(NtpTls {
+            fingerprint: Some(format!("SHA-256:{}", vec!["ab"; 32].join(":"))),
+            ..NtpTls::default()
+        });
+        assert_eq!(trust_of(&c).unwrap(), Trust::Fingerprint([0xab; 32]));
+        c.tls = Some(NtpTls {
+            fingerprint: Some("nonsense".into()),
+            ..NtpTls::default()
+        });
+        assert!(trust_of(&c).is_err());
+    }
+
+    #[tokio::test]
+    async fn query_failures_are_reasons() {
+        let clock = Noop::default();
+        let resolver = nos_dns::Resolver::new(vec![], vec![]);
+        let env = env_for(&resolver);
+        // A name nobody serves.
+        let mut c = cfg("n", false);
+        c.address = "no-such-host.invalid".parse().unwrap();
+        let mut s = Srv::new(c.clone(), 6);
+        assert!(query(&mut s, &env, &clock).await.is_err());
+        // A routing table with no VRF.
+        c.address = "127.0.0.1".parse().unwrap();
+        c.routing_table = Some("red".into());
+        let mut s = Srv::new(c.clone(), 6);
+        assert!(
+            matches!(query(&mut s, &env, &clock).await, Err(Fail::Other(m)) if m.contains("VRF"))
+        );
+        // NTS: key exchange refused (nothing on the NTS-KE port), then the rate limit.
+        c.routing_table = None;
+        c.nts = true;
+        let mut s = Srv::new(c, 6);
+        let first = query(&mut s, &env, &clock).await;
+        assert!(matches!(first, Err(Fail::Other(m)) if m.starts_with("nts-ke")));
+        let second = query(&mut s, &env, &clock).await;
+        assert!(matches!(second, Err(Fail::Other(m)) if m.contains("waiting")));
+        assert!(s.addr.is_some());
+    }
+
+    #[test]
+    fn udp_sockets_for_both_families() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            assert!(udp_socket("127.0.0.1:9".parse().unwrap(), &Egress::default()).is_ok());
+            // IPv6 may be absent in the sandbox: either answer is fine, no panic.
+            let _ = udp_socket("[::1]:9".parse().unwrap(), &Egress::default());
+            assert!(udp_socket(
+                "127.0.0.1:9".parse().unwrap(),
+                &Egress {
+                    device: Some("no-such-dev0".into()),
+                    source: None
+                }
+            )
+            .is_err());
+        });
+    }
+
+    #[tokio::test]
+    async fn run_polls_nothing_without_configd_and_stops() {
+        let (tx, rx) = watch::channel(false);
+        let shared = Shared::new("noop");
+        let p = Params {
+            config_socket: "/nonexistent/c".into(),
+            watchdog_socket: "/nonexistent/w".into(),
+            clock: Arc::new(Noop::default()),
+            min_poll_exp: 6,
+            burst_secs: 1,
+        };
+        let t = tokio::spawn(run(p, shared.clone(), rx));
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), t)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(shared.get().clock_driver, "noop");
+        assert!(!shared.get().synchronized);
+        notify_watchdog(Path::new("/nonexistent/w"), 1, 2).await;
+    }
 }
