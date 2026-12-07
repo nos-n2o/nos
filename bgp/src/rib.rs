@@ -106,6 +106,7 @@ mod bmp_out;
 mod bmp_tap;
 mod changes;
 mod decision;
+mod default_originate;
 mod evpn_in;
 mod evpn_out;
 mod flowspec_out;
@@ -716,6 +717,10 @@ struct PeerOutbox {
     /// The peer-group's vendor `local-as`, external peers only
     /// (`set_peer_local_as`) — see `prepend_external`.
     local_as: Option<nos_proto::BgpLocalAs>,
+    /// The peer-group's #1740 AS-path knobs (`set_peer_as_knobs`).
+    as_knobs: AsKnobs,
+    /// The peer-group's `default-originate` (`set_peer_default_originate`).
+    default_orig: DefaultOrig,
     /// This session's own transport-local address, of whatever family —
     /// used as next-hop-self for every negotiated address family this peer
     /// carries, cross-family or not (RFC 8950). `None` if it couldn't be
@@ -772,6 +777,34 @@ impl PeerOutbox {
     /// What an external (non-confederation) peer gets prepended (RFC 5065
     /// §4.1): our AS — the confederation identifier, if any — or, with a
     /// vendor `local-as`, `[local-as, ours]` (`[local-as]` with `replace-as`).
+    /// `as-override` / `remove-private-as` (#1740), applied to the path of a
+    /// route sent to this external peer, before our own prepend. "Our AS" is
+    /// what the peer sees: the `local-as`, else the confederation identifier,
+    /// else the instance AS.
+    fn rewrite_as_path(&self, path: &mut AsPath, local_asn: u32) {
+        let ours = self
+            .local_as
+            .map_or(self.confed_id.unwrap_or(local_asn), |l| l.asn);
+        if let Some(rp) = self.as_knobs.remove_private {
+            let strip = rp.all || !path.flat().iter().any(|a| !crate::as_path::is_private_asn(*a));
+            if strip {
+                path.map_asns(|a| {
+                    if !crate::as_path::is_private_asn(a) {
+                        Some(a)
+                    } else if rp.replace_as {
+                        Some(ours)
+                    } else {
+                        None
+                    }
+                });
+            }
+        }
+        if self.as_knobs.as_override && self.remote_asn != 0 {
+            let peer = self.remote_asn;
+            path.map_asns(|a| Some(if a == peer { ours } else { a }));
+        }
+    }
+
     fn prepend_external(&self, path: &mut AsPath, local_asn: u32) {
         match self.local_as {
             Some(l) if l.replace_as => {}
@@ -781,6 +814,56 @@ impl PeerOutbox {
             path.prepend_seq(l.asn);
         }
     }
+}
+
+/// A peer-group's `default-originate` (#1740) for one family: `None` is off,
+/// `Some(None)` unconditional, `Some(Some(p))` only while `p` accepts a
+/// Loc-RIB route of the family.
+pub type DefaultOriginate = Option<Option<Arc<CompiledPolicy>>>;
+
+/// Both families of `default-originate`, and per family how many Loc-RIB
+/// routes the conditional policy accepts now.
+#[derive(Clone, Default)]
+pub struct DefaultOrig {
+    /// `0.0.0.0/0`.
+    pub v4: DefaultOriginate,
+    /// `::/0`.
+    pub v6: DefaultOriginate,
+    matches: [u32; 2],
+}
+
+impl DefaultOrig {
+    /// The knobs of a peer; no counts yet.
+    pub fn new(v4: DefaultOriginate, v6: DefaultOriginate) -> Self {
+        Self {
+            v4,
+            v6,
+            matches: [0; 2],
+        }
+    }
+
+    fn conditional(&self) -> bool {
+        matches!(self.v4, Some(Some(_))) || matches!(self.v6, Some(Some(_)))
+    }
+
+    fn slot(&self, v6: bool) -> &DefaultOriginate {
+        if v6 {
+            &self.v6
+        } else {
+            &self.v4
+        }
+    }
+}
+
+/// A peer-group's `allowas-in`, `as-override` and `remove-private-as` (#1740).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AsKnobs {
+    /// Our own AS may appear this many times in a received path.
+    pub allowas_in: u8,
+    /// Replace the peer's AS with ours in what we send it.
+    pub as_override: bool,
+    /// Strip private ASNs from what we send it.
+    pub remove_private: Option<nos_proto::BgpRemovePrivateAs>,
 }
 
 /// The BGP RIB engine for one `nos-bgpd` instance. See the module doc
@@ -794,6 +877,10 @@ pub struct BgpRib {
     confed_peers: HashSet<IpAddr>,
     /// External peers whose peer-group sets `local-as` (`set_peer_local_as`).
     local_as_peers: HashMap<IpAddr, nos_proto::BgpLocalAs>,
+    /// External peers with #1740 knobs (`set_peer_as_knobs`).
+    as_knob_peers: HashMap<IpAddr, AsKnobs>,
+    /// Peers with `default-originate` (`set_peer_default_originate`).
+    default_orig_peers: HashMap<IpAddr, DefaultOrig>,
     /// Peers with a configured RFC 9234 role (`set_peer_role`), ours toward them.
     role_peers: HashMap<IpAddr, nos_proto::BgpRole>,
     /// Peers whose RFC 9234 role was negotiated this session (`set_peer_role_negotiated`).
@@ -1033,6 +1120,8 @@ impl BgpRib {
             confed_id: None,
             confed_peers: HashSet::new(),
             local_as_peers: HashMap::new(),
+            as_knob_peers: HashMap::new(),
+            default_orig_peers: HashMap::new(),
             role_peers: HashMap::new(),
             role_negotiated: HashSet::new(),
             first_as_peers: HashSet::new(),
@@ -1243,6 +1332,25 @@ impl BgpRib {
             Some(l) => self.local_as_peers.insert(peer, l),
             None => self.local_as_peers.remove(&peer),
         };
+    }
+
+    /// Records `peer`'s #1740 knobs (default: none, or not an external
+    /// peer). Call before `peer_established`, like `set_peer_local_as`.
+    pub fn set_peer_as_knobs(&mut self, peer: IpAddr, knobs: AsKnobs) {
+        if knobs == AsKnobs::default() {
+            self.as_knob_peers.remove(&peer);
+        } else {
+            self.as_knob_peers.insert(peer, knobs);
+        }
+    }
+
+    /// Records `peer`'s `default-originate`. Call before `peer_established`.
+    pub fn set_peer_default_originate(&mut self, peer: IpAddr, d: DefaultOrig) {
+        if d.v4.is_none() && d.v6.is_none() {
+            self.default_orig_peers.remove(&peer);
+        } else {
+            self.default_orig_peers.insert(peer, d);
+        }
     }
 
     /// Records whether `peer`'s UPDATEs must start with its own AS (RFC 4271
@@ -2301,6 +2409,12 @@ impl BgpRib {
         if unchanged {
             return;
         }
+        let flipped = if self.default_orig_peers.is_empty() {
+            Vec::new()
+        } else {
+            let old = self.loc_rib.get(&prefix).cloned();
+            self.default_originate_track(prefix, old.as_ref(), best.as_ref())
+        };
         if let Some(route) = &best {
             debug!(origin = ?route.origin, as_path = ?route.as_path, communities = ?route.communities, med = ?route.med, local_pref = route.local_pref, next_hop = ?route.next_hop, "bgp: loc-rib best path for {prefix} updated");
             self.loc_rib.insert(prefix, route.clone());
@@ -2314,6 +2428,9 @@ impl BgpRib {
             self.update_aggregates_for(prefix);
         }
         self.fan_out(prefix);
+        for peer in flipped {
+            self.sync_default(peer);
+        }
     }
 
     /// Sends `prefix`'s current Loc-RIB entry (or its withdrawal) to every

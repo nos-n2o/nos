@@ -201,6 +201,17 @@ fn resolve_peers(
                 )
             }),
             local_as: group.local_as,
+            allowas_in: group.allowas_in,
+            as_override: group.as_override,
+            remove_private_as: group.remove_private_as,
+            default_originate_ipv4: group
+                .default_originate_ipv4
+                .as_ref()
+                .map(|d| d.policy.as_deref().map(|n| policy_cache.resolve(Some(n)))),
+            default_originate_ipv6: group
+                .default_originate_ipv6
+                .as_ref()
+                .map(|d| d.policy.as_deref().map(|n| policy_cache.resolve(Some(n)))),
             enforce_first_as: group.enforce_first_as.unwrap_or(true),
             flowspec_validation: group.flowspec_validation,
             add_path: group.effective_add_path(),

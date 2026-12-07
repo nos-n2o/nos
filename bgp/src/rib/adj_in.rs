@@ -616,9 +616,16 @@ impl BgpRib {
             // segment, or our member AS in a confederation segment.
             // Vendor `local-as`: it counts as ours on this peer's routes only.
             let local_as = self.local_as_peers.get(&from).copied();
+            // #1740 `allowas-in`: our own AS (not the `local-as` one) may
+            // appear that many times.
+            let allowed = self
+                .as_knob_peers
+                .get(&from)
+                .map_or(0, |k| usize::from(k.allowas_in));
             let as_loop = attrs
                 .as_path
-                .contains(self.confed_id.unwrap_or(self.local_asn))
+                .count(self.confed_id.unwrap_or(self.local_asn))
+                > allowed
                 || local_as.is_some_and(|l| attrs.as_path.contains(l.asn));
             let confed_loop =
                 self.confed_id.is_some() && attrs.as_path.contains_confed(self.local_asn);

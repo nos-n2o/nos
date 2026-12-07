@@ -143,6 +143,15 @@ pub struct ResolvedPeer {
     pub blackhole: Option<Arc<Vec<nos_rpl::PrefixListEntry>>>,
     /// The peer-group's vendor `local-as` (see `BgpRib::set_peer_local_as`).
     pub local_as: Option<nos_proto::BgpLocalAs>,
+    /// `allowas-in`, `as-override`, `remove-private-as` (#1740); in the
+    /// session's AS handling, so a change restarts it (`diff_peers`).
+    pub allowas_in: Option<u8>,
+    pub as_override: bool,
+    pub remove_private_as: Option<nos_proto::BgpRemovePrivateAs>,
+    /// `default-originate` per family (#1740): `None` off, `Some(None)`
+    /// unconditional, `Some(Some(p))` while `p` accepts a Loc-RIB route.
+    pub default_originate_ipv4: Option<Option<Arc<nos_rpl::CompiledPolicy>>>,
+    pub default_originate_ipv6: Option<Option<Arc<nos_rpl::CompiledPolicy>>>,
     /// The peer-group's `enforce_first_as` with its default (on) applied; a
     /// route-server client is exempt regardless (`BgpRib::set_peer_enforce_first_as`).
     pub enforce_first_as: bool,
@@ -2474,6 +2483,11 @@ mod tests {
             blackhole: None,
             soft_reconfiguration_inbound: false,
             local_as: None,
+            allowas_in: None,
+            as_override: false,
+            remove_private_as: None,
+            default_originate_ipv4: None,
+            default_originate_ipv6: None,
             add_path: None,
             add_path_send_count: None,
             role: None,

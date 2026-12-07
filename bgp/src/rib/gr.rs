@@ -63,6 +63,8 @@ impl BgpRib {
                 gs_send: self.gs_peers.get(&peer).is_some_and(|k| k.send),
                 confed_id: self.confed_id,
                 local_as: self.local_as_peers.get(&peer).copied(),
+                as_knobs: self.as_knob_peers.get(&peer).copied().unwrap_or_default(),
+                default_orig: self.default_orig_peers.get(&peer).cloned().unwrap_or_default(),
                 local_addr,
                 negotiated_afs,
                 mp_bgp_negotiated,
@@ -122,6 +124,7 @@ impl BgpRib {
             }
         }
         self.adj_rib_out.insert(peer, advertised);
+        self.default_originate_initial(peer);
         // Membership and its End-of-RIB first: the VPN/EVPN dump below is
         // filtered by what the peer's own membership asked for.
         self.announce_rtc_to(peer);

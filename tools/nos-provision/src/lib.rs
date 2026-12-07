@@ -714,6 +714,49 @@ pub struct Args {
     #[arg(long)]
     pub local_as_replace_as: bool,
 
+    /// `remote-as internal|external` on `--peer-group` (#1741; pass
+    /// `--remote-as 0`, `BgpPeerGroupOp::SetRemoteAsKind`).
+    #[arg(long, value_parser = parse_remote_as_kind)]
+    pub remote_as_kind: Option<nos_proto::RemoteAsKind>,
+
+    /// `allowas-in <1..=10>` on `--peer-group` (#1740).
+    #[arg(long)]
+    pub allowas_in: Option<u8>,
+    /// `as-override` on `--peer-group` (#1740).
+    #[arg(long)]
+    pub as_override: bool,
+    /// `remove-private-as` on `--peer-group` (#1740), with the two flags below.
+    #[arg(long)]
+    pub remove_private_as: bool,
+    #[arg(long)]
+    pub remove_private_as_all: bool,
+    #[arg(long)]
+    pub remove_private_as_replace_as: bool,
+    /// `default-originate ipv4` on `--peer-group` (#1740).
+    #[arg(long)]
+    pub default_originate_ipv4: bool,
+    /// `default-originate ipv6` on `--peer-group` (#1740).
+    #[arg(long)]
+    pub default_originate_ipv6: bool,
+    /// The policy both `--default-originate-*` flags wait on.
+    #[arg(long)]
+    pub default_originate_policy: Option<String>,
+
+    /// Adds a dynamic-neighbour range using `--listen-range-peer-group` (#1741).
+    #[arg(long)]
+    pub listen_range: Option<ipnet::IpNet>,
+    #[arg(long)]
+    pub listen_range_peer_group: Option<String>,
+    /// Removes a dynamic-neighbour range (#1741).
+    #[arg(long)]
+    pub remove_listen_range: Option<ipnet::IpNet>,
+    /// `listen-limit` of `--bgp-instance` (#1741); set with `--listen-idle`.
+    #[arg(long)]
+    pub listen_limit: Option<u32>,
+    /// `listen-idle`, seconds (#1741).
+    #[arg(long)]
+    pub listen_idle: Option<u32>,
+
     /// If set, sets `--peer-group`'s RFC 7911 ADD-PATH (`receive`, `send`
     /// or `both`; `BgpPeerGroupOp::SetAddPath`).
     #[arg(long, value_parser = parse_add_path)]
@@ -2246,6 +2289,14 @@ fn parse_family(s: &str) -> Result<AddressFamily, String> {
         .into_iter()
         .find(|af| af.as_str() == s)
         .ok_or_else(|| format!("unknown address family '{s}' (ipv4, ipv6, l2vpn-evpn, ipv4-flowspec, ipv6-flowspec, vpnv4, vpnv6, vpnv4-flowspec, vpnv6-flowspec)"))
+}
+
+fn parse_remote_as_kind(s: &str) -> Result<nos_proto::RemoteAsKind, String> {
+    match s {
+        "internal" => Ok(nos_proto::RemoteAsKind::Internal),
+        "external" => Ok(nos_proto::RemoteAsKind::External),
+        _ => Err(format!("unknown remote-as kind '{s}' (internal, external)")),
+    }
 }
 
 fn parse_add_path(s: &str) -> Result<nos_proto::BgpAddPath, String> {
@@ -4442,6 +4493,58 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
             },
         }));
     }
+    if args.remote_as_kind.is_some() {
+        ops.push(ConfigOp::BgpPeerGroup(BgpPeerGroupOp::SetRemoteAsKind {
+            instance: args.bgp_instance.clone(),
+            name: args.peer_group.clone(),
+            kind: args.remote_as_kind,
+        }));
+    }
+    if args.allowas_in.is_some() || args.as_override || args.remove_private_as {
+        ops.push(ConfigOp::BgpPeerGroup(BgpPeerGroupOp::SetAsPathKnobs {
+            instance: args.bgp_instance.clone(),
+            name: args.peer_group.clone(),
+            allowas_in: args.allowas_in,
+            as_override: args.as_override,
+            remove_private_as: args.remove_private_as.then_some(nos_proto::BgpRemovePrivateAs {
+                all: args.remove_private_as_all,
+                replace_as: args.remove_private_as_replace_as,
+            }),
+        }));
+    }
+    if args.default_originate_ipv4 || args.default_originate_ipv6 {
+        let d = || nos_proto::BgpDefaultOriginate {
+            policy: args.default_originate_policy.clone(),
+        };
+        ops.push(ConfigOp::BgpPeerGroup(BgpPeerGroupOp::SetDefaultOriginate {
+            instance: args.bgp_instance.clone(),
+            name: args.peer_group.clone(),
+            ipv4: args.default_originate_ipv4.then(d),
+            ipv6: args.default_originate_ipv6.then(d),
+        }));
+    }
+    if let (Some(prefix), Some(peer_group)) = (args.listen_range, &args.listen_range_peer_group) {
+        ops.push(ConfigOp::BgpInstance(BgpInstanceOp::SetListenRange {
+            name: args.bgp_instance.clone(),
+            range: nos_proto::BgpListenRange {
+                prefix,
+                peer_group: peer_group.clone(),
+            },
+        }));
+    }
+    if let Some(prefix) = args.remove_listen_range {
+        ops.push(ConfigOp::BgpInstance(BgpInstanceOp::RemoveListenRange {
+            name: args.bgp_instance.clone(),
+            prefix,
+        }));
+    }
+    if args.listen_limit.is_some() || args.listen_idle.is_some() {
+        ops.push(ConfigOp::BgpInstance(BgpInstanceOp::SetListenLimits {
+            name: args.bgp_instance.clone(),
+            limit: args.listen_limit,
+            idle: args.listen_idle,
+        }));
+    }
     if let Some(mode) = args.add_path {
         ops.push(ConfigOp::BgpPeerGroup(BgpPeerGroupOp::SetAddPath {
             instance: args.bgp_instance.clone(),
@@ -6372,6 +6475,83 @@ mod tests {
 
     fn has(ops: &[ConfigOp], op: &ConfigOp) {
         assert!(ops.contains(op), "{op:?} missing from {ops:#?}");
+    }
+
+    /// #1740/#1741 flags turn into their ops.
+    #[test]
+    fn bgp_bundle_flags() {
+        let o = ops(&[
+            "--remote-as-kind",
+            "external",
+            "--allowas-in",
+            "2",
+            "--as-override",
+            "--remove-private-as",
+            "--remove-private-as-all",
+            "--default-originate-ipv4",
+            "--default-originate-policy",
+            "p",
+            "--listen-range",
+            "10.9.0.0/16",
+            "--listen-range-peer-group",
+            "pg1",
+            "--listen-limit",
+            "5",
+            "--listen-idle",
+            "7",
+            "--remove-listen-range",
+            "10.8.0.0/16",
+        ])
+        .unwrap();
+        let pg = |op| ConfigOp::BgpPeerGroup(op);
+        has(
+            &o,
+            &pg(BgpPeerGroupOp::SetRemoteAsKind {
+                instance: "r1".into(),
+                name: "pg1".into(),
+                kind: Some(nos_proto::RemoteAsKind::External),
+            }),
+        );
+        has(
+            &o,
+            &pg(BgpPeerGroupOp::SetAsPathKnobs {
+                instance: "r1".into(),
+                name: "pg1".into(),
+                allowas_in: Some(2),
+                as_override: true,
+                remove_private_as: Some(nos_proto::BgpRemovePrivateAs {
+                    all: true,
+                    replace_as: false,
+                }),
+            }),
+        );
+        has(
+            &o,
+            &pg(BgpPeerGroupOp::SetDefaultOriginate {
+                instance: "r1".into(),
+                name: "pg1".into(),
+                ipv4: Some(nos_proto::BgpDefaultOriginate {
+                    policy: Some("p".into()),
+                }),
+                ipv6: None,
+            }),
+        );
+        has(
+            &o,
+            &ConfigOp::BgpInstance(BgpInstanceOp::SetListenLimits {
+                name: "r1".into(),
+                limit: Some(5),
+                idle: Some(7),
+            }),
+        );
+        has(
+            &o,
+            &ConfigOp::BgpInstance(BgpInstanceOp::RemoveListenRange {
+                name: "r1".into(),
+                prefix: "10.8.0.0/16".parse().unwrap(),
+            }),
+        );
+        assert!(err(&["--remote-as-kind", "sideways"]).contains("unknown remote-as kind"));
     }
 
     #[test]

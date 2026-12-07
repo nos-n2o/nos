@@ -303,3 +303,68 @@ fn rpl_prepend_on_a_confed_path_joins_the_sequence() {
         "[64999, 64999, (65102), 65003]"
     );
 }
+
+/// #1740 `allowas-in N`: our AS may appear N times; the default is none.
+#[test]
+fn allowas_in_counts_our_own_as() {
+    let p = "198.51.100.0/24";
+    for (allow, path, kept) in [
+        (0u8, vec![65001], true),
+        (0, vec![65001, 65000], false),
+        (2, vec![65001, 65000, 65000], true),
+        (2, vec![65001, 65000, 65000, 65000], false),
+    ] {
+        let mut rib = new_rib(65000);
+        rib.set_peer_as_knobs(
+            addr("10.0.0.1"),
+            crate::rib::AsKnobs {
+                allowas_in: allow,
+                ..Default::default()
+            },
+        );
+        let u = ebgp_update(vec![p], path, "192.0.2.1");
+        rib.handle_update(addr("10.0.0.1"), false, v4("1.1.1.1"), &u, &accept_all_policy());
+        assert_eq!(rib.loc_rib.len(), usize::from(kept), "allow {allow}");
+    }
+}
+
+fn knob_path(knobs: crate::rib::AsKnobs, path: Vec<u32>, peer_asn: u32) -> Vec<u32> {
+    let p = "198.51.100.0/24";
+    let mut rib = new_rib(65000);
+    rib.set_peer_asn(addr("10.0.0.2"), peer_asn);
+    rib.set_peer_as_knobs(addr("10.0.0.2"), knobs);
+    let mut out = register_peer(&mut rib, addr("10.0.0.2"), false, addr("10.0.0.254"));
+    let u = ebgp_update(vec![p], path, "192.0.2.1");
+    rib.handle_update(addr("10.0.0.1"), false, v4("1.1.1.1"), &u, &accept_all_policy());
+    announced(&mut out, p).unwrap().as_path.flat().to_vec()
+}
+
+/// #1740 `as-override` and `remove-private-as` rewrite the path sent to the
+/// peer before our own AS is prepended.
+#[test]
+fn as_override_and_remove_private_as_rewrite_the_exported_path() {
+    use crate::rib::AsKnobs;
+    let rp = |all, replace_as| Some(nos_proto::BgpRemovePrivateAs { all, replace_as });
+    let k = |as_override, remove_private| AsKnobs {
+        as_override,
+        remove_private,
+        ..Default::default()
+    };
+    assert_eq!(knob_path(AsKnobs::default(), vec![65001, 7], 7), vec![65000, 65001, 7]);
+    assert_eq!(knob_path(k(true, None), vec![65001, 7], 7), vec![65000, 65001, 65000]);
+    // Plain: only a path with no public AS is stripped.
+    assert_eq!(knob_path(k(false, rp(false, false)), vec![64512, 64513], 7), vec![65000]);
+    assert_eq!(
+        knob_path(k(false, rp(false, false)), vec![64512, 100], 7),
+        vec![65000, 64512, 100]
+    );
+    // `all` strips every private AS; `replace-as` keeps the length.
+    assert_eq!(
+        knob_path(k(false, rp(true, false)), vec![64512, 100, 64513], 7),
+        vec![65000, 100]
+    );
+    assert_eq!(
+        knob_path(k(false, rp(true, true)), vec![64512, 100, 4_200_000_000], 7),
+        vec![65000, 65000, 100, 65000]
+    );
+}

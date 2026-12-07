@@ -17,6 +17,7 @@ mod bmp_out;
 mod bmp_tap;
 mod confed;
 mod decision;
+mod default_originate;
 mod evpn;
 mod evpn_feed;
 mod evpn_gs;

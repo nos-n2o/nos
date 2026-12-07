@@ -1741,6 +1741,25 @@ async fn report_established(
         peer.remote_address,
         slot.peer.local_as.filter(|_| kind == PeerKind::External),
     );
+    rib.set_peer_as_knobs(
+        peer.remote_address,
+        if kind == PeerKind::External {
+            crate::rib::AsKnobs {
+                allowas_in: slot.peer.allowas_in.unwrap_or(0),
+                as_override: slot.peer.as_override,
+                remove_private: slot.peer.remove_private_as,
+            }
+        } else {
+            crate::rib::AsKnobs::default()
+        },
+    );
+    rib.set_peer_default_originate(
+        peer.remote_address,
+        crate::rib::DefaultOrig::new(
+            slot.peer.default_originate_ipv4.clone(),
+            slot.peer.default_originate_ipv6.clone(),
+        ),
+    );
     rib.set_peer_role(peer.remote_address, slot.peer.role);
     rib.set_peer_role_negotiated(peer.remote_address, negotiated_role.is_some());
     rib.set_peer_enforce_first_as(
