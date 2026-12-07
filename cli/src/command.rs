@@ -60,6 +60,8 @@ pub enum Command {
     ShowZtp,
     /// `show ntp` (#1769).
     ShowNtp,
+    /// `show dhcp-relay` (#1743).
+    ShowDhcpRelay,
     /// `clear udld <if>` / `clear lldp unidirectional <if>` (#1859).
     ClearUdld {
         interface: String,

@@ -22,7 +22,10 @@ use nos_proto::{
     VersionInfo, BGP_PAGE_MAX, ROUTES_PAGE_MAX,
 };
 use nos_proto::{NeighbourFamily, NeighbourTable, UdldEvent, UdldPortStatus, UdldRequest};
-use nos_proto::{NtpEvent, NtpRequest, NtpStatus, ZtpEvent, ZtpRequest, ZtpStatus};
+use nos_proto::{
+    NtpEvent, NtpRequest, NtpStatus, RelayEvent, RelayRequest, RelayStatus, ZtpEvent, ZtpRequest,
+    ZtpStatus,
+};
 use serde::{Deserialize, Serialize};
 
 use utoipa::ToSchema;
@@ -125,6 +128,12 @@ pub async fn ztp(State(d): State<Daemons>) -> ApiResult<Json<ZtpStatus>> {
 #[utoipa::path(get, path = "/v1/ntp", tag = "show", summary = "NTP/NTS time status: synchronized, step, slew, per-server state", responses((status = 200, body = NtpStatus), (status = 503, body = ErrorBody, description = "nos-ntpd is not running")))]
 pub async fn ntp(State(d): State<Daemons>) -> ApiResult<Json<NtpStatus>> {
     let NtpEvent::Status(s) = d.service(ServiceRef::Ntp, NtpRequest::Status).await?;
+    Ok(Json(s))
+}
+
+#[utoipa::path(get, path = "/v1/dhcp-relay", tag = "show", summary = "DHCP relay counters per link and family: relayed packets and drops by reason", responses((status = 200, body = RelayStatus), (status = 503, body = ErrorBody, description = "nos-relayd is not running")))]
+pub async fn dhcp_relay(State(d): State<Daemons>) -> ApiResult<Json<RelayStatus>> {
+    let RelayEvent::Status(s) = d.service(ServiceRef::Relay, RelayRequest::Status).await?;
     Ok(Json(s))
 }
 

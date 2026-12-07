@@ -95,6 +95,7 @@ tc/ drivers multi-vpn multi-evpn
 radv/ drivers
 radv-socket/ drivers
 probe/ base
+relay/ base
 probe-socket/ base
 l2-socket/ drivers multi-vpn interop
 nexthop/ drivers multi-vpn multi-evpn

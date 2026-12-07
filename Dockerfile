@@ -29,7 +29,7 @@ FROM chef AS deps
 ARG CARGO_FEATURES=
 # The one list of image binaries. The cook and the build step must select the same
 # packages and features, or the dependencies compile twice.
-ARG BINS="--bin nos-configd --bin nos-bgpd --bin nos-ribd --bin nos-interfaced --bin nos-logd --bin nos-ospfd --bin nos-ospfv3d --bin nos-lacpd --bin nos-lldpd --bin nos-udldd --bin nos-ztpd --bin nos-ntpd --bin nos-probed --bin nos-stpd --bin nos-acld --bin nos-radvd --bin nos-bfdd --bin nos-fdbd --bin nos-restd --bin nos-sshd --bin nos-watchdogd --bin nos-sandbox-exec --bin nos --bin nos-provision --bin nos-rtr-stub --bin nos-route-stub --bin nos-radius-stub --bin nos-tacacs-stub --bin nos-ztp-stub"
+ARG BINS="--bin nos-configd --bin nos-bgpd --bin nos-ribd --bin nos-interfaced --bin nos-logd --bin nos-ospfd --bin nos-ospfv3d --bin nos-lacpd --bin nos-lldpd --bin nos-udldd --bin nos-ztpd --bin nos-ntpd --bin nos-probed --bin nos-relayd --bin nos-stpd --bin nos-acld --bin nos-radvd --bin nos-bfdd --bin nos-fdbd --bin nos-restd --bin nos-sshd --bin nos-watchdogd --bin nos-sandbox-exec --bin nos --bin nos-provision --bin nos-rtr-stub --bin nos-route-stub --bin nos-radius-stub --bin nos-tacacs-stub --bin nos-ztp-stub"
 COPY --from=planner /app/recipe.json .
 # BINS is a flag list: it must split into words.
 # hadolint ignore=SC2086
@@ -103,6 +103,7 @@ COPY --from=builder /app/target/release/nos-udldd      /usr/local/bin/nos-udldd
 COPY --from=builder /app/target/release/nos-ztpd       /usr/local/bin/nos-ztpd
 COPY --from=builder /app/target/release/nos-ntpd       /usr/local/bin/nos-ntpd
 COPY --from=builder /app/target/release/nos-probed     /usr/local/bin/nos-probed
+COPY --from=builder /app/target/release/nos-relayd     /usr/local/bin/nos-relayd
 COPY --from=builder /app/target/release/nos-bfdd       /usr/local/bin/nos-bfdd
 COPY --from=builder /app/target/release/nos-fdbd       /usr/local/bin/nos-fdbd
 COPY --from=builder /app/target/release/nos-restd      /usr/local/bin/nos-restd
@@ -137,6 +138,8 @@ COPY --from=builder /app/target/release/nos-provision  /usr/local/bin/nos-provis
 # nos-ntpd needs CAP_SYS_TIME (clock_settime, clock_adjtime) and nothing else: it
 # is the only process that sets the clock (see ntp/CLAUDE.md). The container must
 # also be started with SYS_TIME (docker-compose.yml), or exec fails with EPERM.
+# nos-relayd needs CAP_NET_RAW (SO_BINDTODEVICE, L2 unicast reply) and
+# CAP_NET_BIND_SERVICE (UDP 67 and 547), see relay/CLAUDE.md.
 # nos-radvd needs CAP_NET_RAW for one raw ICMPv6 socket per advertising
 # link (see radv/CLAUDE.md).
 # nos-stpd needs CAP_NET_RAW for its ETH_P_ALL AF_PACKET BPDU socket per STP
@@ -175,6 +178,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && setcap 'cap_net_admin,cap_net_raw,cap_net_bind_service=ep' /usr/local/bin/nos-ztpd \
     && setcap 'cap_sys_time=ep' /usr/local/bin/nos-ntpd \
     && setcap 'cap_net_raw=ep' /usr/local/bin/nos-probed \
+    && setcap 'cap_net_raw,cap_net_bind_service=ep' /usr/local/bin/nos-relayd \
     && setcap 'cap_net_raw=ep' /usr/local/bin/nos-stpd \
     && setcap 'cap_net_admin=ep' /usr/local/bin/nos-acld \
     && setcap 'cap_net_raw,cap_net_bind_service=ep' /usr/local/bin/nos-bfdd \

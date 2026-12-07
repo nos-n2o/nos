@@ -8368,6 +8368,122 @@
         ],
         "type": "object"
       },
+      "RelayLinkStatus": {
+        "description": "Counters of one relayed link and address family.",
+        "properties": {
+          "family": {
+            "description": "`v4` or `v6`.",
+            "type": "string"
+          },
+          "giaddr_spoof": {
+            "description": "Dropped: `giaddr` is an address of this router.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "hop_limit": {
+            "description": "Dropped: hop limit reached.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "interface": {
+            "description": "Kernel device of the client link.",
+            "type": "string"
+          },
+          "malformed": {
+            "description": "Dropped: not a valid packet.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "no_address": {
+            "description": "Dropped: the link has no usable address.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "option82_present": {
+            "description": "Dropped: option 82 from a client.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "option82_skipped": {
+            "description": "Relayed without option 82 because it did not fit.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "profile": {
+            "description": "The `dhcp-relay-profile` attached to it.",
+            "type": "string"
+          },
+          "rate_limited": {
+            "description": "Dropped: over the rate limit.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "replies_relayed": {
+            "description": "Server replies sent to clients.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "requests_relayed": {
+            "description": "Client packets sent to the servers.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "server_unreachable": {
+            "description": "Dropped: a send to a server failed.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unmatched": {
+            "description": "Dropped: a reply that names no relayed link.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "interface",
+          "profile",
+          "family",
+          "requests_relayed",
+          "replies_relayed",
+          "malformed",
+          "hop_limit",
+          "giaddr_spoof",
+          "option82_present",
+          "no_address",
+          "rate_limited",
+          "unmatched",
+          "server_unreachable",
+          "option82_skipped"
+        ],
+        "type": "object"
+      },
+      "RelayStatus": {
+        "description": "What `show dhcp-relay` prints.",
+        "properties": {
+          "links": {
+            "description": "One row per link and family.",
+            "items": {
+              "$ref": "#/components/schemas/RelayLinkStatus"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "links"
+        ],
+        "type": "object"
+      },
       "RenewRequest": {
         "properties": {
           "csr": {
@@ -12483,6 +12599,37 @@
         "summary": "Is the running config saved?",
         "tags": [
           "transactions"
+        ]
+      }
+    },
+    "/v1/dhcp-relay": {
+      "get": {
+        "operationId": "dhcp_relay",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayStatus"
+                }
+              }
+            },
+            "description": ""
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "nos-relayd is not running"
+          }
+        },
+        "summary": "DHCP relay counters per link and family: relayed packets and drops by reason",
+        "tags": [
+          "show"
         ]
       }
     },

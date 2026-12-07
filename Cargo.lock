@@ -2483,6 +2483,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "nos-relay"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "futures",
+ "ipnet",
+ "nos-daemon",
+ "nos-dhcp",
+ "nos-l2-socket",
+ "nos-pki",
+ "nos-proto",
+ "socket2",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "nos-rest"
 version = "0.1.0"
 dependencies = [

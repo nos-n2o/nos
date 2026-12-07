@@ -189,6 +189,28 @@ pub enum ConfigOp {
         /// Use NTS.
         nts: bool,
     },
+    /// Creates or updates the DHCP relay profile `profile` and attaches it to `interface` (#1743).
+    EnsureDhcpRelay {
+        /// Profile name.
+        profile: String,
+        /// Server addresses to add (v4 and v6).
+        servers: Vec<std::net::IpAddr>,
+        /// Interface to attach the profile to.
+        interface: Option<String>,
+        /// `source-interface` of the profile.
+        source_interface: Option<String>,
+        /// Option 82 on.
+        option_82: bool,
+        /// Link selection on.
+        link_selection: bool,
+        /// Server identifier override on.
+        server_id_override: bool,
+    },
+    /// Detaches the DHCP relay profile from `interface` (#1743).
+    ClearDhcpRelay {
+        /// Interface to detach.
+        interface: String,
+    },
 }
 
 impl ConfigOp {
@@ -230,6 +252,8 @@ impl ConfigOp {
             ConfigOp::LldpMedProfile(..) => "LldpMedProfile",
             ConfigOp::RaProfile(..) => "RaProfile",
             ConfigOp::EnsureNtpServer { .. } => "EnsureNtpServer",
+            ConfigOp::EnsureDhcpRelay { .. } => "EnsureDhcpRelay",
+            ConfigOp::ClearDhcpRelay { .. } => "ClearDhcpRelay",
         }
     }
 
@@ -274,6 +298,56 @@ impl ConfigOp {
             ConfigOp::PortAggregateConversation(op) => op.apply(config),
             ConfigOp::LldpMedProfile(op) => op.apply(config),
             ConfigOp::RaProfile(op) => op.apply(config),
+            ConfigOp::EnsureDhcpRelay {
+                profile,
+                servers,
+                interface,
+                source_interface,
+                option_82,
+                link_selection,
+                server_id_override,
+            } => {
+                let list = &mut config.dhcp_relay_profiles;
+                let found = list.iter().position(|p| &p.name == profile);
+                let i = found.unwrap_or_else(|| {
+                    list.push(crate::schema::DhcpRelayProfile {
+                        name: profile.clone(),
+                        ..Default::default()
+                    });
+                    list.len() - 1
+                });
+                let p = &mut list[i];
+                for a in servers {
+                    if !p.servers.iter().any(|s| s.address == *a) {
+                        p.servers.push(crate::schema::DhcpRelayServer {
+                            address: *a,
+                            routing_table: None,
+                        });
+                    }
+                }
+                p.source_interface.clone_from(source_interface);
+                p.option_82.enable = *option_82;
+                p.link_selection = *link_selection;
+                p.server_id_override = *server_id_override;
+                if let Some(name) = interface {
+                    config
+                        .interfaces
+                        .iter_mut()
+                        .find(|i| &i.name == name)
+                        .ok_or_else(|| OpError::InterfaceNotFound(name.clone()))?
+                        .dhcp_relay = Some(profile.clone());
+                }
+                Ok(())
+            }
+            ConfigOp::ClearDhcpRelay { interface } => {
+                config
+                    .interfaces
+                    .iter_mut()
+                    .find(|i| &i.name == interface)
+                    .ok_or_else(|| OpError::InterfaceNotFound(interface.clone()))?
+                    .dhcp_relay = None;
+                Ok(())
+            }
             ConfigOp::EnsureNtpServer { name, address, nts } => {
                 let list = &mut config.ntp.servers;
                 match list.iter_mut().find(|s| &s.name == name) {
@@ -658,6 +732,41 @@ mod tests {
             secret: "hunter2".into(),
         });
         assert_eq!(op.kind(), "Admin");
+    }
+
+    #[test]
+    fn ensure_dhcp_relay_attaches_and_clears() {
+        let mut c = Config::default();
+        c.interfaces.push(crate::Interface {
+            name: "eth1".into(),
+            ..Default::default()
+        });
+        let op = ConfigOp::EnsureDhcpRelay {
+            profile: "p".into(),
+            servers: vec!["192.0.2.1".parse().unwrap()],
+            interface: Some("eth1".into()),
+            source_interface: None,
+            option_82: true,
+            link_selection: false,
+            server_id_override: false,
+        };
+        op.apply(&mut c).unwrap();
+        op.apply(&mut c).unwrap();
+        assert_eq!(c.dhcp_relay_profiles.len(), 1);
+        assert_eq!(c.dhcp_relay_profiles[0].servers.len(), 1);
+        assert!(c.dhcp_relay_profiles[0].option_82.enable);
+        assert_eq!(c.interfaces[0].dhcp_relay.as_deref(), Some("p"));
+        let clear = ConfigOp::ClearDhcpRelay {
+            interface: "eth1".into(),
+        };
+        clear.apply(&mut c).unwrap();
+        assert_eq!(c.interfaces[0].dhcp_relay, None);
+        assert_eq!(clear.kind(), "ClearDhcpRelay");
+        assert_eq!(op.kind(), "EnsureDhcpRelay");
+        let missing = ConfigOp::ClearDhcpRelay {
+            interface: "nope".into(),
+        };
+        assert!(missing.apply(&mut c).is_err());
     }
 
     #[test]

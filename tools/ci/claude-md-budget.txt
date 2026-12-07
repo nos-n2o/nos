@@ -34,7 +34,8 @@ tools/e2e/CLAUDE.md 4164
 udld/CLAUDE.md 2005
 ztp/CLAUDE.md 2907
 dns/CLAUDE.md 1485
-dhcp/CLAUDE.md 749
+dhcp/CLAUDE.md 950
 ntp/CLAUDE.md 3000
 probe/CLAUDE.md 3000
 probe-socket/CLAUDE.md 1000
+relay/CLAUDE.md 2500

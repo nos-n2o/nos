@@ -1751,6 +1751,39 @@ pub struct Args {
     #[arg(long)]
     pub ntp_nts: bool,
 
+    /// Ensures the DHCP relay profile of this name (#1743); the other
+    /// `--dhcp-relay-*` flags of the run apply to it.
+    #[arg(long)]
+    pub dhcp_relay_profile: Option<String>,
+
+    /// A DHCP relay server (v4 or v6) for `--dhcp-relay-profile`; repeatable.
+    #[arg(long = "dhcp-relay-server")]
+    pub dhcp_relay_servers: Vec<IpAddr>,
+
+    /// Attaches `--dhcp-relay-profile` to this interface.
+    #[arg(long)]
+    pub dhcp_relay_interface: Option<String>,
+
+    /// `source-interface` of `--dhcp-relay-profile`.
+    #[arg(long)]
+    pub dhcp_relay_source_interface: Option<String>,
+
+    /// Turns option 82 on for `--dhcp-relay-profile`.
+    #[arg(long)]
+    pub dhcp_relay_option82: bool,
+
+    /// Turns link selection (RFC 3527) on for `--dhcp-relay-profile`.
+    #[arg(long)]
+    pub dhcp_relay_link_selection: bool,
+
+    /// Turns server identifier override (RFC 5107) on for `--dhcp-relay-profile`.
+    #[arg(long)]
+    pub dhcp_relay_server_id_override: bool,
+
+    /// Detaches the DHCP relay profile from this interface.
+    #[arg(long)]
+    pub clear_dhcp_relay: Option<String>,
+
     /// Ensures this remote syslog collector (`LoggingOp::EnsureSyslog`); every
     /// other `--syslog-*` flag of the invocation applies to it. One per run.
     #[arg(long)]
@@ -5048,6 +5081,22 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
         }));
     }
 
+    if let Some(profile) = &args.dhcp_relay_profile {
+        ops.push(ConfigOp::EnsureDhcpRelay {
+            profile: profile.clone(),
+            servers: args.dhcp_relay_servers.clone(),
+            interface: args.dhcp_relay_interface.clone(),
+            source_interface: args.dhcp_relay_source_interface.clone(),
+            option_82: args.dhcp_relay_option82,
+            link_selection: args.dhcp_relay_link_selection,
+            server_id_override: args.dhcp_relay_server_id_override,
+        });
+    }
+    if let Some(interface) = &args.clear_dhcp_relay {
+        ops.push(ConfigOp::ClearDhcpRelay {
+            interface: interface.clone(),
+        });
+    }
     for s in &args.ntp_servers {
         let (name, addr) = s
             .split_once('=')

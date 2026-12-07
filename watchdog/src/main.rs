@@ -300,6 +300,18 @@ struct Args {
     #[arg(long, default_value = "/run/nos/probe.sock")]
     probed_listen_socket: PathBuf,
 
+    /// Path to the nos-relayd binary to supervise (DHCP relay, #1743).
+    #[arg(long, default_value = "/usr/local/bin/nos-relayd")]
+    relayd_bin: PathBuf,
+
+    /// Extra arguments forwarded to nos-relayd.
+    #[arg(long = "relayd-arg", allow_hyphen_values = true)]
+    relayd_flags: Vec<String>,
+
+    /// Unix socket nos-relayd listens on; served out for `ServiceRef::Relay`.
+    #[arg(long, default_value = "/run/nos/relay.sock")]
+    relayd_listen_socket: PathBuf,
+
     /// Path to nos-configd's IPC Unix socket, used by the watchdog itself to
     /// subscribe to BGP instance and routing table changes. Independent of
     /// `--configd-arg`, which is an opaque pass-through to the child — if
@@ -559,6 +571,7 @@ async fn main() -> anyhow::Result<()> {
             ztp: args.ztpd_listen_socket,
             ntp: args.ntpd_listen_socket,
             probe: args.probed_listen_socket,
+            relay: args.relayd_listen_socket,
         },
         pki.clone(),
     )
@@ -683,6 +696,13 @@ impl FixedSupervision<'_> {
                 Role::Probed,
                 Some(&args.probed_listen_socket),
                 args.probed_flags.clone(),
+            ),
+            (
+                "nos-relayd",
+                args.relayd_bin.clone(),
+                Role::Relayd,
+                Some(&args.relayd_listen_socket),
+                args.relayd_flags.clone(),
             ),
         ];
         fixed

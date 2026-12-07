@@ -1,11 +1,15 @@
 //! `nos-dhcp`: the `DHCPv4` packet pieces `nos-ztpd` and `nos-relayd` share, with
 //! no NOS dependencies (#1743, #1841): the fixed header, the cookie, a bounded
-//! option walker and builder, and an IPv4/UDP frame builder. State machines,
-//! option 82 and `DHCPv6` are not here.
+//! option walker and builder, and an IPv4/UDP frame builder. `agent` (v4 relay
+//! edits, option 82) and `v6` (relay messages) serve `nos-relayd`. State
+//! machines are not here.
 //!
 //! Every reader is bounds-checked: a malformed packet is `None`, never a panic.
 
 use std::net::Ipv4Addr;
+
+pub mod agent;
+pub mod v6;
 
 /// Server port.
 pub const SERVER_PORT: u16 = 67;

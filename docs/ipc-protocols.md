@@ -31,6 +31,7 @@ This page covers what the Rust docs cannot say: framing, connection life cycle a
 | `bfd` | `nos-bfdd` | one | `bfd/src/authz.rs` |
 | `stp` | `nos-stpd` | one | `stp/src/authz.rs` |
 | `lacp`, `lldp`, `radv` | `nos-lacpd`, `nos-lldpd`, `nos-radvd` | one each | none (no `allowed` function in the crate) |
+| `relay` | `nos-relayd` | one | `allowed(role, &request)`: `Status` for `User`/`Restd` |
 | `probe` | `nos-probed` | one | `allowed(role, &request)`: `Run` for `User`/`Restd`; then `GetUserRole` at `nos-configd` |
 
 ## Connection life cycle

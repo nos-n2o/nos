@@ -1,5 +1,5 @@
 [workspace]
-members = ["proto", "proto-derive", "config", "bgp", "rib", "interface", "log", "ospf", "ospf-common", "ospfv3", "cli", "watchdog", "tools/nos-provision", "tools/e2e", "tcp-auth", "dns", "dhcp", "rpl", "log-client", "daemon", "l2-socket", "bfd-socket", "radv-socket", "radv", "probe-socket", "probe", "sandbox", "tc", "nexthop", "mdb", "acl", "lacp", "stp", "lldp", "udld", "ztp", "ntp", "bfd", "fdb", "rest", "password", "pki", "test-support", "tools/rtr-stub", "tools/route-stub", "tools/ztp-stub", "pam", "nss", "ssh", "radius", "tacacs"]
+members = ["proto", "proto-derive", "config", "bgp", "rib", "interface", "log", "ospf", "ospf-common", "ospfv3", "cli", "watchdog", "tools/nos-provision", "tools/e2e", "tcp-auth", "dns", "dhcp", "rpl", "log-client", "daemon", "l2-socket", "bfd-socket", "radv-socket", "radv", "probe-socket", "probe", "relay", "sandbox", "tc", "nexthop", "mdb", "acl", "lacp", "stp", "lldp", "udld", "ztp", "ntp", "bfd", "fdb", "rest", "password", "pki", "test-support", "tools/rtr-stub", "tools/route-stub", "tools/ztp-stub", "pam", "nss", "ssh", "radius", "tacacs"]
 resolver = "3"
 
 [workspace.package]
@@ -43,6 +43,7 @@ nos-bfd-socket     = { path = "bfd-socket", version = "0.1.0" }
 nos-radv-socket    = { path = "radv-socket", version = "0.1.0" }
 nos-probe-socket   = { path = "probe-socket", version = "0.1.0" }
 nos-probe          = { path = "probe", version = "0.1.0" }
+nos-relay          = { path = "relay", version = "0.1.0" }
 nos-tc             = { path = "tc", version = "0.1.0" }
 nos-nexthop        = { path = "nexthop", version = "0.1.0" }
 nos-mdb            = { path = "mdb", version = "0.1.0" }

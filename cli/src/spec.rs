@@ -1306,6 +1306,16 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         |host, table, source, count, interval, size, max_hops| probe_spec(
             nos_proto::ProbeKind::Mtr, host, table, source,
             &ProbeOpts { count, size, interval, max_hops, ..ProbeOpts::default() })?),
+    cmd!(["show" "dhcp-relay"],
+        Doc::Local {
+            summary: "Show the DHCP relay counters per link.",
+            detail: "Queries nos-relayd (resolved via nos-watchdogd): per relayed link and \
+                     family (v4, v6), the profile, the requests and replies relayed, and \
+                     the drops by reason: malformed, hop limit, giaddr spoof, option 82 \
+                     present, no address, rate limited, unmatched and server unreachable.",
+        },
+        Always,
+        Command::ShowDhcpRelay),
     cmd!(["show" "ntp"],
         Doc::Local {
             summary: "Show the NTP/NTS time status.",

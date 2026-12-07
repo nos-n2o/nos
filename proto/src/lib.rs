@@ -43,6 +43,7 @@ pub mod page;
 pub mod paths;
 pub mod probe;
 pub mod radv;
+pub mod relay;
 /// Wire types spoken to and by `nos-ribd`: route sources, pushes, lookups.
 pub mod rib;
 /// The configuration schema: every object an operator can configure.
@@ -139,6 +140,7 @@ pub use probe::{
     TraceMethod,
 };
 pub use radv::{RadvEvent, RadvForeignRouter, RadvLinkAdvertisement, RadvLinkStats, RadvRequest};
+pub use relay::{RelayEvent, RelayLinkStatus, RelayRequest, RelayStatus};
 pub use rib::{
     BgpRoute, BgpRouteUpdate, EvpnRouteInfo, IlmRoute, NextHop, OspfRoute, OspfRouteUpdate,
     PrefixRoutes, ResolvedNextHop, RibEvent, RibRequest, RibSummary, RouteEntry, RouteFilter,

@@ -12,6 +12,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 ### Added
 
 - **ping, traceroute, mtr**: `ping`, `traceroute` and `mtr` in operational mode and `POST /v1/ping|traceroute|mtr` (Server-Sent Events), VRF-aware, run by the new `nos-probed`; limits in the `probe-policy` section. See [ping](docs/protocols/ping.md).
+- **DHCP relay**: `dhcp-relay-profile` with `dhcp-relay` on an interface, subinterface or broadcast domain relays DHCPv4 (option 82, link selection, server-id override) and DHCPv6 to servers in any VRF, run by the new `nos-relayd`; `show dhcp-relay` and `GET /v1/dhcp-relay` count relayed packets and drops. See [DHCP relay](docs/protocols/dhcp-relay.md).
 - **EVPN**: `mac-mobility move-limit`, `move-window` and `auto-release` per BGP instance, and `clear bgp <instance> mac-mobility` (REST `POST /v1/bgp/{instance}/clear-mac-mobility`) to release a frozen duplicate MAC.
 
 - **BGP-4**: sessions with MD5 and TCP-AO authentication, GTSM, route reflection, route-server mode, four-octet ASNs, route flap damping, graceful restart, flowspec (including VPN flowspec) enforced through ACLs, RPKI, BMP, L3VPN and MPLS/segment routing. See [BGP](docs/protocols/bgp.md).
