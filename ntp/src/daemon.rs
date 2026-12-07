@@ -827,4 +827,114 @@ mod tests {
         assert!(!shared.get().synchronized);
         notify_watchdog(Path::new("/nonexistent/w"), 1, 2).await;
     }
+
+    fn fake<Req, Ev>(role: &str, path: &Path, handler: impl Fn(Req) -> Ev + Send + Sync + 'static)
+    where
+        Req: serde::de::DeserializeOwned + Send + 'static,
+        Ev: serde::Serialize + Send + 'static,
+    {
+        use futures::{SinkExt, StreamExt};
+        use nos_proto::IpcCodec;
+        use tokio_util::codec::{FramedRead, FramedWrite};
+        let listener = nos_pki::testing::shared()
+            .identity(role, "")
+            .listen(path)
+            .unwrap();
+        let handler = Arc::new(handler);
+        tokio::spawn(async move {
+            loop {
+                let incoming = listener.accept_resilient().await;
+                let handler = handler.clone();
+                tokio::spawn(async move {
+                    let Ok((s, _, _)) = incoming.handshake_as(Role::parse).await else {
+                        return;
+                    };
+                    let (r, w) = tokio::io::split(s);
+                    let mut r = FramedRead::new(r, IpcCodec::<Req>::default());
+                    let mut w = FramedWrite::new(w, IpcCodec::<Ev>::default());
+                    while let Some(Ok(req)) = r.next().await {
+                        if w.send(handler(req)).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    /// The run loop against a fake `nos-configd`, a fake watchdog and a UDP
+    /// server that is two hours ahead: the first sync steps, tells the
+    /// watchdog, and `show ntp` says synchronized.
+    #[tokio::test]
+    async fn the_loop_syncs_from_a_server_and_reports_the_step() {
+        use nos_proto::{Event, Request};
+        nos_pki::testing::shared().install("ntpd", "");
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let port = server.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let mut buf = [0u8; 64];
+            loop {
+                let (n, from) = server.recv_from(&mut buf).await.unwrap();
+                let req = Header::decode(&buf[..n]).unwrap();
+                let now = Ts::from_unix_nanos(Noop::default().now_ns() + 7_200_000_000_000);
+                let reply = Header {
+                    vn: 4,
+                    mode: 4,
+                    stratum: 2,
+                    origin: req.transmit,
+                    receive: now,
+                    transmit: now,
+                    ..Header::default()
+                };
+                server.send_to(&reply.encode(), from).await.unwrap();
+            }
+        });
+        let mut config = nos_proto::Config::default();
+        let mut srv = cfg("lo", false);
+        srv.address = "127.0.0.1".parse().unwrap();
+        srv.port = Some(port);
+        config.ntp.servers = vec![srv];
+        let tmp = tempfile::tempdir().unwrap();
+        let (cs, wd) = (tmp.path().join("cs"), tmp.path().join("wd"));
+        fake("configd", &cs, move |r: Request| match r {
+            Request::Get => Event::Config(config.clone().into()),
+            _ => Event::Error("unexpected".into()),
+        });
+        let stepped = Arc::new(Mutex::new(Vec::new()));
+        let seen = stepped.clone();
+        fake("watchdog", &wd, move |r: WatchdogRequest| {
+            if let WatchdogRequest::ClockStepped { old, new } = r {
+                seen.lock().unwrap().push((old, new));
+                WatchdogEvent::Ok
+            } else {
+                WatchdogEvent::NotAvailable
+            }
+        });
+        let clock = Arc::new(Noop::default());
+        let (tx, rx) = watch::channel(false);
+        let shared = Shared::new("noop");
+        let p = Params {
+            config_socket: cs,
+            watchdog_socket: wd,
+            clock: clock.clone(),
+            min_poll_exp: 6,
+            burst_secs: 1,
+        };
+        let t = tokio::spawn(run(p, shared.clone(), rx));
+        for _ in 0..40 {
+            if shared.get().synchronized {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        assert!(shared.get().synchronized, "{:?}", shared.get());
+        assert_eq!(clock.calls.lock().unwrap()[0].0, "step");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(stepped.lock().unwrap().len(), 1);
+        tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), t)
+            .await
+            .unwrap()
+            .unwrap();
+    }
 }

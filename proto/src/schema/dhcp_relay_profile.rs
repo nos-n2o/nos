@@ -242,4 +242,40 @@ mod tests {
         p.option_82.enable = true;
         assert!(p.check().is_ok());
     }
+
+    #[test]
+    fn references_and_whole_profile_validation() {
+        use garde::Validate;
+        let mut c = Config::default();
+        assert_eq!(DhcpRelayServer::default().address.to_string(), "0.0.0.0");
+        assert!(dhcp_relay_reference_valid(None, &c).is_ok());
+        let missing = "p".to_string();
+        assert!(dhcp_relay_reference_valid(Some(&missing), &c).is_err());
+        assert!(source_interface_valid(None, &c).is_ok());
+        assert!(source_interface_valid(Some(&"lo0".to_string()), &c).is_err());
+        c.interfaces.push(crate::schema::Interface {
+            name: "lo0".into(),
+            ..Default::default()
+        });
+        assert!(source_interface_valid(Some(&"lo0".to_string()), &c).is_ok());
+        let p = DhcpRelayProfile {
+            name: "p".into(),
+            servers: vec![srv("192.0.2.1")],
+            source_interface: Some("lo0".into()),
+            ..Default::default()
+        };
+        let r = p.validate_with(&c);
+        assert!(r.is_ok(), "{r:?}");
+        c.dhcp_relay_profiles.push(p.clone());
+        assert!(dhcp_relay_reference_valid(Some(&missing), &c).is_ok());
+        // A bad name, no server, an unknown source and a zero rate all fail.
+        let bad = DhcpRelayProfile {
+            name: "has space".into(),
+            servers: vec![],
+            source_interface: Some("nope".into()),
+            rate_limit: 0,
+            ..Default::default()
+        };
+        assert!(bad.validate_with(&c).is_err());
+    }
 }

@@ -262,4 +262,104 @@ mod tests {
         )
         .await;
     }
+
+    fn fake<Req, Ev>(
+        role: &str,
+        path: &Path,
+        handler: impl Fn(Req) -> Vec<Ev> + Send + Sync + 'static,
+    ) where
+        Req: serde::de::DeserializeOwned + Send + 'static,
+        Ev: serde::Serialize + Send + 'static,
+    {
+        use futures::SinkExt;
+        use nos_proto::IpcCodec;
+        use tokio_util::codec::{FramedRead, FramedWrite};
+        let listener = nos_pki::testing::shared()
+            .identity(role, "")
+            .listen(path)
+            .unwrap();
+        let handler = std::sync::Arc::new(handler);
+        tokio::spawn(async move {
+            loop {
+                let incoming = listener.accept_resilient().await;
+                let handler = handler.clone();
+                tokio::spawn(async move {
+                    let Ok((s, _, _)) = incoming.handshake_as(Role::parse).await else {
+                        return;
+                    };
+                    let (r, w) = tokio::io::split(s);
+                    let mut r = FramedRead::new(r, IpcCodec::<Req>::default());
+                    let mut w = FramedWrite::new(w, IpcCodec::<Ev>::default());
+                    while let Some(Ok(req)) = r.next().await {
+                        for e in handler(req) {
+                            if w.send(e).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                    // A subscriber stays connected until the client leaves.
+                });
+            }
+        });
+    }
+
+    #[tokio::test]
+    async fn the_loop_follows_configd_and_interfaced() {
+        use nos_proto::{
+            BroadcastDomainStatus, ConfigDiff, InterfaceAddress, InterfaceEvent, Request,
+            WatchdogEvent, WatchdogRequest,
+        };
+        nos_pki::testing::shared().install("relayd", "");
+        let tmp = tempfile::tempdir().unwrap();
+        let (wd, cs, ifs) = (
+            tmp.path().join("wd"),
+            tmp.path().join("cs"),
+            tmp.path().join("if"),
+        );
+        let ifs2 = ifs.clone();
+        fake("watchdog", &wd, move |r: WatchdogRequest| {
+            vec![match r {
+                WatchdogRequest::ResolveEndpoint {
+                    service: ServiceRef::Interfaces,
+                } => WatchdogEvent::Endpoint(ifs2.clone()),
+                _ => WatchdogEvent::NotAvailable,
+            }]
+        });
+        fake("interfaced", &ifs, |r: InterfaceRequest| {
+            vec![match r {
+                InterfaceRequest::GetBroadcastDomain { name } => {
+                    InterfaceEvent::BroadcastDomain(BroadcastDomainStatus {
+                        name,
+                        addresses: vec![InterfaceAddress {
+                            address: "10.9.0.1/24".parse().unwrap(),
+                            label: None,
+                        }],
+                        routing_table: None,
+                        link_local_address: None,
+                        bridge_name: Some("br9".into()),
+                        mtu: None,
+                        speed_mbps: None,
+                    })
+                }
+                _ => InterfaceEvent::NotFound,
+            }]
+        });
+        let config = cfg();
+        fake("configd", &cs, move |r: Request| match r {
+            Request::SubscribeDiff { .. } => vec![Event::Diff(ConfigDiff::default())],
+            Request::Get => vec![Event::Config(config.clone().into())],
+            _ => vec![],
+        });
+        let bds = broadcast_domains(&wd, &cfg()).await;
+        assert_eq!(bds["bd1"].bridge, "br9");
+        let hub = Hub::new(crate::state::Shared::default());
+        let (tx, rx) = watch::channel(false);
+        let t = tokio::spawn(run(cs, wd, hub, rx));
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), t)
+            .await
+            .unwrap()
+            .unwrap();
+    }
 }
