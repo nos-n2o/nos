@@ -532,6 +532,27 @@ mod tests {
             first_event(&ps, bad).await,
             ProbeEvent::Refused { .. }
         ));
+        // A routing table whose VRF nobody knows yet is unavailable, not a hang.
+        let mut vrf = run_spec();
+        vrf.routing_table = Some("rt1".into());
+        let ProbeEvent::Refused { kind, .. } = first_event(&ps, vrf).await else {
+            panic!("not refused")
+        };
+        assert_eq!(kind, RefusalKind::Unavailable);
+        // A link-local destination needs a source interface; a source of the
+        // other family is refused.
+        let mut ll = run_spec();
+        ll.host = "fe80::1".parse().unwrap();
+        let ProbeEvent::Refused { reason, .. } = first_event(&ps, ll).await else {
+            panic!("not refused")
+        };
+        assert!(reason.contains("link-local"), "{reason}");
+        let mut mixed = run_spec();
+        mixed.source = Some("2001:db8::1".into());
+        let ProbeEvent::Refused { reason, .. } = first_event(&ps, mixed).await else {
+            panic!("not refused")
+        };
+        assert!(reason.contains("family"), "{reason}");
         let mut unreachable_name = run_spec();
         unreachable_name.host = "no-such-host.invalid".parse().unwrap();
         let ProbeEvent::Refused { reason, .. } = first_event(&ps, unreachable_name).await else {
