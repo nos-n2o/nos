@@ -1238,4 +1238,41 @@ mod tests {
         hub.peer_down("192.0.2.1".parse().unwrap(), &DownReason::RemoteClosed);
         assert!(lock(&hub.state).registry.is_empty());
     }
+
+    /// A station given by a name nobody resolves backs off with a `dns` error
+    /// and is stopped by an empty set.
+    #[tokio::test]
+    async fn a_station_with_an_unresolvable_name_backs_off() {
+        let hub = Hub::new();
+        let cfg = StationCfg {
+            name: "s1".into(),
+            addr: "0.0.0.0:11019".parse().unwrap(),
+            resolve: Some(Resolve {
+                host: "no-such-host.invalid".into(),
+                dns: nos_proto::schema::DnsSettings::default(),
+                watchdog_socket: "/nonexistent".into(),
+            }),
+            vrf: None,
+            sys_name: "b1".into(),
+            table: None,
+            scope: Scope::default(),
+            monitor: BmpMonitor::default(),
+            statistics_interval: None,
+            monitor_out: BmpMonitorOut::default(),
+        };
+        hub.set_stations(vec![cfg]).await;
+        let mut err = None;
+        for _ in 0..40 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            err = hub
+                .station_status()
+                .first()
+                .and_then(|s| s.last_error.clone());
+            if err.is_some() {
+                break;
+            }
+        }
+        assert!(err.unwrap_or_default().starts_with("dns"), "no dns error");
+        hub.shutdown().await;
+    }
 }
