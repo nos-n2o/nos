@@ -191,6 +191,18 @@ fn kernel_name(interface: &str, tag: u16) -> String {
     }
 }
 
+/// Table and addresses of an interface: its own (a loopback), plus the
+/// untagged subinterface (tag 0), where a physical link carries its L3 config.
+fn l3_of(i: &nos_proto::Interface) -> (Option<String>, Vec<IpNet>) {
+    let mut table = i.routing_table.clone();
+    let mut addrs: Vec<IpNet> = i.addresses.iter().map(|a| a.address).collect();
+    for s in i.subinterfaces.iter().filter(|s| s.tag == 0) {
+        table = table.or_else(|| s.routing_table.clone());
+        addrs.extend(s.addresses.iter().map(|a| a.address));
+    }
+    (table, addrs)
+}
+
 /// Every attach point whose profile exists; the first attachment of a device
 /// wins. `bds` is what `nos-interfaced` knows of each `BroadcastDomain`.
 #[allow(
@@ -215,7 +227,7 @@ pub fn desired_links(cfg: &Config, bds: &HashMap<String, BdInfo>) -> Vec<LinkCon
             .source_interface
             .as_ref()
             .and_then(|n| cfg.interfaces.iter().find(|i| &i.name == n))
-            .map_or_default(|i| i.addresses.iter().map(|a| a.address).collect());
+            .map_or_default(|i| l3_of(i).1);
         out.push(LinkConfig {
             device,
             table,
@@ -234,13 +246,8 @@ pub fn desired_links(cfg: &Config, bds: &HashMap<String, BdInfo>) -> Vec<LinkCon
     };
     let addrs = |v: &[nos_proto::InterfaceAddress]| v.iter().map(|a| a.address).collect();
     for i in &cfg.interfaces {
-        add(
-            i.name.clone(),
-            i.dhcp_relay.as_ref(),
-            i.routing_table.clone(),
-            addrs(&i.addresses),
-            i.mtu,
-        );
+        let (table, own) = l3_of(i);
+        add(i.name.clone(), i.dhcp_relay.as_ref(), table, own, i.mtu);
         for s in &i.subinterfaces {
             add(
                 kernel_name(&i.name, s.tag),
@@ -384,6 +391,28 @@ mod tests {
         let d = desired_links(&cfg, &bds);
         assert_eq!(d[0].source_v4, Some("192.0.2.77".parse().unwrap()));
         assert_eq!(d[0].source_v6, Some("2001:db8:77::1".parse().unwrap()));
+    }
+
+    #[test]
+    fn a_physical_link_takes_its_untagged_subinterface() {
+        let cfg = Config {
+            interfaces: vec![Interface {
+                name: "eth1".into(),
+                dhcp_relay: Some("p".into()),
+                subinterfaces: vec![Subinterface {
+                    tag: 0,
+                    addresses: vec![ia("10.77.3.1/24")],
+                    routing_table: Some("rt1".into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            dhcp_relay_profiles: vec![profile("p")],
+            ..Default::default()
+        };
+        let d = desired_links(&cfg, &HashMap::new());
+        assert_eq!(d[0].table.as_deref(), Some("rt1"));
+        assert_eq!(d[0].link_v4().unwrap().addr().to_string(), "10.77.3.1");
     }
 
     #[test]

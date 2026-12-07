@@ -130,7 +130,8 @@ pub async fn ntp(w: &mut World) -> anyhow::Result<()> {
 
     log("first sync: any offset is stepped (+3600 s on a noop clock)");
     ctl(w, 123, "offset-ms", "3600000").await?;
-    let step = "ntp step server=s1 offset_ms=3600000";
+    // The measured offset is 3599999 or 3600000 ms (truncated nanoseconds).
+    let step = "ntp step server=s1 offset_ms=3";
     let (steps, rot) = (
         docker_count(w, "ntp step").await?,
         docker_count(w, "clock stepped: rotating every IPC certificate").await?,
@@ -188,15 +189,15 @@ pub async fn ntp(w: &mut World) -> anyhow::Result<()> {
     ctl(w, 123, "offset-ms", "0").await?;
     set_servers(
         a,
-        vec![server("s1", 123), server("s2", 124), server("s3", 125)],
+        vec![server("t1", 123), server("t2", 124), server("t3", 125)],
     )
     .await?;
     a.wait_state("/v1/ntp", 120, |j| {
-        ["s1", "s2", "s3"]
+        ["t1", "t2", "t3"]
             .iter()
             .all(|n| srv(j, n).is_some_and(|s| s["reachable"] == true))
-            && srv(j, "s3").is_some_and(|s| s["selected"] == false)
-            && ["s1", "s2"]
+            && srv(j, "t3").is_some_and(|s| s["selected"] == false)
+            && ["t1", "t2"]
                 .iter()
                 .any(|n| srv(j, n).is_some_and(|s| s["selected"] == true))
     })

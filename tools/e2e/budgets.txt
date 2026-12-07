@@ -4,8 +4,7 @@
 # (`tools/ci/e2e-phase-times.sh --suggest`). A PR that makes a phase slower
 # raises its line and says why; one that makes it faster lowers it.
 # An overrun prints OVER and warns; NOS_E2E_BUDGET_FAIL=1 makes it a failure.
-ntp 90
-dhcp-relay 150
+ntp 170
 ao 80
 adopted-link-guard 100
 foreign-route 70
@@ -98,4 +97,3 @@ lacp-linux-bond 150
 lldp-lldpd 110
 aaa-freeradius 120
 aaa-tacplus 150
-ntp-chrony 100

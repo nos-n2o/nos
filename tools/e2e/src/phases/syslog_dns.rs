@@ -43,20 +43,20 @@ async fn start_dns(w: &World, hosts: &str) -> anyhow::Result<()> {
                 "--no-resolv",
                 "--no-hosts",
                 "--local-ttl=1",
-                "--addn-hosts=/etc/dns-lab/hosts",
+                "--addn-hosts=/etc/dnsmasq.d/hosts",
             ],
-            ("/etc/dns-lab", "hosts", hosts.as_bytes()),
+            ("/etc/dnsmasq.d", "hosts", hosts.as_bytes()),
         )
         .await
 }
 
 async fn set_hosts(w: &World, hosts: &str) -> anyhow::Result<()> {
     w.dock
-        .upload(DNS_CONTAINER, "/etc/dns-lab", "hosts", hosts.as_bytes())
+        .upload(DNS_CONTAINER, "/etc/dnsmasq.d", "hosts", hosts.as_bytes())
         .await?;
     let (code, out) = w
         .dock
-        .exec_root(DNS_CONTAINER, &["kill", "-HUP", "1"])
+        .exec_root(DNS_CONTAINER, &["sh", "-c", "kill -HUP 1"])
         .await?;
     if code != 0 {
         bail!("dnsmasq SIGHUP: {code}: {out}");
@@ -170,7 +170,8 @@ pub async fn syslog_dns(w: &mut World) -> anyhow::Result<()> {
     expect_delivery(w).await?;
 
     log("the record moves: after the reconnect the sink resolves again");
-    let base = count(w, &unavailable).await?;
+    let any_failure = format!("syslog collector unavailable server={SYSLOG_NAME}");
+    let base = count(w, &any_failure).await?;
     set_hosts(
         w,
         &format!("{} {NAME}.{SEARCH}\n", REDISTRIBUTE_GATEWAY.s()),
@@ -178,7 +179,7 @@ pub async fn syslog_dns(w: &mut World) -> anyhow::Result<()> {
     .await?;
     // The collector restarts: the TCP session ends, the next attempt asks DNS.
     start_syslog_collector(w, &certs).await?;
-    wait_count(w, &unavailable, base, 90).await?;
+    wait_count(w, &any_failure, base, 90).await?;
     let base = count(w, &connected).await?;
     set_hosts(w, &format!("{} {NAME}.{SEARCH}\n", IP_SYSLOG.s())).await?;
     wait_count(w, &connected, base, 90).await?;

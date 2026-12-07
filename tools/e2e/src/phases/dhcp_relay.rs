@@ -109,8 +109,9 @@ pub async fn dhcp_relay(w: &mut World) -> anyhow::Result<()> {
     if !out.contains(&format!("client offer yiaddr={LEASE} opt82=false"))
         || !out.contains(&format!("client ack yiaddr={LEASE} opt82=false"))
     {
+        let counters = a.rest(Method::GET, "/v1/dhcp-relay", None).await?.1;
         bail!(
-            "client exchange through the relay failed:\n{out}\nrelay log: {}",
+            "client exchange through the relay failed:\n{out}\ncounters: {counters}\nrelay log: {}",
             a.tail("relay", 10).join("\n")
         );
     }
