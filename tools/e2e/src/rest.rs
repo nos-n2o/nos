@@ -25,6 +25,7 @@ pub struct Identity {
 
 struct Session {
     client: Client,
+    opened: Instant,
     renew_at: Instant,
 }
 
@@ -135,6 +136,23 @@ impl Rest {
         }))
     }
 
+    /// Forgets the pooled client: the next call logs in and opens a new
+    /// connection. A connection must not outlive a change of the MTU of the
+    /// interface it uses (#1975): its MSS was negotiated at the old MTU, and
+    /// the veth peer drops a full-size segment without an ICMP.
+    pub async fn drop_connections(&self) {
+        *self.session.lock().await = None;
+    }
+
+    /// Age of the pooled connection, for failure messages.
+    pub async fn connection_age(&self) -> Option<Duration> {
+        self.session
+            .lock()
+            .await
+            .as_ref()
+            .map(|s| s.opened.elapsed())
+    }
+
     /// A client presenting the harness's own certificate, logging in on first
     /// use and again once the certificate is half spent.
     pub async fn client(&self) -> anyhow::Result<Client> {
@@ -151,8 +169,28 @@ impl Rest {
         let client = self.with_identity(&identity)?;
         *session = Some(Session {
             client: client.clone(),
+            opened: Instant::now(),
             renew_at: Instant::now() + identity.lifetime / 2,
         });
         Ok(client)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn drop_connections_forgets_the_session() {
+        let ca = rcgen::generate_simple_self_signed(vec!["ca".to_string()]).unwrap();
+        let rest = Rest::new("127.0.0.1", 1, ca.cert.pem().into_bytes());
+        *rest.session.lock().await = Some(Session {
+            client: rest.anonymous().unwrap(),
+            opened: Instant::now(),
+            renew_at: Instant::now() + Duration::from_secs(30),
+        });
+        assert!(rest.connection_age().await.is_some());
+        rest.drop_connections().await;
+        assert!(rest.connection_age().await.is_none());
     }
 }
