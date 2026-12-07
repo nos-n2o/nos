@@ -73,30 +73,7 @@ async fn main() -> anyhow::Result<()> {
         return client(&raw[1..]).await;
     }
     let a = Args::parse();
-    let body = base64::engine::general_purpose::STANDARD.decode(&a.config_b64)?;
-    let kp = rcgen::KeyPair::generate()?;
-    let host = a.host_name.clone().unwrap_or_else(|| a.ip.to_string());
-    let cert = rcgen::CertificateParams::new(vec![host.clone()])?.self_signed(&kp)?;
-    let der = cert.der().to_vec();
-    let (_, x) = x509_parser::parse_x509_certificate(&der)?;
-    let spki: [u8; 32] = Sha256::digest(x.tbs_certificate.subject_pki.raw).into();
-    let file: [u8; 32] = Sha256::digest(&body).into();
-    let url = format!("{}://{host}/ztp.yaml", a.scheme);
-    println!("ztp-stub up url={url} spki={}", a.spki);
-
-    let reply = Reply {
-        yiaddr: a.offer,
-        server_id: Some(a.ip),
-        subnet_mask: Some(Ipv4Addr::new(255, 255, 255, 0)),
-        routers: vec![a.ip],
-        dns: vec![a.ip],
-        lease_secs: Some(120),
-        bootfile: (!a.no_url).then(|| url.into_bytes()),
-        spki_sha256: pick(&a.spki, spki)?,
-        file_sha256: pick(&a.file_sha, file)?,
-        ..Reply::default()
-    };
-
+    let (reply, body, tls, _spki) = prepare(&a)?;
     let dhcp = tokio::spawn(serve_dhcp(
         UdpSocket::bind("0.0.0.0:67").await?,
         reply,
@@ -112,14 +89,6 @@ async fn main() -> anyhow::Result<()> {
         body.clone(),
         None,
     ));
-    let key = rustls::pki_types::PrivateKeyDer::try_from(kp.serialize_der())
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let tls = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_protocol_versions(&[&rustls::version::TLS13])?
-    .with_no_client_auth()
-    .with_single_cert(vec![der.into()], key)?;
     let https = tokio::spawn(serve_http(
         TcpListener::bind(("0.0.0.0", 443)).await?,
         body,
@@ -130,7 +99,42 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `ports` is (client, server): 68 and 67 outside tests.
+/// The DHCP answer, the served file, the TLS server config and the SPKI hash
+/// of its certificate.
+fn prepare(a: &Args) -> anyhow::Result<(Reply, Vec<u8>, rustls::ServerConfig, [u8; 32])> {
+    let body = base64::engine::general_purpose::STANDARD.decode(&a.config_b64)?;
+    let kp = rcgen::KeyPair::generate()?;
+    let host = a.host_name.clone().unwrap_or_else(|| a.ip.to_string());
+    let cert = rcgen::CertificateParams::new(vec![host.clone()])?.self_signed(&kp)?;
+    let der = cert.der().to_vec();
+    let (_, x) = x509_parser::parse_x509_certificate(&der)?;
+    let spki: [u8; 32] = Sha256::digest(x.tbs_certificate.subject_pki.raw).into();
+    let file: [u8; 32] = Sha256::digest(&body).into();
+    let url = format!("{}://{host}/ztp.yaml", a.scheme);
+    println!("ztp-stub up url={url} spki={}", a.spki);
+    let reply = Reply {
+        yiaddr: a.offer,
+        server_id: Some(a.ip),
+        subnet_mask: Some(Ipv4Addr::new(255, 255, 255, 0)),
+        routers: vec![a.ip],
+        dns: vec![a.ip],
+        lease_secs: Some(120),
+        bootfile: (!a.no_url).then(|| url.into_bytes()),
+        spki_sha256: pick(&a.spki, spki)?,
+        file_sha256: pick(&a.file_sha, file)?,
+        ..Reply::default()
+    };
+    let key = rustls::pki_types::PrivateKeyDer::try_from(kp.serialize_der())
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let tls = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_protocol_versions(&[&rustls::version::TLS13])?
+    .with_no_client_auth()
+    .with_single_cert(vec![der.into()], key)?;
+    Ok((reply, body, tls, spki))
+}
+
 async fn serve_dhcp(
     sock: UdpSocket,
     reply: Reply,
@@ -484,5 +488,72 @@ mod tests {
     async fn client_rejects_bad_arguments() {
         assert!(client(&[]).await.is_err());
         assert!(client(&["eth9".into(), "zz".into()]).await.is_err());
+    }
+
+    fn args(extra: &[&str]) -> Args {
+        let mut v = vec![
+            "nos-ztp-stub",
+            "--ip",
+            "127.0.0.1",
+            "--offer",
+            "10.0.0.50",
+            "--config-b64",
+            "aG9zdG5hbWU6IHgK",
+        ];
+        v.extend_from_slice(extra);
+        Args::parse_from(v)
+    }
+
+    #[test]
+    fn prepare_builds_the_answer() {
+        let (r, body, _tls, spki) = prepare(&args(&[])).unwrap();
+        assert_eq!(body, b"hostname: x\n");
+        assert_eq!(r.spki_sha256.as_deref(), Some(&spki[..]));
+        assert!(r.file_sha256.is_none());
+        assert_eq!(
+            r.bootfile.as_deref(),
+            Some(&b"https://127.0.0.1/ztp.yaml"[..])
+        );
+        let (r, ..) =
+            prepare(&args(&["--no-url", "--spki", "none", "--file-sha", "auto"])).unwrap();
+        assert!(r.bootfile.is_none() && r.spki_sha256.is_none() && r.file_sha256.is_some());
+        assert!(prepare(&args(&["--spki", "zz"])).is_err());
+    }
+
+    #[tokio::test]
+    async fn https_serves_to_a_pinned_client() {
+        let (_, body, tls, spki) = prepare(&args(&["--scheme", "https"])).unwrap();
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let t = tokio::spawn(serve_http(
+            l,
+            body.clone(),
+            Some(tokio_rustls::TlsAcceptor::from(Arc::new(tls))),
+        ));
+        let plan = nos_ztp::dhcp::Plan {
+            address: Ipv4Addr::new(10, 0, 0, 50),
+            prefix_len: 24,
+            router: None,
+            dns: vec![],
+            url: nos_ztp::http::Url {
+                https: true,
+                host: "127.0.0.1".into(),
+                port,
+                path: "/ztp.yaml".into(),
+            },
+            spki: Some(spki),
+            file_hash: None,
+        };
+        let got = nos_ztp::fetch::get(&plan, "127.0.0.1".parse().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(got, body);
+        // A wrong pin is refused by the client.
+        let mut bad = plan;
+        bad.spki = Some([0; 32]);
+        assert!(nos_ztp::fetch::get(&bad, "127.0.0.1".parse().unwrap())
+            .await
+            .is_err());
+        t.abort();
     }
 }
