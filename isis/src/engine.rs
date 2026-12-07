@@ -9,7 +9,7 @@
 //! from inside a `Shared` closure.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use nos_l2_socket::{ISIS_ALL_ISS, ISIS_ALL_L1, ISIS_ALL_L2};
 use nos_proto::schema::{IsisNetworkType, IsisRestartMode, IsisType};
@@ -20,6 +20,7 @@ use crate::auth::{AuthError, KeySet, LogLimit};
 use crate::lsdb::{build_purge, compare, purge_acceptable, seal, Cmp, Lsdb, Timers};
 use crate::originate::{self, idx, Leaked, OwnInfo, Redist};
 use crate::packet::{Csnp, LanId, Lsp, LspEntry, LspId, Pdu, Psnp, SystemId, Tlv};
+use crate::restart::{HelloGr, Own, Phase, Restarter, Step};
 use crate::spf::{self, Route, SpfResult};
 
 /// LSPs sent per circuit per poll (about 130 a second at the 250 ms poll).
@@ -49,6 +50,8 @@ pub struct InstanceCfg {
     pub auth: [Option<KeySet>; 2],
     /// The configured graceful-restart mode (`GetStatus`).
     pub restart_mode: IsisRestartMode,
+    /// RFC 8706 `(t1, t2, hold)`, seconds.
+    pub restart_timers: (u16, u16, u16),
     /// Multi-topology IPv6 (MT 2) is configured (`GetStatus`).
     pub mt_ipv6: bool,
 }
@@ -136,6 +139,13 @@ pub struct Engine {
     redistributed: BTreeMap<ipnet::IpNet, RedistributedRoute>,
     /// Counters.
     pub stats: EngineStats,
+    /// RFC 8706 restarting or starting state.
+    pub restart: Restarter,
+    /// A restart to begin once the configuration is known: the phase and
+    /// whether it was planned (set at start from the marker).
+    pub pending_restart: Option<(Phase, bool)>,
+    /// A planned shutdown: our hellos carry PR with this many seconds.
+    pub planned_shutdown: Option<u16>,
 }
 
 fn dst_for(network: IsisNetworkType, level: IsisLevel) -> [u8; 6] {
@@ -213,6 +223,9 @@ impl Engine {
             leaked: [Vec::new(), Vec::new()],
             redistributed: BTreeMap::new(),
             stats: EngineStats::default(),
+            restart: Restarter::default(),
+            pending_restart: None,
+            planned_shutdown: None,
         }
     }
 
@@ -271,6 +284,79 @@ impl Engine {
         }
         self.cfg = cfg;
         self.spf_due = Some(now);
+        if let Some(c) = &self.cfg
+            && let Some((phase, planned)) = self.pending_restart.take()
+            && c.restart_mode == IsisRestartMode::Restarter
+        {
+            let levels = [c.is_type.has_l1(), c.is_type.has_l2()];
+            let t2 = Duration::from_secs(u64::from(c.restart_timers.1));
+            self.restart.begin(phase, levels, t2, now);
+            info!(
+                planned,
+                state = phase.as_str(),
+                "isis graceful restart: started"
+            );
+        }
+    }
+
+    /// What our hellos announce (RFC 8706): PR during a planned shutdown,
+    /// else RR or SA while restarting or starting; off with mode `off`.
+    #[must_use]
+    pub fn hello_gr(&self) -> HelloGr {
+        let enabled = self.cfg.as_ref().is_some_and(|c| c.restart_mode.helps());
+        let own = match (self.planned_shutdown, self.restart.phase()) {
+            (Some(t), _) => Own::Planned(t),
+            (None, Phase::Restarting) => Own::Restarting,
+            (None, Phase::Starting) => Own::Starting,
+            (None, Phase::Normal) => Own::Normal,
+        };
+        HelloGr { enabled, own }
+    }
+
+    /// RFC 8706 T1: how often an unacknowledged RR is resent.
+    #[must_use]
+    pub fn restart_t1(&self) -> Duration {
+        Duration::from_secs(u64::from(
+            self.cfg.as_ref().map_or(3, |c| c.restart_timers.0),
+        ))
+    }
+
+    /// An RA acknowledged our restart with `remaining` seconds (T3).
+    pub fn restart_on_ra(&mut self, remaining: u16, now: Instant) {
+        self.restart.on_ra(remaining, now);
+    }
+
+    /// RFC 8706 helper: a neighbor on `circuit` restarts at `level`: every
+    /// LSP is flagged for it and a complete CSNP set goes out.
+    pub fn help_restart(&mut self, circuit: &str, level: IsisLevel) {
+        let l = idx(level);
+        if !self.circuit_ok(circuit, l) {
+            return;
+        }
+        for e in self.db[l].map.values_mut() {
+            e.srm.insert(circuit.to_string(), None);
+        }
+        if let Some(c) = self.circuits.get_mut(circuit) {
+            c.csnp_now[l] = true;
+        }
+    }
+
+    /// Advances the restart timers; at the end, origination and the SPF
+    /// resume.
+    pub fn restart_tick(&mut self, now: Instant) -> Vec<Step> {
+        let up: [Vec<String>; 2] = [0, 1].map(|l| {
+            self.circuits
+                .iter()
+                .filter(|(_, c)| c.view.levels[l] && c.view.up[l])
+                .map(|(n, _)| n.clone())
+                .collect()
+        });
+        let steps = self.restart.tick(now, &up);
+        if !steps.is_empty() {
+            self.force_regen = true;
+            self.spf_due.get_or_insert(now);
+        }
+        steps
     }
 
     /// Records the circuit's state; floods the database over a circuit that
@@ -449,9 +535,16 @@ impl Engine {
         }
         lsp.remaining_lifetime = lsp.remaining_lifetime.min(crate::lsdb::MAX_AGE_WIRE);
         let id = lsp.lsp_id;
+        self.restart.received(lsp.level, id);
         if id.system_id == self.sid() {
-            self.on_own_lsp(circuit, &lsp, now);
-            return;
+            if !self.restart.holds_origination() {
+                self.on_own_lsp(circuit, &lsp, now);
+                return;
+            }
+            // RFC 8706: our LSP from before the restart is kept as any
+            // other (not purged) and our next one goes above it.
+            let f = self.floor.entry((lsp.level, id)).or_insert(0);
+            *f = (*f).max(lsp.sequence);
         }
         let cur = self.db[l]
             .map
@@ -578,6 +671,7 @@ impl Engine {
         if !self.circuit_ok(circuit, l) {
             return;
         }
+        self.restart.on_csnp(circuit, csnp.level);
         let listed = entries_of(&csnp.tlvs);
         let mut mentioned = BTreeSet::new();
         for h in &listed {
@@ -585,6 +679,7 @@ impl Engine {
             match self.db[l].map.get_mut(&h.lsp_id) {
                 None => {
                     if h.remaining_lifetime != 0 && h.sequence != 0 {
+                        self.restart.requested(csnp.level, h.lsp_id);
                         let req = LspEntry {
                             remaining_lifetime: 0,
                             lsp_id: h.lsp_id,
@@ -605,6 +700,7 @@ impl Engine {
                     }
                     Cmp::Newer => {
                         let hdr = e.header(now);
+                        self.restart.requested(csnp.level, h.lsp_id);
                         self.ssn_add(circuit, l, hdr, now);
                     }
                     Cmp::Older => {
@@ -1104,6 +1200,7 @@ mod tests {
             redistribute_metric: 0,
             auth: [None, None],
             restart_mode: IsisRestartMode::Helper,
+            restart_timers: (3, 60, 60),
             mt_ipv6: false,
         }
     }
@@ -1881,5 +1978,127 @@ mod tests {
         for t in e.poll_tx("eth1", now) {
             assert_eq!(strict.verify(&t.pdu), Ok(()));
         }
+    }
+
+    // ---- RFC 8706 ----------------------------------------------------------
+
+    fn restarter_cfg() -> InstanceCfg {
+        InstanceCfg {
+            restart_mode: IsisRestartMode::Restarter,
+            restart_timers: (2, 30, 45),
+            ..cfg(1)
+        }
+    }
+
+    #[test]
+    fn a_pending_restart_begins_with_the_config_only_for_a_restarter() {
+        let now = Instant::now();
+        let mut e = Engine::new(Timers::default());
+        assert_eq!(e.hello_gr(), HelloGr::default());
+        assert_eq!(e.restart_t1(), Duration::from_secs(3));
+        e.pending_restart = Some((Phase::Restarting, true));
+        e.set_config(Some(cfg(1)), now);
+        assert_eq!(e.restart.phase(), Phase::Normal, "helper: no restart");
+        assert_eq!(
+            e.hello_gr(),
+            HelloGr {
+                enabled: true,
+                own: Own::Normal
+            }
+        );
+        e.pending_restart = Some((Phase::Restarting, true));
+        e.set_config(Some(restarter_cfg()), now);
+        assert_eq!(e.restart.phase(), Phase::Restarting);
+        assert_eq!(e.hello_gr().own, Own::Restarting);
+        assert_eq!(e.restart_t1(), Duration::from_secs(2));
+        e.planned_shutdown = Some(45);
+        assert_eq!(e.hello_gr().own, Own::Planned(45));
+        let mut s = Engine::new(Timers::default());
+        s.pending_restart = Some((Phase::Starting, false));
+        s.set_config(Some(restarter_cfg()), now);
+        assert_eq!(s.hello_gr().own, Own::Starting);
+        s.set_config(
+            Some(InstanceCfg {
+                restart_mode: IsisRestartMode::Off,
+                ..restarter_cfg()
+            }),
+            now,
+        );
+        assert!(!s.hello_gr().enabled);
+    }
+
+    #[test]
+    fn restarting_keeps_our_old_lsp_and_syncs_from_the_csnp() {
+        let now = Instant::now();
+        let mut e = Engine::new(Timers::default());
+        e.pending_restart = Some((Phase::Restarting, false));
+        e.set_config(Some(restarter_cfg()), now);
+        e.update_circuit(
+            "eth1",
+            &view(IsisNetworkType::PointToPoint, true, false),
+            now,
+        );
+        e.restart_on_ra(20, now);
+        assert_eq!(e.restart.t3_remaining(now), Some(20));
+        // The helper's CSNP lists our old LSP and a neighbor's.
+        let ours = remote_lsp(IsisLevel::L2, 1, 7, 1000);
+        let theirs = remote_lsp(IsisLevel::L2, 2, 3, 1000);
+        let csnp = Csnp {
+            level: IsisLevel::L2,
+            source: LanId::default(),
+            start: LspId::default(),
+            end: ID_MAX,
+            tlvs: vec![Tlv::LspEntries(vec![
+                LspEntry {
+                    remaining_lifetime: 1000,
+                    lsp_id: ours.0.lsp_id,
+                    sequence: 7,
+                    checksum: ours.0.checksum,
+                },
+                LspEntry {
+                    remaining_lifetime: 1000,
+                    lsp_id: theirs.0.lsp_id,
+                    sequence: 3,
+                    checksum: theirs.0.checksum,
+                },
+            ])],
+        };
+        e.on_pdu("eth1", Pdu::Csnp(csnp), &[], now);
+        // Level 1 got no CSNP; level 2 waits for two LSPs.
+        assert_eq!(e.restart_tick(now), []);
+        // Our own LSP is installed as received, not purged.
+        e.on_pdu("eth1", Pdu::Lsp(ours.0.clone()), &ours.1, now);
+        let held = &e.db[1].map[&ours.0.lsp_id];
+        assert_eq!((held.lsp.sequence, held.is_purged()), (7, false));
+        feed(&mut e, &theirs, now);
+        let csnp1 = Csnp {
+            level: IsisLevel::L1,
+            source: LanId::default(),
+            start: LspId::default(),
+            end: ID_MAX,
+            tlvs: vec![],
+        };
+        e.on_pdu("eth1", Pdu::Csnp(csnp1), &[], now);
+        let steps = e.restart_tick(now);
+        assert_eq!(steps.last(), Some(&Step::Finished));
+        assert!(e.force_regen);
+        // Origination resumes above the old sequence number.
+        e.regenerate(&info(true), now);
+        assert_eq!(e.db[1].map[&ours.0.lsp_id].lsp.sequence, 8);
+    }
+
+    #[test]
+    fn a_helper_floods_everything_and_a_csnp_to_the_restarting_neighbor() {
+        let (mut e, now) = engine();
+        feed(&mut e, &remote_lsp(IsisLevel::L2, 2, 1, 1000), now);
+        sent(&mut e, now);
+        assert_eq!(lsps(&sent(&mut e, now)).len(), 0);
+        e.help_restart("eth1", IsisLevel::L2);
+        e.help_restart("nope", IsisLevel::L2);
+        let p = sent(&mut e, now);
+        assert_eq!(lsps(&p).len(), 1);
+        assert!(p
+            .iter()
+            .any(|p| matches!(p, Pdu::Csnp(c) if c.level == IsisLevel::L2)));
     }
 }

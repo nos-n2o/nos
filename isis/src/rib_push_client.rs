@@ -75,7 +75,7 @@ async fn wait(d: Duration, shutdown: &mut watch::Receiver<bool>) -> bool {
 pub async fn run(
     watchdog_socket: PathBuf,
     mut table_rx: watch::Receiver<Option<String>>,
-    mut routes: watch::Receiver<Vec<IsisRoute>>,
+    mut routes: watch::Receiver<Option<Vec<IsisRoute>>>,
     mut shutdown: watch::Receiver<bool>,
     instance: String,
 ) {
@@ -87,6 +87,15 @@ pub async fn run(
             }
             continue;
         };
+        // Nothing computed yet (or an RFC 8706 restart holds the routes):
+        // no `Full`, so `nos-ribd` keeps what it has.
+        if routes.borrow().is_none() {
+            tokio::select! {
+                r = routes.changed() => if r.is_err() { return },
+                _ = shutdown.changed() => {}
+            }
+            continue;
+        }
         let Some(sock) = resolve_once(&watchdog_socket, &ServiceRef::RibTable(table.clone())).await
         else {
             debug!(table = %table, "failed to resolve nos-ribd, retrying");
@@ -108,7 +117,7 @@ pub async fn run(
         let (mut reader, write_half) = tokio::io::split(stream);
         let mut writer = FramedWrite::new(write_half, IpcCodec::<RibRequest>::default());
         let mut eof = [0u8; 1];
-        let mut last = by_prefix(&routes.borrow_and_update());
+        let mut last = by_prefix(routes.borrow_and_update().as_deref().unwrap_or_default());
         if !push(
             &mut writer,
             &instance,
@@ -140,7 +149,7 @@ pub async fn run(
                 }
                 changed = routes.changed() => {
                     if changed.is_err() { return; }
-                    let new = by_prefix(&routes.borrow_and_update());
+                    let new = by_prefix(routes.borrow_and_update().as_deref().unwrap_or_default());
                     let updates = diff(&last, &new);
                     if !updates.is_empty() {
                         debug!(table = %table, changes = updates.len(), "pushing isis route changes");
@@ -224,5 +233,45 @@ mod tests {
         assert!(!wait(Duration::from_millis(1), &mut rx).await);
         tx.send(true).unwrap();
         assert!(wait(Duration::from_secs(60), &mut rx).await);
+    }
+
+    #[tokio::test]
+    async fn nothing_is_pushed_until_the_routes_exist() {
+        let (_table_tx, table_rx) = watch::channel(Some("rt".to_string()));
+        let (routes_tx, routes_rx) = watch::channel(None::<Vec<IsisRoute>>);
+        let (stop, shutdown) = watch::channel(false);
+        let task = tokio::spawn(run(
+            PathBuf::from("/nonexistent/watchdog.sock"),
+            table_rx,
+            routes_rx,
+            shutdown,
+            "i".into(),
+        ));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        // Routes arrive: the client goes on to resolve nos-ribd (absent here).
+        routes_tx.send(Some(vec![route("10.0.0.0/24", 5)])).unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        stop.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap();
+        // The sender dropped while waiting: the task ends.
+        let (_t, table_rx) = watch::channel(Some("rt".to_string()));
+        let (routes_tx, routes_rx) = watch::channel(None::<Vec<IsisRoute>>);
+        let (_s, shutdown) = watch::channel(false);
+        let task = tokio::spawn(run(
+            PathBuf::from("/nonexistent/watchdog.sock"),
+            table_rx,
+            routes_rx,
+            shutdown,
+            "i".into(),
+        ));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        drop(routes_tx);
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap();
     }
 }

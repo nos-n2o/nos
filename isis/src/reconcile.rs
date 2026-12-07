@@ -58,6 +58,7 @@ pub fn desired_instance(cfg: &Config, instance: &str) -> Option<InstanceCfg> {
             KeySet::from_config(&inst.domain_authentication, cfg),
         ],
         restart_mode: inst.graceful_restart.mode,
+        restart_timers: inst.graceful_restart.timers(),
         mt_ipv6: inst.multi_topology_ipv6,
     })
 }

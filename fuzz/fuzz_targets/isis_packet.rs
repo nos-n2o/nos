@@ -69,6 +69,7 @@ fuzz_target!(|data: &[u8]| {
             redistribute_metric: 0,
             auth: [None, None],
             restart_mode: IsisRestartMode::Helper,
+            restart_timers: (3, 60, 60),
             mt_ipv6: false,
         }),
         now,

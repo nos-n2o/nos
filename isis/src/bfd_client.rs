@@ -54,7 +54,10 @@ impl Instance {
                 continue;
             }
             if let Some(adj) = c.adj.as_mut() {
-                logs.push((name.clone(), adj.bfd_session_down(peer)));
+                logs.push((
+                    name.clone(),
+                    adj.bfd_session_down(peer, std::time::Instant::now()),
+                ));
             }
         }
         for (name, events) in &logs {

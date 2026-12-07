@@ -29,6 +29,7 @@ use crate::instance::EngineHandle;
 use crate::interface_client::{get_attach_info, AttachInfo};
 use crate::link_client::{gate, Gate, LinkTable};
 use crate::packet::{self, Pdu, SystemId};
+use crate::restart::Own;
 use nos_proto::schema::BfdProfile;
 
 /// Retry delay of a socket that could not be opened.
@@ -159,6 +160,16 @@ pub(crate) fn log_events(name: &str, events: &[Event]) {
             } => {
                 info!(interface = %name, level = %level, neighbor = %system_id, reason, "isis adjacency down");
             }
+            Event::Restart {
+                level,
+                system_id,
+                remaining,
+                planned,
+                first: true,
+            } => {
+                info!(interface = %name, level = %level, neighbor = %system_id, remaining, planned, "isis graceful restart: helping neighbor");
+            }
+            Event::Restart { .. } => {}
             Event::BfdWait { level, system_id } => {
                 info!(interface = %name, level = %level, neighbor = %system_id, "isis adjacency waiting for bfd");
             }
@@ -184,6 +195,12 @@ struct Task {
     generation: u64,
     auth_log: LogLimit,
     bfd: BfdWants,
+    /// RFC 8706: what our hellos announce (cached from the engine).
+    gr_own: Own,
+    /// RFC 8706: an RA acknowledged our restart on this circuit (RR stops).
+    ra_seen: bool,
+    /// RFC 8706 T1: the RR resend interval.
+    t1: Duration,
 }
 
 impl Task {
@@ -268,6 +285,65 @@ impl Task {
                 a.set_bfd(on);
             }
         });
+    }
+
+    /// Follows the engine's RFC 8706 state: RR until an RA came on this
+    /// circuit, SA, or PR (a planned shutdown, announced at once).
+    fn sync_restart(&mut self, now: Instant) {
+        let (mut gr, t1) = {
+            let e = self.engine.lock();
+            (e.hello_gr(), e.restart_t1())
+        };
+        if gr.own == Own::Restarting && self.ra_seen {
+            gr.own = Own::Normal;
+        }
+        if matches!(gr.own, Own::Planned(_)) && !matches!(self.gr_own, Own::Planned(_)) {
+            self.next_hello = [now; 2];
+        }
+        self.gr_own = gr.own;
+        self.t1 = t1;
+        self.with_adj(|c| {
+            if let Some(a) = c.adj.as_mut() {
+                a.set_restart(gr);
+            }
+        });
+    }
+
+    /// The next hello after `every`: at most T1 while our RR is unanswered.
+    fn pace(&self, now: Instant, every: Duration) -> Instant {
+        if self.gr_own == Own::Restarting {
+            now + every.min(self.t1)
+        } else {
+            now + every
+        }
+    }
+
+    /// RFC 8706 parts of a hello's outcome: an RA naming us (T3, RR stops),
+    /// a neighbor's RR or PR (our RA/PA at once; CSNPs and SRM for an RR).
+    fn on_restart(&mut self, out: &Outcome, now: Instant) {
+        if let Some(t) = out.ra
+            && self.gr_own == Own::Restarting
+            && !self.ra_seen
+        {
+            self.ra_seen = true;
+            self.engine.lock().restart_on_ra(t, now);
+            info!(interface = %self.spec.name, remaining = t, "isis graceful restart: acknowledged");
+        }
+        for e in &out.events {
+            if let Event::Restart {
+                level,
+                planned,
+                first,
+                ..
+            } = e
+            {
+                self.next_hello = [now; 2];
+                if *first && !planned {
+                    self.engine.lock().help_restart(&self.spec.name, *level);
+                    self.engine.kick();
+                }
+            }
+        }
     }
 
     /// Creates the adjacency tables once the SNPA is known.
@@ -396,7 +472,7 @@ impl Task {
                 if now >= self.next_hello[0] {
                     self.send_hello(None);
                     let secs = u64::from(self.spec.hello_interval[0]);
-                    self.next_hello[0] = now + Duration::from_secs(secs);
+                    self.next_hello[0] = self.pace(now, Duration::from_secs(secs));
                 }
             }
             IsisNetworkType::Broadcast => {
@@ -408,7 +484,7 @@ impl Task {
                             .with_adj(|c| c.adj.as_ref().map(|a| a.hello_interval(level)))
                             .flatten()
                             .unwrap_or(Duration::from_secs(u64::from(self.spec.hello_interval[i])));
-                        self.next_hello[i] = now + every;
+                        self.next_hello[i] = self.pace(now, every);
                     }
                 }
             }
@@ -464,6 +540,7 @@ impl Task {
             self.with_adj(|c| c.stats.hellos_rejected += 1);
         }
         log_events(&name, &out.events);
+        self.on_restart(&out, now);
         // An election can change the hello pace: send ours now when it did.
         if out.events.iter().any(|e| matches!(e, Event::Dis { .. })) {
             self.next_hello = [now; 2];
@@ -593,6 +670,9 @@ pub async fn run(
         generation: 0,
         auth_log: LogLimit::default(),
         bfd,
+        gr_own: Own::Normal,
+        ra_seen: false,
+        t1: Duration::from_secs(3),
     };
     let mut wake_rx = engine.subscribe();
     let mut poll = tokio::time::interval(TX_POLL);
@@ -605,6 +685,7 @@ pub async fn run(
         }
         t.ensure_open(&table);
         t.sync_bfd();
+        t.sync_restart(Instant::now());
         let wake = t.wake_at();
         tokio::select! {
             _ = stop.changed() => break,
@@ -712,6 +793,9 @@ mod tests {
             generation: 0,
             auth_log: LogLimit::default(),
             bfd: BfdWants::default(),
+            gr_own: Own::Normal,
+            ra_seen: false,
+            t1: Duration::from_secs(3),
         };
         // no socket: only the info refresh and the open retry count
         assert!(t.wake_at() <= now + Duration::from_secs(9));
@@ -768,6 +852,9 @@ mod tests {
             generation: 0,
             auth_log: LogLimit::default(),
             bfd: BfdWants::default(),
+            gr_own: Own::Normal,
+            ra_seen: false,
+            t1: Duration::from_secs(3),
         }
     }
 
@@ -1023,5 +1110,133 @@ mod tests {
         // no daemon to ask: the refresh only moves the next attempt out
         p.refresh_info().await;
         assert!(p.next_info > Instant::now());
+    }
+
+    #[test]
+    fn restart_rr_until_ra_then_pr_at_a_planned_stop() {
+        use crate::engine::InstanceCfg;
+        use crate::packet::{restart_flag as rf, IihLan, LanId, RestartTlv, Tlv};
+        use crate::restart::Phase;
+        use nos_proto::schema::IsisRestartMode;
+        let mut t = lan_task(spec(IsisNetworkType::Broadcast));
+        let now = Instant::now();
+        {
+            let mut e = t.engine.lock();
+            e.pending_restart = Some((Phase::Restarting, true));
+            e.set_config(
+                Some(InstanceCfg {
+                    system_id: SystemId([0, 0, 0, 0, 0, 1]),
+                    areas: vec![vec![0x49, 0, 1]],
+                    hostname: None,
+                    is_type: IsisType::Level1And2,
+                    overload: false,
+                    leak_l2_into_l1: false,
+                    redistribute_metric: 0,
+                    auth: [None, None],
+                    restart_mode: IsisRestartMode::Restarter,
+                    restart_timers: (2, 60, 60),
+                    mt_ipv6: false,
+                }),
+                now,
+            );
+        }
+        t.sync_restart(now);
+        assert_eq!(t.gr_own, Own::Restarting);
+        // T1 paces the hellos while RR is unanswered.
+        assert_eq!(
+            t.pace(now, Duration::from_secs(10)),
+            now + Duration::from_secs(2)
+        );
+        let flags = |t: &Task| {
+            let g = t.shared.lock().unwrap();
+            g["eth1"]
+                .adj
+                .as_ref()
+                .unwrap()
+                .build_lan_iih(IsisLevel::L1)
+                .unwrap()
+                .tlvs
+                .into_iter()
+                .find_map(|x| match x {
+                    Tlv::Restart(r) => Some(r.flags),
+                    _ => None,
+                })
+        };
+        assert_eq!(flags(&t), Some(rf::RR));
+        // The helper's RA names us: T3 starts, RR stops.
+        let pdu = IihLan {
+            level: IsisLevel::L1,
+            circuit_type: 3,
+            source: SystemId([0, 0, 0, 0, 0, 2]),
+            holding_time: 30,
+            priority: 64,
+            lan_id: LanId::default(),
+            tlvs: vec![
+                Tlv::AreaAddresses(vec![vec![0x49, 0, 1]]),
+                Tlv::IsNeighbors(vec![[2, 0, 0, 0, 0, 1]]),
+                Tlv::Restart(RestartTlv {
+                    flags: rf::RA,
+                    remaining_time: Some(25),
+                    neighbor: Some(SystemId([0, 0, 0, 0, 0, 1])),
+                }),
+            ],
+        }
+        .encode();
+        t.handle_frame(&packet::frame(ISIS_ALL_L1, [2, 0, 0, 0, 0, 2], &pdu), now);
+        assert!(t.ra_seen);
+        assert_eq!(t.engine.lock().restart.t3_remaining(now), Some(25));
+        t.sync_restart(now);
+        assert_eq!(t.gr_own, Own::Normal);
+        assert_eq!(flags(&t), Some(0));
+        assert_eq!(
+            t.pace(now, Duration::from_secs(10)),
+            now + Duration::from_secs(10)
+        );
+        // A planned stop: PR at once.
+        t.next_hello = [now + Duration::from_secs(9); 2];
+        t.engine.lock().planned_shutdown = Some(60);
+        t.sync_restart(now);
+        assert_eq!(t.next_hello, [now; 2]);
+        assert_eq!(flags(&t), Some(rf::PR));
+    }
+
+    #[test]
+    fn helping_a_restarting_neighbor_sends_our_hello_now() {
+        use crate::packet::{restart_flag as rf, IihLan, LanId, RestartTlv, Tlv};
+        let mut t = lan_task(spec(IsisNetworkType::Broadcast));
+        let now = Instant::now();
+        t.sync_restart(now);
+        t.with_adj(|c| {
+            c.adj
+                .as_mut()
+                .unwrap()
+                .set_restart(crate::restart::HelloGr {
+                    enabled: true,
+                    own: Own::Normal,
+                });
+        });
+        t.handle_frame(&hello_from(2, true), now);
+        t.next_hello = [now + Duration::from_secs(9); 2];
+        let pdu = IihLan {
+            level: IsisLevel::L1,
+            circuit_type: 3,
+            source: SystemId([0, 0, 0, 0, 0, 2]),
+            holding_time: 30,
+            priority: 64,
+            lan_id: LanId::default(),
+            tlvs: vec![
+                Tlv::AreaAddresses(vec![vec![0x49, 0, 1]]),
+                Tlv::Restart(RestartTlv {
+                    flags: rf::RR,
+                    remaining_time: None,
+                    neighbor: None,
+                }),
+            ],
+        }
+        .encode();
+        t.handle_frame(&packet::frame(ISIS_ALL_L1, [2, 0, 0, 0, 0, 2], &pdu), now);
+        assert_eq!(t.next_hello, [now; 2]);
+        let g = t.shared.lock().unwrap();
+        assert_eq!(g["eth1"].adj.as_ref().unwrap().up_count(), 1);
     }
 }

@@ -18,6 +18,7 @@ pub mod lsdb;
 pub mod originate;
 pub mod packet;
 pub mod reconcile;
+pub mod restart;
 pub mod rib_push_client;
 pub mod server;
 pub mod spf;

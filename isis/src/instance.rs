@@ -3,12 +3,16 @@
 //! publishes the routes for `rib_push_client`. Circuit tasks feed the engine
 //! through `EngineHandle`; this task reads the circuits' state from `Shared`.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use nos_proto::schema::IsisRestartMode;
 use nos_proto::{IsisLevel, IsisRoute};
 use tokio::sync::watch;
-use tracing::info;
+use tracing::{info, warn};
+
+use crate::restart::{unix_now, write_marker, Marker, Step};
 
 use crate::circuit::{BfdWants, Shared};
 use crate::engine::Engine;
@@ -65,8 +69,10 @@ pub struct Instance {
     pub shared: Shared,
     /// The link-state engine.
     pub engine: Arc<EngineHandle>,
-    /// The SPF routes, for the RIB push.
-    pub routes: watch::Sender<Vec<IsisRoute>>,
+    /// The SPF routes, for the RIB push; `None` until the first SPF that
+    /// may be pushed (an RFC 8706 restart holds it, so `nos-ribd` keeps the
+    /// routes of the previous process).
+    pub routes: watch::Sender<Option<Vec<IsisRoute>>>,
     /// The routing table that claims this instance.
     pub table: watch::Sender<Option<String>>,
     /// The `bfd-profile` per circuit (RFC 6213).
@@ -80,7 +86,7 @@ impl Instance {
         Self {
             shared: Shared::default(),
             engine: EngineHandle::new(timers),
-            routes: watch::channel(Vec::new()).0,
+            routes: watch::channel(None).0,
             table: watch::channel(None).0,
             bfd: BfdWants::default(),
         }
@@ -103,7 +109,8 @@ pub fn build_info(shared: &Shared, engine: &Engine) -> Option<OwnInfo> {
         let (mut dis, mut is_dis) = ([None, None], [false, false]);
         if let Some(adj) = &c.adj {
             for (level, n) in adj.neighbors() {
-                if n.state == IsisAdjState::Up {
+                // RFC 8706 SA: a starting neighbor's adjacency is not advertised.
+                if n.state == IsisAdjState::Up && !n.suppress {
                     adjacencies.push(AdjInfo {
                         level,
                         system_id: n.system_id,
@@ -140,7 +147,8 @@ pub fn build_info(shared: &Shared, engine: &Engine) -> Option<OwnInfo> {
         areas: cfg.areas.clone(),
         hostname: cfg.hostname.clone(),
         is_type: Some(cfg.is_type),
-        overload: cfg.overload,
+        // RFC 8706: set while starting or after T3 expired.
+        overload: cfg.overload || engine.restart.overload(),
         leak_l2_into_l1: cfg.leak_l2_into_l1,
         // Room for the authentication TLV (RFC 5304/5310).
         lsp_size: if lsp_size == usize::MAX {
@@ -154,6 +162,64 @@ pub fn build_info(shared: &Shared, engine: &Engine) -> Option<OwnInfo> {
         leaked: engine.leaked.clone(),
         attached: engine.attached,
     })
+}
+
+fn log_steps(steps: &[Step]) {
+    for s in steps {
+        match s {
+            Step::T3Expired => {
+                info!("isis graceful restart: t3 expired, own lsps flooded with overload");
+            }
+            Step::LevelDone { level, synced } => {
+                info!(level = %level, synced, "isis graceful restart: done");
+            }
+            Step::Finished => info!("isis graceful restart: finished"),
+        }
+    }
+}
+
+/// The planned-restart hold when this router restarts gracefully (mode
+/// `restarter`), else `None`.
+#[must_use]
+pub fn restarter_hold(engine: &Engine) -> Option<u16> {
+    engine
+        .cfg
+        .as_ref()
+        .filter(|c| c.restart_mode == IsisRestartMode::Restarter)
+        .map(|c| c.restart_timers.2)
+}
+
+/// RFC 8706 restarter: keeps `<instance>.gr` fresh while running (an
+/// unplanned marker, deadline now + hold), so a crash respawns into a
+/// graceful restart; removes it in any other mode. Stops at `shutdown`
+/// (the caller then writes the planned marker or removes it).
+pub async fn keep_marker(
+    inst: Instance,
+    path: PathBuf,
+    every: Duration,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    loop {
+        let hold = restarter_hold(&inst.engine.lock());
+        match hold {
+            Some(h) => {
+                let m = Marker {
+                    deadline: unix_now() + u64::from(h),
+                    planned: false,
+                };
+                if let Err(e) = write_marker(&path, m) {
+                    warn!(error = %e, "cannot write the isis graceful restart marker");
+                }
+            }
+            None => {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+        tokio::select! {
+            () = tokio::time::sleep(every) => {}
+            _ = shutdown.changed() => break,
+        }
+    }
 }
 
 /// Runs until `shutdown`.
@@ -180,9 +246,13 @@ pub async fn run(inst: Instance, mut shutdown: watch::Receiver<bool>) {
         {
             let mut e = inst.engine.lock();
             e.age(now);
+            log_steps(&e.restart_tick(now));
             let changed = last.as_ref() != Some(&info);
             let refresh_check = now.saturating_duration_since(last_check) >= REFRESH_CHECK;
-            if (changed && e.regen_due(now)) || e.force_regen || refresh_check {
+            // RFC 8706: no own LSP while restarting (until T3 expires).
+            if !e.restart.holds_origination()
+                && ((changed && e.regen_due(now)) || e.force_regen || refresh_check)
+            {
                 e.regenerate(&info, now);
                 if changed {
                     last = Some(info.clone());
@@ -192,17 +262,18 @@ pub async fn run(inst: Instance, mut shutdown: watch::Receiver<bool>) {
                 }
                 kick = true;
             }
-            if e.spf_ready(now) {
+            // RFC 8706: no route push until the LSDB is synchronized.
+            if e.spf_ready(now) && !e.restart.holds_routes() {
                 let leak_changed = e.run_spf(&info);
                 let routes = e.rib_routes();
                 if leak_changed {
                     info!(attached = e.attached, "isis leak or attached state changed");
                 }
                 inst.routes.send_if_modified(|cur| {
-                    if *cur == routes {
+                    if cur.as_ref() == Some(&routes) {
                         false
                     } else {
-                        *cur = routes;
+                        *cur = Some(routes);
                         true
                     }
                 });
@@ -234,6 +305,7 @@ mod tests {
             redistribute_metric: 0,
             auth: [None, None],
             restart_mode: nos_proto::schema::IsisRestartMode::Helper,
+            restart_timers: (3, 60, 60),
             mt_ipv6: false,
         }
     }
@@ -310,5 +382,162 @@ mod tests {
             .unwrap();
         stop.send(true).unwrap();
         task.await.unwrap();
+    }
+
+    fn restarter() -> InstanceCfg {
+        InstanceCfg {
+            restart_mode: IsisRestartMode::Restarter,
+            restart_timers: (3, 60, 40),
+            overload: false,
+            ..cfg()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_restart_holds_origination_and_routes_until_it_finishes() {
+        let inst = Instance::new(Timers::default());
+        let now = Instant::now();
+        {
+            let mut e = inst.engine.lock();
+            e.pending_restart = Some((crate::restart::Phase::Restarting, true));
+            e.set_config(Some(restarter()), now);
+        }
+        inst.shared
+            .lock()
+            .unwrap()
+            .insert("eth1".into(), circuit("eth1", true, false, 1500));
+        let (stop, shutdown) = watch::channel(false);
+        let task = tokio::spawn(run(inst.clone(), shutdown));
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        assert_eq!(*inst.routes.borrow(), None, "no push while restarting");
+        assert!(inst.engine.lock().db[1].map.is_empty(), "no own lsp");
+        // T2 runs out (no adjacency to sync from): normal operation.
+        inst.engine.lock().restart.begin(
+            crate::restart::Phase::Restarting,
+            [false, false],
+            Duration::ZERO,
+            now,
+        );
+        let mut routes = inst.routes.subscribe();
+        tokio::time::timeout(Duration::from_secs(5), routes.wait_for(Option::is_some))
+            .await
+            .unwrap()
+            .unwrap();
+        stop.send(true).unwrap();
+        task.await.unwrap();
+    }
+
+    #[test]
+    fn build_info_hides_suppressed_adjacencies_and_adds_the_restart_overload() {
+        use crate::adjacency::{Adjacencies, CircuitConfig};
+        use crate::packet::{IihP2p, Tlv};
+        let inst = Instance::new(Timers::default());
+        let now = Instant::now();
+        {
+            let mut e = inst.engine.lock();
+            e.pending_restart = Some((crate::restart::Phase::Starting, false));
+            e.set_config(Some(restarter()), now);
+        }
+        let mut c = circuit("eth1", true, false, 1500);
+        let mut adj = Adjacencies::new(CircuitConfig {
+            network: IsisNetworkType::PointToPoint,
+            circuit_type: IsisType::Level2,
+            system_id: SystemId([0, 0, 0, 0, 0, 1]),
+            areas: vec![vec![0x49, 0, 1]],
+            hello_interval: [10, 10],
+            hello_multiplier: 3,
+            priority: [64, 64],
+            snpa: [2, 0, 0, 0, 0, 1],
+            circuit_id: 1,
+            ext_circuit_id: 2,
+            hostname: None,
+        });
+        adj.set_restart(crate::restart::HelloGr {
+            enabled: true,
+            own: crate::restart::Own::Normal,
+        });
+        let hello = |sa: bool| IihP2p {
+            circuit_type: 2,
+            source: SystemId([0, 0, 0, 0, 0, 2]),
+            holding_time: 30,
+            local_circuit_id: 1,
+            tlvs: vec![
+                Tlv::AreaAddresses(vec![vec![0x49, 0, 1]]),
+                Tlv::Restart(crate::packet::RestartTlv {
+                    flags: if sa {
+                        crate::packet::restart_flag::SA
+                    } else {
+                        0
+                    },
+                    remaining_time: None,
+                    neighbor: None,
+                }),
+            ],
+        };
+        adj.on_p2p_iih(now, [2, 0, 0, 0, 0, 2], &hello(true));
+        c.adj = Some(adj);
+        inst.shared.lock().unwrap().insert("eth1".into(), c);
+        let info = build_info(&inst.shared, &inst.engine.lock()).unwrap();
+        assert!(info.overload, "starting");
+        assert!(info.circuits[0].adjacencies.is_empty(), "SA");
+        inst.shared
+            .lock()
+            .unwrap()
+            .get_mut("eth1")
+            .unwrap()
+            .adj
+            .as_mut()
+            .unwrap()
+            .on_p2p_iih(now, [2, 0, 0, 0, 0, 2], &hello(false));
+        let info = build_info(&inst.shared, &inst.engine.lock()).unwrap();
+        assert_eq!(info.circuits[0].adjacencies.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_running_marker_follows_the_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("i.gr");
+        let inst = Instance::new(Timers::default());
+        std::fs::write(&path, "stale").unwrap();
+        let (stop, shutdown) = watch::channel(false);
+        let task = tokio::spawn(keep_marker(
+            inst.clone(),
+            path.clone(),
+            Duration::from_millis(20),
+            shutdown,
+        ));
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert!(!path.exists(), "not a restarter: removed");
+        inst.engine
+            .lock()
+            .set_config(Some(restarter()), Instant::now());
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let m = crate::restart::take_marker(&path, unix_now()).unwrap();
+        assert!(!m.planned);
+        assert!(m.deadline <= unix_now() + 40);
+        stop.send(true).unwrap();
+        task.await.unwrap();
+        // An unwritable path only warns.
+        let (_stop, shutdown) = watch::channel(false);
+        let t = tokio::spawn(keep_marker(
+            inst,
+            dir.path().join("no/such/i.gr"),
+            Duration::from_secs(60),
+            shutdown,
+        ));
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        t.abort();
+    }
+
+    #[test]
+    fn restart_steps_are_logged() {
+        log_steps(&[
+            Step::T3Expired,
+            Step::LevelDone {
+                level: IsisLevel::L2,
+                synced: true,
+            },
+            Step::Finished,
+        ]);
     }
 }

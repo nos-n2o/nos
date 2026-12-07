@@ -13,6 +13,10 @@
 //!   `Up` before the BFD session of that address family is `Up`
 //!   ([`Adjacencies::bfd_session_up`]); a BFD failure brings it `Down` at once
 //!   ([`Adjacencies::bfd_session_down`]).
+//! - RFC 8706 helper (`restart.rs`): an IIH with RR keeps an `Up` adjacency
+//!   `Up` (no reinitialization) and our hellos answer RA; PR holds the
+//!   adjacency for the advertised time and gets PA; SA hides the adjacency
+//!   from our LSPs. A restarting router accepts the helper's `Up` with RA.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -22,6 +26,7 @@ use nos_proto::schema::{IsisNetworkType, IsisType};
 use nos_proto::{IsisAdjState, IsisLevel, IsisThreeWay};
 
 use crate::packet::{IihLan, IihP2p, LanId, SystemId, ThreeWayTlv, Tlv, NLPID_IPV4, NLPID_IPV6};
+use crate::restart::{self, HelloGr, Helped, Own, Received};
 
 /// Index of a level into the per-level arrays.
 const fn idx(level: IsisLevel) -> usize {
@@ -108,6 +113,14 @@ pub struct Neighbor {
     pub bfd_enabled: Vec<(u16, u8)>,
     /// RFC 6213: held below `Up` until its BFD session is `Up`.
     pub bfd_waiting: bool,
+    /// RFC 8706 helper: the neighbor is in restart mode until then.
+    pub restart_until: Option<Instant>,
+    /// Its restart is planned (PR, answered with PA) rather than RR.
+    pub restart_planned: bool,
+    /// The PR remaining time it announced, seconds.
+    pub restart_remaining: u16,
+    /// SA: our LSPs do not advertise this adjacency.
+    pub suppress: bool,
 }
 
 /// Something the daemon must act on.
@@ -137,6 +150,19 @@ pub enum Event {
         level: IsisLevel,
         /// The neighbor.
         system_id: SystemId,
+    },
+    /// RFC 8706: the neighbor restarts (RR) or is about to (PR); we help.
+    Restart {
+        /// The level.
+        level: IsisLevel,
+        /// The neighbor.
+        system_id: SystemId,
+        /// Seconds the adjacency is held.
+        remaining: u16,
+        /// PR (planned) rather than RR.
+        planned: bool,
+        /// The first hello of this restart (log, CSNP and SRM once).
+        first: bool,
     },
     /// The Designated IS of a level changed (broadcast only).
     Dis {
@@ -171,6 +197,9 @@ pub struct Outcome {
     pub events: Vec<Event>,
     /// Set when the hello was discarded.
     pub rejected: Option<Reject>,
+    /// RFC 8706: the hello acknowledged our restart (RA naming us) with
+    /// this remaining time.
+    pub ra: Option<u16>,
 }
 
 /// One RFC 5303 section 3.2 table row result.
@@ -216,6 +245,8 @@ pub struct Adjacencies {
     bfd_on: bool,
     /// Neighbor addresses whose BFD session is `Up`.
     bfd_up: BTreeSet<IpAddr>,
+    /// RFC 8706 settings of our hellos.
+    gr: HelloGr,
 }
 
 /// The reason of an adjacency brought down by BFD.
@@ -310,6 +341,7 @@ impl Adjacencies {
             ipv6: None,
             bfd_on: false,
             bfd_up: BTreeSet::new(),
+            gr: HelloGr::default(),
         };
         if a.cfg.network == IsisNetworkType::Broadcast {
             for l in LEVELS {
@@ -436,18 +468,19 @@ impl Adjacencies {
     /// The BFD session to `addr` went `Down` (RFC 6213 section 3, RFC 5882
     /// section 4.1): every `Up` adjacency with that address goes `Down` at
     /// once (LAN: dropped from our hello; P2P: three-way state `Down`).
-    pub fn bfd_session_down(&mut self, addr: IpAddr) -> Vec<Event> {
+    /// A neighbor in RFC 8706 restart mode keeps its adjacency for its
+    /// remaining time (RFC 6213 section 5).
+    pub fn bfd_session_down(&mut self, addr: IpAddr, now: Instant) -> Vec<Event> {
         let mut events = Vec::new();
         self.bfd_up.remove(&addr);
         let hit = |n: &Neighbor| {
             n.state == IsisAdjState::Up
+                && n.restart_until.is_none_or(|t| t <= now)
                 && match addr {
                     IpAddr::V4(a) => n.ipv4.contains(&a),
                     IpAddr::V6(a) => n.ipv6.contains(&a),
                 }
         };
-        // Hook for RFC 6213 section 5: a neighbor in graceful restart keeps
-        // its adjacency (see `restart`).
         for level in LEVELS {
             let i = idx(level);
             let dead: Vec<[u8; 6]> = self.lan[i]
@@ -502,6 +535,76 @@ impl Adjacencies {
                 });
             }
         }
+    }
+
+    /// RFC 8706: what our hellos announce and whether we help.
+    pub fn set_restart(&mut self, gr: HelloGr) {
+        self.gr = gr;
+    }
+
+    /// The TLV 211 of a received hello; nothing with restart off.
+    fn restart_rx(&self, tlvs: &[Tlv]) -> Received {
+        if self.gr.enabled {
+            restart::received(tlvs)
+        } else {
+            Received::default()
+        }
+    }
+
+    /// RFC 8706 helper rules for a neighbor whose hello carries `rx`
+    /// (section 3.2.1): RR keeps a live adjacency `Up` and puts it in
+    /// restart mode for its hold time; PR holds it for the announced time;
+    /// neither ends restart mode. SA is kept for our LSPs.
+    fn help(
+        n: &mut Neighbor,
+        old: Option<(IsisAdjState, Option<Instant>)>,
+        rx: Received,
+        now: Instant,
+        levels: &[IsisLevel],
+        events: &mut Vec<Event>,
+    ) {
+        n.suppress = rx.sa;
+        let first = old.and_then(|o| o.1).is_none();
+        let (remaining, planned) = if rx.rr {
+            if old.is_some_and(|o| o.0 == IsisAdjState::Up) {
+                n.state = IsisAdjState::Up;
+            }
+            n.restart_until = Some(n.deadline);
+            (n.deadline.saturating_duration_since(now), false)
+        } else if let Some(t) = rx.pr {
+            let until = now + Duration::from_secs(u64::from(t));
+            n.deadline = n.deadline.max(until);
+            n.restart_until = Some(until);
+            n.restart_remaining = t;
+            (until.saturating_duration_since(now), true)
+        } else {
+            return;
+        };
+        n.restart_planned = planned;
+        for &level in levels {
+            events.push(Event::Restart {
+                level,
+                system_id: n.system_id,
+                remaining: u16::try_from(remaining.as_secs()).unwrap_or(u16::MAX),
+                planned,
+                first,
+            });
+        }
+    }
+
+    /// The neighbor of `level` we help, for the RA/PA of our hello: an RR
+    /// is answered with our holding time, a PR with its own time.
+    fn helped(&self, level: IsisLevel) -> Option<Helped> {
+        let (_, n) = self
+            .neighbors()
+            .into_iter()
+            .find(|(l, n)| *l == level && n.restart_until.is_some())?;
+        let t = if n.restart_planned {
+            n.restart_remaining
+        } else {
+            self.holding_time(level)
+        };
+        Some((n.system_id, n.restart_planned, t))
     }
 
     /// Whether the circuit runs `level`.
@@ -632,9 +735,17 @@ impl Adjacencies {
             });
         }
         let listed = lists_snpa(&iih.tlvs, self.cfg.snpa);
+        let rx = self.restart_rx(&iih.tlvs);
+        out.ra = rx
+            .ra
+            .filter(|(_, s)| *s == Some(self.cfg.system_id))
+            .map(|r| r.0);
         let before = self.lan[i]
             .get(&src_snpa)
             .map(|n| (n.state, n.deadline, n.bfd_waiting));
+        let old_restart = self.lan[i]
+            .get(&src_snpa)
+            .map(|n| (n.state, n.restart_until));
         let prev = before.map(|b| b.0);
         let state = if listed {
             IsisAdjState::Up
@@ -657,7 +768,12 @@ impl Adjacencies {
             protocols: collect_protocols(&iih.tlvs),
             bfd_enabled: bfd_enabled_of(&iih.tlvs),
             bfd_waiting: false,
+            restart_until: None,
+            restart_planned: false,
+            restart_remaining: 0,
+            suppress: false,
         };
+        Self::help(&mut n, old_restart, rx, now, &[level], &mut out.events);
         self.bfd_gate(&mut n, before, &[level], &mut out.events);
         let state = n.state;
         self.lan[i].insert(src_snpa, n);
@@ -740,12 +856,24 @@ impl Adjacencies {
             .p2p
             .as_ref()
             .map_or(IsisAdjState::Down, |(n, _)| n.state);
+        let rx = self.restart_rx(&iih.tlvs);
+        out.ra = rx
+            .ra
+            .filter(|(_, s)| s.is_none_or(|s| s == self.cfg.system_id))
+            .map(|r| r.0);
         let next = match tw {
             None => IsisAdjState::Up, // legacy two-way (ISO 10589 8.2.4.2)
+            // RFC 8706 section 3.2.1: a restarting neighbor's RR does not
+            // reinitialize a live adjacency.
+            Some(_) if rx.rr && cur == IsisAdjState::Up => IsisAdjState::Up,
             Some(w) => match three_way_transition(cur, w.state) {
                 ThreeWayAction::Initialize => IsisAdjState::Initializing,
                 ThreeWayAction::Up => IsisAdjState::Up,
                 ThreeWayAction::Accept => cur,
+                // We restarted: the helper kept the adjacency and acknowledged.
+                ThreeWayAction::Down if self.gr.own == Own::Restarting && out.ra.is_some() => {
+                    IsisAdjState::Up
+                }
                 ThreeWayAction::Down => {
                     // "Neighbor restarted": nothing is created.
                     self.drop_p2p("Neighbor restarted", &mut out.events);
@@ -759,6 +887,7 @@ impl Adjacencies {
             .p2p
             .as_ref()
             .map(|(n, _)| (n.state, n.deadline, n.bfd_waiting));
+        let old_restart = self.p2p.as_ref().map(|(n, _)| (n.state, n.restart_until));
         let mut n = Neighbor {
             system_id: iih.source,
             snpa: src_snpa,
@@ -775,7 +904,12 @@ impl Adjacencies {
             protocols: collect_protocols(&iih.tlvs),
             bfd_enabled: bfd_enabled_of(&iih.tlvs),
             bfd_waiting: false,
+            restart_until: None,
+            restart_planned: false,
+            restart_remaining: 0,
+            suppress: false,
         };
+        Self::help(&mut n, old_restart, rx, now, &levels, &mut out.events);
         self.bfd_gate(&mut n, before, &levels, &mut out.events);
         let next = n.state;
         self.p2p = Some((n, levels.clone()));
@@ -904,7 +1038,7 @@ impl Adjacencies {
             .count()
     }
 
-    fn base_tlvs(&self) -> Vec<Tlv> {
+    fn base_tlvs(&self, level: IsisLevel) -> Vec<Tlv> {
         let mut t = vec![
             Tlv::ProtocolsSupported(vec![NLPID_IPV4, NLPID_IPV6]),
             Tlv::AreaAddresses(self.cfg.areas.clone()),
@@ -922,6 +1056,9 @@ impl Adjacencies {
         if !bfd.is_empty() {
             t.push(Tlv::BfdEnabled(bfd));
         }
+        if let Some(r) = restart::hello_tlv(self.gr, self.helped(level)) {
+            t.push(Tlv::Restart(r));
+        }
         t
     }
 
@@ -931,7 +1068,7 @@ impl Adjacencies {
         if self.cfg.network != IsisNetworkType::Broadcast || !self.runs(level) {
             return None;
         }
-        let mut tlvs = self.base_tlvs();
+        let mut tlvs = self.base_tlvs(level);
         let heard: Vec<[u8; 6]> = self.lan[idx(level)].keys().copied().collect();
         if !heard.is_empty() {
             tlvs.push(Tlv::IsNeighbors(heard));
@@ -964,17 +1101,23 @@ impl Adjacencies {
                 n.ext_circuit_id.map(|c| (n.system_id, c)),
             ),
         };
-        let mut tlvs = self.base_tlvs();
+        let hold_level = if self.cfg.circuit_type.has_l1() {
+            IsisLevel::L1
+        } else {
+            IsisLevel::L2
+        };
+        let level = self
+            .p2p
+            .as_ref()
+            .and_then(|(_, l)| l.first().copied())
+            .unwrap_or(hold_level);
+        let mut tlvs = self.base_tlvs(level);
         tlvs.push(Tlv::ThreeWay(ThreeWayTlv {
             state,
             local_circuit_id: Some(self.cfg.ext_circuit_id),
             neighbor,
         }));
-        let hold = self.holding_time(if self.cfg.circuit_type.has_l1() {
-            IsisLevel::L1
-        } else {
-            IsisLevel::L2
-        });
+        let hold = self.holding_time(hold_level);
         Some(IihP2p {
             circuit_type: circuit_bits(self.cfg.circuit_type),
             source: self.cfg.system_id,
@@ -1591,8 +1734,11 @@ mod tests {
         a.bfd_session_up(IpAddr::V4(THEM4));
         a.on_lan_iih(t0, THEM_MAC, &bfd_lan_iih(v4));
         assert_eq!(a.up_count(), 1);
-        assert_eq!(a.bfd_session_down("192.0.2.9".parse().unwrap()).len(), 0);
-        let ev = a.bfd_session_down(IpAddr::V4(THEM4));
+        assert_eq!(
+            a.bfd_session_down("192.0.2.9".parse().unwrap(), t0).len(),
+            0
+        );
+        let ev = a.bfd_session_down(IpAddr::V4(THEM4), t0);
         assert!(ev.contains(&Event::Down {
             level: IsisLevel::L1,
             system_id: sid(2),
@@ -1635,12 +1781,217 @@ mod tests {
         assert!(a.bfd_session_up(IpAddr::V4(THEM4)));
         a.on_p2p_iih(t0, THEM_MAC, &hello(IsisThreeWay::Initializing));
         assert_eq!(a.up_count(), 2);
-        let ev = a.bfd_session_down(IpAddr::V4(THEM4));
+        let ev = a.bfd_session_down(IpAddr::V4(THEM4), t0);
         assert_eq!(ev.len(), 2);
         let iih = a.build_p2p_iih().unwrap();
         assert!(iih.tlvs.iter().any(|t| matches!(t,
             Tlv::ThreeWay(w) if w.state == IsisThreeWay::Down)));
         // A second Down finds nothing to drop.
-        assert_eq!(a.bfd_session_down(IpAddr::V4(THEM4)).len(), 0);
+        assert_eq!(a.bfd_session_down(IpAddr::V4(THEM4), t0).len(), 0);
+    }
+
+    // ---- RFC 8706 helper and restarter --------------------------------------
+
+    use crate::packet::{restart_flag as rf, RestartTlv};
+
+    fn gr(own: Own) -> HelloGr {
+        HelloGr { enabled: true, own }
+    }
+
+    fn rtlv(flags: u8, remaining_time: Option<u16>, neighbor: Option<SystemId>) -> Tlv {
+        Tlv::Restart(RestartTlv {
+            flags,
+            remaining_time,
+            neighbor,
+        })
+    }
+
+    fn our_211(a: &Adjacencies, level: IsisLevel) -> Option<RestartTlv> {
+        let tlvs = match a.cfg.network {
+            IsisNetworkType::Broadcast => a.build_lan_iih(level).unwrap().tlvs,
+            IsisNetworkType::PointToPoint => a.build_p2p_iih().unwrap().tlvs,
+        };
+        tlvs.into_iter().find_map(|t| match t {
+            Tlv::Restart(r) => Some(r),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn lan_helper_keeps_a_restarting_neighbor_up_and_answers_ra() {
+        let t0 = Instant::now();
+        let mut a = Adjacencies::new(cfg(IsisNetworkType::Broadcast, IsisType::Level1));
+        a.set_restart(gr(Own::Normal));
+        a.on_lan_iih(t0, THEM_MAC, &lan_iih(IsisLevel::L1, true, &AREA, 64));
+        assert_eq!(our_211(&a, IsisLevel::L1).map(|r| r.flags), Some(0));
+        // It restarted: it no longer lists us, but sends RR.
+        let mut rr = lan_iih(IsisLevel::L1, false, &AREA, 64);
+        rr.tlvs.push(rtlv(rf::RR, None, None));
+        let o = a.on_lan_iih(t0, THEM_MAC, &rr);
+        assert_eq!(a.up_count(), 1, "no reinitialization");
+        assert_eq!(
+            o.events
+                .iter()
+                .filter(|e| matches!(
+                    e,
+                    Event::Restart {
+                        first: true,
+                        planned: false,
+                        ..
+                    }
+                ))
+                .count(),
+            1
+        );
+        let n = a.neighbors()[0].1.clone();
+        assert_eq!(n.restart_until, Some(t0 + Duration::from_secs(30)));
+        assert_eq!(
+            our_211(&a, IsisLevel::L1),
+            Some(RestartTlv {
+                flags: rf::RA,
+                remaining_time: Some(a.holding_time(IsisLevel::L1)),
+                neighbor: Some(sid(2)),
+            })
+        );
+        // Resent RR: not the first any more.
+        let o = a.on_lan_iih(t0, THEM_MAC, &rr);
+        assert!(o
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::Restart { first: false, .. })));
+        // RFC 6213 section 5: a BFD failure is ignored in restart mode.
+        let mut with4 = rr.clone();
+        with4
+            .tlvs
+            .push(Tlv::Ipv4Addresses(vec![Ipv4Addr::new(10, 0, 0, 2)]));
+        a.on_lan_iih(t0, THEM_MAC, &with4);
+        assert_eq!(a.bfd_session_down("10.0.0.2".parse().unwrap(), t0).len(), 0);
+        assert_eq!(a.up_count(), 1);
+        // Done: a hello without RR ends restart mode (and lists us again).
+        a.on_lan_iih(t0, THEM_MAC, &lan_iih(IsisLevel::L1, true, &AREA, 64));
+        assert_eq!(a.neighbors()[0].1.restart_until, None);
+        assert_eq!(our_211(&a, IsisLevel::L1).map(|r| r.flags), Some(0));
+    }
+
+    #[test]
+    fn helper_off_ignores_tlv_211_and_sends_none() {
+        let t0 = Instant::now();
+        let mut a = Adjacencies::new(cfg(IsisNetworkType::Broadcast, IsisType::Level1));
+        a.on_lan_iih(t0, THEM_MAC, &lan_iih(IsisLevel::L1, true, &AREA, 64));
+        let mut rr = lan_iih(IsisLevel::L1, false, &AREA, 64);
+        rr.tlvs.push(rtlv(rf::RR, None, None));
+        a.on_lan_iih(t0, THEM_MAC, &rr);
+        assert_eq!(a.up_count(), 0, "plain ISO rules: it no longer lists us");
+        assert_eq!(our_211(&a, IsisLevel::L1), None);
+    }
+
+    #[test]
+    fn planned_restart_holds_the_adjacency_and_answers_pa() {
+        let t0 = Instant::now();
+        let mut a = Adjacencies::new(cfg(IsisNetworkType::Broadcast, IsisType::Level1));
+        a.set_restart(gr(Own::Normal));
+        let mut pr = lan_iih(IsisLevel::L1, true, &AREA, 64);
+        pr.tlvs.push(rtlv(rf::PR, Some(90), None));
+        let o = a.on_lan_iih(t0, THEM_MAC, &pr);
+        assert!(o.events.iter().any(|e| matches!(
+            e,
+            Event::Restart {
+                planned: true,
+                remaining: 90,
+                ..
+            }
+        )));
+        assert_eq!(a.next_deadline(), Some(t0 + Duration::from_secs(90)));
+        assert_eq!(
+            our_211(&a, IsisLevel::L1),
+            Some(RestartTlv {
+                flags: rf::PA,
+                remaining_time: Some(90),
+                neighbor: Some(sid(2)),
+            })
+        );
+        // Still Up 60 s later (its hold was 30 s): expiry waits for PR.
+        assert_eq!(a.expire(t0 + Duration::from_secs(60)), []);
+        assert_eq!(a.up_count(), 1);
+        a.expire(t0 + Duration::from_secs(90));
+        assert_eq!(a.up_count(), 0);
+    }
+
+    #[test]
+    fn sa_suppresses_the_adjacency_and_an_invalid_combination_is_ignored() {
+        let t0 = Instant::now();
+        let mut a = Adjacencies::new(cfg(IsisNetworkType::Broadcast, IsisType::Level1));
+        a.set_restart(gr(Own::Normal));
+        let mut sa = lan_iih(IsisLevel::L1, true, &AREA, 64);
+        sa.tlvs.push(rtlv(rf::SA, None, None));
+        a.on_lan_iih(t0, THEM_MAC, &sa);
+        assert!(a.neighbors()[0].1.suppress);
+        let mut bad = lan_iih(IsisLevel::L1, false, &AREA, 64);
+        bad.tlvs.push(rtlv(rf::RR | rf::RA, Some(5), Some(sid(1))));
+        let o = a.on_lan_iih(t0, THEM_MAC, &bad);
+        assert_eq!(o.ra, None);
+        assert_eq!(a.up_count(), 0, "RR ignored: not listed means not Up");
+    }
+
+    #[test]
+    fn lan_ra_counts_only_when_it_names_us() {
+        let t0 = Instant::now();
+        let mut a = Adjacencies::new(cfg(IsisNetworkType::Broadcast, IsisType::Level1));
+        a.set_restart(gr(Own::Restarting));
+        assert_eq!(our_211(&a, IsisLevel::L1).map(|r| r.flags), Some(rf::RR));
+        let mut ra = lan_iih(IsisLevel::L1, true, &AREA, 64);
+        ra.tlvs.push(rtlv(rf::RA, Some(25), Some(sid(9))));
+        assert_eq!(a.on_lan_iih(t0, THEM_MAC, &ra).ra, None);
+        let mut ra = lan_iih(IsisLevel::L1, true, &AREA, 64);
+        ra.tlvs.push(rtlv(rf::RA, Some(25), Some(sid(1))));
+        assert_eq!(a.on_lan_iih(t0, THEM_MAC, &ra).ra, Some(25));
+    }
+
+    #[test]
+    fn p2p_helper_ignores_the_restarters_three_way_down() {
+        let t0 = Instant::now();
+        let mut a = Adjacencies::new(cfg(IsisNetworkType::PointToPoint, IsisType::Level2));
+        a.set_restart(gr(Own::Normal));
+        a.on_p2p_iih(
+            t0,
+            THEM_MAC,
+            &p2p_iih(2, &AREA, Some(tw(IsisThreeWay::Initializing, true))),
+        );
+        assert_eq!(a.up_count(), 1);
+        let mut rr = p2p_iih(2, &AREA, Some(tw(IsisThreeWay::Down, false)));
+        rr.tlvs.push(rtlv(rf::RR, None, None));
+        let o = a.on_p2p_iih(t0, THEM_MAC, &rr);
+        assert_eq!(a.up_count(), 1);
+        assert!(!o.events.iter().any(|e| matches!(e, Event::Down { .. })));
+        let r = our_211(&a, IsisLevel::L2).unwrap();
+        assert_eq!((r.flags, r.neighbor), (rf::RA, Some(sid(2))));
+        // Without RR the same hello restarts the handshake.
+        let o = a.on_p2p_iih(
+            t0,
+            THEM_MAC,
+            &p2p_iih(2, &AREA, Some(tw(IsisThreeWay::Down, false))),
+        );
+        assert!(o.events.iter().any(|e| matches!(e, Event::Down { .. })));
+    }
+
+    #[test]
+    fn p2p_restarter_accepts_the_helpers_up_with_ra() {
+        let t0 = Instant::now();
+        let mut a = Adjacencies::new(cfg(IsisNetworkType::PointToPoint, IsisType::Level2));
+        let mut up_ra = p2p_iih(2, &AREA, Some(tw(IsisThreeWay::Up, true)));
+        up_ra.tlvs.push(rtlv(rf::RA, Some(30), None));
+        // Not restarting: (Down, Up) is "neighbor restarted".
+        a.set_restart(gr(Own::Normal));
+        let o = a.on_p2p_iih(t0, THEM_MAC, &up_ra);
+        assert_eq!(o.rejected, Some(Reject::ThreeWayRestart));
+        // Restarting: the acknowledged adjacency comes straight Up.
+        a.set_restart(gr(Own::Restarting));
+        let o = a.on_p2p_iih(t0, THEM_MAC, &up_ra);
+        assert_eq!(o.ra, Some(30));
+        assert_eq!(a.up_count(), 1);
+        // An RA naming someone else is not ours.
+        let mut other = p2p_iih(2, &AREA, Some(tw(IsisThreeWay::Up, true)));
+        other.tlvs.push(rtlv(rf::RA, Some(30), Some(sid(9))));
+        assert_eq!(a.on_p2p_iih(t0, THEM_MAC, &other).ra, None);
     }
 }

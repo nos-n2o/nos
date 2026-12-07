@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use anyhow::Context;
 use clap::Parser;
 use nos_daemon::{bootstrap, watchdog};
-use nos_isis::{instance, link_client, lsdb::Timers, reconcile, rib_push_client, server};
+use nos_isis::{instance, link_client, lsdb::Timers, reconcile, restart, rib_push_client, server};
 use nos_proto::{ServiceRef, DEFAULT_LOG_SOCKET, DEFAULT_WATCHDOG_SOCKET};
 use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::watch;
@@ -64,6 +64,11 @@ struct Args {
     #[arg(long, default_value = DEFAULT_LOG_SOCKET)]
     log_socket: PathBuf,
 
+    /// Directory for this daemon's persisted state: the RFC 8706
+    /// graceful-restart marker `<instance>.gr` (read and deleted at start).
+    #[arg(long, default_value = "/var/lib/nos/isisd")]
+    state_dir: PathBuf,
+
     #[cfg_attr(feature = "dev-args", command(flatten))]
     #[cfg_attr(not(feature = "dev-args"), arg(skip))]
     dev: DevArgs,
@@ -98,6 +103,22 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|| PathBuf::from(format!("/run/nos/isis-{}.sock", args.instance)));
 
     let inst = instance::Instance::new(args.dev.timers());
+    // RFC 8706: a marker means a graceful restart (planned: SIGTERM; else a
+    // crash); none means a start without saved state. Either applies only in
+    // mode `restarter`, once the configuration arrives.
+    let marker_path = args.state_dir.join(format!("{}.gr", args.instance));
+    inst.engine.lock().pending_restart = Some(
+        match restart::take_marker(&marker_path, restart::unix_now()) {
+            Some(m) => (restart::Phase::Restarting, m.planned),
+            None => (restart::Phase::Starting, false),
+        },
+    );
+    let marker_task = tokio::spawn(instance::keep_marker(
+        inst.clone(),
+        marker_path.clone(),
+        MARKER_REFRESH,
+        shutdown_rx.clone(),
+    ));
     let (link_tx, link_rx) = watch::channel(link_client::LinkTable::default());
     let link_task = tokio::spawn(link_client::run(
         args.watchdog_socket.clone(),
@@ -126,14 +147,16 @@ async fn main() -> anyhow::Result<()> {
         shutdown_rx,
         args.instance.clone(),
     ));
-    let server_task = server::start(&listen_socket, inst, &identity)
+    let server_task = server::start(&listen_socket, inst.clone(), &identity)
         .inspect_err(|e| tracing::error!(error = %e, "failed to start IS-IS IPC server"))
         .context("starting IS-IS IPC server")?;
 
-    wait_for_shutdown_signal()
+    let planned = wait_for_shutdown_signal()
         .await
         .context("waiting for shutdown signal")?;
-    info!(instance = %args.instance, "shutdown signal received");
+    info!(instance = %args.instance, planned, "shutdown signal received");
+    marker_task.abort();
+    announce_restart(&inst, &marker_path, planned).await;
     let _ = shutdown_tx.send(true);
     if let Err(e) = reconcile_task.await {
         tracing::warn!(error = %e, "reconcile task ended abnormally");
@@ -147,15 +170,42 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Waits for SIGTERM or SIGINT (`nos-watchdog` sends SIGINT).
-async fn wait_for_shutdown_signal() -> anyhow::Result<()> {
+/// How often the running marker is rewritten.
+const MARKER_REFRESH: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long the circuits get to send the PR hellos before the exit.
+const PR_GRACE: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// RFC 8706 planned restart (SIGTERM, mode `restarter`): the planned marker,
+/// then PR in every circuit's hello. Any other stop removes the marker, so
+/// the next start is not a graceful restart.
+async fn announce_restart(inst: &instance::Instance, path: &std::path::Path, planned: bool) {
+    let hold = instance::restarter_hold(&inst.engine.lock()).filter(|_| planned);
+    let Some(hold) = hold else {
+        let _ = std::fs::remove_file(path);
+        return;
+    };
+    let m = restart::Marker {
+        deadline: restart::unix_now() + u64::from(hold),
+        planned: true,
+    };
+    if let Err(e) = restart::write_marker(path, m) {
+        tracing::warn!(error = %e, "cannot write the isis graceful restart marker");
+    }
+    inst.engine.lock().planned_shutdown = Some(hold);
+    inst.engine.kick();
+    info!(hold, "isis graceful restart: planned restart announced");
+    tokio::time::sleep(PR_GRACE).await;
+}
+
+/// Waits for SIGTERM or SIGINT (`nos-watchdog` sends SIGINT to stop an
+/// instance). `true` for SIGTERM: a planned restart (RFC 8706 PR).
+async fn wait_for_shutdown_signal() -> anyhow::Result<bool> {
     let mut sigterm = signal(SignalKind::terminate()).context("installing SIGTERM handler")?;
     let mut sigint = signal(SignalKind::interrupt()).context("installing SIGINT handler")?;
-    tokio::select! {
-        _ = sigterm.recv() => {}
-        _ = sigint.recv() => {}
-    }
-    Ok(())
+    Ok(tokio::select! {
+        _ = sigterm.recv() => true,
+        _ = sigint.recv() => false,
+    })
 }
 
 #[cfg(test)]
@@ -169,6 +219,43 @@ mod tests {
         let args = Args::try_parse_from(["nos-isisd", "--instance", "i1"]).unwrap();
         assert_eq!(args.instance, "i1");
         assert!(Args::try_parse_from(["nos-isisd"]).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_planned_stop_writes_the_marker_and_announces_pr_only_for_a_restarter() {
+        use nos_proto::schema::IsisRestartMode;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("i.gr");
+        let inst = instance::Instance::new(Timers::default());
+        // No configuration: nothing to announce, a stale marker goes.
+        std::fs::write(&path, "x").unwrap();
+        announce_restart(&inst, &path, true).await;
+        assert!(!path.exists());
+        let cfg = nos_isis::engine::InstanceCfg {
+            system_id: nos_isis::packet::SystemId([0, 0, 0, 0, 0, 1]),
+            areas: vec![vec![0x49, 0, 1]],
+            hostname: None,
+            is_type: nos_proto::schema::IsisType::Level2,
+            overload: false,
+            leak_l2_into_l1: false,
+            redistribute_metric: 0,
+            auth: [None, None],
+            restart_mode: IsisRestartMode::Restarter,
+            restart_timers: (3, 60, 45),
+            mt_ipv6: false,
+        };
+        inst.engine
+            .lock()
+            .set_config(Some(cfg), std::time::Instant::now());
+        // SIGINT: no marker.
+        announce_restart(&inst, &path, false).await;
+        assert!(!path.exists());
+        assert_eq!(inst.engine.lock().planned_shutdown, None);
+        // SIGTERM: planned marker and PR.
+        announce_restart(&inst, &path, true).await;
+        let m = restart::take_marker(&path, restart::unix_now()).unwrap();
+        assert!(m.planned);
+        assert_eq!(inst.engine.lock().planned_shutdown, Some(45));
     }
 
     #[test]
