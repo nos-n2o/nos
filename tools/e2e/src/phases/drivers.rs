@@ -6048,8 +6048,8 @@ async fn rest_destructive(w: &mut World) -> anyhow::Result<()> {
 
 // --- syslog (#71) ---
 
-const SYSLOG_UDP_LOG: &str = "/var/log/udp.log";
-const SYSLOG_TCP_LOG: &str = "/var/log/tcp.log";
+pub(super) const SYSLOG_UDP_LOG: &str = "/var/log/udp.log";
+pub(super) const SYSLOG_TCP_LOG: &str = "/var/log/tcp.log";
 /// One file per TLS listener: 6514 (defaults), 6515 (TLS 1.2 only, RSA leaf),
 /// 6516 (TLS 1.3 with a classical group only).
 const SYSLOG_TLS_LOG: &str = "/var/log/tls.log";
@@ -6059,7 +6059,7 @@ const SYSLOG_TLSC_LOG: &str = "/var/log/tlsc.log";
 /// A collector that parses RFC 5424 itself (syslog-ng's `syslog()` source),
 /// writing one `HOST|PROGRAM|PID|LEVEL|FACILITY|SDATA|MSG` line per message
 /// to a file per transport.
-fn syslog_dockerfile() -> &'static str {
+pub(super) fn syslog_dockerfile() -> &'static str {
     "FROM debian:trixie-slim\n\
      RUN apt-get update && apt-get install -y --no-install-recommends syslog-ng-core \\\n \
      && rm -rf /var/lib/apt/lists/*\n"
@@ -6114,7 +6114,7 @@ fn syslog_conf() -> String {
 /// The collector's certificates, generated per run: one CA signing an ECDSA
 /// and an RSA-2048 leaf (an IP SAN for the collector's address plus a DNS SAN),
 /// and an unrelated CA to be refused.
-struct SyslogCerts {
+pub(super) struct SyslogCerts {
     ecdsa_crt: String,
     ecdsa_key: String,
     rsa_crt: String,
@@ -6131,7 +6131,7 @@ struct SyslogCerts {
 const SYSLOG_DNS_NAME: &str = "syslog.e2e";
 
 impl SyslogCerts {
-    fn generate() -> anyhow::Result<Self> {
+    pub(super) fn generate() -> anyhow::Result<Self> {
         use rcgen::{
             BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, RsaKeySize, SanType,
             PKCS_RSA_SHA256,
@@ -6187,7 +6187,7 @@ impl SyslogCerts {
 
 /// Starts the collector. syslog-ng reads its certificates at startup, so the
 /// container waits for a `ready` file uploaded after them.
-async fn start_syslog_collector(w: &World, certs: &SyslogCerts) -> anyhow::Result<()> {
+pub(super) async fn start_syslog_collector(w: &World, certs: &SyslogCerts) -> anyhow::Result<()> {
     let conf = syslog_conf();
     w.dock
         .start_plain(
@@ -6224,7 +6224,7 @@ async fn start_syslog_collector(w: &World, certs: &SyslogCerts) -> anyhow::Resul
 }
 
 /// Every line the collector wrote to `file` (empty before the first one).
-async fn collected(w: &World, file: &str) -> anyhow::Result<Vec<Vec<String>>> {
+pub(super) async fn collected(w: &World, file: &str) -> anyhow::Result<Vec<Vec<String>>> {
     let (_, out) = w.dock.exec(SYSLOG_COLLECTOR, &["cat", file]).await?;
     Ok(out
         .lines()
@@ -6234,7 +6234,7 @@ async fn collected(w: &World, file: &str) -> anyhow::Result<Vec<Vec<String>>> {
 }
 
 /// Waits for a collected line `f` accepts and returns it.
-async fn wait_collected(
+pub(super) async fn wait_collected(
     w: &World,
     file: &str,
     what: &str,
@@ -6253,7 +6253,7 @@ async fn wait_collected(
 
 /// `docker logs` of `container` with ANSI colour codes removed (the daemons'
 /// `fmt` layer colours field names even into a pipe).
-async fn plain_docker_logs(w: &World, container: &str) -> anyhow::Result<String> {
+pub(super) async fn plain_docker_logs(w: &World, container: &str) -> anyhow::Result<String> {
     let raw = w.dock.logs(container).await?;
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars();
@@ -6405,7 +6405,11 @@ pub async fn syslog(w: &mut World) -> anyhow::Result<()> {
 
 /// Polls router-a's `docker logs` (nos-logd does not forward its own logs to
 /// the REST stream) until `pattern` shows up more often than `before` times.
-async fn wait_router_a_log(w: &World, pattern: &str, before: usize) -> anyhow::Result<()> {
+pub(super) async fn wait_router_a_log(
+    w: &World,
+    pattern: &str,
+    before: usize,
+) -> anyhow::Result<()> {
     for _ in 0..60 {
         if plain_docker_logs(w, "router-a")
             .await?
@@ -6421,7 +6425,7 @@ async fn wait_router_a_log(w: &World, pattern: &str, before: usize) -> anyhow::R
     bail!("nos-logd never logged '{pattern}'")
 }
 
-async fn router_a_log_count(w: &World, pattern: &str) -> anyhow::Result<usize> {
+pub(super) async fn router_a_log_count(w: &World, pattern: &str) -> anyhow::Result<usize> {
     Ok(plain_docker_logs(w, "router-a")
         .await?
         .matches(pattern)
@@ -6953,6 +6957,8 @@ pub async fn sandbox_nnp(w: &mut World) -> anyhow::Result<()> {
     assert_sandbox(w, "nos-configd", 1, Some(CAP_EFF_NONE)).await?;
     assert_sandbox(w, "nos-logd", 1, Some(CAP_EFF_NONE)).await?;
     assert_sandbox(w, "nos-ntpd", 1, Some(CAP_EFF_SYS_TIME)).await?;
+    assert_sandbox(w, "nos-probed", 1, Some(CAP_EFF_NET_RAW)).await?;
+    assert_sandbox(w, "nos-relayd", 1, Some(CAP_EFF_NET_RAW_BIND)).await?;
     // #1217: no daemon was killed by the seccomp deny-list (SIGSYS) since the run began.
     a.assert_absent("exited.*signal: 31", 0).await?;
     Ok(())

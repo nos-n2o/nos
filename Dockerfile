@@ -29,7 +29,7 @@ FROM chef AS deps
 ARG CARGO_FEATURES=
 # The one list of image binaries. The cook and the build step must select the same
 # packages and features, or the dependencies compile twice.
-ARG BINS="--bin nos-configd --bin nos-bgpd --bin nos-ribd --bin nos-interfaced --bin nos-logd --bin nos-ospfd --bin nos-ospfv3d --bin nos-lacpd --bin nos-lldpd --bin nos-udldd --bin nos-ztpd --bin nos-ntpd --bin nos-probed --bin nos-relayd --bin nos-stpd --bin nos-acld --bin nos-radvd --bin nos-bfdd --bin nos-fdbd --bin nos-restd --bin nos-sshd --bin nos-watchdogd --bin nos-sandbox-exec --bin nos --bin nos-provision --bin nos-rtr-stub --bin nos-route-stub --bin nos-radius-stub --bin nos-tacacs-stub --bin nos-ztp-stub"
+ARG BINS="--bin nos-configd --bin nos-bgpd --bin nos-ribd --bin nos-interfaced --bin nos-logd --bin nos-ospfd --bin nos-ospfv3d --bin nos-lacpd --bin nos-lldpd --bin nos-udldd --bin nos-ztpd --bin nos-ntpd --bin nos-probed --bin nos-relayd --bin nos-stpd --bin nos-acld --bin nos-radvd --bin nos-bfdd --bin nos-fdbd --bin nos-restd --bin nos-sshd --bin nos-watchdogd --bin nos-sandbox-exec --bin nos --bin nos-provision --bin nos-rtr-stub --bin nos-route-stub --bin nos-radius-stub --bin nos-tacacs-stub --bin nos-ztp-stub --bin nos-ntp-stub"
 COPY --from=planner /app/recipe.json .
 # BINS is a flag list: it must split into words.
 # hadolint ignore=SC2086
@@ -249,11 +249,13 @@ COPY --from=builder /app/target/release/nos-route-stub /usr/local/bin/nos-route-
 COPY --from=builder /app/target/release/nos-radius-stub /usr/local/bin/nos-radius-stub
 COPY --from=builder /app/target/release/nos-tacacs-stub /usr/local/bin/nos-tacacs-stub
 COPY --from=builder /app/target/release/nos-ztp-stub /usr/local/bin/nos-ztp-stub
+COPY --from=builder /app/target/release/nos-ntp-stub /usr/local/bin/nos-ntp-stub
 # hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends \
         pamtester libcap2-bin \
     && setcap 'cap_net_admin=ep' /usr/local/bin/nos-rtr-stub \
     && setcap 'cap_net_bind_service=ep' /usr/local/bin/nos-ztp-stub \
+    && setcap 'cap_net_bind_service=ep' /usr/local/bin/nos-ntp-stub \
     && apt-get purge -y --auto-remove libcap2-bin \
     && rm -rf /var/lib/apt/lists/*
 USER nos-wd

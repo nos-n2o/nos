@@ -9,20 +9,25 @@ mod bfd_frr;
 mod bfd_link;
 mod bgp;
 mod bmp;
+mod dhcp_relay;
 mod drivers;
 mod evpn_frr;
 mod evpn_srl;
 mod frr;
 mod l2_interop;
+mod ntp;
+mod ntp_chrony;
 pub mod order;
 mod ospf;
 mod ospf_frr;
 mod pam;
+mod ping;
 mod pki;
 mod redistribute;
 mod restconf;
 mod ssh;
 mod stp_interop;
+mod syslog_dns;
 mod thirdparty;
 mod ztp;
 
@@ -157,6 +162,11 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "flowspec-dataplane" => acl::flowspec_dataplane(w).await,
         "daemon-heartbeat" => drivers::daemon_heartbeat(w).await,
         "syslog" => drivers::syslog(w).await,
+        "syslog-dns" => syslog_dns::syslog_dns(w).await,
+        "ntp" => ntp::ntp(w).await,
+        "ping" => ping::ping(w).await,
+        "dhcp-relay" => dhcp_relay::dhcp_relay(w).await,
+        "ntp-chrony" => ntp_chrony::ntp_chrony(w).await,
         "ospf" => ospf::ospf_phase(w).await,
         "ospf-flood" => ospf::ospf_flood(w).await,
         "ospf-p2mp" => ospf::ospf_p2mp(w).await,
@@ -291,6 +301,9 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "up",
             "established",
             "sandbox-nnp",
+            "ntp",
+            "ping",
+            "dhcp-relay",
             "reconnect",
             "collision",
             "shutdown",
@@ -345,6 +358,7 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "rest",
             "restconf-conformance",
             "syslog",
+            "syslog-dns",
             "acl",
             "flowspec-dataplane",
             "daemon-heartbeat",
@@ -550,6 +564,7 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "lldp-lldpd",
             "aaa-freeradius",
             "aaa-tacplus",
+            "ntp-chrony",
         ],
         // Not run by CI (minutes of runtime, memory thresholds are the flakiest
         // class): `cargo run -p nos-e2e -- logd-memory-lab` by hand (#756).
@@ -565,6 +580,9 @@ pub const ALL: &[&str] = &[
     "up",
     "established",
     "sandbox-nnp",
+    "ntp",
+    "ping",
+    "dhcp-relay",
     "reconnect",
     "collision",
     "shutdown",
@@ -614,6 +632,7 @@ pub const ALL: &[&str] = &[
     "rest",
     "restconf-conformance",
     "syslog",
+    "syslog-dns",
     "acl",
     "flowspec-dataplane",
     "daemon-heartbeat",
@@ -778,6 +797,7 @@ pub const ALL: &[&str] = &[
     "lldp-lldpd",
     "aaa-freeradius",
     "aaa-tacplus",
+    "ntp-chrony",
 ];
 
 #[cfg(test)]

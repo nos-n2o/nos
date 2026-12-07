@@ -837,6 +837,17 @@ pub const IP_SYSLOG: Addr = Addr("10.50.0.30");
 pub const SYSLOG_IMAGE: &str = "nos-e2e-syslog:local";
 /// Router-a's hostname while the phase runs (the default `nos` says nothing).
 pub const SYSLOG_HOSTNAME: &str = "e2e-a";
+/// The DNS server of `syslog-dns` (dnsmasq, #1773).
+pub const DNS_CONTAINER: &str = "dns-lab";
+pub const IP_DNS: Addr = Addr("10.50.0.34");
+pub const DNS_IMAGE: &str = "nos-e2e-dns:local";
+/// `nos-ntp-stub` (#1769): plain ports 123-125, NTS-KE on 4460.
+pub const NTP_STUB: &str = "ntp-stub";
+pub const IP_NTP_STUB: Addr = Addr("10.50.0.35");
+/// chrony, the NTS oracle of `ntp-chrony`.
+pub const CHRONY: &str = "chrony-lab";
+pub const IP_CHRONY: Addr = Addr("10.50.0.36");
+pub const CHRONY_IMAGE: &str = "nos-e2e-chrony:local";
 
 /// `pki-rotation` runs the watchdog with certificates this short-lived and a
 /// rotation this frequent, so a daemon that never applied a rotation would be

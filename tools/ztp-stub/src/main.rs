@@ -45,6 +45,9 @@ struct Args {
     /// Offer no URL at all (option 67 absent).
     #[arg(long)]
     no_url: bool,
+    /// A relayed request (`giaddr` set) is answered without echoing option 82.
+    #[arg(long)]
+    no_echo: bool,
 }
 
 fn hex(s: &str) -> anyhow::Result<Vec<u8>> {
@@ -64,6 +67,11 @@ fn pick(opt: &str, auto: [u8; 32]) -> anyhow::Result<Option<Vec<u8>>> {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // `nos-ztp-stub client <iface> <mac>`: a DHCP client on one link (#1743).
+    let raw: Vec<String> = std::env::args().collect();
+    if raw.get(1).map(String::as_str) == Some("client") {
+        return client(&raw[2..]).await;
+    }
     let a = Args::parse();
     let body = base64::engine::general_purpose::STANDARD.decode(&a.config_b64)?;
     let kp = rcgen::KeyPair::generate()?;
@@ -89,7 +97,7 @@ async fn main() -> anyhow::Result<()> {
         ..Reply::default()
     };
 
-    let dhcp = tokio::spawn(serve_dhcp(reply));
+    let dhcp = tokio::spawn(serve_dhcp(reply, !a.no_echo));
     let dns = tokio::spawn(serve_dns(a.ip));
     let http = tokio::spawn(serve_http(80, body.clone(), None));
     let key = rustls::pki_types::PrivateKeyDer::try_from(kp.serialize_der())
@@ -110,7 +118,7 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn serve_dhcp(reply: Reply) -> anyhow::Result<()> {
+async fn serve_dhcp(reply: Reply, echo: bool) -> anyhow::Result<()> {
     let sock = UdpSocket::bind("0.0.0.0:67").await?;
     sock.set_broadcast(true)?;
     let mut buf = [0u8; dhcp::MAX_PACKET];
@@ -124,10 +132,57 @@ async fn serve_dhcp(reply: Reply) -> anyhow::Result<()> {
             MsgType::Request => (MsgType::Ack, "ack"),
             _ => continue,
         };
-        println!("dhcp {name} to {mac:02x?}");
-        let out = dhcp::encode_reply(answer, xid, mac, &reply);
-        sock.send_to(&out, (Ipv4Addr::BROADCAST, dhcp::CLIENT_PORT))
-            .await?;
+        let giaddr = Ipv4Addr::new(buf[24], buf[25], buf[26], buf[27]);
+        let mut out = dhcp::encode_reply(answer, xid, mac, &reply);
+        if giaddr.is_unspecified() {
+            println!("dhcp {name} to {mac:02x?}");
+            sock.send_to(&out, (Ipv4Addr::BROADCAST, dhcp::CLIENT_PORT))
+                .await?;
+            continue;
+        }
+        // A relayed request (#1743): log what the relay added, answer the
+        // relay (RFC 2131 s4.1.1), echo option 82 unless told not to.
+        let opt82 = nos_dhcp::options(&buf[..n])
+            .and_then(|o| {
+                o.into_iter()
+                    .find(|(c, _)| *c == nos_dhcp::agent::OPT_AGENT_INFO)
+            })
+            .map(|(_, v)| v.to_vec());
+        let sub = |c: u8| {
+            opt82
+                .as_deref()
+                .and_then(|b| nos_dhcp::agent::sub_option(b, c))
+        };
+        let text = |c: u8| {
+            sub(c).map_or("-".to_string(), |v| {
+                String::from_utf8_lossy(&v).into_owned()
+            })
+        };
+        let ip = |c: u8| {
+            sub(c)
+                .and_then(|v| <[u8; 4]>::try_from(v).ok())
+                .map_or("-".to_string(), |v| Ipv4Addr::from(v).to_string())
+        };
+        println!(
+            "dhcp {name} relayed giaddr={giaddr} hops={} circuit={} remote={} link={} sid={}",
+            buf[3],
+            text(nos_dhcp::agent::SUB_CIRCUIT_ID),
+            text(nos_dhcp::agent::SUB_REMOTE_ID),
+            ip(nos_dhcp::agent::SUB_LINK_SELECTION),
+            ip(nos_dhcp::agent::SUB_SERVER_ID_OVERRIDE),
+        );
+        out[24..28].copy_from_slice(&giaddr.octets());
+        out[10..12].copy_from_slice(&buf[10..12]);
+        if let (true, Some(body)) = (echo, opt82) {
+            if out.last() == Some(&nos_dhcp::OPT_END) {
+                out.pop();
+            }
+            out.push(nos_dhcp::agent::OPT_AGENT_INFO);
+            out.push(u8::try_from(body.len()).unwrap_or(255));
+            out.extend_from_slice(&body);
+            out.push(nos_dhcp::OPT_END);
+        }
+        sock.send_to(&out, (giaddr, dhcp::SERVER_PORT)).await?;
     }
 }
 
@@ -196,4 +251,80 @@ async fn answer<S: AsyncReadExt + AsyncWriteExt + Unpin>(
         .await?;
     s.write_all(body).await?;
     s.shutdown().await
+}
+
+/// One DHCP exchange as a client on `iface` with `mac` (hex, 12 digits): a
+/// DISCOVER with the broadcast flag, the OFFER, a REQUEST, the ACK. One stdout
+/// line per step; exit 1 when a reply does not come in 5 s.
+async fn client(args: &[String]) -> anyhow::Result<()> {
+    let [iface, mac_hex] = args else {
+        anyhow::bail!("client <iface> <mac-hex>");
+    };
+    let mut mac = [0u8; 6];
+    for (i, m) in mac.iter_mut().enumerate() {
+        *m = u8::from_str_radix(&mac_hex[2 * i..2 * i + 2], 16)?;
+    }
+    let sock = socket2::Socket::new(
+        socket2::Domain::IPV4,
+        socket2::Type::DGRAM,
+        Some(socket2::Protocol::UDP),
+    )?;
+    sock.set_reuse_address(true)?;
+    sock.set_broadcast(true)?;
+    sock.bind_device(Some(iface.as_bytes()))?;
+    sock.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, dhcp::CLIENT_PORT)).into())?;
+    sock.set_nonblocking(true)?;
+    let sock = UdpSocket::from_std(sock.into())?;
+    let xid = 0x1743_0001;
+    let send = |kind: MsgType, extra: &[(u8, Vec<u8>)]| {
+        let mut b = nos_dhcp::Builder::new(1, xid, mac)
+            .broadcast()
+            .option(nos_dhcp::OPT_MSG_TYPE, &[kind.code()]);
+        for (c, v) in extra {
+            b = b.option(*c, v);
+        }
+        b.finish()
+    };
+    let to = (Ipv4Addr::BROADCAST, dhcp::SERVER_PORT);
+    let mut buf = [0u8; dhcp::MAX_PACKET];
+    sock.send_to(&send(MsgType::Discover, &[]), to).await?;
+    let offer = wait_reply(&sock, &mut buf, 2).await?;
+    println!("client offer yiaddr={} opt82={}", offer.0, offer.1);
+    let extra = [
+        (nos_dhcp::OPT_REQUESTED_IP, offer.0.octets().to_vec()),
+        (nos_dhcp::OPT_SERVER_ID, offer.2.octets().to_vec()),
+    ];
+    sock.send_to(&send(MsgType::Request, &extra), to).await?;
+    let ack = wait_reply(&sock, &mut buf, 5).await?;
+    println!("client ack yiaddr={} opt82={}", ack.0, ack.1);
+    Ok(())
+}
+
+/// `(yiaddr, option 82 present, server id)` of the next reply of our xid.
+async fn wait_reply(
+    sock: &UdpSocket,
+    buf: &mut [u8],
+    kind: u8,
+) -> anyhow::Result<(Ipv4Addr, bool, Ipv4Addr)> {
+    loop {
+        let n = tokio::time::timeout(std::time::Duration::from_secs(5), sock.recv(buf))
+            .await
+            .map_err(|_| anyhow::anyhow!("no DHCP reply in 5 s"))??;
+        let p = &buf[..n];
+        let Some(opts) = nos_dhcp::options(p) else {
+            continue;
+        };
+        let get = |c: u8| opts.iter().find(|(k, _)| *k == c).map(|(_, v)| *v);
+        if p[0] != 2 || p[4..8] != 0x1743_0001u32.to_be_bytes() || get(53) != Some(&[kind][..]) {
+            continue;
+        }
+        let sid = get(nos_dhcp::OPT_SERVER_ID)
+            .and_then(|v| <[u8; 4]>::try_from(v).ok())
+            .map_or(Ipv4Addr::UNSPECIFIED, Ipv4Addr::from);
+        return Ok((
+            Ipv4Addr::new(p[16], p[17], p[18], p[19]),
+            get(nos_dhcp::agent::OPT_AGENT_INFO).is_some(),
+            sid,
+        ));
+    }
 }

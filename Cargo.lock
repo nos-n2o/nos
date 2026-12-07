@@ -2249,6 +2249,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "nos-ntp-stub"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "clap",
+ "nos-ntp",
+ "rcgen",
+ "rustls",
+ "sha2",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
 name = "nos-ospf"
 version = "0.1.0"
 dependencies = [
@@ -2770,10 +2785,12 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "clap",
+ "nos-dhcp",
  "nos-ztp",
  "rcgen",
  "rustls",
  "sha2",
+ "socket2",
  "tokio",
  "tokio-rustls",
  "x509-parser",

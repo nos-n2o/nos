@@ -373,6 +373,10 @@ impl Router {
         // `nos-acld` watches a flowspec file the `acl` phase writes (#561).
         let mut cmd = strings(&[
             "--logd-arg=--capacity=200000",
+            // #1769: no time namespace, a real step would move the host clock.
+            "--ntpd-arg=--clock=noop",
+            "--ntpd-arg=--min-poll-exp=2",
+            "--ntpd-arg=--burst-secs=1",
             &format!("--acld-arg=--flowspec-file={FLOWSPEC_DIR}/{FLOWSPEC_FILE}"),
         ]);
         cmd.extend(strings(watchdog_args));
