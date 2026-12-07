@@ -113,6 +113,8 @@ pub(crate) const SAFI_RTC: u8 = 132;
 pub(crate) const SAFI_FLOWSPEC: u8 = 133;
 #[allow(dead_code, reason = "wired by #558")]
 pub(crate) const SAFI_FLOWSPEC_VPN: u8 = 134;
+/// RFC 8277 labeled unicast.
+pub(crate) const SAFI_LABELED: u8 = 4;
 
 const ATTR_ORIGIN: u8 = 1;
 const ATTR_AS_PATH: u8 = 2;

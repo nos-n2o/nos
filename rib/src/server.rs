@@ -95,12 +95,15 @@ fn allowed(role: Role, req: &RibRequest) -> bool {
         RibRequest::PushBgpRoutes(_)
         | RibRequest::PushEvpnRoutes(_)
         | RibRequest::PushVpnRoutes(_)
+        | RibRequest::AllocateBgpLabels { .. }
         | RibRequest::BgpRouteCount => role == Role::Bgpd,
         // `nos-ospfv3d` shares the OSPF route source: its SPF results are
         // pushed with the same request.
         // The ILM set of segment routing (#1165) comes from the same daemons.
-        RibRequest::PushOspfRoutes { .. } | RibRequest::PushMplsRoutes { .. } => {
-            matches!(role, Role::Ospfd | Role::Ospfv3d)
+        RibRequest::PushOspfRoutes { .. } => matches!(role, Role::Ospfd | Role::Ospfv3d),
+        // Labeled-unicast BGP (#1819) pushes its swap/pop entries here too.
+        RibRequest::PushMplsRoutes { .. } => {
+            matches!(role, Role::Ospfd | Role::Ospfv3d | Role::Bgpd)
         }
         // IS-IS routes: only `nos-isisd` (instance = identity name).
         RibRequest::PushIsisRoutes { .. } => role == Role::Isisd,
@@ -430,6 +433,7 @@ async fn dispatch(ctx: &Context, v3: bool, req: RibRequest) -> Option<RibEvent> 
             None
         }
         RibRequest::GetEvpnIrb => Some(RibEvent::EvpnIrb(ctx.rib.read().await.evpn.irb())),
+        RibRequest::AllocateBgpLabels { .. } => Some(RibEvent::Error("todo".into())),
         RibRequest::PushVpnRoutes(updates) => {
             apply_vpn_route_update(ctx, updates).await;
             None
@@ -1245,6 +1249,8 @@ mod authz_tests {
     #[test]
     fn a_bgp_discard_is_a_blackhole_and_an_ospf_one_is_not() {
         let b = bgp_entry(BgpRoute {
+            interfaces: std::collections::BTreeMap::new(),
+            next_hop_labels: Vec::new(),
             tag: None,
             ibgp: false,
             prefix: "198.51.100.7/32".parse().unwrap(),
@@ -1255,6 +1261,8 @@ mod authz_tests {
         });
         assert!(b.is_discard() && b.backup.is_none());
         let normal = bgp_entry(BgpRoute {
+            interfaces: std::collections::BTreeMap::new(),
+            next_hop_labels: Vec::new(),
             tag: None,
             ibgp: false,
             prefix: "198.51.100.8/32".parse().unwrap(),
@@ -1351,7 +1359,17 @@ mod authz_tests {
                         routes: vec![]
                     }
                 ),
-                matches!(role, Role::Ospfd | Role::Ospfv3d)
+                matches!(role, Role::Ospfd | Role::Ospfv3d | Role::Bgpd)
+            );
+            assert_eq!(
+                allowed(
+                    role,
+                    &RibRequest::AllocateBgpLabels {
+                        instance: String::new(),
+                        keys: vec![]
+                    }
+                ),
+                role == Role::Bgpd
             );
             assert_eq!(
                 allowed(role, &RibRequest::PushEvpnRoutes(EvpnUpdate::Full(vec![]))),
@@ -1487,6 +1505,8 @@ mod authz_tests {
         assert!(d.teardown("t").await.is_ok());
         assert_eq!((d.vrf_name("t").await, d.table_id("t").await), (None, None));
         let r = |p: &str| BgpRoute {
+            interfaces: std::collections::BTreeMap::new(),
+            next_hop_labels: Vec::new(),
             tag: None,
             ibgp: false,
             prefix: p.parse().unwrap(),
@@ -1685,6 +1705,8 @@ mod authz_tests {
         };
         let (probe, ctx) = fresh().await;
         let bgp = BgpRoute {
+            interfaces: std::collections::BTreeMap::new(),
+            next_hop_labels: Vec::new(),
             tag: None,
             ibgp: false,
             prefix: p,

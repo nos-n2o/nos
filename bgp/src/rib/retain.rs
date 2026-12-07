@@ -211,6 +211,9 @@ fn family_slot(f: AddressFamily) -> usize {
         AddressFamily::RtConstraint => {
             unreachable!("RT-Constraint routes are never re-evaluated")
         }
+        AddressFamily::Ipv4LabeledUnicast | AddressFamily::Ipv6LabeledUnicast => {
+            unreachable!("labeled-unicast routes are never retained for soft reconfiguration")
+        }
     }
 }
 
@@ -412,7 +415,16 @@ impl BgpRib {
             .get(&peer)
             .into_iter()
             .flat_map(|o| o.negotiated_afs.iter())
-            .filter(|f| **f != AddressFamily::RtConstraint)
+            .filter(|f| {
+                // ponytail: soft-reconfiguration inbound keeps no pre-policy
+                // copy of SAFI 4 routes; the upgrade is a `Retained.labeled` map.
+                !matches!(
+                    **f,
+                    AddressFamily::RtConstraint
+                        | AddressFamily::Ipv4LabeledUnicast
+                        | AddressFamily::Ipv6LabeledUnicast
+                )
+            })
         {
             shown[family_slot(*f)] = true;
         }

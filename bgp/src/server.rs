@@ -56,6 +56,7 @@ fn allowed(role: Role, req: &BgpRequest) -> bool {
         | BgpRequest::GetEvpnRoutesPage { .. }
         | BgpRequest::GetFlowspecRoutesPage { .. }
         | BgpRequest::GetVpnRoutesPage { .. }
+        | BgpRequest::GetLabeledRoutesPage { .. }
         | BgpRequest::GetRpkiSummary
         | BgpRequest::ShowBmp { .. } => {
             matches!(role, Role::User | Role::Restd)
@@ -210,7 +211,8 @@ async fn handle_connection(stream: Stream, role: Role, name: String, ctx: Ctx) {
             BgpRequest::GetRoutesPage { .. }
             | BgpRequest::GetEvpnRoutesPage { .. }
             | BgpRequest::GetFlowspecRoutesPage { .. }
-            | BgpRequest::GetVpnRoutesPage { .. } => {}
+            | BgpRequest::GetVpnRoutesPage { .. }
+            | BgpRequest::GetLabeledRoutesPage { .. } => {}
             BgpRequest::GetRpkiSummary => {
                 let event = BgpEvent::RpkiSummary(sessions.rpki_summaries().await);
                 if writer.send(event).await.is_err() {

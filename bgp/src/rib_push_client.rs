@@ -267,6 +267,8 @@ fn to_route(
         backup_next_hop: *backup_next_hop,
         discard: *discard,
         metric: *metric,
+        interfaces: std::collections::BTreeMap::new(),
+        next_hop_labels: Vec::new(),
     }
 }
 
@@ -374,6 +376,8 @@ mod tests {
 
     fn route(prefix: &str, gws: &[&str], backup: Option<&str>) -> BgpRoute {
         BgpRoute {
+            interfaces: std::collections::BTreeMap::new(),
+            next_hop_labels: Vec::new(),
             tag: None,
             ibgp: false,
             prefix: prefix.parse().unwrap(),
@@ -494,6 +498,8 @@ mod tests {
         let last_sent = HashMap::from([(p, (vec![gw], None, false, None, false, None))]);
         let new_routes = HashMap::from([(p, (vec![], None, true, None, false, None))]);
         let want = BgpRoute {
+            interfaces: std::collections::BTreeMap::new(),
+            next_hop_labels: Vec::new(),
             tag: None,
             ibgp: false,
             prefix: p,

@@ -92,4 +92,4 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | POST | `/v1/udld/{interface}/clear` | Release an interface UDLD holds down and restart detection | clear |
 | GET | `/v1/version` | Build version and revision of nos-restd | show |
 
-727 more paths address the configuration tree, one per schema node, under `/v1/transactions/{tx}/<path>`. They are listed in `openapi.json` only.
+753 more paths address the configuration tree, one per schema node, under `/v1/transactions/{tx}/<path>`. They are listed in `openapi.json` only.

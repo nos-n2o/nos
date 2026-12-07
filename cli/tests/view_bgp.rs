@@ -9,6 +9,10 @@ use nos_proto::{
 
 fn base(addr: &str) -> PeerSummary {
     PeerSummary {
+        dynamic: false,
+        listen_range: None,
+        interface: None,
+        ra_age_secs: None,
         remote_address: addr.parse().unwrap(),
         peer_group: "pg1".into(),
         shutdown: false,

@@ -319,6 +319,22 @@ pub struct PeerSummary {
     #[serde(default)]
     #[view(text)]
     pub bfd_state: BgpBfdState,
+    /// A dynamic peer accepted through a `listen-range` (#1741).
+    #[serde(default)]
+    #[view(unit = bool)]
+    pub dynamic: bool,
+    /// The `listen-range` prefix that accepted a dynamic peer.
+    #[serde(default)]
+    #[view(text)]
+    pub listen_range: Option<String>,
+    /// The interface of an unnumbered peer (#1742).
+    #[serde(default)]
+    #[view(text)]
+    pub interface: Option<String>,
+    /// Seconds since the last Router Advertisement of an unnumbered peer.
+    #[serde(default)]
+    #[view(unit = secs)]
+    pub ra_age_secs: Option<u64>,
 }
 
 /// A peer's RFC 4724 / RFC 8538 graceful restart capability.
@@ -481,6 +497,29 @@ pub struct VpnRouteSummary {
     /// can send several copies of one (RD, prefix) (#1133).
     #[serde(default)]
     pub path_id: Option<u32>,
+}
+
+/// One RFC 8277 labeled-unicast path, for `show bgp ipv4|ipv6 labeled-unicast`.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LabeledRouteSummary {
+    /// The advertising peer.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    pub peer: IpAddr,
+    /// The prefix.
+    pub prefix: String,
+    /// The label as received.
+    pub label: u32,
+    /// The BGP next hop.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    pub next_hop: IpAddr,
+    /// The AS path as text.
+    pub as_path: String,
+    /// Effective `LOCAL_PREF`.
+    pub local_pref: u32,
+    /// This path is the best one for its prefix.
+    pub best: bool,
 }
 
 /// RFC 6811 origin validation state of a route, for `show bgp routes`.
@@ -908,6 +947,31 @@ pub enum BgpRequest {
         /// The MAC, or `None` for all.
         mac: Option<[u8; 6]>,
     },
+    /// One-shot: up to `limit` labeled-unicast paths of `family`
+    /// (`Ipv4LabeledUnicast`/`Ipv6LabeledUnicast`) after `after`, in
+    /// `(peer, prefix)` order; answered by `BgpEvent::LabeledRoutesPage` (#1819).
+    GetLabeledRoutesPage {
+        /// The labeled family.
+        family: crate::AddressFamily,
+        /// Cursor: the last key of the previous page.
+        after: Option<LabeledRouteCursor>,
+        /// Most paths wanted.
+        limit: u32,
+    },
+}
+
+/// Position in `show bgp ipv4|ipv6 labeled-unicast`: peer, prefix.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct LabeledRouteCursor {
+    /// The advertising peer.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    pub peer: IpAddr,
+    /// The prefix.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    #[cfg_attr(feature = "arbitrary", arbitrary(with = crate::arbitrary_support::ip_net))]
+    pub prefix: IpNet,
 }
 
 /// Most routes `nos-bgpd` returns in one page of any paged query, and the
@@ -1007,7 +1071,12 @@ macro_rules! cursor_text {
         }
     )*};
 }
-cursor_text!(EvpnRouteCursor, FlowspecRouteCursor, VpnRouteCursor);
+cursor_text!(
+    EvpnRouteCursor,
+    FlowspecRouteCursor,
+    VpnRouteCursor,
+    LabeledRouteCursor
+);
 
 /// Messages sent from `nos-bgpd` to a query client.
 #[derive(Debug, Serialize, Deserialize)]
@@ -1077,6 +1146,13 @@ pub enum BgpEvent {
     MacMobilityCleared {
         /// Frozen MACs released.
         released: u32,
+    },
+    /// Reply to `GetLabeledRoutesPage`.
+    LabeledRoutesPage {
+        /// The page.
+        routes: Vec<LabeledRouteSummary>,
+        /// Pass back as `after`; `None` when this was the last page.
+        next: Option<LabeledRouteCursor>,
     },
 }
 

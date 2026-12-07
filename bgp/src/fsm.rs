@@ -62,11 +62,13 @@ fn afi_of(family: AddressFamily) -> u16 {
         | AddressFamily::Ipv4Flowspec
         | AddressFamily::Vpnv4Unicast
         | AddressFamily::Vpnv4Flowspec
+        | AddressFamily::Ipv4LabeledUnicast
         | AddressFamily::RtConstraint => AFI_IPV4,
         AddressFamily::Ipv6Unicast
         | AddressFamily::Ipv6Flowspec
         | AddressFamily::Vpnv6Unicast
-        | AddressFamily::Vpnv6Flowspec => AFI_IPV6,
+        | AddressFamily::Vpnv6Flowspec
+        | AddressFamily::Ipv6LabeledUnicast => AFI_IPV6,
         AddressFamily::L2vpnEvpn => message::AFI_L2VPN,
     }
 }
@@ -80,6 +82,9 @@ fn safi_of(family: AddressFamily) -> u8 {
         AddressFamily::Vpnv4Unicast | AddressFamily::Vpnv6Unicast => message::SAFI_VPN,
         AddressFamily::RtConstraint => message::SAFI_RTC,
         AddressFamily::Vpnv4Flowspec | AddressFamily::Vpnv6Flowspec => message::SAFI_FLOWSPEC_VPN,
+        AddressFamily::Ipv4LabeledUnicast | AddressFamily::Ipv6LabeledUnicast => {
+            message::SAFI_LABELED
+        }
     }
 }
 

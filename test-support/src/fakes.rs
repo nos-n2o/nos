@@ -292,6 +292,7 @@ impl FakeRibd {
                 RibRequest::Lookup { .. } => Reply::One(RibEvent::NoMatch),
                 RibRequest::GetSummary => Reply::One(RibEvent::Error("no summary".into())),
                 RibRequest::GetVpnLabel => Reply::One(RibEvent::VpnLabel(None)),
+                RibRequest::AllocateBgpLabels { .. } => Reply::One(RibEvent::BgpLabels(vec![])),
                 RibRequest::ResolveNextHop { addrs } => {
                     Reply::One(RibEvent::NextHops(vec![None; addrs.len()]))
                 }

@@ -1826,6 +1826,10 @@ fn to_peer_summary(
     let c = slot.counters().snapshot();
     let established = status.state == PeerState::Established;
     PeerSummary {
+        dynamic: false,
+        listen_range: None,
+        interface: None,
+        ra_age_secs: None,
         remote_address: slot.peer.remote_address,
         peer_group: slot.peer.peer_group.clone(),
         shutdown,

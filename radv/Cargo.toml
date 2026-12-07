@@ -10,7 +10,7 @@ workspace = true
 
 [dependencies]
 nos-pki         = { workspace = true }
-tokio           = { workspace = true, features = ["signal"] }
+tokio           = { workspace = true, features = ["signal", "sync"] }
 tracing         = { workspace = true }
 clap            = { workspace = true }
 anyhow          = { workspace = true }

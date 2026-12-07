@@ -1865,6 +1865,7 @@ impl BgpRib {
             AddressFamily::RtConstraint => self.accepted_rtc(peer),
             AddressFamily::Vpnv4Flowspec => self.accepted_vpn_flow(peer)[0],
             AddressFamily::Vpnv6Flowspec => self.accepted_vpn_flow(peer)[1],
+            AddressFamily::Ipv4LabeledUnicast | AddressFamily::Ipv6LabeledUnicast => 0,
         }
     }
 

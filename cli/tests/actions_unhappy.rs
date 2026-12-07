@@ -371,6 +371,7 @@ fn world(wd: Wd, daemons: Daemons, configd: Configd) -> Lab {
                         RadvRequest::GetStatistics => {
                             RadvEvent::Statistics(vec![RadvLinkStats::default()])
                         }
+                        RadvRequest::SubscribeNeighbours => RadvEvent::Neighbours(vec![]),
                     }]
                 }),
                 "stp" if closed => serve_with(role, name, &path, true, |_: StpRequest| {

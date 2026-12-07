@@ -287,6 +287,10 @@ fn bgp_instance(name: &str, asn: u32) -> Value {
         graceful_restart: nos_proto::BgpGracefulRestart::default(),
         routing_table: None,
         redistribute_policy: None,
+        listen_ranges: Vec::new(),
+        listen_limit: None,
+        listen_idle: None,
+        interface_peers: Vec::new(),
     })
     .unwrap()
 }
@@ -1339,6 +1343,7 @@ async fn show_router_advertisements_serves_both_queries_and_503s_without_radvd()
                     ..nos_proto::RadvLinkStats::default()
                 }])
             }
+            nos_proto::RadvRequest::SubscribeNeighbours => nos_proto::RadvEvent::Neighbours(vec![]),
         },
     );
     let f = fixture(vec![(ServiceRef::Radv, radv)]).await;

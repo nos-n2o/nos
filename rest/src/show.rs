@@ -610,7 +610,9 @@ pub async fn radv_advertisements(
         .await?
     {
         RadvEvent::Advertisements(v) => Ok(Json(v)),
-        other @ RadvEvent::Statistics(_) => Err(unexpected("nos-radvd", &other)),
+        other @ (RadvEvent::Statistics(_) | RadvEvent::Neighbours(_)) => {
+            Err(unexpected("nos-radvd", &other))
+        }
     }
 }
 
@@ -621,7 +623,9 @@ pub async fn radv_statistics(State(d): State<Daemons>) -> ApiResult<Json<Vec<Rad
         .await?
     {
         RadvEvent::Statistics(v) => Ok(Json(v)),
-        other @ RadvEvent::Advertisements(_) => Err(unexpected("nos-radvd", &other)),
+        other @ (RadvEvent::Advertisements(_) | RadvEvent::Neighbours(_)) => {
+            Err(unexpected("nos-radvd", &other))
+        }
     }
 }
 

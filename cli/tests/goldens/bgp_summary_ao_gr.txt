@@ -68,3 +68,7 @@ Negotiated
 Local-Address             10.0.0.1
 Local-Port                41234
 Bfd-State                 Up
+Dynamic                   no
+Listen-Range              -
+Interface                 -
+Ra-Age-Secs               -

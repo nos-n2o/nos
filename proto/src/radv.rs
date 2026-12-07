@@ -118,6 +118,38 @@ pub enum RadvRequest {
     GetAdvertisements,
     /// One-shot: every advertising link's counters.
     GetStatistics,
+    /// Push (`nos-bgpd` only, #1742): a full `RadvEvent::Neighbours` snapshot
+    /// now and again on every change. The subscriber never writes again.
+    SubscribeNeighbours,
+}
+
+/// A router heard on a link: what an unnumbered BGP peer needs.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadvNeighbour {
+    /// Kernel device it was heard on.
+    pub interface: String,
+    /// Its ifindex (the IPv6 scope id of `source`).
+    pub ifindex: u32,
+    /// Link-local source of its last RA.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    pub source: Ipv6Addr,
+    /// Seconds since that RA.
+    pub age_secs: u64,
+}
+
+/// Role classification of `nos-radvd`'s requests, with no wildcard arm: a new
+/// variant must be classified before it compiles (#1742).
+#[must_use]
+pub fn allowed(role: crate::Role, request: &RadvRequest) -> bool {
+    use crate::Role::{Bgpd, Restd, User};
+    match request {
+        RadvRequest::GetAdvertisements | RadvRequest::GetStatistics => {
+            matches!(role, User | Restd)
+        }
+        RadvRequest::SubscribeNeighbours => matches!(role, Bgpd),
+    }
 }
 
 /// Messages sent from `nos-radvd` to a query client.
@@ -127,4 +159,6 @@ pub enum RadvEvent {
     Advertisements(Vec<RadvLinkAdvertisement>),
     /// Reply with per-link counters.
     Statistics(Vec<RadvLinkStats>),
+    /// Push to a `SubscribeNeighbours` subscriber: every router heard now.
+    Neighbours(Vec<RadvNeighbour>),
 }
