@@ -173,11 +173,10 @@ async fn serve_ntp(ip: IpAddr, port: u16, shared: Shared) -> anyhow::Result<()> 
 }
 
 async fn serve_ke(
-    ip: IpAddr,
+    l: TcpListener,
     acceptor: tokio_rustls::TlsAcceptor,
     ports: Vec<u16>,
 ) -> anyhow::Result<()> {
-    let l = TcpListener::bind(SocketAddr::new(ip, 4460)).await?;
     loop {
         let (s, _) = l.accept().await?;
         let (acceptor, ports) = (acceptor.clone(), ports.clone());
@@ -189,9 +188,9 @@ async fn serve_ke(
     }
 }
 
-async fn ke_one(
+async fn ke_one<S: AsyncReadExt + AsyncWriteExt + Unpin>(
     acceptor: tokio_rustls::TlsAcceptor,
-    s: tokio::net::TcpStream,
+    s: S,
     ports: &[u16],
 ) -> anyhow::Result<()> {
     let mut tls = acceptor.accept(s).await?;
@@ -233,102 +232,114 @@ async fn ke_one(
     Ok(())
 }
 
-async fn ctl_server(shared: Shared) -> anyhow::Result<()> {
-    let sock = UdpSocket::bind(("127.0.0.1", CTL_PORT)).await?;
+/// The reply to one control line `<port> <key> <value>`.
+fn ctl_reply(line: &str, shared: &Shared) -> &'static str {
+    let p: Vec<&str> = line.split_whitespace().collect();
+    let [port, key, value] = p[..] else {
+        return "bad command";
+    };
+    let Ok(port) = port.parse::<u16>() else {
+        return "bad port";
+    };
+    let mut g = shared.lock().expect("lock");
+    let k = g.entry(port).or_default();
+    match key {
+        "offset-ms" => k.offset_ms = value.parse().unwrap_or(0),
+        "stratum" => k.stratum = value.parse().unwrap_or(2),
+        "kod" => k.kod = (value != "none").then(|| value.to_string()),
+        "badauth" => k.badauth = value == "on",
+        "drop" => k.drop = value == "on",
+        _ => return "bad key",
+    }
+    println!("ctl port={port} {key}={value}");
+    "ok"
+}
+
+async fn ctl_server(sock: UdpSocket, shared: Shared) -> anyhow::Result<()> {
     let mut buf = [0u8; 256];
     loop {
         let (n, from) = sock.recv_from(&mut buf).await?;
-        let line = String::from_utf8_lossy(&buf[..n]).to_string();
-        let p: Vec<&str> = line.split_whitespace().collect();
-        let reply = match p[..] {
-            [port, key, value] => match port.parse::<u16>() {
-                Ok(port) => {
-                    let mut return_bad = false;
-                    let mut g = shared.lock().expect("lock");
-                    let k = g.entry(port).or_default();
-                    match key {
-                        "offset-ms" => k.offset_ms = value.parse().unwrap_or(0),
-                        "stratum" => k.stratum = value.parse().unwrap_or(2),
-                        "kod" => k.kod = (value != "none").then(|| value.to_string()),
-                        "badauth" => k.badauth = value == "on",
-                        "drop" => k.drop = value == "on",
-                        _ => return_bad = true,
-                    }
-                    if return_bad {
-                        "bad key"
-                    } else {
-                        println!("ctl port={port} {key}={value}");
-                        "ok"
-                    }
-                }
-                Err(_) => "bad port",
-            },
-            _ => "bad command",
-        };
+        let reply = ctl_reply(&String::from_utf8_lossy(&buf[..n]), &shared);
         sock.send_to(reply.as_bytes(), from).await?;
     }
+}
+
+/// `nos-ntp-stub ctl`: one command to the control port `ctl`.
+async fn ctl_client(ctl: u16, port: u16, key: &str, value: &str) -> anyhow::Result<()> {
+    let s = UdpSocket::bind("127.0.0.1:0").await?;
+    s.send_to(
+        format!("{port} {key} {value}").as_bytes(),
+        ("127.0.0.1", ctl),
+    )
+    .await?;
+    let mut b = [0u8; 64];
+    let n = tokio::time::timeout(std::time::Duration::from_secs(3), s.recv(&mut b)).await??;
+    let r = String::from_utf8_lossy(&b[..n]);
+    anyhow::ensure!(r == "ok", "ctl: {r}");
+    Ok(())
+}
+
+/// A self-signed TLS 1.3 server config (ALPN `ntske/1`) for `ip`, with the
+/// certificate's SHA-256 and PEM.
+fn tls_server(ip: IpAddr) -> anyhow::Result<(rustls::ServerConfig, String, String)> {
+    let kp = rcgen::KeyPair::generate()?;
+    let cert = rcgen::CertificateParams::new(vec![ip.to_string()])?.self_signed(&kp)?;
+    let der = cert.der().to_vec();
+    let fp = {
+        use std::fmt::Write as _;
+        Sha256::digest(&der).iter().fold(String::new(), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        })
+    };
+    let key = rustls::pki_types::PrivateKeyDer::try_from(kp.serialize_der())
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let mut tls = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_protocol_versions(&[&rustls::version::TLS13])?
+    .with_no_client_auth()
+    .with_single_cert(vec![der.into()], key)?;
+    tls.alpn_protocols = vec![b"ntske/1".to_vec()];
+    Ok((tls, fp, cert.pem()))
+}
+
+fn start_knobs(ports: &[u16]) -> Shared {
+    Arc::new(Mutex::new(
+        ports
+            .iter()
+            .map(|p| {
+                (
+                    *p,
+                    Knobs {
+                        stratum: 2,
+                        ..Knobs::default()
+                    },
+                )
+            })
+            .collect(),
+    ))
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     match Args::parse().cmd {
-        Cmd::Ctl { port, key, value } => {
-            let s = UdpSocket::bind("127.0.0.1:0").await?;
-            s.send_to(
-                format!("{port} {key} {value}").as_bytes(),
-                ("127.0.0.1", CTL_PORT),
-            )
-            .await?;
-            let mut b = [0u8; 64];
-            let n =
-                tokio::time::timeout(std::time::Duration::from_secs(3), s.recv(&mut b)).await??;
-            let r = String::from_utf8_lossy(&b[..n]);
-            anyhow::ensure!(r == "ok", "ctl: {r}");
-            Ok(())
-        }
+        Cmd::Ctl { port, key, value } => ctl_client(CTL_PORT, port, &key, &value).await,
         Cmd::Serve { ip, ports } => {
-            let kp = rcgen::KeyPair::generate()?;
-            let cert = rcgen::CertificateParams::new(vec![ip.to_string()])?.self_signed(&kp)?;
-            let der = cert.der().to_vec();
-            let fp = {
-                use std::fmt::Write as _;
-                Sha256::digest(&der).iter().fold(String::new(), |mut s, b| {
-                    let _ = write!(s, "{b:02x}");
-                    s
-                })
-            };
-            let key = rustls::pki_types::PrivateKeyDer::try_from(kp.serialize_der())
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
-            let mut tls = rustls::ServerConfig::builder_with_provider(Arc::new(
-                rustls::crypto::aws_lc_rs::default_provider(),
-            ))
-            .with_protocol_versions(&[&rustls::version::TLS13])?
-            .with_no_client_auth()
-            .with_single_cert(vec![der.into()], key)?;
-            tls.alpn_protocols = vec![b"ntske/1".to_vec()];
+            let (tls, fp, pem) = tls_server(ip)?;
             println!("ntp-stub up fingerprint={fp}");
             println!("ntp-stub ca-b64={}", {
                 use base64::Engine as _;
-                base64::engine::general_purpose::STANDARD.encode(cert.pem())
+                base64::engine::general_purpose::STANDARD.encode(pem)
             });
-            let shared: Shared = Arc::new(Mutex::new(
-                ports
-                    .iter()
-                    .map(|p| {
-                        (
-                            *p,
-                            Knobs {
-                                stratum: 2,
-                                ..Knobs::default()
-                            },
-                        )
-                    })
-                    .collect(),
-            ));
+            let shared = start_knobs(&ports);
             let mut tasks = vec![
-                tokio::spawn(ctl_server(shared.clone())),
+                tokio::spawn(ctl_server(
+                    UdpSocket::bind(("127.0.0.1", CTL_PORT)).await?,
+                    shared.clone(),
+                )),
                 tokio::spawn(serve_ke(
-                    ip,
+                    TcpListener::bind(SocketAddr::new(ip, 4460)).await?,
                     tokio_rustls::TlsAcceptor::from(Arc::new(tls)),
                     ports.clone(),
                 )),
@@ -341,5 +352,204 @@ async fn main() -> anyhow::Result<()> {
             }
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nos_ntp::ke::{run, Egress, Trust};
+    use nos_ntp::nts::Session;
+
+    fn client_header() -> Header {
+        Header::client(Ts::from_unix_nanos(now_ns()), 6)
+    }
+
+    fn free_udp() -> u16 {
+        std::net::UdpSocket::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    }
+
+    #[test]
+    fn plain_answers_kod_and_drop() {
+        let req = client_header().encode();
+        let k = Knobs {
+            stratum: 3,
+            offset_ms: 5000,
+            ..Knobs::default()
+        };
+        let r = Header::decode(&answer(&req, &k).unwrap()).unwrap();
+        assert_eq!(
+            (r.mode, r.stratum, r.origin),
+            (4, 3, client_header_origin(&req))
+        );
+        let kod = Knobs {
+            kod: Some("RATE".into()),
+            ..k.clone()
+        };
+        let r = Header::decode(&answer(&req, &kod).unwrap()).unwrap();
+        assert_eq!(r.kod().as_deref(), Some("RATE"));
+        let drop = Knobs { drop: true, ..k };
+        assert!(answer(&req, &drop).is_none());
+        assert!(answer(&[1, 2, 3], &Knobs::default()).is_none());
+        let mut server_mode = req;
+        server_mode[0] = (server_mode[0] & !7) | 4;
+        assert!(answer(&server_mode, &Knobs::default()).is_none());
+    }
+
+    fn client_header_origin(req: &[u8]) -> Ts {
+        Header::decode(req).unwrap().transmit
+    }
+
+    #[test]
+    fn nts_request_is_answered_and_bad_auth_is_caught() {
+        let (c2s, s2c) = ([1u8; KEY_LEN], [2u8; KEY_LEN]);
+        let mut sess = Session::new(c2s, s2c, vec![new_cookie(&c2s, &s2c); 3]);
+        let (req, pending) = sess.build_request(&client_header()).unwrap();
+        let resp = answer(&req, &Knobs::default()).unwrap();
+        sess.check_response(&resp, &pending).unwrap();
+        assert!(sess.cookies() >= 2, "fresh cookies came back");
+        let (req, pending) = sess.build_request(&client_header()).unwrap();
+        let bad = Knobs {
+            badauth: true,
+            ..Knobs::default()
+        };
+        let resp = answer(&req, &bad).unwrap();
+        assert!(sess.check_response(&resp, &pending).is_err());
+        // A cookie too short, and a tampered request, get no answer.
+        let mut short = client_header().encode().to_vec();
+        ext(&mut short, EF_COOKIE, &[0; 8]);
+        assert!(answer(&short, &Knobs::default()).is_none());
+        let (mut req, _) = sess.build_request(&client_header()).unwrap();
+        let n = req.len();
+        req[n - 1] ^= 1;
+        assert!(answer(&req, &Knobs::default()).is_none());
+    }
+
+    #[test]
+    fn exts_stops_at_a_bad_length() {
+        let mut p = vec![0u8; HEADER_LEN];
+        ext(&mut p, 0x0104, &[9; 4]);
+        p.extend_from_slice(&[0x01, 0x04, 0, 2]);
+        assert_eq!(exts(&p), [(0x0104, &[9u8; 4][..])]);
+    }
+
+    #[test]
+    fn ctl_commands() {
+        let shared = start_knobs(&[123]);
+        assert_eq!(ctl_reply("123 offset-ms 40", &shared), "ok");
+        assert_eq!(ctl_reply("123 stratum 4", &shared), "ok");
+        assert_eq!(ctl_reply("123 kod DENY", &shared), "ok");
+        assert_eq!(ctl_reply("123 badauth on", &shared), "ok");
+        assert_eq!(ctl_reply("123 drop on", &shared), "ok");
+        let k = shared.lock().unwrap()[&123].clone();
+        assert_eq!(
+            (k.offset_ms, k.stratum, k.badauth, k.drop),
+            (40, 4, true, true)
+        );
+        assert_eq!(k.kod.as_deref(), Some("DENY"));
+        assert_eq!(ctl_reply("123 kod none", &shared), "ok");
+        assert!(shared.lock().unwrap()[&123].kod.is_none());
+        assert_eq!(ctl_reply("123 nope 1", &shared), "bad key");
+        assert_eq!(ctl_reply("x offset-ms 1", &shared), "bad port");
+        assert_eq!(ctl_reply("123", &shared), "bad command");
+    }
+
+    #[tokio::test]
+    async fn ctl_over_udp_and_ntp_over_udp() {
+        let shared = start_knobs(&[]);
+        let ctl = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let ctl_port = ctl.local_addr().unwrap().port();
+        let t1 = tokio::spawn(ctl_server(ctl, shared.clone()));
+        let port = free_udp();
+        let t2 = tokio::spawn(serve_ntp(
+            "127.0.0.1".parse().unwrap(),
+            port,
+            shared.clone(),
+        ));
+        ctl_client(ctl_port, port, "stratum", "5").await.unwrap();
+        assert!(ctl_client(ctl_port, port, "nope", "1").await.is_err());
+        let c = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut buf = [0u8; 100];
+        for _ in 0..20 {
+            c.send_to(&client_header().encode(), ("127.0.0.1", port))
+                .await
+                .unwrap();
+            if let Ok(Ok(n)) =
+                tokio::time::timeout(std::time::Duration::from_millis(200), c.recv(&mut buf)).await
+            {
+                assert_eq!(Header::decode(&buf[..n]).unwrap().stratum, 5);
+                // A dropped server prints and sends nothing.
+                ctl_client(ctl_port, port, "drop", "on").await.unwrap();
+                c.send_to(&client_header().encode(), ("127.0.0.1", port))
+                    .await
+                    .unwrap();
+                assert!(tokio::time::timeout(
+                    std::time::Duration::from_millis(300),
+                    c.recv(&mut buf)
+                )
+                .await
+                .is_err());
+                t1.abort();
+                t2.abort();
+                return;
+            }
+        }
+        panic!("the stub never answered");
+    }
+
+    #[tokio::test]
+    async fn nts_ke_against_the_real_client() {
+        let ip: IpAddr = "127.0.0.1".parse().unwrap();
+        let (tls, fp, pem) = tls_server(ip).unwrap();
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let t = tokio::spawn(serve_ke(
+            l,
+            tokio_rustls::TlsAcceptor::from(Arc::new(tls)),
+            vec![124],
+        ));
+        let name = rustls::pki_types::ServerName::try_from("127.0.0.1").unwrap();
+        let mut raw = [0u8; 32];
+        for (i, b) in raw.iter_mut().enumerate() {
+            *b = u8::from_str_radix(&fp[2 * i..2 * i + 2], 16).unwrap();
+        }
+        let out = run(
+            addr,
+            name.clone(),
+            &Trust::Fingerprint(raw),
+            &Egress::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.response.cookies.len(), 8);
+        assert_eq!(out.response.port, Some(124));
+        let out = run(addr, name.clone(), &Trust::CaPem(pem), &Egress::default())
+            .await
+            .unwrap();
+        assert_eq!(out.response.aead, AEAD_SIV_CMAC_256);
+        assert!(run(
+            addr,
+            name.clone(),
+            &Trust::Fingerprint([0; 32]),
+            &Egress::default()
+        )
+        .await
+        .is_err());
+        assert!(run(addr, name, &Trust::Roots, &Egress::default())
+            .await
+            .is_err());
+        assert!(run(
+            addr,
+            rustls::pki_types::ServerName::try_from("127.0.0.1").unwrap(),
+            &Trust::CaPem("not pem".into()),
+            &Egress::default()
+        )
+        .await
+        .is_err());
+        t.abort();
     }
 }
