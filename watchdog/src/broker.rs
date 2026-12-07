@@ -1126,6 +1126,16 @@ mod tests {
     }
 
     #[test]
+    fn only_ntpd_may_report_a_clock_step() {
+        let req = WatchdogRequest::ClockStepped { old: 1, new: 3600 };
+        assert!(!allowed(None, &req));
+        for role in Role::ALL {
+            let peer = PeerId::new(role.as_str(), "x");
+            assert_eq!(allowed(Some(&peer), &req), role == Role::Ntpd, "{role:?}");
+        }
+    }
+
+    #[test]
     fn allocation_only_for_safe_names_without_a_local_entry() {
         let users = [local("alice")];
         assert!(should_allocate(&users, "rad-bob"));
