@@ -88,14 +88,14 @@ async fn wait_no_peer(
 pub async fn bgp_listen_range(w: &mut World) -> anyhow::Result<()> {
     w.up(&[]).await?;
     let (a, b) = (w.a()?, w.b()?);
-    let range = "10.50.0.0/29";
-    let narrow = "10.50.0.4/32";
+    let range = LISTEN_RANGE.s();
+    let narrow = LISTEN_RANGE_NARROW.s();
     let ip_b = IP_B.s();
     let dynamic_b = move |p: &Value| {
         p["remote_address"] == ip_b && p["dynamic"] == true && p["listen_range"] == range
     };
     let created = format!("bgp dynamic peer created from listen-range .*peer={IP_B} range={range}");
-    let base = |extra: &[&str]| a_flags(DUMMY_PEER, extra);
+    let base = |extra: &[&str]| a_flags(DUMMY_PEER.s(), extra);
 
     log("router-a: the static peer for router-b goes, a listen-range covers it");
     let created_0 = a.count(&created);
@@ -283,10 +283,13 @@ pub async fn bgp_unnumbered(w: &mut World) -> anyhow::Result<()> {
     }
 
     log("admin-down of eth1 on router-a: the peer goes at once");
-    a.provision(&["--shutdown-interface", "eth1"]).await?;
+    let a_flags = |extra: &[&str]| unnumbered("fd00:1742::a/64", ASN_A, RID_A, IP_B.s(), extra);
+    a.provision_flags(&a_flags(&["--shutdown-interface", "eth1"]))
+        .await?;
     // Well under the 90 s hold time: the link event, not the hold timer.
     wait_no_peer(a, "no peer on eth1", 15, on_eth1).await?;
-    a.provision(&["--no-shutdown-interface", "eth1"]).await?;
+    a.provision_flags(&a_flags(&["--no-shutdown-interface", "eth1"]))
+        .await?;
     wait_peer(a, "unnumbered peer back", |p| on_eth1(p) && established(p)).await?;
 
     w.unlink_veths().await;
