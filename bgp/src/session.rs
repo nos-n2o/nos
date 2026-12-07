@@ -2210,6 +2210,28 @@ fn to_peer_summary(
         listen_range: slot.peer.dynamic_range.map(|r| r.to_string()),
         interface: slot.peer.interface.clone(),
         ra_age_secs: None,
+        allowas_in: slot.peer.allowas_in,
+        as_override: slot.peer.as_override,
+        remove_private_as: slot.peer.remove_private_as.map(|r| {
+            match (r.all, r.replace_as) {
+                (false, false) => "on",
+                (true, false) => "all",
+                (false, true) => "replace-as",
+                (true, true) => "all replace-as",
+            }
+            .to_string()
+        }),
+        default_originate: {
+            let p = &slot.peer;
+            let f: Vec<&str> = [
+                p.default_originate_ipv4.is_some().then_some("ipv4"),
+                p.default_originate_ipv6.is_some().then_some("ipv6"),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            (!f.is_empty()).then(|| f.join(" "))
+        },
         remote_address: slot.peer.remote_address,
         peer_group: slot.peer.peer_group.clone(),
         shutdown,
@@ -3027,6 +3049,48 @@ mod tests {
             Some(nos_proto::PrefixCounts::default())
         );
         assert_eq!(summary.received_prefixes, None, "no soft-reconfig");
+    }
+
+    #[test]
+    fn to_peer_summary_shows_the_as_path_knobs_and_dynamic_origin() {
+        let rpa = |all, replace_as| {
+            let mut p = peer("10.0.0.1");
+            p.remove_private_as = Some(nos_proto::BgpRemovePrivateAs { all, replace_as });
+            to_peer_summary(
+                &PeerSlot::new(p),
+                &BgpRib::new(),
+                nos_proto::BgpBfdState::None,
+            )
+            .remove_private_as
+        };
+        assert_eq!(rpa(false, false).as_deref(), Some("on"));
+        assert_eq!(rpa(true, false).as_deref(), Some("all"));
+        assert_eq!(rpa(false, true).as_deref(), Some("replace-as"));
+        assert_eq!(rpa(true, true).as_deref(), Some("all replace-as"));
+        let mut p = peer("10.0.0.1");
+        p.allowas_in = Some(2);
+        p.as_override = true;
+        p.default_originate_ipv4 = Some(None);
+        p.default_originate_ipv6 = Some(None);
+        p.dynamic_range = Some("10.0.0.0/8".parse().unwrap());
+        let s = to_peer_summary(
+            &PeerSlot::new(p),
+            &BgpRib::new(),
+            nos_proto::BgpBfdState::None,
+        );
+        assert_eq!((s.allowas_in, s.as_override), (Some(2), true));
+        assert_eq!(s.default_originate.as_deref(), Some("ipv4 ipv6"));
+        assert!(s.dynamic);
+        assert_eq!(s.listen_range.as_deref(), Some("10.0.0.0/8"));
+        let plain = to_peer_summary(
+            &PeerSlot::new(peer("10.0.0.1")),
+            &BgpRib::new(),
+            nos_proto::BgpBfdState::None,
+        );
+        assert_eq!(
+            (plain.default_originate, plain.remove_private_as),
+            (None, None)
+        );
     }
 
     #[test]

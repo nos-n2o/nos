@@ -335,6 +335,24 @@ pub struct PeerSummary {
     #[serde(default)]
     #[view(unit = secs)]
     pub ra_age_secs: Option<u64>,
+    /// The peer-group's `allowas-in` count (#1740).
+    #[serde(default)]
+    #[view(unit = count)]
+    pub allowas_in: Option<u8>,
+    /// The peer-group's `as-override`.
+    #[serde(default)]
+    #[view(unit = bool)]
+    pub as_override: bool,
+    /// The peer-group's `remove-private-as`: `on`, `all`, `replace-as` or
+    /// `all replace-as`.
+    #[serde(default)]
+    #[view(text)]
+    pub remove_private_as: Option<String>,
+    /// The families the peer-group's `default-originate` sends a default
+    /// route in: `ipv4`, `ipv6` or `ipv4 ipv6`.
+    #[serde(default)]
+    #[view(text)]
+    pub default_originate: Option<String>,
 }
 
 /// A peer's RFC 4724 / RFC 8538 graceful restart capability.
