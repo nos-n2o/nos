@@ -1155,3 +1155,37 @@ fn query_keys(igmp: bool) -> FlowerKeys {
         }
     }
 }
+
+/// Storm police (`exceed pipe`, `conform continue`) then a `gact drop`, and an
+/// egress mirror (#1777, #1778): the kernel reads both back.
+#[test]
+#[ignore = "talks to the kernel; needs CAP_NET_ADMIN"]
+fn storm_police_and_mirror_read_back() {
+    let (_, b) = pair("s0", "s1", 40);
+    let acts = vec![
+        Action::new(ActionKind::PoliceStorm {
+            rate: 100,
+            burst: 10,
+            unit: RateUnit::Packets,
+        }),
+        Action::new(ActionKind::Gact(Verdict::Shot)),
+    ];
+    add(b, 0, 5, Protocol::All, FlowerKeys::default(), acts);
+    let shown = show("s1", "ingress");
+    println!("STORM {shown}");
+    assert!(shown.contains("pkts_rate 100"), "{shown}");
+    assert!(shown.contains("pipe/continue"), "{shown}");
+    add(
+        b,
+        0,
+        4,
+        Protocol::All,
+        FlowerKeys::default(),
+        vec![
+            Action::new(ActionKind::Mirror { ifindex: b }),
+            Action::new(ActionKind::Gact(Verdict::Unspec)),
+        ],
+    );
+    let shown = show("s1", "ingress");
+    assert!(shown.contains("Egress Mirror to device"), "{shown}");
+}

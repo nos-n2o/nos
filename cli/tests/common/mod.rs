@@ -171,6 +171,11 @@ pub fn base_running() -> Config {
             redistribute_metric_type: None,
             spf_throttle: nos_proto::SpfThrottle::default(),
         }],
+        isis_instances: vec![nos_proto::IsisInstance {
+            name: "i1".to_string(),
+            net: "49.0001.0000.0000.0001.00".to_string(),
+            ..Default::default()
+        }],
         ospfv3_instances: vec![nos_proto::Ospfv3Instance {
             name: "v3".to_string(),
             router_id: "1.1.1.1".parse().unwrap(),

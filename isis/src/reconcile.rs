@@ -1,0 +1,429 @@
+//! Steady-state loop: subscribes to `IsisInstances`/`IsisProfiles`/
+//! `RoutingTables`/`Interfaces` diffs purely as a resync trigger and always
+//! re-fetches the whole config (same shape as `nos-lldp`'s `reconcile::run`).
+//! One [`circuit::run`] task per attach point that joins this instance;
+//! a circuit whose spec changed is restarted, one that ended on its own is
+//! respawned.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use futures::StreamExt;
+use nos_proto::schema::{parse_net, IsisType};
+use nos_proto::{Config, DiffScope, Event};
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+use tracing::{debug, info, warn};
+
+use crate::circuit::{self, CircuitSpec, Shared};
+use crate::link_client::LinkTable;
+use crate::packet::SystemId;
+
+const RECONNECT_DELAY: Duration = Duration::from_secs(1);
+/// Cheap insurance against a missed diff, and the retry for a circuit whose
+/// interface did not exist yet.
+const REAPPLY_INTERVAL: Duration = Duration::from_secs(60);
+/// How long a stopping circuit gets before it is aborted.
+const STOP_GRACE: Duration = Duration::from_secs(2);
+
+/// The intersection of two level sets; `None` when empty.
+fn intersect(a: IsisType, b: IsisType) -> Option<IsisType> {
+    match (a.has_l1() && b.has_l1(), a.has_l2() && b.has_l2()) {
+        (true, true) => Some(IsisType::Level1And2),
+        (true, false) => Some(IsisType::Level1),
+        (false, true) => Some(IsisType::Level2),
+        (false, false) => None,
+    }
+}
+
+/// Every circuit that should run for `instance`: the attach points of the
+/// routing table that claims it. A loopback only carries prefixes (advertised
+/// once LSPs exist, #1966), so it gets no circuit here.
+#[must_use]
+pub fn desired_circuits(cfg: &Config, instance: &str) -> Vec<CircuitSpec> {
+    let Some(inst) = cfg.isis_instances.iter().find(|i| i.name == instance) else {
+        return Vec::new();
+    };
+    let Ok(net) = parse_net(&inst.net) else {
+        warn!(instance, net = %inst.net, "isis instance has no valid NET, no circuits");
+        return Vec::new();
+    };
+    let Some(table) = cfg
+        .routing_tables
+        .iter()
+        .find(|t| t.isis_instance.as_deref() == Some(instance))
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for iface in &cfg.interfaces {
+        if iface.port_aggregate.is_some() {
+            continue;
+        }
+        for sub in &iface.subinterfaces {
+            if sub.routing_table.as_deref() != Some(table.name.as_str()) {
+                continue;
+            }
+            let Some(p) = sub
+                .isis_profile
+                .as_ref()
+                .and_then(|n| cfg.isis_profiles.iter().find(|p| &p.name == n))
+            else {
+                continue;
+            };
+            let Some(circuit_type) = intersect(p.circuit_type, inst.is_type) else {
+                continue;
+            };
+            let (name, device) = if sub.tag == 0 {
+                (iface.name.clone(), iface.name.clone())
+            } else {
+                let n = format!("{}.{}", iface.name, sub.tag);
+                (n.clone(), n)
+            };
+            out.push(CircuitSpec {
+                name,
+                device,
+                interface: iface.name.clone(),
+                tag: sub.tag,
+                network: p.network_type,
+                circuit_type,
+                system_id: SystemId(net.system_id),
+                areas: vec![net.area.clone()],
+                hostname: inst.hostname.clone(),
+                hello_interval: [p.hello_interval_level_1, p.hello_interval_level_2],
+                hello_multiplier: p.hello_multiplier,
+                priority: [p.priority_level_1, p.priority_level_2],
+                metric: [p.metric_level_1, p.metric_level_2],
+                passive: p.passive,
+                padding: p.padding == nos_proto::schema::IsisPadding::Enabled,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+struct Handle {
+    spec: CircuitSpec,
+    stop: watch::Sender<bool>,
+    task: JoinHandle<()>,
+}
+
+impl Handle {
+    async fn stop(mut self) {
+        let _ = self.stop.send(true);
+        if tokio::time::timeout(STOP_GRACE, &mut self.task)
+            .await
+            .is_err()
+        {
+            self.task.abort();
+        }
+    }
+}
+
+struct Circuits {
+    shared: Shared,
+    watchdog_socket: PathBuf,
+    link_table: watch::Receiver<LinkTable>,
+    handles: HashMap<String, Handle>,
+}
+
+impl Circuits {
+    async fn reconcile(&mut self, desired: Vec<CircuitSpec>) {
+        let stale: Vec<String> = self
+            .handles
+            .iter()
+            .filter(|(name, h)| {
+                h.task.is_finished() || desired.iter().find(|d| &d.name == *name) != Some(&h.spec)
+            })
+            .map(|(n, _)| n.clone())
+            .collect();
+        for name in stale {
+            if let Some(h) = self.handles.remove(&name) {
+                h.stop().await;
+            }
+            self.shared.lock().unwrap().remove(&name);
+        }
+        self.shared
+            .lock()
+            .unwrap()
+            .retain(|name, _| desired.iter().any(|d| &d.name == name));
+        for spec in desired {
+            if !self.handles.contains_key(&spec.name) {
+                let h = self.spawn(spec);
+                self.handles.insert(h.spec.name.clone(), h);
+            }
+        }
+    }
+
+    fn spawn(&self, spec: CircuitSpec) -> Handle {
+        let (stop, stop_rx) = watch::channel(false);
+        let task = tokio::spawn(circuit::run(
+            spec.clone(),
+            self.shared.clone(),
+            self.watchdog_socket.clone(),
+            stop_rx,
+            self.link_table.clone(),
+        ));
+        Handle { spec, stop, task }
+    }
+
+    async fn shutdown(&mut self) {
+        for (_, h) in self.handles.drain() {
+            h.stop().await;
+        }
+    }
+}
+
+/// Runs until `shutdown` fires.
+pub async fn run(
+    config_socket: PathBuf,
+    watchdog_socket: PathBuf,
+    instance: String,
+    shared: Shared,
+    links: watch::Receiver<LinkTable>,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    let scopes = vec![
+        DiffScope::IsisInstances,
+        DiffScope::IsisProfiles,
+        DiffScope::RoutingTables,
+        DiffScope::Interfaces,
+    ];
+    let mut circuits = Circuits {
+        shared,
+        watchdog_socket,
+        link_table: links,
+        handles: HashMap::new(),
+    };
+    while !*shutdown.borrow() {
+        match nos_daemon::config::subscribe_diff(&config_socket, scopes.clone()).await {
+            Ok(mut reader) => {
+                info!(socket = %config_socket.display(), "connected to nos-configd diff stream");
+                // The first diff on a connection is authoritative: resync now too.
+                resync(&config_socket, &instance, &mut circuits).await;
+                let mut reapply = tokio::time::interval(REAPPLY_INTERVAL);
+                reapply.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                reapply.tick().await;
+                loop {
+                    tokio::select! {
+                        event = reader.next() => match event {
+                            Some(Ok(Event::Diff(_))) => {
+                                resync(&config_socket, &instance, &mut circuits).await;
+                            }
+                            Some(Ok(_)) => {}
+                            Some(Err(e)) => {
+                                warn!(error = %e, "error reading diff stream, reconnecting");
+                                break;
+                            }
+                            None => {
+                                warn!("diff stream closed, reconnecting");
+                                break;
+                            }
+                        },
+                        _ = reapply.tick() => {
+                            resync(&config_socket, &instance, &mut circuits).await;
+                        }
+                        _ = shutdown.changed() => break,
+                    }
+                }
+            }
+            Err(e) => warn!(
+                error = %e,
+                socket = %config_socket.display(),
+                "failed to connect to nos-configd"
+            ),
+        }
+        if *shutdown.borrow() {
+            break;
+        }
+        tokio::select! {
+            () = tokio::time::sleep(RECONNECT_DELAY) => {}
+            _ = shutdown.changed() => {}
+        }
+    }
+    circuits.shutdown().await;
+    info!("isis reconciliation loop stopped");
+}
+
+async fn resync(config_socket: &Path, instance: &str, circuits: &mut Circuits) {
+    let cfg = match nos_daemon::config::fetch_config(config_socket).await {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            warn!(error = %e, "failed to fetch running config, keeping previous state");
+            return;
+        }
+    };
+    let desired = desired_circuits(&cfg, instance);
+    let count = desired.len();
+    circuits.reconcile(desired).await;
+    debug!(count, "reconciled isis circuits");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nos_proto::schema::{IsisNetworkType, Subinterface};
+    use nos_proto::{Interface, IsisInstance, IsisProfile, RoutingTable};
+
+    #[allow(
+        clippy::field_reassign_with_default,
+        reason = "a fixture built field by field"
+    )]
+    fn base() -> Config {
+        let mut cfg = Config::default();
+        cfg.isis_instances = vec![IsisInstance {
+            name: "i".into(),
+            net: "49.0001.0000.0000.0001.00".into(),
+            hostname: Some("r1".into()),
+            is_type: IsisType::Level1And2,
+            ..Default::default()
+        }];
+        cfg.isis_profiles = vec![IsisProfile {
+            name: "p".into(),
+            network_type: IsisNetworkType::PointToPoint,
+            ..Default::default()
+        }];
+        cfg.routing_tables = vec![RoutingTable {
+            name: "rt".into(),
+            isis_instance: Some("i".into()),
+            ..Default::default()
+        }];
+        let sub = |tag, table: Option<&str>, profile: Option<&str>| Subinterface {
+            tag,
+            routing_table: table.map(str::to_string),
+            isis_profile: profile.map(str::to_string),
+            ..Default::default()
+        };
+        cfg.interfaces = vec![
+            Interface {
+                name: "eth1".into(),
+                subinterfaces: vec![
+                    sub(0, Some("rt"), Some("p")),
+                    sub(100, Some("rt"), Some("p")),
+                ],
+                ..Default::default()
+            },
+            Interface {
+                name: "eth2".into(),
+                subinterfaces: vec![sub(0, Some("other"), Some("p")), sub(5, Some("rt"), None)],
+                ..Default::default()
+            },
+            Interface {
+                name: "loopback-rt".into(),
+                routing_table: Some("rt".into()),
+                isis_profile: Some("p".into()),
+                ..Default::default()
+            },
+        ];
+        cfg
+    }
+
+    #[test]
+    fn circuits_follow_the_table_the_profile_and_the_tags() {
+        let c = desired_circuits(&base(), "i");
+        let names: Vec<_> = c.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["eth1", "eth1.100"]);
+        assert_eq!(c[1].device, "eth1.100");
+        assert_eq!((c[1].interface.as_str(), c[1].tag), ("eth1", 100));
+        assert_eq!(c[0].system_id, SystemId([0, 0, 0, 0, 0, 1]));
+        assert_eq!(c[0].areas, vec![vec![0x49, 0, 1]]);
+        assert_eq!(c[0].hostname.as_deref(), Some("r1"));
+        assert_eq!(c[0].network, IsisNetworkType::PointToPoint);
+        assert_eq!(c[0].hello_interval, [10, 10]);
+    }
+
+    #[test]
+    fn circuit_type_is_the_intersection_with_the_instance() {
+        let mut cfg = base();
+        cfg.isis_instances[0].is_type = IsisType::Level2;
+        assert_eq!(
+            desired_circuits(&cfg, "i")[0].circuit_type,
+            IsisType::Level2
+        );
+        cfg.isis_profiles[0].circuit_type = IsisType::Level1;
+        assert_eq!(desired_circuits(&cfg, "i"), []);
+    }
+
+    #[test]
+    fn unknown_instance_unclaimed_instance_and_bad_net_give_nothing() {
+        let cfg = base();
+        assert_eq!(desired_circuits(&cfg, "nope"), []);
+        let mut unclaimed = base();
+        unclaimed.routing_tables[0].isis_instance = None;
+        assert_eq!(desired_circuits(&unclaimed, "i"), []);
+        let mut bad = base();
+        bad.isis_instances[0].net = "zz".into();
+        assert_eq!(desired_circuits(&bad, "i"), []);
+    }
+
+    #[test]
+    fn port_aggregate_members_are_skipped() {
+        let mut cfg = base();
+        cfg.interfaces[0].port_aggregate = Some("bond".into());
+        assert_eq!(desired_circuits(&cfg, "i"), []);
+    }
+
+    #[test]
+    fn intersect_table() {
+        use IsisType::{Level1, Level1And2, Level2};
+        assert_eq!(intersect(Level1And2, Level1And2), Some(Level1And2));
+        assert_eq!(intersect(Level1And2, Level1), Some(Level1));
+        assert_eq!(intersect(Level2, Level1And2), Some(Level2));
+        assert_eq!(intersect(Level1, Level2), None);
+    }
+
+    async fn until(mut ok: impl FnMut() -> bool) {
+        for _ in 0..100 {
+            if ok() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("condition not reached in 5 s");
+    }
+
+    #[tokio::test]
+    async fn run_builds_circuits_from_the_config_and_removes_them_with_it() {
+        use nos_test_support::{Fake, Fakes};
+        let mut cfg = base();
+        // passive: no raw socket in a unit test
+        cfg.isis_profiles[0].passive = true;
+        let fakes = Fakes::start(&[Fake::Configd(cfg)]);
+        let configd = fakes.configd.as_ref().unwrap();
+        let shared = Shared::default();
+        let (_links_tx, links_rx) = watch::channel(LinkTable::default());
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let task = tokio::spawn(run(
+            configd.path().to_path_buf(),
+            PathBuf::from("/nonexistent/watchdog.sock"),
+            "i".into(),
+            shared.clone(),
+            links_rx,
+            stop_rx,
+        ));
+        until(|| shared.lock().unwrap().len() == 2).await;
+        // a changed spec restarts the circuit, a removed instance stops them all
+        let mut changed = configd.config();
+        changed.isis_profiles[0].metric_level_1 = 99;
+        configd.set_config(changed);
+        configd.push_diff(nos_proto::ConfigDiff::default());
+        until(|| {
+            shared
+                .lock()
+                .unwrap()
+                .values()
+                .all(|c| c.spec.metric[0] == 99)
+        })
+        .await;
+        configd.set_config(Config::default());
+        configd.push_diff(nos_proto::ConfigDiff::default());
+        until(|| shared.lock().unwrap().is_empty()).await;
+        stop_tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+}

@@ -310,6 +310,7 @@ mod tests {
             switching_profiles: vec![SwitchingProfile {
                 name: "sw".into(),
                 members: vec![member("d1"), member("d2")],
+                ..Default::default()
             }],
             stp_port_profiles: vec![StpPortProfile {
                 name: "fast".into(),

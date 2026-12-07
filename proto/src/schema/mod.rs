@@ -28,12 +28,18 @@ pub mod dns;
 pub mod host;
 /// Interfaces and subinterfaces (`Interface`) with their L3 attachment points.
 pub mod interface;
+/// An IS-IS speaker (`IsisInstance`), one `nos-isisd` process each.
+pub mod isis_instance;
+/// IS-IS circuit profiles (`IsisProfile`): level, link type, metrics, timers.
+pub mod isis_profile;
 pub mod lldp;
 /// Named LLDP-MED settings (`LldpMedProfile`) that interfaces attach.
 pub mod lldp_med_profile;
 pub mod logging;
 /// Login lockout settings (`LoginPolicy`).
 pub mod login_policy;
+/// Port mirroring sessions (`MirrorSession`, #1777).
+pub mod mirror_session;
 /// NTP / NTS client settings (`NtpSettings`, #1769).
 pub mod ntp;
 /// `OSPFv2` areas (`OspfArea`): type, ranges, virtual links and interface profiles.
@@ -111,6 +117,11 @@ pub use interface::{
     loopback_table_name, Forwarding, Interface, InterfaceAddress, L3Settings, Subinterface, Urpf,
     LOOPBACK_PREFIX,
 };
+pub use isis_instance::{parse_net, IsisInstance, IsisMetricStyle, IsisType, Net};
+pub use isis_profile::{
+    IsisNetworkType, IsisPadding, IsisProfile, ISIS_HELLO_INTERVAL_DEFAULT,
+    ISIS_HELLO_MULTIPLIER_DEFAULT, ISIS_METRIC_DEFAULT, ISIS_METRIC_MAX, ISIS_PRIORITY_DEFAULT,
+};
 pub use lldp::{
     LldpAltitudeUnit, LldpCivicAddress, LldpCivicElement, LldpCoordinate, LldpDatum,
     LldpDestination, LldpLocation, LldpSettings, UdldMode,
@@ -122,6 +133,7 @@ pub use logging::{
     parse_fingerprint, LoggingSettings, SyslogFacility, SyslogServer, SyslogTls, SyslogTransport,
 };
 pub use login_policy::{LoginPolicy, LOCKOUT_WINDOW_SECS_DEFAULT, MAX_FAILURES_DEFAULT};
+pub use mirror_session::{ErspanVersion, MirrorDirection, MirrorSession, MirrorSource};
 pub use ntp::{NtpServer, NtpSettings, NtpTls};
 pub use ospf_area::{OspfArea, OspfAreaRange, OspfAreaType, OspfVirtualLink};
 pub use ospf_instance::{OspfInstance, OspfPrefixSid, SegmentRouting, SpfThrottle};
@@ -151,7 +163,9 @@ pub use spanning_tree::{MstInstance, SpanningTree, StpForceVersion, StpMode, Stp
 pub use static_route::{StaticNextHop, StaticRoute};
 pub use static_routing_instance::StaticRoutingInstance;
 pub use stp_port_profile::{EdgePort, LinkType, StpPortMstInstance, StpPortProfile};
-pub use switching_profile::{InnerVlan, SwitchingProfile, SwitchingProfileMember, VlanTag};
+pub use switching_profile::{
+    InnerVlan, MacLimitAction, StormAction, SwitchingProfile, SwitchingProfileMember, VlanTag,
+};
 pub use user::{User, UserRole, PASSWORD_HASH_PREFIX};
 pub use ztp::ZtpSettings;
 
@@ -195,6 +209,20 @@ pub struct Config {
     #[cli(topic = Ospfv3Instance, words = "ospfv3 instance")]
     /// `OSPFv3` speakers; each gets its own `nos-ospfv3d` process.
     pub ospfv3_instances: Vec<Ospfv3Instance>,
+
+    /// IS-IS speakers; each gets its own `nos-isisd` process. `serde(default)`
+    /// so on-disk config saved before this field existed still loads.
+    #[serde(default)]
+    #[garde(dive)]
+    #[cli(topic = IsisInstance, words = "isis instance")]
+    pub isis_instances: Vec<IsisInstance>,
+
+    /// Named IS-IS circuit parameter sets, referenced by `isis-profile` from
+    /// interfaces and subinterfaces.
+    #[serde(default)]
+    #[garde(dive)]
+    #[cli(topic = IsisProfile, words = "isis profile")]
+    pub isis_profiles: Vec<IsisProfile>,
 
     #[garde(dive)]
     #[cli(topic = StaticRoutingInstance)]
@@ -333,6 +361,15 @@ pub struct Config {
     #[cli(topic = RaProfile, words = "ra-profile")]
     pub ra_profiles: Vec<RaProfile>,
 
+    /// Port mirroring sessions (SPAN and ERSPAN), at most four (#1777).
+    #[serde(default)]
+    #[garde(
+        dive,
+        custom(|s: &Vec<MirrorSession>, ctx: &Config| mirror_session::valid_mirror_sessions(s, ctx))
+    )]
+    #[cli(topic = MirrorSession, words = "mirror-session")]
+    pub mirror_sessions: Vec<MirrorSession>,
+
     /// Named, ordered access lists, attached to interfaces with `acl in` /
     /// `acl out`. `serde(default)` so on-disk config saved before this field
     /// existed still loads.
@@ -422,6 +459,8 @@ impl Default for Config {
             routing_tables: Vec::new(),
             ospf_instances: Vec::new(),
             ospfv3_instances: Vec::new(),
+            isis_instances: Vec::new(),
+            isis_profiles: Vec::new(),
             static_routing_instances: Vec::new(),
             interfaces: Vec::new(),
             policy_definitions: Vec::new(),
@@ -443,6 +482,7 @@ impl Default for Config {
             spanning_tree: SpanningTree::default(),
             stp_port_profiles: Vec::new(),
             ra_profiles: Vec::new(),
+            mirror_sessions: Vec::new(),
             lldp_med_profiles: Vec::new(),
             acls: Vec::new(),
             admin: Admin::default(),

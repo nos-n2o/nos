@@ -1122,6 +1122,7 @@ mod tests {
             admin_up: true,
             carrier,
             port_aggregate: None,
+            mirror_session: None,
         };
         t.links.insert("eth1".into(), ls("eth1", true));
         t.links.insert("eth2".into(), ls("eth2", false));

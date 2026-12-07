@@ -42,6 +42,10 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | POST | `/v1/ipv6/neighbors/clear` | Delete dynamic IPv6 neighbour entries | clear |
 | GET | `/v1/ipv6/router-advertisements` | What every advertising link sends in its Router Advertisements, with the other routers heard | show |
 | GET | `/v1/ipv6/router-advertisements/statistics` | Every advertising link's Router Advertisement counters | show |
+| GET | `/v1/isis/database` | IS-IS database, per instance | show |
+| GET | `/v1/isis/interfaces` | IS-IS interfaces, per instance | show |
+| GET | `/v1/isis/neighbors` | IS-IS neighbors, per instance | show |
+| GET | `/v1/isis/routes` | IS-IS routes, per instance | show |
 | GET | `/v1/lacp` | LACP state of every aggregate | show |
 | GET | `/v1/lacp/{name}` | LACP state of one aggregate | show |
 | GET | `/v1/lldp/neighbors` | Every LLDP neighbor | show |
@@ -49,6 +53,7 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | POST | `/v1/login` | Trade a password for a client certificate | auth |
 | GET | `/v1/logs` | Log buffer snapshot | show |
 | GET | `/v1/logs/follow` | Follow the log (Server-Sent Events) | show |
+| GET | `/v1/mirror-session` | Every mirror session source with its state and copied packet and byte counters | show |
 | POST | `/v1/mtr` | Per-hop loss and delay (Server-Sent Events) | probe |
 | GET | `/v1/multicast-snooping` | Multicast groups learned by every broadcast domain with IGMP or MLD snooping on (config order) | show |
 | GET | `/v1/multicast-snooping/{domain}` | Multicast groups, listening ports and router ports of one broadcast domain's bridge | show |
@@ -81,6 +86,7 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | GET | `/v1/spanning-tree/mst-config` | The MST region name, revision, digest and the instance to VLAN map | show |
 | POST | `/v1/spanning-tree/port/{interface}/err-disabled/clear` | Bring a port that BPDU guard shut down back up | clear |
 | POST | `/v1/spanning-tree/port/{interface}/mcheck` | Re-probe one spanning-tree port for RSTP (mcheck) | clear |
+| GET | `/v1/storm-control` | Every storm-control limit with its matched and dropped packet counters | show |
 | POST | `/v1/traceroute` | Path to a host (Server-Sent Events) | probe |
 | DELETE | `/v1/transactions/{tx}` | Discard the transaction | transactions |
 | GET | `/v1/transactions/{tx}` | The whole in-progress config | transactions |
@@ -92,4 +98,4 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | GET | `/v1/version` | Build version and revision of nos-restd | show |
 | GET | `/v1/ztp` | Zero-touch provisioning: state, interface, URL, last error, attempts | show |
 
-727 more paths address the configuration tree, one per schema node, under `/v1/transactions/{tx}/<path>`. They are listed in `openapi.json` only.
+774 more paths address the configuration tree, one per schema node, under `/v1/transactions/{tx}/<path>`. They are listed in `openapi.json` only.

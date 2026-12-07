@@ -138,6 +138,12 @@ pub struct ConfigDiff {
     pub admin: Vec<FieldDiff>,
     /// RA profile changes.
     pub ra_profiles: Vec<SectionDiff>,
+    /// Mirror session changes.
+    pub mirror_sessions: Vec<SectionDiff>,
+    /// IS-IS instance changes.
+    pub isis_instances: Vec<SectionDiff>,
+    /// IS-IS profile changes.
+    pub isis_profiles: Vec<SectionDiff>,
 }
 
 impl ConfigDiff {
@@ -176,6 +182,9 @@ impl ConfigDiff {
             && self.acls.is_empty()
             && self.admin.is_empty()
             && self.ra_profiles.is_empty()
+            && self.mirror_sessions.is_empty()
+            && self.isis_instances.is_empty()
+            && self.isis_profiles.is_empty()
     }
 
     /// A copy of this diff keeping only the sections/fields covered by
@@ -184,7 +193,7 @@ impl ConfigDiff {
     #[must_use]
     #[allow(
         clippy::too_many_lines,
-        reason = "one arm per section, like `is_empty`"
+        reason = "one field-by-field arm per config section, like `is_empty`"
     )]
     pub fn scoped(&self, scopes: &[DiffScope]) -> ConfigDiff {
         ConfigDiff {
@@ -353,6 +362,21 @@ impl ConfigDiff {
             } else {
                 Vec::new()
             },
+            mirror_sessions: if scopes.contains(&DiffScope::MirrorSessions) {
+                self.mirror_sessions.clone()
+            } else {
+                Vec::new()
+            },
+            isis_instances: if scopes.contains(&DiffScope::IsisInstances) {
+                self.isis_instances.clone()
+            } else {
+                Vec::new()
+            },
+            isis_profiles: if scopes.contains(&DiffScope::IsisProfiles) {
+                self.isis_profiles.clone()
+            } else {
+                Vec::new()
+            },
         }
     }
 }
@@ -429,6 +453,12 @@ pub enum DiffScope {
     Admin,
     /// RA profiles.
     RaProfiles,
+    /// Mirror sessions.
+    MirrorSessions,
+    /// IS-IS instances.
+    IsisInstances,
+    /// IS-IS profiles.
+    IsisProfiles,
 }
 
 /// The `FieldDiff` label `nos-watchdogd` keys on to decide whether a routing
@@ -519,7 +549,7 @@ mod tests {
             subsections: Vec::new(),
         };
         assert!(ConfigDiff::default().is_empty());
-        let setters: [Set; 33] = [
+        let setters: [Set; 36] = [
             |d, f, _| d.hostname = Some(f),
             |d, _, s| d.bgp_instances.push(s),
             |d, _, s| d.routing_tables.push(s),
@@ -553,6 +583,9 @@ mod tests {
             |d, _, s| d.acls.push(s),
             |d, f, _| d.admin.push(f),
             |d, _, s| d.ra_profiles.push(s),
+            |d, _, s| d.mirror_sessions.push(s),
+            |d, _, s| d.isis_instances.push(s),
+            |d, _, s| d.isis_profiles.push(s),
         ];
         for (i, set) in setters.iter().enumerate() {
             let mut d = ConfigDiff::default();

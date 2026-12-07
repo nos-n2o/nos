@@ -2623,6 +2623,70 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Make the member an isolated port.",
             "Isolated members of one bridge cannot exchange frames with each other, only with non-isolated ports (uplink, VXLAN port, SVI). Use a second profile with the same domain and `isolated` off for the uplink.",
         ),
+        Topic::SwitchingProfileMacLimit => (
+            "Limit the MAC addresses learned per port.",
+            "At most this many dynamic MAC addresses per bridge port that uses the profile, 1 to 65535 (a trunk with two tags has two limits). The kernel has no per-port limit: `nos-interfaced` counts and turns learning off at the limit.",
+        ),
+        Topic::SwitchingProfileMacLimitAction => (
+            "Choose what happens at the MAC limit.",
+            "`log` stops learning (new sources still flood), `drop` also drops frames from unknown sources, `shutdown` err-disables the port. Known entries keep forwarding but are no longer refreshed, so they age out.",
+        ),
+        Topic::SwitchingProfileStormBroadcast => (
+            "Limit broadcast frames per port, in packets per second.",
+            "Applied on the physical or bond-member ingress by `nos-acld`; the excess is dropped. Unicast and the control plane are untouched.",
+        ),
+        Topic::SwitchingProfileStormMulticast => (
+            "Limit multicast frames per port, in packets per second.",
+            "Counts IPv4 (`01:00:5e`) and IPv6 (`33:33`) multicast MACs; broadcast frames are never counted twice. Unknown-unicast storm control does not exist (tc cannot match it on ingress).",
+        ),
+        Topic::SwitchingProfileStormBurst => (
+            "Allow a burst above the storm rate.",
+            "Packets, 1 or more; unset means the rate (one second of traffic).",
+        ),
+        Topic::SwitchingProfileStormAction => (
+            "Choose what happens above a storm limit.",
+            "`drop` drops the excess and logs it every 5 seconds; `shutdown` err-disables the port (source `storm`) on the first excess.",
+        ),
+        Topic::MirrorSession => (
+            "Mirror traffic to an interface or an ERSPAN collector.",
+            "A session copies the frames of its sources (in, out or both) to a local interface (SPAN) or through an ERSPAN type II/III tunnel to a collector. At most four sessions. The copy happens in `tc` on the source's clsact, before storm control and the ACL; the original frame is unchanged.",
+        ),
+        Topic::MirrorSessionSource => (
+            "Add a mirrored interface.",
+            "An interface or port aggregate (the aggregate, not its members, is the source). The destination interface cannot be a source.",
+        ),
+        Topic::MirrorSessionSourceDirection => (
+            "Choose the mirrored direction.",
+            "`in` copies received frames, `out` sent frames, `both` (the default) both.",
+        ),
+        Topic::MirrorSessionDestinationInterface => (
+            "Mirror to a local interface (SPAN).",
+            "An existing physical interface that is neither a bridge port nor a bond member. Exclusive with `erspan-destination`.",
+        ),
+        Topic::MirrorSessionErspanSource => (
+            "Set the ERSPAN tunnel's local address.",
+            "An IP address of this router, in the same family as the destination.",
+        ),
+        Topic::MirrorSessionErspanDestination => (
+            "Mirror to an ERSPAN collector.",
+            "The collector's unicast IP address. Exclusive with `destination-interface`. `nos-interfaced` creates the tunnel device (`erspan<n>`), `nos-acld` mirrors into it.",
+        ),
+        Topic::MirrorSessionErspanRoutingTable => (
+            "Route the ERSPAN underlay in a VRF.",
+            "The routing table the tunnel's route lookup uses; unset: the default VRF.",
+        ),
+        Topic::MirrorSessionErspanId => (
+            "Set the ERSPAN session id.",
+            "0 to 1023; the collector tells sessions apart by it.",
+        ),
+        Topic::MirrorSessionErspanVersion => (
+            "Choose the ERSPAN version.",
+            "`ii` (type II, the default) or `iii` (type III).",
+        ),
+        Topic::AclRuleMirror => (
+            "Copy the matched packets to a mirror session.",
+            "Names a `mirror-session`. The rule still permits or denies as set; the copy is made before the verdict. Without the session (or its ERSPAN device) the rule installs without the copy and `nos-acld` logs `mirror pending`.",
+        ),
         Topic::SwitchingProfileMemberInnerVlan => (
             "Carry an inner (customer) VLAN of the domain inside its VNI.",
             "1 to 4094 (QinVNI, RFC 7432 section 6.3 VLAN-aware bundle). The domain needs a `vni` and no `address`, and every member of it must list inner VLANs. A VLAN maps to one Ethernet Tag across all profiles. Inert until `nos-interfaced` consumes it.",
@@ -2814,6 +2878,78 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
         Topic::RaDnsslLifetime => (
             "Set the lifetime of the search domain.",
             "0, or `max-interval` and up (no upper limit). Unset is three times `max-interval`.",
+        ),
+        Topic::IsisInstance => (
+            "Create or delete an IS-IS instance.",
+            "An IS-IS (ISO 10589, RFC 1195) router. `nos-isisd` runs one process per instance. A routing table claims it with `isis-instance`; interfaces join it through an `isis-profile`. `edit` creates it with defaults (level-1-2, wide metrics) if missing.",
+        ),
+        Topic::IsisInstanceNet => (
+            "Set the Network Entity Title.",
+            "`area.system-id.00` in hex, for example `49.0001.0000.0000.0001.00`. The area is 1 to 13 bytes, the system ID exactly 6 bytes and the NSEL must be `00`. The system ID must differ between instances on this host.",
+        ),
+        Topic::IsisInstanceType => (
+            "Set the levels this router takes part in.",
+            "`level-1`, `level-2` or `level-1-2` (default). A profile's circuit type must lie inside it.",
+        ),
+        Topic::IsisInstanceHostname => (
+            "Set the dynamic hostname.",
+            "Advertised in the Dynamic Hostname TLV (RFC 5301) so neighbors show a name instead of the system ID. Unset advertises none.",
+        ),
+        Topic::IsisInstanceMetricStyle => (
+            "Set the metric format.",
+            "Only `wide` (RFC 5305, 24-bit metrics) exists.",
+        ),
+        Topic::IsisInstanceOverload => (
+            "Set the overload bit.",
+            "When on, every LSP carries the overload bit (ISO 10589 section 7.3.19) so other routers send no transit traffic through this one.",
+        ),
+        Topic::IsisInstanceLeak => (
+            "Leak level-2 routes into level 1.",
+            "RFC 5302 route leaking, with the up/down bit set. Off by default.",
+        ),
+        Topic::IsisProfile => (
+            "Create or delete an IS-IS circuit profile.",
+            "A named set of IS-IS circuit parameters: levels, link type, metrics, hello timers, DIS priority. Interfaces and subinterfaces reference it with `isis <name>`. `edit` creates it with defaults (level-1-2, broadcast, metric 10, hello 10 s x 3, priority 64, padding on).",
+        ),
+        Topic::IsisProfileCircuitType => (
+            "Set the levels of the circuit.",
+            "`level-1`, `level-2` or `level-1-2` (default). Must lie inside the instance's `is-type`.",
+        ),
+        Topic::IsisProfileNetworkType => (
+            "Set the link type.",
+            "`broadcast` (LAN IIHs, DIS election; default) or `point-to-point` (RFC 5303 three-way handshake). A loopback cannot be `broadcast`.",
+        ),
+        Topic::IsisProfileMetric => (
+            "Set the link metric of a level.",
+            "1 to 16777214 (RFC 5305). Default 10.",
+        ),
+        Topic::IsisProfileHelloInterval => (
+            "Set the hello interval of a level.",
+            "Seconds, 1 to 600. Default 10.",
+        ),
+        Topic::IsisProfileHelloMultiplier => (
+            "Set the hello multiplier.",
+            "2 to 100, default 3. The holding time sent in hellos is multiplier x interval; a neighbor that stays silent that long goes down.",
+        ),
+        Topic::IsisProfilePriority => (
+            "Set the DIS priority of a level.",
+            "0 to 127, default 64. The highest priority wins the Designated IS election on a broadcast circuit; the highest MAC address breaks a tie.",
+        ),
+        Topic::IsisProfilePassive => (
+            "Make the circuit passive.",
+            "A passive circuit sends and accepts no hellos.",
+        ),
+        Topic::IsisProfilePadding => (
+            "Pad hellos to the MTU.",
+            "On by default (ISO 10589 section 8.4.2.1): hellos are padded with TLV 8 so a link that cannot carry full-size frames never reaches Up.",
+        ),
+        Topic::InterfaceIsisProfile => (
+            "Attach an IS-IS profile.",
+            "The name of an `isis-profile`. The commit is refused when it does not exist or when the same interface or subinterface has no `routing-table`.",
+        ),
+        Topic::RoutingTableIsisInstance => (
+            "Bind an IS-IS instance to this table.",
+            "One IS-IS instance per table and one table per instance. The commit is refused when the instance does not exist or another table claims it.",
         ),
         Topic::InterfaceRaProfile => (
             "Attach an IPv6 Router Advertisement profile.",

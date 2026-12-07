@@ -759,8 +759,40 @@ InterfaceL3Urpf,
     SwitchingProfileMemberStpPriority,
     /// `SwitchingProfileMember.inner_vlans`
     SwitchingProfileMemberInnerVlan,
+    /// `AclRule.mirror`
+    AclRuleMirror,
     /// `SwitchingProfileMember.isolated`
     SwitchingProfileMemberIsolated,
+    /// `Config.mirror_sessions`
+    MirrorSession,
+    /// `MirrorSession.sources`
+    MirrorSessionSource,
+    /// `MirrorSource.direction`
+    MirrorSessionSourceDirection,
+    /// `MirrorSession.destination_interface`
+    MirrorSessionDestinationInterface,
+    /// `MirrorSession.erspan_source`
+    MirrorSessionErspanSource,
+    /// `MirrorSession.erspan_destination`
+    MirrorSessionErspanDestination,
+    /// `MirrorSession.erspan_routing_table`
+    MirrorSessionErspanRoutingTable,
+    /// `MirrorSession.erspan_id`
+    MirrorSessionErspanId,
+    /// `MirrorSession.erspan_version`
+    MirrorSessionErspanVersion,
+    /// `SwitchingProfile.mac_limit`
+    SwitchingProfileMacLimit,
+    /// `SwitchingProfile.mac_limit_action`
+    SwitchingProfileMacLimitAction,
+    /// `SwitchingProfile.storm_broadcast`
+    SwitchingProfileStormBroadcast,
+    /// `SwitchingProfile.storm_multicast`
+    SwitchingProfileStormMulticast,
+    /// `SwitchingProfile.storm_burst`
+    SwitchingProfileStormBurst,
+    /// `SwitchingProfile.storm_action`
+    SwitchingProfileStormAction,
     /// `Interface.udld`
     InterfaceUdld,
     /// `Interface.udld_recovery`
@@ -1007,6 +1039,42 @@ InterfaceL3Urpf,
     ProbePolicyMaxDuration,
     /// `ProbePolicyRate`
     ProbePolicyRate,
+    /// `Config.isis_instances`
+    IsisInstance,
+    /// `IsisInstance.net`
+    IsisInstanceNet,
+    /// `IsisInstance.is_type`
+    IsisInstanceType,
+    /// `IsisInstance.hostname`
+    IsisInstanceHostname,
+    /// `IsisInstance.metric_style`
+    IsisInstanceMetricStyle,
+    /// `IsisInstance.overload`
+    IsisInstanceOverload,
+    /// `IsisInstance.leak_level_2_into_level_1`
+    IsisInstanceLeak,
+    /// `Config.isis_profiles`
+    IsisProfile,
+    /// `IsisProfile.circuit_type`
+    IsisProfileCircuitType,
+    /// `IsisProfile.network_type`
+    IsisProfileNetworkType,
+    /// `IsisProfile.metric_level_1` and `metric_level_2`
+    IsisProfileMetric,
+    /// `IsisProfile.hello_interval_level_1` and `hello_interval_level_2`
+    IsisProfileHelloInterval,
+    /// `IsisProfile.hello_multiplier`
+    IsisProfileHelloMultiplier,
+    /// `IsisProfile.priority_level_1` and `priority_level_2`
+    IsisProfilePriority,
+    /// `IsisProfile.passive`
+    IsisProfilePassive,
+    /// `IsisProfile.padding`
+    IsisProfilePadding,
+    /// `Interface.isis_profile` (also a subinterface's)
+    InterfaceIsisProfile,
+    /// `RoutingTable.isis_instance`
+    RoutingTableIsisInstance,
 }
 
 /// What an operation does, authored by `nos-config` and served to any client

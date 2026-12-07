@@ -32,6 +32,7 @@ pub fn allowed(role: Role, req: &Request) -> bool {
         | Request::ListBgpInstances
         | Request::ListOspfInstances
         | Request::ListOspfv3Instances
+        | Request::ListIsisInstances
         | Request::GetRestApi { .. } => role == Role::Restd,
         Request::Save { .. }
         | Request::SaveStatus
@@ -81,6 +82,7 @@ pub fn permitted(user_role: UserRole, actor: &str, req: &Request) -> bool {
         | Request::ListBgpInstances
         | Request::ListOspfInstances
         | Request::ListOspfv3Instances
+        | Request::ListIsisInstances
         | Request::GetRestApi { .. }
         | Request::UpgradePasswordHash { .. }
         | Request::ResetUserPassword { .. }
@@ -193,6 +195,7 @@ mod tests {
                 Request::ListBgpInstances,
                 Request::ListOspfInstances,
                 Request::ListOspfv3Instances,
+                Request::ListIsisInstances,
                 Request::GetRestApi { table: "t".into() },
             ] {
                 assert_eq!(allowed(role, &r), role == Role::Restd, "{role:?} {r:?}");

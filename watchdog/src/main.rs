@@ -101,6 +101,15 @@ struct Args {
     #[arg(long = "ospfv3d-arg", allow_hyphen_values = true)]
     ospfv3d_flags: Vec<String>,
 
+    /// Path to the nos-isisd binary to supervise (one instance is spawned
+    /// per configured IS-IS instance).
+    #[arg(long, default_value = "/usr/local/bin/nos-isisd")]
+    isisd_bin: PathBuf,
+
+    /// Extra arguments forwarded to every nos-isisd instance.
+    #[arg(long = "isisd-arg", allow_hyphen_values = true)]
+    isisd_flags: Vec<String>,
+
     /// Path to the nos-restd binary to supervise (one instance is spawned
     /// per routing table that has `rest-api` pinned to it).
     #[arg(long, default_value = "/usr/local/bin/nos-restd")]
@@ -847,6 +856,18 @@ fn managed_families(
             ep(EndpointKind::Ospfv3Instance, "ospfv3"),
             None,
         ),
+        family(
+            DiffScope::IsisInstances,
+            |d| &d.isis_instances,
+            &args.isisd_bin,
+            &args.isisd_flags,
+            "--instance",
+            "nos-isisd",
+            Role::Isisd,
+            "IS-IS instance",
+            ep(EndpointKind::IsisInstance, "isis"),
+            None,
+        ),
         // One `nos-fdbd` per broadcast domain, but only while the domain has a
         // `vni` (`claim_label`, like `nos-restd` on `rest-api`) - a plain L2
         // domain has no EVPN/VXLAN state for a daemon to own.
@@ -1048,7 +1069,9 @@ mod tests {
         )
         .unwrap();
         let mut cli_args = vec!["x".to_string()];
-        for f in ["bgpd", "ribd", "ospfd", "ospfv3d", "fdbd", "restd", "sshd"] {
+        for f in [
+            "bgpd", "ribd", "ospfd", "ospfv3d", "isisd", "fdbd", "restd", "sshd",
+        ] {
             cli_args.push(format!("--{f}-bin"));
             cli_args.push(format!("/bin/{f}"));
             cli_args.push(format!("--{f}-arg"));
@@ -1061,7 +1084,7 @@ mod tests {
             BackoffPolicy::default(),
             &EndpointRegistry::default(),
         );
-        assert_eq!(ms.len(), 7);
+        assert_eq!(ms.len(), 8);
         // (daemon, name_flag, role, scope, noun, endpoint prefix, claim label)
         let want = [
             (
@@ -1098,6 +1121,15 @@ mod tests {
                 DiffScope::Ospfv3Instances,
                 "OSPFv3 instance",
                 Some("ospfv3"),
+                None,
+            ),
+            (
+                "nos-isisd",
+                "--instance",
+                Role::Isisd,
+                DiffScope::IsisInstances,
+                "IS-IS instance",
+                Some("isis"),
                 None,
             ),
             (
@@ -1176,6 +1208,7 @@ mod tests {
             routing_tables: vec![sec("rt")],
             ospf_instances: vec![sec("ospf")],
             ospfv3_instances: vec![sec("ospfv3")],
+            isis_instances: vec![sec("isis")],
             broadcast_domains: vec![sec("bd")],
             ..ConfigDiff::default()
         };
@@ -1183,7 +1216,10 @@ mod tests {
             .iter()
             .map(|m| (m.section)(&diff)[0].name.clone())
             .collect();
-        assert_eq!(got, ["bgp", "rt", "ospf", "ospfv3", "bd", "rt", "rt"]);
+        assert_eq!(
+            got,
+            ["bgp", "rt", "ospf", "ospfv3", "isis", "bd", "rt", "rt"]
+        );
     }
 
     /// #1279: nos-ospfv3d is driven by the `ospfv3_instances` sections, so two

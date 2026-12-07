@@ -361,6 +361,20 @@ const OSPFV3_INSTANCE_DOC: Doc = Doc::Local {
              Ospfv3Instance's nos-ospfv3d.",
 };
 
+const ISIS_NEIGH_DOC: Doc = Doc::Local {
+    summary: "Show the IS-IS adjacencies across every instance.",
+    detail: "Queries every configured IsisInstance's nos-isisd (each resolved via \
+             nos-watchdogd): one row per neighbor and level with system id, hostname, \
+             interface, state, hold time and the RFC 5303 three-way state.",
+};
+
+const ISIS_IF_DOC: Doc = Doc::Local {
+    summary: "Show the IS-IS circuits across every instance.",
+    detail: "Queries every configured IsisInstance's nos-isisd: one row per circuit with \
+             its levels, link type, state, Designated IS per level, metrics and the number \
+             of adjacencies that are Up.",
+};
+
 const OSPFV3_NEIGH_DOC: Doc = Doc::Local {
     summary: "Show a one-line-per-neighbor OSPFv3 adjacency summary across every instance.",
     detail: "Mirrors 'show ospf neigh' for OSPFv3 (RFC 5340): queries every configured \
@@ -940,6 +954,26 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         },
         Always,
         Command::ShowLldpStatistics),
+    cmd!(["show" "storm-control"],
+        Doc::Local {
+            summary: "Show every storm-control limit and its counters.",
+            detail: "Lists, per device and class (broadcast, multicast), the limit in packets \
+                     per second, the burst, the action, the frames of the class seen and the \
+                     frames dropped above the limit. Limits come from the `storm-broadcast` \
+                     and `storm-multicast` fields of a switching profile; counters restart \
+                     when the limit changes.",
+        },
+        Always,
+        Command::ShowStormControl),
+    cmd!(["show" "mirror-session"],
+        Doc::Local {
+            summary: "Show every mirror session source and its counters.",
+            detail: "Lists, per session and mirrored interface, the direction, the destination \
+                     device, the state (`pending` while the destination device does not exist) \
+                     and the packets and bytes copied.",
+        },
+        Always,
+        Command::ShowMirrorSession),
     cmd!(["show" "spanning-tree"],
         Doc::Local {
             summary: "Show the spanning-tree bridge and every port's role and state.",
@@ -1674,6 +1708,10 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
     cmd!(["show" "ospfv3" "interface"], OSPFV3_IF_DOC, Always, Command::ShowOspfv3Interface),
     cmd!(["show" "ospfv3" "interfaces"], OSPFV3_IF_DOC, Always, Command::ShowOspfv3Interface),
     cmd!(["show" "ospfv3" "route"], OSPFV3_ROUTE_DOC, Always, Command::ShowOspfv3Route),
+    cmd!(["show" "isis" "neighbor"], ISIS_NEIGH_DOC, Always, Command::ShowIsisNeigh),
+    cmd!(["show" "isis" "neighbors"], ISIS_NEIGH_DOC, Always, Command::ShowIsisNeigh),
+    cmd!(["show" "isis" "interface"], ISIS_IF_DOC, Always, Command::ShowIsisInterface),
+    cmd!(["show" "isis" "interfaces"], ISIS_IF_DOC, Always, Command::ShowIsisInterface),
     cmd!(["show" "ospfv3" "database"],
         OSPFV3_DB_DOC,
         Always,

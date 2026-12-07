@@ -979,6 +979,8 @@ pub const PULLED_IMAGES: [&str; 3] = [FRR_IMAGE, FREERADIUS_IMAGE, SRL_IMAGE];
 /// Built by the harness: Debian + iproute2 + lldpd (`lacp-linux-bond`,
 /// `lldp-lldpd`), and tac_plus-ng (`aaa-tacplus`).
 pub const L2PEER_IMAGE: &str = "nos-e2e-l2peer:local";
+/// Debian + iproute2 + python3: `l2-protect` and `mirror` (#1777, #1778, #1779).
+pub const L2PROTECT_IMAGE: &str = "nos-e2e-l2protect:local";
 pub const TACPLUS_COMMIT: &str = "b2bdda5c7ccb7aec57ef1439a4b6bfa148851fd6";
 pub const TACPLUS_IMAGE: &str = "nos-e2e-tacplus:b2bdda5c";
 /// SHA-256 of `https://github.com/tacplus-ng/event-driven-servers/archive/<TACPLUS_COMMIT>.tar.gz`.

@@ -29,6 +29,8 @@ pub mod fdb;
 pub mod interface;
 /// Request, response and event types spoken to `nos-configd`.
 pub mod ipc;
+/// `nos-isisd`'s query protocol: adjacencies, circuits, LSPs, routes.
+pub mod isis;
 pub mod lacp;
 pub mod lldp;
 /// Wire types of `nos-logd`: levels, entries, requests.
@@ -63,7 +65,7 @@ pub use version::VersionInfo;
 pub use acl::{
     AclAttachment, AclDirection, AclEvent, AclRequest, AclRuleStatus, AclStatus, FlowBitOp,
     FlowChange, FlowComponent, FlowKey, FlowNumOp, FlowRule, FlowRuleAction, FlowspecChanges,
-    FlowspecRuleStatus, FlowspecSet,
+    FlowspecRuleStatus, FlowspecSet, MirrorStatus, StormStatus,
 };
 pub use bfd::{
     BfdDiag, BfdEvent, BfdRequest, BfdSessionKind, BfdSessionView, BfdState, ReflectorDiscards,
@@ -106,6 +108,10 @@ pub use ipc::{
     safe_name, Actor, Event, HistoryEntry, Request, TransactionBase, TransactionSnapshot,
 };
 pub use ipnet::IpNet;
+pub use isis::{
+    IsisAdjState, IsisEvent, IsisInterfaceSummary, IsisLevel, IsisLspSummary, IsisNeighborSummary,
+    IsisRequest, IsisRouteSummary, IsisThreeWay,
+};
 pub use lacp::{
     LacpAgreement, LacpEvent, LacpFallback, LacpMuxState, LacpPortStatus, LacpReceiveState,
     LacpRequest, PortAggregateLacpSummary,
@@ -115,12 +121,12 @@ pub use log::{LogEntry, LogEvent, LogLevel, LogRequest};
 pub use ntp::{NtpEvent, NtpRequest, NtpServerStatus, NtpStatus};
 pub use ops::{
     AdminOp, AsPathListOp, BfdProfileOp, BgpInstanceOp, BgpPeerGroupOp, BgpPeerOp,
-    BroadcastDomainOp, CommunityAliasOp, CommunityGroupOp, ConfigOp, InterfaceOp, LldpMedProfileOp,
-    LldpOp, LoggingOp, OpError, OspfAreaOp, OspfInstanceOp, OspfProfileOp, Ospfv3AreaOp,
-    Ospfv3InstanceOp, Ospfv3ProfileOp, PolicyDefinitionOp, PortAggregateConversationOp,
-    PortAggregateOp, PortAggregateSubinterfaceOp, PrefixListOp, RaProfileOp, RoutingTableOp,
-    StaticRouteOp, StaticRoutingInstanceOp, StpPortProfileOp, SubinterfaceOp, SwitchingProfileOp,
-    UserOp,
+    BroadcastDomainOp, CommunityAliasOp, CommunityGroupOp, ConfigOp, InterfaceOp, IsisInstanceOp,
+    IsisProfileOp, LldpMedProfileOp, LldpOp, LoggingOp, OpError, OspfAreaOp, OspfInstanceOp,
+    OspfProfileOp, Ospfv3AreaOp, Ospfv3InstanceOp, Ospfv3ProfileOp, PolicyDefinitionOp,
+    PortAggregateConversationOp, PortAggregateOp, PortAggregateSubinterfaceOp, PrefixListOp,
+    RaProfileOp, RoutingTableOp, StaticRouteOp, StaticRoutingInstanceOp, StpPortProfileOp,
+    SubinterfaceOp, SwitchingProfileOp, UserOp,
 };
 pub use ospf::{
     AreaSummary, AreaType, InstanceSummary, InterfaceSummary, LinkInterfaceState, LlsSummary,
@@ -142,9 +148,10 @@ pub use probe::{
 pub use radv::{RadvEvent, RadvForeignRouter, RadvLinkAdvertisement, RadvLinkStats, RadvRequest};
 pub use relay::{RelayEvent, RelayLinkStatus, RelayRequest, RelayStatus};
 pub use rib::{
-    BgpRoute, BgpRouteUpdate, EvpnRouteInfo, IlmRoute, NextHop, OspfRoute, OspfRouteUpdate,
-    PrefixRoutes, ResolvedNextHop, RibEvent, RibRequest, RibSummary, RouteEntry, RouteFilter,
-    RouteSourceKind, SourceCount, VpnPath, VpnRoute, VpnRouteInfo, VpnRouteUpdate, ROUTES_PAGE_MAX,
+    BgpRoute, BgpRouteUpdate, EvpnRouteInfo, IlmRoute, IsisRoute, IsisRouteUpdate, NextHop,
+    OspfRoute, OspfRouteUpdate, PrefixRoutes, ResolvedNextHop, RibEvent, RibRequest, RibSummary,
+    RouteEntry, RouteFilter, RouteSourceKind, SourceCount, VpnPath, VpnRoute, VpnRouteInfo,
+    VpnRouteUpdate, ROUTES_PAGE_MAX,
 };
 pub use schema::{
     effective_tag, loopback_table_name, parse_fingerprint, redact_at, Aaa, AddressFamily, Admin,
@@ -153,19 +160,21 @@ pub use schema::{
     BgpFlowspecValidation, BgpGracefulRestart, BgpInstance, BgpLocalAs, BgpMacMobility,
     BgpMaximumPrefix, BgpPeer, BgpPeerGroup, BgpPrefixLimit, BgpRole, BgpShutdown, BmpMonitor,
     BmpMonitorOut, BmpStation, BroadcastDomain, CommunityAlias, CommunityGroup, Config,
-    ConversationRange, DfAlgorithm, EsRedundancy, Forwarding, InnerVlan, Interface,
-    InterfaceAddress, L3Settings, LacpMode, LacpPortAlgorithm, LacpRate, LacpVersion,
-    LldpDestination, LldpSettings, LoggingSettings, LoginBackend, LoginPolicy, NetworkType,
-    NextHopMode, OspfArea, OspfAreaRange, OspfAreaType, OspfAuth, OspfCryptoAlgorithm,
-    OspfCryptoKey, OspfInstance, OspfPrefixSid, OspfProfile, OspfVirtualLink, Ospfv3AddressFamily,
-    Ospfv3Area, Ospfv3AreaRange, Ospfv3Instance, Ospfv3Profile, Ospfv3VirtualLink,
-    PolicyDefinition, PortAggregate, PortAggregateMode, PrefixList, PrefixListEntry, RadiusServer,
-    Redistribute, RedistributeSource, RedistributeTarget, RestApi, RoleAttribute, RoutingTable,
-    RoutingTableDistance, RoutingTableEvpn, RoutingTableVpn, RpkiCache, SegmentRouting,
-    SourceAddress, SpfThrottle, SshServer, StaticNextHop, StaticRoute, StaticRoutingInstance,
-    StpMode, Subinterface, SwitchingProfile, SwitchingProfileMember, SyslogFacility, SyslogServer,
-    SyslogTls, SyslogTransport, TacacsAuthentication, TacacsServer, UdldMode, Urpf, User, UserRole,
-    VlanTag, CONNECT_RETRY_TIME_DEFAULT_SECS, DEAD_INTERVAL_DEFAULT, GR_RESTART_TIME_DEFAULT,
+    ConversationRange, DfAlgorithm, ErspanVersion, EsRedundancy, Forwarding, InnerVlan, Interface,
+    InterfaceAddress, IsisInstance, IsisMetricStyle, IsisNetworkType, IsisProfile, IsisType,
+    L3Settings, LacpMode, LacpPortAlgorithm, LacpRate, LacpVersion, LldpDestination, LldpSettings,
+    LoggingSettings, LoginBackend, LoginPolicy, MacLimitAction, MirrorDirection, MirrorSession,
+    MirrorSource, NetworkType, NextHopMode, OspfArea, OspfAreaRange, OspfAreaType, OspfAuth,
+    OspfCryptoAlgorithm, OspfCryptoKey, OspfInstance, OspfPrefixSid, OspfProfile, OspfVirtualLink,
+    Ospfv3AddressFamily, Ospfv3Area, Ospfv3AreaRange, Ospfv3Instance, Ospfv3Profile,
+    Ospfv3VirtualLink, PolicyDefinition, PortAggregate, PortAggregateMode, PrefixList,
+    PrefixListEntry, RadiusServer, Redistribute, RedistributeSource, RedistributeTarget, RestApi,
+    RoleAttribute, RoutingTable, RoutingTableDistance, RoutingTableEvpn, RoutingTableVpn,
+    RpkiCache, SegmentRouting, SourceAddress, SpfThrottle, SshServer, StaticNextHop, StaticRoute,
+    StaticRoutingInstance, StormAction, StpMode, Subinterface, SwitchingProfile,
+    SwitchingProfileMember, SyslogFacility, SyslogServer, SyslogTls, SyslogTransport,
+    TacacsAuthentication, TacacsServer, UdldMode, Urpf, User, UserRole, VlanTag,
+    CONNECT_RETRY_TIME_DEFAULT_SECS, DEAD_INTERVAL_DEFAULT, GR_RESTART_TIME_DEFAULT,
     GR_SELECTION_DEFERRAL_TIME_DEFAULT, GR_STALE_TIME_DEFAULT, HELLO_INTERVAL_DEFAULT,
     HOLD_TIME_DEFAULT, HOLD_TIME_FLOOR, LOCKOUT_WINDOW_SECS_DEFAULT, LOOPBACK_PREFIX,
     MAX_FAILURES_DEFAULT, PASSWORD_HASH_PREFIX, PRIORITY_DEFAULT, RADIUS_ACCT_PORT_DEFAULT,

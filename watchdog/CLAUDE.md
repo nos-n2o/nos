@@ -12,7 +12,7 @@ Rules only; mechanisms are in [supervision](../docs/architecture/supervision.md)
 
 ## Uids (`uids.rs`)
 
-- `role_uid` is exhaustive: a new `Role` needs a uid (`Sshd` is 0; `Watchdog`, `User` none). New roles append, never renumber.
+- `role_uid` is exhaustive: a new `Role` does not compile without a uid. 22 roles have one (`Sshd` is 0, `Isisd` 10017, `Ztpd` 10018 to `Probed` 10021); `Watchdog` and `User` have none. New roles append, never renumber.
 - Every non-zero uid needs a `useradd` line in the `Dockerfile`; `dockerfile_useradd_lines_match_the_table` pins it.
 
 ## Broker (`broker.rs`)

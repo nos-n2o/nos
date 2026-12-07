@@ -10,7 +10,7 @@ module nos-config {
   description
     "NOS configuration tree, generated from the nos-proto schema.";
 
-  revision 2026-12-06 {
+  revision 2026-12-07 {
     description "Generated.";
   }
 
@@ -644,6 +644,10 @@ module nos-config {
       type string;
       description "Associate an OSPF instance with a routing table.";
     }
+    leaf isis_instance {
+      type string;
+      description "Bind an IS-IS instance to this table.";
+    }
     leaf-list ospfv3_instances {
       type string;
       description "Associate OSPFv3 instances with a routing table.";
@@ -665,6 +669,7 @@ module nos-config {
           enum "Bgp";
           enum "Ospf";
           enum "Ospfv3";
+          enum "Isis";
         }
       }
       leaf policy {
@@ -813,6 +818,10 @@ module nos-config {
         description "Set the administrative distance of this route source.";
       }
       leaf vpn {
+        type uint8;
+        description "Set the administrative distance of this route source.";
+      }
+      leaf isis {
         type uint8;
         description "Set the administrative distance of this route source.";
       }
@@ -1352,6 +1361,104 @@ module nos-config {
       description "Choose the RFC 5838 address family this OSPFv3 instance routes.";
     }
   }
+  list isis_instances {
+    key "name";
+    description "Create or delete an IS-IS instance.";
+    leaf name {
+      type string;
+    }
+    leaf net {
+      type string;
+      description "Set the Network Entity Title.";
+    }
+    leaf is_type {
+      type enumeration {
+        enum "Level1";
+        enum "Level2";
+        enum "Level1And2";
+      }
+      description "Set the levels this router takes part in.";
+    }
+    leaf hostname {
+      type string;
+      description "Set the dynamic hostname.";
+    }
+    leaf metric_style {
+      type enumeration {
+        enum "Wide";
+      }
+      description "Set the metric format.";
+    }
+    leaf overload {
+      type boolean;
+      description "Set the overload bit.";
+    }
+    leaf leak_level_2_into_level_1 {
+      type boolean;
+      description "Leak level-2 routes into level 1.";
+    }
+  }
+  list isis_profiles {
+    key "name";
+    description "Create or delete an IS-IS circuit profile.";
+    leaf name {
+      type string;
+    }
+    leaf circuit_type {
+      type enumeration {
+        enum "Level1";
+        enum "Level2";
+        enum "Level1And2";
+      }
+      description "Set the levels of the circuit.";
+    }
+    leaf network_type {
+      type enumeration {
+        enum "Broadcast";
+        enum "PointToPoint";
+      }
+      description "Set the link type.";
+    }
+    leaf metric_level_1 {
+      type uint32;
+      description "Set the link metric of a level.";
+    }
+    leaf metric_level_2 {
+      type uint32;
+      description "Set the link metric of a level.";
+    }
+    leaf hello_interval_level_1 {
+      type uint16;
+      description "Set the hello interval of a level.";
+    }
+    leaf hello_interval_level_2 {
+      type uint16;
+      description "Set the hello interval of a level.";
+    }
+    leaf hello_multiplier {
+      type uint8;
+      description "Set the hello multiplier.";
+    }
+    leaf priority_level_1 {
+      type uint8;
+      description "Set the DIS priority of a level.";
+    }
+    leaf priority_level_2 {
+      type uint8;
+      description "Set the DIS priority of a level.";
+    }
+    leaf passive {
+      type boolean;
+      description "Make the circuit passive.";
+    }
+    leaf padding {
+      type enumeration {
+        enum "Enabled";
+        enum "Disabled";
+      }
+      description "Pad hellos to the MTU.";
+    }
+  }
   list static_routing_instances {
     key "name";
     description "Create a static routing instance in the transaction if it doesn't already exist.";
@@ -1429,6 +1536,10 @@ module nos-config {
     leaf ospf_profile {
       type string;
       description "Associate an OSPF profile with an interface, subinterface, or broadcast domain.";
+    }
+    leaf isis_profile {
+      type string;
+      description "Attach an IS-IS profile.";
     }
     leaf-list ospfv3_profiles {
       type string;
@@ -1537,6 +1648,10 @@ module nos-config {
       leaf ospf_profile {
         type string;
         description "Associate an OSPF profile with an interface, subinterface, or broadcast domain.";
+      }
+      leaf isis_profile {
+        type string;
+        description "Attach an IS-IS profile.";
       }
       leaf-list ospfv3_profiles {
         type string;
@@ -2008,6 +2123,37 @@ module nos-config {
         description "Make the member an isolated port.";
       }
     }
+    leaf mac_limit {
+      type uint32;
+      description "Limit the MAC addresses learned per port.";
+    }
+    leaf mac_limit_action {
+      type enumeration {
+        enum "Log";
+        enum "Drop";
+        enum "Shutdown";
+      }
+      description "Choose what happens at the MAC limit.";
+    }
+    leaf storm_broadcast {
+      type uint32;
+      description "Limit broadcast frames per port, in packets per second.";
+    }
+    leaf storm_multicast {
+      type uint32;
+      description "Limit multicast frames per port, in packets per second.";
+    }
+    leaf storm_burst {
+      type uint32;
+      description "Allow a burst above the storm rate.";
+    }
+    leaf storm_action {
+      type enumeration {
+        enum "Drop";
+        enum "Shutdown";
+      }
+      description "Choose what happens above a storm limit.";
+    }
   }
   list port_aggregates {
     key "name";
@@ -2152,6 +2298,10 @@ module nos-config {
       leaf ospf_profile {
         type string;
         description "Associate an OSPF profile with an interface, subinterface, or broadcast domain.";
+      }
+      leaf isis_profile {
+        type string;
+        description "Attach an IS-IS profile.";
       }
       leaf-list ospfv3_profiles {
         type string;
@@ -2815,6 +2965,55 @@ module nos-config {
       }
     }
   }
+  list mirror_sessions {
+    key "name";
+    description "Mirror traffic to an interface or an ERSPAN collector.";
+    leaf name {
+      type string;
+    }
+    list sources {
+      key "name";
+      description "Add a mirrored interface.";
+      leaf name {
+        type string;
+      }
+      leaf direction {
+        type enumeration {
+          enum "In";
+          enum "Out";
+          enum "Both";
+        }
+        description "Choose the mirrored direction.";
+      }
+    }
+    leaf destination_interface {
+      type string;
+      description "Mirror to a local interface (SPAN).";
+    }
+    leaf erspan_source {
+      type string;
+      description "Set the ERSPAN tunnel's local address.";
+    }
+    leaf erspan_destination {
+      type string;
+      description "Mirror to an ERSPAN collector.";
+    }
+    leaf erspan_routing_table {
+      type string;
+      description "Route the ERSPAN underlay in a VRF.";
+    }
+    leaf erspan_id {
+      type uint16;
+      description "Set the ERSPAN session id.";
+    }
+    leaf erspan_version {
+      type enumeration {
+        enum "Ii";
+        enum "Iii";
+      }
+      description "Choose the ERSPAN version.";
+    }
+  }
   list acls {
     key "name";
     description "Create or delete an access list.";
@@ -2900,6 +3099,10 @@ module nos-config {
       leaf ethertype {
         type string;
         description "Match the EtherType of the frame.";
+      }
+      leaf mirror {
+        type string;
+        description "Copy the matched packets to a mirror session.";
       }
     }
   }

@@ -111,6 +111,18 @@ pub enum InterfaceOp {
         /// Name of the interface this op targets.
         name: String,
     },
+    /// Sets the IS-IS profile of the interface.
+    SetIsisProfile {
+        /// Name of the interface this op targets.
+        name: String,
+        /// Name of the IS-IS profile to attach.
+        isis_profile: String,
+    },
+    /// Clears the IS-IS profile of the interface.
+    ClearIsisProfile {
+        /// Name of the interface this op targets.
+        name: String,
+    },
     /// Idempotently attaches one more `OSPFv3` profile to the interface.
     AddOspfv3Profile {
         /// Name of the interface this op targets.
@@ -366,6 +378,14 @@ impl InterfaceOp {
                 find_interface_mut(config, name)?.ospf_profile = None;
                 Ok(())
             }
+            InterfaceOp::SetIsisProfile { name, isis_profile } => {
+                find_interface_mut(config, name)?.isis_profile = Some(isis_profile.clone());
+                Ok(())
+            }
+            InterfaceOp::ClearIsisProfile { name } => {
+                find_interface_mut(config, name)?.isis_profile = None;
+                Ok(())
+            }
             InterfaceOp::AddOspfv3Profile {
                 name,
                 ospfv3_profile,
@@ -494,6 +514,7 @@ mod tests {
             addresses: Vec::new(),
             routing_table: None,
             ospf_profile: None,
+            isis_profile: None,
             ospfv3_profiles: Vec::new(),
             switching_profile: None,
             port_aggregate: None,
@@ -557,6 +578,7 @@ mod tests {
                 addresses: vec![iface_addr("10.0.0.1/24")],
                 routing_table: None,
                 ospf_profile: None,
+                isis_profile: None,
                 switching_profile: None,
                 port_aggregate: None,
                 stp_port_profile: None,

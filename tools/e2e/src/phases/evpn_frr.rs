@@ -221,6 +221,18 @@ fn es_of(v: &Value) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// The `dfAlgorithm` FRR records for VTEP `ip` in `show evpn es detail json`
+/// (`vteps[]` is `{vtep, dfAlgorithm, dfPreference, nexthopId}`); `None` while
+/// zebra does not list that VTEP.
+fn vtep_alg<'a>(v: &'a Value, ip: &str) -> Option<&'a str> {
+    let first = v.as_array()?.first()?;
+    let e = first["vteps"]
+        .as_array()?
+        .iter()
+        .find(|e| e["vtep"] == ip)?;
+    Some(e["dfAlgorithm"].as_str().unwrap_or(""))
+}
+
 fn flags_of(es: &Value) -> String {
     es["flags"].to_string()
 }
@@ -292,10 +304,20 @@ async fn esi_steps(w: &World) -> anyhow::Result<()> {
     ));
 
     log("FRR's reading: NOS is service-carving (modulo) with no preference; FRR records its own DF flag");
-    let es = frr_json_until(w, "show evpn es detail json", 90, |v| {
-        es_of(v)["vteps"].to_string().contains("service-carving")
+    // Ordered waits (#1972): zebra learns the NOS VTEP first, then its DF algorithm.
+    // A red run names the step that never came.
+    frr_json_until(w, "show evpn es detail json", 45, |v| {
+        vtep_alg(v, ip_a).is_some()
     })
-    .await?;
+    .await
+    .map_err(|e| anyhow::anyhow!("step 1, zebra never listed the NOS VTEP: {e:#}"))?;
+    let es = frr_json_until(w, "show evpn es detail json", 45, |v| {
+        vtep_alg(v, ip_a) == Some("service-carving")
+    })
+    .await
+    .map_err(|e| {
+        anyhow::anyhow!("step 2, zebra listed the NOS VTEP but not service-carving: {e:#}")
+    })?;
     let es = es_of(&es);
     log(format!(
         "FRR flags {}: FRR does not implement modulo, it is non-DF whenever a peer is not preference-based",
@@ -590,4 +612,19 @@ async fn mobility_steps(w: &World) -> anyhow::Result<()> {
         "clear mac-mobility -> {status} {body}"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod vtep_alg_tests {
+    use super::vtep_alg;
+
+    #[test]
+    fn reads_the_algorithm_of_the_named_vtep() {
+        let v = serde_json::json!([{"vteps": [
+            {"vtep": "10.0.0.9", "dfAlgorithm": "preference"},
+            {"vtep": "10.0.0.2", "dfAlgorithm": "service-carving"}]}]);
+        assert_eq!(vtep_alg(&v, "10.0.0.2"), Some("service-carving"));
+        assert_eq!(vtep_alg(&v, "10.0.0.3"), None);
+        assert_eq!(vtep_alg(&serde_json::json!([]), "10.0.0.2"), None);
+    }
 }

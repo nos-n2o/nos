@@ -70,6 +70,10 @@ pub enum ServiceRef {
     Relay,
     /// The single `nos-probed` instance, resolved directly like `Ztp`.
     Probe,
+    /// The `nos-isisd` instance serving one IS-IS instance, named by the
+    /// instance's config key, resolved through the registry like
+    /// `OspfInstance`. Appended (postcard indexes variants by position).
+    IsisInstance(String),
 }
 
 impl ServiceRef {
@@ -96,6 +100,7 @@ impl ServiceRef {
             ServiceRef::Ntp => Role::Ntpd,
             ServiceRef::Relay => Role::Relayd,
             ServiceRef::Probe => Role::Probed,
+            ServiceRef::IsisInstance(_) => Role::Isisd,
         }
     }
 
@@ -107,6 +112,7 @@ impl ServiceRef {
             | ServiceRef::BgpInstance(n)
             | ServiceRef::OspfInstance(n)
             | ServiceRef::Ospfv3Instance(n)
+            | ServiceRef::IsisInstance(n)
             | ServiceRef::FdbDomain(n) => n,
             ServiceRef::Config
             | ServiceRef::Interfaces
@@ -184,11 +190,13 @@ pub enum Role {
     Probed,
     /// A person, authenticated by login; the certificate's name is the username.
     User,
+    /// `nos-isisd`. Appended after `User` (postcard indexes variants by position).
+    Isisd,
 }
 
 impl Role {
     /// Every role, in declaration order.
-    pub const ALL: [Role; 23] = [
+    pub const ALL: [Role; 24] = [
         Role::Watchdog,
         Role::Configd,
         Role::Logd,
@@ -212,6 +220,7 @@ impl Role {
         Role::Relayd,
         Role::Probed,
         Role::User,
+        Role::Isisd,
     ];
 
     /// The role's name as used in `nos://<role>/<name>` identities.
@@ -240,6 +249,7 @@ impl Role {
             Role::Relayd => "relayd",
             Role::Probed => "probed",
             Role::User => "user",
+            Role::Isisd => "isisd",
         }
     }
 

@@ -5,7 +5,7 @@ This page covers what the Rust docs cannot say: framing, connection life cycle a
 ## Read the types
 
 - Run `cargo doc -p nos-proto --no-deps --open`. Every request and event variant has a `///` text (`missing_docs` is on).
-- Modules: `ipc` (config), `broker`, `rib`, `interface`, `bgp`, `log`, `ospf`, `ospfv3`, `lacp`, `lldp`, `stp`, `fdb`, `radv`, `acl`, `bfd`, `codec`.
+- Modules: `ipc` (config), `broker`, `rib`, `interface`, `bgp`, `log`, `ospf`, `ospfv3`, `isis`, `lacp`, `lldp`, `stp`, `fdb`, `radv`, `acl`, `bfd`, `codec`.
 - To see who may send a request, read the daemon's `allowed(role, &request)` (no wildcard arm), listed below.
 
 ## Framing and rules
@@ -26,6 +26,7 @@ This page covers what the Rust docs cannot say: framing, connection life cycle a
 | `log` | `nos-logd` | one | `log/src/server.rs` |
 | `ospf` | `nos-ospfd` | one per instance | `ospf/src/server.rs` |
 | `ospfv3` | `nos-ospfv3d` | one per instance | `ospfv3/src/server.rs` |
+| `isis` | `nos-isisd` | one per instance | `isis/src/server.rs` |
 | `fdb` | `nos-fdbd` | one per broadcast domain with a `vni` | `fdb/src/server.rs` |
 | `acl` | `nos-acld` | one | `acl/src/server.rs` |
 | `bfd` | `nos-bfdd` | one | `bfd/src/authz.rs` |

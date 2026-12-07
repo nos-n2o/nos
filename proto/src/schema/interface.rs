@@ -3,8 +3,8 @@ use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 
 use crate::validators::{
-    bfd_reference_valid, lldp_med_profile_reference_valid, ospf_profile_reference_valid,
-    ospfv3_profiles_point_to_point_valid, ra_profile_reference_valid,
+    bfd_reference_valid, isis_profile_reference_valid, lldp_med_profile_reference_valid,
+    ospf_profile_reference_valid, ospfv3_profiles_point_to_point_valid, ra_profile_reference_valid,
     routing_table_reference_valid, stp_port_profile_reference_valid, unique_addresses,
     unique_key_in,
 };
@@ -169,6 +169,13 @@ pub struct Subinterface {
     #[cli(topic = InterfaceOspfProfile, words = "ospf")]
     pub ospf_profile: Option<String>,
 
+    /// If set, names an `IsisProfile` this link joins IS-IS under. Requires
+    /// `routing_table` on the same subinterface (or loopback interface).
+    #[serde(default)]
+    #[garde(custom(|p: &Option<String>, ctx: &Config| isis_profile_reference_valid(p.as_ref(), ctx)))]
+    #[cli(topic = InterfaceIsisProfile, words = "isis")]
+    pub isis_profile: Option<String>,
+
     /// Same shape as `ospf_profile`, joining `OSPFv3` (RFC 5340) instead — a
     /// separate field, not a widened `ospf_profile`, so one subinterface can
     /// run v2 and v3 simultaneously (real dual-stack routers do this
@@ -292,6 +299,11 @@ fn valid_subinterface_ospf_profile_requires_routing_table(
                 "ospf profile requires a routing-table on the same subinterface",
             ));
         }
+        if sub.isis_profile.is_some() && sub.routing_table.is_none() {
+            return Err(garde::Error::new(
+                "isis profile requires a routing-table on the same subinterface",
+            ));
+        }
         if !sub.ospfv3_profiles.is_empty() && sub.routing_table.is_none() {
             return Err(garde::Error::new(
                 "ospfv3 profile requires a routing-table on the same subinterface",
@@ -404,6 +416,13 @@ pub struct Interface {
     #[garde(custom(|p: &Option<String>, ctx: &Config| ospf_profile_reference_valid(p.as_ref(), ctx)))]
     #[cli(topic = InterfaceOspfProfile, words = "ospf")]
     pub ospf_profile: Option<String>,
+
+    /// If set, names an `IsisProfile` this link joins IS-IS under. Requires
+    /// `routing_table` on the same subinterface (or loopback interface).
+    #[serde(default)]
+    #[garde(custom(|p: &Option<String>, ctx: &Config| isis_profile_reference_valid(p.as_ref(), ctx)))]
+    #[cli(topic = InterfaceIsisProfile, words = "isis")]
+    pub isis_profile: Option<String>,
 
     /// Same shape as `ospf_profile`, joining `OSPFv3` (RFC 5340) instead — see
     /// `Subinterface.ospfv3_profiles`'s doc comment for why this is a
@@ -707,6 +726,11 @@ fn valid_addressing_split(interfaces: &[Interface]) -> garde::Result {
                     "ospf profile requires a routing-table on the same interface",
                 ));
             }
+            if iface.isis_profile.is_some() && iface.routing_table.is_none() {
+                return Err(garde::Error::new(
+                    "isis profile requires a routing-table on the same interface",
+                ));
+            }
             if !iface.ospfv3_profiles.is_empty() && iface.routing_table.is_none() {
                 return Err(garde::Error::new(
                     "ospfv3 profile requires a routing-table on the same interface",
@@ -720,6 +744,7 @@ fn valid_addressing_split(interfaces: &[Interface]) -> garde::Result {
         } else if !iface.addresses.is_empty()
             || iface.routing_table.is_some()
             || iface.ospf_profile.is_some()
+            || iface.isis_profile.is_some()
             || !iface.ospfv3_profiles.is_empty()
         {
             return Err(garde::Error::new(
@@ -869,10 +894,51 @@ fn valid_l3_settings(interfaces: &[Interface]) -> garde::Result {
     Ok(())
 }
 
+/// IS-IS attach points: a loopback cannot run a `broadcast` profile, and a
+/// profile's `circuit_type` must lie inside the `is_type` of the instance of
+/// the attach point's routing table.
+fn valid_isis_attachments(interfaces: &[Interface], ctx: &Config) -> garde::Result {
+    let check = |profile: Option<&String>, table: Option<&String>, loopback: bool| {
+        let Some(p) = profile.and_then(|n| ctx.isis_profiles.iter().find(|p| &p.name == n)) else {
+            return Ok(());
+        };
+        if loopback && p.network_type == super::IsisNetworkType::Broadcast {
+            return Err(garde::Error::new(
+                "a loopback cannot run a broadcast isis profile",
+            ));
+        }
+        let inst = table
+            .and_then(|t| ctx.routing_tables.iter().find(|r| &r.name == t))
+            .and_then(|t| t.isis_instance.as_ref())
+            .and_then(|n| ctx.isis_instances.iter().find(|i| &i.name == n));
+        if let Some(i) = inst
+            && !((p.circuit_type.has_l1() && i.is_type.has_l1())
+                || (p.circuit_type.has_l2() && i.is_type.has_l2()))
+        {
+            return Err(garde::Error::new(
+                "isis profile circuit-type shares no level with the instance's is-type",
+            ));
+        }
+        Ok(())
+    };
+    for iface in interfaces {
+        check(
+            iface.isis_profile.as_ref(),
+            iface.routing_table.as_ref(),
+            loopback_table_name(&iface.name).is_some(),
+        )?;
+        for sub in &iface.subinterfaces {
+            check(sub.isis_profile.as_ref(), sub.routing_table.as_ref(), false)?;
+        }
+    }
+    Ok(())
+}
+
 /// Umbrella `Config.interfaces`-level validator combining the cross-field
 /// checks above — see each for details.
 pub(crate) fn valid_interfaces(interfaces: &[Interface], ctx: &Config) -> garde::Result {
     valid_addressing_split(interfaces)?;
+    valid_isis_attachments(interfaces, ctx)?;
     for iface in interfaces {
         valid_subinterface_mtus(&iface.subinterfaces, iface.mtu)?;
     }
@@ -945,6 +1011,7 @@ mod tests {
                 .collect(),
             routing_table: routing_table.map(str::to_string),
             ospf_profile: None,
+            isis_profile: None,
             switching_profile: None,
             port_aggregate: None,
             stp_port_profile: None,
@@ -992,6 +1059,7 @@ mod tests {
                 .collect(),
             routing_table: routing_table.map(str::to_string),
             ospf_profile: None,
+            isis_profile: None,
         }];
         iface
     }
@@ -1008,6 +1076,7 @@ mod tests {
             name: name.to_string(),
             bgp_instance: None,
             ospf_instance: None,
+            isis_instance: None,
             static_routing_instance: None,
             redistribute: Vec::new(),
         }
@@ -1206,6 +1275,7 @@ mod tests {
             ],
             routing_table: None,
             ospf_profile: None,
+            isis_profile: None,
         }];
         let cfg = config_with(vec![iface], vec![]);
         assert!(cfg.validate_with(&cfg).is_err());
@@ -1230,6 +1300,7 @@ mod tests {
             addresses: Vec::new(),
             routing_table: None,
             ospf_profile: None,
+            isis_profile: None,
         }];
         let cfg = config_with(vec![iface], vec![table("rt1")]);
         assert!(cfg.validate_with(&cfg).is_err());
@@ -1270,6 +1341,7 @@ mod tests {
                 addresses: Vec::new(),
                 routing_table: None,
                 ospf_profile: None,
+                isis_profile: None,
             },
             Subinterface {
                 description: None,
@@ -1287,6 +1359,7 @@ mod tests {
                 addresses: Vec::new(),
                 routing_table: None,
                 ospf_profile: None,
+                isis_profile: None,
             },
         ];
         let cfg = config_with(vec![iface], vec![]);
@@ -1312,6 +1385,7 @@ mod tests {
             addresses: Vec::new(),
             routing_table: None,
             ospf_profile: None,
+            isis_profile: None,
         }];
         let cfg = config_with(vec![iface], vec![]);
         assert!(cfg.validate_with(&cfg).is_err());
@@ -1337,6 +1411,7 @@ mod tests {
                 addresses: Vec::new(),
                 routing_table: None,
                 ospf_profile: None,
+                isis_profile: None,
             },
             Subinterface {
                 description: None,
@@ -1354,6 +1429,7 @@ mod tests {
                 addresses: Vec::new(),
                 routing_table: None,
                 ospf_profile: None,
+                isis_profile: None,
             },
         ];
         let cfg = config_with(vec![iface], vec![]);
@@ -1367,6 +1443,7 @@ mod tests {
         crate::schema::SwitchingProfile {
             name: name.to_string(),
             members,
+            ..Default::default()
         }
     }
 
@@ -1911,5 +1988,36 @@ mod tests {
         tag0.subinterfaces[0].l3 = L3Settings::default();
         tag0.l3 = on;
         valid_l3_settings(&[tag0]).unwrap();
+    }
+
+    #[test]
+    fn isis_attachment_rules() {
+        use crate::schema::{IsisInstance, IsisNetworkType, IsisProfile, IsisType};
+        let mut cfg = Config {
+            isis_instances: vec![IsisInstance {
+                name: "i".into(),
+                is_type: IsisType::Level1,
+                ..Default::default()
+            }],
+            isis_profiles: vec![IsisProfile {
+                name: "p".into(),
+                ..Default::default()
+            }],
+            routing_tables: vec![crate::schema::RoutingTable {
+                name: "rt".into(),
+                isis_instance: Some("i".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut lo = interface("loopback-rt", &[], Some("rt"));
+        lo.isis_profile = Some("p".into());
+        // default profile is broadcast: refused on a loopback
+        assert!(valid_isis_attachments(&[lo.clone()], &cfg).is_err());
+        cfg.isis_profiles[0].network_type = IsisNetworkType::PointToPoint;
+        assert!(valid_isis_attachments(&[lo.clone()], &cfg).is_ok());
+        // level-2-only profile on a level-1-only instance shares no level
+        cfg.isis_profiles[0].circuit_type = IsisType::Level2;
+        assert!(valid_isis_attachments(&[lo], &cfg).is_err());
     }
 }

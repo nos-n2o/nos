@@ -26,17 +26,21 @@ pub enum RouteSourceKind {
     /// underlay `nos-bgpd`'s VPN Adj-RIB-In. Appended (postcard indexes
     /// variants by position).
     Vpn,
+    /// A route computed by `nos-isisd` (IS-IS, ISO 10589 / RFC 1195).
+    /// Appended (postcard indexes variants by position).
+    Isis,
 }
 
 impl RouteSourceKind {
     /// Every kind, in declaration order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Static,
         Self::Bgp,
         Self::Ospf,
         Self::Connected,
         Self::Evpn,
         Self::Vpn,
+        Self::Isis,
     ];
 
     /// The lowercase name the CLI and REST filters use.
@@ -49,6 +53,7 @@ impl RouteSourceKind {
             Self::Connected => "connected",
             Self::Evpn => "evpn",
             Self::Vpn => "vpn",
+            Self::Isis => "isis",
         }
     }
 }
@@ -67,7 +72,9 @@ impl std::str::FromStr for RouteSourceKind {
             .into_iter()
             .find(|k| k.name() == s)
             .ok_or_else(|| {
-                format!("unknown route source `{s}` (static, bgp, ospf, connected, evpn, vpn)")
+                format!(
+                    "unknown route source `{s}` (static, bgp, ospf, connected, evpn, vpn, isis)"
+                )
             })
     }
 }
@@ -548,6 +555,111 @@ impl OspfRouteUpdate {
     }
 }
 
+/// One SPF-computed IS-IS route, pushed by the owning `nos-isisd` instance
+/// for kernel installation: the IS-IS analogue of [`OspfRoute`].
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IsisRoute {
+    /// The destination prefix.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    #[cfg_attr(feature = "arbitrary", arbitrary(with = crate::arbitrary_support::ip_net))]
+    pub prefix: IpNet,
+    /// Every equal-cost next hop with its outgoing ifindex, when known
+    /// (IPv6 link-local hops need it). Two or more become one multipath route.
+    #[cfg_attr(feature = "openapi", schema(value_type = Vec<Object>))]
+    pub next_hops: Vec<(IpAddr, Option<u32>)>,
+    /// SPF cost to `prefix`.
+    pub metric: u32,
+    /// The level the route was computed in.
+    pub level: crate::isis::IsisLevel,
+    /// The prefix came from an external (redistributed) reachability entry.
+    #[serde(default)]
+    pub external: bool,
+    /// RFC 5305 / RFC 5302 up/down bit: the prefix was leaked down a level.
+    #[serde(default)]
+    pub up_down: bool,
+    /// RFC 5130 route tag, if the advertisement carried one.
+    #[serde(default)]
+    pub tag: Option<u32>,
+    /// The MPLS label stack pushed toward each of `next_hops` (outermost
+    /// first), in `next_hops` order; empty until segment routing.
+    #[serde(default)]
+    pub next_hop_labels: Vec<Vec<u32>>,
+    /// Loop-free alternate next hop, if one exists (empty until LFA).
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    #[serde(default)]
+    pub backup_next_hop: Option<IpAddr>,
+    /// The ifindex of `backup_next_hop`.
+    #[serde(default)]
+    pub backup_interface_id: Option<u32>,
+    /// Remote LFA: the PQ node to tunnel to when the primary fails.
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    #[serde(default)]
+    pub backup_tunnel: Option<IpAddr>,
+}
+
+/// Sent by `nos-isisd` to `nos-ribd` over a long-lived connection; same
+/// shape and framing as [`OspfRouteUpdate`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum IsisRouteUpdate {
+    /// The complete route set, replacing any previous one (with every
+    /// `FullPart` received since the last `Full`).
+    Full(Vec<IsisRoute>),
+    /// One route added or changed.
+    Add(IsisRoute),
+    /// One route withdrawn.
+    Remove(IpNet),
+    /// The leading part of a `Full` snapshot too large for one frame.
+    FullPart(Vec<IsisRoute>),
+}
+
+impl IsisRoute {
+    fn weight(&self) -> usize {
+        self.next_hops.len() + 1 + self.next_hop_labels.iter().map(Vec::len).sum::<usize>()
+    }
+}
+
+impl IsisRouteUpdate {
+    fn weight(&self) -> usize {
+        match self {
+            Self::Full(r) | Self::FullPart(r) => {
+                r.iter().map(IsisRoute::weight).sum::<usize>().max(1)
+            }
+            Self::Add(r) => r.weight(),
+            Self::Remove(_) => 1,
+        }
+    }
+
+    /// Cuts one push into `PushIsisRoutes` frames of at most `chunk` weight,
+    /// exactly as [`OspfRouteUpdate::frames_with`] does.
+    #[must_use]
+    pub fn frames_with(updates: Vec<Self>, chunk: usize) -> Vec<Vec<Self>> {
+        let mut split = Vec::with_capacity(updates.len());
+        for u in updates {
+            match u {
+                Self::Full(routes) => {
+                    let (parts, last) = crate::chunk::split_full(routes, chunk, IsisRoute::weight);
+                    split.extend(parts.into_iter().map(Self::FullPart));
+                    split.push(Self::Full(last));
+                }
+                u => split.push(u),
+            }
+        }
+        let (mut frames, last) = crate::chunk::split_full(split, chunk, Self::weight);
+        if !last.is_empty() {
+            frames.push(last);
+        }
+        frames
+    }
+
+    /// [`Self::frames_with`] at [`OSPF_PUSH_CHUNK`] (one budget for every IGP).
+    #[must_use]
+    pub fn frames(updates: Vec<Self>) -> Vec<Vec<Self>> {
+        Self::frames_with(updates, OSPF_PUSH_CHUNK)
+    }
+}
+
 /// One path of a `VpnRoute`: a received VPN route's PE, RD and label stack,
 /// with the PE resolved in the underlay table (`ResolveNextHop`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -774,6 +886,16 @@ pub enum RibRequest {
     /// One-shot: this table's [`RibSummary`], answered by
     /// `RibEvent::Summary` (#1445). Appended (postcard indexes by position).
     GetSummary,
+    /// Fire-and-forget, `nos-isisd` only: the SPF routes of one IS-IS
+    /// instance, the IS-IS analogue of `PushOspfRoutes` (same
+    /// `Full`-on-connect-then-incremental shape). `instance` must equal the
+    /// pusher's identity name. Appended (postcard indexes by position).
+    PushIsisRoutes {
+        /// The IS-IS instance name.
+        instance: String,
+        /// The batch, applied in order.
+        updates: Vec<IsisRouteUpdate>,
+    },
 }
 
 /// Most prefixes `nos-ribd` returns in one `RoutesPage`, and the default
@@ -1325,5 +1447,43 @@ mod tests {
             .parse::<RouteSourceKind>()
             .unwrap_err()
             .contains("bgp"));
+    }
+
+    #[test]
+    fn isis_updates_chunk_and_round_trip() {
+        let route = |i: u8| IsisRoute {
+            prefix: format!("10.0.{i}.0/24").parse().unwrap(),
+            next_hops: vec![("10.9.9.1".parse().unwrap(), Some(2))],
+            metric: 20,
+            level: crate::isis::IsisLevel::L2,
+            external: false,
+            up_down: false,
+            tag: None,
+            next_hop_labels: vec![],
+            backup_next_hop: None,
+            backup_interface_id: None,
+            backup_tunnel: None,
+        };
+        let all: Vec<_> = (0..10).map(route).collect();
+        let frames = IsisRouteUpdate::frames_with(vec![IsisRouteUpdate::Full(all.clone())], 6);
+        assert!(frames.len() > 1);
+        let mut joined = Vec::new();
+        for f in &frames {
+            for u in f {
+                if let IsisRouteUpdate::Full(r) | IsisRouteUpdate::FullPart(r) = u {
+                    joined.extend(r.clone());
+                }
+            }
+        }
+        assert_eq!(joined, all);
+        let req = RibRequest::PushIsisRoutes {
+            instance: "i".into(),
+            updates: vec![IsisRouteUpdate::Add(route(1))],
+        };
+        let bytes = postcard::to_allocvec(&req).unwrap();
+        assert!(matches!(
+            postcard::from_bytes::<RibRequest>(&bytes).unwrap(),
+            RibRequest::PushIsisRoutes { .. }
+        ));
     }
 }

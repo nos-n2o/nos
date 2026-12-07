@@ -335,11 +335,12 @@ macro_rules! sections {
 }
 
 sections! {
-    lists: bgp_instances, routing_tables, ospf_instances, ospfv3_instances,
+    lists: bgp_instances, routing_tables, ospf_instances, ospfv3_instances, isis_instances,
+        isis_profiles,
         static_routing_instances, interfaces, policy_definitions, community_aliases,
         community_groups, prefix_lists, as_path_lists, broadcast_domains,
         switching_profiles, port_aggregates, bfd_profiles, stp_port_profiles, acls, users,
-        lldp_med_profiles, ra_profiles, dhcp_relay_profiles;
+        lldp_med_profiles, ra_profiles, dhcp_relay_profiles, mirror_sessions;
     fields: hostname, lldp, logging, login_policy, aaa, sbfd_reflector, spanning_tree, admin, ztp, dns, ntp, probe_policy;
     special:
 }

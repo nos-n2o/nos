@@ -71,6 +71,8 @@ Every command row of the `nos` shell, with the help text of its `?` menu. The `e
 | `clear acl <name> counters` | any | Reset the counters of one access list. |
 | `show version` | any | Show the nos version and build revision. |
 | `show lldp statistics` | any | Show every LLDP-enabled interface's counters. |
+| `show storm-control` | any | Show every storm-control limit and its counters. |
+| `show mirror-session` | any | Show every mirror session source and its counters. |
 | `show spanning-tree` | any | Show the spanning-tree bridge and every port's role and state. |
 | `show spanning-tree instance <id>` | any | Show one spanning-tree instance of the MST region. |
 | `show spanning-tree mst-config` | any | Show the MST region identity and the instance to VLAN map. |
@@ -160,6 +162,10 @@ Every command row of the `nos` shell, with the help text of its `?` menu. The `e
 | `show ospfv3 interface` | any | Show every running OSPFv3 interface across every instance. |
 | `show ospfv3 interfaces` | any | Show every running OSPFv3 interface across every instance. |
 | `show ospfv3 route` | any | Show the OSPFv3 routes across every instance. |
+| `show isis neighbor` | any | Show the IS-IS adjacencies across every instance. |
+| `show isis neighbors` | any | Show the IS-IS adjacencies across every instance. |
+| `show isis interface` | any | Show the IS-IS circuits across every instance. |
+| `show isis interfaces` | any | Show the IS-IS circuits across every instance. |
 | `show ospfv3 database` | any | Show every installed LSA's header across every OSPFv3 instance, optionally of one type and advertising router. |
 | `show ospfv3 database <type>` | any | Show every installed LSA's header across every OSPFv3 instance, optionally of one type and advertising router. |
 | `show ospfv3 database <type> <adv_router>` | any | Show every installed LSA's header across every OSPFv3 instance, optionally of one type and advertising router. |

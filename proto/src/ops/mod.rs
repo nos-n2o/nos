@@ -18,6 +18,10 @@ pub mod community_alias;
 pub mod community_group;
 /// Edits to interfaces (`InterfaceOp`).
 pub mod interface;
+/// Edits to IS-IS instances (`IsisInstanceOp`).
+pub mod isis_instance;
+/// Edits to IS-IS profiles (`IsisProfileOp`).
+pub mod isis_profile;
 /// Edits to global LLDP settings (`LldpOp`).
 pub mod lldp;
 /// Edits to LLDP-MED profiles (`LldpMedProfileOp`).
@@ -73,6 +77,8 @@ pub use broadcast_domain::BroadcastDomainOp;
 pub use community_alias::CommunityAliasOp;
 pub use community_group::CommunityGroupOp;
 pub use interface::InterfaceOp;
+pub use isis_instance::IsisInstanceOp;
+pub use isis_profile::IsisProfileOp;
 pub use lldp::LldpOp;
 pub use lldp_med_profile::LldpMedProfileOp;
 pub use logging::LoggingOp;
@@ -146,6 +152,10 @@ pub enum ConfigOp {
     SwitchingProfile(SwitchingProfileOp),
     /// Delegates to a `SubinterfaceOp` edit.
     Subinterface(SubinterfaceOp),
+    /// Delegates to an `IsisInstanceOp` edit.
+    IsisInstance(IsisInstanceOp),
+    /// Delegates to an `IsisProfileOp` edit.
+    IsisProfile(IsisProfileOp),
     /// Delegates to a `OspfInstanceOp` edit.
     OspfInstance(OspfInstanceOp),
     /// Delegates to a `OspfAreaOp` edit.
@@ -234,6 +244,8 @@ impl ConfigOp {
             ConfigOp::BroadcastDomain(..) => "BroadcastDomain",
             ConfigOp::SwitchingProfile(..) => "SwitchingProfile",
             ConfigOp::Subinterface(..) => "Subinterface",
+            ConfigOp::IsisInstance(..) => "IsisInstance",
+            ConfigOp::IsisProfile(..) => "IsisProfile",
             ConfigOp::OspfInstance(..) => "OspfInstance",
             ConfigOp::OspfArea(..) => "OspfArea",
             ConfigOp::OspfProfile(..) => "OspfProfile",
@@ -281,6 +293,8 @@ impl ConfigOp {
             ConfigOp::BroadcastDomain(op) => op.apply(config),
             ConfigOp::SwitchingProfile(op) => op.apply(config),
             ConfigOp::Subinterface(op) => op.apply(config),
+            ConfigOp::IsisInstance(op) => op.apply(config),
+            ConfigOp::IsisProfile(op) => op.apply(config),
             ConfigOp::OspfInstance(op) => op.apply(config),
             ConfigOp::OspfArea(op) => op.apply(config),
             ConfigOp::OspfProfile(op) => op.apply(config),
@@ -557,6 +571,12 @@ pub enum OpError {
         /// Address that was looked up.
         address: IpNet,
     },
+    /// No IS-IS instance matches the given name.
+    #[error("isis instance '{0}' not found")]
+    IsisInstanceNotFound(String),
+    /// No IS-IS profile matches the given name.
+    #[error("isis profile '{0}' not found")]
+    IsisProfileNotFound(String),
     /// No OSPF instance matches the given name.
     #[error("ospf instance '{0}' not found")]
     OspfInstanceNotFound(String),

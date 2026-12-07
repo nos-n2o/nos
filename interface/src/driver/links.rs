@@ -50,6 +50,9 @@ struct Table {
     /// Bond kernel name -> its `PortAggregate` config name, stamped on every
     /// `LinkState` of that name (`LinkState::port_aggregate`).
     aggregates: BTreeMap<String, String>,
+    /// ERSPAN device kernel name -> its `mirror-session` (#1777), stamped on
+    /// every `LinkState` of that name (`LinkState::mirror_session`).
+    mirrors: BTreeMap<String, String>,
     /// When each device's `(admin_up, carrier)` last changed; a device never
     /// seen to change counts from when `nos-interfaced` first saw it (#1476). Kept beside `links`, not in `LinkState`: that is `Eq` and streamed.
     changed: BTreeMap<String, Instant>,
@@ -62,6 +65,7 @@ impl Table {
     /// Stores `link` (its `port_aggregate` stamped) and returns the events.
     fn upsert(&mut self, mut link: LinkState) -> Vec<LinkEvent> {
         link.port_aggregate = self.aggregates.get(&link.name).cloned();
+        link.mirror_session = self.mirrors.get(&link.name).cloned();
         let existing = self.links.get(&link.name);
         if existing == Some(&link) {
             return Vec::new();
@@ -143,6 +147,20 @@ impl LinkHub {
             None => table.aggregates.remove(bond),
         };
         if let Some(link) = table.links.get(bond).cloned() {
+            let events = table.upsert(link);
+            self.send(events);
+        }
+    }
+
+    /// Names (or, with `None`, forgets) the mirror session whose ERSPAN
+    /// device is `device`; a link already known under that name is re-sent.
+    pub fn set_mirror_session(&self, device: &str, session: Option<&str>) {
+        let mut table = self.inner.lock().unwrap();
+        match session {
+            Some(s) => table.mirrors.insert(device.to_string(), s.to_string()),
+            None => table.mirrors.remove(device),
+        };
+        if let Some(link) = table.links.get(device).cloned() {
             let events = table.upsert(link);
             self.send(events);
         }
@@ -251,6 +269,7 @@ pub fn link_state(msg: &LinkMessage) -> Option<LinkState> {
         carrier: msg.header.flags.contains(LinkFlags::LowerUp)
             && matches!(oper, State::Up | State::Unknown),
         port_aggregate: None,
+        mirror_session: None,
     })
 }
 
@@ -290,6 +309,7 @@ mod tests {
             admin_up: up,
             carrier: up,
             port_aggregate: None,
+            mirror_session: None,
         }
     }
 

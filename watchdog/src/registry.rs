@@ -17,6 +17,7 @@ pub struct EndpointRegistry {
     bgp_instances: Arc<RwLock<HashMap<String, PathBuf>>>,
     ospf_instances: Arc<RwLock<HashMap<String, PathBuf>>>,
     ospfv3_instances: Arc<RwLock<HashMap<String, PathBuf>>>,
+    isis_instances: Arc<RwLock<HashMap<String, PathBuf>>>,
     fdb_domains: Arc<RwLock<HashMap<String, PathBuf>>>,
 }
 
@@ -28,6 +29,7 @@ pub enum EndpointKind {
     BgpInstance,
     OspfInstance,
     Ospfv3Instance,
+    IsisInstance,
     FdbDomain,
 }
 
@@ -38,6 +40,7 @@ impl EndpointKind {
             EndpointKind::BgpInstance => "bgp instance",
             EndpointKind::OspfInstance => "ospf instance",
             EndpointKind::Ospfv3Instance => "ospfv3 instance",
+            EndpointKind::IsisInstance => "isis instance",
             EndpointKind::FdbDomain => "fdb domain",
         }
     }
@@ -50,6 +53,7 @@ impl EndpointRegistry {
             EndpointKind::BgpInstance => &self.bgp_instances,
             EndpointKind::OspfInstance => &self.ospf_instances,
             EndpointKind::Ospfv3Instance => &self.ospfv3_instances,
+            EndpointKind::IsisInstance => &self.isis_instances,
             EndpointKind::FdbDomain => &self.fdb_domains,
         }
     }
@@ -120,6 +124,7 @@ impl EndpointRegistry {
             ServiceRef::BgpInstance(name) => (EndpointKind::BgpInstance, name),
             ServiceRef::OspfInstance(name) => (EndpointKind::OspfInstance, name),
             ServiceRef::Ospfv3Instance(name) => (EndpointKind::Ospfv3Instance, name),
+            ServiceRef::IsisInstance(name) => (EndpointKind::IsisInstance, name),
             ServiceRef::FdbDomain(name) => (EndpointKind::FdbDomain, name),
         };
         self.map(kind).read().await.get(name).cloned()

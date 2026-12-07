@@ -93,7 +93,8 @@ fn root_field(
         lists: bgp_instances, routing_tables, ospf_instances, ospfv3_instances, interfaces,
             policy_definitions, community_aliases, community_groups, as_path_lists, prefix_lists,
             broadcast_domains, switching_profiles, port_aggregates, users, bfd_profiles,
-            stp_port_profiles, acls, lldp_med_profiles, ra_profiles, dhcp_relay_profiles;
+            stp_port_profiles, acls, lldp_med_profiles, ra_profiles, dhcp_relay_profiles,
+            mirror_sessions, isis_instances, isis_profiles;
         values: hostname, lldp, logging, login_policy, aaa, sbfd_reflector, spanning_tree, admin, ztp, dns, ntp, probe_policy
     );
     panic!("Config.{} has no typed diff", f.name);
@@ -268,6 +269,8 @@ fn put(d: &mut ConfigDiff, name: &str, mut fields: Vec<FieldDiff>, subs: Vec<Sec
         "routing_tables" => d.routing_tables = subs,
         "ospf_instances" => d.ospf_instances = subs,
         "ospfv3_instances" => d.ospfv3_instances = subs,
+        "isis_instances" => d.isis_instances = subs,
+        "isis_profiles" => d.isis_profiles = subs,
         "static_routing_instances" => d.static_routing_instances = subs,
         "interfaces" => d.interfaces = subs,
         "policy_definitions" => d.policy_definitions = subs,
@@ -296,6 +299,7 @@ fn put(d: &mut ConfigDiff, name: &str, mut fields: Vec<FieldDiff>, subs: Vec<Sec
         "ntp" => d.ntp = fields,
         "probe_policy" => d.probe_policy = fields,
         "dhcp_relay_profiles" => d.dhcp_relay_profiles = subs,
+        "mirror_sessions" => d.mirror_sessions = subs,
         _ => return false,
     }
     true

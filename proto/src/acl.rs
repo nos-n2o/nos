@@ -340,6 +340,12 @@ pub enum AclRequest {
     /// or removed rule) changes nothing and closes the connection, so the
     /// sender pushes its full sets again.
     ChangeFlowspec(FlowspecChanges),
+    /// One-shot: every storm-control filter with its counters, answered by
+    /// `AclEvent::Storm` (#1778).
+    ShowStorm,
+    /// One-shot: every mirror session with its counters, answered by
+    /// `AclEvent::Mirror` (#1777).
+    ShowMirror,
 }
 
 /// Messages sent from `nos-acld` to a query client.
@@ -358,6 +364,69 @@ pub enum AclEvent {
         /// (device, direction) pairs whose chain was replaced.
         attachments: u32,
     },
+    /// Reply to `ShowStorm`: one row per (device, class).
+    Storm(Vec<StormStatus>),
+    /// Reply to `ShowMirror`: one row per (session, source).
+    Mirror(Vec<MirrorStatus>),
+}
+
+/// One storm-control limit on one device, for `show storm-control` and
+/// `GET /v1/storm-control`.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, View)]
+pub struct StormStatus {
+    /// The kernel device the limit runs on.
+    #[view(brief)]
+    pub device: String,
+    /// `broadcast` or `multicast`.
+    #[view(brief)]
+    pub class: String,
+    /// The limit, packets per second.
+    #[view(brief, unit = count)]
+    pub rate_pps: u32,
+    /// The burst, packets.
+    #[view(brief, unit = count)]
+    pub burst: u32,
+    /// `drop` or `shutdown`.
+    #[view(brief)]
+    pub action: String,
+    /// Packets of the class seen.
+    #[view(brief, unit = count)]
+    pub matched: u64,
+    /// Packets dropped above the limit.
+    #[view(brief, unit = count)]
+    pub dropped: u64,
+}
+
+/// One mirrored source of a session, for `show mirror-session` and
+/// `GET /v1/mirror-session`.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, View)]
+pub struct MirrorStatus {
+    /// The session name.
+    #[view(brief)]
+    pub session: String,
+    /// The mirrored kernel device.
+    #[view(brief)]
+    pub source: String,
+    /// `in`, `out` or `both`.
+    #[view(brief)]
+    pub direction: String,
+    /// The destination device (SPAN interface or the ERSPAN device).
+    #[view(brief, header = "destination", text)]
+    pub destination: Option<String>,
+    /// Why it is not installed (`pending`, no destination device yet);
+    /// `None` when installed.
+    #[view(brief, header = "state", text)]
+    pub state: Option<String>,
+    /// Packets copied.
+    #[view(brief, unit = count)]
+    pub packets: u64,
+    /// Bytes copied.
+    #[view(brief, unit = bytes)]
+    pub bytes: u64,
 }
 
 #[cfg(test)]

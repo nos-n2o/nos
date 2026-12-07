@@ -299,6 +299,7 @@ fn ensure_subinterface_mut<'a>(
             addresses: Vec::new(),
             routing_table: None,
             ospf_profile: None,
+            isis_profile: None,
             ospfv3_profiles: Vec::new(),
             bfd_unsolicited: None,
         });
@@ -497,6 +498,7 @@ mod tests {
             addresses: Vec::new(),
             routing_table: None,
             ospf_profile: None,
+            isis_profile: None,
             ospfv3_profiles: Vec::new(),
             bfd_unsolicited: None,
         };
@@ -577,6 +579,7 @@ mod tests {
                     addresses: Vec::new(),
                     routing_table: None,
                     ospf_profile: None,
+                    isis_profile: None,
                     ospfv3_profiles: Vec::new(),
                     bfd_unsolicited: None,
                 }],

@@ -32,6 +32,9 @@ pub fn allowed(role: Role, request: &AclRequest) -> bool {
         AclRequest::Show { .. } | AclRequest::ClearCounters { .. } => {
             matches!(role, Role::User | Role::Restd)
         }
+        AclRequest::ShowStorm | AclRequest::ShowMirror => {
+            matches!(role, Role::User | Role::Restd)
+        }
         AclRequest::ShowFlowspec => matches!(role, Role::User | Role::Restd | Role::Bgpd),
         AclRequest::PushFlowspec(_) | AclRequest::ChangeFlowspec(_) => role == Role::Bgpd,
     }
@@ -52,6 +55,8 @@ fn answer<D: Driver>(engine: &Shared<D>, request: AclRequest) -> Option<AclEvent
             AclEvent::Cleared { found, attachments }
         }
         AclRequest::ShowFlowspec => AclEvent::Flowspec(engine.show_flowspec()),
+        AclRequest::ShowStorm => AclEvent::Storm(engine.show_storm()),
+        AclRequest::ShowMirror => AclEvent::Mirror(engine.show_mirror()),
         AclRequest::PushFlowspec(set) => {
             engine.push_flowspec(set);
             AclEvent::Ack

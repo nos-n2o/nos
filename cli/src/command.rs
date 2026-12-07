@@ -107,6 +107,10 @@ pub enum Command {
     },
     /// `show lldp statistics` — every LLDP-enabled interface's counters.
     ShowLldpStatistics,
+    /// `show storm-control` — every storm limit with its counters (#1778).
+    ShowStormControl,
+    /// `show mirror-session` — every mirror session source (#1777).
+    ShowMirrorSession,
     /// `show ipv6 router-advertisements [interface <if>] [detail]` — what each
     /// advertising link sends and the routers heard on it.
     ShowRouterAdvertisements {
@@ -223,6 +227,10 @@ pub enum Command {
     ShowOspfv3Neigh,
     /// `show ospfv3 interface` (#1438).
     ShowOspfv3Interface,
+    /// `show isis neighbor`: adjacencies across every configured `IsisInstance`.
+    ShowIsisNeigh,
+    /// `show isis interface`: the circuits of every configured `IsisInstance`.
+    ShowIsisInterface,
     /// `show ospfv3 route` (#1453).
     ShowOspfv3Route,
     /// `show ospfv3 database` — mirrors `ShowOspfDatabase`, across every

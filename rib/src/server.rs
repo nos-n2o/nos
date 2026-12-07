@@ -105,6 +105,8 @@ fn allowed(role: Role, req: &RibRequest) -> bool {
         RibRequest::PushOspfRoutes { .. } | RibRequest::PushMplsRoutes { .. } => {
             matches!(role, Role::Ospfd | Role::Ospfv3d)
         }
+        // IS-IS routes: only `nos-isisd` (instance = identity name).
+        RibRequest::PushIsisRoutes { .. } => role == Role::Isisd,
         // `ResolveNextHop`: `nos-bgpd` resolving its VPN PE next hops.
         RibRequest::IgpCosts | RibRequest::ResolveNextHop { .. } => {
             matches!(role, Role::User | Role::Restd | Role::Bgpd)
@@ -138,7 +140,8 @@ async fn handle_connection(stream: nos_pki::Stream, role: Role, name: String, ct
         let event = match msg {
             Ok(
                 RibRequest::PushOspfRoutes { instance, .. }
-                | RibRequest::PushMplsRoutes { instance, .. },
+                | RibRequest::PushMplsRoutes { instance, .. }
+                | RibRequest::PushIsisRoutes { instance, .. },
             ) if instance != name => {
                 // A daemon pushes only as itself (identity `nos://ospfd/<name>`,
                 // name = instance), never as a sibling instance.
@@ -366,6 +369,11 @@ async fn dispatch(ctx: &Context, v3: bool, req: RibRequest) -> Option<RibEvent> 
         RibRequest::PushOspfRoutes { instance, updates } => {
             let owner = OspfOwner::new(v3, instance);
             apply_ospf_route_update(ctx, &owner, updates).await;
+            None
+        }
+        RibRequest::PushIsisRoutes { instance, .. } => {
+            // ponytail: no IS-IS route source in the RIB until the SPF part (#1966).
+            debug!(table = %ctx.table, instance = %instance, "IS-IS route push ignored: not installed yet");
             None
         }
         RibRequest::PushMplsRoutes { instance, routes } => {

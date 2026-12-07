@@ -80,7 +80,8 @@ fn visible(role: Role) -> Visible {
         | Role::Ztpd
         | Role::Ntpd
         | Role::Relayd
-        | Role::Probed => none,
+        | Role::Probed
+        | Role::Isisd => none,
         Role::Sshd => Visible {
             ssh_host_key: true,
             ..none
@@ -375,7 +376,8 @@ mod tests {
                 | Role::Ztpd
                 | Role::Ntpd
                 | Role::Relayd
-                | Role::Probed => vec![],
+                | Role::Probed
+                | Role::Isisd => vec![],
                 Role::Sshd => vec!["SECRET-ssh-host-key"],
             };
             let got = cfg.for_role(role);

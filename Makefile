@@ -112,7 +112,7 @@ mutants: ## Run mutation testing, memory-capped (needs nightly; MUTANTS_JOBS/MUT
 FUZZ_SECS ?= 60
 FUZZ_RSS_MB ?= 2048
 FUZZ_CARGO ?= cargo +nightly
-FUZZ_TARGETS ?= bgp_codec ospfv3_lsa ospfv3_packet ospf_packet evpn_nlris rtr_codec lldp_packet radv_packet lacp_packet bfd_packet stp_bpdu radius_packet tacacs_packet cli_parser cli_format
+FUZZ_TARGETS ?= bgp_codec ospfv3_lsa ospfv3_packet ospf_packet evpn_nlris rtr_codec lldp_packet isis_packet radv_packet lacp_packet bfd_packet stp_bpdu radius_packet tacacs_packet cli_parser cli_format
 
 fuzz-check: ## Compile the fuzz crate (PR-time guard, stable ok; #1931)
 	cargo check --manifest-path fuzz/Cargo.toml --all-targets

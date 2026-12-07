@@ -13,6 +13,7 @@ pub mod bridge_mcast;
 pub mod bridge_port;
 pub mod bridge_registry;
 pub mod bridge_vlan;
+pub mod erspan;
 pub mod links;
 pub mod linux;
 pub mod mdb;
@@ -252,6 +253,38 @@ pub trait InterfaceDriver: Send + Sync {
     /// default (noop, fakes) is empty.
     async fn bridge_fdb(&self, _bridge: &str) -> Result<Vec<bridge_fdb::RawFdbEntry>, DriverError> {
         Ok(Vec::new())
+    }
+
+    /// The dynamic (learned, ageing) FDB entries of bridge port `port` in
+    /// `bridge` (#1779). The default (noop, fakes) is 0.
+    async fn port_dynamic_macs(
+        &self,
+        _port: &BridgePortRef,
+        _bridge: &str,
+    ) -> Result<usize, DriverError> {
+        Ok(0)
+    }
+
+    /// Sets bridge port `port`'s `learning` and `locked` flags (#1779); the
+    /// default does nothing.
+    async fn set_port_learning(
+        &self,
+        _port: &BridgePortRef,
+        _learning: bool,
+        _locked: bool,
+    ) -> Result<(), DriverError> {
+        Ok(())
+    }
+
+    /// Makes the ERSPAN tunnel devices exactly `specs` (#1777): creates the
+    /// missing ones (marked, `IFLA_GRE_LINK` = the session's VRF), recreates a
+    /// changed one, removes the marked ones no session wants. The default
+    /// (noop, fakes) does nothing.
+    async fn ensure_mirror_devices(
+        &self,
+        _specs: &[erspan::ErspanSpec],
+    ) -> Result<(), DriverError> {
+        Ok(())
     }
 
     /// Deletes one FDB entry of `bridge`. The default does nothing.

@@ -307,6 +307,9 @@ pub enum Request {
         /// The role claim in the user's certificate.
         claim: Option<crate::UserRole>,
     },
+    /// Names of the running config's IS-IS instances. Replies
+    /// `Event::InstanceNames`. Appended last (postcard indexes by position).
+    ListIsisInstances,
 }
 
 /// Messages sent from the config daemon to a component client.
@@ -350,7 +353,8 @@ pub enum Event {
     Diff(ConfigDiff),
     /// Reply to `UserExists`: whether the user is in the running config.
     UserExists(bool),
-    /// Reply to `ListBgpInstances` / `ListOspfInstances` / `ListOspfv3Instances`.
+    /// Reply to `ListBgpInstances` / `ListOspfInstances` / `ListOspfv3Instances` /
+    /// `ListIsisInstances`.
     InstanceNames(Vec<String>),
     /// Reply to `GetRestApi`: `None` = table absent or not pinned.
     RestApi(Option<crate::RestApi>),

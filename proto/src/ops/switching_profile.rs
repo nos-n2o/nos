@@ -81,6 +81,7 @@ impl SwitchingProfileOp {
                     config.switching_profiles.push(SwitchingProfile {
                         name: name.clone(),
                         members: Vec::new(),
+                        ..Default::default()
                     });
                 }
                 Ok(())
@@ -212,6 +213,7 @@ mod tests {
         SwitchingProfile {
             name: name.to_string(),
             members,
+            ..Default::default()
         }
     }
 

@@ -29,7 +29,7 @@ FROM chef AS deps
 ARG CARGO_FEATURES=
 # The one list of image binaries. The cook and the build step must select the same
 # packages and features, or the dependencies compile twice.
-ARG BINS="--bin nos-configd --bin nos-bgpd --bin nos-ribd --bin nos-interfaced --bin nos-logd --bin nos-ospfd --bin nos-ospfv3d --bin nos-lacpd --bin nos-lldpd --bin nos-udldd --bin nos-ztpd --bin nos-ntpd --bin nos-probed --bin nos-relayd --bin nos-stpd --bin nos-acld --bin nos-radvd --bin nos-bfdd --bin nos-fdbd --bin nos-restd --bin nos-sshd --bin nos-watchdogd --bin nos-sandbox-exec --bin nos --bin nos-provision --bin nos-rtr-stub --bin nos-route-stub --bin nos-radius-stub --bin nos-tacacs-stub --bin nos-ztp-stub --bin nos-ntp-stub"
+ARG BINS="--bin nos-configd --bin nos-bgpd --bin nos-ribd --bin nos-interfaced --bin nos-logd --bin nos-ospfd --bin nos-ospfv3d --bin nos-isisd --bin nos-lacpd --bin nos-lldpd --bin nos-udldd --bin nos-ztpd --bin nos-ntpd --bin nos-probed --bin nos-relayd --bin nos-stpd --bin nos-acld --bin nos-radvd --bin nos-bfdd --bin nos-fdbd --bin nos-restd --bin nos-sshd --bin nos-watchdogd --bin nos-sandbox-exec --bin nos --bin nos-provision --bin nos-rtr-stub --bin nos-route-stub --bin nos-radius-stub --bin nos-tacacs-stub --bin nos-ztp-stub --bin nos-ntp-stub"
 COPY --from=planner /app/recipe.json .
 # BINS is a flag list: it must split into words.
 # hadolint ignore=SC2086
@@ -79,10 +79,11 @@ RUN groupadd --system --gid 991 nos \
     && useradd --system --uid 10014 --gid nos --no-create-home --home-dir /nonexistent nos-acld \
     && useradd --system --uid 10015 --gid nos --no-create-home --home-dir /nonexistent nos-radvd \
     && useradd --system --uid 10016 --gid nos --no-create-home --home-dir /nonexistent nos-udldd \
-    && useradd --system --uid 10017 --gid nos --no-create-home --home-dir /nonexistent nos-ztpd \
-    && useradd --system --uid 10018 --gid nos --no-create-home --home-dir /nonexistent nos-ntpd \
-    && useradd --system --uid 10019 --gid nos --no-create-home --home-dir /nonexistent nos-relayd \
-    && useradd --system --uid 10020 --gid nos --no-create-home --home-dir /nonexistent nos-probed \
+    && useradd --system --uid 10017 --gid nos --no-create-home --home-dir /nonexistent nos-isisd \
+    && useradd --system --uid 10018 --gid nos --no-create-home --home-dir /nonexistent nos-ztpd \
+    && useradd --system --uid 10019 --gid nos --no-create-home --home-dir /nonexistent nos-ntpd \
+    && useradd --system --uid 10020 --gid nos --no-create-home --home-dir /nonexistent nos-relayd \
+    && useradd --system --uid 10021 --gid nos --no-create-home --home-dir /nonexistent nos-probed \
     && mkdir -p /run/nos /var/lib/nos \
     && chown nos-wd:nos /run/nos && chmod 1770 /run/nos \
     && chown nos-wd:nos /var/lib/nos
@@ -94,6 +95,7 @@ COPY --from=builder /app/target/release/nos-interfaced /usr/local/bin/nos-interf
 COPY --from=builder /app/target/release/nos-logd       /usr/local/bin/nos-logd
 COPY --from=builder /app/target/release/nos-ospfd      /usr/local/bin/nos-ospfd
 COPY --from=builder /app/target/release/nos-ospfv3d    /usr/local/bin/nos-ospfv3d
+COPY --from=builder /app/target/release/nos-isisd      /usr/local/bin/nos-isisd
 COPY --from=builder /app/target/release/nos-lacpd      /usr/local/bin/nos-lacpd
 COPY --from=builder /app/target/release/nos-lldpd      /usr/local/bin/nos-lldpd
 COPY --from=builder /app/target/release/nos-stpd       /usr/local/bin/nos-stpd
@@ -126,6 +128,8 @@ COPY --from=builder /app/target/release/nos-provision  /usr/local/bin/nos-provis
 # raw protocol-89 socket used to send/receive OSPF Hello packets.
 # nos-ospfv3d needs CAP_NET_RAW for the same reason, over a raw IPv6
 # protocol-89 socket instead (RFC 5340 Hello/DBD/LSR/LSU/LSAck).
+# nos-isisd needs CAP_NET_RAW for its raw AF_PACKET socket per IS-IS circuit
+# (see isis/CLAUDE.md).
 # nos-lacpd needs CAP_NET_RAW too, for its own raw AF_PACKET/SOCK_RAW
 # slow-protocols socket per member port (real LACPDU exchange) — no
 # CAP_NET_ADMIN, since it never touches rtnetlink (see lacp/CLAUDE.md).
@@ -171,6 +175,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && setcap 'cap_net_raw,cap_net_bind_service=ep' /usr/local/bin/nos-bgpd \
     && setcap 'cap_net_raw=ep' /usr/local/bin/nos-ospfd \
     && setcap 'cap_net_raw=ep' /usr/local/bin/nos-ospfv3d \
+    && setcap 'cap_net_raw=ep' /usr/local/bin/nos-isisd \
     && setcap 'cap_net_raw=ep' /usr/local/bin/nos-lacpd \
     && setcap 'cap_net_raw=ep' /usr/local/bin/nos-lldpd \
     && setcap 'cap_net_raw=ep' /usr/local/bin/nos-radvd \

@@ -495,9 +495,20 @@ impl Router {
         want: u16,
     ) -> anyhow::Result<(Option<String>, String)> {
         let client = self.rest.client().await?;
-        let (status, etag, text) = self
+        let (status, etag, text) = match self
             .rest_full(&client, method.clone(), path, body, extra)
-            .await?;
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                // #1975: which request stalled, and on how old a connection.
+                let age = self.rest.connection_age().await;
+                return Err(e.context(format!(
+                    "{}: {method} {path} failed (pooled connection age {age:?})",
+                    self.name()
+                )));
+            }
+        };
         if status != want {
             bail!(
                 "{}: {method} {path} {extra:?} -> {status} (want {want}): {text}",
@@ -769,15 +780,25 @@ impl Router {
         log(format!("provisioning {}: {}", self.name(), flags.join(" ")));
         let args = parse(&flags)?;
         let ops = build_ops(&args)?;
-        self.edit(|config| {
-            for op in &ops {
-                replace_ospfv3_profiles(config, op);
-                op.apply(config).map_err(|e| anyhow::anyhow!("{e}"))?;
-            }
-            apply_bfd(&args, config);
-            Ok(())
-        })
-        .await
+        // A pooled connection keeps the MSS of the old MTU (#1975): open new ones.
+        let mtu = flags.iter().any(|f| f == "--mtu" || f == "--clear-mtu");
+        if mtu {
+            self.rest.drop_connections().await;
+        }
+        let body = self
+            .edit(|config| {
+                for op in &ops {
+                    replace_ospfv3_profiles(config, op);
+                    op.apply(config).map_err(|e| anyhow::anyhow!("{e}"))?;
+                }
+                apply_bfd(&args, config);
+                Ok(())
+            })
+            .await;
+        if mtu {
+            self.rest.drop_connections().await;
+        }
+        body
     }
 
     /// Runs `f` against the running config inside a REST transaction. Every

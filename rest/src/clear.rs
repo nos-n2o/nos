@@ -346,9 +346,11 @@ async fn clear_acl(d: &Daemons, name: Option<String>) -> ApiResult<Json<AclClear
         .await?
     {
         AclEvent::Cleared { found, attachments } => acl_cleared(found, attachments, name),
-        other @ (AclEvent::Acls(_) | AclEvent::Ack | AclEvent::Flowspec(_)) => {
-            Err(unexpected("nos-acld", &other))
-        }
+        other @ (AclEvent::Acls(_)
+        | AclEvent::Ack
+        | AclEvent::Flowspec(_)
+        | AclEvent::Storm(_)
+        | AclEvent::Mirror(_)) => Err(unexpected("nos-acld", &other)),
     }
 }
 

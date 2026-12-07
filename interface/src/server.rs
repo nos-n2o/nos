@@ -87,6 +87,7 @@ fn allowed(role: Role, req: &InterfaceRequest) -> bool {
                     | Role::Ospfv3d
                     | Role::Fdbd
                     | Role::Relayd
+                    | Role::Isisd
             )
         }
         InterfaceRequest::PushLacpMembers(_)
@@ -98,6 +99,7 @@ fn allowed(role: Role, req: &InterfaceRequest) -> bool {
                 role,
                 Role::Ospfd
                     | Role::Ospfv3d
+                    | Role::Isisd
                     | Role::Stpd
                     | Role::Acld
                     | Role::Lacpd
@@ -113,6 +115,9 @@ fn allowed(role: Role, req: &InterfaceRequest) -> bool {
         InterfaceRequest::SetErrDisabled { source, .. } => match source {
             ErrDisableSource::Stp => role == Role::Stpd,
             ErrDisableSource::Udld => role == Role::Udldd,
+            // Mac is set by interfaced itself (never over IPC).
+            ErrDisableSource::Mac => false,
+            ErrDisableSource::Storm => role == Role::Acld,
         },
     }
 }
@@ -774,7 +779,7 @@ mod authz_tests {
                         name: String::new()
                     }
                 ),
-                query || role == Role::Relayd,
+                query || role == Role::Relayd || role == Role::Isisd,
                 "{role:?} single query"
             );
             assert_eq!(
@@ -784,7 +789,7 @@ mod authz_tests {
                         name: String::new()
                     }
                 ),
-                query || role == Role::Relayd,
+                query || role == Role::Relayd || role == Role::Isisd,
                 "{role:?} single aggregate query"
             );
             assert_eq!(
@@ -794,7 +799,7 @@ mod authz_tests {
                         name: String::new()
                     }
                 ),
-                query || role == Role::Relayd,
+                query || role == Role::Relayd || role == Role::Isisd,
                 "{role:?} domain query"
             );
         }
@@ -823,6 +828,7 @@ mod authz_tests {
                     role,
                     Role::Ospfd
                         | Role::Ospfv3d
+                        | Role::Isisd
                         | Role::Stpd
                         | Role::Acld
                         | Role::Lacpd
@@ -895,6 +901,7 @@ mod stream_tests {
             admin_up: up,
             carrier: up,
             port_aggregate: None,
+            mirror_session: None,
         }
     }
 

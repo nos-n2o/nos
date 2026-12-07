@@ -20,7 +20,8 @@ services:
     # socket. nos-ospfv3d needs NET_RAW for the same reason, over a raw
     # IPv6 protocol-89 socket instead. nos-lacpd also needs NET_RAW, for its
     # own raw AF_PACKET slow-protocols socket per member port (real LACPDU
-    # exchange), and nos-lldpd for its own raw AF_PACKET socket per
+    # exchange), nos-isisd for its raw AF_PACKET socket per IS-IS circuit,
+    # and nos-lldpd for its own raw AF_PACKET socket per
     # LLDP-enabled interface, nos-stpd for its raw AF_PACKET BPDU socket per
     # STP port, nos-bfdd for SO_BINDTODEVICE into each BFD
     # table's VRF (and UDP 3784 via NET_BIND_SERVICE), and nos-restd for SO_BINDTODEVICE into its

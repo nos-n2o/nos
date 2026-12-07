@@ -5,15 +5,16 @@
 use std::collections::BTreeMap;
 use std::io;
 
-use nos_tc::{dump, psample, send, Hook, Protocol, Request};
+use nos_tc::{dump, psample, send, FilterStats, Hook, Protocol, Request};
 
 use super::{
     chain_requests, check_log, counters_from, entry_delete, entry_request, exit_request,
     flowspec_counters_from, flowspec_delete, flowspec_prios_from, flowspec_requests, live_from,
-    Counter, Direction, Driver, ACL_CHAIN_A, ACL_CHAIN_B,
+    Counter, Direction, Driver, L2Filter, ACL_CHAIN_A, ACL_CHAIN_B,
 };
 use crate::compile::Compiled;
 use crate::flowspec::{Lowered, EXIT_CHAIN};
+use crate::l2;
 
 const EEXIST: i32 = 17;
 const ENOENT: i32 = 2;
@@ -120,5 +121,32 @@ impl Driver for LinuxDriver {
 
     fn flowspec_counters(&mut self, ifindex: u32) -> io::Result<BTreeMap<u16, (u64, u64)>> {
         Ok(flowspec_counters_from(&dump(ifindex, Hook::Ingress, 0)?))
+    }
+
+    fn l2_set(
+        &mut self,
+        ifindex: u32,
+        dir: Direction,
+        prio: u16,
+        filter: Option<&L2Filter>,
+    ) -> io::Result<()> {
+        send(&Request::Clsact { ifindex }, &[EEXIST])?;
+        send(&l2::delete(ifindex, dir, prio), &[ENOENT, EINVAL])?;
+        let Some(filter) = filter else { return Ok(()) };
+        for req in l2::requests(ifindex, dir, prio, filter) {
+            if let Err(e) = send(&req, &[]) {
+                let _ = send(&l2::delete(ifindex, dir, prio), &[ENOENT, EINVAL]);
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
+    fn l2_prios(&mut self, ifindex: u32, dir: Direction) -> io::Result<Vec<u16>> {
+        Ok(l2::prios_from(&dump(ifindex, dir.hook(), 0)?))
+    }
+
+    fn l2_rows(&mut self, ifindex: u32, dir: Direction) -> io::Result<Vec<FilterStats>> {
+        dump(ifindex, dir.hook(), 0)
     }
 }

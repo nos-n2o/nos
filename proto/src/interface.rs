@@ -15,6 +15,12 @@ pub enum ErrDisableSource {
     Stp,
     /// `nos-udldd`: a unidirectional link.
     Udld,
+    /// `nos-interfaced`: the port's MAC limit with `action shutdown` was hit
+    /// (#1779).
+    Mac,
+    /// `nos-acld`: storm control with `action shutdown` hit its limit
+    /// (#1778).
+    Storm,
 }
 
 impl ErrDisableSource {
@@ -23,6 +29,8 @@ impl ErrDisableSource {
         match self {
             ErrDisableSource::Stp => "stp",
             ErrDisableSource::Udld => "udld",
+            ErrDisableSource::Mac => "mac",
+            ErrDisableSource::Storm => "storm",
         }
     }
 }
@@ -408,6 +416,10 @@ pub struct LinkState {
     /// The `PortAggregate` this device is the bond of (its config name; the
     /// kernel name is `nos-interfaced`'s own `bond<id>`), `None` otherwise.
     pub port_aggregate: Option<String>,
+    /// The `MirrorSession` this device is the ERSPAN tunnel of (#1777), so
+    /// `nos-acld` finds it without deriving the `erspan<n>` name.
+    #[serde(default)]
+    pub mirror_session: Option<String>,
 }
 
 impl LinkState {
@@ -791,6 +803,7 @@ mod tests {
             admin_up,
             carrier,
             port_aggregate: None,
+            mirror_session: None,
         }
     }
 

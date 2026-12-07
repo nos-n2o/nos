@@ -14,7 +14,10 @@ mod drivers;
 mod evpn_frr;
 mod evpn_srl;
 mod frr;
+mod isis_frr;
 mod l2_interop;
+mod l2_protect;
+mod mirror;
 mod ntp;
 mod ntp_chrony;
 pub mod order;
@@ -148,6 +151,8 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "stp-mstp" => drivers::stp_mstp(w).await,
         "stp-pvst" => drivers::stp_pvst(w).await,
         "stp-mstp-interop" => stp_interop::stp_mstp_interop(w).await,
+        "l2-protect" => l2_protect::l2_protect(w).await,
+        "mirror" => mirror::mirror(w).await,
         "stp" => drivers::stp(w).await,
         "svi" => drivers::svi(w).await,
         "l2-mcast-snooping" => drivers::l2_mcast_snooping(w).await,
@@ -210,6 +215,9 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "ospf-gr-dr-frr" => ospf::ospf_gr_dr_frr(w).await,
         "ospf-sr-frr" => ospf_frr::ospf_sr_frr(w).await,
         "ospfv3-frr" => ospf_frr::ospfv3_frr(w).await,
+        "isis-frr-lan" => isis_frr::isis_frr_lan(w).await,
+        "isis-frr-p2p" => isis_frr::isis_frr_p2p(w).await,
+        "isis-frr-holdtimer" => isis_frr::isis_frr_holdtimer(w).await,
         "ospfv3-auth-frr" => ospf_frr::ospfv3_auth_frr(w).await,
         "ospfv3-linklocal-frr" => ospf_frr::ospfv3_linklocal_frr(w).await,
         "bfd-timers-frr" => bfd_frr::bfd_timers_frr(w).await,
@@ -289,6 +297,7 @@ pub const CI_GROUPS: &[&str] = &[
     "pki-suite",
     "pki-crl",
     "interop",
+    "isis",
 ];
 
 /// The self-contained groups: each starts its own routers and tears them
@@ -349,6 +358,8 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "stp-mstp",
             "stp-pvst",
             "stp-mstp-interop",
+            "l2-protect",
+            "mirror",
             "svi",
             "l2-mcast-snooping",
             "udld",
@@ -566,6 +577,15 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "aaa-tacplus",
             "ntp-chrony",
         ],
+        // IS-IS against FRR (#1965): a LAN circuit, then a point-to-point one
+        // (`isis-frr-holdtimer` reuses its FRR and veth).
+        "isis" => &[
+            "up",
+            "established",
+            "isis-frr-lan",
+            "isis-frr-p2p",
+            "isis-frr-holdtimer",
+        ],
         // Not run by CI (minutes of runtime, memory thresholds are the flakiest
         // class): `cargo run -p nos-e2e -- logd-memory-lab` by hand (#756).
         "logd-memory-lab" => &["up", "established", "logd-memory"],
@@ -623,6 +643,8 @@ pub const ALL: &[&str] = &[
     "stp-mstp",
     "stp-pvst",
     "stp-mstp-interop",
+    "l2-protect",
+    "mirror",
     "svi",
     "l2-mcast-snooping",
     "udld",
@@ -798,6 +820,9 @@ pub const ALL: &[&str] = &[
     "aaa-freeradius",
     "aaa-tacplus",
     "ntp-chrony",
+    "isis-frr-lan",
+    "isis-frr-p2p",
+    "isis-frr-holdtimer",
 ];
 
 #[cfg(test)]

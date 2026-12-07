@@ -1394,6 +1394,7 @@ mod tests {
         iface.subinterfaces = vec![Subinterface {
             description: None,
             shutdown: false,
+            isis_profile: None,
             l3: nos_proto::L3Settings::default(),
             ra_profile: None,
             dhcp_relay: None,
@@ -1456,6 +1457,7 @@ mod tests {
         iface.subinterfaces = vec![Subinterface {
             description: None,
             shutdown: false,
+            isis_profile: None,
             l3: nos_proto::L3Settings::default(),
             ra_profile: None,
             dhcp_relay: None,
@@ -1553,6 +1555,7 @@ mod tests {
         iface.subinterfaces = vec![Subinterface {
             description: None,
             shutdown: false,
+            isis_profile: None,
             l3: nos_proto::L3Settings::default(),
             ra_profile: None,
             dhcp_relay: None,
@@ -1598,6 +1601,7 @@ mod tests {
         iface.subinterfaces = vec![Subinterface {
             description: None,
             shutdown: false,
+            isis_profile: None,
             l3: nos_proto::L3Settings::default(),
             ra_profile: None,
             dhcp_relay: None,
@@ -1711,6 +1715,7 @@ mod tests {
             Subinterface {
                 description: None,
                 shutdown: false,
+                isis_profile: None,
                 l3: nos_proto::L3Settings::default(),
                 ra_profile: None,
                 dhcp_relay: None,
@@ -1728,6 +1733,7 @@ mod tests {
             Subinterface {
                 description: None,
                 shutdown: false,
+                isis_profile: None,
                 l3: nos_proto::L3Settings::default(),
                 ra_profile: None,
                 dhcp_relay: None,
@@ -1760,6 +1766,7 @@ mod tests {
             admin_up: up,
             carrier: up,
             port_aggregate: None,
+            mirror_session: None,
         };
         apply(
             &mut t,

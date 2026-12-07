@@ -746,6 +746,7 @@ mod tests {
             admin_up: true,
             carrier: true,
             port_aggregate: None,
+            mirror_session: None,
         };
         let mut t = LinkTable::default();
         // No snapshot yet: nothing is known, keep the socket.
@@ -791,6 +792,7 @@ mod tests {
                 admin_up: true,
                 carrier: true,
                 port_aggregate: None,
+                mirror_session: None,
             }),
         );
         let mut socket = None;
@@ -841,6 +843,7 @@ mod tests {
                         admin_up,
                         carrier,
                         port_aggregate: None,
+                        mirror_session: None,
                     }],
                 },
             );
@@ -859,6 +862,7 @@ mod tests {
             admin_up,
             carrier,
             port_aggregate: None,
+            mirror_session: None,
         };
         let mut table = LinkTable::default();
         let learn = || {
