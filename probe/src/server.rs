@@ -368,4 +368,68 @@ mod tests {
         let b = bind_for(&c, None, Some("eth2"), None).unwrap();
         assert_eq!(b.device.as_deref(), Some("eth2"));
     }
+
+    fn run_spec() -> ProbeSpec {
+        ProbeSpec {
+            kind: nos_proto::ProbeKind::Ping,
+            host: "192.0.2.1".parse().unwrap(),
+            routing_table: None,
+            source: None,
+            count: None,
+            size: None,
+            interval_ms: None,
+            timeout_ms: None,
+            ttl: None,
+            max_hops: None,
+            queries: None,
+            method: None,
+            df_bit: false,
+        }
+    }
+
+    /// One request as `role`; the first event of the answer, if any.
+    async fn ask(path: &Path, role: Role, actor: Option<Actor>) -> Option<ProbeEvent> {
+        use nos_pki::PeerId;
+        let id = nos_pki::testing::shared().identity(role.as_str(), "bob");
+        let s = id.connect(path, &PeerId::new("probed", "")).await.unwrap();
+        let (r, w) = tokio::io::split(s);
+        let mut r = FramedRead::new(r, IpcCodec::<ProbeEvent>::default());
+        let mut w = FramedWrite::new(w, IpcCodec::<ProbeRequest>::default());
+        w.send(ProbeRequest::Run {
+            spec: run_spec(),
+            actor,
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), r.next())
+            .await
+            .expect("connection left open")
+            .and_then(Result::ok)
+    }
+
+    #[tokio::test]
+    async fn the_server_refuses_what_it_cannot_serve() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("probe.sock");
+        let id = nos_pki::testing::shared().identity("probed", "");
+        let _server = start(&path, tmp.path().join("no-watchdog.sock"), &id).unwrap();
+        // A user is attributed, but nos-configd cannot be found.
+        let Some(ProbeEvent::Refused { kind, reason }) = ask(&path, Role::User, None).await else {
+            panic!("no refusal")
+        };
+        assert_eq!(kind, RefusalKind::Unavailable);
+        assert!(reason.contains("nos-configd"), "{reason}");
+        // `Restd` with no actor has nobody to attribute the session to.
+        let Some(ProbeEvent::Refused { kind, .. }) = ask(&path, Role::Restd, None).await else {
+            panic!("no refusal")
+        };
+        assert_eq!(kind, RefusalKind::Forbidden);
+        // A daemon role gets no answer at all.
+        assert!(ask(&path, Role::Bgpd, None).await.is_none());
+        // A request that never comes, or a bad handshake, is just dropped.
+        let anon = nos_pki::testing::shared().anonymous();
+        let _ = anon
+            .connect(&path, &nos_pki::PeerId::new("probed", ""))
+            .await;
+    }
 }
