@@ -498,10 +498,13 @@ mod tests {
         cfg.isis_instances[0].domain_authentication = auth(2);
         cfg.isis_profiles[0].hello_authentication = auth(3);
         let i = desired_instance(&cfg, "i").unwrap();
-        let ids = i.auth.map(|k| k.map(|k| k.current().id));
+        let ids = i.auth.map(|k| k.map(|k| k.current().unwrap().id));
         assert_eq!(ids, [Some(1), Some(2)]);
         let c = desired_circuits(&cfg, "i");
-        assert_eq!(c[0].hello_auth.as_ref().map(|k| k.current().id), Some(3));
+        assert_eq!(
+            c[0].hello_auth.as_ref().map(|k| k.current().unwrap().id),
+            Some(3)
+        );
         // The loopback is passive: it sends no hello.
         assert!(c[2].passive && c[2].hello_auth.is_none());
     }

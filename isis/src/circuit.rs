@@ -399,6 +399,16 @@ impl Task {
     }
 
     fn send_hello(&mut self, level: Option<IsisLevel>) {
+        // A hello key without its secret: no hello at all (fails closed).
+        if self
+            .spec
+            .hello_auth
+            .as_ref()
+            .and_then(KeySet::missing_key)
+            .is_some()
+        {
+            return;
+        }
         let Some((socket, _)) = &self.socket else {
             return;
         };
@@ -656,6 +666,9 @@ pub async fn run(
         },
     );
     info!(interface = %name, device = %spec.device, network = spec.network.as_str(), "isis circuit started");
+    if let Some(key_id) = spec.hello_auth.as_ref().and_then(KeySet::missing_key) {
+        warn!(scope = "hello", interface = %name, key_id, "isis authentication key unavailable");
+    }
     let now = Instant::now();
     let mut t = Task {
         spec,
@@ -943,6 +956,20 @@ mod tests {
         let g = t.shared.lock().unwrap();
         assert_eq!(g["eth1"].stats.auth_failures, 2);
         assert_eq!(g["eth1"].adj.as_ref().unwrap().up_count(), 1);
+    }
+
+    #[test]
+    fn a_hello_key_without_its_secret_drops_every_hello_and_sends_none() {
+        let mut sp = spec(IsisNetworkType::Broadcast);
+        sp.hello_auth = Some(KeySet::unavailable(7));
+        let mut t = lan_task(sp);
+        let now = Instant::now();
+        t.handle_frame(&hello_from(2, true), now);
+        t.send_hello(Some(IsisLevel::L1));
+        let g = t.shared.lock().unwrap();
+        assert_eq!(g["eth1"].stats.auth_failures, 1);
+        assert_eq!(g["eth1"].adj.as_ref().unwrap().up_count(), 0);
+        assert_eq!(g["eth1"].stats.hellos_sent, 0);
     }
 
     #[test]

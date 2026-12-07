@@ -274,6 +274,14 @@ impl Engine {
         if self.cfg.as_ref().map(|c| &c.auth) != cfg.as_ref().map(|c| &c.auth) {
             self.resign = true;
             self.force_regen = true;
+            for (scope, k) in ["area", "domain"]
+                .iter()
+                .zip(cfg.iter().flat_map(|c| &c.auth))
+            {
+                if let Some(key_id) = k.as_ref().and_then(KeySet::missing_key) {
+                    warn!(scope, key_id, "isis authentication key unavailable");
+                }
+            }
         }
         if self.cfg.as_ref().map(|c| c.system_id) != cfg.as_ref().map(|c| c.system_id) {
             for db in &mut self.db {
@@ -769,6 +777,10 @@ impl Engine {
                 continue;
             }
             let keys = self.keys(l);
+            // A scope without its secret sends nothing (fails closed).
+            if keys.as_ref().and_then(KeySet::missing_key).is_some() {
+                continue;
+            }
             let room = mtu_pdu.saturating_sub(keys.as_ref().map_or(0, KeySet::tlv_len));
             let level = level_of_idx(l);
             let dst = dst_for(view.network, level);
@@ -1961,6 +1973,40 @@ mod tests {
         feed(&mut e, &signed_lsp(&keys("before"), 5, 90, 1000), now);
         assert_eq!(e.stats.auth_seq_raises, 1);
         assert_eq!(e.stats.auth_failures, [0, 3]);
+    }
+
+    #[test]
+    fn a_level_without_its_secret_drops_everything_and_sends_nothing() {
+        let now = Instant::now();
+        let mut e = Engine::new(Timers::default());
+        e.set_config(
+            Some(InstanceCfg {
+                auth: [Some(KeySet::unavailable(9)), None],
+                ..cfg(1)
+            }),
+            now,
+        );
+        e.update_circuit(
+            "eth1",
+            &view(IsisNetworkType::PointToPoint, true, false),
+            now,
+        );
+        let l1 = remote_lsp(IsisLevel::L1, 2, 1, 1000);
+        let l2 = remote_lsp(IsisLevel::L2, 2, 1, 1000);
+        feed(&mut e, &l1, now);
+        feed(&mut e, &l2, now);
+        assert_eq!(e.stats.auth_failures, [1, 0]);
+        assert!(e.db[0].map.is_empty());
+        assert_eq!(e.db[1].map.len(), 1);
+        e.regenerate(&info(true), now);
+        let p = sent(&mut e, now);
+        assert_ne!(p.len(), 0);
+        assert!(p.iter().all(|p| match p {
+            Pdu::Lsp(x) => x.level == IsisLevel::L2,
+            Pdu::Csnp(x) => x.level == IsisLevel::L2,
+            Pdu::Psnp(x) => x.level == IsisLevel::L2,
+            _ => true,
+        }));
     }
 
     #[test]

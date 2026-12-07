@@ -151,6 +151,10 @@ pub enum AuthError {
     /// The digest does not match.
     #[error("bad digest")]
     BadDigest,
+    /// A configured key's secret cannot be resolved: the scope fails
+    /// closed and drops everything.
+    #[error("key unavailable")]
+    KeyUnavailable,
 }
 
 /// The keys of one scope (a level, or a circuit's hellos).
@@ -161,6 +165,9 @@ pub struct KeySet {
     /// Transition mode (RFC 5304 section 2, RFC 5310 section 3.5): sign
     /// what we send, accept what we receive whatever its authentication.
     pub send_only: bool,
+    /// The Key ID of a configured key whose secret did not resolve: the
+    /// scope fails closed (nothing accepted, nothing of it sent).
+    missing: Option<u16>,
 }
 
 impl KeySet {
@@ -172,64 +179,97 @@ impl KeySet {
             keys,
             current,
             send_only,
+            missing: None,
         })
     }
 
+    /// A scope whose key `key_id` has no secret: fails closed.
+    #[must_use]
+    pub fn unavailable(key_id: u16) -> Self {
+        Self {
+            keys: Vec::new(),
+            current: 0,
+            send_only: false,
+            missing: Some(key_id),
+        }
+    }
+
+    /// The Key ID without a secret, when the scope fails closed: the
+    /// callers send nothing of this scope.
+    #[must_use]
+    pub fn missing_key(&self) -> Option<u16> {
+        self.missing
+    }
+
     /// The key set of an `IsisAuth` block, the secrets resolved from the
-    /// admin keys. `None` when authentication is off, or when the block
-    /// does not resolve (the config validator rejects that already).
+    /// admin keys. `None` when authentication is off or no key is current
+    /// (the config validator rejects that already). A key whose admin label
+    /// has no secret (a config this process cannot see) fails closed:
+    /// [`KeySet::unavailable`], never `None`, which would accept anything.
     #[must_use]
     pub fn from_config(a: &IsisAuth, cfg: &Config) -> Option<Self> {
-        let keys = a
-            .keys
-            .iter()
-            .map(|k| Some(Key::new(k.key_id, k.algorithm, cfg.key(&k.key)?.as_bytes())))
-            .collect::<Option<Vec<_>>>()?;
+        if !a.enabled() {
+            return None;
+        }
+        let mut keys = Vec::new();
+        for k in &a.keys {
+            let Some(secret) = cfg.key(&k.key) else {
+                return Some(Self::unavailable(k.key_id));
+            };
+            keys.push(Key::new(k.key_id, k.algorithm, secret.as_bytes()));
+        }
         let current = a.keys.iter().find(|k| k.is_current)?.key_id;
         Self::new(keys, current, a.send_only)
     }
 
-    /// The signing key.
+    /// The signing key; `None` when the scope fails closed.
     #[must_use]
-    pub fn current(&self) -> &Key {
-        &self.keys[self.current]
+    pub fn current(&self) -> Option<&Key> {
+        self.keys
+            .get(self.current)
+            .filter(|_| self.missing.is_none())
     }
 
     /// TLV 10 of the signing key with a zero digest, to encode into a PDU
     /// before [`KeySet::sign`].
     #[must_use]
-    pub fn placeholder(&self) -> Tlv {
-        let k = self.current();
-        Tlv::Authentication(match k.algorithm {
+    pub fn placeholder(&self) -> Option<Tlv> {
+        let k = self.current()?;
+        Some(Tlv::Authentication(match k.algorithm {
             IsisAuthAlgorithm::HmacMd5 => AuthTlv::HmacMd5([0; MD5_DIGEST_LEN]),
             a => AuthTlv::Crypto {
                 key_id: k.id,
                 digest: vec![0; digest_len(a)],
             },
-        })
+        }))
     }
 
     /// Bytes the signing key's TLV 10 takes in a PDU (19 for MD5, 2 + 3 +
     /// L for RFC 5310).
     #[must_use]
     pub fn tlv_len(&self) -> usize {
-        match self.current().algorithm {
-            IsisAuthAlgorithm::HmacMd5 => 3 + MD5_DIGEST_LEN,
-            a => 5 + digest_len(a),
+        match self.current().map(|k| k.algorithm) {
+            None => 0,
+            Some(IsisAuthAlgorithm::HmacMd5) => 3 + MD5_DIGEST_LEN,
+            Some(a) => 5 + digest_len(a),
         }
     }
 
     /// Puts [`KeySet::placeholder`] first in `tlvs`, replacing any TLV 10.
     pub fn add_placeholder(&self, tlvs: &mut Vec<Tlv>) {
         tlvs.retain(|t| !matches!(t, Tlv::Authentication(_)));
-        tlvs.insert(0, self.placeholder());
+        if let Some(p) = self.placeholder() {
+            tlvs.insert(0, p);
+        }
     }
 
     /// Signs an encoded PDU that carries [`KeySet::placeholder`] (padded
     /// already, for a hello): writes the digest and, for an LSP, the new
     /// Fletcher checksum. `false` when the PDU has no matching TLV 10.
     pub fn sign(&self, pdu: &mut [u8]) -> bool {
-        let k = self.current();
+        let Some(k) = self.current() else {
+            return false;
+        };
         let Ok(Some(at)) = find_auth(pdu) else {
             return false;
         };
@@ -255,11 +295,15 @@ impl KeySet {
         true
     }
 
-    /// Checks a received PDU. In `send_only` mode everything passes.
+    /// Checks a received PDU. In `send_only` mode everything passes; a
+    /// scope without its secret refuses everything.
     ///
     /// # Errors
     /// The [`AuthError`] of the first problem found.
     pub fn verify(&self, pdu: &[u8]) -> Result<(), AuthError> {
+        if self.missing.is_some() {
+            return Err(AuthError::KeyUnavailable);
+        }
         if self.send_only {
             return Ok(());
         }
@@ -654,7 +698,7 @@ mod tests {
         assert_eq!(both.verify(&lsp(&new)), Ok(()));
         assert_eq!(new.verify(&lsp(&both)), Ok(()));
         assert_eq!(old.verify(&lsp(&both)), Err(AuthError::BadDigest));
-        assert_eq!(both.current().id, 2);
+        assert_eq!(both.current().unwrap().id, 2);
         // SHA rollover goes by Key ID.
         let sha = set(
             &[
@@ -737,7 +781,7 @@ mod tests {
             send_only: true,
         };
         let ks = KeySet::from_config(&auth, &cfg).unwrap();
-        assert_eq!(ks.current().id, 3);
+        assert_eq!(ks.current().unwrap().id, 3);
         assert!(ks.send_only);
         let dbg = format!("{ks:?}");
         assert!(
@@ -745,9 +789,19 @@ mod tests {
             "{dbg}"
         );
         assert!(KeySet::from_config(&IsisAuth::default(), &cfg).is_none());
+        // A secret this process cannot resolve fails closed, never open.
         let mut unknown = auth.clone();
-        unknown.keys[0].key = "nope".into();
-        assert!(KeySet::from_config(&unknown, &cfg).is_none());
+        unknown.keys[1].key = "nope".into();
+        let ks = KeySet::from_config(&unknown, &cfg).unwrap();
+        assert_eq!(ks.missing_key(), Some(4));
+        assert!(ks.current().is_none());
+        assert_eq!(ks.verify(&[0u8; 40]), Err(AuthError::KeyUnavailable));
+        assert_eq!(ks.tlv_len(), 0);
+        let mut tlvs = vec![Tlv::Hostname("x".into())];
+        ks.add_placeholder(&mut tlvs);
+        assert_eq!(tlvs, vec![Tlv::Hostname("x".into())]);
+        assert!(!ks.sign(&mut [0u8; 40]));
+        assert_eq!(AuthError::KeyUnavailable.to_string(), "key unavailable");
         let mut no_current = auth;
         no_current.keys[0].is_current = false;
         assert!(KeySet::from_config(&no_current, &cfg).is_none());
