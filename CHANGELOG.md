@@ -40,7 +40,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - `shutdown` and `description` on interfaces, subinterfaces and port aggregates (description also on broadcast domains and routing tables; kernel alias on physical links, bonds, bridges, loopback) (#1734).
 - `show arp`, `show ipv6 neighbors` and `clear arp` / `clear ipv6 neighbors`, with REST `GET /v1/arp`, `GET /v1/ipv6/neighbors` (#1737).
 - `show fdb` and `clear fdb` for plain broadcast domains: the bridge MAC table with kind, port, VLAN and age (#1738).
-- QinQ: a switching-profile member tag `dot1ad <S-VID>` (802.1ad sub-link `<port>.ad<N>`), and `isolated` on a member (private-VLAN style isolated ports); kernel state is read back, frames on the wire are not covered by the tests (#1851, #1855).
+- QinQ: a switching-profile member tag `dot1ad <S-VID>` (802.1ad sub-link `<port>.ad<N>`), and `isolated` on a member (private-VLAN style isolated ports); proven with frames on the wire (isolated hosts do not ping, S100/C200 double tag seen with tcpdump) (#1851, #1855).
 - UDLD (`nos-udldd`, RFC 5171): `udld off|log|shutdown`, `udld-recovery`, `show udld`, `clear udld` (alias `clear lldp unidirectional`). No interoperability with Cisco or other vendors is claimed: the Echo TLV layout and several constants are not in the RFC, and the proof is NOS to NOS plus unit vectors (#1859).
 - EVPN ECMP: `maximum-paths` on an IP-VRF's `bgp-instance` installs a Type 5 or symmetric IRB host route over up to N routers as one nexthop group (#1745).
 

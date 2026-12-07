@@ -8756,18 +8756,19 @@ async fn udld_steps(w: &World, a: &Router, b: &Router) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `l2-qinq-pvlan` (#1851, #1855): isolated bridge ports and 802.1ad sub-links,
-/// read back from the kernel in router-a's netns (`ip -d link`, `bridge -d link`).
+/// `l2-qinq-pvlan` (#1851, #1855): isolated bridge ports and 802.1ad sub-links.
+/// Kernel state is read in router-a's netns (`ip -d link`, `bridge -d link`);
+/// host netns on router-b's veth ends ping across it and `tcpdump -e` shows the
+/// S-tag on the wire (the Linux kernel on the host side is the oracle).
 pub async fn l2_qinq_pvlan(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
     w.link_veths().await?;
     w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
     let res = qinq_steps(w, a).await;
-    for (link, profile) in [("eth1", "qp-iso"), ("eth2", "qp-q")] {
+    for link in ["eth1", "eth2"] {
         let _ = a
             .provision(&["--link-interface", link, "--delete-switching-profile"])
             .await;
-        let _ = profile;
     }
     let _ = a.provision(&["--stp-mode", "disabled"]).await;
     w.unlink_veths().await;
@@ -8801,52 +8802,116 @@ async fn netns_wait(
     )
 }
 
+/// Two host netns (`h1` on router-b's `eth1`, `h2` on `eth2`) run `body`
+/// (shell) against router-a's ports. The netns die with the helper, and the
+/// veths with them: callers call `link_veths` again for the next stage.
+async fn hosts_run(w: &World, qinq: bool, body: &str) -> anyhow::Result<String> {
+    w.dock.ensure_helper_image(HOST_IMAGE).await?;
+    let setup = if qinq {
+        // Provider tag S100 (802.1ad) outside, customer tag C200 (802.1Q) inside.
+        "for i in 1 2; do ip -n h$i link add link eth$i name s$i type vlan protocol 802.1ad id 100; \
+         ip -n h$i link add link s$i name c$i type vlan id 200; \
+         ip -n h$i addr add 10.9.1.1$i/24 dev c$i; ip -n h$i link set s$i up; ip -n h$i link set c$i up; done"
+    } else {
+        "for i in 1 2; do ip -n h$i addr add 10.9.0.1$i/24 dev eth$i; done"
+    };
+    let script = format!(
+        "ip netns add h1; ip netns add h2; \
+         ip link set eth1 netns h1; ip link set eth2 netns h2; \
+         for i in 1 2; do ip -n h$i link set lo up; ip -n h$i link set eth$i up; done; \
+         {setup}; sleep 3; {body}"
+    );
+    w.dock
+        .in_netns(HOST_IMAGE, "router-b", &["sh", "-c", &script])
+        .await
+}
+
+/// Ping h1 to h2 once the hosts exist; prints `PING_RC=<n>`.
+const PING: &str = "ip netns exec h1 ping -c 3 -W 2 10.9.0.12 >/dev/null 2>&1; echo PING_RC=$?";
+const PING_Q: &str = "ip netns exec h1 ping -c 3 -W 2 10.9.1.12 >/dev/null 2>&1; echo PING_RC=$?";
+
 async fn qinq_steps(w: &World, a: &Router) -> anyhow::Result<()> {
-    // Isolated: an untagged member of a plain domain.
+    // Isolated: both ports isolated members of one plain domain.
+    for link in ["eth1", "eth2"] {
+        a.provision(&[
+            "--link-interface",
+            link,
+            "--switching-profile",
+            "qp-iso",
+            "--switching-profile-member",
+            "bd-iso:untagged",
+            "--broadcast-domain",
+            "bd-iso",
+            "--member-isolated",
+            "true",
+        ])
+        .await?;
+    }
+    for link in ["eth1", "eth2"] {
+        let bl = ["bridge", "-d", "link", "show", "dev", link];
+        netns_wait(w, 30, &bl, "port isolated", |o| o.contains("isolated on")).await?;
+    }
+    // The pings come after the kernel state; the open case below is the control.
+    let out = hosts_run(w, false, PING).await?;
+    if !out.contains("PING_RC=1") {
+        bail!("isolated ports exchanged frames: {out}");
+    }
+    log("l2-qinq-pvlan: isolated h1 cannot reach isolated h2");
+
+    // eth1 moves to an open profile: an isolated port reaches a non-isolated one.
     a.provision(&[
         "--link-interface",
         "eth1",
         "--switching-profile",
-        "qp-iso",
+        "qp-open",
         "--switching-profile-member",
         "bd-iso:untagged",
         "--broadcast-domain",
         "bd-iso",
         "--member-isolated",
-        "true",
-    ])
-    .await?;
-    let bl = ["bridge", "-d", "link", "show", "dev", "eth1"];
-    netns_wait(w, 30, &bl, "eth1 isolated", |o| o.contains("isolated on")).await?;
-    a.provision(&[
-        "--link-interface",
-        "eth1",
-        "--switching-profile",
-        "qp-iso",
-        "--switching-profile-member",
-        "bd-iso:untagged",
-        "--member-isolated",
         "false",
     ])
     .await?;
-    netns_wait(w, 30, &bl, "eth1 no longer isolated", |o| {
-        o.contains("isolated off")
-    })
+    w.link_veths().await?;
+    netns_wait(
+        w,
+        30,
+        &["bridge", "-d", "link", "show", "dev", "eth1"],
+        "eth1 no longer isolated",
+        |o| o.contains("isolated off"),
+    )
     .await?;
-    log("l2-qinq-pvlan: isolated set and cleared on eth1");
+    netns_wait(
+        w,
+        30,
+        &["bridge", "-d", "link", "show", "dev", "eth2"],
+        "eth2 isolated again",
+        |o| o.contains("isolated on"),
+    )
+    .await?;
+    let out = hosts_run(w, false, PING).await?;
+    if !out.contains("PING_RC=0") {
+        bail!("open port cannot reach isolated port: {out}");
+    }
+    log("l2-qinq-pvlan: open h1 reaches isolated h2");
 
-    // QinQ: an S-tagged member.
-    a.provision(&[
-        "--link-interface",
-        "eth2",
-        "--switching-profile",
-        "qp-q",
-        "--switching-profile-member",
-        "bd-q:dot1ad:100",
-        "--broadcast-domain",
-        "bd-q",
-    ])
-    .await?;
+    // QinQ: both ports S-tagged members of one domain; the hosts speak S100/C200.
+    for link in ["eth1", "eth2"] {
+        a.provision(&["--link-interface", link, "--delete-switching-profile"])
+            .await?;
+        a.provision(&[
+            "--link-interface",
+            link,
+            "--switching-profile",
+            "qp-q",
+            "--switching-profile-member",
+            "bd-q:dot1ad:100",
+            "--broadcast-domain",
+            "bd-q",
+        ])
+        .await?;
+    }
+    w.link_veths().await?;
     let sub = ["ip", "-d", "link", "show", "eth2.ad100"];
     let out = netns_wait(w, 30, &sub, "eth2.ad100 created", |o| {
         o.contains("802.1ad") && o.contains("id 100") && o.contains(" master br")
@@ -8856,6 +8921,25 @@ async fn qinq_steps(w: &World, a: &Router) -> anyhow::Result<()> {
         "l2-qinq-pvlan: {}",
         out.lines().next().unwrap_or_default()
     ));
+    netns_wait(
+        w,
+        30,
+        &["ip", "link", "show", "eth1.ad100"],
+        "eth1.ad100 created",
+        |o| o.contains("master br"),
+    )
+    .await?;
+    let body = format!(
+        "ip netns exec h2 timeout 8 tcpdump -nn -e -l -i eth2 -c 4 >/tmp/cap 2>&1 & sleep 1; {PING_Q}; wait; cat /tmp/cap"
+    );
+    let out = hosts_run(w, true, &body).await?;
+    if !out.contains("PING_RC=0") {
+        bail!("QinQ S100/C200 ping failed through router-a: {out}");
+    }
+    if !(out.contains("0x88a8") && out.contains("vlan 100") && out.contains("vlan 200")) {
+        bail!("no S100/C200 double tag on the wire: {out}");
+    }
+    log("l2-qinq-pvlan: S100/C200 frames cross router-a, tags untouched");
 
     // Rapid-PVST+ cannot carry an S-tag member: refused at commit.
     if a.provision(&["--stp-mode", "rapid-pvst"]).await.is_ok() {
