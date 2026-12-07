@@ -30,3 +30,5 @@ path = "src/main.rs"
 [dev-dependencies]
 nos-pki  = { workspace = true, features = ["testing"] }
 tempfile = { workspace = true }
+serde    = { workspace = true }
+

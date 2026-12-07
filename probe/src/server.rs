@@ -432,4 +432,126 @@ mod tests {
             .connect(&path, &nos_pki::PeerId::new("probed", ""))
             .await;
     }
+
+    fn fake<Req, Ev>(role: &str, path: &Path, handler: impl Fn(Req) -> Ev + Send + Sync + 'static)
+    where
+        Req: serde::de::DeserializeOwned + Send + 'static,
+        Ev: serde::Serialize + Send + 'static,
+    {
+        let listener = nos_pki::testing::shared()
+            .identity(role, "")
+            .listen(path)
+            .unwrap();
+        let handler = std::sync::Arc::new(handler);
+        tokio::spawn(async move {
+            loop {
+                let incoming = listener.accept_resilient().await;
+                let handler = handler.clone();
+                tokio::spawn(async move {
+                    let Ok((s, _, _)) = incoming.handshake_as(Role::parse).await else {
+                        return;
+                    };
+                    let (r, w) = tokio::io::split(s);
+                    let mut r = FramedRead::new(r, IpcCodec::<Req>::default());
+                    let mut w = FramedWrite::new(w, IpcCodec::<Ev>::default());
+                    while let Some(Ok(req)) = r.next().await {
+                        if w.send(handler(req)).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    /// A probed with a fake watchdog and a fake configd whose answer for the
+    /// user's role is `role`; returns the probed socket.
+    fn lab(tmp: &Path, role: UserRole, cfg: Config) -> PathBuf {
+        use nos_proto::{WatchdogEvent, WatchdogRequest};
+        static INSTALL: std::sync::Once = std::sync::Once::new();
+        INSTALL.call_once(|| nos_pki::testing::shared().install("probed", ""));
+        let (wd, cs, ps) = (
+            tmp.join("wd.sock"),
+            tmp.join("cs.sock"),
+            tmp.join("probe.sock"),
+        );
+        let cs2 = cs.clone();
+        fake("watchdog", &wd, move |r: WatchdogRequest| match r {
+            WatchdogRequest::ResolveEndpoint { .. } => WatchdogEvent::Endpoint(cs2.clone()),
+            _ => WatchdogEvent::NotAvailable,
+        });
+        fake("configd", &cs, move |r: Request| match r {
+            Request::GetUserRole { .. } => Event::UserRole(role),
+            Request::Get => Event::Config(cfg.clone().into()),
+            _ => Event::Error("unexpected".into()),
+        });
+        let id = nos_pki::testing::shared().identity("probed", "");
+        std::mem::forget(start(&ps, wd, &id).unwrap());
+        ps
+    }
+
+    async fn first_event(ps: &Path, spec: ProbeSpec) -> ProbeEvent {
+        maybe_event(ps, spec).await.expect("closed")
+    }
+
+    async fn maybe_event(ps: &Path, spec: ProbeSpec) -> Option<ProbeEvent> {
+        use nos_pki::PeerId;
+        let id = nos_pki::testing::shared().identity("user", "bob");
+        let s = id.connect(ps, &PeerId::new("probed", "")).await.unwrap();
+        let (r, w) = tokio::io::split(s);
+        let mut r = FramedRead::new(r, IpcCodec::<ProbeEvent>::default());
+        let mut w = FramedWrite::new(w, IpcCodec::<ProbeRequest>::default());
+        w.send(ProbeRequest::Run { spec, actor: None })
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), r.next())
+            .await
+            .expect("no event")
+            .and_then(Result::ok)
+    }
+
+    #[tokio::test]
+    async fn a_read_only_user_is_forbidden_and_a_bad_spec_is_invalid() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ps = lab(tmp.path(), UserRole::ReadOnly, cfg());
+        let ProbeEvent::Refused { kind, .. } = first_event(&ps, run_spec()).await else {
+            panic!("not refused")
+        };
+        assert_eq!(kind, RefusalKind::Forbidden);
+
+        let tmp2 = tempfile::tempdir().unwrap();
+        let ps = lab(tmp2.path(), UserRole::Operator, cfg());
+        let mut bad = run_spec();
+        bad.count = Some(100_000);
+        let ProbeEvent::Refused { kind, .. } = first_event(&ps, bad).await else {
+            panic!("not refused")
+        };
+        assert_eq!(kind, RefusalKind::Invalid);
+        let mut bad = run_spec();
+        bad.routing_table = Some("nope".into());
+        bad.host = "224.0.0.1".parse().unwrap();
+        assert!(matches!(
+            first_event(&ps, bad).await,
+            ProbeEvent::Refused { .. }
+        ));
+        let mut unreachable_name = run_spec();
+        unreachable_name.host = "no-such-host.invalid".parse().unwrap();
+        let ProbeEvent::Refused { reason, .. } = first_event(&ps, unreachable_name).await else {
+            panic!("not refused")
+        };
+        assert!(reason.starts_with("dns"), "{reason}");
+    }
+
+    #[tokio::test]
+    async fn an_operator_session_starts_and_ends() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ps = lab(tmp.path(), UserRole::Operator, cfg());
+        let mut spec = run_spec();
+        spec.count = Some(1);
+        spec.timeout_ms = Some(200);
+        // Without CAP_NET_RAW the socket cannot open: the session still ends
+        // cleanly (a Done or an error reason, never a hang).
+        // Any outcome but a hang or a panic is fine.
+        let _ = maybe_event(&ps, spec).await;
+    }
 }
