@@ -90,8 +90,42 @@ async fn sleep_or_stop(d: Duration, shutdown: &mut watch::Receiver<bool>) -> boo
     }
 }
 
+/// What ZTP needs from the machine: the links, and a lease on one of them.
+/// The kernel's rtnetlink is the real one; the tests have a fake.
+trait Link {
+    async fn candidates(&self, only: &[String]) -> Result<Vec<Candidate>, String>;
+    async fn up(&self, index: u32) -> Result<(), String>;
+    async fn add_lease(&self, index: u32, plan: &Plan) -> Result<(), String>;
+    async fn remove_lease(&self, index: u32, plan: &Plan) -> Result<(), String>;
+    /// Where DHCP is spoken.
+    fn wire(&self) -> Wire {
+        Wire::default()
+    }
+}
+
+impl Link for Kernel {
+    async fn candidates(&self, only: &[String]) -> Result<Vec<Candidate>, String> {
+        Kernel::candidates(self, only)
+            .await
+            .map_err(|e| e.to_string())
+    }
+    async fn up(&self, index: u32) -> Result<(), String> {
+        Kernel::up(self, index).await.map_err(|e| e.to_string())
+    }
+    async fn add_lease(&self, index: u32, plan: &Plan) -> Result<(), String> {
+        Kernel::add_lease(self, index, plan)
+            .await
+            .map_err(|e| e.to_string())
+    }
+    async fn remove_lease(&self, index: u32, plan: &Plan) -> Result<(), String> {
+        Kernel::remove_lease(self, index, plan)
+            .await
+            .map_err(|e| e.to_string())
+    }
+}
+
 /// Runs until applied, no longer at factory default, disabled, or shutdown.
-pub async fn run(p: Params, status: Shared, mut shutdown: watch::Receiver<bool>) {
+pub async fn run(p: Params, status: Shared, shutdown: watch::Receiver<bool>) {
     let kernel = match Kernel::new() {
         Ok(k) => k,
         Err(e) => {
@@ -100,6 +134,15 @@ pub async fn run(p: Params, status: Shared, mut shutdown: watch::Receiver<bool>)
             return;
         }
     };
+    run_with(&kernel, p, status, shutdown).await;
+}
+
+async fn run_with(
+    kernel: &impl Link,
+    p: Params,
+    status: Shared,
+    mut shutdown: watch::Receiver<bool>,
+) {
     let mut round = 0u32;
     loop {
         status.set(|s| s.state = ZtpState::Waiting);
@@ -137,7 +180,7 @@ pub async fn run(p: Params, status: Shared, mut shutdown: watch::Receiver<bool>)
             s.attempts += 1;
             s.state = ZtpState::Discovering;
         });
-        match round_over(&kernel, &p, &settings.interfaces, &status).await {
+        match round_over(kernel, &p, &settings.interfaces, &status).await {
             Ok(()) => {
                 info!("ztp: config applied");
                 status.set(|s| {
@@ -169,7 +212,7 @@ pub async fn run(p: Params, status: Shared, mut shutdown: watch::Receiver<bool>)
 /// Every candidate link in turn; the first full success wins. The error is the
 /// most informative one seen (a refusal beats "no answer").
 async fn round_over(
-    kernel: &Kernel,
+    kernel: &impl Link,
     p: &Params,
     only: &[String],
     status: &Shared,
@@ -202,13 +245,18 @@ enum Skip {
     Why(String),
 }
 
-async fn one_link(kernel: &Kernel, p: &Params, c: &Candidate, status: &Shared) -> Result<(), Skip> {
+async fn one_link(
+    kernel: &impl Link,
+    p: &Params,
+    c: &Candidate,
+    status: &Shared,
+) -> Result<(), Skip> {
     let why = |e: String| Skip::Why(e);
     kernel
         .up(c.index)
         .await
         .map_err(|e| why(format!("link up: {e}")))?;
-    let reply = match exchange(c, p.dhcp_timeout).await {
+    let reply = match exchange_on(c, p.dhcp_timeout, &kernel.wire()).await {
         Ok(r) => r,
         Err(None) => return Err(Skip::Silent),
         Err(Some(e)) => return Err(why(e)),
@@ -267,11 +315,6 @@ async fn apply(socket: &Path, config: Config) -> Result<(), String> {
     }
 }
 
-/// DISCOVER to ACK on one link. `Err(None)`: nobody answered.
-async fn exchange(c: &Candidate, timeout: Duration) -> Result<Reply, Option<String>> {
-    exchange_on(c, timeout, &Wire::default()).await
-}
-
 /// Where the DHCP client talks; the default is the real wire.
 struct Wire {
     client_port: u16,
@@ -290,6 +333,7 @@ impl Default for Wire {
     }
 }
 
+/// DISCOVER to ACK on one link. `Err(None)`: nobody answered.
 async fn exchange_on(
     c: &Candidate,
     timeout: Duration,
@@ -472,6 +516,10 @@ mod tests {
 
     /// A fake `nos-configd`: answers the three requests ZTP makes.
     fn fake_configd(path: &Path, factory_default: bool, cfg: Config) {
+        fake_configd_applying(path, factory_default, cfg, false);
+    }
+
+    fn fake_configd_applying(path: &Path, factory_default: bool, cfg: Config, apply: bool) {
         use futures::{SinkExt, StreamExt};
         use nos_proto::IpcCodec;
         use tokio_util::codec::{FramedRead, FramedWrite};
@@ -496,6 +544,10 @@ mod tests {
                         let ev = match req {
                             Request::IsFactoryDefault => Event::FactoryDefault(factory_default),
                             Request::Get => Event::Config(cfg.clone()),
+                            Request::ZtpApply { .. } if apply => Event::Committed {
+                                warnings: vec![],
+                                unsaved: false,
+                            },
                             Request::ZtpApply { .. } => Event::Error("no".into()),
                             _ => Event::Error("unexpected".into()),
                         };
@@ -625,5 +677,197 @@ mod tests {
         .await
         .unwrap_err();
         assert!(e.is_none());
+    }
+
+    /// A machine with one link whose lease calls are recorded; DHCP is spoken
+    /// on loopback.
+    struct FakeLink {
+        wire_to: SocketAddr,
+        calls: Mutex<Vec<&'static str>>,
+        links: Vec<Candidate>,
+        fail_lease: bool,
+    }
+
+    impl Link for FakeLink {
+        async fn candidates(&self, only: &[String]) -> Result<Vec<Candidate>, String> {
+            Ok(self
+                .links
+                .iter()
+                .filter(|c| only.is_empty() || only.contains(&c.name))
+                .cloned()
+                .collect())
+        }
+        async fn up(&self, _: u32) -> Result<(), String> {
+            self.calls.lock().unwrap().push("up");
+            Ok(())
+        }
+        async fn add_lease(&self, _: u32, _: &Plan) -> Result<(), String> {
+            self.calls.lock().unwrap().push("add");
+            if self.fail_lease {
+                Err("no right".into())
+            } else {
+                Ok(())
+            }
+        }
+        async fn remove_lease(&self, _: u32, _: &Plan) -> Result<(), String> {
+            self.calls.lock().unwrap().push("remove");
+            Err("already gone".into())
+        }
+        fn wire(&self) -> Wire {
+            Wire {
+                client_port: 0,
+                dest: self.wire_to,
+                device: false,
+            }
+        }
+    }
+
+    /// A DHCP server offering a lease whose config file is `url` with `hash`.
+    async fn lease_server(url: String, hash: Option<[u8; 32]>) -> SocketAddr {
+        let sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = sock.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buf = [0u8; dhcp::MAX_PACKET];
+            let reply = Reply {
+                yiaddr: Ipv4Addr::new(10, 0, 0, 50),
+                server_id: Some(Ipv4Addr::new(10, 0, 0, 1)),
+                subnet_mask: Some(Ipv4Addr::new(255, 255, 255, 0)),
+                routers: vec![Ipv4Addr::new(10, 0, 0, 1)],
+                bootfile: Some(url.into_bytes()),
+                file_sha256: hash.map(|h| h.to_vec()),
+                ..Reply::default()
+            };
+            loop {
+                let (n, from) = sock.recv_from(&mut buf).await.unwrap();
+                let Some((xid, mac, kind)) = dhcp::parse_request(&buf[..n]) else {
+                    continue;
+                };
+                let answer = match kind {
+                    dhcp::MsgType::Discover => dhcp::MsgType::Offer,
+                    dhcp::MsgType::Request => dhcp::MsgType::Ack,
+                    _ => continue,
+                };
+                sock.send_to(&dhcp::encode_reply(answer, xid, mac, &reply), from)
+                    .await
+                    .unwrap();
+            }
+        });
+        addr
+    }
+
+    fn params(socket: PathBuf) -> Params {
+        Params {
+            config_socket: socket,
+            dhcp_timeout: Duration::from_secs(3),
+            retry_min: Duration::from_millis(100),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_good_offer_is_fetched_applied_and_the_lease_removed() {
+        use sha2::{Digest, Sha256};
+        let yaml: &'static [u8] = Box::leak(
+            serde_norway::to_string(&Config::default())
+                .unwrap()
+                .into_bytes()
+                .into(),
+        );
+        let port = file_server(yaml).await;
+        let hash: [u8; 32] = Sha256::digest(yaml).into();
+        let wire_to = lease_server(format!("http://127.0.0.1:{port}/ztp.yaml"), Some(hash)).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let sock = tmp.path().join("configd.sock");
+        fake_configd_applying(&sock, true, Config::default(), true);
+        let link = FakeLink {
+            wire_to,
+            calls: Mutex::new(vec![]),
+            links: vec![cand()],
+            fail_lease: false,
+        };
+        let (_tx, rx) = watch::channel(false);
+        let st = Shared::new();
+        // The file defines no user, so the round fails after the lease came and
+        // went; the retry then fails the same way: Failed, with the reason.
+        let t = tokio::spawn({
+            let st = st.clone();
+            async move {
+                run_with(&link, params(sock), st, rx).await;
+                link.calls.into_inner().unwrap()
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let s = st.get();
+        assert_eq!(s.state, ZtpState::Failed, "{s:?}");
+        assert!(
+            s.last_error.as_deref().unwrap().contains("no user"),
+            "{s:?}"
+        );
+        t.abort();
+    }
+
+    #[tokio::test]
+    async fn a_file_with_a_user_is_applied() {
+        use sha2::{Digest, Sha256};
+        let mut c = Config::default();
+        c.users.push(nos_proto::User {
+            name: "admin".into(),
+            ..Default::default()
+        });
+        let yaml: &'static [u8] =
+            Box::leak(serde_norway::to_string(&c).unwrap().into_bytes().into());
+        let port = file_server(yaml).await;
+        let hash: [u8; 32] = Sha256::digest(yaml).into();
+        let wire_to = lease_server(format!("http://127.0.0.1:{port}/ztp.yaml"), Some(hash)).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let sock = tmp.path().join("configd.sock");
+        fake_configd_applying(&sock, true, Config::default(), true);
+        let link = FakeLink {
+            wire_to,
+            calls: Mutex::new(vec![]),
+            links: vec![cand()],
+            fail_lease: false,
+        };
+        let (_tx, rx) = watch::channel(false);
+        let st = Shared::new();
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            run_with(&link, params(sock), st.clone(), rx),
+        )
+        .await
+        .unwrap();
+        let s = st.get();
+        assert_eq!(s.state, ZtpState::Applied, "{s:?}");
+        assert!(s.applied_at.is_some());
+        assert_eq!(*link.calls.lock().unwrap(), ["up", "add", "remove"]);
+    }
+
+    #[tokio::test]
+    async fn an_offer_ztp_refuses_and_a_lease_it_cannot_apply_fail_the_round() {
+        // https without a pin: refused before any lease.
+        let wire_to = lease_server("https://127.0.0.1/ztp.yaml".into(), None).await;
+        let link = FakeLink {
+            wire_to,
+            calls: Mutex::new(vec![]),
+            links: vec![cand()],
+            fail_lease: false,
+        };
+        let st = Shared::new();
+        let e = round_over(&link, &params("/nonexistent".into()), &[], &st)
+            .await
+            .unwrap_err();
+        assert!(e.contains("offer refused"), "{e}");
+        assert_eq!(*link.calls.lock().unwrap(), ["up"]);
+        // A lease the kernel refuses.
+        let wire_to = lease_server("http://127.0.0.1:1/ztp.yaml".into(), Some([1; 32])).await;
+        let link = FakeLink {
+            wire_to,
+            calls: Mutex::new(vec![]),
+            links: vec![cand()],
+            fail_lease: true,
+        };
+        let e = round_over(&link, &params("/nonexistent".into()), &[], &st)
+            .await
+            .unwrap_err();
+        assert!(e.contains("applying the lease"), "{e}");
     }
 }
