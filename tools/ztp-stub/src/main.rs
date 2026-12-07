@@ -68,7 +68,10 @@ fn pick(opt: &str, auto: [u8; 32]) -> anyhow::Result<Option<Vec<u8>>> {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     // `nos-ztp-stub client <iface> <mac>`: a DHCP client on one link (#1743).
-    let raw: Vec<String> = std::env::args().skip(1).collect();
+    let raw: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
     if raw.first().map(String::as_str) == Some("client") {
         return client(&raw[1..], &Net::default()).await;
     }
