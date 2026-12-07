@@ -123,6 +123,36 @@ pub fn apply_ao_delta(
     Ok(())
 }
 
+/// `apply_auth` on a listener for every address of a `listen-range` (#1741):
+/// the kernel matches the most specific key, so a static peer's own key wins.
+pub fn apply_range_auth(fd: RawFd, range: ipnet::IpNet, auth: &ResolvedAuth) -> io::Result<()> {
+    let (addr, len) = (range.network(), range.prefix_len());
+    match auth {
+        ResolvedAuth::Md5(password) => {
+            nos_tcp_auth::set_md5_key_prefix(fd, addr, len, password.as_bytes())
+        }
+        ResolvedAuth::Ao(keys) => keys.iter().try_for_each(|key| {
+            let key = nos_tcp_auth::AoKey {
+                set_current: false,
+                set_rnext: false,
+                ..key.clone()
+            };
+            nos_tcp_auth::add_ao_key_prefix(fd, addr, len, &key)
+        }),
+    }
+}
+
+/// Removes what `apply_range_auth` installed for `range`.
+pub fn remove_range_auth(fd: RawFd, range: ipnet::IpNet, auth: &ResolvedAuth) -> io::Result<()> {
+    let (addr, len) = (range.network(), range.prefix_len());
+    match auth {
+        ResolvedAuth::Md5(_) => nos_tcp_auth::remove_md5_key_prefix(fd, addr, len),
+        ResolvedAuth::Ao(keys) => keys.iter().try_for_each(|key| {
+            nos_tcp_auth::delete_ao_key_prefix(fd, addr, len, key.send_id, key.recv_id)
+        }),
+    }
+}
+
 /// Removes whatever `apply_auth` installed for `peer` on `fd`.
 pub fn remove_auth(fd: RawFd, peer: IpAddr, auth: &ResolvedAuth) -> io::Result<()> {
     match auth {

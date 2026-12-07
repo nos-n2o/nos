@@ -10,7 +10,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nos_bgp::collision::FsmCommand;
-use nos_bgp::session::{LocalIdentity, ResolvedAuth, ResolvedPeer, SessionManager, VrfRequirement};
+use nos_bgp::session::{
+    ListenRanges, LocalIdentity, ResolvedAuth, ResolvedPeer, SessionManager, VrfRequirement,
+};
 use nos_proto::bgp::BgpSessionState;
 use nos_proto::{AddressFamily, BgpShutdown, RedistributeUpdate, RedistributedRoute};
 use nos_test_support::free_port;
@@ -54,6 +56,9 @@ fn peer(remote: Ipv4Addr, source: Ipv4Addr, remote_as: u32) -> ResolvedPeer {
         local_as: None,
         allowas_in: None,
         remote_as_kind: None,
+        dynamic_range: None,
+        interface: None,
+        scope_id: None,
         as_override: false,
         remove_private_as: None,
         default_originate_ipv4: None,
@@ -95,12 +100,23 @@ impl Router {
     }
 
     async fn apply_with(&self, peers: Vec<ResolvedPeer>, rpki_caches: &[nos_proto::RpkiCache]) {
+        self.apply_full(peers, ListenRanges::default(), rpki_caches)
+            .await;
+    }
+
+    async fn apply_full(
+        &self,
+        peers: Vec<ResolvedPeer>,
+        listen: ListenRanges,
+        rpki_caches: &[nos_proto::RpkiCache],
+    ) {
         self.manager
             .reconcile(
                 VrfRequirement::Resolved("unscoped".to_string()),
                 Some("rt1".to_string()),
                 self.local,
                 peers,
+                listen,
                 Arc::new(nos_rpl::ACCEPT_ALL.clone()),
                 Vec::new(),
                 Vec::new(),
@@ -443,6 +459,86 @@ async fn md5_on_both_ends_establishes_over_localhost() {
     }])
     .await;
     a.wait_for(BgpSessionState::Established).await;
+    a.manager.shutdown().await;
+    b.manager.shutdown().await;
+}
+
+/// A connection from `source` to `port` on A is closed by A at once.
+async fn turned_away(source: Ipv4Addr, port: u16) -> bool {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind(SocketAddr::new(source.into(), 0)).unwrap();
+    let mut s = socket
+        .connect(SocketAddr::new(A.into(), port))
+        .await
+        .unwrap();
+    let mut buf = [0u8; 1];
+    let n = tokio::time::timeout(Duration::from_secs(5), s.read(&mut buf))
+        .await
+        .unwrap()
+        .unwrap_or(0);
+    n == 0
+}
+
+/// #1741 over localhost: A has only a `listen-range`, B dials it and becomes
+/// a dynamic peer; outside the range or over `listen-limit` is refused;
+/// clear re-creates it; `listen-idle` deletes it; an MD5 key on the range
+/// works; removing the range ends the session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn listen_range_accepts_and_retires_a_dynamic_peer() {
+    let (a, b, a_port) = routers();
+    let range = |limit, auth: Option<ResolvedAuth>| ListenRanges {
+        ranges: vec![ResolvedPeer {
+            dynamic_range: Some("127.0.0.0/30".parse().unwrap()),
+            auth,
+            ..peer(Ipv4Addr::new(127, 0, 0, 0), A, 65002)
+        }],
+        limit,
+        idle: Duration::from_millis(300),
+    };
+    a.apply_full(vec![], range(10, None), &[]).await;
+    b.apply(vec![peer(A, B, 65001)]).await;
+    a.wait_for(BgpSessionState::Established).await;
+    let s = &a.manager.peer_summaries().await[0];
+    assert!(s.dynamic);
+    assert_eq!(s.listen_range.as_deref(), Some("127.0.0.0/30"));
+    assert_eq!(s.remote_address, IpAddr::V4(B));
+
+    assert!(
+        turned_away(Ipv4Addr::new(127, 0, 0, 9), a_port).await,
+        "outside"
+    );
+    a.apply_full(vec![], range(1, None), &[]).await;
+    assert!(
+        turned_away(Ipv4Addr::new(127, 0, 0, 3), a_port).await,
+        "limit"
+    );
+    assert_eq!(a.state().await, Some(BgpSessionState::Established), "kept");
+
+    assert!(a.manager.clear_peer(IpAddr::V4(B)).await);
+    a.wait_for(BgpSessionState::Established).await;
+
+    b.apply(vec![]).await;
+    eventually("idle dynamic peer deleted", || async {
+        a.manager.peer_summaries().await.is_empty()
+    })
+    .await;
+
+    let md5 = Some(ResolvedAuth::Md5("secret".to_string()));
+    a.apply_full(vec![], range(1, md5.clone()), &[]).await;
+    b.apply(vec![ResolvedPeer {
+        auth: md5,
+        ..peer(A, B, 65001)
+    }])
+    .await;
+    a.wait_for(BgpSessionState::Established).await;
+
+    a.apply_full(vec![], ListenRanges::default(), &[]).await;
+    assert_eq!(
+        a.manager.peer_summaries().await,
+        [] as [nos_proto::PeerSummary; 0]
+    );
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_ne!(b.state().await, Some(BgpSessionState::Established));
     a.manager.shutdown().await;
     b.manager.shutdown().await;
 }

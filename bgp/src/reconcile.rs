@@ -14,7 +14,9 @@ use crate::fsm;
 use crate::interface_client;
 use crate::policy::PolicyCache;
 use crate::rib_client;
-use crate::session::{LocalIdentity, ResolvedAuth, ResolvedPeer, SessionManager, VrfRequirement};
+use crate::session::{
+    ListenRanges, LocalIdentity, ResolvedAuth, ResolvedPeer, SessionManager, VrfRequirement,
+};
 use nos_daemon::config;
 use nos_daemon::watchdog;
 
@@ -134,97 +136,156 @@ fn resolve_peers(
         let Some(group) = own.peer_groups.iter().find(|g| g.name == peer.peer_group) else {
             continue;
         };
-        let source_address = source_addrs.get(group.name.as_str()).and_then(|addrs| {
-            addrs
-                .iter()
-                .find(|a| a.is_ipv4() == peer.remote_address.is_ipv4())
-                .copied()
-        });
-        peers.push(ResolvedPeer {
-            remote_address: peer.remote_address,
-            source_address,
-            remote_as: group.remote_as,
-            remote_as_kind: group.remote_as_kind,
-            peer_group: peer.peer_group.clone(),
-            hold_time: group.hold_time.unwrap_or(nos_proto::HOLD_TIME_DEFAULT),
-            keepalive_interval: group.keepalive_interval,
-            connect_retry_time: group
-                .connect_retry_time
-                .map_or(fsm::CONNECT_RETRY_TIME, |s| {
-                    Duration::from_secs(u64::from(s))
-                }),
-            mrai: Duration::from_secs(u64::from(group.mrai.unwrap_or(0))),
-            route_refresh_stale_time: Duration::from_secs(u64::from(
-                group
-                    .route_refresh_stale_time
-                    .unwrap_or(nos_proto::ROUTE_REFRESH_STALE_TIME_DEFAULT_SECS),
-            )),
-            send_hold_time: group.send_hold_time,
-            damping: group.damping,
-            max_hops: group.max_hops,
-            auth: group
-                .auth
-                .as_ref()
-                .and_then(|a| ResolvedAuth::resolve(a, cfg)),
-            next_hop: group.next_hop,
-            address_families: group.address_families.clone(),
-            route_reflector_client: group.route_reflector_client,
-            route_server_client: group.route_server_client,
-            import_policy: policy_cache.resolve(group.import_policy.as_deref()),
-            export_policy: policy_cache.resolve(group.export_policy.as_deref()),
-            evpn_import_policy: group
-                .evpn_import_policy
-                .as_deref()
-                .map(|n| policy_cache.resolve(Some(n))),
-            flowspec_import_policy: group
-                .flowspec_import_policy
-                .as_deref()
-                .map(|n| policy_cache.resolve(Some(n))),
-            flowspec_export_policy: group
-                .flowspec_export_policy
-                .as_deref()
-                .map(|n| policy_cache.resolve(Some(n))),
-            shutdown: peer.shutdown.clone().or_else(|| group.shutdown.clone()),
-            maximum_prefix: group.maximum_prefix,
-            announce_rpki_state: group.announce_rpki_state,
-            soft_reconfiguration_inbound: group.soft_reconfiguration_inbound,
-            blackhole: group.blackhole.as_ref().map(|b| {
-                Arc::new(
-                    cfg.prefix_lists
-                        .iter()
-                        .filter(|l| l.name == b.prefix_list)
-                        .flat_map(|l| &l.entries)
-                        .map(|e| nos_rpl::PrefixListEntry {
-                            cidr: e.cidr,
-                            range: e.range,
-                        })
-                        .collect(),
-                )
-            }),
-            local_as: group.local_as,
-            allowas_in: group.allowas_in,
-            as_override: group.as_override,
-            remove_private_as: group.remove_private_as,
-            default_originate_ipv4: group
-                .default_originate_ipv4
-                .as_ref()
-                .map(|d| d.policy.as_deref().map(|n| policy_cache.resolve(Some(n)))),
-            default_originate_ipv6: group
-                .default_originate_ipv6
-                .as_ref()
-                .map(|d| d.policy.as_deref().map(|n| policy_cache.resolve(Some(n)))),
-            enforce_first_as: group.enforce_first_as.unwrap_or(true),
-            flowspec_validation: group.flowspec_validation,
-            add_path: group.effective_add_path(),
-            add_path_send_count: group.effective_add_path_send_count(),
-            role: group.role,
-            strict_mode: group.strict_mode,
-            confed_id: own.confederation.identifier,
-            confed_member: own.confederation.is_member(group.remote_as),
-            graceful_restart: own.graceful_restart.enabled_restart_time(),
-        });
+        peers.push(resolve_one(
+            own,
+            group,
+            peer.remote_address,
+            peer.shutdown.clone(),
+            source_addrs,
+            policy_cache,
+            cfg,
+        ));
     }
     peers
+}
+
+/// The `listen-range` templates (#1741): each range's peer-group resolved as
+/// a peer at the range's network address, marked `dynamic_range`.
+fn resolve_listen(
+    own: &nos_proto::BgpInstance,
+    source_addrs: &HashMap<&str, Vec<IpAddr>>,
+    policy_cache: &mut PolicyCache,
+    cfg: &nos_proto::Config,
+) -> ListenRanges {
+    let mut ranges = Vec::new();
+    for r in &own.listen_ranges {
+        let Some(group) = own.peer_groups.iter().find(|g| g.name == r.peer_group) else {
+            warn!(range = %r.prefix, peer_group = %r.peer_group, "listen-range peer-group is not in this instance");
+            continue;
+        };
+        let mut template = resolve_one(
+            own,
+            group,
+            r.prefix.network(),
+            group.shutdown.clone(),
+            source_addrs,
+            policy_cache,
+            cfg,
+        );
+        template.dynamic_range = Some(r.prefix);
+        ranges.push(template);
+    }
+    ListenRanges {
+        ranges,
+        limit: own.listen_limit.unwrap_or(nos_proto::LISTEN_LIMIT_DEFAULT) as usize,
+        idle: Duration::from_secs(u64::from(
+            own.listen_idle.unwrap_or(nos_proto::LISTEN_IDLE_DEFAULT),
+        )),
+    }
+}
+
+/// One peer at `addr` with `group`'s settings.
+fn resolve_one(
+    own: &nos_proto::BgpInstance,
+    group: &nos_proto::BgpPeerGroup,
+    addr: IpAddr,
+    shutdown: Option<nos_proto::BgpShutdown>,
+    source_addrs: &HashMap<&str, Vec<IpAddr>>,
+    policy_cache: &mut PolicyCache,
+    cfg: &nos_proto::Config,
+) -> ResolvedPeer {
+    let source_address = source_addrs.get(group.name.as_str()).and_then(|addrs| {
+        addrs
+            .iter()
+            .find(|a| a.is_ipv4() == addr.is_ipv4())
+            .copied()
+    });
+    ResolvedPeer {
+        remote_address: addr,
+        source_address,
+        remote_as: group.remote_as,
+        remote_as_kind: group.remote_as_kind,
+        dynamic_range: None,
+        interface: None,
+        scope_id: None,
+        peer_group: group.name.clone(),
+        hold_time: group.hold_time.unwrap_or(nos_proto::HOLD_TIME_DEFAULT),
+        keepalive_interval: group.keepalive_interval,
+        connect_retry_time: group
+            .connect_retry_time
+            .map_or(fsm::CONNECT_RETRY_TIME, |s| {
+                Duration::from_secs(u64::from(s))
+            }),
+        mrai: Duration::from_secs(u64::from(group.mrai.unwrap_or(0))),
+        route_refresh_stale_time: Duration::from_secs(u64::from(
+            group
+                .route_refresh_stale_time
+                .unwrap_or(nos_proto::ROUTE_REFRESH_STALE_TIME_DEFAULT_SECS),
+        )),
+        send_hold_time: group.send_hold_time,
+        damping: group.damping,
+        max_hops: group.max_hops,
+        auth: group
+            .auth
+            .as_ref()
+            .and_then(|a| ResolvedAuth::resolve(a, cfg)),
+        next_hop: group.next_hop,
+        address_families: group.address_families.clone(),
+        route_reflector_client: group.route_reflector_client,
+        route_server_client: group.route_server_client,
+        import_policy: policy_cache.resolve(group.import_policy.as_deref()),
+        export_policy: policy_cache.resolve(group.export_policy.as_deref()),
+        evpn_import_policy: group
+            .evpn_import_policy
+            .as_deref()
+            .map(|n| policy_cache.resolve(Some(n))),
+        flowspec_import_policy: group
+            .flowspec_import_policy
+            .as_deref()
+            .map(|n| policy_cache.resolve(Some(n))),
+        flowspec_export_policy: group
+            .flowspec_export_policy
+            .as_deref()
+            .map(|n| policy_cache.resolve(Some(n))),
+        shutdown: shutdown.or_else(|| group.shutdown.clone()),
+        maximum_prefix: group.maximum_prefix,
+        announce_rpki_state: group.announce_rpki_state,
+        soft_reconfiguration_inbound: group.soft_reconfiguration_inbound,
+        blackhole: group.blackhole.as_ref().map(|b| {
+            Arc::new(
+                cfg.prefix_lists
+                    .iter()
+                    .filter(|l| l.name == b.prefix_list)
+                    .flat_map(|l| &l.entries)
+                    .map(|e| nos_rpl::PrefixListEntry {
+                        cidr: e.cidr,
+                        range: e.range,
+                    })
+                    .collect(),
+            )
+        }),
+        local_as: group.local_as,
+        allowas_in: group.allowas_in,
+        as_override: group.as_override,
+        remove_private_as: group.remove_private_as,
+        default_originate_ipv4: group
+            .default_originate_ipv4
+            .as_ref()
+            .map(|d| d.policy.as_deref().map(|n| policy_cache.resolve(Some(n)))),
+        default_originate_ipv6: group
+            .default_originate_ipv6
+            .as_ref()
+            .map(|d| d.policy.as_deref().map(|n| policy_cache.resolve(Some(n)))),
+        enforce_first_as: group.enforce_first_as.unwrap_or(true),
+        flowspec_validation: group.flowspec_validation,
+        add_path: group.effective_add_path(),
+        add_path_send_count: group.effective_add_path_send_count(),
+        role: group.role,
+        strict_mode: group.strict_mode,
+        confed_id: own.confederation.identifier,
+        confed_member: own.confederation.is_member(group.remote_as),
+        graceful_restart: own.graceful_restart.enabled_restart_time(),
+    }
 }
 
 /// Each peer's RFC 8326 knobs from its group. Kept out of `ResolvedPeer` so
@@ -321,6 +382,7 @@ async fn resync(
     }
 
     let peers = resolve_peers(own, &source_addrs, policy_cache, &cfg);
+    let listen = resolve_listen(own, &source_addrs, policy_cache, &cfg);
 
     let local = LocalIdentity {
         asn: own.asn,
@@ -396,6 +458,7 @@ async fn resync(
             routing_table,
             local,
             peers,
+            listen,
             redistribute_policy,
             fdb_domains,
             evpn_tables,

@@ -19,6 +19,10 @@ use std::os::fd::RawFd;
 pub const MAX_KEY_LEN: usize = 80;
 
 const TCP_MD5SIG: libc::c_int = 14;
+/// `TCP_MD5SIG_EXT`: `TCP_MD5SIG` honouring `tcpm_flags` (prefix, ifindex).
+const TCP_MD5SIG_EXT: libc::c_int = 32;
+/// `TCP_MD5SIG_FLAG_PREFIX`: `tcpm_prefixlen` is valid.
+const TCP_MD5SIG_FLAG_PREFIX: u8 = 1;
 const TCP_AO_ADD_KEY: libc::c_int = 38;
 const TCP_AO_DEL_KEY: libc::c_int = 39;
 const TCP_AO_INFO: libc::c_int = 40;
@@ -81,13 +85,24 @@ pub struct AoKey {
 /// Sets (or replaces) this socket's `TCP_MD5SIG` key for `peer`. `key` must
 /// be non-empty and at most [`MAX_KEY_LEN`] bytes.
 pub fn set_md5_key(fd: RawFd, peer: IpAddr, key: &[u8]) -> io::Result<()> {
-    set_md5_key_raw(fd, peer, key)
+    set_md5_key_raw(fd, peer, prefix_len(peer), key)
 }
 
 /// Removes this socket's `TCP_MD5SIG` key for `peer` (a zero-length key is
 /// the kernel's documented delete signal).
 pub fn remove_md5_key(fd: RawFd, peer: IpAddr) -> io::Result<()> {
-    set_md5_key_raw(fd, peer, &[])
+    set_md5_key_raw(fd, peer, prefix_len(peer), &[])
+}
+
+/// `set_md5_key` for every address in `peer/prefix` (a listener serving a
+/// whole range, #1741); a host-length prefix is `set_md5_key`.
+pub fn set_md5_key_prefix(fd: RawFd, peer: IpAddr, prefix: u8, key: &[u8]) -> io::Result<()> {
+    set_md5_key_raw(fd, peer, prefix, key)
+}
+
+/// Removes what `set_md5_key_prefix` installed for `peer/prefix`.
+pub fn remove_md5_key_prefix(fd: RawFd, peer: IpAddr, prefix: u8) -> io::Result<()> {
+    set_md5_key_raw(fd, peer, prefix, &[])
 }
 
 /// Adds one TCP-AO key (`TCP_AO_ADD_KEY`) for `peer` to this socket. The
@@ -95,6 +110,12 @@ pub fn remove_md5_key(fd: RawFd, peer: IpAddr) -> io::Result<()> {
 /// existing key for that peer (RFC 5925 §3.1) — it never replaces one.
 /// `key.key` must be at most [`MAX_KEY_LEN`] bytes.
 pub fn add_ao_key(fd: RawFd, peer: IpAddr, key: &AoKey) -> io::Result<()> {
+    add_ao_key_prefix(fd, peer, prefix_len(peer), key)
+}
+
+/// `add_ao_key` for every address in `peer/prefix` (#1741). The kernel needs
+/// every peer of the prefix to use the same `SendID`/`RecvID`.
+pub fn add_ao_key_prefix(fd: RawFd, peer: IpAddr, prefix: u8, key: &AoKey) -> io::Result<()> {
     if key.key.len() > MAX_KEY_LEN {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -117,7 +138,7 @@ pub fn add_ao_key(fd: RawFd, peer: IpAddr, key: &AoKey) -> io::Result<()> {
         flags |= 1 << 1;
     }
     add.flags = flags;
-    add.prefix = prefix_len(peer);
+    add.prefix = prefix;
     add.sndid = key.send_id;
     add.rcvid = key.recv_id;
     add.maclen = 0; // 0 => kernel default truncated MAC length for the algorithm.
@@ -134,10 +155,21 @@ pub fn add_ao_key(fd: RawFd, peer: IpAddr, key: &AoKey) -> io::Result<()> {
 /// Removes one TCP-AO key (`TCP_AO_DEL_KEY`) identified by `(send_id,
 /// recv_id)` for `peer` from this socket.
 pub fn delete_ao_key(fd: RawFd, peer: IpAddr, send_id: u8, recv_id: u8) -> io::Result<()> {
+    delete_ao_key_prefix(fd, peer, prefix_len(peer), send_id, recv_id)
+}
+
+/// Removes what `add_ao_key_prefix` installed for `peer/prefix`.
+pub fn delete_ao_key_prefix(
+    fd: RawFd,
+    peer: IpAddr,
+    prefix: u8,
+    send_id: u8,
+    recv_id: u8,
+) -> io::Result<()> {
     let mut del: TcpAoDel = zeroed();
     write_sockaddr(&mut del.addr, peer);
     del.ifindex = 0; // see add_ao_key's comment on ifindex.
-    del.prefix = prefix_len(peer);
+    del.prefix = prefix;
     del.sndid = send_id;
     del.rcvid = recv_id;
     setsockopt(fd, TCP_AO_DEL_KEY, &del)
@@ -224,7 +256,14 @@ fn read_ao_info(fd: RawFd) -> io::Result<TcpAoInfoOpt> {
     Ok(info)
 }
 
-fn set_md5_key_raw(fd: RawFd, peer: IpAddr, key: &[u8]) -> io::Result<()> {
+fn set_md5_key_raw(fd: RawFd, peer: IpAddr, prefix: u8, key: &[u8]) -> io::Result<()> {
+    let (opt, sig) = md5_request(peer, prefix, key)?;
+    setsockopt(fd, opt, &sig)
+}
+
+/// The `setsockopt` option and struct for a key on `peer/prefix`: plain
+/// `TCP_MD5SIG` for a host prefix, `TCP_MD5SIG_EXT` with the prefix flag else.
+fn md5_request(peer: IpAddr, prefix: u8, key: &[u8]) -> io::Result<(libc::c_int, TcpMd5Sig)> {
     if key.len() > MAX_KEY_LEN {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -235,7 +274,12 @@ fn set_md5_key_raw(fd: RawFd, peer: IpAddr, key: &[u8]) -> io::Result<()> {
     write_sockaddr(&mut sig.addr, peer);
     sig.keylen = u16::try_from(key.len()).expect("checked above");
     sig.key[..key.len()].copy_from_slice(key);
-    setsockopt(fd, TCP_MD5SIG, &sig)
+    if prefix == prefix_len(peer) {
+        return Ok((TCP_MD5SIG, sig));
+    }
+    sig.flags = TCP_MD5SIG_FLAG_PREFIX;
+    sig.prefixlen = prefix;
+    Ok((TCP_MD5SIG_EXT, sig))
 }
 
 /// Enables RFC 5082 GTSM on `fd` for a peer at most `hops` routers away
@@ -384,7 +428,7 @@ fn setsockopt<T>(fd: RawFd, name: libc::c_int, value: &T) -> io::Result<()> {
 #[repr(C)]
 struct TcpMd5Sig {
     addr: libc::sockaddr_storage, // tcpm_addr
-    flags: u8,                    // tcpm_flags — always 0 here (no TCP_MD5SIG_EXT use)
+    flags: u8,                    // tcpm_flags — FLAG_PREFIX for a range key (TCP_MD5SIG_EXT)
     prefixlen: u8,                // tcpm_prefixlen — unused unless FLAG_PREFIX is set
     keylen: u16,                  // tcpm_keylen
     ifindex: i32,                 // tcpm_ifindex — unused unless FLAG_IFINDEX is set
@@ -514,6 +558,28 @@ mod tests {
     fn oversized_md5_key_is_rejected() {
         let err = set_md5_key(-1, IpAddr::V4(Ipv4Addr::LOCALHOST), &[0u8; 81]).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn md5_prefix_key_uses_the_ext_option() {
+        let v4 = IpAddr::V4(Ipv4Addr::new(10, 9, 0, 0));
+        let (opt, sig) = md5_request(v4, 32, b"k").unwrap();
+        assert_eq!((opt, sig.flags, sig.prefixlen), (TCP_MD5SIG, 0, 0));
+        let (opt, sig) = md5_request(v4, 16, b"k").unwrap();
+        assert_eq!(opt, TCP_MD5SIG_EXT);
+        assert_eq!((sig.flags, sig.prefixlen, sig.keylen), (1, 16, 1));
+        let v6 = IpAddr::V6(Ipv6Addr::LOCALHOST);
+        assert_eq!(md5_request(v6, 128, b"").unwrap().0, TCP_MD5SIG);
+        assert_eq!(md5_request(v6, 64, b"").unwrap().0, TCP_MD5SIG_EXT);
+    }
+
+    #[test]
+    fn oversized_prefix_keys_are_rejected() {
+        let v4 = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let e = set_md5_key_prefix(-1, v4, 8, &[0u8; 81]).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        assert!(remove_md5_key_prefix(-1, v4, 8).is_err(), "bad fd");
+        assert!(delete_ao_key_prefix(-1, v4, 8, 1, 1).is_err(), "bad fd");
     }
 
     #[test]

@@ -311,6 +311,9 @@ fn resolved_peer(addr: &str, shutdown: bool) -> ResolvedPeer {
         local_as: None,
         allowas_in: None,
         remote_as_kind: None,
+        dynamic_range: None,
+        interface: None,
+        scope_id: None,
         as_override: false,
         remove_private_as: None,
         default_originate_ipv4: None,
@@ -998,4 +1001,44 @@ fn gs_knobs_come_from_the_peers_group_and_skip_peers_with_none_set() {
     assert_eq!(k.len(), 2);
     assert!(k[&"127.0.0.2".parse::<IpAddr>().unwrap()].send);
     assert!(k[&"127.0.0.4".parse::<IpAddr>().unwrap()].receive_off);
+}
+
+#[test]
+fn listen_ranges_resolve_their_group_and_defaults() {
+    let cfg = config(instance(json!({
+        "peer_groups": [group("g", json!({"hold_time": 30}))],
+        "listen_ranges": [
+            {"prefix": "10.9.0.0/16", "peer_group": "g"},
+            {"prefix": "10.8.0.0/16", "peer_group": "missing"},
+        ],
+    })));
+    let mut cache = PolicyCache::default();
+    let listen = crate::reconcile::resolve_listen(
+        own(&cfg),
+        &std::collections::HashMap::new(),
+        &mut cache,
+        &cfg,
+    );
+    assert_eq!(
+        listen.ranges.len(),
+        1,
+        "a range of another group is skipped"
+    );
+    let t = &listen.ranges[0];
+    assert_eq!(t.dynamic_range, Some("10.9.0.0/16".parse().unwrap()));
+    assert_eq!((t.hold_time, t.remote_as), (30, 65002));
+    assert_eq!(listen.limit, nos_proto::LISTEN_LIMIT_DEFAULT as usize);
+    assert_eq!(listen.idle, Duration::from_secs(60));
+
+    let cfg = config(instance(json!({
+        "peer_groups": [group("g", json!({}))],
+        "listen_limit": 2, "listen_idle": 5,
+    })));
+    let listen = crate::reconcile::resolve_listen(
+        own(&cfg),
+        &std::collections::HashMap::new(),
+        &mut cache,
+        &cfg,
+    );
+    assert_eq!((listen.limit, listen.idle), (2, Duration::from_secs(5)));
 }

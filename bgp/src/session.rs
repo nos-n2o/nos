@@ -93,6 +93,13 @@ pub struct ResolvedPeer {
     pub remote_as: u32,
     /// `remote-as internal|external` (#1741); `remote_as` is 0 then.
     pub remote_as_kind: Option<nos_proto::RemoteAsKind>,
+    /// The `listen-range` that accepted this dynamic peer (#1741); `None`
+    /// for a configured peer. A dynamic slot is never dialed.
+    pub dynamic_range: Option<IpNet>,
+    /// The interface of an unnumbered peer and its ifindex, the scope of
+    /// the link-local `remote_address` (#1742).
+    pub interface: Option<String>,
+    pub scope_id: Option<u32>,
     pub peer_group: String,
     pub hold_time: u16,
     pub keepalive_interval: Option<u16>,
@@ -358,6 +365,66 @@ struct PeerTask {
     task: Option<JoinHandle<()>>,
 }
 
+/// The `listen-range`s of the instance (#1741): one peer template per range
+/// (`remote_address` is the range's network address, `dynamic_range` set).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ListenRanges {
+    pub ranges: Vec<ResolvedPeer>,
+    /// Most dynamic peers at once; reaching it refuses new ones only.
+    pub limit: usize,
+    /// How long a dynamic peer stays down before its slot is deleted.
+    pub idle: Duration,
+}
+
+impl ListenRanges {
+    /// The peer for an inbound `addr`: the most specific range holding it.
+    pub fn peer_for(&self, addr: IpAddr) -> Option<ResolvedPeer> {
+        let template = self
+            .ranges
+            .iter()
+            .filter(|t| t.dynamic_range.is_some_and(|r| r.contains(&addr)))
+            .max_by_key(|t| t.dynamic_range.map(|r| r.prefix_len()))?;
+        Some(ResolvedPeer {
+            remote_address: addr,
+            ..template.clone()
+        })
+    }
+}
+
+/// How often a refused dynamic connection is logged, per range.
+const REFUSED_LOG_EVERY: Duration = Duration::from_secs(10);
+
+/// Dynamic-peer bookkeeping beside `SessionManager.peers`.
+#[derive(Default)]
+struct Dynamic {
+    /// Bumped at every start and end of a dynamic peer's session: an idle
+    /// reaper deletes the slot only if the epoch it saw did not move.
+    epochs: HashMap<IpAddr, u64>,
+    /// Per range (`None`: outside every range), the last refusal line and
+    /// the refusals since then.
+    refused: HashMap<Option<IpNet>, (Option<Instant>, u64)>,
+}
+
+impl Dynamic {
+    fn bump(&mut self, addr: IpAddr) -> u64 {
+        let e = self.epochs.entry(addr).or_default();
+        *e += 1;
+        *e
+    }
+
+    /// Counts one refusal for `key`; `Some(refusals since the last line)`
+    /// when a line is due (at most one per `REFUSED_LOG_EVERY`).
+    fn refused(&mut self, key: Option<IpNet>, now: Instant) -> Option<u64> {
+        let (last, n) = self.refused.entry(key).or_insert((None, 0));
+        *n += 1;
+        if last.is_some_and(|l| now.duration_since(l) < REFUSED_LOG_EVERY) {
+            return None;
+        }
+        *last = Some(now);
+        Some(std::mem::take(n))
+    }
+}
+
 struct Listeners {
     vrf: String,
     v4: JoinHandle<()>,
@@ -374,6 +441,8 @@ struct Listeners {
     /// later peer removal/change knows what to uninstall before installing
     /// the new state.
     applied_auth: HashMap<IpAddr, ResolvedAuth>,
+    /// The `listen-range` keys installed on the listeners (`sync_range_auth`).
+    range_auth: HashMap<IpNet, ResolvedAuth>,
 }
 
 /// A connection's `show bgp vpnv4|vpnv6` snapshot and the `(family, rd)` it
@@ -416,6 +485,10 @@ pub struct SessionManager {
     bfd_targets: watch::Sender<crate::bfd_client::Target>,
     /// What `nos-bfdd` last reported per guarded peer (`bfd_client::run`).
     bfd_states: std::sync::Mutex<HashMap<IpAddr, nos_proto::BfdState>>,
+    /// The `listen-range`s (#1741); dynamic slots live in `peers`, marked by
+    /// `ResolvedPeer::dynamic_range`, never in `peer_tasks`.
+    listen: std::sync::Mutex<ListenRanges>,
+    dynamic: std::sync::Mutex<Dynamic>,
 }
 
 /// `SessionManager::applied`.
@@ -494,6 +567,8 @@ impl SessionManager {
             rpki: Mutex::new(None),
             bfd_targets: watch::channel(crate::bfd_client::Target::default()).0,
             bfd_states: std::sync::Mutex::default(),
+            listen: std::sync::Mutex::default(),
+            dynamic: std::sync::Mutex::default(),
         })
     }
 
@@ -591,6 +666,7 @@ impl SessionManager {
         routing_table: Option<String>,
         local: LocalIdentity,
         desired: Vec<ResolvedPeer>,
+        listen: ListenRanges,
         redistribute_policy: Arc<nos_rpl::CompiledPolicy>,
         fdb_domains: Vec<String>,
         evpn_tables: Vec<String>,
@@ -617,6 +693,10 @@ impl SessionManager {
             self.vrf.send_replace(vrf.clone());
         }
         self.rebind_listeners(&vrf, &desired).await;
+        let statics: std::collections::HashSet<IpAddr> =
+            desired.iter().map(|p| p.remote_address).collect();
+        self.reconcile_dynamic(listen, &statics).await;
+        self.sync_range_auth().await;
         self.reconcile_peers(desired).await;
         self.reconcile_rpki(rpki_caches, rpki_auths, &vrf).await;
     }
@@ -987,6 +1067,13 @@ impl SessionManager {
         let Some(slot) = self.peers.read().await.get(&peer).cloned() else {
             return false;
         };
+        if slot.peer.dynamic_range.is_some() {
+            // A dynamic peer: Cease, then delete; its next connect is new.
+            self.stop_dynamic(peer, CeaseSubcode::AdministrativeReset)
+                .await;
+            info!(instance = %self.instance, peer = %peer, "bgp peer cleared");
+            return true;
+        }
         slot.clear_max_prefix();
         cease_established(&slot, CeaseSubcode::AdministrativeReset, Bytes::new()).await;
         info!(instance = %self.instance, peer = %peer, "bgp peer cleared");
@@ -1352,6 +1439,7 @@ impl SessionManager {
             v4_fd,
             v6_fd,
             applied_auth,
+            range_auth: HashMap::new(),
         })
     }
 
@@ -1380,11 +1468,11 @@ impl SessionManager {
     #[allow(clippy::similar_names)] // is_rr_client (reflector) vs. is_rs_client (server)
     async fn handle_inbound(self: &Arc<Self>, stream: TcpStream, remote: IpAddr) {
         let slot = self.peers.read().await.get(&remote).cloned();
+        let slot = match slot {
+            Some(slot) => Some(slot),
+            None => self.dynamic_slot(remote).await,
+        };
         let Some(slot) = slot else {
-            debug!(
-                instance = %self.instance, peer = %remote,
-                "rejecting inbound tcp connection from unconfigured peer"
-            );
             return;
         };
         if slot.peer.shutdown.is_some() {
@@ -1429,6 +1517,10 @@ impl SessionManager {
                 "cannot set tcp-ao rnext on inbound connection"
             );
         }
+        let dynamic = slot.peer.dynamic_range.is_some();
+        if dynamic {
+            self.dynamic.lock().expect("dynamic poisoned").bump(remote);
+        }
         info!(instance = %self.instance, peer = %remote, "accepted inbound bgp tcp session");
         let instance = self.instance.clone();
         let local = *self.local.borrow();
@@ -1447,6 +1539,7 @@ impl SessionManager {
         let export_policy = slot.export_policies().0;
         let bgp_rib = self.bgp_rib.clone();
         let task_slot = slot.clone();
+        let manager = self.clone();
         let task = tokio::spawn(async move {
             let outcome = fsm::run(
                 stream,
@@ -1475,8 +1568,215 @@ impl SessionManager {
             slot.clear(Role::Passive).await;
             reset_status_if_not_established(&slot).await;
             info!(instance = %instance, peer = %remote, outcome = ?outcome, "inbound bgp session ended");
+            if dynamic {
+                let epoch = manager
+                    .dynamic
+                    .lock()
+                    .expect("dynamic poisoned")
+                    .bump(remote);
+                tokio::spawn(manager.reap_dynamic(remote, slot, epoch));
+            }
         });
         task_slot.set_passive_task(task).await;
+    }
+
+    /// The slot for an inbound `remote` with no configured peer: a new
+    /// dynamic peer from the most specific `listen-range` (#1741), or `None`
+    /// (outside every range, or `listen-limit` reached; both logged at most
+    /// once per 10 s per range with the refusals counted).
+    async fn dynamic_slot(self: &Arc<Self>, remote: IpAddr) -> Option<Arc<PeerSlot>> {
+        let (peer, limit) = {
+            let listen = self.listen.lock().expect("listen poisoned");
+            if listen.ranges.is_empty() {
+                debug!(
+                    instance = %self.instance, peer = %remote,
+                    "rejecting inbound tcp connection from unconfigured peer"
+                );
+                return None;
+            }
+            (listen.peer_for(remote), listen.limit)
+        };
+        let Some(peer) = peer else {
+            if let Some(refused) = self.refused(None) {
+                info!(
+                    instance = %self.instance, peer = %remote, refused,
+                    "rejecting inbound tcp connection from an address outside every listen-range"
+                );
+            }
+            return None;
+        };
+        let range = peer.dynamic_range?;
+        let mut peers = self.peers.write().await;
+        if let Some(slot) = peers.get(&remote) {
+            return Some(slot.clone());
+        }
+        let live = peers
+            .values()
+            .filter(|s| s.peer.dynamic_range.is_some())
+            .count();
+        if live >= limit {
+            drop(peers);
+            if let Some(refused) = self.refused(Some(range)) {
+                warn!(
+                    instance = %self.instance, peer = %remote, range = %range, limit, refused,
+                    "bgp listen-limit reached, refusing dynamic peer"
+                );
+            }
+            return None;
+        }
+        let slot = PeerSlot::new(peer);
+        peers.insert(remote, slot.clone());
+        drop(peers);
+        let epoch = self.dynamic.lock().expect("dynamic poisoned").bump(remote);
+        info!(
+            instance = %self.instance, peer = %remote, range = %range,
+            peer_group = %slot.peer.peer_group,
+            "bgp dynamic peer created from listen-range"
+        );
+        tokio::spawn(self.clone().reap_dynamic(remote, slot.clone(), epoch));
+        Some(slot)
+    }
+
+    fn refused(&self, range: Option<IpNet>) -> Option<u64> {
+        self.dynamic
+            .lock()
+            .expect("dynamic poisoned")
+            .refused(range, Instant::now())
+    }
+
+    /// Deletes a dynamic slot still down `listen-idle` after its session
+    /// ended (or after it was created), unless a session started meanwhile.
+    /// ponytail: a connection accepted between the epoch check and the
+    /// removal runs on a slot no longer in `peers`; it ends with its session.
+    async fn reap_dynamic(self: Arc<Self>, addr: IpAddr, slot: Arc<PeerSlot>, epoch: u64) {
+        let idle = self.listen.lock().expect("listen poisoned").idle;
+        tokio::time::sleep(idle).await;
+        if slot.is_established().await {
+            return;
+        }
+        let mut peers = self.peers.write().await;
+        if !peers.get(&addr).is_some_and(|s| Arc::ptr_eq(s, &slot)) {
+            return;
+        }
+        {
+            let mut dynamic = self.dynamic.lock().expect("dynamic poisoned");
+            if dynamic.epochs.get(&addr) != Some(&epoch) {
+                return;
+            }
+            dynamic.epochs.remove(&addr);
+        }
+        peers.remove(&addr);
+        drop(peers);
+        info!(instance = %self.instance, peer = %addr, "bgp dynamic peer deleted after listen-idle");
+    }
+
+    /// Takes a dynamic peer down now (Cease `subcode`) and deletes its slot.
+    async fn stop_dynamic(&self, addr: IpAddr, subcode: CeaseSubcode) -> bool {
+        let Some(slot) = self.peers.write().await.remove(&addr) else {
+            return false;
+        };
+        self.dynamic
+            .lock()
+            .expect("dynamic poisoned")
+            .epochs
+            .remove(&addr);
+        slot.stop();
+        cease_established(&slot, subcode, Bytes::new()).await;
+        // The passive task is the only one a dynamic peer has (both-roles rule).
+        slot.stop_passive().await;
+        self.bgp_rib
+            .bmp()
+            .peer_down(addr, &crate::bmp::DownReason::LocalFsm(0));
+        self.bgp_rib
+            .lock()
+            .await
+            .peer_disconnected(addr, Disconnect::Hard);
+        info!(instance = %self.instance, peer = %addr, ?subcode, "bgp dynamic peer stopped");
+        true
+    }
+
+    /// Applies new `listen-range`s: a dynamic peer whose range is gone, now
+    /// configured statically (a static peer wins) or whose settings changed
+    /// is stopped; it reconnects through the new ranges. A lowered
+    /// `listen-limit` keeps live peers. ponytail: a policy-only change
+    /// restarts a dynamic peer instead of `Reapply`ing it in place.
+    async fn reconcile_dynamic(
+        &self,
+        listen: ListenRanges,
+        statics: &std::collections::HashSet<IpAddr>,
+    ) {
+        let running: Vec<(IpAddr, ResolvedPeer)> = self
+            .peers
+            .read()
+            .await
+            .iter()
+            .filter(|(_, s)| s.peer.dynamic_range.is_some())
+            .map(|(a, s)| (*a, s.peer.clone()))
+            .collect();
+        for (addr, peer) in running {
+            let want = if statics.contains(&addr) {
+                None
+            } else {
+                listen.peer_for(addr)
+            };
+            if want.as_ref() == Some(&peer) {
+                continue;
+            }
+            let subcode = if want.is_none() {
+                CeaseSubcode::PeerDeconfigured
+            } else {
+                CeaseSubcode::OtherConfigurationChange
+            };
+            self.stop_dynamic(addr, subcode).await;
+        }
+        *self.listen.lock().expect("listen poisoned") = listen;
+    }
+
+    /// Keeps each `listen-range`'s key installed on the listener for its
+    /// whole prefix (#1741), the way `sync_listener_auth` does per peer.
+    async fn sync_range_auth(&self) {
+        let want: HashMap<IpNet, ResolvedAuth> = self
+            .listen
+            .lock()
+            .expect("listen poisoned")
+            .ranges
+            .iter()
+            .filter_map(|t| Some((t.dynamic_range?, t.auth.clone()?)))
+            .collect();
+        let mut listeners = self.listeners.lock().await;
+        let Some(l) = listeners.as_mut() else {
+            return;
+        };
+        let stale: Vec<IpNet> = l
+            .range_auth
+            .iter()
+            .filter(|(n, a)| want.get(n) != Some(a))
+            .map(|(n, _)| *n)
+            .collect();
+        for net in stale {
+            let Some(auth) = l.range_auth.remove(&net) else {
+                continue;
+            };
+            let fd = listener_fd_for(net.addr(), l.v4_fd, l.v6_fd);
+            if let Err(e) = tcp::remove_range_auth(fd, net, &auth) {
+                warn!(instance = %self.instance, range = %net, error = %e, "failed to remove bgp listen-range auth key");
+            }
+        }
+        for (net, auth) in want {
+            if l.range_auth.contains_key(&net) {
+                continue;
+            }
+            let fd = listener_fd_for(net.addr(), l.v4_fd, l.v6_fd);
+            match tcp::apply_range_auth(fd, net, &auth) {
+                Ok(()) => {
+                    l.range_auth.insert(net, auth);
+                }
+                Err(e) => warn!(
+                    instance = %self.instance, range = %net, error = %e,
+                    "failed to install bgp listen-range auth key"
+                ),
+            }
+        }
     }
 
     #[allow(
@@ -1844,9 +2144,9 @@ fn to_peer_summary(
     let c = slot.counters().snapshot();
     let established = status.state == PeerState::Established;
     PeerSummary {
-        dynamic: false,
-        listen_range: None,
-        interface: None,
+        dynamic: slot.peer.dynamic_range.is_some(),
+        listen_range: slot.peer.dynamic_range.map(|r| r.to_string()),
+        interface: slot.peer.interface.clone(),
         ra_age_secs: None,
         remote_address: slot.peer.remote_address,
         peer_group: slot.peer.peer_group.clone(),
@@ -2494,6 +2794,9 @@ mod tests {
             local_as: None,
             allowas_in: None,
             remote_as_kind: None,
+            dynamic_range: None,
+            interface: None,
+            scope_id: None,
             as_override: false,
             remove_private_as: None,
             default_originate_ipv4: None,
@@ -2510,6 +2813,46 @@ mod tests {
 
     /// RFC 5065 §4: the OPEN carries the confederation identifier only to a
     /// peer outside the confederation.
+    #[test]
+    fn listen_range_picks_the_most_specific_range_per_family() {
+        let range = |p: &str, group: &str| ResolvedPeer {
+            dynamic_range: Some(p.parse().unwrap()),
+            peer_group: group.to_string(),
+            ..peer("0.0.0.0")
+        };
+        let listen = ListenRanges {
+            ranges: vec![
+                range("10.0.0.0/8", "wide"),
+                range("10.9.0.0/16", "narrow"),
+                range("2001:db8::/32", "v6"),
+            ],
+            limit: 10,
+            idle: Duration::from_secs(1),
+        };
+        let at = |a: &str| listen.peer_for(a.parse().unwrap());
+        let p = at("10.9.1.1").unwrap();
+        assert_eq!(p.peer_group, "narrow");
+        assert_eq!(p.remote_address, "10.9.1.1".parse::<IpAddr>().unwrap());
+        assert_eq!(at("10.1.1.1").unwrap().peer_group, "wide");
+        assert_eq!(at("2001:db8::7").unwrap().peer_group, "v6");
+        assert!(at("192.0.2.1").is_none());
+        assert!(at("2001:db9::1").is_none());
+    }
+
+    #[test]
+    fn refusal_lines_are_rate_limited_per_range_and_count_the_drops() {
+        let mut d = Dynamic::default();
+        let t0 = Instant::now();
+        let r = Some("10.0.0.0/8".parse().unwrap());
+        assert_eq!(d.refused(r, t0), Some(1));
+        assert_eq!(d.refused(r, t0 + Duration::from_secs(1)), None);
+        assert_eq!(d.refused(None, t0), Some(1), "other key");
+        assert_eq!(d.refused(r, t0 + Duration::from_secs(2)), None);
+        assert_eq!(d.refused(r, t0 + REFUSED_LOG_EVERY), Some(3));
+        assert_eq!(d.bump("10.0.0.1".parse().unwrap()), 1);
+        assert_eq!(d.bump("10.0.0.1".parse().unwrap()), 2);
+    }
+
     #[test]
     fn open_as_by_peer_kind() {
         let p = |remote_as, confed_member| ResolvedPeer {
