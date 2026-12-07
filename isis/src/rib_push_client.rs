@@ -1,0 +1,227 @@
+//! Pushes this instance's SPF routes to the owning `nos-ribd` for kernel
+//! installation: the IS-IS analogue of `nos-ospf`'s `rib_push_client`. One
+//! persistent connection per routing table, a `Full` snapshot on connect,
+//! then diffed `Add`/`Remove`. `nos-ribd` never replies, so a read returning
+//! means it went away: reconnect and send a fresh `Full`.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use ipnet::IpNet;
+use nos_proto::{IpcCodec, IsisRoute, IsisRouteUpdate, RibRequest, Role, ServiceRef};
+use tokio::io::AsyncReadExt;
+use tokio::sync::watch;
+use tokio_util::codec::FramedWrite;
+use tracing::{debug, info, warn};
+
+use nos_daemon::watchdog::resolve_once;
+
+/// Matches every other reconnect loop in this codebase.
+const RETRY_DELAY: Duration = Duration::from_secs(1);
+
+/// What changed from `old` to `new`, as push updates: every added or
+/// changed route, every vanished prefix.
+#[must_use]
+pub fn diff(
+    old: &BTreeMap<IpNet, IsisRoute>,
+    new: &BTreeMap<IpNet, IsisRoute>,
+) -> Vec<IsisRouteUpdate> {
+    let mut out: Vec<IsisRouteUpdate> = old
+        .keys()
+        .filter(|p| !new.contains_key(*p))
+        .map(|p| IsisRouteUpdate::Remove(*p))
+        .collect();
+    out.extend(
+        new.iter()
+            .filter(|(p, r)| old.get(*p) != Some(*r))
+            .map(|(_, r)| IsisRouteUpdate::Add(r.clone())),
+    );
+    out
+}
+
+fn by_prefix(routes: &[IsisRoute]) -> BTreeMap<IpNet, IsisRoute> {
+    routes.iter().map(|r| (r.prefix, r.clone())).collect()
+}
+
+async fn push<S>(writer: &mut S, instance: &str, updates: Vec<IsisRouteUpdate>) -> bool
+where
+    S: futures::Sink<RibRequest> + Unpin,
+{
+    if updates.is_empty() {
+        return true;
+    }
+    nos_proto::chunk::send_all(
+        writer,
+        IsisRouteUpdate::frames(updates)
+            .into_iter()
+            .map(|updates| RibRequest::PushIsisRoutes {
+                instance: instance.to_string(),
+                updates,
+            }),
+    )
+    .await
+}
+
+/// Waits `d` or until shutdown; `true` means shutting down.
+async fn wait(d: Duration, shutdown: &mut watch::Receiver<bool>) -> bool {
+    tokio::select! {
+        () = tokio::time::sleep(d) => *shutdown.borrow(),
+        _ = shutdown.changed() => true,
+    }
+}
+
+/// Owns the push connection until `shutdown`.
+pub async fn run(
+    watchdog_socket: PathBuf,
+    mut table_rx: watch::Receiver<Option<String>>,
+    mut routes: watch::Receiver<Vec<IsisRoute>>,
+    mut shutdown: watch::Receiver<bool>,
+    instance: String,
+) {
+    while !*shutdown.borrow() {
+        let Some(table) = table_rx.borrow().clone() else {
+            tokio::select! {
+                _ = table_rx.changed() => {}
+                _ = shutdown.changed() => {}
+            }
+            continue;
+        };
+        let Some(sock) = resolve_once(&watchdog_socket, &ServiceRef::RibTable(table.clone())).await
+        else {
+            debug!(table = %table, "failed to resolve nos-ribd, retrying");
+            if wait(RETRY_DELAY, &mut shutdown).await {
+                break;
+            }
+            continue;
+        };
+        let stream = match nos_pki::connect(&sock, Role::Ribd, &table).await {
+            Ok(s) => s,
+            Err(e) => {
+                warn!(table = %table, error = %e, "failed to connect to nos-ribd, retrying");
+                if wait(RETRY_DELAY, &mut shutdown).await {
+                    break;
+                }
+                continue;
+            }
+        };
+        let (mut reader, write_half) = tokio::io::split(stream);
+        let mut writer = FramedWrite::new(write_half, IpcCodec::<RibRequest>::default());
+        let mut eof = [0u8; 1];
+        let mut last = by_prefix(&routes.borrow_and_update());
+        if !push(
+            &mut writer,
+            &instance,
+            vec![IsisRouteUpdate::Full(last.values().cloned().collect())],
+        )
+        .await
+        {
+            warn!(table = %table, "failed to send the initial isis route snapshot, retrying");
+            if wait(RETRY_DELAY, &mut shutdown).await {
+                break;
+            }
+            continue;
+        }
+        info!(table = %table, routes = last.len(), "sent initial isis route snapshot to nos-ribd");
+        loop {
+            tokio::select! {
+                _ = shutdown.changed() => return,
+                _ = reader.read(&mut eof) => {
+                    warn!(table = %table, "nos-ribd closed the isis push connection, reconnecting");
+                    break;
+                }
+                changed = table_rx.changed() => {
+                    if changed.is_err() { return; }
+                    if table_rx.borrow().as_deref() != Some(table.as_str()) {
+                        // Withdraw everything from this connection.
+                        push(&mut writer, &instance, vec![IsisRouteUpdate::Full(Vec::new())]).await;
+                        break;
+                    }
+                }
+                changed = routes.changed() => {
+                    if changed.is_err() { return; }
+                    let new = by_prefix(&routes.borrow_and_update());
+                    let updates = diff(&last, &new);
+                    if !updates.is_empty() {
+                        debug!(table = %table, changes = updates.len(), "pushing isis route changes");
+                    }
+                    if !push(&mut writer, &instance, updates).await {
+                        warn!(table = %table, "write failure sending isis routes, reconnecting");
+                        break;
+                    }
+                    last = new;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn route(p: &str, metric: u32) -> IsisRoute {
+        IsisRoute {
+            prefix: p.parse().unwrap(),
+            next_hops: vec![("10.0.0.2".parse().unwrap(), Some(2))],
+            metric,
+            level: nos_proto::IsisLevel::L2,
+            external: false,
+            up_down: false,
+            tag: None,
+            next_hop_labels: vec![],
+            backup_next_hop: None,
+            backup_interface_id: None,
+            backup_tunnel: None,
+        }
+    }
+
+    #[test]
+    fn diff_adds_changes_and_removes() {
+        let old = by_prefix(&[route("10.0.0.0/24", 5), route("10.1.0.0/24", 5)]);
+        let new = by_prefix(&[route("10.0.0.0/24", 6), route("10.2.0.0/24", 5)]);
+        let d = diff(&old, &new);
+        assert_eq!(d.len(), 3);
+        assert!(d.contains(&IsisRouteUpdate::Remove("10.1.0.0/24".parse().unwrap())));
+        assert!(d.contains(&IsisRouteUpdate::Add(route("10.0.0.0/24", 6))));
+        assert!(d.contains(&IsisRouteUpdate::Add(route("10.2.0.0/24", 5))));
+        assert_eq!(diff(&new, &new), []);
+    }
+
+    #[tokio::test]
+    async fn push_sends_nothing_for_no_updates_and_frames_otherwise() {
+        let (mut tx, mut rx) = futures::channel::mpsc::unbounded::<RibRequest>();
+        assert!(push(&mut tx, "i", vec![]).await);
+        assert!(rx.try_recv().is_err());
+        assert!(
+            push(
+                &mut tx,
+                "i",
+                vec![IsisRouteUpdate::Add(route("10.0.0.0/24", 5))]
+            )
+            .await
+        );
+        let Ok(RibRequest::PushIsisRoutes { instance, updates }) = rx.try_recv() else {
+            panic!("expected a push");
+        };
+        assert_eq!(instance, "i");
+        assert_eq!(updates.len(), 1);
+        drop(rx);
+        assert!(
+            !push(
+                &mut tx,
+                "i",
+                vec![IsisRouteUpdate::Remove("10.0.0.0/24".parse().unwrap())]
+            )
+            .await
+        );
+    }
+
+    #[tokio::test]
+    async fn wait_returns_on_shutdown() {
+        let (tx, mut rx) = watch::channel(false);
+        assert!(!wait(Duration::from_millis(1), &mut rx).await);
+        tx.send(true).unwrap();
+        assert!(wait(Duration::from_secs(60), &mut rx).await);
+    }
+}

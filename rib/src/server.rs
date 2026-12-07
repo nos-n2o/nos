@@ -5,9 +5,9 @@ use std::sync::Arc;
 use futures::{SinkExt, StreamExt};
 use nos_pki::{Identity, Incoming, Listener};
 use nos_proto::{
-    BgpRoute, BgpRouteUpdate, EvpnRouteInfo, EvpnUpdate, IpNet, IpcCodec, NextHop, OspfRoute,
-    OspfRouteUpdate, PrefixRoutes, RibEvent, RibRequest, RibSummary, Role, RouteEntry, RouteFilter,
-    RouteSourceKind, VpnRoute, VpnRouteInfo, VpnRouteUpdate, ROUTES_PAGE_MAX,
+    BgpRoute, BgpRouteUpdate, EvpnRouteInfo, EvpnUpdate, IpNet, IpcCodec, IsisRouteUpdate, NextHop,
+    OspfRoute, OspfRouteUpdate, PrefixRoutes, RibEvent, RibRequest, RibSummary, Role, RouteEntry,
+    RouteFilter, RouteSourceKind, VpnRoute, VpnRouteInfo, VpnRouteUpdate, ROUTES_PAGE_MAX,
 };
 use tokio::sync::RwLock;
 use tokio::task::JoinHandle;
@@ -17,7 +17,7 @@ use tracing::{debug, error, info, trace, warn};
 use crate::driver::RibDriver;
 use crate::evpn::EvpnState;
 use crate::reconcile::{GateGuard, KernelGate, Pending};
-use crate::rib::{BestPathChange, OspfOwner, Rib, RibEntry, RouteClass, RouteSource};
+use crate::rib::{BestPathChange, IgpOwner, Rib, RibEntry, RouteClass, RouteSource};
 use nos_proto::RoutePathClass;
 
 /// Shared, read-only context every connection dispatches against: the
@@ -186,6 +186,8 @@ struct FullStaging {
     vpn: nos_proto::chunk::FullStaging<VpnRoute>,
     /// Per pushing instance: one connection may carry several (#1277).
     ospf: HashMap<String, nos_proto::chunk::FullStaging<OspfRoute>>,
+    /// Same, for `PushIsisRoutes`.
+    isis: HashMap<String, nos_proto::chunk::FullStaging<nos_proto::IsisRoute>>,
 }
 
 impl FullStaging {
@@ -251,6 +253,31 @@ impl FullStaging {
                     }
                 }
                 return Some(RibRequest::PushOspfRoutes {
+                    instance,
+                    updates: out,
+                });
+            }
+            RibRequest::PushIsisRoutes { instance, updates } => {
+                let mut out = Vec::with_capacity(updates.len());
+                let staging = self.isis.entry(instance.clone()).or_default();
+                for update in updates {
+                    match update {
+                        IsisRouteUpdate::FullPart(routes) => staging.part(routes),
+                        IsisRouteUpdate::Full(routes) if staging.is_staging() => {
+                            let (all, parts) = staging.close(routes);
+                            info!(
+                                table = %table,
+                                routes = all.len(),
+                                parts,
+                                instance = %instance,
+                                "assembled chunked isis route snapshot"
+                            );
+                            out.push(IsisRouteUpdate::Full(all));
+                        }
+                        update => out.push(update),
+                    }
+                }
+                return Some(RibRequest::PushIsisRoutes {
                     instance,
                     updates: out,
                 });
@@ -367,17 +394,17 @@ async fn dispatch(ctx: &Context, v3: bool, req: RibRequest) -> Option<RibEvent> 
             None
         }
         RibRequest::PushOspfRoutes { instance, updates } => {
-            let owner = OspfOwner::new(v3, instance);
+            let owner = IgpOwner::new(v3, instance);
             apply_ospf_route_update(ctx, &owner, updates).await;
             None
         }
-        RibRequest::PushIsisRoutes { instance, .. } => {
-            // ponytail: no IS-IS route source in the RIB until the SPF part (#1966).
-            debug!(table = %ctx.table, instance = %instance, "IS-IS route push ignored: not installed yet");
+        RibRequest::PushIsisRoutes { instance, updates } => {
+            let owner = IgpOwner::isis(instance);
+            apply_igp_update(ctx, &owner, updates.into_iter().map(isis_update).collect()).await;
             None
         }
         RibRequest::PushMplsRoutes { instance, routes } => {
-            let owner = OspfOwner::new(v3, instance);
+            let owner = IgpOwner::new(v3, instance);
             let gate = ctx.kernel.lock().await;
             ctx.rib.write().await.set_ilm(owner, routes);
             crate::reconcile::sync_ilm(
@@ -709,31 +736,81 @@ async fn apply_bgp_route_update(ctx: &Context, updates: Vec<BgpRouteUpdate>) {
 /// goes through the driver's full `apply`, `Add`/`Remove` recompute only the
 /// touched prefix's winner and `apply_delta` just that), since the two
 /// writers only ever touch disjoint `RouteSource` candidates.
-async fn apply_ospf_route_update(ctx: &Context, owner: &OspfOwner, updates: Vec<OspfRouteUpdate>) {
+async fn apply_ospf_route_update(ctx: &Context, owner: &IgpOwner, updates: Vec<OspfRouteUpdate>) {
+    apply_igp_update(ctx, owner, updates.into_iter().map(ospf_update).collect()).await;
+}
+
+/// One IGP push update, already turned into `Rib` candidates with their SPF cost.
+enum IgpUpdate {
+    Full(Vec<(RibEntry, u32)>),
+    Add(RibEntry, u32),
+    Remove(IpNet),
+    /// A `FullPart`: staged before dispatch, so nothing to do here.
+    Part,
+}
+
+fn ospf_update(u: OspfRouteUpdate) -> IgpUpdate {
+    match u {
+        OspfRouteUpdate::Full(r) => IgpUpdate::Full(
+            r.into_iter()
+                .map(|r| {
+                    let m = r.metric;
+                    (ospf_entry(r), m)
+                })
+                .collect(),
+        ),
+        OspfRouteUpdate::FullPart(_) => IgpUpdate::Part,
+        OspfRouteUpdate::Add(r) => {
+            let m = r.metric;
+            IgpUpdate::Add(ospf_entry(r), m)
+        }
+        OspfRouteUpdate::Remove(p) => IgpUpdate::Remove(p),
+    }
+}
+
+fn isis_update(u: IsisRouteUpdate) -> IgpUpdate {
+    match u {
+        IsisRouteUpdate::Full(r) => IgpUpdate::Full(
+            r.into_iter()
+                .map(|r| {
+                    let m = r.metric;
+                    (isis_entry(r), m)
+                })
+                .collect(),
+        ),
+        IsisRouteUpdate::FullPart(_) => IgpUpdate::Part,
+        IsisRouteUpdate::Add(r) => {
+            let m = r.metric;
+            IgpUpdate::Add(isis_entry(r), m)
+        }
+        IsisRouteUpdate::Remove(p) => IgpUpdate::Remove(p),
+    }
+}
+
+/// Applies one batch of pushed IGP updates (OSPF or IS-IS, by `owner`).
+async fn apply_igp_update(ctx: &Context, owner: &IgpOwner, updates: Vec<IgpUpdate>) {
+    let label = if owner.source() == RouteSource::Isis {
+        "isis"
+    } else {
+        "ospf"
+    };
     let gate = ctx.kernel.lock().await;
     // The resync (redistribution) waits for the gate held until we return.
-    ctx.kernel.mark_ospf_pushed();
+    ctx.kernel.mark_igp_pushed();
     let mut guard = ctx.rib.write().await;
     let mut deltas: HashMap<IpNet, Option<RibEntry>> = HashMap::new();
     let mut full_replace = false;
 
     for update in updates {
         match update {
-            OspfRouteUpdate::Full(routes) => {
-                guard.replace_ospf(
-                    owner,
-                    routes.into_iter().map(|r| {
-                        let metric = r.metric;
-                        (ospf_entry(r), metric)
-                    }),
-                );
+            IgpUpdate::Full(routes) => {
+                guard.replace_igp(owner, routes);
                 full_replace = true;
             }
-            // Staged by `FullStaging::absorb` before dispatch.
-            OspfRouteUpdate::FullPart(_) => {}
-            OspfRouteUpdate::Add(r) => {
-                let (prefix, metric) = (r.prefix, r.metric);
-                match guard.upsert_ospf_and_diff(owner, ospf_entry(r), metric) {
+            IgpUpdate::Part => {}
+            IgpUpdate::Add(entry, metric) => {
+                let prefix = entry.prefix;
+                match guard.upsert_igp_and_diff(owner, entry, metric) {
                     BestPathChange::Unchanged => {}
                     BestPathChange::Installed(e) => {
                         deltas.insert(prefix, Some(e));
@@ -743,7 +820,7 @@ async fn apply_ospf_route_update(ctx: &Context, owner: &OspfOwner, updates: Vec<
                     }
                 }
             }
-            OspfRouteUpdate::Remove(prefix) => match guard.remove_ospf_and_diff(owner, &prefix) {
+            IgpUpdate::Remove(prefix) => match guard.remove_igp_and_diff(owner, &prefix) {
                 BestPathChange::Unchanged => {}
                 BestPathChange::Installed(e) => {
                     deltas.insert(prefix, Some(e));
@@ -761,12 +838,12 @@ async fn apply_ospf_route_update(ctx: &Context, owner: &OspfOwner, updates: Vec<
     if full_replace {
         let routes = guard.best_routes_for_kernel();
         drop(guard);
-        info!(table = %ctx.table, prefixes = routes.len(), "applying ospf-pushed routes to kernel");
+        info!(table = %ctx.table, prefixes = routes.len(), "applying {label}-pushed routes to kernel");
         if let Err(e) = ctx.driver.apply(&ctx.table, &routes).await {
-            error!(table = %ctx.table, error = %e, "failed to apply ospf-pushed routes to kernel");
+            error!(table = %ctx.table, error = %e, "failed to apply {label}-pushed routes to kernel");
             ctx.kernel.mark_dirty();
         }
-        if ctx.kernel.source_done(&gate, &Pending::Ospf(owner.clone())) {
+        if ctx.kernel.source_done(&gate, &Pending::Igp(owner.clone())) {
             ctx.kernel
                 .release_hold(
                     &ctx.table,
@@ -780,7 +857,7 @@ async fn apply_ospf_route_update(ctx: &Context, owner: &OspfOwner, updates: Vec<
     } else {
         drop(guard);
         if !deltas.is_empty() {
-            info!(table = %ctx.table, changed = deltas.len(), "applying ospf route deltas to kernel");
+            info!(table = %ctx.table, changed = deltas.len(), "applying {label} route deltas to kernel");
             apply_deltas(
                 &ctx.table,
                 &ctx.rib,
@@ -788,7 +865,7 @@ async fn apply_ospf_route_update(ctx: &Context, owner: &OspfOwner, updates: Vec<
                 &gate,
                 ctx.driver.as_ref(),
                 deltas,
-                "failed to apply ospf route deltas to kernel",
+                &format!("failed to apply {label} route deltas to kernel"),
             )
             .await;
         }
@@ -875,6 +952,33 @@ fn ospf_entry(r: OspfRoute) -> RibEntry {
             Some(RoutePathClass::InterArea) => RouteClass::OspfInter,
             Some(RoutePathClass::External1 | RoutePathClass::External2) => RouteClass::OspfExternal,
         }),
+    }
+}
+
+/// A pushed IS-IS route as a `Rib` candidate (kernel protocol 200 like every
+/// NOS route). No discard routes: IS-IS has no area ranges.
+fn isis_entry(r: nos_proto::IsisRoute) -> RibEntry {
+    let labels = r.next_hop_labels;
+    RibEntry {
+        prefix: r.prefix,
+        next_hops: r
+            .next_hops
+            .into_iter()
+            .enumerate()
+            .map(|(i, h)| {
+                let mut hop: nos_proto::NextHop = h.into();
+                hop.labels = labels.get(i).cloned().unwrap_or_default();
+                hop
+            })
+            .collect(),
+        source: RouteSource::Isis,
+        backup: r.backup_next_hop.or(r.backup_tunnel),
+        backup_interface_id: r.backup_interface_id,
+        backup_tunnel: r.backup_next_hop.is_none() && r.backup_tunnel.is_some(),
+        distance: None,
+        tag: r.tag,
+        interfaces: std::collections::BTreeMap::new(),
+        class: Some(RouteClass::Isis),
     }
 }
 
@@ -971,6 +1075,7 @@ pub(crate) fn to_source_kind(source: RouteSource) -> RouteSourceKind {
         RouteSource::Connected => RouteSourceKind::Connected,
         RouteSource::Evpn => RouteSourceKind::Evpn,
         RouteSource::Vpn => RouteSourceKind::Vpn,
+        RouteSource::Isis => RouteSourceKind::Isis,
     }
 }
 
@@ -1234,6 +1339,16 @@ mod authz_tests {
             assert_eq!(
                 allowed(
                     role,
+                    &RibRequest::PushIsisRoutes {
+                        instance: String::new(),
+                        updates: vec![]
+                    }
+                ),
+                role == Role::Isisd
+            );
+            assert_eq!(
+                allowed(
+                    role,
                     &RibRequest::PushMplsRoutes {
                         instance: String::new(),
                         routes: vec![]
@@ -1250,6 +1365,76 @@ mod authz_tests {
                 role == Role::Bgpd
             );
         }
+    }
+
+    fn isis_route(prefix: &str, metric: u32) -> nos_proto::IsisRoute {
+        nos_proto::IsisRoute {
+            prefix: prefix.parse().unwrap(),
+            next_hops: vec![
+                ("10.0.0.2".parse().unwrap(), Some(4)),
+                ("fe80::2".parse().unwrap(), Some(5)),
+            ],
+            metric,
+            level: nos_proto::IsisLevel::L2,
+            external: false,
+            up_down: false,
+            tag: Some(7),
+            next_hop_labels: vec![],
+            backup_next_hop: None,
+            backup_interface_id: None,
+            backup_tunnel: None,
+        }
+    }
+
+    #[test]
+    fn an_isis_route_becomes_an_isis_candidate_with_its_class() {
+        let e = isis_entry(isis_route("10.9.0.0/24", 20));
+        assert_eq!(e.source, RouteSource::Isis);
+        assert_eq!(e.class, Some(RouteClass::Isis));
+        assert_eq!(e.next_hops.len(), 2);
+        assert_eq!(e.next_hops[0].interface_id, Some(4));
+        assert_eq!(e.tag, Some(7));
+        assert!(!e.backup_tunnel && e.backup.is_none());
+        assert_eq!(to_source_kind(RouteSource::Isis), RouteSourceKind::Isis);
+    }
+
+    #[test]
+    fn isis_updates_map_to_igp_updates() {
+        use nos_proto::IsisRouteUpdate as U;
+        let full = isis_update(U::Full(vec![isis_route("10.9.0.0/24", 20)]));
+        assert!(matches!(full, IgpUpdate::Full(v) if v.len() == 1 && v[0].1 == 20));
+        assert!(matches!(isis_update(U::FullPart(vec![])), IgpUpdate::Part));
+        assert!(matches!(
+            isis_update(U::Add(isis_route("10.9.0.0/24", 9))),
+            IgpUpdate::Add(_, 9)
+        ));
+        assert!(matches!(
+            isis_update(U::Remove("10.9.0.0/24".parse().unwrap())),
+            IgpUpdate::Remove(_)
+        ));
+    }
+
+    #[test]
+    fn a_chunked_isis_full_is_staged_per_instance_until_the_closing_full() {
+        use nos_proto::IsisRouteUpdate as U;
+        let mut st = FullStaging::default();
+        let part = |i: &str, r: Vec<nos_proto::IsisRoute>| RibRequest::PushIsisRoutes {
+            instance: i.into(),
+            updates: vec![U::FullPart(r)],
+        };
+        assert!(st
+            .absorb("rt", part("a", vec![isis_route("10.1.0.0/24", 1)]))
+            .is_some_and(
+                |r| matches!(r, RibRequest::PushIsisRoutes { updates, .. } if updates.is_empty())
+            ));
+        let closing = RibRequest::PushIsisRoutes {
+            instance: "a".into(),
+            updates: vec![U::Full(vec![isis_route("10.2.0.0/24", 1)])],
+        };
+        let Some(RibRequest::PushIsisRoutes { updates, .. }) = st.absorb("rt", closing) else {
+            panic!("no push");
+        };
+        assert!(matches!(&updates[0], U::Full(r) if r.len() == 2));
     }
 
     #[test]
@@ -1331,14 +1516,14 @@ mod authz_tests {
         };
         apply_ospf_route_update(
             &ctx,
-            &OspfOwner::new(false, "o1"),
+            &IgpOwner::new(false, "o1"),
             vec![OspfRouteUpdate::Add(o)],
         )
         .await;
         assert!(dirty(&ctx));
         apply_ospf_route_update(
             &ctx,
-            &OspfOwner::new(false, "o1"),
+            &IgpOwner::new(false, "o1"),
             vec![OspfRouteUpdate::Full(vec![])],
         )
         .await;
@@ -1533,7 +1718,7 @@ mod authz_tests {
         for v3 in [false, true] {
             let (probe, ctx) = fresh().await;
             let add = OspfRouteUpdate::Add(ospf(p, "10.0.0.3"));
-            apply_ospf_route_update(&ctx, &OspfOwner::new(v3, "o"), vec![add]).await;
+            apply_ospf_route_update(&ctx, &IgpOwner::new(v3, "o"), vec![add]).await;
             assert!(held(&probe), "ospf v3={v3}");
         }
         let (probe, ctx) = fresh().await;
@@ -1564,7 +1749,7 @@ mod authz_tests {
         );
         let _ = ctx.rib.write().await.reresolve();
         let cover = OspfRouteUpdate::Add(ospf("10.62.0.0/24".parse().unwrap(), "10.0.0.4"));
-        apply_ospf_route_update(&ctx, &OspfOwner::new(false, "o"), vec![cover]).await;
+        apply_ospf_route_update(&ctx, &IgpOwner::new(false, "o"), vec![cover]).await;
         let d = probe.deltas.lock().unwrap().clone();
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].get(&p), Some(&None), "recursive static: {d:?}");

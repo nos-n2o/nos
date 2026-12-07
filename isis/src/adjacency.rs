@@ -1175,4 +1175,47 @@ mod tests {
         assert_eq!(n.ipv6, vec!["fe80::2".parse::<Ipv6Addr>().unwrap()]);
         assert_eq!(n.areas, vec![AREA.to_vec()]);
     }
+
+    #[test]
+    fn an_up_lan_neighbor_goes_down_on_an_area_change_or_a_new_system_behind_the_mac() {
+        let t0 = Instant::now();
+        let mut a = Adjacencies::new(cfg(IsisNetworkType::Broadcast, IsisType::Level1And2));
+        a.on_lan_iih(t0, THEM_MAC, &lan_iih(IsisLevel::L1, true, &AREA, 64));
+        assert_eq!(a.up_count(), 1);
+        let o = a.on_lan_iih(
+            t0,
+            THEM_MAC,
+            &lan_iih(IsisLevel::L1, true, &[0x49, 0, 9], 64),
+        );
+        assert_eq!(o.rejected, Some(Reject::AreaMismatch));
+        assert!(o.events.iter().any(|e| matches!(
+            e,
+            Event::Down {
+                reason: "area mismatch",
+                ..
+            }
+        )));
+        a.on_lan_iih(t0, THEM_MAC, &lan_iih(IsisLevel::L1, true, &AREA, 64));
+        assert_eq!(a.up_count(), 1);
+        let mut other = lan_iih(IsisLevel::L1, true, &AREA, 64);
+        other.source = sid(3);
+        let o = a.on_lan_iih(t0, THEM_MAC, &other);
+        assert!(o.events.iter().any(|e| matches!(
+            e,
+            Event::Down {
+                reason: "system id changed",
+                ..
+            }
+        )));
+        // Our own system ID is rejected, and a p2p circuit ignores LAN hellos.
+        let mut own = lan_iih(IsisLevel::L1, true, &AREA, 64);
+        own.source = sid(1);
+        assert_eq!(
+            a.on_lan_iih(t0, THEM_MAC, &own).rejected,
+            Some(Reject::OwnSystemId)
+        );
+        let mut p = Adjacencies::new(cfg(IsisNetworkType::PointToPoint, IsisType::Level1And2));
+        let o = p.on_lan_iih(t0, THEM_MAC, &lan_iih(IsisLevel::L1, true, &AREA, 64));
+        assert!(o.rejected.is_none() && o.events.is_empty());
+    }
 }

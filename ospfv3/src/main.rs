@@ -174,7 +174,7 @@ async fn main() -> anyhow::Result<()> {
         link_rx,
         shutdown_rx.clone(),
     ));
-    let bfd_task = nos_ospfv3::bfd_client::spawn(
+    let bfd_task = nos_daemon::bfd_client::spawn(
         args.watchdog_socket.clone(),
         links.clone(),
         routing_table_rx.clone(),

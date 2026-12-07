@@ -2,6 +2,8 @@
 //! point (an interface, or one of its VLAN subinterfaces).
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+use ipnet::IpNet;
 use std::path::Path;
 
 use nos_daemon::ipc::one_shot;
@@ -16,14 +18,49 @@ pub struct AttachInfo {
     pub ipv4: Vec<Ipv4Addr>,
     /// The kernel's IPv6 link-local address (TLV 232), if observed.
     pub ipv6_link_local: Option<Ipv6Addr>,
+    /// The connected prefixes to advertise (TLV 135, 236): every address
+    /// but a loopback or IPv6 link-local one, host bits kept (they are the
+    /// interface addresses of TLV 132 and 232; the prefix is the truncation).
+    pub prefixes: Vec<IpNet>,
+}
+
+fn advertised(addresses: &[nos_proto::InterfaceAddress]) -> Vec<IpNet> {
+    let mut v: Vec<IpNet> = addresses
+        .iter()
+        .filter(|a| match a.address.addr() {
+            IpAddr::V4(x) => !x.is_loopback(),
+            IpAddr::V6(x) => !x.is_loopback() && !x.is_unicast_link_local(),
+        })
+        .map(|a| a.address)
+        .collect();
+    v.sort();
+    v.dedup();
+    v
 }
 
 /// Picks `tag`'s subinterface out of `status`; `None` when it is not listed.
 #[must_use]
 pub fn attach_info(status: &InterfaceStatus, tag: u16) -> Option<AttachInfo> {
-    let sub = status.subinterfaces.iter().find(|s| s.tag == tag)?;
+    let Some(sub) = status.subinterfaces.iter().find(|s| s.tag == tag) else {
+        // The untagged attach point of a plain interface (a loopback): its own
+        // addresses.
+        return (tag == 0).then(|| AttachInfo {
+            mtu: status.mtu,
+            ipv4: status
+                .addresses
+                .iter()
+                .filter_map(|a| match a.address.addr() {
+                    IpAddr::V4(v4) => Some(v4),
+                    IpAddr::V6(_) => None,
+                })
+                .collect(),
+            ipv6_link_local: status.link_local_address,
+            prefixes: advertised(&status.addresses),
+        });
+    };
     Some(AttachInfo {
         mtu: sub.mtu,
+        prefixes: advertised(&sub.addresses),
         ipv4: sub
             .addresses
             .iter()
@@ -95,6 +132,24 @@ mod tests {
         assert_eq!(i.ipv4, vec!["10.0.0.1".parse::<Ipv4Addr>().unwrap()]);
         assert_eq!(i.ipv6_link_local, Some("fe80::1".parse().unwrap()));
         assert!(attach_info(&status, 7).is_none());
+        // Link-local and loopback addresses are not advertised.
+        assert_eq!(
+            i.prefixes,
+            vec![
+                "10.0.0.1/24".parse::<IpNet>().unwrap(),
+                "2001:db8::1/64".parse().unwrap()
+            ]
+        );
+        // A plain interface answers for tag 0 with its own addresses.
+        let mut plain = status.clone();
+        plain.subinterfaces.clear();
+        plain.addresses = vec![InterfaceAddress {
+            address: "192.0.2.1/32".parse().unwrap(),
+            label: None,
+        }];
+        let p = attach_info(&plain, 0).unwrap();
+        assert_eq!(p.prefixes, vec!["192.0.2.1/32".parse::<IpNet>().unwrap()]);
+        assert_eq!(p.ipv4, vec!["192.0.2.1".parse::<Ipv4Addr>().unwrap()]);
     }
 
     #[tokio::test]

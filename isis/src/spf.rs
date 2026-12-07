@@ -1,0 +1,819 @@
+//! The IS-IS decision process (ISO 10589 section 7.2, RFC 1195, RFC 5305,
+//! RFC 5308, RFC 5302) over one level's LSDB, using `nos-spf`.
+//!
+//! Single topology: IPv4 and IPv6 prefixes share one graph. Our own edges
+//! come from the adjacencies (`OwnInfo`), never from our own LSP. A neighbor
+//! edge counts only when the other end lists the link back (two-way check).
+//!
+//! ponytail: a full SPF on every LSDB change after the hold-down; ceiling
+//! is the route count times the change rate, upgrade is the partial route
+//! calculation of ISO 10589 section 7.2.7.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::net::{IpAddr, Ipv4Addr};
+
+use ipnet::{IpNet, Ipv4Net};
+use nos_proto::IsisLevel;
+use nos_spf::{compute, Edge, Graph, Vertex};
+
+use crate::lsdb::Lsdb;
+use crate::originate::{idx, OwnInfo, FLAGS_ATT_MASK, FLAG_OL, MAX_LINK_METRIC, MAX_PATH_METRIC};
+use crate::packet::{LanId, SystemId, Tlv};
+
+/// One SPF route of one level.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Route {
+    /// The destination.
+    pub prefix: IpNet,
+    /// Cost.
+    pub metric: u32,
+    /// The level it was computed in.
+    pub level: IsisLevel,
+    /// From an external reachability entry (TLV 130, IPv6 X bit).
+    pub external: bool,
+    /// The up/down bit.
+    pub up_down: bool,
+    /// Equal-cost next hops: address and ifindex.
+    pub next_hops: Vec<(IpAddr, u32)>,
+    /// A default route made from the attached bit, never leaked.
+    pub synthetic: bool,
+}
+
+impl Route {
+    /// The RFC 5302 preference class, lower wins: L1 up, L2 up, L2 down, L1 down.
+    #[must_use]
+    pub fn rank(&self) -> u8 {
+        match (self.level, self.up_down) {
+            (IsisLevel::L1, false) => 0,
+            (IsisLevel::L2, false) => 1,
+            (IsisLevel::L2, true) => 2,
+            (IsisLevel::L1, true) => 3,
+        }
+    }
+}
+
+/// The result of one SPF run.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SpfResult {
+    /// Every route, one per (prefix, preference class, metric, external).
+    pub routes: Vec<Route>,
+    /// Systems reached with their cost (not ourselves).
+    pub reach: BTreeMap<SystemId, u32>,
+    /// A reached system has no area address in common with ours.
+    pub other_area: bool,
+}
+
+#[derive(Default)]
+struct Node {
+    neighbors: Vec<(LanId, u32)>,
+    prefixes: Vec<(IpNet, u32, bool, bool)>,
+    overload: bool,
+    att: bool,
+    areas: Vec<Vec<u8>>,
+}
+
+fn prefix_len_of_mask(mask: [u8; 4]) -> Option<u8> {
+    let m = u32::from_be_bytes(mask);
+    let ones = m.leading_ones();
+    (ones + m.trailing_zeros() == 32 || m == 0).then(|| u8::try_from(ones).unwrap_or(32))
+}
+
+/// Reads the narrow TLVs the decoder keeps as `Unknown`: 2 (IS neighbors),
+/// 128 and 130 (IP reachability), ISO 10589 table 6 and RFC 1195 section 5.1.
+fn narrow(tlv_ty: u8, data: &[u8], node: &mut Node) {
+    match tlv_ty {
+        2 => {
+            for e in data.get(1..).unwrap_or(&[]).as_chunks::<11>().0 {
+                let mut sid = [0u8; 6];
+                sid.copy_from_slice(&e[4..10]);
+                node.neighbors.push((
+                    LanId {
+                        system_id: SystemId(sid),
+                        pseudonode: e[10],
+                    },
+                    u32::from(e[0] & 0x3f),
+                ));
+            }
+        }
+        128 | 130 => {
+            for e in data.as_chunks::<12>().0 {
+                let ip = Ipv4Addr::new(e[4], e[5], e[6], e[7]);
+                let Some(len) = prefix_len_of_mask([e[8], e[9], e[10], e[11]]) else {
+                    continue;
+                };
+                if let Ok(p) = Ipv4Net::new(ip, len) {
+                    node.prefixes.push((
+                        IpNet::V4(p.trunc()),
+                        u32::from(e[0] & 0x3f),
+                        e[0] & 0x80 != 0,
+                        tlv_ty == 130,
+                    ));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn parse_nodes(db: &Lsdb) -> BTreeMap<LanId, Node> {
+    let mut nodes: BTreeMap<LanId, Node> = BTreeMap::new();
+    for (id, e) in &db.map {
+        if e.is_purged() {
+            continue;
+        }
+        let key = LanId {
+            system_id: id.system_id,
+            pseudonode: id.pseudonode,
+        };
+        let node = nodes.entry(key).or_default();
+        if id.fragment == 0 {
+            node.overload = e.lsp.flags & FLAG_OL != 0;
+            node.att = e.lsp.flags & FLAGS_ATT_MASK != 0;
+        }
+        for t in &e.lsp.tlvs {
+            match t {
+                Tlv::AreaAddresses(a) => node.areas.extend(a.iter().cloned()),
+                Tlv::ExtendedIsReach(r) => {
+                    node.neighbors
+                        .extend(r.iter().map(|x| (x.neighbor, x.metric)));
+                }
+                Tlv::ExtendedIpReach(r) => node.prefixes.extend(
+                    r.iter()
+                        .map(|x| (IpNet::V4(x.prefix), x.metric, x.up_down, false)),
+                ),
+                Tlv::Ipv6Reach(r) => node.prefixes.extend(
+                    r.iter()
+                        .map(|x| (IpNet::V6(x.prefix), x.metric, x.up_down, x.external)),
+                ),
+                Tlv::Unknown { ty, data } => narrow(*ty, data, node),
+                _ => {}
+            }
+        }
+    }
+    nodes
+}
+
+/// Runs the SPF of `level`. `info` supplies our adjacencies and identity.
+#[must_use]
+#[allow(clippy::too_many_lines, reason = "one linear pass: graph, SPF, routes")]
+pub fn run(db: &Lsdb, info: &OwnInfo, level: IsisLevel) -> SpfResult {
+    let l = idx(level);
+    let nodes = parse_nodes(db);
+    let me = LanId {
+        system_id: info.system_id,
+        pseudonode: 0,
+    };
+
+    let mut graph = Graph::new();
+    let mut ids: HashMap<LanId, usize> = HashMap::new();
+    let mut keys: Vec<LanId> = Vec::new();
+    let mut vertex = |graph: &mut Graph, k: LanId| -> usize {
+        *ids.entry(k).or_insert_with(|| {
+            keys.push(k);
+            let overload = k.pseudonode == 0 && nodes.get(&k).is_some_and(|n| n.overload);
+            graph.add_vertex(Vertex {
+                transit_allowed: !overload,
+            })
+        })
+    };
+    let root = vertex(&mut graph, me);
+
+    // Our edges, from the adjacencies. `hops[i]` is the i-th root edge.
+    let mut hops: Vec<(Option<Ipv4Addr>, Option<std::net::Ipv6Addr>, u32)> = Vec::new();
+    for c in info.circuits.iter().filter(|c| c.levels[l]) {
+        for a in c.adjacencies.iter().filter(|a| a.level == level) {
+            let to = vertex(
+                &mut graph,
+                LanId {
+                    system_id: a.system_id,
+                    pseudonode: 0,
+                },
+            );
+            graph.add_edge_with(
+                root,
+                Edge {
+                    to,
+                    metric: c.metric[l].min(MAX_LINK_METRIC),
+                    usable: c.metric[l] < MAX_LINK_METRIC,
+                },
+            );
+            hops.push((a.nh4, a.nh6, c.ifindex));
+        }
+    }
+    // Everyone else's edges, two-way checked.
+    for (k, n) in &nodes {
+        if *k == me {
+            continue;
+        }
+        let from = vertex(&mut graph, *k);
+        for (nbr, metric) in &n.neighbors {
+            if *nbr == me {
+                continue;
+            }
+            let back = nodes
+                .get(nbr)
+                .is_some_and(|m| m.neighbors.iter().any(|(b, _)| b == k));
+            if !back {
+                continue;
+            }
+            let to = vertex(&mut graph, *nbr);
+            graph.add_edge_with(
+                from,
+                Edge {
+                    to,
+                    metric: (*metric).min(MAX_LINK_METRIC),
+                    usable: *metric < MAX_LINK_METRIC,
+                },
+            );
+        }
+    }
+    let spf = compute(&graph, root);
+
+    let hops_to = |v: usize, v4: bool| -> Vec<(IpAddr, u32)> {
+        let mut out: Vec<(IpAddr, u32)> = spf
+            .first_hops(v)
+            .iter()
+            .filter_map(|&i| {
+                let (a4, a6, ifindex) = hops.get(i)?;
+                if v4 {
+                    a4.map(|a| (IpAddr::V4(a), *ifindex))
+                } else {
+                    a6.map(|a| (IpAddr::V6(a), *ifindex))
+                }
+            })
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    };
+
+    let mut result = SpfResult::default();
+    let mut best: BTreeMap<IpNet, Vec<Route>> = BTreeMap::new();
+    let mut nearest_att: Option<(u64, Vec<usize>)> = None;
+    for (v, k) in keys.iter().enumerate() {
+        if k.pseudonode != 0 || *k == me {
+            continue;
+        }
+        let Some(dist) = spf.distance(v) else {
+            continue;
+        };
+        let Some(node) = nodes.get(k) else { continue };
+        result
+            .reach
+            .insert(k.system_id, u32::try_from(dist).unwrap_or(u32::MAX));
+        if !node.areas.is_empty() && !node.areas.iter().any(|a| info.areas.contains(a)) {
+            result.other_area = true;
+        }
+        if node.att && level == IsisLevel::L1 {
+            match &mut nearest_att {
+                Some((d, _)) if *d < dist => {}
+                Some((d, vs)) if *d == dist => vs.push(v),
+                _ => nearest_att = Some((dist, vec![v])),
+            }
+        }
+        for (prefix, metric, up_down, external) in &node.prefixes {
+            let total = dist + u64::from(*metric);
+            if *metric > MAX_PATH_METRIC || total > u64::from(MAX_PATH_METRIC) {
+                continue;
+            }
+            let next_hops = hops_to(v, matches!(prefix, IpNet::V4(_)));
+            if next_hops.is_empty() {
+                continue;
+            }
+            offer(
+                &mut best,
+                Route {
+                    prefix: *prefix,
+                    metric: u32::try_from(total).unwrap_or(u32::MAX),
+                    level,
+                    external: *external,
+                    up_down: *up_down,
+                    next_hops,
+                    synthetic: false,
+                },
+            );
+        }
+    }
+    // An L1-only router defaults to the nearest system with the attached
+    // bit (ISO 10589 section 7.2.9.2).
+    if info.is_type == Some(nos_proto::schema::IsisType::Level1)
+        && let Some((dist, vs)) = nearest_att
+    {
+        for (default, v4) in [("0.0.0.0/0", true), ("::/0", false)] {
+            let mut next_hops: Vec<(IpAddr, u32)> =
+                vs.iter().flat_map(|&v| hops_to(v, v4)).collect();
+            next_hops.sort();
+            next_hops.dedup();
+            if next_hops.is_empty() {
+                continue;
+            }
+            offer(
+                &mut best,
+                Route {
+                    prefix: default.parse().expect("literal prefix"),
+                    metric: u32::try_from(dist).unwrap_or(u32::MAX),
+                    level,
+                    external: false,
+                    up_down: false,
+                    next_hops,
+                    synthetic: true,
+                },
+            );
+        }
+    }
+    result.routes = best.into_values().flatten().collect();
+    result
+}
+
+/// Keeps, per prefix, the candidates of the best (rank, metric, external) key;
+/// equal keys merge their next hops (ECMP).
+fn offer(best: &mut BTreeMap<IpNet, Vec<Route>>, r: Route) {
+    let slot = best.entry(r.prefix).or_default();
+    let key = |x: &Route| (x.rank(), x.metric, x.external);
+    match slot.first() {
+        None => slot.push(r),
+        Some(cur) if key(&r) < key(cur) => *slot = vec![r],
+        Some(cur) if key(&r) == key(cur) => {
+            let cur = &mut slot[0];
+            cur.next_hops.extend(r.next_hops);
+            cur.next_hops.sort();
+            cur.next_hops.dedup();
+        }
+        Some(_) => {}
+    }
+}
+
+/// Merges the routes of both levels: per prefix the best (rank, metric,
+/// external), equal ones joined.
+#[must_use]
+pub fn merge(results: &[&SpfResult]) -> Vec<Route> {
+    let mut best: BTreeMap<IpNet, Vec<Route>> = BTreeMap::new();
+    for r in results.iter().flat_map(|r| r.routes.iter()) {
+        offer(&mut best, r.clone());
+    }
+    best.into_values().flatten().collect()
+}
+
+/// The prefixes and metrics a level-1/2 router leaks (RFC 5302 section 3.2):
+/// `up` false: the L1 routes into level 2 (never one learned with the up/down
+/// bit); `up` true: the L2 routes into level 1, marked up/down.
+#[must_use]
+pub fn leaked(merged: &[Route], into: IsisLevel) -> Vec<(IpNet, u32, bool)> {
+    let from = match into {
+        IsisLevel::L2 => IsisLevel::L1,
+        IsisLevel::L1 => IsisLevel::L2,
+    };
+    let seen: BTreeSet<IpNet> = BTreeSet::new();
+    let _ = seen;
+    merged
+        .iter()
+        .filter(|r| r.level == from && !r.up_down && !r.synthetic)
+        .map(|r| (r.prefix, r.metric, into == IsisLevel::L1))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use nos_proto::schema::{IsisNetworkType, IsisType};
+
+    use super::*;
+    use crate::originate::{AdjInfo, CircuitInfo};
+    use crate::packet::{IpReach4, IsReach, Lsp, LspId};
+
+    fn sid(n: u8) -> SystemId {
+        SystemId([0, 0, 0, 0, 0, n])
+    }
+
+    fn lan(n: u8, pn: u8) -> LanId {
+        LanId {
+            system_id: sid(n),
+            pseudonode: pn,
+        }
+    }
+
+    fn lsp(level: IsisLevel, n: u8, pn: u8, flags: u8, tlvs: Vec<Tlv>) -> Lsp {
+        Lsp {
+            level,
+            remaining_lifetime: 1000,
+            lsp_id: LspId {
+                system_id: sid(n),
+                pseudonode: pn,
+                fragment: 0,
+            },
+            sequence: 1,
+            checksum: 0,
+            flags,
+            tlvs,
+        }
+    }
+
+    fn reach(n: &[(LanId, u32)]) -> Tlv {
+        Tlv::ExtendedIsReach(
+            n.iter()
+                .map(|(l, m)| IsReach {
+                    neighbor: *l,
+                    metric: *m,
+                    sub_tlvs: vec![],
+                })
+                .collect(),
+        )
+    }
+
+    fn pfx(p: &str, m: u32, up: bool) -> Tlv {
+        Tlv::ExtendedIpReach(vec![IpReach4 {
+            metric: m,
+            up_down: up,
+            prefix: p.parse().unwrap(),
+            sub_tlvs: vec![],
+        }])
+    }
+
+    fn db(level: IsisLevel, lsps: Vec<Lsp>) -> Lsdb {
+        let mut d = Lsdb::new(level);
+        for l in lsps {
+            d.install(l, None, Instant::now(), false, &[]);
+        }
+        d
+    }
+
+    fn circuit(ifindex: u32, metric: u32, nbrs: &[(u8, u8)]) -> CircuitInfo {
+        CircuitInfo {
+            name: format!("eth{ifindex}"),
+            ifindex,
+            network: IsisNetworkType::PointToPoint,
+            levels: [true, true],
+            metric: [metric, metric],
+            circuit_id: 1,
+            prefixes: vec![],
+            adjacencies: nbrs
+                .iter()
+                .flat_map(|(n, host)| {
+                    [IsisLevel::L1, IsisLevel::L2].map(|level| AdjInfo {
+                        level,
+                        system_id: sid(*n),
+                        nh4: Some(Ipv4Addr::new(10, 0, u8::try_from(ifindex).unwrap(), *host)),
+                        nh6: Some(format!("fe80::{host}").parse().unwrap()),
+                    })
+                })
+                .collect(),
+            dis: [None, None],
+            is_dis: [false, false],
+        }
+    }
+
+    fn info(circuits: Vec<CircuitInfo>) -> OwnInfo {
+        OwnInfo {
+            system_id: sid(1),
+            areas: vec![vec![0x49, 0, 1]],
+            is_type: Some(IsisType::Level1And2),
+            circuits,
+            ..Default::default()
+        }
+    }
+
+    fn l2(lsps: Vec<Lsp>) -> Lsdb {
+        db(IsisLevel::L2, lsps)
+    }
+
+    fn two_way(a: u8, b: u8, m: u32, pfx_b: Option<Tlv>) -> Vec<Lsp> {
+        // b's LSP, listing a back.
+        let mut tlvs = vec![reach(&[(lan(a, 0), m)])];
+        tlvs.extend(pfx_b);
+        vec![lsp(IsisLevel::L2, b, 0, 3, tlvs)]
+    }
+
+    #[test]
+    fn a_neighbor_prefix_is_reached_through_the_adjacency() {
+        let lsps = two_way(1, 2, 10, Some(pfx("192.0.2.0/24", 5, false)));
+        let r = run(
+            &l2(lsps),
+            &info(vec![circuit(2, 10, &[(2, 2)])]),
+            IsisLevel::L2,
+        );
+        assert_eq!(r.routes.len(), 1);
+        let route = &r.routes[0];
+        assert_eq!(route.prefix.to_string(), "192.0.2.0/24");
+        assert_eq!(route.metric, 15);
+        assert_eq!(
+            route.next_hops,
+            vec![(IpAddr::V4(Ipv4Addr::new(10, 0, 2, 2)), 2)]
+        );
+        assert_eq!(r.reach[&sid(2)], 10);
+    }
+
+    #[test]
+    fn a_link_the_far_end_does_not_list_back_is_ignored() {
+        // 2 lists 3, 3 does not list 2.
+        let mut lsps = two_way(1, 2, 10, None);
+        lsps[0].tlvs.push(reach(&[(lan(3, 0), 10)]));
+        lsps.push(lsp(
+            IsisLevel::L2,
+            3,
+            0,
+            3,
+            vec![pfx("198.51.100.0/24", 1, false)],
+        ));
+        let r = run(
+            &l2(lsps),
+            &info(vec![circuit(2, 10, &[(2, 2)])]),
+            IsisLevel::L2,
+        );
+        assert_eq!(r.routes, []);
+        assert!(!r.reach.contains_key(&sid(3)));
+    }
+
+    #[test]
+    fn a_pseudonode_joins_systems_on_a_lan() {
+        // 1 - LAN(2,pn5) - 3. We hear 2 as the DIS' neighbor via the LAN.
+        let lsps = vec![
+            lsp(
+                IsisLevel::L2,
+                2,
+                5,
+                3,
+                vec![reach(&[(lan(2, 0), 0), (lan(1, 0), 0), (lan(3, 0), 0)])],
+            ),
+            lsp(IsisLevel::L2, 2, 0, 3, vec![reach(&[(lan(2, 5), 10)])]),
+            lsp(
+                IsisLevel::L2,
+                3,
+                0,
+                3,
+                vec![reach(&[(lan(2, 5), 10)]), pfx("203.0.113.0/24", 1, false)],
+            ),
+        ];
+        // We are adjacent to both 2 and 3 on the LAN.
+        let c = circuit(2, 10, &[(2, 2), (3, 3)]);
+        let r = run(&l2(lsps), &info(vec![c]), IsisLevel::L2);
+        let route = r
+            .routes
+            .iter()
+            .find(|x| x.prefix.to_string() == "203.0.113.0/24")
+            .unwrap();
+        assert_eq!(route.metric, 11);
+        assert_eq!(
+            route.next_hops,
+            vec![(IpAddr::V4(Ipv4Addr::new(10, 0, 2, 3)), 2)]
+        );
+    }
+
+    #[test]
+    fn equal_cost_paths_become_one_route_with_two_next_hops() {
+        let mut lsps = Vec::new();
+        for n in [2u8, 3] {
+            lsps.push(lsp(
+                IsisLevel::L2,
+                n,
+                0,
+                3,
+                vec![reach(&[(lan(1, 0), 10), (lan(4, 0), 10)])],
+            ));
+        }
+        lsps.push(lsp(
+            IsisLevel::L2,
+            4,
+            0,
+            3,
+            vec![
+                reach(&[(lan(2, 0), 10), (lan(3, 0), 10)]),
+                pfx("192.0.2.0/24", 0, false),
+            ],
+        ));
+        let i = info(vec![circuit(2, 10, &[(2, 2)]), circuit(3, 10, &[(3, 3)])]);
+        let r = run(&l2(lsps), &i, IsisLevel::L2);
+        let route = r
+            .routes
+            .iter()
+            .find(|x| x.prefix.to_string() == "192.0.2.0/24")
+            .unwrap();
+        assert_eq!(route.metric, 20);
+        assert_eq!(route.next_hops.len(), 2);
+    }
+
+    #[test]
+    fn an_overloaded_system_is_not_transited_but_its_prefixes_count() {
+        // 1 - 2(OL) - 3
+        let lsps = vec![
+            lsp(
+                IsisLevel::L2,
+                2,
+                0,
+                3 | 0x04,
+                vec![
+                    reach(&[(lan(1, 0), 10), (lan(3, 0), 10)]),
+                    pfx("192.0.2.0/24", 1, false),
+                ],
+            ),
+            lsp(
+                IsisLevel::L2,
+                3,
+                0,
+                3,
+                vec![reach(&[(lan(2, 0), 10)]), pfx("198.51.100.0/24", 1, false)],
+            ),
+        ];
+        let r = run(
+            &l2(lsps),
+            &info(vec![circuit(2, 10, &[(2, 2)])]),
+            IsisLevel::L2,
+        );
+        assert!(r
+            .routes
+            .iter()
+            .any(|x| x.prefix.to_string() == "192.0.2.0/24"));
+        assert!(!r
+            .routes
+            .iter()
+            .any(|x| x.prefix.to_string() == "198.51.100.0/24"));
+    }
+
+    #[test]
+    fn maximum_metrics_are_unusable() {
+        let lsps = vec![lsp(
+            IsisLevel::L2,
+            2,
+            0,
+            3,
+            vec![
+                reach(&[(lan(1, 0), MAX_LINK_METRIC)]),
+                pfx("192.0.2.0/24", 1, false),
+                pfx("198.51.100.0/24", MAX_PATH_METRIC + 1, false),
+            ],
+        )];
+        // The edge back to us has the maximum metric but we use our own edge.
+        let r = run(
+            &l2(lsps),
+            &info(vec![circuit(2, 10, &[(2, 2)])]),
+            IsisLevel::L2,
+        );
+        let got: Vec<String> = r.routes.iter().map(|x| x.prefix.to_string()).collect();
+        assert_eq!(got, vec!["192.0.2.0/24"]);
+        // Our own maximum metric link carries nothing.
+        let lsps = two_way(1, 2, 10, Some(pfx("192.0.2.0/24", 1, false)));
+        let r = run(
+            &l2(lsps),
+            &info(vec![circuit(2, MAX_LINK_METRIC, &[(2, 2)])]),
+            IsisLevel::L2,
+        );
+        assert_eq!(r.routes, []);
+    }
+
+    #[test]
+    fn the_narrow_tlvs_are_read() {
+        // TLV 2: flag byte, then def/delay/expense/error + 7-byte neighbor.
+        let mut n2 = vec![0u8, 7, 0x80, 0x80, 0x80];
+        n2.extend_from_slice(&[0, 0, 0, 0, 0, 1, 0]);
+        let n2: Vec<u8> = {
+            let mut v = vec![0u8];
+            v.extend_from_slice(&[7, 0x80, 0x80, 0x80, 0, 0, 0, 0, 0, 1, 0]);
+            v
+        };
+        // TLV 128: def 9, 192.0.2.0 255.255.255.0.
+        let n128 = vec![9u8, 0x80, 0x80, 0x80, 192, 0, 2, 0, 255, 255, 255, 0];
+        let lsps = vec![lsp(
+            IsisLevel::L2,
+            2,
+            0,
+            3,
+            vec![
+                Tlv::Unknown { ty: 2, data: n2 },
+                Tlv::Unknown {
+                    ty: 128,
+                    data: n128,
+                },
+            ],
+        )];
+        let r = run(
+            &l2(lsps),
+            &info(vec![circuit(2, 10, &[(2, 2)])]),
+            IsisLevel::L2,
+        );
+        let route = r
+            .routes
+            .iter()
+            .find(|x| x.prefix.to_string() == "192.0.2.0/24")
+            .unwrap();
+        assert_eq!(route.metric, 19);
+        assert!(!route.up_down);
+    }
+
+    #[test]
+    fn the_preference_is_l1_before_l2_before_down_then_metric() {
+        let p = |level, up_down, metric| Route {
+            prefix: "10.0.0.0/8".parse().unwrap(),
+            metric,
+            level,
+            external: false,
+            up_down,
+            next_hops: vec![],
+            synthetic: false,
+        };
+        let l1 = SpfResult {
+            routes: vec![p(IsisLevel::L1, true, 1), p(IsisLevel::L1, false, 50)],
+            ..Default::default()
+        };
+        let l2r = SpfResult {
+            routes: vec![p(IsisLevel::L2, false, 5)],
+            ..Default::default()
+        };
+        // L1 up wins at metric 50 over L2 at 5.
+        let m = merge(&[&l1, &l2r]);
+        assert_eq!((m[0].level, m[0].metric), (IsisLevel::L1, 50));
+        // Without it, L2 beats the L1 down route.
+        let l1d = SpfResult {
+            routes: vec![p(IsisLevel::L1, true, 1)],
+            ..Default::default()
+        };
+        let m = merge(&[&l1d, &l2r]);
+        assert_eq!((m[0].level, m[0].metric), (IsisLevel::L2, 5));
+        // Same class: the lower metric, internal before external.
+        let mut ext = p(IsisLevel::L2, false, 5);
+        ext.external = true;
+        let a = SpfResult {
+            routes: vec![ext],
+            ..Default::default()
+        };
+        let m = merge(&[&a, &l2r]);
+        assert!(!m[0].external);
+    }
+
+    #[test]
+    fn an_l1_router_defaults_to_the_nearest_attached_system() {
+        let lsps = vec![
+            lsp(
+                IsisLevel::L1,
+                2,
+                0,
+                1 | 0x08,
+                vec![reach(&[(lan(1, 0), 10)])],
+            ),
+            lsp(
+                IsisLevel::L1,
+                3,
+                0,
+                1 | 0x08,
+                vec![reach(&[(lan(1, 0), 30)])],
+            ),
+        ];
+        let mut i = info(vec![circuit(2, 10, &[(2, 2)]), circuit(3, 30, &[(3, 3)])]);
+        i.is_type = Some(IsisType::Level1);
+        let r = run(&db(IsisLevel::L1, lsps.clone()), &i, IsisLevel::L1);
+        let d4 = r
+            .routes
+            .iter()
+            .find(|x| x.prefix.to_string() == "0.0.0.0/0")
+            .unwrap();
+        assert_eq!(d4.next_hops.len(), 1);
+        assert_eq!(d4.metric, 10);
+        assert!(r.routes.iter().any(|x| x.prefix.to_string() == "::/0"));
+        // A level-1/2 router does not use the attached bit.
+        i.is_type = Some(IsisType::Level1And2);
+        let r = run(&db(IsisLevel::L1, lsps), &i, IsisLevel::L1);
+        assert_eq!(r.routes, []);
+    }
+
+    #[test]
+    fn other_area_and_leaking() {
+        let mut far = lsp(IsisLevel::L2, 2, 0, 3, vec![reach(&[(lan(1, 0), 10)])]);
+        far.tlvs.push(Tlv::AreaAddresses(vec![vec![0x49, 0, 2]]));
+        let r = run(
+            &l2(vec![far]),
+            &info(vec![circuit(2, 10, &[(2, 2)])]),
+            IsisLevel::L2,
+        );
+        assert!(r.other_area);
+
+        let route = |level, up_down, synthetic| Route {
+            prefix: "192.0.2.0/24".parse().unwrap(),
+            metric: 7,
+            level,
+            external: false,
+            up_down,
+            next_hops: vec![],
+            synthetic,
+        };
+        let merged = vec![
+            route(IsisLevel::L1, false, false),
+            Route {
+                prefix: "198.51.100.0/24".parse().unwrap(),
+                ..route(IsisLevel::L1, true, false)
+            },
+            Route {
+                prefix: "0.0.0.0/0".parse().unwrap(),
+                ..route(IsisLevel::L1, false, true)
+            },
+            Route {
+                prefix: "203.0.113.0/24".parse().unwrap(),
+                ..route(IsisLevel::L2, false, false)
+            },
+        ];
+        let up = leaked(&merged, IsisLevel::L2);
+        assert_eq!(up.len(), 1, "an up/down or default route is never leaked");
+        assert!(!up[0].2);
+        let down = leaked(&merged, IsisLevel::L1);
+        assert_eq!(down.len(), 1);
+        assert!(down[0].2, "L2 into L1 carries the up/down bit");
+    }
+}
