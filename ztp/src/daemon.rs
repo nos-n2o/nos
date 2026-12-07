@@ -441,4 +441,88 @@ mod tests {
             .unwrap();
         assert_eq!(st.get().state, ZtpState::Waiting);
     }
+
+    /// A fake `nos-configd`: answers the three requests ZTP makes.
+    fn fake_configd(path: &Path, factory_default: bool, cfg: Config) {
+        use futures::{SinkExt, StreamExt};
+        use nos_proto::IpcCodec;
+        use tokio_util::codec::{FramedRead, FramedWrite};
+        static INSTALL: std::sync::Once = std::sync::Once::new();
+        INSTALL.call_once(|| nos_pki::testing::shared().install("ztpd", ""));
+        let listener = nos_pki::testing::shared()
+            .identity("configd", "")
+            .listen(path)
+            .unwrap();
+        tokio::spawn(async move {
+            loop {
+                let incoming = listener.accept_resilient().await;
+                let cfg = cfg.clone();
+                tokio::spawn(async move {
+                    let Ok((s, _, _)) = incoming.handshake_as(Role::parse).await else {
+                        return;
+                    };
+                    let (r, w) = tokio::io::split(s);
+                    let mut r = FramedRead::new(r, IpcCodec::<Request>::default());
+                    let mut w = FramedWrite::new(w, IpcCodec::<Event>::default());
+                    while let Some(Ok(req)) = r.next().await {
+                        let ev = match req {
+                            Request::IsFactoryDefault => Event::FactoryDefault(factory_default),
+                            Request::Get => Event::Config(cfg.clone().into()),
+                            Request::ZtpApply { .. } => Event::Error("no".into()),
+                            _ => Event::Error("unexpected".into()),
+                        };
+                        if w.send(ev).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    async fn run_against(factory_default: bool, cfg: Config, wait_ms: u64) -> ZtpStatus {
+        let tmp = tempfile::tempdir().unwrap();
+        let sock = tmp.path().join("configd.sock");
+        fake_configd(&sock, factory_default, cfg);
+        let (tx, rx) = watch::channel(false);
+        let st = Shared::new();
+        let p = Params {
+            config_socket: sock,
+            dhcp_timeout: Duration::from_millis(100),
+            retry_min: Duration::from_secs(60),
+        };
+        let t = tokio::spawn(run(p, st.clone(), rx));
+        tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+        let _ = tx.send(true);
+        tokio::time::timeout(Duration::from_secs(10), t)
+            .await
+            .unwrap()
+            .unwrap();
+        st.get()
+    }
+
+    #[tokio::test]
+    async fn a_configured_router_is_left_alone() {
+        assert_eq!(
+            run_against(false, Config::default(), 500).await.state,
+            ZtpState::Idle
+        );
+    }
+
+    #[tokio::test]
+    async fn ztp_disabled_by_config_goes_idle() {
+        let mut c = Config::default();
+        c.ztp.disable = true;
+        assert_eq!(run_against(true, c, 500).await.state, ZtpState::Idle);
+    }
+
+    #[tokio::test]
+    async fn a_round_without_an_answer_fails_and_backs_off() {
+        let mut c = Config::default();
+        c.ztp.interfaces = vec!["no-such-link0".into()];
+        let st = run_against(true, c, 800).await;
+        assert_eq!(st.state, ZtpState::Failed);
+        assert_eq!(st.attempts, 1);
+        assert_eq!(st.last_error.as_deref(), Some("no usable interface"));
+    }
 }
