@@ -162,3 +162,33 @@ pub enum RadvEvent {
     /// Push to a `SubscribeNeighbours` subscriber: every router heard now.
     Neighbours(Vec<RadvNeighbour>),
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Role;
+
+    #[test]
+    fn only_people_query_and_only_bgpd_subscribes() {
+        for role in Role::ALL {
+            let people = matches!(role, Role::User | Role::Restd);
+            assert_eq!(allowed(role, &RadvRequest::GetAdvertisements), people);
+            assert_eq!(allowed(role, &RadvRequest::GetStatistics), people);
+            assert_eq!(
+                allowed(role, &RadvRequest::SubscribeNeighbours),
+                role == Role::Bgpd
+            );
+        }
+    }
+
+    /// Appended variants keep the old indexes (postcard indexes by position).
+    #[test]
+    fn subscribe_neighbours_is_appended() {
+        let bytes = postcard::to_allocvec(&RadvRequest::GetStatistics).unwrap();
+        assert_eq!(bytes, [1]);
+        assert_eq!(
+            postcard::to_allocvec(&RadvRequest::SubscribeNeighbours).unwrap(),
+            [2]
+        );
+    }
+}

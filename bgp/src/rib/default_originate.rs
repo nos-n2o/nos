@@ -85,9 +85,11 @@ impl BgpRib {
                     self.adj_rib_out.entry(peer).or_default().insert(prefix);
                 }
                 None if sent => {
-                    outbox
-                        .tx
-                        .send(OutboundUpdate::Withdraw(prefix, outbox.mp_bgp_negotiated, None));
+                    outbox.tx.send(OutboundUpdate::Withdraw(
+                        prefix,
+                        outbox.mp_bgp_negotiated,
+                        None,
+                    ));
                     if let Some(s) = self.adj_rib_out.get_mut(&peer) {
                         s.remove(&prefix);
                     }

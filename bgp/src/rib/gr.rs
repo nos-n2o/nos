@@ -64,7 +64,11 @@ impl BgpRib {
                 confed_id: self.confed_id,
                 local_as: self.local_as_peers.get(&peer).copied(),
                 as_knobs: self.as_knob_peers.get(&peer).copied().unwrap_or_default(),
-                default_orig: self.default_orig_peers.get(&peer).cloned().unwrap_or_default(),
+                default_orig: self
+                    .default_orig_peers
+                    .get(&peer)
+                    .cloned()
+                    .unwrap_or_default(),
                 local_addr,
                 negotiated_afs,
                 mp_bgp_negotiated,

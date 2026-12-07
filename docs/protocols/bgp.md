@@ -974,6 +974,22 @@ $C -X PUT -H 'Content-Type: application/json' \
 
 The commit refuses `local-as` on an iBGP or confederation peer-group, together with `route-server-client`, and equal to the instance's `asn`, its confederation identifier or the group's `remote-as`. `delete local-as` removes it. Not supported: `dual-as` (accepting the peer with either AS).
 
+### AS-path knobs and default-originate
+
+Four vendor knobs of a peer-group (IOS names), all eBGP only (the commit refuses them on an iBGP group). Changing one resets the group's sessions.
+
+- `allowas-in <1..=10>`: a received route whose `AS_PATH` holds our own AS (the confederation identifier when set) up to that many times is accepted instead of dropped as a loop. A `local-as` ASN in the path stays a loop.
+- `as-override`: every occurrence of the peer's AS in the path of a route sent to it becomes our AS (the `local-as` AS when set), before our own AS is prepended.
+- `remove-private-as [all] [replace-as]`: private ASNs (RFC 6996: 64512-65534 and 4200000000-4294967294) are removed from the path sent to the peers. Without `all`, only when the path holds no public AS. With `replace-as`, each removed ASN becomes our AS, so the path length is kept. A segment left empty disappears.
+- `default-originate ipv4|ipv6 [policy <name>]`: the peers get `0.0.0.0/0` or `::/0` whether or not the Loc-RIB has one. The export policy is not applied to it. With a policy, it is sent only while that policy accepts at least one Loc-RIB route of the family, and withdrawn when none does. The family must be in `address-family`. If the Loc-RIB holds a real default route, that route is sent through the export policy as usual. With ADD-PATH send the default carries path id 0.
+
+```
+edge-1(t9/bgp-instance:r1/peer-group:pg1)> set allowas-in 2
+edge-1(t9/bgp-instance:r1/peer-group:pg1)> set remove-private-as all replace-as
+```
+
+Check with `show bgp` on the peer: the path it receives.
+
 ### BGP roles (RFC 9234)
 
 A role says what the peer-group's peers are to this router, so a misconfigured pair is caught when the session opens instead of leaking routes later. The role goes in the OPEN as a Role capability.
@@ -1320,6 +1336,11 @@ Created with `edit bgp instance <i> peer-group <g>` (or `edit peer-group <g>` in
 | mrai | `… mrai <s>` / `set mrai <s>`; `delete mrai` | `…/mrai`, number or `null` | 0 to 65535 seconds; default: unset (no pacing) | none | Minimum interval between advertisements of one prefix to one peer | `show config` |
 | damping | `… damping [half-life <s>] [reuse <n>] [suppress <n>] [max-suppress <s>]` / `set damping …`; `delete damping` | `…/damping`, `{"half_life":900,"reuse":750,"suppress":6000,"max_suppress":3600}` or `null` | default: off; parameters default to 900 / 750 / 6000 / 3600 | eBGP peer-group only; half-life > 0, reuse > 0, suppress > reuse, max-suppress ≥ half-life | Flap damping of received routes | `show log nos-bgpd[<i>]` |
 | local-as | `… local-as asn <n> [no-prepend] [replace-as]` / `set local-as …`; `delete local-as` | `…/local-as`, `{"asn":65020,"no_prepend":false,"replace_as":false}` or `null` | ASN 1 to 4294967294; default: off | eBGP peer-group outside the confederation; not the instance's asn, identifier or remote-as; not with route-server-client | AS presented to the peers; see [Local AS](#local-as-local-as) | `remote_asn` in the peer's `GET /v1/bgp/summary` |
+| remote-as kind | `… remote-as internal\|external` / `set remote-as internal\|external` | `…/remote-as-kind`, `"Internal"`, `"External"` or `null` | default: none; `remote-as` is then 0 | exactly one of `remote-as <n>` and the kind | `internal` accepts the instance's own ASN, `external` any other non-zero ASN, checked against each peer's OPEN | `show bgp summary` (`AS`) |
+| allowas-in | `… allowas-in <n>` / `set allowas-in <n>`; `delete allowas-in` | `…/allowas-in`, number or `null` | 1 to 10; default: off | eBGP peer-group | See [AS-path knobs](#as-path-knobs-and-default-originate) | `show bgp` |
+| as-override | `… as-override` / `set as-override`; `delete as-override` | `…/as-override`, boolean | default `false` | eBGP peer-group | See [AS-path knobs](#as-path-knobs-and-default-originate) | `show bgp` on the peer |
+| remove-private-as | `… remove-private-as [all] [replace-as]` / `set remove-private-as …`; `delete remove-private-as` | `…/remove-private-as`, `{"all":false,"replace_as":false}` or `null` | default: off | eBGP peer-group | See [AS-path knobs](#as-path-knobs-and-default-originate) | `show bgp` on the peer |
+| default-originate | `… default-originate-ipv4 [policy <p>]` and `… default-originate-ipv6 …` / `set default-originate-ipv4 …`; `delete default-originate-ipv4` | `…/default-originate-ipv4`, `{"policy":null}` or `null` | default: off | the family is in address-family; the policy exists | See [AS-path knobs](#as-path-knobs-and-default-originate) | the peer's `show route` |
 | add-path | `… add-path receive\|send\|both` / `set add-path …`; `delete add-path` | `…/add-path`, `"Receive"`, `"Send"`, `"Both"` or `null` | default: `both` for a route-server client, otherwise off | none | RFC 7911 several paths per prefix on ipv4/ipv6 (VPNv4/VPNv6 and VPN Flowspec: ids are decoded and written; VPN unicast keeps one copy per (RD, prefix, id); VPN Flowspec copies are received, selected per VRF and sent with path ids); see [ADD-PATH](#add-path-rfc-7911) | `show log nos-bgpd[<i>]` (`add-path negotiated`) |
 | add-path-send-count | `… add-path-send-count <n>` / `set add-path-send-count <n>`; `delete add-path-send-count` | `…/add-path-send-count`, number or `null` | 2 to 64; default: 2, or every path for a route-server client | add-path `send` or `both` | How many paths per prefix an ADD-PATH send peer gets: the best N after the group's own filtering | `show config` |
 | role | `… role provider\|route-server\|route-server-client\|customer\|peer` / `set role …`; `delete role` | `…/role`, `"Provider"`, `"RouteServer"`, `"RouteServerClient"`, `"Customer"`, `"Peer"` or `null` | default: none | eBGP peer-group outside the confederation; on a route-server-client group only route-server or route-server-client | Role of the peers, announced in the OPEN; see [BGP roles](#bgp-roles-rfc-9234) | `bgp role negotiated` in the logs |

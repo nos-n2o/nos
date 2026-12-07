@@ -359,6 +359,45 @@ fn negotiate_add_path(open: &OpenMessage, ctx: &NegotiationContext) -> [AddPathD
 /// `connect_retry_time` unset.
 pub const CONNECT_RETRY_TIME: Duration = Duration::from_secs(120);
 
+/// The AS a peer's OPEN must carry (`remote-as <n>|internal|external`,
+/// #1741), resolved at OPEN time against our own ASN.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExpectedAs {
+    /// `remote-as <n>`.
+    Exact(u32),
+    /// `remote-as internal`: our own ASN.
+    Internal,
+    /// `remote-as external`: any non-zero ASN but our own.
+    External,
+}
+
+impl ExpectedAs {
+    /// The expectation of a peer-group: its `remote-as <n>` unless a kind is set.
+    pub fn of(remote_as: u32, kind: Option<nos_proto::RemoteAsKind>) -> Self {
+        match kind {
+            Some(nos_proto::RemoteAsKind::Internal) => Self::Internal,
+            Some(nos_proto::RemoteAsKind::External) => Self::External,
+            None => Self::Exact(remote_as),
+        }
+    }
+
+    /// Does an OPEN carrying `asn` (never 0) satisfy it, with `local` our ASN?
+    pub fn accepts(self, asn: u32, local: u32) -> bool {
+        asn != 0
+            && match self {
+                Self::Exact(a) => asn == a,
+                Self::Internal => asn == local,
+                Self::External => asn != local,
+            }
+    }
+}
+
+impl From<u32> for ExpectedAs {
+    fn from(asn: u32) -> Self {
+        Self::Exact(asn)
+    }
+}
+
 /// The peer identity this connection is being validated against —
 /// `expected_remote_as` is compared against the real ASN extracted from the
 /// peer's OPEN (see `message::effective_remote_asn`). `local_hold_time`/
@@ -366,7 +405,7 @@ pub const CONNECT_RETRY_TIME: Duration = Duration::from_secs(120);
 /// defaulted by `reconcile::resync` — see `nos_proto::HOLD_TIME_DEFAULT`).
 pub struct PeerContext {
     pub remote_address: IpAddr,
-    pub expected_remote_as: u32,
+    pub expected_remote_as: ExpectedAs,
     pub local_hold_time: u16,
     pub keepalive_override: Option<u16>,
     /// RFC 9687 Send Hold Timer seconds; `None` = default, 0 = off.
@@ -493,7 +532,8 @@ enum Action {
 }
 
 struct NegotiationContext {
-    expected_remote_as: u32,
+    expected_remote_as: ExpectedAs,
+    local_asn: u32,
     local_hold_time: u16,
     keepalive_override: Option<u16>,
     address_families: Vec<AddressFamily>,
@@ -647,7 +687,7 @@ fn handle_open(open: &OpenMessage, ctx: &NegotiationContext) -> (Option<State>, 
     }
     let remote_asn = message::effective_remote_asn(open);
     // RFC 7607: AS 0 is never valid, whatever the peer is expected to be.
-    if remote_asn == 0 || remote_asn != ctx.expected_remote_as {
+    if !ctx.expected_remote_as.accepts(remote_asn, ctx.local_asn) {
         return reject(OpenMessageSubcode::BadPeerAs);
     }
     // RFC 6286 §2.1: an iBGP peer must not share our BGP Identifier.
@@ -1929,6 +1969,7 @@ pub async fn run(
 
     let ctx = NegotiationContext {
         expected_remote_as: peer.expected_remote_as,
+        local_asn: local.asn,
         local_hold_time: peer.local_hold_time,
         keepalive_override: peer.keepalive_override,
         address_families: peer.address_families.clone(),
@@ -2627,7 +2668,8 @@ mod tests {
 
     fn ctx(expected_remote_as: u32) -> NegotiationContext {
         NegotiationContext {
-            expected_remote_as,
+            expected_remote_as: expected_remote_as.into(),
+            local_asn: 65000,
             local_hold_time: 90,
             keepalive_override: None,
             address_families: vec![AddressFamily::Ipv4Unicast],
@@ -2645,7 +2687,8 @@ mod tests {
         keepalive_override: Option<u16>,
     ) -> NegotiationContext {
         NegotiationContext {
-            expected_remote_as,
+            expected_remote_as: expected_remote_as.into(),
+            local_asn: 65000,
             local_hold_time,
             keepalive_override,
             address_families: vec![AddressFamily::Ipv4Unicast],

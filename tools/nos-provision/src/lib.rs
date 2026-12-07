@@ -4506,22 +4506,26 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
             name: args.peer_group.clone(),
             allowas_in: args.allowas_in,
             as_override: args.as_override,
-            remove_private_as: args.remove_private_as.then_some(nos_proto::BgpRemovePrivateAs {
-                all: args.remove_private_as_all,
-                replace_as: args.remove_private_as_replace_as,
-            }),
+            remove_private_as: args
+                .remove_private_as
+                .then_some(nos_proto::BgpRemovePrivateAs {
+                    all: args.remove_private_as_all,
+                    replace_as: args.remove_private_as_replace_as,
+                }),
         }));
     }
     if args.default_originate_ipv4 || args.default_originate_ipv6 {
         let d = || nos_proto::BgpDefaultOriginate {
             policy: args.default_originate_policy.clone(),
         };
-        ops.push(ConfigOp::BgpPeerGroup(BgpPeerGroupOp::SetDefaultOriginate {
-            instance: args.bgp_instance.clone(),
-            name: args.peer_group.clone(),
-            ipv4: args.default_originate_ipv4.then(d),
-            ipv6: args.default_originate_ipv6.then(d),
-        }));
+        ops.push(ConfigOp::BgpPeerGroup(
+            BgpPeerGroupOp::SetDefaultOriginate {
+                instance: args.bgp_instance.clone(),
+                name: args.peer_group.clone(),
+                ipv4: args.default_originate_ipv4.then(d),
+                ipv6: args.default_originate_ipv6.then(d),
+            },
+        ));
     }
     if let (Some(prefix), Some(peer_group)) = (args.listen_range, &args.listen_range_peer_group) {
         ops.push(ConfigOp::BgpInstance(BgpInstanceOp::SetListenRange {

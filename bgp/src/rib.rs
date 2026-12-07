@@ -786,7 +786,11 @@ impl PeerOutbox {
             .local_as
             .map_or(self.confed_id.unwrap_or(local_asn), |l| l.asn);
         if let Some(rp) = self.as_knobs.remove_private {
-            let strip = rp.all || !path.flat().iter().any(|a| !crate::as_path::is_private_asn(*a));
+            let strip = rp.all
+                || !path
+                    .flat()
+                    .iter()
+                    .any(|a| !crate::as_path::is_private_asn(*a));
             if strip {
                 path.map_asns(|a| {
                     if !crate::as_path::is_private_asn(a) {

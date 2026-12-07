@@ -91,6 +91,8 @@ pub struct ResolvedPeer {
     pub remote_address: IpAddr,
     pub source_address: Option<IpAddr>,
     pub remote_as: u32,
+    /// `remote-as internal|external` (#1741); `remote_as` is 0 then.
+    pub remote_as_kind: Option<nos_proto::RemoteAsKind>,
     pub peer_group: String,
     pub hold_time: u16,
     pub keepalive_interval: Option<u16>,
@@ -195,8 +197,15 @@ pub enum PeerKind {
 }
 
 impl ResolvedPeer {
+    /// What the OPEN's AS must be (`fsm::ExpectedAs`).
+    pub fn expected_as(&self) -> fsm::ExpectedAs {
+        fsm::ExpectedAs::of(self.remote_as, self.remote_as_kind)
+    }
+
     pub fn kind(&self, local_asn: u32) -> PeerKind {
-        if self.remote_as == local_asn {
+        if self.remote_as == local_asn
+            || self.remote_as_kind == Some(nos_proto::RemoteAsKind::Internal)
+        {
             PeerKind::Internal
         } else if self.confed_member {
             PeerKind::ConfedExternal
@@ -1423,7 +1432,7 @@ impl SessionManager {
         info!(instance = %self.instance, peer = %remote, "accepted inbound bgp tcp session");
         let instance = self.instance.clone();
         let local = *self.local.borrow();
-        let remote_as = slot.peer.remote_as;
+        let remote_as = slot.peer.expected_as();
         let mrai = slot.peer.mrai;
         let route_refresh_stale_time = slot.peer.route_refresh_stale_time;
         let send_hold_time = slot.peer.send_hold_time;
@@ -2084,7 +2093,7 @@ async fn active_connect_loop(
                             local_identity,
                             PeerContext {
                                 remote_address: slot.peer.remote_address,
-                                expected_remote_as: slot.peer.remote_as,
+                                expected_remote_as: slot.peer.expected_as(),
                                 local_hold_time: slot.peer.hold_time,
                                 keepalive_override: slot.peer.keepalive_interval,
                                 mrai: slot.peer.mrai,
@@ -2484,6 +2493,7 @@ mod tests {
             soft_reconfiguration_inbound: false,
             local_as: None,
             allowas_in: None,
+            remote_as_kind: None,
             as_override: false,
             remove_private_as: None,
             default_originate_ipv4: None,

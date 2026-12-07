@@ -6,7 +6,6 @@ Done features: `docs/protocols/bgp.md`. This list holds only what has no impleme
 
 - ORF capability and dynamic capability negotiation.
 - Dynamic peer-groups (listen-range).
-- `allow-as-in`.
 - `dual-as` (`docs/protocols/bgp.md`).
 - Default TTL 1 for a direct eBGP session (`docs/protocols/bgp.md`).
 - RFC 7606 section 3(d): AFI/SAFI disable on a malformed MP attribute.

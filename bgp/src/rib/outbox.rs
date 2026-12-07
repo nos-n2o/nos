@@ -340,7 +340,12 @@ impl BgpRib {
     /// messages for it were lost: unlike `fan_out`, an ineligible prefix is
     /// withdrawn even if `adj_rib_out` does not list it (withdrawing an
     /// unknown route is legal BGP).
-    pub(super) fn resync_prefix(&mut self, peer: IpAddr, prefix: IpNet, lost: Option<&HashSet<u32>>) {
+    pub(super) fn resync_prefix(
+        &mut self,
+        peer: IpAddr,
+        prefix: IpNet,
+        lost: Option<&HashSet<u32>>,
+    ) {
         // The synthetic `default-originate` route has no Loc-RIB entry.
         if prefix.prefix_len() == 0 && !self.loc_rib.contains_key(&prefix) {
             self.sync_default(peer);

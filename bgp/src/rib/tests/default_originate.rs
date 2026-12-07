@@ -4,10 +4,7 @@
 use super::*;
 use crate::rib::DefaultOrig;
 
-fn peer_with_default(
-    rib: &mut BgpRib,
-    d: DefaultOrig,
-) -> mpsc::Receiver<OutboundUpdate> {
+fn peer_with_default(rib: &mut BgpRib, d: DefaultOrig) -> mpsc::Receiver<OutboundUpdate> {
     let peer = addr("10.0.0.2");
     rib.set_peer_default_originate(peer, d);
     let (tx, rx) = test_channel();
@@ -52,13 +49,25 @@ fn conditional_default_follows_a_matching_loc_rib_route() {
 
     let p = "198.51.100.0/24";
     let u = ebgp_update(vec![p], vec![65001], "192.0.2.1");
-    rib.handle_update(addr("10.0.0.1"), false, v4("1.1.1.1"), &u, &accept_all_policy());
+    rib.handle_update(
+        addr("10.0.0.1"),
+        false,
+        v4("1.1.1.1"),
+        &u,
+        &accept_all_policy(),
+    );
     assert!(announced(&mut rx, "0.0.0.0/0").is_some(), "route matches");
 
     // A second match keeps it; the last one leaving withdraws it.
     let u2 = ebgp_update(vec!["198.51.101.0/24"], vec![65001], "192.0.2.1");
-    rib.handle_update(addr("10.0.0.1"), false, v4("1.1.1.1"), &u2, &accept_all_policy());
-    assert!(withdrawn(&mut rx).is_empty());
+    rib.handle_update(
+        addr("10.0.0.1"),
+        false,
+        v4("1.1.1.1"),
+        &u2,
+        &accept_all_policy(),
+    );
+    assert_eq!(withdrawn(&mut rx).len(), 0);
     rib.peer_disconnected(addr("10.0.0.1"), crate::rib::Disconnect::Hard);
     assert_eq!(withdrawn(&mut rx), vec!["0.0.0.0/0"]);
 }

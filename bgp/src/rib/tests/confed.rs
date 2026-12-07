@@ -323,7 +323,13 @@ fn allowas_in_counts_our_own_as() {
             },
         );
         let u = ebgp_update(vec![p], path, "192.0.2.1");
-        rib.handle_update(addr("10.0.0.1"), false, v4("1.1.1.1"), &u, &accept_all_policy());
+        rib.handle_update(
+            addr("10.0.0.1"),
+            false,
+            v4("1.1.1.1"),
+            &u,
+            &accept_all_policy(),
+        );
         assert_eq!(rib.loc_rib.len(), usize::from(kept), "allow {allow}");
     }
 }
@@ -335,7 +341,13 @@ fn knob_path(knobs: crate::rib::AsKnobs, path: Vec<u32>, peer_asn: u32) -> Vec<u
     rib.set_peer_as_knobs(addr("10.0.0.2"), knobs);
     let mut out = register_peer(&mut rib, addr("10.0.0.2"), false, addr("10.0.0.254"));
     let u = ebgp_update(vec![p], path, "192.0.2.1");
-    rib.handle_update(addr("10.0.0.1"), false, v4("1.1.1.1"), &u, &accept_all_policy());
+    rib.handle_update(
+        addr("10.0.0.1"),
+        false,
+        v4("1.1.1.1"),
+        &u,
+        &accept_all_policy(),
+    );
     announced(&mut out, p).unwrap().as_path.flat().to_vec()
 }
 
@@ -350,10 +362,19 @@ fn as_override_and_remove_private_as_rewrite_the_exported_path() {
         remove_private,
         ..Default::default()
     };
-    assert_eq!(knob_path(AsKnobs::default(), vec![65001, 7], 7), vec![65000, 65001, 7]);
-    assert_eq!(knob_path(k(true, None), vec![65001, 7], 7), vec![65000, 65001, 65000]);
+    assert_eq!(
+        knob_path(AsKnobs::default(), vec![65001, 7], 7),
+        vec![65000, 65001, 7]
+    );
+    assert_eq!(
+        knob_path(k(true, None), vec![65001, 7], 7),
+        vec![65000, 65001, 65000]
+    );
     // Plain: only a path with no public AS is stripped.
-    assert_eq!(knob_path(k(false, rp(false, false)), vec![64512, 64513], 7), vec![65000]);
+    assert_eq!(
+        knob_path(k(false, rp(false, false)), vec![64512, 64513], 7),
+        vec![65000]
+    );
     assert_eq!(
         knob_path(k(false, rp(false, false)), vec![64512, 100], 7),
         vec![65000, 64512, 100]

@@ -11,6 +11,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 
 ### Added
 
+- **BGP**: peer-group `allowas-in`, `as-override`, `remove-private-as [all] [replace-as]`, `default-originate-ipv4|ipv6 [policy]` and `remote-as internal|external`. See [BGP](docs/protocols/bgp.md#as-path-knobs-and-default-originate).
 - **Layer 2 protection**: per-port MAC limit (`mac-limit`, actions `log`, `drop`, `shutdown`), broadcast and multicast storm control (`storm-broadcast`, `storm-multicast`, `storm-action drop|shutdown`, `show storm-control`), and SPAN/ERSPAN type II and III port mirroring in a VRF underlay (`mirror-session`, ACL `mirror`, `show mirror-session`). See [Port mirroring](docs/protocols/mirror.md) and [L2 switching](docs/protocols/l2-switching.md).
 - **IS-IS**: `nos-isisd` originates and floods LSPs (CSNP/PSNP, DIS pseudonode, purges), runs the SPF per level (ECMP, overload, attached bit, route leaking, narrow metrics read) and installs the routes with distance 115; `redistribute ... to isis`, `isis instance <name> leak-level-2-into-level-1`, `routing-table <name> distance isis`, REST `GET /v1/isis/database` and `/v1/isis/routes`. See [IS-IS](docs/protocols/isis.md).
 

@@ -789,6 +789,7 @@ pub(crate) fn valid_route_reflection_and_server(instances: &[BgpInstance]) -> ga
                 ));
             }
             valid_role(instance, group)?;
+            valid_external_only_knobs(instance, group)?;
             if let Some(l) = group.local_as {
                 valid_local_as(instance, group.remote_as, group.route_server_client, l.asn)?;
             }
@@ -817,6 +818,25 @@ fn valid_role(instance: &BgpInstance, group: &crate::schema::BgpPeerGroup) -> ga
     if group.route_server_client && !matches!(role, RouteServer | RouteServerClient) {
         return Err(garde::Error::new(
             "a route-server-client peer-group's role can only be route-server or route-server-client",
+        ));
+    }
+    Ok(())
+}
+
+/// #1740 `allowas-in`, `as-override` and `remove-private-as` rewrite eBGP
+/// paths: refused on an iBGP group (`remote-as internal` or our own ASN) and
+/// on a confederation member's group.
+fn valid_external_only_knobs(
+    instance: &BgpInstance,
+    group: &crate::schema::BgpPeerGroup,
+) -> garde::Result {
+    let any = group.allowas_in.is_some() || group.as_override || group.remove_private_as.is_some();
+    let internal = group.remote_as == instance.asn
+        || group.remote_as_kind == Some(crate::schema::RemoteAsKind::Internal)
+        || instance.confederation.is_member(group.remote_as);
+    if any && internal {
+        return Err(garde::Error::new(
+            "allowas-in, as-override and remove-private-as need an eBGP peer-group outside the confederation",
         ));
     }
     Ok(())
@@ -1401,6 +1421,88 @@ mod tests {
         assert!(!check(65001, 65001, false, false), "== remote-as");
         assert!(!check(65001, 0, false, false), "asn 0");
         assert!(!check(65001, 65009, true, false), "route-server-client");
+    }
+
+    #[test]
+    fn remote_as_is_a_number_xor_a_kind() {
+        use crate::schema::RemoteAsKind;
+        let check = |remote_as: u32, kind: Option<RemoteAsKind>| {
+            let mut inst = instance("r1", 65000);
+            let mut g = group_with_flags("pg1", remote_as, false, false);
+            g.remote_as_kind = kind;
+            inst.peer_groups = vec![g];
+            let cfg = config_with(vec![inst]);
+            cfg.validate_with(&cfg).is_ok()
+        };
+        assert!(check(65001, None));
+        assert!(check(0, Some(RemoteAsKind::External)));
+        assert!(!check(0, None), "neither");
+        assert!(!check(65001, Some(RemoteAsKind::External)), "both");
+    }
+
+    #[test]
+    fn listen_ranges_and_interface_peers_are_checked() {
+        let range = |p: &str, g: &str| crate::schema::BgpListenRange {
+            prefix: p.parse().unwrap(),
+            peer_group: g.into(),
+        };
+        let check = |ranges: Vec<crate::schema::BgpListenRange>| {
+            let mut inst = instance("r1", 65000);
+            inst.peer_groups = vec![group_with_flags("pg1", 65001, false, false)];
+            inst.listen_ranges = ranges;
+            let cfg = config_with(vec![inst]);
+            cfg.validate_with(&cfg).is_ok()
+        };
+        assert!(check(vec![range("10.9.0.0/16", "pg1")]));
+        assert!(!check(vec![range("10.9.0.0/16", "nope")]), "unknown group");
+        assert!(
+            !check(vec![
+                range("10.9.0.0/16", "pg1"),
+                range("10.9.0.0/16", "pg1")
+            ]),
+            "duplicate prefix"
+        );
+        assert!(
+            !check(vec![range("2001:db8::/32", "pg1")]),
+            "family not in the group"
+        );
+
+        let mut inst = instance("r1", 65000);
+        inst.peer_groups = vec![group_with_flags("pg1", 65001, false, false)];
+        inst.interface_peers = vec![crate::schema::BgpInterfacePeer {
+            interface: "eth9".into(),
+            peer_group: "pg1".into(),
+        }];
+        let cfg = config_with(vec![inst]);
+        assert!(cfg.validate_with(&cfg).is_err(), "no such interface");
+    }
+
+    #[test]
+    fn as_path_knobs_need_an_ebgp_group() {
+        use crate::schema::RemoteAsKind;
+        let check = |remote_as: u32, kind: Option<RemoteAsKind>, confed: bool| {
+            let mut inst = instance("r1", 65000);
+            if confed {
+                inst.confederation = crate::schema::BgpConfederation {
+                    identifier: Some(65100),
+                    peers: vec![65002],
+                };
+            }
+            let mut g = group_with_flags("pg1", remote_as, false, false);
+            g.remote_as_kind = kind;
+            g.as_override = true;
+            inst.peer_groups = vec![g];
+            let cfg = config_with(vec![inst]);
+            cfg.validate_with(&cfg).is_ok()
+        };
+        assert!(check(65001, None, false));
+        assert!(check(0, Some(RemoteAsKind::External), false));
+        assert!(!check(65000, None, false), "iBGP by ASN");
+        assert!(
+            !check(0, Some(RemoteAsKind::Internal), false),
+            "iBGP by kind"
+        );
+        assert!(!check(65002, None, true), "confederation member");
     }
 
     #[test]

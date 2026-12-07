@@ -53,6 +53,7 @@ fn peer(remote: Ipv4Addr, source: Ipv4Addr, remote_as: u32) -> ResolvedPeer {
         soft_reconfiguration_inbound: false,
         local_as: None,
         allowas_in: None,
+        remote_as_kind: None,
         as_override: false,
         remove_private_as: None,
         default_originate_ipv4: None,

@@ -144,6 +144,7 @@ fn resolve_peers(
             remote_address: peer.remote_address,
             source_address,
             remote_as: group.remote_as,
+            remote_as_kind: group.remote_as_kind,
             peer_group: peer.peer_group.clone(),
             hold_time: group.hold_time.unwrap_or(nos_proto::HOLD_TIME_DEFAULT),
             keepalive_interval: group.keepalive_interval,
