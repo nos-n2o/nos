@@ -33,7 +33,7 @@ tools/e2e/src/phases/bfd.rs multi-vpn interop
 tools/e2e/src/phases/bfd_auth.rs multi-vpn interop
 tools/e2e/src/phases/bfd_echo.rs multi-vpn
 tools/e2e/src/phases/bfd_frr.rs interop
-tools/e2e/src/phases/frr.rs multi-vpn ospf-area interop multi-evpn isis
+tools/e2e/src/phases/frr.rs multi-vpn ospf-area interop multi-evpn isis isis-ext
 tools/e2e/src/phases/ospf_frr.rs interop
 tools/e2e/src/phases/aaa_interop.rs interop
 tools/e2e/src/phases/evpn_frr.rs multi-evpn
@@ -53,8 +53,9 @@ tools/e2e/src/phases/redistribute.rs multi-bgp
 tools/e2e/src/phases/restconf.rs drivers
 tools/e2e/src/phases/ssh.rs base
 tools/e2e/src/phases/stp_interop.rs drivers
-tools/e2e/src/phases/mod.rs base drivers rpl ospf-core ospf-resilience ospf-area ospf-v3-core ospf-v3-dr multi-bgp multi-vpn multi-evpn pki-suite pki-crl interop isis
-tools/e2e/src/phases/isis_frr.rs isis
+tools/e2e/src/phases/mod.rs base drivers rpl ospf-core ospf-resilience ospf-area ospf-v3-core ospf-v3-dr multi-bgp multi-vpn multi-evpn pki-suite pki-crl interop isis isis-ext
+tools/e2e/src/phases/isis_frr.rs isis isis-ext
+tools/e2e/src/phases/isis_ext_frr.rs isis-ext
 # Python helpers: the groups of the phase files that load them.
 tools/e2e/src/phases/borr.py base rpl ospf-core multi-bgp multi-vpn multi-evpn
 tools/e2e/src/phases/evpn_mcast.py multi-evpn
@@ -73,8 +74,8 @@ tools/e2e/src/phases/vpnflow_add_path.py multi-vpn
 # Protocol areas.
 ospf/ ospf-core ospf-resilience ospf-area ospf-v3-core ospf-v3-dr interop
 ospfv3/ ospf-core ospf-resilience ospf-area ospf-v3-core ospf-v3-dr interop
-isis/ isis
-spf/ isis
+isis/ isis isis-ext
+spf/ isis isis-ext
 ospf-common/ ospf-core ospf-resilience ospf-area ospf-v3-core ospf-v3-dr interop
 bgp/ base rpl multi-bgp multi-vpn multi-evpn
 rpl/ base rpl multi-bgp multi-vpn multi-evpn
@@ -84,7 +85,7 @@ tools/rtr-stub/ multi-bgp
 tools/route-stub/ base drivers multi-evpn
 
 # Kernel drivers and L2: `drivers` plus the shard holding the area's other phases.
-rib/ base drivers rpl ospf-core multi-vpn multi-evpn isis
+rib/ base drivers rpl ospf-core multi-vpn multi-evpn isis isis-ext
 interface/ drivers multi-evpn
 lacp/ drivers multi-evpn interop
 lldp/ drivers interop
@@ -96,7 +97,7 @@ radv-socket/ drivers
 l2-socket/ drivers multi-vpn interop isis
 nexthop/ drivers multi-vpn multi-evpn
 mdb/ drivers multi-evpn
-bfd/ drivers multi-vpn ospf-v3-dr interop
+bfd/ drivers multi-vpn ospf-v3-dr interop isis-ext
 bfd-socket/ drivers multi-vpn ospf-v3-dr interop
 
 # Security, login and process supervision.

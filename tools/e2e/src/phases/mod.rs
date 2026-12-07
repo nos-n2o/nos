@@ -13,6 +13,7 @@ mod drivers;
 mod evpn_frr;
 mod evpn_srl;
 mod frr;
+mod isis_ext_frr;
 mod isis_frr;
 mod l2_interop;
 mod l2_protect;
@@ -208,6 +209,7 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "isis-frr-holdtimer" => isis_frr::isis_frr_holdtimer(w).await,
         "isis-frr-routes" => isis_frr::isis_frr_routes(w).await,
         "isis-frr-lsp" => isis_frr::isis_frr_lsp(w).await,
+        "isis-auth-frr" => isis_ext_frr::isis_auth_frr(w).await,
         "ospfv3-auth-frr" => ospf_frr::ospfv3_auth_frr(w).await,
         "ospfv3-linklocal-frr" => ospf_frr::ospfv3_linklocal_frr(w).await,
         "bfd-timers-frr" => bfd_frr::bfd_timers_frr(w).await,
@@ -288,6 +290,7 @@ pub const CI_GROUPS: &[&str] = &[
     "pki-crl",
     "interop",
     "isis",
+    "isis-ext",
 ];
 
 /// The self-contained groups: each starts its own routers and tears them
@@ -572,6 +575,8 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "isis-frr-routes",
             "isis-frr-lsp",
         ],
+        // IS-IS extensions against FRR and the LFA ring (#1967, #1968).
+        "isis-ext" => &["up", "established", "isis-auth-frr"],
         // Not run by CI (minutes of runtime, memory thresholds are the flakiest
         // class): `cargo run -p nos-e2e -- logd-memory-lab` by hand (#756).
         "logd-memory-lab" => &["up", "established", "logd-memory"],
@@ -805,6 +810,7 @@ pub const ALL: &[&str] = &[
     "isis-frr-holdtimer",
     "isis-frr-routes",
     "isis-frr-lsp",
+    "isis-auth-frr",
 ];
 
 #[cfg(test)]
