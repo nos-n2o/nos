@@ -72,25 +72,29 @@ async fn main() -> anyhow::Result<()> {
     if raw.first().map(String::as_str) == Some("client") {
         return client(&raw[1..], &Net::default()).await;
     }
-    let a = Args::parse();
-    let (reply, body, tls, _spki) = prepare(&a)?;
+    serve_all(&Args::parse(), [67, 53, 80, 443]).await
+}
+
+/// DHCP, DNS, HTTP and HTTPS on `ports` (in that order).
+async fn serve_all(a: &Args, ports: [u16; 4]) -> anyhow::Result<()> {
+    let (reply, body, tls, _spki) = prepare(a)?;
     let dhcp = tokio::spawn(serve_dhcp(
-        UdpSocket::bind("0.0.0.0:67").await?,
+        UdpSocket::bind(("0.0.0.0", ports[0])).await?,
         reply,
         !a.no_echo,
         (dhcp::CLIENT_PORT, dhcp::SERVER_PORT),
     ));
     let dns = tokio::spawn(serve_dns(
-        UdpSocket::bind(SocketAddr::from((a.ip, 53))).await?,
+        UdpSocket::bind(SocketAddr::from((a.ip, ports[1]))).await?,
         a.ip,
     ));
     let http = tokio::spawn(serve_http(
-        TcpListener::bind(("0.0.0.0", 80)).await?,
+        TcpListener::bind(("0.0.0.0", ports[2])).await?,
         body.clone(),
         None,
     ));
     let https = tokio::spawn(serve_http(
-        TcpListener::bind(("0.0.0.0", 443)).await?,
+        TcpListener::bind(("0.0.0.0", ports[3])).await?,
         body,
         Some(tokio_rustls::TlsAcceptor::from(Arc::new(tls))),
     ));
@@ -606,5 +610,28 @@ mod tests {
         client(&["lo".into(), "020000000009".into()], &net)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn serve_all_binds_the_four_listeners() {
+        let udp = || {
+            std::net::UdpSocket::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port()
+        };
+        let tcp = || {
+            std::net::TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port()
+        };
+        let a = args(&[]);
+        let t = tokio::spawn(async move { serve_all(&a, [udp(), udp(), tcp(), tcp()]).await });
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(!t.is_finished(), "a listener failed to bind");
+        t.abort();
     }
 }
