@@ -20,7 +20,7 @@ use crate::evpn::{self, L3Vni};
 use crate::evpn_client::EvpnTarget;
 use crate::interface_client;
 use crate::ospf_client;
-use crate::rib::{build_from_config, Distances, OspfOwner, Rib, RibEntry, RouteSource};
+use crate::rib::{build_from_config, Distances, IgpOwner, Rib, RibEntry, RouteSource};
 use crate::vpn;
 use crate::vpn_client::VpnTarget;
 use nos_daemon::config;
@@ -58,7 +58,7 @@ pub struct KernelGate {
     dirty: AtomicBool,
     notify: Notify,
     /// An OSPF push landed: `run` forwards it to redistribution (#1768).
-    ospf_pushed: Notify,
+    igp_pushed: Notify,
     hold: std::sync::Mutex<HoldState>,
     hold_timeout: Duration,
 }
@@ -107,18 +107,21 @@ pub enum Pending {
     /// A non-OSPF source.
     Source(RouteSource),
     /// One OSPF daemon instance.
-    Ospf(OspfOwner),
+    Igp(IgpOwner),
 }
 
-/// The OSPF instances the running config assigns to `table`.
-fn configured_ospf_owners(cfg: &Config, table: &str) -> HashSet<OspfOwner> {
+/// The OSPF and IS-IS instances the running config assigns to `table`.
+fn configured_igp_owners(cfg: &Config, table: &str) -> HashSet<IgpOwner> {
     let mut s = HashSet::new();
     if let Some(t) = cfg.routing_tables.iter().find(|t| t.name == table) {
         if let Some(i) = &t.ospf_instance {
-            s.insert(OspfOwner::new(false, i.clone()));
+            s.insert(IgpOwner::new(false, i.clone()));
         }
         for i in &t.ospfv3_instances {
-            s.insert(OspfOwner::new(true, i.clone()));
+            s.insert(IgpOwner::new(true, i.clone()));
+        }
+        if let Some(i) = &t.isis_instance {
+            s.insert(IgpOwner::isis(i.clone()));
         }
     }
     s
@@ -126,9 +129,9 @@ fn configured_ospf_owners(cfg: &Config, table: &str) -> HashSet<OspfOwner> {
 
 /// The producers the running config says feed `table`.
 fn configured_sources(cfg: &Config, table: &str) -> HashSet<Pending> {
-    let mut s: HashSet<Pending> = configured_ospf_owners(cfg, table)
+    let mut s: HashSet<Pending> = configured_igp_owners(cfg, table)
         .into_iter()
-        .map(Pending::Ospf)
+        .map(Pending::Igp)
         .collect();
     if let Some(t) = cfg.routing_tables.iter().find(|t| t.name == table) {
         let mut set = |on: bool, src| {
@@ -152,7 +155,7 @@ impl KernelGate {
             lock: Mutex::default(),
             dirty: AtomicBool::default(),
             notify: Notify::default(),
-            ospf_pushed: Notify::default(),
+            igp_pushed: Notify::default(),
             hold: std::sync::Mutex::default(),
             hold_timeout,
         }
@@ -163,8 +166,8 @@ impl KernelGate {
     }
 
     /// Wakes `run` after an OSPF push (redistribution reads the OSPF routes).
-    pub fn mark_ospf_pushed(&self) {
-        self.ospf_pushed.notify_one();
+    pub fn mark_igp_pushed(&self) {
+        self.igp_pushed.notify_one();
     }
 
     /// A kernel write failed: the kernel may differ from the `Rib`.
@@ -386,7 +389,7 @@ pub async fn run(
                                 resync(&config_socket, &watchdog_socket, &table, &rib, &kernel, driver.as_ref(), &redistribute_tx, &ospf_redistribute_tx, &evpn_tx, &vpn, &bfd_target_tx, &bfd_up).await;
                             }
                         }
-                        () = kernel.ospf_pushed.notified() => {
+                        () = kernel.igp_pushed.notified() => {
                             tokio::time::sleep(OSPF_PUSH_DEBOUNCE).await;
                             resync(&config_socket, &watchdog_socket, &table, &rib, &kernel, driver.as_ref(), &redistribute_tx, &ospf_redistribute_tx, &evpn_tx, &vpn, &bfd_target_tx, &bfd_up).await;
                         }
@@ -522,8 +525,8 @@ async fn resync(
             guard.refresh_evpn();
             // An OSPF instance that left the config takes its routes along; a
             // closed push connection never does (#1145 restart mode).
-            for owner in guard.retain_ospf_owners(&configured_ospf_owners(&cfg, table)) {
-                info!(table = %table, instance = %owner.name, v3 = owner.v3, "ospf owner withdrawn");
+            for owner in guard.retain_igp_owners(&configured_igp_owners(&cfg, table)) {
+                info!(table = %table, instance = %owner.name, family = ?owner.family, "igp owner withdrawn");
             }
             let routes = guard.best_routes_for_kernel();
             // Redistribution sees the connected winners too (#1529).
@@ -559,7 +562,7 @@ async fn resync(
                 apply_to_kernel(table, rib, kernel, &gate, driver).await;
             }
             drop(gate);
-            // OSPF pushes wake `run` through `KernelGate::mark_ospf_pushed` (#1768).
+            // OSPF pushes wake `run` through `KernelGate::mark_igp_pushed` (#1768).
             let target = compute_redistribute_target(&cfg, table, &redistributable, &ospf);
             if bgp_rule(&cfg, table).is_some_and(|r| r.from == RedistributeSource::Ospf) {
                 let old = redistribute_tx.borrow();
@@ -1095,8 +1098,8 @@ fn compute_redistribute_target(
     }
 }
 
-/// One OSPF redistribution feed: the rule target it serves (`Ospf` or
-/// `Ospfv3`) and its `ospf_client` task.
+/// One IGP redistribution feed: the rule target it serves (`Ospf`, `Ospfv3` or
+/// `Isis`) and its `ospf_client` task.
 /// The VPN export channel and the label registry (`--table-registry-path`).
 pub type VpnFeed = (watch::Sender<VpnTarget>, PathBuf);
 
@@ -1124,10 +1127,10 @@ fn compute_redistribute_targets_ospf(
         return Vec::new();
     };
     let v3 = to == RedistributeTarget::Ospfv3;
-    let instances: Vec<String> = if v3 {
-        table.ospfv3_instances.clone()
-    } else {
-        table.ospf_instance.iter().cloned().collect()
+    let instances: Vec<String> = match to {
+        RedistributeTarget::Ospfv3 => table.ospfv3_instances.clone(),
+        RedistributeTarget::Isis => table.isis_instance.iter().cloned().collect(),
+        _ => table.ospf_instance.iter().cloned().collect(),
     };
     let rule = |r: &&nos_proto::Redistribute| {
         r.to == to

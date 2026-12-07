@@ -1307,8 +1307,8 @@ fn configured_sources_follow_the_table() {
         configured_sources(&cfg, "rt1"),
         HashSet::from([
             Pending::Source(RouteSource::Bgp),
-            Pending::Ospf(OspfOwner::new(false, "o1")),
-            Pending::Ospf(OspfOwner::new(true, "o3")),
+            Pending::Igp(IgpOwner::new(false, "o1")),
+            Pending::Igp(IgpOwner::new(true, "o3")),
         ])
     );
     cfg.routing_tables[0].bgp_instance = None;
@@ -1318,7 +1318,7 @@ fn configured_sources_follow_the_table() {
     assert_eq!(
         configured_sources(&cfg, "rt1"),
         HashSet::from([
-            Pending::Ospf(OspfOwner::new(true, "o3")),
+            Pending::Igp(IgpOwner::new(true, "o3")),
             Pending::Source(RouteSource::Evpn),
             Pending::Source(RouteSource::Vpn),
         ])
@@ -1344,10 +1344,10 @@ async fn the_first_resync_holds_until_every_source_pushed() {
     // A v2 `Full` alone does not release: the v3 instance is awaited too.
     assert!(!e
         .kernel
-        .source_done(&gate, &Pending::Ospf(OspfOwner::new(false, "o1"))));
+        .source_done(&gate, &Pending::Igp(IgpOwner::new(false, "o1"))));
     assert!(e
         .kernel
-        .source_done(&gate, &Pending::Ospf(OspfOwner::new(true, "o3"))));
+        .source_done(&gate, &Pending::Igp(IgpOwner::new(true, "o3"))));
     e.kernel
         .release_hold("rt1", &e.rib, &gate, e.rec.as_ref(), "test")
         .await;
@@ -1411,10 +1411,10 @@ async fn a_full_before_the_first_resync_counts_and_releases_nothing() {
     let gate = e.kernel.lock().await;
     assert!(!e
         .kernel
-        .source_done(&gate, &Pending::Ospf(OspfOwner::new(false, "o1"))));
+        .source_done(&gate, &Pending::Igp(IgpOwner::new(false, "o1"))));
     assert!(e
         .kernel
-        .source_done(&gate, &Pending::Ospf(OspfOwner::new(true, "o3"))));
+        .source_done(&gate, &Pending::Igp(IgpOwner::new(true, "o3"))));
 }
 
 /// #1894: every producer pushed before the first resync: that resync
@@ -1427,8 +1427,8 @@ async fn every_full_before_the_first_resync_releases_there() {
         let gate = e.kernel.lock().await;
         for p in [
             Pending::Source(RouteSource::Bgp),
-            Pending::Ospf(OspfOwner::new(false, "o1")),
-            Pending::Ospf(OspfOwner::new(true, "o3")),
+            Pending::Igp(IgpOwner::new(false, "o1")),
+            Pending::Igp(IgpOwner::new(true, "o3")),
         ] {
             assert!(!e.kernel.source_done(&gate, &p));
         }
@@ -1472,8 +1472,8 @@ async fn a_resync_withdraws_only_unconfigured_ospf_owners() {
     };
     {
         let mut rib = e.rib.write().await;
-        rib.replace_ospf(&OspfOwner::new(false, "o1"), [(route("10.1.0.0/24"), 1)]);
-        rib.replace_ospf(&OspfOwner::new(true, "gone"), [(route("10.2.0.0/24"), 1)]);
+        rib.replace_igp(&IgpOwner::new(false, "o1"), [(route("10.1.0.0/24"), 1)]);
+        rib.replace_igp(&IgpOwner::new(true, "gone"), [(route("10.2.0.0/24"), 1)]);
     }
     e.resync().await;
     let best = e.best().await;

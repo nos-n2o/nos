@@ -32,6 +32,12 @@ pub struct IsisArgs {
     /// Sets the overload bit of the instance.
     #[arg(long = "isis-overload", requires = "isis_instance")]
     pub isis_overload: bool,
+    /// Leaks level 2 routes into level 1 (RFC 5302).
+    #[arg(long = "isis-leak-l2-into-l1", requires = "isis_instance")]
+    pub isis_leak: bool,
+    /// The `--isis-profile` also joins the routing table's loopback (#1966).
+    #[arg(long = "isis-loopback", requires = "isis_profile")]
+    pub isis_loopback: bool,
 
     /// Creates this IS-IS profile and attaches it to `--interface`'s
     /// `--subinterface-tag` subinterface (`SubinterfaceOp::SetIsisProfile`).
@@ -112,6 +118,12 @@ pub fn ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
         }
         if a.isis_overload {
             v.push(i(IsisInstanceOp::SetOverload {
+                name: name.clone(),
+                enabled: true,
+            }));
+        }
+        if a.isis_leak {
+            v.push(i(IsisInstanceOp::SetLeakLevel2IntoLevel1 {
                 name: name.clone(),
                 enabled: true,
             }));

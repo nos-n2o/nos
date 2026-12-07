@@ -12,6 +12,8 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 ### Added
 
 - **Layer 2 protection**: per-port MAC limit (`mac-limit`, actions `log`, `drop`, `shutdown`), broadcast and multicast storm control (`storm-broadcast`, `storm-multicast`, `storm-action drop|shutdown`, `show storm-control`), and SPAN/ERSPAN type II and III port mirroring in a VRF underlay (`mirror-session`, ACL `mirror`, `show mirror-session`). See [Port mirroring](docs/protocols/mirror.md) and [L2 switching](docs/protocols/l2-switching.md).
+- **IS-IS**: `nos-isisd` originates and floods LSPs (CSNP/PSNP, DIS pseudonode, purges), runs the SPF per level (ECMP, overload, attached bit, route leaking, narrow metrics read) and installs the routes with distance 115; `redistribute ... to isis`, `isis instance <name> leak-level-2-into-level-1`, `routing-table <name> distance isis`, REST `GET /v1/isis/database` and `/v1/isis/routes`. See [IS-IS](docs/protocols/isis.md).
+
 - **EVPN**: `mac-mobility move-limit`, `move-window` and `auto-release` per BGP instance, and `clear bgp <instance> mac-mobility` (REST `POST /v1/bgp/{instance}/clear-mac-mobility`) to release a frozen duplicate MAC.
 
 - **BGP-4**: sessions with MD5 and TCP-AO authentication, GTSM, route reflection, route-server mode, four-octet ASNs, route flap damping, graceful restart, flowspec (including VPN flowspec) enforced through ACLs, RPKI, BMP, L3VPN and MPLS/segment routing. See [BGP](docs/protocols/bgp.md).

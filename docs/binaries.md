@@ -35,6 +35,7 @@ Audit of every flag and environment variable of every binary the `Dockerfile` sh
 | `nos-acld` | `--flowspec-file` (hidden) | e2e: every router starts with it; the `acl` phase writes the file |
 | `nos-bfdd` | `--unsolicited-age-secs` (hidden, minimum 1; unset: 60 s) | e2e `bfd-unsolicited` |
 | `nos-ospfd`, `nos-ospfv3d` | `--lsa-age-multiplier` | e2e `ospf-aging` |
+| `nos-isisd` | `--isis-age-multiplier`, `--isis-spf-delay-ms` | e2e `isis-frr-lsp` |
 | `nos-ospfd`, `nos-ospfv3d` | `--dbd-fault`, `--push-chunk` (hidden) | e2e `ospf-dbd-pagination`, `ospf-push-chunked`, `ospfv3-mtu-pagination` |
 | `nos-ospfv3d` | `--originate-lsinfinity`, `--router-lsa-max-links` (hidden) | e2e `ospfv3-lsinfinity*`, `ospfv3-router-lsa-split` |
 | `nos-lacpd`, `nos-watchdogd` | env `NOS_LACP_CHURN_SECS` (read by lacpd, forwarded by the watchdog) | e2e: set to 8 on every router |

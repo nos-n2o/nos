@@ -1,6 +1,7 @@
 //! One circuit task: owns the raw socket and the timers of one attach point,
-//! feeds received hellos to [`Adjacencies`] and sends ours. It holds
-//! adjacencies `Up` only: no LSP origination, flooding or SPF (#1966).
+//! feeds received hellos to [`Adjacencies`] and sends ours. LSPs and SNPs go
+//! to the instance's `Engine` (flooding, #1966), which also hands back what
+//! this circuit has to send.
 //!
 //! The task follows `nos-interfaced`'s link table (`link_client`): carrier or
 //! admin loss flushes every adjacency and closes the socket, a returning link
@@ -13,6 +14,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use ipnet::IpNet;
 use nos_l2_socket::{L2Socket, ISIS_ALL_ISS, ISIS_ALL_L1, ISIS_ALL_L2};
 use nos_proto::schema::{IsisNetworkType, IsisType};
 use nos_proto::{IsisLevel, ServiceRef};
@@ -21,6 +23,8 @@ use tokio::time::sleep_until;
 use tracing::{debug, info, warn};
 
 use crate::adjacency::{Adjacencies, CircuitConfig, Event, Outcome};
+use crate::engine::CircuitView;
+use crate::instance::EngineHandle;
 use crate::interface_client::{get_attach_info, AttachInfo};
 use crate::link_client::{gate, Gate, LinkTable};
 use crate::packet::{self, Pdu, SystemId};
@@ -28,7 +32,9 @@ use crate::packet::{self, Pdu, SystemId};
 /// Retry delay of a socket that could not be opened.
 const OPEN_RETRY: Duration = Duration::from_secs(1);
 /// How often the addresses and MTU are re-read from `nos-interfaced`.
-const INFO_REFRESH: Duration = Duration::from_secs(15);
+const INFO_REFRESH: Duration = Duration::from_secs(5);
+/// How often the engine is asked for PDUs to send (retransmissions, PSNP delay).
+const TX_POLL: Duration = Duration::from_millis(250);
 
 /// Everything that makes a circuit what it is; a change restarts the task.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,8 +84,8 @@ pub struct Stats {
     pub hellos_rejected: u64,
     /// Frames that were not a decodable IS-IS PDU.
     pub decode_errors: u64,
-    /// Valid PDUs that are not hellos (LSP and SNP arrive with #1966).
-    pub other_pdus: u64,
+    /// LSPs and SNPs handed to the engine.
+    pub lsdb_pdus: u64,
 }
 
 /// One circuit as the IPC server sees it.
@@ -94,6 +100,12 @@ pub struct CircuitShared {
     pub stats: Stats,
     /// The link is up and the socket open.
     pub up: bool,
+    /// The kernel interface index (0 until the socket first opened).
+    pub ifindex: u32,
+    /// The interface MTU.
+    pub mtu: u32,
+    /// The connected prefixes this attach point advertises.
+    pub prefixes: Vec<IpNet>,
 }
 
 /// The circuits of this instance, by name.
@@ -141,6 +153,7 @@ struct Task {
     spec: CircuitSpec,
     shared: Shared,
     watchdog_socket: PathBuf,
+    engine: Arc<EngineHandle>,
     socket: Option<(L2Socket, u32)>,
     mtu: u32,
     next_hello: [Instant; 2],
@@ -167,6 +180,13 @@ impl Task {
 
     /// Opens the socket if it is closed and the link allows it.
     fn ensure_open(&mut self, table: &LinkTable) {
+        if self.spec.passive {
+            // No socket, no hellos: the attach point (a loopback has no link
+            // state at all) only advertises its prefixes.
+            // ponytail: a passive attach point whose link is down still advertises.
+            self.with_adj(|c| c.up = true);
+            return;
+        }
         let want = match gate(table, &self.spec.device) {
             Gate::Down(reason) => {
                 if self.socket.take().is_some() {
@@ -185,6 +205,7 @@ impl Task {
             Gate::Up(ifindex) => Some(ifindex),
             Gate::Ungated => None,
         };
+
         let stale = match (&self.socket, want) {
             (Some((_, open)), Some(i)) => *open != i,
             _ => false,
@@ -234,6 +255,7 @@ impl Task {
         };
         self.with_adj(|c| {
             c.up = true;
+            c.ifindex = ifindex;
             if c.adj.as_ref().is_none_or(|a| a.config().snpa != snpa) {
                 c.adj = Some(Adjacencies::new(cfg));
             }
@@ -256,7 +278,10 @@ impl Task {
 
     fn apply_info(&mut self, info: AttachInfo) {
         self.mtu = info.mtu;
+        let prefixes = info.prefixes.clone();
         self.with_adj(|c| {
+            c.mtu = info.mtu;
+            c.prefixes = prefixes;
             if let Some(a) = c.adj.as_mut() {
                 a.set_addresses(info.ipv4, info.ipv6_link_local);
             }
@@ -359,13 +384,16 @@ impl Task {
                 match &pdu {
                     Pdu::IihLan(i) => Some(adj.on_lan_iih(now, src, i)),
                     Pdu::IihP2p(i) => Some(adj.on_p2p_iih(now, src, i)),
-                    _ => {
-                        c.stats.other_pdus += 1;
-                        None
-                    }
+                    _ => None,
                 }
             })
             .flatten();
+        if matches!(pdu, Pdu::Lsp(_) | Pdu::Csnp(_) | Pdu::Psnp(_)) {
+            self.with_adj(|c| c.stats.lsdb_pdus += 1);
+            self.engine.lock().on_pdu(&name, pdu, body, now);
+            self.engine.kick();
+            return;
+        }
         let Some(out) = out else { return };
         if let Some(r) = out.rejected {
             debug!(interface = %name, reason = ?r, "isis hello discarded");
@@ -375,6 +403,54 @@ impl Task {
         // An election can change the hello pace: send ours now when it did.
         if out.events.iter().any(|e| matches!(e, Event::Dis { .. })) {
             self.next_hello = [now; 2];
+        }
+    }
+
+    /// Tells the engine what this circuit looks like now (adjacency `Up` per
+    /// level, DIS role, MTU), so it floods over it and answers on it.
+    fn publish_view(&self, now: Instant) {
+        let view = self
+            .with_adj(|c| {
+                let adj = c.adj.as_ref()?;
+                let mut up = [false; 2];
+                for (level, n) in adj.neighbors() {
+                    if n.state == nos_proto::IsisAdjState::Up {
+                        up[level_index(level)] = true;
+                    }
+                }
+                Some(CircuitView {
+                    network: self.spec.network,
+                    levels: [
+                        self.spec.circuit_type.has_l1(),
+                        self.spec.circuit_type.has_l2(),
+                    ],
+                    up,
+                    is_dis: [adj.is_dis(IsisLevel::L1), adj.is_dis(IsisLevel::L2)],
+                    source: crate::packet::LanId {
+                        system_id: self.spec.system_id,
+                        pseudonode: adj.config().circuit_id,
+                    },
+                    mtu: usize::try_from(self.mtu.max(576)).unwrap_or(1500),
+                })
+            })
+            .flatten();
+        if let Some(v) = view {
+            self.engine.lock().update_circuit(&self.spec.name, &v, now);
+        }
+    }
+
+    /// Sends what the engine has for this circuit.
+    fn send_pending(&self, now: Instant) {
+        let Some((socket, _)) = &self.socket else {
+            return;
+        };
+        let txs = self.engine.lock().poll_tx(&self.spec.name, now);
+        let src = socket.own_hw_addr();
+        for tx in txs {
+            let frame = packet::frame(tx.dst, src, &tx.pdu);
+            if let Err(e) = socket.send_frame(&frame) {
+                debug!(interface = %self.spec.name, error = %e, "isis pdu not sent");
+            }
         }
     }
 
@@ -420,6 +496,7 @@ pub async fn run(
     spec: CircuitSpec,
     shared: Shared,
     watchdog_socket: PathBuf,
+    engine: Arc<EngineHandle>,
     mut stop: watch::Receiver<bool>,
     mut links: watch::Receiver<LinkTable>,
 ) {
@@ -431,6 +508,9 @@ pub async fn run(
             adj: None,
             stats: Stats::default(),
             up: false,
+            ifindex: 0,
+            mtu: 0,
+            prefixes: Vec::new(),
         },
     );
     info!(interface = %name, device = %spec.device, network = spec.network.as_str(), "isis circuit started");
@@ -439,6 +519,7 @@ pub async fn run(
         spec,
         shared: shared.clone(),
         watchdog_socket,
+        engine: engine.clone(),
         socket: None,
         mtu: 1500,
         next_hello: [now; 2],
@@ -446,6 +527,9 @@ pub async fn run(
         open_after: now,
         generation: 0,
     };
+    let mut wake_rx = engine.subscribe();
+    let mut poll = tokio::time::interval(TX_POLL);
+    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         let table = links.borrow().clone();
         if table.generation != t.generation {
@@ -459,6 +543,11 @@ pub async fn run(
             Ok(()) = links.changed() => {
                 links.borrow_and_update();
             }
+            Ok(()) = wake_rx.changed() => {
+                wake_rx.borrow_and_update();
+                t.send_pending(Instant::now());
+            }
+            _ = poll.tick() => t.send_pending(Instant::now()),
             () = sleep_until(tokio::time::Instant::from_std(wake)) => {
                 let now = Instant::now();
                 t.expire(now);
@@ -475,7 +564,10 @@ pub async fn run(
                     None => std::future::pending().await,
                 }
             } => match frame {
-                Ok(f) => t.handle_frame(&f, Instant::now()),
+                Ok(f) => {
+                    t.handle_frame(&f, Instant::now());
+                    t.send_pending(Instant::now());
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::NotConnected => t.socket = None,
                 Err(e) => {
                     warn!(interface = %name, error = %e, "isis receive failed");
@@ -484,7 +576,9 @@ pub async fn run(
                 }
             },
         }
+        t.publish_view(Instant::now());
     }
+    engine.lock().remove_circuit(&name, Instant::now());
     let events = t
         .with_adj(|c| {
             c.up = false;
@@ -531,12 +625,16 @@ mod tests {
                 adj: None,
                 stats: Stats::default(),
                 up: false,
+                ifindex: 0,
+                mtu: 0,
+                prefixes: Vec::new(),
             },
         );
         let mut t = Task {
             spec: spec(IsisNetworkType::PointToPoint),
             shared,
             watchdog_socket: PathBuf::new(),
+            engine: EngineHandle::new(crate::lsdb::Timers::default()),
             socket: None,
             mtu: 1500,
             next_hello: [now + Duration::from_secs(5); 2],
@@ -580,6 +678,9 @@ mod tests {
                 adj: Some(Adjacencies::new(cfg)),
                 stats: Stats::default(),
                 up: true,
+                ifindex: 2,
+                mtu: 1500,
+                prefixes: Vec::new(),
             },
         );
         let now = Instant::now();
@@ -587,6 +688,7 @@ mod tests {
             spec,
             shared,
             watchdog_socket: PathBuf::new(),
+            engine: EngineHandle::new(crate::lsdb::Timers::default()),
             socket: None,
             mtu: 1500,
             next_hello: [now; 2],
@@ -642,7 +744,7 @@ mod tests {
         assert_eq!(c.adj.as_ref().unwrap().up_count(), 1);
         assert_eq!(c.stats.hellos_rejected, 1);
         assert_eq!(c.stats.decode_errors, 1);
-        assert_eq!(c.stats.other_pdus, 1);
+        assert_eq!(c.stats.lsdb_pdus, 1);
     }
 
     #[test]
@@ -692,6 +794,7 @@ mod tests {
             mtu: 1400,
             ipv4: vec!["10.0.0.1".parse().unwrap()],
             ipv6_link_local: None,
+            prefixes: vec![],
         });
         assert_eq!(t.mtu, 1400);
         t.hello_due(Instant::now());
@@ -739,6 +842,7 @@ mod tests {
             sp,
             shared.clone(),
             PathBuf::from("/nonexistent/watchdog.sock"),
+            EngineHandle::new(crate::lsdb::Timers::default()),
             stop_rx,
             links_rx,
         ));

@@ -43,6 +43,9 @@ pub enum RouteSource {
     /// resolved in the underlay table, so the driver installs it `onlink`
     /// over the underlay interface, pushing each hop's labels (#581).
     Vpn,
+    /// Pushed by the owning `nos-isisd` instance over `RibRequest::PushIsisRoutes`
+    /// (see `crate::server::apply_isis_route_update`). Appended.
+    Isis,
 }
 
 /// A route's administrative-distance class: finer than `RouteSource` for
@@ -58,6 +61,7 @@ pub enum RouteClass {
     OspfExternal,
     Evpn,
     Vpn,
+    Isis,
 }
 
 impl RouteClass {
@@ -70,6 +74,7 @@ impl RouteClass {
             RouteSource::Ospf => Self::OspfIntra,
             RouteSource::Evpn => Self::Evpn,
             RouteSource::Vpn => Self::Vpn,
+            RouteSource::Isis => Self::Isis,
         }
     }
 }
@@ -86,6 +91,7 @@ pub struct Distances {
     ospf_external: u8,
     evpn: u8,
     vpn: u8,
+    isis: u8,
 }
 
 impl Default for Distances {
@@ -105,6 +111,7 @@ impl Distances {
             ospf_external: d.ospf_external.unwrap_or(110),
             evpn: d.evpn.unwrap_or(200),
             vpn: d.vpn.unwrap_or(200),
+            isis: d.isis.unwrap_or(115),
         }
     }
 
@@ -119,6 +126,7 @@ impl Distances {
             RouteClass::OspfExternal => self.ospf_external,
             RouteClass::Evpn => self.evpn,
             RouteClass::Vpn => self.vpn,
+            RouteClass::Isis => self.isis,
         }
     }
 }
@@ -135,29 +143,58 @@ impl RouteSource {
             RouteSource::Static => 1,
             RouteSource::Bgp => 20,
             RouteSource::Ospf => 110,
+            RouteSource::Isis => 115,
             RouteSource::Evpn | RouteSource::Vpn => 200,
         }
     }
 }
 
-/// Who pushed an `Ospf` route: one OSPF daemon instance. The family is part of
-/// the key because `ospf_instances` and `ospfv3_instances` are separate
-/// sections that may reuse a name (#1277). Orders v2 before v3, then by name,
-/// the final best-path tie-break.
+/// The IGP daemon family of an [`IgpOwner`]. The family is part of the key
+/// because `ospf_instances`, `ospfv3_instances` and `isis_instances` are
+/// separate sections that may reuse a name (#1277). Orders `OSPFv2`, `OSPFv3`,
+/// IS-IS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum IgpFamily {
+    Ospf,
+    Ospfv3,
+    Isis,
+}
+
+/// Who pushed an `Ospf` or `Isis` route: one IGP daemon instance. Orders by
+/// family, then by name, the final best-path tie-break.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct OspfOwner {
-    /// `true` for `nos-ospfv3d`.
-    pub v3: bool,
+pub struct IgpOwner {
+    pub family: IgpFamily,
     /// The instance name.
     pub name: String,
 }
 
-impl OspfOwner {
-    /// The owner for the daemon `role` pushing as `instance`.
+impl IgpOwner {
+    /// The OSPF owner for `nos-ospfd` (`v3` false) or `nos-ospfv3d` pushing as `instance`.
     pub fn new(v3: bool, instance: impl Into<String>) -> Self {
         Self {
-            v3,
+            family: if v3 {
+                IgpFamily::Ospfv3
+            } else {
+                IgpFamily::Ospf
+            },
             name: instance.into(),
+        }
+    }
+
+    /// The owner for `nos-isisd` pushing as `instance`.
+    pub fn isis(instance: impl Into<String>) -> Self {
+        Self {
+            family: IgpFamily::Isis,
+            name: instance.into(),
+        }
+    }
+
+    /// The `RouteSource` this owner's routes carry.
+    pub fn source(&self) -> RouteSource {
+        match self.family {
+            IgpFamily::Isis => RouteSource::Isis,
+            _ => RouteSource::Ospf,
         }
     }
 }
@@ -263,6 +300,8 @@ pub struct Rib {
     /// SPF cost per `Ospf`-sourced prefix, kept beside `entries` (not in
     /// `RibEntry`) since the kernel diff must not see a metric-only change.
     ospf_metrics: HashMap<IpNet, u32>,
+    /// SPF cost per `Isis`-sourced prefix, like `ospf_metrics`.
+    isis_metrics: HashMap<IpNet, u32>,
     /// MED per `Bgp`-sourced prefix, kept beside `entries` like `ospf_metrics`.
     bgp_metrics: HashMap<IpNet, u32>,
     /// When each candidate appeared or last changed its next hops, with a
@@ -280,7 +319,7 @@ pub struct Rib {
     /// Each OSPF owner's own routes and SPF costs (#1277). `entries` holds one
     /// derived `Ospf` candidate per prefix, the best across owners
     /// (`refresh_ospf`), so the rest of the table never sees owners.
-    ospf: BTreeMap<OspfOwner, HashMap<IpNet, (RibEntry, u32)>>,
+    igp: BTreeMap<IgpOwner, HashMap<IpNet, (RibEntry, u32)>>,
     /// The table's EVPN IP-VRF state, beside `entries` like `ospf_metrics`.
     pub evpn: crate::evpn::EvpnState,
     /// PE and RD of each next hop per `Vpn`-sourced prefix, for `show route` only (beside
@@ -289,7 +328,7 @@ pub struct Rib {
     /// This VRF's label (`vpn::VrfExport::label`), for `show route`.
     pub vpn_label: Option<u32>,
     /// Each OSPF owner's ILM set (`PushMplsRoutes`, #1165), beside `ospf`.
-    ilm: BTreeMap<OspfOwner, Vec<nos_proto::IlmRoute>>,
+    ilm: BTreeMap<IgpOwner, Vec<nos_proto::IlmRoute>>,
     /// ILM entries given on the command line (`--test-ilm`, e2e only).
     pub ilm_fixed: Vec<nos_proto::IlmRoute>,
     /// Every configured `Static` entry as `build_from_config` made it (#1527):
@@ -309,7 +348,7 @@ const MAX_RECURSION: usize = 4;
 
 impl Rib {
     /// Replaces `owner`'s ILM set (empty removes it).
-    pub fn set_ilm(&mut self, owner: OspfOwner, routes: Vec<nos_proto::IlmRoute>) {
+    pub fn set_ilm(&mut self, owner: IgpOwner, routes: Vec<nos_proto::IlmRoute>) {
         if routes.is_empty() {
             self.ilm.remove(&owner);
         } else {
@@ -407,6 +446,7 @@ impl Rib {
     pub fn metric(&self, prefix: &IpNet, source: RouteSource) -> Option<u32> {
         match source {
             RouteSource::Ospf => self.ospf_metrics.get(prefix).copied(),
+            RouteSource::Isis => self.isis_metrics.get(prefix).copied(),
             RouteSource::Bgp => self.bgp_metrics.get(prefix).copied(),
             _ => None,
         }
@@ -444,7 +484,8 @@ impl Rib {
         source: RouteSource,
         entries: impl IntoIterator<Item = RibEntry>,
     ) {
-        debug_assert_ne!(source, RouteSource::Ospf, "use replace_ospf");
+        debug_assert_ne!(source, RouteSource::Ospf, "use replace_igp");
+        debug_assert_ne!(source, RouteSource::Isis, "use replace_igp");
         for candidates in self.entries.values_mut() {
             candidates.retain(|e| e.source != source);
         }
@@ -651,7 +692,8 @@ impl Rib {
     /// Upserts one `source`-sourced candidate for `entry.prefix` — used for
     /// a BGP push's incremental `Add`.
     pub fn upsert(&mut self, entry: RibEntry) {
-        debug_assert_ne!(entry.source, RouteSource::Ospf, "use upsert_ospf_and_diff");
+        debug_assert_ne!(entry.source, RouteSource::Ospf, "use upsert_igp_and_diff");
+        debug_assert_ne!(entry.source, RouteSource::Isis, "use upsert_igp_and_diff");
         let candidates = self.entries.entry(entry.prefix).or_default();
         candidates.retain(|e| e.source != entry.source);
         let prefix = entry.prefix;
@@ -663,7 +705,8 @@ impl Rib {
     /// push's incremental `Remove`. Prunes the prefix entirely if that was
     /// its last remaining candidate.
     pub fn remove(&mut self, prefix: &IpNet, source: RouteSource) {
-        debug_assert_ne!(source, RouteSource::Ospf, "use remove_ospf_and_diff");
+        debug_assert_ne!(source, RouteSource::Ospf, "use remove_igp_and_diff");
+        debug_assert_ne!(source, RouteSource::Isis, "use remove_igp_and_diff");
         if let Some(candidates) = self.entries.get_mut(prefix) {
             candidates.retain(|e| e.source != source);
             if candidates.is_empty() {
@@ -908,13 +951,21 @@ impl Rib {
         };
     }
 
-    /// Re-derives `prefix`'s single `Ospf` candidate and metric from every
-    /// owner's route: a real route beats a discard, then the lowest SPF cost,
+    fn igp_metrics_mut(&mut self, source: RouteSource) -> &mut HashMap<IpNet, u32> {
+        match source {
+            RouteSource::Isis => &mut self.isis_metrics,
+            _ => &mut self.ospf_metrics,
+        }
+    }
+
+    /// Re-derives `prefix`'s single `source` (`Ospf` or `Isis`) candidate and
+    /// metric from every owner of that source: a real route beats a discard, then the lowest SPF cost,
     /// then owner order. A discard of one owner never hides another's route.
-    fn refresh_ospf(&mut self, prefix: &IpNet) {
+    fn refresh_igp(&mut self, prefix: &IpNet, source: RouteSource) {
         let best = self
-            .ospf
+            .igp
             .iter()
+            .filter(|(owner, _)| owner.source() == source)
             .filter_map(|(owner, routes)| Some((owner, routes.get(prefix)?)))
             .min_by_key(|(owner, (e, metric))| {
                 (
@@ -926,13 +977,13 @@ impl Rib {
             })
             .map(|(_, (e, metric))| (e.clone(), *metric));
         if let Some(candidates) = self.entries.get_mut(prefix) {
-            candidates.retain(|e| e.source != RouteSource::Ospf);
+            candidates.retain(|e| e.source != source);
         }
         if let Some((entry, metric)) = best {
             self.entries.entry(*prefix).or_default().push(entry);
-            self.ospf_metrics.insert(*prefix, metric);
+            self.igp_metrics_mut(source).insert(*prefix, metric);
         } else {
-            self.ospf_metrics.remove(prefix);
+            self.igp_metrics_mut(source).remove(prefix);
             if self.entries.get(prefix).is_some_and(Vec::is_empty) {
                 self.entries.remove(prefix);
             }
@@ -942,9 +993,9 @@ impl Rib {
 
     /// Replaces every route of one OSPF owner (a `Full` push), leaving the
     /// other owners' untouched.
-    pub fn replace_ospf(
+    pub fn replace_igp(
         &mut self,
-        owner: &OspfOwner,
+        owner: &IgpOwner,
         routes: impl IntoIterator<Item = (RibEntry, u32)>,
     ) {
         let new: HashMap<IpNet, (RibEntry, u32)> = routes
@@ -952,57 +1003,57 @@ impl Rib {
             .map(|(e, m)| (e.prefix, (e, m)))
             .collect();
         let mut touched: Vec<IpNet> = new.keys().copied().collect();
-        if let Some(old) = self.ospf.insert(owner.clone(), new) {
+        if let Some(old) = self.igp.insert(owner.clone(), new) {
             touched.extend(old.into_keys());
         }
         for prefix in touched {
-            self.refresh_ospf(&prefix);
+            self.refresh_igp(&prefix, owner.source());
         }
         // The caller applies the whole table next.
         let _ = self.reresolve();
     }
 
     /// One owner's incremental `Add`; reports the prefix's winner change.
-    pub fn upsert_ospf_and_diff(
+    pub fn upsert_igp_and_diff(
         &mut self,
-        owner: &OspfOwner,
+        owner: &IgpOwner,
         entry: RibEntry,
         metric: u32,
     ) -> BestPathChange {
         let prefix = entry.prefix;
         let before = self.best_route(&prefix).cloned();
-        self.ospf
+        self.igp
             .entry(owner.clone())
             .or_default()
             .insert(prefix, (entry, metric));
-        self.refresh_ospf(&prefix);
+        self.refresh_igp(&prefix, owner.source());
         diff_best(before.as_ref(), self.best_route(&prefix).cloned())
     }
 
     /// One owner's incremental `Remove`; reports the prefix's winner change.
-    pub fn remove_ospf_and_diff(&mut self, owner: &OspfOwner, prefix: &IpNet) -> BestPathChange {
+    pub fn remove_igp_and_diff(&mut self, owner: &IgpOwner, prefix: &IpNet) -> BestPathChange {
         let before = self.best_route(prefix).cloned();
-        if let Some(routes) = self.ospf.get_mut(owner) {
+        if let Some(routes) = self.igp.get_mut(owner) {
             routes.remove(prefix);
         }
-        self.refresh_ospf(prefix);
+        self.refresh_igp(prefix, owner.source());
         diff_best(before.as_ref(), self.best_route(prefix).cloned())
     }
 
     /// Drops every owner not in `keep` (its instance left the config) and
     /// returns them. The caller applies the table to the kernel afterwards.
-    pub fn retain_ospf_owners(&mut self, keep: &HashSet<OspfOwner>) -> Vec<OspfOwner> {
-        let gone: Vec<OspfOwner> = self
-            .ospf
+    pub fn retain_igp_owners(&mut self, keep: &HashSet<IgpOwner>) -> Vec<IgpOwner> {
+        let gone: Vec<IgpOwner> = self
+            .igp
             .keys()
             .filter(|o| !keep.contains(*o))
             .cloned()
             .collect();
         self.ilm.retain(|o, _| keep.contains(o));
         for owner in &gone {
-            if let Some(old) = self.ospf.remove(owner) {
+            if let Some(old) = self.igp.remove(owner) {
                 for prefix in old.into_keys() {
-                    self.refresh_ospf(&prefix);
+                    self.refresh_igp(&prefix, owner.source());
                 }
             }
         }
@@ -1064,6 +1115,7 @@ impl Rib {
                 let best = self.resolving_best(prefix, candidates)?;
                 let cost = match best.source {
                     RouteSource::Ospf => self.ospf_metrics.get(prefix).copied().unwrap_or(0),
+                    RouteSource::Isis => self.isis_metrics.get(prefix).copied().unwrap_or(0),
                     _ => 0,
                 };
                 Some((*prefix, cost))
@@ -1072,13 +1124,14 @@ impl Rib {
     }
 }
 
-const ALL_SOURCES: [RouteSource; 6] = [
+const ALL_SOURCES: [RouteSource; 7] = [
     RouteSource::Static,
     RouteSource::Bgp,
     RouteSource::Ospf,
     RouteSource::Connected,
     RouteSource::Evpn,
     RouteSource::Vpn,
+    RouteSource::Isis,
 ];
 
 /// Builds a fresh `Rib` for `table_name` from a freshly fetched `Config`.
@@ -1268,10 +1321,10 @@ mod tests {
         assert_eq!(rib.metric(&p, RouteSource::Bgp), Some(20));
         assert_eq!(rib.metric(&p, RouteSource::Static), None);
         let o = hop_entry("10.2.0.0/16", "10.0.0.1", RouteSource::Ospf);
-        let owner = OspfOwner::new(false, "a");
-        rib.upsert_ospf_and_diff(&owner, o.clone(), 5);
+        let owner = IgpOwner::new(false, "a");
+        rib.upsert_igp_and_diff(&owner, o.clone(), 5);
         assert_eq!(
-            rib.upsert_ospf_and_diff(&owner, o, 9),
+            rib.upsert_igp_and_diff(&owner, o, 9),
             BestPathChange::Unchanged
         );
         assert_eq!(
@@ -2613,8 +2666,8 @@ mod tests {
 
     // ------------------------------------------------ per-owner OSPF (#1277)
 
-    fn owner(v3: bool, name: &str) -> OspfOwner {
-        OspfOwner::new(v3, name)
+    fn owner(v3: bool, name: &str) -> IgpOwner {
+        IgpOwner::new(v3, name)
     }
 
     fn ospf(prefix: &str, gateway: &str) -> RibEntry {
@@ -2625,9 +2678,9 @@ mod tests {
     fn ospf_owners_replace_only_their_own_routes() {
         let mut rib = Rib::new();
         let (a, b) = (owner(false, "a"), owner(true, "a"));
-        rib.replace_ospf(&a, [(ospf("10.1.0.0/24", "10.0.0.1"), 5)]);
-        rib.replace_ospf(&b, [(ospf("10.2.0.0/24", "10.0.0.2"), 7)]);
-        rib.replace_ospf(&a, [(ospf("10.3.0.0/24", "10.0.0.1"), 9)]);
+        rib.replace_igp(&a, [(ospf("10.1.0.0/24", "10.0.0.1"), 5)]);
+        rib.replace_igp(&b, [(ospf("10.2.0.0/24", "10.0.0.2"), 7)]);
+        rib.replace_igp(&a, [(ospf("10.3.0.0/24", "10.0.0.1"), 9)]);
         assert!(rib.best_route(&"10.1.0.0/24".parse().unwrap()).is_none());
         assert!(rib.best_route(&"10.2.0.0/24".parse().unwrap()).is_some());
         assert!(rib.best_route(&"10.3.0.0/24".parse().unwrap()).is_some());
@@ -2642,8 +2695,8 @@ mod tests {
         );
         // Add/Remove touch only their owner.
         let p: IpNet = "10.2.0.0/24".parse().unwrap();
-        assert_eq!(rib.remove_ospf_and_diff(&a, &p), BestPathChange::Unchanged);
-        assert_eq!(rib.remove_ospf_and_diff(&b, &p), BestPathChange::Removed);
+        assert_eq!(rib.remove_igp_and_diff(&a, &p), BestPathChange::Unchanged);
+        assert_eq!(rib.remove_igp_and_diff(&b, &p), BestPathChange::Removed);
         assert!(rib.best_route(&"10.3.0.0/24".parse().unwrap()).is_some());
     }
 
@@ -2652,14 +2705,14 @@ mod tests {
         let mut rib = Rib::new();
         let p: IpNet = "10.1.0.0/24".parse().unwrap();
         let (a, b) = (owner(false, "a"), owner(false, "b"));
-        rib.replace_ospf(&b, [(ospf("10.1.0.0/24", "10.0.0.2"), 5)]);
-        rib.replace_ospf(&a, [(ospf("10.1.0.0/24", "10.0.0.1"), 5)]);
+        rib.replace_igp(&b, [(ospf("10.1.0.0/24", "10.0.0.2"), 5)]);
+        rib.replace_igp(&a, [(ospf("10.1.0.0/24", "10.0.0.1"), 5)]);
         // Tie: owner order, so "a".
         assert_eq!(
             rib.best_route(&p).unwrap().next_hops[0].gateway.to_string(),
             "10.0.0.1"
         );
-        rib.upsert_ospf_and_diff(&a, ospf("10.1.0.0/24", "10.0.0.1"), 50);
+        rib.upsert_igp_and_diff(&a, ospf("10.1.0.0/24", "10.0.0.1"), 50);
         assert_eq!(
             rib.best_route(&p).unwrap().next_hops[0].gateway.to_string(),
             "10.0.0.2"
@@ -2667,10 +2720,10 @@ mod tests {
         assert_eq!(rib.igp_costs(), vec![(p, 5)]);
         // A winner flip with identical next hops is no kernel change.
         let mut rib = Rib::new();
-        rib.replace_ospf(&a, [(ospf("10.1.0.0/24", "10.0.0.1"), 5)]);
-        rib.replace_ospf(&b, [(ospf("10.1.0.0/24", "10.0.0.1"), 9)]);
+        rib.replace_igp(&a, [(ospf("10.1.0.0/24", "10.0.0.1"), 5)]);
+        rib.replace_igp(&b, [(ospf("10.1.0.0/24", "10.0.0.1"), 9)]);
         assert_eq!(
-            rib.upsert_ospf_and_diff(&a, ospf("10.1.0.0/24", "10.0.0.1"), 99),
+            rib.upsert_igp_and_diff(&a, ospf("10.1.0.0/24", "10.0.0.1"), 99),
             BestPathChange::Unchanged
         );
         assert_eq!(rib.igp_costs(), vec![(p, 9)]);
@@ -2682,19 +2735,19 @@ mod tests {
         let p: IpNet = "10.1.0.0/24".parse().unwrap();
         let mut discard = ospf("10.1.0.0/24", "10.0.0.1");
         discard.next_hops.clear();
-        rib.replace_ospf(&owner(false, "a"), [(discard, 1)]);
-        rib.replace_ospf(&owner(true, "a"), [(ospf("10.1.0.0/24", "10.0.0.2"), 40)]);
+        rib.replace_igp(&owner(false, "a"), [(discard, 1)]);
+        rib.replace_igp(&owner(true, "a"), [(ospf("10.1.0.0/24", "10.0.0.2"), 40)]);
         assert!(!rib.best_route(&p).unwrap().is_discard());
         assert_eq!(rib.igp_costs(), vec![(p, 40)]);
     }
 
     #[test]
-    fn retain_ospf_owners_drops_the_rest() {
+    fn retain_igp_owners_drops_the_rest() {
         let mut rib = Rib::new();
         let (a, b) = (owner(false, "a"), owner(true, "a"));
-        rib.replace_ospf(&a, [(ospf("10.1.0.0/24", "10.0.0.1"), 5)]);
-        rib.replace_ospf(&b, [(ospf("10.2.0.0/24", "10.0.0.2"), 5)]);
-        let gone = rib.retain_ospf_owners(&HashSet::from([a]));
+        rib.replace_igp(&a, [(ospf("10.1.0.0/24", "10.0.0.1"), 5)]);
+        rib.replace_igp(&b, [(ospf("10.2.0.0/24", "10.0.0.2"), 5)]);
+        let gone = rib.retain_igp_owners(&HashSet::from([a]));
         assert_eq!(gone, vec![b]);
         assert_eq!(rib.count_source(RouteSource::Ospf), 1);
         assert_eq!(rib.igp_costs().len(), 1);
@@ -2738,19 +2791,19 @@ mod tests {
         assert!(!rib.best_routes_for_kernel().contains_key(&p9));
 
         let o = owner(false, "o");
-        let change = rib.upsert_ospf_and_diff(&o, ospf("172.16.0.0/24", "10.0.0.2"), 10);
+        let change = rib.upsert_igp_and_diff(&o, ospf("172.16.0.0/24", "10.0.0.2"), 10);
         assert!(matches!(change, BestPathChange::Installed(_)));
         let d = rib.reresolve();
         assert!(matches!(&d[&p9], Some(e) if e.next_hops[0].gateway == gw("10.0.0.2")));
         assert_eq!(hops(&rib, "10.9.0.0/16"), Some(vec![gw("10.0.0.2")]));
 
         // The OSPF path moves: the static follows.
-        rib.upsert_ospf_and_diff(&o, ospf("172.16.0.0/24", "10.0.0.3"), 10);
+        rib.upsert_igp_and_diff(&o, ospf("172.16.0.0/24", "10.0.0.3"), 10);
         assert_eq!(rib.reresolve().len(), 1);
         assert_eq!(hops(&rib, "10.9.0.0/16"), Some(vec![gw("10.0.0.3")]));
 
         // And withdraws with it.
-        rib.remove_ospf_and_diff(&o, &"172.16.0.0/24".parse().unwrap());
+        rib.remove_igp_and_diff(&o, &"172.16.0.0/24".parse().unwrap());
         assert_eq!(rib.reresolve()[&p9], None);
         assert_eq!(hops(&rib, "10.9.0.0/16"), None);
     }
@@ -2761,7 +2814,7 @@ mod tests {
         assert_eq!(hops(&rib, "10.9.0.0/16"), Some(vec![gw("10.0.0.5")]));
         let mut ecmp = ospf("172.16.0.0/24", "10.0.0.2");
         ecmp.next_hops.push((gw("10.0.0.3"), None).into());
-        rib.replace_ospf(&owner(false, "o"), [(ecmp, 5)]);
+        rib.replace_igp(&owner(false, "o"), [(ecmp, 5)]);
         assert_eq!(
             hops(&rib, "10.8.0.0/16"),
             Some(vec![gw("10.0.0.2"), gw("10.0.0.3")])
@@ -2784,7 +2837,7 @@ mod tests {
             let mut rib = recursive_rib(&statics);
             // The last link's gateway is reached through OSPF.
             let last = format!("10.{}.0.0/16", 20 + n);
-            rib.replace_ospf(&owner(false, "o"), [(ospf(&last, "10.0.0.2"), 1)]);
+            rib.replace_igp(&owner(false, "o"), [(ospf(&last, "10.0.0.2"), 1)]);
             assert_eq!(
                 hops(&rib, "10.20.0.0/16").is_some(),
                 resolved,
@@ -2858,7 +2911,7 @@ mod tests {
         let p: IpNet = "10.5.0.0/24".parse().unwrap();
         rib.upsert(classed("10.5.0.0/24", RouteSource::Bgp, RouteClass::Ebgp));
         let ospf = classed("10.5.0.0/24", RouteSource::Ospf, RouteClass::OspfIntra);
-        rib.replace_ospf(&owner(false, "a"), [(ospf, 1)]);
+        rib.replace_igp(&owner(false, "a"), [(ospf, 1)]);
         assert_eq!(rib.best_route(&p).unwrap().source, RouteSource::Bgp);
         rib.set_distances(dist(|d| d.ebgp = Some(150)));
         assert_eq!(rib.best_route(&p).unwrap().source, RouteSource::Ospf);
@@ -2890,8 +2943,8 @@ mod tests {
         let p: IpNet = "10.7.0.0/24".parse().unwrap();
         let intra = classed("10.7.0.0/24", RouteSource::Ospf, RouteClass::OspfIntra);
         let ext = classed("10.7.0.0/24", RouteSource::Ospf, RouteClass::OspfExternal);
-        rib.replace_ospf(&owner(false, "a"), [(intra, 1)]);
-        rib.replace_ospf(&owner(false, "b"), [(ext, 50)]);
+        rib.replace_igp(&owner(false, "a"), [(intra, 1)]);
+        rib.replace_igp(&owner(false, "b"), [(ext, 50)]);
         assert_eq!(
             rib.best_route(&p).unwrap().class,
             Some(RouteClass::OspfExternal)
@@ -2903,7 +2956,7 @@ mod tests {
         let mut rib = Rib::new();
         let p: IpNet = "10.8.0.0/24".parse().unwrap();
         rib.upsert(entry("10.8.0.0/24", "10.0.0.1", RouteSource::Static));
-        rib.replace_ospf(
+        rib.replace_igp(
             &owner(false, "a"),
             [(entry("10.8.0.0/24", "10.0.0.2", RouteSource::Ospf), 7)],
         );
@@ -2917,5 +2970,58 @@ mod tests {
         assert_eq!(cost(&rib), 0);
         rib.set_distances(dist(|d| d.r#static = Some(255)));
         assert_eq!(cost(&rib), 7);
+    }
+
+    // ------------------------------------------------ IS-IS owners (#1966)
+
+    #[test]
+    fn isis_and_ospf_owners_keep_separate_candidates_and_isis_is_115() {
+        let mut rib = Rib::new();
+        let isis = IgpOwner::isis("i");
+        let p: IpNet = "10.9.0.0/24".parse().unwrap();
+        rib.replace_igp(
+            &isis,
+            [(entry("10.9.0.0/24", "10.0.0.5", RouteSource::Isis), 30)],
+        );
+        rib.replace_igp(
+            &owner(false, "o"),
+            [(entry("10.9.0.0/24", "10.0.0.6", RouteSource::Ospf), 5)],
+        );
+        // OSPF (110) beats IS-IS (115) whatever the metric; both stay candidates.
+        assert_eq!(rib.best_route(&p).unwrap().source, RouteSource::Ospf);
+        assert_eq!(rib.metric(&p, RouteSource::Isis), Some(30));
+        assert_eq!(rib.metric(&p, RouteSource::Ospf), Some(5));
+        rib.set_distances(dist(|d| d.ospf_intra = Some(200)));
+        assert_eq!(rib.best_route(&p).unwrap().source, RouteSource::Isis);
+        rib.set_distances(dist(|d| d.isis = Some(250)));
+        assert_eq!(rib.best_route(&p).unwrap().source, RouteSource::Ospf);
+    }
+
+    #[test]
+    fn isis_owner_lifecycle_and_igp_cost() {
+        let mut rib = Rib::new();
+        let isis = IgpOwner::isis("i");
+        let p: IpNet = "10.9.0.0/24".parse().unwrap();
+        let hop = entry("10.9.0.0/24", "10.0.0.5", RouteSource::Isis);
+        assert!(matches!(
+            rib.upsert_igp_and_diff(&isis, hop, 12),
+            BestPathChange::Installed(_)
+        ));
+        assert_eq!(
+            rib.igp_costs()
+                .into_iter()
+                .find(|(n, _)| *n == p)
+                .unwrap()
+                .1,
+            12
+        );
+        assert_eq!(rib.remove_igp_and_diff(&isis, &p), BestPathChange::Removed);
+        rib.replace_igp(
+            &isis,
+            [(entry("10.9.0.0/24", "10.0.0.5", RouteSource::Isis), 3)],
+        );
+        let gone = rib.retain_igp_owners(&HashSet::new());
+        assert_eq!(gone, vec![isis]);
+        assert_eq!(rib.count_source(RouteSource::Isis), 0);
     }
 }

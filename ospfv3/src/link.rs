@@ -34,7 +34,6 @@ use tracing::{debug, info, warn};
 use nos_ospf_common::drouters::{flood_dest, Dest};
 
 use crate::bfd;
-use crate::bfd_client::{Host, Target, Want};
 use crate::election;
 use crate::exchange::{self, AdjacencyData};
 use crate::lsa::{
@@ -43,6 +42,7 @@ use crate::lsa::{
     LsaHeader, LsaKey, NetworkLsaBody, RouterLsaBody, RouterLsaLink, LINK_TYPE_POINT_TO_POINT,
     LINK_TYPE_TRANSIT_NETWORK, LINK_TYPE_VIRTUAL,
 };
+use nos_daemon::bfd_client::{Host, Target, Want};
 mod restart;
 use crate::lsdb::Lsdb;
 use crate::neighbor::{self, NeighborState};
@@ -5210,7 +5210,7 @@ fn diff_links(
     (to_stop, to_spawn)
 }
 
-/// `nos-ospfv3d`'s side of `crate::bfd_client`: one session per neighbor at
+/// `nos-ospfv3d`'s side of `nos_daemon::bfd_client`: one session per neighbor at
 /// 2-Way or later on a link with a `bfd` profile, between link-local
 /// addresses (RFC 5882 §3.1) so the interface scopes the session.
 impl Host for LinkManager {

@@ -100,3 +100,5 @@ aaa-tacplus 150
 isis-frr-lan 150
 isis-frr-p2p 90
 isis-frr-holdtimer 90
+isis-frr-routes 120
+isis-frr-lsp 120

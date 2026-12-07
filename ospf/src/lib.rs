@@ -5,7 +5,6 @@
 /// Daemon name in the `link_client` log lines (shared with `nos-ospfv3`).
 pub const DAEMON: &str = "ospf";
 
-pub mod bfd_client;
 pub mod boot;
 pub mod exchange;
 pub mod interface_client;

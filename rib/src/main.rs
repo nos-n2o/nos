@@ -194,6 +194,15 @@ async fn main() -> anyhow::Result<()> {
                 chunk,
             ),
         ),
+        (
+            nos_proto::RedistributeTarget::Isis,
+            ospf_client::spawn_set(
+                args.watchdog_socket.clone(),
+                shutdown_rx.clone(),
+                ospf_client::ISIS,
+                chunk,
+            ),
+        ),
     ];
     let evpn_tx = evpn_client::spawn(
         args.watchdog_socket.clone(),

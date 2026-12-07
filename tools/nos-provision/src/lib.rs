@@ -473,6 +473,11 @@ pub struct Args {
     #[arg(long)]
     pub redistribute_to_ospf: bool,
 
+    /// `redistribute from static to isis` on `--routing-table` (#1966).
+    /// Requires `--static-route` and `--isis-instance`.
+    #[arg(long)]
+    pub redistribute_to_isis: bool,
+
     /// Names an RPL policy (or `accept-all`/`deny-all`) to filter routes
     /// redistributed into OSPF through. Only meaningful with
     /// `--redistribute-to-ospf`; omitted, redistribution stays unfiltered.
@@ -3818,7 +3823,11 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
                 static_routing_instance: args.static_routing_instance.clone(),
             },
         ));
-    } else if args.redistribute || args.redistribute_to_ospf || args.redistribute_to_ospfv3 {
+    } else if args.redistribute
+        || args.redistribute_to_ospf
+        || args.redistribute_to_ospfv3
+        || args.redistribute_to_isis
+    {
         bail!(
             "--redistribute/--redistribute-to-ospf/--redistribute-to-ospfv3 require \
              --static-route (and --static-gateway) to also be set"
@@ -3981,6 +3990,23 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
                 policy: args.redistribute_to_ospf_policy.clone(),
                 metric: args.redistribute_metric,
                 metric_type: args.redistribute_metric_type,
+            },
+        }));
+    }
+    if args.redistribute_to_isis {
+        if args.isis.isis_instance.is_none() {
+            bail!("--redistribute-to-isis requires --isis-instance to also be set");
+        }
+        ops.push(ConfigOp::RoutingTable(RoutingTableOp::SetRedistribute {
+            name: args.routing_table.clone(),
+            redistribute: Redistribute {
+                tag: args.redistribute_tag,
+                instance: None,
+                from: RedistributeSource::Static,
+                to: RedistributeTarget::Isis,
+                policy: None,
+                metric: args.redistribute_metric,
+                metric_type: None,
             },
         }));
     }
@@ -4537,6 +4563,20 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
     if args.clear_ospf_loopback_profile {
         ops.push(ConfigOp::Interface(InterfaceOp::ClearOspfProfile {
             name: loopback_name.clone(),
+        }));
+    }
+    // `--isis-loopback`: the `--isis-profile` also joins the loopback (#1966).
+    if args.isis.isis_loopback {
+        let Some(profile) = args.isis.isis_profile.clone() else {
+            bail!("--isis-loopback requires --isis-profile");
+        };
+        ops.push(ConfigOp::Interface(InterfaceOp::SetRoutingTable {
+            name: loopback_name.clone(),
+            routing_table: args.routing_table.clone(),
+        }));
+        ops.push(ConfigOp::Interface(InterfaceOp::SetIsisProfile {
+            name: loopback_name.clone(),
+            isis_profile: profile,
         }));
     }
 
