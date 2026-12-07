@@ -554,6 +554,13 @@ mod tests {
         )
         .await
         .is_err());
+        // The same exchange from a chosen source address and device.
+        let egress = Egress {
+            device: Some("lo".into()),
+            source: Some("127.0.0.1".parse().unwrap()),
+        };
+        let name = rustls::pki_types::ServerName::try_from("127.0.0.1").unwrap();
+        let _ = run(addr, name, &Trust::Fingerprint(raw), &egress).await;
         t.abort();
     }
 

@@ -261,4 +261,33 @@ mod tests {
             Err(NtsError::NoCookies)
         ));
     }
+
+    #[test]
+    fn malformed_packets_are_refused_not_panicked_on() {
+        let (mut s, c2s, s2c) = pair();
+        let (req, pending) = s.build_request(&Header::client(Ts(5), 6)).unwrap();
+        // No extension fields at all, then a unique id but no authenticator.
+        let bare = Header::client(Ts(5), 6).encode().to_vec();
+        assert!(open_request(&c2s, &bare).is_err());
+        assert!(s.check_response(&bare, &pending).is_err());
+        let mut uid_only = bare.clone();
+        push_ext(&mut uid_only, EF_UNIQUE_ID, &pending.uid);
+        assert!(open_request(&c2s, &uid_only).is_err());
+        assert!(s.check_response(&uid_only, &pending).is_err());
+        // An authenticator whose lengths lie, for both directions.
+        for body in [
+            vec![0u8; 2],
+            vec![0, 16, 0, 200, 0, 0, 0, 0],
+            vec![0, 9, 0, 0, 0, 0, 0, 0],
+        ] {
+            let mut p = uid_only.clone();
+            push_ext(&mut p, EF_AUTH, &body);
+            assert!(open_request(&c2s, &p).is_err());
+            assert!(s.check_response(&p, &pending).is_err());
+        }
+        // A reply sealed under the wrong key is an authentication failure.
+        let reply = seal_response(&[9u8; KEY_LEN], &Header::default(), &pending.uid, &[]);
+        assert_eq!(s.check_response(&reply, &pending), Err(NtsError::Auth));
+        let _ = (req, s2c);
+    }
 }
