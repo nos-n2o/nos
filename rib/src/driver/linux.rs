@@ -2836,6 +2836,7 @@ mod tests {
             backup: None,
             backup_interface_id: None,
             backup_tunnel: false,
+            backup_labels: Vec::new(),
             distance: None,
             tag: None,
             interfaces: [(addr("fe80::1"), "eth1".to_string())].into(),
