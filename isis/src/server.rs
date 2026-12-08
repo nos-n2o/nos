@@ -91,7 +91,7 @@ async fn handle_connection(stream: Stream, role: Role, inst: Instance) {
                 IsisEvent::Status(status(&inst.engine.lock(), Instant::now()))
             }
             IsisRequest::GetSegmentRouting => {
-                IsisEvent::SegmentRouting(nos_proto::IsisSrSummary::default())
+                IsisEvent::SegmentRouting(inst.engine.lock().sr_summary())
             }
             IsisRequest::GetDatabase => {
                 IsisEvent::Database(inst.engine.lock().database(Instant::now()))
@@ -417,6 +417,9 @@ mod tests {
             restart_mode,
             restart_timers: (3, 60, 60),
             mt_ipv6,
+            segment_routing: None,
+            lfa: false,
+            remote_lfa: false,
         };
         e.set_config(Some(cfg(IsisRestartMode::Restarter, true)), Instant::now());
         e.stats.auth_failures = [4, 9];

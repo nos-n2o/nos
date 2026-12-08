@@ -8,11 +8,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use nos_proto::schema::IsisRestartMode;
-use nos_proto::{IsisLevel, IsisRoute};
+use nos_proto::IsisLevel;
 use tokio::sync::watch;
 use tracing::{info, warn};
 
 use crate::restart::{unix_now, write_marker, Marker, Step};
+use crate::rib_push_client::RibState;
 
 use crate::circuit::{BfdWants, Shared};
 use crate::engine::Engine;
@@ -69,10 +70,10 @@ pub struct Instance {
     pub shared: Shared,
     /// The link-state engine.
     pub engine: Arc<EngineHandle>,
-    /// The SPF routes, for the RIB push; `None` until the first SPF that
-    /// may be pushed (an RFC 8706 restart holds it, so `nos-ribd` keeps the
-    /// routes of the previous process).
-    pub routes: watch::Sender<Option<Vec<IsisRoute>>>,
+    /// The SPF routes and the ILM, for the RIB push; `None` until the first
+    /// SPF that may be pushed (an RFC 8706 restart holds both, so `nos-ribd`
+    /// keeps those of the previous process).
+    pub routes: watch::Sender<Option<RibState>>,
     /// The routing table that claims this instance.
     pub table: watch::Sender<Option<String>>,
     /// The `bfd-profile` per circuit (RFC 6213).
@@ -111,12 +112,19 @@ pub fn build_info(shared: &Shared, engine: &Engine) -> Option<OwnInfo> {
             for (level, n) in adj.neighbors() {
                 // RFC 8706 SA: a starting neighbor's adjacency is not advertised.
                 if n.state == IsisAdjState::Up && !n.suppress {
+                    // RFC 8667 Adj-SIDs, one label per family.
+                    let label = |v6| {
+                        cfg.segment_routing
+                            .as_ref()
+                            .and_then(|_| engine.adj_labels.label(&spec.name, n.system_id, v6))
+                    };
                     adjacencies.push(AdjInfo {
                         level,
                         system_id: n.system_id,
                         nh4: n.ipv4.first().copied(),
                         nh6: n.ipv6.first().copied(),
                         mt_ipv6: adj.in_mt_ipv6(n),
+                        adj_sid: [label(false), label(true)],
                     });
                 }
             }
@@ -163,6 +171,9 @@ pub fn build_info(shared: &Shared, engine: &Engine) -> Option<OwnInfo> {
         leaked: engine.leaked.clone(),
         attached: engine.attached,
         mt_ipv6: cfg.mt_ipv6,
+        sr: cfg.segment_routing.clone(),
+        lfa: cfg.lfa,
+        remote_lfa: cfg.remote_lfa,
     })
 }
 
@@ -267,7 +278,10 @@ pub async fn run(inst: Instance, mut shutdown: watch::Receiver<bool>) {
             // RFC 8706: no route push until the LSDB is synchronized.
             if e.spf_ready(now) && !e.restart.holds_routes() {
                 let leak_changed = e.run_spf(&info);
-                let routes = e.rib_routes();
+                let routes = RibState {
+                    routes: e.rib_routes(),
+                    ilm: e.ilm(),
+                };
                 if leak_changed {
                     info!(attached = e.attached, "isis leak or attached state changed");
                 }
@@ -309,6 +323,9 @@ mod tests {
             restart_mode: nos_proto::schema::IsisRestartMode::Helper,
             restart_timers: (3, 60, 60),
             mt_ipv6: false,
+            segment_routing: None,
+            lfa: false,
+            remote_lfa: false,
         }
     }
 
@@ -495,6 +512,24 @@ mod tests {
             .on_p2p_iih(now, [2, 0, 0, 0, 0, 2], &hello(false));
         let info = build_info(&inst.shared, &inst.engine.lock()).unwrap();
         assert_eq!(info.circuits[0].adjacencies.len(), 1);
+        assert_eq!(info.circuits[0].adjacencies[0].adj_sid, [None, None]);
+        assert!(info.sr.is_none());
+        // Segment routing on: Adj-SID labels per family, stable.
+        let mut sr = restarter();
+        sr.segment_routing = Some(nos_proto::schema::IsisSegmentRouting {
+            enabled: true,
+            ..Default::default()
+        });
+        sr.lfa = true;
+        inst.engine.lock().set_config(Some(sr), now);
+        for _ in 0..2 {
+            let info = build_info(&inst.shared, &inst.engine.lock()).unwrap();
+            assert_eq!(
+                info.circuits[0].adjacencies[0].adj_sid,
+                [Some(24000), Some(24001)]
+            );
+            assert!(info.sr.is_some() && info.lfa && !info.remote_lfa);
+        }
     }
 
     #[tokio::test]

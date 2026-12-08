@@ -1175,6 +1175,9 @@ mod tests {
                     restart_mode: IsisRestartMode::Restarter,
                     restart_timers: (2, 60, 60),
                     mt_ipv6: false,
+                    segment_routing: None,
+                    lfa: false,
+                    remote_lfa: false,
                 }),
                 now,
             );

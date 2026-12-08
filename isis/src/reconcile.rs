@@ -60,6 +60,12 @@ pub fn desired_instance(cfg: &Config, instance: &str) -> Option<InstanceCfg> {
         restart_mode: inst.graceful_restart.mode,
         restart_timers: inst.graceful_restart.timers(),
         mt_ipv6: inst.multi_topology_ipv6,
+        segment_routing: inst
+            .segment_routing
+            .enabled
+            .then(|| inst.segment_routing.clone()),
+        lfa: inst.lfa,
+        remote_lfa: inst.remote_lfa,
     })
 }
 
@@ -469,6 +475,15 @@ mod tests {
         assert!(mt(&cfg).iter().all(|m| !m));
         cfg.isis_instances[0].multi_topology_ipv6 = true;
         assert!(desired_instance(&cfg, "i").unwrap().mt_ipv6);
+        // Segment routing only when enabled; LFA flags pass through.
+        assert!(desired_instance(&cfg, "i")
+            .unwrap()
+            .segment_routing
+            .is_none());
+        cfg.isis_instances[0].segment_routing.enabled = true;
+        cfg.isis_instances[0].remote_lfa = true;
+        let d = desired_instance(&cfg, "i").unwrap();
+        assert!(d.segment_routing.is_some() && d.remote_lfa && !d.lfa);
         assert!(mt(&cfg).iter().all(|m| *m));
         cfg.isis_profiles[0].multi_topology_ipv6 = IsisCircuitMt::Disabled;
         assert!(mt(&cfg).iter().all(|m| !m));

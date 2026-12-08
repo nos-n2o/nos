@@ -243,6 +243,9 @@ mod tests {
             restart_mode: IsisRestartMode::Restarter,
             restart_timers: (3, 60, 45),
             mt_ipv6: false,
+            segment_routing: None,
+            lfa: false,
+            remote_lfa: false,
         };
         inst.engine
             .lock()

@@ -13,7 +13,10 @@ use std::time::{Duration, Instant};
 
 use nos_l2_socket::{ISIS_ALL_ISS, ISIS_ALL_L1, ISIS_ALL_L2};
 use nos_proto::schema::{IsisNetworkType, IsisRestartMode, IsisType};
-use nos_proto::{IsisLevel, IsisLspSummary, IsisRoute, IsisRouteSummary, RedistributedRoute};
+use nos_proto::{
+    IlmRoute, IsisLevel, IsisLspSummary, IsisRoute, IsisRouteSummary, IsisSrSummary,
+    RedistributedRoute,
+};
 use tracing::{debug, info, warn};
 
 use crate::auth::{AuthError, KeySet, LogLimit};
@@ -22,6 +25,7 @@ use crate::originate::{self, idx, Leaked, OwnInfo, Redist};
 use crate::packet::{Csnp, LanId, Lsp, LspEntry, LspId, Pdu, Psnp, SystemId, Tlv, MT_IPV6};
 use crate::restart::{HelloGr, Own, Phase, Restarter, Step};
 use crate::spf::{self, Route, SpfResult};
+use crate::sr::{self as segment, AdjLabels, Conflict, SrDb};
 
 /// LSPs sent per circuit per poll (about 130 a second at the 250 ms poll).
 const LSPS_PER_POLL: usize = 32;
@@ -30,6 +34,10 @@ const ENTRIES_PER_TLV: usize = 15;
 
 /// What the instance configuration says.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent configuration knobs"
+)]
 pub struct InstanceCfg {
     /// Our system ID.
     pub system_id: SystemId,
@@ -54,6 +62,12 @@ pub struct InstanceCfg {
     pub restart_timers: (u16, u16, u16),
     /// Multi-topology IPv6 (MT 2) is configured (`GetStatus`).
     pub mt_ipv6: bool,
+    /// RFC 8667 segment routing, `Some` when enabled.
+    pub segment_routing: Option<nos_proto::schema::IsisSegmentRouting>,
+    /// RFC 5286 loop-free alternates.
+    pub lfa: bool,
+    /// RFC 7490 remote LFA.
+    pub remote_lfa: bool,
 }
 
 /// What a circuit tells the engine about itself.
@@ -148,6 +162,14 @@ pub struct Engine {
     pub pending_restart: Option<(Phase, bool)>,
     /// A planned shutdown: our hellos carry PR with this many seconds.
     pub planned_shutdown: Option<u16>,
+    /// The received segment routing state per level, as of the last SPF.
+    sr: [SrDb; 2],
+    /// The ILM of the last SPF (empty with segment routing off).
+    ilm: Vec<IlmRoute>,
+    /// The Prefix-SID conflicts already logged.
+    conflicts: BTreeSet<(IsisLevel, Conflict)>,
+    /// The dynamic Adj-SID labels (`instance::build_info`).
+    pub adj_labels: AdjLabels,
 }
 
 fn dst_for(network: IsisNetworkType, level: IsisLevel) -> [u8; 6] {
@@ -229,6 +251,10 @@ impl Engine {
             restart: Restarter::default(),
             pending_restart: None,
             planned_shutdown: None,
+            sr: [SrDb::default(), SrDb::default()],
+            ilm: Vec::new(),
+            conflicts: BTreeSet::new(),
+            adj_labels: AdjLabels::default(),
         }
     }
 
@@ -997,30 +1023,51 @@ impl Engine {
         self.stats.spf_runs += 1;
         for l in 0..2 {
             let level = level_of_idx(l);
+            self.sr[l] = SrDb::from_lsdb(&self.db[l]);
             self.spf[l] = if info.runs(level) {
-                spf::run(&self.db[l], info, level)
+                spf::run_with(&self.db[l], info, level, 0, &self.sr[l])
             } else {
                 SpfResult::default()
             };
             // RFC 5120 section 6: one decision process per topology; MT 2
             // routes go to the same IPv6 table (MT 0 then carries IPv4 only).
             self.spf_mt[l] = if info.runs(level) && info.mt_ipv6 {
-                spf::run_mt(&self.db[l], info, level, MT_IPV6)
+                spf::run_with(&self.db[l], info, level, MT_IPV6, &self.sr[l])
             } else {
                 SpfResult::default()
             };
         }
         self.merged = spf::merge(&[&self.spf[0], &self.spf[1], &self.spf_mt[0], &self.spf_mt[1]]);
+        self.log_conflicts();
+        self.ilm = info.sr.as_ref().map_or_else(Vec::new, |s| {
+            let adjs: Vec<segment::AdjPop> = info
+                .circuits
+                .iter()
+                .flat_map(|c| {
+                    c.adjacencies.iter().flat_map(move |a| {
+                        [
+                            a.adj_sid[0].zip(a.nh4.map(std::net::IpAddr::V4)),
+                            a.adj_sid[1].zip(a.nh6.map(std::net::IpAddr::V6)),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .map(move |(label, gw)| (label, gw, c.ifindex))
+                    })
+                })
+                .collect();
+            segment::ilm(s.srgb(), &s.prefix_sids, &self.merged, &adjs)
+        });
         let both = info.runs(IsisLevel::L1) && info.runs(IsisLevel::L2);
         let attached = both && self.spf[1].other_area;
         let mut leaked: [Vec<Leaked>; 2] = [Vec::new(), Vec::new()];
         if both {
-            let conv = |v: Vec<(ipnet::IpNet, u32, bool)>| {
+            let conv = |v: Vec<(ipnet::IpNet, u32, bool, Option<crate::packet::PrefixSid>)>| {
                 v.into_iter()
-                    .map(|(prefix, metric, up_down)| Leaked {
+                    .map(|(prefix, metric, up_down, sid)| Leaked {
                         prefix,
                         metric,
                         up_down,
+                        sid,
                     })
                     .collect::<Vec<_>>()
             };
@@ -1033,6 +1080,33 @@ impl Engine {
         self.attached = attached;
         self.leaked = leaked;
         changed
+    }
+
+    /// Logs (once) every Prefix-SID conflict of the last SPF; one that
+    /// cleared is forgotten, so it logs again if it comes back.
+    fn log_conflicts(&mut self) {
+        let now: BTreeSet<(IsisLevel, Conflict)> = [&self.spf, &self.spf_mt]
+            .into_iter()
+            .flat_map(|runs| runs.iter().zip([IsisLevel::L1, IsisLevel::L2]))
+            .flat_map(|(r, level)| r.conflicts.iter().map(move |c| (level, c.clone())))
+            .collect();
+        for (level, c) in now.difference(&self.conflicts) {
+            warn!(level = %level, prefix = %c.prefix, sid = c.value, advertiser = %c.loser,
+                winner = %c.winner, winner_prefix = %c.winner_prefix, "isis prefix-sid conflict");
+        }
+        self.conflicts = now;
+    }
+
+    /// The ILM to install (RFC 8660), empty with segment routing off.
+    #[must_use]
+    pub fn ilm(&self) -> Vec<IlmRoute> {
+        self.ilm.clone()
+    }
+
+    /// `GET /v1/isis/segment-routing`.
+    #[must_use]
+    pub fn sr_summary(&self) -> IsisSrSummary {
+        segment::summary(&self.sr)
     }
 
     /// The routes to install, as the RIB wants them.
@@ -1048,7 +1122,14 @@ impl Engine {
                 external: r.external,
                 up_down: r.up_down,
                 tag: None,
-                next_hop_labels: Vec::new(),
+                next_hop_labels: if r.labels.is_empty() {
+                    Vec::new()
+                } else {
+                    r.next_hops
+                        .iter()
+                        .map(|h| r.labels.get(h).cloned().unwrap_or_default())
+                        .collect()
+                },
                 backup_next_hop: None,
                 backup_interface_id: None,
                 backup_tunnel: None,
@@ -1120,9 +1201,26 @@ impl Engine {
                     .map(|(a, i)| format!("{a} dev {}", ifname(*i)))
                     .collect(),
                 backup: None,
-                labels: Vec::new(),
+                labels: if r.labels.is_empty() {
+                    Vec::new()
+                } else {
+                    r.next_hops
+                        .iter()
+                        .map(|h| label_text(r.labels.get(h).map(Vec::as_slice)))
+                        .collect()
+                },
             })
             .collect()
+    }
+}
+
+/// A label stack as `show isis route` prints it: `a/b`, `implicit-null`
+/// for an empty stack (PHP), `-` for a plain IP hop.
+fn label_text(stack: Option<&[u32]>) -> String {
+    match stack {
+        None => "-".into(),
+        Some([]) => "implicit-null".into(),
+        Some(s) => s.iter().map(u32::to_string).collect::<Vec<_>>().join("/"),
     }
 }
 
@@ -1224,6 +1322,9 @@ mod tests {
             restart_mode: IsisRestartMode::Helper,
             restart_timers: (3, 60, 60),
             mt_ipv6: false,
+            segment_routing: None,
+            lfa: false,
+            remote_lfa: false,
         }
     }
 
@@ -1264,6 +1365,7 @@ mod tests {
                             nh4: Some("10.0.0.2".parse().unwrap()),
                             nh6: None,
                             mt_ipv6: false,
+                            adj_sid: [None, None],
                         })
                         .to_vec()
                 } else {
@@ -1682,6 +1784,117 @@ mod tests {
             e.route_summaries(&|_| "eth1".into())[0].next_hops,
             vec!["10.0.0.2 dev eth1"]
         );
+    }
+
+    /// RFC 8667 through the engine: labels on the route, the ILM (egress,
+    /// PHP pop, Adj-SID pop), the summary, the conflict log state.
+    #[test]
+    fn segment_routing_labels_the_routes_and_builds_the_ilm() {
+        use crate::packet::{sr, IpReach4, PrefixSid, RouterCap, SidLabel, SrCapabilities};
+        let (mut e, now) = engine();
+        let sid_of = |flags, index| {
+            PrefixSid {
+                flags,
+                algorithm: 0,
+                sid: SidLabel::Index(index),
+            }
+            .encode()
+        };
+        let pfx = |p: &str, sub: Vec<u8>| IpReach4 {
+            metric: 1,
+            up_down: false,
+            prefix: p.parse().unwrap(),
+            sub_tlvs: sub,
+        };
+        let two = Lsp {
+            level: IsisLevel::L2,
+            remaining_lifetime: 1000,
+            lsp_id: LspId {
+                system_id: sid(2),
+                pseudonode: 0,
+                fragment: 0,
+            },
+            sequence: 1,
+            checksum: 0,
+            flags: 3,
+            tlvs: vec![
+                Tlv::RouterCapability(RouterCap::sr(
+                    "192.0.2.2".parse().unwrap(),
+                    0,
+                    &SrCapabilities {
+                        flags: sr::CAP_I,
+                        srgb: vec![(20000, 100)],
+                    },
+                    &[0],
+                )),
+                Tlv::ExtendedIsReach(vec![crate::packet::IsReach {
+                    neighbor: LanId {
+                        system_id: sid(1),
+                        pseudonode: 0,
+                    },
+                    metric: 10,
+                    sub_tlvs: vec![],
+                }]),
+                Tlv::ExtendedIpReach(vec![
+                    pfx("192.0.2.2/32", sid_of(sr::PREFIX_N | sr::PREFIX_P, 2)),
+                    // Our own index: a conflict 1 wins.
+                    pfx("192.0.2.9/32", sid_of(sr::PREFIX_N, 1)),
+                ]),
+            ],
+        };
+        e.db[1].install(two, None, now, false, &[]);
+        let mut i = info(true);
+        i.is_type = Some(IsisType::Level2);
+        i.circuits[0].prefixes.push("192.0.2.1/32".parse().unwrap());
+        for a in &mut i.circuits[0].adjacencies {
+            a.adj_sid = [Some(24000), None];
+        }
+        let own = nos_proto::schema::IsisPrefixSid {
+            prefix: "192.0.2.1/32".parse().unwrap(),
+            index: 1,
+            no_php: false,
+            explicit_null: false,
+        };
+        i.sr = Some(nos_proto::schema::IsisSegmentRouting {
+            enabled: true,
+            prefix_sids: vec![own],
+            ..Default::default()
+        });
+        // Our LSP, so our SID is in the database too.
+        e.regenerate(&i, now);
+        e.run_spf(&i);
+        let r = e
+            .rib_routes()
+            .into_iter()
+            .find(|r| r.prefix.to_string() == "192.0.2.2/32")
+            .unwrap();
+        assert_eq!(r.next_hop_labels, vec![vec![20002]]);
+        let s = e.route_summaries(&|_| "eth1".into());
+        let row = |p: &str| s.iter().find(|x| x.prefix == p).unwrap().labels.clone();
+        assert_eq!(row("192.0.2.2/32"), vec!["20002"]);
+        assert_eq!(row("192.0.2.9/32"), Vec::<String>::new());
+        assert_eq!(e.conflicts.len(), 1);
+        let ilm = e.ilm();
+        let labels: Vec<u32> = ilm.iter().map(|x| x.label).collect();
+        assert_eq!(labels, vec![16001, 16002, 24000]);
+        assert!(ilm[0].hops.is_empty(), "our SID: egress");
+        assert_eq!(ilm[1].hops[0].labels, vec![20002]);
+        assert_eq!(ilm[2].hops[0].gateway.to_string(), "10.0.0.2");
+        let summary = e.sr_summary();
+        assert_eq!(summary.srgb.len(), 2, "theirs and ours");
+        assert!(summary
+            .prefix_sids
+            .iter()
+            .any(|p| p.prefix == "192.0.2.1/32" && p.label == Some(16001)));
+        // Off: no labels, empty ILM.
+        i.sr = None;
+        e.run_spf(&i);
+        assert_eq!(e.ilm(), vec![]);
+        assert!(e.rib_routes().iter().all(|r| r.next_hop_labels.is_empty()));
+        assert_eq!(e.conflicts, BTreeSet::new());
+        assert_eq!(label_text(None), "-");
+        assert_eq!(label_text(Some(&[])), "implicit-null");
+        assert_eq!(label_text(Some(&[1, 2])), "1/2");
     }
 
     #[test]
