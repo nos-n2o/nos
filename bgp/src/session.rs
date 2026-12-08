@@ -966,18 +966,25 @@ impl SessionManager {
     }
 
     /// Labeled unicast (#1819): the prefixes waiting for a label of ours.
+    /// Drained quietly: `labeled_client` wakes on the RIB generation, so a
+    /// bump here would wake it again forever.
     pub async fn take_label_requests(&self) -> Vec<IpNet> {
-        self.bgp_rib.lock().await.take_label_requests()
+        self.bgp_rib.lock().await.quiet().take_label_requests()
     }
 
-    /// Puts back label requests `labeled_client` could not send.
+    /// Puts back label requests `labeled_client` could not send (quietly,
+    /// as above: the retry tick picks them up).
     pub async fn request_labels(&self, prefixes: Vec<IpNet>) {
-        self.bgp_rib.lock().await.request_labels(prefixes);
+        if !prefixes.is_empty() {
+            self.bgp_rib.lock().await.quiet().request_labels(prefixes);
+        }
     }
 
     /// Labels allocated by `nos-ribd`.
     pub async fn set_local_labels(&self, labels: Vec<(IpNet, u32)>) {
-        self.bgp_rib.lock().await.set_local_labels(labels);
+        if !labels.is_empty() {
+            self.bgp_rib.lock().await.set_local_labels(labels);
+        }
     }
 
     /// The ILM set of labeled unicast.

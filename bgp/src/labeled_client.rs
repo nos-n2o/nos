@@ -150,4 +150,18 @@ mod tests {
             .unwrap()
             .unwrap();
     }
+
+    /// A pass that finds nothing to do does not wake the push tasks (it
+    /// would wake itself forever).
+    #[tokio::test]
+    async fn an_idle_pass_does_not_bump_the_rib_generation() {
+        let sessions = SessionManager::new("r1".into());
+        let mut changed = sessions.push_changed();
+        changed.borrow_and_update();
+        assert_eq!(sessions.take_label_requests().await, vec![]);
+        sessions.request_labels(vec![]).await;
+        sessions.set_local_labels(vec![]).await;
+        let _ = sessions.labeled_ilm().await;
+        assert!(!changed.has_changed().unwrap());
+    }
 }
