@@ -105,6 +105,7 @@ isis-frr-lsp 120
 isis-auth-frr 120
 isis-bfd-frr 180
 isis-gr-frr 90
+isis-sr-frr 150
 isis-lfa 130
 isis-remote-lfa 120
 isis-remote-lfa-sr 160

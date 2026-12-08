@@ -8,7 +8,8 @@ use serde_json::Value;
 use super::frr::{frr_dump_on_err, frr_until};
 use super::isis_frr::{
     frr_conf_t, isis_candidate, nos_flags_p, p2p_up, p2p_up_with, present_at, route_row, rows,
-    up_at, FRR_LO4, FRR_LO6, FRR_NET, SHOW_INTERFACES, SHOW_NEIGHBORS, SHOW_RIB, SHOW_ROUTES,
+    up_at, FRR_LO4, FRR_LO6, FRR_NET, FRR_SID, SHOW_INTERFACES, SHOW_NEIGHBORS, SHOW_RIB,
+    SHOW_ROUTES,
 };
 use crate::router::{log, strings, Router};
 use crate::world::World;
@@ -465,6 +466,336 @@ pub async fn isis_gr_frr(w: &mut World) -> anyhow::Result<()> {
     Ok(())
 }
 
+// ---- RFC 5120 multi-topology and RFC 8667 segment routing ----------------
+
+/// Whether `/v1/isis/routes` holds `prefix`.
+fn has_route(v: &Value, prefix: &str) -> bool {
+    route_row(v, prefix).is_some()
+}
+
+/// `isis-mt-frr`, self-contained: RFC 5120 with FRR `topology ipv6-unicast`
+/// over the dual-stack point-to-point veth. Both run MT 0 + 2: the
+/// adjacency lists topologies `[0, 2]`, router-a's status too, and both
+/// FRR loopbacks are routed (IPv6 through MT 2, IPv4 through MT 0). The
+/// circuit in MT 0 only (`multi-topology-ipv6 disabled` on router-a's
+/// profile): the IPv6 route goes and IPv4 stays; enabled again, the IPv6 route is back. (The profile change
+/// restarts the circuit: one adjacency down/up, not asserted against.) A P2P link with no common
+/// topology (`isis mt: no common topology`) cannot be built with FRR, which
+/// always runs MT 0: unit-tested only.
+pub async fn isis_mt_frr(w: &mut World) -> anyhow::Result<()> {
+    let conf = frr_conf_p2p(1, "").replace(
+        " metric-style wide\n",
+        " metric-style wide\n topology ipv6-unicast\n",
+    );
+    p2p_up(w, &conf, nos_p2p(1, &["--isis-multi-topology"])).await?;
+    let a = w.a()?;
+    let steps = async {
+        log("MT 0 + 2 on both ends: topologies [0, 2], IPv4 and IPv6 routes");
+        a.wait_state(SHOW_NEIGHBORS, 60, |v| {
+            both_up(v)
+                && rows(v)
+                    .iter()
+                    .all(|r| r["topologies"] == serde_json::json!([0, 2]))
+        })
+        .await?;
+        a.wait_state(SHOW_STATUS, 10, |v| {
+            v[0]["result"]["topologies"] == serde_json::json!([0, 2])
+        })
+        .await?;
+        a.wait_state(SHOW_ROUTES, 60, |v| {
+            has_route(v, FRR_LO4) && has_route(v, FRR_LO6)
+        })
+        .await?;
+        frr_until(w, "show isis neighbor detail", 30, |o| {
+            o.contains("ipv6-unicast")
+        })
+        .await?;
+
+        // A profile change restarts the circuit (`reason="shutdown"`): the
+        // adjacency comes back, so only the end state is asserted.
+        log("router-a's circuit in MT 0 only: the IPv6 route goes, IPv4 stays");
+        let set = |mt| {
+            a.edit(move |c| {
+                for p in c.isis_profiles.iter_mut().filter(|p| p.name == "e2e-isis") {
+                    p.multi_topology_ipv6 = mt;
+                }
+                Ok(())
+            })
+        };
+        set(nos_proto::schema::IsisCircuitMt::Disabled).await?;
+        a.wait_state(SHOW_NEIGHBORS, 60, both_up).await?;
+        a.wait_state(SHOW_ROUTES, 60, |v| {
+            has_route(v, FRR_LO4) && !has_route(v, FRR_LO6)
+        })
+        .await?;
+
+        log("MT 2 again: the IPv6 route is back");
+        set(nos_proto::schema::IsisCircuitMt::Enabled).await?;
+        a.wait_state(SHOW_ROUTES, 60, |v| {
+            has_route(v, FRR_LO4) && has_route(v, FRR_LO6)
+        })
+        .await?;
+        anyhow::Ok(())
+    }
+    .await;
+    if let Err(e) = steps {
+        return Err(ext_dump(w, e).await);
+    }
+    w.dock.container_remove("router-f").await;
+    w.unlink_veth("eth1").await;
+    Ok(())
+}
+
+/// router-a's loopback and the Prefix-SID indexes (labels 16011, 16021).
+const SR_LO_A: &str = "10.255.0.1";
+const SR_INDEX_A: u32 = 11;
+const SR_INDEX_F: u32 = 21;
+/// The index FRR gives router-a's loopback: the conflict.
+const SR_INDEX_CONFLICT: u32 = 22;
+const SR_CONFLICT: &str = "isis prefix-sid conflict";
+
+/// The `GET /v1/isis/segment-routing` result of the first instance.
+fn sr_of(v: &Value) -> &Value {
+    &v[0]["result"]
+}
+
+/// `ip -f mpls route show` in router-a's netns.
+async fn ilm_a(w: &World) -> anyhow::Result<String> {
+    w.dock
+        .in_netns(
+            crate::consts::NETNS_HELPER_IMAGE,
+            "router-a",
+            &["ip", "-f", "mpls", "route", "show"],
+        )
+        .await
+}
+
+/// Polls router-a's ILM until `ok` holds.
+async fn ilm_until(w: &World, secs: u64, ok: impl Fn(&str) -> bool) -> anyhow::Result<String> {
+    let mut last = String::new();
+    for _ in 0..secs {
+        last = ilm_a(w).await.unwrap_or_default();
+        if ok(&last) {
+            return Ok(last);
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    anyhow::bail!("router-a's ILM never matched within {secs}s: {last:?}")
+}
+
+/// Whether the ILM output has an entry for incoming `label`.
+fn ilm_has(out: &str, label: u32) -> bool {
+    out.lines()
+        .any(|l| l.split_whitespace().next() == Some(&label.to_string()))
+}
+
+/// `isis-sr-frr`, self-contained: RFC 8667 with FRR `segment-routing on`
+/// (SRGB 16000-23999, FRR's loopback index 21 `no-php-flag`) over the
+/// point-to-point veth, MPLS input on. REST first: FRR's SRGB and index in
+/// `GET /v1/isis/segment-routing`, router-a's Adj-SIDs; FRR's database holds
+/// router-a's Prefix-SID and Adj-SID; the route to FRR's loopback carries
+/// label 16021 and router-a's ILM has its egress entry (16011). With
+/// `no-php` on both ends, pings both ways are labelled (router-a's kernel
+/// MPLS counters). FRR advertising a second prefix with router-a's index
+/// logs `isis prefix-sid conflict`; `segment-routing` off on router-a
+/// removes the ILM entry and keeps the adjacency. The broadcast circuit is
+/// not run: the SR code paths are the same, only the Adj-SID kind differs
+/// (unit-tested).
+pub async fn isis_sr_frr(w: &mut World) -> anyhow::Result<()> {
+    let label_a = 16000 + SR_INDEX_A;
+    let label_f = 16000 + SR_INDEX_F;
+    // Level 2 only: with both on L1/L2, router-a propagates FRR's L1
+    // Prefix-SID into its L2 LSP (R flag) and FRR 10.7.1 then installs its
+    // own SID as a swap toward router-a, a loop. See the docs row.
+    let conf = frr_conf_p2p(1, "")
+        .replace("is-type level-1-2", "is-type level-2-only")
+        .replace("circuit-type level-1-2", "circuit-type level-2-only")
+        .replace(
+            " metric-style wide\n",
+            &format!(
+                " metric-style wide\n segment-routing on\n \
+                 segment-routing global-block 16000 23999\n \
+                 segment-routing prefix {FRR_LO4} index {SR_INDEX_F} no-php-flag\n"
+            ),
+        );
+    let flags = nos_p2p(
+        1,
+        &[
+            "--loopback-address",
+            &format!("{SR_LO_A}/32"),
+            "--isis-loopback",
+            "--isis-srgb",
+            "16000:8000",
+            "--isis-prefix-sid",
+            &format!("{SR_LO_A}/32={SR_INDEX_A}"),
+        ],
+    )
+    .into_iter()
+    .map(|f| {
+        if f == "level-1-2" {
+            "level-2".into()
+        } else {
+            f
+        }
+    })
+    .collect();
+    p2p_up(w, &conf, flags).await?;
+    super::bgp::mpls_ready(w, &["router-a", "router-f"]).await?;
+    let a = w.a()?;
+    let l2_up = |v: &Value| up_at(v, "L2");
+    let steps = async {
+        a.wait_state(SHOW_NEIGHBORS, 60, l2_up).await?;
+        log("FRR's SRGB and Prefix-SID in router-a's segment-routing view");
+        let sr = a
+            .wait_state("/v1/isis/segment-routing", 60, |v| {
+                let s = sr_of(v);
+                s["srgb"].as_array().into_iter().flatten().any(|g| {
+                    g["system_id"]
+                        .as_str()
+                        .is_some_and(|x| x.starts_with(FRR_SID))
+                        && g["base"] == 16000
+                        && g["size"] == 8000
+                }) && s["prefix_sids"].as_array().into_iter().flatten().any(|p| {
+                    p["prefix"] == FRR_LO4 && p["value"] == SR_INDEX_F && p["label"] == label_f
+                }) && s["adj_sids"].as_array().is_some_and(|a| !a.is_empty())
+            })
+            .await?;
+        log(format!("segment-routing: {}", sr_of(&sr)));
+
+        log("FRR's database holds router-a's Prefix-SID and Adj-SID");
+        frr_until(w, "show isis database detail nos-a.00-00", 60, |o| {
+            o.contains(&format!("{SR_LO_A}/32")) && o.contains(&format!("Index: {SR_INDEX_A}"))
+        })
+        .await?;
+        let db = w
+            .dock
+            .exec(
+                "router-f",
+                &["vtysh", "-c", "show isis database detail nos-a.00-00"],
+            )
+            .await?
+            .1;
+        anyhow::ensure!(
+            db.contains("Adj-SID") || db.contains("Adjacency-SID") || db.contains("Adj SID"),
+            "FRR does not show router-a's Adj-SID: {db}"
+        );
+
+        log("labelled route to FRR's loopback, router-a's egress ILM entry");
+        a.wait_state(SHOW_ROUTES, 60, |v| {
+            route_row(v, FRR_LO4)
+                .is_some_and(|r| r["labels"] == serde_json::json!([label_f.to_string()]))
+        })
+        .await?;
+        a.wait_rt1_candidate(FRR_LO4, "Isis", 30).await?;
+        let ilm = ilm_until(w, 30, |o| ilm_has(o, label_a)).await?;
+        log(format!("router-a ILM: {}", ilm.replace('\n', " | ")));
+
+        log("no-php on router-a too: pings both ways are labelled");
+        a.edit(|c| {
+            for i in &mut c.isis_instances {
+                for s in &mut i.segment_routing.prefix_sids {
+                    s.no_php = true;
+                }
+            }
+            Ok(())
+        })
+        .await?;
+        frr_until(w, &format!("show ip route {SR_LO_A}/32"), 60, |o| {
+            o.contains(&format!("label {label_a}")) || o.contains(&label_a.to_string())
+        })
+        .await?;
+        let (rx0, tx0) = super::ospf::mpls_packets(w, "router-a").await?;
+        let ping_a = w
+            .dock
+            .in_netns(
+                crate::consts::HOST_IMAGE,
+                "router-a",
+                &[
+                    "ping",
+                    "-I",
+                    crate::consts::RLFA_VRF,
+                    "-c",
+                    "5",
+                    "-i",
+                    "0.3",
+                    "-W",
+                    "2",
+                    "192.0.2.1",
+                ],
+            )
+            .await?;
+        anyhow::ensure!(ping_a.contains(" 0% packet loss"), "ping a -> f: {ping_a}");
+        let (code, ping_f) = w
+            .dock
+            .exec(
+                "router-f",
+                &[
+                    "ping",
+                    "-c",
+                    "5",
+                    "-i",
+                    "0.3",
+                    "-W",
+                    "2",
+                    "-I",
+                    "192.0.2.1",
+                    SR_LO_A,
+                ],
+            )
+            .await?;
+        anyhow::ensure!(code == 0, "ping f -> a: {ping_f}");
+        let (rx1, tx1) = super::ospf::mpls_packets(w, "router-a").await?;
+        anyhow::ensure!(
+            tx1 >= tx0 + 5 && rx1 >= rx0 + 5,
+            "router-a's MPLS counters: rx {rx0} -> {rx1}, tx {tx0} -> {tx1}"
+        );
+        log(format!(
+            "router-a MPLS rx {rx0} -> {rx1}, tx {tx0} -> {tx1}"
+        ));
+
+        // FRR refuses a second prefix with an index in use (YANG uniqueness,
+        // "Prefix-SID collision detected" against its LSDB), so the conflict
+        // is the other kind: router-a's loopback, advertised by FRR too with
+        // another index. The lowest system ID (router-a) wins.
+        log("FRR advertises router-a's loopback with index 22: a conflict, router-a wins");
+        let conflict = format!(
+            "{SR_CONFLICT} level=L2 prefix={SR_LO_A}/32 sid={SR_INDEX_CONFLICT} advertiser={FRR_SID}"
+        );
+        let conflicts = a.count_fresh(&conflict).await;
+        frr_conf_t(w, &["interface lo", &format!("ip address {SR_LO_A}/32")]).await?;
+        frr_conf_t(
+            w,
+            &[
+                "router isis 1",
+                &format!("segment-routing prefix {SR_LO_A}/32 index {SR_INDEX_CONFLICT}"),
+            ],
+        )
+        .await?;
+        a.wait_new(&conflict, conflicts, 60).await?;
+
+        log("segment-routing off on router-a: the ILM entry goes, the adjacency stays");
+        let downs = a.count_fresh(ADJ_DOWN).await;
+        a.edit(|c| {
+            for i in &mut c.isis_instances {
+                i.segment_routing.enabled = false;
+            }
+            Ok(())
+        })
+        .await?;
+        ilm_until(w, 60, |o| !ilm_has(o, label_a)).await?;
+        a.wait_state(SHOW_NEIGHBORS, 10, l2_up).await?;
+        a.assert_absent(ADJ_DOWN, downs).await?;
+        anyhow::Ok(())
+    }
+    .await;
+    if let Err(e) = steps {
+        return Err(ext_dump(w, e).await);
+    }
+    w.dock.container_remove("router-f").await;
+    w.unlink_veth("eth1").await;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -493,6 +824,16 @@ mod tests {
         let st = json!([{"instance": "isis1", "result":
             {"restart_mode": "restarter", "restart_state": "normal"}}]);
         assert_eq!(restart_of(&st), ("restarter".into(), "normal".into()));
+    }
+
+    #[test]
+    fn ilm_and_route_readers() {
+        let out = "16011 dev vrf100 proto 200\n16021 as to 16021 via inet 10.78.0.2 dev eth1\n";
+        assert!(ilm_has(out, 16011) && ilm_has(out, 16021));
+        assert!(!ilm_has(out, 1601) && !ilm_has(out, 24000));
+        let r = json!([{"instance": "isis1", "result": [{"prefix": FRR_LO4}]}]);
+        assert!(has_route(&r, FRR_LO4) && !has_route(&r, FRR_LO6));
+        assert_eq!(sr_of(&json!([{"result": {"srgb": []}}]))["srgb"], json!([]));
     }
 
     #[test]

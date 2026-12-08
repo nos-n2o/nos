@@ -9391,7 +9391,7 @@ pub async fn ospf_sr_sid(w: &mut World) -> anyhow::Result<()> {
 
 /// Total MPLS packets (received, sent) over every interface of `router`
 /// (`ip stats`, afstats/mpls): the kernel's own proof a labelled packet went by.
-async fn mpls_packets(w: &World, router: &str) -> anyhow::Result<(u64, u64)> {
+pub(super) async fn mpls_packets(w: &World, router: &str) -> anyhow::Result<(u64, u64)> {
     let out = w
         .dock
         .in_netns(
