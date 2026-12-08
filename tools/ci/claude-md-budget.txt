@@ -32,4 +32,4 @@ mdb/CLAUDE.md 8192
 watchdog/CLAUDE.md 2865
 tools/e2e/CLAUDE.md 4164
 udld/CLAUDE.md 2005
-isis/CLAUDE.md 3136
+isis/CLAUDE.md 3379

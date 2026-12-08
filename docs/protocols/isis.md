@@ -1,10 +1,16 @@
 # IS-IS
 
-IS-IS (ISO 10589, RFC 1195) is a link-state routing protocol. NOS forms IS-IS adjacencies with other routers on LAN and point-to-point links, at level 1, level 2 or both, builds the link-state database, floods it, runs the SPF and installs the routes. Authentication, BFD, graceful restart and segment routing are tracked in #1967 and #1968.
+IS-IS (ISO 10589, RFC 1195) is a link-state routing protocol. NOS forms IS-IS adjacencies with other routers on LAN and point-to-point links, at level 1, level 2 or both, builds the link-state database, floods it, runs the SPF and installs the routes. It also does authentication, BFD, graceful restart, IPv6 multi-topology, segment routing and loop-free alternates.
 
 - [What works today](#what-works-today)
 - [Common operations](#common-operations)
 - [How adjacencies behave](#how-adjacencies-behave)
+- [Authentication](#authentication)
+- [BFD](#bfd)
+- [Graceful restart](#graceful-restart)
+- [IPv6 multi-topology](#ipv6-multi-topology)
+- [Segment routing](#segment-routing)
+- [Loop-free alternates](#loop-free-alternates)
 - [Configuration reference](#configuration-reference)
 - [Show commands and REST](#show-commands-and-rest)
 - [Verification notes](#verification-notes)
@@ -71,6 +77,94 @@ The NET is `area.system-id.00` in hex. The area is 1 to 13 bytes, the system ID 
 - Leaking (RFC 5302): a level-1-2 router puts the level-1 routes into its level-2 LSP (never one that has the up/down bit). With `leak-level-2-into-level-1` it puts the level-2 routes into its level-1 LSP with the up/down bit set.
 - An LSP that fails the checksum is dropped. A copy of our own LSP with a higher sequence number makes NOS re-originate above it; a copy NOS does not originate is purged. A purge keeps the Purge Originator TLV (RFC 6232) and stays 60 s.
 
+## Authentication
+
+RFC 5304 (HMAC-MD5) and RFC 5310 (HMAC-SHA-1, -224, -256, -384, -512). Three scopes, each a list of keys:
+
+- `isis instance <name> area-authentication`: level-1 LSPs, CSNPs and PSNPs.
+- `isis instance <name> domain-authentication`: level-2 LSPs, CSNPs and PSNPs.
+- `isis profile <name> hello-authentication`: the hellos of the circuit.
+
+```
+set admin key isis-md5 secret s3cret
+set isis profile p2p hello-authentication key 1 algorithm hmac-md5 key isis-md5 current
+set isis instance core area-authentication key 1 algorithm hmac-sha256 key isis-md5 current
+commit
+```
+
+- The secret is an `admin key` label; it never shows in `show config`, REST or logs.
+- Exactly one key per scope is `current`: it signs what NOS sends. Every key of the scope is accepted on receive, so to roll a key: add the new key, move `current` when every router has it, delete the old key.
+- The key id is on the wire for SHA only. For MD5 every MD5 key of the scope is tried.
+- `send-only`: NOS signs, but accepts PDUs with no or a bad signature. Use it while you add keys router by router.
+- A PDU that fails the check is dropped and counted: hellos in `auth_failures` of `show isis interface`, LSPs and SNPs in `auth_failures_level_1`/`_level_2` of `GET /v1/isis/status`. The log line `isis authentication failed` (with `pdu`, `level`, `interface`, `reason`) comes at most once per minute per scope and reason.
+- With authentication on, a purge must carry the authentication TLV and nothing else but the Purge Originator and the hostname TLVs.
+- A key whose admin secret cannot be found turns the scope off on the wire: NOS drops what it receives in that scope and sends nothing (`isis authentication key unavailable`).
+- FRR: `isis password md5 <pw>` on the circuit, `area-password md5 <pw> authenticate snp validate` and `domain-password md5 <pw> authenticate snp validate` (FRR does not sign SNPs without `authenticate snp`). FRR `isisd` has no HMAC-SHA.
+
+## BFD
+
+`set isis profile <name> bfd-profile <bfd-profile>` runs BFD to each neighbour of the circuit (RFC 6213), one session per address family (IPv4 from the neighbour's interface address, IPv6 from its link-local address).
+
+- NOS sends the BFD-Enabled TLV (148) in its hellos. When both ends send it for a common address family, the adjacency waits for the BFD session before it comes Up (`isis adjacency waiting for bfd`).
+- A BFD session going down brings the adjacency down at once (`isis adjacency down: bfd session down`), without waiting for the hold time. This also works with a neighbour that sends no TLV 148 (FRR does not).
+- Adding BFD to an Up adjacency does not drop it. During a neighbour's graceful restart a BFD failure is ignored.
+- `bfd` in `show isis neighbor`: `waiting`, `up`, `down`, or empty when BFD does not apply.
+
+## Graceful restart
+
+RFC 8706. `set isis instance <name> graceful-restart mode helper|restarter|off`; the default is `helper`.
+
+- `helper`: when a neighbour restarts (Restart TLV with RR or PR), NOS keeps the adjacency and its routes, answers with RA and the remaining time, and sends a CSNP. `restart_hold_secs` in `show isis neighbor` shows the time left. Log: `isis graceful restart: helping neighbor`.
+- `restarter`: NOS also restarts gracefully itself. A stop by SIGTERM is a planned restart (PR is sent before exit); a crash is an unplanned one. The respawned daemon asks its neighbours for help (RR), does not change routes in `nos-ribd` until its database is synchronized (T2) and floods its own LSPs with the overload bit if T3 expires. A router without saved state starts with SA set and the overload bit until T2 ends.
+- Timers: `t1` (default 3 s), `t2` (default 60 s), `hold-time` (planned restart, default 60 s).
+- State: `GET /v1/isis/status` (`restart_mode`, `restart_state` `normal`/`restarting`/`starting`, T2 and T3 time left). Logs: `isis graceful restart: started` (`planned`, `state`), `done` (`level`, `synced`), `finished`.
+- `nos-watchdogd` stops daemons with SIGINT, which is never a graceful restart. The restart marker is `/var/lib/nos/isisd/<instance>.gr`.
+- FRR `isisd` has no graceful restart, so it neither helps NOS nor asks for help.
+- `off`: the Restart TLV is neither sent nor honoured. In the other modes every hello carries it.
+
+## IPv6 multi-topology
+
+RFC 5120. `set isis instance <name> multi-topology ipv6` routes IPv6 in topology 2 (MT 2).
+
+- Hellos list MT 0 and MT 2 (TLV 229). IPv6 prefixes go in TLV 237 and the MT 2 neighbours in TLV 222; IPv4 is unchanged.
+- The IPv6 SPF uses only the links in MT 2. `set isis profile <name> multi-topology-ipv6 disabled` keeps a circuit in MT 0 only: no IPv6 route crosses it.
+- On a point-to-point link with no common topology the adjacency does not form (`isis mt: no common topology`). A LAN adjacency forms anyway.
+- MT 2 routes go to the normal IPv6 table. The overload and attached bits of MT 2 are in TLV 229.
+- `topologies` in `show isis neighbor` and in `GET /v1/isis/status`.
+- FRR: `topology ipv6-unicast` under `router isis`.
+
+## Segment routing
+
+RFC 8667 with the MPLS dataplane ([segment routing architecture](../architecture/segment-routing.md)).
+
+```
+set isis instance core segment-routing enabled
+set isis instance core segment-routing srgb start 16000
+set isis instance core segment-routing srgb range 8000
+set isis instance core segment-routing prefix-sid 10.255.0.1/32 index 1
+commit
+```
+
+- NOS advertises its SRGB and the SR algorithm 0 in the Router Capability TLV (242), a Prefix-SID (N flag) on each configured /32 or /128 that it advertises (put the loopback in IS-IS), and an Adj-SID per adjacency (two per neighbour: IPv4 and IPv6, dynamic labels from 24000; one LAN-Adj-SID per LAN neighbour).
+- `no-php` sets the P flag (the previous hop keeps the label); `explicit-null` (with `no-php`) asks for explicit null.
+- NOS pushes the label of the destination's Prefix-SID in each next hop's SRGB, installs the MPLS entries of every SID and of its Adj-SIDs, and removes them when segment routing is off.
+- When two routers claim one prefix with different SIDs, or one SID for two prefixes, the lowest system ID wins (`isis prefix-sid conflict`).
+- Give OSPF and IS-IS different SRGB ranges: one label has one owner, the first wins.
+- Limits: the first SRGB range only, algorithm 0 only, no SR Local Block, no mapping server, no Flex-Algo, no SRv6.
+- `GET /v1/isis/segment-routing` lists every SRGB, Prefix-SID and Adj-SID. `labels` in `GET /v1/isis/routes` shows the stack per next hop (`implicit-null` for PHP).
+- FRR: `segment-routing on`, `segment-routing global-block 16000 23999`, `segment-routing prefix <lo>/32 index <n> [no-php-flag]`.
+
+## Loop-free alternates
+
+`set isis instance <name> lfa` (RFC 5286) gives each route with one next hop a backup next hop that does not loop back. `nos-ribd` installs it as a second route with a higher metric, so traffic moves to it as soon as the primary link fails, before the SPF runs.
+
+- Works on point-to-point and LAN links, IPv4 and IPv6. No backup for a route with ECMP, through an overloaded neighbour or over a link at the maximum metric. Link protection only.
+- `remote-lfa` (RFC 7490, with `lfa`): when no direct backup exists, NOS tunnels to a PQ node. IPv4, point-to-point links only.
+  - Without segment routing: IP-in-IP to the PQ node's loopback. Every router of the level needs `remote-lfa`, because only then does it decapsulate (`rlfa<table-id>` device).
+  - With `segment-routing enabled`: the backup pushes the PQ node's Prefix-SID label, no IP-in-IP. Every router of the level needs segment routing. A PQ node without a Prefix-SID gives no backup (`isis remote lfa: pq node has no prefix-sid`).
+- `backup` in `GET /v1/isis/routes`: `<address> dev <interface>`, with `labels <n>` for an SR tunnel, or `tunnel <pq-node>`.
+- An MPLS transit entry has no backup (the kernel has one route per label). A broadcast backup is proven by unit tests only.
+
 ## Configuration reference
 
 | Path | Meaning |
@@ -92,8 +186,16 @@ The NET is `area.system-id.00` in hex. The area is 1 to 13 bytes, the system ID 
 | `routing-table <name> isis-instance` | Binds the instance to the table |
 | `routing-table <name> distance isis` | Administrative distance, default 115 |
 | `routing-table <name> redistribute ... to isis` | Redistribution into the instance; the rule's `metric` is the prefix metric (default 0) |
+| `isis instance <name> area-authentication`, `domain-authentication` | Level-1 / level-2 LSP and SNP keys: `key <id> algorithm <alg> key <admin-key> [current]`, `send-only` |
+| `isis instance <name> graceful-restart` | `mode helper|restarter|off`, `t1`, `t2`, `hold-time` |
+| `isis instance <name> multi-topology ipv6` | IPv6 in MT 2 |
+| `isis instance <name> segment-routing` | `enabled`, `srgb start`, `srgb range`, `prefix-sid <prefix> index <n> [no-php] [explicit-null]` |
+| `isis instance <name> lfa`, `remote-lfa` | Loop-free alternates, remote LFA |
+| `isis profile <name> hello-authentication` | Hello keys, same form as `area-authentication` |
+| `isis profile <name> bfd-profile` | BFD for the circuit's adjacencies |
+| `isis profile <name> multi-topology-ipv6` | `enabled` (default) or `disabled` |
 
-`nos-provision` takes the same settings as `--isis-instance`, `--isis-net`, `--isis-type`, `--isis-hostname`, `--isis-overload`, `--isis-profile`, `--isis-circuit-type`, `--isis-network-type`, `--isis-metric`, `--isis-hello-interval`, `--isis-hello-multiplier`, `--isis-priority`, `--isis-passive`, `--isis-no-padding`, `--isis-leak-l2-into-l1`, `--isis-loopback` (the profile also joins the table's loopback), `--redistribute-to-isis` and `--distance-isis`.
+`nos-provision` takes the same settings as `--isis-instance`, `--isis-net`, `--isis-type`, `--isis-hostname`, `--isis-overload`, `--isis-profile`, `--isis-circuit-type`, `--isis-network-type`, `--isis-metric`, `--isis-hello-interval`, `--isis-hello-multiplier`, `--isis-priority`, `--isis-passive`, `--isis-no-padding`, `--isis-leak-l2-into-l1`, `--isis-loopback` (the profile also joins the table's loopback), `--redistribute-to-isis`, `--distance-isis`, `--isis-lsp-key <alg>:<admin-key>` (area and domain, key id 1), `--isis-hello-key <alg>:<admin-key>`, `--isis-bfd-profile`, `--isis-graceful-restart <mode>`, `--isis-multi-topology`, `--isis-srgb <start>:<range>`, `--isis-prefix-sid <prefix>=<index>`, `--isis-lfa` and `--isis-remote-lfa`.
 
 ## Show commands and REST
 
@@ -101,12 +203,12 @@ The NET is `area.system-id.00` in hex. The area is 1 to 13 bytes, the system ID 
 |---|---|
 | `show isis neighbor` | `GET /v1/isis/neighbors` |
 | `show isis interface` | `GET /v1/isis/interfaces` |
-| (REST only) | `GET /v1/isis/database`, `GET /v1/isis/routes` |
+| (REST only) | `GET /v1/isis/database`, `GET /v1/isis/routes`, `GET /v1/isis/status`, `GET /v1/isis/segment-routing` |
 
 A database row has the LSP ID, level, sequence number, checksum and remaining lifetime. A route row has the prefix, level, metric and next hops. `show route` lists the installed routes with source `isis`.
 
-A neighbour row has the system ID, hostname, interface, level, state (`Down`, `Initializing`, `Up`), SNPA, hold time, area addresses, priority, the three-way state and the neighbour's IPv4 and IPv6 addresses. A circuit row has the circuit type, link type, state, DIS per level, metrics, the adjacency count and the counters `padded_hellos` and `oversize_dropped`.
+A neighbour row has the system ID, hostname, interface, level, state (`Down`, `Initializing`, `Up`), SNPA, hold time, area addresses, priority, the three-way state, the neighbour's IPv4 and IPv6 addresses, `bfd`, `topologies` and `restart_hold_secs`. A circuit row has the circuit type, link type, state, DIS per level, metrics, the adjacency count and the counters `padded_hellos`, `oversize_dropped` and `auth_failures`. A route row also has `labels` and `backup`. The status has the restart mode, state and timers, the per-level authentication failures and the topologies.
 
 ## Verification notes
 
-`nos-e2e` group `isis` runs FRR `isisd` against NOS on a docker network and on a veth: all level combinations, DIS in both directions, area mismatch, padding, the three-way handshake and the hold timer. `isis-frr-routes` and `isis-frr-lsp` prove the routes and the LSP handling against FRR: ECMP over a LAN and a veth, IPv4 and IPv6, levels, FRR's narrow metrics, the distance, redistribution, the overload bit and FRR's restart. Route leaking, the attached bit and the transit rule of the overload bit are covered by unit tests only: one FRR is one system. The multicast groups `01:80:C2:00:00:14`, `01:80:C2:00:00:15` and `09:00:2B:00:00:05` are the ones FRR uses; a Linux bridge forwards them. See [e2e phases](../e2e-phases.md).
+`nos-e2e` group `isis-ext` proves authentication (MD5), BFD, graceful restart (our side; FRR has none), multi-topology and segment routing against FRR, and LFA, remote LFA by IP-in-IP and by SR tunnel on rings of NOS routers. HMAC-SHA and the RFC 6213 BFD gate are covered by unit tests only (FRR 10.7.1 has neither). Group `isis` runs FRR `isisd` against NOS on a docker network and on a veth: all level combinations, DIS in both directions, area mismatch, padding, the three-way handshake and the hold timer. `isis-frr-routes` and `isis-frr-lsp` prove the routes and the LSP handling against FRR: ECMP over a LAN and a veth, IPv4 and IPv6, levels, FRR's narrow metrics, the distance, redistribution, the overload bit and FRR's restart. Route leaking, the attached bit and the transit rule of the overload bit are covered by unit tests only: one FRR is one system. The multicast groups `01:80:C2:00:00:14`, `01:80:C2:00:00:15` and `09:00:2B:00:00:05` are the ones FRR uses; a Linux bridge forwards them. See [e2e phases](../e2e-phases.md).

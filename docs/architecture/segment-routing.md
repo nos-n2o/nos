@@ -1,4 +1,4 @@
-# OSPF segment routing: the MPLS dataplane
+# Segment routing (OSPF and IS-IS): the MPLS dataplane
 
 Contributor-facing design for #1164 (RFC 8665), decided in #1165. The OSPF side (TE/Extended LSAs, SR TLVs, SPF to labels) is #1166-#1169; this page fixes what they program and who owns it. Built here: the wire types, `nos-ribd`'s ILM handling and the Linux driver.
 
@@ -36,7 +36,7 @@ An `IlmRoute { label, hops: Vec<NextHop> }` says what a packet arriving with `la
 
 ## Who owns what
 
-- **`nos-ribd`** owns every `AF_MPLS` route of its table: `RibRequest::PushMplsRoutes { instance, routes }` carries one OSPF instance's whole ILM set (replace, like a `Full`; empty removes), accepted from `ospfd`/`ospfv3d` only with `instance` equal to the identity name (`allowed`, no wildcard arm). The `Rib` keeps one set per owner (`IgpOwner`), merged by label, and the driver converges the kernel to the merge (`RibDriver::sync_ilm`). An owner leaving the config at resync takes its set with it; a closed connection does not (same rule as OSPF routes, #1277).
+- **`nos-ribd`** owns every `AF_MPLS` route of its table: `RibRequest::PushMplsRoutes { instance, routes }` carries one OSPF instance's whole ILM set (replace, like a `Full`; empty removes), accepted from `ospfd`/`ospfv3d`/`isisd` only with `instance` equal to the identity name (`allowed`, no wildcard arm). The owner's family comes from the pushing role, so an OSPF and an IS-IS instance of the same name are two owners; across IGPs the first claim of a label wins (give each IGP its own SRGB range). The `Rib` keeps one set per owner (`IgpOwner`), merged by label, and the driver converges the kernel to the merge (`RibDriver::sync_ilm`). An owner leaving the config at resync takes its set with it; a closed connection does not (same rule as OSPF routes, #1277).
 - **Ownership in the kernel.** `AF_MPLS` is per network namespace, shared by every `nos-ribd`. Our routes carry `rtm_protocol = RTPROT_OSPF` and leave over this table's VRF or an interface enslaved to it; `sync_ilm` removes only such routes, so a crashed predecessor's leftovers are found and removed while another table's routes and the L3VPN pop route (default protocol) are never touched.
 - **Cleanup.** Every `sync_ilm` removes the entries no longer wanted; `teardown` (SIGINT) calls it with an empty set and the hold off (`converge_ilm`). Removal of an unresolved or vanished interface is the kernel's (its routes go with the device).
 - **Startup hold (#1897).** ILM entries use the routes' hold: `has_nos_routes` also finds an ILM entry over the VRF (a dump error counts as found), and while `keep_stale` is on `sync_ilm` removes only an unwanted entry this process installed (`mpls::ilm_removals`; the rest is logged `keeping stale mpls ilm routes table=<t> held=<n>`, debug). The release (each producer's `Full`, or 120 s) removes the rest. With no producer configured the hold ends at the first resync.
@@ -76,6 +76,13 @@ An `IlmRoute { label, hops: Vec<NextHop> }` says what a packet arriving with `la
 - `show ospf segment-routing` (`OspfRequest::GetSegmentRouting`, `LinkManager::sr_summary`, `GET /v1/ospf/segment-routing`): SRGB ranges, Prefix-SIDs (index and label) and Adj-SIDs read from every area's LSDB, ours included. Classified like `GetDatabase` (`User`, `Restd`).
 - A labelled route whose hop carries no ifindex (an OSPF Prefix-SID route) resolves its egress with a lookup of the gateway in the table's own VRF when the table has no L3VPN underlay (`egress_of`, found by the `ospf-sr` phase, #1383); before, it was skipped as `next hop unresolved`.
 - Forwarding is e2e-proven by `ospf-sr` (#1383): labelled packets and an Adj-SID packet crossing a transit router, read from the kernel MPLS counters.
+
+## IS-IS (#1968)
+
+- `nos-isisd` (RFC 8667) is the third ILM owner and follows the same rules: labels per next hop on `PushIsisRoutes` (`IsisRoute.next_hop_labels`), the whole ILM set on `PushMplsRoutes` before the route `Full` and on every change, empty to withdraw (segment routing off). Its own SIDs are egress entries, Adj-SIDs pops toward the neighbour (dynamic from 24000, one per circuit, neighbour and address family).
+- Remote LFA over SR: `IsisRoute.backup_next_hop_labels` is the PQ node's label in the first hop's SRGB; `nos-ribd` installs the backup slot with an MPLS push at the backup metric (`installed labelled route ... backup=true`) and builds no `rlfa` device.
+- `GET /v1/isis/segment-routing` (`IsisRequest::GetSegmentRouting`): SRGBs, Prefix-SIDs (flags, index, label), Adj-SIDs. Operator view: [IS-IS](../protocols/isis.md#segment-routing).
+- e2e: `isis-sr-frr` (against FRR) and `isis-remote-lfa-sr` (five NOS routers).
 
 ## Not here
 

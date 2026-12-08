@@ -11,6 +11,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 
 ### Added
 
+- **IS-IS extensions**: RFC 5304/5310 authentication (`area-authentication`, `domain-authentication`, profile `hello-authentication`), RFC 6213 BFD (`bfd-profile`), RFC 8706 graceful restart (`graceful-restart mode helper|restarter|off`), RFC 5120 IPv6 multi-topology (`multi-topology ipv6`), RFC 8667 segment routing (`segment-routing`), RFC 5286 LFA and RFC 7490 remote LFA by IP-in-IP or SR tunnel (`lfa`, `remote-lfa`); REST `GET /v1/isis/status` and `/v1/isis/segment-routing`. See [IS-IS](docs/protocols/isis.md).
 - **Layer 2 protection**: per-port MAC limit (`mac-limit`, actions `log`, `drop`, `shutdown`), broadcast and multicast storm control (`storm-broadcast`, `storm-multicast`, `storm-action drop|shutdown`, `show storm-control`), and SPAN/ERSPAN type II and III port mirroring in a VRF underlay (`mirror-session`, ACL `mirror`, `show mirror-session`). See [Port mirroring](docs/protocols/mirror.md) and [L2 switching](docs/protocols/l2-switching.md).
 - **IS-IS**: `nos-isisd` originates and floods LSPs (CSNP/PSNP, DIS pseudonode, purges), runs the SPF per level (ECMP, overload, attached bit, route leaking, narrow metrics read) and installs the routes with distance 115; `redistribute ... to isis`, `isis instance <name> leak-level-2-into-level-1`, `routing-table <name> distance isis`, REST `GET /v1/isis/database` and `/v1/isis/routes`. See [IS-IS](docs/protocols/isis.md).
 

@@ -2809,7 +2809,7 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
         ),
         Topic::IsisAuthKey => (
             "One authentication key.",
-            "A key id, an algorithm (`hmac-md5`, `hmac-sha-1`, `-224`, `-256`, `-384`, `-512`), the label of an admin key holding the secret, and `current` on exactly one key. Every key is accepted on receive, so keys roll over without a flap. The id is on the wire for SHA only.",
+            "A key id, an algorithm (`hmac-md5`, `hmac-sha1`, `hmac-sha224`, `hmac-sha256`, `hmac-sha384`, `hmac-sha512`), the label of an admin key holding the secret, and `current` on exactly one key. Every key is accepted on receive, so keys roll over without a flap. The id is on the wire for SHA only.",
         ),
         Topic::IsisAuthSendOnly => (
             "Sign but do not check.",

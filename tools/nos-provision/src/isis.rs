@@ -107,12 +107,12 @@ fn auth(s: &str) -> anyhow::Result<IsisAuth> {
         .ok_or_else(|| anyhow!("bad key '{s}', want <algorithm>:<admin-key-label>"))?;
     let algorithm = match alg {
         "hmac-md5" => IsisAuthAlgorithm::HmacMd5,
-        "hmac-sha-1" => IsisAuthAlgorithm::HmacSha1,
-        "hmac-sha-224" => IsisAuthAlgorithm::HmacSha224,
-        "hmac-sha-256" => IsisAuthAlgorithm::HmacSha256,
-        "hmac-sha-384" => IsisAuthAlgorithm::HmacSha384,
-        "hmac-sha-512" => IsisAuthAlgorithm::HmacSha512,
-        _ => bail!("bad algorithm '{alg}', want hmac-md5 or hmac-sha-1/224/256/384/512"),
+        "hmac-sha1" => IsisAuthAlgorithm::HmacSha1,
+        "hmac-sha224" => IsisAuthAlgorithm::HmacSha224,
+        "hmac-sha256" => IsisAuthAlgorithm::HmacSha256,
+        "hmac-sha384" => IsisAuthAlgorithm::HmacSha384,
+        "hmac-sha512" => IsisAuthAlgorithm::HmacSha512,
+        _ => bail!("bad algorithm '{alg}', want hmac-md5, hmac-sha1, hmac-sha224, hmac-sha256, hmac-sha384 or hmac-sha512"),
     };
     Ok(IsisAuth {
         keys: vec![IsisAuthKey {
@@ -509,7 +509,7 @@ mod tests {
             "--isis-net",
             "49.0001.0000.0000.0002.00",
             "--isis-lsp-key",
-            "hmac-sha-256:k",
+            "hmac-sha256:k",
             "--isis-graceful-restart",
             "restarter",
             "--isis-multi-topology",
@@ -547,10 +547,10 @@ mod tests {
             IsisAuthAlgorithm::HmacMd5
         );
         for a in [
-            "hmac-sha-1:k",
-            "hmac-sha-224:k",
-            "hmac-sha-384:k",
-            "hmac-sha-512:k",
+            "hmac-sha1:k",
+            "hmac-sha224:k",
+            "hmac-sha384:k",
+            "hmac-sha512:k",
         ] {
             assert!(auth(a).is_ok());
         }
