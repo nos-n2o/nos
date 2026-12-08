@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nos_proto::schema::{RaPreference, RaProfile};
-use nos_proto::{RadvForeignRouter, RadvLinkAdvertisement, RadvLinkStats};
+use nos_proto::{RadvForeignRouter, RadvLinkAdvertisement, RadvLinkStats, RadvNeighbour};
+use tokio::sync::watch;
 
 use crate::packet::Ra;
 
@@ -27,6 +28,7 @@ pub struct LinkStatus {
     stats: RadvLinkStats,
     last_ra: Option<Instant>,
     foreign: HashMap<Ipv6Addr, Foreign>,
+    ifindex: u32,
 }
 
 impl LinkStatus {
@@ -36,7 +38,13 @@ impl LinkStatus {
             stats: RadvLinkStats::default(),
             last_ra: None,
             foreign: HashMap::new(),
+            ifindex: 0,
         }
+    }
+
+    /// The kernel device's ifindex (the scope id of its link-local sources).
+    pub fn set_ifindex(&mut self, ifindex: u32) {
+        self.ifindex = ifindex;
     }
 
     #[cfg(test)]
@@ -137,40 +145,95 @@ impl LinkStatus {
 
 /// Shared between the link tasks (writers) and the server; the std mutex is
 /// never held across an `.await`.
-#[derive(Clone, Default)]
-pub struct Shared(Arc<Mutex<BTreeMap<String, LinkStatus>>>);
+#[derive(Clone)]
+pub struct Shared(Arc<Inner>);
+
+struct Inner {
+    links: Mutex<BTreeMap<String, LinkStatus>>,
+    /// Bumped whenever the set of heard routers may have changed, so a
+    /// `SubscribeNeighbours` push can re-send (#1742).
+    changed: watch::Sender<u64>,
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        Self(Arc::new(Inner {
+            links: Mutex::new(BTreeMap::new()),
+            changed: watch::channel(0).0,
+        }))
+    }
+}
 
 impl Shared {
+    fn map(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, LinkStatus>> {
+        self.0.links.lock().unwrap()
+    }
+
+    fn bump(&self) {
+        self.0.changed.send_modify(|g| *g += 1);
+    }
+
+    /// A receiver that wakes on every change of the neighbour set.
+    pub fn watch_neighbours(&self) -> watch::Receiver<u64> {
+        self.0.changed.subscribe()
+    }
+
     pub fn start(&self, interface: &str, profile: RaProfile) {
-        self.0
-            .lock()
-            .unwrap()
+        self.map()
             .insert(interface.to_string(), LinkStatus::new(profile));
+        self.bump();
     }
 
     pub fn stop(&self, interface: &str) {
-        self.0.lock().unwrap().remove(interface);
+        self.map().remove(interface);
+        self.bump();
     }
 
-    /// Runs `f` on the link's status, if it is still registered.
+    /// Runs `f` on the link's status, if it is still registered. Every
+    /// update wakes the neighbour watchers; they compare snapshots.
     pub fn update<R>(&self, interface: &str, f: impl FnOnce(&mut LinkStatus) -> R) -> Option<R> {
-        self.0.lock().unwrap().get_mut(interface).map(f)
+        let r = self.map().get_mut(interface).map(f);
+        if r.is_some() {
+            self.bump();
+        }
+        r
+    }
+
+    /// Every router heard on a link whose ifindex is known, ordered by
+    /// (interface, source); ages are rounded to seconds so a snapshot only
+    /// changes when the set does or a router is heard again.
+    pub fn neighbours(&self, now: Instant) -> Vec<RadvNeighbour> {
+        self.map()
+            .iter()
+            .filter(|(_, s)| s.ifindex != 0)
+            .flat_map(|(i, s)| {
+                let mut v: Vec<_> = s
+                    .foreign
+                    .iter()
+                    .filter(|(_, f)| now.saturating_duration_since(f.seen) < FOREIGN_TTL)
+                    .map(|(src, f)| RadvNeighbour {
+                        interface: i.clone(),
+                        ifindex: s.ifindex,
+                        source: *src,
+                        age_secs: now.saturating_duration_since(f.seen).as_secs(),
+                    })
+                    .collect();
+                v.sort_by_key(|n| n.source);
+                v
+            })
+            .collect()
     }
 
     /// Ordered by interface (the map's order).
     pub fn advertisements(&self, now: Instant) -> Vec<RadvLinkAdvertisement> {
-        self.0
-            .lock()
-            .unwrap()
+        self.map()
             .iter()
             .map(|(i, s)| s.advertisement(i, now))
             .collect()
     }
 
     pub fn statistics(&self) -> Vec<RadvLinkStats> {
-        self.0
-            .lock()
-            .unwrap()
+        self.map()
             .iter()
             .map(|(i, s)| RadvLinkStats {
                 interface: i.clone(),
@@ -220,7 +283,19 @@ mod tests {
         assert!(f[1].inconsistent && !f[0].inconsistent);
         assert_eq!(f[1].preference, RaPreference::Low);
         assert_eq!(f[1].age_secs, 5);
+        // neighbours need an ifindex
+        assert_eq!(sh.neighbours(t).len(), 0);
+        sh.update("eth1", |s| s.set_ifindex(4));
+        let rx = sh.watch_neighbours();
+        let n = sh.neighbours(t + Duration::from_secs(3));
+        assert_eq!(n.len(), 2);
+        assert_eq!(
+            (n[0].ifindex, n[0].age_secs, n[0].source.to_string()),
+            (4, 3, "fe80::1".into())
+        );
+        assert!(!rx.has_changed().unwrap());
         sh.stop("eth1");
+        assert!(rx.has_changed().unwrap());
         assert_eq!(sh.statistics().len(), 1);
     }
 

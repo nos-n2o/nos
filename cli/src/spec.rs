@@ -1510,6 +1510,30 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
             family: nos_proto::AddressFamily::Vpnv4Unicast,
             rd: Some(rd.to_string()),
         }),
+    cmd!(["show" "bgp" "ipv4" "labeled-unicast"],
+        Doc::Local {
+            summary: "Show every IPv4 labeled-unicast route received from BGP peers, across every instance.",
+            detail: "Queries every configured BGP instance's nos-bgpd for the RFC 8277 \
+                     labeled-unicast (AFI 1 / SAFI 4) paths its peers sent, one line each: `>` \
+                     for the best path of its prefix, prefix, label, next hop, peer, AS path \
+                     and local preference. Only peers whose peer-group has `address-family \
+                     ipv4-labeled-unicast` exchange them.",
+        },
+        Always,
+        Command::ShowBgpVpn {
+            family: nos_proto::AddressFamily::Ipv4LabeledUnicast,
+            rd: None,
+        }),
+    cmd!(["show" "bgp" "ipv6" "labeled-unicast"],
+        Doc::Local {
+            summary: "Show every IPv6 labeled-unicast route received from BGP peers, across every instance.",
+            detail: "Same as show bgp ipv4 labeled-unicast, for AFI 2 / SAFI 4.",
+        },
+        Always,
+        Command::ShowBgpVpn {
+            family: nos_proto::AddressFamily::Ipv6LabeledUnicast,
+            rd: None,
+        }),
     cmd!(["show" "bgp" "vpnv6"],
         Doc::Local {
             summary: "Show every vpnv6 route received from BGP peers, across every instance.",

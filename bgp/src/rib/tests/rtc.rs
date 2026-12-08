@@ -65,6 +65,7 @@ fn reg(
 pub(super) fn rtc_update(peer_as: u32, next_hop: &str, rtc: Vec<RtcNlri>) -> UpdateMessage {
     let mut u = ebgp_update(vec![], vec![peer_as], "0.0.0.0");
     u.mp_reach = vec![message::MpReachNlri {
+        labeled: Vec::new(),
         afi: 1,
         safi: message::SAFI_RTC,
         next_hop: addr(next_hop),
@@ -82,6 +83,7 @@ pub(super) fn rtc_update(peer_as: u32, next_hop: &str, rtc: Vec<RtcNlri>) -> Upd
 pub(super) fn rtc_withdraw(rtc: Vec<RtcNlri>) -> UpdateMessage {
     let mut u = empty_update();
     u.mp_unreach = vec![message::MpUnreachNlri {
+        labeled: Vec::new(),
         afi: 1,
         safi: message::SAFI_RTC,
         withdrawn: vec![],

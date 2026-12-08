@@ -41,6 +41,7 @@ pub(super) fn reach(next_hop: &str, as_path: Vec<u32>, vpn: Vec<VpnNlri>) -> Upd
     let mut u = ebgp_update(vec![], as_path, "0.0.0.0");
     u.attributes.as_mut().unwrap().extended_communities = vec![RT];
     u.mp_reach = vec![message::MpReachNlri {
+        labeled: Vec::new(),
         afi: batch_afi(&vpn[0]),
         safi: message::SAFI_VPN,
         next_hop: addr(next_hop),
@@ -58,6 +59,7 @@ pub(super) fn reach(next_hop: &str, as_path: Vec<u32>, vpn: Vec<VpnNlri>) -> Upd
 pub(super) fn unreach(vpn: Vec<VpnNlri>) -> UpdateMessage {
     let mut u = empty_update();
     u.mp_unreach = vec![message::MpUnreachNlri {
+        labeled: Vec::new(),
         afi: batch_afi(&vpn[0]),
         safi: message::SAFI_VPN,
         withdrawn: vec![],

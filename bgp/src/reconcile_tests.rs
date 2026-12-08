@@ -309,6 +309,15 @@ fn resolved_peer(addr: &str, shutdown: bool) -> ResolvedPeer {
         blackhole: None,
         soft_reconfiguration_inbound: false,
         local_as: None,
+        allowas_in: None,
+        remote_as_kind: None,
+        dynamic_range: None,
+        interface: None,
+        scope_id: None,
+        as_override: false,
+        remove_private_as: None,
+        default_originate_ipv4: None,
+        default_originate_ipv6: None,
         add_path: None,
         add_path_send_count: None,
         role: None,
@@ -992,4 +1001,85 @@ fn gs_knobs_come_from_the_peers_group_and_skip_peers_with_none_set() {
     assert_eq!(k.len(), 2);
     assert!(k[&"127.0.0.2".parse::<IpAddr>().unwrap()].send);
     assert!(k[&"127.0.0.4".parse::<IpAddr>().unwrap()].receive_off);
+}
+
+#[test]
+fn listen_ranges_resolve_their_group_and_defaults() {
+    let cfg = config(instance(json!({
+        "peer_groups": [group("g", json!({"hold_time": 30}))],
+        "listen_ranges": [
+            {"prefix": "10.9.0.0/16", "peer_group": "g"},
+            {"prefix": "10.8.0.0/16", "peer_group": "missing"},
+        ],
+    })));
+    let mut cache = PolicyCache::default();
+    let listen = crate::reconcile::resolve_listen(
+        own(&cfg),
+        &std::collections::HashMap::new(),
+        &mut cache,
+        &cfg,
+    );
+    assert_eq!(
+        listen.ranges.len(),
+        1,
+        "a range of another group is skipped"
+    );
+    let t = &listen.ranges[0];
+    assert_eq!(t.dynamic_range, Some("10.9.0.0/16".parse().unwrap()));
+    assert_eq!((t.hold_time, t.remote_as), (30, 65002));
+    assert_eq!(listen.limit, nos_proto::LISTEN_LIMIT_DEFAULT as usize);
+    assert_eq!(listen.idle, Duration::from_secs(60));
+
+    let cfg = config(instance(json!({
+        "peer_groups": [group("g", json!({}))],
+        "listen_limit": 2, "listen_idle": 5,
+    })));
+    let listen = crate::reconcile::resolve_listen(
+        own(&cfg),
+        &std::collections::HashMap::new(),
+        &mut cache,
+        &cfg,
+    );
+    assert_eq!((listen.limit, listen.idle), (2, Duration::from_secs(5)));
+}
+
+#[test]
+fn interface_peers_appear_once_their_neighbour_is_known() {
+    let cfg = config(instance(json!({
+        "peer_groups": [group("g", json!({"remote_as": 0, "remote_as_kind": "External"}))],
+        "interface_peers": [
+            {"interface": "eth1", "peer_group": "g"},
+            {"interface": "eth2", "peer_group": "g"},
+            {"interface": "eth3", "peer_group": "g"},
+            {"interface": "eth4", "peer_group": "missing"},
+        ],
+    })));
+    let n = |i: &str, s: &str| nos_proto::RadvNeighbour {
+        interface: i.into(),
+        ifindex: 7,
+        source: s.parse().unwrap(),
+        age_secs: 1,
+    };
+    let discovery = crate::unnumbered::Discovery {
+        // eth3 reuses eth1's link-local: refused (peers are keyed by address).
+        neighbours: vec![
+            n("eth1", "fe80::1"),
+            n("eth3", "fe80::1"),
+            n("eth4", "fe80::4"),
+        ],
+        received: None,
+        links: None,
+    };
+    let mut cache = PolicyCache::default();
+    let peers =
+        crate::reconcile::resolve_interface_peers(own(&cfg), &discovery, &[], &mut cache, &cfg);
+    assert_eq!(peers.len(), 1, "eth2 waits for an RA, eth3 is a duplicate");
+    let p = &peers[0];
+    assert_eq!(p.remote_address, ip("fe80::1"));
+    assert_eq!(
+        (p.interface.as_deref(), p.scope_id),
+        (Some("eth1"), Some(7))
+    );
+    assert_eq!(p.source_address, None);
+    assert_eq!(p.remote_as_kind, Some(nos_proto::RemoteAsKind::External));
 }

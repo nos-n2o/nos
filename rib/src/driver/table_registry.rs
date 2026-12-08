@@ -22,7 +22,16 @@ struct Registry {
     /// Per-VRF VPN label (#580), allocated like the table ids, never freed.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     labels: HashMap<String, u32>,
+    /// Per BGP instance, the label of each labeled-unicast prefix it
+    /// re-advertises (#1819), never freed.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    bgp_labels: HashMap<String, std::collections::BTreeMap<String, u32>>,
 }
+
+/// First label of the BGP labeled-unicast range (#1819): clear of the VPN
+/// labels (from `LABEL_BASE`) and of the default SRGB (16000-23999).
+// ponytail: a fixed start; an explicit `vpn.label` above it could clash.
+pub const BGP_LABEL_BASE: u32 = 100_000;
 
 /// Returns the persisted kernel table id for `table_name`, allocating
 /// (smallest unused id in `MIN_TABLE_ID..=MAX_TABLE_ID`) and persisting a
@@ -120,6 +129,50 @@ pub fn ensure_label<S: std::hash::BuildHasher>(
     })
 }
 
+/// The persisted label of each of `prefixes` for BGP `instance`, allocating
+/// the smallest free one from `BGP_LABEL_BASE` for a new prefix (#1819),
+/// under the registry lock. Never freed: a prefix that comes back gets its
+/// label again.
+pub fn ensure_bgp_labels(
+    path: &Path,
+    instance: &str,
+    prefixes: &[ipnet::IpNet],
+) -> io::Result<Vec<u32>> {
+    locked(path, instance, |reg| {
+        let mut used: std::collections::HashSet<u32> = reg
+            .bgp_labels
+            .values()
+            .flat_map(|m| m.values().copied())
+            .chain(reg.labels.values().copied())
+            .collect();
+        let mut changed = false;
+        let mut out = Vec::with_capacity(prefixes.len());
+        let mine = reg.bgp_labels.entry(instance.to_string()).or_default();
+        let mut next = BGP_LABEL_BASE;
+        for p in prefixes {
+            if let Some(&l) = mine.get(&p.to_string()) {
+                out.push(l);
+                continue;
+            }
+            while used.contains(&next) {
+                next += 1;
+            }
+            if next > MAX_LABEL {
+                return Err(io::Error::other("bgp label range exhausted"));
+            }
+            used.insert(next);
+            mine.insert(p.to_string(), next);
+            info!(instance = %instance, prefix = %p, label = next, "bgp label allocated");
+            out.push(next);
+            changed = true;
+        }
+        if changed {
+            save(path, reg)?;
+        }
+        Ok(out)
+    })
+}
+
 /// Read-only, no lock needed — atomic renames (see `save`) mean a reader
 /// never observes a torn write. `None` if this table has never had
 /// `ensure_table_id` succeed. Backs `teardown` and `vrf_name`.
@@ -173,6 +226,21 @@ mod tests {
     use std::thread;
 
     use super::*;
+
+    #[test]
+    fn bgp_labels_are_stable_per_prefix_and_clear_of_vpn_labels() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("table-ids.yaml");
+        let vpn = ensure_label(&path, "rt1", &std::collections::HashSet::new()).unwrap();
+        let p = |s: &str| s.parse::<ipnet::IpNet>().unwrap();
+        let a = ensure_bgp_labels(&path, "r1", &[p("10.0.0.0/8"), p("2001:db8::/32")]).unwrap();
+        assert_eq!(a, [BGP_LABEL_BASE, BGP_LABEL_BASE + 1]);
+        assert!(!a.contains(&vpn));
+        let b = ensure_bgp_labels(&path, "r1", &[p("2001:db8::/32"), p("10.9.0.0/16")]).unwrap();
+        assert_eq!(b, [BGP_LABEL_BASE + 1, BGP_LABEL_BASE + 2]);
+        let c = ensure_bgp_labels(&path, "r2", &[p("10.0.0.0/8")]).unwrap();
+        assert_eq!(c, [BGP_LABEL_BASE + 3], "another instance, another label");
+    }
 
     /// #415: a file written by the old `serde_yaml` 0.9 still loads under `serde_norway`.
     #[test]

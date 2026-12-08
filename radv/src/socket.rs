@@ -131,6 +131,9 @@ pub async fn run(
     let mut opened_epoch = links.borrow().epoch(&cfg.interface);
     let mut socket = Some(RaSocket::open(&cfg.interface)?);
     state.start(&cfg.interface, cfg.profile.clone());
+    let ifindex_of = |t: &LinkTable, n: &str| t.links.get(n).map_or(0, |l| l.ifindex);
+    let first = ifindex_of(&links.borrow(), &cfg.interface);
+    state.update(&cfg.interface, |s| s.set_ifindex(first));
     let (min, max) = cfg.intervals();
     let now = Instant::now();
     let mut sched = Schedule::new(min, max, now, seed());
@@ -155,6 +158,8 @@ pub async fn run(
             }
             Ok(()) = links.changed() => {
                 let table = links.borrow_and_update().clone();
+                let ix = ifindex_of(&table, &cfg.interface);
+                state.update(&cfg.interface, |s| s.set_ifindex(ix));
                 if follow_link(&cfg.interface, &table, &mut socket, &mut opened_epoch) {
                     sched.restart(Instant::now());
                     force_log = true;

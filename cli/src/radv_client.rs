@@ -46,9 +46,9 @@ pub async fn get_advertisements(
 ) -> Result<Vec<RadvLinkAdvertisement>, RadvClientError> {
     match ask(radv_socket, RadvRequest::GetAdvertisements).await? {
         RadvEvent::Advertisements(neighbors) => Ok(neighbors),
-        RadvEvent::Statistics(_) => Err(RadvClientError::UnexpectedReply(
-            "reply to GetAdvertisements",
-        )),
+        RadvEvent::Statistics(_) | RadvEvent::Neighbours(_) => Err(
+            RadvClientError::UnexpectedReply("reply to GetAdvertisements"),
+        ),
     }
 }
 
@@ -56,7 +56,7 @@ pub async fn get_advertisements(
 pub async fn get_statistics(radv_socket: &Path) -> Result<Vec<RadvLinkStats>, RadvClientError> {
     match ask(radv_socket, RadvRequest::GetStatistics).await? {
         RadvEvent::Statistics(stats) => Ok(stats),
-        RadvEvent::Advertisements(_) => {
+        RadvEvent::Advertisements(_) | RadvEvent::Neighbours(_) => {
             Err(RadvClientError::UnexpectedReply("reply to GetStatistics"))
         }
     }

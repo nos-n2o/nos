@@ -54,6 +54,8 @@ pub(super) struct Backlog {
     vpn_flow_lost: HashMap<VpnFlowKey, HashSet<u32>>,
     /// VPN keys whose latest update was dropped.
     vpns: HashSet<VpnKey<IpNet>>,
+    /// Labeled-unicast prefixes whose latest update was dropped (#1819).
+    labeled: HashSet<IpNet>,
     /// ADD-PATH ids of a VPN key whose `WithdrawVpn` was dropped (the twin
     /// of `lost_ids`).
     vpn_lost: HashMap<VpnKey<IpNet>, HashSet<u32>>,
@@ -69,6 +71,7 @@ impl Backlog {
             && self.flows.is_empty()
             && self.vpn_flows.is_empty()
             && self.vpns.is_empty()
+            && self.labeled.is_empty()
             && self.rtcs.is_empty()
             && self.markers.is_empty()
             && self.evpns.is_empty()
@@ -115,6 +118,12 @@ impl Backlog {
                     self.vpn_lost.entry(key).or_default().insert(id);
                 }
             }
+            OutboundUpdate::AnnounceLabeled(adv) => {
+                self.labeled.insert(adv.route.prefix);
+            }
+            OutboundUpdate::WithdrawLabeled(prefix) => {
+                self.labeled.insert(prefix);
+            }
             OutboundUpdate::AnnounceRtc(adv) => {
                 self.rtcs.insert(adv.key);
             }
@@ -138,6 +147,7 @@ impl Backlog {
             self.vpn_flow_lost.entry(k).or_default().extend(ids);
         }
         self.vpns.extend(newer.vpns);
+        self.labeled.extend(newer.labeled);
         for (k, ids) in newer.vpn_lost {
             self.vpn_lost.entry(k).or_default().extend(ids);
         }
@@ -312,6 +322,11 @@ impl BgpRib {
             }
         }
         backlog.drained += vpns.len();
+        // ponytail: not batched; a labeled table is small next to a VPN one.
+        for prefix in std::mem::take(&mut backlog.labeled) {
+            self.labeled.out.get_mut(&peer).map(|t| t.remove(&prefix));
+            self.sync_labeled_to(peer, prefix, true);
+        }
         // Batched like `dirty`: a Type-5 burst can be a full table (#764).
         let evpns: Vec<_> = backlog.evpns.iter().take(DRAIN_BATCH).cloned().collect();
         for nlri in &evpns {
@@ -340,7 +355,17 @@ impl BgpRib {
     /// messages for it were lost: unlike `fan_out`, an ineligible prefix is
     /// withdrawn even if `adj_rib_out` does not list it (withdrawing an
     /// unknown route is legal BGP).
-    fn resync_prefix(&mut self, peer: IpAddr, prefix: IpNet, lost: Option<&HashSet<u32>>) {
+    pub(super) fn resync_prefix(
+        &mut self,
+        peer: IpAddr,
+        prefix: IpNet,
+        lost: Option<&HashSet<u32>>,
+    ) {
+        // The synthetic `default-originate` route has no Loc-RIB entry.
+        if prefix.prefix_len() == 0 && !self.loc_rib.contains_key(&prefix) {
+            self.sync_default(peer);
+            return;
+        }
         let outbox = &self.peer_outboxes[&peer];
         let (tx, mp) = (outbox.tx.clone(), outbox.mp_bgp_negotiated);
         if outbox.add_path_tx.contains(&family_of(prefix)) {

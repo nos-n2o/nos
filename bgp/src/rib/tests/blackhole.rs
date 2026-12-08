@@ -46,7 +46,7 @@ fn covered_tagged_host_route_is_a_discard_with_no_export() {
     learn(&mut rib, &update(HOST, true), &nos_rpl::ACCEPT_ALL);
     assert_eq!(
         pushed(&rib, HOST),
-        Some((vec![], None, true, None, false, None))
+        Some((vec![], None, true, None, false, None, Vec::new()))
     );
     let stored = &rib.loc_rib[&prefix(HOST)];
     assert!(stored.communities.contains(&BH) && stored.communities.contains(&NO_EXPORT));

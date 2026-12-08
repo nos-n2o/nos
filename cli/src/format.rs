@@ -2119,6 +2119,27 @@ fn render_bgp_vpn_lines_raw(routes: &[nos_proto::VpnRouteSummary]) -> String {
         .join("\n")
 }
 
+/// One line per labeled-unicast path (no header), `>` marking the best per
+/// prefix — used for `show bgp ipv4|ipv6 labeled-unicast` (#1819).
+pub fn render_bgp_labeled_lines(routes: &[nos_proto::LabeledRouteSummary]) -> String {
+    let lines: Vec<String> = routes
+        .iter()
+        .map(|r| {
+            format!(
+                "  {} {} label {} next-hop {} from {} as-path [{}] local-pref {}",
+                if r.best { ">" } else { " " },
+                r.prefix,
+                r.label,
+                r.next_hop,
+                r.peer,
+                r.as_path,
+                r.local_pref
+            )
+        })
+        .collect();
+    sanitize(&lines.join("\n")).into_owned()
+}
+
 /// Render one BGP instance's received Flowspec rules, one line per rule —
 /// used for `show bgp flowspec`.
 pub fn render_bgp_flowspec(instance: &str, routes: &[FlowspecRouteSummary]) -> String {
@@ -5163,5 +5184,22 @@ mod mdb_tests {
         assert!(out.contains("permanent"));
         assert!(out.contains("eth1\\x1b"), "{out}");
         assert!(!out.contains('\x1b'));
+    }
+
+    #[test]
+    fn labeled_lines_mark_the_best_path() {
+        let r = |best| nos_proto::LabeledRouteSummary {
+            peer: "10.0.0.1".parse().unwrap(),
+            prefix: "198.51.100.0/24".into(),
+            label: 3001,
+            next_hop: "10.0.0.1".parse().unwrap(),
+            as_path: "65001".into(),
+            local_pref: 100,
+            best,
+        };
+        assert_eq!(
+            render_bgp_labeled_lines(&[r(true), r(false)]),
+            "  > 198.51.100.0/24 label 3001 next-hop 10.0.0.1 from 10.0.0.1 as-path [65001] local-pref 100\n    198.51.100.0/24 label 3001 next-hop 10.0.0.1 from 10.0.0.1 as-path [65001] local-pref 100"
+        );
     }
 }

@@ -19,8 +19,9 @@ Resolves peers and VRF from `nos-configd`, runs the FSM over VRF-scoped TCP, exc
 
 - Per peer, an active retry loop plus one shared passive listener (`0.0.0.0:179` + `[::]:179`), both scoped into the VRF by `SO_BINDTODEVICE` (`tcp.rs`).
 - No dialing while `PeerSlot::is_established` (either role).
-- Retry sleep is jittered `[0.75, 1] x connect_retry_time` (`session::jittered`) (#158).
-- Shutdown/removal: `PeerSlot::stop` + abort listeners before the Cease (#444).
+- Retry sleep: `[0.75, 1] x connect_retry_time` (`session::jittered`, #158).
+- Shutdown/removal: `PeerSlot::stop`, abort listeners, then Cease (#444).
+- Dynamic/unnumbered peers (#1741, #1742): internals.
 - **Both roles must be stopped on reconcile.** `peer_tasks` owns only the active loop; passive sessions live on the `PeerSlot` (`set_passive_task`/`stop_passive`). Both stops are `abort()`s that skip `fsm::run`'s exit path, so `reconcile_peers` calls `BgpRib::peer_disconnected` itself, or Adj-RIB-In outlives the session.
 
 ## Session authentication

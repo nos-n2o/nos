@@ -144,6 +144,157 @@ pub struct BgpInstance {
     #[garde(skip)]
     #[cli(hidden)]
     pub redistribute_policy: Option<String>,
+
+    /// Dynamic neighbours (#1741): an inbound session from an address inside
+    /// one of these prefixes is accepted with its peer-group's settings.
+    #[serde(default)]
+    #[garde(custom(|r: &Vec<BgpListenRange>, ctx: &Config| valid_listen_ranges(r, ctx)))]
+    #[cli(topic = BgpInstanceListenRange, words = "listen-range")]
+    pub listen_ranges: Vec<BgpListenRange>,
+
+    /// Most dynamic peers at once, 1 to 5000; `None` is 100. Lowering it
+    /// keeps live sessions and refuses new ones.
+    #[serde(default)]
+    #[garde(range(min = 1, max = 5000))]
+    #[cli(topic = BgpInstanceListenLimit)]
+    pub listen_limit: Option<u32>,
+
+    /// Seconds a dynamic peer stays down before its slot is deleted; `None` is 60.
+    #[serde(default)]
+    #[garde(range(min = 1))]
+    #[cli(topic = BgpInstanceListenIdle)]
+    pub listen_idle: Option<u32>,
+
+    /// Unnumbered peers (#1742): the neighbour's link-local address is
+    /// learned from its Router Advertisements on the interface.
+    #[serde(default)]
+    #[garde(custom(|p: &Vec<BgpInterfacePeer>, ctx: &Config| valid_interface_peers(p, ctx)))]
+    #[cli(topic = BgpInstanceInterfacePeer, words = "interface-peer")]
+    pub interface_peers: Vec<BgpInterfacePeer>,
+}
+
+/// Dynamic-neighbour default for `BgpInstance.listen_limit`.
+pub const LISTEN_LIMIT_DEFAULT: u32 = 100;
+/// Dynamic-neighbour default for `BgpInstance.listen_idle`, seconds.
+pub const LISTEN_IDLE_DEFAULT: u32 = 60;
+
+/// One `listen-range`: inbound sessions from `prefix` use `peer_group`.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, Cli)]
+pub struct BgpListenRange {
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    #[cli(key)]
+    /// Accepted source prefix; the key, unique across every instance.
+    #[cfg_attr(feature = "arbitrary", arbitrary(with = crate::arbitrary_support::ip_net))]
+    pub prefix: IpNet,
+    #[cli(topic = BgpInstanceListenRangePeerGroup)]
+    /// Peer-group whose settings the dynamic peers get; must exist.
+    pub peer_group: String,
+}
+
+/// One unnumbered peer, keyed by interface.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, Cli)]
+pub struct BgpInterfacePeer {
+    #[cli(key)]
+    /// Interface carrying the session; needs an `ra_profile`.
+    pub interface: String,
+    #[cli(topic = BgpInstanceInterfacePeerGroup)]
+    /// Peer-group whose settings the peer gets; must exist.
+    pub peer_group: String,
+}
+
+fn valid_listen_ranges(ranges: &[BgpListenRange], ctx: &Config) -> garde::Result {
+    for r in ranges {
+        let n = ctx
+            .bgp_instances
+            .iter()
+            .flat_map(|i| &i.listen_ranges)
+            .filter(|o| o.prefix == r.prefix)
+            .count();
+        if n > 1 {
+            return Err(garde::Error::new(format!(
+                "listen-range {} is configured twice",
+                r.prefix
+            )));
+        }
+        let Some(g) = ctx
+            .bgp_instances
+            .iter()
+            .flat_map(|i| &i.peer_groups)
+            .find(|g| g.name == r.peer_group)
+        else {
+            return Err(garde::Error::new(format!(
+                "listen-range {}: peer-group '{}' does not exist",
+                r.prefix, r.peer_group
+            )));
+        };
+        let af = if r.prefix.addr().is_ipv4() {
+            crate::schema::AddressFamily::Ipv4Unicast
+        } else {
+            crate::schema::AddressFamily::Ipv6Unicast
+        };
+        let labeled = if r.prefix.addr().is_ipv4() {
+            crate::schema::AddressFamily::Ipv4LabeledUnicast
+        } else {
+            crate::schema::AddressFamily::Ipv6LabeledUnicast
+        };
+        // ponytail: the range family must be carried by the group's own
+        // families; a v6 range with only IPv4 NLRI would still be a valid
+        // transport, but is refused to keep the check simple.
+        if !g.address_families.contains(&af) && !g.address_families.contains(&labeled) {
+            return Err(garde::Error::new(format!(
+                "listen-range {} does not match the address families of peer-group '{}'",
+                r.prefix, r.peer_group
+            )));
+        }
+        // TCP-AO on a prefix: the kernel needs one key list per range, and
+        // ranges cannot use per-peer secrets (checked by the group's auth).
+    }
+    Ok(())
+}
+
+fn valid_interface_peers(peers: &[BgpInterfacePeer], ctx: &Config) -> garde::Result {
+    for (i, p) in peers.iter().enumerate() {
+        if peers[..i].iter().any(|o| o.interface == p.interface) {
+            return Err(garde::Error::new(format!(
+                "interface-peer {} is configured twice",
+                p.interface
+            )));
+        }
+        let Some(iface) = ctx.interfaces.iter().find(|x| x.name == p.interface) else {
+            return Err(garde::Error::new(format!(
+                "interface-peer {}: no such interface",
+                p.interface
+            )));
+        };
+        if iface.ra_profile.is_none() {
+            return Err(garde::Error::new(format!(
+                "interface-peer {}: the interface needs an ra-profile",
+                p.interface
+            )));
+        }
+        let Some(g) = ctx
+            .bgp_instances
+            .iter()
+            .flat_map(|i| &i.peer_groups)
+            .find(|g| g.name == p.peer_group)
+        else {
+            return Err(garde::Error::new(format!(
+                "interface-peer {}: peer-group '{}' does not exist",
+                p.interface, p.peer_group
+            )));
+        };
+        if g.auth.is_some() {
+            return Err(garde::Error::new(format!(
+                "interface-peer {}: MD5/TCP-AO is not supported on unnumbered peers",
+                p.interface
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The well-known RPKI-RTR port (RFC 8210 §3 / IANA `rpki-rtr`).
@@ -555,6 +706,10 @@ impl Default for BgpInstance {
             graceful_restart: crate::schema::BgpGracefulRestart::default(),
             routing_table: None,
             redistribute_policy: None,
+            listen_ranges: Vec::new(),
+            listen_limit: None,
+            listen_idle: None,
+            interface_peers: Vec::new(),
         }
     }
 }
@@ -634,6 +789,7 @@ pub(crate) fn valid_route_reflection_and_server(instances: &[BgpInstance]) -> ga
                 ));
             }
             valid_role(instance, group)?;
+            valid_external_only_knobs(instance, group)?;
             if let Some(l) = group.local_as {
                 valid_local_as(instance, group.remote_as, group.route_server_client, l.asn)?;
             }
@@ -662,6 +818,25 @@ fn valid_role(instance: &BgpInstance, group: &crate::schema::BgpPeerGroup) -> ga
     if group.route_server_client && !matches!(role, RouteServer | RouteServerClient) {
         return Err(garde::Error::new(
             "a route-server-client peer-group's role can only be route-server or route-server-client",
+        ));
+    }
+    Ok(())
+}
+
+/// #1740 `allowas-in`, `as-override` and `remove-private-as` rewrite eBGP
+/// paths: refused on an iBGP group (`remote-as internal` or our own ASN) and
+/// on a confederation member's group.
+fn valid_external_only_knobs(
+    instance: &BgpInstance,
+    group: &crate::schema::BgpPeerGroup,
+) -> garde::Result {
+    let any = group.allowas_in.is_some() || group.as_override || group.remove_private_as.is_some();
+    let internal = group.remote_as == instance.asn
+        || group.remote_as_kind == Some(crate::schema::RemoteAsKind::Internal)
+        || instance.confederation.is_member(group.remote_as);
+    if any && internal {
+        return Err(garde::Error::new(
+            "allowas-in, as-override and remove-private-as need an eBGP peer-group outside the confederation",
         ));
     }
     Ok(())
@@ -721,6 +896,10 @@ mod tests {
             graceful_restart: crate::schema::BgpGracefulRestart::default(),
             routing_table: None,
             redistribute_policy: None,
+            listen_ranges: Vec::new(),
+            listen_limit: None,
+            listen_idle: None,
+            interface_peers: Vec::new(),
         }
     }
 
@@ -885,6 +1064,12 @@ mod tests {
                 graceful_shutdown_receive_disabled: false,
                 blackhole: None,
                 local_as: None,
+                remote_as_kind: None,
+                allowas_in: None,
+                as_override: false,
+                remove_private_as: None,
+                default_originate_ipv4: None,
+                default_originate_ipv6: None,
                 add_path: None,
                 add_path_send_count: None,
                 role: None,
@@ -923,6 +1108,12 @@ mod tests {
                 graceful_shutdown_receive_disabled: false,
                 blackhole: None,
                 local_as: None,
+                remote_as_kind: None,
+                allowas_in: None,
+                as_override: false,
+                remove_private_as: None,
+                default_originate_ipv4: None,
+                default_originate_ipv6: None,
                 add_path: None,
                 add_path_send_count: None,
                 role: None,
@@ -973,6 +1164,12 @@ mod tests {
             graceful_shutdown_receive_disabled: false,
             blackhole: None,
             local_as: None,
+            remote_as_kind: None,
+            allowas_in: None,
+            as_override: false,
+            remove_private_as: None,
+            default_originate_ipv4: None,
+            default_originate_ipv6: None,
             add_path: None,
             add_path_send_count: None,
             role: None,
@@ -1224,6 +1421,88 @@ mod tests {
         assert!(!check(65001, 65001, false, false), "== remote-as");
         assert!(!check(65001, 0, false, false), "asn 0");
         assert!(!check(65001, 65009, true, false), "route-server-client");
+    }
+
+    #[test]
+    fn remote_as_is_a_number_xor_a_kind() {
+        use crate::schema::RemoteAsKind;
+        let check = |remote_as: u32, kind: Option<RemoteAsKind>| {
+            let mut inst = instance("r1", 65000);
+            let mut g = group_with_flags("pg1", remote_as, false, false);
+            g.remote_as_kind = kind;
+            inst.peer_groups = vec![g];
+            let cfg = config_with(vec![inst]);
+            cfg.validate_with(&cfg).is_ok()
+        };
+        assert!(check(65001, None));
+        assert!(check(0, Some(RemoteAsKind::External)));
+        assert!(!check(0, None), "neither");
+        assert!(!check(65001, Some(RemoteAsKind::External)), "both");
+    }
+
+    #[test]
+    fn listen_ranges_and_interface_peers_are_checked() {
+        let range = |p: &str, g: &str| crate::schema::BgpListenRange {
+            prefix: p.parse().unwrap(),
+            peer_group: g.into(),
+        };
+        let check = |ranges: Vec<crate::schema::BgpListenRange>| {
+            let mut inst = instance("r1", 65000);
+            inst.peer_groups = vec![group_with_flags("pg1", 65001, false, false)];
+            inst.listen_ranges = ranges;
+            let cfg = config_with(vec![inst]);
+            cfg.validate_with(&cfg).is_ok()
+        };
+        assert!(check(vec![range("10.9.0.0/16", "pg1")]));
+        assert!(!check(vec![range("10.9.0.0/16", "nope")]), "unknown group");
+        assert!(
+            !check(vec![
+                range("10.9.0.0/16", "pg1"),
+                range("10.9.0.0/16", "pg1")
+            ]),
+            "duplicate prefix"
+        );
+        assert!(
+            !check(vec![range("2001:db8::/32", "pg1")]),
+            "family not in the group"
+        );
+
+        let mut inst = instance("r1", 65000);
+        inst.peer_groups = vec![group_with_flags("pg1", 65001, false, false)];
+        inst.interface_peers = vec![crate::schema::BgpInterfacePeer {
+            interface: "eth9".into(),
+            peer_group: "pg1".into(),
+        }];
+        let cfg = config_with(vec![inst]);
+        assert!(cfg.validate_with(&cfg).is_err(), "no such interface");
+    }
+
+    #[test]
+    fn as_path_knobs_need_an_ebgp_group() {
+        use crate::schema::RemoteAsKind;
+        let check = |remote_as: u32, kind: Option<RemoteAsKind>, confed: bool| {
+            let mut inst = instance("r1", 65000);
+            if confed {
+                inst.confederation = crate::schema::BgpConfederation {
+                    identifier: Some(65100),
+                    peers: vec![65002],
+                };
+            }
+            let mut g = group_with_flags("pg1", remote_as, false, false);
+            g.remote_as_kind = kind;
+            g.as_override = true;
+            inst.peer_groups = vec![g];
+            let cfg = config_with(vec![inst]);
+            cfg.validate_with(&cfg).is_ok()
+        };
+        assert!(check(65001, None, false));
+        assert!(check(0, Some(RemoteAsKind::External), false));
+        assert!(!check(65000, None, false), "iBGP by ASN");
+        assert!(
+            !check(0, Some(RemoteAsKind::Internal), false),
+            "iBGP by kind"
+        );
+        assert!(!check(65002, None, true), "confederation member");
     }
 
     #[test]

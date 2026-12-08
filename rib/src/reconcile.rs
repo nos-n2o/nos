@@ -525,7 +525,16 @@ async fn resync(
             guard.refresh_evpn();
             // An OSPF instance that left the config takes its routes along; a
             // closed push connection never does (#1145 restart mode).
-            for owner in guard.retain_igp_owners(&configured_igp_owners(&cfg, table)) {
+            let mut keep = configured_igp_owners(&cfg, table);
+            // The BGP instance's ILM set (#1819) goes with the instance.
+            keep.extend(
+                cfg.routing_tables
+                    .iter()
+                    .find(|t| t.name == table)
+                    .and_then(|t| t.bgp_instance.clone())
+                    .map(IgpOwner::bgp),
+            );
+            for owner in guard.retain_igp_owners(&keep) {
                 info!(table = %table, instance = %owner.name, family = ?owner.family, "igp owner withdrawn");
             }
             let routes = guard.best_routes_for_kernel();

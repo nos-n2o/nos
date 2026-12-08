@@ -544,6 +544,16 @@ fn unresolved_next_hop_not_excluded_before_first_igp_poll() {
     assert!(rib.loc_rib.is_empty());
 }
 
+/// #1742: an unnumbered peer's link-local next hop is on-link, so it is
+/// feasible even when no IGP route covers it.
+#[test]
+fn a_link_local_next_hop_is_always_feasible() {
+    let mut rib = new_rib(65000);
+    rib.set_igp(HashMap::new());
+    assert!(rib.next_hop_feasible(Some(addr("fe80::1"))));
+    assert!(!rib.next_hop_feasible(Some(addr("2001:db8::1"))));
+}
+
 #[test]
 fn local_redistributed_route_never_filtered() {
     let mut rib = new_rib(65000);
@@ -614,7 +624,15 @@ fn runner_up_backup_also_requires_resolvable_next_hop() {
     }
     assert_eq!(
         rib.push_snapshot().1[&prefix("9.9.9.0/24")],
-        (vec![addr("10.1.0.1")], None, false, None, true, None)
+        (
+            vec![addr("10.1.0.1")],
+            None,
+            false,
+            None,
+            true,
+            None,
+            Vec::new()
+        )
     );
 
     // Once peer_b's resolves too, it becomes the backup.
@@ -630,7 +648,8 @@ fn runner_up_backup_also_requires_resolvable_next_hop() {
             false,
             None,
             true,
-            None
+            None,
+            Vec::new()
         )
     );
 }
@@ -814,7 +833,8 @@ fn push_snapshot_carries_runner_up_as_backup() {
             false,
             None,
             false,
-            None
+            None,
+            Vec::new()
         ))
     );
 
@@ -823,7 +843,15 @@ fn push_snapshot_carries_runner_up_as_backup() {
     let (_, routes) = rib.push_snapshot();
     assert_eq!(
         routes.get(&prefix("1.2.3.0/24")),
-        Some(&(vec![addr("10.0.0.9")], None, false, None, false, None))
+        Some(&(
+            vec![addr("10.0.0.9")],
+            None,
+            false,
+            None,
+            false,
+            None,
+            Vec::new()
+        ))
     );
 }
 

@@ -19,7 +19,7 @@ use rtnetlink::packet_route::neighbour::{
 };
 use rtnetlink::packet_route::route::{
     MplsLabel, RouteAddress, RouteAttribute, RouteFlags, RouteMessage, RouteNextHopFlags,
-    RouteProtocol, RouteScope, RouteType,
+    RouteProtocol, RouteScope, RouteType, RouteVia,
 };
 use rtnetlink::packet_route::{AddressFamily, RouteNetlinkMessage};
 use rtnetlink::{
@@ -1661,6 +1661,18 @@ impl LinuxRibDriver {
 
 #[async_trait]
 impl RibDriver for LinuxRibDriver {
+    async fn bgp_labels(
+        &self,
+        instance: &str,
+        prefixes: &[IpNet],
+    ) -> Result<Vec<u32>, DriverError> {
+        Ok(table_registry::ensure_bgp_labels(
+            &self.registry_path,
+            instance,
+            prefixes,
+        )?)
+    }
+
     async fn apply(
         &self,
         table_name: &str,
@@ -2539,6 +2551,8 @@ fn extract(route: &RouteMessage, groups: &HashMap<u32, Key>) -> Option<(Slot, Ke
                 IpAddr::V6(a) => a.to_ipv4_mapped().map_or(ip, IpAddr::V4),
                 IpAddr::V4(_) => ip,
             }),
+            // An IPv4 route via an IPv6 gateway (RFC 8950, #1742).
+            RouteAttribute::Via(RouteVia::Inet6(a)) => Some(IpAddr::V6(*a)),
             _ => None,
         })
     };
@@ -2662,7 +2676,9 @@ fn build_route(
     let v4 = prefix.addr().is_ipv4();
     let mapped = map_hops(v4, hops);
     let hops = &mapped[..];
-    if (backup && hops.is_empty()) || hops.iter().any(|h| h.gateway.is_ipv4() != v4) {
+    // A v4 prefix may go via a v6 gateway (RFC 8950, `RTA_VIA`, #1742); a
+    // v6 prefix over a v4 gateway is never installed (#623).
+    if (backup && hops.is_empty()) || hops.iter().any(|h| !v4 && h.gateway.is_ipv4()) {
         return None;
     }
     let mut builder = RouteMessageBuilder::<IpAddr>::new()
@@ -2800,6 +2816,30 @@ mod tests {
             hops_of(&extract_route(&wire(&msg)).unwrap().1)[0].interface_id,
             Some(7)
         );
+    }
+
+    /// #1742: an IPv4 prefix over an unnumbered peer's link-local gateway
+    /// (RFC 8950) is one hop with an IPv6 `RTA_VIA` and the pinned oif.
+    #[test]
+    fn a_v4_route_over_a_link_local_v6_gateway_round_trips() {
+        let entry = RibEntry {
+            prefix: net("198.51.100.0/24"),
+            next_hops: vec![plain("fe80::1")],
+            source: RouteSource::Bgp,
+            backup: None,
+            backup_interface_id: None,
+            backup_tunnel: false,
+            distance: None,
+            tag: None,
+            interfaces: [(addr("fe80::1"), "eth1".to_string())].into(),
+            class: None,
+        };
+        let pinned = pin_interface(&entry, &HashMap::from([("eth1", 7)]));
+        let msg = build_route(pinned.prefix, &pinned.next_hops, 100, false, false).unwrap();
+        let hops = hops_of(&extract_route(&wire(&msg)).unwrap().1);
+        assert_eq!(hops.len(), 1);
+        assert_eq!(hops[0].gateway, addr("fe80::1"));
+        assert_eq!(hops[0].interface_id, Some(7));
     }
 
     #[test]
@@ -3311,7 +3351,7 @@ mod tests {
         assert!(!route.header.flags.contains(RouteFlags::Onlink));
         let onlink = build_route(p, &[plain("10.0.0.1")], 100, false, true).unwrap();
         assert!(onlink.header.flags.contains(RouteFlags::Onlink));
-        assert!(build_route(p, &[plain("2001:db8::1")], 100, false, false).is_none());
+        assert!(build_route(p, &[plain("2001:db8::1")], 100, false, false).is_some());
         assert!(build_route(p, &[], 100, true, false).is_none());
     }
 
