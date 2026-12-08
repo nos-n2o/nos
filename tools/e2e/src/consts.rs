@@ -997,3 +997,17 @@ pub const IP_L: Addr = Addr("10.50.0.61");
 pub const IP_Q: Addr = Addr("10.50.0.62");
 pub const IP_T: Addr = Addr("10.50.0.63");
 pub const IP_S: Addr = Addr("10.50.0.64");
+
+/// `bgp-listen-range`: router-a's static peer while router-b is dynamic
+/// (`nos-provision` always writes one); nothing answers there.
+pub const DUMMY_PEER: Addr = Addr("10.50.0.98");
+/// `bgp-listen-range`: a range holding router-b, and one that does not.
+pub const LISTEN_RANGE: Addr = Addr("10.50.0.0/29");
+pub const LISTEN_RANGE_NARROW: Addr = Addr("10.50.0.4/32");
+/// `peer-group-as-knobs`: ExaBGP's routes holding `ASN_A` twice and three times.
+pub const ALLOWAS_TWICE_PREFIX: &str = "203.0.140.0/24";
+pub const ALLOWAS_THRICE_PREFIX: &str = "203.0.141.0/24";
+/// `bgp-lu`: GoBGP's labeled routes and router-a's local one.
+pub const LU_V4: &str = "10.20.0.0/24";
+pub const LU_V6: &str = "2001:db8:20::/48";
+pub const LU_LOCAL: &str = "10.21.0.0/24";

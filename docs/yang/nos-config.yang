@@ -10,7 +10,7 @@ module nos-config {
   description
     "NOS configuration tree, generated from the nos-proto schema.";
 
-  revision 2026-12-07 {
+  revision 2026-12-08 {
     description "Generated.";
   }
 
@@ -342,6 +342,36 @@ module nos-config {
             description "Retry a peer held down by its maximum-prefix limit after this many seconds.";
           }
         }
+        container ipv4_labeled {
+          description "Limit how many prefixes a peer-group's peers may send, per address family.";
+          leaf limit {
+            type uint32;
+            description "Set the most prefixes a peer may send in this address family.";
+          }
+          leaf warning_only {
+            type boolean;
+            description "Only log when the maximum-prefix limit is exceeded.";
+          }
+          leaf restart_interval {
+            type uint16;
+            description "Retry a peer held down by its maximum-prefix limit after this many seconds.";
+          }
+        }
+        container ipv6_labeled {
+          description "Limit how many prefixes a peer-group's peers may send, per address family.";
+          leaf limit {
+            type uint32;
+            description "Set the most prefixes a peer may send in this address family.";
+          }
+          leaf warning_only {
+            type boolean;
+            description "Only log when the maximum-prefix limit is exceeded.";
+          }
+          leaf restart_interval {
+            type uint16;
+            description "Retry a peer held down by its maximum-prefix limit after this many seconds.";
+          }
+        }
       }
       leaf announce_rpki_state {
         type boolean;
@@ -437,6 +467,46 @@ module nos-config {
       leaf send_hold_time {
         type uint16;
         description "Set how long a peer-group's blocked sends may stall before the session is closed.";
+      }
+      leaf remote_as_kind {
+        type enumeration {
+          enum "Internal";
+          enum "External";
+        }
+        description "Set a peer-group's remote autonomous system number.";
+      }
+      leaf allowas_in {
+        type uint8;
+        description "Accept our own AS in received AS paths, up to N times.";
+      }
+      leaf as_override {
+        type boolean;
+        description "Replace the peer AS with ours in the AS path sent to it.";
+      }
+      container remove_private_as {
+        description "Strip private AS numbers from the AS path sent to eBGP peers.";
+        leaf all {
+          type boolean;
+          description "Strip private AS numbers from the AS path sent to eBGP peers.";
+        }
+        leaf replace_as {
+          type boolean;
+          description "Strip private AS numbers from the AS path sent to eBGP peers.";
+        }
+      }
+      container default_originate_ipv4 {
+        description "Send a default route to the peers of a peer-group.";
+        leaf policy {
+          type string;
+          description "Send a default route to the peers of a peer-group.";
+        }
+      }
+      container default_originate_ipv6 {
+        description "Send a default route to the peers of a peer-group.";
+        leaf policy {
+          type string;
+          description "Send a default route to the peers of a peer-group.";
+        }
       }
     }
     list peers {
@@ -623,6 +693,36 @@ module nos-config {
       leaf summary_only {
         type boolean;
         description "Advertise only the aggregate, not its more specific routes.";
+      }
+    }
+    list listen_ranges {
+      key "prefix";
+      description "Accept dynamic neighbours from a prefix.";
+      leaf prefix {
+        type inet:ip-prefix;
+      }
+      leaf peer_group {
+        type string;
+        description "Peer-group applied to dynamic peers of a listen range.";
+      }
+    }
+    leaf listen_limit {
+      type uint32;
+      description "Set the most dynamic peers at once.";
+    }
+    leaf listen_idle {
+      type uint32;
+      description "Set how long a down dynamic peer is kept.";
+    }
+    list interface_peers {
+      key "interface";
+      description "Peer over a link-local address learned from Router Advertisements.";
+      leaf interface {
+        type string;
+      }
+      leaf peer_group {
+        type string;
+        description "Peer-group applied to an interface peer.";
       }
     }
   }

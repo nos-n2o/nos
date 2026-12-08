@@ -35,6 +35,11 @@ impl SegKind {
     }
 }
 
+/// RFC 6996 private use ASNs: 64512-65534 and 4200000000-4294967294.
+pub fn is_private_asn(asn: u32) -> bool {
+    (64512..=65534).contains(&asn) || (4_200_000_000..=4_294_967_294).contains(&asn)
+}
+
 /// A segment's count is one octet on the wire.
 pub const MAX_SEGMENT_LEN: usize = 255;
 
@@ -120,6 +125,30 @@ impl AsPath {
     pub fn contains(&self, asn: u32) -> bool {
         self.segments()
             .any(|(k, s)| !k.is_confed() && s.contains(&asn))
+    }
+
+    /// How many times `asn` appears in non-confederation segments
+    /// (`allowas-in`, #1740).
+    pub fn count(&self, asn: u32) -> usize {
+        self.segments()
+            .filter(|(k, _)| !k.is_confed())
+            .map(|(_, s)| s.iter().filter(|a| **a == asn).count())
+            .sum()
+    }
+
+    /// Rewrites every ASN of the non-confederation segments through `f`
+    /// (`None` drops it); a segment left empty disappears (#1740).
+    pub fn map_asns(&mut self, mut f: impl FnMut(u32) -> Option<u32>) {
+        let mut out = AsPath::default();
+        for (k, s) in self.segments() {
+            if k.is_confed() {
+                out.push_segment(k, s);
+            } else {
+                let v: Vec<u32> = s.iter().filter_map(|a| f(*a)).collect();
+                out.push_segment(k, &v);
+            }
+        }
+        *self = out;
     }
 
     /// `asn` appears in a confederation segment.
@@ -353,5 +382,33 @@ mod tests {
         let mut short = AsPath::from(vec![65001]);
         short.merge_as4(&AsPath::from(vec![1, 2]));
         assert_eq!(short, AsPath::from(vec![65001]));
+    }
+
+    #[test]
+    fn count_and_map_asns() {
+        let mut p = path(&[(SegKind::Sequence, &[7, 8, 7]), (SegKind::Set, &[7, 9])]);
+        assert_eq!((p.count(7), p.count(9), p.count(1)), (3, 1, 0));
+        p.map_asns(|a| (a != 8).then_some(a + 1));
+        assert_eq!(p.to_string(), "8 8 {8,10}");
+        // A segment emptied by the map disappears.
+        p.map_asns(|_| None);
+        assert!(p.is_empty());
+        assert_eq!(p.segments().count(), 0);
+    }
+
+    #[test]
+    fn private_ranges_exclude_the_reserved_ends() {
+        for (a, private) in [
+            (64511, false),
+            (64512, true),
+            (65534, true),
+            (65535, false),
+            (4_199_999_999, false),
+            (4_200_000_000, true),
+            (4_294_967_294, true),
+            (4_294_967_295, false),
+        ] {
+            assert_eq!(is_private_asn(a), private, "{a}");
+        }
     }
 }

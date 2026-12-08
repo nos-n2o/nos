@@ -1140,6 +1140,13 @@ mod tests {
             }
         );
         assert_eq!(
+            Command::parse("show bgp ipv6 labeled-unicast"),
+            Command::ShowBgpVpn {
+                family: nos_proto::AddressFamily::Ipv6LabeledUnicast,
+                rd: None
+            }
+        );
+        assert_eq!(
             Command::parse("show bgp vpnv4 rd 65001:1"),
             Command::ShowBgpVpn {
                 family: nos_proto::AddressFamily::Vpnv4Unicast,

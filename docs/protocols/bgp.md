@@ -974,6 +974,75 @@ $C -X PUT -H 'Content-Type: application/json' \
 
 The commit refuses `local-as` on an iBGP or confederation peer-group, together with `route-server-client`, and equal to the instance's `asn`, its confederation identifier or the group's `remote-as`. `delete local-as` removes it. Not supported: `dual-as` (accepting the peer with either AS).
 
+### AS-path knobs and default-originate
+
+Four vendor knobs of a peer-group (IOS names), all eBGP only (the commit refuses them on an iBGP group). Changing one resets the group's sessions.
+
+- `allowas-in <1..=10>`: a received route whose `AS_PATH` holds our own AS (the confederation identifier when set) up to that many times is accepted instead of dropped as a loop. A `local-as` ASN in the path stays a loop.
+- `as-override`: every occurrence of the peer's AS in the path of a route sent to it becomes our AS (the `local-as` AS when set), before our own AS is prepended.
+- `remove-private-as [all] [replace-as]`: private ASNs (RFC 6996: 64512-65534 and 4200000000-4294967294) are removed from the path sent to the peers. Without `all`, only when the path holds no public AS. With `replace-as`, each removed ASN becomes our AS, so the path length is kept. A segment left empty disappears.
+- `default-originate ipv4|ipv6 [policy <name>]`: the peers get `0.0.0.0/0` or `::/0` whether or not the Loc-RIB has one. The export policy is not applied to it. With a policy, it is sent only while that policy accepts at least one Loc-RIB route of the family, and withdrawn when none does. The family must be in `address-family`. If the Loc-RIB holds a real default route, that route is sent through the export policy as usual. With ADD-PATH send the default carries path id 0.
+
+```
+edge-1(t9/bgp-instance:r1/peer-group:pg1)> set allowas-in 2
+edge-1(t9/bgp-instance:r1/peer-group:pg1)> set remove-private-as all replace-as
+```
+
+Check with `show bgp` on the peer: the path it receives.
+
+### Labeled unicast (RFC 8277)
+
+Labeled unicast carries an MPLS label with each IPv4 or IPv6 route (SAFI 4), for example toward a seamless-MPLS or inter-AS border.
+
+- `set address-family ipv4-labeled-unicast` (and `ipv6-labeled-unicast`) on the peer-group. Both peers must enable it. ADD-PATH with a labeled family is refused at commit.
+- Labeled paths have their own selection per prefix (the unicast decision process). When a prefix has both a labeled and a unicast winner, the labeled one is installed unless the unicast one is better on steps 1 to 7.
+- A received route is installed with its label pushed toward the next hop (`encap mpls <label>`); implicit null (3) pushes no label.
+- What this router sends:
+  - its own routes (redistributed, connected) with implicit null (label 3);
+  - a received route with the next hop unchanged (iBGP default) with the received label;
+  - a received route with next-hop-self (eBGP default, or `next-hop self`) with a label of its own. `nos-ribd` allocates it (from 100000, one per prefix, kept across restarts) and installs an MPLS entry that swaps it to the received label (pops it for label 3). The route is sent only once the label is known.
+- One label per route: a route with a label stack is malformed (the Multiple Labels capability is not supported).
+- `show bgp ipv4 labeled-unicast` / `show bgp ipv6 labeled-unicast` (REST `GET /v1/bgp/ipv4-labeled-unicast`, `/v1/bgp/ipv6-labeled-unicast`): one line per received path with its label, next hop, peer and the best-path mark.
+- Log lines: `labeled route learned`, `labeled route withdrawn`, `labeled route advertised`, `labeled unicast: labels allocated`, `labeled unicast: ilm set pushed`.
+- Not supported yet: graceful restart for the labeled families (their paths go when the session ends), an IPv6 labeled route over an IPv4 next hop is shown but not installed (as for unicast).
+
+### Dynamic neighbours (listen-range)
+
+A `listen-range` accepts sessions from every address of a prefix without a `peer` for each one. The peers dial in; this router never dials them.
+
+- `set bgp instance <i> listen-range <prefix> peer-group <g>`: an inbound session from an address in the prefix gets the peer-group's settings. The most specific range wins. A configured `peer` for the same address always wins and is not counted.
+- `set bgp instance <i> listen-limit <n>` (1 to 5000, default 100): the most dynamic peers at once. A lowered limit keeps the live sessions and refuses new ones.
+- `set bgp instance <i> listen-idle <s>` (default 60): a dynamic peer that stays down this long is deleted.
+- The prefix is unique across every instance, and its family must be one of the peer-group's address families.
+- MD5 or TCP-AO of the peer-group is installed on the listener for the whole prefix, so every peer of the range shares one key list.
+- `clear bgp <i> <addr>` on a dynamic peer sends a Cease and deletes it; its next connection makes a new one.
+- Removing the range, or changing its peer-group, ends its sessions with a Cease (a changed policy too: the peer reconnects with the new one).
+- `show bgp summary` shows `Dynamic yes` and the `Listen-Range` of each dynamic peer (REST `dynamic`, `listen_range`).
+- Log lines: `bgp dynamic peer created from listen-range`, `bgp dynamic peer stopped`, `bgp dynamic peer deleted after listen-idle`, `bgp listen-limit reached, refusing dynamic peer` and `rejecting inbound tcp connection from an address outside every listen-range` (at most one per 10 s per range, with the refusals counted).
+- Not supported yet: BFD on dynamic peers, and RFC 8326 graceful shutdown knobs on them.
+
+```
+edge-1(t9/bgp-instance:r1)> set listen-range 10.9.0.0/16 peer-group spokes
+edge-1(t9/bgp-instance:r1)> set listen-limit 200
+```
+
+### Unnumbered peers (interface-peer)
+
+An unnumbered peer is found by its Router Advertisements: no neighbour address is configured.
+
+- `set bgp instance <i> interface-peer <ifname> peer-group <g>`. The interface needs an `ra-profile` (both ends send RAs) and must be in the instance's routing table.
+- `nos-bgpd` learns the neighbour's link-local address from `nos-radvd` (pushed, no polling) and peers with it over the interface. With several routers on one link, the most recently heard one wins.
+- The peer-group usually sets `remote-as external` (any AS but ours) or `remote-as internal`, since the neighbour's AS is not known in advance.
+- IPv4 routes go over the IPv6 session with a link-local next hop (RFC 8950); `nos-ribd` installs them `via fe80::… dev <ifname>`.
+- A link that goes down (admin-down, no carrier) ends the session at once. A neighbour that stops sending RAs keeps its session; `show bgp summary` shows the RA age (`Ra-Age-Secs`, REST `ra_age_secs`) and the `Interface`.
+- Until an RA is heard the peer is not listed. The log line `bgp unnumbered: neighbour discovered` marks the discovery.
+- Not supported: MD5 or TCP-AO (refused at commit), and the same link-local address on two interfaces of one instance (refused with a log line).
+
+```
+edge-1(t9/bgp-instance:r1)> set interface-peer eth1 peer-group fabric
+edge-1(t9/bgp-instance:r1/peer-group:fabric)> set remote-as external
+```
+
 ### BGP roles (RFC 9234)
 
 A role says what the peer-group's peers are to this router, so a misconfigured pair is caught when the session opens instead of leaking routes later. The role goes in the OPEN as a Role capability.
@@ -1296,6 +1365,10 @@ Created with `edit bgp instance <name>`; deleted with `delete bgp instance <name
 | graceful-restart restart-time | `set bgp instance <i> graceful-restart restart-time <s>` / `set graceful-restart restart-time <s>`; `delete … graceful-restart restart-time` | `…/graceful-restart/restart-time`, number or `null` | seconds; default 120 | at most 4095 | The restart time we advertise. Restarts the sessions | `show bgp summary` on the peer (`| json`, `graceful_restart`) |
 | graceful-restart stale-time | `set bgp instance <i> graceful-restart stale-time <s>` / `set graceful-restart stale-time <s>`; `delete … graceful-restart stale-time` | `…/graceful-restart/stale-time`, number or `null` | seconds; default 180 | at least 1 | How long a returned peer's stale routes wait for its End-of-RIB | `show log nos-bgpd[<i>]` |
 | graceful-restart selection-deferral-time | `set bgp instance <i> graceful-restart selection-deferral-time <s>`; `delete … graceful-restart selection-deferral-time` | `…/graceful-restart/selection-deferral-time`, number or `null` | seconds; default 360 | at least 1 | How long a restarted `nos-bgpd` waits for its peers' End-of-RIB before sending its routes | `show config` |
+| listen-range | `set bgp instance <i> listen-range <prefix> peer-group <g>`; `delete … listen-range <prefix>` | `…/listen-range/<prefix with %2F>`, `{"prefix":"10.9.0.0/16","peer_group":"spokes"}` | list, keyed by prefix; default: none | unique across instances; group exists; family in the group's address families | Accepts dynamic peers; see [Dynamic neighbours](#dynamic-neighbours-listen-range) | `show bgp summary` (`Dynamic`) |
+| listen-limit | `set bgp instance <i> listen-limit <n>`; `delete … listen-limit` | `…/listen-limit`, number or `null` | 1 to 5000; default 100 | none | Most dynamic peers at once | `show log nos-bgpd[<i>]` |
+| listen-idle | `set bgp instance <i> listen-idle <s>`; `delete … listen-idle` | `…/listen-idle`, number or `null` | seconds, at least 1; default 60 | none | How long a down dynamic peer is kept | `show bgp summary` |
+| interface-peer | `set bgp instance <i> interface-peer <ifname> peer-group <g>`; `delete … interface-peer <ifname>` | `…/interface-peer/<ifname>`, `{"interface":"eth1","peer_group":"fabric"}` | list, keyed by interface; default: none | interface exists with an ra-profile; group exists, no MD5/TCP-AO | Unnumbered peer; see [Unnumbered peers](#unnumbered-peers-interface-peer) | `show bgp summary` (`Interface`) |
 | routing table | `set routing-table <t> bgp-instance <i>`; `delete routing-table <t> bgp-instance` | `routing-table/<t>/bgp-instance`, `"r1"` | name; default: none | instance must exist; one table per instance | Runs the instance in that table's VRF. Without it, the instance opens no session | `show bgp summary` |
 
 `bgp-instance/<name>/routing-table` and `bgp-instance/<name>/redistribute-policy` also appear in the REST tree. They are read-only copies of the routing table's settings, recomputed at every commit; set the routing table's fields instead.
@@ -1320,6 +1393,11 @@ Created with `edit bgp instance <i> peer-group <g>` (or `edit peer-group <g>` in
 | mrai | `… mrai <s>` / `set mrai <s>`; `delete mrai` | `…/mrai`, number or `null` | 0 to 65535 seconds; default: unset (no pacing) | none | Minimum interval between advertisements of one prefix to one peer | `show config` |
 | damping | `… damping [half-life <s>] [reuse <n>] [suppress <n>] [max-suppress <s>]` / `set damping …`; `delete damping` | `…/damping`, `{"half_life":900,"reuse":750,"suppress":6000,"max_suppress":3600}` or `null` | default: off; parameters default to 900 / 750 / 6000 / 3600 | eBGP peer-group only; half-life > 0, reuse > 0, suppress > reuse, max-suppress ≥ half-life | Flap damping of received routes | `show log nos-bgpd[<i>]` |
 | local-as | `… local-as asn <n> [no-prepend] [replace-as]` / `set local-as …`; `delete local-as` | `…/local-as`, `{"asn":65020,"no_prepend":false,"replace_as":false}` or `null` | ASN 1 to 4294967294; default: off | eBGP peer-group outside the confederation; not the instance's asn, identifier or remote-as; not with route-server-client | AS presented to the peers; see [Local AS](#local-as-local-as) | `remote_asn` in the peer's `GET /v1/bgp/summary` |
+| remote-as kind | `… remote-as internal\|external` / `set remote-as internal\|external` | `…/remote-as-kind`, `"Internal"`, `"External"` or `null` | default: none; `remote-as` is then 0 | exactly one of `remote-as <n>` and the kind | `internal` accepts the instance's own ASN, `external` any other non-zero ASN, checked against each peer's OPEN | `show bgp summary` (`AS`) |
+| allowas-in | `… allowas-in <n>` / `set allowas-in <n>`; `delete allowas-in` | `…/allowas-in`, number or `null` | 1 to 10; default: off | eBGP peer-group | See [AS-path knobs](#as-path-knobs-and-default-originate) | `show bgp` |
+| as-override | `… as-override` / `set as-override`; `delete as-override` | `…/as-override`, boolean | default `false` | eBGP peer-group | See [AS-path knobs](#as-path-knobs-and-default-originate) | `show bgp` on the peer |
+| remove-private-as | `… remove-private-as [all] [replace-as]` / `set remove-private-as …`; `delete remove-private-as` | `…/remove-private-as`, `{"all":false,"replace_as":false}` or `null` | default: off | eBGP peer-group | See [AS-path knobs](#as-path-knobs-and-default-originate) | `show bgp` on the peer |
+| default-originate | `… default-originate-ipv4 [policy <p>]` and `… default-originate-ipv6 …` / `set default-originate-ipv4 …`; `delete default-originate-ipv4` | `…/default-originate-ipv4`, `{"policy":null}` or `null` | default: off | the family is in address-family; the policy exists | See [AS-path knobs](#as-path-knobs-and-default-originate) | the peer's `show route` |
 | add-path | `… add-path receive\|send\|both` / `set add-path …`; `delete add-path` | `…/add-path`, `"Receive"`, `"Send"`, `"Both"` or `null` | default: `both` for a route-server client, otherwise off | none | RFC 7911 several paths per prefix on ipv4/ipv6 (VPNv4/VPNv6 and VPN Flowspec: ids are decoded and written; VPN unicast keeps one copy per (RD, prefix, id); VPN Flowspec copies are received, selected per VRF and sent with path ids); see [ADD-PATH](#add-path-rfc-7911) | `show log nos-bgpd[<i>]` (`add-path negotiated`) |
 | add-path-send-count | `… add-path-send-count <n>` / `set add-path-send-count <n>`; `delete add-path-send-count` | `…/add-path-send-count`, number or `null` | 2 to 64; default: 2, or every path for a route-server client | add-path `send` or `both` | How many paths per prefix an ADD-PATH send peer gets: the best N after the group's own filtering | `show config` |
 | role | `… role provider\|route-server\|route-server-client\|customer\|peer` / `set role …`; `delete role` | `…/role`, `"Provider"`, `"RouteServer"`, `"RouteServerClient"`, `"Customer"`, `"Peer"` or `null` | default: none | eBGP peer-group outside the confederation; on a route-server-client group only route-server or route-server-client | Role of the peers, announced in the OPEN; see [BGP roles](#bgp-roles-rfc-9234) | `bgp role negotiated` in the logs |

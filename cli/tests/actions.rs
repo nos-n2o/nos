@@ -320,6 +320,18 @@ fn lab() -> Lab {
                         routes: Vec::new(),
                         next: None,
                     },
+                    BgpRequest::GetLabeledRoutesPage { .. } => BgpEvent::LabeledRoutesPage {
+                        routes: vec![nos_proto::LabeledRouteSummary {
+                            peer: "192.0.2.1".parse().unwrap(),
+                            prefix: "10.20.0.0/24".into(),
+                            label: 3001,
+                            next_hop: "192.0.2.1".parse().unwrap(),
+                            as_path: "65001".into(),
+                            local_pref: 100,
+                            best: true,
+                        }],
+                        next: None,
+                    },
                     BgpRequest::GetRpkiSummary => BgpEvent::RpkiSummary(Vec::new()),
                     BgpRequest::ShowBmp { .. } => BgpEvent::BmpStatus(Vec::new()),
                     BgpRequest::GetRoutesPage { .. } => BgpEvent::RoutesPage {
@@ -519,6 +531,7 @@ async fn every_show_command_runs_against_its_daemon() {
             "show bgp bmp",
             "show bgp vpnv4",
             "show bgp vpnv6 rd 65001:1",
+            "show bgp ipv4 labeled-unicast",
             "show ospf neigh",
             "show ospf interface",
             "show ospf route",

@@ -100,6 +100,10 @@ mod tests {
             graceful_restart: crate::schema::BgpGracefulRestart::default(),
             routing_table: None,
             redistribute_policy: None,
+            listen_ranges: Vec::new(),
+            listen_limit: None,
+            listen_idle: None,
+            interface_peers: Vec::new(),
         }
     }
 
@@ -136,6 +140,12 @@ mod tests {
             graceful_shutdown_receive_disabled: false,
             blackhole: None,
             local_as: None,
+            remote_as_kind: None,
+            allowas_in: None,
+            as_override: false,
+            remove_private_as: None,
+            default_originate_ipv4: None,
+            default_originate_ipv6: None,
             add_path: None,
             add_path_send_count: None,
             role: None,

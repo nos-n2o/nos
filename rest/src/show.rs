@@ -632,7 +632,9 @@ pub async fn radv_advertisements(
         .await?
     {
         RadvEvent::Advertisements(v) => Ok(Json(v)),
-        other @ RadvEvent::Statistics(_) => Err(unexpected("nos-radvd", &other)),
+        other @ (RadvEvent::Statistics(_) | RadvEvent::Neighbours(_)) => {
+            Err(unexpected("nos-radvd", &other))
+        }
     }
 }
 
@@ -643,7 +645,9 @@ pub async fn radv_statistics(State(d): State<Daemons>) -> ApiResult<Json<Vec<Rad
         .await?
     {
         RadvEvent::Statistics(v) => Ok(Json(v)),
-        other @ RadvEvent::Advertisements(_) => Err(unexpected("nos-radvd", &other)),
+        other @ (RadvEvent::Advertisements(_) | RadvEvent::Neighbours(_)) => {
+            Err(unexpected("nos-radvd", &other))
+        }
     }
 }
 
@@ -770,6 +774,8 @@ pub type BgpEvpnReport = Vec<InstanceReport<BgpEvpnPage>>;
 pub type BgpFlowspecReport = Vec<InstanceReport<BgpFlowspecPage>>;
 /// `GET /v1/bgp/vpnv4` and `/v1/bgp/vpnv6`.
 pub type BgpVpnReport = Vec<InstanceReport<BgpVpnPage>>;
+/// `GET /v1/bgp/ipv4-labeled-unicast` and `/v1/bgp/ipv6-labeled-unicast`.
+pub type BgpLabeledReport = Vec<InstanceReport<BgpLabeledPage>>;
 pub type BgpRoutesReport = Vec<InstanceReport<BgpRoutesPage>>;
 pub type BgpRpkiReport = Vec<InstanceReport<Vec<nos_proto::RpkiCacheStatus>>>;
 /// `GET /v1/bgp/bmp`.
@@ -991,6 +997,14 @@ pub struct BgpVpnPage {
     pagination: Pagination,
 }
 
+/// One page of one instance's `GET /v1/bgp/ipv4-labeled-unicast` or `/v1/bgp/ipv6-labeled-unicast`.
+#[derive(Serialize, ToSchema)]
+pub struct BgpLabeledPage {
+    /// Paths in (peer, prefix) order.
+    items: Vec<nos_proto::LabeledRouteSummary>,
+    pagination: Pagination,
+}
+
 /// `names` narrowed to `instance`; an unknown one is `404`.
 fn bgp_scope(mut names: Vec<String>, instance: Option<&str>) -> ApiResult<Vec<String>> {
     if let Some(want) = instance {
@@ -1177,6 +1191,54 @@ async fn bgp_vpn(
             },
             |e| match e {
                 BgpEvent::VpnRoutesPage { routes, next } => Some(BgpVpnPage {
+                    items: routes,
+                    pagination: Pagination {
+                        limit,
+                        next: next.map(|n| n.to_string()),
+                    },
+                }),
+                _ => None,
+            },
+        )
+        .await,
+    ))
+}
+
+#[utoipa::path(get, path = "/v1/bgp/ipv4-labeled-unicast", tag = "show", summary = "One page of received IPv4 labeled-unicast routes (RFC 8277, SAFI 4), per instance", description = "Each instance's `result` is `{items, pagination}`, paths in (peer, prefix) order with the label as received and the best-path flag. Without `instance`, every instance's FIRST page is returned; continue with `?instance=<name>&after=<pagination.next>` until it is null.", params(("instance" = Option<String>, Query, description = "only this BGP instance; required with after or limit"), ("after" = Option<String>, Query, description = "cursor: the previous page's pagination.next (opaque)"), ("limit" = Option<u32>, Query, description = "page size, 1 to 1000 (default 1000)")), responses((status = 200, body = BgpLabeledReport), (status = 400, body = ErrorBody, description = "after is not a cursor, or after/limit without instance"), (status = 404, body = ErrorBody, description = "no such bgp instance"), (status = 503, body = ErrorBody, description = "a daemon this query needs is not running")))]
+pub async fn bgp_ipv4_labeled(
+    State(d): State<Daemons>,
+    Query(q): Query<BgpPageQuery>,
+) -> ApiResult<Json<BgpLabeledReport>> {
+    bgp_labeled(&d, nos_proto::AddressFamily::Ipv4LabeledUnicast, q).await
+}
+
+#[utoipa::path(get, path = "/v1/bgp/ipv6-labeled-unicast", tag = "show", summary = "One page of received IPv6 labeled-unicast routes (RFC 8277, SAFI 4), per instance", description = "Same as `/v1/bgp/ipv4-labeled-unicast`, for IPv6.", params(("instance" = Option<String>, Query, description = "only this BGP instance; required with after or limit"), ("after" = Option<String>, Query, description = "cursor: the previous page's pagination.next (opaque)"), ("limit" = Option<u32>, Query, description = "page size, 1 to 1000 (default 1000)")), responses((status = 200, body = BgpLabeledReport), (status = 400, body = ErrorBody, description = "after is not a cursor, or after/limit without instance"), (status = 404, body = ErrorBody, description = "no such bgp instance"), (status = 503, body = ErrorBody, description = "a daemon this query needs is not running")))]
+pub async fn bgp_ipv6_labeled(
+    State(d): State<Daemons>,
+    Query(q): Query<BgpPageQuery>,
+) -> ApiResult<Json<BgpLabeledReport>> {
+    bgp_labeled(&d, nos_proto::AddressFamily::Ipv6LabeledUnicast, q).await
+}
+
+async fn bgp_labeled(
+    d: &Daemons,
+    family: nos_proto::AddressFamily,
+    q: BgpPageQuery,
+) -> ApiResult<Json<BgpLabeledReport>> {
+    let (names, limit) = bgp_page_scope(d, &q).await?;
+    let after: Option<nos_proto::LabeledRouteCursor> = bgp_after(q.after.as_deref())?;
+    Ok(Json(
+        per_instance(
+            d,
+            names,
+            ServiceRef::BgpInstance,
+            |_| BgpRequest::GetLabeledRoutesPage {
+                family,
+                after,
+                limit,
+            },
+            |e| match e {
+                BgpEvent::LabeledRoutesPage { routes, next } => Some(BgpLabeledPage {
                     items: routes,
                     pagination: Pagination {
                         limit,

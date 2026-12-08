@@ -287,6 +287,10 @@ fn bgp_instance(name: &str, asn: u32) -> Value {
         graceful_restart: nos_proto::BgpGracefulRestart::default(),
         routing_table: None,
         redistribute_policy: None,
+        listen_ranges: Vec::new(),
+        listen_limit: None,
+        listen_idle: None,
+        interface_peers: Vec::new(),
     })
     .unwrap()
 }
@@ -1339,6 +1343,7 @@ async fn show_router_advertisements_serves_both_queries_and_503s_without_radvd()
                     ..nos_proto::RadvLinkStats::default()
                 }])
             }
+            nos_proto::RadvRequest::SubscribeNeighbours => nos_proto::RadvEvent::Neighbours(vec![]),
         },
     );
     let f = fixture(vec![(ServiceRef::Radv, radv)]).await;
@@ -2146,6 +2151,82 @@ async fn bgp_vpn_routes_pass_the_family_and_rd_through() {
     }
     let (s, _) = send(app, Method::GET, "/v1/bgp/vpnv4?instance=zz", None).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
+}
+
+/// #1819: `/v1/bgp/ipv4|ipv6-labeled-unicast` ask for their family and page.
+#[tokio::test]
+async fn bgp_labeled_routes_pass_the_family_through() {
+    let dir = tempfile::tempdir().unwrap();
+    let bgpd = dir.path().join("bgp.sock");
+    serve(&bgpd, ("bgpd", "r1"), |req: BgpRequest| match req {
+        BgpRequest::GetLabeledRoutesPage {
+            family,
+            after,
+            limit,
+        } => BgpEvent::LabeledRoutesPage {
+            routes: vec![nos_proto::LabeledRouteSummary {
+                peer: "192.0.2.1".parse().unwrap(),
+                prefix: family.to_string(),
+                label: 3001,
+                next_hop: "192.0.2.1".parse().unwrap(),
+                as_path: "65001".into(),
+                local_pref: limit,
+                best: true,
+            }],
+            next: after.is_none().then(|| nos_proto::LabeledRouteCursor {
+                peer: "192.0.2.1".parse().unwrap(),
+                prefix: "10.0.0.0/24".parse().unwrap(),
+            }),
+        },
+        _ => BgpEvent::PeerNotFound,
+    });
+    let f = fixture(vec![(ServiceRef::BgpInstance("r1".into()), bgpd)]).await;
+    let app = &f.app;
+    send(app, Method::POST, "/v1/transactions/v1?base=current", None).await;
+    send(
+        app,
+        Method::PUT,
+        "/v1/transactions/v1/bgp-instance/r1",
+        Some(bgp_instance("r1", 1)),
+    )
+    .await;
+    send(app, Method::POST, "/v1/transactions/v1/commit", None).await;
+
+    let (s, v) = send(app, Method::GET, "/v1/bgp/ipv4-labeled-unicast", None).await;
+    assert_eq!(s, StatusCode::OK);
+    let r = &v[0]["result"]["items"][0];
+    assert_eq!(
+        (&r["prefix"], &r["label"]),
+        (&json!("ipv4-labeled-unicast"), &json!(3001))
+    );
+    let next = v[0]["result"]["pagination"]["next"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (s, v) = send(
+        app,
+        Method::GET,
+        &format!("/v1/bgp/ipv6-labeled-unicast?instance=r1&limit=5&after={next}"),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(
+        v[0]["result"]["items"][0]["prefix"],
+        json!("ipv6-labeled-unicast")
+    );
+    assert_eq!(
+        v[0]["result"]["pagination"],
+        json!({"limit": 5, "next": null})
+    );
+    let (s, _) = send(
+        app,
+        Method::GET,
+        "/v1/bgp/ipv4-labeled-unicast?limit=2",
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

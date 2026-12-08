@@ -158,6 +158,8 @@ pub enum IgpFamily {
     Ospf,
     Ospfv3,
     Isis,
+    /// Only an ILM owner: a BGP instance's labeled-unicast swaps (#1819).
+    Bgp,
 }
 
 /// Who pushed an `Ospf` or `Isis` route: one IGP daemon instance. Orders by
@@ -182,6 +184,14 @@ impl IgpOwner {
         }
     }
 
+    /// The ILM owner for `nos-bgpd` pushing as `instance` (#1819).
+    pub fn bgp(instance: impl Into<String>) -> Self {
+        Self {
+            family: IgpFamily::Bgp,
+            name: instance.into(),
+        }
+    }
+
     /// The owner for `nos-isisd` pushing as `instance`.
     pub fn isis(instance: impl Into<String>) -> Self {
         Self {
@@ -194,6 +204,7 @@ impl IgpOwner {
     pub fn source(&self) -> RouteSource {
         match self.family {
             IgpFamily::Isis => RouteSource::Isis,
+            IgpFamily::Bgp => RouteSource::Bgp,
             _ => RouteSource::Ospf,
         }
     }

@@ -18,6 +18,7 @@ fn feed(rib: &mut BgpRib, u: &UpdateMessage) {
 fn mp_update(p: &str, nh: &str) -> UpdateMessage {
     let mut u = ebgp_update(vec![], vec![65003], "192.0.2.3");
     u.mp_reach = vec![message::MpReachNlri {
+        labeled: Vec::new(),
         afi: if p.contains(':') { 2 } else { 1 },
         safi: 1,
         next_hop: addr(nh),

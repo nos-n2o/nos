@@ -50,6 +50,7 @@ tools/e2e/src/phases/thirdparty.rs multi-vpn ospf-area interop multi-evpn
 tools/e2e/src/phases/bfd_link.rs ospf-v3-dr
 tools/e2e/src/phases/bgp.rs base rpl ospf-core multi-bgp multi-vpn multi-evpn
 tools/e2e/src/phases/bmp.rs multi-bgp
+tools/e2e/src/phases/bgp_peering.rs multi-bgp multi-vpn
 tools/e2e/src/phases/drivers.rs base drivers multi-evpn
 tools/e2e/src/phases/ospf.rs ospf-core ospf-resilience ospf-area ospf-v3-core ospf-v3-dr interop
 tools/e2e/src/phases/pam.rs base
@@ -85,19 +86,19 @@ ospf-common/ ospf-core ospf-resilience ospf-area ospf-v3-core ospf-v3-dr interop
 bgp/ base rpl multi-bgp multi-vpn multi-evpn
 rpl/ base rpl multi-bgp multi-vpn multi-evpn
 fdb/ base rpl multi-bgp multi-vpn multi-evpn
-tcp-auth/ base
+tcp-auth/ base multi-bgp
 tools/rtr-stub/ multi-bgp
 tools/route-stub/ base drivers multi-evpn
 
 # Kernel drivers and L2: `drivers` plus the shard holding the area's other phases.
-rib/ base drivers rpl ospf-core multi-vpn multi-evpn isis
+rib/ base drivers rpl ospf-core multi-bgp multi-vpn multi-evpn isis
 interface/ drivers multi-evpn
 lacp/ drivers multi-evpn interop
 lldp/ drivers interop
 stp/ drivers
 acl/ drivers multi-vpn
 tc/ drivers multi-vpn multi-evpn
-radv/ drivers
+radv/ drivers multi-bgp
 radv-socket/ drivers
 probe/ base
 relay/ base

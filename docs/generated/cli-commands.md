@@ -140,6 +140,8 @@ Every command row of the `nos` shell, with the help text of its `?` menu. The `e
 | `show bgp routes` | any | Show every BGP instance's IPv4/IPv6 unicast routes with their RPKI validation state. |
 | `show bgp vpnv4` | any | Show every vpnv4 route received from BGP peers, across every instance. |
 | `show bgp vpnv4 rd <rd>` | any | Show the vpnv4 routes of one Route Distinguisher. |
+| `show bgp ipv4 labeled-unicast` | any | Show every IPv4 labeled-unicast route received from BGP peers, across every instance. |
+| `show bgp ipv6 labeled-unicast` | any | Show every IPv6 labeled-unicast route received from BGP peers, across every instance. |
 | `show bgp vpnv6` | any | Show every vpnv6 route received from BGP peers, across every instance. |
 | `show bgp vpnv6 rd <rd>` | any | Show the vpnv6 routes of one Route Distinguisher. |
 | `show ospf neigh` | any | Show a one-line-per-neighbor OSPF adjacency summary across every instance. |

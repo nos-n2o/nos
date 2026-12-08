@@ -462,7 +462,7 @@ pub(super) fn learn_prefix(
 fn family_of(afi: u16, safi: u8) -> Option<AddressFamily> {
     use message::{
         AFI_IPV4 as V4, AFI_IPV6 as V6, AFI_L2VPN, SAFI_EVPN, SAFI_FLOWSPEC, SAFI_FLOWSPEC_VPN,
-        SAFI_RTC, SAFI_UNICAST, SAFI_VPN,
+        SAFI_LABELED, SAFI_RTC, SAFI_UNICAST, SAFI_VPN,
     };
     Some(match (afi, safi) {
         (V4, SAFI_UNICAST) => AddressFamily::Ipv4Unicast,
@@ -475,6 +475,8 @@ fn family_of(afi: u16, safi: u8) -> Option<AddressFamily> {
         (V4, SAFI_RTC) => AddressFamily::RtConstraint,
         (V4, SAFI_FLOWSPEC_VPN) => AddressFamily::Vpnv4Flowspec,
         (V6, SAFI_FLOWSPEC_VPN) => AddressFamily::Vpnv6Flowspec,
+        (V4, SAFI_LABELED) => AddressFamily::Ipv4LabeledUnicast,
+        (V6, SAFI_LABELED) => AddressFamily::Ipv6LabeledUnicast,
         _ => return None,
     })
 }
@@ -616,9 +618,16 @@ impl BgpRib {
             // segment, or our member AS in a confederation segment.
             // Vendor `local-as`: it counts as ours on this peer's routes only.
             let local_as = self.local_as_peers.get(&from).copied();
+            // #1740 `allowas-in`: our own AS (not the `local-as` one) may
+            // appear that many times.
+            let allowed = self
+                .as_knob_peers
+                .get(&from)
+                .map_or(0, |k| usize::from(k.allowas_in));
             let as_loop = attrs
                 .as_path
-                .contains(self.confed_id.unwrap_or(self.local_asn))
+                .count(self.confed_id.unwrap_or(self.local_asn))
+                > allowed
                 || local_as.is_some_and(|l| attrs.as_path.contains(l.asn));
             let confed_loop =
                 self.confed_id.is_some() && attrs.as_path.contains_confed(self.local_asn);
@@ -640,6 +649,7 @@ impl BgpRib {
                             !m.nlri.is_empty()
                                 || !m.evpn.is_empty()
                                 || !m.vpn.is_empty()
+                                || !m.labeled.is_empty()
                                 || !m.rtc.is_empty()
                         })
                         .find(|m| {
@@ -850,6 +860,7 @@ impl BgpRib {
             }
         }
         self.settle_mobility();
+        self.drop_labeled_of(from, update, false);
         for u in &update.mp_unreach {
             self.drop_rtcs(from, &u.rtc);
             for n in &u.vpn {
@@ -1080,6 +1091,7 @@ impl BgpRib {
         self.settle_mobility();
         self.learn_rtc(update, &base_route, from);
         self.learn_vpn(update, &base_route, (from, peer_as), import_policy);
+        self.learn_labeled(update, &base_route, (from, peer_as), import_policy);
         self.learn_flowspec_vpn(
             update,
             &super::flowspec_vpn::VpnFlowRx {
@@ -1107,6 +1119,7 @@ impl BgpRib {
                 touched.insert(prefix);
             }
         }
+        self.drop_labeled_of(from, update, true);
         for m in &update.mp_reach {
             self.drop_rtcs(from, &m.rtc);
             for n in &m.vpn {

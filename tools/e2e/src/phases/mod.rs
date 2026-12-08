@@ -8,6 +8,7 @@ mod bfd_echo;
 mod bfd_frr;
 mod bfd_link;
 mod bgp;
+mod bgp_peering;
 mod bmp;
 mod dhcp_relay;
 mod drivers;
@@ -96,6 +97,10 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "unnegotiated-family" => bgp::unnegotiated_family(w).await,
         "confederation" => bgp::confederation(w).await,
         "local-as" => bgp::local_as(w).await,
+        "peer-group-as-knobs" => bgp_peering::peer_group_as_knobs(w).await,
+        "bgp-listen-range" => bgp_peering::bgp_listen_range(w).await,
+        "bgp-unnumbered" => bgp_peering::bgp_unnumbered(w).await,
+        "bgp-lu" => Box::pin(bgp_peering::bgp_lu(w)).await,
         "bgp-role" => bgp::bgp_role(w).await,
         "rpki" => bgp::rpki(w).await,
         "bmp" => bmp::bmp(w).await,
@@ -501,6 +506,9 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "unnegotiated-family",
             "confederation",
             "local-as",
+            "peer-group-as-knobs",
+            "bgp-listen-range",
+            "bgp-unnumbered",
             "bgp-role",
             "rpki",
             "bmp",
@@ -524,6 +532,7 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "vpn-dataplane",
             "vpn-v6",
             "vpn-multipath",
+            "bgp-lu",
             "rtc",
             "bfd",
             "bgp-bfd",
@@ -687,6 +696,9 @@ pub const ALL: &[&str] = &[
     "unnegotiated-family",
     "confederation",
     "local-as",
+    "peer-group-as-knobs",
+    "bgp-listen-range",
+    "bgp-unnumbered",
     "bgp-role",
     "rpki",
     "bmp",
@@ -701,6 +713,7 @@ pub const ALL: &[&str] = &[
     "vpn-dataplane",
     "vpn-v6",
     "vpn-multipath",
+    "bgp-lu",
     "evpn-fdb",
     "evpn-qinvni",
     "evpn-mcast-nlri",

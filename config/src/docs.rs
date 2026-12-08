@@ -513,6 +513,46 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
                 "Clear a peer-group's send hold time (back to the RFC 9687 default).",
             ),
         ),
+        Topic::BgpPeerGroupAllowasIn => (
+            "Accept our own AS in received AS paths, up to N times.",
+            "`allowas-in <1..=10>` on an eBGP peer-group: a route whose AS_PATH holds our AS at most N times is accepted instead of dropped as a loop. A local-as ASN stays a hard loop.",
+        ),
+        Topic::BgpPeerGroupAsOverride => (
+            "Replace the peer AS with ours in the AS path sent to it.",
+            "`as-override` on an eBGP peer-group: every occurrence of the peer AS in the AS_PATH of a route sent to it becomes our AS (the local-as ASN when set).",
+        ),
+        Topic::BgpPeerGroupRemovePrivateAs => (
+            "Strip private AS numbers from the AS path sent to eBGP peers.",
+            "`remove-private-as` (optional `all`, `replace-as`): private ASNs (RFC 6996) are removed from routes sent to the group; without `all` only when the path holds no public AS; `replace-as` substitutes our AS so the path length stays.",
+        ),
+        Topic::BgpPeerGroupDefaultOriginate => (
+            "Send a default route to the peers of a peer-group.",
+            "`default-originate ipv4|ipv6 [policy <name>]`: sends 0.0.0.0/0 or ::/0 whether or not one is in the Loc-RIB; the export policy is not applied. With a policy, only while that policy accepts a Loc-RIB route.",
+        ),
+        Topic::BgpInstanceListenRange => (
+            "Accept dynamic neighbours from a prefix.",
+            "`listen-range <prefix> peer-group <name>`: an inbound session from an address in the prefix is accepted with the peer-group settings (no active connect). A configured peer for that address wins. The longest matching prefix is used.",
+        ),
+        Topic::BgpInstanceListenRangePeerGroup => (
+            "Peer-group applied to dynamic peers of a listen range.",
+            "Name of an existing peer-group; its address families must cover the range family.",
+        ),
+        Topic::BgpInstanceListenLimit => (
+            "Set the most dynamic peers at once.",
+            "`listen-limit <1..=5000>` (default 100). Lowering it keeps live sessions and refuses new ones.",
+        ),
+        Topic::BgpInstanceListenIdle => (
+            "Set how long a down dynamic peer is kept.",
+            "`listen-idle <seconds>` (default 60): a dynamic peer whose session stays down this long is deleted.",
+        ),
+        Topic::BgpInstanceInterfacePeer => (
+            "Peer over a link-local address learned from Router Advertisements.",
+            "`interface-peer <interface> peer-group <name>`: the neighbour address is the fe80 source of the Router Advertisements heard on the interface (needs an ra-profile on both ends). No MD5/TCP-AO.",
+        ),
+        Topic::BgpInstanceInterfacePeerGroup => (
+            "Peer-group applied to an interface peer.",
+            "Name of an existing peer-group without authentication.",
+        ),
         Topic::BgpPeerGroupLocalAs => (
             "Set the AS a peer-group's peers see instead of this instance's own.",
             concat!(

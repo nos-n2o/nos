@@ -521,6 +521,26 @@ InterfaceL3Urpf,
     BgpPeerGroupRouteRefreshStaleTime,
     /// `BgpPeerGroup.local_as`
     BgpPeerGroupLocalAs,
+    /// `BgpPeerGroup.allowas_in`
+    BgpPeerGroupAllowasIn,
+    /// `BgpPeerGroup.as_override`
+    BgpPeerGroupAsOverride,
+    /// `BgpPeerGroup.remove_private_as`
+    BgpPeerGroupRemovePrivateAs,
+    /// `BgpPeerGroup.default_originate_ipv4`/`_ipv6`
+    BgpPeerGroupDefaultOriginate,
+    /// `BgpInstance.listen_ranges`
+    BgpInstanceListenRange,
+    /// `BgpListenRange.peer_group`
+    BgpInstanceListenRangePeerGroup,
+    /// `BgpInstance.listen_limit`
+    BgpInstanceListenLimit,
+    /// `BgpInstance.listen_idle`
+    BgpInstanceListenIdle,
+    /// `BgpInstance.interface_peers`
+    BgpInstanceInterfacePeer,
+    /// `BgpInterfacePeer.peer_group`
+    BgpInstanceInterfacePeerGroup,
     /// `BgpInstance.graceful_restart`
     BgpInstanceGracefulRestart,
     /// `BgpPeerGroup.add_path`

@@ -292,6 +292,12 @@ impl FakeRibd {
                 RibRequest::Lookup { .. } => Reply::One(RibEvent::NoMatch),
                 RibRequest::GetSummary => Reply::One(RibEvent::Error("no summary".into())),
                 RibRequest::GetVpnLabel => Reply::One(RibEvent::VpnLabel(None)),
+                RibRequest::AllocateBgpLabels { keys, .. } => Reply::One(RibEvent::BgpLabels(
+                    keys.iter()
+                        .zip(100_000..)
+                        .map(|(k, l)| (k.clone(), l))
+                        .collect(),
+                )),
                 RibRequest::ResolveNextHop { addrs } => {
                     Reply::One(RibEvent::NextHops(vec![None; addrs.len()]))
                 }
@@ -323,7 +329,7 @@ impl FakeRibd {
     pub fn set_evpn_irb(&self, v: Option<EvpnIrb>) {
         self.state.lock().unwrap().evpn_irb = v;
     }
-    /// Drains the `Push{Bgp,Ospf,Evpn}Routes` requests received.
+    /// Drains the `Push{Bgp,Ospf,Evpn,Mpls}Routes` requests received.
     pub fn take_pushed(&self) -> Vec<RibRequest> {
         self.server
             .take_seen()
@@ -334,6 +340,7 @@ impl FakeRibd {
                     RibRequest::PushBgpRoutes(_)
                         | RibRequest::PushOspfRoutes { .. }
                         | RibRequest::PushEvpnRoutes(_)
+                        | RibRequest::PushMplsRoutes { .. }
                 )
             })
             .collect()

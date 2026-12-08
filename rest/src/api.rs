@@ -97,6 +97,8 @@ fn openapi_routes() -> (Router<Daemons>, utoipa::openapi::OpenApi) {
         .routes(routes!(show::bgp_routes))
         .routes(routes!(show::bgp_vpnv4))
         .routes(routes!(show::bgp_vpnv6))
+        .routes(routes!(show::bgp_ipv4_labeled))
+        .routes(routes!(show::bgp_ipv6_labeled))
         .routes(routes!(show::bgp_rpki))
         .routes(routes!(show::bgp_bmp))
         .routes(routes!(show::ospf_neighbors))

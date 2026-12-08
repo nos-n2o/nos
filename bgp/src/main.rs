@@ -132,6 +132,16 @@ async fn main() -> anyhow::Result<()> {
             }
         }
     });
+    let labeled_task = nos_bgp::labeled_client::spawn(
+        args.watchdog_socket.clone(),
+        sessions.clone(),
+        shutdown_rx.clone(),
+    );
+    let unnumbered_task = nos_bgp::unnumbered::spawn(
+        args.watchdog_socket.clone(),
+        sessions.clone(),
+        shutdown_rx.clone(),
+    );
     let acl_push_task = acl_push_client::spawn(
         args.watchdog_socket.clone(),
         sessions.clone(),
@@ -188,6 +198,8 @@ async fn main() -> anyhow::Result<()> {
     }
     server_task.abort();
     damping_task.abort();
+    unnumbered_task.abort();
+    labeled_task.abort();
 
     info!(instance = %args.instance, "shutting down");
     Ok(())

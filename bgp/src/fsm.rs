@@ -62,11 +62,13 @@ fn afi_of(family: AddressFamily) -> u16 {
         | AddressFamily::Ipv4Flowspec
         | AddressFamily::Vpnv4Unicast
         | AddressFamily::Vpnv4Flowspec
+        | AddressFamily::Ipv4LabeledUnicast
         | AddressFamily::RtConstraint => AFI_IPV4,
         AddressFamily::Ipv6Unicast
         | AddressFamily::Ipv6Flowspec
         | AddressFamily::Vpnv6Unicast
-        | AddressFamily::Vpnv6Flowspec => AFI_IPV6,
+        | AddressFamily::Vpnv6Flowspec
+        | AddressFamily::Ipv6LabeledUnicast => AFI_IPV6,
         AddressFamily::L2vpnEvpn => message::AFI_L2VPN,
     }
 }
@@ -80,6 +82,9 @@ fn safi_of(family: AddressFamily) -> u8 {
         AddressFamily::Vpnv4Unicast | AddressFamily::Vpnv6Unicast => message::SAFI_VPN,
         AddressFamily::RtConstraint => message::SAFI_RTC,
         AddressFamily::Vpnv4Flowspec | AddressFamily::Vpnv6Flowspec => message::SAFI_FLOWSPEC_VPN,
+        AddressFamily::Ipv4LabeledUnicast | AddressFamily::Ipv6LabeledUnicast => {
+            message::SAFI_LABELED
+        }
     }
 }
 
@@ -354,6 +359,45 @@ fn negotiate_add_path(open: &OpenMessage, ctx: &NegotiationContext) -> [AddPathD
 /// `connect_retry_time` unset.
 pub const CONNECT_RETRY_TIME: Duration = Duration::from_secs(120);
 
+/// The AS a peer's OPEN must carry (`remote-as <n>|internal|external`,
+/// #1741), resolved at OPEN time against our own ASN.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExpectedAs {
+    /// `remote-as <n>`.
+    Exact(u32),
+    /// `remote-as internal`: our own ASN.
+    Internal,
+    /// `remote-as external`: any non-zero ASN but our own.
+    External,
+}
+
+impl ExpectedAs {
+    /// The expectation of a peer-group: its `remote-as <n>` unless a kind is set.
+    pub fn of(remote_as: u32, kind: Option<nos_proto::RemoteAsKind>) -> Self {
+        match kind {
+            Some(nos_proto::RemoteAsKind::Internal) => Self::Internal,
+            Some(nos_proto::RemoteAsKind::External) => Self::External,
+            None => Self::Exact(remote_as),
+        }
+    }
+
+    /// Does an OPEN carrying `asn` (never 0) satisfy it, with `local` our ASN?
+    pub fn accepts(self, asn: u32, local: u32) -> bool {
+        asn != 0
+            && match self {
+                Self::Exact(a) => asn == a,
+                Self::Internal => asn == local,
+                Self::External => asn != local,
+            }
+    }
+}
+
+impl From<u32> for ExpectedAs {
+    fn from(asn: u32) -> Self {
+        Self::Exact(asn)
+    }
+}
+
 /// The peer identity this connection is being validated against —
 /// `expected_remote_as` is compared against the real ASN extracted from the
 /// peer's OPEN (see `message::effective_remote_asn`). `local_hold_time`/
@@ -361,7 +405,7 @@ pub const CONNECT_RETRY_TIME: Duration = Duration::from_secs(120);
 /// defaulted by `reconcile::resync` — see `nos_proto::HOLD_TIME_DEFAULT`).
 pub struct PeerContext {
     pub remote_address: IpAddr,
-    pub expected_remote_as: u32,
+    pub expected_remote_as: ExpectedAs,
     pub local_hold_time: u16,
     pub keepalive_override: Option<u16>,
     /// RFC 9687 Send Hold Timer seconds; `None` = default, 0 = off.
@@ -410,6 +454,8 @@ struct RemoteInfo {
     negotiated_flowspec: [bool; 2],
     /// VPNv4/VPNv6 negotiated, `[vpnv4, vpnv6]` (`negotiate_vpn`).
     negotiated_vpn: [bool; 2],
+    /// RFC 8277 labeled unicast negotiated, `[ipv4, ipv6]` (#1819).
+    negotiated_labeled: [bool; 2],
     /// VPN Flowspec negotiated, `[vpnv4, vpnv6]` (`negotiate_flowspec_vpn`).
     negotiated_flowspec_vpn: [bool; 2],
     /// RFC 4684 Route Target Constraint negotiated (`negotiate_rtc`).
@@ -474,6 +520,8 @@ enum Action {
         negotiated_evpn: bool,
         negotiated_flowspec: [bool; 2],
         negotiated_vpn: [bool; 2],
+        /// RFC 8277 labeled unicast negotiated, `[ipv4, ipv6]` (#1819).
+        negotiated_labeled: [bool; 2],
         negotiated_flowspec_vpn: [bool; 2],
         negotiated_rtc: bool,
         add_path: [AddPathDir; 6],
@@ -488,7 +536,8 @@ enum Action {
 }
 
 struct NegotiationContext {
-    expected_remote_as: u32,
+    expected_remote_as: ExpectedAs,
+    local_asn: u32,
     local_hold_time: u16,
     keepalive_override: Option<u16>,
     address_families: Vec<AddressFamily>,
@@ -550,6 +599,7 @@ fn step(state: State, event: Event, ctx: &NegotiationContext) -> (Option<State>,
                 negotiated_evpn: remote.negotiated_evpn,
                 negotiated_flowspec: remote.negotiated_flowspec,
                 negotiated_vpn: remote.negotiated_vpn,
+                negotiated_labeled: remote.negotiated_labeled,
                 negotiated_flowspec_vpn: remote.negotiated_flowspec_vpn,
                 negotiated_rtc: remote.negotiated_rtc,
                 add_path: remote.add_path,
@@ -642,7 +692,7 @@ fn handle_open(open: &OpenMessage, ctx: &NegotiationContext) -> (Option<State>, 
     }
     let remote_asn = message::effective_remote_asn(open);
     // RFC 7607: AS 0 is never valid, whatever the peer is expected to be.
-    if remote_asn == 0 || remote_asn != ctx.expected_remote_as {
+    if !ctx.expected_remote_as.accepts(remote_asn, ctx.local_asn) {
         return reject(OpenMessageSubcode::BadPeerAs);
     }
     // RFC 6286 §2.1: an iBGP peer must not share our BGP Identifier.
@@ -694,6 +744,15 @@ fn handle_open(open: &OpenMessage, ctx: &NegotiationContext) -> (Option<State>, 
         negotiated_evpn,
         negotiated_flowspec,
         negotiated_vpn: vpn_afs,
+        negotiated_labeled: negotiate_safi(
+            open,
+            ctx,
+            message::SAFI_LABELED,
+            [
+                AddressFamily::Ipv4LabeledUnicast,
+                AddressFamily::Ipv6LabeledUnicast,
+            ],
+        ),
         negotiated_flowspec_vpn: flowspec_vpn_afs,
         negotiated_rtc,
         add_path,
@@ -1005,6 +1064,8 @@ fn negotiated_wire_families(remote: &RemoteInfo) -> Vec<(u16, u8)> {
         remote.negotiated_ipv6_unicast.then_some((AFI_IPV6, 1)),
         remote.negotiated_vpn[0].then_some((AFI_IPV4, message::SAFI_VPN)),
         remote.negotiated_vpn[1].then_some((AFI_IPV6, message::SAFI_VPN)),
+        remote.negotiated_labeled[0].then_some((AFI_IPV4, message::SAFI_LABELED)),
+        remote.negotiated_labeled[1].then_some((AFI_IPV6, message::SAFI_LABELED)),
         remote.negotiated_flowspec_vpn[0].then_some((AFI_IPV4, message::SAFI_FLOWSPEC_VPN)),
         remote.negotiated_flowspec_vpn[1].then_some((AFI_IPV6, message::SAFI_FLOWSPEC_VPN)),
         remote
@@ -1580,6 +1641,7 @@ async fn report_established(
         negotiated_evpn,
         negotiated_flowspec,
         negotiated_vpn,
+        negotiated_labeled,
         negotiated_flowspec_vpn,
         negotiated_rtc,
         add_path,
@@ -1619,6 +1681,8 @@ async fn report_established(
         (negotiated_flowspec[1], AddressFamily::Ipv6Flowspec),
         (negotiated_vpn[0], AddressFamily::Vpnv4Unicast),
         (negotiated_vpn[1], AddressFamily::Vpnv6Unicast),
+        (negotiated_labeled[0], AddressFamily::Ipv4LabeledUnicast),
+        (negotiated_labeled[1], AddressFamily::Ipv6LabeledUnicast),
         (negotiated_flowspec_vpn[0], AddressFamily::Vpnv4Flowspec),
         (negotiated_flowspec_vpn[1], AddressFamily::Vpnv6Flowspec),
         (*negotiated_rtc, AddressFamily::RtConstraint),
@@ -1735,6 +1799,25 @@ async fn report_established(
     rib.set_peer_local_as(
         peer.remote_address,
         slot.peer.local_as.filter(|_| kind == PeerKind::External),
+    );
+    rib.set_peer_as_knobs(
+        peer.remote_address,
+        if kind == PeerKind::External {
+            crate::rib::AsKnobs {
+                allowas_in: slot.peer.allowas_in.unwrap_or(0),
+                as_override: slot.peer.as_override,
+                remove_private: slot.peer.remove_private_as,
+            }
+        } else {
+            crate::rib::AsKnobs::default()
+        },
+    );
+    rib.set_peer_default_originate(
+        peer.remote_address,
+        crate::rib::DefaultOrig::new(
+            slot.peer.default_originate_ipv4.clone(),
+            slot.peer.default_originate_ipv6.clone(),
+        ),
     );
     rib.set_peer_role(peer.remote_address, slot.peer.role);
     rib.set_peer_role_negotiated(peer.remote_address, negotiated_role.is_some());
@@ -1905,6 +1988,7 @@ pub async fn run(
 
     let ctx = NegotiationContext {
         expected_remote_as: peer.expected_remote_as,
+        local_asn: local.asn,
         local_hold_time: peer.local_hold_time,
         keepalive_override: peer.keepalive_override,
         address_families: peer.address_families.clone(),
@@ -2162,6 +2246,7 @@ pub(crate) fn outbound_update_to_message(update: OutboundUpdate) -> BgpMessage {
                     Vec::new(),
                 )),
                 mp_reach: vec![message::MpReachNlri {
+                    labeled: Vec::new(),
                     afi: afi_of_ipnet(prefix),
                     safi: 1,
                     next_hop,
@@ -2203,6 +2288,7 @@ pub(crate) fn outbound_update_to_message(update: OutboundUpdate) -> BgpMessage {
                 f.ipv6_extended_communities,
             )),
             mp_reach: vec![message::MpReachNlri {
+                labeled: Vec::new(),
                 afi: afi_of(f.family),
                 safi: message::SAFI_FLOWSPEC,
                 next_hop: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
@@ -2226,6 +2312,7 @@ pub(crate) fn outbound_update_to_message(update: OutboundUpdate) -> BgpMessage {
                 attributes: None,
                 mp_reach: Vec::new(),
                 mp_unreach: vec![message::MpUnreachNlri {
+                    labeled: Vec::new(),
                     afi: afi_of(family),
                     safi: message::SAFI_FLOWSPEC,
                     withdrawn: Vec::new(),
@@ -2253,6 +2340,7 @@ pub(crate) fn outbound_update_to_message(update: OutboundUpdate) -> BgpMessage {
                     f.ipv6_extended_communities,
                 )),
                 mp_reach: vec![message::MpReachNlri {
+                    labeled: Vec::new(),
                     afi: afi_of(f.family),
                     safi: message::SAFI_FLOWSPEC_VPN,
                     next_hop: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
@@ -2277,6 +2365,7 @@ pub(crate) fn outbound_update_to_message(update: OutboundUpdate) -> BgpMessage {
                 attributes: None,
                 mp_reach: Vec::new(),
                 mp_unreach: vec![message::MpUnreachNlri {
+                    labeled: Vec::new(),
                     afi: afi_of(family),
                     safi: message::SAFI_FLOWSPEC_VPN,
                     withdrawn: Vec::new(),
@@ -2303,6 +2392,7 @@ pub(crate) fn outbound_update_to_message(update: OutboundUpdate) -> BgpMessage {
                     Vec::new(),
                 )),
                 mp_reach: vec![message::MpReachNlri {
+                    labeled: Vec::new(),
                     afi: AFI_IPV4,
                     safi: message::SAFI_RTC,
                     next_hop,
@@ -2326,6 +2416,7 @@ pub(crate) fn outbound_update_to_message(update: OutboundUpdate) -> BgpMessage {
             attributes: None,
             mp_reach: Vec::new(),
             mp_unreach: vec![message::MpUnreachNlri {
+                labeled: Vec::new(),
                 afi: AFI_IPV4,
                 safi: message::SAFI_RTC,
                 withdrawn: Vec::new(),
@@ -2352,6 +2443,7 @@ pub(crate) fn outbound_update_to_message(update: OutboundUpdate) -> BgpMessage {
                     Vec::new(),
                 )),
                 mp_reach: vec![message::MpReachNlri {
+                    labeled: Vec::new(),
                     afi: afi_of_ipnet(prefix),
                     safi: message::SAFI_VPN,
                     next_hop,
@@ -2372,6 +2464,45 @@ pub(crate) fn outbound_update_to_message(update: OutboundUpdate) -> BgpMessage {
                 ..Default::default()
             })
         }
+        OutboundUpdate::AnnounceLabeled(a) => {
+            let (label, prefix, next_hop) = (a.label, a.route.prefix, a.route.next_hop);
+            BgpMessage::Update(message::UpdateMessage {
+                attributes: Some(advertised_attributes(
+                    a.route,
+                    Ipv4Addr::UNSPECIFIED,
+                    Vec::new(),
+                )),
+                mp_reach: vec![message::MpReachNlri {
+                    afi: afi_of_ipnet(prefix),
+                    safi: message::SAFI_LABELED,
+                    next_hop,
+                    nlri: Vec::new(),
+                    nlri_path_ids: Vec::new(),
+                    evpn: Vec::new(),
+                    flowspec: Vec::new(),
+                    flowspec_vpn: Vec::new(),
+                    vpn: Vec::new(),
+                    rtc: Vec::new(),
+                    labeled: vec![crate::labeled::LabeledNlri { label, prefix }],
+                }],
+                ..Default::default()
+            })
+        }
+        OutboundUpdate::WithdrawLabeled(prefix) => BgpMessage::Update(message::UpdateMessage {
+            mp_unreach: vec![message::MpUnreachNlri {
+                afi: afi_of_ipnet(prefix),
+                safi: message::SAFI_LABELED,
+                withdrawn: Vec::new(),
+                withdrawn_path_ids: Vec::new(),
+                evpn: Vec::new(),
+                flowspec: Vec::new(),
+                flowspec_vpn: Vec::new(),
+                vpn: Vec::new(),
+                rtc: Vec::new(),
+                labeled: vec![crate::labeled::LabeledNlri { label: 0, prefix }],
+            }],
+            ..Default::default()
+        }),
         OutboundUpdate::WithdrawVpn((rd, prefix), path_id) => {
             BgpMessage::Update(message::UpdateMessage {
                 withdrawn_routes: Vec::new(),
@@ -2381,6 +2512,7 @@ pub(crate) fn outbound_update_to_message(update: OutboundUpdate) -> BgpMessage {
                 attributes: None,
                 mp_reach: Vec::new(),
                 mp_unreach: vec![message::MpUnreachNlri {
+                    labeled: Vec::new(),
                     afi: afi_of_ipnet(prefix),
                     safi: message::SAFI_VPN,
                     withdrawn: Vec::new(),
@@ -2409,6 +2541,7 @@ pub(crate) fn outbound_update_to_message(update: OutboundUpdate) -> BgpMessage {
                 attributes: None,
                 mp_reach: Vec::new(),
                 mp_unreach: vec![message::MpUnreachNlri {
+                    labeled: Vec::new(),
                     afi: afi_of_ipnet(prefix),
                     safi: 1,
                     withdrawn: vec![prefix],
@@ -2457,6 +2590,7 @@ pub(crate) fn outbound_update_to_message(update: OutboundUpdate) -> BgpMessage {
                 pmsi: route.pmsi,
             }),
             mp_reach: vec![message::MpReachNlri {
+                labeled: Vec::new(),
                 afi: message::AFI_L2VPN,
                 safi: message::SAFI_EVPN,
                 next_hop: route.next_hop,
@@ -2479,6 +2613,7 @@ pub(crate) fn outbound_update_to_message(update: OutboundUpdate) -> BgpMessage {
             attributes: None,
             mp_reach: Vec::new(),
             mp_unreach: vec![message::MpUnreachNlri {
+                labeled: Vec::new(),
                 afi: message::AFI_L2VPN,
                 safi: message::SAFI_EVPN,
                 withdrawn: Vec::new(),
@@ -2603,7 +2738,8 @@ mod tests {
 
     fn ctx(expected_remote_as: u32) -> NegotiationContext {
         NegotiationContext {
-            expected_remote_as,
+            expected_remote_as: expected_remote_as.into(),
+            local_asn: 65000,
             local_hold_time: 90,
             keepalive_override: None,
             address_families: vec![AddressFamily::Ipv4Unicast],
@@ -2621,7 +2757,8 @@ mod tests {
         keepalive_override: Option<u16>,
     ) -> NegotiationContext {
         NegotiationContext {
-            expected_remote_as,
+            expected_remote_as: expected_remote_as.into(),
+            local_asn: 65000,
             local_hold_time,
             keepalive_override,
             address_families: vec![AddressFamily::Ipv4Unicast],
@@ -2893,6 +3030,28 @@ mod tests {
         );
         assert_eq!(crate::gr::afi_safi(vpn[0]), (1, 128));
         assert_eq!(crate::gr::afi_safi(vpn[1]), (2, 128));
+    }
+
+    #[test]
+    fn labeled_unicast_negotiated_per_afi() {
+        let lu = vec![
+            AddressFamily::Ipv4LabeledUnicast,
+            AddressFamily::Ipv6LabeledUnicast,
+        ];
+        assert_eq!(
+            build_mp_capabilities(&lu, AFI_IPV4),
+            vec![
+                message::Capability::MultiProtocol { afi: 1, safi: 4 },
+                message::Capability::MultiProtocol { afi: 2, safi: 4 },
+            ]
+        );
+        let ctx = ctx_with_afs(lu.clone(), AFI_IPV4);
+        let peer = open_with_mp(&[(AFI_IPV4, 4)]);
+        let both = [lu[0], lu[1]];
+        assert_eq!(
+            negotiate_safi(&peer, &ctx, message::SAFI_LABELED, both),
+            [true, false]
+        );
     }
 
     #[test]
@@ -3203,6 +3362,7 @@ mod tests {
             negotiated_evpn: false,
             negotiated_flowspec: [false; 2],
             negotiated_vpn: [false; 2],
+            negotiated_labeled: [false; 2],
             negotiated_flowspec_vpn: [false; 2],
             negotiated_rtc: false,
             add_path: [AddPathDir::default(); 6],
@@ -3235,6 +3395,7 @@ mod tests {
             negotiated_evpn: false,
             negotiated_flowspec: [false; 2],
             negotiated_vpn: [false; 2],
+            negotiated_labeled: [false; 2],
             negotiated_flowspec_vpn: [false; 2],
             negotiated_rtc: false,
             add_path: [AddPathDir::default(); 6],
@@ -3270,6 +3431,7 @@ mod tests {
             negotiated_evpn: false,
             negotiated_flowspec: [false; 2],
             negotiated_vpn: [false; 2],
+            negotiated_labeled: [false; 2],
             negotiated_flowspec_vpn: [false; 2],
             negotiated_rtc: false,
             add_path: [AddPathDir::default(); 6],
@@ -3340,6 +3502,7 @@ mod tests {
             negotiated_evpn: false,
             negotiated_flowspec: [false; 2],
             negotiated_vpn: [false; 2],
+            negotiated_labeled: [false; 2],
             negotiated_flowspec_vpn: [false; 2],
             negotiated_rtc: false,
             add_path: [AddPathDir::default(); 6],
@@ -3370,6 +3533,7 @@ mod tests {
             negotiated_evpn: false,
             negotiated_flowspec: [false; 2],
             negotiated_vpn: [false; 2],
+            negotiated_labeled: [false; 2],
             negotiated_flowspec_vpn: [false; 2],
             negotiated_rtc: false,
             add_path: [AddPathDir::default(); 6],
@@ -3400,6 +3564,7 @@ mod tests {
             negotiated_evpn: false,
             negotiated_flowspec: [false; 2],
             negotiated_vpn: [false; 2],
+            negotiated_labeled: [false; 2],
             negotiated_flowspec_vpn: [false; 2],
             negotiated_rtc: false,
             add_path: [AddPathDir::default(); 6],

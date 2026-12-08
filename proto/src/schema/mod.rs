@@ -96,16 +96,18 @@ pub use admin::{redact_at, Admin, AdminKey, SECRET_MAX_LEN, SSH_HOST_KEY_LABEL};
 pub use as_path_list::AsPathList;
 pub use bfd_profile::{BfdAuth, BfdAuthMethod, BfdMode, BfdProfile, EchoMode};
 pub use bgp_instance::{
-    BgpAggregate, BgpConfederation, BgpGracefulRestart, BgpInstance, BgpMacMobility, BmpMonitor,
-    BmpMonitorOut, BmpStation, RpkiCache, GR_RESTART_TIME_DEFAULT,
-    GR_SELECTION_DEFERRAL_TIME_DEFAULT, GR_STALE_TIME_DEFAULT, RPKI_RTR_PORT_DEFAULT,
+    BgpAggregate, BgpConfederation, BgpGracefulRestart, BgpInstance, BgpInterfacePeer,
+    BgpListenRange, BgpMacMobility, BmpMonitor, BmpMonitorOut, BmpStation, RpkiCache,
+    GR_RESTART_TIME_DEFAULT, GR_SELECTION_DEFERRAL_TIME_DEFAULT, GR_STALE_TIME_DEFAULT,
+    LISTEN_IDLE_DEFAULT, LISTEN_LIMIT_DEFAULT, RPKI_RTR_PORT_DEFAULT,
 };
 pub use bgp_peer::BgpPeer;
 pub use bgp_peer_group::{
     AddressFamily, BgpAddPath, BgpAoAlgorithm, BgpAoKey, BgpAuth, BgpBlackhole, BgpDamping,
-    BgpFlowspecValidation, BgpLocalAs, BgpMaximumPrefix, BgpPeerGroup, BgpPrefixLimit, BgpRole,
-    BgpShutdown, NextHopMode, SourceAddress, CONNECT_RETRY_TIME_DEFAULT_SECS, HOLD_TIME_DEFAULT,
-    HOLD_TIME_FLOOR, ROUTE_REFRESH_STALE_TIME_DEFAULT_SECS,
+    BgpDefaultOriginate, BgpFlowspecValidation, BgpLocalAs, BgpMaximumPrefix, BgpPeerGroup,
+    BgpPrefixLimit, BgpRemovePrivateAs, BgpRole, BgpShutdown, NextHopMode, RemoteAsKind,
+    SourceAddress, CONNECT_RETRY_TIME_DEFAULT_SECS, HOLD_TIME_DEFAULT, HOLD_TIME_FLOOR,
+    ROUTE_REFRESH_STALE_TIME_DEFAULT_SECS,
 };
 pub use broadcast_domain::BroadcastDomain;
 pub use community_alias::CommunityAlias;
