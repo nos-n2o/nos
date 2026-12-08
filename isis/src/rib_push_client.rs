@@ -248,6 +248,11 @@ mod tests {
         assert!(d.contains(&IsisRouteUpdate::Add(route("10.0.0.0/24", 6))));
         assert!(d.contains(&IsisRouteUpdate::Add(route("10.2.0.0/24", 5))));
         assert_eq!(diff(&new, &new), []);
+        // A backup-only change is an `Add` too.
+        let mut b = route("10.0.0.0/24", 6);
+        b.backup_tunnel = Some("10.255.0.4".parse().unwrap());
+        let backed = by_prefix(&[b.clone(), route("10.2.0.0/24", 5)]);
+        assert_eq!(diff(&new, &backed), vec![IsisRouteUpdate::Add(b)]);
     }
 
     #[tokio::test]

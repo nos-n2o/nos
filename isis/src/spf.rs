@@ -9,15 +9,25 @@
 //! edge counts only when the other end lists the link back in the same
 //! topology (two-way check, RFC 5120 section 6).
 //!
+//! With `lfa` on, every single-next-hop route gets an RFC 5286 backup from
+//! `nos_spf::lfa` over a second view of the graph (edges into us, a root
+//! edge unusable at a maximum metric either way); with `remote_lfa`, an
+//! IPv4 route on a P2P primary without one gets an RFC 7490 PQ node: an
+//! IP-in-IP tunnel to its lowest /32, or with segment routing its
+//! Prefix-SID label toward the first hop.
+//!
 //! ponytail: a full SPF on every LSDB change after the hold-down; ceiling
 //! is the route count times the change rate, upgrade is the partial route
-//! calculation of ISO 10589 section 7.2.7.
+//! calculation of ISO 10589 section 7.2.7. ponytail: the closest PQ node
+//! only (with a /32 for IP-in-IP); with SR, one without a Prefix-SID gives
+//! no backup rather than trying the next PQ node; link protection only.
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv4Addr};
 
 use ipnet::{IpNet, Ipv4Net};
 use nos_proto::IsisLevel;
+use nos_spf::lfa::Lfa;
 use nos_spf::{compute, Edge, Graph, Vertex};
 
 use crate::lsdb::Lsdb;
@@ -46,6 +56,21 @@ pub struct Route {
     pub labels: BTreeMap<(IpAddr, u32), Vec<u32>>,
     /// The prefix's winning Prefix-SID (the ILM's incoming label).
     pub sid: Option<PrefixSid>,
+    /// The RFC 5286 / RFC 7490 backup, when computed.
+    pub backup: Option<RouteBackup>,
+}
+
+/// A pre-computed repair path: a loop-free alternate next hop, a remote LFA
+/// tunnel to a PQ node (IP-in-IP), or an SR tunnel (the PQ node's label on
+/// the next hop toward it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouteBackup {
+    /// The backup next hop and its ifindex (plain LFA, SR tunnel).
+    pub next_hop: Option<(IpAddr, u32)>,
+    /// The PQ node's address (IP-in-IP remote LFA).
+    pub tunnel: Option<IpAddr>,
+    /// The label stack toward `next_hop` (SR tunnel).
+    pub labels: Vec<u32>,
 }
 
 impl Route {
@@ -72,6 +97,8 @@ pub struct SpfResult {
     pub other_area: bool,
     /// Prefix-SID advertisements ignored by the conflict rule.
     pub conflicts: Vec<Conflict>,
+    /// PQ nodes an SR remote LFA could not use: no Prefix-SID.
+    pub pq_without_sid: Vec<SystemId>,
 }
 
 /// One prefix entry of an LSP.
@@ -255,7 +282,6 @@ pub fn run_mt(db: &Lsdb, info: &OwnInfo, level: IsisLevel, mt: u16) -> SpfResult
 #[must_use]
 #[allow(clippy::too_many_lines, reason = "one linear pass: graph, SPF, routes")]
 pub fn run_with(db: &Lsdb, info: &OwnInfo, level: IsisLevel, mt: u16, sr: &SrDb) -> SpfResult {
-    let l = idx(level);
     // The address families this topology routes.
     let (fam4, fam6) = if mt == 0 {
         (true, !info.mt_ipv6)
@@ -268,77 +294,21 @@ pub fn run_with(db: &Lsdb, info: &OwnInfo, level: IsisLevel, mt: u16, sr: &SrDb)
         pseudonode: 0,
     };
 
-    let mut graph = Graph::new();
-    let mut ids: HashMap<LanId, usize> = HashMap::new();
-    let mut keys: Vec<LanId> = Vec::new();
-    let mut vertex = |graph: &mut Graph, k: LanId| -> usize {
-        *ids.entry(k).or_insert_with(|| {
-            keys.push(k);
-            let overload = k.pseudonode == 0
-                && nodes
-                    .get(&k)
-                    .is_some_and(|n| if mt == 0 { n.overload } else { n.mt_overload });
-            graph.add_vertex(Vertex {
-                transit_allowed: !overload,
-            })
-        })
-    };
-    let root = vertex(&mut graph, me);
-
-    // Our edges, from the adjacencies. `hops[i]` is the i-th root edge.
-    let mut hops: Vec<(Option<Ipv4Addr>, Option<std::net::Ipv6Addr>, u32, SystemId)> = Vec::new();
-    for c in info.circuits.iter().filter(|c| c.levels[l]) {
-        for a in c
-            .adjacencies
-            .iter()
-            .filter(|a| a.level == level && (mt == 0 || a.mt_ipv6))
-        {
-            let to = vertex(
-                &mut graph,
-                LanId {
-                    system_id: a.system_id,
-                    pseudonode: 0,
-                },
-            );
-            graph.add_edge_with(
-                root,
-                Edge {
-                    to,
-                    metric: c.metric[l].min(MAX_LINK_METRIC),
-                    usable: c.metric[l] < MAX_LINK_METRIC,
-                },
-            );
-            hops.push((a.nh4, a.nh6, c.ifindex, a.system_id));
-        }
-    }
-    // Everyone else's edges, two-way checked.
-    for (k, n) in &nodes {
-        if *k == me {
-            continue;
-        }
-        let from = vertex(&mut graph, *k);
-        for (nbr, metric) in n.edges(*k, mt) {
-            if *nbr == me {
-                continue;
-            }
-            let back = nodes
-                .get(nbr)
-                .is_some_and(|m| m.edges(*nbr, mt).iter().any(|(b, _)| b == k));
-            if !back {
-                continue;
-            }
-            let to = vertex(&mut graph, *nbr);
-            graph.add_edge_with(
-                from,
-                Edge {
-                    to,
-                    metric: (*metric).min(MAX_LINK_METRIC),
-                    usable: *metric < MAX_LINK_METRIC,
-                },
-            );
-        }
-    }
+    let Built {
+        graph,
+        root,
+        ids,
+        keys,
+        hops,
+        ..
+    } = build(&nodes, info, level, mt, false);
     let spf = compute(&graph, root);
+    // RFC 5286: the LFA view of the same graph (edges into the root, root
+    // edges unusable at a maximum metric in either direction).
+    let lfa_view = info.lfa.then(|| build(&nodes, info, level, mt, true));
+    let mut lfa = lfa_view
+        .as_ref()
+        .map(|b| Lfa::new(&b.graph, b.root, &spf, &b.lan));
 
     let hops_to = |v: usize, v4: bool| -> Vec<(IpAddr, u32)> {
         let mut out: Vec<(IpAddr, u32)> = spf
@@ -400,6 +370,79 @@ pub fn run_with(db: &Lsdb, info: &OwnInfo, level: IsisLevel, mt: u16, sr: &SrDb)
         (out, Some(win))
     };
 
+    // The backup of a route toward `v` for `x` (one next hop only): plain
+    // LFA, else (IPv4, `remote_lfa`) the first PQ node, IP-in-IP to its
+    // lowest /32, or with segment routing its Prefix-SID label toward the
+    // first hop. `pq_missing` collects a PQ node without a Prefix-SID.
+    let mut pq_missing: Vec<SystemId> = Vec::new();
+    let mut backup_of = |v: usize, x: &Pfx| -> Option<RouteBackup> {
+        let lfa = lfa.as_mut()?;
+        let v6 = x.prefix.addr().is_ipv6();
+        let hop = |edge: usize| {
+            let &(a4, a6, ifindex, nbr) = hops.get(edge)?;
+            let a = if v6 {
+                a6.map(IpAddr::V6)
+            } else {
+                a4.map(IpAddr::V4)
+            };
+            a.map(|a| (a, ifindex, nbr))
+        };
+        if let Some(b) = lfa.pick_backup(v) {
+            return hop(b.edge).map(|(a, i, _)| RouteBackup {
+                next_hop: Some((a, i)),
+                tunnel: None,
+                labels: Vec::new(),
+            });
+        }
+        let [primary] = spf.first_hops(v) else {
+            return None;
+        };
+        if !info.remote_lfa || v6 {
+            return None;
+        }
+        let pq = lfa.pq_nodes(*primary).into_iter().find_map(|q| {
+            let k = keys.get(q.vertex).filter(|k| k.pseudonode == 0)?;
+            let host = nodes
+                .get(k)?
+                .prefixes
+                .iter()
+                .filter(|p| matches!(p.prefix, IpNet::V4(n) if n.prefix_len() == 32))
+                .map(|p| p.prefix)
+                .min()?;
+            Some((q, k.system_id, host))
+        })?;
+        let (q, pq_id, host) = pq;
+        if info.sr.is_none() {
+            return Some(RouteBackup {
+                next_hop: None,
+                tunnel: Some(host.addr()),
+                labels: Vec::new(),
+            });
+        }
+        let node_sid = nodes
+            .get(&LanId {
+                system_id: pq_id,
+                pseudonode: 0,
+            })
+            .and_then(|n| {
+                n.prefixes.iter().find_map(|p| {
+                    let (owner, win) = sids.get(&p.prefix)?;
+                    (*owner == pq_id && p.prefix.addr().is_ipv4()).then_some(*win)
+                })
+            });
+        let Some(sid) = node_sid else {
+            pq_missing.push(pq_id);
+            return None;
+        };
+        let (a, i, nbr) = hop(q.first_hop.edge)?;
+        let labels = sr.stack(nbr, pq_id, &sid, false)?;
+        Some(RouteBackup {
+            next_hop: Some((a, i)),
+            tunnel: None,
+            labels,
+        })
+    };
+
     let mut result = SpfResult {
         conflicts,
         ..SpfResult::default()
@@ -450,6 +493,11 @@ pub fn run_with(db: &Lsdb, info: &OwnInfo, level: IsisLevel, mt: u16, sr: &SrDb)
                 continue;
             }
             let (labels, sid) = labels_of(v, k.system_id, x);
+            let backup = if next_hops.len() == 1 {
+                backup_of(v, x)
+            } else {
+                None
+            };
             offer(
                 &mut best,
                 Route {
@@ -462,6 +510,7 @@ pub fn run_with(db: &Lsdb, info: &OwnInfo, level: IsisLevel, mt: u16, sr: &SrDb)
                     synthetic: false,
                     labels,
                     sid,
+                    backup,
                 },
             );
         }
@@ -494,12 +543,144 @@ pub fn run_with(db: &Lsdb, info: &OwnInfo, level: IsisLevel, mt: u16, sr: &SrDb)
                     synthetic: true,
                     labels: BTreeMap::new(),
                     sid: None,
+                    backup: None,
                 },
             );
         }
     }
+    pq_missing.sort();
+    pq_missing.dedup();
+    result.pq_without_sid = pq_missing;
     result.routes = best.into_values().flatten().collect();
     result
+}
+
+/// The graph of one SPF run.
+struct Built {
+    graph: Graph,
+    root: usize,
+    ids: HashMap<LanId, usize>,
+    keys: Vec<LanId>,
+    /// Per root edge: the neighbor's IPv4 and IPv6 addresses, the ifindex,
+    /// the neighbor.
+    hops: Vec<(Option<Ipv4Addr>, Option<std::net::Ipv6Addr>, u32, SystemId)>,
+    /// Per root edge: the pseudonode vertex of its LAN (`None` on P2P).
+    lan: Vec<Option<usize>>,
+}
+
+/// Builds the graph of `level` in topology `mt`. Our edges come from the
+/// adjacencies, everyone else's are two-way checked. With `lfa` (the RFC
+/// 5286 view) the edges into us are added too (`D(N,S)`; the forward SPF
+/// never takes them), and a root edge is usable only when the neighbor
+/// lists it back, below the maximum metric (section 3.5).
+fn build(
+    nodes: &BTreeMap<LanId, Node>,
+    info: &OwnInfo,
+    level: IsisLevel,
+    mt: u16,
+    lfa: bool,
+) -> Built {
+    let l = idx(level);
+    let me = LanId {
+        system_id: info.system_id,
+        pseudonode: 0,
+    };
+    let mut graph = Graph::new();
+    let mut ids: HashMap<LanId, usize> = HashMap::new();
+    let mut keys: Vec<LanId> = Vec::new();
+    let mut vertex = |graph: &mut Graph, k: LanId| -> usize {
+        *ids.entry(k).or_insert_with(|| {
+            keys.push(k);
+            let overload = k.pseudonode == 0
+                && nodes
+                    .get(&k)
+                    .is_some_and(|n| if mt == 0 { n.overload } else { n.mt_overload });
+            graph.add_vertex(Vertex {
+                transit_allowed: !overload,
+            })
+        })
+    };
+    let root = vertex(&mut graph, me);
+    // The metric `from` lists toward `to`.
+    let listed = |from: LanId, to: LanId| -> Option<u32> {
+        nodes
+            .get(&from)?
+            .edges(from, mt)
+            .iter()
+            .filter(|(n, _)| *n == to)
+            .map(|(_, m)| *m)
+            .min()
+    };
+
+    let mut hops = Vec::new();
+    let mut lan = Vec::new();
+    // The systems and pseudonodes we are attached to (the two-way check of
+    // the edges into us).
+    let mut ours: Vec<LanId> = Vec::new();
+    for c in info.circuits.iter().filter(|c| c.levels[l]) {
+        let dis = c.dis[l].filter(|_| c.network == nos_proto::schema::IsisNetworkType::Broadcast);
+        for a in c
+            .adjacencies
+            .iter()
+            .filter(|a| a.level == level && (mt == 0 || a.mt_ipv6))
+        {
+            let n = LanId {
+                system_id: a.system_id,
+                pseudonode: 0,
+            };
+            let to = vertex(&mut graph, n);
+            let back = listed(n, dis.unwrap_or(me));
+            let usable = c.metric[l] < MAX_LINK_METRIC
+                && (!lfa || back.is_some_and(|m| m < MAX_LINK_METRIC));
+            graph.add_edge_with(
+                root,
+                Edge {
+                    to,
+                    metric: c.metric[l].min(MAX_LINK_METRIC),
+                    usable,
+                },
+            );
+            hops.push((a.nh4, a.nh6, c.ifindex, a.system_id));
+            lan.push(dis.map(|d| vertex(&mut graph, d)));
+            ours.push(n);
+            ours.extend(dis);
+        }
+    }
+    for (k, n) in nodes {
+        if *k == me {
+            continue;
+        }
+        let from = vertex(&mut graph, *k);
+        for (nbr, metric) in n.edges(*k, mt) {
+            let back = if *nbr == me {
+                lfa && ours.contains(k)
+            } else {
+                nodes
+                    .get(nbr)
+                    .is_some_and(|m| m.edges(*nbr, mt).iter().any(|(b, _)| b == k))
+            };
+            if !back {
+                continue;
+            }
+            let to = vertex(&mut graph, *nbr);
+            graph.add_edge_with(
+                from,
+                Edge {
+                    to,
+                    metric: (*metric).min(MAX_LINK_METRIC),
+                    usable: *metric < MAX_LINK_METRIC,
+                },
+            );
+        }
+    }
+    Built {
+        graph,
+        root,
+        ids,
+        keys,
+        hops,
+        lan,
+    }
 }
 
 /// Keeps, per prefix, the candidates of the best (rank, metric, external) key;
@@ -516,6 +697,11 @@ fn offer(best: &mut BTreeMap<IpNet, Vec<Route>>, r: Route) {
             cur.next_hops.sort();
             cur.next_hops.dedup();
             cur.labels.extend(r.labels);
+            // ECMP is its own protection; a tie of two originators over one
+            // next hop keeps the first one's backup.
+            if cur.next_hops.len() > 1 {
+                cur.backup = None;
+            }
         }
         Some(_) => {}
     }
@@ -897,6 +1083,7 @@ mod tests {
             synthetic: false,
             labels: BTreeMap::new(),
             sid: None,
+            backup: None,
         };
         let l1 = SpfResult {
             routes: vec![p(IsisLevel::L1, true, 1), p(IsisLevel::L1, false, 50)],
@@ -983,6 +1170,7 @@ mod tests {
             synthetic,
             labels: BTreeMap::new(),
             sid: None,
+            backup: None,
         };
         let merged = vec![
             route(IsisLevel::L1, false, false),
@@ -1338,5 +1526,237 @@ mod tests {
             .routes
             .iter()
             .all(|x| x.labels.is_empty() && x.sid.is_none()));
+    }
+
+    /// A ring 1 - 2 - ... - n - 1 at metric 10; router `i` advertises
+    /// `10.255.0.i/32` (with an SRGB of base `16000 + 1000 i` and SID index
+    /// `i` when `sr`, but for `no_sid`) and `2001:db8::i/128`. `overload`
+    /// sets that router's overload bit; `back` is router 3's metric toward
+    /// us.
+    fn ring(n: u8, sr: bool, no_sid: Option<u8>, overload: Option<u8>, back: u32) -> Lsdb {
+        use crate::packet::sr::PREFIX_N;
+        let lsps = (2..=n)
+            .map(|i| {
+                let prev = if i == 2 { 1 } else { i - 1 };
+                let next = if i == n { 1 } else { i + 1 };
+                let cost = |to: u8| if i == 3 && to == 1 { back } else { 10 };
+                let mut tlvs = vec![
+                    reach(&[(lan(prev, 0), cost(prev)), (lan(next, 0), cost(next))]),
+                    v6(&format!("2001:db8::{i}/128"), false),
+                ];
+                let p = format!("10.255.0.{i}/32");
+                if sr && no_sid != Some(i) {
+                    tlvs.push(sr_cap(16000 + 1000 * u32::from(i)));
+                    tlvs.push(Tlv::ExtendedIpReach(vec![sr_pfx(
+                        &p,
+                        PREFIX_N,
+                        u32::from(i),
+                    )]));
+                } else {
+                    tlvs.push(pfx(&p, 0, false));
+                }
+                let flags = if overload == Some(i) { 3 | FLAG_OL } else { 3 };
+                lsp(IsisLevel::L2, i, 0, flags, tlvs)
+            })
+            .collect();
+        l2(lsps)
+    }
+
+    fn ring_info(n: u8, remote: bool, sr: bool) -> OwnInfo {
+        let mut i = info(vec![
+            circuit(2, 10, &[(2, 2)]),
+            circuit(u32::from(n), 10, &[(n, n)]),
+        ]);
+        i.lfa = true;
+        i.remote_lfa = remote;
+        if sr {
+            i.sr = Some(nos_proto::schema::IsisSegmentRouting {
+                enabled: true,
+                ..Default::default()
+            });
+        }
+        i
+    }
+
+    fn backup_of(r: &SpfResult, p: &str) -> Option<RouteBackup> {
+        r.routes
+            .iter()
+            .find(|x| x.prefix.to_string() == p)
+            .unwrap()
+            .backup
+            .clone()
+    }
+
+    fn lfa_hop(a: &str, i: u32) -> RouteBackup {
+        RouteBackup {
+            next_hop: Some((a.parse().unwrap(), i)),
+            tunnel: None,
+            labels: vec![],
+        }
+    }
+
+    #[test]
+    fn a_ring_of_three_has_a_loop_free_alternate() {
+        let d = ring(3, false, None, None, 10);
+        let r = run_with(
+            &d,
+            &ring_info(3, false, false),
+            IsisLevel::L2,
+            0,
+            &SrDb::default(),
+        );
+        assert_eq!(backup_of(&r, "10.255.0.2/32"), Some(lfa_hop("10.0.3.3", 3)));
+        assert_eq!(backup_of(&r, "10.255.0.3/32"), Some(lfa_hop("10.0.2.2", 2)));
+        // IPv6 too, over the link-local next hop.
+        assert_eq!(
+            backup_of(&r, "2001:db8::2/128"),
+            Some(lfa_hop("fe80::3", 3))
+        );
+        // LFA off: nothing.
+        let mut off = ring_info(3, false, false);
+        off.lfa = false;
+        let r = run_with(&d, &off, IsisLevel::L2, 0, &SrDb::default());
+        assert!(r.routes.iter().all(|x| x.backup.is_none()));
+        // RFC 5286 section 3.5: an overloaded neighbor carries no transit,
+        // a maximum metric on either side of the link takes it out.
+        let i = ring_info(3, false, false);
+        let r = run(&ring(3, false, None, Some(3), 10), &i, IsisLevel::L2);
+        assert_eq!(backup_of(&r, "10.255.0.2/32"), None);
+        let r = run(
+            &ring(3, false, None, None, MAX_LINK_METRIC),
+            &i,
+            IsisLevel::L2,
+        );
+        assert_eq!(backup_of(&r, "10.255.0.2/32"), None);
+    }
+
+    #[test]
+    fn ecmp_routes_get_no_backup() {
+        // Ring of four: 3 is reached over 2 and 4.
+        let r = run(
+            &ring(4, false, None, None, 10),
+            &ring_info(4, true, false),
+            IsisLevel::L2,
+        );
+        let three = r
+            .routes
+            .iter()
+            .find(|x| x.prefix.to_string() == "10.255.0.3/32")
+            .unwrap();
+        assert_eq!(three.next_hops.len(), 2);
+        assert_eq!(three.backup, None);
+    }
+
+    #[test]
+    fn a_ring_of_five_gets_a_remote_lfa_ip_in_ip_or_sr() {
+        // No plain LFA toward 2; the PQ node is 4, reached over 5.
+        let d = ring(5, false, None, None, 10);
+        let r = run(&d, &ring_info(5, true, false), IsisLevel::L2);
+        assert_eq!(
+            backup_of(&r, "10.255.0.2/32"),
+            Some(RouteBackup {
+                next_hop: None,
+                tunnel: Some("10.255.0.4".parse().unwrap()),
+                labels: vec![],
+            })
+        );
+        // Not for IPv6, and not without `remote-lfa`.
+        assert_eq!(backup_of(&r, "2001:db8::2/128"), None);
+        let r = run(&d, &ring_info(5, false, false), IsisLevel::L2);
+        assert_eq!(backup_of(&r, "10.255.0.2/32"), None);
+        // SR: 4's label in 5's SRGB, toward 5.
+        let d = ring(5, true, None, None, 10);
+        let r = run_with(
+            &d,
+            &ring_info(5, true, true),
+            IsisLevel::L2,
+            0,
+            &SrDb::from_lsdb(&d),
+        );
+        assert_eq!(
+            backup_of(&r, "10.255.0.2/32"),
+            Some(RouteBackup {
+                next_hop: Some(("10.0.5.5".parse().unwrap(), 5)),
+                tunnel: None,
+                labels: vec![21004],
+            })
+        );
+        assert_eq!(r.pq_without_sid, vec![]);
+        // A PQ node without a Prefix-SID: no backup, noted.
+        let d = ring(5, true, Some(4), None, 10);
+        let r = run_with(
+            &d,
+            &ring_info(5, true, true),
+            IsisLevel::L2,
+            0,
+            &SrDb::from_lsdb(&d),
+        );
+        assert_eq!(backup_of(&r, "10.255.0.2/32"), None);
+        assert_eq!(r.pq_without_sid, vec![sid(4)]);
+    }
+
+    /// RFC 5286 section 3.3: we are on a LAN (DIS 2, pseudonode 7) with 2
+    /// and 3, and P2P to 4 at metric 10; 5 sits behind 2; 4 links to 3 and,
+    /// with `cd`, to 5. A LAN neighbor never protects the LAN; 4 does only
+    /// when its way to 5 avoids the pseudonode.
+    fn lan_net(cd: bool) -> Lsdb {
+        let pn = lsp(
+            IsisLevel::L2,
+            2,
+            7,
+            3,
+            vec![reach(&[(lan(1, 0), 0), (lan(2, 0), 0), (lan(3, 0), 0)])],
+        );
+        let mut four = vec![(lan(1, 0), 10), (lan(3, 0), 1)];
+        let mut five = vec![(lan(2, 0), 1)];
+        if cd {
+            four.push((lan(5, 0), 2));
+            five.push((lan(4, 0), 2));
+        }
+        l2(vec![
+            pn,
+            lsp(
+                IsisLevel::L2,
+                2,
+                0,
+                3,
+                vec![reach(&[(lan(2, 7), 1), (lan(5, 0), 1)])],
+            ),
+            lsp(
+                IsisLevel::L2,
+                3,
+                0,
+                3,
+                vec![reach(&[(lan(2, 7), 1), (lan(4, 0), 1)])],
+            ),
+            lsp(IsisLevel::L2, 4, 0, 3, vec![reach(&four)]),
+            lsp(
+                IsisLevel::L2,
+                5,
+                0,
+                3,
+                vec![reach(&five), pfx("10.255.0.5/32", 0, false)],
+            ),
+        ])
+    }
+
+    #[test]
+    fn a_lan_primary_needs_the_pseudonode_inequality() {
+        let mut c = circuit(2, 1, &[(2, 2), (3, 3)]);
+        c.network = nos_proto::schema::IsisNetworkType::Broadcast;
+        c.dis = [Some(lan(2, 7)), Some(lan(2, 7))];
+        let mut i = info(vec![c, circuit(4, 10, &[(4, 4)])]);
+        i.lfa = true;
+        let r = run(&lan_net(true), &i, IsisLevel::L2);
+        let five = r
+            .routes
+            .iter()
+            .find(|x| x.prefix.to_string() == "10.255.0.5/32")
+            .unwrap();
+        assert_eq!(five.next_hops, vec![("10.0.2.2".parse().unwrap(), 2)]);
+        assert_eq!(five.backup, Some(lfa_hop("10.0.4.4", 4)));
+        // Without the 4 - 5 link only 3 (same LAN) could: no backup.
+        let r = run(&lan_net(false), &i, IsisLevel::L2);
+        assert_eq!(backup_of(&r, "10.255.0.5/32"), None);
     }
 }

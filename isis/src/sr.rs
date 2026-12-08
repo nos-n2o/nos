@@ -722,6 +722,7 @@ mod tests {
                 .map(|(a, i, s)| ((a.parse().unwrap(), *i), s.clone()))
                 .collect(),
             sid,
+            backup: None,
         }
     }
 

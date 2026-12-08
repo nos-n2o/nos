@@ -168,6 +168,8 @@ pub struct Engine {
     ilm: Vec<IlmRoute>,
     /// The Prefix-SID conflicts already logged.
     conflicts: BTreeSet<(IsisLevel, Conflict)>,
+    /// The PQ nodes without a Prefix-SID already logged.
+    pq_without_sid: BTreeSet<(IsisLevel, SystemId)>,
     /// The dynamic Adj-SID labels (`instance::build_info`).
     pub adj_labels: AdjLabels,
 }
@@ -254,6 +256,7 @@ impl Engine {
             sr: [SrDb::default(), SrDb::default()],
             ilm: Vec::new(),
             conflicts: BTreeSet::new(),
+            pq_without_sid: BTreeSet::new(),
             adj_labels: AdjLabels::default(),
         }
     }
@@ -1082,8 +1085,9 @@ impl Engine {
         changed
     }
 
-    /// Logs (once) every Prefix-SID conflict of the last SPF; one that
-    /// cleared is forgotten, so it logs again if it comes back.
+    /// Logs (once) every Prefix-SID conflict and every PQ node without a
+    /// Prefix-SID of the last SPF; one that cleared is forgotten, so it logs
+    /// again if it comes back.
     fn log_conflicts(&mut self) {
         let now: BTreeSet<(IsisLevel, Conflict)> = [&self.spf, &self.spf_mt]
             .into_iter()
@@ -1095,6 +1099,15 @@ impl Engine {
                 winner = %c.winner, winner_prefix = %c.winner_prefix, "isis prefix-sid conflict");
         }
         self.conflicts = now;
+        let pq: BTreeSet<(IsisLevel, SystemId)> = [&self.spf, &self.spf_mt]
+            .into_iter()
+            .flat_map(|runs| runs.iter().zip([IsisLevel::L1, IsisLevel::L2]))
+            .flat_map(|(r, level)| r.pq_without_sid.iter().map(move |s| (level, *s)))
+            .collect();
+        for (level, s) in pq.difference(&self.pq_without_sid) {
+            warn!(level = %level, pq = %s, "isis remote lfa: pq node has no prefix-sid");
+        }
+        self.pq_without_sid = pq;
     }
 
     /// The ILM to install (RFC 8660), empty with segment routing off.
@@ -1130,10 +1143,14 @@ impl Engine {
                         .map(|h| r.labels.get(h).cloned().unwrap_or_default())
                         .collect()
                 },
-                backup_next_hop: None,
-                backup_interface_id: None,
-                backup_tunnel: None,
-                backup_next_hop_labels: Vec::new(),
+                backup_next_hop: r.backup.as_ref().and_then(|b| b.next_hop.map(|h| h.0)),
+                backup_interface_id: r.backup.as_ref().and_then(|b| b.next_hop.map(|h| h.1)),
+                backup_tunnel: r.backup.as_ref().and_then(|b| b.tunnel),
+                backup_next_hop_labels: r
+                    .backup
+                    .as_ref()
+                    .map(|b| b.labels.clone())
+                    .unwrap_or_default(),
             })
             .collect()
     }
@@ -1200,7 +1217,16 @@ impl Engine {
                     .iter()
                     .map(|(a, i)| format!("{a} dev {}", ifname(*i)))
                     .collect(),
-                backup: None,
+                backup: r.backup.as_ref().and_then(|b| match b.tunnel {
+                    Some(pq) => Some(format!("tunnel {pq}")),
+                    None => b.next_hop.map(|(a, i)| {
+                        let mut s = format!("{a} dev {}", ifname(i));
+                        if !b.labels.is_empty() {
+                            s = format!("{s} labels {}", label_text(Some(&b.labels)));
+                        }
+                        s
+                    }),
+                }),
                 labels: if r.labels.is_empty() {
                     Vec::new()
                 } else {
@@ -1895,6 +1921,74 @@ mod tests {
         assert_eq!(label_text(None), "-");
         assert_eq!(label_text(Some(&[])), "implicit-null");
         assert_eq!(label_text(Some(&[1, 2])), "1/2");
+    }
+
+    /// The three backup forms on the RIB wire and in `show isis route`, and
+    /// the PQ-without-SID log state.
+    #[test]
+    fn backups_reach_the_rib_and_the_show() {
+        use crate::spf::RouteBackup;
+        let (mut e, _) = engine();
+        let route = |p: &str, b: RouteBackup| Route {
+            prefix: p.parse().unwrap(),
+            metric: 20,
+            level: IsisLevel::L2,
+            external: false,
+            up_down: false,
+            next_hops: vec![("10.0.2.2".parse().unwrap(), 2)],
+            synthetic: false,
+            labels: BTreeMap::new(),
+            sid: None,
+            backup: Some(b),
+        };
+        e.merged = vec![
+            route(
+                "10.255.0.2/32",
+                RouteBackup {
+                    next_hop: Some(("10.0.3.3".parse().unwrap(), 3)),
+                    tunnel: None,
+                    labels: vec![],
+                },
+            ),
+            route(
+                "10.255.0.3/32",
+                RouteBackup {
+                    next_hop: None,
+                    tunnel: Some("10.255.0.4".parse().unwrap()),
+                    labels: vec![],
+                },
+            ),
+            route(
+                "10.255.0.4/32",
+                RouteBackup {
+                    next_hop: Some(("10.0.3.3".parse().unwrap(), 3)),
+                    tunnel: None,
+                    labels: vec![21004, 3],
+                },
+            ),
+        ];
+        let rib = e.rib_routes();
+        assert_eq!(rib[0].backup_next_hop, Some("10.0.3.3".parse().unwrap()));
+        assert_eq!(rib[0].backup_interface_id, Some(3));
+        assert_eq!(rib[1].backup_tunnel, Some("10.255.0.4".parse().unwrap()));
+        assert_eq!(rib[1].backup_next_hop, None);
+        assert_eq!(rib[2].backup_next_hop_labels, vec![21004, 3]);
+        let show: Vec<Option<String>> = e
+            .route_summaries(&|i| format!("eth{i}"))
+            .into_iter()
+            .map(|r| r.backup)
+            .collect();
+        assert_eq!(
+            show,
+            vec![
+                Some("10.0.3.3 dev eth3".into()),
+                Some("tunnel 10.255.0.4".into()),
+                Some("10.0.3.3 dev eth3 labels 21004/3".into()),
+            ]
+        );
+        e.spf[1].pq_without_sid = vec![sid(4)];
+        e.log_conflicts();
+        assert_eq!(e.pq_without_sid, BTreeSet::from([(IsisLevel::L2, sid(4))]));
     }
 
     #[test]
