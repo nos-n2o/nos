@@ -71,6 +71,9 @@ fuzz_target!(|data: &[u8]| {
             restart_mode: IsisRestartMode::Helper,
             restart_timers: (3, 60, 60),
             mt_ipv6: false,
+            segment_routing: None,
+            lfa: true,
+            remote_lfa: true,
         }),
         now,
     );
