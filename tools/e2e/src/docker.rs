@@ -396,7 +396,7 @@ impl Dock {
                     format!("{data_vol}:/var/lib/nos"),
                 ]),
                 cap_add: Some(
-                    ["NET_ADMIN", "NET_RAW", "NET_BIND_SERVICE"]
+                    ["NET_ADMIN", "NET_RAW", "NET_BIND_SERVICE", "SYS_TIME"]
                         .map(String::from)
                         .to_vec(),
                 ),

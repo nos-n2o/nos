@@ -190,6 +190,56 @@ pub enum ConfigOp {
     LldpMedProfile(LldpMedProfileOp),
     /// Delegates to a `RaProfileOp` edit.
     RaProfile(RaProfileOp),
+    /// Creates the NTP server `name` if missing and sets its address and NTS flag (#1769).
+    EnsureNtpServer {
+        /// Server name.
+        name: String,
+        /// IP literal or DNS name.
+        address: crate::schema::Host,
+        /// Use NTS.
+        nts: bool,
+    },
+    /// Creates or updates the DHCP relay profile `profile` and attaches it to `interface` (#1743).
+    EnsureDhcpRelay {
+        /// Profile name.
+        profile: String,
+        /// Server addresses to add (v4 and v6).
+        servers: Vec<std::net::IpAddr>,
+        /// Interface to attach the profile to.
+        interface: Option<String>,
+        /// `source-interface` of the profile.
+        source_interface: Option<String>,
+        /// Option 82 on.
+        option_82: bool,
+        /// Link selection on.
+        link_selection: bool,
+        /// Server identifier override on.
+        server_id_override: bool,
+    },
+    /// Detaches the DHCP relay profile from `interface` (#1743).
+    ClearDhcpRelay {
+        /// Interface to detach.
+        interface: String,
+    },
+    /// Creates the DNS server `address` if missing and sets its routing table (#1773).
+    EnsureDnsServer {
+        /// Server address (the key).
+        address: std::net::IpAddr,
+        /// Table the queries go through.
+        routing_table: Option<String>,
+    },
+    /// Adds the DNS search domain `domain` if missing (#1773).
+    EnsureDnsSearch {
+        /// Domain suffix.
+        domain: String,
+    },
+    /// Sets `ztp disable` and `ztp interfaces` (#1841).
+    SetZtp {
+        /// `ztp disable`.
+        disable: bool,
+        /// `ztp interfaces`; empty means every physical link.
+        interfaces: Vec<String>,
+    },
 }
 
 impl ConfigOp {
@@ -232,6 +282,12 @@ impl ConfigOp {
             ConfigOp::PortAggregateConversation(..) => "PortAggregateConversation",
             ConfigOp::LldpMedProfile(..) => "LldpMedProfile",
             ConfigOp::RaProfile(..) => "RaProfile",
+            ConfigOp::EnsureNtpServer { .. } => "EnsureNtpServer",
+            ConfigOp::EnsureDhcpRelay { .. } => "EnsureDhcpRelay",
+            ConfigOp::ClearDhcpRelay { .. } => "ClearDhcpRelay",
+            ConfigOp::EnsureDnsServer { .. } => "EnsureDnsServer",
+            ConfigOp::EnsureDnsSearch { .. } => "EnsureDnsSearch",
+            ConfigOp::SetZtp { .. } => "SetZtp",
         }
     }
 
@@ -278,6 +334,100 @@ impl ConfigOp {
             ConfigOp::PortAggregateConversation(op) => op.apply(config),
             ConfigOp::LldpMedProfile(op) => op.apply(config),
             ConfigOp::RaProfile(op) => op.apply(config),
+            ConfigOp::EnsureDhcpRelay {
+                profile,
+                servers,
+                interface,
+                source_interface,
+                option_82,
+                link_selection,
+                server_id_override,
+            } => {
+                let list = &mut config.dhcp_relay_profiles;
+                let found = list.iter().position(|p| &p.name == profile);
+                let i = found.unwrap_or_else(|| {
+                    list.push(crate::schema::DhcpRelayProfile {
+                        name: profile.clone(),
+                        ..Default::default()
+                    });
+                    list.len() - 1
+                });
+                let p = &mut list[i];
+                for a in servers {
+                    if !p.servers.iter().any(|s| s.address == *a) {
+                        p.servers.push(crate::schema::DhcpRelayServer {
+                            address: *a,
+                            routing_table: None,
+                        });
+                    }
+                }
+                p.source_interface.clone_from(source_interface);
+                p.option_82.enable = *option_82;
+                p.link_selection = *link_selection;
+                p.server_id_override = *server_id_override;
+                if let Some(name) = interface {
+                    config
+                        .interfaces
+                        .iter_mut()
+                        .find(|i| &i.name == name)
+                        .ok_or_else(|| OpError::InterfaceNotFound(name.clone()))?
+                        .dhcp_relay = Some(profile.clone());
+                }
+                Ok(())
+            }
+            ConfigOp::ClearDhcpRelay { interface } => {
+                config
+                    .interfaces
+                    .iter_mut()
+                    .find(|i| &i.name == interface)
+                    .ok_or_else(|| OpError::InterfaceNotFound(interface.clone()))?
+                    .dhcp_relay = None;
+                Ok(())
+            }
+            ConfigOp::EnsureDnsServer {
+                address,
+                routing_table,
+            } => {
+                let list = &mut config.dns.servers;
+                match list.iter_mut().find(|s| &s.address == address) {
+                    Some(s) => s.routing_table.clone_from(routing_table),
+                    None => list.push(crate::schema::DnsServer {
+                        address: *address,
+                        routing_table: routing_table.clone(),
+                    }),
+                }
+                Ok(())
+            }
+            ConfigOp::EnsureDnsSearch { domain } => {
+                if !config.dns.search.contains(domain) {
+                    config.dns.search.push(domain.clone());
+                }
+                Ok(())
+            }
+            ConfigOp::SetZtp {
+                disable,
+                interfaces,
+            } => {
+                config.ztp.disable = *disable;
+                config.ztp.interfaces.clone_from(interfaces);
+                Ok(())
+            }
+            ConfigOp::EnsureNtpServer { name, address, nts } => {
+                let list = &mut config.ntp.servers;
+                match list.iter_mut().find(|s| &s.name == name) {
+                    Some(s) => {
+                        s.address = address.clone();
+                        s.nts = *nts;
+                    }
+                    None => list.push(crate::schema::NtpServer {
+                        name: name.clone(),
+                        address: address.clone(),
+                        nts: *nts,
+                        ..Default::default()
+                    }),
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -652,5 +802,78 @@ mod tests {
             secret: "hunter2".into(),
         });
         assert_eq!(op.kind(), "Admin");
+    }
+
+    #[test]
+    fn ensure_dhcp_relay_attaches_and_clears() {
+        let mut c = Config::default();
+        c.interfaces.push(crate::Interface {
+            name: "eth1".into(),
+            ..Default::default()
+        });
+        let op = ConfigOp::EnsureDhcpRelay {
+            profile: "p".into(),
+            servers: vec!["192.0.2.1".parse().unwrap()],
+            interface: Some("eth1".into()),
+            source_interface: None,
+            option_82: true,
+            link_selection: false,
+            server_id_override: false,
+        };
+        op.apply(&mut c).unwrap();
+        op.apply(&mut c).unwrap();
+        assert_eq!(c.dhcp_relay_profiles.len(), 1);
+        assert_eq!(c.dhcp_relay_profiles[0].servers.len(), 1);
+        assert!(c.dhcp_relay_profiles[0].option_82.enable);
+        assert_eq!(c.interfaces[0].dhcp_relay.as_deref(), Some("p"));
+        let clear = ConfigOp::ClearDhcpRelay {
+            interface: "eth1".into(),
+        };
+        clear.apply(&mut c).unwrap();
+        assert_eq!(c.interfaces[0].dhcp_relay, None);
+        assert_eq!(clear.kind(), "ClearDhcpRelay");
+        assert_eq!(op.kind(), "EnsureDhcpRelay");
+        let missing = ConfigOp::ClearDhcpRelay {
+            interface: "nope".into(),
+        };
+        assert!(missing.apply(&mut c).is_err());
+    }
+
+    #[test]
+    fn ensure_ntp_server_is_idempotent() {
+        let mut c = Config::default();
+        let op = ConfigOp::EnsureNtpServer {
+            name: "t".into(),
+            address: "192.0.2.1".parse().unwrap(),
+            nts: true,
+        };
+        op.apply(&mut c).unwrap();
+        op.apply(&mut c).unwrap();
+        assert_eq!(c.ntp.servers.len(), 1);
+        assert!(c.ntp.servers[0].nts);
+    }
+
+    #[test]
+    fn dns_and_ztp_ops_are_idempotent() {
+        let mut c = Config::default();
+        let dns = ConfigOp::EnsureDnsServer {
+            address: "192.0.2.53".parse().unwrap(),
+            routing_table: Some("rt1".into()),
+        };
+        let search = ConfigOp::EnsureDnsSearch {
+            domain: "lab.example".into(),
+        };
+        for op in [&dns, &dns, &search, &search] {
+            op.apply(&mut c).unwrap();
+        }
+        assert_eq!(c.dns.servers.len(), 1);
+        assert_eq!(c.dns.search, ["lab.example"]);
+        let ztp = ConfigOp::SetZtp {
+            disable: true,
+            interfaces: vec!["eth1".into()],
+        };
+        ztp.apply(&mut c).unwrap();
+        assert!(c.ztp.disable && c.ztp.interfaces == ["eth1"]);
+        assert_eq!(ztp.kind(), "SetZtp");
     }
 }

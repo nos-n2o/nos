@@ -30,6 +30,10 @@ fn sample_config() -> Config {
             graceful_restart: nos_proto::BgpGracefulRestart::default(),
             routing_table: None,
             redistribute_policy: None,
+            listen_ranges: Vec::new(),
+            listen_limit: None,
+            listen_idle: None,
+            interface_peers: Vec::new(),
         }],
         ..Default::default()
     }

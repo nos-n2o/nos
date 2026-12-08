@@ -287,6 +287,10 @@ fn bgp_instance(name: &str, asn: u32) -> Value {
         graceful_restart: nos_proto::BgpGracefulRestart::default(),
         routing_table: None,
         redistribute_policy: None,
+        listen_ranges: Vec::new(),
+        listen_limit: None,
+        listen_idle: None,
+        interface_peers: Vec::new(),
     })
     .unwrap()
 }
@@ -1339,6 +1343,7 @@ async fn show_router_advertisements_serves_both_queries_and_503s_without_radvd()
                     ..nos_proto::RadvLinkStats::default()
                 }])
             }
+            nos_proto::RadvRequest::SubscribeNeighbours => nos_proto::RadvEvent::Neighbours(vec![]),
         },
     );
     let f = fixture(vec![(ServiceRef::Radv, radv)]).await;
@@ -1954,6 +1959,113 @@ async fn follow_logs_streams_backlog_then_live_lines_as_sse() {
     assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
 }
 
+/// A fake `nos-probed`: the host picks the answer.
+fn serve_probed(path: &Path) {
+    use nos_proto::{ProbeEvent, ProbeRequest, RefusalKind, Summary};
+    let listener = shared().identity("probed", "").listen(path).unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap().handshake().await.unwrap();
+            tokio::spawn(async move {
+                let (r, w) = tokio::io::split(stream);
+                let mut reader = FramedRead::new(r, IpcCodec::<ProbeRequest>::default());
+                let mut writer = FramedWrite::new(w, IpcCodec::<ProbeEvent>::default());
+                let Some(Ok(ProbeRequest::Run { spec, actor })) = reader.next().await else {
+                    return;
+                };
+                let refuse = |kind, reason: &str| ProbeEvent::Refused {
+                    kind,
+                    reason: reason.into(),
+                };
+                match spec.host.to_string().as_str() {
+                    "192.0.2.1" => {
+                        // The REST user is vouched for in the request.
+                        assert_eq!(actor.unwrap().name, USER);
+                        let dst = "192.0.2.1".parse().unwrap();
+                        for e in [
+                            ProbeEvent::Started { dst },
+                            ProbeEvent::Reply {
+                                seq: 1,
+                                ttl: 64,
+                                from: dst,
+                                rtt_us: 300,
+                                kind: nos_proto::ReplyKind::Echo,
+                            },
+                            ProbeEvent::Done(Summary {
+                                sent: 1,
+                                received: 1,
+                                loss_permille: 0,
+                                min_us: Some(300),
+                                avg_us: Some(300),
+                                max_us: Some(300),
+                                mdev_us: Some(0),
+                                truncated: None,
+                                reached: false,
+                            }),
+                        ] {
+                            writer.send(e).await.unwrap();
+                        }
+                    }
+                    "192.0.2.2" => {
+                        let _ = writer
+                            .send(refuse(RefusalKind::Forbidden, "read-only"))
+                            .await;
+                    }
+                    "192.0.2.3" => {
+                        let _ = writer.send(refuse(RefusalKind::Busy, "busy")).await;
+                    }
+                    _ => {
+                        let _ = writer.send(refuse(RefusalKind::Invalid, "count 101")).await;
+                    }
+                }
+            });
+        }
+    });
+}
+
+async fn post_probe(app: &Router, path: &str, body: &str) -> (StatusCode, String) {
+    let req = HttpRequest::builder()
+        .method(Method::POST)
+        .uri(path)
+        .header("content-type", "application/json")
+        .extension(PeerUser(Some(USER.to_string()), Some("live".into()), None))
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, String::from_utf8(body.to_vec()).unwrap())
+}
+
+#[tokio::test]
+async fn probe_streams_sse_and_maps_refusals() {
+    let dir = tempfile::tempdir().unwrap();
+    let probed = dir.path().join("probe.sock");
+    serve_probed(&probed);
+    let f = fixture(vec![(ServiceRef::Probe, probed)]).await;
+
+    let (s, body) = post_probe(&f.app, "/v1/ping", r#"{"host":"192.0.2.1","count":1}"#).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    for ev in ["event: started", "event: reply", "event: done"] {
+        assert!(body.contains(ev), "{ev}: {body}");
+    }
+    let (s, _) = post_probe(&f.app, "/v1/traceroute", r#"{"host":"192.0.2.2"}"#).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _) = post_probe(&f.app, "/v1/mtr", r#"{"host":"192.0.2.3"}"#).await;
+    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
+    let (s, _) = post_probe(&f.app, "/v1/ping", r#"{"host":"192.0.2.4","count":101}"#).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = post_probe(&f.app, "/v1/ping", r#"{"count":1}"#).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "a body without a host");
+
+    // Without a running nos-probed it is a plain 503.
+    let f = fixture(vec![]).await;
+    let (s, _) = post_probe(&f.app, "/v1/ping", r#"{"host":"192.0.2.1"}"#).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+}
+
 #[tokio::test]
 async fn bgp_vpn_routes_pass_the_family_and_rd_through() {
     let dir = tempfile::tempdir().unwrap();
@@ -2039,6 +2151,82 @@ async fn bgp_vpn_routes_pass_the_family_and_rd_through() {
     }
     let (s, _) = send(app, Method::GET, "/v1/bgp/vpnv4?instance=zz", None).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
+}
+
+/// #1819: `/v1/bgp/ipv4|ipv6-labeled-unicast` ask for their family and page.
+#[tokio::test]
+async fn bgp_labeled_routes_pass_the_family_through() {
+    let dir = tempfile::tempdir().unwrap();
+    let bgpd = dir.path().join("bgp.sock");
+    serve(&bgpd, ("bgpd", "r1"), |req: BgpRequest| match req {
+        BgpRequest::GetLabeledRoutesPage {
+            family,
+            after,
+            limit,
+        } => BgpEvent::LabeledRoutesPage {
+            routes: vec![nos_proto::LabeledRouteSummary {
+                peer: "192.0.2.1".parse().unwrap(),
+                prefix: family.to_string(),
+                label: 3001,
+                next_hop: "192.0.2.1".parse().unwrap(),
+                as_path: "65001".into(),
+                local_pref: limit,
+                best: true,
+            }],
+            next: after.is_none().then(|| nos_proto::LabeledRouteCursor {
+                peer: "192.0.2.1".parse().unwrap(),
+                prefix: "10.0.0.0/24".parse().unwrap(),
+            }),
+        },
+        _ => BgpEvent::PeerNotFound,
+    });
+    let f = fixture(vec![(ServiceRef::BgpInstance("r1".into()), bgpd)]).await;
+    let app = &f.app;
+    send(app, Method::POST, "/v1/transactions/v1?base=current", None).await;
+    send(
+        app,
+        Method::PUT,
+        "/v1/transactions/v1/bgp-instance/r1",
+        Some(bgp_instance("r1", 1)),
+    )
+    .await;
+    send(app, Method::POST, "/v1/transactions/v1/commit", None).await;
+
+    let (s, v) = send(app, Method::GET, "/v1/bgp/ipv4-labeled-unicast", None).await;
+    assert_eq!(s, StatusCode::OK);
+    let r = &v[0]["result"]["items"][0];
+    assert_eq!(
+        (&r["prefix"], &r["label"]),
+        (&json!("ipv4-labeled-unicast"), &json!(3001))
+    );
+    let next = v[0]["result"]["pagination"]["next"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (s, v) = send(
+        app,
+        Method::GET,
+        &format!("/v1/bgp/ipv6-labeled-unicast?instance=r1&limit=5&after={next}"),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(
+        v[0]["result"]["items"][0]["prefix"],
+        json!("ipv6-labeled-unicast")
+    );
+    assert_eq!(
+        v[0]["result"]["pagination"],
+        json!({"limit": 5, "next": null})
+    );
+    let (s, _) = send(
+        app,
+        Method::GET,
+        "/v1/bgp/ipv4-labeled-unicast?limit=2",
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

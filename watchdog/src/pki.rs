@@ -58,6 +58,8 @@ pub struct Pki {
     pub user_lifetime: Duration,
     /// The IPC CA's current CRL (DER), for every child's identity pusher.
     crl: watch::Sender<Vec<u8>>,
+    /// Bumped by `clock_stepped`: every child's pusher rotates its leaf at once.
+    rotate_now: watch::Sender<u64>,
     /// Every unexpired IPC certificate issued to each user, so they can be
     /// revoked and counted (#1881).
     // ponytail: a user's entry is never removed (that would reset its
@@ -156,6 +158,7 @@ impl Pki {
         let identity = Identity::from_bundle(&own)?;
         Ok(Arc::new(Self {
             crl: watch::Sender::new(own.crl),
+            rotate_now: watch::Sender::new(0),
             ca,
             rest_ca,
             identity,
@@ -285,6 +288,37 @@ impl Pki {
     /// The current IPC CRL, and every change to it from now on.
     pub fn crl(&self) -> watch::Receiver<Vec<u8>> {
         self.crl.subscribe()
+    }
+
+    /// Every change to the forced-rotation counter (`clock_stepped`).
+    pub fn rotate_now(&self) -> watch::Receiver<u64> {
+        self.rotate_now.subscribe()
+    }
+
+    /// `nos-ntpd` moved the clock from `old` to `new` (Unix seconds): the
+    /// leaves are valid by the old time, so mint every daemon leaf again now,
+    /// re-sign the CRL (its dates follow the clock) and rotate the
+    /// watchdog's own identity. The CA is never re-issued: its life is
+    /// 10 years and it is ephemeral (a restart re-keys all).
+    pub fn clock_stepped(&self, old: i64, new: i64) {
+        warn!(old, new, "clock stepped: rotating every IPC certificate");
+        match self.ca.crl_der() {
+            Ok(crl) => {
+                if let Err(e) = self.identity.set_crl(&crl) {
+                    warn!(error = %e, "failed to apply the re-signed crl");
+                }
+                self.crl.send_replace(crl);
+            }
+            Err(e) => warn!(error = %e, "failed to re-sign the crl"),
+        }
+        match self
+            .mint(Role::Watchdog, "")
+            .and_then(|b| self.identity.update(&b))
+        {
+            Ok(()) => info!(peer = ?self.identity.peer(), "ipc identity rotated"),
+            Err(e) => warn!(error = %e, "failed to rotate the watchdog's own identity"),
+        }
+        self.rotate_now.send_modify(|n| *n += 1);
     }
 
     /// Revokes `serials` (certificates issued to `role`/`name`): re-signs the

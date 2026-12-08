@@ -107,6 +107,12 @@ Every command row of the `nos` shell, with the help text of its `?` menu. The `e
 | `clear fdb <domain>` | any | Delete a broadcast domain's dynamic MAC entries. |
 | `clear fdb <domain> mac <mac>` | any | Delete one dynamic MAC entry of a broadcast domain. |
 | `clear fdb <domain> interface <name>` | any | Delete the dynamic MAC entries behind one port. |
+| `show ztp` | any | Show the zero-touch provisioning status. |
+| `ping <host> [routing-table <table>] [source <source>] [count <count>] [size <size>] [interval <interval>] [timeout <timeout>] [ttl <ttl>] [df-bit]` | operational | Send ICMP echo requests to a host and show the replies. |
+| `traceroute <host> [routing-table <table>] [source <source>] [max-hops <max_hops>] [queries <queries>] [timeout <timeout>] [method <method>]` | operational | Show the path to a host, hop by hop. |
+| `mtr <host> [routing-table <table>] [source <source>] [count <count>] [interval <interval>] [size <size>] [max-hops <max_hops>]` | operational | Show per-hop loss and delay to a host (report mode). |
+| `show dhcp-relay` | any | Show the DHCP relay counters per link. |
+| `show ntp` | any | Show the NTP/NTS time status. |
 | `show udld` | any | Show every UDLD-enabled interface. |
 | `clear udld <name>` | any | Release an interface UDLD holds down and restart detection. |
 | `clear lldp unidirectional <name>` | any | Alias of `clear udld <interface>`. |
@@ -134,6 +140,8 @@ Every command row of the `nos` shell, with the help text of its `?` menu. The `e
 | `show bgp routes` | any | Show every BGP instance's IPv4/IPv6 unicast routes with their RPKI validation state. |
 | `show bgp vpnv4` | any | Show every vpnv4 route received from BGP peers, across every instance. |
 | `show bgp vpnv4 rd <rd>` | any | Show the vpnv4 routes of one Route Distinguisher. |
+| `show bgp ipv4 labeled-unicast` | any | Show every IPv4 labeled-unicast route received from BGP peers, across every instance. |
+| `show bgp ipv6 labeled-unicast` | any | Show every IPv6 labeled-unicast route received from BGP peers, across every instance. |
 | `show bgp vpnv6` | any | Show every vpnv6 route received from BGP peers, across every instance. |
 | `show bgp vpnv6 rd <rd>` | any | Show the vpnv6 routes of one Route Distinguisher. |
 | `show ospf neigh` | any | Show a one-line-per-neighbor OSPF adjacency summary across every instance. |

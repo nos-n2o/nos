@@ -56,6 +56,12 @@ pub enum Command {
     },
     /// `show udld` (#1859).
     ShowUdld,
+    /// `show ztp` (#1841).
+    ShowZtp,
+    /// `show ntp` (#1769).
+    ShowNtp,
+    /// `show dhcp-relay` (#1743).
+    ShowDhcpRelay,
     /// `clear udld <if>` / `clear lldp unidirectional <if>` (#1859).
     ClearUdld {
         interface: String,
@@ -153,6 +159,8 @@ pub enum Command {
     /// — a buffer snapshot (default last 200), optionally of one source, at
     /// least `level`, whose rendered line contains `match`; or a live tail
     /// with `--follow`. The clauses come in any order, `match` last.
+    /// `ping`/`traceroute`/`mtr` (#1735): one probe session.
+    Probe(nos_proto::ProbeSpec),
     ShowLog {
         source: Option<String>,
         follow: bool,
@@ -513,6 +521,11 @@ mod tests {
                 name: Some("EDGE".into())
             }
         );
+    }
+
+    #[test]
+    fn show_ztp_parses() {
+        assert_eq!(Command::parse("show ztp"), Command::ShowZtp);
     }
 
     #[test]
@@ -1127,6 +1140,13 @@ mod tests {
             }
         );
         assert_eq!(
+            Command::parse("show bgp ipv6 labeled-unicast"),
+            Command::ShowBgpVpn {
+                family: nos_proto::AddressFamily::Ipv6LabeledUnicast,
+                rd: None
+            }
+        );
+        assert_eq!(
             Command::parse("show bgp vpnv4 rd 65001:1"),
             Command::ShowBgpVpn {
                 family: nos_proto::AddressFamily::Vpnv4Unicast,
@@ -1349,5 +1369,59 @@ mod tests {
             Command::parse("delete"),
             Command::Config("delete".to_string())
         );
+    }
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::*;
+    use nos_proto::{ProbeKind, TraceMethod};
+
+    fn spec(line: &str) -> nos_proto::ProbeSpec {
+        match Command::parse(line) {
+            Command::Probe(s) => s,
+            c => panic!("{line}: {c:?}"),
+        }
+    }
+
+    #[test]
+    fn ping_clauses_in_any_order() {
+        let a = spec("ping 192.0.2.1 count 3 df-bit routing-table rt1 size 10");
+        let b = spec("ping 192.0.2.1 size 10 routing-table rt1 df-bit count 3");
+        assert_eq!(a, b);
+        assert_eq!(a.kind, ProbeKind::Ping);
+        assert_eq!((a.count, a.size, a.df_bit), (Some(3), Some(10), true));
+        assert_eq!(a.routing_table.as_deref(), Some("rt1"));
+        assert_eq!(spec("ping example.net").host.to_string(), "example.net");
+    }
+
+    #[test]
+    fn traceroute_and_mtr() {
+        let t = spec("traceroute 2001:db8::1 method icmp max-hops 4 source eth1");
+        assert_eq!(t.method, Some(TraceMethod::Icmp));
+        assert_eq!((t.max_hops, t.source.as_deref()), (Some(4), Some("eth1")));
+        let m = spec("mtr 192.0.2.1 count 3 interval 200");
+        assert_eq!(
+            (m.kind, m.count, m.interval_ms),
+            (ProbeKind::Mtr, Some(3), Some(200))
+        );
+    }
+
+    #[test]
+    fn bad_input_is_unknown() {
+        for line in [
+            "ping",
+            "ping 192.0.2.1 count",
+            "ping 192.0.2.1 count x",
+            "ping 192.0.2.1 count 1 count 2",
+            "ping 192.0.2.1 df-bit df-bit",
+            "traceroute 192.0.2.1 method tcp",
+            "ping bad_name!",
+        ] {
+            assert!(
+                matches!(Command::parse(line), Command::Unknown(_)),
+                "{line}"
+            );
+        }
     }
 }

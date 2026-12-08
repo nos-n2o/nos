@@ -1,0 +1,15 @@
+[package]
+name    = "nos-dns"
+publish = false
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+tokio     = { workspace = true }
+socket2   = { workspace = true }
+getrandom = { workspace = true }
+thiserror = { workspace = true }

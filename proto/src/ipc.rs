@@ -285,6 +285,28 @@ pub enum Request {
         /// New argon2id password hash.
         hash: String,
     },
+    /// `nos-ztpd`-only (#1841): replace the running config with `config`
+    /// (the parsed ZTP file) and save it. Accepted only while the router is
+    /// at factory default (no `config.yaml` at start, no commit since); the
+    /// config must define at least one user and pass commit validation.
+    /// Replies `Event::Committed`.
+    ZtpApply {
+        /// The provisioned config.
+        config: Box<Config>,
+    },
+    /// `nos-ztpd`-only (#1841): is the router at factory default (it started
+    /// with no user in its config and nothing changed since)? Replies
+    /// `Event::FactoryDefault`.
+    IsFactoryDefault,
+    /// `nos-probed`-only (#1735): the role of the person `name` (the
+    /// certificate's user, with the `claim` role an external backend put in
+    /// it), same lookup as the permission check. Replies `Event::UserRole`.
+    GetUserRole {
+        /// The user's name.
+        name: String,
+        /// The role claim in the user's certificate.
+        claim: Option<crate::UserRole>,
+    },
     /// Names of the running config's IS-IS instances. Replies
     /// `Event::InstanceNames`. Appended last (postcard indexes by position).
     ListIsisInstances,
@@ -359,6 +381,10 @@ pub enum Event {
     ExternalUsers(Vec<(String, u32)>),
     /// Reply to `AccountCommand` (#1155): the command was queued.
     Accounted,
+    /// Reply to `IsFactoryDefault` (#1841).
+    FactoryDefault(bool),
+    /// Reply to `GetUserRole` (#1735).
+    UserRole(crate::UserRole),
 }
 
 /// `^[a-z_][a-z0-9_-]{0,31}$`: what a passwd name may be (no `:`, newline,

@@ -65,6 +65,7 @@ fn attributes_of(r: &RibRoute, next_hop: Ipv4Addr) -> PathAttributes {
 
 fn reach(afi: u16, safi: u8, next_hop: IpAddr) -> MpReachNlri {
     MpReachNlri {
+        labeled: Vec::new(),
         afi,
         safi,
         next_hop,
@@ -80,6 +81,7 @@ fn reach(afi: u16, safi: u8, next_hop: IpAddr) -> MpReachNlri {
 
 fn unreach(afi: u16, safi: u8) -> MpUnreachNlri {
     MpUnreachNlri {
+        labeled: Vec::new(),
         afi,
         safi,
         withdrawn: Vec::new(),
@@ -259,6 +261,7 @@ pub fn rib_route_to_update(prefix: IpNet, id: u32, r: &RibRoute, add_path: bool)
         None => UpdateMessage {
             attributes,
             mp_reach: vec![MpReachNlri {
+                labeled: Vec::new(),
                 afi: afi_of(prefix),
                 safi: 1,
                 next_hop: r.next_hop.unwrap_or(match prefix {
@@ -289,6 +292,7 @@ pub fn rib_withdraw_to_update(prefix: IpNet, id: u32, add_path: bool) -> UpdateM
         },
         IpNet::V6(_) => UpdateMessage {
             mp_unreach: vec![MpUnreachNlri {
+                labeled: Vec::new(),
                 afi: AFI_IPV6,
                 safi: 1,
                 withdrawn: vec![prefix],

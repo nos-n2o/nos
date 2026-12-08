@@ -521,6 +521,26 @@ InterfaceL3Urpf,
     BgpPeerGroupRouteRefreshStaleTime,
     /// `BgpPeerGroup.local_as`
     BgpPeerGroupLocalAs,
+    /// `BgpPeerGroup.allowas_in`
+    BgpPeerGroupAllowasIn,
+    /// `BgpPeerGroup.as_override`
+    BgpPeerGroupAsOverride,
+    /// `BgpPeerGroup.remove_private_as`
+    BgpPeerGroupRemovePrivateAs,
+    /// `BgpPeerGroup.default_originate_ipv4`/`_ipv6`
+    BgpPeerGroupDefaultOriginate,
+    /// `BgpInstance.listen_ranges`
+    BgpInstanceListenRange,
+    /// `BgpListenRange.peer_group`
+    BgpInstanceListenRangePeerGroup,
+    /// `BgpInstance.listen_limit`
+    BgpInstanceListenLimit,
+    /// `BgpInstance.listen_idle`
+    BgpInstanceListenIdle,
+    /// `BgpInstance.interface_peers`
+    BgpInstanceInterfacePeer,
+    /// `BgpInterfacePeer.peer_group`
+    BgpInstanceInterfacePeerGroup,
     /// `BgpInstance.graceful_restart`
     BgpInstanceGracefulRestart,
     /// `BgpPeerGroup.add_path`
@@ -962,7 +982,84 @@ InterfaceL3Urpf,
     /// `BgpPeerGroup.send_hold_time`
     BgpPeerGroupSendHoldTime,
     /// the `commit confirmed [minutes]` command (`CommitTransaction`, armed)
-    CommitConfirmed,    /// `Config.isis_instances`
+    CommitConfirmed,
+    /// `Config.ztp`
+    Ztp,
+    /// `ZtpSettings.disable`
+    ZtpDisable,
+    /// `ZtpSettings.interfaces`
+    ZtpInterfaces,
+    /// `Dns`
+    Dns,
+    /// `DnsServers`
+    DnsServers,
+    /// `DnsServerRoutingTable`
+    DnsServerRoutingTable,
+    /// `DnsSearch`
+    DnsSearch,
+    /// `Ntp`
+    Ntp,
+    /// `NtpServers`
+    NtpServers,
+    /// `NtpSourceAddress`
+    NtpSourceAddress,
+    /// `NtpAddress`
+    NtpAddress,
+    /// `NtpRoutingTable`
+    NtpRoutingTable,
+    /// `NtpNts`
+    NtpNts,
+    /// `NtpPrefer`
+    NtpPrefer,
+    /// `NtpPort`
+    NtpPort,
+    /// `NtpTls`
+    NtpTls,
+    /// `NtpTlsCa`
+    NtpTlsCa,
+    /// `NtpTlsFingerprint`
+    NtpTlsFingerprint,
+    /// `DhcpRelayProfile`
+    DhcpRelayProfile,
+    /// `DhcpRelayServers`
+    DhcpRelayServers,
+    /// `DhcpRelayServerRoutingTable`
+    DhcpRelayServerRoutingTable,
+    /// `DhcpRelaySourceInterface`
+    DhcpRelaySourceInterface,
+    /// `DhcpRelayOption82`
+    DhcpRelayOption82,
+    /// `DhcpRelayOption82Enable`
+    DhcpRelayOption82Enable,
+    /// `DhcpRelayCircuitId`
+    DhcpRelayCircuitId,
+    /// `DhcpRelayRemoteId`
+    DhcpRelayRemoteId,
+    /// `DhcpRelayLinkSelection`
+    DhcpRelayLinkSelection,
+    /// `DhcpRelayServerIdOverride`
+    DhcpRelayServerIdOverride,
+    /// `DhcpRelayMaxHops`
+    DhcpRelayMaxHops,
+    /// `DhcpRelayRateLimit`
+    DhcpRelayRateLimit,
+    /// `InterfaceDhcpRelay`
+    InterfaceDhcpRelay,
+    /// `ProbePolicy`
+    ProbePolicy,
+    /// `ProbePolicyMaxSessions`
+    ProbePolicyMaxSessions,
+    /// `ProbePolicyMaxCount`
+    ProbePolicyMaxCount,
+    /// `ProbePolicyMaxSize`
+    ProbePolicyMaxSize,
+    /// `ProbePolicyMinInterval`
+    ProbePolicyMinInterval,
+    /// `ProbePolicyMaxDuration`
+    ProbePolicyMaxDuration,
+    /// `ProbePolicyRate`
+    ProbePolicyRate,
+    /// `Config.isis_instances`
     IsisInstance,
     /// `IsisInstance.net`
     IsisInstanceNet,

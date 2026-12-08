@@ -64,6 +64,15 @@ fn rpeer() -> ResolvedPeer {
         blackhole: None,
         soft_reconfiguration_inbound: false,
         local_as: None,
+        allowas_in: None,
+        remote_as_kind: None,
+        dynamic_range: None,
+        interface: None,
+        scope_id: None,
+        as_override: false,
+        remove_private_as: None,
+        default_originate_ipv4: None,
+        default_originate_ipv6: None,
         add_path: None,
         add_path_send_count: None,
         role: None,
@@ -77,7 +86,7 @@ fn rpeer() -> ResolvedPeer {
 fn pctx(rp: &ResolvedPeer) -> PeerContext {
     PeerContext {
         remote_address: rp.remote_address,
-        expected_remote_as: rp.remote_as,
+        expected_remote_as: rp.remote_as.into(),
         local_hold_time: rp.hold_time,
         keepalive_override: rp.keepalive_interval,
         mrai: rp.mrai,
@@ -162,6 +171,7 @@ fn remote(enhanced: bool, route_refresh: bool) -> RemoteInfo {
         negotiated_evpn: false,
         negotiated_flowspec: [false; 2],
         negotiated_vpn: [false; 2],
+        negotiated_labeled: [false; 2],
         negotiated_flowspec_vpn: [false; 2],
         negotiated_rtc: false,
         add_path: [AddPathDir::default(); 6],
@@ -222,7 +232,8 @@ fn mp_capabilities_add_extended_next_hop_only_for_a_cross_family_unicast() {
 #[test]
 fn a_cross_family_unicast_needs_the_peers_extended_next_hop() {
     let ctx = NegotiationContext {
-        expected_remote_as: 65002,
+        expected_remote_as: 65002.into(),
+        local_asn: 65000,
         local_hold_time: 90,
         keepalive_override: None,
         address_families: vec![AddressFamily::Ipv4Unicast, AddressFamily::Ipv6Unicast],
@@ -265,7 +276,8 @@ fn a_cross_family_unicast_needs_the_peers_extended_next_hop() {
 #[test]
 fn rtc_is_negotiated_only_when_configured_and_advertised() {
     let ctx = |afs: Vec<AddressFamily>| NegotiationContext {
-        expected_remote_as: 65002,
+        expected_remote_as: 65002.into(),
+        local_asn: 65000,
         local_hold_time: 90,
         keepalive_override: None,
         address_families: afs,
@@ -343,7 +355,8 @@ fn a_malformed_message_in_any_state_sends_its_notification_and_closes() {
         State::OpenSent,
         Event::MalformedMessage(WireError::BadMarker),
         &NegotiationContext {
-            expected_remote_as: 1,
+            expected_remote_as: 1.into(),
+            local_asn: 65000,
             local_hold_time: 90,
             keepalive_override: None,
             address_families: vec![],
@@ -1859,4 +1872,61 @@ async fn slow_reader_is_not_dropped() {
     w.flush().await.unwrap();
     assert!(!w.expired);
     assert_eq!(reader.await.unwrap(), 400_000);
+}
+
+#[test]
+fn expected_as_internal_external_and_exact() {
+    use crate::fsm::ExpectedAs;
+    use nos_proto::RemoteAsKind::{External, Internal};
+    assert_eq!(ExpectedAs::of(65001, None), ExpectedAs::Exact(65001));
+    assert_eq!(ExpectedAs::of(0, Some(Internal)), ExpectedAs::Internal);
+    assert_eq!(ExpectedAs::of(0, Some(External)), ExpectedAs::External);
+    let local = 65000;
+    assert!(ExpectedAs::Exact(65001).accepts(65001, local));
+    assert!(!ExpectedAs::Exact(65001).accepts(65002, local));
+    assert!(ExpectedAs::Internal.accepts(65000, local));
+    assert!(!ExpectedAs::Internal.accepts(65001, local));
+    assert!(ExpectedAs::External.accepts(65001, local));
+    assert!(!ExpectedAs::External.accepts(65000, local));
+    // RFC 7607: AS 0 is never valid, whatever is expected.
+    for e in [
+        ExpectedAs::Exact(0),
+        ExpectedAs::Internal,
+        ExpectedAs::External,
+    ] {
+        assert!(!e.accepts(0, 0), "{e:?}");
+    }
+}
+
+#[test]
+fn a_resolved_peer_of_kind_internal_or_external_has_that_peer_kind() {
+    use crate::session::PeerKind;
+    let mut p = rpeer();
+    p.remote_as = 0;
+    p.remote_as_kind = Some(nos_proto::RemoteAsKind::Internal);
+    assert_eq!(p.kind(65000), PeerKind::Internal);
+    p.remote_as_kind = Some(nos_proto::RemoteAsKind::External);
+    assert_eq!(p.kind(65000), PeerKind::External);
+    assert_eq!(p.expected_as(), crate::fsm::ExpectedAs::External);
+}
+
+#[test]
+fn labeled_encodes_as_safi_4_with_its_label() {
+    let prefix: ipnet::IpNet = "198.51.100.0/24".parse().unwrap();
+    let u = expect_update(outbound_update_to_message(OutboundUpdate::AnnounceLabeled(
+        crate::rib::AdvertisedLabeled {
+            label: 3001,
+            route: route("198.51.100.0/24", "192.0.2.9", false, None),
+        },
+    )));
+    let mp = &u.mp_reach[0];
+    assert_eq!((mp.afi, mp.safi), (AFI_IPV4, message::SAFI_LABELED));
+    assert_eq!(mp.labeled[0].label, 3001);
+    assert_eq!(mp.labeled[0].prefix, prefix);
+    let u = expect_update(outbound_update_to_message(OutboundUpdate::WithdrawLabeled(
+        prefix,
+    )));
+    assert!(u.attributes.is_none());
+    assert_eq!(u.mp_unreach[0].safi, message::SAFI_LABELED);
+    assert_eq!(u.mp_unreach[0].labeled[0].prefix, prefix);
 }

@@ -18,7 +18,7 @@ use utoipa_swagger_ui::{Config, SwaggerUi};
 use crate::auth::{client_auth, MutualTlsScheme};
 use crate::error::ApiError;
 use crate::ipc::Daemons;
-use crate::{clear, login, openapi, show, tx};
+use crate::{clear, login, openapi, probe, show, tx};
 
 #[derive(OpenApi)]
 #[openapi(
@@ -49,7 +49,8 @@ use crate::{clear, login, openapi, show, tx};
         (name = "auth", description = "Getting a client certificate"),
         (name = "show", description = "Read-only operational state"),
         (name = "transactions", description = "Named config transactions"),
-        (name = "clear", description = "Operator actions on live state (never config)")
+        (name = "clear", description = "Operator actions on live state (never config)"),
+        (name = "probe", description = "ping, traceroute and mtr (Server-Sent Events)")
     )
 )]
 struct ApiDoc;
@@ -64,6 +65,9 @@ fn openapi_routes() -> (Router<Daemons>, utoipa::openapi::OpenApi) {
         .routes(routes!(show::route_lookup))
         .routes(routes!(show::fdb))
         .routes(routes!(show::udld))
+        .routes(routes!(show::ztp))
+        .routes(routes!(show::ntp))
+        .routes(routes!(show::dhcp_relay))
         .routes(routes!(show::arp))
         .routes(routes!(show::ipv6_neighbors))
         .routes(routes!(show::interfaces))
@@ -98,6 +102,8 @@ fn openapi_routes() -> (Router<Daemons>, utoipa::openapi::OpenApi) {
         .routes(routes!(show::bgp_routes))
         .routes(routes!(show::bgp_vpnv4))
         .routes(routes!(show::bgp_vpnv6))
+        .routes(routes!(show::bgp_ipv4_labeled))
+        .routes(routes!(show::bgp_ipv6_labeled))
         .routes(routes!(show::bgp_rpki))
         .routes(routes!(show::bgp_bmp))
         .routes(routes!(show::ospf_neighbors))
@@ -111,6 +117,9 @@ fn openapi_routes() -> (Router<Daemons>, utoipa::openapi::OpenApi) {
         .routes(routes!(show::ospfv3_database))
         .routes(routes!(show::ospfv3_routes))
         .routes(routes!(show::ospfv3_instance))
+        .routes(routes!(probe::ping))
+        .routes(routes!(probe::traceroute))
+        .routes(routes!(probe::mtr))
         .routes(routes!(show::isis_neighbors))
         .routes(routes!(show::isis_interfaces))
         .routes(routes!(show::isis_database))

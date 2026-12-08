@@ -398,6 +398,8 @@ async fn push_bgp_routes_full_inserts_into_shared_rib_and_applies_to_driver() {
     writer
         .send(RibRequest::PushBgpRoutes(vec![
             nos_proto::BgpRouteUpdate::Full(vec![nos_proto::BgpRoute {
+                interfaces: std::collections::BTreeMap::new(),
+                next_hop_labels: Vec::new(),
                 tag: None,
                 ibgp: false,
                 prefix,
@@ -456,6 +458,8 @@ async fn push_bgp_full_past_max_frame_is_chunked_and_applied_atomically() {
     };
     let routes: Vec<BgpRoute> = (0..N)
         .map(|i| BgpRoute {
+            interfaces: std::collections::BTreeMap::new(),
+            next_hop_labels: Vec::new(),
             tag: None,
             ibgp: false,
             prefix: nos_proto::IpNet::new(v6(i), 112).unwrap(),
@@ -694,6 +698,8 @@ async fn push_bgp_routes_add_only_calls_apply_delta_when_the_winner_changes() {
     let prefix: nos_proto::IpNet = "203.0.113.0/24".parse().unwrap();
     let next_hop: IpAddr = "203.0.113.1".parse().unwrap();
     let route = nos_proto::BgpRoute {
+        interfaces: std::collections::BTreeMap::new(),
+        next_hop_labels: Vec::new(),
         tag: None,
         ibgp: false,
         prefix,
@@ -732,6 +738,8 @@ async fn push_bgp_routes_add_only_calls_apply_delta_when_the_winner_changes() {
     writer
         .send(RibRequest::PushBgpRoutes(vec![
             nos_proto::BgpRouteUpdate::Add(nos_proto::BgpRoute {
+                interfaces: std::collections::BTreeMap::new(),
+                next_hop_labels: Vec::new(),
                 tag: None,
                 ibgp: false,
                 prefix: other_prefix,
@@ -778,6 +786,8 @@ async fn route_pushes_from_the_wrong_role_are_refused() {
         writer
             .send(RibRequest::PushBgpRoutes(vec![
                 nos_proto::BgpRouteUpdate::Add(nos_proto::BgpRoute {
+                    interfaces: std::collections::BTreeMap::new(),
+                    next_hop_labels: Vec::new(),
                     tag: None,
                     ibgp: false,
                     prefix: "10.9.0.0/24".parse().unwrap(),
@@ -864,6 +874,9 @@ async fn each_query_is_served_to_its_roles_and_refused_to_the_rest() {
         Role::Ribd,
         Role::Fdbd,
         Role::Bfdd,
+        Role::Ntpd,
+        Role::Relayd,
+        Role::Probed,
     ];
     // `nos-sshd` binds inside the VRF but never needs the table id.
     let vrf_name = [&vrf[..], &[Role::Sshd, Role::Watchdog]].concat();
@@ -1019,6 +1032,8 @@ async fn bgp_pushes_are_refused_to_every_other_role() {
         let (mut r, mut w) = connect_as(&path, role.as_str(), "x").await;
         w.send(RibRequest::PushBgpRoutes(vec![
             nos_proto::BgpRouteUpdate::Add(nos_proto::BgpRoute {
+                interfaces: std::collections::BTreeMap::new(),
+                next_hop_labels: Vec::new(),
                 tag: None,
                 ibgp: false,
                 prefix: "10.9.0.0/24".parse().unwrap(),

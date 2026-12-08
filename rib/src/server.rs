@@ -72,6 +72,9 @@ fn vrf_resolver(role: Role) -> bool {
             | Role::Ribd
             | Role::Fdbd
             | Role::Bfdd
+            | Role::Ntpd
+            | Role::Relayd
+            | Role::Probed
     )
 }
 
@@ -95,13 +98,15 @@ fn allowed(role: Role, req: &RibRequest) -> bool {
         RibRequest::PushBgpRoutes(_)
         | RibRequest::PushEvpnRoutes(_)
         | RibRequest::PushVpnRoutes(_)
+        | RibRequest::AllocateBgpLabels { .. }
         | RibRequest::BgpRouteCount => role == Role::Bgpd,
         // `nos-ospfv3d` shares the OSPF route source: its SPF results are
         // pushed with the same request.
         RibRequest::PushOspfRoutes { .. } => matches!(role, Role::Ospfd | Role::Ospfv3d),
-        // The ILM set of segment routing (#1165, #1968): every SR-capable IGP.
+        // The ILM set of segment routing (#1165, #1968): every SR-capable IGP;
+        // labeled-unicast BGP (#1819) pushes its swap/pop entries here too.
         RibRequest::PushMplsRoutes { .. } => {
-            matches!(role, Role::Ospfd | Role::Ospfv3d | Role::Isisd)
+            matches!(role, Role::Ospfd | Role::Ospfv3d | Role::Isisd | Role::Bgpd)
         }
         // IS-IS routes: only `nos-isisd` (instance = identity name).
         RibRequest::PushIsisRoutes { .. } => role == Role::Isisd,
@@ -139,6 +144,7 @@ async fn handle_connection(stream: nos_pki::Stream, role: Role, name: String, ct
             Ok(
                 RibRequest::PushOspfRoutes { instance, .. }
                 | RibRequest::PushMplsRoutes { instance, .. }
+                | RibRequest::AllocateBgpLabels { instance, .. }
                 | RibRequest::PushIsisRoutes { instance, .. },
             ) if instance != name => {
                 // A daemon pushes only as itself (identity `nos://ospfd/<name>`,
@@ -337,12 +343,13 @@ fn routes_page(
     RibEvent::RoutesPage { routes, next }
 }
 
-/// The IGP family a pushing role's owner key carries (`Ospf` for every
-/// role that never pushes IGP routes: `allowed` refused them already).
+/// The owner family a pushing role's routes and ILM set carry (`Ospf` for
+/// every role that never pushes them: `allowed` refused them already).
 fn push_family(role: Role) -> IgpFamily {
     match role {
         Role::Ospfv3d => IgpFamily::Ospfv3,
         Role::Isisd => IgpFamily::Isis,
+        Role::Bgpd => IgpFamily::Bgp,
         _ => IgpFamily::Ospf,
     }
 }
@@ -447,6 +454,16 @@ async fn dispatch(ctx: &Context, family: IgpFamily, req: RibRequest) -> Option<R
             None
         }
         RibRequest::GetEvpnIrb => Some(RibEvent::EvpnIrb(ctx.rib.read().await.evpn.irb())),
+        RibRequest::AllocateBgpLabels { instance, keys } => {
+            let prefixes: Vec<_> = keys.iter().map(|k| k.prefix).collect();
+            Some(match ctx.driver.bgp_labels(&instance, &prefixes).await {
+                Ok(labels) => RibEvent::BgpLabels(keys.into_iter().zip(labels).collect()),
+                Err(e) => {
+                    error!(table = %ctx.table, instance = %instance, error = %e, "bgp label allocation failed");
+                    RibEvent::Error(format!("bgp label allocation failed: {e}"))
+                }
+            })
+        }
         RibRequest::PushVpnRoutes(updates) => {
             apply_vpn_route_update(ctx, updates).await;
             None
@@ -919,7 +936,17 @@ fn bgp_entry(r: BgpRoute) -> RibEntry {
         next_hops: if r.discard {
             Vec::new()
         } else {
-            r.next_hops.into_iter().map(|h| (h, None).into()).collect()
+            // RFC 8277 (#1819): the label stack to push toward each hop.
+            let labels = r.next_hop_labels;
+            r.next_hops
+                .into_iter()
+                .enumerate()
+                .map(|(i, h)| {
+                    let mut hop: nos_proto::NextHop = (h, None).into();
+                    hop.labels = labels.get(i).cloned().unwrap_or_default();
+                    hop
+                })
+                .collect()
         },
         source: RouteSource::Bgp,
         backup: r.backup_next_hop.filter(|_| !r.discard),
@@ -928,7 +955,8 @@ fn bgp_entry(r: BgpRoute) -> RibEntry {
         backup_labels: Vec::new(),
         distance: None,
         tag: r.tag,
-        interfaces: std::collections::BTreeMap::new(),
+        // #1742: the device of each link-local gateway (unnumbered peers).
+        interfaces: r.interfaces,
         class: Some(if r.ibgp {
             RouteClass::Ibgp
         } else {
@@ -1153,6 +1181,47 @@ mod authz_tests {
         assert!(entry.next_hops[1].labels.is_empty(), "missing stack: plain");
     }
 
+    /// #1819: `nos-bgpd`'s labels are stable per prefix, and its ILM set
+    /// is its own owner beside an OSPF instance of the same name.
+    #[tokio::test]
+    async fn bgp_labels_and_ilm_set() {
+        use nos_proto::rib::LabelKey;
+        use nos_proto::IlmRoute;
+        let driver = Arc::new(crate::NoopRibDriver::default());
+        let ctx = Context {
+            table: "rt1".into(),
+            rib: Arc::new(RwLock::new(Rib::new())),
+            kernel: Arc::new(KernelGate::default()),
+            driver: driver.clone(),
+        };
+        let ask = |p: &str| RibRequest::AllocateBgpLabels {
+            instance: "bgp-test-1819".into(),
+            keys: vec![LabelKey {
+                prefix: p.parse().unwrap(),
+            }],
+        };
+        let Some(RibEvent::BgpLabels(a)) = dispatch(&ctx, IgpFamily::Bgp, ask("10.0.0.0/8")).await
+        else {
+            panic!("no labels");
+        };
+        let Some(RibEvent::BgpLabels(b)) = dispatch(&ctx, IgpFamily::Bgp, ask("10.0.0.0/8")).await
+        else {
+            panic!("no labels");
+        };
+        assert_eq!(a, b);
+        assert!(a[0].1 >= crate::driver::table_registry::BGP_LABEL_BASE);
+        let push = |label| RibRequest::PushMplsRoutes {
+            instance: "o1".into(),
+            routes: vec![IlmRoute {
+                label,
+                hops: vec![],
+            }],
+        };
+        dispatch(&ctx, IgpFamily::Ospf, push(16001)).await;
+        dispatch(&ctx, IgpFamily::Bgp, push(100_001)).await;
+        assert_eq!(driver.ilm_routes("rt1").len(), 2, "two owners");
+    }
+
     /// The ILM set reaches the driver merged, per owner, and a pushed
     /// set replaces the previous one (#1165).
     #[tokio::test]
@@ -1278,11 +1347,34 @@ mod authz_tests {
         assert!(!ospf_entry(route(None, Some(ip), true)).backup_tunnel);
     }
 
+    /// #1742/#1819: a pushed BGP route keeps the device of its link-local
+    /// gateway and the label stack of each hop.
+    #[test]
+    fn a_bgp_route_keeps_its_interfaces_and_labels() {
+        let ll: std::net::IpAddr = "fe80::2".parse().unwrap();
+        let e = bgp_entry(BgpRoute {
+            interfaces: [(ll, "eth1".to_string())].into(),
+            next_hop_labels: vec![vec![3001]],
+            tag: None,
+            ibgp: false,
+            prefix: "198.51.100.0/24".parse().unwrap(),
+            next_hops: vec![ll, "10.0.0.2".parse().unwrap()],
+            backup_next_hop: None,
+            discard: false,
+            metric: None,
+        });
+        assert_eq!(e.interfaces[&ll], "eth1");
+        assert_eq!(e.next_hops[0].labels, vec![3001]);
+        assert_eq!(e.next_hops[1].labels, [] as [u32; 0]);
+    }
+
     /// RFC 7999: a BGP discard has no hop or backup and is reported as a
     /// blackhole; an OSPF ABR discard is a plain discard.
     #[test]
     fn a_bgp_discard_is_a_blackhole_and_an_ospf_one_is_not() {
         let b = bgp_entry(BgpRoute {
+            interfaces: std::collections::BTreeMap::new(),
+            next_hop_labels: Vec::new(),
             tag: None,
             ibgp: false,
             prefix: "198.51.100.7/32".parse().unwrap(),
@@ -1293,6 +1385,8 @@ mod authz_tests {
         });
         assert!(b.is_discard() && b.backup.is_none());
         let normal = bgp_entry(BgpRoute {
+            interfaces: std::collections::BTreeMap::new(),
+            next_hop_labels: Vec::new(),
             tag: None,
             ibgp: false,
             prefix: "198.51.100.8/32".parse().unwrap(),
@@ -1390,7 +1484,17 @@ mod authz_tests {
                         routes: vec![]
                     }
                 ),
-                matches!(role, Role::Ospfd | Role::Ospfv3d | Role::Isisd)
+                matches!(role, Role::Ospfd | Role::Ospfv3d | Role::Isisd | Role::Bgpd)
+            );
+            assert_eq!(
+                allowed(
+                    role,
+                    &RibRequest::AllocateBgpLabels {
+                        instance: String::new(),
+                        keys: vec![]
+                    }
+                ),
+                role == Role::Bgpd
             );
             assert_eq!(
                 allowed(role, &RibRequest::PushEvpnRoutes(EvpnUpdate::Full(vec![]))),
@@ -1440,6 +1544,7 @@ mod authz_tests {
         assert_eq!(push_family(Role::Ospfd), IgpFamily::Ospf);
         assert_eq!(push_family(Role::Ospfv3d), IgpFamily::Ospfv3);
         assert_eq!(push_family(Role::Isisd), IgpFamily::Isis);
+        assert_eq!(push_family(Role::Bgpd), IgpFamily::Bgp);
     }
 
     /// An SR repair tunnel's labels ride the backup next hop; they are part of
@@ -1561,6 +1666,8 @@ mod authz_tests {
         assert!(d.teardown("t").await.is_ok());
         assert_eq!((d.vrf_name("t").await, d.table_id("t").await), (None, None));
         let r = |p: &str| BgpRoute {
+            interfaces: std::collections::BTreeMap::new(),
+            next_hop_labels: Vec::new(),
             tag: None,
             ibgp: false,
             prefix: p.parse().unwrap(),
@@ -1761,6 +1868,8 @@ mod authz_tests {
         };
         let (probe, ctx) = fresh().await;
         let bgp = BgpRoute {
+            interfaces: std::collections::BTreeMap::new(),
+            next_hop_labels: Vec::new(),
             tag: None,
             ibgp: false,
             prefix: p,

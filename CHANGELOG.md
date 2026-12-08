@@ -12,6 +12,11 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 ### Added
 
 - **IS-IS extensions**: RFC 5304/5310 authentication (`area-authentication`, `domain-authentication`, profile `hello-authentication`), RFC 6213 BFD (`bfd-profile`), RFC 8706 graceful restart (`graceful-restart mode helper|restarter|off`), RFC 5120 IPv6 multi-topology (`multi-topology ipv6`), RFC 8667 segment routing (`segment-routing`), RFC 5286 LFA and RFC 7490 remote LFA by IP-in-IP or SR tunnel (`lfa`, `remote-lfa`); REST `GET /v1/isis/status` and `/v1/isis/segment-routing`. See [IS-IS](docs/protocols/isis.md).
+- **ping, traceroute, mtr**: `ping`, `traceroute` and `mtr` in operational mode and `POST /v1/ping|traceroute|mtr` (Server-Sent Events), VRF-aware, run by the new `nos-probed`; limits in the `probe-policy` section. See [ping](docs/protocols/ping.md).
+- **DHCP relay**: `dhcp-relay-profile` with `dhcp-relay` on an interface, subinterface or broadcast domain relays DHCPv4 (option 82, link selection, server-id override) and DHCPv6 to servers in any VRF, run by the new `nos-relayd`; `show dhcp-relay` and `GET /v1/dhcp-relay` count relayed packets and drops. See [DHCP relay](docs/protocols/dhcp-relay.md).
+- **BGP**: RFC 8277 labeled unicast (`address-family ipv4-labeled-unicast|ipv6-labeled-unicast`): received labels installed as MPLS push, local routes sent with implicit null, re-advertised routes get a label from `nos-ribd` with an MPLS swap, `show bgp ipv4|ipv6 labeled-unicast`. See [BGP](docs/protocols/bgp.md#labeled-unicast-rfc-8277).
+- **BGP**: dynamic neighbours (`listen-range`, `listen-limit`, `listen-idle`, MD5/TCP-AO keys on the whole prefix) and unnumbered peers (`interface-peer`, the link-local neighbour learned from `nos-radvd`, IPv4 over it with RFC 8950). See [BGP](docs/protocols/bgp.md#dynamic-neighbours-listen-range).
+- **BGP**: peer-group `allowas-in`, `as-override`, `remove-private-as [all] [replace-as]`, `default-originate-ipv4|ipv6 [policy]` and `remote-as internal|external`. See [BGP](docs/protocols/bgp.md#as-path-knobs-and-default-originate).
 - **Layer 2 protection**: per-port MAC limit (`mac-limit`, actions `log`, `drop`, `shutdown`), broadcast and multicast storm control (`storm-broadcast`, `storm-multicast`, `storm-action drop|shutdown`, `show storm-control`), and SPAN/ERSPAN type II and III port mirroring in a VRF underlay (`mirror-session`, ACL `mirror`, `show mirror-session`). See [Port mirroring](docs/protocols/mirror.md) and [L2 switching](docs/protocols/l2-switching.md).
 - **IS-IS**: `nos-isisd` originates and floods LSPs (CSNP/PSNP, DIS pseudonode, purges), runs the SPF per level (ECMP, overload, attached bit, route leaking, narrow metrics read) and installs the routes with distance 115; `redistribute ... to isis`, `isis instance <name> leak-level-2-into-level-1`, `routing-table <name> distance isis`, REST `GET /v1/isis/database` and `/v1/isis/routes`. See [IS-IS](docs/protocols/isis.md).
 
@@ -30,6 +35,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - **Security**: post-quantum mutual TLS on every IPC connection and on the REST API (hybrid ML-KEM key exchange, ML-DSA-65 certificates).
 
 - **Password recovery**: `nos-watchdogd --reset-admin` (router running) and `nos-configd --reset-admin` (router stopped) set the `admin` password as root. See [Password recovery](docs/backup-restore.md#password-recovery).
+- **Zero-touch provisioning**: a router with no user in its config asks DHCP (options 67, 224, 225) for a config file over `http://` (SHA-256 hash) or `https://` (key pin) and applies it; `show ztp`, `set ztp disable`. DHCP is not authenticated: use it on a trusted segment only. See [Zero-touch provisioning](docs/protocols/system.md#zero-touch-provisioning) (#1841).
 - **OSPF graceful restart on a LAN**: a restarted DR takes the DR role back and a helper keeps it as DR (RFC 3623 §2.2, §3) (#1795).
 - **OSPF DR/BDR change**: an adjacency the new DR/BDR pair no longer needs drops back to 2-Way (RFC 2328 §10.3) (#1803).
 - **OSPFv3 restart**: Link State IDs of Inter-Area-Prefix, AS-External and NSSA LSAs are derived from the prefix and survive a restart (RFC 5187 §3.1) (#1813).
@@ -43,6 +49,8 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - `show fdb` and `clear fdb` for plain broadcast domains: the bridge MAC table with kind, port, VLAN and age (#1738).
 - QinQ: a switching-profile member tag `dot1ad <S-VID>` (802.1ad sub-link `<port>.ad<N>`), and `isolated` on a member (private-VLAN style isolated ports); proven with frames on the wire (isolated hosts do not ping, S100/C200 double tag seen with tcpdump) (#1851, #1855).
 - UDLD (`nos-udldd`, RFC 5171): `udld off|log|shutdown`, `udld-recovery`, `show udld`, `clear udld` (alias `clear lldp unidirectional`). No interoperability with Cisco or other vendors is claimed: the Echo TLV layout and several constants are not in the RFC, and the proof is NOS to NOS plus unit vectors (#1859).
+- **NTP and NTS**: `nos-ntpd` sets the clock from NTP servers, with NTS (RFC 8915); `ntp server ...`, `show ntp`. See [Time](docs/protocols/system.md#time-ntp-and-nts).
+- **DNS resolver**: `dns server ... [routing-table]` and `dns search` give `nos-dns` its servers; syslog, RADIUS, TACACS+, BMP and NTP servers and `ping` take a host name as well as an IP, resolved in the VRF of the server. See [DNS resolver](docs/protocols/system.md).
 - EVPN ECMP: `maximum-paths` on an IP-VRF's `bgp-instance` installs a Type 5 or symmetric IRB host route over up to N routers as one nexthop group (#1745).
 
 ### Changed

@@ -47,6 +47,7 @@ async fn sample_interfaces() -> Interfaces {
                     shutdown: false,
                     l3: nos_proto::L3Settings::default(),
                     ra_profile: None,
+                    dhcp_relay: None,
                     mtu: None,
                     acl_in: None,
                     acl_out: None,

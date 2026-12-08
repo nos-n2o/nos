@@ -26,6 +26,8 @@ fn bit(family: AddressFamily) -> u16 {
         AddressFamily::RtConstraint => 128,
         AddressFamily::Vpnv4Flowspec => 256,
         AddressFamily::Vpnv6Flowspec => 512,
+        AddressFamily::Ipv4LabeledUnicast => 1024,
+        AddressFamily::Ipv6LabeledUnicast => 2048,
     }
 }
 
@@ -42,6 +44,8 @@ pub fn afi_safi(family: AddressFamily) -> (u16, u8) {
         AddressFamily::RtConstraint => (1, crate::message::SAFI_RTC),
         AddressFamily::Vpnv4Flowspec => (1, crate::message::SAFI_FLOWSPEC_VPN),
         AddressFamily::Vpnv6Flowspec => (2, crate::message::SAFI_FLOWSPEC_VPN),
+        AddressFamily::Ipv4LabeledUnicast => (1, crate::message::SAFI_LABELED),
+        AddressFamily::Ipv6LabeledUnicast => (2, crate::message::SAFI_LABELED),
     }
 }
 
@@ -329,7 +333,7 @@ mod tests {
             let (afi, safi) = afi_safi(f);
             assert_eq!(family_of(afi, safi), Some(f));
         }
-        assert_eq!(seen, 0x3ff);
+        assert_eq!(seen, 0xfff);
         assert_eq!(afi_safi(AddressFamily::RtConstraint), (1, 132));
         let gr = cap(true, &[(AddressFamily::RtConstraint, true)]);
         assert!(gr.has(AddressFamily::RtConstraint) && !gr.has(AddressFamily::Vpnv4Unicast));

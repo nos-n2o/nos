@@ -35,6 +35,7 @@ pub mod lacp;
 pub mod lldp;
 /// Wire types of `nos-logd`: levels, entries, requests.
 pub mod log;
+pub mod ntp;
 /// Config edit operations (`ConfigOp`) and their application to a `Config`.
 pub mod ops;
 pub mod ospf;
@@ -42,7 +43,9 @@ pub mod ospfv3;
 /// Opaque keyset-pagination cursors shared by the paged queries (#714).
 pub mod page;
 pub mod paths;
+pub mod probe;
 pub mod radv;
+pub mod relay;
 /// Wire types spoken to and by `nos-ribd`: route sources, pushes, lookups.
 pub mod rib;
 /// The configuration schema: every object an operator can configure.
@@ -56,6 +59,7 @@ pub mod view;
 #[cfg(test)]
 mod view_annot_tests;
 pub mod yang;
+pub mod ztp;
 pub use version::VersionInfo;
 
 pub use acl::{
@@ -70,11 +74,12 @@ pub use bfd::{
 pub use bgp::{
     BgpBfdState, BgpEvent, BgpRequest, BgpRouteCursor, BgpRouteSummary, BgpSessionState,
     BmpFrameCounts, BmpStationState, BmpStationStatus, EvpnRouteCursor, EvpnRouteSummary,
-    FamilyReeval, FlowspecRouteCursor, FlowspecRouteSummary, GrFamily, GrSummary, MessageCounts,
-    NegotiatedSummary, NotificationInfo, PeerIdleStatus, PeerSummary, PrefixCounts,
-    RedistributeUpdate, RedistributedRoute, ReevalFamily, ResetReason, RpkiCacheStatus,
-    RpkiSessionState, RpkiValidationState, UnknownAttributeSummary, VpnPrefix, VpnPrefixUpdate,
-    VpnRouteCursor, VpnRouteSummary, BGP_PAGE_MAX,
+    FamilyReeval, FlowspecRouteCursor, FlowspecRouteSummary, GrFamily, GrSummary,
+    LabeledRouteCursor, LabeledRouteSummary, MessageCounts, NegotiatedSummary, NotificationInfo,
+    PeerIdleStatus, PeerSummary, PrefixCounts, RedistributeUpdate, RedistributedRoute,
+    ReevalFamily, ResetReason, RpkiCacheStatus, RpkiSessionState, RpkiValidationState,
+    UnknownAttributeSummary, VpnPrefix, VpnPrefixUpdate, VpnRouteCursor, VpnRouteSummary,
+    BGP_PAGE_MAX,
 };
 pub use broker::{
     ticket_from_env, ticket_to_env, Role, ServiceRef, WatchdogEvent, WatchdogRequest, CERT_LIMIT,
@@ -115,6 +120,7 @@ pub use lacp::{
 };
 pub use lldp::{LldpEvent, LldpLinkStats, LldpNeighbor, LldpRequest};
 pub use log::{LogEntry, LogEvent, LogLevel, LogRequest};
+pub use ntp::{NtpEvent, NtpRequest, NtpServerStatus, NtpStatus};
 pub use ops::{
     AdminOp, AsPathListOp, BfdProfileOp, BgpInstanceOp, BgpPeerGroupOp, BgpPeerOp,
     BroadcastDomainOp, CommunityAliasOp, CommunityGroupOp, ConfigOp, InterfaceOp, IsisInstanceOp,
@@ -137,7 +143,14 @@ pub use paths::{
     DEFAULT_CONFIG_SOCKET, DEFAULT_LOG_SOCKET, DEFAULT_PKI_CA, DEFAULT_PKI_DIR,
     DEFAULT_WATCHDOG_SOCKET,
 };
-pub use radv::{RadvEvent, RadvForeignRouter, RadvLinkAdvertisement, RadvLinkStats, RadvRequest};
+pub use probe::{
+    HopStat, ProbeEvent, ProbeKind, ProbeRequest, ProbeSpec, RefusalKind, ReplyKind, Summary,
+    TraceMethod,
+};
+pub use radv::{
+    RadvEvent, RadvForeignRouter, RadvLinkAdvertisement, RadvLinkStats, RadvNeighbour, RadvRequest,
+};
+pub use relay::{RelayEvent, RelayLinkStatus, RelayRequest, RelayStatus};
 pub use rib::{
     BgpRoute, BgpRouteUpdate, EvpnRouteInfo, IlmRoute, IsisRoute, IsisRouteUpdate, NextHop,
     OspfRoute, OspfRouteUpdate, PrefixRoutes, ResolvedNextHop, RibEvent, RibRequest, RibSummary,
@@ -148,34 +161,36 @@ pub use schema::{
     effective_tag, loopback_table_name, parse_fingerprint, redact_at, Aaa, AddressFamily, Admin,
     AdminKey, AsPathList, BfdAuth, BfdAuthMethod, BfdProfile, BgpAddPath, BgpAggregate,
     BgpAoAlgorithm, BgpAoKey, BgpAuth, BgpBlackhole, BgpConfederation, BgpDamping,
-    BgpFlowspecValidation, BgpGracefulRestart, BgpInstance, BgpLocalAs, BgpMacMobility,
-    BgpMaximumPrefix, BgpPeer, BgpPeerGroup, BgpPrefixLimit, BgpRole, BgpShutdown, BmpMonitor,
-    BmpMonitorOut, BmpStation, BroadcastDomain, CommunityAlias, CommunityGroup, Config,
-    ConversationRange, DfAlgorithm, ErspanVersion, EsRedundancy, Forwarding, InnerVlan, Interface,
-    InterfaceAddress, IsisInstance, IsisMetricStyle, IsisNetworkType, IsisProfile, IsisType,
-    L3Settings, LacpMode, LacpPortAlgorithm, LacpRate, LacpVersion, LldpDestination, LldpSettings,
-    LoggingSettings, LoginBackend, LoginPolicy, MacLimitAction, MirrorDirection, MirrorSession,
-    MirrorSource, NetworkType, NextHopMode, OspfArea, OspfAreaRange, OspfAreaType, OspfAuth,
-    OspfCryptoAlgorithm, OspfCryptoKey, OspfInstance, OspfPrefixSid, OspfProfile, OspfVirtualLink,
-    Ospfv3AddressFamily, Ospfv3Area, Ospfv3AreaRange, Ospfv3Instance, Ospfv3Profile,
-    Ospfv3VirtualLink, PolicyDefinition, PortAggregate, PortAggregateMode, PrefixList,
-    PrefixListEntry, RadiusServer, Redistribute, RedistributeSource, RedistributeTarget, RestApi,
-    RoleAttribute, RoutingTable, RoutingTableDistance, RoutingTableEvpn, RoutingTableVpn,
-    RpkiCache, SegmentRouting, SourceAddress, SpfThrottle, SshServer, StaticNextHop, StaticRoute,
+    BgpDefaultOriginate, BgpFlowspecValidation, BgpGracefulRestart, BgpInstance, BgpInterfacePeer,
+    BgpListenRange, BgpLocalAs, BgpMacMobility, BgpMaximumPrefix, BgpPeer, BgpPeerGroup,
+    BgpPrefixLimit, BgpRemovePrivateAs, BgpRole, BgpShutdown, BmpMonitor, BmpMonitorOut,
+    BmpStation, BroadcastDomain, CommunityAlias, CommunityGroup, Config, ConversationRange,
+    DfAlgorithm, ErspanVersion, EsRedundancy, Forwarding, InnerVlan, Interface, InterfaceAddress,
+    IsisInstance, IsisMetricStyle, IsisNetworkType, IsisProfile, IsisType, L3Settings, LacpMode,
+    LacpPortAlgorithm, LacpRate, LacpVersion, LldpDestination, LldpSettings, LoggingSettings,
+    LoginBackend, LoginPolicy, MacLimitAction, MirrorDirection, MirrorSession, MirrorSource,
+    NetworkType, NextHopMode, OspfArea, OspfAreaRange, OspfAreaType, OspfAuth, OspfCryptoAlgorithm,
+    OspfCryptoKey, OspfInstance, OspfPrefixSid, OspfProfile, OspfVirtualLink, Ospfv3AddressFamily,
+    Ospfv3Area, Ospfv3AreaRange, Ospfv3Instance, Ospfv3Profile, Ospfv3VirtualLink,
+    PolicyDefinition, PortAggregate, PortAggregateMode, PrefixList, PrefixListEntry, RadiusServer,
+    Redistribute, RedistributeSource, RedistributeTarget, RemoteAsKind, RestApi, RoleAttribute,
+    RoutingTable, RoutingTableDistance, RoutingTableEvpn, RoutingTableVpn, RpkiCache,
+    SegmentRouting, SourceAddress, SpfThrottle, SshServer, StaticNextHop, StaticRoute,
     StaticRoutingInstance, StormAction, StpMode, Subinterface, SwitchingProfile,
     SwitchingProfileMember, SyslogFacility, SyslogServer, SyslogTls, SyslogTransport,
     TacacsAuthentication, TacacsServer, UdldMode, Urpf, User, UserRole, VlanTag,
     CONNECT_RETRY_TIME_DEFAULT_SECS, DEAD_INTERVAL_DEFAULT, GR_RESTART_TIME_DEFAULT,
     GR_SELECTION_DEFERRAL_TIME_DEFAULT, GR_STALE_TIME_DEFAULT, HELLO_INTERVAL_DEFAULT,
-    HOLD_TIME_DEFAULT, HOLD_TIME_FLOOR, LOCKOUT_WINDOW_SECS_DEFAULT, LOOPBACK_PREFIX,
-    MAX_FAILURES_DEFAULT, PASSWORD_HASH_PREFIX, PRIORITY_DEFAULT, RADIUS_ACCT_PORT_DEFAULT,
-    RADIUS_PORT_DEFAULT, RADIUS_RETRIES_DEFAULT, RADIUS_TIMEOUT_DEFAULT_SECS,
-    REDISTRIBUTE_TAG_DEFAULT, REST_API_PORT_DEFAULT, ROUTE_REFRESH_STALE_TIME_DEFAULT_SECS,
-    RPKI_RTR_PORT_DEFAULT, SSH_HOST_KEY_LABEL, SSH_SERVER_PORT_DEFAULT, TACACS_PORT_DEFAULT,
-    TACACS_TIMEOUT_DEFAULT_SECS,
+    HOLD_TIME_DEFAULT, HOLD_TIME_FLOOR, LISTEN_IDLE_DEFAULT, LISTEN_LIMIT_DEFAULT,
+    LOCKOUT_WINDOW_SECS_DEFAULT, LOOPBACK_PREFIX, MAX_FAILURES_DEFAULT, PASSWORD_HASH_PREFIX,
+    PRIORITY_DEFAULT, RADIUS_ACCT_PORT_DEFAULT, RADIUS_PORT_DEFAULT, RADIUS_RETRIES_DEFAULT,
+    RADIUS_TIMEOUT_DEFAULT_SECS, REDISTRIBUTE_TAG_DEFAULT, REST_API_PORT_DEFAULT,
+    ROUTE_REFRESH_STALE_TIME_DEFAULT_SECS, RPKI_RTR_PORT_DEFAULT, SSH_HOST_KEY_LABEL,
+    SSH_SERVER_PORT_DEFAULT, TACACS_PORT_DEFAULT, TACACS_TIMEOUT_DEFAULT_SECS,
 };
 pub use stp::{
     StpEvent, StpInstance, StpInstancePort, StpMst, StpPortCounters, StpPortInfo, StpRequest,
     StpRole, StpState, StpSummary, StpTcCause, StpTopology,
 };
 pub use udld::{UdldEvent, UdldPortStatus, UdldRequest, UdldState};
+pub use ztp::{ZtpEvent, ZtpRequest, ZtpState, ZtpStatus};

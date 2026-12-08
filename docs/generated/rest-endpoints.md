@@ -17,6 +17,8 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | GET | `/v1/bgp/bmp` | BMP station connections and frame counters (RFC 7854), per instance | show |
 | GET | `/v1/bgp/evpn` | One page of received EVPN routes, per instance | show |
 | GET | `/v1/bgp/flowspec` | One page of received Flowspec routes, per instance | show |
+| GET | `/v1/bgp/ipv4-labeled-unicast` | One page of received IPv4 labeled-unicast routes (RFC 8277, SAFI 4), per instance | show |
+| GET | `/v1/bgp/ipv6-labeled-unicast` | One page of received IPv6 labeled-unicast routes (RFC 8277, SAFI 4), per instance | show |
 | GET | `/v1/bgp/routes` | One page of IPv4/IPv6 unicast routes with RPKI origin validation state, per instance | show |
 | GET | `/v1/bgp/rpki` | RPKI cache sessions (RFC 8210), per instance | show |
 | GET | `/v1/bgp/summary` | BGP session summary, per instance | show |
@@ -30,6 +32,7 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | GET | `/v1/config` | Running config | show |
 | POST | `/v1/config/save` | Save the running config to disk | transactions |
 | GET | `/v1/config/status` | Is the running config saved? | transactions |
+| GET | `/v1/dhcp-relay` | DHCP relay counters per link and family: relayed packets and drops by reason | show |
 | GET | `/v1/fdb/{domain}` | A broadcast domain's forwarding database: local and EVPN-learned MACs, flood list | show |
 | POST | `/v1/fdb/{domain}/clear` | Delete the dynamic MAC entries of a plain broadcast domain's bridge | clear |
 | GET | `/v1/flowspec` | Every flowspec rule nos-acld holds: installed or why not, with packet and byte counters | show |
@@ -55,8 +58,10 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | GET | `/v1/logs` | Log buffer snapshot | show |
 | GET | `/v1/logs/follow` | Follow the log (Server-Sent Events) | show |
 | GET | `/v1/mirror-session` | Every mirror session source with its state and copied packet and byte counters | show |
+| POST | `/v1/mtr` | Per-hop loss and delay (Server-Sent Events) | probe |
 | GET | `/v1/multicast-snooping` | Multicast groups learned by every broadcast domain with IGMP or MLD snooping on (config order) | show |
 | GET | `/v1/multicast-snooping/{domain}` | Multicast groups, listening ports and router ports of one broadcast domain's bridge | show |
+| GET | `/v1/ntp` | NTP/NTS time status: synchronized, step, slew, per-server state | show |
 | GET | `/v1/ospf/database` | OSPF LSDB summary, per instance | show |
 | GET | `/v1/ospf/instance` | OSPF instance summary (router id, ABR/ASBR, SPF, areas), per instance | show |
 | GET | `/v1/ospf/interfaces` | OSPF interfaces, per instance | show |
@@ -68,6 +73,7 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | GET | `/v1/ospfv3/interfaces` | OSPFv3 interfaces, per instance | show |
 | GET | `/v1/ospfv3/neighbors` | OSPFv3 neighbors, per instance | show |
 | GET | `/v1/ospfv3/routes` | OSPFv3 routes, per instance | show |
+| POST | `/v1/ping` | ICMP echo to a host (Server-Sent Events) | probe |
 | GET | `/v1/port-aggregates` | Every port aggregate | show |
 | GET | `/v1/port-aggregates/{name}` | One port aggregate | show |
 | POST | `/v1/renew` | Renew the client certificate | auth |
@@ -85,6 +91,7 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | POST | `/v1/spanning-tree/port/{interface}/err-disabled/clear` | Bring a port that BPDU guard shut down back up | clear |
 | POST | `/v1/spanning-tree/port/{interface}/mcheck` | Re-probe one spanning-tree port for RSTP (mcheck) | clear |
 | GET | `/v1/storm-control` | Every storm-control limit with its matched and dropped packet counters | show |
+| POST | `/v1/traceroute` | Path to a host (Server-Sent Events) | probe |
 | DELETE | `/v1/transactions/{tx}` | Discard the transaction | transactions |
 | GET | `/v1/transactions/{tx}` | The whole in-progress config | transactions |
 | PATCH | `/v1/transactions/{tx}` | Merge-patch the whole config (or one subsection) | transactions |
@@ -93,5 +100,6 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | GET | `/v1/udld` | Every UDLD-enabled interface: mode, verdict, neighbours, err-disabled | show |
 | POST | `/v1/udld/{interface}/clear` | Release an interface UDLD holds down and restart detection | clear |
 | GET | `/v1/version` | Build version and revision of nos-restd | show |
+| GET | `/v1/ztp` | Zero-touch provisioning: state, interface, URL, last error, attempts | show |
 
-767 more paths address the configuration tree, one per schema node, under `/v1/transactions/{tx}/<path>`. They are listed in `openapi.json` only.
+840 more paths address the configuration tree, one per schema node, under `/v1/transactions/{tx}/<path>`. They are listed in `openapi.json` only.

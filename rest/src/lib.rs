@@ -13,6 +13,7 @@ pub mod listen;
 pub mod login;
 pub mod merge_patch;
 pub mod openapi;
+pub mod probe;
 pub mod ratelimit;
 pub mod restconf;
 pub mod show;

@@ -135,6 +135,12 @@ pub struct BroadcastDomain {
     #[cli(topic = BroadcastDomainMaxRemoteMacs, words = "max-remote-macs")]
     pub max_remote_macs: Option<u32>,
 
+    /// Names a `DhcpRelayProfile`: relay DHCP from this domain's SVI (#1743).
+    #[serde(default)]
+    #[garde(custom(|p: &Option<String>, ctx: &Config| crate::schema::dhcp_relay_profile::dhcp_relay_reference_valid(p.as_ref(), ctx)))]
+    #[cli(topic = InterfaceDhcpRelay, words = "dhcp-relay")]
+    pub dhcp_relay: Option<String>,
+
     /// The MST instance (`spanning-tree mst-instance`) this domain's VLAN
     /// belongs to under `mode mstp`. `None`: the CIST.
     #[serde(default)]
@@ -472,6 +478,7 @@ mod tests {
             connected_redistribute: None,
             neigh_suppress: false,
             max_remote_macs: None,
+            dhcp_relay: None,
             stp_instance: None,
             stp_priority: None,
             stp_hello_time: None,
@@ -728,6 +735,10 @@ mod tests {
             graceful_restart: crate::schema::BgpGracefulRestart::default(),
             routing_table: None,
             redistribute_policy: None,
+            listen_ranges: Vec::new(),
+            listen_limit: None,
+            listen_idle: None,
+            interface_peers: Vec::new(),
         }];
         cfg
     }

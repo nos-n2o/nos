@@ -77,6 +77,7 @@ fn flow_update(
     a.originator_id = originator.map(v4);
     a.local_pref = local_pref;
     u.mp_reach = vec![message::MpReachNlri {
+        labeled: Vec::new(),
         afi: 1,
         safi: message::SAFI_FLOWSPEC,
         next_hop: addr("0.0.0.0"),
@@ -204,6 +205,7 @@ fn a_withdrawn_flow_is_withdrawn_downstream() {
     let mut u = empty_update();
     u.attributes = None;
     u.mp_unreach = vec![message::MpUnreachNlri {
+        labeled: Vec::new(),
         afi: 1,
         safi: message::SAFI_FLOWSPEC,
         withdrawn: vec![],
@@ -614,6 +616,7 @@ fn reevaluation_readmits_a_rejected_rule_and_never_rewrites_twice() {
     let mut u = ebgp_update(vec![], vec![], "0.0.0.0");
     u.attributes = None;
     u.mp_unreach = vec![message::MpUnreachNlri {
+        labeled: Vec::new(),
         afi: 1,
         safi: message::SAFI_FLOWSPEC,
         withdrawn: vec![],

@@ -16,7 +16,7 @@ A router is one container. `nos-watchdogd` starts and supervises every other pro
 
 | Kind | Processes |
 |---|---|
-| One fixed process | `nos-configd`, `nos-interfaced`, `nos-logd`, `nos-lacpd`, `nos-lldpd`, `nos-stpd`, `nos-radvd`, `nos-bfdd`, `nos-acld` |
+| One fixed process | `nos-configd`, `nos-interfaced`, `nos-logd`, `nos-lacpd`, `nos-lldpd`, `nos-stpd`, `nos-radvd`, `nos-bfdd`, `nos-acld`, `nos-probed`, `nos-relayd` |
 | One per object in the config | `nos-bgpd[<instance>]`, `nos-ribd[<table>]`, `nos-ospfd[<instance>]`, `nos-ospfv3d[<instance>]`, `nos-isisd[<instance>]`, `nos-fdbd[<domain>]` |
 | One per routing table, if enabled | `nos-restd[<table>]` (`rest-api`), `nos-sshd[<table>]` (`ssh-server`) |
 

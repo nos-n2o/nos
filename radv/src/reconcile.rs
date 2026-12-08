@@ -240,6 +240,7 @@ mod tests {
                 Interface {
                     name: "eth0".into(),
                     ra_profile: Some("lan".into()),
+                    dhcp_relay: None,
                     ..Default::default()
                 },
                 Interface {
@@ -248,11 +249,13 @@ mod tests {
                         Subinterface {
                             tag: 0,
                             ra_profile: Some("lan".into()),
+                            dhcp_relay: None,
                             ..Default::default()
                         },
                         Subinterface {
                             tag: 100,
                             ra_profile: Some("lan".into()),
+                            dhcp_relay: None,
                             ..Default::default()
                         },
                         Subinterface {
@@ -265,6 +268,7 @@ mod tests {
                 Interface {
                     name: "eth2".into(),
                     ra_profile: Some("missing".into()),
+                    dhcp_relay: None,
                     ..Default::default()
                 },
                 Interface {
@@ -288,9 +292,11 @@ mod tests {
             interfaces: vec![Interface {
                 name: "eth0".into(),
                 ra_profile: Some("a".into()),
+                dhcp_relay: None,
                 subinterfaces: vec![Subinterface {
                     tag: 0,
                     ra_profile: Some("b".into()),
+                    dhcp_relay: None,
                     ..Default::default()
                 }],
                 ..Default::default()

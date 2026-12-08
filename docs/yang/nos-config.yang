@@ -342,6 +342,36 @@ module nos-config {
             description "Retry a peer held down by its maximum-prefix limit after this many seconds.";
           }
         }
+        container ipv4_labeled {
+          description "Limit how many prefixes a peer-group's peers may send, per address family.";
+          leaf limit {
+            type uint32;
+            description "Set the most prefixes a peer may send in this address family.";
+          }
+          leaf warning_only {
+            type boolean;
+            description "Only log when the maximum-prefix limit is exceeded.";
+          }
+          leaf restart_interval {
+            type uint16;
+            description "Retry a peer held down by its maximum-prefix limit after this many seconds.";
+          }
+        }
+        container ipv6_labeled {
+          description "Limit how many prefixes a peer-group's peers may send, per address family.";
+          leaf limit {
+            type uint32;
+            description "Set the most prefixes a peer may send in this address family.";
+          }
+          leaf warning_only {
+            type boolean;
+            description "Only log when the maximum-prefix limit is exceeded.";
+          }
+          leaf restart_interval {
+            type uint16;
+            description "Retry a peer held down by its maximum-prefix limit after this many seconds.";
+          }
+        }
       }
       leaf announce_rpki_state {
         type boolean;
@@ -437,6 +467,46 @@ module nos-config {
       leaf send_hold_time {
         type uint16;
         description "Set how long a peer-group's blocked sends may stall before the session is closed.";
+      }
+      leaf remote_as_kind {
+        type enumeration {
+          enum "Internal";
+          enum "External";
+        }
+        description "Set a peer-group's remote autonomous system number.";
+      }
+      leaf allowas_in {
+        type uint8;
+        description "Accept our own AS in received AS paths, up to N times.";
+      }
+      leaf as_override {
+        type boolean;
+        description "Replace the peer AS with ours in the AS path sent to it.";
+      }
+      container remove_private_as {
+        description "Strip private AS numbers from the AS path sent to eBGP peers.";
+        leaf all {
+          type boolean;
+          description "Strip private AS numbers from the AS path sent to eBGP peers.";
+        }
+        leaf replace_as {
+          type boolean;
+          description "Strip private AS numbers from the AS path sent to eBGP peers.";
+        }
+      }
+      container default_originate_ipv4 {
+        description "Send a default route to the peers of a peer-group.";
+        leaf policy {
+          type string;
+          description "Send a default route to the peers of a peer-group.";
+        }
+      }
+      container default_originate_ipv6 {
+        description "Send a default route to the peers of a peer-group.";
+        leaf policy {
+          type string;
+          description "Send a default route to the peers of a peer-group.";
+        }
       }
     }
     list peers {
@@ -581,7 +651,7 @@ module nos-config {
         type string;
       }
       leaf address {
-        type inet:ip-address;
+        type string;
         description "Set the BMP station's address.";
       }
       leaf port {
@@ -623,6 +693,36 @@ module nos-config {
       leaf summary_only {
         type boolean;
         description "Advertise only the aggregate, not its more specific routes.";
+      }
+    }
+    list listen_ranges {
+      key "prefix";
+      description "Accept dynamic neighbours from a prefix.";
+      leaf prefix {
+        type inet:ip-prefix;
+      }
+      leaf peer_group {
+        type string;
+        description "Peer-group applied to dynamic peers of a listen range.";
+      }
+    }
+    leaf listen_limit {
+      type uint32;
+      description "Set the most dynamic peers at once.";
+    }
+    leaf listen_idle {
+      type uint32;
+      description "Set how long a down dynamic peer is kept.";
+    }
+    list interface_peers {
+      key "interface";
+      description "Peer over a link-local address learned from Router Advertisements.";
+      leaf interface {
+        type string;
+      }
+      leaf peer_group {
+        type string;
+        description "Peer-group applied to an interface peer.";
       }
     }
   }
@@ -1740,6 +1840,10 @@ module nos-config {
       type string;
       description "Attach an IPv6 Router Advertisement profile.";
     }
+    leaf dhcp_relay {
+      type string;
+      description "Attach a DHCP relay profile.";
+    }
     leaf acl_in {
       type string;
       description "Filter the IP packets received on this link.";
@@ -1843,6 +1947,10 @@ module nos-config {
       leaf ra_profile {
         type string;
         description "Attach an IPv6 Router Advertisement profile.";
+      }
+      leaf dhcp_relay {
+        type string;
+        description "Attach a DHCP relay profile.";
       }
       leaf acl_in {
         type string;
@@ -2185,6 +2293,10 @@ module nos-config {
       type uint32;
       description "Cap the remote MAC addresses installed for this domain from EVPN.";
     }
+    leaf dhcp_relay {
+      type string;
+      description "Attach a DHCP relay profile.";
+    }
     leaf stp_instance {
       type uint16;
       description "Map the domain's VLAN to an MST instance.";
@@ -2486,6 +2598,10 @@ module nos-config {
         type string;
         description "Attach an IPv6 Router Advertisement profile.";
       }
+      leaf dhcp_relay {
+        type string;
+        description "Attach a DHCP relay profile.";
+      }
       leaf acl_in {
         type string;
         description "Filter the IP packets received on this link.";
@@ -2593,7 +2709,7 @@ module nos-config {
         type string;
       }
       leaf address {
-        type inet:ip-address;
+        type string;
         description "Set a syslog collector's address.";
       }
       leaf port {
@@ -2676,7 +2792,7 @@ module nos-config {
         type string;
       }
       leaf address {
-        type inet:ip-address;
+        type string;
         description "Set a RADIUS server's address.";
       }
       leaf port {
@@ -2715,7 +2831,7 @@ module nos-config {
         type string;
       }
       leaf address {
-        type inet:ip-address;
+        type string;
         description "Set a TACACS+ server's address.";
       }
       leaf port {
@@ -3350,6 +3466,160 @@ module nos-config {
     leaf advertise_always {
       type boolean;
       description "Send the LLDP-MED TLVs without waiting for a neighbor.";
+    }
+  }
+  container ztp {
+    description "Zero-touch provisioning settings.";
+    leaf disable {
+      type boolean;
+      description "Turn zero-touch provisioning off.";
+    }
+    leaf-list interfaces {
+      type string;
+      description "Limit zero-touch provisioning to some interfaces.";
+    }
+  }
+  container dns {
+    description "DNS resolver settings.";
+    list servers {
+      key "address";
+      description "Add a DNS server.";
+      leaf address {
+        type inet:ip-address;
+      }
+      leaf routing_table {
+        type string;
+        description "Query a DNS server inside a VRF.";
+      }
+    }
+    leaf-list search {
+      type string;
+      description "Add a DNS search domain.";
+    }
+  }
+  container ntp {
+    description "NTP and NTS time client settings.";
+    list servers {
+      key "name";
+      description "Add a time server.";
+      leaf name {
+        type string;
+      }
+      leaf address {
+        type string;
+        description "Set the address of a time server.";
+      }
+      leaf routing_table {
+        type string;
+        description "Query a time server inside a VRF.";
+      }
+      leaf nts {
+        type boolean;
+        description "Use NTS for this server.";
+      }
+      leaf prefer {
+        type boolean;
+        description "Prefer this server.";
+      }
+      leaf port {
+        type uint16;
+        description "Set the NTP port of a server.";
+      }
+      container tls {
+        description "Set how the NTS-KE server is authenticated.";
+        leaf ca {
+          type string;
+          description "Set the CA certificate for NTS-KE.";
+        }
+        leaf fingerprint {
+          type string;
+          description "Set the certificate fingerprint for NTS-KE.";
+        }
+      }
+    }
+    leaf source_address {
+      type inet:ip-address;
+      description "Set the source address of NTP queries.";
+    }
+  }
+  list dhcp_relay_profiles {
+    key "name";
+    description "Named DHCP relay settings.";
+    leaf name {
+      type string;
+    }
+    list servers {
+      key "address";
+      description "Add a DHCP server to a profile.";
+      leaf address {
+        type inet:ip-address;
+      }
+      leaf routing_table {
+        type string;
+        description "Reach a DHCP server inside a VRF.";
+      }
+    }
+    leaf source_interface {
+      type string;
+      description "Set the source interface of relayed packets.";
+    }
+    container option_82 {
+      description "Relay agent information option (RFC 3046).";
+      leaf enable {
+        type boolean;
+        description "Add option 82 to relayed requests.";
+      }
+      leaf circuit_id {
+        type string;
+        description "Set the circuit ID.";
+      }
+      leaf remote_id {
+        type string;
+        description "Set the remote ID.";
+      }
+    }
+    leaf link_selection {
+      type boolean;
+      description "Add link selection (RFC 3527).";
+    }
+    leaf server_id_override {
+      type boolean;
+      description "Add server identifier override (RFC 5107).";
+    }
+    leaf max_hops {
+      type uint8;
+      description "Set the relay hop limit.";
+    }
+    leaf rate_limit {
+      type uint32;
+      description "Set the relay rate limit.";
+    }
+  }
+  container probe_policy {
+    description "Limits of ping, traceroute and mtr.";
+    leaf max_sessions {
+      type uint32;
+      description "Set the probe sessions allowed at once.";
+    }
+    leaf max_count {
+      type uint32;
+      description "Set the probes allowed per session.";
+    }
+    leaf max_size {
+      type uint32;
+      description "Set the largest probe payload.";
+    }
+    leaf min_interval_ms {
+      type uint32;
+      description "Set the shortest interval between probes.";
+    }
+    leaf max_duration_secs {
+      type uint32;
+      description "Set the longest probe session.";
+    }
+    leaf rate_pps {
+      type uint32;
+      description "Set the probe packet rate.";
     }
   }
 }

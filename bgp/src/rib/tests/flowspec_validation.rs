@@ -63,6 +63,7 @@ fn flow_update(peer_asn: u32, originator: Option<&str>, rules: Vec<FlowSpec>) ->
     a.extended_communities = vec![0x8006_0000_0000_0000];
     a.originator_id = originator.map(v4);
     u.mp_reach = vec![message::MpReachNlri {
+        labeled: Vec::new(),
         afi: 1,
         safi: message::SAFI_FLOWSPEC,
         next_hop: addr("0.0.0.0"),
@@ -225,6 +226,7 @@ fn a_unicast_change_only_revisits_overlapping_flows() {
         let mut u = empty_update();
         u.attributes = None;
         u.mp_unreach = vec![message::MpUnreachNlri {
+            labeled: Vec::new(),
             afi: 1,
             safi: message::SAFI_FLOWSPEC,
             withdrawn: vec![],
@@ -351,6 +353,7 @@ fn index_compaction_drops_withdrawn_rules() {
     let mut u = empty_update();
     u.attributes = None;
     u.mp_unreach = vec![message::MpUnreachNlri {
+        labeled: Vec::new(),
         afi: 1,
         safi: message::SAFI_FLOWSPEC,
         withdrawn: vec![],

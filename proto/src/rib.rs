@@ -320,6 +320,14 @@ pub struct BgpRoute {
     /// redistribution, never learned from a peer); `None` = untagged.
     #[serde(default)]
     pub tag: Option<u32>,
+    /// Kernel device of each link-local gateway in `next_hops` (#1742).
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(value_type = std::collections::BTreeMap<String, String>))]
+    pub interfaces: std::collections::BTreeMap<IpAddr, String>,
+    /// MPLS label stack to push toward each of `next_hops` (same order), for
+    /// labeled-unicast best paths (#1819); empty or shorter: no labels.
+    #[serde(default)]
+    pub next_hop_labels: Vec<Vec<u32>>,
 }
 
 /// Sent by the owning `nos-bgpd` instance to `nos-ribd` over a persistent,
@@ -901,6 +909,24 @@ pub enum RibRequest {
         /// The batch, applied in order.
         updates: Vec<IsisRouteUpdate>,
     },
+    /// `nos-bgpd` only (#1819): allocate (or look up) one MPLS label per
+    /// labeled route this instance re-advertises; answered by
+    /// `RibEvent::BgpLabels`. Labels are persisted and never reused while
+    /// the key exists. `instance` must equal the pusher's identity name.
+    /// Appended (postcard indexes by position).
+    AllocateBgpLabels {
+        /// The BGP instance name.
+        instance: String,
+        /// The routes needing a label.
+        keys: Vec<LabelKey>,
+    },
+}
+
+/// A labeled-unicast route we re-advertise: the key of its allocated label.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct LabelKey {
+    /// The prefix.
+    pub prefix: IpNet,
 }
 
 /// Most prefixes `nos-ribd` returns in one `RoutesPage`, and the default
@@ -962,6 +988,8 @@ pub enum RibEvent {
     },
     /// Reply to `GetSummary`.
     Summary(RibSummary),
+    /// Reply to `AllocateBgpLabels`: one label per requested key.
+    BgpLabels(Vec<(LabelKey, u32)>),
 }
 
 #[cfg(test)]
@@ -1008,6 +1036,8 @@ mod tests {
             backup_next_hop: None,
             discard: false,
             metric: None,
+            interfaces: std::collections::BTreeMap::new(),
+            next_hop_labels: Vec::new(),
         }
     }
 
@@ -1092,6 +1122,8 @@ mod tests {
             backup_next_hop: Some(v6(999)),
             discard: false,
             metric: Some(u32::MAX),
+            interfaces: std::collections::BTreeMap::new(),
+            next_hop_labels: Vec::new(),
         };
         let frame =
             RibRequest::PushBgpRoutes(vec![BgpRouteUpdate::Full(vec![worst; BGP_PUSH_CHUNK])]);

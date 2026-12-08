@@ -63,6 +63,12 @@ impl BgpRib {
                 gs_send: self.gs_peers.get(&peer).is_some_and(|k| k.send),
                 confed_id: self.confed_id,
                 local_as: self.local_as_peers.get(&peer).copied(),
+                as_knobs: self.as_knob_peers.get(&peer).copied().unwrap_or_default(),
+                default_orig: self
+                    .default_orig_peers
+                    .get(&peer)
+                    .cloned()
+                    .unwrap_or_default(),
                 local_addr,
                 negotiated_afs,
                 mp_bgp_negotiated,
@@ -122,12 +128,14 @@ impl BgpRib {
             }
         }
         self.adj_rib_out.insert(peer, advertised);
+        self.default_originate_initial(peer);
         // Membership and its End-of-RIB first: the VPN/EVPN dump below is
         // filtered by what the peer's own membership asked for.
         self.announce_rtc_to(peer);
         self.announce_evpn_to(peer);
         self.announce_flowspec_to(peer);
         self.announce_vpn_to(peer);
+        self.announce_labeled_to(peer);
         self.announce_vpn_flow_to(peer);
         if add_path {
             let prefixes: Vec<IpNet> = self.loc_rib.keys().copied().collect();
@@ -228,6 +236,11 @@ impl BgpRib {
             self.resend_vpn_flow(peer, family);
         } else if crate::fsm::is_vpn(family) {
             self.resend_vpn(peer, family);
+        } else if matches!(
+            family,
+            AddressFamily::Ipv4LabeledUnicast | AddressFamily::Ipv6LabeledUnicast
+        ) {
+            self.resend_labeled(peer, family);
         } else if family == AddressFamily::RtConstraint {
             self.resend_rtc(peer);
         } else if outbox.add_path_tx.contains(&family) {

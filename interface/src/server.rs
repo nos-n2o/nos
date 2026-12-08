@@ -86,6 +86,7 @@ fn allowed(role: Role, req: &InterfaceRequest) -> bool {
                     | Role::Ospfd
                     | Role::Ospfv3d
                     | Role::Fdbd
+                    | Role::Relayd
                     | Role::Isisd
             )
         }
@@ -106,6 +107,8 @@ fn allowed(role: Role, req: &InterfaceRequest) -> bool {
                     | Role::Radvd
                     | Role::Udldd
                     | Role::Ribd
+                    // Unnumbered BGP peers end with their link (#1742).
+                    | Role::Bgpd
             )
         }
         InterfaceRequest::SetStpPortStates(_) | InterfaceRequest::FlushFdb { .. } => {
@@ -778,7 +781,7 @@ mod authz_tests {
                         name: String::new()
                     }
                 ),
-                query || role == Role::Isisd,
+                query || role == Role::Relayd || role == Role::Isisd,
                 "{role:?} single query"
             );
             assert_eq!(
@@ -788,7 +791,7 @@ mod authz_tests {
                         name: String::new()
                     }
                 ),
-                query || role == Role::Isisd,
+                query || role == Role::Relayd || role == Role::Isisd,
                 "{role:?} single aggregate query"
             );
             assert_eq!(
@@ -798,7 +801,7 @@ mod authz_tests {
                         name: String::new()
                     }
                 ),
-                query || role == Role::Isisd,
+                query || role == Role::Relayd || role == Role::Isisd,
                 "{role:?} domain query"
             );
         }
@@ -835,6 +838,7 @@ mod authz_tests {
                         | Role::Radvd
                         | Role::Udldd
                         | Role::Ribd
+                        | Role::Bgpd
                 ),
                 "{role:?} subscribe"
             );

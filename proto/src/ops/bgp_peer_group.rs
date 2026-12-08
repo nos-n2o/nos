@@ -425,6 +425,39 @@ pub enum BgpPeerGroupOp {
         /// Address family the setting applies to.
         family: AddressFamily,
     },
+    /// Sets `remote-as internal|external` (`None` clears it).
+    SetRemoteAsKind {
+        /// Name of the BGP instance owning the target.
+        instance: String,
+        /// Name of the BGP peer group this op targets.
+        name: String,
+        /// The kind.
+        kind: Option<crate::schema::RemoteAsKind>,
+    },
+    /// Sets the #1740 AS-path knobs of the group in one op.
+    SetAsPathKnobs {
+        /// Name of the BGP instance owning the target.
+        instance: String,
+        /// Name of the BGP peer group this op targets.
+        name: String,
+        /// `allowas-in` count.
+        allowas_in: Option<u8>,
+        /// `as-override`.
+        as_override: bool,
+        /// `remove-private-as`.
+        remove_private_as: Option<crate::schema::BgpRemovePrivateAs>,
+    },
+    /// Sets `default-originate` for IPv4 and IPv6 (`None` clears).
+    SetDefaultOriginate {
+        /// Name of the BGP instance owning the target.
+        instance: String,
+        /// Name of the BGP peer group this op targets.
+        name: String,
+        /// IPv4 default.
+        ipv4: Option<crate::schema::BgpDefaultOriginate>,
+        /// IPv6 default.
+        ipv6: Option<crate::schema::BgpDefaultOriginate>,
+    },
     /// Sets the vendor `local-as` (see `BgpLocalAs`).
     SetLocalAs {
         /// Name of the BGP instance owning the target.
@@ -600,6 +633,9 @@ impl BgpPeerGroupOp {
             | BgpPeerGroupOp::ClearBlackhole { .. }
             | BgpPeerGroupOp::SetDamping { .. }
             | BgpPeerGroupOp::ClearDamping { .. }
+            | BgpPeerGroupOp::SetRemoteAsKind { .. }
+            | BgpPeerGroupOp::SetAsPathKnobs { .. }
+            | BgpPeerGroupOp::SetDefaultOriginate { .. }
             | BgpPeerGroupOp::SetLocalAs { .. }
             | BgpPeerGroupOp::ClearLocalAs { .. }
             | BgpPeerGroupOp::SetAddPath { .. }
@@ -652,6 +688,7 @@ impl BgpPeerGroupOp {
 
     /// Arms of `apply`, split out for length (#425); `apply` names every variant, so a
     /// new one still fails to compile until it is routed to a part.
+    #[allow(clippy::too_many_lines, reason = "one arm per op")]
     fn apply_part1(&self, config: &mut Config) -> Result<(), OpError> {
         match self {
             BgpPeerGroupOp::Ensure { instance, name } => {
@@ -689,6 +726,12 @@ impl BgpPeerGroupOp {
                         graceful_shutdown_receive_disabled: false,
                         blackhole: None,
                         local_as: None,
+                        remote_as_kind: None,
+                        allowas_in: None,
+                        as_override: false,
+                        remove_private_as: None,
+                        default_originate_ipv4: None,
+                        default_originate_ipv6: None,
                         add_path: None,
                         add_path_send_count: None,
                         role: None,
@@ -805,6 +848,7 @@ impl BgpPeerGroupOp {
 
     /// Arms of `apply`, split out for length (#425); `apply` names every variant, so a
     /// new one still fails to compile until it is routed to a part.
+    #[allow(clippy::too_many_lines, reason = "one arm per op")]
     fn apply_part2(&self, config: &mut Config) -> Result<(), OpError> {
         match self {
             BgpPeerGroupOp::ClearKeepaliveInterval { instance, name } => {
@@ -892,6 +936,38 @@ impl BgpPeerGroupOp {
                 local_as,
             } => {
                 find_group_mut(config, instance, name)?.local_as = Some(*local_as);
+                Ok(())
+            }
+            BgpPeerGroupOp::SetRemoteAsKind {
+                instance,
+                name,
+                kind,
+            } => {
+                find_group_mut(config, instance, name)?.remote_as_kind = *kind;
+                Ok(())
+            }
+            BgpPeerGroupOp::SetAsPathKnobs {
+                instance,
+                name,
+                allowas_in,
+                as_override,
+                remove_private_as,
+            } => {
+                let g = find_group_mut(config, instance, name)?;
+                g.allowas_in = *allowas_in;
+                g.as_override = *as_override;
+                g.remove_private_as = *remove_private_as;
+                Ok(())
+            }
+            BgpPeerGroupOp::SetDefaultOriginate {
+                instance,
+                name,
+                ipv4,
+                ipv6,
+            } => {
+                let g = find_group_mut(config, instance, name)?;
+                g.default_originate_ipv4.clone_from(ipv4);
+                g.default_originate_ipv6.clone_from(ipv6);
                 Ok(())
             }
             BgpPeerGroupOp::ClearLocalAs { instance, name } => {
@@ -1186,6 +1262,10 @@ mod tests {
             graceful_restart: crate::schema::BgpGracefulRestart::default(),
             routing_table: None,
             redistribute_policy: None,
+            listen_ranges: Vec::new(),
+            listen_limit: None,
+            listen_idle: None,
+            interface_peers: Vec::new(),
         }
     }
 
@@ -1222,6 +1302,12 @@ mod tests {
             graceful_shutdown_receive_disabled: false,
             blackhole: None,
             local_as: None,
+            remote_as_kind: None,
+            allowas_in: None,
+            as_override: false,
+            remove_private_as: None,
+            default_originate_ipv4: None,
+            default_originate_ipv6: None,
             add_path: None,
             add_path_send_count: None,
             role: None,

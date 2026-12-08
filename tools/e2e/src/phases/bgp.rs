@@ -3587,7 +3587,7 @@ pub async fn local_as(w: &mut World) -> anyhow::Result<()> {
 /// Waits for ExaBGP's parser log (router-g) to show a line matching `want`
 /// among the lines after the first `skip`; with `leak`, fails if any
 /// `as-path` line there contains it.
-async fn exabgp_parsed(
+pub(crate) async fn exabgp_parsed(
     w: &World,
     want: &str,
     skip: usize,
@@ -4035,7 +4035,7 @@ fn rpki_vrps(asn: u32) -> String {
 
 /// The ExaBGP image every ExaBGP phase runs as `router-g`, with its parser's
 /// debug log on stdout.
-async fn ensure_exabgp(w: &World) -> anyhow::Result<()> {
+pub(crate) async fn ensure_exabgp(w: &World) -> anyhow::Result<()> {
     w.dock
         .ensure_image(
             EXABGP_IMAGE,
@@ -4455,7 +4455,7 @@ fn gobgp_dockerfile() -> String {
 }
 
 /// Runs one `gobgp` CLI command inside the GoBGP container; its output.
-pub(super) async fn gobgp(w: &World, args: &[&str]) -> anyhow::Result<String> {
+pub(crate) async fn gobgp(w: &World, args: &[&str]) -> anyhow::Result<String> {
     let mut cmd = vec!["gobgp"];
     cmd.extend_from_slice(args);
     let (code, out) = w.dock.exec("router-g", &cmd).await?;
@@ -4593,7 +4593,7 @@ async fn gobgp_speaker(
 
 /// Builds/starts the GoBGP speaker (router-g) peering router-a over
 /// `afi_safis`, and waits for a router-a session and gobgpd's gRPC API.
-pub(super) async fn start_gobgp(w: &World, afi_safis: &[&str]) -> anyhow::Result<()> {
+pub(crate) async fn start_gobgp(w: &World, afi_safis: &[&str]) -> anyhow::Result<()> {
     start_gobgp_as(w, afi_safis, ASN_G).await
 }
 
@@ -7163,7 +7163,7 @@ fn dp_pe(id: Id, rd: &str, l3_address: &str, extra: &[&str]) -> Vec<String> {
 /// The operator's part of an MPLS PE (docker mounts /proc/sys read-only, so
 /// `nos-ribd` only reads these): label space (it withholds a VRF's export
 /// without it), MPLS input on every interface that exists now, forwarding. Per container start.
-pub(super) async fn mpls_ready(w: &World, routers: &[&str]) -> anyhow::Result<()> {
+pub(crate) async fn mpls_ready(w: &World, routers: &[&str]) -> anyhow::Result<()> {
     w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
     for router in routers {
         netns(

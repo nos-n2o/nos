@@ -102,6 +102,10 @@ async fn env_with_limits(users: Vec<User>, limits: Limits) -> Env {
             acl: PathBuf::from("/run/nos/acl.sock"),
             radv: PathBuf::from("/run/nos/radv.sock"),
             udld: PathBuf::from("/run/nos/udld.sock"),
+            ztp: PathBuf::from("/run/nos/ztp.sock"),
+            ntp: PathBuf::from("/run/nos/ntp.sock"),
+            probe: "/run/nos/probe.sock".into(),
+            relay: "/run/nos/relay.sock".into(),
         },
         pki.clone(),
         limits,
@@ -1100,7 +1104,7 @@ fn use_radius(e: &Env, addr: std::net::SocketAddr, order: Vec<nos_proto::LoginBa
     g.0 = Aaa {
         servers: vec![nos_proto::RadiusServer {
             name: "r1".into(),
-            address: addr.ip(),
+            address: nos_proto::schema::Host::Ip(addr.ip()),
             port: Some(addr.port()),
             accounting_port: Some(addr.port()),
             routing_table: None,
@@ -1151,7 +1155,7 @@ fn use_tacacs_with(
     g.0 = Aaa {
         tacacs_servers: vec![nos_proto::TacacsServer {
             name: "t1".into(),
-            address: addr.ip(),
+            address: nos_proto::schema::Host::Ip(addr.ip()),
             port: Some(addr.port()),
             routing_table: None,
             key_ref: "tac".into(),

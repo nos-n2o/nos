@@ -51,6 +51,7 @@ fn withdraw(rib: &mut BgpRib, n: u8) {
     let peer = format!("10.0.0.{n}");
     let mut u = ebgp_update(vec![], vec![65001], "192.0.2.1");
     u.mp_unreach = vec![message::MpUnreachNlri {
+        labeled: Vec::new(),
         afi: message::AFI_L2VPN,
         safi: message::SAFI_EVPN,
         withdrawn: vec![],

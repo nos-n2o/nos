@@ -50,6 +50,8 @@ pub enum ArgKind {
     Rest,
     /// A log level (`ArgKind::fixed_values`).
     LogLevel,
+    /// A traceroute method (`ArgKind::fixed_values`).
+    ProbeMethod,
     /// A log source name; completion comes with the lazy fetch (#1452).
     LogSource,
     /// A route source (`ArgKind::fixed_values`, parsed by `RouteSourceKind`).
@@ -76,6 +78,7 @@ impl ArgKind {
     pub fn fixed_values(self) -> Option<&'static [&'static str]> {
         match self {
             ArgKind::LogLevel => Some(&["trace", "debug", "info", "warn", "error"]),
+            ArgKind::ProbeMethod => Some(&["udp", "icmp"]),
             ArgKind::RouteSource => Some(&["static", "bgp", "ospf", "connected", "evpn", "vpn"]),
             _ => None,
         }
@@ -89,6 +92,62 @@ fn fdb_mac(s: &str) -> Option<String> {
     let s = s.to_ascii_lowercase();
     nos_proto::evpn_id::parse_mac(&s)?;
     Some(s)
+}
+
+/// The optional clause words of `ping`/`traceroute`/`mtr` (empty: absent).
+#[derive(Default)]
+struct ProbeOpts<'a> {
+    count: &'a str,
+    size: &'a str,
+    interval: &'a str,
+    timeout: &'a str,
+    ttl: &'a str,
+    df: &'a str,
+    max_hops: &'a str,
+    queries: &'a str,
+    method: &'a str,
+}
+
+/// `""` is `Some(None)`, a number `Some(Some(n))`, anything else `None`.
+#[allow(
+    clippy::option_option,
+    reason = "absent is Some(None), malformed is None"
+)]
+fn opt_num<T: std::str::FromStr>(word: &str) -> Option<Option<T>> {
+    if word.is_empty() {
+        return Some(None);
+    }
+    word.parse().ok().map(Some)
+}
+
+fn probe_spec(
+    kind: nos_proto::ProbeKind,
+    host: &str,
+    table: &str,
+    source: &str,
+    o: &ProbeOpts<'_>,
+) -> Option<Command> {
+    let word = |w: &str| (!w.is_empty()).then(|| w.to_string());
+    Some(Command::Probe(nos_proto::ProbeSpec {
+        kind,
+        host: host.parse().ok()?,
+        routing_table: word(table),
+        source: word(source),
+        count: opt_num(o.count)?,
+        size: opt_num(o.size)?,
+        interval_ms: opt_num(o.interval)?,
+        timeout_ms: opt_num(o.timeout)?,
+        ttl: opt_num(o.ttl)?,
+        max_hops: opt_num(o.max_hops)?,
+        queries: opt_num(o.queries)?,
+        method: match o.method {
+            "" => None,
+            "udp" => Some(nos_proto::TraceMethod::Udp),
+            "icmp" => Some(nos_proto::TraceMethod::Icmp),
+            _ => return None,
+        },
+        df_bit: !o.df.is_empty(),
+    }))
 }
 
 pub fn parse_log_level(word: &str) -> Option<nos_proto::LogLevel> {
@@ -1236,6 +1295,71 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
             mac: None,
             interface: Some(name.to_string()),
         }),
+    cmd!(["show" "ztp"],
+        Doc::Local {
+            summary: "Show the zero-touch provisioning status.",
+            detail: "Queries nos-ztpd (resolved via nos-watchdogd): the state (waiting, \
+                     discovering, fetching, applied, failed or idle), the interface and URL \
+                     of the current or last attempt, the last error, the number of attempts \
+                     and when the config was applied. The result is only here and in the \
+                     log. ZTP runs only while the router is at factory default.",
+        },
+        Always,
+        Command::ShowZtp),
+    cmd!(["ping" (host: Plain) ["routing-table" (table: RoutingTableName)] ["source" (source: Plain)] ["count" (count: Number)] ["size" (size: Number)] ["interval" (interval: Number)] ["timeout" (timeout: Number)] ["ttl" (ttl: Number)] ["df-bit"]],
+        Doc::Local {
+            summary: "Send ICMP echo requests to a host and show the replies.",
+            detail: "Operator or admin only. <host> is an IP or a name (resolved with the \
+                     configured DNS servers). routing-table sends from that VRF; source is a \
+                     local address or an interface; interval and timeout are in ms; df-bit \
+                     sets don't-fragment. Limits come from probe-policy. Ctrl-C stops.",
+        },
+        Operational,
+        |host, table, source, count, size, interval, timeout, ttl, df| probe_spec(
+            nos_proto::ProbeKind::Ping, host, table, source,
+            &ProbeOpts { count, size, interval, timeout, ttl, df, ..ProbeOpts::default() })?),
+    cmd!(["traceroute" (host: Plain) ["routing-table" (table: RoutingTableName)] ["source" (source: Plain)] ["max-hops" (max_hops: Number)] ["queries" (queries: Number)] ["timeout" (timeout: Number)] ["method" (method: ProbeMethod)]],
+        Doc::Local {
+            summary: "Show the path to a host, hop by hop.",
+            detail: "Operator or admin only. Sends UDP probes (method udp, the default) or \
+                     ICMP echo (method icmp) with a rising TTL and prints each router that \
+                     answers. Options as for ping. Ctrl-C stops.",
+        },
+        Operational,
+        |host, table, source, max_hops, queries, timeout, method| probe_spec(
+            nos_proto::ProbeKind::Traceroute, host, table, source,
+            &ProbeOpts { timeout, max_hops, queries, method, ..ProbeOpts::default() })?),
+    cmd!(["mtr" (host: Plain) ["routing-table" (table: RoutingTableName)] ["source" (source: Plain)] ["count" (count: Number)] ["interval" (interval: Number)] ["size" (size: Number)] ["max-hops" (max_hops: Number)]],
+        Doc::Local {
+            summary: "Show per-hop loss and delay to a host (report mode).",
+            detail: "Operator or admin only. Sends one echo per hop and cycle for count \
+                     cycles, then prints Loss%, Snt, Last, Avg, Best, Wrst and StDev per \
+                     hop. Options as for ping. Ctrl-C stops and prints what was measured.",
+        },
+        Operational,
+        |host, table, source, count, interval, size, max_hops| probe_spec(
+            nos_proto::ProbeKind::Mtr, host, table, source,
+            &ProbeOpts { count, size, interval, max_hops, ..ProbeOpts::default() })?),
+    cmd!(["show" "dhcp-relay"],
+        Doc::Local {
+            summary: "Show the DHCP relay counters per link.",
+            detail: "Queries nos-relayd (resolved via nos-watchdogd): per relayed link and \
+                     family (v4, v6), the profile, the requests and replies relayed, and \
+                     the drops by reason: malformed, hop limit, giaddr spoof, option 82 \
+                     present, no address, rate limited, unmatched and server unreachable.",
+        },
+        Always,
+        Command::ShowDhcpRelay),
+    cmd!(["show" "ntp"],
+        Doc::Local {
+            summary: "Show the NTP/NTS time status.",
+            detail: "Queries nos-ntpd (resolved via nos-watchdogd): whether the clock is \
+                     synchronized, the last step and slew, a panic refusal, the clock \
+                     driver, and per server: reachable, selected, stratum, offset, delay, \
+                     jitter, poll interval, last sync, NTS cookies left and the last error.",
+        },
+        Always,
+        Command::ShowNtp),
     cmd!(["show" "udld"],
         Doc::Local {
             summary: "Show every UDLD-enabled interface.",
@@ -1509,6 +1633,30 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         |rd| Command::ShowBgpVpn {
             family: nos_proto::AddressFamily::Vpnv4Unicast,
             rd: Some(rd.to_string()),
+        }),
+    cmd!(["show" "bgp" "ipv4" "labeled-unicast"],
+        Doc::Local {
+            summary: "Show every IPv4 labeled-unicast route received from BGP peers, across every instance.",
+            detail: "Queries every configured BGP instance's nos-bgpd for the RFC 8277 \
+                     labeled-unicast (AFI 1 / SAFI 4) paths its peers sent, one line each: `>` \
+                     for the best path of its prefix, prefix, label, next hop, peer, AS path \
+                     and local preference. Only peers whose peer-group has `address-family \
+                     ipv4-labeled-unicast` exchange them.",
+        },
+        Always,
+        Command::ShowBgpVpn {
+            family: nos_proto::AddressFamily::Ipv4LabeledUnicast,
+            rd: None,
+        }),
+    cmd!(["show" "bgp" "ipv6" "labeled-unicast"],
+        Doc::Local {
+            summary: "Show every IPv6 labeled-unicast route received from BGP peers, across every instance.",
+            detail: "Same as show bgp ipv4 labeled-unicast, for AFI 2 / SAFI 4.",
+        },
+        Always,
+        Command::ShowBgpVpn {
+            family: nos_proto::AddressFamily::Ipv6LabeledUnicast,
+            rd: None,
         }),
     cmd!(["show" "bgp" "vpnv6"],
         Doc::Local {
@@ -1879,6 +2027,7 @@ mod tests {
             Token::Arg(ArgKind::Mac) => out.push("02:00:00:00:00:01"),
             Token::Arg(ArgKind::Rest) => out.push("  some text"),
             Token::Arg(ArgKind::LogLevel) => out.push("info"),
+            Token::Arg(ArgKind::ProbeMethod) => out.push("udp"),
             Token::Arg(ArgKind::RouteSource) => out.push("static"),
             Token::Arg(ArgKind::Cidr) => out.push("192.0.2.0/24"),
             Token::Arg(_) => out.push("sample"),

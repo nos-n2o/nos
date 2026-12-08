@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::validators::{routing_table_reference_valid, unique_key_in};
 
-use super::Config;
+use super::{Config, Host};
 
 /// RADIUS authentication port (RFC 2865), unless configured.
 pub const RADIUS_PORT_DEFAULT: u16 = 1812;
@@ -122,11 +122,11 @@ pub struct RadiusServer {
     /// Server name, unique among RADIUS servers.
     pub name: String,
 
-    /// The server's address (an IP: there is no resolver).
+    /// The server: an IP or a DNS name (a name needs `dns server`).
     #[cfg_attr(feature = "openapi", schema(value_type = String))]
-    #[garde(custom(|a: &IpAddr, _ctx: &Config| valid_address(a)))]
+    #[garde(custom(|a: &Host, ctx: &Config| valid_address(a, ctx)))]
     #[cli(topic = RadiusAddress)]
-    pub address: IpAddr,
+    pub address: Host,
 
     /// UDP port. Default 1812.
     #[serde(default)]
@@ -187,11 +187,11 @@ pub struct TacacsServer {
     /// Server name, unique among TACACS+ servers.
     pub name: String,
 
-    /// The server's address (an IP: there is no resolver).
+    /// The server: an IP or a DNS name (a name needs `dns server`).
     #[cfg_attr(feature = "openapi", schema(value_type = String))]
-    #[garde(custom(|a: &IpAddr, _ctx: &Config| valid_address(a)))]
+    #[garde(custom(|a: &Host, ctx: &Config| valid_address(a, ctx)))]
     #[cli(topic = TacacsAddress)]
-    pub address: IpAddr,
+    pub address: Host,
 
     /// TCP port. Default 49.
     #[serde(default)]
@@ -236,7 +236,7 @@ impl Default for TacacsServer {
     fn default() -> Self {
         TacacsServer {
             name: String::new(),
-            address: IpAddr::from([0, 0, 0, 0]),
+            address: Host::Ip(IpAddr::from([0, 0, 0, 0])),
             port: None,
             routing_table: None,
             key_ref: String::new(),
@@ -251,7 +251,7 @@ impl Default for RadiusServer {
     fn default() -> Self {
         RadiusServer {
             name: String::new(),
-            address: IpAddr::from([0, 0, 0, 0]),
+            address: Host::Ip(IpAddr::from([0, 0, 0, 0])),
             port: None,
             accounting_port: None,
             routing_table: None,
@@ -263,7 +263,9 @@ impl Default for RadiusServer {
     }
 }
 
-fn valid_address(a: &IpAddr) -> garde::Result {
+fn valid_address(h: &Host, ctx: &Config) -> garde::Result {
+    super::dns::host_resolvable(h, ctx)?;
+    let Host::Ip(a) = h else { return Ok(()) };
     if a.is_unspecified() || a.is_multicast() {
         return Err(garde::Error::new(
             "a RADIUS server address must be a unicast address",

@@ -50,11 +50,17 @@ pub enum AddressFamily {
     /// RFC 8955 VPN IPv6 Flowspec (AFI 2 / SAFI 134), received only (#1084).
     /// Needs `vpnv6` on the same peer-group.
     Vpnv6Flowspec,
+    #[cli(words = "ipv4-labeled-unicast")]
+    /// RFC 8277 IPv4 labeled unicast (AFI 1 / SAFI 4), one label (#1819).
+    Ipv4LabeledUnicast,
+    #[cli(words = "ipv6-labeled-unicast")]
+    /// RFC 8277 IPv6 labeled unicast (AFI 2 / SAFI 4), one label (#1819).
+    Ipv6LabeledUnicast,
 }
 
 impl AddressFamily {
     /// Every variant, in declaration order.
-    pub const ALL: [AddressFamily; 10] = [
+    pub const ALL: [AddressFamily; 12] = [
         AddressFamily::Ipv4Unicast,
         AddressFamily::Ipv6Unicast,
         AddressFamily::L2vpnEvpn,
@@ -65,6 +71,8 @@ impl AddressFamily {
         AddressFamily::RtConstraint,
         AddressFamily::Vpnv4Flowspec,
         AddressFamily::Vpnv6Flowspec,
+        AddressFamily::Ipv4LabeledUnicast,
+        AddressFamily::Ipv6LabeledUnicast,
     ];
 
     /// The CLI spelling of the family.
@@ -80,6 +88,8 @@ impl AddressFamily {
             AddressFamily::RtConstraint => "rt-constraint",
             AddressFamily::Vpnv4Flowspec => "vpnv4-flowspec",
             AddressFamily::Vpnv6Flowspec => "vpnv6-flowspec",
+            AddressFamily::Ipv4LabeledUnicast => "ipv4-labeled-unicast",
+            AddressFamily::Ipv6LabeledUnicast => "ipv6-labeled-unicast",
         }
     }
 }
@@ -432,6 +442,14 @@ pub struct BgpMaximumPrefix {
     #[cli(topic = BgpPeerGroupMaximumPrefix)]
     /// Limit for VPN-IPv6 Flowspec; `None` is unlimited.
     pub vpnv6_flowspec: Option<BgpPrefixLimit>,
+    #[serde(default)]
+    #[cli(topic = BgpPeerGroupMaximumPrefix)]
+    /// Limit for IPv4 labeled unicast; `None` is unlimited.
+    pub ipv4_labeled: Option<BgpPrefixLimit>,
+    #[serde(default)]
+    #[cli(topic = BgpPeerGroupMaximumPrefix)]
+    /// Limit for IPv6 labeled unicast; `None` is unlimited.
+    pub ipv6_labeled: Option<BgpPrefixLimit>,
 }
 
 impl BgpMaximumPrefix {
@@ -448,6 +466,8 @@ impl BgpMaximumPrefix {
             AddressFamily::RtConstraint => self.rt_constraint,
             AddressFamily::Vpnv4Flowspec => self.vpnv4_flowspec,
             AddressFamily::Vpnv6Flowspec => self.vpnv6_flowspec,
+            AddressFamily::Ipv4LabeledUnicast => self.ipv4_labeled,
+            AddressFamily::Ipv6LabeledUnicast => self.ipv6_labeled,
         }
     }
 
@@ -464,6 +484,8 @@ impl BgpMaximumPrefix {
             AddressFamily::RtConstraint => &mut self.rt_constraint,
             AddressFamily::Vpnv4Flowspec => &mut self.vpnv4_flowspec,
             AddressFamily::Vpnv6Flowspec => &mut self.vpnv6_flowspec,
+            AddressFamily::Ipv4LabeledUnicast => &mut self.ipv4_labeled,
+            AddressFamily::Ipv6LabeledUnicast => &mut self.ipv6_labeled,
         }
     }
 }
@@ -496,10 +518,11 @@ pub struct BgpPeerGroup {
     /// Group name, 1 to 64 characters (letters, digits, `_`, `-`), unique within the instance.
     pub name: String,
 
-    // RFC 6793: ASN 0 and 4_294_967_295 are reserved.
-    #[garde(range(min = 1, max = 4_294_967_294u32))]
+    // RFC 6793: ASN 0 and 4_294_967_295 are reserved. 0 only with
+    // `remote_as_kind` (checked in `valid_remote_as_and_knobs`).
+    #[garde(range(max = 4_294_967_294u32))]
     #[cli(topic = BgpPeerGroupRemoteAs)]
-    /// Expected remote AS, 1 to 4294967294; equal to the local ASN means iBGP.
+    /// Expected remote AS, 1 to 4294967294 (equal to the local ASN means iBGP); 0 with `remote_as_kind`.
     pub remote_as: u32,
 
     // Transport source address. Deliberately `#[garde(skip)]` and never
@@ -765,6 +788,86 @@ pub struct BgpPeerGroup {
     #[garde(skip)]
     #[cli(topic = BgpPeerGroupSendHoldTime)]
     pub send_hold_time: Option<u16>,
+
+    /// `remote-as internal|external` (#1741): instead of `remote_as`
+    /// (which must then be 0), accept the local ASN (`Internal`) or any
+    /// other non-zero ASN (`External`); resolved at OPEN time.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = BgpPeerGroupRemoteAs)]
+    pub remote_as_kind: Option<RemoteAsKind>,
+
+    /// `allowas-in <1..=10>` (#1740): accept our own AS up to this many
+    /// times in a received `AS_PATH`. eBGP groups only.
+    #[serde(default)]
+    #[garde(range(min = 1, max = 10))]
+    #[cli(topic = BgpPeerGroupAllowasIn)]
+    pub allowas_in: Option<u8>,
+
+    /// `as-override` (#1740): replace the peer's AS with ours in the
+    /// `AS_PATH` sent to it. eBGP groups only.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = BgpPeerGroupAsOverride)]
+    pub as_override: bool,
+
+    /// See `BgpRemovePrivateAs` (#1740); eBGP groups only.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = BgpPeerGroupRemovePrivateAs)]
+    pub remove_private_as: Option<BgpRemovePrivateAs>,
+
+    /// `default-originate ipv4` (#1740): send 0.0.0.0/0 to these peers.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = BgpPeerGroupDefaultOriginate)]
+    pub default_originate_ipv4: Option<BgpDefaultOriginate>,
+
+    /// `default-originate ipv6` (#1740): send `::/0` to these peers.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = BgpPeerGroupDefaultOriginate)]
+    pub default_originate_ipv6: Option<BgpDefaultOriginate>,
+}
+
+/// Which ASNs a peer-group accepts in the OPEN when `remote_as` is 0.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Cli)]
+pub enum RemoteAsKind {
+    /// The instance's own ASN (iBGP).
+    Internal,
+    /// Any non-zero ASN other than the instance's own (eBGP).
+    External,
+}
+
+/// Cisco-style `remove-private-as`: private ASNs (RFC 6996: 64512-65534,
+/// 4200000000-4294967294) are stripped from the `AS_PATH` sent to eBGP peers.
+/// Without `all` only when the path holds no public AS.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Cli, Default)]
+pub struct BgpRemovePrivateAs {
+    #[serde(default)]
+    #[cli(topic = BgpPeerGroupRemovePrivateAs)]
+    /// Strip every private ASN, not only when the path is all private.
+    pub all: bool,
+    #[serde(default)]
+    #[cli(topic = BgpPeerGroupRemovePrivateAs)]
+    /// Substitute our AS for each removed private ASN (keeps the path length).
+    pub replace_as: bool,
+}
+
+/// `default-originate` of one family: the default route sent to the group's
+/// peers (the export policy is not applied to it).
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Cli, Default)]
+pub struct BgpDefaultOriginate {
+    #[serde(default)]
+    #[cli(topic = BgpPeerGroupDefaultOriginate)]
+    /// RPL policy name: originate only while it accepts a Loc-RIB route.
+    pub policy: Option<String>,
 }
 
 /// RFC 7999 remotely triggered blackhole: a unicast route from this group's
@@ -1116,6 +1219,52 @@ pub(crate) fn valid_peer_group_timers(groups: &[BgpPeerGroup], ctx: &Config) -> 
             }
         }
         valid_next_hop_family(group, ctx)?;
+        valid_remote_as_and_knobs(group, ctx)?;
+    }
+    Ok(())
+}
+
+/// `remote_as` xor `remote_as_kind`; a default-originate policy that exists
+/// and a family the group negotiates; no add-path on labeled unicast.
+fn valid_remote_as_and_knobs(group: &BgpPeerGroup, ctx: &Config) -> garde::Result {
+    let err = |m: &str| {
+        Err(garde::Error::new(format!(
+            "peer-group '{}' {m}",
+            group.name
+        )))
+    };
+    if (group.remote_as == 0) == group.remote_as_kind.is_none() {
+        return err("needs exactly one of remote-as <asn> and remote-as internal|external");
+    }
+    for (name, set, fam) in [
+        (
+            "ipv4",
+            group.default_originate_ipv4.as_ref(),
+            AddressFamily::Ipv4Unicast,
+        ),
+        (
+            "ipv6",
+            group.default_originate_ipv6.as_ref(),
+            AddressFamily::Ipv6Unicast,
+        ),
+    ] {
+        let Some(d) = set else { continue };
+        if !group.address_families.contains(&fam) {
+            return err(&format!("default-originate {name} needs the {name} family"));
+        }
+        if let Some(p) = &d.policy
+            && !ctx.policy_definitions.iter().any(|d| &d.name == p)
+        {
+            return err(&format!("default-originate policy '{p}' does not exist"));
+        }
+    }
+    for (af, name) in [
+        (AddressFamily::Ipv4LabeledUnicast, "ipv4-labeled-unicast"),
+        (AddressFamily::Ipv6LabeledUnicast, "ipv6-labeled-unicast"),
+    ] {
+        if group.address_families.contains(&af) && group.add_path.is_some() {
+            return err(&format!("{name} does not support add-path in this version"));
+        }
     }
     Ok(())
 }
@@ -1174,6 +1323,10 @@ mod tests {
             graceful_restart: crate::schema::BgpGracefulRestart::default(),
             routing_table: None,
             redistribute_policy: None,
+            listen_ranges: Vec::new(),
+            listen_limit: None,
+            listen_idle: None,
+            interface_peers: Vec::new(),
         }
     }
 
@@ -1210,6 +1363,12 @@ mod tests {
             graceful_shutdown_receive_disabled: false,
             blackhole: None,
             local_as: None,
+            remote_as_kind: None,
+            allowas_in: None,
+            as_override: false,
+            remove_private_as: None,
+            default_originate_ipv4: None,
+            default_originate_ipv6: None,
             add_path: None,
             add_path_send_count: None,
             role: None,
@@ -1877,7 +2036,9 @@ mod tests {
                 "vpnv6",
                 "rt-constraint",
                 "vpnv4-flowspec",
-                "vpnv6-flowspec"
+                "vpnv6-flowspec",
+                "ipv4-labeled-unicast",
+                "ipv6-labeled-unicast"
             ]
         );
         let roles = [

@@ -4,7 +4,10 @@ use serde::{Deserialize, Serialize};
 
 use ipnet::IpNet;
 
-use crate::schema::{BgpAggregate, BgpGracefulRestart, BgpInstance, BmpStation, Config, RpkiCache};
+use crate::schema::{
+    BgpAggregate, BgpGracefulRestart, BgpInstance, BgpInterfacePeer, BgpListenRange, BmpStation,
+    Config, RpkiCache,
+};
 
 use super::OpError;
 
@@ -133,6 +136,43 @@ pub enum BgpInstanceOp {
         /// Aggregate prefix.
         prefix: IpNet,
     },
+    /// Adds a dynamic-neighbour range, or replaces the one with that prefix.
+    SetListenRange {
+        /// Name of the BGP instance this op targets.
+        name: String,
+        /// The range.
+        range: BgpListenRange,
+    },
+    /// Removes listen range `prefix`.
+    RemoveListenRange {
+        /// Name of the BGP instance this op targets.
+        name: String,
+        /// Range prefix.
+        prefix: IpNet,
+    },
+    /// Sets (or with `None` clears) the dynamic-peer limit and idle time.
+    SetListenLimits {
+        /// Name of the BGP instance this op targets.
+        name: String,
+        /// `listen-limit`.
+        limit: Option<u32>,
+        /// `listen-idle`, seconds.
+        idle: Option<u32>,
+    },
+    /// Adds an unnumbered interface peer, or replaces the one on that interface.
+    SetInterfacePeer {
+        /// Name of the BGP instance this op targets.
+        name: String,
+        /// The peer.
+        peer: BgpInterfacePeer,
+    },
+    /// Removes the unnumbered peer on `interface`.
+    RemoveInterfacePeer {
+        /// Name of the BGP instance this op targets.
+        name: String,
+        /// Interface name.
+        interface: String,
+    },
     /// RFC 4724 / RFC 8538: replaces the whole graceful-restart setting
     /// (`BgpGracefulRestart::default()` puts it back on with default timers).
     SetGracefulRestart {
@@ -145,6 +185,7 @@ pub enum BgpInstanceOp {
 
 impl BgpInstanceOp {
     /// Applies this edit to `config`; fails with an `OpError` when its target is missing.
+    #[allow(clippy::too_many_lines, reason = "one arm per op")]
     pub fn apply(&self, config: &mut Config) -> Result<(), OpError> {
         match self {
             BgpInstanceOp::Ensure { name } => {
@@ -165,6 +206,10 @@ impl BgpInstanceOp {
                         graceful_restart: crate::schema::BgpGracefulRestart::default(),
                         routing_table: None,
                         redistribute_policy: None,
+                        listen_ranges: Vec::new(),
+                        listen_limit: None,
+                        listen_idle: None,
+                        interface_peers: Vec::new(),
                     });
                 }
                 Ok(())
@@ -261,6 +306,40 @@ impl BgpInstanceOp {
                     .retain(|a| a.prefix != *prefix);
                 Ok(())
             }
+            BgpInstanceOp::SetListenRange { name, range } => {
+                let v = &mut find_instance_mut(config, name)?.listen_ranges;
+                match v.iter_mut().find(|r| r.prefix == range.prefix) {
+                    Some(r) => *r = range.clone(),
+                    None => v.push(range.clone()),
+                }
+                Ok(())
+            }
+            BgpInstanceOp::RemoveListenRange { name, prefix } => {
+                find_instance_mut(config, name)?
+                    .listen_ranges
+                    .retain(|r| r.prefix != *prefix);
+                Ok(())
+            }
+            BgpInstanceOp::SetListenLimits { name, limit, idle } => {
+                let i = find_instance_mut(config, name)?;
+                i.listen_limit = *limit;
+                i.listen_idle = *idle;
+                Ok(())
+            }
+            BgpInstanceOp::SetInterfacePeer { name, peer } => {
+                let v = &mut find_instance_mut(config, name)?.interface_peers;
+                match v.iter_mut().find(|p| p.interface == peer.interface) {
+                    Some(p) => *p = peer.clone(),
+                    None => v.push(peer.clone()),
+                }
+                Ok(())
+            }
+            BgpInstanceOp::RemoveInterfacePeer { name, interface } => {
+                find_instance_mut(config, name)?
+                    .interface_peers
+                    .retain(|p| p.interface != *interface);
+                Ok(())
+            }
             BgpInstanceOp::SetGracefulRestart {
                 name,
                 graceful_restart,
@@ -312,6 +391,10 @@ mod tests {
             graceful_restart: crate::schema::BgpGracefulRestart::default(),
             routing_table: None,
             redistribute_policy: None,
+            listen_ranges: Vec::new(),
+            listen_limit: None,
+            listen_idle: None,
+            interface_peers: Vec::new(),
         }
     }
 

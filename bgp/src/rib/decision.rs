@@ -80,7 +80,8 @@ pub(super) fn peer_rank(route: &RibRoute) -> u8 {
 /// path's MED; the final `bool` is "learned from a non-confederation iBGP
 /// peer" (picks the iBGP admin distance in `nos-ribd`); the very last is the
 /// best path's local route tag (#1561, never on the wire), which `nos-ribd`'s
-/// loop filter reads.
+/// loop filter reads; then the labels to push toward the (single) next hop
+/// of a labeled-unicast winner (#1819), empty otherwise.
 pub type Hops = (
     Vec<IpAddr>,
     Option<IpAddr>,
@@ -88,6 +89,7 @@ pub type Hops = (
     Option<u32>,
     bool,
     Option<u32>,
+    Vec<u32>,
 );
 
 /// The next hop of the best candidate whose real next hop is none of
@@ -392,6 +394,33 @@ pub(super) fn build_advertisement(
     cluster_id: Ipv4Addr,
     flow: Option<(AddressFamily, &nos_rpl::CompiledPolicy, Option<[u8; 8]>)>,
 ) -> Option<AdvertisedRoute> {
+    build_advertisement_with(
+        prefix,
+        best,
+        peer,
+        outbox,
+        local_asn,
+        source_is_rr_client,
+        cluster_id,
+        flow,
+        false,
+    )
+}
+
+/// `build_advertisement`; `skip_export` replaces the peer-group's export
+/// policy by accept-all (the `default-originate` route is not filtered, #1740).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_advertisement_with(
+    prefix: IpNet,
+    best: &RibRoute,
+    peer: IpAddr,
+    outbox: &PeerOutbox,
+    local_asn: u32,
+    source_is_rr_client: bool,
+    cluster_id: Ipv4Addr,
+    flow: Option<(AddressFamily, &nos_rpl::CompiledPolicy, Option<[u8; 8]>)>,
+    skip_export: bool,
+) -> Option<AdvertisedRoute> {
     let family = flow.map_or_else(|| family_of(prefix), |(f, ..)| f);
     let reflecting = eligibility(family, best, peer, outbox, source_is_rr_client)?;
     // RFC 1997, on the stored (post-import-policy) route and before the
@@ -435,7 +464,14 @@ pub(super) fn build_advertisement(
     }
     let segs = policy_segments(&adjusted);
     let verdict = nos_rpl::vm::run(
-        flow.map_or(&*outbox.export_policy, |(_, p, _)| p),
+        flow.map_or(
+            if skip_export {
+                &*nos_rpl::ACCEPT_ALL
+            } else {
+                &*outbox.export_policy
+            },
+            |(_, p, _)| p,
+        ),
         &to_policy_input(
             prefix,
             &adjusted,
@@ -529,6 +565,9 @@ pub(super) fn build_advertisement(
         // local-ASN prepend, even though they're always eBGP (enforced at
         // config-validation time — see `bgp_instance::valid_route_reflection_and_server`).
         if !outbox.is_rs_client {
+            if outbox.as_knobs != super::AsKnobs::default() {
+                outbox.rewrite_as_path(Arc::make_mut(&mut as_path), local_asn);
+            }
             outbox.prepend_external(Arc::make_mut(&mut as_path), local_asn);
         }
     }

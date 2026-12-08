@@ -164,6 +164,7 @@ fn a_withdrawal_drops_the_rejected_copy_and_a_chunk_skips_it() {
     // Whichever route is still unvisited gets withdrawn between chunks.
     let mut u = empty_update();
     u.mp_unreach = vec![message::MpUnreachNlri {
+        labeled: Vec::new(),
         afi: 25,
         safi: message::SAFI_EVPN,
         withdrawn: vec![],

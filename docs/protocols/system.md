@@ -8,6 +8,8 @@ This page covers what is configured once per router rather than per protocol: it
 - [Logs](#logs)
   - [Sending logs to a syslog collector](#sending-logs-to-a-syslog-collector)
 - [Saving the configuration](#saving-the-configuration)
+- [Zero-touch provisioning](#zero-touch-provisioning)
+- [Time (NTP and NTS)](#time-ntp-and-nts)
 - [Running the router](#running-the-router)
   - [Start-up options](#start-up-options)
 - [Configuration reference](#configuration-reference)
@@ -178,7 +180,7 @@ $C -X PUT -H 'Content-Type: application/json' \
    $B/v1/transactions/syslog/logging/syslog/c1
 ```
 
-- **Address.** An IPv4 or IPv6 unicast address, not a name: there is no resolver inside a routing table.
+- **Address.** An IPv4 or IPv6 unicast address, or a DNS name (a name needs a `dns server`, see "DNS resolver"). A name is resolved again at every connect attempt.
 - **Transport and port.** `udp` (the default, port 514, [RFC 5426](https://www.rfc-editor.org/rfc/rfc5426): one message per datagram, cut to 1180 bytes) or `tcp` (port 601, [RFC 6587](https://www.rfc-editor.org/rfc/rfc6587) octet-counting frames, cut to 8192 bytes). `port` overrides the default.
 - **TLS.** `transport tls` (port 6514, [RFC 5425](https://www.rfc-editor.org/rfc/rfc5425)) sends the same octet-counted frames inside TLS 1.3, with the post-quantum key exchange `X25519MLKEM768`. The router checks the collector, and presents no certificate of its own. Set exactly one of:
   - `tls trust-anchor`: PEM CA certificate(s) the collector's certificate must chain to. Its name is checked against the certificate's IP address entries (the collector's `address`), or against the DNS name given with `tls server-name`.
@@ -230,6 +232,67 @@ configuration saved
 Over REST, `POST /v1/config/save` does the same and answers `204`. Anything committed but not saved, from either front end, is lost at the next restart.
 
 The saved file is YAML, with the same structure and field names as the JSON of `GET /v1/config`. You can prepare it before a router's first start to provision it, which is how the test lab starts its routers with the REST API already enabled: write the file into the router's `/var/lib/nos` volume before starting it. Passwords may be written in clear in the file; they are hashed when it is loaded. A file that cannot be parsed stops the configuration service from starting, and a file that parses is loaded without being validated, so check a hand-written file first by committing the same content on a running router (`PUT /v1/transactions/{tx}` with the whole config, then commit). If the file has no users, the router creates `admin`/`admin`.
+
+## Zero-touch provisioning
+
+A router with no user in its config (a new router, or a seeded file with no `users`) is at factory default. `nos-ztpd` then asks DHCP for a config file and applies it. It runs only in that state: a router with a user in its config never asks.
+
+- **Trust: read this first.** DHCP has no authentication. A rogue DHCP server on the same L2 segment can offer its own URL, pin and hash, and the router will then fetch and apply that server's config. The pin and the hash do not stop this: they come in the same DHCP message as the URL. They protect only against a changed server or file after the DHCP step. Use ZTP only on a trusted segment (a staging VLAN, a port with port security). The router uses no system or private CA store for this fetch.
+- **Steps.** For each physical interface in turn: DHCPv4 DISCOVER, OFFER, REQUEST, ACK. The router checks the lease, puts the address and a default route (metric 4000) on the link, fetches the file, and removes both again. On failure it tries the next interface, then waits 30 s, 60 s, ... up to 15 min, and retries.
+- **DHCP options used.**
+
+| Option | Meaning |
+|---|---|
+| 67 | The URL, `http://` or `https://`. No redirect is followed. |
+| 224 | `https://` only: SHA-256 of the server certificate's SubjectPublicKeyInfo, 32 raw bytes. |
+| 225 | SHA-256 of the config file, 32 raw bytes. Required for `http://`; checked also for `https://` when present. |
+| 1, 3 | Subnet mask (required) and router. |
+| 6 | DNS servers. Needed when the URL has a host name. |
+
+- **What is refused.** `https://` with no option 224. `http://` with no option 225. A pin or hash that is not 32 bytes. A body over 2 MiB. A fetch over 30 s. A server certificate whose key does not match the pin. A file that does not match its hash. A file that does not parse, fails commit validation, or defines no user.
+- **TLS.** TLS 1.3 only. The chain is not checked against any CA, so a private CA is not needed. The certificate dates are checked unless the router clock is before the build time of the software (a router has no NTP at factory default). The pin is the control, not the dates.
+- **The file.** A complete `config.yaml` (the structure of `GET /v1/config`; a field a config always has must be there), with at least one user. Passwords may be in clear; they are hashed when applied. The result is saved to `/var/lib/nos/configd/config.yaml`.
+- **Result.** In the log (`ztp: config applied`, `ztp: attempt failed error=...`) and in `show ztp` (REST `GET /v1/ztp`): state, interface, URL, last error, attempts, time applied. Nothing else records it.
+- **Turn it off** before the first start by seeding a file with `ztp: {disable: true}` and no `users`, or with any user (then the router is not at factory default). `set ztp disable` does the same on a router that is still at factory default.
+- **Compute the pin and the hash.**
+
+```
+openssl x509 -in server.crt -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256
+sha256sum ztp.yaml
+```
+
+- **DHCP server examples.** The pin and the hash are 32 bytes, written as 64 hex digits with colons.
+
+```
+# dnsmasq
+dhcp-option=67,"https://192.0.2.5/ztp.yaml"
+dhcp-option=224,aa:bb:...:ff
+dhcp-option=225,11:22:...:99
+
+# ISC dhcpd
+option ztp-pin  code 224 = string;
+option ztp-hash code 225 = string;
+option bootfile-name "https://192.0.2.5/ztp.yaml";
+option ztp-pin  aa:bb:...:ff;
+option ztp-hash 11:22:...:99;
+```
+
+- **Not covered.** Signed config files. DHCPv6. IPv6 leases. A rogue DHCP server (see above).
+
+## Time (NTP and NTS)
+
+`nos-ntpd` polls the configured servers and sets the router clock. With no server it does nothing. It is the only process that may change the clock (`cap_sys_time`).
+
+- **Configure.** `set ntp server <name> address <ip-or-name>`; a DNS name needs `dns server`. Up to 8 servers. `routing-table <t>` sends from inside that VRF. `prefer true` breaks ties. `port <n>` changes the NTP port (default 123). `set ntp source-address <ip>` binds the queries to a local address.
+- **NTS (RFC 8915).** `set ntp server <name> nts true` runs NTS-KE (TCP 4460, TLS 1.3, ALPN `ntske/1`) and then sends authenticated NTP (AEAD_AES_SIV_CMAC_256). Cookies are used once; the router asks for new ones when they run out or when authentication fails.
+- **NTS trust.** By default the public web roots (`webpki-roots`). For a private server set `tls ca <pem>` or `tls fingerprint SHA-256:AB:CD:...` (one of them, only with `nts`). This is the one place besides syslog, REST and ZTP where NOS speaks classical TLS 1.3: the NTS-KE servers are third parties and do not support post-quantum key exchange. IPC stays post-quantum.
+- **Selection.** Eight samples per server (lowest delay wins). With 3 or more servers a server whose interval does not meet the majority is a falseticker and is not used. With 1 or 2 servers the best one is used, without a cross-check.
+- **Step policy.** First sync: any offset is stepped. Later: up to 125 ms slew; up to 1000 s step, logged at `warn`; above 1000 s refused, `error` log `ntp panic`, shown in `show ntp`, clock unchanged. A backward step is always logged at `warn`.
+- **Certificates after a step.** After a step above 60 s, `nos-watchdogd` mints every daemon certificate again and re-signs the CRL at once. The CA is not re-issued.
+- **Kiss-o'-Death.** `DENY` and `RSTR` stop that server (log at `warn`); `RATE` doubles its poll interval.
+- **Docker.** The container needs `--cap-add SYS_TIME` (`docker-compose.yml` has it). Without it `nos-ntpd` cannot start.
+- **Check.** `show ntp` (REST `GET /v1/ntp`): per server reachable, selected, stratum, offset, delay, jitter, poll, last sync, NTS cookies left, last error; globally synchronized, last step, last slew, panic, clock driver. Log lines: `ntp synchronized`, `ntp step`, `ntp panic`.
+- **Not built.** NTP server role, PTP, leap-second smearing, a stored drift or cookie file.
 
 ## Running the router
 
@@ -304,8 +367,17 @@ REST paths are relative to `/v1/transactions/{tx}/`.
 | logging syslog tls fingerprint | `set logging syslog <name> tls fingerprint SHA-256:AB:…` | `logging/syslog/{name}/tls/fingerprint` | unset | `SHA-256:` and 32 hex octets | Trusts that one collector certificate | `docker logs` of the router |
 | logging syslog tls server-name | `set logging syslog <name> tls server-name <dns>` | `logging/syslog/{name}/tls/server_name` | the collector's address | none | DNS name the certificate must carry (with a trust anchor) | `docker logs` of the router |
 | logging syslog tls allow-tls12 | `set logging syslog <name> tls allow-tls12` | `logging/syslog/{name}/tls/allow_tls12`, `true` | off | none | Also allows classical TLS 1.2 for this collector | `docker logs`: `syslog tls12 classical key exchange` |
+| ztp disable | `set ztp disable` | `ztp/disable`, `true` | bool, `false` | none | Stops `nos-ztpd` from running at factory default | `show ztp`, the log |
+| ztp interface | `set ztp interface <name>` / `delete ztp interface <name>` | `ztp/interfaces`, `["eth0"]` | list, empty (every physical interface) | none; an unknown name is ignored | Limits the links ZTP tries | `show ztp` |
+| ntp server | `set ntp server <name> address <ip-or-name>` / `delete ntp server <name>` | `ntp/servers/{name}`, `{"name":"t1","address":"192.0.2.1"}` | list, empty | at most 8; a name needs `dns server` | A server to poll | `show ntp` |
+| ntp server routing-table | `set ntp server <name> routing-table <t>` | `ntp/servers/{name}/routing_table`, `"mgmt"` | unset | an existing routing table | Polls from inside that VRF | `show ntp` |
+| ntp server nts | `set ntp server <name> nts true` | `ntp/servers/{name}/nts`, `true` | bool, `false` | none | NTS-KE and authenticated NTP | `show ntp` |
+| ntp server prefer | `set ntp server <name> prefer true` | `ntp/servers/{name}/prefer`, `true` | bool, `false` | none | Wins ties between servers | `show ntp` |
+| ntp server port | `set ntp server <name> port <n>` | `ntp/servers/{name}/port`, `1123` | 123 | at least 1 | NTP UDP port | `show ntp` |
+| ntp server tls | `set ntp server <name> tls ca <pem>` / `tls fingerprint SHA-256:AB:...` | `ntp/servers/{name}/tls`, `{"fingerprint":"SHA-256:..."}` | unset (web roots) | exactly one of the two; needs `nts` | Trust for NTS-KE | `show ntp` |
+| ntp source-address | `set ntp source-address <ip>` | `ntp/source_address`, `"192.0.2.2"` | unset | an IP address | Local address of the queries | `show ntp` |
 | routing-table rest-api | `set routing-table <t> rest-api address <ip> [port <n>]` / `delete routing-table <t> rest-api` | `routing-table/{t}/rest-api`, `{"address":"192.0.2.10","port":8443}` | unset; port 8080 | unicast address; port 1-65535 | Runs the REST API on that address | `show log nos-restd[<t>]` |
 
-The operational commands on this page have no configuration: `save` (shell only), `show log [<source>] [last <n>] [level <l>] [--follow] [match <text>]` (`GET /v1/logs`, `GET /v1/logs/follow`).
+The operational commands on this page have no configuration: `save` (shell only), `show ztp` (`GET /v1/ztp`), `show ntp` (`GET /v1/ntp`), `show log [<source>] [last <n>] [level <l>] [--follow] [match <text>]` (`GET /v1/logs`, `GET /v1/logs/follow`).
 
 How users, certificates and the log work inside the router is described in [`CLAUDE.md`](../../CLAUDE.md), [`pki/CLAUDE.md`](../../pki/CLAUDE.md) and [`rest/CLAUDE.md`](../../rest/CLAUDE.md).

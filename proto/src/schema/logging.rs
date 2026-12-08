@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::log::LogLevel;
 use crate::validators::{routing_table_reference_valid, unique_key_in};
 
-use super::Config;
+use super::{Config, Host};
 
 /// System-wide logging settings.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -43,12 +43,11 @@ pub struct SyslogServer {
     /// Collector name, unique among syslog servers.
     pub name: String,
 
-    /// The collector's address. An IP, not a name: there is no resolver
-    /// inside a VRF.
+    /// The collector: an IP or a DNS name (a name needs `dns server`).
     #[cfg_attr(feature = "openapi", schema(value_type = String))]
-    #[garde(custom(|a: &IpAddr, _ctx: &Config| valid_address(a)))]
+    #[garde(custom(|a: &Host, ctx: &Config| valid_address(a, ctx)))]
     #[cli(topic = SyslogAddress)]
-    pub address: IpAddr,
+    pub address: Host,
 
     /// Destination port. Default: 514 (udp), 601 (tcp), 6514 (tls).
     #[serde(default)]
@@ -177,7 +176,7 @@ impl Default for SyslogServer {
     fn default() -> Self {
         SyslogServer {
             name: String::new(),
-            address: IpAddr::from([0, 0, 0, 0]),
+            address: Host::Ip(IpAddr::from([0, 0, 0, 0])),
             port: None,
             transport: SyslogTransport::default(),
             routing_table: None,
@@ -209,7 +208,9 @@ impl SyslogServer {
     }
 }
 
-fn valid_address(a: &IpAddr) -> garde::Result {
+fn valid_address(h: &Host, ctx: &Config) -> garde::Result {
+    super::dns::host_resolvable(h, ctx)?;
+    let Host::Ip(a) = h else { return Ok(()) };
     if a.is_unspecified() || a.is_multicast() {
         return Err(garde::Error::new(
             "syslog address must be a unicast address",

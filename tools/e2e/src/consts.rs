@@ -45,6 +45,14 @@ pub const IP_B: Addr = Addr("10.50.0.3");
 pub const IP_C: Addr = Addr("10.50.0.4");
 /// The throwaway router of the `rest` phase's destructive checks.
 pub const IP_R: Addr = Addr("10.50.0.5");
+/// The `ztp` phase (#1841): the router that boots with no config, the stub that
+/// serves it (DHCP, DNS, HTTP, HTTPS), the address the stub leases, and the
+/// host name its DNS answers.
+pub const IP_Z: Addr = Addr("10.50.0.70");
+pub const ZTP_STUB: &str = "ztp-stub";
+pub const IP_ZTP_STUB: Addr = Addr("10.50.0.71");
+pub const IP_ZTP_OFFER: Addr = Addr("10.50.0.72");
+pub const ZTP_HOST: &str = "ztp.lab";
 /// `ospf-remote-lfa`'s fourth and fifth ring routers.
 pub const IP_D: Addr = Addr("10.50.0.13");
 pub const IP_E: Addr = Addr("10.50.0.14");
@@ -829,6 +837,17 @@ pub const IP_SYSLOG: Addr = Addr("10.50.0.30");
 pub const SYSLOG_IMAGE: &str = "nos-e2e-syslog:local";
 /// Router-a's hostname while the phase runs (the default `nos` says nothing).
 pub const SYSLOG_HOSTNAME: &str = "e2e-a";
+/// The DNS server of `syslog-dns` (dnsmasq, #1773).
+pub const DNS_CONTAINER: &str = "dns-lab";
+pub const IP_DNS: Addr = Addr("10.50.0.34");
+pub const DNS_IMAGE: &str = "nos-e2e-dns:local";
+/// `nos-ntp-stub` (#1769): plain ports 123-125, NTS-KE on 4460.
+pub const NTP_STUB: &str = "ntp-stub";
+pub const IP_NTP_STUB: Addr = Addr("10.50.0.35");
+/// chrony, the NTS oracle of `ntp-chrony`.
+pub const CHRONY: &str = "chrony-lab";
+pub const IP_CHRONY: Addr = Addr("10.50.0.36");
+pub const CHRONY_IMAGE: &str = "nos-e2e-chrony:local";
 
 /// `pki-rotation` runs the watchdog with certificates this short-lived and a
 /// rotation this frequent, so a daemon that never applied a rotation would be
@@ -876,6 +895,8 @@ pub const CAP_EFF_NET_ADMIN_RAW: &str = "0000000000003000";
 pub const CAP_EFF_NET_RAW_BIND: &str = "0000000000002400";
 pub const CAP_EFF_NET_RAW: &str = "0000000000002000";
 pub const CAP_EFF_NONE: &str = "0000000000000000";
+/// `nos-ntpd` (#1769): CAP_SYS_TIME is capability 25, so bit 25.
+pub const CAP_EFF_SYS_TIME: &str = "0000000002000000";
 
 // `ospfv3-instance-id`'s extra instances on router-a/b's one link (#1280). The
 // daemon's log lines do not name the instance, so each gets its own router-id
@@ -976,3 +997,17 @@ pub const IP_L: Addr = Addr("10.50.0.61");
 pub const IP_Q: Addr = Addr("10.50.0.62");
 pub const IP_T: Addr = Addr("10.50.0.63");
 pub const IP_S: Addr = Addr("10.50.0.64");
+
+/// `bgp-listen-range`: router-a's static peer while router-b is dynamic
+/// (`nos-provision` always writes one); nothing answers there.
+pub const DUMMY_PEER: Addr = Addr("10.50.0.98");
+/// `bgp-listen-range`: a range holding router-b, and one that does not.
+pub const LISTEN_RANGE: Addr = Addr("10.50.0.0/29");
+pub const LISTEN_RANGE_NARROW: Addr = Addr("10.50.0.4/32");
+/// `peer-group-as-knobs`: ExaBGP's routes holding `ASN_A` twice and three times.
+pub const ALLOWAS_TWICE_PREFIX: &str = "203.0.140.0/24";
+pub const ALLOWAS_THRICE_PREFIX: &str = "203.0.141.0/24";
+/// `bgp-lu`: GoBGP's labeled routes and router-a's local one.
+pub const LU_V4: &str = "10.20.0.0/24";
+pub const LU_V6: &str = "2001:db8:20::/48";
+pub const LU_LOCAL: &str = "10.21.0.0/24";

@@ -10,7 +10,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nos_bgp::collision::FsmCommand;
-use nos_bgp::session::{LocalIdentity, ResolvedAuth, ResolvedPeer, SessionManager, VrfRequirement};
+use nos_bgp::session::{
+    ListenRanges, LocalIdentity, ResolvedAuth, ResolvedPeer, SessionManager, VrfRequirement,
+};
 use nos_proto::bgp::BgpSessionState;
 use nos_proto::{AddressFamily, BgpShutdown, RedistributeUpdate, RedistributedRoute};
 use nos_test_support::free_port;
@@ -52,6 +54,15 @@ fn peer(remote: Ipv4Addr, source: Ipv4Addr, remote_as: u32) -> ResolvedPeer {
         blackhole: None,
         soft_reconfiguration_inbound: false,
         local_as: None,
+        allowas_in: None,
+        remote_as_kind: None,
+        dynamic_range: None,
+        interface: None,
+        scope_id: None,
+        as_override: false,
+        remove_private_as: None,
+        default_originate_ipv4: None,
+        default_originate_ipv6: None,
         add_path: None,
         add_path_send_count: None,
         role: None,
@@ -89,12 +100,23 @@ impl Router {
     }
 
     async fn apply_with(&self, peers: Vec<ResolvedPeer>, rpki_caches: &[nos_proto::RpkiCache]) {
+        self.apply_full(peers, ListenRanges::default(), rpki_caches)
+            .await;
+    }
+
+    async fn apply_full(
+        &self,
+        peers: Vec<ResolvedPeer>,
+        listen: ListenRanges,
+        rpki_caches: &[nos_proto::RpkiCache],
+    ) {
         self.manager
             .reconcile(
                 VrfRequirement::Resolved("unscoped".to_string()),
                 Some("rt1".to_string()),
                 self.local,
                 peers,
+                listen,
                 Arc::new(nos_rpl::ACCEPT_ALL.clone()),
                 Vec::new(),
                 Vec::new(),
@@ -441,6 +463,86 @@ async fn md5_on_both_ends_establishes_over_localhost() {
     b.manager.shutdown().await;
 }
 
+/// A connection from `source` to `port` on A is closed by A at once.
+async fn turned_away(source: Ipv4Addr, port: u16) -> bool {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind(SocketAddr::new(source.into(), 0)).unwrap();
+    let mut s = socket
+        .connect(SocketAddr::new(A.into(), port))
+        .await
+        .unwrap();
+    let mut buf = [0u8; 1];
+    let n = tokio::time::timeout(Duration::from_secs(5), s.read(&mut buf))
+        .await
+        .unwrap()
+        .unwrap_or(0);
+    n == 0
+}
+
+/// #1741 over localhost: A has only a `listen-range`, B dials it and becomes
+/// a dynamic peer; outside the range or over `listen-limit` is refused;
+/// clear re-creates it; `listen-idle` deletes it; an MD5 key on the range
+/// works; removing the range ends the session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn listen_range_accepts_and_retires_a_dynamic_peer() {
+    let (a, b, a_port) = routers();
+    let range = |limit, auth: Option<ResolvedAuth>| ListenRanges {
+        ranges: vec![ResolvedPeer {
+            dynamic_range: Some("127.0.0.0/30".parse().unwrap()),
+            auth,
+            ..peer(Ipv4Addr::new(127, 0, 0, 0), A, 65002)
+        }],
+        limit,
+        idle: Duration::from_millis(300),
+    };
+    a.apply_full(vec![], range(10, None), &[]).await;
+    b.apply(vec![peer(A, B, 65001)]).await;
+    a.wait_for(BgpSessionState::Established).await;
+    let s = &a.manager.peer_summaries().await[0];
+    assert!(s.dynamic);
+    assert_eq!(s.listen_range.as_deref(), Some("127.0.0.0/30"));
+    assert_eq!(s.remote_address, IpAddr::V4(B));
+
+    assert!(
+        turned_away(Ipv4Addr::new(127, 0, 0, 9), a_port).await,
+        "outside"
+    );
+    a.apply_full(vec![], range(1, None), &[]).await;
+    assert!(
+        turned_away(Ipv4Addr::new(127, 0, 0, 3), a_port).await,
+        "limit"
+    );
+    assert_eq!(a.state().await, Some(BgpSessionState::Established), "kept");
+
+    assert!(a.manager.clear_peer(IpAddr::V4(B)).await);
+    a.wait_for(BgpSessionState::Established).await;
+
+    b.apply(vec![]).await;
+    eventually("idle dynamic peer deleted", || async {
+        a.manager.peer_summaries().await.is_empty()
+    })
+    .await;
+
+    let md5 = Some(ResolvedAuth::Md5("secret".to_string()));
+    a.apply_full(vec![], range(1, md5.clone()), &[]).await;
+    b.apply(vec![ResolvedPeer {
+        auth: md5,
+        ..peer(A, B, 65001)
+    }])
+    .await;
+    a.wait_for(BgpSessionState::Established).await;
+
+    a.apply_full(vec![], ListenRanges::default(), &[]).await;
+    assert_eq!(
+        a.manager.peer_summaries().await,
+        [] as [nos_proto::PeerSummary; 0]
+    );
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_ne!(b.state().await, Some(BgpSessionState::Established));
+    a.manager.shutdown().await;
+    b.manager.shutdown().await;
+}
+
 /// #17 end to end over localhost: a scripted RTR cache makes A's route
 /// invalid, B's import policy rejects it; a serial update makes it valid and
 /// B gets it back through a route refresh, with no session reset.
@@ -654,7 +756,7 @@ async fn bmp_frame(s: &mut tokio::net::TcpStream) -> (u8, Vec<u8>) {
 fn station(port: u16) -> nos_proto::BmpStation {
     nos_proto::BmpStation {
         name: "bmp-1".into(),
-        address: IpAddr::V4(A),
+        address: nos_proto::schema::Host::Ip(IpAddr::V4(A)),
         port,
         monitor: nos_proto::BmpMonitor::Both,
         statistics_interval: None,
@@ -671,7 +773,13 @@ async fn bmp_station_gets_initiation_peer_up_peer_down_and_a_replay() {
     let (a, b, _) = routers();
     a.apply(vec![peer(B, A, 65002)]).await;
     a.manager
-        .set_bmp_stations(&[station(port)], Some("rt1".into()), None)
+        .set_bmp_stations(
+            &[station(port)],
+            Some("rt1".into()),
+            None,
+            &nos_proto::schema::DnsSettings::default(),
+            std::path::Path::new("/nonexistent"),
+        )
         .await;
     b.apply(vec![peer(A, B, 65001)]).await;
 
@@ -710,7 +818,13 @@ async fn bmp_station_gets_initiation_peer_up_peer_down_and_a_replay() {
 
     // Removing the station sends Termination reason 0.
     a.manager
-        .set_bmp_stations(&[], Some("rt1".into()), None)
+        .set_bmp_stations(
+            &[],
+            Some("rt1".into()),
+            None,
+            &nos_proto::schema::DnsSettings::default(),
+            std::path::Path::new("/nonexistent"),
+        )
         .await;
     let (t, body) = bmp_frame(&mut c).await;
     assert_eq!((t, &body[..]), (5, &[0, 1, 0, 2, 0, 0][..]));
@@ -727,6 +841,7 @@ async fn bmp_queue_overflow_resyncs_the_station() {
     hub.set_stations(vec![nos_bgp::bmp::StationCfg {
         name: "s".into(),
         addr: SocketAddr::new(IpAddr::V4(A), port),
+        resolve: None,
         vrf: None,
         sys_name: "x".into(),
         table: None,
@@ -827,7 +942,13 @@ async fn bmp_dump_and_incremental_updates_on_both_streams() {
     .await;
 
     b.manager
-        .set_bmp_stations(&[station(port)], Some("rt1".into()), None)
+        .set_bmp_stations(
+            &[station(port)],
+            Some("rt1".into()),
+            None,
+            &nos_proto::schema::DnsSettings::default(),
+            std::path::Path::new("/nonexistent"),
+        )
         .await;
     let (mut c, _) = collector.accept().await.unwrap();
     assert_eq!(bmp_frame(&mut c).await.0, 4);
@@ -907,7 +1028,13 @@ async fn bmp_pre_policy_dump_is_skipped_without_retention() {
     })
     .await;
     b.manager
-        .set_bmp_stations(&[station(port)], Some("rt1".into()), None)
+        .set_bmp_stations(
+            &[station(port)],
+            Some("rt1".into()),
+            None,
+            &nos_proto::schema::DnsSettings::default(),
+            std::path::Path::new("/nonexistent"),
+        )
         .await;
     let (mut c, _) = collector.accept().await.unwrap();
     assert_eq!(bmp_frame(&mut c).await.0, 4);
@@ -976,7 +1103,13 @@ async fn bmp_dump_covers_evpn_and_its_end_of_rib() {
     })
     .await;
     b.manager
-        .set_bmp_stations(&[station(port)], Some("rt1".into()), None)
+        .set_bmp_stations(
+            &[station(port)],
+            Some("rt1".into()),
+            None,
+            &nos_proto::schema::DnsSettings::default(),
+            std::path::Path::new("/nonexistent"),
+        )
         .await;
     let (mut c, _) = collector.accept().await.unwrap();
     assert_eq!(bmp_frame(&mut c).await.0, 4);
@@ -1060,7 +1193,13 @@ async fn bmp_statistics_report_every_interval() {
     let mut st = station(port);
     st.statistics_interval = Some(1);
     b.manager
-        .set_bmp_stations(&[st], Some("rt1".into()), None)
+        .set_bmp_stations(
+            &[st],
+            Some("rt1".into()),
+            None,
+            &nos_proto::schema::DnsSettings::default(),
+            std::path::Path::new("/nonexistent"),
+        )
         .await;
     let (mut c, _) = collector.accept().await.unwrap();
     for _ in 0..2 {
@@ -1146,7 +1285,13 @@ async fn bmp_adj_rib_out_dump_increments_and_mode_change() {
     .await;
 
     a.manager
-        .set_bmp_stations(&[station_out(port, Both)], Some("rt1".into()), None)
+        .set_bmp_stations(
+            &[station_out(port, Both)],
+            Some("rt1".into()),
+            None,
+            &nos_proto::schema::DnsSettings::default(),
+            std::path::Path::new("/nonexistent"),
+        )
         .await;
     let (mut c, _) = collector.accept().await.unwrap();
     // Dump: post update, pre update, then one End-of-RIB per view.
@@ -1181,7 +1326,13 @@ async fn bmp_adj_rib_out_dump_increments_and_mode_change() {
 
     // RFC 8671 section 7.2: a mode change bounces the session, new view only.
     a.manager
-        .set_bmp_stations(&[station_out(port, PostPolicy)], Some("rt1".into()), None)
+        .set_bmp_stations(
+            &[station_out(port, PostPolicy)],
+            Some("rt1".into()),
+            None,
+            &nos_proto::schema::DnsSettings::default(),
+            std::path::Path::new("/nonexistent"),
+        )
         .await;
     let (mut c, _) = collector.accept().await.unwrap();
     let dump = bmp_out_frames(&mut c, 1).await;
@@ -1226,7 +1377,13 @@ async fn bmp_adj_rib_out_follows_a_peer_that_comes_up_later() {
     let mut st = station(port);
     st.monitor_out = nos_proto::BmpMonitorOut::Both;
     a.manager
-        .set_bmp_stations(&[st], Some("rt1".into()), None)
+        .set_bmp_stations(
+            &[st],
+            Some("rt1".into()),
+            None,
+            &nos_proto::schema::DnsSettings::default(),
+            std::path::Path::new("/nonexistent"),
+        )
         .await;
     let (mut c, _) = collector.accept().await.unwrap();
     assert_eq!(bmp_frame(&mut c).await.0, 4, "Initiation, no peer yet");
