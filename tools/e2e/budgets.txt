@@ -103,3 +103,5 @@ isis-frr-holdtimer 90
 isis-frr-routes 120
 isis-frr-lsp 120
 isis-auth-frr 120
+isis-bfd-frr 180
+isis-gr-frr 90

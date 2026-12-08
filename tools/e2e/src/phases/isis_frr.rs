@@ -242,9 +242,19 @@ pub async fn isis_frr_lan(w: &mut World) -> anyhow::Result<()> {
 /// FRR on `NET` plus a veth `eth1` to router-a, FRR configured with `conf`,
 /// router-a given `flags` on eth1.
 pub(super) async fn p2p_up(w: &mut World, conf: &str, flags: Vec<String>) -> anyhow::Result<()> {
+    p2p_up_with(w, &["isisd"], conf, flags).await
+}
+
+/// [`p2p_up`] with FRR running `daemons`.
+pub(super) async fn p2p_up_with(
+    w: &mut World,
+    daemons: &[&str],
+    conf: &str,
+    flags: Vec<String>,
+) -> anyhow::Result<()> {
     w.up(&[]).await?;
     w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
-    frr_start(w, "router-f", NET, IP_G.s(), &["isisd"], "", conf).await?;
+    frr_start(w, "router-f", NET, IP_G.s(), daemons, "", conf).await?;
     w.ensure_veth_to("router-a", "eth1", "router-f", "eth1")
         .await?;
     w.set_link("router-f", "eth1", true).await?;
@@ -328,13 +338,13 @@ pub async fn isis_frr_holdtimer(w: &mut World) -> anyhow::Result<()> {
 
 /// FRR's loopback prefixes and router-a's.
 pub(super) const FRR_LO4: &str = "192.0.2.1/32";
-const FRR_LO6: &str = "2001:db8:f::1/128";
+pub(super) const FRR_LO6: &str = "2001:db8:f::1/128";
 const NOS_LO4: &str = "10.255.0.1/32";
 /// A static route router-a redistributes into IS-IS.
 const STATIC_PREFIX: &str = "198.51.100.0/24";
 pub(super) const SHOW_ROUTES: &str = "/v1/isis/routes";
 const SHOW_DATABASE: &str = "/v1/isis/database";
-const SHOW_RIB: &str = "/v1/routes/rt1";
+pub(super) const SHOW_RIB: &str = "/v1/routes/rt1";
 
 /// router-a's flags for one circuit: `profile` with `circuit` levels and the
 /// `network` link type; `is_type` is the instance's.
@@ -425,7 +435,7 @@ fn hops_at(v: &Value, prefix: &str, level: &str) -> usize {
 }
 
 /// The `Isis` candidate of `prefix` in a `GET /v1/routes/rt1` page.
-fn isis_candidate<'a>(page: &'a Value, prefix: &str) -> Option<&'a Value> {
+pub(super) fn isis_candidate<'a>(page: &'a Value, prefix: &str) -> Option<&'a Value> {
     page["items"]
         .as_array()?
         .iter()

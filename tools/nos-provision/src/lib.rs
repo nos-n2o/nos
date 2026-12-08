@@ -2222,6 +2222,7 @@ impl Args {
             || self.ospf_bfd
             || self.ospfv3_bfd
             || self.port_aggregate_bfd.as_deref() == Some(BFD_PROFILE)
+            || self.isis.isis_bfd_profile.as_deref() == Some(BFD_PROFILE)
     }
 }
 
@@ -8819,6 +8820,14 @@ mod tests {
             .unwrap()
             .join()
             .unwrap()
+    }
+
+    #[test]
+    fn isis_bfd_profile_fast_creates_the_profile() {
+        let a = parse(&["--isis-profile", "p", "--isis-bfd-profile", "fast"]);
+        assert!(a.wants_bfd_profile());
+        let a = parse(&["--isis-profile", "p", "--isis-bfd-profile", "other"]);
+        assert!(!a.wants_bfd_profile());
     }
 
     fn parse(extra: &[&str]) -> Args {
