@@ -58,10 +58,24 @@ pub mod tlv_type {
     pub const PADDING: u8 = 8;
     /// LSP Entries (SNPs).
     pub const LSP_ENTRIES: u8 = 9;
-    /// Authentication.
+    /// Authentication (ISO 10589; RFC 5304, 5310).
     pub const AUTHENTICATION: u8 = 10;
     /// Extended IS Reachability (RFC 5305).
     pub const EXTENDED_IS_REACH: u8 = 22;
+    /// BFD-Enabled (RFC 6213 section 2).
+    pub const BFD_ENABLED: u8 = 148;
+    /// Restart (RFC 8706 section 3.2).
+    pub const RESTART: u8 = 211;
+    /// Multi-Topology IS Reachability (RFC 5120 section 7.2).
+    pub const MT_IS_REACH: u8 = 222;
+    /// Multi-Topology (RFC 5120 section 7.1).
+    pub const MULTI_TOPOLOGY: u8 = 229;
+    /// Multi-Topology IPv4 Reachability (RFC 5120 section 7.4).
+    pub const MT_IP_REACH: u8 = 235;
+    /// Multi-Topology IPv6 Reachability (RFC 5120 section 7.5).
+    pub const MT_IPV6_REACH: u8 = 237;
+    /// Router Capability (RFC 7981 section 2).
+    pub const ROUTER_CAPABILITY: u8 = 242;
     /// Protocols Supported (RFC 1195).
     pub const PROTOCOLS_SUPPORTED: u8 = 129;
     /// IPv4 Interface Addresses (RFC 1195).
@@ -223,6 +237,435 @@ pub struct ThreeWayTlv {
     pub neighbor: Option<(SystemId, u32)>,
 }
 
+/// Authentication type of RFC 5304 HMAC-MD5.
+pub const AUTH_TYPE_HMAC_MD5: u8 = 54;
+/// Authentication type of RFC 5310 generic cryptographic authentication.
+pub const AUTH_TYPE_CRYPTO: u8 = 3;
+/// HMAC-MD5 digest length (RFC 5304 section 2).
+pub const MD5_DIGEST_LEN: usize = 16;
+
+/// The value of TLV 10.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuthTlv {
+    /// RFC 5304: type 54 and a 16-byte HMAC-MD5 digest.
+    HmacMd5([u8; MD5_DIGEST_LEN]),
+    /// RFC 5310: type 3, a Key ID, then the digest (its length follows the
+    /// algorithm of the local key, never the wire).
+    Crypto {
+        /// The Key ID of the security association.
+        key_id: u16,
+        /// The authentication data.
+        digest: Vec<u8>,
+    },
+    /// Any other type (cleartext 1, private 255, a malformed 54 or 3), raw.
+    Other {
+        /// The authentication type byte.
+        auth_type: u8,
+        /// The rest of the value.
+        data: Vec<u8>,
+    },
+}
+
+impl AuthTlv {
+    fn decode(v: &[u8]) -> Option<Self> {
+        let (&ty, rest) = v.split_first()?;
+        Some(match ty {
+            AUTH_TYPE_HMAC_MD5 if rest.len() == MD5_DIGEST_LEN => {
+                let mut d = [0u8; MD5_DIGEST_LEN];
+                d.copy_from_slice(rest);
+                Self::HmacMd5(d)
+            }
+            AUTH_TYPE_CRYPTO if rest.len() >= 2 => Self::Crypto {
+                key_id: u16::from_be_bytes([rest[0], rest[1]]),
+                digest: rest[2..].to_vec(),
+            },
+            _ => Self::Other {
+                auth_type: ty,
+                data: rest.to_vec(),
+            },
+        })
+    }
+
+    /// The TLV value bytes.
+    #[must_use]
+    pub fn value(&self) -> Vec<u8> {
+        match self {
+            Self::HmacMd5(d) => {
+                let mut v = vec![AUTH_TYPE_HMAC_MD5];
+                v.extend_from_slice(d);
+                v
+            }
+            Self::Crypto { key_id, digest } => {
+                let mut v = vec![AUTH_TYPE_CRYPTO];
+                v.extend_from_slice(&key_id.to_be_bytes());
+                v.extend_from_slice(digest);
+                v
+            }
+            Self::Other { auth_type, data } => {
+                let mut v = vec![*auth_type];
+                v.extend_from_slice(data);
+                v
+            }
+        }
+    }
+}
+
+/// RFC 8706 section 3.2 Restart TLV flags.
+pub mod restart_flag {
+    /// Restart Request.
+    pub const RR: u8 = 0x01;
+    /// Restart Acknowledgement.
+    pub const RA: u8 = 0x02;
+    /// Suppress adjacency advertisement.
+    pub const SA: u8 = 0x04;
+    /// Restart is planned.
+    pub const PR: u8 = 0x08;
+    /// Planned restart acknowledgement.
+    pub const PA: u8 = 0x10;
+}
+
+/// RFC 8706 section 3.2 Restart TLV (211). Decoding keeps whatever is
+/// present; the flag rules are [`RestartTlv::valid_combination`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RestartTlv {
+    /// The flags byte as received (reserved bits included).
+    pub flags: u8,
+    /// Remaining Time, seconds (required with RA, PR, PA).
+    pub remaining_time: Option<u16>,
+    /// Restarting Neighbor System ID (required with RA, PA).
+    pub neighbor: Option<SystemId>,
+}
+
+impl RestartTlv {
+    /// Whether the flags are a valid combination: at most one of RR, RA,
+    /// SA, PR, PA, or exactly RR and SA (RFC 8706 section 3.2: "All other
+    /// combinations ... MUST be ignored"). Reserved bits do not count.
+    #[must_use]
+    pub fn valid_combination(&self) -> bool {
+        let f = self.flags & 0x1f;
+        f.count_ones() <= 1 || f == restart_flag::RR | restart_flag::SA
+    }
+
+    /// Whether flag `f` (a [`restart_flag`] value) is set.
+    #[must_use]
+    pub fn has(&self, f: u8) -> bool {
+        self.flags & f != 0
+    }
+}
+
+/// One component of the RFC 5120 section 7.1 Multi-Topology TLV (229).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MtEntry {
+    /// The 12-bit MT ID.
+    pub mt_id: u16,
+    /// O bit (overload of this MT; LSP fragment 0 only).
+    pub overload: bool,
+    /// A bit (attached in this MT; LSP fragment 0 only).
+    pub attached: bool,
+}
+
+/// MT ID 2: the IPv6 routing topology (RFC 5120 section 7.5).
+pub const MT_IPV6: u16 = 2;
+const MT_ID_MASK: u16 = 0x0fff;
+
+/// RFC 7981 Router Capability TLV (242) flags.
+pub mod cap_flag {
+    /// S: flood across the whole routing domain.
+    pub const S: u8 = 0x01;
+    /// D: leaked from level 2 to level 1.
+    pub const D: u8 = 0x02;
+}
+
+/// RFC 7981 section 2 Router Capability TLV (242). The sub-TLVs stay raw;
+/// [`RouterCap::sr_capabilities`] and [`RouterCap::sr_algorithms`] read the
+/// RFC 8667 ones.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouterCap {
+    /// The router ID.
+    pub router_id: Ipv4Addr,
+    /// The flags ([`cap_flag`]).
+    pub flags: u8,
+    /// The raw sub-TLVs.
+    pub sub_tlvs: Vec<u8>,
+}
+
+/// RFC 8667 sub-TLV and flag numbers.
+pub mod sr {
+    /// SID/Label sub-TLV (section 2.3).
+    pub const SUB_SID_LABEL: u8 = 1;
+    /// SR-Capabilities sub-TLV of TLV 242 (section 3.1).
+    pub const SUB_SR_CAPABILITIES: u8 = 2;
+    /// Prefix-SID sub-TLV of TLV 135/235/236/237 (section 2.1).
+    pub const SUB_PREFIX_SID: u8 = 3;
+    /// SR-Algorithm sub-TLV of TLV 242 (section 3.2).
+    pub const SUB_SR_ALGORITHM: u8 = 19;
+    /// SR Local Block sub-TLV of TLV 242 (section 3.3), kept raw.
+    pub const SUB_SR_LOCAL_BLOCK: u8 = 22;
+    /// SRMS Preference sub-TLV of TLV 242 (section 3.4), kept raw.
+    pub const SUB_SRMS_PREFERENCE: u8 = 24;
+    /// Adj-SID sub-TLV of TLV 22/222 (section 2.2.1).
+    pub const SUB_ADJ_SID: u8 = 31;
+    /// LAN-Adj-SID sub-TLV of TLV 22/222 (section 2.2.2).
+    pub const SUB_LAN_ADJ_SID: u8 = 32;
+
+    /// SR-Capabilities I flag: SR-MPLS over IPv4.
+    pub const CAP_I: u8 = 0x80;
+    /// SR-Capabilities V flag: SR-MPLS over IPv6.
+    pub const CAP_V: u8 = 0x40;
+
+    /// Prefix-SID R flag: re-advertised.
+    pub const PREFIX_R: u8 = 0x80;
+    /// Prefix-SID N flag: Node-SID.
+    pub const PREFIX_N: u8 = 0x40;
+    /// Prefix-SID P flag: no PHP.
+    pub const PREFIX_P: u8 = 0x20;
+    /// Prefix-SID E flag: explicit null.
+    pub const PREFIX_E: u8 = 0x10;
+    /// Prefix-SID V flag: a value, not an index.
+    pub const PREFIX_V: u8 = 0x08;
+    /// Prefix-SID L flag: local significance.
+    pub const PREFIX_L: u8 = 0x04;
+
+    /// Adj-SID F flag: IPv6 adjacency.
+    pub const ADJ_F: u8 = 0x80;
+    /// Adj-SID B flag: eligible for protection.
+    pub const ADJ_B: u8 = 0x40;
+    /// Adj-SID V flag: a value.
+    pub const ADJ_V: u8 = 0x20;
+    /// Adj-SID L flag: local significance.
+    pub const ADJ_L: u8 = 0x10;
+    /// Adj-SID S flag: a set of adjacencies.
+    pub const ADJ_S: u8 = 0x08;
+    /// Adj-SID P flag: persistent.
+    pub const ADJ_P: u8 = 0x04;
+}
+
+/// A SID as carried by RFC 8667: a 20-bit label (3 bytes) or a 32-bit index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidLabel {
+    /// A 20-bit MPLS label.
+    Label(u32),
+    /// A 32-bit index into the SRGB.
+    Index(u32),
+}
+
+impl SidLabel {
+    fn from_bytes(b: &[u8]) -> Option<Self> {
+        match *b {
+            [a, b, c] => Some(Self::Label(u32::from_be_bytes([0, a, b, c]) & 0x000f_ffff)),
+            [a, b, c, d] => Some(Self::Index(u32::from_be_bytes([a, b, c, d]))),
+            _ => None,
+        }
+    }
+    fn bytes(self) -> Vec<u8> {
+        match self {
+            Self::Label(l) => (l & 0x000f_ffff).to_be_bytes()[1..].to_vec(),
+            Self::Index(i) => i.to_be_bytes().to_vec(),
+        }
+    }
+}
+
+/// The RFC 8667 section 2.1.1.1 V/L rule: V=0,L=0 a 4-byte index; V=1,L=1
+/// a 3-byte label; anything else is ignored (`None`).
+fn sid_by_vl(v: bool, l: bool, b: &[u8]) -> Option<SidLabel> {
+    match (v, l, SidLabel::from_bytes(b)?) {
+        (false, false, s @ SidLabel::Index(_)) | (true, true, s @ SidLabel::Label(_)) => Some(s),
+        _ => None,
+    }
+}
+
+/// Walks a raw sub-TLV block; stops at the first truncated sub-TLV.
+pub fn sub_tlvs(mut b: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
+    std::iter::from_fn(move || {
+        let (&ty, rest) = b.split_first()?;
+        let (&len, rest) = rest.split_first()?;
+        let v = rest.get(..usize::from(len))?;
+        b = &rest[usize::from(len)..];
+        Some((ty, v))
+    })
+}
+
+fn put_sub(out: &mut Vec<u8>, ty: u8, v: &[u8]) {
+    out.push(ty);
+    out.push(u8::try_from(v.len()).unwrap_or(0));
+    out.extend_from_slice(v);
+}
+
+/// RFC 8667 section 2.1 Prefix-SID sub-TLV.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PrefixSid {
+    /// Flags ([`sr`] `PREFIX_*`).
+    pub flags: u8,
+    /// The algorithm (0: SPF).
+    pub algorithm: u8,
+    /// The SID.
+    pub sid: SidLabel,
+}
+
+impl PrefixSid {
+    /// The sub-TLV bytes (type, length, value), ready to append to an
+    /// entry's `sub_tlvs`. The V and L flags follow `sid`.
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let vl = sr::PREFIX_V | sr::PREFIX_L;
+        let flags = match self.sid {
+            SidLabel::Label(_) => self.flags | vl,
+            SidLabel::Index(_) => self.flags & !vl,
+        };
+        let mut v = vec![flags, self.algorithm];
+        v.extend_from_slice(&self.sid.bytes());
+        let mut out = Vec::new();
+        put_sub(&mut out, sr::SUB_PREFIX_SID, &v);
+        out
+    }
+}
+
+/// The valid Prefix-SIDs in the raw sub-TLVs of a TLV 135/235/236/237 entry.
+/// A bad V/L pair or length is ignored (the algorithm check needs the
+/// originator's SR-Algorithm and is the caller's).
+#[must_use]
+pub fn prefix_sids(sub: &[u8]) -> Vec<PrefixSid> {
+    sub_tlvs(sub)
+        .filter(|(t, _)| *t == sr::SUB_PREFIX_SID)
+        .filter_map(|(_, v)| {
+            let (&flags, rest) = v.split_first()?;
+            let (&algorithm, sid) = rest.split_first()?;
+            Some(PrefixSid {
+                flags,
+                algorithm,
+                sid: sid_by_vl(flags & sr::PREFIX_V != 0, flags & sr::PREFIX_L != 0, sid)?,
+            })
+        })
+        .collect()
+}
+
+/// RFC 8667 section 2.2.1 Adj-SID or, with `neighbor`, 2.2.2 LAN-Adj-SID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AdjSid {
+    /// Flags ([`sr`] `ADJ_*`).
+    pub flags: u8,
+    /// Weight.
+    pub weight: u8,
+    /// The LAN neighbor (LAN-Adj-SID only).
+    pub neighbor: Option<SystemId>,
+    /// The SID.
+    pub sid: SidLabel,
+}
+
+impl AdjSid {
+    /// The sub-TLV bytes (31, or 32 with a neighbor). V and L follow `sid`.
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let vl = sr::ADJ_V | sr::ADJ_L;
+        let flags = match self.sid {
+            SidLabel::Label(_) => self.flags | vl,
+            SidLabel::Index(_) => self.flags & !vl,
+        };
+        let mut v = vec![flags, self.weight];
+        if let Some(n) = self.neighbor {
+            v.extend_from_slice(&n.0);
+        }
+        v.extend_from_slice(&self.sid.bytes());
+        let ty = if self.neighbor.is_some() {
+            sr::SUB_LAN_ADJ_SID
+        } else {
+            sr::SUB_ADJ_SID
+        };
+        let mut out = Vec::new();
+        put_sub(&mut out, ty, &v);
+        out
+    }
+}
+
+/// The valid Adj-SIDs and LAN-Adj-SIDs in the raw sub-TLVs of a TLV 22/222
+/// entry (TLV 141 is not parsed: RFC 8667 section 2.2.2 forbids LAN-Adj-SID
+/// there).
+#[must_use]
+pub fn adj_sids(sub: &[u8]) -> Vec<AdjSid> {
+    sub_tlvs(sub)
+        .filter_map(|(t, v)| {
+            let (&flags, rest) = v.split_first()?;
+            let (&weight, rest) = rest.split_first()?;
+            let (neighbor, sid) = match t {
+                sr::SUB_ADJ_SID => (None, rest),
+                sr::SUB_LAN_ADJ_SID => {
+                    let id = rest.get(..ID_LEN)?;
+                    let mut a = [0u8; ID_LEN];
+                    a.copy_from_slice(id);
+                    (Some(SystemId(a)), &rest[ID_LEN..])
+                }
+                _ => return None,
+            };
+            Some(AdjSid {
+                flags,
+                weight,
+                neighbor,
+                sid: sid_by_vl(flags & sr::ADJ_V != 0, flags & sr::ADJ_L != 0, sid)?,
+            })
+        })
+        .collect()
+}
+
+/// RFC 8667 section 3.1 SR-Capabilities: flags and the SRGB descriptors.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SrCapabilities {
+    /// I and V flags ([`sr::CAP_I`], [`sr::CAP_V`]).
+    pub flags: u8,
+    /// `(first label, range)` per SRGB descriptor, in order.
+    pub srgb: Vec<(u32, u32)>,
+}
+
+impl RouterCap {
+    /// A TLV 242 carrying SR-Capabilities (one SRGB) and SR-Algorithm.
+    #[must_use]
+    pub fn sr(router_id: Ipv4Addr, flags: u8, caps: &SrCapabilities, algorithms: &[u8]) -> Self {
+        let mut c = vec![caps.flags];
+        for &(base, range) in &caps.srgb {
+            c.extend_from_slice(&range.to_be_bytes()[1..]);
+            put_sub(&mut c, sr::SUB_SID_LABEL, &SidLabel::Label(base).bytes());
+        }
+        let mut sub_tlvs = Vec::new();
+        put_sub(&mut sub_tlvs, sr::SUB_SR_CAPABILITIES, &c);
+        put_sub(&mut sub_tlvs, sr::SUB_SR_ALGORITHM, algorithms);
+        Self {
+            router_id,
+            flags,
+            sub_tlvs,
+        }
+    }
+
+    /// The first SR-Capabilities sub-TLV; `None` when absent or malformed.
+    /// An SRGB descriptor needs a 3-byte label SID/Label and a range above 0.
+    #[must_use]
+    pub fn sr_capabilities(&self) -> Option<SrCapabilities> {
+        let (_, v) = sub_tlvs(&self.sub_tlvs).find(|(t, _)| *t == sr::SUB_SR_CAPABILITIES)?;
+        let (&flags, mut rest) = v.split_first()?;
+        let mut srgb = Vec::new();
+        while !rest.is_empty() {
+            let r = rest.get(..3)?;
+            let range = u32::from_be_bytes([0, r[0], r[1], r[2]]);
+            let (t, sid) = sub_tlvs(&rest[3..]).next()?;
+            let (sr::SUB_SID_LABEL, SidLabel::Label(base)) = (t, SidLabel::from_bytes(sid)?) else {
+                return None;
+            };
+            if range == 0 {
+                return None;
+            }
+            srgb.push((base, range));
+            rest = &rest[3 + 2 + sid.len()..];
+        }
+        Some(SrCapabilities { flags, srgb })
+    }
+
+    /// The first SR-Algorithm sub-TLV's list; `None` when absent.
+    #[must_use]
+    pub fn sr_algorithms(&self) -> Option<Vec<u8>> {
+        sub_tlvs(&self.sub_tlvs)
+            .find(|(t, _)| *t == sr::SUB_SR_ALGORITHM)
+            .map(|(_, v)| v.to_vec())
+    }
+}
+
 /// One TLV. Unknown types are kept so a PDU re-encodes unchanged.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Tlv {
@@ -234,10 +677,24 @@ pub enum Tlv {
     Padding(usize),
     /// TLV 9: LSP entries.
     LspEntries(Vec<LspEntry>),
-    /// TLV 10: authentication (type byte and data, kept raw; verified in #1967).
-    Authentication(Vec<u8>),
+    /// TLV 10: authentication.
+    Authentication(AuthTlv),
     /// TLV 22: extended IS reachability.
     ExtendedIsReach(Vec<IsReach>),
+    /// TLV 148: BFD-Enabled `(MT ID, NLPID)` pairs.
+    BfdEnabled(Vec<(u16, u8)>),
+    /// TLV 211: restart.
+    Restart(RestartTlv),
+    /// TLV 222: MT IS reachability (MT ID, entries as TLV 22).
+    MtIsReach(u16, Vec<IsReach>),
+    /// TLV 229: multi-topology membership.
+    MultiTopology(Vec<MtEntry>),
+    /// TLV 235: MT IPv4 reachability (MT ID, entries as TLV 135).
+    MtIpReach(u16, Vec<IpReach4>),
+    /// TLV 237: MT IPv6 reachability (MT ID, entries as TLV 236).
+    MtIpv6Reach(u16, Vec<IpReach6>),
+    /// TLV 242: router capability.
+    RouterCapability(RouterCap),
     /// TLV 129: NLPIDs.
     ProtocolsSupported(Vec<u8>),
     /// TLV 132: IPv4 interface addresses.
@@ -433,6 +890,92 @@ fn decode_tlvs(buf: &[u8]) -> Result<Vec<Tlv>, DecodeError> {
     Ok(out)
 }
 
+/// Splits the 2-byte MT membership (RFC 5120: 4 reserved bits, 12-bit MT ID)
+/// off an MT TLV value.
+fn mt_split(v: &[u8]) -> Option<(u16, &[u8])> {
+    let m = v.get(..2)?;
+    Some((u16::from_be_bytes([m[0], m[1]]) & MT_ID_MASK, &v[2..]))
+}
+
+/// TLV 22 entries (RFC 5305 section 3), also the body of TLV 222.
+fn decode_is_reach(v: &[u8]) -> Option<Vec<IsReach>> {
+    let mut r = Reader { b: v, at: 0 };
+    let mut out = Vec::new();
+    while r.at < v.len() {
+        let neighbor = r.lan_id().ok()?;
+        let m = r.take(3).ok()?;
+        let metric = u32::from_be_bytes([0, m[0], m[1], m[2]]);
+        let sl = usize::from(r.u8().ok()?);
+        out.push(IsReach {
+            neighbor,
+            metric,
+            sub_tlvs: r.take(sl).ok()?.to_vec(),
+        });
+    }
+    Some(out)
+}
+
+/// TLV 135 entries (RFC 5305 section 4), also the body of TLV 235.
+fn decode_ip_reach4(v: &[u8]) -> Option<Vec<IpReach4>> {
+    let mut r = Reader { b: v, at: 0 };
+    let mut out = Vec::new();
+    while r.at < v.len() {
+        let metric = r.u32().ok()?;
+        let ctrl = r.u8().ok()?;
+        let plen = ctrl & 0x3f;
+        if plen > 32 {
+            return None;
+        }
+        let pb = r.take(prefix_bytes(plen)).ok()?;
+        let mut o = [0u8; 4];
+        o[..pb.len()].copy_from_slice(pb);
+        let sub_tlvs = if ctrl & 0x40 != 0 {
+            let sl = usize::from(r.u8().ok()?);
+            r.take(sl).ok()?.to_vec()
+        } else {
+            Vec::new()
+        };
+        out.push(IpReach4 {
+            metric,
+            up_down: ctrl & 0x80 != 0,
+            prefix: Ipv4Net::new(Ipv4Addr::from(o), plen).ok()?.trunc(),
+            sub_tlvs,
+        });
+    }
+    Some(out)
+}
+
+/// TLV 236 entries (RFC 5308 section 2), also the body of TLV 237.
+fn decode_ip_reach6(v: &[u8]) -> Option<Vec<IpReach6>> {
+    let mut r = Reader { b: v, at: 0 };
+    let mut out = Vec::new();
+    while r.at < v.len() {
+        let metric = r.u32().ok()?;
+        let ctrl = r.u8().ok()?;
+        let plen = r.u8().ok()?;
+        if plen > 128 {
+            return None;
+        }
+        let pb = r.take(prefix_bytes(plen)).ok()?;
+        let mut o = [0u8; 16];
+        o[..pb.len()].copy_from_slice(pb);
+        let sub_tlvs = if ctrl & 0x20 != 0 {
+            let sl = usize::from(r.u8().ok()?);
+            r.take(sl).ok()?.to_vec()
+        } else {
+            Vec::new()
+        };
+        out.push(IpReach6 {
+            metric,
+            up_down: ctrl & 0x80 != 0,
+            external: ctrl & 0x40 != 0,
+            prefix: Ipv6Net::new(Ipv6Addr::from(o), plen).ok()?.trunc(),
+            sub_tlvs,
+        });
+    }
+    Some(out)
+}
+
 #[allow(clippy::too_many_lines)] // one arm per TLV
 fn decode_tlv(ty: u8, v: &[u8]) -> Option<Tlv> {
     Some(match ty {
@@ -473,27 +1016,74 @@ fn decode_tlv(ty: u8, v: &[u8]) -> Option<Tlv> {
             }
             Tlv::LspEntries(out)
         }
-        tlv_type::AUTHENTICATION => {
-            if v.is_empty() {
+        tlv_type::AUTHENTICATION => Tlv::Authentication(AuthTlv::decode(v)?),
+        tlv_type::EXTENDED_IS_REACH => Tlv::ExtendedIsReach(decode_is_reach(v)?),
+        tlv_type::MT_IS_REACH => {
+            let (mt, rest) = mt_split(v)?;
+            Tlv::MtIsReach(mt, decode_is_reach(rest)?)
+        }
+        tlv_type::MT_IP_REACH => {
+            let (mt, rest) = mt_split(v)?;
+            Tlv::MtIpReach(mt, decode_ip_reach4(rest)?)
+        }
+        tlv_type::MT_IPV6_REACH => {
+            let (mt, rest) = mt_split(v)?;
+            Tlv::MtIpv6Reach(mt, decode_ip_reach6(rest)?)
+        }
+        tlv_type::MULTI_TOPOLOGY => {
+            if !v.len().is_multiple_of(2) {
                 return None;
             }
-            Tlv::Authentication(v.to_vec())
+            Tlv::MultiTopology(
+                v.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| MtEntry {
+                        mt_id: u16::from_be_bytes(*c) & MT_ID_MASK,
+                        overload: c[0] & 0x80 != 0,
+                        attached: c[0] & 0x40 != 0,
+                    })
+                    .collect(),
+            )
         }
-        tlv_type::EXTENDED_IS_REACH => {
-            let mut r = Reader { b: v, at: 0 };
-            let mut out = Vec::new();
-            while r.at < v.len() {
-                let neighbor = r.lan_id().ok()?;
-                let m = r.take(3).ok()?;
-                let metric = u32::from_be_bytes([0, m[0], m[1], m[2]]);
-                let sl = usize::from(r.u8().ok()?);
-                out.push(IsReach {
-                    neighbor,
-                    metric,
-                    sub_tlvs: r.take(sl).ok()?.to_vec(),
-                });
+        tlv_type::BFD_ENABLED => {
+            if !v.len().is_multiple_of(3) {
+                return None;
             }
-            Tlv::ExtendedIsReach(out)
+            Tlv::BfdEnabled(
+                v.as_chunks::<3>()
+                    .0
+                    .iter()
+                    .map(|c| (u16::from_be_bytes([c[0], c[1]]) & MT_ID_MASK, c[2]))
+                    .collect(),
+            )
+        }
+        tlv_type::RESTART => {
+            // RFC 8706 section 3.2: 1, 3 or 3 + ID length bytes.
+            let mut r = Reader { b: v, at: 0 };
+            let flags = r.u8().ok()?;
+            let (remaining_time, neighbor) = match v.len() {
+                1 => (None, None),
+                3 => (Some(r.u16().ok()?), None),
+                n if n == 3 + ID_LEN => (Some(r.u16().ok()?), Some(r.system_id().ok()?)),
+                _ => return None,
+            };
+            Tlv::Restart(RestartTlv {
+                flags,
+                remaining_time,
+                neighbor,
+            })
+        }
+        tlv_type::ROUTER_CAPABILITY => {
+            // RFC 7981 section 2: router ID, flags, sub-TLVs (5 to 255 bytes).
+            if v.len() < 5 {
+                return None;
+            }
+            Tlv::RouterCapability(RouterCap {
+                router_id: Ipv4Addr::new(v[0], v[1], v[2], v[3]),
+                flags: v[4],
+                sub_tlvs: v[5..].to_vec(),
+            })
         }
         tlv_type::PROTOCOLS_SUPPORTED => Tlv::ProtocolsSupported(v.to_vec()),
         tlv_type::IPV4_ADDRESSES => {
@@ -514,34 +1104,7 @@ fn decode_tlv(ty: u8, v: &[u8]) -> Option<Tlv> {
             }
             Tlv::TeRouterId(Ipv4Addr::new(v[0], v[1], v[2], v[3]))
         }
-        tlv_type::EXTENDED_IP_REACH => {
-            let mut r = Reader { b: v, at: 0 };
-            let mut out = Vec::new();
-            while r.at < v.len() {
-                let metric = r.u32().ok()?;
-                let ctrl = r.u8().ok()?;
-                let plen = ctrl & 0x3f;
-                if plen > 32 {
-                    return None;
-                }
-                let pb = r.take(prefix_bytes(plen)).ok()?;
-                let mut o = [0u8; 4];
-                o[..pb.len()].copy_from_slice(pb);
-                let sub_tlvs = if ctrl & 0x40 != 0 {
-                    let sl = usize::from(r.u8().ok()?);
-                    r.take(sl).ok()?.to_vec()
-                } else {
-                    Vec::new()
-                };
-                out.push(IpReach4 {
-                    metric,
-                    up_down: ctrl & 0x80 != 0,
-                    prefix: Ipv4Net::new(Ipv4Addr::from(o), plen).ok()?.trunc(),
-                    sub_tlvs,
-                });
-            }
-            Tlv::ExtendedIpReach(out)
-        }
+        tlv_type::EXTENDED_IP_REACH => Tlv::ExtendedIpReach(decode_ip_reach4(v)?),
         tlv_type::HOSTNAME => Tlv::Hostname(String::from_utf8_lossy(v).into_owned()),
         tlv_type::IPV6_ADDRESSES => {
             if !v.len().is_multiple_of(16) {
@@ -555,35 +1118,7 @@ fn decode_tlv(ty: u8, v: &[u8]) -> Option<Tlv> {
                     .collect(),
             )
         }
-        tlv_type::IPV6_REACH => {
-            let mut r = Reader { b: v, at: 0 };
-            let mut out = Vec::new();
-            while r.at < v.len() {
-                let metric = r.u32().ok()?;
-                let ctrl = r.u8().ok()?;
-                let plen = r.u8().ok()?;
-                if plen > 128 {
-                    return None;
-                }
-                let pb = r.take(prefix_bytes(plen)).ok()?;
-                let mut o = [0u8; 16];
-                o[..pb.len()].copy_from_slice(pb);
-                let sub_tlvs = if ctrl & 0x20 != 0 {
-                    let sl = usize::from(r.u8().ok()?);
-                    r.take(sl).ok()?.to_vec()
-                } else {
-                    Vec::new()
-                };
-                out.push(IpReach6 {
-                    metric,
-                    up_down: ctrl & 0x80 != 0,
-                    external: ctrl & 0x40 != 0,
-                    prefix: Ipv6Net::new(Ipv6Addr::from(o), plen).ok()?.trunc(),
-                    sub_tlvs,
-                });
-            }
-            Tlv::Ipv6Reach(out)
-        }
+        tlv_type::IPV6_REACH => Tlv::Ipv6Reach(decode_ip_reach6(v)?),
         tlv_type::THREE_WAY => {
             // RFC 5303 section 3.1: 1, 5 or 5 + ID length + 4 (= 15) bytes.
             let state = match v.first()? {
@@ -752,17 +1287,74 @@ fn put_tlv(out: &mut Vec<u8>, ty: u8, v: &[u8]) {
 /// Splits `items` (already encoded, each at most 255 bytes) into TLVs of at
 /// most 255 value bytes.
 fn put_list(out: &mut Vec<u8>, ty: u8, items: impl Iterator<Item = Vec<u8>>) {
-    let mut cur: Vec<u8> = Vec::new();
+    put_list_hdr(out, ty, &[], items);
+}
+
+/// [`put_list`] where every TLV starts with `hdr` (the MT ID of RFC 5120).
+/// An empty list still writes one TLV when `hdr` is not empty.
+fn put_list_hdr(out: &mut Vec<u8>, ty: u8, hdr: &[u8], items: impl Iterator<Item = Vec<u8>>) {
+    let mut cur: Vec<u8> = hdr.to_vec();
     for it in items {
-        if cur.len() + it.len() > 255 {
+        if cur.len() > hdr.len() && cur.len() + it.len() > 255 {
             put_tlv(out, ty, &cur);
-            cur.clear();
+            cur.truncate(hdr.len());
         }
         cur.extend_from_slice(&it);
     }
     if !cur.is_empty() {
         put_tlv(out, ty, &cur);
     }
+}
+
+fn enc_is_reach(x: &IsReach) -> Vec<u8> {
+    let mut v = x.neighbor.system_id.0.to_vec();
+    v.push(x.neighbor.pseudonode);
+    v.extend_from_slice(&x.metric.to_be_bytes()[1..]);
+    v.push(u8::try_from(x.sub_tlvs.len()).unwrap_or(0));
+    v.extend_from_slice(&x.sub_tlvs);
+    v
+}
+
+fn enc_ip_reach4(x: &IpReach4) -> Vec<u8> {
+    let plen = x.prefix.prefix_len();
+    let mut v = x.metric.to_be_bytes().to_vec();
+    let mut ctrl = plen;
+    if x.up_down {
+        ctrl |= 0x80;
+    }
+    if !x.sub_tlvs.is_empty() {
+        ctrl |= 0x40;
+    }
+    v.push(ctrl);
+    v.extend_from_slice(&x.prefix.network().octets()[..prefix_bytes(plen)]);
+    if !x.sub_tlvs.is_empty() {
+        v.push(u8::try_from(x.sub_tlvs.len()).unwrap_or(0));
+        v.extend_from_slice(&x.sub_tlvs);
+    }
+    v
+}
+
+fn enc_ip_reach6(x: &IpReach6) -> Vec<u8> {
+    let plen = x.prefix.prefix_len();
+    let mut v = x.metric.to_be_bytes().to_vec();
+    let mut ctrl = 0u8;
+    if x.up_down {
+        ctrl |= 0x80;
+    }
+    if x.external {
+        ctrl |= 0x40;
+    }
+    if !x.sub_tlvs.is_empty() {
+        ctrl |= 0x20;
+    }
+    v.push(ctrl);
+    v.push(plen);
+    v.extend_from_slice(&x.prefix.network().octets()[..prefix_bytes(plen)]);
+    if !x.sub_tlvs.is_empty() {
+        v.push(u8::try_from(x.sub_tlvs.len()).unwrap_or(0));
+        v.extend_from_slice(&x.sub_tlvs);
+    }
+    v
 }
 
 fn encode_tlv(out: &mut Vec<u8>, t: &Tlv) {
@@ -795,19 +1387,67 @@ fn encode_tlv(out: &mut Vec<u8>, t: &Tlv) {
                 v
             }),
         ),
-        Tlv::Authentication(d) => put_tlv(out, tlv_type::AUTHENTICATION, &d[..d.len().min(255)]),
-        Tlv::ExtendedIsReach(n) => put_list(
+        Tlv::Authentication(a) => put_tlv(out, tlv_type::AUTHENTICATION, &a.value()),
+        Tlv::ExtendedIsReach(n) => {
+            put_list(out, tlv_type::EXTENDED_IS_REACH, n.iter().map(enc_is_reach));
+        }
+        Tlv::MtIsReach(mt, n) => put_list_hdr(
             out,
-            tlv_type::EXTENDED_IS_REACH,
-            n.iter().map(|x| {
-                let mut v = x.neighbor.system_id.0.to_vec();
-                v.push(x.neighbor.pseudonode);
-                v.extend_from_slice(&x.metric.to_be_bytes()[1..]);
-                v.push(u8::try_from(x.sub_tlvs.len()).unwrap_or(0));
-                v.extend_from_slice(&x.sub_tlvs);
+            tlv_type::MT_IS_REACH,
+            &(mt & MT_ID_MASK).to_be_bytes(),
+            n.iter().map(enc_is_reach),
+        ),
+        Tlv::MtIpReach(mt, p) => put_list_hdr(
+            out,
+            tlv_type::MT_IP_REACH,
+            &(mt & MT_ID_MASK).to_be_bytes(),
+            p.iter().map(enc_ip_reach4),
+        ),
+        Tlv::MtIpv6Reach(mt, p) => put_list_hdr(
+            out,
+            tlv_type::MT_IPV6_REACH,
+            &(mt & MT_ID_MASK).to_be_bytes(),
+            p.iter().map(enc_ip_reach6),
+        ),
+        Tlv::MultiTopology(m) => put_list(
+            out,
+            tlv_type::MULTI_TOPOLOGY,
+            m.iter().map(|e| {
+                let mut w = e.mt_id & MT_ID_MASK;
+                if e.overload {
+                    w |= 0x8000;
+                }
+                if e.attached {
+                    w |= 0x4000;
+                }
+                w.to_be_bytes().to_vec()
+            }),
+        ),
+        Tlv::BfdEnabled(b) => put_list(
+            out,
+            tlv_type::BFD_ENABLED,
+            b.iter().map(|(mt, nlpid)| {
+                let mut v = (mt & MT_ID_MASK).to_be_bytes().to_vec();
+                v.push(*nlpid);
                 v
             }),
         ),
+        Tlv::Restart(r) => {
+            let mut v = vec![r.flags];
+            if let Some(t) = r.remaining_time {
+                v.extend_from_slice(&t.to_be_bytes());
+                if let Some(n) = r.neighbor {
+                    v.extend_from_slice(&n.0);
+                }
+            }
+            put_tlv(out, tlv_type::RESTART, &v);
+        }
+        Tlv::RouterCapability(c) => {
+            let mut v = c.router_id.octets().to_vec();
+            v.push(c.flags);
+            v.extend_from_slice(&c.sub_tlvs[..c.sub_tlvs.len().min(250)]);
+            put_tlv(out, tlv_type::ROUTER_CAPABILITY, &v);
+        }
         Tlv::ProtocolsSupported(p) => put_tlv(out, tlv_type::PROTOCOLS_SUPPORTED, p),
         Tlv::Ipv4Addresses(a) => put_list(
             out,
@@ -818,24 +1458,7 @@ fn encode_tlv(out: &mut Vec<u8>, t: &Tlv) {
         Tlv::ExtendedIpReach(p) => put_list(
             out,
             tlv_type::EXTENDED_IP_REACH,
-            p.iter().map(|x| {
-                let plen = x.prefix.prefix_len();
-                let mut v = x.metric.to_be_bytes().to_vec();
-                let mut ctrl = plen;
-                if x.up_down {
-                    ctrl |= 0x80;
-                }
-                if !x.sub_tlvs.is_empty() {
-                    ctrl |= 0x40;
-                }
-                v.push(ctrl);
-                v.extend_from_slice(&x.prefix.network().octets()[..prefix_bytes(plen)]);
-                if !x.sub_tlvs.is_empty() {
-                    v.push(u8::try_from(x.sub_tlvs.len()).unwrap_or(0));
-                    v.extend_from_slice(&x.sub_tlvs);
-                }
-                v
-            }),
+            p.iter().map(enc_ip_reach4),
         ),
         Tlv::Hostname(h) => {
             let b = h.as_bytes();
@@ -846,32 +1469,7 @@ fn encode_tlv(out: &mut Vec<u8>, t: &Tlv) {
             tlv_type::IPV6_ADDRESSES,
             a.iter().map(|x| x.octets().to_vec()),
         ),
-        Tlv::Ipv6Reach(p) => put_list(
-            out,
-            tlv_type::IPV6_REACH,
-            p.iter().map(|x| {
-                let plen = x.prefix.prefix_len();
-                let mut v = x.metric.to_be_bytes().to_vec();
-                let mut ctrl = 0u8;
-                if x.up_down {
-                    ctrl |= 0x80;
-                }
-                if x.external {
-                    ctrl |= 0x40;
-                }
-                if !x.sub_tlvs.is_empty() {
-                    ctrl |= 0x20;
-                }
-                v.push(ctrl);
-                v.push(plen);
-                v.extend_from_slice(&x.prefix.network().octets()[..prefix_bytes(plen)]);
-                if !x.sub_tlvs.is_empty() {
-                    v.push(u8::try_from(x.sub_tlvs.len()).unwrap_or(0));
-                    v.extend_from_slice(&x.sub_tlvs);
-                }
-                v
-            }),
-        ),
+        Tlv::Ipv6Reach(p) => put_list(out, tlv_type::IPV6_REACH, p.iter().map(enc_ip_reach6)),
         Tlv::ThreeWay(t) => {
             let mut v = vec![match t.state {
                 IsisThreeWay::Up => 0,
@@ -1140,7 +1738,10 @@ mod tests {
                 sub_tlvs: vec![],
             }]),
             Tlv::TeRouterId("1.1.1.1".parse().unwrap()),
-            Tlv::Authentication(vec![1, b'p']),
+            Tlv::Authentication(AuthTlv::Other {
+                auth_type: 1,
+                data: vec![b'p'],
+            }),
             Tlv::ThreeWay(ThreeWayTlv {
                 state: IsisThreeWay::Initializing,
                 local_circuit_id: Some(7),
@@ -1160,7 +1761,446 @@ mod tests {
                 ty: 99,
                 data: vec![1, 2, 3],
             },
+            Tlv::Authentication(AuthTlv::HmacMd5([7; 16])),
+            Tlv::Authentication(AuthTlv::Crypto {
+                key_id: 0x0102,
+                digest: vec![9; 32],
+            }),
+            Tlv::BfdEnabled(vec![(0, NLPID_IPV4), (MT_IPV6, NLPID_IPV6)]),
+            Tlv::Restart(RestartTlv {
+                flags: restart_flag::RA,
+                remaining_time: Some(40),
+                neighbor: Some(sid(8)),
+            }),
+            Tlv::Restart(RestartTlv {
+                flags: restart_flag::RR,
+                remaining_time: None,
+                neighbor: None,
+            }),
+            Tlv::Restart(RestartTlv {
+                flags: restart_flag::PR,
+                remaining_time: Some(60),
+                neighbor: None,
+            }),
+            Tlv::MultiTopology(vec![
+                MtEntry {
+                    mt_id: 0,
+                    overload: false,
+                    attached: false,
+                },
+                MtEntry {
+                    mt_id: MT_IPV6,
+                    overload: true,
+                    attached: true,
+                },
+            ]),
+            Tlv::MtIsReach(
+                MT_IPV6,
+                vec![IsReach {
+                    neighbor: LanId {
+                        system_id: sid(2),
+                        pseudonode: 0,
+                    },
+                    metric: 10,
+                    sub_tlvs: AdjSid {
+                        flags: sr::ADJ_F,
+                        weight: 0,
+                        neighbor: None,
+                        sid: SidLabel::Label(24000),
+                    }
+                    .encode(),
+                }],
+            ),
+            Tlv::MtIpReach(
+                4095,
+                vec![IpReach4 {
+                    metric: 1,
+                    up_down: false,
+                    prefix: "10.0.0.1/32".parse().unwrap(),
+                    sub_tlvs: vec![],
+                }],
+            ),
+            Tlv::MtIpv6Reach(
+                MT_IPV6,
+                vec![IpReach6 {
+                    metric: 7,
+                    up_down: true,
+                    external: false,
+                    prefix: "2001:db8::1/128".parse().unwrap(),
+                    sub_tlvs: PrefixSid {
+                        flags: sr::PREFIX_N,
+                        algorithm: 0,
+                        sid: SidLabel::Index(5),
+                    }
+                    .encode(),
+                }],
+            ),
+            Tlv::RouterCapability(RouterCap::sr(
+                "1.1.1.1".parse().unwrap(),
+                0,
+                &SrCapabilities {
+                    flags: sr::CAP_I | sr::CAP_V,
+                    srgb: vec![(16000, 8000)],
+                },
+                &[0],
+            )),
         ]
+    }
+
+    fn tlv_bytes(t: &Tlv) -> Vec<u8> {
+        let mut out = Vec::new();
+        encode_tlv(&mut out, t);
+        out
+    }
+
+    #[test]
+    fn authentication_tlv_forms() {
+        // RFC 5304: type 54, length 17.
+        let md5 = tlv_bytes(&Tlv::Authentication(AuthTlv::HmacMd5([1; 16])));
+        assert_eq!(&md5[..3], &[10, 17, 54]);
+        // RFC 5310: type 3, key id, digest; length 35 for SHA-256.
+        let sha = tlv_bytes(&Tlv::Authentication(AuthTlv::Crypto {
+            key_id: 7,
+            digest: vec![0; 32],
+        }));
+        assert_eq!(&sha[..5], &[10, 35, 3, 0, 7]);
+        // A type 54 of the wrong length, a type 3 without a key id and the
+        // cleartext type stay raw; an empty value is malformed.
+        for (v, want) in [
+            (
+                vec![54u8, 1, 2],
+                AuthTlv::Other {
+                    auth_type: 54,
+                    data: vec![1, 2],
+                },
+            ),
+            (
+                vec![3, 1],
+                AuthTlv::Other {
+                    auth_type: 3,
+                    data: vec![1],
+                },
+            ),
+            (
+                vec![1, b'x'],
+                AuthTlv::Other {
+                    auth_type: 1,
+                    data: vec![b'x'],
+                },
+            ),
+        ] {
+            let mut t = vec![10, u8::try_from(v.len()).unwrap()];
+            t.extend_from_slice(&v);
+            assert_eq!(decode_tlvs(&t).unwrap(), vec![Tlv::Authentication(want)]);
+        }
+        assert_eq!(decode_tlvs(&[10, 0]), Err(DecodeError::Tlv(10)));
+    }
+
+    #[test]
+    fn restart_tlv_lengths_and_flag_rules() {
+        use restart_flag::{PA, PR, RA, RR, SA};
+        for (v, ok) in [
+            (vec![1u8], true),
+            (vec![2, 0, 30], true),
+            (vec![2, 0, 30, 0, 0, 0, 0, 0, 9], true),
+            (vec![], false),
+            (vec![2, 0], false),
+            (vec![2, 0, 30, 0], false),
+        ] {
+            let mut t = vec![tlv_type::RESTART, u8::try_from(v.len()).unwrap()];
+            t.extend_from_slice(&v);
+            assert_eq!(decode_tlvs(&t).is_ok(), ok, "{v:?}");
+        }
+        // RFC 8706 section 3.2: one flag, or exactly RR and SA.
+        let valid = |flags| {
+            RestartTlv {
+                flags,
+                remaining_time: None,
+                neighbor: None,
+            }
+            .valid_combination()
+        };
+        for f in [0, RR, RA, SA, PR, PA, RR | SA, 0xe0 | RA] {
+            assert!(valid(f), "{f:#x}");
+        }
+        for f in [
+            RR | RA,
+            RA | SA,
+            RR | PR,
+            PR | PA,
+            RA | PA,
+            RR | SA | RA,
+            0x1f,
+        ] {
+            assert!(!valid(f), "{f:#x}");
+        }
+        let t = RestartTlv {
+            flags: RR | SA,
+            remaining_time: None,
+            neighbor: None,
+        };
+        assert!(t.has(SA) && !t.has(RA));
+    }
+
+    #[test]
+    fn mt_and_bfd_tlvs_mask_reserved_bits() {
+        // TLV 229 with reserved bits set: only O, A and the MT ID survive.
+        let t = decode_tlvs(&[229, 4, 0x00, 0x00, 0xf0, 0x02]).unwrap();
+        assert_eq!(
+            t,
+            vec![Tlv::MultiTopology(vec![
+                MtEntry {
+                    mt_id: 0,
+                    overload: false,
+                    attached: false
+                },
+                MtEntry {
+                    mt_id: 2,
+                    overload: true,
+                    attached: true
+                },
+            ])]
+        );
+        assert_eq!(decode_tlvs(&[229, 3, 0, 0, 0]), Err(DecodeError::Tlv(229)));
+        // TLV 148 (RFC 6213): 3-byte MTID/NLPID entries.
+        assert_eq!(
+            decode_tlvs(&[148, 3, 0xf0, 0x00, 0xcc]).unwrap(),
+            vec![Tlv::BfdEnabled(vec![(0, 0xcc)])]
+        );
+        assert_eq!(decode_tlvs(&[148, 2, 0, 0]), Err(DecodeError::Tlv(148)));
+        // MT reachability needs its 2-byte MT ID.
+        for ty in [222u8, 235, 237] {
+            assert_eq!(decode_tlvs(&[ty, 1, 0]), Err(DecodeError::Tlv(ty)));
+            assert!(decode_tlvs(&[ty, 2, 0, 2]).is_ok(), "{ty}");
+        }
+        // An empty MT list still encodes its MT ID.
+        assert_eq!(tlv_bytes(&Tlv::MtIsReach(2, vec![])), vec![222, 2, 0, 2]);
+    }
+
+    #[test]
+    fn mt_reach_lists_split_with_the_mt_id_in_every_tlv() {
+        let n: Vec<IsReach> = (0..40u8)
+            .map(|i| IsReach {
+                neighbor: LanId {
+                    system_id: sid(i),
+                    pseudonode: 0,
+                },
+                metric: 10,
+                sub_tlvs: vec![],
+            })
+            .collect();
+        let out = tlv_bytes(&Tlv::MtIsReach(MT_IPV6, n.clone()));
+        let back = decode_tlvs(&out).unwrap();
+        assert!(back.len() >= 2);
+        let mut flat = Vec::new();
+        for t in back {
+            let Tlv::MtIsReach(MT_IPV6, e) = t else {
+                panic!("{t:?}")
+            };
+            flat.extend(e);
+        }
+        assert_eq!(flat, n);
+    }
+
+    #[test]
+    fn router_capability_and_sr_capabilities() {
+        assert_eq!(
+            decode_tlvs(&[242, 4, 1, 1, 1, 1]),
+            Err(DecodeError::Tlv(242))
+        );
+        let caps = SrCapabilities {
+            flags: sr::CAP_I,
+            srgb: vec![(16000, 8000), (100_000, 10)],
+        };
+        let c = RouterCap::sr("1.1.1.1".parse().unwrap(), cap_flag::S, &caps, &[0, 1]);
+        let Tlv::RouterCapability(back) =
+            decode_tlvs(&tlv_bytes(&Tlv::RouterCapability(c.clone()))).unwrap()[0].clone()
+        else {
+            panic!()
+        };
+        assert_eq!(back, c);
+        assert_eq!(back.sr_capabilities(), Some(caps));
+        assert_eq!(back.sr_algorithms(), Some(vec![0, 1]));
+        // RFC 8667 section 3.1 layout: type 2, length 9, flags I|V, range
+        // 8000, SID/Label type 1 length 3 label 16000; then an SR Local
+        // Block and an SRMS Preference, both ignored.
+        let raw = RouterCap {
+            router_id: Ipv4Addr::LOCALHOST,
+            flags: 0,
+            sub_tlvs: vec![
+                2, 9, 0xc0, 0x00, 0x1f, 0x40, 1, 3, 0x00, 0x3e, 0x80, // SR-Cap
+                22, 9, 0, 0, 0, 0x10, 1, 3, 0, 0x3a, 0x98, // SRLB
+                24, 1, 5, // SRMS Preference
+            ],
+        };
+        assert_eq!(
+            raw.sr_capabilities(),
+            Some(SrCapabilities {
+                flags: 0xc0,
+                srgb: vec![(16000, 8000)]
+            })
+        );
+        assert_eq!(raw.sr_algorithms(), None);
+        // Malformed SR-Capabilities: index form, zero range, cut short, a
+        // different sub-TLV in the descriptor, a truncated SID/Label.
+        for sub in [
+            vec![2u8, 10, 0, 0, 0, 1, 1, 4, 0, 0, 0, 1],
+            vec![2, 9, 0, 0, 0, 0, 1, 3, 0, 0x3e, 0x80],
+            vec![2, 3, 0, 0, 0],
+            vec![2, 9, 0, 0, 0, 1, 7, 3, 0, 0x3e, 0x80],
+            vec![2, 6, 0, 0, 0, 1, 1, 3],
+        ] {
+            let c = RouterCap {
+                router_id: Ipv4Addr::LOCALHOST,
+                flags: 0,
+                sub_tlvs: sub.clone(),
+            };
+            assert_eq!(c.sr_capabilities(), None, "{sub:?}");
+        }
+    }
+
+    #[test]
+    fn prefix_sid_v_l_rules() {
+        let idx = PrefixSid {
+            flags: sr::PREFIX_N | sr::PREFIX_P,
+            algorithm: 0,
+            sid: SidLabel::Index(100),
+        };
+        let lbl = PrefixSid {
+            flags: sr::PREFIX_E,
+            algorithm: 0,
+            sid: SidLabel::Label(0x12_3456),
+        };
+        // The builder sets V/L from the SID form; a label keeps 20 bits.
+        assert_eq!(idx.encode(), vec![3, 6, 0x60, 0, 0, 0, 0, 100]);
+        assert_eq!(lbl.encode(), vec![3, 5, 0x1c, 0, 0x02, 0x34, 0x56]);
+        let mut sub = idx.encode();
+        sub.extend_from_slice(&[99, 1, 0]); // another sub-TLV
+        sub.extend(lbl.encode());
+        assert_eq!(
+            prefix_sids(&sub),
+            vec![
+                idx,
+                PrefixSid {
+                    flags: 0x1c,
+                    sid: SidLabel::Label(0x2_3456),
+                    ..lbl
+                }
+            ]
+        );
+        // V=1,L=0 / V=0,L=1 / an index of 3 bytes / a label of 4 bytes /
+        // too short / truncated: all ignored.
+        for bad in [
+            vec![3u8, 5, 0x08, 0, 0, 0, 1],
+            vec![3, 6, 0x04, 0, 0, 0, 0, 1],
+            vec![3, 5, 0x00, 0, 0, 0, 1],
+            vec![3, 6, 0x0c, 0, 0, 0, 0, 1],
+            vec![3, 1, 0],
+            vec![3, 9, 0],
+        ] {
+            assert!(prefix_sids(&bad).is_empty(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn adj_sid_and_lan_adj_sid() {
+        let p2p = AdjSid {
+            flags: sr::ADJ_F | sr::ADJ_B,
+            weight: 1,
+            neighbor: None,
+            sid: SidLabel::Label(24001),
+        };
+        let lan = AdjSid {
+            flags: 0,
+            weight: 0,
+            neighbor: Some(sid(4)),
+            sid: SidLabel::Label(24002),
+        };
+        let p = p2p.encode();
+        assert_eq!(&p[..4], &[31, 5, 0xf0, 1]);
+        let l = lan.encode();
+        assert_eq!(&l[..2], &[32, 11]);
+        let mut sub = p;
+        sub.extend(l);
+        sub.extend(
+            PrefixSid {
+                flags: 0,
+                algorithm: 0,
+                sid: SidLabel::Index(1),
+            }
+            .encode(),
+        );
+        let got = adj_sids(&sub);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].sid, SidLabel::Label(24001));
+        assert_eq!(
+            (got[1].neighbor, got[1].sid),
+            (Some(sid(4)), SidLabel::Label(24002))
+        );
+        // Index form with V/L clear is valid; a bad V/L, a short LAN-Adj-SID
+        // and a value cut short are ignored.
+        let idx = AdjSid {
+            flags: 0,
+            weight: 0,
+            neighbor: None,
+            sid: SidLabel::Index(3),
+        };
+        assert_eq!(adj_sids(&idx.encode()), vec![idx]);
+        for bad in [
+            &[31u8, 5, 0x20, 0, 0, 0, 1][..],
+            &[32, 5, 0x30, 0, 0, 0, 1],
+            &[31, 1, 0x30],
+        ] {
+            assert_eq!(adj_sids(bad), vec![], "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn sr_sub_tlv_parsers_never_panic_on_garbage() {
+        let mut base = PrefixSid {
+            flags: 0,
+            algorithm: 0,
+            sid: SidLabel::Index(1),
+        }
+        .encode();
+        base.extend(
+            AdjSid {
+                flags: 0,
+                weight: 0,
+                neighbor: Some(sid(1)),
+                sid: SidLabel::Label(16),
+            }
+            .encode(),
+        );
+        let cap = RouterCap::sr(
+            Ipv4Addr::LOCALHOST,
+            0,
+            &SrCapabilities {
+                flags: 0,
+                srgb: vec![(16, 8)],
+            },
+            &[0],
+        )
+        .sub_tlvs;
+        for b in [base, cap] {
+            for n in 0..=b.len() {
+                for v in [0u8, 1, 0x7f, 0xff] {
+                    let mut m = b[..n].to_vec();
+                    if let Some(x) = m.last_mut() {
+                        *x = v;
+                    }
+                    let _ = prefix_sids(&m);
+                    let _ = adj_sids(&m);
+                    let c = RouterCap {
+                        router_id: Ipv4Addr::LOCALHOST,
+                        flags: 0,
+                        sub_tlvs: m,
+                    };
+                    let _ = c.sr_capabilities();
+                    let _ = c.sr_algorithms();
+                }
+            }
+        }
     }
 
     #[test]
@@ -1460,10 +2500,26 @@ mod tests {
             tlvs: all_tlvs(),
         })
         .encode();
+        let lsp = Lsp {
+            level: IsisLevel::L2,
+            remaining_lifetime: 1200,
+            lsp_id: LspId::default(),
+            sequence: 1,
+            checksum: 0,
+            flags: 3,
+            tlvs: all_tlvs(),
+        }
+        .encode();
+        for base in [base, lsp] {
+            garble(&base);
+        }
+    }
+
+    fn garble(base: &[u8]) {
         for n in 0..base.len() {
             let _ = decode(&base[..n]);
             for v in [0u8, 1, 0x7f, 0xff] {
-                let mut m = base.clone();
+                let mut m = base.to_vec();
                 m[n] = v;
                 let _ = decode(&m);
             }

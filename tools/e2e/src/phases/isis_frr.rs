@@ -15,15 +15,15 @@ use crate::world::World;
 
 /// router-a's NET (area 49.0001, system id 0000.0000.0001).
 const NOS_NET: &str = "49.0001.0000.0000.0001.00";
-const NOS_SID: &str = "0000.0000.0001";
+pub(super) const NOS_SID: &str = "0000.0000.0001";
 /// FRR's NET in the same area, and in another one (the area-mismatch step).
-const FRR_NET: &str = "49.0001.0000.0000.00f1.00";
+pub(super) const FRR_NET: &str = "49.0001.0000.0000.00f1.00";
 const FRR_NET_OTHER_AREA: &str = "49.0002.0000.0000.00f1.00";
-const FRR_SID: &str = "0000.0000.00f1";
+pub(super) const FRR_SID: &str = "0000.0000.00f1";
 /// Hello 1 s x 3 on both sides keeps the hold-time steps short.
 const HELLO_SECS: &str = "1";
-const SHOW_NEIGHBORS: &str = "/v1/isis/neighbors";
-const SHOW_INTERFACES: &str = "/v1/isis/interfaces";
+pub(super) const SHOW_NEIGHBORS: &str = "/v1/isis/neighbors";
+pub(super) const SHOW_INTERFACES: &str = "/v1/isis/interfaces";
 
 /// router-a's IS-IS flags: instance `isis1` (type `is_type`), profile
 /// `e2e-isis` with `circuit` levels and the `network` link type.
@@ -63,7 +63,7 @@ fn frr_conf(iface: &str, network: &str, net: &str, extra: &str) -> String {
 }
 
 /// Every neighbor row of a `show isis neighbors` reply, across instances.
-fn rows(v: &Value) -> Vec<&Value> {
+pub(super) fn rows(v: &Value) -> Vec<&Value> {
     v.as_array()
         .into_iter()
         .flatten()
@@ -74,14 +74,14 @@ fn rows(v: &Value) -> Vec<&Value> {
 }
 
 /// Whether the reply holds FRR as an `Up` neighbor at `level`.
-fn up_at(v: &Value, level: &str) -> bool {
+pub(super) fn up_at(v: &Value, level: &str) -> bool {
     rows(v)
         .iter()
         .any(|r| r["system_id"] == FRR_SID && r["level"] == level && r["state"] == "Up")
 }
 
 /// Whether the reply holds FRR as a neighbor (any state) at `level`.
-fn present_at(v: &Value, level: &str) -> bool {
+pub(super) fn present_at(v: &Value, level: &str) -> bool {
     rows(v)
         .iter()
         .any(|r| r["system_id"] == FRR_SID && r["level"] == level)
@@ -241,10 +241,20 @@ pub async fn isis_frr_lan(w: &mut World) -> anyhow::Result<()> {
 
 /// FRR on `NET` plus a veth `eth1` to router-a, FRR configured with `conf`,
 /// router-a given `flags` on eth1.
-async fn p2p_up(w: &mut World, conf: &str, flags: Vec<String>) -> anyhow::Result<()> {
+pub(super) async fn p2p_up(w: &mut World, conf: &str, flags: Vec<String>) -> anyhow::Result<()> {
+    p2p_up_with(w, &["isisd"], conf, flags).await
+}
+
+/// [`p2p_up`] with FRR running `daemons`.
+pub(super) async fn p2p_up_with(
+    w: &mut World,
+    daemons: &[&str],
+    conf: &str,
+    flags: Vec<String>,
+) -> anyhow::Result<()> {
     w.up(&[]).await?;
     w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
-    frr_start(w, "router-f", NET, IP_G.s(), &["isisd"], "", conf).await?;
+    frr_start(w, "router-f", NET, IP_G.s(), daemons, "", conf).await?;
     w.ensure_veth_to("router-a", "eth1", "router-f", "eth1")
         .await?;
     w.set_link("router-f", "eth1", true).await?;
@@ -327,18 +337,23 @@ pub async fn isis_frr_holdtimer(w: &mut World) -> anyhow::Result<()> {
 // ---- #1966: routes and LSP behaviour -------------------------------------
 
 /// FRR's loopback prefixes and router-a's.
-const FRR_LO4: &str = "192.0.2.1/32";
-const FRR_LO6: &str = "2001:db8:f::1/128";
+pub(super) const FRR_LO4: &str = "192.0.2.1/32";
+pub(super) const FRR_LO6: &str = "2001:db8:f::1/128";
 const NOS_LO4: &str = "10.255.0.1/32";
 /// A static route router-a redistributes into IS-IS.
 const STATIC_PREFIX: &str = "198.51.100.0/24";
-const SHOW_ROUTES: &str = "/v1/isis/routes";
+pub(super) const SHOW_ROUTES: &str = "/v1/isis/routes";
 const SHOW_DATABASE: &str = "/v1/isis/database";
-const SHOW_RIB: &str = "/v1/routes/rt1";
+pub(super) const SHOW_RIB: &str = "/v1/routes/rt1";
 
 /// router-a's flags for one circuit: `profile` with `circuit` levels and the
 /// `network` link type; `is_type` is the instance's.
-fn nos_flags_p(profile: &str, is_type: &str, circuit: &str, network: &str) -> Vec<String> {
+pub(super) fn nos_flags_p(
+    profile: &str,
+    is_type: &str,
+    circuit: &str,
+    network: &str,
+) -> Vec<String> {
     let mut f = nos_flags(is_type, circuit, network);
     if let Some(i) = f.iter().position(|x| x == "e2e-isis") {
         f[i] = profile.to_string();
@@ -364,7 +379,7 @@ fn frr_conf_routes() -> String {
 }
 
 /// Runs a `vtysh` configuration on router-f: `lines` after `configure terminal`.
-async fn frr_conf_t(w: &World, lines: &[&str]) -> anyhow::Result<()> {
+pub(super) async fn frr_conf_t(w: &World, lines: &[&str]) -> anyhow::Result<()> {
     let mut cmd = vec!["vtysh", "-c", "configure terminal"];
     for l in lines {
         cmd.extend(["-c", l]);
@@ -407,7 +422,7 @@ async fn kernel_until(
 }
 
 /// The `show isis route` row of `prefix`.
-fn route_row<'a>(v: &'a Value, prefix: &str) -> Option<&'a Value> {
+pub(super) fn route_row<'a>(v: &'a Value, prefix: &str) -> Option<&'a Value> {
     rows(v).into_iter().find(|r| r["prefix"] == prefix)
 }
 
@@ -420,7 +435,7 @@ fn hops_at(v: &Value, prefix: &str, level: &str) -> usize {
 }
 
 /// The `Isis` candidate of `prefix` in a `GET /v1/routes/rt1` page.
-fn isis_candidate<'a>(page: &'a Value, prefix: &str) -> Option<&'a Value> {
+pub(super) fn isis_candidate<'a>(page: &'a Value, prefix: &str) -> Option<&'a Value> {
     page["items"]
         .as_array()?
         .iter()

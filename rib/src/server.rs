@@ -17,7 +17,7 @@ use tracing::{debug, error, info, trace, warn};
 use crate::driver::RibDriver;
 use crate::evpn::EvpnState;
 use crate::reconcile::{GateGuard, KernelGate, Pending};
-use crate::rib::{BestPathChange, IgpOwner, Rib, RibEntry, RouteClass, RouteSource};
+use crate::rib::{BestPathChange, IgpFamily, IgpOwner, Rib, RibEntry, RouteClass, RouteSource};
 use nos_proto::RoutePathClass;
 
 /// Shared, read-only context every connection dispatches against: the
@@ -102,11 +102,11 @@ fn allowed(role: Role, req: &RibRequest) -> bool {
         | RibRequest::BgpRouteCount => role == Role::Bgpd,
         // `nos-ospfv3d` shares the OSPF route source: its SPF results are
         // pushed with the same request.
-        // The ILM set of segment routing (#1165) comes from the same daemons.
         RibRequest::PushOspfRoutes { .. } => matches!(role, Role::Ospfd | Role::Ospfv3d),
-        // Labeled-unicast BGP (#1819) pushes its swap/pop entries here too.
+        // The ILM set of segment routing (#1165, #1968): every SR-capable IGP;
+        // labeled-unicast BGP (#1819) pushes its swap/pop entries here too.
         RibRequest::PushMplsRoutes { .. } => {
-            matches!(role, Role::Ospfd | Role::Ospfv3d | Role::Bgpd)
+            matches!(role, Role::Ospfd | Role::Ospfv3d | Role::Isisd | Role::Bgpd)
         }
         // IS-IS routes: only `nos-isisd` (instance = identity name).
         RibRequest::PushIsisRoutes { .. } => role == Role::Isisd,
@@ -163,7 +163,7 @@ async fn handle_connection(stream: nos_pki::Stream, role: Role, name: String, ct
                 break;
             }
             Ok(req) => match staging.absorb(&ctx.table, req) {
-                Some(req) => dispatch(&ctx, role, req).await,
+                Some(req) => dispatch(&ctx, push_family(role), req).await,
                 None => None,
             },
             Err(e) => {
@@ -343,8 +343,18 @@ fn routes_page(
     RibEvent::RoutesPage { routes, next }
 }
 
-async fn dispatch(ctx: &Context, role: Role, req: RibRequest) -> Option<RibEvent> {
-    let v3 = role == Role::Ospfv3d;
+/// The owner family a pushing role's routes and ILM set carry (`Ospf` for
+/// every role that never pushes them: `allowed` refused them already).
+fn push_family(role: Role) -> IgpFamily {
+    match role {
+        Role::Ospfv3d => IgpFamily::Ospfv3,
+        Role::Isisd => IgpFamily::Isis,
+        Role::Bgpd => IgpFamily::Bgp,
+        _ => IgpFamily::Ospf,
+    }
+}
+
+async fn dispatch(ctx: &Context, family: IgpFamily, req: RibRequest) -> Option<RibEvent> {
     trace!(table = %ctx.table, request = ?req, "serving RIB query");
     match req {
         RibRequest::GetRoutes => Some(RibEvent::Error(
@@ -399,7 +409,10 @@ async fn dispatch(ctx: &Context, role: Role, req: RibRequest) -> Option<RibEvent
             None
         }
         RibRequest::PushOspfRoutes { instance, updates } => {
-            let owner = IgpOwner::new(v3, instance);
+            let owner = IgpOwner {
+                family,
+                name: instance,
+            };
             apply_ospf_route_update(ctx, &owner, updates).await;
             None
         }
@@ -409,10 +422,9 @@ async fn dispatch(ctx: &Context, role: Role, req: RibRequest) -> Option<RibEvent
             None
         }
         RibRequest::PushMplsRoutes { instance, routes } => {
-            let owner = if role == Role::Bgpd {
-                IgpOwner::bgp(instance)
-            } else {
-                IgpOwner::new(v3, instance)
+            let owner = IgpOwner {
+                family,
+                name: instance,
             };
             let gate = ctx.kernel.lock().await;
             ctx.rib.write().await.set_ilm(owner, routes);
@@ -484,6 +496,7 @@ fn vpn_entry(r: &VpnRoute) -> RibEntry {
         backup: None,
         backup_interface_id: None,
         backup_tunnel: false,
+        backup_labels: Vec::new(),
         distance: None,
         tag: None,
         interfaces: std::collections::BTreeMap::new(),
@@ -939,6 +952,7 @@ fn bgp_entry(r: BgpRoute) -> RibEntry {
         backup: r.backup_next_hop.filter(|_| !r.discard),
         backup_interface_id: None,
         backup_tunnel: false,
+        backup_labels: Vec::new(),
         distance: None,
         tag: r.tag,
         // #1742: the device of each link-local gateway (unnumbered peers).
@@ -974,6 +988,7 @@ fn ospf_entry(r: OspfRoute) -> RibEntry {
         backup: r.backup_next_hop.or(r.backup_tunnel).filter(|_| !r.discard),
         backup_interface_id: r.backup_interface_id,
         backup_tunnel: r.backup_next_hop.is_none() && r.backup_tunnel.is_some() && !r.discard,
+        backup_labels: Vec::new(),
         distance: None,
         tag: r.tag,
         interfaces: std::collections::BTreeMap::new(),
@@ -1005,6 +1020,11 @@ fn isis_entry(r: nos_proto::IsisRoute) -> RibEntry {
         backup: r.backup_next_hop.or(r.backup_tunnel),
         backup_interface_id: r.backup_interface_id,
         backup_tunnel: r.backup_next_hop.is_none() && r.backup_tunnel.is_some(),
+        backup_labels: if r.backup_next_hop.is_some() {
+            r.backup_next_hop_labels
+        } else {
+            Vec::new()
+        },
         distance: None,
         tag: r.tag,
         interfaces: std::collections::BTreeMap::new(),
@@ -1180,11 +1200,11 @@ mod authz_tests {
                 prefix: p.parse().unwrap(),
             }],
         };
-        let Some(RibEvent::BgpLabels(a)) = dispatch(&ctx, Role::Bgpd, ask("10.0.0.0/8")).await
+        let Some(RibEvent::BgpLabels(a)) = dispatch(&ctx, IgpFamily::Bgp, ask("10.0.0.0/8")).await
         else {
             panic!("no labels");
         };
-        let Some(RibEvent::BgpLabels(b)) = dispatch(&ctx, Role::Bgpd, ask("10.0.0.0/8")).await
+        let Some(RibEvent::BgpLabels(b)) = dispatch(&ctx, IgpFamily::Bgp, ask("10.0.0.0/8")).await
         else {
             panic!("no labels");
         };
@@ -1197,8 +1217,8 @@ mod authz_tests {
                 hops: vec![],
             }],
         };
-        dispatch(&ctx, Role::Ospfd, push(16001)).await;
-        dispatch(&ctx, Role::Bgpd, push(100_001)).await;
+        dispatch(&ctx, IgpFamily::Ospf, push(16001)).await;
+        dispatch(&ctx, IgpFamily::Bgp, push(100_001)).await;
         assert_eq!(driver.ilm_routes("rt1").len(), 2, "two owners");
     }
 
@@ -1222,10 +1242,10 @@ mod authz_tests {
             instance: instance.into(),
             routes: labels.iter().map(|&l| ilm(l)).collect(),
         };
-        assert!(dispatch(&ctx, Role::Ospfd, push("o1", &[16002, 16001]))
+        assert!(dispatch(&ctx, IgpFamily::Ospf, push("o1", &[16002, 16001]))
             .await
             .is_none());
-        dispatch(&ctx, Role::Ospfv3d, push("o1", &[16003, 16001])).await;
+        dispatch(&ctx, IgpFamily::Ospfv3, push("o1", &[16003, 16001])).await;
         let labels = |d: &crate::NoopRibDriver| {
             d.ilm_routes("rt1")
                 .iter()
@@ -1237,13 +1257,25 @@ mod authz_tests {
             [16001, 16002, 16003],
             "v2 and v3 merge, first wins"
         );
-        dispatch(&ctx, Role::Ospfd, push("o1", &[])).await;
+        dispatch(&ctx, IgpFamily::Ospf, push("o1", &[])).await;
         assert_eq!(labels(&driver), [16001, 16003], "v2's set replaced by none");
-        dispatch(&ctx, Role::Ospfv3d, push("o1", &[])).await;
+        dispatch(&ctx, IgpFamily::Ospfv3, push("o1", &[])).await;
         assert_eq!(driver.ilm_routes("rt1").len(), 0);
         // A label the kernel would refuse leaves the driver's set alone.
-        dispatch(&ctx, Role::Ospfd, push("o1", &[3])).await;
+        dispatch(&ctx, IgpFamily::Ospf, push("o1", &[3])).await;
         assert_eq!(driver.ilm_routes("rt1").len(), 0);
+        // IS-IS owns its own set under the same instance name (#1968).
+        dispatch(&ctx, IgpFamily::Ospf, push("o1", &[16001])).await;
+        dispatch(&ctx, IgpFamily::Isis, push("o1", &[16001, 16004])).await;
+        assert_eq!(labels(&driver), [16001, 16004], "first wins across IGPs");
+        dispatch(&ctx, IgpFamily::Ospf, push("o1", &[])).await;
+        assert_eq!(
+            labels(&driver),
+            [16001, 16004],
+            "OSPF's withdraw keeps IS-IS's"
+        );
+        dispatch(&ctx, IgpFamily::Isis, push("o1", &[])).await;
+        assert_eq!(driver.ilm_routes("rt1").len(), 0, "an empty push withdraws");
     }
 
     #[test]
@@ -1259,6 +1291,7 @@ mod authz_tests {
                 backup: None,
                 backup_interface_id: None,
                 backup_tunnel: false,
+                backup_labels: Vec::new(),
                 distance: None,
                 tag: None,
                 interfaces: std::collections::BTreeMap::new(),
@@ -1395,6 +1428,7 @@ mod authz_tests {
             backup: None,
             backup_interface_id: None,
             backup_tunnel: false,
+            backup_labels: Vec::new(),
             distance: None,
             tag: None,
             interfaces: std::collections::BTreeMap::new(),
@@ -1450,7 +1484,7 @@ mod authz_tests {
                         routes: vec![]
                     }
                 ),
-                matches!(role, Role::Ospfd | Role::Ospfv3d | Role::Bgpd)
+                matches!(role, Role::Ospfd | Role::Ospfv3d | Role::Isisd | Role::Bgpd)
             );
             assert_eq!(
                 allowed(
@@ -1489,6 +1523,7 @@ mod authz_tests {
             backup_next_hop: None,
             backup_interface_id: None,
             backup_tunnel: None,
+            backup_next_hop_labels: vec![],
         }
     }
 
@@ -1502,6 +1537,41 @@ mod authz_tests {
         assert_eq!(e.tag, Some(7));
         assert!(!e.backup_tunnel && e.backup.is_none());
         assert_eq!(to_source_kind(RouteSource::Isis), RouteSourceKind::Isis);
+    }
+
+    #[test]
+    fn pushing_roles_key_their_owner_family() {
+        assert_eq!(push_family(Role::Ospfd), IgpFamily::Ospf);
+        assert_eq!(push_family(Role::Ospfv3d), IgpFamily::Ospfv3);
+        assert_eq!(push_family(Role::Isisd), IgpFamily::Isis);
+        assert_eq!(push_family(Role::Bgpd), IgpFamily::Bgp);
+    }
+
+    /// An SR repair tunnel's labels ride the backup next hop; they are part of
+    /// the entry, so a label-only change is a changed winner (#1968).
+    #[test]
+    fn an_isis_backup_carries_its_label_stack() {
+        let backup: std::net::IpAddr = "10.0.0.3".parse().unwrap();
+        let mut r = isis_route("10.9.0.0/24", 20);
+        r.next_hop_labels = vec![vec![16009], vec![]];
+        r.backup_next_hop = Some(backup);
+        r.backup_interface_id = Some(6);
+        r.backup_next_hop_labels = vec![16004, 16009];
+        let e = isis_entry(r.clone());
+        assert_eq!(e.next_hops[0].labels, [16009], "primary labels kept");
+        assert_eq!(
+            (e.backup, e.backup_interface_id, e.backup_tunnel),
+            (Some(backup), Some(6), false)
+        );
+        assert_eq!(e.backup_labels, [16004, 16009]);
+        r.backup_next_hop_labels = vec![16005, 16009];
+        assert_ne!(isis_entry(r.clone()), e, "a label change re-installs");
+        // Labels without a backup next hop (a tunnel backup) are dropped.
+        r.backup_next_hop = None;
+        r.backup_tunnel = Some(backup);
+        let t = isis_entry(r);
+        assert!(t.backup_tunnel && t.backup_labels.is_empty());
+        assert_eq!(t.backup, Some(backup));
     }
 
     #[test]
@@ -1735,6 +1805,7 @@ mod authz_tests {
                 backup: None,
                 backup_interface_id: None,
                 backup_tunnel: false,
+                backup_labels: Vec::new(),
                 distance: None,
                 tag: None,
                 interfaces: std::collections::BTreeMap::new(),
@@ -1748,7 +1819,7 @@ mod authz_tests {
             limit: 0,
             filter: RouteFilter::default(),
         };
-        let Some(RibEvent::RoutesPage { routes, .. }) = dispatch(&ctx, Role::Ospfd, page).await
+        let Some(RibEvent::RoutesPage { routes, .. }) = dispatch(&ctx, IgpFamily::Ospf, page).await
         else {
             panic!("no page");
         };
@@ -1763,7 +1834,7 @@ mod authz_tests {
         let lookup = RibRequest::Lookup {
             addr: "10.71.0.1".parse().unwrap(),
         };
-        let Some(RibEvent::Match(m)) = dispatch(&ctx, Role::Ospfd, lookup).await else {
+        let Some(RibEvent::Match(m)) = dispatch(&ctx, IgpFamily::Ospf, lookup).await else {
             panic!("no match");
         };
         assert!(!m.candidates[0].installed);
@@ -1852,6 +1923,7 @@ mod authz_tests {
                 backup: None,
                 backup_interface_id: None,
                 backup_tunnel: false,
+                backup_labels: Vec::new(),
                 distance: None,
                 tag: None,
                 interfaces: std::collections::BTreeMap::new(),
@@ -1879,7 +1951,7 @@ mod authz_tests {
         };
         ctx.kernel.start_hold("t", probe.as_ref()).await;
         let full = RibRequest::PushBgpRoutes(vec![BgpRouteUpdate::Full(vec![])]);
-        assert!(dispatch(&ctx, Role::Ospfd, full).await.is_none());
+        assert!(dispatch(&ctx, IgpFamily::Ospf, full).await.is_none());
         assert_eq!(*probe.applies.lock().unwrap(), [true], "one apply, hold on");
         assert!(
             probe.keep.load(std::sync::atomic::Ordering::SeqCst),
@@ -1944,7 +2016,7 @@ mod authz_tests {
         apply_vpn_route_update(&ctx, vec![VpnRouteUpdate::Remove(a.prefix)]).await;
         let Some(RibEvent::RoutesPage { routes, next: None }) = dispatch(
             &ctx,
-            Role::Ospfd,
+            IgpFamily::Ospf,
             RibRequest::GetRoutesPage {
                 after: None,
                 limit: 0,
@@ -1964,7 +2036,7 @@ mod authz_tests {
         assert_eq!(c.vpn[0].rd, "65001:1");
         let Some(RibEvent::NextHops(hops)) = dispatch(
             &ctx,
-            Role::Ospfd,
+            IgpFamily::Ospf,
             RibRequest::ResolveNextHop {
                 addrs: vec!["10.2.0.1".parse().unwrap()],
             },
@@ -1977,7 +2049,7 @@ mod authz_tests {
         assert_eq!(hops, vec![None]);
         ctx.rib.write().await.vpn_label = Some(1000);
         assert!(matches!(
-            dispatch(&ctx, Role::Ospfd, RibRequest::GetVpnLabel).await,
+            dispatch(&ctx, IgpFamily::Ospf, RibRequest::GetVpnLabel).await,
             Some(RibEvent::VpnLabel(Some(1000)))
         ));
     }
@@ -1993,6 +2065,7 @@ mod authz_tests {
             backup: None,
             backup_interface_id: None,
             backup_tunnel: false,
+            backup_labels: Vec::new(),
             distance: None,
             tag: None,
             interfaces: std::collections::BTreeMap::new(),
@@ -2046,6 +2119,7 @@ mod authz_tests {
                 backup: None,
                 backup_interface_id: None,
                 backup_tunnel: false,
+                backup_labels: Vec::new(),
                 distance: None,
                 tag: None,
                 interfaces: std::collections::BTreeMap::new(),
@@ -2139,7 +2213,7 @@ mod authz_tests {
             driver: Arc::new(crate::driver::NoopRibDriver::default()),
         };
         assert!(matches!(
-            dispatch(&ctx, Role::Ospfd, RibRequest::GetRoutes).await,
+            dispatch(&ctx, IgpFamily::Ospf, RibRequest::GetRoutes).await,
             Some(RibEvent::Error(m)) if m.contains("GetRoutesPage")
         ));
     }

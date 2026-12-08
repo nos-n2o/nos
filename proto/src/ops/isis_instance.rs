@@ -1,6 +1,10 @@
 use serde::{Deserialize, Serialize};
 
-use crate::schema::{Config, IsisInstance, IsisType};
+#[cfg(test)]
+use crate::schema::IsisAuthKey;
+use crate::schema::{
+    Config, IsisAuth, IsisGracefulRestart, IsisInstance, IsisSegmentRouting, IsisType,
+};
 
 use super::OpError;
 
@@ -53,6 +57,55 @@ pub enum IsisInstanceOp {
         /// Name of the IS-IS instance this op targets.
         name: String,
     },
+    /// Replaces the level-1 (area) authentication (#1967).
+    SetAreaAuthentication {
+        /// Name of the IS-IS instance this op targets.
+        name: String,
+        /// The new keys; an empty list turns authentication off.
+        auth: IsisAuth,
+    },
+    /// Replaces the level-2 (domain) authentication (#1967).
+    SetDomainAuthentication {
+        /// Name of the IS-IS instance this op targets.
+        name: String,
+        /// The new keys; an empty list turns authentication off.
+        auth: IsisAuth,
+    },
+    /// Replaces the RFC 8706 graceful restart settings (#1967).
+    SetGracefulRestart {
+        /// Name of the IS-IS instance this op targets.
+        name: String,
+        /// The new settings.
+        graceful_restart: IsisGracefulRestart,
+    },
+    /// Turns RFC 5120 IPv6 multi-topology on or off (#1967).
+    SetMultiTopologyIpv6 {
+        /// Name of the IS-IS instance this op targets.
+        name: String,
+        /// `true` routes IPv6 in MT 2.
+        enabled: bool,
+    },
+    /// Replaces the segment routing section (#1968).
+    SetSegmentRouting {
+        /// Name of the IS-IS instance this op targets.
+        name: String,
+        /// The new section.
+        segment_routing: IsisSegmentRouting,
+    },
+    /// Turns loop-free alternates on or off (#1968).
+    SetLfa {
+        /// Name of the IS-IS instance this op targets.
+        name: String,
+        /// `true` computes backups.
+        enabled: bool,
+    },
+    /// Turns remote LFA on or off (#1968).
+    SetRemoteLfa {
+        /// Name of the IS-IS instance this op targets.
+        name: String,
+        /// `true` computes remote backups.
+        enabled: bool,
+    },
 }
 
 fn find_mut<'a>(config: &'a mut Config, name: &str) -> Result<&'a mut IsisInstance, OpError> {
@@ -91,6 +144,25 @@ impl IsisInstanceOp {
                     return Err(OpError::IsisInstanceNotFound(name.clone()));
                 }
             }
+            Self::SetAreaAuthentication { name, auth } => {
+                find_mut(config, name)?.area_authentication = auth.clone();
+            }
+            Self::SetDomainAuthentication { name, auth } => {
+                find_mut(config, name)?.domain_authentication = auth.clone();
+            }
+            Self::SetGracefulRestart {
+                name,
+                graceful_restart,
+            } => find_mut(config, name)?.graceful_restart = *graceful_restart,
+            Self::SetMultiTopologyIpv6 { name, enabled } => {
+                find_mut(config, name)?.multi_topology_ipv6 = *enabled;
+            }
+            Self::SetSegmentRouting {
+                name,
+                segment_routing,
+            } => find_mut(config, name)?.segment_routing = segment_routing.clone(),
+            Self::SetLfa { name, enabled } => find_mut(config, name)?.lfa = *enabled,
+            Self::SetRemoteLfa { name, enabled } => find_mut(config, name)?.remote_lfa = *enabled,
         }
         Ok(())
     }
@@ -128,6 +200,46 @@ mod tests {
                 name: n(),
                 enabled: true,
             },
+            IsisInstanceOp::SetAreaAuthentication {
+                name: n(),
+                auth: IsisAuth {
+                    keys: vec![IsisAuthKey::default()],
+                    send_only: false,
+                },
+            },
+            IsisInstanceOp::SetDomainAuthentication {
+                name: n(),
+                auth: IsisAuth {
+                    keys: vec![],
+                    send_only: true,
+                },
+            },
+            IsisInstanceOp::SetGracefulRestart {
+                name: n(),
+                graceful_restart: IsisGracefulRestart {
+                    mode: crate::schema::IsisRestartMode::Restarter,
+                    ..Default::default()
+                },
+            },
+            IsisInstanceOp::SetMultiTopologyIpv6 {
+                name: n(),
+                enabled: true,
+            },
+            IsisInstanceOp::SetSegmentRouting {
+                name: n(),
+                segment_routing: IsisSegmentRouting {
+                    enabled: true,
+                    ..Default::default()
+                },
+            },
+            IsisInstanceOp::SetLfa {
+                name: n(),
+                enabled: true,
+            },
+            IsisInstanceOp::SetRemoteLfa {
+                name: n(),
+                enabled: true,
+            },
         ] {
             op.apply(&mut c).unwrap();
         }
@@ -136,6 +248,12 @@ mod tests {
         assert_eq!(i.is_type, IsisType::Level2);
         assert_eq!(i.hostname.as_deref(), Some("r1"));
         assert!(i.overload && i.leak_level_2_into_level_1);
+        assert!(i.area_authentication.enabled() && i.domain_authentication.send_only);
+        assert!(i.multi_topology_ipv6 && i.segment_routing.enabled && i.lfa && i.remote_lfa);
+        assert_eq!(
+            i.graceful_restart.mode,
+            crate::schema::IsisRestartMode::Restarter
+        );
         IsisInstanceOp::Delete { name: n() }.apply(&mut c).unwrap();
         assert!(matches!(
             IsisInstanceOp::Delete { name: n() }.apply(&mut c),

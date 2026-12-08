@@ -48,6 +48,8 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | GET | `/v1/isis/interfaces` | IS-IS interfaces, per instance | show |
 | GET | `/v1/isis/neighbors` | IS-IS neighbors, per instance | show |
 | GET | `/v1/isis/routes` | IS-IS routes, per instance | show |
+| GET | `/v1/isis/segment-routing` | IS-IS segment routing (SRGB, Prefix-SIDs, Adj-SIDs), per instance | show |
+| GET | `/v1/isis/status` | IS-IS restart and authentication state, per instance | show |
 | GET | `/v1/lacp` | LACP state of every aggregate | show |
 | GET | `/v1/lacp/{name}` | LACP state of one aggregate | show |
 | GET | `/v1/lldp/neighbors` | Every LLDP neighbor | show |
@@ -100,4 +102,4 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | GET | `/v1/version` | Build version and revision of nos-restd | show |
 | GET | `/v1/ztp` | Zero-touch provisioning: state, interface, URL, last error, attempts | show |
 
-800 more paths address the configuration tree, one per schema node, under `/v1/transactions/{tx}/<path>`. They are listed in `openapi.json` only.
+840 more paths address the configuration tree, one per schema node, under `/v1/transactions/{tx}/<path>`. They are listed in `openapi.json` only.

@@ -598,15 +598,25 @@ async fn resync(
     }
 }
 
-/// Whether this table's OSPF instance runs RFC 7490 remote LFA (so the
-/// table needs its IP-in-IP device, to tunnel to and to be tunnelled to).
+/// Whether this table's OSPF or IS-IS instance runs RFC 7490 remote LFA over
+/// IP-in-IP (so the table needs its IP-in-IP device, to tunnel to and to be
+/// tunnelled to). An IS-IS instance with segment routing on repairs over an
+/// SR label stack instead and needs no device (#1968).
 fn remote_lfa(cfg: &Config, table: &str) -> bool {
-    cfg.routing_tables
-        .iter()
-        .find(|t| t.name == table)
-        .and_then(|t| t.ospf_instance.as_ref())
+    let Some(t) = cfg.routing_tables.iter().find(|t| t.name == table) else {
+        return false;
+    };
+    let ospf = t
+        .ospf_instance
+        .as_ref()
         .and_then(|name| cfg.ospf_instances.iter().find(|i| &i.name == name))
-        .is_some_and(|i| i.remote_lfa)
+        .is_some_and(|i| i.remote_lfa);
+    let isis = t
+        .isis_instance
+        .as_ref()
+        .and_then(|name| cfg.isis_instances.iter().find(|i| &i.name == name))
+        .is_some_and(|i| i.remote_lfa && !i.segment_routing.enabled);
+    ospf || isis
 }
 
 /// Brings the kernel in line with `rib`: the L3 VNI devices and remote VTEPs
@@ -922,6 +932,7 @@ fn connected_entries(
             backup: None,
             backup_interface_id: None,
             backup_tunnel: false,
+            backup_labels: Vec::new(),
             distance: None,
             tag: None,
             interfaces: std::collections::BTreeMap::new(),
@@ -1246,6 +1257,7 @@ mod tests {
             backup: None,
             backup_interface_id: None,
             backup_tunnel: false,
+            backup_labels: Vec::new(),
             distance: None,
             tag: None,
             interfaces: std::collections::BTreeMap::new(),
@@ -1499,6 +1511,24 @@ mod tests {
     }
 
     #[test]
+    fn remote_lfa_follows_the_tables_isis_instance_without_sr() {
+        let mut cfg = cfg_with_table(RoutingTable {
+            name: "rt1".into(),
+            isis_instance: Some("i1".into()),
+            ..Default::default()
+        });
+        cfg.isis_instances.push(nos_proto::IsisInstance {
+            name: "i1".into(),
+            ..Default::default()
+        });
+        assert!(!remote_lfa(&cfg, "rt1"));
+        cfg.isis_instances[0].remote_lfa = true;
+        assert!(remote_lfa(&cfg, "rt1"), "IP-in-IP repair path");
+        cfg.isis_instances[0].segment_routing.enabled = true;
+        assert!(!remote_lfa(&cfg, "rt1"), "SR repair path needs no device");
+    }
+
+    #[test]
     fn table_not_found_publishes_idle_target() {
         let cfg = Config::default();
         let target = compute_redistribute_target(&cfg, "rt1", &HashMap::new(), &[]);
@@ -1609,6 +1639,7 @@ mod tests {
                 backup: None,
                 backup_interface_id: None,
                 backup_tunnel: false,
+                backup_labels: Vec::new(),
                 distance: None,
                 tag: None,
                 interfaces: std::collections::BTreeMap::new(),
@@ -1654,6 +1685,7 @@ mod tests {
             backup: None,
             backup_interface_id: None,
             backup_tunnel: false,
+            backup_labels: Vec::new(),
             distance: None,
             tag: None,
             interfaces: std::collections::BTreeMap::new(),
@@ -1863,6 +1895,7 @@ mod tests {
                 backup: None,
                 backup_interface_id: None,
                 backup_tunnel: false,
+                backup_labels: Vec::new(),
                 distance: None,
                 tag: None,
                 interfaces: std::collections::BTreeMap::new(),

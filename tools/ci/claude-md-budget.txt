@@ -39,4 +39,4 @@ ntp/CLAUDE.md 3000
 probe/CLAUDE.md 3000
 probe-socket/CLAUDE.md 1000
 relay/CLAUDE.md 2500
-isis/CLAUDE.md 3136
+isis/CLAUDE.md 3379

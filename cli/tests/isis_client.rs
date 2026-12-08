@@ -22,6 +22,9 @@ fn neighbor() -> IsisNeighborSummary {
         three_way: None,
         ipv4_address: None,
         ipv6_address: None,
+        bfd: None,
+        topologies: vec![0],
+        restart_hold_secs: None,
     }
 }
 
@@ -38,6 +41,7 @@ fn circuit() -> IsisInterfaceSummary {
         adjacency_count: 1,
         padded_hellos: 3,
         oversize_dropped: 0,
+        auth_failures: 0,
     }
 }
 

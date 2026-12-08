@@ -8,15 +8,30 @@
 //!   (state table of RFC 5303 section 3.2, copied as `three_way_transition`).
 //!   A P2P IIH without TLV 240 is a legacy two-way link: `Up` on the first
 //!   acceptable hello.
+//! - RFC 6213 BFD: TLV 148 in our hellos on a circuit with a `bfd-profile`;
+//!   when both ends list a common `(MT, NLPID)`, an adjacency does not reach
+//!   `Up` before the BFD session of that address family is `Up`
+//!   ([`Adjacencies::bfd_session_up`]); a BFD failure brings it `Down` at once
+//!   ([`Adjacencies::bfd_session_down`]).
+//! - RFC 5120 multi-topology: an MT-2 circuit lists MT 0 and MT 2 in TLV
+//!   229; each neighbor's set is kept. A P2P adjacency needs a common
+//!   topology (section 2.1), a LAN one does not (section 2.2).
+//! - RFC 8706 helper (`restart.rs`): an IIH with RR keeps an `Up` adjacency
+//!   `Up` (no reinitialization) and our hellos answer RA; PR holds the
+//!   adjacency for the advertised time and gets PA; SA hides the adjacency
+//!   from our LSPs. A restarting router accepts the helper's `Up` with RA.
 
-use std::collections::BTreeMap;
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::{Duration, Instant};
 
 use nos_proto::schema::{IsisNetworkType, IsisType};
 use nos_proto::{IsisAdjState, IsisLevel, IsisThreeWay};
 
-use crate::packet::{IihLan, IihP2p, LanId, SystemId, ThreeWayTlv, Tlv, NLPID_IPV4, NLPID_IPV6};
+use crate::packet::{
+    IihLan, IihP2p, LanId, MtEntry, SystemId, ThreeWayTlv, Tlv, MT_IPV6, NLPID_IPV4, NLPID_IPV6,
+};
+use crate::restart::{self, HelloGr, Helped, Own, Received};
 
 /// Index of a level into the per-level arrays.
 const fn idx(level: IsisLevel) -> usize {
@@ -68,6 +83,8 @@ pub struct CircuitConfig {
     pub ext_circuit_id: u32,
     /// Our dynamic hostname.
     pub hostname: Option<String>,
+    /// RFC 5120: the circuit is in the IPv6 topology (MT 2) as well as MT 0.
+    pub mt_ipv6: bool,
 }
 
 /// One neighbor as the adjacency tables see it.
@@ -99,6 +116,20 @@ pub struct Neighbor {
     pub ext_circuit_id: Option<u32>,
     /// Its protocols (TLV 129).
     pub protocols: Vec<u8>,
+    /// Its RFC 6213 BFD-enabled `(MT ID, NLPID)` pairs (TLV 148).
+    pub bfd_enabled: Vec<(u16, u8)>,
+    /// RFC 6213: held below `Up` until its BFD session is `Up`.
+    pub bfd_waiting: bool,
+    /// RFC 8706 helper: the neighbor is in restart mode until then.
+    pub restart_until: Option<Instant>,
+    /// Its restart is planned (PR, answered with PA) rather than RR.
+    pub restart_planned: bool,
+    /// The PR remaining time it announced, seconds.
+    pub restart_remaining: u16,
+    /// SA: our LSPs do not advertise this adjacency.
+    pub suppress: bool,
+    /// Its RFC 5120 topologies (TLV 229, sorted; `[0]` without it).
+    pub topologies: Vec<u16>,
 }
 
 /// Something the daemon must act on.
@@ -121,6 +152,32 @@ pub enum Event {
         system_id: SystemId,
         /// Why.
         reason: &'static str,
+    },
+    /// RFC 6213: the adjacency would be `Up` but waits for its BFD session.
+    BfdWait {
+        /// The level.
+        level: IsisLevel,
+        /// The neighbor.
+        system_id: SystemId,
+    },
+    /// RFC 8706: the neighbor restarts (RR) or is about to (PR); we help.
+    Restart {
+        /// The level.
+        level: IsisLevel,
+        /// The neighbor.
+        system_id: SystemId,
+        /// Seconds the adjacency is held.
+        remaining: u16,
+        /// PR (planned) rather than RR.
+        planned: bool,
+        /// The first hello of this restart (log, CSNP and SRM once).
+        first: bool,
+    },
+    /// RFC 5120 section 2.1: a point-to-point neighbor shares no topology
+    /// with us, no adjacency (reported once per neighbor).
+    NoCommonTopology {
+        /// The neighbor.
+        system_id: SystemId,
     },
     /// The Designated IS of a level changed (broadcast only).
     Dis {
@@ -146,6 +203,8 @@ pub enum Reject {
     ThreeWayRestart,
     /// The circuit type of the hello shares no level with ours.
     NoCommonLevel,
+    /// RFC 5120 section 2.1: a point-to-point neighbor in none of our topologies.
+    NoCommonTopology,
 }
 
 /// Result of processing one hello.
@@ -155,6 +214,9 @@ pub struct Outcome {
     pub events: Vec<Event>,
     /// Set when the hello was discarded.
     pub rejected: Option<Reject>,
+    /// RFC 8706: the hello acknowledged our restart (RA naming us) with
+    /// this remaining time.
+    pub ra: Option<u16>,
 }
 
 /// One RFC 5303 section 3.2 table row result.
@@ -196,7 +258,18 @@ pub struct Adjacencies {
     dis: [Option<LanId>; 2],
     ipv4: Vec<Ipv4Addr>,
     ipv6: Option<Ipv6Addr>,
+    /// RFC 6213: the circuit has a `bfd-profile`.
+    bfd_on: bool,
+    /// Neighbor addresses whose BFD session is `Up`.
+    bfd_up: BTreeSet<IpAddr>,
+    /// RFC 8706 settings of our hellos.
+    gr: HelloGr,
+    /// The P2P neighbor last reported without a common topology.
+    mt_reported: Option<SystemId>,
 }
+
+/// The reason of an adjacency brought down by BFD.
+pub const BFD_DOWN: &str = "bfd session down";
 
 /// Whether two area-address lists share an address.
 fn areas_intersect(a: &[Vec<u8>], b: &[Vec<u8>]) -> bool {
@@ -257,6 +330,34 @@ fn lists_snpa(tlvs: &[Tlv], snpa: [u8; 6]) -> bool {
     })
 }
 
+fn bfd_enabled_of(tlvs: &[Tlv]) -> Vec<(u16, u8)> {
+    tlvs.iter()
+        .filter_map(|t| match t {
+            Tlv::BfdEnabled(b) => Some(b.iter().copied()),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// RFC 5120 section 7.1: the union of the TLV 229 MT IDs, `[0]` without one.
+fn topologies_of(tlvs: &[Tlv]) -> Vec<u16> {
+    let mut v: Vec<u16> = tlvs
+        .iter()
+        .filter_map(|t| match t {
+            Tlv::MultiTopology(m) => Some(m.iter().map(|e| e.mt_id)),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    if v.is_empty() {
+        v.push(0);
+    }
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+
 fn three_way_of(tlvs: &[Tlv]) -> Option<ThreeWayTlv> {
     tlvs.iter().find_map(|t| match t {
         Tlv::ThreeWay(w) => Some(*w),
@@ -275,6 +376,10 @@ impl Adjacencies {
             dis: [None, None],
             ipv4: Vec::new(),
             ipv6: None,
+            bfd_on: false,
+            bfd_up: BTreeSet::new(),
+            gr: HelloGr::default(),
+            mt_reported: None,
         };
         if a.cfg.network == IsisNetworkType::Broadcast {
             for l in LEVELS {
@@ -296,6 +401,264 @@ impl Adjacencies {
     pub fn set_addresses(&mut self, ipv4: Vec<Ipv4Addr>, ipv6_link_local: Option<Ipv6Addr>) {
         self.ipv4 = ipv4;
         self.ipv6 = ipv6_link_local;
+    }
+
+    /// RFC 6213: whether the circuit has a `bfd-profile` (TLV 148 sent,
+    /// adjacencies gated). Turning it on keeps every live adjacency (section
+    /// 4); turning it off forgets the session states.
+    pub fn set_bfd(&mut self, on: bool) {
+        if !on {
+            self.bfd_up.clear();
+        }
+        self.bfd_on = on;
+    }
+
+    /// The TLV 148 pairs we send: one per address family with an address on
+    /// the circuit.
+    fn bfd_entries(&self) -> Vec<(u16, u8)> {
+        let mut v = Vec::new();
+        if !self.bfd_on {
+            return v;
+        }
+        if !self.ipv4.is_empty() {
+            v.push((0, NLPID_IPV4));
+        }
+        if self.ipv6.is_some() {
+            // RFC 6213 section 2: IPv6 runs in MT 2 on an MT circuit.
+            v.push((if self.cfg.mt_ipv6 { MT_IPV6 } else { 0 }, NLPID_IPV6));
+        }
+        v
+    }
+
+    /// The neighbor addresses whose BFD session gates `n`: the address
+    /// families both ends list in TLV 148 (RFC 6213 section 3) and for
+    /// which the neighbor gave an address (none: no session to wait for).
+    fn bfd_required(&self, n: &Neighbor) -> Vec<IpAddr> {
+        self.bfd_entries()
+            .into_iter()
+            .filter(|e| n.bfd_enabled.contains(e))
+            .filter_map(|(_, nlpid)| match nlpid {
+                NLPID_IPV4 => n.ipv4.first().map(|a| IpAddr::V4(*a)),
+                _ => n.ipv6.first().map(|a| IpAddr::V6(*a)),
+            })
+            .collect()
+    }
+
+    fn bfd_blocks(&self, n: &Neighbor) -> bool {
+        self.bfd_required(n)
+            .iter()
+            .any(|a| !self.bfd_up.contains(a))
+    }
+
+    /// The RFC 6213 state of `n` for `show`: `None` when BFD does not gate
+    /// it, `up`, `waiting` (held below `Up`), or `down` (an `Up` adjacency
+    /// whose session is not `Up`: the section 4 transition).
+    #[must_use]
+    pub fn bfd_state(&self, n: &Neighbor) -> Option<&'static str> {
+        let req = self.bfd_required(n);
+        if req.is_empty() {
+            None
+        } else if req.iter().all(|a| self.bfd_up.contains(a)) {
+            Some("up")
+        } else if n.state == IsisAdjState::Up {
+            Some("down")
+        } else {
+            Some("waiting")
+        }
+    }
+
+    /// The single-hop BFD sessions this circuit wants: `(neighbor, local)`
+    /// per neighbor and address family both ends have an address in.
+    #[must_use]
+    pub fn bfd_peers(&self) -> BTreeSet<(IpAddr, IpAddr)> {
+        let mut v = BTreeSet::new();
+        if !self.bfd_on {
+            return v;
+        }
+        for (_, n) in self.neighbors() {
+            if let (Some(p), Some(l)) = (n.ipv4.first(), self.ipv4.first()) {
+                v.insert((IpAddr::V4(*p), IpAddr::V4(*l)));
+            }
+            if let (Some(p), Some(l)) = (n.ipv6.first(), self.ipv6) {
+                v.insert((IpAddr::V6(*p), IpAddr::V6(l)));
+            }
+        }
+        v
+    }
+
+    /// Forgets the `Up` state of sessions no longer wanted (deregistered: a
+    /// new registration starts `Down` and reports its own `Up`).
+    pub fn bfd_retain(&mut self, wanted: &BTreeSet<IpAddr>) {
+        self.bfd_up.retain(|a| wanted.contains(a));
+    }
+
+    /// The BFD session to `addr` is `Up`: the adjacency may come `Up` at
+    /// the next hello. Returns whether `addr` belongs to this circuit.
+    pub fn bfd_session_up(&mut self, addr: IpAddr) -> bool {
+        if !self.bfd_peers().iter().any(|(p, _)| *p == addr) {
+            return false;
+        }
+        self.bfd_up.insert(addr);
+        true
+    }
+
+    /// The BFD session to `addr` went `Down` (RFC 6213 section 3, RFC 5882
+    /// section 4.1): every `Up` adjacency with that address goes `Down` at
+    /// once (LAN: dropped from our hello; P2P: three-way state `Down`).
+    /// A neighbor in RFC 8706 restart mode keeps its adjacency for its
+    /// remaining time (RFC 6213 section 5).
+    pub fn bfd_session_down(&mut self, addr: IpAddr, now: Instant) -> Vec<Event> {
+        let mut events = Vec::new();
+        self.bfd_up.remove(&addr);
+        let hit = |n: &Neighbor| {
+            n.state == IsisAdjState::Up
+                && n.restart_until.is_none_or(|t| t <= now)
+                && match addr {
+                    IpAddr::V4(a) => n.ipv4.contains(&a),
+                    IpAddr::V6(a) => n.ipv6.contains(&a),
+                }
+        };
+        for level in LEVELS {
+            let i = idx(level);
+            let dead: Vec<[u8; 6]> = self.lan[i]
+                .iter()
+                .filter(|(_, n)| hit(n))
+                .map(|(k, _)| *k)
+                .collect();
+            if dead.is_empty() {
+                continue;
+            }
+            for k in dead {
+                if let Some(n) = self.lan[i].remove(&k) {
+                    events.push(Event::Down {
+                        level,
+                        system_id: n.system_id,
+                        reason: BFD_DOWN,
+                    });
+                }
+            }
+            self.reelect(level, &mut events);
+        }
+        if self.p2p.as_ref().is_some_and(|(n, _)| hit(n)) {
+            self.drop_p2p(BFD_DOWN, &mut events);
+        }
+        events
+    }
+
+    /// RFC 6213 gate of a neighbor the hello would bring (or keep) `Up`:
+    /// a new adjacency waits (`Initializing`, one `BfdWait` event); a live
+    /// one stays `Up` without its hold time refreshed (section 4).
+    fn bfd_gate(
+        &self,
+        n: &mut Neighbor,
+        prev: Option<(IsisAdjState, Instant, bool)>,
+        levels: &[IsisLevel],
+        events: &mut Vec<Event>,
+    ) {
+        if n.state != IsisAdjState::Up || !self.bfd_blocks(n) {
+            return;
+        }
+        if let Some((IsisAdjState::Up, deadline, _)) = prev {
+            n.deadline = deadline;
+            return;
+        }
+        n.state = IsisAdjState::Initializing;
+        n.bfd_waiting = true;
+        if !prev.is_some_and(|p| p.2) {
+            for &level in levels {
+                events.push(Event::BfdWait {
+                    level,
+                    system_id: n.system_id,
+                });
+            }
+        }
+    }
+
+    /// RFC 8706: what our hellos announce and whether we help.
+    pub fn set_restart(&mut self, gr: HelloGr) {
+        self.gr = gr;
+    }
+
+    /// The TLV 211 of a received hello; nothing with restart off.
+    fn restart_rx(&self, tlvs: &[Tlv]) -> Received {
+        if self.gr.enabled {
+            restart::received(tlvs)
+        } else {
+            Received::default()
+        }
+    }
+
+    /// RFC 8706 helper rules for a neighbor whose hello carries `rx`
+    /// (section 3.2.1): RR keeps a live adjacency `Up` and puts it in
+    /// restart mode for its hold time; PR holds it for the announced time;
+    /// neither ends restart mode. SA is kept for our LSPs.
+    fn help(
+        n: &mut Neighbor,
+        old: Option<(IsisAdjState, Option<Instant>)>,
+        rx: Received,
+        now: Instant,
+        levels: &[IsisLevel],
+        events: &mut Vec<Event>,
+    ) {
+        n.suppress = rx.sa;
+        let first = old.and_then(|o| o.1).is_none();
+        let (remaining, planned) = if rx.rr {
+            if old.is_some_and(|o| o.0 == IsisAdjState::Up) {
+                n.state = IsisAdjState::Up;
+            }
+            n.restart_until = Some(n.deadline);
+            (n.deadline.saturating_duration_since(now), false)
+        } else if let Some(t) = rx.pr {
+            let until = now + Duration::from_secs(u64::from(t));
+            n.deadline = n.deadline.max(until);
+            n.restart_until = Some(until);
+            n.restart_remaining = t;
+            (until.saturating_duration_since(now), true)
+        } else {
+            return;
+        };
+        n.restart_planned = planned;
+        for &level in levels {
+            events.push(Event::Restart {
+                level,
+                system_id: n.system_id,
+                remaining: u16::try_from(remaining.as_secs()).unwrap_or(u16::MAX),
+                planned,
+                first,
+            });
+        }
+    }
+
+    /// The neighbor of `level` we help, for the RA/PA of our hello: an RR
+    /// is answered with our holding time, a PR with its own time.
+    fn helped(&self, level: IsisLevel) -> Option<Helped> {
+        let (_, n) = self
+            .neighbors()
+            .into_iter()
+            .find(|(l, n)| *l == level && n.restart_until.is_some())?;
+        let t = if n.restart_planned {
+            n.restart_remaining
+        } else {
+            self.holding_time(level)
+        };
+        Some((n.system_id, n.restart_planned, t))
+    }
+
+    /// The topologies this circuit is in (RFC 5120): MT 0, and MT 2 when on.
+    #[must_use]
+    pub fn topologies(&self) -> Vec<u16> {
+        if self.cfg.mt_ipv6 {
+            vec![0, MT_IPV6]
+        } else {
+            vec![0]
+        }
+    }
+
+    /// Whether `n` is in the IPv6 topology with us: its IS reachability goes
+    /// into our TLV 222 and the MT 2 SPF (RFC 5120 sections 2.1 and 3).
+    #[must_use]
+    pub fn in_mt_ipv6(&self, n: &Neighbor) -> bool {
+        self.cfg.mt_ipv6 && n.topologies.contains(&MT_IPV6)
     }
 
     /// Whether the circuit runs `level`.
@@ -426,13 +789,24 @@ impl Adjacencies {
             });
         }
         let listed = lists_snpa(&iih.tlvs, self.cfg.snpa);
-        let prev = self.lan[i].get(&src_snpa).map(|n| n.state);
+        let rx = self.restart_rx(&iih.tlvs);
+        out.ra = rx
+            .ra
+            .filter(|(_, s)| *s == Some(self.cfg.system_id))
+            .map(|r| r.0);
+        let before = self.lan[i]
+            .get(&src_snpa)
+            .map(|n| (n.state, n.deadline, n.bfd_waiting));
+        let old_restart = self.lan[i]
+            .get(&src_snpa)
+            .map(|n| (n.state, n.restart_until));
+        let prev = before.map(|b| b.0);
         let state = if listed {
             IsisAdjState::Up
         } else {
             IsisAdjState::Initializing
         };
-        let n = Neighbor {
+        let mut n = Neighbor {
             system_id: iih.source,
             snpa: src_snpa,
             state,
@@ -446,7 +820,17 @@ impl Adjacencies {
             three_way: None,
             ext_circuit_id: None,
             protocols: collect_protocols(&iih.tlvs),
+            bfd_enabled: bfd_enabled_of(&iih.tlvs),
+            bfd_waiting: false,
+            restart_until: None,
+            restart_planned: false,
+            restart_remaining: 0,
+            suppress: false,
+            topologies: topologies_of(&iih.tlvs),
         };
+        Self::help(&mut n, old_restart, rx, now, &[level], &mut out.events);
+        self.bfd_gate(&mut n, before, &[level], &mut out.events);
+        let state = n.state;
         self.lan[i].insert(src_snpa, n);
         match (prev, state) {
             (Some(IsisAdjState::Up), IsisAdjState::Up) => {}
@@ -515,6 +899,21 @@ impl Adjacencies {
             out.rejected = Some(Reject::ThreeWayMismatch);
             return out;
         }
+        // RFC 5120 section 2.1: no adjacency without a common topology (a
+        // LAN forms one regardless, section 2.2).
+        let mine = self.topologies();
+        if !topologies_of(&iih.tlvs).iter().any(|t| mine.contains(t)) {
+            self.drop_p2p("no common topology", &mut out.events);
+            if self.mt_reported != Some(iih.source) {
+                self.mt_reported = Some(iih.source);
+                out.events.push(Event::NoCommonTopology {
+                    system_id: iih.source,
+                });
+            }
+            out.rejected = Some(Reject::NoCommonTopology);
+            return out;
+        }
+        self.mt_reported = None;
         // A different neighbor system replaces the adjacency.
         if self
             .p2p
@@ -527,12 +926,24 @@ impl Adjacencies {
             .p2p
             .as_ref()
             .map_or(IsisAdjState::Down, |(n, _)| n.state);
+        let rx = self.restart_rx(&iih.tlvs);
+        out.ra = rx
+            .ra
+            .filter(|(_, s)| s.is_none_or(|s| s == self.cfg.system_id))
+            .map(|r| r.0);
         let next = match tw {
             None => IsisAdjState::Up, // legacy two-way (ISO 10589 8.2.4.2)
+            // RFC 8706 section 3.2.1: a restarting neighbor's RR does not
+            // reinitialize a live adjacency.
+            Some(_) if rx.rr && cur == IsisAdjState::Up => IsisAdjState::Up,
             Some(w) => match three_way_transition(cur, w.state) {
                 ThreeWayAction::Initialize => IsisAdjState::Initializing,
                 ThreeWayAction::Up => IsisAdjState::Up,
                 ThreeWayAction::Accept => cur,
+                // We restarted: the helper kept the adjacency and acknowledged.
+                ThreeWayAction::Down if self.gr.own == Own::Restarting && out.ra.is_some() => {
+                    IsisAdjState::Up
+                }
                 ThreeWayAction::Down => {
                     // "Neighbor restarted": nothing is created.
                     self.drop_p2p("Neighbor restarted", &mut out.events);
@@ -542,7 +953,12 @@ impl Adjacencies {
             },
         };
         let was_up = cur == IsisAdjState::Up;
-        let n = Neighbor {
+        let before = self
+            .p2p
+            .as_ref()
+            .map(|(n, _)| (n.state, n.deadline, n.bfd_waiting));
+        let old_restart = self.p2p.as_ref().map(|(n, _)| (n.state, n.restart_until));
+        let mut n = Neighbor {
             system_id: iih.source,
             snpa: src_snpa,
             state: next,
@@ -556,7 +972,17 @@ impl Adjacencies {
             three_way: tw.map(|w| w.state),
             ext_circuit_id: tw.and_then(|w| w.local_circuit_id),
             protocols: collect_protocols(&iih.tlvs),
+            bfd_enabled: bfd_enabled_of(&iih.tlvs),
+            bfd_waiting: false,
+            restart_until: None,
+            restart_planned: false,
+            restart_remaining: 0,
+            suppress: false,
+            topologies: topologies_of(&iih.tlvs),
         };
+        Self::help(&mut n, old_restart, rx, now, &levels, &mut out.events);
+        self.bfd_gate(&mut n, before, &levels, &mut out.events);
+        let next = n.state;
         self.p2p = Some((n, levels.clone()));
         match (was_up, next == IsisAdjState::Up) {
             (false, true) => {
@@ -683,7 +1109,7 @@ impl Adjacencies {
             .count()
     }
 
-    fn base_tlvs(&self) -> Vec<Tlv> {
+    fn base_tlvs(&self, level: IsisLevel) -> Vec<Tlv> {
         let mut t = vec![
             Tlv::ProtocolsSupported(vec![NLPID_IPV4, NLPID_IPV6]),
             Tlv::AreaAddresses(self.cfg.areas.clone()),
@@ -697,6 +1123,26 @@ impl Adjacencies {
         if let Some(a) = self.ipv6 {
             t.push(Tlv::Ipv6Addresses(vec![a]));
         }
+        // RFC 5120 section 7.1: MT 0 alone may go unsaid; otherwise list all.
+        if self.cfg.mt_ipv6 {
+            t.push(Tlv::MultiTopology(
+                self.topologies()
+                    .into_iter()
+                    .map(|mt_id| MtEntry {
+                        mt_id,
+                        overload: false,
+                        attached: false,
+                    })
+                    .collect(),
+            ));
+        }
+        let bfd = self.bfd_entries();
+        if !bfd.is_empty() {
+            t.push(Tlv::BfdEnabled(bfd));
+        }
+        if let Some(r) = restart::hello_tlv(self.gr, self.helped(level)) {
+            t.push(Tlv::Restart(r));
+        }
         t
     }
 
@@ -706,7 +1152,7 @@ impl Adjacencies {
         if self.cfg.network != IsisNetworkType::Broadcast || !self.runs(level) {
             return None;
         }
-        let mut tlvs = self.base_tlvs();
+        let mut tlvs = self.base_tlvs(level);
         let heard: Vec<[u8; 6]> = self.lan[idx(level)].keys().copied().collect();
         if !heard.is_empty() {
             tlvs.push(Tlv::IsNeighbors(heard));
@@ -739,17 +1185,23 @@ impl Adjacencies {
                 n.ext_circuit_id.map(|c| (n.system_id, c)),
             ),
         };
-        let mut tlvs = self.base_tlvs();
+        let hold_level = if self.cfg.circuit_type.has_l1() {
+            IsisLevel::L1
+        } else {
+            IsisLevel::L2
+        };
+        let level = self
+            .p2p
+            .as_ref()
+            .and_then(|(_, l)| l.first().copied())
+            .unwrap_or(hold_level);
+        let mut tlvs = self.base_tlvs(level);
         tlvs.push(Tlv::ThreeWay(ThreeWayTlv {
             state,
             local_circuit_id: Some(self.cfg.ext_circuit_id),
             neighbor,
         }));
-        let hold = self.holding_time(if self.cfg.circuit_type.has_l1() {
-            IsisLevel::L1
-        } else {
-            IsisLevel::L2
-        });
+        let hold = self.holding_time(hold_level);
         Some(IihP2p {
             circuit_type: circuit_bits(self.cfg.circuit_type),
             source: self.cfg.system_id,
@@ -785,6 +1237,7 @@ mod tests {
             circuit_id: 1,
             ext_circuit_id: 7,
             hostname: Some("us".into()),
+            mt_ipv6: false,
         }
     }
 
@@ -1217,5 +1670,523 @@ mod tests {
         let mut p = Adjacencies::new(cfg(IsisNetworkType::PointToPoint, IsisType::Level1And2));
         let o = p.on_lan_iih(t0, THEM_MAC, &lan_iih(IsisLevel::L1, true, &AREA, 64));
         assert!(o.rejected.is_none() && o.events.is_empty());
+    }
+
+    // ---- RFC 6213 BFD ----------------------------------------------------
+
+    const THEM4: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 2);
+    const THEM6: Ipv6Addr = Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 2);
+
+    fn with_bfd(mut tlvs: Vec<Tlv>, entries: Vec<(u16, u8)>) -> Vec<Tlv> {
+        tlvs.push(Tlv::Ipv4Addresses(vec![THEM4]));
+        tlvs.push(Tlv::Ipv6Addresses(vec![THEM6]));
+        if !entries.is_empty() {
+            tlvs.push(Tlv::BfdEnabled(entries));
+        }
+        tlvs
+    }
+
+    fn bfd_lan() -> Adjacencies {
+        let mut a = Adjacencies::new(cfg(IsisNetworkType::Broadcast, IsisType::Level1));
+        a.set_addresses(
+            vec![Ipv4Addr::new(10, 0, 0, 1)],
+            Some("fe80::1".parse().unwrap()),
+        );
+        a.set_bfd(true);
+        a
+    }
+
+    fn bfd_lan_iih(entries: Vec<(u16, u8)>) -> IihLan {
+        let mut i = lan_iih(IsisLevel::L1, true, &AREA, 64);
+        i.tlvs = with_bfd(i.tlvs, entries);
+        i
+    }
+
+    #[test]
+    fn tlv_148_lists_one_pair_per_address_family_only_with_bfd() {
+        let mut a = Adjacencies::new(cfg(IsisNetworkType::Broadcast, IsisType::Level1));
+        let has = |a: &Adjacencies| {
+            a.build_lan_iih(IsisLevel::L1)
+                .unwrap()
+                .tlvs
+                .into_iter()
+                .find_map(|t| match t {
+                    Tlv::BfdEnabled(b) => Some(b),
+                    _ => None,
+                })
+        };
+        a.set_bfd(true);
+        assert_eq!(has(&a), None, "no address: nothing to run BFD on");
+        a.set_addresses(vec![Ipv4Addr::new(10, 0, 0, 1)], None);
+        assert_eq!(has(&a), Some(vec![(0, NLPID_IPV4)]));
+        a.set_addresses(
+            vec![Ipv4Addr::new(10, 0, 0, 1)],
+            Some("fe80::1".parse().unwrap()),
+        );
+        assert_eq!(has(&a), Some(vec![(0, NLPID_IPV4), (0, NLPID_IPV6)]));
+        a.set_bfd(false);
+        assert_eq!(has(&a), None);
+        assert_eq!(a.bfd_peers().len(), 0);
+    }
+
+    #[test]
+    fn lan_waits_for_every_common_family_then_comes_up() {
+        let t0 = Instant::now();
+        let mut a = bfd_lan();
+        let both = vec![(0, NLPID_IPV4), (0, NLPID_IPV6)];
+        let o = a.on_lan_iih(t0, THEM_MAC, &bfd_lan_iih(both.clone()));
+        assert_eq!(
+            o.events,
+            vec![Event::BfdWait {
+                level: IsisLevel::L1,
+                system_id: sid(2)
+            }]
+        );
+        assert_eq!(a.up_count(), 0);
+        let n = a.neighbors()[0].1.clone();
+        assert_eq!(a.bfd_state(&n), Some("waiting"));
+        // Still waiting: no second BfdWait.
+        let o = a.on_lan_iih(t0, THEM_MAC, &bfd_lan_iih(both.clone()));
+        assert_eq!(o.events.len(), 0);
+        // The sessions: one per family, with our address as the local one.
+        assert_eq!(a.bfd_peers().len(), 2);
+        assert!(a.bfd_session_up(IpAddr::V4(THEM4)));
+        assert!(
+            !a.bfd_session_up("192.0.2.9".parse().unwrap()),
+            "a stranger"
+        );
+        a.on_lan_iih(t0, THEM_MAC, &bfd_lan_iih(both.clone()));
+        assert_eq!(a.up_count(), 0, "IPv6 still down");
+        assert!(a.bfd_session_up(IpAddr::V6(THEM6)));
+        let o = a.on_lan_iih(t0, THEM_MAC, &bfd_lan_iih(both));
+        assert!(matches!(o.events[0], Event::Up { .. }));
+        let n = a.neighbors()[0].1.clone();
+        assert_eq!(a.bfd_state(&n), Some("up"));
+    }
+
+    #[test]
+    fn no_common_pair_or_no_bfd_does_not_gate() {
+        let t0 = Instant::now();
+        // The neighbor lists only IPv6 in MT 2: nothing in common.
+        let mut a = bfd_lan();
+        a.on_lan_iih(t0, THEM_MAC, &bfd_lan_iih(vec![(2, NLPID_IPV6)]));
+        assert_eq!(a.up_count(), 1);
+        assert_eq!(a.bfd_state(&a.neighbors()[0].1.clone()), None);
+        // The neighbor does not send TLV 148 at all.
+        let mut a = bfd_lan();
+        a.on_lan_iih(t0, THEM_MAC, &bfd_lan_iih(vec![]));
+        assert_eq!(a.up_count(), 1);
+        // We have no bfd profile.
+        let mut a = bfd_lan();
+        a.set_bfd(false);
+        a.on_lan_iih(t0, THEM_MAC, &bfd_lan_iih(vec![(0, NLPID_IPV4)]));
+        assert_eq!(a.up_count(), 1);
+        // A common family but no neighbor address of it: no session to wait for.
+        let mut a = bfd_lan();
+        let mut i = lan_iih(IsisLevel::L1, true, &AREA, 64);
+        i.tlvs.push(Tlv::BfdEnabled(vec![(0, NLPID_IPV4)]));
+        a.on_lan_iih(t0, THEM_MAC, &i);
+        assert_eq!(a.up_count(), 1);
+    }
+
+    #[test]
+    fn bfd_added_to_a_live_adjacency_keeps_it_without_refreshing_the_hold() {
+        let t0 = Instant::now();
+        let mut a = bfd_lan();
+        a.set_bfd(false);
+        let v4 = vec![(0, NLPID_IPV4)];
+        a.on_lan_iih(t0, THEM_MAC, &bfd_lan_iih(v4.clone()));
+        assert_eq!(a.up_count(), 1);
+        a.set_bfd(true);
+        let t1 = t0 + Duration::from_secs(10);
+        let o = a.on_lan_iih(t1, THEM_MAC, &bfd_lan_iih(v4.clone()));
+        assert_eq!(o.events.len(), 0);
+        assert_eq!(a.up_count(), 1);
+        assert_eq!(a.next_deadline(), Some(t0 + Duration::from_secs(30)));
+        assert_eq!(a.bfd_state(&a.neighbors()[0].1.clone()), Some("down"));
+        // The session comes up: the hold time is refreshed again.
+        a.bfd_session_up(IpAddr::V4(THEM4));
+        a.on_lan_iih(t1, THEM_MAC, &bfd_lan_iih(v4));
+        assert_eq!(a.next_deadline(), Some(t1 + Duration::from_secs(30)));
+    }
+
+    #[test]
+    fn bfd_down_drops_the_lan_neighbor_from_our_hello() {
+        let t0 = Instant::now();
+        let mut a = bfd_lan();
+        let v4 = vec![(0, NLPID_IPV4)];
+        a.on_lan_iih(t0, THEM_MAC, &bfd_lan_iih(v4.clone()));
+        a.bfd_session_up(IpAddr::V4(THEM4));
+        a.on_lan_iih(t0, THEM_MAC, &bfd_lan_iih(v4));
+        assert_eq!(a.up_count(), 1);
+        assert_eq!(
+            a.bfd_session_down("192.0.2.9".parse().unwrap(), t0).len(),
+            0
+        );
+        let ev = a.bfd_session_down(IpAddr::V4(THEM4), t0);
+        assert!(ev.contains(&Event::Down {
+            level: IsisLevel::L1,
+            system_id: sid(2),
+            reason: BFD_DOWN
+        }));
+        assert!(ev.iter().any(|e| matches!(e, Event::Dis { .. })));
+        assert_eq!(a.neighbors().len(), 0);
+        let iih = a.build_lan_iih(IsisLevel::L1).unwrap();
+        assert!(!iih.tlvs.iter().any(|t| matches!(t, Tlv::IsNeighbors(_))));
+        // Retain forgets a session no longer wanted.
+        a.bfd_session_up(IpAddr::V4(THEM4));
+        a.bfd_retain(&BTreeSet::new());
+        assert_eq!(a.bfd_up.len(), 0);
+    }
+
+    #[test]
+    fn p2p_waits_for_bfd_then_bfd_down_sends_three_way_down() {
+        let t0 = Instant::now();
+        let mut a = Adjacencies::new(cfg(IsisNetworkType::PointToPoint, IsisType::Level1And2));
+        a.set_addresses(vec![Ipv4Addr::new(10, 0, 0, 1)], None);
+        a.set_bfd(true);
+        let hello = |state| {
+            let mut i = p2p_iih(3, &AREA, Some(tw(state, true)));
+            i.tlvs = with_bfd(i.tlvs, vec![(0, NLPID_IPV4)]);
+            i
+        };
+        let o = a.on_p2p_iih(t0, THEM_MAC, &hello(IsisThreeWay::Initializing));
+        assert_eq!(
+            o.events
+                .iter()
+                .filter(|e| matches!(e, Event::BfdWait { .. }))
+                .count(),
+            2,
+            "one per level"
+        );
+        assert_eq!(a.up_count(), 0);
+        let iih = a.build_p2p_iih().unwrap();
+        assert!(iih.tlvs.iter().any(|t| matches!(t,
+            Tlv::ThreeWay(w) if w.state == IsisThreeWay::Initializing)));
+        assert!(a.bfd_session_up(IpAddr::V4(THEM4)));
+        a.on_p2p_iih(t0, THEM_MAC, &hello(IsisThreeWay::Initializing));
+        assert_eq!(a.up_count(), 2);
+        let ev = a.bfd_session_down(IpAddr::V4(THEM4), t0);
+        assert_eq!(ev.len(), 2);
+        let iih = a.build_p2p_iih().unwrap();
+        assert!(iih.tlvs.iter().any(|t| matches!(t,
+            Tlv::ThreeWay(w) if w.state == IsisThreeWay::Down)));
+        // A second Down finds nothing to drop.
+        assert_eq!(a.bfd_session_down(IpAddr::V4(THEM4), t0).len(), 0);
+    }
+
+    // ---- RFC 8706 helper and restarter --------------------------------------
+
+    use crate::packet::{restart_flag as rf, RestartTlv};
+
+    fn gr(own: Own) -> HelloGr {
+        HelloGr { enabled: true, own }
+    }
+
+    fn rtlv(flags: u8, remaining_time: Option<u16>, neighbor: Option<SystemId>) -> Tlv {
+        Tlv::Restart(RestartTlv {
+            flags,
+            remaining_time,
+            neighbor,
+        })
+    }
+
+    fn our_211(a: &Adjacencies, level: IsisLevel) -> Option<RestartTlv> {
+        let tlvs = match a.cfg.network {
+            IsisNetworkType::Broadcast => a.build_lan_iih(level).unwrap().tlvs,
+            IsisNetworkType::PointToPoint => a.build_p2p_iih().unwrap().tlvs,
+        };
+        tlvs.into_iter().find_map(|t| match t {
+            Tlv::Restart(r) => Some(r),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn lan_helper_keeps_a_restarting_neighbor_up_and_answers_ra() {
+        let t0 = Instant::now();
+        let mut a = Adjacencies::new(cfg(IsisNetworkType::Broadcast, IsisType::Level1));
+        a.set_restart(gr(Own::Normal));
+        a.on_lan_iih(t0, THEM_MAC, &lan_iih(IsisLevel::L1, true, &AREA, 64));
+        assert_eq!(our_211(&a, IsisLevel::L1).map(|r| r.flags), Some(0));
+        // It restarted: it no longer lists us, but sends RR.
+        let mut rr = lan_iih(IsisLevel::L1, false, &AREA, 64);
+        rr.tlvs.push(rtlv(rf::RR, None, None));
+        let o = a.on_lan_iih(t0, THEM_MAC, &rr);
+        assert_eq!(a.up_count(), 1, "no reinitialization");
+        assert_eq!(
+            o.events
+                .iter()
+                .filter(|e| matches!(
+                    e,
+                    Event::Restart {
+                        first: true,
+                        planned: false,
+                        ..
+                    }
+                ))
+                .count(),
+            1
+        );
+        let n = a.neighbors()[0].1.clone();
+        assert_eq!(n.restart_until, Some(t0 + Duration::from_secs(30)));
+        assert_eq!(
+            our_211(&a, IsisLevel::L1),
+            Some(RestartTlv {
+                flags: rf::RA,
+                remaining_time: Some(a.holding_time(IsisLevel::L1)),
+                neighbor: Some(sid(2)),
+            })
+        );
+        // Resent RR: not the first any more.
+        let o = a.on_lan_iih(t0, THEM_MAC, &rr);
+        assert!(o
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::Restart { first: false, .. })));
+        // RFC 6213 section 5: a BFD failure is ignored in restart mode.
+        let mut with4 = rr.clone();
+        with4
+            .tlvs
+            .push(Tlv::Ipv4Addresses(vec![Ipv4Addr::new(10, 0, 0, 2)]));
+        a.on_lan_iih(t0, THEM_MAC, &with4);
+        assert_eq!(a.bfd_session_down("10.0.0.2".parse().unwrap(), t0).len(), 0);
+        assert_eq!(a.up_count(), 1);
+        // Done: a hello without RR ends restart mode (and lists us again).
+        a.on_lan_iih(t0, THEM_MAC, &lan_iih(IsisLevel::L1, true, &AREA, 64));
+        assert_eq!(a.neighbors()[0].1.restart_until, None);
+        assert_eq!(our_211(&a, IsisLevel::L1).map(|r| r.flags), Some(0));
+    }
+
+    #[test]
+    fn helper_off_ignores_tlv_211_and_sends_none() {
+        let t0 = Instant::now();
+        let mut a = Adjacencies::new(cfg(IsisNetworkType::Broadcast, IsisType::Level1));
+        a.on_lan_iih(t0, THEM_MAC, &lan_iih(IsisLevel::L1, true, &AREA, 64));
+        let mut rr = lan_iih(IsisLevel::L1, false, &AREA, 64);
+        rr.tlvs.push(rtlv(rf::RR, None, None));
+        a.on_lan_iih(t0, THEM_MAC, &rr);
+        assert_eq!(a.up_count(), 0, "plain ISO rules: it no longer lists us");
+        assert_eq!(our_211(&a, IsisLevel::L1), None);
+    }
+
+    #[test]
+    fn planned_restart_holds_the_adjacency_and_answers_pa() {
+        let t0 = Instant::now();
+        let mut a = Adjacencies::new(cfg(IsisNetworkType::Broadcast, IsisType::Level1));
+        a.set_restart(gr(Own::Normal));
+        let mut pr = lan_iih(IsisLevel::L1, true, &AREA, 64);
+        pr.tlvs.push(rtlv(rf::PR, Some(90), None));
+        let o = a.on_lan_iih(t0, THEM_MAC, &pr);
+        assert!(o.events.iter().any(|e| matches!(
+            e,
+            Event::Restart {
+                planned: true,
+                remaining: 90,
+                ..
+            }
+        )));
+        assert_eq!(a.next_deadline(), Some(t0 + Duration::from_secs(90)));
+        assert_eq!(
+            our_211(&a, IsisLevel::L1),
+            Some(RestartTlv {
+                flags: rf::PA,
+                remaining_time: Some(90),
+                neighbor: Some(sid(2)),
+            })
+        );
+        // Still Up 60 s later (its hold was 30 s): expiry waits for PR.
+        assert_eq!(a.expire(t0 + Duration::from_secs(60)), []);
+        assert_eq!(a.up_count(), 1);
+        a.expire(t0 + Duration::from_secs(90));
+        assert_eq!(a.up_count(), 0);
+    }
+
+    #[test]
+    fn sa_suppresses_the_adjacency_and_an_invalid_combination_is_ignored() {
+        let t0 = Instant::now();
+        let mut a = Adjacencies::new(cfg(IsisNetworkType::Broadcast, IsisType::Level1));
+        a.set_restart(gr(Own::Normal));
+        let mut sa = lan_iih(IsisLevel::L1, true, &AREA, 64);
+        sa.tlvs.push(rtlv(rf::SA, None, None));
+        a.on_lan_iih(t0, THEM_MAC, &sa);
+        assert!(a.neighbors()[0].1.suppress);
+        let mut bad = lan_iih(IsisLevel::L1, false, &AREA, 64);
+        bad.tlvs.push(rtlv(rf::RR | rf::RA, Some(5), Some(sid(1))));
+        let o = a.on_lan_iih(t0, THEM_MAC, &bad);
+        assert_eq!(o.ra, None);
+        assert_eq!(a.up_count(), 0, "RR ignored: not listed means not Up");
+    }
+
+    #[test]
+    fn lan_ra_counts_only_when_it_names_us() {
+        let t0 = Instant::now();
+        let mut a = Adjacencies::new(cfg(IsisNetworkType::Broadcast, IsisType::Level1));
+        a.set_restart(gr(Own::Restarting));
+        assert_eq!(our_211(&a, IsisLevel::L1).map(|r| r.flags), Some(rf::RR));
+        let mut ra = lan_iih(IsisLevel::L1, true, &AREA, 64);
+        ra.tlvs.push(rtlv(rf::RA, Some(25), Some(sid(9))));
+        assert_eq!(a.on_lan_iih(t0, THEM_MAC, &ra).ra, None);
+        let mut ra = lan_iih(IsisLevel::L1, true, &AREA, 64);
+        ra.tlvs.push(rtlv(rf::RA, Some(25), Some(sid(1))));
+        assert_eq!(a.on_lan_iih(t0, THEM_MAC, &ra).ra, Some(25));
+    }
+
+    #[test]
+    fn p2p_helper_ignores_the_restarters_three_way_down() {
+        let t0 = Instant::now();
+        let mut a = Adjacencies::new(cfg(IsisNetworkType::PointToPoint, IsisType::Level2));
+        a.set_restart(gr(Own::Normal));
+        a.on_p2p_iih(
+            t0,
+            THEM_MAC,
+            &p2p_iih(2, &AREA, Some(tw(IsisThreeWay::Initializing, true))),
+        );
+        assert_eq!(a.up_count(), 1);
+        let mut rr = p2p_iih(2, &AREA, Some(tw(IsisThreeWay::Down, false)));
+        rr.tlvs.push(rtlv(rf::RR, None, None));
+        let o = a.on_p2p_iih(t0, THEM_MAC, &rr);
+        assert_eq!(a.up_count(), 1);
+        assert!(!o.events.iter().any(|e| matches!(e, Event::Down { .. })));
+        let r = our_211(&a, IsisLevel::L2).unwrap();
+        assert_eq!((r.flags, r.neighbor), (rf::RA, Some(sid(2))));
+        // Without RR the same hello restarts the handshake.
+        let o = a.on_p2p_iih(
+            t0,
+            THEM_MAC,
+            &p2p_iih(2, &AREA, Some(tw(IsisThreeWay::Down, false))),
+        );
+        assert!(o.events.iter().any(|e| matches!(e, Event::Down { .. })));
+    }
+
+    #[test]
+    fn p2p_restarter_accepts_the_helpers_up_with_ra() {
+        let t0 = Instant::now();
+        let mut a = Adjacencies::new(cfg(IsisNetworkType::PointToPoint, IsisType::Level2));
+        let mut up_ra = p2p_iih(2, &AREA, Some(tw(IsisThreeWay::Up, true)));
+        up_ra.tlvs.push(rtlv(rf::RA, Some(30), None));
+        // Not restarting: (Down, Up) is "neighbor restarted".
+        a.set_restart(gr(Own::Normal));
+        let o = a.on_p2p_iih(t0, THEM_MAC, &up_ra);
+        assert_eq!(o.rejected, Some(Reject::ThreeWayRestart));
+        // Restarting: the acknowledged adjacency comes straight Up.
+        a.set_restart(gr(Own::Restarting));
+        let o = a.on_p2p_iih(t0, THEM_MAC, &up_ra);
+        assert_eq!(o.ra, Some(30));
+        assert_eq!(a.up_count(), 1);
+        // An RA naming someone else is not ours.
+        let mut other = p2p_iih(2, &AREA, Some(tw(IsisThreeWay::Up, true)));
+        other.tlvs.push(rtlv(rf::RA, Some(30), Some(sid(9))));
+        assert_eq!(a.on_p2p_iih(t0, THEM_MAC, &other).ra, None);
+    }
+
+    fn mt(ids: &[u16]) -> Tlv {
+        Tlv::MultiTopology(
+            ids.iter()
+                .map(|&mt_id| MtEntry {
+                    mt_id,
+                    overload: false,
+                    attached: false,
+                })
+                .collect(),
+        )
+    }
+
+    fn mt_cfg(network: IsisNetworkType) -> CircuitConfig {
+        CircuitConfig {
+            mt_ipv6: true,
+            ..cfg(network, IsisType::Level2)
+        }
+    }
+
+    fn mt_of(tlvs: &[Tlv]) -> Option<Vec<u16>> {
+        tlvs.iter().find_map(|t| match t {
+            Tlv::MultiTopology(m) => Some(m.iter().map(|e| e.mt_id).collect()),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn mt_hellos_list_mt_0_and_mt_2_and_bfd_runs_ipv6_in_mt_2() {
+        let mut a = Adjacencies::new(mt_cfg(IsisNetworkType::PointToPoint));
+        assert_eq!(mt_of(&a.build_p2p_iih().unwrap().tlvs), Some(vec![0, 2]));
+        a.set_addresses(
+            vec![Ipv4Addr::new(10, 0, 0, 1)],
+            Some("fe80::1".parse().unwrap()),
+        );
+        a.set_bfd(true);
+        assert_eq!(
+            a.bfd_entries(),
+            vec![(0, NLPID_IPV4), (MT_IPV6, NLPID_IPV6)]
+        );
+        let l = Adjacencies::new(mt_cfg(IsisNetworkType::Broadcast));
+        assert_eq!(
+            mt_of(&l.build_lan_iih(IsisLevel::L2).unwrap().tlvs),
+            Some(vec![0, 2])
+        );
+        // MT 0 only: no TLV 229 (RFC 5120 section 2).
+        let o = Adjacencies::new(cfg(IsisNetworkType::PointToPoint, IsisType::Level2));
+        assert_eq!(mt_of(&o.build_p2p_iih().unwrap().tlvs), None);
+        assert_eq!(o.topologies(), vec![0]);
+    }
+
+    #[test]
+    fn the_neighbor_topologies_are_recorded() {
+        let t0 = Instant::now();
+        let mut a = Adjacencies::new(mt_cfg(IsisNetworkType::PointToPoint));
+        a.on_p2p_iih(t0, THEM_MAC, &p2p_iih(2, &AREA, None));
+        let n = a.neighbors()[0].1.clone();
+        assert_eq!(n.topologies, vec![0], "no TLV 229: MT 0 only");
+        assert!(!a.in_mt_ipv6(&n));
+        let mut h = p2p_iih(2, &AREA, None);
+        h.tlvs.push(mt(&[2]));
+        h.tlvs.push(mt(&[0, 2]));
+        a.on_p2p_iih(t0, THEM_MAC, &h);
+        let n = a.neighbors()[0].1.clone();
+        assert_eq!(n.topologies, vec![0, 2], "the union, sorted");
+        assert!(a.in_mt_ipv6(&n));
+        // Our circuit out of MT 2: the neighbor is not in MT 2 with us.
+        let off = Adjacencies::new(cfg(IsisNetworkType::PointToPoint, IsisType::Level2));
+        assert!(!off.in_mt_ipv6(&n));
+    }
+
+    #[test]
+    fn p2p_needs_a_common_topology_but_a_lan_does_not() {
+        let t0 = Instant::now();
+        let mut a = Adjacencies::new(cfg(IsisNetworkType::PointToPoint, IsisType::Level2));
+        let mut h = p2p_iih(2, &AREA, None);
+        h.tlvs.push(mt(&[2]));
+        let o = a.on_p2p_iih(t0, THEM_MAC, &h);
+        assert_eq!(o.rejected, Some(Reject::NoCommonTopology));
+        assert_eq!(
+            o.events,
+            vec![Event::NoCommonTopology { system_id: sid(2) }]
+        );
+        assert_eq!(a.up_count(), 0);
+        // Reported once.
+        assert_eq!(a.on_p2p_iih(t0, THEM_MAC, &h).events, vec![]);
+        // MT 2 on our side: a common topology, the adjacency forms.
+        let mut both = Adjacencies::new(mt_cfg(IsisNetworkType::PointToPoint));
+        assert_eq!(both.on_p2p_iih(t0, THEM_MAC, &h).rejected, None);
+        assert_eq!(both.up_count(), 1);
+        // An Up adjacency that loses the common topology goes Down.
+        let mut h3 = p2p_iih(2, &AREA, None);
+        h3.tlvs.push(mt(&[3]));
+        let o = both.on_p2p_iih(t0, THEM_MAC, &h3);
+        assert!(o.events.contains(&Event::Down {
+            level: IsisLevel::L2,
+            system_id: sid(2),
+            reason: "no common topology",
+        }));
+        // A good hello in between resets the report.
+        a.on_p2p_iih(t0, THEM_MAC, &p2p_iih(2, &AREA, None));
+        assert_eq!(a.on_p2p_iih(t0, THEM_MAC, &h).events.len(), 2);
+        // LAN: the adjacency forms regardless (RFC 5120 section 2.2).
+        let mut lan = Adjacencies::new(cfg(IsisNetworkType::Broadcast, IsisType::Level2));
+        let mut lh = lan_iih(IsisLevel::L2, true, &AREA, 64);
+        lh.tlvs.push(mt(&[3]));
+        assert_eq!(lan.on_lan_iih(t0, THEM_MAC, &lh).rejected, None);
+        assert_eq!(lan.up_count(), 1);
+        assert_eq!(lan.neighbors()[0].1.topologies, vec![3]);
     }
 }

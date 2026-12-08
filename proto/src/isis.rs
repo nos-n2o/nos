@@ -120,6 +120,19 @@ pub struct IsisNeighborSummary {
     #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
     #[view(header = "ipv6", text, order = 11)]
     pub ipv6_address: Option<std::net::Ipv6Addr>,
+    /// The RFC 6213 BFD state gating this adjacency (`up`, `down`, `waiting`);
+    /// `None` when BFD does not apply.
+    #[serde(default)]
+    #[view(header = "bfd", text, order = 12)]
+    pub bfd: Option<String>,
+    /// The RFC 5120 topologies the neighbor lists (MT IDs; 0 alone without TLV 229).
+    #[serde(default)]
+    #[view(header = "topologies", text, order = 13)]
+    pub topologies: Vec<u16>,
+    /// RFC 8706 helper state: seconds the restarting neighbor is still held.
+    #[serde(default)]
+    #[view(header = "restart-hold", unit = secs, order = 14)]
+    pub restart_hold_secs: Option<u32>,
 }
 
 /// One circuit, for `show isis interface`.
@@ -162,6 +175,10 @@ pub struct IsisInterfaceSummary {
     #[serde(default)]
     #[view(header = "oversize-dropped", unit = count, order = 10)]
     pub oversize_dropped: u64,
+    /// IIH PDUs dropped by the hello authentication check (RFC 5304/5310).
+    #[serde(default)]
+    #[view(header = "auth-failures", unit = count, order = 11)]
+    pub auth_failures: u64,
 }
 
 /// One LSP header, for `show isis database` (filled by the LSDB part).
@@ -203,6 +220,114 @@ pub struct IsisRouteSummary {
     /// Next hops, `"<address> dev <interface>"`.
     #[view(brief, header = "next-hops", text, order = 3)]
     pub next_hops: Vec<String>,
+    /// The LFA backup: `"<address> dev <interface>"`, plus `" labels <a/b>"`
+    /// for an SR repair tunnel, or `"tunnel <pq-node>"` for IP-in-IP.
+    #[serde(default)]
+    #[view(header = "backup", text, order = 4)]
+    pub backup: Option<String>,
+    /// The label stack pushed toward each next hop, `"a/b"`, in `next_hops` order.
+    #[serde(default)]
+    #[view(header = "labels", text, order = 5)]
+    pub labels: Vec<String>,
+}
+
+/// The instance's own state, for `GET /v1/isis/status` (#1967).
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, View)]
+pub struct IsisStatus {
+    /// The RFC 8706 mode: `helper`, `restarter` or `off`.
+    #[view(brief, header = "restart-mode", text, order = 0)]
+    pub restart_mode: String,
+    /// `normal`, `restarting` (T3 running) or `starting` (SA set).
+    #[view(brief, header = "restart-state", text, order = 1)]
+    pub restart_state: String,
+    /// Seconds left on T3, while restarting.
+    #[view(header = "t3", unit = secs, order = 2)]
+    pub t3_remaining_secs: Option<u32>,
+    /// Seconds left on the level-1 T2, while it runs.
+    #[view(header = "t2-l1", unit = secs, order = 3)]
+    pub t2_level_1_remaining_secs: Option<u32>,
+    /// Seconds left on the level-2 T2, while it runs.
+    #[view(header = "t2-l2", unit = secs, order = 4)]
+    pub t2_level_2_remaining_secs: Option<u32>,
+    /// Level-1 LSPs and SNPs dropped by the area authentication check.
+    #[view(brief, header = "auth-fail-l1", unit = count, order = 5)]
+    pub auth_failures_level_1: u64,
+    /// Level-2 LSPs and SNPs dropped by the domain authentication check.
+    #[view(brief, header = "auth-fail-l2", unit = count, order = 6)]
+    pub auth_failures_level_2: u64,
+    /// The topologies this router runs (MT IDs).
+    #[view(header = "topologies", text, order = 7)]
+    pub topologies: Vec<u16>,
+}
+
+/// One router's SRGB (RFC 8667 SR-Capabilities sub-TLV), ours included.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IsisSrgb {
+    /// The advertising router's system ID.
+    pub system_id: String,
+    /// The level of the LSP that carried it.
+    pub level: IsisLevel,
+    /// First label of the range.
+    pub base: u32,
+    /// Number of labels.
+    pub size: u32,
+}
+
+/// One Prefix-SID (RFC 8667 section 2.1).
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IsisPrefixSidSummary {
+    /// The advertising router's system ID.
+    pub system_id: String,
+    /// The level of the LSP that carried it.
+    pub level: IsisLevel,
+    /// The prefix, `"<address>/<len>"`.
+    pub prefix: String,
+    /// The SRGB index (or the label, when `absolute`).
+    pub value: u32,
+    /// `value` is a label (V and L flags set).
+    pub absolute: bool,
+    /// The flags set, as letters (`R N P E V L`).
+    pub flags: String,
+    /// The label in the advertiser's SRGB, when known.
+    pub label: Option<u32>,
+}
+
+/// One Adj-SID or LAN-Adj-SID (RFC 8667 sections 2.2.1 and 2.2.2).
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IsisAdjSidSummary {
+    /// The advertising router's system ID.
+    pub system_id: String,
+    /// The level of the LSP that carried it.
+    pub level: IsisLevel,
+    /// The neighbor (`xxxx.xxxx.xxxx.yy` of the TLV 22 entry).
+    pub neighbor: String,
+    /// The LAN neighbor's system ID, for a LAN-Adj-SID.
+    pub lan_neighbor: Option<String>,
+    /// The label.
+    pub label: u32,
+    /// The flags set, as letters (`F B V L S P`).
+    pub flags: String,
+}
+
+/// The segment routing state, for `GET /v1/isis/segment-routing` (#1968).
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IsisSrSummary {
+    /// Every router's first SRGB range.
+    pub srgb: Vec<IsisSrgb>,
+    /// Every Prefix-SID.
+    pub prefix_sids: Vec<IsisPrefixSidSummary>,
+    /// Every Adj-SID.
+    pub adj_sids: Vec<IsisAdjSidSummary>,
 }
 
 /// Messages a client (or `nos-ribd`) sends to one `nos-isisd` instance.
@@ -222,6 +347,10 @@ pub enum IsisRequest {
     /// Fire-and-forget, sent by `nos-ribd` over one long-lived connection:
     /// this instance's redistributed routes, as for `OspfRequest`.
     RedistributeRoutes(crate::bgp::RedistributeUpdate),
+    /// One-shot: the instance's restart and authentication state (#1967).
+    GetStatus,
+    /// One-shot: the segment routing state (#1968).
+    GetSegmentRouting,
 }
 
 /// Messages `nos-isisd` sends back to a query client.
@@ -235,6 +364,10 @@ pub enum IsisEvent {
     Database(Vec<IsisLspSummary>),
     /// Reply with the routes.
     Routes(Vec<IsisRouteSummary>),
+    /// Reply with the instance status.
+    Status(IsisStatus),
+    /// Reply with the segment routing state.
+    SegmentRouting(IsisSrSummary),
 }
 
 #[cfg(test)]
@@ -272,6 +405,9 @@ mod tests {
             three_way: Some(IsisThreeWay::Up),
             ipv4_address: None,
             ipv6_address: None,
+            bfd: None,
+            topologies: vec![0],
+            restart_hold_secs: None,
         }]);
         let bytes = postcard::to_allocvec(&ev).unwrap();
         assert!(matches!(

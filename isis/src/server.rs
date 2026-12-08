@@ -38,7 +38,9 @@ pub fn allowed(role: Role, req: &IsisRequest) -> bool {
         IsisRequest::GetNeighbors
         | IsisRequest::GetInterfaces
         | IsisRequest::GetDatabase
-        | IsisRequest::GetRoutes => matches!(role, Role::User | Role::Restd),
+        | IsisRequest::GetRoutes
+        | IsisRequest::GetStatus
+        | IsisRequest::GetSegmentRouting => matches!(role, Role::User | Role::Restd),
         IsisRequest::RedistributeRoutes(_) => role == Role::Ribd,
     }
 }
@@ -85,6 +87,12 @@ async fn handle_connection(stream: Stream, role: Role, inst: Instance) {
                 IsisEvent::Neighbors(neighbors(&shared, Instant::now()))
             }
             IsisRequest::GetInterfaces => IsisEvent::Interfaces(interfaces(&shared)),
+            IsisRequest::GetStatus => {
+                IsisEvent::Status(status(&inst.engine.lock(), Instant::now()))
+            }
+            IsisRequest::GetSegmentRouting => {
+                IsisEvent::SegmentRouting(inst.engine.lock().sr_summary())
+            }
             IsisRequest::GetDatabase => {
                 IsisEvent::Database(inst.engine.lock().database(Instant::now()))
             }
@@ -163,6 +171,12 @@ pub fn neighbors(shared: &Shared, now: Instant) -> Vec<IsisNeighborSummary> {
                 three_way: n.three_way,
                 ipv4_address: n.ipv4.first().copied(),
                 ipv6_address: n.ipv6.first().copied(),
+                bfd: adj.bfd_state(n).map(str::to_string),
+                topologies: n.topologies.clone(),
+                restart_hold_secs: n
+                    .restart_until
+                    .filter(|t| *t > now)
+                    .map(|t| crate::restart::secs(t.saturating_duration_since(now))),
             });
         }
     }
@@ -191,6 +205,35 @@ fn interface_row(name: &str, c: &CircuitShared) -> IsisInterfaceSummary {
         adjacency_count: u32::try_from(adj.map_or(0, Adjacencies::up_count)).unwrap_or(u32::MAX),
         padded_hellos: c.stats.padded_hellos,
         oversize_dropped: c.stats.oversize_dropped,
+        auth_failures: c.stats.auth_failures,
+    }
+}
+
+/// The instance status: the authentication failure counters per level, the
+/// configured restart mode, the RFC 8706 restart state and timers, and the
+/// configured topologies.
+#[must_use]
+pub fn status(engine: &crate::engine::Engine, now: Instant) -> nos_proto::IsisStatus {
+    use nos_proto::schema::IsisRestartMode;
+    let cfg = engine.cfg.as_ref();
+    let mode = match cfg.map_or(IsisRestartMode::default(), |c| c.restart_mode) {
+        IsisRestartMode::Helper => "helper",
+        IsisRestartMode::Restarter => "restarter",
+        IsisRestartMode::Off => "off",
+    };
+    let mut topologies = vec![0];
+    if cfg.is_some_and(|c| c.mt_ipv6) {
+        topologies.push(crate::packet::MT_IPV6);
+    }
+    nos_proto::IsisStatus {
+        restart_mode: mode.to_string(),
+        restart_state: engine.restart.phase().as_str().to_string(),
+        t3_remaining_secs: engine.restart.t3_remaining(now),
+        t2_level_1_remaining_secs: engine.restart.t2_remaining(IsisLevel::L1, now),
+        t2_level_2_remaining_secs: engine.restart.t2_remaining(IsisLevel::L2, now),
+        auth_failures_level_1: engine.stats.auth_failures[0],
+        auth_failures_level_2: engine.stats.auth_failures[1],
+        topologies,
     }
 }
 
@@ -234,6 +277,8 @@ mod tests {
             metric: [10, 20],
             passive: false,
             padding: true,
+            hello_auth: None,
+            mt_ipv6: false,
         }
     }
 
@@ -251,6 +296,7 @@ mod tests {
             circuit_id: 1,
             ext_circuit_id: 7,
             hostname: None,
+            mt_ipv6: false,
         });
         adj.on_p2p_iih(
             now,
@@ -274,6 +320,7 @@ mod tests {
                 adj: Some(adj),
                 stats: Stats {
                     padded_hellos: 5,
+                    auth_failures: 3,
                     ..Stats::default()
                 },
                 up: true,
@@ -283,6 +330,45 @@ mod tests {
             },
         );
         shared
+    }
+
+    #[test]
+    fn a_neighbor_in_planned_restart_shows_its_hold() {
+        use crate::packet::{restart_flag, RestartTlv};
+        let now = Instant::now();
+        let shared = shared_with_neighbor(now);
+        assert_eq!(neighbors(&shared, now)[0].restart_hold_secs, None);
+        {
+            let mut g = shared.lock().unwrap();
+            let adj = g.get_mut("eth1").unwrap().adj.as_mut().unwrap();
+            adj.set_restart(crate::restart::HelloGr {
+                enabled: true,
+                own: crate::restart::Own::Normal,
+            });
+            adj.on_p2p_iih(
+                now,
+                [2, 0, 0, 0, 0, 2],
+                &IihP2p {
+                    circuit_type: 3,
+                    source: SystemId([0, 0, 0, 0, 0, 2]),
+                    holding_time: 30,
+                    local_circuit_id: 4,
+                    tlvs: vec![
+                        Tlv::AreaAddresses(vec![vec![0x49, 0, 1]]),
+                        Tlv::Restart(RestartTlv {
+                            flags: restart_flag::PR,
+                            remaining_time: Some(80),
+                            neighbor: None,
+                        }),
+                    ],
+                },
+            );
+        }
+        let n = neighbors(&shared, now + Duration::from_secs(10));
+        assert_eq!(n[0].restart_hold_secs, Some(70));
+        assert_eq!(n[0].bfd, None);
+        let n = neighbors(&shared, now + Duration::from_secs(80));
+        assert_eq!(n[0].restart_hold_secs, None);
     }
 
     #[test]
@@ -304,7 +390,60 @@ mod tests {
         assert_eq!(i[0].adjacency_count, 2);
         assert_eq!((i[0].metric_level_1, i[0].metric_level_2), (10, 20));
         assert_eq!(i[0].padded_hellos, 5);
+        assert_eq!(i[0].auth_failures, 3);
         assert!(i[0].dis_level_1.is_none());
+    }
+
+    #[test]
+    fn status_reports_auth_failures_restart_mode_and_topologies() {
+        use crate::engine::{Engine, InstanceCfg};
+        use nos_proto::schema::IsisRestartMode;
+        let mut e = Engine::new(crate::lsdb::Timers::default());
+        let s = status(&e, Instant::now());
+        assert_eq!(
+            (s.restart_mode.as_str(), s.restart_state.as_str()),
+            ("helper", "normal")
+        );
+        assert_eq!(s.topologies, vec![0]);
+        let cfg = |restart_mode, mt_ipv6| InstanceCfg {
+            system_id: SystemId([0, 0, 0, 0, 0, 1]),
+            areas: vec![vec![0x49, 0, 1]],
+            hostname: None,
+            is_type: IsisType::Level1And2,
+            overload: false,
+            leak_l2_into_l1: false,
+            redistribute_metric: 0,
+            auth: [None, None],
+            restart_mode,
+            restart_timers: (3, 60, 60),
+            mt_ipv6,
+            segment_routing: None,
+            lfa: false,
+            remote_lfa: false,
+        };
+        e.set_config(Some(cfg(IsisRestartMode::Restarter, true)), Instant::now());
+        e.stats.auth_failures = [4, 9];
+        let s = status(&e, Instant::now());
+        assert_eq!(s.restart_mode, "restarter");
+        assert_eq!(s.topologies, vec![0, 2]);
+        assert_eq!((s.auth_failures_level_1, s.auth_failures_level_2), (4, 9));
+        e.set_config(Some(cfg(IsisRestartMode::Off, false)), Instant::now());
+        assert_eq!(status(&e, Instant::now()).restart_mode, "off");
+        // A restart in progress shows its state and timers.
+        let now = Instant::now();
+        e.restart.begin(
+            crate::restart::Phase::Restarting,
+            [true, false],
+            Duration::from_secs(60),
+            now,
+        );
+        let s = status(&e, now);
+        assert_eq!(s.restart_state, "restarting");
+        assert_eq!(s.t3_remaining_secs, Some(65_535));
+        assert_eq!(
+            (s.t2_level_1_remaining_secs, s.t2_level_2_remaining_secs),
+            (Some(60), None)
+        );
     }
 
     #[test]

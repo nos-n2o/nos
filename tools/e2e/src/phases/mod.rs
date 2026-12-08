@@ -15,7 +15,9 @@ mod drivers;
 mod evpn_frr;
 mod evpn_srl;
 mod frr;
+mod isis_ext_frr;
 mod isis_frr;
+mod isis_lfa;
 mod l2_interop;
 mod l2_protect;
 mod mirror;
@@ -225,6 +227,14 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "isis-frr-holdtimer" => isis_frr::isis_frr_holdtimer(w).await,
         "isis-frr-routes" => isis_frr::isis_frr_routes(w).await,
         "isis-frr-lsp" => isis_frr::isis_frr_lsp(w).await,
+        "isis-auth-frr" => isis_ext_frr::isis_auth_frr(w).await,
+        "isis-bfd-frr" => isis_ext_frr::isis_bfd_frr(w).await,
+        "isis-gr-frr" => isis_ext_frr::isis_gr_frr(w).await,
+        "isis-lfa" => isis_lfa::isis_lfa(w).await,
+        "isis-remote-lfa" => isis_lfa::isis_remote_lfa(w).await,
+        "isis-remote-lfa-sr" => isis_lfa::isis_remote_lfa_sr(w).await,
+        "isis-mt-frr" => isis_ext_frr::isis_mt_frr(w).await,
+        "isis-sr-frr" => isis_ext_frr::isis_sr_frr(w).await,
         "ospfv3-auth-frr" => ospf_frr::ospfv3_auth_frr(w).await,
         "ospfv3-linklocal-frr" => ospf_frr::ospfv3_linklocal_frr(w).await,
         "bfd-timers-frr" => bfd_frr::bfd_timers_frr(w).await,
@@ -305,6 +315,7 @@ pub const CI_GROUPS: &[&str] = &[
     "pki-crl",
     "interop",
     "isis",
+    "isis-ext",
 ];
 
 /// The self-contained groups: each starts its own routers and tears them
@@ -599,6 +610,19 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "isis-frr-routes",
             "isis-frr-lsp",
         ],
+        // IS-IS extensions against FRR and the LFA ring (#1967, #1968).
+        "isis-ext" => &[
+            "up",
+            "established",
+            "isis-auth-frr",
+            "isis-bfd-frr",
+            "isis-gr-frr",
+            "isis-mt-frr",
+            "isis-sr-frr",
+            "isis-lfa",
+            "isis-remote-lfa",
+            "isis-remote-lfa-sr",
+        ],
         // Not run by CI (minutes of runtime, memory thresholds are the flakiest
         // class): `cargo run -p nos-e2e -- logd-memory-lab` by hand (#756).
         "logd-memory-lab" => &["up", "established", "logd-memory"],
@@ -842,6 +866,14 @@ pub const ALL: &[&str] = &[
     "isis-frr-holdtimer",
     "isis-frr-routes",
     "isis-frr-lsp",
+    "isis-auth-frr",
+    "isis-bfd-frr",
+    "isis-gr-frr",
+    "isis-mt-frr",
+    "isis-sr-frr",
+    "isis-lfa",
+    "isis-remote-lfa",
+    "isis-remote-lfa-sr",
 ];
 
 #[cfg(test)]

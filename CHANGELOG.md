@@ -11,6 +11,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 
 ### Added
 
+- **IS-IS extensions**: RFC 5304/5310 authentication (`area-authentication`, `domain-authentication`, profile `hello-authentication`), RFC 6213 BFD (`bfd-profile`), RFC 8706 graceful restart (`graceful-restart mode helper|restarter|off`), RFC 5120 IPv6 multi-topology (`multi-topology ipv6`), RFC 8667 segment routing (`segment-routing`), RFC 5286 LFA and RFC 7490 remote LFA by IP-in-IP or SR tunnel (`lfa`, `remote-lfa`); REST `GET /v1/isis/status` and `/v1/isis/segment-routing`. See [IS-IS](docs/protocols/isis.md).
 - **ping, traceroute, mtr**: `ping`, `traceroute` and `mtr` in operational mode and `POST /v1/ping|traceroute|mtr` (Server-Sent Events), VRF-aware, run by the new `nos-probed`; limits in the `probe-policy` section. See [ping](docs/protocols/ping.md).
 - **DHCP relay**: `dhcp-relay-profile` with `dhcp-relay` on an interface, subinterface or broadcast domain relays DHCPv4 (option 82, link selection, server-id override) and DHCPv6 to servers in any VRF, run by the new `nos-relayd`; `show dhcp-relay` and `GET /v1/dhcp-relay` count relayed packets and drops. See [DHCP relay](docs/protocols/dhcp-relay.md).
 - **BGP**: RFC 8277 labeled unicast (`address-family ipv4-labeled-unicast|ipv6-labeled-unicast`): received labels installed as MPLS push, local routes sent with implicit null, re-advertised routes get a label from `nos-ribd` with an MPLS swap, `show bgp ipv4|ipv6 labeled-unicast`. See [BGP](docs/protocols/bgp.md#labeled-unicast-rfc-8277).

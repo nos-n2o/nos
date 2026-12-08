@@ -6,7 +6,10 @@ use nos_proto::{BfdRequest, Role};
 pub fn allowed(role: Role, req: &BfdRequest) -> bool {
     match req {
         BfdRequest::Register { .. } | BfdRequest::Deregister { .. } => {
-            matches!(role, Role::Bgpd | Role::Ribd | Role::Ospfd | Role::Ospfv3d)
+            matches!(
+                role,
+                Role::Bgpd | Role::Ribd | Role::Ospfd | Role::Ospfv3d | Role::Isisd
+            )
         }
         BfdRequest::GetSessions { .. } | BfdRequest::GetReflector => {
             matches!(role, Role::User | Role::Restd)
@@ -40,11 +43,23 @@ mod tests {
                     profile: BfdProfile::default(),
                     multihop: false,
                 },
-                &[Role::Bgpd, Role::Ribd, Role::Ospfd, Role::Ospfv3d][..],
+                &[
+                    Role::Bgpd,
+                    Role::Ribd,
+                    Role::Ospfd,
+                    Role::Ospfv3d,
+                    Role::Isisd,
+                ][..],
             ),
             (
                 BfdRequest::Deregister { key },
-                &[Role::Bgpd, Role::Ribd, Role::Ospfd, Role::Ospfv3d][..],
+                &[
+                    Role::Bgpd,
+                    Role::Ribd,
+                    Role::Ospfd,
+                    Role::Ospfv3d,
+                    Role::Isisd,
+                ][..],
             ),
             (
                 BfdRequest::GetSessions { peer: None },

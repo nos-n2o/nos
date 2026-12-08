@@ -8096,13 +8096,13 @@ pub async fn ospf_p2mp(w: &mut World) -> anyhow::Result<()> {
 
 /// The ring, in order: ring link `i` joins `RING[i-1]`'s eth1 to the next
 /// router's eth2.
-const RING: [Id; 5] = [A, B, C, D, E];
+pub(super) const RING: [Id; 5] = [A, B, C, D, E];
 
 fn ring_router_id(n: usize) -> String {
     format!("9.9.10.{n}")
 }
 
-fn ring_loopback(n: usize) -> String {
+pub(super) fn ring_loopback(n: usize) -> String {
     format!("{RLFA_LOOPBACK_PREFIX}.{n}")
 }
 
@@ -8143,7 +8143,7 @@ fn ring_flags(id: Id, n: usize, iface: &str, address: &str, on: bool) -> Vec<Str
 
 /// Ring link `n`: a direct veth pair from `RING[n-1]`'s eth1 to the next
 /// router's eth2, created by the privileged helper (as `link_veths`).
-async fn ring_link(w: &World, n: usize) -> anyhow::Result<()> {
+pub(super) async fn ring_link(w: &World, n: usize) -> anyhow::Result<()> {
     let (from, to) = (RING[n - 1].name, RING[n % RING.len()].name);
     let (pid_from, pid_to) = (
         w.dock.pid(from).await?.to_string(),
@@ -9391,7 +9391,7 @@ pub async fn ospf_sr_sid(w: &mut World) -> anyhow::Result<()> {
 
 /// Total MPLS packets (received, sent) over every interface of `router`
 /// (`ip stats`, afstats/mpls): the kernel's own proof a labelled packet went by.
-async fn mpls_packets(w: &World, router: &str) -> anyhow::Result<(u64, u64)> {
+pub(super) async fn mpls_packets(w: &World, router: &str) -> anyhow::Result<(u64, u64)> {
     let out = w
         .dock
         .in_netns(

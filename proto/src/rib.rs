@@ -605,6 +605,11 @@ pub struct IsisRoute {
     #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
     #[serde(default)]
     pub backup_tunnel: Option<IpAddr>,
+    /// The MPLS label stack pushed toward `backup_next_hop` (outermost first):
+    /// an SR repair tunnel to a remote-LFA PQ node (#1968). Empty for a
+    /// plain LFA and for IP-in-IP.
+    #[serde(default)]
+    pub backup_next_hop_labels: Vec<u32>,
 }
 
 /// Sent by `nos-isisd` to `nos-ribd` over a long-lived connection; same
@@ -1495,6 +1500,7 @@ mod tests {
             backup_next_hop: None,
             backup_interface_id: None,
             backup_tunnel: None,
+            backup_next_hop_labels: vec![],
         };
         let all: Vec<_> = (0..10).map(route).collect();
         let frames = IsisRouteUpdate::frames_with(vec![IsisRouteUpdate::Full(all.clone())], 6);

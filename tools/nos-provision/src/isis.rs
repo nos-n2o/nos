@@ -3,7 +3,10 @@
 //! subinterface. Cumulative, like every provisioning flag.
 
 use anyhow::{anyhow, bail};
-use nos_proto::schema::{IsisNetworkType, IsisType};
+use nos_proto::schema::{
+    IsisAuth, IsisAuthAlgorithm, IsisAuthKey, IsisGracefulRestart, IsisNetworkType, IsisPrefixSid,
+    IsisRestartMode, IsisSegmentRouting, IsisType,
+};
 use nos_proto::{ConfigOp, IsisInstanceOp, IsisProfileOp, RoutingTableOp, SubinterfaceOp};
 
 use crate::Args;
@@ -67,6 +70,147 @@ pub struct IsisArgs {
     /// Turns hello padding off.
     #[arg(long = "isis-no-padding", requires = "isis_profile")]
     pub isis_no_padding: bool,
+
+    /// Area and domain authentication: `<algorithm>:<admin-key-label>`, key id 1 (#1967).
+    #[arg(long = "isis-lsp-key", requires = "isis_instance")]
+    pub isis_lsp_key: Option<String>,
+    /// RFC 8706 mode: `helper`, `restarter` or `off`.
+    #[arg(long = "isis-graceful-restart", requires = "isis_instance")]
+    pub isis_graceful_restart: Option<String>,
+    /// Routes IPv6 in multi-topology 2 (RFC 5120).
+    #[arg(long = "isis-multi-topology", requires = "isis_instance")]
+    pub isis_multi_topology: bool,
+    /// Turns segment routing on with this SRGB, `<start>:<range>` (#1968).
+    #[arg(long = "isis-srgb", requires = "isis_instance")]
+    pub isis_srgb: Option<String>,
+    /// A Prefix-SID, `<prefix>=<index>`; repeatable; needs `--isis-srgb`.
+    #[arg(long = "isis-prefix-sid", requires = "isis_srgb")]
+    pub isis_prefix_sid: Vec<String>,
+    /// Computes loop-free alternates (RFC 5286).
+    #[arg(long = "isis-lfa", requires = "isis_instance")]
+    pub isis_lfa: bool,
+    /// Computes remote LFAs (RFC 7490).
+    #[arg(long = "isis-remote-lfa", requires = "isis_instance")]
+    pub isis_remote_lfa: bool,
+    /// Hello authentication of the profile: `<algorithm>:<admin-key-label>`, key id 1.
+    #[arg(long = "isis-hello-key", requires = "isis_profile")]
+    pub isis_hello_key: Option<String>,
+    /// The profile's `bfd-profile` (RFC 6213).
+    #[arg(long = "isis-bfd-profile", requires = "isis_profile")]
+    pub isis_bfd_profile: Option<String>,
+}
+
+/// `<algorithm>:<label>` as a one-key scope, key id 1.
+fn auth(s: &str) -> anyhow::Result<IsisAuth> {
+    let (alg, key) = s
+        .split_once(':')
+        .ok_or_else(|| anyhow!("bad key '{s}', want <algorithm>:<admin-key-label>"))?;
+    let algorithm = match alg {
+        "hmac-md5" => IsisAuthAlgorithm::HmacMd5,
+        "hmac-sha1" => IsisAuthAlgorithm::HmacSha1,
+        "hmac-sha224" => IsisAuthAlgorithm::HmacSha224,
+        "hmac-sha256" => IsisAuthAlgorithm::HmacSha256,
+        "hmac-sha384" => IsisAuthAlgorithm::HmacSha384,
+        "hmac-sha512" => IsisAuthAlgorithm::HmacSha512,
+        _ => bail!("bad algorithm '{alg}', want hmac-md5, hmac-sha1, hmac-sha224, hmac-sha256, hmac-sha384 or hmac-sha512"),
+    };
+    Ok(IsisAuth {
+        keys: vec![IsisAuthKey {
+            key_id: 1,
+            algorithm,
+            key: key.to_string(),
+            is_current: true,
+        }],
+        send_only: false,
+    })
+}
+
+fn restart_mode(s: &str) -> anyhow::Result<IsisRestartMode> {
+    match s {
+        "helper" => Ok(IsisRestartMode::Helper),
+        "restarter" => Ok(IsisRestartMode::Restarter),
+        "off" => Ok(IsisRestartMode::Off),
+        _ => bail!("bad graceful-restart mode '{s}', want helper, restarter or off"),
+    }
+}
+
+fn segment_routing(srgb: &str, sids: &[String]) -> anyhow::Result<IsisSegmentRouting> {
+    let (start, range) = srgb
+        .split_once(':')
+        .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
+        .ok_or_else(|| anyhow!("bad srgb '{srgb}', want <start>:<range>"))?;
+    let prefix_sids = sids
+        .iter()
+        .map(|s| {
+            s.split_once('=')
+                .and_then(|(p, i)| {
+                    Some(IsisPrefixSid {
+                        prefix: p.parse().ok()?,
+                        index: i.parse().ok()?,
+                        no_php: false,
+                        explicit_null: false,
+                    })
+                })
+                .ok_or_else(|| anyhow!("bad prefix-sid '{s}', want <prefix>=<index>"))
+        })
+        .collect::<anyhow::Result<_>>()?;
+    Ok(IsisSegmentRouting {
+        enabled: true,
+        srgb_start: Some(start),
+        srgb_range: Some(range),
+        prefix_sids,
+    })
+}
+
+/// The `--isis-*` flags of #1967 and #1968 on instance `name`.
+fn ext_instance_ops(a: &IsisArgs, name: &str) -> anyhow::Result<Vec<IsisInstanceOp>> {
+    let name = name.to_string();
+    let mut v = Vec::new();
+    if let Some(k) = &a.isis_lsp_key {
+        let k = auth(k)?;
+        v.push(IsisInstanceOp::SetAreaAuthentication {
+            name: name.clone(),
+            auth: k.clone(),
+        });
+        v.push(IsisInstanceOp::SetDomainAuthentication {
+            name: name.clone(),
+            auth: k,
+        });
+    }
+    if let Some(m) = &a.isis_graceful_restart {
+        v.push(IsisInstanceOp::SetGracefulRestart {
+            name: name.clone(),
+            graceful_restart: IsisGracefulRestart {
+                mode: restart_mode(m)?,
+                ..Default::default()
+            },
+        });
+    }
+    if a.isis_multi_topology {
+        v.push(IsisInstanceOp::SetMultiTopologyIpv6 {
+            name: name.clone(),
+            enabled: true,
+        });
+    }
+    if let Some(s) = &a.isis_srgb {
+        v.push(IsisInstanceOp::SetSegmentRouting {
+            name: name.clone(),
+            segment_routing: segment_routing(s, &a.isis_prefix_sid)?,
+        });
+    }
+    if a.isis_lfa {
+        v.push(IsisInstanceOp::SetLfa {
+            name: name.clone(),
+            enabled: true,
+        });
+    }
+    if a.isis_remote_lfa {
+        v.push(IsisInstanceOp::SetRemoteLfa {
+            name,
+            enabled: true,
+        });
+    }
+    Ok(v)
 }
 
 fn level_type(s: &str) -> anyhow::Result<IsisType> {
@@ -128,6 +272,7 @@ pub fn ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
                 enabled: true,
             }));
         }
+        v.extend(ext_instance_ops(a, name)?.into_iter().map(i));
         v.push(ConfigOp::RoutingTable(RoutingTableOp::Ensure {
             name: args.routing_table.clone(),
         }));
@@ -188,6 +333,18 @@ pub fn ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
             v.push(p(IsisProfileOp::SetPadding {
                 name: name.clone(),
                 enabled: false,
+            }));
+        }
+        if let Some(k) = &a.isis_hello_key {
+            v.push(p(IsisProfileOp::SetHelloAuthentication {
+                name: name.clone(),
+                auth: auth(k)?,
+            }));
+        }
+        if let Some(b) = &a.isis_bfd_profile {
+            v.push(p(IsisProfileOp::SetBfd {
+                name: name.clone(),
+                bfd: Some(b.clone()),
             }));
         }
         v.push(ConfigOp::Subinterface(SubinterfaceOp::SetIsisProfile {
@@ -342,5 +499,66 @@ mod tests {
         assert_eq!(cfg.isis_instances[0].is_type, IsisType::Level2);
         assert_eq!(cfg.isis_profiles[0].circuit_type, IsisType::Level1);
         assert_eq!(level_type("level-1-2").unwrap(), IsisType::Level1And2);
+    }
+
+    #[test]
+    fn extension_flags_become_ops() {
+        let o = ops(&args(&[
+            "--isis-instance",
+            "i",
+            "--isis-net",
+            "49.0001.0000.0000.0002.00",
+            "--isis-lsp-key",
+            "hmac-sha256:k",
+            "--isis-graceful-restart",
+            "restarter",
+            "--isis-multi-topology",
+            "--isis-srgb",
+            "16000:8000",
+            "--isis-prefix-sid",
+            "10.0.0.1/32=1",
+            "--isis-lfa",
+            "--isis-remote-lfa",
+            "--isis-profile",
+            "p",
+            "--isis-hello-key",
+            "hmac-md5:k",
+            "--isis-bfd-profile",
+            "b",
+        ]))
+        .unwrap();
+        let mut cfg = nos_proto::Config::default();
+        for op in &o {
+            op.apply(&mut cfg).unwrap();
+        }
+        let i = &cfg.isis_instances[0];
+        assert_eq!(
+            i.area_authentication.keys[0].algorithm,
+            IsisAuthAlgorithm::HmacSha256
+        );
+        assert!(i.domain_authentication.enabled());
+        assert_eq!(i.graceful_restart.mode, IsisRestartMode::Restarter);
+        assert!(i.multi_topology_ipv6 && i.lfa && i.remote_lfa);
+        assert_eq!(i.segment_routing.prefix_sids[0].index, 1);
+        let p = &cfg.isis_profiles[0];
+        assert_eq!(p.bfd.as_deref(), Some("b"));
+        assert_eq!(
+            p.hello_authentication.keys[0].algorithm,
+            IsisAuthAlgorithm::HmacMd5
+        );
+        for a in [
+            "hmac-sha1:k",
+            "hmac-sha224:k",
+            "hmac-sha384:k",
+            "hmac-sha512:k",
+        ] {
+            assert!(auth(a).is_ok());
+        }
+        assert!(auth("nokey").is_err() && auth("rot13:k").is_err());
+        assert_eq!(restart_mode("helper").unwrap(), IsisRestartMode::Helper);
+        assert_eq!(restart_mode("off").unwrap(), IsisRestartMode::Off);
+        assert!(restart_mode("x").is_err());
+        assert!(segment_routing("16000", &[]).is_err());
+        assert!(segment_routing("16000:10", &["10.0.0.1/32".into()]).is_err());
     }
 }

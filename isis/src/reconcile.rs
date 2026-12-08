@@ -10,12 +10,13 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use futures::StreamExt;
-use nos_proto::schema::{parse_net, IsisType};
+use nos_proto::schema::{parse_net, BfdProfile, IsisType};
 use nos_proto::{Config, DiffScope, Event};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
+use crate::auth::KeySet;
 use crate::circuit::{self, CircuitSpec};
 use crate::engine::InstanceCfg;
 use crate::instance::Instance;
@@ -52,6 +53,19 @@ pub fn desired_instance(cfg: &Config, instance: &str) -> Option<InstanceCfg> {
         overload: inst.overload,
         leak_l2_into_l1: inst.leak_level_2_into_level_1,
         redistribute_metric: inst.redistribute_metric.unwrap_or(0),
+        auth: [
+            KeySet::from_config(&inst.area_authentication, cfg),
+            KeySet::from_config(&inst.domain_authentication, cfg),
+        ],
+        restart_mode: inst.graceful_restart.mode,
+        restart_timers: inst.graceful_restart.timers(),
+        mt_ipv6: inst.multi_topology_ipv6,
+        segment_routing: inst
+            .segment_routing
+            .enabled
+            .then(|| inst.segment_routing.clone()),
+        lfa: inst.lfa,
+        remote_lfa: inst.remote_lfa,
     })
 }
 
@@ -124,6 +138,9 @@ pub fn desired_circuits(cfg: &Config, instance: &str) -> Vec<CircuitSpec> {
                 metric: [p.metric_level_1, p.metric_level_2],
                 passive: p.passive,
                 padding: p.padding == nos_proto::schema::IsisPadding::Enabled,
+                hello_auth: KeySet::from_config(&p.hello_authentication, cfg),
+                mt_ipv6: inst.multi_topology_ipv6
+                    && p.multi_topology_ipv6 == nos_proto::schema::IsisCircuitMt::Enabled,
             });
         }
     }
@@ -159,9 +176,54 @@ pub fn desired_circuits(cfg: &Config, instance: &str) -> Vec<CircuitSpec> {
             metric: [p.metric_level_1, p.metric_level_2],
             passive: true,
             padding: false,
+            hello_auth: None,
+            mt_ipv6: inst.multi_topology_ipv6
+                && p.multi_topology_ipv6 == nos_proto::schema::IsisCircuitMt::Enabled,
         });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// The `bfd-profile` of every non-passive circuit that names one (RFC 6213),
+/// by circuit name. Kept out of [`CircuitSpec`]: adding BFD must not restart
+/// a circuit (section 4).
+#[must_use]
+pub fn desired_bfd(cfg: &Config, instance: &str) -> HashMap<String, BfdProfile> {
+    let Some(table) = desired_table(cfg, instance) else {
+        return HashMap::new();
+    };
+    let mut out = HashMap::new();
+    for iface in cfg.interfaces.iter().filter(|i| i.port_aggregate.is_none()) {
+        for sub in &iface.subinterfaces {
+            if sub.routing_table.as_deref() != Some(table.as_str()) {
+                continue;
+            }
+            let Some(p) = sub
+                .isis_profile
+                .as_ref()
+                .and_then(|n| cfg.isis_profiles.iter().find(|p| &p.name == n))
+            else {
+                continue;
+            };
+            let Some(bfd) = p
+                .bfd
+                .as_ref()
+                .and_then(|b| cfg.bfd_profiles.iter().find(|x| &x.name == b))
+            else {
+                continue;
+            };
+            if p.passive {
+                continue;
+            }
+            let name = if sub.tag == 0 {
+                iface.name.clone()
+            } else {
+                format!("{}.{}", iface.name, sub.tag)
+            };
+            out.insert(name, bfd.clone());
+        }
+    }
     out
 }
 
@@ -228,6 +290,7 @@ impl Circuits {
             self.inst.engine.clone(),
             stop_rx,
             self.link_table.clone(),
+            self.inst.bfd.clone(),
         ));
         Handle { spec, stop, task }
     }
@@ -253,6 +316,7 @@ pub async fn run(
         DiffScope::IsisProfiles,
         DiffScope::RoutingTables,
         DiffScope::Interfaces,
+        DiffScope::BfdProfiles,
     ];
     let mut circuits = Circuits {
         inst,
@@ -332,6 +396,7 @@ async fn resync(config_socket: &Path, instance: &str, circuits: &mut Circuits) {
             true
         }
     });
+    *circuits.inst.bfd.lock().unwrap() = desired_bfd(&cfg, instance);
     let desired = desired_circuits(&cfg, instance);
     let count = desired.len();
     circuits.reconcile(desired).await;
@@ -395,6 +460,90 @@ mod tests {
             },
         ];
         cfg
+    }
+
+    #[test]
+    fn a_circuit_is_in_mt_2_when_the_instance_and_its_profile_are() {
+        use nos_proto::schema::IsisCircuitMt;
+        let mut cfg = base();
+        let mt = |cfg: &Config| -> Vec<bool> {
+            desired_circuits(cfg, "i")
+                .iter()
+                .map(|c| c.mt_ipv6)
+                .collect()
+        };
+        assert!(mt(&cfg).iter().all(|m| !m));
+        cfg.isis_instances[0].multi_topology_ipv6 = true;
+        assert!(desired_instance(&cfg, "i").unwrap().mt_ipv6);
+        // Segment routing only when enabled; LFA flags pass through.
+        assert!(desired_instance(&cfg, "i")
+            .unwrap()
+            .segment_routing
+            .is_none());
+        cfg.isis_instances[0].segment_routing.enabled = true;
+        cfg.isis_instances[0].remote_lfa = true;
+        let d = desired_instance(&cfg, "i").unwrap();
+        assert!(d.segment_routing.is_some() && d.remote_lfa && !d.lfa);
+        assert!(mt(&cfg).iter().all(|m| *m));
+        cfg.isis_profiles[0].multi_topology_ipv6 = IsisCircuitMt::Disabled;
+        assert!(mt(&cfg).iter().all(|m| !m));
+    }
+
+    #[test]
+    fn bfd_profiles_follow_the_non_passive_circuits_of_the_table() {
+        use nos_proto::schema::BfdProfile;
+        let mut cfg = base();
+        assert!(desired_bfd(&cfg, "i").is_empty());
+        cfg.bfd_profiles = vec![BfdProfile {
+            name: "fast".into(),
+            ..Default::default()
+        }];
+        cfg.isis_profiles[0].bfd = Some("fast".into());
+        let b = desired_bfd(&cfg, "i");
+        let mut names: Vec<_> = b.keys().cloned().collect();
+        names.sort();
+        assert_eq!(names, ["eth1", "eth1.100"]);
+        assert_eq!(b["eth1"].name, "fast");
+        // A dangling name, a passive profile, an unknown instance: nothing.
+        cfg.isis_profiles[0].bfd = Some("gone".into());
+        assert!(desired_bfd(&cfg, "i").is_empty());
+        cfg.isis_profiles[0].bfd = Some("fast".into());
+        cfg.isis_profiles[0].passive = true;
+        assert!(desired_bfd(&cfg, "i").is_empty());
+        assert!(desired_bfd(&cfg, "nope").is_empty());
+    }
+
+    #[test]
+    fn authentication_keys_resolve_per_scope() {
+        use nos_proto::schema::{AdminKey, IsisAuth, IsisAuthAlgorithm, IsisAuthKey};
+        let mut cfg = base();
+        cfg.admin.keys.push(AdminKey {
+            label: "k".into(),
+            secret: "s".into(),
+        });
+        let auth = |id| IsisAuth {
+            keys: vec![IsisAuthKey {
+                key_id: id,
+                algorithm: IsisAuthAlgorithm::HmacMd5,
+                key: "k".into(),
+                is_current: true,
+            }],
+            send_only: false,
+        };
+        assert_eq!(desired_instance(&cfg, "i").unwrap().auth, [None, None]);
+        cfg.isis_instances[0].area_authentication = auth(1);
+        cfg.isis_instances[0].domain_authentication = auth(2);
+        cfg.isis_profiles[0].hello_authentication = auth(3);
+        let i = desired_instance(&cfg, "i").unwrap();
+        let ids = i.auth.map(|k| k.map(|k| k.current().unwrap().id));
+        assert_eq!(ids, [Some(1), Some(2)]);
+        let c = desired_circuits(&cfg, "i");
+        assert_eq!(
+            c[0].hello_auth.as_ref().map(|k| k.current().unwrap().id),
+            Some(3)
+        );
+        // The loopback is passive: it sends no hello.
+        assert!(c[2].passive && c[2].hello_auth.is_none());
     }
 
     #[test]

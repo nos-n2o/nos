@@ -20,6 +20,7 @@ struct Visible {
     bgp: bool,
     ospf: bool,
     ospfv3: bool,
+    isis: bool,
     bfd: bool,
     /// The reserved `ssh-host-key` label (#1104).
     ssh_host_key: bool,
@@ -34,6 +35,7 @@ fn visible(role: Role) -> Visible {
         bgp: false,
         ospf: false,
         ospfv3: false,
+        isis: false,
         bfd: false,
         ssh_host_key: false,
         aaa: false,
@@ -80,8 +82,12 @@ fn visible(role: Role) -> Visible {
         | Role::Ztpd
         | Role::Ntpd
         | Role::Relayd
-        | Role::Probed
-        | Role::Isisd => none,
+        | Role::Probed => none,
+        Role::Isisd => Visible {
+            isis: true,
+            bfd: true,
+            ..none
+        },
         Role::Sshd => Visible {
             ssh_host_key: true,
             ..none
@@ -183,6 +189,14 @@ impl Config {
                 keep.extend(p.auth.iter().flatten().map(|k| k.key.clone()));
             }
         }
+        if v.isis {
+            let scopes = self
+                .isis_instances
+                .iter()
+                .flat_map(|i| [&i.area_authentication, &i.domain_authentication])
+                .chain(self.isis_profiles.iter().map(|p| &p.hello_authentication));
+            keep.extend(scopes.flat_map(|a| &a.keys).map(|k| k.key.clone()));
+        }
         if v.bfd {
             keep.extend(
                 self.bfd_profiles
@@ -212,13 +226,15 @@ mod tests {
         RpkiCache, User,
     };
 
-    const SENTINELS: [&str; 8] = [
+    const SENTINELS: [&str; 10] = [
         "SECRET-radius",
         "SECRET-ssh-host-key",
         "SECRET-bgp",
         "SECRET-rpki",
         "SECRET-ospf2",
         "SECRET-ospfv3",
+        "SECRET-isis-area",
+        "SECRET-isis-hello",
         "SECRET-bfd",
         "SECRET-user",
     ];
@@ -244,6 +260,8 @@ mod tests {
             "rpki",
             "ospf2",
             "ospfv3",
+            "isis-area",
+            "isis-hello",
             "bfd",
             "ssh-host-key",
             "radius",
@@ -312,6 +330,25 @@ mod tests {
             retries: None,
             require_message_authenticator: None,
         }];
+        let isis = |l: &str| crate::schema::IsisAuth {
+            keys: vec![crate::schema::IsisAuthKey {
+                key_id: 1,
+                key: l.into(),
+                is_current: true,
+                ..Default::default()
+            }],
+            send_only: false,
+        };
+        c.isis_instances = vec![crate::schema::IsisInstance {
+            name: "i".into(),
+            domain_authentication: isis("isis-area"),
+            ..Default::default()
+        }];
+        c.isis_profiles = vec![crate::schema::IsisProfile {
+            name: "p".into(),
+            hello_authentication: isis("isis-hello"),
+            ..Default::default()
+        }];
         c.bfd_profiles = vec![BfdProfile {
             auth: Some(BfdAuth {
                 key: "bfd".into(),
@@ -376,8 +413,8 @@ mod tests {
                 | Role::Ztpd
                 | Role::Ntpd
                 | Role::Relayd
-                | Role::Probed
-                | Role::Isisd => vec![],
+                | Role::Probed => vec![],
+                Role::Isisd => vec!["SECRET-isis-area", "SECRET-isis-hello", "SECRET-bfd"],
                 Role::Sshd => vec!["SECRET-ssh-host-key"],
             };
             let got = cfg.for_role(role);

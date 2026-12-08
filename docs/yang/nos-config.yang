@@ -1497,6 +1497,141 @@ module nos-config {
       type boolean;
       description "Leak level-2 routes into level 1.";
     }
+    container area_authentication {
+      description "Authenticate level-1 LSPs and SNPs (area key).";
+      list keys {
+        key "key_id";
+        description "One authentication key.";
+        leaf key_id {
+          type uint16;
+        }
+        leaf algorithm {
+          type enumeration {
+            enum "HmacMd5";
+            enum "HmacSha1";
+            enum "HmacSha224";
+            enum "HmacSha256";
+            enum "HmacSha384";
+            enum "HmacSha512";
+          }
+          description "One authentication key.";
+        }
+        leaf key {
+          type string;
+          description "One authentication key.";
+        }
+        leaf is_current {
+          type boolean;
+          description "One authentication key.";
+        }
+      }
+      leaf send_only {
+        type boolean;
+        description "Sign but do not check.";
+      }
+    }
+    container domain_authentication {
+      description "Authenticate level-2 LSPs and SNPs (domain key).";
+      list keys {
+        key "key_id";
+        description "One authentication key.";
+        leaf key_id {
+          type uint16;
+        }
+        leaf algorithm {
+          type enumeration {
+            enum "HmacMd5";
+            enum "HmacSha1";
+            enum "HmacSha224";
+            enum "HmacSha256";
+            enum "HmacSha384";
+            enum "HmacSha512";
+          }
+          description "One authentication key.";
+        }
+        leaf key {
+          type string;
+          description "One authentication key.";
+        }
+        leaf is_current {
+          type boolean;
+          description "One authentication key.";
+        }
+      }
+      leaf send_only {
+        type boolean;
+        description "Sign but do not check.";
+      }
+    }
+    container graceful_restart {
+      description "RFC 8706 graceful restart.";
+      leaf mode {
+        type enumeration {
+          enum "Helper";
+          enum "Restarter";
+          enum "Off";
+        }
+        description "RFC 8706 graceful restart.";
+      }
+      leaf t1_secs {
+        type uint16;
+        description "Graceful restart timers, seconds.";
+      }
+      leaf t2_secs {
+        type uint16;
+        description "Graceful restart timers, seconds.";
+      }
+      leaf hold_secs {
+        type uint16;
+        description "Graceful restart timers, seconds.";
+      }
+    }
+    leaf multi_topology_ipv6 {
+      type boolean;
+      description "Route IPv6 in its own topology.";
+    }
+    container segment_routing {
+      description "RFC 8667 segment routing.";
+      leaf enabled {
+        type boolean;
+        description "Turn segment routing on.";
+      }
+      leaf srgb_start {
+        type uint32;
+        description "The SRGB, the label block of Prefix-SIDs.";
+      }
+      leaf srgb_range {
+        type uint32;
+        description "The SRGB, the label block of Prefix-SIDs.";
+      }
+      list prefix_sids {
+        key "prefix";
+        description "A Prefix-SID on a host prefix.";
+        leaf prefix {
+          type inet:ip-prefix;
+        }
+        leaf index {
+          type uint32;
+          description "A Prefix-SID on a host prefix.";
+        }
+        leaf no_php {
+          type boolean;
+          description "Penultimate-hop popping of this SID.";
+        }
+        leaf explicit_null {
+          type boolean;
+          description "Penultimate-hop popping of this SID.";
+        }
+      }
+    }
+    leaf lfa {
+      type boolean;
+      description "Pre-install loop-free alternates.";
+    }
+    leaf remote_lfa {
+      type boolean;
+      description "Remote LFA through a PQ node.";
+    }
   }
   list isis_profiles {
     key "name";
@@ -1557,6 +1692,50 @@ module nos-config {
         enum "Disabled";
       }
       description "Pad hellos to the MTU.";
+    }
+    container hello_authentication {
+      description "Authenticate this circuit's hellos.";
+      list keys {
+        key "key_id";
+        description "One authentication key.";
+        leaf key_id {
+          type uint16;
+        }
+        leaf algorithm {
+          type enumeration {
+            enum "HmacMd5";
+            enum "HmacSha1";
+            enum "HmacSha224";
+            enum "HmacSha256";
+            enum "HmacSha384";
+            enum "HmacSha512";
+          }
+          description "One authentication key.";
+        }
+        leaf key {
+          type string;
+          description "One authentication key.";
+        }
+        leaf is_current {
+          type boolean;
+          description "One authentication key.";
+        }
+      }
+      leaf send_only {
+        type boolean;
+        description "Sign but do not check.";
+      }
+    }
+    leaf bfd {
+      type string;
+      description "BFD for this circuit's adjacencies.";
+    }
+    leaf multi_topology_ipv6 {
+      type enumeration {
+        enum "Enabled";
+        enum "Disabled";
+      }
+      description "Join the IPv6 topology.";
     }
   }
   list static_routing_instances {
