@@ -871,4 +871,29 @@ mod tests {
             .unwrap_err();
         assert!(e.contains("applying the lease"), "{e}");
     }
+
+    /// The kernel's `Link` impl against bogus indexes: errors, never a hang.
+    #[tokio::test]
+    async fn the_kernel_link_reports_errors_as_text() {
+        let Ok(k) = Kernel::new() else { return };
+        let plan = dhcp::check(&Reply {
+            yiaddr: Ipv4Addr::new(10, 0, 0, 50),
+            subnet_mask: Some(Ipv4Addr::new(255, 255, 255, 0)),
+            routers: vec![Ipv4Addr::new(10, 0, 0, 1)],
+            bootfile: Some(b"http://10.0.0.1/c.yaml".to_vec()),
+            file_sha256: Some(vec![0; 32]),
+            ..Reply::default()
+        })
+        .unwrap();
+        let bad = u32::MAX - 1;
+        assert!(Link::candidates(&k, &["no-such-link0".into()])
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(Link::up(&k, bad).await.is_err());
+        assert!(Link::add_lease(&k, bad, &plan).await.is_err());
+        assert!(Link::remove_lease(&k, bad, &plan).await.is_err());
+        let w = Link::wire(&k);
+        assert_eq!((w.client_port, w.device), (dhcp::CLIENT_PORT, true));
+    }
 }

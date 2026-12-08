@@ -144,3 +144,35 @@ fn search_candidates_and_ttl_window() {
         (5, 60, 300)
     );
 }
+
+#[test]
+fn a_full_cache_is_emptied_before_the_next_entry() {
+    let r = Resolver::new(vec![], vec![]);
+    for i in 0..=CACHE_MAX {
+        r.store(
+            &format!("h{i}.example"),
+            Family::V4,
+            &[IpAddr::from([10, 0, 0, 1])],
+            300,
+        );
+    }
+    assert!(r.cache.lock().unwrap().len() <= CACHE_MAX);
+}
+
+#[tokio::test]
+async fn aaaa_only_family_and_an_unbindable_vrf() {
+    let (s, _) = serve("h.example", [10, 1, 1, 1], false).await;
+    let r = Resolver::new(vec![s], vec![]);
+    // The test server only has A records: no AAAA answer, an error, no panic.
+    assert!(r.resolve("h.example", Family::V6).await.is_err());
+    // A server in a VRF this host does not have: refused at once.
+    let mut s = Server::new(Ipv4Addr::LOCALHOST.into(), Some("no-such-vrf0".into()));
+    s.port = 9;
+    let r = Resolver::new(vec![s], vec![]);
+    assert!(r.resolve("x.example", Family::V4).await.is_err());
+    // An IPv6 server on loopback that nobody serves ends in an error as well.
+    let mut s6 = Server::new("::1".parse().unwrap(), Some("no-such-vrf0".into()));
+    s6.port = 9;
+    let r = Resolver::new(vec![s6], vec![]);
+    assert!(r.resolve("x.example", Family::V6).await.is_err());
+}
