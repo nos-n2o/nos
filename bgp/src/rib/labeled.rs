@@ -339,6 +339,17 @@ impl BgpRib {
     /// Initial advertisement of every labeled path to a just-established peer.
     pub(super) fn announce_labeled_to(&mut self, peer: IpAddr) {
         self.labeled.out.remove(&peer);
+        // Local routes became candidates only once a labeled session exists
+        // (`labeled_active`): select them now, which syncs every peer.
+        let locals: Vec<IpNet> = self
+            .loc_rib
+            .iter()
+            .filter(|(p, r)| r.origin == RouteOrigin::Local && !self.labeled.loc.contains_key(p))
+            .map(|(p, _)| *p)
+            .collect();
+        for prefix in locals {
+            self.select_labeled(prefix);
+        }
         let prefixes: Vec<IpNet> = self.labeled.loc.keys().copied().collect();
         for prefix in prefixes {
             self.sync_labeled_to(peer, prefix, false);

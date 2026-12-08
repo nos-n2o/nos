@@ -179,6 +179,12 @@ fn a_reflected_path_keeps_its_label_and_next_hop_self_needs_ours() {
 
 #[test]
 fn a_local_route_goes_out_with_implicit_null_and_a_new_peer_gets_the_dump() {
+    // Redistributed before any labeled session: the first one still gets it.
+    let mut early = new_rib(65000);
+    early.apply_redistribute_update(full_update(vec![(P, "10.9.9.9")]));
+    let mut first = reg(&mut early, OBS, false);
+    assert_eq!(labeled(&mut first).len(), 1);
+
     let (mut rib, mut rx) = setup();
     rib.apply_redistribute_update(full_update(vec![(P, "10.9.9.9")]));
     let out = labeled(&mut rx[1]);
