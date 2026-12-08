@@ -217,6 +217,9 @@ impl Drop for DiffSubscriber {
 }
 
 struct Inner {
+    /// Factory default (#1841): the router started with no config file and
+    /// nothing was committed since. Cleared by every broadcast.
+    factory_default: std::sync::atomic::AtomicBool,
     running: RwLock<Arc<Config>>,
     transactions: Mutex<HashMap<String, Transaction>>,
     tx: broadcast::Sender<Arc<CommitUpdate>>,
@@ -303,6 +306,7 @@ impl ConfigStore {
         let (tx, _) = broadcast::channel(cap);
         let history = config_path.as_deref().and_then(History::open).map(Arc::new);
         Self(Arc::new(Inner {
+            factory_default: std::sync::atomic::AtomicBool::new(false),
             pending: Mutex::new(None),
             history,
             running: RwLock::new(Arc::new(initial)),
@@ -316,6 +320,51 @@ impl ConfigStore {
             idle_ttl: TX_IDLE_TTL,
             user_db,
         }))
+    }
+
+    /// Marks the store as at factory default (`main`, when no config file
+    /// existed at start). The first change of the running config clears it.
+    pub fn set_factory_default(&self) {
+        self.0
+            .factory_default
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether the router is at factory default (#1841).
+    pub fn factory_default(&self) -> bool {
+        self.0
+            .factory_default
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// `Request::ZtpApply` (#1841): the provisioned `config` becomes the
+    /// running config through the normal commit path (validation, hashing of
+    /// clear passwords, history, broadcast) and is saved. Refused unless the
+    /// router is at factory default and `config` defines a user.
+    /// ponytail: one ZTP daemon sends this, one at a time; no claim lock.
+    pub async fn ztp_apply(&self, config: Config) -> Result<Vec<String>, ConfigError> {
+        if !self.factory_default() {
+            return Err(ConfigError::ZtpRefused(
+                "the router is not at factory default",
+            ));
+        }
+        if config.users.is_empty() {
+            return Err(ConfigError::ZtpRefused("the config defines no user"));
+        }
+        // What `build` does to a config loaded from disk: the commit path only
+        // validates, so a clear password must be hashed first (argon2: off the runtime).
+        let config = tokio::task::spawn_blocking(move || {
+            let mut c = config;
+            sync_routing_table_refs(&mut c);
+            normalize_names(&mut c.users);
+            hash_clear_passwords(&mut c.users, &[]);
+            c
+        })
+        .await
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+        let warnings = self.revert(Arc::new(config), "ztp", "nos-ztpd").await?;
+        self.save_to_disk().await?;
+        Ok(warnings)
     }
 
     /// The running config, shared (no copy).
@@ -415,6 +464,9 @@ impl ConfigStore {
         let pending = subs.keys().copied().collect();
         let seq = self.0.seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         self.0.unsaved_tx.send_replace(true);
+        self.0
+            .factory_default
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         // Ignore send errors — no active receivers is not a failure.
         let _ = self.0.tx.send(Arc::new(
             CommitUpdate::new(config, prev, pending).with_seq(seq),
@@ -2072,6 +2124,62 @@ mod tests {
         commit_password(&bad, "t1", "alice", "one").await;
         assert!(bad.save_to_disk().await.is_err());
         assert!(bad.unsaved());
+    }
+
+    fn ztp_file(host: &str, with_user: bool) -> Config {
+        let mut c = Config {
+            hostname: host.into(),
+            ..Config::default()
+        };
+        if with_user {
+            c.users.push(nos_proto::User {
+                name: "ops".into(),
+                password: "pw".into(),
+                role: nos_proto::UserRole::Admin,
+            });
+        }
+        c
+    }
+
+    /// #1841: `ztp_apply` works once at factory default (replaces, hashes, saves),
+    /// then never again; before that it refuses a file with no user.
+    #[tokio::test]
+    async fn ztp_apply_only_at_factory_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.yaml");
+        // Not marked factory default: refused.
+        let store = ConfigStore::new(Config::default(), Some(path.clone()));
+        assert!(!store.factory_default());
+        let e = store.ztp_apply(ztp_file("z", true)).await.unwrap_err();
+        assert!(e.to_string().starts_with("validation failed"), "{e}");
+        assert!(!path.exists());
+
+        store.set_factory_default();
+        assert!(store.factory_default());
+        // No user in the file: refused, still factory default, nothing saved.
+        assert!(store.ztp_apply(ztp_file("z", false)).await.is_err());
+        assert!(store.factory_default() && !path.exists());
+        // A good file: applied, hashed, saved; the flag is off.
+        store.ztp_apply(ztp_file("z", true)).await.unwrap();
+        let running = store.running_snapshot().await;
+        assert_eq!(running.hostname, "z");
+        assert!(running.users[0].password.starts_with("$argon2id$"));
+        assert!(!store.factory_default() && !store.unsaved());
+        let saved: Config = serde_norway::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved.hostname, "z");
+        // A second apply is refused.
+        assert!(store.ztp_apply(ztp_file("y", true)).await.is_err());
+        assert_eq!(store.running_snapshot().await.hostname, "z");
+    }
+
+    /// Any commit ends factory default.
+    #[tokio::test]
+    async fn a_commit_clears_factory_default() {
+        let store = ConfigStore::new(Config::default(), None);
+        store.set_factory_default();
+        commit_password(&store, "t1", "alice", "one").await;
+        assert!(!store.factory_default());
+        assert!(store.ztp_apply(ztp_file("z", true)).await.is_err());
     }
 
     #[tokio::test]

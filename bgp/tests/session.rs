@@ -756,7 +756,7 @@ async fn bmp_frame(s: &mut tokio::net::TcpStream) -> (u8, Vec<u8>) {
 fn station(port: u16) -> nos_proto::BmpStation {
     nos_proto::BmpStation {
         name: "bmp-1".into(),
-        address: IpAddr::V4(A),
+        address: nos_proto::schema::Host::Ip(IpAddr::V4(A)),
         port,
         monitor: nos_proto::BmpMonitor::Both,
         statistics_interval: None,
@@ -773,7 +773,13 @@ async fn bmp_station_gets_initiation_peer_up_peer_down_and_a_replay() {
     let (a, b, _) = routers();
     a.apply(vec![peer(B, A, 65002)]).await;
     a.manager
-        .set_bmp_stations(&[station(port)], Some("rt1".into()), None)
+        .set_bmp_stations(
+            &[station(port)],
+            Some("rt1".into()),
+            None,
+            &nos_proto::schema::DnsSettings::default(),
+            std::path::Path::new("/nonexistent"),
+        )
         .await;
     b.apply(vec![peer(A, B, 65001)]).await;
 
@@ -812,7 +818,13 @@ async fn bmp_station_gets_initiation_peer_up_peer_down_and_a_replay() {
 
     // Removing the station sends Termination reason 0.
     a.manager
-        .set_bmp_stations(&[], Some("rt1".into()), None)
+        .set_bmp_stations(
+            &[],
+            Some("rt1".into()),
+            None,
+            &nos_proto::schema::DnsSettings::default(),
+            std::path::Path::new("/nonexistent"),
+        )
         .await;
     let (t, body) = bmp_frame(&mut c).await;
     assert_eq!((t, &body[..]), (5, &[0, 1, 0, 2, 0, 0][..]));
@@ -829,6 +841,7 @@ async fn bmp_queue_overflow_resyncs_the_station() {
     hub.set_stations(vec![nos_bgp::bmp::StationCfg {
         name: "s".into(),
         addr: SocketAddr::new(IpAddr::V4(A), port),
+        resolve: None,
         vrf: None,
         sys_name: "x".into(),
         table: None,
@@ -929,7 +942,13 @@ async fn bmp_dump_and_incremental_updates_on_both_streams() {
     .await;
 
     b.manager
-        .set_bmp_stations(&[station(port)], Some("rt1".into()), None)
+        .set_bmp_stations(
+            &[station(port)],
+            Some("rt1".into()),
+            None,
+            &nos_proto::schema::DnsSettings::default(),
+            std::path::Path::new("/nonexistent"),
+        )
         .await;
     let (mut c, _) = collector.accept().await.unwrap();
     assert_eq!(bmp_frame(&mut c).await.0, 4);
@@ -1009,7 +1028,13 @@ async fn bmp_pre_policy_dump_is_skipped_without_retention() {
     })
     .await;
     b.manager
-        .set_bmp_stations(&[station(port)], Some("rt1".into()), None)
+        .set_bmp_stations(
+            &[station(port)],
+            Some("rt1".into()),
+            None,
+            &nos_proto::schema::DnsSettings::default(),
+            std::path::Path::new("/nonexistent"),
+        )
         .await;
     let (mut c, _) = collector.accept().await.unwrap();
     assert_eq!(bmp_frame(&mut c).await.0, 4);
@@ -1078,7 +1103,13 @@ async fn bmp_dump_covers_evpn_and_its_end_of_rib() {
     })
     .await;
     b.manager
-        .set_bmp_stations(&[station(port)], Some("rt1".into()), None)
+        .set_bmp_stations(
+            &[station(port)],
+            Some("rt1".into()),
+            None,
+            &nos_proto::schema::DnsSettings::default(),
+            std::path::Path::new("/nonexistent"),
+        )
         .await;
     let (mut c, _) = collector.accept().await.unwrap();
     assert_eq!(bmp_frame(&mut c).await.0, 4);
@@ -1162,7 +1193,13 @@ async fn bmp_statistics_report_every_interval() {
     let mut st = station(port);
     st.statistics_interval = Some(1);
     b.manager
-        .set_bmp_stations(&[st], Some("rt1".into()), None)
+        .set_bmp_stations(
+            &[st],
+            Some("rt1".into()),
+            None,
+            &nos_proto::schema::DnsSettings::default(),
+            std::path::Path::new("/nonexistent"),
+        )
         .await;
     let (mut c, _) = collector.accept().await.unwrap();
     for _ in 0..2 {
@@ -1248,7 +1285,13 @@ async fn bmp_adj_rib_out_dump_increments_and_mode_change() {
     .await;
 
     a.manager
-        .set_bmp_stations(&[station_out(port, Both)], Some("rt1".into()), None)
+        .set_bmp_stations(
+            &[station_out(port, Both)],
+            Some("rt1".into()),
+            None,
+            &nos_proto::schema::DnsSettings::default(),
+            std::path::Path::new("/nonexistent"),
+        )
         .await;
     let (mut c, _) = collector.accept().await.unwrap();
     // Dump: post update, pre update, then one End-of-RIB per view.
@@ -1283,7 +1326,13 @@ async fn bmp_adj_rib_out_dump_increments_and_mode_change() {
 
     // RFC 8671 section 7.2: a mode change bounces the session, new view only.
     a.manager
-        .set_bmp_stations(&[station_out(port, PostPolicy)], Some("rt1".into()), None)
+        .set_bmp_stations(
+            &[station_out(port, PostPolicy)],
+            Some("rt1".into()),
+            None,
+            &nos_proto::schema::DnsSettings::default(),
+            std::path::Path::new("/nonexistent"),
+        )
         .await;
     let (mut c, _) = collector.accept().await.unwrap();
     let dump = bmp_out_frames(&mut c, 1).await;
@@ -1328,7 +1377,13 @@ async fn bmp_adj_rib_out_follows_a_peer_that_comes_up_later() {
     let mut st = station(port);
     st.monitor_out = nos_proto::BmpMonitorOut::Both;
     a.manager
-        .set_bmp_stations(&[st], Some("rt1".into()), None)
+        .set_bmp_stations(
+            &[st],
+            Some("rt1".into()),
+            None,
+            &nos_proto::schema::DnsSettings::default(),
+            std::path::Path::new("/nonexistent"),
+        )
         .await;
     let (mut c, _) = collector.accept().await.unwrap();
     assert_eq!(bmp_frame(&mut c).await.0, 4, "Initiation, no peer yet");

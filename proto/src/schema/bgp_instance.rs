@@ -110,7 +110,7 @@ pub struct BgpInstance {
     /// RFC 7854 BMP stations (collectors) this instance's `nos-bgpd` dials
     /// inside the instance's VRF and exports peer up/down events to.
     #[serde(default)]
-    #[garde(custom(|s: &Vec<BmpStation>, _ctx: &Config| valid_bmp_stations(s)))]
+    #[garde(custom(|s: &Vec<BmpStation>, ctx: &Config| valid_bmp_stations(s, ctx)))]
     #[cli(topic = BgpInstanceBmpStation, words = "bmp-station")]
     pub bmp_stations: Vec<BmpStation>,
 
@@ -359,15 +359,15 @@ fn valid_rpki_caches(caches: &[RpkiCache], cfg: &Config) -> garde::Result {
 /// One BMP station (RFC 7854), keyed by its name.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Cli)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Cli)]
 pub struct BmpStation {
     /// Name of the station; the key.
     #[cli(key)]
     pub name: String,
-    /// Address of the BMP station (collector).
+    /// The BMP station (collector): an IP or a DNS name (a name needs `dns server`).
     #[cfg_attr(feature = "openapi", schema(value_type = String))]
     #[cli(topic = BgpInstanceBmpStationAddress)]
-    pub address: IpAddr,
+    pub address: crate::schema::Host,
     /// TCP port of the station. Mandatory: BMP has no assigned port, so
     /// there is deliberately no serde default (and `Default` gives 0, which
     /// the commit refuses).
@@ -433,28 +433,16 @@ pub enum BmpMonitor {
     Both,
 }
 
-impl Default for BmpStation {
-    fn default() -> Self {
-        BmpStation {
-            name: String::new(),
-            address: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
-            port: 0,
-            monitor: BmpMonitor::default(),
-            statistics_interval: None,
-            monitor_out: BmpMonitorOut::default(),
-        }
-    }
-}
-
-fn valid_bmp_stations(stations: &[BmpStation]) -> garde::Result {
+fn valid_bmp_stations(stations: &[BmpStation], ctx: &Config) -> garde::Result {
     for (i, s) in stations.iter().enumerate() {
+        super::dns::host_resolvable(&s.address, ctx)?;
         crate::validators::name_charset(&s.name)?;
         if s.port == 0 {
             return Err(garde::Error::new(
                 "a bmp-station needs a port: it is mandatory (BMP has no default port)",
             ));
         }
-        if s.address.is_unspecified() {
+        if s.address.ip().is_some_and(|a| a.is_unspecified()) {
             return Err(garde::Error::new("a bmp-station needs a specified address"));
         }
         if s.statistics_interval

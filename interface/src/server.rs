@@ -86,6 +86,7 @@ fn allowed(role: Role, req: &InterfaceRequest) -> bool {
                     | Role::Ospfd
                     | Role::Ospfv3d
                     | Role::Fdbd
+                    | Role::Relayd
                     | Role::Isisd
             )
         }
@@ -780,7 +781,7 @@ mod authz_tests {
                         name: String::new()
                     }
                 ),
-                query || role == Role::Isisd,
+                query || role == Role::Relayd || role == Role::Isisd,
                 "{role:?} single query"
             );
             assert_eq!(
@@ -790,7 +791,7 @@ mod authz_tests {
                         name: String::new()
                     }
                 ),
-                query || role == Role::Isisd,
+                query || role == Role::Relayd || role == Role::Isisd,
                 "{role:?} single aggregate query"
             );
             assert_eq!(
@@ -800,7 +801,7 @@ mod authz_tests {
                         name: String::new()
                     }
                 ),
-                query || role == Role::Isisd,
+                query || role == Role::Relayd || role == Role::Isisd,
                 "{role:?} domain query"
             );
         }

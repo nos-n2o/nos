@@ -77,6 +77,10 @@ fn visible(role: Role) -> Visible {
         | Role::Acld
         | Role::Radvd
         | Role::Udldd
+        | Role::Ztpd
+        | Role::Ntpd
+        | Role::Relayd
+        | Role::Probed
         | Role::Isisd => none,
         Role::Sshd => Visible {
             ssh_host_key: true,
@@ -369,6 +373,10 @@ mod tests {
                 | Role::Acld
                 | Role::Radvd
                 | Role::Udldd
+                | Role::Ztpd
+                | Role::Ntpd
+                | Role::Relayd
+                | Role::Probed
                 | Role::Isisd => vec![],
                 Role::Sshd => vec!["SECRET-ssh-host-key"],
             };

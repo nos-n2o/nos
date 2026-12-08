@@ -99,12 +99,18 @@ async fn main() -> anyhow::Result<()> {
     nos_log_client::install_panic_hook();
 
     let mut initial = persistence::load_or_default(&args.config_file);
+    // No user in the file: `seed_default_user` is about to add admin/admin.
+    let factory_default = initial.users.is_empty();
     users::seed_default_user(&mut initial);
 
     let store = match nss_users::UserDb::open(args.passwd_file.clone(), &args.user_ids_file) {
         Some(db) => ConfigStore::new_with_user_db(initial, Some(args.config_file.clone()), db),
         None => ConfigStore::new(initial, Some(args.config_file.clone())),
     };
+    if factory_default {
+        store.set_factory_default();
+        tracing::info!("no user in the config: factory default, zero-touch provisioning may apply");
+    }
     let _handle = store
         .start_ipc_server(&args.listen, &identity)
         .inspect_err(|e| {

@@ -982,7 +982,84 @@ InterfaceL3Urpf,
     /// `BgpPeerGroup.send_hold_time`
     BgpPeerGroupSendHoldTime,
     /// the `commit confirmed [minutes]` command (`CommitTransaction`, armed)
-    CommitConfirmed,    /// `Config.isis_instances`
+    CommitConfirmed,
+    /// `Config.ztp`
+    Ztp,
+    /// `ZtpSettings.disable`
+    ZtpDisable,
+    /// `ZtpSettings.interfaces`
+    ZtpInterfaces,
+    /// `Dns`
+    Dns,
+    /// `DnsServers`
+    DnsServers,
+    /// `DnsServerRoutingTable`
+    DnsServerRoutingTable,
+    /// `DnsSearch`
+    DnsSearch,
+    /// `Ntp`
+    Ntp,
+    /// `NtpServers`
+    NtpServers,
+    /// `NtpSourceAddress`
+    NtpSourceAddress,
+    /// `NtpAddress`
+    NtpAddress,
+    /// `NtpRoutingTable`
+    NtpRoutingTable,
+    /// `NtpNts`
+    NtpNts,
+    /// `NtpPrefer`
+    NtpPrefer,
+    /// `NtpPort`
+    NtpPort,
+    /// `NtpTls`
+    NtpTls,
+    /// `NtpTlsCa`
+    NtpTlsCa,
+    /// `NtpTlsFingerprint`
+    NtpTlsFingerprint,
+    /// `DhcpRelayProfile`
+    DhcpRelayProfile,
+    /// `DhcpRelayServers`
+    DhcpRelayServers,
+    /// `DhcpRelayServerRoutingTable`
+    DhcpRelayServerRoutingTable,
+    /// `DhcpRelaySourceInterface`
+    DhcpRelaySourceInterface,
+    /// `DhcpRelayOption82`
+    DhcpRelayOption82,
+    /// `DhcpRelayOption82Enable`
+    DhcpRelayOption82Enable,
+    /// `DhcpRelayCircuitId`
+    DhcpRelayCircuitId,
+    /// `DhcpRelayRemoteId`
+    DhcpRelayRemoteId,
+    /// `DhcpRelayLinkSelection`
+    DhcpRelayLinkSelection,
+    /// `DhcpRelayServerIdOverride`
+    DhcpRelayServerIdOverride,
+    /// `DhcpRelayMaxHops`
+    DhcpRelayMaxHops,
+    /// `DhcpRelayRateLimit`
+    DhcpRelayRateLimit,
+    /// `InterfaceDhcpRelay`
+    InterfaceDhcpRelay,
+    /// `ProbePolicy`
+    ProbePolicy,
+    /// `ProbePolicyMaxSessions`
+    ProbePolicyMaxSessions,
+    /// `ProbePolicyMaxCount`
+    ProbePolicyMaxCount,
+    /// `ProbePolicyMaxSize`
+    ProbePolicyMaxSize,
+    /// `ProbePolicyMinInterval`
+    ProbePolicyMinInterval,
+    /// `ProbePolicyMaxDuration`
+    ProbePolicyMaxDuration,
+    /// `ProbePolicyRate`
+    ProbePolicyRate,
+    /// `Config.isis_instances`
     IsisInstance,
     /// `IsisInstance.net`
     IsisInstanceNet,

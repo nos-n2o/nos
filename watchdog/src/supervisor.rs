@@ -398,6 +398,7 @@ fn push_identity<W: AsyncWrite + Unpin + Send + 'static>(
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut crl = id.pki.crl();
+        let mut force = id.pki.rotate_now();
         let mut current = None;
         let mut rotate = true;
         let mut crl_pending = true;
@@ -440,6 +441,15 @@ fn push_identity<W: AsyncWrite + Unpin + Send + 'static>(
                     }
                     rotate = false;
                     crl_pending = true;
+                }
+                // A clock step (`Pki::clock_stepped`): a fresh leaf now.
+                changed = force.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    rotate = true;
+                    crl_pending = true;
+                    next_rotation = tokio::time::Instant::now();
                 }
             }
         }
@@ -514,6 +524,42 @@ mod push_tests {
         };
         push_identity("x".into(), id, w, Arc::new(Mutex::new(Vec::new())));
         (tmp, pki, r)
+    }
+
+    /// `ClockStepped` (#1769): a long rotation interval, yet a new leaf and
+    /// the re-signed CRL arrive at once, and the leaf differs.
+    #[tokio::test]
+    async fn a_clock_step_rotates_the_leaf_at_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pki = Pki::start(
+            tmp.path(),
+            Duration::from_secs(3600),
+            Duration::from_mins(30),
+            Duration::from_secs(60),
+        )
+        .unwrap();
+        let (w, mut r) = duplex(1 << 24);
+        let id = SpawnIdentity {
+            pki: pki.clone(),
+            role: Role::Configd,
+            name: "x".into(),
+        };
+        push_identity("x".into(), id, w, Arc::new(Mutex::new(Vec::new())));
+        let first = frame(&mut r).await;
+        pki.clock_stepped(0, 3600);
+        // The CRL frame and the rotation frame may come in either order.
+        let (mut fresh, mut crl) = (false, false);
+        let got = tokio::time::timeout(Duration::from_secs(5), async {
+            while !(fresh && crl) {
+                let f = frame(&mut r).await;
+                fresh |= f.cert != first.cert;
+                crl |= !f.crl.is_empty();
+            }
+        })
+        .await;
+        assert!(got.is_ok(), "frames right after the step");
+        assert!(fresh, "a fresh leaf");
+        assert!(crl, "the re-signed CRL rides along");
     }
 
     #[tokio::test]

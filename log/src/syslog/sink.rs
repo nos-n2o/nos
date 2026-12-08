@@ -8,6 +8,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use nos_proto::schema::{DnsSettings, Host};
 use nos_proto::{parse_fingerprint, LogEntry, SyslogServer, SyslogTransport};
 use socket2::{Domain, Protocol, SockRef, Socket, Type};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf};
@@ -36,12 +37,14 @@ pub struct SinkConfig {
     pub server: SyslogServer,
     pub hostname: String,
     pub watchdog_socket: PathBuf,
+    /// The resolver settings, for a collector given by name.
+    pub dns: DnsSettings,
 }
 
 /// Runs until `stop` fires.
 pub async fn run(cfg: SinkConfig, store: LogStore, mut stop: watch::Receiver<bool>) {
-    let dest = SocketAddr::new(cfg.server.address, cfg.server.effective_port());
     let mut drops = Drops::new(&cfg.server.name);
+    let mut resolver: Option<nos_dns::Resolver> = None;
     loop {
         if *stop.borrow() {
             return;
@@ -59,6 +62,31 @@ pub async fn run(cfg: SinkConfig, store: LogStore, mut stop: watch::Receiver<boo
                 continue;
             }
         }
+        // A name is resolved before every attempt (the resolver's TTL cache
+        // keeps this cheap); the address may have changed since the last one.
+        let dest = match &cfg.server.address {
+            Host::Ip(ip) => SocketAddr::new(*ip, cfg.server.effective_port()),
+            Host::Name(name) => {
+                if resolver.is_none() {
+                    resolver =
+                        Some(nos_daemon::dns::resolver(&cfg.watchdog_socket, &cfg.dns).await);
+                }
+                let r = resolver.as_ref().expect("set above");
+                match r.resolve(name, nos_dns::Family::Any).await {
+                    Ok(a) if !a.is_empty() => SocketAddr::new(a[0], cfg.server.effective_port()),
+                    other => {
+                        let why = other.map_or_else(|e| e.to_string(), |_| "no address".into());
+                        // Rebuild next time: its servers' VRFs may not have existed.
+                        resolver = None;
+                        drops.state_change(Some(format!("dns: {why}")));
+                        if sleep_or_stop(&mut stop).await {
+                            return;
+                        }
+                        continue;
+                    }
+                }
+            }
+        };
         let result = match cfg.server.transport {
             SyslogTransport::Udp => {
                 run_udp(&cfg, dest, vrf.as_deref(), &store, &mut stop, &mut drops).await
@@ -239,7 +267,7 @@ async fn run_tcp(
         },
     };
     if cfg.server.transport == SyslogTransport::Tls {
-        let connector = match connector(&cfg.server) {
+        let connector = match connector(&cfg.server, dest.ip()) {
             Ok(c) => c,
             Err(e) => return Ended::Failed(format!("tls config: {e}")),
         };
@@ -262,7 +290,10 @@ async fn run_tcp(
 /// RFC 5425 §5: the collector is trusted by the configured CA, or by its
 /// certificate's fingerprint. Rebuilt on every attempt: cheap, and a stale
 /// config can never outlive its sink (a change restarts it).
-fn connector(server: &SyslogServer) -> Result<nos_pki::syslog::Connector, String> {
+fn connector(
+    server: &SyslogServer,
+    ip: std::net::IpAddr,
+) -> Result<nos_pki::syslog::Connector, String> {
     let tls = server.tls.as_ref().ok_or("no tls block")?;
     let trust = match (&tls.fingerprint, &tls.trust_anchor) {
         (Some(f), _) => nos_pki::syslog::Trust::Fingerprint(
@@ -273,8 +304,12 @@ fn connector(server: &SyslogServer) -> Result<nos_pki::syslog::Connector, String
     };
     nos_pki::syslog::Connector::new(
         &trust,
-        tls.server_name.as_deref(),
-        server.address,
+        // A collector given by name is verified against that name by default.
+        tls.server_name.as_deref().or(match &server.address {
+            Host::Name(n) => Some(n.as_str()),
+            Host::Ip(_) => None,
+        }),
+        ip,
         tls.allow_tls12,
     )
     .map_err(|e| e.to_string())

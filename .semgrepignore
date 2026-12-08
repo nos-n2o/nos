@@ -19,6 +19,10 @@ l2-socket/src/lib.rs
 bfd-socket/src/lib.rs
 radv-socket/src/lib.rs
 tcp-auth/src/lib.rs
+# `nos-probed`'s raw ICMP socket FFI and `nos-ntpd`'s clock syscalls: the same
+# reviewed, SAFETY-commented libc calls, tested by the `ping` and `ntp` phases.
+probe-socket/src/lib.rs
+ntp/src/clock.rs
 
 # The e2e lab's scripted RADIUS server (src/bin only, `lab` image stage, never
 # production): its flags come from the harness (rust.lang.security.args.args).

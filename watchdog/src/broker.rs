@@ -79,6 +79,10 @@ pub struct Sockets {
     pub acl: PathBuf,
     pub radv: PathBuf,
     pub udld: PathBuf,
+    pub ztp: PathBuf,
+    pub ntp: PathBuf,
+    pub probe: PathBuf,
+    pub relay: PathBuf,
 }
 
 /// Everything one broker connection needs.
@@ -282,6 +286,7 @@ fn allowed(peer: Option<&PeerId>, request: &WatchdogRequest) -> bool {
         WatchdogRequest::Heartbeat => role.is_some_and(|r| r != Role::User.as_str()),
         // Only the root-only admin socket (`admin.rs`) serves it, never this one.
         WatchdogRequest::ResetAdminPassword { .. } => false,
+        WatchdogRequest::ClockStepped { .. } => role == Some(Role::Ntpd.as_str()),
     }
 }
 
@@ -306,6 +311,10 @@ async fn dispatch(
             if let Some(p) = peer {
                 crate::heartbeat::record(&p.role, &p.name);
             }
+            WatchdogEvent::Ok
+        }
+        WatchdogRequest::ClockStepped { old, new } => {
+            ctx.pki.clock_stepped(old, new);
             WatchdogEvent::Ok
         }
         WatchdogRequest::Login {
@@ -371,6 +380,10 @@ async fn dispatch(
                     &s.acl,
                     &s.radv,
                     &s.udld,
+                    &s.ztp,
+                    &s.ntp,
+                    &s.probe,
+                    &s.relay,
                 )
                 .await;
             if let Some(path) = resolved {
@@ -712,6 +725,40 @@ async fn allocate(ctx: &Ctx, user: &str) {
 
 /// The Linux VRF device of routing table `table`, asked of its `nos-ribd`
 /// (`None` while it is not up).
+/// The address of an AAA server: a literal needs no query, a name goes through
+/// `Config.dns` (a resolver built per call: logins are rare, and the lookups
+/// are cached per resolver only).
+async fn server_addr(
+    ctx: &Ctx,
+    cfg: &nos_proto::Config,
+    resolver: &mut Option<nos_dns::Resolver>,
+    host: &nos_proto::schema::Host,
+    server: &str,
+) -> Option<std::net::IpAddr> {
+    let name = match host {
+        nos_proto::schema::Host::Ip(ip) => return Some(*ip),
+        nos_proto::schema::Host::Name(n) => n,
+    };
+    if resolver.is_none() {
+        let mut servers = Vec::new();
+        for s in &cfg.dns.servers {
+            let vrf = match &s.routing_table {
+                Some(t) => Some(vrf_name(ctx, t).await?),
+                None => None,
+            };
+            servers.push(nos_dns::Server::new(s.address, vrf));
+        }
+        *resolver = Some(nos_dns::Resolver::new(servers, cfg.dns.search.clone()));
+    }
+    match resolver.as_ref()?.resolve(name, nos_dns::Family::Any).await {
+        Ok(a) => a.first().copied(),
+        Err(e) => {
+            warn!(server, error = %e, "aaa server skipped: its name does not resolve");
+            None
+        }
+    }
+}
+
 async fn vrf_name(ctx: &Ctx, table: &str) -> Option<String> {
     use nos_proto::{RibEvent, RibRequest, ServiceRef};
     let s = &ctx.sockets;
@@ -729,6 +776,10 @@ async fn vrf_name(ctx: &Ctx, table: &str) -> Option<String> {
             &s.acl,
             &s.radv,
             &s.udld,
+            &s.ztp,
+            &s.ntp,
+            &s.probe,
+            &s.relay,
         )
         .await?;
     let call = async {
@@ -761,6 +812,7 @@ async fn radius_servers(
     accounting: bool,
 ) -> Vec<nos_radius::Server> {
     let mut servers = Vec::new();
+    let mut resolver = None;
     for s in &cfg.aaa.servers {
         let Some(secret) = cfg.key(&s.secret_ref) else {
             continue;
@@ -773,13 +825,16 @@ async fn radius_servers(
                 continue;
             }
         }
+        let Some(ip) = server_addr(ctx, cfg, &mut resolver, &s.address, &s.name).await else {
+            continue;
+        };
         let port = if accounting {
             s.accounting_port.unwrap_or(RADIUS_ACCT_PORT_DEFAULT)
         } else {
             s.port.unwrap_or(RADIUS_PORT_DEFAULT)
         };
         servers.push(nos_radius::Server {
-            addr: std::net::SocketAddr::new(s.address, port),
+            addr: std::net::SocketAddr::new(ip, port),
             secret: secret.as_bytes().to_vec(),
             timeout: Duration::from_secs(u64::from(
                 s.timeout_secs.unwrap_or(RADIUS_TIMEOUT_DEFAULT_SECS),
@@ -846,6 +901,7 @@ async fn external_slots<'a>(ctx: &'a Ctx, user: &str, ticket: bool) -> Option<Sl
 /// whose key or VRF is missing is skipped.
 async fn tacacs_servers(ctx: &Ctx, cfg: &nos_proto::Config) -> Vec<nos_tacacs::Server> {
     let mut servers = Vec::new();
+    let mut resolver = None;
     for s in &cfg.aaa.tacacs_servers {
         let Some(key) = cfg.key(&s.key_ref) else {
             continue;
@@ -858,8 +914,11 @@ async fn tacacs_servers(ctx: &Ctx, cfg: &nos_proto::Config) -> Vec<nos_tacacs::S
                 continue;
             }
         }
+        let Some(ip) = server_addr(ctx, cfg, &mut resolver, &s.address, &s.name).await else {
+            continue;
+        };
         servers.push(nos_tacacs::Server {
-            addr: std::net::SocketAddr::new(s.address, s.port.unwrap_or(TACACS_PORT_DEFAULT)),
+            addr: std::net::SocketAddr::new(ip, s.port.unwrap_or(TACACS_PORT_DEFAULT)),
             key: key.as_bytes().to_vec(),
             timeout: Duration::from_secs(u64::from(
                 s.timeout_secs.unwrap_or(TACACS_TIMEOUT_DEFAULT_SECS),
@@ -1063,6 +1122,16 @@ mod tests {
         for role in [Role::Watchdog, Role::Configd, Role::Restd, Role::User] {
             let peer = PeerId::new(role.as_str(), "x");
             assert!(!allowed(Some(&peer), &req), "{role:?}");
+        }
+    }
+
+    #[test]
+    fn only_ntpd_may_report_a_clock_step() {
+        let req = WatchdogRequest::ClockStepped { old: 1, new: 3600 };
+        assert!(!allowed(None, &req));
+        for role in Role::ALL {
+            let peer = PeerId::new(role.as_str(), "x");
+            assert_eq!(allowed(Some(&peer), &req), role == Role::Ntpd, "{role:?}");
         }
     }
 

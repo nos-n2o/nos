@@ -10,6 +10,7 @@ mod bfd_link;
 mod bgp;
 mod bgp_peering;
 mod bmp;
+mod dhcp_relay;
 mod drivers;
 mod evpn_frr;
 mod evpn_srl;
@@ -18,16 +19,21 @@ mod isis_frr;
 mod l2_interop;
 mod l2_protect;
 mod mirror;
+mod ntp;
+mod ntp_chrony;
 pub mod order;
 mod ospf;
 mod ospf_frr;
 mod pam;
+mod ping;
 mod pki;
 mod redistribute;
 mod restconf;
 mod ssh;
 mod stp_interop;
+mod syslog_dns;
 mod thirdparty;
+mod ztp;
 
 use anyhow::bail;
 
@@ -156,6 +162,7 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "svi" => drivers::svi(w).await,
         "l2-mcast-snooping" => drivers::l2_mcast_snooping(w).await,
         "udld" => drivers::udld(w).await,
+        "ztp" => ztp::ztp(w).await,
         "l2-qinq-pvlan" => drivers::l2_qinq_pvlan(w).await,
         "routed-subinterface" => drivers::routed_subinterface(w).await,
         "source-address" => drivers::source_address(w).await,
@@ -165,6 +172,11 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "flowspec-dataplane" => acl::flowspec_dataplane(w).await,
         "daemon-heartbeat" => drivers::daemon_heartbeat(w).await,
         "syslog" => drivers::syslog(w).await,
+        "syslog-dns" => syslog_dns::syslog_dns(w).await,
+        "ntp" => ntp::ntp(w).await,
+        "ping" => ping::ping(w).await,
+        "dhcp-relay" => dhcp_relay::dhcp_relay(w).await,
+        "ntp-chrony" => ntp_chrony::ntp_chrony(w).await,
         "ospf" => ospf::ospf_phase(w).await,
         "ospf-flood" => ospf::ospf_flood(w).await,
         "ospf-p2mp" => ospf::ospf_p2mp(w).await,
@@ -305,6 +317,9 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "up",
             "established",
             "sandbox-nnp",
+            "ntp",
+            "ping",
+            "dhcp-relay",
             "reconnect",
             "collision",
             "shutdown",
@@ -361,6 +376,7 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "rest",
             "restconf-conformance",
             "syslog",
+            "syslog-dns",
             "acl",
             "flowspec-dataplane",
             "daemon-heartbeat",
@@ -369,6 +385,7 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "mpls-input",
             "ecmp-nexthop-groups",
             "ecmp-nexthop-convergence",
+            "ztp",
         ],
         "rpl" => &[
             "up",
@@ -569,6 +586,7 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "lldp-lldpd",
             "aaa-freeradius",
             "aaa-tacplus",
+            "ntp-chrony",
         ],
         // IS-IS against FRR (#1965): a LAN circuit, then a point-to-point one
         // (`isis-frr-holdtimer` reuses its FRR and veth).
@@ -595,6 +613,9 @@ pub const ALL: &[&str] = &[
     "up",
     "established",
     "sandbox-nnp",
+    "ntp",
+    "ping",
+    "dhcp-relay",
     "reconnect",
     "collision",
     "shutdown",
@@ -646,6 +667,7 @@ pub const ALL: &[&str] = &[
     "rest",
     "restconf-conformance",
     "syslog",
+    "syslog-dns",
     "acl",
     "flowspec-dataplane",
     "daemon-heartbeat",
@@ -654,6 +676,7 @@ pub const ALL: &[&str] = &[
     "mpls-input",
     "ecmp-nexthop-groups",
     "ecmp-nexthop-convergence",
+    "ztp",
     "bgp-route-tag",
     "policy",
     "redistribute-policy",
@@ -813,6 +836,7 @@ pub const ALL: &[&str] = &[
     "lldp-lldpd",
     "aaa-freeradius",
     "aaa-tacplus",
+    "ntp-chrony",
     "isis-frr-lan",
     "isis-frr-p2p",
     "isis-frr-holdtimer",

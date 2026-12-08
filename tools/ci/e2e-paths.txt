@@ -8,6 +8,11 @@
 # Smoke: what every phase goes through (wire types, config, REST, logs, the harness itself).
 proto/ base drivers rpl ospf-core multi-bgp pki-suite
 udld/ drivers
+ztp/ drivers
+ntp/ base
+dns/ drivers
+dhcp/ base drivers
+tools/ztp-stub/ drivers
 proto-derive/ base drivers rpl ospf-core multi-bgp pki-suite
 config/ base drivers rpl ospf-core multi-bgp pki-suite
 daemon/ base drivers rpl ospf-core multi-bgp pki-suite isis
@@ -53,6 +58,7 @@ tools/e2e/src/phases/pki.rs pki-suite pki-crl
 tools/e2e/src/phases/redistribute.rs multi-bgp
 tools/e2e/src/phases/restconf.rs drivers
 tools/e2e/src/phases/ssh.rs base
+tools/e2e/src/phases/ztp.rs drivers
 tools/e2e/src/phases/stp_interop.rs drivers
 tools/e2e/src/phases/mod.rs base drivers rpl ospf-core ospf-resilience ospf-area ospf-v3-core ospf-v3-dr multi-bgp multi-vpn multi-evpn pki-suite pki-crl interop isis
 tools/e2e/src/phases/isis_frr.rs isis
@@ -94,6 +100,9 @@ acl/ drivers multi-vpn
 tc/ drivers multi-vpn multi-evpn
 radv/ drivers multi-bgp
 radv-socket/ drivers
+probe/ base
+relay/ base
+probe-socket/ base
 l2-socket/ drivers multi-vpn interop isis
 nexthop/ drivers multi-vpn multi-evpn
 mdb/ drivers multi-evpn
@@ -130,3 +139,10 @@ deny.toml -
 rustfmt.toml -
 docker-compose.yml -
 rust-toolchain.toml base drivers rpl ospf-core multi-bgp pki-suite
+tools/ntp-stub/ base
+tools/ztp-stub/ base
+tools/e2e/src/phases/ntp.rs base
+tools/e2e/src/phases/ping.rs base
+tools/e2e/src/phases/dhcp_relay.rs base
+tools/e2e/src/phases/syslog_dns.rs drivers
+tools/e2e/src/phases/ntp_chrony.rs interop

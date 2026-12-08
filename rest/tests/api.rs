@@ -1959,6 +1959,113 @@ async fn follow_logs_streams_backlog_then_live_lines_as_sse() {
     assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
 }
 
+/// A fake `nos-probed`: the host picks the answer.
+fn serve_probed(path: &Path) {
+    use nos_proto::{ProbeEvent, ProbeRequest, RefusalKind, Summary};
+    let listener = shared().identity("probed", "").listen(path).unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap().handshake().await.unwrap();
+            tokio::spawn(async move {
+                let (r, w) = tokio::io::split(stream);
+                let mut reader = FramedRead::new(r, IpcCodec::<ProbeRequest>::default());
+                let mut writer = FramedWrite::new(w, IpcCodec::<ProbeEvent>::default());
+                let Some(Ok(ProbeRequest::Run { spec, actor })) = reader.next().await else {
+                    return;
+                };
+                let refuse = |kind, reason: &str| ProbeEvent::Refused {
+                    kind,
+                    reason: reason.into(),
+                };
+                match spec.host.to_string().as_str() {
+                    "192.0.2.1" => {
+                        // The REST user is vouched for in the request.
+                        assert_eq!(actor.unwrap().name, USER);
+                        let dst = "192.0.2.1".parse().unwrap();
+                        for e in [
+                            ProbeEvent::Started { dst },
+                            ProbeEvent::Reply {
+                                seq: 1,
+                                ttl: 64,
+                                from: dst,
+                                rtt_us: 300,
+                                kind: nos_proto::ReplyKind::Echo,
+                            },
+                            ProbeEvent::Done(Summary {
+                                sent: 1,
+                                received: 1,
+                                loss_permille: 0,
+                                min_us: Some(300),
+                                avg_us: Some(300),
+                                max_us: Some(300),
+                                mdev_us: Some(0),
+                                truncated: None,
+                                reached: false,
+                            }),
+                        ] {
+                            writer.send(e).await.unwrap();
+                        }
+                    }
+                    "192.0.2.2" => {
+                        let _ = writer
+                            .send(refuse(RefusalKind::Forbidden, "read-only"))
+                            .await;
+                    }
+                    "192.0.2.3" => {
+                        let _ = writer.send(refuse(RefusalKind::Busy, "busy")).await;
+                    }
+                    _ => {
+                        let _ = writer.send(refuse(RefusalKind::Invalid, "count 101")).await;
+                    }
+                }
+            });
+        }
+    });
+}
+
+async fn post_probe(app: &Router, path: &str, body: &str) -> (StatusCode, String) {
+    let req = HttpRequest::builder()
+        .method(Method::POST)
+        .uri(path)
+        .header("content-type", "application/json")
+        .extension(PeerUser(Some(USER.to_string()), Some("live".into()), None))
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, String::from_utf8(body.to_vec()).unwrap())
+}
+
+#[tokio::test]
+async fn probe_streams_sse_and_maps_refusals() {
+    let dir = tempfile::tempdir().unwrap();
+    let probed = dir.path().join("probe.sock");
+    serve_probed(&probed);
+    let f = fixture(vec![(ServiceRef::Probe, probed)]).await;
+
+    let (s, body) = post_probe(&f.app, "/v1/ping", r#"{"host":"192.0.2.1","count":1}"#).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    for ev in ["event: started", "event: reply", "event: done"] {
+        assert!(body.contains(ev), "{ev}: {body}");
+    }
+    let (s, _) = post_probe(&f.app, "/v1/traceroute", r#"{"host":"192.0.2.2"}"#).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _) = post_probe(&f.app, "/v1/mtr", r#"{"host":"192.0.2.3"}"#).await;
+    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
+    let (s, _) = post_probe(&f.app, "/v1/ping", r#"{"host":"192.0.2.4","count":101}"#).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = post_probe(&f.app, "/v1/ping", r#"{"count":1}"#).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "a body without a host");
+
+    // Without a running nos-probed it is a plain 503.
+    let f = fixture(vec![]).await;
+    let (s, _) = post_probe(&f.app, "/v1/ping", r#"{"host":"192.0.2.1"}"#).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+}
+
 #[tokio::test]
 async fn bgp_vpn_routes_pass_the_family_and_rd_through() {
     let dir = tempfile::tempdir().unwrap();

@@ -180,6 +180,10 @@ fn lab() -> Lab {
         ("ospf", "ospfd", "o1"),
         ("ospfv3", "ospfv3d", "v3"),
         ("isis", "isisd", "i1"),
+        ("ztp", "ztpd", ""),
+        ("ntp", "ntpd", ""),
+        ("relay", "relayd", ""),
+        ("probe", "probed", ""),
     ] {
         let path = sock(service);
         endpoints.insert(service.to_string(), path.clone());
@@ -244,6 +248,49 @@ fn lab() -> Lab {
                         nos_proto::UdldEvent::Cleared(interface == "eth1")
                     }
                 }]
+            }),
+            "ztp" => serve(role, name, &path, |_: nos_proto::ZtpRequest| {
+                vec![nos_proto::ZtpEvent::Status(nos_proto::ZtpStatus {
+                    state: nos_proto::ZtpState::Idle,
+                    interface: None,
+                    url: None,
+                    last_error: None,
+                    attempts: 0,
+                    applied_at: None,
+                })]
+            }),
+            "ntp" => serve(role, name, &path, |_: nos_proto::NtpRequest| {
+                vec![nos_proto::NtpEvent::Status(nos_proto::NtpStatus {
+                    synchronized: true,
+                    clock_driver: "noop".into(),
+                    last_step: None,
+                    last_slew: None,
+                    panic: None,
+                    servers: vec![],
+                })]
+            }),
+            "relay" => serve(role, name, &path, |_: nos_proto::RelayRequest| {
+                vec![nos_proto::RelayEvent::Status(nos_proto::RelayStatus {
+                    links: vec![],
+                })]
+            }),
+            "probe" => serve(role, name, &path, |_: nos_proto::ProbeRequest| {
+                vec![
+                    nos_proto::ProbeEvent::Started {
+                        dst: "192.0.2.1".parse().unwrap(),
+                    },
+                    nos_proto::ProbeEvent::Done(nos_proto::probe::Summary {
+                        sent: 1,
+                        received: 1,
+                        loss_permille: 0,
+                        min_us: Some(300),
+                        avg_us: Some(300),
+                        max_us: Some(300),
+                        mdev_us: Some(0),
+                        truncated: None,
+                        reached: true,
+                    }),
+                ]
             }),
             "radv" => serve(role, name, &path, |_: RadvRequest| {
                 vec![RadvEvent::Advertisements(Vec::new())]
@@ -350,6 +397,10 @@ fn lab() -> Lab {
                 ServiceRef::Lldp => "lldp",
                 ServiceRef::Radv => "radv",
                 ServiceRef::Udld => "udld",
+                ServiceRef::Ztp => "ztp",
+                ServiceRef::Ntp => "ntp",
+                ServiceRef::Relay => "relay",
+                ServiceRef::Probe => "probe",
                 ServiceRef::Stp => "stp",
                 ServiceRef::Bfd => "bfd",
                 ServiceRef::Log => "log",
@@ -436,6 +487,12 @@ async fn every_show_command_runs_against_its_daemon() {
             "clear fdb bd1 mac 02:00:00:00:00:01",
             "clear fdb bd1 interface eth1",
             "clear fdb nope",
+            "show ztp",
+            "show ntp",
+            "show dhcp-relay",
+            "ping 192.0.2.1 count 1",
+            "traceroute 192.0.2.1",
+            "mtr 192.0.2.1 count 1",
             "show udld",
             "clear udld eth1",
             "clear udld eth9",

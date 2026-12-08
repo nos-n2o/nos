@@ -271,6 +271,56 @@ struct Args {
     #[arg(long, default_value = "/run/nos/udld.sock")]
     udldd_listen_socket: PathBuf,
 
+    /// Path to the nos-ztpd binary to supervise. One fixed instance, like
+    /// nos-lldpd -- see `ztp/CLAUDE.md`.
+    #[arg(long, default_value = "/usr/local/bin/nos-ztpd")]
+    ztpd_bin: PathBuf,
+
+    /// Extra arguments forwarded to nos-ztpd.
+    #[arg(long = "ztpd-arg", allow_hyphen_values = true)]
+    ztpd_flags: Vec<String>,
+
+    /// Unix socket nos-ztpd listens on; served out for `ServiceRef::Ztp`.
+    #[arg(long, default_value = "/run/nos/ztp.sock")]
+    ztpd_listen_socket: PathBuf,
+
+    /// Path to the nos-ntpd binary to supervise. One fixed instance, like
+    /// nos-ztpd -- see `ntp/CLAUDE.md`.
+    #[arg(long, default_value = "/usr/local/bin/nos-ntpd")]
+    ntpd_bin: PathBuf,
+
+    /// Extra arguments forwarded to nos-ntpd.
+    #[arg(long = "ntpd-arg", allow_hyphen_values = true)]
+    ntpd_flags: Vec<String>,
+
+    /// Unix socket nos-ntpd listens on; served out for `ServiceRef::Ntp`.
+    #[arg(long, default_value = "/run/nos/ntp.sock")]
+    ntpd_listen_socket: PathBuf,
+
+    /// Path to the nos-probed binary to supervise (ping/traceroute/mtr, #1735).
+    #[arg(long, default_value = "/usr/local/bin/nos-probed")]
+    probed_bin: PathBuf,
+
+    /// Extra arguments forwarded to nos-probed.
+    #[arg(long = "probed-arg", allow_hyphen_values = true)]
+    probed_flags: Vec<String>,
+
+    /// Unix socket nos-probed listens on; served out for `ServiceRef::Probe`.
+    #[arg(long, default_value = "/run/nos/probe.sock")]
+    probed_listen_socket: PathBuf,
+
+    /// Path to the nos-relayd binary to supervise (DHCP relay, #1743).
+    #[arg(long, default_value = "/usr/local/bin/nos-relayd")]
+    relayd_bin: PathBuf,
+
+    /// Extra arguments forwarded to nos-relayd.
+    #[arg(long = "relayd-arg", allow_hyphen_values = true)]
+    relayd_flags: Vec<String>,
+
+    /// Unix socket nos-relayd listens on; served out for `ServiceRef::Relay`.
+    #[arg(long, default_value = "/run/nos/relay.sock")]
+    relayd_listen_socket: PathBuf,
+
     /// Path to nos-configd's IPC Unix socket, used by the watchdog itself to
     /// subscribe to BGP instance and routing table changes. Independent of
     /// `--configd-arg`, which is an opaque pass-through to the child — if
@@ -527,6 +577,10 @@ async fn main() -> anyhow::Result<()> {
             acl: args.acld_listen_socket,
             radv: args.radvd_listen_socket,
             udld: args.udldd_listen_socket,
+            ztp: args.ztpd_listen_socket,
+            ntp: args.ntpd_listen_socket,
+            probe: args.probed_listen_socket,
+            relay: args.relayd_listen_socket,
         },
         pki.clone(),
     )
@@ -630,6 +684,34 @@ impl FixedSupervision<'_> {
                 Role::Udldd,
                 Some(&args.udldd_listen_socket),
                 args.udldd_flags.clone(),
+            ),
+            (
+                "nos-ztpd",
+                args.ztpd_bin.clone(),
+                Role::Ztpd,
+                Some(&args.ztpd_listen_socket),
+                args.ztpd_flags.clone(),
+            ),
+            (
+                "nos-ntpd",
+                args.ntpd_bin.clone(),
+                Role::Ntpd,
+                Some(&args.ntpd_listen_socket),
+                args.ntpd_flags.clone(),
+            ),
+            (
+                "nos-probed",
+                args.probed_bin.clone(),
+                Role::Probed,
+                Some(&args.probed_listen_socket),
+                args.probed_flags.clone(),
+            ),
+            (
+                "nos-relayd",
+                args.relayd_bin.clone(),
+                Role::Relayd,
+                Some(&args.relayd_listen_socket),
+                args.relayd_flags.clone(),
             ),
         ];
         fixed

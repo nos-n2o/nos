@@ -1815,6 +1815,63 @@ pub struct Args {
     #[arg(long = "no-lldp-management-address")]
     pub no_lldp_management_addresses: Vec<IpAddr>,
 
+    /// Ensures an NTP server, `name=address` (`--ntp-nts` turns NTS on); repeatable.
+    #[arg(long = "ntp-server")]
+    pub ntp_servers: Vec<String>,
+
+    /// NTS for every `--ntp-server` of this run.
+    #[arg(long)]
+    pub ntp_nts: bool,
+
+    /// Ensures a DNS server, `<address>[@<routing-table>]`; repeatable (#1773).
+    #[arg(long = "dns-server")]
+    pub dns_servers: Vec<String>,
+
+    /// Ensures a DNS search domain; repeatable (#1773).
+    #[arg(long = "dns-search")]
+    pub dns_search: Vec<String>,
+
+    /// Turns zero-touch provisioning off (`ztp disable`, #1841).
+    #[arg(long)]
+    pub ztp_disable: bool,
+
+    /// Restricts zero-touch provisioning to this interface; repeatable (#1841).
+    #[arg(long = "ztp-interface")]
+    pub ztp_interfaces: Vec<String>,
+
+    /// Ensures the DHCP relay profile of this name (#1743); the other
+    /// `--dhcp-relay-*` flags of the run apply to it.
+    #[arg(long)]
+    pub dhcp_relay_profile: Option<String>,
+
+    /// A DHCP relay server (v4 or v6) for `--dhcp-relay-profile`; repeatable.
+    #[arg(long = "dhcp-relay-server")]
+    pub dhcp_relay_servers: Vec<IpAddr>,
+
+    /// Attaches `--dhcp-relay-profile` to this interface.
+    #[arg(long)]
+    pub dhcp_relay_interface: Option<String>,
+
+    /// `source-interface` of `--dhcp-relay-profile`.
+    #[arg(long)]
+    pub dhcp_relay_source_interface: Option<String>,
+
+    /// Turns option 82 on for `--dhcp-relay-profile`.
+    #[arg(long)]
+    pub dhcp_relay_option82: bool,
+
+    /// Turns link selection (RFC 3527) on for `--dhcp-relay-profile`.
+    #[arg(long)]
+    pub dhcp_relay_link_selection: bool,
+
+    /// Turns server identifier override (RFC 5107) on for `--dhcp-relay-profile`.
+    #[arg(long)]
+    pub dhcp_relay_server_id_override: bool,
+
+    /// Detaches the DHCP relay profile from this interface.
+    #[arg(long)]
+    pub clear_dhcp_relay: Option<String>,
+
     /// Ensures this remote syslog collector (`LoggingOp::EnsureSyslog`); every
     /// other `--syslog-*` flag of the invocation applies to it. One per run.
     #[arg(long)]
@@ -4332,7 +4389,7 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
             name: args.bgp_instance.clone(),
             station: nos_proto::BmpStation {
                 name: format!("bmp-{}", i + 1),
-                address: station.ip(),
+                address: nos_proto::schema::Host::Ip(station.ip()),
                 port: station.port(),
                 monitor: args.bmp_monitor.map_or_else(Default::default, Into::into),
                 statistics_interval: args.bmp_statistics_interval,
@@ -5238,6 +5295,57 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
         }));
     }
 
+    if let Some(profile) = &args.dhcp_relay_profile {
+        ops.push(ConfigOp::EnsureDhcpRelay {
+            profile: profile.clone(),
+            servers: args.dhcp_relay_servers.clone(),
+            interface: args.dhcp_relay_interface.clone(),
+            source_interface: args.dhcp_relay_source_interface.clone(),
+            option_82: args.dhcp_relay_option82,
+            link_selection: args.dhcp_relay_link_selection,
+            server_id_override: args.dhcp_relay_server_id_override,
+        });
+    }
+    if let Some(interface) = &args.clear_dhcp_relay {
+        ops.push(ConfigOp::ClearDhcpRelay {
+            interface: interface.clone(),
+        });
+    }
+    for s in &args.dns_servers {
+        let (addr, table) = match s.split_once('@') {
+            Some((a, t)) => (a, Some(t.to_string())),
+            None => (s.as_str(), None),
+        };
+        ops.push(ConfigOp::EnsureDnsServer {
+            address: addr
+                .parse()
+                .map_err(|e| anyhow::anyhow!("--dns-server '{s}': {e}"))?,
+            routing_table: table,
+        });
+    }
+    for domain in &args.dns_search {
+        ops.push(ConfigOp::EnsureDnsSearch {
+            domain: domain.clone(),
+        });
+    }
+    if args.ztp_disable || !args.ztp_interfaces.is_empty() {
+        ops.push(ConfigOp::SetZtp {
+            disable: args.ztp_disable,
+            interfaces: args.ztp_interfaces.clone(),
+        });
+    }
+    for s in &args.ntp_servers {
+        let (name, addr) = s
+            .split_once('=')
+            .ok_or_else(|| anyhow::anyhow!("--ntp-server is name=address, not '{s}'"))?;
+        ops.push(ConfigOp::EnsureNtpServer {
+            name: name.to_string(),
+            address: addr
+                .parse()
+                .map_err(|e| anyhow::anyhow!("--ntp-server '{s}': {e}"))?,
+            nts: args.ntp_nts,
+        });
+    }
     if let Some(hostname) = args.hostname.clone() {
         ops.push(ConfigOp::SetHostname(hostname));
     }
@@ -10572,5 +10680,55 @@ mod tests {
             "x"
         ])
         .contains("TAG"));
+    }
+
+    #[test]
+    fn system_service_flags_become_ops() {
+        let args = parse(&[
+            "--dhcp-relay-profile",
+            "p",
+            "--dhcp-relay-server",
+            "192.0.2.9",
+            "--dhcp-relay-interface",
+            "eth1",
+            "--dhcp-relay-source-interface",
+            "lo0",
+            "--dhcp-relay-option82",
+            "--dhcp-relay-link-selection",
+            "--dhcp-relay-server-id-override",
+            "--clear-dhcp-relay",
+            "eth2",
+            "--dns-server",
+            "192.0.2.53@rt1",
+            "--dns-server",
+            "192.0.2.54",
+            "--dns-search",
+            "lab.example",
+            "--ztp-disable",
+            "--ztp-interface",
+            "eth1",
+            "--ntp-server",
+            "s1=192.0.2.1",
+            "--ntp-nts",
+        ]);
+        let ops = build_ops(&args).unwrap();
+        let kinds: Vec<&str> = ops.iter().map(ConfigOp::kind).collect();
+        for want in [
+            "EnsureDhcpRelay",
+            "ClearDhcpRelay",
+            "EnsureDnsServer",
+            "EnsureDnsSearch",
+            "SetZtp",
+            "EnsureNtpServer",
+        ] {
+            assert!(kinds.contains(&want), "{want} missing in {kinds:?}");
+        }
+        assert_eq!(kinds.iter().filter(|k| **k == "EnsureDnsServer").count(), 2);
+        for bad in [
+            ["--dns-server", "not-an-address"],
+            ["--ntp-server", "no-equals-sign"],
+        ] {
+            assert!(build_ops(&parse(&bad)).is_err(), "{bad:?}");
+        }
     }
 }

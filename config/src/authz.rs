@@ -23,6 +23,8 @@ pub fn allowed(role: Role, req: &Request) -> bool {
         // The broker also reads the list, to refuse a ticket of a cleared name (#1376).
         Request::ListExternalUsers => matches!(role, Role::User | Role::Restd | Role::Watchdog),
         Request::SetSshHostKey { .. } => role == Role::Sshd,
+        Request::ZtpApply { .. } | Request::IsFactoryDefault => role == Role::Ztpd,
+        Request::GetUserRole { .. } => role == Role::Probed,
         Request::AdminAllocateExternalUser { .. } | Request::ClearExternalUser { .. } => {
             matches!(role, Role::User | Role::Restd)
         }
@@ -98,7 +100,10 @@ pub fn permitted(user_role: UserRole, actor: &str, req: &Request) -> bool {
         | Request::CancelCommit { .. }
         | Request::AdminAllocateExternalUser { .. }
         | Request::ClearExternalUser { .. }
-        | Request::ListExternalUsers => false,
+        | Request::ListExternalUsers
+        | Request::ZtpApply { .. }
+        | Request::IsFactoryDefault
+        | Request::GetUserRole { .. } => false,
         Request::ApplyOp { op, .. } => {
             matches!(op, ConfigOp::User(UserOp::SetPassword { name, .. }) if name == actor)
         }
@@ -195,6 +200,22 @@ mod tests {
             ] {
                 assert_eq!(allowed(role, &r), role == Role::Restd, "{role:?} {r:?}");
             }
+        }
+    }
+
+    /// #1841: only `nos-ztpd` asks about or applies a ZTP config; no user role may.
+    #[test]
+    fn ztp_requests_are_for_ztpd_only() {
+        let apply = Request::ZtpApply {
+            config: Box::new(nos_proto::Config::default()),
+        };
+        for role in Role::ALL {
+            let ztpd = role == Role::Ztpd;
+            assert_eq!(allowed(role, &Request::IsFactoryDefault), ztpd, "{role:?}");
+            assert_eq!(allowed(role, &apply), ztpd, "{role:?}");
+        }
+        for r in [UserRole::Operator, UserRole::ReadOnly] {
+            assert!(!permitted(r, "x", &apply) && !permitted(r, "x", &Request::IsFactoryDefault));
         }
     }
 

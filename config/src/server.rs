@@ -337,6 +337,23 @@ async fn dispatch_unmasked(
                 }
             }
         }
+        Request::GetUserRole { name, claim } => {
+            Event::UserRole(store.user_role(&name, claim).await)
+        }
+        Request::IsFactoryDefault => Event::FactoryDefault(store.factory_default()),
+        Request::ZtpApply { config } => match store.ztp_apply(*config).await {
+            Ok(warnings) => {
+                info!("zero-touch provisioning applied a config");
+                Event::Committed {
+                    warnings,
+                    unsaved: store.unsaved(),
+                }
+            }
+            Err(e) => {
+                warn!(error = %e, "ztp apply refused");
+                Event::Error(e.to_string())
+            }
+        },
         Request::SetSshHostKey { seed } => match store.set_ssh_host_key(seed).await {
             Ok(()) => Event::Committed {
                 warnings: vec![],

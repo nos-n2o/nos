@@ -5,7 +5,10 @@
 
 pub mod bfd_client;
 pub mod bootstrap;
+pub mod clock;
 pub mod config;
+pub mod dns;
 pub mod ipc;
 pub mod liveness;
+pub mod vrf;
 pub mod watchdog;

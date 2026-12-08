@@ -72,6 +72,9 @@ fn vrf_resolver(role: Role) -> bool {
             | Role::Ribd
             | Role::Fdbd
             | Role::Bfdd
+            | Role::Ntpd
+            | Role::Relayd
+            | Role::Probed
     )
 }
 

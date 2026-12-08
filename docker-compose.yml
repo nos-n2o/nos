@@ -29,10 +29,13 @@ services:
     # capability set, so this is belt-and-suspenders — listed explicitly,
     # like NET_ADMIN above, so the container's actual capability
     # requirements aren't silently implicit.
+    # nos-ntpd needs SYS_TIME to set the clock; it is not in Docker's default
+    # set, and a file capability outside the bounding set makes exec fail.
     cap_add:
       - NET_ADMIN
       - NET_RAW
       - NET_BIND_SERVICE
+      - SYS_TIME
     # The watchdog gives each child up to 10s after SIGINT; nos-ospfd's RFC
     # 6987 on-shutdown hold plus its LSA flush takes up to 9s of that. Docker's
     # own 10s default would SIGKILL the whole container first.

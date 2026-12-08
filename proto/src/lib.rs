@@ -35,6 +35,7 @@ pub mod lacp;
 pub mod lldp;
 /// Wire types of `nos-logd`: levels, entries, requests.
 pub mod log;
+pub mod ntp;
 /// Config edit operations (`ConfigOp`) and their application to a `Config`.
 pub mod ops;
 pub mod ospf;
@@ -42,7 +43,9 @@ pub mod ospfv3;
 /// Opaque keyset-pagination cursors shared by the paged queries (#714).
 pub mod page;
 pub mod paths;
+pub mod probe;
 pub mod radv;
+pub mod relay;
 /// Wire types spoken to and by `nos-ribd`: route sources, pushes, lookups.
 pub mod rib;
 /// The configuration schema: every object an operator can configure.
@@ -56,6 +59,7 @@ pub mod view;
 #[cfg(test)]
 mod view_annot_tests;
 pub mod yang;
+pub mod ztp;
 pub use version::VersionInfo;
 
 pub use acl::{
@@ -115,6 +119,7 @@ pub use lacp::{
 };
 pub use lldp::{LldpEvent, LldpLinkStats, LldpNeighbor, LldpRequest};
 pub use log::{LogEntry, LogEvent, LogLevel, LogRequest};
+pub use ntp::{NtpEvent, NtpRequest, NtpServerStatus, NtpStatus};
 pub use ops::{
     AdminOp, AsPathListOp, BfdProfileOp, BgpInstanceOp, BgpPeerGroupOp, BgpPeerOp,
     BroadcastDomainOp, CommunityAliasOp, CommunityGroupOp, ConfigOp, InterfaceOp, IsisInstanceOp,
@@ -137,9 +142,14 @@ pub use paths::{
     DEFAULT_CONFIG_SOCKET, DEFAULT_LOG_SOCKET, DEFAULT_PKI_CA, DEFAULT_PKI_DIR,
     DEFAULT_WATCHDOG_SOCKET,
 };
+pub use probe::{
+    HopStat, ProbeEvent, ProbeKind, ProbeRequest, ProbeSpec, RefusalKind, ReplyKind, Summary,
+    TraceMethod,
+};
 pub use radv::{
     RadvEvent, RadvForeignRouter, RadvLinkAdvertisement, RadvLinkStats, RadvNeighbour, RadvRequest,
 };
+pub use relay::{RelayEvent, RelayLinkStatus, RelayRequest, RelayStatus};
 pub use rib::{
     BgpRoute, BgpRouteUpdate, EvpnRouteInfo, IlmRoute, IsisRoute, IsisRouteUpdate, NextHop,
     OspfRoute, OspfRouteUpdate, PrefixRoutes, ResolvedNextHop, RibEvent, RibRequest, RibSummary,
@@ -182,3 +192,4 @@ pub use stp::{
     StpRole, StpState, StpSummary, StpTcCause, StpTopology,
 };
 pub use udld::{UdldEvent, UdldPortStatus, UdldRequest, UdldState};
+pub use ztp::{ZtpEvent, ZtpRequest, ZtpState, ZtpStatus};

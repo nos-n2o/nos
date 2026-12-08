@@ -126,6 +126,16 @@ pub const R: Id = Id {
     remote_as: ASN_A,
 };
 
+/// The `ztp` phase's router: it boots with no config (#1841).
+pub const Z: Id = Id {
+    name: "router-z",
+    ip: IP_Z,
+    asn: ASN_C,
+    rid: RID_C,
+    peer_ip: IP_A,
+    remote_as: ASN_A,
+};
+
 impl Id {
     /// The flags every provisioning starts from: one address on eth0 in `rt1`,
     /// one BGP instance/peer-group/peer.
@@ -363,6 +373,10 @@ impl Router {
         // `nos-acld` watches a flowspec file the `acl` phase writes (#561).
         let mut cmd = strings(&[
             "--logd-arg=--capacity=200000",
+            // #1769: no time namespace, a real step would move the host clock.
+            "--ntpd-arg=--clock=noop",
+            "--ntpd-arg=--min-poll-exp=2",
+            "--ntpd-arg=--burst-secs=1",
             &format!("--acld-arg=--flowspec-file={FLOWSPEC_DIR}/{FLOWSPEC_FILE}"),
         ]);
         cmd.extend(strings(watchdog_args));
@@ -764,7 +778,7 @@ impl Router {
         let mut flags = flags.to_vec();
         with_fast_retry(&mut flags);
         log(format!("provisioning {}: {}", self.name(), flags.join(" ")));
-        let args = parse(&flags)?;
+        let args = Box::new(parse(&flags)?);
         let ops = build_ops(&args)?;
         // A pooled connection keeps the MSS of the old MTU (#1975): open new ones.
         let mtu = flags.iter().any(|f| f == "--mtu" || f == "--clear-mtu");
