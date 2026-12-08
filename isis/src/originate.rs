@@ -4,7 +4,7 @@
 //! One LSP per fragment: fragment 0 carries the identity TLVs (areas,
 //! protocols, hostname, interface addresses) and the rest overflows into
 //! fragments 1 to 255. A DIS also originates one pseudonode LSP per LAN and
-//! level (neighbors at metric 0).
+//! level (neighbors at metric 0), unchanged by RFC 5120 multi-topology.
 
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -14,7 +14,8 @@ use nos_proto::schema::{IsisNetworkType, IsisType};
 use nos_proto::IsisLevel;
 
 use crate::packet::{
-    IpReach4, IpReach6, IsReach, LanId, Lsp, LspId, SystemId, Tlv, NLPID_IPV4, NLPID_IPV6,
+    IpReach4, IpReach6, IsReach, LanId, Lsp, LspId, MtEntry, SystemId, Tlv, MT_IPV6, NLPID_IPV4,
+    NLPID_IPV6,
 };
 
 /// LSP flags (ISO 10589 section 9.8): overload.
@@ -47,6 +48,8 @@ pub struct AdjInfo {
     pub nh4: Option<Ipv4Addr>,
     /// Its IPv6 link-local address (TLV 232).
     pub nh6: Option<Ipv6Addr>,
+    /// RFC 5120: the circuit is in MT 2 and so is the neighbor (TLV 229).
+    pub mt_ipv6: bool,
 }
 
 /// One circuit as origination and SPF see it.
@@ -96,6 +99,7 @@ pub struct Redist {
 
 /// Everything an LSP depends on.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[allow(clippy::struct_excessive_bools, reason = "independent LSP inputs")]
 pub struct OwnInfo {
     /// Our system ID.
     pub system_id: SystemId,
@@ -119,6 +123,9 @@ pub struct OwnInfo {
     pub leaked: [Vec<Leaked>; 2],
     /// Set the attached bit in the L1 LSP.
     pub attached: bool,
+    /// RFC 5120 IPv6 topology (MT 2): TLV 229 in fragment 0, IS neighbors
+    /// in MT 2 also in TLV 222, IPv6 prefixes in TLV 237 instead of 236.
+    pub mt_ipv6: bool,
 }
 
 impl OwnInfo {
@@ -161,6 +168,8 @@ enum Item {
     Is(IsReach),
     Ip4(IpReach4),
     Ip6(IpReach6),
+    MtIs(IsReach),
+    MtIp6(IpReach6),
 }
 
 fn encoded_len(level: IsisLevel, tlvs: &[Tlv]) -> usize {
@@ -199,6 +208,20 @@ fn push_item(tlvs: &mut Vec<Tlv>, item: Item) {
         }) {
             Some(v) => v.push(x),
             None => tlvs.push(Tlv::Ipv6Reach(vec![x])),
+        },
+        Item::MtIs(x) => match tlvs.iter_mut().find_map(|t| match t {
+            Tlv::MtIsReach(MT_IPV6, v) => Some(v),
+            _ => None,
+        }) {
+            Some(v) => v.push(x),
+            None => tlvs.push(Tlv::MtIsReach(MT_IPV6, vec![x])),
+        },
+        Item::MtIp6(x) => match tlvs.iter_mut().find_map(|t| match t {
+            Tlv::MtIpv6Reach(MT_IPV6, v) => Some(v),
+            _ => None,
+        }) {
+            Some(v) => v.push(x),
+            None => tlvs.push(Tlv::MtIpv6Reach(MT_IPV6, vec![x])),
         },
     }
 }
@@ -247,6 +270,8 @@ fn item_clone(i: &Item) -> Item {
         Item::Is(x) => Item::Is(x.clone()),
         Item::Ip4(x) => Item::Ip4(x.clone()),
         Item::Ip6(x) => Item::Ip6(x.clone()),
+        Item::MtIs(x) => Item::MtIs(x.clone()),
+        Item::MtIp6(x) => Item::MtIp6(x.clone()),
     }
 }
 
@@ -286,6 +311,22 @@ pub fn build(info: &OwnInfo, level: IsisLevel) -> BTreeMap<LspId, Content> {
     if let Some(h) = &info.hostname {
         base.push(Tlv::Hostname(h.clone()));
     }
+    if info.mt_ipv6 {
+        // RFC 5120 section 4: the header bits are MT 0's; MT 2 carries its
+        // own overload and attached bits here, in fragment 0.
+        base.push(Tlv::MultiTopology(vec![
+            MtEntry {
+                mt_id: 0,
+                overload: false,
+                attached: false,
+            },
+            MtEntry {
+                mt_id: MT_IPV6,
+                overload: info.overload,
+                attached: level == IsisLevel::L1 && info.attached,
+            },
+        ]));
+    }
     let mut v4: Vec<Ipv4Addr> = Vec::new();
     let mut v6: Vec<Ipv6Addr> = Vec::new();
     for c in info.circuits.iter().filter(|c| c.levels[l]) {
@@ -313,25 +354,34 @@ pub fn build(info: &OwnInfo, level: IsisLevel) -> BTreeMap<LspId, Content> {
         match c.network {
             IsisNetworkType::PointToPoint => {
                 for a in c.adjacencies.iter().filter(|a| a.level == level) {
-                    items.push(Item::Is(IsReach {
+                    let reach = IsReach {
                         neighbor: LanId {
                             system_id: a.system_id,
                             pseudonode: 0,
                         },
                         metric: c.metric[l].min(MAX_LINK_METRIC),
                         sub_tlvs: Vec::new(),
-                    }));
+                    };
+                    if info.mt_ipv6 && a.mt_ipv6 {
+                        items.push(Item::MtIs(reach.clone()));
+                    }
+                    items.push(Item::Is(reach));
                 }
             }
             IsisNetworkType::Broadcast => {
                 if let Some(dis) = c.dis[l]
                     && c.adjacencies.iter().any(|a| a.level == level)
                 {
-                    items.push(Item::Is(IsReach {
+                    let reach = IsReach {
                         neighbor: dis,
                         metric: c.metric[l].min(MAX_LINK_METRIC),
                         sub_tlvs: Vec::new(),
-                    }));
+                    };
+                    // RFC 5120 section 2.2: only with an adjacency in MT 2.
+                    if info.mt_ipv6 && c.adjacencies.iter().any(|a| a.level == level && a.mt_ipv6) {
+                        items.push(Item::MtIs(reach.clone()));
+                    }
+                    items.push(Item::Is(reach));
                 }
             }
         }
@@ -359,8 +409,10 @@ pub fn build(info: &OwnInfo, level: IsisLevel) -> BTreeMap<LspId, Content> {
         add(lk.prefix, lk.metric, lk.up_down, false);
     }
     for (p, (m, up, ext)) in prefixes {
-        if let Some(i) = ip_item(p, m, up, ext) {
-            items.push(i);
+        match ip_item(p, m, up, ext) {
+            Some(Item::Ip6(x)) if info.mt_ipv6 => items.push(Item::MtIp6(x)),
+            Some(i) => items.push(i),
+            None => {}
         }
     }
     for (n, tlvs) in pack(level, base, items, limit).into_iter().enumerate() {
@@ -442,12 +494,14 @@ mod tests {
                     system_id: SystemId([0, 0, 0, 0, 0, 2]),
                     nh4: None,
                     nh6: None,
+                    mt_ipv6: true,
                 },
                 AdjInfo {
                     level: IsisLevel::L2,
                     system_id: SystemId([0, 0, 0, 0, 0, 2]),
                     nh4: None,
                     nh6: None,
+                    mt_ipv6: true,
                 },
             ],
             dis: [
@@ -635,5 +689,83 @@ mod tests {
         )
         .is_none());
         assert!(ip_item("10.0.0.0/8".parse().unwrap(), MAX_PATH_METRIC, false, false).is_some());
+    }
+
+    #[test]
+    fn mt_puts_tlv_229_in_fragment_0_and_ipv6_in_mt_2() {
+        let mut c = circuit(IsisNetworkType::PointToPoint, false);
+        c.adjacencies[1].mt_ipv6 = false; // L2: the neighbor is in MT 0 only
+        let mut i = info(c);
+        i.mt_ipv6 = true;
+        i.overload = true;
+        i.attached = true;
+        let frag0 = |m: &BTreeMap<LspId, Content>| m.values().next().unwrap().1.clone();
+        let l1 = frag0(&build(&i, IsisLevel::L1));
+        let mts = l1.iter().find_map(|t| match t {
+            Tlv::MultiTopology(m) => Some(m.clone()),
+            _ => None,
+        });
+        assert_eq!(
+            mts,
+            Some(vec![
+                MtEntry {
+                    mt_id: 0,
+                    overload: false,
+                    attached: false
+                },
+                MtEntry {
+                    mt_id: MT_IPV6,
+                    overload: true,
+                    attached: true
+                },
+            ])
+        );
+        assert!(l1
+            .iter()
+            .any(|t| matches!(t, Tlv::MtIsReach(MT_IPV6, r) if r.len() == 1)));
+        assert!(l1
+            .iter()
+            .any(|t| matches!(t, Tlv::ExtendedIsReach(r) if r.len() == 1)));
+        assert!(l1.iter().any(
+            |t| matches!(t, Tlv::MtIpv6Reach(MT_IPV6, r) if r[0].prefix.to_string() == "2001:db8::/64")
+        ));
+        assert!(!l1.iter().any(|t| matches!(t, Tlv::Ipv6Reach(_))));
+        assert!(l1.iter().any(|t| matches!(t, Tlv::ExtendedIpReach(_))));
+        // Level 2: the MT-0-only neighbor is in TLV 22, not in 222; no A bit.
+        let l2 = frag0(&build(&i, IsisLevel::L2));
+        assert!(!l2.iter().any(|t| matches!(t, Tlv::MtIsReach(..))));
+        assert!(l2.iter().any(|t| matches!(t, Tlv::ExtendedIsReach(_))));
+        assert!(l2
+            .iter()
+            .any(|t| matches!(t, Tlv::MultiTopology(m) if !m[1].attached)));
+        // A LAN lists its DIS in 222 when an adjacency is in MT 2.
+        let mut lan = info(circuit(IsisNetworkType::Broadcast, true));
+        lan.mt_ipv6 = true;
+        let lsps = build(&lan, IsisLevel::L1);
+        let own = &lsps[&LspId {
+            system_id: me(),
+            pseudonode: 0,
+            fragment: 0,
+        }];
+        assert!(own
+            .1
+            .iter()
+            .any(|t| matches!(t, Tlv::MtIsReach(MT_IPV6, r) if r[0].neighbor.pseudonode == 7)));
+        // The pseudonode LSP has no MT TLV.
+        let pn = &lsps[&LspId {
+            system_id: me(),
+            pseudonode: 7,
+            fragment: 0,
+        }];
+        assert!(pn.1.iter().all(|t| matches!(t, Tlv::ExtendedIsReach(_))));
+        // MT off: no TLV 229, IPv6 in 236.
+        let off = frag0(&build(
+            &info(circuit(IsisNetworkType::PointToPoint, false)),
+            IsisLevel::L1,
+        ));
+        assert!(!off.iter().any(|t| matches!(
+            t,
+            Tlv::MultiTopology(_) | Tlv::MtIsReach(..) | Tlv::MtIpv6Reach(..)
+        )));
     }
 }

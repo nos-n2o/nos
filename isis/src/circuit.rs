@@ -74,6 +74,9 @@ pub struct CircuitSpec {
     pub padding: bool,
     /// The hello keys (`hello-authentication`, RFC 5304/5310 link level).
     pub hello_auth: Option<KeySet>,
+    /// RFC 5120: the circuit is in MT 2 (instance `multi-topology-ipv6` and
+    /// the profile's switch both on).
+    pub mt_ipv6: bool,
 }
 
 /// Counters of one circuit.
@@ -172,6 +175,9 @@ pub(crate) fn log_events(name: &str, events: &[Event]) {
             Event::Restart { .. } => {}
             Event::BfdWait { level, system_id } => {
                 info!(interface = %name, level = %level, neighbor = %system_id, "isis adjacency waiting for bfd");
+            }
+            Event::NoCommonTopology { system_id } => {
+                warn!(interface = %name, neighbor = %system_id, "isis mt: no common topology");
             }
             Event::Dis { level, dis } => {
                 let dis = dis.map_or_else(String::new, |d| d.to_string());
@@ -362,6 +368,7 @@ impl Task {
             circuit_id: u8::try_from(ifindex % 255 + 1).unwrap_or(1),
             ext_circuit_id: ifindex,
             hostname: spec.hostname.clone(),
+            mt_ipv6: spec.mt_ipv6,
         };
         self.with_adj(|c| {
             c.up = true;
@@ -774,6 +781,7 @@ mod tests {
             passive: false,
             padding: true,
             hello_auth: None,
+            mt_ipv6: false,
         }
     }
 
@@ -837,6 +845,7 @@ mod tests {
             circuit_id: 1,
             ext_circuit_id: 7,
             hostname: None,
+            mt_ipv6: false,
         };
         let shared: Shared = Arc::default();
         shared.lock().unwrap().insert(
@@ -1059,6 +1068,9 @@ mod tests {
                 },
                 Event::BfdWait {
                     level: IsisLevel::L1,
+                    system_id: SystemId([0; 6]),
+                },
+                Event::NoCommonTopology {
                     system_id: SystemId([0; 6]),
                 },
             ],

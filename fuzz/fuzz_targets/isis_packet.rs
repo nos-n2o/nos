@@ -95,5 +95,10 @@ fuzz_target!(|data: &[u8]| {
     engine.regenerate(&info, now);
     engine.age(now);
     let _ = engine.run_spf(&info);
+    // RFC 5120: the MT 2 decision process reads TLVs 222, 229 and 237.
+    let _ = engine.run_spf(&OwnInfo {
+        mt_ipv6: true,
+        ..info
+    });
     let _ = engine.poll_tx("c", now);
 });

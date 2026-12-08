@@ -19,7 +19,7 @@ use tracing::{debug, info, warn};
 use crate::auth::{AuthError, KeySet, LogLimit};
 use crate::lsdb::{build_purge, compare, purge_acceptable, seal, Cmp, Lsdb, Timers};
 use crate::originate::{self, idx, Leaked, OwnInfo, Redist};
-use crate::packet::{Csnp, LanId, Lsp, LspEntry, LspId, Pdu, Psnp, SystemId, Tlv};
+use crate::packet::{Csnp, LanId, Lsp, LspEntry, LspId, Pdu, Psnp, SystemId, Tlv, MT_IPV6};
 use crate::restart::{HelloGr, Own, Phase, Restarter, Step};
 use crate::spf::{self, Route, SpfResult};
 
@@ -131,6 +131,8 @@ pub struct Engine {
     /// The database changed: run the SPF after the hold-down.
     spf_due: Option<Instant>,
     spf: [SpfResult; 2],
+    /// The MT 2 runs per level (RFC 5120), empty while MT is off.
+    spf_mt: [SpfResult; 2],
     merged: Vec<Route>,
     /// The attached bit we advertise.
     pub attached: bool,
@@ -218,6 +220,7 @@ impl Engine {
             force_regen: false,
             spf_due: None,
             spf: [SpfResult::default(), SpfResult::default()],
+            spf_mt: [SpfResult::default(), SpfResult::default()],
             merged: Vec::new(),
             attached: false,
             leaked: [Vec::new(), Vec::new()],
@@ -999,8 +1002,15 @@ impl Engine {
             } else {
                 SpfResult::default()
             };
+            // RFC 5120 section 6: one decision process per topology; MT 2
+            // routes go to the same IPv6 table (MT 0 then carries IPv4 only).
+            self.spf_mt[l] = if info.runs(level) && info.mt_ipv6 {
+                spf::run_mt(&self.db[l], info, level, MT_IPV6)
+            } else {
+                SpfResult::default()
+            };
         }
-        self.merged = spf::merge(&[&self.spf[0], &self.spf[1]]);
+        self.merged = spf::merge(&[&self.spf[0], &self.spf[1], &self.spf_mt[0], &self.spf_mt[1]]);
         let both = info.runs(IsisLevel::L1) && info.runs(IsisLevel::L2);
         let attached = both && self.spf[1].other_area;
         let mut leaked: [Vec<Leaked>; 2] = [Vec::new(), Vec::new()];
@@ -1253,6 +1263,7 @@ mod tests {
                             system_id: sid(2),
                             nh4: Some("10.0.0.2".parse().unwrap()),
                             nh6: None,
+                            mt_ipv6: false,
                         })
                         .to_vec()
                 } else {
@@ -1671,6 +1682,67 @@ mod tests {
             e.route_summaries(&|_| "eth1".into())[0].next_hops,
             vec!["10.0.0.2 dev eth1"]
         );
+    }
+
+    #[test]
+    fn mt_routes_join_the_mt_0_routes() {
+        let (mut e, now) = engine();
+        let mut i = info(true);
+        i.mt_ipv6 = true;
+        for a in &mut i.circuits[0].adjacencies {
+            a.mt_ipv6 = true;
+            a.nh6 = Some("fe80::2".parse().unwrap());
+        }
+        let back = vec![crate::packet::IsReach {
+            neighbor: LanId {
+                system_id: sid(1),
+                pseudonode: 0,
+            },
+            metric: 10,
+            sub_tlvs: vec![],
+        }];
+        let v6 = |p: &str| {
+            vec![crate::packet::IpReach6 {
+                metric: 1,
+                up_down: false,
+                external: false,
+                prefix: p.parse().unwrap(),
+                sub_tlvs: vec![],
+            }]
+        };
+        let far = Lsp {
+            level: IsisLevel::L2,
+            remaining_lifetime: 1000,
+            lsp_id: LspId {
+                system_id: sid(2),
+                pseudonode: 0,
+                fragment: 0,
+            },
+            sequence: 1,
+            checksum: 0,
+            flags: 3,
+            tlvs: vec![
+                Tlv::ExtendedIsReach(back.clone()),
+                Tlv::MtIsReach(MT_IPV6, back),
+                Tlv::ExtendedIpReach(vec![crate::packet::IpReach4 {
+                    metric: 1,
+                    up_down: false,
+                    prefix: "192.0.2.0/24".parse().unwrap(),
+                    sub_tlvs: vec![],
+                }]),
+                Tlv::MtIpv6Reach(MT_IPV6, v6("2001:db8::/64")),
+                Tlv::Ipv6Reach(v6("2001:db8:9::/64")),
+            ],
+        };
+        let (far, raw) = seal(far, None);
+        e.on_pdu("eth1", Pdu::Lsp(far), &raw, now);
+        e.run_spf(&i);
+        let got: Vec<String> = e
+            .rib_routes()
+            .iter()
+            .map(|r| r.prefix.to_string())
+            .collect();
+        assert_eq!(got, vec!["192.0.2.0/24", "2001:db8::/64"]);
     }
 
     #[test]

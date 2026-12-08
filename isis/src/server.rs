@@ -172,7 +172,7 @@ pub fn neighbors(shared: &Shared, now: Instant) -> Vec<IsisNeighborSummary> {
                 ipv4_address: n.ipv4.first().copied(),
                 ipv6_address: n.ipv6.first().copied(),
                 bfd: adj.bfd_state(n).map(str::to_string),
-                topologies: vec![0],
+                topologies: n.topologies.clone(),
                 restart_hold_secs: n
                     .restart_until
                     .filter(|t| *t > now)
@@ -278,6 +278,7 @@ mod tests {
             passive: false,
             padding: true,
             hello_auth: None,
+            mt_ipv6: false,
         }
     }
 
@@ -295,6 +296,7 @@ mod tests {
             circuit_id: 1,
             ext_circuit_id: 7,
             hostname: None,
+            mt_ipv6: false,
         });
         adj.on_p2p_iih(
             now,

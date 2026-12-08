@@ -135,6 +135,7 @@ mod tests {
             passive: false,
             padding: false,
             hello_auth: None,
+            mt_ipv6: false,
         };
         let mut adj = Adjacencies::new(CircuitConfig {
             network: spec.network,
@@ -148,6 +149,7 @@ mod tests {
             circuit_id: 1,
             ext_circuit_id: 2,
             hostname: None,
+            mt_ipv6: false,
         });
         adj.set_addresses(vec![Ipv4Addr::new(10, 0, 0, 1)], None);
         adj.set_bfd(bfd);

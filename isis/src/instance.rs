@@ -116,6 +116,7 @@ pub fn build_info(shared: &Shared, engine: &Engine) -> Option<OwnInfo> {
                         system_id: n.system_id,
                         nh4: n.ipv4.first().copied(),
                         nh6: n.ipv6.first().copied(),
+                        mt_ipv6: adj.in_mt_ipv6(n),
                     });
                 }
             }
@@ -161,6 +162,7 @@ pub fn build_info(shared: &Shared, engine: &Engine) -> Option<OwnInfo> {
         redistributed: engine.redistributed(cfg.redistribute_metric),
         leaked: engine.leaked.clone(),
         attached: engine.attached,
+        mt_ipv6: cfg.mt_ipv6,
     })
 }
 
@@ -329,6 +331,7 @@ mod tests {
                 passive,
                 padding: false,
                 hello_auth: None,
+                mt_ipv6: false,
             },
             adj: None,
             stats: Stats::default(),
@@ -451,6 +454,7 @@ mod tests {
             circuit_id: 1,
             ext_circuit_id: 2,
             hostname: None,
+            mt_ipv6: false,
         });
         adj.set_restart(crate::restart::HelloGr {
             enabled: true,

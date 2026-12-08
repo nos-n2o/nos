@@ -133,6 +133,8 @@ pub fn desired_circuits(cfg: &Config, instance: &str) -> Vec<CircuitSpec> {
                 passive: p.passive,
                 padding: p.padding == nos_proto::schema::IsisPadding::Enabled,
                 hello_auth: KeySet::from_config(&p.hello_authentication, cfg),
+                mt_ipv6: inst.multi_topology_ipv6
+                    && p.multi_topology_ipv6 == nos_proto::schema::IsisCircuitMt::Enabled,
             });
         }
     }
@@ -169,6 +171,8 @@ pub fn desired_circuits(cfg: &Config, instance: &str) -> Vec<CircuitSpec> {
             passive: true,
             padding: false,
             hello_auth: None,
+            mt_ipv6: inst.multi_topology_ipv6
+                && p.multi_topology_ipv6 == nos_proto::schema::IsisCircuitMt::Enabled,
         });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -450,6 +454,24 @@ mod tests {
             },
         ];
         cfg
+    }
+
+    #[test]
+    fn a_circuit_is_in_mt_2_when_the_instance_and_its_profile_are() {
+        use nos_proto::schema::IsisCircuitMt;
+        let mut cfg = base();
+        let mt = |cfg: &Config| -> Vec<bool> {
+            desired_circuits(cfg, "i")
+                .iter()
+                .map(|c| c.mt_ipv6)
+                .collect()
+        };
+        assert!(mt(&cfg).iter().all(|m| !m));
+        cfg.isis_instances[0].multi_topology_ipv6 = true;
+        assert!(desired_instance(&cfg, "i").unwrap().mt_ipv6);
+        assert!(mt(&cfg).iter().all(|m| *m));
+        cfg.isis_profiles[0].multi_topology_ipv6 = IsisCircuitMt::Disabled;
+        assert!(mt(&cfg).iter().all(|m| !m));
     }
 
     #[test]

@@ -13,6 +13,9 @@
 //!   `Up` before the BFD session of that address family is `Up`
 //!   ([`Adjacencies::bfd_session_up`]); a BFD failure brings it `Down` at once
 //!   ([`Adjacencies::bfd_session_down`]).
+//! - RFC 5120 multi-topology: an MT-2 circuit lists MT 0 and MT 2 in TLV
+//!   229; each neighbor's set is kept. A P2P adjacency needs a common
+//!   topology (section 2.1), a LAN one does not (section 2.2).
 //! - RFC 8706 helper (`restart.rs`): an IIH with RR keeps an `Up` adjacency
 //!   `Up` (no reinitialization) and our hellos answer RA; PR holds the
 //!   adjacency for the advertised time and gets PA; SA hides the adjacency
@@ -25,7 +28,9 @@ use std::time::{Duration, Instant};
 use nos_proto::schema::{IsisNetworkType, IsisType};
 use nos_proto::{IsisAdjState, IsisLevel, IsisThreeWay};
 
-use crate::packet::{IihLan, IihP2p, LanId, SystemId, ThreeWayTlv, Tlv, NLPID_IPV4, NLPID_IPV6};
+use crate::packet::{
+    IihLan, IihP2p, LanId, MtEntry, SystemId, ThreeWayTlv, Tlv, MT_IPV6, NLPID_IPV4, NLPID_IPV6,
+};
 use crate::restart::{self, HelloGr, Helped, Own, Received};
 
 /// Index of a level into the per-level arrays.
@@ -78,6 +83,8 @@ pub struct CircuitConfig {
     pub ext_circuit_id: u32,
     /// Our dynamic hostname.
     pub hostname: Option<String>,
+    /// RFC 5120: the circuit is in the IPv6 topology (MT 2) as well as MT 0.
+    pub mt_ipv6: bool,
 }
 
 /// One neighbor as the adjacency tables see it.
@@ -121,6 +128,8 @@ pub struct Neighbor {
     pub restart_remaining: u16,
     /// SA: our LSPs do not advertise this adjacency.
     pub suppress: bool,
+    /// Its RFC 5120 topologies (TLV 229, sorted; `[0]` without it).
+    pub topologies: Vec<u16>,
 }
 
 /// Something the daemon must act on.
@@ -164,6 +173,12 @@ pub enum Event {
         /// The first hello of this restart (log, CSNP and SRM once).
         first: bool,
     },
+    /// RFC 5120 section 2.1: a point-to-point neighbor shares no topology
+    /// with us, no adjacency (reported once per neighbor).
+    NoCommonTopology {
+        /// The neighbor.
+        system_id: SystemId,
+    },
     /// The Designated IS of a level changed (broadcast only).
     Dis {
         /// The level.
@@ -188,6 +203,8 @@ pub enum Reject {
     ThreeWayRestart,
     /// The circuit type of the hello shares no level with ours.
     NoCommonLevel,
+    /// RFC 5120 section 2.1: a point-to-point neighbor in none of our topologies.
+    NoCommonTopology,
 }
 
 /// Result of processing one hello.
@@ -247,6 +264,8 @@ pub struct Adjacencies {
     bfd_up: BTreeSet<IpAddr>,
     /// RFC 8706 settings of our hellos.
     gr: HelloGr,
+    /// The P2P neighbor last reported without a common topology.
+    mt_reported: Option<SystemId>,
 }
 
 /// The reason of an adjacency brought down by BFD.
@@ -321,6 +340,24 @@ fn bfd_enabled_of(tlvs: &[Tlv]) -> Vec<(u16, u8)> {
         .collect()
 }
 
+/// RFC 5120 section 7.1: the union of the TLV 229 MT IDs, `[0]` without one.
+fn topologies_of(tlvs: &[Tlv]) -> Vec<u16> {
+    let mut v: Vec<u16> = tlvs
+        .iter()
+        .filter_map(|t| match t {
+            Tlv::MultiTopology(m) => Some(m.iter().map(|e| e.mt_id)),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    if v.is_empty() {
+        v.push(0);
+    }
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+
 fn three_way_of(tlvs: &[Tlv]) -> Option<ThreeWayTlv> {
     tlvs.iter().find_map(|t| match t {
         Tlv::ThreeWay(w) => Some(*w),
@@ -342,6 +379,7 @@ impl Adjacencies {
             bfd_on: false,
             bfd_up: BTreeSet::new(),
             gr: HelloGr::default(),
+            mt_reported: None,
         };
         if a.cfg.network == IsisNetworkType::Broadcast {
             for l in LEVELS {
@@ -386,10 +424,9 @@ impl Adjacencies {
             v.push((0, NLPID_IPV4));
         }
         if self.ipv6.is_some() {
-            v.push((0, NLPID_IPV6));
+            // RFC 6213 section 2: IPv6 runs in MT 2 on an MT circuit.
+            v.push((if self.cfg.mt_ipv6 { MT_IPV6 } else { 0 }, NLPID_IPV6));
         }
-        // Hook for multi-topology (RFC 6213 section 2): `(MT_IPV6,
-        // NLPID_IPV6)` once MT 2 runs on the circuit.
         v
     }
 
@@ -607,6 +644,23 @@ impl Adjacencies {
         Some((n.system_id, n.restart_planned, t))
     }
 
+    /// The topologies this circuit is in (RFC 5120): MT 0, and MT 2 when on.
+    #[must_use]
+    pub fn topologies(&self) -> Vec<u16> {
+        if self.cfg.mt_ipv6 {
+            vec![0, MT_IPV6]
+        } else {
+            vec![0]
+        }
+    }
+
+    /// Whether `n` is in the IPv6 topology with us: its IS reachability goes
+    /// into our TLV 222 and the MT 2 SPF (RFC 5120 sections 2.1 and 3).
+    #[must_use]
+    pub fn in_mt_ipv6(&self, n: &Neighbor) -> bool {
+        self.cfg.mt_ipv6 && n.topologies.contains(&MT_IPV6)
+    }
+
     /// Whether the circuit runs `level`.
     #[must_use]
     pub fn runs(&self, level: IsisLevel) -> bool {
@@ -772,6 +826,7 @@ impl Adjacencies {
             restart_planned: false,
             restart_remaining: 0,
             suppress: false,
+            topologies: topologies_of(&iih.tlvs),
         };
         Self::help(&mut n, old_restart, rx, now, &[level], &mut out.events);
         self.bfd_gate(&mut n, before, &[level], &mut out.events);
@@ -844,6 +899,21 @@ impl Adjacencies {
             out.rejected = Some(Reject::ThreeWayMismatch);
             return out;
         }
+        // RFC 5120 section 2.1: no adjacency without a common topology (a
+        // LAN forms one regardless, section 2.2).
+        let mine = self.topologies();
+        if !topologies_of(&iih.tlvs).iter().any(|t| mine.contains(t)) {
+            self.drop_p2p("no common topology", &mut out.events);
+            if self.mt_reported != Some(iih.source) {
+                self.mt_reported = Some(iih.source);
+                out.events.push(Event::NoCommonTopology {
+                    system_id: iih.source,
+                });
+            }
+            out.rejected = Some(Reject::NoCommonTopology);
+            return out;
+        }
+        self.mt_reported = None;
         // A different neighbor system replaces the adjacency.
         if self
             .p2p
@@ -908,6 +978,7 @@ impl Adjacencies {
             restart_planned: false,
             restart_remaining: 0,
             suppress: false,
+            topologies: topologies_of(&iih.tlvs),
         };
         Self::help(&mut n, old_restart, rx, now, &levels, &mut out.events);
         self.bfd_gate(&mut n, before, &levels, &mut out.events);
@@ -1052,6 +1123,19 @@ impl Adjacencies {
         if let Some(a) = self.ipv6 {
             t.push(Tlv::Ipv6Addresses(vec![a]));
         }
+        // RFC 5120 section 7.1: MT 0 alone may go unsaid; otherwise list all.
+        if self.cfg.mt_ipv6 {
+            t.push(Tlv::MultiTopology(
+                self.topologies()
+                    .into_iter()
+                    .map(|mt_id| MtEntry {
+                        mt_id,
+                        overload: false,
+                        attached: false,
+                    })
+                    .collect(),
+            ));
+        }
         let bfd = self.bfd_entries();
         if !bfd.is_empty() {
             t.push(Tlv::BfdEnabled(bfd));
@@ -1153,6 +1237,7 @@ mod tests {
             circuit_id: 1,
             ext_circuit_id: 7,
             hostname: Some("us".into()),
+            mt_ipv6: false,
         }
     }
 
@@ -1993,5 +2078,115 @@ mod tests {
         let mut other = p2p_iih(2, &AREA, Some(tw(IsisThreeWay::Up, true)));
         other.tlvs.push(rtlv(rf::RA, Some(30), Some(sid(9))));
         assert_eq!(a.on_p2p_iih(t0, THEM_MAC, &other).ra, None);
+    }
+
+    fn mt(ids: &[u16]) -> Tlv {
+        Tlv::MultiTopology(
+            ids.iter()
+                .map(|&mt_id| MtEntry {
+                    mt_id,
+                    overload: false,
+                    attached: false,
+                })
+                .collect(),
+        )
+    }
+
+    fn mt_cfg(network: IsisNetworkType) -> CircuitConfig {
+        CircuitConfig {
+            mt_ipv6: true,
+            ..cfg(network, IsisType::Level2)
+        }
+    }
+
+    fn mt_of(tlvs: &[Tlv]) -> Option<Vec<u16>> {
+        tlvs.iter().find_map(|t| match t {
+            Tlv::MultiTopology(m) => Some(m.iter().map(|e| e.mt_id).collect()),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn mt_hellos_list_mt_0_and_mt_2_and_bfd_runs_ipv6_in_mt_2() {
+        let mut a = Adjacencies::new(mt_cfg(IsisNetworkType::PointToPoint));
+        assert_eq!(mt_of(&a.build_p2p_iih().unwrap().tlvs), Some(vec![0, 2]));
+        a.set_addresses(
+            vec![Ipv4Addr::new(10, 0, 0, 1)],
+            Some("fe80::1".parse().unwrap()),
+        );
+        a.set_bfd(true);
+        assert_eq!(
+            a.bfd_entries(),
+            vec![(0, NLPID_IPV4), (MT_IPV6, NLPID_IPV6)]
+        );
+        let l = Adjacencies::new(mt_cfg(IsisNetworkType::Broadcast));
+        assert_eq!(
+            mt_of(&l.build_lan_iih(IsisLevel::L2).unwrap().tlvs),
+            Some(vec![0, 2])
+        );
+        // MT 0 only: no TLV 229 (RFC 5120 section 2).
+        let o = Adjacencies::new(cfg(IsisNetworkType::PointToPoint, IsisType::Level2));
+        assert_eq!(mt_of(&o.build_p2p_iih().unwrap().tlvs), None);
+        assert_eq!(o.topologies(), vec![0]);
+    }
+
+    #[test]
+    fn the_neighbor_topologies_are_recorded() {
+        let t0 = Instant::now();
+        let mut a = Adjacencies::new(mt_cfg(IsisNetworkType::PointToPoint));
+        a.on_p2p_iih(t0, THEM_MAC, &p2p_iih(2, &AREA, None));
+        let n = a.neighbors()[0].1.clone();
+        assert_eq!(n.topologies, vec![0], "no TLV 229: MT 0 only");
+        assert!(!a.in_mt_ipv6(&n));
+        let mut h = p2p_iih(2, &AREA, None);
+        h.tlvs.push(mt(&[2]));
+        h.tlvs.push(mt(&[0, 2]));
+        a.on_p2p_iih(t0, THEM_MAC, &h);
+        let n = a.neighbors()[0].1.clone();
+        assert_eq!(n.topologies, vec![0, 2], "the union, sorted");
+        assert!(a.in_mt_ipv6(&n));
+        // Our circuit out of MT 2: the neighbor is not in MT 2 with us.
+        let off = Adjacencies::new(cfg(IsisNetworkType::PointToPoint, IsisType::Level2));
+        assert!(!off.in_mt_ipv6(&n));
+    }
+
+    #[test]
+    fn p2p_needs_a_common_topology_but_a_lan_does_not() {
+        let t0 = Instant::now();
+        let mut a = Adjacencies::new(cfg(IsisNetworkType::PointToPoint, IsisType::Level2));
+        let mut h = p2p_iih(2, &AREA, None);
+        h.tlvs.push(mt(&[2]));
+        let o = a.on_p2p_iih(t0, THEM_MAC, &h);
+        assert_eq!(o.rejected, Some(Reject::NoCommonTopology));
+        assert_eq!(
+            o.events,
+            vec![Event::NoCommonTopology { system_id: sid(2) }]
+        );
+        assert_eq!(a.up_count(), 0);
+        // Reported once.
+        assert_eq!(a.on_p2p_iih(t0, THEM_MAC, &h).events, vec![]);
+        // MT 2 on our side: a common topology, the adjacency forms.
+        let mut both = Adjacencies::new(mt_cfg(IsisNetworkType::PointToPoint));
+        assert_eq!(both.on_p2p_iih(t0, THEM_MAC, &h).rejected, None);
+        assert_eq!(both.up_count(), 1);
+        // An Up adjacency that loses the common topology goes Down.
+        let mut h3 = p2p_iih(2, &AREA, None);
+        h3.tlvs.push(mt(&[3]));
+        let o = both.on_p2p_iih(t0, THEM_MAC, &h3);
+        assert!(o.events.contains(&Event::Down {
+            level: IsisLevel::L2,
+            system_id: sid(2),
+            reason: "no common topology",
+        }));
+        // A good hello in between resets the report.
+        a.on_p2p_iih(t0, THEM_MAC, &p2p_iih(2, &AREA, None));
+        assert_eq!(a.on_p2p_iih(t0, THEM_MAC, &h).events.len(), 2);
+        // LAN: the adjacency forms regardless (RFC 5120 section 2.2).
+        let mut lan = Adjacencies::new(cfg(IsisNetworkType::Broadcast, IsisType::Level2));
+        let mut lh = lan_iih(IsisLevel::L2, true, &AREA, 64);
+        lh.tlvs.push(mt(&[3]));
+        assert_eq!(lan.on_lan_iih(t0, THEM_MAC, &lh).rejected, None);
+        assert_eq!(lan.up_count(), 1);
+        assert_eq!(lan.neighbors()[0].1.topologies, vec![3]);
     }
 }
