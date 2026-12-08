@@ -886,10 +886,12 @@ mod tests {
         })
         .unwrap();
         let bad = u32::MAX - 1;
-        assert!(Link::candidates(&k, &["no-such-link0".into()])
-            .await
-            .unwrap()
-            .is_empty());
+        assert_eq!(
+            Link::candidates(&k, &["no-such-link0".into()])
+                .await
+                .unwrap(),
+            []
+        );
         assert!(Link::up(&k, bad).await.is_err());
         assert!(Link::add_lease(&k, bad, &plan).await.is_err());
         assert!(Link::remove_lease(&k, bad, &plan).await.is_err());
