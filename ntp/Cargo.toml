@@ -40,3 +40,4 @@ path = "src/main.rs"
 nos-pki  = { workspace = true, features = ["testing"] }
 tempfile = { workspace = true }
 serde    = { workspace = true }
+nos-test-support = { workspace = true, features = ["fakes"] }
