@@ -247,7 +247,7 @@ fn ip_item(
     if metric > MAX_PATH_METRIC {
         return None;
     }
-    let sub_tlvs = sid.map(|s| s.encode()).unwrap_or_default();
+    let sub_tlvs = sid.map_or_default(|s| s.encode());
     Some(match prefix {
         IpNet::V4(p) => Item::Ip4(IpReach4 {
             metric,

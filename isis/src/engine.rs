@@ -1146,11 +1146,7 @@ impl Engine {
                 backup_next_hop: r.backup.as_ref().and_then(|b| b.next_hop.map(|h| h.0)),
                 backup_interface_id: r.backup.as_ref().and_then(|b| b.next_hop.map(|h| h.1)),
                 backup_tunnel: r.backup.as_ref().and_then(|b| b.tunnel),
-                backup_next_hop_labels: r
-                    .backup
-                    .as_ref()
-                    .map(|b| b.labels.clone())
-                    .unwrap_or_default(),
+                backup_next_hop_labels: r.backup.as_ref().map_or_default(|b| b.labels.clone()),
             })
             .collect()
     }

@@ -447,7 +447,7 @@ mod tests {
             metric: 1,
             up_down: false,
             prefix: p.parse().unwrap(),
-            sub_tlvs: s.map(|s| s.encode()).unwrap_or_default(),
+            sub_tlvs: s.map_or_default(|s| s.encode()),
         }
     }
 
