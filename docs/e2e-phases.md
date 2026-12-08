@@ -269,7 +269,7 @@ The docker host needs these (a container cannot `modprobe`); `make e2e-preflight
 | `act_mirred` | LACP conversation-to-link steering: `mirred egress redirect` from the bond to a member (#865, spike #891; encoder #955, daemon #895) | `lacp` |
 | `cls_u32` | the BFD phases' `tc` u32 filter dropping BFD packets | `bfd`, `bgp-bfd`, `bfd-unsolicited`, `bfd-echo`, `bfd-echo-unaffiliated`, `micro-bfd`, `micro-bfd-lacp`, `ospf-bfd`, `ospfv3-bfd`, `ospfv3-bfd-two-link` |
 | `act_sample`, `psample` | ACL `log` rules (`nos-acld`, #544) | `acl` |
-| `mpls_router`, `mpls_iptunnel` | L3VPN data plane: pop routes, labelled routes (`nos-ribd`); missing, `nos-ribd` logs `MPLS is not available: load the mpls_router kernel module` | `vpn`, `vpn-export`, `vpn-export-chunked`, `vpn-dataplane`, `vpn-v6`, `vpn-multipath`, `mpls-ilm` (`mpls_router` only), `ospf-sr`, `mpls-input` (`mpls_router` only), `isis-remote-lfa-sr` |
+| `mpls_router`, `mpls_iptunnel` | L3VPN data plane: pop routes, labelled routes (`nos-ribd`); missing, `nos-ribd` logs `MPLS is not available: load the mpls_router kernel module` | `vpn`, `vpn-export`, `vpn-export-chunked`, `vpn-dataplane`, `vpn-v6`, `vpn-multipath`, `mpls-ilm` (`mpls_router` only), `ospf-sr`, `mpls-input` (`mpls_router` only), `isis-sr-frr`, `isis-remote-lfa-sr` |
 
 - Pulled in as dependencies, not listed: `ip_tunnel` (by `ipip`), `mpls_gso` (by `mpls_iptunnel`).
 - A run that fails also prints the missing modules blocking the phases it ran (`nos-e2e`, after `FAILED`): read it before suspecting a regression.
