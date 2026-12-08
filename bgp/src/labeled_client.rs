@@ -137,4 +137,17 @@ mod tests {
         sync_once(wd.path(), &sessions, &mut pushed).await;
         assert_eq!(sessions.take_label_requests().await, vec![], "answered");
     }
+
+    /// The task stops when told to.
+    #[tokio::test]
+    async fn the_task_stops_on_shutdown() {
+        let sessions = SessionManager::new("r1".into());
+        let (stop, shutdown) = watch::channel(false);
+        let task = spawn(PathBuf::from("/nonexistent"), sessions, shutdown);
+        stop.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .unwrap()
+            .unwrap();
+    }
 }

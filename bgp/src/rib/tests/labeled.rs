@@ -238,3 +238,33 @@ fn an_unnegotiated_family_is_ignored() {
         0
     );
 }
+
+#[test]
+fn a_rejected_route_is_dropped_and_a_repeat_keeps_its_age() {
+    let (mut rib, _rx) = setup();
+    feed(&mut rib, SRC, &reach(SRC, 3001, P));
+    let age = |rib: &BgpRib| {
+        rib.labeled_routes(AddressFamily::Ipv4LabeledUnicast)[0]
+            .2
+            .route
+            .received_at
+    };
+    let first = age(&rib);
+    feed(&mut rib, SRC, &reach(SRC, 3001, P));
+    assert_eq!(
+        age(&rib),
+        first,
+        "an identical re-announcement keeps its age"
+    );
+    rib.handle_update(
+        addr(SRC),
+        false,
+        v4("2.2.2.2"),
+        &reach(SRC, 3001, P),
+        &nos_rpl::DENY_ALL,
+    );
+    assert_eq!(
+        rib.labeled_routes(AddressFamily::Ipv4LabeledUnicast).len(),
+        0
+    );
+}
