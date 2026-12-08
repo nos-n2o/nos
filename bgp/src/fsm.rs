@@ -3033,6 +3033,28 @@ mod tests {
     }
 
     #[test]
+    fn labeled_unicast_negotiated_per_afi() {
+        let lu = vec![
+            AddressFamily::Ipv4LabeledUnicast,
+            AddressFamily::Ipv6LabeledUnicast,
+        ];
+        assert_eq!(
+            build_mp_capabilities(&lu, AFI_IPV4),
+            vec![
+                message::Capability::MultiProtocol { afi: 1, safi: 4 },
+                message::Capability::MultiProtocol { afi: 2, safi: 4 },
+            ]
+        );
+        let ctx = ctx_with_afs(lu.clone(), AFI_IPV4);
+        let peer = open_with_mp(&[(AFI_IPV4, 4)]);
+        let both = [lu[0], lu[1]];
+        assert_eq!(
+            negotiate_safi(&peer, &ctx, message::SAFI_LABELED, both),
+            [true, false]
+        );
+    }
+
+    #[test]
     fn vpn_negotiated_per_afi_only_when_both_sides_advertise_it() {
         let ctx = ctx_with_afs(
             vec![

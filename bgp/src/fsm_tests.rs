@@ -1909,3 +1909,24 @@ fn a_resolved_peer_of_kind_internal_or_external_has_that_peer_kind() {
     assert_eq!(p.kind(65000), PeerKind::External);
     assert_eq!(p.expected_as(), crate::fsm::ExpectedAs::External);
 }
+
+#[test]
+fn labeled_encodes_as_safi_4_with_its_label() {
+    let prefix: ipnet::IpNet = "198.51.100.0/24".parse().unwrap();
+    let u = expect_update(outbound_update_to_message(OutboundUpdate::AnnounceLabeled(
+        crate::rib::AdvertisedLabeled {
+            label: 3001,
+            route: route("198.51.100.0/24", "192.0.2.9", false, None),
+        },
+    )));
+    let mp = &u.mp_reach[0];
+    assert_eq!((mp.afi, mp.safi), (AFI_IPV4, message::SAFI_LABELED));
+    assert_eq!(mp.labeled[0].label, 3001);
+    assert_eq!(mp.labeled[0].prefix, prefix);
+    let u = expect_update(outbound_update_to_message(OutboundUpdate::WithdrawLabeled(
+        prefix,
+    )));
+    assert!(u.attributes.is_none());
+    assert_eq!(u.mp_unreach[0].safi, message::SAFI_LABELED);
+    assert_eq!(u.mp_unreach[0].labeled[0].prefix, prefix);
+}
