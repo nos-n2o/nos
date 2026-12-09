@@ -1184,3 +1184,58 @@ async fn ospf_push_for_another_instance_is_refused() {
     assert!(reply_or_closed(&mut r).await.is_none());
     assert!(rib.read().await.is_empty());
 }
+
+/// #1762: another `nos-ribd` subscribes to the best routes: a snapshot of
+/// the winners, then a delta when the table changes; a user may not.
+#[tokio::test]
+async fn subscribe_best_streams_a_snapshot_then_deltas() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("rib.sock");
+    let rib = Arc::new(RwLock::new(sample_rib()));
+    let _server = server::start(
+        &path,
+        "rt1".to_string(),
+        rib.clone(),
+        Arc::default(),
+        Arc::new(NoopRibDriver::default()),
+        &shared().identity("ribd", "rt1"),
+    )
+    .unwrap();
+
+    let (mut reader, mut writer) = connect_as(&path, "ribd", "blue").await;
+    writer.send(RibRequest::SubscribeBest).await.unwrap();
+    let Some(Ok(RibEvent::BestSnapshot { routes, last: true })) = reader.next().await else {
+        panic!("expected a closing snapshot");
+    };
+    assert_eq!(routes.len(), 2);
+    let extra: nos_proto::IpNet = "10.9.0.0/24".parse().unwrap();
+    rib.write().await.upsert(RibEntry {
+        prefix: extra,
+        next_hops: vec![("10.0.0.1".parse().unwrap(), None).into()],
+        source: RouteSource::Static,
+        backup: None,
+        backup_interface_id: None,
+        backup_tunnel: false,
+        backup_labels: Vec::new(),
+        distance: None,
+        tag: Some(4),
+        interfaces: std::collections::BTreeMap::new(),
+        class: None,
+    });
+    let event = tokio::time::timeout(std::time::Duration::from_secs(5), reader.next())
+        .await
+        .unwrap();
+    let Some(Ok(RibEvent::BestDelta { upserts, removes })) = event else {
+        panic!("expected a delta, got {event:?}");
+    };
+    assert_eq!(upserts.len(), 1);
+    assert_eq!((upserts[0].prefix, upserts[0].tag), (extra, Some(4)));
+    assert_eq!(removes, Vec::<nos_proto::IpNet>::new());
+
+    let (mut reader, mut writer) = connect(&path).await;
+    writer.send(RibRequest::SubscribeBest).await.unwrap();
+    assert!(
+        reader.next().await.is_none_or(|e| e.is_err()),
+        "a user is refused"
+    );
+}
