@@ -878,6 +878,10 @@ pub struct AsKnobs {
 
 /// The BGP RIB engine for one `nos-bgpd` instance. See the module doc
 /// comment for the locking model.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent instance-wide switches, one per config knob"
+)]
 pub struct BgpRib {
     /// Our AS — the member AS in an RFC 5065 confederation.
     local_asn: u32,

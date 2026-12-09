@@ -980,13 +980,13 @@ fn weighted_multipath_follows_link_bandwidth() {
 
     // Unweighted: equal cost.
     rib.set_maximum_paths(Some(2), false);
-    assert!(mp_weights(&rib).is_empty());
+    assert_eq!(mp_weights(&rib), Vec::<u32>::new());
     rib.set_maximum_paths(Some(2), true);
     assert_eq!(mp_weights(&rib), vec![1, 1]);
 
     // One path without the community: the set falls back to equal cost.
     learn_lb(&mut rib, "10.0.0.2", "10.0.0.20", 0);
-    assert!(mp_weights(&rib).is_empty());
+    assert_eq!(mp_weights(&rib), Vec::<u32>::new());
 }
 
 #[test]
