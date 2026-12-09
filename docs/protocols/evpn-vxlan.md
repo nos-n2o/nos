@@ -401,7 +401,7 @@ Before you start:
 
 - The IP-VRF works as in the section above.
 - The domain has a `vni`, `redistribute from mac` and `redistribute from arp`, all into the instance named by the table's `evpn bgp-instance` (a different instance is refused at commit).
-- Every router gives the SVI the same address (an anycast gateway).
+- Every router gives the SVI the same address and the same MAC (an anycast gateway, see [Share one gateway MAC](#share-one-gateway-mac-anycast-gateway)).
 
 On each router, with the IP-VRF `tenant` from above:
 
@@ -426,6 +426,21 @@ Check it:
 
 - `show bgp evpn` on the receiving router lists the host's route with both labels, `…:[198.18.3.20]:[10300]:[5000]`, and `rmac:`.
 - `show route tenant` lists `198.18.3.20/32 via <VTEP> rmac … vni 5000 [evpn]`.
+
+### Share one gateway MAC (anycast gateway)
+
+Without it, each router's SVI bridge has its own random MAC: a host that moves to another router keeps the old router's MAC for its gateway until its ARP entry expires, and its frames to the gateway are bridged back over the VXLAN. With `anycast-gateway-mac` every router's SVI answers with the same MAC.
+
+```
+lab-1> configure gw
+lab-1(gw)> set anycast-gateway-mac 02:00:5e:10:00:01
+lab-1(gw)> commit
+```
+
+- Set the same value on every router. The top-level value applies to every broadcast domain; `broadcast domain <name> anycast-gateway-mac <mac>` overrides it for one domain.
+- The bridge takes the MAC in place (the bridge is not recreated, its neighbours are kept).
+- The MAC must be one unicast address, not all zero, and not in the VRRP ranges `00:00:5e:00:01:xx` and `00:00:5e:00:02:xx`. A domain with an anycast gateway MAC cannot have a `vrrp-group` (refused at commit).
+- With `redistribute from connected`, the SVI's MAC+IP goes out with the Default Gateway community. A router that receives one for its own anycast MAC installs nothing for it (RFC 7432 §10.1, the gateway is local); one with another MAC is installed as before and logged once per router and MAC: `default gateway mac differs from the local anycast gateway mac`. Default Gateway routes never count as MAC moves, so two routers sharing the MAC are not frozen as duplicates.
 
 ### Constrain EVPN distribution (RT-Constraint)
 
@@ -565,7 +580,7 @@ For a segment that is attached to other routers, not this one:
 - A Type 5 route is installed only in its interface-less form: one with a gateway IP or an ESI as overlay index (RFC 9136 §4.3) is ignored. Its prefix must be of the same family as the tunnel addresses, and when several routers advertise one prefix the one with the lowest tunnel address is used, unless ECMP is on (below).
 - **ECMP over several routers** (Type 5 and symmetric IRB host routes): set `maximum-paths N` on the `bgp-instance` the routing table's `evpn` names. The route then gets up to N next hops, the lowest tunnel addresses first, one per router, as one kernel nexthop group (`via <vtep> onlink dev vx<vni>`); a withdrawn router shrinks the group without removing the route. Default (unset) is 1: the lowest tunnel address only. The knob is the same BGP `maximum-paths`; `show route` prints the first next hop only, the `nos-ribd` log shows the whole group.
 - Only an inbound policy applies to EVPN routes (`evpn-import-policy`). There is no EVPN export policy, and `import-policy` and `export-policy` do not apply to EVPN routes.
-- ARP and ND suppression is opt-in (`neigh-suppress`, off by default, see [ARP and ND suppression](#arp-and-nd-suppression)). It answers only for a host whose MAC+IP route was received: an unknown target is still flooded, and requests that arrive from the VXLAN side are not touched. Gratuitous ARP is not flooded into the tunnel, so a moved IP (a VRRP address) leaves remote caches stale until they expire. NOS does not signal the RFC 9047 flags. ARP is proven by the `evpn-dataplane` e2e phase; IPv6 ND uses the same flag but no phase proves it.
+- ARP and ND suppression is opt-in (`neigh-suppress`, off by default, see [ARP and ND suppression](#arp-and-nd-suppression)). It answers only for a host whose MAC+IP route was received: an unknown target is still flooded, and requests that arrive from the VXLAN side are not touched. Gratuitous ARP is not flooded into the tunnel, so a moved IP (a VRRP address) leaves remote caches stale until they expire; NOS's own VRRP sends a gratuitous ARP from the virtual MAC on takeover, which reaches the local segment only. NOS does not signal the RFC 9047 flags. ARP is proven by the `evpn-dataplane` e2e phase; IPv6 ND uses the same flag but no phase proves it.
 
 How NOS programs VXLAN devices, forwarding entries and the DF on Linux is described in [the implementation notes below](#implementation-notes-nos-fdbd).
 

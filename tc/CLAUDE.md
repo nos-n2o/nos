@@ -30,6 +30,7 @@ A leaf crate (only `netlink-sys`, no NOS dependencies, like `nos-l2-socket`): th
 | `nos-fdbd` | segment port egress | 1, 2 | `fw` + `gact drop` (local bias, DF) |
 | `nos-interfaced` | bridge port ingress | 1 | `flower dst_mac` + `gact drop`, protocol 802.2 |
 | `nos-interfaced` | bond egress / member ingress (#895) | 3 | `flower vlan_id` + `mirred` redirect / `gact drop` |
+| `nos-interfaced` | VRRP macvlan ingress (#1766) | 5, 6, 7 | `flower dst_ip` + `gact drop` (IPv4), ND `icmp_type 135/136` + `gact ok`, `dst_ip` + drop (IPv6): accept-mode off |
 | `nos-acld` flowspec (#561, part B) | ingress | 10..99 | one flower prio per rule, directly in chain 0 (a `goto chain` miss would skip the ACL); a stopping rule jumps to chain 999, which jumps to the live ACL chain |
 | `nos-acld` (#541) | ingress/egress | 100 | keyless flower `goto chain` 1000/1001 |
 

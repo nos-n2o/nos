@@ -52,6 +52,8 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - **NTP and NTS**: `nos-ntpd` sets the clock from NTP servers, with NTS (RFC 8915); `ntp server ...`, `show ntp`. See [Time](docs/protocols/system.md#time-ntp-and-nts).
 - **DNS resolver**: `dns server ... [routing-table]` and `dns search` give `nos-dns` its servers; syslog, RADIUS, TACACS+, BMP and NTP servers and `ping` take a host name as well as an IP, resolved in the VRF of the server. See [DNS resolver](docs/protocols/system.md).
 - EVPN ECMP: `maximum-paths` on an IP-VRF's `bgp-instance` installs a Type 5 or symmetric IRB host route over up to N routers as one nexthop group (#1745).
+- **VRRP**: VRRPv3 (RFC 9568) for IPv4 and IPv6 in `nos-vrrpd`: `vrrp-group <vrid>` on an interface, subinterface or broadcast domain SVI with `virtual-address`, `priority`, `preempt`, `preempt-delay`, `advertisement-interval`, `accept-mode`, `track interface|bfd` and `shutdown`; `show vrrp` (REST `GET /v1/vrrp`). See [VRRP](docs/protocols/vrrp.md).
+- **EVPN**: `anycast-gateway-mac` (system-wide or per broadcast domain): every PE's SVI answers with the same gateway MAC, a remote Default Gateway route for it is not installed, and Default Gateway routes are exempt from MAC mobility. See [EVPN/VXLAN](docs/protocols/evpn-vxlan.md#share-one-gateway-mac-anycast-gateway).
 
 ### Changed
 
