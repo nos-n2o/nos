@@ -159,6 +159,7 @@ mod tests {
     async fn server(path: &Path) -> Arc<Fdb> {
         let fdb = Fdb::new("d1".into(), Arc::new(NoopFdbDriver), Duration::ZERO);
         fdb.set_ready(Some(Ready {
+            anycast_mac: None,
             vni: 10100,
             bridge: "br1".into(),
             vtep: "192.0.2.1".parse().unwrap(),
@@ -292,6 +293,7 @@ mod chunked_tests {
         let path = tmp.path().join("fdb.sock");
         let fdb = Fdb::new("d1".into(), Arc::new(NoopFdbDriver), Duration::ZERO);
         fdb.set_ready(Some(Ready {
+            anycast_mac: None,
             vni: 10100,
             bridge: "br1".into(),
             vtep: "192.0.2.1".parse().unwrap(),

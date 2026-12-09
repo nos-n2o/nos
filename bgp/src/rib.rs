@@ -138,7 +138,7 @@ pub use vpn_import::{SooSkip, VpnImport, VpnImportDrain, VpnImportPath, VpnImpor
 pub use vpn_out::AdvertisedVpn;
 pub(crate) use vpn_out::VpnCopy;
 
-use adj_in::{evpn_mac_key, AddPathSent, PathCounts, PathKey, PeerTable};
+use adj_in::{evpn_mac_key, mobility_key, AddPathSent, PathCounts, PathKey, PeerTable};
 pub use decision::Hops;
 /// `rib_push_client`'s drain: per changed prefix, its entry now.
 pub type UnicastDrained = Drained<IpNet, Option<Hops>>;

@@ -135,3 +135,34 @@ fn a_local_route_is_announced_again_when_the_remote_winner_withdraws() {
         .iter()
         .any(|u| matches!(u, OutboundUpdate::AnnounceEvpn(_))));
 }
+
+/// #1748: every PE advertises the anycast gateway MAC with the Default
+/// Gateway community; that is neither a move nor a duplicate, and every
+/// copy reaches the feeds (nos-fdbd decides what to do with them).
+#[test]
+fn default_gateway_routes_are_exempt_from_mobility() {
+    let (mut rib, _rx) = rib_with(2);
+    let announce_dg = |rib: &mut BgpRib, n: u8| {
+        let peer = format!("10.0.0.{n}");
+        let mut u = evpn_reach(vec![nlri(n)], vec![65001]);
+        u.attributes
+            .as_mut()
+            .unwrap()
+            .extended_communities
+            .push(nos_proto::evpn_id::DEFAULT_GATEWAY);
+        u.mp_reach[0].next_hop = addr(&format!("192.0.2.{n}"));
+        rib.handle_update(addr(&peer), false, v4(&peer), &u, &deny_all_policy());
+    };
+    for _ in 0..10 {
+        announce_dg(&mut rib, 1);
+        announce_dg(&mut rib, 2);
+        withdraw(&mut rib, 1);
+    }
+    announce_dg(&mut rib, 1);
+    let mut h = holders(&rib);
+    h.sort();
+    assert_eq!(h, [addr("192.0.2.1"), addr("192.0.2.2")]);
+    assert!(!rib
+        .mac_mobility
+        .holds(10100, 0, MAC, addr("192.0.2.1"), [0; 10]));
+}
