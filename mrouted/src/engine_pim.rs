@@ -359,17 +359,22 @@ impl Engine {
             UpcallKind::NoCache => {
                 info!(table = %self.table, source = %u.source, group = %u.group, vif = u.vif, "mroute upcall nocache");
                 let f = &mut self.fams[i];
-                f.flows.entry((u.source, u.group)).or_insert(Flow {
-                    installed: None,
-                    spt: false,
-                    created: now,
-                    packets: 0,
-                    bytes: 0,
-                    wrong: 0,
-                    active: now,
-                    register: None,
-                    registered_at_rp: false,
-                });
+                f.flows
+                    .entry((u.source, u.group))
+                    .or_insert(Flow {
+                        installed: None,
+                        spt: false,
+                        created: now,
+                        packets: 0,
+                        bytes: 0,
+                        wrong: 0,
+                        active: now,
+                        register: None,
+                        registered_at_rp: false,
+                        arrival: None,
+                    })
+                    .arrival
+                    .get_or_insert(u.vif);
                 self.rpf_of(u.source, out);
                 self.reconcile_flows(now, i, out);
                 self.reconcile_upstream(now, i, false, out);
@@ -469,6 +474,7 @@ impl Engine {
             active: now,
             register: None,
             registered_at_rp: false,
+            arrival: None,
         });
         let first = !fl.registered_at_rp;
         fl.registered_at_rp = true;
@@ -585,6 +591,7 @@ impl Engine {
         let rp = self.rp_of(g);
         let i_am_rp = self.i_am_rp(g);
         let rpf_s = self.rpf_of(s, out);
+        let rpf_pending = rpf_s.is_none() && self.pending.contains(&s);
         let rpf_rp = match rp {
             Some(r) if !i_am_rp => self.rpf_of(r, out),
             _ => None,
@@ -605,6 +612,7 @@ impl Engine {
         let iif = match iif_link {
             Some(k) => f.links.get(&k)?.vif,
             None if !spt && i_am_rp => f.register_vif?,
+            None if rpf_pending => fl.arrival?,
             None => return None,
         };
         let mut oifs: BTreeSet<u32> = f.tree.links(Key::Sg(s, g));

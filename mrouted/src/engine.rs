@@ -231,6 +231,10 @@ pub struct Flow {
     pub register: Option<RegisterState>,
     /// The RP saw Registers for it (RP side): it joins toward the source.
     pub registered_at_rp: bool,
+    /// The VIF of the first packet (`NOCACHE`): the iif until the RPF
+    /// lookup answers, so the kernel's 3-packet unresolved queue never
+    /// overflows while it runs.
+    pub arrival: Option<VifId>,
 }
 
 /// Per-link state of one family.

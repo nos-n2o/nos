@@ -207,9 +207,9 @@ fn igmp_only_routing_installs_and_idles_out() {
     report(&mut e, t0, 2, "10.1.0.1", &igmp3(2, "239.5.5.5", &[]));
     assert_eq!(e.membership(t0).len(), 1);
 
+    // Installed at once from the arrival VIF, while the RPF is looked up.
     let out = e.handle(t0, upcall(UpcallKind::NoCache, 1, "10.2.0.9", "232.1.1.1"));
     assert!(out.contains(&Output::Lookup(a("10.2.0.9"))));
-    let out = e.handle(t0, rpf("10.2.0.9", "eth2", None));
     assert_eq!(
         mfcs(&out),
         [Mfc {
@@ -219,6 +219,8 @@ fn igmp_only_routing_installs_and_idles_out() {
             oifs: vec![(0, 1)]
         }]
     );
+    // The answer agrees: nothing to write.
+    assert_eq!(mfcs(&e.handle(t0, rpf("10.2.0.9", "eth2", None))).len(), 0);
     assert_eq!(e.mroutes(t0)[0].oifs, ["eth1"]);
     assert_eq!(e.interfaces(t0).iter().filter(|i| !i.ipv6).count(), 2);
     // Same RPF again: nothing changes.
@@ -367,9 +369,9 @@ fn pim_ssm_joins_upstream_and_forwards_downstream_joins() {
         }],
     });
     pim(&mut e, t0, 2, "10.1.0.2", "224.0.0.13", &jp);
-    e.handle(t0, upcall(UpcallKind::NoCache, 1, "10.3.0.7", "232.2.2.2"));
-    let out = e.handle(t0, rpf("10.3.0.7", "eth2", None));
+    let out = e.handle(t0, upcall(UpcallKind::NoCache, 1, "10.3.0.7", "232.2.2.2"));
     assert_eq!(mfcs(&out)[0].oifs, [(0, 1)]);
+    e.handle(t0, rpf("10.3.0.7", "eth2", None));
     // A J/P to another router on the LAN is not ours.
     let other = PimMessage::JoinPrune(JoinPrune {
         upstream: a("10.1.0.3"),
