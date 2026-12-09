@@ -88,12 +88,15 @@ fn allowed(role: Role, req: &InterfaceRequest) -> bool {
                     | Role::Fdbd
                     | Role::Relayd
                     | Role::Isisd
+                    // The bridge of a broadcast-domain vrrp-group (#1766).
+                    | Role::Vrrpd
             )
         }
         InterfaceRequest::PushLacpMembers(_)
         | InterfaceRequest::PushLacpConversations(_)
         | InterfaceRequest::PushLacpEsi(_) => role == Role::Lacpd,
         InterfaceRequest::PushBfdMembers(_) => role == Role::Bfdd,
+        InterfaceRequest::PushVrrpActive(_) => role == Role::Vrrpd,
         InterfaceRequest::SubscribeLinks => {
             matches!(
                 role,
@@ -107,6 +110,7 @@ fn allowed(role: Role, req: &InterfaceRequest) -> bool {
                     | Role::Radvd
                     | Role::Udldd
                     | Role::Ribd
+                    | Role::Vrrpd
                     // Unnumbered BGP peers end with their link (#1742).
                     | Role::Bgpd
             )
@@ -397,8 +401,21 @@ async fn dispatch(ctx: &Context, req: InterfaceRequest) -> Option<InterfaceEvent
             }
             None
         }
+        InterfaceRequest::PushVrrpActive(active) => {
+            apply_vrrp_push(ctx, active).await;
+            Some(InterfaceEvent::Applied)
+        }
         // Streaming: `handle_connection` owns the connection for it.
         InterfaceRequest::SubscribeLinks => None,
+    }
+}
+
+/// Stores `nos-vrrpd`'s Active set and applies it at once (#1766).
+async fn apply_vrrp_push(ctx: &Context, active: Vec<nos_proto::schema::VrrpRouterId>) {
+    debug!(active = active.len(), "vrrp active set pushed");
+    let specs = ctx.interfaces.write().await.set_vrrp_active(active);
+    if let Err(e) = ctx.driver.apply_vrrp(&specs).await {
+        warn!(error = %e, "failed to apply the vrrp active set");
     }
 }
 
@@ -781,7 +798,7 @@ mod authz_tests {
                         name: String::new()
                     }
                 ),
-                query || role == Role::Relayd || role == Role::Isisd,
+                query || matches!(role, Role::Relayd | Role::Isisd | Role::Vrrpd),
                 "{role:?} single query"
             );
             assert_eq!(
@@ -791,7 +808,7 @@ mod authz_tests {
                         name: String::new()
                     }
                 ),
-                query || role == Role::Relayd || role == Role::Isisd,
+                query || matches!(role, Role::Relayd | Role::Isisd | Role::Vrrpd),
                 "{role:?} single aggregate query"
             );
             assert_eq!(
@@ -801,13 +818,21 @@ mod authz_tests {
                         name: String::new()
                     }
                 ),
-                query || role == Role::Relayd || role == Role::Isisd,
+                query || matches!(role, Role::Relayd | Role::Isisd | Role::Vrrpd),
                 "{role:?} domain query"
             );
         }
         // nos-ribd derives connected prefixes from both, and nothing else.
         assert!(allowed(Role::Ribd, &InterfaceRequest::GetInterfaces));
         assert!(!allowed(Role::Ribd, &push));
+    }
+
+    #[test]
+    fn only_vrrpd_may_push_the_active_set() {
+        let push = InterfaceRequest::PushVrrpActive(Vec::new());
+        for role in Role::ALL {
+            assert_eq!(allowed(role, &push), role == Role::Vrrpd, "{role:?}");
+        }
     }
 
     #[test]
@@ -839,6 +864,7 @@ mod authz_tests {
                         | Role::Udldd
                         | Role::Ribd
                         | Role::Bgpd
+                        | Role::Vrrpd
                 ),
                 "{role:?} subscribe"
             );

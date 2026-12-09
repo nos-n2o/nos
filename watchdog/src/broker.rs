@@ -82,6 +82,7 @@ pub struct Sockets {
     pub ztp: PathBuf,
     pub ntp: PathBuf,
     pub probe: PathBuf,
+    pub vrrp: PathBuf,
     pub relay: PathBuf,
 }
 
@@ -384,6 +385,7 @@ async fn dispatch(
                     &s.ntp,
                     &s.probe,
                     &s.relay,
+                    &s.vrrp,
                 )
                 .await;
             if let Some(path) = resolved {
@@ -780,6 +782,7 @@ async fn vrf_name(ctx: &Ctx, table: &str) -> Option<String> {
             &s.ntp,
             &s.probe,
             &s.relay,
+            &s.vrrp,
         )
         .await?;
     let call = async {

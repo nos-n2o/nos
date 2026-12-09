@@ -15,6 +15,18 @@ use nos_proto::BgpRole::{Peer, Provider, RouteServer};
 /// A Type-2 route's `(VNI, MAC)` mobility identity, plus its ESI — `None`
 /// for every other EVPN route type, which RFC 7432 §15 mobility doesn't
 /// apply to.
+/// `evpn_mac_key` for mobility: `None` for a Default Gateway route, which
+/// mobility never tracks (#1748, `mac_mobility::is_default_gateway`).
+pub(super) fn mobility_key(
+    nlri: &EvpnNlri,
+    ext_communities: &[u64],
+) -> Option<(u32, u32, [u8; 6], [u8; 10])> {
+    if crate::mac_mobility::is_default_gateway(ext_communities) {
+        return None;
+    }
+    evpn_mac_key(nlri)
+}
+
 pub(super) fn evpn_mac_key(nlri: &EvpnNlri) -> Option<(u32, u32, [u8; 6], [u8; 10])> {
     match nlri {
         EvpnNlri::MacIp {
@@ -83,7 +95,7 @@ pub(super) fn evpn_rejected(
 /// Registers a Type-2 route's `(VNI, MAC)` as a mobility candidate (nothing
 /// for other route types).
 pub(super) fn register_mobility(mac_mobility: &mut MacMobility, route: &EvpnRoute) {
-    if let Some((vni, tag, mac, esi)) = evpn_mac_key(&route.nlri) {
+    if let Some((vni, tag, mac, esi)) = mobility_key(&route.nlri, &route.extended_communities) {
         let (seq, sticky) = route
             .extended_communities
             .iter()

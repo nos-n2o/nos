@@ -1138,6 +1138,7 @@ dependencies = [
  "futures",
  "ipnet",
  "nos-daemon",
+ "nos-dns",
  "nos-pki",
  "nos-proto",
  "nos-rpl",
@@ -1181,6 +1182,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "futures",
+ "nos-dns",
  "nos-log-client",
  "nos-pki",
  "nos-proto",
@@ -1193,6 +1195,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "nos-dhcp"
+version = "0.1.0"
+
+[[package]]
+name = "nos-dns"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.2.17",
+ "socket2",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "nos-fuzz"
 version = "0.0.0"
 dependencies = [
@@ -1202,6 +1218,9 @@ dependencies = [
  "nos-bfd",
  "nos-bgp",
  "nos-cli",
+ "nos-dhcp",
+ "nos-dns",
+ "nos-isis",
  "nos-lacp",
  "nos-lldp",
  "nos-ospf",
@@ -1211,9 +1230,35 @@ dependencies = [
  "nos-radv",
  "nos-stp",
  "nos-tacacs",
+ "nos-vrrp",
  "reedline",
  "serde_json",
  "tokio-util",
+]
+
+[[package]]
+name = "nos-isis"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "futures",
+ "hmac",
+ "ipnet",
+ "md-5",
+ "nos-daemon",
+ "nos-l2-socket",
+ "nos-log-client",
+ "nos-pki",
+ "nos-proto",
+ "nos-spf",
+ "sha1",
+ "sha2",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -1440,6 +1485,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "nos-spf"
+version = "0.1.0"
+
+[[package]]
 name = "nos-stp"
 version = "0.1.0"
 dependencies = [
@@ -1469,10 +1518,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "nos-tc"
+version = "0.1.0"
+dependencies = [
+ "netlink-sys",
+]
+
+[[package]]
 name = "nos-tcp-auth"
 version = "0.1.0"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "nos-vrrp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "futures",
+ "nos-daemon",
+ "nos-l2-socket",
+ "nos-pki",
+ "nos-proto",
+ "nos-tc",
+ "tokio",
+ "tokio-util",
+ "tracing",
 ]
 
 [[package]]

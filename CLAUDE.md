@@ -61,6 +61,7 @@ The project's Claude tooling is tracked in `.claude/`, so every worktree (incl. 
 | `probe-socket/` | `nos-probe-socket` | Raw ICMP/UDP socket FFI for `nos-probed`; no NOS deps |
 | `relay/` | `nos-relay` | DHCPv4/v6 relay (`nos-relayd`) over `nos-dhcp` packet edits — `relay/CLAUDE.md` |
 | `radv/` | `nos-radv` | IPv6 Router Advertisements (`nos-radvd`), one fixed process, raw ICMPv6 per `ra-profile` link — `radv/CLAUDE.md` |
+| `vrrp/` | `nos-vrrp` | VRRPv3 (`nos-vrrpd`), one fixed process, `AF_PACKET` per virtual router — `vrrp/CLAUDE.md` |
 | `radv-socket/` | `nos-radv-socket` | Raw ICMPv6 socket FFI for `nos-radv`; no NOS deps |
 | `bfd/` | `nos-bfd` | BFD (RFC 5880) core plus `nos-bfdd`, one fixed process — see `bfd/CLAUDE.md` |
 | `fdb/` | `nos-fdb` | Forwarding-database daemon (`nos-fdbd`) — the MAC counterpart of `nos-ribd`: one per `BroadcastDomain` with a `vni`, owning its VXLAN device and FDB; EVPN Type-2/3 in and out via `nos-bgpd` — `fdb/CLAUDE.md` |
@@ -122,7 +123,7 @@ Mechanisms live in [`docs/architecture/`](docs/architecture/README.md) (also ben
 - A subscriber sends its request and never writes again: the server must not close a subscribed connection on request-side EOF.
 
 **Process supervision** ([page](docs/architecture/supervision.md))
-- `nos-watchdogd` supervises everything; per-object families (`nos-bgpd`, `nos-ribd`, `nos-ospfd`, `nos-ospfv3d`, `nos-isisd`, `nos-fdbd`, `nos-restd`, `nos-sshd` (opt-in per table, root)) are spawned from `Request::SubscribeDiff`; `nos-interfaced`, `nos-logd`, `nos-lacpd`, `nos-lldpd`, `nos-stpd`, `nos-bfdd`, `nos-acld`, `nos-radvd`, `nos-udldd`, `nos-ztpd`, `nos-ntpd`, `nos-relayd`, `nos-probed` are single fixed processes.
+- `nos-watchdogd` supervises everything; per-object families (`nos-bgpd`, `nos-ribd`, `nos-ospfd`, `nos-ospfv3d`, `nos-isisd`, `nos-fdbd`, `nos-restd`, `nos-sshd` (opt-in per table, root)) are spawned from `Request::SubscribeDiff`; `nos-interfaced`, `nos-logd`, `nos-lacpd`, `nos-lldpd`, `nos-stpd`, `nos-bfdd`, `nos-acld`, `nos-radvd`, `nos-vrrpd`, `nos-udldd`, `nos-ztpd`, `nos-ntpd`, `nos-relayd`, `nos-probed` are single fixed processes.
 - The first diff on a connection is authoritative (stop anything not in it); `Modified` is a no-op at watchdog level because daemons re-resolve their own config.
 - Crash backoff is exponential (1s to 30s); SIGINT then 10s then kill; `docker-compose.yml` keeps `stop_grace_period: 15s`.
 - Every supervised process gets its identity on stdin (`ProcessSpec::with_identity`).

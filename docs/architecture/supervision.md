@@ -27,6 +27,8 @@ Interfaces are supervised differently: unlike `nos-bgpd`/`nos-ribd`, `nos-interf
 
 `nos-radvd` is supervised the same way: one fixed process for every link that attaches an `ra-profile`, `CAP_NET_RAW` only (uid 10015), reading config and `nos-interfaced`'s link stream like `nos-lldpd`. On a profile edit it re-advertises in place; on removal or SIGINT it sends the final lifetime-0 RAs inside the 10 s stop budget. See `radv/CLAUDE.md`.
 
+`nos-vrrpd` (VRRPv3, #1766) is supervised the same way: one fixed process for every `vrrp-group`, `CAP_NET_RAW` only (uid 10022). On SIGINT an Active virtual router sends its priority-0 advertisement and pushes its addresses off (`PushVrrpActive`) inside the stop budget; after a crash the restart pushes the empty Active set first. See `vrrp/CLAUDE.md`.
+
 `nos-udldd` (UDLD, RFC 5171) is supervised the same way: one fixed process for every `udld` interface, `CAP_NET_RAW` only (uid 10016); it pushes `SetErrDisabled { source: Udld }` to `nos-interfaced`.
 
 `nos-ztpd` (zero-touch provisioning, #1841) is supervised the same way: one fixed process, uid 10018, file caps `CAP_NET_ADMIN` (address and default route on the DHCP link, rtnetlink), `CAP_NET_RAW` (`SO_BINDTODEVICE`) and `CAP_NET_BIND_SERVICE` (UDP port 68). It runs on every start but acts only while `nos-configd` says the router is at factory default (`Request::IsFactoryDefault`); it then sends `Request::ZtpApply` to `nos-configd`. See `ztp/CLAUDE.md`.

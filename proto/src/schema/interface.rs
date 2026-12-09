@@ -259,6 +259,12 @@ pub struct Subinterface {
     #[garde(inner(custom(|d: &String, _ctx: &Config| crate::validators::description(d))))]
     #[cli(topic = SubinterfaceDescription, words = "description")]
     pub description: Option<String>,
+
+    /// `VRRPv3` groups (RFC 9568) on this link, keyed by vrid (#1766).
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = VrrpGroup, words = "vrrp-group")]
+    pub vrrp_groups: Vec<super::VrrpGroup>,
 }
 
 fn valid_subinterface_tag(tag: u16) -> garde::Result {
@@ -629,6 +635,12 @@ pub struct Interface {
     #[garde(inner(range(min = 30, max = 86400)))]
     #[cli(topic = InterfaceUdldRecovery, words = "udld-recovery")]
     pub udld_recovery: Option<u32>,
+
+    /// `VRRPv3` groups (RFC 9568) on this link, keyed by vrid (#1766).
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = VrrpGroup, words = "vrrp-group")]
+    pub vrrp_groups: Vec<super::VrrpGroup>,
 }
 
 pub(crate) fn valid_lacp_fallback_timeout(t: Option<u16>) -> garde::Result {
@@ -991,6 +1003,7 @@ mod tests {
 
     fn interface(name: &str, addresses: &[&str], routing_table: Option<&str>) -> Interface {
         Interface {
+            vrrp_groups: Vec::new(),
             udld: crate::schema::UdldMode::default(),
             udld_recovery: None,
             description: None,
@@ -1038,6 +1051,7 @@ mod tests {
     fn physical_with_l3(name: &str, addresses: &[&str], routing_table: Option<&str>) -> Interface {
         let mut iface = interface(name, &[], None);
         iface.subinterfaces = vec![Subinterface {
+            vrrp_groups: Vec::new(),
             description: None,
             shutdown: false,
             ra_profile: None,
@@ -1252,6 +1266,7 @@ mod tests {
     fn duplicate_address_different_label_still_conflicts() {
         let mut iface = interface("eth0", &[], None);
         iface.subinterfaces = vec![Subinterface {
+            vrrp_groups: Vec::new(),
             description: None,
             shutdown: false,
             ra_profile: None,
@@ -1286,6 +1301,7 @@ mod tests {
     fn loopback_with_subinterfaces_fails() {
         let mut iface = interface("loopback-rt1", &[], None);
         iface.subinterfaces = vec![Subinterface {
+            vrrp_groups: Vec::new(),
             description: None,
             shutdown: false,
             ra_profile: None,
@@ -1327,6 +1343,7 @@ mod tests {
         let mut iface = interface("eth0", &[], None);
         iface.subinterfaces = vec![
             Subinterface {
+                vrrp_groups: Vec::new(),
                 description: None,
                 shutdown: false,
                 l3: crate::schema::L3Settings::default(),
@@ -1345,6 +1362,7 @@ mod tests {
                 isis_profile: None,
             },
             Subinterface {
+                vrrp_groups: Vec::new(),
                 description: None,
                 shutdown: false,
                 l3: crate::schema::L3Settings::default(),
@@ -1371,6 +1389,7 @@ mod tests {
     fn subinterface_tag_4095_fails() {
         let mut iface = interface("eth0", &[], None);
         iface.subinterfaces = vec![Subinterface {
+            vrrp_groups: Vec::new(),
             description: None,
             shutdown: false,
             ra_profile: None,
@@ -1397,6 +1416,7 @@ mod tests {
         let mut iface = interface("eth0", &[], None);
         iface.subinterfaces = vec![
             Subinterface {
+                vrrp_groups: Vec::new(),
                 description: None,
                 shutdown: false,
                 l3: crate::schema::L3Settings::default(),
@@ -1415,6 +1435,7 @@ mod tests {
                 isis_profile: None,
             },
             Subinterface {
+                vrrp_groups: Vec::new(),
                 description: None,
                 shutdown: false,
                 l3: crate::schema::L3Settings::default(),
@@ -1458,6 +1479,8 @@ mod tests {
 
     fn domain(name: &str) -> crate::schema::BroadcastDomain {
         crate::schema::BroadcastDomain {
+            anycast_gateway_mac: None,
+            vrrp_groups: Vec::new(),
             description: None,
             ospfv3_profiles: Vec::new(),
             vni: None,

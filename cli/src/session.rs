@@ -104,6 +104,7 @@ pub enum Resolved {
     },
     /// `show multicast-snooping [<domain>]` — data-plane, valid in any mode.
     ShowUdld,
+    ShowVrrp,
     ShowZtp,
     ShowNtp,
     ShowDhcpRelay,
@@ -397,6 +398,7 @@ impl Resolved {
             | Resolved::ClearNeighbours { .. }
             | Resolved::ClearFdb { .. }
             | Resolved::ShowUdld
+            | Resolved::ShowVrrp
             | Resolved::ShowZtp
             | Resolved::ShowNtp
             | Resolved::ShowDhcpRelay
@@ -498,6 +500,7 @@ impl Resolved {
     }
 }
 
+#[allow(clippy::too_many_lines, reason = "one arm per command")]
 pub fn resolve(mode: &Mode, cmd: Command) -> Resolved {
     match cmd {
         Command::Empty => Resolved::Nothing,
@@ -518,6 +521,7 @@ pub fn resolve(mode: &Mode, cmd: Command) -> Resolved {
         Command::ShowFdb { domain, mac } => Resolved::ShowFdb { domain, mac },
         Command::ShowMulticastSnooping { domain } => Resolved::ShowMulticastSnooping { domain },
         Command::ShowUdld => Resolved::ShowUdld,
+        Command::ShowVrrp => Resolved::ShowVrrp,
         Command::ShowZtp => Resolved::ShowZtp,
         Command::ShowNtp => Resolved::ShowNtp,
         Command::ShowDhcpRelay => Resolved::ShowDhcpRelay,
@@ -731,6 +735,7 @@ fn resolve_in_transaction(path: &Path, cmd: Command) -> Resolved {
         | Command::ClearNeighbours { .. }
         | Command::ClearFdb { .. }
         | Command::ShowUdld
+        | Command::ShowVrrp
         | Command::ShowZtp
         | Command::ShowNtp
         | Command::ShowDhcpRelay

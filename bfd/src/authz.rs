@@ -8,7 +8,7 @@ pub fn allowed(role: Role, req: &BfdRequest) -> bool {
         BfdRequest::Register { .. } | BfdRequest::Deregister { .. } => {
             matches!(
                 role,
-                Role::Bgpd | Role::Ribd | Role::Ospfd | Role::Ospfv3d | Role::Isisd
+                Role::Bgpd | Role::Ribd | Role::Ospfd | Role::Ospfv3d | Role::Isisd | Role::Vrrpd
             )
         }
         BfdRequest::GetSessions { .. } | BfdRequest::GetReflector => {
@@ -49,6 +49,7 @@ mod tests {
                     Role::Ospfd,
                     Role::Ospfv3d,
                     Role::Isisd,
+                    Role::Vrrpd,
                 ][..],
             ),
             (
@@ -59,6 +60,7 @@ mod tests {
                     Role::Ospfd,
                     Role::Ospfv3d,
                     Role::Isisd,
+                    Role::Vrrpd,
                 ][..],
             ),
             (

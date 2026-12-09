@@ -28,6 +28,7 @@ ssh/CLAUDE.md 4938
 sandbox/CLAUDE.md 8192
 nexthop/CLAUDE.md 3538
 radv/CLAUDE.md 4050
+vrrp/CLAUDE.md 2900
 mdb/CLAUDE.md 8192
 watchdog/CLAUDE.md 3000
 tools/e2e/CLAUDE.md 4164

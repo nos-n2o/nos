@@ -436,6 +436,7 @@ impl FakeInterfaced {
                 InterfaceRequest::ClearNeighbours { .. } => {
                     Reply::One(InterfaceEvent::Cleared { count: 0 })
                 }
+                InterfaceRequest::PushVrrpActive(_) => Reply::One(InterfaceEvent::Applied),
                 InterfaceRequest::SubscribeLinks => Reply::Stream(
                     vec![InterfaceEvent::LinkSnapshot {
                         observed: s.observed,

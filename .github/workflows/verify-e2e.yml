@@ -19,7 +19,7 @@ on:
   workflow_dispatch:
     inputs:
       group:
-        description: "all, a group (base, drivers, rpl, ospf-core, ospf-resilience, ospf-area, ospf-v3-core, ospf-v3-dr, multi-bgp, multi-vpn, multi-evpn, pki-suite, pki-crl, interop, isis, isis-ext), an area (ospf, multi, pki) or a comma list"
+        description: "all, a group (base, drivers, rpl, ospf-core, ospf-resilience, ospf-area, ospf-v3-core, ospf-v3-dr, multi-bgp, multi-vpn, multi-evpn, pki-suite, pki-crl, interop, isis, isis-ext, vrrp), an area (ospf, multi, pki) or a comma list"
         default: all
       runs:
         description: "Runs per group (1-20), each on its own runner"
@@ -82,7 +82,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          all='["base","drivers","rpl","ospf-core","ospf-resilience","ospf-area","ospf-v3-core","ospf-v3-dr","multi-bgp","multi-vpn","multi-evpn","pki-suite","pki-crl","interop","isis","isis-ext"]'
+          all='["base","drivers","rpl","ospf-core","ospf-resilience","ospf-area","ospf-v3-core","ospf-v3-dr","multi-bgp","multi-vpn","multi-evpn","pki-suite","pki-crl","interop","isis","isis-ext","vrrp"]'
           case "$RUNS" in ''|*[!0-9]*) echo "runs must be 1-20" >&2; exit 1;; esac
           [ "$RUNS" -ge 1 ] && [ "$RUNS" -le 20 ] || { echo "runs must be 1-20" >&2; exit 1; }
           if [ -n "$PR" ]; then

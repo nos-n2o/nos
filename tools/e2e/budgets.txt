@@ -46,7 +46,7 @@ evpn-esi-srl 240
 evpn-esi-auto 100
 evpn-dataplane 140
 evpn-v6 120
-evpn-l3 80
+evpn-l3 130
 evpn-l3-chunked 280
 bfd 110
 bgp-bfd 110
@@ -111,3 +111,4 @@ isis-sr-frr 150
 isis-lfa 130
 isis-remote-lfa 120
 isis-remote-lfa-sr 160
+vrrp 80

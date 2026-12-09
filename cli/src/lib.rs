@@ -33,5 +33,6 @@ pub mod stp_client;
 pub mod table;
 pub mod udld_client;
 pub mod view;
+pub mod vrrp_client;
 pub mod watchdog_client;
 pub mod ztp_client;

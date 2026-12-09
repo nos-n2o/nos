@@ -409,6 +409,7 @@ async fn handle_text_action(
         | Resolved::ClearNeighbours { .. }
         | Resolved::ClearFdb { .. }
         | Resolved::ShowUdld
+        | Resolved::ShowVrrp
         | Resolved::ShowZtp
         | Resolved::ShowNtp
         | Resolved::ShowDhcpRelay
@@ -524,6 +525,10 @@ async fn run_query(action: Resolved, mode: Mode, socket: &Path, watchdog_socket:
         }
         Resolved::ShowUdld => {
             show_udld(watchdog_socket).await;
+            Outcome::Continue(mode)
+        }
+        Resolved::ShowVrrp => {
+            show_vrrp(watchdog_socket).await;
             Outcome::Continue(mode)
         }
         Resolved::ShowZtp => {
@@ -1936,6 +1941,18 @@ async fn show_udld(watchdog_socket: &Path) {
     };
     match udld_client::get_ports(&socket).await {
         Ok(ports) => emit(&ports, &format::none(None, "interfaces running udld")),
+        Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
+    }
+}
+
+async fn show_vrrp(watchdog_socket: &Path) {
+    let Some(socket) =
+        resolve_service(watchdog_socket, nos_proto::ServiceRef::Vrrp, "nos-vrrpd").await
+    else {
+        return;
+    };
+    match crate::vrrp_client::get_routers(&socket).await {
+        Ok(rows) => emit(&rows, &format::none(None, "vrrp virtual routers")),
         Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
     }
 }
