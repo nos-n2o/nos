@@ -11298,6 +11298,8 @@ async fn symmetric_irb(w: &World, flags_a: &[String], flags_b: &[String]) -> any
         captured.with_context(|| format!("no echo request to {IRB_HOST_IP} on router-b's {vx}"))?;
     log(format!("router-b's {vx}: {}", captured.trim()));
 
+    anycast_gateway(w).await?;
+
     log("router-b stops redistributing arp: router-a removes the host route");
     let removed = format!("removed route prefix={host_route}");
     let base = a.count(&removed);
@@ -11328,6 +11330,172 @@ async fn symmetric_irb(w: &World, flags_a: &[String], flags_b: &[String]) -> any
     w.dock.network_disconnect(NET_IRB, "router-b").await;
     w.dock.network_remove(NET_IRB).await;
     Ok(())
+}
+
+/// `evpn-l3`'s anycast gateway stage (#1748), on `IRB_DOMAIN` (stretched, its
+/// SVI on both PEs, `IRB_HOST` behind router-b): before it the SVI bridges
+/// have their own random MACs; with `anycast-gateway-mac` both take
+/// `ANYCAST_MAC` in place, the host ARPs the gateway to it, no PE installs
+/// the other's Default Gateway route for it as a remote MAC nor freezes it as
+/// a duplicate, the host keeps its gateway entry when it moves behind
+/// router-a, and a PE overriding the MAC is warned about once.
+async fn anycast_gateway(w: &World) -> anyhow::Result<()> {
+    let (a, b) = (w.a()?, w.b()?);
+    log("anycast gateway: before it, each PE's SVI bridge has its own MAC");
+    let (ma, mb) = (svi_mac(w, a).await?, svi_mac(w, b).await?);
+    if ma == mb {
+        bail!("both SVI bridges already share {ma} before anycast-gateway-mac");
+    }
+    let dup = "duplicate mac detected";
+    let dup_base = (a.count(dup), b.count(dup));
+    for r in [a, b] {
+        r.edit(|c| {
+            c.anycast_gateway_mac = Some(ANYCAST_MAC.parse().map_err(anyhow::Error::msg)?);
+            let d = c
+                .broadcast_domains
+                .iter_mut()
+                .find(|d| d.name == IRB_DOMAIN)
+                .context("no irb domain")?;
+            // The SVI's MAC+IP goes out as a Default Gateway Type-2.
+            d.connected_redistribute = Some("r1".to_string());
+            Ok(())
+        })
+        .await?;
+    }
+    for r in [a, b] {
+        let mut mac = String::new();
+        for _ in 0..30 {
+            mac = svi_mac(w, r).await?;
+            if mac == ANYCAST_MAC {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        if mac != ANYCAST_MAC {
+            bail!("{}: SVI bridge MAC is {mac}, not {ANYCAST_MAC}", r.name());
+        }
+    }
+
+    log("the host resolves its gateway to the anycast MAC");
+    host_sh(w, IRB_HOST, "ip neigh flush all").await?;
+    ping_until(w, IRB_HOST, IRB_GW, 30).await?;
+    let neigh = host_sh(w, IRB_HOST, &format!("ip neigh show {IRB_GW}")).await?;
+    if !neigh.contains(ANYCAST_MAC) {
+        bail!("{IRB_HOST}'s gateway entry is not the anycast MAC: {neigh}");
+    }
+
+    log("each PE gets the other's Default Gateway route and installs nothing for it");
+    let dg = format!("evpn route learned peer=.* route_type=2 .*\\[{IRB_GW}\\]");
+    a.wait(&dg).await?;
+    b.wait(&dg).await?;
+    for r in [a, b] {
+        let fdb = r
+            .rest_expect(Method::GET, &format!("/v1/fdb/{IRB_DOMAIN}"), None, 200)
+            .await?;
+        let t: serde_json::Value = serde_json::from_str(&fdb)?;
+        let remote = t["macs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|m| m["mac"] == ANYCAST_MAC && m["vtep"].is_string());
+        if remote {
+            bail!("{}: the anycast MAC is a remote FDB entry: {fdb}", r.name());
+        }
+    }
+    a.assert_absent(dup, dup_base.0).await?;
+    b.assert_absent(dup, dup_base.1).await?;
+
+    log("the host moves behind router-a and keeps its gateway entry");
+    w.dock.network_disconnect(NET_IRB, "router-b").await;
+    w.dock.network_connect(NET_IRB, "router-a").await;
+    netns(w, "router-a", &["ip", "addr", "flush", "dev", "eth2"]).await?;
+    a.edit(|c| {
+        c.interfaces.push(nos_proto::Interface {
+            name: "eth2".to_string(),
+            switching_profile: Some("sp-irb".to_string()),
+            ..Default::default()
+        });
+        if !c.switching_profiles.iter().any(|p| p.name == "sp-irb") {
+            c.switching_profiles.push(nos_proto::SwitchingProfile {
+                name: "sp-irb".to_string(),
+                members: vec![nos_proto::SwitchingProfileMember {
+                    broadcast_domain: IRB_DOMAIN.to_string(),
+                    tag: nos_proto::VlanTag::Untagged,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+        }
+        Ok(())
+    })
+    .await?;
+    ping_until(w, IRB_HOST, IRB_GW, 30).await?;
+    let neigh = host_sh(w, IRB_HOST, &format!("ip neigh show {IRB_GW}")).await?;
+    if !neigh.contains(ANYCAST_MAC) {
+        bail!("{IRB_HOST}'s gateway entry changed after the move: {neigh}");
+    }
+    a.assert_absent(dup, dup_base.0).await?;
+
+    log("router-b overrides the domain's MAC: router-a warns once");
+    let warn = format!(
+        "default gateway mac differs from the local anycast gateway mac domain={IRB_DOMAIN} pe={IP_B} mac={ANYCAST_MAC_B}"
+    );
+    let warn_base = a.count(&warn);
+    b.edit(|c| {
+        let d = c
+            .broadcast_domains
+            .iter_mut()
+            .find(|d| d.name == IRB_DOMAIN)
+            .context("no irb domain")?;
+        d.anycast_gateway_mac = Some(ANYCAST_MAC_B.parse().map_err(anyhow::Error::msg)?);
+        Ok(())
+    })
+    .await?;
+    a.wait_new(&warn, warn_base, 30).await?;
+    // timer: nos-interfaced resync 10s
+    a.assert_quiet(&warn, warn_base + 1, 12).await?;
+
+    // Back as the stage found it: router-b's link, no anycast MAC.
+    a.edit(|c| {
+        c.interfaces.retain(|i| i.name != "eth2");
+        Ok(())
+    })
+    .await?;
+    w.dock.network_disconnect(NET_IRB, "router-a").await;
+    w.dock.network_connect(NET_IRB, "router-b").await;
+    netns(w, "router-b", &["ip", "addr", "flush", "dev", "eth2"]).await?;
+    for r in [a, b] {
+        r.edit(|c| {
+            c.anycast_gateway_mac = None;
+            if let Some(d) = c
+                .broadcast_domains
+                .iter_mut()
+                .find(|d| d.name == IRB_DOMAIN)
+            {
+                d.anycast_gateway_mac = None;
+                d.connected_redistribute = None;
+            }
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+/// The MAC of `r`'s `IRB_DOMAIN` bridge, from `show fdb` (bridge name) and
+/// the kernel.
+async fn svi_mac(w: &World, r: &Router) -> anyhow::Result<String> {
+    let fdb = r
+        .rest_expect(Method::GET, &format!("/v1/fdb/{IRB_DOMAIN}"), None, 200)
+        .await?;
+    let t: serde_json::Value = serde_json::from_str(&fdb)?;
+    let bridge = t["bridge"]
+        .as_str()
+        .context("show fdb has no bridge yet")?
+        .to_string();
+    let path = format!("/sys/class/net/{bridge}/address");
+    let out = netns(w, r.name(), &["cat", &path]).await?;
+    Ok(out.trim().to_string())
 }
 
 /// `evpn-l3-chunked`'s IP-VRFs: `(table, L3 VNI)`. The first is `L3_TABLE`

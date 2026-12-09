@@ -405,6 +405,15 @@ pub const IRB_RD_B: &str = "65002:10300";
 pub const IRB_GW: &str = "198.18.3.1";
 pub const IRB_HOST: &str = "e2e-irb";
 pub const IRB_HOST_IP: &str = "198.18.3.20";
+/// `vrrp`'s LAN (both routers' eth1 and `VRRP_HOST`) and router-a's tracked link (eth2).
+pub const NET_VRRP: &str = "nos-verify-net-vrrp";
+pub const NET_VRRP_TRACK: &str = "nos-verify-net-vrrp-track";
+pub const VRRP_HOST: &str = "e2e-vrrp";
+pub const VRRP_DOMAIN: &str = "vrrpbd";
+/// `evpn-l3`'s anycast gateway MAC (#1748), on both PEs.
+pub const ANYCAST_MAC: &str = "02:00:5e:10:00:01";
+/// The per-domain override router-b takes at the end of the stage.
+pub const ANYCAST_MAC_B: &str = "02:00:5e:10:00:02";
 /// `evpn-v6`: each PE's IPv6 VTEP/BGP address on eth0 (in `SUBNET6`, above
 /// the low addresses docker hands out — nos-interfaced removes docker's own
 /// anyway), selected as the VTEP by its label.

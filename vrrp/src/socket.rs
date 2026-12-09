@@ -92,7 +92,7 @@ async fn act<P: Port>(inp: &Inputs, m: &Machine, cfg: &VrCfg, sock: &P, actions:
     for a in actions {
         match a {
             Action::BecomeActive => {
-                info!(interface = %cfg.vr.attach, vrid = cfg.vr.group.vrid, family = cfg.family(), state = "active", "vrrp state changed");
+                info!(interface = %cfg.vr.attach, vrid = cfg.vr.group.vrid, family = %cfg.family(), state = %nos_proto::VrrpState::Active, "vrrp state changed");
                 if !inp.pusher.set(&cfg.id(), true).await {
                     warn!(
                         vrid = cfg.vr.group.vrid,
@@ -102,7 +102,7 @@ async fn act<P: Port>(inp: &Inputs, m: &Machine, cfg: &VrCfg, sock: &P, actions:
             }
             Action::BecomeBackup => {
                 if m.transitions > 0 {
-                    info!(interface = %cfg.vr.attach, vrid = cfg.vr.group.vrid, family = cfg.family(), state = %m.state, "vrrp state changed");
+                    info!(interface = %cfg.vr.attach, vrid = cfg.vr.group.vrid, family = %cfg.family(), state = %m.state, "vrrp state changed");
                 }
                 let _ = inp.pusher.set(&cfg.id(), false).await;
             }

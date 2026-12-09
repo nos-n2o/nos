@@ -8,6 +8,7 @@
 # Smoke: what every phase goes through (wire types, config, REST, logs, the harness itself).
 proto/ base drivers rpl ospf-core multi-bgp pki-suite
 udld/ drivers
+vrrp/ vrrp
 ztp/ drivers
 ntp/ base
 dns/ drivers
@@ -42,6 +43,7 @@ tools/e2e/src/phases/frr.rs multi-vpn ospf-area interop multi-evpn isis isis-ext
 tools/e2e/src/phases/ospf_frr.rs interop
 tools/e2e/src/phases/aaa_interop.rs interop
 tools/e2e/src/phases/evpn_frr.rs multi-evpn
+tools/e2e/src/phases/vrrp.rs vrrp
 tools/e2e/src/phases/evpn_srl.rs multi-evpn
 tools/e2e/src/phases/l2_interop.rs interop
 tools/e2e/src/phases/l2_protect.rs drivers
@@ -94,7 +96,7 @@ tools/route-stub/ base drivers multi-evpn
 
 # Kernel drivers and L2: `drivers` plus the shard holding the area's other phases.
 rib/ base drivers rpl ospf-core multi-bgp multi-vpn multi-evpn isis isis-ext
-interface/ drivers multi-evpn
+interface/ drivers multi-evpn vrrp
 lacp/ drivers multi-evpn interop
 lldp/ drivers interop
 stp/ drivers

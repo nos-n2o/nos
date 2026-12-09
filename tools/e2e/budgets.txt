@@ -111,3 +111,4 @@ isis-sr-frr 150
 isis-lfa 130
 isis-remote-lfa 120
 isis-remote-lfa-sr 160
+vrrp 180
