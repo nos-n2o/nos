@@ -49,7 +49,8 @@ Config is a `BroadcastDomain` (`vni`, `rd`, route targets, `vtep_source`, `redis
 - Types 7/8 (#1580): `refresh_sync` polls segment-port MDB timers (a leave raises no event); `sync_routes` originates, `synced_group` installs `Installed::PortGroup` (permanent MDB entry); never `max_remote_macs`. evpn-vxlan.md.
 - ES route RDs: `es_rd`.
 - Ceilings are `ponytail:` comments in `fdb/src` (HRW only nos-to-nos, 255 nexthops + groups per domain, 16 segments, reserved mark bits, `del_segment_mac`).
+- OISM (RFC 9625, #1834): pure `oism.rs`; only the SBD originates SMETs; `mrouted_client.rs` pushes interest.
 
-`nos-e2e evpn-fdb`, `evpn-mcast`, `evpn-qinvni`, `evpn-esi`, `evpn-single-active`, `evpn-dataplane`, `evpn-v6` are the end-to-end proof.
+End-to-end proof: the `evpn-*` phases (`docs/e2e-phases.md`).
 
 Details: [implementation notes](../docs/protocols/evpn-vxlan.md#implementation-notes-nos-fdbd).

@@ -18,8 +18,9 @@ One fixed process (`nos-mrouted`, uid 10022, caps `cap_net_admin,cap_net_raw`) f
 - `pimreg<table>`/`pim6reg<table>` is enslaved to the VRF (`Output::EnslaveRegister`), or decapsulated Registers miss the table.
 - Assert is unit-tested only (`pim/assert.rs`), not applied to the kernel (owner decision).
 - Link-local groups are never routed or reported; SSM ranges never get `(*,G)`.
+- OISM (#1834): RPF over the L3 VNI (`rpf::SbdAlias`) is the SBD; `Input::Interest` adds a domain's SVI as oif; SBD arrivals never go back into the source's subnet; with `peg` only the PEG DR registers a no-PIM domain's source. The IPC server feeds pushes through `Engine::feed`.
 - RPF: highest next hop of the winning candidate; a next hop on no multicast link of the table is a failure. `nos-ribd`'s `SubscribeRouteChanges` triggers a re-lookup of every cached address.
 
 ## Log anchors (asserted by `nos-e2e`)
 
-`multicast link added`, `mroute upcall nocache`, `mroute installed table= group= source= iif= oifs=`, `mroute removed table= source= group=`, `mroute spt-switch`, `igmp membership changed`, `mld membership changed`, `pim neighbor up|down`, `pim dr changed`, `pim join received`, `pim join sent`, `pim register received`, `pim register-stop sent|received`, `pim rp-set updated`.
+`multicast link added`, `mroute upcall nocache`, `mroute installed table= group= source= iif= oifs=`, `mroute removed table= source= group=`, `mroute spt-switch`, `igmp membership changed`, `mld membership changed`, `pim neighbor up|down`, `pim dr changed`, `pim join received`, `pim join sent`, `pim register received`, `pim register-stop sent|received`, `pim rp-set updated`, `oism remote interest changed table= domain= flows=`, `oism peg dr changed`.

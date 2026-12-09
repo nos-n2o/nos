@@ -50,6 +50,7 @@ set multicast pim enabled
 - `nos-mrouted` restart: the kernel drops the multicast routes with the sockets; they come back from IGMP/MLD and PIM state, so forwarding can stop for up to one query interval.
 - Under an anycast gateway (EVPN), each PE queries on its own SVI: queries are not sent over the VXLAN tunnel.
 - Assert (two forwarders on one LAN) is computed but not applied to the kernel: the LAN gets duplicates until one join state times out.
+- EVPN OISM (RFC 9625) uses this routing between the domains of an IP-VRF: [EVPN/VXLAN, OISM](evpn-vxlan.md#route-multicast-between-domains-oism).
 
 ## Show
 

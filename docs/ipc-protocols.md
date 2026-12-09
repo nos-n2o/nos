@@ -34,7 +34,7 @@ This page covers what the Rust docs cannot say: framing, connection life cycle a
 | `lacp`, `lldp`, `radv` | `nos-lacpd`, `nos-lldpd`, `nos-radvd` | one each | none (no `allowed` function in the crate) |
 | `relay` | `nos-relayd` | one | `allowed(role, &request)`: `Status` for `User`/`Restd` |
 | `probe` | `nos-probed` | one | `allowed(role, &request)`: `Run` for `User`/`Restd`; then `GetUserRole` at `nos-configd` |
-| `mroute` | `nos-mrouted` | one | `nos_proto::mroute::allowed`: the `Get*` queries for `User`/`Restd`, `SubscribeMembership` for `Fdbd` (#1834) |
+| `mroute` | `nos-mrouted` | one | `nos_proto::mroute::allowed`: the `Get*` queries for `User`/`Restd`, `SubscribeMembership`, `SubscribeSgInterest`, `PushInterest` and `SetGatewayDr` for `Fdbd` (OISM, #1834) |
 
 ## Connection life cycle
 
