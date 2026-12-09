@@ -15,15 +15,15 @@ use nos_proto::{
     ServiceRef, Topic, DEFAULT_CONFIG_SOCKET,
 };
 
-use crate::command::RouteQuery;
+use crate::command::{MulticastView, RouteQuery};
 use crate::pipe::{self, JqStream, JsonArray, Output};
 use crate::session::{self, Mode, Resolved};
 use crate::spec::{self, Doc};
 use crate::{
     acl_client, bfd_client, bgp_client, client, fdb_client, format, interface_client, isis_client,
-    lacp_client, lldp_client, log_client, ntp_client, ospf_client, ospfv3_client, probe_client,
-    radv_client, relay_client, rib_client, stp_client, udld_client, view, watchdog_client,
-    ztp_client,
+    lacp_client, lldp_client, log_client, mrouted_client, ntp_client, ospf_client, ospfv3_client,
+    probe_client, radv_client, relay_client, rib_client, stp_client, udld_client, view,
+    watchdog_client, ztp_client,
 };
 
 /// Per-session cache of operation documentation fetched from `nos-configd`,
@@ -409,6 +409,8 @@ async fn handle_text_action(
         | Resolved::ClearNeighbours { .. }
         | Resolved::ClearFdb { .. }
         | Resolved::ShowUdld
+        | Resolved::ShowMulticast { .. }
+        | Resolved::ShowPimRpHash { .. }
         | Resolved::ShowZtp
         | Resolved::ShowNtp
         | Resolved::ShowDhcpRelay
@@ -524,6 +526,14 @@ async fn run_query(action: Resolved, mode: Mode, socket: &Path, watchdog_socket:
         }
         Resolved::ShowUdld => {
             show_udld(watchdog_socket).await;
+            Outcome::Continue(mode)
+        }
+        Resolved::ShowMulticast { view, ipv6 } => {
+            show_multicast(watchdog_socket, view, ipv6).await;
+            Outcome::Continue(mode)
+        }
+        Resolved::ShowPimRpHash { table, group } => {
+            show_pim_rp_hash(watchdog_socket, table, group).await;
             Outcome::Continue(mode)
         }
         Resolved::ShowZtp => {
@@ -1937,6 +1947,92 @@ async fn show_udld(watchdog_socket: &Path) {
     match udld_client::get_ports(&socket).await {
         Ok(ports) => emit(&ports, &format::none(None, "interfaces running udld")),
         Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
+    }
+}
+
+/// One `nos-mrouted` query, or why not (printed to stderr).
+async fn mrouted_query(
+    watchdog_socket: &Path,
+    request: nos_proto::mroute::MroutedRequest,
+) -> Option<nos_proto::mroute::MroutedEvent> {
+    let socket = resolve_service(
+        watchdog_socket,
+        nos_proto::ServiceRef::Mrouted,
+        "nos-mrouted",
+    )
+    .await?;
+    match mrouted_client::query(&socket, request).await {
+        Ok(event) => Some(event),
+        Err(e) => {
+            eprintln!("error: {}", format::sanitize(&e.to_string()));
+            None
+        }
+    }
+}
+
+/// `show ip|ipv6 ...` multicast lists (#1827): one family of the reply.
+async fn show_multicast(watchdog_socket: &Path, view: MulticastView, ipv6: bool) {
+    use nos_proto::mroute::{MroutedEvent as E, MroutedRequest as R};
+    let request = match view {
+        MulticastView::Mroute => R::GetMroutes,
+        MulticastView::Groups => R::GetMembership,
+        MulticastView::MembershipInterfaces | MulticastView::PimInterfaces => R::GetInterfaces,
+        MulticastView::PimNeighbors => R::GetPimNeighbors,
+        MulticastView::PimRp => R::GetPimRp,
+        MulticastView::PimBsr => R::GetPimBsr,
+    };
+    let Some(event) = mrouted_query(watchdog_socket, request).await else {
+        return;
+    };
+    let family = |a: std::net::IpAddr| a.is_ipv6() == ipv6;
+    match (view, event) {
+        (MulticastView::Mroute, E::Mroutes(mut v)) => {
+            v.retain(|e| family(e.group));
+            emit(&v, &format::none(None, "multicast routes"));
+        }
+        (MulticastView::Groups, E::Membership(mut v)) => {
+            v.retain(|e| family(e.group));
+            emit(&v, &format::none(None, "groups joined"));
+        }
+        (MulticastView::MembershipInterfaces, E::Interfaces(mut v)) => {
+            v.retain(|e| e.ipv6 == ipv6 && e.membership);
+            emit(&v, &format::none(None, "interfaces running igmp/mld"));
+        }
+        (MulticastView::PimInterfaces, E::Interfaces(mut v)) => {
+            v.retain(|e| e.ipv6 == ipv6 && e.pim);
+            emit(&v, &format::none(None, "interfaces running pim"));
+        }
+        (MulticastView::PimNeighbors, E::PimNeighbors(mut v)) => {
+            v.retain(|e| family(e.address));
+            emit(&v, &format::none(None, "pim neighbors"));
+        }
+        (MulticastView::PimRp, E::PimRp(mut v)) => {
+            v.retain(|e| family(e.rp));
+            emit(&v, &format::none(None, "pim rps"));
+        }
+        (MulticastView::PimBsr, E::PimBsr(mut v)) => {
+            v.retain(|e| e.ipv6 == ipv6);
+            emit(&v, &format::none(None, "pim bsr state"));
+        }
+        _ => eprintln!("error: nos-mrouted sent an unexpected reply"),
+    }
+}
+
+/// `show ip|ipv6 pim rp-hash <table> <group>` (#1827).
+async fn show_pim_rp_hash(watchdog_socket: &Path, table: String, group: std::net::IpAddr) {
+    use nos_proto::mroute::{MroutedEvent as E, MroutedRequest as R};
+    let request = R::GetPimRpHash {
+        table: table.clone(),
+        group,
+    };
+    match mrouted_query(watchdog_socket, request).await {
+        Some(E::PimRpHash(Some(hash))) => emit(&hash, ""),
+        Some(E::PimRpHash(None)) => println!(
+            "{}",
+            format::sanitize_line(&format!("no multicast routing in table {table}"))
+        ),
+        Some(_) => eprintln!("error: nos-mrouted sent an unexpected reply"),
+        None => {}
     }
 }
 
