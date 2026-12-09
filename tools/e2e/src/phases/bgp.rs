@@ -11298,8 +11298,6 @@ async fn symmetric_irb(w: &World, flags_a: &[String], flags_b: &[String]) -> any
         captured.with_context(|| format!("no echo request to {IRB_HOST_IP} on router-b's {vx}"))?;
     log(format!("router-b's {vx}: {}", captured.trim()));
 
-    anycast_gateway(w).await?;
-
     log("router-b stops redistributing arp: router-a removes the host route");
     let removed = format!("removed route prefix={host_route}");
     let base = a.count(&removed);
@@ -11315,6 +11313,8 @@ async fn symmetric_irb(w: &World, flags_a: &[String], flags_b: &[String]) -> any
     })
     .await?;
     a.wait_new(&removed, base, 30).await?;
+
+    anycast_gateway(w).await?;
 
     for r in [a, b] {
         r.edit(|c| {
