@@ -637,9 +637,7 @@ async fn dispatch(ctx: &Context, family: IgpFamily, req: RibRequest) -> Option<R
             ))
         }
         // Taken by `handle_connection` (a stream, not a reply).
-        RibRequest::SubscribeBest => None,
-        // Served by `handle_connection` itself (a push, not a reply).
-        RibRequest::SubscribeRouteChanges => None,
+        RibRequest::SubscribeBest | RibRequest::SubscribeRouteChanges => None,
     }
 }
 
