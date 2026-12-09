@@ -14,6 +14,25 @@ pub enum RouteQuery {
     Filter(nos_proto::RouteFilter),
 }
 
+/// What a `show ip|ipv6 <multicast>` command lists (#1827).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MulticastView {
+    /// `mroute`: the multicast routes.
+    Mroute,
+    /// `igmp groups` / `mld groups`: the group memberships.
+    Groups,
+    /// `igmp interface` / `mld interface`: links with IGMP/MLD.
+    MembershipInterfaces,
+    /// `pim interface`: links with PIM.
+    PimInterfaces,
+    /// `pim neighbor`.
+    PimNeighbors,
+    /// `pim rp`: the RP-Set.
+    PimRp,
+    /// `pim bsr`: the Bootstrap Router state.
+    PimBsr,
+}
+
 /// A parsed REPL input line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -58,6 +77,16 @@ pub enum Command {
     ShowUdld,
     /// `show vrrp` (#1766).
     ShowVrrp,
+    /// `show ip|ipv6 mroute|igmp|mld|pim ...` (#1827), one family.
+    ShowMulticast {
+        view: MulticastView,
+        ipv6: bool,
+    },
+    /// `show ip|ipv6 pim rp-hash <table> <group>` (#1827).
+    ShowPimRpHash {
+        table: String,
+        group: IpAddr,
+    },
     /// `show ztp` (#1841).
     ShowZtp,
     /// `show ntp` (#1769).
@@ -528,6 +557,51 @@ mod tests {
     #[test]
     fn show_ztp_parses() {
         assert_eq!(Command::parse("show ztp"), Command::ShowZtp);
+    }
+
+    #[test]
+    fn multicast_commands_parse() {
+        use MulticastView as V;
+        for (line, view, ipv6) in [
+            ("show ip mroute", V::Mroute, false),
+            ("show ipv6 mroute", V::Mroute, true),
+            ("show ip igmp groups", V::Groups, false),
+            ("show ipv6 mld groups", V::Groups, true),
+            ("show ip igmp interface", V::MembershipInterfaces, false),
+            ("show ipv6 mld interface", V::MembershipInterfaces, true),
+            ("show ip pim interface", V::PimInterfaces, false),
+            ("show ipv6 pim interface", V::PimInterfaces, true),
+            ("show ip pim neighbor", V::PimNeighbors, false),
+            ("show ipv6 pim neighbor", V::PimNeighbors, true),
+            ("show ip pim rp", V::PimRp, false),
+            ("show ipv6 pim rp", V::PimRp, true),
+            ("show ip pim bsr", V::PimBsr, false),
+            ("show ipv6 pim bsr", V::PimBsr, true),
+        ] {
+            assert_eq!(
+                Command::parse(line),
+                Command::ShowMulticast { view, ipv6 },
+                "{line}"
+            );
+        }
+        assert_eq!(
+            Command::parse("show ip pim rp-hash rt1 239.1.1.1"),
+            Command::ShowPimRpHash {
+                table: "rt1".into(),
+                group: "239.1.1.1".parse().unwrap(),
+            }
+        );
+        assert_eq!(
+            Command::parse("show ipv6 pim rp-hash rt1 ff3e::1"),
+            Command::ShowPimRpHash {
+                table: "rt1".into(),
+                group: "ff3e::1".parse().unwrap(),
+            }
+        );
+        assert!(!matches!(
+            Command::parse("show ip pim rp-hash rt1 nope"),
+            Command::ShowPimRpHash { .. }
+        ));
     }
 
     #[test]

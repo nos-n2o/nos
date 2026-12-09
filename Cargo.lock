@@ -2236,6 +2236,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "nos-mroute"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "socket2",
+ "tokio",
+]
+
+[[package]]
+name = "nos-mrouted"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "futures",
+ "ipnet",
+ "nos-daemon",
+ "nos-mroute",
+ "nos-pki",
+ "nos-proto",
+ "nos-test-support",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "nos-nexthop"
 version = "0.1.0"
 dependencies = [

@@ -333,6 +333,18 @@ struct Args {
     #[arg(long, default_value = "/run/nos/relay.sock")]
     relayd_listen_socket: PathBuf,
 
+    /// Path to the nos-mrouted binary to supervise (routed multicast, #1827).
+    #[arg(long, default_value = "/usr/local/bin/nos-mrouted")]
+    mrouted_bin: PathBuf,
+
+    /// Extra arguments forwarded to nos-mrouted.
+    #[arg(long = "mrouted-arg", allow_hyphen_values = true)]
+    mrouted_flags: Vec<String>,
+
+    /// Unix socket nos-mrouted listens on; served out for `ServiceRef::Mrouted`.
+    #[arg(long, default_value = "/run/nos/mrouted.sock")]
+    mrouted_listen_socket: PathBuf,
+
     /// Path to nos-configd's IPC Unix socket, used by the watchdog itself to
     /// subscribe to BGP instance and routing table changes. Independent of
     /// `--configd-arg`, which is an opaque pass-through to the child — if
@@ -594,6 +606,7 @@ async fn main() -> anyhow::Result<()> {
             probe: args.probed_listen_socket,
             relay: args.relayd_listen_socket,
             vrrp: args.vrrpd_listen_socket.clone(),
+            mrouted: args.mrouted_listen_socket,
         },
         pki.clone(),
     )
@@ -732,6 +745,13 @@ impl FixedSupervision<'_> {
                 Role::Vrrpd,
                 Some(&args.vrrpd_listen_socket),
                 args.vrrpd_flags.clone(),
+            ),
+            (
+                "nos-mrouted",
+                args.mrouted_bin.clone(),
+                Role::Mrouted,
+                Some(&args.mrouted_listen_socket),
+                args.mrouted_flags.clone(),
             ),
         ];
         fixed

@@ -1155,6 +1155,66 @@ InterfaceL3Urpf,
     VrrpTrack,
     /// `VrrpGroup.shutdown`
     VrrpShutdown,
+    /// `RoutingTable.multicast_routing` (#1827)
+    RoutingTableMulticastRouting,
+    /// `MulticastRouting.enabled`
+    MulticastRoutingEnabled,
+    /// `MulticastRouting.ssm_ranges`
+    MulticastSsmRange,
+    /// `MulticastRouting.rp`
+    MulticastRp,
+    /// `StaticRp.groups` and `RpCandidate.groups`
+    MulticastRpGroups,
+    /// `StaticRp.override`
+    MulticastRpOverride,
+    /// `MulticastRouting.rp_candidates`
+    MulticastRpCandidate,
+    /// `RpCandidate.priority` and `BsrCandidate.priority`
+    MulticastCandidatePriority,
+    /// `RpCandidate.adv_period`
+    MulticastRpAdvPeriod,
+    /// `MulticastRouting.bsr_candidates`
+    MulticastBsrCandidate,
+    /// `BsrCandidate.hash_mask_len`
+    MulticastBsrHashMaskLen,
+    /// `MulticastRouting.spt_threshold`
+    MulticastSptThreshold,
+    /// `MulticastRouting.register_suppression`
+    MulticastRegisterSuppression,
+    /// `MulticastRouting.register_source`
+    MulticastRegisterSource,
+    /// `Interface`/`Subinterface`/`BroadcastDomain.multicast`
+    InterfaceMulticast,
+    /// `MulticastInterface.igmp`
+    MulticastIgmp,
+    /// `MulticastInterface.mld`
+    MulticastMld,
+    /// `MulticastInterface.igmp_version`
+    MulticastIgmpVersion,
+    /// `MulticastInterface.mld_version`
+    MulticastMldVersion,
+    /// `MulticastInterface.query_interval`
+    MulticastQueryInterval,
+    /// `MulticastInterface.query_response`
+    MulticastQueryResponse,
+    /// `MulticastInterface.robustness`
+    MulticastRobustness,
+    /// `MulticastInterface.last_member_query`
+    MulticastLastMemberQuery,
+    /// `MulticastInterface.ttl_threshold`
+    MulticastTtlThreshold,
+    /// `MulticastInterface.pim`
+    Pim,
+    /// `PimInterface.enabled`
+    PimEnabled,
+    /// `PimInterface.hello_interval`
+    PimHelloInterval,
+    /// `PimInterface.dr_priority`
+    PimDrPriority,
+    /// `PimInterface.join_prune_interval`
+    PimJoinPruneInterval,
+    /// `PimInterface.prune_delay`
+    PimPruneDelay,
 }
 
 /// What an operation does, authored by `nos-config` and served to any client

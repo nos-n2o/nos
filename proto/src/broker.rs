@@ -77,6 +77,9 @@ pub enum ServiceRef {
     /// The single `nos-vrrpd` instance, resolved directly like `Radv`.
     /// Appended (postcard indexes variants by position).
     Vrrp,
+    /// The single `nos-mrouted` instance (#1827), resolved directly like
+    /// `Probe`. Appended (postcard indexes variants by position).
+    Mrouted,
 }
 
 impl ServiceRef {
@@ -105,6 +108,7 @@ impl ServiceRef {
             ServiceRef::Probe => Role::Probed,
             ServiceRef::IsisInstance(_) => Role::Isisd,
             ServiceRef::Vrrp => Role::Vrrpd,
+            ServiceRef::Mrouted => Role::Mrouted,
         }
     }
 
@@ -132,7 +136,8 @@ impl ServiceRef {
             | ServiceRef::Ntp
             | ServiceRef::Relay
             | ServiceRef::Probe
-            | ServiceRef::Vrrp => "",
+            | ServiceRef::Vrrp
+            | ServiceRef::Mrouted => "",
         }
     }
 }
@@ -199,11 +204,13 @@ pub enum Role {
     Isisd,
     /// `nos-vrrpd`. Appended (postcard indexes variants by position).
     Vrrpd,
+    /// `nos-mrouted` (#1827). Appended like `Isisd`.
+    Mrouted,
 }
 
 impl Role {
     /// Every role, in declaration order.
-    pub const ALL: [Role; 25] = [
+    pub const ALL: [Role; 26] = [
         Role::Watchdog,
         Role::Configd,
         Role::Logd,
@@ -229,6 +236,7 @@ impl Role {
         Role::User,
         Role::Isisd,
         Role::Vrrpd,
+        Role::Mrouted,
     ];
 
     /// The role's name as used in `nos://<role>/<name>` identities.
@@ -259,6 +267,7 @@ impl Role {
             Role::User => "user",
             Role::Isisd => "isisd",
             Role::Vrrpd => "vrrpd",
+            Role::Mrouted => "mrouted",
         }
     }
 
@@ -706,6 +715,7 @@ mod tests {
             (ServiceRef::Ntp, Role::Ntpd),
             (ServiceRef::Relay, Role::Relayd),
             (ServiceRef::Probe, Role::Probed),
+            (ServiceRef::Mrouted, Role::Mrouted),
         ] {
             assert_eq!(r.role(), role);
         }

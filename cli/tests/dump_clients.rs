@@ -193,3 +193,31 @@ async fn udld_ports_and_clear_round_trip() {
         .unwrap_err();
     assert!(err.to_string().contains("could not connect to nos-udldd"));
 }
+
+#[tokio::test]
+async fn mrouted_query_round_trip_and_errors() {
+    use nos_cli::mrouted_client;
+    use nos_proto::mroute::{MroutedEvent, MroutedRequest};
+    for (reply, ok) in [
+        (MroutedEvent::PimRp(Vec::new()), true),
+        (MroutedEvent::Error("bad table".into()), false),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("m.sock");
+        let listener = shared().identity("mrouted", "").listen(&path).unwrap();
+        let server = tokio::spawn(serve_once(listener, MroutedRequest::GetPimRp, reply));
+        let got = mrouted_client::query(&path, MroutedRequest::GetPimRp).await;
+        assert_eq!(got.is_ok(), ok);
+        if let Err(e) = got {
+            assert_eq!(e.to_string(), "nos-mrouted: bad table");
+        }
+        server.await.unwrap();
+    }
+    let err = mrouted_client::query(
+        std::path::Path::new("/nonexistent/mrouted.sock"),
+        MroutedRequest::GetMroutes,
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("could not connect to nos-mrouted"));
+}

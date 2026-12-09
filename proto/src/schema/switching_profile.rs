@@ -276,6 +276,7 @@ mod tests {
         BroadcastDomain {
             anycast_gateway_mac: None,
             vrrp_groups: Vec::new(),
+            multicast: crate::schema::MulticastInterface::default(),
             description: None,
             ospfv3_profiles: Vec::new(),
             vni: None,

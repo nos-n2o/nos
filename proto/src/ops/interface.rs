@@ -499,6 +499,7 @@ mod tests {
     fn interface(name: &str) -> Interface {
         Interface {
             vrrp_groups: Vec::new(),
+            multicast: crate::schema::MulticastInterface::default(),
             udld: crate::schema::UdldMode::default(),
             udld_recovery: None,
             description: None,
@@ -563,6 +564,7 @@ mod tests {
         let mut cfg = Config {
             interfaces: vec![Interface {
                 vrrp_groups: Vec::new(),
+                multicast: crate::schema::MulticastInterface::default(),
                 udld: crate::schema::UdldMode::default(),
                 udld_recovery: None,
                 description: None,

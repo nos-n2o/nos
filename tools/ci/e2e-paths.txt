@@ -9,6 +9,8 @@
 proto/ base drivers rpl ospf-core multi-bgp pki-suite
 udld/ drivers
 vrrp/ vrrp
+mroute/ multicast
+mrouted/ multicast
 ztp/ drivers
 ntp/ base
 dns/ drivers
@@ -63,7 +65,10 @@ tools/e2e/src/phases/restconf.rs drivers
 tools/e2e/src/phases/ssh.rs base
 tools/e2e/src/phases/ztp.rs drivers
 tools/e2e/src/phases/stp_interop.rs drivers
-tools/e2e/src/phases/mod.rs base drivers rpl ospf-core ospf-resilience ospf-area ospf-v3-core ospf-v3-dr multi-bgp multi-vpn multi-evpn pki-suite pki-crl interop isis isis-ext
+tools/e2e/src/phases/mod.rs base drivers rpl ospf-core ospf-resilience ospf-area ospf-v3-core ospf-v3-dr multi-bgp multi-vpn multi-evpn pki-suite pki-crl interop isis isis-ext multicast
+tools/e2e/src/phases/multicast.rs multicast
+tools/e2e/src/phases/multicast_pim.rs multicast
+tools/e2e/src/phases/mcast_host.py multicast
 tools/e2e/src/phases/isis_frr.rs isis isis-ext
 tools/e2e/src/phases/isis_ext_frr.rs isis-ext
 tools/e2e/src/phases/isis_lfa.rs isis-ext
@@ -96,7 +101,7 @@ tools/rtr-stub/ multi-bgp
 tools/route-stub/ base drivers multi-evpn
 
 # Kernel drivers and L2: `drivers` plus the shard holding the area's other phases.
-rib/ base drivers rpl ospf-core multi-bgp multi-vpn multi-evpn isis isis-ext
+rib/ base drivers rpl ospf-core multi-bgp multi-vpn multi-evpn isis isis-ext multicast
 interface/ drivers multi-evpn vrrp
 lacp/ drivers multi-evpn interop
 lldp/ drivers interop

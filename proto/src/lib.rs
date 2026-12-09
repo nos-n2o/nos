@@ -35,6 +35,7 @@ pub mod lacp;
 pub mod lldp;
 /// Wire types of `nos-logd`: levels, entries, requests.
 pub mod log;
+pub mod mroute;
 pub mod ntp;
 /// Config edit operations (`ConfigOp`) and their application to a `Config`.
 pub mod ops;
@@ -188,6 +189,10 @@ pub use schema::{
     RADIUS_TIMEOUT_DEFAULT_SECS, REDISTRIBUTE_TAG_DEFAULT, REST_API_PORT_DEFAULT,
     ROUTE_REFRESH_STALE_TIME_DEFAULT_SECS, RPKI_RTR_PORT_DEFAULT, SSH_HOST_KEY_LABEL,
     SSH_SERVER_PORT_DEFAULT, TACACS_PORT_DEFAULT, TACACS_TIMEOUT_DEFAULT_SECS,
+};
+pub use schema::{
+    BsrCandidate, MulticastInterface, MulticastRouting, PimInterface, RpCandidate, SptThreshold,
+    StaticRp,
 };
 pub use stp::{
     StpEvent, StpInstance, StpInstancePort, StpMst, StpPortCounters, StpPortInfo, StpRequest,

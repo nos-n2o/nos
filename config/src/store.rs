@@ -1987,6 +1987,7 @@ mod tests {
                 bgp_instances: vec![instance("r1", 65000)],
                 routing_tables: vec![nos_proto::RoutingTable {
                     import_routes: Vec::new(),
+                    multicast_routing: nos_proto::MulticastRouting::default(),
                     description: None,
                     rest_api: None,
                     ssh_server: None,

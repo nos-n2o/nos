@@ -117,6 +117,22 @@ Every command row of the `nos` shell, with the help text of its `?` menu. The `e
 | `show udld` | any | Show every UDLD-enabled interface. |
 | `clear udld <name>` | any | Release an interface UDLD holds down and restart detection. |
 | `clear lldp unidirectional <name>` | any | Alias of `clear udld <interface>`. |
+| `show ip mroute` | any | Show the IPv4 multicast routes. |
+| `show ipv6 mroute` | any | Show the IPv6 multicast routes. |
+| `show ip igmp groups` | any | Show the IPv4 groups that hosts joined (IGMP). |
+| `show ipv6 mld groups` | any | Show the IPv6 groups that hosts joined (MLD). |
+| `show ip igmp interface` | any | Show the links that run IGMP. |
+| `show ipv6 mld interface` | any | Show the links that run MLD. |
+| `show ip pim interface` | any | Show the links that run IPv4 PIM. |
+| `show ipv6 pim interface` | any | Show the links that run IPv6 PIM. |
+| `show ip pim neighbor` | any | Show the IPv4 PIM neighbors. |
+| `show ipv6 pim neighbor` | any | Show the IPv6 PIM neighbors. |
+| `show ip pim rp` | any | Show the IPv4 PIM RP-Set. |
+| `show ipv6 pim rp` | any | Show the IPv6 PIM RP-Set. |
+| `show ip pim rp-hash <table> <group>` | any | Show the RP that PIM picks for one IPv4 group. |
+| `show ipv6 pim rp-hash <table> <group>` | any | Show the RP that PIM picks for one IPv6 group. |
+| `show ip pim bsr` | any | Show the IPv4 PIM Bootstrap Router state. |
+| `show ipv6 pim bsr` | any | Show the IPv6 PIM Bootstrap Router state. |
 | `show multicast-snooping` | any | Show the multicast groups of every broadcast domain with snooping on. |
 | `show multicast-snooping <domain>` | any | Show the multicast groups learned by one broadcast domain's bridge. |
 | `show interface brief` | any | Show a one-line-per-interface table: state, speed, MTU, VRF, addresses. |

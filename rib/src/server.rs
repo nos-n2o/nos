@@ -97,14 +97,16 @@ fn vrf_resolver(role: Role) -> bool {
             | Role::Ntpd
             | Role::Relayd
             | Role::Probed
+            | Role::Mrouted
     )
 }
 
 fn allowed(role: Role, req: &RibRequest) -> bool {
     match req {
+        // `nos-mrouted`'s RPF lookups (#1827).
+        RibRequest::Lookup { .. } => matches!(role, Role::User | Role::Restd | Role::Mrouted),
         RibRequest::GetRoutes
         | RibRequest::GetRoutesPage { .. }
-        | RibRequest::Lookup { .. }
         | RibRequest::GetSummary
         | RibRequest::GetVpnLabel => {
             matches!(role, Role::User | Role::Restd)
@@ -141,6 +143,8 @@ fn allowed(role: Role, req: &RibRequest) -> bool {
         RibRequest::GetEvpnIrb => role == Role::Fdbd,
         // Route leaking (#1762): another table's `nos-ribd` importing ours.
         RibRequest::SubscribeBest => role == Role::Ribd,
+        // RPF re-lookups of the multicast routes (#1827).
+        RibRequest::SubscribeRouteChanges => role == Role::Mrouted,
     }
 }
 
@@ -190,6 +194,10 @@ async fn handle_connection(stream: nos_pki::Stream, role: Role, name: String, ct
             Ok(RibRequest::SubscribeBest) => {
                 info!(table = %ctx.table, subscriber = %name, "best routes subscribed for leaking");
                 serve_best(&ctx, &mut reader, &mut writer).await;
+                break;
+            }
+            Ok(RibRequest::SubscribeRouteChanges) => {
+                push_route_changes(&ctx, &mut writer).await;
                 break;
             }
             Ok(req) => match staging.absorb(&ctx.table, req) {
@@ -304,6 +312,31 @@ fn best_frames(
         });
     }
     out
+}
+
+/// Serves a `SubscribeRouteChanges` subscriber until it goes away: one empty
+/// `RoutesChanged` at once, then every change; a lagging subscriber gets an
+/// empty one ("anything may have changed").
+async fn push_route_changes<W>(ctx: &Context, writer: &mut W)
+where
+    W: futures::Sink<RibEvent> + Unpin,
+{
+    let mut rx = ctx.kernel.subscribe_changes();
+    let mut next = Some(Vec::new());
+    while let Some(prefixes) = next.take() {
+        if writer
+            .send(RibEvent::RoutesChanged(prefixes))
+            .await
+            .is_err()
+        {
+            return;
+        }
+        next = match rx.recv().await {
+            Ok(p) => Some(p),
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Some(Vec::new()),
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
+        };
+    }
 }
 
 /// One connection's chunked BGP/EVPN/VPN/OSPF `Full` snapshot in progress
@@ -604,7 +637,7 @@ async fn dispatch(ctx: &Context, family: IgpFamily, req: RibRequest) -> Option<R
             ))
         }
         // Taken by `handle_connection` (a stream, not a reply).
-        RibRequest::SubscribeBest => None,
+        RibRequest::SubscribeBest | RibRequest::SubscribeRouteChanges => None,
     }
 }
 
@@ -1055,6 +1088,9 @@ pub(crate) async fn apply_deltas(
     if let Err(e) = driver.apply_delta(table, &deltas).await {
         error!(table = %table, error = %e, "{failed}");
         kernel.mark_dirty();
+    }
+    if !deltas.is_empty() {
+        kernel.changed(deltas.into_keys().collect());
     }
 }
 

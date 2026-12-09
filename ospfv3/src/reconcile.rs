@@ -1405,6 +1405,7 @@ mod tests {
         let mut iface = interface("eth0", None);
         iface.subinterfaces = vec![Subinterface {
             vrrp_groups: Vec::new(),
+            multicast: nos_proto::MulticastInterface::default(),
             description: None,
             shutdown: false,
             l3: nos_proto::L3Settings::default(),
@@ -1469,6 +1470,7 @@ mod tests {
         let mut iface = interface("eth0", None);
         iface.subinterfaces = vec![Subinterface {
             vrrp_groups: Vec::new(),
+            multicast: nos_proto::MulticastInterface::default(),
             description: None,
             shutdown: false,
             l3: nos_proto::L3Settings::default(),
@@ -1696,6 +1698,7 @@ mod tests {
         };
         let sub = |tag, addresses| Subinterface {
             vrrp_groups: Vec::new(),
+            multicast: nos_proto::MulticastInterface::default(),
             description: None,
             shutdown: false,
             l3: nos_proto::L3Settings::default(),

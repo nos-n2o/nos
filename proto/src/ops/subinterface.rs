@@ -353,6 +353,7 @@ pub(super) fn ensure_subinterface_mut<'a>(
     if !config.interfaces.iter().any(|i| i.name == interface) {
         config.interfaces.push(Interface {
             vrrp_groups: Vec::new(),
+            multicast: crate::schema::MulticastInterface::default(),
             udld: crate::schema::UdldMode::default(),
             udld_recovery: None,
             description: None,
@@ -391,6 +392,7 @@ pub(super) fn ensure_subinterface_mut<'a>(
     if !iface.subinterfaces.iter().any(|s| s.tag == tag) {
         iface.subinterfaces.push(Subinterface {
             vrrp_groups: Vec::new(),
+            multicast: crate::schema::MulticastInterface::default(),
             description: None,
             shutdown: false,
             l3: crate::schema::L3Settings::default(),
@@ -424,6 +426,7 @@ mod tests {
     fn interface(name: &str, subinterfaces: Vec<Subinterface>) -> Interface {
         Interface {
             vrrp_groups: Vec::new(),
+            multicast: crate::schema::MulticastInterface::default(),
             udld: crate::schema::UdldMode::default(),
             udld_recovery: None,
             description: None,
@@ -502,6 +505,7 @@ mod tests {
                 "eth0",
                 vec![Subinterface {
                     vrrp_groups: Vec::new(),
+                    multicast: crate::schema::MulticastInterface::default(),
                     description: None,
                     shutdown: false,
                     l3: crate::schema::L3Settings::default(),
@@ -753,6 +757,7 @@ mod tests {
                 vec![
                     Subinterface {
                         vrrp_groups: Vec::new(),
+                        multicast: crate::schema::MulticastInterface::default(),
                         description: None,
                         shutdown: false,
                         l3: crate::schema::L3Settings::default(),
@@ -772,6 +777,7 @@ mod tests {
                     },
                     Subinterface {
                         vrrp_groups: Vec::new(),
+                        multicast: crate::schema::MulticastInterface::default(),
                         description: None,
                         shutdown: false,
                         l3: crate::schema::L3Settings::default(),

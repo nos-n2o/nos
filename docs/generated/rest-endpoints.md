@@ -58,9 +58,12 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | GET | `/v1/logs` | Log buffer snapshot | show |
 | GET | `/v1/logs/follow` | Follow the log (Server-Sent Events) | show |
 | GET | `/v1/mirror-session` | Every mirror session source with its state and copied packet and byte counters | show |
+| GET | `/v1/mroute` | Every multicast route, IPv4 and IPv6 | show |
 | POST | `/v1/mtr` | Per-hop loss and delay (Server-Sent Events) | probe |
 | GET | `/v1/multicast-snooping` | Multicast groups learned by every broadcast domain with IGMP or MLD snooping on (config order) | show |
 | GET | `/v1/multicast-snooping/{domain}` | Multicast groups, listening ports and router ports of one broadcast domain's bridge | show |
+| GET | `/v1/multicast/interfaces` | Multicast state (IGMP/MLD, PIM) of every link and family | show |
+| GET | `/v1/multicast/membership` | Every IGMP/MLD group joined on a link | show |
 | GET | `/v1/ntp` | NTP/NTS time status: synchronized, step, slew, per-server state | show |
 | GET | `/v1/ospf/database` | OSPF LSDB summary, per instance | show |
 | GET | `/v1/ospf/instance` | OSPF instance summary (router id, ABR/ASBR, SPF, areas), per instance | show |
@@ -73,6 +76,10 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | GET | `/v1/ospfv3/interfaces` | OSPFv3 interfaces, per instance | show |
 | GET | `/v1/ospfv3/neighbors` | OSPFv3 neighbors, per instance | show |
 | GET | `/v1/ospfv3/routes` | OSPFv3 routes, per instance | show |
+| GET | `/v1/pim/bsr` | PIM Bootstrap Router state of every routing table and family | show |
+| GET | `/v1/pim/neighbors` | Every PIM neighbor | show |
+| GET | `/v1/pim/rp` | The PIM RP-Set of every routing table | show |
+| GET | `/v1/pim/rp-hash` | The RP the PIM hash picks for one group (RFC 7761 section 4.7.1) | show |
 | POST | `/v1/ping` | ICMP echo to a host (Server-Sent Events) | probe |
 | GET | `/v1/port-aggregates` | Every port aggregate | show |
 | GET | `/v1/port-aggregates/{name}` | One port aggregate | show |
@@ -103,4 +110,4 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | GET | `/v1/vrrp` | Every VRRP virtual router: state, priorities, Active router, counters | show |
 | GET | `/v1/ztp` | Zero-touch provisioning: state, interface, URL, last error, attempts | show |
 
-918 more paths address the configuration tree, one per schema node, under `/v1/transactions/{tx}/<path>`. They are listed in `openapi.json` only.
+1004 more paths address the configuration tree, one per schema node, under `/v1/transactions/{tx}/<path>`. They are listed in `openapi.json` only.

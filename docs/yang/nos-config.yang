@@ -953,6 +953,81 @@ module nos-config {
         description "Import the best routes of another routing table (route leaking).";
       }
     }
+    container multicast_routing {
+      description "Routed multicast (IGMP/MLD, PIM-SM, PIM-SSM, BSR) in this table.";
+      leaf enabled {
+        type boolean;
+        description "Turn multicast routing on in this table.";
+      }
+      leaf-list ssm_ranges {
+        type inet:ip-prefix;
+        description "A Source-Specific Multicast group range.";
+      }
+      list rp {
+        key "address";
+        description "A static Rendezvous Point.";
+        leaf address {
+          type inet:ip-address;
+        }
+        leaf-list groups {
+          type inet:ip-prefix;
+          description "A group range served by this RP.";
+        }
+        leaf override {
+          type boolean;
+          description "This static RP wins over a BSR-learned RP.";
+        }
+      }
+      list rp_candidates {
+        key "address";
+        description "Offer this router as RP through the BSR (C-RP-Adv).";
+        leaf address {
+          type inet:ip-address;
+        }
+        leaf priority {
+          type uint8;
+          description "Candidate priority.";
+        }
+        leaf-list groups {
+          type inet:ip-prefix;
+          description "A group range served by this RP.";
+        }
+        leaf adv_period {
+          type uint16;
+          description "Seconds between Candidate-RP Advertisements.";
+        }
+      }
+      list bsr_candidates {
+        key "address";
+        description "Stand for Bootstrap Router election (RFC 5059).";
+        leaf address {
+          type inet:ip-address;
+        }
+        leaf priority {
+          type uint8;
+          description "Candidate priority.";
+        }
+        leaf hash_mask_len {
+          type uint8;
+          description "Hash mask length the BSR advertises.";
+        }
+      }
+      leaf spt_threshold {
+        type enumeration {
+          enum "Immediate";
+          enum "Infinity";
+        }
+        description "When a last-hop router switches to the source tree.";
+      }
+      leaf register_suppression {
+        type uint16;
+        description "Seconds a DR stops registering after a Register-Stop.";
+      }
+      leaf register_source {
+        type inet:ip-address;
+        description "Source address of the Registers this router sends.";
+      }
+    }
   }
   list ospf_instances {
     key "name";
@@ -2096,6 +2171,68 @@ module nos-config {
           description "Stop the virtual router.";
         }
       }
+      container multicast {
+        description "IGMP/MLD router side and PIM on this link.";
+        leaf igmp {
+          type boolean;
+          description "Run the IGMP router side on this link.";
+        }
+        leaf mld {
+          type boolean;
+          description "Run the MLD router side on this link.";
+        }
+        leaf igmp_version {
+          type uint8;
+          description "IGMP version of the queries, 2 or 3.";
+        }
+        leaf mld_version {
+          type uint8;
+          description "MLD version of the queries, 1 or 2.";
+        }
+        leaf query_interval {
+          type uint16;
+          description "Seconds between general queries.";
+        }
+        leaf query_response {
+          type uint16;
+          description "Maximum response time of a general query, seconds.";
+        }
+        leaf robustness {
+          type uint8;
+          description "IGMP/MLD robustness variable.";
+        }
+        leaf last_member_query {
+          type uint16;
+          description "Milliseconds between group-specific queries after a leave.";
+        }
+        leaf ttl_threshold {
+          type uint8;
+          description "Minimum TTL (hop limit) to forward out of this link.";
+        }
+        container pim {
+          description "PIM on this link.";
+          leaf enabled {
+            type boolean;
+            description "Run PIM on this link.";
+          }
+          leaf hello_interval {
+            type uint16;
+            description "Seconds between PIM Hellos.";
+          }
+          leaf dr_priority {
+            type uint32;
+            description "DR priority, higher wins.";
+          }
+          leaf join_prune_interval {
+            type uint16;
+            description "Seconds between periodic Join/Prune messages.";
+          }
+          leaf prune_delay {
+            type uint16;
+            description "LAN Prune Delay propagation delay, milliseconds.";
+          }
+        }
+      }
     }
     leaf lldp_med_profile {
       type string;
@@ -2291,6 +2428,68 @@ module nos-config {
       leaf shutdown {
         type boolean;
         description "Stop the virtual router.";
+      }
+    }
+    container multicast {
+      description "IGMP/MLD router side and PIM on this link.";
+      leaf igmp {
+        type boolean;
+        description "Run the IGMP router side on this link.";
+      }
+      leaf mld {
+        type boolean;
+        description "Run the MLD router side on this link.";
+      }
+      leaf igmp_version {
+        type uint8;
+        description "IGMP version of the queries, 2 or 3.";
+      }
+      leaf mld_version {
+        type uint8;
+        description "MLD version of the queries, 1 or 2.";
+      }
+      leaf query_interval {
+        type uint16;
+        description "Seconds between general queries.";
+      }
+      leaf query_response {
+        type uint16;
+        description "Maximum response time of a general query, seconds.";
+      }
+      leaf robustness {
+        type uint8;
+        description "IGMP/MLD robustness variable.";
+      }
+      leaf last_member_query {
+        type uint16;
+        description "Milliseconds between group-specific queries after a leave.";
+      }
+      leaf ttl_threshold {
+        type uint8;
+        description "Minimum TTL (hop limit) to forward out of this link.";
+      }
+      container pim {
+        description "PIM on this link.";
+        leaf enabled {
+          type boolean;
+          description "Run PIM on this link.";
+        }
+        leaf hello_interval {
+          type uint16;
+          description "Seconds between PIM Hellos.";
+        }
+        leaf dr_priority {
+          type uint32;
+          description "DR priority, higher wins.";
+        }
+        leaf join_prune_interval {
+          type uint16;
+          description "Seconds between periodic Join/Prune messages.";
+        }
+        leaf prune_delay {
+          type uint16;
+          description "LAN Prune Delay propagation delay, milliseconds.";
+        }
       }
     }
   }
@@ -2562,6 +2761,68 @@ module nos-config {
       leaf shutdown {
         type boolean;
         description "Stop the virtual router.";
+      }
+    }
+    container multicast {
+      description "IGMP/MLD router side and PIM on this link.";
+      leaf igmp {
+        type boolean;
+        description "Run the IGMP router side on this link.";
+      }
+      leaf mld {
+        type boolean;
+        description "Run the MLD router side on this link.";
+      }
+      leaf igmp_version {
+        type uint8;
+        description "IGMP version of the queries, 2 or 3.";
+      }
+      leaf mld_version {
+        type uint8;
+        description "MLD version of the queries, 1 or 2.";
+      }
+      leaf query_interval {
+        type uint16;
+        description "Seconds between general queries.";
+      }
+      leaf query_response {
+        type uint16;
+        description "Maximum response time of a general query, seconds.";
+      }
+      leaf robustness {
+        type uint8;
+        description "IGMP/MLD robustness variable.";
+      }
+      leaf last_member_query {
+        type uint16;
+        description "Milliseconds between group-specific queries after a leave.";
+      }
+      leaf ttl_threshold {
+        type uint8;
+        description "Minimum TTL (hop limit) to forward out of this link.";
+      }
+      container pim {
+        description "PIM on this link.";
+        leaf enabled {
+          type boolean;
+          description "Run PIM on this link.";
+        }
+        leaf hello_interval {
+          type uint16;
+          description "Seconds between PIM Hellos.";
+        }
+        leaf dr_priority {
+          type uint32;
+          description "DR priority, higher wins.";
+        }
+        leaf join_prune_interval {
+          type uint16;
+          description "Seconds between periodic Join/Prune messages.";
+        }
+        leaf prune_delay {
+          type uint16;
+          description "LAN Prune Delay propagation delay, milliseconds.";
+        }
       }
     }
   }
@@ -2940,6 +3201,68 @@ module nos-config {
         leaf shutdown {
           type boolean;
           description "Stop the virtual router.";
+        }
+      }
+      container multicast {
+        description "IGMP/MLD router side and PIM on this link.";
+        leaf igmp {
+          type boolean;
+          description "Run the IGMP router side on this link.";
+        }
+        leaf mld {
+          type boolean;
+          description "Run the MLD router side on this link.";
+        }
+        leaf igmp_version {
+          type uint8;
+          description "IGMP version of the queries, 2 or 3.";
+        }
+        leaf mld_version {
+          type uint8;
+          description "MLD version of the queries, 1 or 2.";
+        }
+        leaf query_interval {
+          type uint16;
+          description "Seconds between general queries.";
+        }
+        leaf query_response {
+          type uint16;
+          description "Maximum response time of a general query, seconds.";
+        }
+        leaf robustness {
+          type uint8;
+          description "IGMP/MLD robustness variable.";
+        }
+        leaf last_member_query {
+          type uint16;
+          description "Milliseconds between group-specific queries after a leave.";
+        }
+        leaf ttl_threshold {
+          type uint8;
+          description "Minimum TTL (hop limit) to forward out of this link.";
+        }
+        container pim {
+          description "PIM on this link.";
+          leaf enabled {
+            type boolean;
+            description "Run PIM on this link.";
+          }
+          leaf hello_interval {
+            type uint16;
+            description "Seconds between PIM Hellos.";
+          }
+          leaf dr_priority {
+            type uint32;
+            description "DR priority, higher wins.";
+          }
+          leaf join_prune_interval {
+            type uint16;
+            description "Seconds between periodic Join/Prune messages.";
+          }
+          leaf prune_delay {
+            type uint16;
+            description "LAN Prune Delay propagation delay, milliseconds.";
+          }
         }
       }
     }

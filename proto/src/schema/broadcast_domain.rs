@@ -230,6 +230,12 @@ pub struct BroadcastDomain {
     #[garde(skip)]
     #[cli(topic = VrrpGroup, words = "vrrp-group")]
     pub vrrp_groups: Vec<super::VrrpGroup>,
+    /// IGMP/MLD router side and PIM on this link (#1827); checked by
+    /// `multicast::valid_multicast`.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = InterfaceMulticast, words = "multicast")]
+    pub multicast: crate::schema::MulticastInterface,
 }
 
 /// Bridge multicast knobs: a version needs its family's snooping flag and a
@@ -478,6 +484,7 @@ mod tests {
         BroadcastDomain {
             anycast_gateway_mac: None,
             vrrp_groups: Vec::new(),
+            multicast: crate::schema::MulticastInterface::default(),
             description: None,
             ospfv3_profiles: Vec::new(),
             name: name.to_string(),
@@ -512,6 +519,7 @@ mod tests {
     fn table(name: &str) -> RoutingTable {
         RoutingTable {
             import_routes: Vec::new(),
+            multicast_routing: crate::schema::MulticastRouting::default(),
             description: None,
             distance: crate::schema::RoutingTableDistance::default(),
             rest_api: None,

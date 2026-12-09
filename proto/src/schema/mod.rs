@@ -40,6 +40,8 @@ pub mod logging;
 pub mod login_policy;
 /// Port mirroring sessions (`MirrorSession`, #1777).
 pub mod mirror_session;
+/// Routed multicast: `MulticastRouting`, `MulticastInterface` (#1827).
+pub mod multicast;
 /// NTP / NTS client settings (`NtpSettings`, #1769).
 pub mod ntp;
 /// `OSPFv2` areas (`OspfArea`): type, ranges, virtual links and interface profiles.
@@ -141,6 +143,10 @@ pub use logging::{
 };
 pub use login_policy::{LoginPolicy, LOCKOUT_WINDOW_SECS_DEFAULT, MAX_FAILURES_DEFAULT};
 pub use mirror_session::{ErspanVersion, MirrorDirection, MirrorSession, MirrorSource};
+pub use multicast::{
+    BsrCandidate, MulticastInterface, MulticastRouting, PimInterface, RpCandidate, SptThreshold,
+    StaticRp,
+};
 pub use ntp::{NtpServer, NtpSettings, NtpTls};
 pub use ospf_area::{OspfArea, OspfAreaRange, OspfAreaType, OspfVirtualLink};
 pub use ospf_instance::{OspfInstance, OspfPrefixSid, SegmentRouting, SpfThrottle};
@@ -201,7 +207,8 @@ pub struct Config {
 
     #[garde(
         dive,
-        custom(|tables, ctx: &Config| routing_table::valid_redistribute_rules(tables, ctx))
+        custom(|tables, ctx: &Config| routing_table::valid_redistribute_rules(tables, ctx)),
+        custom(|_tables, ctx: &Config| multicast::valid_multicast(ctx))
     )]
     #[cli(topic = RoutingTable)]
     /// VRFs; each binds BGP, static, OSPF and `OSPFv3` instances and may pin the REST API.

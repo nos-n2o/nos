@@ -917,6 +917,7 @@ mod tests {
         let mut agg = aggregate("bond1");
         agg.subinterfaces = vec![crate::schema::Subinterface {
             vrrp_groups: Vec::new(),
+            multicast: crate::schema::MulticastInterface::default(),
             description: None,
             shutdown: false,
             l3: crate::schema::L3Settings::default(),
@@ -940,6 +941,7 @@ mod tests {
         let mut cfg = config_with(vec![agg]);
         cfg.routing_tables = vec![crate::schema::RoutingTable {
             import_routes: Vec::new(),
+            multicast_routing: crate::schema::MulticastRouting::default(),
             description: None,
             distance: crate::schema::RoutingTableDistance::default(),
             rest_api: None,
@@ -964,6 +966,7 @@ mod tests {
         if let Some(addr) = addr {
             a.subinterfaces = vec![crate::schema::Subinterface {
                 vrrp_groups: Vec::new(),
+                multicast: crate::schema::MulticastInterface::default(),
                 description: None,
                 shutdown: false,
                 l3: crate::schema::L3Settings::default(),
