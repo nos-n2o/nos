@@ -1404,6 +1404,7 @@ mod tests {
     fn finds_subinterface_attachment() {
         let mut iface = interface("eth0", None);
         iface.subinterfaces = vec![Subinterface {
+            vrrp_groups: Vec::new(),
             description: None,
             shutdown: false,
             l3: nos_proto::L3Settings::default(),
@@ -1467,6 +1468,7 @@ mod tests {
     fn subinterface_attach_points_finds_routing_table() {
         let mut iface = interface("eth0", None);
         iface.subinterfaces = vec![Subinterface {
+            vrrp_groups: Vec::new(),
             description: None,
             shutdown: false,
             l3: nos_proto::L3Settings::default(),
@@ -1693,6 +1695,7 @@ mod tests {
             label: None,
         };
         let sub = |tag, addresses| Subinterface {
+            vrrp_groups: Vec::new(),
             description: None,
             shutdown: false,
             l3: nos_proto::L3Settings::default(),

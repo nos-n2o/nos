@@ -309,6 +309,18 @@ struct Args {
     #[arg(long, default_value = "/run/nos/probe.sock")]
     probed_listen_socket: PathBuf,
 
+    /// Path to the nos-vrrpd binary to supervise (`VRRPv3`, #1766).
+    #[arg(long, default_value = "/usr/local/bin/nos-vrrpd")]
+    vrrpd_bin: PathBuf,
+
+    /// Extra arguments forwarded to nos-vrrpd.
+    #[arg(long = "vrrpd-arg", allow_hyphen_values = true)]
+    vrrpd_flags: Vec<String>,
+
+    /// Unix socket nos-vrrpd listens on; served out for `ServiceRef::Vrrp`.
+    #[arg(long, default_value = "/run/nos/vrrp.sock")]
+    vrrpd_listen_socket: PathBuf,
+
     /// Path to the nos-relayd binary to supervise (DHCP relay, #1743).
     #[arg(long, default_value = "/usr/local/bin/nos-relayd")]
     relayd_bin: PathBuf,
@@ -581,6 +593,7 @@ async fn main() -> anyhow::Result<()> {
             ntp: args.ntpd_listen_socket,
             probe: args.probed_listen_socket,
             relay: args.relayd_listen_socket,
+            vrrp: args.vrrpd_listen_socket.clone(),
         },
         pki.clone(),
     )
@@ -712,6 +725,13 @@ impl FixedSupervision<'_> {
                 Role::Relayd,
                 Some(&args.relayd_listen_socket),
                 args.relayd_flags.clone(),
+            ),
+            (
+                "nos-vrrpd",
+                args.vrrpd_bin.clone(),
+                Role::Vrrpd,
+                Some(&args.vrrpd_listen_socket),
+                args.vrrpd_flags.clone(),
             ),
         ];
         fixed

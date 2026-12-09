@@ -81,6 +81,8 @@ pub mod sugar;
 pub mod switching_profile;
 /// Local login users (`User`) with argon2id password hashes.
 pub mod user;
+/// VRRPv3 groups (`VrrpGroup`, RFC 9568) and the EVPN anycast gateway MAC.
+pub mod vrrp;
 pub mod ztp;
 
 pub use aaa::{
@@ -172,6 +174,9 @@ pub use switching_profile::{
     InnerVlan, MacLimitAction, StormAction, SwitchingProfile, SwitchingProfileMember, VlanTag,
 };
 pub use user::{User, UserRole, PASSWORD_HASH_PREFIX};
+pub use vrrp::{
+    VrrpAttach, VrrpGroup, VrrpPreempt, VrrpRouterId, VrrpTrackBfd, VrrpTrackInterface,
+};
 pub use ztp::ZtpSettings;
 
 use garde::Validate;
@@ -236,7 +241,8 @@ pub struct Config {
 
     #[garde(
         dive,
-        custom(|interfaces, ctx: &Config| interface::valid_interfaces(interfaces, ctx))
+        custom(|interfaces, ctx: &Config| interface::valid_interfaces(interfaces, ctx)),
+        custom(|_, ctx: &Config| vrrp::valid_vrrp(ctx))
     )]
     #[cli(topic = Interface, sugar = "{name}.{tag} => {name} subinterface {tag}")]
     /// Interfaces `nos-interfaced` configures; any interface not listed is left alone.
@@ -435,6 +441,14 @@ pub struct Config {
     #[garde(dive)]
     #[cli(topic = ProbePolicy, words = "probe-policy")]
     pub probe_policy: ProbePolicy,
+
+    /// System-wide EVPN anycast gateway MAC (#1748): every broadcast domain's
+    /// SVI bridge takes it unless the domain sets its own.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    #[garde(custom(|m: &Option<MacMatch>, _ctx: &Config| vrrp::valid_anycast_mac(m.as_ref())))]
+    #[cli(topic = AnycastGatewayMac, words = "anycast-gateway-mac")]
+    pub anycast_gateway_mac: Option<MacMatch>,
 }
 
 impl Config {
@@ -496,6 +510,7 @@ impl Default for Config {
             ntp: NtpSettings::default(),
             dhcp_relay_profiles: Vec::new(),
             probe_policy: ProbePolicy::default(),
+            anycast_gateway_mac: None,
         }
     }
 }

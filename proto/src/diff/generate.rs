@@ -95,7 +95,7 @@ fn root_field(
             broadcast_domains, switching_profiles, port_aggregates, users, bfd_profiles,
             stp_port_profiles, acls, lldp_med_profiles, ra_profiles, dhcp_relay_profiles,
             mirror_sessions, isis_instances, isis_profiles;
-        values: hostname, lldp, logging, login_policy, aaa, sbfd_reflector, spanning_tree, admin, ztp, dns, ntp, probe_policy
+        values: hostname, lldp, logging, login_policy, aaa, sbfd_reflector, spanning_tree, admin, ztp, dns, ntp, probe_policy, anycast_gateway_mac
     );
     panic!("Config.{} has no typed diff", f.name);
 }
@@ -298,6 +298,7 @@ fn put(d: &mut ConfigDiff, name: &str, mut fields: Vec<FieldDiff>, subs: Vec<Sec
         "dns" => d.dns = fields,
         "ntp" => d.ntp = fields,
         "probe_policy" => d.probe_policy = fields,
+        "anycast_gateway_mac" => d.anycast_gateway_mac = fields.pop(),
         "dhcp_relay_profiles" => d.dhcp_relay_profiles = subs,
         "mirror_sessions" => d.mirror_sessions = subs,
         _ => return false,

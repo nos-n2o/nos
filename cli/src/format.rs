@@ -2774,10 +2774,11 @@ pub fn render_diff(diff: &ConfigDiff, color: bool) -> String {
         mirror_sessions,
         isis_instances,
         isis_profiles,
+        anycast_gateway_mac,
     } = diff;
     let mut lines = Vec::new();
 
-    if let Some(field) = hostname {
+    for field in hostname.iter().chain(anycast_gateway_mac) {
         render_field_diff(&mut lines, field, "", color);
     }
     for field in lldp
