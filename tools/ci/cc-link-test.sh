@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # cc-link.sh appends -fuse-ld=mold only when mold is on PATH (#1989).
 set -eu
-d=$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/cc-link-test.XXXXXX")
+c=${XDG_CACHE_HOME:-$HOME/.cache}; mkdir -p "$c"
+d=$(mktemp -d "$c/cc-link-test.XXXXXX")
 trap 'rm -rf "$d"' EXIT
 printf '#!/bin/sh\necho "$@"\n' >"$d/cc"
 chmod +x "$d/cc"
