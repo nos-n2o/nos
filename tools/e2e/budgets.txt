@@ -48,6 +48,7 @@ evpn-dataplane 140
 evpn-v6 120
 evpn-l3 80
 evpn-l3-chunked 280
+evpn-oism 240
 bfd 110
 bgp-bfd 110
 bfd-auth 170
