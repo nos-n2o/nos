@@ -274,7 +274,7 @@ mod tests {
 
     fn domain(name: &str) -> BroadcastDomain {
         BroadcastDomain {
-            multicast: Default::default(),
+            multicast: crate::schema::MulticastInterface::default(),
             description: None,
             ospfv3_profiles: Vec::new(),
             vni: None,

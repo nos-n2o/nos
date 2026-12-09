@@ -469,7 +469,7 @@ mod tests {
 
     fn domain(name: &str) -> BroadcastDomain {
         BroadcastDomain {
-            multicast: Default::default(),
+            multicast: crate::schema::MulticastInterface::default(),
             description: None,
             ospfv3_profiles: Vec::new(),
             name: name.to_string(),
@@ -503,7 +503,7 @@ mod tests {
 
     fn table(name: &str) -> RoutingTable {
         RoutingTable {
-            multicast_routing: Default::default(),
+            multicast_routing: crate::schema::MulticastRouting::default(),
             description: None,
             distance: crate::schema::RoutingTableDistance::default(),
             rest_api: None,

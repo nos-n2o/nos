@@ -913,7 +913,7 @@ mod tests {
 
     fn table(name: &str, bgp_instance: Option<&str>, sri: Option<&str>) -> RoutingTable {
         RoutingTable {
-            multicast_routing: Default::default(),
+            multicast_routing: crate::schema::MulticastRouting::default(),
             description: None,
             distance: crate::schema::RoutingTableDistance::default(),
             rest_api: None,

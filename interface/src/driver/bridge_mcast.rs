@@ -272,7 +272,7 @@ mod tests {
         assert_eq!(
             *k.m.lock().unwrap(),
             Mcast {
-                router: Default::default(),
+                router: false,
                 snooping: true,
                 querier: true,
                 igmp_version: 3,

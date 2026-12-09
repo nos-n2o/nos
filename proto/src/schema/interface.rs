@@ -1005,7 +1005,7 @@ mod tests {
 
     fn interface(name: &str, addresses: &[&str], routing_table: Option<&str>) -> Interface {
         Interface {
-            multicast: Default::default(),
+            multicast: crate::schema::MulticastInterface::default(),
             udld: crate::schema::UdldMode::default(),
             udld_recovery: None,
             description: None,
@@ -1053,7 +1053,7 @@ mod tests {
     fn physical_with_l3(name: &str, addresses: &[&str], routing_table: Option<&str>) -> Interface {
         let mut iface = interface(name, &[], None);
         iface.subinterfaces = vec![Subinterface {
-            multicast: Default::default(),
+            multicast: crate::schema::MulticastInterface::default(),
             description: None,
             shutdown: false,
             ra_profile: None,
@@ -1082,7 +1082,7 @@ mod tests {
 
     fn table(name: &str) -> RoutingTable {
         RoutingTable {
-            multicast_routing: Default::default(),
+            multicast_routing: crate::schema::MulticastRouting::default(),
             description: None,
             distance: crate::schema::RoutingTableDistance::default(),
             rest_api: None,
@@ -1268,7 +1268,7 @@ mod tests {
     fn duplicate_address_different_label_still_conflicts() {
         let mut iface = interface("eth0", &[], None);
         iface.subinterfaces = vec![Subinterface {
-            multicast: Default::default(),
+            multicast: crate::schema::MulticastInterface::default(),
             description: None,
             shutdown: false,
             ra_profile: None,
@@ -1303,7 +1303,7 @@ mod tests {
     fn loopback_with_subinterfaces_fails() {
         let mut iface = interface("loopback-rt1", &[], None);
         iface.subinterfaces = vec![Subinterface {
-            multicast: Default::default(),
+            multicast: crate::schema::MulticastInterface::default(),
             description: None,
             shutdown: false,
             ra_profile: None,
@@ -1345,7 +1345,7 @@ mod tests {
         let mut iface = interface("eth0", &[], None);
         iface.subinterfaces = vec![
             Subinterface {
-                multicast: Default::default(),
+                multicast: crate::schema::MulticastInterface::default(),
                 description: None,
                 shutdown: false,
                 l3: crate::schema::L3Settings::default(),
@@ -1364,7 +1364,7 @@ mod tests {
                 isis_profile: None,
             },
             Subinterface {
-                multicast: Default::default(),
+                multicast: crate::schema::MulticastInterface::default(),
                 description: None,
                 shutdown: false,
                 l3: crate::schema::L3Settings::default(),
@@ -1391,7 +1391,7 @@ mod tests {
     fn subinterface_tag_4095_fails() {
         let mut iface = interface("eth0", &[], None);
         iface.subinterfaces = vec![Subinterface {
-            multicast: Default::default(),
+            multicast: crate::schema::MulticastInterface::default(),
             description: None,
             shutdown: false,
             ra_profile: None,
@@ -1418,7 +1418,7 @@ mod tests {
         let mut iface = interface("eth0", &[], None);
         iface.subinterfaces = vec![
             Subinterface {
-                multicast: Default::default(),
+                multicast: crate::schema::MulticastInterface::default(),
                 description: None,
                 shutdown: false,
                 l3: crate::schema::L3Settings::default(),
@@ -1437,7 +1437,7 @@ mod tests {
                 isis_profile: None,
             },
             Subinterface {
-                multicast: Default::default(),
+                multicast: crate::schema::MulticastInterface::default(),
                 description: None,
                 shutdown: false,
                 l3: crate::schema::L3Settings::default(),
@@ -1481,7 +1481,7 @@ mod tests {
 
     fn domain(name: &str) -> crate::schema::BroadcastDomain {
         crate::schema::BroadcastDomain {
-            multicast: Default::default(),
+            multicast: crate::schema::MulticastInterface::default(),
             description: None,
             ospfv3_profiles: Vec::new(),
             vni: None,

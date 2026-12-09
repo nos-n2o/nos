@@ -1296,7 +1296,7 @@ pub(crate) mod tests {
         };
         let mut iface = interface("eth0");
         iface.subinterfaces = vec![nos_proto::Subinterface {
-            multicast: Default::default(),
+            multicast: nos_proto::MulticastInterface::default(),
             description: None,
             shutdown: false,
             l3: nos_proto::L3Settings::default(),
@@ -1327,7 +1327,7 @@ pub(crate) mod tests {
     async fn build_from_config_maps_tagged_subinterface_untouched() {
         let mut iface = interface("eth0");
         iface.subinterfaces = vec![nos_proto::Subinterface {
-            multicast: Default::default(),
+            multicast: nos_proto::MulticastInterface::default(),
             description: None,
             shutdown: false,
             l3: nos_proto::L3Settings::default(),
@@ -1558,7 +1558,7 @@ pub(crate) mod tests {
         build_from_config(&config, &driver, &Interfaces::new()).await;
         let calls = driver.calls.lock().unwrap().clone();
         assert!(calls.contains(&Call::EnsureDomain(BroadcastDomainState {
-            mcast_router: Default::default(),
+            mcast_router: false,
             description: None,
             name: "bd1".to_string(),
             addresses: vec![addr],
