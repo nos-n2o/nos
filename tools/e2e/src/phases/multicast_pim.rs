@@ -358,6 +358,7 @@ async fn triangle(w: &mut World, routing: &MulticastRouting) -> anyhow::Result<(
 
 /// `pim-sm` (#1830): static RP router-c; Register, Register-Stop, the
 /// SPT switch at router-b, the Null-Register, an IPv6 `ff0e::/16` group.
+#[allow(clippy::many_single_char_names, reason = "router a, b, c")]
 pub async fn pim_sm(w: &mut World) -> anyhow::Result<()> {
     let routing = MulticastRouting {
         rp: static_rp("10.88.9.9", "fd88:9::9"),

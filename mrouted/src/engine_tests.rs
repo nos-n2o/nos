@@ -1,1 +1,731 @@
-//! Engine tests (filled below).
+//! `Engine` against hand-made inputs: links, IGMP/MLD reports, upcalls,
+//! RPF answers, PIM messages, timers.
+
+use std::net::IpAddr;
+use std::time::{Duration, Instant};
+
+use ipnet::IpNet;
+use nos_mroute::{Mfc, Upcall, UpcallKind};
+use nos_proto::{MulticastInterface, MulticastRouting, StaticRp};
+
+use super::*;
+use crate::pim::codec::{self, Hello, JoinPrune, PimMessage, Register, RegisterStop};
+use crate::rpf::Rpf;
+
+fn a(s: &str) -> IpAddr {
+    s.parse().unwrap()
+}
+
+fn net(s: &str) -> IpNet {
+    s.parse().unwrap()
+}
+
+fn cfg(igmp: bool, pim: bool) -> MulticastInterface {
+    let mut m = MulticastInterface {
+        igmp,
+        mld: igmp,
+        ..MulticastInterface::default()
+    };
+    m.pim.enabled = pim;
+    m
+}
+
+fn link(dev: &str, ifindex: u32, addrs: &[&str], c: MulticastInterface) -> LinkInfo {
+    LinkInfo {
+        device: dev.into(),
+        ifindex,
+        addrs: addrs.iter().map(|x| net(x)).collect(),
+        cfg: c,
+    }
+}
+
+/// An IPv4 packet around `payload`.
+fn ip4(src: &str, dst: &str, proto: u8, payload: &[u8]) -> Vec<u8> {
+    let (s, d) = (a(src), a(dst));
+    let (IpAddr::V4(s), IpAddr::V4(d)) = (s, d) else {
+        panic!("v4")
+    };
+    let total = u16::try_from(20 + payload.len()).unwrap();
+    let mut h = vec![0x45, 0];
+    h.extend_from_slice(&total.to_be_bytes());
+    h.extend_from_slice(&[0, 0, 0, 0, 1, proto, 0, 0]);
+    h.extend_from_slice(&s.octets());
+    h.extend_from_slice(&d.octets());
+    let c = igmp::checksum(&h);
+    h[10..12].copy_from_slice(&c.to_be_bytes());
+    h.extend_from_slice(payload);
+    h
+}
+
+/// `IGMPv3` report with one record (`rtype`) for `group` and `sources`.
+fn igmp3(rtype: u8, group: &str, sources: &[&str]) -> Vec<u8> {
+    let IpAddr::V4(g) = a(group) else {
+        panic!("v4")
+    };
+    let mut m = vec![0x22, 0, 0, 0, 0, 0, 0, 1, rtype, 0];
+    m.extend_from_slice(&u16::try_from(sources.len()).unwrap().to_be_bytes());
+    m.extend_from_slice(&g.octets());
+    for s in sources {
+        let IpAddr::V4(s) = a(s) else { panic!("v4") };
+        m.extend_from_slice(&s.octets());
+    }
+    let c = igmp::checksum(&m);
+    m[2..4].copy_from_slice(&c.to_be_bytes());
+    m
+}
+
+fn report(e: &mut Engine, now: Instant, ifindex: u32, from: &str, msg: &[u8]) -> Vec<Output> {
+    e.handle(
+        now,
+        Input::Membership {
+            v6: false,
+            ifindex,
+            source: a(from),
+            data: ip4(from, "224.0.0.22", 2, msg),
+        },
+    )
+}
+
+fn pim(
+    e: &mut Engine,
+    now: Instant,
+    ifindex: u32,
+    from: &str,
+    to: &str,
+    m: &PimMessage,
+) -> Vec<Output> {
+    e.handle(
+        now,
+        Input::Pim {
+            v6: false,
+            ifindex,
+            source: a(from),
+            destination: Some(a(to)),
+            data: ip4(from, to, 103, &codec::encode(m, false)),
+        },
+    )
+}
+
+fn upcall(kind: UpcallKind, vif: u16, s: &str, g: &str) -> Input {
+    Input::Upcall(Upcall {
+        kind,
+        vif,
+        source: a(s),
+        group: a(g),
+        packet: if kind == UpcallKind::WholePkt {
+            ip4(s, g, 17, &[0; 8])
+        } else {
+            Vec::new()
+        },
+    })
+}
+
+fn rpf(addr: &str, link: &str, neighbor: Option<&str>) -> Input {
+    Input::Rpf {
+        addr: a(addr),
+        rpf: Some(Rpf {
+            link: link.into(),
+            neighbor: neighbor.map(a),
+        }),
+    }
+}
+
+fn mfcs(out: &[Output]) -> Vec<Mfc> {
+    out.iter()
+        .filter_map(|o| match o {
+            Output::AddMfc(m) => Some(m.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn sent_pim(out: &[Output]) -> Vec<(u32, IpAddr, PimMessage)> {
+    out.iter()
+        .filter_map(|o| match o {
+            Output::SendPim { ifindex, dst, data } => {
+                Some((*ifindex, *dst, codec::decode(data, false).ok()?))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn engine(links: Vec<LinkInfo>, routing: MulticastRouting) -> (Engine, Instant, Vec<Output>) {
+    let t0 = Instant::now();
+    let mut e = Engine::new("rt1".into(), t0, 7);
+    let mut out = e.handle(
+        t0,
+        Input::Routing(MulticastRouting {
+            enabled: true,
+            ..routing
+        }),
+    );
+    out.extend(e.handle(t0, Input::Links(links)));
+    (e, t0, out)
+}
+
+#[test]
+fn igmp_only_routing_installs_and_idles_out() {
+    let (mut e, t0, out) = engine(
+        vec![
+            link("eth1", 2, &["10.1.0.1/24", "fe80::1/64"], cfg(true, false)),
+            link("eth2", 3, &["10.2.0.1/24"], cfg(true, false)),
+        ],
+        MulticastRouting::default(),
+    );
+    assert!(out.contains(&Output::AddVif {
+        v6: false,
+        vif: 0,
+        ifindex: Some(2),
+        threshold: 1
+    }));
+    assert!(out.contains(&Output::JoinGroup {
+        ifindex: 2,
+        group: a("224.0.0.22")
+    }));
+    assert!(
+        !out.iter()
+            .any(|o| matches!(o, Output::EnslaveRegister { .. })),
+        "no register VIF without PIM"
+    );
+    // Startup queries go out of every link.
+    let q = e.poll(t0);
+    assert!(q
+        .iter()
+        .any(|o| matches!(o, Output::SendMembership { ifindex: 2, .. })));
+
+    let out = report(
+        &mut e,
+        t0,
+        2,
+        "10.1.0.9",
+        &igmp3(1, "232.1.1.1", &["10.2.0.9"]),
+    );
+    assert_eq!(mfcs(&out).len(), 0);
+    assert_eq!(e.membership(t0).len(), 1);
+    // Our own report is ignored.
+    report(&mut e, t0, 2, "10.1.0.1", &igmp3(2, "239.5.5.5", &[]));
+    assert_eq!(e.membership(t0).len(), 1);
+
+    let out = e.handle(t0, upcall(UpcallKind::NoCache, 1, "10.2.0.9", "232.1.1.1"));
+    assert!(out.contains(&Output::Lookup(a("10.2.0.9"))));
+    let out = e.handle(t0, rpf("10.2.0.9", "eth2", None));
+    assert_eq!(
+        mfcs(&out),
+        [Mfc {
+            source: a("10.2.0.9"),
+            group: a("232.1.1.1"),
+            iif: 1,
+            oifs: vec![(0, 1)]
+        }]
+    );
+    assert_eq!(e.mroutes(t0)[0].oifs, ["eth1"]);
+    assert_eq!(e.interfaces(t0).iter().filter(|i| !i.ipv6).count(), 2);
+    // Same RPF again: nothing changes.
+    assert_eq!(e.handle(t0, rpf("10.2.0.9", "eth2", None)).len(), 0);
+    // A route change asks again.
+    assert!(e
+        .handle(t0, Input::RoutesChanged)
+        .contains(&Output::Lookup(a("10.2.0.9"))));
+
+    // Counters move, then stall: removed after FLOW_IDLE.
+    let c = |n| Input::Counters {
+        source: a("10.2.0.9"),
+        group: a("232.1.1.1"),
+        counts: Some((n, n * 10, 0)),
+    };
+    assert_eq!(e.handle(t0 + COUNTER_PERIOD, c(5)).len(), 0);
+    assert_eq!(e.mroutes(t0)[0].packets, 5);
+    let out = e.handle(t0 + COUNTER_PERIOD + FLOW_IDLE, c(5));
+    assert!(out
+        .iter()
+        .any(|o| matches!(o, Output::DelMfc { iif: 1, .. })));
+    assert_eq!(e.mroutes(t0).len(), 0);
+    // Counters of an unknown flow are ignored; a poll reads every flow.
+    assert_eq!(e.handle(t0, c(1)).len(), 0);
+    e.handle(t0, upcall(UpcallKind::NoCache, 1, "10.2.0.9", "232.1.1.1"));
+    let out = e.poll(t0 + COUNTER_PERIOD);
+    assert!(out.contains(&Output::ReadCounters {
+        source: a("10.2.0.9"),
+        group: a("232.1.1.1")
+    }));
+    // A vanished entry (no counters) is dropped at once.
+    let out = e.handle(
+        t0,
+        Input::Counters {
+            source: a("10.2.0.9"),
+            group: a("232.1.1.1"),
+            counts: None,
+        },
+    );
+    assert!(out.iter().any(|o| matches!(o, Output::DelMfc { .. })));
+
+    // Link-local groups never get an entry; removing a link deletes its VIF.
+    assert_eq!(
+        e.handle(t0, upcall(UpcallKind::NoCache, 1, "10.2.0.9", "224.0.0.5"))
+            .len(),
+        0
+    );
+    let out = e.handle(
+        t0,
+        Input::Links(vec![link("eth2", 3, &["10.2.0.1/24"], cfg(true, false))]),
+    );
+    assert!(out.contains(&Output::DelVif {
+        v6: false,
+        vif: 0,
+        ifindex: Some(2)
+    }));
+    assert!(e.next_deadline().is_some());
+}
+
+fn neighbor_hello(e: &mut Engine, now: Instant, ifindex: u32, from: &str) {
+    let h = PimMessage::Hello(Hello {
+        holdtime: Some(105),
+        dr_priority: Some(1),
+        generation_id: Some(9),
+        ..Hello::default()
+    });
+    pim(e, now, ifindex, from, "224.0.0.13", &h);
+}
+
+#[test]
+fn pim_ssm_joins_upstream_and_forwards_downstream_joins() {
+    let (mut e, t0, out) = engine(
+        vec![
+            link("eth1", 2, &["10.1.0.1/24"], cfg(false, true)),
+            link("eth2", 3, &["10.3.0.1/24"], cfg(true, false)),
+        ],
+        MulticastRouting::default(),
+    );
+    assert!(out.contains(&Output::EnslaveRegister { v6: false }));
+    assert!(out.contains(&Output::JoinPim {
+        v6: false,
+        ifindex: 2
+    }));
+    neighbor_hello(&mut e, t0, 2, "10.1.0.2");
+    assert_eq!(e.neighbors(t0).len(), 1);
+    // Our Hello answers a new neighbor at once.
+    let out = e.poll(t0);
+    assert!(sent_pim(&out)
+        .iter()
+        .any(|(i, _, m)| *i == 2 && matches!(m, PimMessage::Hello(_))));
+
+    // A receiver on eth2 wants (S,G): a Join to the RPF neighbor on eth1.
+    let mut out = report(
+        &mut e,
+        t0,
+        3,
+        "10.3.0.9",
+        &igmp3(1, "232.1.1.1", &["10.9.9.9"]),
+    );
+    out.extend(e.handle(t0, rpf("10.9.9.9", "eth1", Some("10.1.0.2"))));
+    let jp: Vec<JoinPrune> = sent_pim(&out)
+        .into_iter()
+        .filter_map(|(_, _, m)| match m {
+            PimMessage::JoinPrune(j) => Some(j),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(jp[0].upstream, a("10.1.0.2"));
+    assert_eq!(jp[0].groups[0].joins[0].addr, a("10.9.9.9"));
+    // Periodic refresh at the J/P interval.
+    let out = e.poll(t0 + Duration::from_secs(61));
+    assert!(sent_pim(&out)
+        .iter()
+        .any(|(_, _, m)| matches!(m, PimMessage::JoinPrune(_))));
+
+    // The member leaves: a Prune goes up.
+    let out = report(
+        &mut e,
+        t0,
+        3,
+        "10.3.0.9",
+        &igmp3(6, "232.1.1.1", &["10.9.9.9"]),
+    );
+    let mut later = out;
+    later.extend(e.poll(t0 + Duration::from_secs(5)));
+    let pruned = sent_pim(&later).iter().any(|(_, _, m)| {
+        matches!(m, PimMessage::JoinPrune(j) if j.groups.iter().any(|g| !g.prunes.is_empty()))
+    });
+    assert!(pruned, "{later:?}");
+
+    // A downstream Join on eth1 makes eth1 an oif of a flow from eth2.
+    let jp = PimMessage::JoinPrune(JoinPrune {
+        upstream: a("10.1.0.1"),
+        holdtime: 210,
+        groups: vec![codec::JpGroup {
+            group: a("232.2.2.2"),
+            mask_len: 32,
+            joins: vec![codec::EncodedSource {
+                addr: a("10.3.0.7"),
+                mask_len: 32,
+                sparse: true,
+                wildcard: false,
+                rpt: false,
+            }],
+            prunes: vec![],
+        }],
+    });
+    pim(&mut e, t0, 2, "10.1.0.2", "224.0.0.13", &jp);
+    e.handle(t0, upcall(UpcallKind::NoCache, 1, "10.3.0.7", "232.2.2.2"));
+    let out = e.handle(t0, rpf("10.3.0.7", "eth2", None));
+    assert_eq!(mfcs(&out)[0].oifs, [(0, 1)]);
+    // A J/P to another router on the LAN is not ours.
+    let other = PimMessage::JoinPrune(JoinPrune {
+        upstream: a("10.1.0.3"),
+        holdtime: 210,
+        groups: vec![],
+    });
+    assert_eq!(
+        pim(&mut e, t0, 2, "10.1.0.2", "224.0.0.13", &other).len(),
+        0
+    );
+    // Undecodable PIM and a Goodbye Hello.
+    assert_eq!(
+        e.handle(
+            t0,
+            Input::Pim {
+                v6: false,
+                ifindex: 2,
+                source: a("10.1.0.2"),
+                destination: None,
+                data: vec![1, 2]
+            }
+        )
+        .len(),
+        0
+    );
+    let bye = PimMessage::Hello(Hello {
+        holdtime: Some(0),
+        ..Hello::default()
+    });
+    pim(&mut e, t0, 2, "10.1.0.2", "224.0.0.13", &bye);
+    assert_eq!(e.neighbors(t0).len(), 0);
+}
+
+fn sm_engine() -> (Engine, Instant) {
+    let routing = MulticastRouting {
+        rp: vec![StaticRp {
+            address: a("10.9.9.9"),
+            groups: vec![net("239.0.0.0/8")],
+            r#override: false,
+        }],
+        register_suppression: Some(20),
+        ..MulticastRouting::default()
+    };
+    let (mut e, t0, _) = engine(
+        vec![
+            link("eth1", 2, &["10.1.0.1/24"], cfg(false, true)),
+            link("eth2", 3, &["10.2.0.1/24"], cfg(true, false)),
+        ],
+        routing,
+    );
+    neighbor_hello(&mut e, t0, 2, "10.1.0.2");
+    (e, t0)
+}
+
+#[test]
+fn first_hop_dr_registers_until_register_stop_then_probes() {
+    let (mut e, t0) = sm_engine();
+    assert_eq!(e.rp_hash(a("239.1.1.1")).rp, Some(a("10.9.9.9")));
+    assert!(e.rp_hash(a("232.1.1.1")).ssm);
+    e.handle(t0, rpf("10.9.9.9", "eth1", Some("10.1.0.2")));
+    e.handle(t0, upcall(UpcallKind::NoCache, 1, "10.2.0.9", "239.1.1.1"));
+    let out = e.handle(t0, rpf("10.2.0.9", "eth2", None));
+    let reg_vif = e.fams[0].register_vif.unwrap();
+    assert!(mfcs(&out)[0].oifs.contains(&(reg_vif, 1)), "{out:?}");
+    assert_eq!(e.mroutes(t0)[0].register, "join");
+    // WHOLEPKT becomes a unicast Register to the RP.
+    let out = e.handle(
+        t0,
+        upcall(UpcallKind::WholePkt, reg_vif, "10.2.0.9", "239.1.1.1"),
+    );
+    assert!(
+        matches!(&sent_pim(&out)[..], [(0, rp, PimMessage::Register(r))] if *rp == a("10.9.9.9") && !r.null)
+    );
+    // Register-Stop: the register VIF leaves the oifs.
+    let stop = PimMessage::RegisterStop(RegisterStop {
+        group: a("239.1.1.1"),
+        source: a("10.2.0.9"),
+    });
+    let out = pim(&mut e, t0, 2, "10.9.9.9", "10.1.0.1", &stop);
+    assert!(!mfcs(&out)[0].oifs.iter().any(|(v, _)| *v == reg_vif));
+    assert_eq!(
+        e.handle(
+            t0,
+            upcall(UpcallKind::WholePkt, reg_vif, "10.2.0.9", "239.1.1.1")
+        )
+        .len(),
+        0
+    );
+    // Suppression minus the probe time: a Null-Register.
+    let out = e.poll(t0 + Duration::from_secs(16));
+    assert!(sent_pim(&out)
+        .iter()
+        .any(|(_, _, m)| matches!(m, PimMessage::Register(r) if r.null)));
+    assert_eq!(e.mroutes(t0)[0].register, "join-pending");
+    // No Register-Stop within the probe time: registering again.
+    let out = e.poll(t0 + Duration::from_secs(22));
+    assert!(mfcs(&out)[0].oifs.contains(&(reg_vif, 1)));
+}
+
+#[test]
+fn rp_answers_registers_and_switches_to_the_source_tree() {
+    // We are the RP (10.9.9.9 on eth1); the source is behind eth2's neighbor... here on eth1's.
+    let routing = MulticastRouting {
+        rp: vec![StaticRp {
+            address: a("10.1.0.1"),
+            groups: vec![],
+            r#override: false,
+        }],
+        ..MulticastRouting::default()
+    };
+    let (mut e, t0, _) = engine(
+        vec![
+            link("eth1", 2, &["10.1.0.1/24"], cfg(false, true)),
+            link("eth2", 3, &["10.2.0.1/24"], cfg(true, true)),
+        ],
+        routing,
+    );
+    neighbor_hello(&mut e, t0, 2, "10.1.0.2");
+    let register = PimMessage::Register(Register {
+        border: false,
+        null: false,
+        inner: ip4("10.7.0.9", "239.1.1.1", 17, &[0; 8]),
+    });
+    // No receiver: Register-Stop to the DR.
+    let out = pim(&mut e, t0, 2, "10.1.0.2", "10.1.0.1", &register);
+    assert!(
+        matches!(&sent_pim(&out)[..], [(0, dr, PimMessage::RegisterStop(_))] if *dr == a("10.1.0.2"))
+    );
+    // A receiver on eth2 (we are its DR: no other PIM router there).
+    report(&mut e, t0, 3, "10.2.0.9", &igmp3(2, "239.1.1.1", &[]));
+    let mut out = pim(&mut e, t0, 2, "10.1.0.2", "10.1.0.1", &register);
+    out.extend(e.handle(t0, rpf("10.7.0.9", "eth1", Some("10.1.0.2"))));
+    // The RP joins the source.
+    assert!(sent_pim(&out).iter().any(|(_, _, m)| matches!(m, PimMessage::JoinPrune(j) if j.groups[0].joins[0].addr == a("10.7.0.9"))));
+    // Decapsulated data: entry from the register VIF to eth2.
+    let reg_vif = e.fams[0].register_vif.unwrap();
+    // The entry exists before any data (the Register made the flow).
+    e.handle(
+        t0,
+        upcall(UpcallKind::NoCache, reg_vif, "10.7.0.9", "239.1.1.1"),
+    );
+    let installed = |e: &Engine| {
+        e.fams[0]
+            .flows
+            .values()
+            .next()
+            .and_then(|f| f.installed.clone())
+            .unwrap()
+    };
+    assert_eq!(installed(&e).iif, reg_vif);
+    // Native data on RPF(S): the SPT bit, the iif moves in place.
+    let out = e.handle(t0, upcall(UpcallKind::WrongVif, 0, "10.7.0.9", "239.1.1.1"));
+    assert_eq!(mfcs(&out)[0].iif, 0);
+    assert!(e.mroutes(t0).iter().any(|m| m.spt));
+    // Now Registers get a Register-Stop.
+    let out = pim(&mut e, t0, 2, "10.1.0.2", "10.1.0.1", &register);
+    assert!(sent_pim(&out)
+        .iter()
+        .any(|(_, _, m)| matches!(m, PimMessage::RegisterStop(_))));
+    // A malformed inner packet is ignored.
+    let bad = PimMessage::Register(Register {
+        border: false,
+        null: false,
+        inner: vec![0x45],
+    });
+    assert_eq!(pim(&mut e, t0, 2, "10.1.0.2", "10.1.0.1", &bad).len(), 0);
+    assert_eq!(e.rp_set(t0).len(), 1);
+}
+
+#[test]
+fn last_hop_switches_to_the_spt_and_prunes_the_shared_tree() {
+    let routing = MulticastRouting {
+        rp: vec![StaticRp {
+            address: a("10.9.9.9"),
+            groups: vec![],
+            r#override: false,
+        }],
+        ..MulticastRouting::default()
+    };
+    let (mut e, t0, _) = engine(
+        vec![
+            link("eth1", 2, &["10.1.0.1/24"], cfg(false, true)),
+            link("eth4", 4, &["10.4.0.1/24"], cfg(false, true)),
+            link("eth2", 3, &["10.2.0.1/24"], cfg(true, false)),
+        ],
+        routing,
+    );
+    neighbor_hello(&mut e, t0, 2, "10.1.0.2");
+    neighbor_hello(&mut e, t0, 4, "10.4.0.2");
+    e.handle(t0, rpf("10.9.9.9", "eth4", Some("10.4.0.2")));
+    // (*,G) receiver: a (*,G) join to the RP over eth4.
+    let out = report(&mut e, t0, 3, "10.2.0.9", &igmp3(2, "239.1.1.1", &[]));
+    assert!(sent_pim(&out).iter().any(|(i, _, m)| *i == 4
+        && matches!(m, PimMessage::JoinPrune(j) if j.groups[0].joins[0].wildcard)));
+    assert!(
+        e.mroutes(t0).iter().any(|m| m.source.is_none())
+            || e.fams[0].upstream.contains_key(&Up::StarG(a("239.1.1.1")))
+    );
+    // First packet on the shared tree: iif eth4, and an (S,G) join toward S over eth1.
+    let first = e.handle(t0, upcall(UpcallKind::NoCache, 2, "10.7.0.9", "239.1.1.1"));
+    let out = e.handle(t0, rpf("10.7.0.9", "eth1", Some("10.1.0.2")));
+    let vif = |dev: &str| {
+        e.fams[0]
+            .links
+            .values()
+            .find(|l| l.device == dev)
+            .unwrap()
+            .vif
+    };
+    let (v1, v4, v2) = (vif("eth1"), vif("eth4"), vif("eth2"));
+    assert_eq!(mfcs(&first)[0].iif, v4);
+    assert!(sent_pim(&out)
+        .iter()
+        .any(|(i, _, m)| *i == 2 && matches!(m, PimMessage::JoinPrune(_))));
+    // Data on eth1 (WRONGVIF): SPT bit, iif eth1, (S,G,rpt) prune to the RP.
+    let out = e.handle(
+        t0,
+        upcall(UpcallKind::WrongVif, v1, "10.7.0.9", "239.1.1.1"),
+    );
+    assert_eq!(
+        mfcs(&out)[0],
+        Mfc {
+            source: a("10.7.0.9"),
+            group: a("239.1.1.1"),
+            iif: v1,
+            oifs: vec![(v2, 1)]
+        }
+    );
+    assert!(sent_pim(&out).iter().any(|(i, _, m)| *i == 4 && matches!(m, PimMessage::JoinPrune(j) if j.groups[0].prunes.iter().any(|p| p.rpt && !p.wildcard))));
+    // A WRONGVIF from elsewhere changes nothing.
+    assert_eq!(
+        e.handle(
+            t0,
+            upcall(UpcallKind::WrongVif, v4, "10.7.0.9", "239.1.1.1")
+        )
+        .len(),
+        0
+    );
+    assert_eq!(
+        e.handle(
+            t0,
+            upcall(UpcallKind::Other(9), v4, "10.7.0.9", "239.1.1.1")
+        )
+        .len(),
+        0
+    );
+}
+
+#[test]
+fn bsr_candidate_elects_itself_and_feeds_the_rp_set() {
+    let routing = MulticastRouting {
+        bsr_candidates: vec![nos_proto::BsrCandidate {
+            address: a("10.1.0.1"),
+            priority: Some(100),
+            hash_mask_len: None,
+        }],
+        rp_candidates: vec![nos_proto::RpCandidate {
+            address: a("10.1.0.1"),
+            priority: Some(5),
+            groups: vec![],
+            adv_period: Some(10),
+        }],
+        ..MulticastRouting::default()
+    };
+    let (mut e, t0, _) = engine(
+        vec![link("eth1", 2, &["10.1.0.1/24"], cfg(false, true))],
+        routing,
+    );
+    let mut sent = Vec::new();
+    for s in [1, 5, 10, 20, 40, 70] {
+        sent.extend(sent_pim(&e.poll(t0 + Duration::from_secs(s))));
+    }
+    assert!(
+        sent.iter()
+            .any(|(_, _, m)| matches!(m, PimMessage::Bootstrap(_))),
+        "{sent:?}"
+    );
+    let b = e.bsr(t0 + Duration::from_secs(70));
+    assert!(b[0].elected && b[0].bsr == Some(a("10.1.0.1")));
+    assert_eq!(e.rp_hash(a("239.1.1.1")).rp, Some(a("10.1.0.1")));
+    // A C-RP-Adv from another router reaches our RP-Set.
+    let adv = PimMessage::CandidateRpAdv(codec::CandidateRpAdv {
+        priority: 1,
+        holdtime: 150,
+        rp: a("10.1.0.7"),
+        groups: vec![net("239.0.0.0/8")],
+    });
+    pim(
+        &mut e,
+        t0 + Duration::from_secs(71),
+        2,
+        "10.1.0.7",
+        "10.1.0.1",
+        &adv,
+    );
+    assert!(e
+        .rp_set(t0 + Duration::from_secs(71))
+        .iter()
+        .any(|r| r.rp == a("10.1.0.7")));
+    // PIM off: no BSR, register VIF deleted.
+    let out = e.handle(
+        t0,
+        Input::Links(vec![link("eth1", 2, &["10.1.0.1/24"], cfg(true, false))]),
+    );
+    assert!(out
+        .iter()
+        .any(|o| matches!(o, Output::DelVif { ifindex: None, .. })));
+    assert_eq!(e.bsr(t0).len(), 0);
+}
+
+#[test]
+fn encode_jp_flips_rpt_entries() {
+    let t = Target {
+        ifindex: 2,
+        neighbor: a("10.1.0.2"),
+        rp: Some(a("10.9.9.9")),
+    };
+    let (s, g) = (a("10.7.0.9"), a("239.1.1.1"));
+    let jp = encode_jp(
+        a("10.1.0.2"),
+        210,
+        &[(Up::StarG(g), t), (Up::SgRpt(s, g), t)],
+        &[(Up::Sg(s, g), t)],
+    );
+    let grp = &jp.groups[0];
+    assert!(grp.joins[0].wildcard && grp.joins[0].addr == a("10.9.9.9"));
+    assert!(grp.prunes.iter().any(|p| p.rpt && p.addr == s));
+    assert!(grp
+        .prunes
+        .iter()
+        .any(|p| !p.rpt && !p.wildcard && p.addr == s));
+    let back = encode_jp(a("10.1.0.2"), 210, &[], &[(Up::SgRpt(s, g), t)]);
+    assert!(back.groups[0].joins[0].rpt);
+    let v6 = encode_jp(
+        a("fe80::2"),
+        210,
+        &[(Up::Sg(a("fd00::9"), a("ff3e::1")), t)],
+        &[],
+    );
+    assert_eq!(v6.groups[0].mask_len, 128);
+}
+
+#[test]
+fn params_follow_the_link_settings() {
+    let mut c = cfg(true, false);
+    c.query_interval = Some(30);
+    c.last_member_query = Some(200);
+    let p = params(&c, true);
+    assert_eq!(
+        (p.version, p.query_interval, p.last_member_query),
+        (2, Duration::from_secs(30), Duration::from_millis(200))
+    );
+    assert_eq!(params(&c, false).version, 3);
+    assert!(
+        is_link_local(a("ff02::d"))
+            && is_link_local(a("224.0.0.13"))
+            && !is_link_local(a("ff0e::1"))
+    );
+}

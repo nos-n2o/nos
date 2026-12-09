@@ -460,7 +460,7 @@ impl Engine {
     pub fn handle(&mut self, now: Instant, input: Input) -> Vec<Output> {
         let mut out = Vec::new();
         match input {
-            Input::Links(links) => self.set_links(now, links, &mut out),
+            Input::Links(links) => self.set_links(now, &links, &mut out),
             Input::Routing(r) => self.set_routing(now, r, &mut out),
             Input::Membership {
                 v6,
@@ -503,14 +503,13 @@ impl Engine {
 
     /// The RPF of `a`, asking for it once when unknown.
     fn rpf_of(&mut self, a: IpAddr, out: &mut Vec<Output>) -> Option<Rpf> {
-        match self.rpf.get(&a) {
-            Some(r) => r.clone(),
-            None => {
-                if self.pending.insert(a) {
-                    out.push(Output::Lookup(a));
-                }
-                None
+        if let Some(r) = self.rpf.get(&a) {
+            r.clone()
+        } else {
+            if self.pending.insert(a) {
+                out.push(Output::Lookup(a));
             }
+            None
         }
     }
 
@@ -577,7 +576,7 @@ impl Engine {
         }
     }
 
-    fn set_links(&mut self, now: Instant, links: Vec<LinkInfo>, out: &mut Vec<Output>) {
+    fn set_links(&mut self, now: Instant, links: &[LinkInfo], out: &mut Vec<Output>) {
         for i in 0..2 {
             let v6 = i == 1;
             let wanted: BTreeMap<u32, &LinkInfo> = links.iter().map(|l| (l.ifindex, l)).collect();
@@ -590,7 +589,7 @@ impl Engine {
             for k in gone {
                 self.remove_link(i, k, out);
             }
-            for l in &links {
+            for l in links {
                 self.upsert_link(now, i, l, out);
             }
             let pim = self.fams[i].pim_on();
@@ -636,6 +635,7 @@ impl Engine {
         }
     }
 
+    #[allow(clippy::many_single_char_names, reason = "RFC 7761 names: S, G, I")]
     fn upsert_link(&mut self, now: Instant, i: usize, l: &LinkInfo, out: &mut Vec<Output>) {
         let v6 = i == 1;
         let prefixes: Vec<IpNet> = l
@@ -710,7 +710,7 @@ impl Engine {
         link.cfg = l.cfg.clone();
         match (&mut link.membership, wants_membership, own) {
             (None, true, Some(a)) => {
-                link.membership = Some(Membership::new(params(&l.cfg, v6), a, now))
+                link.membership = Some(Membership::new(params(&l.cfg, v6), a, now));
             }
             (Some(m), true, Some(a)) => {
                 m.set_params(params(&l.cfg, v6));

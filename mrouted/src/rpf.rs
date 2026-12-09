@@ -32,7 +32,7 @@ pub struct LinkPrefixes {
     pub prefixes: Vec<IpNet>,
 }
 
-fn link_of<'a>(links: &'a [LinkPrefixes], addr: IpAddr) -> Option<&'a LinkPrefixes> {
+fn link_of(links: &[LinkPrefixes], addr: IpAddr) -> Option<&LinkPrefixes> {
     links
         .iter()
         .find(|l| l.prefixes.iter().any(|p| p.contains(&addr)))

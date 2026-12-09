@@ -2,7 +2,16 @@
 //! upcalls, timers, the kernel entries (`reconcile_flows`) and the upstream
 //! Join/Prune state (`reconcile_upstream`).
 
-use super::*;
+use super::{
+    codec, debug, family_of, hello_interval, igmp, info, is_link_local, jp_holdtime, jp_interval,
+    secs, spt_immediate, BTreeMap, BTreeSet, Bsr, BsrAction, Duration, EncodedSource, Engine,
+    Family, Flow, Hello, Instant, IpAddr, JoinPrune, JpGroup, Key, Membership, Mfc,
+    MulticastRouting, NeighborEvent, Neighbors, Output, PimMessage, Register, RegisterState,
+    RegisterStop, Target, Up, Upcall, UpcallKind, VifId, COUNTER_PERIOD, FLOW_IDLE, REGISTER_PROBE,
+};
+
+/// The joins and prunes of one Join/Prune message.
+type JoinsPrunes = (Vec<(Up, Target)>, Vec<(Up, Target)>);
 
 impl Engine {
     /// Timers: queries, Hellos, neighbor/join expiry, periodic Join/Prune,
@@ -353,6 +362,7 @@ impl Engine {
         });
     }
 
+    #[allow(clippy::many_single_char_names, reason = "RFC 7761 names: S, G, I")]
     fn on_register(
         &mut self,
         now: Instant,
@@ -497,6 +507,7 @@ impl Engine {
     }
 
     /// The MFC entry `(s, g)` should have now (`None`: iif unknown).
+    #[allow(clippy::many_single_char_names, reason = "RFC 7761 names: S, G, I")]
     fn desired(
         &mut self,
         now: Instant,
@@ -552,10 +563,16 @@ impl Engine {
             .and_then(|k| f.links.get(&k))
             .is_some_and(|l| l.pim.as_ref().is_none_or(Neighbors::is_dr));
         let fl = f.flows.get_mut(&(s, g)).expect("checked");
-        if connected && dr_here && !ssm && rp.is_some() && !i_am_rp && f.register_vif.is_some() {
+        if let Some(reg) = f.register_vif
+            && connected
+            && dr_here
+            && !ssm
+            && rp.is_some()
+            && !i_am_rp
+        {
             let st = fl.register.get_or_insert(RegisterState::Join);
             if *st == RegisterState::Join {
-                vifs.push((f.register_vif.expect("checked"), 1));
+                vifs.push((reg, 1));
             }
         } else {
             fl.register = None;
@@ -584,8 +601,7 @@ impl Engine {
         }
         let want = self.upstream_wanted(now, i, out);
         let f = &mut self.fams[i];
-        let mut msgs: BTreeMap<(u32, IpAddr), (Vec<(Up, Target)>, Vec<(Up, Target)>)> =
-            BTreeMap::new();
+        let mut msgs: BTreeMap<(u32, IpAddr), JoinsPrunes> = BTreeMap::new();
         for (k, t) in &want {
             if periodic || f.upstream.get(k) != Some(t) {
                 msgs.entry((t.ifindex, t.neighbor))
@@ -623,8 +639,8 @@ impl Engine {
         f.upstream = want;
     }
 
-    /// 4.1.5/4.5: `(*,G)` JoinDesired, `(S,G)` JoinDesired and `(S,G,rpt)`
-    /// PruneDesired, each with its RPF target.
+    /// 4.1.5/4.5: `(*,G)` `JoinDesired`, `(S,G)` `JoinDesired` and `(S,G,rpt)`
+    /// `PruneDesired`, each with its RPF target.
     fn upstream_wanted(
         &mut self,
         now: Instant,
@@ -771,7 +787,7 @@ impl Engine {
 }
 
 /// Register-Stop timers of a first-hop DR (4.4.1): Prune ends in
-/// JoinPending with a Null-Register, JoinPending ends in Join.
+/// `JoinPending` with a Null-Register, `JoinPending` ends in Join.
 fn poll_registers(
     f: &mut Family,
     now: Instant,
@@ -856,13 +872,13 @@ fn all_pim(v6: bool) -> IpAddr {
 fn log_neighbor(table: &str, device: &str, e: &NeighborEvent) {
     match e {
         NeighborEvent::Up(a) => {
-            info!(table = %table, interface = %device, neighbor = %a, "pim neighbor up")
+            info!(table = %table, interface = %device, neighbor = %a, "pim neighbor up");
         }
         NeighborEvent::Down(a) => {
-            info!(table = %table, interface = %device, neighbor = %a, "pim neighbor down")
+            info!(table = %table, interface = %device, neighbor = %a, "pim neighbor down");
         }
         NeighborEvent::Restarted(a) => {
-            info!(table = %table, interface = %device, neighbor = %a, "pim neighbor restarted")
+            info!(table = %table, interface = %device, neighbor = %a, "pim neighbor restarted");
         }
     }
 }

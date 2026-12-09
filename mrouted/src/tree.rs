@@ -265,7 +265,7 @@ mod tests {
             &jp(vec![src("10.9.9.9", false, true)], vec![]),
             Duration::ZERO
         ));
-        assert!(t.rpt_pruned(s, g).is_empty());
+        assert_eq!(t.rpt_pruned(s, g).len(), 0);
         assert!(!t.rpt_join(s, g, 3));
         // Immediate prune of (S,G).
         assert!(t.apply(
@@ -274,7 +274,7 @@ mod tests {
             &jp(vec![], vec![src("10.9.9.9", false, false)]),
             Duration::ZERO
         ));
-        assert!(t.links(Key::Sg(s, g)).is_empty());
+        assert_eq!(t.links(Key::Sg(s, g)).len(), 0);
         assert!(!t.prune(t0, Key::Sg(s, g), 3, Duration::ZERO));
         // LAN prune of (*,G): pending, overridden by a join, then pending again and expired.
         assert!(!t.apply(
@@ -288,7 +288,7 @@ mod tests {
         assert!(!t.poll(t0 + Duration::from_secs(4)));
         t.prune(t0, Key::StarG(g), 3, Duration::from_secs(3));
         assert!(t.poll(t0 + Duration::from_secs(4)));
-        assert!(t.keys().is_empty());
+        assert_eq!(t.keys().len(), 0);
         assert_eq!(t.next_deadline(), None);
     }
 
@@ -303,11 +303,11 @@ mod tests {
         assert_eq!(t.next_deadline(), Some(t0 + Duration::from_secs(5)));
         assert!(t.poll(t0 + Duration::from_secs(11)));
         assert_eq!(t.links(Key::Sg(s, g)), BTreeSet::from([2]));
-        assert!(t.rpt_pruned(s, g).is_empty());
+        assert_eq!(t.rpt_pruned(s, g).len(), 0);
         t.rpt_prune(t0, s, g, 2, Duration::from_secs(50));
         t.remove_link(2);
-        assert!(t.keys().is_empty());
-        assert!(t.rpt_pruned(s, g).is_empty());
+        assert_eq!(t.keys().len(), 0);
+        assert_eq!(t.rpt_pruned(s, g).len(), 0);
         assert!(!t.poll(t0));
     }
 }

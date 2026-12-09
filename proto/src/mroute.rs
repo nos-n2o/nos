@@ -127,6 +127,10 @@ pub struct MembershipEntry {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, View)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each bool is an independent show column"
+)]
 pub struct MulticastInterfaceState {
     /// Routing table name.
     #[view(brief, sort)]
@@ -134,7 +138,7 @@ pub struct MulticastInterfaceState {
     /// Kernel device.
     #[view(brief)]
     pub interface: String,
-    /// `true` for IPv6 (MLD, PIMv6).
+    /// `true` for IPv6 (MLD, `PIMv6`).
     #[view(brief, unit = bool)]
     pub ipv6: bool,
     /// Kernel VIF (MIF) index.

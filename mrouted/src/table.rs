@@ -127,9 +127,10 @@ fn execute<K: Kernel>(
                 continue;
             }
             if let Some(input) = kernel.apply(&o) {
-                match engine.lock() {
-                    Ok(mut e) => next.extend(e.handle(Instant::now(), input)),
-                    Err(_) => warn!("engine lock poisoned"),
+                if let Ok(mut e) = engine.lock() {
+                    next.extend(e.handle(Instant::now(), input));
+                } else {
+                    warn!("engine lock poisoned");
                 }
             }
         }
