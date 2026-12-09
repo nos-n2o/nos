@@ -367,29 +367,7 @@ async fn dispatch(
         // `allowed` refused it above; the arm only keeps the match exhaustive.
         WatchdogRequest::ResetAdminPassword { .. } => WatchdogEvent::Denied("not permitted".into()),
         WatchdogRequest::ResolveEndpoint { service } => {
-            let s = &ctx.sockets;
-            let resolved = ctx
-                .registry
-                .resolve(
-                    &service,
-                    &s.config,
-                    &s.interfaces,
-                    &s.log,
-                    &s.lacp,
-                    &s.lldp,
-                    &s.bfd,
-                    &s.stp,
-                    &s.acl,
-                    &s.radv,
-                    &s.udld,
-                    &s.ztp,
-                    &s.ntp,
-                    &s.probe,
-                    &s.relay,
-                    &s.vrrp,
-                    &s.mrouted,
-                )
-                .await;
+            let resolved = resolve(ctx, &service).await;
             if let Some(path) = resolved {
                 trace!(?service, "resolved endpoint");
                 WatchdogEvent::Endpoint(path)
@@ -763,13 +741,12 @@ async fn server_addr(
     }
 }
 
-async fn vrf_name(ctx: &Ctx, table: &str) -> Option<String> {
-    use nos_proto::{RibEvent, RibRequest, ServiceRef};
+/// The socket of `service`: a fixed daemon's from `Sockets`, else the registry's.
+async fn resolve(ctx: &Ctx, service: &nos_proto::ServiceRef) -> Option<std::path::PathBuf> {
     let s = &ctx.sockets;
-    let path = ctx
-        .registry
+    ctx.registry
         .resolve(
-            &ServiceRef::RibTable(table.to_string()),
+            service,
             &s.config,
             &s.interfaces,
             &s.log,
@@ -787,7 +764,12 @@ async fn vrf_name(ctx: &Ctx, table: &str) -> Option<String> {
             &s.vrrp,
             &s.mrouted,
         )
-        .await?;
+        .await
+}
+
+async fn vrf_name(ctx: &Ctx, table: &str) -> Option<String> {
+    use nos_proto::{RibEvent, RibRequest, ServiceRef};
+    let path = resolve(ctx, &ServiceRef::RibTable(table.to_string())).await?;
     let call = async {
         let stream = ctx
             .pki

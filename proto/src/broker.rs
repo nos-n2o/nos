@@ -136,8 +136,8 @@ impl ServiceRef {
             | ServiceRef::Ntp
             | ServiceRef::Relay
             | ServiceRef::Probe
-            | ServiceRef::Vrrp => "",
-            ServiceRef::Mrouted => "",
+            | ServiceRef::Vrrp
+            | ServiceRef::Mrouted => "",
         }
     }
 }
