@@ -579,6 +579,15 @@ impl Engine {
     ) -> Option<Mfc> {
         let ssm = self.routing.is_ssm(g);
         let remote = self.remote_links(i, s, g);
+        // OISM PEG (RFC 9625 section 6.1.4): on a domain without PIM only its
+        // PEG DR is the first-hop router.
+        let peg_dr = |l: &crate::engine::Link| {
+            !self.routing.oism.peg
+                || l.domain
+                    .as_ref()
+                    .is_none_or(|d| self.gateway_dr.contains(d))
+        };
+        let iif_peg_dr = rpf_peg(self, i, s, &peg_dr);
         let rp = self.rp_of(g);
         let i_am_rp = self.i_am_rp(g);
         let rpf_s = self.rpf_of(s, out);
@@ -638,7 +647,7 @@ impl Engine {
         // First-hop DR: register while there is an RP elsewhere (4.4.1).
         let dr_here = iif_link
             .and_then(|k| f.links.get(&k))
-            .is_some_and(|l| l.pim.as_ref().is_none_or(Neighbors::is_dr));
+            .is_some_and(|l| l.pim.as_ref().map_or(iif_peg_dr, Neighbors::is_dr));
         let fl = f.flows.get_mut(&(s, g)).expect("checked");
         if let Some(reg) = f.register_vif
             && connected
@@ -1053,4 +1062,20 @@ pub fn encode_jp(
         holdtime,
         groups: groups.into_values().collect(),
     }
+}
+
+/// Whether the link RPF(`s`) names (if known) passes `peg_dr`.
+fn rpf_peg(
+    e: &crate::engine::Engine,
+    i: usize,
+    s: IpAddr,
+    peg_dr: &dyn Fn(&crate::engine::Link) -> bool,
+) -> bool {
+    let f = &e.fams[i];
+    e.rpf
+        .get(&s)
+        .and_then(Option::as_ref)
+        .and_then(|r| f.link_by_device(&r.link))
+        .and_then(|k| f.links.get(&k))
+        .is_none_or(peg_dr)
 }

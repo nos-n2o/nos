@@ -550,6 +550,45 @@ fn sm_engine() -> (Engine, Instant) {
     (e, t0)
 }
 
+/// RFC 9625 section 6.1.4 (#1834): with `oism peg`, a domain without PIM
+/// registers its sources only on its PEG DR.
+#[test]
+fn only_the_peg_dr_registers_a_domain_source() {
+    let routing = MulticastRouting {
+        rp: vec![StaticRp {
+            address: a("10.9.9.9"),
+            groups: vec![net("239.0.0.0/8")],
+            r#override: false,
+        }],
+        ..MulticastRouting::default()
+    };
+    let (mut e, t0, _) = engine(
+        vec![
+            link("eth1", 2, &["10.1.0.1/24"], cfg(false, true)),
+            bd_link("bd-a", 3, "10.2.0.1/24", false),
+        ],
+        routing,
+    );
+    let mut r = e.routing.clone();
+    r.oism.enabled = true;
+    r.oism.peg = true;
+    e.handle(t0, Input::Routing(r));
+    neighbor_hello(&mut e, t0, 2, "10.1.0.2");
+    e.handle(t0, rpf("10.9.9.9", "eth1", Some("10.1.0.2")));
+    e.handle(t0, upcall(UpcallKind::NoCache, 1, "10.2.0.9", "239.1.1.1"));
+    e.handle(t0, rpf("10.2.0.9", "bd-a", None));
+    let reg_vif = e.fams[0].register_vif.unwrap();
+    assert_eq!(e.mroutes(t0)[0].register, "none");
+    let out = e.handle(
+        t0,
+        Input::GatewayDr {
+            domain: "bd-a".into(),
+            dr: true,
+        },
+    );
+    assert!(mfcs(&out)[0].oifs.contains(&(reg_vif, 1)), "{out:?}");
+}
+
 #[test]
 fn first_hop_dr_registers_until_register_stop_then_probes() {
     let (mut e, t0) = sm_engine();
