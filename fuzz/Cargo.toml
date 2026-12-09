@@ -20,6 +20,7 @@ nos-ospfv3    = { path = "../ospfv3" }
 nos-lldp      = { path = "../lldp" }
 nos-isis      = { path = "../isis" }
 nos-radv      = { path = "../radv" }
+nos-vrrp      = { path = "../vrrp" }
 nos-lacp      = { path = "../lacp" }
 nos-bfd       = { path = "../bfd" }
 nos-stp       = { path = "../stp" }
@@ -158,6 +159,13 @@ bench = false
 [[bin]]
 name = "dhcp_packet"
 path = "fuzz_targets/dhcp_packet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vrrp_packet"
+path = "fuzz_targets/vrrp_packet.rs"
 test = false
 doc = false
 bench = false
