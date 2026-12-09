@@ -3600,6 +3600,14 @@
         ],
         "type": "object"
       },
+      "FilterMode": {
+        "description": "IGMP/MLD filter mode of a group (RFC 3376 section 6.2.1).",
+        "enum": [
+          "include",
+          "exclude"
+        ],
+        "type": "string"
+      },
       "FlowspecRouteSummary": {
         "description": "One received Flowspec (RFC 8955) route, for `show bgp flowspec`. `nlri` is\nthe component list rendered by `nos-bgpd`; nothing downstream interprets it.",
         "properties": {
@@ -6555,6 +6563,61 @@
         ],
         "type": "object"
       },
+      "MembershipEntry": {
+        "description": "One group joined on one interface (IGMP or MLD).",
+        "properties": {
+          "expires_secs": {
+            "description": "Seconds until the group times out (0 in `include` mode: per source).",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "group": {
+            "description": "Group.",
+            "type": "string"
+          },
+          "interface": {
+            "description": "Kernel device.",
+            "type": "string"
+          },
+          "last_reporter": {
+            "description": "Last host that reported.",
+            "type": "string"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/FilterMode",
+            "description": "Filter mode."
+          },
+          "sources": {
+            "description": "Sources (`include`: wanted, `exclude`: not wanted).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "table": {
+            "description": "Routing table name.",
+            "type": "string"
+          },
+          "version": {
+            "description": "Compatibility version in force (IGMP 1-3, MLD 1-2).",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "table",
+          "interface",
+          "group",
+          "mode",
+          "sources",
+          "version",
+          "last_reporter",
+          "expires_secs"
+        ],
+        "type": "object"
+      },
       "MessageCounts": {
         "description": "BGP messages by type, one direction (RFC 4271 section 4, RFC 2918). An\nRFC 4724 End-of-RIB is an UPDATE on the wire and counts as one.",
         "properties": {
@@ -6733,6 +6796,111 @@
         ],
         "type": "object"
       },
+      "MrouteEntry": {
+        "description": "One multicast route (`(S,G)` installed in the kernel, or `(*,G)` daemon\nstate expanded into `(S,G)` entries on demand).",
+        "properties": {
+          "bytes": {
+            "description": "Bytes forwarded (kernel counter).",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "group": {
+            "description": "Group.",
+            "type": "string"
+          },
+          "iif": {
+            "description": "Incoming interface; `None` while the RPF is unresolved.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/MrouteKind",
+            "description": "`(S,G)` or `(*,G)`."
+          },
+          "oifs": {
+            "description": "Outgoing interfaces.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "packets": {
+            "description": "Packets forwarded (kernel counter).",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "register": {
+            "description": "Register state of a DR toward the RP: `join`, `prune`, `join-pending`\nor `none`.",
+            "type": "string"
+          },
+          "rp": {
+            "description": "The RP of the group (PIM-SM), if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rpf_neighbor": {
+            "description": "RPF neighbor toward the source (or the RP for `(*,G)`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "description": "Source; `None` for `(*,G)`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "spt": {
+            "description": "SPT bit: `(S,G)` traffic arrives on the source tree.",
+            "type": "boolean"
+          },
+          "table": {
+            "description": "Routing table name.",
+            "type": "string"
+          },
+          "uptime_secs": {
+            "description": "Seconds since the entry was created.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "wrong_if": {
+            "description": "Packets that arrived on a wrong interface.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "table",
+          "group",
+          "kind",
+          "oifs",
+          "spt",
+          "register",
+          "packets",
+          "bytes",
+          "wrong_if",
+          "uptime_secs"
+        ],
+        "type": "object"
+      },
+      "MrouteKind": {
+        "description": "The kind of one multicast route.",
+        "enum": [
+          "sg",
+          "starg"
+        ],
+        "type": "string"
+      },
       "MstInstance": {
         "description": "One MST instance and this bridge's priority in it.",
         "properties": {
@@ -6833,6 +7001,98 @@
             ]
           }
         },
+        "type": "object"
+      },
+      "MulticastInterfaceState": {
+        "description": "Multicast state of one link and family.",
+        "properties": {
+          "dr": {
+            "description": "The elected PIM DR.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "groups": {
+            "description": "Groups joined on the link.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "interface": {
+            "description": "Kernel device.",
+            "type": "string"
+          },
+          "ipv6": {
+            "description": "`true` for IPv6 (MLD, PIMv6).",
+            "type": "boolean"
+          },
+          "is_dr": {
+            "description": "This router is the DR.",
+            "type": "boolean"
+          },
+          "membership": {
+            "description": "IGMP/MLD runs on the link.",
+            "type": "boolean"
+          },
+          "neighbors": {
+            "description": "PIM neighbors on the link.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pim": {
+            "description": "PIM runs on the link.",
+            "type": "boolean"
+          },
+          "querier": {
+            "description": "This router is the querier.",
+            "type": "boolean"
+          },
+          "querier_address": {
+            "description": "Querier address (ours or another router's).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ssm_ignored": {
+            "description": "IGMPv2/MLDv1 reports or `(*,G)` joins ignored in an SSM range.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "table": {
+            "description": "Routing table name.",
+            "type": "string"
+          },
+          "version": {
+            "description": "Query version.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "vif": {
+            "description": "Kernel VIF (MIF) index.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "table",
+          "interface",
+          "ipv6",
+          "vif",
+          "membership",
+          "version",
+          "querier",
+          "pim",
+          "is_dr",
+          "neighbors",
+          "groups",
+          "ssm_ignored"
+        ],
         "type": "object"
       },
       "MulticastRouting": {
@@ -8249,6 +8509,62 @@
         ],
         "type": "string"
       },
+      "PimBsrState": {
+        "description": "Bootstrap Router state of one table and family (RFC 5059).",
+        "properties": {
+          "bsr": {
+            "description": "The elected BSR; `None` before any Bootstrap message.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "candidate": {
+            "description": "This router is a candidate BSR.",
+            "type": "boolean"
+          },
+          "elected": {
+            "description": "This router is the elected BSR.",
+            "type": "boolean"
+          },
+          "expires_secs": {
+            "description": "Seconds until the Bootstrap Timer fires.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "hash_mask_len": {
+            "description": "Its hash mask length.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ipv6": {
+            "description": "`true` for IPv6.",
+            "type": "boolean"
+          },
+          "priority": {
+            "description": "Its priority.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "table": {
+            "description": "Routing table name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "table",
+          "ipv6",
+          "priority",
+          "hash_mask_len",
+          "elected",
+          "candidate",
+          "expires_secs"
+        ],
+        "type": "object"
+      },
       "PimInterface": {
         "description": "PIM-SM on one link.",
         "properties": {
@@ -8293,6 +8609,154 @@
             ]
           }
         },
+        "type": "object"
+      },
+      "PimNeighborEntry": {
+        "description": "One PIM neighbor.",
+        "properties": {
+          "address": {
+            "description": "Neighbor address (link-local for IPv6).",
+            "type": "string"
+          },
+          "dr": {
+            "description": "It is the DR of the link.",
+            "type": "boolean"
+          },
+          "dr_priority": {
+            "description": "DR priority it advertises (`None`: it sent no DR priority option).",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "expires_secs": {
+            "description": "Seconds until it expires.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "generation_id": {
+            "description": "Generation ID it advertises.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "interface": {
+            "description": "Kernel device.",
+            "type": "string"
+          },
+          "table": {
+            "description": "Routing table name.",
+            "type": "string"
+          },
+          "uptime_secs": {
+            "description": "Seconds since it was first heard.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "table",
+          "interface",
+          "address",
+          "dr",
+          "uptime_secs",
+          "expires_secs"
+        ],
+        "type": "object"
+      },
+      "PimRpEntry": {
+        "description": "One entry of the RP-Set.",
+        "properties": {
+          "expires_secs": {
+            "description": "Seconds until a BSR-learned entry expires (0 for static).",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "groups": {
+            "description": "Group range.",
+            "type": "string"
+          },
+          "override": {
+            "description": "A static `override` entry.",
+            "type": "boolean"
+          },
+          "priority": {
+            "description": "RP priority (lower preferred; 0 for a static RP).",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rp": {
+            "description": "RP address.",
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/RpSource",
+            "description": "Where the mapping comes from."
+          },
+          "table": {
+            "description": "Routing table name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "table",
+          "groups",
+          "rp",
+          "priority",
+          "source",
+          "override",
+          "expires_secs"
+        ],
+        "type": "object"
+      },
+      "PimRpHash": {
+        "description": "The RP chosen for one group (RFC 7761 section 4.7.1).",
+        "properties": {
+          "group": {
+            "description": "The group asked for.",
+            "type": "string"
+          },
+          "rp": {
+            "description": "The RP; `None` when no RP covers the group (or it is SSM).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RpSource",
+                "description": "Where the chosen mapping comes from."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ssm": {
+            "description": "The group falls in an SSM range.",
+            "type": "boolean"
+          },
+          "table": {
+            "description": "Routing table name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "table",
+          "group",
+          "ssm"
+        ],
         "type": "object"
       },
       "PoePriority": {
@@ -10403,6 +10867,14 @@
           "address"
         ],
         "type": "object"
+      },
+      "RpSource": {
+        "description": "Where an RP mapping comes from.",
+        "enum": [
+          "static",
+          "bsr"
+        ],
+        "type": "string"
       },
       "RpkiCache": {
         "description": "One RPKI-to-Router cache (RFC 8210), keyed by its address.",
@@ -15414,6 +15886,40 @@
         ]
       }
     },
+    "/v1/mroute": {
+      "get": {
+        "operationId": "mroute",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/MrouteEntry"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": ""
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "nos-mrouted is not running"
+          }
+        },
+        "summary": "Every multicast route, IPv4 and IPv6",
+        "tags": [
+          "show"
+        ]
+      }
+    },
     "/v1/mtr": {
       "post": {
         "operationId": "mtr",
@@ -15567,6 +16073,74 @@
           }
         },
         "summary": "Multicast groups, listening ports and router ports of one broadcast domain's bridge",
+        "tags": [
+          "show"
+        ]
+      }
+    },
+    "/v1/multicast/interfaces": {
+      "get": {
+        "operationId": "multicast_interfaces",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/MulticastInterfaceState"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": ""
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "nos-mrouted is not running"
+          }
+        },
+        "summary": "Multicast state (IGMP/MLD, PIM) of every link and family",
+        "tags": [
+          "show"
+        ]
+      }
+    },
+    "/v1/multicast/membership": {
+      "get": {
+        "operationId": "multicast_membership",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/MembershipEntry"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": ""
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "nos-mrouted is not running"
+          }
+        },
+        "summary": "Every IGMP/MLD group joined on a link",
         "tags": [
           "show"
         ]
@@ -15939,6 +16513,179 @@
           }
         },
         "summary": "OSPFv3 routes, per instance",
+        "tags": [
+          "show"
+        ]
+      }
+    },
+    "/v1/pim/bsr": {
+      "get": {
+        "operationId": "pim_bsr",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PimBsrState"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": ""
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "nos-mrouted is not running"
+          }
+        },
+        "summary": "PIM Bootstrap Router state of every routing table and family",
+        "tags": [
+          "show"
+        ]
+      }
+    },
+    "/v1/pim/neighbors": {
+      "get": {
+        "operationId": "pim_neighbors",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PimNeighborEntry"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": ""
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "nos-mrouted is not running"
+          }
+        },
+        "summary": "Every PIM neighbor",
+        "tags": [
+          "show"
+        ]
+      }
+    },
+    "/v1/pim/rp": {
+      "get": {
+        "operationId": "pim_rp",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PimRpEntry"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": ""
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "nos-mrouted is not running"
+          }
+        },
+        "summary": "The PIM RP-Set of every routing table",
+        "tags": [
+          "show"
+        ]
+      }
+    },
+    "/v1/pim/rp-hash": {
+      "get": {
+        "operationId": "pim_rp_hash",
+        "parameters": [
+          {
+            "description": "routing table",
+            "in": "query",
+            "name": "table",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "multicast group address",
+            "in": "query",
+            "name": "group",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PimRpHash"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "bad group address"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "no multicast routing in the table"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "nos-mrouted is not running"
+          }
+        },
+        "summary": "The RP the PIM hash picks for one group (RFC 7761 section 4.7.1)",
         "tags": [
           "show"
         ]

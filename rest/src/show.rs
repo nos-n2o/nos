@@ -9,6 +9,10 @@ use axum::extract::{Path, Query, State};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::Json;
 use futures::{Stream, StreamExt};
+use nos_proto::mroute::{
+    MembershipEntry, MrouteEntry, MroutedEvent, MroutedRequest, MulticastInterfaceState,
+    PimBsrState, PimNeighborEntry, PimRpEntry, PimRpHash,
+};
 use nos_proto::{
     AclEvent, AclRequest, AclStatus, BfdEvent, BfdRequest, BfdSessionView, BgpEvent, BgpRequest,
     Config, EvpnRouteSummary, FdbEvent, FdbRequest, FdbTable, FlowspecRouteSummary,
@@ -1710,6 +1714,102 @@ pub async fn ospfv3_instance(State(d): State<Daemons>) -> ApiResult<Json<Ospfv3I
         )
         .await,
     ))
+}
+
+/// One `nos-mrouted` query (#1827); `pick` takes the reply it expects.
+async fn mrouted<T>(
+    d: &Daemons,
+    req: MroutedRequest,
+    pick: fn(MroutedEvent) -> Result<T, MroutedEvent>,
+) -> ApiResult<Json<T>> {
+    let ev = d.service(ServiceRef::Mrouted, req).await?;
+    pick(ev)
+        .map(Json)
+        .map_err(|other| unexpected("nos-mrouted", &other))
+}
+
+#[utoipa::path(get, path = "/v1/mroute", tag = "show", summary = "Every multicast route, IPv4 and IPv6", responses((status = 200, body = Vec<MrouteEntry>), (status = 503, body = ErrorBody, description = "nos-mrouted is not running")))]
+pub async fn mroute(State(d): State<Daemons>) -> ApiResult<Json<Vec<MrouteEntry>>> {
+    mrouted(&d, MroutedRequest::GetMroutes, |e| match e {
+        MroutedEvent::Mroutes(v) => Ok(v),
+        other => Err(other),
+    })
+    .await
+}
+
+#[utoipa::path(get, path = "/v1/multicast/membership", tag = "show", summary = "Every IGMP/MLD group joined on a link", responses((status = 200, body = Vec<MembershipEntry>), (status = 503, body = ErrorBody, description = "nos-mrouted is not running")))]
+pub async fn multicast_membership(
+    State(d): State<Daemons>,
+) -> ApiResult<Json<Vec<MembershipEntry>>> {
+    mrouted(&d, MroutedRequest::GetMembership, |e| match e {
+        MroutedEvent::Membership(v) => Ok(v),
+        other => Err(other),
+    })
+    .await
+}
+
+#[utoipa::path(get, path = "/v1/multicast/interfaces", tag = "show", summary = "Multicast state (IGMP/MLD, PIM) of every link and family", responses((status = 200, body = Vec<MulticastInterfaceState>), (status = 503, body = ErrorBody, description = "nos-mrouted is not running")))]
+pub async fn multicast_interfaces(
+    State(d): State<Daemons>,
+) -> ApiResult<Json<Vec<MulticastInterfaceState>>> {
+    mrouted(&d, MroutedRequest::GetInterfaces, |e| match e {
+        MroutedEvent::Interfaces(v) => Ok(v),
+        other => Err(other),
+    })
+    .await
+}
+
+#[utoipa::path(get, path = "/v1/pim/neighbors", tag = "show", summary = "Every PIM neighbor", responses((status = 200, body = Vec<PimNeighborEntry>), (status = 503, body = ErrorBody, description = "nos-mrouted is not running")))]
+pub async fn pim_neighbors(State(d): State<Daemons>) -> ApiResult<Json<Vec<PimNeighborEntry>>> {
+    mrouted(&d, MroutedRequest::GetPimNeighbors, |e| match e {
+        MroutedEvent::PimNeighbors(v) => Ok(v),
+        other => Err(other),
+    })
+    .await
+}
+
+#[utoipa::path(get, path = "/v1/pim/rp", tag = "show", summary = "The PIM RP-Set of every routing table", responses((status = 200, body = Vec<PimRpEntry>), (status = 503, body = ErrorBody, description = "nos-mrouted is not running")))]
+pub async fn pim_rp(State(d): State<Daemons>) -> ApiResult<Json<Vec<PimRpEntry>>> {
+    mrouted(&d, MroutedRequest::GetPimRp, |e| match e {
+        MroutedEvent::PimRp(v) => Ok(v),
+        other => Err(other),
+    })
+    .await
+}
+
+/// The query of `GET /v1/pim/rp-hash`.
+#[derive(Deserialize)]
+pub struct RpHashQuery {
+    table: String,
+    group: IpAddr,
+}
+
+#[utoipa::path(get, path = "/v1/pim/rp-hash", tag = "show", summary = "The RP the PIM hash picks for one group (RFC 7761 section 4.7.1)", params(("table" = String, Query, description = "routing table"), ("group" = String, Query, description = "multicast group address")), responses((status = 200, body = PimRpHash), (status = 400, body = ErrorBody, description = "bad group address"), (status = 404, body = ErrorBody, description = "no multicast routing in the table"), (status = 503, body = ErrorBody, description = "nos-mrouted is not running")))]
+pub async fn pim_rp_hash(
+    State(d): State<Daemons>,
+    Query(q): Query<RpHashQuery>,
+) -> ApiResult<Json<PimRpHash>> {
+    let req = MroutedRequest::GetPimRpHash {
+        table: q.table.clone(),
+        group: q.group,
+    };
+    match d.service(ServiceRef::Mrouted, req).await? {
+        MroutedEvent::PimRpHash(Some(h)) => Ok(Json(h)),
+        MroutedEvent::PimRpHash(None) => Err(ApiError::NotFound(format!(
+            "no multicast routing in table '{}'",
+            q.table
+        ))),
+        other => Err(unexpected("nos-mrouted", &other)),
+    }
+}
+
+#[utoipa::path(get, path = "/v1/pim/bsr", tag = "show", summary = "PIM Bootstrap Router state of every routing table and family", responses((status = 200, body = Vec<PimBsrState>), (status = 503, body = ErrorBody, description = "nos-mrouted is not running")))]
+pub async fn pim_bsr(State(d): State<Daemons>) -> ApiResult<Json<Vec<PimBsrState>>> {
+    mrouted(&d, MroutedRequest::GetPimBsr, |e| match e {
+        MroutedEvent::PimBsr(v) => Ok(v),
+        other => Err(other),
+    })
+    .await
 }
 
 #[cfg(test)]

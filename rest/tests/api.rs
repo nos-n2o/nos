@@ -1266,6 +1266,106 @@ async fn udld_is_served_and_cleared() {
 }
 
 #[tokio::test]
+async fn mrouted_queries_are_served() {
+    use nos_proto::mroute::{MroutedEvent as E, MroutedRequest as R};
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("mrouted.sock");
+    serve(&sock, ("mrouted", ""), |req: R| match req {
+        R::GetMroutes => E::Mroutes(vec![nos_proto::mroute::MrouteEntry {
+            table: "default".into(),
+            source: Some("10.0.0.1".parse().unwrap()),
+            group: "232.1.1.1".parse().unwrap(),
+            kind: nos_proto::mroute::MrouteKind::Sg,
+            iif: Some("eth1".into()),
+            oifs: vec!["eth2".into()],
+            rp: None,
+            rpf_neighbor: None,
+            spt: true,
+            register: "none".into(),
+            packets: 3,
+            bytes: 300,
+            wrong_if: 0,
+            uptime_secs: 5,
+        }]),
+        R::GetMembership => E::Membership(Vec::new()),
+        R::GetInterfaces => E::Interfaces(Vec::new()),
+        R::GetPimNeighbors => E::PimNeighbors(Vec::new()),
+        R::GetPimRp => E::PimRp(Vec::new()),
+        R::GetPimRpHash { table, group } => {
+            E::PimRpHash((table == "default").then(|| nos_proto::mroute::PimRpHash {
+                table,
+                group,
+                rp: Some("10.0.0.9".parse().unwrap()),
+                source: Some(nos_proto::mroute::RpSource::Static),
+                ssm: false,
+            }))
+        }
+        R::GetPimBsr => E::PimBsr(Vec::new()),
+        R::SubscribeMembership => E::Error("boom".into()),
+    });
+    let broken = dir.path().join("broken.sock");
+    serve(&broken, ("mrouted", ""), |_: R| E::Error("boom".into()));
+    let bad = fixture(vec![(ServiceRef::Mrouted, broken)]).await;
+    for path in [
+        "/v1/mroute",
+        "/v1/multicast/membership",
+        "/v1/multicast/interfaces",
+        "/v1/pim/neighbors",
+        "/v1/pim/rp",
+        "/v1/pim/rp-hash?table=default&group=239.1.1.1",
+        "/v1/pim/bsr",
+    ] {
+        let s = send(&bad.app, Method::GET, path, None).await.0;
+        assert_eq!(s, StatusCode::BAD_GATEWAY, "{path}");
+    }
+    let f = fixture(vec![(ServiceRef::Mrouted, sock)]).await;
+    let (s, v) = send(&f.app, Method::GET, "/v1/mroute", None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v[0]["kind"], "sg");
+    assert_eq!(v[0]["group"], "232.1.1.1");
+    for path in [
+        "/v1/multicast/membership",
+        "/v1/multicast/interfaces",
+        "/v1/pim/neighbors",
+        "/v1/pim/rp",
+        "/v1/pim/bsr",
+    ] {
+        let (s, v) = send(&f.app, Method::GET, path, None).await;
+        assert_eq!((s, v), (StatusCode::OK, serde_json::json!([])), "{path}");
+    }
+    let (s, v) = send(
+        &f.app,
+        Method::GET,
+        "/v1/pim/rp-hash?table=default&group=239.1.1.1",
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["rp"], "10.0.0.9");
+    for (path, want) in [
+        (
+            "/v1/pim/rp-hash?table=other&group=239.1.1.1",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/v1/pim/rp-hash?table=default&group=nope",
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        assert_eq!(
+            send(&f.app, Method::GET, path, None).await.0,
+            want,
+            "{path}"
+        );
+    }
+    let none = fixture(vec![]).await;
+    assert_eq!(
+        send(&none.app, Method::GET, "/v1/pim/bsr", None).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+}
+
+#[tokio::test]
 async fn neighbours_are_served_and_cleared_with_their_filters() {
     let dir = tempfile::tempdir().unwrap();
     let ifd = dir.path().join("interfaced.sock");
