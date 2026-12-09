@@ -137,6 +137,10 @@ pub(super) fn has_group(v: &Value, iface: &str, group: &str) -> bool {
 pub async fn mroute(w: &mut World) -> anyhow::Result<()> {
     w.ensure_veth("eth1").await?;
     w.ensure_veth("eth2").await?;
+    // router-b's ends are hosts NOS does not manage: bring them up (carrier,
+    // so router-a's IPv6 link-local address leaves DAD).
+    w.set_link("router-b", "eth1", true).await?;
+    w.set_link("router-b", "eth2", true).await?;
     let a = w.a()?;
     enable(
         a,
@@ -206,6 +210,19 @@ pub async fn mroute(w: &mut World) -> anyhow::Result<()> {
         bail!("router-b got {got} of 100 packets with ttl {ttl} (want 100 with ttl 7)");
     }
 
+    // Leave (router-a is still the querier: it sends the group-and-source
+    // query and the source times out after the last member query time).
+    host(
+        w,
+        "router-b",
+        &["igmp3-leave", "eth1", "10.88.1.2", GROUP, SOURCE],
+    )
+    .await?;
+    a.wait_state("/v1/multicast/membership", 30, |v| {
+        !has_group(v, "eth1", GROUP)
+    })
+    .await?;
+
     // A foreign querier with a lower address wins the election.
     host(w, "router-b", &["igmp-query", "eth1", "10.88.1.2"]).await?;
     a.wait_state("/v1/multicast/interfaces", 20, |v| {
@@ -256,18 +273,7 @@ pub async fn mroute(w: &mut World) -> anyhow::Result<()> {
         bail!("router-b got {got6} of 50 IPv6 packets with hop limit {hlim}");
     }
 
-    // Leave: the membership goes; the idle entry is removed (state, not
-    // the log: the IPv4 stream stopped long ago).
-    host(
-        w,
-        "router-b",
-        &["igmp3-leave", "eth1", "10.88.1.2", GROUP, SOURCE],
-    )
-    .await?;
-    a.wait_state("/v1/multicast/membership", 30, |v| {
-        !has_group(v, "eth1", GROUP)
-    })
-    .await?;
+    // The idle IPv4 entry is removed (state, not the log line).
     a.wait_state("/v1/mroute", 60, |v| {
         v.as_array()
             .is_some_and(|a| !a.iter().any(|e| e["group"] == GROUP))

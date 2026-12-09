@@ -78,6 +78,8 @@ pub async fn pim_ssm(w: &mut World) -> anyhow::Result<()> {
         .await?;
     w.ensure_veth_to("router-b", "eth2", "router-a", "eth3")
         .await?;
+    w.set_link("router-b", "eth3", true).await?;
+    w.set_link("router-a", "eth3", true).await?;
     let (a, b) = (w.a()?, w.b()?);
     enable(
         a,
@@ -269,6 +271,8 @@ async fn triangle(w: &mut World, routing: &MulticastRouting) -> anyhow::Result<(
         .await?;
     w.ensure_veth_to("router-c", "eth2", "router-a", "eth4")
         .await?;
+    w.set_link("router-b", "eth3", true).await?;
+    w.set_link("router-a", "eth3", true).await?;
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
     enable(
         a,
