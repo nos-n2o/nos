@@ -2801,6 +2801,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "nos-vrrp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "futures",
+ "nos-daemon",
+ "nos-l2-socket",
+ "nos-pki",
+ "nos-proto",
+ "nos-tc",
+ "nos-test-support",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "nos-watchdog"
 version = "0.1.0"
 dependencies = [

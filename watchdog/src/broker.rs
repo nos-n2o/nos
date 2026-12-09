@@ -82,6 +82,7 @@ pub struct Sockets {
     pub ztp: PathBuf,
     pub ntp: PathBuf,
     pub probe: PathBuf,
+    pub vrrp: PathBuf,
     pub relay: PathBuf,
     pub mrouted: PathBuf,
 }
@@ -385,6 +386,7 @@ async fn dispatch(
                     &s.ntp,
                     &s.probe,
                     &s.relay,
+                    &s.vrrp,
                     &s.mrouted,
                 )
                 .await;
@@ -782,6 +784,7 @@ async fn vrf_name(ctx: &Ctx, table: &str) -> Option<String> {
             &s.ntp,
             &s.probe,
             &s.relay,
+            &s.vrrp,
             &s.mrouted,
         )
         .await?;

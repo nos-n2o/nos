@@ -260,6 +260,11 @@ pub struct Subinterface {
     #[cli(topic = SubinterfaceDescription, words = "description")]
     pub description: Option<String>,
 
+    /// `VRRPv3` groups (RFC 9568) on this link, keyed by vrid (#1766).
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = VrrpGroup, words = "vrrp-group")]
+    pub vrrp_groups: Vec<super::VrrpGroup>,
     /// IGMP/MLD router side and PIM on this link (#1827); checked by
     /// `multicast::valid_multicast`.
     #[serde(default)]
@@ -637,6 +642,11 @@ pub struct Interface {
     #[cli(topic = InterfaceUdldRecovery, words = "udld-recovery")]
     pub udld_recovery: Option<u32>,
 
+    /// `VRRPv3` groups (RFC 9568) on this link, keyed by vrid (#1766).
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = VrrpGroup, words = "vrrp-group")]
+    pub vrrp_groups: Vec<super::VrrpGroup>,
     /// IGMP/MLD router side and PIM on this link (#1827); checked by
     /// `multicast::valid_multicast`.
     #[serde(default)]
@@ -1005,6 +1015,7 @@ mod tests {
 
     fn interface(name: &str, addresses: &[&str], routing_table: Option<&str>) -> Interface {
         Interface {
+            vrrp_groups: Vec::new(),
             multicast: crate::schema::MulticastInterface::default(),
             udld: crate::schema::UdldMode::default(),
             udld_recovery: None,
@@ -1053,6 +1064,7 @@ mod tests {
     fn physical_with_l3(name: &str, addresses: &[&str], routing_table: Option<&str>) -> Interface {
         let mut iface = interface(name, &[], None);
         iface.subinterfaces = vec![Subinterface {
+            vrrp_groups: Vec::new(),
             multicast: crate::schema::MulticastInterface::default(),
             description: None,
             shutdown: false,
@@ -1269,6 +1281,7 @@ mod tests {
     fn duplicate_address_different_label_still_conflicts() {
         let mut iface = interface("eth0", &[], None);
         iface.subinterfaces = vec![Subinterface {
+            vrrp_groups: Vec::new(),
             multicast: crate::schema::MulticastInterface::default(),
             description: None,
             shutdown: false,
@@ -1304,6 +1317,7 @@ mod tests {
     fn loopback_with_subinterfaces_fails() {
         let mut iface = interface("loopback-rt1", &[], None);
         iface.subinterfaces = vec![Subinterface {
+            vrrp_groups: Vec::new(),
             multicast: crate::schema::MulticastInterface::default(),
             description: None,
             shutdown: false,
@@ -1346,6 +1360,7 @@ mod tests {
         let mut iface = interface("eth0", &[], None);
         iface.subinterfaces = vec![
             Subinterface {
+                vrrp_groups: Vec::new(),
                 multicast: crate::schema::MulticastInterface::default(),
                 description: None,
                 shutdown: false,
@@ -1365,6 +1380,7 @@ mod tests {
                 isis_profile: None,
             },
             Subinterface {
+                vrrp_groups: Vec::new(),
                 multicast: crate::schema::MulticastInterface::default(),
                 description: None,
                 shutdown: false,
@@ -1392,6 +1408,7 @@ mod tests {
     fn subinterface_tag_4095_fails() {
         let mut iface = interface("eth0", &[], None);
         iface.subinterfaces = vec![Subinterface {
+            vrrp_groups: Vec::new(),
             multicast: crate::schema::MulticastInterface::default(),
             description: None,
             shutdown: false,
@@ -1419,6 +1436,7 @@ mod tests {
         let mut iface = interface("eth0", &[], None);
         iface.subinterfaces = vec![
             Subinterface {
+                vrrp_groups: Vec::new(),
                 multicast: crate::schema::MulticastInterface::default(),
                 description: None,
                 shutdown: false,
@@ -1438,6 +1456,7 @@ mod tests {
                 isis_profile: None,
             },
             Subinterface {
+                vrrp_groups: Vec::new(),
                 multicast: crate::schema::MulticastInterface::default(),
                 description: None,
                 shutdown: false,
@@ -1482,6 +1501,8 @@ mod tests {
 
     fn domain(name: &str) -> crate::schema::BroadcastDomain {
         crate::schema::BroadcastDomain {
+            anycast_gateway_mac: None,
+            vrrp_groups: Vec::new(),
             multicast: crate::schema::MulticastInterface::default(),
             description: None,
             ospfv3_profiles: Vec::new(),

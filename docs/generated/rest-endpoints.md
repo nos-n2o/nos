@@ -107,6 +107,7 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | GET | `/v1/udld` | Every UDLD-enabled interface: mode, verdict, neighbours, err-disabled | show |
 | POST | `/v1/udld/{interface}/clear` | Release an interface UDLD holds down and restart detection | clear |
 | GET | `/v1/version` | Build version and revision of nos-restd | show |
+| GET | `/v1/vrrp` | Every VRRP virtual router: state, priorities, Active router, counters | show |
 | GET | `/v1/ztp` | Zero-touch provisioning: state, interface, URL, last error, attempts | show |
 
-934 more paths address the configuration tree, one per schema node, under `/v1/transactions/{tx}/<path>`. They are listed in `openapi.json` only.
+1004 more paths address the configuration tree, one per schema node, under `/v1/transactions/{tx}/<path>`. They are listed in `openapi.json` only.

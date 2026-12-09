@@ -557,6 +557,11 @@ pub enum InterfaceRequest {
         /// Only entries behind this port.
         interface: Option<String>,
     },
+    /// One-shot, sent by `nos-vrrpd` (#1766): the virtual routers that are
+    /// Active now, replacing the previous set whole. `nos-interfaced` puts
+    /// their virtual addresses (and the accept-mode drop filter) on each one's
+    /// macvlan at once, then replies `Applied`. Appended last.
+    PushVrrpActive(Vec<crate::schema::VrrpRouterId>),
 }
 
 /// The kernel state `nos-stpd` wants a bridge port in.

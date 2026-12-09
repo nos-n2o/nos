@@ -104,6 +104,7 @@ impl EndpointRegistry {
         ntp_socket: &Path,
         probe_socket: &Path,
         relay_socket: &Path,
+        vrrp_socket: &Path,
         mrouted_socket: &Path,
     ) -> Option<PathBuf> {
         let (kind, name) = match service {
@@ -121,6 +122,7 @@ impl EndpointRegistry {
             ServiceRef::Ntp => return Some(ntp_socket.to_path_buf()),
             ServiceRef::Probe => return Some(probe_socket.to_path_buf()),
             ServiceRef::Relay => return Some(relay_socket.to_path_buf()),
+            ServiceRef::Vrrp => return Some(vrrp_socket.to_path_buf()),
             ServiceRef::Mrouted => return Some(mrouted_socket.to_path_buf()),
             ServiceRef::RibTable(name) => (EndpointKind::RibTable, name),
             ServiceRef::BgpInstance(name) => (EndpointKind::BgpInstance, name),
@@ -183,6 +185,7 @@ mod tests {
                     ntp_socket,
                     Path::new("/run/nos/probe.sock"),
                     Path::new("/run/nos/relay.sock"),
+                    Path::new("/run/nos/vrrp.sock"),
                     Path::new("/run/nos/mrouted.sock")
                 )
                 .await,
@@ -212,6 +215,7 @@ mod tests {
                     p(NTP_SOCKET),
                     p("/run/nos/probe.sock"),
                     p("/run/nos/relay.sock"),
+                    p("/run/nos/vrrp.sock"),
                     p("/run/nos/mrouted.sock")
                 )
                 .await,
@@ -241,6 +245,7 @@ mod tests {
                     p(NTP_SOCKET),
                     p("/run/nos/probe.sock"),
                     p("/run/nos/relay.sock"),
+                    p("/run/nos/vrrp.sock"),
                     p("/run/nos/mrouted.sock")
                 )
                 .await,
@@ -281,6 +286,7 @@ mod tests {
                     ntp_socket,
                     Path::new("/run/nos/probe.sock"),
                     Path::new("/run/nos/relay.sock"),
+                    Path::new("/run/nos/vrrp.sock"),
                     Path::new("/run/nos/mrouted.sock")
                 )
                 .await,
@@ -321,6 +327,7 @@ mod tests {
                     ntp_socket,
                     Path::new("/run/nos/probe.sock"),
                     Path::new("/run/nos/relay.sock"),
+                    Path::new("/run/nos/vrrp.sock"),
                     Path::new("/run/nos/mrouted.sock")
                 )
                 .await,
@@ -361,6 +368,7 @@ mod tests {
                     ntp_socket,
                     Path::new("/run/nos/probe.sock"),
                     Path::new("/run/nos/relay.sock"),
+                    Path::new("/run/nos/vrrp.sock"),
                     Path::new("/run/nos/mrouted.sock")
                 )
                 .await,
@@ -403,6 +411,7 @@ mod tests {
                     ntp_socket,
                     Path::new("/run/nos/probe.sock"),
                     Path::new("/run/nos/relay.sock"),
+                    Path::new("/run/nos/vrrp.sock"),
                     Path::new("/run/nos/mrouted.sock")
                 )
                 .await,
@@ -434,6 +443,7 @@ mod tests {
                     ntp_socket,
                     Path::new("/run/nos/probe.sock"),
                     Path::new("/run/nos/relay.sock"),
+                    Path::new("/run/nos/vrrp.sock"),
                     Path::new("/run/nos/mrouted.sock")
                 )
                 .await,
@@ -459,6 +469,7 @@ mod tests {
                     ntp_socket,
                     Path::new("/run/nos/probe.sock"),
                     Path::new("/run/nos/relay.sock"),
+                    Path::new("/run/nos/vrrp.sock"),
                     Path::new("/run/nos/mrouted.sock")
                 )
                 .await,
@@ -501,6 +512,7 @@ mod tests {
                     ntp_socket,
                     Path::new("/run/nos/probe.sock"),
                     Path::new("/run/nos/relay.sock"),
+                    Path::new("/run/nos/vrrp.sock"),
                     Path::new("/run/nos/mrouted.sock")
                 )
                 .await,
@@ -532,6 +544,7 @@ mod tests {
                     ntp_socket,
                     Path::new("/run/nos/probe.sock"),
                     Path::new("/run/nos/relay.sock"),
+                    Path::new("/run/nos/vrrp.sock"),
                     Path::new("/run/nos/mrouted.sock")
                 )
                 .await,
@@ -557,6 +570,7 @@ mod tests {
                     ntp_socket,
                     Path::new("/run/nos/probe.sock"),
                     Path::new("/run/nos/relay.sock"),
+                    Path::new("/run/nos/vrrp.sock"),
                     Path::new("/run/nos/mrouted.sock")
                 )
                 .await,
@@ -599,6 +613,7 @@ mod tests {
                     ntp_socket,
                     Path::new("/run/nos/probe.sock"),
                     Path::new("/run/nos/relay.sock"),
+                    Path::new("/run/nos/vrrp.sock"),
                     Path::new("/run/nos/mrouted.sock")
                 )
                 .await,
@@ -630,6 +645,7 @@ mod tests {
                     ntp_socket,
                     Path::new("/run/nos/probe.sock"),
                     Path::new("/run/nos/relay.sock"),
+                    Path::new("/run/nos/vrrp.sock"),
                     Path::new("/run/nos/mrouted.sock")
                 )
                 .await,
@@ -655,6 +671,7 @@ mod tests {
                     ntp_socket,
                     Path::new("/run/nos/probe.sock"),
                     Path::new("/run/nos/relay.sock"),
+                    Path::new("/run/nos/vrrp.sock"),
                     Path::new("/run/nos/mrouted.sock")
                 )
                 .await,

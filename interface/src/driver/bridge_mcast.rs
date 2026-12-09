@@ -178,6 +178,7 @@ mod tests {
 
     fn state(igmp: bool, mld: bool, q: bool, iv: u8, mv: u8) -> BroadcastDomainState {
         BroadcastDomainState {
+            anycast_mac: None,
             description: None,
             name: "bd".into(),
             addresses: vec![],

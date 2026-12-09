@@ -83,6 +83,9 @@ pub struct Ready {
     pub mld_snooping: bool,
     /// `leave-sync-delta`, seconds added to a Type 8's Maximum Response Time.
     pub leave_sync_delta: u32,
+    /// The effective anycast gateway MAC (#1748): `nos-interfaced` sets it on
+    /// the bridge, so it is also the MAC the SVI routes are originated with.
+    pub anycast_mac: Option<Mac>,
 }
 
 impl Ready {
@@ -479,6 +482,12 @@ fn desired(
     {
         return Vec::new();
     }
+    // RFC 7432 §10.1 (#1748): another PE's Default Gateway route for our own
+    // anycast gateway MAC is routed locally, never a remote MAC.
+    if let Some(m) = own_gateway_route(r, route) {
+        debug!(vni = r.vni, mac = %fmt_mac(m), "remote default gateway route for our anycast mac ignored");
+        return Vec::new();
+    }
     // RFC 9012 / RFC 8365 §5.1: a route that names tunnel types and not VXLAN
     // is not for this VXLAN domain. No Encapsulation community stays accepted.
     if is_non_vxlan_encap(&route.ext_communities) {
@@ -633,6 +642,55 @@ fn desired(
         EvpnKey::McastMembershipSync { .. } => synced_group(r, route),
         _ => Vec::new(),
     }
+}
+
+/// Warns once per `(PE, MAC)` about a Default Gateway route whose MAC is not
+/// our anycast gateway MAC (#1748): the PEs disagree on the gateway MAC.
+fn warn_foreign_gateways(g: &mut Inner, keys: &[EvpnKey], domain: &str) {
+    let Some(ready) = g.ready.as_ref() else {
+        return;
+    };
+    let found: Vec<(IpAddr, Mac)> = keys
+        .iter()
+        .filter_map(|k| foreign_gateway(ready, g.received.get(k)?))
+        .collect();
+    for (pe, mac) in found {
+        if g.gateway_warned.insert((pe, mac)) {
+            warn!(domain = %domain, pe = %pe, mac = %fmt_mac(mac), "default gateway mac differs from the local anycast gateway mac");
+        }
+    }
+}
+
+/// The MAC of a Type-2 carrying the Default Gateway community (RFC 7432 s7.8).
+fn gateway_mac(route: &EvpnRoute) -> Option<Mac> {
+    if !route.ext_communities.contains(&DEFAULT_GATEWAY) {
+        return None;
+    }
+    match &route.key {
+        EvpnKey::Mac { mac, .. } | EvpnKey::MacIp { mac, .. } => Some(*mac),
+        _ => None,
+    }
+}
+
+/// `Some(mac)` when `route` is a Default Gateway route for this domain's own
+/// anycast gateway MAC.
+fn own_gateway_route(r: &Ready, route: &EvpnRoute) -> Option<Mac> {
+    gateway_mac(route).filter(|m| Some(*m) == r.anycast_mac)
+}
+
+/// A Default Gateway route whose MAC is not ours while we run an anycast
+/// gateway: `(PE, MAC)` to warn about (the PEs disagree on the gateway MAC).
+fn foreign_gateway(r: &Ready, route: &EvpnRoute) -> Option<(IpAddr, Mac)> {
+    let mac = gateway_mac(route)?;
+    (r.anycast_mac.is_some() && Some(mac) != r.anycast_mac && route.next_hop != r.vtep)
+        .then_some((route.next_hop, mac))
+}
+
+fn fmt_mac(m: Mac) -> String {
+    m.iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<Vec<_>>()
+        .join(":")
 }
 
 /// What a received Type 7 installs: the group on the port of our segment it
@@ -1238,6 +1296,9 @@ struct Inner {
     bias_warned: BTreeSet<String>,
     /// (ESI, origin) Type-4s already warned about for a missing ES-Import RT.
     es_import_warned: BTreeSet<(Esi, IpAddr)>,
+    /// (PE, MAC) Default Gateway routes already warned about for a gateway
+    /// MAC other than our anycast one (#1748).
+    gateway_warned: BTreeSet<(IpAddr, Mac)>,
     /// When the local-bias kernel state was last written unconditionally: an
     /// unchanged one is only re-asserted (healing a recreated bond or VXLAN
     /// device) about once per `TICK`, not on every pushed route.
@@ -1965,6 +2026,7 @@ impl Fdb {
             .filter(|k| matches!(k, EvpnKey::McastLeaveSync { .. }))
             .cloned()
             .collect();
+        warn_foreign_gateways(&mut g, &keys, &self.domain);
         self.sync_keys(&mut g, keys).await;
         for k in leaves {
             self.start_leave(&mut g, &k);
@@ -2965,6 +3027,7 @@ mod tests {
 
     fn ready() -> Ready {
         Ready {
+            anycast_mac: None,
             vni: 10100,
             bridge: "br1".to_string(),
             vtep: VTEP.parse().unwrap(),
@@ -3062,6 +3125,40 @@ mod tests {
             mcast: None,
             flood_vtep: None,
         }
+    }
+
+    /// #1748: a remote Default Gateway route for our anycast MAC is never a
+    /// remote MAC; another gateway MAC still is, and is warned about once.
+    #[test]
+    fn own_anycast_gateway_routes_are_not_installed() {
+        let mut r = ready();
+        let mut dg = macip_route(7, "10.0.0.1", 10100, RT, REMOTE);
+        dg.ext_communities.push(DEFAULT_GATEWAY);
+        // No anycast gateway: today's behaviour, installed.
+        assert_ne!(want(&r, &dg), Vec::new());
+        assert_eq!(foreign_gateway(&r, &dg), None);
+        r.anycast_mac = Some([0, 0, 0, 0, 0, 7]);
+        assert_eq!(want(&r, &dg), Vec::new());
+        assert_eq!(foreign_gateway(&r, &dg), None);
+        // Not a Default Gateway route: a host with that MAC stays a MAC.
+        let host = macip_route(7, "10.0.0.9", 10100, RT, REMOTE);
+        assert_ne!(want(&r, &host), Vec::new());
+        assert_eq!(gateway_mac(&host), None);
+        // Another PE with another gateway MAC: installed, and warned.
+        r.anycast_mac = Some([0, 0, 0, 0, 0, 8]);
+        assert_ne!(want(&r, &dg), Vec::new());
+        let pe: IpAddr = REMOTE.parse().unwrap();
+        assert_eq!(foreign_gateway(&r, &dg), Some((pe, [0, 0, 0, 0, 0, 7])));
+        let mut g = Inner {
+            ready: Some(r),
+            ..Inner::default()
+        };
+        g.received.insert(dg.key.clone(), dg.clone());
+        let keys = [dg.key.clone()];
+        warn_foreign_gateways(&mut g, &keys, "d");
+        warn_foreign_gateways(&mut g, &keys, "d");
+        assert_eq!(g.gateway_warned.len(), 1);
+        assert_eq!(fmt_mac([0, 1, 2, 0xa, 0xb, 0xff]), "00:01:02:0a:0b:ff");
     }
 
     fn mac_route(mac: u8, vni: u32, rt: u64, next_hop: &str) -> EvpnRoute {

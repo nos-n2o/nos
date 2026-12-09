@@ -89,6 +89,11 @@ Several daemons put filters on the same device's `clsact` qdisc, all through the
 - VLAN redirect (#955): `Protocol::Dot1Q` + `FlowerKeys.vlan_id` (host-order u16, proven against the kernel) match tagged frames only; `ActionKind::Mirred { ifindex }` is an egress redirect (`TC_ACT_STOLEN`). `Protocol::Dot1Ad` (0x88a8) does the same for S-tags (#895). A redirect to a down or silent member black-holes (spike #891), so `nos-interfaced` only redirects to enslaved members and removes redirects first when a member leaves; deleting the redirect is no cure while the bond hash still picks the dead member. The tc steering is described in `docs/internals/lacp.md`.
 - Check by hand in a throwaway namespace: `unshare -Urn`, then `tc filter show dev <dev> ingress` (add `chain <n>`, `-s` for counters).
 
+## VRRP macvlans (`nos-interfaced`, #1766)
+
+- `nos-interfaced` owns one macvlan per VRRP virtual router (bridge mode, the virtual MAC, alias `nos:vrrp`, the parent's VRF and MTU, no link-local, no DAD): the virtual addresses are on it only while `nos-vrrpd` reports it Active (`PushVrrpActive`). With accept-mode off it also holds tc ingress priorities 5 (IPv4 drop), 6 (ND pass) and 7 (IPv6 drop) on the macvlan. An IPv4 parent gets `arp_ignore=1`; a bridge parent gets the virtual MAC as a permanent local FDB entry. Internals: `docs/internals/vrrp.md`.
+- The anycast gateway MAC (#1748) is written on a broadcast domain's bridge in place (`IFLA_ADDRESS`), never by recreating it.
+
 ## Access lists (`nos-acld`, #541)
 
 `nos-acld` (`acl/`) owns its chain-0 priority and two chains on every device with an `acl in`/`acl out`:

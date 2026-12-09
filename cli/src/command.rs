@@ -75,6 +75,8 @@ pub enum Command {
     },
     /// `show udld` (#1859).
     ShowUdld,
+    /// `show vrrp` (#1766).
+    ShowVrrp,
     /// `show ip|ipv6 mroute|igmp|mld|pim ...` (#1827), one family.
     ShowMulticast {
         view: MulticastView,
@@ -604,6 +606,7 @@ mod tests {
 
     #[test]
     fn udld_commands_parse() {
+        assert_eq!(Command::parse("show vrrp"), Command::ShowVrrp);
         assert_eq!(Command::parse("show udld"), Command::ShowUdld);
         let clear = Command::ClearUdld {
             interface: "eth1".into(),

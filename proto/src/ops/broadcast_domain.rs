@@ -275,6 +275,8 @@ impl BroadcastDomainOp {
             BroadcastDomainOp::Ensure { name } => {
                 if !config.broadcast_domains.iter().any(|d| &d.name == name) {
                     config.broadcast_domains.push(BroadcastDomain {
+                        anycast_gateway_mac: None,
+                        vrrp_groups: Vec::new(),
                         multicast: crate::schema::MulticastInterface::default(),
                         description: None,
                         name: name.clone(),
@@ -529,6 +531,8 @@ mod tests {
 
     fn domain(name: &str) -> BroadcastDomain {
         BroadcastDomain {
+            anycast_gateway_mac: None,
+            vrrp_groups: Vec::new(),
             multicast: crate::schema::MulticastInterface::default(),
             description: None,
             ospfv3_profiles: Vec::new(),

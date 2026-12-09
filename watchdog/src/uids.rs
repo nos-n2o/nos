@@ -39,7 +39,8 @@ pub const fn role_uid(role: Role) -> Option<u32> {
         // needs uid 0 to authenticate and setuid; it drops its capability set itself.
         Role::Sshd => Some(0),
         Role::Isisd => Some(10017),
-        Role::Mrouted => Some(10022),
+        Role::Vrrpd => Some(10022),
+        Role::Mrouted => Some(10023),
     }
 }
 
@@ -88,8 +89,8 @@ mod tests {
     #[test]
     fn table_covers_every_daemon_role_uniquely() {
         let uids: Vec<_> = Role::ALL.into_iter().filter_map(role_uid).collect();
-        assert_eq!(uids.len(), 23);
-        assert_eq!(uids.iter().collect::<HashSet<_>>().len(), 23);
+        assert_eq!(uids.len(), 24);
+        assert_eq!(uids.iter().collect::<HashSet<_>>().len(), 24);
         assert!(uids.iter().all(|u| *u >= 10_000 || *u == 0));
         assert_eq!(role_uid(Role::Sshd), Some(0));
         assert_eq!(

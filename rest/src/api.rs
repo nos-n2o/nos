@@ -65,6 +65,7 @@ fn openapi_routes() -> (Router<Daemons>, utoipa::openapi::OpenApi) {
         .routes(routes!(show::route_lookup))
         .routes(routes!(show::fdb))
         .routes(routes!(show::udld))
+        .routes(routes!(show::vrrp))
         .routes(routes!(show::mroute))
         .routes(routes!(show::multicast_membership))
         .routes(routes!(show::multicast_interfaces))

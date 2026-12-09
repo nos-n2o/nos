@@ -916,6 +916,7 @@ mod tests {
     fn valid_subinterface_with_routing_table_passes() {
         let mut agg = aggregate("bond1");
         agg.subinterfaces = vec![crate::schema::Subinterface {
+            vrrp_groups: Vec::new(),
             multicast: crate::schema::MulticastInterface::default(),
             description: None,
             shutdown: false,
@@ -964,6 +965,7 @@ mod tests {
         a.bfd_peer = peer.map(|p| p.parse().unwrap());
         if let Some(addr) = addr {
             a.subinterfaces = vec![crate::schema::Subinterface {
+                vrrp_groups: Vec::new(),
                 multicast: crate::schema::MulticastInterface::default(),
                 description: None,
                 shutdown: false,

@@ -30,6 +30,7 @@ use nos_proto::{
     NtpEvent, NtpRequest, NtpStatus, RelayEvent, RelayRequest, RelayStatus, ZtpEvent, ZtpRequest,
     ZtpStatus,
 };
+use nos_proto::{VrrpEvent, VrrpRequest, VrrpRouterStatus};
 use serde::{Deserialize, Serialize};
 
 use utoipa::ToSchema;
@@ -139,6 +140,13 @@ pub async fn ntp(State(d): State<Daemons>) -> ApiResult<Json<NtpStatus>> {
 pub async fn dhcp_relay(State(d): State<Daemons>) -> ApiResult<Json<RelayStatus>> {
     let RelayEvent::Status(s) = d.service(ServiceRef::Relay, RelayRequest::Status).await?;
     Ok(Json(s))
+}
+
+#[utoipa::path(get, path = "/v1/vrrp", tag = "show", summary = "Every VRRP virtual router: state, priorities, Active router, counters", responses((status = 200, body = Vec<VrrpRouterStatus>), (status = 503, body = ErrorBody, description = "nos-vrrpd is not running")))]
+pub async fn vrrp(State(d): State<Daemons>) -> ApiResult<Json<Vec<VrrpRouterStatus>>> {
+    match d.service(ServiceRef::Vrrp, VrrpRequest::GetRouters).await? {
+        VrrpEvent::Routers(r) => Ok(Json(r)),
+    }
 }
 
 #[derive(Deserialize)]

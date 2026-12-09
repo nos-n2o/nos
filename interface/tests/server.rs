@@ -43,6 +43,7 @@ async fn sample_interfaces() -> Interfaces {
                 lldp_receive: false,
                 lldp_destination: nos_proto::LldpDestination::default(),
                 subinterfaces: vec![nos_proto::Subinterface {
+                    vrrp_groups: Vec::new(),
                     multicast: nos_proto::MulticastInterface::default(),
                     description: None,
                     shutdown: false,

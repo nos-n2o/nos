@@ -1392,6 +1392,7 @@ mod tests {
     fn finds_subinterface_attachment() {
         let mut iface = interface("eth0", None);
         iface.subinterfaces = vec![Subinterface {
+            vrrp_groups: Vec::new(),
             multicast: nos_proto::MulticastInterface::default(),
             description: None,
             shutdown: false,
@@ -1456,6 +1457,7 @@ mod tests {
     fn subinterface_attach_points_finds_routing_table() {
         let mut iface = interface("eth0", None);
         iface.subinterfaces = vec![Subinterface {
+            vrrp_groups: Vec::new(),
             multicast: nos_proto::MulticastInterface::default(),
             description: None,
             shutdown: false,
@@ -1555,6 +1557,7 @@ mod tests {
     fn loopback_attach_points_ignores_subinterface_and_broadcast_domain() {
         let mut iface = interface("eth0", None);
         iface.subinterfaces = vec![Subinterface {
+            vrrp_groups: Vec::new(),
             multicast: nos_proto::MulticastInterface::default(),
             description: None,
             shutdown: false,
@@ -1602,6 +1605,7 @@ mod tests {
     fn broadcast_domain_attach_points_ignores_loopback_and_subinterface() {
         let mut iface = interface("eth0", None);
         iface.subinterfaces = vec![Subinterface {
+            vrrp_groups: Vec::new(),
             multicast: nos_proto::MulticastInterface::default(),
             description: None,
             shutdown: false,
@@ -1717,6 +1721,7 @@ mod tests {
         let mut iface = interface("eth0", None);
         iface.subinterfaces = vec![
             Subinterface {
+                vrrp_groups: Vec::new(),
                 multicast: nos_proto::MulticastInterface::default(),
                 description: None,
                 shutdown: false,
@@ -1736,6 +1741,7 @@ mod tests {
                 ospf_profile: Some("p1".into()),
             },
             Subinterface {
+                vrrp_groups: Vec::new(),
                 multicast: nos_proto::MulticastInterface::default(),
                 description: None,
                 shutdown: false,

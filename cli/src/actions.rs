@@ -409,6 +409,7 @@ async fn handle_text_action(
         | Resolved::ClearNeighbours { .. }
         | Resolved::ClearFdb { .. }
         | Resolved::ShowUdld
+        | Resolved::ShowVrrp
         | Resolved::ShowMulticast { .. }
         | Resolved::ShowPimRpHash { .. }
         | Resolved::ShowZtp
@@ -534,6 +535,10 @@ async fn run_query(action: Resolved, mode: Mode, socket: &Path, watchdog_socket:
         }
         Resolved::ShowPimRpHash { table, group } => {
             show_pim_rp_hash(watchdog_socket, table, group).await;
+            Outcome::Continue(mode)
+        }
+        Resolved::ShowVrrp => {
+            show_vrrp(watchdog_socket).await;
             Outcome::Continue(mode)
         }
         Resolved::ShowZtp => {
@@ -2033,6 +2038,18 @@ async fn show_pim_rp_hash(watchdog_socket: &Path, table: String, group: std::net
         ),
         Some(_) => eprintln!("error: nos-mrouted sent an unexpected reply"),
         None => {}
+    }
+}
+
+async fn show_vrrp(watchdog_socket: &Path) {
+    let Some(socket) =
+        resolve_service(watchdog_socket, nos_proto::ServiceRef::Vrrp, "nos-vrrpd").await
+    else {
+        return;
+    };
+    match crate::vrrp_client::get_routers(&socket).await {
+        Ok(rows) => emit(&rows, &format::none(None, "vrrp virtual routers")),
+        Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
     }
 }
 
