@@ -401,6 +401,18 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
                 "Clear it to install the best path alone.",
             ),
         ),
+        Topic::RoutingTableImportRoutes => (
+            "Import the best routes of another routing table (route leaking).",
+            concat!(
+                "`import routing-table <from> [policy <p>] [distance <n>] [tag <t>]` installs \
+             the best routes of table <from> (every source, connected included) in this table, \
+             forwarded through <from>'s VRF device. A route <from> itself imported is not \
+             passed on, so two tables may import each other. The policy sees the prefix and \
+             the tag (none: accept all); the distance defaults to 200.",
+                " ",
+                "Stop importing from that table; its routes leave this table.",
+            ),
+        ),
         Topic::BgpInstanceMaximumPathsWeighted => (
             "Weight the multipath set by link bandwidth (unequal-cost multipath).",
             concat!(

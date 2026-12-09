@@ -274,6 +274,30 @@ $ $C $B/v1/transactions/rd2/routing-table/rt1
 {"bgp_instance":"r1","name":"rt1","ospf_instance":null,"ospfv3_instances":[],"redistribute":[{"from":"Static","instance":null,"metric":null,"metric_type":null,"policy":"no-lab","to":"Bgp"}],"rest_api":{"address":"10.50.0.2","port":8080},"static_routing_instance":"s1"}
 ```
 
+### Leak routes between routing tables
+
+`import routing-table <from>` puts the best routes of table `<from>` into this table. Traffic to them is forwarded through `<from>`'s VRF, so two VRFs on one router can reach each other without a cable or a VPN.
+
+```
+lab-1(lk)> set routing-table blue import routing-table red policy red-to-blue distance 150
+lab-1(lk)> set routing-table red import routing-table blue
+```
+
+```sh
+$C -X PUT -H 'Content-Type: application/json' \
+   -d '{"from":"red","policy":"red-to-blue","distance":150,"tag":null}' \
+   $B/v1/transactions/lk/routing-table/blue/import-route/red
+```
+
+- Every source counts: connected, static, BGP, OSPF, IS-IS, EVPN and VPN winners. A discard (blackhole) route is not leaked.
+- A route that `<from>` itself imported is not passed on: leaking is never transitive, so two tables may import each other.
+- `policy` filters the routes (it sees `this.prefix` and `this.bgp.tag`; `set this.bgp.tag` changes the tag). No policy accepts everything.
+- `distance` is the administrative distance of the leaked routes (default 200, below every protocol but EVPN and VPN). `tag` stamps a tag on them.
+- The kernel route is `<prefix> dev <from> proto 200` in this table: the kernel looks the destination up again in `<from>`'s table. For replies, `<from>` must reach this table's addresses too (a reverse import or a static).
+- A restart of `<from>`'s `nos-ribd` keeps the leaked routes; they leave when the import is deleted (`delete routing-table blue import routing-table red`).
+- `show route <table>` lists them as `leak`, `via routing-table <from>`; REST `GET /v1/routes/<table>` has `"source":"Leak"` and `leaked_from`.
+- Across routers use L3VPN route targets instead; on one router, route targets do not leak between tables.
+
 ### Run the REST API in a routing table
 
 The REST API is enabled per routing table, and listens on one address of that table:
@@ -390,6 +414,7 @@ A routing table's fields. CLI forms are shown absolute; the relative form, valid
 | redistribute policy | `… redistribute <x> policy <p>` | `routing-table/{t}/redistribute/policy`, `"no-lab"` | name, unset (everything redistributed) | policy definition, `accept-all` or `deny-all` | Filters and rewrites what is redistributed | as above |
 | rest-api | `set routing-table <t> rest-api address <ip> [port <n>]` / `delete … rest-api` | `routing-table/{t}/rest-api`, `{"address":"10.50.0.2","port":8080}` | unset; port 8080 | unicast address; port 1-65535 | Runs the REST API on that address in this VRF | `show log nos-restd[<t>]` |
 | ssh-server | `set routing-table <t> ssh-server address <ip> [port <n>]` / `delete … ssh-server` | `routing-table/{t}/ssh-server`, `{"address":"10.50.0.2","port":22}` | unset; port 22 | unicast address; port 1-65535 | Will run `nos-sshd` on that address in this VRF; no effect until the daemon ships (#994, #995) | none yet |
+| import routing-table | `set routing-table <t> import routing-table <from> [policy <p>] [distance <n>] [tag <n>]` / `delete … import routing-table <from>` | `routing-table/{t}/import-route/{from}`, `{"from":"red","policy":null,"distance":null,"tag":null}` | list, empty; distance 200 | `<from>` exists, is not `<t>`, listed once; policy exists; distance and tag not 0 | Leaks `<from>`'s best routes into `<t>` (see [Leak routes](#leak-routes-between-routing-tables)) | `show route <t>` |
 | vpn rd | `set routing-table <t> vpn rd <rd>` / `delete … vpn rd` | `routing-table/{t}/vpn/rd`, `"65000:1"` | `asn:nn` or `a.b.c.d:nn`, unset | required once any `vpn` field is set; unique across tables' `vpn rd` and `evpn rd` | `nos-bgpd` of `vpn bgp-instance` imports into this table and exports its routes under this RD | `show config` |
 | vpn route-target | `set routing-table <t> vpn route-target import\|export <rt>` / `delete …` | `routing-table/{t}/vpn/route-targets-import` or `…/route-targets-export`, `["65000:1"]` | list of `asn:nn` or `a.b.c.d:nn` | at least one export; import may be empty | import: VPN routes carrying one are imported, live; export: attached to every exported route | `show config` |
 | vpn bgp-instance | `set routing-table <t> vpn bgp-instance <i>` / `delete … vpn bgp-instance` | `routing-table/{t}/vpn/bgp-instance`, `"r1"` | name, unset | required; exists; not the table's own `bgp-instance` | that instance imports into this table, resolving PEs in its own table, and carries its exports | `show config` |

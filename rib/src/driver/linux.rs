@@ -251,9 +251,11 @@ fn is_link_local(gateway: IpAddr) -> bool {
     matches!(gateway, IpAddr::V6(a) if a.segments()[0] & 0xffc0 == 0xfe80)
 }
 
-/// The interface a key carries for `gateway`: only a link-local one's.
+/// The interface a key carries for `gateway`: only a link-local one's, and
+/// a device route's (an unspecified gateway: a leaked route's source VRF,
+/// #1762).
 fn key_ifindex(gateway: IpAddr, ifindex: Option<u32>) -> Option<u32> {
-    ifindex.filter(|_| is_link_local(gateway))
+    ifindex.filter(|_| is_link_local(gateway) || gateway.is_unspecified())
 }
 
 fn key(hops: &[NextHop]) -> Key {
@@ -2588,21 +2590,34 @@ fn extract(route: &RouteMessage, groups: &HashMap<u32, Key>) -> Option<(Slot, Ke
                 ))
             })
             .collect(),
-        None => gateway_of(&route.attributes)
-            .map(|gw| {
-                let oif = route.attributes.iter().find_map(|a| match a {
-                    RouteAttribute::Oif(i) => Some(*i),
-                    _ => None,
+        None => {
+            let oif = route.attributes.iter().find_map(|a| match a {
+                RouteAttribute::Oif(i) => Some(*i),
+                _ => None,
+            });
+            // #1762: no gateway but a device is a leaked route (`dev <vrf>`).
+            let device = oif
+                .filter(|_| route.header.kind != RouteType::BlackHole)
+                .map(|_| {
+                    if route.header.address_family == AddressFamily::Inet6 {
+                        IpAddr::V6(Ipv6Addr::UNSPECIFIED)
+                    } else {
+                        IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+                    }
                 });
-                (
-                    gw,
-                    key_ifindex(gw, oif),
-                    mpls::labels_of(&route.attributes),
-                    1,
-                )
-            })
-            .into_iter()
-            .collect(),
+            gateway_of(&route.attributes)
+                .or(device)
+                .map(|gw| {
+                    (
+                        gw,
+                        key_ifindex(gw, oif),
+                        mpls::labels_of(&route.attributes),
+                        1,
+                    )
+                })
+                .into_iter()
+                .collect()
+        }
     };
     let discard = route.header.kind == RouteType::BlackHole;
     if key.is_empty() && !discard {
@@ -2711,7 +2726,13 @@ fn build_route(
     if hops.is_empty() {
         builder = builder.kind(RouteType::BlackHole);
     } else if let [hop] = hops {
-        builder = builder.gateway(hop.gateway).ok()?;
+        // #1762: an unspecified gateway is a device route (a leaked route
+        // out of the source table's VRF device).
+        if hop.gateway.is_unspecified() {
+            builder = builder.scope(RouteScope::Link);
+        } else {
+            builder = builder.gateway(hop.gateway).ok()?;
+        }
         if let Some(interface_id) = hop.interface_id {
             builder = builder.output_interface(interface_id);
         }
@@ -3656,6 +3677,31 @@ mod tests {
             },
         ];
         assert_eq!(group_keys(&records)[&12], key(&hops));
+    }
+
+    /// #1762: a leaked route is a device route (`dev <vrf>`, scope link, no
+    /// gateway) that dumps back as the same key, the ifindex kept; a
+    /// blackhole is not read as one.
+    #[test]
+    fn a_leaked_device_route_round_trips() {
+        for (p, any) in [("10.9.0.0/24", "0.0.0.0"), ("2001:db8:9::/64", "::")] {
+            let hop = NextHop {
+                interface_id: Some(42),
+                ..plain(any)
+            };
+            let route = build_route(net(p), std::slice::from_ref(&hop), 100, false, false).unwrap();
+            assert!(!route
+                .attributes
+                .iter()
+                .any(|a| matches!(a, RouteAttribute::Gateway(_))));
+            assert_eq!(route.header.scope, RouteScope::Link);
+            let (slot, key) = extract_route(&wire(&route)).unwrap();
+            assert_eq!(slot, (net(p), false));
+            assert_eq!(key, vec![(addr(any), Some(42), vec![], 1)]);
+            assert_eq!(hops_of(&key), vec![hop]);
+        }
+        let hole = build_route(net("10.8.0.0/24"), &[], 100, false, false).unwrap();
+        assert_eq!(extract_route(&wire(&hole)).unwrap().1, vec![]);
     }
 
     #[test]

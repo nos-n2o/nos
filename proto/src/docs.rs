@@ -1131,6 +1131,8 @@ InterfaceL3Urpf,
     IsisProfileMultiTopology,
     /// `BgpInstance.maximum_paths_weighted`
     BgpInstanceMaximumPathsWeighted,
+    /// `RoutingTable.import_routes`
+    RoutingTableImportRoutes,
 }
 
 /// What an operation does, authored by `nos-config` and served to any client

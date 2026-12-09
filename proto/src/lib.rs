@@ -152,10 +152,10 @@ pub use radv::{
 };
 pub use relay::{RelayEvent, RelayLinkStatus, RelayRequest, RelayStatus};
 pub use rib::{
-    BgpRoute, BgpRouteUpdate, EvpnRouteInfo, IlmRoute, IsisRoute, IsisRouteUpdate, NextHop,
-    OspfRoute, OspfRouteUpdate, PrefixRoutes, ResolvedNextHop, RibEvent, RibRequest, RibSummary,
-    RouteEntry, RouteFilter, RouteSourceKind, SourceCount, VpnPath, VpnRoute, VpnRouteInfo,
-    VpnRouteUpdate, ROUTES_PAGE_MAX,
+    BestRoute, BgpRoute, BgpRouteUpdate, EvpnRouteInfo, IlmRoute, IsisRoute, IsisRouteUpdate,
+    NextHop, OspfRoute, OspfRouteUpdate, PrefixRoutes, ResolvedNextHop, RibEvent, RibRequest,
+    RibSummary, RouteEntry, RouteFilter, RouteSourceKind, SourceCount, VpnPath, VpnRoute,
+    VpnRouteInfo, VpnRouteUpdate, ROUTES_PAGE_MAX,
 };
 pub use schema::{
     effective_tag, loopback_table_name, parse_fingerprint, redact_at, Aaa, AddressFamily, Admin,
@@ -174,7 +174,7 @@ pub use schema::{
     Ospfv3Area, Ospfv3AreaRange, Ospfv3Instance, Ospfv3Profile, Ospfv3VirtualLink,
     PolicyDefinition, PortAggregate, PortAggregateMode, PrefixList, PrefixListEntry, RadiusServer,
     Redistribute, RedistributeSource, RedistributeTarget, RemoteAsKind, RestApi, RoleAttribute,
-    RoutingTable, RoutingTableDistance, RoutingTableEvpn, RoutingTableVpn, RpkiCache,
+    RouteImport, RoutingTable, RoutingTableDistance, RoutingTableEvpn, RoutingTableVpn, RpkiCache,
     SegmentRouting, SourceAddress, SpfThrottle, SshServer, StaticNextHop, StaticRoute,
     StaticRoutingInstance, StormAction, StpMode, Subinterface, SwitchingProfile,
     SwitchingProfileMember, SyslogFacility, SyslogServer, SyslogTls, SyslogTransport,

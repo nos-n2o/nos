@@ -2613,6 +2613,7 @@ dependencies = [
  "nos-nexthop",
  "nos-pki",
  "nos-proto",
+ "nos-rpl",
  "nos-test-support",
  "proptest",
  "rtnetlink",

@@ -934,6 +934,25 @@ module nos-config {
       type string;
       description "Set a description.";
     }
+    list import_routes {
+      key "from";
+      description "Import the best routes of another routing table (route leaking).";
+      leaf from {
+        type string;
+      }
+      leaf policy {
+        type string;
+        description "Import the best routes of another routing table (route leaking).";
+      }
+      leaf distance {
+        type uint8;
+        description "Import the best routes of another routing table (route leaking).";
+      }
+      leaf tag {
+        type uint32;
+        description "Import the best routes of another routing table (route leaking).";
+      }
+    }
   }
   list ospf_instances {
     key "name";

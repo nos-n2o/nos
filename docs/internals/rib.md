@@ -179,3 +179,12 @@ A `PushBgpRoutes` `Full` larger than one frame arrives as `FullPart`s plus a clo
 - A chunked `Full` is staged per instance (`FullStaging.isis`); the route push is `IsisRouteUpdate::frames` at the OSPF chunk budget.
 - Redistribution into IS-IS reuses `ospf_client` (`Peer` `ISIS`, `RedistributeTarget::Isis`, the table's `isis_instance`); both address families go to `nos-isisd`.
 - Kernel protocol 200 like every route this daemon installs; the source shows in `show route` (`isis`), never in `ip route`.
+
+## Route leaking (#1762)
+
+- `leak_client.rs`: one task per `RoutingTable.import_routes` entry (`reconcile::resync` publishes the set; a changed import or policy text restarts its task). It resolves the source table's `nos-ribd` (`ServiceRef::RibTable`), asks `GetVrfName`, then `SubscribeBest`, and keeps the routes its policy accepts as `Leak` candidates of owner `IgpOwner::leak(from)` through the IGP path (`server::apply_igp_update`), so several sources per prefix pick the lowest distance, then the table name.
+- A leaked candidate is one hop with an unspecified gateway pinned (`RibEntry.interfaces`) to the source VRF device: the driver installs `dev <vrf>` scope link, and `extract` reads a gateway-less, non-blackhole NOS route back as that hop (ifindex kept in the key).
+- Source side: `SubscribeBest` (`role == Ribd`) sends `Rib::best_for_leak` (no `Leak` winner, no discard) as `BestSnapshot` frames of `BEST_CHUNK`, then `BestDelta`s, polling `Rib::generation` every 250 ms. `ponytail:` the whole best set is recomputed per change.
+- A lost source keeps the leaked routes (reconnect with backoff up to 30 s); the owner leaves with the import (`retain_igp_owners`). Each import is also a startup-hold source (`configured_igp_owners`).
+- A leaked route never resolves a next hop (`resolving_best`) and is never redistributed.
+

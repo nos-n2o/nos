@@ -1,0 +1,256 @@
+//! `route-leak` (#1762): route leaking between routing tables on router-a.
+//! `leak-src` (a loopback, a VLAN subinterface of `eth1` and two statics)
+//! and `leak-dst` (`eth1` itself, facing router-b's `rt1`) import each
+//! other; `leak-3` imports `leak-dst` only. The PBR steps of #1790 are added
+//! here too (commit 3).
+
+use anyhow::{bail, Context as _};
+use nos_proto::{
+    Config, InterfaceAddress, PolicyDefinition, RouteImport, RoutingTable, StaticRoute,
+    StaticRoutingInstance, Subinterface,
+};
+use reqwest::Method;
+use serde_json::Value;
+
+use super::ping::eth1;
+use crate::router::{log, Router, A, B};
+use crate::world::World;
+
+const SRC: &str = "leak-src";
+const DST: &str = "leak-dst";
+const THIRD: &str = "leak-3";
+/// router-a's `eth1` (in `leak-dst`) and router-b's (in `rt1`).
+const NET_A: &str = "10.79.0.1/29";
+const NET_B: &str = "10.79.0.2/29";
+const LINK: &str = "10.79.0.0/29";
+const IP_A: &str = "10.79.0.1";
+/// `leak-src`'s loopback, the forwarding target.
+const LOOP: &str = "10.77.0.1/32";
+const LOOP_IP: &str = "10.77.0.1";
+/// `leak-src`'s VLAN subinterface of `eth1` (nothing on the far side).
+const SRC_TAG: u16 = 3771;
+const SRC_NET: &str = "10.77.5.1/29";
+const SRC_GW: &str = "10.77.5.2";
+/// Two statics of `leak-src`: the policy lets `P1` through, not `P2`.
+const P1: &str = "10.77.1.0/24";
+const P2: &str = "10.77.2.0/24";
+const POLICY: &str = "leak-filter";
+
+fn table(name: &str, imports: &[(&str, Option<&str>)]) -> RoutingTable {
+    RoutingTable {
+        name: name.into(),
+        import_routes: imports
+            .iter()
+            .map(|(from, policy)| RouteImport {
+                from: (*from).into(),
+                policy: policy.map(String::from),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+fn static_route(subnet: &str) -> StaticRoute {
+    StaticRoute {
+        subnet: subnet.parse().unwrap(),
+        gateway: SRC_GW.parse().unwrap(),
+        ..Default::default()
+    }
+}
+
+/// The leak tables, interfaces, statics and policy of router-a.
+fn leak_config(c: &mut Config) -> anyhow::Result<()> {
+    c.policy_definitions.push(PolicyDefinition {
+        name: POLICY.into(),
+        source: format!("if this.prefix in {P2}:\n    reject\naccept\n"),
+    });
+    c.static_routing_instances.push(StaticRoutingInstance {
+        name: SRC.into(),
+        routes: vec![static_route(P1), static_route(P2)],
+    });
+    let mut src = table(SRC, &[(DST, None)]);
+    src.static_routing_instance = Some(SRC.into());
+    c.routing_tables.push(src);
+    c.routing_tables.push(table(DST, &[(SRC, Some(POLICY))]));
+    c.routing_tables.push(table(THIRD, &[(DST, None)]));
+    c.interfaces.push(nos_proto::Interface {
+        name: format!("loopback-{SRC}"),
+        addresses: vec![InterfaceAddress {
+            address: LOOP.parse().unwrap(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let eth1 = c
+        .interfaces
+        .iter_mut()
+        .find(|i| i.name == "eth1")
+        .context("router-a has no eth1")?;
+    for s in &mut eth1.subinterfaces {
+        if s.tag == 0 {
+            s.routing_table = Some(DST.into());
+        }
+    }
+    eth1.subinterfaces.push(Subinterface {
+        tag: SRC_TAG,
+        addresses: vec![InterfaceAddress {
+            address: SRC_NET.parse().unwrap(),
+            ..Default::default()
+        }],
+        routing_table: Some(SRC.into()),
+        ..Default::default()
+    });
+    Ok(())
+}
+
+/// The candidate of `source` for `prefix` in `table`'s REST view.
+fn candidate<'a>(v: &'a Value, prefix: &str, source: &str) -> Option<&'a Value> {
+    v["items"]
+        .as_array()?
+        .iter()
+        .find(|p| p["prefix"] == prefix)?["candidates"]
+        .as_array()?
+        .iter()
+        .find(|c| c["source"] == source)
+}
+
+fn leaked_from(v: &Value, prefix: &str, from: &str) -> bool {
+    candidate(v, prefix, "Leak").is_some_and(|c| c["leaked_from"] == from)
+}
+
+/// `ip route show vrf <table>` on router-a (iproute2 in the lab image).
+async fn kernel_routes(w: &World, table: &str) -> anyhow::Result<String> {
+    let (code, out) = w
+        .dock
+        .exec("router-a", &["ip", "route", "show", "vrf", table])
+        .await?;
+    if code != 0 {
+        bail!("ip route show vrf {table} failed ({code}): {out}");
+    }
+    Ok(out)
+}
+
+/// Three echo replies from router-b's `rt1` to `host` (`POST /v1/ping`).
+async fn ping_from_b(b: &Router, host: &str) -> anyhow::Result<()> {
+    let body = format!(
+        r#"{{"host":"{host}","routing_table":"rt1","count":3,"interval_ms":200,"timeout_ms":1000}}"#
+    );
+    let mut last = String::new();
+    for _ in 0..30 {
+        let (s, out) = b.rest(Method::POST, "/v1/ping", Some(&body)).await?;
+        if s == 200 && out.matches("event: reply").count() == 3 {
+            return Ok(());
+        }
+        last = format!("{s}: {out}");
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    bail!("router-b never got 3 replies from {host}: {last}")
+}
+
+pub async fn route_leak(w: &mut World) -> anyhow::Result<()> {
+    w.link_veths().await?;
+    let (a, b) = (w.a()?, w.b()?);
+    let flaps = (a.bgp_flaps().await?, b.bgp_flaps().await?);
+    a.provision_flags(&eth1(A, NET_A)).await?;
+    b.provision_flags(&eth1(B, NET_B)).await?;
+    // router-b reaches leak-src's loopback through router-a's leak-dst.
+    b.edit(|c| {
+        let rt1 = c
+            .routing_tables
+            .iter_mut()
+            .find(|t| t.name == "rt1")
+            .context("router-b has no rt1")?;
+        let sri = rt1
+            .static_routing_instance
+            .get_or_insert_with(|| "leak-back".into())
+            .clone();
+        if !c.static_routing_instances.iter().any(|s| s.name == sri) {
+            c.static_routing_instances.push(StaticRoutingInstance {
+                name: sri.clone(),
+                routes: Vec::new(),
+            });
+        }
+        let s = c
+            .static_routing_instances
+            .iter_mut()
+            .find(|s| s.name == sri)
+            .context("static routing instance")?;
+        s.routes.push(StaticRoute {
+            subnet: "10.77.0.0/16".parse().unwrap(),
+            gateway: IP_A.parse().unwrap(),
+            ..Default::default()
+        });
+        Ok(())
+    })
+    .await?;
+    let added = format!("added route prefix={P1} .*source=Some(Leak)");
+    let base_added = a.count(&added);
+
+    log("leak-src and leak-dst import each other, leak-3 imports leak-dst");
+    a.edit(leak_config).await?;
+    let dst_routes = format!("/v1/routes/{DST}");
+    a.wait_state(&dst_routes, 90, |v| {
+        leaked_from(v, P1, SRC) && leaked_from(v, LOOP, SRC) && candidate(v, P2, "Leak").is_none()
+    })
+    .await?;
+    a.wait_new(&added, base_added, 30).await?;
+    let kernel = kernel_routes(w, DST).await?;
+    if !kernel
+        .lines()
+        .any(|l| l.starts_with(P1) && l.contains(&format!("dev {SRC}")))
+    {
+        bail!("leak-dst's kernel table has no {P1} dev {SRC}: {kernel}");
+    }
+    if kernel.lines().any(|l| l.starts_with(P2)) {
+        bail!("the policy-rejected {P2} reached leak-dst's kernel table: {kernel}");
+    }
+
+    log("forwarding: router-b pings leak-src's loopback through leak-dst (mutual import, no loop)");
+    a.wait_state(&format!("/v1/routes/{SRC}"), 60, |v| {
+        leaked_from(v, LINK, DST)
+    })
+    .await?;
+    ping_from_b(b, LOOP_IP).await?;
+
+    log("no transitive leak: leak-3 gets leak-dst's own prefix, not what leak-dst imported");
+    let third = a
+        .wait_state(&format!("/v1/routes/{THIRD}"), 60, |v| {
+            leaked_from(v, LINK, DST)
+        })
+        .await?;
+    if candidate(&third, P1, "Leak").is_some() || candidate(&third, LOOP, "Leak").is_some() {
+        bail!("leak-3 got a route leak-dst only imported: {third}");
+    }
+
+    log("a nos-ribd of leak-src killed: leak-dst keeps the leaked routes");
+    let removed_loop = format!("removed route prefix={LOOP} ");
+    let base_removed = a.count(&removed_loop);
+    let snapshot = format!("leaked routes snapshot table={DST} from={SRC}");
+    let base_snapshot = a.count(&snapshot);
+    w.dock
+        .kill_process_matching("router-a", "nos-ribd", &format!("--table {SRC}"))
+        .await?;
+    a.wait_new(&snapshot, base_snapshot, 90).await?;
+    a.assert_absent(&removed_loop, base_removed).await?;
+
+    log("the source static removed: it leaves leak-dst");
+    let removed = format!("removed route prefix={P1} ");
+    let base_removed = a.count(&removed);
+    a.edit(|c| {
+        for s in &mut c.static_routing_instances {
+            if s.name == SRC {
+                s.routes.retain(|r| r.subnet.to_string() != P1);
+            }
+        }
+        Ok(())
+    })
+    .await?;
+    a.wait_new(&removed, base_removed, 60).await?;
+    a.wait_state(&dst_routes, 30, |v| candidate(v, P1, "Leak").is_none())
+        .await?;
+
+    a.assert_no_flap(&flaps.0).await?;
+    b.assert_no_flap(&flaps.1).await?;
+    a.established().await
+}
