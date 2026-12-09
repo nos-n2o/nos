@@ -103,7 +103,9 @@ pub(super) async fn stream(
     n: u32,
 ) -> anyhow::Result<(u32, u8)> {
     let n_s = n.to_string();
-    let secs = (f64::from(n) / 50.0 + 4.0).to_string();
+    // The sender paces at 50 pps but opens a socket per frame: give the
+    // counter twice the nominal time, plus the 2 s head start.
+    let secs = (f64::from(n) / 25.0 + 5.0).to_string();
     let count_args = ["count", rx.1, group, secs.as_str()];
     let counter = host(w, rx.0, &count_args);
     let sender = async {
