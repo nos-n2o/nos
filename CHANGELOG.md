@@ -52,6 +52,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - **NTP and NTS**: `nos-ntpd` sets the clock from NTP servers, with NTS (RFC 8915); `ntp server ...`, `show ntp`. See [Time](docs/protocols/system.md#time-ntp-and-nts).
 - **DNS resolver**: `dns server ... [routing-table]` and `dns search` give `nos-dns` its servers; syslog, RADIUS, TACACS+, BMP and NTP servers and `ping` take a host name as well as an IP, resolved in the VRF of the server. See [DNS resolver](docs/protocols/system.md).
 - EVPN ECMP: `maximum-paths` on an IP-VRF's `bgp-instance` installs a Type 5 or symmetric IRB host route over up to N routers as one nexthop group (#1745).
+- **Routed multicast**: `nos-mrouted` routes IPv4 and IPv6 multicast per routing table (`multicast-routing enabled`, `multicast igmp|mld|pim` on a subinterface or broadcast domain): IGMPv1/2/3 and MLDv1/2 router side, PIM-SSM, PIM-SM with static RP, Register and SPT switchover, BSR (RFC 5059); `show ip|ipv6 mroute|igmp|mld|pim ...` and `GET /v1/mroute`, `/v1/multicast/*`, `/v1/pim/*`. See [multicast](docs/protocols/multicast.md).
 
 ### Changed
 

@@ -2,6 +2,8 @@
 //! upcalls, timers, the kernel entries (`reconcile_flows`) and the upstream
 //! Join/Prune state (`reconcile_upstream`).
 
+use ipnet::IpNet;
+
 use super::{
     codec, debug, family_of, hello_interval, igmp, info, is_link_local, jp_holdtime, jp_interval,
     secs, spt_immediate, BTreeMap, BTreeSet, Bsr, BsrAction, Duration, EncodedSource, Engine,
@@ -109,7 +111,14 @@ impl Engine {
                     propagation_delay_ms: l.cfg.pim.prune_delay.unwrap_or(500),
                     override_interval_ms: 2500,
                 }),
-                secondary: Vec::new(),
+                // IPv6 (4.3.4): our global addresses, so a neighbor whose
+                // RIB next hop is one of them finds our link-local primary.
+                secondary: l
+                    .prefixes
+                    .iter()
+                    .map(IpNet::addr)
+                    .filter(|a| v6 && Some(*a) != l.own)
+                    .collect(),
             });
             out.push(Output::SendPim {
                 ifindex,
@@ -183,14 +192,16 @@ impl Engine {
             PimMessage::Register(r) => self.on_register(now, i, source, destination, &r, out),
             PimMessage::RegisterStop(rs) => self.on_register_stop(now, i, &rs),
             PimMessage::Bootstrap(b) => {
-                let rpf_ok = destination.is_some_and(|d| !d.is_multicast())
-                    || self.rpf.get(&b.bsr).cloned().flatten().is_some_and(|r| {
-                        self.fams[i].link_by_device(&r.link) == Some(ifindex)
-                            && r.neighbor.is_none_or(|n| n == source)
-                    });
-                if !self.rpf.contains_key(&b.bsr) {
-                    self.rpf_of(b.bsr, out);
-                }
+                let unicast = destination.is_some_and(|d| !d.is_multicast());
+                let rpf_ok = match self.bsm_rpf(i, ifindex, source, b.bsr, out) {
+                    Some(ok) => unicast || ok,
+                    // RPF unknown yet: kept until the lookup answers.
+                    None if !unicast => {
+                        self.fams[i].pending_bsm = Some((ifindex, source, b));
+                        return;
+                    }
+                    None => true,
+                };
                 let actions = self.fams[i]
                     .bsr
                     .as_mut()
@@ -213,6 +224,60 @@ impl Engine {
         };
         if changed {
             self.recompute(now, out);
+        }
+    }
+
+    /// The RPF check of a Bootstrap message (RFC 5059 3.1.3): it came over
+    /// the link toward the BSR, from the RPF neighbor (or its link-local
+    /// primary). `None` while the RPF is being looked up.
+    fn bsm_rpf(
+        &mut self,
+        i: usize,
+        ifindex: u32,
+        source: IpAddr,
+        bsr: IpAddr,
+        out: &mut Vec<Output>,
+    ) -> Option<bool> {
+        if !self.rpf.contains_key(&bsr) {
+            self.rpf_of(bsr, out);
+            return None;
+        }
+        let r = self.rpf.get(&bsr).cloned().flatten();
+        let f = &self.fams[i];
+        Some(r.is_some_and(|r| {
+            f.link_by_device(&r.link) == Some(ifindex)
+                && r.neighbor.is_none_or(|n| {
+                    n == source
+                        || f.links
+                            .get(&ifindex)
+                            .and_then(|l| l.pim.as_ref())
+                            .and_then(|p| p.get(n))
+                            .is_some_and(|nb| nb.address == source)
+                })
+        }))
+    }
+
+    /// A Bootstrap message that waited for its RPF, run now.
+    pub(super) fn replay_bsm(&mut self, now: Instant, addr: IpAddr, out: &mut Vec<Output>) {
+        for i in 0..2 {
+            let Some((ifindex, source, b)) = self.fams[i].pending_bsm.take() else {
+                continue;
+            };
+            if b.bsr != addr {
+                self.fams[i].pending_bsm = Some((ifindex, source, b));
+                continue;
+            }
+            let ok = self
+                .bsm_rpf(i, ifindex, source, b.bsr, out)
+                .unwrap_or(false);
+            let actions = self.fams[i]
+                .bsr
+                .as_mut()
+                .map(|x| x.on_bootstrap(now, &b, ok))
+                .unwrap_or_default();
+            if self.bsr_actions(now, i, Some(ifindex), actions, out) {
+                self.recompute(now, out);
+            }
         }
     }
 
@@ -261,7 +326,7 @@ impl Engine {
         let Some(n) = &l.pim else {
             return false;
         };
-        if Some(jp.upstream) != l.own {
+        if Some(jp.upstream) != l.own && !l.prefixes.iter().any(|p| p.addr() == jp.upstream) {
             // To another router on the LAN: a Prune we disagree with is
             // overridden by our next Join, sent now (4.5.5).
             let ours_upstream = f
@@ -721,12 +786,15 @@ impl Engine {
         let r = self.rpf_of(addr, out)?;
         let f = &self.fams[i];
         let ifindex = f.link_by_device(&r.link)?;
-        f.links.get(&ifindex)?.pim.as_ref()?;
+        let pim = f.links.get(&ifindex)?.pim.as_ref()?;
         let neighbor = match r.neighbor {
             Some(n) => n,
             None if rp => addr,
             None => return None,
         };
+        // A next hop that is a neighbor's secondary address (IPv6 global)
+        // names that neighbor's primary (link-local) address.
+        let neighbor = pim.get(neighbor).map_or(neighbor, |n| n.address);
         Some(Target {
             ifindex,
             neighbor,

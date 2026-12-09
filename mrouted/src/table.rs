@@ -68,6 +68,8 @@ pub async fn run<K: Kernel>(
         };
         let now = Instant::now();
         let outs: Vec<Output> = tokio::select! {
+            // Setup before packets: a packet needs its link.
+            biased;
             _ = shutdown.changed() => return,
             changed = setup.changed(), if !first => {
                 if changed.is_err() {

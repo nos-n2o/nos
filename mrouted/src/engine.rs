@@ -299,6 +299,8 @@ pub struct Family {
     pub rp: RpSet,
     /// BSR machine (with PIM).
     pub bsr: Option<Bsr>,
+    /// A Bootstrap message waiting for the RPF of its BSR.
+    pub pending_bsm: Option<(u32, IpAddr, codec::Bootstrap)>,
 }
 
 /// The whole table.
@@ -372,6 +374,7 @@ impl Family {
             next_jp: now,
             rp: RpSet::new(),
             bsr: None,
+            pending_bsm: None,
         }
     }
 
@@ -483,6 +486,7 @@ impl Engine {
                     self.rpf.insert(addr, rpf);
                     self.recompute(now, &mut out);
                 }
+                self.replay_bsm(now, addr, &mut out);
             }
             Input::RoutesChanged => {
                 let addrs: Vec<IpAddr> = self.rpf.keys().copied().collect();

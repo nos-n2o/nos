@@ -5,7 +5,7 @@ This page covers what the Rust docs cannot say: framing, connection life cycle a
 ## Read the types
 
 - Run `cargo doc -p nos-proto --no-deps --open`. Every request and event variant has a `///` text (`missing_docs` is on).
-- Modules: `ipc` (config), `broker`, `rib`, `interface`, `bgp`, `log`, `ospf`, `ospfv3`, `isis`, `lacp`, `lldp`, `stp`, `fdb`, `radv`, `acl`, `bfd`, `codec`.
+- Modules: `ipc` (config), `broker`, `rib`, `interface`, `bgp`, `log`, `ospf`, `ospfv3`, `isis`, `lacp`, `lldp`, `stp`, `fdb`, `radv`, `acl`, `bfd`, `mroute`, `codec`.
 - To see who may send a request, read the daemon's `allowed(role, &request)` (no wildcard arm), listed below.
 
 ## Framing and rules
@@ -34,6 +34,7 @@ This page covers what the Rust docs cannot say: framing, connection life cycle a
 | `lacp`, `lldp`, `radv` | `nos-lacpd`, `nos-lldpd`, `nos-radvd` | one each | none (no `allowed` function in the crate) |
 | `relay` | `nos-relayd` | one | `allowed(role, &request)`: `Status` for `User`/`Restd` |
 | `probe` | `nos-probed` | one | `allowed(role, &request)`: `Run` for `User`/`Restd`; then `GetUserRole` at `nos-configd` |
+| `mroute` | `nos-mrouted` | one | `nos_proto::mroute::allowed`: the `Get*` queries for `User`/`Restd`, `SubscribeMembership` for `Fdbd` (#1834) |
 
 ## Connection life cycle
 

@@ -439,10 +439,10 @@ pub async fn pim_sm(w: &mut World) -> anyhow::Result<()> {
         "pim-sm: {got} of 300 delivered through the iif flip"
     ));
 
-    // After the shortened suppression (15 s) router-a probes with a Null-Register.
-    let null = c.count(
-        "pim register received table=rt1 source=10.88.2.9 group=239.1.1.1 from=10.88.6.5 null=true",
-    );
+    // After the shortened suppression (15 s) router-a probes with a
+    // Null-Register, which the RP answers with a Register-Stop.
+    let probe = "pim register-stop sent table=rt1 source=10.88.2.9 group=239.1.1.1 to=10.88.6.5";
+    let base = c.count(probe);
     let _ = stream(
         w,
         ("router-b", "eth3"),
@@ -452,12 +452,7 @@ pub async fn pim_sm(w: &mut World) -> anyhow::Result<()> {
         1000,
     )
     .await?;
-    c.wait_new(
-        "pim register received table=rt1 source=10.88.2.9 group=239.1.1.1 from=10.88.6.5 null=true",
-        null,
-        30,
-    )
-    .await?;
+    c.wait_new(probe, base, 30).await?;
 
     // IPv6 ff0e::/16 through the RP.
     host(w, "router-a", &["mld2", "eth3", "fe80::3:2", "ff0e::1:1"]).await?;
