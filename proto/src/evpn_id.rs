@@ -268,21 +268,63 @@ pub mod mcast_flags {
     }
 }
 
+/// Bits of the Multicast Flags extended community (RFC 9251 §9.4, RFC 9625
+/// §8.1): registry bit N has the value `1 << (15 - N)`.
+pub mod imet_flags {
+    /// Bit 15: IGMP proxy.
+    pub const IGMP_PROXY: u16 = 0x0001;
+    /// Bit 14: MLD proxy.
+    pub const MLD_PROXY: u16 = 0x0002;
+    /// Bit 12: OISM supported (RFC 9625).
+    pub const OISM: u16 = 0x0008;
+    /// Bit 11: PIM/EVPN Gateway.
+    pub const PEG: u16 = 0x0010;
+    /// Bit 10: MVPN/EVPN Gateway (decoded only, never set by nos).
+    pub const MEG: u16 = 0x0020;
+    /// Bit 9: IP Multicast Gateway.
+    pub const IPMG: u16 = 0x0040;
+    /// Bit 7: this route is the Supplementary Broadcast Domain's.
+    pub const SBD: u16 = 0x0100;
+}
+
 /// Multicast Flags extended community (RFC 9251 §9.4, type 0x06 subtype
 /// 0x09) of a Type-3 route: bit 0x0001 = IGMP proxy, 0x0002 = MLD proxy.
 #[must_use]
 pub fn multicast_flags_ext(igmp: bool, mld: bool) -> u64 {
-    let f = u16::from(igmp) | (u16::from(mld) << 1);
-    (0x0609_u64 << 48) | (u64::from(f) << 32)
+    multicast_flags_bits_ext(u16::from(igmp) | (u16::from(mld) << 1))
+}
+
+/// The Multicast Flags community carrying the raw `flags` (`imet_flags`).
+#[must_use]
+pub fn multicast_flags_bits_ext(flags: u16) -> u64 {
+    (0x0609_u64 << 48) | (u64::from(flags) << 32)
+}
+
+/// The raw flags of a Multicast Flags community; `None` for another
+/// community or an all-zero field.
+#[must_use]
+pub fn parse_multicast_flags_bits(c: u64) -> Option<u16> {
+    let b = c.to_be_bytes();
+    let f = u16::from_be_bytes([b[2], b[3]]);
+    (b[0] == 0x06 && b[1] == 0x09 && f != 0).then_some(f)
 }
 
 /// `Some((igmp, mld))` for a Multicast Flags community; `None` when `c` is
-/// another community or both bits are 0 (malformed: ignored, RFC 9251 §9.4).
+/// another community or both proxy bits are 0 (RFC 9251 §9.4).
 #[must_use]
 pub fn parse_multicast_flags(c: u64) -> Option<(bool, bool)> {
-    let b = c.to_be_bytes();
-    let f = u16::from_be_bytes([b[2], b[3]]);
-    (b[0] == 0x06 && b[1] == 0x09 && f & 3 != 0).then_some((f & 1 != 0, f & 2 != 0))
+    parse_multicast_flags_bits(c)
+        .filter(|f| f & 3 != 0)
+        .map(|f| (f & 1 != 0, f & 2 != 0))
+}
+
+/// The OISM bits (`imet_flags` minus the proxy bits) of a route's
+/// communities; 0 for a non-OISM PE.
+#[must_use]
+pub fn oism_flags(ext: &[u64]) -> u16 {
+    ext.iter()
+        .find_map(|c| parse_multicast_flags_bits(*c))
+        .map_or(0, |f| f & !3)
 }
 
 /// Whether `c` is an EVI-RT extended community (RFC 9251 §9.5, type 0x06,
@@ -341,6 +383,22 @@ mod tests {
             None
         );
         assert_eq!(parse_multicast_flags(ENCAP_VXLAN), None);
+        // RFC 9625 §8.1: OISM bit 12, PEG 11, IPMG 9, SBD 7.
+        let oism = multicast_flags_bits_ext(
+            imet_flags::IGMP_PROXY | imet_flags::OISM | imet_flags::SBD | imet_flags::IPMG,
+        );
+        assert_eq!(oism, 0x0609_0149_0000_0000);
+        assert_eq!(parse_multicast_flags(oism), Some((true, false)));
+        assert_eq!(oism_flags(&[ENCAP_VXLAN, oism]), 0x0148);
+        assert_eq!(oism_flags(&[ENCAP_VXLAN]), 0);
+        // OISM bits with no proxy bit: still a Multicast Flags community.
+        let bare = multicast_flags_bits_ext(imet_flags::OISM);
+        assert_eq!(parse_multicast_flags(bare), None);
+        assert_eq!(parse_multicast_flags_bits(bare), Some(imet_flags::OISM));
+        assert_eq!(
+            parse_multicast_flags_bits(multicast_flags_bits_ext(0)),
+            None
+        );
         let rt = parse_rt("65000:1").unwrap();
         let evi = evi_rt_ext(rt).unwrap();
         assert_eq!(evi, 0x060a_fde8_0000_0001);

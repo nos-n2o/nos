@@ -124,6 +124,22 @@ pub enum EvpnKey {
         /// The advertising PE.
         origin: IpAddr,
     },
+    /// Type-10 S-PMSI A-D (RFC 9572 §3.1), originated by an OISM PE per
+    /// domain as `(C-*,C-*)` (RFC 9625 §5.2): its ingress-replication PMSI
+    /// label is `EvpnRoute::vni` (the domain's `oism-pmsi-vni`), its tunnel
+    /// endpoint `EvpnRoute::flood_vtep`. Appended.
+    SPmsiAd {
+        /// Route Distinguisher (RFC 4364 section 4.2), 8 octets.
+        rd: [u8; 8],
+        /// Ethernet Tag ID.
+        tag: u32,
+        /// Multicast source, `None` for a wildcard.
+        source: Option<IpAddr>,
+        /// Multicast group, `None` for a wildcard.
+        group: Option<IpAddr>,
+        /// The advertising PE.
+        origin: IpAddr,
+    },
 }
 
 /// The non-key attributes of a Type-6/7/8 route (RFC 9251): outside the key,

@@ -20,6 +20,8 @@ pub const ROUTE_IP_PREFIX: u8 = 5;
 pub const ROUTE_SELECTIVE_MULTICAST: u8 = 6;
 pub const ROUTE_MCAST_MEMBERSHIP_SYNC: u8 = 7;
 pub const ROUTE_MCAST_LEAVE_SYNC: u8 = 8;
+/// RFC 9572 §3.1 S-PMSI A-D (used by RFC 9625 OISM).
+pub const ROUTE_S_PMSI_AD: u8 = 10;
 
 /// Route Distinguisher (RFC 4364 §4.2), kept as its 8 raw wire bytes.
 pub type Rd = [u8; 8];
@@ -93,6 +95,15 @@ pub enum EvpnNlri {
         max_resp: u8,
         flags: u8,
     },
+    /// Type 10 S-PMSI A-D (RFC 9572 §3.1). `source`/`group` `None` is the
+    /// wildcard (length 0, RFC 6625): OISM's `(C-*,C-*)`.
+    SPmsiAd {
+        rd: Rd,
+        tag: u32,
+        source: Option<IpAddr>,
+        group: Option<IpAddr>,
+        origin: IpAddr,
+    },
     /// Any other route type, body untouched.
     Unknown { route_type: u8, body: Vec<u8> },
 }
@@ -109,6 +120,7 @@ impl EvpnNlri {
             EvpnNlri::SelectiveMulticast { .. } => ROUTE_SELECTIVE_MULTICAST,
             EvpnNlri::McastMembershipSync { .. } => ROUTE_MCAST_MEMBERSHIP_SYNC,
             EvpnNlri::McastLeaveSync { .. } => ROUTE_MCAST_LEAVE_SYNC,
+            EvpnNlri::SPmsiAd { .. } => ROUTE_S_PMSI_AD,
             EvpnNlri::Unknown { route_type, .. } => *route_type,
         }
     }
@@ -124,7 +136,8 @@ impl EvpnNlri {
             | EvpnNlri::IpPrefix { rd, .. }
             | EvpnNlri::SelectiveMulticast { rd, .. }
             | EvpnNlri::McastMembershipSync { rd, .. }
-            | EvpnNlri::McastLeaveSync { rd, .. } => Some(*rd),
+            | EvpnNlri::McastLeaveSync { rd, .. }
+            | EvpnNlri::SPmsiAd { rd, .. } => Some(*rd),
             EvpnNlri::Unknown { .. } => None,
         }
     }
@@ -339,6 +352,22 @@ impl fmt::Display for EvpnNlri {
                 hex(esi),
                 fmt_grp(grp, *flags)
             ),
+            EvpnNlri::SPmsiAd {
+                rd,
+                tag,
+                source,
+                group,
+                origin,
+            } => {
+                let w = |a: &Option<IpAddr>| a.map_or("*".to_string(), |a| a.to_string());
+                write!(
+                    f,
+                    ":[{}]:[{tag}]:[{}]:[{}]:[{origin}]",
+                    format_rd(rd),
+                    w(source),
+                    w(group)
+                )
+            }
             EvpnNlri::Unknown { body, .. } => write!(f, ":[{}]", hex(body)),
         }
     }
@@ -450,6 +479,15 @@ impl<'a> Reader<'a> {
             group,
             origin,
         })
+    }
+    /// An RFC 6625 wildcard-able address: length 0 (`None`), 32 or 128.
+    fn opt_ip(&mut self) -> Result<Option<IpAddr>, WireError> {
+        match self.u8()? {
+            0 => Ok(None),
+            32 => Ok(Some(self.ip(4)?)),
+            128 => Ok(Some(self.ip(16)?)),
+            _ => Err(WireError::InvalidNetworkField),
+        }
     }
     /// Every byte of the body must have been consumed.
     fn finish(&self) -> Result<(), WireError> {
@@ -585,6 +623,21 @@ fn decode_one(route_type: u8, body: &[u8]) -> Result<EvpnNlri, WireError> {
             max_resp: r.u8()?,
             flags: r.u8()?,
         },
+        ROUTE_S_PMSI_AD => {
+            let (rd, tag, source, group) = (r.array()?, r.u32()?, r.opt_ip()?, r.opt_ip()?);
+            if let (Some(s), Some(g)) = (source, group)
+                && s.is_ipv4() != g.is_ipv4()
+            {
+                return Err(WireError::InvalidNetworkField);
+            }
+            EvpnNlri::SPmsiAd {
+                rd,
+                tag,
+                source,
+                group,
+                origin: r.ip_bits()?,
+            }
+        }
         _ => {
             return Ok(EvpnNlri::Unknown {
                 route_type,
@@ -738,6 +791,23 @@ pub fn encode_nlri(nlri: &EvpnNlri, out: &mut Vec<u8>) {
             body.push(*max_resp);
             body.push(*flags);
         }
+        EvpnNlri::SPmsiAd {
+            rd,
+            tag,
+            source,
+            group,
+            origin,
+        } => {
+            body.extend_from_slice(rd);
+            body.extend_from_slice(&tag.to_be_bytes());
+            for a in [source, group] {
+                match a {
+                    Some(a) => put_ip_with_len(&mut body, *a),
+                    None => body.push(0),
+                }
+            }
+            put_ip_with_len(&mut body, *origin);
+        }
         EvpnNlri::Unknown { body: raw, .. } => body.extend_from_slice(raw),
     }
     out.push(nlri.route_type());
@@ -813,14 +883,29 @@ pub fn format_ext_community(c: u64) -> String {
             };
             format!("df-election:{alg}{ac_df}{dp}{pref}")
         }
-        // RFC 9251 §9.4 Multicast Flags (both bits 0 is malformed: raw).
-        (0x06, _) if nos_proto::evpn_id::parse_multicast_flags(c).is_some() => {
-            let (igmp, mld) = nos_proto::evpn_id::parse_multicast_flags(c).unwrap_or_default();
-            let v: Vec<&str> = [(igmp, "igmp-proxy"), (mld, "mld-proxy")]
+        // RFC 9251 §9.4 / RFC 9625 §8.1 Multicast Flags (all bits 0 is
+        // malformed: raw).
+        (0x06, _) if nos_proto::evpn_id::parse_multicast_flags_bits(c).is_some() => {
+            use nos_proto::evpn_id::imet_flags as m;
+            let f = nos_proto::evpn_id::parse_multicast_flags_bits(c).unwrap_or_default();
+            let names = [
+                (m::IGMP_PROXY, "igmp-proxy"),
+                (m::MLD_PROXY, "mld-proxy"),
+                (m::OISM, "oism"),
+                (m::SBD, "oism-sbd"),
+                (m::IPMG, "ipmg"),
+                (m::MEG, "meg"),
+                (m::PEG, "peg"),
+            ];
+            let known = names.iter().fold(0, |a, (b, _)| a | b);
+            let mut v: Vec<String> = names
                 .iter()
-                .filter(|(on, _)| *on)
-                .map(|(_, n)| *n)
+                .filter(|(b, _)| f & b != 0)
+                .map(|(_, n)| (*n).to_string())
                 .collect();
+            if f & !known != 0 {
+                v.push(format!("0x{:04x}", f & !known));
+            }
             format!("mcast-flags:{}", v.join(","))
         }
         // RFC 9251 §9.5 EVI-RT, rendered like the RT it stands for.
@@ -910,6 +995,20 @@ mod tests {
             EvpnNlri::Unknown {
                 route_type: 9,
                 body: vec![1, 2, 3],
+            },
+            EvpnNlri::SPmsiAd {
+                rd: RD,
+                tag: 0,
+                source: None,
+                group: None,
+                origin: v4,
+            },
+            EvpnNlri::SPmsiAd {
+                rd: RD,
+                tag: 3,
+                source: Some("2001:db8::5".parse().unwrap()),
+                group: Some("ff0e::1".parse().unwrap()),
+                origin: v6,
             },
         ]
     }
@@ -1335,5 +1434,53 @@ mod tests {
             format_ext_community(0x060d_0000_0000_0001),
             "0x060d000000000001"
         );
+        use nos_proto::evpn_id::{imet_flags as m, multicast_flags_bits_ext as f};
+        assert_eq!(
+            format_ext_community(f(m::OISM | m::SBD | m::IPMG | m::PEG)),
+            "mcast-flags:oism,oism-sbd,ipmg,peg"
+        );
+        assert_eq!(
+            format_ext_community(f(m::IGMP_PROXY | m::MEG | 0x8000)),
+            "mcast-flags:igmp-proxy,meg,0x8000"
+        );
+    }
+
+    /// RFC 9572 §3.1: RD, tag, source, group (length 0 = wildcard), originator.
+    #[test]
+    fn s_pmsi_ad_wire_layout_and_display() {
+        let wild = EvpnNlri::SPmsiAd {
+            rd: RD,
+            tag: 0,
+            source: None,
+            group: None,
+            origin: "192.0.2.1".parse().unwrap(),
+        };
+        let mut wire = Vec::new();
+        encode_nlri(&wild, &mut wire);
+        #[rustfmt::skip]
+        let expected = [
+            10, 19,
+            0, 0, 0xfd, 0xe8, 0, 0, 0, 1,
+            0, 0, 0, 0,
+            0, 0,
+            32, 192, 0, 2, 1,
+        ];
+        assert_eq!(wire, expected);
+        assert_eq!(wild.to_string(), "[10]:[65000:1]:[0]:[*]:[*]:[192.0.2.1]");
+        assert_eq!(wild.route_key(), wild);
+        // Mixed families and a bad length are malformed (skipped).
+        let mixed = EvpnNlri::SPmsiAd {
+            rd: RD,
+            tag: 0,
+            source: Some("10.0.0.1".parse().unwrap()),
+            group: Some("ff0e::1".parse().unwrap()),
+            origin: "192.0.2.1".parse().unwrap(),
+        };
+        let mut w = Vec::new();
+        encode_nlri(&mixed, &mut w);
+        assert_eq!(decode_nlris(&w).unwrap(), vec![]);
+        let mut bad = wire.clone();
+        bad[14] = 7;
+        assert_eq!(decode_nlris(&bad).unwrap(), vec![]);
     }
 }

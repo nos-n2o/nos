@@ -182,6 +182,19 @@ pub(super) fn nlri_of(r: &WireRoute) -> EvpnNlri {
             max_resp: r.mcast.map_or(0, |m| m.max_resp_time),
             flags: r.mcast.map_or(0, |m| m.flags),
         },
+        EvpnKey::SPmsiAd {
+            rd,
+            tag,
+            source,
+            group,
+            origin,
+        } => EvpnNlri::SPmsiAd {
+            rd: *rd,
+            tag: *tag,
+            source: *source,
+            group: *group,
+            origin: *origin,
+        },
     }
 }
 
@@ -228,7 +241,9 @@ fn advertise(outbox: &PeerOutbox, local_asn: u32, r: &WireRoute) -> Option<Adver
         },
         extended_communities: r.ext_communities.clone(),
         pmsi: match &r.key {
-            EvpnKey::Imet { origin, .. } => Some(Pmsi {
+            // RFC 9625 §5.2: the S-PMSI's IR label is the domain's second
+            // VNI, its tunnel endpoint our VTEP (LIR clear).
+            EvpnKey::Imet { origin, .. } | EvpnKey::SPmsiAd { origin, .. } => Some(Pmsi {
                 vni: r.vni,
                 tunnel_ip: *origin,
             }),
@@ -779,6 +794,23 @@ impl BgpRib {
                 EvpnNlri::SelectiveMulticast { .. }
                 | EvpnNlri::McastMembershipSync { .. }
                 | EvpnNlri::McastLeaveSync { .. } => mcast_key(nlri),
+                EvpnNlri::SPmsiAd {
+                    rd,
+                    tag,
+                    source,
+                    group,
+                    origin,
+                } => (
+                    EvpnKey::SPmsiAd {
+                        rd: *rd,
+                        tag: *tag,
+                        source: *source,
+                        group: *group,
+                        origin: *origin,
+                    },
+                    route.pmsi.map_or(0, |p| p.vni),
+                    [0; 10],
+                ),
                 EvpnNlri::Unknown { .. } => continue,
             };
             // RFC 9135 §5.2: a non-zero Label2 means symmetric IRB.
@@ -794,7 +826,11 @@ impl BgpRib {
             // RFC 7432 §11.2: the flood destination is the PMSI's tunnel
             // endpoint, and a Type-3 with PMSI VNI 0 is unusable (#626).
             let flood_vtep = match (nlri, route.pmsi) {
-                (EvpnNlri::InclusiveMulticast { .. }, Some(p)) if p.vni != 0 => Some(p.tunnel_ip),
+                (EvpnNlri::InclusiveMulticast { .. } | EvpnNlri::SPmsiAd { .. }, Some(p))
+                    if p.vni != 0 =>
+                {
+                    Some(p.tunnel_ip)
+                }
                 _ => None,
             };
             // `members` is lowest peer first: the first copy of a key wins.
