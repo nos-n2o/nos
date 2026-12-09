@@ -88,6 +88,7 @@ fn allowed(role: Role, req: &InterfaceRequest) -> bool {
                     | Role::Fdbd
                     | Role::Relayd
                     | Role::Isisd
+                    | Role::Mrouted
             )
         }
         InterfaceRequest::PushLacpMembers(_)
@@ -781,7 +782,7 @@ mod authz_tests {
                         name: String::new()
                     }
                 ),
-                query || role == Role::Relayd || role == Role::Isisd,
+                query || role == Role::Relayd || role == Role::Isisd || role == Role::Mrouted,
                 "{role:?} single query"
             );
             assert_eq!(
@@ -791,7 +792,7 @@ mod authz_tests {
                         name: String::new()
                     }
                 ),
-                query || role == Role::Relayd || role == Role::Isisd,
+                query || role == Role::Relayd || role == Role::Isisd || role == Role::Mrouted,
                 "{role:?} single aggregate query"
             );
             assert_eq!(
@@ -801,7 +802,7 @@ mod authz_tests {
                         name: String::new()
                     }
                 ),
-                query || role == Role::Relayd || role == Role::Isisd,
+                query || role == Role::Relayd || role == Role::Isisd || role == Role::Mrouted,
                 "{role:?} domain query"
             );
         }

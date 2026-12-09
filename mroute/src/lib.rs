@@ -17,7 +17,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 mod sys;
 
-pub use sys::{ifindex, set_master, MrtSocket, Packet, PimSocket, Received};
+pub use sys::{addresses, ifindex, set_master, MrtSocket, Packet, PimSocket, Received};
 
 /// A kernel virtual interface index (VIF for IPv4, MIF for IPv6).
 pub type VifId = u16;

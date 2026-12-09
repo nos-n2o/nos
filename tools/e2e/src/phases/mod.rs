@@ -21,6 +21,8 @@ mod isis_lfa;
 mod l2_interop;
 mod l2_protect;
 mod mirror;
+mod multicast;
+mod multicast_pim;
 mod ntp;
 mod ntp_chrony;
 pub mod order;
@@ -233,6 +235,10 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "isis-lfa" => isis_lfa::isis_lfa(w).await,
         "isis-remote-lfa" => isis_lfa::isis_remote_lfa(w).await,
         "isis-remote-lfa-sr" => isis_lfa::isis_remote_lfa_sr(w).await,
+        "mroute" => multicast::mroute(w).await,
+        "pim-ssm" => multicast_pim::pim_ssm(w).await,
+        "pim-sm" => multicast_pim::pim_sm(w).await,
+        "pim-bsr" => multicast_pim::pim_bsr(w).await,
         "isis-mt-frr" => isis_ext_frr::isis_mt_frr(w).await,
         "isis-sr-frr" => isis_ext_frr::isis_sr_frr(w).await,
         "ospfv3-auth-frr" => ospf_frr::ospfv3_auth_frr(w).await,
@@ -316,6 +322,7 @@ pub const CI_GROUPS: &[&str] = &[
     "interop",
     "isis",
     "isis-ext",
+    "multicast",
 ];
 
 /// The self-contained groups: each starts its own routers and tears them
@@ -623,6 +630,15 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "isis-remote-lfa",
             "isis-remote-lfa-sr",
         ],
+        // Routed multicast (#1827, #1830): IGMP/MLD, PIM-SSM, PIM-SM, BSR.
+        "multicast" => &[
+            "up",
+            "established",
+            "mroute",
+            "pim-ssm",
+            "pim-sm",
+            "pim-bsr",
+        ],
         // Not run by CI (minutes of runtime, memory thresholds are the flakiest
         // class): `cargo run -p nos-e2e -- logd-memory-lab` by hand (#756).
         "logd-memory-lab" => &["up", "established", "logd-memory"],
@@ -874,6 +890,10 @@ pub const ALL: &[&str] = &[
     "isis-lfa",
     "isis-remote-lfa",
     "isis-remote-lfa-sr",
+    "mroute",
+    "pim-ssm",
+    "pim-sm",
+    "pim-bsr",
 ];
 
 #[cfg(test)]

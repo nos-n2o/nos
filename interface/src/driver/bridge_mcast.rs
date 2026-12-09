@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use netlink_packet_core::{NetlinkMessage, NetlinkPayload, NLM_F_ACK, NLM_F_REQUEST};
 use rtnetlink::packet_route::link::{
-    InfoBridge, InfoData, InfoKind, LinkAttribute, LinkInfo, LinkMessage,
+    BridgeMulticastRouterType, InfoBridge, InfoData, InfoKind, LinkAttribute, LinkInfo, LinkMessage,
 };
 use rtnetlink::packet_route::RouteNetlinkMessage;
 use rtnetlink::Handle;
@@ -30,6 +30,8 @@ pub struct Mcast {
     pub querier: bool,
     pub igmp_version: u8,
     pub mld_version: u8,
+    /// The bridge device is a permanent multicast router port (`mcast_router 2`).
+    pub router: bool,
 }
 
 const KERNEL_DEFAULT: Mcast = Mcast {
@@ -37,6 +39,7 @@ const KERNEL_DEFAULT: Mcast = Mcast {
     querier: false,
     igmp_version: DEFAULT_IGMP_VERSION,
     mld_version: DEFAULT_MLD_VERSION,
+    router: false,
 };
 
 /// What `d` asks of the kernel.
@@ -46,6 +49,7 @@ pub fn desired_mcast(d: &BroadcastDomainState) -> Mcast {
         querier: d.multicast_querier,
         igmp_version: d.igmp_version,
         mld_version: d.mld_version,
+        router: d.mcast_router,
     }
 }
 
@@ -79,6 +83,9 @@ pub fn mcast_of(link: &LinkMessage) -> Mcast {
                         InfoBridge::MulticastQuerier(v) => m.querier = *v,
                         InfoBridge::MulticastIgmpVersion(v) => m.igmp_version = *v,
                         InfoBridge::MulticastMldVersion(v) => m.mld_version = *v,
+                        InfoBridge::MulticastRouter(v) => {
+                            m.router = *v == BridgeMulticastRouterType::Permanent;
+                        }
                         _ => {}
                     }
                 }
@@ -97,6 +104,11 @@ fn write_msg(index: u32, m: Mcast) -> LinkMessage {
             InfoBridge::MulticastIgmpVersion(m.igmp_version),
             InfoBridge::MulticastMldVersion(m.mld_version),
             InfoBridge::MulticastQuerier(m.querier),
+            InfoBridge::MulticastRouter(if m.router {
+                BridgeMulticastRouterType::Permanent
+            } else {
+                BridgeMulticastRouterType::TempQuery
+            }),
             InfoBridge::MulticastSnooping(m.snooping),
         ])),
     ]));
@@ -179,6 +191,7 @@ mod tests {
             multicast_querier: q,
             igmp_version: iv,
             mld_version: mv,
+            mcast_router: false,
         }
     }
 
@@ -228,12 +241,18 @@ mod tests {
     fn mcast_of_reads_attributes_and_defaults() {
         assert_eq!(mcast_of(&LinkMessage::default()), KERNEL_DEFAULT);
         let m = Mcast {
+            router: false,
             snooping: true,
             querier: true,
             igmp_version: 3,
             mld_version: 2,
         };
         assert_eq!(mcast_of(&write_msg(7, m)), m);
+        let r = Mcast { router: true, ..m };
+        assert_eq!(mcast_of(&write_msg(7, r)), r);
+        let mut s = state(true, false, false, 2, 1);
+        s.mcast_router = true;
+        assert!(desired_mcast(&s).router);
     }
 
     #[tokio::test]
@@ -253,6 +272,7 @@ mod tests {
         assert_eq!(
             *k.m.lock().unwrap(),
             Mcast {
+                router: Default::default(),
                 snooping: true,
                 querier: true,
                 igmp_version: 3,

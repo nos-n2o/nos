@@ -41,6 +41,59 @@ pub fn ifindex(name: &str) -> u32 {
         .map_or(0, |c| unsafe { libc::if_nametoindex(c.as_ptr()) })
 }
 
+/// The addresses of device `name` with their prefix length (`getifaddrs`).
+#[must_use]
+pub fn addresses(name: &str) -> Vec<(IpAddr, u8)> {
+    let mut out = Vec::new();
+    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: getifaddrs fills `head` with a list freed below; every node and
+    // its sockaddrs stay valid until freeifaddrs.
+    unsafe {
+        if libc::getifaddrs(&raw mut head) != 0 {
+            return out;
+        }
+        let mut p = head;
+        while !p.is_null() {
+            let ifa = &*p;
+            p = ifa.ifa_next;
+            if ifa.ifa_addr.is_null() || ifa.ifa_name.is_null() {
+                continue;
+            }
+            if std::ffi::CStr::from_ptr(ifa.ifa_name).to_bytes() != name.as_bytes() {
+                continue;
+            }
+            let fam = i32::from((*ifa.ifa_addr).sa_family);
+            let (addr, mask) = if fam == libc::AF_INET {
+                let a = &*ifa.ifa_addr.cast::<libc::sockaddr_in>();
+                let m = ifa.ifa_netmask.cast::<libc::sockaddr_in>();
+                let bits = if m.is_null() {
+                    32
+                } else {
+                    u32::from_be((*m).sin_addr.s_addr).count_ones()
+                };
+                (
+                    IpAddr::V4(Ipv4Addr::from(u32::from_be(a.sin_addr.s_addr))),
+                    bits,
+                )
+            } else if fam == libc::AF_INET6 {
+                let a = &*ifa.ifa_addr.cast::<libc::sockaddr_in6>();
+                let m = ifa.ifa_netmask.cast::<libc::sockaddr_in6>();
+                let bits = if m.is_null() {
+                    128
+                } else {
+                    (*m).sin6_addr.s6_addr.iter().map(|b| b.count_ones()).sum()
+                };
+                (IpAddr::V6(Ipv6Addr::from(a.sin6_addr.s6_addr)), bits)
+            } else {
+                continue;
+            };
+            out.push((addr, u8::try_from(mask).unwrap_or(0)));
+        }
+        libc::freeifaddrs(head);
+    }
+    out
+}
+
 fn set_raw(fd: RawFd, level: libc::c_int, opt: libc::c_int, v: &[u8]) -> io::Result<()> {
     // SAFETY: `v` outlives the call and the length is its length.
     let r = unsafe {

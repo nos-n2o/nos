@@ -80,6 +80,11 @@ pub struct BroadcastDomainState {
     pub igmp_version: u8,
     /// Resolved MLD version (unset is the kernel default 1).
     pub mld_version: u8,
+    /// `multicast igmp|mld` (#1827): `nos-mrouted` is the router of the
+    /// SVI, so the bridge device is a permanent multicast router port and
+    /// receives every report (the #1827 spike: else MLD reports stop at the
+    /// bridge once a querier exists).
+    pub mcast_router: bool,
 }
 
 /// What spanning tree wants of one port (an interface or an aggregate): the
@@ -689,6 +694,7 @@ async fn ensure_broadcast_domains(
             multicast_querier: domain.multicast_querier,
             igmp_version: domain.igmp_version.unwrap_or(2),
             mld_version: domain.mld_version.unwrap_or(1),
+            mcast_router: domain.multicast.igmp || domain.multicast.mld,
         };
         match driver.ensure_broadcast_domain(&state).await {
             Ok(bridge_name) => {
@@ -1552,6 +1558,7 @@ pub(crate) mod tests {
         build_from_config(&config, &driver, &Interfaces::new()).await;
         let calls = driver.calls.lock().unwrap().clone();
         assert!(calls.contains(&Call::EnsureDomain(BroadcastDomainState {
+            mcast_router: Default::default(),
             description: None,
             name: "bd1".to_string(),
             addresses: vec![addr],

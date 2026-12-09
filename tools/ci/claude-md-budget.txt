@@ -41,3 +41,4 @@ probe-socket/CLAUDE.md 1000
 relay/CLAUDE.md 2500
 isis/CLAUDE.md 3379
 mroute/CLAUDE.md 1500
+mrouted/CLAUDE.md 4000

@@ -75,14 +75,16 @@ fn vrf_resolver(role: Role) -> bool {
             | Role::Ntpd
             | Role::Relayd
             | Role::Probed
+            | Role::Mrouted
     )
 }
 
 fn allowed(role: Role, req: &RibRequest) -> bool {
     match req {
+        // `nos-mrouted`'s RPF lookups (#1827).
+        RibRequest::Lookup { .. } => matches!(role, Role::User | Role::Restd | Role::Mrouted),
         RibRequest::GetRoutes
         | RibRequest::GetRoutesPage { .. }
-        | RibRequest::Lookup { .. }
         | RibRequest::GetSummary
         | RibRequest::GetVpnLabel => {
             matches!(role, Role::User | Role::Restd)
