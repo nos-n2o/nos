@@ -39,8 +39,8 @@ pub const fn role_uid(role: Role) -> Option<u32> {
         // needs uid 0 to authenticate and setuid; it drops its capability set itself.
         Role::Sshd => Some(0),
         Role::Isisd => Some(10017),
-        Role::Mrouted => Some(10023),
         Role::Vrrpd => Some(10022),
+        Role::Mrouted => Some(10023),
     }
 }
 

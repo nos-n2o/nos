@@ -84,8 +84,8 @@ RUN groupadd --system --gid 991 nos \
     && useradd --system --uid 10019 --gid nos --no-create-home --home-dir /nonexistent nos-ntpd \
     && useradd --system --uid 10020 --gid nos --no-create-home --home-dir /nonexistent nos-relayd \
     && useradd --system --uid 10021 --gid nos --no-create-home --home-dir /nonexistent nos-probed \
-    && useradd --system --uid 10023 --gid nos --no-create-home --home-dir /nonexistent nos-mrouted \
     && useradd --system --uid 10022 --gid nos --no-create-home --home-dir /nonexistent nos-vrrpd \
+    && useradd --system --uid 10023 --gid nos --no-create-home --home-dir /nonexistent nos-mrouted \
     && mkdir -p /run/nos /var/lib/nos \
     && chown nos-wd:nos /run/nos && chmod 1770 /run/nos \
     && chown nos-wd:nos /var/lib/nos

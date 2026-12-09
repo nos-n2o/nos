@@ -1137,6 +1137,24 @@ InterfaceL3Urpf,
     AclRuleNextHop,
     /// `AclRule.routing_table`
     AclRuleRoutingTable,
+    /// `Config.anycast_gateway_mac` and `BroadcastDomain.anycast_gateway_mac` (#1748)
+    AnycastGatewayMac,
+    /// `vrrp_groups` on an interface, subinterface or broadcast domain (#1766)
+    VrrpGroup,
+    /// `VrrpGroup.virtual_addresses`
+    VrrpVirtualAddress,
+    /// `VrrpGroup.priority`
+    VrrpPriority,
+    /// `VrrpGroup.preempt` and `preempt_delay`
+    VrrpPreempt,
+    /// `VrrpGroup.advertisement_interval`
+    VrrpAdvertisementInterval,
+    /// `VrrpGroup.accept_mode`
+    VrrpAcceptMode,
+    /// `VrrpGroup.track_interfaces` and `track_bfd`
+    VrrpTrack,
+    /// `VrrpGroup.shutdown`
+    VrrpShutdown,
     /// `RoutingTable.multicast_routing` (#1827)
     RoutingTableMulticastRouting,
     /// `MulticastRouting.enabled`
@@ -1213,24 +1231,6 @@ InterfaceL3Urpf,
     OismIpmg,
     /// `Oism.peg`
     OismPeg,
-    /// `Config.anycast_gateway_mac` and `BroadcastDomain.anycast_gateway_mac` (#1748)
-    AnycastGatewayMac,
-    /// `vrrp_groups` on an interface, subinterface or broadcast domain (#1766)
-    VrrpGroup,
-    /// `VrrpGroup.virtual_addresses`
-    VrrpVirtualAddress,
-    /// `VrrpGroup.priority`
-    VrrpPriority,
-    /// `VrrpGroup.preempt` and `preempt_delay`
-    VrrpPreempt,
-    /// `VrrpGroup.advertisement_interval`
-    VrrpAdvertisementInterval,
-    /// `VrrpGroup.accept_mode`
-    VrrpAcceptMode,
-    /// `VrrpGroup.track_interfaces` and `track_bfd`
-    VrrpTrack,
-    /// `VrrpGroup.shutdown`
-    VrrpShutdown,
 }
 
 /// What an operation does, authored by `nos-config` and served to any client

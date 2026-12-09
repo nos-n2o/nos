@@ -88,9 +88,9 @@ fn allowed(role: Role, req: &InterfaceRequest) -> bool {
                     | Role::Fdbd
                     | Role::Relayd
                     | Role::Isisd
-                    | Role::Mrouted
                     // The bridge of a broadcast-domain vrrp-group (#1766).
                     | Role::Vrrpd
+                    | Role::Mrouted
             )
         }
         InterfaceRequest::PushLacpMembers(_)

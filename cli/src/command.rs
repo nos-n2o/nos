@@ -75,6 +75,8 @@ pub enum Command {
     },
     /// `show udld` (#1859).
     ShowUdld,
+    /// `show vrrp` (#1766).
+    ShowVrrp,
     /// `show ip|ipv6 mroute|igmp|mld|pim ...` (#1827), one family.
     ShowMulticast {
         view: MulticastView,
@@ -85,8 +87,6 @@ pub enum Command {
         table: String,
         group: IpAddr,
     },
-    /// `show vrrp` (#1766).
-    ShowVrrp,
     /// `show ztp` (#1841).
     ShowZtp,
     /// `show ntp` (#1769).

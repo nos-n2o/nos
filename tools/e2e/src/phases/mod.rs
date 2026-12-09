@@ -328,8 +328,8 @@ pub const CI_GROUPS: &[&str] = &[
     "interop",
     "isis",
     "isis-ext",
-    "multicast",
     "vrrp",
+    "multicast",
 ];
 
 /// The self-contained groups: each starts its own routers and tears them
@@ -902,11 +902,11 @@ pub const ALL: &[&str] = &[
     "isis-lfa",
     "isis-remote-lfa",
     "isis-remote-lfa-sr",
+    "vrrp",
     "mroute",
     "pim-ssm",
     "pim-sm",
     "pim-bsr",
-    "vrrp",
 ];
 
 #[cfg(test)]

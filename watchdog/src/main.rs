@@ -605,8 +605,8 @@ async fn main() -> anyhow::Result<()> {
             ntp: args.ntpd_listen_socket,
             probe: args.probed_listen_socket,
             relay: args.relayd_listen_socket,
-            mrouted: args.mrouted_listen_socket,
             vrrp: args.vrrpd_listen_socket.clone(),
+            mrouted: args.mrouted_listen_socket,
         },
         pki.clone(),
     )
@@ -740,18 +740,18 @@ impl FixedSupervision<'_> {
                 args.relayd_flags.clone(),
             ),
             (
-                "nos-mrouted",
-                args.mrouted_bin.clone(),
-                Role::Mrouted,
-                Some(&args.mrouted_listen_socket),
-                args.mrouted_flags.clone(),
-            ),
-            (
                 "nos-vrrpd",
                 args.vrrpd_bin.clone(),
                 Role::Vrrpd,
                 Some(&args.vrrpd_listen_socket),
                 args.vrrpd_flags.clone(),
+            ),
+            (
+                "nos-mrouted",
+                args.mrouted_bin.clone(),
+                Role::Mrouted,
+                Some(&args.mrouted_listen_socket),
+                args.mrouted_flags.clone(),
             ),
         ];
         fixed

@@ -286,8 +286,8 @@ fn ensure_subinterface_mut<'a>(
     let agg = find_aggregate_mut(config, port_aggregate)?;
     if !agg.subinterfaces.iter().any(|s| s.tag == tag) {
         agg.subinterfaces.push(Subinterface {
-            multicast: crate::schema::MulticastInterface::default(),
             vrrp_groups: Vec::new(),
+            multicast: crate::schema::MulticastInterface::default(),
             description: None,
             shutdown: false,
             l3: crate::schema::L3Settings::default(),
@@ -487,8 +487,8 @@ mod tests {
     #[test]
     fn set_and_clear_touch_only_the_tagged_subinterface() {
         let sub = |tag| Subinterface {
-            multicast: crate::schema::MulticastInterface::default(),
             vrrp_groups: Vec::new(),
+            multicast: crate::schema::MulticastInterface::default(),
             description: None,
             shutdown: false,
             l3: crate::schema::L3Settings::default(),
@@ -570,8 +570,8 @@ mod tests {
             port_aggregates: vec![aggregate(
                 "bond1",
                 vec![Subinterface {
-                    multicast: crate::schema::MulticastInterface::default(),
                     vrrp_groups: Vec::new(),
+                    multicast: crate::schema::MulticastInterface::default(),
                     description: None,
                     shutdown: false,
                     l3: crate::schema::L3Settings::default(),

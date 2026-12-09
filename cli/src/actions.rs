@@ -409,9 +409,9 @@ async fn handle_text_action(
         | Resolved::ClearNeighbours { .. }
         | Resolved::ClearFdb { .. }
         | Resolved::ShowUdld
+        | Resolved::ShowVrrp
         | Resolved::ShowMulticast { .. }
         | Resolved::ShowPimRpHash { .. }
-        | Resolved::ShowVrrp
         | Resolved::ShowZtp
         | Resolved::ShowNtp
         | Resolved::ShowDhcpRelay

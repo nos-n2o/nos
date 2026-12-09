@@ -107,8 +107,8 @@ impl ServiceRef {
             ServiceRef::Relay => Role::Relayd,
             ServiceRef::Probe => Role::Probed,
             ServiceRef::IsisInstance(_) => Role::Isisd,
-            ServiceRef::Mrouted => Role::Mrouted,
             ServiceRef::Vrrp => Role::Vrrpd,
+            ServiceRef::Mrouted => Role::Mrouted,
         }
     }
 
@@ -136,8 +136,8 @@ impl ServiceRef {
             | ServiceRef::Ntp
             | ServiceRef::Relay
             | ServiceRef::Probe
-            | ServiceRef::Mrouted
-            | ServiceRef::Vrrp => "",
+            | ServiceRef::Vrrp
+            | ServiceRef::Mrouted => "",
         }
     }
 }
@@ -235,8 +235,8 @@ impl Role {
         Role::Probed,
         Role::User,
         Role::Isisd,
-        Role::Mrouted,
         Role::Vrrpd,
+        Role::Mrouted,
     ];
 
     /// The role's name as used in `nos://<role>/<name>` identities.
@@ -266,8 +266,8 @@ impl Role {
             Role::Probed => "probed",
             Role::User => "user",
             Role::Isisd => "isisd",
-            Role::Mrouted => "mrouted",
             Role::Vrrpd => "vrrpd",
+            Role::Mrouted => "mrouted",
         }
     }
 

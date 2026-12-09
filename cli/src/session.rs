@@ -104,6 +104,7 @@ pub enum Resolved {
     },
     /// `show multicast-snooping [<domain>]` — data-plane, valid in any mode.
     ShowUdld,
+    ShowVrrp,
     ShowMulticast {
         view: crate::command::MulticastView,
         ipv6: bool,
@@ -112,7 +113,6 @@ pub enum Resolved {
         table: String,
         group: IpAddr,
     },
-    ShowVrrp,
     ShowZtp,
     ShowNtp,
     ShowDhcpRelay,
@@ -406,9 +406,9 @@ impl Resolved {
             | Resolved::ClearNeighbours { .. }
             | Resolved::ClearFdb { .. }
             | Resolved::ShowUdld
+            | Resolved::ShowVrrp
             | Resolved::ShowMulticast { .. }
             | Resolved::ShowPimRpHash { .. }
-            | Resolved::ShowVrrp
             | Resolved::ShowZtp
             | Resolved::ShowNtp
             | Resolved::ShowDhcpRelay
@@ -531,9 +531,9 @@ pub fn resolve(mode: &Mode, cmd: Command) -> Resolved {
         Command::ShowFdb { domain, mac } => Resolved::ShowFdb { domain, mac },
         Command::ShowMulticastSnooping { domain } => Resolved::ShowMulticastSnooping { domain },
         Command::ShowUdld => Resolved::ShowUdld,
+        Command::ShowVrrp => Resolved::ShowVrrp,
         Command::ShowMulticast { view, ipv6 } => Resolved::ShowMulticast { view, ipv6 },
         Command::ShowPimRpHash { table, group } => Resolved::ShowPimRpHash { table, group },
-        Command::ShowVrrp => Resolved::ShowVrrp,
         Command::ShowZtp => Resolved::ShowZtp,
         Command::ShowNtp => Resolved::ShowNtp,
         Command::ShowDhcpRelay => Resolved::ShowDhcpRelay,
@@ -747,9 +747,9 @@ fn resolve_in_transaction(path: &Path, cmd: Command) -> Resolved {
         | Command::ClearNeighbours { .. }
         | Command::ClearFdb { .. }
         | Command::ShowUdld
+        | Command::ShowVrrp
         | Command::ShowMulticast { .. }
         | Command::ShowPimRpHash { .. }
-        | Command::ShowVrrp
         | Command::ShowZtp
         | Command::ShowNtp
         | Command::ShowDhcpRelay

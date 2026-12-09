@@ -498,8 +498,8 @@ mod tests {
 
     fn interface(name: &str) -> Interface {
         Interface {
-            multicast: crate::schema::MulticastInterface::default(),
             vrrp_groups: Vec::new(),
+            multicast: crate::schema::MulticastInterface::default(),
             udld: crate::schema::UdldMode::default(),
             udld_recovery: None,
             description: None,
@@ -563,8 +563,8 @@ mod tests {
     fn ensure_is_noop_when_present() {
         let mut cfg = Config {
             interfaces: vec![Interface {
-                multicast: crate::schema::MulticastInterface::default(),
                 vrrp_groups: Vec::new(),
+                multicast: crate::schema::MulticastInterface::default(),
                 udld: crate::schema::UdldMode::default(),
                 udld_recovery: None,
                 description: None,

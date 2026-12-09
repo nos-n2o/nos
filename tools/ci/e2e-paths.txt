@@ -8,9 +8,9 @@
 # Smoke: what every phase goes through (wire types, config, REST, logs, the harness itself).
 proto/ base drivers rpl ospf-core multi-bgp pki-suite
 udld/ drivers
-mroute/ multicast
-mrouted/ multicast multi-evpn
 vrrp/ vrrp
+mroute/ multicast
+mrouted/ multicast
 ztp/ drivers
 ntp/ base
 dns/ drivers
