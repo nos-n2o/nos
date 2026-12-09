@@ -886,6 +886,8 @@ async fn each_query_is_served_to_its_roles_and_refused_to_the_rest() {
     // `nos-sshd` binds inside the VRF but never needs the table id.
     let vrf_name = [&vrf[..], &[Role::Sshd, Role::Watchdog]].concat();
     let igp = [Role::User, Role::Restd, Role::Bgpd];
+    // `nos-acld` resolves a PBR rule's routing table (#1790).
+    let table_id = [&vrf[..], &[Role::Acld]].concat();
     let cases: [Case; 8] = [
         (
             "GetRoutes",
@@ -918,7 +920,7 @@ async fn each_query_is_served_to_its_roles_and_refused_to_the_rest() {
         (
             "GetTableId",
             || RibRequest::GetTableId,
-            &vrf,
+            &table_id,
             |e| matches!(e, RibEvent::TableId(None)),
         ),
         (

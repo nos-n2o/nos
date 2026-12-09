@@ -120,16 +120,17 @@ fn leaked_from(v: &Value, prefix: &str, from: &str) -> bool {
     candidate(v, prefix, "Leak").is_some_and(|c| c["leaked_from"] == from)
 }
 
-/// `ip route show vrf <table>` on router-a (iproute2 in the lab image).
-async fn kernel_routes(w: &World, table: &str) -> anyhow::Result<String> {
-    let (code, out) = w
-        .dock
-        .exec("router-a", &["ip", "route", "show", "vrf", table])
+/// `table`'s VRF device and kernel table id (`GET /v1/routes/{table}/summary`).
+async fn vrf_of(a: &Router, table: &str) -> anyhow::Result<(String, u64)> {
+    let v = a
+        .wait_state(&format!("/v1/routes/{table}/summary"), 60, |v| {
+            v["vrf"].is_string() && v["kernel_table"].is_u64()
+        })
         .await?;
-    if code != 0 {
-        bail!("ip route show vrf {table} failed ({code}): {out}");
-    }
-    Ok(out)
+    Ok((
+        v["vrf"].as_str().unwrap_or_default().to_string(),
+        v["kernel_table"].as_u64().unwrap_or_default(),
+    ))
 }
 
 /// Three echo replies from router-b's `rt1` to `host` (`POST /v1/ping`).
@@ -254,13 +255,7 @@ async fn pbr(w: &World) -> anyhow::Result<()> {
 
     log("kernel: the fwmark rules in the pbr band, the private table's route");
     let rules = ip(w, &["rule", "show"]).await?;
-    let link = ip(w, &["-d", "link", "show", "dev", SRC]).await?;
-    let id = link
-        .split_whitespace()
-        .skip_while(|t| *t != "table")
-        .nth(1)
-        .context("leak-src's vrf table id")?
-        .to_string();
+    let id = vrf_of(a, SRC).await?.1.to_string();
     for (pref, mark, table) in [("501", "0x10000", id.as_str()), ("502", "0x20000", "20002")] {
         let ok = rules.lines().any(|l| {
             l.starts_with(&format!("{pref}:"))
@@ -345,12 +340,14 @@ pub async fn route_leak(w: &mut World) -> anyhow::Result<()> {
     })
     .await?;
     a.wait_new(&added, base_added, 30).await?;
-    let kernel = kernel_routes(w, DST).await?;
+    let (src_vrf, _) = vrf_of(a, SRC).await?;
+    let (_, dst_id) = vrf_of(a, DST).await?;
+    let kernel = ip(w, &["route", "show", "table", &dst_id.to_string()]).await?;
     if !kernel
         .lines()
-        .any(|l| l.starts_with(P1) && l.contains(&format!("dev {SRC}")))
+        .any(|l| l.starts_with(P1) && l.contains(&format!("dev {src_vrf}")))
     {
-        bail!("leak-dst's kernel table has no {P1} dev {SRC}: {kernel}");
+        bail!("leak-dst's kernel table has no {P1} dev {src_vrf}: {kernel}");
     }
     if kernel.lines().any(|l| l.starts_with(P2)) {
         bail!("the policy-rejected {P2} reached leak-dst's kernel table: {kernel}");

@@ -1747,8 +1747,9 @@ async fn bgp_multipath_weighted(
     log("weighted: router-b 1 MB/s, router-c 3 MB/s, router-a maximum-paths 2 weighted");
     b.provision_flags(&lb(IP_B.s(), RID_B, 1_000_000)?).await?;
     c.provision_flags(&lb(IP_C.s(), RID_C, 3_000_000)?).await?;
-    // A new group, or the old one replaced in place when every route moves (#1588).
-    let group = r"\(installed\|replaced\) nexthop group .*weights=\[1, 3]";
+    // An installed group, or the old one replaced in place when every
+    // route moves (#1588): both log the weights.
+    let group = "nexthop group .*weights=.1, 3.";
     let base = a.count(group);
     a.edit(weighted(true)).await?;
     a.wait_state("/v1/routes/rt1", 60, weights_are(serde_json::json!([1, 3])))
