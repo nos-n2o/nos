@@ -434,7 +434,7 @@ EVPN Optimized Inter-Subnet Multicast (RFC 9625) routes tenant multicast between
 Before you start:
 
 - The IP-VRF works with symmetric IRB (above), and [routed multicast](multicast.md) runs in it (`multicast-routing enabled`).
-- Every EVPN domain of the table has `igmp-snooping` and/or `mld-snooping` and `multicast igmp` and/or `mld` on its SVI. No Q-in-VNI inner VLANs.
+- Every EVPN domain of the table has `igmp-snooping` and/or `mld-snooping` and `multicast igmp` and/or `mld` on its SVI. No Q-in-VNI inner VLANs. For `(S,G)` (SSM) flows also `igmp-version 3` / `mld-version 2` on the domains (the bridge forwards an `(S,G)` entry only in that mode).
 - One more domain is the SBD on every router: same `vni` and route targets everywhere, an SVI address in the table (its own address per router), `multicast igmp|mld`, no member ports.
 - Linux 6.5 or later (VXLAN MDB), like the IGMP/MLD proxy.
 

@@ -20,7 +20,6 @@ use nos_proto::{
 use reqwest::Method;
 use serde_json::Value;
 
-use super::bgp::netns;
 use super::multicast::{host, stream};
 use crate::consts::{
     HOST_IMAGE, L3_RD_A, L3_RD_B, L3_RT, L3_TABLE, L3_VNI, NETNS_HELPER_IMAGE, PYTHON_HELPER_IMAGE,
@@ -28,9 +27,9 @@ use crate::consts::{
 use crate::router::{log, strings, Id, Router, A, B};
 use crate::world::World;
 
-const NET_SRC: &str = "nos-verify-net-oism-src";
-const NET_C: &str = "nos-verify-net-oism-c";
-const NET_B: &str = "nos-verify-net-oism-b";
+const NET_HOSTS: &str = "nos-verify-net-oism";
+/// The hosts' end of their veth to the router.
+const HL: &str = "h1";
 const SRC: &str = "e2e-oism-src";
 const RCV_C: &str = "e2e-oism-c";
 const RCV_B: &str = "e2e-oism-b";
@@ -71,6 +70,10 @@ fn domain(name: &str, vni: u32, rd: &str, addrs: &[&str], sbd: bool) -> Broadcas
         mac_redistribute: Some("r1".into()),
         igmp_snooping: true,
         mld_snooping: true,
+        // IGMPv3/MLDv2 snooping: an `(S,G)` MDB entry is only a forwarding
+        // entry then (in v2/v1 mode the group is held but has no port).
+        igmp_version: Some(3),
+        mld_version: Some(2),
         multicast: MulticastInterface {
             igmp: true,
             mld: true,
@@ -231,24 +234,19 @@ pub async fn evpn_oism(w: &mut World) -> anyhow::Result<()> {
             .await?;
     }
     log("hosts: the source and a listener behind router-a, a listener behind router-b");
-    for (net, router, host_name) in [
-        (NET_SRC, "router-a", SRC),
-        (NET_C, "router-a", RCV_C),
-        (NET_B, "router-b", RCV_B),
-    ] {
-        if !w.dock.network_exists(net).await {
-            w.dock.network_create(net, &[], false).await?;
-        }
-        w.dock.network_connect(net, router).await;
-        w.dock.start_host(host_name, HOST_IMAGE, net).await?;
+    // Veth pairs, not docker networks: a docker bridge snoops MLD and stops
+    // flooding an unregistered IPv6 group to the router.
+    if !w.dock.network_exists(NET_HOSTS).await {
+        w.dock.network_create(NET_HOSTS, &[], false).await?;
     }
-    // Docker's own addresses on the router ends would sit beside the bridge.
-    for (router, link) in [
-        ("router-a", "eth1"),
-        ("router-a", "eth2"),
-        ("router-b", "eth1"),
+    for (router, link, host_name) in [
+        ("router-a", "eth1", SRC),
+        ("router-a", "eth2", RCV_C),
+        ("router-b", "eth1", RCV_B),
     ] {
-        netns(w, router, &["ip", "addr", "flush", "dev", link]).await?;
+        w.dock.start_host(host_name, HOST_IMAGE, NET_HOSTS).await?;
+        w.ensure_veth_to(router, link, host_name, HL).await?;
+        w.set_link(host_name, HL, true).await?;
     }
 
     oism(
@@ -321,7 +319,7 @@ pub async fn evpn_oism(w: &mut World) -> anyhow::Result<()> {
         w,
         b,
         RCV_B,
-        &["igmp3", "eth0", "10.202.0.9", G_REMOTE],
+        &["igmp3", HL, "10.202.0.9", G_REMOTE],
         G_REMOTE,
     )
     .await?;
@@ -333,7 +331,7 @@ pub async fn evpn_oism(w: &mut World) -> anyhow::Result<()> {
     a.wait_new(&interest, base, 30).await?;
 
     log("a stream from the source on bd-a reaches router-b's listener across the SBD");
-    let (got, ttl) = stream(w, (SRC, "eth0"), (RCV_B, "eth0"), SOURCE, G_REMOTE, 100).await?;
+    let (got, ttl) = stream(w, (SRC, HL), (RCV_B, HL), SOURCE, G_REMOTE, 100).await?;
     let mroutes = b
         .wait_state("/v1/mroute", 20, |v| {
             entries(v, G_REMOTE).iter().any(|e| {
@@ -352,19 +350,12 @@ pub async fn evpn_oism(w: &mut World) -> anyhow::Result<()> {
     log(format!(
         "a listener on bd-c behind router-a: {G_LOCAL} is routed locally, router-b gets no copy"
     ));
-    join(
-        w,
-        a,
-        RCV_C,
-        &["igmp3", "eth0", "10.203.0.9", G_LOCAL],
-        G_LOCAL,
-    )
-    .await?;
-    let (got, ttl) = stream(w, (SRC, "eth0"), (RCV_C, "eth0"), SOURCE, G_LOCAL, 50).await?;
+    join(w, a, RCV_C, &["igmp3", HL, "10.203.0.9", G_LOCAL], G_LOCAL).await?;
+    let (got, ttl) = stream(w, (SRC, HL), (RCV_C, HL), SOURCE, G_LOCAL, 50).await?;
     if got < 47 || ttl != 7 {
         bail!("router-a's bd-c listener got {got} of 50 packets with ttl {ttl} (want ttl 7)");
     }
-    let (got, _) = stream(w, (SRC, "eth0"), (RCV_B, "eth0"), SOURCE, G_NONE, 30).await?;
+    let (got, _) = stream(w, (SRC, HL), (RCV_B, HL), SOURCE, G_NONE, 30).await?;
     if got != 0 {
         bail!("router-b's listener got {got} packets of a group nobody wants");
     }
@@ -377,13 +368,13 @@ pub async fn evpn_oism(w: &mut World) -> anyhow::Result<()> {
     log("the leave withdraws the SBD-SMET: router-a stops routing into the SBD");
     let cleared = format!("oism remote interest changed table={L3_TABLE} domain=sbd flows=$");
     let base = a.count(&cleared);
-    host(w, RCV_B, &["igmp3-leave", "eth0", "10.202.0.9", G_REMOTE]).await?;
+    host(w, RCV_B, &["igmp3-leave", HL, "10.202.0.9", G_REMOTE]).await?;
     a.wait_new(&cleared, base, 60).await?;
 
     log(format!(
         "IPv6: the listener behind router-b joins ({SOURCE6},{G6})"
     ));
-    join(w, b, RCV_B, &["mld2", "eth0", "fe80::b1", G6, SOURCE6], G6).await?;
+    join(w, b, RCV_B, &["mld2", HL, "fe80::b1", G6, SOURCE6], G6).await?;
     let want6 =
         format!("oism remote interest changed table={L3_TABLE} domain=sbd flows={SOURCE6},{G6}");
     a.wait(&want6).await?;
@@ -391,7 +382,7 @@ pub async fn evpn_oism(w: &mut World) -> anyhow::Result<()> {
     // when it did not get through.
     let mut got = (0, 0);
     for _ in 0..3 {
-        got = stream(w, (SRC, "eth0"), (RCV_B, "eth0"), SOURCE6, G6, 50).await?;
+        got = stream(w, (SRC, HL), (RCV_B, HL), SOURCE6, G6, 50).await?;
         if got.0 >= 45 {
             break;
         }
@@ -407,13 +398,6 @@ pub async fn evpn_oism(w: &mut World) -> anyhow::Result<()> {
     for h in [SRC, RCV_C, RCV_B] {
         w.dock.container_remove(h).await;
     }
-    for (net, router) in [
-        (NET_SRC, "router-a"),
-        (NET_C, "router-a"),
-        (NET_B, "router-b"),
-    ] {
-        w.dock.network_disconnect(net, router).await;
-        w.dock.network_remove(net).await;
-    }
+    w.dock.network_remove(NET_HOSTS).await;
     Ok(())
 }

@@ -120,6 +120,17 @@ fn vxlan_matches(link: &LinkMessage, vni: u32, vtep: IpAddr, underlay: u32) -> b
     })
 }
 
+/// The neighbour entries a remote VTEP gets on the L3 VNI bridge: its own
+/// address and, for an IPv4 VTEP, its IPv4-mapped IPv6 address, the gateway
+/// of the IPv6 routes it advertises (an IPv6 prefix over an IPv4 underlay,
+/// as FRR does; #1834).
+fn neigh_addrs(vtep: IpAddr) -> Vec<IpAddr> {
+    match vtep {
+        IpAddr::V4(a) => vec![vtep, IpAddr::V6(a.to_ipv6_mapped())],
+        IpAddr::V6(_) => vec![vtep],
+    }
+}
+
 /// `<vtep> lladdr <rmac>` on the L3 bridge: permanent and `extern_learn`, so
 /// the kernel neither ages nor probes it.
 fn remote_neigh_msg(bridge: u32, vtep: IpAddr, rmac: Mac) -> NeighbourMessage {
@@ -3718,16 +3729,5 @@ mod tests {
             map_hops(false, &[hop2("2001:db8::1", None, &[])])[0].gateway,
             addr("2001:db8::1")
         );
-    }
-}
-
-/// The neighbour entries a remote VTEP gets on the L3 VNI bridge: its own
-/// address and, for an IPv4 VTEP, its IPv4-mapped IPv6 address, the gateway
-/// of the IPv6 routes it advertises (an IPv6 prefix over an IPv4 underlay,
-/// as FRR does; #1834).
-fn neigh_addrs(vtep: IpAddr) -> Vec<IpAddr> {
-    match vtep {
-        IpAddr::V4(a) => vec![vtep, IpAddr::V6(a.to_ipv6_mapped())],
-        IpAddr::V6(_) => vec![vtep],
     }
 }

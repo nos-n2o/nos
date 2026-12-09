@@ -12324,7 +12324,7 @@ fn v6_pe_flags(
 }
 
 /// Runs a command inside `router`'s network namespace.
-pub(super) async fn netns(w: &World, router: &str, cmd: &[&str]) -> anyhow::Result<String> {
+async fn netns(w: &World, router: &str, cmd: &[&str]) -> anyhow::Result<String> {
     w.dock.in_netns(NETNS_HELPER_IMAGE, router, cmd).await
 }
 
