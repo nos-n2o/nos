@@ -52,6 +52,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - **NTP and NTS**: `nos-ntpd` sets the clock from NTP servers, with NTS (RFC 8915); `ntp server ...`, `show ntp`. See [Time](docs/protocols/system.md#time-ntp-and-nts).
 - **DNS resolver**: `dns server ... [routing-table]` and `dns search` give `nos-dns` its servers; syslog, RADIUS, TACACS+, BMP and NTP servers and `ping` take a host name as well as an IP, resolved in the VRF of the server. See [DNS resolver](docs/protocols/system.md).
 - EVPN ECMP: `maximum-paths` on an IP-VRF's `bgp-instance` installs a Type 5 or symmetric IRB host route over up to N routers as one nexthop group (#1745).
+- **BGP**: unequal-cost multipath (`maximum-paths <n>` plus `maximum-paths weighted`): next hops weighted by the link-bandwidth extended community, set by policy `this.bgp.link_bandwidth`; `show route` and `GET /v1/routes` print the weights. See [BGP](docs/protocols/bgp.md#unequal-cost-multipath-link-bandwidth).
 
 ### Changed
 

@@ -1755,6 +1755,7 @@ mod tests {
     fn vpn(prefix: &str, gateway: &str, label: u32) -> RibEntry {
         RibEntry {
             next_hops: vec![NextHop {
+                weight: None,
                 gateway: gateway.parse().unwrap(),
                 interface_id: None,
                 labels: vec![label],

@@ -124,7 +124,7 @@ mod tests {
     async fn a_maximum_paths_change_wakes_the_pushes() {
         let shared = SharedRib::new(BgpRib::new());
         let rx = shared.subscribe();
-        shared.lock().await.set_maximum_paths(Some(2));
+        shared.lock().await.set_maximum_paths(Some(2), false);
         assert!(rx.has_changed().unwrap());
     }
 }

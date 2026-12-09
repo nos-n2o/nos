@@ -144,7 +144,8 @@ pub use decision::Hops;
 pub type UnicastDrained = Drained<IpNet, Option<Hops>>;
 use decision::{
     best_index, best_path, build_advertisement, eligibility, igp_lookup, multipath_next_hops,
-    origin_rank, otc_leak, rank, redistributed_route, runner_up_next_hop, Candidate,
+    multipath_weights, origin_rank, otc_leak, rank, redistributed_route, runner_up_next_hop,
+    Candidate,
 };
 pub use flowspec_validate::{FlowValidity, InvalidReason};
 
@@ -1072,11 +1073,14 @@ pub struct BgpRib {
     /// the winner's), pushed to `nos-ribd` as the kernel backup route.
     backups: HashMap<IpNet, IpAddr>,
     /// Per prefix, the multipath next-hop set (`multipath_next_hops`) when
-    /// it holds two or more — absent means the winner's own next hop alone.
-    multipaths: HashMap<IpNet, Vec<IpAddr>>,
+    /// it holds two or more — absent means the winner's own next hop alone —
+    /// with its UCMP weights (`multipath_weights`, empty = equal cost).
+    multipaths: HashMap<IpNet, (Vec<IpAddr>, Vec<u32>)>,
     /// `BgpInstance.maximum_paths` (1 when unset): how many next hops a
     /// prefix may install.
     maximum_paths: usize,
+    /// `BgpInstance.maximum_paths_weighted` (#1783).
+    maximum_paths_weighted: bool,
     /// What we've last told each peer, for correct withdrawals.
     adj_rib_out: HashMap<IpAddr, HashSet<IpNet>>,
     /// BMP pre-policy Adj-RIB-Out (#867): the prefixes announced to a
@@ -1204,6 +1208,7 @@ impl BgpRib {
             backups: HashMap::new(),
             multipaths: HashMap::new(),
             maximum_paths: 1,
+            maximum_paths_weighted: false,
             adj_rib_out: HashMap::new(),
             bmp_pre_out: HashMap::new(),
             peer_outboxes: HashMap::new(),
@@ -1301,14 +1306,16 @@ impl BgpRib {
         lifted.len()
     }
 
-    /// Sets `BgpInstance.maximum_paths` (`None`: 1) and, on a change,
-    /// re-decides every received prefix's multipath set.
-    pub fn set_maximum_paths(&mut self, maximum_paths: Option<u8>) {
+    /// Sets `BgpInstance.maximum_paths` (`None`: 1) and `weighted`
+    /// (`maximum_paths_weighted`) and, on a change, re-decides every
+    /// received prefix's multipath set.
+    pub fn set_maximum_paths(&mut self, maximum_paths: Option<u8>, weighted: bool) {
         let max = usize::from(maximum_paths.unwrap_or(1).max(1));
-        if max == self.maximum_paths {
+        if (max, weighted) == (self.maximum_paths, self.maximum_paths_weighted) {
             return;
         }
         self.maximum_paths = max;
+        self.maximum_paths_weighted = weighted;
         // VRF import keeps up to `maximum-paths` next hops (#1892).
         self.vpn_adj_rib_in.changes.mark_all();
         let prefixes: HashSet<IpNet> = self
@@ -1632,18 +1639,28 @@ impl BgpRib {
                 r.learned_via_ibgp && !r.learned_via_confed,
                 r.tag,
                 labeled::push_labels(p.label),
+                Vec::new(),
             ));
         }
         let route = self.loc_rib.get(&prefix)?;
         let next_hop = route.next_hop?;
         if self.is_blackhole(prefix, route) {
-            return Some((vec![], None, true, None, false, None, Vec::new()));
+            return Some((
+                vec![],
+                None,
+                true,
+                None,
+                false,
+                None,
+                Vec::new(),
+                Vec::new(),
+            ));
         }
-        let hops = self
+        let (hops, weights) = self
             .multipaths
             .get(&prefix)
             .cloned()
-            .unwrap_or_else(|| vec![next_hop]);
+            .unwrap_or_else(|| (vec![next_hop], Vec::new()));
         Some((
             hops,
             self.backups.get(&prefix).copied(),
@@ -1653,6 +1670,7 @@ impl BgpRib {
             route.learned_via_ibgp && !route.learned_via_confed,
             route.tag,
             Vec::new(),
+            weights,
         ))
     }
 
@@ -2413,12 +2431,19 @@ impl BgpRib {
             multipath_next_hops(&candidates, b, &self.igp, self.maximum_paths)
         });
         if multipath.len() > 1 {
-            if self.multipaths.get(&prefix) != Some(&multipath) {
+            // A sibling's link bandwidth alone changing re-pushes (#1783).
+            let weights = match (&best, self.maximum_paths_weighted) {
+                (Some(b), true) => multipath_weights(&candidates, b, &self.igp, &multipath),
+                _ => Vec::new(),
+            };
+            let set = (multipath.clone(), weights);
+            if self.multipaths.get(&prefix) != Some(&set) {
                 debug!(
                     next_hops = multipath.len(),
+                    weights = ?set.1,
                     "bgp: multipath set for {prefix} updated"
                 );
-                self.multipaths.insert(prefix, multipath.clone());
+                self.multipaths.insert(prefix, set);
             }
         } else if self.multipaths.remove(&prefix).is_some() {
             debug!(

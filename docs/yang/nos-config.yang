@@ -10,7 +10,7 @@ module nos-config {
   description
     "NOS configuration tree, generated from the nos-proto schema.";
 
-  revision 2026-12-08 {
+  revision 2026-12-09 {
     description "Generated.";
   }
 
@@ -534,6 +534,10 @@ module nos-config {
     leaf maximum_paths {
       type uint8;
       description "Set how many equal BGP paths a prefix installs (multipath).";
+    }
+    leaf maximum_paths_weighted {
+      type boolean;
+      description "Weight the multipath set by link bandwidth (unequal-cost multipath).";
     }
     container confederation {
       description "Make a BGP instance a member of an RFC 5065 confederation.";

@@ -1684,6 +1684,10 @@ pub async fn bgp_multipath(w: &mut World) -> anyhow::Result<()> {
         bail!("router-a's best path moved while only the multipath sibling changed");
     }
 
+    bgp_multipath_weighted(w, &advertising, &withdrawn, &one, &removed).await?;
+    let (a, c) = (w.a()?, w.c()?);
+    c.provision_flags(&advertising(IP_C.s(), RID_C)).await?;
+
     log("maximum-paths 1: router-b's next hop alone, router-c's as the backup");
     let backup = format!(
         "added route prefix={REDISTRIBUTE_PREFIX} gateway={IP_C} next_hops=1 .*backup=true"
@@ -1692,6 +1696,93 @@ pub async fn bgp_multipath(w: &mut World) -> anyhow::Result<()> {
     a.provision_flags(&hub("pg-c", IP_C.s(), "1")).await?;
     a.wait_new(&one, base_one, 60).await?;
     a.wait_new(&backup, base_backup, 60).await
+}
+
+/// `bgp_multipath`'s UCMP part (#1783): router-b and router-c redistribute
+/// with link bandwidths 1:3, router-a has `maximum-paths 2 weighted`. The
+/// weights show in REST, in the nexthop group log line and in the kernel
+/// group; a bandwidth change replaces in place; a sibling leaving still
+/// shrinks the route; unweighted gives equal cost again.
+async fn bgp_multipath_weighted(
+    w: &mut World,
+    advertising: &impl Fn(&str, &str) -> Vec<String>,
+    withdrawn: &[String],
+    one: &str,
+    removed: &str,
+) -> anyhow::Result<()> {
+    let (a, b, c) = (w.a()?, w.b()?, w.c()?);
+    let lb = |ip: &str, rid: &str, bw: u32| -> anyhow::Result<Vec<String>> {
+        let name = format!("lb-{bw}");
+        let file = policy_file(
+            &name,
+            &format!("set this.bgp.link_bandwidth = {bw}\naccept\n"),
+        )?;
+        let mut flags = advertising(ip, rid);
+        flags.extend(strings(&[
+            "--policy-name",
+            &name,
+            "--policy-source-file",
+            &file,
+            "--redistribute-policy",
+            &name,
+        ]));
+        Ok(flags)
+    };
+    let weighted = |on: bool| {
+        move |config: &mut nos_proto::Config| {
+            for i in &mut config.bgp_instances {
+                i.maximum_paths_weighted = on;
+            }
+            Ok::<(), anyhow::Error>(())
+        }
+    };
+    let weights_are = |want: serde_json::Value| {
+        move |v: &serde_json::Value| {
+            v["items"].as_array().into_iter().flatten().any(|p| {
+                p["prefix"] == REDISTRIBUTE_PREFIX && p["candidates"][0]["weights"] == want
+            })
+        }
+    };
+
+    log("weighted: router-b 1 MB/s, router-c 3 MB/s, router-a maximum-paths 2 weighted");
+    b.provision_flags(&lb(IP_B.s(), RID_B, 1_000_000)?).await?;
+    c.provision_flags(&lb(IP_C.s(), RID_C, 3_000_000)?).await?;
+    let group = a.count("installed nexthop group");
+    a.edit(weighted(true)).await?;
+    a.wait_state("/v1/routes/rt1", 60, weights_are(serde_json::json!([1, 3])))
+        .await?;
+    a.wait_new(r"installed nexthop group .*weights=\[1, 3]", group, 30)
+        .await?;
+    let (code, out) = w.dock.exec("router-a", &["ip", "nexthop", "show"]).await?;
+    if code != 0
+        || !out
+            .lines()
+            .any(|l| l.contains(" group ") && l.contains(",3"))
+    {
+        bail!("router-a's kernel has no nexthop group weighted 3 ({code}): {out}");
+    }
+
+    log("router-c's bandwidth changes to 2 MB/s: the weights follow in place");
+    let base_removed = a.count(removed);
+    c.provision_flags(&lb(IP_C.s(), RID_C, 2_000_000)?).await?;
+    a.wait_state("/v1/routes/rt1", 60, weights_are(serde_json::json!([1, 2])))
+        .await?;
+    a.assert_absent(removed, base_removed).await?;
+
+    log("router-c withdraws: the weighted route shrinks to router-b alone");
+    let base = a.count(one);
+    c.provision_flags(withdrawn).await?;
+    a.wait_new(one, base, 60).await?;
+    a.assert_absent(removed, base_removed).await?;
+
+    log("router-c back, then unweighted: equal cost");
+    c.provision_flags(&lb(IP_C.s(), RID_C, 3_000_000)?).await?;
+    a.wait_state("/v1/routes/rt1", 60, weights_are(serde_json::json!([1, 3])))
+        .await?;
+    a.edit(weighted(false)).await?;
+    a.wait_state("/v1/routes/rt1", 60, weights_are(serde_json::json!([])))
+        .await?;
+    Ok(())
 }
 
 /// An import policy on router-b rejecting the redistributed prefix, then reverted.

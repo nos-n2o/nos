@@ -401,6 +401,18 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
                 "Clear it to install the best path alone.",
             ),
         ),
+        Topic::BgpInstanceMaximumPathsWeighted => (
+            "Weight the multipath set by link bandwidth (unequal-cost multipath).",
+            concat!(
+                "Each next hop of the multipath set gets a kernel weight from its path's \
+             link-bandwidth extended community (bytes per second): the bandwidths are \
+             divided by their greatest common divisor and scaled so the weights sum to at \
+             most 255. A path without the community puts the whole set back to equal cost. \
+             Unicast BGP only.",
+                " ",
+                "Clear it to install the multipath set at equal cost.",
+            ),
+        ),
         Topic::BgpPeerGroup => (
             "Create a peer-group in a BGP instance if it doesn't already exist.",
             concat!(

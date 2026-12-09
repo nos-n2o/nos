@@ -165,6 +165,10 @@ pub struct NextHop {
     pub interface_id: Option<u32>,
     /// The label stack pushed toward `gateway`.
     pub labels: Vec<u32>,
+    /// The hop's share of an unequal-cost multipath (UCMP, #1783): a
+    /// nexthop-group member weight; `None` is 1 (equal cost).
+    #[serde(default)]
+    pub weight: Option<u32>,
 }
 
 impl From<(IpAddr, Option<u32>)> for NextHop {
@@ -174,6 +178,7 @@ impl From<(IpAddr, Option<u32>)> for NextHop {
             gateway,
             interface_id,
             labels: Vec::new(),
+            weight: None,
         }
     }
 }
@@ -261,6 +266,10 @@ pub struct RouteEntry {
     /// The route's tag (a static route's `tag`); `None` where the source has none.
     #[serde(default)]
     pub tag: Option<u32>,
+    /// The UCMP weight of each of `gateways` (#1783), in `gateways` order;
+    /// empty for an equal-cost route.
+    #[serde(default)]
+    pub weights: Vec<u32>,
 }
 
 /// One prefix's full candidate list, ordered best (winner) to worst by
@@ -328,6 +337,10 @@ pub struct BgpRoute {
     /// labeled-unicast best paths (#1819); empty or shorter: no labels.
     #[serde(default)]
     pub next_hop_labels: Vec<Vec<u32>>,
+    /// Multipath weight of each of `next_hops` (same order) under
+    /// `maximum-paths N weighted` (#1783, link bandwidth); empty: equal cost.
+    #[serde(default)]
+    pub next_hop_weights: Vec<u32>,
 }
 
 /// Sent by the owning `nos-bgpd` instance to `nos-ribd` over a persistent,
@@ -1029,6 +1042,7 @@ mod tests {
 
     fn route(i: u32) -> BgpRoute {
         BgpRoute {
+            next_hop_weights: Vec::new(),
             tag: None,
             ibgp: false,
             prefix: IpNet::new(IpAddr::from(i.to_be_bytes()), 32).unwrap(),
@@ -1115,6 +1129,7 @@ mod tests {
     fn a_chunk_of_worst_case_routes_fits_max_frame() {
         let v6 = |i: u16| IpAddr::from(Ipv6Addr::new(0x2001, 0xdb8, i, i, i, i, i, i));
         let worst = BgpRoute {
+            next_hop_weights: Vec::new(),
             tag: None,
             ibgp: false,
             prefix: IpNet::new(v6(1), 128).unwrap(),
@@ -1138,6 +1153,7 @@ mod tests {
     #[test]
     fn route_entry_attributes_round_trip_and_default_in_json() {
         let e = RouteEntry {
+            weights: Vec::new(),
             gateways: vec![IpAddr::from([10, 0, 0, 1])],
             source: RouteSourceKind::Ospf,
             backup: None,
@@ -1406,6 +1422,7 @@ mod tests {
     #[test]
     fn mpls_push_and_labelled_ospf_route_round_trip() {
         let hop = |labels: Vec<u32>| NextHop {
+            weight: None,
             gateway: "10.0.0.2".parse().unwrap(),
             interface_id: Some(3),
             labels,

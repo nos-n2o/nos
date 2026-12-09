@@ -487,6 +487,7 @@ fn vpn_entry(r: &VpnRoute) -> RibEntry {
             .paths
             .iter()
             .map(|p| NextHop {
+                weight: None,
                 gateway: p.gateway,
                 interface_id: p.interface_id,
                 labels: p.labels.clone(),
@@ -936,14 +937,17 @@ fn bgp_entry(r: BgpRoute) -> RibEntry {
         next_hops: if r.discard {
             Vec::new()
         } else {
-            // RFC 8277 (#1819): the label stack to push toward each hop.
+            // RFC 8277 (#1819): the label stack to push toward each hop;
+            // #1783: its UCMP weight.
             let labels = r.next_hop_labels;
+            let weights = r.next_hop_weights;
             r.next_hops
                 .into_iter()
                 .enumerate()
                 .map(|(i, h)| {
                     let mut hop: nos_proto::NextHop = (h, None).into();
                     hop.labels = labels.get(i).cloned().unwrap_or_default();
+                    hop.weight = weights.get(i).copied();
                     hop
                 })
                 .collect()
@@ -1093,6 +1097,11 @@ fn to_prefix_routes(
                 evpn: evpn_info(e, evpn),
                 backup_tunnel: e.backup_tunnel,
                 mpls_labels: e.next_hops.iter().map(|h| h.labels.clone()).collect(),
+                weights: if e.next_hops.iter().any(|h| h.weight.is_some()) {
+                    e.next_hops.iter().map(|h| h.weight.unwrap_or(1)).collect()
+                } else {
+                    Vec::new()
+                },
                 vpn: if e.source == RouteSource::Vpn {
                     vpn_info.get(&prefix).cloned().unwrap_or_default()
                 } else {
@@ -1353,6 +1362,7 @@ mod authz_tests {
     fn a_bgp_route_keeps_its_interfaces_and_labels() {
         let ll: std::net::IpAddr = "fe80::2".parse().unwrap();
         let e = bgp_entry(BgpRoute {
+            next_hop_weights: vec![1, 3],
             interfaces: [(ll, "eth1".to_string())].into(),
             next_hop_labels: vec![vec![3001]],
             tag: None,
@@ -1366,6 +1376,15 @@ mod authz_tests {
         assert_eq!(e.interfaces[&ll], "eth1");
         assert_eq!(e.next_hops[0].labels, vec![3001]);
         assert_eq!(e.next_hops[1].labels, [] as [u32; 0]);
+        // #1783: each hop's UCMP weight, shown by `show route`.
+        assert_eq!(
+            (e.next_hops[0].weight, e.next_hops[1].weight),
+            (Some(1), Some(3))
+        );
+        let mut rib = Rib::new();
+        rib.upsert(e.clone());
+        let shown = to_prefix_routes(e.prefix, &[e], &rib, &plain());
+        assert_eq!(shown.candidates[0].weights, [1, 3]);
     }
 
     /// RFC 7999: a BGP discard has no hop or backup and is reported as a
@@ -1373,6 +1392,7 @@ mod authz_tests {
     #[test]
     fn a_bgp_discard_is_a_blackhole_and_an_ospf_one_is_not() {
         let b = bgp_entry(BgpRoute {
+            next_hop_weights: Vec::new(),
             interfaces: std::collections::BTreeMap::new(),
             next_hop_labels: Vec::new(),
             tag: None,
@@ -1385,6 +1405,7 @@ mod authz_tests {
         });
         assert!(b.is_discard() && b.backup.is_none());
         let normal = bgp_entry(BgpRoute {
+            next_hop_weights: Vec::new(),
             interfaces: std::collections::BTreeMap::new(),
             next_hop_labels: Vec::new(),
             tag: None,
@@ -1666,6 +1687,7 @@ mod authz_tests {
         assert!(d.teardown("t").await.is_ok());
         assert_eq!((d.vrf_name("t").await, d.table_id("t").await), (None, None));
         let r = |p: &str| BgpRoute {
+            next_hop_weights: Vec::new(),
             interfaces: std::collections::BTreeMap::new(),
             next_hop_labels: Vec::new(),
             tag: None,
@@ -1868,6 +1890,7 @@ mod authz_tests {
         };
         let (probe, ctx) = fresh().await;
         let bgp = BgpRoute {
+            next_hop_weights: Vec::new(),
             interfaces: std::collections::BTreeMap::new(),
             next_hop_labels: Vec::new(),
             tag: None,
