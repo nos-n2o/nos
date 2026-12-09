@@ -2,6 +2,7 @@
 //! `acl in <name>` / `acl out <name>`; `nos-acld` compiles them to tc.
 
 use std::fmt;
+use std::net::IpAddr;
 use std::str::FromStr;
 
 use garde::Validate;
@@ -423,7 +424,35 @@ pub struct AclRule {
     #[cli(topic = AclRuleMirror)]
     /// Also copy the packets this rule matches to this `mirror-session` (#1777); the rule's own action still applies.
     pub mirror: Option<String>,
+
+    #[serde(default)]
+    #[garde(skip)]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    #[cli(topic = AclRuleNextHop, words = "next-hop")]
+    /// Policy-based routing (#1790): a permitted packet is forwarded to this
+    /// next hop (directly connected) instead of by its routing table; when it
+    /// is unreachable the packet follows normal routing. `acl in` only.
+    pub next_hop: Option<IpAddr>,
+
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = AclRuleRoutingTable, words = "routing-table")]
+    /// Policy-based routing (#1790): a permitted packet is looked up in this
+    /// routing table instead of its own. `acl in` only.
+    pub routing_table: Option<String>,
 }
+
+impl AclRule {
+    /// The rule steers what it permits (policy-based routing, #1790).
+    #[must_use]
+    pub fn is_pbr(&self) -> bool {
+        self.next_hop.is_some() || self.routing_table.is_some()
+    }
+}
+
+/// Most distinct `(next-hop, routing-table)` targets of every ACL together:
+/// one byte of the packet mark each (#1790).
+pub const PBR_MAX_TARGETS: usize = 255;
 
 /// A named list of rules evaluated in order; the first match wins.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -543,6 +572,32 @@ fn valid_rule(r: &AclRule) -> Result<(), &'static str> {
     if r.icmp_code.is_some() && r.icmp_type.is_none() {
         return Err("icmp-code needs icmp-type");
     }
+    if r.is_pbr() {
+        if r.action != AclAction::Permit {
+            return Err("next-hop and routing-table need action permit");
+        }
+        let family_v4 = v4.or(match (r.protocol, r.ethertype) {
+            (Some(Icmp), _) | (_, Some(AclEthertype::Ipv4)) => Some(true),
+            (Some(Icmpv6), _) | (_, Some(AclEthertype::Ipv6)) => Some(false),
+            _ => None,
+        });
+        if let (Some(nh), Some(v4)) = (r.next_hop, family_v4)
+            && nh.is_ipv4() != v4
+        {
+            return Err("next-hop must be in the address family of the rule");
+        }
+        if r.next_hop
+            .is_some_and(|nh| nh.is_unspecified() || nh.is_multicast())
+        {
+            return Err("next-hop must be a unicast address");
+        }
+        if !matches!(
+            r.ethertype,
+            None | Some(AclEthertype::Ipv4 | AclEthertype::Ipv6)
+        ) {
+            return Err("next-hop and routing-table route IP packets only");
+        }
+    }
     Ok(())
 }
 
@@ -556,6 +611,7 @@ pub(crate) fn valid_acl_references(_acls: &[Acl], ctx: &Config) -> garde::Result
         }
         _ => Ok(()),
     };
+    valid_pbr(ctx)?;
     for a in &ctx.acls {
         for r in &a.rules {
             if let Some(m) = &r.mirror
@@ -597,6 +653,49 @@ pub(crate) fn valid_acl_references(_acls: &[Acl], ctx: &Config) -> garde::Result
             known(&s.acl_out)?;
         }
         one_per_device(&a.name, [&a.acl_in, &a.acl_out], &a.subinterfaces)?;
+    }
+    Ok(())
+}
+
+/// Policy-based routing (#1790): a `routing-table` exists, at most
+/// [`PBR_MAX_TARGETS`] distinct targets overall, and an ACL with a PBR rule
+/// is never attached `out` (the mark is set after the routing decision).
+fn valid_pbr(ctx: &Config) -> garde::Result {
+    let mut targets = std::collections::BTreeSet::new();
+    let mut pbr_acls = std::collections::BTreeSet::new();
+    for a in &ctx.acls {
+        for r in a.rules.iter().filter(|r| r.is_pbr()) {
+            if let Some(t) = &r.routing_table
+                && !ctx.routing_tables.iter().any(|x| &x.name == t)
+            {
+                return Err(garde::Error::new(format!(
+                    "acl {} rule {}: routing-table '{t}' does not exist",
+                    a.name, r.name
+                )));
+            }
+            targets.insert((r.next_hop, r.routing_table.clone()));
+            pbr_acls.insert(a.name.as_str());
+        }
+    }
+    if targets.len() > PBR_MAX_TARGETS {
+        return Err(garde::Error::new(format!(
+            "{} distinct next-hop/routing-table targets, at most {PBR_MAX_TARGETS}",
+            targets.len()
+        )));
+    }
+    let out = ctx
+        .interfaces
+        .iter()
+        .flat_map(|i| std::iter::once(&i.acl_out).chain(i.subinterfaces.iter().map(|s| &s.acl_out)))
+        .chain(ctx.port_aggregates.iter().flat_map(|a| {
+            std::iter::once(&a.acl_out).chain(a.subinterfaces.iter().map(|s| &s.acl_out))
+        }));
+    for name in out.flatten() {
+        if pbr_acls.contains(name.as_str()) {
+            return Err(garde::Error::new(format!(
+                "acl {name} routes packets (next-hop or routing-table): attach it in, not out"
+            )));
+        }
     }
     Ok(())
 }
@@ -854,6 +953,83 @@ mod tests {
         }));
         assert!(ok(|r| r.protocol = Some(AclProtocol::Number(89))));
         assert!(ok(|_| {}));
+    }
+
+    /// #1790: a PBR rule is a permit, its next hop in the rule's family and
+    /// unicast, its table existing; the ACL is never attached out; at most
+    /// 255 targets.
+    #[test]
+    fn pbr_rules() {
+        let nh = |s: &str| Some(s.parse::<IpAddr>().unwrap());
+        let permit = |r: &mut AclRule| r.action = AclAction::Permit;
+        assert!(ok(|r| {
+            permit(r);
+            r.destination = net("10.0.0.0/8");
+            r.next_hop = nh("192.0.2.1");
+        }));
+        assert!(!ok(|r| r.next_hop = nh("192.0.2.1")), "deny");
+        assert!(!ok(|r| {
+            permit(r);
+            r.destination = net("2001:db8::/32");
+            r.next_hop = nh("192.0.2.1");
+        }));
+        assert!(!ok(|r| {
+            permit(r);
+            r.protocol = Some(AclProtocol::Icmpv6);
+            r.next_hop = nh("192.0.2.1");
+        }));
+        assert!(!ok(|r| {
+            permit(r);
+            r.next_hop = nh("224.0.0.1");
+        }));
+        assert!(!ok(|r| {
+            permit(r);
+            r.ethertype = Some(AclEthertype::Arp);
+            r.next_hop = nh("192.0.2.1");
+        }));
+        assert!(!ok(|r| {
+            permit(r);
+            r.routing_table = Some("nope".into());
+        }));
+        let acl = |rules| Acl {
+            name: "P".into(),
+            rules,
+            ..Default::default()
+        };
+        let mut c = Config {
+            acls: vec![acl(vec![rule(|r| {
+                permit(r);
+                r.routing_table = Some("rt1".into());
+            })])],
+            routing_tables: vec![crate::schema::RoutingTable {
+                name: "rt1".into(),
+                ..Default::default()
+            }],
+            interfaces: vec![Interface {
+                name: "eth0".into(),
+                acl_in: Some("P".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(c.validate_with(&c).is_ok());
+        c.interfaces[0].acl_out = Some("P".into());
+        let err = c.validate_with(&c).unwrap_err().to_string();
+        assert!(err.contains("attach it in, not out"), "{err}");
+        c.interfaces[0].acl_out = None;
+        c.acls[0].rules = (0..=PBR_MAX_TARGETS)
+            .map(|i| {
+                rule(|r| {
+                    permit(r);
+                    r.name = format!("r{i}");
+                    r.next_hop = Some(IpAddr::from(std::net::Ipv4Addr::from(
+                        0x0a00_0001 + u32::try_from(i).unwrap(),
+                    )));
+                })
+            })
+            .collect();
+        let err = c.validate_with(&c).unwrap_err().to_string();
+        assert!(err.contains("at most 255"), "{err}");
     }
 
     #[test]

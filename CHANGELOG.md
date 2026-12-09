@@ -54,6 +54,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - EVPN ECMP: `maximum-paths` on an IP-VRF's `bgp-instance` installs a Type 5 or symmetric IRB host route over up to N routers as one nexthop group (#1745).
 - **BGP**: unequal-cost multipath (`maximum-paths <n>` plus `maximum-paths weighted`): next hops weighted by the link-bandwidth extended community, set by policy `this.bgp.link_bandwidth`; `show route` and `GET /v1/routes` print the weights. See [BGP](docs/protocols/bgp.md#unequal-cost-multipath-link-bandwidth).
 - **Route leaking**: `import routing-table <from> [policy] [distance] [tag]` installs another table's best routes, forwarded through its VRF (not transitive, so two tables may import each other); `show route` lists them as `leak`. See [Routing tables](docs/protocols/routing-tables.md#leak-routes-between-routing-tables).
+- **Policy-based routing**: an ACL permit rule with `next-hop <address>` or `routing-table <table>` steers what it matches (`acl in` only, fallback to normal routing when the next hop is unreachable). See [ACL](docs/protocols/acl.md#policy-based-routing).
 
 ### Changed
 

@@ -120,6 +120,7 @@ fn usr1_enables_groups(driver: Arc<LinuxRibDriver>) {
 }
 
 #[tokio::main]
+#[allow(clippy::too_many_lines, reason = "one spawn per collaborator, wired once")]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     // Handed over by nos-watchdogd on stdin; there is no plaintext fallback.

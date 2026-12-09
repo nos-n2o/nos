@@ -401,6 +401,27 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
                 "Clear it to install the best path alone.",
             ),
         ),
+        Topic::AclRuleNextHop => (
+            "Forward what this rule permits to a next hop (policy-based routing).",
+            concat!(
+                "`next-hop <address>` on a permit rule of an `acl in`: matching packets are \
+             forwarded to this directly connected next hop instead of by the routing table. \
+             When the next hop is not on a connected subnet, the rule only counts and the \
+             packets follow normal routing. Not allowed on an ACL attached out.",
+                " ",
+                "Stop steering: the rule permits only.",
+            ),
+        ),
+        Topic::AclRuleRoutingTable => (
+            "Look up what this rule permits in another routing table (policy-based routing).",
+            concat!(
+                "`routing-table <table>` on a permit rule of an `acl in`: matching packets are \
+             routed by that table instead of the ingress interface's own. A packet the table \
+             has no route for follows normal routing. Not allowed on an ACL attached out.",
+                " ",
+                "Stop steering: the rule permits only.",
+            ),
+        ),
         Topic::RoutingTableImportRoutes => (
             "Import the best routes of another routing table (route leaking).",
             concat!(

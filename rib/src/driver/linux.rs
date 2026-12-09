@@ -1374,11 +1374,13 @@ impl LinuxRibDriver {
                         == Some(gid)
                 })
                 .count();
+            let weights: Vec<u16> = key.iter().map(|(_, w)| *w).collect();
             info!(
                 id = gid,
                 members = key.len(),
                 slots,
                 table_id,
+                weights = ?weights,
                 "replaced nexthop group"
             );
             done.push((gid, slots));

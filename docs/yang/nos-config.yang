@@ -3406,6 +3406,14 @@ module nos-config {
         type string;
         description "Copy the matched packets to a mirror session.";
       }
+      leaf next_hop {
+        type inet:ip-address;
+        description "Forward what this rule permits to a next hop (policy-based routing).";
+      }
+      leaf routing_table {
+        type string;
+        description "Look up what this rule permits in another routing table (policy-based routing).";
+      }
     }
   }
   container admin {

@@ -53,8 +53,7 @@ pub fn target(cfg: &Config, table: &str) -> Target {
     cfg.routing_tables
         .iter()
         .find(|t| t.name == table)
-        .map(|t| t.import_routes.as_slice())
-        .unwrap_or_default()
+        .map_or_default(|t| t.import_routes.as_slice())
         .iter()
         .map(|rule| {
             let source = rule.policy.as_ref().and_then(|n| {
@@ -251,12 +250,12 @@ async fn manage(
             keep
         });
         for (from, import) in want {
-            if !tasks.contains_key(&from) {
+            tasks.entry(from).or_insert_with_key(|from| {
                 info!(table = %ctx.table(), from = %from, "importing routes from routing table");
                 let task =
                     tokio::spawn(follow(watchdog_socket.clone(), ctx.clone(), import.clone()));
-                tasks.insert(from, (import, task));
-            }
+                (import, task)
+            });
         }
         tokio::select! {
             r = rx.changed() => if r.is_err() { break },
@@ -297,9 +296,8 @@ async fn stream(socket: &Path, ctx: &Context, import: &Import) -> bool {
     if writer.send(RibRequest::GetVrfName).await.is_err() {
         return false;
     }
-    let vrf = match reader.next().await {
-        Some(Ok(RibEvent::VrfName(Some(v)))) => v,
-        _ => return false,
+    let Some(Ok(RibEvent::VrfName(Some(vrf)))) = reader.next().await else {
+        return false;
     };
     if writer.send(RibRequest::SubscribeBest).await.is_err() {
         return false;

@@ -5,6 +5,7 @@
 //! here too (commit 3).
 
 use anyhow::{bail, Context as _};
+use nos_proto::schema::{Acl, AclAction, AclRule};
 use nos_proto::{
     Config, InterfaceAddress, PolicyDefinition, RouteImport, RoutingTable, StaticRoute,
     StaticRoutingInstance, Subinterface,
@@ -148,6 +149,155 @@ async fn ping_from_b(b: &Router, host: &str) -> anyhow::Result<()> {
     bail!("router-b never got 3 replies from {host}: {last}")
 }
 
+/// PBR (#1790): one ACL on router-a's `eth1` (in `leak-dst`), permit
+/// rules `routing-table leak-src` (slot 1) and `next-hop 10.77.5.2` (slot 2).
+const ACL: &str = "pbr";
+const NH: &str = "10.77.5.2";
+const NH_NET: &str = "10.77.9.0/24";
+const NH_HOST: &str = "10.77.9.1";
+const PBR_UP: &str = "pbr installed rules=3 routes=1 pending=0";
+
+fn pbr_rule(name: &str, dst: &str, nh: Option<&str>, table: Option<&str>) -> AclRule {
+    AclRule {
+        name: name.into(),
+        action: AclAction::Permit,
+        destination: Some(dst.parse().unwrap()),
+        next_hop: nh.map(|n| n.parse().unwrap()),
+        routing_table: table.map(String::from),
+        ..Default::default()
+    }
+}
+
+/// One `ip` command on router-a (iproute2 in the lab image).
+async fn ip(w: &World, args: &[&str]) -> anyhow::Result<String> {
+    let mut cmd = vec!["ip"];
+    cmd.extend(args);
+    let (code, out) = w.dock.exec("router-a", &cmd).await?;
+    if code != 0 {
+        bail!("{} failed ({code}): {out}", cmd.join(" "));
+    }
+    Ok(out)
+}
+
+/// `rule`'s packet counter in `GET /v1/acl/pbr` reaches at least 1.
+async fn counted(a: &Router, rule: &str) -> anyhow::Result<()> {
+    a.wait_state(&format!("/v1/acl/{ACL}"), 30, |v| {
+        v["rules"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|r| r["name"] == rule && r["packets"].as_u64() > Some(0))
+    })
+    .await
+    .map(drop)
+}
+
+/// One echo request burst from router-b's `rt1`, answered or not.
+async fn ping_once(b: &Router, host: &str) -> anyhow::Result<()> {
+    let body = format!(
+        r#"{{"host":"{host}","routing_table":"rt1","count":2,"interval_ms":200,"timeout_ms":500}}"#
+    );
+    b.rest(Method::POST, "/v1/ping", Some(&body))
+        .await
+        .map(drop)
+}
+
+/// Sets (`on`) or clears the address of `leak-src`'s VLAN subinterface,
+/// the connected subnet of the PBR next hop.
+fn src_net(on: bool) -> impl FnOnce(&mut Config) -> anyhow::Result<()> {
+    move |c: &mut Config| {
+        let s = c
+            .interfaces
+            .iter_mut()
+            .find(|i| i.name == "eth1")
+            .and_then(|i| i.subinterfaces.iter_mut().find(|s| s.tag == SRC_TAG))
+            .context("eth1 vlan subinterface")?;
+        s.addresses = if on {
+            vec![InterfaceAddress {
+                address: SRC_NET.parse().unwrap(),
+                ..Default::default()
+            }]
+        } else {
+            Vec::new()
+        };
+        Ok(())
+    }
+}
+
+async fn pbr(w: &World) -> anyhow::Result<()> {
+    let (a, b) = (w.a()?, w.b()?);
+    log("pbr: an acl in on eth1 steers 10.77.0.1 to table leak-src and 10.77.9.0/24 to 10.77.5.2");
+    let compiled = format!("compiled acl acl={ACL} ");
+    let attached = format!("acl attached interface=eth1 direction=in acl={ACL} ");
+    let (base_c, base_a) = (a.count(&compiled), a.count(&attached));
+    a.edit(|c| {
+        c.acls.push(Acl {
+            name: ACL.into(),
+            default_action: AclAction::Permit,
+            rules: vec![
+                pbr_rule("via-table", LOOP, None, Some(SRC)),
+                pbr_rule("via-nh", NH_NET, Some(NH), None),
+            ],
+        });
+        let eth1 = c
+            .interfaces
+            .iter_mut()
+            .find(|i| i.name == "eth1")
+            .context("router-a has no eth1")?;
+        eth1.acl_in = Some(ACL.into());
+        Ok(())
+    })
+    .await?;
+    a.wait_new(&compiled, base_c, 30).await?;
+    a.wait_new(&attached, base_a, 30).await?;
+    a.wait(PBR_UP).await?;
+
+    log("kernel: the fwmark rules in the pbr band, the private table's route");
+    let rules = ip(w, &["rule", "show"]).await?;
+    let link = ip(w, &["-d", "link", "show", "dev", SRC]).await?;
+    let id = link
+        .split_whitespace()
+        .skip_while(|t| *t != "table")
+        .nth(1)
+        .context("leak-src's vrf table id")?
+        .to_string();
+    for (pref, mark, table) in [("501", "0x10000", id.as_str()), ("502", "0x20000", "20002")] {
+        let ok = rules.lines().any(|l| {
+            l.starts_with(&format!("{pref}:"))
+                && l.contains(&format!("fwmark {mark}/0xff0000"))
+                && l.trim_end().ends_with(&format!("lookup {table}"))
+        });
+        if !ok {
+            bail!("ip rule show has no pref {pref} fwmark {mark} lookup {table}: {rules}");
+        }
+    }
+    let route = ip(w, &["route", "show", "table", "20002"]).await?;
+    if !route.contains(&format!("default via {NH} dev eth1.{SRC_TAG}")) {
+        bail!("table 20002: {route}");
+    }
+
+    log("traffic: router-b's pings are counted on each pbr rule; the table one is answered");
+    ping_from_b(b, LOOP_IP).await?;
+    counted(a, "via-table").await?;
+    ping_once(b, NH_HOST).await?;
+    counted(a, "via-nh").await?;
+
+    log("the next hop's subnet removed: pbr pending, no route; restored: back");
+    let pending = format!("pbr pending acl={ACL} rule=via-nh ");
+    let base_p = a.count(&pending);
+    a.edit(src_net(false)).await?;
+    a.wait_new(&pending, base_p, 30).await?;
+    let route = ip(w, &["route", "show", "table", "20002"]).await?;
+    if !route.trim().is_empty() {
+        bail!("table 20002 keeps a route to an unreachable next hop: {route}");
+    }
+    // Normal forwarding is untouched.
+    ping_from_b(b, LOOP_IP).await?;
+    let base_i = a.count(PBR_UP);
+    a.edit(src_net(true)).await?;
+    a.wait_new(PBR_UP, base_i, 30).await
+}
+
 pub async fn route_leak(w: &mut World) -> anyhow::Result<()> {
     w.link_veths().await?;
     let (a, b) = (w.a()?, w.b()?);
@@ -222,6 +372,9 @@ pub async fn route_leak(w: &mut World) -> anyhow::Result<()> {
     if candidate(&third, P1, "Leak").is_some() || candidate(&third, LOOP, "Leak").is_some() {
         bail!("leak-3 got a route leak-dst only imported: {third}");
     }
+
+    pbr(w).await?;
+    let (a, b) = (w.a()?, w.b()?);
 
     log("a nos-ribd of leak-src killed: leak-dst keeps the leaked routes");
     let removed_loop = format!("removed route prefix={LOOP} ");

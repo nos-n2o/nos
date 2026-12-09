@@ -1133,6 +1133,10 @@ InterfaceL3Urpf,
     BgpInstanceMaximumPathsWeighted,
     /// `RoutingTable.import_routes`
     RoutingTableImportRoutes,
+    /// `AclRule.next_hop`
+    AclRuleNextHop,
+    /// `AclRule.routing_table`
+    AclRuleRoutingTable,
 }
 
 /// What an operation does, authored by `nos-config` and served to any client

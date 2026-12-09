@@ -115,7 +115,8 @@ fn allowed(role: Role, req: &RibRequest) -> bool {
         // `sshd` binds its listener inside the VRF; it never needs the table id.
         // `watchdog` scopes a RADIUS server's socket into it (#1153).
         RibRequest::GetVrfName => matches!(role, Role::Sshd | Role::Watchdog) || vrf_resolver(role),
-        RibRequest::GetTableId => vrf_resolver(role),
+        // `acld`: a PBR rule's `routing-table` (#1790).
+        RibRequest::GetTableId => vrf_resolver(role) || role == Role::Acld,
         // `BgpRouteCount`: a restarted `nos-bgpd`'s graceful-restart check.
         RibRequest::PushBgpRoutes(_)
         | RibRequest::PushEvpnRoutes(_)
@@ -1309,7 +1310,7 @@ mod authz_tests {
             matches!(&d[1], RibEvent::BestDelta { upserts, removes } if upserts.is_empty() && removes == &vec!["10.1.0.0/24".parse::<IpNet>().unwrap()])
         );
         // A snapshot over the chunk size is several frames, the last closing.
-        let many: Vec<_> = (0..nos_proto::rib::BEST_CHUNK + 1)
+        let many: Vec<_> = (0..=nos_proto::rib::BEST_CHUNK)
             .map(|i| nos_proto::BestRoute {
                 prefix: IpNet::new(
                     std::net::IpAddr::from(u32::try_from(i).unwrap().to_be_bytes()),

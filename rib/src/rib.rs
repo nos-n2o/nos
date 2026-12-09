@@ -494,7 +494,7 @@ impl Rib {
             .keys()
             .filter_map(|p| {
                 let e = self.best_route(p)?;
-                (e.source != RouteSource::Leak && !e.is_discard()).then(|| nos_proto::BestRoute {
+                (e.source != RouteSource::Leak && !e.is_discard()).then_some(nos_proto::BestRoute {
                     prefix: *p,
                     tag: e.tag,
                 })
@@ -1843,7 +1843,7 @@ mod tests {
         assert_eq!(rib.best_route(&p).unwrap().distance, Some(150));
         assert_eq!(rib.leaked_from[&p], "a");
         // Only the leak: nothing to offer onwards.
-        assert!(rib.best_for_leak().is_empty());
+        assert_eq!(rib.best_for_leak(), Vec::new());
         // A static beats the default leak distance and is offered.
         rib.upsert(entry("10.9.0.0/24", "192.0.2.1", RouteSource::Static));
         assert_eq!(rib.best_route(&p).unwrap().source, RouteSource::Static);
@@ -1866,7 +1866,7 @@ mod tests {
             next_hops: Vec::new(),
             ..entry("10.8.0.0/24", "192.0.2.1", RouteSource::Static)
         });
-        assert!(rib.best_for_leak().is_empty());
+        assert_eq!(rib.best_for_leak(), Vec::new());
     }
 
     fn vpn(prefix: &str, gateway: &str, label: u32) -> RibEntry {

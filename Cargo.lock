@@ -1862,6 +1862,7 @@ dependencies = [
  "nos-proto",
  "nos-tc",
  "proptest",
+ "rtnetlink",
  "serde_json",
  "tempfile",
  "tokio",
