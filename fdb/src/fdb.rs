@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use nos_proto::evpn_id::mcast_flags::valid_for;
 use nos_proto::evpn_id::{
-    df_election_ext, es_import_rt, esi_label_ext, evi_rt_ext, format_esi, multicast_flags_ext,
+    df_election_ext, es_import_rt, esi_label_ext, evi_rt_ext, format_esi, multicast_flags_bits_ext,
     parse_df_election, parse_df_pref, parse_esi_label, parse_evi_rt, parse_multicast_flags,
     router_mac_ext, Esi, DEFAULT_GATEWAY, DF_ALG_HRW, DF_ALG_LOWEST_PREF, DF_ALG_MODULO,
     DF_ALG_PREF, DF_PREF_DEFAULT, ENCAP_VXLAN,
@@ -83,6 +83,8 @@ pub struct Ready {
     pub mld_snooping: bool,
     /// `leave-sync-delta`, seconds added to a Type 8's Maximum Response Time.
     pub leave_sync_delta: u32,
+    /// EVPN OISM (RFC 9625, #1834): the domain is in an OISM IP-VRF.
+    pub oism: Option<crate::oism::OismReady>,
 }
 
 impl Ready {
@@ -798,11 +800,10 @@ fn local_routes(
             tag: *tag,
         };
         let mut v = route(imet.clone(), [0; 10]);
-        if let Some((i, m)) = proxy {
-            v.ext_communities.push(multicast_flags_ext(i, m));
-        }
+        v.ext_communities.extend(imet_mcast_ext(r, proxy));
         out.insert(imet, v);
     }
+    out.extend(spmsi_route(r, &ext).map(|v| (v.key.clone(), v)));
     // One Type 6 per local membership (tag 0: no Q-in-VNI, see `desired`).
     if r.inner_vlans.is_empty() {
         for g in groups {
@@ -940,6 +941,48 @@ fn local_routes(
         }
     }
     out
+}
+
+/// RFC 9625 section 5.2: our S-PMSI A-D `(C-*,C-*)`, whose PMSI label is
+/// the domain's second VNI (`oism-pmsi-vni`).
+fn spmsi_route(r: &Ready, ext: &[u64]) -> Option<EvpnRoute> {
+    Some(EvpnRoute {
+        key: EvpnKey::SPmsiAd {
+            rd: r.rd,
+            tag: 0,
+            source: None,
+            group: None,
+            origin: r.vtep,
+        },
+        vni: r.oism.as_ref()?.pmsi_vni?,
+        next_hop: r.vtep,
+        ext_communities: ext.to_vec(),
+        esi: [0; 10],
+        l3_vni: None,
+        mcast: None,
+        flood_vtep: None,
+    })
+}
+
+/// The multicast communities of our Type-3: the Multicast Flags (proxy bits,
+/// RFC 9251 §9.4, and RFC 9625 §8.1's OISM bits) and, on an SBD-IMET that
+/// elects an IPMG-DF or PEG DR, the RFC 8584 DF Election community.
+fn imet_mcast_ext(r: &Ready, proxy: Option<(bool, bool)>) -> Vec<u64> {
+    let mut v = Vec::new();
+    let flags = proxy.map_or(0, |(i, m)| u16::from(i) | (u16::from(m) << 1))
+        | r.oism
+            .as_ref()
+            .map_or(0, crate::oism::OismReady::imet_flags);
+    if flags != 0 {
+        v.push(multicast_flags_bits_ext(flags));
+    }
+    if r.oism
+        .as_ref()
+        .is_some_and(crate::oism::OismReady::df_election)
+    {
+        v.push(df_election_ext(DF_ALG_MODULO, false, 0));
+    }
+    v
 }
 
 /// RFC 7432 §7.6 / §8.2.1: a Type-4 or per-ES Ethernet A-D route carries a
@@ -1291,6 +1334,9 @@ struct Inner {
     /// Type 7 routes whose Leave timer ended: not installed until it is
     /// advertised again (or withdrawn).
     leave_done: HashSet<EvpnKey>,
+    /// OISM SBD: the tenant flows of the whole table (`oism::tenant_groups`),
+    /// originated as SBD-SMETs.
+    tenant: BTreeSet<Group>,
 }
 
 /// Recomputes `g.ads` and returns the segments whose PE set changed.
@@ -1323,6 +1369,8 @@ pub struct Fdb {
     leave_deadline: watch::Sender<Option<Instant>>,
     /// The kernel refused a VXLAN MDB entry: everything floods (warned once).
     mdb_refused: AtomicBool,
+    /// What `mrouted_client` hands `nos-mrouted` (OISM).
+    oism_out: watch::Sender<crate::oism::OismOut>,
 }
 
 impl Fdb {
@@ -1340,7 +1388,41 @@ impl Fdb {
             df_deadline: watch::channel(None).0,
             leave_deadline: watch::channel(None).0,
             mdb_refused: AtomicBool::new(false),
+            oism_out: watch::channel(crate::oism::OismOut::default()).0,
         })
+    }
+
+    /// The OISM state for `mrouted_client`.
+    pub fn subscribe_oism(&self) -> watch::Receiver<crate::oism::OismOut> {
+        self.oism_out.subscribe()
+    }
+
+    /// The table's tenant flows (SBD only): re-originates the SBD-SMETs.
+    pub async fn set_tenant(&self, groups: BTreeSet<Group>) {
+        let mut g = self.inner.lock().await;
+        if g.tenant != groups {
+            info!(domain = %self.domain, flows = groups.len(), "oism tenant interest changed");
+            g.tenant = groups;
+            self.publish(&g);
+        }
+    }
+
+    fn publish_oism(&self, g: &Inner) {
+        let o = g.ready.as_ref().map_or_default(|r| {
+            crate::oism::out(
+                r.oism.as_ref(),
+                r.vtep,
+                r.vni,
+                &r.bridge,
+                &r.rt_import,
+                &g.received,
+            )
+        });
+        self.oism_out.send_if_modified(|t| {
+            let changed = *t != o;
+            *t = o;
+            changed
+        });
     }
 
     pub fn subscribe(&self) -> watch::Receiver<EvpnTarget> {
@@ -1352,14 +1434,14 @@ impl Fdb {
             domain: self.domain.clone(),
             bgp_instance: g.ready.as_ref().map(|r| r.bgp_instance.clone()),
             routes: g.ready.as_ref().map_or_default(|r| {
-                local_routes(
-                    r,
-                    &g.local,
-                    &g.local_neigh,
-                    &g.es_down,
-                    &g.local_groups,
-                    &g.sync_out,
-                )
+                // OISM (RFC 9625 section 3.3 cases 1 and 2): the SBD
+                // originates the tenant's SBD-SMETs, the other domains none.
+                let groups = match &r.oism {
+                    Some(o) if o.sbd => &g.tenant,
+                    Some(_) => &BTreeSet::new(),
+                    None => &g.local_groups,
+                };
+                local_routes(r, &g.local, &g.local_neigh, &g.es_down, groups, &g.sync_out)
             }),
         };
         self.target.send_if_modified(|t| {
@@ -1478,6 +1560,7 @@ impl Fdb {
         self.sync_keys(&mut g, keys).await;
         self.sync_df(&mut g).await;
         self.sync_mcast(&mut g).await;
+        self.publish_oism(&g);
     }
 
     /// Decides between selective multicast (VXLAN MDB entries, `vx<vni>` a
@@ -1975,6 +2058,7 @@ impl Fdb {
         }
         if mcast_changed {
             self.sync_mcast(&mut g).await;
+            self.publish_oism(&g);
         }
     }
 
@@ -2958,6 +3042,7 @@ mod tests {
 
     use super::*;
     use crate::driver::DriverError;
+    use nos_proto::evpn_id::multicast_flags_ext;
 
     const RT: u64 = 0x0002_fde8_0000_2774;
     const VTEP: &str = "192.0.2.1";
@@ -2983,6 +3068,7 @@ mod tests {
             igmp_snooping: false,
             mld_snooping: false,
             leave_sync_delta: 1,
+            oism: None,
         }
     }
 
@@ -5589,6 +5675,107 @@ mod tests {
             ..ready()
         };
         assert_eq!(want(&q, &smet(G4, REMOTE, 0x02)).len(), 0);
+    }
+
+    fn oism_ready(sbd: bool) -> Ready {
+        Ready {
+            oism: Some(crate::oism::OismReady {
+                table: "t1".into(),
+                sbd,
+                ipmg: true,
+                peg: true,
+                pim: false,
+                pmsi_vni: Some(7100),
+            }),
+            ..snooping()
+        }
+    }
+
+    /// RFC 9625 (#1834): the Type-3 carries the OISM bits beside the proxy
+    /// bits (and the SBD's the DF Election community), the domain originates
+    /// its S-PMSI A-D `(C-*,C-*)` with the second VNI, and only the SBD
+    /// originates SMETs: the table's tenant flows, not its own bridge's.
+    #[tokio::test]
+    async fn oism_routes_flags_s_pmsi_and_sbd_smets() {
+        use nos_proto::evpn_id::imet_flags as b;
+        let routes = local_routes(
+            &oism_ready(true),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        );
+        let imet = routes
+            .values()
+            .find(|r| matches!(r.key, EvpnKey::Imet { .. }))
+            .unwrap();
+        assert!(imet.ext_communities.contains(&multicast_flags_bits_ext(
+            b::IGMP_PROXY | b::OISM | b::SBD | b::IPMG | b::PEG
+        )));
+        assert!(imet
+            .ext_communities
+            .contains(&df_election_ext(DF_ALG_MODULO, false, 0)));
+        let spmsi = routes
+            .values()
+            .find(|r| matches!(r.key, EvpnKey::SPmsiAd { .. }))
+            .unwrap();
+        assert_eq!((spmsi.vni, spmsi.next_hop), (7100, VTEP.parse().unwrap()));
+        // A plain OISM domain: no DF Election community, no SBD bit.
+        let plain = local_routes(
+            &oism_ready(false),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        );
+        let imet = plain
+            .values()
+            .find(|r| matches!(r.key, EvpnKey::Imet { .. }))
+            .unwrap();
+        assert_eq!(imet.ext_communities.len(), 3);
+
+        let fdb = Fdb::new(
+            "sbd".to_string(),
+            Arc::new(Recorder::default()),
+            Duration::ZERO,
+        );
+        let mut target = fdb.subscribe();
+        let mut oism_rx = fdb.subscribe_oism();
+        fdb.set_ready(Some(oism_ready(true))).await;
+        let tenant = BTreeSet::from([Group {
+            source: None,
+            group: G4.parse().unwrap(),
+            flags: 0x06,
+        }]);
+        fdb.set_tenant(tenant.clone()).await;
+        fdb.set_tenant(tenant).await;
+        let t6 = |t: &EvpnTarget| {
+            t.routes
+                .keys()
+                .filter(|k| matches!(k, EvpnKey::SelectiveMulticast { .. }))
+                .count()
+        };
+        assert_eq!(t6(&target.borrow_and_update()), 1);
+        assert_eq!(
+            oism_rx.borrow_and_update().sbd_bridge.as_deref(),
+            Some("br1")
+        );
+        // A remote SBD-SMET becomes interest for nos-mrouted.
+        fdb.apply_push(EvpnUpdate::Add(smet(G4, REMOTE, 0x02)))
+            .await;
+        assert_eq!(oism_rx.borrow_and_update().interest.len(), 1);
+        // A non-SBD OISM domain originates no SMET even with local groups.
+        let bd = Fdb::new(
+            "bd".to_string(),
+            Arc::new(Recorder::default()),
+            Duration::ZERO,
+        );
+        bd.set_ready(Some(oism_ready(false))).await;
+        bd.set_tenant(BTreeSet::from([Group {
+            source: None,
+            group: G4.parse().unwrap(),
+            flags: 0x06,
+        }]))
+        .await;
+        assert_eq!(t6(&bd.subscribe().borrow()), 0);
     }
 
     #[test]

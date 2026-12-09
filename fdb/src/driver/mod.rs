@@ -27,7 +27,7 @@ pub struct Group {
 
 /// Whether `g` is a link-local group (`224.0.0.0/24`, `ff02::/16` and the other
 /// link-local scopes): flooded, never snooped, never worth a Type 6.
-fn is_link_local_group(g: IpAddr) -> bool {
+pub(crate) fn is_link_local_group(g: IpAddr) -> bool {
     match g {
         IpAddr::V4(a) => a.octets()[..3] == [224, 0, 0],
         IpAddr::V6(a) => a.octets()[0] == 0xff && a.octets()[1] & 0x0f <= 2,
