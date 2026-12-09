@@ -132,7 +132,7 @@ pub fn open(h: &Header, key: &[u8], body: &mut [u8]) {
 
 pub fn session_id() -> u32 {
     let mut b = [0u8; 4];
-    getrandom::getrandom(&mut b).expect("the OS random source is available");
+    getrandom::fill(&mut b).expect("the OS random source is available");
     u32::from_be_bytes(b)
 }
 

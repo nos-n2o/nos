@@ -2020,7 +2020,7 @@ version = "0.1.0"
 name = "nos-dns"
 version = "0.1.0"
 dependencies = [
- "getrandom 0.2.17",
+ "getrandom 0.4.3",
  "socket2",
  "thiserror",
  "tokio",
@@ -2031,7 +2031,7 @@ name = "nos-e2e"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bollard",
  "bytes",
  "clap",
@@ -2259,7 +2259,7 @@ dependencies = [
  "anyhow",
  "clap",
  "futures",
- "getrandom 0.2.17",
+ "getrandom 0.4.3",
  "libc",
  "nos-daemon",
  "nos-dns",
@@ -2284,7 +2284,7 @@ name = "nos-ntp-stub"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
+ "base64 0.23.1",
  "clap",
  "futures",
  "nos-daemon",
@@ -2425,7 +2425,7 @@ dependencies = [
  "anyhow",
  "clap",
  "futures",
- "getrandom 0.2.17",
+ "getrandom 0.4.3",
  "libc",
  "nos-daemon",
  "nos-dns",
@@ -2454,7 +2454,7 @@ name = "nos-proto"
 version = "0.1.0"
 dependencies = [
  "arbitrary",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "futures",
  "garde",
@@ -2502,7 +2502,7 @@ dependencies = [
 name = "nos-radius"
 version = "0.1.0"
 dependencies = [
- "getrandom 0.2.17",
+ "getrandom 0.4.3",
  "hmac",
  "md-5",
  "socket2",
@@ -2567,7 +2567,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "clap",
  "dhat",
@@ -2674,7 +2674,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
- "base64 0.22.1",
+ "base64 0.23.1",
  "clap",
  "futures",
  "libc",
@@ -2716,7 +2716,7 @@ dependencies = [
 name = "nos-tacacs"
 version = "0.1.0"
 dependencies = [
- "getrandom 0.2.17",
+ "getrandom 0.4.3",
  "md-5",
  "thiserror",
  "tokio",
@@ -2799,7 +2799,7 @@ dependencies = [
  "argon2",
  "clap",
  "futures",
- "getrandom 0.2.17",
+ "getrandom 0.4.3",
  "libc",
  "nix 0.30.1",
  "nos-dns",
@@ -2826,7 +2826,7 @@ dependencies = [
  "anyhow",
  "clap",
  "futures",
- "getrandom 0.2.17",
+ "getrandom 0.4.3",
  "libc",
  "nos-daemon",
  "nos-dhcp",
@@ -2854,7 +2854,7 @@ name = "nos-ztp-stub"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
+ "base64 0.23.1",
  "clap",
  "nos-dhcp",
  "nos-ztp",

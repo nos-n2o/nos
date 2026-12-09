@@ -81,7 +81,7 @@ fn rand16() -> u16 {
     let mut b = [0u8; 2];
     // ponytail: a failed getrandom leaves id 0; the checks on source address
     // and question still apply. Fine until the ID is the only defence.
-    let _ = getrandom::getrandom(&mut b);
+    let _ = getrandom::fill(&mut b);
     u16::from_be_bytes(b)
 }
 

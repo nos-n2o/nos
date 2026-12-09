@@ -75,7 +75,7 @@ impl Session {
     pub fn build_request(&mut self, header: &Header) -> Result<(Vec<u8>, Pending), NtsError> {
         let cookie = self.cookies.pop_front().ok_or(NtsError::NoCookies)?;
         let mut uid = [0u8; 32];
-        getrandom::getrandom(&mut uid).expect("os rng");
+        getrandom::fill(&mut uid).expect("os rng");
         let mut p = header.encode().to_vec();
         push_ext(&mut p, EF_UNIQUE_ID, &uid);
         push_ext(&mut p, EF_COOKIE, &cookie);
@@ -84,7 +84,7 @@ impl Session {
             push_ext(&mut p, EF_PLACEHOLDER, &vec![0; cookie.len()]);
         }
         let mut nonce = [0u8; NONCE_LEN];
-        getrandom::getrandom(&mut nonce).expect("os rng");
+        getrandom::fill(&mut nonce).expect("os rng");
         let ct = cipher(&self.c2s)
             .encrypt(
                 GenericArray::from_slice(&nonce),
@@ -151,7 +151,7 @@ pub fn seal_response(
     let mut p = header.encode().to_vec();
     push_ext(&mut p, EF_UNIQUE_ID, uid);
     let mut nonce = [0u8; NONCE_LEN];
-    getrandom::getrandom(&mut nonce).expect("os rng");
+    getrandom::fill(&mut nonce).expect("os rng");
     let ct = cipher(s2c)
         .encrypt(
             GenericArray::from_slice(&nonce),

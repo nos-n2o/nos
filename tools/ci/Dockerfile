@@ -4,8 +4,9 @@
 ARG RUST_TOOLCHAIN
 FROM rust:${RUST_TOOLCHAIN}-trixie
 ARG MIRI_TOOLCHAIN
+# mold: .cargo/config.toml's linker wrapper uses it (#1989).
 # nos-pam (#996) links -lpam; nos-e2e's ssh2 (#1250) needs libssl-dev + pkg-config.
-RUN apt-get update && apt-get install -y --no-install-recommends libpam0g-dev libssl-dev pkg-config \
+RUN apt-get update && apt-get install -y --no-install-recommends libpam0g-dev libssl-dev pkg-config mold \
  && rm -rf /var/lib/apt/lists/*
 RUN rustup component add clippy rustfmt llvm-tools-preview \
  && rustup toolchain install "${MIRI_TOOLCHAIN}" --profile minimal --component miri,rust-src \

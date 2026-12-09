@@ -504,7 +504,7 @@ async fn query(s: &mut Srv, env: &Env<'_>, clock: &dyn Clock) -> Result<Sample, 
     let sock = udp_socket(SocketAddr::new(ip, port), &egress)?;
     let mut t1 = Ts::from_unix_nanos(clock.now_ns());
     let mut r = [0u8; 2];
-    getrandom::getrandom(&mut r).map_err(|e| e.to_string())?;
+    getrandom::fill(&mut r).map_err(|e| e.to_string())?;
     t1.0 = (t1.0 & !0xFFFF) | u64::from(u16::from_be_bytes(r));
     let header = Header::client(t1, s.poll_exp);
     let (packet, pending) = match s.nts.as_mut() {

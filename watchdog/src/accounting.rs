@@ -38,7 +38,7 @@ pub enum Record {
 /// A fresh Acct-Session-Id.
 pub fn session_id() -> String {
     let mut b = [0u8; 8];
-    getrandom::getrandom(&mut b).expect("the OS random source is available");
+    getrandom::fill(&mut b).expect("the OS random source is available");
     format!("{:016x}", u64::from_be_bytes(b))
 }
 

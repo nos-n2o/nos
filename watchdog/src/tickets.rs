@@ -43,7 +43,7 @@ impl Tickets {
     pub fn issue(&self, user: &str, claim: Option<String>, seen: u64, now: Instant) -> Vec<u8> {
         let mut ticket = vec![0u8; LOGIN_TICKET_LEN];
         // ponytail: an unreadable OS RNG panics the login task, never mints a weak ticket.
-        getrandom::getrandom(&mut ticket).expect("OS random source");
+        getrandom::fill(&mut ticket).expect("OS random source");
         let mut g = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         g.map.retain(|_, e| e.expires > now);
         let oldest = g.map.iter().min_by_key(|(_, e)| e.created).map(|(k, _)| *k);
