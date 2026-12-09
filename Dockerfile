@@ -260,11 +260,15 @@ COPY --from=builder /app/target/release/nos-ntp-stub /usr/local/bin/nos-ntp-stub
 # hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends \
         pamtester libcap2-bin \
-        iputils-ping iputils-arping tcpdump iproute2 \
     && setcap 'cap_net_admin=ep' /usr/local/bin/nos-rtr-stub \
     && setcap 'cap_net_bind_service=ep' /usr/local/bin/nos-ztp-stub \
     && setcap 'cap_net_bind_service=ep' /usr/local/bin/nos-ntp-stub \
     && apt-get purge -y --auto-remove libcap2-bin \
+    && rm -rf /var/lib/apt/lists/*
+# After the purge above: iproute2 and iputils-ping depend on libcap2-bin.
+# hadolint ignore=DL3008
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        iputils-ping iputils-arping tcpdump iproute2 \
     && rm -rf /var/lib/apt/lists/*
 USER nos-wd
 ENTRYPOINT ["nos-watchdogd", "--child-gid", "991"]
