@@ -1301,7 +1301,10 @@ async fn mrouted_queries_are_served() {
             }))
         }
         R::GetPimBsr => E::PimBsr(Vec::new()),
-        R::SubscribeMembership => E::Error("boom".into()),
+        R::SubscribeMembership
+        | R::SubscribeSgInterest
+        | R::PushInterest { .. }
+        | R::SetGatewayDr { .. } => E::Error("boom".into()),
     });
     let broken = dir.path().join("broken.sock");
     serve(&broken, ("mrouted", ""), |_: R| E::Error("boom".into()));

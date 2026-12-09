@@ -272,7 +272,10 @@ fn mrouted_reply(r: nos_proto::mroute::MroutedRequest) -> nos_proto::mroute::Mro
                 ssm: false,
             })),
         },
-        R::SubscribeMembership => E::Error("not here".into()),
+        R::SubscribeMembership
+        | R::SubscribeSgInterest
+        | R::PushInterest { .. }
+        | R::SetGatewayDr { .. } => E::Error("not here".into()),
     }
 }
 
