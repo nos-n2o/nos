@@ -3179,6 +3179,38 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "LAN Prune Delay propagation delay, milliseconds.",
             "Default 500 (RFC 7761 section 4.9.2).",
         ),
+        Topic::BroadcastDomainOismSbd => (
+            "This domain is the OISM Supplementary Broadcast Domain of its table.",
+            "RFC 9625: the SBD carries routed multicast between PEs that do not share the source's domain. It needs a vni, an SVI in a routing table with `multicast-routing oism enabled`, `multicast igmp|mld` and no member ports. One per table.",
+        ),
+        Topic::BroadcastDomainOismPmsiVni => (
+            "Second VNI of this domain: the label of its OISM S-PMSI A-D route.",
+            "RFC 9625 section 5.2: needed when the table runs `oism ipmg`. It must differ from every domain VNI, every other oism-pmsi-vni and every l3-vni.",
+        ),
+        Topic::MulticastOism => (
+            "EVPN Optimized Inter-Subnet Multicast (RFC 9625) in this IP-VRF.",
+            "Routes tenant multicast between the table's EVPN domains on every PE, with the SBD between PEs. Needs an evpn l3-vni and multicast routing.",
+        ),
+        Topic::OismEnabled => (
+            "Turn OISM on in this table.",
+            "Every EVPN domain of the table then needs igmp/mld snooping and `multicast igmp|mld`; exactly one domain is `oism-sbd`.",
+        ),
+        Topic::OismTenantRouterCase => (
+            "Where tenant multicast routers may sit (RFC 9625 section 3.3).",
+            "`no-router` (case 1, default), `multi-bd` (case 2: only SBD-SMET routes) or `single-bd` (case 3).",
+        ),
+        Topic::OismGatewayBd => (
+            "Domain of the external PIM router (RFC 9625 section 6.2).",
+            "Its attachment circuits are interested in every flow; the domain originates a SMET `(*,*)`.",
+        ),
+        Topic::OismIpmg => (
+            "Act as IP Multicast Gateway toward non-OISM PEs (RFC 9625 section 5).",
+            "Sets the IPMG flag; the elected IPMG-DF of a domain relays and routes for the non-OISM PEs. Every domain then needs an `oism-pmsi-vni`.",
+        ),
+        Topic::OismPeg => (
+            "Act as PIM/EVPN Gateway (RFC 9625 section 6.1.4).",
+            "Sets the PEG flag on the SBD; the elected PEG DR of a domain without PIM is its first-hop router toward the external PIM domain.",
+        ),
         Topic::InterfaceRaProfile => (
             "Attach an IPv6 Router Advertisement profile.",
             "The name of an `ra-profile`. The commit is refused when it does not exist, on a loopback, on a port aggregate member, and, on a subinterface, without a `routing-table` on that subinterface.",

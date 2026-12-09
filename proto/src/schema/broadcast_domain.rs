@@ -223,6 +223,22 @@ pub struct BroadcastDomain {
     #[garde(skip)]
     #[cli(topic = InterfaceMulticast, words = "multicast")]
     pub multicast: crate::schema::MulticastInterface,
+
+    /// EVPN OISM (RFC 9625, #1834): this domain is the Supplementary
+    /// Broadcast Domain of its routing table (no hosts, SVI in the IP-VRF).
+    /// Checked by `multicast::valid_multicast`.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = BroadcastDomainOismSbd, words = "oism-sbd")]
+    pub oism_sbd: bool,
+
+    /// EVPN OISM IPMG (RFC 9625 section 5.2): the second VNI of this domain,
+    /// the label of its S-PMSI A-D route, distinct from `vni`. Checked by
+    /// `multicast::valid_multicast`.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = BroadcastDomainOismPmsiVni, words = "oism-pmsi-vni")]
+    pub oism_pmsi_vni: Option<u32>,
 }
 
 /// Bridge multicast knobs: a version needs its family's snooping flag and a
@@ -469,6 +485,8 @@ mod tests {
 
     fn domain(name: &str) -> BroadcastDomain {
         BroadcastDomain {
+            oism_sbd: false,
+            oism_pmsi_vni: None,
             multicast: crate::schema::MulticastInterface::default(),
             description: None,
             ospfv3_profiles: Vec::new(),
