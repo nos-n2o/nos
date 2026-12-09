@@ -1241,3 +1241,85 @@ async fn subscribe_best_streams_a_snapshot_then_deltas() {
         "a user is refused"
     );
 }
+
+/// #1762: the target side follows a real source `nos-ribd`: its VRF name,
+/// the snapshot as `Leak` candidates (the policy filters), then a delta.
+#[tokio::test]
+async fn a_leak_client_follows_the_source_table() {
+    use nos_rib::leak_client::{follow_stream, Import};
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("rib.sock");
+    let source = Arc::new(RwLock::new(sample_rib()));
+    let _server = server::start(
+        &path,
+        "rt1".to_string(),
+        source.clone(),
+        Arc::default(),
+        Arc::new(FakeVrfDriver(Some("vrf-rt1".into()))),
+        &shared().identity("ribd", "rt1"),
+    )
+    .unwrap();
+    let target = Arc::new(RwLock::new(Rib::new()));
+    let ctx = server::Context::new(
+        "blue".into(),
+        target.clone(),
+        Arc::default(),
+        Arc::new(NoopRibDriver::default()),
+    );
+    let import = Import {
+        rule: nos_proto::RouteImport {
+            from: "rt1".into(),
+            policy: Some("p".into()),
+            distance: Some(150),
+            tag: None,
+        },
+        policy_source: None,
+        policy: Arc::new(
+            nos_rpl::compile(
+                "if this.prefix in 10.0.1.0/24:\n    reject\naccept\n",
+                &nos_rpl::Symbols::EMPTY,
+            )
+            .unwrap(),
+        ),
+    };
+    let conn = shared()
+        .identity("ribd", "blue")
+        .connect(&path, &nos_pki::PeerId::new("ribd", "rt1"))
+        .await
+        .unwrap();
+    let task = tokio::spawn(async move { follow_stream(conn, &ctx, &import).await });
+    let leaked = |p: &str| {
+        let target = target.clone();
+        let p: nos_proto::IpNet = p.parse().unwrap();
+        async move {
+            target
+                .read()
+                .await
+                .best_route(&p)
+                .is_some_and(|e| e.source == RouteSource::Leak && e.distance == Some(150))
+        }
+    };
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !leaked("10.0.0.0/16").await {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no snapshot applied"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(!leaked("10.0.1.0/24").await, "the policy rejects it");
+    assert_eq!(
+        target.read().await.leaked_from[&"10.0.0.0/16".parse().unwrap()],
+        "rt1"
+    );
+    source
+        .write()
+        .await
+        .remove(&"10.0.0.0/16".parse().unwrap(), RouteSource::Static);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while leaked("10.0.0.0/16").await {
+        assert!(tokio::time::Instant::now() < deadline, "no delta applied");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    task.abort();
+}

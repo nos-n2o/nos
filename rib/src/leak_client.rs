@@ -283,13 +283,21 @@ async fn follow(watchdog_socket: PathBuf, ctx: Arc<Context>, import: Import) {
     }
 }
 
-/// One connection: `GetVrfName`, then `SubscribeBest` until it ends. `true`
-/// once a snapshot was applied (the backoff resets).
+/// One connection to the source's socket (see `follow_stream`).
 async fn stream(socket: &Path, ctx: &Context, import: &Import) -> bool {
-    let from = &import.rule.from;
-    let Ok(conn) = nos_pki::connect(socket, Role::Ribd, from).await else {
+    let Ok(conn) = nos_pki::connect(socket, Role::Ribd, &import.rule.from).await else {
         return false;
     };
+    follow_stream(conn, ctx, import).await
+}
+
+/// One connection to the source `nos-ribd` (already open): `GetVrfName`,
+/// then `SubscribeBest` until it ends. `true` once a snapshot was applied.
+pub async fn follow_stream<S>(conn: S, ctx: &Context, import: &Import) -> bool
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite,
+{
+    let from = &import.rule.from;
     let (r, w) = tokio::io::split(conn);
     let mut reader = FramedRead::new(r, IpcCodec::<RibEvent>::default());
     let mut writer = FramedWrite::new(w, IpcCodec::<RibRequest>::default());
@@ -417,6 +425,31 @@ mod tests {
         b.policy_source = Some("reject\n".into());
         assert!(a != b);
         assert!(a != import(Some("accept\n"), Some(5), None));
+    }
+
+    /// The manager starts a task per import and stops it when the import
+    /// leaves; an unresolvable source just retries.
+    #[tokio::test]
+    async fn the_manager_follows_the_target() {
+        let ctx = Arc::new(Context::new(
+            "dst".into(),
+            Arc::default(),
+            Arc::default(),
+            Arc::new(crate::NoopRibDriver::default()),
+        ));
+        let (stop_tx, stop) = watch::channel(false);
+        let tx = spawn(PathBuf::from("/nonexistent/watchdog.sock"), ctx, stop);
+        tx.send(Target::from([(
+            "src".to_string(),
+            import(None, None, None),
+        )]))
+        .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        tx.send(Target::new()).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        stop_tx.send(true).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(tx.is_closed());
     }
 
     #[test]

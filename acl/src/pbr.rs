@@ -313,6 +313,33 @@ mod tests {
         }
     }
 
+    /// The task against the real (unprivileged) rtnetlink: nothing
+    /// resolves here (no such next hop subnet, no watchdog), so both targets
+    /// are pending and the kernel is only read; it stops on shutdown.
+    #[tokio::test]
+    async fn the_task_reports_unresolved_targets_and_stops() {
+        let mut c = cfg();
+        c.acls[0].rules[0].next_hop = Some("198.51.100.77".parse().unwrap());
+        let plan = Plan {
+            pbr: slots(&c),
+            pbr_acls: c.acls.clone(),
+            ..Default::default()
+        };
+        let (_plan_tx, plan_rx) = watch::channel(Some(plan));
+        let (stop_tx, stop) = watch::channel(false);
+        let task = tokio::spawn(run(
+            PathBuf::from("/nonexistent/watchdog.sock"),
+            plan_rx,
+            stop,
+        ));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        stop_tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
     #[test]
     fn slots_are_sorted_shared_and_marked() {
         let s = slots(&cfg());
