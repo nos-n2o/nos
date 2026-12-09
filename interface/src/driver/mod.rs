@@ -25,6 +25,7 @@ pub mod port_aggregate_registry;
 pub mod rib_client;
 pub mod steering;
 pub mod sysctl;
+pub mod vrrp;
 
 use async_trait::async_trait;
 use thiserror::Error;
@@ -284,6 +285,14 @@ pub trait InterfaceDriver: Send + Sync {
         &self,
         _specs: &[erspan::ErspanSpec],
     ) -> Result<(), DriverError> {
+        Ok(())
+    }
+
+    /// Makes the VRRP macvlans exactly `specs` (#1766, `vrrp` module): creates
+    /// the missing ones, puts or takes the virtual addresses and accept-mode
+    /// filters by `active`, removes the marked ones no spec wants. Idempotent.
+    /// The default (noop, fakes) does nothing.
+    async fn apply_vrrp(&self, _specs: &[vrrp::VrrpSpec]) -> Result<(), DriverError> {
         Ok(())
     }
 

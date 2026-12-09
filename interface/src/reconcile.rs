@@ -169,6 +169,11 @@ async fn resync(
                     warn!(port = ?port, error = %e, "failed to re-apply bridge port state");
                 }
             }
+            // VRRP macvlans (#1766): idempotent, so every resync.
+            let specs = interfaces.read().await.vrrp_specs().to_vec();
+            if let Err(e) = driver.apply_vrrp(&specs).await {
+                warn!(error = %e, "failed to apply the vrrp virtual routers");
+            }
             // Conversation steering (#895): idempotent, so every resync.
             let desired: Vec<_> = {
                 let live = interfaces.read().await;
