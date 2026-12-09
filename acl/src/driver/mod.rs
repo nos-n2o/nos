@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 
-pub use linux::LinuxDriver;
+pub use linux::{LinuxDriver, PbrKernel};
 pub use noop::{Call, NoopDriver};
 
 use nos_proto::schema::AclAction;
@@ -219,6 +219,14 @@ pub fn chain_requests(ifindex: u32, dir: Direction, chain: u32, acl: &Compiled) 
             .mirror_dests
             .get(&rule_idx)
             .map(|d| Action::new(ActionKind::Mirror { ifindex: *d }));
+        // #1790: a PBR rule marks before its verdict (`pipe`).
+        let mark = acl.rule_marks.get(&rule_idx).map(|m| {
+            Action::new(ActionKind::Skbedit {
+                mark: *m,
+                mask: crate::pbr::MARK_MASK,
+                verdict: Verdict::Pipe,
+            })
+        });
         let gact = Action {
             kind: ActionKind::Gact(verdict(action)),
             cookie,
@@ -231,7 +239,12 @@ pub fn chain_requests(ifindex: u32, dir: Direction, chain: u32, acl: &Compiled) 
             protocol,
             handle: 0,
             kind: Kind::Flower(keys),
-            actions: mirror.into_iter().chain(sample).chain([gact]).collect(),
+            actions: mirror
+                .into_iter()
+                .chain(sample)
+                .chain(mark)
+                .chain([gact])
+                .collect(),
             replace: false,
         })
     };
@@ -575,6 +588,48 @@ mod tests {
                 ActionKind::Gact(Verdict::Ok)
             ]
         );
+    }
+
+    /// #1790: a PBR rule marks (`skbedit`, the PBR byte, `pipe`) right before
+    /// its verdict; a trailing PBR permit under a permit default is kept.
+    #[test]
+    fn a_pbr_rule_marks_before_its_verdict_and_is_never_trailing() {
+        let acl = Acl {
+            rules: vec![AclRule {
+                name: "p".into(),
+                action: AclAction::Permit,
+                destination: Some("198.51.100.0/24".parse().unwrap()),
+                next_hop: Some("192.0.2.9".parse().unwrap()),
+                ..Default::default()
+            }],
+            default_action: AclAction::Permit,
+            ..Default::default()
+        };
+        let mut c = compile(&acl).unwrap();
+        assert_eq!(c.trailing, Vec::<u32>::new());
+        let mut cfg = nos_proto::Config::default();
+        cfg.acls.push(acl.clone());
+        c.rule_marks = crate::pbr::rule_marks(&acl, &crate::pbr::slots(&cfg));
+        let Request::AddFilter(f) = &chain_requests(9, Direction::In, ACL_CHAIN_A, &c)[0] else {
+            panic!("a filter first");
+        };
+        let kinds: Vec<_> = f.actions.iter().map(|a| a.kind.clone()).collect();
+        assert_eq!(
+            kinds,
+            [
+                ActionKind::Skbedit {
+                    mark: 0x0001_0000,
+                    mask: crate::pbr::MARK_MASK,
+                    verdict: Verdict::Pipe
+                },
+                ActionKind::Gact(Verdict::Ok)
+            ]
+        );
+        // The plan sets the marks.
+        let plan = crate::plan::Compiler::default().plan(&cfg);
+        assert_eq!(plan.acls[""].rule_marks.len(), 1);
+        assert_eq!(plan.pbr.len(), 1);
+        assert_eq!(plan.pbr_acls.len(), 1);
     }
 
     #[test]

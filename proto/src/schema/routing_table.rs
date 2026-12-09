@@ -131,6 +131,33 @@ pub struct Redistribute {
     pub tag: Option<u32>,
 }
 
+/// `import routing-table <from>` (#1762): this table takes the best routes
+/// of table `from` (every source, `Connected` included; never a route
+/// `from` itself imported), filtered by `policy`, as `Leak` candidates
+/// installed `dev <from's vrf>`.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Cli, Default)]
+pub struct RouteImport {
+    /// The source routing table; the key.
+    #[cli(key)]
+    pub from: String,
+    /// A `PolicyDefinition` (or `accept-all`/`deny-all`) the routes pass
+    /// through; it sees `this.prefix` and `this.bgp.tag`. `None` accepts all.
+    #[serde(default)]
+    #[cli(topic = RoutingTableImportRoutes)]
+    pub policy: Option<String>,
+    /// Administrative distance of the leaked routes; `None` = 200.
+    #[serde(default)]
+    #[cli(topic = RoutingTableImportRoutes)]
+    pub distance: Option<u8>,
+    /// Tag stamped on the leaked routes (`show route`); `None` keeps the
+    /// source route's own.
+    #[serde(default)]
+    #[cli(topic = RoutingTableImportRoutes)]
+    pub tag: Option<u32>,
+}
+
 /// Default tag of a redistribution rule: ASCII "NOS" followed by a zero
 /// byte (1313821440). Tags must be network-consistent: never change it.
 pub const REDISTRIBUTE_TAG_DEFAULT: u32 = 0x4E4F_5300;
@@ -474,6 +501,13 @@ pub struct RoutingTable {
     #[cli(topic = RoutingTableDescription, words = "description")]
     pub description: Option<String>,
 
+    /// Route leaking (#1762): the other tables whose best routes this one
+    /// imports. `#[garde(skip)]`: checked by `valid_route_imports` (it needs
+    /// the other tables).
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = RoutingTableImportRoutes, words = "import routing-table")]
+    pub import_routes: Vec<RouteImport>,
     /// Routed multicast in this table (#1827): `nos-mrouted` opens one MRT
     /// socket pair for it. Checked by `multicast::valid_multicast`.
     #[serde(default)]
@@ -629,6 +663,49 @@ pub(crate) fn valid_redistribute_rules(tables: &[RoutingTable], ctx: &Config) ->
     for table in tables {
         valid_table_evpn(table, ctx)?;
         valid_table_vpn(table, ctx)?;
+        valid_route_imports(table, tables, ctx)?;
+    }
+    Ok(())
+}
+
+/// `import routing-table` (#1762): the source exists, is not the table
+/// itself and appears once; the policy exists; distance 0 and tag 0 mean
+/// nothing.
+fn valid_route_imports(
+    table: &RoutingTable,
+    tables: &[RoutingTable],
+    ctx: &Config,
+) -> garde::Result {
+    for (i, import) in table.import_routes.iter().enumerate() {
+        if import.from == table.name {
+            return Err(garde::Error::new(
+                "import routing-table: a table cannot import itself",
+            ));
+        }
+        if !tables.iter().any(|t| t.name == import.from) {
+            return Err(garde::Error::new(
+                "import routing-table: referenced routing table does not exist",
+            ));
+        }
+        if table.import_routes[..i]
+            .iter()
+            .any(|o| o.from == import.from)
+        {
+            return Err(garde::Error::new(
+                "import routing-table: duplicate source table",
+            ));
+        }
+        redistribute_policy_reference_valid(import.policy.as_ref(), ctx)?;
+        if import.distance == Some(0) {
+            return Err(garde::Error::new(
+                "import routing-table: distance must be 1 to 255",
+            ));
+        }
+        if import.tag == Some(0) {
+            return Err(garde::Error::new(
+                "import routing-table: tag 0 means no tag",
+            ));
+        }
     }
     Ok(())
 }
@@ -913,6 +990,7 @@ mod tests {
 
     fn table(name: &str, bgp_instance: Option<&str>, sri: Option<&str>) -> RoutingTable {
         RoutingTable {
+            import_routes: Vec::new(),
             multicast_routing: crate::schema::MulticastRouting::default(),
             description: None,
             distance: crate::schema::RoutingTableDistance::default(),
@@ -964,6 +1042,7 @@ mod tests {
             peers: Vec::new(),
             cluster_id: None,
             maximum_paths: None,
+            maximum_paths_weighted: false,
             confederation: crate::schema::BgpConfederation::default(),
             mac_mobility: crate::schema::BgpMacMobility::default(),
             rpki_caches: Vec::new(),
@@ -1039,6 +1118,49 @@ mod tests {
             serde_json::from_value::<RoutingTableDistance>(j).unwrap(),
             d
         );
+    }
+
+    /// #1762: `import routing-table` names another existing table once, an
+    /// existing policy, and no distance or tag 0.
+    #[test]
+    fn route_import_validation() {
+        let check = |imports: Vec<RouteImport>| {
+            let mut dst = table("dst", None, None);
+            dst.import_routes = imports;
+            let cfg = config_with(vec![dst, table("src", None, None)], vec![], vec![]);
+            cfg.validate_with(&cfg)
+        };
+        let imp = |from: &str| RouteImport {
+            from: from.into(),
+            ..Default::default()
+        };
+        assert!(check(vec![imp("src")]).is_ok());
+        assert!(check(vec![imp("dst")]).is_err(), "itself");
+        assert!(check(vec![imp("nope")]).is_err(), "unknown table");
+        assert!(check(vec![imp("src"), imp("src")]).is_err(), "duplicate");
+        for bad in [
+            RouteImport {
+                policy: Some("nope".into()),
+                ..imp("src")
+            },
+            RouteImport {
+                distance: Some(0),
+                ..imp("src")
+            },
+            RouteImport {
+                tag: Some(0),
+                ..imp("src")
+            },
+        ] {
+            assert!(check(vec![bad.clone()]).is_err(), "{bad:?}");
+        }
+        assert!(check(vec![RouteImport {
+            policy: Some("accept-all".into()),
+            distance: Some(20),
+            tag: Some(7),
+            ..imp("src")
+        }])
+        .is_ok());
     }
 
     #[test]

@@ -655,6 +655,7 @@ pub fn ilm_routes(
         ilm.entry(label)
             .or_default()
             .extend(r.labels.iter().map(|(&gw, stack)| nos_proto::NextHop {
+                weight: None,
                 gateway: gw.into(),
                 interface_id: None,
                 labels: stack.clone(),

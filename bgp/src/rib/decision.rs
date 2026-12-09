@@ -81,7 +81,8 @@ pub(super) fn peer_rank(route: &RibRoute) -> u8 {
 /// peer" (picks the iBGP admin distance in `nos-ribd`); the very last is the
 /// best path's local route tag (#1561, never on the wire), which `nos-ribd`'s
 /// loop filter reads; then the labels to push toward the (single) next hop
-/// of a labeled-unicast winner (#1819), empty otherwise.
+/// of a labeled-unicast winner (#1819), empty otherwise; last the UCMP
+/// weight of each next hop (#1783), empty for equal cost.
 pub type Hops = (
     Vec<IpAddr>,
     Option<IpAddr>,
@@ -89,6 +90,7 @@ pub type Hops = (
     Option<u32>,
     bool,
     Option<u32>,
+    Vec<u32>,
     Vec<u32>,
 );
 
@@ -292,6 +294,60 @@ pub(super) fn multipath_next_hops(
     }
     hops.sort_unstable();
     hops
+}
+
+/// `maximum-paths N weighted` (#1783): the kernel weight of each of `hops`
+/// (the multipath set) from the link-bandwidth community of the best tie
+/// using it. Empty (equal cost) for a single hop or when any hop's path
+/// lacks a usable (positive, finite) bandwidth.
+pub(super) fn multipath_weights(
+    candidates: &[Candidate],
+    best: &RibRoute,
+    igp: &HashMap<IpNet, u32>,
+    hops: &[IpAddr],
+) -> Vec<u32> {
+    if hops.len() < 2 {
+        return Vec::new();
+    }
+    let ties = multipath_ties(candidates, best, igp, usize::MAX);
+    let bandwidths: Option<Vec<u64>> = hops
+        .iter()
+        .map(|h| {
+            let r = ties.iter().find(|r| r.next_hop == Some(*h))?;
+            let (_, bw) = nos_rpl::vm::link_bandwidth(&r.extended_communities)?;
+            u64::try_from(bw).ok().filter(|&b| b > 0)
+        })
+        .collect();
+    bandwidths.map_or_else(Vec::new, |b| ucmp_weights(&b))
+}
+
+/// Bandwidths (all positive) to kernel weights: divided by their greatest
+/// common divisor, then, when they still sum above 255, scaled so they sum
+/// to at most 255 with every weight at least 1 (owner decision, #1783).
+pub(super) fn ucmp_weights(bandwidths: &[u64]) -> Vec<u32> {
+    const CAP: u64 = 255;
+    let gcd = |mut a: u64, mut b: u64| {
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        a
+    };
+    let g = bandwidths.iter().copied().fold(0, gcd).max(1);
+    let w: Vec<u64> = bandwidths.iter().map(|b| b / g).collect();
+    let sum: u128 = w.iter().map(|&x| u128::from(x)).sum();
+    let n = w.len() as u64;
+    if sum <= u128::from(CAP) || n >= CAP {
+        // `n >= CAP` cannot happen (maximum-paths <= 64); kept total.
+        return w
+            .iter()
+            .map(|&x| u32::try_from(x.min(CAP)).unwrap_or(1))
+            .collect();
+    }
+    // Each gets 1 plus its share of what is left, so the sum stays <= 255.
+    let spare = u128::from(CAP - n);
+    w.iter()
+        .map(|&x| 1 + u32::try_from(u128::from(x) * spare / sum).unwrap_or(0))
+        .collect()
 }
 
 /// The candidates eligible to share `best`'s multipath set (decision order,
@@ -501,9 +557,14 @@ pub(super) fn build_advertisement_with(
         _ => {}
     }
     // RFC 4360 §6: non-transitive extended communities (type bit 0x40)
-    // don't leave the AS (kept across a confederation, like MED).
-    if !outbox.is_ibgp && !outbox.is_confed {
-        adjusted.extended_communities.retain(|c| c >> 62 & 1 == 0);
+    // don't leave the AS (kept across a confederation, like MED). Only the
+    // received ones: one our own export policy or a local route carries
+    // (a link bandwidth for the eBGP neighbour, #1783) is sent.
+    if !outbox.is_ibgp && !outbox.is_confed && matches!(best.origin, RouteOrigin::Peer(_)) {
+        let received = &best.extended_communities;
+        adjusted
+            .extended_communities
+            .retain(|c| c >> 62 & 1 == 0 || !received.contains(c));
     }
     // RFC 8097 §2: at most one, regenerated from our own state.
     adjusted

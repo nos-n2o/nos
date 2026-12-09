@@ -776,6 +776,11 @@ pub fn format_ext_community(c: u64) -> String {
             u32::from_be_bytes([b[2], b[3], b[4], b[5]]),
             u16::from_be_bytes([b[6], b[7]])
         ),
+        // #1783 link bandwidth: `lb:<AS>:<bytes per second>`.
+        _ if nos_rpl::vm::is_link_bandwidth(c) => {
+            let (asn, bw) = nos_rpl::vm::link_bandwidth(&[c]).unwrap_or_default();
+            format!("lb:{asn}:{bw}")
+        }
         (0x03, _) if b[1] == 0x0c => format!("encap:{}", u16::from_be_bytes([b[6], b[7]])),
         // RFC 7432 §7.8: an all-zero-value flag, no fields to render.
         (0x03, _) if b[1] == 0x0d => "default-gw".to_string(),
@@ -1063,6 +1068,15 @@ mod tests {
         );
         assert_eq!(format_ext_community(0x0203_0001_0000_0009), "RO:65536:9");
         assert_eq!(format_ext_community(0x030c_0000_0000_0008), "encap:8");
+        // #1783: link bandwidth, both type bytes, AS then bytes per second.
+        assert_eq!(
+            format_ext_community(0x4004_fde9_0000_0000 | u64::from(1.25e8f32.to_bits())),
+            "lb:65001:125000000"
+        );
+        assert_eq!(
+            format_ext_community(0x0004_0007_0000_0000 | u64::from(3000f32.to_bits())),
+            "lb:7:3000"
+        );
         assert_eq!(format_ext_community(0x030d_0000_0000_0000), "default-gw");
         assert_eq!(
             format_ext_community(0x0603_0211_2233_4455),

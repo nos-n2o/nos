@@ -1082,6 +1082,7 @@ mod tests {
 
     fn table(name: &str) -> RoutingTable {
         RoutingTable {
+            import_routes: Vec::new(),
             multicast_routing: crate::schema::MulticastRouting::default(),
             description: None,
             distance: crate::schema::RoutingTableDistance::default(),

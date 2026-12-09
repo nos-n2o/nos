@@ -328,6 +328,7 @@ pub fn ilm(
             r.labels
                 .iter()
                 .map(|(&(gw, ifindex), stack)| NextHop {
+                    weight: None,
                     gateway: gw,
                     interface_id: Some(ifindex),
                     labels: stack.clone(),
@@ -338,6 +339,7 @@ pub fn ilm(
     for &(label, gw, ifindex) in adjs {
         out.entry(label).or_insert_with(|| {
             vec![NextHop {
+                weight: None,
                 gateway: gw,
                 interface_id: Some(ifindex),
                 labels: Vec::new(),
@@ -764,6 +766,7 @@ mod tests {
             (24001, "fe80::2".parse().unwrap(), 2),
         ];
         let hop = |gw: &str, i: u32, labels: Vec<u32>| NextHop {
+            weight: None,
             gateway: gw.parse().unwrap(),
             interface_id: Some(i),
             labels,

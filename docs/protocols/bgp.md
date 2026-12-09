@@ -664,6 +664,33 @@ edge-1> show route rt1 198.51.100.1
   * via 10.50.0.3, 10.50.0.4 [bgp]
 ```
 
+#### Unequal-cost multipath (link bandwidth)
+
+`set maximum-paths weighted` weights each next hop of the multipath set by the link-bandwidth extended community of its path (type `0x40`, subtype `0x04`, bytes per second), so the kernel sends more traffic over the faster links.
+
+```
+edge-1(t9/bgp-instance:r1)> set maximum-paths 2
+edge-1(t9/bgp-instance:r1)> set maximum-paths weighted
+```
+
+```sh
+$C -X PUT -H 'Content-Type: application/json' -d 'true' $B/v1/transactions/t9/bgp-instance/r1/maximum-paths-weighted
+```
+
+- The weights are the bandwidths divided by their greatest common divisor; when they still sum above 255 they are scaled so the sum is at most 255, each at least 1.
+- A path without the community (or with 0, NaN or an infinite value) puts the whole set back to equal cost.
+- A bandwidth change of one path changes the weights in place: the kernel nexthop group is replaced, the route is not removed.
+- Set the community with a policy: `set this.bgp.link_bandwidth = <bytes per second>` (see [routing policy](routing-policy.md)). A received link bandwidth is non-transitive and is not sent to another AS; one set by this router's export or redistribute policy is.
+- Unicast BGP only: VPN import, EVPN and the IGPs stay equal cost. Cumulative (aggregate) bandwidth is not advertised.
+
+`show route` prints the weight of each hop, `GET /v1/routes/<table>` has `weights`, and `show bgp` renders the community as `lb:<AS>:<bytes per second>`:
+
+```
+edge-1> show route rt1 198.51.100.1
+198.51.100.0/24
+  * via 10.50.0.3 weight 1, 10.50.0.4 weight 3 [bgp]
+```
+
 ### Aggregation (RFC 4271 §9.2.2.2)
 
 `set aggregate-address <prefix>` on the instance makes the router originate `<prefix>` itself while at least one more specific route of it is in its best paths (learned, redistributed, or another aggregate). The aggregate is withdrawn when the last of these routes goes.

@@ -62,6 +62,10 @@ pub enum FieldId {
     BgpRemoteRole,
     /// `this.bgp.otc`: the RFC 9234 Only-To-Customer ASN after ingress, read-only.
     BgpOtc,
+    /// `this.bgp.link_bandwidth`: the link-bandwidth extended community
+    /// (type 0x40/0x00, subtype 0x04) in bytes per second, 0 when absent;
+    /// setting it replaces the community (#1783).
+    BgpLinkBandwidth,
 }
 
 /// The type of a [`FieldId`], as the checker sees it.
@@ -300,6 +304,14 @@ const FIELDS: &[(&[&str], FieldInfo)] = &[
             id: FieldId::BgpOtc,
             ty: FieldType::OptionalInt,
             mutable: false,
+        },
+    ),
+    (
+        &["bgp", "link_bandwidth"],
+        FieldInfo {
+            id: FieldId::BgpLinkBandwidth,
+            ty: FieldType::Int,
+            mutable: true,
         },
     ),
 ];

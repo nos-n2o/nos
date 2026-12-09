@@ -208,6 +208,7 @@ fn slots(prefix: IpNet, entry: &RibEntry) -> Vec<(Slot, Hops)> {
         out.push((
             (prefix, true),
             vec![NextHop {
+                weight: None,
                 gateway: backup,
                 interface_id: entry.backup_interface_id,
                 labels: entry.backup_labels.clone(),
@@ -229,7 +230,10 @@ type Hops = Vec<NextHop>;
 /// other gateway the kernel's Oif is derived (underlay/VRF) and stays out.
 /// The same gateway with two label stacks stays two hops, and a label-only
 /// change is a changed route (replace).
-type Key = Vec<(IpAddr, Option<u32>, Vec<u32>)>;
+///
+/// The fourth field is the hop's UCMP weight (#1783, 1 = equal cost): a
+/// weight-only change is a changed route.
+type Key = Vec<(IpAddr, Option<u32>, Vec<u32>, u32)>;
 
 /// `entry` with each pinned hop leaving over its link's ifindex (`ifindexes`
 /// by link name); unpinned hops stay as they are.
@@ -247,9 +251,11 @@ fn is_link_local(gateway: IpAddr) -> bool {
     matches!(gateway, IpAddr::V6(a) if a.segments()[0] & 0xffc0 == 0xfe80)
 }
 
-/// The interface a key carries for `gateway`: only a link-local one's.
+/// The interface a key carries for `gateway`: only a link-local one's, and
+/// a device route's (an unspecified gateway: a leaked route's source VRF,
+/// #1762).
 fn key_ifindex(gateway: IpAddr, ifindex: Option<u32>) -> Option<u32> {
-    ifindex.filter(|_| is_link_local(gateway))
+    ifindex.filter(|_| is_link_local(gateway) || gateway.is_unspecified())
 }
 
 fn key(hops: &[NextHop]) -> Key {
@@ -260,6 +266,7 @@ fn key(hops: &[NextHop]) -> Key {
                 h.gateway,
                 key_ifindex(h.gateway, h.interface_id),
                 h.labels.clone(),
+                h.weight.unwrap_or(1),
             )
         })
         .collect();
@@ -1101,7 +1108,7 @@ impl LinuxRibDriver {
         (backup, gid, gone_ok): (bool, Option<u32>, bool),
     ) -> Result<(), DriverError> {
         let key = key(hops);
-        let gateway = show_gateways(key.iter().map(|(gw, _, _)| gw));
+        let gateway = show_gateways(key.iter().map(|(gw, ..)| gw));
         let Some(route) = del_message(prefix, hops, table_id, backup, gid) else {
             warn!(%prefix, %gateway, table_id, "route prefix/gateway address family mismatch, skipping");
             return Ok(());
@@ -1336,7 +1343,7 @@ impl LinuxRibDriver {
                 result = nh_send(
                     Nexthop::Group(Group {
                         id: gid,
-                        members: plan.members.iter().map(|m| (*m, 1)).collect(),
+                        members: NexthopTable::weighted(&plan, &key),
                         fdb: false,
                     }),
                     0,
@@ -1367,11 +1374,13 @@ impl LinuxRibDriver {
                         == Some(gid)
                 })
                 .count();
+            let weights: Vec<u16> = key.iter().map(|(_, w)| *w).collect();
             info!(
                 id = gid,
                 members = key.len(),
                 slots,
                 table_id,
+                weights = ?weights,
                 "replaced nexthop group"
             );
             done.push((gid, slots));
@@ -1541,7 +1550,7 @@ impl LinuxRibDriver {
             .collect();
         let remove_failed = drain(to_remove.into_iter().map(|((prefix, backup), (key, _))| {
             let message = observed_by_slot.get(&(prefix, backup)).cloned();
-            let gateway = show_gateways(key.iter().map(|(gw, _, _)| gw));
+            let gateway = show_gateways(key.iter().map(|(gw, ..)| gw));
             async move {
                 if let Some(mut message) = message {
                     // The kernel answers ESRCH to a delete that carries
@@ -2129,10 +2138,10 @@ fn group_keys(records: &[NexthopRecord]) -> HashMap<u32, Key> {
                 .group
                 .as_ref()?
                 .iter()
-                .map(|(id, _)| {
+                .map(|(id, w)| {
                     let h = hops.get(id)?;
                     let gw = unmap(h.gateway?);
-                    Some((gw, key_ifindex(gw, h.oif), h.labels.clone()))
+                    Some((gw, key_ifindex(gw, h.oif), h.labels.clone(), u32::from(*w)))
                 })
                 .collect::<Option<_>>()?;
             k.sort_unstable();
@@ -2221,7 +2230,8 @@ impl LinuxRibDriver {
                 self.reject(hops, &std::io::Error::other("no egress for a member"));
                 return None;
             };
-            members.push((m.gateway, Some(oif), onlink, m.labels.clone()));
+            let weight = u16::try_from(h.weight.unwrap_or(1).max(1)).unwrap_or(u16::MAX);
+            members.push(((m.gateway, Some(oif), onlink, m.labels.clone()), weight));
         }
         members.sort();
         Some(members)
@@ -2271,15 +2281,17 @@ impl LinuxRibDriver {
         if result.is_ok() && plan.new_group {
             let nh = Nexthop::Group(Group {
                 id: plan.group,
-                members: plan.members.iter().map(|m| (*m, 1)).collect(),
+                members: NexthopTable::weighted(&plan, &members),
                 fdb: false,
             });
             result = nh_send(nh, 0).await;
             if result.is_ok() {
+                let weights: Vec<u16> = members.iter().map(|(_, w)| *w).collect();
                 info!(
                     id = plan.group,
                     members = plan.members.len(),
                     table_id,
+                    weights = ?weights,
                     "installed nexthop group"
                 );
             }
@@ -2312,7 +2324,7 @@ impl LinuxRibDriver {
     fn reject(&self, hops: &[NextHop], e: &std::io::Error) {
         let k = key(hops);
         if self.rejected.lock().unwrap().insert(k.clone()) {
-            let gateway = show_gateways(k.iter().map(|(gw, _, _)| gw));
+            let gateway = show_gateways(k.iter().map(|(gw, ..)| gw));
             warn!(%gateway, error = %e, "no nexthop group for these hops, installing them inline");
         }
     }
@@ -2575,19 +2587,39 @@ fn extract(route: &RouteMessage, groups: &HashMap<u32, Key>) -> Option<(Slot, Ke
                     gw,
                     key_ifindex(gw, Some(hop.interface_index)),
                     mpls::labels_of(&hop.attributes),
+                    // `rtnh_hops` is the weight minus one.
+                    u32::from(hop.hops) + 1,
                 ))
             })
             .collect(),
-        None => gateway_of(&route.attributes)
-            .map(|gw| {
-                let oif = route.attributes.iter().find_map(|a| match a {
-                    RouteAttribute::Oif(i) => Some(*i),
-                    _ => None,
+        None => {
+            let oif = route.attributes.iter().find_map(|a| match a {
+                RouteAttribute::Oif(i) => Some(*i),
+                _ => None,
+            });
+            // #1762: no gateway but a device is a leaked route (`dev <vrf>`).
+            let device = oif
+                .filter(|_| route.header.kind != RouteType::BlackHole)
+                .map(|_| {
+                    if route.header.address_family == AddressFamily::Inet6 {
+                        IpAddr::V6(Ipv6Addr::UNSPECIFIED)
+                    } else {
+                        IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+                    }
                 });
-                (gw, key_ifindex(gw, oif), mpls::labels_of(&route.attributes))
-            })
-            .into_iter()
-            .collect(),
+            gateway_of(&route.attributes)
+                .or(device)
+                .map(|gw| {
+                    (
+                        gw,
+                        key_ifindex(gw, oif),
+                        mpls::labels_of(&route.attributes),
+                        1,
+                    )
+                })
+                .into_iter()
+                .collect()
+        }
     };
     let discard = route.header.kind == RouteType::BlackHole;
     if key.is_empty() && !discard {
@@ -2624,10 +2656,11 @@ fn extract(route: &RouteMessage, groups: &HashMap<u32, Key>) -> Option<(Slot, Ke
 /// gateway).
 fn hops_of(key: &Key) -> Hops {
     key.iter()
-        .map(|(gateway, ifindex, labels)| NextHop {
+        .map(|(gateway, ifindex, labels, weight)| NextHop {
             gateway: *gateway,
             interface_id: *ifindex,
             labels: labels.clone(),
+            weight: (*weight != 1).then_some(*weight),
         })
         .collect()
 }
@@ -2635,12 +2668,12 @@ fn hops_of(key: &Key) -> Hops {
 /// The "removed route" log line, or "removed labelled route" (each hop's
 /// labels, in `key` order) for one that pushed labels.
 fn log_removed(prefix: IpNet, key: &Key, table_id: u32, backup: bool) {
-    let gateway = show_gateways(key.iter().map(|(gw, _, _)| gw));
-    if key.iter().all(|(_, _, l)| l.is_empty()) {
+    let gateway = show_gateways(key.iter().map(|(gw, ..)| gw));
+    if key.iter().all(|(_, _, l, _)| l.is_empty()) {
         let discard = key.is_empty();
         info!(%prefix, %gateway, table_id, backup, discard, "removed route");
     } else {
-        let labels: Vec<_> = key.iter().map(|(_, _, l)| l).collect();
+        let labels: Vec<_> = key.iter().map(|(_, _, l, _)| l).collect();
         info!(%prefix, labels = ?labels, %gateway, table_id, "removed labelled route");
     }
 }
@@ -2695,7 +2728,13 @@ fn build_route(
     if hops.is_empty() {
         builder = builder.kind(RouteType::BlackHole);
     } else if let [hop] = hops {
-        builder = builder.gateway(hop.gateway).ok()?;
+        // #1762: an unspecified gateway is a device route (a leaked route
+        // out of the source table's VRF device).
+        if hop.gateway.is_unspecified() {
+            builder = builder.scope(RouteScope::Link);
+        } else {
+            builder = builder.gateway(hop.gateway).ok()?;
+        }
         if let Some(interface_id) = hop.interface_id {
             builder = builder.output_interface(interface_id);
         }
@@ -2716,6 +2755,8 @@ fn build_route(
                 }
                 .build();
                 nh.attributes.extend(mpls::hop_encap(&h.labels));
+                // UCMP (#1783): `rtnh_hops` is the weight minus one.
+                nh.hops = u8::try_from(h.weight.unwrap_or(1).clamp(1, 256) - 1).unwrap_or(u8::MAX);
                 if onlink {
                     nh.flags.insert(RouteNextHopFlags::Onlink);
                 }
@@ -2795,7 +2836,7 @@ mod tests {
     fn k(hops: &[(&str, &[u32])]) -> Key {
         let mut k: Key = hops
             .iter()
-            .map(|(g, l)| (addr(g), None, l.to_vec()))
+            .map(|(g, l)| (addr(g), None, l.to_vec(), 1))
             .collect();
         k.sort_unstable();
         k
@@ -3177,6 +3218,7 @@ mod tests {
 
     fn hop(gw: &str, oif: Option<u32>, labels: &[u32]) -> NextHop {
         NextHop {
+            weight: None,
             gateway: addr(gw),
             interface_id: oif,
             labels: labels.to_vec(),
@@ -3271,8 +3313,8 @@ mod tests {
             Some((
                 (p, false),
                 vec![
-                    (addr("10.0.0.2"), None, vec![]),
-                    (addr("10.0.0.9"), None, vec![])
+                    (addr("10.0.0.2"), None, vec![], 1),
+                    (addr("10.0.0.9"), None, vec![], 1)
                 ]
             ))
         );
@@ -3288,8 +3330,8 @@ mod tests {
             Some((
                 (p, false),
                 vec![
-                    (addr("2001:db8::2"), None, vec![]),
-                    (addr("2001:db8::9"), None, vec![])
+                    (addr("2001:db8::2"), None, vec![], 1),
+                    (addr("2001:db8::9"), None, vec![], 1)
                 ]
             ))
         );
@@ -3324,9 +3366,9 @@ mod tests {
             .iter()
             .any(|a| matches!(a, RouteAttribute::Encap(_))));
         let want = vec![
-            (addr("10.0.0.2"), None, vec![100]),
-            (addr("10.0.0.2"), None, vec![300, 16]),
-            (addr("10.0.0.3"), None, vec![200]),
+            (addr("10.0.0.2"), None, vec![100], 1),
+            (addr("10.0.0.2"), None, vec![300, 16], 1),
+            (addr("10.0.0.3"), None, vec![200], 1),
         ];
         assert_eq!(key(&hops), want);
         assert_eq!(extract_route(&route), Some(((p, false), want.clone())));
@@ -3382,7 +3424,7 @@ mod tests {
         let route = build_route(p, &[plain("10.0.0.1")], 100, true, false).unwrap();
         assert_eq!(
             extract_route(&route),
-            Some(((p, true), vec![(addr("10.0.0.1"), None, vec![])]))
+            Some(((p, true), vec![(addr("10.0.0.1"), None, vec![], 1)]))
         );
         assert!(!route.header.flags.contains(RouteFlags::Onlink));
         let onlink = build_route(p, &[plain("10.0.0.1")], 100, false, true).unwrap();
@@ -3480,7 +3522,7 @@ mod tests {
             let route = build_route(p, &[hop(gw, Some(4), &[2000])], 100, false, true).unwrap();
             assert_eq!(
                 extract_route(&wire(&route)),
-                Some(((p, false), vec![(addr(gw), None, vec![2000])]))
+                Some(((p, false), vec![(addr(gw), None, vec![2000], 1)]))
             );
         }
     }
@@ -3507,7 +3549,7 @@ mod tests {
         );
         assert_eq!(
             extract_route(&route),
-            Some(((p, false), vec![(addr("10.50.0.3"), None, vec![1000])]))
+            Some(((p, false), vec![(addr("10.50.0.3"), None, vec![1000], 1)]))
         );
         // Removal builds the same message from the IPv4 gateway, no labels.
         assert!(build_route(p, &[plain("10.50.0.3")], 100, false, false).is_some());
@@ -3515,7 +3557,7 @@ mod tests {
         let v6 = build_route(p, &[plain("fd18::1")], 100, false, false).unwrap();
         assert_eq!(
             extract_route(&v6),
-            Some(((p, false), vec![(addr("fd18::1"), None, vec![])]))
+            Some(((p, false), vec![(addr("fd18::1"), None, vec![], 1)]))
         );
     }
 
@@ -3542,11 +3584,11 @@ mod tests {
         let (add, remove) = diff_routes(&old, &new);
         assert_eq!(
             add,
-            vec![((p, false), vec![(addr("10.0.0.2"), None, vec![2000])])]
+            vec![((p, false), vec![(addr("10.0.0.2"), None, vec![2000], 1)])]
         );
         assert_eq!(
             remove,
-            vec![((p, false), vec![(addr("10.0.0.2"), None, vec![1000])])]
+            vec![((p, false), vec![(addr("10.0.0.2"), None, vec![1000], 1)])]
         );
         assert_eq!(diff_routes(&old, &old), (vec![], vec![]));
         // An entry's hop order is not a change; one hop's labels are.
@@ -3559,6 +3601,7 @@ mod tests {
 
     fn hop2(gw: &str, oif: Option<u32>, labels: &[u32]) -> NextHop {
         NextHop {
+            weight: None,
             gateway: addr(gw),
             interface_id: oif,
             labels: labels.to_vec(),
@@ -3599,6 +3642,68 @@ mod tests {
         let keys = group_keys(&records);
         assert_eq!(keys.get(&12), Some(&key(&hops)));
         assert!(!keys.contains_key(&13) && !keys.contains_key(&10));
+    }
+
+    /// #1783: a weighted hop keys by its weight (a weight-only change is a
+    /// replace), dumps back the same from a group or an inline route, and an
+    /// inline multipath carries `rtnh_hops = weight - 1`.
+    #[test]
+    fn ucmp_weights_round_trip_and_change_the_key() {
+        let w = |gw: &str, weight: Option<u32>| NextHop {
+            weight,
+            ..plain(gw)
+        };
+        let p = net("10.9.0.0/24");
+        let hops = [w("10.0.0.1", Some(1)), w("10.0.0.2", Some(3))];
+        assert_ne!(key(&hops), key(&[plain("10.0.0.1"), plain("10.0.0.2")]));
+        assert_eq!(key(&[w("10.0.0.1", Some(1))]), key(&[plain("10.0.0.1")]));
+        let route = build_route(p, &hops, 100, false, false).unwrap();
+        let mp = route.attributes.iter().find_map(|a| match a {
+            RouteAttribute::MultiPath(h) => Some(h.clone()),
+            _ => None,
+        });
+        let weights: Vec<u8> = mp.unwrap().iter().map(|h| h.hops).collect();
+        assert_eq!(weights, [0, 2]);
+        assert_eq!(extract_route(&wire(&route)), Some(((p, false), key(&hops))));
+        // Read back as hops, the equal-cost hop has no weight.
+        assert_eq!(hops_of(&key(&hops))[0].weight, None);
+        assert_eq!(hops_of(&key(&hops))[1].weight, Some(3));
+        // A dumped group carries its member weights.
+        let records = [
+            rec(10, "10.0.0.1", 2, &[]),
+            rec(11, "10.0.0.2", 3, &[]),
+            NexthopRecord {
+                id: 12,
+                group: Some(vec![(10, 1), (11, 3)]),
+                ..Default::default()
+            },
+        ];
+        assert_eq!(group_keys(&records)[&12], key(&hops));
+    }
+
+    /// #1762: a leaked route is a device route (`dev <vrf>`, scope link, no
+    /// gateway) that dumps back as the same key, the ifindex kept; a
+    /// blackhole is not read as one.
+    #[test]
+    fn a_leaked_device_route_round_trips() {
+        for (p, any) in [("10.9.0.0/24", "0.0.0.0"), ("2001:db8:9::/64", "::")] {
+            let hop = NextHop {
+                interface_id: Some(42),
+                ..plain(any)
+            };
+            let route = build_route(net(p), std::slice::from_ref(&hop), 100, false, false).unwrap();
+            assert!(!route
+                .attributes
+                .iter()
+                .any(|a| matches!(a, RouteAttribute::Gateway(_))));
+            assert_eq!(route.header.scope, RouteScope::Link);
+            let (slot, key) = extract_route(&wire(&route)).unwrap();
+            assert_eq!(slot, (net(p), false));
+            assert_eq!(key, vec![(addr(any), Some(42), vec![], 1)]);
+            assert_eq!(hops_of(&key), vec![hop]);
+        }
+        let hole = build_route(net("10.8.0.0/24"), &[], 100, false, false).unwrap();
+        assert_eq!(extract_route(&wire(&hole)).unwrap().1, vec![]);
     }
 
     #[test]

@@ -69,7 +69,7 @@ docker compose up -d watchdog            # run the watchdog (it starts every dae
 docker compose run --rm cli              # interactive shell, as its own container, sharing configd's socket
 ```
 
-The Dockerfile's last stage, `lab`, is `runtime` plus `pamtester` (what `nos-e2e`'s `pam` phase drives), `libcap2-bin` for the stub's file capability, and the test stubs `nos-rtr-stub`, `nos-route-stub`, `nos-radius-stub` and `nos-tacacs-stub`; it is the default build target, and a production image is `docker build --target runtime .`.
+The Dockerfile's last stage, `lab`, is `runtime` plus `pamtester` (what `nos-e2e`'s `pam` phase drives), `libcap2-bin` for the stub's file capability, the test stubs `nos-rtr-stub`, `nos-route-stub`, `nos-radius-stub` and `nos-tacacs-stub`, and the traffic tools `ping`, `arping`, `tcpdump` and `ip` (`iputils-ping`, `iputils-arping`, `tcpdump`, `iproute2`) that phases may run in the containers (#1762); it is the default build target, and a production image is `docker build --target runtime .`.
 
 `watchdog` and `cli` share the same image and an `nos-run` volume mounted at `/run/nos`, so `cli` reaches the daemon over the same Unix socket path both binaries default to. `watchdog` also gets an `nos-data` volume at `/var/lib/nos` (one `0700` directory per daemon role, made by the watchdog) so `save`d config survives container restarts. `docker compose exec watchdog nos` still works too — it just runs the shell inside the watchdog's own container instead of a separate one.
 

@@ -535,6 +535,10 @@ module nos-config {
       type uint8;
       description "Set how many equal BGP paths a prefix installs (multipath).";
     }
+    leaf maximum_paths_weighted {
+      type boolean;
+      description "Weight the multipath set by link bandwidth (unequal-cost multipath).";
+    }
     container confederation {
       description "Make a BGP instance a member of an RFC 5065 confederation.";
       leaf identifier {
@@ -929,6 +933,25 @@ module nos-config {
     leaf description {
       type string;
       description "Set a description.";
+    }
+    list import_routes {
+      key "from";
+      description "Import the best routes of another routing table (route leaking).";
+      leaf from {
+        type string;
+      }
+      leaf policy {
+        type string;
+        description "Import the best routes of another routing table (route leaking).";
+      }
+      leaf distance {
+        type uint8;
+        description "Import the best routes of another routing table (route leaking).";
+      }
+      leaf tag {
+        type uint32;
+        description "Import the best routes of another routing table (route leaking).";
+      }
     }
     container multicast_routing {
       description "Routed multicast (IGMP/MLD, PIM-SM, PIM-SSM, BSR) in this table.";
@@ -3705,6 +3728,14 @@ module nos-config {
       leaf mirror {
         type string;
         description "Copy the matched packets to a mirror session.";
+      }
+      leaf next_hop {
+        type inet:ip-address;
+        description "Forward what this rule permits to a next hop (policy-based routing).";
+      }
+      leaf routing_table {
+        type string;
+        description "Look up what this rule permits in another routing table (policy-based routing).";
       }
     }
   }
