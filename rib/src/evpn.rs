@@ -78,8 +78,10 @@ fn candidate(r: &EvpnRoute, l3: &L3Vni) -> Option<(IpNet, IpAddr, Mac)> {
     if !r.ext_communities.iter().any(|c| l3.import.contains(c))
         || vni != Some(l3.vni)
         || r.next_hop == l3.vtep
-        || prefix.addr().is_ipv4() != l3.vtep.is_ipv4()
         || r.next_hop.is_ipv4() != l3.vtep.is_ipv4()
+        // An IPv6 prefix over an IPv4 VTEP goes via its IPv4-mapped address
+        // (the driver's neighbour); an IPv4 prefix over an IPv6 VTEP has none.
+        || (prefix.addr().is_ipv4() && l3.vtep.is_ipv6())
     {
         return None;
     }
@@ -98,8 +100,7 @@ fn candidate(r: &EvpnRoute, l3: &L3Vni) -> Option<(IpNet, IpAddr, Mac)> {
 
 /// The paths for one prefix among the `keys` naming it: lowest `(VTEP,
 /// Router's MAC)` first, one per VTEP, at most `l3.max_paths`; empty if none.
-// ponytail: same-family only (an IPv6 prefix over an IPv4 underlay needs the
-// RFC 5549-style `RTA_VIA` route); only PEs advertising the MAC+IP or Type-5
+// ponytail: no IPv4 prefix over an IPv6 underlay (needs `RTA_VIA`); only PEs advertising the MAC+IP or Type-5
 // route are members (no aliasing from Type-1 A-D routes, #1745).
 pub(crate) fn best_for<'a, S: BuildHasher>(
     received: &HashMap<EvpnKey, EvpnRoute, S>,
@@ -364,12 +365,14 @@ mod tests {
         let rmac = router_mac_ext([2, 0, 0, 0, 0, 3]);
         let received: HashMap<_, _> = [
             route("10.2.0.0/24", "10.50.0.3", vec![RT, rmac], 5000),
-            // Another RT, another VNI, no Router's MAC, our own VTEP, v6.
+            // Another RT, another VNI, no Router's MAC, our own VTEP; an
+            // IPv6 prefix over our IPv4 VTEP is kept (#1834), an IPv6 VTEP not.
             route("10.3.0.0/24", "10.50.0.3", vec![1, rmac], 5000),
             route("10.4.0.0/24", "10.50.0.3", vec![RT, rmac], 5001),
             route("10.5.0.0/24", "10.50.0.3", vec![RT], 5000),
             route("10.6.0.0/24", "10.50.0.2", vec![RT, rmac], 5000),
             route("2001:db8::/64", "10.50.0.3", vec![RT, rmac], 5000),
+            route("2001:db8:1::/64", "2001:db8::3", vec![RT, rmac], 5000),
             // A multicast or all-zero Router's MAC is malformed (withdraw).
             route(
                 "10.7.0.0/24",
@@ -388,8 +391,10 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let (entries, remotes) = desired(&received, &l3());
-        assert_eq!(entries.len(), 1, "{entries:?}");
+        let (mut entries, remotes) = desired(&received, &l3());
+        assert_eq!(entries.len(), 2, "{entries:?}");
+        entries.sort_by_key(|e| e.prefix.addr().is_ipv6());
+        assert_eq!(entries[1].prefix, "2001:db8::/64".parse::<IpNet>().unwrap());
         assert_eq!(entries[0].prefix, "10.2.0.0/24".parse::<IpNet>().unwrap());
         assert_eq!(entries[0].source, RouteSource::Evpn);
         assert_eq!(

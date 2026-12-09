@@ -201,8 +201,8 @@ fn entries<'a>(v: &'a Value, group: &str) -> Vec<&'a Value> {
 /// PEs' Type-3s, the SBD-SMET for a remote listener, routed delivery across
 /// the SBD (TTL minus 2: routed by the ingress PE into the SBD and by the
 /// egress PE out of it), local routing with no copy to the other PE, no copy
-/// to a PE without a listener, the leave, and one IPv6 SSM group routed into
-/// the SBD by the source's PE.
+/// to a PE without a listener, the leave, and one IPv6 SSM group (over the
+/// IPv4 underlay: router-b's RPF is the IPv6 Type-5 via the IPv4-mapped VTEP).
 /// Needs Linux >= 6.5 (VXLAN MDB) on the host kernel, like `evpn-mcast`.
 pub async fn evpn_oism(w: &mut World) -> anyhow::Result<()> {
     w.start_many(vec![
@@ -387,23 +387,22 @@ pub async fn evpn_oism(w: &mut World) -> anyhow::Result<()> {
     let want6 =
         format!("oism remote interest changed table={L3_TABLE} domain=sbd flows={SOURCE6},{G6}");
     a.wait(&want6).await?;
-    // router-a routes the IPv6 flow into the SBD. ponytail: router-b cannot
-    // accept it yet: `nos-ribd` installs no IPv6 Type-5 over an IPv4 VTEP
-    // (same-family only, `rib/src/evpn.rs`), so it has no RPF for the source.
-    // `GET /v1/mroute` does not hold an IPv6 entry long enough to read
-    // (its counters read back empty), so the install line is the proof.
-    let installed = format!(
-        "mroute installed table={L3_TABLE} group={G6} source={SOURCE6} iif=br[0-9]* oifs=br[0-9]*$"
-    );
-    let base = a.count(&installed);
+    // The first packets wait for both RPF lookups: repeat the stream once
+    // when it did not get through.
+    let mut got = (0, 0);
     for _ in 0..3 {
-        let _ = stream(w, (SRC, "eth0"), (RCV_B, "eth0"), SOURCE6, G6, 50).await?;
-        if a.count(&installed) > base {
+        got = stream(w, (SRC, "eth0"), (RCV_B, "eth0"), SOURCE6, G6, 50).await?;
+        if got.0 >= 45 {
             break;
         }
     }
-    a.wait_new(&installed, base, 20).await?;
-    log("router-a: the IPv6 flow is routed into the SBD");
+    if got.0 < 45 || got.1 != 6 {
+        bail!(
+            "router-b's listener got {} of 50 IPv6 packets with hop limit {}",
+            got.0,
+            got.1
+        );
+    }
 
     for h in [SRC, RCV_C, RCV_B] {
         w.dock.container_remove(h).await;
