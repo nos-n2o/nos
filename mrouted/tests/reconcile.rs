@@ -101,8 +101,11 @@ async fn tables_start_with_their_links_and_stop_with_the_config() {
     let rec = Rec::default();
     let opened = Arc::new(Mutex::new(Vec::new()));
     let (r, o) = (rec.clone(), opened.clone());
-    let open = move |id: u32, vrf: &str, _tx: &mpsc::Sender<Input>| {
+    let inputs: Arc<Mutex<Option<mpsc::Sender<Input>>>> = Arc::default();
+    let tx_slot = inputs.clone();
+    let open = move |id: u32, vrf: &str, tx: &mpsc::Sender<Input>| {
         o.lock().unwrap().push((id, vrf.to_string()));
+        *tx_slot.lock().unwrap() = Some(tx.clone());
         Ok(r.clone())
     };
     let tables: Tables = Arc::new(Mutex::new(BTreeMap::new()));
@@ -131,6 +134,26 @@ async fn tables_start_with_their_links_and_stop_with_the_config() {
     })
     .await;
     assert!(tables.lock().unwrap().contains_key("rt1"));
+    // A first packet: the RPF lookup goes to the fake nos-ribd (no route),
+    // the source is on `lo`, so the entry is installed.
+    let tx = inputs.lock().unwrap().clone().unwrap();
+    tx.send(Input::Upcall(nos_mroute::Upcall {
+        kind: nos_mroute::UpcallKind::NoCache,
+        vif: 0,
+        source: "127.0.0.9".parse().unwrap(),
+        group: "232.1.1.1".parse().unwrap(),
+        packet: Vec::new(),
+    }))
+    .await
+    .unwrap();
+    until("entry installed", || {
+        rec.0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|o| matches!(o, Output::AddMfc(_)))
+    })
+    .await;
     // The table leaves: its engine goes.
     fakes.configd.as_ref().unwrap().set_config(config(false));
     until("table stopped", || {

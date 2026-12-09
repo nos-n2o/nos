@@ -731,3 +731,318 @@ fn params_follow_the_link_settings() {
             && !is_link_local(a("ff0e::1"))
     );
 }
+
+#[test]
+fn bootstrap_waits_for_its_rpf_then_floods_and_feeds_the_rp_set() {
+    let (mut e, t0, _) = engine(
+        vec![
+            link("eth1", 2, &["10.1.0.1/24"], cfg(false, true)),
+            link("eth4", 4, &["10.4.0.1/24"], cfg(false, true)),
+        ],
+        MulticastRouting::default(),
+    );
+    neighbor_hello(&mut e, t0, 2, "10.1.0.2");
+    neighbor_hello(&mut e, t0, 4, "10.4.0.2");
+    let bsm = PimMessage::Bootstrap(codec::Bootstrap {
+        fragment_tag: 1,
+        hash_mask_len: 30,
+        priority: 50,
+        bsr: a("10.9.0.1"),
+        groups: vec![codec::BsrGroup {
+            range: net("239.0.0.0/8"),
+            rp_count: 1,
+            rps: vec![codec::BsrRp {
+                rp: a("10.9.0.7"),
+                holdtime: 150,
+                priority: 3,
+            }],
+        }],
+        no_forward: false,
+    });
+    // RPF of the BSR unknown: kept, a lookup goes out.
+    let out = pim(&mut e, t0, 2, "10.1.0.2", "224.0.0.13", &bsm);
+    assert!(out.contains(&Output::Lookup(a("10.9.0.1"))));
+    assert!(e.fams[0].pending_bsm.is_some());
+    // An unrelated answer leaves it pending; the BSR's answer replays it.
+    e.handle(t0, rpf("10.7.7.7", "eth4", Some("10.4.0.2")));
+    assert!(e.fams[0].pending_bsm.is_some());
+    let out = e.handle(t0, rpf("10.9.0.1", "eth1", Some("10.1.0.2")));
+    assert!(e.fams[0].pending_bsm.is_none());
+    // Flooded out of eth4 only, and the RP-Set has the BSR's RP.
+    assert!(sent_pim(&out)
+        .iter()
+        .any(|(i, _, m)| *i == 4 && matches!(m, PimMessage::Bootstrap(_))));
+    assert!(!sent_pim(&out)
+        .iter()
+        .any(|(i, _, m)| *i == 2 && matches!(m, PimMessage::Bootstrap(_))));
+    assert_eq!(e.rp_hash(a("239.1.1.1")).rp, Some(a("10.9.0.7")));
+    assert!(e.rp_set(t0).iter().any(|r| r.expires_secs > 0));
+    assert_eq!(e.bsr(t0)[0].bsr, Some(a("10.9.0.1")));
+    // Now known: a BSM from the wrong neighbor is not taken (no flood).
+    let out = pim(&mut e, t0, 4, "10.4.0.2", "224.0.0.13", &bsm);
+    assert_eq!(sent_pim(&out).len(), 0);
+    // A unicast BSM is taken whatever its RPF.
+    pim(&mut e, t0, 4, "10.4.0.2", "10.4.0.1", &bsm);
+    // A C-RP-Adv to a non-BSR changes nothing.
+    let adv = PimMessage::CandidateRpAdv(codec::CandidateRpAdv {
+        priority: 1,
+        holdtime: 150,
+        rp: a("10.1.0.7"),
+        groups: vec![],
+    });
+    assert_eq!(
+        mfcs(&pim(&mut e, t0, 2, "10.1.0.2", "10.1.0.1", &adv)).len(),
+        0
+    );
+    // Assert is not acted on; an IPv4 packet too short has no PIM message.
+    let assert_msg = PimMessage::Assert(codec::Assert {
+        group: a("239.1.1.1"),
+        source: a("10.7.0.9"),
+        rpt: false,
+        metric_preference: 1,
+        metric: 1,
+    });
+    assert_eq!(
+        pim(&mut e, t0, 2, "10.1.0.2", "224.0.0.13", &assert_msg).len(),
+        0
+    );
+    let short = Input::Pim {
+        v6: false,
+        ifindex: 2,
+        source: a("10.1.0.2"),
+        destination: None,
+        data: vec![0x45],
+    };
+    assert_eq!(e.handle(t0, short).len(), 0);
+    // Our own packets are ignored.
+    assert_eq!(
+        pim(&mut e, t0, 2, "10.1.0.1", "224.0.0.13", &assert_msg).len(),
+        0
+    );
+}
+
+#[test]
+fn neighbors_expire_the_dr_moves_and_lan_prunes_are_overridden() {
+    let (mut e, t0, _) = engine(
+        vec![
+            link("eth1", 2, &["10.1.0.1/24"], cfg(true, true)),
+            link("eth9", 9, &["10.9.0.1/24"], cfg(true, false)),
+        ],
+        MulticastRouting::default(),
+    );
+    // A higher address with DR priority: it becomes the DR.
+    neighbor_hello(&mut e, t0, 2, "10.1.0.9");
+    neighbor_hello(&mut e, t0, 2, "10.1.0.8");
+    assert_eq!(
+        e.interfaces(t0)
+            .iter()
+            .find(|i| i.interface == "eth1" && !i.ipv6)
+            .unwrap()
+            .dr,
+        Some(a("10.1.0.9"))
+    );
+    // Hello and J/P on a link without PIM or unknown: ignored.
+    neighbor_hello(&mut e, t0, 9, "10.9.0.2");
+    neighbor_hello(&mut e, t0, 77, "10.9.0.2");
+    let jp = |up: &str, prune: bool| {
+        let s = codec::EncodedSource {
+            addr: a("10.7.0.9"),
+            mask_len: 32,
+            sparse: true,
+            wildcard: false,
+            rpt: false,
+        };
+        PimMessage::JoinPrune(JoinPrune {
+            upstream: a(up),
+            holdtime: 210,
+            groups: vec![codec::JpGroup {
+                group: a("232.1.1.1"),
+                mask_len: 32,
+                joins: if prune { vec![] } else { vec![s.clone()] },
+                prunes: if prune { vec![s] } else { vec![] },
+            }],
+        })
+    };
+    assert_eq!(
+        pim(
+            &mut e,
+            t0,
+            9,
+            "10.9.0.2",
+            "224.0.0.13",
+            &jp("10.9.0.1", false)
+        )
+        .len(),
+        0
+    );
+    assert_eq!(
+        pim(
+            &mut e,
+            t0,
+            77,
+            "10.9.0.2",
+            "224.0.0.13",
+            &jp("10.9.0.1", false)
+        )
+        .len(),
+        0
+    );
+    // We join (S,G) toward 10.1.0.9; another router prunes it: we rejoin at once.
+    report(
+        &mut e,
+        t0,
+        9,
+        "10.9.0.5",
+        &igmp3(1, "232.1.1.1", &["10.7.0.9"]),
+    );
+    e.handle(t0, rpf("10.7.0.9", "eth1", Some("10.1.0.9")));
+    pim(
+        &mut e,
+        t0,
+        2,
+        "10.1.0.8",
+        "224.0.0.13",
+        &jp("10.1.0.9", true),
+    );
+    let out = e.poll(t0 + Duration::from_millis(10));
+    assert!(sent_pim(&out)
+        .iter()
+        .any(|(_, _, m)| matches!(m, PimMessage::JoinPrune(_))));
+    // A LAN prune addressed to us waits for the override interval.
+    pim(
+        &mut e,
+        t0,
+        2,
+        "10.1.0.8",
+        "224.0.0.13",
+        &jp("10.1.0.1", false),
+    );
+    pim(
+        &mut e,
+        t0,
+        2,
+        "10.1.0.8",
+        "224.0.0.13",
+        &jp("10.1.0.1", true),
+    );
+    assert!(e.fams[0].tree.next_deadline().is_some());
+    // The neighbors expire: down, and we are DR again.
+    e.poll(t0 + Duration::from_secs(200));
+    assert_eq!(e.neighbors(t0 + Duration::from_secs(200)).len(), 0);
+    assert!(e
+        .interfaces(t0)
+        .iter()
+        .any(|i| i.interface == "eth1" && i.is_dr));
+}
+
+#[test]
+fn star_g_view_mld_and_link_changes() {
+    let routing = MulticastRouting {
+        rp: vec![StaticRp {
+            address: a("10.9.9.9"),
+            groups: vec![],
+            r#override: false,
+        }],
+        ..MulticastRouting::default()
+    };
+    let (mut e, t0, _) = engine(
+        vec![link(
+            "eth1",
+            2,
+            &["10.1.0.1/24", "fe80::1/64"],
+            cfg(true, true),
+        )],
+        routing,
+    );
+    neighbor_hello(&mut e, t0, 2, "10.1.0.2");
+    let star = PimMessage::JoinPrune(JoinPrune {
+        upstream: a("10.1.0.1"),
+        holdtime: 210,
+        groups: vec![codec::JpGroup {
+            group: a("239.1.1.1"),
+            mask_len: 32,
+            joins: vec![codec::EncodedSource {
+                addr: a("10.9.9.9"),
+                mask_len: 32,
+                sparse: true,
+                wildcard: true,
+                rpt: true,
+            }],
+            prunes: vec![],
+        }],
+    });
+    pim(&mut e, t0, 2, "10.1.0.2", "224.0.0.13", &star);
+    e.handle(t0, rpf("10.9.9.9", "eth1", Some("10.1.0.2")));
+    let v = e.mroutes(t0);
+    let sg = v.iter().find(|m| m.source.is_none()).unwrap();
+    assert_eq!(
+        (sg.rp, sg.rpf_neighbor, sg.oifs.clone()),
+        (
+            Some(a("10.9.9.9")),
+            Some(a("10.1.0.2")),
+            vec!["eth1".to_string()]
+        )
+    );
+    // An MLDv2 report on the IPv6 side (link-local own address).
+    let mut mld = vec![143, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0];
+    mld.extend_from_slice(&"ff0e::1".parse::<std::net::Ipv6Addr>().unwrap().octets());
+    e.handle(
+        t0,
+        Input::Membership {
+            v6: true,
+            ifindex: 2,
+            source: a("fe80::9"),
+            data: mld,
+        },
+    );
+    assert!(e.membership(t0).iter().any(|m| m.group == a("ff0e::1")));
+    // Undecodable IGMP, unknown link, a query from another router.
+    assert_eq!(
+        e.handle(
+            t0,
+            Input::Membership {
+                v6: false,
+                ifindex: 2,
+                source: a("10.1.0.9"),
+                data: vec![0x45]
+            }
+        )
+        .len(),
+        0
+    );
+    assert_eq!(
+        report(&mut e, t0, 77, "10.1.0.9", &igmp3(2, "239.5.5.5", &[])).len(),
+        0
+    );
+    let mut q = vec![0x11, 100, 0, 0, 0, 0, 0, 0, 2, 125, 0, 0];
+    let c = igmp::checksum(&q);
+    q[2..4].copy_from_slice(&c.to_be_bytes());
+    e.handle(
+        t0,
+        Input::Membership {
+            v6: false,
+            ifindex: 2,
+            source: a("10.1.0.0"),
+            data: ip4("10.1.0.0", "224.0.0.1", 2, &q),
+        },
+    );
+    assert!(!e.interfaces(t0).iter().find(|i| !i.ipv6).unwrap().querier);
+    // Settings change in place, then PIM and IGMP go off the link.
+    let mut c2 = cfg(true, true);
+    c2.pim.dr_priority = Some(9);
+    e.handle(
+        t0,
+        Input::Links(vec![link("eth1", 2, &["10.1.0.1/24", "fe80::1/64"], c2)]),
+    );
+    e.handle(
+        t0,
+        Input::Links(vec![link(
+            "eth1",
+            2,
+            &["10.1.0.1/24", "fe80::1/64"],
+            cfg(false, false),
+        )]),
+    );
+    assert!(e.interfaces(t0).iter().all(|i| !i.pim && !i.membership));
+    assert!(e.next_deadline().is_some());
+}
