@@ -37,11 +37,7 @@ impl Engine {
                 f.next_jp = now + period.unwrap_or(Duration::from_secs(60));
                 self.reconcile_upstream(now, i, true, &mut out);
             }
-            let actions = self.fams[i]
-                .bsr
-                .as_mut()
-                .map(|b| b.poll(now))
-                .unwrap_or_default();
+            let actions = self.fams[i].bsr.as_mut().map_or_default(|b| b.poll(now));
             changed |= self.bsr_actions(now, i, None, actions, &mut out);
         }
         if now >= self.next_counters {
@@ -68,10 +64,7 @@ impl Engine {
             let (actions, device) = {
                 let l = self.fams[i].links.get_mut(&ifindex).expect("listed");
                 (
-                    l.membership
-                        .as_mut()
-                        .map(|m| m.poll(now))
-                        .unwrap_or_default(),
+                    l.membership.as_mut().map_or_default(|m| m.poll(now)),
                     l.device.clone(),
                 )
             };
@@ -205,16 +198,14 @@ impl Engine {
                 let actions = self.fams[i]
                     .bsr
                     .as_mut()
-                    .map(|x| x.on_bootstrap(now, &b, rpf_ok))
-                    .unwrap_or_default();
+                    .map_or_default(|x| x.on_bootstrap(now, &b, rpf_ok));
                 self.bsr_actions(now, i, Some(ifindex), actions, out)
             }
             PimMessage::CandidateRpAdv(c) => {
                 let actions = self.fams[i]
                     .bsr
                     .as_mut()
-                    .map(|x| x.on_candidate_rp_adv(now, &c))
-                    .unwrap_or_default();
+                    .map_or_default(|x| x.on_candidate_rp_adv(now, &c));
                 self.bsr_actions(now, i, None, actions, out)
             }
             // ponytail: Assert is unit-tested (`pim::assert`) and not wired
@@ -273,8 +264,7 @@ impl Engine {
             let actions = self.fams[i]
                 .bsr
                 .as_mut()
-                .map(|x| x.on_bootstrap(now, &b, ok))
-                .unwrap_or_default();
+                .map_or_default(|x| x.on_bootstrap(now, &b, ok));
             if self.bsr_actions(now, i, Some(ifindex), actions, out) {
                 self.recompute(now, out);
             }

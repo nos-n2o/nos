@@ -59,8 +59,8 @@ The project's Claude tooling is tracked in `.claude/`, so every worktree (incl. 
 | `ntp/` | `nos-ntp` | NTP/NTS client (`nos-ntpd`), the only process with `cap_sys_time` — `ntp/CLAUDE.md` |
 | `probe/` | `nos-probe` | ping/traceroute/mtr (`nos-probed`, `cap_net_raw` only) — `probe/CLAUDE.md` |
 | `probe-socket/` | `nos-probe-socket` | Raw ICMP/UDP socket FFI for `nos-probed`; no NOS deps |
-| `mroute/` | `nos-mroute` | Linux multicast routing FFI (MRT/MRT6, VIFs, MFC, upcalls, raw PIM socket) for `nos-mrouted`; no NOS deps |
-| `mrouted/` | `nos-mrouted` | Routed multicast (`nos-mrouted`, one fixed process): IGMP/MLD router side, PIM-SM/SSM, BSR — `mrouted/CLAUDE.md` |
+| `mroute/` | `nos-mroute` | MRT/MRT6, raw PIM socket FFI; no NOS deps |
+| `mrouted/` | `nos-mrouted` | IGMP/MLD, PIM-SM/SSM, BSR — `mrouted/CLAUDE.md` |
 | `relay/` | `nos-relay` | DHCPv4/v6 relay (`nos-relayd`) over `nos-dhcp` packet edits — `relay/CLAUDE.md` |
 | `radv/` | `nos-radv` | IPv6 Router Advertisements (`nos-radvd`), one fixed process, raw ICMPv6 per `ra-profile` link — `radv/CLAUDE.md` |
 | `radv-socket/` | `nos-radv-socket` | Raw ICMPv6 socket FFI for `nos-radv`; no NOS deps |

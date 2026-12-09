@@ -41,9 +41,9 @@ impl Engine {
                     group: *g,
                     kind: MrouteKind::Sg,
                     iif: m.map(|m| Self::vif_name(f, m.iif)),
-                    oifs: m
-                        .map(|m| m.oifs.iter().map(|(v, _)| Self::vif_name(f, *v)).collect())
-                        .unwrap_or_default(),
+                    oifs: m.map_or_default(|m| {
+                        m.oifs.iter().map(|(v, _)| Self::vif_name(f, *v)).collect()
+                    }),
                     rp: self.rp_of(*g),
                     rpf_neighbor: self.rpf.get(s).cloned().flatten().and_then(|r| r.neighbor),
                     spt: fl.spt,

@@ -500,8 +500,7 @@ impl Bsr {
     #[must_use]
     pub fn expires_in(&self, now: Instant) -> Duration {
         self.bs_timer
-            .map(|t| t.saturating_duration_since(now))
-            .unwrap_or_default()
+            .map_or_default(|t| t.saturating_duration_since(now))
     }
 }
 

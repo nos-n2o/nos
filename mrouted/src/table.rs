@@ -82,9 +82,9 @@ pub async fn run<K: Kernel>(
                 apply_setup(&engine, &setup.borrow_and_update().clone(), &mut links)
             }
             Some(input) = inputs.recv() => {
-                engine.lock().map(|mut e| e.handle(Instant::now(), input)).unwrap_or_default()
+                engine.lock().map_or_default(|mut e| e.handle(Instant::now(), input))
             }
-            () = sleep => engine.lock().map(|mut e| e.poll(Instant::now())).unwrap_or_default(),
+            () = sleep => engine.lock().map_or_default(|mut e| e.poll(Instant::now())),
         };
         let _ = now;
         execute(&engine, &mut kernel, outs, &inputs_tx, &lookup, &links);

@@ -55,8 +55,7 @@ async fn serve(incoming: Incoming, tables: Tables) {
 fn engines(tables: &Tables) -> Vec<Arc<Mutex<Engine>>> {
     tables
         .lock()
-        .map(|t| t.values().cloned().collect())
-        .unwrap_or_default()
+        .map_or_default(|t| t.values().cloned().collect())
 }
 
 fn each<T>(all: &[Arc<Mutex<Engine>>], f: impl Fn(&Engine) -> Vec<T>) -> Vec<T> {

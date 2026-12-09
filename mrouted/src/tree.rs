@@ -164,16 +164,14 @@ impl Tree {
     pub fn links(&self, key: Key) -> BTreeSet<u32> {
         self.joins
             .get(&key)
-            .map(|l| l.keys().copied().collect())
-            .unwrap_or_default()
+            .map_or_default(|l| l.keys().copied().collect())
     }
 
     /// The links that `(S,G,rpt)`-pruned `(s, g)`.
     pub fn rpt_pruned(&self, s: IpAddr, g: IpAddr) -> BTreeSet<u32> {
         self.rpt_prunes
             .get(&(s, g))
-            .map(|l| l.keys().copied().collect())
-            .unwrap_or_default()
+            .map_or_default(|l| l.keys().copied().collect())
     }
 
     /// Every key with join state.
