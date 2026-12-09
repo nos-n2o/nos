@@ -109,6 +109,7 @@ pub fn parse_ilm(s: &str) -> Result<IlmRoute, String> {
                 .map(|l| l.parse().map_err(|_| bad("bad out label")))
                 .collect::<Result<_, _>>()?;
             vec![NextHop {
+                weight: None,
                 gateway: gw.parse().map_err(|_| bad("bad gateway"))?,
                 interface_id: None,
                 labels,
@@ -471,6 +472,7 @@ mod tests {
     #[test]
     fn unresolved_hops_are_dropped_and_named() {
         let hop = |gw: &str, labels: Vec<u32>| NextHop {
+            weight: None,
             gateway: gw.parse().unwrap(),
             interface_id: None,
             labels,
@@ -492,6 +494,7 @@ mod tests {
 
     fn hop(gw: &str, ifx: u32, labels: Vec<u32>) -> NextHop {
         NextHop {
+            weight: None,
             gateway: gw.parse().unwrap(),
             interface_id: Some(ifx),
             labels,

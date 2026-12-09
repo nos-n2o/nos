@@ -26,6 +26,7 @@ clap               = { workspace = true }
 anyhow             = { workspace = true }
 tracing-subscriber = { workspace = true }
 nos-proto          = { workspace = true }
+nos-rpl            = { workspace = true }
 nos-log-client     = { workspace = true }
 tokio-util         = { workspace = true }
 futures            = { workspace = true }

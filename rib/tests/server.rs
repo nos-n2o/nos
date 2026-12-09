@@ -398,6 +398,7 @@ async fn push_bgp_routes_full_inserts_into_shared_rib_and_applies_to_driver() {
     writer
         .send(RibRequest::PushBgpRoutes(vec![
             nos_proto::BgpRouteUpdate::Full(vec![nos_proto::BgpRoute {
+                next_hop_weights: Vec::new(),
                 interfaces: std::collections::BTreeMap::new(),
                 next_hop_labels: Vec::new(),
                 tag: None,
@@ -458,6 +459,7 @@ async fn push_bgp_full_past_max_frame_is_chunked_and_applied_atomically() {
     };
     let routes: Vec<BgpRoute> = (0..N)
         .map(|i| BgpRoute {
+            next_hop_weights: Vec::new(),
             interfaces: std::collections::BTreeMap::new(),
             next_hop_labels: Vec::new(),
             tag: None,
@@ -698,6 +700,7 @@ async fn push_bgp_routes_add_only_calls_apply_delta_when_the_winner_changes() {
     let prefix: nos_proto::IpNet = "203.0.113.0/24".parse().unwrap();
     let next_hop: IpAddr = "203.0.113.1".parse().unwrap();
     let route = nos_proto::BgpRoute {
+        next_hop_weights: Vec::new(),
         interfaces: std::collections::BTreeMap::new(),
         next_hop_labels: Vec::new(),
         tag: None,
@@ -738,6 +741,7 @@ async fn push_bgp_routes_add_only_calls_apply_delta_when_the_winner_changes() {
     writer
         .send(RibRequest::PushBgpRoutes(vec![
             nos_proto::BgpRouteUpdate::Add(nos_proto::BgpRoute {
+                next_hop_weights: Vec::new(),
                 interfaces: std::collections::BTreeMap::new(),
                 next_hop_labels: Vec::new(),
                 tag: None,
@@ -786,6 +790,7 @@ async fn route_pushes_from_the_wrong_role_are_refused() {
         writer
             .send(RibRequest::PushBgpRoutes(vec![
                 nos_proto::BgpRouteUpdate::Add(nos_proto::BgpRoute {
+                    next_hop_weights: Vec::new(),
                     interfaces: std::collections::BTreeMap::new(),
                     next_hop_labels: Vec::new(),
                     tag: None,
@@ -881,6 +886,8 @@ async fn each_query_is_served_to_its_roles_and_refused_to_the_rest() {
     // `nos-sshd` binds inside the VRF but never needs the table id.
     let vrf_name = [&vrf[..], &[Role::Sshd, Role::Watchdog]].concat();
     let igp = [Role::User, Role::Restd, Role::Bgpd];
+    // `nos-acld` resolves a PBR rule's routing table (#1790).
+    let table_id = [&vrf[..], &[Role::Acld]].concat();
     let cases: [Case; 8] = [
         (
             "GetRoutes",
@@ -913,7 +920,7 @@ async fn each_query_is_served_to_its_roles_and_refused_to_the_rest() {
         (
             "GetTableId",
             || RibRequest::GetTableId,
-            &vrf,
+            &table_id,
             |e| matches!(e, RibEvent::TableId(None)),
         ),
         (
@@ -1032,6 +1039,7 @@ async fn bgp_pushes_are_refused_to_every_other_role() {
         let (mut r, mut w) = connect_as(&path, role.as_str(), "x").await;
         w.send(RibRequest::PushBgpRoutes(vec![
             nos_proto::BgpRouteUpdate::Add(nos_proto::BgpRoute {
+                next_hop_weights: Vec::new(),
                 interfaces: std::collections::BTreeMap::new(),
                 next_hop_labels: Vec::new(),
                 tag: None,
@@ -1177,4 +1185,141 @@ async fn ospf_push_for_another_instance_is_refused() {
     .unwrap();
     assert!(reply_or_closed(&mut r).await.is_none());
     assert!(rib.read().await.is_empty());
+}
+
+/// #1762: another `nos-ribd` subscribes to the best routes: a snapshot of
+/// the winners, then a delta when the table changes; a user may not.
+#[tokio::test]
+async fn subscribe_best_streams_a_snapshot_then_deltas() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("rib.sock");
+    let rib = Arc::new(RwLock::new(sample_rib()));
+    let _server = server::start(
+        &path,
+        "rt1".to_string(),
+        rib.clone(),
+        Arc::default(),
+        Arc::new(NoopRibDriver::default()),
+        &shared().identity("ribd", "rt1"),
+    )
+    .unwrap();
+
+    let (mut reader, mut writer) = connect_as(&path, "ribd", "blue").await;
+    writer.send(RibRequest::SubscribeBest).await.unwrap();
+    let Some(Ok(RibEvent::BestSnapshot { routes, last: true })) = reader.next().await else {
+        panic!("expected a closing snapshot");
+    };
+    assert_eq!(routes.len(), 2);
+    let extra: nos_proto::IpNet = "10.9.0.0/24".parse().unwrap();
+    rib.write().await.upsert(RibEntry {
+        prefix: extra,
+        next_hops: vec![("10.0.0.1".parse().unwrap(), None).into()],
+        source: RouteSource::Static,
+        backup: None,
+        backup_interface_id: None,
+        backup_tunnel: false,
+        backup_labels: Vec::new(),
+        distance: None,
+        tag: Some(4),
+        interfaces: std::collections::BTreeMap::new(),
+        class: None,
+    });
+    let event = tokio::time::timeout(std::time::Duration::from_secs(5), reader.next())
+        .await
+        .unwrap();
+    let Some(Ok(RibEvent::BestDelta { upserts, removes })) = event else {
+        panic!("expected a delta, got {event:?}");
+    };
+    assert_eq!(upserts.len(), 1);
+    assert_eq!((upserts[0].prefix, upserts[0].tag), (extra, Some(4)));
+    assert_eq!(removes, Vec::<nos_proto::IpNet>::new());
+
+    let (mut reader, mut writer) = connect(&path).await;
+    writer.send(RibRequest::SubscribeBest).await.unwrap();
+    assert!(
+        reader.next().await.is_none_or(|e| e.is_err()),
+        "a user is refused"
+    );
+}
+
+/// #1762: the target side follows a real source `nos-ribd`: its VRF name,
+/// the snapshot as `Leak` candidates (the policy filters), then a delta.
+#[tokio::test]
+async fn a_leak_client_follows_the_source_table() {
+    use nos_rib::leak_client::{follow_stream, Import};
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("rib.sock");
+    let source = Arc::new(RwLock::new(sample_rib()));
+    let _server = server::start(
+        &path,
+        "rt1".to_string(),
+        source.clone(),
+        Arc::default(),
+        Arc::new(FakeVrfDriver(Some("vrf-rt1".into()))),
+        &shared().identity("ribd", "rt1"),
+    )
+    .unwrap();
+    let target = Arc::new(RwLock::new(Rib::new()));
+    let ctx = server::Context::new(
+        "blue".into(),
+        target.clone(),
+        Arc::default(),
+        Arc::new(NoopRibDriver::default()),
+    );
+    let import = Import {
+        rule: nos_proto::RouteImport {
+            from: "rt1".into(),
+            policy: Some("p".into()),
+            distance: Some(150),
+            tag: None,
+        },
+        policy_source: None,
+        policy: Arc::new(
+            nos_rpl::compile(
+                "if this.prefix in 10.0.1.0/24:\n    reject\naccept\n",
+                &nos_rpl::Symbols::EMPTY,
+            )
+            .unwrap(),
+        ),
+    };
+    let conn = shared()
+        .identity("ribd", "blue")
+        .connect(&path, &nos_pki::PeerId::new("ribd", "rt1"))
+        .await
+        .unwrap();
+    let task = tokio::spawn(async move { follow_stream(conn, &ctx, &import).await });
+    let leaked = |p: &str| {
+        let target = target.clone();
+        let p: nos_proto::IpNet = p.parse().unwrap();
+        async move {
+            target
+                .read()
+                .await
+                .best_route(&p)
+                .is_some_and(|e| e.source == RouteSource::Leak && e.distance == Some(150))
+        }
+    };
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !leaked("10.0.0.0/16").await {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no snapshot applied"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(!leaked("10.0.1.0/24").await, "the policy rejects it");
+    assert_eq!(
+        target.read().await.leaked_from[&"10.0.0.0/16".parse().unwrap()],
+        "rt1"
+    );
+    source
+        .write()
+        .await
+        .remove(&"10.0.0.0/16".parse().unwrap(), RouteSource::Static);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while leaked("10.0.0.0/16").await {
+        assert!(tokio::time::Instant::now() < deadline, "no delta applied");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    task.abort();
 }

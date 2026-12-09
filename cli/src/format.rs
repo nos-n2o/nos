@@ -1907,6 +1907,7 @@ fn render_route_source(source: RouteSourceKind) -> &'static str {
         RouteSourceKind::Evpn => "evpn",
         RouteSourceKind::Vpn => "vpn",
         RouteSourceKind::Isis => "isis",
+        RouteSourceKind::Leak => "leak",
     }
 }
 
@@ -1949,6 +1950,10 @@ fn render_route_via(candidate: &nos_proto::RouteEntry) -> String {
     if candidate.discard {
         return "discard".to_string();
     }
+    // #1762: a leaked route goes through the source table's VRF.
+    if let Some(from) = &candidate.leaked_from {
+        return format!("via routing-table {}", sanitize_line(from));
+    }
     // A `Vpn` hop shows its own PE, RD and labels.
     let gateways = candidate
         .gateways
@@ -1971,6 +1976,10 @@ fn render_route_via(candidate: &nos_proto::RouteEntry) -> String {
             };
             if let Some(Some(dev)) = candidate.interfaces.get(i) {
                 hop = format!("{hop} dev {}", sanitize_line(dev));
+            }
+            // #1783: an unequal-cost hop shows its weight.
+            if let Some(w) = candidate.weights.get(i) {
+                hop = format!("{hop} weight {w}");
             }
             hop
         })
@@ -2963,6 +2972,8 @@ mod tests {
     #[test]
     fn route_lines_show_dev_metric_fib_and_age_and_a_header_once() {
         let mut e = nos_proto::RouteEntry {
+            leaked_from: None,
+            weights: Vec::new(),
             gateways: vec!["10.0.0.3".parse().unwrap(), "10.0.1.3".parse().unwrap()],
             source: RouteSourceKind::Ospf,
             backup: None,
@@ -3018,6 +3029,8 @@ mod tests {
         let routes = [PrefixRoutes {
             prefix: "203.0.113.120/29".parse().unwrap(),
             candidates: vec![nos_proto::RouteEntry {
+                leaked_from: None,
+                weights: Vec::new(),
                 gateways: vec![],
                 source: nos_proto::RouteSourceKind::Ospf,
                 backup: None,
@@ -3046,6 +3059,8 @@ mod tests {
         let routes = [PrefixRoutes {
             prefix: "198.51.100.7/32".parse().unwrap(),
             candidates: vec![nos_proto::RouteEntry {
+                leaked_from: None,
+                weights: Vec::new(),
                 gateways: vec![],
                 source: nos_proto::RouteSourceKind::Bgp,
                 backup: None,
@@ -3074,6 +3089,8 @@ mod tests {
         let routes = [PrefixRoutes {
             prefix: "10.2.0.0/24".parse().unwrap(),
             candidates: vec![nos_proto::RouteEntry {
+                leaked_from: None,
+                weights: Vec::new(),
                 gateways: vec!["10.50.0.3".parse().unwrap()],
                 source: nos_proto::RouteSourceKind::Evpn,
                 backup: None,
@@ -3106,6 +3123,8 @@ mod tests {
         let routes = [PrefixRoutes {
             prefix: "10.10.0.0/24".parse().unwrap(),
             candidates: vec![nos_proto::RouteEntry {
+                leaked_from: None,
+                weights: Vec::new(),
                 gateways: vec!["10.0.0.3".parse().unwrap()],
                 source: nos_proto::RouteSourceKind::Vpn,
                 backup: None,
@@ -3143,6 +3162,8 @@ mod tests {
         let routes = [PrefixRoutes {
             prefix: "10.10.0.0/24".parse().unwrap(),
             candidates: vec![nos_proto::RouteEntry {
+                leaked_from: None,
+                weights: Vec::new(),
                 gateways: vec!["10.0.0.3".parse().unwrap(), "10.0.0.3".parse().unwrap()],
                 source: nos_proto::RouteSourceKind::Vpn,
                 backup: None,
@@ -3172,6 +3193,8 @@ mod tests {
         let routes = [PrefixRoutes {
             prefix: "203.0.113.80/32".parse().unwrap(),
             candidates: vec![nos_proto::RouteEntry {
+                leaked_from: None,
+                weights: Vec::new(),
                 gateways: vec!["10.0.0.2".parse().unwrap(), "10.0.1.2".parse().unwrap()],
                 source: nos_proto::RouteSourceKind::Ospf,
                 backup: Some("10.0.1.3".parse().unwrap()),
@@ -3200,6 +3223,8 @@ mod tests {
         let routes = [PrefixRoutes {
             prefix: "203.0.113.80/32".parse().unwrap(),
             candidates: vec![nos_proto::RouteEntry {
+                leaked_from: None,
+                weights: Vec::new(),
                 gateways: vec!["10.0.0.2".parse().unwrap()],
                 source: nos_proto::RouteSourceKind::Ospf,
                 backup: Some("203.0.113.84".parse().unwrap()),

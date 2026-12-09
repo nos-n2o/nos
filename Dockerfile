@@ -247,6 +247,8 @@ ENTRYPOINT ["nos-watchdogd", "--child-gid", "991"]
 # (`rpki` phase, #498; it signs its TCP session with TCP-MD5, which StayRTR cannot, so
 # it needs CAP_NET_ADMIN). `make docker-build` builds it with the `dev-args` features
 # (tools/ci/dev-features.txt); a production build is `--target runtime` with none (#1214).
+# Phases may also run `ping`, `arping`, `tcpdump` and `ip` in the containers (#1762):
+# test-only tools, never in the `runtime` stage.
 FROM runtime AS lab
 USER root
 COPY --from=builder /app/target/release/nos-rtr-stub   /usr/local/bin/nos-rtr-stub
@@ -262,6 +264,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && setcap 'cap_net_bind_service=ep' /usr/local/bin/nos-ztp-stub \
     && setcap 'cap_net_bind_service=ep' /usr/local/bin/nos-ntp-stub \
     && apt-get purge -y --auto-remove libcap2-bin \
+    && rm -rf /var/lib/apt/lists/*
+# After the purge above: iproute2 and iputils-ping depend on libcap2-bin.
+# hadolint ignore=DL3008
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        iputils-ping iputils-arping tcpdump iproute2 \
     && rm -rf /var/lib/apt/lists/*
 USER nos-wd
 ENTRYPOINT ["nos-watchdogd", "--child-gid", "991"]

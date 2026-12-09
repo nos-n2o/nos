@@ -159,9 +159,9 @@ pub use prefix_list::{PrefixList, PrefixListEntry};
 pub use probe_policy::ProbePolicy;
 pub use ra_profile::{RaDnssl, RaPreference, RaPrefix, RaProfile, RaRdnss};
 pub use routing_table::{
-    effective_tag, Redistribute, RedistributeSource, RedistributeTarget, RestApi, RoutingTable,
-    RoutingTableDistance, RoutingTableEvpn, RoutingTableVpn, SshServer, REDISTRIBUTE_TAG_DEFAULT,
-    REST_API_PORT_DEFAULT, SSH_SERVER_PORT_DEFAULT,
+    effective_tag, Redistribute, RedistributeSource, RedistributeTarget, RestApi, RouteImport,
+    RoutingTable, RoutingTableDistance, RoutingTableEvpn, RoutingTableVpn, SshServer,
+    REDISTRIBUTE_TAG_DEFAULT, REST_API_PORT_DEFAULT, SSH_SERVER_PORT_DEFAULT,
 };
 pub use sbfd::{SbfdReflector, SbfdReflectorKey};
 pub use spanning_tree::{MstInstance, SpanningTree, StpForceVersion, StpMode, StpRegion};

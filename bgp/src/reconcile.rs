@@ -496,7 +496,9 @@ async fn resync(
         _ => bfd_client::Target::default(),
     });
     let pending = vrf == VrfRequirement::Pending;
-    sessions.set_maximum_paths(own.maximum_paths).await;
+    sessions
+        .set_maximum_paths(own.maximum_paths, own.maximum_paths_weighted)
+        .await;
     sessions.set_mac_mobility(own.mac_mobility).await;
     sessions.set_graceful_shutdown(gs_knobs(own)).await;
     sessions

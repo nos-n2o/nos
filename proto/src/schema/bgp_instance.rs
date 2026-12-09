@@ -70,6 +70,14 @@ pub struct BgpInstance {
     #[cli(topic = BgpInstanceMaximumPaths)]
     pub maximum_paths: Option<u8>,
 
+    /// `maximum-paths N weighted` (#1783): the multipath set is unequal
+    /// cost, each next hop weighted by its path's link-bandwidth extended
+    /// community; a path without one makes the whole set equal cost.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = BgpInstanceMaximumPathsWeighted, words = "maximum-paths weighted")]
+    pub maximum_paths_weighted: bool,
+
     /// RFC 5065 confederation: once `identifier` is set, `asn` is this
     /// router's member AS and `identifier` the AS the confederation shows
     /// to the outside. A plain struct (not an `Option`) so the CLI can set
@@ -686,6 +694,7 @@ impl Default for BgpInstance {
             peers: Vec::new(),
             cluster_id: None,
             maximum_paths: None,
+            maximum_paths_weighted: false,
             confederation: crate::schema::BgpConfederation::default(),
             mac_mobility: crate::schema::BgpMacMobility::default(),
             rpki_caches: Vec::new(),
@@ -876,6 +885,7 @@ mod tests {
             peers: Vec::new(),
             cluster_id: None,
             maximum_paths: None,
+            maximum_paths_weighted: false,
             confederation: crate::schema::BgpConfederation::default(),
             mac_mobility: crate::schema::BgpMacMobility::default(),
             rpki_caches: Vec::new(),

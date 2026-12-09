@@ -63,6 +63,9 @@ pub struct Compiled {
     /// Filled by the engine: rule index -> the session's destination ifindex
     /// (only the sessions that resolve; the rest install without the copy).
     pub mirror_dests: std::collections::BTreeMap<u32, u32>,
+    /// Filled by the plan: rule index -> its PBR mark (`pbr::mark`, #1790),
+    /// an `skbedit mark` before the verdict.
+    pub rule_marks: std::collections::BTreeMap<u32, u32>,
 }
 
 impl Compiled {
@@ -121,6 +124,7 @@ pub fn compile_within(acl: &Acl, max_levels: usize) -> Result<Compiled, String> 
             .collect(),
         rule_mirrors: acl.rules.iter().map(|r| r.mirror.clone()).collect(),
         mirror_dests: std::collections::BTreeMap::new(),
+        rule_marks: std::collections::BTreeMap::new(),
     })
 }
 

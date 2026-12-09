@@ -187,7 +187,7 @@ fn add_path_keeps_every_path_and_withdraws_one_by_id() {
 #[test]
 fn two_paths_of_one_peer_break_the_tie_on_path_id_and_form_multipath() {
     let mut rib = new_rib(65000);
-    rib.set_maximum_paths(Some(2));
+    rib.set_maximum_paths(Some(2), false);
     let peer = addr("10.0.0.1");
     let _rx = register_peer(&mut rib, peer, true, addr("10.0.0.254"));
     // iBGP, so step 8 (oldest eBGP route) doesn't decide; everything
@@ -203,7 +203,7 @@ fn two_paths_of_one_peer_break_the_tie_on_path_id_and_form_multipath() {
     }
     let p = prefix("203.0.113.0/24");
     assert_eq!(rib.loc_rib[&p].next_hop, Some(addr("10.0.0.3")));
-    assert_eq!(rib.multipaths[&p], [addr("10.0.0.3"), addr("10.0.0.5")]);
+    assert_eq!(rib.multipaths[&p].0, [addr("10.0.0.3"), addr("10.0.0.5")]);
 }
 
 #[test]

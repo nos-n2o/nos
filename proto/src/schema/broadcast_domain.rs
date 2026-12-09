@@ -495,6 +495,7 @@ mod tests {
 
     fn table(name: &str) -> RoutingTable {
         RoutingTable {
+            import_routes: Vec::new(),
             description: None,
             distance: crate::schema::RoutingTableDistance::default(),
             rest_api: None,
@@ -727,6 +728,7 @@ mod tests {
             peers: Vec::new(),
             cluster_id: None,
             maximum_paths: None,
+            maximum_paths_weighted: false,
             confederation: crate::schema::BgpConfederation::default(),
             mac_mobility: crate::schema::BgpMacMobility::default(),
             rpki_caches: Vec::new(),

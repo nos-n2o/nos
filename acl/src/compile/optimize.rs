@@ -52,7 +52,7 @@ pub(super) fn pack(acl: &Acl) -> Packed {
             kept.push(j);
         }
     }
-    // A `log` or `mirror` rule is observable, so it stays even when it equals the default.
+    // A `log`, `mirror` or PBR rule is observable, so it stays even when it equals the default.
     let deny = acl.default_action == AclAction::Deny;
     let nd = if deny {
         rule::implicit_nd()
@@ -71,6 +71,7 @@ pub(super) fn pack(acl: &Acl) -> Packed {
         if r.action != acl.default_action
             || r.log
             || r.mirror.is_some()
+            || r.is_pbr()
             || non_ip_deny
             || (deny && overlaps(&all[last], &nd))
         {

@@ -123,6 +123,10 @@ fn configured_igp_owners(cfg: &Config, table: &str) -> HashSet<IgpOwner> {
         if let Some(i) = &t.isis_instance {
             s.insert(IgpOwner::isis(i.clone()));
         }
+        // Route leaking (#1762): each source table is an owner.
+        for i in &t.import_routes {
+            s.insert(IgpOwner::leak(i.from.clone()));
+        }
     }
     s
 }
@@ -331,6 +335,7 @@ pub async fn run(
     ospf_redistribute_tx: Vec<OspfFeed>,
     evpn_tx: watch::Sender<EvpnTarget>,
     vpn: VpnFeed,
+    leak_tx: watch::Sender<crate::leak_client::Target>,
     bfd_target_tx: watch::Sender<bfd_client::Target>,
     bfd_up: watch::Receiver<bfd_client::UpSet>,
     link_up: watch::Receiver<crate::link_client::LinkUp>,
@@ -352,6 +357,8 @@ pub async fn run(
                 DiffScope::OspfInstances,
                 // A BFD profile's timers reach the session target (#1768).
                 DiffScope::BfdProfiles,
+                // An import policy's text reaches the leak client (#1762).
+                DiffScope::PolicyDefinitions,
             ],
         )
         .await
@@ -367,7 +374,7 @@ pub async fn run(
                     tokio::select! {
                         event = reader.next() => match event {
                             Some(Ok(Event::Diff(_))) => {
-                                resync(&config_socket, &watchdog_socket, &table, &rib, &kernel, driver.as_ref(), &redistribute_tx, &ospf_redistribute_tx, &evpn_tx, &vpn, &bfd_target_tx, &bfd_up).await;
+                                resync(&config_socket, &watchdog_socket, &table, &rib, &kernel, driver.as_ref(), &redistribute_tx, &ospf_redistribute_tx, &evpn_tx, &vpn, &leak_tx, &bfd_target_tx, &bfd_up).await;
                             }
                             Some(Ok(_)) => {}
                             Some(Err(e)) => {
@@ -381,17 +388,17 @@ pub async fn run(
                         },
                         r = bfd_changed.changed() => {
                             if r.is_ok() {
-                                resync(&config_socket, &watchdog_socket, &table, &rib, &kernel, driver.as_ref(), &redistribute_tx, &ospf_redistribute_tx, &evpn_tx, &vpn, &bfd_target_tx, &bfd_up).await;
+                                resync(&config_socket, &watchdog_socket, &table, &rib, &kernel, driver.as_ref(), &redistribute_tx, &ospf_redistribute_tx, &evpn_tx, &vpn, &leak_tx, &bfd_target_tx, &bfd_up).await;
                             }
                         }
                         r = link_changed.changed() => {
                             if r.is_ok() {
-                                resync(&config_socket, &watchdog_socket, &table, &rib, &kernel, driver.as_ref(), &redistribute_tx, &ospf_redistribute_tx, &evpn_tx, &vpn, &bfd_target_tx, &bfd_up).await;
+                                resync(&config_socket, &watchdog_socket, &table, &rib, &kernel, driver.as_ref(), &redistribute_tx, &ospf_redistribute_tx, &evpn_tx, &vpn, &leak_tx, &bfd_target_tx, &bfd_up).await;
                             }
                         }
                         () = kernel.igp_pushed.notified() => {
                             tokio::time::sleep(OSPF_PUSH_DEBOUNCE).await;
-                            resync(&config_socket, &watchdog_socket, &table, &rib, &kernel, driver.as_ref(), &redistribute_tx, &ospf_redistribute_tx, &evpn_tx, &vpn, &bfd_target_tx, &bfd_up).await;
+                            resync(&config_socket, &watchdog_socket, &table, &rib, &kernel, driver.as_ref(), &redistribute_tx, &ospf_redistribute_tx, &evpn_tx, &vpn, &leak_tx, &bfd_target_tx, &bfd_up).await;
                         }
                         () = async {
                             match kernel.hold_deadline() {
@@ -403,7 +410,7 @@ pub async fn run(
                             kernel.release_hold(&table, &rib, &gate, driver.as_ref(), "timeout").await;
                         }
                         _ = reapply.tick() => {
-                            resync(&config_socket, &watchdog_socket, &table, &rib, &kernel, driver.as_ref(), &redistribute_tx, &ospf_redistribute_tx, &evpn_tx, &vpn, &bfd_target_tx, &bfd_up).await;
+                            resync(&config_socket, &watchdog_socket, &table, &rib, &kernel, driver.as_ref(), &redistribute_tx, &ospf_redistribute_tx, &evpn_tx, &vpn, &leak_tx, &bfd_target_tx, &bfd_up).await;
                         }
                         () = kernel.notified() => {
                             if dirty_apply(&table, &rib, &kernel, driver.as_ref()).await
@@ -454,6 +461,7 @@ async fn resync(
     ospf_redistribute_tx: &[OspfFeed],
     evpn_tx: &watch::Sender<EvpnTarget>,
     vpn: &VpnFeed,
+    leak_tx: &watch::Sender<crate::leak_client::Target>,
     bfd_target_tx: &watch::Sender<bfd_client::Target>,
     bfd_up: &watch::Receiver<bfd_client::UpSet>,
 ) {
@@ -591,6 +599,14 @@ async fn resync(
                 ));
             }
             let _ = evpn_tx.send(evpn_target(&*rib.read().await));
+            leak_tx.send_if_modified(|t| {
+                let want = crate::leak_client::target(&cfg, table);
+                let changed = *t != want;
+                if changed {
+                    *t = want;
+                }
+                changed
+            });
         }
         Err(e) => {
             warn!(table = %table, error = %e, "failed to fetch running config, keeping previous RIB");
@@ -1538,6 +1554,7 @@ mod tests {
     #[test]
     fn no_redistribute_rule_publishes_bgp_instance_with_empty_routes() {
         let table = RoutingTable {
+            import_routes: Vec::new(),
             description: None,
             distance: nos_proto::RoutingTableDistance::default(),
             rest_api: None,
@@ -1565,6 +1582,7 @@ mod tests {
     #[test]
     fn active_rule_redistributes_static_ipv4_routes() {
         let table = RoutingTable {
+            import_routes: Vec::new(),
             description: None,
             distance: nos_proto::RoutingTableDistance::default(),
             rest_api: None,
@@ -1605,6 +1623,7 @@ mod tests {
     #[test]
     fn active_rule_skips_bgp_sourced_routes() {
         let table = RoutingTable {
+            import_routes: Vec::new(),
             description: None,
             distance: nos_proto::RoutingTableDistance::default(),
             rest_api: None,
@@ -1654,6 +1673,7 @@ mod tests {
     #[test]
     fn active_rule_redistributes_static_ipv6_routes_too() {
         let table = RoutingTable {
+            import_routes: Vec::new(),
             description: None,
             distance: nos_proto::RoutingTableDistance::default(),
             rest_api: None,
@@ -1745,6 +1765,7 @@ mod tests {
     #[test]
     fn ospf_no_redistribute_rule_publishes_ospf_instance_with_empty_routes() {
         let table = RoutingTable {
+            import_routes: Vec::new(),
             description: None,
             isis_instance: None,
             distance: nos_proto::RoutingTableDistance::default(),
@@ -1773,6 +1794,7 @@ mod tests {
     #[test]
     fn ospf_active_rule_redistributes_static_ipv4_routes() {
         let table = RoutingTable {
+            import_routes: Vec::new(),
             description: None,
             isis_instance: None,
             distance: nos_proto::RoutingTableDistance::default(),
@@ -1819,6 +1841,7 @@ mod tests {
             metric_type: None,
         };
         let table = RoutingTable {
+            import_routes: Vec::new(),
             description: None,
             isis_instance: None,
             distance: nos_proto::RoutingTableDistance::default(),
@@ -1861,6 +1884,7 @@ mod tests {
     #[test]
     fn ospf_active_rule_skips_bgp_sourced_routes() {
         let table = RoutingTable {
+            import_routes: Vec::new(),
             description: None,
             isis_instance: None,
             distance: nos_proto::RoutingTableDistance::default(),
@@ -2117,6 +2141,7 @@ mod tests {
     #[test]
     fn ospfv3_rule_redistributes_static_ipv6_routes_only() {
         let table = RoutingTable {
+            import_routes: Vec::new(),
             description: None,
             isis_instance: None,
             distance: nos_proto::RoutingTableDistance::default(),
@@ -2161,6 +2186,7 @@ mod tests {
     #[test]
     fn ospf_rule_does_not_redistribute_when_target_is_bgp() {
         let table = RoutingTable {
+            import_routes: Vec::new(),
             description: None,
             isis_instance: None,
             distance: nos_proto::RoutingTableDistance::default(),

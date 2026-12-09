@@ -105,6 +105,27 @@ Rules about families and layers:
   - an interface and its untagged subinterface that both set an ACL for the same direction (they are one kernel device).
 - Each device takes one ACL per direction.
 
+## Policy-based routing
+
+A permit rule can choose where the packets it matches go instead of the routing table.
+
+```
+edge-1(pbr)> set acl STEER rule voip action permit destination 198.51.100.0/24 next-hop 192.0.2.9
+edge-1(pbr)> set acl STEER rule guests action permit source 10.20.0.0/16 routing-table guest
+edge-1(pbr)> set interface eth1 acl in STEER
+```
+
+- `next-hop <address>`: forward to this next hop. It must be on a connected subnet of the router; the egress is the interface of that subnet.
+- `routing-table <table>`: route the packet by that table instead of the ingress interface's own.
+- With both, the next hop wins (the table is not used to resolve it).
+- When the next hop is on no connected subnet (or the table has no kernel table yet), the rule only counts: `pbr pending acl=STEER rule=voip next_hop=Some(192.0.2.9) ... reason="unreachable"` is logged and the packets follow normal routing. Once it resolves (checked every 5 s), the steering is back. A next hop that is on a subnet but does not answer ARP is not detected.
+- A packet the chosen table has no route for follows normal routing.
+- Ingress only: an ACL with such a rule cannot be attached `out` (the routing decision is already made there). Permit rules only; the next hop must be in the rule's address family. `log` and `mirror` still work.
+- At most 255 distinct next-hop/table targets across all ACLs; the commit refuses more.
+- Traffic the router sends itself is not steered.
+- Under the hood: the rule sets byte 2 of the packet mark (`skbedit mark <slot> << 16/0x00ff0000`); `ip rule` pref `500 + slot` sends that mark to the target's table (a private table `20000 + slot` with `default via <next hop> onlink` for a next hop). `show acl` counts the rule as usual. Check with `ip rule show` and `ip route show table 20000+slot`.
+- Flowspec `redirect` (to a VRF or an IP) is not supported.
+
 ## Flowspec on the same path
 
 - `set interface eth1 flowspec` (a subinterface or port aggregate too) enforces the BGP flowspec rules of the instance that owns the device's routing table. The BGP side is in [BGP: Filter DDoS traffic with flowspec](bgp.md#filter-ddos-traffic-with-flowspec).

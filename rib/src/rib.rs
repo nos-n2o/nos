@@ -46,6 +46,11 @@ pub enum RouteSource {
     /// Pushed by the owning `nos-isisd` instance over `RibRequest::PushIsisRoutes`
     /// (see `crate::server::apply_isis_route_update`). Appended.
     Isis,
+    /// Leaked from another table of this router (`import routing-table`,
+    /// #1762, `crate::leak_client`): one hop with an unspecified gateway
+    /// pinned (`interfaces`) to the source table's VRF device. Kept per
+    /// source table as an `IgpOwner` of family `Leak`. Appended.
+    Leak,
 }
 
 /// A route's administrative-distance class: finer than `RouteSource` for
@@ -62,6 +67,7 @@ pub enum RouteClass {
     Evpn,
     Vpn,
     Isis,
+    Leak,
 }
 
 impl RouteClass {
@@ -75,6 +81,7 @@ impl RouteClass {
             RouteSource::Evpn => Self::Evpn,
             RouteSource::Vpn => Self::Vpn,
             RouteSource::Isis => Self::Isis,
+            RouteSource::Leak => Self::Leak,
         }
     }
 }
@@ -127,6 +134,8 @@ impl Distances {
             RouteClass::Evpn => self.evpn,
             RouteClass::Vpn => self.vpn,
             RouteClass::Isis => self.isis,
+            // Each leaked entry carries its import's own distance.
+            RouteClass::Leak => LEAK_DISTANCE,
         }
     }
 }
@@ -144,10 +153,13 @@ impl RouteSource {
             RouteSource::Bgp => 20,
             RouteSource::Ospf => 110,
             RouteSource::Isis => 115,
-            RouteSource::Evpn | RouteSource::Vpn => 200,
+            RouteSource::Evpn | RouteSource::Vpn | RouteSource::Leak => 200,
         }
     }
 }
+
+/// Default administrative distance of a leaked route (#1762).
+pub const LEAK_DISTANCE: u8 = 200;
 
 /// The IGP daemon family of an [`IgpOwner`]. The family is part of the key
 /// because `ospf_instances`, `ospfv3_instances` and `isis_instances` are
@@ -160,6 +172,8 @@ pub enum IgpFamily {
     Isis,
     /// Only an ILM owner: a BGP instance's labeled-unicast swaps (#1819).
     Bgp,
+    /// The routes leaked from one source table (#1762); `name` is the table.
+    Leak,
 }
 
 /// Who pushed an `Ospf` or `Isis` route: one IGP daemon instance. Orders by
@@ -200,9 +214,18 @@ impl IgpOwner {
         }
     }
 
+    /// The owner of the routes leaked from table `from` (#1762).
+    pub fn leak(from: impl Into<String>) -> Self {
+        Self {
+            family: IgpFamily::Leak,
+            name: from.into(),
+        }
+    }
+
     /// The `RouteSource` this owner's routes carry.
     pub fn source(&self) -> RouteSource {
         match self.family {
+            IgpFamily::Leak => RouteSource::Leak,
             IgpFamily::Isis => RouteSource::Isis,
             IgpFamily::Bgp => RouteSource::Bgp,
             _ => RouteSource::Ospf,
@@ -317,6 +340,13 @@ pub struct Rib {
     ospf_metrics: HashMap<IpNet, u32>,
     /// SPF cost per `Isis`-sourced prefix, like `ospf_metrics`.
     isis_metrics: HashMap<IpNet, u32>,
+    /// Always 0 per `Leak` prefix: only so `refresh_igp` has a map (#1762).
+    leak_metrics: HashMap<IpNet, u32>,
+    /// The source table of each `Leak` winner, for `show route` (#1762).
+    pub leaked_from: HashMap<IpNet, String>,
+    /// Bumped on every candidate change (`touch`): `SubscribeBest`
+    /// recomputes the best set only when it moved (#1762).
+    generation: u64,
     /// MED per `Bgp`-sourced prefix, kept beside `entries` like `ospf_metrics`.
     bgp_metrics: HashMap<IpNet, u32>,
     /// When each candidate appeared or last changed its next hops, with a
@@ -426,6 +456,7 @@ impl Rib {
     /// Stamps `prefix`'s candidates: a candidate whose next hops are unchanged
     /// keeps its stamp, a new or changed one starts now, a gone one is dropped.
     fn touch(&mut self, prefix: &IpNet) {
+        self.generation = self.generation.wrapping_add(1);
         let now = Instant::now();
         let candidates = self.entries.get(prefix).map_or(&[][..], Vec::as_slice);
         for src in ALL_SOURCES {
@@ -447,6 +478,30 @@ impl Rib {
                 }
             }
         }
+    }
+
+    /// Changes with every candidate change (#1762).
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// What `RibRequest::SubscribeBest` offers (#1762): every winner but a
+    /// `Leak` one (no transitive leak, so mutual imports cannot loop) and
+    /// a discard route, sorted by prefix.
+    pub fn best_for_leak(&self) -> Vec<nos_proto::BestRoute> {
+        let mut out: Vec<nos_proto::BestRoute> = self
+            .entries
+            .keys()
+            .filter_map(|p| {
+                let e = self.best_route(p)?;
+                (e.source != RouteSource::Leak && !e.is_discard()).then_some(nos_proto::BestRoute {
+                    prefix: *p,
+                    tag: e.tag,
+                })
+            })
+            .collect();
+        out.sort_by_key(|r| r.prefix);
+        out
     }
 
     /// Seconds `source`'s candidate for `prefix` has been as it is now.
@@ -501,6 +556,8 @@ impl Rib {
     ) {
         debug_assert_ne!(source, RouteSource::Ospf, "use replace_igp");
         debug_assert_ne!(source, RouteSource::Isis, "use replace_igp");
+        // A removed prefix is not `touch`ed below: count the change here.
+        self.generation = self.generation.wrapping_add(1);
         for candidates in self.entries.values_mut() {
             candidates.retain(|e| e.source != source);
         }
@@ -547,8 +604,8 @@ impl Rib {
     }
 
     /// The best candidate a next hop may resolve through: no overlay source
-    /// (`Bgp`/`Evpn`/`Vpn`), no discard route (RFC 4271 section 9.1.2) and no
-    /// unresolved static.
+    /// (`Bgp`/`Evpn`/`Vpn`), no leaked route (its hop is a VRF device, #1762),
+    /// no discard route (RFC 4271 section 9.1.2) and no unresolved static.
     fn resolving_best<'a>(
         &self,
         prefix: &IpNet,
@@ -559,7 +616,7 @@ impl Rib {
             .filter(|e| {
                 !matches!(
                     e.source,
-                    RouteSource::Bgp | RouteSource::Evpn | RouteSource::Vpn
+                    RouteSource::Bgp | RouteSource::Evpn | RouteSource::Vpn | RouteSource::Leak
                 ) && !e.is_discard()
                     && !self.is_unresolved(prefix, e)
             })
@@ -969,6 +1026,7 @@ impl Rib {
     fn igp_metrics_mut(&mut self, source: RouteSource) -> &mut HashMap<IpNet, u32> {
         match source {
             RouteSource::Isis => &mut self.isis_metrics,
+            RouteSource::Leak => &mut self.leak_metrics,
             _ => &mut self.ospf_metrics,
         }
     }
@@ -990,7 +1048,14 @@ impl Rib {
                     *owner,
                 )
             })
-            .map(|(_, (e, metric))| (e.clone(), *metric));
+            .map(|(owner, (e, metric))| (e.clone(), *metric, owner.name.clone()));
+        if source == RouteSource::Leak {
+            match &best {
+                Some((_, _, from)) => self.leaked_from.insert(*prefix, from.clone()),
+                None => self.leaked_from.remove(prefix),
+            };
+        }
+        let best = best.map(|(e, m, _)| (e, m));
         if let Some(candidates) = self.entries.get_mut(prefix) {
             candidates.retain(|e| e.source != source);
         }
@@ -1140,7 +1205,7 @@ impl Rib {
     }
 }
 
-const ALL_SOURCES: [RouteSource; 7] = [
+const ALL_SOURCES: [RouteSource; 8] = [
     RouteSource::Static,
     RouteSource::Bgp,
     RouteSource::Ospf,
@@ -1148,6 +1213,7 @@ const ALL_SOURCES: [RouteSource; 7] = [
     RouteSource::Evpn,
     RouteSource::Vpn,
     RouteSource::Isis,
+    RouteSource::Leak,
 ];
 
 /// Builds a fresh `Rib` for `table_name` from a freshly fetched `Config`.
@@ -1752,9 +1818,61 @@ mod tests {
         }
     }
 
+    fn leaked(prefix: &str, distance: u8) -> RibEntry {
+        RibEntry {
+            distance: Some(distance),
+            class: Some(RouteClass::Leak),
+            ..entry(prefix, "0.0.0.0", RouteSource::Leak)
+        }
+    }
+
+    /// #1762: a leaked route ranks by its import's distance (200 by default,
+    /// so behind static and OSPF), two source tables are two owners (the
+    /// lower distance, then the table name, wins), the winner's source table
+    /// shows, and a leak winner is never offered for leaking again.
+    #[test]
+    fn leaked_routes_rank_by_distance_per_source_table_and_are_not_re_leaked() {
+        let p: IpNet = "10.9.0.0/24".parse().unwrap();
+        let mut rib = Rib::new();
+        let g0 = rib.generation();
+        let (a, b) = (IgpOwner::leak("a"), IgpOwner::leak("b"));
+        rib.replace_igp(&b, [(leaked("10.9.0.0/24", 200), 0)]);
+        assert_ne!(rib.generation(), g0);
+        assert_eq!(rib.leaked_from[&p], "b");
+        rib.replace_igp(&a, [(leaked("10.9.0.0/24", 150), 0)]);
+        assert_eq!(rib.best_route(&p).unwrap().distance, Some(150));
+        assert_eq!(rib.leaked_from[&p], "a");
+        // Only the leak: nothing to offer onwards.
+        assert_eq!(rib.best_for_leak(), Vec::new());
+        // A static beats the default leak distance and is offered.
+        rib.upsert(entry("10.9.0.0/24", "192.0.2.1", RouteSource::Static));
+        assert_eq!(rib.best_route(&p).unwrap().source, RouteSource::Static);
+        assert_eq!(rib.best_for_leak()[0].prefix, p);
+        // A leak at distance 1 beats it (ties go to the static, #1523).
+        rib.replace_igp(&a, [(leaked("10.9.0.0/24", 1), 0)]);
+        assert_eq!(rib.best_route(&p).unwrap().source, RouteSource::Static);
+        rib.remove(&p, RouteSource::Static);
+        // The owner leaves with its import: the other one takes over.
+        let gone = rib.retain_igp_owners(&HashSet::from([b.clone()]));
+        assert_eq!(gone, vec![a]);
+        assert_eq!(rib.leaked_from[&p], "b");
+        rib.retain_igp_owners(&HashSet::new());
+        assert!(!rib.leaked_from.contains_key(&p) && rib.best_route(&p).is_none());
+        // A leaked route never resolves a next hop.
+        rib.replace_igp(&b, [(leaked("10.9.0.0/24", 200), 0)]);
+        assert!(rib.resolve("10.9.0.1".parse().unwrap()).is_none());
+        // A discard winner is not offered either.
+        rib.upsert(RibEntry {
+            next_hops: Vec::new(),
+            ..entry("10.8.0.0/24", "192.0.2.1", RouteSource::Static)
+        });
+        assert_eq!(rib.best_for_leak(), Vec::new());
+    }
+
     fn vpn(prefix: &str, gateway: &str, label: u32) -> RibEntry {
         RibEntry {
             next_hops: vec![NextHop {
+                weight: None,
                 gateway: gateway.parse().unwrap(),
                 interface_id: None,
                 labels: vec![label],
@@ -2219,6 +2337,7 @@ mod tests {
     #[test]
     fn build_from_config_table_without_static_instance_is_empty() {
         let tables = vec![RoutingTable {
+            import_routes: Vec::new(),
             description: None,
             distance: nos_proto::RoutingTableDistance::default(),
             rest_api: None,
@@ -2630,6 +2749,7 @@ mod tests {
     #[test]
     fn build_from_config_resolves_static_routes() {
         let tables = vec![RoutingTable {
+            import_routes: Vec::new(),
             description: None,
             distance: nos_proto::RoutingTableDistance::default(),
             rest_api: None,
