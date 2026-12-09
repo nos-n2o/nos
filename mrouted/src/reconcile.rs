@@ -143,16 +143,33 @@ async fn table_id(watchdog: &Path, table: &str) -> Option<u32> {
     }
 }
 
-async fn start(
+/// Opens a table's kernel side: `RealKernel::open`, or a fake in tests.
+pub trait Opener:
+    Fn(u32, &str, &mpsc::Sender<Input>) -> std::io::Result<Self::K> + Send + Sync
+{
+    /// The kernel it opens.
+    type K: crate::table::Kernel + 'static;
+}
+
+impl<K, F> Opener for F
+where
+    K: crate::table::Kernel + 'static,
+    F: Fn(u32, &str, &mpsc::Sender<Input>) -> std::io::Result<K> + Send + Sync,
+{
+    type K = K;
+}
+
+async fn start<O: Opener>(
     watchdog: &Path,
     p: &TablePlan,
     tables: &Tables,
     shutdown: &watch::Receiver<bool>,
+    open: &O,
 ) -> Option<Runner> {
     let vrf = nos_daemon::vrf::vrf_device(watchdog, &p.table).await?;
     let id = table_id(watchdog, &p.table).await?;
     let (tx, rx) = mpsc::channel(1024);
-    let kernel = match RealKernel::open(id, &vrf, &tx) {
+    let kernel = match open(id, &vrf, &tx) {
         Ok(k) => k,
         Err(e) => {
             warn!(table = %p.table, vrf = %vrf, error = %e, "cannot open the multicast routing sockets");
@@ -194,7 +211,18 @@ pub async fn run(
     watchdog: PathBuf,
     config_socket: PathBuf,
     tables: Tables,
+    shutdown: watch::Receiver<bool>,
+) {
+    run_with(watchdog, config_socket, tables, shutdown, RealKernel::open).await;
+}
+
+/// `run` with the kernel side given (tests pass a fake).
+pub async fn run_with<O: Opener>(
+    watchdog: PathBuf,
+    config_socket: PathBuf,
+    tables: Tables,
     mut shutdown: watch::Receiver<bool>,
+    open: O,
 ) {
     let mut runners: BTreeMap<String, Runner> = BTreeMap::new();
     let scopes = vec![
@@ -219,7 +247,7 @@ pub async fn run(
             });
             for (name, p) in &wanted {
                 if !runners.contains_key(name)
-                    && let Some(r) = start(&watchdog, p, &tables, &shutdown).await
+                    && let Some(r) = start(&watchdog, p, &tables, &shutdown, &open).await
                 {
                     runners.insert(name.clone(), r);
                 }
