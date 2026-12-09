@@ -146,21 +146,23 @@ pub async fn vrrp(w: &mut World) -> anyhow::Result<()> {
         ("router-a", "eth2"),
     ] {
         netns(w, router, &["ip", "addr", "flush", "dev", dev]).await?;
-        netns(
-            w,
-            router,
-            &[
-                "sysctl",
-                "-w",
-                &format!("net.ipv6.conf.{dev}.disable_ipv6=0"),
-            ],
-        )
-        .await?;
+        let v6 = format!("echo 0 > /proc/sys/net/ipv6/conf/{dev}/disable_ipv6");
+        netns(w, router, &["sh", "-c", &v6]).await?;
     }
     w.dock.start_host(VRRP_HOST, HOST_IMAGE, NET_VRRP).await?;
+    netns(
+        w,
+        VRRP_HOST,
+        &[
+            "sh",
+            "-c",
+            "echo 0 > /proc/sys/net/ipv6/conf/eth0/disable_ipv6",
+        ],
+    )
+    .await?;
     let (code, out) = host_sh(
         w,
-        "set -e; sysctl -w net.ipv6.conf.eth0.disable_ipv6=0 >/dev/null; ip addr flush dev eth0; \
+        "set -e; ip addr flush dev eth0; \
          ip addr add 198.18.60.10/24 dev eth0; ip addr add 2001:db8:60::10/64 dev eth0 nodad",
     )
     .await?;
@@ -281,6 +283,7 @@ pub async fn vrrp(w: &mut World) -> anyhow::Result<()> {
             c.interfaces
                 .retain(|i| i.name != "eth1" && i.name != "eth2");
             c.broadcast_domains.retain(|d| d.name != VRRP_DOMAIN);
+            c.switching_profiles.retain(|p| p.name != "sp-vrrp");
             Ok(())
         })
         .await?;
@@ -320,6 +323,20 @@ async fn broadcast_domain(w: &World, a: &Router) -> anyhow::Result<()> {
             }],
             ..Default::default()
         });
+        // A bridge without a port has no carrier: eth2 (done with tracking)
+        // becomes its untagged member.
+        c.switching_profiles.push(nos_proto::SwitchingProfile {
+            name: "sp-vrrp".into(),
+            members: vec![nos_proto::SwitchingProfileMember {
+                broadcast_domain: VRRP_DOMAIN.into(),
+                tag: nos_proto::VlanTag::Untagged,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        if let Some(i) = c.interfaces.iter_mut().find(|i| i.name == "eth2") {
+            i.switching_profile = Some("sp-vrrp".into());
+        }
         Ok(())
     })
     .await?;

@@ -76,6 +76,7 @@ fn drop_filter(
     handle: u32,
     keys: FlowerKeys,
     verdict: Verdict,
+    cookie: Vec<u8>,
 ) -> Request {
     Request::AddFilter(Filter {
         ifindex,
@@ -85,8 +86,11 @@ fn drop_filter(
         protocol,
         handle,
         kind: Kind::Flower(keys),
-        actions: vec![Action::new(ActionKind::Gact(verdict))],
-        replace: true,
+        actions: vec![Action {
+            kind: ActionKind::Gact(verdict),
+            cookie,
+        }],
+        replace: false,
     })
 }
 
@@ -111,6 +115,7 @@ pub fn accept_filters(ifindex: u32, spec: &VrrpSpec) -> Vec<Request> {
                     ..FlowerKeys::default()
                 },
                 Verdict::Ok,
+                vec![icmp],
             ));
         }
     }
@@ -130,9 +135,48 @@ pub fn accept_filters(ifindex: u32, spec: &VrrpSpec) -> Vec<Request> {
                 ..FlowerKeys::default()
             },
             Verdict::Shot,
+            match a {
+                IpAddr::V4(v) => v.octets().to_vec(),
+                IpAddr::V6(v) => v.octets().to_vec(),
+            },
         ));
     }
     out
+}
+
+/// What the macvlan holds of our priorities, as `(prio, handle, cookie)`
+/// sorted: the identity of an installed accept-mode filter set (the cookie
+/// carries the address or the `ICMPv6` type).
+#[must_use]
+pub fn installed(rows: &[nos_tc::FilterStats]) -> Vec<(u16, u32, Vec<u8>)> {
+    let mut v: Vec<_> = rows
+        .iter()
+        .filter(|r| {
+            [
+                ACCEPT_PRIO_V4_DROP,
+                ACCEPT_PRIO_ND_PASS,
+                ACCEPT_PRIO_V6_DROP,
+            ]
+            .contains(&r.prio)
+        })
+        .map(|r| (r.prio, r.handle, r.cookie.clone()))
+        .collect();
+    v.sort();
+    v
+}
+
+/// The same identity for the filters `accept_filters` would add.
+#[must_use]
+pub fn wanted(reqs: &[Request]) -> Vec<(u16, u32, Vec<u8>)> {
+    let mut v: Vec<_> = reqs
+        .iter()
+        .filter_map(|r| match r {
+            Request::AddFilter(f) => Some((f.prio, f.handle, f.actions[0].cookie.clone())),
+            _ => None,
+        })
+        .collect();
+    v.sort();
+    v
 }
 
 /// Deletes every accept-mode priority of the macvlan `ifindex` (whole
@@ -275,6 +319,31 @@ mod tests {
             prios,
             [(6, Verdict::Ok), (6, Verdict::Ok), (7, Verdict::Shot)]
         );
+    }
+
+    #[test]
+    fn installed_matches_wanted_by_prio_handle_and_cookie() {
+        let all = specs(&cfg(), &HashMap::new(), &BTreeSet::new());
+        let reqs = accept_filters(9, &all[1]);
+        let row = |prio, handle, cookie: Vec<u8>| nos_tc::FilterStats {
+            chain: 0,
+            prio,
+            handle,
+            action: "gact".into(),
+            cookie,
+            packets: 3,
+            bytes: 0,
+        };
+        let vip: std::net::Ipv6Addr = "2001:db8::1".parse().unwrap();
+        let rows = vec![
+            row(7, 1, vip.octets().to_vec()),
+            row(6, 2, vec![136]),
+            row(6, 1, vec![135]),
+            row(100, 1, vec![]),
+        ];
+        assert_eq!(installed(&rows), wanted(&reqs));
+        assert_ne!(installed(&rows[..2]), wanted(&reqs));
+        assert!(wanted(&accept_filter_removal(9, true)).is_empty());
     }
 
     #[test]

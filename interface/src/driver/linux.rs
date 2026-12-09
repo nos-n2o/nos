@@ -1720,6 +1720,7 @@ impl InterfaceDriver for LinuxInterfaceDriver {
             link_set = link_set.append_extra_attribute(LinkAttribute::IfAlias(alias));
         }
         // #1748: the anycast gateway MAC, set in place (never a rebuild, #812).
+        // ponytail: removing it keeps the MAC until the bridge is recreated; restore a random one if that matters.
         if let Some(mac) = desired.anycast_mac.filter(|m| link_mac(&link) != Some(*m)) {
             link_set = link_set.address(mac.to_vec());
             info!(domain = %desired.name, bridge = %ifname, mac = %fmt_mac(mac), "set anycast gateway mac");
@@ -2207,10 +2208,22 @@ impl InterfaceDriver for LinuxInterfaceDriver {
             self.reconcile_addresses(&name, index, &desired, true)
                 .await?;
             if spec.drops() {
-                self.tc(Request::Clsact { ifindex: index }, &[EEXIST])
-                    .await?;
-                for r in super::vrrp::accept_filters(index, spec) {
-                    self.tc(r, &[]).await?;
+                // Installed once: a re-add would reset the drop counters.
+                let reqs = super::vrrp::accept_filters(index, spec);
+                let rows =
+                    tokio::task::spawn_blocking(move || nos_tc::dump(index, Hook::Ingress, 0))
+                        .await
+                        .map_err(|e| DriverError::Other(e.to_string()))?
+                        .unwrap_or_default();
+                if super::vrrp::installed(&rows) != super::vrrp::wanted(&reqs) {
+                    self.tc(Request::Clsact { ifindex: index }, &[EEXIST])
+                        .await?;
+                    for r in super::vrrp::accept_filter_removal(index, spec.id.v6) {
+                        self.tc(r, NO_FILTER).await?;
+                    }
+                    for r in reqs {
+                        self.tc(r, &[]).await?;
+                    }
                 }
             } else {
                 for r in super::vrrp::accept_filter_removal(index, spec.id.v6) {
