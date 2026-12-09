@@ -36,7 +36,131 @@ fn link(dev: &str, ifindex: u32, addrs: &[&str], c: MulticastInterface) -> LinkI
         ifindex,
         addrs: addrs.iter().map(|x| net(x)).collect(),
         cfg: c,
+        domain: None,
+        sbd: false,
     }
+}
+
+/// An OISM link: the SVI of broadcast domain `domain`.
+fn bd_link(dom: &str, ifindex: u32, addr: &str, sbd: bool) -> LinkInfo {
+    LinkInfo {
+        domain: Some(dom.into()),
+        sbd,
+        ..link(dom, ifindex, &[addr], cfg(true, false))
+    }
+}
+
+fn interest(dom: &str, flows: &[(Option<&str>, &str)]) -> Input {
+    Input::Interest {
+        domain: dom.into(),
+        interest: flows
+            .iter()
+            .map(|(s, g)| nos_proto::mroute::InterestEntry {
+                source: s.map(a),
+                group: a(g),
+            })
+            .collect(),
+    }
+}
+
+/// RFC 9625 (#1834): remote SBD interest adds the SBD to the oifs; what
+/// arrives on the SBD is routed to the local domains but never back into
+/// the source's own domain; an empty push takes the interest away.
+#[test]
+fn oism_remote_interest_and_the_sbd_filter() {
+    let (mut e, t0, _) = engine(
+        vec![
+            bd_link("bd-a", 2, "10.1.0.1/24", false),
+            bd_link("bd-b", 3, "10.2.0.1/24", false),
+            bd_link("sbd", 4, "10.9.0.1/24", true),
+        ],
+        MulticastRouting::default(),
+    );
+    // Ingress: a local source on bd-a, remote interest on the SBD only.
+    e.handle(t0, upcall(UpcallKind::NoCache, 0, "10.1.0.9", "239.1.1.1"));
+    let out = e.handle(t0, rpf("10.1.0.9", "bd-a", None));
+    assert_eq!(mfcs(&out), [], "no member, no oif yet");
+    let out = e.handle(t0, interest("sbd", &[(None, "239.1.1.1")]));
+    assert_eq!(mfcs(&out)[0].oifs, vec![(2, 1)]);
+    // Same push again: nothing; an (S,G) for another source: nothing.
+    assert_eq!(e.handle(t0, interest("sbd", &[(None, "239.1.1.1")])), []);
+    let out = e.handle(t0, interest("sbd", &[(Some("10.7.0.7"), "239.1.1.1")]));
+    assert_eq!(mfcs(&out)[0].oifs, []);
+    let out = e.handle(t0, interest("sbd", &[(Some("10.1.0.9"), "239.1.1.1")]));
+    assert_eq!(mfcs(&out)[0].oifs, vec![(2, 1)]);
+    assert_eq!(mfcs(&e.handle(t0, interest("sbd", &[]))).len(), 1);
+    assert!(e.remote.is_empty());
+    // Egress: a source of bd-b behind another PE arrives on the SBD; local
+    // members on bd-a and bd-b, only bd-a gets a routed copy.
+    report(&mut e, t0, 2, "10.1.0.5", &igmp3(2, "239.2.2.2", &[]));
+    report(&mut e, t0, 3, "10.2.0.5", &igmp3(2, "239.2.2.2", &[]));
+    e.handle(t0, upcall(UpcallKind::NoCache, 2, "10.2.0.77", "239.2.2.2"));
+    let out = e.handle(t0, rpf("10.2.0.77", "sbd", None));
+    assert_eq!(mfcs(&out)[0].iif, 2);
+    assert_eq!(mfcs(&out)[0].oifs, vec![(0, 1)]);
+    // PEG DR state is recorded and logged once.
+    assert!(!e
+        .handle(
+            t0,
+            Input::GatewayDr {
+                domain: "bd-a".into(),
+                dr: true
+            }
+        )
+        .iter()
+        .any(|o| matches!(o, Output::DelMfc { .. })));
+    assert!(e.gateway_dr.contains("bd-a"));
+    e.handle(
+        t0,
+        Input::GatewayDr {
+            domain: "bd-a".into(),
+            dr: false,
+        },
+    );
+    assert!(e.gateway_dr.is_empty());
+}
+
+/// RFC 9625 section 6.1.4 (#1834): a PEG reports the `(S,G)`s a PIM
+/// neighbor joined for a source inside the EVPN domains; nothing without
+/// `peg`, nothing for an outside source.
+#[test]
+fn peg_sg_interest_follows_pim_joins_for_internal_sources() {
+    let mut routing = MulticastRouting::default();
+    routing.oism.enabled = true;
+    routing.oism.peg = true;
+    let (mut e, t0, _) = engine(
+        vec![
+            bd_link("bd-a", 2, "10.1.0.1/24", false),
+            link("eth9", 5, &["10.9.9.1/24"], cfg(false, true)),
+        ],
+        routing,
+    );
+    e.handle(t0, rpf("10.1.0.9", "bd-a", None));
+    e.handle(t0, rpf("10.8.0.9", "eth9", Some("10.9.9.2")));
+    let mut j = |s: &str| {
+        e.fams[0].tree.join(
+            t0,
+            Key::Sg(a(s), a("232.1.1.1")),
+            5,
+            Duration::from_secs(210),
+        );
+    };
+    j("10.1.0.9");
+    j("10.8.0.9");
+    let got = e.sg_interest();
+    assert_eq!(got.len(), 1);
+    assert_eq!(
+        (got[0].source, got[0].table.as_str()),
+        (a("10.1.0.9"), "rt1")
+    );
+    // A (*,G) join counts for every running flow of G.
+    e.fams[0]
+        .tree
+        .join(t0, Key::StarG(a("239.3.3.3")), 5, Duration::from_secs(210));
+    e.handle(t0, upcall(UpcallKind::NoCache, 0, "10.1.0.9", "239.3.3.3"));
+    assert_eq!(e.sg_interest().len(), 2);
+    e.routing.oism.peg = false;
+    assert_eq!(e.sg_interest(), []);
 }
 
 /// An IPv4 packet around `payload`.

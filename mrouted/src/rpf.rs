@@ -38,9 +38,25 @@ fn link_of(links: &[LinkPrefixes], addr: IpAddr) -> Option<&LinkPrefixes> {
         .find(|l| l.prefixes.iter().any(|p| p.contains(&addr)))
 }
 
+/// OISM (RFC 9625): a route over the IP-VRF's L3 VNI (`l3_device`, or any
+/// EVPN route) faces the SBD (`sbd_device`): a remote source's traffic
+/// arrives there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SbdAlias {
+    /// The L3 VNI bridge (`brv<l3-vni>`).
+    pub l3_device: String,
+    /// The SBD's SVI.
+    pub sbd_device: String,
+}
+
 /// The RPF of `addr` from the lookup `routes` (`None`: no route).
 #[must_use]
-pub fn resolve(addr: IpAddr, routes: Option<&PrefixRoutes>, links: &[LinkPrefixes]) -> Option<Rpf> {
+pub fn resolve(
+    addr: IpAddr,
+    routes: Option<&PrefixRoutes>,
+    links: &[LinkPrefixes],
+    sbd: Option<&SbdAlias>,
+) -> Option<Rpf> {
     let local = |a: IpAddr| {
         link_of(links, a).map(|l| Rpf {
             link: l.device.clone(),
@@ -55,6 +71,14 @@ pub fn resolve(addr: IpAddr, routes: Option<&PrefixRoutes>, links: &[LinkPrefixe
     }
     let (i, gw) = best.gateways.iter().enumerate().max_by_key(|(_, g)| **g)?;
     let named = best.interfaces.get(i).cloned().flatten();
+    if let Some(a) = sbd
+        && (best.source == RouteSourceKind::Evpn || named.as_deref() == Some(&a.l3_device))
+    {
+        return Some(Rpf {
+            link: a.sbd_device.clone(),
+            neighbor: None,
+        });
+    }
     let link = match named {
         Some(dev) if links.iter().any(|l| l.device == dev) => dev,
         Some(_) => return None,
@@ -109,14 +133,17 @@ mod tests {
     fn connected_and_no_route_are_local() {
         let r = routes(RouteSourceKind::Connected, &[], vec![]);
         assert_eq!(
-            resolve(a("10.1.0.9"), Some(&r), &links()),
+            resolve(a("10.1.0.9"), Some(&r), &links(), None),
             Some(Rpf {
                 link: "eth1".into(),
                 neighbor: None
             })
         );
-        assert_eq!(resolve(a("10.2.0.9"), None, &links()).unwrap().link, "eth2");
-        assert_eq!(resolve(a("10.9.0.9"), None, &links()), None);
+        assert_eq!(
+            resolve(a("10.2.0.9"), None, &links(), None).unwrap().link,
+            "eth2"
+        );
+        assert_eq!(resolve(a("10.9.0.9"), None, &links(), None), None);
     }
 
     #[test]
@@ -127,7 +154,7 @@ mod tests {
             vec![None, None],
         );
         assert_eq!(
-            resolve(a("192.0.2.1"), Some(&r), &links()),
+            resolve(a("192.0.2.1"), Some(&r), &links(), None),
             Some(Rpf {
                 link: "eth2".into(),
                 neighbor: Some(a("10.2.0.7"))
@@ -139,7 +166,9 @@ mod tests {
             vec![Some("eth1".into())],
         );
         assert_eq!(
-            resolve(a("2001:db8::1"), Some(&r), &links()).unwrap().link,
+            resolve(a("2001:db8::1"), Some(&r), &links(), None)
+                .unwrap()
+                .link,
             "eth1"
         );
         let other_vrf = routes(
@@ -147,11 +176,56 @@ mod tests {
             &["10.1.0.2"],
             vec![Some("eth9".into())],
         );
-        assert_eq!(resolve(a("192.0.2.1"), Some(&other_vrf), &links()), None);
+        assert_eq!(
+            resolve(a("192.0.2.1"), Some(&other_vrf), &links(), None),
+            None
+        );
         let off_link = routes(RouteSourceKind::Static, &["10.9.0.2"], vec![None]);
-        assert_eq!(resolve(a("192.0.2.1"), Some(&off_link), &links()), None);
+        assert_eq!(
+            resolve(a("192.0.2.1"), Some(&off_link), &links(), None),
+            None
+        );
         let mut blackhole = routes(RouteSourceKind::Static, &[], vec![]);
         blackhole.candidates[0].discard = true;
-        assert_eq!(resolve(a("192.0.2.1"), Some(&blackhole), &links()), None);
+        assert_eq!(
+            resolve(a("192.0.2.1"), Some(&blackhole), &links(), None),
+            None
+        );
+    }
+
+    #[test]
+    fn oism_routes_over_the_l3_vni_face_the_sbd() {
+        let alias = SbdAlias {
+            l3_device: "brv5000".into(),
+            sbd_device: "br9".into(),
+        };
+        let want = Some(Rpf {
+            link: "br9".into(),
+            neighbor: None,
+        });
+        let evpn = routes(RouteSourceKind::Evpn, &["192.0.2.2"], vec![None]);
+        assert_eq!(
+            resolve(a("10.5.0.9"), Some(&evpn), &links(), Some(&alias)),
+            want
+        );
+        let host = routes(
+            RouteSourceKind::Bgp,
+            &["192.0.2.2"],
+            vec![Some("brv5000".into())],
+        );
+        assert_eq!(
+            resolve(a("10.5.0.9"), Some(&host), &links(), Some(&alias)),
+            want
+        );
+        // Without OISM the same route is an RPF failure; a connected source
+        // stays on its own link.
+        assert_eq!(resolve(a("10.5.0.9"), Some(&host), &links(), None), None);
+        let conn = routes(RouteSourceKind::Connected, &[], vec![]);
+        assert_eq!(
+            resolve(a("10.1.0.9"), Some(&conn), &links(), Some(&alias))
+                .unwrap()
+                .link,
+            "eth1"
+        );
     }
 }

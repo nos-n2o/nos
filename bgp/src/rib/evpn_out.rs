@@ -305,6 +305,37 @@ fn mcast_key(nlri: &EvpnNlri) -> (EvpnKey, u32, [u8; 10]) {
     }
 }
 
+/// The PMSI tunnel endpoint of a Type 3 or Type 10 (VNI 0: unusable).
+fn flood_of(nlri: &EvpnNlri, pmsi: Option<Pmsi>) -> Option<IpAddr> {
+    match (nlri, pmsi) {
+        (EvpnNlri::InclusiveMulticast { .. } | EvpnNlri::SPmsiAd { .. }, Some(p)) if p.vni != 0 => {
+            Some(p.tunnel_ip)
+        }
+        _ => None,
+    }
+}
+
+/// The wire key of a received S-PMSI A-D route.
+fn spmsi_key(nlri: &EvpnNlri) -> EvpnKey {
+    let EvpnNlri::SPmsiAd {
+        rd,
+        tag,
+        source,
+        group,
+        origin,
+    } = nlri
+    else {
+        unreachable!("not a Type 10 route")
+    };
+    EvpnKey::SPmsiAd {
+        rd: *rd,
+        tag: *tag,
+        source: *source,
+        group: *group,
+        origin: *origin,
+    }
+}
+
 /// Flags and Max Response Time of a Type 6/7/8 route (`None` for the rest).
 fn mcast_attrs(nlri: &EvpnNlri) -> Option<McastAttrs> {
     match nlri {
@@ -794,23 +825,9 @@ impl BgpRib {
                 EvpnNlri::SelectiveMulticast { .. }
                 | EvpnNlri::McastMembershipSync { .. }
                 | EvpnNlri::McastLeaveSync { .. } => mcast_key(nlri),
-                EvpnNlri::SPmsiAd {
-                    rd,
-                    tag,
-                    source,
-                    group,
-                    origin,
-                } => (
-                    EvpnKey::SPmsiAd {
-                        rd: *rd,
-                        tag: *tag,
-                        source: *source,
-                        group: *group,
-                        origin: *origin,
-                    },
-                    route.pmsi.map_or(0, |p| p.vni),
-                    [0; 10],
-                ),
+                EvpnNlri::SPmsiAd { .. } => {
+                    (spmsi_key(nlri), route.pmsi.map_or(0, |p| p.vni), [0; 10])
+                }
                 EvpnNlri::Unknown { .. } => continue,
             };
             // RFC 9135 §5.2: a non-zero Label2 means symmetric IRB.
@@ -825,14 +842,7 @@ impl BgpRib {
             let mcast = mcast_attrs(nlri);
             // RFC 7432 §11.2: the flood destination is the PMSI's tunnel
             // endpoint, and a Type-3 with PMSI VNI 0 is unusable (#626).
-            let flood_vtep = match (nlri, route.pmsi) {
-                (EvpnNlri::InclusiveMulticast { .. } | EvpnNlri::SPmsiAd { .. }, Some(p))
-                    if p.vni != 0 =>
-                {
-                    Some(p.tunnel_ip)
-                }
-                _ => None,
-            };
+            let flood_vtep = flood_of(nlri, route.pmsi);
             // `members` is lowest peer first: the first copy of a key wins.
             out.entry(key.clone()).or_insert(WireRoute {
                 key,

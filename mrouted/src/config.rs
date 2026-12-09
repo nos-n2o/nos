@@ -23,6 +23,8 @@ pub struct LinkPlan {
     pub device: Device,
     /// Its settings.
     pub multicast: MulticastInterface,
+    /// The table's OISM SBD (RFC 9625).
+    pub sbd: bool,
 }
 
 /// One table running multicast routing.
@@ -34,6 +36,8 @@ pub struct TablePlan {
     pub routing: MulticastRouting,
     /// Its multicast links, in config order.
     pub links: Vec<LinkPlan>,
+    /// OISM: the L3 VNI bridge of the IP-VRF (`nos-ribd`'s `brv<l3-vni>`).
+    pub l3_device: Option<String>,
 }
 
 /// The kernel device of a subinterface: the link itself for tag 0.
@@ -60,17 +64,23 @@ pub fn plan(cfg: &Config) -> BTreeMap<String, TablePlan> {
                     table: t.name.clone(),
                     routing: t.multicast_routing.clone(),
                     links: Vec::new(),
+                    l3_device: t
+                        .evpn
+                        .l3_vni
+                        .filter(|_| t.multicast_routing.oism.enabled)
+                        .map(|v| format!("brv{v}")),
                 },
             )
         })
         .collect();
-    let mut add = |table: Option<&String>, device: Device, m: &MulticastInterface| {
+    let mut add = |table: Option<&String>, device: Device, m: &MulticastInterface, sbd: bool| {
         if let Some(p) = table.and_then(|t| out.get_mut(t))
             && m.active()
         {
             p.links.push(LinkPlan {
                 device,
                 multicast: m.clone(),
+                sbd: sbd && p.l3_device.is_some(),
             });
         }
     };
@@ -81,6 +91,7 @@ pub fn plan(cfg: &Config) -> BTreeMap<String, TablePlan> {
                 i.routing_table.as_ref(),
                 Device::Named(i.name.clone()),
                 &i.multicast,
+                false,
             );
         }
         for s in &i.subinterfaces {
@@ -88,6 +99,7 @@ pub fn plan(cfg: &Config) -> BTreeMap<String, TablePlan> {
                 s.routing_table.as_ref(),
                 Device::Named(sub_device(&i.name, s.tag)),
                 &s.multicast,
+                false,
             );
         }
     }
@@ -97,6 +109,7 @@ pub fn plan(cfg: &Config) -> BTreeMap<String, TablePlan> {
                 s.routing_table.as_ref(),
                 Device::Aggregate(p.name.clone(), s.tag),
                 &s.multicast,
+                false,
             );
         }
     }
@@ -105,6 +118,7 @@ pub fn plan(cfg: &Config) -> BTreeMap<String, TablePlan> {
             d.routing_table.as_ref(),
             Device::Domain(d.name.clone()),
             &d.multicast,
+            d.oism_sbd,
         );
     }
     out
@@ -182,5 +196,14 @@ mod tests {
             ]
         );
         assert_eq!(sub_device("eth1", 7), "eth1.7");
+        assert!(p["a"].l3_device.is_none() && !p["a"].links[2].sbd);
+        // OISM: the L3 VNI bridge and the SBD link.
+        let mut cfg = cfg;
+        cfg.routing_tables[0].evpn.l3_vni = Some(5000);
+        cfg.routing_tables[0].multicast_routing.oism.enabled = true;
+        cfg.broadcast_domains[0].oism_sbd = true;
+        let p = plan(&cfg);
+        assert_eq!(p["a"].l3_device.as_deref(), Some("brv5000"));
+        assert!(p["a"].links[2].sbd && !p["a"].links[0].sbd);
     }
 }

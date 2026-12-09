@@ -578,6 +578,7 @@ impl Engine {
         out: &mut Vec<Output>,
     ) -> Option<Mfc> {
         let ssm = self.routing.is_ssm(g);
+        let remote = self.remote_links(i, s, g);
         let rp = self.rp_of(g);
         let i_am_rp = self.i_am_rp(g);
         let rpf_s = self.rpf_of(s, out);
@@ -615,6 +616,19 @@ impl Engine {
             }
             oifs.extend(star);
         }
+        oifs.extend(remote);
+        // OISM (RFC 9625 section 6.2): what arrives on the SBD reached the
+        // source's own domain at layer 2 already: never route it back there.
+        if iif_link
+            .and_then(|k| f.links.get(&k))
+            .is_some_and(|l| l.sbd)
+        {
+            oifs.retain(|k| {
+                f.links
+                    .get(k)
+                    .is_none_or(|l| !l.prefixes.iter().any(|p| p.contains(&s)))
+            });
+        }
         let mut vifs: Vec<(VifId, u8)> = oifs
             .iter()
             .filter_map(|k| f.links.get(k))
@@ -648,6 +662,24 @@ impl Engine {
             iif,
             oifs: vifs,
         })
+    }
+
+    /// OISM: the links whose domain has remote interest in `(s, g)`.
+    fn remote_links(&self, i: usize, s: IpAddr, g: IpAddr) -> BTreeSet<u32> {
+        self.fams[i]
+            .links
+            .iter()
+            .filter(|(_, l)| {
+                l.domain
+                    .as_ref()
+                    .and_then(|d| self.remote.get(d))
+                    .is_some_and(|set| {
+                        set.iter()
+                            .any(|e| e.group == g && e.source.is_none_or(|x| x == s))
+                    })
+            })
+            .map(|(k, _)| *k)
+            .collect()
     }
 
     /// The upstream state we want, diffed against what we sent: changes go

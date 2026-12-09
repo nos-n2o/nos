@@ -337,6 +337,54 @@ pub enum MroutedRequest {
     /// Push: a full `MroutedEvent::Membership` snapshot now and on every
     /// change. The subscriber never writes again.
     SubscribeMembership,
+    /// Fire-and-forget, `nos-fdbd` only (OISM, RFC 9625): the flows remote
+    /// PEs want routed out of `domain`'s SVI in `table`, replacing the last
+    /// push for that domain. The SBD's `nos-fdbd` sends its SBD-SMET
+    /// interest; a domain's IPMG-DF sends the non-OISM PEs' interest.
+    PushInterest {
+        /// Routing table name.
+        table: String,
+        /// Broadcast domain whose SVI is the outgoing link.
+        domain: String,
+        /// The wanted flows.
+        interest: Vec<InterestEntry>,
+    },
+    /// Fire-and-forget, `nos-fdbd` only: whether this PE is the PEG DR of
+    /// `domain` (RFC 9625 section 6.1.4); the PEG DR acts as first-hop
+    /// router for the domain's sources.
+    SetGatewayDr {
+        /// Routing table name.
+        table: String,
+        /// Broadcast domain.
+        domain: String,
+        /// This PE is the domain's PEG DR.
+        dr: bool,
+    },
+    /// Push, `nos-fdbd` only: a full `MroutedEvent::SgInterest` snapshot now
+    /// and on every change. The subscriber never writes again.
+    SubscribeSgInterest,
+}
+
+/// One flow a remote PE wants (`source` `None`: `(*,G)`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct InterestEntry {
+    /// Source, `None` for any source.
+    pub source: Option<IpAddr>,
+    /// Group.
+    pub group: IpAddr,
+}
+
+/// One `(S,G)` a PIM neighbour joined for a source inside the table's EVPN
+/// domains: an OISM PEG announces it as an SBD-SMET `(S,G)` (RFC 9625
+/// section 6.1.4).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct SgInterestEntry {
+    /// Routing table name.
+    pub table: String,
+    /// Source.
+    pub source: IpAddr,
+    /// Group.
+    pub group: IpAddr,
 }
 
 /// Role classification of `nos-mrouted`'s requests, with no wildcard arm: a
@@ -352,7 +400,10 @@ pub fn allowed(role: crate::Role, request: &MroutedRequest) -> bool {
         | MroutedRequest::GetPimRp
         | MroutedRequest::GetPimRpHash { .. }
         | MroutedRequest::GetPimBsr => matches!(role, User | Restd),
-        MroutedRequest::SubscribeMembership => matches!(role, Fdbd),
+        MroutedRequest::SubscribeMembership
+        | MroutedRequest::PushInterest { .. }
+        | MroutedRequest::SetGatewayDr { .. }
+        | MroutedRequest::SubscribeSgInterest => matches!(role, Fdbd),
     }
 }
 
@@ -375,6 +426,8 @@ pub enum MroutedEvent {
     PimBsr(Vec<PimBsrState>),
     /// The request failed.
     Error(String),
+    /// Every push to a `SubscribeSgInterest`. Appended.
+    SgInterest(Vec<SgInterestEntry>),
 }
 
 #[cfg(test)]
@@ -400,10 +453,22 @@ mod tests {
             ] {
                 assert_eq!(allowed(role, &r), people, "{role:?} {r:?}");
             }
-            assert_eq!(
-                allowed(role, &MroutedRequest::SubscribeMembership),
-                role == Role::Fdbd
-            );
+            for r in [
+                MroutedRequest::SubscribeMembership,
+                MroutedRequest::SubscribeSgInterest,
+                MroutedRequest::PushInterest {
+                    table: "t".into(),
+                    domain: "d".into(),
+                    interest: vec![],
+                },
+                MroutedRequest::SetGatewayDr {
+                    table: "t".into(),
+                    domain: "d".into(),
+                    dr: true,
+                },
+            ] {
+                assert_eq!(allowed(role, &r), role == Role::Fdbd, "{role:?} {r:?}");
+            }
         }
     }
 
@@ -420,6 +485,14 @@ mod tests {
         assert_eq!(
             postcard::to_allocvec(&MroutedEvent::Error(String::new())).unwrap(),
             [7, 0]
+        );
+        assert_eq!(
+            postcard::to_allocvec(&MroutedRequest::SubscribeSgInterest).unwrap(),
+            [10]
+        );
+        assert_eq!(
+            postcard::to_allocvec(&MroutedEvent::SgInterest(vec![])).unwrap(),
+            [8, 0]
         );
     }
 }

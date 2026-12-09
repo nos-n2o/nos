@@ -1404,6 +1404,7 @@ mod tests {
 
     #[test]
     fn mcast_display_and_ext_community_rendering() {
+        use nos_proto::evpn_id::{imet_flags as m, multicast_flags_bits_ext as f};
         assert_eq!(
             mcast_samples()[0].to_string(),
             "[6]:[65000:1]:[7]:[10.0.0.5]:[232.1.1.1]:[192.0.2.1]:[v2,ie]"
@@ -1434,7 +1435,6 @@ mod tests {
             format_ext_community(0x060d_0000_0000_0001),
             "0x060d000000000001"
         );
-        use nos_proto::evpn_id::{imet_flags as m, multicast_flags_bits_ext as f};
         assert_eq!(
             format_ext_community(f(m::OISM | m::SBD | m::IPMG | m::PEG)),
             "mcast-flags:oism,oism-sbd,ipmg,peg"

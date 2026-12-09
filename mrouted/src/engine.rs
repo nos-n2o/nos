@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use ipnet::IpNet;
 use nos_mroute::{Mfc, Upcall, UpcallKind, VifId, MAX_VIFS};
+use nos_proto::mroute::InterestEntry;
 use nos_proto::{MulticastInterface, MulticastRouting, SptThreshold};
 use tracing::{debug, info, warn};
 
@@ -52,6 +53,10 @@ pub struct LinkInfo {
     pub addrs: Vec<IpNet>,
     /// Its settings.
     pub cfg: MulticastInterface,
+    /// The broadcast domain whose SVI this is (OISM interest is per domain).
+    pub domain: Option<String>,
+    /// It is the table's OISM Supplementary Broadcast Domain (RFC 9625).
+    pub sbd: bool,
 }
 
 /// Something the shell hands the engine.
@@ -104,6 +109,22 @@ pub enum Input {
         group: IpAddr,
         /// Packets, bytes, wrong-interface packets.
         counts: Option<(u64, u64, u64)>,
+    },
+    /// OISM (RFC 9625): the flows remote PEs want out of `domain`'s SVI
+    /// (`nos-fdbd`'s `PushInterest`), replacing the last set.
+    Interest {
+        /// Broadcast domain.
+        domain: String,
+        /// Wanted flows.
+        interest: BTreeSet<InterestEntry>,
+    },
+    /// OISM PEG (RFC 9625 section 6.1.4): this PE is (or stops being) the
+    /// PEG DR of `domain`.
+    GatewayDr {
+        /// Broadcast domain.
+        domain: String,
+        /// PEG DR.
+        dr: bool,
     },
 }
 
@@ -258,6 +279,10 @@ pub struct Link {
     pub next_hello: Instant,
     /// Our Generation ID.
     pub gen_id: u32,
+    /// Its broadcast domain, see `LinkInfo::domain`.
+    pub domain: Option<String>,
+    /// The OISM SBD.
+    pub sbd: bool,
 }
 
 /// Upstream join state we last sent, per key.
@@ -324,6 +349,13 @@ pub struct Engine {
     next_counters: Instant,
     /// A seed for Generation IDs.
     seed: u32,
+    /// OISM remote interest by domain (`Input::Interest`).
+    pub remote: BTreeMap<String, BTreeSet<InterestEntry>>,
+    /// OISM domains this PE is PEG DR of (`Input::GatewayDr`).
+    pub gateway_dr: BTreeSet<String>,
+    /// The table task's input queue, for the IPC server's pushes (set by
+    /// `reconcile`; never used by the engine itself).
+    pub feed: Option<tokio::sync::mpsc::Sender<Input>>,
 }
 
 fn family_of(a: IpAddr) -> usize {
@@ -460,6 +492,9 @@ impl Engine {
             pending: BTreeSet::new(),
             next_counters: now + COUNTER_PERIOD,
             seed,
+            remote: BTreeMap::new(),
+            gateway_dr: BTreeSet::new(),
+            feed: None,
         }
     }
 
@@ -505,6 +540,29 @@ impl Engine {
                 group,
                 counts,
             } => self.on_counters(now, source, group, counts, &mut out),
+            Input::Interest { domain, interest } => {
+                let old = if interest.is_empty() {
+                    self.remote.remove(&domain)
+                } else {
+                    self.remote.insert(domain.clone(), interest.clone())
+                };
+                if old.as_ref() != Some(&interest) && !(old.is_none() && interest.is_empty()) {
+                    let flows: Vec<String> = interest.iter().map(fmt_interest).collect();
+                    info!(table = %self.table, domain = %domain, flows = %flows.join(","), "oism remote interest changed");
+                    self.recompute(now, &mut out);
+                }
+            }
+            Input::GatewayDr { domain, dr } => {
+                let changed = if dr {
+                    self.gateway_dr.insert(domain.clone())
+                } else {
+                    self.gateway_dr.remove(&domain)
+                };
+                if changed {
+                    info!(table = %self.table, domain = %domain, dr, "oism peg dr changed");
+                    self.recompute(now, &mut out);
+                }
+            }
         }
         out
     }
@@ -708,6 +766,8 @@ impl Engine {
                     pim: None,
                     next_hello: now,
                     gen_id: seed ^ l.ifindex.rotate_left(16),
+                    domain: None,
+                    sbd: false,
                 },
             );
         }
@@ -716,6 +776,8 @@ impl Engine {
         link.prefixes = prefixes;
         link.own = own;
         link.cfg = l.cfg.clone();
+        link.domain.clone_from(&l.domain);
+        link.sbd = l.sbd;
         match (&mut link.membership, wants_membership, own) {
             (None, true, Some(a)) => {
                 link.membership = Some(Membership::new(params(&l.cfg, v6), a, now));
@@ -847,6 +909,59 @@ impl Engine {
         }
     }
 
+    /// OISM PEG (RFC 9625 section 6.1.4): the `(S,G)`s a PIM neighbor
+    /// joined (directly, or through `(*,G)` while the flow runs) for a source
+    /// inside the EVPN domains (RPF on a domain SVI or the SBD). The PEG
+    /// announces each as an SBD-SMET `(S,G)` so the source's PE sends it here.
+    #[must_use]
+    pub fn sg_interest(&self) -> Vec<nos_proto::mroute::SgInterestEntry> {
+        if !self.routing.oism.peg {
+            return Vec::new();
+        }
+        let mut out = BTreeSet::new();
+        for f in &self.fams {
+            let pim_joined = |k: Key| {
+                f.tree
+                    .links(k)
+                    .iter()
+                    .any(|l| f.links.get(l).is_some_and(|l| l.pim.is_some()))
+            };
+            let internal = |s: IpAddr| {
+                self.rpf
+                    .get(&s)
+                    .and_then(Option::as_ref)
+                    .and_then(|r| f.link_by_device(&r.link))
+                    .and_then(|k| f.links.get(&k))
+                    .is_some_and(|l| l.domain.is_some())
+            };
+            let mut sg: BTreeSet<(IpAddr, IpAddr)> = f
+                .tree
+                .keys()
+                .into_iter()
+                .filter_map(|k| match k {
+                    Key::Sg(s, g) if pim_joined(k) => Some((s, g)),
+                    _ => None,
+                })
+                .collect();
+            sg.extend(
+                f.flows
+                    .keys()
+                    .filter(|(_, g)| pim_joined(Key::StarG(*g)))
+                    .copied(),
+            );
+            out.extend(
+                sg.into_iter()
+                    .filter(|(s, _)| internal(*s))
+                    .map(|(source, group)| nos_proto::mroute::SgInterestEntry {
+                        table: self.table.clone(),
+                        source,
+                        group,
+                    }),
+            );
+        }
+        out.into_iter().collect()
+    }
+
     /// The RP of `g` (non-SSM groups only).
     fn rp_of(&self, g: IpAddr) -> Option<IpAddr> {
         if self.routing.is_ssm(g) {
@@ -859,6 +974,15 @@ impl Engine {
         self.rp_of(g)
             .is_some_and(|rp| self.fams[family_of(g)].is_ours(rp))
     }
+}
+
+/// `S,G` or `*,G`.
+fn fmt_interest(e: &InterestEntry) -> String {
+    format!(
+        "{},{}",
+        e.source.map_or_else(|| "*".to_string(), |s| s.to_string()),
+        e.group
+    )
 }
 
 fn free_vif(f: &Family) -> Option<VifId> {

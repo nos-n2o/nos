@@ -15,7 +15,7 @@ use tokio::task::JoinHandle;
 use tokio_util::codec::{FramedRead, FramedWrite};
 use tracing::{debug, info, warn};
 
-use crate::engine::Engine;
+use crate::engine::{Engine, Input};
 
 /// Every running table's engine, by table name. A std mutex: never held
 /// over an `.await`.
@@ -65,6 +65,24 @@ fn each<T>(all: &[Arc<Mutex<Engine>>], f: impl Fn(&Engine) -> Vec<T>) -> Vec<T> 
         .collect()
 }
 
+/// Hands a `PushInterest`/`SetGatewayDr` to its table's task (dropped
+/// when the table does not run).
+async fn feed(tables: &Tables, table: &str, input: Input) {
+    let tx = tables
+        .lock()
+        .ok()
+        .and_then(|t| t.get(table).cloned())
+        .and_then(|e| e.lock().ok().and_then(|e| e.feed.clone()));
+    if let Some(tx) = tx {
+        let _ = tx.send(input).await;
+    } else {
+        debug!(
+            table,
+            "oism push for a table that runs no multicast routing"
+        );
+    }
+}
+
 /// The reply to a one-shot request (`None` for `SubscribeMembership`).
 #[must_use]
 pub fn answer(tables: &Tables, request: &MroutedRequest) -> Option<MroutedEvent> {
@@ -87,7 +105,10 @@ pub fn answer(tables: &Tables, request: &MroutedRequest) -> Option<MroutedEvent>
             let e = tables.lock().ok().and_then(|t| t.get(table).cloned());
             MroutedEvent::PimRpHash(e.and_then(|e| e.lock().ok().map(|e| e.rp_hash(*group))))
         }
-        MroutedRequest::SubscribeMembership => return None,
+        MroutedRequest::SubscribeMembership
+        | MroutedRequest::SubscribeSgInterest
+        | MroutedRequest::PushInterest { .. }
+        | MroutedRequest::SetGatewayDr { .. } => return None,
     })
 }
 
@@ -111,7 +132,23 @@ async fn handle_connection(stream: Stream, role: Role, tables: Tables) {
             break;
         }
         let Some(event) = answer(&tables, &request) else {
-            push_membership(&tables, &mut writer).await;
+            match request {
+                MroutedRequest::PushInterest {
+                    table,
+                    domain,
+                    interest,
+                } => {
+                    let interest = interest.into_iter().collect();
+                    feed(&tables, &table, Input::Interest { domain, interest }).await;
+                    continue;
+                }
+                MroutedRequest::SetGatewayDr { table, domain, dr } => {
+                    feed(&tables, &table, Input::GatewayDr { domain, dr }).await;
+                    continue;
+                }
+                MroutedRequest::SubscribeSgInterest => push_sg_interest(&tables, &mut writer).await,
+                _ => push_membership(&tables, &mut writer).await,
+            }
             return;
         };
         if writer.send(event).await.is_err() {
@@ -140,6 +177,32 @@ where
         if last.as_ref() != Some(&v) {
             if writer
                 .send(MroutedEvent::Membership(v.clone()))
+                .await
+                .is_err()
+            {
+                return;
+            }
+            last = Some(v);
+        }
+        tokio::time::sleep(PUSH_PERIOD).await;
+    }
+}
+
+/// `SubscribeSgInterest`: every table's PEG `(S,G)` set now and on change.
+async fn push_sg_interest<W>(tables: &Tables, writer: &mut W)
+where
+    W: futures::Sink<MroutedEvent> + Unpin,
+{
+    let mut last = None;
+    loop {
+        let v: Vec<_> = engines(tables)
+            .iter()
+            .filter_map(|e| e.lock().ok().map(|e| e.sg_interest()))
+            .flatten()
+            .collect();
+        if last.as_ref() != Some(&v) {
+            if writer
+                .send(MroutedEvent::SgInterest(v.clone()))
                 .await
                 .is_err()
             {
@@ -224,5 +287,60 @@ mod tests {
             matches!(r.next().await.unwrap().unwrap(), MroutedEvent::Membership(v) if v.is_empty())
         );
         assert!(answer(&tables(), &MroutedRequest::SubscribeMembership).is_none());
+    }
+
+    /// #1834: `nos-fdbd`'s OISM pushes reach the table's input queue; the
+    /// PEG subscription answers with the table's `(S,G)` set.
+    #[tokio::test]
+    async fn oism_pushes_feed_the_table_and_sg_interest_is_pushed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("m.sock");
+        let id = nos_pki::testing::shared().identity("mrouted", "");
+        let all = tables();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        all.lock().unwrap()["rt1"].lock().unwrap().feed = Some(tx);
+        let _srv = start(&path, all, &id).unwrap();
+        let (mut r, mut w) = connect(&path, Role::Fdbd).await;
+        let group: std::net::IpAddr = "239.1.1.1".parse().unwrap();
+        w.send(MroutedRequest::PushInterest {
+            table: "rt1".into(),
+            domain: "sbd".into(),
+            interest: vec![nos_proto::mroute::InterestEntry {
+                source: None,
+                group,
+            }],
+        })
+        .await
+        .unwrap();
+        w.send(MroutedRequest::SetGatewayDr {
+            table: "rt1".into(),
+            domain: "bd-a".into(),
+            dr: true,
+        })
+        .await
+        .unwrap();
+        // Unknown table: dropped, the connection stays.
+        w.send(MroutedRequest::SetGatewayDr {
+            table: "nope".into(),
+            domain: "bd-a".into(),
+            dr: true,
+        })
+        .await
+        .unwrap();
+        match rx.recv().await.unwrap() {
+            Input::Interest { domain, interest } => {
+                assert_eq!(domain, "sbd");
+                assert_eq!(interest.len(), 1);
+            }
+            i => panic!("{i:?}"),
+        }
+        assert!(matches!(
+            rx.recv().await.unwrap(),
+            Input::GatewayDr { dr: true, .. }
+        ));
+        w.send(MroutedRequest::SubscribeSgInterest).await.unwrap();
+        assert!(
+            matches!(r.next().await.unwrap().unwrap(), MroutedEvent::SgInterest(v) if v.is_empty())
+        );
     }
 }
