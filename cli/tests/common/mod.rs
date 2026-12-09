@@ -140,6 +140,7 @@ pub fn base_running() -> Config {
             peers: Vec::new(),
             cluster_id: None,
             maximum_paths: None,
+            maximum_paths_weighted: false,
             confederation: nos_proto::BgpConfederation::default(),
             mac_mobility: nos_proto::BgpMacMobility::default(),
             rpki_caches: Vec::new(),

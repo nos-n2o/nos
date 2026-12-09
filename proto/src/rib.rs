@@ -29,11 +29,15 @@ pub enum RouteSourceKind {
     /// A route computed by `nos-isisd` (IS-IS, ISO 10589 / RFC 1195).
     /// Appended (postcard indexes variants by position).
     Isis,
+    /// A route leaked from another routing table of this router
+    /// (`import routing-table`, #1762), installed `dev <source vrf>`.
+    /// Appended (postcard indexes variants by position).
+    Leak,
 }
 
 impl RouteSourceKind {
     /// Every kind, in declaration order.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Static,
         Self::Bgp,
         Self::Ospf,
@@ -41,6 +45,7 @@ impl RouteSourceKind {
         Self::Evpn,
         Self::Vpn,
         Self::Isis,
+        Self::Leak,
     ];
 
     /// The lowercase name the CLI and REST filters use.
@@ -54,6 +59,7 @@ impl RouteSourceKind {
             Self::Evpn => "evpn",
             Self::Vpn => "vpn",
             Self::Isis => "isis",
+            Self::Leak => "leak",
         }
     }
 }
@@ -73,7 +79,7 @@ impl std::str::FromStr for RouteSourceKind {
             .find(|k| k.name() == s)
             .ok_or_else(|| {
                 format!(
-                    "unknown route source `{s}` (static, bgp, ospf, connected, evpn, vpn, isis)"
+                    "unknown route source `{s}` (static, bgp, ospf, connected, evpn, vpn, isis, leak)"
                 )
             })
     }
@@ -165,6 +171,10 @@ pub struct NextHop {
     pub interface_id: Option<u32>,
     /// The label stack pushed toward `gateway`.
     pub labels: Vec<u32>,
+    /// The hop's share of an unequal-cost multipath (UCMP, #1783): a
+    /// nexthop-group member weight; `None` is 1 (equal cost).
+    #[serde(default)]
+    pub weight: Option<u32>,
 }
 
 impl From<(IpAddr, Option<u32>)> for NextHop {
@@ -174,6 +184,7 @@ impl From<(IpAddr, Option<u32>)> for NextHop {
             gateway,
             interface_id,
             labels: Vec::new(),
+            weight: None,
         }
     }
 }
@@ -261,6 +272,13 @@ pub struct RouteEntry {
     /// The route's tag (a static route's `tag`); `None` where the source has none.
     #[serde(default)]
     pub tag: Option<u32>,
+    /// The UCMP weight of each of `gateways` (#1783), in `gateways` order;
+    /// empty for an equal-cost route.
+    #[serde(default)]
+    pub weights: Vec<u32>,
+    /// The routing table a `Leak` candidate was imported from (#1762).
+    #[serde(default)]
+    pub leaked_from: Option<String>,
 }
 
 /// One prefix's full candidate list, ordered best (winner) to worst by
@@ -328,6 +346,10 @@ pub struct BgpRoute {
     /// labeled-unicast best paths (#1819); empty or shorter: no labels.
     #[serde(default)]
     pub next_hop_labels: Vec<Vec<u32>>,
+    /// Multipath weight of each of `next_hops` (same order) under
+    /// `maximum-paths N weighted` (#1783, link bandwidth); empty: equal cost.
+    #[serde(default)]
+    pub next_hop_weights: Vec<u32>,
 }
 
 /// Sent by the owning `nos-bgpd` instance to `nos-ribd` over a persistent,
@@ -920,11 +942,29 @@ pub enum RibRequest {
         /// The routes needing a label.
         keys: Vec<LabelKey>,
     },
+    /// `nos-ribd` only (#1762, route leaking): this table's best routes
+    /// (no `Leak` winner, no discard route), as `RibEvent::BestSnapshot`
+    /// frames then `RibEvent::BestDelta`s. The subscriber never writes
+    /// again. Appended (postcard indexes by position).
+    SubscribeBest,
     /// Push subscription (`nos-mrouted` only, #1827): `RibEvent::RoutesChanged`
     /// after every change of this table's winning routes, so RPF lookups are
     /// redone. The subscriber never writes again. Appended.
     SubscribeRouteChanges,
 }
+
+/// One best route a table offers for leaking (`RibRequest::SubscribeBest`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct BestRoute {
+    /// The prefix.
+    pub prefix: IpNet,
+    /// The winner's tag, if any.
+    pub tag: Option<u32>,
+}
+
+/// Most routes one `BestSnapshot`/`BestDelta` frame carries: a route
+/// encodes to at most ~25 bytes, far under the 16 MiB `MAX_FRAME`.
+pub const BEST_CHUNK: usize = 100_000;
 
 /// A labeled-unicast route we re-advertise: the key of its allocated label.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -994,6 +1034,21 @@ pub enum RibEvent {
     Summary(RibSummary),
     /// Reply to `AllocateBgpLabels`: one label per requested key.
     BgpLabels(Vec<(LabelKey, u32)>),
+    /// `SubscribeBest`: part of the current best set; the set is whole
+    /// once a frame has `last` (then it replaces what the subscriber had).
+    BestSnapshot {
+        /// Up to [`BEST_CHUNK`] routes.
+        routes: Vec<BestRoute>,
+        /// The closing frame of the snapshot.
+        last: bool,
+    },
+    /// `SubscribeBest`: what changed since the previous frame.
+    BestDelta {
+        /// New or changed routes.
+        upserts: Vec<BestRoute>,
+        /// Prefixes no longer offered.
+        removes: Vec<IpNet>,
+    },
     /// Push to a `SubscribeRouteChanges` subscriber: the prefixes whose
     /// winning route changed; empty (at once after subscribing, after a full
     /// apply, or after a lag) means anything may have changed. Appended.
@@ -1037,6 +1092,7 @@ mod tests {
 
     fn route(i: u32) -> BgpRoute {
         BgpRoute {
+            next_hop_weights: Vec::new(),
             tag: None,
             ibgp: false,
             prefix: IpNet::new(IpAddr::from(i.to_be_bytes()), 32).unwrap(),
@@ -1123,6 +1179,7 @@ mod tests {
     fn a_chunk_of_worst_case_routes_fits_max_frame() {
         let v6 = |i: u16| IpAddr::from(Ipv6Addr::new(0x2001, 0xdb8, i, i, i, i, i, i));
         let worst = BgpRoute {
+            next_hop_weights: Vec::new(),
             tag: None,
             ibgp: false,
             prefix: IpNet::new(v6(1), 128).unwrap(),
@@ -1146,6 +1203,8 @@ mod tests {
     #[test]
     fn route_entry_attributes_round_trip_and_default_in_json() {
         let e = RouteEntry {
+            leaked_from: None,
+            weights: Vec::new(),
             gateways: vec![IpAddr::from([10, 0, 0, 1])],
             source: RouteSourceKind::Ospf,
             backup: None,
@@ -1414,6 +1473,7 @@ mod tests {
     #[test]
     fn mpls_push_and_labelled_ospf_route_round_trip() {
         let hop = |labels: Vec<u32>| NextHop {
+            weight: None,
             gateway: "10.0.0.2".parse().unwrap(),
             interface_id: Some(3),
             labels,

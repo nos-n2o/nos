@@ -120,6 +120,10 @@ fn usr1_enables_groups(driver: Arc<LinuxRibDriver>) {
 }
 
 #[tokio::main]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one spawn per collaborator, wired once"
+)]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     // Handed over by nos-watchdogd on stdin; there is no plaintext fallback.
@@ -251,6 +255,17 @@ async fn main() -> anyhow::Result<()> {
         tracing::error!(table = %args.table, error = %e, "failed to start RIB IPC server");
     })
     .context("starting RIB IPC server")?;
+    // Route leaking (#1762): the imports `resync` publishes.
+    let leak_tx = nos_rib::leak_client::spawn(
+        args.watchdog_socket.clone(),
+        Arc::new(server::Context::new(
+            args.table.clone(),
+            rib.clone(),
+            gate.clone(),
+            driver.clone(),
+        )),
+        shutdown_rx.clone(),
+    );
     let reconcile_task = tokio::spawn(reconcile::run(
         config_socket,
         args.watchdog_socket.clone(),
@@ -262,6 +277,7 @@ async fn main() -> anyhow::Result<()> {
         ospf_redistribute_tx,
         evpn_tx,
         (vpn_tx, args.table_registry_path.clone()),
+        leak_tx,
         bfd_target_tx,
         bfd_up,
         link_up,

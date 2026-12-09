@@ -12,7 +12,7 @@ Run: `cargo run -p nos-e2e -- <phase|group|all|groups>`. Phases, groups, require
 Template: `loopback` in `phases/drivers.rs`.
 
 1. **Provisioning**: new flags go in `tools/nos-provision/src/lib.rs`'s `Args`, ops in `build_ops` — one flag per toggle, a thin linear list of `ConfigOp`s.
-2. **A phase function** in `tools/e2e/src/phases/<area>.rs`: `async fn <thing>(w: &mut World) -> anyhow::Result<()>`; `w.a()?`/`w.b()?` are the routers, `a.provision(&["--flag", "value"])` applies the base flags plus yours. Never inspect the kernel directly (no `iproute2` in the image):
+2. **A phase function** in `tools/e2e/src/phases/<area>.rs`: `async fn <thing>(w: &mut World) -> anyhow::Result<()>`; `w.a()?`/`w.b()?` are the routers, `a.provision(&["--flag", "value"])` applies the base flags plus yours. The lab image has `ping`, `arping`, `tcpdump` and `ip` (#1762) for traffic and kernel read-back, but assert on NOS state first:
    - State first (#1765): `a.wait_state(PATH, SECS, |json| ...)` on a `show` view, or a helper on it (`established`, `wait_ospf_route_present`).
    - A log line only for an event with no state: `a.wait_new(PATTERN, BASELINE, SECS)`, `BASELINE = a.count(PATTERN)` taken **before** the stimulus.
    - Negative checks (#1767): after a positive marker, `assert_absent(_after)`, `assert_unchanged`, `assert_no_flap`. `assert_quiet` only with `// timer: <name> <value>` (a protocol timer) or `// quiet: <reason>` on the line above (unit test).

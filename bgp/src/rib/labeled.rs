@@ -415,6 +415,7 @@ impl BgpRib {
                 Some(IlmRoute {
                     label,
                     hops: vec![nos_proto::NextHop {
+                        weight: None,
                         gateway: path.route.next_hop?,
                         interface_id: None,
                         labels: push_labels(path.label),

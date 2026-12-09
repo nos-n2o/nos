@@ -43,6 +43,10 @@ pub struct Plan {
     pub storm: BTreeMap<String, StormPlan>,
     /// Mirror sessions (#1777), in config order.
     pub mirrors: Vec<MirrorPlan>,
+    /// Policy-based routing targets with their mark slots (#1790).
+    pub pbr: BTreeMap<crate::pbr::Target, u8>,
+    /// The ACLs with a PBR rule, for the `pbr pending` lines.
+    pub pbr_acls: Vec<Acl>,
 }
 
 /// One device's storm limits, from its `SwitchingProfile`.
@@ -249,6 +253,7 @@ impl Compiler {
         self.cache
             .retain(|name, _| cfg.acls.iter().any(|a| &a.name == name));
         let mut acls = BTreeMap::new();
+        let pbr = crate::pbr::slots(cfg);
         for acl in &cfg.acls {
             let previous = self.cache.get(&acl.name);
             let compiled = match previous {
@@ -262,6 +267,14 @@ impl Compiler {
                 }
             };
             if let Some(c) = compiled {
+                let marks = crate::pbr::rule_marks(acl, &pbr);
+                let c = if marks == c.rule_marks {
+                    c
+                } else {
+                    let mut c = (*c).clone();
+                    c.rule_marks = marks;
+                    Arc::new(c)
+                };
                 acls.insert(acl.name.clone(), c);
             }
         }
@@ -271,6 +284,13 @@ impl Compiler {
             flowspec: flowspec_devices(cfg),
             storm: storm_plans(cfg),
             mirrors: mirror_plans(cfg),
+            pbr,
+            pbr_acls: cfg
+                .acls
+                .iter()
+                .filter(|a| a.rules.iter().any(nos_proto::schema::AclRule::is_pbr))
+                .cloned()
+                .collect(),
         }
     }
 }

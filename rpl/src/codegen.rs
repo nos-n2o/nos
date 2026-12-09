@@ -1954,6 +1954,65 @@ mod tests {
         );
     }
 
+    /// #1783: `this.bgp.link_bandwidth` reads, sets, adds to and removes the
+    /// 0x4004 community, keeping its AS and every other community.
+    #[test]
+    fn link_bandwidth_read_set_add_remove() {
+        let prefix: ipnet::IpNet = "10.0.0.0/8".parse().unwrap();
+        let ext_of = |src: &str, ext: &[u64]| match vm::run(
+            &compile_src(src),
+            &make_community_input(prefix, &[], ext, &[]),
+        ) {
+            Verdict::Accept {
+                extended_communities,
+                ..
+            } => Some(extended_communities),
+            Verdict::Reject => None,
+        };
+        let lb = |asn: u64, bw: f32| 0x4004 << 48 | asn << 32 | u64::from(bw.to_bits());
+        let rt = (2u64 << 48) | 100;
+        // Absent reads 0.
+        assert!(ext_of(
+            "if this.bgp.link_bandwidth == 0:\n    accept\nreject\n",
+            &[]
+        )
+        .is_some());
+        // Read, then set keeps the AS and the RT.
+        assert_eq!(
+            ext_of(
+                "if this.bgp.link_bandwidth == 1000:\n    set this.bgp.link_bandwidth = 3000\n    accept\nreject\n",
+                &[rt, lb(65001, 1000.0)],
+            ),
+            Some(vec![rt, lb(65001, 3000.0)])
+        );
+        // The transitive 0x0004 form reads too; `+=` replaces it.
+        let transitive = 0x0004 << 48 | 7 << 32 | u64::from(500f32.to_bits());
+        assert_eq!(
+            ext_of(
+                "set this.bgp.link_bandwidth += 500\naccept\n",
+                &[transitive]
+            ),
+            Some(vec![lb(7, 1000.0)])
+        );
+        // 0 removes it; a set on an empty list adds it with AS 0.
+        assert_eq!(
+            ext_of(
+                "set this.bgp.link_bandwidth = 0\naccept\n",
+                &[rt, lb(1, 9.0)]
+            ),
+            Some(vec![rt])
+        );
+        assert_eq!(
+            ext_of("set this.bgp.link_bandwidth = 125000000\naccept\n", &[]),
+            Some(vec![lb(0, 125_000_000.0)])
+        );
+        // NaN, infinite and negative floats read as 0.
+        for bad in [f32::NAN, f32::INFINITY, -5.0] {
+            assert_eq!(vm::link_bandwidth(&[lb(1, bad)]), Some((1, 0)));
+        }
+        assert_eq!(vm::link_bandwidth(&[rt]), None);
+    }
+
     #[test]
     fn extended_community_contains() {
         let policy = compile_src(

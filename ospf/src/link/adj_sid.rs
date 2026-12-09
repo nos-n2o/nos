@@ -117,6 +117,7 @@ pub(super) fn ilm(adjs: &[Adjacency]) -> Vec<nos_proto::IlmRoute> {
         .map(|a| nos_proto::IlmRoute {
             label: a.label,
             hops: vec![nos_proto::NextHop {
+                weight: None,
                 gateway: a.gateway.into(),
                 interface_id: None,
                 labels: Vec::new(),

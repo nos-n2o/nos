@@ -23,6 +23,9 @@ tcp-auth/src/lib.rs
 # reviewed, SAFETY-commented libc calls, tested by the `ping` and `ntp` phases.
 probe-socket/src/lib.rs
 ntp/src/clock.rs
+# `nos-mrouted`'s MRT/MRT6, raw PIM socket and netlink FFI (#1827), tested by
+# the `multicast` phases.
+mroute/src/sys.rs
 
 # The e2e lab's scripted RADIUS server (src/bin only, `lab` image stage, never
 # production): its flags come from the harness (rust.lang.security.args.args).

@@ -1110,7 +1110,7 @@ fn red_paths(rib: &BgpRib) -> Vec<(IpAddr, Vec<u32>, Rd)> {
 fn mp_rib(max: Option<u8>) -> BgpRib {
     let (mut rib, _rx) = setup();
     rib.set_vpn_vrfs(vrfs());
-    rib.set_maximum_paths(max);
+    rib.set_maximum_paths(max, false);
     rib
 }
 
@@ -1125,9 +1125,9 @@ fn import_multipath_takes_ties_across_rds_and_caps_at_maximum_paths() {
         red_paths(&rib),
         vec![(addr(PE1), vec![1], RD1), (addr(PE2), vec![2], RD2)]
     );
-    rib.set_maximum_paths(Some(3));
+    rib.set_maximum_paths(Some(3), false);
     assert_eq!(red_paths(&rib).len(), 3);
-    rib.set_maximum_paths(None);
+    rib.set_maximum_paths(None, false);
     assert_eq!(red_paths(&rib), vec![(addr(PE2), vec![2], RD2)]);
 }
 
@@ -1511,7 +1511,7 @@ fn the_import_mirror_follows_the_snapshot_through_every_change() {
     let other = reach(CLIENT_SRC, vec![], vec![nlri(RD2, P, 200)]);
     feed(&mut rib, CLIENT_SRC, true, &other);
     import_check(&mut rib, &mut m, "second rd");
-    rib.set_maximum_paths(Some(2));
+    rib.set_maximum_paths(Some(2), false);
     import_check(&mut rib, &mut m, "maximum-paths");
     rib.set_igp(HashMap::from([(prefix("10.0.0.0/24"), 5)]));
     import_check(&mut rib, &mut m, "igp");

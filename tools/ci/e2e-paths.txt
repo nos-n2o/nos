@@ -59,6 +59,7 @@ tools/e2e/src/phases/ospf.rs ospf-core ospf-resilience ospf-area ospf-v3-core os
 tools/e2e/src/phases/pam.rs base
 tools/e2e/src/phases/pki.rs pki-suite pki-crl
 tools/e2e/src/phases/redistribute.rs multi-bgp
+tools/e2e/src/phases/leak.rs base
 tools/e2e/src/phases/restconf.rs drivers
 tools/e2e/src/phases/ssh.rs base
 tools/e2e/src/phases/ztp.rs drivers

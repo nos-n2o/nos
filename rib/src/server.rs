@@ -24,11 +24,33 @@ use nos_proto::RoutePathClass;
 /// table's in-memory `Rib` (for `GetRoutes`/`Lookup`) and the driver
 /// backing this instance (for `GetVrfName`, which asks the driver directly
 /// rather than caching the answer — see `RibDriver::vrf_name`).
-struct Context {
+pub struct Context {
     table: String,
     rib: Arc<RwLock<Rib>>,
     kernel: Arc<KernelGate>,
     driver: Arc<dyn RibDriver>,
+}
+
+impl Context {
+    /// The table this daemon serves.
+    pub(crate) fn table(&self) -> &str {
+        &self.table
+    }
+
+    /// The context `leak_client` applies leaked routes through (#1762).
+    pub fn new(
+        table: String,
+        rib: Arc<RwLock<Rib>>,
+        kernel: Arc<KernelGate>,
+        driver: Arc<dyn RibDriver>,
+    ) -> Self {
+        Self {
+            table,
+            rib,
+            kernel,
+            driver,
+        }
+    }
 }
 
 /// Binds `listen_socket` and spawns the IPC accept loop for route queries.
@@ -95,7 +117,8 @@ fn allowed(role: Role, req: &RibRequest) -> bool {
         // `sshd` binds its listener inside the VRF; it never needs the table id.
         // `watchdog` scopes a RADIUS server's socket into it (#1153).
         RibRequest::GetVrfName => matches!(role, Role::Sshd | Role::Watchdog) || vrf_resolver(role),
-        RibRequest::GetTableId => vrf_resolver(role),
+        // `acld`: a PBR rule's `routing-table` (#1790).
+        RibRequest::GetTableId => vrf_resolver(role) || role == Role::Acld,
         // `BgpRouteCount`: a restarted `nos-bgpd`'s graceful-restart check.
         RibRequest::PushBgpRoutes(_)
         | RibRequest::PushEvpnRoutes(_)
@@ -118,6 +141,8 @@ fn allowed(role: Role, req: &RibRequest) -> bool {
         }
         // Symmetric IRB: the `nos-fdbd` of a domain whose SVI is in this table.
         RibRequest::GetEvpnIrb => role == Role::Fdbd,
+        // Route leaking (#1762): another table's `nos-ribd` importing ours.
+        RibRequest::SubscribeBest => role == Role::Ribd,
         // RPF re-lookups of the multicast routes (#1827).
         RibRequest::SubscribeRouteChanges => role == Role::Mrouted,
     }
@@ -166,6 +191,11 @@ async fn handle_connection(stream: nos_pki::Stream, role: Role, name: String, ct
                 );
                 break;
             }
+            Ok(RibRequest::SubscribeBest) => {
+                info!(table = %ctx.table, subscriber = %name, "best routes subscribed for leaking");
+                serve_best(&ctx, &mut reader, &mut writer).await;
+                break;
+            }
             Ok(RibRequest::SubscribeRouteChanges) => {
                 push_route_changes(&ctx, &mut writer).await;
                 break;
@@ -185,6 +215,103 @@ async fn handle_connection(stream: nos_pki::Stream, role: Role, name: String, ct
             break;
         }
     }
+}
+
+/// How often a `SubscribeBest` stream looks for a change of the table.
+const BEST_POLL: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// `SubscribeBest` (#1762): the best set (`Rib::best_for_leak`) as
+/// `BestSnapshot` frames, then a `BestDelta` per change, until the
+/// subscriber closes. The set is recomputed only when `Rib::generation`
+/// moved.
+// ponytail: each change recomputes the whole best set (O(table)) at most
+// every `BEST_POLL` per subscriber; a per-prefix change feed if leaked
+// tables get large and busy.
+async fn serve_best<R, W>(
+    ctx: &Context,
+    reader: &mut FramedRead<R, IpcCodec<RibRequest>>,
+    writer: &mut FramedWrite<W, IpcCodec<RibEvent>>,
+) where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let mut sent: Option<HashMap<IpNet, Option<u32>>> = None;
+    let mut generation = None;
+    loop {
+        let now = {
+            let rib = ctx.rib.read().await;
+            let g = rib.generation();
+            (generation != Some(g)).then(|| {
+                generation = Some(g);
+                rib.best_for_leak()
+            })
+        };
+        if let Some(now) = now {
+            let frames = best_frames(sent.as_ref(), &now);
+            sent = Some(now.into_iter().map(|r| (r.prefix, r.tag)).collect());
+            for frame in frames {
+                if writer.send(frame).await.is_err() {
+                    return;
+                }
+            }
+        }
+        tokio::select! {
+            // The subscriber never writes again: anything is its end.
+            _ = reader.next() => return,
+            () = tokio::time::sleep(BEST_POLL) => {}
+        }
+    }
+}
+
+/// The frames that bring a subscriber from `sent` (`None`: nothing yet, a
+/// snapshot) to `now`, each at most `BEST_CHUNK` routes. Pure.
+fn best_frames(
+    sent: Option<&HashMap<IpNet, Option<u32>>>,
+    now: &[nos_proto::BestRoute],
+) -> Vec<RibEvent> {
+    use nos_proto::rib::BEST_CHUNK;
+    let Some(sent) = sent else {
+        let mut chunks: Vec<Vec<nos_proto::BestRoute>> =
+            now.chunks(BEST_CHUNK).map(<[_]>::to_vec).collect();
+        if chunks.is_empty() {
+            chunks.push(Vec::new());
+        }
+        let n = chunks.len();
+        return chunks
+            .into_iter()
+            .enumerate()
+            .map(|(i, routes)| RibEvent::BestSnapshot {
+                routes,
+                last: i + 1 == n,
+            })
+            .collect();
+    };
+    let upserts: Vec<_> = now
+        .iter()
+        .filter(|r| sent.get(&r.prefix) != Some(&r.tag))
+        .cloned()
+        .collect();
+    let keep: std::collections::HashSet<IpNet> = now.iter().map(|r| r.prefix).collect();
+    let mut removes: Vec<IpNet> = sent
+        .keys()
+        .filter(|p| !keep.contains(*p))
+        .copied()
+        .collect();
+    removes.sort_unstable();
+    let mut out = Vec::new();
+    for chunk in upserts.chunks(BEST_CHUNK) {
+        out.push(RibEvent::BestDelta {
+            upserts: chunk.to_vec(),
+            removes: Vec::new(),
+        });
+    }
+    for chunk in removes.chunks(BEST_CHUNK) {
+        out.push(RibEvent::BestDelta {
+            upserts: Vec::new(),
+            removes: chunk.to_vec(),
+        });
+    }
+    out
 }
 
 /// Serves a `SubscribeRouteChanges` subscriber until it goes away: one empty
@@ -508,8 +635,9 @@ async fn dispatch(ctx: &Context, family: IgpFamily, req: RibRequest) -> Option<R
             Some(RibEvent::NextHops(
                 addrs.into_iter().map(|a| guard.resolve(a)).collect(),
             ))
-        } // Served by `handle_connection` itself (a push, not a reply).
-        RibRequest::SubscribeRouteChanges => None,
+        }
+        // Taken by `handle_connection` (a stream, not a reply).
+        RibRequest::SubscribeBest | RibRequest::SubscribeRouteChanges => None,
     }
 }
 
@@ -521,6 +649,7 @@ fn vpn_entry(r: &VpnRoute) -> RibEntry {
             .paths
             .iter()
             .map(|p| NextHop {
+                weight: None,
                 gateway: p.gateway,
                 interface_id: p.interface_id,
                 labels: p.labels.clone(),
@@ -807,7 +936,7 @@ async fn apply_ospf_route_update(ctx: &Context, owner: &IgpOwner, updates: Vec<O
 }
 
 /// One IGP push update, already turned into `Rib` candidates with their SPF cost.
-enum IgpUpdate {
+pub(crate) enum IgpUpdate {
     Full(Vec<(RibEntry, u32)>),
     Add(RibEntry, u32),
     Remove(IpNet),
@@ -854,11 +983,11 @@ fn isis_update(u: IsisRouteUpdate) -> IgpUpdate {
 }
 
 /// Applies one batch of pushed IGP updates (OSPF or IS-IS, by `owner`).
-async fn apply_igp_update(ctx: &Context, owner: &IgpOwner, updates: Vec<IgpUpdate>) {
-    let label = if owner.source() == RouteSource::Isis {
-        "isis"
-    } else {
-        "ospf"
+pub(crate) async fn apply_igp_update(ctx: &Context, owner: &IgpOwner, updates: Vec<IgpUpdate>) {
+    let label = match owner.source() {
+        RouteSource::Isis => "isis",
+        RouteSource::Leak => "leak",
+        _ => "ospf",
     };
     let gate = ctx.kernel.lock().await;
     // The resync (redistribution) waits for the gate held until we return.
@@ -973,14 +1102,17 @@ fn bgp_entry(r: BgpRoute) -> RibEntry {
         next_hops: if r.discard {
             Vec::new()
         } else {
-            // RFC 8277 (#1819): the label stack to push toward each hop.
+            // RFC 8277 (#1819): the label stack to push toward each hop;
+            // #1783: its UCMP weight.
             let labels = r.next_hop_labels;
+            let weights = r.next_hop_weights;
             r.next_hops
                 .into_iter()
                 .enumerate()
                 .map(|(i, h)| {
                     let mut hop: nos_proto::NextHop = (h, None).into();
                     hop.labels = labels.get(i).cloned().unwrap_or_default();
+                    hop.weight = weights.get(i).copied();
                     hop
                 })
                 .collect()
@@ -1099,6 +1231,9 @@ fn to_prefix_routes(
             .iter()
             .enumerate()
             .map(|(i, e)| RouteEntry {
+                leaked_from: (e.source == RouteSource::Leak)
+                    .then(|| rib.leaked_from.get(&prefix).cloned())
+                    .flatten(),
                 metric: rib.metric(&prefix, e.source),
                 preference: rib.preference(e),
                 age_secs: rib.age_secs(&prefix, e.source),
@@ -1130,6 +1265,11 @@ fn to_prefix_routes(
                 evpn: evpn_info(e, evpn),
                 backup_tunnel: e.backup_tunnel,
                 mpls_labels: e.next_hops.iter().map(|h| h.labels.clone()).collect(),
+                weights: if e.next_hops.iter().any(|h| h.weight.is_some()) {
+                    e.next_hops.iter().map(|h| h.weight.unwrap_or(1)).collect()
+                } else {
+                    Vec::new()
+                },
                 vpn: if e.source == RouteSource::Vpn {
                     vpn_info.get(&prefix).cloned().unwrap_or_default()
                 } else {
@@ -1163,12 +1303,91 @@ pub(crate) fn to_source_kind(source: RouteSource) -> RouteSourceKind {
         RouteSource::Evpn => RouteSourceKind::Evpn,
         RouteSource::Vpn => RouteSourceKind::Vpn,
         RouteSource::Isis => RouteSourceKind::Isis,
+        RouteSource::Leak => RouteSourceKind::Leak,
     }
 }
 
 #[cfg(test)]
 mod authz_tests {
     use super::*;
+
+    fn br(p: &str, tag: Option<u32>) -> nos_proto::BestRoute {
+        nos_proto::BestRoute {
+            prefix: p.parse().unwrap(),
+            tag,
+        }
+    }
+
+    /// #1762: only another `nos-ribd` may subscribe; the first frames are a
+    /// snapshot (one empty closing frame for an empty table), then only
+    /// what changed (a new tag is an upsert, a gone prefix a remove).
+    #[test]
+    fn best_frames_snapshot_then_deltas() {
+        assert!(allowed(Role::Ribd, &RibRequest::SubscribeBest));
+        assert!(!allowed(Role::User, &RibRequest::SubscribeBest));
+        let snap = best_frames(None, &[]);
+        assert!(
+            matches!(&snap[..], [RibEvent::BestSnapshot { routes, last: true }] if routes.is_empty())
+        );
+        let now = [br("10.1.0.0/24", None), br("10.2.0.0/24", Some(3))];
+        let snap = best_frames(None, &now);
+        assert!(
+            matches!(&snap[..], [RibEvent::BestSnapshot { routes, last: true }] if routes.len() == 2)
+        );
+        let sent: HashMap<IpNet, Option<u32>> = now.iter().map(|r| (r.prefix, r.tag)).collect();
+        assert!(best_frames(Some(&sent), &now).is_empty());
+        let next = [br("10.2.0.0/24", Some(4)), br("10.3.0.0/24", None)];
+        let d = best_frames(Some(&sent), &next);
+        assert_eq!(d.len(), 2);
+        assert!(
+            matches!(&d[0], RibEvent::BestDelta { upserts, removes } if upserts.len() == 2 && removes.is_empty())
+        );
+        assert!(
+            matches!(&d[1], RibEvent::BestDelta { upserts, removes } if upserts.is_empty() && removes == &vec!["10.1.0.0/24".parse::<IpNet>().unwrap()])
+        );
+        // A snapshot over the chunk size is several frames, the last closing.
+        let many: Vec<_> = (0..=nos_proto::rib::BEST_CHUNK)
+            .map(|i| nos_proto::BestRoute {
+                prefix: IpNet::new(
+                    std::net::IpAddr::from(u32::try_from(i).unwrap().to_be_bytes()),
+                    32,
+                )
+                .unwrap(),
+                tag: None,
+            })
+            .collect();
+        let snap = best_frames(None, &many);
+        assert!(matches!(
+            &snap[..],
+            [
+                RibEvent::BestSnapshot { last: false, .. },
+                RibEvent::BestSnapshot { last: true, .. }
+            ]
+        ));
+    }
+
+    /// A `Leak` candidate shows its source table.
+    #[test]
+    fn a_leaked_candidate_shows_its_source_table() {
+        let mut rib = Rib::new();
+        let e = RibEntry {
+            prefix: "10.9.0.0/24".parse().unwrap(),
+            next_hops: vec![("0.0.0.0".parse().unwrap(), None).into()],
+            source: RouteSource::Leak,
+            backup: None,
+            backup_interface_id: None,
+            backup_tunnel: false,
+            backup_labels: Vec::new(),
+            distance: Some(200),
+            tag: None,
+            interfaces: std::collections::BTreeMap::new(),
+            class: Some(RouteClass::Leak),
+        };
+        rib.replace_igp(&IgpOwner::leak("blue"), [(e.clone(), 0)]);
+        let shown = to_prefix_routes(e.prefix, &[e], &rib, &plain());
+        assert_eq!(shown.candidates[0].leaked_from.as_deref(), Some("blue"));
+        assert_eq!(shown.candidates[0].source, RouteSourceKind::Leak);
+    }
 
     #[test]
     fn a_discard_ospf_route_has_no_next_hop() {
@@ -1390,6 +1609,7 @@ mod authz_tests {
     fn a_bgp_route_keeps_its_interfaces_and_labels() {
         let ll: std::net::IpAddr = "fe80::2".parse().unwrap();
         let e = bgp_entry(BgpRoute {
+            next_hop_weights: vec![1, 3],
             interfaces: [(ll, "eth1".to_string())].into(),
             next_hop_labels: vec![vec![3001]],
             tag: None,
@@ -1403,6 +1623,15 @@ mod authz_tests {
         assert_eq!(e.interfaces[&ll], "eth1");
         assert_eq!(e.next_hops[0].labels, vec![3001]);
         assert_eq!(e.next_hops[1].labels, [] as [u32; 0]);
+        // #1783: each hop's UCMP weight, shown by `show route`.
+        assert_eq!(
+            (e.next_hops[0].weight, e.next_hops[1].weight),
+            (Some(1), Some(3))
+        );
+        let mut rib = Rib::new();
+        rib.upsert(e.clone());
+        let shown = to_prefix_routes(e.prefix, &[e], &rib, &plain());
+        assert_eq!(shown.candidates[0].weights, [1, 3]);
     }
 
     /// RFC 7999: a BGP discard has no hop or backup and is reported as a
@@ -1410,6 +1639,7 @@ mod authz_tests {
     #[test]
     fn a_bgp_discard_is_a_blackhole_and_an_ospf_one_is_not() {
         let b = bgp_entry(BgpRoute {
+            next_hop_weights: Vec::new(),
             interfaces: std::collections::BTreeMap::new(),
             next_hop_labels: Vec::new(),
             tag: None,
@@ -1422,6 +1652,7 @@ mod authz_tests {
         });
         assert!(b.is_discard() && b.backup.is_none());
         let normal = bgp_entry(BgpRoute {
+            next_hop_weights: Vec::new(),
             interfaces: std::collections::BTreeMap::new(),
             next_hop_labels: Vec::new(),
             tag: None,
@@ -1703,6 +1934,7 @@ mod authz_tests {
         assert!(d.teardown("t").await.is_ok());
         assert_eq!((d.vrf_name("t").await, d.table_id("t").await), (None, None));
         let r = |p: &str| BgpRoute {
+            next_hop_weights: Vec::new(),
             interfaces: std::collections::BTreeMap::new(),
             next_hop_labels: Vec::new(),
             tag: None,
@@ -1905,6 +2137,7 @@ mod authz_tests {
         };
         let (probe, ctx) = fresh().await;
         let bgp = BgpRoute {
+            next_hop_weights: Vec::new(),
             interfaces: std::collections::BTreeMap::new(),
             next_hop_labels: Vec::new(),
             tag: None,

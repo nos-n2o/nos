@@ -631,6 +631,7 @@ fn runner_up_backup_also_requires_resolvable_next_hop() {
             None,
             true,
             None,
+            Vec::new(),
             Vec::new()
         )
     );
@@ -649,6 +650,7 @@ fn runner_up_backup_also_requires_resolvable_next_hop() {
             None,
             true,
             None,
+            Vec::new(),
             Vec::new()
         )
     );
@@ -834,6 +836,7 @@ fn push_snapshot_carries_runner_up_as_backup() {
             None,
             false,
             None,
+            Vec::new(),
             Vec::new()
         ))
     );
@@ -850,6 +853,7 @@ fn push_snapshot_carries_runner_up_as_backup() {
             None,
             false,
             None,
+            Vec::new(),
             Vec::new()
         ))
     );
@@ -921,7 +925,7 @@ fn push_snapshot_ibgp_flag_follows_peer_kind() {
 #[test]
 fn multipath_installs_equal_paths_from_the_same_neighbour_as() {
     let mut rib = new_rib(65000);
-    rib.set_maximum_paths(Some(2));
+    rib.set_maximum_paths(Some(2), false);
     learn_mp(&mut rib, "10.0.0.2", false, vec![65001], "10.0.0.20", None);
     learn_mp(&mut rib, "10.0.0.1", false, vec![65001], "10.0.0.10", None);
     assert_eq!(
@@ -930,10 +934,77 @@ fn multipath_installs_equal_paths_from_the_same_neighbour_as() {
     );
 
     // Back to 1: the winner alone, the sibling becomes the backup.
-    rib.set_maximum_paths(Some(1));
+    rib.set_maximum_paths(Some(1), false);
     let (hops, backup) = mp_hops(&rib);
     assert_eq!(hops.len(), 1);
     assert!(backup.is_some() && !hops.contains(&backup.unwrap()));
+}
+
+/// Learns `1.2.3.0/24` from eBGP `peer` (AS 65001) with a link bandwidth
+/// set by the import policy (0: none).
+fn learn_lb(rib: &mut BgpRib, peer: &str, nh: &str, bw: u32) {
+    let src = if bw == 0 {
+        "accept\n".to_string()
+    } else {
+        format!("set this.bgp.link_bandwidth = {bw}\naccept\n")
+    };
+    let policy = nos_rpl::compile(&src, &nos_rpl::Symbols::EMPTY).unwrap();
+    rib.handle_update(
+        addr(peer),
+        false,
+        v4("192.0.2.1"),
+        &update_with("1.2.3.0/24", vec![65001], nh, message::Origin::Igp, None),
+        &policy,
+    );
+}
+
+fn mp_weights(rib: &BgpRib) -> Vec<u32> {
+    rib.push_snapshot().1[&prefix("1.2.3.0/24")].7.clone()
+}
+
+/// #1783: `maximum-paths N weighted` weights each next hop by its link
+/// bandwidth (1:3), equal cost when unweighted or when a path lacks it,
+/// and a bandwidth-only change of a sibling re-pushes.
+#[test]
+fn weighted_multipath_follows_link_bandwidth() {
+    let mut rib = new_rib(65000);
+    rib.set_maximum_paths(Some(2), true);
+    learn_lb(&mut rib, "10.0.0.1", "10.0.0.10", 1_000_000);
+    learn_lb(&mut rib, "10.0.0.2", "10.0.0.20", 3_000_000);
+    assert_eq!(mp_hops(&rib).0, vec![addr("10.0.0.10"), addr("10.0.0.20")]);
+    assert_eq!(mp_weights(&rib), vec![1, 3]);
+
+    // A sibling's bandwidth alone changes: new weights.
+    learn_lb(&mut rib, "10.0.0.2", "10.0.0.20", 1_000_000);
+    assert_eq!(mp_weights(&rib), vec![1, 1]);
+
+    // Unweighted: equal cost.
+    rib.set_maximum_paths(Some(2), false);
+    assert_eq!(mp_weights(&rib), Vec::<u32>::new());
+    rib.set_maximum_paths(Some(2), true);
+    assert_eq!(mp_weights(&rib), vec![1, 1]);
+
+    // One path without the community: the set falls back to equal cost.
+    learn_lb(&mut rib, "10.0.0.2", "10.0.0.20", 0);
+    assert_eq!(mp_weights(&rib), Vec::<u32>::new());
+}
+
+#[test]
+fn ucmp_weights_normalise_and_cap() {
+    use crate::rib::decision::ucmp_weights;
+    assert_eq!(ucmp_weights(&[1000, 3000]), [1, 3]);
+    assert_eq!(ucmp_weights(&[7, 7, 7]), [1, 1, 1]);
+    assert_eq!(ucmp_weights(&[100, 155]), [20, 31]);
+    // Sum above 255 after the gcd: scaled, each at least 1, sum <= 255.
+    let w = ucmp_weights(&[1, 1_000_000_000]);
+    assert_eq!(w[0], 1);
+    assert!(w.iter().sum::<u32>() <= 255, "{w:?}");
+    let w = ucmp_weights(&[3, 5, 1000]);
+    assert!(
+        w.iter().all(|&x| x >= 1) && w.iter().sum::<u32>() <= 255,
+        "{w:?}"
+    );
+    assert!(w[2] > w[1] && w[1] >= w[0], "{w:?}");
 }
 
 #[test]
@@ -955,7 +1026,7 @@ fn multipath_excludes_paths_that_differ_before_step_8() {
         (vec![65002], None, false),        // other neighbour AS
     ] {
         let mut rib = new_rib(65000);
-        rib.set_maximum_paths(Some(4));
+        rib.set_maximum_paths(Some(4), false);
         learn_mp(&mut rib, "10.0.0.1", false, vec![65001], "10.0.0.10", None);
         learn_mp(
             &mut rib,
@@ -974,7 +1045,7 @@ fn multipath_excludes_paths_that_differ_before_step_8() {
 
     // A higher IGP cost to the next hop (step 7) too.
     let mut rib = new_rib(65000);
-    rib.set_maximum_paths(Some(4));
+    rib.set_maximum_paths(Some(4), false);
     rib.set_igp(HashMap::from([
         (prefix("10.0.0.0/28"), 1),
         (prefix("10.0.0.16/28"), 9),
@@ -987,7 +1058,7 @@ fn multipath_excludes_paths_that_differ_before_step_8() {
 #[test]
 fn multipath_caps_at_maximum_paths_and_backs_up_outside_the_set() {
     let mut rib = new_rib(65000);
-    rib.set_maximum_paths(Some(2));
+    rib.set_maximum_paths(Some(2), false);
     // Equal on steps 1–7; step 10 (lowest peer address) orders them.
     learn_mp(&mut rib, "10.0.0.3", false, vec![65001], "10.0.0.30", None);
     learn_mp(&mut rib, "10.0.0.2", false, vec![65001], "10.0.0.20", None);
@@ -1006,7 +1077,7 @@ fn multipath_caps_at_maximum_paths_and_backs_up_outside_the_set() {
 #[test]
 fn multipath_sibling_leaving_changes_the_push_not_the_loc_rib() {
     let mut rib = new_rib(65000);
-    rib.set_maximum_paths(Some(2));
+    rib.set_maximum_paths(Some(2), false);
     let peer = addr("10.0.0.9");
     let mut rx = register_peer(&mut rib, peer, false, addr("10.0.0.254"));
     learn_mp(&mut rib, "10.0.0.1", false, vec![65001], "10.0.0.10", None);
