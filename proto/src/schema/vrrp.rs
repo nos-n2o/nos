@@ -336,7 +336,7 @@ pub fn virtual_routers(cfg: &Config) -> Vec<VirtualRouter> {
         let own: Vec<InterfaceAddress> = i
             .addresses
             .iter()
-            .chain(tag0.map(|s| s.addresses.as_slice()).unwrap_or_default())
+            .chain(tag0.map_or_default(|s| s.addresses.as_slice()))
             .cloned()
             .collect();
         push(
@@ -430,7 +430,7 @@ pub(crate) fn valid_vrrp(cfg: &Config) -> garde::Result {
     for i in &cfg.interfaces {
         let tag0 = i.subinterfaces.iter().find(|s| s.tag == 0);
         let own: &[InterfaceAddress] = if i.addresses.is_empty() {
-            tag0.map(|s| s.addresses.as_slice()).unwrap_or_default()
+            tag0.map_or_default(|s| s.addresses.as_slice())
         } else {
             &i.addresses
         };

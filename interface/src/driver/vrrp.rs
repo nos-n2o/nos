@@ -343,7 +343,7 @@ mod tests {
         ];
         assert_eq!(installed(&rows), wanted(&reqs));
         assert_ne!(installed(&rows[..2]), wanted(&reqs));
-        assert!(wanted(&accept_filter_removal(9, true)).is_empty());
+        assert_eq!(wanted(&accept_filter_removal(9, true)), Vec::new());
     }
 
     #[test]

@@ -10,7 +10,7 @@ module nos-config {
   description
     "NOS configuration tree, generated from the nos-proto schema.";
 
-  revision 2026-12-08 {
+  revision 2026-12-09 {
     description "Generated.";
   }
 

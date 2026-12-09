@@ -500,6 +500,7 @@ impl Resolved {
     }
 }
 
+#[allow(clippy::too_many_lines, reason = "one arm per command")]
 pub fn resolve(mode: &Mode, cmd: Command) -> Resolved {
     match cmd {
         Command::Empty => Resolved::Nothing,
