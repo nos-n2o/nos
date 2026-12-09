@@ -352,6 +352,7 @@ pub(super) fn ensure_subinterface_mut<'a>(
 ) -> Result<&'a mut Subinterface, OpError> {
     if !config.interfaces.iter().any(|i| i.name == interface) {
         config.interfaces.push(Interface {
+            multicast: Default::default(),
             udld: crate::schema::UdldMode::default(),
             udld_recovery: None,
             description: None,
@@ -389,6 +390,7 @@ pub(super) fn ensure_subinterface_mut<'a>(
     let iface = find_interface_mut(config, interface)?;
     if !iface.subinterfaces.iter().any(|s| s.tag == tag) {
         iface.subinterfaces.push(Subinterface {
+            multicast: Default::default(),
             description: None,
             shutdown: false,
             l3: crate::schema::L3Settings::default(),
@@ -421,6 +423,7 @@ mod tests {
 
     fn interface(name: &str, subinterfaces: Vec<Subinterface>) -> Interface {
         Interface {
+            multicast: Default::default(),
             udld: crate::schema::UdldMode::default(),
             udld_recovery: None,
             description: None,
@@ -498,6 +501,7 @@ mod tests {
             interfaces: vec![interface(
                 "eth0",
                 vec![Subinterface {
+                    multicast: Default::default(),
                     description: None,
                     shutdown: false,
                     l3: crate::schema::L3Settings::default(),
@@ -748,6 +752,7 @@ mod tests {
                 "eth0",
                 vec![
                     Subinterface {
+                        multicast: Default::default(),
                         description: None,
                         shutdown: false,
                         l3: crate::schema::L3Settings::default(),
@@ -766,6 +771,7 @@ mod tests {
                         bfd_unsolicited: None,
                     },
                     Subinterface {
+                        multicast: Default::default(),
                         description: None,
                         shutdown: false,
                         l3: crate::schema::L3Settings::default(),

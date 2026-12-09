@@ -1290,6 +1290,7 @@ pub(crate) mod tests {
         };
         let mut iface = interface("eth0");
         iface.subinterfaces = vec![nos_proto::Subinterface {
+            multicast: Default::default(),
             description: None,
             shutdown: false,
             l3: nos_proto::L3Settings::default(),
@@ -1320,6 +1321,7 @@ pub(crate) mod tests {
     async fn build_from_config_maps_tagged_subinterface_untouched() {
         let mut iface = interface("eth0");
         iface.subinterfaces = vec![nos_proto::Subinterface {
+            multicast: Default::default(),
             description: None,
             shutdown: false,
             l3: nos_proto::L3Settings::default(),

@@ -916,6 +916,7 @@ mod tests {
     fn valid_subinterface_with_routing_table_passes() {
         let mut agg = aggregate("bond1");
         agg.subinterfaces = vec![crate::schema::Subinterface {
+            multicast: Default::default(),
             description: None,
             shutdown: false,
             l3: crate::schema::L3Settings::default(),
@@ -938,6 +939,7 @@ mod tests {
         }];
         let mut cfg = config_with(vec![agg]);
         cfg.routing_tables = vec![crate::schema::RoutingTable {
+            multicast_routing: Default::default(),
             description: None,
             distance: crate::schema::RoutingTableDistance::default(),
             rest_api: None,
@@ -961,6 +963,7 @@ mod tests {
         a.bfd_peer = peer.map(|p| p.parse().unwrap());
         if let Some(addr) = addr {
             a.subinterfaces = vec![crate::schema::Subinterface {
+                multicast: Default::default(),
                 description: None,
                 shutdown: false,
                 l3: crate::schema::L3Settings::default(),

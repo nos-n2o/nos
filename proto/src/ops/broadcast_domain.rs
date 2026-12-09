@@ -275,6 +275,7 @@ impl BroadcastDomainOp {
             BroadcastDomainOp::Ensure { name } => {
                 if !config.broadcast_domains.iter().any(|d| &d.name == name) {
                     config.broadcast_domains.push(BroadcastDomain {
+                        multicast: Default::default(),
                         description: None,
                         name: name.clone(),
                         addresses: Vec::new(),
@@ -528,6 +529,7 @@ mod tests {
 
     fn domain(name: &str) -> BroadcastDomain {
         BroadcastDomain {
+            multicast: Default::default(),
             description: None,
             ospfv3_profiles: Vec::new(),
             name: name.to_string(),

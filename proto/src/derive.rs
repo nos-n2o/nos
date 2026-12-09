@@ -157,6 +157,7 @@ mod tests {
 
     fn table(name: &str, bgp_instance: Option<&str>) -> RoutingTable {
         RoutingTable {
+            multicast_routing: Default::default(),
             description: None,
             rest_api: None,
             ssh_server: None,

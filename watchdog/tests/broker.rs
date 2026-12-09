@@ -106,6 +106,7 @@ async fn env_with_limits(users: Vec<User>, limits: Limits) -> Env {
             ntp: PathBuf::from("/run/nos/ntp.sock"),
             probe: "/run/nos/probe.sock".into(),
             relay: "/run/nos/relay.sock".into(),
+            mrouted: "/run/nos/mrouted.sock".into(),
         },
         pki.clone(),
         limits,

@@ -116,6 +116,8 @@ fn allowed(role: Role, req: &RibRequest) -> bool {
         }
         // Symmetric IRB: the `nos-fdbd` of a domain whose SVI is in this table.
         RibRequest::GetEvpnIrb => role == Role::Fdbd,
+        // RPF re-lookups of the multicast routes (#1827).
+        RibRequest::SubscribeRouteChanges => role == Role::Mrouted,
     }
 }
 
@@ -162,6 +164,10 @@ async fn handle_connection(stream: nos_pki::Stream, role: Role, name: String, ct
                 );
                 break;
             }
+            Ok(RibRequest::SubscribeRouteChanges) => {
+                push_route_changes(&ctx, &mut writer).await;
+                break;
+            }
             Ok(req) => match staging.absorb(&ctx.table, req) {
                 Some(req) => dispatch(&ctx, push_family(role), req).await,
                 None => None,
@@ -176,6 +182,31 @@ async fn handle_connection(stream: nos_pki::Stream, role: Role, name: String, ct
         {
             break;
         }
+    }
+}
+
+/// Serves a `SubscribeRouteChanges` subscriber until it goes away: one empty
+/// `RoutesChanged` at once, then every change; a lagging subscriber gets an
+/// empty one ("anything may have changed").
+async fn push_route_changes<W>(ctx: &Context, writer: &mut W)
+where
+    W: futures::Sink<RibEvent> + Unpin,
+{
+    let mut rx = ctx.kernel.subscribe_changes();
+    let mut next = Some(Vec::new());
+    while let Some(prefixes) = next.take() {
+        if writer
+            .send(RibEvent::RoutesChanged(prefixes))
+            .await
+            .is_err()
+        {
+            return;
+        }
+        next = match rx.recv().await {
+            Ok(p) => Some(p),
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Some(Vec::new()),
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
+        };
     }
 }
 
@@ -475,7 +506,8 @@ async fn dispatch(ctx: &Context, family: IgpFamily, req: RibRequest) -> Option<R
             Some(RibEvent::NextHops(
                 addrs.into_iter().map(|a| guard.resolve(a)).collect(),
             ))
-        }
+        } // Served by `handle_connection` itself (a push, not a reply).
+        RibRequest::SubscribeRouteChanges => None,
     }
 }
 
@@ -925,6 +957,9 @@ pub(crate) async fn apply_deltas(
     if let Err(e) = driver.apply_delta(table, &deltas).await {
         error!(table = %table, error = %e, "{failed}");
         kernel.mark_dirty();
+    }
+    if !deltas.is_empty() {
+        kernel.changed(deltas.into_keys().collect());
     }
 }
 

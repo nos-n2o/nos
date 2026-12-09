@@ -920,6 +920,10 @@ pub enum RibRequest {
         /// The routes needing a label.
         keys: Vec<LabelKey>,
     },
+    /// Push subscription (`nos-mrouted` only, #1827): `RibEvent::RoutesChanged`
+    /// after every change of this table's winning routes, so RPF lookups are
+    /// redone. The subscriber never writes again. Appended.
+    SubscribeRouteChanges,
 }
 
 /// A labeled-unicast route we re-advertise: the key of its allocated label.
@@ -990,6 +994,10 @@ pub enum RibEvent {
     Summary(RibSummary),
     /// Reply to `AllocateBgpLabels`: one label per requested key.
     BgpLabels(Vec<(LabelKey, u32)>),
+    /// Push to a `SubscribeRouteChanges` subscriber: the prefixes whose
+    /// winning route changed; empty (at once after subscribing, after a full
+    /// apply, or after a lag) means anything may have changed. Appended.
+    RoutesChanged(Vec<IpNet>),
 }
 
 #[cfg(test)]

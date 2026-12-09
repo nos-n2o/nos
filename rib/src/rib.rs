@@ -2219,6 +2219,7 @@ mod tests {
     #[test]
     fn build_from_config_table_without_static_instance_is_empty() {
         let tables = vec![RoutingTable {
+            multicast_routing: Default::default(),
             description: None,
             distance: nos_proto::RoutingTableDistance::default(),
             rest_api: None,
@@ -2630,6 +2631,7 @@ mod tests {
     #[test]
     fn build_from_config_resolves_static_routes() {
         let tables = vec![RoutingTable {
+            multicast_routing: Default::default(),
             description: None,
             distance: nos_proto::RoutingTableDistance::default(),
             rest_api: None,

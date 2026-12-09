@@ -61,6 +61,9 @@ pub struct KernelGate {
     igp_pushed: Notify,
     hold: std::sync::Mutex<HoldState>,
     hold_timeout: Duration,
+    /// Route-change push to `SubscribeRouteChanges` (`nos-mrouted`'s RPF,
+    /// #1827): the changed prefixes of a delta, empty after a full apply.
+    changes: tokio::sync::broadcast::Sender<Vec<IpNet>>,
 }
 
 impl Default for KernelGate {
@@ -158,7 +161,19 @@ impl KernelGate {
             igp_pushed: Notify::default(),
             hold: std::sync::Mutex::default(),
             hold_timeout,
+            changes: tokio::sync::broadcast::channel(64).0,
         }
+    }
+
+    /// A receiver of every later route change (see `changes`).
+    pub fn subscribe_changes(&self) -> tokio::sync::broadcast::Receiver<Vec<IpNet>> {
+        self.changes.subscribe()
+    }
+
+    /// Tells the route-change subscribers; empty means "anything may have
+    /// changed". No subscriber is not an error.
+    pub fn changed(&self, prefixes: Vec<IpNet>) {
+        let _ = self.changes.send(prefixes);
     }
 
     pub async fn lock(&self) -> GateGuard<'_> {
@@ -636,6 +651,7 @@ pub(crate) async fn apply_to_kernel(
         error!(table = %table, error = %e, "failed to apply routes to kernel");
         kernel.mark_dirty();
     }
+    kernel.changed(Vec::new());
     sync_ilm(table, rib, kernel, gate, driver).await;
 }
 
@@ -1538,6 +1554,7 @@ mod tests {
     #[test]
     fn no_redistribute_rule_publishes_bgp_instance_with_empty_routes() {
         let table = RoutingTable {
+            multicast_routing: Default::default(),
             description: None,
             distance: nos_proto::RoutingTableDistance::default(),
             rest_api: None,
@@ -1565,6 +1582,7 @@ mod tests {
     #[test]
     fn active_rule_redistributes_static_ipv4_routes() {
         let table = RoutingTable {
+            multicast_routing: Default::default(),
             description: None,
             distance: nos_proto::RoutingTableDistance::default(),
             rest_api: None,
@@ -1605,6 +1623,7 @@ mod tests {
     #[test]
     fn active_rule_skips_bgp_sourced_routes() {
         let table = RoutingTable {
+            multicast_routing: Default::default(),
             description: None,
             distance: nos_proto::RoutingTableDistance::default(),
             rest_api: None,
@@ -1654,6 +1673,7 @@ mod tests {
     #[test]
     fn active_rule_redistributes_static_ipv6_routes_too() {
         let table = RoutingTable {
+            multicast_routing: Default::default(),
             description: None,
             distance: nos_proto::RoutingTableDistance::default(),
             rest_api: None,
@@ -1745,6 +1765,7 @@ mod tests {
     #[test]
     fn ospf_no_redistribute_rule_publishes_ospf_instance_with_empty_routes() {
         let table = RoutingTable {
+            multicast_routing: Default::default(),
             description: None,
             isis_instance: None,
             distance: nos_proto::RoutingTableDistance::default(),
@@ -1773,6 +1794,7 @@ mod tests {
     #[test]
     fn ospf_active_rule_redistributes_static_ipv4_routes() {
         let table = RoutingTable {
+            multicast_routing: Default::default(),
             description: None,
             isis_instance: None,
             distance: nos_proto::RoutingTableDistance::default(),
@@ -1819,6 +1841,7 @@ mod tests {
             metric_type: None,
         };
         let table = RoutingTable {
+            multicast_routing: Default::default(),
             description: None,
             isis_instance: None,
             distance: nos_proto::RoutingTableDistance::default(),
@@ -1861,6 +1884,7 @@ mod tests {
     #[test]
     fn ospf_active_rule_skips_bgp_sourced_routes() {
         let table = RoutingTable {
+            multicast_routing: Default::default(),
             description: None,
             isis_instance: None,
             distance: nos_proto::RoutingTableDistance::default(),
@@ -2117,6 +2141,7 @@ mod tests {
     #[test]
     fn ospfv3_rule_redistributes_static_ipv6_routes_only() {
         let table = RoutingTable {
+            multicast_routing: Default::default(),
             description: None,
             isis_instance: None,
             distance: nos_proto::RoutingTableDistance::default(),
@@ -2161,6 +2186,7 @@ mod tests {
     #[test]
     fn ospf_rule_does_not_redistribute_when_target_is_bgp() {
         let table = RoutingTable {
+            multicast_routing: Default::default(),
             description: None,
             isis_instance: None,
             distance: nos_proto::RoutingTableDistance::default(),

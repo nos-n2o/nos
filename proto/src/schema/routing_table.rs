@@ -473,6 +473,13 @@ pub struct RoutingTable {
     #[garde(inner(custom(|d: &String, _ctx: &Config| crate::validators::description(d))))]
     #[cli(topic = RoutingTableDescription, words = "description")]
     pub description: Option<String>,
+
+    /// Routed multicast in this table (#1827): `nos-mrouted` opens one MRT
+    /// socket pair for it. Checked by `multicast::valid_multicast`.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = RoutingTableMulticastRouting, words = "multicast-routing")]
+    pub multicast_routing: crate::schema::MulticastRouting,
 }
 
 /// If set, `bgp_instance` must name an existing `BgpInstance` (cf.
@@ -906,6 +913,7 @@ mod tests {
 
     fn table(name: &str, bgp_instance: Option<&str>, sri: Option<&str>) -> RoutingTable {
         RoutingTable {
+            multicast_routing: Default::default(),
             description: None,
             distance: crate::schema::RoutingTableDistance::default(),
             rest_api: None,

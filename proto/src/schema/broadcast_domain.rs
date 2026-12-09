@@ -216,6 +216,13 @@ pub struct BroadcastDomain {
     #[garde(inner(custom(|d: &String, _ctx: &Config| crate::validators::description(d))))]
     #[cli(topic = BroadcastDomainDescription, words = "description")]
     pub description: Option<String>,
+
+    /// IGMP/MLD router side and PIM on this link (#1827); checked by
+    /// `multicast::valid_multicast`.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = InterfaceMulticast, words = "multicast")]
+    pub multicast: crate::schema::MulticastInterface,
 }
 
 /// Bridge multicast knobs: a version needs its family's snooping flag and a
@@ -462,6 +469,7 @@ mod tests {
 
     fn domain(name: &str) -> BroadcastDomain {
         BroadcastDomain {
+            multicast: Default::default(),
             description: None,
             ospfv3_profiles: Vec::new(),
             name: name.to_string(),
@@ -495,6 +503,7 @@ mod tests {
 
     fn table(name: &str) -> RoutingTable {
         RoutingTable {
+            multicast_routing: Default::default(),
             description: None,
             distance: crate::schema::RoutingTableDistance::default(),
             rest_api: None,
