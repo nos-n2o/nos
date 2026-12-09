@@ -225,6 +225,51 @@ fn export_policy_can_add_community_to_a_redistributed_route() {
     assert_eq!(adv.communities, vec![(65001 << 16) | 100]);
 }
 
+/// #1783 (owner Q3): a non-transitive link bandwidth our own export policy
+/// sets reaches an eBGP peer; a received one (same type) is still stripped.
+#[test]
+fn export_policy_link_bandwidth_reaches_ebgp_received_one_does_not() {
+    let mut rib = new_rib(65000);
+    let (src, ebgp) = (addr("10.0.0.1"), addr("10.0.0.4"));
+    let _s = register_peer(&mut rib, src, false, addr("10.0.0.254"));
+    let (tx, mut rx) = test_channel();
+    rib.peer_established(
+        ebgp,
+        false,
+        Some(addr("10.0.0.254")),
+        all_afs(),
+        false,
+        None,
+        false,
+        false,
+        HashSet::new(),
+        Arc::new(
+            nos_rpl::compile(
+                "if this.prefix in 1.2.3.0/24:\n    set this.bgp.link_bandwidth = 5000\naccept\n",
+                &nos_rpl::Symbols::EMPTY,
+            )
+            .unwrap(),
+        ),
+        tx,
+    );
+    let received = 0x4004_fde9_0000_0000 | u64::from(9000f32.to_bits());
+    for p in ["1.2.3.0/24", "1.2.4.0/24"] {
+        let mut u = ebgp_update(vec![p], vec![65001], "10.0.0.1");
+        u.attributes.as_mut().unwrap().extended_communities = vec![RT, received];
+        rib.handle_update(src, false, v4("192.0.2.1"), &u, &accept_all_policy());
+    }
+    let ext: HashMap<IpNet, Vec<u64>> = recv_all(&mut rx)
+        .into_iter()
+        .filter_map(|u| match u {
+            OutboundUpdate::Announce(a) => Some((a.prefix, a.extended_communities)),
+            _ => None,
+        })
+        .collect();
+    let set = 0x4004_fde9_0000_0000 | u64::from(5000f32.to_bits());
+    assert_eq!(ext[&prefix("1.2.3.0/24")], vec![RT, set]);
+    assert_eq!(ext[&prefix("1.2.4.0/24")], vec![RT]);
+}
+
 #[test]
 fn export_policy_prepend_lands_behind_our_own_asn() {
     let mut rib = new_rib(65001);

@@ -60,7 +60,7 @@ fn the_mirror_follows_the_snapshot_through_every_change() {
     check(&mut rib, &mut m, "best change");
     assert_eq!(m[&prefix("1.0.0.0/24")].0, vec![addr("10.0.0.2")]);
     assert!(m[&prefix("1.0.0.0/24")].1.is_some(), "the backup");
-    rib.set_maximum_paths(Some(2));
+    rib.set_maximum_paths(Some(2), false);
     learn(&mut rib, "10.0.0.1", vec!["1.0.0.0/24"], vec![65003]);
     check(&mut rib, &mut m, "multipath");
     rib.set_igp(HashMap::from([(prefix("10.0.0.0/24"), 10)]));

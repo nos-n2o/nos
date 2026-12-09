@@ -1129,6 +1129,14 @@ InterfaceL3Urpf,
     IsisProfileBfd,
     /// `IsisProfile.multi_topology_ipv6`
     IsisProfileMultiTopology,
+    /// `BgpInstance.maximum_paths_weighted`
+    BgpInstanceMaximumPathsWeighted,
+    /// `RoutingTable.import_routes`
+    RoutingTableImportRoutes,
+    /// `AclRule.next_hop`
+    AclRuleNextHop,
+    /// `AclRule.routing_table`
+    AclRuleRoutingTable,
     /// `Config.anycast_gateway_mac` and `BroadcastDomain.anycast_gateway_mac` (#1748)
     AnycastGatewayMac,
     /// `vrrp_groups` on an interface, subinterface or broadcast domain (#1766)

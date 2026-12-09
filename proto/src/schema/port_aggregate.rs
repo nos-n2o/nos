@@ -939,6 +939,7 @@ mod tests {
         }];
         let mut cfg = config_with(vec![agg]);
         cfg.routing_tables = vec![crate::schema::RoutingTable {
+            import_routes: Vec::new(),
             description: None,
             distance: crate::schema::RoutingTableDistance::default(),
             rest_api: None,

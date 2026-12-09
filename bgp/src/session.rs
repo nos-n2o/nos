@@ -1013,8 +1013,11 @@ impl SessionManager {
     }
 
     /// `BgpInstance.maximum_paths`, for the RIB's multipath selection.
-    pub async fn set_maximum_paths(&self, maximum_paths: Option<u8>) {
-        self.bgp_rib.lock().await.set_maximum_paths(maximum_paths);
+    pub async fn set_maximum_paths(&self, maximum_paths: Option<u8>, weighted: bool) {
+        self.bgp_rib
+            .lock()
+            .await
+            .set_maximum_paths(maximum_paths, weighted);
     }
 
     /// `BgpInstance.mac_mobility` thresholds, applied live (#1835 item 2).

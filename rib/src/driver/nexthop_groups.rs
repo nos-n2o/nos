@@ -23,8 +23,9 @@ pub type Slot = (IpNet, bool);
 /// What a gateway nexthop object carries: `(gateway, oif, onlink, labels)`.
 /// Unlike the route `Key`, it holds the oif and onlink actually sent.
 pub type HopKey = (IpAddr, Option<u32>, bool, Vec<u32>);
-/// A group's members, sorted.
-pub type GroupKey = Vec<HopKey>;
+/// A group's members with their weight (1 = equal cost, UCMP #1783),
+/// sorted. Hop objects are shared; only the group differs per weight vector.
+pub type GroupKey = Vec<(HopKey, u16)>;
 
 /// The ids `ensure` reserved: what `linux.rs` must still create, in order
 /// (hops first, the group last).
@@ -120,7 +121,7 @@ impl NexthopTable {
     /// `None`: out of ids, nothing is left reserved.
     pub fn reserve_hops(&mut self, key: &GroupKey) -> Option<Plan> {
         let mut plan = Plan::default();
-        for hop in key {
+        for (hop, _) in key {
             let id = if let Some(id) = self.hops.get(hop) {
                 *id
             } else if let Some(id) = self.alloc() {
@@ -134,6 +135,16 @@ impl NexthopTable {
             plan.members.push(id);
         }
         Some(plan)
+    }
+
+    /// The members of `plan` with the weights of `key` (same order), as a
+    /// kernel group wants them.
+    pub fn weighted(plan: &Plan, key: &GroupKey) -> Vec<(u32, u16)> {
+        plan.members
+            .iter()
+            .zip(key)
+            .map(|(m, (_, w))| (*m, *w))
+            .collect()
     }
 
     /// Group `gid` now has the members of `key` (the kernel replaced it in
@@ -281,7 +292,10 @@ impl NexthopTable {
             max = max.max(r.id & SEQ_MAX);
             let Some(group) = &r.group else { continue };
             let ids: Vec<u32> = group.iter().map(|(id, _)| *id).collect();
-            let mut key: Option<GroupKey> = ids.iter().map(|i| hop_of.get(i).cloned()).collect();
+            let mut key: Option<GroupKey> = group
+                .iter()
+                .map(|(i, w)| Some((hop_of.get(i)?.clone(), *w)))
+                .collect();
             if let Some(k) = key.as_mut() {
                 // Same order as `key`'s sort; members follow it.
                 let mut paired: Vec<_> = k.drain(..).zip(ids).collect();
@@ -329,7 +343,7 @@ mod tests {
         (gw.parse().unwrap(), Some(oif), false, vec![])
     }
     fn key(hops: &[HopKey]) -> GroupKey {
-        let mut k = hops.to_vec();
+        let mut k: GroupKey = hops.iter().map(|h| (h.clone(), 1)).collect();
         k.sort();
         k
     }
@@ -351,6 +365,26 @@ mod tests {
         }
         assert_eq!(*t.range().start(), 100 << 20);
         assert_eq!(t.group_len(p.group), 2);
+    }
+
+    /// #1783: two weight vectors over the same hops are two groups sharing
+    /// the hop objects; `weighted` pairs each member with its weight.
+    #[test]
+    fn weights_make_distinct_groups_over_shared_hops() {
+        let mut t = table();
+        let (a, b) = (hop("10.0.0.1", 2), hop("10.0.0.2", 3));
+        let equal = key(&[a.clone(), b.clone()]);
+        let mut weighted = vec![(a, 1), (b, 3)];
+        weighted.sort();
+        let p1 = t.ensure(&equal).unwrap();
+        let p2 = t.ensure(&weighted).unwrap();
+        assert_ne!(p1.group, p2.group);
+        assert!(p2.new_group && p2.new_hops.is_empty());
+        assert_eq!(p1.members, p2.members);
+        assert_eq!(
+            NexthopTable::weighted(&p2, &weighted),
+            vec![(p2.members[0], 1), (p2.members[1], 3)]
+        );
     }
 
     #[test]

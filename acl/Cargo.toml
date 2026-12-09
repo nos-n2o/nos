@@ -24,11 +24,12 @@ tracing     = { workspace = true }
 clap        = { workspace = true }
 anyhow      = { workspace = true }
 serde_json  = { workspace = true }
+rtnetlink   = { workspace = true }
+ipnet       = { workspace = true }
 
 [dev-dependencies]
 nos-pki  = { workspace = true, features = ["testing"] }
 tempfile = { workspace = true }
-ipnet    = { workspace = true }
 proptest = { workspace = true }
 
 [[bin]]

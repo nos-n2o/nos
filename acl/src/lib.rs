@@ -10,6 +10,7 @@ pub mod flowspec_file;
 pub mod l2;
 pub mod link_client;
 pub mod logger;
+pub mod pbr;
 pub mod plan;
 pub mod reconcile;
 pub mod server;

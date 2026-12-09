@@ -115,6 +115,7 @@ mod tests {
             peers: Vec::new(),
             cluster_id: None,
             maximum_paths: None,
+            maximum_paths_weighted: false,
             confederation: crate::schema::BgpConfederation::default(),
             mac_mobility: crate::schema::BgpMacMobility::default(),
             rpki_caches: Vec::new(),
@@ -157,6 +158,7 @@ mod tests {
 
     fn table(name: &str, bgp_instance: Option<&str>) -> RoutingTable {
         RoutingTable {
+            import_routes: Vec::new(),
             description: None,
             rest_api: None,
             ssh_server: None,

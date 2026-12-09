@@ -559,6 +559,11 @@ pub fn run(policy: &CompiledPolicy, input: &Input) -> Verdict {
     loop {
         let op = &policy.code[pc];
         match op {
+            Op::LoadField(FieldId::BgpLinkBandwidth) => {
+                push!(Value::Int(
+                    link_bandwidth(&lists.ext).map_or(0, |(_, bw)| bw)
+                ));
+            }
             Op::LoadField(id) => push!(load_field(*id, input, cur_origin, cur_local_pref, cur_tag)),
             Op::LoadConstInt(n) => push!(Value::Int(*n)),
             Op::LoadConstPrefix(p) => push!(Value::Prefix(*p)),
@@ -645,6 +650,15 @@ pub fn run(policy: &CompiledPolicy, input: &Input) -> Verdict {
             Op::Jump(target) => {
                 pc = *target;
                 continue;
+            }
+            Op::SetField(FieldId::BgpLinkBandwidth) => {
+                let v = as_int(pop!());
+                set_link_bandwidth(lists.ext.to_mut(), v);
+            }
+            Op::AddField(FieldId::BgpLinkBandwidth) => {
+                let d = as_int(pop!());
+                let cur = link_bandwidth(&lists.ext).map_or(0, |(_, bw)| bw);
+                set_link_bandwidth(lists.ext.to_mut(), cur.saturating_add(d));
             }
             Op::SetField(id) => {
                 let v = as_int(pop!());
@@ -802,6 +816,44 @@ fn as_path_matches(re: &AsPathRegexes, input: &Input, lists: &Lists) -> bool {
         input.bgp.as_path_segments,
         added,
     ))
+}
+
+/// The link-bandwidth extended community (draft-ietf-idr-link-bandwidth):
+/// type 0x40 (or the transitive 0x00), subtype 0x04, a 2-octet AS then an
+/// IEEE 754 float of bytes per second.
+#[must_use]
+pub fn is_link_bandwidth(c: u64) -> bool {
+    matches!(c >> 56, 0x00 | 0x40) && (c >> 48) & 0xff == 0x04
+}
+
+/// The first link-bandwidth community of `ext`: its AS and its bandwidth in
+/// whole bytes per second (a NaN, infinite or negative float reads as 0).
+#[must_use]
+pub fn link_bandwidth(ext: &[u64]) -> Option<(u16, i64)> {
+    let c = *ext.iter().find(|c| is_link_bandwidth(**c))?;
+    #[allow(clippy::cast_possible_truncation, reason = "masked to 16/32 bits")]
+    let (asn, bits) = ((c >> 32) as u16, c as u32);
+    let bw = f32::from_bits(bits);
+    #[allow(clippy::cast_possible_truncation, reason = "finite; `as` saturates")]
+    let bw = if bw.is_finite() && bw > 0.0 {
+        bw as i64
+    } else {
+        0
+    };
+    Some((asn, bw))
+}
+
+/// Replaces every link-bandwidth community of `ext` with one of `bw` bytes
+/// per second (keeping the AS of the one it replaces, else 0); `bw <= 0`
+/// removes it. Non-transitive (0x40), as the draft defines.
+fn set_link_bandwidth(ext: &mut Vec<u64>, bw: i64) {
+    let asn = link_bandwidth(ext).map_or(0, |(a, _)| a);
+    ext.retain(|c| !is_link_bandwidth(*c));
+    if bw > 0 {
+        #[allow(clippy::cast_precision_loss, reason = "a float on the wire")]
+        let bits = (bw as f32).to_bits();
+        ext.push(0x4004 << 48 | u64::from(asn) << 32 | u64::from(bits));
+    }
 }
 
 /// Community text a regex sees: the same decimal syntax as the literals.

@@ -401,6 +401,51 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
                 "Clear it to install the best path alone.",
             ),
         ),
+        Topic::AclRuleNextHop => (
+            "Forward what this rule permits to a next hop (policy-based routing).",
+            concat!(
+                "`next-hop <address>` on a permit rule of an `acl in`: matching packets are \
+             forwarded to this directly connected next hop instead of by the routing table. \
+             When the next hop is not on a connected subnet, the rule only counts and the \
+             packets follow normal routing. Not allowed on an ACL attached out.",
+                " ",
+                "Stop steering: the rule permits only.",
+            ),
+        ),
+        Topic::AclRuleRoutingTable => (
+            "Look up what this rule permits in another routing table (policy-based routing).",
+            concat!(
+                "`routing-table <table>` on a permit rule of an `acl in`: matching packets are \
+             routed by that table instead of the ingress interface's own. A packet the table \
+             has no route for follows normal routing. Not allowed on an ACL attached out.",
+                " ",
+                "Stop steering: the rule permits only.",
+            ),
+        ),
+        Topic::RoutingTableImportRoutes => (
+            "Import the best routes of another routing table (route leaking).",
+            concat!(
+                "`import routing-table <from> [policy <p>] [distance <n>] [tag <t>]` installs \
+             the best routes of table <from> (every source, connected included) in this table, \
+             forwarded through <from>'s VRF device. A route <from> itself imported is not \
+             passed on, so two tables may import each other. The policy sees the prefix and \
+             the tag (none: accept all); the distance defaults to 200.",
+                " ",
+                "Stop importing from that table; its routes leave this table.",
+            ),
+        ),
+        Topic::BgpInstanceMaximumPathsWeighted => (
+            "Weight the multipath set by link bandwidth (unequal-cost multipath).",
+            concat!(
+                "Each next hop of the multipath set gets a kernel weight from its path's \
+             link-bandwidth extended community (bytes per second): the bandwidths are \
+             divided by their greatest common divisor and scaled so the weights sum to at \
+             most 255. A path without the community puts the whole set back to equal cost. \
+             Unicast BGP only.",
+                " ",
+                "Clear it to install the multipath set at equal cost.",
+            ),
+        ),
         Topic::BgpPeerGroup => (
             "Create a peer-group in a BGP instance if it doesn't already exist.",
             concat!(

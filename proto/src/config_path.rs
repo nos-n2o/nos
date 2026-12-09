@@ -27,7 +27,9 @@ use thiserror::Error;
 /// one present in an element object is its key. `broadcast_domain` precedes
 /// `tag` because a `SwitchingProfileMember` has both and `tag` isn't unique;
 /// `address` precedes `tag` only by virtue of `InterfaceAddress` having no `tag`;
-/// `to` precedes `tag` because a `Redistribute` has both (#1559).
+/// `to` precedes `tag` because a `Redistribute` has both (#1559), and
+/// `from` (after `to`, which a `Redistribute` also has) precedes `tag` for a
+/// `RouteImport` (#1762).
 pub const ELEMENT_KEYS: &[&str] = &[
     "name",
     "area_id",
@@ -41,6 +43,7 @@ pub const ELEMENT_KEYS: &[&str] = &[
     "send_id",
     "address",
     "to",
+    "from",
     "tag",
     "prefix",
     "id",

@@ -20,6 +20,7 @@ mod isis_frr;
 mod isis_lfa;
 mod l2_interop;
 mod l2_protect;
+mod leak;
 mod mirror;
 mod ntp;
 mod ntp_chrony;
@@ -286,6 +287,7 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "pam" => pam::pam(w).await,
         "ssh" => ssh::ssh(w).await,
         "ssh-hostkey" => ssh::ssh_hostkey(w).await,
+        "route-leak" => leak::route_leak(w).await,
         "ssh-login-shell" => ssh::ssh_login_shell(w).await,
         "pki" => pki::pki(w).await,
         "pki-crl" => pki::pki_crl(w).await,
@@ -350,6 +352,7 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "ssh",
             "ssh-login-shell",
             "ssh-hostkey",
+            "route-leak",
         ],
         "drivers" => &[
             "up",
@@ -660,6 +663,7 @@ pub const ALL: &[&str] = &[
     "ssh",
     "ssh-login-shell",
     "ssh-hostkey",
+    "route-leak",
     "loopback",
     "connected-oper",
     "adopted-link-guard",

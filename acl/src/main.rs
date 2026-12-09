@@ -112,6 +112,14 @@ async fn serve<D: Driver>(
     };
 
     let (plan_tx, plan_rx) = watch::channel(None);
+    // Policy-based routing (#1790): the kernel side, Linux driver only.
+    let pbr_task = log.then(|| {
+        tokio::spawn(nos_acl::pbr::run(
+            args.watchdog_socket.clone(),
+            plan_rx.clone(),
+            shutdown_rx.clone(),
+        ))
+    });
     let (links_tx, links_rx) = watch::channel(LinkTable::default());
     let reconcile_task = tokio::spawn(reconcile::run(config_socket, plan_tx, shutdown_rx.clone()));
     let link_task = tokio::spawn(link_client::run(
@@ -169,6 +177,9 @@ async fn serve<D: Driver>(
         warn!(error = %e, task = "engine", "task ended abnormally");
     }
     server_task.abort();
+    if let Some(t) = pbr_task {
+        t.abort();
+    }
     info!("shutting down");
     Ok(())
 }
