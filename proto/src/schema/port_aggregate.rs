@@ -917,6 +917,7 @@ mod tests {
         let mut agg = aggregate("bond1");
         agg.subinterfaces = vec![crate::schema::Subinterface {
             multicast: crate::schema::MulticastInterface::default(),
+            vrrp_groups: Vec::new(),
             description: None,
             shutdown: false,
             l3: crate::schema::L3Settings::default(),
@@ -965,6 +966,7 @@ mod tests {
         if let Some(addr) = addr {
             a.subinterfaces = vec![crate::schema::Subinterface {
                 multicast: crate::schema::MulticastInterface::default(),
+                vrrp_groups: Vec::new(),
                 description: None,
                 shutdown: false,
                 l3: crate::schema::L3Settings::default(),

@@ -13,6 +13,8 @@ Each `nos-ribd` instance also gains a real IPC listener for route queries (`nos_
 
 `nos-lldpd` similarly gains a real IPC listener (`--listen-socket`, default `/run/nos/lldp.sock`) for neighbor queries (`nos_proto::lldp`: `LldpRequest::GetNeighbors` → `LldpEvent::Neighbors(Vec<LldpNeighbor>)`), backing `nos-cli`'s `show lldp neighbors` — every neighbor heard on any interface (local interface, chassis id, port id, system name, enabled capabilities, management addresses, seconds until it ages out) — and for per-interface 802.1AB counters (`GetStatistics` → `Statistics(Vec<LldpLinkStats>)`), backing `show lldp statistics`. Resolved via `ServiceRef::Lldp` (a single fixed instance).
 
+`nos-vrrpd` takes `--listen-socket` (default `/run/nos/vrrp.sock`, the watchdog's `--vrrpd-listen-socket`); `ServiceRef::Vrrp` resolves it directly. It serves `VrrpRequest::GetRouters` (`User`, `Restd`) for `show vrrp` and `GET /v1/vrrp`.
+
 `nos-radvd` takes `--listen-socket` (default `/run/nos/radv.sock`) and `ServiceRef::Radv` resolves it directly like `Lldp`, and listens for `show ipv6 router-advertisements` queries (`nos_proto::radv`: `RadvRequest::GetAdvertisements`/`GetStatistics`; `User` and `Restd` roles only), also served by `nos-restd`.
 
 `ServiceRef::Acl` (role `acld`) is the same shape: resolved directly from the watchdog's `--acld-listen-socket` (default `/run/nos/acl.sock`), which is also passed to `nos-acld` as its `--listen-socket`. It serves `AclRequest::Show`/`ShowFlowspec` (`nos_proto::acl`), backing `show acl`, `GET /v1/acl` and `GET /v1/flowspec`, and takes `PushFlowspec` and `ChangeFlowspec` from `nos-bgpd`.

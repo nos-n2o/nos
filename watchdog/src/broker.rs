@@ -82,6 +82,7 @@ pub struct Sockets {
     pub ztp: PathBuf,
     pub ntp: PathBuf,
     pub probe: PathBuf,
+    pub vrrp: PathBuf,
     pub relay: PathBuf,
     pub mrouted: PathBuf,
 }
@@ -291,6 +292,7 @@ fn allowed(peer: Option<&PeerId>, request: &WatchdogRequest) -> bool {
     }
 }
 
+#[allow(clippy::too_many_lines, reason = "one arm per request")]
 async fn dispatch(
     ctx: &Ctx,
     peer: Option<&PeerId>,
@@ -386,6 +388,7 @@ async fn dispatch(
                     &s.probe,
                     &s.relay,
                     &s.mrouted,
+                    &s.vrrp,
                 )
                 .await;
             if let Some(path) = resolved {
@@ -783,6 +786,7 @@ async fn vrf_name(ctx: &Ctx, table: &str) -> Option<String> {
             &s.probe,
             &s.relay,
             &s.mrouted,
+            &s.vrrp,
         )
         .await?;
     let call = async {

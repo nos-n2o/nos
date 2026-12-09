@@ -230,6 +230,7 @@ async fn resolve(
         igmp_snooping: d.igmp_snooping,
         mld_snooping: d.mld_snooping,
         leave_sync_delta: d.leave_sync_delta.unwrap_or(1),
+        anycast_mac: nos_proto::schema::vrrp::effective_anycast_mac(cfg, &d.name),
         max_remote_macs: d.max_remote_macs,
         irb,
         inner_vlans: cfg.inner_vlans(&d.name),

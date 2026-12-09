@@ -1,5 +1,5 @@
 [workspace]
-members = ["proto", "proto-derive", "config", "bgp", "rib", "interface", "log", "ospf", "ospf-common", "ospfv3", "cli", "watchdog", "tools/nos-provision", "tools/e2e", "tcp-auth", "dns", "dhcp", "rpl", "spf", "isis", "log-client", "daemon", "l2-socket", "bfd-socket", "radv-socket", "radv", "mroute", "mrouted", "probe-socket", "probe", "relay", "sandbox", "tc", "nexthop", "mdb", "acl", "lacp", "stp", "lldp", "udld", "ztp", "ntp", "bfd", "fdb", "rest", "password", "pki", "test-support", "tools/rtr-stub", "tools/route-stub", "tools/ztp-stub", "tools/ntp-stub", "pam", "nss", "ssh", "radius", "tacacs"]
+members = ["proto", "proto-derive", "config", "bgp", "rib", "interface", "log", "ospf", "ospf-common", "ospfv3", "cli", "watchdog", "tools/nos-provision", "tools/e2e", "tcp-auth", "dns", "dhcp", "rpl", "spf", "isis", "log-client", "daemon", "l2-socket", "bfd-socket", "radv-socket", "radv", "vrrp", "mroute", "mrouted", "probe-socket", "probe", "relay", "sandbox", "tc", "nexthop", "mdb", "acl", "lacp", "stp", "lldp", "udld", "ztp", "ntp", "bfd", "fdb", "rest", "password", "pki", "test-support", "tools/rtr-stub", "tools/route-stub", "tools/ztp-stub", "tools/ntp-stub", "pam", "nss", "ssh", "radius", "tacacs"]
 resolver = "3"
 
 [workspace.package]

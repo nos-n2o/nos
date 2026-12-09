@@ -359,6 +359,13 @@ impl MacMobility {
     }
 }
 
+/// Whether a Type-2 carries the RFC 7432 s7.8 Default Gateway community. Such
+/// a route is exempt from mobility (#1748): with an anycast gateway every PE
+/// advertises the same gateway MAC, which is not a move nor a duplicate.
+pub(crate) fn is_default_gateway(ext_communities: &[u64]) -> bool {
+    ext_communities.contains(&nos_proto::evpn_id::DEFAULT_GATEWAY)
+}
+
 pub(crate) fn format_mac(mac: [u8; 6]) -> String {
     mac.iter()
         .map(|b| format!("{b:02x}"))
@@ -394,6 +401,14 @@ mod tests {
         // Shared sequence: a segment peer's re-learn doesn't bump it.
         assert_eq!(m.local_seq(100, 0, [1; 6], a, E1), 1);
         assert_eq!(m.local_seq(100, 0, [1; 6], b, E1), 1);
+    }
+
+    #[test]
+    fn default_gateway_routes_are_recognised() {
+        use nos_proto::evpn_id::{DEFAULT_GATEWAY, ENCAP_VXLAN};
+        assert!(is_default_gateway(&[ENCAP_VXLAN, DEFAULT_GATEWAY]));
+        assert!(!is_default_gateway(&[ENCAP_VXLAN]));
+        assert!(!is_default_gateway(&[]));
     }
 
     #[test]

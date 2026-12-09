@@ -1369,6 +1369,18 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         },
         Always,
         Command::ShowNtp),
+    cmd!(["show" "vrrp"],
+        Doc::Local {
+            summary: "Show every VRRP virtual router.",
+            detail: "Queries nos-vrrpd (resolved via nos-watchdogd) for each virtual router \
+                     (one per group and address family): where it runs, its state (initialize, \
+                     backup or active), the configured and effective priority, the address \
+                     of the Active router and, in the detail columns, the virtual addresses, \
+                     the interval, accept mode with its drop counter and the advertisement \
+                     counters.",
+        },
+        Always,
+        Command::ShowVrrp),
     cmd!(["show" "udld"],
         Doc::Local {
             summary: "Show every UDLD-enabled interface.",

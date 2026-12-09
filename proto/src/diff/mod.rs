@@ -144,6 +144,8 @@ pub struct ConfigDiff {
     pub isis_instances: Vec<SectionDiff>,
     /// IS-IS profile changes.
     pub isis_profiles: Vec<SectionDiff>,
+    /// System-wide anycast gateway MAC change, if any (#1748). Appended.
+    pub anycast_gateway_mac: Option<FieldDiff>,
 }
 
 impl ConfigDiff {
@@ -185,6 +187,7 @@ impl ConfigDiff {
             && self.mirror_sessions.is_empty()
             && self.isis_instances.is_empty()
             && self.isis_profiles.is_empty()
+            && self.anycast_gateway_mac.is_none()
     }
 
     /// A copy of this diff keeping only the sections/fields covered by
@@ -377,6 +380,11 @@ impl ConfigDiff {
             } else {
                 Vec::new()
             },
+            anycast_gateway_mac: if scopes.contains(&DiffScope::AnycastGatewayMac) {
+                self.anycast_gateway_mac.clone()
+            } else {
+                None
+            },
         }
     }
 }
@@ -459,6 +467,8 @@ pub enum DiffScope {
     IsisInstances,
     /// IS-IS profiles.
     IsisProfiles,
+    /// The system-wide anycast gateway MAC (#1748). Appended.
+    AnycastGatewayMac,
 }
 
 /// The `FieldDiff` label `nos-watchdogd` keys on to decide whether a routing
@@ -554,7 +564,7 @@ mod tests {
             subsections: Vec::new(),
         };
         assert!(ConfigDiff::default().is_empty());
-        let setters: [Set; 36] = [
+        let setters: [Set; 37] = [
             |d, f, _| d.hostname = Some(f),
             |d, _, s| d.bgp_instances.push(s),
             |d, _, s| d.routing_tables.push(s),
@@ -591,6 +601,7 @@ mod tests {
             |d, _, s| d.mirror_sessions.push(s),
             |d, _, s| d.isis_instances.push(s),
             |d, _, s| d.isis_profiles.push(s),
+            |d, f, _| d.anycast_gateway_mac = Some(f),
         ];
         for (i, set) in setters.iter().enumerate() {
             let mut d = ConfigDiff::default();

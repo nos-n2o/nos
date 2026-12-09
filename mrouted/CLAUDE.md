@@ -1,6 +1,6 @@
 # nos-mrouted — routed multicast
 
-One fixed process (`nos-mrouted`, uid 10022, caps `cap_net_admin,cap_net_raw`) for every routing table with `multicast-routing enabled` (#1827, #1830). Operator page: [multicast](../docs/protocols/multicast.md). Kernel side: `nos-mroute` (`mroute/CLAUDE.md`).
+One fixed process (`nos-mrouted`, uid 10023, caps `cap_net_admin,cap_net_raw`) for every routing table with `multicast-routing enabled` (#1827, #1830). Operator page: [multicast](../docs/protocols/multicast.md). Kernel side: `nos-mroute` (`mroute/CLAUDE.md`).
 
 ## Layout
 

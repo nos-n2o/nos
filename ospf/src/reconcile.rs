@@ -1393,6 +1393,7 @@ mod tests {
         let mut iface = interface("eth0", None);
         iface.subinterfaces = vec![Subinterface {
             multicast: nos_proto::MulticastInterface::default(),
+            vrrp_groups: Vec::new(),
             description: None,
             shutdown: false,
             isis_profile: None,
@@ -1457,6 +1458,7 @@ mod tests {
         let mut iface = interface("eth0", None);
         iface.subinterfaces = vec![Subinterface {
             multicast: nos_proto::MulticastInterface::default(),
+            vrrp_groups: Vec::new(),
             description: None,
             shutdown: false,
             isis_profile: None,
@@ -1556,6 +1558,7 @@ mod tests {
         let mut iface = interface("eth0", None);
         iface.subinterfaces = vec![Subinterface {
             multicast: nos_proto::MulticastInterface::default(),
+            vrrp_groups: Vec::new(),
             description: None,
             shutdown: false,
             isis_profile: None,
@@ -1603,6 +1606,7 @@ mod tests {
         let mut iface = interface("eth0", None);
         iface.subinterfaces = vec![Subinterface {
             multicast: nos_proto::MulticastInterface::default(),
+            vrrp_groups: Vec::new(),
             description: None,
             shutdown: false,
             isis_profile: None,
@@ -1718,6 +1722,7 @@ mod tests {
         iface.subinterfaces = vec![
             Subinterface {
                 multicast: nos_proto::MulticastInterface::default(),
+                vrrp_groups: Vec::new(),
                 description: None,
                 shutdown: false,
                 isis_profile: None,
@@ -1737,6 +1742,7 @@ mod tests {
             },
             Subinterface {
                 multicast: nos_proto::MulticastInterface::default(),
+                vrrp_groups: Vec::new(),
                 description: None,
                 shutdown: false,
                 isis_profile: None,

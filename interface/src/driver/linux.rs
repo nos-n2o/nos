@@ -320,6 +320,33 @@ fn link_name(link: &LinkMessage) -> Option<&str> {
     })
 }
 
+/// The link's MAC (`IFLA_ADDRESS`), when it is a 6-byte one.
+fn link_mac(link: &LinkMessage) -> Option<[u8; 6]> {
+    link.attributes.iter().find_map(|a| match a {
+        LinkAttribute::Address(b) => b.as_slice().try_into().ok(),
+        _ => None,
+    })
+}
+
+fn fmt_mac(m: [u8; 6]) -> String {
+    m.iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+/// Writes `value` to `/proc/sys/<path>` unless it already holds it; a
+/// failure is a warning (read-only `/proc/sys`), the next resync retries.
+fn sysctl_set(path: &str, value: &str) {
+    let full = format!("/proc/sys/{path}");
+    if std::fs::read_to_string(&full).is_ok_and(|v| v.trim() == value) {
+        return;
+    }
+    if let Err(e) = std::fs::write(&full, value) {
+        warn!(path = %full, error = %e, "failed to write sysctl");
+    }
+}
+
 /// The MTU to set on `link` so it has `want`, or `None` if it already does
 /// (so the set, and its log line, happen only on a real change).
 fn mtu_change(link: &LinkMessage, want: u32) -> Option<u32> {
@@ -1692,6 +1719,12 @@ impl InterfaceDriver for LinuxInterfaceDriver {
         if let Some(alias) = alias_change(&link, desired.description.as_deref()) {
             link_set = link_set.append_extra_attribute(LinkAttribute::IfAlias(alias));
         }
+        // #1748: the anycast gateway MAC, set in place (never a rebuild, #812).
+        // ponytail: removing it keeps the MAC until the bridge is recreated; restore a random one if that matters.
+        if let Some(mac) = desired.anycast_mac.filter(|m| link_mac(&link) != Some(*m)) {
+            link_set = link_set.address(mac.to_vec());
+            info!(domain = %desired.name, bridge = %ifname, mac = %fmt_mac(mac), "set anycast gateway mac");
+        }
         self.handle.link().set(link_set.build()).execute().await?;
         Ok(ifname)
     }
@@ -2085,6 +2118,146 @@ impl InterfaceDriver for LinuxInterfaceDriver {
             self.handle.link().del(index).execute().await?;
             self.links.set_mirror_session(&dev, None);
             info!(device = %dev, "removed erspan device");
+        }
+        Ok(())
+    }
+
+    async fn apply_vrrp(&self, specs: &[super::vrrp::VrrpSpec]) -> Result<(), DriverError> {
+        use nos_proto::schema::vrrp::{macvlan_name, MACVLAN_ALIAS};
+        use rtnetlink::packet_route::link::MacVlanMode;
+        use rtnetlink::LinkMacVlan;
+
+        // Our macvlans: name -> (ifindex, parent ifindex, mac).
+        let mut ours: HashMap<String, (u32, Option<u32>, Option<[u8; 6]>)> = HashMap::new();
+        let mut links = self.handle.link().get().execute();
+        while let Some(l) = links.try_next().await? {
+            let mine = l
+                .attributes
+                .iter()
+                .any(|a| matches!(a, LinkAttribute::IfAlias(s) if s == MACVLAN_ALIAS));
+            if let (true, Some(name)) = (mine, link_name(&l)) {
+                let parent = l.attributes.iter().find_map(|a| match a {
+                    LinkAttribute::Link(i) => Some(*i),
+                    _ => None,
+                });
+                ours.insert(name.to_string(), (l.header.index, parent, link_mac(&l)));
+            }
+        }
+        let mut wanted = BTreeSet::new();
+        for spec in specs {
+            let Some(parent) = self.find_link(&spec.parent).await? else {
+                debug!(parent = %spec.parent, "vrrp parent device absent, skipped");
+                continue;
+            };
+            let name = macvlan_name(parent.header.index, spec.id.vrid, spec.id.v6);
+            wanted.insert(name.clone());
+            let link = if let Some(l) = self.find_link(&name).await? {
+                l
+            } else {
+                self.handle
+                    .link()
+                    .add(
+                        LinkMacVlan::new(&name, parent.header.index, MacVlanMode::Bridge)
+                            .address(spec.vmac.to_vec())
+                            .append_extra_attribute(LinkAttribute::IfAlias(
+                                MACVLAN_ALIAS.to_string(),
+                            ))
+                            .build(),
+                    )
+                    .execute()
+                    .await
+                    .map_err(|e| DriverError::Other(format!("add macvlan {name}: {e}")))?;
+                info!(parent = %spec.parent, device = %name, vrid = spec.id.vrid, "created vrrp macvlan");
+                self.links.applied();
+                self.find_link(&name)
+                    .await?
+                    .ok_or_else(|| DriverError::LinkNotFoundAfterCreate(name.clone()))?
+            };
+            let index = link.header.index;
+            // No link-local of its own (both routers would derive the same
+            // one from the VMAC) and no DAD on a virtual address.
+            sysctl_set(&format!("net/ipv6/conf/{name}/addr_gen_mode"), "1");
+            sysctl_set(&format!("net/ipv6/conf/{name}/accept_dad"), "0");
+            if !spec.id.v6 {
+                // Only the macvlan answers ARP for a virtual address.
+                sysctl_set(&format!("net/ipv4/conf/{}/arp_ignore", spec.parent), "1");
+            }
+            let vrf = self.vrf_lookup(spec.routing_table.as_deref()).await;
+            self.reconcile_master_lookup(&name, &link, vrf, MasterKind::Vrf)
+                .await?;
+            let mut set = LinkUnspec::new_with_index(index).up();
+            let parent_mtu = parent.attributes.iter().find_map(|a| match a {
+                LinkAttribute::Mtu(m) => Some(*m),
+                _ => None,
+            });
+            if let Some(m) = parent_mtu.and_then(|m| mtu_change(&link, m)) {
+                set = set.mtu(m);
+            }
+            self.handle.link().set(set.build()).execute().await?;
+            let desired: Vec<InterfaceAddress> = if spec.active {
+                spec.addresses
+                    .iter()
+                    .map(|a| InterfaceAddress {
+                        address: super::vrrp::host_net(*a),
+                        label: None,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            self.reconcile_addresses(&name, index, &desired, true)
+                .await?;
+            if spec.drops() {
+                // Installed once: a re-add would reset the drop counters.
+                let reqs = super::vrrp::accept_filters(index, spec);
+                let rows =
+                    tokio::task::spawn_blocking(move || nos_tc::dump(index, Hook::Ingress, 0))
+                        .await
+                        .map_err(|e| DriverError::Other(e.to_string()))?
+                        .unwrap_or_default();
+                if super::vrrp::installed(&rows) != super::vrrp::wanted(&reqs) {
+                    self.tc(Request::Clsact { ifindex: index }, &[EEXIST])
+                        .await?;
+                    for r in super::vrrp::accept_filter_removal(index, spec.id.v6) {
+                        self.tc(r, NO_FILTER).await?;
+                    }
+                    for r in reqs {
+                        self.tc(r, &[]).await?;
+                    }
+                }
+            } else {
+                for r in super::vrrp::accept_filter_removal(index, spec.id.v6) {
+                    self.tc(r, NO_FILTER).await?;
+                }
+            }
+            if spec.bridge {
+                // The VMAC is local to the bridge: delivered up, never flooded.
+                self.handle
+                    .neighbours()
+                    .add_bridge(parent.header.index, &spec.vmac)
+                    .flags(NeighbourFlags::Own)
+                    .replace()
+                    .execute()
+                    .await?;
+            }
+        }
+        for (dev, (index, parent, mac)) in ours {
+            if wanted.contains(&dev) {
+                continue;
+            }
+            if let (Some(p), Some(mac)) = (parent, mac) {
+                // Its local FDB entry on a bridge parent, if any (ENOENT otherwise).
+                let mut m = NeighbourMessage::default();
+                m.header.family = AddressFamily::Bridge;
+                m.header.ifindex = p;
+                m.header.flags = NeighbourFlags::Own;
+                m.attributes
+                    .push(NeighbourAttribute::LinkLayerAddress(mac.to_vec()));
+                let _ = self.handle.neighbours().del(m).execute().await;
+            }
+            self.handle.link().del(index).execute().await?;
+            info!(device = %dev, "removed vrrp macvlan");
+            self.links.applied();
         }
         Ok(())
     }

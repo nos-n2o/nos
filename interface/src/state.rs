@@ -9,7 +9,9 @@ use nos_proto::{
 use tracing::{debug, trace, warn};
 
 use crate::driver::steering::{conversations_of, SteeringState};
+use crate::driver::vrrp::VrrpSpec;
 use crate::driver::{BridgePortRef, InterfaceDriver};
+use nos_proto::schema::VrrpRouterId;
 
 /// The kernel L3 sysctls of every configured interface, once per resync (#1536).
 async fn apply_l3(driver: &dyn InterfaceDriver, by_name: &HashMap<String, InterfaceState>) {
@@ -85,6 +87,9 @@ pub struct BroadcastDomainState {
     /// receives every report (the #1827 spike: else MLD reports stop at the
     /// bridge once a querier exists).
     pub mcast_router: bool,
+    /// The effective anycast gateway MAC (#1748): set on the bridge in place.
+    /// `None` leaves the bridge's own MAC.
+    pub anycast_mac: Option<[u8; 6]>,
 }
 
 /// What spanning tree wants of one port (an interface or an aggregate): the
@@ -268,6 +273,11 @@ pub struct Interfaces {
     /// Ports `nos-stpd` err-disabled (#320); carried forward like
     /// `stp_port_states`, so a resync never brings such a link back up.
     err_disabled: BTreeSet<(ErrDisableSource, String)>,
+    /// The virtual routers of the config with their parent device (#1766).
+    vrrp_specs: Vec<VrrpSpec>,
+    /// The last `PushVrrpActive` (`nos-vrrpd`); carried forward like
+    /// `lacp_active_members`. Empty = nothing Active (fail closed).
+    vrrp_active: BTreeSet<VrrpRouterId>,
 }
 
 /// One bridge port under a MAC limit (#1779).
@@ -617,6 +627,9 @@ impl Interfaces {
                 self.lacp_esi.insert(agg.clone(), esi.clone());
             }
         }
+        if live.vrrp_active != self.vrrp_active {
+            self.set_vrrp_active(live.vrrp_active.iter().cloned().collect());
+        }
         touched.sort();
         touched.dedup();
         for agg in touched {
@@ -640,6 +653,20 @@ impl Interfaces {
             aggregates,
             stp_writes: self.set_stp_port_states(assignments),
         }
+    }
+
+    /// The virtual routers to apply (`driver.apply_vrrp`).
+    pub fn vrrp_specs(&self) -> &[VrrpSpec] {
+        &self.vrrp_specs
+    }
+
+    /// Stores `nos-vrrpd`'s Active set and returns the specs to apply now.
+    pub fn set_vrrp_active(&mut self, active: Vec<VrrpRouterId>) -> Vec<VrrpSpec> {
+        self.vrrp_active = active.into_iter().collect();
+        for s in &mut self.vrrp_specs {
+            s.active = self.vrrp_active.contains(&s.id);
+        }
+        self.vrrp_specs.clone()
     }
 
     /// Whether spanning tree is on (`spanning-tree mode` not `disabled`).
@@ -695,6 +722,7 @@ async fn ensure_broadcast_domains(
             igmp_version: domain.igmp_version.unwrap_or(2),
             mld_version: domain.mld_version.unwrap_or(1),
             mcast_router: domain.multicast.igmp || domain.multicast.mld,
+            anycast_mac: nos_proto::schema::vrrp::effective_anycast_mac(cfg, &domain.name),
         };
         match driver.ensure_broadcast_domain(&state).await {
             Ok(bridge_name) => {
@@ -893,6 +921,11 @@ pub async fn build_from_config(
         .values()
         .filter_map(|a| Some((a.name.clone(), a.derived_esi.clone()?)))
         .collect();
+    let bridges: HashMap<String, String> = by_domain
+        .values()
+        .filter_map(|d| Some((d.name.clone(), d.bridge_name.clone()?)))
+        .collect();
+    let vrrp_specs = crate::driver::vrrp::specs(cfg, &bridges, &previous.vrrp_active);
     Interfaces {
         by_name,
         by_domain,
@@ -906,6 +939,8 @@ pub async fn build_from_config(
         stp_on,
         stp_port_states: previous.stp_port_states.clone(),
         err_disabled: previous.err_disabled.clone(),
+        vrrp_specs,
+        vrrp_active: previous.vrrp_active.clone(),
     }
 }
 
@@ -1297,6 +1332,7 @@ pub(crate) mod tests {
         let mut iface = interface("eth0");
         iface.subinterfaces = vec![nos_proto::Subinterface {
             multicast: nos_proto::MulticastInterface::default(),
+            vrrp_groups: Vec::new(),
             description: None,
             shutdown: false,
             l3: nos_proto::L3Settings::default(),
@@ -1328,6 +1364,7 @@ pub(crate) mod tests {
         let mut iface = interface("eth0");
         iface.subinterfaces = vec![nos_proto::Subinterface {
             multicast: nos_proto::MulticastInterface::default(),
+            vrrp_groups: Vec::new(),
             description: None,
             shutdown: false,
             l3: nos_proto::L3Settings::default(),
@@ -1559,6 +1596,7 @@ pub(crate) mod tests {
         let calls = driver.calls.lock().unwrap().clone();
         assert!(calls.contains(&Call::EnsureDomain(BroadcastDomainState {
             mcast_router: false,
+            anycast_mac: None,
             description: None,
             name: "bd1".to_string(),
             addresses: vec![addr],
@@ -2283,5 +2321,70 @@ pub(crate) mod tests {
         let writes =
             interfaces.set_stp_port_states(vec![assignment("eth0", "bd1", StpPortState::Blocking)]);
         assert_eq!(writes, Vec::new());
+    }
+}
+
+#[cfg(test)]
+mod vrrp_tests {
+    use super::*;
+    use crate::driver::NoopInterfaceDriver;
+    use nos_proto::schema::{BroadcastDomain, Interface, RoutingTable, Subinterface, VrrpGroup};
+
+    fn cfg() -> Config {
+        Config {
+            routing_tables: vec![RoutingTable {
+                name: "rt".into(),
+                ..Default::default()
+            }],
+            interfaces: vec![Interface {
+                name: "eth1".into(),
+                subinterfaces: vec![Subinterface {
+                    tag: 10,
+                    routing_table: Some("rt".into()),
+                    addresses: vec![InterfaceAddress {
+                        address: "10.0.0.2/24".parse().unwrap(),
+                        label: None,
+                    }],
+                    vrrp_groups: vec![VrrpGroup {
+                        vrid: 1,
+                        virtual_addresses: vec!["10.0.0.1".parse().unwrap()],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            broadcast_domains: vec![BroadcastDomain {
+                name: "d".into(),
+                anycast_gateway_mac: Some("02:00:00:00:00:01".parse().unwrap()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn the_active_set_is_stored_carried_and_adopted() {
+        let config = cfg();
+        let mut live = build_from_config(&config, &NoopInterfaceDriver, &Interfaces::new()).await;
+        assert_eq!(
+            live.get_domain("d").unwrap().anycast_mac,
+            Some([2, 0, 0, 0, 0, 1])
+        );
+        assert_eq!(live.vrrp_specs().len(), 1);
+        assert!(!live.vrrp_specs()[0].active, "fail closed before a push");
+        let id = live.vrrp_specs()[0].id.clone();
+        let specs = live.set_vrrp_active(vec![id.clone()]);
+        assert!(specs[0].active);
+        // An ordinary resync keeps it.
+        let resynced = build_from_config(&config, &NoopInterfaceDriver, &live).await;
+        assert!(resynced.vrrp_specs()[0].active);
+        // A push that landed during a resync built from the old value wins.
+        let mut stale = build_from_config(&config, &NoopInterfaceDriver, &Interfaces::new()).await;
+        stale.adopt_pushed(&live);
+        assert!(stale.vrrp_specs()[0].active);
+        live.set_vrrp_active(Vec::new());
+        stale.adopt_pushed(&live);
+        assert!(!stale.vrrp_specs()[0].active);
     }
 }

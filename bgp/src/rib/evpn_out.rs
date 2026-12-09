@@ -437,7 +437,8 @@ impl BgpRib {
     /// `mac_mobility::MacMobility`). A route with no `(VNI, MAC)` identity
     /// (only Type-2 has one) passes through unchanged, always announced.
     fn with_local_mobility(&mut self, mut r: WireRoute, now: Instant) -> (WireRoute, bool) {
-        let Some((vni, tag, mac, esi)) = super::evpn_mac_key(&nlri_of(&r)) else {
+        let Some((vni, tag, mac, esi)) = super::mobility_key(&nlri_of(&r), &r.ext_communities)
+        else {
             return (r, true);
         };
         // A local claim can change which received copy holds the MAC (#1892).
@@ -472,10 +473,12 @@ impl BgpRib {
             .values()
             .flat_map(HashMap::values)
             .filter(|r| {
-                super::evpn_mac_key(&nlri_of(r)).is_some_and(|(v, t, m, esi)| {
-                    (v, t, m) == (vni, tag, mac)
-                        && !self.mac_mobility.holds(vni, tag, mac, r.next_hop, esi)
-                })
+                super::mobility_key(&nlri_of(r), &r.ext_communities).is_some_and(
+                    |(v, t, m, esi)| {
+                        (v, t, m) == (vni, tag, mac)
+                            && !self.mac_mobility.holds(vni, tag, mac, r.next_hop, esi)
+                    },
+                )
             })
             .cloned()
             .collect();
@@ -501,7 +504,7 @@ impl BgpRib {
             .members(&super::EvpnGroup::Mac { tag, mac })
             .into_iter()
             .filter_map(|(_, r)| {
-                let (v, _, _, esi) = super::evpn_mac_key(&r.nlri)?;
+                let (v, _, _, esi) = super::mobility_key(&r.nlri, &r.extended_communities)?;
                 let (seq, sticky) = seq_of(&r.extended_communities);
                 (v == vni).then_some((r.next_hop, esi, seq, sticky))
             })
@@ -511,7 +514,7 @@ impl BgpRib {
             .values()
             .flat_map(HashMap::values)
             .filter(|r| {
-                super::evpn_mac_key(&nlri_of(r))
+                super::mobility_key(&nlri_of(r), &r.ext_communities)
                     .is_some_and(|(v, t, m, _)| (v, t, m) == (vni, tag, mac))
             })
             .cloned()
@@ -696,8 +699,8 @@ impl BgpRib {
     /// where two copies give one output key, the lowest peer's wins.
     fn evpn_select(&self, group: &super::EvpnGroup) -> HashMap<EvpnKey, WireRoute> {
         let members = self.evpn_adj_rib_in.members(group);
-        let held = |nlri: &EvpnNlri, next_hop: IpAddr| {
-            super::evpn_mac_key(nlri).map(|(vni, tag, mac, esi)| {
+        let held = |nlri: &EvpnNlri, next_hop: IpAddr, ecs: &[u64]| {
+            super::mobility_key(nlri, ecs).map(|(vni, tag, mac, esi)| {
                 (
                     (vni, tag, mac),
                     self.mac_mobility.holds(vni, tag, mac, next_hop, esi),
@@ -716,7 +719,7 @@ impl BgpRib {
         let mut best_t5: HashMap<(IpNet, u32), u32> = HashMap::new();
         for &(_, route) in &members {
             let nlri = &route.nlri;
-            if let Some((key, true)) = held(nlri, route.next_hop) {
+            if let Some((key, true)) = held(nlri, route.next_hop, &route.extended_communities) {
                 let rank = (Reverse(route.local_pref), route.next_hop);
                 let best = chosen.entry(key).or_insert(rank);
                 *best = (*best).min(rank);
@@ -729,7 +732,7 @@ impl BgpRib {
         let mut out = HashMap::new();
         for &(_, route) in &members {
             let nlri = &route.nlri;
-            if let Some((key, _)) = held(nlri, route.next_hop)
+            if let Some((key, _)) = held(nlri, route.next_hop, &route.extended_communities)
                 && chosen.get(&key).map(|c| c.1) != Some(route.next_hop)
             {
                 continue;

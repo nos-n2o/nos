@@ -74,6 +74,9 @@ pub enum ServiceRef {
     /// instance's config key, resolved through the registry like
     /// `OspfInstance`. Appended (postcard indexes variants by position).
     IsisInstance(String),
+    /// The single `nos-vrrpd` instance, resolved directly like `Radv`.
+    /// Appended (postcard indexes variants by position).
+    Vrrp,
     /// The single `nos-mrouted` instance (#1827), resolved directly like
     /// `Probe`. Appended (postcard indexes variants by position).
     Mrouted,
@@ -105,6 +108,7 @@ impl ServiceRef {
             ServiceRef::Probe => Role::Probed,
             ServiceRef::IsisInstance(_) => Role::Isisd,
             ServiceRef::Mrouted => Role::Mrouted,
+            ServiceRef::Vrrp => Role::Vrrpd,
         }
     }
 
@@ -132,7 +136,8 @@ impl ServiceRef {
             | ServiceRef::Ntp
             | ServiceRef::Relay
             | ServiceRef::Probe
-            | ServiceRef::Mrouted => "",
+            | ServiceRef::Mrouted
+            | ServiceRef::Vrrp => "",
         }
     }
 }
@@ -197,13 +202,15 @@ pub enum Role {
     User,
     /// `nos-isisd`. Appended after `User` (postcard indexes variants by position).
     Isisd,
+    /// `nos-vrrpd`. Appended (postcard indexes variants by position).
+    Vrrpd,
     /// `nos-mrouted` (#1827). Appended like `Isisd`.
     Mrouted,
 }
 
 impl Role {
     /// Every role, in declaration order.
-    pub const ALL: [Role; 25] = [
+    pub const ALL: [Role; 26] = [
         Role::Watchdog,
         Role::Configd,
         Role::Logd,
@@ -229,6 +236,7 @@ impl Role {
         Role::User,
         Role::Isisd,
         Role::Mrouted,
+        Role::Vrrpd,
     ];
 
     /// The role's name as used in `nos://<role>/<name>` identities.
@@ -259,6 +267,7 @@ impl Role {
             Role::User => "user",
             Role::Isisd => "isisd",
             Role::Mrouted => "mrouted",
+            Role::Vrrpd => "vrrpd",
         }
     }
 

@@ -105,6 +105,7 @@ async fn env_with_limits(users: Vec<User>, limits: Limits) -> Env {
             ztp: PathBuf::from("/run/nos/ztp.sock"),
             ntp: PathBuf::from("/run/nos/ntp.sock"),
             probe: "/run/nos/probe.sock".into(),
+            vrrp: "/run/nos/vrrp.sock".into(),
             relay: "/run/nos/relay.sock".into(),
             mrouted: "/run/nos/mrouted.sock".into(),
         },

@@ -46,7 +46,7 @@ evpn-esi-srl 240
 evpn-esi-auto 100
 evpn-dataplane 140
 evpn-v6 120
-evpn-l3 80
+evpn-l3 130
 evpn-l3-chunked 280
 evpn-oism 150
 bfd 110
@@ -116,3 +116,4 @@ mroute 150
 pim-ssm 90
 pim-sm 180
 pim-bsr 450
+vrrp 80

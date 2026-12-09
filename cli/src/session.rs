@@ -112,6 +112,7 @@ pub enum Resolved {
         table: String,
         group: IpAddr,
     },
+    ShowVrrp,
     ShowZtp,
     ShowNtp,
     ShowDhcpRelay,
@@ -407,6 +408,7 @@ impl Resolved {
             | Resolved::ShowUdld
             | Resolved::ShowMulticast { .. }
             | Resolved::ShowPimRpHash { .. }
+            | Resolved::ShowVrrp
             | Resolved::ShowZtp
             | Resolved::ShowNtp
             | Resolved::ShowDhcpRelay
@@ -531,6 +533,7 @@ pub fn resolve(mode: &Mode, cmd: Command) -> Resolved {
         Command::ShowUdld => Resolved::ShowUdld,
         Command::ShowMulticast { view, ipv6 } => Resolved::ShowMulticast { view, ipv6 },
         Command::ShowPimRpHash { table, group } => Resolved::ShowPimRpHash { table, group },
+        Command::ShowVrrp => Resolved::ShowVrrp,
         Command::ShowZtp => Resolved::ShowZtp,
         Command::ShowNtp => Resolved::ShowNtp,
         Command::ShowDhcpRelay => Resolved::ShowDhcpRelay,
@@ -746,6 +749,7 @@ fn resolve_in_transaction(path: &Path, cmd: Command) -> Resolved {
         | Command::ShowUdld
         | Command::ShowMulticast { .. }
         | Command::ShowPimRpHash { .. }
+        | Command::ShowVrrp
         | Command::ShowZtp
         | Command::ShowNtp
         | Command::ShowDhcpRelay

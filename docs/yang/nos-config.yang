@@ -2196,6 +2196,70 @@ module nos-config {
           }
         }
       }
+      list vrrp_groups {
+        key "vrid";
+        description "Run a VRRPv3 virtual router (RFC 9568) on this link.";
+        leaf vrid {
+          type uint8;
+        }
+        leaf-list virtual_addresses {
+          type inet:ip-address;
+          description "Add a virtual address.";
+        }
+        leaf priority {
+          type uint8;
+          description "Set the priority, 1 to 254.";
+        }
+        leaf preempt {
+          type enumeration {
+            enum "Enabled";
+            enum "Disabled";
+          }
+          description "Control preemption.";
+        }
+        leaf preempt_delay {
+          type uint16;
+          description "Control preemption.";
+        }
+        leaf advertisement_interval {
+          type uint16;
+          description "Set the advertisement interval, in centiseconds.";
+        }
+        leaf accept_mode {
+          type boolean;
+          description "Accept packets addressed to the virtual addresses.";
+        }
+        list track_interfaces {
+          key "interface";
+          description "Lower the priority when a link or a BFD session fails.";
+          leaf interface {
+            type string;
+          }
+          leaf decrement {
+            type uint8;
+            description "Lower the priority when a link or a BFD session fails.";
+          }
+        }
+        list track_bfd {
+          key "remote_address";
+          description "Lower the priority when a link or a BFD session fails.";
+          leaf remote_address {
+            type inet:ip-address;
+          }
+          leaf profile {
+            type string;
+            description "Lower the priority when a link or a BFD session fails.";
+          }
+          leaf decrement {
+            type uint8;
+            description "Lower the priority when a link or a BFD session fails.";
+          }
+        }
+        leaf shutdown {
+          type boolean;
+          description "Stop the virtual router.";
+        }
+      }
     }
     leaf lldp_med_profile {
       type string;
@@ -2389,6 +2453,70 @@ module nos-config {
           type uint16;
           description "LAN Prune Delay propagation delay, milliseconds.";
         }
+      }
+    }
+    list vrrp_groups {
+      key "vrid";
+      description "Run a VRRPv3 virtual router (RFC 9568) on this link.";
+      leaf vrid {
+        type uint8;
+      }
+      leaf-list virtual_addresses {
+        type inet:ip-address;
+        description "Add a virtual address.";
+      }
+      leaf priority {
+        type uint8;
+        description "Set the priority, 1 to 254.";
+      }
+      leaf preempt {
+        type enumeration {
+          enum "Enabled";
+          enum "Disabled";
+        }
+        description "Control preemption.";
+      }
+      leaf preempt_delay {
+        type uint16;
+        description "Control preemption.";
+      }
+      leaf advertisement_interval {
+        type uint16;
+        description "Set the advertisement interval, in centiseconds.";
+      }
+      leaf accept_mode {
+        type boolean;
+        description "Accept packets addressed to the virtual addresses.";
+      }
+      list track_interfaces {
+        key "interface";
+        description "Lower the priority when a link or a BFD session fails.";
+        leaf interface {
+          type string;
+        }
+        leaf decrement {
+          type uint8;
+          description "Lower the priority when a link or a BFD session fails.";
+        }
+      }
+      list track_bfd {
+        key "remote_address";
+        description "Lower the priority when a link or a BFD session fails.";
+        leaf remote_address {
+          type inet:ip-address;
+        }
+        leaf profile {
+          type string;
+          description "Lower the priority when a link or a BFD session fails.";
+        }
+        leaf decrement {
+          type uint8;
+          description "Lower the priority when a link or a BFD session fails.";
+        }
+      }
+      leaf shutdown {
+        type boolean;
+        description "Stop the virtual router.";
       }
     }
   }
@@ -2663,6 +2791,74 @@ module nos-config {
     leaf oism_pmsi_vni {
       type uint32;
       description "Second VNI of this domain: the label of its OISM S-PMSI A-D route.";
+    }
+    leaf anycast_gateway_mac {
+      type string;
+      description "Give EVPN SVI bridges one shared gateway MAC.";
+    }
+    list vrrp_groups {
+      key "vrid";
+      description "Run a VRRPv3 virtual router (RFC 9568) on this link.";
+      leaf vrid {
+        type uint8;
+      }
+      leaf-list virtual_addresses {
+        type inet:ip-address;
+        description "Add a virtual address.";
+      }
+      leaf priority {
+        type uint8;
+        description "Set the priority, 1 to 254.";
+      }
+      leaf preempt {
+        type enumeration {
+          enum "Enabled";
+          enum "Disabled";
+        }
+        description "Control preemption.";
+      }
+      leaf preempt_delay {
+        type uint16;
+        description "Control preemption.";
+      }
+      leaf advertisement_interval {
+        type uint16;
+        description "Set the advertisement interval, in centiseconds.";
+      }
+      leaf accept_mode {
+        type boolean;
+        description "Accept packets addressed to the virtual addresses.";
+      }
+      list track_interfaces {
+        key "interface";
+        description "Lower the priority when a link or a BFD session fails.";
+        leaf interface {
+          type string;
+        }
+        leaf decrement {
+          type uint8;
+          description "Lower the priority when a link or a BFD session fails.";
+        }
+      }
+      list track_bfd {
+        key "remote_address";
+        description "Lower the priority when a link or a BFD session fails.";
+        leaf remote_address {
+          type inet:ip-address;
+        }
+        leaf profile {
+          type string;
+          description "Lower the priority when a link or a BFD session fails.";
+        }
+        leaf decrement {
+          type uint8;
+          description "Lower the priority when a link or a BFD session fails.";
+        }
+      }
+      leaf shutdown {
+        type boolean;
+        description "Stop the virtual router.";
+      }
     }
   }
   list switching_profiles {
@@ -3038,6 +3234,70 @@ module nos-config {
             type uint16;
             description "LAN Prune Delay propagation delay, milliseconds.";
           }
+        }
+      }
+      list vrrp_groups {
+        key "vrid";
+        description "Run a VRRPv3 virtual router (RFC 9568) on this link.";
+        leaf vrid {
+          type uint8;
+        }
+        leaf-list virtual_addresses {
+          type inet:ip-address;
+          description "Add a virtual address.";
+        }
+        leaf priority {
+          type uint8;
+          description "Set the priority, 1 to 254.";
+        }
+        leaf preempt {
+          type enumeration {
+            enum "Enabled";
+            enum "Disabled";
+          }
+          description "Control preemption.";
+        }
+        leaf preempt_delay {
+          type uint16;
+          description "Control preemption.";
+        }
+        leaf advertisement_interval {
+          type uint16;
+          description "Set the advertisement interval, in centiseconds.";
+        }
+        leaf accept_mode {
+          type boolean;
+          description "Accept packets addressed to the virtual addresses.";
+        }
+        list track_interfaces {
+          key "interface";
+          description "Lower the priority when a link or a BFD session fails.";
+          leaf interface {
+            type string;
+          }
+          leaf decrement {
+            type uint8;
+            description "Lower the priority when a link or a BFD session fails.";
+          }
+        }
+        list track_bfd {
+          key "remote_address";
+          description "Lower the priority when a link or a BFD session fails.";
+          leaf remote_address {
+            type inet:ip-address;
+          }
+          leaf profile {
+            type string;
+            description "Lower the priority when a link or a BFD session fails.";
+          }
+          leaf decrement {
+            type uint8;
+            description "Lower the priority when a link or a BFD session fails.";
+          }
+        }
+        leaf shutdown {
+          type boolean;
+          description "Stop the virtual router.";
         }
       }
     }
@@ -4010,5 +4270,9 @@ module nos-config {
       type uint32;
       description "Set the probe packet rate.";
     }
+  }
+  leaf anycast_gateway_mac {
+    type string;
+    description "Give EVPN SVI bridges one shared gateway MAC.";
   }
 }

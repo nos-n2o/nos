@@ -239,6 +239,19 @@ pub struct BroadcastDomain {
     #[garde(skip)]
     #[cli(topic = BroadcastDomainOismPmsiVni, words = "oism-pmsi-vni")]
     pub oism_pmsi_vni: Option<u32>,
+    /// Per-domain anycast gateway MAC for the SVI bridge (#1748); overrides
+    /// the system-wide `anycast-gateway-mac`. Excludes `vrrp_groups`.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    #[garde(custom(|m: &Option<super::MacMatch>, _ctx: &Config| super::vrrp::valid_anycast_mac(m.as_ref())))]
+    #[cli(topic = AnycastGatewayMac, words = "anycast-gateway-mac")]
+    pub anycast_gateway_mac: Option<super::MacMatch>,
+
+    /// `VRRPv3` groups (RFC 9568) on the domain's SVI, keyed by vrid (#1766).
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = VrrpGroup, words = "vrrp-group")]
+    pub vrrp_groups: Vec<super::VrrpGroup>,
 }
 
 /// Bridge multicast knobs: a version needs its family's snooping flag and a
@@ -488,6 +501,8 @@ mod tests {
             oism_sbd: false,
             oism_pmsi_vni: None,
             multicast: crate::schema::MulticastInterface::default(),
+            anycast_gateway_mac: None,
+            vrrp_groups: Vec::new(),
             description: None,
             ospfv3_profiles: Vec::new(),
             name: name.to_string(),

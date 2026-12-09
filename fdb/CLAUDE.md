@@ -1,10 +1,10 @@
 # nos-fdb — Forwarding-database (EVPN/VXLAN) component
 
-`nos-fdbd` is the MAC counterpart of `nos-ribd`: one process per `BroadcastDomain` that has a `vni` (spawned by `nos-watchdogd` through `instances::manage`, `claim_label: "vni"`, like `nos-restd`'s `rest-api`). It owns the kernel side of the domain's EVPN: a VXLAN device enslaved into the domain's bridge, and the bridge FDB behind it, in both directions.
+`nos-fdbd` is the MAC counterpart of `nos-ribd`: one process per `BroadcastDomain` that has a `vni` (spawned via `instances::manage`, `claim_label: "vni"`). It owns the kernel side of the domain's EVPN: a VXLAN device enslaved into the domain's bridge, and the bridge FDB behind it, in both directions.
 
-Like `nos-ribd` (per `RoutingTable`), it deletes what it owns on shutdown; `nos-bgpd` pushes received EVPN routes in (`FdbRequest::PushEvpnRoutes`), it pushes local MACs out (`BgpRequest::RedistributeMacs`).
+Like `nos-ribd`, it deletes what it owns on shutdown; `nos-bgpd` pushes received EVPN routes in (`FdbRequest::PushEvpnRoutes`), it pushes local MACs out (`BgpRequest::RedistributeMacs`).
 
-Config is a `BroadcastDomain` (`vni`, `rd`, route targets, `vtep_source`, `redistribute from mac|arp|connected to bgp <instance>`, `neigh_suppress`). The daemon is only *ready* (`fdb::Ready`) when `rd`, `vtep_source`, `mac_redistribute`, the bridge (`nos-interfaced` `GetBroadcastDomain`) and the VTEP address (`GetInterface`) all resolve; until then it idles and retries after 1 s, 2 s, 4 s … up to the 60s tick (no event reaches it, #1768). A `neigh_suppress` or `irb`-only change is applied in place, never a rebuild.
+Config: `BroadcastDomain` (`vni`, `rd`, RTs, `vtep_source`, `redistribute from mac|arp|connected to bgp <instance>`, `neigh_suppress`). The daemon is only *ready* (`fdb::Ready`) when `rd`, `vtep_source`, `mac_redistribute`, the bridge (`nos-interfaced` `GetBroadcastDomain`) and the VTEP address (`GetInterface`) all resolve; until then it idles and retries after 1 s, 2 s, 4 s … up to the 60s tick (no event reaches it, #1768). A `neigh_suppress` or `irb`-only change is applied in place, never a rebuild.
 
 ## Kernel pitfalls (`driver/`)
 
@@ -17,9 +17,10 @@ Config is a `BroadcastDomain` (`vni`, `rd`, route targets, `vtep_source`, `redis
 - Single-active block: STP state **disabled** via `RTM_SETLINK` + `IFLA_PROTINFO`. *Blocking* and the `RTM_NEWLINK` slave-data path silently do nothing.
 - A forward-facing FDB entry must be **deleted before it changes form** (nexthop group vs plain): the kernel keeps the old form on `replace`.
 - Nexthops are hand-encoded netlink (`nos-nexthop`, tests pin the bytes); tc goes through `nos-tc` (`tc/CLAUDE.md`: VXLAN ingress 1-4, segment-port egress 1-2 are ours).
-- With the underlay in a VRF, receiving VXLAN needs `net.ipv4.udp_l3mdev_accept=1`; the e2e helper sets it, nos cannot.
+- With the underlay in a VRF, receiving VXLAN needs `net.ipv4.udp_l3mdev_accept=1`; the e2e helper sets it.
 - `local_mac_ages` (`NDA_CACHEINFO`) is read per `GetMacs`, never stored (#1463).
-- Loop guards: `local_macs` skips `extern_learn` entries, the VXLAN port, inactive segment pins.
+- Loop guards: `local_macs` skips `extern_learn` entries, the VXLAN port, inactive segment pins, VRRP VMACs.
+- Anycast gateway (#1748): `desired` drops a DG Type-2 for `Ready.anycast_mac`; another DG MAC warns once per (PE, MAC).
 
 ## IPC
 
@@ -49,7 +50,7 @@ Config is a `BroadcastDomain` (`vni`, `rd`, route targets, `vtep_source`, `redis
 - Types 7/8 (#1580): `refresh_sync` polls segment-port MDB timers (a leave raises no event); `sync_routes` originates, `synced_group` installs `Installed::PortGroup` (permanent MDB entry); never `max_remote_macs`. evpn-vxlan.md.
 - ES route RDs: `es_rd`.
 - Ceilings are `ponytail:` comments in `fdb/src` (HRW only nos-to-nos, 255 nexthops + groups per domain, 16 segments, reserved mark bits, `del_segment_mac`).
-- OISM (RFC 9625, #1834): pure `oism.rs`; only the SBD originates SMETs; `mrouted_client.rs` pushes interest.
+- OISM (#1834): pure `oism.rs`; only the SBD originates SMETs.
 
 End-to-end proof: the `evpn-*` phases (`docs/e2e-phases.md`).
 

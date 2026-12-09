@@ -72,6 +72,7 @@ fn openapi_routes() -> (Router<Daemons>, utoipa::openapi::OpenApi) {
         .routes(routes!(show::pim_rp))
         .routes(routes!(show::pim_rp_hash))
         .routes(routes!(show::pim_bsr))
+        .routes(routes!(show::vrrp))
         .routes(routes!(show::ztp))
         .routes(routes!(show::ntp))
         .routes(routes!(show::dhcp_relay))

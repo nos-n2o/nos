@@ -196,8 +196,7 @@ async fn join(
 /// The entries of `GET /v1/mroute` for `group`.
 fn entries<'a>(v: &'a Value, group: &str) -> Vec<&'a Value> {
     v.as_array()
-        .map(|a| a.iter().filter(|e| e["group"] == group).collect())
-        .unwrap_or_default()
+        .map_or_default(|a| a.iter().filter(|e| e["group"] == group).collect())
 }
 
 /// `evpn-oism` (#1834): see the module doc. Proves the OISM bits on both

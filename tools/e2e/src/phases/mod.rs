@@ -39,6 +39,7 @@ mod ssh;
 mod stp_interop;
 mod syslog_dns;
 mod thirdparty;
+mod vrrp;
 mod ztp;
 
 use anyhow::bail;
@@ -169,6 +170,7 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "svi" => drivers::svi(w).await,
         "l2-mcast-snooping" => drivers::l2_mcast_snooping(w).await,
         "udld" => drivers::udld(w).await,
+        "vrrp" => vrrp::vrrp(w).await,
         "ztp" => ztp::ztp(w).await,
         "l2-qinq-pvlan" => drivers::l2_qinq_pvlan(w).await,
         "routed-subinterface" => drivers::routed_subinterface(w).await,
@@ -327,6 +329,7 @@ pub const CI_GROUPS: &[&str] = &[
     "isis",
     "isis-ext",
     "multicast",
+    "vrrp",
 ];
 
 /// The self-contained groups: each starts its own routers and tears them
@@ -624,6 +627,7 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "isis-frr-lsp",
         ],
         // IS-IS extensions against FRR and the LFA ring (#1967, #1968).
+        "vrrp" => &["up", "established", "vrrp"],
         "isis-ext" => &[
             "up",
             "established",
@@ -902,6 +906,7 @@ pub const ALL: &[&str] = &[
     "pim-ssm",
     "pim-sm",
     "pim-bsr",
+    "vrrp",
 ];
 
 #[cfg(test)]

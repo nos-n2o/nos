@@ -67,8 +67,8 @@ fn visible(role: Role) -> Visible {
             bfd: true,
             ..none
         },
-        // Ribd and Bfdd register BFD sessions with the profile's auth.
-        Role::Ribd | Role::Bfdd => Visible { bfd: true, ..none },
+        // Ribd, Bfdd and Vrrpd (track bfd) register BFD sessions with the profile's auth.
+        Role::Ribd | Role::Bfdd | Role::Vrrpd => Visible { bfd: true, ..none },
         Role::Configd
         | Role::Logd
         | Role::Interfaced
@@ -400,7 +400,7 @@ mod tests {
                 Role::Bgpd => vec!["SECRET-bgp", "SECRET-rpki", "SECRET-bfd"],
                 Role::Ospfd => vec!["SECRET-ospf2", "SECRET-bfd"],
                 Role::Ospfv3d => vec!["SECRET-ospfv3", "SECRET-bfd"],
-                Role::Ribd | Role::Bfdd => vec!["SECRET-bfd"],
+                Role::Ribd | Role::Bfdd | Role::Vrrpd => vec!["SECRET-bfd"],
                 Role::Configd
                 | Role::Logd
                 | Role::Interfaced

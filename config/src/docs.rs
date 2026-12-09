@@ -3256,6 +3256,42 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Act as PIM/EVPN Gateway (RFC 9625 section 6.1.4).",
             "Sets the PEG flag on the SBD; the elected PEG DR of a domain without PIM is its first-hop router toward the external PIM domain.",
         ),
+        Topic::AnycastGatewayMac => (
+            "Give EVPN SVI bridges one shared gateway MAC.",
+            "A unicast MAC like `02:00:5e:10:00:01`. At top level it applies to every broadcast domain; on a broadcast domain it overrides the top-level one. The SVI bridge takes it in place, so a host that moves to another PE keeps a valid ARP entry for its gateway. Set the same value on every PE. Refused with a `vrrp-group` on the same domain and for the VRRP ranges `00:00:5e:00:01:xx` and `00:00:5e:00:02:xx`.",
+        ),
+        Topic::VrrpGroup => (
+            "Run a VRRPv3 virtual router (RFC 9568) on this link.",
+            "The key is the virtual router id, 1 to 255. The IPv4 and IPv6 virtual addresses of one group run as two virtual routers, each with its own virtual MAC (`00:00:5e:00:01:<vrid>`, `00:00:5e:00:02:<vrid>`). Needs a `routing-table` on the same attach point and, for IPv4, an IPv4 address there. Not on a port-aggregate subinterface, and not on a broadcast domain that has an `anycast-gateway-mac`.",
+        ),
+        Topic::VrrpVirtualAddress => (
+            "Add a virtual address.",
+            "An IPv4 or IPv6 address the Active router holds and answers ARP or ND for with the virtual MAC. Must not be an address of the device itself: the address owner (priority 255) is not supported.",
+        ),
+        Topic::VrrpPriority => (
+            "Set the priority, 1 to 254.",
+            "Default 100. The router with the highest priority becomes Active; on a tie, the higher primary address wins. 255 (the address owner) is not supported.",
+        ),
+        Topic::VrrpPreempt => (
+            "Control preemption.",
+            "`preempt enabled` (the default) lets a higher-priority Backup take over from the Active router; `preempt disabled` does not. `preempt-delay <seconds>` (0 to 3600) holds preemption off for that long after the group starts.",
+        ),
+        Topic::VrrpAdvertisementInterval => (
+            "Set the advertisement interval, in centiseconds.",
+            "1 to 4095, default 100 (one second). A Backup declares the Active router down after three intervals plus a skew that depends on its priority.",
+        ),
+        Topic::VrrpAcceptMode => (
+            "Accept packets addressed to the virtual addresses.",
+            "Off by default: while Active, packets addressed to a virtual address are dropped, except Neighbor Discovery; ARP is always answered. `show vrrp` counts the drops.",
+        ),
+        Topic::VrrpTrack => (
+            "Lower the priority when a link or a BFD session fails.",
+            "`track interface <device> decrement <n>`: while the device is down. `track bfd <peer> profile <bfd-profile> decrement <n>`: while the BFD session to the peer is not Up. `n` is 1 to 254; the effective priority never drops below 1.",
+        ),
+        Topic::VrrpShutdown => (
+            "Stop the virtual router.",
+            "The group sends a priority-0 advertisement, drops its virtual addresses and stays down until `shutdown` is removed.",
+        ),
         Topic::InterfaceRaProfile => (
             "Attach an IPv6 Router Advertisement profile.",
             "The name of an `ra-profile`. The commit is refused when it does not exist, on a loopback, on a port aggregate member, and, on a subinterface, without a `routing-table` on that subinterface.",

@@ -447,7 +447,16 @@ pub fn is_local_neigh(
         && !ext_learned
         && mac != [0; 6]
         && mac[0] & 1 == 0
+        && !is_vrrp_mac(mac)
         && is_advertisable_ip(ip)
+}
+
+/// A VRRP virtual router MAC (`00:00:5e:00:01:xx`, `00:00:5e:00:02:xx`,
+/// RFC 9568 s7.3): it moves with the virtual addresses, so it is never
+/// originated as a Type-2 (#1766).
+#[must_use]
+pub fn is_vrrp_mac(mac: Mac) -> bool {
+    mac[..4] == [0x00, 0x00, 0x5e, 0x00] && matches!(mac[4], 1 | 2)
 }
 
 /// Whether a bridge FDB dump entry is a MAC this domain should originate.
@@ -473,6 +482,7 @@ pub fn is_local_mac(
         && !permanent
         && mac != [0; 6]
         && mac[0] & 1 == 0
+        && !is_vrrp_mac(mac)
 }
 
 #[cfg(test)]
@@ -480,6 +490,28 @@ mod tests {
     use super::*;
 
     const M: Mac = [0, 0x11, 0x22, 0x33, 0x44, 0x55];
+
+    #[test]
+    fn vrrp_macs_are_never_local() {
+        let v4 = [0, 0, 0x5e, 0, 1, 7];
+        let v6 = [0, 0, 0x5e, 0, 2, 7];
+        assert!(is_vrrp_mac(v4) && is_vrrp_mac(v6));
+        assert!(!is_vrrp_mac([0, 0, 0x5e, 0, 3, 7]) && !is_vrrp_mac(M));
+        assert!(!is_local_mac(
+            v4,
+            false,
+            false,
+            None,
+            3,
+            Some(1),
+            1,
+            Some(9)
+        ));
+        assert!(is_local_mac(M, false, false, None, 3, Some(1), 1, Some(9)));
+        let ip = "10.0.0.1".parse().unwrap();
+        assert!(!is_local_neigh(v6, ip, true, false, 1, 1));
+        assert!(is_local_neigh(M, ip, true, false, 1, 1));
+    }
 
     fn row(
         group: &str,
