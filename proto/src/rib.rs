@@ -947,6 +947,10 @@ pub enum RibRequest {
     /// frames then `RibEvent::BestDelta`s. The subscriber never writes
     /// again. Appended (postcard indexes by position).
     SubscribeBest,
+    /// Push subscription (`nos-mrouted` only, #1827): `RibEvent::RoutesChanged`
+    /// after every change of this table's winning routes, so RPF lookups are
+    /// redone. The subscriber never writes again. Appended.
+    SubscribeRouteChanges,
 }
 
 /// One best route a table offers for leaking (`RibRequest::SubscribeBest`).
@@ -1045,6 +1049,10 @@ pub enum RibEvent {
         /// Prefixes no longer offered.
         removes: Vec<IpNet>,
     },
+    /// Push to a `SubscribeRouteChanges` subscriber: the prefixes whose
+    /// winning route changed; empty (at once after subscribing, after a full
+    /// apply, or after a lag) means anything may have changed. Appended.
+    RoutesChanged(Vec<IpNet>),
 }
 
 #[cfg(test)]

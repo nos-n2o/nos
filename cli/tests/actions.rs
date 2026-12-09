@@ -156,6 +156,126 @@ fn fdb_table() -> FdbEvent {
     })
 }
 
+/// The fake `nos-mrouted`: one entry per family in every list; the rp-hash
+/// table `none` has no multicast, `err` fails, `odd` gets a wrong reply.
+fn mrouted_reply(r: nos_proto::mroute::MroutedRequest) -> nos_proto::mroute::MroutedEvent {
+    use nos_proto::mroute::{self as m, MroutedEvent as E, MroutedRequest as R};
+    let both = ["239.1.1.1", "ff3e::1"].map(|a| a.parse::<std::net::IpAddr>().unwrap());
+    let table = || "rt1".to_string();
+    match r {
+        R::GetMroutes => E::Mroutes(
+            both.iter()
+                .map(|&group| m::MrouteEntry {
+                    table: table(),
+                    source: None,
+                    group,
+                    kind: m::MrouteKind::StarG,
+                    iif: Some("eth1".into()),
+                    oifs: vec!["eth2".into()],
+                    rp: Some(group),
+                    rpf_neighbor: None,
+                    spt: false,
+                    register: "none".into(),
+                    packets: 1,
+                    bytes: 100,
+                    wrong_if: 0,
+                    uptime_secs: 9,
+                })
+                .collect(),
+        ),
+        R::GetMembership => E::Membership(
+            both.iter()
+                .map(|&group| m::MembershipEntry {
+                    table: table(),
+                    interface: "eth1".into(),
+                    group,
+                    mode: m::FilterMode::Exclude,
+                    sources: vec![],
+                    version: 3,
+                    last_reporter: group,
+                    expires_secs: 200,
+                })
+                .collect(),
+        ),
+        R::GetInterfaces => E::Interfaces(
+            [false, true]
+                .map(|ipv6| m::MulticastInterfaceState {
+                    table: table(),
+                    interface: "eth1".into(),
+                    ipv6,
+                    vif: 1,
+                    membership: true,
+                    version: 3,
+                    querier: true,
+                    querier_address: None,
+                    pim: ipv6,
+                    dr: None,
+                    is_dr: true,
+                    neighbors: 0,
+                    groups: 1,
+                    ssm_ignored: 0,
+                })
+                .into(),
+        ),
+        R::GetPimNeighbors => E::PimNeighbors(
+            both.iter()
+                .map(|&address| m::PimNeighborEntry {
+                    table: table(),
+                    interface: "eth1".into(),
+                    address,
+                    dr_priority: Some(1),
+                    generation_id: None,
+                    dr: false,
+                    uptime_secs: 5,
+                    expires_secs: 100,
+                })
+                .collect(),
+        ),
+        R::GetPimRp => E::PimRp(
+            both.iter()
+                .map(|&rp| m::PimRpEntry {
+                    table: table(),
+                    groups: if rp.is_ipv6() {
+                        "ff00::/8"
+                    } else {
+                        "224.0.0.0/4"
+                    }
+                    .parse()
+                    .unwrap(),
+                    rp,
+                    priority: 0,
+                    source: m::RpSource::Static,
+                    r#override: false,
+                    expires_secs: 0,
+                })
+                .collect(),
+        ),
+        R::GetPimBsr => E::PimBsr(vec![m::PimBsrState {
+            table: table(),
+            ipv6: false,
+            bsr: None,
+            priority: 0,
+            hash_mask_len: 30,
+            elected: false,
+            candidate: false,
+            expires_secs: 0,
+        }]),
+        R::GetPimRpHash { table, group } => match table.as_str() {
+            "none" => E::PimRpHash(None),
+            "err" => E::Error("no such table".into()),
+            "odd" => E::PimRp(Vec::new()),
+            _ => E::PimRpHash(Some(m::PimRpHash {
+                table,
+                group,
+                rp: Some(group),
+                source: Some(m::RpSource::Bsr),
+                ssm: false,
+            })),
+        },
+        R::SubscribeMembership => E::Error("not here".into()),
+    }
+}
+
 #[allow(clippy::too_many_lines, reason = "one fixture row per daemon reply")]
 fn lab() -> Lab {
     shared().install("user", "admin");
@@ -173,6 +293,7 @@ fn lab() -> Lab {
         ("lldp", "lldpd", ""),
         ("radv", "radvd", ""),
         ("udld", "udldd", ""),
+        ("mrouted", "mrouted", ""),
         ("stp", "stpd", ""),
         ("bfd", "bfdd", ""),
         ("log", "logd", ""),
@@ -248,6 +369,9 @@ fn lab() -> Lab {
                         nos_proto::UdldEvent::Cleared(interface == "eth1")
                     }
                 }]
+            }),
+            "mrouted" => serve(role, name, &path, |r: nos_proto::mroute::MroutedRequest| {
+                vec![mrouted_reply(r)]
             }),
             "ztp" => serve(role, name, &path, |_: nos_proto::ZtpRequest| {
                 vec![nos_proto::ZtpEvent::Status(nos_proto::ZtpStatus {
@@ -397,6 +521,7 @@ fn lab() -> Lab {
                 ServiceRef::Lldp => "lldp",
                 ServiceRef::Radv => "radv",
                 ServiceRef::Udld => "udld",
+                ServiceRef::Mrouted => "mrouted",
                 ServiceRef::Ztp => "ztp",
                 ServiceRef::Ntp => "ntp",
                 ServiceRef::Relay => "relay",
@@ -497,6 +622,24 @@ async fn every_show_command_runs_against_its_daemon() {
             "clear udld eth1",
             "clear udld eth9",
             "clear lldp unidirectional eth1",
+            "show ip mroute",
+            "show ipv6 mroute",
+            "show ip igmp groups",
+            "show ipv6 mld groups",
+            "show ip igmp interface",
+            "show ipv6 mld interface",
+            "show ip pim interface",
+            "show ipv6 pim interface",
+            "show ip pim neighbor",
+            "show ipv6 pim neighbor",
+            "show ip pim rp",
+            "show ipv6 pim rp",
+            "show ip pim bsr",
+            "show ipv6 pim bsr",
+            "show ip pim rp-hash rt1 239.1.1.1",
+            "show ipv6 pim rp-hash none ff3e::1",
+            "show ip pim rp-hash err 239.1.1.1",
+            "show ip pim rp-hash odd 239.1.1.1",
             "show ipv6 router-advertisements",
             "show ipv6 router-advertisements interface eth1",
             "show spanning-tree",

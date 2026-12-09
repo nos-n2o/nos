@@ -90,6 +90,7 @@ fn allowed(role: Role, req: &InterfaceRequest) -> bool {
                     | Role::Isisd
                     // The bridge of a broadcast-domain vrrp-group (#1766).
                     | Role::Vrrpd
+                    | Role::Mrouted
             )
         }
         InterfaceRequest::PushLacpMembers(_)
@@ -798,7 +799,11 @@ mod authz_tests {
                         name: String::new()
                     }
                 ),
-                query || matches!(role, Role::Relayd | Role::Isisd | Role::Vrrpd),
+                query
+                    || matches!(
+                        role,
+                        Role::Relayd | Role::Isisd | Role::Vrrpd | Role::Mrouted
+                    ),
                 "{role:?} single query"
             );
             assert_eq!(
@@ -808,7 +813,11 @@ mod authz_tests {
                         name: String::new()
                     }
                 ),
-                query || matches!(role, Role::Relayd | Role::Isisd | Role::Vrrpd),
+                query
+                    || matches!(
+                        role,
+                        Role::Relayd | Role::Isisd | Role::Vrrpd | Role::Mrouted
+                    ),
                 "{role:?} single aggregate query"
             );
             assert_eq!(
@@ -818,7 +827,11 @@ mod authz_tests {
                         name: String::new()
                     }
                 ),
-                query || matches!(role, Role::Relayd | Role::Isisd | Role::Vrrpd),
+                query
+                    || matches!(
+                        role,
+                        Role::Relayd | Role::Isisd | Role::Vrrpd | Role::Mrouted
+                    ),
                 "{role:?} domain query"
             );
         }

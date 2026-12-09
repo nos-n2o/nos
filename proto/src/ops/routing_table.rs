@@ -347,6 +347,7 @@ mod tests {
     fn table(name: &str) -> RoutingTable {
         RoutingTable {
             import_routes: Vec::new(),
+            multicast_routing: crate::schema::MulticastRouting::default(),
             description: None,
             rest_api: None,
             ssh_server: None,
@@ -381,6 +382,7 @@ mod tests {
         let mut cfg = Config {
             routing_tables: vec![RoutingTable {
                 import_routes: Vec::new(),
+                multicast_routing: crate::schema::MulticastRouting::default(),
                 description: None,
                 rest_api: None,
                 ssh_server: None,

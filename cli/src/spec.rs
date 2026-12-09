@@ -11,7 +11,7 @@
 
 use nos_proto::{Topic, TransactionBase};
 
-use crate::command::{Command, RouteQuery};
+use crate::command::{Command, MulticastView, RouteQuery};
 use crate::session::Mode;
 
 /// One piece of a command's token sequence.
@@ -92,6 +92,15 @@ fn fdb_mac(s: &str) -> Option<String> {
     let s = s.to_ascii_lowercase();
     nos_proto::evpn_id::parse_mac(&s)?;
     Some(s)
+}
+
+/// `show ip|ipv6 pim rp-hash <table> <group>`: `None` if `group` is not an
+/// address. The family word is spelling only: the group's family decides.
+fn rp_hash(table: &str, group: &str) -> Option<Command> {
+    Some(Command::ShowPimRpHash {
+        table: table.to_string(),
+        group: group.parse().ok()?,
+    })
 }
 
 /// The optional clause words of `ping`/`traceroute`/`mtr` (empty: absent).
@@ -1400,6 +1409,135 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         },
         Always,
         |name| Command::ClearUdld { interface: name.to_string() }),
+    cmd!(["show" "ip" "mroute"],
+        Doc::Local {
+            summary: "Show the IPv4 multicast routes.",
+            detail: "Queries nos-mrouted (resolved via nos-watchdogd) for each IPv4 (S,G) and \
+                     (*,G) route of every routing table: source, group, incoming and outgoing \
+                     interfaces, RP, RPF neighbor, SPT bit, register state and the kernel \
+                     counters.",
+        },
+        Always,
+        Command::ShowMulticast { view: MulticastView::Mroute, ipv6: false }),
+    cmd!(["show" "ipv6" "mroute"],
+        Doc::Local {
+            summary: "Show the IPv6 multicast routes.",
+            detail: "Like `show ip mroute`, for IPv6 groups.",
+        },
+        Always,
+        Command::ShowMulticast { view: MulticastView::Mroute, ipv6: true }),
+    cmd!(["show" "ip" "igmp" "groups"],
+        Doc::Local {
+            summary: "Show the IPv4 groups that hosts joined (IGMP).",
+            detail: "Queries nos-mrouted (resolved via nos-watchdogd) for each group joined on \
+                     each link: filter mode and sources (RFC 3376), compatibility version, \
+                     last reporter and time to expiry.",
+        },
+        Always,
+        Command::ShowMulticast { view: MulticastView::Groups, ipv6: false }),
+    cmd!(["show" "ipv6" "mld" "groups"],
+        Doc::Local {
+            summary: "Show the IPv6 groups that hosts joined (MLD).",
+            detail: "Like `show ip igmp groups`, for MLD (RFC 3810).",
+        },
+        Always,
+        Command::ShowMulticast { view: MulticastView::Groups, ipv6: true }),
+    cmd!(["show" "ip" "igmp" "interface"],
+        Doc::Local {
+            summary: "Show the links that run IGMP.",
+            detail: "Queries nos-mrouted (resolved via nos-watchdogd) for each link with IGMP \
+                     on: query version, whether this router is the querier, the querier \
+                     address and the groups joined.",
+        },
+        Always,
+        Command::ShowMulticast { view: MulticastView::MembershipInterfaces, ipv6: false }),
+    cmd!(["show" "ipv6" "mld" "interface"],
+        Doc::Local {
+            summary: "Show the links that run MLD.",
+            detail: "Like `show ip igmp interface`, for MLD.",
+        },
+        Always,
+        Command::ShowMulticast { view: MulticastView::MembershipInterfaces, ipv6: true }),
+    cmd!(["show" "ip" "pim" "interface"],
+        Doc::Local {
+            summary: "Show the links that run IPv4 PIM.",
+            detail: "Queries nos-mrouted (resolved via nos-watchdogd) for each link with PIM \
+                     on: the elected DR, whether this router is the DR and the number of PIM \
+                     neighbors.",
+        },
+        Always,
+        Command::ShowMulticast { view: MulticastView::PimInterfaces, ipv6: false }),
+    cmd!(["show" "ipv6" "pim" "interface"],
+        Doc::Local {
+            summary: "Show the links that run IPv6 PIM.",
+            detail: "Like `show ip pim interface`, for IPv6.",
+        },
+        Always,
+        Command::ShowMulticast { view: MulticastView::PimInterfaces, ipv6: true }),
+    cmd!(["show" "ip" "pim" "neighbor"],
+        Doc::Local {
+            summary: "Show the IPv4 PIM neighbors.",
+            detail: "Queries nos-mrouted (resolved via nos-watchdogd) for each PIM neighbor: \
+                     link, address, DR priority, generation ID, whether it is the DR, uptime \
+                     and time to expiry.",
+        },
+        Always,
+        Command::ShowMulticast { view: MulticastView::PimNeighbors, ipv6: false }),
+    cmd!(["show" "ipv6" "pim" "neighbor"],
+        Doc::Local {
+            summary: "Show the IPv6 PIM neighbors.",
+            detail: "Like `show ip pim neighbor`, for IPv6 (link-local addresses).",
+        },
+        Always,
+        Command::ShowMulticast { view: MulticastView::PimNeighbors, ipv6: true }),
+    cmd!(["show" "ip" "pim" "rp"],
+        Doc::Local {
+            summary: "Show the IPv4 PIM RP-Set.",
+            detail: "Queries nos-mrouted (resolved via nos-watchdogd) for each group range and \
+                     its RP: priority, source (static or bsr, RFC 5059), override and time to \
+                     expiry.",
+        },
+        Always,
+        Command::ShowMulticast { view: MulticastView::PimRp, ipv6: false }),
+    cmd!(["show" "ipv6" "pim" "rp"],
+        Doc::Local {
+            summary: "Show the IPv6 PIM RP-Set.",
+            detail: "Like `show ip pim rp`, for IPv6.",
+        },
+        Always,
+        Command::ShowMulticast { view: MulticastView::PimRp, ipv6: true }),
+    cmd!(["show" "ip" "pim" "rp-hash" (table: RoutingTableName) (group: IpAddr)],
+        Doc::Local {
+            summary: "Show the RP that PIM picks for one IPv4 group.",
+            detail: "Queries nos-mrouted (resolved via nos-watchdogd) for the RP the hash of \
+                     RFC 7761 section 4.7.1 picks for <group> in <table>, the source of the \
+                     mapping and whether the group is in an SSM range.",
+        },
+        Always,
+        |table, group| rp_hash(table, group)?),
+    cmd!(["show" "ipv6" "pim" "rp-hash" (table: RoutingTableName) (group: IpAddr)],
+        Doc::Local {
+            summary: "Show the RP that PIM picks for one IPv6 group.",
+            detail: "Like `show ip pim rp-hash`, for an IPv6 group.",
+        },
+        Always,
+        |table, group| rp_hash(table, group)?),
+    cmd!(["show" "ip" "pim" "bsr"],
+        Doc::Local {
+            summary: "Show the IPv4 PIM Bootstrap Router state.",
+            detail: "Queries nos-mrouted (resolved via nos-watchdogd) for each routing table: \
+                     the elected BSR (RFC 5059), its priority and hash mask length, whether \
+                     this router is the BSR or a candidate, and the Bootstrap Timer.",
+        },
+        Always,
+        Command::ShowMulticast { view: MulticastView::PimBsr, ipv6: false }),
+    cmd!(["show" "ipv6" "pim" "bsr"],
+        Doc::Local {
+            summary: "Show the IPv6 PIM Bootstrap Router state.",
+            detail: "Like `show ip pim bsr`, for IPv6.",
+        },
+        Always,
+        Command::ShowMulticast { view: MulticastView::PimBsr, ipv6: true }),
     cmd!(["show" "multicast-snooping"],
         Doc::Local {
             summary: "Show the multicast groups of every broadcast domain with snooping on.",

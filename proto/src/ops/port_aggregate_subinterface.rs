@@ -287,6 +287,7 @@ fn ensure_subinterface_mut<'a>(
     if !agg.subinterfaces.iter().any(|s| s.tag == tag) {
         agg.subinterfaces.push(Subinterface {
             vrrp_groups: Vec::new(),
+            multicast: crate::schema::MulticastInterface::default(),
             description: None,
             shutdown: false,
             l3: crate::schema::L3Settings::default(),
@@ -487,6 +488,7 @@ mod tests {
     fn set_and_clear_touch_only_the_tagged_subinterface() {
         let sub = |tag| Subinterface {
             vrrp_groups: Vec::new(),
+            multicast: crate::schema::MulticastInterface::default(),
             description: None,
             shutdown: false,
             l3: crate::schema::L3Settings::default(),
@@ -569,6 +571,7 @@ mod tests {
                 "bond1",
                 vec![Subinterface {
                     vrrp_groups: Vec::new(),
+                    multicast: crate::schema::MulticastInterface::default(),
                     description: None,
                     shutdown: false,
                     l3: crate::schema::L3Settings::default(),

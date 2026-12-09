@@ -3140,6 +3140,126 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Stop the virtual router.",
             "The group sends a priority-0 advertisement, drops its virtual addresses and stays down until `shutdown` is removed.",
         ),
+        Topic::RoutingTableMulticastRouting => (
+            "Routed multicast (IGMP/MLD, PIM-SM, PIM-SSM, BSR) in this table.",
+            "`nos-mrouted` opens one multicast routing socket per family for the table. Links take part through their own `multicast` section. See docs/protocols/multicast.md.",
+        ),
+        Topic::MulticastRoutingEnabled => (
+            "Turn multicast routing on in this table.",
+            "Required by every link of the table that sets `multicast igmp`, `mld` or `pim enabled`.",
+        ),
+        Topic::MulticastSsmRange => (
+            "A Source-Specific Multicast group range.",
+            "Empty means 232.0.0.0/8 and ff3x::/32. In an SSM range only (S,G) state exists: (*,G) joins and IGMPv2/MLDv1 reports are ignored and counted. Must be a multicast range and must not overlap an `rp` group range.",
+        ),
+        Topic::MulticastRp => (
+            "A static Rendezvous Point.",
+            "The unicast address of the RP for its `group` ranges (all groups of its family when empty). A BSR-learned RP wins for the same group unless `override` is set.",
+        ),
+        Topic::MulticastRpGroups => (
+            "A group range served by this RP.",
+            "A multicast prefix of the RP's family, outside the SSM ranges. Empty means all groups of the family.",
+        ),
+        Topic::MulticastRpOverride => (
+            "This static RP wins over a BSR-learned RP.",
+            "Off by default: the RFC 7761 hash over the BSR RP-Set decides for a group the BSR covers.",
+        ),
+        Topic::MulticastRpCandidate => (
+            "Offer this router as RP through the BSR (C-RP-Adv).",
+            "The key is a local address of a link in this table; one candidate per address family.",
+        ),
+        Topic::MulticastCandidatePriority => (
+            "Candidate priority.",
+            "For an RP candidate lower is preferred (default 192); for a BSR candidate higher is preferred (default 64).",
+        ),
+        Topic::MulticastRpAdvPeriod => (
+            "Seconds between Candidate-RP Advertisements.",
+            "Default 60. The RP-Set holdtime the RP advertises is 2.5 times this period.",
+        ),
+        Topic::MulticastBsrCandidate => (
+            "Stand for Bootstrap Router election (RFC 5059).",
+            "The key is a local address of a link in this table; one candidate per address family. Highest priority, then highest address, wins.",
+        ),
+        Topic::MulticastBsrHashMaskLen => (
+            "Hash mask length the BSR advertises.",
+            "Default 30 for IPv4 and 126 for IPv6. Groups that share the masked bits map to the same RP.",
+        ),
+        Topic::MulticastSptThreshold => (
+            "When a last-hop router switches to the source tree.",
+            "`immediate` (default) joins the source on the first packet; `infinity` stays on the shared tree.",
+        ),
+        Topic::MulticastRegisterSuppression => (
+            "Seconds a DR stops registering after a Register-Stop.",
+            "Default 60. The DR sends a Null-Register 5 seconds before the timer expires.",
+        ),
+        Topic::MulticastRegisterSource => (
+            "Source address of the Registers this router sends.",
+            "Must be an address of a link in this table. Default: the address of the interface toward the RP.",
+        ),
+        Topic::InterfaceMulticast => (
+            "IGMP/MLD router side and PIM on this link.",
+            "Needs a routing table with `multicast-routing enabled`. On a broadcast domain it is exclusive with the bridge `multicast-querier`: the router side queries on the SVI.",
+        ),
+        Topic::MulticastIgmp => (
+            "Run the IGMP router side on this link.",
+            "Querier election and group membership (IGMPv1/2/3, RFC 3376); members become outgoing interfaces of the multicast routes.",
+        ),
+        Topic::MulticastMld => (
+            "Run the MLD router side on this link.",
+            "Querier election and group membership (MLDv1/2, RFC 3810).",
+        ),
+        Topic::MulticastIgmpVersion => (
+            "IGMP version of the queries, 2 or 3.",
+            "Default 3. Requires `igmp`. Older hosts are handled in compatibility mode either way.",
+        ),
+        Topic::MulticastMldVersion => (
+            "MLD version of the queries, 1 or 2.",
+            "Default 2. Requires `mld`.",
+        ),
+        Topic::MulticastQueryInterval => (
+            "Seconds between general queries.",
+            "Default 125.",
+        ),
+        Topic::MulticastQueryResponse => (
+            "Maximum response time of a general query, seconds.",
+            "Default 10. Must be smaller than the query interval.",
+        ),
+        Topic::MulticastRobustness => (
+            "IGMP/MLD robustness variable.",
+            "Default 2, at least 2. Membership lasts robustness times the query interval plus the response time.",
+        ),
+        Topic::MulticastLastMemberQuery => (
+            "Milliseconds between group-specific queries after a leave.",
+            "Default 1000.",
+        ),
+        Topic::MulticastTtlThreshold => (
+            "Minimum TTL (hop limit) to forward out of this link.",
+            "Default 1: every packet that can still be forwarded.",
+        ),
+        Topic::Pim => (
+            "PIM on this link.",
+            "PIM-SM outside the SSM ranges and PIM-SSM inside them (RFC 7761).",
+        ),
+        Topic::PimEnabled => (
+            "Run PIM on this link.",
+            "Sends Hellos, elects the DR and exchanges Join/Prune with the neighbors.",
+        ),
+        Topic::PimHelloInterval => (
+            "Seconds between PIM Hellos.",
+            "Default 30; the advertised holdtime is 3.5 times this value.",
+        ),
+        Topic::PimDrPriority => (
+            "DR priority, higher wins.",
+            "Default 1. Ties go to the highest address.",
+        ),
+        Topic::PimJoinPruneInterval => (
+            "Seconds between periodic Join/Prune messages.",
+            "Default 60; the holdtime is 3.5 times this value.",
+        ),
+        Topic::PimPruneDelay => (
+            "LAN Prune Delay propagation delay, milliseconds.",
+            "Default 500 (RFC 7761 section 4.9.2).",
+        ),
         Topic::InterfaceRaProfile => (
             "Attach an IPv6 Router Advertisement profile.",
             "The name of an `ra-profile`. The commit is refused when it does not exist, on a loopback, on a port aggregate member, and, on a subinterface, without a `routing-table` on that subinterface.",

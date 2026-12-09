@@ -307,7 +307,8 @@ impl FakeRibd {
                 | RibRequest::PushMplsRoutes { .. }
                 | RibRequest::PushEvpnRoutes(_)
                 | RibRequest::PushVpnRoutes(_)
-                | RibRequest::SubscribeBest => Reply::None,
+                | RibRequest::SubscribeBest
+                | RibRequest::SubscribeRouteChanges => Reply::None,
             }
         });
         Self { server, state }

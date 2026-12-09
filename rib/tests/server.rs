@@ -882,6 +882,7 @@ async fn each_query_is_served_to_its_roles_and_refused_to_the_rest() {
         Role::Ntpd,
         Role::Relayd,
         Role::Probed,
+        Role::Mrouted,
     ];
     // `nos-sshd` binds inside the VRF but never needs the table id.
     let vrf_name = [&vrf[..], &[Role::Sshd, Role::Watchdog]].concat();
@@ -1322,4 +1323,50 @@ async fn a_leak_client_follows_the_source_table() {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     task.abort();
+}
+
+/// #1827: `nos-mrouted` subscribes to route changes: an empty push at once,
+/// then the prefixes of each applied delta; any other role is refused.
+#[tokio::test]
+async fn route_changes_are_pushed_to_mrouted_only() {
+    let (_tmp, path, _rib, driver, _server) = gate_server();
+    let (mut r, mut w) = connect_as(&path, "user", "x").await;
+    w.send(RibRequest::SubscribeRouteChanges).await.unwrap();
+    assert!(reply_or_closed(&mut r).await.is_none());
+    let (mut r, mut w) = connect_as(&path, "mrouted", "").await;
+    w.send(RibRequest::SubscribeRouteChanges).await.unwrap();
+    assert!(matches!(r.next().await, Some(Ok(RibEvent::RoutesChanged(p))) if p.is_empty()));
+    let prefix: nos_proto::IpNet = "10.77.0.0/24".parse().unwrap();
+    let (_r2, mut w2) = connect_as(&path, "ospfd", "x").await;
+    w2.send(RibRequest::PushOspfRoutes {
+        instance: "x".into(),
+        updates: vec![nos_proto::OspfRouteUpdate::Add(nos_proto::OspfRoute {
+            tag: None,
+            class: None,
+            prefix,
+            next_hops: vec![("10.0.0.1".parse().unwrap(), None)],
+            backup_next_hop: None,
+            backup_interface_id: None,
+            metric: 10,
+            discard: false,
+            backup_tunnel: None,
+            next_hop_labels: Vec::new(),
+        })],
+    })
+    .await
+    .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), driver.notify.notified())
+        .await
+        .unwrap();
+    let got = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            match r.next().await {
+                Some(Ok(RibEvent::RoutesChanged(p))) if p.contains(&prefix) => return true,
+                Some(Ok(RibEvent::RoutesChanged(_))) => {}
+                _ => return false,
+            }
+        }
+    })
+    .await;
+    assert_eq!(got, Ok(true));
 }

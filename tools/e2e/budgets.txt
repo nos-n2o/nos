@@ -112,3 +112,7 @@ isis-lfa 130
 isis-remote-lfa 120
 isis-remote-lfa-sr 160
 vrrp 80
+mroute 150
+pim-ssm 90
+pim-sm 180
+pim-bsr 450

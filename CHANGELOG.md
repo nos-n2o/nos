@@ -57,6 +57,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - **Policy-based routing**: an ACL permit rule with `next-hop <address>` or `routing-table <table>` steers what it matches (`acl in` only, fallback to normal routing when the next hop is unreachable). See [ACL](docs/protocols/acl.md#policy-based-routing).
 - **VRRP**: VRRPv3 (RFC 9568) for IPv4 and IPv6 in `nos-vrrpd`: `vrrp-group <vrid>` on an interface, subinterface or broadcast domain SVI with `virtual-address`, `priority`, `preempt`, `preempt-delay`, `advertisement-interval`, `accept-mode`, `track interface|bfd` and `shutdown`; `show vrrp` (REST `GET /v1/vrrp`). See [VRRP](docs/protocols/vrrp.md).
 - **EVPN**: `anycast-gateway-mac` (system-wide or per broadcast domain): every PE's SVI answers with the same gateway MAC, a remote Default Gateway route for it is not installed, and Default Gateway routes are exempt from MAC mobility. See [EVPN/VXLAN](docs/protocols/evpn-vxlan.md#share-one-gateway-mac-anycast-gateway).
+- **Routed multicast**: `nos-mrouted` routes IPv4 and IPv6 multicast per routing table (`multicast-routing enabled`, `multicast igmp|mld|pim` on a subinterface or broadcast domain): IGMPv1/2/3 and MLDv1/2 router side, PIM-SSM, PIM-SM with static RP, Register and SPT switchover, BSR (RFC 5059); `show ip|ipv6 mroute|igmp|mld|pim ...` and `GET /v1/mroute`, `/v1/multicast/*`, `/v1/pim/*`. See [multicast](docs/protocols/multicast.md).
 
 ### Changed
 

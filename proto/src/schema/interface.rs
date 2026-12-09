@@ -265,6 +265,12 @@ pub struct Subinterface {
     #[garde(skip)]
     #[cli(topic = VrrpGroup, words = "vrrp-group")]
     pub vrrp_groups: Vec<super::VrrpGroup>,
+    /// IGMP/MLD router side and PIM on this link (#1827); checked by
+    /// `multicast::valid_multicast`.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = InterfaceMulticast, words = "multicast")]
+    pub multicast: crate::schema::MulticastInterface,
 }
 
 fn valid_subinterface_tag(tag: u16) -> garde::Result {
@@ -641,6 +647,12 @@ pub struct Interface {
     #[garde(skip)]
     #[cli(topic = VrrpGroup, words = "vrrp-group")]
     pub vrrp_groups: Vec<super::VrrpGroup>,
+    /// IGMP/MLD router side and PIM on this link (#1827); checked by
+    /// `multicast::valid_multicast`.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = InterfaceMulticast, words = "multicast")]
+    pub multicast: crate::schema::MulticastInterface,
 }
 
 pub(crate) fn valid_lacp_fallback_timeout(t: Option<u16>) -> garde::Result {
@@ -1004,6 +1016,7 @@ mod tests {
     fn interface(name: &str, addresses: &[&str], routing_table: Option<&str>) -> Interface {
         Interface {
             vrrp_groups: Vec::new(),
+            multicast: crate::schema::MulticastInterface::default(),
             udld: crate::schema::UdldMode::default(),
             udld_recovery: None,
             description: None,
@@ -1052,6 +1065,7 @@ mod tests {
         let mut iface = interface(name, &[], None);
         iface.subinterfaces = vec![Subinterface {
             vrrp_groups: Vec::new(),
+            multicast: crate::schema::MulticastInterface::default(),
             description: None,
             shutdown: false,
             ra_profile: None,
@@ -1081,6 +1095,7 @@ mod tests {
     fn table(name: &str) -> RoutingTable {
         RoutingTable {
             import_routes: Vec::new(),
+            multicast_routing: crate::schema::MulticastRouting::default(),
             description: None,
             distance: crate::schema::RoutingTableDistance::default(),
             rest_api: None,
@@ -1267,6 +1282,7 @@ mod tests {
         let mut iface = interface("eth0", &[], None);
         iface.subinterfaces = vec![Subinterface {
             vrrp_groups: Vec::new(),
+            multicast: crate::schema::MulticastInterface::default(),
             description: None,
             shutdown: false,
             ra_profile: None,
@@ -1302,6 +1318,7 @@ mod tests {
         let mut iface = interface("loopback-rt1", &[], None);
         iface.subinterfaces = vec![Subinterface {
             vrrp_groups: Vec::new(),
+            multicast: crate::schema::MulticastInterface::default(),
             description: None,
             shutdown: false,
             ra_profile: None,
@@ -1344,6 +1361,7 @@ mod tests {
         iface.subinterfaces = vec![
             Subinterface {
                 vrrp_groups: Vec::new(),
+                multicast: crate::schema::MulticastInterface::default(),
                 description: None,
                 shutdown: false,
                 l3: crate::schema::L3Settings::default(),
@@ -1363,6 +1381,7 @@ mod tests {
             },
             Subinterface {
                 vrrp_groups: Vec::new(),
+                multicast: crate::schema::MulticastInterface::default(),
                 description: None,
                 shutdown: false,
                 l3: crate::schema::L3Settings::default(),
@@ -1390,6 +1409,7 @@ mod tests {
         let mut iface = interface("eth0", &[], None);
         iface.subinterfaces = vec![Subinterface {
             vrrp_groups: Vec::new(),
+            multicast: crate::schema::MulticastInterface::default(),
             description: None,
             shutdown: false,
             ra_profile: None,
@@ -1417,6 +1437,7 @@ mod tests {
         iface.subinterfaces = vec![
             Subinterface {
                 vrrp_groups: Vec::new(),
+                multicast: crate::schema::MulticastInterface::default(),
                 description: None,
                 shutdown: false,
                 l3: crate::schema::L3Settings::default(),
@@ -1436,6 +1457,7 @@ mod tests {
             },
             Subinterface {
                 vrrp_groups: Vec::new(),
+                multicast: crate::schema::MulticastInterface::default(),
                 description: None,
                 shutdown: false,
                 l3: crate::schema::L3Settings::default(),
@@ -1481,6 +1503,7 @@ mod tests {
         crate::schema::BroadcastDomain {
             anycast_gateway_mac: None,
             vrrp_groups: Vec::new(),
+            multicast: crate::schema::MulticastInterface::default(),
             description: None,
             ospfv3_profiles: Vec::new(),
             vni: None,

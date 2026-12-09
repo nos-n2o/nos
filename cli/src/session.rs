@@ -105,6 +105,14 @@ pub enum Resolved {
     /// `show multicast-snooping [<domain>]` — data-plane, valid in any mode.
     ShowUdld,
     ShowVrrp,
+    ShowMulticast {
+        view: crate::command::MulticastView,
+        ipv6: bool,
+    },
+    ShowPimRpHash {
+        table: String,
+        group: IpAddr,
+    },
     ShowZtp,
     ShowNtp,
     ShowDhcpRelay,
@@ -399,6 +407,8 @@ impl Resolved {
             | Resolved::ClearFdb { .. }
             | Resolved::ShowUdld
             | Resolved::ShowVrrp
+            | Resolved::ShowMulticast { .. }
+            | Resolved::ShowPimRpHash { .. }
             | Resolved::ShowZtp
             | Resolved::ShowNtp
             | Resolved::ShowDhcpRelay
@@ -500,7 +510,7 @@ impl Resolved {
     }
 }
 
-#[allow(clippy::too_many_lines, reason = "one arm per command")]
+#[allow(clippy::too_many_lines, reason = "one flat arm per command")]
 pub fn resolve(mode: &Mode, cmd: Command) -> Resolved {
     match cmd {
         Command::Empty => Resolved::Nothing,
@@ -522,6 +532,8 @@ pub fn resolve(mode: &Mode, cmd: Command) -> Resolved {
         Command::ShowMulticastSnooping { domain } => Resolved::ShowMulticastSnooping { domain },
         Command::ShowUdld => Resolved::ShowUdld,
         Command::ShowVrrp => Resolved::ShowVrrp,
+        Command::ShowMulticast { view, ipv6 } => Resolved::ShowMulticast { view, ipv6 },
+        Command::ShowPimRpHash { table, group } => Resolved::ShowPimRpHash { table, group },
         Command::ShowZtp => Resolved::ShowZtp,
         Command::ShowNtp => Resolved::ShowNtp,
         Command::ShowDhcpRelay => Resolved::ShowDhcpRelay,
@@ -736,6 +748,8 @@ fn resolve_in_transaction(path: &Path, cmd: Command) -> Resolved {
         | Command::ClearFdb { .. }
         | Command::ShowUdld
         | Command::ShowVrrp
+        | Command::ShowMulticast { .. }
+        | Command::ShowPimRpHash { .. }
         | Command::ShowZtp
         | Command::ShowNtp
         | Command::ShowDhcpRelay

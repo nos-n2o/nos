@@ -85,6 +85,11 @@ pub struct BroadcastDomainState {
     /// The effective anycast gateway MAC (#1748): set on the bridge in place.
     /// `None` leaves the bridge's own MAC.
     pub anycast_mac: Option<[u8; 6]>,
+    /// `multicast igmp|mld` (#1827): `nos-mrouted` is the router of the
+    /// SVI, so the bridge device is a permanent multicast router port and
+    /// receives every report (the #1827 spike: else MLD reports stop at the
+    /// bridge once a querier exists).
+    pub mcast_router: bool,
 }
 
 /// What spanning tree wants of one port (an interface or an aggregate): the
@@ -717,6 +722,7 @@ async fn ensure_broadcast_domains(
             igmp_version: domain.igmp_version.unwrap_or(2),
             mld_version: domain.mld_version.unwrap_or(1),
             anycast_mac: nos_proto::schema::vrrp::effective_anycast_mac(cfg, &domain.name),
+            mcast_router: domain.multicast.igmp || domain.multicast.mld,
         };
         match driver.ensure_broadcast_domain(&state).await {
             Ok(bridge_name) => {
@@ -1326,6 +1332,7 @@ pub(crate) mod tests {
         let mut iface = interface("eth0");
         iface.subinterfaces = vec![nos_proto::Subinterface {
             vrrp_groups: Vec::new(),
+            multicast: nos_proto::MulticastInterface::default(),
             description: None,
             shutdown: false,
             l3: nos_proto::L3Settings::default(),
@@ -1357,6 +1364,7 @@ pub(crate) mod tests {
         let mut iface = interface("eth0");
         iface.subinterfaces = vec![nos_proto::Subinterface {
             vrrp_groups: Vec::new(),
+            multicast: nos_proto::MulticastInterface::default(),
             description: None,
             shutdown: false,
             l3: nos_proto::L3Settings::default(),
@@ -1588,6 +1596,7 @@ pub(crate) mod tests {
         let calls = driver.calls.lock().unwrap().clone();
         assert!(calls.contains(&Call::EnsureDomain(BroadcastDomainState {
             anycast_mac: None,
+            mcast_router: false,
             description: None,
             name: "bd1".to_string(),
             addresses: vec![addr],

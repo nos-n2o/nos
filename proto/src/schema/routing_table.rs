@@ -508,6 +508,12 @@ pub struct RoutingTable {
     #[garde(skip)]
     #[cli(topic = RoutingTableImportRoutes, words = "import routing-table")]
     pub import_routes: Vec<RouteImport>,
+    /// Routed multicast in this table (#1827): `nos-mrouted` opens one MRT
+    /// socket pair for it. Checked by `multicast::valid_multicast`.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = RoutingTableMulticastRouting, words = "multicast-routing")]
+    pub multicast_routing: crate::schema::MulticastRouting,
 }
 
 /// If set, `bgp_instance` must name an existing `BgpInstance` (cf.
@@ -985,6 +991,7 @@ mod tests {
     fn table(name: &str, bgp_instance: Option<&str>, sri: Option<&str>) -> RoutingTable {
         RoutingTable {
             import_routes: Vec::new(),
+            multicast_routing: crate::schema::MulticastRouting::default(),
             description: None,
             distance: crate::schema::RoutingTableDistance::default(),
             rest_api: None,

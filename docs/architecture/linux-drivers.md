@@ -154,3 +154,12 @@ Several daemons put filters on the same device's `clsact` qdisc, all through the
 - Gateway nexthops take an optional `oif`, `onlink` and MPLS label stack; groups take per-member weights and re-sending a group id replaces its members in place.
 - Ids are netns-global: `nos-fdbd` keeps its low per-VNI range, `nos-ribd` is planned to take `table_id << 20 | seq`.
 - Linux 7.2: an IPv6 route cannot use an IPv4-gateway nexthop, alone or through a group (`ip -6 route add ... nhid N` fails with "IPv6 routes can not use an IPv4 nexthop").
+
+## Multicast routing (`nos-mroute`, `nos-mrouted`, #1827)
+
+- One MRT socket per routing table and family (`MRT_TABLE` = the VRF's table id, then `MRT_INIT`); the VRF's l3mdev rules steer ipmr/ip6mr lookups to it. No rtnetlink route is written: the kernel MFC lives and dies with the socket.
+- VIF/MIF per multicast link (32 per table); the register VIF creates `pimreg<table>`/`pim6reg<table>`, which `nos-mrouted` enslaves to the VRF by netlink (`IFLA_MASTER`), or a decapsulated Register is looked up in the wrong table.
+- Entries are `(S,G)` only, made at the first packet (`NOCACHE` upcall); an iif change (SPT switch) is an `ADD_MFC` overwrite, never DEL+ADD.
+- `WRONGVIF` (about one per 3 s per entry) marks the SPT bit; `WHOLEPKT` carries the packets a first-hop DR registers.
+- IGMPv3 reports need a join of 224.0.0.22 on the VIF; a broadcast-domain bridge with `multicast igmp|mld` is a permanent multicast router port (`mcast_router 2`, set by `nos-interfaced`).
+
