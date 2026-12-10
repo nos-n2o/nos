@@ -222,7 +222,8 @@ impl Packet {
                 return Err(DecodeError::Attribute);
             };
             let l = usize::from(l);
-            if l < 2 || l > rest.len() {
+            // RFC 3579 §3.2: the Message-Authenticator is exactly 18 bytes.
+            if l < 2 || l > rest.len() || (t == attr::MESSAGE_AUTHENTICATOR && l != 18) {
                 return Err(DecodeError::Attribute);
             }
             attrs.push((t, rest[2..l].to_vec()));
@@ -243,10 +244,8 @@ impl Packet {
             return false;
         };
         let len = usize::from(u16::from_be_bytes([wire[2], wire[3]]));
-        let (Some(got), Some(pos)) = (
-            p.attr(attr::MESSAGE_AUTHENTICATOR),
-            find_attr(&wire[..len], attr::MESSAGE_AUTHENTICATOR),
-        ) else {
+        let (Some(got), Some(pos)) = (p.attr(attr::MESSAGE_AUTHENTICATOR), ma_pos(&wire[..len]))
+        else {
             return false;
         };
         let mut copy = wire[..len].to_vec();
@@ -275,7 +274,7 @@ impl Packet {
                 // authenticator field and the MA zeroed in place.
                 let mut copy = wire[..len].to_vec();
                 copy[4..20].copy_from_slice(ra);
-                let Some(pos) = find_attr(&copy, attr::MESSAGE_AUTHENTICATOR) else {
+                let Some(pos) = ma_pos(&copy) else {
                     return false;
                 };
                 copy[pos + 2..pos + 18].fill(0);
@@ -283,6 +282,13 @@ impl Packet {
             }
         }
     }
+}
+
+/// Offset of a well-formed (18-byte) Message-Authenticator, else `None`
+/// (silent discard, RFC 3579 §3.2); never slices past the packet.
+fn ma_pos(wire: &[u8]) -> Option<usize> {
+    let pos = find_attr(wire, attr::MESSAGE_AUTHENTICATOR)?;
+    (wire[pos + 1] == 18 && pos + 18 <= wire.len()).then_some(pos)
 }
 
 fn find_attr(wire: &[u8], ty: u8) -> Option<usize> {
@@ -436,5 +442,33 @@ mod tests {
         };
         let d = Packet::decode(&p.encode(SECRET)).unwrap();
         assert_eq!(d.authenticator, p.accounting_authenticator(SECRET));
+    }
+
+    #[test]
+    fn short_or_long_message_authenticator_is_rejected_without_panic() {
+        for l in (2u8..18).chain(19..24) {
+            let mut w = vec![1, 7, 0, 0];
+            w.extend_from_slice(&[0; 16]);
+            w.extend_from_slice(&[attr::MESSAGE_AUTHENTICATOR, l]);
+            w.extend(std::iter::repeat_n(0, usize::from(l) - 2));
+            let n = u16::try_from(w.len()).unwrap();
+            w[2..4].copy_from_slice(&n.to_be_bytes());
+            assert_eq!(Packet::decode(&w), Err(DecodeError::Attribute));
+            assert!(!Packet::request_ma_valid(&w, SECRET));
+            assert!(!Packet::reply_is_genuine(&w, SECRET, &[0; 16], false));
+        }
+        // the fuzz crash: a 2-byte MA at the packet tail (#1970)
+        let mut w = vec![1, 7, 0, 22];
+        w.extend_from_slice(&[0; 16]);
+        w.extend_from_slice(&[attr::MESSAGE_AUTHENTICATOR, 2]);
+        assert!(!Packet::request_ma_valid(&w, SECRET));
+    }
+
+    #[test]
+    fn ma_pos_guards_bounds() {
+        let mut w = vec![1, 7, 0, 22];
+        w.extend_from_slice(&[0; 16]);
+        w.extend_from_slice(&[attr::MESSAGE_AUTHENTICATOR, 18]);
+        assert_eq!(ma_pos(&w), None); // 18 declared, not present
     }
 }
