@@ -143,7 +143,7 @@ cargo fmt --all
 - Safety check: `MBX_VERIFY=1 make check` compares every restored output with a fresh one.
 - Not cached on purpose: `make miri` (own wrapper), `make mutants` (thousands of mutated trees would flood the store), `make fuzz-smoke` (sanitizer flags), the canaries and the release `Dockerfile`.
 - Install: the `nos-ci` image carries the version pinned in `tools/ci/mbx-version.txt` (line 1 version, line 2 sha256 of the musl release archive; the Dockerfile and the CI action read it, a bump rebuilds the image). On a host with the pinned rustc, `cargo install mbx --locked` (puts it in `~/.cargo/bin`) and `make` uses it when it is on `PATH`.
-- Links: `.cargo/config.toml`'s `cc-link.sh` is a custom linker, so mbx does not cache links (compiles still hit). SPIKE_LINKER
+- Links: `.cargo/config.toml`'s `cc-link.sh` is a custom linker, so mbx does not cache links (compiles still hit). mbx's own `[linker.profiles.dev] ... = "mold@<ver>"` would cache them but needs `clang` in the image and CI; not adopted (#1992: not measured; a whole fresh-worktree build takes 55 s, so links are at most a part of that).
 
 ## CI cache (#1750, #1992)
 
