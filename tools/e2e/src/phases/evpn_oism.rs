@@ -793,10 +793,9 @@ async fn frr_s0(w: &World, line: &str) -> anyhow::Result<()> {
 async fn peg_router(r: &Router, pim_link: bool) -> anyhow::Result<()> {
     r.edit(move |c| {
         if pim_link {
-            let mut m = MulticastInterface {
-                igmp: true,
-                ..MulticastInterface::default()
-            };
+            // PIM only: with IGMP the docker host's own reports on this
+            // network (SSDP 239.255.255.250) would become tenant flows.
+            let mut m = MulticastInterface::default();
             m.pim.enabled = true;
             m.pim.hello_interval = Some(5);
             m.pim.join_prune_interval = Some(10);

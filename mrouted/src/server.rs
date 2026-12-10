@@ -67,19 +67,22 @@ fn each<T>(all: &[Arc<Mutex<Engine>>], f: impl Fn(&Engine) -> Vec<T>) -> Vec<T> 
 
 /// Hands a `PushInterest`/`SetGatewayDr` to its table's task (dropped
 /// when the table does not run).
-async fn feed(tables: &Tables, table: &str, input: Input) {
+/// `false` when the table does not run (yet): the caller closes the
+/// connection, so `nos-fdbd` reconnects and sends its whole state again.
+async fn feed(tables: &Tables, table: &str, input: Input) -> bool {
     let tx = tables
         .lock()
         .ok()
         .and_then(|t| t.get(table).cloned())
         .and_then(|e| e.lock().ok().and_then(|e| e.feed.clone()));
     if let Some(tx) = tx {
-        let _ = tx.send(input).await;
+        tx.send(input).await.is_ok()
     } else {
         debug!(
             table,
-            "oism push for a table that runs no multicast routing"
+            "oism push for a table that runs no multicast routing yet, closing"
         );
+        false
     }
 }
 
@@ -140,12 +143,16 @@ async fn handle_connection(stream: Stream, role: Role, tables: Tables) {
                     interest,
                 } => {
                     let interest = interest.into_iter().collect();
-                    feed(&tables, &table, Input::Interest { domain, interest }).await;
-                    continue;
+                    if feed(&tables, &table, Input::Interest { domain, interest }).await {
+                        continue;
+                    }
+                    return;
                 }
                 MroutedRequest::SetGatewayDr { table, domain, dr } => {
-                    feed(&tables, &table, Input::GatewayDr { domain, dr }).await;
-                    continue;
+                    if feed(&tables, &table, Input::GatewayDr { domain, dr }).await {
+                        continue;
+                    }
+                    return;
                 }
                 MroutedRequest::PushRelaySources {
                     table,
@@ -153,8 +160,10 @@ async fn handle_connection(stream: Stream, role: Role, tables: Tables) {
                     sources,
                 } => {
                     let sources = sources.into_iter().collect();
-                    feed(&tables, &table, Input::RelaySources { domain, sources }).await;
-                    continue;
+                    if feed(&tables, &table, Input::RelaySources { domain, sources }).await {
+                        continue;
+                    }
+                    return;
                 }
                 MroutedRequest::SubscribeSgInterest => push_sg_interest(&tables, &mut writer).await,
                 _ => push_membership(&tables, &mut writer).await,
@@ -329,14 +338,6 @@ mod tests {
         })
         .await
         .unwrap();
-        // Unknown table: dropped, the connection stays.
-        w.send(MroutedRequest::SetGatewayDr {
-            table: "nope".into(),
-            domain: "bd-a".into(),
-            dr: true,
-        })
-        .await
-        .unwrap();
         match rx.recv().await.unwrap() {
             Input::Interest { domain, interest } => {
                 assert_eq!(domain, "sbd");
@@ -352,5 +353,16 @@ mod tests {
         assert!(
             matches!(r.next().await.unwrap().unwrap(), MroutedEvent::SgInterest(v) if v.is_empty())
         );
+        // A table that does not run (yet) closes the push connection: the
+        // client reconnects and resends everything.
+        let (mut r2, mut w2) = connect(&path, Role::Fdbd).await;
+        w2.send(MroutedRequest::SetGatewayDr {
+            table: "nope".into(),
+            domain: "bd-a".into(),
+            dr: true,
+        })
+        .await
+        .unwrap();
+        assert!(r2.next().await.is_none());
     }
 }
