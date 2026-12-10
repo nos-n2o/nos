@@ -93,9 +93,15 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - id: mbx
+        run: echo "version=$(sed -n 1p tools/ci/mbx-version.txt)" >> "$GITHUB_OUTPUT"
+      # mbx (#1992): one rustc/cc cache, GitHub `objects` payload, saved on a master push only.
+      # `make` finds mbx on PATH and runs cargo through it; see development.md "CI cache".
+      - uses: jdx/mr-boxington-action@3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6 # v1.10.0
         with:
-          save-if: ${{ github.ref == 'refs/heads/master' }}
+          version: ${{ steps.mbx.outputs.version }}
+          github-cache-mode: objects
+          cache-key-suffix: clippy
       - run: make clippy
       - run: make fuzz-check
 
@@ -131,11 +137,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-      # Only `test` and `clippy` use rust-cache, because of the 10 GB cache limit
-      # (#1750): see docs/architecture/development.md "CI cache" before adding one.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # 10 GB repository cache limit (#1750): see development.md "CI cache" before adding a cached job.
+      - id: mbx
+        run: echo "version=$(sed -n 1p tools/ci/mbx-version.txt)" >> "$GITHUB_OUTPUT"
+      # mbx (#1992): one rustc/cc cache, GitHub `objects` payload, saved on a master push only.
+      # `make` finds mbx on PATH and runs cargo through it; see development.md "CI cache".
+      - uses: jdx/mr-boxington-action@3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6 # v1.10.0
         with:
-          save-if: ${{ github.ref == 'refs/heads/master' }}
+          version: ${{ steps.mbx.outputs.version }}
+          github-cache-mode: objects
+          cache-key-suffix: test
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: nextest
@@ -161,6 +172,15 @@ jobs:
           tool: cargo-llvm-cov
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpam0g-dev libssl-dev pkg-config mold
       - run: make ci-scripts-test
+      - id: mbx
+        run: echo "version=$(sed -n 1p tools/ci/mbx-version.txt)" >> "$GITHUB_OUTPUT"
+      # mbx (#1992): one rustc/cc cache, GitHub `objects` payload, saved on a master push only.
+      # `make` finds mbx on PATH and runs cargo through it; see development.md "CI cache".
+      - uses: jdx/mr-boxington-action@3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6 # v1.10.0
+        with:
+          version: ${{ steps.mbx.outputs.version }}
+          github-cache-mode: objects
+          cache-key-suffix: coverage
       - run: make coverage
       - name: Disk headroom
         if: always()

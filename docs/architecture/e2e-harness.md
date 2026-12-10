@@ -181,14 +181,14 @@ Two paths write `ci-red` issues. Both write through `tools/ci/ci-red.sh <title> 
 - `plan` resolves `ref` to one sha. Every later job checks out that sha.
 - `build-image` and `build-harness` run in parallel:
   - `build-image` builds the lab image as `nos:local` (`NOS_BUILD_REV` = the sha) and uploads it as a zstd `docker load` tar (artifact `e2e-image`).
-  - `build-harness` runs `cargo build --release -p nos-e2e` (no `rust-cache`) and uploads the binary (artifact `e2e-harness`).
+  - `build-harness` runs `mbx build --release -p nos-e2e` (mbx `objects` cache, [CI cache](development.md#ci-cache-1750-1992)) and uploads the binary (artifact `e2e-harness`).
 - Each `verify` cell downloads both, runs `docker load`, and starts the binary. It needs no Rust toolchain. The preflight step proves that the load kept the image's file capabilities.
 - The binary reads `docs/yang/` through `env!("CARGO_MANIFEST_DIR")`: `build-harness` and `verify` must keep the same default checkout path.
 - The artifacts live 1 day. After that, use "Re-run all jobs": "Re-run failed jobs" cannot download them.
 - Dependency cache (`type=gha`, scope `e2e-deps`):
   - Only the `deps` stage of the `Dockerfile` is exported, `mode=min`: base image, apt packages, cargo-chef, compiled third-party crates. Workspace layers and the final image are not.
   - Only a master run without `ref` writes it. Every other run only reads it. An export error does not fail the build.
-  - A miss is normal: after a manifest or `Cargo.lock` change, or after eviction under the 10 GB repository limit ([CI cache](development.md#ci-cache-1750)). `build-image` then compiles everything.
+  - A miss is normal: after a manifest or `Cargo.lock` change, or after eviction under the 10 GB repository limit ([CI cache](development.md#ci-cache-1750-1992)). `build-image` then compiles everything.
   - A build that fails on a missing cache entry (partly evicted cache) is not expected: report it on #1750.
 
 ## LACP failure dumps and state barriers (#1337)

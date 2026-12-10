@@ -10,7 +10,7 @@ comma := ,
 # since #131 (measured 91.7%); raise it as tests land, never lower it.
 COVERAGE_MIN ?= 90
 
-.PHONY: help cargo e2e-bin ci-image prune-merged toolchain-check build fmt fmt-fix clippy clippy-fix fix test test-plain \
+.PHONY: help mbx-stats cargo e2e-bin ci-image prune-merged toolchain-check build fmt fmt-fix clippy clippy-fix fix test test-plain \
         deny audit sast miri coverage mutants fuzz-smoke fuzz-check check ci tools docker-lint docker-build docker-build-release \
         e2e-preflight e2e-soak e2e-soak-parallel docs-fix yang-check claude-md-size docs-links stale-phrases no-arbitrary
 
@@ -27,26 +27,50 @@ help: ## Show this help
 PIN := $(shell sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
 MIRI_TOOLCHAIN := $(shell sed -n 's/^ *MIRI_TOOLCHAIN: *"\(.*\)"/\1/p' .github/workflows/ci.yml)
 # The Dockerfile's hash is in the tag, so editing it (mold, a tool) rebuilds the image (#1989).
-CI_IMAGE := nos-ci:$(PIN)-$(MIRI_TOOLCHAIN)-$(shell sha256sum tools/ci/Dockerfile | cut -c1-8)
+MBX_VERSION := $(shell sed -n 1p tools/ci/mbx-version.txt)
+MBX_SHA256 := $(shell sed -n 2p tools/ci/mbx-version.txt)
+CI_IMAGE := nos-ci:$(PIN)-$(MIRI_TOOLCHAIN)-$(shell cat tools/ci/Dockerfile tools/ci/mbx-version.txt | sha256sum | cut -c1-8)
+# mbx (#1992) caches every rustc/cc call in one store shared by all worktrees. MBX=0 bypasses it
+# (also what Miri, mutants and fuzz-smoke always do: their own wrappers/flags). MBX_DIR holds the
+# store and each worktree's target dir on ONE mount, so restores hardlink or clone, never copy.
+MBX ?= 1
+MBX_DIR ?= $(HOME)/.cache/nos-mbx
+MBX_TARGET := $(MBX_DIR)/target/$(notdir $(CURDIR))
+export MBX_GC_MAX_TOTAL_SIZE ?= 80GiB
+ifeq ($(MBX),0)
+export MBX_DISABLE := 1
+endif
 ifeq ($(shell rustc --version 2>/dev/null | awk '{print $$2}'),$(PIN))
 RUN :=
 else
-RUN := docker run --rm --user $(shell id -u):$(shell id -g) -v $(CURDIR):/src -w /src \
+RUN := docker run --rm --user $(shell id -u):$(shell id -g) -v $(CURDIR):/src -v $(MBX_DIR):$(MBX_DIR) -w /src \
 	-e RUSTFLAGS -e MIRIFLAGS -e UPDATE_OPENAPI_SNAPSHOT -e UPDATE_YANG_SNAPSHOT -e UPDATE_DOCS_SNAPSHOT -e CARGO_TERM_COLOR -e CARGO_BUILD_JOBS \
-	-e HOME=/src/target/ci-home -e CARGO_HOME=/src/target/ci-cargo -e CARGO_TARGET_DIR=/src/target/ci \
+	-e MBX_DISABLE -e MBX_VERIFY -e MBX_GC_MAX_TOTAL_SIZE -e MBX_CACHE_DIR=$(MBX_DIR)/store -e MBX_SHIMS_DIR=/src/target/ci-home/shims \
+	-e HOME=/src/target/ci-home -e CARGO_HOME=/src/target/ci-cargo -e CARGO_TARGET_DIR=$(MBX_TARGET) \
 	$(CI_IMAGE)
+# SELinux hosts (Fedora) deny a container a bind-mounted ~/.cache dir; label just these dirs (not
+# recursively: new files inherit it, `:z` would relabel the whole store on every run). A no-op elsewhere.
+$(shell mkdir -p $(MBX_DIR)/store $(MBX_DIR)/target && chcon -t container_file_t $(MBX_DIR) $(MBX_DIR)/store $(MBX_DIR)/target 2>/dev/null; mkdir -p $(MBX_TARGET))
 endif
+# The cached front end: `mbx build|clippy|nextest run|llvm-cov|...` is cargo through mbx. Native
+# without mbx installed (or MBX=0), plain cargo.
+CARGO := $(if $(or $(RUN),$(shell command -v mbx 2>/dev/null)),$(if $(filter 0,$(MBX)),cargo,mbx),cargo)
 
 cargo: toolchain-check ## Run cargo on CI's toolchain: make cargo ARGS='test -p nos-cli' (agents: use this, not bare cargo)
-	$(RUN) cargo $(ARGS)
+	$(RUN) $(CARGO) $(ARGS)
+
+mbx-stats: toolchain-check ## Show the mbx store's hit/size stats and the disk it lives on
+	$(RUN) mbx cache stats
+	df -h $(MBX_DIR)
 
 e2e-bin: toolchain-check ## Build nos-e2e on CI's toolchain and print the binary's path (it runs on the host: it needs host docker)
-	@$(RUN) cargo build -q -p nos-e2e
-	@echo "$(if $(RUN),$(CURDIR)/target/ci,$(or $(CARGO_TARGET_DIR),$(CURDIR)/target))/debug/nos-e2e"
+	@$(RUN) $(CARGO) build -q -p nos-e2e
+	@echo "$(if $(RUN),$(MBX_TARGET),$(or $(CARGO_TARGET_DIR),$(CURDIR)/target))/debug/nos-e2e"
 
 ci-image: ## Build the nos-ci toolchain image if this host needs it and it is missing
 	@[ -z "$(RUN)" ] || docker image inspect $(CI_IMAGE) >/dev/null 2>&1 || \
 	  docker build --build-arg RUST_TOOLCHAIN=$(PIN) --build-arg MIRI_TOOLCHAIN=$(MIRI_TOOLCHAIN) \
+		  --build-arg MBX_VERSION=$(MBX_VERSION) --build-arg MBX_SHA256=$(MBX_SHA256) \
 	    -t $(CI_IMAGE) tools/ci
 
 # Test-only flags/env of the daemons (#1214): absent from a release build; the e2e image, the
@@ -64,7 +88,7 @@ toolchain-check: ci-image ## Fail unless rust-toolchain.toml == ci.yml's RUST_TO
 	echo "toolchain: $(PIN) ($(if $(RUN),docker $(CI_IMAGE),native))"
 
 build: toolchain-check ## Build the whole workspace
-	$(RUN) cargo build --workspace
+	$(RUN) $(CARGO) build --workspace
 
 fmt: toolchain-check ## Check formatting (matches CI)
 	$(RUN) cargo fmt --all -- --check
@@ -73,22 +97,22 @@ fmt-fix: toolchain-check ## Apply formatting
 	$(RUN) cargo fmt --all
 
 clippy: toolchain-check ## Lint the whole workspace, warnings deny (matches CI)
-	$(RUN) cargo clippy --workspace --all-targets
-	$(RUN) cargo clippy --workspace --all-targets --features $(DEV_FEATURES)
+	$(RUN) $(CARGO) clippy --workspace --all-targets
+	$(RUN) $(CARGO) clippy --workspace --all-targets --features $(DEV_FEATURES)
 
 clippy-fix: toolchain-check ## Apply clippy's auto-fixable suggestions, then re-check
-	$(RUN) cargo clippy --fix --workspace --all-targets --allow-dirty --allow-staged
+	$(RUN) $(CARGO) clippy --fix --workspace --all-targets --allow-dirty --allow-staged
 	$(MAKE) clippy
 
 fix: fmt-fix clippy-fix ## Autofix everything that has an autofix (fmt + clippy --fix)
 
 test: toolchain-check ## Run tests via nextest (matches CI)
-	$(RUN) cargo nextest run --workspace
-	$(RUN) cargo nextest run --workspace --features $(DEV_FEATURES)
+	$(RUN) $(CARGO) nextest run --workspace
+	$(RUN) $(CARGO) nextest run --workspace --features $(DEV_FEATURES)
 
 test-plain: toolchain-check ## Run tests via plain `cargo test` (no extra tool needed)
-	$(RUN) cargo test --workspace
-	$(RUN) cargo test --workspace --features $(DEV_FEATURES)
+	$(RUN) $(CARGO) test --workspace
+	$(RUN) $(CARGO) test --workspace --features $(DEV_FEATURES)
 
 deny: toolchain-check ## Check license/ban/source policy (matches CI)
 	$(RUN) cargo deny check
@@ -103,7 +127,7 @@ miri: toolchain-check ## Run miri UB checks on the pure-logic crates on ci.yml's
 	RUSTFLAGS="-D warnings -A deprecated" MIRIFLAGS="-Zmiri-disable-isolation" $(RUN) cargo +$(MIRI_TOOLCHAIN) miri test -p nos-rpl -p nos-ospf-common -p nos-proto
 
 coverage: toolchain-check ## Collect test coverage as lcov.info, failing under COVERAGE_MIN% lines (matches CI)
-	$(RUN) cargo llvm-cov --workspace --features $(DEV_FEATURES) --ignore-filename-regex '/tools/e2e/|/tools/route-stub/|/driver/linux\.rs$$|/driver/route_channel\.rs$$|/l2-socket/|/radv-socket/|/(ospf(v3)?|radv)/src/socket\.rs$$|/bfd/src/socket\.rs$$|/nexthop/src/socket\.rs$$|/ssh/src/caps\.rs$$|/ntp/src/clock\.rs$$|/probe-socket/|/probe/src/socket\.rs$$|/relay/src/hub\.rs$$' \
+	$(RUN) $(CARGO) llvm-cov --workspace --features $(DEV_FEATURES) --ignore-filename-regex '/tools/e2e/|/tools/route-stub/|/driver/linux\.rs$$|/driver/route_channel\.rs$$|/l2-socket/|/radv-socket/|/(ospf(v3)?|radv)/src/socket\.rs$$|/bfd/src/socket\.rs$$|/nexthop/src/socket\.rs$$|/ssh/src/caps\.rs$$|/ntp/src/clock\.rs$$|/probe-socket/|/probe/src/socket\.rs$$|/relay/src/hub\.rs$$' \
 		--fail-under-lines $(COVERAGE_MIN) --lcov --output-path lcov.info
 
 MUTANTS_JOBS ?= 2
@@ -127,16 +151,16 @@ FUZZ_CARGO ?= cargo +$(MIRI_TOOLCHAIN)
 FUZZ_TARGETS ?= bgp_codec ospfv3_lsa ospfv3_packet ospf_packet evpn_nlris rtr_codec lldp_packet isis_packet radv_packet vrrp_packet lacp_packet bfd_packet stp_bpdu radius_packet tacacs_packet cli_parser cli_format
 
 fuzz-check: toolchain-check ## Compile the fuzz crate (PR-time guard, stable ok; #1931)
-	$(RUN) cargo check --manifest-path fuzz/Cargo.toml --all-targets
+	$(RUN) $(CARGO) check --manifest-path fuzz/Cargo.toml --all-targets
 
 fuzz-smoke: ## Fuzz every wire decoder FUZZ_SECS (default 60) each (needs nightly + cargo-fuzz; nightly CI job, not part of check)
 	@command -v cargo-fuzz >/dev/null 2>&1 || { echo "cargo-fuzz not found — run 'make tools'"; exit 1; }
 	cd fuzz && host=$$($(FUZZ_CARGO) -vV | sed -n 's/^host: //p') && for t in $(FUZZ_TARGETS); do RUSTFLAGS="--cap-lints allow" $(FUZZ_CARGO) fuzz run --target $$host $$t -- -max_total_time=$(FUZZ_SECS) -rss_limit_mb=$(FUZZ_RSS_MB) || exit 1; done
 
 docs-fix: toolchain-check ## Regenerate docs/openapi.json, docs/yang/nos-config.yang and docs/generated/
-	UPDATE_OPENAPI_SNAPSHOT=1 $(RUN) cargo test -p nos-rest --test openapi_snapshot
-	UPDATE_YANG_SNAPSHOT=1 $(RUN) cargo test -p nos-config --test yang_snapshot docs_yang_snapshot
-	UPDATE_DOCS_SNAPSHOT=1 $(RUN) cargo test -p nos-config --test docs_tables table
+	UPDATE_OPENAPI_SNAPSHOT=1 $(RUN) $(CARGO) test -p nos-rest --test openapi_snapshot
+	UPDATE_YANG_SNAPSHOT=1 $(RUN) $(CARGO) test -p nos-config --test yang_snapshot docs_yang_snapshot
+	UPDATE_DOCS_SNAPSHOT=1 $(RUN) $(CARGO) test -p nos-config --test docs_tables table
 
 yang-check: ## Validate docs/yang/nos-config.yang + default instance with yanglint (skips if absent; REQUIRE_YANG=1 fails)
 	YANG_RUN='$(RUN)' tools/ci/yang-check.sh

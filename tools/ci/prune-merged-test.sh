@@ -13,6 +13,8 @@ if [ -e "$STUB/pr-$b.$st" ]; then echo 1; fi
 S
 printf '#!/usr/bin/env bash\necho "docker $*" >> "$STUB/docker.log"\n' > "$d/bin/docker"
 chmod +x "$d/bin/gh" "$d/bin/docker"
+printf '#!/usr/bin/env bash\necho "mbx $*" >> "$STUB/mbx.log"\n' > "$d/bin/mbx"; chmod +x "$d/bin/mbx"
+export MBX_DIR=$d/mbx   # read-only entries, like mbx's own store
 export STUB=$d PATH="$d/bin:$PATH" XDG_CACHE_HOME=$d/cache
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 git init -q --bare "$d/origin.git"
@@ -29,6 +31,8 @@ echo x > .claude/worktrees/issue-2-dirty/f   # merged but uncommitted work
 touch "$d/pr-issue-3-open.open" "$d/pr-issue-3-open.merged" "$d/pr-issue-5-ghmerged.merged"
 git push -q origin issue-5-ghmerged
 for n in 1 1-x 10 5; do mkdir -p "$XDG_CACHE_HOME/nos-target-$n"; done
+mkdir -p "$MBX_DIR/store" "$MBX_DIR/target/issue-1-merged/debug" "$MBX_DIR/target/issue-3-open"
+touch "$MBX_DIR/target/issue-1-merged/debug/f"; chmod a-w "$MBX_DIR/target/issue-1-merged/debug"
 fail() { echo "FAIL: $*"; exit 1; }
 
 "$here/prune-merged.sh" > "$d/dry.txt" 2>&1 || { cat "$d/dry.txt"; fail "dry run"; }
@@ -47,4 +51,6 @@ APPLY=1 "$here/prune-merged.sh" > "$d/out.txt" 2>&1 || { cat "$d/out.txt"; fail 
 [ ! -d "$XDG_CACHE_HOME/nos-target-5" ] || fail "cache 5 kept"
 [ -d "$XDG_CACHE_HOME/nos-target-10" ] || fail "cache 10 (other issue) removed"
 grep -q "image prune -f" "$d/docker.log" && grep -q "buildx prune --keep-storage 100GB -f" "$d/docker.log" || fail docker
+[ ! -d "$MBX_DIR/target/issue-1-merged" ] && [ -d "$MBX_DIR/target/issue-3-open" ] || fail "mbx target dir"
+grep -q "^mbx gc" "$d/mbx.log" || fail "mbx gc"
 echo ok

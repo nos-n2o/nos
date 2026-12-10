@@ -93,6 +93,7 @@ See [`docs/cli.md`](docs/cli.md) for the full command reference.
 
 - Install Rust through `rustup`: it picks the pinned toolchain (`rust-toolchain.toml`) from `rust-toolchain.toml`.
 - `cargo build --workspace` builds every daemon and the `nos` shell; `make check` runs build + fmt + clippy + test.
+- `make` runs cargo through the mbx build cache (`~/.cache/nos-mbx`, shared by every checkout; `make MBX=0` bypasses it); see [development](docs/architecture/development.md#mbx-build-cache-1992).
 - A host with a different `rustc` and no rustup runs `make check` inside the `nos-ci` image instead (`make ci-image`); details in [`docs/architecture/development.md`](docs/architecture/development.md).
 - Running the daemons for real needs Linux >= 6.3 (the watchdog sets MDWE on itself and every daemon inherits it, #1210), capabilities and kernel modules (`make e2e-preflight` checks them); the e2e harness needs Docker and the built lab image (`make docker-build`).
 

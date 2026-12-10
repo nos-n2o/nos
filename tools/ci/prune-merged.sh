@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Prune worktrees of merged work, their ~/.cache/nos-target-<issue>* dirs, and docker cache (#1051).
+# Prune worktrees of merged work, their ~/.cache/nos-target-<issue>* dirs and mbx target dirs, then
+# `mbx gc` and the docker cache (#1051, #1992).
 # Dry run unless APPLY=1. Only touches <main>/.claude/worktrees/* and $XDG_CACHE_HOME/nos-target-*.
 set -euo pipefail
 apply=${APPLY:-0}
 cache=${XDG_CACHE_HOME:-$HOME/.cache}
+mbx_dir=${MBX_DIR:-$HOME/.cache/nos-mbx}   # the Makefile's MBX_DIR: store/ and target/<worktree>/
 main=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
 root="$main/.claude/worktrees"
 self=$(git rev-parse --show-toplevel)
@@ -29,6 +31,8 @@ handle() {
   fi
   echo "prune $path ($branch: $why)"
   run git -C "$main" worktree remove -f -f "$path"
+  # mbx store files are read-only: make the tree writable before rm
+  if [ -d "$mbx_dir/target/${path##*/}" ]; then run chmod -R u+w "$mbx_dir/target/${path##*/}"; run rm -rf "$mbx_dir/target/${path##*/}"; fi
   local n d; n=$(printf '%s\n%s\n' "$branch" "${path##*/}" | grep -oE '[0-9]+' | head -1 || true)
   if [ -n "$n" ]; then
     for d in "$cache"/nos-target-"$n" "$cache"/nos-target-"$n"-*; do [ -d "$d" ] && run rm -rf "$d"; done
@@ -43,6 +47,9 @@ while IFS= read -r line; do
   esac
 done < <(git -C "$main" worktree list --porcelain; echo)
 handle
+if command -v mbx >/dev/null 2>&1 && [ -d "$mbx_dir/store" ]; then
+  run env MBX_CACHE_DIR="$mbx_dir/store" MBX_GC_MAX_TOTAL_SIZE="${MBX_GC_MAX_TOTAL_SIZE:-80GiB}" mbx gc
+fi
 run docker image prune -f
 run docker buildx prune --keep-storage 100GB -f
 echo "== df after"; df -h /
