@@ -72,7 +72,7 @@ pub async fn run(
         None => 0,
     };
     let mut id = [0u8; 2];
-    getrandom::getrandom(&mut id).map_err(|e| e.to_string())?;
+    getrandom::fill(&mut id).map_err(|e| e.to_string())?;
     let mut tracker = Tracker::new(v6, u16::from_be_bytes(id), sport, plan.method);
     let mut script = Script::new(plan);
     let start = Instant::now();

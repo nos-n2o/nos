@@ -5,7 +5,9 @@ Contributor-facing; moved from the root `CLAUDE.md` (#260).
 **Rust toolchain.** Local `make` and CI run the same commands on the same toolchain (#153, #180):
 
 - `ci.yml` pins `RUST_TOOLCHAIN` (fmt, clippy, test, coverage) and `MIRI_TOOLCHAIN` (a dated nightly, for `make miri`); `rust-toolchain.toml` pins the same stable. Every CI job runs the Makefile target (`make fmt`, `make clippy`, …), so commands, flags and `RUSTFLAGS` live in one place.
-- Every Rust `make` target depends on `toolchain-check`, which fails when `rust-toolchain.toml` ≠ `RUST_TOOLCHAIN` and prints where cargo runs: `toolchain: 1.100.0 (native)` when local `rustc` is the pin (rustup, CI), else `(docker nos-ci:<pin>-<nightly>)` — the `tools/ci/Dockerfile` image (`make ci-image`, built on first use), with its own `target/ci` and cargo home under `target/`. A host without rustup (Fedora's older `rustc`) therefore still gets CI's exact clippy lints and nightly.
+- Every Rust `make` target depends on `toolchain-check`, which fails when `rust-toolchain.toml` ≠ `RUST_TOOLCHAIN` ≠ the release `Dockerfile` image tag, or when a literal `toolchain:` in `ci.yml`/`verify-e2e.yml` differs, and prints where cargo runs: `toolchain: <pin> (native)` when local `rustc` is the pin (rustup, CI), else `(docker nos-ci:<pin>-<nightly>-<hash>)` — the `tools/ci/Dockerfile` image (`make ci-image`, built on first use; the hash of the Dockerfile is in the tag, so editing it rebuilds; `docker rmi` the old tags), with its own `target/ci` and cargo home under `target/`. A host without rustup (Fedora's older `rustc`) therefore still gets CI's exact clippy lints and nightly.
+- `make cargo ARGS='test -p nos-cli'` runs one cargo command on the pin (natively or in the image). Use it, or a `make` target, instead of bare `cargo`; bare `cargo` is only right when `rustc --version` equals the pin.
+- Only the two canaries float (newest stable, newest nightly). `mutants`, `fuzz-smoke` and `make fuzz-smoke`/`make mutants` use the dated `MIRI_TOOLCHAIN`; they need rustup (not run in the image). `make fuzz-check` runs on the pin.
 - The nightly cron runs two canaries that only warn: `Clippy (stable canary)` on the newest stable (also on every push/PR) and `Miri (nightly canary)` on the newest nightly.
 - The `alert` job opens one `ci-red` issue (or comments on the open one) when any job or canary is red outside a PR. Branch protection isn't available on this plan, so nothing blocks a red merge: merge only after `gh pr checks <N> --watch` is all green.
 - `verify-e2e.yml` also runs on every non-draft PR, only the groups its paths need; its `e2e gate` job is the one e2e check to require: [PR gate](e2e-harness.md#pr-gate-1761).
@@ -20,14 +22,14 @@ Contributor-facing; moved from the root `CLAUDE.md` (#260).
 
 **CI budgets (#827).** How to diagnose a job that dies or hangs:
 
-- `Test`/`Coverage` set `CARGO_PROFILE_{DEV,TEST}_DEBUG=line-tables-only` in `ci.yml` only (local builds keep full debuginfo) and start with a "Free runner disk space" step that prints `df -h /` before and after. `rustc-LLVM ERROR: No space left on device` followed by `ld terminated with signal 7` is a full disk, not a linker bug: read those two `df` lines first.
+- The workspace `Cargo.toml` sets `debug = "line-tables-only"` for dev and test builds and no debuginfo for dependencies (#1989; panics and backtraces keep `file:line`). For gdb use `CARGO_PROFILE_DEV_DEBUG=full`. `Test`/`Coverage` start with a "Free runner disk space" step that prints `df -h /` before and after. `rustc-LLVM ERROR: No space left on device` followed by `ld terminated with signal 7` is a full disk, not a linker bug: read those two `df` lines first.
 - `Miri (UB check)` runs on the nightly cron, `workflow_dispatch` and push to master. On a PR it runs only with the `miri` label or when the PR changes `Cargo.lock` (the `Miri gate` job decides); a plain PR skips it (17-31 min, and its crates have no `unsafe`, #1038). Adding the label reruns the whole workflow. Locally `make miri` is unchanged.
 - `Miri (UB check)` has `timeout-minutes: 60`; a hang fails fast instead of running to GitHub's 6 h cap.
 - A test too slow for the interpreter gets `#[cfg_attr(miri, ignore = "reason")]` (as in `rpl/src/codegen.rs`, `proto/src/bgp.rs`, `ospf-common/src/drouters.rs`). Find outliers with `cargo +<MIRI_TOOLCHAIN> miri test -p <crate> -- -Zunstable-options --report-time`; a test printed without a result after minutes is the culprit. Miri runs tests serially, so one slow test blocks the rest. Measured on the nightly pin (#827): `nos-rpl` ~2 min, `nos-ospf-common` ~2 min, `nos-proto` ~13 min; by #1697 it had grown to ~35 min on CI (`nos-ospf-common` ~8 min) and the job hit its cap, so the six slowest full-`Config` tests are ignored too (`nos-proto` ~19 min locally before; the ignored tests were ~12 of those) and `timeout-minutes` is 60; the tests that do large-N loops, ~16 MiB frames or full-`Config` diffs are ignored under Miri (and `the_typed_diff_matches_the_full_json_walk` runs 3 rounds instead of 300).
 
 To bump:
 
-- Change `RUST_TOOLCHAIN` (ci.yml) and `channel` (rust-toolchain.toml) together; `make toolchain-check` enforces it. Also bump the `rust:<channel>-slim-trixie` tag and digest of the release `Dockerfile` (stage `chef`).
+- Change `RUST_TOOLCHAIN` (ci.yml) and `channel` (rust-toolchain.toml) together; `make toolchain-check` enforces it. Also bump the `rust:<channel>-slim-trixie` tag and digest of the release `Dockerfile` (stage `chef`); `toolchain-check` fails if its tag differs. The `toolchain:` literal in `verify-e2e.yml` (`build-harness`) and the README mention move with it.
 - Bump `MIRI_TOOLCHAIN` to a recent nightly date that ships `miri`.
 - Run `make ci-image check miri` — on a host without the new toolchain it runs in the new `nos-ci` image automatically.
 - Fix the new lints and deprecations in the same PR. A lint an older toolchain doesn't know only prints an `unknown_lints` warning, which `-D warnings` doesn't promote.
@@ -89,6 +91,12 @@ cargo test --workspace
 cargo clippy --workspace -- -D warnings
 cargo fmt --all
 ```
+
+## Build speed (#1989)
+
+- Dev/test profile: line tables only, none for dependencies (see "CI budgets"). `target/` shrinks by more than half and a relink is about 25% faster.
+- Linker: `.cargo/config.toml` sets `linker = "tools/ci/cc-link.sh"`, which runs `cc` with `-fuse-ld=mold` when `mold` is on `PATH` and plain `cc` otherwise (rustc's default rust-lld). Install it with `dnf install mold` / `apt install mold`; the `nos-ci` image and the CI test jobs have it. Env `RUSTFLAGS` cannot replace this key. `.cargo` is in `.dockerignore`: the release image build does not read it.
+- Disk: `cargo crush gc` once, then `cargo crush <cmd>` for local builds. `make prune-merged` already drops `nos-target-<issue>*`.
 
 ## Function length lint
 

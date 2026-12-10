@@ -19,7 +19,7 @@ env:
   # "Rust toolchain"); `clippy-canary` warns when the newest stable would break.
   # Every job runs the Makefile target, so a local `make <target>` is the same command
   # on the same toolchain (natively, or in the nos-ci image on a host without it).
-  RUST_TOOLCHAIN: "1.100.0"
+  RUST_TOOLCHAIN: "1.100.1"
   # The dated nightly Miri runs on (`make miri`); `miri-canary` tries the newest one.
   MIRI_TOOLCHAIN: "nightly-2026-10-03"
 
@@ -126,11 +126,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-    env:
-      # Line tables only: full debuginfo filled the runner disk (#827). Local builds keep
-      # full debuginfo (Cargo.toml untouched), so gdb is unaffected.
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
@@ -145,7 +140,7 @@ jobs:
         with:
           tool: nextest
       # nos-pam (#996) links -lpam; nothing else in the workspace does.
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpam0g-dev libssl-dev pkg-config
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpam0g-dev libssl-dev pkg-config mold
       - run: make test
       - name: Disk headroom
         if: always()
@@ -155,11 +150,6 @@ jobs:
     name: Coverage
     runs-on: ubuntu-latest
     if: github.event_name != 'schedule'
-    env:
-      # Line tables only: full debuginfo filled the runner disk (#827). Local builds keep
-      # full debuginfo (Cargo.toml untouched), so gdb is unaffected.
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
@@ -169,7 +159,7 @@ jobs:
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-llvm-cov
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpam0g-dev libssl-dev pkg-config
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpam0g-dev libssl-dev pkg-config mold
       - run: make ci-scripts-test
       - run: make coverage
       - name: Disk headroom
@@ -316,7 +306,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
-          toolchain: nightly
+          toolchain: ${{ env.MIRI_TOOLCHAIN }}
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-mutants
@@ -326,7 +316,7 @@ jobs:
       # Same entry point as local; the per-test cap comes from .config/nextest.toml.
       # `make mutants` reports survivors/timeouts (cargo-mutants exit 2/3) without
       # failing; only usage errors and a red unmutated baseline fail the job (#362).
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpam0g-dev libssl-dev pkg-config
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpam0g-dev libssl-dev pkg-config mold
       - name: Run shard ${{ matrix.shard }}/32
         env:
           # Default 256 cases make the whole nos-bgp suite 90-180 s per surviving mutant (#1089).
@@ -349,7 +339,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
-          toolchain: nightly
+          toolchain: ${{ env.MIRI_TOOLCHAIN }}
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-fuzz

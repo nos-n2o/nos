@@ -342,7 +342,7 @@ async fn exchange_on(
     let err = |e: std::io::Error| Some(format!("DHCP socket: {e}"));
     let sock = socket(wire.device.then_some(c.name.as_str()), wire.client_port).map_err(err)?;
     let mut xid = [0u8; 4];
-    getrandom::getrandom(&mut xid).map_err(|e| Some(e.to_string()))?;
+    getrandom::fill(&mut xid).map_err(|e| Some(e.to_string()))?;
     let mut client = Client::new(u32::from_be_bytes(xid), c.mac);
     let dest = wire.dest;
     let deadline = tokio::time::Instant::now() + timeout;

@@ -19,6 +19,9 @@ export NOS_E2E_LAB=$lab
 # Pinned to the slot's 2 cores like a CI runner (#1770); NOS_E2E_CPUSET= (empty) opts out.
 export NOS_E2E_CPUSET=${NOS_E2E_CPUSET-$("$(dirname "$0")/e2e-lab.sh" cpuset "$lab")}
 
+# The harness is built on CI's toolchain (make e2e-bin, #1989) and runs on the host.
+e2e_bin=$(make -s -C "$(dirname "$0")/../.." e2e-bin | tail -n 1) || { echo "e2e-soak: harness build failed" >&2; exit 1; }
+
 OUT="${NOS_E2E_SOAK_OUT:-${XDG_CACHE_HOME:-$HOME/.cache}/nos-e2e/soak}/$GROUP-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$OUT"
 RESULTS="$OUT/results.txt"
@@ -29,7 +32,7 @@ pass=0
 for i in $(seq 1 "$N"); do
     log="$OUT/run-$i.log"
     start=$(date +%s)
-    cargo run -q -p nos-e2e -- "$GROUP" >"$log" 2>&1
+    "$e2e_bin" "$GROUP" >"$log" 2>&1
     rc=$?
     "$(dirname "$0")/e2e-result-line.sh" "$i" "$rc" "$(($(date +%s) - start))" "$log" >>"$RESULTS"
     "$(dirname "$0")/e2e-phase-times.sh" tsv "$GROUP" "$log" >>"$OUT/times.tsv" || true
