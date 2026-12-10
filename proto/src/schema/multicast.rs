@@ -176,6 +176,52 @@ pub struct MulticastRouting {
     #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
     #[cli(topic = MulticastRegisterSource, words = "register-source")]
     pub register_source: Option<IpAddr>,
+    /// EVPN Optimized Inter-Subnet Multicast (RFC 9625) in this IP-VRF.
+    #[serde(default)]
+    #[cli(topic = MulticastOism, words = "oism")]
+    pub oism: Oism,
+}
+
+/// RFC 9625 section 3.3: where tenant multicast routers may sit; it decides
+/// which SMET routes a PE originates.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Cli)]
+pub enum OismTenantRouterCase {
+    /// Case 1: no tenant multicast router anywhere.
+    #[default]
+    NoRouter,
+    /// Case 2: tenant routers may sit on several domains: only SBD-SMET.
+    MultiBd,
+    /// Case 3: tenant routers on one domain only.
+    SingleBd,
+}
+
+/// EVPN OISM settings of one IP-VRF (RFC 9625).
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Cli)]
+pub struct Oism {
+    /// Turns OISM on; the table's `oism-sbd` domain is its SBD.
+    #[serde(default)]
+    #[cli(topic = OismEnabled, words = "enabled")]
+    pub enabled: bool,
+    /// RFC 9625 section 3.3 case.
+    #[serde(default)]
+    #[cli(topic = OismTenantRouterCase, words = "tenant-router-case")]
+    pub tenant_router_case: OismTenantRouterCase,
+    /// Section 6.2: the domain an external PIM router sits on.
+    #[serde(default)]
+    #[cli(topic = OismGatewayBd, words = "gateway-bd")]
+    pub gateway_bd: Option<String>,
+    /// Section 5: IP Multicast Gateway toward non-OISM PEs.
+    #[serde(default)]
+    #[cli(topic = OismIpmg, words = "ipmg")]
+    pub ipmg: bool,
+    /// Section 6.1.4: PIM/EVPN Gateway.
+    #[serde(default)]
+    #[cli(topic = OismPeg, words = "peg")]
+    pub peg: bool,
 }
 
 impl MulticastRouting {
@@ -476,6 +522,117 @@ fn check_table(t: &RoutingTable, ctx: &Config) -> Result<(), String> {
     Ok(())
 }
 
+/// The table's OISM rules (RFC 9625): an IP-VRF with an L3 VNI and
+/// multicast routing, one SBD, snooping EVPN domains, no Q-in-VNI.
+fn check_oism(t: &RoutingTable, ctx: &Config) -> Result<(), String> {
+    let o = &t.multicast_routing.oism;
+    if !o.enabled {
+        if o.ipmg || o.peg || o.gateway_bd.is_some() {
+            return Err("ipmg, peg and gateway-bd require oism enabled".into());
+        }
+        return Ok(());
+    }
+    if !t.multicast_routing.enabled {
+        return Err("requires multicast-routing enabled".into());
+    }
+    if t.evpn.l3_vni.is_none() {
+        return Err("requires an evpn l3-vni".into());
+    }
+    let mine: Vec<_> = ctx
+        .broadcast_domains
+        .iter()
+        .filter(|d| d.routing_table.as_deref() == Some(t.name.as_str()) && d.vni.is_some())
+        .collect();
+    let sbds = mine.iter().filter(|d| d.oism_sbd).count();
+    if sbds != 1 {
+        return Err(format!(
+            "needs exactly one oism-sbd broadcast domain in the table, found {sbds}"
+        ));
+    }
+    for d in &mine {
+        if !(d.igmp_snooping || d.mld_snooping) {
+            return Err(format!(
+                "broadcast domain {} needs igmp-snooping or mld-snooping",
+                d.name
+            ));
+        }
+        if !(d.multicast.igmp || d.multicast.mld) {
+            return Err(format!(
+                "broadcast domain {} needs multicast igmp or mld (its SVI is a multicast link)",
+                d.name
+            ));
+        }
+        if !ctx.inner_vlans(&d.name).is_empty() {
+            return Err(format!(
+                "broadcast domain {} is Q-in-VNI, not supported",
+                d.name
+            ));
+        }
+    }
+    if let Some(g) = &o.gateway_bd
+        && !mine.iter().any(|d| &d.name == g && !d.oism_sbd)
+    {
+        return Err(format!(
+            "gateway-bd {g} is not a non-SBD EVPN broadcast domain of the table"
+        ));
+    }
+    Ok(())
+}
+
+/// Per-domain OISM rules: an SBD has a VNI, an SVI in an OISM table and no
+/// member ports; an `oism-pmsi-vni` is unique among every VNI.
+fn check_oism_domains(ctx: &Config) -> Result<(), String> {
+    let oism_table = |d: &super::BroadcastDomain| {
+        d.routing_table
+            .as_deref()
+            .and_then(|n| ctx.routing_tables.iter().find(|t| t.name == n))
+            .filter(|t| t.multicast_routing.oism.enabled)
+    };
+    for d in &ctx.broadcast_domains {
+        if d.oism_sbd {
+            if d.vni.is_none() || oism_table(d).is_none() {
+                return Err(format!(
+                    "broadcast domain {}: oism-sbd needs a vni and a routing-table with oism enabled",
+                    d.name
+                ));
+            }
+            if ctx
+                .switching_profiles
+                .iter()
+                .flat_map(|p| &p.members)
+                .any(|m| m.broadcast_domain == d.name)
+            {
+                return Err(format!(
+                    "broadcast domain {}: an oism-sbd has no member ports",
+                    d.name
+                ));
+            }
+        }
+        let Some(v) = d.oism_pmsi_vni else {
+            continue;
+        };
+        if d.vni.is_none() || !oism_table(d).is_some_and(|t| t.multicast_routing.oism.ipmg) {
+            return Err(format!(
+                "broadcast domain {}: oism-pmsi-vni needs a vni and a routing-table with oism ipmg",
+                d.name
+            ));
+        }
+        let clash = !(1..=0x00ff_ffff).contains(&v)
+            || ctx
+                .broadcast_domains
+                .iter()
+                .any(|o| o.vni == Some(v) || (o.name != d.name && o.oism_pmsi_vni == Some(v)))
+            || ctx.routing_tables.iter().any(|t| t.evpn.l3_vni == Some(v));
+        if clash {
+            return Err(format!(
+                "broadcast domain {}: oism-pmsi-vni {v} must be 1..16777215 and unlike every other vni",
+                d.name
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Every multicast rule that needs the whole config, wired on
 /// `Config.routing_tables`.
 pub(crate) fn valid_multicast(ctx: &Config) -> garde::Result {
@@ -507,7 +664,13 @@ pub(crate) fn valid_multicast(ctx: &Config) -> garde::Result {
             ));
         }
     }
+    if let Err(e) = check_oism_domains(ctx) {
+        return err(e);
+    }
     for t in &ctx.routing_tables {
+        if let Err(e) = check_oism(t, ctx) {
+            return err(format!("routing table {}: oism {e}", t.name));
+        }
         if !t.multicast_routing.enabled {
             continue;
         }
@@ -765,6 +928,86 @@ mod tests {
         assert!(msg(&c).contains("the kernel allows 31"));
         c.interfaces[0].subinterfaces[0].multicast = igmp();
         assert_eq!(msg(&c), "");
+    }
+
+    fn oism_cfg() -> Config {
+        let mut c = cfg(on(), MulticastInterface::default());
+        c.routing_tables[0].evpn.l3_vni = Some(5000);
+        c.routing_tables[0].multicast_routing.oism.enabled = true;
+        let bd = |name: &str, vni, sbd| BroadcastDomain {
+            name: name.into(),
+            vni: Some(vni),
+            routing_table: Some("rt1".into()),
+            igmp_snooping: true,
+            multicast: igmp(),
+            oism_sbd: sbd,
+            ..BroadcastDomain::default()
+        };
+        c.broadcast_domains = vec![bd("bd-a", 100, false), bd("sbd", 999, true)];
+        c
+    }
+
+    #[test]
+    fn oism_rules() {
+        assert_eq!(msg(&oism_cfg()), "");
+        let with = |f: &dyn Fn(&mut Config)| {
+            let mut c = oism_cfg();
+            f(&mut c);
+            msg(&c)
+        };
+        assert!(with(&|c| c.routing_tables[0].evpn.l3_vni = None).contains("l3-vni"));
+        assert!(
+            with(&|c| c.routing_tables[0].multicast_routing.enabled = false)
+                .contains("multicast-routing enabled")
+        );
+        assert!(with(&|c| c.broadcast_domains[1].oism_sbd = false).contains("found 0"));
+        assert!(with(&|c| c.broadcast_domains[0].oism_sbd = true).contains("found 2"));
+        assert!(with(&|c| c.broadcast_domains[0].igmp_snooping = false).contains("snooping"));
+        assert!(
+            with(&|c| c.broadcast_domains[0].multicast = MulticastInterface::default())
+                .contains("multicast igmp or mld")
+        );
+        assert!(with(
+            &|c| c.routing_tables[0].multicast_routing.oism.gateway_bd = Some("sbd".into())
+        )
+        .contains("gateway-bd"));
+        assert_eq!(
+            with(&|c| c.routing_tables[0].multicast_routing.oism.gateway_bd = Some("bd-a".into())),
+            ""
+        );
+        assert!(with(&|c| {
+            c.routing_tables[0].multicast_routing.oism.enabled = false;
+            c.broadcast_domains[1].oism_sbd = false;
+            c.routing_tables[0].multicast_routing.oism.peg = true;
+        })
+        .contains("require oism enabled"));
+        assert!(
+            with(&|c| c.routing_tables[0].multicast_routing.oism.enabled = false)
+                .contains("oism-sbd needs")
+        );
+        assert!(with(&|c| {
+            c.switching_profiles.push(crate::schema::SwitchingProfile {
+                name: "sp".into(),
+                members: vec![crate::schema::SwitchingProfileMember {
+                    broadcast_domain: "sbd".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+        })
+        .contains("no member ports"));
+        // The second VNI of IPMG.
+        assert!(with(&|c| c.broadcast_domains[0].oism_pmsi_vni = Some(7000)).contains("oism ipmg"));
+        let ipmg = |v| {
+            with(&move |c| {
+                c.routing_tables[0].multicast_routing.oism.ipmg = true;
+                c.broadcast_domains[0].oism_pmsi_vni = Some(v);
+            })
+        };
+        assert_eq!(ipmg(7000), "");
+        for bad in [100, 999, 5000, 0, 1 << 24] {
+            assert!(ipmg(bad).contains("unlike every other vni"), "{bad}");
+        }
     }
 
     #[test]

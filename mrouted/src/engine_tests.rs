@@ -36,7 +36,182 @@ fn link(dev: &str, ifindex: u32, addrs: &[&str], c: MulticastInterface) -> LinkI
         ifindex,
         addrs: addrs.iter().map(|x| net(x)).collect(),
         cfg: c,
+        domain: None,
+        sbd: false,
     }
+}
+
+/// An OISM link: the SVI of broadcast domain `domain`.
+fn bd_link(dom: &str, ifindex: u32, addr: &str, sbd: bool) -> LinkInfo {
+    LinkInfo {
+        domain: Some(dom.into()),
+        sbd,
+        ..link(dom, ifindex, &[addr], cfg(true, false))
+    }
+}
+
+fn interest(dom: &str, flows: &[(Option<&str>, &str)]) -> Input {
+    Input::Interest {
+        domain: dom.into(),
+        interest: flows
+            .iter()
+            .map(|(s, g)| nos_proto::mroute::InterestEntry {
+                source: s.map(a),
+                group: a(g),
+            })
+            .collect(),
+    }
+}
+
+/// RFC 9625 (#1834): remote SBD interest adds the SBD to the oifs; what
+/// arrives on the SBD is routed to the local domains but never back into
+/// the source's own domain; an empty push takes the interest away.
+#[test]
+fn oism_remote_interest_and_the_sbd_filter() {
+    let (mut e, t0, _) = engine(
+        vec![
+            bd_link("bd-a", 2, "10.1.0.1/24", false),
+            bd_link("bd-b", 3, "10.2.0.1/24", false),
+            bd_link("sbd", 4, "10.9.0.1/24", true),
+        ],
+        MulticastRouting::default(),
+    );
+    // Ingress: a local source on bd-a, remote interest on the SBD only.
+    e.handle(t0, upcall(UpcallKind::NoCache, 0, "10.1.0.9", "239.1.1.1"));
+    let out = e.handle(t0, rpf("10.1.0.9", "bd-a", None));
+    assert_eq!(mfcs(&out), [], "no member, no oif yet");
+    let out = e.handle(t0, interest("sbd", &[(None, "239.1.1.1")]));
+    assert_eq!(mfcs(&out)[0].oifs, vec![(2, 1)]);
+    // Same push again: nothing; an (S,G) for another source: nothing.
+    assert_eq!(e.handle(t0, interest("sbd", &[(None, "239.1.1.1")])), []);
+    let out = e.handle(t0, interest("sbd", &[(Some("10.7.0.7"), "239.1.1.1")]));
+    assert_eq!(mfcs(&out)[0].oifs, []);
+    let out = e.handle(t0, interest("sbd", &[(Some("10.1.0.9"), "239.1.1.1")]));
+    assert_eq!(mfcs(&out)[0].oifs, vec![(2, 1)]);
+    // `(*,*)` matches every group of its family only.
+    let out = e.handle(t0, interest("sbd", &[(None, "0.0.0.0")]));
+    assert_eq!(mfcs(&out), [], "same oifs as the (S,G) before");
+    assert_eq!(e.mroutes(t0)[0].oifs.len(), 1);
+    let out = e.handle(t0, interest("sbd", &[(None, "::")]));
+    assert_eq!(mfcs(&out)[0].oifs, []);
+    assert_eq!(mfcs(&e.handle(t0, interest("sbd", &[]))).len(), 0);
+    assert!(e.remote.is_empty());
+    // Egress: a source of bd-b behind another PE arrives on the SBD; local
+    // members on bd-a and bd-b, only bd-a gets a routed copy.
+    report(&mut e, t0, 2, "10.1.0.5", &igmp3(2, "239.2.2.2", &[]));
+    report(&mut e, t0, 3, "10.2.0.5", &igmp3(2, "239.2.2.2", &[]));
+    e.handle(t0, upcall(UpcallKind::NoCache, 2, "10.2.0.77", "239.2.2.2"));
+    let out = e.handle(t0, rpf("10.2.0.77", "sbd", None));
+    assert_eq!(mfcs(&out)[0].iif, 2);
+    assert_eq!(mfcs(&out)[0].oifs, vec![(0, 1)]);
+    // PEG DR state is recorded and logged once.
+    assert!(!e
+        .handle(
+            t0,
+            Input::GatewayDr {
+                domain: "bd-a".into(),
+                dr: true
+            }
+        )
+        .iter()
+        .any(|o| matches!(o, Output::DelMfc { .. })));
+    assert!(e.gateway_dr.contains("bd-a"));
+    e.handle(
+        t0,
+        Input::GatewayDr {
+            domain: "bd-a".into(),
+            dr: false,
+        },
+    );
+    assert!(e.gateway_dr.is_empty());
+}
+
+/// RFC 9625 section 5.2.1 (#1834): a source behind a non-OISM PE is never
+/// routed into the SBD (the IPMG-DF relays it), its local copies stay.
+#[test]
+fn oism_relayed_sources_never_go_into_the_sbd() {
+    let (mut e, t0, _) = engine(
+        vec![
+            bd_link("bd-s", 2, "10.1.0.1/24", false),
+            bd_link("bd-b", 3, "10.2.0.1/24", false),
+            bd_link("sbd", 4, "10.9.0.1/24", true),
+        ],
+        MulticastRouting::default(),
+    );
+    report(&mut e, t0, 3, "10.2.0.5", &igmp3(2, "239.1.1.1", &[]));
+    e.handle(t0, interest("sbd", &[(None, "239.1.1.1")]));
+    e.handle(t0, upcall(UpcallKind::NoCache, 0, "10.1.0.9", "239.1.1.1"));
+    e.handle(t0, rpf("10.1.0.9", "bd-s", None));
+    let oifs = |e: &Engine| e.mroutes(t0)[0].oifs.clone();
+    assert_eq!(oifs(&e), ["bd-b", "sbd"]);
+    let relay = |v: &[&str]| Input::RelaySources {
+        domain: "bd-s".into(),
+        sources: v.iter().map(|x| a(x)).collect(),
+    };
+    let out = e.handle(t0, relay(&["10.1.0.9"]));
+    assert_eq!(mfcs(&out).len(), 1);
+    assert_eq!(oifs(&e), ["bd-b"]);
+    assert_eq!(e.handle(t0, relay(&["10.1.0.9"])), []);
+    e.handle(t0, relay(&[]));
+    assert_eq!(oifs(&e), ["bd-b", "sbd"]);
+    assert!(e.relayed.is_empty());
+}
+
+/// RFC 9625 section 6.1.4 (#1834): a PEG reports the `(S,G)`s a PIM
+/// neighbor joined for a source inside the EVPN domains; nothing without
+/// `peg`, nothing for an outside source.
+#[test]
+fn peg_sg_interest_follows_pim_joins_for_internal_sources() {
+    let mut routing = MulticastRouting::default();
+    routing.oism.enabled = true;
+    routing.oism.peg = true;
+    let (mut e, t0, _) = engine(
+        vec![
+            bd_link("bd-a", 2, "10.1.0.1/24", false),
+            link("eth9", 5, &["10.9.9.1/24"], cfg(false, true)),
+        ],
+        routing,
+    );
+    e.handle(t0, rpf("10.1.0.9", "bd-a", None));
+    e.handle(t0, rpf("10.8.0.9", "eth9", Some("10.9.9.2")));
+    let mut j = |s: &str| {
+        e.fams[0].tree.join(
+            t0,
+            Key::Sg(a(s), a("232.1.1.1")),
+            5,
+            Duration::from_secs(210),
+        );
+    };
+    j("10.1.0.9");
+    j("10.8.0.9");
+    let got = e.sg_interest();
+    assert_eq!(got.len(), 1);
+    assert_eq!(
+        (got[0].source, got[0].table.as_str()),
+        (a("10.1.0.9"), "rt1")
+    );
+    // A (*,G) join counts for every running flow of G.
+    e.fams[0]
+        .tree
+        .join(t0, Key::StarG(a("239.3.3.3")), 5, Duration::from_secs(210));
+    e.handle(t0, upcall(UpcallKind::NoCache, 0, "10.1.0.9", "239.3.3.3"));
+    assert_eq!(e.sg_interest().len(), 2);
+    e.routing.oism.peg = false;
+    assert_eq!(e.sg_interest(), []);
+    // Section 7: a PIM domain link reports without `peg`.
+    e.handle(
+        t0,
+        Input::Links(vec![
+            LinkInfo {
+                cfg: cfg(true, true),
+                ..bd_link("bd-a", 2, "10.1.0.1/24", false)
+            },
+            link("eth9", 5, &["10.9.9.1/24"], cfg(false, true)),
+        ]),
+    );
+    assert_eq!(e.sg_interest().len(), 2);
+    e.routing.oism.enabled = false;
+    assert_eq!(e.sg_interest(), []);
 }
 
 /// An IPv4 packet around `payload`.
@@ -290,6 +465,39 @@ fn neighbor_hello(e: &mut Engine, now: Instant, ifindex: u32, from: &str) {
     pim(e, now, ifindex, from, "224.0.0.13", &h);
 }
 
+/// RFC 9625 section 6.1.4 (#1834): an SBD-SMET `(S,G)` for a source behind
+/// a PIM neighbor is joined upstream like a local member; `(*,*)` joins
+/// nothing.
+#[test]
+fn oism_remote_interest_joins_an_external_source_upstream() {
+    let (mut e, t0, _) = engine(
+        vec![
+            link("eth1", 2, &["10.1.0.1/24"], cfg(false, true)),
+            bd_link("sbd", 4, "10.9.0.1/24", true),
+        ],
+        MulticastRouting::default(),
+    );
+    neighbor_hello(&mut e, t0, 2, "10.1.0.2");
+    e.poll(t0);
+    let joins = |out: &[Output]| -> Vec<IpAddr> {
+        sent_pim(out)
+            .into_iter()
+            .filter_map(|(_, _, m)| match m {
+                PimMessage::JoinPrune(j) => Some(j),
+                _ => None,
+            })
+            .flat_map(|j| j.groups)
+            .flat_map(|g| g.joins)
+            .map(|x| x.addr)
+            .collect()
+    };
+    let mut out = e.handle(t0, interest("sbd", &[(None, "0.0.0.0")]));
+    assert_eq!(joins(&out), Vec::<IpAddr>::new());
+    out = e.handle(t0, interest("sbd", &[(Some("10.8.0.9"), "232.1.1.1")]));
+    out.extend(e.handle(t0, rpf("10.8.0.9", "eth1", Some("10.1.0.2"))));
+    assert_eq!(joins(&out), [a("10.8.0.9")]);
+}
+
 #[test]
 fn pim_ssm_joins_upstream_and_forwards_downstream_joins() {
     let (mut e, t0, out) = engine(
@@ -424,6 +632,45 @@ fn sm_engine() -> (Engine, Instant) {
     );
     neighbor_hello(&mut e, t0, 2, "10.1.0.2");
     (e, t0)
+}
+
+/// RFC 9625 section 6.1.4 (#1834): with `oism peg`, a domain without PIM
+/// registers its sources only on its PEG DR.
+#[test]
+fn only_the_peg_dr_registers_a_domain_source() {
+    let routing = MulticastRouting {
+        rp: vec![StaticRp {
+            address: a("10.9.9.9"),
+            groups: vec![net("239.0.0.0/8")],
+            r#override: false,
+        }],
+        ..MulticastRouting::default()
+    };
+    let (mut e, t0, _) = engine(
+        vec![
+            link("eth1", 2, &["10.1.0.1/24"], cfg(false, true)),
+            bd_link("bd-a", 3, "10.2.0.1/24", false),
+        ],
+        routing,
+    );
+    let mut r = e.routing.clone();
+    r.oism.enabled = true;
+    r.oism.peg = true;
+    e.handle(t0, Input::Routing(r));
+    neighbor_hello(&mut e, t0, 2, "10.1.0.2");
+    e.handle(t0, rpf("10.9.9.9", "eth1", Some("10.1.0.2")));
+    e.handle(t0, upcall(UpcallKind::NoCache, 1, "10.2.0.9", "239.1.1.1"));
+    e.handle(t0, rpf("10.2.0.9", "bd-a", None));
+    let reg_vif = e.fams[0].register_vif.unwrap();
+    assert_eq!(e.mroutes(t0)[0].register, "none");
+    let out = e.handle(
+        t0,
+        Input::GatewayDr {
+            domain: "bd-a".into(),
+            dr: true,
+        },
+    );
+    assert!(mfcs(&out)[0].oifs.contains(&(reg_vif, 1)), "{out:?}");
 }
 
 #[test]

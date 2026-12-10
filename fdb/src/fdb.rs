@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use nos_proto::evpn_id::mcast_flags::valid_for;
 use nos_proto::evpn_id::{
-    df_election_ext, es_import_rt, esi_label_ext, evi_rt_ext, format_esi, multicast_flags_ext,
+    df_election_ext, es_import_rt, esi_label_ext, evi_rt_ext, format_esi, multicast_flags_bits_ext,
     parse_df_election, parse_df_pref, parse_esi_label, parse_evi_rt, parse_multicast_flags,
     router_mac_ext, Esi, DEFAULT_GATEWAY, DF_ALG_HRW, DF_ALG_LOWEST_PREF, DF_ALG_MODULO,
     DF_ALG_PREF, DF_PREF_DEFAULT, ENCAP_VXLAN,
@@ -83,6 +83,8 @@ pub struct Ready {
     pub mld_snooping: bool,
     /// `leave-sync-delta`, seconds added to a Type 8's Maximum Response Time.
     pub leave_sync_delta: u32,
+    /// EVPN OISM (RFC 9625, #1834): the domain is in an OISM IP-VRF.
+    pub oism: Option<crate::oism::OismReady>,
     /// The effective anycast gateway MAC (#1748): `nos-interfaced` sets it on
     /// the bridge, so it is also the MAC the SVI routes are originated with.
     pub anycast_mac: Option<Mac>,
@@ -234,6 +236,13 @@ enum Installed {
         vtep: IpAddr,
     },
     Flood {
+        vtep: IpAddr,
+    },
+    /// OISM (RFC 9625 section 5.2): a flood entry of the second VXLAN
+    /// device `vx<vni>` (`oism-pmsi-vni`) toward an OISM PE, from its S-PMSI
+    /// A-D `(C-*,C-*)`.
+    PmsiFlood {
+        vni: u32,
         vtep: IpAddr,
     },
     /// A remote MAC on one of our own segments, pinned to its bridge port.
@@ -607,6 +616,8 @@ fn desired(
                 Vec::new()
             }
         },
+        // RFC 9625 section 5.2: `(C-*,C-*)` floods our second device.
+        EvpnKey::SPmsiAd { group: None, .. } => pmsi_flood(r, route),
         // RFC 9251 §9.1: a PE with a listener for the group. A malformed Flags
         // octet is ignored like a withdraw; Q-in-VNI has no Type 6 (ponytail:
         // the VXLAN MDB has no inner VLAN, one entry would serve every tag).
@@ -617,6 +628,8 @@ fn desired(
             ..
         } if *origin != r.vtep
             && r.inner_vlans.is_empty()
+            // `(*,*)` (RFC 9625) has no MDB form: unregistered groups flood.
+            && !group.is_unspecified()
             && route
                 .mcast
                 .is_some_and(|m| valid_for(group.is_ipv6(), m.flags)) =>
@@ -856,11 +869,10 @@ fn local_routes(
             tag: *tag,
         };
         let mut v = route(imet.clone(), [0; 10]);
-        if let Some((i, m)) = proxy {
-            v.ext_communities.push(multicast_flags_ext(i, m));
-        }
+        v.ext_communities.extend(imet_mcast_ext(r, proxy));
         out.insert(imet, v);
     }
+    out.extend(spmsi_route(r, &ext).map(|v| (v.key.clone(), v)));
     // One Type 6 per local membership (tag 0: no Q-in-VNI, see `desired`).
     if r.inner_vlans.is_empty() {
         for g in groups {
@@ -998,6 +1010,71 @@ fn local_routes(
         }
     }
     out
+}
+
+/// An OISM PE's S-PMSI A-D `(C-*,C-*)` with our second VNI (the same
+/// label: the domain's `oism-pmsi-vni`): a flood entry on that device.
+fn pmsi_flood(r: &Ready, route: &EvpnRoute) -> Vec<Installed> {
+    if !matches!(route.key, EvpnKey::SPmsiAd { source: None, .. }) {
+        return Vec::new();
+    }
+    match (pmsi_vni(r), route.flood_vtep) {
+        (Some(vni), Some(vtep)) if route.vni == vni && vtep != r.vtep => {
+            vec![Installed::PmsiFlood { vni, vtep }]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The domain's second VNI (`oism-pmsi-vni`), when it is in an OISM table.
+fn pmsi_vni(r: &Ready) -> Option<u32> {
+    r.oism.as_ref()?.pmsi_vni
+}
+
+fn pmsi_vni_of(r: Option<&Ready>) -> Option<u32> {
+    r.and_then(pmsi_vni)
+}
+
+/// RFC 9625 section 5.2: our S-PMSI A-D `(C-*,C-*)`, whose PMSI label is
+/// the domain's second VNI (`oism-pmsi-vni`).
+fn spmsi_route(r: &Ready, ext: &[u64]) -> Option<EvpnRoute> {
+    Some(EvpnRoute {
+        key: EvpnKey::SPmsiAd {
+            rd: r.rd,
+            tag: 0,
+            source: None,
+            group: None,
+            origin: r.vtep,
+        },
+        vni: r.oism.as_ref()?.pmsi_vni?,
+        next_hop: r.vtep,
+        ext_communities: ext.to_vec(),
+        esi: [0; 10],
+        l3_vni: None,
+        mcast: None,
+        flood_vtep: None,
+    })
+}
+
+/// The multicast communities of our Type-3: the Multicast Flags (proxy bits,
+/// RFC 9251 §9.4, and RFC 9625 §8.1's OISM bits) and, on an SBD-IMET that
+/// elects an IPMG-DF or PEG DR, the RFC 8584 DF Election community.
+fn imet_mcast_ext(r: &Ready, proxy: Option<(bool, bool)>) -> Vec<u64> {
+    let mut v = Vec::new();
+    let flags = proxy.map_or(0, |(i, m)| u16::from(i) | (u16::from(m) << 1))
+        | r.oism
+            .as_ref()
+            .map_or(0, crate::oism::OismReady::imet_flags);
+    if flags != 0 {
+        v.push(multicast_flags_bits_ext(flags));
+    }
+    if r.oism
+        .as_ref()
+        .is_some_and(crate::oism::OismReady::df_election)
+    {
+        v.push(df_election_ext(DF_ALG_MODULO, false, 0));
+    }
+    v
 }
 
 /// RFC 7432 §7.6 / §8.2.1: a Type-4 or per-ES Ethernet A-D route carries a
@@ -1352,6 +1429,14 @@ struct Inner {
     /// Type 7 routes whose Leave timer ended: not installed until it is
     /// advertised again (or withdrawn).
     leave_done: HashSet<EvpnKey>,
+    /// OISM SBD: the tenant flows of the whole table (`oism::tenant_groups`),
+    /// originated as SBD-SMETs.
+    tenant: BTreeSet<Group>,
+    /// OISM IPMG non-DF (RFC 9625 section 5.2.1): the non-OISM PEs whose
+    /// SMETs get no VXLAN MDB entry here (the IPMG-DF serves them).
+    ipmg_suppress: BTreeSet<IpAddr>,
+    /// The non-OISM PEs the IPMG-DF relay was last set for.
+    relay_peers: BTreeSet<IpAddr>,
 }
 
 /// Recomputes `g.ads` and returns the segments whose PE set changed.
@@ -1384,6 +1469,8 @@ pub struct Fdb {
     leave_deadline: watch::Sender<Option<Instant>>,
     /// The kernel refused a VXLAN MDB entry: everything floods (warned once).
     mdb_refused: AtomicBool,
+    /// What `mrouted_client` hands `nos-mrouted` (OISM).
+    oism_out: watch::Sender<crate::oism::OismOut>,
 }
 
 impl Fdb {
@@ -1401,7 +1488,93 @@ impl Fdb {
             df_deadline: watch::channel(None).0,
             leave_deadline: watch::channel(None).0,
             mdb_refused: AtomicBool::new(false),
+            oism_out: watch::channel(crate::oism::OismOut::default()).0,
         })
+    }
+
+    /// The OISM state for `mrouted_client`.
+    pub fn subscribe_oism(&self) -> watch::Receiver<crate::oism::OismOut> {
+        self.oism_out.subscribe()
+    }
+
+    /// The table's tenant flows (SBD only): re-originates the SBD-SMETs.
+    pub async fn set_tenant(&self, groups: BTreeSet<Group>) {
+        let mut g = self.inner.lock().await;
+        if g.tenant != groups {
+            info!(domain = %self.domain, flows = groups.len(), "oism tenant interest changed");
+            g.tenant = groups;
+            self.publish(&g);
+        }
+    }
+
+    /// RFC 9625 section 5.2.1 (#1834): the second VXLAN device `vx<p>` in
+    /// the domain's bridge, receive only, with both VXLAN ports isolated
+    /// (else BUM loops from one into the other). Retried on every resync.
+    async fn ensure_pmsi(&self, r: &Ready, p: u32) {
+        let res = async {
+            self.driver
+                .ensure_vxlan(p, r.vtep, &r.underlay, &r.bridge, false, &[])
+                .await?;
+            self.driver.set_vxlan_isolated(p, true).await?;
+            self.driver.set_vxlan_isolated(r.vni, false).await
+        }
+        .await;
+        if let Err(e) = res {
+            debug!(domain = %self.domain, error = %e, "oism pmsi vxlan device not ready yet, retrying");
+        }
+    }
+
+    /// The OISM side of a change (#1834): the IPMG non-DF suppression of the
+    /// non-OISM PEs' SMETs, the IPMG-DF relay, and what `mrouted_client`
+    /// hands `nos-mrouted`.
+    async fn sync_oism(&self, g: &mut Inner) {
+        let o = g.ready.as_ref().map_or_default(|r| {
+            crate::oism::out(
+                r.oism.as_ref(),
+                r.vtep,
+                r.vni,
+                &r.bridge,
+                &r.rt_import,
+                &g.received,
+            )
+        });
+        if o.suppress != g.ipmg_suppress {
+            info!(domain = %self.domain, pes = %join_ips(&o.suppress.iter().copied().collect::<Vec<_>>()), "oism ipmg non-df suppression changed");
+            let changed: BTreeSet<IpAddr> = o
+                .suppress
+                .symmetric_difference(&g.ipmg_suppress)
+                .copied()
+                .collect();
+            g.ipmg_suppress.clone_from(&o.suppress);
+            let keys: Vec<EvpnKey> = g
+                .received
+                .keys()
+                .filter(|k| matches!(k, EvpnKey::SelectiveMulticast { origin, .. } if changed.contains(origin)))
+                .cloned()
+                .collect();
+            self.sync_keys(g, keys).await;
+        }
+        let relay = g.ready.as_ref().and_then(|r| {
+            r.oism
+                .as_ref()
+                .filter(|x| x.ipmg && !x.sbd)
+                .and_then(|x| x.sbd_pmsi_vni)
+                .map(|t| (r.vni, t))
+        });
+        if let Some((vni, target)) = relay {
+            let peers: BTreeSet<IpAddr> = o.relay_peers.iter().copied().collect();
+            if let Err(e) = self.driver.set_ipmg_relay(vni, &peers, target).await {
+                debug!(domain = %self.domain, error = %e, "could not set the oism ipmg relay yet, retrying");
+            } else if g.relay_peers != peers {
+                info!(domain = %self.domain, peers = %join_ips(&o.relay_peers), target = %vxlan_name(target), "oism ipmg relay set");
+                g.relay_peers = peers;
+            }
+        }
+        self.oism_out.send_if_modified(|t| {
+            let changed = *t != o;
+            *t = o;
+            changed
+        });
     }
 
     pub fn subscribe(&self) -> watch::Receiver<EvpnTarget> {
@@ -1413,14 +1586,20 @@ impl Fdb {
             domain: self.domain.clone(),
             bgp_instance: g.ready.as_ref().map(|r| r.bgp_instance.clone()),
             routes: g.ready.as_ref().map_or_default(|r| {
-                local_routes(
-                    r,
-                    &g.local,
-                    &g.local_neigh,
-                    &g.es_down,
-                    &g.local_groups,
-                    &g.sync_out,
+                // OISM (RFC 9625): `oism::smet_groups` picks the SMETs.
+                let dr = crate::oism::out(
+                    r.oism.as_ref(),
+                    r.vtep,
+                    r.vni,
+                    &r.bridge,
+                    &r.rt_import,
+                    &g.received,
                 )
+                .gateway_dr;
+                let oism =
+                    crate::oism::smet_groups(r.oism.as_ref(), dr, &g.local_groups, &g.tenant);
+                let groups = oism.as_ref().unwrap_or(&g.local_groups);
+                local_routes(r, &g.local, &g.local_neigh, &g.es_down, groups, &g.sync_out)
             }),
         };
         self.target.send_if_modified(|t| {
@@ -1474,6 +1653,14 @@ impl Fdb {
                 {
                     warn!(domain = %self.domain, error = %e, "failed to remove the old vxlan device");
                 }
+                if let Some(p) = pmsi_vni(&old)
+                    && pmsi_vni_of(ready.as_ref()) != Some(p)
+                    && let Err(e) = self.driver.remove_vxlan(p).await
+                {
+                    warn!(domain = %self.domain, error = %e, "failed to remove the old oism pmsi vxlan device");
+                }
+                g.ipmg_suppress.clear();
+                g.relay_peers.clear();
                 g.local.clear();
                 g.local_neigh.clear();
                 g.local_groups.clear();
@@ -1515,6 +1702,9 @@ impl Fdb {
             self.sync_df(&mut g).await;
             return;
         }
+        if let Some(p) = pmsi_vni(&want) {
+            self.ensure_pmsi(&want, p).await;
+        }
         g.neigh_suppress = want.neigh_suppress;
         if g.ready.is_none() {
             info!(
@@ -1539,6 +1729,7 @@ impl Fdb {
         self.sync_keys(&mut g, keys).await;
         self.sync_df(&mut g).await;
         self.sync_mcast(&mut g).await;
+        self.sync_oism(&mut g).await;
     }
 
     /// Decides between selective multicast (VXLAN MDB entries, `vx<vni>` a
@@ -2038,6 +2229,14 @@ impl Fdb {
         if mcast_changed {
             self.sync_mcast(&mut g).await;
         }
+        // OISM: a Type-2 can add a relayed source, a Type-3 move the PEG DR
+        // (and with it our `(*,*)` SMET) or the IPMG-DF.
+        if g.ready.as_ref().is_some_and(|r| r.oism.is_some()) {
+            self.sync_oism(&mut g).await;
+            if mcast_changed {
+                self.publish(&g);
+            }
+        }
     }
 
     /// A received Type 8 starts the Leave timer of the Type 7 it names, when
@@ -2359,6 +2558,11 @@ impl Fdb {
         if g.leave_done.contains(key) {
             want.retain(|i| !matches!(i, Installed::PortGroup { .. }));
         }
+        if let EvpnKey::SelectiveMulticast { origin, .. } = key
+            && g.ipmg_suppress.contains(origin)
+        {
+            want.clear();
+        }
         let have = g.installed.get(key).cloned().unwrap_or_default();
         if want == have {
             return;
@@ -2438,6 +2642,7 @@ impl Fdb {
             }
             Installed::Neigh { mac, ip, .. } => self.driver.set_neigh(&r.bridge, *mac, *ip).await,
             Installed::Flood { vtep } => self.driver.add_flood(r.vni, *vtep).await,
+            Installed::PmsiFlood { vni, vtep } => self.driver.add_flood(*vni, *vtep).await,
             Installed::SegmentMac { mac, port } => {
                 self.driver.set_segment_mac(port, *mac, active).await
             }
@@ -2498,6 +2703,10 @@ impl Fdb {
                 info!(domain = %self.domain, vtep = %vtep, "flood entry installed");
                 true
             }
+            (Ok(()), Installed::PmsiFlood { vni, vtep }) => {
+                info!(domain = %self.domain, vni = *vni, vtep = %vtep, "oism pmsi flood entry installed");
+                true
+            }
             (Ok(()), Installed::SegmentMac { mac, port }) => {
                 info!(domain = %self.domain, mac = %format_mac(*mac), port = %port, "remote mac pinned");
                 true
@@ -2545,6 +2754,7 @@ impl Fdb {
             Installed::MacGroup { mac, .. } => self.driver.del_remote_mac_group(r.vni, *mac).await,
             Installed::Neigh { mac, ip, .. } => self.driver.del_neigh(&r.bridge, *mac, *ip).await,
             Installed::Flood { vtep } => self.driver.del_flood(r.vni, *vtep).await,
+            Installed::PmsiFlood { vni, vtep } => self.driver.del_flood(*vni, *vtep).await,
             Installed::SegmentMac { mac, port } => self.driver.del_segment_mac(port, *mac).await,
             Installed::Group {
                 source,
@@ -2586,6 +2796,9 @@ impl Fdb {
             }
             (Ok(()), Installed::Flood { vtep }) => {
                 info!(domain = %self.domain, vtep = %vtep, "flood entry removed");
+            }
+            (Ok(()), Installed::PmsiFlood { vni, vtep }) => {
+                info!(domain = %self.domain, vni = *vni, vtep = %vtep, "oism pmsi flood entry removed");
             }
             (Ok(()), Installed::SegmentMac { mac, port }) => {
                 info!(domain = %self.domain, mac = %format_mac(*mac), port = %port, "remote mac unpinned");
@@ -2891,7 +3104,8 @@ impl Fdb {
                 Installed::VxlanMac { .. }
                 | Installed::Group { .. }
                 | Installed::VxlanPortGroup { .. }
-                | Installed::PortGroup { .. } => {}
+                | Installed::PortGroup { .. }
+                | Installed::PmsiFlood { .. } => {}
                 Installed::MacGroup { mac, vteps } => macs.push(MacEntry {
                     kind: None,
                     vlan: None,
@@ -3020,6 +3234,7 @@ mod tests {
 
     use super::*;
     use crate::driver::DriverError;
+    use nos_proto::evpn_id::multicast_flags_ext;
 
     const RT: u64 = 0x0002_fde8_0000_2774;
     const VTEP: &str = "192.0.2.1";
@@ -3046,6 +3261,7 @@ mod tests {
             igmp_snooping: false,
             mld_snooping: false,
             leave_sync_delta: 1,
+            oism: None,
         }
     }
 
@@ -3951,6 +4167,25 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(format!("queries igmp={igmp} mld={mld}"));
+            Ok(())
+        }
+        async fn set_vxlan_isolated(&self, vni: u32, rx_only: bool) -> Result<(), DriverError> {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("isolated {vni} rx_only={rx_only}"));
+            Ok(())
+        }
+        async fn set_ipmg_relay(
+            &self,
+            vni: u32,
+            peers: &BTreeSet<IpAddr>,
+            target: u32,
+        ) -> Result<(), DriverError> {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("relay {vni} {peers:?} -> {target}"));
             Ok(())
         }
         fn watch_mdb(&self) -> Option<mpsc::Receiver<()>> {
@@ -5686,6 +5921,199 @@ mod tests {
             ..ready()
         };
         assert_eq!(want(&q, &smet(G4, REMOTE, 0x02)).len(), 0);
+    }
+
+    fn oism_ready(sbd: bool) -> Ready {
+        Ready {
+            oism: Some(crate::oism::OismReady {
+                table: "t1".into(),
+                sbd,
+                ipmg: true,
+                peg: true,
+                pim: false,
+                pmsi_vni: Some(7100),
+                sbd_pmsi_vni: Some(7000),
+                case: nos_proto::schema::multicast::OismTenantRouterCase::NoRouter,
+                gateway: false,
+            }),
+            ..snooping()
+        }
+    }
+
+    /// RFC 9625 (#1834): the Type-3 carries the OISM bits beside the proxy
+    /// bits (and the SBD's the DF Election community), the domain originates
+    /// its S-PMSI A-D `(C-*,C-*)` with the second VNI, and only the SBD
+    /// originates SMETs: the table's tenant flows, not its own bridge's.
+    #[tokio::test]
+    async fn oism_routes_flags_s_pmsi_and_sbd_smets() {
+        use nos_proto::evpn_id::imet_flags as b;
+        let routes = local_routes(
+            &oism_ready(true),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        );
+        let imet = routes
+            .values()
+            .find(|r| matches!(r.key, EvpnKey::Imet { .. }))
+            .unwrap();
+        assert!(imet.ext_communities.contains(&multicast_flags_bits_ext(
+            b::IGMP_PROXY | b::OISM | b::SBD | b::IPMG | b::PEG
+        )));
+        assert!(imet
+            .ext_communities
+            .contains(&df_election_ext(DF_ALG_MODULO, false, 0)));
+        let spmsi = routes
+            .values()
+            .find(|r| matches!(r.key, EvpnKey::SPmsiAd { .. }))
+            .unwrap();
+        assert_eq!((spmsi.vni, spmsi.next_hop), (7100, VTEP.parse().unwrap()));
+        // A plain OISM domain: no DF Election community, no SBD bit.
+        let plain = local_routes(
+            &oism_ready(false),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        );
+        let imet = plain
+            .values()
+            .find(|r| matches!(r.key, EvpnKey::Imet { .. }))
+            .unwrap();
+        assert_eq!(imet.ext_communities.len(), 3);
+
+        let fdb = Fdb::new(
+            "sbd".to_string(),
+            Arc::new(Recorder::default()),
+            Duration::ZERO,
+        );
+        let mut target = fdb.subscribe();
+        let mut oism_rx = fdb.subscribe_oism();
+        fdb.set_ready(Some(oism_ready(true))).await;
+        let tenant = BTreeSet::from([Group {
+            source: None,
+            group: G4.parse().unwrap(),
+            flags: 0x06,
+        }]);
+        fdb.set_tenant(tenant.clone()).await;
+        fdb.set_tenant(tenant).await;
+        let t6 = |t: &EvpnTarget| {
+            t.routes
+                .keys()
+                .filter(|k| matches!(k, EvpnKey::SelectiveMulticast { .. }))
+                .count()
+        };
+        assert_eq!(t6(&target.borrow_and_update()), 1);
+        assert_eq!(
+            oism_rx.borrow_and_update().sbd_bridge.as_deref(),
+            Some("br1")
+        );
+        // A remote SBD-SMET becomes interest for nos-mrouted.
+        fdb.apply_push(EvpnUpdate::Add(smet(G4, REMOTE, 0x02)))
+            .await;
+        assert_eq!(oism_rx.borrow_and_update().interest.len(), 1);
+        // A non-SBD OISM domain originates no SMET even with local groups.
+        let bd = Fdb::new(
+            "bd".to_string(),
+            Arc::new(Recorder::default()),
+            Duration::ZERO,
+        );
+        bd.set_ready(Some(oism_ready(false))).await;
+        bd.set_tenant(BTreeSet::from([Group {
+            source: None,
+            group: G4.parse().unwrap(),
+            flags: 0x06,
+        }]))
+        .await;
+        // Alone, it is the PEG DR: only the `(*,*)` pair (section 6.1.4).
+        let wild = bd
+            .subscribe()
+            .borrow()
+            .routes
+            .keys()
+            .filter(|k| {
+                matches!(k, EvpnKey::SelectiveMulticast { group, .. } if group.is_unspecified())
+            })
+            .count();
+        assert_eq!((t6(&bd.subscribe().borrow()), wild), (2, 2));
+    }
+
+    /// RFC 9625 section 5.2.1 (#1834): the second VXLAN device (isolated,
+    /// receive only) floods to the OISM PEs' S-PMSI A-D endpoints; as
+    /// IPMG-DF the domain relays the non-OISM PE's multicast and installs its
+    /// SMET; as non-DF it suppresses that SMET and relays nothing.
+    #[tokio::test]
+    async fn oism_ipmg_second_device_relay_and_non_df_suppression() {
+        use nos_proto::evpn_id::imet_flags as b;
+        let d = Arc::new(Recorder::default());
+        let fdb = Fdb::new("bd".to_string(), d.clone(), Duration::ZERO);
+        let mut oism_rx = fdb.subscribe_oism();
+        fdb.set_ready(Some(oism_ready(false))).await;
+        let c = calls(&d);
+        for want in [
+            "ensure 7100",
+            "isolated 7100 rx_only=true",
+            "isolated 10100 rx_only=false",
+        ] {
+            assert!(c.iter().any(|x| x == want), "{want}: {c:?}");
+        }
+        let flagged = |origin: &str, f: u16| {
+            let mut r = imet_route(origin, RT);
+            r.ext_communities
+                .push(multicast_flags_bits_ext(f | b::IGMP_PROXY));
+            r
+        };
+        let mut spmsi = flagged("192.0.2.3", b::OISM);
+        spmsi.key = EvpnKey::SPmsiAd {
+            rd: [0; 8],
+            tag: 0,
+            source: None,
+            group: None,
+            origin: "192.0.2.3".parse().unwrap(),
+        };
+        spmsi.vni = 7100;
+        let mut host = EvpnRoute {
+            key: EvpnKey::MacIp {
+                rd: [0; 8],
+                mac: [0, 0xaa, 0, 0, 0, 1],
+                ip: "10.1.0.9".parse().unwrap(),
+                tag: 0,
+            },
+            ..imet_route(REMOTE, RT)
+        };
+        host.flood_vtep = None;
+        for r in [
+            spmsi,
+            flagged("192.0.2.3", b::OISM | b::IPMG),
+            flagged(REMOTE, 0),
+            host,
+            smet(G4, REMOTE, 0x02),
+        ] {
+            fdb.apply_push(EvpnUpdate::Add(r)).await;
+        }
+        let c = calls(&d);
+        // Modulo over {.1, .3} with VNI 10100: we (.1) are the IPMG-DF.
+        for want in [
+            "flood+ 192.0.2.3".to_string(),
+            format!("relay 10100 {{{REMOTE}}} -> 7000"),
+            format!("mdb+ {G4} {REMOTE}"),
+        ] {
+            assert!(c.contains(&want), "{want}: {c:?}");
+        }
+        let o = oism_rx.borrow_and_update().clone();
+        assert_eq!(o.relay_sources, vec!["10.1.0.9".parse::<IpAddr>().unwrap()]);
+        // A lower IPMG (.0.5) takes the DF role: the SMET goes, the relay too.
+        fdb.apply_push(EvpnUpdate::Add(flagged("192.0.1.5", b::OISM | b::IPMG)))
+            .await;
+        let c = calls(&d);
+        assert!(c.contains(&format!("mdb- {G4} {REMOTE}")), "{c:?}");
+        assert!(c.contains(&"relay 10100 {} -> 7000".to_string()), "{c:?}");
+        assert_eq!(
+            oism_rx.borrow_and_update().suppress,
+            BTreeSet::from([REMOTE.parse().unwrap()])
+        );
+        // Teardown removes the second device.
+        fdb.set_ready(None).await;
+        assert!(calls(&d).contains(&"remove 7100".to_string()));
     }
 
     #[test]

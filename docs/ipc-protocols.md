@@ -35,7 +35,7 @@ This page covers what the Rust docs cannot say: framing, connection life cycle a
 | `vrrp` | `nos-vrrpd` | one | `nos_proto::vrrp::allowed`: `GetRouters` for `User`/`Restd`; it sends `InterfaceRequest::PushVrrpActive` (`Role::Vrrpd` only) |
 | `relay` | `nos-relayd` | one | `allowed(role, &request)`: `Status` for `User`/`Restd` |
 | `probe` | `nos-probed` | one | `allowed(role, &request)`: `Run` for `User`/`Restd`; then `GetUserRole` at `nos-configd` |
-| `mroute` | `nos-mrouted` | one | `nos_proto::mroute::allowed`: the `Get*` queries for `User`/`Restd`, `SubscribeMembership` for `Fdbd` (#1834) |
+| `mroute` | `nos-mrouted` | one | `nos_proto::mroute::allowed`: the `Get*` queries for `User`/`Restd`, `SubscribeMembership`, `SubscribeSgInterest`, `PushInterest`, `SetGatewayDr` and `PushRelaySources` for `Fdbd` (OISM, #1834) |
 
 ## Connection life cycle
 

@@ -274,6 +274,8 @@ mod tests {
 
     fn domain(name: &str) -> BroadcastDomain {
         BroadcastDomain {
+            oism_sbd: false,
+            oism_pmsi_vni: None,
             anycast_gateway_mac: None,
             vrrp_groups: Vec::new(),
             multicast: crate::schema::MulticastInterface::default(),

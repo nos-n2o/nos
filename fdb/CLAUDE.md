@@ -4,11 +4,11 @@
 
 Like `nos-ribd`, it deletes what it owns on shutdown; `nos-bgpd` pushes received EVPN routes in (`FdbRequest::PushEvpnRoutes`), it pushes local MACs out (`BgpRequest::RedistributeMacs`).
 
-Config: `BroadcastDomain` (`vni`, `rd`, RTs, `vtep_source`, `redistribute from mac|arp|connected to bgp <instance>`, `neigh_suppress`). The daemon is only *ready* (`fdb::Ready`) when `rd`, `vtep_source`, `mac_redistribute`, the bridge (`nos-interfaced` `GetBroadcastDomain`) and the VTEP address (`GetInterface`) all resolve; until then it idles and retries after 1 s, 2 s, 4 s … up to the 60s tick (no event reaches it, #1768). A `neigh_suppress` or `irb`-only change is applied in place, never a rebuild.
+Config: `BroadcastDomain` (`vni`, `rd`, RTs, `vtep_source`, `redistribute from mac|arp|connected to bgp <instance>`, `neigh_suppress`). The daemon is only *ready* (`fdb::Ready`) when `rd`, `vtep_source`, `mac_redistribute`, the bridge (`nos-interfaced` `GetBroadcastDomain`) and the VTEP address (`GetInterface`) all resolve; until then it retries after 1 s, 2 s, 4 s … up to the 60s tick (#1768). A `neigh_suppress` or `irb`-only change is applied in place, never a rebuild.
 
 ## Kernel pitfalls (`driver/`)
 
-`FdbDriver` (`--driver linux|noop`). Each of these cost a debugging session:
+`FdbDriver` (`--driver linux|noop`). Each cost a debugging session:
 - `vx<vni>` needs **`dev <underlay>`** (`eth0`, or `lo<table-id>` via `RibRequest::GetTableId`): inside a VRF the kernel binds the UDP socket only through that device. A device opened before its underlay joined the VRF is reopened (`bound_master`), else every FDB nexthop group is sent via the main table and dropped (`tx_carrier_errors`).
 - Every remote FDB entry must name its underlay (`via`/`NDA_IFINDEX`, the `underlay` map).
 - Flood list = one all-zero-MAC entry per remote VTEP, which needs `NLM_F_APPEND`; `NeighbourAddRequest` hardcodes its flags, so every FDB write is a raw `Handle::request`.
@@ -50,7 +50,8 @@ Config: `BroadcastDomain` (`vni`, `rd`, RTs, `vtep_source`, `redistribute from m
 - Types 7/8 (#1580): `refresh_sync` polls segment-port MDB timers (a leave raises no event); `sync_routes` originates, `synced_group` installs `Installed::PortGroup` (permanent MDB entry); never `max_remote_macs`. evpn-vxlan.md.
 - ES route RDs: `es_rd`.
 - Ceilings are `ponytail:` comments in `fdb/src` (HRW only nos-to-nos, 255 nexthops + groups per domain, 16 segments, reserved mark bits, `del_segment_mac`).
+- OISM (#1834): pure `oism.rs`; only the SBD originates SMETs. IPMG: `ensure_pmsi`, `set_ipmg_relay`, `ipmg_suppress`.
 
-`nos-e2e evpn-fdb`, `evpn-mcast`, `evpn-qinvni`, `evpn-esi`, `evpn-single-active`, `evpn-dataplane`, `evpn-v6` are the end-to-end proof.
+E2E: the `evpn-*` phases (`docs/e2e-phases.md`).
 
 Details: [implementation notes](../docs/protocols/evpn-vxlan.md#implementation-notes-nos-fdbd).

@@ -10,7 +10,7 @@ module nos-config {
   description
     "NOS configuration tree, generated from the nos-proto schema.";
 
-  revision 2026-12-09 {
+  revision 2026-12-10 {
     description "Generated.";
   }
 
@@ -1026,6 +1026,33 @@ module nos-config {
       leaf register_source {
         type inet:ip-address;
         description "Source address of the Registers this router sends.";
+      }
+      container oism {
+        description "EVPN Optimized Inter-Subnet Multicast (RFC 9625) in this IP-VRF.";
+        leaf enabled {
+          type boolean;
+          description "Turn OISM on in this table.";
+        }
+        leaf tenant_router_case {
+          type enumeration {
+            enum "NoRouter";
+            enum "MultiBd";
+            enum "SingleBd";
+          }
+          description "Where tenant multicast routers may sit (RFC 9625 section 3.3).";
+        }
+        leaf gateway_bd {
+          type string;
+          description "Domain of the external PIM router (RFC 9625 section 6.2).";
+        }
+        leaf ipmg {
+          type boolean;
+          description "Act as IP Multicast Gateway toward non-OISM PEs (RFC 9625 section 5).";
+        }
+        leaf peg {
+          type boolean;
+          description "Act as PIM/EVPN Gateway (RFC 9625 section 6.1.4).";
+        }
       }
     }
   }
@@ -2824,6 +2851,14 @@ module nos-config {
           description "LAN Prune Delay propagation delay, milliseconds.";
         }
       }
+    }
+    leaf oism_sbd {
+      type boolean;
+      description "This domain is the OISM Supplementary Broadcast Domain of its table.";
+    }
+    leaf oism_pmsi_vni {
+      type uint32;
+      description "Second VNI of this domain: the label of its OISM S-PMSI A-D route.";
     }
   }
   list switching_profiles {

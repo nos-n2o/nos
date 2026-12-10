@@ -234,6 +234,32 @@ async fn resolve(
         max_remote_macs: d.max_remote_macs,
         irb,
         inner_vlans: cfg.inner_vlans(&d.name),
+        oism: oism_of(cfg, d),
+    })
+}
+
+/// The domain's OISM settings (RFC 9625): its SVI's table runs OISM.
+fn oism_of(cfg: &Config, d: &BroadcastDomain) -> Option<crate::oism::OismReady> {
+    let t = cfg
+        .routing_tables
+        .iter()
+        .find(|t| Some(&t.name) == d.routing_table.as_ref())
+        .filter(|t| t.multicast_routing.enabled && t.multicast_routing.oism.enabled)?;
+    let o = &t.multicast_routing.oism;
+    Some(crate::oism::OismReady {
+        table: t.name.clone(),
+        sbd: d.oism_sbd,
+        ipmg: o.ipmg,
+        peg: o.peg,
+        pim: d.multicast.pim.enabled,
+        pmsi_vni: d.oism_pmsi_vni,
+        sbd_pmsi_vni: cfg
+            .broadcast_domains
+            .iter()
+            .find(|x| x.oism_sbd && x.routing_table == d.routing_table)
+            .and_then(|x| x.oism_pmsi_vni),
+        case: o.tenant_router_case,
+        gateway: o.gateway_bd.as_ref() == Some(&d.name),
     })
 }
 
@@ -322,6 +348,33 @@ fn note_waiting(waiting: &mut HashSet<String>, name: &str, is_waiting: bool) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oism_needs_a_table_with_oism_and_multicast_routing() {
+        let mut cfg = Config::default();
+        let mut t = nos_proto::RoutingTable {
+            name: "t1".into(),
+            ..Default::default()
+        };
+        t.multicast_routing.enabled = true;
+        t.multicast_routing.oism.enabled = true;
+        t.multicast_routing.oism.peg = true;
+        cfg.routing_tables.push(t);
+        let mut d = BroadcastDomain {
+            name: "sbd".into(),
+            routing_table: Some("t1".into()),
+            oism_sbd: true,
+            oism_pmsi_vni: Some(7000),
+            ..Default::default()
+        };
+        let o = oism_of(&cfg, &d).unwrap();
+        assert!(o.sbd && o.peg && !o.ipmg && !o.pim);
+        assert_eq!((o.table.as_str(), o.pmsi_vni), ("t1", Some(7000)));
+        cfg.routing_tables[0].multicast_routing.oism.enabled = false;
+        assert!(oism_of(&cfg, &d).is_none());
+        d.routing_table = None;
+        assert!(oism_of(&cfg, &d).is_none());
+    }
 
     #[test]
     fn waiting_is_logged_once_per_transition() {

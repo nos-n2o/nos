@@ -13,6 +13,7 @@ mod bmp;
 mod dhcp_relay;
 mod drivers;
 mod evpn_frr;
+mod evpn_oism;
 mod evpn_srl;
 mod frr;
 mod isis_ext_frr;
@@ -117,6 +118,9 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "vpn-add-path" => bgp::vpn_add_path(w).await,
         "evpn-mcast-nlri" => bgp::evpn_mcast_nlri(w).await,
         "evpn-mcast" => bgp::evpn_mcast(w).await,
+        "evpn-oism" => evpn_oism::evpn_oism(w).await,
+        "evpn-oism-ipmg" => evpn_oism::evpn_oism_ipmg(w).await,
+        "evpn-oism-peg" => evpn_oism::evpn_oism_peg(w).await,
         "vpn" => bgp::vpn(w).await,
         "vpn-export" => bgp::vpn_export(w).await,
         "vpn-export-chunked" => bgp::vpn_export_chunked(w).await,
@@ -586,6 +590,9 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "evpn-v6",
             "evpn-l3",
             "evpn-l3-chunked",
+            "evpn-oism",
+            "evpn-oism-ipmg",
+            "evpn-oism-peg",
         ],
         // Self-contained like `ospf-aging`: it needs its own short-lived
         // certificates, so it restarts the routers with them.
@@ -777,6 +784,9 @@ pub const ALL: &[&str] = &[
     "evpn-v6",
     "evpn-l3",
     "evpn-l3-chunked",
+    "evpn-oism",
+    "evpn-oism-ipmg",
+    "evpn-oism-peg",
     "reflector",
     "route-server",
     "bgp-multipath",

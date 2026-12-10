@@ -292,6 +292,7 @@ fn allowed(peer: Option<&PeerId>, request: &WatchdogRequest) -> bool {
     }
 }
 
+#[allow(clippy::too_many_lines, reason = "one arm per request")]
 async fn dispatch(
     ctx: &Ctx,
     peer: Option<&PeerId>,

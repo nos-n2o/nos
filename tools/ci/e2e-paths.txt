@@ -47,6 +47,7 @@ tools/e2e/src/phases/aaa_interop.rs interop
 tools/e2e/src/phases/evpn_frr.rs multi-evpn
 tools/e2e/src/phases/vrrp.rs vrrp
 tools/e2e/src/phases/evpn_srl.rs multi-evpn
+tools/e2e/src/phases/evpn_oism.rs multi-evpn
 tools/e2e/src/phases/l2_interop.rs interop
 tools/e2e/src/phases/l2_protect.rs drivers
 tools/e2e/src/phases/mirror.rs drivers
@@ -66,7 +67,7 @@ tools/e2e/src/phases/ssh.rs base
 tools/e2e/src/phases/ztp.rs drivers
 tools/e2e/src/phases/stp_interop.rs drivers
 tools/e2e/src/phases/mod.rs base drivers rpl ospf-core ospf-resilience ospf-area ospf-v3-core ospf-v3-dr multi-bgp multi-vpn multi-evpn pki-suite pki-crl interop isis isis-ext multicast
-tools/e2e/src/phases/multicast.rs multicast
+tools/e2e/src/phases/multicast.rs multicast multi-evpn
 tools/e2e/src/phases/multicast_pim.rs multicast
 tools/e2e/src/phases/mcast_host.py multicast
 tools/e2e/src/phases/isis_frr.rs isis isis-ext

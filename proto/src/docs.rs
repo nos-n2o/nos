@@ -1215,6 +1215,22 @@ InterfaceL3Urpf,
     PimJoinPruneInterval,
     /// `PimInterface.prune_delay`
     PimPruneDelay,
+    /// `BroadcastDomain.oism_sbd` (#1834)
+    BroadcastDomainOismSbd,
+    /// `BroadcastDomain.oism_pmsi_vni`
+    BroadcastDomainOismPmsiVni,
+    /// `MulticastRouting.oism`
+    MulticastOism,
+    /// `Oism.enabled`
+    OismEnabled,
+    /// `Oism.tenant_router_case`
+    OismTenantRouterCase,
+    /// `Oism.gateway_bd`
+    OismGatewayBd,
+    /// `Oism.ipmg`
+    OismIpmg,
+    /// `Oism.peg`
+    OismPeg,
 }
 
 /// What an operation does, authored by `nos-config` and served to any client

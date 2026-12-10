@@ -578,6 +578,16 @@ impl Engine {
         out: &mut Vec<Output>,
     ) -> Option<Mfc> {
         let ssm = self.routing.is_ssm(g);
+        let remote = self.remote_links(i, s, g);
+        // OISM PEG (RFC 9625 section 6.1.4): on a domain without PIM only its
+        // PEG DR is the first-hop router.
+        let peg_dr = |l: &crate::engine::Link| {
+            !self.routing.oism.peg
+                || l.domain
+                    .as_ref()
+                    .is_none_or(|d| self.gateway_dr.contains(d))
+        };
+        let iif_peg_dr = rpf_peg(self, i, s, &peg_dr);
         let rp = self.rp_of(g);
         let i_am_rp = self.i_am_rp(g);
         let rpf_s = self.rpf_of(s, out);
@@ -615,6 +625,25 @@ impl Engine {
             }
             oifs.extend(star);
         }
+        oifs.extend(remote);
+        // OISM IPMG (RFC 9625 section 5.2.1): a source behind a non-OISM PE
+        // reaches the other OISM PEs through the IPMG-DF's layer-2 relay,
+        // never routed into the SBD.
+        if self.relayed.values().any(|v| v.contains(&s)) {
+            oifs.retain(|k| f.links.get(k).is_none_or(|l| !l.sbd));
+        }
+        // OISM (RFC 9625 section 6.2): what arrives on the SBD reached the
+        // source's own domain at layer 2 already: never route it back there.
+        if iif_link
+            .and_then(|k| f.links.get(&k))
+            .is_some_and(|l| l.sbd)
+        {
+            oifs.retain(|k| {
+                f.links
+                    .get(k)
+                    .is_none_or(|l| !l.prefixes.iter().any(|p| p.contains(&s)))
+            });
+        }
         let mut vifs: Vec<(VifId, u8)> = oifs
             .iter()
             .filter_map(|k| f.links.get(k))
@@ -624,7 +653,7 @@ impl Engine {
         // First-hop DR: register while there is an RP elsewhere (4.4.1).
         let dr_here = iif_link
             .and_then(|k| f.links.get(&k))
-            .is_some_and(|l| l.pim.as_ref().is_none_or(Neighbors::is_dr));
+            .is_some_and(|l| l.pim.as_ref().map_or(iif_peg_dr, Neighbors::is_dr));
         let fl = f.flows.get_mut(&(s, g)).expect("checked");
         if let Some(reg) = f.register_vif
             && connected
@@ -648,6 +677,28 @@ impl Engine {
             iif,
             oifs: vifs,
         })
+    }
+
+    /// OISM: the links whose domain has remote interest in `(s, g)`.
+    fn remote_links(&self, i: usize, s: IpAddr, g: IpAddr) -> BTreeSet<u32> {
+        self.fams[i]
+            .links
+            .iter()
+            .filter(|(_, l)| {
+                l.domain
+                    .as_ref()
+                    .and_then(|d| self.remote.get(d))
+                    .is_some_and(|set| {
+                        set.iter().any(|e| {
+                            // `(*,*)` (RFC 9625 §4.1): the unspecified group.
+                            let group = e.group == g
+                                || (e.group.is_unspecified() && e.group.is_ipv4() == g.is_ipv4());
+                            group && e.source.is_none_or(|x| x == s)
+                        })
+                    })
+            })
+            .map(|(k, _)| *k)
+            .collect()
     }
 
     /// The upstream state we want, diffed against what we sent: changes go
@@ -734,11 +785,32 @@ impl Engine {
             .iter()
             .map(|(k, fl)| (*k, fl.spt, fl.registered_at_rp))
             .collect();
+        // OISM (RFC 9625 section 6.1.4): what remote PEs want routed out of
+        // a domain is joined upstream like a local member (a source outside
+        // the EVPN domains is reached through PIM). `(*,*)` joins nothing.
+        let mut remote_star = BTreeSet::new();
+        for e in self.remote.values().flatten() {
+            if (e.group.is_ipv6() != (i == 1)) || e.group.is_unspecified() {
+                continue;
+            }
+            match e.source {
+                Some(s) => {
+                    sgs.insert((s, e.group));
+                }
+                None if !self.routing.is_ssm(e.group) => {
+                    remote_star.insert(e.group);
+                }
+                None => {}
+            }
+        }
         let star_groups: Vec<IpAddr> = groups
             .into_iter()
             .filter(|g| {
                 !f.tree.links(Key::StarG(*g)).is_empty() || !f.local_star(*g, now).is_empty()
             })
+            .chain(remote_star)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
             .collect();
         for g in star_groups {
             if self.i_am_rp(g) {
@@ -1021,4 +1093,20 @@ pub fn encode_jp(
         holdtime,
         groups: groups.into_values().collect(),
     }
+}
+
+/// Whether the link RPF(`s`) names (if known) passes `peg_dr`.
+fn rpf_peg(
+    e: &crate::engine::Engine,
+    i: usize,
+    s: IpAddr,
+    peg_dr: &dyn Fn(&crate::engine::Link) -> bool,
+) -> bool {
+    let f = &e.fams[i];
+    e.rpf
+        .get(&s)
+        .and_then(Option::as_ref)
+        .and_then(|r| f.link_by_device(&r.link))
+        .and_then(|k| f.links.get(&k))
+        .is_none_or(peg_dr)
 }

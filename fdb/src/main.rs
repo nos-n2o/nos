@@ -4,7 +4,9 @@ use std::sync::Arc;
 use anyhow::Context;
 use clap::Parser;
 use nos_daemon::{bootstrap, watchdog};
-use nos_fdb::{bgp_client, reconcile, server, Fdb, FdbDriver, LinuxFdbDriver, NoopFdbDriver};
+use nos_fdb::{
+    bgp_client, mrouted_client, reconcile, server, Fdb, FdbDriver, LinuxFdbDriver, NoopFdbDriver,
+};
 use nos_proto::{ServiceRef, DEFAULT_LOG_SOCKET, DEFAULT_WATCHDOG_SOCKET};
 use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::watch;
@@ -122,6 +124,12 @@ async fn main() -> anyhow::Result<()> {
         fdb.subscribe(),
         shutdown_rx.clone(),
     );
+    let oism_task = mrouted_client::spawn(
+        args.watchdog_socket.clone(),
+        args.domain.clone(),
+        fdb.clone(),
+        shutdown_rx.clone(),
+    );
     let local_task = tokio::spawn(fdb.clone().run_local(shutdown_rx.clone()));
     let reconcile_task = tokio::spawn(reconcile::run(
         config_socket,
@@ -144,6 +152,7 @@ async fn main() -> anyhow::Result<()> {
         ("reconcile", reconcile_task),
         ("local mac", local_task),
         ("bgp push", bgp_task),
+        ("oism", oism_task),
     ] {
         if let Err(e) = task.await {
             warn!(domain = %args.domain, error = %e, task = name, "task ended abnormally");

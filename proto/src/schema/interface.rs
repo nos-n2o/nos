@@ -1501,6 +1501,8 @@ mod tests {
 
     fn domain(name: &str) -> crate::schema::BroadcastDomain {
         crate::schema::BroadcastDomain {
+            oism_sbd: false,
+            oism_pmsi_vni: None,
             anycast_gateway_mac: None,
             vrrp_groups: Vec::new(),
             multicast: crate::schema::MulticastInterface::default(),

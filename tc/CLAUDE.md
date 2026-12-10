@@ -27,6 +27,7 @@ A leaf crate (only `netlink-sys`, no NOS dependencies, like `nos-l2-socket`): th
 |---|---|---|---|
 | `nos-fdbd` | VXLAN ingress and egress | 1, 2 | `flower ip_proto 2` + `gact drop` (IGMP, protocol `ip`), `flower ip_proto 58 icmp_type 130` + `gact drop` (MLD query, `ipv6`): on ingress before the marks, whose `pipe` ends the classification (#1753) |
 | `nos-fdbd` | VXLAN ingress | 3, 4 | `flower enc_src_ip` + `skbedit mark` (peers, catch-all) |
+| `nos-fdbd` | VXLAN ingress | 5, 6 | OISM IPMG relay (#1834): `flower dst_mac` link-local multicast + `gact ok`, then `flower dst_mac enc_src_ip` + `mirred egress mirror` into the SBD's second device |
 | `nos-fdbd` | segment port egress | 1, 2 | `fw` + `gact drop` (local bias, DF) |
 | `nos-interfaced` | bridge port ingress | 1 | `flower dst_mac` + `gact drop`, protocol 802.2 |
 | `nos-interfaced` | bond egress / member ingress (#895) | 3 | `flower vlan_id` + `mirred` redirect / `gact drop` |

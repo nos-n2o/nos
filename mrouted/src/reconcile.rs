@@ -95,6 +95,11 @@ async fn links(watchdog: &Path, p: &TablePlan) -> Vec<LinkInfo> {
             ifindex,
             addrs,
             cfg: l.multicast.clone(),
+            domain: match &l.device {
+                Device::Domain(d) => Some(d.clone()),
+                _ => None,
+            },
+            sbd: l.sbd,
         });
     }
     out
@@ -179,11 +184,9 @@ async fn start<O: Opener>(
     info!(table = %p.table, vrf = %vrf, table_id = id, "multicast routing started");
     let seed = u32::try_from(Instant::now().elapsed().as_nanos() & 0xffff_ffff).unwrap_or(0)
         ^ std::process::id();
-    let engine = Arc::new(Mutex::new(Engine::new(
-        p.table.clone(),
-        Instant::now(),
-        seed,
-    )));
+    let mut e = Engine::new(p.table.clone(), Instant::now(), seed);
+    e.feed = Some(tx.clone());
+    let engine = Arc::new(Mutex::new(e));
     if let Ok(mut t) = tables.lock() {
         t.insert(p.table.clone(), engine.clone());
     }
@@ -255,6 +258,7 @@ pub async fn run_with<O: Opener>(
                     let s = Setup {
                         routing: p.routing.clone(),
                         links: links(&watchdog, p).await,
+                        l3_device: p.l3_device.clone(),
                     };
                     r.setup.send_if_modified(|old| {
                         let changed = *old != s;

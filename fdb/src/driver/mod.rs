@@ -27,7 +27,7 @@ pub struct Group {
 
 /// Whether `g` is a link-local group (`224.0.0.0/24`, `ff02::/16` and the other
 /// link-local scopes): flooded, never snooped, never worth a Type 6.
-fn is_link_local_group(g: IpAddr) -> bool {
+pub(crate) fn is_link_local_group(g: IpAddr) -> bool {
     match g {
         IpAddr::V4(a) => a.octets()[..3] == [224, 0, 0],
         IpAddr::V6(a) => a.octets()[0] == 0xff && a.octets()[1] & 0x0f <= 2,
@@ -367,6 +367,25 @@ pub trait FdbDriver: Send + Sync {
     /// the MLD queries (`mld`) that cross the VXLAN; `false` removes that
     /// drop. Idempotent: the state asked for is the state left (#1753).
     async fn set_query_drop(&self, vni: u32, igmp: bool, mld: bool) -> Result<(), DriverError>;
+
+    /// OISM IPMG (RFC 9625 section 5.2.1, #1834): `vx<vni>` as an isolated
+    /// bridge port (`bridge link set .. isolated on`): a domain with a
+    /// second VXLAN device has both isolated, or BUM loops between them.
+    /// `receive_only` also turns every flood off on the port (the second
+    /// device: the bridge never sends it anything; the relay mirrors into it).
+    async fn set_vxlan_isolated(&self, vni: u32, receive_only: bool) -> Result<(), DriverError>;
+
+    /// OISM IPMG-DF layer-2 relay (RFC 9625 section 5.2.1): on `vx<vni>`'s
+    /// ingress, mirror every IPv4/IPv6 multicast frame (link-local groups
+    /// aside) tunnelled from one of `peers` (the non-OISM PEs) into
+    /// `vx<target>`, the SBD's second VXLAN device, which floods it to the
+    /// OISM PEs. Empty `peers` removes it. Idempotent.
+    async fn set_ipmg_relay(
+        &self,
+        vni: u32,
+        peers: &BTreeSet<IpAddr>,
+        target: u32,
+    ) -> Result<(), DriverError>;
 
     /// The learned memberships behind the bridge ports `ports` (`es_groups`).
     async fn es_mdb(&self, bridge: &str, ports: &[String]) -> Result<Vec<PortGroup>, DriverError>;

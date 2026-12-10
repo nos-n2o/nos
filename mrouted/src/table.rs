@@ -14,7 +14,7 @@ use tokio::sync::{mpsc, watch};
 use tracing::{debug, warn};
 
 use crate::engine::{Engine, Input, LinkInfo, Output};
-use crate::rpf::{self, LinkPrefixes};
+use crate::rpf::{self, LinkPrefixes, SbdAlias};
 
 /// Executes the engine's kernel and socket outputs.
 pub trait Kernel: Send {
@@ -33,6 +33,16 @@ pub struct Setup {
     pub routing: MulticastRouting,
     /// Links found in the kernel.
     pub links: Vec<LinkInfo>,
+    /// OISM: the IP-VRF's L3 VNI bridge, whose routes RPF maps to the SBD.
+    pub l3_device: Option<String>,
+}
+
+/// The SBD alias of `s` (OISM with its SBD link found), else `None`.
+fn sbd_alias(s: &Setup) -> Option<SbdAlias> {
+    Some(SbdAlias {
+        l3_device: s.l3_device.clone()?,
+        sbd_device: s.links.iter().find(|l| l.sbd)?.device.clone(),
+    })
 }
 
 fn prefixes(links: &[LinkInfo]) -> Vec<LinkPrefixes> {
@@ -57,6 +67,7 @@ pub async fn run<K: Kernel>(
     mut shutdown: watch::Receiver<bool>,
 ) {
     let mut links: Vec<LinkPrefixes> = Vec::new();
+    let mut alias: Option<SbdAlias> = None;
     let mut first = true;
     loop {
         let deadline = engine.lock().ok().and_then(|e| e.next_deadline());
@@ -75,11 +86,11 @@ pub async fn run<K: Kernel>(
                 if changed.is_err() {
                     return;
                 }
-                apply_setup(&engine, &setup.borrow_and_update().clone(), &mut links)
+                apply_setup(&engine, &setup.borrow_and_update().clone(), &mut links, &mut alias)
             }
             () = async {}, if first => {
                 first = false;
-                apply_setup(&engine, &setup.borrow_and_update().clone(), &mut links)
+                apply_setup(&engine, &setup.borrow_and_update().clone(), &mut links, &mut alias)
             }
             Some(input) = inputs.recv() => {
                 engine.lock().map_or_default(|mut e| e.handle(Instant::now(), input))
@@ -87,7 +98,15 @@ pub async fn run<K: Kernel>(
             () = sleep => engine.lock().map_or_default(|mut e| e.poll(Instant::now())),
         };
         let _ = now;
-        execute(&engine, &mut kernel, outs, &inputs_tx, &lookup, &links);
+        execute(
+            &engine,
+            &mut kernel,
+            outs,
+            &inputs_tx,
+            &lookup,
+            &links,
+            alias.as_ref(),
+        );
     }
 }
 
@@ -95,8 +114,10 @@ fn apply_setup(
     engine: &Arc<Mutex<Engine>>,
     s: &Setup,
     links: &mut Vec<LinkPrefixes>,
+    alias: &mut Option<SbdAlias>,
 ) -> Vec<Output> {
     *links = prefixes(&s.links);
+    *alias = sbd_alias(s);
     let Ok(mut e) = engine.lock() else {
         return Vec::new();
     };
@@ -114,15 +135,21 @@ fn execute<K: Kernel>(
     inputs_tx: &mpsc::Sender<Input>,
     lookup: &Lookup,
     links: &[LinkPrefixes],
+    alias: Option<&SbdAlias>,
 ) {
     while !outs.is_empty() {
         let mut next = Vec::new();
         for o in outs {
             if let Output::Lookup(addr) = o {
-                let (tx, lookup, links) = (inputs_tx.clone(), lookup.clone(), links.to_vec());
+                let (tx, lookup, links, alias) = (
+                    inputs_tx.clone(),
+                    lookup.clone(),
+                    links.to_vec(),
+                    alias.cloned(),
+                );
                 tokio::spawn(async move {
                     let routes = lookup(addr).await;
-                    let rpf = rpf::resolve(addr, routes.as_ref(), &links);
+                    let rpf = rpf::resolve(addr, routes.as_ref(), &links, alias.as_ref());
                     debug!(%addr, ?rpf, "rpf lookup");
                     let _ = tx.send(Input::Rpf { addr, rpf }).await;
                 });
@@ -180,14 +207,19 @@ mod tests {
                     ifindex: 2,
                     addrs: vec!["10.1.0.1/24".parse().unwrap()],
                     cfg: cfg.clone(),
+                    domain: None,
+                    sbd: false,
                 },
                 LinkInfo {
                     device: "eth2".into(),
                     ifindex: 3,
                     addrs: vec!["10.2.0.1/24".parse().unwrap()],
                     cfg,
+                    domain: None,
+                    sbd: false,
                 },
             ],
+            l3_device: None,
         });
         let (tx, rx) = mpsc::channel(16);
         let (stop_tx, stop_rx) = watch::channel(false);
@@ -232,5 +264,27 @@ mod tests {
             .any(|o| matches!(o, Output::DelVif { .. })));
         stop_tx.send(true).unwrap();
         task.await.unwrap();
+    }
+
+    #[test]
+    fn the_sbd_alias_needs_oism_and_the_sbd_link() {
+        let l = |sbd| LinkInfo {
+            device: "br9".into(),
+            ifindex: 9,
+            addrs: vec![],
+            cfg: nos_proto::MulticastInterface::default(),
+            domain: Some("sbd".into()),
+            sbd,
+        };
+        let mut s = Setup {
+            links: vec![l(true)],
+            l3_device: Some("brv5000".into()),
+            ..Setup::default()
+        };
+        assert_eq!(sbd_alias(&s).unwrap().sbd_device, "br9");
+        s.links = vec![l(false)];
+        assert!(sbd_alias(&s).is_none());
+        s.l3_device = None;
+        assert!(sbd_alias(&s).is_none());
     }
 }

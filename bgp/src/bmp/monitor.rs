@@ -97,9 +97,12 @@ fn unreach(afi: u16, safi: u8) -> MpUnreachNlri {
 /// The UPDATE announcing a stored EVPN route. The store keeps neither
 /// `ORIGIN` nor `AS_PATH`, so the PDU says IGP and an empty path.
 pub fn evpn_to_update(r: &EvpnRoute) -> UpdateMessage {
-    let pmsi = r
-        .pmsi
-        .filter(|_| matches!(r.nlri, EvpnNlri::InclusiveMulticast { .. }));
+    let pmsi = r.pmsi.filter(|_| {
+        matches!(
+            r.nlri,
+            EvpnNlri::InclusiveMulticast { .. } | EvpnNlri::SPmsiAd { .. }
+        )
+    });
     let mut mp = reach(AFI_L2VPN, SAFI_EVPN, r.next_hop);
     mp.evpn = vec![r.nlri.clone()];
     UpdateMessage {

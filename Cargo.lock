@@ -2072,6 +2072,7 @@ dependencies = [
  "nos-pki",
  "nos-proto",
  "nos-tc",
+ "nos-test-support",
  "rtnetlink",
  "tempfile",
  "thiserror",

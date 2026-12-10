@@ -427,6 +427,68 @@ Check it:
 - `show bgp evpn` on the receiving router lists the host's route with both labels, `…:[198.18.3.20]:[10300]:[5000]`, and `rmac:`.
 - `show route tenant` lists `198.18.3.20/32 via <VTEP> rmac … vni 5000 [evpn]`.
 
+### Route multicast between domains (OISM)
+
+EVPN Optimized Inter-Subnet Multicast (RFC 9625) routes tenant multicast between the EVPN domains of one IP-VRF on every router, with no central multicast router. Between routers the routed traffic crosses one extra domain, the **Supplementary Broadcast Domain (SBD)**.
+
+Before you start:
+
+- The IP-VRF works with symmetric IRB (above), and [routed multicast](multicast.md) runs in it (`multicast-routing enabled`).
+- Every EVPN domain of the table has `igmp-snooping` and/or `mld-snooping` and `multicast igmp` and/or `mld` on its SVI. No Q-in-VNI inner VLANs. For `(S,G)` (SSM) flows also `igmp-version 3` / `mld-version 2` on the domains (the bridge forwards an `(S,G)` entry only in that mode).
+- One more domain is the SBD on every router: same `vni` and route targets everywhere, an SVI address in the table (its own address per router), `multicast igmp|mld`, no member ports.
+- Linux 6.5 or later (VXLAN MDB), like the IGMP/MLD proxy.
+
+On each router, with the IP-VRF `tenant`:
+
+```
+lab-1> configure oism
+lab-1(oism)> edit broadcast domain sbd
+lab-1(oism/broadcast-domain:sbd)> set oism-sbd true
+lab-1(oism/broadcast-domain:sbd)> set address 10.199.0.1/24
+lab-1(oism/broadcast-domain:sbd)> set routing-table tenant
+lab-1(oism/broadcast-domain:sbd)> set igmp-snooping true
+lab-1(oism/broadcast-domain:sbd)> set multicast igmp true
+lab-1(oism/broadcast-domain:sbd)> up
+lab-1(oism)> set routing-table tenant multicast-routing oism enabled true
+lab-1(oism)> commit
+```
+
+(the SBD's `vni`, `rd`, route targets, `vtep-source` and `redistribute from mac to bgp r1` as in [Stretch a broadcast domain over VXLAN](#stretch-a-broadcast-domain-over-vxlan)).
+
+Options under `multicast-routing oism`:
+
+- `tenant-router-case no-router|multi-bd|single-bd`: RFC 9625 section 3.3. Cases 1 and 2 originate SBD-SMET routes only; case 3 (`single-bd`) also each domain's own RFC 9251 SMETs.
+- `ipmg true`: IP Multicast Gateway toward non-OISM routers (section 5); each domain then needs `oism-pmsi-vni <vni>`, a second VNI for its S-PMSI A-D route.
+- `peg true`: PIM/EVPN Gateway (section 6.1.4); on a domain without PIM on its SVI only the elected PEG DR registers the domain's sources to the RP, and it originates a SMET `(*,*)` on that domain. A PIM join from outside for a source inside the EVPN domains becomes an SBD-SMET `(S,G)`. An SBD-SMET for a source outside (RPF through a PIM neighbour) makes the router join it upstream like a local listener, then route it into the SBD.
+- `gateway-bd <domain>`: the domain of an external PIM router (section 6.2): every flow is routed into it, and it originates a SMET `(*,*)`.
+
+What happens:
+
+- Every Type 3 of the table's domains carries `mcast-flags:…,oism`; the SBD's also `oism-sbd` (and `ipmg`, `peg` when on, with the DF Election community `df-election:modulo`).
+- A listener on any domain of a router makes that router's SBD advertise an **SBD-SMET** (a Type 6 on the SBD) for the flow. The other domains advertise no Type 6.
+- The router with the source routes the flow into the SBD SVI when another router advertised an SBD-SMET for it (`oism remote interest changed table=… domain=sbd flows=…`); the SBD tunnel carries it only to those routers (VXLAN MDB). The receiving router routes it from the SBD SVI to its local listeners. The flow is routed twice (TTL minus 2).
+- A route over the L3 VNI (an EVPN Type 5 or a symmetric IRB host route) is the SBD for reverse-path forwarding, so a remote source is accepted on the SBD.
+- Traffic that arrives on the SBD is never routed back into the source's own domain: a router attached to it got it at layer 2.
+- A flow crosses the SBD routed twice (into the SBD by the source's router, out of it by the listener's): it arrives with TTL minus 2.
+- PIM on a domain's SVI (tenant routers, section 7): a join for a source inside the EVPN domains becomes an SBD-SMET `(S,G)`, never a PIM join over the SBD. A SMET `(*,*)` (`[6]:…:[*]:[*]:…`) asks for every flow; it has no VXLAN MDB form, so unregistered groups keep flooding to that router.
+- A router that does not set the OISM bits floods as before (see [IGMP/MLD proxy](#igmpmld-proxy-type-6)).
+
+With `ipmg true` (RFC 9625 section 5.2.1, routers that do not set the OISM bits on a domain):
+
+- Each domain with `oism-pmsi-vni <vni>` gets a second VXLAN device `vx<vni>` in its bridge. It only receives: the bridge floods nothing into it, and both VXLAN ports are `isolated on` (frames from one never go out of the other). It floods to the routers whose S-PMSI A-D route carries the same VNI (`oism pmsi flood entry installed`). Give every router the same `oism-pmsi-vni` per domain.
+- One IPMG router per domain is the IPMG-DF (RFC 8584 modulo over the routers whose Type 3 has `ipmg`; log `oism roles … ipmg_df=Some(true)`).
+- The IPMG-DF copies every multicast frame that a non-OISM router sends on the domain into the SBD's second VXLAN device, unchanged (same TTL, same source MAC; `oism ipmg relay set peers=…`). The other OISM routers receive it on their SBD and route it to their listeners.
+- No router routes a source behind a non-OISM router into the SBD (`nos-fdbd` sends the hosts of their Type 2 MAC+IP routes to `nos-mrouted`: `oism relayed sources changed`): the relay carries it.
+- The IPMG-DF routes the flows a non-OISM router asked for (its Type 6 on a domain) into that domain, one copy per domain. The other IPMG routers install no VXLAN MDB entry for that router's Type 6 (`oism ipmg non-df suppression changed`), so it gets one copy.
+- The non-OISM router must advertise its hosts as MAC+IP (`redistribute from arp`), else they are not known as relayed sources and an OISM router on the domain also routes their flows into the SBD.
+- Limits: IPv4 and IPv6 groups whose MAC is a link-local one (`224.0.0.x`, `ff02::x`, and the groups that share those MACs) are not relayed; a domain with all-active Ethernet Segments (local bias on) relays nothing; the relay copies to every OISM router, also those attached to the source's domain (they drop the copy by RPF).
+
+Check it:
+
+- `show bgp evpn`: the Type 3s with `oism-sbd`, the SBD-SMETs (`[6]:…`).
+- `show ip mroute` / `GET /v1/mroute`: on the source's router the SBD SVI in the outgoing interfaces, on the listener's router the SBD SVI as incoming interface.
+
+Not in scope: MVPN interworking (MEG, section 6.1.2, decoded only), global-table multicast (6.1.3), selective or P2MP tunnels (5.3), AR-REPLICATOR.
 ### Share one gateway MAC (anycast gateway)
 
 Without it, each router's SVI bridge has its own random MAC: a host that moves to another router keeps the old router's MAC for its gateway until its ARP entry expires, and its frames to the gateway are bridged back over the VXLAN. With `anycast-gateway-mac` every router's SVI answers with the same MAC.
@@ -491,7 +553,7 @@ Turn on `igmp-snooping` and/or `mld-snooping` on the broadcast domain (`docs/pro
 - Each VXLAN MDB entry comes with the bridge's own permanent entry for `vx<vni>` as a port of the group (`remote mdb port installed|removed`, `bridge mdb show`, line `dev br<n> port vx<vni> grp <G> permanent`): the VXLAN entry alone does not make the bridge hand the group to the tunnel port. Removed with the last router that holds the group.
 - While entries are in force, `vx<vni>` drops every IGMP message and the MLD queries that cross it, in and out (`vxlan query drop set … igmp=… mld=…`, `tc -s filter show dev vx<vni> ingress|egress`, priorities 1 and 2): the Linux bridge takes any query it hears, even from `0.0.0.0`, for another querier, then sends no query to its own ports and ignores a leave. Out as well as in, because a router that has just flipped its tunnel port sends a query to its peers within milliseconds, before the peer's own drop is up. Each router is the querier of its own ports (`multicast-querier`). Membership reaches a peer through Types 6/7 only; the drop is lifted when the domain floods again. Limit: a bridge that heard a peer's query before the drop went in (two routers starting a querier within about 50 ms, or a flooding domain turning selective) ignores leaves until its other-querier timer ends (255 s); `nos-fdbd` does not own the bridge's querier state. Enable snooping on every router before `multicast-querier`.
 - Needs Linux 6.5 or later (VXLAN MDB, no `external` mode needed). A kernel that refuses the entry logs `vxlan mdb unavailable, flooding` once and the domain floods as above.
-- Not in scope: a domain with Q-in-VNI inner VLANs (no Type 6 either way; the MDB has no inner VLAN), PIM/MVPN, OISM, selective tunnels. Remote groups are not in `show fdb`.
+- Not in scope: a domain with Q-in-VNI inner VLANs (no Type 6 either way; the MDB has no inner VLAN), MVPN, selective tunnels. Routed multicast between domains: [OISM](#route-multicast-between-domains-oism). Remote groups are not in `show fdb`.
 
 ### IGMP/MLD sync between PEs of one segment (Types 7 and 8)
 
@@ -576,8 +638,8 @@ For a segment that is attached to other routers, not this one:
 - The packet mark's top byte (`0xE5`) and its low 16 bits are used for local bias; do not use `fwmark` rules that match them on a router with EVPN segments.
 - A router only notices a segment failure when its own bond loses link. If a link fails only on the CE's side (a switch in between, say), the router keeps sending the CE's traffic into it. Run LACP between the CE and its routers so a dead link takes the bond down.
 - Over VXLAN only, no MPLS. IP prefix routes (Type 5) and symmetric IRB host routes work through a routing table's L3 VNI.
-- A symmetric IRB host route is installed only when the host and the tunnel addresses are of the same family. Only routers that advertise the MAC+IP route become next hops: a router that advertises just the segment's Ethernet A-D route is not used (no aliasing).
-- A Type 5 route is installed only in its interface-less form: one with a gateway IP or an ESI as overlay index (RFC 9136 §4.3) is ignored. Its prefix must be of the same family as the tunnel addresses, and when several routers advertise one prefix the one with the lowest tunnel address is used, unless ECMP is on (below).
+- A symmetric IRB host route or Type 5 prefix of IPv6 over IPv4 tunnel addresses is installed via the tunnel address's IPv4-mapped IPv6 address (`::ffff:a.b.c.d`, a neighbour entry with the Router's MAC on `brv<l3-vni>`); IPv4 over IPv6 tunnel addresses is not installed. Only routers that advertise the MAC+IP route become next hops: a router that advertises just the segment's Ethernet A-D route is not used (no aliasing).
+- A Type 5 route is installed only in its interface-less form: one with a gateway IP or an ESI as overlay index (RFC 9136 §4.3) is ignored. When several routers advertise one prefix the one with the lowest tunnel address is used, unless ECMP is on (below).
 - **ECMP over several routers** (Type 5 and symmetric IRB host routes): set `maximum-paths N` on the `bgp-instance` the routing table's `evpn` names. The route then gets up to N next hops, the lowest tunnel addresses first, one per router, as one kernel nexthop group (`via <vtep> onlink dev vx<vni>`); a withdrawn router shrinks the group without removing the route. Default (unset) is 1: the lowest tunnel address only. The knob is the same BGP `maximum-paths`; `show route` prints the first next hop only, the `nos-ribd` log shows the whole group.
 - Only an inbound policy applies to EVPN routes (`evpn-import-policy`). There is no EVPN export policy, and `import-policy` and `export-policy` do not apply to EVPN routes.
 - ARP and ND suppression is opt-in (`neigh-suppress`, off by default, see [ARP and ND suppression](#arp-and-nd-suppression)). It answers only for a host whose MAC+IP route was received: an unknown target is still flooded, and requests that arrive from the VXLAN side are not touched. Gratuitous ARP is not flooded into the tunnel, so a moved IP (a VRRP address) leaves remote caches stale until they expire; NOS's own VRRP sends a gratuitous ARP from the virtual MAC on takeover, which reaches the local segment only. NOS does not signal the RFC 9047 flags. ARP is proven by the `evpn-dataplane` e2e phase; IPv6 ND uses the same flag but no phase proves it.

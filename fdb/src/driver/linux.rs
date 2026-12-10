@@ -59,6 +59,48 @@ const VX_PRIO_CATCH_ALL: u16 = 4;
 const _: () = assert!(
     VX_PRIO_IGMP < VX_PRIO_MLD && VX_PRIO_MLD < VX_PRIO_PEERS && VX_PRIO_PEERS < VX_PRIO_CATCH_ALL
 );
+/// OISM IPMG relay (#1834), after the local-bias marks: link-local groups
+/// pass (`gact ok`), then the non-OISM PEs' multicast is mirrored into the
+/// SBD's second VXLAN device. ponytail: a mark's `pipe` ends the
+/// classification, so a domain with all-active segments (local bias on)
+/// relays nothing; renumber the marks after the relay to lift it.
+const VX_PRIO_RELAY_SKIP: u16 = 5;
+const VX_PRIO_RELAY: u16 = 6;
+const _: () = assert!(VX_PRIO_CATCH_ALL < VX_PRIO_RELAY_SKIP && VX_PRIO_RELAY_SKIP < VX_PRIO_RELAY);
+/// IPv4 (`01:00:5e`, 23 bits) and IPv6 (`33:33`, 32 bits) multicast MACs, as
+/// `(mac, mask)`; the link-local ones are the same with a `/40` mask
+/// (`224.0.0.x`, `ff02::x`; ponytail: the 32 groups sharing a MAC with them
+/// are not relayed either).
+const MAC_V4: ([u8; 6], [u8; 6]) = ([1, 0, 0x5e, 0, 0, 0], [0xff, 0xff, 0xff, 0x80, 0, 0]);
+const MAC_V6: ([u8; 6], [u8; 6]) = ([0x33, 0x33, 0, 0, 0, 0], [0xff, 0xff, 0, 0, 0, 0]);
+const MASK_LINK_LOCAL: [u8; 6] = [0xff, 0xff, 0xff, 0xff, 0xff, 0];
+
+/// One relay filter on `vx<vni>`'s ingress: `flower dst_mac <mac>/<mask>
+/// [enc_src_ip <peer>]` with `action`.
+fn relay_filter(
+    ifindex: u32,
+    prio: u16,
+    handle: u32,
+    (mac, mask): ([u8; 6], [u8; 6]),
+    peer: Option<IpAddr>,
+    action: ActionKind,
+) -> Request {
+    Request::AddFilter(Filter {
+        ifindex,
+        hook: Hook::Ingress,
+        chain: 0,
+        prio,
+        protocol: Protocol::All,
+        handle,
+        kind: Kind::Flower(FlowerKeys {
+            eth_dst: Some((mac, Some(mask))),
+            enc_src_ip: peer,
+            ..FlowerKeys::default()
+        }),
+        actions: vec![Action::new(action)],
+        replace: false,
+    })
+}
 /// IP protocol 2, and `ICMPv6` (58) type 130: the MLD (v1 and v2) query.
 const IPPROTO_IGMP: u8 = 2;
 const IPPROTO_ICMPV6: u8 = 58;
@@ -260,6 +302,10 @@ pub struct LinuxFdbDriver {
     /// `vni ->` how many per-peer local-bias filters this process wrote on its
     /// ingress (handles `1..=n`).
     bias: Mutex<HashMap<u32, usize>>,
+    /// `vni ->` the OISM IPMG relay on its ingress (non-OISM peers, target
+    /// ifindex), as last written; the metadata rule stays while either it
+    /// or local bias needs it.
+    relay: Mutex<HashMap<u32, (BTreeSet<IpAddr>, u32)>>,
     /// The VNIs whose `vx<vni>` this process gave a VLAN table (Q-in-VNI), so
     /// a domain going back to VLAN-based is cleaned up, and a plain one never
     /// pays the per-tick dump.
@@ -278,6 +324,7 @@ impl LinuxFdbDriver {
             nexthops: Mutex::new(HashMap::new()),
             bound_master: Mutex::new(HashMap::new()),
             bias: Mutex::new(HashMap::new()),
+            relay: Mutex::new(HashMap::new()),
             vlans_set: Mutex::new(HashSet::new()),
         })
     }
@@ -930,6 +977,7 @@ impl FdbDriver for LinuxFdbDriver {
     async fn remove_vxlan(&self, vni: u32) -> Result<(), DriverError> {
         self.bound_master.lock().unwrap().remove(&vni);
         self.bias.lock().unwrap().remove(&vni);
+        self.relay.lock().unwrap().remove(&vni);
         self.ifindex.lock().unwrap().remove(&vni);
         self.underlay.lock().unwrap().remove(&vni);
         // Best effort, like the nexthops below: a nop rule left behind only
@@ -1122,6 +1170,15 @@ impl FdbDriver for LinuxFdbDriver {
             self.tc_flush(ifindex, Hook::Ingress, VX_PRIO_CATCH_ALL)
                 .await?;
             self.bias.lock().unwrap().remove(&vni);
+            if self
+                .relay
+                .lock()
+                .unwrap()
+                .get(&vni)
+                .is_some_and(|(p, _)| !p.is_empty())
+            {
+                return Ok(());
+            }
             return self.metadata_rule(vni, false).await;
         }
         // Before the marking: an `enc_src_ip` match needs tunnel metadata.
@@ -1363,6 +1420,82 @@ impl FdbDriver for LinuxFdbDriver {
                 self.tc(req, if on { &[] } else { NO_FILTER }).await?;
             }
         }
+        Ok(())
+    }
+
+    async fn set_vxlan_isolated(&self, vni: u32, receive_only: bool) -> Result<(), DriverError> {
+        let idx = self.vxlan_index(vni).await?;
+        let mut attrs = vec![InfoBridgePort::Isolated(true)];
+        if receive_only {
+            attrs.extend([
+                InfoBridgePort::UnicastFlood(false),
+                InfoBridgePort::MulticastFlood(false),
+                InfoBridgePort::BroadcastFlood(false),
+            ]);
+        }
+        self.set_bridge_port(idx, attrs).await
+    }
+
+    async fn set_ipmg_relay(
+        &self,
+        vni: u32,
+        peers: &BTreeSet<IpAddr>,
+        target: u32,
+    ) -> Result<(), DriverError> {
+        let ifindex = self.vxlan_index(vni).await?;
+        // The target belongs to the SBD's process: looked up, never cached.
+        let to = if peers.is_empty() {
+            0
+        } else {
+            self.find_link(&vxlan_name(target))
+                .await?
+                .ok_or_else(|| {
+                    DriverError::Other(format!("{} does not exist yet", vxlan_name(target)))
+                })?
+                .header
+                .index
+        };
+        if self.relay.lock().unwrap().get(&vni) == Some(&(peers.clone(), to)) {
+            return Ok(());
+        }
+        self.tc_flush(ifindex, Hook::Ingress, VX_PRIO_RELAY).await?;
+        if peers.is_empty() {
+            self.tc_flush(ifindex, Hook::Ingress, VX_PRIO_RELAY_SKIP)
+                .await?;
+            self.relay.lock().unwrap().insert(vni, (BTreeSet::new(), 0));
+            if self.bias.lock().unwrap().contains_key(&vni) {
+                return Ok(());
+            }
+            return self.metadata_rule(vni, false).await;
+        }
+        // `enc_src_ip` needs tunnel metadata, as for local bias.
+        self.metadata_rule(vni, true).await?;
+        self.tc(Request::Clsact { ifindex }, &[EEXIST]).await?;
+        for (h, mac) in [(1, MAC_V4.0), (2, MAC_V6.0)] {
+            let req = relay_filter(
+                ifindex,
+                VX_PRIO_RELAY_SKIP,
+                h,
+                (mac, MASK_LINK_LOCAL),
+                None,
+                ActionKind::Gact(Verdict::Ok),
+            );
+            self.tc(req, &[EEXIST]).await?;
+        }
+        for (n, peer) in (0u32..).zip(peers) {
+            for (h, m) in [(2 * n + 1, MAC_V4), (2 * n + 2, MAC_V6)] {
+                let req = relay_filter(
+                    ifindex,
+                    VX_PRIO_RELAY,
+                    h,
+                    m,
+                    Some(*peer),
+                    ActionKind::Mirror { ifindex: to },
+                );
+                self.tc(req, &[]).await?;
+            }
+        }
+        self.relay.lock().unwrap().insert(vni, (peers.clone(), to));
         Ok(())
     }
 

@@ -985,3 +985,38 @@ fn imet_flood_endpoint_comes_from_the_pmsi() {
         assert_eq!(got.flood_vtep, want.map(addr), "{origin}");
     }
 }
+
+/// RFC 9625 §5.2 (#1834): a received S-PMSI A-D `(C-*,C-*)` reaches nos-fdbd
+/// with its IR label as `vni` and its tunnel endpoint as `flood_vtep`; the
+/// local one is advertised with a PMSI from its own VNI and origin.
+#[test]
+fn s_pmsi_ad_carries_its_pmsi_both_ways() {
+    let nlri = EvpnNlri::SPmsiAd {
+        rd: [0, 0, 0xfd, 0xe8, 0, 0, 0, 1],
+        tag: 0,
+        source: None,
+        group: None,
+        origin: addr("192.0.2.1"),
+    };
+    let mut rib = new_rib(65000);
+    let _rx = register_peer(&mut rib, addr("10.0.0.1"), false, addr("10.0.0.254"));
+    let mut u = evpn_reach(vec![nlri.clone()], vec![65001]);
+    u.attributes.as_mut().unwrap().pmsi = Some(message::Pmsi {
+        vni: 7100,
+        tunnel_ip: addr("192.0.2.1"),
+    });
+    rib.handle_update(
+        addr("10.0.0.1"),
+        false,
+        v4("10.0.0.1"),
+        &u,
+        &deny_all_policy(),
+    );
+    let snap = rib.evpn_push_snapshot();
+    let got = snap
+        .values()
+        .find(|r| matches!(r.key, nos_proto::EvpnKey::SPmsiAd { .. }))
+        .unwrap();
+    assert_eq!((got.vni, got.flood_vtep), (7100, Some(addr("192.0.2.1"))));
+    assert_eq!(crate::rib::evpn_out::nlri_of(got), nlri);
+}

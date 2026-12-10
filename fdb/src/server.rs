@@ -178,6 +178,7 @@ mod tests {
             igmp_snooping: false,
             mld_snooping: false,
             leave_sync_delta: 1,
+            oism: None,
         }))
         .await;
         let id = nos_pki::testing::shared().identity("fdbd", "");
@@ -312,6 +313,7 @@ mod chunked_tests {
             igmp_snooping: false,
             mld_snooping: false,
             leave_sync_delta: 1,
+            oism: None,
         }))
         .await;
         let id = nos_pki::testing::shared().identity("fdbd", "");

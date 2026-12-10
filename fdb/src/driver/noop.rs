@@ -104,6 +104,24 @@ impl FdbDriver for NoopFdbDriver {
     async fn set_local_bias(&self, _: u32, _: &BTreeMap<IpAddr, u16>) -> Result<(), DriverError> {
         Ok(())
     }
+    async fn set_vxlan_isolated(&self, vni: u32, receive_only: bool) -> Result<(), DriverError> {
+        info!(vni, receive_only, "noop driver: set vxlan isolated");
+        Ok(())
+    }
+    async fn set_ipmg_relay(
+        &self,
+        vni: u32,
+        peers: &BTreeSet<IpAddr>,
+        target: u32,
+    ) -> Result<(), DriverError> {
+        info!(
+            vni,
+            peers = peers.len(),
+            target,
+            "noop driver: set ipmg relay"
+        );
+        Ok(())
+    }
     async fn set_port_forwarding(&self, port: &str, forwarding: bool) -> Result<(), DriverError> {
         info!(port = %port, forwarding, "noop driver: set port forwarding");
         Ok(())
