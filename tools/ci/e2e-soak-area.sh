@@ -13,7 +13,7 @@ if [ -z "$AREA" ] || [ -z "$N" ]; then
     exit 2
 fi
 here=$(cd "$(dirname "$0")" && pwd)
-all=${NOS_E2E_GROUPS:-$(cargo run -q -p nos-e2e -- groups)} || exit 1
+all=${NOS_E2E_GROUPS:-$("$(make -s -C "$(dirname "$0")/../.." e2e-bin | tail -n 1)" groups)} || exit 1
 shards=$(printf '%s\n' "$all" | awk -v a="$AREA" '$0 == a || index($0, a "-") == 1')
 if [ -z "$shards" ]; then
     echo "e2e-soak-area: no group in area '$AREA'" >&2

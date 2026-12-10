@@ -104,7 +104,7 @@ fn hmac_md5(secret: &[u8], data: &[u8]) -> [u8; 16] {
 /// 16 random bytes (a Request Authenticator must be unpredictable).
 pub fn random16() -> [u8; 16] {
     let mut b = [0; 16];
-    getrandom::getrandom(&mut b).expect("the OS random source is available");
+    getrandom::fill(&mut b).expect("the OS random source is available");
     b
 }
 

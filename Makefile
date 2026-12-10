@@ -10,7 +10,7 @@ comma := ,
 # since #131 (measured 91.7%); raise it as tests land, never lower it.
 COVERAGE_MIN ?= 90
 
-.PHONY: help ci-image prune-merged toolchain-check build fmt fmt-fix clippy clippy-fix fix test test-plain \
+.PHONY: help cargo e2e-bin ci-image prune-merged toolchain-check build fmt fmt-fix clippy clippy-fix fix test test-plain \
         deny audit sast miri coverage mutants fuzz-smoke fuzz-check check ci tools docker-lint docker-build docker-build-release \
         e2e-preflight e2e-soak e2e-soak-parallel docs-fix yang-check claude-md-size docs-links stale-phrases no-arbitrary
 
@@ -26,15 +26,23 @@ help: ## Show this help
 # home under target/ so it never mixes with the host toolchain's build.
 PIN := $(shell sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
 MIRI_TOOLCHAIN := $(shell sed -n 's/^ *MIRI_TOOLCHAIN: *"\(.*\)"/\1/p' .github/workflows/ci.yml)
-CI_IMAGE := nos-ci:$(PIN)-$(MIRI_TOOLCHAIN)
+# The Dockerfile's hash is in the tag, so editing it (mold, a tool) rebuilds the image (#1989).
+CI_IMAGE := nos-ci:$(PIN)-$(MIRI_TOOLCHAIN)-$(shell sha256sum tools/ci/Dockerfile | cut -c1-8)
 ifeq ($(shell rustc --version 2>/dev/null | awk '{print $$2}'),$(PIN))
 RUN :=
 else
 RUN := docker run --rm --user $(shell id -u):$(shell id -g) -v $(CURDIR):/src -w /src \
-	-e RUSTFLAGS -e MIRIFLAGS -e UPDATE_OPENAPI_SNAPSHOT -e UPDATE_YANG_SNAPSHOT -e UPDATE_DOCS_SNAPSHOT -e CARGO_TERM_COLOR \
+	-e RUSTFLAGS -e MIRIFLAGS -e UPDATE_OPENAPI_SNAPSHOT -e UPDATE_YANG_SNAPSHOT -e UPDATE_DOCS_SNAPSHOT -e CARGO_TERM_COLOR -e CARGO_BUILD_JOBS \
 	-e HOME=/src/target/ci-home -e CARGO_HOME=/src/target/ci-cargo -e CARGO_TARGET_DIR=/src/target/ci \
 	$(CI_IMAGE)
 endif
+
+cargo: toolchain-check ## Run cargo on CI's toolchain: make cargo ARGS='test -p nos-cli' (agents: use this, not bare cargo)
+	$(RUN) cargo $(ARGS)
+
+e2e-bin: toolchain-check ## Build nos-e2e on CI's toolchain and print the binary's path (it runs on the host: it needs host docker)
+	@$(RUN) cargo build -q -p nos-e2e
+	@echo "$(if $(RUN),$(CURDIR)/target/ci,$(or $(CARGO_TARGET_DIR),$(CURDIR)/target))/debug/nos-e2e"
 
 ci-image: ## Build the nos-ci toolchain image if this host needs it and it is missing
 	@[ -z "$(RUN)" ] || docker image inspect $(CI_IMAGE) >/dev/null 2>&1 || \
@@ -49,6 +57,10 @@ DEV_FEATURES ?= $(shell cat tools/ci/dev-features.txt)
 toolchain-check: ci-image ## Fail unless rust-toolchain.toml == ci.yml's RUST_TOOLCHAIN; say where cargo runs
 	@ci=$$(sed -n 's/^ *RUST_TOOLCHAIN: *"\(.*\)"/\1/p' .github/workflows/ci.yml); \
 	[ "$(PIN)" = "$$ci" ] || { echo "rust-toolchain.toml ($(PIN)) != ci.yml RUST_TOOLCHAIN ($$ci)"; exit 1; }; \
+	df=$$(sed -n 's/^FROM rust:\([0-9.]*\)-.*/\1/p' Dockerfile | head -1); \
+	[ "$(PIN)" = "$$df" ] || { echo "rust-toolchain.toml ($(PIN)) != Dockerfile image tag ($$df)"; exit 1; }; \
+	for f in ci verify-e2e; do bad=$$(sed -n 's/^ *toolchain: *\([0-9][0-9.]*\)\( .*\)\{0,1\}$$/\1/p' .github/workflows/$$f.yml | grep -vx "$(PIN)"); \
+	  [ -z "$$bad" ] || { echo "$$f.yml has a literal toolchain $$bad != $(PIN)"; exit 1; }; done; \
 	echo "toolchain: $(PIN) ($(if $(RUN),docker $(CI_IMAGE),native))"
 
 build: toolchain-check ## Build the whole workspace
@@ -98,10 +110,10 @@ MUTANTS_JOBS ?= 2
 MUTANTS_MEM ?= 20G
 MUTANTS_TMPDIR ?= $(HOME)/.cache/nos-mutants
 MUTANTS_ARGS ?=
-MUTANTS_CARGO ?= cargo +nightly
+MUTANTS_CARGO ?= cargo +$(MIRI_TOOLCHAIN)
 MUTANTS_SCOPE ?= $(shell command -v systemd-run >/dev/null 2>&1 && echo systemd-run --user --scope -q -p MemoryMax=$(MUTANTS_MEM))
 
-mutants: ## Run mutation testing, memory-capped (needs nightly; MUTANTS_JOBS/MUTANTS_MEM/MUTANTS_ARGS; CI shards it on schedule)
+mutants: ## Run mutation testing, memory-capped (needs rustup and the dated MIRI_TOOLCHAIN; MUTANTS_JOBS/MUTANTS_MEM/MUTANTS_ARGS; CI shards it on schedule)
 	@command -v cargo-mutants >/dev/null 2>&1 || { echo "cargo-mutants not found — run 'make tools'"; exit 1; }
 	@# A shared CARGO_TARGET_DIR with -j2 gives false MISSED: unset it so each job copy (under TMPDIR, ~20 GB) builds its own.
 	@# systemd-run is the whole-run backstop; the per-test cap is .config/nextest.toml (run-wrapper).
@@ -111,11 +123,11 @@ mutants: ## Run mutation testing, memory-capped (needs nightly; MUTANTS_JOBS/MUT
 
 FUZZ_SECS ?= 60
 FUZZ_RSS_MB ?= 2048
-FUZZ_CARGO ?= cargo +nightly
+FUZZ_CARGO ?= cargo +$(MIRI_TOOLCHAIN)
 FUZZ_TARGETS ?= bgp_codec ospfv3_lsa ospfv3_packet ospf_packet evpn_nlris rtr_codec lldp_packet isis_packet radv_packet vrrp_packet lacp_packet bfd_packet stp_bpdu radius_packet tacacs_packet cli_parser cli_format
 
-fuzz-check: ## Compile the fuzz crate (PR-time guard, stable ok; #1931)
-	cargo check --manifest-path fuzz/Cargo.toml --all-targets
+fuzz-check: toolchain-check ## Compile the fuzz crate (PR-time guard, stable ok; #1931)
+	$(RUN) cargo check --manifest-path fuzz/Cargo.toml --all-targets
 
 fuzz-smoke: ## Fuzz every wire decoder FUZZ_SECS (default 60) each (needs nightly + cargo-fuzz; nightly CI job, not part of check)
 	@command -v cargo-fuzz >/dev/null 2>&1 || { echo "cargo-fuzz not found — run 'make tools'"; exit 1; }
@@ -142,6 +154,7 @@ ci-scripts-test: ## Shell tests for tools/ci scripts (coverage-compare.sh, prune
 	tools/ci/check-md-links-test.sh
 	tools/ci/check-stale-phrases-test.sh
 	tools/ci/changelog-check-test.sh
+	tools/ci/cc-link-test.sh
 
 prune-merged: ## Remove worktrees/target dirs of merged work + docker cache; dry run unless APPLY=1 (#1051)
 	tools/ci/prune-merged.sh
