@@ -50,7 +50,7 @@ evpn-l3 130
 evpn-l3-chunked 280
 evpn-oism 150
 evpn-oism-ipmg 180
-evpn-oism-peg 300
+evpn-oism-peg 120
 bfd 110
 bgp-bfd 110
 bfd-auth 170

@@ -459,7 +459,7 @@ Options under `multicast-routing oism`:
 
 - `tenant-router-case no-router|multi-bd|single-bd`: RFC 9625 section 3.3. Cases 1 and 2 originate SBD-SMET routes only; case 3 (`single-bd`) also each domain's own RFC 9251 SMETs.
 - `ipmg true`: IP Multicast Gateway toward non-OISM routers (section 5); each domain then needs `oism-pmsi-vni <vni>`, a second VNI for its S-PMSI A-D route.
-- `peg true`: PIM/EVPN Gateway (section 6.1.4); on a domain without PIM on its SVI only the elected PEG DR registers the domain's sources to the RP, and it originates a SMET `(*,*)` on that domain. A PIM join from outside for a source inside the EVPN domains becomes an SBD-SMET `(S,G)`.
+- `peg true`: PIM/EVPN Gateway (section 6.1.4); on a domain without PIM on its SVI only the elected PEG DR registers the domain's sources to the RP, and it originates a SMET `(*,*)` on that domain. A PIM join from outside for a source inside the EVPN domains becomes an SBD-SMET `(S,G)`. An SBD-SMET for a source outside (RPF through a PIM neighbour) makes the router join it upstream like a local listener, then route it into the SBD.
 - `gateway-bd <domain>`: the domain of an external PIM router (section 6.2): every flow is routed into it, and it originates a SMET `(*,*)`.
 
 What happens:

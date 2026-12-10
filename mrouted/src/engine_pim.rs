@@ -785,11 +785,32 @@ impl Engine {
             .iter()
             .map(|(k, fl)| (*k, fl.spt, fl.registered_at_rp))
             .collect();
+        // OISM (RFC 9625 section 6.1.4): what remote PEs want routed out of
+        // a domain is joined upstream like a local member (a source outside
+        // the EVPN domains is reached through PIM). `(*,*)` joins nothing.
+        let mut remote_star = BTreeSet::new();
+        for e in self.remote.values().flatten() {
+            if (e.group.is_ipv6() != (i == 1)) || e.group.is_unspecified() {
+                continue;
+            }
+            match e.source {
+                Some(s) => {
+                    sgs.insert((s, e.group));
+                }
+                None if !self.routing.is_ssm(e.group) => {
+                    remote_star.insert(e.group);
+                }
+                None => {}
+            }
+        }
         let star_groups: Vec<IpAddr> = groups
             .into_iter()
             .filter(|g| {
                 !f.tree.links(Key::StarG(*g)).is_empty() || !f.local_star(*g, now).is_empty()
             })
+            .chain(remote_star)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
             .collect();
         for g in star_groups {
             if self.i_am_rp(g) {

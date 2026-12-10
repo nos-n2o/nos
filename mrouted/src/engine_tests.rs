@@ -465,6 +465,39 @@ fn neighbor_hello(e: &mut Engine, now: Instant, ifindex: u32, from: &str) {
     pim(e, now, ifindex, from, "224.0.0.13", &h);
 }
 
+/// RFC 9625 section 6.1.4 (#1834): an SBD-SMET `(S,G)` for a source behind
+/// a PIM neighbor is joined upstream like a local member; `(*,*)` joins
+/// nothing.
+#[test]
+fn oism_remote_interest_joins_an_external_source_upstream() {
+    let (mut e, t0, _) = engine(
+        vec![
+            link("eth1", 2, &["10.1.0.1/24"], cfg(false, true)),
+            bd_link("sbd", 4, "10.9.0.1/24", true),
+        ],
+        MulticastRouting::default(),
+    );
+    neighbor_hello(&mut e, t0, 2, "10.1.0.2");
+    e.poll(t0);
+    let joins = |out: &[Output]| -> Vec<IpAddr> {
+        sent_pim(out)
+            .into_iter()
+            .filter_map(|(_, _, m)| match m {
+                PimMessage::JoinPrune(j) => Some(j),
+                _ => None,
+            })
+            .flat_map(|j| j.groups)
+            .flat_map(|g| g.joins)
+            .map(|x| x.addr)
+            .collect()
+    };
+    let mut out = e.handle(t0, interest("sbd", &[(None, "0.0.0.0")]));
+    assert_eq!(joins(&out), Vec::<IpAddr>::new());
+    out = e.handle(t0, interest("sbd", &[(Some("10.8.0.9"), "232.1.1.1")]));
+    out.extend(e.handle(t0, rpf("10.8.0.9", "eth1", Some("10.1.0.2"))));
+    assert_eq!(joins(&out), [a("10.8.0.9")]);
+}
+
 #[test]
 fn pim_ssm_joins_upstream_and_forwards_downstream_joins() {
     let (mut e, t0, out) = engine(

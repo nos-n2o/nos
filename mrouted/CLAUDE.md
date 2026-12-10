@@ -18,7 +18,7 @@ One fixed process (`nos-mrouted`, uid 10023, caps `cap_net_admin,cap_net_raw`) f
 - `pimreg<table>`/`pim6reg<table>` is enslaved to the VRF (`Output::EnslaveRegister`), or decapsulated Registers miss the table.
 - Assert is unit-tested only (`pim/assert.rs`), not applied to the kernel (owner decision).
 - Link-local groups are never routed or reported; SSM ranges never get `(*,G)`.
-- OISM (#1834): RPF over the L3 VNI (`rpf::SbdAlias`) is the SBD; `Input::Interest` adds a domain's SVI as oif; SBD arrivals never go back into the source's subnet; with `peg` only the PEG DR registers a no-PIM domain's source; a source in `Input::RelaySources` (behind a non-OISM PE, IPMG) never gets the SBD as oif. The IPC server feeds pushes through `Engine::feed`.
+- OISM (#1834): RPF over the L3 VNI (`rpf::SbdAlias`) is the SBD; `Input::Interest` adds a domain's SVI as oif and is joined upstream (`upstream_wanted`) like a member; SBD arrivals never go back into the source's subnet; with `peg` only the PEG DR registers a no-PIM domain's source; a source in `Input::RelaySources` (behind a non-OISM PE, IPMG) never gets the SBD as oif. The IPC server feeds pushes through `Engine::feed`.
 - RPF: highest next hop of the winning candidate; a next hop on no multicast link of the table is a failure. `nos-ribd`'s `SubscribeRouteChanges` triggers a re-lookup of every cached address.
 
 ## Log anchors (asserted by `nos-e2e`)

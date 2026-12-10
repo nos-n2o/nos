@@ -963,11 +963,15 @@ pub async fn evpn_oism_peg(w: &mut World) -> anyhow::Result<()> {
     for (r, peer) in [(a, "10.209.0.2"), (b, "10.209.0.1")] {
         r.wait_state("/v1/pim/neighbors", 90, |v| v.to_string().contains(peer))
             .await?;
-        r.wait(&format!(
-            "pim dr changed table={L3_TABLE} interface=.* dr=10.209.0.2"
-        ))
-        .await?;
     }
+    // router-b (the higher address) was DR from the start: only router-a
+    // logs a change, to router-b.
+    a.wait(&format!(
+        "pim dr changed table={L3_TABLE} interface=.* dr=10.209.0.2"
+    ))
+    .await?;
+    b.assert_absent("pim dr changed table=tenant interface=.* dr=10.209.0.1", 0)
+        .await?;
 
     log(format!(
         "an external ({PEG_SOURCE_B},{PEG_G_SSM}) join on FRR: router-a's SBD-SMET (S,G)"
