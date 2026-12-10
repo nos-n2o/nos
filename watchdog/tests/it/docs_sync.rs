@@ -4,9 +4,9 @@
 use nos_proto::Role;
 use std::collections::BTreeSet;
 
-const ROOT: &str = include_str!("../../CLAUDE.md");
-const IPC_SECURITY: &str = include_str!("../../docs/architecture/ipc-security.md");
-const SUPERVISION: &str = include_str!("../../docs/architecture/supervision.md");
+const ROOT: &str = include_str!("../../../CLAUDE.md");
+const IPC_SECURITY: &str = include_str!("../../../docs/architecture/ipc-security.md");
+const SUPERVISION: &str = include_str!("../../../docs/architecture/supervision.md");
 
 /// Process names `nos-watchdogd` spawns: every daemon role but itself.
 fn spawned() -> Vec<(Role, String)> {

@@ -1,7 +1,7 @@
 //! Fake-daemon plumbing shared by `actions.rs` (the happy paths) and
 //! `actions_unhappy.rs` (every "not running" / error / populated arm), #345.
 
-#![allow(dead_code)]
+#![allow(dead_code, clippy::excessive_nesting)]
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

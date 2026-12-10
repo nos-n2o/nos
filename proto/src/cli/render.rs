@@ -6,7 +6,7 @@
 //! Layout: an indented hierarchy, each line the words relative to its parent
 //! (`ospf instance o1` / `  router-id 1.1.1.1`). Only what is configured is
 //! written: a field equal to its struct's `Default` is left out, which is also
-//! what makes the output replayable (`cli/tests/render.rs` flattens it to
+//! what makes the output replayable (`cli/tests/it/render.rs` flattens it to
 //! absolute `set` lines and feeds the grammar).
 //!
 //! A field the generic words can't spell (a keyed list inside an `Option`,

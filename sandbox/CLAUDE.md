@@ -25,5 +25,5 @@ Any error: `nos-sandbox-exec: <reason>` on stderr, exit 126. Never exec unsandbo
 - `src/lib.rs`: pure, unit-tested (xattr parser, target check, argument parser).
 - `src/sys.rs`: the only `unsafe` (getxattr, capget/capset, prctl, execv). Counted by coverage: its tests lower this test process's own capabilities and set its `NO_NEW_PRIVS`, hence one test for the irrevocable steps.
 - `src/seccomp.rs`: the deny-list table `DENIED` (add a syscall there), pure builder + `install`.
-- `tests/seccomp.rs`: forks a child, applies the filter, expects `SIGSYS` on `ptrace`.
-- `tests/trampoline.rs`: runs the built binary (a target outside the directory exits 126).
+- `tests/it/seccomp.rs`: forks a child, applies the filter, expects `SIGSYS` on `ptrace`.
+- `tests/it/trampoline.rs`: runs the built binary (a target outside the directory exits 126).

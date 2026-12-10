@@ -19,8 +19,8 @@
 ## Changing the schema
 
 - Run `make docs-fix` to regenerate `nos-config.yang`.
-- Set `YANG_REVISION` in `proto/src/yang/mod.rs` to the real date of the change (`date +%F`), then set `RECORDED_HASH` in `config/tests/yang_snapshot.rs` to the hash the test prints. The revision is a date, never a counter, and never later than today.
+- Set `YANG_REVISION` in `proto/src/yang/mod.rs` to the real date of the change (`date +%F`), then set `RECORDED_HASH` in `config/tests/it/yang_snapshot.rs` to the hash the test prints. The revision is a date, never a counter, and never later than today.
 - Change it only when the generated module differs apart from the revision line: schema shape or a topic's one-line summary. A long help text or a doc comment never reaches the file. A second change on the same day keeps the date. After a rebase, or when the value is later than today, write today's date.
 - There is no date test: review checks the date.
-- `cargo test -p nos-config --test yang_snapshot` fails on a stale file or an unrecorded change.
+- `cargo test -p nos-config --test it yang_snapshot` fails on a stale file or an unrecorded change.
 - `make yang-check` compiles the module and validates the default instance with `yanglint` (#1175, see `docs/architecture/development.md`).

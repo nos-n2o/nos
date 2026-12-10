@@ -175,7 +175,7 @@ fn every_corpus_line_makes_its_recorded_edit() {
     let everywhere = positions(&populated);
     let (mut edits, mut rejected) = (0, 0);
     let mut failures = Vec::new();
-    for entry in include_str!("config_corpus.jsonl").lines() {
+    for entry in include_str!("../config_corpus.jsonl").lines() {
         let entry: Value = serde_json::from_str(entry).unwrap();
         let line = entry["line"].as_str().unwrap();
         if entry["rejected"] == Value::Bool(true) {

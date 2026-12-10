@@ -39,7 +39,7 @@ async fn queued_events_reach_logd_once_it_listens() {
         got.push(entry);
     }
     assert_eq!(got[0].source, "bgpd/r1");
-    assert_eq!(got[0].target, "forwarding");
+    assert_eq!(got[0].target, "it::forwarding");
     assert_eq!(got[0].message, "hello");
     assert_eq!(got[0].fields, vec![("peer".to_string(), "7".to_string())]);
     assert!(got[0].timestamp_ms > 0);

@@ -18,7 +18,7 @@ Every error is an RFC 9457 problem document, `Content-Type: application/problem+
 
 ## Testing
 
-`tests/api.rs` drives the real router (`tower::ServiceExt::oneshot`, `PeerUser` injected as an extension) against a **real** `nos-config` `ConfigStore` behind its own IPC server, plus a fake broker (the CA on `RestLogin`/`RestRenew`) and fake `nos-ribd`. The pooling tests count a fake daemon's connections (ten requests → one; hang-ups are retried). The `over_tls` module runs the real `listen::serve` on 127.0.0.1 with a real REST CA and a hyper HTTP/2 client: 20 concurrent requests over one connection, a certificate for an unknown user or none at all → 401, login without a certificate, a foreign CA's certificate refused. The VRF bind is only covered by `nos-e2e rest`.
+`tests/it/api.rs` drives the real router (`tower::ServiceExt::oneshot`, `PeerUser` injected as an extension) against a **real** `nos-config` `ConfigStore` behind its own IPC server, plus a fake broker (the CA on `RestLogin`/`RestRenew`) and fake `nos-ribd`. The pooling tests count a fake daemon's connections (ten requests → one; hang-ups are retried). The `over_tls` module runs the real `listen::serve` on 127.0.0.1 with a real REST CA and a hyper HTTP/2 client: 20 concurrent requests over one connection, a certificate for an unknown user or none at all → 401, login without a certificate, a foreign CA's certificate refused. The VRF bind is only covered by `nos-e2e rest`.
 
 ## Rules that bite
 
@@ -32,6 +32,6 @@ Every error is an RFC 9457 problem document, `Content-Type: application/problem+
 - **PATCH** (#1151): RFC 7396 (`merge_patch.rs`, HTTP-free, RESTCONF #1176 reuses it) then `tx::edit` shared with PUT; see internals.
 - **RESTCONF** (#1176, `restconf.rs`): `parse_path` onto `nos_proto::config_path`; writes are implicit transactions, discarded on failure; `ETag` hashes the running config; `errors_as_yang_data` re-renders `ApiError`; [docs/restconf.md](../docs/restconf.md). Not in `openapi.json`.
 - **Secrets** (#507): `GET /v1/config` and every transaction reply go through `Config::redacted()` (`tx::redacted_snapshot`/`subsection`); a new route returning config must do the same. The mask round trip is in `nos-configd`.
-- **OpenAPI** (`openapi.rs`): show and transaction-root routes are `#[utoipa::path]` plus a `routes!` line; config-tree paths are generated from the `Config` schema. Any change fails `tests/openapi_snapshot.rs` until `make docs-fix` rewrites `docs/openapi.json`.
+- **OpenAPI** (`openapi.rs`): show and transaction-root routes are `#[utoipa::path]` plus a `routes!` line; config-tree paths are generated from the `Config` schema. Any change fails `tests/it/openapi_snapshot.rs` until `make docs-fix` rewrites `docs/openapi.json`.
 
 Details: [internals](../docs/internals/rest.md) (authentication and login, transport, listening, endpoint catalogue and concurrency, OpenAPI), [REST API guide](../docs/api.md), [`docs/openapi.json`](../docs/openapi.json).
