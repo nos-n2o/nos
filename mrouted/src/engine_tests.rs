@@ -90,7 +90,8 @@ fn oism_remote_interest_and_the_sbd_filter() {
     assert_eq!(mfcs(&out)[0].oifs, vec![(2, 1)]);
     // `(*,*)` matches every group of its family only.
     let out = e.handle(t0, interest("sbd", &[(None, "0.0.0.0")]));
-    assert_eq!(mfcs(&out)[0].oifs, vec![(2, 1)]);
+    assert_eq!(mfcs(&out), [], "same oifs as the (S,G) before");
+    assert_eq!(e.mroutes(t0)[0].oifs.len(), 1);
     let out = e.handle(t0, interest("sbd", &[(None, "::")]));
     assert_eq!(mfcs(&out)[0].oifs, []);
     assert_eq!(mfcs(&e.handle(t0, interest("sbd", &[]))).len(), 0);
