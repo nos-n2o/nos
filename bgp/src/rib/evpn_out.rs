@@ -48,6 +48,22 @@ pub struct AdvertisedEvpn {
     pub pmsi: Option<Pmsi>,
 }
 
+/// Send order of local EVPN routes: Type-4 first, then Type-1, then the rest.
+/// FRR re-sends a modulo ESR to zebra only when its alg/pref change from 0/0,
+/// so a per-EVI A-D ahead of the Type-4 leaves zebra without it (#1990).
+#[must_use]
+pub(super) fn evpn_send_rank(nlri: &EvpnNlri) -> (u8, u8) {
+    let t = nlri.route_type();
+    (
+        match nlri {
+            EvpnNlri::EthernetSegment { .. } => 0,
+            EvpnNlri::EthernetAd { .. } => 1,
+            _ => 2,
+        },
+        t,
+    )
+}
+
 /// RFC 4271 §5.1.5's default, as `rib.rs`'s `DEFAULT_LOCAL_PREF`.
 const LOCAL_PREF: u32 = 100;
 
@@ -372,10 +388,11 @@ impl BgpRib {
         let now = Instant::now();
         match update {
             EvpnUpdate::Full(routes) => {
-                let prepared: Vec<(WireRoute, bool)> = routes
+                let mut prepared: Vec<(WireRoute, bool)> = routes
                     .into_iter()
                     .map(|r| self.with_local_mobility(r, now))
                     .collect();
+                prepared.sort_by_key(|(r, _)| evpn_send_rank(&nlri_of(r)));
                 let new: HashMap<EvpnKey, WireRoute> = prepared
                     .iter()
                     .map(|(r, _)| (r.key.clone(), r.clone()))
@@ -592,7 +609,10 @@ impl BgpRib {
         };
         let sent = self.evpn_adj_rib_out.entry(peer).or_default();
         sent.clear();
-        for r in self.evpn_local.values().flat_map(HashMap::values) {
+        let mut local: Vec<&WireRoute> =
+            self.evpn_local.values().flat_map(HashMap::values).collect();
+        local.sort_by_key(|r| evpn_send_rank(&nlri_of(r)));
+        for r in local {
             if let Some(adv) = advertise(outbox, self.local_asn, r) {
                 sent.insert(adv.nlri.clone(), adv.clone());
                 outbox.tx.send(OutboundUpdate::AnnounceEvpn(adv));
@@ -607,7 +627,10 @@ impl BgpRib {
             return;
         };
         let sent = self.evpn_adj_rib_out.entry(peer).or_default();
-        for r in self.evpn_local.values().flat_map(HashMap::values) {
+        let mut local: Vec<&WireRoute> =
+            self.evpn_local.values().flat_map(HashMap::values).collect();
+        local.sort_by_key(|r| evpn_send_rank(&nlri_of(r)));
+        for r in local {
             if !keys.iter().any(|k| k.covers_any(&r.ext_communities)) {
                 continue;
             }
@@ -926,5 +949,36 @@ mod tests {
                 "{r:?}"
             );
         }
+    }
+
+    /// #1990: Type-4 before Type-1 before the rest, whatever the input order.
+    #[test]
+    fn send_rank_puts_the_ethernet_segment_first() {
+        let rd = crate::vpn::Rd::default();
+        let o: IpAddr = "192.0.2.1".parse().unwrap();
+        let esi = crate::evpn::Esi::default();
+        let mut v = vec![
+            EvpnNlri::InclusiveMulticast {
+                rd,
+                tag: 0,
+                origin: o,
+            },
+            EvpnNlri::EthernetAd {
+                rd,
+                esi,
+                tag: 5,
+                label: 5,
+            },
+            EvpnNlri::EthernetSegment { rd, esi, origin: o },
+            EvpnNlri::EthernetAd {
+                rd,
+                esi,
+                tag: 0,
+                label: 0,
+            },
+        ];
+        v.sort_by_key(evpn_send_rank);
+        let types: Vec<u8> = v.iter().map(EvpnNlri::route_type).collect();
+        assert_eq!(types, [4, 1, 1, 3]);
     }
 }

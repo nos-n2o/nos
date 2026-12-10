@@ -167,6 +167,7 @@ edge-1(t1/bgp-instance:r1/peer-group:pg-evpn)> set evpn-import-policy only-tenan
 - Only remote MAC entries count: not neighbours (IP bindings), flood entries, or MACs pinned to one of our own segments.
 - A remote Type-2 for a MAC learned locally is still installed (bgpd's MAC mobility arbitrates and freezes a MAC that moves too often); the cap bounds the damage a peer can do.
 - Type-1/Type-4 ES check: `nos-fdbd` counts a Type-4 for the single-active backup choice (below) only when it carries that segment's ES-Import route target (RFC 7432 section 7.6), for any segment, attached or not. The DF election of a segment this domain is attached to matches Type-4s on the exact ESI and never reads another segment's, and ignores a Type-4 without that ESI's ES-Import route target (warning `evpn type-4 ignored, es-import rt mismatch`, once per change; #1521).
+- Send order: `nos-fdbd` and `nos-bgpd` send local Type-4 routes first, then Type-1, then the rest. FRR re-sends a modulo ES route (algorithm and preference 0) to zebra only when those values change, so a Type-1 ahead of the Type-4 left the NOS VTEP without its ES route (#1990).
 
 ### Also advertise IP addresses
 

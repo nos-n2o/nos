@@ -316,7 +316,7 @@ async fn esi_steps(w: &World) -> anyhow::Result<()> {
     })
     .await
     .map_err(|e| {
-        anyhow::anyhow!("step 2, zebra listed the NOS VTEP but not service-carving: {e:#}")
+        anyhow::anyhow!("step 2, zebra listed the NOS VTEP but not service-carving (zebra holds the NOS VTEP without ESR: FRR does not re-send an ESR whose alg/pref are 0/0 after the per-EVI A-D; NOS must send the Type-4 first, #1990): {e:#}")
     })?;
     let es = es_of(&es);
     log(format!(

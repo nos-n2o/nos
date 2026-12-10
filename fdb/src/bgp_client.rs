@@ -73,7 +73,9 @@ async fn run(
             continue;
         }
         let budget = nos_proto::fdb::evpn_push_budget();
-        let full = EvpnUpdate::Full(current.routes.values().cloned().collect());
+        let mut routes: Vec<EvpnRoute> = current.routes.values().cloned().collect();
+        routes.sort_by_key(send_rank);
+        let full = EvpnUpdate::Full(routes);
         if !send(&mut writer, &domain, full, budget).await {
             warn!(bgp_instance = %name, "failed to send the initial evpn snapshot to nos-bgpd, retrying");
             retry_wait(&mut target_rx, &mut shutdown).await;
@@ -141,6 +143,16 @@ async fn retry_wait(
     }
 }
 
+/// Type-4 first, then Type-1, then the rest: FRR drops a modulo ESR that
+/// arrives after the per-EVI A-D (same rank as `nos-bgpd`'s, #1990).
+fn send_rank(r: &EvpnRoute) -> u8 {
+    match r.key {
+        EvpnKey::EthernetSegment { .. } => 0,
+        EvpnKey::EthernetAd { .. } => 1,
+        _ => 2,
+    }
+}
+
 /// The `Add`/`Remove`s that bring `last_sent` up to `new`. Pure, tested.
 fn diff(
     last_sent: &HashMap<EvpnKey, EvpnRoute>,
@@ -151,6 +163,10 @@ fn diff(
         .filter(|(k, r)| last_sent.get(*k) != Some(*r))
         .map(|(_, r)| EvpnUpdate::Add(r.clone()))
         .collect();
+    out.sort_by_key(|u| match u {
+        EvpnUpdate::Add(r) => send_rank(r),
+        _ => 2,
+    });
     out.extend(
         last_sent
             .keys()
@@ -220,5 +236,32 @@ mod tests {
         let budget = nos_proto::fdb::evpn_push_budget();
         assert!(send(&mut whole, "bd1", EvpnUpdate::Full(routes), budget).await);
         assert_eq!(whole.len(), 1);
+    }
+
+    /// #1990: the ES route goes before the per-EVI A-D and the MACs.
+    #[test]
+    fn send_rank_orders_type4_then_type1_then_the_rest() {
+        let origin: std::net::IpAddr = "192.0.2.1".parse().unwrap();
+        let mk = |key: EvpnKey| EvpnRoute { key, ..route(1).1 };
+        let mut v = vec![
+            route(1).1,
+            mk(EvpnKey::EthernetAd {
+                rd: [0; 8],
+                esi: Default::default(),
+                tag: 1,
+                origin,
+            }),
+            mk(EvpnKey::EthernetSegment {
+                rd: [0; 8],
+                esi: Default::default(),
+                origin,
+            }),
+        ];
+        v.sort_by_key(send_rank);
+        let ranks: Vec<u8> = v.iter().map(send_rank).collect();
+        assert_eq!(ranks, [0, 1, 2]);
+        let new: HashMap<_, _> = v.into_iter().map(|r| (r.key.clone(), r)).collect();
+        let d = diff(&HashMap::new(), &new);
+        assert!(matches!(&d[0], EvpnUpdate::Add(r) if send_rank(r) == 0));
     }
 }
