@@ -1307,7 +1307,8 @@ async fn mrouted_queries_are_served() {
         R::SubscribeMembership
         | R::SubscribeSgInterest
         | R::PushInterest { .. }
-        | R::SetGatewayDr { .. } => E::Error("boom".into()),
+        | R::SetGatewayDr { .. }
+        | R::PushRelaySources { .. } => E::Error("boom".into()),
     });
     let broken = dir.path().join("broken.sock");
     serve(&broken, ("mrouted", ""), |_: R| E::Error("boom".into()));

@@ -488,8 +488,15 @@ async fn ipmg(r: &Router) -> anyhow::Result<()> {
 /// router-c's listener (once, TTL 7); router-a, the non-DF on bd-r, routes it
 /// to its own bd-r listener with no copy to router-c (no VXLAN MDB entry for
 /// router-c's SMET); router-a never routes the relayed source into the SBD.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "a, b, c are the routers, w the world"
+)]
 pub async fn evpn_oism_ipmg(w: &mut World) -> anyhow::Result<()> {
     const RD_C: &str = "65003:5000";
+    // Each listener gets every packet once, routed once (TTL 7): a second
+    // copy (more than N, or TTL 6) would be a duplicate path.
+    const N: u32 = 60;
     w.start_many(vec![
         (A, Some(pe_flags(A, L3_RD_A)), &[]),
         (B, Some(pe_flags(B, L3_RD_B)), &[]),
@@ -685,9 +692,6 @@ pub async fn evpn_oism_ipmg(w: &mut World) -> anyhow::Result<()> {
     ))
     .await?;
 
-    // Each listener gets every packet once, routed once (TTL 7): a second
-    // copy (more than N, or TTL 6) would be a duplicate path.
-    const N: u32 = 60;
     for (rcv, who) in [
         (
             IPMG_RCV_B,

@@ -275,7 +275,8 @@ fn mrouted_reply(r: nos_proto::mroute::MroutedRequest) -> nos_proto::mroute::Mro
         R::SubscribeMembership
         | R::SubscribeSgInterest
         | R::PushInterest { .. }
-        | R::SetGatewayDr { .. } => E::Error("not here".into()),
+        | R::SetGatewayDr { .. }
+        | R::PushRelaySources { .. } => E::Error("not here".into()),
     }
 }
 
