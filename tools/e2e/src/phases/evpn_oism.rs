@@ -22,9 +22,10 @@ use serde_json::Value;
 
 use super::multicast::{host, stream};
 use crate::consts::{
-    HOST_IMAGE, L3_RD_A, L3_RD_B, L3_RT, L3_TABLE, L3_VNI, NETNS_HELPER_IMAGE, PYTHON_HELPER_IMAGE,
+    ASN_B, ASN_C, HOST_IMAGE, IP_A, IP_B, IP_C, L3_RD_A, L3_RD_B, L3_RT, L3_TABLE, L3_VNI,
+    NETNS_HELPER_IMAGE, PYTHON_HELPER_IMAGE,
 };
-use crate::router::{log, strings, Id, Router, A, B};
+use crate::router::{log, strings, Id, Router, A, B, C};
 use crate::world::World;
 
 const NET_HOSTS: &str = "nos-verify-net-oism";
@@ -397,6 +398,702 @@ pub async fn evpn_oism(w: &mut World) -> anyhow::Result<()> {
     for h in [SRC, RCV_C, RCV_B] {
         w.dock.container_remove(h).await;
     }
+    w.dock.network_remove(NET_HOSTS).await;
+    Ok(())
+}
+
+/// `evpn-oism-ipmg`'s second VNI of the SBD (`oism-pmsi-vni`).
+const SBD_PMSI_VNI: u32 = 10399;
+const NET_IPMG: &str = "nos-verify-net-oism-ipmg";
+const IPMG_SRC: &str = "e2e-ipmg-src";
+const IPMG_RCV_C: &str = "e2e-ipmg-c";
+const IPMG_RCV_B: &str = "e2e-ipmg-b";
+const IPMG_RCV_A: &str = "e2e-ipmg-a";
+/// The source host on router-c's `bd-s` and the group every listener joins.
+const IPMG_SOURCE: &str = "10.211.0.9";
+const IPMG_G: &str = "239.211.1.1";
+/// `bd-s` (router-a, router-c) and `bd-r` (router-a, router-b, router-c).
+/// RFC 8584 modulo over the IPMG routers (router-a 10.50.0.2, router-b
+/// 10.50.0.3): VNI 10211 has router-a alone, odd VNI 10213 picks index 1,
+/// router-b. Deterministic.
+const BD_S_VNI: u32 = 10211;
+const BD_R_VNI: u32 = 10213;
+
+/// `me`'s IP-VRF flags with one more EVPN peer-group `pg` toward `peer`.
+fn mesh_flags(me: Id, rd: &str, pg: &str, remote_as: u32, peer: &str) -> Vec<String> {
+    let mut f = strings(&[
+        "--address",
+        &format!("{}/24", me.ip),
+        "--asn",
+        &me.asn.to_string(),
+        "--router-id",
+        me.rid,
+        "--remote-as",
+        &remote_as.to_string(),
+        "--peer",
+        peer,
+    ]);
+    f.extend(
+        pe_flags(me, rd)
+            .into_iter()
+            .skip(me.base_flags().len())
+            .map(|v| if v == "pg-evpn" { pg.to_string() } else { v }),
+    );
+    f
+}
+
+/// A plain (non-OISM) domain of router-c in `tenant`, its hosts advertised
+/// as MAC+IP; `snoop` gives it the RFC 9251 proxy (and a bridge querier).
+fn plain_domain(name: &str, vni: u32, addr: &str, snoop: bool) -> BroadcastDomain {
+    BroadcastDomain {
+        igmp_snooping: snoop,
+        igmp_version: snoop.then_some(3),
+        mld_snooping: false,
+        mld_version: None,
+        multicast_querier: snoop,
+        multicast: MulticastInterface::default(),
+        arp_redistribute: Some("r1".into()),
+        ..domain(name, vni, &format!("65003:{vni}"), &[addr], false)
+    }
+}
+
+/// `ipmg` on `r`'s OISM table, the SBD with its second VNI.
+async fn ipmg(r: &Router) -> anyhow::Result<()> {
+    r.edit(|c| {
+        let t = c
+            .routing_tables
+            .iter_mut()
+            .find(|t| t.name == L3_TABLE)
+            .context("no tenant table")?;
+        t.multicast_routing.oism.ipmg = true;
+        if let Some(d) = c.broadcast_domains.iter_mut().find(|d| d.oism_sbd) {
+            d.oism_pmsi_vni = Some(SBD_PMSI_VNI);
+        }
+        Ok(())
+    })
+    .await
+    .map(drop)
+}
+
+/// `evpn-oism-ipmg` (#1834, RFC 9625 section 5.2.1): three PEs in a full
+/// EVPN mesh, all with the IP-VRF `tenant`. router-a and router-b run OISM
+/// with `ipmg`; router-c sets no OISM bit. `bd-s` (router-a, router-c; the
+/// source behind router-c, which does not snoop there: it floods), `bd-r`
+/// (all three; listeners behind router-a and router-c), `bd-b` (router-b, a
+/// listener) and the SBD (router-a, router-b, second VNI 10399).
+/// Proves: the IPMG bits and the SBD's S-PMSI A-D with its own label;
+/// router-a is bd-s's IPMG-DF and relays router-c's stream into the SBD's
+/// second device (router-b's listener gets each packet once, TTL 7: routed by
+/// router-b only); router-b is bd-r's IPMG-DF and routes the stream to
+/// router-c's listener (once, TTL 7); router-a, the non-DF on bd-r, routes it
+/// to its own bd-r listener with no copy to router-c (no VXLAN MDB entry for
+/// router-c's SMET); router-a never routes the relayed source into the SBD.
+pub async fn evpn_oism_ipmg(w: &mut World) -> anyhow::Result<()> {
+    const RD_C: &str = "65003:5000";
+    w.start_many(vec![
+        (A, Some(pe_flags(A, L3_RD_A)), &[]),
+        (B, Some(pe_flags(B, L3_RD_B)), &[]),
+        (C, Some(pe_flags(C, RD_C)), &[]),
+    ])
+    .await?;
+    let (a, b, c) = (w.a()?, w.b()?, w.c()?);
+    a.provision_flags(&mesh_flags(A, L3_RD_A, "pg-c", ASN_C, IP_C.s()))
+        .await?;
+    b.provision_flags(&mesh_flags(B, L3_RD_B, "pg-c", ASN_C, IP_C.s()))
+        .await?;
+    c.provision_flags(&mesh_flags(C, RD_C, "pg-b", ASN_B, IP_B.s()))
+        .await?;
+    for (r, peers) in [
+        (a, [IP_B.s(), IP_C.s()]),
+        (b, [IP_A.s(), IP_C.s()]),
+        (c, [IP_A.s(), IP_B.s()]),
+    ] {
+        for peer in peers {
+            r.wait(&format!("bgp session established.*{peer}")).await?;
+        }
+    }
+    w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
+    w.dock.ensure_helper_image(PYTHON_HELPER_IMAGE).await?;
+    w.dock.ensure_helper_image(HOST_IMAGE).await?;
+    for router in ["router-a", "router-b", "router-c"] {
+        w.dock
+            .in_netns(
+                NETNS_HELPER_IMAGE,
+                router,
+                &[
+                    "sh",
+                    "-c",
+                    "echo 1 > /proc/sys/net/ipv4/udp_l3mdev_accept; \
+                     echo 1 > /proc/sys/net/ipv4/ip_forward",
+                ],
+            )
+            .await?;
+    }
+    if !w.dock.network_exists(NET_IPMG).await {
+        w.dock.network_create(NET_IPMG, &[], false).await?;
+    }
+    for (router, link, host_name) in [
+        ("router-c", "eth1", IPMG_SRC),
+        ("router-c", "eth2", IPMG_RCV_C),
+        ("router-b", "eth1", IPMG_RCV_B),
+        ("router-a", "eth1", IPMG_RCV_A),
+    ] {
+        w.dock.start_host(host_name, HOST_IMAGE, NET_IPMG).await?;
+        w.ensure_veth_to(router, link, host_name, HL).await?;
+        w.set_link(host_name, HL, true).await?;
+    }
+
+    log("router-a and router-b: OISM with ipmg; router-c: plain domains");
+    oism(
+        a,
+        ["10.199.0.1/24", "fd99::1/64"],
+        65001,
+        vec![
+            domain("bd-s", BD_S_VNI, "65001:10211", &["10.211.0.1/24"], false),
+            domain("bd-r", BD_R_VNI, "65001:10213", &["10.213.0.1/24"], false),
+        ],
+        &[("eth1", "bd-r")],
+    )
+    .await?;
+    oism(
+        b,
+        ["10.199.0.2/24", "fd99::2/64"],
+        65002,
+        vec![
+            domain("bd-r", BD_R_VNI, "65002:10213", &["10.213.0.2/24"], false),
+            domain("bd-b", 10212, "65002:10212", &["10.212.0.1/24"], false),
+        ],
+        &[("eth1", "bd-b")],
+    )
+    .await?;
+    ipmg(a).await?;
+    ipmg(b).await?;
+    c.edit(|cfg| {
+        for d in [
+            plain_domain("bd-s", BD_S_VNI, "10.211.0.3/24", false),
+            plain_domain("bd-r", BD_R_VNI, "10.213.0.3/24", true),
+        ] {
+            cfg.broadcast_domains.retain(|x| x.name != d.name);
+            cfg.broadcast_domains.push(d);
+        }
+        port(cfg, "eth1", "bd-s");
+        port(cfg, "eth2", "bd-r");
+        Ok(())
+    })
+    .await?;
+    let pmsi_vx = vxlan_name(SBD_PMSI_VNI);
+
+    log("the SBD Type-3s carry ipmg; the SBD's S-PMSI A-D floods the second device");
+    for r in [a, b] {
+        r.wait_state("/v1/bgp/evpn", 90, |v| {
+            let s = v.to_string();
+            s.contains("oism,oism-sbd,ipmg") && s.contains("\"route_type\":10")
+        })
+        .await?;
+    }
+    for (r, peer) in [(a, IP_B), (b, IP_A)] {
+        r.wait(&format!(
+            "oism pmsi flood entry installed domain=sbd vni={SBD_PMSI_VNI} vtep={peer}"
+        ))
+        .await?;
+    }
+
+    log("IPMG-DF: router-a on bd-s, router-b on bd-r; router-a relays router-c's multicast");
+    a.wait("oism roles domain=bd-s peg_dr=None ipmg_df=Some(true)")
+        .await?;
+    a.wait("oism roles domain=bd-r peg_dr=None ipmg_df=Some(false)")
+        .await?;
+    b.wait("oism roles domain=bd-r peg_dr=None ipmg_df=Some(true)")
+        .await?;
+    a.wait(&format!(
+        "oism ipmg relay set domain=bd-s peers={IP_C} target={pmsi_vx}"
+    ))
+    .await?;
+
+    log("the source host's ARP makes router-c advertise it: a relayed source");
+    w.dock
+        .in_netns(
+            NETNS_HELPER_IMAGE,
+            IPMG_SRC,
+            &[
+                "ip",
+                "addr",
+                "replace",
+                &format!("{IPMG_SOURCE}/24"),
+                "dev",
+                HL,
+            ],
+        )
+        .await?;
+    // The host image has `ping`, the netns helper does not.
+    let (code, out) = w
+        .dock
+        .exec(IPMG_SRC, &["ping", "-c", "3", "-W", "1", "10.211.0.3"])
+        .await?;
+    if code != 0 {
+        bail!("the source host cannot ping router-c's bd-s SVI: {out}");
+    }
+    a.wait(&format!(
+        "oism relayed sources changed table={L3_TABLE} domain=bd-s sources={IPMG_SOURCE}"
+    ))
+    .await?;
+
+    log(format!(
+        "listeners join {IPMG_G}: behind router-c (bd-r), router-b (bd-b), router-a (bd-r)"
+    ));
+    let mut c_smet = false;
+    for _ in 0..20 {
+        host(w, IPMG_RCV_C, &["igmp3", HL, "10.213.0.9", IPMG_G]).await?;
+        let v = b
+            .rest_expect(Method::GET, "/v1/bgp/evpn", None, 200)
+            .await?;
+        if v.contains("\"route_type\":6") && v.contains(IPMG_G) {
+            c_smet = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+    if !c_smet {
+        bail!("router-c's bd-r SMET for {IPMG_G} never reached router-b");
+    }
+    a.wait(&format!(
+        "oism ipmg non-df suppression changed domain=bd-r pes={IP_C}"
+    ))
+    .await?;
+    b.wait(&format!(
+        "oism remote interest changed table={L3_TABLE} domain=bd-r flows=\\*,{IPMG_G}"
+    ))
+    .await?;
+    join(
+        w,
+        b,
+        IPMG_RCV_B,
+        &["igmp3", HL, "10.212.0.9", IPMG_G],
+        IPMG_G,
+    )
+    .await?;
+    join(
+        w,
+        a,
+        IPMG_RCV_A,
+        &["igmp3", HL, "10.213.0.8", IPMG_G],
+        IPMG_G,
+    )
+    .await?;
+    a.wait(&format!(
+        "oism remote interest changed table={L3_TABLE} domain=sbd flows=\\*,{IPMG_G}"
+    ))
+    .await?;
+
+    // Each listener gets every packet once, routed once (TTL 7): a second
+    // copy (more than N, or TTL 6) would be a duplicate path.
+    const N: u32 = 60;
+    for (rcv, who) in [
+        (
+            IPMG_RCV_B,
+            "router-b's bd-b listener (relay, routed by router-b)",
+        ),
+        (
+            IPMG_RCV_C,
+            "router-c's bd-r listener (routed by the bd-r IPMG-DF)",
+        ),
+        (IPMG_RCV_A, "router-a's bd-r listener (routed locally)"),
+    ] {
+        let mut got = (0, 0);
+        for _ in 0..3 {
+            got = stream(w, (IPMG_SRC, HL), (rcv, HL), IPMG_SOURCE, IPMG_G, N).await?;
+            if got.0 >= N * 95 / 100 {
+                break;
+            }
+        }
+        if got.0 < N * 95 / 100 || got.0 > N || got.1 != 7 {
+            bail!(
+                "{who}: {} of {N} packets with ttl {} (want >= {}, at most {N}, ttl 7)",
+                got.0,
+                got.1,
+                N * 95 / 100
+            );
+        }
+    }
+    // router-a routes the relayed source into its bd-r listener only.
+    let am = a.rest_expect(Method::GET, "/v1/mroute", None, 200).await?;
+    let av: Value = serde_json::from_str(&am)?;
+    if !entries(&av, IPMG_G)
+        .iter()
+        .all(|e| e["source"] != IPMG_SOURCE || e["oifs"].as_array().is_some_and(|o| o.len() == 1))
+    {
+        bail!("router-a routes the relayed source into more than its bd-r: {am}");
+    }
+
+    for h in [IPMG_SRC, IPMG_RCV_C, IPMG_RCV_B, IPMG_RCV_A] {
+        w.dock.container_remove(h).await;
+    }
+    w.dock.network_remove(NET_IPMG).await;
+    Ok(())
+}
+
+const NET_PEG: &str = "nos-verify-net-oism-peg";
+const PEG_SUBNET: &str = "10.230.0.0/24";
+/// router-a's end of the PIM link, and FRR's (also the RP).
+const PEG_A: &str = "10.230.0.2";
+const PEG_F: &str = "10.230.0.3";
+const PEG_SRC_A: &str = "e2e-peg-src-a";
+const PEG_SRC_B: &str = "e2e-peg-src-b";
+const PEG_RCV_B: &str = "e2e-peg-rcv-b";
+/// A source behind router-a's bd-a (ASM, registered to FRR) and behind
+/// router-b's bd-b (SSM, joined by FRR).
+const PEG_SOURCE_A: &str = "10.201.0.9";
+const PEG_SOURCE_B: &str = "10.202.0.9";
+/// The source on FRR's `s1`/`s0` veth (an external source).
+const PEG_SOURCE_F: &str = "10.231.0.9";
+const PEG_G_ASM: &str = "239.230.1.1";
+const PEG_G_SSM: &str = "232.230.1.1";
+const PEG_G_EXT: &str = "232.231.1.1";
+
+/// FRR as the external PIM router and RP for 239/8: PIM on `eth0` (toward
+/// router-a) and on `s0`, a veth whose peer `s1` the harness sends from and
+/// counts on; the tenant's subnets via router-a.
+fn peg_frr_conf() -> String {
+    format!(
+        "frr defaults traditional\nhostname router-f\n!\n\
+         ip route 10.0.0.0/8 {PEG_A}\n!\n\
+         interface eth0\n ip pim\n ip pim hello 5\nexit\n!\n\
+         interface s0\n ip pim\n ip igmp\n ip igmp version 3\nexit\n!\n\
+         router pim\n rp {PEG_F} 239.0.0.0/8\nexit\n"
+    )
+}
+
+/// One `vtysh` configuration line on `s0` of router-f.
+async fn frr_s0(w: &World, line: &str) -> anyhow::Result<()> {
+    let (code, out) = w
+        .dock
+        .exec(
+            "router-f",
+            &[
+                "vtysh",
+                "-c",
+                "configure terminal",
+                "-c",
+                "interface s0",
+                "-c",
+                line,
+            ],
+        )
+        .await?;
+    anyhow::ensure!(code == 0, "FRR `{line}` failed: {out}");
+    Ok(())
+}
+
+/// `peg` and the RP on `r`'s OISM table; on router-a (`pim_link`) also the
+/// PIM link `eth1` in `tenant` and the route to FRR's `s0` subnet.
+async fn peg_router(r: &Router, pim_link: bool) -> anyhow::Result<()> {
+    r.edit(move |c| {
+        if pim_link {
+            let mut m = MulticastInterface {
+                igmp: true,
+                ..MulticastInterface::default()
+            };
+            m.pim.enabled = true;
+            m.pim.hello_interval = Some(5);
+            m.pim.join_prune_interval = Some(10);
+            c.interfaces.retain(|i| i.name != "eth1");
+            c.interfaces.push(Interface {
+                name: "eth1".into(),
+                subinterfaces: vec![nos_proto::Subinterface {
+                    tag: 0,
+                    addresses: vec![InterfaceAddress {
+                        address: format!("{PEG_A}/24").parse()?,
+                        label: None,
+                    }],
+                    routing_table: Some(L3_TABLE.into()),
+                    multicast: m,
+                    ..nos_proto::Subinterface::default()
+                }],
+                ..Interface::default()
+            });
+        }
+        let t = c
+            .routing_tables
+            .iter_mut()
+            .find(|t| t.name == L3_TABLE)
+            .context("no tenant table")?;
+        t.multicast_routing.oism.peg = true;
+        t.multicast_routing.rp = vec![nos_proto::StaticRp {
+            address: PEG_F.parse()?,
+            groups: vec!["239.0.0.0/8".parse()?],
+            r#override: false,
+        }];
+        if !pim_link {
+            return Ok(());
+        }
+        let name = t
+            .static_routing_instance
+            .get_or_insert_with(|| "peg-static".into())
+            .clone();
+        if !c.static_routing_instances.iter().any(|i| i.name == name) {
+            c.static_routing_instances
+                .push(nos_proto::StaticRoutingInstance {
+                    name: name.clone(),
+                    ..Default::default()
+                });
+        }
+        let i = c
+            .static_routing_instances
+            .iter_mut()
+            .find(|i| i.name == name)
+            .context("no static instance")?;
+        i.routes.push(serde_json::from_value(
+            serde_json::json!({"subnet": "10.231.0.0/24", "gateway": PEG_F}),
+        )?);
+        Ok(())
+    })
+    .await
+    .map(drop)
+}
+
+/// A PIM-enabled domain SVI (RFC 9625 section 7).
+fn pim_domain(name: &str, vni: u32, rd: &str, addr: &str) -> BroadcastDomain {
+    let mut d = domain(name, vni, rd, &[addr], false);
+    d.multicast.pim.enabled = true;
+    d.multicast.pim.hello_interval = Some(5);
+    d
+}
+
+/// `evpn-oism-peg` (#1834, RFC 9625 sections 6.1.4, 6.2 and 7): router-a
+/// and router-b run OISM with `peg`; FRR (`router-f`, `pimd`) is the
+/// external PIM router on router-a's `eth1` and the RP of 239/8. Proves:
+/// the PIM adjacency router-a/FRR; PIM on a stretched domain's SVIs
+/// (section 7) makes router-a and router-b neighbours over it with one DR;
+/// an external `(S,G)` join for a source behind router-b becomes router-a's
+/// SBD-SMET `(S,G)` and the stream reaches FRR (TTL 5: router-b, router-a,
+/// FRR), withdrawn on the leave; router-a, the PEG DR of bd-a, registers
+/// bd-a's source to FRR (`pim register-stop received`); an external source
+/// behind FRR reaches router-b's listener (TTL 5); `gateway-bd` makes
+/// router-a want every flow on bd-a (`(*,*)`).
+pub async fn evpn_oism_peg(w: &mut World) -> anyhow::Result<()> {
+    w.start_many(vec![
+        (A, Some(pe_flags(A, L3_RD_A)), &[]),
+        (B, Some(pe_flags(B, L3_RD_B)), &[]),
+    ])
+    .await?;
+    let (a, b) = (w.a()?, w.b()?);
+    a.established().await?;
+    b.established().await?;
+    w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
+    w.dock.ensure_helper_image(PYTHON_HELPER_IMAGE).await?;
+    w.dock.ensure_helper_image(HOST_IMAGE).await?;
+    // The PIM link first: docker names it eth1, before any veth.
+    if !w.dock.network_exists(NET_PEG).await {
+        w.dock.network_create(NET_PEG, &[PEG_SUBNET], false).await?;
+    }
+    w.dock
+        .network_connect_ip(NET_PEG, "router-a", PEG_A)
+        .await?;
+    for router in ["router-a", "router-b"] {
+        w.dock
+            .in_netns(
+                NETNS_HELPER_IMAGE,
+                router,
+                &[
+                    "sh",
+                    "-c",
+                    "echo 1 > /proc/sys/net/ipv4/udp_l3mdev_accept; \
+                     echo 1 > /proc/sys/net/ipv4/ip_forward",
+                ],
+            )
+            .await?;
+    }
+    if !w.dock.network_exists(NET_HOSTS).await {
+        w.dock.network_create(NET_HOSTS, &[], false).await?;
+    }
+    for (router, link, host_name) in [
+        ("router-a", "eth2", PEG_SRC_A),
+        ("router-b", "eth1", PEG_SRC_B),
+        ("router-b", "eth2", PEG_RCV_B),
+    ] {
+        w.dock.start_host(host_name, HOST_IMAGE, NET_HOSTS).await?;
+        w.ensure_veth_to(router, link, host_name, HL).await?;
+        w.set_link(host_name, HL, true).await?;
+    }
+    super::frr::frr_start(
+        w,
+        "router-f",
+        NET_PEG,
+        PEG_F,
+        &["pimd", "staticd"],
+        "ip link add s0 type veth peer name s1 && ip addr add 10.231.0.1/24 dev s0 \
+         && ip link set s0 up && ip link set s1 up",
+        &peg_frr_conf(),
+    )
+    .await?;
+
+    log("router-a: OISM with peg, PIM toward FRR on eth1; router-b: OISM with peg");
+    oism(
+        a,
+        ["10.199.0.1/24", "fd99::1/64"],
+        65001,
+        vec![
+            domain("bd-a", 10201, "65001:10201", &["10.201.0.1/24"], false),
+            pim_domain("bd-p", 10209, "65001:10209", "10.209.0.1/24"),
+        ],
+        &[("eth2", "bd-a")],
+    )
+    .await?;
+    peg_router(a, true).await?;
+    oism(
+        b,
+        ["10.199.0.2/24", "fd99::2/64"],
+        65002,
+        vec![
+            domain("bd-b", 10202, "65002:10202", &["10.202.0.1/24"], false),
+            pim_domain("bd-p", 10209, "65002:10209", "10.209.0.2/24"),
+        ],
+        &[("eth1", "bd-b"), ("eth2", "bd-b")],
+    )
+    .await?;
+    peg_router(b, false).await?;
+    a.wait_state("/v1/pim/neighbors", 90, |v| v.to_string().contains(PEG_F))
+        .await?;
+    a.wait(&format!(
+        "oism peg dr changed table={L3_TABLE} domain=bd-a dr=true"
+    ))
+    .await?;
+
+    log("section 7: PIM on bd-p's SVIs, the two routers are neighbours over it, one DR");
+    for (r, peer) in [(a, "10.209.0.2"), (b, "10.209.0.1")] {
+        r.wait_state("/v1/pim/neighbors", 90, |v| v.to_string().contains(peer))
+            .await?;
+        r.wait(&format!(
+            "pim dr changed table={L3_TABLE} interface=.* dr=10.209.0.2"
+        ))
+        .await?;
+    }
+
+    log(format!(
+        "an external ({PEG_SOURCE_B},{PEG_G_SSM}) join on FRR: router-a's SBD-SMET (S,G)"
+    ));
+    frr_s0(w, &format!("ip igmp join-group {PEG_G_SSM} {PEG_SOURCE_B}")).await?;
+    b.wait_new(
+        &format!(
+            "oism remote interest changed table={L3_TABLE} domain=sbd flows={PEG_SOURCE_B},{PEG_G_SSM}"
+        ),
+        0,
+        90,
+    )
+    .await?;
+    let mut got = (0, 0);
+    for _ in 0..3 {
+        got = stream(
+            w,
+            (PEG_SRC_B, HL),
+            ("router-f", "s1"),
+            PEG_SOURCE_B,
+            PEG_G_SSM,
+            50,
+        )
+        .await?;
+        if got.0 >= 45 {
+            break;
+        }
+    }
+    if got.0 < 45 || got.1 != 5 {
+        bail!(
+            "FRR's listener got {} of 50 packets from router-b's source, ttl {} (want ttl 5)",
+            got.0,
+            got.1
+        );
+    }
+    let cleared = format!("oism remote interest changed table={L3_TABLE} domain=sbd flows=$");
+    let base = b.count(&cleared);
+    frr_s0(
+        w,
+        &format!("no ip igmp join-group {PEG_G_SSM} {PEG_SOURCE_B}"),
+    )
+    .await?;
+    b.wait_new(&cleared, base, 120).await?;
+
+    log(format!(
+        "router-a, PEG DR of bd-a, registers ({PEG_SOURCE_A},{PEG_G_ASM}) to FRR, the RP"
+    ));
+    frr_s0(w, &format!("ip igmp join-group {PEG_G_ASM}")).await?;
+    let stop = format!(
+        "pim register-stop received table={L3_TABLE} source={PEG_SOURCE_A} group={PEG_G_ASM}"
+    );
+    let base = a.count(&stop);
+    let (got, _) = stream(
+        w,
+        (PEG_SRC_A, HL),
+        ("router-f", "s1"),
+        PEG_SOURCE_A,
+        PEG_G_ASM,
+        50,
+    )
+    .await?;
+    a.wait_new(&stop, base, 30).await?;
+    if got < 25 {
+        bail!("FRR's listener got {got} of 50 packets of bd-a's registered source");
+    }
+
+    log(format!(
+        "an external source ({PEG_SOURCE_F},{PEG_G_EXT}) behind FRR reaches router-b's listener"
+    ));
+    join(
+        w,
+        b,
+        PEG_RCV_B,
+        &["igmp3", HL, "10.202.0.8", PEG_G_EXT, PEG_SOURCE_F],
+        PEG_G_EXT,
+    )
+    .await?;
+    a.wait(&format!(
+        "oism remote interest changed table={L3_TABLE} domain=sbd flows={PEG_SOURCE_F},{PEG_G_EXT}"
+    ))
+    .await?;
+    let mut got = (0, 0);
+    for _ in 0..3 {
+        got = stream(
+            w,
+            ("router-f", "s1"),
+            (PEG_RCV_B, HL),
+            PEG_SOURCE_F,
+            PEG_G_EXT,
+            50,
+        )
+        .await?;
+        if got.0 >= 45 {
+            break;
+        }
+    }
+    if got.0 < 45 || got.1 != 5 {
+        bail!(
+            "router-b's listener got {} of 50 packets of FRR's source, ttl {} (want ttl 5)",
+            got.0,
+            got.1
+        );
+    }
+
+    log("gateway-bd bd-a (section 6.2): router-a wants every flow on bd-a");
+    a.edit(|c| {
+        let t = c
+            .routing_tables
+            .iter_mut()
+            .find(|t| t.name == L3_TABLE)
+            .context("no tenant table")?;
+        t.multicast_routing.oism.gateway_bd = Some("bd-a".into());
+        Ok(())
+    })
+    .await?;
+    a.wait(&format!(
+        "oism remote interest changed table={L3_TABLE} domain=bd-a flows=\\*,0.0.0.0,\\*,::"
+    ))
+    .await?;
+
+    for h in [PEG_SRC_A, PEG_SRC_B, PEG_RCV_B] {
+        w.dock.container_remove(h).await;
+    }
+    w.dock.container_remove("router-f").await;
+    w.dock.network_disconnect(NET_PEG, "router-a").await;
+    w.dock.network_remove(NET_PEG).await;
     w.dock.network_remove(NET_HOSTS).await;
     Ok(())
 }
