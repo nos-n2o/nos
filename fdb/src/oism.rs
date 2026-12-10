@@ -38,6 +38,10 @@ pub struct OismReady {
     pub pim: bool,
     /// `oism-pmsi-vni`: the label of our S-PMSI A-D `(C-*,C-*)`.
     pub pmsi_vni: Option<u32>,
+    /// `tenant-router-case` (RFC 9625 section 3.3).
+    pub case: nos_proto::schema::multicast::OismTenantRouterCase,
+    /// This domain is the table's `gateway-bd` (section 6.2).
+    pub gateway: bool,
 }
 
 impl OismReady {
@@ -131,6 +135,50 @@ pub fn tenant_groups(
     out
 }
 
+/// The `(*,*)` flows of both families (RFC 9625 §4.1): the unspecified group.
+#[must_use]
+pub fn wildcard_groups() -> [Group; 2] {
+    [
+        Group {
+            source: None,
+            group: IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
+            flags: V2 | V3 | IE,
+        },
+        Group {
+            source: None,
+            group: IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED),
+            flags: V1 | V2 | IE,
+        },
+    ]
+}
+
+/// The SMETs a domain originates (`local` its bridge's own memberships):
+/// the SBD its table's tenant flows; another domain nothing in cases 1 and
+/// 2, its own groups in case 3 (single-bd: its tenant router may need them);
+/// and a `(*,*)` on the gateway domain (section 6.2) or where this PE is the
+/// PEG DR (section 6.1.4). `None`: not OISM, the RFC 9251 rules apply.
+#[must_use]
+pub fn smet_groups(
+    o: Option<&OismReady>,
+    gateway_dr: Option<bool>,
+    local: &BTreeSet<Group>,
+    tenant: &BTreeSet<Group>,
+) -> Option<BTreeSet<Group>> {
+    let o = o?;
+    if o.sbd {
+        return Some(tenant.clone());
+    }
+    let mut v = if o.case == nos_proto::schema::multicast::OismTenantRouterCase::SingleBd {
+        local.clone()
+    } else {
+        BTreeSet::new()
+    };
+    if o.gateway || gateway_dr == Some(true) {
+        v.extend(wildcard_groups());
+    }
+    Some(v)
+}
+
 /// A received route is for this domain: one of our import RTs.
 fn ours(rt_import: &[u64], route: &EvpnRoute) -> bool {
     route.ext_communities.iter().any(|c| rt_import.contains(c))
@@ -193,9 +241,17 @@ pub(crate) fn out(
             ipmg_df == Some(true) && peers.get(origin).is_some_and(|f| f & bits::OISM == 0)
         }
     };
-    let mut interest: Vec<InterestEntry> = received
-        .values()
-        .filter_map(|r| match &r.key {
+    let mut interest: Vec<InterestEntry> = (o.gateway)
+        .then(|| {
+            // Section 6.2: the gateway domain's ACs want every flow.
+            wildcard_groups().map(|g| InterestEntry {
+                source: None,
+                group: g.group,
+            })
+        })
+        .into_iter()
+        .flatten()
+        .chain(received.values().filter_map(|r| match &r.key {
             EvpnKey::SelectiveMulticast {
                 source,
                 group,
@@ -212,7 +268,7 @@ pub(crate) fn out(
                 })
             }
             _ => None,
-        })
+        }))
         .collect();
     interest.sort();
     interest.dedup();
@@ -246,7 +302,63 @@ mod tests {
             peg: false,
             pim: false,
             pmsi_vni: None,
+            case: nos_proto::schema::multicast::OismTenantRouterCase::NoRouter,
+            gateway: false,
         }
+    }
+
+    #[test]
+    fn smet_groups_follow_role_case_gateway_and_peg_dr() {
+        let local: BTreeSet<Group> = [Group {
+            source: None,
+            group: "239.1.1.1".parse().unwrap(),
+            flags: V2,
+        }]
+        .into();
+        let tenant: BTreeSet<Group> = [Group {
+            source: None,
+            group: "239.2.2.2".parse().unwrap(),
+            flags: V2,
+        }]
+        .into();
+        assert_eq!(smet_groups(None, None, &local, &tenant), None);
+        assert_eq!(
+            smet_groups(Some(&oism(true)), None, &local, &tenant),
+            Some(tenant.clone())
+        );
+        assert_eq!(
+            smet_groups(Some(&oism(false)), Some(false), &local, &tenant),
+            Some(BTreeSet::new())
+        );
+        let single = OismReady {
+            case: nos_proto::schema::multicast::OismTenantRouterCase::SingleBd,
+            ..oism(false)
+        };
+        assert_eq!(
+            smet_groups(Some(&single), None, &local, &tenant),
+            Some(local.clone())
+        );
+        let peg = smet_groups(Some(&oism(false)), Some(true), &local, &tenant).unwrap();
+        assert_eq!(peg, wildcard_groups().into_iter().collect());
+        let gw = OismReady {
+            gateway: true,
+            ..oism(false)
+        };
+        assert_eq!(
+            smet_groups(Some(&gw), None, &local, &tenant).unwrap().len(),
+            2
+        );
+        // The gateway domain wants every flow routed into it.
+        let o = out(
+            Some(&gw),
+            "192.0.2.1".parse().unwrap(),
+            100,
+            "br9",
+            &[RT],
+            &HashMap::new(),
+        );
+        assert_eq!(o.interest.len(), 2);
+        assert!(o.interest.iter().all(|e| e.group.is_unspecified()));
     }
 
     fn imet(origin: &str, flags: u16) -> EvpnRoute {

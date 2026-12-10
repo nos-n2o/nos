@@ -619,6 +619,8 @@ fn desired(
             ..
         } if *origin != r.vtep
             && r.inner_vlans.is_empty()
+            // `(*,*)` (RFC 9625) has no MDB form: unregistered groups flood.
+            && !group.is_unspecified()
             && route
                 .mcast
                 .is_some_and(|m| valid_for(group.is_ipv6(), m.flags)) =>
@@ -1495,13 +1497,19 @@ impl Fdb {
             domain: self.domain.clone(),
             bgp_instance: g.ready.as_ref().map(|r| r.bgp_instance.clone()),
             routes: g.ready.as_ref().map_or_default(|r| {
-                // OISM (RFC 9625 section 3.3 cases 1 and 2): the SBD
-                // originates the tenant's SBD-SMETs, the other domains none.
-                let groups = match &r.oism {
-                    Some(o) if o.sbd => &g.tenant,
-                    Some(_) => &BTreeSet::new(),
-                    None => &g.local_groups,
-                };
+                // OISM (RFC 9625): `oism::smet_groups` picks the SMETs.
+                let dr = crate::oism::out(
+                    r.oism.as_ref(),
+                    r.vtep,
+                    r.vni,
+                    &r.bridge,
+                    &r.rt_import,
+                    &g.received,
+                )
+                .gateway_dr;
+                let oism =
+                    crate::oism::smet_groups(r.oism.as_ref(), dr, &g.local_groups, &g.tenant);
+                let groups = oism.as_ref().unwrap_or(&g.local_groups);
                 local_routes(r, &g.local, &g.local_neigh, &g.es_down, groups, &g.sync_out)
             }),
         };
@@ -2121,6 +2129,10 @@ impl Fdb {
         if mcast_changed {
             self.sync_mcast(&mut g).await;
             self.publish_oism(&g);
+            // A Type-3 can move the PEG DR, and with it our `(*,*)` SMET.
+            if g.ready.as_ref().is_some_and(|r| r.oism.is_some()) {
+                self.publish(&g);
+            }
         }
     }
 
@@ -5783,6 +5795,8 @@ mod tests {
                 peg: true,
                 pim: false,
                 pmsi_vni: Some(7100),
+                case: nos_proto::schema::multicast::OismTenantRouterCase::NoRouter,
+                gateway: false,
             }),
             ..snooping()
         }
@@ -5872,7 +5886,17 @@ mod tests {
             flags: 0x06,
         }]))
         .await;
-        assert_eq!(t6(&bd.subscribe().borrow()), 0);
+        // Alone, it is the PEG DR: only the `(*,*)` pair (section 6.1.4).
+        let wild = bd
+            .subscribe()
+            .borrow()
+            .routes
+            .keys()
+            .filter(|k| {
+                matches!(k, EvpnKey::SelectiveMulticast { group, .. } if group.is_unspecified())
+            })
+            .count();
+        assert_eq!((t6(&bd.subscribe().borrow()), wild), (2, 2));
     }
 
     #[test]

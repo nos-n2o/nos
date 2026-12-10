@@ -915,7 +915,15 @@ impl Engine {
     /// announces each as an SBD-SMET `(S,G)` so the source's PE sends it here.
     #[must_use]
     pub fn sg_interest(&self) -> Vec<nos_proto::mroute::SgInterestEntry> {
-        if !self.routing.oism.peg {
+        // A PEG, or (RFC 9625 section 7) tenant routers on a PIM domain:
+        // a PIM join for an EVPN source becomes an SBD-SMET, never a join
+        // over the SBD.
+        let pim_domain = self.fams.iter().any(|f| {
+            f.links
+                .values()
+                .any(|l| l.domain.is_some() && l.pim.is_some())
+        });
+        if !self.routing.oism.enabled || !(self.routing.oism.peg || pim_domain) {
             return Vec::new();
         }
         let mut out = BTreeSet::new();

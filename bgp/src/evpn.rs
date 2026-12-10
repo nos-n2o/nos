@@ -373,12 +373,16 @@ impl fmt::Display for EvpnNlri {
     }
 }
 
-/// `:[S or *]:[G]:[origin]:[flags]`.
+/// `:[S or *]:[G or *]:[origin]:[flags]`.
 fn fmt_grp(g: &McastGroup, flags: u8) -> String {
     let src = g.source.map_or("*".to_string(), |s| s.to_string());
+    let grp = if g.group.is_unspecified() {
+        "*".to_string()
+    } else {
+        g.group.to_string()
+    };
     format!(
-        ":[{src}]:[{}]:[{}]:[{}]",
-        g.group,
+        ":[{src}]:[{grp}]:[{}]:[{}]",
         g.origin,
         fmt_flags(g.group.is_ipv6(), flags)
     )
@@ -461,12 +465,17 @@ impl<'a> Reader<'a> {
             128 => Some(self.ip(16)?),
             _ => return Err(WireError::InvalidNetworkField),
         };
+        // RFC 9625 §4.1: `(*,*)` has group length 0 too (wildcard group,
+        // kept as the unspecified address of the originator's family).
         let group = match self.u8()? {
-            32 => self.ip(4)?,
-            128 => self.ip(16)?,
+            0 if source.is_none() => None,
+            32 => Some(self.ip(4)?),
+            128 => Some(self.ip(16)?),
             _ => return Err(WireError::InvalidNetworkField),
         };
-        if source.is_some_and(|s| s.is_ipv4() != group.is_ipv4()) {
+        if let (Some(s), Some(g)) = (source, group)
+            && s.is_ipv4() != g.is_ipv4()
+        {
             return Err(WireError::InvalidNetworkField);
         }
         let origin = match self.u8()? {
@@ -474,6 +483,11 @@ impl<'a> Reader<'a> {
             128 => self.ip(16)?,
             _ => return Err(WireError::InvalidNetworkField),
         };
+        let group = group.unwrap_or(if origin.is_ipv4() {
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+        } else {
+            IpAddr::V6(Ipv6Addr::UNSPECIFIED)
+        });
         Ok(McastGroup {
             source,
             group,
@@ -673,7 +687,11 @@ fn put_group(out: &mut Vec<u8>, g: &McastGroup) {
         Some(s) => put_ip_with_len(out, s),
         None => out.push(0),
     }
-    put_ip_with_len(out, g.group);
+    if g.group.is_unspecified() {
+        out.push(0);
+    } else {
+        put_ip_with_len(out, g.group);
+    }
     put_ip_with_len(out, g.origin);
 }
 
@@ -1318,6 +1336,44 @@ mod tests {
         let mut t8 = Vec::new();
         encode_nlri(&mcast_samples()[2], &mut t8);
         assert_eq!(&t8[t8.len() - 6..], &[0, 0, 0, 0, 30, 2]);
+    }
+
+    /// RFC 9625 §4.1 (#1834): `(*,*)` is source and group length 0.
+    #[test]
+    fn wildcard_group_smet_round_trips() {
+        let n = EvpnNlri::SelectiveMulticast {
+            rd: RD,
+            tag: 0,
+            grp: McastGroup {
+                source: None,
+                group: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+                origin: "192.0.2.1".parse().unwrap(),
+            },
+            flags: 0x0e,
+        };
+        let mut wire = Vec::new();
+        encode_nlri(&n, &mut wire);
+        assert_eq!(&wire[14..17], &[0, 0, 32]);
+        assert_eq!(decode_nlris(&wire).unwrap(), vec![n.clone()]);
+        assert!(n.to_string().contains(":[*]:[*]:[192.0.2.1]"));
+        // A group of length 0 with a source is malformed.
+        let mut bad = wire.clone();
+        bad.splice(14..15, [32, 10, 0, 0, 1]);
+        bad[1] += 4;
+        assert_eq!(decode_nlris(&bad).unwrap(), vec![]);
+        let v6 = EvpnNlri::SelectiveMulticast {
+            rd: RD,
+            tag: 0,
+            grp: McastGroup {
+                source: None,
+                group: IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+                origin: "2001:db8::1".parse().unwrap(),
+            },
+            flags: 0x0a,
+        };
+        let mut w6 = Vec::new();
+        encode_nlri(&v6, &mut w6);
+        assert_eq!(decode_nlris(&w6).unwrap(), vec![v6]);
     }
 
     #[test]

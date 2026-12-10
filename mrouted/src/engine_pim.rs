@@ -683,8 +683,12 @@ impl Engine {
                     .as_ref()
                     .and_then(|d| self.remote.get(d))
                     .is_some_and(|set| {
-                        set.iter()
-                            .any(|e| e.group == g && e.source.is_none_or(|x| x == s))
+                        set.iter().any(|e| {
+                            // `(*,*)` (RFC 9625 §4.1): the unspecified group.
+                            let group = e.group == g
+                                || (e.group.is_unspecified() && e.group.is_ipv4() == g.is_ipv4());
+                            group && e.source.is_none_or(|x| x == s)
+                        })
                     })
             })
             .map(|(k, _)| *k)

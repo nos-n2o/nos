@@ -88,7 +88,12 @@ fn oism_remote_interest_and_the_sbd_filter() {
     assert_eq!(mfcs(&out)[0].oifs, []);
     let out = e.handle(t0, interest("sbd", &[(Some("10.1.0.9"), "239.1.1.1")]));
     assert_eq!(mfcs(&out)[0].oifs, vec![(2, 1)]);
-    assert_eq!(mfcs(&e.handle(t0, interest("sbd", &[]))).len(), 1);
+    // `(*,*)` matches every group of its family only.
+    let out = e.handle(t0, interest("sbd", &[(None, "0.0.0.0")]));
+    assert_eq!(mfcs(&out)[0].oifs, vec![(2, 1)]);
+    let out = e.handle(t0, interest("sbd", &[(None, "::")]));
+    assert_eq!(mfcs(&out)[0].oifs, []);
+    assert_eq!(mfcs(&e.handle(t0, interest("sbd", &[]))).len(), 0);
     assert!(e.remote.is_empty());
     // Egress: a source of bd-b behind another PE arrives on the SBD; local
     // members on bd-a and bd-b, only bd-a gets a routed copy.
@@ -160,6 +165,20 @@ fn peg_sg_interest_follows_pim_joins_for_internal_sources() {
     e.handle(t0, upcall(UpcallKind::NoCache, 0, "10.1.0.9", "239.3.3.3"));
     assert_eq!(e.sg_interest().len(), 2);
     e.routing.oism.peg = false;
+    assert_eq!(e.sg_interest(), []);
+    // Section 7: a PIM domain link reports without `peg`.
+    e.handle(
+        t0,
+        Input::Links(vec![
+            LinkInfo {
+                cfg: cfg(true, true),
+                ..bd_link("bd-a", 2, "10.1.0.1/24", false)
+            },
+            link("eth9", 5, &["10.9.9.1/24"], cfg(false, true)),
+        ]),
+    );
+    assert_eq!(e.sg_interest().len(), 2);
+    e.routing.oism.enabled = false;
     assert_eq!(e.sg_interest(), []);
 }
 

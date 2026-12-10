@@ -43,6 +43,8 @@ fn ready() -> Ready {
             peg: true,
             pim: false,
             pmsi_vni: None,
+            case: nos_proto::schema::multicast::OismTenantRouterCase::NoRouter,
+            gateway: false,
         }),
         anycast_mac: None,
     }

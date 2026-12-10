@@ -124,7 +124,8 @@ async fn session(
         let (r, mut w) = connect(&socket).await?;
         w.send(MroutedRequest::SubscribeMembership).await?;
         members = Some(r);
-        if first.peg {
+        // PEG and section 7 alike: PIM joins for EVPN sources.
+        {
             let (r, mut w) = connect(&socket).await?;
             w.send(MroutedRequest::SubscribeSgInterest).await?;
             sgs = Some(r);
