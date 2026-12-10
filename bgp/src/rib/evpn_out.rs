@@ -957,7 +957,7 @@ mod tests {
         let rd = crate::vpn::Rd::default();
         let o: IpAddr = "192.0.2.1".parse().unwrap();
         let esi = crate::evpn::Esi::default();
-        let mut v = vec![
+        let mut v = [
             EvpnNlri::InclusiveMulticast {
                 rd,
                 tag: 0,
