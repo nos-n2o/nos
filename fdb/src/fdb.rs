@@ -238,6 +238,13 @@ enum Installed {
     Flood {
         vtep: IpAddr,
     },
+    /// OISM (RFC 9625 section 5.2): a flood entry of the second VXLAN
+    /// device `vx<vni>` (`oism-pmsi-vni`) toward an OISM PE, from its S-PMSI
+    /// A-D `(C-*,C-*)`.
+    PmsiFlood {
+        vni: u32,
+        vtep: IpAddr,
+    },
     /// A remote MAC on one of our own segments, pinned to its bridge port.
     SegmentMac {
         mac: Mac,
@@ -609,6 +616,8 @@ fn desired(
                 Vec::new()
             }
         },
+        // RFC 9625 section 5.2: `(C-*,C-*)` floods our second device.
+        EvpnKey::SPmsiAd { group: None, .. } => pmsi_flood(r, route),
         // RFC 9251 §9.1: a PE with a listener for the group. A malformed Flags
         // octet is ignored like a withdraw; Q-in-VNI has no Type 6 (ponytail:
         // the VXLAN MDB has no inner VLAN, one entry would serve every tag).
@@ -1001,6 +1010,29 @@ fn local_routes(
         }
     }
     out
+}
+
+/// An OISM PE's S-PMSI A-D `(C-*,C-*)` with our second VNI (the same
+/// label: the domain's `oism-pmsi-vni`): a flood entry on that device.
+fn pmsi_flood(r: &Ready, route: &EvpnRoute) -> Vec<Installed> {
+    if !matches!(route.key, EvpnKey::SPmsiAd { source: None, .. }) {
+        return Vec::new();
+    }
+    match (pmsi_vni(r), route.flood_vtep) {
+        (Some(vni), Some(vtep)) if route.vni == vni && vtep != r.vtep => {
+            vec![Installed::PmsiFlood { vni, vtep }]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The domain's second VNI (`oism-pmsi-vni`), when it is in an OISM table.
+fn pmsi_vni(r: &Ready) -> Option<u32> {
+    r.oism.as_ref()?.pmsi_vni
+}
+
+fn pmsi_vni_of(r: Option<&Ready>) -> Option<u32> {
+    r.and_then(pmsi_vni)
 }
 
 /// RFC 9625 section 5.2: our S-PMSI A-D `(C-*,C-*)`, whose PMSI label is
@@ -1400,6 +1432,11 @@ struct Inner {
     /// OISM SBD: the tenant flows of the whole table (`oism::tenant_groups`),
     /// originated as SBD-SMETs.
     tenant: BTreeSet<Group>,
+    /// OISM IPMG non-DF (RFC 9625 section 5.2.1): the non-OISM PEs whose
+    /// SMETs get no VXLAN MDB entry here (the IPMG-DF serves them).
+    ipmg_suppress: BTreeSet<IpAddr>,
+    /// The non-OISM PEs the IPMG-DF relay was last set for.
+    relay_peers: BTreeSet<IpAddr>,
 }
 
 /// Recomputes `g.ads` and returns the segments whose PE set changed.
@@ -1470,7 +1507,27 @@ impl Fdb {
         }
     }
 
-    fn publish_oism(&self, g: &Inner) {
+    /// RFC 9625 section 5.2.1 (#1834): the second VXLAN device `vx<p>` in
+    /// the domain's bridge, receive only, with both VXLAN ports isolated
+    /// (else BUM loops from one into the other). Retried on every resync.
+    async fn ensure_pmsi(&self, r: &Ready, p: u32) {
+        let res = async {
+            self.driver
+                .ensure_vxlan(p, r.vtep, &r.underlay, &r.bridge, false, &[])
+                .await?;
+            self.driver.set_vxlan_isolated(p, true).await?;
+            self.driver.set_vxlan_isolated(r.vni, false).await
+        }
+        .await;
+        if let Err(e) = res {
+            debug!(domain = %self.domain, error = %e, "oism pmsi vxlan device not ready yet, retrying");
+        }
+    }
+
+    /// The OISM side of a change (#1834): the IPMG non-DF suppression of the
+    /// non-OISM PEs' SMETs, the IPMG-DF relay, and what `mrouted_client`
+    /// hands `nos-mrouted`.
+    async fn sync_oism(&self, g: &mut Inner) {
         let o = g.ready.as_ref().map_or_default(|r| {
             crate::oism::out(
                 r.oism.as_ref(),
@@ -1481,6 +1538,38 @@ impl Fdb {
                 &g.received,
             )
         });
+        if o.suppress != g.ipmg_suppress {
+            info!(domain = %self.domain, pes = %join_ips(&o.suppress.iter().copied().collect::<Vec<_>>()), "oism ipmg non-df suppression changed");
+            let changed: BTreeSet<IpAddr> = o
+                .suppress
+                .symmetric_difference(&g.ipmg_suppress)
+                .copied()
+                .collect();
+            g.ipmg_suppress.clone_from(&o.suppress);
+            let keys: Vec<EvpnKey> = g
+                .received
+                .keys()
+                .filter(|k| matches!(k, EvpnKey::SelectiveMulticast { origin, .. } if changed.contains(origin)))
+                .cloned()
+                .collect();
+            self.sync_keys(g, keys).await;
+        }
+        let relay = g.ready.as_ref().and_then(|r| {
+            r.oism
+                .as_ref()
+                .filter(|x| x.ipmg && !x.sbd)
+                .and_then(|x| x.sbd_pmsi_vni)
+                .map(|t| (r.vni, t))
+        });
+        if let Some((vni, target)) = relay {
+            let peers: BTreeSet<IpAddr> = o.relay_peers.iter().copied().collect();
+            if let Err(e) = self.driver.set_ipmg_relay(vni, &peers, target).await {
+                debug!(domain = %self.domain, error = %e, "could not set the oism ipmg relay yet, retrying");
+            } else if g.relay_peers != peers {
+                info!(domain = %self.domain, peers = %join_ips(&o.relay_peers), target = %vxlan_name(target), "oism ipmg relay set");
+                g.relay_peers = peers;
+            }
+        }
         self.oism_out.send_if_modified(|t| {
             let changed = *t != o;
             *t = o;
@@ -1564,6 +1653,14 @@ impl Fdb {
                 {
                     warn!(domain = %self.domain, error = %e, "failed to remove the old vxlan device");
                 }
+                if let Some(p) = pmsi_vni(&old)
+                    && pmsi_vni_of(ready.as_ref()) != Some(p)
+                    && let Err(e) = self.driver.remove_vxlan(p).await
+                {
+                    warn!(domain = %self.domain, error = %e, "failed to remove the old oism pmsi vxlan device");
+                }
+                g.ipmg_suppress.clear();
+                g.relay_peers.clear();
                 g.local.clear();
                 g.local_neigh.clear();
                 g.local_groups.clear();
@@ -1605,6 +1702,9 @@ impl Fdb {
             self.sync_df(&mut g).await;
             return;
         }
+        if let Some(p) = pmsi_vni(&want) {
+            self.ensure_pmsi(&want, p).await;
+        }
         g.neigh_suppress = want.neigh_suppress;
         if g.ready.is_none() {
             info!(
@@ -1629,7 +1729,7 @@ impl Fdb {
         self.sync_keys(&mut g, keys).await;
         self.sync_df(&mut g).await;
         self.sync_mcast(&mut g).await;
-        self.publish_oism(&g);
+        self.sync_oism(&mut g).await;
     }
 
     /// Decides between selective multicast (VXLAN MDB entries, `vx<vni>` a
@@ -2128,9 +2228,12 @@ impl Fdb {
         }
         if mcast_changed {
             self.sync_mcast(&mut g).await;
-            self.publish_oism(&g);
-            // A Type-3 can move the PEG DR, and with it our `(*,*)` SMET.
-            if g.ready.as_ref().is_some_and(|r| r.oism.is_some()) {
+        }
+        // OISM: a Type-2 can add a relayed source, a Type-3 move the PEG DR
+        // (and with it our `(*,*)` SMET) or the IPMG-DF.
+        if g.ready.as_ref().is_some_and(|r| r.oism.is_some()) {
+            self.sync_oism(&mut g).await;
+            if mcast_changed {
                 self.publish(&g);
             }
         }
@@ -2455,6 +2558,11 @@ impl Fdb {
         if g.leave_done.contains(key) {
             want.retain(|i| !matches!(i, Installed::PortGroup { .. }));
         }
+        if let EvpnKey::SelectiveMulticast { origin, .. } = key
+            && g.ipmg_suppress.contains(origin)
+        {
+            want.clear();
+        }
         let have = g.installed.get(key).cloned().unwrap_or_default();
         if want == have {
             return;
@@ -2534,6 +2642,7 @@ impl Fdb {
             }
             Installed::Neigh { mac, ip, .. } => self.driver.set_neigh(&r.bridge, *mac, *ip).await,
             Installed::Flood { vtep } => self.driver.add_flood(r.vni, *vtep).await,
+            Installed::PmsiFlood { vni, vtep } => self.driver.add_flood(*vni, *vtep).await,
             Installed::SegmentMac { mac, port } => {
                 self.driver.set_segment_mac(port, *mac, active).await
             }
@@ -2594,6 +2703,10 @@ impl Fdb {
                 info!(domain = %self.domain, vtep = %vtep, "flood entry installed");
                 true
             }
+            (Ok(()), Installed::PmsiFlood { vni, vtep }) => {
+                info!(domain = %self.domain, vni = *vni, vtep = %vtep, "oism pmsi flood entry installed");
+                true
+            }
             (Ok(()), Installed::SegmentMac { mac, port }) => {
                 info!(domain = %self.domain, mac = %format_mac(*mac), port = %port, "remote mac pinned");
                 true
@@ -2641,6 +2754,7 @@ impl Fdb {
             Installed::MacGroup { mac, .. } => self.driver.del_remote_mac_group(r.vni, *mac).await,
             Installed::Neigh { mac, ip, .. } => self.driver.del_neigh(&r.bridge, *mac, *ip).await,
             Installed::Flood { vtep } => self.driver.del_flood(r.vni, *vtep).await,
+            Installed::PmsiFlood { vni, vtep } => self.driver.del_flood(*vni, *vtep).await,
             Installed::SegmentMac { mac, port } => self.driver.del_segment_mac(port, *mac).await,
             Installed::Group {
                 source,
@@ -2682,6 +2796,9 @@ impl Fdb {
             }
             (Ok(()), Installed::Flood { vtep }) => {
                 info!(domain = %self.domain, vtep = %vtep, "flood entry removed");
+            }
+            (Ok(()), Installed::PmsiFlood { vni, vtep }) => {
+                info!(domain = %self.domain, vni = *vni, vtep = %vtep, "oism pmsi flood entry removed");
             }
             (Ok(()), Installed::SegmentMac { mac, port }) => {
                 info!(domain = %self.domain, mac = %format_mac(*mac), port = %port, "remote mac unpinned");
@@ -2987,7 +3104,8 @@ impl Fdb {
                 Installed::VxlanMac { .. }
                 | Installed::Group { .. }
                 | Installed::VxlanPortGroup { .. }
-                | Installed::PortGroup { .. } => {}
+                | Installed::PortGroup { .. }
+                | Installed::PmsiFlood { .. } => {}
                 Installed::MacGroup { mac, vteps } => macs.push(MacEntry {
                     kind: None,
                     vlan: None,
@@ -4049,6 +4167,25 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(format!("queries igmp={igmp} mld={mld}"));
+            Ok(())
+        }
+        async fn set_vxlan_isolated(&self, vni: u32, rx_only: bool) -> Result<(), DriverError> {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("isolated {vni} rx_only={rx_only}"));
+            Ok(())
+        }
+        async fn set_ipmg_relay(
+            &self,
+            vni: u32,
+            peers: &BTreeSet<IpAddr>,
+            target: u32,
+        ) -> Result<(), DriverError> {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("relay {vni} {peers:?} -> {target}"));
             Ok(())
         }
         fn watch_mdb(&self) -> Option<mpsc::Receiver<()>> {
@@ -5795,6 +5932,7 @@ mod tests {
                 peg: true,
                 pim: false,
                 pmsi_vni: Some(7100),
+                sbd_pmsi_vni: Some(7000),
                 case: nos_proto::schema::multicast::OismTenantRouterCase::NoRouter,
                 gateway: false,
             }),
@@ -5897,6 +6035,85 @@ mod tests {
             })
             .count();
         assert_eq!((t6(&bd.subscribe().borrow()), wild), (2, 2));
+    }
+
+    /// RFC 9625 section 5.2.1 (#1834): the second VXLAN device (isolated,
+    /// receive only) floods to the OISM PEs' S-PMSI A-D endpoints; as
+    /// IPMG-DF the domain relays the non-OISM PE's multicast and installs its
+    /// SMET; as non-DF it suppresses that SMET and relays nothing.
+    #[tokio::test]
+    async fn oism_ipmg_second_device_relay_and_non_df_suppression() {
+        use nos_proto::evpn_id::imet_flags as b;
+        let d = Arc::new(Recorder::default());
+        let fdb = Fdb::new("bd".to_string(), d.clone(), Duration::ZERO);
+        let mut oism_rx = fdb.subscribe_oism();
+        fdb.set_ready(Some(oism_ready(false))).await;
+        let c = calls(&d);
+        for want in [
+            "ensure 7100",
+            "isolated 7100 rx_only=true",
+            "isolated 10100 rx_only=false",
+        ] {
+            assert!(c.iter().any(|x| x == want), "{want}: {c:?}");
+        }
+        let flagged = |origin: &str, f: u16| {
+            let mut r = imet_route(origin, RT);
+            r.ext_communities
+                .push(multicast_flags_bits_ext(f | b::IGMP_PROXY));
+            r
+        };
+        let mut spmsi = flagged("192.0.2.3", b::OISM);
+        spmsi.key = EvpnKey::SPmsiAd {
+            rd: [0; 8],
+            tag: 0,
+            source: None,
+            group: None,
+            origin: "192.0.2.3".parse().unwrap(),
+        };
+        spmsi.vni = 7100;
+        let mut host = EvpnRoute {
+            key: EvpnKey::MacIp {
+                rd: [0; 8],
+                mac: [0, 0xaa, 0, 0, 0, 1],
+                ip: "10.1.0.9".parse().unwrap(),
+                tag: 0,
+            },
+            ..imet_route(REMOTE, RT)
+        };
+        host.flood_vtep = None;
+        for r in [
+            spmsi,
+            flagged("192.0.2.3", b::OISM | b::IPMG),
+            flagged(REMOTE, 0),
+            host,
+            smet(G4, REMOTE, 0x02),
+        ] {
+            fdb.apply_push(EvpnUpdate::Add(r)).await;
+        }
+        let c = calls(&d);
+        // Modulo over {.1, .3} with VNI 10100: we (.1) are the IPMG-DF.
+        for want in [
+            "flood+ 192.0.2.3".to_string(),
+            format!("relay 10100 {{{REMOTE}}} -> 7000"),
+            format!("mdb+ {G4} {REMOTE}"),
+        ] {
+            assert!(c.contains(&want), "{want}: {c:?}");
+        }
+        let o = oism_rx.borrow_and_update().clone();
+        assert_eq!(o.relay_sources, vec!["10.1.0.9".parse::<IpAddr>().unwrap()]);
+        // A lower IPMG (.0.5) takes the DF role: the SMET goes, the relay too.
+        fdb.apply_push(EvpnUpdate::Add(flagged("192.0.1.5", b::OISM | b::IPMG)))
+            .await;
+        let c = calls(&d);
+        assert!(c.contains(&format!("mdb- {G4} {REMOTE}")), "{c:?}");
+        assert!(c.contains(&"relay 10100 {} -> 7000".to_string()), "{c:?}");
+        assert_eq!(
+            oism_rx.borrow_and_update().suppress,
+            BTreeSet::from([REMOTE.parse().unwrap()])
+        );
+        // Teardown removes the second device.
+        fdb.set_ready(None).await;
+        assert!(calls(&d).contains(&"remove 7100".to_string()));
     }
 
     #[test]

@@ -94,6 +94,13 @@ pub fn pushes(domain: &str, sent: Option<&OismOut>, now: &OismOut) -> Vec<Mroute
             interest: now.interest.clone(),
         });
     }
+    if sent.is_none_or(|s| s.relay_sources != now.relay_sources) {
+        v.push(MroutedRequest::PushRelaySources {
+            table: table.clone(),
+            domain: domain.to_string(),
+            sources: now.relay_sources.clone(),
+        });
+    }
     if let Some(dr) = now.gateway_dr
         && sent.is_none_or(|s| s.gateway_dr != now.gateway_dr)
     {
@@ -186,13 +193,19 @@ mod tests {
             gateway_dr: Some(true),
             ..OismOut::default()
         };
-        assert_eq!(pushes("bd", None, &now).len(), 2);
+        assert_eq!(pushes("bd", None, &now).len(), 3);
         assert!(pushes("bd", Some(&now.clone()), &now).is_empty());
         let old = now.clone();
         now.gateway_dr = Some(false);
         assert!(matches!(
             pushes("bd", Some(&old), &now)[..],
             [MroutedRequest::SetGatewayDr { dr: false, .. }]
+        ));
+        let old = now.clone();
+        now.relay_sources = vec!["10.1.0.9".parse().unwrap()];
+        assert!(matches!(
+            pushes("bd", Some(&old), &now)[..],
+            [MroutedRequest::PushRelaySources { ref sources, .. }] if sources.len() == 1
         ));
         let old = now.clone();
         now.interest.clear();

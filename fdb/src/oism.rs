@@ -38,6 +38,8 @@ pub struct OismReady {
     pub pim: bool,
     /// `oism-pmsi-vni`: the label of our S-PMSI A-D `(C-*,C-*)`.
     pub pmsi_vni: Option<u32>,
+    /// The SBD's `oism-pmsi-vni`: the IPMG-DF relays into `vx<it>`.
+    pub sbd_pmsi_vni: Option<u32>,
     /// `tenant-router-case` (RFC 9625 section 3.3).
     pub case: nos_proto::schema::multicast::OismTenantRouterCase,
     /// This domain is the table's `gateway-bd` (section 6.2).
@@ -88,6 +90,14 @@ pub struct OismOut {
     pub sbd_bridge: Option<String>,
     /// `oism peg` on the table.
     pub peg: bool,
+    /// IPMG non-DF: the non-OISM PEs whose SMETs get no VXLAN MDB entry.
+    pub suppress: BTreeSet<IpAddr>,
+    /// IPMG-DF: the non-OISM PEs whose multicast the layer-2 relay mirrors
+    /// into the SBD's second device (RFC 9625 section 5.2.1).
+    pub relay_peers: Vec<IpAddr>,
+    /// IPMG: the hosts behind non-OISM PEs (their Type-2 MAC+IP), never
+    /// routed into the SBD by any PE (`PushRelaySources`).
+    pub relay_sources: Vec<IpAddr>,
 }
 
 /// The tenant flows the SBD originates SBD-SMETs for: every membership of
@@ -272,7 +282,45 @@ pub(crate) fn out(
         .collect();
     interest.sort();
     interest.dedup();
+    // RFC 9625 section 5.2.1: the PEs of this domain without the OISM bit.
+    let non_oism: BTreeSet<IpAddr> = peers
+        .iter()
+        .filter(|(_, f)| **f & bits::OISM == 0)
+        .map(|(o, _)| *o)
+        .collect();
+    let ipmg = o.ipmg && !o.sbd;
+    let mut relay_sources: Vec<IpAddr> = if ipmg {
+        received
+            .values()
+            .filter_map(|r| match &r.key {
+                EvpnKey::MacIp { ip, .. }
+                    if r.vni == vni
+                        && non_oism.contains(&r.next_hop)
+                        && ours(rt_import, r)
+                        && crate::driver::is_advertisable_ip(*ip) =>
+                {
+                    Some(*ip)
+                }
+                _ => None,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    relay_sources.sort();
+    relay_sources.dedup();
     OismOut {
+        suppress: if ipmg_df == Some(false) {
+            non_oism.clone()
+        } else {
+            BTreeSet::new()
+        },
+        relay_peers: if ipmg_df == Some(true) {
+            non_oism.into_iter().collect()
+        } else {
+            Vec::new()
+        },
+        relay_sources,
         table: Some(o.table.clone()),
         interest,
         gateway_dr,
@@ -302,6 +350,7 @@ mod tests {
             peg: false,
             pim: false,
             pmsi_vni: None,
+            sbd_pmsi_vni: None,
             case: nos_proto::schema::multicast::OismTenantRouterCase::NoRouter,
             gateway: false,
         }
@@ -548,6 +597,30 @@ mod tests {
         let got = out(Some(&o), vtep, 100, "br9", &[RT], &received);
         assert_eq!((got.gateway_dr, got.ipmg_df), (Some(false), Some(false)));
         assert_eq!(got.interest, vec![]);
+        // Non-DF: .3 (no OISM bit) is suppressed, nothing relayed; its host
+        // is a relayed source either way.
+        assert_eq!(got.suppress, BTreeSet::from([a("192.0.2.3")]));
+        assert_eq!(got.relay_peers, Vec::<IpAddr>::new());
+        let mut host = recv(vec![]);
+        for (origin, ip) in [("192.0.2.3", "10.1.0.9"), ("192.0.2.1", "10.1.0.8")] {
+            let k = EvpnKey::MacIp {
+                rd: [0; 8],
+                tag: 0,
+                mac: [0, 1, 2, 3, 4, 5],
+                ip: a(ip),
+            };
+            host.insert(
+                k.clone(),
+                EvpnRoute {
+                    key: k,
+                    vni: 100,
+                    ..smet(origin, None, "239.1.1.1")
+                },
+            );
+        }
+        host.extend(received.clone());
+        let got = out(Some(&o), vtep, 100, "br9", &[RT], &host);
+        assert_eq!(got.relay_sources, vec![a("10.1.0.9")]);
         // VNI 101 makes .2 the DF: it routes the non-OISM PE's (.3) SMET,
         // never the OISM one (.1).
         let got = out(Some(&o), vtep, 101, "br9", &[RT], &{
@@ -560,6 +633,10 @@ mod tests {
             r
         });
         assert_eq!((got.gateway_dr, got.ipmg_df), (Some(true), Some(true)));
+        assert_eq!(
+            (got.suppress.len(), got.relay_peers.clone()),
+            (0, vec![a("192.0.2.3")])
+        );
         assert_eq!(
             got.interest,
             vec![InterestEntry {

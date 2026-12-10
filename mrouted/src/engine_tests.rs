@@ -126,6 +126,37 @@ fn oism_remote_interest_and_the_sbd_filter() {
     assert!(e.gateway_dr.is_empty());
 }
 
+/// RFC 9625 section 5.2.1 (#1834): a source behind a non-OISM PE is never
+/// routed into the SBD (the IPMG-DF relays it), its local copies stay.
+#[test]
+fn oism_relayed_sources_never_go_into_the_sbd() {
+    let (mut e, t0, _) = engine(
+        vec![
+            bd_link("bd-s", 2, "10.1.0.1/24", false),
+            bd_link("bd-b", 3, "10.2.0.1/24", false),
+            bd_link("sbd", 4, "10.9.0.1/24", true),
+        ],
+        MulticastRouting::default(),
+    );
+    report(&mut e, t0, 3, "10.2.0.5", &igmp3(2, "239.1.1.1", &[]));
+    e.handle(t0, interest("sbd", &[(None, "239.1.1.1")]));
+    e.handle(t0, upcall(UpcallKind::NoCache, 0, "10.1.0.9", "239.1.1.1"));
+    e.handle(t0, rpf("10.1.0.9", "bd-s", None));
+    let oifs = |e: &Engine| e.mroutes(t0)[0].oifs.clone();
+    assert_eq!(oifs(&e), ["bd-b", "sbd"]);
+    let relay = |v: &[&str]| Input::RelaySources {
+        domain: "bd-s".into(),
+        sources: v.iter().map(|x| a(x)).collect(),
+    };
+    let out = e.handle(t0, relay(&["10.1.0.9"]));
+    assert_eq!(mfcs(&out).len(), 1);
+    assert_eq!(oifs(&e), ["bd-b"]);
+    assert_eq!(e.handle(t0, relay(&["10.1.0.9"])), []);
+    e.handle(t0, relay(&[]));
+    assert_eq!(oifs(&e), ["bd-b", "sbd"]);
+    assert!(e.relayed.is_empty());
+}
+
 /// RFC 9625 section 6.1.4 (#1834): a PEG reports the `(S,G)`s a PIM
 /// neighbor joined for a source inside the EVPN domains; nothing without
 /// `peg`, nothing for an outside source.

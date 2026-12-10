@@ -626,6 +626,12 @@ impl Engine {
             oifs.extend(star);
         }
         oifs.extend(remote);
+        // OISM IPMG (RFC 9625 section 5.2.1): a source behind a non-OISM PE
+        // reaches the other OISM PEs through the IPMG-DF's layer-2 relay,
+        // never routed into the SBD.
+        if self.relayed.values().any(|v| v.contains(&s)) {
+            oifs.retain(|k| f.links.get(k).is_none_or(|l| !l.sbd));
+        }
         // OISM (RFC 9625 section 6.2): what arrives on the SBD reached the
         // source's own domain at layer 2 already: never route it back there.
         if iif_link

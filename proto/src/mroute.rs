@@ -363,6 +363,18 @@ pub enum MroutedRequest {
     /// Push, `nos-fdbd` only: a full `MroutedEvent::SgInterest` snapshot now
     /// and on every change. The subscriber never writes again.
     SubscribeSgInterest,
+    /// Fire-and-forget, `nos-fdbd` only (OISM IPMG, RFC 9625 section
+    /// 5.2.1): the sources behind non-OISM PEs on `domain`, replacing the
+    /// last push for that domain. The IPMG-DF relays their frames to the
+    /// OISM PEs at layer 2, so no PE routes them into the SBD. Appended.
+    PushRelaySources {
+        /// Routing table name.
+        table: String,
+        /// Broadcast domain the sources are on.
+        domain: String,
+        /// The sources (hosts behind non-OISM PEs).
+        sources: Vec<IpAddr>,
+    },
 }
 
 /// One flow a remote PE wants (`source` `None`: `(*,G)`).
@@ -403,7 +415,8 @@ pub fn allowed(role: crate::Role, request: &MroutedRequest) -> bool {
         MroutedRequest::SubscribeMembership
         | MroutedRequest::PushInterest { .. }
         | MroutedRequest::SetGatewayDr { .. }
-        | MroutedRequest::SubscribeSgInterest => matches!(role, Fdbd),
+        | MroutedRequest::SubscribeSgInterest
+        | MroutedRequest::PushRelaySources { .. } => matches!(role, Fdbd),
     }
 }
 
@@ -466,6 +479,11 @@ mod tests {
                     domain: "d".into(),
                     dr: true,
                 },
+                MroutedRequest::PushRelaySources {
+                    table: "t".into(),
+                    domain: "d".into(),
+                    sources: vec![],
+                },
             ] {
                 assert_eq!(allowed(role, &r), role == Role::Fdbd, "{role:?} {r:?}");
             }
@@ -489,6 +507,15 @@ mod tests {
         assert_eq!(
             postcard::to_allocvec(&MroutedRequest::SubscribeSgInterest).unwrap(),
             [10]
+        );
+        assert_eq!(
+            postcard::to_allocvec(&MroutedRequest::PushRelaySources {
+                table: String::new(),
+                domain: String::new(),
+                sources: vec![],
+            })
+            .unwrap(),
+            [11, 0, 0, 0]
         );
         assert_eq!(
             postcard::to_allocvec(&MroutedEvent::SgInterest(vec![])).unwrap(),

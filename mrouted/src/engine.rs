@@ -126,6 +126,14 @@ pub enum Input {
         /// PEG DR.
         dr: bool,
     },
+    /// OISM IPMG (RFC 9625 section 5.2.1): the sources behind non-OISM PEs
+    /// on `domain` (`nos-fdbd`'s `PushRelaySources`), replacing the last set.
+    RelaySources {
+        /// Broadcast domain.
+        domain: String,
+        /// The sources.
+        sources: BTreeSet<IpAddr>,
+    },
 }
 
 /// Something the engine asks the shell to do.
@@ -353,6 +361,9 @@ pub struct Engine {
     pub remote: BTreeMap<String, BTreeSet<InterestEntry>>,
     /// OISM domains this PE is PEG DR of (`Input::GatewayDr`).
     pub gateway_dr: BTreeSet<String>,
+    /// OISM IPMG: sources behind non-OISM PEs, by domain
+    /// (`Input::RelaySources`); never routed into the SBD.
+    pub relayed: BTreeMap<String, BTreeSet<IpAddr>>,
     /// The table task's input queue, for the IPC server's pushes (set by
     /// `reconcile`; never used by the engine itself).
     pub feed: Option<tokio::sync::mpsc::Sender<Input>>,
@@ -494,6 +505,7 @@ impl Engine {
             seed,
             remote: BTreeMap::new(),
             gateway_dr: BTreeSet::new(),
+            relayed: BTreeMap::new(),
             feed: None,
         }
     }
@@ -560,6 +572,18 @@ impl Engine {
                 };
                 if changed {
                     info!(table = %self.table, domain = %domain, dr, "oism peg dr changed");
+                    self.recompute(now, &mut out);
+                }
+            }
+            Input::RelaySources { domain, sources } => {
+                let old = if sources.is_empty() {
+                    self.relayed.remove(&domain)
+                } else {
+                    self.relayed.insert(domain.clone(), sources.clone())
+                };
+                if old.unwrap_or_default() != sources {
+                    let list: Vec<String> = sources.iter().map(ToString::to_string).collect();
+                    info!(table = %self.table, domain = %domain, sources = %list.join(","), "oism relayed sources changed");
                     self.recompute(now, &mut out);
                 }
             }

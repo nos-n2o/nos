@@ -253,6 +253,11 @@ fn oism_of(cfg: &Config, d: &BroadcastDomain) -> Option<crate::oism::OismReady> 
         peg: o.peg,
         pim: d.multicast.pim.enabled,
         pmsi_vni: d.oism_pmsi_vni,
+        sbd_pmsi_vni: cfg
+            .broadcast_domains
+            .iter()
+            .find(|x| x.oism_sbd && x.routing_table == d.routing_table)
+            .and_then(|x| x.oism_pmsi_vni),
         case: o.tenant_router_case,
         gateway: o.gateway_bd.as_ref() == Some(&d.name),
     })

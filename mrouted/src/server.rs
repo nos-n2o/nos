@@ -108,7 +108,8 @@ pub fn answer(tables: &Tables, request: &MroutedRequest) -> Option<MroutedEvent>
         MroutedRequest::SubscribeMembership
         | MroutedRequest::SubscribeSgInterest
         | MroutedRequest::PushInterest { .. }
-        | MroutedRequest::SetGatewayDr { .. } => return None,
+        | MroutedRequest::SetGatewayDr { .. }
+        | MroutedRequest::PushRelaySources { .. } => return None,
     })
 }
 
@@ -144,6 +145,15 @@ async fn handle_connection(stream: Stream, role: Role, tables: Tables) {
                 }
                 MroutedRequest::SetGatewayDr { table, domain, dr } => {
                     feed(&tables, &table, Input::GatewayDr { domain, dr }).await;
+                    continue;
+                }
+                MroutedRequest::PushRelaySources {
+                    table,
+                    domain,
+                    sources,
+                } => {
+                    let sources = sources.into_iter().collect();
+                    feed(&tables, &table, Input::RelaySources { domain, sources }).await;
                     continue;
                 }
                 MroutedRequest::SubscribeSgInterest => push_sg_interest(&tables, &mut writer).await,

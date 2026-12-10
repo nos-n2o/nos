@@ -473,6 +473,16 @@ What happens:
 - PIM on a domain's SVI (tenant routers, section 7): a join for a source inside the EVPN domains becomes an SBD-SMET `(S,G)`, never a PIM join over the SBD. A SMET `(*,*)` (`[6]:…:[*]:[*]:…`) asks for every flow; it has no VXLAN MDB form, so unregistered groups keep flooding to that router.
 - A router that does not set the OISM bits floods as before (see [IGMP/MLD proxy](#igmpmld-proxy-type-6)).
 
+With `ipmg true` (RFC 9625 section 5.2.1, routers that do not set the OISM bits on a domain):
+
+- Each domain with `oism-pmsi-vni <vni>` gets a second VXLAN device `vx<vni>` in its bridge. It only receives: the bridge floods nothing into it, and both VXLAN ports are `isolated on` (frames from one never go out of the other). It floods to the routers whose S-PMSI A-D route carries the same VNI (`oism pmsi flood entry installed`). Give every router the same `oism-pmsi-vni` per domain.
+- One IPMG router per domain is the IPMG-DF (RFC 8584 modulo over the routers whose Type 3 has `ipmg`; log `oism roles … ipmg_df=Some(true)`).
+- The IPMG-DF copies every multicast frame that a non-OISM router sends on the domain into the SBD's second VXLAN device, unchanged (same TTL, same source MAC; `oism ipmg relay set peers=…`). The other OISM routers receive it on their SBD and route it to their listeners.
+- No router routes a source behind a non-OISM router into the SBD (`nos-fdbd` sends the hosts of their Type 2 MAC+IP routes to `nos-mrouted`: `oism relayed sources changed`): the relay carries it.
+- The IPMG-DF routes the flows a non-OISM router asked for (its Type 6 on a domain) into that domain, one copy per domain. The other IPMG routers install no VXLAN MDB entry for that router's Type 6 (`oism ipmg non-df suppression changed`), so it gets one copy.
+- The non-OISM router must advertise its hosts as MAC+IP (`redistribute from arp`), else they are not known as relayed sources and an OISM router on the domain also routes their flows into the SBD.
+- Limits: IPv4 and IPv6 groups whose MAC is a link-local one (`224.0.0.x`, `ff02::x`, and the groups that share those MACs) are not relayed; a domain with all-active Ethernet Segments (local bias on) relays nothing; the relay copies to every OISM router, also those attached to the source's domain (they drop the copy by RPF).
+
 Check it:
 
 - `show bgp evpn`: the Type 3s with `oism-sbd`, the SBD-SMETs (`[6]:…`).
