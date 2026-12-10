@@ -5,7 +5,7 @@ Contributor-facing; moved from the root `CLAUDE.md` (#260).
 **Rust toolchain.** Local `make` and CI run the same commands on the same toolchain (#153, #180):
 
 - `ci.yml` pins `RUST_TOOLCHAIN` (fmt, clippy, test, coverage) and `MIRI_TOOLCHAIN` (a dated nightly, for `make miri`); `rust-toolchain.toml` pins the same stable. Every CI job runs the Makefile target (`make fmt`, `make clippy`, …), so commands, flags and `RUSTFLAGS` live in one place.
-- Every Rust `make` target depends on `toolchain-check`, which fails when `rust-toolchain.toml` ≠ `RUST_TOOLCHAIN` ≠ the release `Dockerfile` image tag, or when a literal `toolchain:` in `ci.yml`/`verify-e2e.yml` differs, and prints where cargo runs: `toolchain: <pin> (native)` when local `rustc` is the pin (rustup, CI), else `(docker nos-ci:<pin>-<nightly>-<hash>)` — the `tools/ci/Dockerfile` image (`make ci-image`, built on first use; the hash of the Dockerfile is in the tag, so editing it rebuilds; `docker rmi` the old tags), with its own `target/ci` and cargo home under `target/`. A host without rustup (Fedora's older `rustc`) therefore still gets CI's exact clippy lints and nightly.
+- Every Rust `make` target depends on `toolchain-check`, which fails when `rust-toolchain.toml` ≠ `RUST_TOOLCHAIN` ≠ the release `Dockerfile` image tag, or when a literal `toolchain:` in `ci.yml`/`verify-e2e.yml` differs, and prints where cargo runs: `toolchain: <pin> (native)` when local `rustc` is the pin (rustup, CI), else `(docker nos-ci:<pin>-<nightly>-<hash>)` — the `tools/ci/Dockerfile` image (`make ci-image`, built on first use; the hash of the Dockerfile is in the tag, so editing it rebuilds; `docker rmi` the old tags), with its target dir under `MBX_DIR` (see mbx below) and its cargo home under `target/`. A host without rustup (Fedora's older `rustc`) therefore still gets CI's exact clippy lints and nightly.
 - `make cargo ARGS='test -p nos-cli'` runs one cargo command on the pin (natively or in the image). Use it, or a `make` target, instead of bare `cargo`; bare `cargo` is only right when `rustc --version` equals the pin.
 - Only the two canaries float (newest stable, newest nightly). `mutants`, `fuzz-smoke` and `make fuzz-smoke`/`make mutants` use the dated `MIRI_TOOLCHAIN`; they need rustup (not run in the image). `make fuzz-check` runs on the pin.
 - The nightly cron runs two canaries that only warn: `Clippy (stable canary)` on the newest stable (also on every push/PR) and `Miri (nightly canary)` on the newest nightly.
@@ -96,7 +96,7 @@ cargo fmt --all
 
 - Dev/test profile: line tables only, none for dependencies (see "CI budgets"). `target/` shrinks by more than half and a relink is about 25% faster.
 - Linker: `.cargo/config.toml` sets `linker = "tools/ci/cc-link.sh"`, which runs `cc` with `-fuse-ld=mold` when `mold` is on `PATH` and plain `cc` otherwise (rustc's default rust-lld). Install it with `dnf install mold` / `apt install mold`; the `nos-ci` image and the CI test jobs have it. Env `RUSTFLAGS` cannot replace this key. `.cargo` is in `.dockerignore`: the release image build does not read it.
-- Disk: `cargo crush gc` once, then `cargo crush <cmd>` for local builds. `make prune-merged` already drops `nos-target-<issue>*`.
+- Build cache: mbx, see the next section.
 
 ## Function length lint
 
@@ -133,16 +133,27 @@ cargo fmt --all
 - To add an action: write `uses: o/r@v1`, run `tools/ci/pin-actions.sh`, commit the result.
 - Repo setting (admin, after the pins are merged): Settings, Actions, General, "Require actions to be pinned to a full-length commit SHA".
 
-## CI cache (#1750)
+## mbx build cache (#1992)
+
+- mbx wraps every `rustc` and `cc` call and keeps the outputs in one content-addressed store, so a second worktree, a clean `target` or a CI run restores third-party crates and build-script runs instead of compiling them. Workspace crates stay incremental and local to each checkout (incremental compilations are never published).
+- `make` runs cargo through it (`mbx build|clippy|nextest run|llvm-cov`), so every target is cached, local and CI alike. `make cargo ARGS='test -p nos-cli'` too.
+- Store and per-worktree target dirs live under `MBX_DIR` (default `~/.cache/nos-mbx`: `store/`, `target/<worktree-name>/`), one mount, so restores clone or hardlink. On an SELinux host the Makefile labels these directories `container_file_t` once.
+- Disk budget: `make` sets `MBX_GC_MAX_TOTAL_SIZE=80GiB` (override from the environment). `make prune-merged APPLY=1` removes a merged worktree's target dir and runs `mbx gc`. The store files are read-only: `chmod -R u+w` before any `rm -rf`, or let `mbx gc` do it.
+- `make MBX=0 <target>` bypasses it (sets `MBX_DISABLE=1`). `make mbx-stats` prints `mbx cache stats` and `df`. Low hit rate: `mbx explain --last` (inside `make cargo`'s container: `make cargo ARGS=...` does not apply, run `docker run` with the same mounts or use a native toolchain).
+- Safety check: `MBX_VERIFY=1 make check` compares every restored output with a fresh one.
+- Not cached on purpose: `make miri` (own wrapper), `make mutants` (thousands of mutated trees would flood the store), `make fuzz-smoke` (sanitizer flags), the canaries and the release `Dockerfile`.
+- Install: the `nos-ci` image carries the version pinned in `tools/ci/mbx-version.txt` (line 1 version, line 2 sha256 of the musl release archive; the Dockerfile and the CI action read it, a bump rebuilds the image). On a host with the pinned rustc, `cargo install mbx --locked` (puts it in `~/.cargo/bin`) and `make` uses it when it is on `PATH`.
+- Links: `.cargo/config.toml`'s `cc-link.sh` is a custom linker, so mbx does not cache links (compiles still hit). mbx's own `[linker.profiles.dev] ... = "mold@<ver>"` would cache them but needs `clang` in the image and CI; not adopted (#1992: not measured; a whole fresh-worktree build takes 55 s, so links are at most a part of that).
+
+## CI cache (#1750, #1992)
 
 - A repository has 10 GB of Actions cache. Above it, GitHub removes the entries used least recently, so each new entry shortens the life of all others.
 - Only master writes caches (#1042).
-- `ci.yml` uses `Swatinem/rust-cache` in two jobs only:
-  - `test`: the longest PR job.
-  - `clippy`: the most time saved per MB.
-- The other jobs build without a cache: the time saved was small for the size, or (nightly toolchains) the key never matched. The fuzz corpus keeps its own `actions/cache` step.
-- A new `rust-cache` step needs a reason in its PR: the entry size and the job time with and without it.
-- `verify-e2e.yml` caches only the image's dependency layers: [CI builds once per run](e2e-harness.md#ci-builds-once-per-run-1750).
+- `ci.yml` uses the mbx action (`jdx/mr-boxington-action`, version from `tools/ci/mbx-version.txt`, `github-cache-mode: objects`, key suffix = job name) in `test`, `coverage` and `clippy`; `verify-e2e.yml` in `build-harness`. `objects` saves only the entries the job used or produced, not a whole `target/`. A push to master saves; a PR restores only.
+- The other jobs build without a cache: Miri and the nightly canaries (own wrapper, floating toolchain), mutants, fuzz-smoke, the release image. The fuzz corpus keeps its own `actions/cache` step.
+- A new cached job needs a reason in its PR: the entry size and the job time with and without it.
+- `verify-e2e.yml` also caches the image's dependency layers: [CI builds once per run](e2e-harness.md#ci-builds-once-per-run-1750).
+- Rollback: remove the action steps (the `make` targets fall back to cargo when `mbx` is absent) or run `make MBX=0`.
 
 ## Fuzzing
 
@@ -179,5 +190,5 @@ cargo fmt --all
 
 ## Disk cleanup
 
-- `make prune-merged` lists (dry run) what it would remove; `make prune-merged APPLY=1` does it: worktrees under `.claude/worktrees/` whose branch is in `origin/master` or whose PR is merged, their `~/.cache/nos-target-<issue>*` dirs, then `docker image prune` and `docker buildx prune --keep-storage 100GB`.
+- `make prune-merged` lists (dry run) what it would remove; `make prune-merged APPLY=1` does it: worktrees under `.claude/worktrees/` whose branch is in `origin/master` or whose PR is merged, their `~/.cache/nos-target-<issue>*` dirs and mbx target dirs, `mbx gc`, then `docker image prune` and `docker buildx prune --keep-storage 100GB`.
 - It keeps worktrees with uncommitted changes, unpushed commits or an open PR, the current worktree and the main checkout. `make ci-scripts-test` tests it with a fake repo.

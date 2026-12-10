@@ -8,6 +8,7 @@ You implement ONE issue of `nos-n2o/nos` (GitHub, use `gh`) in your worktree, br
 
 ## Tooling (mandatory)
 - Prefix every shell command with `rtk` (if `rtk git` is refused by the worktree guard, use `/usr/bin/git`).
+- Build through `make` only (`make check`, `make cargo ARGS='test -p <crate>'`): it runs CI's toolchain through the shared mbx cache (#1992, `docs/architecture/development.md`). No bare `cargo`, no own `CARGO_TARGET_DIR`; keep `CARGO_BUILD_JOBS=8`; temp files under `~/.cache`, never `/tmp`. Final cleanup: `make prune-merged APPLY=1` after the merge, not `rm -rf target`.
 - Locate code with CodeGraph (`codegraph explore "<query>"`) before grep/find/Read. Read the root `CLAUDE.md` and the CLAUDE.md of every crate you touch.
 
 ## Steps
