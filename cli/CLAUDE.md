@@ -14,13 +14,13 @@ The main user-facing entry point of NOS. A small REPL (binary name `nos`) built 
 
 ## Rules
 
-- `main.rs` is interactive glue only (`--watchdog-socket`/`--pki-ca` only with `dev-args`). Everything else is in a pure, testable module: `command.rs` (no I/O, no mode), `session.rs` (`resolve`), `config_grammar.rs` (generated from the schema's CLI tree, knows no object or field by name; `tests/config_grammar.rs` pins it).
+- `main.rs` is interactive glue only (`--watchdog-socket`/`--pki-ca` only with `dev-args`). Everything else is in a pure, testable module: `command.rs` (no I/O, no mode), `session.rs` (`resolve`), `config_grammar.rs` (generated from the schema's CLI tree, knows no object or field by name; `tests/it/config_grammar.rs` pins it).
 - `editor.rs` (the `edit source` buffer, #1000) never gets a command line, `:` prompt, file or exec binding; a test pins no `fs`/`process` use.
 - Every show/shell command is one `cmd!` row in `spec.rs` (`COMMAND_SPECS`), so the parser can't accept a command without its doc; `walk` is the one matcher for parse and Tab.
-- Every table and unit goes through `table.rs`: no `{:<N}` columns or `{:?}` (#1406). `render_config`/`render_transaction` are one call into `nos_proto::cli::render`, so a field can't be missing (`tests/render.rs`).
+- Every table and unit goes through `table.rs`: no `{:<N}` columns or `{:?}` (#1406). `render_config`/`render_transaction` are one call into `nos_proto::cli::render`, so a field can't be missing (`tests/it/render.rs`).
 - Every output goes through `sanitize` (`sanitize_line` for one-line values; a source-scan test enforces it). `render_diff` is the only ANSI emitter.
 - A new view is an annotation in proto, `actions::emit` and a golden (`view.rs`, #1422); `pipe.rs::split` is the one place that knows the pipe grammar.
-- `handle_action` takes the exit question as `fn(&str) -> LeaveChoice`, so `tests/actions.rs` drives every action against fake daemons (`tests/common/`). `tests/actions_unhappy.rs` is its own binary because one test sets `EDITOR`.
+- `handle_action` takes the exit question as `fn(&str) -> LeaveChoice`, so `tests/it/actions.rs` drives every action against fake daemons (`tests/it/common/`). `tests/actions_unhappy.rs` is its own binary because one test sets `EDITOR`.
 
 ## Commands
 
@@ -43,6 +43,6 @@ The main user-facing entry point of NOS. A small REPL (binary name `nos`) built 
 
 Details: [CLI guide, command table and internals](../docs/internals/cli.md#command-table-developer-reference).
 
-**Escape surface (#1215).** `nos` is a login shell: a new command must not take a path, spawn a process or read env (only `NOS_LOGIN_TICKET`, `NO_COLOR`). Guards: `tests/escape_surface.rs` (source scan), `cli/clippy.toml` (`disallowed-methods`, repeats the root thresholds: keep in sync), the `cli_parser`/`cli_format` fuzz targets (`nos-proto/arbitrary` is fuzz-only, `make no-arbitrary`). `docs/internals/cli.md` "Escape surface".
+**Escape surface (#1215).** `nos` is a login shell: a new command must not take a path, spawn a process or read env (only `NOS_LOGIN_TICKET`, `NO_COLOR`). Guards: `tests/it/escape_surface.rs` (source scan), `cli/clippy.toml` (`disallowed-methods`, repeats the root thresholds: keep in sync), the `cli_parser`/`cli_format` fuzz targets (`nos-proto/arbitrary` is fuzz-only, `make no-arbitrary`). `docs/internals/cli.md` "Escape surface".
 
 Every input of the binary (flags, env, hidden `-c`, commands), who uses it (operator, e2e phase, tests) and its `dev-args` status: `docs/internals/cli.md` "Input inventory of `nos`". Update it when an input is added or removed.

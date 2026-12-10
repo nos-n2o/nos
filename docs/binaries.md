@@ -1,6 +1,6 @@
 # Inputs of every NOS binary (#1214)
 
-Audit of every flag and environment variable of every binary the `Dockerfile` ships (`nos`'s own table: [cli.md](internals/cli.md#input-inventory-of-nos-1214)). Sources: each `*/src/main.rs` `clap` struct, `watchdog/src/{main,supervisor,instances}.rs`, `tools/e2e`, `tools/nos-provision`, `docker-compose.yml`, `Dockerfile`, `watchdog/tests/system.rs`.
+Audit of every flag and environment variable of every binary the `Dockerfile` ships (`nos`'s own table: [cli.md](internals/cli.md#input-inventory-of-nos-1214)). Sources: each `*/src/main.rs` `clap` struct, `watchdog/src/{main,supervisor,instances}.rs`, `tools/e2e`, `tools/nos-provision`, `docker-compose.yml`, `Dockerfile`, `watchdog/tests/it/system.rs`.
 
 - **Gated** = exists only in a `dev-args` build (per-crate cargo feature, list in `tools/ci/dev-features.txt`). A release binary rejects the flag (clap `unexpected argument`, exit 2) or ignores the env var. How to build with it: [development.md](architecture/development.md).
 - **Kept** = available in every build.
@@ -10,7 +10,7 @@ Audit of every flag and environment variable of every binary the `Dockerfile` sh
 
 - `tools/e2e` starts one `nos-watchdogd` container per router from the lab image (entrypoint `nos-watchdogd --child-gid 991`) and appends `--logd-arg=--capacity=200000`, `--acld-arg=--flowspec-file=...` and per-phase `--<daemon>-arg=...` flags. It starts no daemon directly; the stubs below have their own entrypoints.
 - The watchdog starts children with `--watchdog-socket`, `--log-socket`, per object `--table`/`--instance`/`--domain`, `--listen-socket` as needed, and clears their environment except `RUST_LOG`, `PATH`, `TZ` (and `NOS_LACP_CHURN_SECS` in a `dev-args` build).
-- `watchdog/tests/system.rs` runs the real binaries with relocated sockets/dirs and `--driver=noop`; it is built only with the dev features.
+- `watchdog/tests/it/system.rs` runs the real binaries with relocated sockets/dirs and `--driver=noop`; it is built only with the dev features.
 - Images: `make docker-build` = lab target, dev features, the five stubs (`nos-rtr-stub`, `nos-route-stub`, `nos-radius-stub`, `nos-tacacs-stub`, `nos-ztp-stub`), `pamtester` (e2e, `bench-bgp.sh`); `make docker-build-release` and `docker-compose.yml` = `runtime` target, no dev flags, no stubs.
 
 ## Flags common to the daemons (kept)
@@ -27,8 +27,8 @@ Audit of every flag and environment variable of every binary the `Dockerfile` sh
 
 | Binary | Flag / env | Used by |
 |---|---|---|
-| `nos` | `--watchdog-socket`, `--pki-ca` | `cli/tests/login_shell.rs`; a relocated `--pki-dir` |
-| `nos-ribd`, `nos-interfaced`, `nos-fdbd`, `nos-acld` | `--driver linux\|noop` (default `linux`; `noop` is log-only) | `watchdog/tests/system.rs` |
+| `nos` | `--watchdog-socket`, `--pki-ca` | `cli/tests/it/login_shell.rs`; a relocated `--pki-dir` |
+| `nos-ribd`, `nos-interfaced`, `nos-fdbd`, `nos-acld` | `--driver linux\|noop` (default `linux`; `noop` is log-only) | `watchdog/tests/it/system.rs` |
 | `nos-ribd` | `--redistribute-chunk` (hidden) | e2e `ospf-push-chunked` |
 | `nos-ribd` | `--test-ilm` (hidden, repeatable) | e2e `mpls-ilm` |
 | `nos-ribd` | `--inline-multipath` (hidden; SIGUSR1 turns nexthop groups back on) | e2e `ecmp-nexthop-groups` |
@@ -40,7 +40,7 @@ Audit of every flag and environment variable of every binary the `Dockerfile` sh
 | `nos-ospfv3d` | `--originate-lsinfinity`, `--router-lsa-max-links` (hidden) | e2e `ospfv3-lsinfinity*`, `ospfv3-router-lsa-split` |
 | `nos-lacpd`, `nos-watchdogd` | env `NOS_LACP_CHURN_SECS` (read by lacpd, forwarded by the watchdog) | e2e: set to 8 on every router |
 | `nos-watchdogd` | `--no-heartbeat-kill` | debugging under a debugger; no test |
-| `nos-watchdogd` | `--no-sandbox` | `watchdog/tests/system.rs`: runs daemons from a target dir, outside `/usr/local/bin` |
+| `nos-watchdogd` | `--no-sandbox` | `watchdog/tests/it/system.rs`: runs daemons from a target dir, outside `/usr/local/bin` |
 | `nos-watchdogd` | `--pki-user-cert-limit` | e2e `pki-rotation` (5), `pki-crl` (30,000); limits IPC certificates and REST sessions (#1881, #1887) |
 | `nos-provision` | `--pki-cert-out`, `--pki-cert-in`, `--renew-probe`, `--renew-burst` | e2e `pki`, `pki-rotation`; `--renew-burst` e2e `pki-crl` (#1754) |
 

@@ -13,6 +13,7 @@
 )]
 #![allow(clippy::excessive_nesting, clippy::match_wildcard_for_single_variants)]
 
+#[path = "it/common/mod.rs"]
 mod common;
 
 use std::collections::HashMap;

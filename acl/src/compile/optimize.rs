@@ -5,7 +5,7 @@
 //! priority order, so the first match is the first user rule. Rules of one
 //! level are pairwise disjoint, so their order is irrelevant. `overlap` may
 //! over-approximate (costs levels), never under-approximate (the proptest in
-//! `tests/equivalence.rs` guards that).
+//! `tests/it/equivalence.rs` guards that).
 //!
 //! ponytail: O(n^2) overlap and containment tests; index by protocol/prefix
 //! if ACLs reach thousands of rules.

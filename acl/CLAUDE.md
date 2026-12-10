@@ -24,7 +24,7 @@ A single fixed process (like `nos-stpd`): every `acl in`/`acl out` on an `Interf
 
 ## Optimiser and L2 protection
 
-- Optimiser passes, invariants and `ponytail:` ceilings: [docs/internals/acl-optimiser.md](../docs/internals/acl-optimiser.md); `tests/equivalence.rs` guards it.
+- Optimiser passes, invariants and `ponytail:` ceilings: [docs/internals/acl-optimiser.md](../docs/internals/acl-optimiser.md); `tests/it/equivalence.rs` guards it.
 - PBR (#1790): `pbr.rs` (slots, `desired`, the 5 s task), `PbrKernel` in `driver/linux.rs`; marks are `Compiled.rule_marks` (set by the plan), a PBR rule is never trailing.
 - Mirror and storm control (#1777, #1778): `l2.rs` (pure, chain-0 prios 4 to 7), `engine_l2.rs`, `err_disable.rs`; ACL `mirror` is `Compiled.mirror_dests`. Details: [docs/internals/l2-protect.md](../docs/internals/l2-protect.md).
 

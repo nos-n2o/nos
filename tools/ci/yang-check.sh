@@ -15,7 +15,7 @@ fi
 yanglint --version
 rm -rf target/yang
 # shellcheck disable=SC2086
-${YANG_RUN:-} cargo test -p nos-config --test yang_instances
+${YANG_RUN:-} cargo test -p nos-config --test it yang_instances
 yanglint docs/yang/nos-config.yang
 for f in target/yang/*.json; do
     echo "yang-check: $f"

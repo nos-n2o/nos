@@ -4,7 +4,7 @@
 )]
 //! Builds and runs the `nos-ospfv3d` binary itself: its `--help` parses, and
 //! having an integration test is what makes `cargo test --workspace` build
-//! the binary next to `nos-watchdogd`, where `watchdog/tests/system.rs`
+//! the binary next to `nos-watchdogd`, where `watchdog/tests/it/system.rs`
 //! runs the whole stack from (#131).
 
 #[test]

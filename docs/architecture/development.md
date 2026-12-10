@@ -52,7 +52,7 @@ The release `Dockerfile` builds on `rust:<channel>-slim-trixie` (digest-pinned, 
 - File capabilities are `=ep` (the inheritable bit is dead weight for a non-root exec).
 - `watchdog` and `cli` run with `read_only: true` and a `/tmp` tmpfs; state lives in the `/run/nos` and `/var/lib/nos` volumes. `nos-e2e` mirrors this in `Dock::start` (it does not use compose).
 
-`watchdog/tests/system.rs` is the unprivileged whole-stack smoke test: the real `nos-watchdogd` supervising every real daemon (`--driver noop`, a `dev-args` flag; every socket and state file under a temp dir — `--run-dir` moves the per-instance `<prefix>-<name>.sock` sockets off `/run/nos`), provisioned by the real `nos-provision`, reconfigured, then stopped with SIGTERM. It needs every daemon binary built next to `nos-watchdogd`, which is why each daemon crate has at least one integration test (`tests/bin.rs` where nothing else existed); the test itself is built only with the dev features (`make test` does).
+`watchdog/tests/it/system.rs` is the unprivileged whole-stack smoke test: the real `nos-watchdogd` supervising every real daemon (`--driver noop`, a `dev-args` flag; every socket and state file under a temp dir — `--run-dir` moves the per-instance `<prefix>-<name>.sock` sockets off `/run/nos`), provisioned by the real `nos-provision`, reconfigured, then stopped with SIGTERM. It needs every daemon binary built next to `nos-watchdogd`, which is why each daemon crate has at least one integration test (`tests/it/bin.rs` where nothing else existed); the test itself is built only with the dev features (`make test` does).
 
 **Fake IPC servers for tests** (`nos-test-support`, #347):
 
@@ -75,7 +75,7 @@ The Dockerfile's last stage, `lab`, is `runtime` plus `pamtester` (what `nos-e2e
 
 `watchdog` and `cli` share the same image and an `nos-run` volume mounted at `/run/nos`, so `cli` reaches the daemon over the same Unix socket path both binaries default to. `watchdog` also gets an `nos-data` volume at `/var/lib/nos` (one `0700` directory per daemon role, made by the watchdog) so `save`d config survives container restarts. `docker compose exec watchdog nos` still works too — it just runs the shell inside the watchdog's own container instead of a separate one.
 
-**Dev-only flags (`dev-args`, #1214)**: flags and env vars that only tests, the e2e harness or a developer use exist only with the per-crate cargo feature `dev-args` (`nos-cli`, `nos-ospf`, `nos-ospfv3`, `nos-rib`, `nos-interface`, `nos-fdb`, `nos-acl`, `nos-lacp`, `nos-bfd`, `nos-watchdog`, `nos-provision`); a release binary rejects them with clap's `unexpected argument` (exit 2), one `tests/bin_flags.rs` per crate. The full list, with who uses each: [binaries.md](../binaries.md).
+**Dev-only flags (`dev-args`, #1214)**: flags and env vars that only tests, the e2e harness or a developer use exist only with the per-crate cargo feature `dev-args` (`nos-cli`, `nos-ospf`, `nos-ospfv3`, `nos-rib`, `nos-interface`, `nos-fdb`, `nos-acl`, `nos-lacp`, `nos-bfd`, `nos-watchdog`, `nos-provision`); a release binary rejects them with clap's `unexpected argument` (exit 2), one `tests/it/bin_flags.rs` per crate. The full list, with who uses each: [binaries.md](../binaries.md).
 - The feature list is one line in `tools/ci/dev-features.txt`; `make clippy`/`make test`/`make coverage` build the workspace with it (`DEV_FEATURES`), `make test` also runs the default build for the rejection tests.
 - `make docker-build` (the lab image, `--target lab`, also CI's e2e build) passes it as `CARGO_FEATURES` and ships the four stubs; `make docker-build-release` builds `--target runtime` (no dev flags, no stubs) and checks a release `nos-ribd` refuses `--driver=noop`. `docker-compose.yml` uses `runtime`.
 - Run a dev flag locally: `cargo run -p nos-cli --features dev-args -- --pki-ca ...`.
@@ -96,6 +96,7 @@ cargo fmt --all
 
 - Dev/test profile: line tables only, none for dependencies (see "CI budgets"). `target/` shrinks by more than half and a relink is about 25% faster.
 - Linker: `.cargo/config.toml` sets `linker = "tools/ci/cc-link.sh"`, which runs `cc` with `-fuse-ld=mold` when `mold` is on `PATH` and plain `cc` otherwise (rustc's default rust-lld). Install it with `dnf install mold` / `apt install mold`; the `nos-ci` image and the CI test jobs have it. Env `RUSTFLAGS` cannot replace this key. `.cargo` is in `.dockerignore`: the release image build does not read it.
+- Integration tests: one test binary per package. A new integration test goes in `tests/it/<name>.rs` plus a `mod <name>;` line in `tests/it/main.rs`; `--test it <filter>` runs a subset. A merged binary is one process under plain `cargo test`, so a test that sets env vars, installs a global subscriber or allocator, or needs a clean process stays its own `tests/<name>.rs`: `config/tests/{resident,log_redaction}.rs`, `log/tests/resident.rs` (`--test resident`), `cli/tests/actions_unhappy.rs` (sets `EDITOR`), `kernel.rs` in `acl`, `tc`, `nexthop` (`--ignored` under `unshare -Urn`).
 - Build cache: mbx, see the next section.
 
 ## Function length lint
@@ -181,7 +182,7 @@ cargo fmt --all
 
 ## YANG validation (#1175)
 
-- `make yang-check` (part of `make check`) runs `yanglint` on `docs/yang/nos-config.yang`, then on `target/yang/*.json` instance data written by `cargo test -p nos-config --test yang_instances` (`Config::default()`, nulls dropped like the RESTCONF facade). The live provisioned config is checked by the `restconf-conformance` e2e phase.
+- `make yang-check` (part of `make check`) runs `yanglint` on `docs/yang/nos-config.yang`, then on `target/yang/*.json` instance data written by `cargo test -p nos-config --test it yang_instances` (`Config::default()`, nulls dropped like the RESTCONF facade). The live provisioned config is checked by the `restconf-conformance` e2e phase.
 - `make docs-links` (part of `make check`, CI job `docs-links`) runs `tools/ci/check-md-links.py`: every relative link and `#anchor` in tracked `*.md` must resolve, and every `docs/**/*.md` page must be reachable from `docs/README.md` by links. A new docs page needs a link from an index page. Skip list for non-pages: `ORPHAN_OK` in the script.
 - `make stale-phrases` (part of `make check`, CI job `docs-links`, step 2) runs `tools/ci/check-stale-phrases.sh` over `docs/**/*.md`, every `CLAUDE.md`/`README.md` and `config/src/docs.rs`. Allowlist and format: `tools/ci/stale-phrases-allow.txt`, rule in `CONTRIBUTING.md`.
 - Tool: `yanglint` from the distro package `libyang3-tools` (`libyang2-tools` on older Debian/Ubuntu), unpinned like the other apt packages; tested with 3.12.2. Never installed in the runtime image.
