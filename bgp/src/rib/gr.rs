@@ -672,7 +672,9 @@ impl BgpRib {
             if !self.has_stale(peer, Some(family)) {
                 continue;
             }
-            let long = timers.get(&family).is_some_and(|t| t.phase == GrPhase::Llgr);
+            let long = timers
+                .get(&family)
+                .is_some_and(|t| t.phase == GrPhase::Llgr);
             let reason = match gr {
                 Some(g) if long && !(local && g.llgr_has(family) && g.llgr_forwarding(family)) => {
                     "llgr-forwarding-not-preserved"
@@ -763,7 +765,10 @@ impl BgpRib {
                         until: t.until + t.llst,
                         llst: Duration::ZERO,
                     };
-                    self.gr_deadline.entry(peer).or_default().insert(family, timer);
+                    self.gr_deadline
+                        .entry(peer)
+                        .or_default()
+                        .insert(family, timer);
                     self.llgr_mark(peer, family);
                 } else {
                     warn!(peer = %peer, family = %family, "bgp: graceful restart timer expired, purging stale routes");
@@ -802,108 +807,133 @@ impl BgpRib {
     /// unicast is never retained. An EVPN route also drops to `LOCAL_PREF`
     /// 0, the rank `evpn_select` orders copies by.
     fn llgr_mark(&mut self, peer: IpAddr, family: AddressFamily) {
-        use crate::message::{COMMUNITY_LLGR_STALE as LLGR_STALE, COMMUNITY_NO_LLGR as NO_LLGR};
         match family {
-            AddressFamily::L2vpnEvpn => {
-                let keys: Vec<_> = self.evpn_stale.get(&peer).into_iter().flatten().cloned().collect();
-                for key in keys {
-                    let Some(mut route) = self.evpn_adj_rib_in.get(&peer).and_then(|t| t.get(&key)).cloned()
-                    else {
-                        continue;
-                    };
-                    if route.communities.contains(&NO_LLGR) {
-                        if let Some(set) = self.evpn_stale.get_mut(&peer) {
-                            set.remove(&key);
-                        }
-                        if self.evpn_adj_rib_in.remove(peer, &key).is_some() {
-                            info!(peer = %peer, route = %route.nlri, "evpn route withdrawn (NO_LLGR)");
-                            if let Some(h) = super::bmp_tap::tap(self.bmp.as_ref()) {
-                                h.evpn_post(peer, &route.nlri, None);
-                            }
-                        }
-                    } else if !route.communities.contains(&LLGR_STALE) {
-                        route.communities.push(LLGR_STALE);
-                        route.local_pref = 0;
-                        if let Some(h) = super::bmp_tap::tap(self.bmp.as_ref()) {
-                            h.evpn_post(peer, &route.nlri, Some(&route));
-                        }
-                        self.evpn_adj_rib_in.insert(peer, key, route);
-                    }
-                }
-                self.settle_mobility();
-            }
+            AddressFamily::L2vpnEvpn => self.llgr_mark_evpn(peer),
             AddressFamily::Vpnv4Unicast | AddressFamily::Vpnv6Unicast => {
-                let copies: Vec<_> = self
-                    .vpn_stale
-                    .get(&peer)
-                    .into_iter()
-                    .flatten()
-                    .filter(|c| super::vpn_out::vpn_family(c.0 .1) == family)
-                    .copied()
-                    .collect();
-                for c in copies {
-                    let Some(mut r) = self
-                        .vpn_adj_rib_in
-                        .get(&peer)
-                        .and_then(|t| t.get(&c.0))
-                        .and_then(|ids| ids.get(&c.1))
-                        .cloned()
-                    else {
-                        continue;
-                    };
-                    if r.route.communities.contains(&NO_LLGR) {
-                        if let Some(set) = self.vpn_stale.get_mut(&peer) {
-                            set.remove(&c);
-                        }
-                        self.drop_vpn(peer, &c);
-                    } else if !r.route.communities.contains(&LLGR_STALE) {
-                        r.route.communities.push(LLGR_STALE);
-                        if let Some(h) = super::bmp_tap::tap(self.bmp.as_ref()) {
-                            h.vpn_post(peer, &c, Some(&r));
-                        }
-                        self.vpn_adj_rib_in.insert(peer, c, r);
-                        self.select_vpn(&c.0);
-                    }
-                }
+                self.llgr_mark_vpn(peer, family);
             }
             AddressFamily::Ipv4Unicast | AddressFamily::Ipv6Unicast => {
-                let keys: Vec<(IpNet, u32)> = self
-                    .stale
-                    .get(&peer)
-                    .into_iter()
-                    .flatten()
-                    .filter(|(p, _)| family_of(*p) == family)
-                    .copied()
-                    .collect();
-                for (prefix, id) in keys {
-                    let Some(route) = self
-                        .adj_rib_in
-                        .get_mut(&peer)
-                        .and_then(|t| t.get_mut(&prefix))
-                        .and_then(|paths| paths.iter_mut().find(|(i, _)| *i == id))
-                        .map(|(_, r)| r)
-                    else {
-                        continue;
-                    };
-                    if route.communities.contains(&NO_LLGR) {
-                        if let Some(set) = self.stale.get_mut(&peer) {
-                            set.remove(&(prefix, id));
-                        }
-                        if self.remove_path(peer, prefix, id).is_some() {
-                            info!(peer = %peer, %prefix, path_id = id, "bgp: withdrew stale route carrying NO_LLGR");
-                            self.recompute_and_propagate(prefix);
-                        }
-                    } else if !route.communities.contains(&LLGR_STALE) {
-                        route.communities.push(LLGR_STALE);
-                        let route = route.clone();
-                        if let Some(h) = super::bmp_tap::tap(self.bmp.as_ref()) {
-                            h.route_post(peer, prefix, id, Some(&route));
-                        }
-                        self.recompute_and_propagate(prefix);
-                    }
-                }
+                self.llgr_mark_unicast(peer, family);
             }
             _ => {}
+        }
+    }
+
+    /// The EVPN part of `llgr_mark`.
+    fn llgr_mark_evpn(&mut self, peer: IpAddr) {
+        use crate::message::{COMMUNITY_LLGR_STALE as LLGR_STALE, COMMUNITY_NO_LLGR as NO_LLGR};
+        let keys: Vec<_> = self
+            .evpn_stale
+            .get(&peer)
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect();
+        for key in keys {
+            let Some(mut route) = self
+                .evpn_adj_rib_in
+                .get(&peer)
+                .and_then(|t| t.get(&key))
+                .cloned()
+            else {
+                continue;
+            };
+            if route.communities.contains(&NO_LLGR) {
+                if let Some(set) = self.evpn_stale.get_mut(&peer) {
+                    set.remove(&key);
+                }
+                if self.evpn_adj_rib_in.remove(peer, &key).is_some() {
+                    info!(peer = %peer, route = %route.nlri, "evpn route withdrawn (NO_LLGR)");
+                    if let Some(h) = super::bmp_tap::tap(self.bmp.as_ref()) {
+                        h.evpn_post(peer, &route.nlri, None);
+                    }
+                }
+            } else if !route.communities.contains(&LLGR_STALE) {
+                route.communities.push(LLGR_STALE);
+                route.local_pref = 0;
+                if let Some(h) = super::bmp_tap::tap(self.bmp.as_ref()) {
+                    h.evpn_post(peer, &route.nlri, Some(&route));
+                }
+                self.evpn_adj_rib_in.insert(peer, key, route);
+            }
+        }
+        self.settle_mobility();
+    }
+
+    /// The VPN part of `llgr_mark`.
+    fn llgr_mark_vpn(&mut self, peer: IpAddr, family: AddressFamily) {
+        use crate::message::{COMMUNITY_LLGR_STALE as LLGR_STALE, COMMUNITY_NO_LLGR as NO_LLGR};
+        let copies: Vec<_> = self
+            .vpn_stale
+            .get(&peer)
+            .into_iter()
+            .flatten()
+            .filter(|c| super::vpn_out::vpn_family(c.0 .1) == family)
+            .copied()
+            .collect();
+        for c in copies {
+            let Some(mut r) = self
+                .vpn_adj_rib_in
+                .get(&peer)
+                .and_then(|t| t.get(&c.0))
+                .and_then(|ids| ids.get(&c.1))
+                .cloned()
+            else {
+                continue;
+            };
+            if r.route.communities.contains(&NO_LLGR) {
+                if let Some(set) = self.vpn_stale.get_mut(&peer) {
+                    set.remove(&c);
+                }
+                self.drop_vpn(peer, &c);
+            } else if !r.route.communities.contains(&LLGR_STALE) {
+                r.route.communities.push(LLGR_STALE);
+                if let Some(h) = super::bmp_tap::tap(self.bmp.as_ref()) {
+                    h.vpn_post(peer, &c, Some(&r));
+                }
+                self.vpn_adj_rib_in.insert(peer, c, r);
+                self.select_vpn(&c.0);
+            }
+        }
+    }
+
+    /// The unicast part of `llgr_mark`.
+    fn llgr_mark_unicast(&mut self, peer: IpAddr, family: AddressFamily) {
+        use crate::message::{COMMUNITY_LLGR_STALE as LLGR_STALE, COMMUNITY_NO_LLGR as NO_LLGR};
+        let keys: Vec<(IpNet, u32)> = self
+            .stale
+            .get(&peer)
+            .into_iter()
+            .flatten()
+            .filter(|(p, _)| family_of(*p) == family)
+            .copied()
+            .collect();
+        for (prefix, id) in keys {
+            let Some(route) = self
+                .adj_rib_in
+                .get_mut(&peer)
+                .and_then(|t| t.get_mut(&prefix))
+                .and_then(|paths| paths.iter_mut().find(|(i, _)| *i == id))
+                .map(|(_, r)| r)
+            else {
+                continue;
+            };
+            if route.communities.contains(&NO_LLGR) {
+                if let Some(set) = self.stale.get_mut(&peer) {
+                    set.remove(&(prefix, id));
+                }
+                if self.remove_path(peer, prefix, id).is_some() {
+                    info!(peer = %peer, %prefix, path_id = id, "bgp: withdrew stale route carrying NO_LLGR");
+                    self.recompute_and_propagate(prefix);
+                }
+            } else if !route.communities.contains(&LLGR_STALE) {
+                route.communities.push(LLGR_STALE);
+                let route = route.clone();
+                if let Some(h) = super::bmp_tap::tap(self.bmp.as_ref()) {
+                    h.route_post(peer, prefix, id, Some(&route));
+                }
+                self.recompute_and_propagate(prefix);
+            }
         }
     }
 

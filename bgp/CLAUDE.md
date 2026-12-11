@@ -88,7 +88,6 @@ Runs inside `nos-bgpd` (#17). `BgpRib::set_vrps` re-validates in place; peers wh
 
 - Pure decisions in `gr.rs`; F bit from `BgpRib::gr_forwarding`; `peer_disconnected(peer, Disconnect)` with `Transport`/`Graceful`/`Hard` (`fsm::disconnect_kind`).
 - A Cease with N exchanged goes out as a Hard Reset (subcodes 1-4); 6 stays graceful. SIGINT sends Cease/Administrative Shutdown first (`SessionManager::shutdown`) so peers stop forwarding to a vanished VRF.
-- RFC 9494 (#1786): `gr_deadline` is per peer and family (`GrTimer`, `Restart` then `Llgr`); `gr_tick_at` starts phase 2 (`llgr_mark`: `NO_LLGR` removed, else `LLGR_STALE` added, EVPN also LOCAL_PREF 0). `decision::multipath_cmp` ranks `LLGR_STALE` last; `llgr_export` (in `build_advertisement_with`) withholds it from a peer without LLGR unless partial deployment. LLGR knobs live in `ResolvedPeer` (restart on change). Labeled unicast is never retained.
 - Deferral (`gr::Deferral`) blocks every outbound path (`fan_out`, `propagate_add_path`, `resend_all`, EVPN, `push_snapshot`) and also waits for `nos-ribd`'s first redistribution `Full` (`redistribute_seen`).
 
 ## Confederations, local-as, roles

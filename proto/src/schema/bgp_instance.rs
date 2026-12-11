@@ -679,7 +679,9 @@ fn valid_graceful_restart(g: &BgpGracefulRestart) -> garde::Result {
             "graceful-restart stale-time and selection-deferral-time must be at least 1 second",
         ));
     }
-    if g.long_lived_stale_time.is_some_and(|t| t > LLGR_STALE_TIME_MAX) {
+    if g.long_lived_stale_time
+        .is_some_and(|t| t > LLGR_STALE_TIME_MAX)
+    {
         return Err(garde::Error::new(
             "graceful-restart long-lived-stale-time must be at most 16777215 seconds",
         ));

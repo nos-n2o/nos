@@ -3290,9 +3290,7 @@ mod tests {
             ..build_open(65001, Ipv4Addr::new(1, 1, 1, 1), 90)
         };
         let wire = encoded(BgpMessage::Open(open.clone()));
-        assert!(wire.ends_with(&[
-            71, 14, 0, 1, 1, 0x80, 1, 2, 3, 0, 2, 1, 0, 0, 0, 20
-        ]));
+        assert!(wire.ends_with(&[71, 14, 0, 1, 1, 0x80, 1, 2, 3, 0, 2, 1, 0, 0, 0, 20]));
         assert_eq!(decoded(&wire), BgpMessage::Open(open.clone()));
         assert_eq!(long_lived_graceful_restart(&open).unwrap().len(), 2);
         // Empty list, and an odd length (skipped).
@@ -3300,7 +3298,10 @@ mod tests {
             parse_capabilities(&[CAP_LLGR, 0]).unwrap(),
             [Capability::LongLivedGracefulRestart(vec![])]
         );
-        assert_eq!(parse_capabilities(&[CAP_LLGR, 6, 0, 1, 1, 0x80, 0, 1]).unwrap(), []);
+        assert_eq!(
+            parse_capabilities(&[CAP_LLGR, 6, 0, 1, 1, 0x80, 0, 1]).unwrap(),
+            []
+        );
     }
 
     /// RFC 4724 §3 / RFC 8538 §2: R=0, N=1, 120s, IPv4 unicast with F=1.

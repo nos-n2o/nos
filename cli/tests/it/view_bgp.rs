@@ -4,8 +4,8 @@
 use nos_cli::view::{render, render_detail_list};
 use nos_proto::{
     AddressFamily, BgpBfdState, BgpSessionState, GrFamily, GrSummary, LlgrFamily, LlgrSummary,
-    MessageCounts,
-    NegotiatedSummary, NotificationInfo, PeerIdleStatus, PeerSummary, PrefixCounts, ResetReason,
+    MessageCounts, NegotiatedSummary, NotificationInfo, PeerIdleStatus, PeerSummary, PrefixCounts,
+    ResetReason,
 };
 
 fn base(addr: &str) -> PeerSummary {

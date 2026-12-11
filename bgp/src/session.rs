@@ -956,14 +956,11 @@ impl SessionManager {
         );
     }
 
-    /// `BgpInstance.graceful_restart`'s RFC 9494 knobs, for the RIB.
-    pub async fn set_llgr(&self, llst: Option<u32>, partial: bool) {
-        self.bgp_rib.lock().await.set_llgr(llst, partial);
-    }
-
-    /// `BgpInstance.graceful_restart`'s stale time, for the RIB.
-    pub async fn set_gr_stale_time(&self, secs: u16) {
-        self.bgp_rib.lock().await.set_gr_stale_time(secs);
+    /// `BgpInstance.graceful_restart`'s stale time and RFC 9494 knobs, for the RIB.
+    pub async fn set_graceful_restart(&self, g: &nos_proto::BgpGracefulRestart) {
+        let mut rib = self.bgp_rib.lock().await;
+        rib.set_gr_stale_time(g.stale_time());
+        rib.set_llgr(g.llgr_stale_time(), g.llgr_partial_deployment());
     }
 
     /// Expires old EVPN MAC-mobility move history and lifts any freeze whose
@@ -2280,6 +2277,7 @@ fn listener_fd_for(addr: IpAddr, v4_fd: RawFd, v6_fd: RawFd) -> RawFd {
 }
 
 /// The `Status` column, by precedence: shutdown, maximum-prefix hold, stale routes.
+#[allow(clippy::fn_params_excessive_bools)] // four independent facts of one peer
 fn idle_status(shutdown: bool, max_prefix_held: bool, stale: bool, llgr: bool) -> PeerIdleStatus {
     if shutdown {
         PeerIdleStatus::AdminShutdown

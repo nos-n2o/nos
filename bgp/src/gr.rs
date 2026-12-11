@@ -537,13 +537,23 @@ mod tests {
         assert_eq!(gr.llgr_time(v4, None), 0);
         assert_eq!(gr.llgr_time(AddressFamily::L2vpnEvpn, Some(20)), 0);
         // IPv6 is in the LLGR capability only: kept, with no restart time.
-        assert_eq!(gr.retained_families(Some(20)), [v4, AddressFamily::Ipv6Unicast]);
+        assert_eq!(
+            gr.retained_families(Some(20)),
+            [v4, AddressFamily::Ipv6Unicast]
+        );
         assert_eq!(gr.retained_families(None), [v4]);
         assert!(!cap(true, &[(v4, true)]).llgr);
-        assert_eq!(cap(true, &[(v4, true)]).with_llgr(None), cap(true, &[(v4, true)]));
+        assert_eq!(
+            cap(true, &[(v4, true)]).with_llgr(None),
+            cap(true, &[(v4, true)])
+        );
         let ours = our_llgr_cap(
             7,
-            &[v4, AddressFamily::Ipv4LabeledUnicast, AddressFamily::L2vpnEvpn],
+            &[
+                v4,
+                AddressFamily::Ipv4LabeledUnicast,
+                AddressFamily::L2vpnEvpn,
+            ],
             true,
         );
         assert_eq!(ours.len(), 2);

@@ -580,10 +580,142 @@ pub async fn bgp_graceful_restart(w: &mut World) -> anyhow::Result<()> {
     reestablished(b, est_b).await?;
     a.wait_new(&negotiated, neg_a, 60).await?;
 
+    Box::pin(long_lived_graceful_restart(w)).await?;
+
+    let (a, b) = (w.a()?, w.b()?);
     log("router-b stops redistributing its own prefix");
     let removed_a = a.count(&removed_gr_b);
     b.provision(&["--remove-static-route", GR_B_PREFIX]).await?;
     a.wait_new(&removed_gr_b, removed_a, 60).await
+}
+
+/// Polls router-a's `GET /v1/bgp/routes` until `GR_B_PREFIX` is (or is not)
+/// held from router-b.
+async fn gr_b_route(a: &Router, held: bool) -> anyhow::Result<()> {
+    for _ in 0..30 {
+        let routes = a.bgp_routes_walk("r1", None).await?;
+        let has = routes
+            .iter()
+            .any(|r| r["prefix"] == GR_B_PREFIX && r["peer"] == IP_B.s());
+        if has == held {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    bail!(
+        "router-a: {GR_B_PREFIX} from router-b never {}",
+        if held { "held" } else { "gone" }
+    )
+}
+
+/// RFC 9494 long-lived graceful restart between the two nos routers (#1786):
+/// restart time 5 s and long-lived stale time 20 s on both, hold time 6 s.
+/// Dropping TCP 179 at router-a's ingress ends its session on the hold timer
+/// (a graceful end, N) and keeps router-b down: router-a first retains
+/// `GR_B_PREFIX` as plain stale, then (after the restart time) as long-lived
+/// stale, with the route in its table and kernel the whole time, and drops
+/// it when the long-lived time is over. Lifting the drop re-establishes.
+/// What the lab has no second speaker for (a live path beating the stale
+/// one, `NO_LLGR`, partial deployment to an iBGP peer) is in the RIB unit
+/// tests (`rib/tests/llgr.rs`).
+async fn long_lived_graceful_restart(w: &World) -> anyhow::Result<()> {
+    let (a, b) = (w.a()?, w.b()?);
+    let est = "bgp session established";
+    let removed_gr_b = format!("removed route prefix={GR_B_PREFIX}");
+    let retaining = format!("peer down, retaining routes as stale peer={IP_B}");
+    let llgr_flags = [
+        "--gr-restart-time",
+        "5",
+        "--gr-long-lived-stale-time",
+        "20",
+        "--hold-time",
+        "6",
+    ];
+
+    log("RFC 9494: long-lived stale time 20 s and restart time 5 s on both routers");
+    let (est_a, est_b) = (a.count(est), b.count(est));
+    let mut flags = redistribute();
+    flags.extend(llgr_flags);
+    a.provision(&flags).await?;
+    b.provision(&llgr_flags).await?;
+    reestablished(a, est_a).await?;
+    reestablished(b, est_b).await?;
+    wait_peer(a, IP_B.s(), "an LLGR capability", 30, |p| {
+        p["graceful_restart"]["long_lived"]["families"]
+            .as_array()
+            .is_some_and(|f| f.iter().any(|f| f["stale_time"] == 20))
+    })
+    .await?;
+    gr_b_route(a, true).await?;
+
+    log("dropping TCP 179 at router-a: the hold timer ends the session, routes stay stale, then long-lived stale");
+    w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
+    let (ret_a, removed_a) = (a.count(&retaining), a.count(&removed_gr_b));
+    super::bfd::tc(&w.dock, &["qdisc", "add", "dev", "eth0", "clsact"]).await?;
+    let mut dropped = Ok(String::new());
+    for side in ["dport", "sport"] {
+        dropped = dropped.and(
+            super::bfd::tc(
+                &w.dock,
+                &[
+                    "filter", "add", "dev", "eth0", "ingress", "protocol", "ip", "u32", "match",
+                    "ip", "protocol", "6", "0xff", "match", "ip", side, "179", "0xffff", "action",
+                    "drop",
+                ],
+            )
+            .await,
+        );
+    }
+    let result = async {
+        dropped?;
+        a.wait_new(&retaining, ret_a, 30).await?;
+        wait_peer(a, IP_B.s(), "GrStale, no long-lived routes yet", 10, |p| {
+            p["status"] == "GrStale"
+                && p["stale_prefixes"].as_u64() >= Some(1)
+                && p["llgr_stale_prefixes"] == 0
+        })
+        .await?;
+        gr_b_route(a, true).await?;
+        // Restart time 5 s, then up to 5 s until the next tick.
+        wait_peer(a, IP_B.s(), "LlgrStale", 30, |p| {
+            p["status"] == "LlgrStale"
+                && p["llgr_stale_prefixes"].as_u64() >= Some(1)
+                && p["llgr_stale_prefixes"] == p["stale_prefixes"]
+        })
+        .await?;
+        gr_b_route(a, true).await?;
+        // Still in the kernel while long-lived.
+        a.assert_absent(&removed_gr_b, removed_a).await?;
+        wait_peer(a, IP_B.s(), "no stale routes left", 40, |p| {
+            p["stale_prefixes"] == 0 && p["status"] != "LlgrStale"
+        })
+        .await?;
+        gr_b_route(a, false).await?;
+        a.wait_new(&removed_gr_b, removed_a, 20).await
+    }
+    .await;
+    let est_a = a.count(est);
+    let lifted = super::bfd::tc(&w.dock, &["qdisc", "del", "dev", "eth0", "clsact"]).await;
+    result?;
+    lifted?;
+
+    log("drop lifted: the session comes back and learns the route again");
+    reestablished(a, est_a).await?;
+    gr_b_route(a, true).await?;
+    wait_peer(a, IP_B.s(), "no stale routes", 30, |p| {
+        p["stale_prefixes"] == 0 && p["llgr_stale_prefixes"] == 0
+    })
+    .await?;
+
+    log("back to the defaults");
+    let (est_a, est_b) = (a.count(est), b.count(est));
+    let mut undo = redistribute();
+    undo.extend(["--clear-graceful-restart", "--no-hold-time"]);
+    a.provision(&undo).await?;
+    b.provision(&["--clear-graceful-restart", "--no-hold-time"])
+        .await?;
+    reestablished(a, est_a).await?;
+    reestablished(b, est_b).await
 }
 
 /// #654: a crash-restarted `nos-ribd` keeps the kernel routes its predecessor
@@ -1008,7 +1140,7 @@ pub async fn bgp_gr_frr(w: &mut World) -> anyhow::Result<()> {
         "--peer",
         IP_G.s(),
     ]);
-    w.start(A, Some(flags), &[]).await?;
+    w.start(A, Some(flags.clone()), &[]).await?;
     w.dock.container_remove("router-g").await;
     w.dock.ensure_pulled(FRR_IMAGE).await?;
     let conf = |gr: &str| {
@@ -1093,6 +1225,68 @@ pub async fn bgp_gr_frr(w: &mut World) -> anyhow::Result<()> {
         0,
         60,
     )
+    .await?;
+
+    log("RFC 9494 against FRR (a helper): long-lived stale time, TCP 179 dropped at router-a");
+    let mut llgr = flags;
+    llgr.extend(strings(&redistribute()));
+    llgr.extend(strings(&[
+        "--gr-restart-time",
+        "5",
+        "--gr-long-lived-stale-time",
+        "20",
+        "--hold-time",
+        "6",
+    ]));
+    a.provision_flags(&llgr).await?;
+    w.dock.container_remove("router-f").await;
+    let est = a.count("bgp session established");
+    start(" bgp graceful-restart\n bgp long-lived-graceful-restart stale-time 20\n").await?;
+    a.wait_new("bgp session established", est, 90).await?;
+    super::ospf::frr_until(w, &format!("show bgp neighbors {IP_A} json"), 60, |out| {
+        out.contains("\"longLivedGracefulRestart\":\"advertisedAndReceived\"")
+    })
+    .await?;
+    wait_peer(a, IP_G.s(), "FRR's LLGR capability", 30, |p| {
+        p["graceful_restart"]["long_lived"]["families"]
+            .as_array()
+            .is_some_and(|f| !f.is_empty())
+    })
+    .await?;
+    let show = format!("show bgp ipv4 unicast {REDISTRIBUTE_PREFIX} json");
+    super::ospf::frr_until(w, &show, 60, |out| out.contains(REDISTRIBUTE_PREFIX)).await?;
+    w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
+    super::bfd::tc(&w.dock, &["qdisc", "add", "dev", "eth0", "clsact"]).await?;
+    let mut dropped = Ok(String::new());
+    for side in ["dport", "sport"] {
+        dropped = dropped.and(
+            super::bfd::tc(
+                &w.dock,
+                &[
+                    "filter", "add", "dev", "eth0", "ingress", "protocol", "ip", "u32", "match",
+                    "ip", "protocol", "6", "0xff", "match", "ip", side, "179", "0xffff", "action",
+                    "drop",
+                ],
+            )
+            .await,
+        );
+    }
+    let result = async {
+        dropped?;
+        // FRR keeps router-a's route, as stale after the restart time (5 s)
+        // and then with `LLGR_STALE` (RFC 9494).
+        super::ospf::frr_until(w, &show, 60, |out| out.contains("\"llgr-stale\"")).await
+    }
+    .await;
+    let est = a.count("bgp session established");
+    let lifted = super::bfd::tc(&w.dock, &["qdisc", "del", "dev", "eth0", "clsact"]).await;
+    result?;
+    lifted?;
+    a.wait_new("bgp session established", est, 60).await?;
+    // Re-announced: the route is live again, without the community.
+    super::ospf::frr_until(w, &show, 60, |out| {
+        out.contains(REDISTRIBUTE_PREFIX) && !out.contains("llgr-stale")
+    })
     .await
 }
 

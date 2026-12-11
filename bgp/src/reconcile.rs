@@ -503,15 +503,7 @@ async fn resync(
         .await;
     sessions.set_mac_mobility(own.mac_mobility).await;
     sessions.set_graceful_shutdown(gs_knobs(own)).await;
-    sessions
-        .set_gr_stale_time(own.graceful_restart.stale_time())
-        .await;
-    sessions
-        .set_llgr(
-            own.graceful_restart.llgr_stale_time(),
-            own.graceful_restart.llgr_partial_deployment(),
-        )
-        .await;
+    sessions.set_graceful_restart(&own.graceful_restart).await;
     sessions
         .reconcile(
             vrf,

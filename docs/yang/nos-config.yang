@@ -568,6 +568,14 @@ module nos-config {
         type uint16;
         description "Tune or turn off a BGP instance's graceful restart (RFC 4724, RFC 8538).";
       }
+      leaf long_lived_stale_time {
+        type uint32;
+        description "Tune or turn off a BGP instance's graceful restart (RFC 4724, RFC 8538).";
+      }
+      leaf llgr_partial_deployment {
+        type boolean;
+        description "Tune or turn off a BGP instance's graceful restart (RFC 4724, RFC 8538).";
+      }
     }
     container mac_mobility {
       description "Set EVPN MAC mobility duplicate detection.";

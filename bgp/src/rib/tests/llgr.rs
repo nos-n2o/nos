@@ -62,7 +62,7 @@ fn restart_phase_keeps_the_route_untouched_then_llgr_marks_it() {
     assert_eq!((rib.stale_count(a), rib.llgr_stale_count(a)), (1, 0));
     rib.gr_tick_at(in_secs(119));
     assert_eq!(rib.llgr_stale_count(a), 0);
-    assert!(best_communities(&rib).is_empty());
+    assert_eq!(best_communities(&rib), Vec::<u32>::new());
     assert!(recv_all(&mut ll).is_empty() && recv_all(&mut plain).is_empty());
 
     rib.gr_tick_at(in_secs(121));
@@ -148,7 +148,7 @@ fn a_live_path_wins_over_a_long_lived_stale_one() {
     rib.gr_tick_at(in_secs(121));
     let loc = &rib.loc_rib[&prefix("1.0.0.0/24")];
     assert_eq!(loc.origin, RouteOrigin::Peer(c));
-    assert!(loc.communities.is_empty());
+    assert_eq!(loc.communities, Vec::<u32>::new());
 }
 
 #[test]
@@ -261,7 +261,10 @@ fn vpn_and_evpn_routes_are_marked_at_the_edge() {
     );
     rib.gr_tick_at(in_secs(141));
     assert_eq!(rib.stale_count(src), 0);
-    assert!(rib.vpn_routes(vpn).is_empty() && rib.evpn_adj_rib_in.get(&src).is_none_or(HashMap::is_empty));
+    assert!(
+        rib.vpn_routes(vpn).is_empty()
+            && rib.evpn_adj_rib_in.get(&src).is_none_or(HashMap::is_empty)
+    );
 }
 
 /// RFC 9494 §4.4: live beats long-lived stale whatever the other
