@@ -65,10 +65,7 @@ pub fn slots(cfg: &Config) -> BTreeMap<Target, u8> {
         .collect();
     targets.sort();
     targets.dedup();
-    let mut out: BTreeMap<Target, u8> = targets
-        .into_iter()
-        .zip(1..FLOWSPEC_FIRST_SLOT)
-        .collect();
+    let mut out: BTreeMap<Target, u8> = targets.into_iter().zip(1..FLOWSPEC_FIRST_SLOT).collect();
     let mut vrfs: Vec<&str> = cfg
         .routing_tables
         .iter()
@@ -98,7 +95,12 @@ pub fn flow_redirects(cfg: &Config, slots: &BTreeMap<Target, u8>) -> Redirects {
             .as_deref()
             .and_then(nos_proto::evpn_id::parse_rd)
             .unwrap_or([0xff; 8]);
-        for rt in t.vpn.route_targets_import.iter().filter_map(|r| parse_rt_any(r)) {
+        for rt in t
+            .vpn
+            .route_targets_import
+            .iter()
+            .filter_map(|r| parse_rt_any(r))
+        {
             let cand = (rd, t.name.as_str());
             let e = best.entry(rt).or_insert(cand);
             if cand < *e {
@@ -462,7 +464,11 @@ mod tests {
         assert_eq!(s.len(), 6);
         assert_eq!(
             (at("vrf-a"), at("vrf-b"), at("vrf-c")),
-            (FLOWSPEC_FIRST_SLOT, FLOWSPEC_FIRST_SLOT + 1, FLOWSPEC_FIRST_SLOT + 2)
+            (
+                FLOWSPEC_FIRST_SLOT,
+                FLOWSPEC_FIRST_SLOT + 1,
+                FLOWSPEC_FIRST_SLOT + 2
+            )
         );
         // An ACL targeting a VRF keeps its own slot (same mark, same rule).
         let mut c = vrf_cfg();

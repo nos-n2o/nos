@@ -500,7 +500,9 @@ mod tests {
                         sample: true,
                         terminal: false,
                     },
-                    FlowRuleAction::Redirect { rt: "65000:1".into() },
+                    FlowRuleAction::Redirect {
+                        rt: "65000:1".into(),
+                    },
                 ],
             }],
         };

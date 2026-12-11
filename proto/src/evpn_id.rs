@@ -433,7 +433,10 @@ mod tests {
 
     #[test]
     fn rt_any_takes_the_ipv6_form() {
-        assert_eq!(parse_rt_any("65000:7"), parse_rt("65000:7").map(RtAny::Wire));
+        assert_eq!(
+            parse_rt_any("65000:7"),
+            parse_rt("65000:7").map(RtAny::Wire)
+        );
         assert_eq!(
             parse_rt_any("[2001:db8::1]:7"),
             Some(RtAny::V6("2001:db8::1".parse().unwrap(), 7))

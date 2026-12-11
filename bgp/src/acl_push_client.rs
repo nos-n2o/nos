@@ -595,7 +595,9 @@ mod tests {
                     terminal: true
                 },
                 FlowRuleAction::Dscp(46),
-                FlowRuleAction::Redirect { rt: "65000:1".into() },
+                FlowRuleAction::Redirect {
+                    rt: "65000:1".into()
+                },
             ]
         );
         // IPv6: flow label, the RFC 5701 redirect, a packets rate.

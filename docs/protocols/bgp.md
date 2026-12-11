@@ -589,7 +589,7 @@ What is enforced:
 
 - traffic-rate 0 drops; a rate above 0 polices (bytes or packets per second); traffic-marking rewrites the DSCP; traffic-action `sample` samples; the `terminal` bit set lets the later rules and the ACL see the packet too, clear (the default) lets only the ACL see it.
 - Rules apply in RFC 8955 section 5.1 order, before any `acl in` on the same interface.
-- Unsupported, never approximated: packet length, flow label, fragment `DF`/`LF`, a non-zero IPv6 offset, redirects. Up to 90 rules per interface; the rest show `unsupported (rule cap)`.
+- A `redirect` to a Route Target is enforced as a redirect to the VRF that imports it ([ACL page](acl.md)); unsupported, never approximated: packet length, flow label, fragment `DF`/`LF`, a non-zero IPv6 offset, a redirect to an IP address. Up to 90 rules per interface; the rest show `unsupported (rule cap)`.
 - The log: `flowspec rules received instance=… rules=… installable=…` and `flowspec applied interface=… rules=…` (`nos-acld`), `flowspec rule unsupported instance=… flow=… reason=…` once per rule.
 - Restarts: a stopping `nos-bgpd` removes its rules; during a graceful-restart deferral the installed rules stay until selection ends. If `nos-acld` restarts, the filters stay enforced and `nos-bgpd` pushes the rules again when it reconnects.
 

@@ -240,7 +240,7 @@ fn flowspec_rules_sit_between_foreign_filters_and_the_acl() {
         vec![FlowRuleAction::RatePackets(100.0)],
     );
     for (n, r) in [drop, police, stop].iter().enumerate() {
-        let l = flowspec::lower(r, &Default::default()).unwrap();
+        let l = flowspec::lower(r, &flowspec::Redirects::new()).unwrap();
         let prio = flowspec::PRIO_FIRST + u16::try_from(n).unwrap();
         d.flowspec_set(i, prio, Some((u32::try_from(n).unwrap(), &l)))
             .unwrap();

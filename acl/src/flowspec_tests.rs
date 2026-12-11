@@ -350,7 +350,10 @@ fn unsupported_matches_are_refused_not_approximated() {
         vec![],
         vec![FlowRuleAction::Unsupported("redirect 65000:1".into())],
     );
-    assert_eq!(lower(&r, &Redirects::new()).unwrap_err(), "redirect 65000:1");
+    assert_eq!(
+        lower(&r, &Redirects::new()).unwrap_err(),
+        "redirect 65000:1"
+    );
 }
 
 #[test]
@@ -375,7 +378,10 @@ fn a_redirect_marks_after_the_police_and_before_the_verdict() {
             verdict: Verdict::Pipe
         }
     );
-    assert_eq!(l.actions[2], ActionKind::Gact(Verdict::GotoChain(EXIT_CHAIN)));
+    assert_eq!(
+        l.actions[2],
+        ActionKind::Gact(Verdict::GotoChain(EXIT_CHAIN))
+    );
     assert_eq!(l.redirect, Some(("65000:7".into(), Some("vrf-red".into()))));
     // T bit set: the verdict follows the mark.
     let t = FlowRuleAction::TrafficAction {
@@ -386,7 +392,10 @@ fn a_redirect_marks_after_the_police_and_before_the_verdict() {
     assert_eq!(l.actions.last(), Some(&ActionKind::Gact(Verdict::Unspec)));
     // No VRF imports it: the other actions stand, nothing is marked.
     let l = lower(&rule(vec![], vec![go("65000:9")]), &redirects).unwrap();
-    assert_eq!(l.actions, [ActionKind::Gact(Verdict::GotoChain(EXIT_CHAIN))]);
+    assert_eq!(
+        l.actions,
+        [ActionKind::Gact(Verdict::GotoChain(EXIT_CHAIN))]
+    );
     assert_eq!(l.redirect, Some(("65000:9".into(), None)));
     // A discard wins over a redirect: no mark.
     let l = lower(

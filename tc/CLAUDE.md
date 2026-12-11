@@ -33,7 +33,7 @@ A leaf crate (only `netlink-sys`, no NOS dependencies, like `nos-l2-socket`): th
 | `nos-interfaced` | bond egress / member ingress (#895) | 3 | `flower vlan_id` + `mirred` redirect / `gact drop` |
 | `nos-interfaced` | VRRP macvlan ingress (#1766) | 5, 6, 7 | `flower dst_ip` + `gact drop` (IPv4), ND `icmp_type 135/136` + `gact ok`, `dst_ip` + drop (IPv6): accept-mode off |
 | `nos-acld` flowspec (#561, part B) | ingress | 10..99 | one flower prio per rule, directly in chain 0 (a `goto chain` miss would skip the ACL); a stopping rule jumps to chain 999, which jumps to the live ACL chain |
-| `nos-acld` (#541) | ingress/egress | 100 | keyless flower `goto chain` 1000/1001; a PBR rule adds `skbedit mark` (byte 2, `0x00FF0000`, #1790) |
+| `nos-acld` (#541) | ingress/egress | 100 | keyless flower `goto chain` 1000/1001; a PBR rule adds `skbedit mark` (byte 2, `0x00FF0000`, #1790); a flowspec redirect adds it too (slots 192..255, #1984) |
 
 - One protocol per priority: a delete names the protocol the filters were added with (the kernel answers `EINVAL`, which a caller that tolerates a missing priority hides).
 - Nobody deletes the `clsact` qdisc: every owner only ensures it.

@@ -5,7 +5,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use nos_proto::{FlowChange, FlowKey, FlowRule, FlowRuleAction, FlowspecChanges, FlowspecRuleStatus, FlowspecSet};
+use nos_proto::{
+    FlowChange, FlowKey, FlowRule, FlowRuleAction, FlowspecChanges, FlowspecRuleStatus, FlowspecSet,
+};
 use tracing::{error, info, warn};
 
 use super::{resolve, Engine};
@@ -69,7 +71,12 @@ pub(super) struct State {
 
 impl State {
     /// Logs, once per (owner, flow), a redirect no VRF imports.
-    fn log_unresolved(&mut self, owner: &Key, rules: &[FlowRule], lowered: &[Result<Arc<Lowered>, String>]) {
+    fn log_unresolved(
+        &mut self,
+        owner: &Key,
+        rules: &[FlowRule],
+        lowered: &[Result<Arc<Lowered>, String>],
+    ) {
         if !self.planned {
             return;
         }
