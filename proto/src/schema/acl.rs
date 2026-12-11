@@ -451,8 +451,12 @@ impl AclRule {
 }
 
 /// Most distinct `(next-hop, routing-table)` targets of every ACL together:
-/// one byte of the packet mark each (#1790).
-pub const PBR_MAX_TARGETS: usize = 255;
+/// one byte of the packet mark each (#1790); marks 1..=191, flowspec redirect owns 192..=255.
+pub const PBR_MAX_TARGETS: usize = 191;
+
+/// Most VRFs (routing tables with a `vpn` import route-target) a flowspec
+/// redirect can name: marks 192..=255 (#1984).
+pub const FLOWSPEC_MAX_VRFS: usize = 64;
 
 /// A named list of rules evaluated in order; the first match wins.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -681,6 +685,16 @@ fn valid_pbr(ctx: &Config) -> garde::Result {
         return Err(garde::Error::new(format!(
             "{} distinct next-hop/routing-table targets, at most {PBR_MAX_TARGETS}",
             targets.len()
+        )));
+    }
+    let vrfs = ctx
+        .routing_tables
+        .iter()
+        .filter(|t| !t.vpn.route_targets_import.is_empty())
+        .count();
+    if vrfs > FLOWSPEC_MAX_VRFS {
+        return Err(garde::Error::new(format!(
+            "{vrfs} routing tables import a vpn route-target, at most {FLOWSPEC_MAX_VRFS} (one flowspec redirect mark each)"
         )));
     }
     let out = ctx
@@ -1029,7 +1043,7 @@ mod tests {
             })
             .collect();
         let err = c.validate_with(&c).unwrap_err().to_string();
-        assert!(err.contains("at most 255"), "{err}");
+        assert!(err.contains("at most 191"), "{err}");
     }
 
     #[test]
@@ -1650,5 +1664,30 @@ mod tests {
                 ("agg".to_string(), true, None),
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod flowspec_vrf_limit_tests {
+    use super::*;
+
+    #[test]
+    fn at_most_64_vrfs_import_a_route_target() {
+        let table = |i: usize| crate::schema::RoutingTable {
+            name: format!("t{i}"),
+            vpn: crate::schema::RoutingTableVpn {
+                route_targets_import: vec!["65000:1".into()],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut c = Config {
+            routing_tables: (0..FLOWSPEC_MAX_VRFS).map(table).collect(),
+            ..Default::default()
+        };
+        assert!(valid_pbr(&c).is_ok());
+        c.routing_tables.push(table(FLOWSPEC_MAX_VRFS));
+        let err = valid_pbr(&c).unwrap_err().to_string();
+        assert!(err.contains("at most 64"), "{err}");
     }
 }
