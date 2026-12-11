@@ -120,6 +120,8 @@ async fn two_real_instances_establish_a_session() {
         confed_id: None,
         confed_member: false,
         graceful_restart: None,
+        llgr: None,
+        llgr_partial: false,
     });
     let slot_b = PeerSlot::new(ResolvedPeer {
         remote_address: "10.0.0.1".parse().unwrap(),
@@ -168,6 +170,8 @@ async fn two_real_instances_establish_a_session() {
         confed_id: None,
         confed_member: false,
         graceful_restart: None,
+        llgr: None,
+        llgr_partial: false,
     });
 
     let a_fut = fsm::run(
@@ -303,6 +307,8 @@ async fn established_session_honors_configured_non_default_hold_time() {
         confed_id: None,
         confed_member: false,
         graceful_restart: None,
+        llgr: None,
+        llgr_partial: false,
     });
 
     let a_fut = fsm::run(
@@ -408,6 +414,8 @@ async fn established_session_reports_status_via_peer_slot() {
         confed_id: None,
         confed_member: false,
         graceful_restart: None,
+        llgr: None,
+        llgr_partial: false,
     });
     let mut status = slot_a.status_receiver();
     let counted = slot_a.clone();
@@ -545,6 +553,8 @@ async fn collision_leaves_exactly_one_side_running() {
         confed_id: None,
         confed_member: false,
         graceful_restart: None,
+        llgr: None,
+        llgr_partial: false,
     });
 
     let peer_ctx = || PeerContext {
@@ -779,6 +789,8 @@ async fn evpn_routes_from_a_real_session_are_stored_and_cleared_on_close() {
         confed_id: None,
         confed_member: false,
         graceful_restart: None,
+        llgr: None,
+        llgr_partial: false,
     });
     let rib = new_bgp_rib();
     rib.lock()
@@ -993,6 +1005,8 @@ async fn refresh_case(stale_time: Duration, eorr: bool) -> u32 {
         confed_id: None,
         confed_member: false,
         graceful_restart: None,
+        llgr: None,
+        llgr_partial: false,
     });
     let rib = new_bgp_rib();
     rib.lock()
@@ -1121,6 +1135,8 @@ async fn unknown_message_type_is_answered_with_bad_message_type() {
         confed_id: None,
         confed_member: false,
         graceful_restart: None,
+        llgr: None,
+        llgr_partial: false,
     });
 
     let a_fut = fsm::run(
@@ -1269,6 +1285,8 @@ async fn received_cease_counts_a_flap_and_the_notification() {
         confed_id: None,
         confed_member: false,
         graceful_restart: None,
+        llgr: None,
+        llgr_partial: false,
     });
     let counted = slot.clone();
     let b = tokio::spawn(fake_peer_cease(b_stream, 65002, Ipv4Addr::new(2, 2, 2, 2)));

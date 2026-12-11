@@ -861,6 +861,16 @@ pub struct Args {
     #[arg(long)]
     pub gr_selection_deferral_time: Option<u16>,
 
+    /// RFC 9494 long-lived graceful restart: the Long-lived Stale Time,
+    /// seconds (see `--no-graceful-restart`).
+    #[arg(long)]
+    pub gr_long_lived_stale_time: Option<u32>,
+
+    /// RFC 9494 section 4.6 partial deployment (needs
+    /// `--gr-long-lived-stale-time`; see `--no-graceful-restart`).
+    #[arg(long)]
+    pub llgr_partial_deployment: bool,
+
     /// Puts graceful restart back to its default: on, default timers.
     #[arg(long)]
     pub clear_graceful_restart: bool,
@@ -4338,6 +4348,8 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
         || args.gr_restart_time.is_some()
         || args.gr_stale_time.is_some()
         || args.gr_selection_deferral_time.is_some()
+        || args.gr_long_lived_stale_time.is_some()
+        || args.llgr_partial_deployment
     {
         ops.push(ConfigOp::BgpInstance(BgpInstanceOp::SetGracefulRestart {
             name: args.bgp_instance.clone(),
@@ -4346,6 +4358,8 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
                 restart_time: args.gr_restart_time,
                 stale_time: args.gr_stale_time,
                 selection_deferral_time: args.gr_selection_deferral_time,
+                long_lived_stale_time: args.gr_long_lived_stale_time,
+                llgr_partial_deployment: args.llgr_partial_deployment,
             },
         }));
     }
@@ -9481,6 +9495,9 @@ mod tests {
             "300",
             "--gr-selection-deferral-time",
             "60",
+            "--gr-long-lived-stale-time",
+            "1800",
+            "--llgr-partial-deployment",
             "--confederation-id",
             "65100",
             "--confederation-peer",
@@ -9557,6 +9574,8 @@ mod tests {
         shows(&o, "SetClusterId");
         shows(&o, "SetGracefulRestart");
         shows(&o, "selection_deferral_time: Some(60)");
+        shows(&o, "long_lived_stale_time: Some(1800)");
+        shows(&o, "llgr_partial_deployment: true");
         shows(&o, "SetConfederationIdentifier");
         assert_eq!(dump(&o).matches("AddConfederationPeer").count(), 2);
         shows(&o, "SetRpkiCache");

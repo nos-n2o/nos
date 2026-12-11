@@ -332,6 +332,8 @@ fn resolve_one(
         confed_id: own.confederation.identifier,
         confed_member: own.confederation.is_member(group.remote_as),
         graceful_restart: own.graceful_restart.enabled_restart_time(),
+        llgr: own.graceful_restart.llgr_stale_time(),
+        llgr_partial: own.graceful_restart.llgr_partial_deployment(),
     }
 }
 
@@ -503,6 +505,12 @@ async fn resync(
     sessions.set_graceful_shutdown(gs_knobs(own)).await;
     sessions
         .set_gr_stale_time(own.graceful_restart.stale_time())
+        .await;
+    sessions
+        .set_llgr(
+            own.graceful_restart.llgr_stale_time(),
+            own.graceful_restart.llgr_partial_deployment(),
+        )
         .await;
     sessions
         .reconcile(

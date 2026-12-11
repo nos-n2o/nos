@@ -777,6 +777,11 @@ struct PeerOutbox {
     /// on every change. `None` = RT-Constraint not negotiated = VPN/EVPN
     /// routes are not filtered (today's behaviour).
     rtc_interest: Option<rtc::RtcInterest>,
+    /// RFC 9494: this session negotiated long-lived graceful restart, so a
+    /// route carrying `LLGR_STALE` may be sent (section 4.3).
+    llgr: bool,
+    /// RFC 9494 section 4.6, `BgpGracefulRestart.llgr_partial_deployment`.
+    llgr_partial: bool,
 }
 
 impl PeerOutbox {
@@ -1026,10 +1031,15 @@ pub struct BgpRib {
     /// means this process already had a session with it — what our F bit
     /// says (`gr_forwarding`).
     gr: HashMap<IpAddr, PeerGr>,
-    /// When a peer's retained (stale) routes are purged if no End-of-RIB
-    /// came: its restart time after it went down, `gr_stale_time` after it
-    /// came back. Present exactly while a graceful restart is in progress.
-    gr_deadline: HashMap<IpAddr, Instant>,
+    /// When a peer's retained (stale) routes of each family go: the restart
+    /// phase's end (then the long-lived phase, RFC 9494), `gr_stale_time`
+    /// after it came back. Present exactly while a graceful restart is in
+    /// progress.
+    gr_deadline: HashMap<IpAddr, HashMap<AddressFamily, gr::GrTimer>>,
+    /// `BgpGracefulRestart.long_lived_stale_time`: our LLST, `None` = off.
+    llgr_local: Option<u32>,
+    /// `BgpGracefulRestart.llgr_partial_deployment`.
+    llgr_partial: bool,
     /// `BgpGracefulRestart.stale_time`.
     gr_stale_time: Duration,
     /// RFC 4724 §4.1: set while this restarting process defers what it
@@ -1193,6 +1203,8 @@ impl BgpRib {
             evpn_stale: HashMap::new(),
             gr: HashMap::new(),
             gr_deadline: HashMap::new(),
+            llgr_local: None,
+            llgr_partial: false,
             gr_stale_time: Duration::from_secs(u64::from(nos_proto::GR_STALE_TIME_DEFAULT)),
             deferral: None,
             forwarding_preserved: false,
@@ -2171,7 +2183,7 @@ impl BgpRib {
         let gr = self.gr.get(&peer).copied();
         let retained: Vec<AddressFamily> = match (&outbox, gr) {
             (Some(o), Some(g)) if crate::gr::retains(kind, Some(&g)) => g
-                .families()
+                .retained_families(self.llgr_local)
                 .into_iter()
                 .filter(|f| o.negotiated_afs.contains(f))
                 .collect(),

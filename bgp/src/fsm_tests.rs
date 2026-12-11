@@ -80,6 +80,8 @@ fn rpeer() -> ResolvedPeer {
         confed_id: None,
         confed_member: false,
         graceful_restart: None,
+        llgr: None,
+        llgr_partial: false,
     }
 }
 

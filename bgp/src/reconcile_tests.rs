@@ -325,6 +325,8 @@ fn resolved_peer(addr: &str, shutdown: bool) -> ResolvedPeer {
         confed_id: None,
         confed_member: false,
         graceful_restart: Some(120),
+        llgr: None,
+        llgr_partial: false,
     }
 }
 

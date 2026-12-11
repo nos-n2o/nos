@@ -92,7 +92,7 @@ $C -X PUT -H 'Content-Type: application/json' \
 
 ## Checking sessions and routes
 
-`show bgp summary` (REST: `GET /v1/bgp/summary`) lists every peer of every instance: its state, the AS it announced, how long it has been up, and the negotiated hold time. The states are `Idle` (no OPEN exchanged yet: not connected, or retrying), `OpenSent`, `OpenConfirm` and `Established`. The `Status` column says why an `Idle` peer is idle: `AdminShutdown` for a shut-down peer, `MaxPrefix` for a peer held down by its [maximum-prefix](#limiting-the-prefixes-a-peer-sends) limit, `GrStale` while its routes are kept stale for graceful restart, else `None`. An Established row shows the accepted prefixes per address family (`v4`, `v6`, `evpn`). `show bgp summary instance <name>` restricts the output to one instance; `show bgp brief` is the old name. `show bgp neighbor [<ip>] [instance <name>]` (REST: `GET /v1/bgp/summary?peer=<ip>`) prints every field of each matching peer as a block: timers, message counters, advertised/received prefixes, last notifications, negotiated capabilities, local endpoint, BFD state, and the TCP-AO and graceful restart state.
+`show bgp summary` (REST: `GET /v1/bgp/summary`) lists every peer of every instance: its state, the AS it announced, how long it has been up, and the negotiated hold time. The states are `Idle` (no OPEN exchanged yet: not connected, or retrying), `OpenSent`, `OpenConfirm` and `Established`. The `Status` column says why an `Idle` peer is idle: `AdminShutdown` for a shut-down peer, `MaxPrefix` for a peer held down by its [maximum-prefix](#limiting-the-prefixes-a-peer-sends) limit, `GrStale` while its routes are kept stale for graceful restart, `LlgrStale` once they are in the long-lived phase (RFC 9494), else `None`. An Established row shows the accepted prefixes per address family (`v4`, `v6`, `evpn`). `show bgp summary instance <name>` restricts the output to one instance; `show bgp brief` is the old name. `show bgp neighbor [<ip>] [instance <name>]` (REST: `GET /v1/bgp/summary?peer=<ip>`) prints every field of each matching peer as a block: timers, message counters, advertised/received prefixes, last notifications, negotiated capabilities, local endpoint, BFD state, and the TCP-AO and graceful restart state.
 
 ```
 edge-1> show bgp summary
@@ -1336,12 +1336,28 @@ What default-on costs:
 - After a crash of the whole router (or of `nos-ribd` too), peers keep forwarding to it for up to `restart-time` (120s by default), even though its routing table is gone. Its OPEN then says F=0, so peers drop its routes as soon as it is back.
 - When a peer dies silently (no TCP reset) and both sides have N, its routes are kept until the hold timer expires and then for its restart time: up to 90 + 120 seconds, not 90.
 
+#### Long-lived graceful restart (RFC 9494)
+
+Off by default. With `graceful-restart long-lived-stale-time <s>` a peer's routes outlive its restart time:
+
+- The OPEN carries the LLGR capability (code 71) with our time for each family kept (unicast, VPN, EVPN, Flowspec, RT-Constraint; labeled unicast is never kept). LLGR counts only with graceful restart on, and only for a family both sides list; the time is the smaller of the two.
+- Phase 1 is the normal restart time (`GrStale`). When it ends, phase 2 starts for each family with a time left (`restart time over, keeping routes as long-lived stale`): `Status` shows `LlgrStale`, `llgr_stale_prefixes` counts the routes, and each route gets the `LLGR_STALE` community (65535:6, shown as `llgr-stale`).
+- A route that carries `NO_LLGR` (65535:7) is withdrawn when phase 2 starts. A family listed only in the LLGR capability goes straight to phase 2.
+- An `LLGR_STALE` route is the least preferred: any live route for the prefix wins, whatever its other attributes. Between two long-lived routes the normal order applies. A VPN route is marked and ranked the same way. A received EVPN route is marked and drops to LOCAL_PREF 0, like a drained PE (RFC 8326), so a live copy wins. Flowspec and RT-Constraint entries have no community slot: they are kept for phase 2 unmarked.
+- An `LLGR_STALE` route is not sent to a peer that did not negotiate LLGR (it is withdrawn from it when phase 2 starts). The community is never removed when passing the route on.
+- `graceful-restart llgr-partial-deployment` (RFC 9494 section 4.6, needs `long-lived-stale-time`) sends such a route to an iBGP or confederation peer without LLGR instead of withdrawing it, with `NO_EXPORT` added and LOCAL_PREF 0. eBGP peers still get a withdrawal. Set LOCAL_PREF 0 for stale routes on every router of the AS, so selection is consistent.
+- When the peer returns and lists the family with F = 1 in a new LLGR capability, phase 2 keeps its deadline until its End-of-RIB; a re-announced route loses the mark. Without the capability or with F = 0, the family's routes are purged at once. A second restart during phase 2 keeps the old phase 2 deadline.
+- The timers are checked every 5 seconds: phase 2 starts up to 5 s late, but its end stays anchored on the restart deadline.
+- `show bgp neighbor` shows the peer's LLGR families, their F bits and times, and whether partial deployment is on.
+
 Settings, on the BGP instance:
 
 - `graceful-restart disable` turns it off: no capability, nothing kept.
 - `graceful-restart restart-time <s>`: what we advertise, 0 to 4095, default 120.
 - `graceful-restart stale-time <s>`: how long a returned peer's stale routes wait for its End-of-RIB, default 180.
 - `graceful-restart selection-deferral-time <s>`: the longest a restarted `nos-bgpd` waits for its peers' End-of-RIB before sending its routes, default 360.
+- `graceful-restart long-lived-stale-time <s>`: RFC 9494 long-lived stale time, 0 to 16777215, unset = off.
+- `graceful-restart llgr-partial-deployment`: RFC 9494 section 4.6, see above.
 - `delete` any of them to go back to the default. Changing the setting restarts the instance's sessions.
 
 ```

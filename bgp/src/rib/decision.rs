@@ -247,8 +247,11 @@ pub(super) fn multipath_cmp(
     b: &RibRoute,
     igp: &HashMap<IpNet, u32>,
 ) -> std::cmp::Ordering {
-    a.local_pref
-        .cmp(&b.local_pref)
+    // RFC 9494 section 4.4: a route carrying `LLGR_STALE` is less preferred
+    // than any that does not, before every other step.
+    llgr_stale(b)
+        .cmp(&llgr_stale(a))
+        .then_with(|| a.local_pref.cmp(&b.local_pref))
         .then_with(|| {
             // Step 2 (not an RFC step): a Local route beats any
             // Peer(_) route.
@@ -264,6 +267,22 @@ pub(super) fn multipath_cmp(
         // Step 7: lower IGP cost to the next hop wins (evaluated
         // lazily — only reached when steps 1-6 tie).
         .then_with(|| igp_cost(igp, b.next_hop).cmp(&igp_cost(igp, a.next_hop)))
+}
+
+/// RFC 9494: the route carries `LLGR_STALE`.
+pub(super) fn llgr_stale(r: &RibRoute) -> bool {
+    r.communities.contains(&message::COMMUNITY_LLGR_STALE)
+}
+
+/// RFC 9494 sections 4.3 and 4.6 for a route toward `outbox`: `None` when it
+/// must not be sent (it carries `LLGR_STALE` and the peer did not negotiate
+/// LLGR, unless partial deployment sends it to an internal peer), `Some(true)`
+/// when it goes out demoted (`NO_EXPORT`, `LOCAL_PREF` 0).
+pub(super) fn llgr_export(communities: &[u32], outbox: &PeerOutbox) -> Option<bool> {
+    if outbox.llgr || !communities.contains(&message::COMMUNITY_LLGR_STALE) {
+        return Some(false);
+    }
+    (outbox.llgr_partial && (outbox.is_ibgp || outbox.is_confed)).then_some(true)
 }
 
 /// The next hops installed for `best`'s prefix: `best`'s own, plus those of
@@ -479,6 +498,7 @@ pub(super) fn build_advertisement_with(
 ) -> Option<AdvertisedRoute> {
     let family = flow.map_or_else(|| family_of(prefix), |(f, ..)| f);
     let reflecting = eligibility(family, best, peer, outbox, source_is_rr_client)?;
+    let llgr_demote = llgr_export(&best.communities, outbox)?;
     // RFC 1997, on the stored (post-import-policy) route and before the
     // export policy, so only an import policy can lift it.
     if well_known_blocks(best, outbox) {
@@ -517,6 +537,13 @@ pub(super) fn build_advertisement_with(
         adjusted
             .communities
             .push(crate::message::COMMUNITY_GRACEFUL_SHUTDOWN);
+    }
+    // RFC 9494 section 4.6, before the policy like RFC 8326's tag.
+    if llgr_demote {
+        if !adjusted.communities.contains(&message::COMMUNITY_NO_EXPORT) {
+            adjusted.communities.push(message::COMMUNITY_NO_EXPORT);
+        }
+        adjusted.local_pref = 0;
     }
     let segs = policy_segments(&adjusted);
     let verdict = nos_rpl::vm::run(

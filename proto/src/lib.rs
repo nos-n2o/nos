@@ -76,7 +76,7 @@ pub use bfd::{
 pub use bgp::{
     BgpBfdState, BgpEvent, BgpRequest, BgpRouteCursor, BgpRouteSummary, BgpSessionState,
     BmpFrameCounts, BmpStationState, BmpStationStatus, EvpnRouteCursor, EvpnRouteSummary,
-    FamilyReeval, FlowspecRouteCursor, FlowspecRouteSummary, GrFamily, GrSummary,
+    FamilyReeval, FlowspecRouteCursor, FlowspecRouteSummary, GrFamily, GrSummary, LlgrFamily, LlgrSummary,
     LabeledRouteCursor, LabeledRouteSummary, MessageCounts, NegotiatedSummary, NotificationInfo,
     PeerIdleStatus, PeerSummary, PrefixCounts, RedistributeUpdate, RedistributedRoute,
     ReevalFamily, ResetReason, RpkiCacheStatus, RpkiSessionState, RpkiValidationState,
