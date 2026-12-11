@@ -54,6 +54,7 @@ fn plan(acl: &Arc<Compiled>, at: &[(Device, Direction)]) -> Plan {
         storm: BTreeMap::default(),
         mirrors: Vec::new(),
         pbr: BTreeMap::new(),
+        redirects: BTreeMap::new(),
         pbr_acls: Vec::new(),
     }
 }

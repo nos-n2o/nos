@@ -186,6 +186,13 @@ pub enum FlowRuleAction {
     /// An action `nos-acld` cannot apply (a redirect): the rule is shown
     /// with this text and not installed.
     Unsupported(String),
+    /// Redirect to the VRF importing this Route Target (RFC 8955 section
+    /// 7.4, RFC 5701 for the IPv6-specific form): canonical text, e.g.
+    /// `65000:7` or `[2001:db8::1]:7`. `nos-acld` resolves it to a table.
+    Redirect {
+        /// The Route Target.
+        rt: String,
+    },
 }
 
 impl fmt::Display for FlowRuleAction {
@@ -198,6 +205,7 @@ impl fmt::Display for FlowRuleAction {
             }
             Self::Dscp(d) => write!(f, "dscp {d}"),
             Self::Unsupported(s) => f.write_str(s),
+            Self::Redirect { rt } => write!(f, "redirect rt {rt}"),
         }
     }
 }
@@ -492,7 +500,9 @@ mod tests {
                         sample: true,
                         terminal: false,
                     },
-                    FlowRuleAction::Unsupported("redirect 65000:1".into()),
+                    FlowRuleAction::Redirect {
+                        rt: "65000:1".into(),
+                    },
                 ],
             }],
         };
@@ -514,7 +524,7 @@ mod tests {
             [
                 "rate 0 bytes/s",
                 "sample=true terminal=false",
-                "redirect 65000:1"
+                "redirect rt 65000:1"
             ]
         );
         assert_eq!(

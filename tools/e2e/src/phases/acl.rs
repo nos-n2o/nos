@@ -950,10 +950,24 @@ pub async fn flowspec_dataplane(w: &mut World) -> anyhow::Result<()> {
             "--flowspec",
             "--flowspec-interface",
             &format!("eth0={on}"),
+            // Step 6 (#1984): a destination behind router-b, through router-a.
+            "--static-route",
+            &format!("{FSR_DEST}/32"),
+            "--static-gateway",
+            IP_B.s(),
         ])
     };
     a.provision_flags(&flags("on")).await?;
-    super::bgp::start_gobgp(w, &["ipv4-unicast", "ipv4-flowspec"]).await?;
+    super::bgp::start_gobgp(
+        w,
+        &[
+            "ipv4-unicast",
+            "ipv6-unicast",
+            "ipv4-flowspec",
+            "ipv6-flowspec",
+        ],
+    )
+    .await?;
     let a = w.a()?;
     a.wait_new(&g_up, base, 60).await?;
     // RFC 8955 section 6: the rules' destination needs a unicast route from
@@ -1066,6 +1080,213 @@ pub async fn flowspec_dataplane(w: &mut World) -> anyhow::Result<()> {
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
 
-    // No cleanup: the runner resets the lab before the next unit (#1763).
-    Ok(())
+    fsr_redirect(w).await
+}
+
+/// Step 6 of `flowspec-dataplane` (#1984): a destination behind router-a
+/// (a loopback of router-b, reached through a static route), the VRFs a
+/// redirect names and their blackholes.
+const FSR_DEST: &str = "10.60.0.1";
+const FSR_PORT: &str = "9997";
+const FSR_DEST6: &str = "2001:db8:60::1";
+/// VRF slots follow the names (`pbr::slots`): `vrf-red` 192, `vrf-v6` 193;
+/// `ip rule` pref = 500 + slot, mark = slot << 16.
+const FSR_RED: (&str, &str, &str) = ("vrf-red", "692", "0xc00000/0xff0000");
+const FSR_V6: (&str, &str, &str) = ("vrf-v6", "693", "0xc10000/0xff0000");
+const FSR_V6_RT: &str = "[2001:db8::1]:7";
+
+/// A VRF table importing `rt` (RFC 8955 section 7.4) whose one static is a
+/// blackhole for `dest`.
+fn fsr_vrf(
+    c: &mut nos_proto::Config,
+    (name, ..): (&str, &str, &str),
+    rd: &str,
+    rt: &str,
+    dest: &str,
+) {
+    let gateway: std::net::IpAddr = if dest.contains(':') {
+        "::".parse().unwrap()
+    } else {
+        "0.0.0.0".parse().unwrap()
+    };
+    c.static_routing_instances
+        .push(nos_proto::StaticRoutingInstance {
+            name: name.into(),
+            routes: vec![nos_proto::StaticRoute {
+                subnet: dest.parse().unwrap(),
+                gateway,
+                blackhole: true,
+                ..Default::default()
+            }],
+        });
+    c.routing_tables.push(nos_proto::RoutingTable {
+        name: name.into(),
+        static_routing_instance: Some(name.into()),
+        vpn: nos_proto::schema::RoutingTableVpn {
+            rd: Some(rd.into()),
+            route_targets_import: vec![rt.into()],
+            route_targets_export: vec!["65000:99".into()],
+            bgp_instance: Some(FSD_INSTANCE.into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+}
+
+/// Router-g's TCP probe to `FSR_DEST`: the exit code (1: refused by
+/// router-b, so the packet was forwarded; 124: dropped on the way).
+async fn fsr_probe(w: &World) -> anyhow::Result<i64> {
+    let script = format!("echo > /dev/tcp/{FSR_DEST}/{FSR_PORT}");
+    let (code, _) = w
+        .dock
+        .exec("router-g", &["timeout", "3", "bash", "-c", &script])
+        .await?;
+    Ok(code)
+}
+
+/// Polls `fsr_probe` (30 s) until it exits with `want`.
+async fn fsr_probe_until(w: &World, want: i64, what: &str) -> anyhow::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let code = fsr_probe(w).await?;
+        if code == want {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            Instant::now() < deadline,
+            "{what}: probe exit {code}, want {want}"
+        );
+    }
+}
+
+/// Polls `ip [-6] rule show` on router-a (30 s) until a line has `pref:`,
+/// the fwmark and `lookup <table>`; the table of `vrf` per REST.
+async fn fsr_rule(
+    w: &World,
+    v6: bool,
+    (vrf, pref, mark): (&str, &str, &str),
+) -> anyhow::Result<()> {
+    let table = super::leak::vrf_of(w.a()?, vrf).await?.1.to_string();
+    let args: &[&str] = if v6 {
+        &["ip", "-6", "rule", "show"]
+    } else {
+        &["ip", "rule", "show"]
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let (_, rules) = w.dock.exec("router-a", args).await?;
+        let hit = rules.lines().any(|l| {
+            l.starts_with(&format!("{pref}:"))
+                && l.contains(&format!("fwmark {mark}"))
+                && l.trim_end().ends_with(&format!("lookup {table}"))
+        });
+        if hit {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            Instant::now() < deadline,
+            "no 'pref {pref} fwmark {mark} lookup {table}' in: {rules}"
+        );
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+async fn fsr_redirect(w: &mut World) -> anyhow::Result<()> {
+    let a = w.a()?;
+    log("step 6: redirect to a VRF (#1984): a destination behind router-a, two importing VRFs");
+    // router-b owns the destination; router-g routes it through router-a and
+    // router-a must not send an ICMP redirect that would bypass it.
+    w.dock
+        .in_netns(
+            NETNS_HELPER_IMAGE,
+            "router-b",
+            &["ip", "addr", "add", &format!("{FSR_DEST}/32"), "dev", "lo"],
+        )
+        .await?;
+    w.dock
+        .in_netns(
+            NETNS_HELPER_IMAGE,
+            "router-g",
+            &[
+                "ip",
+                "route",
+                "add",
+                &format!("{FSR_DEST}/32"),
+                "via",
+                IP_A.s(),
+            ],
+        )
+        .await?;
+    w.dock
+        .exec(
+            "router-a",
+            &[
+                "sh",
+                "-c",
+                "for d in all default eth0; do echo 0 > /proc/sys/net/ipv4/conf/$d/send_redirects; done",
+            ],
+        )
+        .await?;
+    super::bgp::gobgp(w, &["global", "rib", "add", "-a", "ipv4", "10.60.0.0/24"]).await?;
+    fsr_probe_until(w, 1, "router-b refuses: the packet is forwarded").await?;
+
+    let pbr_up = "pbr installed";
+    let base = a.count(pbr_up);
+    a.edit(|c| {
+        fsr_vrf(c, FSR_RED, "65001:71", "65000:7", &format!("{FSR_DEST}/32"));
+        fsr_vrf(
+            c,
+            FSR_V6,
+            "65001:72",
+            FSR_V6_RT,
+            &format!("{FSR_DEST6}/128"),
+        );
+        Ok(())
+    })
+    .await?;
+    a.wait_new(pbr_up, base, 60).await?;
+
+    log("step 6a: redirect 65000:7 resolves to vrf-red: fwmark rule, probes die, counted");
+    let rule = [
+        "destination",
+        &format!("{FSR_DEST}/32"),
+        "source",
+        &format!("{IP_G}/32"),
+        "protocol",
+        "tcp",
+        "destination-port",
+        &format!("=={FSR_PORT}"),
+    ];
+    super::bgp::gobgp_owned(w, fsd_rule("add", &rule, &["redirect", "65000:7"])).await?;
+    let shown = "redirect rt 65000:7 (table vrf-red)";
+    fsd_rows_until(w.a()?, shown, |rows| rows.iter().any(|r| fsd_has(r, shown))).await?;
+    fsr_rule(w, false, FSR_RED).await?;
+    fsr_probe_until(w, 124, "the redirect blackholes the destination").await?;
+    let probe = format!("echo > /dev/tcp/{FSR_DEST}/{FSR_PORT}");
+    fsd_counted(w, &probe, shown).await?;
+
+    log("step 6b: the rule withdrawn: the probes are answered again");
+    super::bgp::gobgp_owned(w, fsd_rule("del", &rule, &[])).await?;
+    fsr_probe_until(w, 1, "forwarding resumes").await?;
+
+    log("step 6c: a Route Target no VRF imports: shown, logged, not marked");
+    let a = w.a()?;
+    let unresolved = "flowspec redirect: no vrf imports the route target.*rt=65000:9";
+    let base = a.count(unresolved);
+    super::bgp::gobgp_owned(w, fsd_rule("add", &rule, &["redirect", "65000:9"])).await?;
+    a.wait_new(unresolved, base, 60).await?;
+    let shown = "redirect rt 65000:9: no vrf imports it";
+    fsd_rows_until(a, shown, |rows| rows.iter().any(|r| fsd_has(r, shown))).await?;
+    fsd_counted(w, &probe, shown).await?;
+    anyhow::ensure!(
+        fsr_probe(w).await? == 1,
+        "an unresolved redirect must not blackhole"
+    );
+    super::bgp::gobgp_owned(w, fsd_rule("del", &rule, &[])).await?;
+
+    log("step 6d: the IPv6-specific import [2001:db8::1]:7 is accepted and gets its own slot");
+    // GoBGP encodes its IPv6 redirect with another sub-type than nos-bgpd
+    // decodes (0x0b, not 0x0d), so the IPv6 rule itself is a unit test.
+    fsr_rule(w, false, FSR_V6).await?;
+    fsr_rule(w, true, FSR_V6).await
 }

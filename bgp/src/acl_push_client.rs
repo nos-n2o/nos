@@ -366,7 +366,7 @@ pub fn dataplane(
 
 /// `r` as `nos-acld` lowers it: the components mirrored one to one, the
 /// actions in attribute order without a shadowed traffic-rate (RFC 8955
-/// section 7.7, `flowspec_action::ignored`), a redirect as `Unsupported`.
+/// section 7.7, `flowspec_action::ignored`), a redirect as `Redirect`.
 pub fn flow_rule(r: &FlowspecRoute) -> FlowRule {
     let a = &r.attributes;
     let mut actions = match decode_actions(&a.extended_communities) {
@@ -401,9 +401,13 @@ fn action(a: &FlowAction) -> FlowRuleAction {
             FlowRuleAction::TrafficAction { sample, terminal }
         }
         FlowAction::Dscp(d) => FlowRuleAction::Dscp(d),
-        FlowAction::RedirectRt { .. } | FlowAction::RedirectIpv6 { .. } => {
-            FlowRuleAction::Unsupported(a.to_string())
-        }
+        // `Display` is "redirect rt <rt>" / "redirect ipv6 <[addr]:n>".
+        FlowAction::RedirectRt { .. } => FlowRuleAction::Redirect {
+            rt: a.to_string().trim_start_matches("redirect rt ").to_string(),
+        },
+        FlowAction::RedirectIpv6 { addr, local } => FlowRuleAction::Redirect {
+            rt: format!("[{addr}]:{local}"),
+        },
     }
 }
 
@@ -591,7 +595,9 @@ mod tests {
                     terminal: true
                 },
                 FlowRuleAction::Dscp(46),
-                FlowRuleAction::Unsupported("redirect rt 65000:1".into()),
+                FlowRuleAction::Redirect {
+                    rt: "65000:1".into()
+                },
             ]
         );
         // IPv6: flow label, the RFC 5701 redirect, a packets rate.
@@ -619,7 +625,7 @@ mod tests {
         );
         assert_eq!(rule.actions[0], FlowRuleAction::RatePackets(5.0));
         assert!(
-            matches!(&rule.actions[1], FlowRuleAction::Unsupported(s) if s.starts_with("redirect ipv6"))
+            matches!(&rule.actions[1], FlowRuleAction::Redirect { rt } if rt.starts_with('[') && rt == "[::]:0")
         );
         // A NaN rate cannot be decoded: never installed.
         let nan = f32::NAN.to_be_bytes();

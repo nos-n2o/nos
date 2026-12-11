@@ -74,6 +74,26 @@ pub fn parse_rt(text: &str) -> Option<u64> {
     Some(u64::from_be_bytes(b))
 }
 
+/// A Route Target as a VRF import list holds it: the 8-byte community, or
+/// the IPv6-address-specific form `[v6]:nn` (RFC 5701), which has no `u64`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RtAny {
+    /// [`parse_rt`]'s encoding.
+    Wire(u64),
+    /// RFC 5701: global IPv6 address and 2-byte local value.
+    V6(std::net::Ipv6Addr, u16),
+}
+
+/// [`parse_rt`] or `[v6]:nn`.
+#[must_use]
+pub fn parse_rt_any(text: &str) -> Option<RtAny> {
+    if let Some(rest) = text.strip_prefix('[') {
+        let (addr, n) = rest.split_once("]:")?;
+        return Some(RtAny::V6(addr.parse().ok()?, n.parse().ok()?));
+    }
+    parse_rt(text).map(RtAny::Wire)
+}
+
 /// The Site of Origin (RFC 4364 section 7, subtype 0x03) with `rt`'s value:
 /// same three types, same encoding, only the subtype differs.
 #[must_use]
@@ -409,6 +429,21 @@ mod tests {
         assert_eq!(parse_evi_rt(0x060b_c000_0201_0007), Some(rt1));
         assert!(is_evi_rt(0x060d_0000_0000_0000) && parse_evi_rt(0x060d_0000_0000_0000).is_none());
         assert_eq!(evi_rt_ext(es_import_rt(&[1; 10])), None);
+    }
+
+    #[test]
+    fn rt_any_takes_the_ipv6_form() {
+        assert_eq!(
+            parse_rt_any("65000:7"),
+            parse_rt("65000:7").map(RtAny::Wire)
+        );
+        assert_eq!(
+            parse_rt_any("[2001:db8::1]:7"),
+            Some(RtAny::V6("2001:db8::1".parse().unwrap(), 7))
+        );
+        assert_eq!(parse_rt_any("[2001:db8::1]:70000"), None);
+        assert_eq!(parse_rt_any("[nope]:7"), None);
+        assert_eq!(parse_rt_any("[2001:db8::1]"), None);
     }
 
     #[test]

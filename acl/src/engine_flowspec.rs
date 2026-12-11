@@ -5,12 +5,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use nos_proto::{FlowChange, FlowKey, FlowRule, FlowspecChanges, FlowspecRuleStatus, FlowspecSet};
+use nos_proto::{
+    FlowChange, FlowKey, FlowRule, FlowRuleAction, FlowspecChanges, FlowspecRuleStatus, FlowspecSet,
+};
 use tracing::{error, info, warn};
 
 use super::{resolve, Engine};
 use crate::driver::Driver;
-use crate::flowspec::{lower, Lowered, PRIO_FIRST, RULE_CAP};
+use crate::flowspec::{lower, Lowered, Redirects, PRIO_FIRST, RULE_CAP};
 use crate::plan::FlowspecDevices;
 
 /// One snapshot's owner: (BGP instance, VRF), `None` = its own table.
@@ -60,9 +62,62 @@ pub(super) struct State {
     /// Per owner, the `flowspec` devices of the last plan (#562, #1083),
     /// added to the devices its snapshot names.
     pub(super) attached: FlowspecDevices,
+    /// Redirect Route Target -> VRF table and mark, from the last plan
+    /// (#1984); rules are lowered against it.
+    redirects: Redirects,
+    /// A plan was seen: before it every redirect would look unresolved.
+    planned: bool,
 }
 
 impl State {
+    /// Logs, once per (owner, flow), a redirect no VRF imports.
+    fn log_unresolved(
+        &mut self,
+        owner: &Key,
+        rules: &[FlowRule],
+        lowered: &[Result<Arc<Lowered>, String>],
+    ) {
+        if !self.planned {
+            return;
+        }
+        for (r, l) in rules.iter().zip(lowered) {
+            if let Ok(Lowered {
+                redirect: Some((rt, None)),
+                ..
+            }) = l.as_deref()
+            {
+                let key = (owner.clone(), r.flow.clone(), format!("redirect rt {rt}"));
+                if self.logged.insert(key) {
+                    let table = owner.1.as_ref().map(tracing::field::display);
+                    warn!(instance = %owner.0, table, flow = %r.flow, rt = %rt, "flowspec redirect: no vrf imports the route target, installed without it");
+                }
+            }
+        }
+    }
+
+    /// Adopts the plan's redirect targets and lowers every set again.
+    fn set_redirects(&mut self, redirects: &Redirects) {
+        if self.planned && self.redirects == *redirects {
+            return;
+        }
+        self.planned = true;
+        self.redirects.clone_from(redirects);
+        let owners: Vec<Key> = self.sets.keys().cloned().collect();
+        for owner in owners {
+            let set = &self.sets[&owner];
+            let lowered: Vec<_> = set
+                .rules
+                .iter()
+                .map(|r| lower(r, &self.redirects).map(Arc::new))
+                .collect();
+            let rules = set.rules.clone();
+            self.log_unresolved(&owner, &rules, &lowered);
+            if let Some(set) = self.sets.get_mut(&owner) {
+                set.lowered = lowered;
+            }
+        }
+    }
+
     fn log_unsupported(&mut self, owner: &Key, flow: &str, reason: &str) {
         let key = (owner.clone(), flow.to_string(), reason.to_string());
         if self.logged.insert(key) {
@@ -85,7 +140,10 @@ impl<D: Driver> Engine<D> {
             devices,
             rules,
         } = set;
-        let lowered = rules.iter().map(|r| lower(r).map(Arc::new)).collect();
+        let lowered = rules
+            .iter()
+            .map(|r| lower(r, &self.fs.redirects).map(Arc::new))
+            .collect();
         self.store_flowspec((instance, table), devices, rules, lowered);
     }
 
@@ -111,7 +169,7 @@ impl<D: Driver> Engine<D> {
                             .position(|(r, _)| is(r, b))
                             .ok_or("unknown before rule")?,
                     };
-                    let l = lower(&rule).map(Arc::new);
+                    let l = lower(&rule, &self.fs.redirects).map(Arc::new);
                     rules.insert(at, (rule, l));
                 }
                 FlowChange::Remove(key) => {
@@ -148,6 +206,7 @@ impl<D: Driver> Engine<D> {
                 self.fs.log_unsupported(&owner, &r.flow, why);
             }
         }
+        self.fs.log_unresolved(&owner, &rules, &lowered);
         let installable = lowered.iter().filter(|l| l.is_ok()).count();
         let vrf = owner.1.as_ref().map(tracing::field::display);
         info!(instance = %owner.0, table = vrf, rules = rules.len(), installable, devices = devices.len(), "flowspec rules received");
@@ -166,6 +225,11 @@ impl<D: Driver> Engine<D> {
 
     /// Adopts what a previous run left in `ifindex`'s band (fail closed:
     /// enforced until a pass rewrites or clears it).
+    /// The plan's redirect targets changed: lower the rules again.
+    pub(super) fn set_flowspec_redirects(&mut self, redirects: &Redirects) {
+        self.fs.set_redirects(redirects);
+    }
+
     pub(super) fn sweep_flowspec(&mut self, name: &str, ifindex: u32) {
         match self.driver.flowspec_prios(ifindex) {
             Ok(prios) if !prios.is_empty() => {
@@ -329,7 +393,23 @@ impl<D: Driver> Engine<D> {
                     instance: owner.0.clone(),
                     table: owner.1.clone(),
                     flow: rule.flow.clone(),
-                    actions: rule.actions.iter().map(ToString::to_string).collect(),
+                    actions: rule
+                        .actions
+                        .iter()
+                        .map(|a| match (a, l.as_deref()) {
+                            (
+                                FlowRuleAction::Redirect { .. },
+                                Ok(Lowered {
+                                    redirect: Some((rt, t)),
+                                    ..
+                                }),
+                            ) => match t {
+                                Some(t) => format!("redirect rt {rt} (table {t})"),
+                                None => format!("redirect rt {rt}: no vrf imports it"),
+                            },
+                            _ => a.to_string(),
+                        })
+                        .collect(),
                     unsupported,
                     packets,
                     bytes,

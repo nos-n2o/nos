@@ -382,3 +382,37 @@ fn a_change_that_cannot_apply_changes_nothing() {
         .unwrap();
     assert!(e.change_flowspec(changes_for("b3", vec![])).is_err());
 }
+
+#[test]
+fn a_redirect_follows_the_plan_and_shows_its_table() {
+    use crate::flowspec::Redirect;
+    use nos_proto::evpn_id::parse_rt_any;
+
+    let mut r = rule(6);
+    r.actions = vec![FlowRuleAction::Redirect {
+        rt: "65000:7".into(),
+    }];
+    let mut e = ready();
+    e.push_flowspec(set("b1", &["eth0"], vec![r]));
+    let shown = |e: &mut Engine<NoopDriver>| e.show_flowspec()[0].actions.clone();
+    // No plan carries it yet: installed without a mark, shown as such.
+    assert_eq!(take(&mut e), [put(4, 10, 0)]);
+    assert_eq!(shown(&mut e), ["redirect rt 65000:7: no vrf imports it"]);
+    // A plan that names the VRF re-lowers the rule: one rewrite.
+    let plan = Plan {
+        redirects: BTreeMap::from([(
+            parse_rt_any("65000:7").unwrap(),
+            Redirect {
+                table: "vrf-red".into(),
+                mark: 0x00c0_0000,
+            },
+        )]),
+        ..Default::default()
+    };
+    e.sync(&plan, &links(&[("eth0", 4), ("eth1", 5)]));
+    assert_eq!(take(&mut e), [put(4, 10, 0)]);
+    assert_eq!(shown(&mut e), ["redirect rt 65000:7 (table vrf-red)"]);
+    // The same plan again changes nothing.
+    e.sync(&plan, &links(&[("eth0", 4), ("eth1", 5)]));
+    assert_eq!(take(&mut e), []);
+}

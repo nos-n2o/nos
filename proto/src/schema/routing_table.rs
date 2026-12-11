@@ -871,9 +871,15 @@ fn valid_table_vpn(table: &RoutingTable, ctx: &Config) -> garde::Result {
     let Some(rd) = v.rd.as_deref().and_then(crate::evpn_id::parse_rd) else {
         return err("vpn needs an rd, asn:nn or a.b.c.d:nn");
     };
-    let mut rts = v.route_targets_import.iter().chain(&v.route_targets_export);
-    if rts.any(|r| crate::evpn_id::parse_rt(r).is_none()) {
-        return err("vpn route-target must be asn:nn or a.b.c.d:nn");
+    // Imports also take the RFC 5701 IPv6 form (a flowspec redirect names it).
+    if v.route_targets_import
+        .iter()
+        .any(|r| crate::evpn_id::parse_rt_any(r).is_none())
+        || v.route_targets_export
+            .iter()
+            .any(|r| crate::evpn_id::parse_rt(r).is_none())
+    {
+        return err("vpn route-target must be asn:nn or a.b.c.d:nn (import also [ipv6]:nn)");
     }
     if v.route_targets_export.is_empty() {
         return err("vpn needs at least one export route-target");

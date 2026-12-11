@@ -121,10 +121,14 @@ edge-1(pbr)> set interface eth1 acl in STEER
 - When the next hop is on no connected subnet (or the table has no kernel table yet), the rule only counts: `pbr pending acl=STEER rule=voip next_hop=Some(192.0.2.9) ... reason="unreachable"` is logged and the packets follow normal routing. Once it resolves (checked every 5 s), the steering is back. A next hop that is on a subnet but does not answer ARP is not detected.
 - A packet the chosen table has no route for follows normal routing.
 - Ingress only: an ACL with such a rule cannot be attached `out` (the routing decision is already made there). Permit rules only; the next hop must be in the rule's address family. `log` and `mirror` still work.
-- At most 255 distinct next-hop/table targets across all ACLs; the commit refuses more.
+- At most 191 distinct next-hop/table targets across all ACLs (marks 1 to 191; 192 to 255 belong to flowspec `redirect`, below); the commit refuses more.
 - Traffic the router sends itself is not steered.
 - Under the hood: the rule sets byte 2 of the packet mark (`skbedit mark <slot> << 16/0x00ff0000`); `ip rule` pref `500 + slot` sends that mark to the target's table (a private table `20000 + slot` with `default via <next hop> onlink` for a next hop). `show acl` counts the rule as usual. Check with `ip rule show` and `ip route show table 20000+slot`.
-- Flowspec `redirect` (to a VRF or an IP) is not supported.
+- Flowspec `redirect` to a VRF (RFC 8955 section 7.4, #1984): a rule with a redirect Route Target (`redirect rt 65000:7`, or the IPv6-specific `redirect rt [2001:db8::1]:7`, RFC 5701) is marked with the slot of the routing table that imports it (`vpn route-target import`, which also takes `[ipv6]:nn`). Same mechanism as above: `skbedit mark` after the rate limit, `ip rule fwmark ... lookup <table>` at pref `500 + slot`.
+- One slot (192 to 255) per routing table with a `vpn route-target import`, by name, taken from the config only (a pushed rule never moves a slot); more than 64 such tables refuse the commit. An ACL that already targets the same table keeps its own slot.
+- Several tables import the Route Target: the lowest RD wins, then the lowest name (the RFC leaves it a local matter).
+- No table imports it: the rule is installed without the mark, its other actions stand, `show bgp flowspec` / `GET /v1/flowspec` print `redirect rt X: no vrf imports it`, and `nos-acld` logs `flowspec redirect: no vrf imports the route target` once. A resolved one prints `redirect rt X (table <name>)`.
+- A change of import Route Targets re-resolves at once (no new push). Traffic to the router itself is not redirected: the `ip rule` runs after the `local` table. A redirect to an IP address is not supported.
 
 ## Flowspec on the same path
 
@@ -132,7 +136,7 @@ edge-1(pbr)> set interface eth1 acl in STEER
 - Flowspec rules run on ingress, before the ACL. A rule without the terminal bit jumps on to the ACL chain (chain 999).
 - At most 90 rules fit on one device (priority band 10 to 99).
 - The commit is refused for `flowspec` on a loopback, a port aggregate member, a switching-profile port, on a device and its untagged subinterface together, and on a device with no routing table or no BGP instance.
-- A rule that flower cannot express is not installed and logs `flowspec rule not applied`. Packet length, flow label and an IPv6 prefix offset are in this class. Other actions that the kernel path cannot do (for example `redirect` to a route target) are shown as unsupported.
+- A rule that flower cannot express is not installed and logs `flowspec rule not applied`. Packet length, flow label and an IPv6 prefix offset are in this class. Other actions that the kernel path cannot do (for example `redirect` to an IP address) are shown as unsupported.
 - `traffic-rate` is policed on this path. An interface ACL has no rate action.
 
 ## Show and counters
