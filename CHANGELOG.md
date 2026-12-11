@@ -95,6 +95,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - **Interfaces, RIB, OSPF**: a changed interface address or MTU now wakes `nos-ribd` and `nos-ospfd` at once, after `nos-interfaced` published the new state; since the 60 s re-sync tick (#1953) the wake could be missed and cost up to 60 s (#1963).
 - **EVPN**: when the Type-4 routes of a segment differ in DF algorithm or AC-DF capability, every PE runs the default election (modulo, no AC-DF), RFC 8584 section 2.2.1; before, the two choices were made apart.
 - **EVPN**: `nos-bgpd` and `nos-fdbd` send a local Ethernet Segment route (Type-4) before the Ethernet A-D routes, so FRR learns the ESR of a modulo segment on every start (#1990, #1991).
+- **RADIUS**: a packet whose Message-Authenticator is not exactly 18 bytes (RFC 3579 section 3.2) is dropped; a short one no longer panics `nos-watchdogd`'s login broker (#1970).
 
 ### Security
 
