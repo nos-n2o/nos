@@ -121,7 +121,7 @@ fn leaked_from(v: &Value, prefix: &str, from: &str) -> bool {
 }
 
 /// `table`'s VRF device and kernel table id (`GET /v1/routes/{table}/summary`).
-async fn vrf_of(a: &Router, table: &str) -> anyhow::Result<(String, u64)> {
+pub(super) async fn vrf_of(a: &Router, table: &str) -> anyhow::Result<(String, u64)> {
     let v = a
         .wait_state(&format!("/v1/routes/{table}/summary"), 60, |v| {
             v["vrf"].is_string() && v["kernel_table"].is_u64()
