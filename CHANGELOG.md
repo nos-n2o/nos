@@ -94,6 +94,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - **LACP**: a member without carrier leaves the active set at once, not after the LACP timeout (up to 90 s at the slow rate); a LACPDU that failed to send is sent again, and a partner with a stale view of us is told again (802.1AX `update_NTT`).
 - **Interfaces, RIB, OSPF**: a changed interface address or MTU now wakes `nos-ribd` and `nos-ospfd` at once, after `nos-interfaced` published the new state; since the 60 s re-sync tick (#1953) the wake could be missed and cost up to 60 s (#1963).
 - **EVPN**: when the Type-4 routes of a segment differ in DF algorithm or AC-DF capability, every PE runs the default election (modulo, no AC-DF), RFC 8584 section 2.2.1; before, the two choices were made apart.
+- **RADIUS**: a packet whose Message-Authenticator is not exactly 18 bytes (RFC 3579 section 3.2) is dropped; a short one no longer panics `nos-watchdogd`'s login broker (#1970).
 
 ### Security
 
