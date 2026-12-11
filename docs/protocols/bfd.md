@@ -256,7 +256,7 @@ rt1    192.0.2.1  -      -          -          no        Up     NoDiagnostic    
   - Static routes: the gateway is on no such subnet.
 - A subnet that is not in the configuration (learned over DHCP) is not seen: the peer is then registered multi-hop, which still works.
 - Multi-hop sessions use UDP 4784 and are not tied to an interface; `show bfd sessions` shows `Multihop` `yes` and no `Interface`.
-- TX TTL is 255. A received packet is dropped when its TTL is below the profile's `minimum-ttl` (default 254). Single-hop sessions still require exactly 255.
+- TX TTL is 255. A multihop packet is dropped when its TTL is below the floor: `minimum-ttl` if set, else `256 - max-hops` (GTSM, RFC 5082; `max-hops 2` accepts a peer up to two router hops away, TTL 254 and 255), else none. An explicit `minimum-ttl` wins over `max-hops`. Single-hop sessions still require exactly 255.
 - The local address is the peer-group's `source-address` for BGP; otherwise `nos-bfdd` uses the address the kernel would use towards the peer, fixed when the session opens.
 - Changing a peer between single-hop and multi-hop (an address added or `max-hops` edited) replaces the session: the old one is deregistered and a new one starts `down`.
 
@@ -275,7 +275,8 @@ rt1    192.0.2.1  -      -          -          no        Up     NoDiagnostic    
 | `min_rx_interval` | `set min-rx-interval <ms>` | integer, ms | 300 | 10 to 4294967 |
 | `detect_multiplier` | `set detect-multiplier <n>` | integer | 3 | at least 1 |
 | `passive` | `set passive enable` | bool | off | |
-| `minimum_ttl` | `set minimum-ttl <n>` | integer | 254 | |
+| `minimum_ttl` | `set minimum-ttl <n>` | integer | unset | |
+| `max_hops` | `set max-hops <n>` | integer 1-254 | unset | |
 | `shutdown` | `set shutdown enable` | bool | off | |
 | `auth` | `set auth key-id <n> method <m> key <label>` | key id, method, admin key label | none | the label must exist; secret length per method, below |
 | `echo_mode` | `set echo-mode disabled\|affiliated\|unaffiliated` | enum | `disabled` | see [Use the Echo function](#use-the-echo-function) |

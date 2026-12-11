@@ -63,6 +63,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 
 ### Changed
 
+- **BFD**: a multihop session no longer needs TTL 254 by default: it accepts any TTL until `max-hops N` (floor `256 - N`, GTSM) or `minimum-ttl` (wins) is set; a saved explicit `minimum-ttl 254` keeps 254 (#1857).
 - **OSPFv3**: the Intra-Area-Prefix TLV of the extended LSAs carries a 24-bit metric (RFC 8362), LA prefixes advertise metric 0, the Network-LSA Options are the OR of the Link-LSA Options of the DR and its Full neighbors, and at the 32-bit wrap of the authentication sequence number the persisted boot count is bumped and the low half restarts at 0.
 
 - **BFD**: lowering the transmit interval of a session that is Up applies at once (no flap); a multihop or micro-BFD session no longer advertises Echo; an S-BFD initiator answers a Poll from the reflector with a Final; micro-BFD receives padded PDUs up to 2048 octets.

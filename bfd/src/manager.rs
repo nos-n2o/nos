@@ -111,6 +111,17 @@ fn peer_table(key: &SessionKey) -> String {
     }
 }
 
+/// The multihop TTL floor of a profile: `minimum-ttl`, else `256 - max-hops`
+/// (GTSM, RFC 5082), else 1 (TTL 0 never arrives, so any packet passes).
+pub fn effective_min_ttl(p: &BfdProfile) -> u8 {
+    p.minimum_ttl
+        .or_else(|| {
+            p.max_hops
+                .map(|h| 255u8.saturating_sub(h).saturating_add(1))
+        })
+        .unwrap_or(1)
+}
+
 /// RFC 5881 §5: single-hop packets must arrive with TTL 255; RFC 5883 §5:
 /// multihop ones with at least the profile's `minimum-ttl`.
 pub fn ttl_ok(multihop: bool, ttl: Option<u8>, min_ttl: u8) -> bool {
@@ -596,7 +607,8 @@ impl Manager {
         let (pkt_tx, pkt_rx) = mpsc::channel(64);
         let (cmd_tx, cmd_rx) = mpsc::channel(8);
         if !echo_only && !sbfd {
-            self.demux.add(disc, key, &pkt_tx, profile.minimum_ttl);
+            self.demux
+                .add(disc, key, &pkt_tx, effective_min_ttl(profile));
         }
         info!(peer = %key.peer, table = %key.table, multihop = key.multihop, "bfd session registered");
         let net = self.net.clone();
@@ -625,7 +637,7 @@ impl Manager {
                     k,
                     initiator,
                     path,
-                    core_profile.minimum_ttl,
+                    effective_min_ttl(&core_profile),
                     cmd_rx,
                     status_tx,
                     task_stats,
@@ -696,7 +708,8 @@ impl Manager {
     /// Runs a changed effective profile (Poll/Final, no flap).
     fn apply_profile(&self, e: &mut Entry, key: &SessionKey, profile: BfdProfile) {
         if e.profile != profile {
-            self.demux.set_min_ttl(e.disc, key, profile.minimum_ttl);
+            self.demux
+                .set_min_ttl(e.disc, key, effective_min_ttl(&profile));
             let _ = e.cmd.try_send((profile.clone(), self.resolve(&profile)));
             e.profile = profile;
         }
@@ -881,7 +894,8 @@ impl Manager {
                     let e = sessions.get_mut(&key).expect("just listed");
                     if e.profile != r.profile {
                         e.profile = r.profile.clone();
-                        self.demux.set_min_ttl(e.disc, &key, r.profile.minimum_ttl);
+                        self.demux
+                            .set_min_ttl(e.disc, &key, effective_min_ttl(&r.profile));
                         let _ = e
                             .cmd
                             .try_send((r.profile.clone(), self.resolve(&r.profile)));
@@ -1357,6 +1371,19 @@ pub(crate) mod tests {
         assert!(ttl_ok(true, Some(255), 254));
         assert!(!ttl_ok(true, Some(253), 254));
         assert!(!ttl_ok(true, None, 0), "no TTL from the kernel: drop");
+        let f = |minimum_ttl, max_hops| {
+            effective_min_ttl(&BfdProfile {
+                minimum_ttl,
+                max_hops,
+                ..BfdProfile::default()
+            })
+        };
+        assert_eq!(f(None, None), 1, "unset accepts any TTL");
+        assert_eq!(f(None, Some(2)), 254);
+        assert_eq!(f(None, Some(254)), 2);
+        assert_eq!(f(None, Some(1)), 255);
+        assert_eq!(f(Some(255), Some(2)), 255, "explicit wins");
+        assert_eq!(f(Some(254), None), 254);
     }
 
     /// RFC 5883: a multihop session shares no state with a single-hop one to
@@ -1372,7 +1399,14 @@ pub(crate) mod tests {
             ..single.clone()
         };
         m.register(c, &single, &BfdProfile::default());
-        m.register(c, &multi, &BfdProfile::default());
+        m.register(
+            c,
+            &multi,
+            &BfdProfile {
+                minimum_ttl: Some(254),
+                ..BfdProfile::default()
+            },
+        );
         assert_eq!(m.sessions(None).len(), 2);
         let p = Packet {
             diag: 0,
@@ -1392,7 +1426,7 @@ pub(crate) mod tests {
         assert!(demux.route("rt1", multi.peer, true, Some(254), &p.encode()));
         assert!(!demux.route("rt1", multi.peer, true, Some(253), &p.encode()));
         let raised = BfdProfile {
-            minimum_ttl: 255,
+            minimum_ttl: Some(255),
             ..BfdProfile::default()
         };
         m.register(c, &multi, &raised);
