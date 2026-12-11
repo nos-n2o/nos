@@ -6,6 +6,8 @@ use nos_tc::{
     FLAG_IS_FRAGMENT,
 };
 
+use nos_proto::evpn_id::parse_rt_any;
+
 use super::*;
 
 /// `(lt, gt, eq)` and a value, OR with what precedes.
@@ -51,7 +53,7 @@ fn drop() -> Vec<FlowRuleAction> {
 }
 
 fn keys_of(r: &FlowRule) -> Result<Vec<FlowerKeys>, String> {
-    lower(r).map(|l| l.filters)
+    lower(r, &Redirects::new()).map(|l| l.filters)
 }
 
 fn ip(s: &str) -> IpAddr {
@@ -99,7 +101,7 @@ fn a_drop_rule_on_prefixes_and_protocol() {
         ],
         drop(),
     );
-    let l = lower(&r).unwrap();
+    let l = lower(&r, &Redirects::new()).unwrap();
     assert_eq!(l.protocol, Protocol::Ip);
     assert_eq!(l.actions, [ActionKind::Gact(Verdict::Shot)]);
     let base = FlowerKeys {
@@ -201,7 +203,7 @@ fn icmp_dscp_and_the_filter_cap() {
     };
     assert_eq!(keys_of(&r).unwrap(), [k(10), k(46)]);
     r.ipv6 = true;
-    let l = lower(&r).unwrap();
+    let l = lower(&r, &Redirects::new()).unwrap();
     assert_eq!(
         (l.protocol, l.filters[0].ip_proto),
         (Protocol::Ipv6, Some(58))
@@ -328,7 +330,7 @@ fn fragments_map_to_flower_flags() {
 
 #[test]
 fn unsupported_matches_are_refused_not_approximated() {
-    let why = |c| lower(&rule(vec![c], drop())).unwrap_err();
+    let why = |c| lower(&rule(vec![c], drop()), &Redirects::new()).unwrap_err();
     assert_eq!(
         why(FlowComponent::PacketLen(vec![eq(64)])),
         "packet length: no flower key"
@@ -348,7 +350,51 @@ fn unsupported_matches_are_refused_not_approximated() {
         vec![],
         vec![FlowRuleAction::Unsupported("redirect 65000:1".into())],
     );
-    assert_eq!(lower(&r).unwrap_err(), "redirect 65000:1");
+    assert_eq!(lower(&r, &Redirects::new()).unwrap_err(), "redirect 65000:1");
+}
+
+#[test]
+fn a_redirect_marks_after_the_police_and_before_the_verdict() {
+    let rt = parse_rt_any("65000:7").unwrap();
+    let redirects = Redirects::from([(
+        rt,
+        Redirect {
+            table: "vrf-red".into(),
+            mark: 0x00c0_0000,
+        },
+    )]);
+    let go = |rt: &str| FlowRuleAction::Redirect { rt: rt.into() };
+    let police = vec![FlowRuleAction::RatePackets(10.0), go("65000:7")];
+    let l = lower(&rule(vec![], police), &redirects).unwrap();
+    assert!(matches!(l.actions[0], ActionKind::Police { .. }));
+    assert_eq!(
+        l.actions[1],
+        ActionKind::Skbedit {
+            mark: 0x00c0_0000,
+            mask: crate::pbr::MARK_MASK,
+            verdict: Verdict::Pipe
+        }
+    );
+    assert_eq!(l.actions[2], ActionKind::Gact(Verdict::GotoChain(EXIT_CHAIN)));
+    assert_eq!(l.redirect, Some(("65000:7".into(), Some("vrf-red".into()))));
+    // T bit set: the verdict follows the mark.
+    let t = FlowRuleAction::TrafficAction {
+        sample: false,
+        terminal: true,
+    };
+    let l = lower(&rule(vec![], vec![go("65000:7"), t]), &redirects).unwrap();
+    assert_eq!(l.actions.last(), Some(&ActionKind::Gact(Verdict::Unspec)));
+    // No VRF imports it: the other actions stand, nothing is marked.
+    let l = lower(&rule(vec![], vec![go("65000:9")]), &redirects).unwrap();
+    assert_eq!(l.actions, [ActionKind::Gact(Verdict::GotoChain(EXIT_CHAIN))]);
+    assert_eq!(l.redirect, Some(("65000:9".into(), None)));
+    // A discard wins over a redirect: no mark.
+    let l = lower(
+        &rule(vec![], vec![FlowRuleAction::RateBytes(0.0), go("65000:7")]),
+        &redirects,
+    )
+    .unwrap();
+    assert_eq!(l.actions, [ActionKind::Gact(Verdict::Shot)]);
 }
 
 #[test]
@@ -356,7 +402,7 @@ fn actions_in_order_with_the_verdict_from_the_t_bit() {
     let acts = |a: Vec<FlowRuleAction>, ipv6| {
         let mut r = rule(vec![], a);
         r.ipv6 = ipv6;
-        lower(&r).unwrap().actions
+        lower(&r, &Redirects::new()).unwrap().actions
     };
     let ta = |sample, terminal| FlowRuleAction::TrafficAction { sample, terminal };
     // No action: accept, flowspec evaluation stops, the ACL still runs.

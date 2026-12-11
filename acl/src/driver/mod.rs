@@ -430,6 +430,7 @@ mod tests {
                 }),
                 ActionKind::Gact(Verdict::Shot),
             ],
+            redirect: None,
         };
         let reqs = flowspec_requests(4, 12, 3, &rule);
         assert_eq!(reqs.len(), 2);
@@ -495,6 +496,7 @@ mod tests {
             protocol: Protocol::Ip,
             filters: vec![FlowerKeys::default()],
             actions: vec![sample_kind(128, 7), ActionKind::Gact(Verdict::Unspec)],
+            redirect: None,
         };
         let Request::AddFilter(f) = &flowspec_requests(4, 12, 3, &rule)[0] else {
             panic!()

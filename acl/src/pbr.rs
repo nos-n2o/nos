@@ -19,6 +19,9 @@ use nos_proto::{RibEvent, RibRequest, ServiceRef};
 use tokio::sync::watch;
 use tracing::{info, warn};
 
+use nos_proto::evpn_id::{parse_rt_any, RtAny};
+
+use crate::flowspec::{Redirect, Redirects};
 use crate::plan::Plan;
 
 /// The mark byte PBR owns (`nos-fdbd` owns the top byte, #1790).
@@ -39,8 +42,16 @@ pub struct Target {
     pub table: Option<String>,
 }
 
-/// Every target of `cfg`'s ACLs with its slot (1..=255), sorted, so a slot
-/// is stable while the set is; the commit refuses more than 255.
+/// First slot of the flowspec redirect range (192..=255, #1984); the ACLs
+/// own 1..=191.
+pub const FLOWSPEC_FIRST_SLOT: u8 = 192;
+
+/// Every target of `cfg`'s ACLs with its slot (1..=191), sorted, so a slot
+/// is stable while the set is; the commit refuses more than 191. Then one
+/// slot (192..=255) per routing table with `vpn` import route-targets, by
+/// name, the target of a flowspec redirect (always listed, so a pushed rule
+/// never moves a slot); an ACL that already targets that table keeps its
+/// slot (same mark, same `ip rule`).
 pub fn slots(cfg: &Config) -> BTreeMap<Target, u8> {
     let mut targets: Vec<Target> = cfg
         .acls
@@ -54,7 +65,63 @@ pub fn slots(cfg: &Config) -> BTreeMap<Target, u8> {
         .collect();
     targets.sort();
     targets.dedup();
-    targets.into_iter().zip(1..=u8::MAX).collect()
+    let mut out: BTreeMap<Target, u8> = targets
+        .into_iter()
+        .zip(1..FLOWSPEC_FIRST_SLOT)
+        .collect();
+    let mut vrfs: Vec<&str> = cfg
+        .routing_tables
+        .iter()
+        .filter(|t| !t.vpn.route_targets_import.is_empty())
+        .map(|t| t.name.as_str())
+        .collect();
+    vrfs.sort_unstable();
+    for (name, slot) in vrfs.into_iter().zip(FLOWSPEC_FIRST_SLOT..=u8::MAX) {
+        out.entry(Target {
+            next_hop: None,
+            table: Some(name.into()),
+        })
+        .or_insert(slot);
+    }
+    out
+}
+
+/// Per imported Route Target, the VRF a flowspec redirect to it goes to.
+/// Several VRFs import it: the lowest RD, then the lowest name (RFC 8955
+/// section 7.4 leaves it a local matter). A VRF without a slot is skipped.
+pub fn flow_redirects(cfg: &Config, slots: &BTreeMap<Target, u8>) -> Redirects {
+    let mut best: BTreeMap<RtAny, ([u8; 8], &str)> = BTreeMap::new();
+    for t in &cfg.routing_tables {
+        let rd = t
+            .vpn
+            .rd
+            .as_deref()
+            .and_then(nos_proto::evpn_id::parse_rd)
+            .unwrap_or([0xff; 8]);
+        for rt in t.vpn.route_targets_import.iter().filter_map(|r| parse_rt_any(r)) {
+            let cand = (rd, t.name.as_str());
+            let e = best.entry(rt).or_insert(cand);
+            if cand < *e {
+                *e = cand;
+            }
+        }
+    }
+    best.into_iter()
+        .filter_map(|(rt, (_, name))| {
+            let target = Target {
+                next_hop: None,
+                table: Some(name.into()),
+            };
+            let slot = *slots.get(&target)?;
+            Some((
+                rt,
+                Redirect {
+                    table: name.into(),
+                    mark: mark(slot),
+                },
+            ))
+        })
+        .collect()
 }
 
 /// The mark of `slot`.
@@ -356,6 +423,75 @@ mod tests {
         assert_eq!(rule_marks(&c.acls[1], &s)[&0], mark(nh));
         assert_eq!(mark(3), 0x0003_0000);
         assert_eq!(mark(255) & !MARK_MASK, 0);
+    }
+
+    fn vrf(name: &str, rd: &str, rts: &[&str]) -> nos_proto::schema::RoutingTable {
+        nos_proto::schema::RoutingTable {
+            name: name.into(),
+            vpn: nos_proto::schema::RoutingTableVpn {
+                rd: Some(rd.into()),
+                route_targets_import: rts.iter().map(|s| (*s).to_string()).collect(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    fn vrf_cfg() -> Config {
+        let mut c = cfg();
+        c.routing_tables = vec![
+            vrf("vrf-b", "65000:2", &["65000:7"]),
+            vrf("vrf-a", "65000:3", &["65000:7", "65000:8"]),
+            vrf("vrf-c", "65000:1", &["[2001:db8::1]:7"]),
+            vrf("plain", "65000:9", &[]),
+        ];
+        c
+    }
+
+    #[test]
+    fn flowspec_slots_follow_the_config_by_name_above_the_acl_range() {
+        let c = vrf_cfg();
+        let s = slots(&c);
+        let at = |n: &str| {
+            s[&Target {
+                next_hop: None,
+                table: Some(n.into()),
+            }]
+        };
+        // ACL targets keep 1..=3; the VRFs with imports take 192.. by name.
+        assert_eq!(s.len(), 6);
+        assert_eq!(
+            (at("vrf-a"), at("vrf-b"), at("vrf-c")),
+            (FLOWSPEC_FIRST_SLOT, FLOWSPEC_FIRST_SLOT + 1, FLOWSPEC_FIRST_SLOT + 2)
+        );
+        // An ACL targeting a VRF keeps its own slot (same mark, same rule).
+        let mut c = vrf_cfg();
+        c.acls[0].rules[2].routing_table = Some("vrf-b".into());
+        let s = slots(&c);
+        assert_eq!(s.len(), 5);
+        assert!(
+            s[&Target {
+                next_hop: None,
+                table: Some("vrf-b".into())
+            }] < FLOWSPEC_FIRST_SLOT
+        );
+    }
+
+    #[test]
+    fn a_redirect_goes_to_the_lowest_rd_then_name() {
+        let mut c = vrf_cfg();
+        let r = flow_redirects(&c, &slots(&c));
+        let key = |t: &str| parse_rt_any(t).unwrap();
+        // vrf-b (RD 65000:2) beats vrf-a (65000:3) for 65000:7.
+        assert_eq!(r[&key("65000:7")].table, "vrf-b");
+        assert_eq!(r[&key("65000:7")].mark, mark(FLOWSPEC_FIRST_SLOT + 1));
+        assert_eq!(r[&key("65000:8")].table, "vrf-a");
+        assert_eq!(r[&key("[2001:db8::1]:7")].table, "vrf-c");
+        assert!(!r.contains_key(&key("65000:9")));
+        // Same RD: the lowest name.
+        c.routing_tables[0].vpn.rd = Some("65000:3".into());
+        let r = flow_redirects(&c, &slots(&c));
+        assert_eq!(r[&key("65000:7")].table, "vrf-a");
     }
 
     #[test]

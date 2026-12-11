@@ -8,6 +8,7 @@
 
 use crate::compile::LATER_FRAGMENT;
 use crate::driver::sample_kind;
+use nos_proto::evpn_id::{parse_rt_any, RtAny};
 use nos_proto::{FlowBitOp, FlowComponent, FlowNumOp, FlowRule, FlowRuleAction};
 use nos_tc::{
     ActionKind, FlowerKeys, Pedit, PeditFamily, Protocol, RateUnit, Verdict, FLAG_FRAG_IS_FIRST,
@@ -38,6 +39,22 @@ const SAMPLE_TRUNC: u32 = 128;
 /// Smallest police burst in bytes: a jumbo frame and then some.
 const MIN_BURST_BYTES: u64 = 16_384;
 
+/// Where a redirect Route Target leads (#1984): the VRF's routing table and
+/// the `skbedit` mark of its `ip rule` (`pbr::mark`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Redirect {
+    pub table: String,
+    pub mark: u32,
+}
+
+/// The redirect targets of the config: per imported Route Target, the one
+/// VRF a redirect goes to (`pbr::flow_redirects`).
+pub type Redirects = std::collections::BTreeMap<RtAny, Redirect>;
+
+/// A rule's redirect as `show` and the log print it: the Route Target and
+/// the table it resolved to (`None`: no VRF imports it, nothing is marked).
+pub type RedirectUse = (String, Option<String>);
+
 /// What a rule installs: one priority of `protocol` filters, one per key
 /// set, each with `actions`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +62,7 @@ pub struct Lowered {
     pub protocol: Protocol,
     pub filters: Vec<FlowerKeys>,
     pub actions: Vec<ActionKind>,
+    pub redirect: Option<RedirectUse>,
 }
 
 /// Sorted, disjoint, inclusive intervals.
@@ -403,9 +421,12 @@ fn keys(rule: &FlowRule) -> Result<Vec<FlowerKeys>, String> {
 /// The tc actions, in order: sample, DSCP rewrite, police or drop, then the
 /// verdict. The first traffic-rate and marking win (the sender already
 /// drops shadowed rates).
-fn actions(rule: &FlowRule) -> Result<Vec<ActionKind>, String> {
+fn actions(
+    rule: &FlowRule,
+    redirects: &Redirects,
+) -> Result<(Vec<ActionKind>, Option<RedirectUse>), String> {
     let (mut sample, mut terminal) = (false, false);
-    let (mut dscp, mut rate) = (None, None);
+    let (mut dscp, mut rate, mut redirect) = (None, None, None);
     for a in &rule.actions {
         match a {
             FlowRuleAction::Unsupported(why) => return Err(why.clone()),
@@ -425,6 +446,10 @@ fn actions(rule: &FlowRule) -> Result<Vec<ActionKind>, String> {
             FlowRuleAction::Dscp(d) => {
                 dscp.get_or_insert(*d & 0x3f);
             }
+            FlowRuleAction::Redirect { rt } => {
+                let hit = parse_rt_any(rt).and_then(|k| redirects.get(&k));
+                redirect.get_or_insert((rt.clone(), hit));
+            }
         }
     }
     let mut out = Vec::new();
@@ -443,7 +468,7 @@ fn actions(rule: &FlowRule) -> Result<Vec<ActionKind>, String> {
         // 0 (a negative rate decodes to 0) discards: final whatever T says.
         Some((r, _)) if r <= 0.0 => {
             out.push(ActionKind::Gact(Verdict::Shot));
-            return Ok(out);
+            return Ok((out, used(redirect)));
         }
         Some((r, unit)) => {
             #[allow(
@@ -462,6 +487,15 @@ fn actions(rule: &FlowRule) -> Result<Vec<ActionKind>, String> {
         }
         None => {}
     }
+    // A redirect marks the packet for `ip rule fwmark` (pbr.rs); no VRF
+    // imports the Route Target: the other actions stand, nothing is marked.
+    if let Some((_, Some(r))) = &redirect {
+        out.push(ActionKind::Skbedit {
+            mark: r.mark,
+            mask: crate::pbr::MARK_MASK,
+            verdict: Verdict::Pipe,
+        });
+    }
     // The T bit set: later rules also apply (RFC 8955 section 7.3).
     let verdict = if terminal {
         Verdict::Unspec
@@ -469,12 +503,16 @@ fn actions(rule: &FlowRule) -> Result<Vec<ActionKind>, String> {
         Verdict::GotoChain(EXIT_CHAIN)
     };
     out.push(ActionKind::Gact(verdict));
-    Ok(out)
+    Ok((out, used(redirect)))
+}
+
+fn used(r: Option<(String, Option<&Redirect>)>) -> Option<RedirectUse> {
+    r.map(|(rt, hit)| (rt, hit.map(|h| h.table.clone())))
 }
 
 /// `rule` as one priority of filters, or why it cannot be installed.
-pub fn lower(rule: &FlowRule) -> Result<Lowered, String> {
-    let actions = actions(rule)?;
+pub fn lower(rule: &FlowRule, redirects: &Redirects) -> Result<Lowered, String> {
+    let (actions, redirect) = actions(rule, redirects)?;
     let filters = keys(rule)?;
     let protocol = if rule.ipv6 {
         Protocol::Ipv6
@@ -485,6 +523,7 @@ pub fn lower(rule: &FlowRule) -> Result<Lowered, String> {
         protocol,
         filters,
         actions,
+        redirect,
     })
 }
 

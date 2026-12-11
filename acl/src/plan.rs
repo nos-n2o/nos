@@ -45,6 +45,8 @@ pub struct Plan {
     pub mirrors: Vec<MirrorPlan>,
     /// Policy-based routing targets with their mark slots (#1790).
     pub pbr: BTreeMap<crate::pbr::Target, u8>,
+    /// Where a flowspec redirect to a Route Target goes (#1984).
+    pub redirects: crate::flowspec::Redirects,
     /// The ACLs with a PBR rule, for the `pbr pending` lines.
     pub pbr_acls: Vec<Acl>,
 }
@@ -284,6 +286,7 @@ impl Compiler {
             flowspec: flowspec_devices(cfg),
             storm: storm_plans(cfg),
             mirrors: mirror_plans(cfg),
+            redirects: crate::pbr::flow_redirects(cfg, &pbr),
             pbr,
             pbr_acls: cfg
                 .acls

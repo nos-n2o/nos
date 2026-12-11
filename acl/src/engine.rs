@@ -121,6 +121,7 @@ impl<D: Driver> Engine<D> {
     pub fn sync(&mut self, plan: &Plan, links: &LinkTable) {
         self.acls.clone_from(&plan.acls);
         self.fs.attached.clone_from(&plan.flowspec);
+        self.set_flowspec_redirects(&plan.redirects);
         self.l2.set_plan(plan);
         self.links.clone_from(links);
         if !links.known {
