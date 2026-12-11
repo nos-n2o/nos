@@ -328,7 +328,9 @@ impl BgpRib {
             self.sync_labeled_to(peer, prefix, true);
         }
         // Batched like `dirty`: a Type-5 burst can be a full table (#764).
-        let evpns: Vec<_> = backlog.evpns.iter().take(DRAIN_BATCH).cloned().collect();
+        let mut evpns: Vec<_> = backlog.evpns.iter().cloned().collect();
+        evpns.sort_by_key(super::evpn_out::evpn_send_rank);
+        evpns.truncate(DRAIN_BATCH);
         for nlri in &evpns {
             backlog.evpns.remove(nlri);
             let update = match self.evpn_adj_rib_out.get(&peer).and_then(|s| s.get(nlri)) {
