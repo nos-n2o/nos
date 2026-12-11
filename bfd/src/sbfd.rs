@@ -517,7 +517,7 @@ pub async fn run(
             },
             c = cmds.recv() => match c {
                 Some((c, k)) => {
-                    min_ttl = c.minimum_ttl;
+                    min_ttl = crate::manager::effective_min_ttl(&c);
                     core.update(&c, k, remote_discriminator(key.peer, &c), now());
                     None
                 }

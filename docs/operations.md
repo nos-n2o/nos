@@ -97,7 +97,7 @@ LAG member not active:
 BFD session Down:
 
 - `show bfd sessions <peer> detail`, `show log nos-bfdd`.
-- A multihop session has `minimum-ttl` 254 by default; a single-hop session needs TTL 255. See [BFD](protocols/bfd.md).
+- A multihop session accepts any TTL unless `max-hops` or `minimum-ttl` is set; a single-hop session needs TTL 255. See [BFD](protocols/bfd.md).
 
 ACL does not filter, or too much: [Access lists: Troubleshooting](protocols/acl.md#troubleshooting).
 

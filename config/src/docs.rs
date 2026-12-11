@@ -2297,7 +2297,11 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
         ),
         Topic::BfdProfileMinimumTtl => (
             "Set the minimum accepted TTL.",
-            "Received BFD packets with an IP TTL or hop limit below this value are dropped. Single-hop BFD sends 255 (RFC 5881 section 5); the default of 254 tolerates one routed hop.",
+            "Multihop BFD packets with an IP TTL or hop limit below this value are dropped. It wins over `max-hops`. Unset: `max-hops` decides, and without it any TTL is accepted. Single-hop sessions always require 255 (RFC 5881 section 5).",
+        ),
+        Topic::BfdProfileMaxHops => (
+            "Set how many hops away a multihop peer may be.",
+            "GTSM (RFC 5082) for multihop BFD: packets are accepted when their TTL is at least 256 minus this value, 1 to 254. `max-hops 2` accepts a peer up to two router hops away (TTL 254 and 255). `minimum-ttl`, when set, wins. Unset with no `minimum-ttl`: any TTL is accepted. Single-hop sessions are unaffected.",
         ),
         Topic::BfdProfileShutdown => (
             "Administratively shut down the profile's sessions.",

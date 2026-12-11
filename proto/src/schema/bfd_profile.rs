@@ -12,9 +12,6 @@ use nos_proto_derive::Cli;
 pub const MIN_INTERVAL_DEFAULT: u32 = 300;
 /// Default `detect-multiplier`: three missed packets declare the session Down.
 pub const DETECT_MULTIPLIER_DEFAULT: u8 = 3;
-/// Default `minimum-ttl`: single-hop BFD (RFC 5881 §5) is sent with TTL 255,
-/// so 254 accepts one routed hop of slack.
-pub const MINIMUM_TTL_DEFAULT: u8 = 254;
 /// RFC 5880 carries intervals in microseconds as a `u32`: the largest whole
 /// number of milliseconds that fits, so the daemon's ms-to-us conversion
 /// cannot overflow.
@@ -72,11 +69,18 @@ pub struct BfdProfile {
     #[cli(topic = BfdProfilePassive, words = "passive enable", alias = "passive")]
     pub passive: bool,
 
-    #[serde(default = "minimum_ttl_default")]
+    #[serde(default)]
     #[garde(skip)]
     #[cli(topic = BfdProfileMinimumTtl)]
-    /// Lowest received IP TTL / Hop Limit a session accepts (RFC 5881 §5 GTSM); lower packets are dropped.
-    pub minimum_ttl: u8,
+    /// Lowest received IP TTL / Hop Limit a multihop session accepts; lower packets are dropped. Wins over `max-hops`. Unset: `max-hops` decides.
+    pub minimum_ttl: Option<u8>,
+
+    /// Farthest router hop count a multihop peer may be at (GTSM, RFC 5082):
+    /// the TTL floor is 256 minus this. Unset (and no `minimum-ttl`): any TTL.
+    #[serde(default)]
+    #[garde(inner(range(min = 1, max = 254)))]
+    #[cli(topic = BfdProfileMaxHops)]
+    pub max_hops: Option<u8>,
 
     /// Administratively down: sessions using this profile stay `AdminDown`.
     #[serde(default)]
@@ -221,9 +225,6 @@ fn min_interval_default() -> u32 {
 fn detect_multiplier_default() -> u8 {
     DETECT_MULTIPLIER_DEFAULT
 }
-fn minimum_ttl_default() -> u8 {
-    MINIMUM_TTL_DEFAULT
-}
 
 /// The placeholder a new `BfdProfile` starts from (`edit` on a missing one).
 impl Default for BfdProfile {
@@ -234,7 +235,8 @@ impl Default for BfdProfile {
             min_rx_interval: MIN_INTERVAL_DEFAULT,
             detect_multiplier: DETECT_MULTIPLIER_DEFAULT,
             passive: false,
-            minimum_ttl: MINIMUM_TTL_DEFAULT,
+            minimum_ttl: None,
+            max_hops: None,
             shutdown: false,
             auth: None,
             echo_mode: EchoMode::Disabled,
@@ -350,9 +352,10 @@ mod tests {
                 p.min_tx_interval,
                 p.min_rx_interval,
                 p.detect_multiplier,
-                p.minimum_ttl
+                p.minimum_ttl,
+                p.max_hops
             ),
-            (300, 300, 3, 254)
+            (300, 300, 3, None, None)
         );
         assert!(ok(profile("fast")));
     }

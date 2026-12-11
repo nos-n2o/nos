@@ -220,17 +220,28 @@ pub async fn bfd_multihop_frr(w: &mut World) -> anyhow::Result<()> {
     })
     .await?;
 
-    log("minimum-ttl 255: the TTL-254 packets are dropped, detection expires");
-    let set_ttl = |ttl: u8| {
+    // The packets arrive at TTL 254 (one hop): unset accepted any TTL above.
+    let set = |min: Option<u8>, hops: Option<u8>| {
         move |c: &mut nos_proto::Config| {
-            c.bfd_profiles.iter_mut().for_each(|p| p.minimum_ttl = ttl);
+            c.bfd_profiles.iter_mut().for_each(|p| {
+                p.minimum_ttl = min;
+                p.max_hops = hops;
+            });
             Ok(())
         }
     };
-    a.edit(set_ttl(255)).await?;
+    log("max-hops 2 (floor 254): still Up");
+    a.edit(set(None, Some(2))).await?;
+    session_is(a, f, "Up", None, 30).await?;
+    log("max-hops 1 (floor 255): the TTL-254 packets are dropped, detection expires");
+    a.edit(set(None, Some(1))).await?;
     session_is(a, f, "Down", Some("ControlDetectionTimeExpired"), 30).await?;
-    log("minimum-ttl 254 (the default): Up again");
-    a.edit(set_ttl(254)).await?;
+    log("max-hops 2 with an explicit minimum-ttl 255: the explicit floor wins, still Down");
+    a.edit(set(Some(255), Some(2))).await?;
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    session_is(a, f, "Down", Some("ControlDetectionTimeExpired"), 10).await?;
+    log("both unset: any TTL, Up again");
+    a.edit(set(None, None)).await?;
     session_is(a, f, "Up", None, 60).await?;
     w.dock.container_remove("router-f").await;
     w.dock.container_remove("router-h").await;

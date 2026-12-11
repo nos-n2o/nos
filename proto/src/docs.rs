@@ -595,6 +595,8 @@ InterfaceL3Urpf,
     BfdProfilePassive,
     /// `BfdProfile.minimum_ttl`
     BfdProfileMinimumTtl,
+    /// `BfdProfile.max_hops`
+    BfdProfileMaxHops,
     /// `BfdProfile.shutdown`
     BfdProfileShutdown,
     /// `BfdProfile.auth`
