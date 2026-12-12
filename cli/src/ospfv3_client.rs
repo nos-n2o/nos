@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use futures::{SinkExt, StreamExt};
 use nos_proto::{
     InstanceSummary, IpcCodec, Ospfv3Event, Ospfv3InterfaceSummary, Ospfv3LsaSummary,
-    Ospfv3NeighborSummary, Ospfv3Request, Ospfv3RouteSummary, Role,
+    Ospfv3NeighborSummary, Ospfv3Request, Ospfv3RouteSummary, Ospfv3SrSummary, Role,
 };
 use thiserror::Error;
 use tokio_util::codec::{FramedRead, FramedWrite};
@@ -69,6 +69,22 @@ pub async fn get_interfaces(
     match reader.next().await {
         Some(Ok(Ospfv3Event::Interfaces(v))) => Ok(v),
         Some(Ok(_)) => Err(Ospfv3ClientError::UnexpectedReply("reply to GetInterfaces")),
+        Some(Err(e)) => Err(Ospfv3ClientError::Io(e)),
+        None => Err(Ospfv3ClientError::ConnectionClosed),
+    }
+}
+
+/// Fetches the segment routing state (#1815).
+pub async fn get_segment_routing(
+    ospfv3_socket: &Path,
+) -> Result<Ospfv3SrSummary, Ospfv3ClientError> {
+    let (mut reader, mut writer) = connect(ospfv3_socket).await?;
+    writer.send(Ospfv3Request::GetSegmentRouting).await?;
+    match reader.next().await {
+        Some(Ok(Ospfv3Event::SegmentRouting(v))) => Ok(v),
+        Some(Ok(_)) => Err(Ospfv3ClientError::UnexpectedReply(
+            "reply to GetSegmentRouting",
+        )),
         Some(Err(e)) => Err(Ospfv3ClientError::Io(e)),
         None => Err(Ospfv3ClientError::ConnectionClosed),
     }

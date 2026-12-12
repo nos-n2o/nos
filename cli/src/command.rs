@@ -266,6 +266,9 @@ pub enum Command {
     ShowIsisInterface,
     /// `show ospfv3 route` (#1453).
     ShowOspfv3Route,
+    /// `show ospfv3 segment-routing` (#1815): SRGBs, Prefix-SIDs and Adj-SIDs
+    /// across every configured OSPFv3 instance.
+    ShowOspfv3SegmentRouting,
     /// `show ospfv3 database` — mirrors `ShowOspfDatabase`, across every
     /// configured `Ospfv3Instance`.
     ShowOspfv3Database {
@@ -1236,6 +1239,10 @@ mod tests {
 
     #[test]
     fn show_ospf_route() {
+        assert_eq!(
+            Command::parse("show ospfv3 segment-routing"),
+            Command::ShowOspfv3SegmentRouting
+        );
         assert_eq!(Command::parse("show ospf route"), Command::ShowOspfRoute);
         assert_eq!(
             Command::parse("show ospfv3 route"),

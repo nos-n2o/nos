@@ -457,6 +457,7 @@ async fn handle_text_action(
         | Resolved::ShowOspfv3Neigh
         | Resolved::ShowOspfv3Interface
         | Resolved::ShowOspfv3Route
+        | Resolved::ShowOspfv3SegmentRouting
         | Resolved::ShowIsisNeigh
         | Resolved::ShowIsisInterface
         | Resolved::ShowOspfv3Database { .. }
@@ -730,6 +731,10 @@ async fn run_query(action: Resolved, mode: Mode, socket: &Path, watchdog_socket:
         }
         Resolved::ShowOspfv3Route => {
             show_ospfv3_route(socket, watchdog_socket).await;
+            Outcome::Continue(mode)
+        }
+        Resolved::ShowOspfv3SegmentRouting => {
+            show_ospfv3_segment_routing(socket, watchdog_socket).await;
             Outcome::Continue(mode)
         }
         Resolved::ShowOspfInterface => {
@@ -3044,6 +3049,42 @@ async fn show_ospf_segment_routing(config_socket: &Path, watchdog_socket: &Path)
             Ok(None) => eprintln!(
                 "{}",
                 format::not_running(&format!("ospf instance \'{}\'", instance.name))
+            ),
+            Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
+        }
+    }
+}
+
+/// `show ospfv3 segment-routing` (#1815) — mirrors `show_ospf_segment_routing`.
+async fn show_ospfv3_segment_routing(config_socket: &Path, watchdog_socket: &Path) {
+    let cfg = match client::fetch_running_config(config_socket).await {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            eprintln!("error: {}", format::sanitize(&e.to_string()));
+            return;
+        }
+    };
+    if cfg.ospfv3_instances.is_empty() {
+        println!("{}", format::none(None, "ospfv3 instances"));
+        return;
+    }
+    for instance in &cfg.ospfv3_instances {
+        match watchdog_client::resolve(
+            watchdog_socket,
+            nos_proto::ServiceRef::Ospfv3Instance(instance.name.clone()),
+        )
+        .await
+        {
+            Ok(Some(socket)) => match ospfv3_client::get_segment_routing(&socket).await {
+                Ok(sr) => println!(
+                    "{}",
+                    format::render_ospfv3_segment_routing(&instance.name, &sr)
+                ),
+                Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
+            },
+            Ok(None) => eprintln!(
+                "{}",
+                format::not_running(&format!("ospfv3 instance \'{}\'", instance.name))
             ),
             Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
         }

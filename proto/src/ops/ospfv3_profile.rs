@@ -228,6 +228,21 @@ pub enum Ospfv3ProfileOp {
         /// Instance ID (RFC 5838 multi-instance).
         instance_id: Option<u8>,
     },
+    /// Replaces the flexible-algorithm link attributes (RFC 8920 ASLA, #1815).
+    SetFlexLinkAttributes {
+        /// Name of the `OSPFv3` instance owning the target.
+        instance: String,
+        /// Area ID in dotted-quad form (`0.0.0.0` is the backbone).
+        area_id: Ipv4Addr,
+        /// Name of the `OSPFv3` profile this op targets.
+        name: String,
+        /// Admin groups, 0 to 31.
+        admin_groups: Vec<u32>,
+        /// Static TE metric.
+        te_metric: Option<u32>,
+        /// Static link delay in microseconds.
+        delay: Option<u32>,
+    },
 }
 
 impl Ospfv3ProfileOp {
@@ -244,7 +259,8 @@ impl Ospfv3ProfileOp {
             | Ospfv3ProfileOp::ClearCost { .. }
             | Ospfv3ProfileOp::SetPriority { .. }
             | Ospfv3ProfileOp::ClearPriority { .. }
-            | Ospfv3ProfileOp::SetMtu { .. } => self.apply_part1(config),
+            | Ospfv3ProfileOp::SetMtu { .. }
+            | Ospfv3ProfileOp::SetFlexLinkAttributes { .. } => self.apply_part1(config),
             Ospfv3ProfileOp::SetMtuIgnore { .. }
             | Ospfv3ProfileOp::SetPassive { .. }
             | Ospfv3ProfileOp::ClearMtu { .. }
@@ -400,6 +416,20 @@ impl Ospfv3ProfileOp {
                 enabled,
             } => {
                 find_profile_mut(config, instance, *area_id, name)?.passive = *enabled;
+                Ok(())
+            }
+            Ospfv3ProfileOp::SetFlexLinkAttributes {
+                instance,
+                area_id,
+                name,
+                admin_groups,
+                te_metric,
+                delay,
+            } => {
+                let p = find_profile_mut(config, instance, *area_id, name)?;
+                p.admin_groups.clone_from(admin_groups);
+                p.te_metric = *te_metric;
+                p.delay = *delay;
                 Ok(())
             }
             Ospfv3ProfileOp::SetMtuIgnore {

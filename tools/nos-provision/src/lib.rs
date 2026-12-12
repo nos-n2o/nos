@@ -2240,6 +2240,31 @@ pub struct Args {
     /// (requires `--ospfv3-instance`): `true` turns it on, `false` off.
     #[arg(long)]
     pub ospfv3_max_metric_administrative: Option<bool>,
+    /// RFC 8666 `segment-routing` for that instance (requires
+    /// `--ospfv3-instance`): `off`, `on` (default SRGB) or `START:RANGE`.
+    #[arg(long)]
+    pub ospfv3_segment_routing: Option<String>,
+    /// RFC 8666 Prefix-SID `ADDRESS=INDEX[,no-php][,explicit-null]` (a /128);
+    /// repeat for more (requires `--ospfv3-instance`; turns segment routing on).
+    #[arg(long)]
+    pub ospfv3_prefix_sid: Vec<String>,
+    /// RFC 9350 flexible algorithm, the `--ospf-flex-algorithm` syntax
+    /// (requires `--ospfv3-instance`; turns segment routing on); repeat for more.
+    #[arg(long)]
+    pub ospfv3_flex_algorithm: Vec<String>,
+    /// A flexible-algorithm Prefix-SID `ADDRESS=ALGORITHM:INDEX[,no-php][,explicit-null]`
+    /// of an `--ospfv3-prefix-sid` address; repeat for more.
+    #[arg(long)]
+    pub ospfv3_flex_sid: Vec<String>,
+    /// Admin groups `G+G` (0 to 31) of the links of `--ospfv3-profile` (ASLA, RFC 8920).
+    #[arg(long)]
+    pub ospfv3_admin_groups: Option<String>,
+    /// Static TE metric of the links of `--ospfv3-profile` (ASLA).
+    #[arg(long)]
+    pub ospfv3_te_metric: Option<u32>,
+    /// Static link delay in microseconds of the links of `--ospfv3-profile` (ASLA).
+    #[arg(long)]
+    pub ospfv3_delay: Option<u32>,
 
     /// Same shape as `--ospf-area` (requires `--ospfv3-instance`).
     #[arg(long)]
@@ -3757,6 +3782,71 @@ fn segment_routing(
             index: index.parse()?,
             no_php: parts.clone().any(|p| p == "no-php"),
             explicit_null: parts.any(|p| p == "explicit-null"),
+        });
+    }
+    Ok(sr)
+}
+
+/// The `Ospfv3SegmentRouting` section for `--ospfv3-segment-routing` and friends.
+fn segment_routing_v3(
+    mode: Option<&str>,
+    sids: &[String],
+    flex: &[String],
+    flex_sids: &[String],
+) -> anyhow::Result<nos_proto::Ospfv3SegmentRouting> {
+    let mut sr = nos_proto::Ospfv3SegmentRouting {
+        enabled: mode != Some("off"),
+        ..Default::default()
+    };
+    if let Some((start, range)) = mode.and_then(|m| m.split_once(':')) {
+        sr.srgb_start = Some(start.parse()?);
+        sr.srgb_range = Some(range.parse()?);
+    }
+    let flags = |parts: &mut std::str::Split<'_, char>| {
+        let rest: Vec<&str> = parts.collect();
+        (rest.contains(&"no-php"), rest.contains(&"explicit-null"))
+    };
+    for s in sids {
+        let (addr, rest) = s
+            .split_once('=')
+            .ok_or_else(|| anyhow::anyhow!("--ospfv3-prefix-sid needs ADDRESS=INDEX"))?;
+        let mut parts = rest.split(',');
+        let index = parts.next().unwrap_or_default().parse()?;
+        let (no_php, explicit_null) = flags(&mut parts);
+        sr.prefix_sids.push(nos_proto::Ospfv3PrefixSid {
+            prefix: format!("{addr}/128").parse()?,
+            index,
+            no_php,
+            explicit_null,
+            flex_sids: Vec::new(),
+        });
+    }
+    for f in flex {
+        sr.flex_algorithms.push(flex_algorithm(f)?);
+    }
+    for f in flex_sids {
+        let (addr, rest) = f
+            .split_once('=')
+            .ok_or_else(|| anyhow::anyhow!("--ospfv3-flex-sid needs ADDRESS=ALGORITHM:INDEX"))?;
+        let prefix: ipnet::Ipv6Net = format!("{addr}/128").parse()?;
+        let mut parts = rest.split(',');
+        let (algorithm, index) = parts
+            .next()
+            .and_then(|a| a.split_once(':'))
+            .ok_or_else(|| anyhow::anyhow!("--ospfv3-flex-sid needs ADDRESS=ALGORITHM:INDEX"))?;
+        let (no_php, explicit_null) = flags(&mut parts);
+        let sid = sr
+            .prefix_sids
+            .iter_mut()
+            .find(|p| p.prefix == prefix)
+            .ok_or_else(|| {
+                anyhow::anyhow!("--ospfv3-flex-sid {addr} has no --ospfv3-prefix-sid")
+            })?;
+        sid.flex_sids.push(nos_proto::OspfFlexSid {
+            algorithm: algorithm.parse()?,
+            index: index.parse()?,
+            no_php,
+            explicit_null,
         });
     }
     Ok(sr)
@@ -6342,6 +6432,23 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
                 },
             ));
         }
+        if args.ospfv3_segment_routing.is_some()
+            || !args.ospfv3_prefix_sid.is_empty()
+            || !args.ospfv3_flex_algorithm.is_empty()
+            || !args.ospfv3_flex_sid.is_empty()
+        {
+            ops.push(ConfigOp::Ospfv3Instance(
+                Ospfv3InstanceOp::SetSegmentRouting {
+                    name: name.clone(),
+                    segment_routing: segment_routing_v3(
+                        args.ospfv3_segment_routing.as_deref(),
+                        &args.ospfv3_prefix_sid,
+                        &args.ospfv3_flex_algorithm,
+                        &args.ospfv3_flex_sid,
+                    )?,
+                },
+            ));
+        }
         if let Some(grace_period) = args.ospfv3_graceful_restart_grace_period {
             ops.push(ConfigOp::Ospfv3Instance(
                 Ospfv3InstanceOp::SetGracefulRestartGracePeriod {
@@ -6479,6 +6586,26 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
                     enabled,
                 }));
             }
+            if args.ospfv3_admin_groups.is_some()
+                || args.ospfv3_te_metric.is_some()
+                || args.ospfv3_delay.is_some()
+            {
+                ops.push(ConfigOp::Ospfv3Profile(
+                    Ospfv3ProfileOp::SetFlexLinkAttributes {
+                        instance: instance.clone(),
+                        area_id,
+                        name: name.clone(),
+                        admin_groups: args
+                            .ospfv3_admin_groups
+                            .as_deref()
+                            .map(admin_groups)
+                            .transpose()?
+                            .unwrap_or_default(),
+                        te_metric: args.ospfv3_te_metric,
+                        delay: args.ospfv3_delay,
+                    },
+                ));
+            }
             if let Some(enabled) = args.ospfv3_mtu_ignore {
                 ops.push(ConfigOp::Ospfv3Profile(Ospfv3ProfileOp::SetMtuIgnore {
                     instance: instance.clone(),
@@ -6535,6 +6662,9 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
             || args.ospfv3_profile_dead_interval.is_some()
             || args.ospfv3_mtu_ignore.is_some()
             || args.ospfv3_passive.is_some()
+            || args.ospfv3_admin_groups.is_some()
+            || args.ospfv3_te_metric.is_some()
+            || args.ospfv3_delay.is_some()
             || args.ospfv3_crypto_key.is_some()
             || args.ospfv3_instance_id.is_some()
             || args.ospfv3_profile_network_type.is_some()
@@ -9925,6 +10055,73 @@ mod tests {
             .unwrap()
         );
         assert!(dbg.contains("SetAddressFamily { name: \"o\", address_family: Ipv4Unicast }"));
+    }
+
+    #[test]
+    fn ospfv3_segment_routing_flags() {
+        let inst = ["--ospfv3-instance", "o", "--ospfv3-router-id", "1.1.1.1"];
+        let o = ops(&[
+            &inst[..],
+            &[
+                "--ospfv3-segment-routing",
+                "17000:500",
+                "--ospfv3-prefix-sid",
+                "2001:db8::1=1,no-php",
+                "--ospfv3-flex-algorithm",
+                "128,te,advertise,exclude=1",
+                "--ospfv3-flex-sid",
+                "2001:db8::1=128:101,no-php,explicit-null",
+            ],
+        ]
+        .concat())
+        .unwrap();
+        let sr = o
+            .iter()
+            .find_map(|op| match op {
+                ConfigOp::Ospfv3Instance(Ospfv3InstanceOp::SetSegmentRouting {
+                    segment_routing,
+                    ..
+                }) => Some(segment_routing),
+                _ => None,
+            })
+            .unwrap();
+        assert!(sr.enabled);
+        assert_eq!((sr.srgb_start, sr.srgb_range), (Some(17000), Some(500)));
+        assert_eq!(sr.prefix_sids[0].prefix.to_string(), "2001:db8::1/128");
+        assert!(sr.prefix_sids[0].no_php && !sr.prefix_sids[0].explicit_null);
+        let f = &sr.prefix_sids[0].flex_sids[0];
+        assert_eq!(
+            (f.algorithm, f.index, f.no_php, f.explicit_null),
+            (128, 101, true, true)
+        );
+        assert_eq!(sr.flex_algorithms[0].exclude_admin_groups, vec![1]);
+        let bad = |extra: &[&str]| err(&[&inst[..], extra].concat());
+        assert!(bad(&["--ospfv3-prefix-sid", "2001:db8::1"]).contains("ADDRESS="));
+        assert!(bad(&["--ospfv3-flex-sid", "2001:db8::1=128:1"]).contains("--ospfv3-prefix-sid"));
+        assert!(
+            bad(&["--ospfv3-area", "0.0.0.1", "--ospfv3-admin-groups", "1"])
+                .contains("--ospfv3-profile")
+        );
+        let o = ops(&[
+            &inst[..],
+            &[
+                "--ospfv3-area",
+                "0.0.0.1",
+                "--ospfv3-profile",
+                "p",
+                "--ospfv3-admin-groups",
+                "1+2",
+                "--ospfv3-te-metric",
+                "9",
+                "--ospfv3-delay",
+                "100",
+            ],
+        ]
+        .concat())
+        .unwrap();
+        let d = format!("{o:?}");
+        assert!(d.contains("SetFlexLinkAttributes"), "{d}");
+        assert!(d.contains("admin_groups: [1, 2]") && d.contains("te_metric: Some(9)"));
     }
 
     #[test]

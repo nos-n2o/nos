@@ -414,6 +414,13 @@ const OSPF_ROUTE_DOC: Doc = Doc::Local {
              router.",
 };
 
+const OSPFV3_SR_DOC: Doc = Doc::Local {
+    summary: "Show the OSPFv3 segment routing state across every instance.",
+    detail: "Mirrors 'show ospf segment-routing' for OSPFv3 (RFC 8666): SRGB ranges, IPv6 \
+             Prefix-SIDs (index and label), Adj-SIDs, the SR algorithms every router \
+             advertises and the flexible algorithm definitions and SIDs.",
+};
+
 const OSPFV3_ROUTE_DOC: Doc = Doc::Local {
     summary: "Show the OSPFv3 routes across every instance.",
     detail: "Mirrors 'show ospf route' for OSPFv3: IPv6 prefixes and link-local next hops.",
@@ -1893,6 +1900,7 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
     cmd!(["show" "ospfv3" "interface"], OSPFV3_IF_DOC, Always, Command::ShowOspfv3Interface),
     cmd!(["show" "ospfv3" "interfaces"], OSPFV3_IF_DOC, Always, Command::ShowOspfv3Interface),
     cmd!(["show" "ospfv3" "route"], OSPFV3_ROUTE_DOC, Always, Command::ShowOspfv3Route),
+    cmd!(["show" "ospfv3" "segment-routing"], OSPFV3_SR_DOC, Always, Command::ShowOspfv3SegmentRouting),
     cmd!(["show" "isis" "neighbor"], ISIS_NEIGH_DOC, Always, Command::ShowIsisNeigh),
     cmd!(["show" "isis" "neighbors"], ISIS_NEIGH_DOC, Always, Command::ShowIsisNeigh),
     cmd!(["show" "isis" "interface"], ISIS_IF_DOC, Always, Command::ShowIsisInterface),
