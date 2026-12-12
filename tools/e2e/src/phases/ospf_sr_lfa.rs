@@ -337,7 +337,7 @@ fn diamond_flags(id: Id, n: usize, iface: &str, fad: Option<&str>) -> Vec<String
 async fn explicit_path(
     w: &World,
     label: u32,
-    via: &str,
+    (via, dev): (&str, &str),
     dst: &str,
     ping: bool,
 ) -> anyhow::Result<()> {
@@ -355,7 +355,7 @@ async fn explicit_path(
     let l = label.to_string();
     let setup = [
         ip(&[
-            "route", "replace", &host, "encap", "mpls", &l, "via", via, "dev", "eth2", "onlink",
+            "route", "replace", &host, "encap", "mpls", &l, "via", via, "dev", dev, "onlink",
             "table", "200",
         ]),
         ip(&["rule", "add", "to", &host, "lookup", "200", "pref", "900"]),
@@ -494,7 +494,7 @@ pub async fn ospf_flex_algo(w: &mut World) -> anyhow::Result<()> {
         mpls_packets(w, "router-b").await?.0,
         mpls_packets(w, "router-c").await?.0,
     );
-    explicit_path(w, l128, c_addr, &d_lo, true).await?;
+    explicit_path(w, l128, (c_addr, "eth2"), &d_lo, true).await?;
     let (b_rx1, c_rx1) = (
         mpls_packets(w, "router-b").await?.0,
         mpls_packets(w, "router-c").await?.0,
@@ -506,7 +506,7 @@ pub async fn ospf_flex_algo(w: &mut World) -> anyhow::Result<()> {
         c_rx1 >= c_rx0 + 5 && b_rx1 == b_rx0,
         "algorithm 128 did not cross router-c only"
     );
-    explicit_path(w, l0, b_addr, &d_lo, true).await?;
+    explicit_path(w, l0, (b_addr, "eth1"), &d_lo, true).await?;
     let (b_rx2, c_rx2) = (
         mpls_packets(w, "router-b").await?.0,
         mpls_packets(w, "router-c").await?.0,

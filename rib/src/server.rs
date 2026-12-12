@@ -1619,8 +1619,8 @@ mod authz_tests {
             ospf_entry(r).backup_labels
         };
         assert_eq!(with_labels(Some(ip), None, false), [16004, 24043]);
-        assert!(with_labels(None, Some(ip), false).is_empty());
-        assert!(with_labels(Some(ip), None, true).is_empty());
+        assert_eq!(with_labels(None, Some(ip), false), [] as [u32; 0]);
+        assert_eq!(with_labels(Some(ip), None, true), [] as [u32; 0]);
     }
 
     /// #1742/#1819: a pushed BGP route keeps the device of its link-local

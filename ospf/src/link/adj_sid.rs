@@ -172,7 +172,10 @@ mod tests {
             label,
             attach_point: String::new(),
         };
-        let links = extended_links(&[adj(1, 24000), adj(2, 24001)], &Default::default());
+        let links = extended_links(
+            &[adj(1, 24000), adj(2, 24001)],
+            &std::collections::HashMap::default(),
+        );
         assert_eq!(links.len(), 1);
         let sids = lsa::decode_adj_sids(&links[0].sub_tlvs);
         assert_eq!(

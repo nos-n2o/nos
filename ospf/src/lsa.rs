@@ -542,7 +542,7 @@ fn words_bytes(words: &[u32]) -> Vec<u8> {
 }
 
 fn bytes_words(v: &[u8]) -> Option<Vec<u32>> {
-    (!v.is_empty() && v.len() % 4 == 0).then(|| v.chunks(4).filter_map(u32_at).collect())
+    (!v.is_empty() && v.len().is_multiple_of(4)).then(|| v.chunks(4).filter_map(u32_at).collect())
 }
 
 /// The value of one FAD TLV (without its TLV header).
@@ -598,7 +598,7 @@ fn decode_fad(v: &[u8]) -> Option<Fad> {
 }
 
 /// RFC 8920 §5: the ASLA sub-TLV of the Extended Link TLV and the link
-/// attribute sub-sub-TLVs of RFC 8920 §6 it carries for OSPFv2; the SABM bit
+/// attribute sub-sub-TLVs of RFC 8920 §6 it carries for `OSPFv2`; the SABM bit
 /// for the flexible algorithm application is bit 3 (X, RFC 9350 §12).
 const SUB_ASLA: u16 = 10;
 const SUBSUB_MIN_MAX_DELAY: u16 = 13;

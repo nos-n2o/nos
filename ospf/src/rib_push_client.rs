@@ -601,7 +601,7 @@ mod tests {
         // A tunnel backup never carries the stack.
         let mut t = hops(vec![1]);
         t.1 = Some((bk, true));
-        assert!(to_route(p, &t).backup_next_hop_labels.is_empty());
+        assert_eq!(to_route(p, &t).backup_next_hop_labels, Vec::<u32>::new());
         let last = HashMap::from([(p, hops(vec![16004]))]);
         let new = HashMap::from([(p, hops(vec![16005]))]);
         assert_eq!(diff_routes(&last, &new).len(), 1);

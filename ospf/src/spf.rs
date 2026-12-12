@@ -1322,13 +1322,11 @@ fn ti_lfas(
                         _ => None,
                     },
                 };
-                match label {
-                    Some(l) => labels.push(l),
-                    None => {
-                        ok = false;
-                        break;
-                    }
-                }
+                let Some(l) = label else {
+                    ok = false;
+                    break;
+                };
+                labels.push(l);
             }
             let addr = own_link_data(routers, first, LINK_TYPE_POINT_TO_POINT, root);
             if ok
@@ -4504,7 +4502,10 @@ mod tests {
                 v.push(opaque(
                     router_id(i),
                     8,
-                    crate::lsa::ext_state_id(crate::lsa::OPAQUE_TYPE_EXT_LINK, k as u32 + 1),
+                    crate::lsa::ext_state_id(
+                        crate::lsa::OPAQUE_TYPE_EXT_LINK,
+                        u32::try_from(k).unwrap() + 1,
+                    ),
                     crate::lsa::encode_extended_link(&link),
                 ));
             }
@@ -4546,7 +4547,10 @@ mod tests {
         assert_eq!(r.backup_tunnel, None);
         // Off: no repair labels.
         let off = compute_in(router_id(1), &lsas, &Context::default());
-        assert!(route_to(&off, "10.255.0.2/32").backup_labels.is_empty());
+        assert_eq!(
+            route_to(&off, "10.255.0.2/32").backup_labels,
+            Vec::<u32>::new()
+        );
     }
 
     #[test]
@@ -4570,7 +4574,7 @@ mod tests {
             "10.255.0.3/32",
         );
         assert_eq!(r.backup_next_hop, Some(addr(10, 1, 5, 5)));
-        assert!(r.backup_labels.is_empty());
+        assert_eq!(r.backup_labels, Vec::<u32>::new());
     }
 
     #[test]
@@ -4582,7 +4586,7 @@ mod tests {
             "10.255.0.2/32",
         );
         assert_eq!(r.backup_tunnel, Some(addr(10, 255, 0, 4)));
-        assert!(r.backup_labels.is_empty());
+        assert_eq!(r.backup_labels, Vec::<u32>::new());
     }
 
     #[test]
@@ -4719,11 +4723,11 @@ mod tests {
         v
     }
 
-    fn tagged() -> Option<crate::lsa::LinkAttrs> {
-        Some(crate::lsa::LinkAttrs {
+    fn tagged() -> crate::lsa::LinkAttrs {
+        crate::lsa::LinkAttrs {
             admin_groups: vec![0b10],
             ..Default::default()
-        })
+        }
     }
 
     fn flex_routes(lsas: &[Arc<Lsa>]) -> Vec<RouteEntry> {
@@ -4734,7 +4738,7 @@ mod tests {
 
     #[test]
     fn flex_algorithm_avoids_an_excluded_admin_group() {
-        let lsas = diamond(tagged(), Some(flex_fad(0, vec![0b10], 100)), &[128]);
+        let lsas = diamond(Some(tagged()), Some(flex_fad(0, vec![0b10], 100)), &[128]);
         // Algorithm 0 takes the cheap R2 path with the SPF SID's label.
         let base = route_for(&compute(router_id(1), &lsas), 4);
         assert_eq!(base.next_hops, vec![addr(10, 0, 12, 2)]);
@@ -4747,7 +4751,7 @@ mod tests {
         assert_eq!(flex[0].labels[&addr(10, 0, 13, 3)], vec![19104]);
         assert_eq!(flex[0].metric, 10);
         // No exclusion: the cheap path again.
-        let open = diamond(tagged(), Some(flex_fad(0, vec![], 100)), &[128]);
+        let open = diamond(Some(tagged()), Some(flex_fad(0, vec![], 100)), &[128]);
         assert_eq!(flex_routes(&open)[0].next_hops, vec![addr(10, 0, 12, 2)]);
         assert_eq!(
             flex_routes(&open)[0].labels[&addr(10, 0, 12, 2)],
@@ -4757,7 +4761,7 @@ mod tests {
 
     #[test]
     fn flex_algorithm_prunes_routers_that_do_not_take_part() {
-        let lsas = diamond(tagged(), Some(flex_fad(0, vec![0b10], 100)), &[]);
+        let lsas = diamond(Some(tagged()), Some(flex_fad(0, vec![0b10], 100)), &[]);
         // R3 does not advertise 128 and R2-R4 is excluded: no path at all.
         assert_eq!(flex_routes(&lsas), Vec::new());
     }
@@ -4767,13 +4771,13 @@ mod tests {
         let mut f = flex_fad(0, vec![], 100);
         f.include_any = vec![0b10];
         // R1's own links carry no group, so include-any prunes every edge.
-        let lsas = diamond(tagged(), Some(f.clone()), &[128]);
+        let lsas = diamond(Some(tagged()), Some(f.clone()), &[128]);
         assert_eq!(flex_routes(&lsas), Vec::new());
         // An exclusion of a group nobody carries changes nothing.
-        let lsas = diamond(tagged(), Some(flex_fad(0, vec![0b100], 100)), &[128]);
+        let lsas = diamond(Some(tagged()), Some(flex_fad(0, vec![0b100], 100)), &[128]);
         assert_eq!(flex_routes(&lsas)[0].next_hops, vec![addr(10, 0, 12, 2)]);
         f.include_all = vec![0b110];
-        let lsas = diamond(tagged(), Some(f), &[128]);
+        let lsas = diamond(Some(tagged()), Some(f), &[128]);
         assert_eq!(flex_routes(&lsas), Vec::new());
         // A delay metric needs a delay on the links: R2-R4 has one, R1's
         // links to it do not, so nothing is reachable; with all of them it is.
@@ -4822,7 +4826,7 @@ mod tests {
 
     #[test]
     fn the_ilm_carries_the_flex_labels_and_drops_with_the_algorithm() {
-        let lsas = diamond(tagged(), Some(flex_fad(0, vec![0b10], 100)), &[128]);
+        let lsas = diamond(Some(tagged()), Some(flex_fad(0, vec![0b10], 100)), &[128]);
         let all = [compute(router_id(1), &lsas), flex_routes(&lsas)].concat();
         let own = [PrefixSid {
             flags: 0,
@@ -4835,7 +4839,7 @@ mod tests {
         // The SPF SID of R4 goes to R2, the flexible one to R3.
         assert_eq!(by(17004).hops[0].labels, vec![18004]);
         assert_eq!(by(17104).hops[0].labels, vec![19104]);
-        assert!(by(17101).hops.is_empty());
+        assert_eq!(by(17101).hops.len(), 0);
         // Without the flexible routes the flexible label is gone.
         let ilm = ilm_routes(Some((17000, 8000)), &[], &compute(router_id(1), &lsas));
         assert!(ilm.iter().all(|e| e.label != 17104));
@@ -4843,7 +4847,7 @@ mod tests {
 
     #[test]
     fn sr_db_reads_algorithms_definitions_and_link_attributes() {
-        let lsas = diamond(tagged(), Some(flex_fad(0, vec![0b10], 100)), &[128]);
+        let lsas = diamond(Some(tagged()), Some(flex_fad(0, vec![0b10], 100)), &[128]);
         let db = SrDb::from_lsas(&lsas);
         assert_eq!(db.algorithms[&router_id(2)], vec![0, 128]);
         assert_eq!(db.fads[&router_id(4)].len(), 1);

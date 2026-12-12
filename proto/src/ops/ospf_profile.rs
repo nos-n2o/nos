@@ -310,7 +310,8 @@ impl OspfProfileOp {
             | OspfProfileOp::ClearCost { .. }
             | OspfProfileOp::SetPriority { .. }
             | OspfProfileOp::ClearPriority { .. }
-            | OspfProfileOp::SetMtu { .. } => self.apply_part1(config),
+            | OspfProfileOp::SetMtu { .. }
+            | OspfProfileOp::SetFlexLinkAttributes { .. } => self.apply_part1(config),
             OspfProfileOp::SetMtuIgnore { .. }
             | OspfProfileOp::SetLls { .. }
             | OspfProfileOp::SetOobResync { .. }
@@ -324,7 +325,6 @@ impl OspfProfileOp {
             | OspfProfileOp::SetCryptoKey { .. }
             | OspfProfileOp::RemoveCryptoKey { .. }
             | OspfProfileOp::SetCryptoCurrentKey { .. }
-            | OspfProfileOp::SetFlexLinkAttributes { .. }
             | OspfProfileOp::ClearAuth { .. } => self.apply_part2(config),
         }
     }
@@ -333,6 +333,20 @@ impl OspfProfileOp {
     /// new one still fails to compile until it is routed to a part.
     fn apply_part1(&self, config: &mut Config) -> Result<(), OpError> {
         match self {
+            OspfProfileOp::SetFlexLinkAttributes {
+                instance,
+                area_id,
+                name,
+                admin_groups,
+                te_metric,
+                delay,
+            } => {
+                let p = find_profile_mut(config, instance, *area_id, name)?;
+                p.admin_groups.clone_from(admin_groups);
+                p.te_metric = *te_metric;
+                p.delay = *delay;
+                Ok(())
+            }
             OspfProfileOp::Ensure {
                 instance,
                 area_id,
@@ -510,20 +524,6 @@ impl OspfProfileOp {
                 enabled,
             } => {
                 find_profile_mut(config, instance, *area_id, name)?.passive = *enabled;
-                Ok(())
-            }
-            OspfProfileOp::SetFlexLinkAttributes {
-                instance,
-                area_id,
-                name,
-                admin_groups,
-                te_metric,
-                delay,
-            } => {
-                let p = find_profile_mut(config, instance, *area_id, name)?;
-                p.admin_groups.clone_from(admin_groups);
-                p.te_metric = *te_metric;
-                p.delay = *delay;
                 Ok(())
             }
             OspfProfileOp::ClearMtu {

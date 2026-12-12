@@ -3880,7 +3880,6 @@ mod tests {
                 absolute: false,
                 label: Some(16101),
             }],
-            ..Default::default()
         };
         let out = render_ospf_segment_routing("o1", &sr);
         assert!(

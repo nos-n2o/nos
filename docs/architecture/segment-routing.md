@@ -83,7 +83,8 @@ An `IlmRoute { label, hops: Vec<NextHop> }` says what a packet arriving with `la
 - Remote LFA over SR: `IsisRoute.backup_next_hop_labels` is the PQ node's label in the first hop's SRGB; `nos-ribd` installs the backup slot with an MPLS push at the backup metric (`installed labelled route ... backup=true`) and builds no `rlfa` device.
 - `GET /v1/isis/segment-routing` (`IsisRequest::GetSegmentRouting`): SRGBs, Prefix-SIDs (flags, index, label), Adj-SIDs. Operator view: [IS-IS](../protocols/isis.md#segment-routing).
 - e2e: `isis-sr-frr` (against FRR) and `isis-remote-lfa-sr` (five NOS routers).
+- OSPF TI-LFA (#1811) reuses this labelled-backup path: `OspfRoute.backup_next_hop_labels` is the whole repair stack (Node-SID, Adj-SID, ...), `ospf_entry` sets `RibEntry.backup_labels` when there is a next-hop backup. Flexible-algorithm labels (#1823) are ILM entries only, from `ilm_routes`; no IP route carries them. e2e: `ospf-ti-lfa`, `ospf-flex-algo`.
 
 ## Not here
 
-SR-MS (mapping server) and TI-LFA. SRGB/Prefix-SID/Adj-SID configuration, the SPF-to-label mapping and `show ospf segment-routing` are built (above); the kernel ILM has no `show` of its own, its log lines and `ip -f mpls route` are what you read.
+SR-MS (mapping server). OSPF TI-LFA (ingress, algorithm 0) and OSPF flexible algorithms (RFC 9350, ILM only) are built; IS-IS has neither TI-LFA nor flex-algo. SRGB/Prefix-SID/Adj-SID configuration, the SPF-to-label mapping and `show ospf segment-routing` are built (above); the kernel ILM has no `show` of its own, its log lines and `ip -f mpls route` are what you read.

@@ -2511,7 +2511,7 @@ fn adj_sids_follow_full_adjacencies() {
     assert_eq!(adjs.len(), 1);
     assert!(!adjs[0].lan);
     assert_eq!(adjs[0].gateway, Ipv4Addr::new(10, 0, 0, 2));
-    let sids = lsa::decode_adj_sids(&extended_links(&adjs, &Default::default())[0].sub_tlvs);
+    let sids = lsa::decode_adj_sids(&extended_links(&adjs, &HashMap::default())[0].sub_tlvs);
     assert_eq!(sids[0].value, adjs[0].label);
     assert_eq!(adjacencies(me, &p2p, &mut labels), adjs, "stable label");
 
@@ -2534,7 +2534,7 @@ fn adj_sids_follow_full_adjacencies() {
     assert_eq!(adjs.len(), 1);
     assert!(adjs[0].lan);
     assert_eq!(adjs[0].link_type, LINK_TYPE_TRANSIT_NETWORK);
-    let sids = lsa::decode_adj_sids(&extended_links(&adjs, &Default::default())[0].sub_tlvs);
+    let sids = lsa::decode_adj_sids(&extended_links(&adjs, &HashMap::default())[0].sub_tlvs);
     assert_eq!(sids[0].neighbor, Some(peer));
 }
 
