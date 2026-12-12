@@ -25,7 +25,10 @@ use nos_proto::{
     ServiceRef, StormStatus, StpEvent, StpInstance, StpMst, StpPortCounters, StpRequest,
     StpSummary, VersionInfo, BGP_PAGE_MAX, ROUTES_PAGE_MAX,
 };
-use nos_proto::{NeighbourFamily, NeighbourTable, UdldEvent, UdldPortStatus, UdldRequest};
+use nos_proto::{
+    NeighbourFamily, NeighbourTable, SflowEvent, SflowRequest, SflowStatus, UdldEvent,
+    UdldPortStatus, UdldRequest,
+};
 use nos_proto::{
     NtpEvent, NtpRequest, NtpStatus, RelayEvent, RelayRequest, RelayStatus, ZtpEvent, ZtpRequest,
     ZtpStatus,
@@ -133,6 +136,14 @@ pub async fn ztp(State(d): State<Daemons>) -> ApiResult<Json<ZtpStatus>> {
 #[utoipa::path(get, path = "/v1/ntp", tag = "show", summary = "NTP/NTS time status: synchronized, step, slew, per-server state", responses((status = 200, body = NtpStatus), (status = 503, body = ErrorBody, description = "nos-ntpd is not running")))]
 pub async fn ntp(State(d): State<Daemons>) -> ApiResult<Json<NtpStatus>> {
     let NtpEvent::Status(s) = d.service(ServiceRef::Ntp, NtpRequest::Status).await?;
+    Ok(Json(s))
+}
+
+#[utoipa::path(get, path = "/v1/sflow", tag = "show", summary = "sFlow agent: collectors (datagrams, errors) and sampled interfaces (flow samples, counter samples, drops)", responses((status = 200, body = SflowStatus), (status = 503, body = ErrorBody, description = "nos-sflowd is not running")))]
+pub async fn sflow(State(d): State<Daemons>) -> ApiResult<Json<SflowStatus>> {
+    let SflowEvent::Status(s) = d
+        .service(ServiceRef::Sflow, SflowRequest::GetStatus)
+        .await?;
     Ok(Json(s))
 }
 

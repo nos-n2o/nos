@@ -22,8 +22,8 @@ use crate::spec::{self, Doc};
 use crate::{
     acl_client, bfd_client, bgp_client, client, fdb_client, format, interface_client, isis_client,
     lacp_client, lldp_client, log_client, mrouted_client, ntp_client, ospf_client, ospfv3_client,
-    probe_client, radv_client, relay_client, rib_client, stp_client, udld_client, view,
-    watchdog_client, ztp_client,
+    probe_client, radv_client, relay_client, rib_client, sflow_client, stp_client, udld_client,
+    view, watchdog_client, ztp_client,
 };
 
 /// Per-session cache of operation documentation fetched from `nos-configd`,
@@ -414,6 +414,7 @@ async fn handle_text_action(
         | Resolved::ShowPimRpHash { .. }
         | Resolved::ShowZtp
         | Resolved::ShowNtp
+        | Resolved::ShowSflow
         | Resolved::ShowDhcpRelay
         | Resolved::ClearUdld { .. }
         | Resolved::ShowInterface { .. }
@@ -547,6 +548,10 @@ async fn run_query(action: Resolved, mode: Mode, socket: &Path, watchdog_socket:
         }
         Resolved::ShowNtp => {
             show_ntp(watchdog_socket).await;
+            Outcome::Continue(mode)
+        }
+        Resolved::ShowSflow => {
+            show_sflow(watchdog_socket).await;
             Outcome::Continue(mode)
         }
         Resolved::ShowDhcpRelay => {
@@ -1939,6 +1944,18 @@ async fn show_ntp(watchdog_socket: &Path) {
     };
     match ntp_client::get_status(&socket).await {
         Ok(status) => emit(&status, &format::none(None, "ntp status")),
+        Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
+    }
+}
+
+async fn show_sflow(watchdog_socket: &Path) {
+    let Some(socket) =
+        resolve_service(watchdog_socket, nos_proto::ServiceRef::Sflow, "nos-sflowd").await
+    else {
+        return;
+    };
+    match sflow_client::get_status(&socket).await {
+        Ok(status) => emit(&status, &format::none(None, "sflow status")),
         Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
     }
 }

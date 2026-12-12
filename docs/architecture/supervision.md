@@ -31,6 +31,8 @@ Interfaces are supervised differently: unlike `nos-bgpd`/`nos-ribd`, `nos-interf
 
 `nos-udldd` (UDLD, RFC 5171) is supervised the same way: one fixed process for every `udld` interface, `CAP_NET_RAW` only (uid 10016); it pushes `SetErrDisabled { source: Udld }` to `nos-interfaced`.
 
+`nos-sflowd` (sFlow v5 agent, #1800) is supervised the same way: one fixed process, uid 10024, file cap `CAP_NET_ADMIN` (`SO_BINDTODEVICE` into a collector VRF, psample netlink). `nos-acld` owns the sampling filter, so a crash of `nos-sflowd` stops only the sending. See `sflow/CLAUDE.md`.
+
 `nos-ztpd` (zero-touch provisioning, #1841) is supervised the same way: one fixed process, uid 10018, file caps `CAP_NET_ADMIN` (address and default route on the DHCP link, rtnetlink), `CAP_NET_RAW` (`SO_BINDTODEVICE`) and `CAP_NET_BIND_SERVICE` (UDP port 68). It runs on every start but acts only while `nos-configd` says the router is at factory default (`Request::IsFactoryDefault`); it then sends `Request::ZtpApply` to `nos-configd`. See `ztp/CLAUDE.md`.
 
 `nos-ntpd` (NTP/NTS, #1769) is one fixed process, uid 10019, file cap `CAP_SYS_TIME` (the only process that sets the clock). It reports a clock step with `WatchdogRequest::ClockStepped`; `nos-watchdogd` then mints all leaf certificates again and re-signs the CRL. See `ntp/CLAUDE.md`.

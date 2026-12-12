@@ -143,15 +143,11 @@ fn interfaces_valid(v: &[String], ctx: &Config) -> garde::Result {
             || ctx.port_aggregates.iter().any(|a| a.name == *i);
         if !known {
             return Err(garde::Error::new(format!(
-                "sflow interface '{}' is not an interface or port aggregate (bond members are sampled through the aggregate)",
-                i
+                "sflow interface '{i}' is not an interface or port aggregate (bond members are sampled through the aggregate)"
             )));
         }
         if seen.contains(&i.as_str()) {
-            return Err(garde::Error::new(format!(
-                "sflow interface '{}' repeated",
-                i
-            )));
+            return Err(garde::Error::new(format!("sflow interface '{i}' repeated")));
         }
         seen.push(i);
     }

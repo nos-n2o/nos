@@ -33,6 +33,7 @@ mdb/CLAUDE.md 8192
 watchdog/CLAUDE.md 3000
 tools/e2e/CLAUDE.md 4164
 udld/CLAUDE.md 2005
+sflow/CLAUDE.md 3000
 ztp/CLAUDE.md 2907
 dns/CLAUDE.md 1485
 dhcp/CLAUDE.md 950

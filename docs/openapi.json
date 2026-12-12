@@ -11420,6 +11420,95 @@
         ],
         "type": "object"
       },
+      "SflowCollectorStatus": {
+        "description": "One configured collector, as `nos-sflowd` sees it.",
+        "properties": {
+          "datagrams": {
+            "description": "Datagrams sent.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "errors": {
+            "description": "Datagrams the socket refused.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "last_error": {
+            "description": "The last send failure.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "The collector name from the config.",
+            "type": "string"
+          },
+          "target": {
+            "description": "`address:port`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "target",
+          "datagrams",
+          "errors"
+        ],
+        "type": "object"
+      },
+      "SflowInterfaceStatus": {
+        "description": "One sampled interface.",
+        "properties": {
+          "counter_samples": {
+            "description": "Counter samples sent.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "drops": {
+            "description": "Samples the kernel lost before `nos-sflowd` read them.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "flow_samples": {
+            "description": "Flow samples sent.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ifindex": {
+            "description": "Its ifindex (the sFlow source id), `None` while the link is unknown.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "interface": {
+            "description": "Interface name.",
+            "type": "string"
+          },
+          "sample_pool": {
+            "description": "Estimate of the packets seen: the sum of the sampling rate over the\nsamples received.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "interface",
+          "flow_samples",
+          "counter_samples",
+          "sample_pool",
+          "drops"
+        ],
+        "type": "object"
+      },
       "SflowSettings": {
         "description": "The sFlow agent: no collector or no interface means `nos-sflowd` idles.",
         "properties": {
@@ -11457,6 +11546,44 @@
             "type": "integer"
           }
         },
+        "type": "object"
+      },
+      "SflowStatus": {
+        "description": "What `show sflow` prints.",
+        "properties": {
+          "collectors": {
+            "description": "Every collector.",
+            "items": {
+              "$ref": "#/components/schemas/SflowCollectorStatus"
+            },
+            "type": "array"
+          },
+          "interfaces": {
+            "description": "Every sampled interface.",
+            "items": {
+              "$ref": "#/components/schemas/SflowInterfaceStatus"
+            },
+            "type": "array"
+          },
+          "polling_interval": {
+            "description": "Seconds between counter samples.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sampling_rate": {
+            "description": "The configured sampling rate (one in N).",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sampling_rate",
+          "polling_interval",
+          "collectors",
+          "interfaces"
+        ],
         "type": "object"
       },
       "SoftInResult": {
@@ -17781,6 +17908,37 @@
           }
         },
         "summary": "Longest-prefix-match lookup",
+        "tags": [
+          "show"
+        ]
+      }
+    },
+    "/v1/sflow": {
+      "get": {
+        "operationId": "sflow",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SflowStatus"
+                }
+              }
+            },
+            "description": ""
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "nos-sflowd is not running"
+          }
+        },
+        "summary": "sFlow agent: collectors (datagrams, errors) and sampled interfaces (flow samples, counter samples, drops)",
         "tags": [
           "show"
         ]

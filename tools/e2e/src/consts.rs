@@ -857,6 +857,11 @@ pub const IP_NTP_STUB: Addr = Addr("10.50.0.35");
 pub const CHRONY: &str = "chrony-lab";
 pub const IP_CHRONY: Addr = Addr("10.50.0.36");
 pub const CHRONY_IMAGE: &str = "nos-e2e-chrony:local";
+/// `sflowtool` (InMon v6.12, built from the pinned tarball), the `sflow`
+/// phase's collector and independent sFlow decoder (#1800).
+pub const SFLOW_COLLECTOR: &str = "sflow-collector";
+pub const IP_SFLOW: Addr = Addr("10.50.0.37");
+pub const SFLOW_IMAGE: &str = "nos-e2e-sflowtool:local";
 
 /// `pki-rotation` runs the watchdog with certificates this short-lived and a
 /// rotation this frequent, so a daemon that never applied a rotation would be

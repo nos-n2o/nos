@@ -113,6 +113,7 @@ Every command row of the `nos` shell, with the help text of its `?` menu. The `e
 | `mtr <host> [routing-table <table>] [source <source>] [count <count>] [interval <interval>] [size <size>] [max-hops <max_hops>]` | operational | Show per-hop loss and delay to a host (report mode). |
 | `show dhcp-relay` | any | Show the DHCP relay counters per link. |
 | `show ntp` | any | Show the NTP/NTS time status. |
+| `show sflow` | any | Show the sFlow agent status. |
 | `show vrrp` | any | Show every VRRP virtual router. |
 | `show udld` | any | Show every UDLD-enabled interface. |
 | `clear udld <name>` | any | Release an interface UDLD holds down and restart detection. |

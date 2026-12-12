@@ -2738,6 +2738,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "nos-sflow"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "futures",
+ "nos-daemon",
+ "nos-pki",
+ "nos-proto",
+ "nos-tc",
+ "serde",
+ "socket2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "nos-spf"
 version = "0.1.0"
 

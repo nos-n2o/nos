@@ -35,6 +35,7 @@ mod ping;
 mod pki;
 mod redistribute;
 mod restconf;
+mod sflow;
 mod ssh;
 mod stp_interop;
 mod syslog_dns;
@@ -168,6 +169,7 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "stp-mstp-interop" => stp_interop::stp_mstp_interop(w).await,
         "l2-protect" => l2_protect::l2_protect(w).await,
         "mirror" => mirror::mirror(w).await,
+        "sflow" => sflow::sflow(w).await,
         "stp" => drivers::stp(w).await,
         "svi" => drivers::svi(w).await,
         "l2-mcast-snooping" => drivers::l2_mcast_snooping(w).await,
@@ -395,6 +397,7 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "stp-mstp-interop",
             "l2-protect",
             "mirror",
+            "sflow",
             "svi",
             "l2-mcast-snooping",
             "udld",
@@ -713,6 +716,7 @@ pub const ALL: &[&str] = &[
     "stp-mstp-interop",
     "l2-protect",
     "mirror",
+    "sflow",
     "svi",
     "l2-mcast-snooping",
     "udld",

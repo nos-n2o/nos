@@ -59,6 +59,7 @@ Per-protocol guides:
 - [IPv6 Router Advertisements](protocols/radv.md)
 - [VRRP](protocols/vrrp.md)
 - [UDLD (unidirectional link detection)](protocols/udld.md)
+- [sFlow (flow and counter sampling)](protocols/sflow.md)
 - [Routed multicast (IGMP/MLD, PIM-SM/SSM, BSR)](protocols/multicast.md)
 - [ping, traceroute and mtr](protocols/ping.md)
 - [DHCP relay](protocols/dhcp-relay.md)
