@@ -103,6 +103,22 @@ async fn flow_samples(a: &Router) -> anyhow::Result<u64> {
         .unwrap_or(0))
 }
 
+/// The flow sample count once it stops moving: samples of earlier traffic
+/// (a fresh veth sends ND and MLD for a while) may still be on their way.
+async fn settled(a: &Router) -> anyhow::Result<u64> {
+    let mut last = flow_samples(a).await?;
+    for _ in 0..10 {
+        // timer: psample queue drain, 1 s
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let now = flow_samples(a).await?;
+        if now == last {
+            return Ok(now);
+        }
+        last = now;
+    }
+    bail!("flow samples never stopped growing (last {last})")
+}
+
 /// `count` pings from router-b to router-a, out of `eth1`.
 async fn burst(w: &World, count: u32) -> anyhow::Result<()> {
     let n = count.to_string();
@@ -119,8 +135,21 @@ async fn burst(w: &World, count: u32) -> anyhow::Result<()> {
 
 pub async fn sflow(w: &mut World) -> anyhow::Result<()> {
     let w: &World = w;
-    let res = steps(w).await;
     let a = w.a()?;
+    let res = match steps(w).await {
+        Err(e) => {
+            let st = a
+                .rest(reqwest::Method::GET, "/v1/sflow", None)
+                .await
+                .map_or_else(|e| e.to_string(), |r| r.1);
+            let coll = w.dock.logs(SFLOW_COLLECTOR).await.unwrap_or_default();
+            let tail = a.tail("sflow\\|psample\\|l2 filter", 30).join("\n");
+            Err(e.context(format!(
+                "GET /v1/sflow: {st}\ncollector log:\n{coll}\nrouter-a log tail:\n{tail}"
+            )))
+        }
+        ok => ok,
+    };
     let down = async {
         a.edit(|c| {
             c.sflow = SflowSettings::default();
@@ -233,13 +262,15 @@ async fn steps(w: &World) -> anyhow::Result<()> {
     log("rate 1000000: the filter follows and no new flow sample shows");
     set(a, settings(1_000_000, &["eth1"])).await?;
     tc_has(w, "sample rate 1/1000000", true).await?;
-    let before = flow_samples(a).await?;
+    let before = settled(a).await?;
     burst(w, 20).await?;
     // quiet: unit test, a sample of 20 packets at 1 in 1000000 is never expected
     tokio::time::sleep(Duration::from_secs(2)).await;
+    let after = flow_samples(a).await?;
     ensure!(
-        flow_samples(a).await? == before,
-        "flow samples kept growing at 1 in 1000000"
+        after == before,
+        "flow samples kept growing at 1 in 1000000: {before} -> {after}\n{}",
+        tc_show(w).await?
     );
 
     log("removing the interface removes the filter");

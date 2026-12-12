@@ -284,11 +284,11 @@ The docker host needs these (a container cannot `modprobe`); `make e2e-preflight
 | `bridge` | broadcast-domain bridges (`nos-interfaced`, `nos-fdbd`) | the `evpn*` phases, `switching`, `svi`, `stp` |
 | `8021q` | VLAN sub-links | `mtu`, `switching`, `svi`, `routed-subinterface`, `stp` |
 | `ipip` | NBMA IP-in-IP tunnel for remote LFA (`nos-ribd`) | `ospf-remote-lfa`, `isis-remote-lfa`, `isis-remote-lfa-sr` |
-| `cls_flower`, `act_gact`, `sch_ingress` | tc ingress filters: ACL and flowspec (`nos-acld`), EVPN local bias (`nos-fdbd`), STP BPDU trap and LACP conversation steering (`nos-interfaced`) | `acl`, `flowspec-dataplane`, `evpn-esi`, `evpn-dataplane`, `evpn-single-active`, `stp`, `lacp` |
+| `cls_flower`, `act_gact`, `sch_ingress` | tc ingress filters: ACL and flowspec (`nos-acld`), EVPN local bias (`nos-fdbd`), STP BPDU trap and LACP conversation steering (`nos-interfaced`) | `acl`, `sflow`, `flowspec-dataplane`, `evpn-esi`, `evpn-dataplane`, `evpn-single-active`, `stp`, `lacp` |
 | `cls_fw`, `act_skbedit` | EVPN local bias mark and drop (`nos-fdbd`) | `evpn-esi`, `evpn-dataplane`, `evpn-single-active` |
 | `act_mirred` | LACP conversation-to-link steering: `mirred egress redirect` from the bond to a member (#865, spike #891; encoder #955, daemon #895) | `lacp` |
 | `cls_u32` | the BFD phases' `tc` u32 filter dropping BFD packets | `bfd`, `bgp-bfd`, `bfd-unsolicited`, `bfd-echo`, `bfd-echo-unaffiliated`, `micro-bfd`, `micro-bfd-lacp`, `ospf-bfd`, `ospfv3-bfd`, `ospfv3-bfd-two-link` |
-| `act_sample`, `psample` | ACL `log` rules (`nos-acld`, #544) | `acl` |
+| `act_sample`, `psample` | ACL `log` rules (`nos-acld`, #544), sFlow sampling (#1800) | `acl`, `sflow` |
 | `mpls_router`, `mpls_iptunnel` | L3VPN data plane: pop routes, labelled routes (`nos-ribd`); missing, `nos-ribd` logs `MPLS is not available: load the mpls_router kernel module` | `vpn`, `vpn-export`, `vpn-export-chunked`, `vpn-dataplane`, `vpn-v6`, `vpn-multipath`, `mpls-ilm` (`mpls_router` only), `ospf-sr`, `mpls-input` (`mpls_router` only), `isis-sr-frr`, `isis-remote-lfa-sr` |
 
 - Pulled in as dependencies, not listed: `ip_tunnel` (by `ipip`), `mpls_gso` (by `mpls_iptunnel`).

@@ -880,6 +880,7 @@ async fn each_query_is_served_to_its_roles_and_refused_to_the_rest() {
         Role::Fdbd,
         Role::Bfdd,
         Role::Ntpd,
+        Role::Sflowd,
         Role::Relayd,
         Role::Probed,
         Role::Mrouted,
