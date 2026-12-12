@@ -30,10 +30,13 @@ ARG CARGO_FEATURES=
 # The one list of image binaries. The cook and the build step must select the same
 # packages and features, or the dependencies compile twice.
 ARG BINS="--bin nos-configd --bin nos-bgpd --bin nos-ribd --bin nos-interfaced --bin nos-logd --bin nos-ospfd --bin nos-ospfv3d --bin nos-isisd --bin nos-lacpd --bin nos-lldpd --bin nos-udldd --bin nos-ztpd --bin nos-ntpd --bin nos-probed --bin nos-relayd --bin nos-mrouted --bin nos-sflowd --bin nos-stpd --bin nos-acld --bin nos-radvd --bin nos-vrrpd --bin nos-bfdd --bin nos-fdbd --bin nos-restd --bin nos-sshd --bin nos-watchdogd --bin nos-sandbox-exec --bin nos --bin nos-provision --bin nos-rtr-stub --bin nos-route-stub --bin nos-radius-stub --bin nos-tacacs-stub --bin nos-ztp-stub --bin nos-ntp-stub"
+# The stubs and nos-provision are gated on their `stub` feature (#2011): built here always,
+# copied into the `lab` stage only.
+ARG STUB_FEATURES="nos-provision/stub,nos-rtr-stub/stub,nos-route-stub/stub,nos-radius/stub,nos-tacacs/stub,nos-ztp-stub/stub,nos-ntp-stub/stub"
 COPY --from=planner /app/recipe.json .
 # BINS is a flag list: it must split into words.
 # hadolint ignore=SC2086
-RUN cargo chef cook --release --recipe-path recipe.json ${CARGO_FEATURES:+--features "$CARGO_FEATURES"} $BINS \
+RUN cargo chef cook --release --recipe-path recipe.json --features "$STUB_FEATURES${CARGO_FEATURES:+,$CARGO_FEATURES}" $BINS \
     && cargo chef cook --release --recipe-path recipe.json -p nos-pam -p nos-nss
 
 FROM deps AS builder
@@ -43,7 +46,7 @@ COPY . .
 ARG NOS_BUILD_REV=unknown
 ENV NOS_BUILD_REV=$NOS_BUILD_REV
 # hadolint ignore=SC2086
-RUN cargo build --release ${CARGO_FEATURES:+--features "$CARGO_FEATURES"} $BINS \
+RUN cargo build --release --features "$STUB_FEATURES${CARGO_FEATURES:+,$CARGO_FEATURES}" $BINS \
     && cargo build --release -p nos-pam -p nos-nss
 
 # trixie, not bookworm: bookworm's OpenSSH 9.2 has no `PAMServiceName`; trixie ships 10.0p2,
@@ -57,7 +60,7 @@ FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af6
 # the shared client user (CLI, nos-provision, nos-e2e execs). All share primary
 # group `nos`, which owns the 0660 IPC sockets.
 # /run/nos is 1770 `nos-wd:nos`: children create sockets there but cannot
-# unlink each other's. /var/lib/nos is `nos-wd:nos` 0755 and the watchdog makes
+# unlink each other's. /var/lib/nos is `nos-wd:nos` 0750 and the watchdog makes
 # `/var/lib/nos/<role>` (0700, `nos-<role>`) at startup, also on a volume an
 # older image left behind (needs cap_chown below).
 RUN groupadd --system --gid 991 nos \
@@ -89,7 +92,7 @@ RUN groupadd --system --gid 991 nos \
     && useradd --system --uid 10024 --gid nos --no-create-home --home-dir /nonexistent nos-sflowd \
     && mkdir -p /run/nos /var/lib/nos \
     && chown nos-wd:nos /run/nos && chmod 1770 /run/nos \
-    && chown nos-wd:nos /var/lib/nos
+    && chown nos-wd:nos /var/lib/nos && chmod 0750 /var/lib/nos
 
 COPY --from=builder /app/target/release/nos-configd    /usr/local/bin/nos-configd
 COPY --from=builder /app/target/release/nos-bgpd       /usr/local/bin/nos-bgpd
@@ -119,9 +122,6 @@ COPY --from=builder /app/target/release/nos-sshd       /usr/local/bin/nos-sshd
 COPY --from=builder /app/target/release/nos-watchdogd  /usr/local/bin/nos-watchdogd
 COPY --from=builder /app/target/release/nos-sandbox-exec /usr/local/bin/nos-sandbox-exec
 COPY --from=builder /app/target/release/nos            /usr/local/bin/nos
-# A scriptable client (logs in like `nos` does) — for `nos-e2e`'s login checks
-# and for operators who want to provision without the interactive shell.
-COPY --from=builder /app/target/release/nos-provision  /usr/local/bin/nos-provision
 
 # nos-ribd/nos-interfaced's Linux drivers need CAP_NET_ADMIN/CAP_NET_RAW to
 # program the kernel (VRF devices, addresses, routes) via rtnetlink, even
@@ -267,6 +267,9 @@ ENTRYPOINT ["nos-watchdogd", "--child-gid", "991"]
 # test-only tools, never in the `runtime` stage.
 FROM runtime AS lab
 USER root
+# A scriptable client (logs in like `nos` does): `nos-e2e`'s login checks, `bench-bgp.sh`.
+# Lab only (#2011).
+COPY --from=builder /app/target/release/nos-provision  /usr/local/bin/nos-provision
 COPY --from=builder /app/target/release/nos-rtr-stub   /usr/local/bin/nos-rtr-stub
 COPY --from=builder /app/target/release/nos-route-stub /usr/local/bin/nos-route-stub
 COPY --from=builder /app/target/release/nos-radius-stub /usr/local/bin/nos-radius-stub

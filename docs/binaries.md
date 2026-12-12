@@ -11,7 +11,7 @@ Audit of every flag and environment variable of every binary the `Dockerfile` sh
 - `tools/e2e` starts one `nos-watchdogd` container per router from the lab image (entrypoint `nos-watchdogd --child-gid 991`) and appends `--logd-arg=--capacity=200000`, `--acld-arg=--flowspec-file=...` and per-phase `--<daemon>-arg=...` flags. It starts no daemon directly; the stubs below have their own entrypoints.
 - The watchdog starts children with `--watchdog-socket`, `--log-socket`, per object `--table`/`--instance`/`--domain`, `--listen-socket` as needed, and clears their environment except `RUST_LOG`, `PATH`, `TZ` (and `NOS_LACP_CHURN_SECS` in a `dev-args` build).
 - `watchdog/tests/it/system.rs` runs the real binaries with relocated sockets/dirs and `--driver=noop`; it is built only with the dev features.
-- Images: `make docker-build` = lab target, dev features, the five stubs (`nos-rtr-stub`, `nos-route-stub`, `nos-radius-stub`, `nos-tacacs-stub`, `nos-ztp-stub`), `pamtester` (e2e, `bench-bgp.sh`); `make docker-build-release` and `docker-compose.yml` = `runtime` target, no dev flags, no stubs.
+- Images: `make docker-build` = lab target, dev features, the six stubs (`nos-rtr-stub`, `nos-route-stub`, `nos-radius-stub`, `nos-tacacs-stub`, `nos-ztp-stub`, `nos-ntp-stub`), `nos-provision`, `pamtester` (e2e, `bench-bgp.sh`); `make docker-build-release` and `docker-compose.yml` = `runtime` target, no dev flags, no stubs.
 
 ## Flags common to the daemons (kept)
 
@@ -76,7 +76,7 @@ Deleted: `nos-ribd --startup-hold` (no user).
 | `nos-ospfd`, `nos-ospfv3d` | `--dbd-max-headers`, `--state-dir` | operator | e2e `ospf-dbd-pagination` (headers) |
 | `nos-sshd` | `--sshd-bin`, `--run-dir`, `--max-connections` | operator | defaults only in e2e (`ssh-login-shell`) |
 | `nos-bgpd`, `nos-restd`, `nos-lldpd`, `nos-radvd`, `nos-bfdd`, `nos-stpd` | only the common flags | | |
-| `nos-provision` (in both images) | `--login-user`, `--login-password`, env `NOS_LOGIN_PASSWORD`, `--watchdog-socket`, `--pki-ca`, `--config-socket`, ~300 config-building flags | operator/dev | `bench-bgp.sh`, system test, e2e `pki`/`pki-crl` (`run_provision`); e2e config seeding reuses `build_ops` |
+| `nos-provision` (lab image only, `stub` feature) | `--login-user`, `--login-password`, env `NOS_LOGIN_PASSWORD`, `--watchdog-socket`, `--pki-ca`, `--config-socket`, ~300 config-building flags | operator/dev | `bench-bgp.sh`, system test, e2e `pki`/`pki-crl` (`run_provision`); e2e config seeding reuses `build_ops` |
 | `nos-sandbox-exec` (both images) | `--profile <name> -- <program> [args...]` | supervisor | the watchdog execs every daemon through it |
 | `nos-rtr-stub` (lab image only) | positional `<listen> <prefix> <max-len> <asn> [<md5-key> <client-ip>]` | e2e/dev | `rpki` phase |
 | `nos-route-stub` (lab image only) | positional `add\|del <prefix> <gateway> <table> <proto>`, `has <prefix> <table>` | e2e/dev | `foreign-route` phase |

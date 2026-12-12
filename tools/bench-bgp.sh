@@ -221,7 +221,7 @@ build_provision_tool() {
     -v "$REPO:$REPO:z" \
     -w "$REPO" \
     rust:1-slim-trixie \
-    cargo build --release -p nos-provision --target-dir target/docker-verify
+    cargo build --release -p nos-provision --features stub --target-dir target/docker-verify
 }
 
 build_nos_image() {
