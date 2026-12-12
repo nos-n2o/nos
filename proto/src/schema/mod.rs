@@ -151,7 +151,10 @@ pub use multicast::{
 };
 pub use ntp::{NtpServer, NtpSettings, NtpTls};
 pub use ospf_area::{OspfArea, OspfAreaRange, OspfAreaType, OspfVirtualLink};
-pub use ospf_instance::{OspfInstance, OspfPrefixSid, SegmentRouting, SpfThrottle};
+pub use ospf_instance::{
+    FlexAlgorithm, FlexMetricType, OspfFlexSid, OspfInstance, OspfPrefixSid, SegmentRouting,
+    SpfThrottle, TiLfaMode,
+};
 pub use ospf_profile::{
     NetworkType, OspfAuth, OspfCryptoAlgorithm, OspfCryptoKey, OspfProfile, DEAD_INTERVAL_DEFAULT,
     HELLO_INTERVAL_DEFAULT, PRIORITY_DEFAULT,

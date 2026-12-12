@@ -698,6 +698,9 @@ mod tests {
                         network_type: None,
                         auth: None,
                         extended_sequence_numbers: false,
+                        admin_groups: Vec::new(),
+                        te_metric: None,
+                        delay: None,
                     }],
                 }],
                 routing_table: None,
@@ -717,6 +720,7 @@ mod tests {
                 redistribute_metric: None,
                 redistribute_metric_type: None,
                 spf_throttle: crate::schema::SpfThrottle::default(),
+                ti_lfa: None,
             }],
             ..Default::default()
         }

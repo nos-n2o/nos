@@ -347,6 +347,32 @@ InterfaceL3Urpf,
     OspfPrefixSidExplicitNull,
     /// `OspfInstance.remote_lfa`
     OspfInstanceRemoteLfa,
+    /// `OspfInstance.ti_lfa`
+    OspfInstanceTiLfa,
+    /// `SegmentRouting.flex_algorithms`
+    OspfInstanceFlexAlgorithm,
+    /// `FlexAlgorithm.metric_type`
+    OspfFlexAlgorithmMetricType,
+    /// `FlexAlgorithm.priority`
+    OspfFlexAlgorithmPriority,
+    /// `FlexAlgorithm.exclude_admin_groups`
+    OspfFlexAlgorithmExclude,
+    /// `FlexAlgorithm.include_any_admin_groups`
+    OspfFlexAlgorithmIncludeAny,
+    /// `FlexAlgorithm.include_all_admin_groups`
+    OspfFlexAlgorithmIncludeAll,
+    /// `FlexAlgorithm.advertise_definition`
+    OspfFlexAlgorithmAdvertise,
+    /// `OspfPrefixSid.flex_sids`
+    OspfPrefixSidFlex,
+    /// `OspfFlexSid.index`
+    OspfFlexSidIndex,
+    /// `OspfProfile.admin_groups`
+    OspfProfileAdminGroups,
+    /// `OspfProfile.te_metric`
+    OspfProfileTeMetric,
+    /// `OspfProfile.delay`
+    OspfProfileDelay,
     /// `OspfInstance.spf_throttle`
     OspfInstanceSpfThrottle,
     /// `SpfThrottle.initial_ms`

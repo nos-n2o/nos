@@ -1403,6 +1403,7 @@ mod authz_tests {
             discard: true,
             backup_tunnel: None,
             next_hop_labels: Vec::new(),
+            backup_next_hop_labels: Vec::new(),
         };
         let entry = ospf_entry(route.clone());
         assert!(entry.is_discard());
@@ -1433,6 +1434,7 @@ mod authz_tests {
             discard: false,
             backup_tunnel: None,
             next_hop_labels: vec![vec![16001, 16002]],
+            backup_next_hop_labels: Vec::new(),
         });
         assert_eq!(entry.next_hops[0].labels, vec![16001, 16002]);
         assert!(entry.next_hops[1].labels.is_empty(), "missing stack: plain");
@@ -1574,6 +1576,7 @@ mod authz_tests {
             discard: false,
             backup_tunnel: Some(pq),
             next_hop_labels: Vec::new(),
+            backup_next_hop_labels: Vec::new(),
         });
         assert_eq!((entry.backup, entry.backup_tunnel), (Some(pq), true));
         let shown = to_prefix_routes(entry.prefix, &[entry], &Rib::new(), &plain());
@@ -1595,6 +1598,7 @@ mod authz_tests {
             discard,
             backup_tunnel,
             next_hop_labels: Vec::new(),
+            backup_next_hop_labels: Vec::new(),
         };
         let ip: std::net::IpAddr = "10.255.0.4".parse().unwrap();
         assert!(ospf_entry(route(None, Some(ip), false)).backup_tunnel);
@@ -1676,6 +1680,7 @@ mod authz_tests {
             backup_tunnel: None,
             backup_interface_id: None,
             next_hop_labels: Vec::new(),
+            backup_next_hop_labels: Vec::new(),
         });
         let rib = Rib::new();
         let flags = |e: RibEntry| {
@@ -1961,6 +1966,7 @@ mod authz_tests {
             backup_tunnel: None,
             backup_interface_id: None,
             next_hop_labels: Vec::new(),
+            backup_next_hop_labels: Vec::new(),
         };
         apply_ospf_route_update(
             &ctx,
@@ -2167,6 +2173,7 @@ mod authz_tests {
             backup_tunnel: None,
             backup_interface_id: None,
             next_hop_labels: Vec::new(),
+            backup_next_hop_labels: Vec::new(),
         };
         for v3 in [false, true] {
             let (probe, ctx) = fresh().await;

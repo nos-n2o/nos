@@ -495,6 +495,71 @@ pub struct SrSummary {
     pub prefix_sids: Vec<SrPrefixSid>,
     /// Every Adj-SID.
     pub adj_sids: Vec<SrAdjSid>,
+    /// The SR-Algorithms every router advertises (RFC 8665 §3.1), ours included.
+    #[serde(default)]
+    pub algorithms: Vec<SrAlgorithms>,
+    /// Every flexible algorithm definition seen (RFC 9350 §5).
+    #[serde(default)]
+    pub flex_definitions: Vec<SrFlexDefinition>,
+    /// Every Prefix-SID of a flexible algorithm.
+    #[serde(default)]
+    pub flex_sids: Vec<SrFlexSid>,
+}
+
+/// The algorithms one router supports.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SrAlgorithms {
+    /// The advertising router.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    pub router: Ipv4Addr,
+    /// The algorithm numbers (0 and 128 to 255).
+    pub algorithms: Vec<u8>,
+}
+
+/// One Flexible Algorithm Definition (RFC 9350 §5.1).
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SrFlexDefinition {
+    /// The advertising router.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    pub router: Ipv4Addr,
+    /// The algorithm number.
+    pub algorithm: u8,
+    /// 0 IGP, 1 min unidirectional link delay, 2 TE metric.
+    pub metric_type: u8,
+    /// The definition's priority.
+    pub priority: u8,
+    /// Admin groups to exclude (bit numbers).
+    pub exclude_admin_groups: Vec<u32>,
+    /// At least one of these admin groups.
+    pub include_any_admin_groups: Vec<u32>,
+    /// All of these admin groups.
+    pub include_all_admin_groups: Vec<u32>,
+    /// This definition is the one in use for the algorithm.
+    pub winning: bool,
+}
+
+/// A flexible-algorithm Prefix-SID.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SrFlexSid {
+    /// The advertising router.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    pub router: Ipv4Addr,
+    /// The algorithm number.
+    pub algorithm: u8,
+    /// The prefix address.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    pub prefix: Ipv4Addr,
+    /// The prefix length.
+    pub prefix_len: u8,
+    /// An index into the SRGB, or the label itself when `absolute`.
+    pub value: u32,
+    /// `value` is the label itself.
+    pub absolute: bool,
+    /// The label in the router's own SRGB, when it is known.
+    pub label: Option<u32>,
 }
 
 /// One router's SRGB range (RFC 8665 §3.2).

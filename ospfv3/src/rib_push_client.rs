@@ -204,6 +204,7 @@ impl Pushed {
             discard: self.next_hops.is_empty(),
             backup_tunnel: None,
             next_hop_labels: Vec::new(),
+            backup_next_hop_labels: Vec::new(),
         }
     }
 }
@@ -433,6 +434,7 @@ mod tests {
                 discard: false,
                 backup_tunnel: None,
                 next_hop_labels: Vec::new(),
+                backup_next_hop_labels: Vec::new(),
             })]
         );
     }
@@ -470,6 +472,7 @@ mod tests {
                 discard: false,
                 backup_tunnel: None,
                 next_hop_labels: Vec::new(),
+                backup_next_hop_labels: Vec::new(),
             }),
             OspfRouteUpdate::Remove("2001:db8:2::/64".parse().unwrap()),
         ];
@@ -526,6 +529,7 @@ mod tests {
                 metric: 10,
                 discard: false,
                 next_hop_labels: Vec::new(),
+                backup_next_hop_labels: Vec::new(),
             })
             .collect();
 

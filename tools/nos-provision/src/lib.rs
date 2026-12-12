@@ -3703,6 +3703,7 @@ fn segment_routing(
             index: parts.next().unwrap_or_default().parse()?,
             no_php: parts.clone().any(|p| p == "no-php"),
             explicit_null: parts.any(|p| p == "explicit-null"),
+            flex_sids: Vec::new(),
         });
     }
     Ok(sr)

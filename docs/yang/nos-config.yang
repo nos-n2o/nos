@@ -1183,6 +1183,18 @@ module nos-config {
           type boolean;
           description "Enable or disable passive mode on an OSPF profile.";
         }
+        leaf-list admin_groups {
+          type uint32;
+          description "Administrative groups (0 to 31) of the links of this profile.";
+        }
+        leaf te_metric {
+          type uint32;
+          description "Static TE metric of the links of this profile.";
+        }
+        leaf delay {
+          type uint32;
+          description "Static minimum unidirectional link delay of the links of this profile, in microseconds (1 to 16777215).";
+        }
       }
       leaf area_type {
         type enumeration {
@@ -1349,11 +1361,72 @@ module nos-config {
           type boolean;
           description "Ask the penultimate hop to swap to explicit null (E-flag).";
         }
+        list flex_sids {
+          key "algorithm";
+          description "A Prefix-SID of a flexible algorithm for this prefix, keyed by the algorithm.";
+          leaf algorithm {
+            type uint8;
+          }
+          leaf index {
+            type uint32;
+            description "Index of the flexible-algorithm SID in the SRGB.";
+          }
+          leaf no_php {
+            type boolean;
+            description "Ask the penultimate hop not to pop the label (NP-flag).";
+          }
+          leaf explicit_null {
+            type boolean;
+            description "Ask the penultimate hop to swap to explicit null (E-flag).";
+          }
+        }
+      }
+      list flex_algorithms {
+        key "id";
+        description "A flexible algorithm (RFC 9350), keyed by its number 128 to 255.";
+        leaf id {
+          type uint8;
+        }
+        leaf metric_type {
+          type enumeration {
+            enum "Igp";
+            enum "Delay";
+            enum "Te";
+          }
+          description "Metric the algorithm minimises: `igp`, `delay` or `te`.";
+        }
+        leaf priority {
+          type uint8;
+          description "Priority of this router's definition (0 to 255, default 128).";
+        }
+        leaf-list exclude_admin_groups {
+          type uint32;
+          description "Admin groups (0 to 31) a link must not carry.";
+        }
+        leaf-list include_any_admin_groups {
+          type uint32;
+          description "A link must carry at least one of these admin groups (0 to 31).";
+        }
+        leaf-list include_all_admin_groups {
+          type uint32;
+          description "A link must carry all of these admin groups (0 to 31).";
+        }
+        leaf advertise_definition {
+          type boolean;
+          description "Originate the definition of this algorithm in the Router Information LSA.";
+        }
       }
     }
     leaf remote_lfa {
       type boolean;
       description "Protect links that have no loop-free alternate with a tunnel to a remote node (RFC 7490).";
+    }
+    leaf ti_lfa {
+      type enumeration {
+        enum "Link";
+        enum "Node";
+      }
+      description "Protect a link or node with a TI-LFA repair path of SR labels (draft-bashandy-rtgwg-segment-routing-ti-lfa).";
     }
     container spf_throttle {
       description "Tune the SPF back-off timers of this instance (RFC 8405).";

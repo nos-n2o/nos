@@ -456,6 +456,7 @@ mod tests {
             redistribute_metric: None,
             redistribute_metric_type: None,
             spf_throttle: crate::schema::SpfThrottle::default(),
+            ti_lfa: None,
         }
     }
 

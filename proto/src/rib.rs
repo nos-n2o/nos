@@ -479,6 +479,11 @@ pub struct OspfRoute {
     /// External route tag of the winning E1/E2 LSA; `None` for intra/inter-area.
     #[serde(default)]
     pub tag: Option<u32>,
+    /// The MPLS label stack pushed toward `backup_next_hop` (outermost
+    /// first): a TI-LFA repair path (#1811). Empty for a plain LFA and for
+    /// IP-in-IP.
+    #[serde(default)]
+    pub backup_next_hop_labels: Vec<u32>,
 }
 
 /// One incoming-label-map (ILM) entry: what a labelled packet arriving with
@@ -1356,6 +1361,7 @@ mod tests {
             discard: false,
             backup_tunnel: None,
             next_hop_labels: Vec::new(),
+            backup_next_hop_labels: Vec::new(),
         }
     }
 
@@ -1447,6 +1453,7 @@ mod tests {
             discard: true,
             backup_tunnel: Some(v6(4)),
             next_hop_labels: Vec::new(),
+            backup_next_hop_labels: Vec::new(),
         };
         for routes in [
             vec![worst(0); OSPF_PUSH_CHUNK],
