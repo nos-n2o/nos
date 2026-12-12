@@ -93,6 +93,8 @@ ospfv3-stub-router 170
 ospfv3-vlan-nexthop-move 90
 ospf-forged-lsa 110
 ospf-remote-lfa 160
+ospf-ti-lfa 200
+ospf-flex-algo 200
 pki 110
 pki-rotation 80
 pki-crl 190

@@ -449,6 +449,12 @@ fn valid_segment_routing(s: &SegmentRouting, cfg: &Config) -> garde::Result {
         }
     }
     valid_flex_algorithms(s)?;
+    valid_flex_sids(s, range)
+}
+
+/// Flex-SIDs: a configured algorithm, in range, explicit-null with no-php,
+/// one per algorithm and prefix, and indexes unique across every SID.
+fn valid_flex_sids(s: &SegmentRouting, range: u32) -> garde::Result {
     let mut indexes: Vec<u32> = s.prefix_sids.iter().map(|p| p.index).collect();
     for p in &s.prefix_sids {
         for (j, f) in p.flex_sids.iter().enumerate() {
@@ -741,5 +747,82 @@ mod tests {
         )
         .unwrap();
         assert!(!i.prefix_suppression);
+    }
+
+    #[test]
+    fn flex_algorithm_and_ti_lfa_rules() {
+        fn check(f: impl Fn(&mut OspfInstance), needle: &str) -> bool {
+            let mut i = instance("o1");
+            i.segment_routing.enabled = true;
+            f(&mut i);
+            let cfg = config_with(vec![i]);
+            let r = format!("{:?}", cfg.validate_with(&cfg));
+            !r.contains(needle)
+        }
+        let algo = |id: u8| super::FlexAlgorithm {
+            id,
+            ..Default::default()
+        };
+        assert!(check(|_| {}, "segment_routing"));
+        assert!(check(
+            |i| i.segment_routing.flex_algorithms = vec![algo(128), algo(255)],
+            "segment_routing"
+        ));
+        assert!(!check(
+            |i| i.segment_routing.flex_algorithms = vec![algo(127)],
+            "segment_routing"
+        ));
+        assert!(!check(
+            |i| i.segment_routing.flex_algorithms = vec![algo(128), algo(128)],
+            "segment_routing"
+        ));
+        assert!(!check(
+            |i| {
+                let mut a = algo(128);
+                a.exclude_admin_groups = vec![32];
+                i.segment_routing.flex_algorithms = vec![a];
+            },
+            "segment_routing"
+        ));
+        let flex = |algorithm: u8, index: u32| super::OspfFlexSid {
+            algorithm,
+            index,
+            ..Default::default()
+        };
+        let with_sid = |i: &mut OspfInstance, f: super::OspfFlexSid, idx: u32| {
+            i.segment_routing.flex_algorithms = vec![algo(128)];
+            let mut p = sid("1.1.1.1/32", idx);
+            p.flex_sids = vec![f];
+            i.segment_routing.prefix_sids = vec![p];
+        };
+        assert!(check(|i| with_sid(i, flex(128, 2), 1), "segment_routing"));
+        // Not a configured algorithm, outside the SRGB, a repeated index.
+        assert!(!check(|i| with_sid(i, flex(129, 2), 1), "segment_routing"));
+        assert!(!check(
+            |i| with_sid(i, flex(128, 8000), 1),
+            "segment_routing"
+        ));
+        assert!(!check(|i| with_sid(i, flex(128, 1), 1), "segment_routing"));
+        assert!(!check(
+            |i| with_sid(
+                i,
+                super::OspfFlexSid {
+                    explicit_null: true,
+                    ..flex(128, 2)
+                },
+                1
+            ),
+            "segment_routing"
+        ));
+        // TI-LFA needs segment routing.
+        assert!(check(|i| i.ti_lfa = Some(super::TiLfaMode::Node), "ti_lfa"));
+        assert!(!check(
+            |i| {
+                i.segment_routing.enabled = false;
+                i.ti_lfa = Some(super::TiLfaMode::Link);
+            },
+            "ti_lfa"
+        ));
+        assert_eq!(super::FlexAlgorithm::default().priority(), 128);
     }
 }

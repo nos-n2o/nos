@@ -2511,7 +2511,7 @@ fn adj_sids_follow_full_adjacencies() {
     assert_eq!(adjs.len(), 1);
     assert!(!adjs[0].lan);
     assert_eq!(adjs[0].gateway, Ipv4Addr::new(10, 0, 0, 2));
-    let sids = lsa::decode_adj_sids(&extended_links(&adjs)[0].sub_tlvs);
+    let sids = lsa::decode_adj_sids(&extended_links(&adjs, &Default::default())[0].sub_tlvs);
     assert_eq!(sids[0].value, adjs[0].label);
     assert_eq!(adjacencies(me, &p2p, &mut labels), adjs, "stable label");
 
@@ -2534,8 +2534,36 @@ fn adj_sids_follow_full_adjacencies() {
     assert_eq!(adjs.len(), 1);
     assert!(adjs[0].lan);
     assert_eq!(adjs[0].link_type, LINK_TYPE_TRANSIT_NETWORK);
-    let sids = lsa::decode_adj_sids(&extended_links(&adjs)[0].sub_tlvs);
+    let sids = lsa::decode_adj_sids(&extended_links(&adjs, &Default::default())[0].sub_tlvs);
     assert_eq!(sids[0].neighbor, Some(peer));
+}
+
+/// #1823: an attach point's link attributes ride as one ASLA on the Extended
+/// Link of its adjacency, once, next to the Adj-SID.
+#[test]
+fn asla_rides_the_adjacency_extended_link() {
+    use super::adj_sid::{adjacencies, extended_links, AdjLabels};
+    let me = Ipv4Addr::new(1, 1, 1, 1);
+    let peer = Ipv4Addr::new(9, 9, 9, 10);
+    let mut status = LinkStatus::new(NetworkType::PointToPoint);
+    status.neighbors.insert(
+        peer,
+        neighbor_info(NeighborState::Full, Ipv4Addr::new(10, 0, 0, 2)),
+    );
+    let adjs = adjacencies(me, &[(link("eth0", 10), status)], &mut AdjLabels::default());
+    let attrs = lsa::LinkAttrs {
+        admin_groups: vec![0b10],
+        te_metric: Some(5),
+        delay: Some(40),
+    };
+    let map = HashMap::from([(adjs[0].attach_point.clone(), attrs.clone())]);
+    let ext = extended_links(&adjs, &map);
+    assert_eq!(ext.len(), 1);
+    assert_eq!(lsa::decode_aslas(&ext[0].sub_tlvs), attrs);
+    assert_eq!(lsa::decode_adj_sids(&ext[0].sub_tlvs).len(), 1);
+    // No attributes, no ASLA.
+    let plain = extended_links(&adjs, &HashMap::new());
+    assert!(lsa::decode_aslas(&plain[0].sub_tlvs).is_empty());
 }
 
 /// #1382: `sr_summary` reads our own SRGB and Prefix-SID back from the LSDB,
@@ -2579,6 +2607,75 @@ async fn sr_summary_reports_the_local_srgb_and_prefix_sid() {
     assert_eq!(sr.adj_sids.len(), 0);
     let ilm = manager.ilm_routes(&[]).await;
     assert_eq!(ilm.iter().map(|r| r.label).collect::<Vec<_>>(), [16001]);
+}
+
+/// #1823: a configured flexible algorithm is advertised (SR-Algorithm TLV, FAD)
+/// with its Prefix-SID, read back by `sr_summary` as the winning definition,
+/// and its own egress ILM entry exists; without a FAD the algorithm stops
+/// taking part and the entry goes.
+#[tokio::test(start_paused = true)]
+async fn flex_algorithm_is_advertised_and_withdrawn_with_its_definition() {
+    let manager = LinkManager::new(
+        1,
+        Some(exchange::DEFAULT_DBD_MAX_HEADERS),
+        crate::boot::BootCounter::in_memory(),
+    );
+    let rid = Ipv4Addr::new(1, 1, 1, 1);
+    manager.set_srgb(Some((16000, 8000)));
+    let mut sub = lsa::encode_prefix_sid(1, false, false);
+    sub.extend(lsa::encode_prefix_sid_algo(128, 101, false, false));
+    manager.set_extended_prefixes(vec![lsa::ExtendedPrefix {
+        route_type: lsa::EXT_ROUTE_INTRA_AREA,
+        prefix: rid,
+        prefix_len: 32,
+        flags: lsa::EXT_PREFIX_FLAG_N,
+        sub_tlvs: sub,
+    }]);
+    let algo = |advertise| nos_proto::FlexAlgorithm {
+        id: 128,
+        metric_type: nos_proto::FlexMetricType::Delay,
+        priority: Some(7),
+        exclude_admin_groups: vec![1],
+        include_any_admin_groups: vec![2, 3],
+        include_all_admin_groups: Vec::new(),
+        advertise_definition: advertise,
+    };
+    manager.set_flex(vec![algo(true)], HashMap::new());
+    manager
+        .reconcile(
+            Vec::new(),
+            HashMap::from([(
+                Ipv4Addr::UNSPECIFIED,
+                vec![("192.168.9.0/24".parse::<Ipv4Net>().unwrap(), 1)],
+            )]),
+            rid,
+        )
+        .await;
+    manager.originate_router_lsas(rid).await;
+    let sr = manager.sr_summary().await;
+    assert_eq!(sr.algorithms[0].algorithms, vec![0, 128]);
+    let d = &sr.flex_definitions[0];
+    assert_eq!(
+        (d.algorithm, d.metric_type, d.priority, d.winning),
+        (128, 1, 7, true)
+    );
+    assert_eq!(d.exclude_admin_groups, vec![1]);
+    assert_eq!(d.include_any_admin_groups, vec![2, 3]);
+    assert_eq!(
+        (sr.flex_sids[0].algorithm, sr.flex_sids[0].label),
+        (128, Some(16101))
+    );
+    let labels = |ilm: Vec<nos_proto::IlmRoute>| ilm.iter().map(|r| r.label).collect::<Vec<_>>();
+    assert_eq!(labels(manager.ilm_routes(&[]).await), [16001, 16101]);
+    // Participating without advertising: another router's FAD is needed.
+    manager.set_flex(vec![algo(false)], HashMap::new());
+    for lsdb in manager.lsdbs.lock().await.values() {
+        lsdb.lock()
+            .await
+            .age_and_evict(lsa::MIN_LS_INTERVAL, &HashSet::new());
+    }
+    manager.originate_router_lsas(rid).await;
+    assert_eq!(labels(manager.ilm_routes(&[]).await), [16001]);
 }
 
 /// #1439: `instance_summary` of a fresh manager, then with two areas (one an

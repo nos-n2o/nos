@@ -30,6 +30,7 @@ mod ntp_chrony;
 pub mod order;
 mod ospf;
 mod ospf_frr;
+mod ospf_sr_lfa;
 mod pam;
 mod ping;
 mod pki;
@@ -296,6 +297,8 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "ospf-cost" => ospf::ospf_cost(w).await,
         "ospfv3-cost" => ospf::ospfv3_cost(w).await,
         "ospf-remote-lfa" => ospf::ospf_remote_lfa(w).await,
+        "ospf-ti-lfa" => ospf_sr_lfa::ospf_ti_lfa(w).await,
+        "ospf-flex-algo" => ospf_sr_lfa::ospf_flex_algo(w).await,
         "pam" => pam::pam(w).await,
         "ssh" => ssh::ssh(w).await,
         "ssh-hostkey" => ssh::ssh_hostkey(w).await,
@@ -470,6 +473,7 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "ospf-max-lsa",
             "ospf-cost",
             "ospf-remote-lfa",
+            "ospf-ti-lfa",
         ],
         "ospf-area" => &[
             "up",
@@ -486,6 +490,7 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "ospf-sr",
             "ospf-opaque",
             "ospf-dr-frr",
+            "ospf-flex-algo",
         ],
         "ospf-v3-core" => &[
             "up",
@@ -877,6 +882,8 @@ pub const ALL: &[&str] = &[
     "ospf-cost",
     "ospfv3-cost",
     "ospf-remote-lfa",
+    "ospf-ti-lfa",
+    "ospf-flex-algo",
     "pki",
     "aaa",
     "pki-rotation",

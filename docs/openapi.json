@@ -10734,6 +10734,15 @@
               "null"
             ]
           },
+          "backup_labels": {
+            "description": "The MPLS label stack pushed toward `backup` (outermost first): an SR\nrepair path (TI-LFA, #1811); empty for a plain backup.",
+            "items": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
           "backup_tunnel": {
             "description": "`backup` is an RFC 7490 remote LFA: the PQ node the backup tunnels\n(IP-in-IP) to, not a neighbor.",
             "type": "boolean"

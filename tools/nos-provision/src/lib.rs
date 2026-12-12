@@ -2005,6 +2005,27 @@ pub struct Args {
     /// for more (requires `--ospf-instance`; turns segment routing on).
     #[arg(long)]
     pub ospf_prefix_sid: Vec<String>,
+    /// RFC 9350 flexible algorithm
+    /// `ID[,igp|delay|te][,priority=N][,advertise][,exclude=G+G][,include-any=G+G][,include-all=G+G]`
+    /// (requires `--ospf-instance`; turns segment routing on); repeat for more.
+    #[arg(long)]
+    pub ospf_flex_algorithm: Vec<String>,
+    /// A flexible-algorithm Prefix-SID `ADDRESS=ALGORITHM:INDEX[,no-php][,explicit-null]` of an
+    /// `--ospf-prefix-sid` address; repeat for more.
+    #[arg(long)]
+    pub ospf_flex_sid: Vec<String>,
+    /// TI-LFA `link`, `node` or `off` for that instance (requires `--ospf-instance`).
+    #[arg(long)]
+    pub ospf_ti_lfa: Option<String>,
+    /// Admin groups `G+G` (0 to 31) of the links of `--ospf-profile` (ASLA, RFC 8920).
+    #[arg(long)]
+    pub ospf_admin_groups: Option<String>,
+    /// Static TE metric of the links of `--ospf-profile` (ASLA).
+    #[arg(long)]
+    pub ospf_te_metric: Option<u32>,
+    /// Static link delay in microseconds of the links of `--ospf-profile` (ASLA).
+    #[arg(long)]
+    pub ospf_delay: Option<u32>,
     /// RFC 7490 `remote-lfa` for that instance (requires `--ospf-instance`):
     /// `true` turns it on, `false` off.
     #[arg(long)]
@@ -2101,6 +2122,11 @@ pub struct Args {
     /// real kernel MTU.
     #[arg(long)]
     pub ospf_profile_mtu: Option<u16>,
+
+    /// If set (requires `--ospf-profile`), sets this profile's interface cost
+    /// (`OspfProfileOp::SetCost`).
+    #[arg(long)]
+    pub ospf_profile_cost: Option<u16>,
 
     /// If set (requires `--ospf-profile`), toggles `mtu-ignore` on it
     /// (`OspfProfileOp::SetMtuIgnore`), the RFC 2328 §10.6 DBD MTU check.
@@ -3684,6 +3710,8 @@ pub fn apply_bfd(args: &Args, config: &mut nos_proto::Config) {
 fn segment_routing(
     mode: Option<&str>,
     sids: &[String],
+    flex: &[String],
+    flex_sids: &[String],
 ) -> anyhow::Result<nos_proto::SegmentRouting> {
     let mut sr = nos_proto::SegmentRouting {
         enabled: mode != Some("off"),
@@ -3706,7 +3734,66 @@ fn segment_routing(
             flex_sids: Vec::new(),
         });
     }
+    for f in flex {
+        sr.flex_algorithms.push(flex_algorithm(f)?);
+    }
+    for f in flex_sids {
+        let (addr, rest) = f
+            .split_once('=')
+            .ok_or_else(|| anyhow::anyhow!("--ospf-flex-sid needs ADDRESS=ALGORITHM:INDEX"))?;
+        let prefix: ipnet::Ipv4Net = format!("{addr}/32").parse()?;
+        let mut parts = rest.split(',');
+        let (algorithm, index) = parts
+            .next()
+            .and_then(|a| a.split_once(':'))
+            .ok_or_else(|| anyhow::anyhow!("--ospf-flex-sid needs ADDRESS=ALGORITHM:INDEX"))?;
+        let sid = sr
+            .prefix_sids
+            .iter_mut()
+            .find(|p| p.prefix == prefix)
+            .ok_or_else(|| anyhow::anyhow!("--ospf-flex-sid {addr} has no --ospf-prefix-sid"))?;
+        sid.flex_sids.push(nos_proto::OspfFlexSid {
+            algorithm: algorithm.parse()?,
+            index: index.parse()?,
+            no_php: parts.clone().any(|p| p == "no-php"),
+            explicit_null: parts.any(|p| p == "explicit-null"),
+        });
+    }
     Ok(sr)
+}
+
+/// `G+G` admin group bits.
+fn admin_groups(s: &str) -> anyhow::Result<Vec<u32>> {
+    s.split('+')
+        .filter(|g| !g.is_empty())
+        .map(|g| Ok(g.parse()?))
+        .collect()
+}
+
+/// One `--ospf-flex-algorithm` value.
+fn flex_algorithm(s: &str) -> anyhow::Result<nos_proto::FlexAlgorithm> {
+    let mut parts = s.split(',');
+    let mut f = nos_proto::FlexAlgorithm {
+        id: parts.next().unwrap_or_default().parse()?,
+        ..Default::default()
+    };
+    for p in parts {
+        match p.split_once('=') {
+            None => match p {
+                "igp" => f.metric_type = nos_proto::FlexMetricType::Igp,
+                "delay" => f.metric_type = nos_proto::FlexMetricType::Delay,
+                "te" => f.metric_type = nos_proto::FlexMetricType::Te,
+                "advertise" => f.advertise_definition = true,
+                other => anyhow::bail!("unknown --ospf-flex-algorithm word '{other}'"),
+            },
+            Some(("priority", v)) => f.priority = Some(v.parse()?),
+            Some(("exclude", v)) => f.exclude_admin_groups = admin_groups(v)?,
+            Some(("include-any", v)) => f.include_any_admin_groups = admin_groups(v)?,
+            Some(("include-all", v)) => f.include_all_admin_groups = admin_groups(v)?,
+            Some((k, _)) => anyhow::bail!("unknown --ospf-flex-algorithm key '{k}'"),
+        }
+    }
+    Ok(f)
 }
 
 /// One `l3` flag's edit of an interface's settings.
@@ -5802,13 +5889,30 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
                 enabled,
             }));
         }
-        if args.ospf_segment_routing.is_some() || !args.ospf_prefix_sid.is_empty() {
+        if args.ospf_segment_routing.is_some()
+            || !args.ospf_prefix_sid.is_empty()
+            || !args.ospf_flex_algorithm.is_empty()
+            || !args.ospf_flex_sid.is_empty()
+        {
             ops.push(ConfigOp::OspfInstance(OspfInstanceOp::SetSegmentRouting {
                 name: name.clone(),
                 segment_routing: segment_routing(
                     args.ospf_segment_routing.as_deref(),
                     &args.ospf_prefix_sid,
+                    &args.ospf_flex_algorithm,
+                    &args.ospf_flex_sid,
                 )?,
+            }));
+        }
+        if let Some(mode) = args.ospf_ti_lfa.as_deref() {
+            ops.push(ConfigOp::OspfInstance(OspfInstanceOp::SetTiLfa {
+                name: name.clone(),
+                mode: match mode {
+                    "link" => Some(nos_proto::TiLfaMode::Link),
+                    "node" => Some(nos_proto::TiLfaMode::Node),
+                    "off" => None,
+                    other => bail!("--ospf-ti-lfa wants link, node or off, not '{other}'"),
+                },
             }));
         }
         if let Some(enabled) = args.ospf_traffic_engineering {
@@ -5913,6 +6017,14 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
                 area_id,
                 name: name.clone(),
             }));
+            if let Some(cost) = args.ospf_profile_cost {
+                ops.push(ConfigOp::OspfProfile(OspfProfileOp::SetCost {
+                    instance: instance.clone(),
+                    area_id,
+                    name: name.clone(),
+                    cost,
+                }));
+            }
             if let Some(mtu) = args.ospf_profile_mtu {
                 ops.push(ConfigOp::OspfProfile(OspfProfileOp::SetMtu {
                     instance: instance.clone(),
@@ -5920,6 +6032,26 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
                     name: name.clone(),
                     mtu,
                 }));
+            }
+            if args.ospf_admin_groups.is_some()
+                || args.ospf_te_metric.is_some()
+                || args.ospf_delay.is_some()
+            {
+                ops.push(ConfigOp::OspfProfile(
+                    OspfProfileOp::SetFlexLinkAttributes {
+                        instance: instance.clone(),
+                        area_id,
+                        name: name.clone(),
+                        admin_groups: args
+                            .ospf_admin_groups
+                            .as_deref()
+                            .map(admin_groups)
+                            .transpose()?
+                            .unwrap_or_default(),
+                        te_metric: args.ospf_te_metric,
+                        delay: args.ospf_delay,
+                    },
+                ));
             }
             if let Some(enabled) = args.ospf_passive {
                 ops.push(ConfigOp::OspfProfile(OspfProfileOp::SetPassive {
@@ -6040,6 +6172,9 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
             if args.ospf_crypto_key.is_some() {
                 bail!("--ospf-crypto-key requires --ospf-profile to also be set");
             }
+            if args.ospf_profile_cost.is_some() {
+                bail!("--ospf-profile-cost requires --ospf-profile to also be set");
+            }
             if args.ospf_profile_mtu.is_some() {
                 bail!("--ospf-profile-mtu requires --ospf-profile to also be set");
             }
@@ -6054,6 +6189,12 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
             }
             if args.ospf_passive.is_some() {
                 bail!("--ospf-passive requires --ospf-profile to also be set");
+            }
+            if args.ospf_admin_groups.is_some()
+                || args.ospf_te_metric.is_some()
+                || args.ospf_delay.is_some()
+            {
+                bail!("--ospf-admin-groups/--ospf-te-metric/--ospf-delay require --ospf-profile to also be set");
             }
             if args.ospf_profile_network_type.is_some() {
                 bail!("--ospf-profile-network-type requires --ospf-profile to also be set");
@@ -6073,11 +6214,15 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
     } else if args.ospf_simple_password.is_some() || args.ospf_crypto_key.is_some() {
         bail!("--ospf-simple-password/--ospf-crypto-key require --ospf-profile to also be set");
     } else if args.ospf_profile_mtu.is_some()
+        || args.ospf_profile_cost.is_some()
         || args.ospf_mtu_ignore.is_some()
         || args.ospf_lls.is_some()
         || args.ospf_oob_resync.is_some()
         || args.ospf_restart_signal_only.is_some()
         || args.ospf_passive.is_some()
+        || args.ospf_admin_groups.is_some()
+        || args.ospf_te_metric.is_some()
+        || args.ospf_delay.is_some()
         || args.ospf_profile_network_type.is_some()
         || args.ospf_profile_hello_interval.is_some()
         || args.ospf_profile_dead_interval.is_some()
@@ -9780,6 +9925,94 @@ mod tests {
             .unwrap()
         );
         assert!(dbg.contains("SetAddressFamily { name: \"o\", address_family: Ipv4Unicast }"));
+    }
+
+    #[test]
+    fn ospf_flex_algorithm_ti_lfa_and_link_attribute_flags() {
+        let inst = ["--ospf-instance", "o", "--ospf-router-id", "1.1.1.1"];
+        let o = ops(&[
+            &inst[..],
+            &[
+                "--ospf-prefix-sid",
+                "9.9.9.1=1",
+                "--ospf-flex-algorithm",
+                "128,delay,priority=7,advertise,exclude=1+2,include-any=3,include-all=4",
+                "--ospf-flex-sid",
+                "9.9.9.1=128:101,no-php",
+                "--ospf-ti-lfa",
+                "node",
+            ],
+        ]
+        .concat())
+        .unwrap();
+        let sr = o
+            .iter()
+            .find_map(|op| match op {
+                ConfigOp::OspfInstance(OspfInstanceOp::SetSegmentRouting {
+                    segment_routing,
+                    ..
+                }) => Some(segment_routing),
+                _ => None,
+            })
+            .unwrap();
+        let f = &sr.flex_algorithms[0];
+        assert_eq!(
+            (f.id, f.metric_type, f.priority, f.advertise_definition),
+            (128, nos_proto::FlexMetricType::Delay, Some(7), true)
+        );
+        assert_eq!(f.exclude_admin_groups, vec![1, 2]);
+        assert_eq!(f.include_any_admin_groups, vec![3]);
+        assert_eq!(f.include_all_admin_groups, vec![4]);
+        assert_eq!(
+            (
+                sr.prefix_sids[0].flex_sids[0].algorithm,
+                sr.prefix_sids[0].flex_sids[0].index
+            ),
+            (128, 101)
+        );
+        assert!(sr.prefix_sids[0].flex_sids[0].no_php);
+        assert!(format!("{o:?}").contains("SetTiLfa { name: \"o\", mode: Some(Node) }"));
+        let off = ops(&[&inst[..], &["--ospf-ti-lfa", "off"]].concat()).unwrap();
+        assert!(format!("{off:?}").contains("mode: None"));
+        let bad = |extra: &[&str]| err(&[&inst[..], extra].concat());
+        assert!(bad(&["--ospf-ti-lfa", "x"]).contains("link, node or off"));
+        assert!(bad(&["--ospf-flex-algorithm", "128,wat"]).contains("wat"));
+        assert!(bad(&["--ospf-flex-algorithm", "128,x=1"]).contains("key"));
+        assert!(bad(&["--ospf-flex-sid", "9.9.9.1=128:1"]).contains("--ospf-prefix-sid"));
+        assert!(bad(&["--ospf-flex-sid", "9.9.9.1"]).contains("ADDRESS="));
+        assert!(
+            bad(&["--ospf-area", "0.0.0.1", "--ospf-admin-groups", "1"]).contains("--ospf-profile")
+        );
+        assert!(bad(&["--ospf-area", "0.0.0.1", "--ospf-delay", "5"]).contains("--ospf-profile"));
+        let o = ops(&[
+            &inst[..],
+            &[
+                "--ospf-area",
+                "0.0.0.1",
+                "--ospf-profile",
+                "p",
+                "--ospf-admin-groups",
+                "1+2",
+                "--ospf-te-metric",
+                "9",
+                "--ospf-delay",
+                "100",
+                "--ospf-profile-cost",
+                "10",
+            ],
+        ]
+        .concat())
+        .unwrap();
+        let d = format!("{o:?}");
+        assert!(d.contains("SetCost"), "{d}");
+        assert!(err(&[
+            &inst[..],
+            &["--ospf-area", "0.0.0.1", "--ospf-profile-cost", "3"]
+        ]
+        .concat())
+        .contains("--ospf-profile"));
+        assert!(d.contains("SetFlexLinkAttributes"), "{d}");
+        assert!(d.contains("admin_groups: [1, 2], te_metric: Some(9), delay: Some(100)"));
     }
 
     #[test]

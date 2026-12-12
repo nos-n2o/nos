@@ -230,6 +230,8 @@ struct Wanted {
     next_passive: HashSet<String>,
     desired_links: Vec<LinkConfig>,
     bfd_wants: HashMap<String, nos_proto::schema::BfdProfile>,
+    /// Attach points whose profile has flexible-algorithm link attributes (#1823).
+    flex_attrs: HashMap<String, crate::lsa::LinkAttrs>,
     /// Attach points whose profile has `oob-resync` on.
     oob_wants: HashSet<String>,
     desired_stubs: HashMap<Ipv4Addr, Vec<(Ipv4Net, u16)>>,
@@ -266,6 +268,7 @@ async fn resolve_subinterface_links(env: &Env<'_>, d: &mut Wanted, pc: &ProfileC
         desired_stubs,
         desired_links,
         bfd_wants,
+        flex_attrs,
         oob_wants,
         ..
     } = d;
@@ -339,6 +342,10 @@ async fn resolve_subinterface_links(env: &Env<'_>, d: &mut Wanted, pc: &ProfileC
         }
         if let Some(p) = bfd_profile(cfg, profile.bfd.as_deref()) {
             bfd_wants.insert(link_name.clone(), p);
+        }
+        let attrs = link_attrs(profile);
+        if !attrs.is_empty() {
+            flex_attrs.insert(link_name.clone(), attrs);
         }
         if profile.oob_resync {
             oob_wants.insert(link_name.clone());
@@ -421,6 +428,7 @@ async fn resolve_broadcast_domain_links(env: &Env<'_>, d: &mut Wanted, pc: &Prof
         desired_stubs,
         desired_links,
         bfd_wants,
+        flex_attrs,
         oob_wants,
         ..
     } = d;
@@ -493,6 +501,10 @@ async fn resolve_broadcast_domain_links(env: &Env<'_>, d: &mut Wanted, pc: &Prof
         }
         if let Some(p) = bfd_profile(cfg, profile.bfd.as_deref()) {
             bfd_wants.insert(link_name.clone(), p);
+        }
+        let attrs = link_attrs(profile);
+        if !attrs.is_empty() {
+            flex_attrs.insert(link_name.clone(), attrs);
         }
         if profile.oob_resync {
             oob_wants.insert(link_name.clone());
@@ -628,6 +640,7 @@ async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
         next_passive: HashSet::new(),
         desired_links: Vec::new(),
         bfd_wants: HashMap::new(),
+        flex_attrs: HashMap::new(),
         oob_wants: HashSet::new(),
         desired_stubs: HashMap::new(),
     };
@@ -697,10 +710,19 @@ async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
         next_passive,
         desired_links,
         bfd_wants,
+        flex_attrs,
         oob_wants,
         desired_stubs,
     } = wanted;
     links.set_bfd(bfd_wants);
+    links.set_flex(
+        if own.segment_routing.enabled {
+            own.segment_routing.flex_algorithms.clone()
+        } else {
+            Vec::new()
+        },
+        flex_attrs,
+    );
     links
         .reconcile(desired_links, desired_stubs, own.router_id)
         .await;
@@ -1824,10 +1846,31 @@ fn segment_routing(
             prefix: p.prefix.addr(),
             prefix_len: 32,
             flags: crate::lsa::EXT_PREFIX_FLAG_N,
-            sub_tlvs: crate::lsa::encode_prefix_sid(p.index, p.no_php, p.explicit_null),
+            sub_tlvs: {
+                let mut v = crate::lsa::encode_prefix_sid(p.index, p.no_php, p.explicit_null);
+                for f in &p.flex_sids {
+                    v.extend(crate::lsa::encode_prefix_sid_algo(
+                        f.algorithm,
+                        f.index,
+                        f.no_php,
+                        f.explicit_null,
+                    ));
+                }
+                v
+            },
         })
         .collect();
     (Some(sr.srgb()), sids)
+}
+
+/// The RFC 8920 ASLA content of one profile (#1823): admin groups, static TE
+/// metric and delay.
+fn link_attrs(p: &nos_proto::OspfProfile) -> crate::lsa::LinkAttrs {
+    crate::lsa::LinkAttrs {
+        admin_groups: crate::lsa::groups_to_words(&p.admin_groups),
+        te_metric: p.te_metric,
+        delay: p.delay,
+    }
 }
 
 /// The configured RFC 8405 timers; unset fields keep `Timers::default()`.
@@ -1866,6 +1909,46 @@ mod segment_routing_tests {
             crate::lsa::decode_prefix_sid(&sids[0].sub_tlvs).map(|s| s.value),
             Some(5)
         );
+    }
+
+    #[test]
+    fn flex_sids_follow_the_spf_sid_in_one_entry_and_profiles_give_asla_attributes() {
+        let mut sr = nos_proto::SegmentRouting {
+            enabled: true,
+            ..Default::default()
+        };
+        sr.prefix_sids.push(nos_proto::OspfPrefixSid {
+            prefix: "1.1.1.1/32".parse().unwrap(),
+            index: 5,
+            flex_sids: vec![nos_proto::OspfFlexSid {
+                algorithm: 128,
+                index: 105,
+                no_php: true,
+                explicit_null: false,
+            }],
+            ..Default::default()
+        });
+        let (_, sids) = segment_routing(&sr);
+        let all = crate::lsa::decode_prefix_sids(&sids[0].sub_tlvs);
+        assert_eq!(
+            all.iter()
+                .map(|s| (s.algorithm, s.value))
+                .collect::<Vec<_>>(),
+            vec![(0, 5), (128, 105)]
+        );
+        assert_ne!(all[1].flags & crate::lsa::PREFIX_SID_FLAG_NP, 0);
+        let p = nos_proto::OspfProfile {
+            admin_groups: vec![1, 3],
+            te_metric: Some(9),
+            delay: Some(100),
+            ..Default::default()
+        };
+        let a = super::link_attrs(&p);
+        assert_eq!(
+            (a.admin_groups, a.te_metric, a.delay),
+            (vec![0b1010], Some(9), Some(100))
+        );
+        assert!(super::link_attrs(&nos_proto::OspfProfile::default()).is_empty());
     }
 }
 

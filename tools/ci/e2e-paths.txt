@@ -73,7 +73,8 @@ tools/e2e/src/phases/multicast_pim.rs multicast
 tools/e2e/src/phases/mcast_host.py multicast
 tools/e2e/src/phases/isis_frr.rs isis isis-ext
 tools/e2e/src/phases/isis_ext_frr.rs isis-ext
-tools/e2e/src/phases/isis_lfa.rs isis-ext
+tools/e2e/src/phases/isis_lfa.rs isis-ext ospf-resilience ospf-area
+tools/e2e/src/phases/ospf_sr_lfa.rs ospf-resilience ospf-area
 # Python helpers: the groups of the phase files that load them.
 tools/e2e/src/phases/borr.py base rpl ospf-core multi-bgp multi-vpn multi-evpn
 tools/e2e/src/phases/evpn_mcast.py multi-evpn
@@ -93,7 +94,7 @@ tools/e2e/src/phases/vpnflow_add_path.py multi-vpn
 ospf/ ospf-core ospf-resilience ospf-area ospf-v3-core ospf-v3-dr interop
 ospfv3/ ospf-core ospf-resilience ospf-area ospf-v3-core ospf-v3-dr interop
 isis/ isis isis-ext
-spf/ isis isis-ext
+spf/ isis isis-ext ospf-resilience ospf-area
 ospf-common/ ospf-core ospf-resilience ospf-area ospf-v3-core ospf-v3-dr interop
 bgp/ base rpl multi-bgp multi-vpn multi-evpn
 rpl/ base rpl multi-bgp multi-vpn multi-evpn

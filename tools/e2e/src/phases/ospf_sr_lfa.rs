@@ -1,0 +1,541 @@
+//! OSPF TI-LFA (#1811, group `ospf-resilience`) and flexible algorithm (#1823,
+//! group `ospf-area`) on veth topologies of real routers. State is read from
+//! router-a's REST views first (`GET /v1/routes/rt1`, `GET /v1/ospf/segment-routing`),
+//! then the kernel's ILM and MPLS counters, then `tcpdump`.
+
+use std::time::Duration;
+
+use anyhow::{bail, Context};
+use serde_json::Value;
+
+use super::isis_lfa::{forwarding, ping_across_cut};
+use super::ospf::{mpls_packets, ring_link, ring_loopback, RING};
+use crate::consts::*;
+use crate::router::{log, strings, Id, Router, A, B, C, D, E};
+use crate::world::World;
+
+/// The OSPF router id of router `n` (1-based, a to e) in both topologies.
+fn rid(n: usize) -> String {
+    format!("9.9.10.{n}")
+}
+
+/// SRGB base of every router; router `n`'s loopback has Prefix-SID index `n`
+/// and, in the flex phase, a flexible SID of index `100 + n`.
+const SRGB: u32 = 16000;
+
+/// Router `n`: `iface` at `address` in profile `profile`, its loopback in OSPF,
+/// the Prefix-SID of the loopback; `extra` appended (cost, flex, TI-LFA).
+fn flags(
+    id: Id,
+    n: usize,
+    (iface, address): (&str, &str),
+    profile: &str,
+    extra: &[String],
+) -> Vec<String> {
+    let mut f = strings(&[
+        "--interface",
+        iface,
+        "--address",
+        address,
+        "--asn",
+        &id.asn.to_string(),
+        "--router-id",
+        id.rid,
+        "--remote-as",
+        &id.remote_as.to_string(),
+        "--peer",
+        id.peer_ip.s(),
+        "--ospf-instance",
+        OSPF_INSTANCE,
+        "--ospf-router-id",
+        &rid(n),
+        "--ospf-area",
+        OSPF_AREA,
+        "--ospf-profile",
+        profile,
+        "--ospf-interface-profile",
+        profile,
+        "--loopback-address",
+        &format!("{}/32", ring_loopback(n)),
+        "--ospf-loopback-profile",
+        profile,
+        "--ospf-prefix-sid",
+        &format!("{}={n}", ring_loopback(n)),
+    ]);
+    f.extend_from_slice(extra);
+    f
+}
+
+/// A veth pair `from_if` in `from` to `to_if` in `to`, made by the privileged helper.
+async fn pair_link(
+    w: &World,
+    (from, from_if): (&str, &str),
+    (to, to_if): (&str, &str),
+) -> anyhow::Result<()> {
+    let (pid_from, pid_to) = (
+        w.dock.pid(from).await?.to_string(),
+        w.dock.pid(to).await?.to_string(),
+    );
+    log(format!("creating link {from} {from_if} <-> {to} {to_if}"));
+    w.dock
+        .ip(
+            NETNS_HELPER_IMAGE,
+            None,
+            true,
+            &[
+                "link", "add", from_if, "netns", &pid_from, "type", "veth", "peer", "name", to_if,
+                "netns", &pid_to,
+            ],
+        )
+        .await
+        .map(drop)
+}
+
+/// Polls router-a's `GET /v1/routes/rt1` until the first candidate of `prefix` satisfies `ok`.
+async fn wait_candidate(
+    a: &Router,
+    prefix: &str,
+    secs: u64,
+    ok: impl Fn(&Value) -> bool,
+) -> anyhow::Result<Value> {
+    let mut last = String::from("no such prefix");
+    for _ in 0..secs * 2 {
+        let table = a.routes_walk("rt1", None).await.unwrap_or_default();
+        if let Some(p) = table.iter().find(|p| p["prefix"] == prefix) {
+            if ok(&p["candidates"][0]) {
+                return Ok(p["candidates"][0].clone());
+            }
+            last = p["candidates"][0].to_string();
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    bail!("router-a: {prefix} never matched in GET /v1/routes/rt1 within {secs}s; last candidate: {last}")
+}
+
+fn labels_of(c: &Value) -> Vec<u64> {
+    c["backup_labels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_u64)
+        .collect()
+}
+
+/// The `result` of the first instance of `GET /v1/ospf/segment-routing`.
+fn sr_of(v: &Value) -> &Value {
+    &v[0]["result"]
+}
+
+/// The label router `router` advertises for the Adj-SID toward `link_id`.
+fn adj_label(v: &Value, router: &str, link_id: &str) -> Option<u64> {
+    sr_of(v)["adj_sids"]
+        .as_array()?
+        .iter()
+        .find(|s| s["router"] == router && s["link_id"] == link_id)
+        .and_then(|s| s["label"].as_u64())
+}
+
+/// `ip -f mpls route show` in `router`'s netns.
+async fn ilm(w: &World, router: &str) -> anyhow::Result<String> {
+    w.dock
+        .in_netns(
+            NETNS_HELPER_IMAGE,
+            router,
+            &["ip", "-f", "mpls", "route", "show"],
+        )
+        .await
+}
+
+/// Polls `router`'s ILM until `ok` holds.
+async fn ilm_until(
+    w: &World,
+    router: &str,
+    secs: u64,
+    ok: impl Fn(&str) -> bool,
+) -> anyhow::Result<String> {
+    let mut last = String::new();
+    for _ in 0..secs {
+        last = ilm(w, router).await.unwrap_or_default();
+        if ok(&last) {
+            return Ok(last);
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    bail!("{router}'s ILM never matched within {secs}s: {last:?}")
+}
+
+/// The ILM line of incoming `label`, if any.
+fn ilm_line(out: &str, label: u32) -> Option<&str> {
+    out.lines()
+        .find(|l| l.split_whitespace().next() == Some(&label.to_string()))
+}
+
+// --- ospf-ti-lfa ---
+
+/// The ring's TI-LFA flags: `mode` is `link`, `node` or `off`.
+fn ring_provision_flags(id: Id, n: usize, iface: &str, mode: &str) -> Vec<String> {
+    let prev = if n == 1 { RING.len() } else { n - 1 };
+    let address = if iface == "eth1" {
+        format!("{RLFA_RING_PREFIX}.{n}.1/24")
+    } else {
+        format!("{RLFA_RING_PREFIX}.{prev}.2/24")
+    };
+    // Ring link 3 (router-c eth1 to router-d eth2) costs 10, the others 1.
+    let heavy = (n == 3 && iface == "eth1") || (n == 4 && iface == "eth2");
+    let extra = strings(&["--ospf-ti-lfa", mode]);
+    if heavy {
+        let mut e = extra;
+        e.extend(strings(&["--ospf-profile-cost", "10"]));
+        flags(id, n, (iface, &address), "heavy", &e)
+    } else {
+        flags(id, n, (iface, &address), OSPF_PROFILE, &extra)
+    }
+}
+
+/// TI-LFA (#1811, self-contained): the five-router ring a-b-c-d-e-a of
+/// `ospf-remote-lfa` with segment routing on all five and the c-d link at
+/// cost 10. For router-a, router-b's loopback has no LFA and no PQ node
+/// (router-e and router-d reach router-b only through router-a's link, or
+/// over the heavy one): `ti-lfa link` gives a backup via router-e with the
+/// stack [Node-SID of router-d in router-e's SRGB, router-d's Adj-SID toward
+/// router-c]. `GET /v1/routes/rt1` shows it, `ti-lfa off` removes it, and
+/// cutting router-a's link to router-b carries a ping labelled to router-e
+/// and, with the Adj-SID, on to router-d until SPF moves the primary; the link
+/// back restores primary and backup.
+#[allow(clippy::too_many_lines)]
+pub async fn ospf_ti_lfa(w: &mut World) -> anyhow::Result<()> {
+    w.start_many(RING.map(|id| (id, None, &[][..])).to_vec())
+        .await?;
+    w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
+    w.dock.ensure_helper_image(HOST_IMAGE).await?;
+    for n in 1..=RING.len() {
+        ring_link(w, n).await?;
+    }
+    forwarding(w, &RING.map(|id| id.name)).await?;
+    for (i, id) in RING.into_iter().enumerate() {
+        let r = w.get(id)?;
+        for iface in ["eth1", "eth2"] {
+            r.provision_flags(&ring_provision_flags(id, i + 1, iface, "link"))
+                .await?;
+        }
+    }
+    let a = w.a()?;
+    for (link, neighbor) in [("eth1.0", 2), ("eth2.0", 5)] {
+        a.wait_new(
+            &format!(
+                "ospf neighbor reached full link={link} neighbor={}",
+                rid(neighbor)
+            ),
+            0,
+            90,
+        )
+        .await?;
+    }
+    super::bgp::mpls_ready(w, &RING.map(|id| id.name)).await?;
+
+    let (b_lo, b_prefix) = (ring_loopback(2), format!("{}/32", ring_loopback(2)));
+    let e_addr = format!("{RLFA_RING_PREFIX}.5.1");
+    // The Adj-SID of router-d toward router-c is dynamic: read it back.
+    let sr = a
+        .wait_state("/v1/ospf/segment-routing", 90, |v| {
+            adj_label(v, &rid(4), &rid(3)).is_some()
+        })
+        .await?;
+    let adj = adj_label(&sr, &rid(4), &rid(3)).context("adj-sid")?;
+    let node_d = u64::from(SRGB) + 4;
+    log(format!(
+        "router-a's expected repair: via {e_addr}, labels [{node_d}, {adj}]"
+    ));
+    let want = vec![node_d, adj];
+    let c = wait_candidate(a, &b_prefix, 90, |c| {
+        c["backup"] == e_addr.as_str() && labels_of(c) == want
+    })
+    .await?;
+    log(format!("router-a: {c}"));
+    a.wait_new(
+        &format!("installed labelled route prefix={b_prefix} .*backup=true"),
+        0,
+        60,
+    )
+    .await?;
+    // No remote LFA anywhere: the backup is the label stack, not a tunnel.
+    anyhow::ensure!(c["backup_tunnel"] != true, "a tunnel backup: {c}");
+
+    log("ti-lfa off on router-a: no backup is left (no LFA, no remote LFA)");
+    for iface in ["eth1", "eth2"] {
+        a.provision_flags(&ring_provision_flags(A, 1, iface, "off"))
+            .await?;
+    }
+    wait_candidate(a, &b_prefix, 60, |c| c["backup"].is_null()).await?;
+    log("ti-lfa link back on");
+    for iface in ["eth1", "eth2"] {
+        a.provision_flags(&ring_provision_flags(A, 1, iface, "link"))
+            .await?;
+    }
+    wait_candidate(a, &b_prefix, 60, |c| labels_of(c) == want).await?;
+
+    log("router-a's link to router-b cut: the ping crosses router-e labelled, then router-d");
+    let d_rx0 = mpls_packets(w, "router-d").await?.0;
+    ping_across_cut(w, "router-e", "eth1", &format!("mpls {node_d}"), &b_lo).await?;
+    let d_rx1 = mpls_packets(w, "router-d").await?.0;
+    anyhow::ensure!(
+        d_rx1 > d_rx0,
+        "router-d received no MPLS packet (the Adj-SID {adj}): rx {d_rx0} -> {d_rx1}"
+    );
+    // SPF moves the primary to router-e; the ring is a line now.
+    wait_candidate(a, &b_prefix, 60, |c| {
+        c["gateways"][0] == e_addr.as_str() && c["backup"].is_null()
+    })
+    .await?;
+    log("ring link 1 back: the direct primary and the repair return");
+    ring_link(w, 1).await?;
+    let b_addr = format!("{RLFA_RING_PREFIX}.1.2");
+    wait_candidate(a, &b_prefix, 90, |c| {
+        c["gateways"][0] == b_addr.as_str() && c["backup"] == e_addr.as_str()
+    })
+    .await?;
+    w.remove(D).await;
+    w.remove(E).await;
+    Ok(())
+}
+
+// --- ospf-flex-algo ---
+
+/// The diamond a-b-d / a-c-d: link 1 a.eth1-b.eth1, 2 a.eth2-c.eth1, 3
+/// b.eth2-d.eth1 (admin group 1, both ends), 4 c.eth2-d.eth2; every link but
+/// 1 and 3 costs 10. `fad`: what router-d's flexible algorithm 128 says
+/// (`None`: it takes part without a definition).
+fn diamond_flags(id: Id, n: usize, iface: &str, fad: Option<&str>) -> Vec<String> {
+    let (address, profile) = match (n, iface) {
+        (1, "eth1") => ("10.63.1.1/24", "p"),
+        (1, _) => ("10.63.2.1/24", "heavy"),
+        (2, "eth1") => ("10.63.1.2/24", "p"),
+        (2, _) => ("10.63.3.1/24", "ag"),
+        (3, "eth1") => ("10.63.2.2/24", "heavy"),
+        (3, _) => ("10.63.4.1/24", "heavy"),
+        (_, "eth1") => ("10.63.3.2/24", "ag"),
+        _ => ("10.63.4.2/24", "heavy"),
+    };
+    let lo = ring_loopback(n);
+    let algo = if n == 4 { fad.unwrap_or("128") } else { "128" };
+    let mut extra = strings(&[
+        "--ospf-flex-algorithm",
+        algo,
+        "--ospf-flex-sid",
+        &format!("{lo}=128:{}", 100 + n),
+    ]);
+    match profile {
+        "heavy" => extra.extend(strings(&["--ospf-profile-cost", "10"])),
+        "ag" => extra.extend(strings(&["--ospf-admin-groups", "1"])),
+        _ => {}
+    }
+    flags(id, n, (iface, address), profile, &extra)
+}
+
+/// The kernel pushes `label` toward `via` for packets to `dst`, outside table
+/// 100 (nos-ribd owns it, #1512): table 200 and a rule at pref 900.
+async fn explicit_path(
+    w: &World,
+    label: u32,
+    via: &str,
+    dst: &str,
+    ping: bool,
+) -> anyhow::Result<()> {
+    let host = format!("{dst}/32");
+    let run = |args: Vec<String>| async move {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        w.dock.in_netns(NETNS_HELPER_IMAGE, "router-a", &args).await
+    };
+    let ip = |a: &[&str]| -> Vec<String> {
+        std::iter::once("ip")
+            .chain(a.iter().copied())
+            .map(str::to_owned)
+            .collect()
+    };
+    let l = label.to_string();
+    let setup = [
+        ip(&[
+            "route", "replace", &host, "encap", "mpls", &l, "via", via, "dev", "eth2", "onlink",
+            "table", "200",
+        ]),
+        ip(&["rule", "add", "to", &host, "lookup", "200", "pref", "900"]),
+    ];
+    let cleanup = [
+        ip(&["rule", "del", "to", &host, "pref", "900"]),
+        ip(&["route", "flush", "table", "200"]),
+    ];
+    let mut res = Ok(());
+    for cmd in setup {
+        if let Err(e) = run(cmd).await {
+            res = Err(e);
+            break;
+        }
+    }
+    if res.is_ok() && ping {
+        res = ping_a(w, dst, 10).await;
+    }
+    for cmd in cleanup {
+        let _ = run(cmd).await;
+    }
+    res.map(drop)
+}
+
+/// `ping -I vrf100` from router-a, requiring no loss.
+async fn ping_a(w: &World, dst: &str, count: u32) -> anyhow::Result<()> {
+    let c = count.to_string();
+    let out = w
+        .dock
+        .in_netns(
+            HOST_IMAGE,
+            "router-a",
+            &[
+                "ping", "-I", RLFA_VRF, "-c", &c, "-i", "0.3", "-W", "2", dst,
+            ],
+        )
+        .await?;
+    anyhow::ensure!(
+        out.contains(" 0% packet loss"),
+        "router-a: ping {dst} lost packets: {out}"
+    );
+    Ok(())
+}
+
+/// RFC 9350 flexible algorithm over RFC 8665 segment routing (#1823,
+/// self-contained): on the diamond a-b-d / a-c-d, algorithm 0 reaches
+/// router-d through router-b (cheap) and algorithm 128, whose definition on
+/// router-d excludes admin group 1 (the b-d link, tagged at both ends), through
+/// router-c. `GET /v1/ospf/segment-routing` shows the winning definition and
+/// every router's flexible SID; router-a's ILM has both labels toward their
+/// own next hop; a label pushed by hand follows the algorithm (MPLS counters
+/// on b or c); dropping the definition ends the algorithm and its ILM entry.
+#[allow(clippy::too_many_lines)]
+pub async fn ospf_flex_algo(w: &mut World) -> anyhow::Result<()> {
+    let routers = [A, B, C, D];
+    w.start_many(routers.map(|id| (id, None, &[][..])).to_vec())
+        .await?;
+    w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
+    w.dock.ensure_helper_image(HOST_IMAGE).await?;
+    for (from, to) in [
+        (("router-a", "eth1"), ("router-b", "eth1")),
+        (("router-a", "eth2"), ("router-c", "eth1")),
+        (("router-b", "eth2"), ("router-d", "eth1")),
+        (("router-c", "eth2"), ("router-d", "eth2")),
+    ] {
+        pair_link(w, from, to).await?;
+    }
+    forwarding(w, &routers.map(|id| id.name)).await?;
+    let fad = "128,advertise,priority=100,exclude=1";
+    for (i, id) in routers.into_iter().enumerate() {
+        let r = w.get(id)?;
+        for iface in ["eth1", "eth2"] {
+            r.provision_flags(&diamond_flags(id, i + 1, iface, Some(fad)))
+                .await?;
+        }
+    }
+    let a = w.a()?;
+    for (link, neighbor) in [("eth1.0", 2), ("eth2.0", 3)] {
+        a.wait_new(
+            &format!(
+                "ospf neighbor reached full link={link} neighbor={}",
+                rid(neighbor)
+            ),
+            0,
+            90,
+        )
+        .await?;
+    }
+    super::bgp::mpls_ready(w, &routers.map(|id| id.name)).await?;
+
+    log("the winning definition and every router's flexible SID in router-a's view");
+    let d_rid = rid(4);
+    let v = a
+        .wait_state("/v1/ospf/segment-routing", 90, |v| {
+            let r = sr_of(v);
+            let defs = r["flex_definitions"].as_array();
+            let sids = r["flex_sids"].as_array();
+            let algos = r["algorithms"].as_array();
+            defs.is_some_and(|d| {
+                d.iter().any(|f| {
+                    f["router"] == d_rid.as_str()
+                        && f["algorithm"] == 128
+                        && f["winning"] == true
+                        && f["exclude_admin_groups"] == serde_json::json!([1])
+                })
+            }) && sids.is_some_and(|s| s.iter().filter(|x| x["algorithm"] == 128).count() == 4)
+                && algos.is_some_and(|a| {
+                    a.len() == 4
+                        && a.iter()
+                            .all(|x| x["algorithms"] == serde_json::json!([0, 128]))
+                })
+        })
+        .await?;
+    log(format!("router-a: {}", sr_of(&v)["flex_definitions"]));
+    a.wait(&format!(
+        "ospf flex-algo participating algorithm=128 fad_router={d_rid}"
+    ))
+    .await?;
+
+    // Algorithm 0 (index 4) goes through router-b, algorithm 128 (index 104)
+    // around the excluded link through router-c.
+    let (l0, l128) = (SRGB + 4, SRGB + 104);
+    let (b_addr, c_addr) = ("10.63.1.2", "10.63.2.2");
+    let out = ilm_until(w, "router-a", 90, |o| {
+        ilm_line(o, l0).is_some_and(|l| l.contains(b_addr))
+            && ilm_line(o, l128).is_some_and(|l| l.contains(c_addr))
+    })
+    .await?;
+    log(format!("router-a's ILM:\n{out}"));
+    a.wait(&format!("installed mpls ilm route table=rt1 label={l128} "))
+        .await?;
+
+    log("a label pushed by hand follows its algorithm: 128 crosses router-c, 0 router-b");
+    let d_lo = ring_loopback(4);
+    let (b_rx0, c_rx0) = (
+        mpls_packets(w, "router-b").await?.0,
+        mpls_packets(w, "router-c").await?.0,
+    );
+    explicit_path(w, l128, c_addr, &d_lo, true).await?;
+    let (b_rx1, c_rx1) = (
+        mpls_packets(w, "router-b").await?.0,
+        mpls_packets(w, "router-c").await?.0,
+    );
+    log(format!(
+        "mpls rx: router-b {b_rx0}->{b_rx1}, router-c {c_rx0}->{c_rx1}"
+    ));
+    anyhow::ensure!(
+        c_rx1 >= c_rx0 + 5 && b_rx1 == b_rx0,
+        "algorithm 128 did not cross router-c only"
+    );
+    explicit_path(w, l0, b_addr, &d_lo, true).await?;
+    let (b_rx2, c_rx2) = (
+        mpls_packets(w, "router-b").await?.0,
+        mpls_packets(w, "router-c").await?.0,
+    );
+    anyhow::ensure!(
+        b_rx2 >= b_rx1 + 5 && c_rx2 == c_rx1,
+        "algorithm 0 did not cross router-b only: b {b_rx1}->{b_rx2}, c {c_rx1}->{c_rx2}"
+    );
+
+    log("router-d drops its definition: the algorithm stops and its ILM entry goes");
+    let removed = format!("removed mpls ilm route table=rt1 label={l128}");
+    let (removed0, stopped0) = (
+        a.count_fresh(&removed).await,
+        a.count("ospf flex-algo stopped algorithm=128"),
+    );
+    let d = w.get(D)?;
+    for iface in ["eth1", "eth2"] {
+        d.provision_flags(&diamond_flags(D, 4, iface, None)).await?;
+    }
+    a.wait_new(&removed, removed0, 60).await?;
+    a.wait_new("ospf flex-algo stopped algorithm=128", stopped0, 30)
+        .await?;
+    ilm_until(w, "router-a", 30, |o| {
+        ilm_line(o, l128).is_none() && ilm_line(o, l0).is_some()
+    })
+    .await?;
+    // Algorithm 0 is untouched.
+    ping_a(w, &d_lo, 3).await?;
+    w.remove(D).await;
+    w.remove(C).await;
+    Ok(())
+}

@@ -2050,7 +2050,20 @@ fn render_prefix_routes_raw(entries: &[PrefixRoutes]) -> String {
                 } else {
                     ""
                 };
-                format!(" backup {tunnel}{b}")
+                let labels = if candidate.backup_labels.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " labels [{}]",
+                        candidate
+                            .backup_labels
+                            .iter()
+                            .map(u32::to_string)
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    )
+                };
+                format!(" backup {tunnel}{b}{labels}")
             });
             lines.push(format!(
                 "  {selected}{fib} {} [{}/{}]{metric}, {}{backup}",
@@ -2518,6 +2531,48 @@ pub fn render_ospf_segment_routing(instance: &str, sr: &nos_proto::SrSummary) ->
     for p in &sr.prefix_sids {
         lines.push(format!(
             "  prefix-sid router {} prefix {}/{} {} {} label {}",
+            p.router,
+            p.prefix,
+            p.prefix_len,
+            if p.absolute { "label" } else { "index" },
+            p.value,
+            dash(p.label),
+        ));
+    }
+    for a in &sr.algorithms {
+        lines.push(format!(
+            "  algorithms router {}: {}",
+            a.router,
+            a.algorithms
+                .iter()
+                .map(u8::to_string)
+                .collect::<Vec<_>>()
+                .join(" ")
+        ));
+    }
+    for f in &sr.flex_definitions {
+        let metric = match f.metric_type {
+            0 => "igp",
+            1 => "delay",
+            2 => "te",
+            _ => "unknown",
+        };
+        let groups = |g: &[u32]| g.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+        lines.push(format!(
+            "  flex-algo {} router {} metric {metric} priority {} exclude [{}] include-any [{}] include-all [{}]{}",
+            f.algorithm,
+            f.router,
+            f.priority,
+            groups(&f.exclude_admin_groups),
+            groups(&f.include_any_admin_groups),
+            groups(&f.include_all_admin_groups),
+            if f.winning { " winning" } else { "" },
+        ));
+    }
+    for p in &sr.flex_sids {
+        lines.push(format!(
+            "  flex-sid algorithm {} router {} prefix {}/{} {} {} label {}",
+            p.algorithm,
             p.router,
             p.prefix,
             p.prefix_len,
@@ -3068,6 +3123,7 @@ mod tests {
             interfaces: vec![Some("eth0".to_string()), None],
             installed: true,
             tag: None,
+            backup_labels: Vec::new(),
         };
         let mut loser = e.clone();
         loser.installed = false;
@@ -3125,6 +3181,7 @@ mod tests {
                 interfaces: vec![],
                 installed: false,
                 tag: None,
+                backup_labels: Vec::new(),
             }],
         }];
         assert_eq!(
@@ -3155,6 +3212,7 @@ mod tests {
                 interfaces: vec![],
                 installed: false,
                 tag: None,
+                backup_labels: Vec::new(),
             }],
         }];
         assert_eq!(
@@ -3189,6 +3247,7 @@ mod tests {
                 interfaces: vec![],
                 installed: false,
                 tag: None,
+                backup_labels: Vec::new(),
             }],
         }];
         assert_eq!(
@@ -3222,6 +3281,7 @@ mod tests {
                 interfaces: vec![],
                 installed: false,
                 tag: None,
+                backup_labels: Vec::new(),
             }],
         }];
         assert_eq!(
@@ -3258,6 +3318,7 @@ mod tests {
                 interfaces: vec![],
                 installed: false,
                 tag: None,
+                backup_labels: Vec::new(),
             }],
         }];
         assert_eq!(
@@ -3289,6 +3350,7 @@ mod tests {
                 interfaces: vec![],
                 installed: false,
                 tag: None,
+                backup_labels: Vec::new(),
             }],
         }];
         assert_eq!(
@@ -3319,11 +3381,43 @@ mod tests {
                 interfaces: vec![],
                 installed: false,
                 tag: None,
+                backup_labels: Vec::new(),
             }],
         }];
         assert_eq!(
             render_prefix_routes(&routes),
             "203.0.113.80/32\n  *  via 10.0.0.2 [ospf/0], 00:00:00 backup tunnel 203.0.113.84"
+        );
+    }
+
+    #[test]
+    fn ti_lfa_backup_renders_its_label_stack() {
+        let routes = [PrefixRoutes {
+            prefix: "203.0.113.80/32".parse().unwrap(),
+            candidates: vec![nos_proto::RouteEntry {
+                leaked_from: None,
+                weights: Vec::new(),
+                gateways: vec!["10.0.0.2".parse().unwrap()],
+                source: nos_proto::RouteSourceKind::Ospf,
+                backup: Some("10.0.0.9".parse().unwrap()),
+                discard: false,
+                evpn: None,
+                backup_tunnel: false,
+                mpls_labels: vec![],
+                vpn: vec![],
+                blackhole: false,
+                metric: None,
+                preference: 0,
+                age_secs: 0,
+                interfaces: vec![],
+                installed: false,
+                tag: None,
+                backup_labels: vec![16004, 24043],
+            }],
+        }];
+        assert_eq!(
+            render_prefix_routes(&routes),
+            "203.0.113.80/32\n  *  via 10.0.0.2 [ospf/0], 00:00:00 backup 10.0.0.9 labels [16004 24043]"
         );
     }
 
@@ -3763,6 +3857,29 @@ mod tests {
                 link_id: ip(2),
                 label: 24000,
             }],
+            algorithms: vec![nos_proto::SrAlgorithms {
+                router: ip(1),
+                algorithms: vec![0, 128],
+            }],
+            flex_definitions: vec![nos_proto::SrFlexDefinition {
+                router: ip(1),
+                algorithm: 128,
+                metric_type: 2,
+                priority: 200,
+                exclude_admin_groups: vec![1],
+                include_any_admin_groups: vec![],
+                include_all_admin_groups: vec![],
+                winning: true,
+            }],
+            flex_sids: vec![nos_proto::SrFlexSid {
+                router: ip(1),
+                algorithm: 128,
+                prefix: ip(1),
+                prefix_len: 32,
+                value: 101,
+                absolute: false,
+                label: Some(16101),
+            }],
             ..Default::default()
         };
         let out = render_ospf_segment_routing("o1", &sr);
@@ -3772,6 +3889,17 @@ mod tests {
         );
         assert!(
             out.contains("prefix 1.1.1.1/32 index 1 label 16001"),
+            "{out}"
+        );
+        assert!(out.contains("algorithms router 1.1.1.1: 0 128"), "{out}");
+        assert!(
+            out.contains("flex-algo 128 router 1.1.1.1 metric te priority 200 exclude [1] include-any [] include-all [] winning"),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "flex-sid algorithm 128 router 1.1.1.1 prefix 1.1.1.1/32 index 101 label 16101"
+            ),
             "{out}"
         );
         assert!(

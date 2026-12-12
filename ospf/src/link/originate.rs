@@ -677,7 +677,7 @@ impl LinkManager {
             links,
             &mut self.adj_labels.lock().unwrap(),
         );
-        super::adj_sid::extended_links(&adjs)
+        super::adj_sid::extended_links(&adjs, &self.flex_link_attrs())
     }
 
     /// `originate_router_lsas` with an explicit RFC 6987 `max_metric`
@@ -693,6 +693,13 @@ impl LinkManager {
         let te = self.traffic_engineering.load(Ordering::Relaxed);
         let ext_prefixes = self.extended_prefixes.lock().unwrap().clone();
         let srgb = *self.srgb.lock().unwrap();
+        let flex = self.flex_algos.lock().unwrap().clone();
+        let flex_ids: Vec<u8> = flex.iter().map(|a| a.id).collect();
+        let fads: Vec<lsa::Fad> = flex
+            .iter()
+            .filter(|a| a.advertise_definition)
+            .map(flex_fad)
+            .collect();
         let max_metric = max_metric || host_router;
         let mut router_lsa_installed = false;
         let snapshot: Vec<(LinkConfig, LinkStatus)> = self
@@ -811,7 +818,12 @@ impl LinkManager {
                 local_router_id,
                 lsa::LSA_TYPE_OPAQUE_AREA,
                 lsa::ROUTER_INFO_LINK_STATE_ID,
-                LsaBody::Opaque(lsa::encode_router_info_sr(router_info_caps, srgb)),
+                LsaBody::Opaque(lsa::encode_router_info_sr(
+                    router_info_caps,
+                    srgb,
+                    &flex_ids,
+                    &fads,
+                )),
             );
 
             // RFC 3630 TE and RFC 7684 extended LSAs; `withdraw_undesired` also flushes them when the
@@ -1409,4 +1421,23 @@ struct SourceView {
     asbrs: Vec<(Ipv4Addr, u32)>,
     own_prefixes: HashSet<Ipv4Net>,
     own_asbrs: HashSet<Ipv4Addr>,
+}
+
+/// The FAD (RFC 9350 §5.1) of one configured flexible algorithm.
+fn flex_fad(a: &nos_proto::FlexAlgorithm) -> lsa::Fad {
+    lsa::Fad {
+        algorithm: a.id,
+        metric_type: match a.metric_type {
+            nos_proto::FlexMetricType::Igp => lsa::FAD_METRIC_IGP,
+            nos_proto::FlexMetricType::Delay => lsa::FAD_METRIC_DELAY,
+            nos_proto::FlexMetricType::Te => lsa::FAD_METRIC_TE,
+        },
+        calc_type: 0,
+        priority: a.priority(),
+        exclude: lsa::groups_to_words(&a.exclude_admin_groups),
+        include_any: lsa::groups_to_words(&a.include_any_admin_groups),
+        include_all: lsa::groups_to_words(&a.include_all_admin_groups),
+        flags: Vec::new(),
+        srlg: false,
+    }
 }

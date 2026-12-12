@@ -1270,6 +1270,7 @@ fn to_prefix_routes(
                 tag: e.tag,
                 evpn: evpn_info(e, evpn),
                 backup_tunnel: e.backup_tunnel,
+                backup_labels: e.backup_labels.clone(),
                 mpls_labels: e.next_hops.iter().map(|h| h.labels.clone()).collect(),
                 weights: if e.next_hops.iter().any(|h| h.weight.is_some()) {
                     e.next_hops.iter().map(|h| h.weight.unwrap_or(1)).collect()
