@@ -5,6 +5,10 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Test/lab-only binary: never built by a plain `cargo build` (#2011).
+stub = []
+
 [lints]
 workspace = true
 
@@ -27,3 +31,8 @@ tempfile   = { workspace = true }
 serde      = { workspace = true }
 futures    = { workspace = true }
 tokio-util = { workspace = true }
+
+[[bin]]
+name = "nos-ntp-stub"
+path = "src/main.rs"
+required-features = ["stub"]

@@ -68,6 +68,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 
 ### Changed
 
+- **Packaging**: `packaging/manifest.json` says what an image must provide. The production image no longer ships `nos-provision`, a plain `cargo build` no longer builds it or the test stubs, and `/var/lib/nos` is now `0750` (group `nos` only). See `docs/architecture/image-manifest.md`.
 - **BFD**: a multihop session no longer needs TTL 254 by default: it accepts any TTL until `max-hops N` (floor `256 - N`, GTSM) or `minimum-ttl` (wins) is set; a saved explicit `minimum-ttl 254` keeps 254 (#1857).
 - **OSPFv3**: the Intra-Area-Prefix TLV of the extended LSAs carries a 24-bit metric (RFC 8362), LA prefixes advertise metric 0, the Network-LSA Options are the OR of the Link-LSA Options of the DR and its Full neighbors, and at the 32-bit wrap of the authentication sequence number the persisted boot count is bumped and the low half restarts at 0.
 

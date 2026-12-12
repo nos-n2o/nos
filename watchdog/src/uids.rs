@@ -46,14 +46,14 @@ pub const fn role_uid(role: Role) -> Option<u32> {
 }
 
 /// Creates (idempotently) `<base>/<role>` for every daemon role, `0700`
-/// `nos-<role>:<gid>`; `base` itself becomes `0755` owned by `owner` (the
-/// watchdog) so this works on a volume an older image left `nos:nos`.
+/// `nos-<role>:<gid>`; `base` itself becomes `0750` owned by `owner` (the
+/// watchdog), group `nos` alone may enter it, so this works on a volume an older image left `nos:nos`.
 /// Needs `CAP_CHOWN` (the image's file cap on `nos-watchdogd`).
 pub fn ensure_state_dirs(base: &Path, owner: (u32, u32), gid: u32) -> anyhow::Result<()> {
     std::fs::create_dir_all(base).with_context(|| format!("creating {}", base.display()))?;
     chown(base, Some(owner.0), Some(owner.1))
         .with_context(|| format!("chown {}", base.display()))?;
-    std::fs::set_permissions(base, std::fs::Permissions::from_mode(0o755))?;
+    std::fs::set_permissions(base, std::fs::Permissions::from_mode(0o750))?;
     for (role, uid) in Role::ALL
         .into_iter()
         .filter_map(|r| role_uid(r).map(|u| (r, u)))
@@ -130,7 +130,7 @@ mod tests {
             ensure_state_dirs(&base, (me.uid(), me.gid()), me.gid()).unwrap();
             let m = std::fs::metadata(base.join("configd")).unwrap();
             assert_eq!((m.mode() & 0o7777, m.uid()), (0o700, 10001));
-            assert_eq!(std::fs::metadata(&base).unwrap().mode() & 0o7777, 0o755);
+            assert_eq!(std::fs::metadata(&base).unwrap().mode() & 0o7777, 0o750);
         } else {
             let e = format!("{:#}", r.unwrap_err());
             assert!(e.contains("configd"), "{e}");
