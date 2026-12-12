@@ -29,7 +29,7 @@ FROM chef AS deps
 ARG CARGO_FEATURES=
 # The one list of image binaries. The cook and the build step must select the same
 # packages and features, or the dependencies compile twice.
-ARG BINS="--bin nos-configd --bin nos-bgpd --bin nos-ribd --bin nos-interfaced --bin nos-logd --bin nos-ospfd --bin nos-ospfv3d --bin nos-isisd --bin nos-lacpd --bin nos-lldpd --bin nos-udldd --bin nos-ztpd --bin nos-ntpd --bin nos-probed --bin nos-relayd --bin nos-mrouted --bin nos-stpd --bin nos-acld --bin nos-radvd --bin nos-vrrpd --bin nos-bfdd --bin nos-fdbd --bin nos-restd --bin nos-sshd --bin nos-watchdogd --bin nos-sandbox-exec --bin nos --bin nos-provision --bin nos-rtr-stub --bin nos-route-stub --bin nos-radius-stub --bin nos-tacacs-stub --bin nos-ztp-stub --bin nos-ntp-stub"
+ARG BINS="--bin nos-configd --bin nos-bgpd --bin nos-ribd --bin nos-interfaced --bin nos-logd --bin nos-ospfd --bin nos-ospfv3d --bin nos-isisd --bin nos-lacpd --bin nos-lldpd --bin nos-udldd --bin nos-ztpd --bin nos-ntpd --bin nos-probed --bin nos-relayd --bin nos-mrouted --bin nos-sflowd --bin nos-stpd --bin nos-acld --bin nos-radvd --bin nos-vrrpd --bin nos-bfdd --bin nos-fdbd --bin nos-restd --bin nos-sshd --bin nos-watchdogd --bin nos-sandbox-exec --bin nos --bin nos-provision --bin nos-rtr-stub --bin nos-route-stub --bin nos-radius-stub --bin nos-tacacs-stub --bin nos-ztp-stub --bin nos-ntp-stub"
 COPY --from=planner /app/recipe.json .
 # BINS is a flag list: it must split into words.
 # hadolint ignore=SC2086
@@ -86,6 +86,7 @@ RUN groupadd --system --gid 991 nos \
     && useradd --system --uid 10021 --gid nos --no-create-home --home-dir /nonexistent nos-probed \
     && useradd --system --uid 10022 --gid nos --no-create-home --home-dir /nonexistent nos-vrrpd \
     && useradd --system --uid 10023 --gid nos --no-create-home --home-dir /nonexistent nos-mrouted \
+    && useradd --system --uid 10024 --gid nos --no-create-home --home-dir /nonexistent nos-sflowd \
     && mkdir -p /run/nos /var/lib/nos \
     && chown nos-wd:nos /run/nos && chmod 1770 /run/nos \
     && chown nos-wd:nos /var/lib/nos
@@ -110,6 +111,7 @@ COPY --from=builder /app/target/release/nos-ntpd       /usr/local/bin/nos-ntpd
 COPY --from=builder /app/target/release/nos-probed     /usr/local/bin/nos-probed
 COPY --from=builder /app/target/release/nos-relayd     /usr/local/bin/nos-relayd
 COPY --from=builder /app/target/release/nos-mrouted    /usr/local/bin/nos-mrouted
+COPY --from=builder /app/target/release/nos-sflowd     /usr/local/bin/nos-sflowd
 COPY --from=builder /app/target/release/nos-bfdd       /usr/local/bin/nos-bfdd
 COPY --from=builder /app/target/release/nos-fdbd       /usr/local/bin/nos-fdbd
 COPY --from=builder /app/target/release/nos-restd      /usr/local/bin/nos-restd
@@ -141,6 +143,8 @@ COPY --from=builder /app/target/release/nos-provision  /usr/local/bin/nos-provis
 # socket per LLDP-enabled interface (see lldp/CLAUDE.md).
 # nos-udldd needs CAP_NET_RAW for one raw AF_PACKET socket per UDLD-enabled
 # interface (see udld/CLAUDE.md).
+# nos-sflowd needs CAP_NET_ADMIN (SO_BINDTODEVICE into a collector VRF, psample
+# netlink), see sflow/CLAUDE.md.
 # nos-ztpd needs CAP_NET_ADMIN (address and route on the DHCP link, rtnetlink),
 # CAP_NET_RAW (SO_BINDTODEVICE) and CAP_NET_BIND_SERVICE (UDP port 68), see ztp/CLAUDE.md.
 # nos-ntpd needs CAP_SYS_TIME (clock_settime, clock_adjtime) and nothing else: it
@@ -194,6 +198,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && setcap 'cap_sys_time=ep' /usr/local/bin/nos-ntpd \
     && setcap 'cap_net_raw=ep' /usr/local/bin/nos-probed \
     && setcap 'cap_net_admin,cap_net_raw=ep' /usr/local/bin/nos-mrouted \
+    && setcap 'cap_net_admin=ep' /usr/local/bin/nos-sflowd \
     && setcap 'cap_net_raw,cap_net_bind_service=ep' /usr/local/bin/nos-relayd \
     && setcap 'cap_net_raw=ep' /usr/local/bin/nos-stpd \
     && setcap 'cap_net_admin=ep' /usr/local/bin/nos-acld \

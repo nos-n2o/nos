@@ -12,8 +12,8 @@ use tracing::{error, info, warn};
 use super::{resolve, Engine};
 use crate::compile::Compiled;
 use crate::driver::{Direction, Driver, L2Filter};
-use crate::l2::{mirror_counts, storm_counts, StormClass, PRIO_MIRROR};
-use crate::plan::{MirrorDest, MirrorPlan, Plan, StormPlan};
+use crate::l2::{mirror_counts, storm_counts, StormClass, PRIO_MIRROR, PRIO_SFLOW};
+use crate::plan::{MirrorDest, MirrorPlan, Plan, SflowPlan, StormPlan};
 
 type Key = (String, Direction, u16);
 
@@ -30,6 +30,7 @@ pub struct StormActions {
 pub(super) struct State {
     storm: BTreeMap<String, StormPlan>,
     mirrors: Vec<MirrorPlan>,
+    sflow: Option<SflowPlan>,
     /// What each priority holds; `None`: found at start, rewritten or
     /// removed by the next pass.
     held: BTreeMap<Key, (u32, Option<L2Filter>)>,
@@ -47,6 +48,7 @@ impl State {
     pub(super) fn set_plan(&mut self, plan: &Plan) {
         self.storm.clone_from(&plan.storm);
         self.mirrors.clone_from(&plan.mirrors);
+        self.sflow.clone_from(&plan.sflow);
     }
 }
 
@@ -124,6 +126,17 @@ impl<D: Driver> Engine<D> {
                     want.insert(
                         (dev.clone(), Direction::In, class.prio()),
                         (link.ifindex, L2Filter::Storm { class, rate, burst }),
+                    );
+                }
+            }
+        }
+        if let Some(sf) = &self.l2.sflow {
+            for device in &sf.devices {
+                let resolved = resolve(device, &self.links);
+                if let Some(link) = resolved.ok().and_then(|n| self.links.links.get(&n)) {
+                    want.insert(
+                        (link.name.clone(), Direction::In, PRIO_SFLOW),
+                        (link.ifindex, L2Filter::Sflow { rate: sf.rate }),
                     );
                 }
             }
@@ -400,6 +413,9 @@ fn log_set(key: &Key, f: &L2Filter, st: &State, links: &crate::link_client::Link
     match f {
         L2Filter::Storm { class, rate, burst } => {
             info!(interface = %key.0, class = %class.name(), rate_pps = rate, burst, "storm control installed");
+        }
+        L2Filter::Sflow { rate } => {
+            info!(interface = %key.0, rate, "sflow sampling installed");
         }
         L2Filter::Mirror(dests) => {
             for m in &st.mirrors {

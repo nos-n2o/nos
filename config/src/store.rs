@@ -1362,7 +1362,17 @@ where
 /// with the config as the cross-reference context, plus the syslog trust anchors.
 pub fn validate_config(config: &Config) -> Result<(), ConfigError> {
     config.validate_with(config)?;
+    check_timezone(config)?;
     check_syslog_trust_anchors(config)
+}
+
+/// `timezone` must be in jiff's bundled zone database (#1774). Done here,
+/// not in `nos-proto`'s garde rules: proto must not carry the zone data (it
+/// only bounds length and charset).
+fn check_timezone(config: &Config) -> Result<(), ConfigError> {
+    jiff::tz::TimeZone::get(&config.timezone)
+        .map(|_| ())
+        .map_err(|_| ConfigError::UnknownTimezone(config.timezone.clone()))
 }
 
 /// A syslog server's `trust_anchor` must parse as PEM certificates. Done here,
@@ -2614,6 +2624,20 @@ mod tests {
             matches!(err, ConfigError::SyslogTrustAnchor { .. }),
             "{err}"
         );
+    }
+
+    #[test]
+    fn timezone_must_be_in_the_zone_database() {
+        let mut c = Config::default();
+        for ok in ["UTC", "Europe/Paris", "Asia/Kolkata", "America/St_Johns"] {
+            c.timezone = ok.into();
+            validate_config(&c).unwrap_or_else(|e| panic!("{ok}: {e}"));
+        }
+        c.timezone = "Mars/Olympus".into();
+        assert!(matches!(
+            validate_config(&c),
+            Err(ConfigError::UnknownTimezone(_))
+        ));
     }
 
     /// `ConfigOp` cannot construct two `BgpInstance`s with the same name

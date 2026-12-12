@@ -202,6 +202,7 @@ mod tests {
             out_ifindex: oif,
             cookie: cookie.map(|c| c.to_be_bytes().to_vec()),
             data: Vec::new(),
+            ..Sample::default()
         }
     }
 

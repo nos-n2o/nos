@@ -736,6 +736,7 @@ async fn queries_and_pushes_are_gated_by_role_over_the_live_server() {
         Role::Ospfv3d,
         Role::Fdbd,
         Role::Stpd,
+        Role::Sflowd,
     ];
     for role in Role::ALL {
         // A query: a real reply for the allow list, a closed connection else.

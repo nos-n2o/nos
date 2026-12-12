@@ -95,6 +95,7 @@ fn vrf_resolver(role: Role) -> bool {
             | Role::Fdbd
             | Role::Bfdd
             | Role::Ntpd
+            | Role::Sflowd
             | Role::Relayd
             | Role::Probed
             | Role::Mrouted

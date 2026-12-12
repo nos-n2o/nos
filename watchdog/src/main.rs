@@ -345,6 +345,18 @@ struct Args {
     #[arg(long, default_value = "/run/nos/mrouted.sock")]
     mrouted_listen_socket: PathBuf,
 
+    /// Path to the nos-sflowd binary to supervise (sFlow v5 agent, #1800).
+    #[arg(long, default_value = "/usr/local/bin/nos-sflowd")]
+    sflowd_bin: PathBuf,
+
+    /// Extra arguments forwarded to nos-sflowd.
+    #[arg(long = "sflowd-arg", allow_hyphen_values = true)]
+    sflowd_flags: Vec<String>,
+
+    /// Unix socket nos-sflowd listens on; served out for `ServiceRef::Sflow`.
+    #[arg(long, default_value = "/run/nos/sflow.sock")]
+    sflowd_listen_socket: PathBuf,
+
     /// Path to nos-configd's IPC Unix socket, used by the watchdog itself to
     /// subscribe to BGP instance and routing table changes. Independent of
     /// `--configd-arg`, which is an opaque pass-through to the child — if
@@ -607,6 +619,7 @@ async fn main() -> anyhow::Result<()> {
             relay: args.relayd_listen_socket,
             vrrp: args.vrrpd_listen_socket.clone(),
             mrouted: args.mrouted_listen_socket,
+            sflow: args.sflowd_listen_socket.clone(),
         },
         pki.clone(),
     )
@@ -752,6 +765,13 @@ impl FixedSupervision<'_> {
                 Role::Mrouted,
                 Some(&args.mrouted_listen_socket),
                 args.mrouted_flags.clone(),
+            ),
+            (
+                "nos-sflowd",
+                args.sflowd_bin.clone(),
+                Role::Sflowd,
+                Some(&args.sflowd_listen_socket),
+                args.sflowd_flags.clone(),
             ),
         ];
         fixed

@@ -3,6 +3,7 @@
 This page covers what is configured once per router rather than per protocol: its name, who may log in, the REST API as the operator sets it up, the log, saving the configuration, and the start-up options of the router itself.
 
 - [Hostname](#hostname)
+- [Timezone](#timezone)
 - [Users and passwords](#users-and-passwords)
 - [The REST API](#the-rest-api)
 - [Logs](#logs)
@@ -40,6 +41,18 @@ A hostname is 1 to 253 characters: ASCII letters, digits and hyphens, not starti
 - A physical interface name is a kernel device name and is limited to 15 characters. `loopback-<table>` and bonds are exempt: their kernel devices are named from ids.
 - User names follow their own rule (see [Users and passwords](#users-and-passwords)).
 - Upgrading: a saved configuration holding a name that breaks the rule fails validation when `nos-configd` loads it. Rename the object in the saved file before upgrading.
+
+## Timezone
+
+`set timezone <zone>` sets the zone the shell shows times in. The default is `UTC`.
+
+```
+nos(name)> set timezone Europe/Paris
+```
+
+- A zone is an IANA name such as `Europe/Paris`, `Asia/Kolkata` (+05:30) or `America/St_Johns` (-03:30), 1 to 64 characters. The zone data is built into `nos-configd`, so the router needs no `/usr/share/zoneinfo`. A name it does not know fails the commit.
+- `show logs` prints `YYYY-MM-DDTHH:MM:SS.mmm+01:00` (RFC 3339 with the real offset, `Z` when the offset is 0). `show history` prints `YYYY-MM-DD HH:MM:SS` and names the zone in its column header (`replaced (Europe/Paris)`). Daylight saving follows the zone.
+- **Display only.** The REST API, the log store, stored config and logs sent to a syslog collector stay in UTC. If `nos` cannot read the configuration or the name is unknown to it, it falls back to UTC and the command still works.
 
 ## Users and passwords
 
@@ -355,6 +368,7 @@ REST paths are relative to `/v1/transactions/{tx}/`.
 | Field | CLI | REST path and body | Type, default | Validation | Effect | Check with |
 |---|---|---|---|---|---|---|
 | hostname | `set hostname <name>` | `hostname`, `"edge-1"` | string, `nos` | 1-253 characters; letters, digits, `-`; no leading or trailing `-` | Shell prompt, LLDP System Name | the prompt, `show config` |
+| timezone | `set timezone <zone>` | `timezone`, `"Europe/Paris"` | string, `UTC` | 1-64 characters; letters, digits, `_ + - /`; a zone in the built-in database (checked at commit) | Time zone of `show logs` and `show history` | `show logs`, `show history` |
 | user | `set user <name> password <password>` / `delete user <name>` | `user/{name}`, `{"name":"alice","password":"…"}` | list, `admin`/`admin` on a new router | name 1-64 characters, PRECIS, unique; at least one user | Who may log in | `show config` |
 | user password | `set user <name> password <password>` | `user/{name}/password`, `"…"` | clear text in, argon2id hash stored | none | The user's password | a login |
 | logging syslog | `set logging syslog <name> address <ip>` / `delete logging syslog <name>` | `logging/syslog/{name}`, `{"name":"c1","address":"192.0.2.9"}` | list, empty | name 1-64 characters, unique | Exports every log entry to that collector | the collector, `docker logs` of the router |

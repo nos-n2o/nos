@@ -307,6 +307,7 @@ fn lab() -> Lab {
         ("isis", "isisd", "i1"),
         ("ztp", "ztpd", ""),
         ("ntp", "ntpd", ""),
+        ("sflow", "sflowd", ""),
         ("relay", "relayd", ""),
         ("probe", "probed", ""),
     ] {
@@ -395,6 +396,14 @@ fn lab() -> Lab {
                     last_slew: None,
                     panic: None,
                     servers: vec![],
+                })]
+            }),
+            "sflow" => serve(role, name, &path, |_: nos_proto::SflowRequest| {
+                vec![nos_proto::SflowEvent::Status(nos_proto::SflowStatus {
+                    sampling_rate: 4096,
+                    polling_interval: 30,
+                    collectors: vec![],
+                    interfaces: vec![],
                 })]
             }),
             "relay" => serve(role, name, &path, |_: nos_proto::RelayRequest| {
@@ -528,6 +537,7 @@ fn lab() -> Lab {
                 ServiceRef::Mrouted => "mrouted",
                 ServiceRef::Ztp => "ztp",
                 ServiceRef::Ntp => "ntp",
+                ServiceRef::Sflow => "sflow",
                 ServiceRef::Relay => "relay",
                 ServiceRef::Probe => "probe",
                 ServiceRef::Stp => "stp",
@@ -618,6 +628,7 @@ async fn every_show_command_runs_against_its_daemon() {
             "clear fdb nope",
             "show ztp",
             "show ntp",
+            "show sflow",
             "show dhcp-relay",
             "ping 192.0.2.1 count 1",
             "traceroute 192.0.2.1",

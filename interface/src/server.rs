@@ -66,6 +66,8 @@ fn allowed(role: Role, req: &InterfaceRequest) -> bool {
                     | Role::Ospfv3d
                     | Role::Fdbd
                     | Role::Stpd
+                    // Counter samples of the sampled interfaces (#1800).
+                    | Role::Sflowd
             )
         }
         // A kernel dump per query: people and their REST daemon only.
@@ -114,6 +116,8 @@ fn allowed(role: Role, req: &InterfaceRequest) -> bool {
                     | Role::Vrrpd
                     // Unnumbered BGP peers end with their link (#1742).
                     | Role::Bgpd
+                    // The ifindex of a sampled interface (#1800).
+                    | Role::Sflowd
             )
         }
         InterfaceRequest::SetStpPortStates(_) | InterfaceRequest::FlushFdb { .. } => {
@@ -784,12 +788,12 @@ mod authz_tests {
             );
             assert_eq!(
                 allowed(role, &InterfaceRequest::GetInterfaces),
-                query || role == Role::Stpd,
+                query || role == Role::Stpd || role == Role::Sflowd,
                 "{role:?} query"
             );
             assert_eq!(
                 allowed(role, &InterfaceRequest::GetPortAggregates),
-                query || role == Role::Stpd,
+                query || role == Role::Stpd || role == Role::Sflowd,
                 "{role:?} aggregates query"
             );
             assert_eq!(
@@ -871,6 +875,7 @@ mod authz_tests {
                         | Role::Isisd
                         | Role::Stpd
                         | Role::Acld
+                        | Role::Sflowd
                         | Role::Lacpd
                         | Role::Lldpd
                         | Role::Radvd

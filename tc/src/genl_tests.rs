@@ -124,3 +124,17 @@ fn other_families_commands_and_short_messages_are_skipped() {
     assert_eq!((s[0].in_ifindex, s[0].out_ifindex), (7, 0));
     assert_eq!((s[0].cookie.clone(), s[0].data.len()), (None, 0));
 }
+
+#[test]
+fn rate_and_original_size_are_decoded() {
+    let mut body = Vec::new();
+    nla(&mut body, PSAMPLE_ATTR_SAMPLE_RATE, &4096u32.to_ne_bytes());
+    nla(&mut body, PSAMPLE_ATTR_ORIGSIZE, &1514u32.to_ne_bytes());
+    let mut m = Vec::new();
+    m.extend_from_slice(&u32::try_from(HEADER + body.len()).unwrap().to_ne_bytes());
+    m.extend_from_slice(&44u16.to_ne_bytes());
+    m.extend_from_slice(&[0; 14]);
+    m.extend_from_slice(&body);
+    let s = samples(&m, 44).unwrap();
+    assert_eq!((s[0].rate, s[0].orig_size), (4096, 1514));
+}

@@ -29,6 +29,7 @@ pub mod radv_client;
 pub mod relay_client;
 pub mod rib_client;
 pub mod session;
+pub mod sflow_client;
 pub mod spec;
 pub mod stp_client;
 pub mod table;

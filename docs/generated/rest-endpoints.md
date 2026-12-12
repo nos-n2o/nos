@@ -89,6 +89,7 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | GET | `/v1/routes/{table}` | One page of a table's routes, best to worst per prefix | show |
 | GET | `/v1/routes/{table}/summary` | A routing table's prefix counts per family and candidates per source | show |
 | GET | `/v1/routes/{table}/{addr}` | Longest-prefix-match lookup | show |
+| GET | `/v1/sflow` | sFlow agent: collectors (datagrams, errors) and sampled interfaces (flow samples, counter samples, drops) | show |
 | GET | `/v1/spanning-tree` | The spanning-tree bridge and every port's role and state (`enabled: false` when the mode is neither rstp nor mstp) | show |
 | GET | `/v1/spanning-tree/counters` | Every spanning-tree port's BPDU and topology-change counters (RFC 4318 names), one row per port and tree | show |
 | GET | `/v1/spanning-tree/domain/{name}` | One broadcast domain's Rapid-PVST+ tree | show |
@@ -110,4 +111,4 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | GET | `/v1/vrrp` | Every VRRP virtual router: state, priorities, Active router, counters | show |
 | GET | `/v1/ztp` | Zero-touch provisioning: state, interface, URL, last error, attempts | show |
 
-1015 more paths address the configuration tree, one per schema node, under `/v1/transactions/{tx}/<path>`. They are listed in `openapi.json` only.
+1027 more paths address the configuration tree, one per schema node, under `/v1/transactions/{tx}/<path>`. They are listed in `openapi.json` only.

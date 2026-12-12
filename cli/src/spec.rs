@@ -1369,6 +1369,17 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         },
         Always,
         Command::ShowNtp),
+    cmd!(["show" "sflow"],
+        Doc::Local {
+            summary: "Show the sFlow agent status.",
+            detail: "Queries nos-sflowd (resolved via nos-watchdogd): the sampling rate and \
+                     counter polling interval, per collector the datagrams sent and the \
+                     errors, and per sampled interface the flow samples, the counter \
+                     samples, the estimated packets seen (sample pool) and the samples the \
+                     kernel dropped.",
+        },
+        Always,
+        Command::ShowSflow),
     cmd!(["show" "vrrp"],
         Doc::Local {
             summary: "Show every VRRP virtual router.",

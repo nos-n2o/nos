@@ -149,7 +149,9 @@ pub const CTRL_ATTR_MCAST_GRP_ID: u16 = 2;
 pub const PSAMPLE_CMD_SAMPLE: u8 = 0;
 pub const PSAMPLE_ATTR_IIFINDEX: u16 = 0;
 pub const PSAMPLE_ATTR_OIFINDEX: u16 = 1;
+pub const PSAMPLE_ATTR_ORIGSIZE: u16 = 2;
 pub const PSAMPLE_ATTR_SAMPLE_GROUP: u16 = 3;
+pub const PSAMPLE_ATTR_SAMPLE_RATE: u16 = 5;
 pub const PSAMPLE_ATTR_DATA: u16 = 6;
 pub const PSAMPLE_ATTR_USER_COOKIE: u16 = 15;
 

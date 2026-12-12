@@ -108,6 +108,7 @@ async fn env_with_limits(users: Vec<User>, limits: Limits) -> Env {
             vrrp: "/run/nos/vrrp.sock".into(),
             relay: "/run/nos/relay.sock".into(),
             mrouted: "/run/nos/mrouted.sock".into(),
+            sflow: "/run/nos/sflow.sock".into(),
         },
         pki.clone(),
         limits,

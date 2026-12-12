@@ -72,6 +72,8 @@ pub mod redact;
 /// Routing tables / VRFs (`RoutingTable`) and the protocol instances bound to each.
 pub mod routing_table;
 pub mod sbfd;
+/// sFlow v5 agent settings (`SflowSettings`, #1800).
+pub mod sflow;
 pub mod spanning_tree;
 /// One static route (`StaticRoute`) of a static routing instance.
 pub mod static_route;
@@ -172,6 +174,10 @@ pub use routing_table::{
     REDISTRIBUTE_TAG_DEFAULT, REST_API_PORT_DEFAULT, SSH_SERVER_PORT_DEFAULT,
 };
 pub use sbfd::{SbfdReflector, SbfdReflectorKey};
+pub use sflow::{
+    SflowCollector, SflowSettings, MAX_SFLOW_COLLECTORS, SFLOW_POLLING_DEFAULT, SFLOW_PORT_DEFAULT,
+    SFLOW_RATE_DEFAULT, SFLOW_RATE_MAX,
+};
 pub use spanning_tree::{MstInstance, SpanningTree, StpForceVersion, StpMode, StpRegion};
 pub use static_route::{StaticNextHop, StaticRoute};
 pub use static_routing_instance::StaticRoutingInstance;
@@ -188,7 +194,7 @@ pub use ztp::ZtpSettings;
 use garde::Validate;
 use serde::{Deserialize, Serialize};
 
-use crate::validators::hostname_charset;
+use crate::validators::{hostname_charset, timezone_charset};
 use nos_proto_derive::Cli;
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -456,6 +462,20 @@ pub struct Config {
     #[garde(custom(|m: &Option<MacMatch>, _ctx: &Config| vrrp::valid_anycast_mac(m.as_ref())))]
     #[cli(topic = AnycastGatewayMac, words = "anycast-gateway-mac")]
     pub anycast_gateway_mac: Option<MacMatch>,
+
+    /// System time zone (IANA name, e.g. `Europe/Paris`), used by `nos` to
+    /// show times (#1774). Stored data, REST and forwarded logs stay UTC.
+    /// `nos-configd` rejects a name it does not know at commit.
+    #[serde(default = "default_timezone")]
+    #[garde(length(min = 1, max = 64), custom(|t, _ctx: &Config| timezone_charset(t)))]
+    #[cli(topic = Timezone, words = "timezone")]
+    pub timezone: String,
+
+    /// sFlow v5 agent (`nos-sflowd`, #1800).
+    #[serde(default)]
+    #[garde(dive, custom(|s: &SflowSettings, ctx: &Config| sflow::valid_sflow(s, ctx)))]
+    #[cli(topic = Sflow, words = "sflow")]
+    pub sflow: SflowSettings,
 }
 
 impl Config {
@@ -518,8 +538,14 @@ impl Default for Config {
             dhcp_relay_profiles: Vec::new(),
             probe_policy: ProbePolicy::default(),
             anycast_gateway_mac: None,
+            timezone: default_timezone(),
+            sflow: SflowSettings::default(),
         }
     }
+}
+
+fn default_timezone() -> String {
+    "UTC".to_string()
 }
 
 fn default_hostname() -> String {
@@ -567,6 +593,23 @@ mod tests {
     #[test]
     fn default_hostname_is_nos() {
         assert_eq!(Config::default().hostname, "nos");
+    }
+
+    #[test]
+    fn timezone_defaults_to_utc_and_checks_charset() {
+        let mut cfg = Config::default();
+        assert_eq!(cfg.timezone, "UTC");
+        cfg.timezone = "America/Port-au-Prince".into();
+        cfg.validate_with(&cfg).unwrap();
+        for bad in ["", "Europe/Par is", "..", "/etc", &"a".repeat(65)] {
+            cfg.timezone = bad.into();
+            assert!(cfg.validate_with(&cfg).is_err(), "{bad:?}");
+        }
+        let mut v = serde_json::to_value(Config::default()).unwrap();
+        v.as_object_mut().unwrap().remove("timezone");
+        v.as_object_mut().unwrap().remove("sflow");
+        let old: Config = serde_json::from_value(v).unwrap();
+        assert_eq!(old.timezone, "UTC");
     }
 
     #[test]

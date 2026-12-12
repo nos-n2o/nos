@@ -22,7 +22,7 @@ clap       = { workspace = true }
 anyhow     = { workspace = true }
 thiserror  = { workspace = true }
 reedline   = { workspace = true }
-time       = { workspace = true }
+jiff       = { workspace = true }
 nos-rpl    = { workspace = true }
 rpassword  = { workspace = true }
 crossterm  = { workspace = true }

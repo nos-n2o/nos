@@ -16,6 +16,8 @@ pub enum ConfigError {
     NoAdminLeft,
     #[error("validation failed: syslog server '{server}': tls trust-anchor is not a PEM certificate: {reason}")]
     SyslogTrustAnchor { server: String, reason: String },
+    #[error("validation failed: timezone '{0}' is not in the zone database")]
+    UnknownTimezone(String),
     #[error(
         "validation failed: password hash upgrade refused: no such user, stale hash, or not a hash"
     )]
@@ -118,6 +120,7 @@ mod tests {
                 server: "s".into(),
                 reason: "r".into(),
             },
+            ConfigError::UnknownTimezone("x".into()),
             ConfigError::HashUpgradeRefused,
             ConfigError::PasswordResetRefused,
             ConfigError::SshHostKeyRefused,

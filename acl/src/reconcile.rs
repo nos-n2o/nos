@@ -31,6 +31,7 @@ pub async fn run(
         // Storm control (#1778) and mirror sessions (#1777).
         DiffScope::SwitchingProfiles,
         DiffScope::MirrorSessions,
+        DiffScope::Sflow,
     ];
     let mut compiler = Compiler::default();
     while !*shutdown.borrow() {

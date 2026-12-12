@@ -53,6 +53,7 @@ fn plan(acl: &Arc<Compiled>, at: &[(Device, Direction)]) -> Plan {
         flowspec: BTreeMap::new(),
         storm: BTreeMap::default(),
         mirrors: Vec::new(),
+        sflow: None,
         pbr: BTreeMap::new(),
         redirects: BTreeMap::new(),
         pbr_acls: Vec::new(),

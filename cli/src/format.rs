@@ -1,6 +1,7 @@
 use std::fmt::Write as _;
 use std::net::Ipv4Addr;
 
+use jiff::{tz::TimeZone, Timestamp};
 use nos_proto::{
     Config, ConfigDiff, DiffStatus, EvpnRouteSummary, FieldDiff, FlowspecRouteSummary,
     InterfaceAddress, InterfaceStatus, LacpMuxState, LacpRate, LacpReceiveState, LinkOper,
@@ -8,7 +9,6 @@ use nos_proto::{
     PortAggregateStatus, PrefixRoutes, RouteSourceKind, SectionDiff, SubinterfaceStatus,
     TransactionSnapshot,
 };
-use time::OffsetDateTime;
 
 use nos_proto::cli::render;
 
@@ -1741,18 +1741,25 @@ fn render_log_level(level: LogLevel) -> &'static str {
     }
 }
 
-/// `YYYY-MM-DD HH:MM:SS` (UTC) of Unix `secs`, or the number when out of range.
-pub fn utc(secs: u64) -> String {
+/// The zone `nos` shows times in (#1774): `Config.timezone`, or UTC when the
+/// name is unknown to the zone database (a display never fails).
+pub fn zone(name: &str) -> TimeZone {
+    TimeZone::get(name).unwrap_or(TimeZone::UTC)
+}
+
+/// `YYYY-MM-DD HH:MM:SS` in `tz` of Unix `secs`, or the number when out of range.
+pub fn wall(secs: u64, tz: &TimeZone) -> String {
     i64::try_from(secs)
         .ok()
-        .and_then(|s| OffsetDateTime::from_unix_timestamp(s).ok())
+        .and_then(|s| Timestamp::from_second(s).ok())
         .map_or_else(
             || secs.to_string(),
-            |dt| {
+            |t| {
+                let dt = t.to_zoned(tz.clone());
                 format!(
                     "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
                     dt.year(),
-                    u8::from(dt.month()),
+                    dt.month(),
                     dt.day(),
                     dt.hour(),
                     dt.minute(),
@@ -1762,22 +1769,36 @@ pub fn utc(secs: u64) -> String {
         )
 }
 
-/// Render one log entry as one line: `<timestamp> <LEVEL> <source> <target>: <message> {fields}`.
-pub fn render_log_entry(entry: &LogEntry) -> String {
-    sanitize(&render_log_entry_raw(entry)).into_owned()
+/// `YYYY-MM-DD HH:MM:SS` (UTC) of Unix `secs`, or the number when out of range.
+pub fn utc(secs: u64) -> String {
+    wall(secs, &TimeZone::UTC)
 }
 
-fn render_log_entry_raw(entry: &LogEntry) -> String {
-    let timestamp = i64::try_from(entry.timestamp_ms)
+/// RFC 3339 with milliseconds and the zone's real offset (`Z` for +00:00).
+fn rfc3339_ms(ms: u64, tz: &TimeZone) -> String {
+    i64::try_from(ms)
         .ok()
-        .and_then(|ms| OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000).ok())
+        .and_then(|ms| Timestamp::from_millisecond(ms).ok())
         .map_or_else(
-            || entry.timestamp_ms.to_string(),
-            |dt| {
+            || ms.to_string(),
+            |t| {
+                let dt = t.to_zoned(tz.clone());
+                let off = dt.offset().seconds();
+                let zone = if off == 0 {
+                    "Z".to_string()
+                } else {
+                    let a = off.abs();
+                    format!(
+                        "{}{:02}:{:02}",
+                        if off < 0 { '-' } else { '+' },
+                        a / 3600,
+                        a % 3600 / 60
+                    )
+                };
                 format!(
-                    "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+                    "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}{zone}",
                     dt.year(),
-                    u8::from(dt.month()),
+                    dt.month(),
                     dt.day(),
                     dt.hour(),
                     dt.minute(),
@@ -1785,7 +1806,21 @@ fn render_log_entry_raw(entry: &LogEntry) -> String {
                     dt.millisecond()
                 )
             },
-        );
+        )
+}
+
+/// Render one log entry as one line: `<timestamp> <LEVEL> <source> <target>: <message> {fields}`.
+pub fn render_log_entry(entry: &LogEntry) -> String {
+    sanitize(&render_log_entry_raw(entry, &TimeZone::UTC)).into_owned()
+}
+
+/// `render_log_entry` with the timestamp shown in `tz`.
+pub fn render_log_entry_in(entry: &LogEntry, tz: &TimeZone) -> String {
+    sanitize(&render_log_entry_raw(entry, tz)).into_owned()
+}
+
+fn render_log_entry_raw(entry: &LogEntry, tz: &TimeZone) -> String {
+    let timestamp = rfc3339_ms(entry.timestamp_ms, tz);
     let base = format!(
         "{timestamp} {:>5} {} {}: {}",
         render_log_level(entry.level),
@@ -1809,16 +1844,21 @@ fn render_log_entry_raw(entry: &LogEntry) -> String {
 /// oldest-first from `nos-logd`) — used for both `show log` (a snapshot) and
 /// each streamed line of `show log --follow`.
 pub fn render_log_entries(entries: &[LogEntry]) -> String {
-    sanitize(&render_log_entries_raw(entries)).into_owned()
+    sanitize(&render_log_entries_raw(entries, &TimeZone::UTC)).into_owned()
 }
 
-fn render_log_entries_raw(entries: &[LogEntry]) -> String {
+/// `render_log_entries` with the timestamps shown in `tz`.
+pub fn render_log_entries_in(entries: &[LogEntry], tz: &TimeZone) -> String {
+    sanitize(&render_log_entries_raw(entries, tz)).into_owned()
+}
+
+fn render_log_entries_raw(entries: &[LogEntry], tz: &TimeZone) -> String {
     if entries.is_empty() {
         return none(None, "log entries");
     }
     entries
         .iter()
-        .map(render_log_entry)
+        .map(|e| render_log_entry_in(e, tz))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -2784,10 +2824,12 @@ pub fn render_diff(diff: &ConfigDiff, color: bool) -> String {
         isis_instances,
         isis_profiles,
         anycast_gateway_mac,
+        timezone,
+        sflow,
     } = diff;
     let mut lines = Vec::new();
 
-    for field in hostname.iter().chain(anycast_gateway_mac) {
+    for field in hostname.iter().chain(anycast_gateway_mac).chain(timezone) {
         render_field_diff(&mut lines, field, "", color);
     }
     for field in lldp
@@ -2801,6 +2843,7 @@ pub fn render_diff(diff: &ConfigDiff, color: bool) -> String {
         .chain(dns)
         .chain(ntp)
         .chain(probe_policy)
+        .chain(sflow)
         .chain(admin)
     {
         render_field_diff(&mut lines, field, "", color);
@@ -2958,6 +3001,41 @@ fn emphasize_middle(chars: &[char], prefix: usize, suffix: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn times_render_in_the_configured_zone() {
+        // 2023-11-14 22:13:20 UTC (winter) and 2023-07-14 22:13:20 UTC (summer).
+        let (w, su) = (1_700_000_000_u64, 1_689_372_800_u64);
+        let paris = zone("Europe/Paris");
+        assert_eq!(wall(w, &paris), "2023-11-14 23:13:20");
+        assert_eq!(wall(su, &paris), "2023-07-15 00:13:20");
+        assert_eq!(wall(w, &zone("Asia/Kolkata")), "2023-11-15 03:43:20");
+        assert_eq!(wall(w, &zone("America/St_Johns")), "2023-11-14 18:43:20");
+        assert_eq!(wall(w, &zone("UTC")), utc(w));
+        // Unknown name: UTC, never an error.
+        assert_eq!(wall(w, &zone("Mars/Olympus")), utc(w));
+        assert_eq!(
+            rfc3339_ms(w * 1000 + 7, &paris),
+            "2023-11-14T23:13:20.007+01:00"
+        );
+        assert_eq!(
+            rfc3339_ms(su * 1000, &paris),
+            "2023-07-15T00:13:20.000+02:00"
+        );
+        assert_eq!(
+            rfc3339_ms(w * 1000, &zone("Asia/Kolkata")),
+            "2023-11-15T03:43:20.000+05:30"
+        );
+        assert_eq!(
+            rfc3339_ms(w * 1000, &zone("America/St_Johns")),
+            "2023-11-14T18:43:20.000-03:30"
+        );
+        assert_eq!(
+            rfc3339_ms(w * 1000, &zone("UTC")),
+            "2023-11-14T22:13:20.000Z"
+        );
+        assert_eq!(rfc3339_ms(u64::MAX, &paris), u64::MAX.to_string());
+    }
+
     #[test]
     fn utc_formats_a_unix_time() {
         assert_eq!(utc(1_700_000_000), "2023-11-14 22:13:20");

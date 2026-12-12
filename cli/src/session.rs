@@ -115,6 +115,7 @@ pub enum Resolved {
     },
     ShowZtp,
     ShowNtp,
+    ShowSflow,
     ShowDhcpRelay,
     ClearUdld {
         interface: String,
@@ -411,6 +412,7 @@ impl Resolved {
             | Resolved::ShowPimRpHash { .. }
             | Resolved::ShowZtp
             | Resolved::ShowNtp
+            | Resolved::ShowSflow
             | Resolved::ShowDhcpRelay
             | Resolved::ClearUdld { .. }
             | Resolved::ShowInterface { .. }
@@ -536,6 +538,7 @@ pub fn resolve(mode: &Mode, cmd: Command) -> Resolved {
         Command::ShowPimRpHash { table, group } => Resolved::ShowPimRpHash { table, group },
         Command::ShowZtp => Resolved::ShowZtp,
         Command::ShowNtp => Resolved::ShowNtp,
+        Command::ShowSflow => Resolved::ShowSflow,
         Command::ShowDhcpRelay => Resolved::ShowDhcpRelay,
         Command::ClearUdld { interface } => Resolved::ClearUdld { interface },
         Command::ClearFdb {
@@ -752,6 +755,7 @@ fn resolve_in_transaction(path: &Path, cmd: Command) -> Resolved {
         | Command::ShowPimRpHash { .. }
         | Command::ShowZtp
         | Command::ShowNtp
+        | Command::ShowSflow
         | Command::ShowDhcpRelay
         | Command::ClearUdld { .. }
         | Command::ShowInterface { .. }
