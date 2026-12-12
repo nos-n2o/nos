@@ -160,7 +160,9 @@ pub use ospf_profile::{
     HELLO_INTERVAL_DEFAULT, PRIORITY_DEFAULT,
 };
 pub use ospfv3_area::{Ospfv3Area, Ospfv3AreaRange, Ospfv3VirtualLink};
-pub use ospfv3_instance::{Ospfv3AddressFamily, Ospfv3Instance};
+pub use ospfv3_instance::{
+    Ospfv3AddressFamily, Ospfv3Instance, Ospfv3PrefixSid, Ospfv3SegmentRouting,
+};
 pub use ospfv3_profile::Ospfv3Profile;
 pub use policy_definition::PolicyDefinition;
 pub use policy_symbols::PolicySymbols;

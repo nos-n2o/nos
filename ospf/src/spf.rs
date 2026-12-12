@@ -634,11 +634,7 @@ impl SrDb {
     /// The label a packet for `sid` carries toward `router`'s SRGB; `None`
     /// when `router` has no SRGB or the index is outside it.
     pub fn label_in(&self, router: Ipv4Addr, sid: PrefixSid) -> Option<u32> {
-        if sid.absolute {
-            return Some(sid.value);
-        }
-        let &(base, size) = self.srgb.get(&router)?;
-        (sid.value < size).then(|| base + sid.value)
+        nos_ospf_common::sr::label_in(self.srgb.get(&router).copied(), &sid)
     }
 }
 
@@ -681,13 +677,12 @@ fn attach_labels(
             }) else {
                 continue;
             };
-            let stack = if n != owner || sid.flags & crate::lsa::PREFIX_SID_FLAG_NP != 0 {
-                sr.label_in(n, sid).map(|l| vec![l])
-            } else if sid.flags & crate::lsa::PREFIX_SID_FLAG_E != 0 {
-                Some(vec![0])
-            } else {
-                Some(Vec::new())
-            };
+            let stack = nos_ospf_common::sr::hop_stack(
+                n == owner,
+                sid.flags,
+                sr.label_in(n, sid),
+                nos_ospf_common::sr::EXPLICIT_NULL_V4,
+            );
             if let Some(stack) = stack {
                 route.labels.insert(hop, stack);
                 route.sid = Some(sid);
@@ -706,32 +701,22 @@ pub fn ilm_routes(
     own: &[PrefixSid],
     routes: &[RouteEntry],
 ) -> Vec<nos_proto::IlmRoute> {
-    let in_label = |sid: &PrefixSid| match srgb {
-        _ if sid.absolute => Some(sid.value),
-        Some((base, size)) if sid.value < size => Some(base + sid.value),
-        _ => None,
-    };
-    let mut ilm: BTreeMap<u32, Vec<nos_proto::NextHop>> = BTreeMap::new();
-    for sid in own {
-        if let Some(label) = in_label(sid) {
-            ilm.insert(label, Vec::new());
-        }
-    }
-    for r in routes {
-        let (Some(sid), false) = (&r.sid, r.labels.is_empty()) else {
-            continue;
-        };
-        let Some(label) = in_label(sid) else { continue };
-        ilm.entry(label)
-            .or_default()
-            .extend(r.labels.iter().map(|(&gw, stack)| nos_proto::NextHop {
+    let hops = routes.iter().filter_map(|r| {
+        let sid = r.sid?;
+        let hops: Vec<nos_proto::NextHop> = r
+            .labels
+            .iter()
+            .map(|(&gw, stack)| nos_proto::NextHop {
                 weight: None,
                 gateway: gw.into(),
                 interface_id: None,
                 labels: stack.clone(),
-            }));
-    }
-    ilm.into_iter()
+            })
+            .collect();
+        Some((sid, hops))
+    });
+    nos_ospf_common::sr::build_ilm(srgb, own, hops)
+        .into_iter()
         .map(|(label, hops)| nos_proto::IlmRoute { label, hops })
         .collect()
 }
@@ -945,45 +930,12 @@ fn remote_lfas(
 /// highest priority, ties to the highest router id. `Err` is the reason this
 /// router cannot take part: no definition, or one this router does not build.
 pub fn select_fad(db: &SrDb, algo: u8) -> Result<(Ipv4Addr, crate::lsa::Fad), &'static str> {
-    let router = select_fad_any(db, algo).ok_or("no-fad")?;
-    let fad = db.fads[&router]
-        .iter()
-        .find(|f| f.algorithm == algo)
-        .cloned()
-        .ok_or("no-fad")?;
-    if fad.supported() {
-        Ok((router, fad))
-    } else {
-        Err("unsupported-fad")
-    }
+    nos_ospf_common::sr::select_fad(&db.algorithms, &db.fads, algo)
 }
 
 /// The router whose FAD wins for `algo`, supported or not.
 pub fn select_fad_any(db: &SrDb, algo: u8) -> Option<Ipv4Addr> {
-    db.fads
-        .iter()
-        .filter(|(r, _)| db.algorithms.get(r).is_some_and(|a| a.contains(&algo)))
-        .filter_map(|(r, fads)| Some((fads.iter().find(|f| f.algorithm == algo)?.priority, *r)))
-        .max()
-        .map(|(_, r)| r)
-}
-
-/// RFC 9350 §13 for one link end: Exclude, Include-Any, Include-All admin
-/// groups (word-wise, RFC 7308) over the link's extended admin group.
-fn fad_admits(fad: &crate::lsa::Fad, attrs: &crate::lsa::LinkAttrs) -> bool {
-    let ag = &attrs.admin_groups;
-    let word = |i: usize| ag.get(i).copied().unwrap_or(0);
-    let any = |m: &[u32]| m.iter().enumerate().any(|(i, w)| word(i) & w != 0);
-    if any(&fad.exclude) {
-        return false;
-    }
-    if !fad.include_any.is_empty() && !any(&fad.include_any) {
-        return false;
-    }
-    fad.include_all
-        .iter()
-        .enumerate()
-        .all(|(i, w)| word(i) & w == *w)
+    nos_ospf_common::sr::select_fad_any(&db.algorithms, &db.fads, algo)
 }
 
 /// RFC 9350 §13/§14 for one area: the flexible algorithm `algo` computed from
@@ -1047,13 +999,9 @@ pub fn compute_flex(
                     .unwrap_or_default()
             };
             let (here, there) = (end(r, l), end(l.link_id, back));
-            let metric = match fad.metric_type {
-                crate::lsa::FAD_METRIC_DELAY => here.delay,
-                crate::lsa::FAD_METRIC_TE => here.te_metric,
-                _ => Some(u32::from(l.metric)),
-            };
-            let usable = fad_admits(fad, &here)
-                && fad_admits(fad, &there)
+            let metric = nos_ospf_common::sr::fad_metric(fad, u32::from(l.metric), &here);
+            let usable = nos_ospf_common::sr::fad_admits(fad, &here)
+                && nos_ospf_common::sr::fad_admits(fad, &there)
                 && l.metric != MAX_LINK_METRIC
                 && back.metric != MAX_LINK_METRIC;
             if let Some(metric) = metric {
@@ -1092,13 +1040,12 @@ pub fn compute_flex(
             let Some(gw) = own_link_data(&routers, n, LINK_TYPE_POINT_TO_POINT, root) else {
                 continue;
             };
-            let stack = if n != owner || sid.flags & crate::lsa::PREFIX_SID_FLAG_NP != 0 {
-                db.label_in(n, sid).map(|l| vec![l])
-            } else if sid.flags & crate::lsa::PREFIX_SID_FLAG_E != 0 {
-                Some(vec![0])
-            } else {
-                Some(Vec::new())
-            };
+            let stack = nos_ospf_common::sr::hop_stack(
+                n == owner,
+                sid.flags,
+                db.label_in(n, sid),
+                nos_ospf_common::sr::EXPLICIT_NULL_V4,
+            );
             if let Some(stack) = stack {
                 next_hops.push(gw);
                 labels.insert(gw, stack);

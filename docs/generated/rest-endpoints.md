@@ -76,6 +76,7 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | GET | `/v1/ospfv3/interfaces` | OSPFv3 interfaces, per instance | show |
 | GET | `/v1/ospfv3/neighbors` | OSPFv3 neighbors, per instance | show |
 | GET | `/v1/ospfv3/routes` | OSPFv3 routes, per instance | show |
+| GET | `/v1/ospfv3/segment-routing` | OSPFv3 segment routing (SRGB, Prefix-SIDs, Adj-SIDs, flexible algorithms), per instance | show |
 | GET | `/v1/pim/bsr` | PIM Bootstrap Router state of every routing table and family | show |
 | GET | `/v1/pim/neighbors` | Every PIM neighbor | show |
 | GET | `/v1/pim/rp` | The PIM RP-Set of every routing table | show |
@@ -111,4 +112,4 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | GET | `/v1/vrrp` | Every VRRP virtual router: state, priorities, Active router, counters | show |
 | GET | `/v1/ztp` | Zero-touch provisioning: state, interface, URL, last error, attempts | show |
 
-1048 more paths address the configuration tree, one per schema node, under `/v1/transactions/{tx}/<path>`. They are listed in `openapi.json` only.
+1077 more paths address the configuration tree, one per schema node, under `/v1/transactions/{tx}/<path>`. They are listed in `openapi.json` only.

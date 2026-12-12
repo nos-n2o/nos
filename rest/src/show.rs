@@ -807,6 +807,8 @@ pub type OspfNeighborsReport = Vec<InstanceReport<Vec<NeighborSummary>>>;
 pub type OspfInterfacesReport = Vec<InstanceReport<Vec<nos_proto::InterfaceSummary>>>;
 pub type OspfDatabaseReport = Vec<InstanceReport<Vec<LsaSummary>>>;
 pub type OspfSegmentRoutingReport = Vec<InstanceReport<nos_proto::SrSummary>>;
+/// `GET /v1/ospfv3/segment-routing` (#1815).
+pub type Ospfv3SegmentRoutingReport = Vec<InstanceReport<nos_proto::Ospfv3SrSummary>>;
 /// `GET /v1/ospf/instance` (#1439).
 pub type OspfInstanceReport = Vec<InstanceReport<nos_proto::InstanceSummary>>;
 /// `GET /v1/ospfv3/instance` (#1439).
@@ -1508,6 +1510,31 @@ pub async fn ospfv3_routes(State(d): State<Daemons>) -> ApiResult<Json<Ospfv3Rou
                 Ospfv3Event::Neighbors(_)
                 | Ospfv3Event::Database(_)
                 | Ospfv3Event::Interfaces(_)
+                | Ospfv3Event::Instance(_)
+                | Ospfv3Event::SegmentRouting(_) => None,
+            },
+        )
+        .await,
+    ))
+}
+
+#[utoipa::path(get, path = "/v1/ospfv3/segment-routing", tag = "show", summary = "OSPFv3 segment routing (SRGB, Prefix-SIDs, Adj-SIDs, flexible algorithms), per instance", responses((status = 200, body = Ospfv3SegmentRoutingReport), (status = 503, body = ErrorBody, description = "a daemon this query needs is not running")))]
+pub async fn ospfv3_segment_routing(
+    State(d): State<Daemons>,
+) -> ApiResult<Json<Ospfv3SegmentRoutingReport>> {
+    let names = d.ospfv3_instance_names().await?;
+    Ok(Json(
+        per_instance(
+            &d,
+            names,
+            ServiceRef::Ospfv3Instance,
+            |_| Ospfv3Request::GetSegmentRouting,
+            |e| match e {
+                Ospfv3Event::SegmentRouting(v) => Some(v),
+                Ospfv3Event::Neighbors(_)
+                | Ospfv3Event::Database(_)
+                | Ospfv3Event::Interfaces(_)
+                | Ospfv3Event::Routes(_)
                 | Ospfv3Event::Instance(_) => None,
             },
         )
@@ -1663,7 +1690,8 @@ pub async fn ospfv3_neighbors(State(d): State<Daemons>) -> ApiResult<Json<Ospfv3
                 Ospfv3Event::Database(_)
                 | Ospfv3Event::Interfaces(_)
                 | Ospfv3Event::Routes(_)
-                | Ospfv3Event::Instance(_) => None,
+                | Ospfv3Event::Instance(_)
+                | Ospfv3Event::SegmentRouting(_) => None,
             },
         )
         .await,
@@ -1686,7 +1714,8 @@ pub async fn ospfv3_interfaces(
                 Ospfv3Event::Neighbors(_)
                 | Ospfv3Event::Database(_)
                 | Ospfv3Event::Routes(_)
-                | Ospfv3Event::Instance(_) => None,
+                | Ospfv3Event::Instance(_)
+                | Ospfv3Event::SegmentRouting(_) => None,
             },
         )
         .await,
@@ -1707,7 +1736,8 @@ pub async fn ospfv3_database(State(d): State<Daemons>) -> ApiResult<Json<Ospfv3D
                 Ospfv3Event::Neighbors(_)
                 | Ospfv3Event::Interfaces(_)
                 | Ospfv3Event::Routes(_)
-                | Ospfv3Event::Instance(_) => None,
+                | Ospfv3Event::Instance(_)
+                | Ospfv3Event::SegmentRouting(_) => None,
             },
         )
         .await,
@@ -1728,7 +1758,8 @@ pub async fn ospfv3_instance(State(d): State<Daemons>) -> ApiResult<Json<Ospfv3I
                 Ospfv3Event::Neighbors(_)
                 | Ospfv3Event::Database(_)
                 | Ospfv3Event::Interfaces(_)
-                | Ospfv3Event::Routes(_) => None,
+                | Ospfv3Event::Routes(_)
+                | Ospfv3Event::SegmentRouting(_) => None,
             },
         )
         .await,

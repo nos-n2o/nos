@@ -98,7 +98,7 @@ type NetId = (Ipv4Addr, Ipv4Addr);
 /// (keyed by `NetId`, RFC 5340 §4.8.1: the DR's router id and its interface
 /// id on that link — see `link.rs`'s origination convention).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Vertex {
+pub(crate) enum Vertex {
     Router(Ipv4Addr),
     Network(NetId),
 }
@@ -134,7 +134,12 @@ fn hops_of(set: &[NextHop]) -> Vec<(Ipv6Addr, u32)> {
 
 impl RouteEntry {
     /// `hops` must be non-empty.
-    fn new(prefix: Ipv6Net, hops: Vec<(Ipv6Addr, u32)>, metric: u32, egress: Vertex) -> Self {
+    pub(crate) fn new(
+        prefix: Ipv6Net,
+        hops: Vec<(Ipv6Addr, u32)>,
+        metric: u32,
+        egress: Vertex,
+    ) -> Self {
         RouteEntry {
             class: PathClass::Intra,
             e2_metric: 0,
@@ -148,6 +153,8 @@ impl RouteEntry {
             area: Ipv4Addr::UNSPECIFIED,
             egress,
             tag: None,
+            labels: std::collections::BTreeMap::new(),
+            sid: None,
         }
     }
 }
@@ -186,6 +193,8 @@ impl RouteEntry {
             area: Ipv4Addr::UNSPECIFIED,
             egress: Vertex::Router(Ipv4Addr::UNSPECIFIED),
             tag: None,
+            labels: std::collections::BTreeMap::new(),
+            sid: None,
         }
     }
 
@@ -258,10 +267,15 @@ pub struct RouteEntry {
     pub area: Ipv4Addr,
     /// The vertex this prefix hangs off — what the loop-free test is
     /// evaluated against, since the prefix metric cancels out of it.
-    egress: Vertex,
+    pub(crate) egress: Vertex,
     /// Route tag of the winning AS-External-LSA (T bit, RFC 5340 A.4.7);
     /// `None` without one and for intra/inter-area routes (#1561).
     pub tag: Option<u32>,
+    /// The label stack pushed toward each next hop (RFC 8660, #1815); a hop
+    /// with no entry is plain IP, an empty stack is a penultimate-hop pop.
+    pub labels: std::collections::BTreeMap<(Ipv6Addr, u32), Vec<u32>>,
+    /// The Prefix-SID the labels come from.
+    pub sid: Option<nos_ospf_common::sr::PrefixSid>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -314,7 +328,7 @@ fn merge_router_fragments(mut parts: Vec<(u16, Ipv4Addr, &RouterLsaBody)>) -> Ro
         flags |= b.flags;
         for l in &b.links {
             if !links.contains(l) {
-                links.push(*l);
+                links.push(l.clone());
             }
         }
     }
@@ -328,7 +342,7 @@ fn merge_router_fragments(mut parts: Vec<(u16, Ipv4Addr, &RouterLsaBody)>) -> Ro
 /// Builds the lookup maps every pass needs: routers/networks by id (as
 /// `ospf::spf`'s own `routers_and_networks` does), plus every installed
 /// Link-LSA's own link-local address.
-fn routers_networks_links(
+pub(crate) fn routers_networks_links(
     lsas: &[std::sync::Arc<Lsa>],
 ) -> (Routers, HashMap<NetId, &NetworkLsaBody>, LinkLocalAddresses) {
     let mut fragments: HashMap<Ipv4Addr, Vec<(u16, Ipv4Addr, &RouterLsaBody)>> = HashMap::new();
@@ -692,6 +706,7 @@ pub fn compute_in(root: Ipv4Addr, lsas: &[std::sync::Arc<Lsa>], ctx: &Context) -
         collect_external_route(&graph, &routers, &inter_area_routers, asbr, e, &mut out);
     }
 
+    crate::sr::attach_labels(root, &links, &crate::sr::SrDb::from_lsas(lsas), &mut out);
     let alternates = alternates(root, &routers, &networks, &links);
     for route in out.values_mut() {
         if let Some(a) = pick_backup(route, &alternates, &dist) {
@@ -768,7 +783,7 @@ pub fn nssa_translations(
                     e.prefix.trunc(),
                     AsExternalLsaBody {
                         prefix_options: e.prefix_options & !lsa::PREFIX_OPT_P,
-                        ..*e
+                        ..e.clone()
                     },
                 ))
             }
@@ -1501,6 +1516,7 @@ mod tests {
             interface_id: own_if,
             neighbor_interface_id: neighbor_if,
             neighbor_router_id: neighbor,
+            sub_tlvs: Vec::new(),
         }
     }
 
@@ -1511,6 +1527,7 @@ mod tests {
             interface_id: own_if,
             neighbor_interface_id: network_if,
             neighbor_router_id: dr,
+            sub_tlvs: Vec::new(),
         }
     }
 
@@ -1553,6 +1570,7 @@ mod tests {
                         options: 0,
                         metric: u32::from(metric),
                         prefix,
+                        sub_tlvs: Vec::new(),
                     })
                     .collect(),
             }),
@@ -1581,6 +1599,7 @@ mod tests {
                         options: 0,
                         metric: u32::from(metric),
                         prefix,
+                        sub_tlvs: Vec::new(),
                     })
                     .collect(),
             }),
@@ -1624,6 +1643,7 @@ mod tests {
                 metric,
                 prefix_options: 0,
                 prefix: prefix.parse().unwrap(),
+                sub_tlvs: Vec::new(),
             }),
         )
     }
@@ -1655,6 +1675,7 @@ mod tests {
                 route_tag: None,
                 referenced_ls_type: 0,
                 referenced_link_state_id: None,
+                sub_tlvs: Vec::new(),
             }),
         )
     }
@@ -1681,6 +1702,7 @@ mod tests {
                 route_tag: None,
                 referenced_ls_type: 0,
                 referenced_link_state_id: None,
+                sub_tlvs: Vec::new(),
             }),
         )
     }
@@ -1715,6 +1737,7 @@ mod tests {
                     metric: 3,
                     prefix_options: opts,
                     prefix: "2001:db8:9::/64".parse().unwrap(),
+                    sub_tlvs: Vec::new(),
                 }),
             }));
             lsas.push(ext_lsa(
@@ -1778,6 +1801,7 @@ mod tests {
                 metric: 3,
                 prefix_options: 0,
                 prefix: "2001:db8:9::/64".parse().unwrap(),
+                sub_tlvs: Vec::new(),
             }),
         });
         let fa: Option<Ipv6Addr> = Some("2001:db8:9::5".parse().unwrap());
@@ -1983,6 +2007,7 @@ mod tests {
             interface_id: u32::from(endpoint),
             neighbor_interface_id: 0,
             neighbor_router_id: endpoint,
+            sub_tlvs: Vec::new(),
         }
     }
 
@@ -2074,6 +2099,7 @@ mod tests {
                 metric: 3,
                 prefix_options: 0,
                 prefix,
+                sub_tlvs: Vec::new(),
             }),
         });
         let area = |flags| {
@@ -2141,6 +2167,7 @@ mod tests {
                             options: *options,
                             metric: 1,
                             prefix: p.parse().unwrap(),
+                            sub_tlvs: Vec::new(),
                         })
                         .collect(),
                 }),
@@ -3018,6 +3045,7 @@ mod tests {
                     metric: 10,
                     prefix_options: 0,
                     prefix,
+                    sub_tlvs: Vec::new(),
                 }),
             }),
             Arc::new(Lsa {
@@ -3176,5 +3204,262 @@ mod tests {
         assert_eq!(r.next_hops.len(), 3);
         assert_eq!(r.backup_next_hop, None);
         assert_ne!(r.backup_next_hop, Some(a6("fe80::2")));
+    }
+
+    /// RFC 8666 segment routing (#1815): SIDs, labels and flexible algorithms.
+    mod sr {
+        use super::*;
+        use crate::sr::{PrefixCfg, SidCfg, SrDb, SrSettings};
+        use nos_ospf_common::sr::{self, LinkAttrs, V3};
+
+        fn a6(s: &str) -> Ipv6Addr {
+            s.parse().unwrap()
+        }
+
+        fn settings(base: u32, sids: &[(&str, u32, bool)], flex: &[(&str, u8, u32)]) -> SrSettings {
+            SrSettings {
+                srgb: Some((base, 1000)),
+                prefix_sids: sids
+                    .iter()
+                    .map(|&(p, index, no_php)| PrefixCfg {
+                        prefix: p.parse().unwrap(),
+                        spf: SidCfg {
+                            index,
+                            no_php,
+                            explicit_null: false,
+                        },
+                        flex: flex
+                            .iter()
+                            .filter(|(fp, _, _)| *fp == p)
+                            .map(|&(_, a, i)| {
+                                (
+                                    a,
+                                    SidCfg {
+                                        index: i,
+                                        no_php: false,
+                                        explicit_null: false,
+                                    },
+                                )
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+                flex: vec![nos_proto::FlexAlgorithm {
+                    id: 128,
+                    exclude_admin_groups: vec![1],
+                    advertise_definition: true,
+                    ..nos_proto::FlexAlgorithm::default()
+                }],
+                link_attrs: HashMap::default(),
+            }
+        }
+
+        fn ri(router: Ipv4Addr, s: &SrSettings) -> Arc<Lsa> {
+            Arc::new(Lsa {
+                header: header(lsa::LSA_TYPE_ROUTER_INFO, Ipv4Addr::UNSPECIFIED, router),
+                body: LsaBody::Opaque(s.ri_body(0).unwrap()),
+            })
+        }
+
+        /// The router's loopback prefix LSA carrying `s`'s SIDs.
+        fn sid_prefixes(router: Ipv4Addr, s: &SrSettings) -> Arc<Lsa> {
+            let mut l = (*router_prefix_lsa(
+                router,
+                s.prefix_sids.iter().map(|p| (p.prefix, 0)).collect(),
+            ))
+            .clone();
+            let LsaBody::IntraAreaPrefix(b) = &mut l.body else {
+                unreachable!()
+            };
+            for e in &mut b.prefixes {
+                e.sub_tlvs = s.prefix_sid_tlvs(&e.prefix);
+            }
+            Arc::new(l)
+        }
+
+        /// r1 - r2 - r3, the r2-r3 link carrying `attrs` on r2's end.
+        fn chain(r2_r3: Option<&LinkAttrs>, base3: u32) -> Vec<Arc<Lsa>> {
+            let (r1, r2, r3) = (router_id(1), router_id(2), router_id(3));
+            let mut to_r3 = p2p(r3, 2, 1, 1);
+            if let Some(a) = r2_r3 {
+                to_r3.sub_tlvs = sr::encode_asla(V3, a);
+            }
+            let s1 = settings(16000, &[("2001:db8::1/128", 1, false)], &[]);
+            let s2 = settings(17000, &[("2001:db8::2/128", 2, false)], &[]);
+            let s3 = settings(
+                base3,
+                &[("2001:db8::3/128", 3, false)],
+                &[("2001:db8::3/128", 128, 103)],
+            );
+            vec![
+                router_lsa(r1, vec![p2p(r2, 1, 1, 1)]),
+                router_lsa(r2, vec![p2p(r1, 1, 1, 1), to_r3]),
+                router_lsa(r3, vec![p2p(r2, 1, 2, 1)]),
+                link_lsa(r1, 1, a6("fe80::1")),
+                link_lsa(r2, 1, a6("fe80::2:1")),
+                link_lsa(r2, 2, a6("fe80::2:2")),
+                link_lsa(r3, 1, a6("fe80::3")),
+                ri(r1, &s1),
+                ri(r2, &s2),
+                ri(r3, &s3),
+                sid_prefixes(r2, &s2),
+                sid_prefixes(r3, &s3),
+            ]
+        }
+
+        fn route(routes: &[RouteEntry], p: &str) -> RouteEntry {
+            routes
+                .iter()
+                .find(|r| r.prefix == p.parse::<Ipv6Net>().unwrap())
+                .cloned()
+                .unwrap_or_else(|| panic!("no route to {p}"))
+        }
+
+        #[test]
+        fn labels_use_the_next_hops_srgb_and_php_pops_at_the_last_hop() {
+            let routes = compute(router_id(1), &chain(None, 18000));
+            let far = route(&routes, "2001:db8::3/128");
+            assert_eq!(far.next_hops, vec![(a6("fe80::2:1"), 1)]);
+            // r2's SRGB base 17000 plus r3's index 3.
+            assert_eq!(far.labels[&(a6("fe80::2:1"), 1)], vec![17003]);
+            // r2 is the destination: PHP leaves no label.
+            let near = route(&routes, "2001:db8::2/128");
+            assert_eq!(near.labels[&(a6("fe80::2:1"), 1)], Vec::<u32>::new());
+            // Without the NP flag nothing else would change; with it the
+            // label stays.
+            let mut lsas = chain(None, 18000);
+            let np = settings(17000, &[("2001:db8::2/128", 2, true)], &[]);
+            lsas.push(sid_prefixes(router_id(2), &np));
+            let mut by_adv: Vec<Arc<Lsa>> = lsas
+                .into_iter()
+                .filter(|l| {
+                    !(l.header.advertising_router == router_id(2)
+                        && l.header.lsa_type == lsa::LSA_TYPE_INTRA_AREA_PREFIX)
+                })
+                .collect();
+            by_adv.push(sid_prefixes(router_id(2), &np));
+            let kept = route(&compute(router_id(1), &by_adv), "2001:db8::2/128");
+            assert_eq!(kept.labels[&(a6("fe80::2:1"), 1)], vec![17002]);
+        }
+
+        #[test]
+        fn a_next_hop_without_an_srgb_stays_plain_ip() {
+            let lsas: Vec<_> = chain(None, 18000)
+                .into_iter()
+                .filter(|l| {
+                    !(l.header.lsa_type == lsa::LSA_TYPE_ROUTER_INFO
+                        && l.header.advertising_router == router_id(2))
+                })
+                .collect();
+            let far = route(&compute(router_id(1), &lsas), "2001:db8::3/128");
+            assert!(far.labels.is_empty());
+            assert_eq!(far.sid, None);
+        }
+
+        #[test]
+        fn an_inter_area_route_uses_the_abrs_copied_sid() {
+            let (r1, r2) = (router_id(1), router_id(2));
+            let mut lsas: Vec<Arc<Lsa>> = chain(None, 18000)
+                .into_iter()
+                .filter(|l| l.header.lsa_type != lsa::LSA_TYPE_INTRA_AREA_PREFIX)
+                .collect();
+            let mut p = (*inter_area_prefix(r2, "2001:db8:9::9/128", 5)).clone();
+            let LsaBody::InterAreaPrefix(b) = &mut p.body else {
+                unreachable!()
+            };
+            // The ABR r2 copies a SID with NP set.
+            b.sub_tlvs = sr::encode_prefix_sid(V3, 0, 9, true, false);
+            lsas.push(Arc::new(p));
+            let routes = compute(r1, &lsas);
+            let r = route(&routes, "2001:db8:9::9/128");
+            // The ABR is the next hop itself; NP keeps the label.
+            assert_eq!(r.labels[&(a6("fe80::2:1"), 1)], vec![17009]);
+        }
+
+        #[test]
+        fn the_flex_algorithm_avoids_an_excluded_admin_group() {
+            let root = router_id(1);
+            let excluded = LinkAttrs {
+                admin_groups: vec![0b10],
+                ..LinkAttrs::default()
+            };
+            let on = |attrs: Option<LinkAttrs>| {
+                let lsas = chain(attrs.as_ref(), 18000);
+                let db = SrDb::from_lsas(&lsas);
+                let (_, fad) = db.select_fad(128).unwrap();
+                crate::sr::compute_flex(root, &lsas, &db, 128, &fad)
+            };
+            let open = on(None);
+            let r = route(&open, "2001:db8::3/128");
+            assert_eq!(r.labels[&(a6("fe80::2:1"), 1)], vec![17000 + 103]);
+            assert_eq!(r.metric, 2);
+            // The only path crosses the excluded link: no route.
+            assert_eq!(on(Some(excluded)).len(), 0);
+        }
+
+        #[test]
+        fn an_abr_copies_the_sid_with_np_set_and_e_clear() {
+            let np = settings(
+                18000,
+                &[("2001:db8::3/128", 3, false)],
+                &[("2001:db8::3/128", 128, 103)],
+            );
+            let mut s = np.clone();
+            s.prefix_sids[0].spf.explicit_null = true;
+            s.prefix_sids[0].spf.no_php = true;
+            let db = SrDb::from_lsas(&[sid_prefixes(router_id(3), &s)]);
+            let p: Ipv6Net = "2001:db8::3/128".parse().unwrap();
+            let tlvs = crate::sr::copied_sid_tlvs(&db, p);
+            let got = sr::decode_prefix_sids(V3, &tlvs);
+            assert_eq!(
+                got.iter()
+                    .map(|g| (g.algorithm, g.value))
+                    .collect::<Vec<_>>(),
+                vec![(0, 3), (128, 103)]
+            );
+            for g in &got {
+                assert_eq!(g.flags & sr::PREFIX_SID_FLAG_NP, sr::PREFIX_SID_FLAG_NP);
+                assert_eq!(g.flags & sr::PREFIX_SID_FLAG_E, 0);
+            }
+            assert_eq!(
+                crate::sr::copied_sid_tlvs(&db, "2001:db8::9/128".parse().unwrap()),
+                Vec::<u8>::new()
+            );
+        }
+
+        #[test]
+        fn the_ilm_swaps_pops_and_ends_at_own_sids() {
+            let lsas = chain(None, 18000);
+            let routes = compute(router_id(1), &lsas);
+            let own = settings(16000, &[("2001:db8::1/128", 1, false)], &[]).own_sids(&[]);
+            let ilm = crate::sr::ilm_routes(Some((16000, 1000)), &own, &routes);
+            // 16001: our own SID, pop then IP lookup. 16003 and 16002 swap
+            // toward r2 (our SRGB base, labels in r2's SRGB).
+            let by = |l| ilm.iter().find(|r| r.label == l).unwrap();
+            assert_eq!(by(16001).hops.len(), 0);
+            assert_eq!(by(16003).hops[0].labels, vec![17003]);
+            assert_eq!(by(16003).hops[0].interface_id, Some(1));
+            assert_eq!(by(16002).hops[0].labels.len(), 0);
+        }
+
+        #[test]
+        fn show_summary_lists_sids_algorithms_and_the_winning_fad() {
+            let db = SrDb::from_lsas(&chain(None, 18000));
+            let s = crate::sr::summary(&[db]);
+            assert_eq!(s.srgb.len(), 3);
+            let p = s
+                .prefix_sids
+                .iter()
+                .find(|p| p.router == router_id(3))
+                .unwrap();
+            assert_eq!((p.value, p.label), (3, Some(18003)));
+            assert_eq!(s.flex_sids.len(), 1);
+            assert_eq!(s.flex_sids[0].algorithm, 128);
+            // Equal priority: the highest router id wins.
+            let win: Vec<_> = s.flex_definitions.iter().filter(|d| d.winning).collect();
+            assert_eq!(win.len(), 1);
+            assert_eq!(win[0].router, router_id(3));
+            assert_eq!(s.algorithms.len(), 3);
+        }
     }
 }

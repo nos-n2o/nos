@@ -85,6 +85,12 @@ An `IlmRoute { label, hops: Vec<NextHop> }` says what a packet arriving with `la
 - e2e: `isis-sr-frr` (against FRR) and `isis-remote-lfa-sr` (five NOS routers).
 - OSPF TI-LFA (#1811) reuses this labelled-backup path: `OspfRoute.backup_next_hop_labels` is the whole repair stack (Node-SID, Adj-SID, ...), `ospf_entry` sets `RibEntry.backup_labels` when there is a next-hop backup. Flexible-algorithm labels (#1823) are ILM entries only, from `ilm_routes`; no IP route carries them. e2e: `ospf-ti-lfa`, `ospf-flex-algo`.
 
+## OSPFv3 (#1815)
+
+- `nos-ospfv3d` (RFC 8666) is the fourth ILM owner (`Role::Ospfv3d`, owner family `Ospfv3`) and follows the OSPFv2 rules: labels per next hop on `PushOspfRoutes` (`OspfRoute.next_hop_labels`), the whole ILM on `PushMplsRoutes` before the route `Full` and on every change, empty to withdraw. Its next hops are link-local, so each label hop and ILM hop carries the ifindex; the explicit null is label 2. Unlike OSPFv2, inter-area routes (the ABR's copied SID, NP set, E clear) and external routes (the ASBR's SID) are labelled too.
+- The SR codec, the stack rule and the flexible-algorithm rules live in `nos-ospf-common::sr`, used by both OSPF daemons (`OSPFv2` and `OSPFv3` differ in sub-TLV types and fixed-octet order only). Flexible algorithms (RFC 9350) on v3 are ILM entries only, from `LinkManager::ilm_routes`.
+- `GET /v1/ospfv3/segment-routing` (`Ospfv3Request::GetSegmentRouting`, `Ospfv3SrSummary` with IPv6 prefixes). Operator view: [OSPFv3](../protocols/ospfv3.md#run-segment-routing-rfc-8666). e2e: `ospfv3-sr`.
+
 ## Not here
 
 SR-MS (mapping server). OSPF TI-LFA (ingress, algorithm 0) and OSPF flexible algorithms (RFC 9350, ILM only) are built; IS-IS has neither TI-LFA nor flex-algo. SRGB/Prefix-SID/Adj-SID configuration, the SPF-to-label mapping and `show ospf segment-routing` are built (above); the kernel ILM has no `show` of its own, its log lines and `ip -f mpls route` are what you read.

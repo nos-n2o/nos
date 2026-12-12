@@ -1544,6 +1544,18 @@ module nos-config {
           type boolean;
           description "Enable or disable passive mode on an OSPF profile.";
         }
+        leaf-list admin_groups {
+          type uint32;
+          description "Administrative groups (0 to 31) of the links of this profile.";
+        }
+        leaf te_metric {
+          type uint32;
+          description "Static TE metric of the links of this profile.";
+        }
+        leaf delay {
+          type uint32;
+          description "Static minimum unidirectional link delay of the links of this profile, in microseconds (1 to 16777215).";
+        }
       }
       list ranges {
         key "cidr";
@@ -1665,6 +1677,94 @@ module nos-config {
         enum "Ipv4Unicast";
       }
       description "Choose the RFC 5838 address family this OSPFv3 instance routes.";
+    }
+    container segment_routing {
+      description "Segment routing for this instance (RFC 8666): SRGB, Prefix-SIDs and flexible algorithms.";
+      leaf enabled {
+        type boolean;
+        description "Turn segment routing advertisement on.";
+      }
+      leaf srgb_start {
+        type uint32;
+        description "First label of the SRGB (default 16000).";
+      }
+      leaf srgb_range {
+        type uint32;
+        description "Number of labels in the SRGB (default 8000).";
+      }
+      list prefix_sids {
+        key "prefix";
+        description "Advertise a Prefix-SID for a host prefix, keyed by the /128.";
+        leaf prefix {
+          type inet:ip-prefix;
+        }
+        leaf index {
+          type uint32;
+          description "Index of the SID in the SRGB.";
+        }
+        leaf no_php {
+          type boolean;
+          description "Ask the penultimate hop not to pop the label (NP-flag).";
+        }
+        leaf explicit_null {
+          type boolean;
+          description "Ask the penultimate hop to swap to explicit null (E-flag).";
+        }
+        list flex_sids {
+          key "algorithm";
+          description "A Prefix-SID of a flexible algorithm for this prefix, keyed by the algorithm.";
+          leaf algorithm {
+            type uint8;
+          }
+          leaf index {
+            type uint32;
+            description "Index of the flexible-algorithm SID in the SRGB.";
+          }
+          leaf no_php {
+            type boolean;
+            description "Ask the penultimate hop not to pop the label (NP-flag).";
+          }
+          leaf explicit_null {
+            type boolean;
+            description "Ask the penultimate hop to swap to explicit null (E-flag).";
+          }
+        }
+      }
+      list flex_algorithms {
+        key "id";
+        description "A flexible algorithm (RFC 9350), keyed by its number 128 to 255.";
+        leaf id {
+          type uint8;
+        }
+        leaf metric_type {
+          type enumeration {
+            enum "Igp";
+            enum "Delay";
+            enum "Te";
+          }
+          description "Metric the algorithm minimises: `igp`, `delay` or `te`.";
+        }
+        leaf priority {
+          type uint8;
+          description "Priority of this router's definition (0 to 255, default 128).";
+        }
+        leaf-list exclude_admin_groups {
+          type uint32;
+          description "Admin groups (0 to 31) a link must not carry.";
+        }
+        leaf-list include_any_admin_groups {
+          type uint32;
+          description "A link must carry at least one of these admin groups (0 to 31).";
+        }
+        leaf-list include_all_admin_groups {
+          type uint32;
+          description "A link must carry all of these admin groups (0 to 31).";
+        }
+        leaf advertise_definition {
+          type boolean;
+          description "Originate the definition of this algorithm in the Router Information LSA.";
+        }
+      }
     }
   }
   list isis_instances {

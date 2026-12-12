@@ -1,34 +1,13 @@
 //! Adj-SID origination (RFC 8665 §6/§7, #1382): a dynamic label per adjacency,
 //! the Extended Link LSAs carrying them and the pop entries of the ILM.
 
-use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 
 use super::originate::router_lsa_links;
 use super::{lsa, LinkConfig, LinkStatus, LINK_TYPE_POINT_TO_POINT, LINK_TYPE_TRANSIT_NETWORK};
 
-/// First dynamic Adj-SID label: above the default SRGB (16000-23999, so a
-/// label never doubles as a Prefix-SID) and the VPN labels (from 1000).
-const ADJ_SID_BASE: u32 = 24000;
-/// The highest label `nos-ribd` accepts (RFC 3032).
-const MAX_LABEL: u32 = 1_048_574;
-
-/// Labels handed out per `(local interface address, neighbour router id)`, so
-/// an adjacency that flaps keeps its label. `ponytail:` never freed; ceiling:
-/// one label per neighbour ever seen, 1M total.
-#[derive(Debug, Default)]
-pub(super) struct AdjLabels(BTreeMap<(Ipv4Addr, Ipv4Addr), u32>);
-
-impl AdjLabels {
-    /// `None` once the label space is exhausted.
-    fn label(&mut self, key: (Ipv4Addr, Ipv4Addr)) -> Option<u32> {
-        let next = ADJ_SID_BASE + u32::try_from(self.0.len()).ok()?;
-        if !self.0.contains_key(&key) && next > MAX_LABEL {
-            return None;
-        }
-        Some(*self.0.entry(key).or_insert(next))
-    }
-}
+/// Labels per `(local interface address, neighbour router id)`.
+pub(super) type AdjLabels = nos_ospf_common::sr::AdjLabels<(Ipv4Addr, Ipv4Addr)>;
 
 /// One adjacency with its Adj-SID.
 #[derive(Debug, Clone, PartialEq, Eq)]

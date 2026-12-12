@@ -142,7 +142,7 @@ pub use ospf::{
 };
 pub use ospfv3::{
     Ospfv3Event, Ospfv3InterfaceSummary, Ospfv3LsaSummary, Ospfv3NeighborSummary, Ospfv3Request,
-    Ospfv3RouteSummary,
+    Ospfv3RouteSummary, Ospfv3SrFlexSid, Ospfv3SrPrefixSid, Ospfv3SrSummary,
 };
 pub use paths::{
     DEFAULT_CONFIG_SOCKET, DEFAULT_LOG_SOCKET, DEFAULT_PKI_CA, DEFAULT_PKI_DIR,
@@ -177,15 +177,15 @@ pub use schema::{
     MirrorSession, MirrorSource, NetworkType, NextHopMode, OspfArea, OspfAreaRange, OspfAreaType,
     OspfAuth, OspfCryptoAlgorithm, OspfCryptoKey, OspfFlexSid, OspfInstance, OspfPrefixSid,
     OspfProfile, OspfVirtualLink, Ospfv3AddressFamily, Ospfv3Area, Ospfv3AreaRange, Ospfv3Instance,
-    Ospfv3Profile, Ospfv3VirtualLink, PolicyDefinition, PortAggregate, PortAggregateMode,
-    PrefixList, PrefixListEntry, RadiusServer, Redistribute, RedistributeSource,
-    RedistributeTarget, RemoteAsKind, RestApi, RoleAttribute, RouteImport, RoutingTable,
-    RoutingTableDistance, RoutingTableEvpn, RoutingTableVpn, RpkiCache, SegmentRouting,
-    SflowCollector, SflowSettings, SourceAddress, SpfThrottle, SshServer, StaticNextHop,
-    StaticRoute, StaticRoutingInstance, StormAction, StpMode, Subinterface, SwitchingProfile,
-    SwitchingProfileMember, SyslogFacility, SyslogServer, SyslogTls, SyslogTransport,
-    TacacsAuthentication, TacacsServer, TiLfaMode, UdldMode, Urpf, User, UserRole, VlanTag,
-    CONNECT_RETRY_TIME_DEFAULT_SECS, DEAD_INTERVAL_DEFAULT, GR_RESTART_TIME_DEFAULT,
+    Ospfv3PrefixSid, Ospfv3Profile, Ospfv3SegmentRouting, Ospfv3VirtualLink, PolicyDefinition,
+    PortAggregate, PortAggregateMode, PrefixList, PrefixListEntry, RadiusServer, Redistribute,
+    RedistributeSource, RedistributeTarget, RemoteAsKind, RestApi, RoleAttribute, RouteImport,
+    RoutingTable, RoutingTableDistance, RoutingTableEvpn, RoutingTableVpn, RpkiCache,
+    SegmentRouting, SflowCollector, SflowSettings, SourceAddress, SpfThrottle, SshServer,
+    StaticNextHop, StaticRoute, StaticRoutingInstance, StormAction, StpMode, Subinterface,
+    SwitchingProfile, SwitchingProfileMember, SyslogFacility, SyslogServer, SyslogTls,
+    SyslogTransport, TacacsAuthentication, TacacsServer, TiLfaMode, UdldMode, Urpf, User, UserRole,
+    VlanTag, CONNECT_RETRY_TIME_DEFAULT_SECS, DEAD_INTERVAL_DEFAULT, GR_RESTART_TIME_DEFAULT,
     GR_SELECTION_DEFERRAL_TIME_DEFAULT, GR_STALE_TIME_DEFAULT, HELLO_INTERVAL_DEFAULT,
     HOLD_TIME_DEFAULT, HOLD_TIME_FLOOR, LISTEN_IDLE_DEFAULT, LISTEN_LIMIT_DEFAULT,
     LOCKOUT_WINDOW_SECS_DEFAULT, LOOPBACK_PREFIX, MAX_FAILURES_DEFAULT, PASSWORD_HASH_PREFIX,

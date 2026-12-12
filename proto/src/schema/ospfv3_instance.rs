@@ -1,5 +1,7 @@
 use std::net::Ipv4Addr;
 
+use ipnet::Ipv6Net;
+
 use garde::Validate;
 use serde::{Deserialize, Serialize};
 
@@ -148,6 +150,113 @@ pub struct Ospfv3Instance {
     #[garde(skip)]
     #[cli(topic = Ospfv3InstanceAddressFamily, words = "address-family")]
     pub address_family: Ospfv3AddressFamily,
+
+    /// RFC 8666 segment routing: this router's SRGB, the Prefix-SIDs it
+    /// advertises and the RFC 9350 flexible algorithms. Needs `extended-lsa`
+    /// and the `ipv6-unicast` address family. Off by default.
+    #[serde(default)]
+    #[garde(custom(|_s, ctx: &Config| valid_v3_segment_routing(self, ctx)))]
+    #[cli(topic = Ospfv3InstanceSegmentRouting, words = "segment-routing")]
+    pub segment_routing: Ospfv3SegmentRouting,
+}
+
+/// RFC 8666 segment routing of one `OSPFv3` instance (#1815), the IPv6 twin of
+/// `SegmentRouting`: the SRGB, the /128 Prefix-SIDs and the flexible
+/// algorithms (RFC 9350, the same `FlexAlgorithm` as `OSPFv2`).
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Cli)]
+pub struct Ospfv3SegmentRouting {
+    /// Advertise the SR-Algorithm and SID/Label Range TLVs in the Router
+    /// Information LSA and the Prefix-SIDs below.
+    #[serde(default)]
+    #[cli(topic = OspfInstanceSegmentRoutingEnabled, words = "enabled")]
+    pub enabled: bool,
+    /// First label of the SRGB; `None` means 16000.
+    #[serde(default)]
+    #[cli(topic = OspfInstanceSegmentRoutingSrgbStart, words = "srgb start")]
+    pub srgb_start: Option<u32>,
+    /// Number of labels in the SRGB; `None` means 8000.
+    #[serde(default)]
+    #[cli(topic = OspfInstanceSegmentRoutingSrgbRange, words = "srgb range")]
+    pub srgb_range: Option<u32>,
+    /// Prefix-SIDs, keyed by host prefix.
+    #[serde(default)]
+    #[cli(topic = Ospfv3InstanceSegmentRoutingPrefixSid, words = "prefix-sid")]
+    pub prefix_sids: Vec<Ospfv3PrefixSid>,
+    /// Flexible algorithms (RFC 9350), keyed by number 128 to 255.
+    #[serde(default)]
+    #[cli(topic = OspfInstanceFlexAlgorithm, words = "flex-algorithm")]
+    pub flex_algorithms: Vec<super::FlexAlgorithm>,
+}
+
+impl Ospfv3SegmentRouting {
+    /// The effective SRGB as `(start, range)`.
+    #[must_use]
+    pub fn srgb(&self) -> (u32, u32) {
+        (
+            self.srgb_start
+                .unwrap_or(super::ospf_instance::DEFAULT_SRGB_START),
+            self.srgb_range
+                .unwrap_or(super::ospf_instance::DEFAULT_SRGB_RANGE),
+        )
+    }
+}
+
+/// One RFC 8666 Prefix-SID, keyed by its /128.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, Cli)]
+pub struct Ospfv3PrefixSid {
+    /// The host prefix (a /128, typically a loopback); the key.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    #[cfg_attr(feature = "arbitrary", arbitrary(with = crate::arbitrary_support::ipv6_net))]
+    #[cli(key)]
+    pub prefix: Ipv6Net,
+    /// Index into the SRGB, below its range; unique among the SIDs.
+    #[cli(topic = OspfPrefixSidIndex)]
+    pub index: u32,
+    /// NP-flag: the penultimate hop keeps the label instead of popping it.
+    #[serde(default)]
+    #[cli(topic = OspfPrefixSidNoPhp, words = "no-php")]
+    pub no_php: bool,
+    /// E-flag: the penultimate hop swaps to explicit null. Needs `no-php`.
+    #[serde(default)]
+    #[cli(topic = OspfPrefixSidExplicitNull, words = "explicit-null")]
+    pub explicit_null: bool,
+    /// Prefix-SIDs of flexible algorithms for the same prefix, keyed by algorithm.
+    #[serde(default)]
+    #[cli(topic = OspfPrefixSidFlex, words = "flex-sid")]
+    pub flex_sids: Vec<super::OspfFlexSid>,
+}
+
+/// The `OSPFv3` segment routing rules: needs Full-mode extended LSAs and the
+/// IPv6 address family; the SRGB, SIDs and algorithms follow `OSPFv2`'s.
+pub(crate) fn valid_v3_segment_routing(i: &Ospfv3Instance, cfg: &Config) -> garde::Result {
+    let s = &i.segment_routing;
+    if s.enabled && !i.extended_lsa {
+        return Err(garde::Error::new(
+            "segment-routing needs extended-lsa (RFC 8666 rides RFC 8362 extended LSAs)",
+        ));
+    }
+    if s.enabled && i.address_family != Ospfv3AddressFamily::Ipv6Unicast {
+        return Err(garde::Error::new(
+            "segment-routing needs the ipv6-unicast address-family",
+        ));
+    }
+    let sids: Vec<super::ospf_instance::SidView> = s
+        .prefix_sids
+        .iter()
+        .map(|p| super::ospf_instance::SidView {
+            host: p.prefix.prefix_len() == 128,
+            key: u128::from(p.prefix.addr()),
+            index: p.index,
+            no_php: p.no_php,
+            explicit_null: p.explicit_null,
+            flex_sids: &p.flex_sids,
+        })
+        .collect();
+    super::ospf_instance::valid_sr_parts(s.srgb(), &sids, &s.flex_algorithms, cfg, "/128")
 }
 
 /// An RFC 5838 §2.1 address family of an `Ospfv3Instance`.
@@ -222,6 +331,7 @@ impl Default for Ospfv3Instance {
             max_lsa: None,
             reference_bandwidth: None,
             address_family: Ospfv3AddressFamily::Ipv6Unicast,
+            segment_routing: Ospfv3SegmentRouting::default(),
         }
     }
 }
@@ -274,6 +384,7 @@ mod tests {
             max_lsa: None,
             reference_bandwidth: None,
             address_family: crate::schema::Ospfv3AddressFamily::default(),
+            segment_routing: super::Ospfv3SegmentRouting::default(),
         }
     }
 
@@ -347,5 +458,78 @@ mod tests {
         assert!(!with(Some(4), None));
         assert!(!with(None, Some(0)));
         assert!(!with(None, Some(4)));
+    }
+
+    #[test]
+    fn segment_routing_rules() {
+        use super::{Ospfv3PrefixSid, Ospfv3SegmentRouting};
+        let sid = |p: &str, index| Ospfv3PrefixSid {
+            prefix: p.parse().unwrap(),
+            index,
+            ..Ospfv3PrefixSid::default()
+        };
+        let ok = |f: &dyn Fn(&mut Ospfv3Instance)| {
+            let mut i = instance("o1");
+            i.extended_lsa = true;
+            i.segment_routing = Ospfv3SegmentRouting {
+                enabled: true,
+                prefix_sids: vec![sid("2001:db8::1/128", 1)],
+                ..Ospfv3SegmentRouting::default()
+            };
+            f(&mut i);
+            let cfg = config_with(vec![i]);
+            cfg.validate_with(&cfg).is_ok()
+        };
+        assert!(ok(&|_| {}));
+        // It rides the extended LSAs and the IPv6 family.
+        assert!(!ok(&|i| i.extended_lsa = false));
+        assert!(!ok(&|i| {
+            i.extended_lsa = false;
+            i.extended_lsa_sparse = true;
+        }));
+        assert!(!ok(&|i| {
+            i.extended_lsa = false;
+            i.extended_lsa_sparse = true;
+            i.address_family = super::Ospfv3AddressFamily::Ipv4Unicast;
+        }));
+        // /128 keys, indexes inside the SRGB, no repeats, E needs NP.
+        assert!(!ok(
+            &|i| i.segment_routing.prefix_sids[0].prefix = "2001:db8::/64".parse().unwrap()
+        ));
+        assert!(!ok(&|i| i.segment_routing.prefix_sids[0].index = 8000));
+        assert!(!ok(&|i| i
+            .segment_routing
+            .prefix_sids
+            .push(sid("2001:db8::1/128", 2))));
+        assert!(!ok(&|i| i
+            .segment_routing
+            .prefix_sids
+            .push(sid("2001:db8::2/128", 1))));
+        assert!(ok(&|i| i
+            .segment_routing
+            .prefix_sids
+            .push(sid("2001:db8::2/128", 2))));
+        assert!(!ok(
+            &|i| i.segment_routing.prefix_sids[0].explicit_null = true
+        ));
+        assert!(!ok(&|i| i.segment_routing.srgb_start = Some(8)));
+        // Flexible algorithms are checked like OSPFv2's.
+        let flex = |id| crate::schema::FlexAlgorithm {
+            id,
+            ..crate::schema::FlexAlgorithm::default()
+        };
+        assert!(ok(&|i| i.segment_routing.flex_algorithms.push(flex(128))));
+        assert!(!ok(&|i| i.segment_routing.flex_algorithms.push(flex(5))));
+        assert!(!ok(&|i| i.segment_routing.prefix_sids[0].flex_sids =
+            vec![crate::schema::OspfFlexSid {
+                algorithm: 128,
+                index: 9,
+                ..Default::default()
+            }]));
+        // Off, the section is not checked.
+        assert!(ok(&|i| {
+            i.extended_lsa = false;
+            i.segment_routing.enabled = false;
+        }));
     }
 }

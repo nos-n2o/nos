@@ -2437,6 +2437,7 @@ dependencies = [
  "nos-pki",
  "nos-proto",
  "nos-rpl",
+ "nos-spf",
  "nos-tcp-auth",
  "nos-test-support",
  "serde",

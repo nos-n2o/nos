@@ -52,6 +52,7 @@ Details: behaviour and config in `docs/protocols/ospf.md`; how it is built (func
 - ABR = 2+ areas and a `Full` area-0 neighbor or up virtual link (`is_backbone_abr`, RFC 3509, #1170), derived; no backbone, no B-bit/summaries (#610). §12.4.3: non-backbone `intra_area_routes` feed the backbone only; `backbone_view` (+ inter-area, Type-4 ASBRs) feeds the rest.
 - Link State IDs of Type-3/5/7 follow RFC 2328 Appendix E (`link::originate::assign_link_state_ids`, stateless, per area and type); `spf::net_from` truncates host bits on receive.
 - `lsa::in_area_scope(type, stub, nssa)` (shared core) is the one scope rule (Type-5/11 out of stub/NSSA, Type-7 only in an NSSA); every path (DBD, LSR answer, LSU, flood, SPF) must use it.
+- SR codec/rules: `nos_ospf_common::sr` (#1815).
 - TI-LFA (`spf::ti_lfas`) overrides remote LFA; flex-algo (`spf::compute_flex`) feeds only the ILM, never an IP route; `SrDb.prefix_sids` is keyed by algorithm (`SrDb::prefix_sid`). Internals page.
 - Stub/NSSA, virtual links, LFA, prefix suppression, stub router, host router, opaque LSAs: internals page.
 

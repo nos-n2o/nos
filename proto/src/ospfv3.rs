@@ -242,6 +242,9 @@ pub enum Ospfv3Request {
     GetRoutes,
     /// One-shot: this instance's own summary (#1439).
     GetInstance,
+    /// One-shot: the segment routing state (SRGBs, Prefix-SIDs, Adj-SIDs),
+    /// local and received (#1815).
+    GetSegmentRouting,
 }
 
 /// Messages sent from `nos-ospfv3d` to a query client.
@@ -257,4 +260,67 @@ pub enum Ospfv3Event {
     Routes(Vec<Ospfv3RouteSummary>),
     /// Reply with the instance summary (the same type as `OSPFv2`'s).
     Instance(crate::InstanceSummary),
+    /// Reply with the segment routing state.
+    SegmentRouting(Ospfv3SrSummary),
+}
+
+/// `show ospfv3 segment-routing` (#1815): `SrSummary`'s twin with IPv6
+/// prefixes; routers stay 32-bit router ids.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ospfv3SrSummary {
+    /// Every router's first SRGB range, ours included.
+    pub srgb: Vec<crate::ospf::SrSrgb>,
+    /// Every Prefix-SID of the SPF algorithm.
+    pub prefix_sids: Vec<Ospfv3SrPrefixSid>,
+    /// Every Adj-SID (`link_id` is the neighbor's router id).
+    pub adj_sids: Vec<crate::ospf::SrAdjSid>,
+    /// The SR-Algorithms every router advertises, ours included.
+    pub algorithms: Vec<crate::ospf::SrAlgorithms>,
+    /// Every flexible algorithm definition seen (RFC 9350 §5).
+    pub flex_definitions: Vec<crate::ospf::SrFlexDefinition>,
+    /// Every Prefix-SID of a flexible algorithm.
+    pub flex_sids: Vec<Ospfv3SrFlexSid>,
+}
+
+/// A Prefix-SID (RFC 8666 §5) a router advertises for one IPv6 prefix.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ospfv3SrPrefixSid {
+    /// The advertising router.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    pub router: Ipv4Addr,
+    /// The prefix address.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    pub prefix: Ipv6Addr,
+    /// The prefix length.
+    pub prefix_len: u8,
+    /// An index into the SRGB, or the label itself when `absolute`.
+    pub value: u32,
+    /// `value` is the label itself.
+    pub absolute: bool,
+    /// The label in the router's own SRGB, when it is known.
+    pub label: Option<u32>,
+}
+
+/// A flexible-algorithm Prefix-SID of one IPv6 prefix.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ospfv3SrFlexSid {
+    /// The advertising router.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    pub router: Ipv4Addr,
+    /// The algorithm number.
+    pub algorithm: u8,
+    /// The prefix address.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    pub prefix: Ipv6Addr,
+    /// The prefix length.
+    pub prefix_len: u8,
+    /// An index into the SRGB, or the label itself when `absolute`.
+    pub value: u32,
+    /// `value` is the label itself.
+    pub absolute: bool,
+    /// The label in the router's own SRGB, when it is known.
+    pub label: Option<u32>,
 }

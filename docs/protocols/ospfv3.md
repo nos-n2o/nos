@@ -13,6 +13,8 @@ OSPFv3 (RFC 5340) is OSPF for IPv6. It works like [OSPFv2](ospf.md) and is confi
   - [Run several instances on one link](#run-several-instances-on-one-link)
   - [Use extended LSAs (RFC 8362)](#use-extended-lsas-rfc-8362)
   - [Use sparse mode (RFC 8362 §3)](#use-sparse-mode-rfc-8362-3)
+  - [Run segment routing (RFC 8666)](#run-segment-routing-rfc-8666)
+  - [Run a flexible algorithm (RFC 9350)](#run-a-flexible-algorithm-rfc-9350)
   - [Restart without dropping routes (RFC 5187)](#restart-without-dropping-routes-rfc-5187)
   - [Redistribute static routes (ASBR)](#redistribute-static-routes-asbr)
   - [Add a second area (ABR)](#add-a-second-area-abr)
@@ -242,7 +244,7 @@ RFC 8362 intends full mode to be enabled on every router of an area at once; use
 
 `set ospfv3 instance <name> extended-lsa-sparse` keeps the RFC 5340 LSAs as the topology and prefix carriers, so full-mode and legacy-only routers in the same area still interoperate with this one. It still reads extended LSAs from full-mode neighbours and merges them into SPF; a link or prefix present in both a legacy LSA and its extended form counts once. It is mutually exclusive with `extended-lsa`: the commit is refused when both are on. `delete ospfv3 instance <name> extended-lsa-sparse` turns it off.
 
-- NOS originates no extended LSA in sparse mode: it has no TE, SR or other TLV content a legacy LSA cannot hold, so the origination is the same as with both modes off. Extended LSAs of this router's earlier full mode are flushed on the switch, like any mode change.
+- NOS originates no extended LSA in sparse mode: a legacy LSA holds everything it advertises there, so the origination is the same as with both modes off. [Segment routing](#run-segment-routing-rfc-8666) needs the full mode, which carries its TLVs. Extended LSAs of this router's earlier full mode are flushed on the switch, like any mode change.
 - Verified with router-a sparse, router-b full and router-c legacy-only on one bridge (`nos-e2e ospfv3-extended-lsa-sparse`).
 
 ### Use a hybrid broadcast and point-to-multipoint link (RFC 6845)
@@ -254,6 +256,64 @@ RFC 8362 intends full mode to be enabled on every router of an area at once; use
 - A router that is not the DR lists a neighbor only once it is `Full` with the DR and the DR's Router-LSA links to that neighbor.
 - A hybrid profile on a subinterface or interface, a `passive` hybrid profile, and OSPFv2 hybrid are rejected at commit.
 - Check it with `show ospfv3 neighbors` (DR/BDR roles as for broadcast) and `show ospfv3 database` (no network LSA).
+
+### Run segment routing (RFC 8666)
+
+Segment routing lets a router push an MPLS label stack on a packet instead of relying on hop-by-hop IP lookups. OSPFv3 carries the labels as in [OSPF](ospf.md#run-segment-routing-rfc-8665): each router advertises an SRGB and a Prefix-SID (an index into it) for its loopback, and every router derives the label to reach it. It rides the [extended LSAs](#use-extended-lsas-rfc-8362), so the instance needs `extended-lsa` and the `ipv6-unicast` address family; the commit is refused otherwise.
+
+```
+configure sr
+set interface eth0 mpls input
+set ospfv3 instance o1 extended-lsa
+set ospfv3 instance o1 segment-routing enabled
+set ospfv3 instance o1 segment-routing prefix-sid 2001:db8::1/128 index 1
+commit
+```
+
+- Set `mpls input` on each link a label arrives on ([Accept MPLS packets on a link](interfaces.md#accept-mpls-packets-on-a-link)). The host needs the kernel module `mpls_router`.
+- `segment-routing enabled` originates a Router Information LSA (RFC 7770, area scope) with the SR-Algorithm (0) and SID/Label Range TLVs. The SRGB is `srgb start` (default 16000) and `srgb range` (default 8000), within labels 16 to 1048574 and clear of every `vpn label`. Use the same SRGB on every router.
+- `prefix-sid <address>/128 index <n>` (optional `no-php`, `explicit-null`, which needs `no-php`) puts a Prefix-SID sub-TLV on that prefix's entry of the router's E-Intra-Area-Prefix LSA. The prefix must be one the router advertises, normally a loopback. The index is below the SRGB range and unique.
+- **Other areas and other protocols.** An ABR copies the Prefix-SID of a summarized prefix into its E-Inter-Area-Prefix LSA with NP set and E clear (RFC 8666 §8), so routers in another area get a label too. An ASBR adds a configured Prefix-SID to the E-AS-External LSA of a redistributed `/128`.
+- **Adj-SIDs** need no configuration: each `Full` adjacency gets a dynamic label (from 24000 up) in a sub-TLV of the E-Router-LSA's link (a LAN Adj-SID per neighbour on a broadcast link), and an ILM entry that pops it.
+- **Next hops** are link-local, so every label route and ILM entry carries the outgoing interface. The explicit null label is 2.
+- Over REST the SR keys are under `ospfv3-instance/o1/segment-routing`; `nos-provision --ospfv3-segment-routing on` and `--ospfv3-prefix-sid 2001:db8::1=1` set the same.
+
+Check what the LSDB holds with `show ospfv3 segment-routing` (REST: `GET /v1/ospfv3/segment-routing`):
+
+```
+router-a> show ospfv3 segment-routing
+ospfv3 instance o1:
+  srgb router 1.1.1.1 range 16000-23999
+  prefix-sid router 1.1.1.1 prefix 2001:db8::1/128 index 1 label 16001
+  adj-sid router 1.1.1.1 neighbor-router 2.2.2.2 lan-neighbor - label 24000
+```
+
+- One `srgb` line per router that advertises one, one `prefix-sid` line per SPF-algorithm Prefix-SID (the label is that router's SRGB base plus the index), one `adj-sid` line per Adj-SID. Our own entries are included. Without any SR state the command prints `no segment routing state`.
+- The router logs `ospfv3 sr capabilities received router=… algorithms=… srgb=…` once per change of a peer, and `installed mpls ilm route` for each ILM entry. The mechanism is in [segment routing](../architecture/segment-routing.md).
+
+Limits: no binding SIDs, no mapping server (the Extended Prefix Range TLV) and no SRv6; an IPv4-unicast instance cannot run it; loop-free alternate and remote LFA backups stay IP-only; no TI-LFA; no interoperability partner is known (FRR's `ospf6d` has no SR), so only NOS routers peer over it.
+
+### Run a flexible algorithm (RFC 9350)
+
+A flexible algorithm computes its own paths over a pruned topology, as on [OSPF](ospf.md#run-a-flexible-algorithm-rfc-9350). The rules are the same; the encoding follows RFC 8362: the definition is a FAD TLV in the Router Information LSA, the link attributes an Application-Specific Link Attributes sub-TLV (RFC 8920, type 11) of the E-Router-LSA's link, and the SID of an algorithm a second Prefix-SID sub-TLV on the prefix.
+
+```
+configure flex
+set ospfv3 instance o1 segment-routing flex-algorithm 128 advertise-definition
+set ospfv3 instance o1 segment-routing flex-algorithm 128 exclude-admin-groups 1
+set ospfv3 instance o1 segment-routing prefix-sid 2001:db8::1/128 flex-sid 128 index 101
+set ospfv3 instance o1 area 0.0.0.0 profile p1 admin-groups 1
+commit
+```
+
+- `flex-algorithm <128..255>` makes this router take part; with `advertise-definition` it also originates the definition: `metric-type igp|delay|te`, `priority` (default 128), `exclude-admin-groups`, `include-any-admin-groups`, `include-all-admin-groups` (bits 0 to 31). The winning definition is the highest priority, then the highest router id; a router with no valid definition leaves the algorithm (`ospfv3 flex-algo stopped algorithm=128 reason="no-fad"`).
+- On the profile, `admin-groups`, `te-metric` and `delay` (microseconds) are advertised for the flexible-algorithm application only. A link is pruned when either end fails the definition, lacks the metric it needs, or is at maximum metric. Point-to-point links only.
+- A flexible route is an MPLS ILM entry only; no IP route is created. `show ospfv3 segment-routing` lists `algorithms`, `flex-algo` and `flex-sid` lines; the log has `ospfv3 flex-algo participating algorithm=128 fad_router=<id>`.
+- `nos-provision --ospfv3-flex-algorithm 128,te,advertise,exclude=1`, `--ospfv3-flex-sid <address>=128:<index>`, and on the profile `--ospfv3-admin-groups`, `--ospfv3-te-metric`, `--ospfv3-delay`.
+
+Not supported: prefix metrics per algorithm (FAPM/FAAM), SRLG, any LFA for an algorithm, broadcast links, ingress steering.
+
+Verified by the `ospfv3-sr` e2e phase (which also covers [segment routing](#run-segment-routing-rfc-8666)).
 
 ### Restart without dropping routes (RFC 5187)
 
@@ -472,6 +532,10 @@ Fields, types, defaults and validation are those of [OSPF](ospf.md#configuration
 | Passive | `set ospfv3 instance <name> area <area-id> profile <p> passive enable`; relative `set passive enable` / `delete passive` | `…/profile/<p>/passive` | `true`/`false`; default `false` | excludes crypto-key and bfd | advertise the attach point's prefix, no Hello, no adjacency | `GET …/profile/<p>/passive` |
 | crypto key | `set ospfv3 instance <name> area <area-id> profile <p> crypto-key <id> <algorithm> <label>`; relative `set crypto-key …` / `delete crypto-key <id>` *(relative only)* | `…/profile/<p>/auth`, `[{"key_id":300,"algorithm":"HmacSha256","key":"<label>","is_current":true}]` | ID 0 to 65535; `hmac-sha1`, `hmac-sha256`, `hmac-sha384`, `hmac-sha512`; label of an admin key whose secret is 1 to 80 bytes; unset by default | labels must exist, at least one key, IDs unique, exactly one current, no `md5` | RFC 7166 authentication trailer | `show this` in the profile |
 | current key | `set … profile <p> crypto-key <id> current`; relative `set crypto-key <id> current` | `is_current` of each key | | the key must exist | signs sent packets; all keys verify | `show this` in the profile |
+| segment routing | `set ospfv3 instance <name> segment-routing enabled`; `… segment-routing srgb start <n>`; `… srgb range <n>`; `… segment-routing prefix-sid <address>/128 index <n> [no-php] [explicit-null]` | `ospfv3-instance/<name>/segment-routing` | SRGB default 16000, 8000 labels; no SIDs by default | `enabled` needs `extended-lsa` and the `ipv6-unicast` address family; SRGB inside 16 to 1048574 and clear of every `vpn label`; SID prefix a /128, index inside the SRGB, no repeated prefix or index, `explicit-null` needs `no-php` | RFC 8666 SR-Algorithm and SRGB in a Router Information LSA, a Prefix-SID per entry, an Adj-SID per `Full` adjacency; labels drive SPF and the ILM | `show ospfv3 segment-routing`; the log line `ospfv3 sr capabilities received` on the peer |
+| flex algorithm | `set ospfv3 instance <name> segment-routing flex-algorithm <128-255> [metric-type igp\|delay\|te] [priority <n>] [advertise-definition] [exclude-admin-groups <g>] [include-any-admin-groups <g>] [include-all-admin-groups <g>]` | `ospfv3-instance/<name>/segment-routing/flex-algorithms` | none by default; priority 128, metric `igp` | number 128 to 255, unique; admin groups 0 to 31 | RFC 9350: participation, definition and ILM entries of the algorithm's Prefix-SIDs | `show ospfv3 segment-routing`: `flex-algo` lines |
+| flex SID | `set ospfv3 instance <name> segment-routing prefix-sid <address>/128 flex-sid <algorithm> index <n> [no-php] [explicit-null]` | `ospfv3-instance/<name>/segment-routing/prefix-sids/<address>/128/flex-sids` | none by default | algorithm configured, index inside the SRGB and unique across all SIDs | the Prefix-SID of that algorithm | `show ospfv3 segment-routing`: `flex-sid` lines |
+| admin groups, TE metric, delay | `set ospfv3 instance <name> area <area-id> profile <p> admin-groups <0-31>`; `… te-metric <n>`; `… delay <microseconds>` | `…/profile/<p>/admin-groups`, `te-metric`, `delay` | none by default; delay 1 to 16777215 | | the link attributes of the flexible-algorithm ASLA (RFC 8920), advertised in the E-Router-LSA | `GET …/profile/<p>/admin-groups` |
 | address family | `set ospfv3 instance <name> address-family <ipv6-unicast\|ipv4-unicast>`; `delete … address-family` | `ospfv3-instance/<name>/address-family` | `Ipv6Unicast` (default), `Ipv4Unicast` | every profile's instance ID within the family's range | `ipv4-unicast` sets the AF-bit and requires it from neighbours | `show this` in the instance |
 | instance ID | `set ospfv3 instance <name> area <area-id> profile <p> instance-id <n>`; relative `set instance-id <n>` / `delete instance-id` | `…/profile/<p>/instance-id` | 0 to 31 or 64 to 95; unset means 0 | in the instance's address family range | sent in every packet; packets with another instance ID are dropped | `show this` in the profile |
 | no authentication | relative `delete auth` *(relative only)* | `DELETE …/profile/<p>/auth` | default | | | |

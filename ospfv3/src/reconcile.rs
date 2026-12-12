@@ -618,6 +618,8 @@ async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
         desired_loopback_prefixes: HashMap::new(),
     };
 
+    // The RFC 8920 ASLA content of each attach point's profile (#1815).
+    let mut flex_attrs: HashMap<String, nos_ospf_common::sr::LinkAttrs> = HashMap::new();
     for area in &own.areas {
         info!(
             instance = %instance,
@@ -636,6 +638,16 @@ async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
                 "ospfv3 profile resolved"
             );
 
+            let attrs = nos_ospf_common::sr::LinkAttrs {
+                admin_groups: nos_ospf_common::sr::groups_to_words(&profile.admin_groups),
+                te_metric: profile.te_metric,
+                delay: profile.delay,
+            };
+            if !attrs.is_empty() {
+                for name in &interfaces {
+                    flex_attrs.insert(name.clone(), attrs.clone());
+                }
+            }
             let hello_interval = profile
                 .hello_interval
                 .unwrap_or(nos_proto::HELLO_INTERVAL_DEFAULT);
@@ -687,6 +699,7 @@ async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
         desired_loopback_prefixes,
     } = wanted;
     links.set_bfd(bfd_wants);
+    links.set_sr(sr_settings(&own.segment_routing, flex_attrs));
     links.set_ipv4_af(is_ipv4_af(&cfg, instance));
     links
         .set_virtual_links(virtual_links(&own.areas, &cfg, instance))
@@ -749,6 +762,48 @@ async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
     state.degraded = next_degraded;
     state.passive = next_passive;
     vrf_pending
+}
+
+/// The RFC 8666 settings of `sr` (#1815); the default (off) when disabled.
+fn sr_settings(
+    sr: &nos_proto::Ospfv3SegmentRouting,
+    link_attrs: HashMap<String, nos_ospf_common::sr::LinkAttrs>,
+) -> crate::sr::SrSettings {
+    use crate::sr::{PrefixCfg, SidCfg};
+    if !sr.enabled {
+        return crate::sr::SrSettings::default();
+    }
+    crate::sr::SrSettings {
+        srgb: Some(sr.srgb()),
+        prefix_sids: sr
+            .prefix_sids
+            .iter()
+            .map(|p| PrefixCfg {
+                prefix: p.prefix,
+                spf: SidCfg {
+                    index: p.index,
+                    no_php: p.no_php,
+                    explicit_null: p.explicit_null,
+                },
+                flex: p
+                    .flex_sids
+                    .iter()
+                    .map(|f| {
+                        (
+                            f.algorithm,
+                            SidCfg {
+                                index: f.index,
+                                no_php: f.no_php,
+                                explicit_null: f.explicit_null,
+                            },
+                        )
+                    })
+                    .collect(),
+            })
+            .collect(),
+        flex: sr.flex_algorithms.clone(),
+        link_attrs,
+    }
 }
 
 /// A passive attach point: no `LinkConfig`, only its prefix advertised like a
@@ -1777,5 +1832,51 @@ mod cost_tests {
         // Failed lookup keeps the running cost; an explicit cost still wins.
         assert_eq!(effective_cost(None, None, R, Some(10)), 10);
         assert_eq!(effective_cost(Some(3), None, R, Some(10)), 3);
+    }
+}
+
+#[cfg(test)]
+mod sr_tests {
+    use std::collections::HashMap;
+
+    use super::sr_settings;
+
+    #[test]
+    fn off_resolves_to_the_default_and_on_to_the_srgb_sids_and_flex() {
+        let mut sr = nos_proto::Ospfv3SegmentRouting::default();
+        let attrs = HashMap::from([(
+            "eth1.0".to_string(),
+            nos_ospf_common::sr::LinkAttrs::default(),
+        )]);
+        assert_eq!(
+            sr_settings(&sr, attrs.clone()),
+            crate::sr::SrSettings::default()
+        );
+        sr.enabled = true;
+        sr.srgb_start = Some(17000);
+        sr.prefix_sids = vec![nos_proto::Ospfv3PrefixSid {
+            prefix: "2001:db8::1/128".parse().unwrap(),
+            index: 3,
+            no_php: true,
+            explicit_null: false,
+            flex_sids: vec![nos_proto::OspfFlexSid {
+                algorithm: 128,
+                index: 103,
+                no_php: false,
+                explicit_null: false,
+            }],
+        }];
+        sr.flex_algorithms = vec![nos_proto::FlexAlgorithm {
+            id: 128,
+            ..nos_proto::FlexAlgorithm::default()
+        }];
+        let s = sr_settings(&sr, attrs);
+        assert_eq!(s.srgb, Some((17000, 8000)));
+        assert_eq!(s.prefix_sids.len(), 1);
+        let p = &s.prefix_sids[0];
+        assert_eq!((p.spf.index, p.spf.no_php), (3, true));
+        assert_eq!((p.flex[0].0, p.flex[0].1.index), (128, 103));
+        assert_eq!(s.algorithms(), vec![128]);
+        assert_eq!(s.link_attrs.len(), 1);
     }
 }

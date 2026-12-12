@@ -10,7 +10,7 @@
 //! receive (`packet::verify_trailer`) and keeps the per-neighbor anti-replay
 //! sequence (`accept_crypto_sequence`), like `ospf::link`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -44,6 +44,7 @@ use crate::lsa::{
 };
 use nos_daemon::bfd_client::{Host, Target, Want};
 mod restart;
+mod sr_mgr;
 use crate::lsdb::Lsdb;
 use crate::neighbor::{self, NeighborState};
 use crate::packet::{self, DbdPacket, LsAckPacket, LsrPacket, LsuPacket, OspfPacket};
@@ -2555,6 +2556,13 @@ pub struct LinkManager {
     /// RFC 6987 stub router (`Ospfv3Instance.max_metric_*`), see
     /// `max_metric_active`.
     max_metric: std::sync::Mutex<MaxMetric>,
+    /// RFC 8666 segment routing (`set_sr`, every resync), the dynamic Adj-SID
+    /// labels, each flexible algorithm's FAD router last logged, and the SR
+    /// capabilities last logged per router (#1815).
+    sr: std::sync::Mutex<crate::sr::SrSettings>,
+    adj_labels: std::sync::Mutex<crate::sr::AdjLabels>,
+    flex_state: std::sync::Mutex<BTreeMap<u8, Option<Ipv4Addr>>>,
+    sr_seen: std::sync::Mutex<sr_mgr::SrSeen>,
     /// SPF runs counted by `note_spf`, and the last one's start and duration.
     spf_runs: AtomicU64,
     last_spf: std::sync::Mutex<Option<(Instant, Duration)>>,
@@ -2611,7 +2619,7 @@ pub struct NssaSettings {
 
 /// Every LS type this router originates in either RFC 8362 mode — the only
 /// ones `withdraw_undesired` ever flushes (never a Grace-LSA).
-const OWNED_TYPES: [u16; 16] = [
+const OWNED_TYPES: [u16; 17] = [
     lsa::LSA_TYPE_ROUTER,
     lsa::LSA_TYPE_NETWORK,
     lsa::LSA_TYPE_LINK,
@@ -2628,6 +2636,7 @@ const OWNED_TYPES: [u16; 16] = [
     lsa::LSA_TYPE_E_AS_EXTERNAL,
     lsa::LSA_TYPE_NSSA,
     lsa::LSA_TYPE_E_NSSA,
+    lsa::LSA_TYPE_ROUTER_INFO,
 ];
 
 /// See `LinkManager::lsids`: `(ID, asked for since the last prune)` per key.
@@ -3014,6 +3023,10 @@ impl LinkManager {
             nssa_translated: std::sync::Mutex::new(HashMap::new()),
             active_ranges: std::sync::Mutex::new(HashMap::new()),
             max_metric: std::sync::Mutex::new(MaxMetric::default()),
+            sr: std::sync::Mutex::new(crate::sr::SrSettings::default()),
+            adj_labels: std::sync::Mutex::new(crate::sr::AdjLabels::default()),
+            flex_state: std::sync::Mutex::new(BTreeMap::new()),
+            sr_seen: std::sync::Mutex::new(BTreeMap::new()),
             router_lsa_max_links: AtomicUsize::new(0),
             grace_period: AtomicU16::new(0),
             restart: std::sync::Mutex::new(None),
@@ -3389,6 +3402,23 @@ impl LinkManager {
                 let dr_view = router_lsa_targets(&lsdb, types.router, local_router_id);
                 all_links.extend(hybrid_router_links(&links, &dr_view, max_metric));
             }
+            let sr = self.sr_settings();
+            let sr_on = self.sr_on();
+            if sr_on {
+                let adjs = crate::sr::adjacencies(
+                    &links,
+                    |p| router_lsa_links(local_router_id, std::slice::from_ref(p), false),
+                    &mut self.adj_labels.lock().unwrap(),
+                );
+                for l in &mut all_links {
+                    if let Some((cfg, _)) = links
+                        .iter()
+                        .find(|(c, _)| c.interface_id == l.interface_id && c.virtual_link.is_none())
+                    {
+                        l.sub_tlvs = crate::sr::link_sub_tlvs(l, &cfg.attach_point, &adjs, &sr);
+                    }
+                }
+            }
             let fragments = split_router_links(&all_links, budget, max_links);
             if fragments.len() > 1 {
                 info!(area = %area_id, fragments = fragments.len(), "ospfv3 router-lsa split");
@@ -3411,6 +3441,18 @@ impl LinkManager {
                         options: own_options(stub, nssa, ipv4_af),
                         links: router_links,
                     }),
+                ));
+            }
+
+            // RFC 8666 §4 (RFC 7770): the SR-Algorithm, SID/Label Range and
+            // FAD TLVs, one RI LSA per area.
+            if sr_on && let Some(body) = sr.ri_body(self.ri_capabilities()) {
+                done.insert(install_self_originated(
+                    &mut lsdb,
+                    local_router_id,
+                    lsa::LSA_TYPE_ROUTER_INFO,
+                    Ipv4Addr::UNSPECIFIED,
+                    LsaBody::Opaque(body),
                 ));
             }
 
@@ -3561,6 +3603,7 @@ impl LinkManager {
                             u32::from(cfg.cost)
                         },
                         prefix,
+                        sub_tlvs: Vec::new(),
                     };
                     if cfg.network_type == NetworkType::Hybrid {
                         // RFC 6845 §4.6.2: the address as a /128 (LA) as on
@@ -3598,7 +3641,14 @@ impl LinkManager {
                         u32::from(*cost)
                     },
                     prefix: *prefix,
+                    sub_tlvs: Vec::new(),
                 });
+            }
+            if self.sr_on() {
+                let sr = self.sr_settings();
+                for e in &mut router_prefixes {
+                    e.sub_tlvs = sr.prefix_sid_tlvs(&e.prefix);
+                }
             }
             if !router_prefixes.is_empty() {
                 done.insert(install_self_originated(
@@ -3692,6 +3742,10 @@ impl LinkManager {
     /// a source area's intra-area prefixes into one LSA per range.
     /// `ponytail:` no up/down-bit loop prevention —
     /// `docs/internals/ospf.md`'s ABR ceilings.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one linear pass over the source and destination areas"
+    )]
     async fn originate_inter_area_lsas(&self, local_router_id: Ipv4Addr, done: &mut Originated) {
         let attached = self.attached_areas().await;
         let abr = self.is_backbone_abr().await;
@@ -3745,6 +3799,25 @@ impl LinkManager {
             views.push((*area_id, prefixes, asbrs, own));
         }
         *self.active_ranges.lock().unwrap() = active_ranges;
+        // RFC 8666 §8: an ABR advertises the Prefix-SID of a summarized
+        // prefix too, with NP set and E clear; the SIDs are read from every
+        // attached area's LSAs but our own.
+        let sr = self.sr_settings();
+        let sr_db = if self.sr_on() {
+            let mut all = Vec::new();
+            for (_, lsdb) in &areas {
+                all.extend(
+                    lsdb.lock()
+                        .await
+                        .all()
+                        .into_iter()
+                        .filter(|l| l.header.advertising_router != local_router_id),
+                );
+            }
+            Some(crate::sr::SrDb::from_lsas(&all))
+        } else {
+            None
+        };
         let types = self.lsa_types();
         let infinity = self.originate_lsinfinity.load(Ordering::Relaxed);
         let stub_areas = self.stub_areas.lock().unwrap().clone();
@@ -3805,6 +3878,14 @@ impl LinkManager {
                         metric,
                         prefix_options: 0,
                         prefix,
+                        sub_tlvs: sr_db.as_ref().map_or_else(Vec::new, |db| {
+                            let own = sr.prefix_sid_tlvs(&prefix);
+                            if own.is_empty() {
+                                crate::sr::copied_sid_tlvs(db, prefix)
+                            } else {
+                                own
+                            }
+                        }),
                     }),
                 ));
             }
@@ -3951,6 +4032,8 @@ impl LinkManager {
         let stub_areas = self.stub_areas.lock().unwrap().clone();
         let nssa_areas = self.nssa_areas.lock().unwrap().clone();
         let attached = self.attached_areas().await;
+        let sr = self.sr_settings();
+        let sr_on = self.sr_on();
         let mut as_ext: HashMap<Ipv6Net, AsExternalLsaBody> =
             self.nssa_translated.lock().unwrap().clone();
         if attached.is_empty() || attached.iter().any(|a| !stub_areas.contains_key(a)) {
@@ -3966,6 +4049,12 @@ impl LinkManager {
                         route_tag: tag_of(&prefix),
                         referenced_ls_type: 0,
                         referenced_link_state_id: None,
+                        // RFC 8666 §8: a redistributed prefix with a configured SID.
+                        sub_tlvs: if sr_on {
+                            sr.prefix_sid_tlvs(&prefix)
+                        } else {
+                            Vec::new()
+                        },
                     },
                 );
             }
@@ -4024,6 +4113,7 @@ impl LinkManager {
                         route_tag,
                         referenced_ls_type: 0,
                         referenced_link_state_id: None,
+                        sub_tlvs: Vec::new(),
                     }),
                 ));
             }
@@ -4891,6 +4981,7 @@ fn hybrid_router_links(
                 interface_id: cfg.interface_id,
                 neighbor_interface_id: info.interface_id,
                 neighbor_router_id: *id,
+                sub_tlvs: Vec::new(),
             });
         }
     }
@@ -4914,6 +5005,7 @@ fn merge_network_prefixes(
                 options: e.options,
                 metric: 0,
                 prefix,
+                sub_tlvs: Vec::new(),
             }),
         }
     }
@@ -4948,7 +5040,7 @@ fn network_prefix_originated(status: &LinkStatus) -> bool {
 /// Router-LSA has nowhere to carry a prefix at all (see the module doc
 /// comment) — every prefix instead comes from
 /// `LinkManager::originate_intra_area_prefix_lsas`.
-fn router_lsa_links(
+pub(crate) fn router_lsa_links(
     local_router_id: Ipv4Addr,
     links: &[(LinkConfig, LinkStatus)],
     max_metric: bool,
@@ -4978,6 +5070,7 @@ fn router_lsa_links(
                     interface_id: cfg.interface_id,
                     neighbor_interface_id: info.interface_id,
                     neighbor_router_id: *neighbor_id,
+                    sub_tlvs: Vec::new(),
                 });
             }
             continue;
@@ -5005,6 +5098,7 @@ fn router_lsa_links(
                         interface_id: cfg.interface_id,
                         neighbor_interface_id: info.interface_id,
                         neighbor_router_id: *neighbor_id,
+                        sub_tlvs: Vec::new(),
                     });
                 }
             }
@@ -5031,6 +5125,7 @@ fn router_lsa_links(
                     interface_id: cfg.interface_id,
                     neighbor_interface_id: dr_interface_id,
                     neighbor_router_id: dr,
+                    sub_tlvs: Vec::new(),
                 });
             }
         }
@@ -5312,6 +5407,7 @@ pub(crate) mod tests {
                 route_tag: None,
                 referenced_ls_type: 0,
                 referenced_link_state_id: None,
+                sub_tlvs: Vec::new(),
             }),
         };
         lsa::fill_checksum(&mut l);
@@ -5339,6 +5435,7 @@ pub(crate) mod tests {
             interface_id: n,
             neighbor_interface_id: n,
             neighbor_router_id: Ipv4Addr::from(n),
+            sub_tlvs: Vec::new(),
         }
     }
 
@@ -6138,6 +6235,7 @@ pub(crate) mod tests {
             interface_id: 1,
             neighbor_interface_id: 2,
             neighbor_router_id: id,
+            sub_tlvs: Vec::new(),
         };
         install_self_originated(
             &mut db,
@@ -6937,6 +7035,7 @@ pub(crate) mod tests {
             interface_id: own_if,
             neighbor_interface_id: neighbor_if,
             neighbor_router_id: neighbor,
+            sub_tlvs: Vec::new(),
         };
         let router_lsa = |id, links| Lsa {
             header: header(lsa::LSA_TYPE_ROUTER, id, id),
@@ -6963,6 +7062,7 @@ pub(crate) mod tests {
                         options: 0,
                         metric: 1,
                         prefix: stub,
+                        sub_tlvs: Vec::new(),
                     }],
                 }),
             });
@@ -8240,6 +8340,150 @@ pub(crate) mod tests {
         a.shutdown().await;
     }
 
+    /// RFC 8666 end to end (#1815): the RI LSA, the Prefix-SID in the E-Intra-
+    /// Area-Prefix-LSA and the Adj-SID in the E-Router-LSA cross the wire, the
+    /// peer's route gets the label and its ILM the swap and the Adj-SID pop;
+    /// turning SR off withdraws all of it.
+    #[tokio::test(start_paused = true)]
+    async fn segment_routing_advertises_sids_and_labels_the_peers_route() {
+        use crate::sr::{PrefixCfg, SidCfg, SrSettings};
+        let wire = Arc::new(wire::Wire::default());
+        let sr = |n: u8| SrSettings {
+            srgb: Some((16000, 1000)),
+            prefix_sids: vec![PrefixCfg {
+                prefix: format!("2001:db8:ff::{n}/128").parse().unwrap(),
+                spf: SidCfg {
+                    index: u32::from(n),
+                    no_php: true,
+                    explicit_null: false,
+                },
+                flex: vec![(
+                    128,
+                    SidCfg {
+                        index: 100 + u32::from(n),
+                        no_php: false,
+                        explicit_null: false,
+                    },
+                )],
+            }],
+            flex: vec![nos_proto::FlexAlgorithm {
+                id: 128,
+                advertise_definition: true,
+                ..nos_proto::FlexAlgorithm::default()
+            }],
+            ..SrSettings::default()
+        };
+        let (a, b) = (router(&wire), router(&wire));
+        for (m, n) in [(&a, 1u8), (&b, 2)] {
+            m.set_extended_lsa(true);
+            m.set_sr(sr(n));
+            let lb = if n == 1 { HashMap::new() } else { loopback(2) };
+            m.reconcile(vec![wired_link(n, NetworkType::PointToPoint)], lb, id(n))
+                .await;
+        }
+        settle(60).await;
+        let routes = a.compute_routes().await;
+        let far = routes
+            .iter()
+            .find(|r| r.prefix == "2001:db8:ff::2/128".parse::<Ipv6Net>().unwrap())
+            .unwrap_or_else(|| panic!("{routes:?}"));
+        let hop = ("fe80::2".parse::<Ipv6Addr>().unwrap(), 1);
+        // NP: the label stays on the last hop, in B's SRGB.
+        assert_eq!(far.labels[&hop], vec![16002]);
+        let ilm = a.ilm_routes(&routes).await;
+        let adj = a.adjacencies().await;
+        assert_eq!(adj.len(), 1);
+        assert!(ilm
+            .iter()
+            .any(|r| r.label == adj[0].label && r.hops[0].labels.is_empty()));
+        assert!(ilm
+            .iter()
+            .any(|r| r.label == 16002 && r.hops[0].labels == [16002]));
+        assert!(ilm.iter().any(|r| r.label == 16001 && r.hops.is_empty()));
+        // Algorithm 128: our own SID ends here, B's is a PHP pop toward B.
+        assert!(ilm.iter().any(|r| r.label == 16101 && r.hops.is_empty()));
+        assert!(ilm
+            .iter()
+            .any(|r| r.label == 16102 && r.hops.len() == 1 && r.hops[0].labels.is_empty()));
+        assert_eq!(a.sr_summary().await.flex_sids.len(), 1);
+        let show = a.sr_summary().await;
+        assert!(show
+            .prefix_sids
+            .iter()
+            .any(|p| p.router == id(2) && p.label == Some(16002)));
+        assert_eq!(
+            show.adj_sids.iter().filter(|s| s.router == id(2)).count(),
+            1
+        );
+        assert!(a
+            .database_summaries()
+            .await
+            .iter()
+            .any(|l| l.lsa_type == lsa::LSA_TYPE_ROUTER_INFO && l.advertising_router == id(2)));
+
+        // Without a definition the algorithm stops: its ILM entries go.
+        for (m, n) in [(&a, 1u8), (&b, 2)] {
+            let mut s = sr(n);
+            s.flex[0].advertise_definition = false;
+            m.set_sr(s);
+        }
+        settle(30).await;
+        let routes = a.compute_routes().await;
+        let ilm = a.ilm_routes(&routes).await;
+        assert!(!ilm.iter().any(|r| r.label == 16102));
+        assert!(ilm.iter().any(|r| r.label == 16002));
+
+        // Off: the next pass flushes the RI LSA and the SIDs.
+        b.set_sr(SrSettings::default());
+        settle(30).await;
+        let routes = a.compute_routes().await;
+        let far = routes
+            .iter()
+            .find(|r| r.prefix == "2001:db8:ff::2/128".parse::<Ipv6Net>().unwrap())
+            .unwrap();
+        assert!(far.labels.is_empty());
+        a.shutdown().await;
+        b.shutdown().await;
+    }
+
+    /// A broadcast link's Adj-SIDs are LAN Adj-SIDs, one per `Full` neighbour,
+    /// each with its own dynamic label (#1815).
+    #[test]
+    fn a_transit_link_gets_one_lan_adj_sid_per_full_neighbor() {
+        let (cfg, mut status) = bcast(Some(Ipv4Addr::new(9, 9, 9, 9)), Some(NeighborState::Full));
+        let extra = Ipv4Addr::new(7, 7, 7, 7);
+        status.neighbors.insert(
+            extra,
+            neighbor_info(NeighborState::Full, "fe80::7".parse().unwrap(), 7),
+        );
+        let link = RouterLsaLink {
+            link_type: lsa::LINK_TYPE_TRANSIT_NETWORK,
+            metric: 1,
+            interface_id: cfg.interface_id,
+            neighbor_interface_id: 1,
+            neighbor_router_id: Ipv4Addr::new(9, 9, 9, 9),
+            sub_tlvs: Vec::new(),
+        };
+        let mut labels = crate::sr::AdjLabels::default();
+        let adjs = crate::sr::adjacencies(
+            &[(cfg.clone(), status)],
+            |_| vec![link.clone()],
+            &mut labels,
+        );
+        assert_eq!(adjs.len(), 2, "{adjs:?}");
+        assert!(adjs.iter().all(|a| a.lan));
+        assert_ne!(adjs[0].label, adjs[1].label);
+        let sub = crate::sr::link_sub_tlvs(
+            &link,
+            &cfg.attach_point,
+            &adjs,
+            &crate::sr::SrSettings::default(),
+        );
+        let sids = nos_ospf_common::sr::decode_adj_sids(nos_ospf_common::sr::V3, &sub);
+        assert_eq!(sids.len(), 2);
+        assert!(sids.iter().all(|s| s.neighbor.is_some()));
+    }
+
     /// RFC 3623 §3.2 item 3 end to end: B helps restarting A, then originates
     /// a new loopback (a topology change by a third party from A's view), so
     /// the grace ends early and the dead interval, not the 120 s grace,
@@ -8536,6 +8780,7 @@ pub(crate) mod tests {
                 interface_id: 3,
                 neighbor_interface_id: 9,
                 neighbor_router_id: id(3),
+                sub_tlvs: Vec::new(),
             }]
         );
     }

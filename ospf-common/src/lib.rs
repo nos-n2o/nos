@@ -21,4 +21,5 @@ pub mod neighbor;
 pub mod nssa;
 pub mod ratelimit;
 pub mod restart;
+pub mod sr;
 pub mod throttle;

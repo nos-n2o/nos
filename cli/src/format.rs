@@ -2515,6 +2515,91 @@ fn render_ospf_database_raw(instance: &str, entries: &[LsaSummary], filtered: bo
     db_wrap("ospf", instance, filtered, &rows, &cols)
 }
 
+/// `show ospfv3 segment-routing` (#1815): `render_ospf_segment_routing`'s
+/// `OSPFv3` twin, with the IPv6 prefixes.
+pub fn render_ospfv3_segment_routing(instance: &str, sr: &nos_proto::Ospfv3SrSummary) -> String {
+    let dash = |l: Option<u32>| l.map_or_else(|| "-".to_string(), |l| l.to_string());
+    let kind = |absolute: bool| if absolute { "label" } else { "index" };
+    let groups = |g: &[u32]| g.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+    let mut lines = vec![format!("ospfv3 instance {instance}:")];
+    for s in &sr.srgb {
+        lines.push(format!(
+            "  srgb router {} range {}-{}",
+            s.router,
+            s.base,
+            s.base + s.size.saturating_sub(1)
+        ));
+    }
+    for p in &sr.prefix_sids {
+        lines.push(format!(
+            "  prefix-sid router {} prefix {}/{} {} {} label {}",
+            p.router,
+            p.prefix,
+            p.prefix_len,
+            kind(p.absolute),
+            p.value,
+            dash(p.label),
+        ));
+    }
+    for a in &sr.algorithms {
+        lines.push(format!(
+            "  algorithms router {}: {}",
+            a.router,
+            a.algorithms
+                .iter()
+                .map(u8::to_string)
+                .collect::<Vec<_>>()
+                .join(" ")
+        ));
+    }
+    for f in &sr.flex_definitions {
+        let metric = match f.metric_type {
+            0 => "igp",
+            1 => "delay",
+            2 => "te",
+            _ => "unknown",
+        };
+        lines.push(format!(
+            "  flex-algo {} router {} metric {metric} priority {} exclude [{}] include-any [{}] include-all [{}]{}",
+            f.algorithm,
+            f.router,
+            f.priority,
+            groups(&f.exclude_admin_groups),
+            groups(&f.include_any_admin_groups),
+            groups(&f.include_all_admin_groups),
+            if f.winning { " winning" } else { "" },
+        ));
+    }
+    for p in &sr.flex_sids {
+        lines.push(format!(
+            "  flex-sid algorithm {} router {} prefix {}/{} {} {} label {}",
+            p.algorithm,
+            p.router,
+            p.prefix,
+            p.prefix_len,
+            kind(p.absolute),
+            p.value,
+            dash(p.label),
+        ));
+    }
+    for a in &sr.adj_sids {
+        lines.push(format!(
+            "  adj-sid router {} neighbor-router {} lan-neighbor {} label {}",
+            a.router,
+            a.link_id,
+            render_ip_or_dash(a.neighbor),
+            a.label
+        ));
+    }
+    if lines.len() == 1 {
+        lines[0] = none(
+            Some(&format!("ospfv3 instance {instance}")),
+            "segment routing state",
+        );
+    }
+    sanitize(&lines.join("\n")).into_owned()
+}
+
 /// `show ospf segment-routing` (#1382): one line per SRGB, Prefix-SID and
 /// Adj-SID.
 pub fn render_ospf_segment_routing(instance: &str, sr: &nos_proto::SrSummary) -> String {
@@ -3907,6 +3992,72 @@ mod tests {
         );
         assert!(
             render_ospf_segment_routing("o1", &nos_proto::SrSummary::default())
+                .contains("no segment routing")
+        );
+    }
+
+    #[test]
+    fn render_ospfv3_segment_routing_lines() {
+        let ip = |n: u8| std::net::Ipv4Addr::new(n, n, n, n);
+        let v6: std::net::Ipv6Addr = "2001:db8::1".parse().unwrap();
+        let sr = nos_proto::Ospfv3SrSummary {
+            srgb: vec![nos_proto::SrSrgb {
+                router: ip(1),
+                base: 16000,
+                size: 8000,
+            }],
+            prefix_sids: vec![nos_proto::Ospfv3SrPrefixSid {
+                router: ip(1),
+                prefix: v6,
+                prefix_len: 128,
+                value: 1,
+                absolute: false,
+                label: Some(16001),
+            }],
+            adj_sids: vec![nos_proto::SrAdjSid {
+                router: ip(1),
+                neighbor: Some(ip(2)),
+                link_id: ip(2),
+                label: 24000,
+            }],
+            algorithms: vec![nos_proto::SrAlgorithms {
+                router: ip(1),
+                algorithms: vec![0, 128],
+            }],
+            flex_definitions: vec![nos_proto::SrFlexDefinition {
+                router: ip(1),
+                algorithm: 128,
+                metric_type: 1,
+                priority: 7,
+                exclude_admin_groups: vec![1],
+                include_any_admin_groups: vec![],
+                include_all_admin_groups: vec![],
+                winning: true,
+            }],
+            flex_sids: vec![nos_proto::Ospfv3SrFlexSid {
+                router: ip(1),
+                algorithm: 128,
+                prefix: v6,
+                prefix_len: 128,
+                value: 101,
+                absolute: true,
+                label: None,
+            }],
+        };
+        let out = render_ospfv3_segment_routing("o1", &sr);
+        for want in [
+            "ospfv3 instance o1:",
+            "srgb router 1.1.1.1 range 16000-23999",
+            "prefix-sid router 1.1.1.1 prefix 2001:db8::1/128 index 1 label 16001",
+            "algorithms router 1.1.1.1: 0 128",
+            "flex-algo 128 router 1.1.1.1 metric delay priority 7 exclude [1] include-any [] include-all [] winning",
+            "flex-sid algorithm 128 router 1.1.1.1 prefix 2001:db8::1/128 label 101 label -",
+            "adj-sid router 1.1.1.1 neighbor-router 2.2.2.2 lan-neighbor 2.2.2.2 label 24000",
+        ] {
+            assert!(out.contains(want), "{want}: {out}");
+        }
+        assert!(
+            render_ospfv3_segment_routing("o1", &nos_proto::Ospfv3SrSummary::default())
                 .contains("no segment routing")
         );
     }

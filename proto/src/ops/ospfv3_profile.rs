@@ -228,6 +228,21 @@ pub enum Ospfv3ProfileOp {
         /// Instance ID (RFC 5838 multi-instance).
         instance_id: Option<u8>,
     },
+    /// Replaces the flexible-algorithm link attributes (RFC 8920 ASLA, #1815).
+    SetFlexLinkAttributes {
+        /// Name of the `OSPFv3` instance owning the target.
+        instance: String,
+        /// Area ID in dotted-quad form (`0.0.0.0` is the backbone).
+        area_id: Ipv4Addr,
+        /// Name of the `OSPFv3` profile this op targets.
+        name: String,
+        /// Admin groups, 0 to 31.
+        admin_groups: Vec<u32>,
+        /// Static TE metric.
+        te_metric: Option<u32>,
+        /// Static link delay in microseconds.
+        delay: Option<u32>,
+    },
 }
 
 impl Ospfv3ProfileOp {
@@ -254,7 +269,8 @@ impl Ospfv3ProfileOp {
             | Ospfv3ProfileOp::RemoveCryptoKey { .. }
             | Ospfv3ProfileOp::SetCryptoCurrentKey { .. }
             | Ospfv3ProfileOp::ClearAuth { .. }
-            | Ospfv3ProfileOp::SetInstanceId { .. } => self.apply_part2(config),
+            | Ospfv3ProfileOp::SetInstanceId { .. }
+            | Ospfv3ProfileOp::SetFlexLinkAttributes { .. } => self.apply_part2(config),
         }
     }
 
@@ -282,6 +298,9 @@ impl Ospfv3ProfileOp {
                         auth: None,
                         instance_id: None,
                         passive: false,
+                        admin_groups: Vec::new(),
+                        te_metric: None,
+                        delay: None,
                     });
                 }
                 Ok(())
@@ -397,6 +416,20 @@ impl Ospfv3ProfileOp {
                 enabled,
             } => {
                 find_profile_mut(config, instance, *area_id, name)?.passive = *enabled;
+                Ok(())
+            }
+            Ospfv3ProfileOp::SetFlexLinkAttributes {
+                instance,
+                area_id,
+                name,
+                admin_groups,
+                te_metric,
+                delay,
+            } => {
+                let p = find_profile_mut(config, instance, *area_id, name)?;
+                p.admin_groups.clone_from(admin_groups);
+                p.te_metric = *te_metric;
+                p.delay = *delay;
                 Ok(())
             }
             Ospfv3ProfileOp::SetMtuIgnore {
@@ -549,6 +582,7 @@ mod tests {
             max_lsa: None,
             reference_bandwidth: None,
             address_family: crate::schema::Ospfv3AddressFamily::default(),
+            segment_routing: crate::schema::Ospfv3SegmentRouting::default(),
         }
     }
 
@@ -580,6 +614,9 @@ mod tests {
             auth: None,
             instance_id: None,
             passive: false,
+            admin_groups: Vec::new(),
+            te_metric: None,
+            delay: None,
         }
     }
 
@@ -765,6 +802,29 @@ mod tests {
         .apply(&mut cfg)
         .unwrap();
         assert_eq!(cfg.ospfv3_instances[0].areas[0].profiles[0].cost, None);
+    }
+
+    #[test]
+    fn set_flex_link_attributes() {
+        let mut cfg = Config {
+            ospfv3_instances: vec![instance("o1", vec![area("0.0.0.0", vec![profile("p1")])])],
+            ..Default::default()
+        };
+        Ospfv3ProfileOp::SetFlexLinkAttributes {
+            instance: "o1".to_string(),
+            area_id: area_id("0.0.0.0"),
+            name: "p1".to_string(),
+            admin_groups: vec![1, 2],
+            te_metric: Some(9),
+            delay: Some(100),
+        }
+        .apply(&mut cfg)
+        .unwrap();
+        let p = &cfg.ospfv3_instances[0].areas[0].profiles[0];
+        assert_eq!(
+            (p.admin_groups.clone(), p.te_metric, p.delay),
+            (vec![1, 2], Some(9), Some(100))
+        );
     }
 
     #[test]

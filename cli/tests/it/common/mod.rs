@@ -198,6 +198,7 @@ pub fn base_running() -> Config {
             max_lsa: None,
             reference_bandwidth: None,
             address_family: nos_proto::Ospfv3AddressFamily::default(),
+            segment_routing: nos_proto::Ospfv3SegmentRouting::default(),
         }],
         broadcast_domains: vec![nos_proto::BroadcastDomain {
             name: "bd1".to_string(),
