@@ -539,3 +539,377 @@ pub async fn ospf_flex_algo(w: &mut World) -> anyhow::Result<()> {
     w.remove(C).await;
     Ok(())
 }
+
+// --- ospfv3-sr ---
+
+/// IPv6 loopback of router `n` in the `ospfv3-sr` lab.
+fn lo6(n: usize) -> String {
+    format!("2001:db8:ff63::{n}")
+}
+
+/// The static route router-c redistributes (an ASBR with a Prefix-SID of its own).
+const V3_EXTERNAL: &str = "2001:db8:ffc::99";
+/// Its Prefix-SID index: it keeps the label (NP) toward the ASBR.
+const V3_EXTERNAL_INDEX: usize = 50;
+
+/// Router `n` on `iface`: `address` (link `link`'s /64, `end` 1 or 2) in
+/// `profile` of `area`; extended LSAs, segment routing with the loopback's
+/// SID (and flexible algorithm 128, `fad` = what it says), the loopback in the
+/// first call only (`lo`); `extra` appended.
+#[allow(clippy::too_many_arguments)]
+fn v3_flags(
+    id: Id,
+    n: usize,
+    (iface, link, end): (&str, usize, usize),
+    (area, profile): (&str, &str),
+    lo: bool,
+    fad: &str,
+    extra: &[String],
+) -> Vec<String> {
+    let mut f = strings(&[
+        "--interface",
+        iface,
+        "--address6",
+        &format!("2001:db8:63:{link}::{end}/64"),
+        "--asn",
+        &id.asn.to_string(),
+        "--router-id",
+        id.rid,
+        "--remote-as",
+        &id.remote_as.to_string(),
+        "--peer",
+        id.peer_ip.s(),
+        "--ospfv3-instance",
+        OSPFV3_INSTANCE,
+        "--ospfv3-router-id",
+        &rid(n),
+        "--ospfv3-area",
+        area,
+        "--ospfv3-profile",
+        profile,
+        "--ospfv3-interface-profile",
+        profile,
+        "--ospfv3-extended-lsa",
+        "--ospfv3-segment-routing",
+        "on",
+        "--ospfv3-prefix-sid",
+        &format!("{}={n}", lo6(n)),
+        "--ospfv3-flex-algorithm",
+        fad,
+        "--ospfv3-flex-sid",
+        &format!("{}=128:{}", lo6(n), 100 + n),
+    ]);
+    if lo {
+        f.extend(strings(&[
+            "--ospfv3-loopback-address",
+            &format!("{}/128", lo6(n)),
+            "--ospfv3-loopback-profile",
+            profile,
+        ]));
+    }
+    match profile {
+        "heavy" => f.extend(strings(&["--ospfv3-profile-cost", "10"])),
+        "ag" => f.extend(strings(&["--ospfv3-admin-groups", "1"])),
+        _ => {}
+    }
+    f.extend_from_slice(extra);
+    f
+}
+
+/// What router-d's flexible algorithm 128 says (excluding admin group 1).
+const V3_FAD: &str = "128,advertise,priority=100,exclude=1";
+
+/// The five routers' interfaces: `(router, iface, link, end, area, profile)`.
+/// Links: 1 a-b (area 0), 2 a-c (heavy), 3 b-d (admin group 1), 4 c-d (heavy)
+/// and 5 d-e in area 1, so router-d is an ABR; router-c redistributes a static
+/// /128 (an ASBR with a Prefix-SID).
+#[allow(clippy::type_complexity)]
+const V3_IFACES: [(usize, &str, usize, usize, &str, &str); 9] = [
+    (1, "eth1", 1, 1, "0.0.0.0", "p"),
+    (1, "eth2", 2, 1, "0.0.0.0", "heavy"),
+    (2, "eth1", 1, 2, "0.0.0.0", "p"),
+    (2, "eth2", 3, 1, "0.0.0.0", "ag"),
+    (3, "eth1", 2, 2, "0.0.0.0", "heavy"),
+    (3, "eth2", 4, 1, "0.0.0.0", "heavy"),
+    (4, "eth1", 3, 2, "0.0.0.0", "ag"),
+    (4, "eth2", 4, 2, "0.0.0.0", "heavy"),
+    (4, "eth3", 5, 1, "0.0.0.1", "p1"),
+];
+
+/// Provisions every router (`fad`: router-d's flexible algorithm definition).
+async fn v3_provision(w: &World, fad: &str) -> anyhow::Result<()> {
+    let ids = [A, B, C, D, E];
+    let mut seen = [false; 6];
+    let mut rows: Vec<(usize, &str, usize, usize, &str, &str)> = V3_IFACES.to_vec();
+    rows.push((5, "eth1", 5, 2, "0.0.0.1", "p1"));
+    for (n, iface, link, end, area, profile) in rows {
+        let lo = !std::mem::replace(&mut seen[n], true);
+        let mut extra = Vec::new();
+        if n == 3 {
+            extra.extend(strings(&[
+                "--static-route",
+                &format!("{V3_EXTERNAL}/128"),
+                "--static-gateway",
+                "2001:db8:63:2::1",
+                "--redistribute-to-ospfv3",
+                "--ospfv3-prefix-sid",
+                &format!("{V3_EXTERNAL}={V3_EXTERNAL_INDEX},no-php"),
+            ]));
+        }
+        let f = v3_flags(
+            ids[n - 1],
+            n,
+            (iface, link, end),
+            (area, profile),
+            lo,
+            if n == 4 { fad } else { "128" },
+            &extra,
+        );
+        w.get(ids[n - 1])?.provision_flags(&f).await?;
+    }
+    Ok(())
+}
+
+/// `ip` argv in `router`'s netns.
+async fn netns_ip(w: &World, router: &str, args: &[&str]) -> anyhow::Result<String> {
+    let mut v = vec!["ip"];
+    v.extend_from_slice(args);
+    w.dock.in_netns(NETNS_HELPER_IMAGE, router, &v).await
+}
+
+/// The next hop `via inet6 <addr>` of an ILM line.
+fn ilm_gateway(line: &str) -> Option<&str> {
+    let mut t = line.split_whitespace();
+    t.find(|w| *w == "inet6")?;
+    t.next()
+}
+
+/// A label pushed by hand from router-a toward `dst` through `via` on `dev`
+/// (table 200 and a rule at pref 900, as `explicit_path`), pinging when asked.
+async fn explicit_path6(
+    w: &World,
+    label: u32,
+    (via, dev): (&str, &str),
+    dst: &str,
+) -> anyhow::Result<()> {
+    let host = format!("{dst}/128");
+    let l = label.to_string();
+    netns_ip(
+        w,
+        "router-a",
+        &[
+            "-6", "route", "replace", &host, "encap", "mpls", &l, "via", "inet6", via, "dev", dev,
+            "table", "200",
+        ],
+    )
+    .await?;
+    let rule = netns_ip(
+        w,
+        "router-a",
+        &[
+            "-6", "rule", "add", "to", &host, "lookup", "200", "pref", "900",
+        ],
+    )
+    .await;
+    let res = match rule {
+        Ok(_) => ping_a(w, dst, 10).await,
+        Err(e) => Err(e),
+    };
+    let _ = netns_ip(
+        w,
+        "router-a",
+        &["-6", "rule", "del", "to", &host, "pref", "900"],
+    )
+    .await;
+    let _ = netns_ip(w, "router-a", &["-6", "route", "flush", "table", "200"]).await;
+    res
+}
+
+/// RFC 8666 segment routing and RFC 9350 flexible algorithms over OSPFv3
+/// (#1815, self-contained): a diamond a-b-d / a-c-d in area 0 whose b-d link
+/// carries admin group 1, router-d an ABR to area 1 (router-e) and router-c
+/// an ASBR redistributing a static /128 with a Prefix-SID. REST first: the
+/// SRGBs, the ABR's copy of router-e's SID, the ASBR's external SID, the Adj-SID
+/// of b toward d and router-d's winning definition; then the labelled routes
+/// and the ILM of router-a (algorithm 0 toward d through b, algorithm 128
+/// around the excluded link through c); then forwarding, read from the kernel
+/// MPLS counters (a ping to d's loopback, an Adj-SID packet crossing b, an
+/// algorithm 128 label crossing c); finally router-d drops its definition and
+/// the algorithm's ILM entry goes.
+#[allow(clippy::too_many_lines)]
+pub async fn ospfv3_sr(w: &mut World) -> anyhow::Result<()> {
+    let routers = [A, B, C, D, E];
+    w.start_many(routers.map(|id| (id, None, &[][..])).to_vec())
+        .await?;
+    w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
+    w.dock.ensure_helper_image(HOST_IMAGE).await?;
+    for (from, to) in [
+        (("router-a", "eth1"), ("router-b", "eth1")),
+        (("router-a", "eth2"), ("router-c", "eth1")),
+        (("router-b", "eth2"), ("router-d", "eth1")),
+        (("router-c", "eth2"), ("router-d", "eth2")),
+        (("router-d", "eth3"), ("router-e", "eth1")),
+    ] {
+        pair_link(w, from, to).await?;
+    }
+    for r in routers.map(|id| id.name) {
+        w.dock
+            .in_netns(
+                NETNS_HELPER_IMAGE,
+                r,
+                &[
+                    "sh",
+                    "-c",
+                    "echo 1 > /proc/sys/net/ipv6/conf/all/forwarding",
+                ],
+            )
+            .await?;
+    }
+    v3_provision(w, V3_FAD).await?;
+    let a = w.a()?;
+    for (link, neighbor) in [("eth1.0", 2), ("eth2.0", 3)] {
+        a.wait_new(
+            &format!(
+                "ospfv3 neighbor reached full link={link} neighbor={}",
+                rid(neighbor)
+            ),
+            0,
+            90,
+        )
+        .await?;
+    }
+    super::bgp::mpls_ready(w, &routers.map(|id| id.name)).await?;
+
+    log("REST: SRGBs, the ABR's copy, the ASBR's SID, an Adj-SID and the winning definition");
+    let (d_rid, c_rid, b_rid) = (rid(4), rid(3), rid(2));
+    let (e_lo, d_lo) = (lo6(5), lo6(4));
+    let v = a
+        .wait_state("/v1/ospfv3/segment-routing", 120, |v| {
+            let r = sr_of(v);
+            let has = |key: &str, f: &dyn Fn(&Value) -> bool| {
+                r[key].as_array().is_some_and(|l| l.iter().any(f))
+            };
+            // Four routers' SRGBs: router-e's RI LSA stays in area 1.
+            r["srgb"].as_array().is_some_and(|s| s.len() == 4)
+                && has("prefix_sids", &|p| {
+                    p["router"] == d_rid.as_str()
+                        && p["prefix"] == e_lo.as_str()
+                        && p["value"] == 5
+                        && p["label"] == SRGB + 5
+                })
+                && has("prefix_sids", &|p| {
+                    p["router"] == c_rid.as_str()
+                        && p["prefix"] == V3_EXTERNAL
+                        && p["value"] == V3_EXTERNAL_INDEX
+                })
+                && has("adj_sids", &|s| {
+                    s["router"] == b_rid.as_str() && s["link_id"] == d_rid.as_str()
+                })
+                && has("flex_definitions", &|f| {
+                    f["router"] == d_rid.as_str()
+                        && f["algorithm"] == 128
+                        && f["winning"] == true
+                        && f["exclude_admin_groups"] == serde_json::json!([1])
+                })
+        })
+        .await?;
+    log(format!("router-a: {}", sr_of(&v)["prefix_sids"]));
+    a.wait(&format!(
+        "ospfv3 flex-algo participating algorithm=128 fad_router={d_rid}"
+    ))
+    .await?;
+
+    log("labelled routes: inter-area through the ABR's copy, external through the ASBR's SID");
+    let labelled = |lo: &str, l: u32| {
+        format!("installed labelled route prefix={lo}/128 labels=\\[\\[{l}\\]\\]")
+    };
+    // Router-d's loopback: next hop b, b's SRGB base plus d's index.
+    a.wait_new(&labelled(&d_lo, SRGB + 4), 0, 90).await?;
+    a.wait_new(&labelled(&e_lo, SRGB + 5), 0, 90).await?;
+    // The external /128's next hop is the ASBR itself; NP keeps the label.
+    a.wait_new(
+        &labelled(V3_EXTERNAL, SRGB + V3_EXTERNAL_INDEX as u32),
+        0,
+        90,
+    )
+    .await?;
+
+    // Algorithm 0 (index 4) goes through router-b (a's eth1), algorithm 128
+    // (index 104) around the excluded link through router-c (eth2).
+    let (l0, l128) = (SRGB + 4, SRGB + 104);
+    let out = ilm_until(w, "router-a", 90, |o| {
+        ilm_line(o, l0).is_some_and(|l| l.contains("dev eth1"))
+            && ilm_line(o, l128).is_some_and(|l| l.contains("dev eth2"))
+    })
+    .await?;
+    log(format!("router-a's ILM:\n{out}"));
+    a.wait(&format!("installed mpls ilm route table=rt1 label={l128} "))
+        .await?;
+
+    log("a ping to d's loopback crosses router-b as MPLS");
+    let (b_rx0, c_rx0) = (
+        mpls_packets(w, "router-b").await?.0,
+        mpls_packets(w, "router-c").await?.0,
+    );
+    ping_a(w, &d_lo, 5).await?;
+    let (b_rx1, c_rx1) = (
+        mpls_packets(w, "router-b").await?.0,
+        mpls_packets(w, "router-c").await?.0,
+    );
+    log(format!("mpls rx: b {b_rx0}->{b_rx1}, c {c_rx0}->{c_rx1}"));
+    anyhow::ensure!(b_rx1 >= b_rx0 + 5, "no labelled packets across router-b");
+
+    log("router-b's Adj-SID toward d as the only label");
+    let adj = adj_label(&v, &b_rid, &d_rid).context("no Adj-SID of b toward d")?;
+    let b_ll = ilm_line(&out, l0)
+        .and_then(ilm_gateway)
+        .context("router-a's ILM has no gateway toward b")?
+        .to_string();
+    let b_to_d = "2001:db8:63:3::2";
+    explicit_path6(w, u32::try_from(adj)?, (&b_ll, "eth1"), b_to_d).await?;
+    let b_rx2 = mpls_packets(w, "router-b").await?.0;
+    anyhow::ensure!(b_rx2 >= b_rx1 + 5, "the Adj-SID packet did not cross b");
+
+    log("an algorithm 128 label follows its algorithm: through router-c only");
+    let c_ll = ilm_line(&out, l128)
+        .and_then(ilm_gateway)
+        .context("router-a's ILM has no gateway toward c")?
+        .to_string();
+    let (b_rx3, c_rx2) = (
+        mpls_packets(w, "router-b").await?.0,
+        mpls_packets(w, "router-c").await?.0,
+    );
+    explicit_path6(w, l128, (&c_ll, "eth2"), &d_lo).await?;
+    let (b_rx4, c_rx3) = (
+        mpls_packets(w, "router-b").await?.0,
+        mpls_packets(w, "router-c").await?.0,
+    );
+    log(format!("mpls rx: b {b_rx3}->{b_rx4}, c {c_rx2}->{c_rx3}"));
+    anyhow::ensure!(
+        c_rx3 >= c_rx2 + 5 && b_rx4 == b_rx3,
+        "algorithm 128 did not cross router-c only"
+    );
+
+    log("router-d drops its definition: the algorithm stops and its ILM entry goes");
+    let removed = format!("removed mpls ilm route table=rt1 label={l128}");
+    let (removed0, stopped0) = (
+        a.count_fresh(&removed).await,
+        a.count("ospfv3 flex-algo stopped algorithm=128"),
+    );
+    // Same configuration, no `advertise` on router-d.
+    v3_provision(w, "128").await?;
+    let a = w.a()?;
+    a.wait_new(&removed, removed0, 60).await?;
+    a.wait_new("ospfv3 flex-algo stopped algorithm=128", stopped0, 30)
+        .await?;
+    ilm_until(w, "router-a", 30, |o| {
+        ilm_line(o, l128).is_none() && ilm_line(o, l0).is_some()
+    })
+    .await?;
+    // Algorithm 0 is untouched.
+    ping_a(w, &d_lo, 3).await?;
+    for id in [E, D, C, B] {
+        w.remove(id).await;
+    }
+    Ok(())
+}

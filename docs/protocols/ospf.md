@@ -617,7 +617,7 @@ $C -X POST $B/v1/transactions/tilfa/commit
 - **Protected traffic.** Only packets this router sends (ingress protection). A packet arriving labelled is not protected on the way.
 - `nos-provision --ospf-ti-lfa link|node|off`.
 
-Not supported: protection of broadcast links, transit (ILM) protection, SRLG, microloop avoidance, flexible algorithms (TI-LFA is algorithm 0 only), IPv4 only (OSPFv3 has no SR), and a Node-SID with the NP or E flag as a repair segment. Node protection is covered by unit tests only; the `ospf-ti-lfa` e2e phase proves link protection on a ring.
+Not supported: protection of broadcast links, transit (ILM) protection, SRLG, microloop avoidance, flexible algorithms (TI-LFA is algorithm 0 only), IPv4 only (OSPFv3 has no TI-LFA), and a Node-SID with the NP or E flag as a repair segment. Node protection is covered by unit tests only; the `ospf-ti-lfa` e2e phase proves link protection on a ring.
 
 ### Run segment routing (RFC 8665)
 
@@ -651,7 +651,7 @@ ospf instance o1:
 - Without any SR state the command prints `no segment routing state`.
 - `show route <table>` shows the labelled routes; the router logs `installed mpls ilm route` for each ILM entry. The mechanism is in [segment routing](../architecture/segment-routing.md).
 
-Limits: no binding SIDs and no mapping server; IPv4 only (OSPFv3 has no SR); only intra-area routes get labels, inter-area and external prefixes stay plain IP; loop-free alternate and remote LFA backups stay IP-only, only [TI-LFA](#protect-any-link-with-ti-lfa) pushes labels; flexible algorithms are described [below](#run-a-flexible-algorithm-rfc-9350); no BGP-LU.
+Limits: no binding SIDs and no mapping server; this page is IPv4 ([OSPFv3](ospfv3.md#run-segment-routing-rfc-8666) has its own); only intra-area routes get labels, inter-area and external prefixes stay plain IP; loop-free alternate and remote LFA backups stay IP-only, only [TI-LFA](#protect-any-link-with-ti-lfa) pushes labels; flexible algorithms are described [below](#run-a-flexible-algorithm-rfc-9350); no BGP-LU.
 
 Verified by the `ospf-sr-sid` (advertisement), `ospf-sr` (forwarding, kernel MPLS counters, an Adj-SID packet, ILM removal), `mpls-ilm` and `mpls-input` e2e phases.
 
@@ -677,7 +677,7 @@ commit
 - **Check it.** `show ospf segment-routing` lists `algorithms`, `flex-algo` (the definitions, `winning` marks the one in use) and `flex-sid` lines; REST `GET /v1/ospf/segment-routing` has `algorithms`, `flex_definitions` and `flex_sids`. The log has `ospf flex-algo participating algorithm=128 fad_router=<id>`.
 - `nos-provision --ospf-flex-algorithm 128,igp|delay|te,priority=N,advertise,exclude=G+G,include-any=G+G,include-all=G+G`, `--ospf-flex-sid <address>=128:<index>`, and on the profile `--ospf-admin-groups G+G`, `--ospf-te-metric`, `--ospf-delay`.
 
-Not supported: delay measurement (the delay is a configured constant), prefix metrics per algorithm (FAPM/FAAM, the M flag), SRLG, TI-LFA or any LFA for an algorithm other than 0, broadcast links (a LAN is part of no flexible topology), ingress steering (SR policy, BGP colour), OSPFv3 and SRv6.
+Not supported: delay measurement (the delay is a configured constant), prefix metrics per algorithm (FAPM/FAAM, the M flag), SRLG, TI-LFA or any LFA for an algorithm other than 0, broadcast links (a LAN is part of no flexible topology), ingress steering (SR policy, BGP colour) and SRv6. OSPFv3 has [its own](ospfv3.md#run-a-flexible-algorithm-rfc-9350).
 
 Verified by the `ospf-flex-algo` and `ospf-ti-lfa` e2e phases.
 
@@ -763,7 +763,7 @@ When OSPF stops cleanly (and no [graceful restart](#restart-without-dropping-rou
 - Segment routing (RFC 8665) fills the Extended Prefix sub-TLVs (Prefix-SIDs) and the Extended Link LSAs (one Adj-SID per `Full` adjacency, see below).
 - The receiver logs `ospf extended prefix received area=… router=… prefix=… length=… route_type=… flags=…` once per change. `show ospf database` lists them as type 10; SPF ignores them.
 
-**Segment routing: SRGB and Prefix-SID (RFC 8665).** The learned SIDs now drive SPF (#1381): an intra-area route to a prefix with a received Prefix-SID is pushed to `nos-ribd` with a per-next-hop label stack (neighbour SRGB base + index, PHP toward the owner), and our own SIDs get ILM entries (swap, PHP pop, egress). Loop-free alternate and remote LFA backups stay IP-only (TI-LFA pushes labels), inter-area/external prefixes are plain IP. Flexible algorithms (RFC 9350) have their own section; binding SIDs, mapping servers and IPv6 are not supported.
+**Segment routing: SRGB and Prefix-SID (RFC 8665).** The learned SIDs now drive SPF (#1381): an intra-area route to a prefix with a received Prefix-SID is pushed to `nos-ribd` with a per-next-hop label stack (neighbour SRGB base + index, PHP toward the owner), and our own SIDs get ILM entries (swap, PHP pop, egress). Loop-free alternate and remote LFA backups stay IP-only (TI-LFA pushes labels), inter-area/external prefixes are plain IP. Flexible algorithms (RFC 9350) have their own section; binding SIDs and mapping servers are not supported; IPv6 is [OSPFv3](ospfv3.md#run-segment-routing-rfc-8666).
 
 - `set ospf instance <name> segment-routing enabled` turns it on. The Router Information LSA then carries the SR-Algorithm TLV (0) and the SID/Label Range TLV with the SRGB: `srgb start` (default 16000) and `srgb range` (default 8000), within labels 16 to 1048574 and covering no `vpn label`. Use the same SRGB on every router.
 - `set ospf instance <name> segment-routing prefix-sid <address>/32 index <n>` (optional `no-php`, `explicit-null`, which needs `no-php`) originates one Extended Prefix LSA with a Prefix-SID sub-TLV (index form, algorithm 0). The index is below the SRGB range and unique; so is the prefix. PHP is the default (NP-flag clear).

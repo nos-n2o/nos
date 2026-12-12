@@ -95,6 +95,7 @@ ospf-forged-lsa 110
 ospf-remote-lfa 160
 ospf-ti-lfa 110
 ospf-flex-algo 100
+ospfv3-sr 150
 pki 110
 pki-rotation 80
 pki-crl 190

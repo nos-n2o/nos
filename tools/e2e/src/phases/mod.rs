@@ -299,6 +299,7 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "ospf-remote-lfa" => ospf::ospf_remote_lfa(w).await,
         "ospf-ti-lfa" => ospf_sr_lfa::ospf_ti_lfa(w).await,
         "ospf-flex-algo" => ospf_sr_lfa::ospf_flex_algo(w).await,
+        "ospfv3-sr" => ospf_sr_lfa::ospfv3_sr(w).await,
         "pam" => pam::pam(w).await,
         "ssh" => ssh::ssh(w).await,
         "ssh-hostkey" => ssh::ssh_hostkey(w).await,
@@ -491,6 +492,7 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "ospf-opaque",
             "ospf-dr-frr",
             "ospf-flex-algo",
+            "ospfv3-sr",
         ],
         "ospf-v3-core" => &[
             "up",
@@ -884,6 +886,7 @@ pub const ALL: &[&str] = &[
     "ospf-remote-lfa",
     "ospf-ti-lfa",
     "ospf-flex-algo",
+    "ospfv3-sr",
     "pki",
     "aaa",
     "pki-rotation",
