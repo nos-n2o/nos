@@ -81,6 +81,25 @@ async fn instance_query_is_for_people() {
     }
 }
 
+/// #1815: `GetSegmentRouting` is a people's query: an empty summary here.
+#[tokio::test]
+async fn segment_routing_query_is_for_people() {
+    let (_tmp, path, _server) = start();
+    for role in Role::ALL {
+        let (mut r, mut w) = connect_as(&path, role).await;
+        w.send(Ospfv3Request::GetSegmentRouting).await.unwrap();
+        let reply = next_event(&mut r).await;
+        if matches!(role, Role::User | Role::Restd) {
+            assert!(
+                matches!(reply, Some(Ospfv3Event::SegmentRouting(ref s)) if s.srgb.is_empty() && s.prefix_sids.is_empty()),
+                "{role:?}: {reply:?}"
+            );
+        } else {
+            assert!(reply.is_none(), "{role:?}: no reply");
+        }
+    }
+}
+
 #[tokio::test]
 async fn only_people_get_the_show_queries_answered() {
     let (_tmp, path, _server) = start();

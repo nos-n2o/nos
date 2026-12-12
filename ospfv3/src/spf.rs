@@ -3398,6 +3398,36 @@ mod tests {
         }
 
         #[test]
+        fn an_abr_copies_the_sid_with_np_set_and_e_clear() {
+            let np = settings(
+                18000,
+                &[("2001:db8::3/128", 3, false)],
+                &[("2001:db8::3/128", 128, 103)],
+            );
+            let mut s = np.clone();
+            s.prefix_sids[0].spf.explicit_null = true;
+            s.prefix_sids[0].spf.no_php = true;
+            let db = SrDb::from_lsas(&[sid_prefixes(router_id(3), &s)]);
+            let p: Ipv6Net = "2001:db8::3/128".parse().unwrap();
+            let tlvs = crate::sr::copied_sid_tlvs(&db, p);
+            let got = sr::decode_prefix_sids(V3, &tlvs);
+            assert_eq!(
+                got.iter()
+                    .map(|g| (g.algorithm, g.value))
+                    .collect::<Vec<_>>(),
+                vec![(0, 3), (128, 103)]
+            );
+            for g in &got {
+                assert_eq!(g.flags & sr::PREFIX_SID_FLAG_NP, sr::PREFIX_SID_FLAG_NP);
+                assert_eq!(g.flags & sr::PREFIX_SID_FLAG_E, 0);
+            }
+            assert_eq!(
+                crate::sr::copied_sid_tlvs(&db, "2001:db8::9/128".parse().unwrap()),
+                Vec::<u8>::new()
+            );
+        }
+
+        #[test]
         fn the_ilm_swaps_pops_and_ends_at_own_sids() {
             let lsas = chain(None, 18000);
             let routes = compute(router_id(1), &lsas);

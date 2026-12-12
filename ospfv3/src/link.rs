@@ -8357,7 +8357,19 @@ pub(crate) mod tests {
                     no_php: true,
                     explicit_null: false,
                 },
-                flex: Vec::new(),
+                flex: vec![(
+                    128,
+                    SidCfg {
+                        index: 100 + u32::from(n),
+                        no_php: false,
+                        explicit_null: false,
+                    },
+                )],
+            }],
+            flex: vec![nos_proto::FlexAlgorithm {
+                id: 128,
+                advertise_definition: true,
+                ..nos_proto::FlexAlgorithm::default()
             }],
             ..SrSettings::default()
         };
@@ -8388,6 +8400,12 @@ pub(crate) mod tests {
             .iter()
             .any(|r| r.label == 16002 && r.hops[0].labels == [16002]));
         assert!(ilm.iter().any(|r| r.label == 16001 && r.hops.is_empty()));
+        // Algorithm 128: our own SID ends here, B's is a PHP pop toward B.
+        assert!(ilm.iter().any(|r| r.label == 16101 && r.hops.is_empty()));
+        assert!(ilm
+            .iter()
+            .any(|r| r.label == 16102 && r.hops.len() == 1 && r.hops[0].labels.is_empty()));
+        assert_eq!(a.sr_summary().await.flex_sids.len(), 1);
         let show = a.sr_summary().await;
         assert!(show
             .prefix_sids
@@ -8403,6 +8421,18 @@ pub(crate) mod tests {
             .iter()
             .any(|l| l.lsa_type == lsa::LSA_TYPE_ROUTER_INFO && l.advertising_router == id(2)));
 
+        // Without a definition the algorithm stops: its ILM entries go.
+        for (m, n) in [(&a, 1u8), (&b, 2)] {
+            let mut s = sr(n);
+            s.flex[0].advertise_definition = false;
+            m.set_sr(s);
+        }
+        settle(30).await;
+        let routes = a.compute_routes().await;
+        let ilm = a.ilm_routes(&routes).await;
+        assert!(!ilm.iter().any(|r| r.label == 16102));
+        assert!(ilm.iter().any(|r| r.label == 16002));
+
         // Off: the next pass flushes the RI LSA and the SIDs.
         b.set_sr(SrSettings::default());
         settle(30).await;
@@ -8414,6 +8444,44 @@ pub(crate) mod tests {
         assert!(far.labels.is_empty());
         a.shutdown().await;
         b.shutdown().await;
+    }
+
+    /// A broadcast link's Adj-SIDs are LAN Adj-SIDs, one per `Full` neighbour,
+    /// each with its own dynamic label (#1815).
+    #[test]
+    fn a_transit_link_gets_one_lan_adj_sid_per_full_neighbor() {
+        let (cfg, mut status) = bcast(Some(Ipv4Addr::new(9, 9, 9, 9)), Some(NeighborState::Full));
+        let extra = Ipv4Addr::new(7, 7, 7, 7);
+        status.neighbors.insert(
+            extra,
+            neighbor_info(NeighborState::Full, "fe80::7".parse().unwrap(), 7),
+        );
+        let link = RouterLsaLink {
+            link_type: lsa::LINK_TYPE_TRANSIT_NETWORK,
+            metric: 1,
+            interface_id: cfg.interface_id,
+            neighbor_interface_id: 1,
+            neighbor_router_id: Ipv4Addr::new(9, 9, 9, 9),
+            sub_tlvs: Vec::new(),
+        };
+        let mut labels = crate::sr::AdjLabels::default();
+        let adjs = crate::sr::adjacencies(
+            &[(cfg.clone(), status)],
+            |_| vec![link.clone()],
+            &mut labels,
+        );
+        assert_eq!(adjs.len(), 2, "{adjs:?}");
+        assert!(adjs.iter().all(|a| a.lan));
+        assert_ne!(adjs[0].label, adjs[1].label);
+        let sub = crate::sr::link_sub_tlvs(
+            &link,
+            &cfg.attach_point,
+            &adjs,
+            &crate::sr::SrSettings::default(),
+        );
+        let sids = nos_ospf_common::sr::decode_adj_sids(nos_ospf_common::sr::V3, &sub);
+        assert_eq!(sids.len(), 2);
+        assert!(sids.iter().all(|s| s.neighbor.is_some()));
     }
 
     /// RFC 3623 §3.2 item 3 end to end: B helps restarting A, then originates

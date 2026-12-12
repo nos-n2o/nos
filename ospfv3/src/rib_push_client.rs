@@ -623,6 +623,39 @@ mod tests {
         );
     }
 
+    /// #1897: the first snapshot sends the ILM set before the route `Full`;
+    /// an empty ILM set sends the `Full` only.
+    #[tokio::test]
+    async fn the_snapshot_sends_the_ilm_set_before_the_full() {
+        let mut pushed: Vec<RibRequest> = Vec::new();
+        let ilm = vec![IlmRoute {
+            label: 16005,
+            hops: Vec::new(),
+        }];
+        assert!(push_snapshot(&mut pushed, "i1", Vec::new(), &ilm, 4).await);
+        assert!(push_snapshot(&mut pushed, "i1", Vec::new(), &[], 4).await);
+        // A failed ILM write sends no `Full`.
+        let (mut gone, rx) = futures::channel::mpsc::unbounded::<RibRequest>();
+        drop(rx);
+        assert!(!push_snapshot(&mut gone, "i1", Vec::new(), &ilm, 4).await);
+        assert_eq!(pushed.len(), 3, "{pushed:?}");
+        assert!(matches!(&pushed[0], RibRequest::PushMplsRoutes { routes, .. } if *routes == ilm));
+        for p in pushed.into_iter().skip(1) {
+            assert_eq!(frames_of(p), vec![OspfRouteUpdate::Full(Vec::new())]);
+        }
+        // The labels of a route follow its next hops, in order.
+        let mut p = routes(&[("2001:db8::1/128", "fe80::2")]);
+        for v in p.values_mut() {
+            v.labels = vec![vec![16001]];
+        }
+        let r = p
+            .values()
+            .next()
+            .unwrap()
+            .route("2001:db8::1/128".parse().unwrap());
+        assert_eq!(r.next_hop_labels, vec![vec![16001]]);
+    }
+
     fn frames_of(r: RibRequest) -> Vec<OspfRouteUpdate> {
         match r {
             RibRequest::PushOspfRoutes { instance, updates } => {
