@@ -30,6 +30,7 @@ nos(name)> set sflow sampling-rate 4096
 
 - `nos-acld` installs one tc filter at priority 8 of chain 0 on each sampled device (ingress): a keyless flower with a `sample` action to a psample group of its own, then a pass-through verdict. Storm control, flowspec and the ACL still run after it. See [tc priorities](../architecture/linux-drivers.md).
 - `nos-sflowd` reads that psample group, so it needs the host modules `act_sample` and `psample` (the same as ACL `log`).
+- `nos-sflowd` reads the config every 5 s, `nos-acld` reacts to a commit at once: packets sampled in the first seconds after a new interface or collector are dropped, not counted.
 - The filter stays in the kernel if `nos-acld` or `nos-sflowd` stops: sampling continues, and `nos-acld` adopts it again when it starts.
 
 ## Operate

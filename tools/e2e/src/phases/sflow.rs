@@ -130,6 +130,7 @@ async fn burst(w: &World, count: u32) -> anyhow::Result<()> {
         )
         .await?;
     ensure!(code == 0, "ping {IP_A} failed: {out}");
+    log(format!("ping burst: {}", out.lines().last().unwrap_or("")));
     Ok(())
 }
 
@@ -143,9 +144,20 @@ pub async fn sflow(w: &mut World) -> anyhow::Result<()> {
                 .await
                 .map_or_else(|e| e.to_string(), |r| r.1);
             let coll = w.dock.logs(SFLOW_COLLECTOR).await.unwrap_or_default();
-            let tail = a.tail("sflow\\|psample\\|l2 filter", 30).join("\n");
+            let tail = a
+                .tail(
+                    "psample\\|sflow collector\\|sflow sampling\\|l2 filter\\|nos_sflow",
+                    30,
+                )
+                .join("\n");
+            let tc = tc_show(w).await.unwrap_or_default();
+            let (_, link) = w
+                .dock
+                .exec_root("router-a", &["ip", "-s", "link", "show", "eth1"])
+                .await
+                .unwrap_or_default();
             Err(e.context(format!(
-                "GET /v1/sflow: {st}\ncollector log:\n{coll}\nrouter-a log tail:\n{tail}"
+                "GET /v1/sflow: {st}\ncollector log:\n{coll}\nrouter-a log tail:\n{tail}\ntc:\n{tc}\neth1:\n{link}"
             )))
         }
         ok => ok,
@@ -280,6 +292,14 @@ async fn steps(w: &World) -> anyhow::Result<()> {
     log("nos-acld killed: the filter stays and samples keep flowing");
     set(a, settings(1, &["eth1"])).await?;
     tc_has(w, &format!("sample rate 1/1 group {GROUP}"), true).await?;
+    // `nos-sflowd` polls the config every 5 s: samples before it knows the
+    // interface again are not counted.
+    a.wait_state("/v1/sflow", 30, |j| {
+        j["interfaces"]
+            .as_array()
+            .is_some_and(|i| i.iter().any(|x| x["interface"] == "eth1"))
+    })
+    .await?;
     let before = flow_samples(a).await?;
     w.dock.kill_process("router-a", "nos-acld").await?;
     tc_has(w, &format!("sample rate 1/1 group {GROUP}"), true).await?;
