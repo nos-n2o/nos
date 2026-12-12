@@ -1158,7 +1158,12 @@ fn ospf_entry(r: OspfRoute) -> RibEntry {
         backup: r.backup_next_hop.or(r.backup_tunnel).filter(|_| !r.discard),
         backup_interface_id: r.backup_interface_id,
         backup_tunnel: r.backup_next_hop.is_none() && r.backup_tunnel.is_some() && !r.discard,
-        backup_labels: Vec::new(),
+        // TI-LFA (#1811): the repair stack, only toward a plain next-hop backup.
+        backup_labels: if r.backup_next_hop.is_some() && !r.discard {
+            r.backup_next_hop_labels
+        } else {
+            Vec::new()
+        },
         distance: None,
         tag: r.tag,
         interfaces: std::collections::BTreeMap::new(),
@@ -1606,6 +1611,15 @@ mod authz_tests {
         assert!(!ospf_entry(route(Some(ip), None, false)).backup_tunnel);
         assert!(!ospf_entry(route(Some(ip), Some(ip), false)).backup_tunnel);
         assert!(!ospf_entry(route(None, Some(ip), true)).backup_tunnel);
+        // TI-LFA (#1811): the stack follows a next-hop backup only.
+        let with_labels = |bn, tun, discard| {
+            let mut r = route(bn, tun, discard);
+            r.backup_next_hop_labels = vec![16004, 24043];
+            ospf_entry(r).backup_labels
+        };
+        assert_eq!(with_labels(Some(ip), None, false), [16004, 24043]);
+        assert!(with_labels(None, Some(ip), false).is_empty());
+        assert!(with_labels(Some(ip), None, true).is_empty());
     }
 
     /// #1742/#1819: a pushed BGP route keeps the device of its link-local

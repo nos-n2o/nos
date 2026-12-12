@@ -1092,6 +1092,8 @@ pub struct LinkManager {
     /// RFC 7490 remote LFA (`OspfInstance.remote_lfa`): `compute_routes`
     /// looks for a tunnel backup where there is no basic LFA.
     remote_lfa: AtomicBool,
+    /// TI-LFA mode (`OspfInstance.ti_lfa`), #1811.
+    ti_lfa: std::sync::Mutex<Option<nos_proto::TiLfaMode>>,
     /// RFC 8405 SPF throttle timers (`OspfInstance.spf_throttle`), read by
     /// the route-push client on every change.
     spf_timers: std::sync::Mutex<nos_ospf_common::throttle::Timers>,
@@ -1250,6 +1252,7 @@ impl LinkManager {
             te_link_state: Mutex::new(HashMap::new()),
             max_lsa: Arc::new(AtomicU32::new(nos_ospf_common::lsdb::DEFAULT_MAX_LSA)),
             remote_lfa: AtomicBool::new(false),
+            ti_lfa: std::sync::Mutex::new(None),
             spf_timers: std::sync::Mutex::new(nos_ospf_common::throttle::Timers::default()),
             host_bit_state: Mutex::new(HashMap::new()),
             restarting: AtomicBool::new(false),
@@ -1587,6 +1590,11 @@ impl LinkManager {
 
     pub fn set_remote_lfa(&self, on: bool) {
         self.remote_lfa.store(on, Ordering::Relaxed);
+    }
+
+    /// TI-LFA (#1811); the route-push poll picks the change up.
+    pub fn set_ti_lfa(&self, mode: Option<nos_proto::TiLfaMode>) {
+        *self.ti_lfa.lock().unwrap() = mode;
     }
 
     pub async fn set_area_settings(&self, settings: HashMap<Ipv4Addr, AreaSettings>) {
@@ -2163,6 +2171,7 @@ impl LinkManager {
                 skip_summaries: backbone_abr && !backbone,
                 virtual_links: &virtual_hops,
                 remote_lfa: self.remote_lfa.load(Ordering::Relaxed),
+                ti_lfa: *self.ti_lfa.lock().unwrap(),
                 active_ranges: &active_range_prefixes,
                 abr: backbone_abr,
             };

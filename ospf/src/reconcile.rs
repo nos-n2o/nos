@@ -588,6 +588,7 @@ async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
         host_router = own.host_router,
         traffic_engineering = own.traffic_engineering,
         remote_lfa = own.remote_lfa,
+        ti_lfa = ?own.ti_lfa,
         "ospf instance config resolved"
     );
     links.set_graceful_restart(own.graceful_restart_grace_period);
@@ -598,6 +599,7 @@ async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
     links.set_srgb(srgb);
     links.set_extended_prefixes(sids);
     links.set_remote_lfa(own.remote_lfa);
+    links.set_ti_lfa(own.ti_lfa.filter(|_| own.segment_routing.enabled));
     links.set_max_lsa(own.max_lsa);
     links.set_spf_timers(spf_timers(&own.spf_throttle));
     links.set_max_metric(

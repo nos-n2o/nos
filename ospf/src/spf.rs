@@ -88,6 +88,9 @@ pub struct RouteEntry {
     /// `backup_next_hop`. Filled in by `compute_in` when
     /// `Context.remote_lfa` is set.
     pub backup_tunnel: Option<Ipv4Addr>,
+    /// TI-LFA (#1811): the label stack pushed toward `backup_next_hop`
+    /// (outermost first); empty for a plain LFA. Set by `ti_lfas` only.
+    pub backup_labels: Vec<u32>,
     /// The vertex this destination hangs off (the router/network whose
     /// distance the metric was built from) — what the loop-free test is
     /// evaluated against, since the leaf metric cancels out of it.
@@ -191,6 +194,7 @@ impl RouteEntry {
             metric,
             backup_next_hop: None,
             backup_tunnel: None,
+            backup_labels: Vec::new(),
             egress: Vertex::Router(Ipv4Addr::UNSPECIFIED),
             class: PathClass::Inter,
             area: Ipv4Addr::UNSPECIFIED,
@@ -218,6 +222,9 @@ pub struct Context<'a> {
     pub virtual_links: &'a [VirtualNextHops],
     /// RFC 7490: look for a remote LFA for routes without a basic one.
     pub remote_lfa: bool,
+    /// TI-LFA (#1811): a repair path of SR labels for routes with a
+    /// Prefix-SID, overriding an LFA or remote LFA.
+    pub ti_lfa: Option<nos_proto::TiLfaMode>,
     /// Our active area ranges: a Type-3 for exactly one is not a route
     /// (§16.2 (2), #1797); the discard route stands.
     pub active_ranges: &'a [Ipv4Net],
@@ -250,6 +257,8 @@ pub fn apply_transit(existing: &mut RouteEntry, candidate: RouteEntry) {
             // a transit-replaced route.
             existing.backup_next_hop = None;
             existing.backup_tunnel = None;
+            existing.backup_labels.clear();
+            existing.backup_labels.clear();
             // ponytail: SR labels are intra-area only; a transit-replaced
             // route is plain IP.
             existing.labels.clear();
@@ -505,7 +514,8 @@ pub fn compute_in(root: Ipv4Addr, lsas: &[Arc<Lsa>], ctx: &Context) -> Vec<Route
         &mut out,
     );
 
-    attach_labels(&routers, &SrDb::from_lsas(lsas), &mut out);
+    let sr = SrDb::from_lsas(lsas);
+    attach_labels(&routers, &sr, &mut out);
     let alternates = alternates(root, &routers, &networks, &hosts);
     for route in out.values_mut() {
         route.backup_next_hop = pick_backup(route, &alternates, &dist);
@@ -514,6 +524,9 @@ pub fn compute_in(root: Ipv4Addr, lsas: &[Arc<Lsa>], ctx: &Context) -> Vec<Route
         remote_lfas(
             root, &routers, &networks, &hosts, &dist, &next_hop, &mut out,
         );
+    }
+    if let Some(mode) = ctx.ti_lfa {
+        ti_lfas(root, &routers, &networks, &hosts, &sr, mode, &mut out);
     }
 
     out.into_values().collect()
@@ -559,6 +572,36 @@ impl SrDb {
             }
         }
         db
+    }
+
+    /// The Node-SID of `router` for a TI-LFA segment: the Prefix-SID of its
+    /// lowest /32, plain (no NP or E flag, which would keep the label for the
+    /// router itself). `ponytail:` one Node-SID per router.
+    fn node_sid(&self, router: Ipv4Addr) -> Option<PrefixSid> {
+        self.prefix_sids
+            .iter()
+            .filter(|((r, p), _)| *r == router && p.prefix_len() == 32)
+            .min_by_key(|((_, p), _)| *p)
+            .map(|(_, sid)| *sid)
+            .filter(|sid| {
+                sid.flags & (crate::lsa::PREFIX_SID_FLAG_NP | crate::lsa::PREFIX_SID_FLAG_E) == 0
+            })
+    }
+
+    /// The absolute label of the point-to-point Adj-SID `from` advertises
+    /// toward neighbour router `to`.
+    fn adj_label(&self, from: Ipv4Addr, to: Ipv4Addr) -> Option<u32> {
+        self.adj_sids
+            .get(&from)?
+            .iter()
+            .filter(|(id, _, sid)| {
+                *id == to
+                    && sid.neighbor.is_none()
+                    && sid.absolute
+                    && sid.flags & crate::lsa::ADJ_SID_FLAG_B == 0
+            })
+            .map(|(_, _, sid)| sid.value)
+            .min()
     }
 
     /// The label a packet for `sid` carries toward `router`'s SRGB; `None`
@@ -866,6 +909,233 @@ fn remote_lfas(
                 })
                 .min()
                 .map(|(_, stub)| stub);
+        }
+    }
+}
+
+/// The most labels a TI-LFA repair may push (hardware limits, #1811).
+const MAX_REPAIR_LABELS: usize = 6;
+
+/// `nos_spf`'s view of the area: every router and network is a vertex, every
+/// edge `run_dijkstra` follows (the §16.1 2(b) back link included) is an edge;
+/// a host router is no transit, a link at `MAX_LINK_METRIC` in either
+/// direction is unusable. Returns the graph, the vertex of each index, and
+/// the head vertex of each of root's edges in the order they were added.
+fn ti_graph(
+    root: Ipv4Addr,
+    routers: &HashMap<Ipv4Addr, &RouterLsaBody>,
+    networks: &HashMap<Ipv4Addr, &NetworkLsaBody>,
+    hosts: &HashSet<Ipv4Addr>,
+) -> (nos_spf::Graph, Vec<Vertex>, Vec<usize>) {
+    let mut ids: Vec<Vertex> = routers.keys().map(|&r| Vertex::Router(r)).collect();
+    ids.extend(networks.keys().map(|&n| Vertex::Network(n)));
+    ids.sort_by_key(|v| match v {
+        Vertex::Router(a) => (0, *a),
+        Vertex::Network(a) => (1, *a),
+    });
+    let index: HashMap<Vertex, usize> = ids.iter().enumerate().map(|(i, &v)| (v, i)).collect();
+    let mut g = nos_spf::Graph::new();
+    for v in &ids {
+        g.add_vertex(nos_spf::Vertex {
+            transit_allowed: !matches!(v, Vertex::Router(r) if *r != root && hosts.contains(r)),
+        });
+    }
+    // A link at MAX_LINK_METRIC from either end: RFC 5286 §3.5.
+    let at_max = |a: Vertex, b: Vertex| {
+        let one = |x: Vertex, y: Vertex| match (x, y) {
+            (Vertex::Router(r), Vertex::Router(t)) => {
+                own_link(routers, r, LINK_TYPE_POINT_TO_POINT, t)
+            }
+            (Vertex::Router(r), Vertex::Network(n)) | (Vertex::Network(n), Vertex::Router(r)) => {
+                own_link(routers, r, LINK_TYPE_TRANSIT_NETWORK, n)
+            }
+            (Vertex::Network(_), Vertex::Network(_)) => None,
+        };
+        one(a, b).is_some_and(|l| l.metric == MAX_LINK_METRIC)
+            || one(b, a).is_some_and(|l| l.metric == MAX_LINK_METRIC)
+    };
+    let mut root_heads = Vec::new();
+    for (i, &v) in ids.iter().enumerate() {
+        for (w, cost, virt) in neighbors(v, routers, networks, false) {
+            let Some(&j) = index.get(&w) else { continue };
+            if virt || !back_link(v, w, routers, networks) {
+                continue;
+            }
+            g.add_edge_with(
+                i,
+                nos_spf::Edge {
+                    to: j,
+                    metric: cost,
+                    usable: !at_max(v, w),
+                },
+            );
+            if v == Vertex::Router(root) {
+                root_heads.push(j);
+            }
+        }
+    }
+    (g, ids, root_heads)
+}
+
+/// TI-LFA (#1811, draft-bashandy-rtgwg-segment-routing-ti-lfa) for every
+/// intra-area route with one next hop over a point-to-point link and a
+/// Prefix-SID: `nos_spf::ti_lfa` finds the post-convergence repair, here turned
+/// into labels (the first in the first hop's SRGB, each later Node-SID in the
+/// SRGB of the previous segment's end, an Adj-SID is its advertiser's label).
+/// It overrides an LFA or remote LFA; with none found the route keeps them.
+/// `Node` tries the neighbour router first, then the link.
+///
+/// `ponytail:` ingress protection, point-to-point root links, no parallel
+/// links to one neighbour, algorithm 0 only, a Node-SID is a router's lowest
+/// /32 SID without NP/E, at most `MAX_REPAIR_LABELS` labels.
+fn ti_lfas(
+    root: Ipv4Addr,
+    routers: &HashMap<Ipv4Addr, &RouterLsaBody>,
+    networks: &HashMap<Ipv4Addr, &NetworkLsaBody>,
+    hosts: &HashSet<Ipv4Addr>,
+    sr: &SrDb,
+    mode: nos_proto::TiLfaMode,
+    out: &mut HashMap<Ipv4Net, RouteEntry>,
+) {
+    use nos_spf::ti_lfa::{PostConvergence, Protect, Segment, Sids};
+    let Some(root_lsa) = routers.get(&root) else {
+        return;
+    };
+    if sr.prefix_sids.is_empty() {
+        return;
+    }
+    let (graph, ids, root_heads) = ti_graph(root, routers, networks, hosts);
+    let index: HashMap<Vertex, usize> = ids.iter().enumerate().map(|(i, &v)| (v, i)).collect();
+    // next-hop address -> (neighbour router, vertex index, root edge position)
+    let mut by_addr: HashMap<Ipv4Addr, (Ipv4Addr, usize, usize)> = HashMap::new();
+    let mut parallel: HashSet<Ipv4Addr> = HashSet::new();
+    for l in root_lsa
+        .links
+        .iter()
+        .filter(|l| l.link_type == LINK_TYPE_POINT_TO_POINT)
+    {
+        let Some(addr) = own_link_data(routers, l.link_id, LINK_TYPE_POINT_TO_POINT, root) else {
+            continue;
+        };
+        let Some(&vi) = index.get(&Vertex::Router(l.link_id)) else {
+            continue;
+        };
+        let Some(edge) = root_heads.iter().position(|&h| h == vi) else {
+            continue;
+        };
+        if by_addr.values().any(|&(n, _, _)| n == l.link_id) {
+            parallel.insert(l.link_id);
+        }
+        by_addr.insert(addr, (l.link_id, vi, edge));
+    }
+    let node_ok = |v: usize| match ids[v] {
+        Vertex::Router(r) => sr.node_sid(r).is_some() && sr.srgb.contains_key(&r),
+        Vertex::Network(_) => false,
+    };
+    let adj_ok = |a: usize, b: usize| match (ids[a], ids[b]) {
+        (Vertex::Router(f), Vertex::Router(t)) => sr.adj_label(f, t).is_some(),
+        _ => false,
+    };
+    let sids = Sids {
+        node: &node_ok,
+        adj: &adj_ok,
+    };
+    let root_idx = index[&Vertex::Router(root)];
+    let mut cache: HashMap<(bool, usize), Option<PostConvergence<'_>>> = HashMap::new();
+    for route in out.values_mut() {
+        let Vertex::Router(owner) = route.egress else {
+            continue;
+        };
+        if !matches!(route.class, PathClass::Intra)
+            || route.sid.is_none()
+            || route.next_hops.len() != 1
+            || owner == root
+        {
+            continue;
+        }
+        let Some(&(neighbour, vi, edge)) = by_addr.get(&route.next_hops[0]) else {
+            continue;
+        };
+        if parallel.contains(&neighbour) {
+            continue;
+        }
+        let Some(&dest) = index.get(&route.egress) else {
+            continue;
+        };
+        let targets: &[(bool, usize)] = if mode == nos_proto::TiLfaMode::Node {
+            &[(true, vi), (false, edge)]
+        } else {
+            &[(false, edge)]
+        };
+        let mut found = None;
+        for &(node, id) in targets {
+            let pc = cache.entry((node, id)).or_insert_with(|| {
+                PostConvergence::new(
+                    &graph,
+                    root_idx,
+                    if node {
+                        Protect::Node(id)
+                    } else {
+                        Protect::Link(id)
+                    },
+                )
+            });
+            let Some(rep) = pc.as_mut().and_then(|pc| pc.repair(dest, &sids)) else {
+                continue;
+            };
+            let Vertex::Router(first) = ids[rep.first_hop.vertex] else {
+                continue;
+            };
+            let mut at = first;
+            let mut labels = Vec::new();
+            let mut ok = true;
+            for seg in &rep.segments {
+                let label = match *seg {
+                    Segment::Node(z) => match ids[z] {
+                        Vertex::Router(r) => {
+                            let l = sr.node_sid(r).and_then(|sid| sr.label_in(at, sid));
+                            at = r;
+                            l
+                        }
+                        Vertex::Network(_) => None,
+                    },
+                    Segment::Adj { from, to } => match (ids[from], ids[to]) {
+                        (Vertex::Router(f), Vertex::Router(t)) => {
+                            at = t;
+                            sr.adj_label(f, t)
+                        }
+                        _ => None,
+                    },
+                };
+                match label {
+                    Some(l) => labels.push(l),
+                    None => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            let addr = own_link_data(routers, first, LINK_TYPE_POINT_TO_POINT, root);
+            if ok
+                && labels.len() <= MAX_REPAIR_LABELS
+                && let Some(addr) = addr
+            {
+                found = Some((addr, labels, node));
+                break;
+            }
+            tracing::debug!(prefix = %route.prefix, reason = "no-sid-or-stack-too-deep", "ti-lfa no repair");
+        }
+        if let Some((addr, labels, node)) = found {
+            tracing::debug!(
+                prefix = %route.prefix,
+                via = %addr,
+                labels = ?labels,
+                protect = if node { "node" } else { "link" },
+                "ti-lfa backup"
+            );
+            route.backup_next_hop = Some(addr);
+            route.backup_tunnel = None;
+            route.backup_labels = labels;
         }
     }
 }
@@ -1439,6 +1709,7 @@ fn collect_network_routes(
                 metric: d,
                 backup_next_hop: None,
                 backup_tunnel: None,
+                backup_labels: Vec::new(),
                 egress: vertex,
                 class: PathClass::Intra,
                 area: Ipv4Addr::UNSPECIFIED,
@@ -1491,6 +1762,7 @@ fn collect_stub_routes(
                     metric: d.saturating_add(u32::from(link.metric)),
                     backup_next_hop: None,
                     backup_tunnel: None,
+                    backup_labels: Vec::new(),
                     egress: vertex,
                     class: PathClass::Intra,
                     area: Ipv4Addr::UNSPECIFIED,
@@ -1551,6 +1823,7 @@ fn collect_intra_area_stub_routes(
                     metric: d.saturating_add(u32::from(link.metric)),
                     backup_next_hop: None,
                     backup_tunnel: None,
+                    backup_labels: Vec::new(),
                     egress: vertex,
                     class: PathClass::Intra,
                     area: Ipv4Addr::UNSPECIFIED,
@@ -1603,6 +1876,7 @@ fn collect_summary_routes(
                 metric: d.saturating_add(s.metric),
                 backup_next_hop: None,
                 backup_tunnel: None,
+                backup_labels: Vec::new(),
                 egress: vertex,
                 class: PathClass::Inter,
                 area: Ipv4Addr::UNSPECIFIED,
@@ -1701,6 +1975,7 @@ fn collect_external_routes(
                 metric: d.saturating_add(ext.metric),
                 backup_next_hop: None,
                 backup_tunnel: None,
+                backup_labels: Vec::new(),
                 egress,
                 class: if ext.e_type2 {
                     PathClass::External2 { ext: ext.metric }
@@ -2017,6 +2292,7 @@ mod tests {
             skip_summaries: false,
             virtual_links: &hops,
             remote_lfa: false,
+            ti_lfa: None,
             active_ranges: &[],
             abr: false,
         };
@@ -2140,6 +2416,7 @@ mod tests {
             metric,
             backup_next_hop: None,
             backup_tunnel: None,
+            backup_labels: Vec::new(),
             egress: Vertex::Router(router_id(3)),
             class,
             area: Ipv4Addr::UNSPECIFIED,
@@ -3979,5 +4256,148 @@ mod tests {
             std::net::IpAddr::V4(addr(10, 0, 0, 2))
         );
         assert_eq!(ilm_routes(Some((16000, 8000)), &[], &[]).len(), 0);
+    }
+
+    /// `ring(n, cost)` with segment routing on every router: SRGB base
+    /// `16000 + 1000 * i`, a Node-SID of index `i` for its loopback, and an
+    /// Adj-SID `24000 + 10 * i + j` for the link to `j`.
+    fn sr_ring(n: u8, cost: impl Fn(u8, u8) -> u16) -> Vec<Arc<Lsa>> {
+        let mut v = ring(n, cost, &[]);
+        let next = |i: u8| i % n + 1;
+        let prev = |i: u8| if i == 1 { n } else { i - 1 };
+        let end = |i: u8, j: u8| addr(10, i.min(j), i.max(j), i);
+        for i in 1..=n {
+            v.push(ri(router_id(i), 16000 + 1000 * u32::from(i)));
+            v.push(sid_lsa(
+                router_id(i),
+                addr(10, 255, 0, i),
+                u32::from(i),
+                (false, false),
+            ));
+            for (k, j) in [next(i), prev(i)].into_iter().enumerate() {
+                let link = crate::lsa::ExtendedLink {
+                    link_type: 1,
+                    link_id: router_id(j),
+                    link_data: end(i, j),
+                    sub_tlvs: crate::lsa::encode_adj_sid(
+                        24000 + 10 * u32::from(i) + u32::from(j),
+                        0,
+                        false,
+                        None,
+                    ),
+                };
+                v.push(opaque(
+                    router_id(i),
+                    8,
+                    crate::lsa::ext_state_id(crate::lsa::OPAQUE_TYPE_EXT_LINK, k as u32 + 1),
+                    crate::lsa::encode_extended_link(&link),
+                ));
+            }
+        }
+        v
+    }
+
+    fn with_ti_lfa(
+        root: Ipv4Addr,
+        lsas: &[Arc<Lsa>],
+        mode: nos_proto::TiLfaMode,
+        remote: bool,
+    ) -> Vec<RouteEntry> {
+        let ctx = Context {
+            remote_lfa: remote,
+            ti_lfa: Some(mode),
+            ..Context::default()
+        };
+        compute_in(root, lsas, &ctx)
+    }
+
+    #[test]
+    fn ti_lfa_pushes_node_and_adjacency_labels_on_a_ring_with_a_heavy_link() {
+        // R1 protects R1-R2; R3-R4 costs 100: post path R1-R5-R4-R3-R2.
+        let heavy = |i: u8, j: u8| {
+            if (i.min(j), i.max(j)) == (3, 4) {
+                100
+            } else {
+                1
+            }
+        };
+        let lsas = sr_ring(5, heavy);
+        let routes = with_ti_lfa(router_id(1), &lsas, nos_proto::TiLfaMode::Link, true);
+        let r = route_to(&routes, "10.255.0.2/32");
+        assert_eq!(r.next_hops, vec![addr(10, 1, 2, 2)]);
+        assert_eq!(r.backup_next_hop, Some(addr(10, 1, 5, 5)));
+        // Node(R4) in R5's SRGB (21000 + 4), then R4's Adj-SID toward R3.
+        assert_eq!(r.backup_labels, vec![21004, 24043]);
+        assert_eq!(r.backup_tunnel, None);
+        // Off: no repair labels.
+        let off = compute_in(router_id(1), &lsas, &Context::default());
+        assert!(route_to(&off, "10.255.0.2/32").backup_labels.is_empty());
+    }
+
+    #[test]
+    fn ti_lfa_overrides_a_remote_lfa_and_node_mode_falls_back_to_the_link() {
+        let lsas = sr_ring(5, |_, _| 1);
+        let plain = with_remote_lfa(router_id(1), &lsas);
+        assert!(route_to(&plain, "10.255.0.2/32").backup_tunnel.is_some());
+        for mode in [nos_proto::TiLfaMode::Link, nos_proto::TiLfaMode::Node] {
+            let r = route_to(
+                &with_ti_lfa(router_id(1), &lsas, mode, true),
+                "10.255.0.2/32",
+            );
+            // The destination is the neighbour itself: link protection.
+            assert_eq!(r.backup_tunnel, None);
+            assert_eq!(r.backup_next_hop, Some(addr(10, 1, 5, 5)));
+            assert_eq!(r.backup_labels, vec![21004]);
+        }
+        // Node protection of R2 for R3 (behind it): R5 is a plain LFA.
+        let r = route_to(
+            &with_ti_lfa(router_id(1), &lsas, nos_proto::TiLfaMode::Node, false),
+            "10.255.0.3/32",
+        );
+        assert_eq!(r.backup_next_hop, Some(addr(10, 1, 5, 5)));
+        assert!(r.backup_labels.is_empty());
+    }
+
+    #[test]
+    fn ti_lfa_needs_sids_and_keeps_the_lfa_otherwise() {
+        // No SR at all: nothing to push, the remote LFA stays.
+        let lsas = ring(5, |_, _| 1, &[]);
+        let r = route_to(
+            &with_ti_lfa(router_id(1), &lsas, nos_proto::TiLfaMode::Link, true),
+            "10.255.0.2/32",
+        );
+        assert_eq!(r.backup_tunnel, Some(addr(10, 255, 0, 4)));
+        assert!(r.backup_labels.is_empty());
+    }
+
+    #[test]
+    fn ti_graph_distances_match_the_dijkstra() {
+        let heavy = |i: u8, j: u8| {
+            if (i.min(j), i.max(j)) == (3, 4) {
+                100
+            } else {
+                1
+            }
+        };
+        let lsas = sr_ring(5, heavy);
+        let live = live_lsas(&lsas);
+        let (routers, networks, hosts) = routers_and_networks(&live);
+        let (dist, _) = run_dijkstra(
+            router_id(1),
+            &routers,
+            &networks,
+            &hosts,
+            &Context::default(),
+        );
+        let (g, ids, heads) = ti_graph(router_id(1), &routers, &networks, &hosts);
+        let root = ids
+            .iter()
+            .position(|v| *v == Vertex::Router(router_id(1)))
+            .unwrap();
+        let spf = nos_spf::compute(&g, root);
+        assert_eq!(heads.len(), 2);
+        for (i, v) in ids.iter().enumerate() {
+            assert_eq!(spf.distance(i), dist.get(v).map(|&d| u64::from(d)), "{v:?}");
+        }
     }
 }

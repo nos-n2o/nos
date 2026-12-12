@@ -1165,6 +1165,7 @@ impl LinkManager {
                     skip_summaries: false,
                     virtual_links: &virtual_hops,
                     remote_lfa: false,
+                    ti_lfa: None,
                     active_ranges: &[],
                     abr: false,
                 };

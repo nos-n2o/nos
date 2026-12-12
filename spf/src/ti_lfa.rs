@@ -184,11 +184,7 @@ impl<'a> PostConvergence<'a> {
             }
             Protect::Node(_) => {
                 let far = self.far;
-                keep(
-                    self.d(a, far)
-                        .zip(far_b)
-                        .map(|(x, y)| x.saturating_add(y)),
-                );
+                keep(self.d(a, far).zip(far_b).map(|(x, y)| x.saturating_add(y)));
             }
         }
         best
