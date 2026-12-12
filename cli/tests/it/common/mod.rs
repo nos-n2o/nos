@@ -175,6 +175,7 @@ pub fn base_running() -> Config {
             redistribute_metric: None,
             redistribute_metric_type: None,
             spf_throttle: nos_proto::SpfThrottle::default(),
+            ti_lfa: None,
         }],
         isis_instances: vec![nos_proto::IsisInstance {
             name: "i1".to_string(),

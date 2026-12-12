@@ -279,6 +279,21 @@ pub enum OspfProfileOp {
         /// `true` turns the feature on, `false` turns it off.
         enabled: bool,
     },
+    /// Replaces the flexible-algorithm link attributes (RFC 8920 ASLA).
+    SetFlexLinkAttributes {
+        /// Name of the OSPF instance owning the target.
+        instance: String,
+        /// Area ID in dotted-quad form (`0.0.0.0` is the backbone).
+        area_id: Ipv4Addr,
+        /// Name of the OSPF profile this op targets.
+        name: String,
+        /// Admin groups, 0 to 31.
+        admin_groups: Vec<u32>,
+        /// Static TE metric.
+        te_metric: Option<u32>,
+        /// Static link delay in microseconds.
+        delay: Option<u32>,
+    },
 }
 
 impl OspfProfileOp {
@@ -295,7 +310,8 @@ impl OspfProfileOp {
             | OspfProfileOp::ClearCost { .. }
             | OspfProfileOp::SetPriority { .. }
             | OspfProfileOp::ClearPriority { .. }
-            | OspfProfileOp::SetMtu { .. } => self.apply_part1(config),
+            | OspfProfileOp::SetMtu { .. }
+            | OspfProfileOp::SetFlexLinkAttributes { .. } => self.apply_part1(config),
             OspfProfileOp::SetMtuIgnore { .. }
             | OspfProfileOp::SetLls { .. }
             | OspfProfileOp::SetOobResync { .. }
@@ -317,6 +333,20 @@ impl OspfProfileOp {
     /// new one still fails to compile until it is routed to a part.
     fn apply_part1(&self, config: &mut Config) -> Result<(), OpError> {
         match self {
+            OspfProfileOp::SetFlexLinkAttributes {
+                instance,
+                area_id,
+                name,
+                admin_groups,
+                te_metric,
+                delay,
+            } => {
+                let p = find_profile_mut(config, instance, *area_id, name)?;
+                p.admin_groups.clone_from(admin_groups);
+                p.te_metric = *te_metric;
+                p.delay = *delay;
+                Ok(())
+            }
             OspfProfileOp::Ensure {
                 instance,
                 area_id,
@@ -340,6 +370,9 @@ impl OspfProfileOp {
                         network_type: None,
                         auth: None,
                         extended_sequence_numbers: false,
+                        admin_groups: Vec::new(),
+                        te_metric: None,
+                        delay: None,
                     });
                 }
                 Ok(())
@@ -675,6 +708,7 @@ mod tests {
             redistribute_metric: None,
             redistribute_metric_type: None,
             spf_throttle: crate::schema::SpfThrottle::default(),
+            ti_lfa: None,
         }
     }
 
@@ -709,6 +743,9 @@ mod tests {
             network_type: None,
             auth: None,
             extended_sequence_numbers: false,
+            admin_groups: Vec::new(),
+            te_metric: None,
+            delay: None,
         }
     }
 

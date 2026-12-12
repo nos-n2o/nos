@@ -975,6 +975,13 @@ struct LinkEntry {
 }
 
 /// (advertising router, link state id) to a decoded Extended Prefix LSA.
+/// One `compute_flex` pass: the pseudo routes and the algorithms in use.
+#[derive(Default)]
+struct FlexResult {
+    routes: Vec<spf::RouteEntry>,
+    participating: HashSet<u8>,
+}
+
 type ExtPrefixSeen = BTreeMap<(Ipv4Addr, Ipv4Addr), lsa::ExtendedPrefix>;
 
 /// Owns every OSPF link's driver task for one `nos-ospfd` process, plus its
@@ -1092,6 +1099,16 @@ pub struct LinkManager {
     /// RFC 7490 remote LFA (`OspfInstance.remote_lfa`): `compute_routes`
     /// looks for a tunnel backup where there is no basic LFA.
     remote_lfa: AtomicBool,
+    /// RFC 9350 flexible algorithms to take part in (#1823), set by `set_flex`.
+    flex_algos: std::sync::Mutex<Vec<nos_proto::FlexAlgorithm>>,
+    /// Each attach point's ASLA link attributes (`set_flex`, every resync);
+    /// like `bfd`, never part of `LinkConfig`, so a change restarts no link.
+    flex_attrs: std::sync::Mutex<HashMap<String, lsa::LinkAttrs>>,
+    /// The FAD router each flexible algorithm last took part with, for the
+    /// participation log lines.
+    flex_state: std::sync::Mutex<BTreeMap<u8, Option<Ipv4Addr>>>,
+    /// TI-LFA mode (`OspfInstance.ti_lfa`), #1811.
+    ti_lfa: std::sync::Mutex<Option<nos_proto::TiLfaMode>>,
     /// RFC 8405 SPF throttle timers (`OspfInstance.spf_throttle`), read by
     /// the route-push client on every change.
     spf_timers: std::sync::Mutex<nos_ospf_common::throttle::Timers>,
@@ -1250,6 +1267,10 @@ impl LinkManager {
             te_link_state: Mutex::new(HashMap::new()),
             max_lsa: Arc::new(AtomicU32::new(nos_ospf_common::lsdb::DEFAULT_MAX_LSA)),
             remote_lfa: AtomicBool::new(false),
+            ti_lfa: std::sync::Mutex::new(None),
+            flex_algos: std::sync::Mutex::new(Vec::new()),
+            flex_attrs: std::sync::Mutex::new(HashMap::new()),
+            flex_state: std::sync::Mutex::new(BTreeMap::new()),
             spf_timers: std::sync::Mutex::new(nos_ospf_common::throttle::Timers::default()),
             host_bit_state: Mutex::new(HashMap::new()),
             restarting: AtomicBool::new(false),
@@ -1367,17 +1388,98 @@ impl LinkManager {
         if srgb.is_none() {
             return Vec::new();
         }
+        let flex = self.compute_flex().await;
         let own: Vec<lsa::PrefixSid> = self
             .extended_prefixes
             .lock()
             .unwrap()
             .iter()
-            .filter_map(|p| lsa::decode_prefix_sid(&p.sub_tlvs))
+            .flat_map(|p| lsa::decode_prefix_sids(&p.sub_tlvs))
+            .filter(|s| {
+                s.algorithm == lsa::SR_ALGO_SPF || flex.participating.contains(&s.algorithm)
+            })
             .collect();
-        let mut ilm = spf::ilm_routes(srgb, &own, routes);
+        let all: Vec<spf::RouteEntry> = routes.iter().chain(&flex.routes).cloned().collect();
+        let mut ilm = spf::ilm_routes(srgb, &own, &all);
         // Adj-SID pops (#1382), one per adjacency.
         ilm.extend(adj_sid::ilm(&self.adjacencies().await));
         ilm
+    }
+
+    /// The flexible-algorithm routes of every area (#1823): one pseudo route
+    /// per Prefix-SID of an algorithm this router takes part in, only ever
+    /// fed to the ILM (never pushed as an IP route). Logs participation
+    /// changes (`ospf flex-algo participating|stopped`).
+    async fn compute_flex(&self) -> FlexResult {
+        let algos: Vec<u8> = self
+            .flex_algos
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|a| a.id)
+            .collect();
+        let mut result = FlexResult::default();
+        let Some(root) = *self.router_id.lock().await else {
+            return result;
+        };
+        if algos.is_empty() || self.srgb.lock().unwrap().is_none() {
+            return result;
+        }
+        let stores: Vec<(Ipv4Addr, Arc<Mutex<Lsdb>>)> = self
+            .lsdbs
+            .lock()
+            .await
+            .iter()
+            .map(|(a, s)| (*a, Arc::clone(s)))
+            .collect();
+        let mut state: BTreeMap<u8, Option<Ipv4Addr>> = BTreeMap::new();
+        for (area_id, store) in stores {
+            let lsas = store.lock().await.all();
+            let db = spf::SrDb::from_lsas(&lsas);
+            for algo in &algos {
+                match spf::select_fad(&db, *algo) {
+                    Ok((fad_router, fad)) => {
+                        state.insert(*algo, Some(fad_router));
+                        result.participating.insert(*algo);
+                        let mut routes = spf::compute_flex(root, &lsas, &db, *algo, &fad);
+                        for r in &mut routes {
+                            r.area = area_id;
+                        }
+                        result.routes.extend(routes);
+                    }
+                    Err(reason) => {
+                        if state.get(algo).is_none_or(Option::is_none) {
+                            state.insert(*algo, None);
+                        }
+                        self.log_flex_reason(*algo, reason);
+                    }
+                }
+            }
+        }
+        let mut seen = self.flex_state.lock().unwrap();
+        for (algo, router) in &state {
+            if seen.get(algo) != Some(router)
+                && let Some(r) = router
+            {
+                info!(algorithm = algo, fad_router = %r, "ospf flex-algo participating");
+            }
+        }
+        for algo in seen.keys().filter(|a| !state.contains_key(a)) {
+            info!(
+                algorithm = algo,
+                reason = "removed",
+                "ospf flex-algo stopped"
+            );
+        }
+        *seen = state;
+        result
+    }
+
+    fn log_flex_reason(&self, algo: u8, reason: &'static str) {
+        let seen = self.flex_state.lock().unwrap();
+        if seen.get(&algo) != Some(&None) {
+            info!(algorithm = algo, reason, "ospf flex-algo stopped");
+        }
     }
 
     /// Every adjacency with its Adj-SID; empty without an SRGB (SR off) or
@@ -1397,6 +1499,11 @@ impl LinkManager {
             .map(|e| (e.config.clone(), e.status.borrow().clone()))
             .collect();
         adj_sid::adjacencies(router_id, &snapshot, &mut self.adj_labels.lock().unwrap())
+    }
+
+    /// Each attach point's flexible-algorithm link attributes (`set_flex`).
+    pub(super) fn flex_link_attrs(&self) -> HashMap<String, lsa::LinkAttrs> {
+        self.flex_attrs.lock().unwrap().clone()
     }
 
     /// Records one SPF run (#1439) for `show ospf`. `compute_routes` stays
@@ -1479,17 +1586,58 @@ impl LinkManager {
                     .iter()
                     .map(|(&router, &(base, size))| nos_proto::SrSrgb { router, base, size }),
             );
-            out.prefix_sids
-                .extend(db.prefix_sids.iter().map(|(&(router, net), &sid)| {
-                    nos_proto::SrPrefixSid {
+            out.prefix_sids.extend(
+                db.prefix_sids
+                    .iter()
+                    .filter(|((_, _, a), _)| *a == lsa::SR_ALGO_SPF)
+                    .map(|(&(router, net, _), &sid)| nos_proto::SrPrefixSid {
                         router,
                         prefix: net.addr(),
                         prefix_len: net.prefix_len(),
                         value: sid.value,
                         absolute: sid.absolute,
                         label: db.label_in(router, sid),
-                    }
-                }));
+                    }),
+            );
+            out.flex_sids.extend(
+                db.prefix_sids
+                    .iter()
+                    .filter(|((_, _, a), _)| *a != lsa::SR_ALGO_SPF)
+                    .map(|(&(router, net, algorithm), &sid)| nos_proto::SrFlexSid {
+                        router,
+                        algorithm,
+                        prefix: net.addr(),
+                        prefix_len: net.prefix_len(),
+                        value: sid.value,
+                        absolute: sid.absolute,
+                        label: db.label_in(router, sid),
+                    }),
+            );
+            out.algorithms
+                .extend(
+                    db.algorithms
+                        .iter()
+                        .map(|(&router, a)| nos_proto::SrAlgorithms {
+                            router,
+                            algorithms: a.clone(),
+                        }),
+                );
+            let winners: BTreeMap<u8, Ipv4Addr> = (128..=255u8)
+                .filter_map(|a| Some((a, spf::select_fad_any(&db, a)?)))
+                .collect();
+            for (&router, fads) in &db.fads {
+                out.flex_definitions
+                    .extend(fads.iter().map(|f| nos_proto::SrFlexDefinition {
+                        router,
+                        algorithm: f.algorithm,
+                        metric_type: f.metric_type,
+                        priority: f.priority,
+                        exclude_admin_groups: lsa::words_to_groups(&f.exclude),
+                        include_any_admin_groups: lsa::words_to_groups(&f.include_any),
+                        include_all_admin_groups: lsa::words_to_groups(&f.include_all),
+                        winning: winners.get(&f.algorithm) == Some(&router),
+                    }));
+            }
             for (&router, sids) in &db.adj_sids {
                 out.adj_sids
                     .extend(sids.iter().map(|&(link_id, _, s)| nos_proto::SrAdjSid {
@@ -1500,6 +1648,14 @@ impl LinkManager {
                     }));
             }
         }
+        out.algorithms.sort_by_key(|s| s.router);
+        out.algorithms.dedup();
+        out.flex_definitions
+            .sort_by_key(|s| (s.algorithm, s.router));
+        out.flex_definitions.dedup();
+        out.flex_sids
+            .sort_by_key(|s| (s.router, s.algorithm, s.prefix));
+        out.flex_sids.dedup();
         out.srgb.sort_by_key(|s| (s.router, s.base));
         out.prefix_sids
             .sort_by_key(|s| (s.router, s.prefix, s.prefix_len));
@@ -1587,6 +1743,23 @@ impl LinkManager {
 
     pub fn set_remote_lfa(&self, on: bool) {
         self.remote_lfa.store(on, Ordering::Relaxed);
+    }
+
+    /// The flexible algorithms this router takes part in and each attach
+    /// point's link attributes (#1823); origination and the route-push poll
+    /// pick the change up.
+    pub fn set_flex(
+        &self,
+        algos: Vec<nos_proto::FlexAlgorithm>,
+        attrs: HashMap<String, lsa::LinkAttrs>,
+    ) {
+        *self.flex_algos.lock().unwrap() = algos;
+        *self.flex_attrs.lock().unwrap() = attrs;
+    }
+
+    /// TI-LFA (#1811); the route-push poll picks the change up.
+    pub fn set_ti_lfa(&self, mode: Option<nos_proto::TiLfaMode>) {
+        *self.ti_lfa.lock().unwrap() = mode;
     }
 
     pub async fn set_area_settings(&self, settings: HashMap<Ipv4Addr, AreaSettings>) {
@@ -2163,6 +2336,7 @@ impl LinkManager {
                 skip_summaries: backbone_abr && !backbone,
                 virtual_links: &virtual_hops,
                 remote_lfa: self.remote_lfa.load(Ordering::Relaxed),
+                ti_lfa: *self.ti_lfa.lock().unwrap(),
                 active_ranges: &active_range_prefixes,
                 abr: backbone_abr,
             };

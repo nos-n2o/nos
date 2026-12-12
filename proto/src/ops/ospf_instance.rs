@@ -121,6 +121,13 @@ pub enum OspfInstanceOp {
         /// Name of the OSPF instance this op targets.
         name: String,
     },
+    /// Sets or clears TI-LFA.
+    SetTiLfa {
+        /// Name of the OSPF instance this op targets.
+        name: String,
+        /// The protection mode, `None` turns it off.
+        mode: Option<crate::schema::TiLfaMode>,
+    },
 }
 
 impl OspfInstanceOp {
@@ -147,6 +154,7 @@ impl OspfInstanceOp {
                         traffic_engineering: false,
                         segment_routing: crate::schema::SegmentRouting::default(),
                         remote_lfa: false,
+                        ti_lfa: None,
                         redistribute_metric: None,
                         redistribute_metric_type: None,
                         spf_throttle: crate::schema::SpfThrottle::default(),
@@ -206,6 +214,10 @@ impl OspfInstanceOp {
                 find_instance_mut(config, name)?.segment_routing = segment_routing.clone();
                 Ok(())
             }
+            OspfInstanceOp::SetTiLfa { name, mode } => {
+                find_instance_mut(config, name)?.ti_lfa = *mode;
+                Ok(())
+            }
             OspfInstanceOp::SetRemoteLfa { name, enabled } => {
                 find_instance_mut(config, name)?.remote_lfa = *enabled;
                 Ok(())
@@ -260,6 +272,7 @@ mod tests {
             traffic_engineering: false,
             segment_routing: crate::schema::SegmentRouting::default(),
             remote_lfa: false,
+            ti_lfa: None,
             redistribute_metric: None,
             redistribute_metric_type: None,
             spf_throttle: crate::schema::SpfThrottle::default(),

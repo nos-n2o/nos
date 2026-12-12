@@ -26,6 +26,7 @@ nos-proto          = { workspace = true }
 nos-log-client     = { workspace = true }
 nos-rpl            = { workspace = true }
 nos-ospf-common    = { workspace = true }
+nos-spf            = { workspace = true }
 tokio-util         = { workspace = true }
 futures            = { workspace = true }
 socket2            = { workspace = true }

@@ -55,6 +55,7 @@ pub const ELEMENT_KEYS: &[&str] = &[
     "vlan",
     "interface",
     "vrid",
+    "algorithm",
 ];
 
 /// Why a config path could not be resolved.

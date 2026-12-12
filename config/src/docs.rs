@@ -1687,6 +1687,58 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Protect links that have no loop-free alternate with a tunnel to a remote node (RFC 7490).",
             "For a destination whose only next hop has no basic loop-free alternate, installs a backup route that tunnels the traffic (IP-in-IP) to a PQ node: a router reachable without the protected link that itself reaches the destination without it — typical on rings of five or more routers. Link protection only. Also creates an IP-in-IP device in this router's routing table that decapsulates tunnelled traffic from any source, so this router can be another one's PQ node: enable it on every router of the area. `delete` turns it off.",
         ),
+        Topic::OspfInstanceTiLfa => (
+            "Protect a link or node with a TI-LFA repair path of SR labels (draft-bashandy-rtgwg-segment-routing-ti-lfa).",
+            "`link` or `node`. For a destination with a Prefix-SID and one next hop over a point-to-point link, installs a backup that follows the post-convergence path: a stack of up to 6 labels (a Node-SID of a P node, then an Adj-SID or Node-SID of a Q node) pushed toward a neighbour other than the protected one. `node` protects the neighbour router where a path avoiding it exists, else the link. It takes precedence over `remote-lfa` and the basic loop-free alternate, which remain the fallback when no repair path exists. Ingress protection and algorithm 0 only. Needs `segment-routing enabled`. `delete` turns it off.",
+        ),
+        Topic::OspfInstanceFlexAlgorithm => (
+            "A flexible algorithm (RFC 9350), keyed by its number 128 to 255.",
+            "Makes this router participate in the algorithm (SR-Algorithm TLV) and, with `advertise-definition`, originate its definition (FAD). The winning definition among the area's routers (highest priority, then highest router id) prunes the graph by admin group and selects the metric; a Prefix-SID of that algorithm is then routed on the pruned topology as an MPLS label route. Not an IP route.",
+        ),
+        Topic::OspfFlexAlgorithmMetricType => (
+            "Metric the algorithm minimises: `igp`, `delay` or `te`.",
+            "`igp` is the OSPF cost, `delay` the minimum unidirectional link delay and `te` the TE metric of the Application-Specific Link Attributes (RFC 8920). A link without that attribute is pruned. Default `igp`.",
+        ),
+        Topic::OspfFlexAlgorithmPriority => (
+            "Priority of this router's definition (0 to 255, default 128).",
+            "The router with the highest priority wins; ties go to the highest router id.",
+        ),
+        Topic::OspfFlexAlgorithmExclude => (
+            "Admin groups (0 to 31) a link must not carry.",
+            "Link admin groups come from `admin-groups` on the profile (RFC 7308 extended administrative group). Applied first.",
+        ),
+        Topic::OspfFlexAlgorithmIncludeAny => (
+            "A link must carry at least one of these admin groups (0 to 31).",
+            "Empty means no restriction.",
+        ),
+        Topic::OspfFlexAlgorithmIncludeAll => (
+            "A link must carry all of these admin groups (0 to 31).",
+            "Empty means no restriction.",
+        ),
+        Topic::OspfFlexAlgorithmAdvertise => (
+            "Originate the definition of this algorithm in the Router Information LSA.",
+            "Without it this router only participates and uses the definition other routers advertise.",
+        ),
+        Topic::OspfPrefixSidFlex => (
+            "A Prefix-SID of a flexible algorithm for this prefix, keyed by the algorithm.",
+            "The algorithm must be configured under `flex-algorithm`. Index and flags as for the algorithm 0 SID; indexes are unique across all SIDs.",
+        ),
+        Topic::OspfFlexSidIndex => (
+            "Index of the flexible-algorithm SID in the SRGB.",
+            "Below the SRGB range and unique among all Prefix-SIDs of the instance.",
+        ),
+        Topic::OspfProfileAdminGroups => (
+            "Administrative groups (0 to 31) of the links of this profile.",
+            "Advertised as the extended administrative group (RFC 7308) in an Application-Specific Link Attributes sub-TLV (RFC 8920) of the Extended Link LSA, for the flexible algorithm application. Needs segment routing on the instance.",
+        ),
+        Topic::OspfProfileTeMetric => (
+            "Static TE metric of the links of this profile.",
+            "Advertised in the flexible-algorithm ASLA; used by an algorithm with `metric-type te`.",
+        ),
+        Topic::OspfProfileDelay => (
+            "Static minimum unidirectional link delay of the links of this profile, in microseconds (1 to 16777215).",
+            "Advertised in the flexible-algorithm ASLA (RFC 7471); used by an algorithm with `metric-type delay`.",
+        ),
         Topic::OspfInstanceSpfThrottle => (
             "Tune the SPF back-off timers of this instance (RFC 8405).",
             "After an LSDB change the route computation waits `initial` milliseconds; while changes keep arriving it waits `short`, and once they outlast `time-to-learn` it waits `long`; `holddown` without a change returns to `initial`. Unset values keep the defaults (initial 50, short 200, long 5000, holddown 10000, time-to-learn 3000). Needs initial <= short <= long and a non-zero holddown. Applied without restarting any link.",

@@ -43,6 +43,8 @@ pub(super) struct Adjacency {
     /// The neighbour's address on the link: where the pop entry sends.
     pub gateway: Ipv4Addr,
     pub label: u32,
+    /// The attach point, to look up its flexible-algorithm link attributes.
+    pub attach_point: String,
 }
 
 /// Every fully adjacent neighbour of `links` (Router-LSA types 1 and 2, the
@@ -82,6 +84,7 @@ pub(super) fn adjacencies(
                     lan,
                     gateway: n.address,
                     label,
+                    attach_point: cfg.attach_point.clone(),
                 });
             }
         }
@@ -91,8 +94,12 @@ pub(super) fn adjacencies(
 }
 
 /// One Extended Link per Router-LSA link, its Adj-SID sub-TLVs concatenated.
-pub(super) fn extended_links(adjs: &[Adjacency]) -> Vec<lsa::ExtendedLink> {
+pub(super) fn extended_links(
+    adjs: &[Adjacency],
+    attrs: &std::collections::HashMap<String, lsa::LinkAttrs>,
+) -> Vec<lsa::ExtendedLink> {
     let mut out: Vec<lsa::ExtendedLink> = Vec::new();
+    let mut asla_done: Vec<(u8, Ipv4Addr, Ipv4Addr)> = Vec::new();
     for a in adjs {
         let sid = lsa::encode_adj_sid(a.label, 0, false, a.lan.then_some(a.neighbor));
         match out.iter_mut().find(|l| {
@@ -105,6 +112,19 @@ pub(super) fn extended_links(adjs: &[Adjacency]) -> Vec<lsa::ExtendedLink> {
                 link_data: a.link_data,
                 sub_tlvs: sid,
             }),
+        }
+        // RFC 8920 ASLA for the flexible algorithm application, once per link.
+        let key = (a.link_type, a.link_id, a.link_data);
+        if let Some(attrs) = attrs.get(&a.attach_point).filter(|x| !x.is_empty())
+            && !asla_done.contains(&key)
+        {
+            asla_done.push(key);
+            if let Some(l) = out
+                .iter_mut()
+                .find(|l| (l.link_type, l.link_id, l.link_data) == key)
+            {
+                l.sub_tlvs.extend(lsa::encode_asla(attrs));
+            }
         }
     }
     out
@@ -150,8 +170,12 @@ mod tests {
             lan: true,
             gateway: Ipv4Addr::new(10, 0, 0, n),
             label,
+            attach_point: String::new(),
         };
-        let links = extended_links(&[adj(1, 24000), adj(2, 24001)]);
+        let links = extended_links(
+            &[adj(1, 24000), adj(2, 24001)],
+            &std::collections::HashMap::default(),
+        );
         assert_eq!(links.len(), 1);
         let sids = lsa::decode_adj_sids(&links[0].sub_tlvs);
         assert_eq!(

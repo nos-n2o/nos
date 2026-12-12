@@ -234,6 +234,10 @@ pub struct RouteEntry {
     /// (IP-in-IP) to, not a neighbor.
     #[serde(default)]
     pub backup_tunnel: bool,
+    /// The MPLS label stack pushed toward `backup` (outermost first): an SR
+    /// repair path (TI-LFA, #1811); empty for a plain backup.
+    #[serde(default)]
+    pub backup_labels: Vec<u32>,
     /// The MPLS label stack each of `gateways` is forwarded with (RFC 4364
     /// section 4.3.4), outermost first, in `gateways` order; every stack is
     /// empty for a source other than `Vpn`.
@@ -479,6 +483,11 @@ pub struct OspfRoute {
     /// External route tag of the winning E1/E2 LSA; `None` for intra/inter-area.
     #[serde(default)]
     pub tag: Option<u32>,
+    /// The MPLS label stack pushed toward `backup_next_hop` (outermost
+    /// first): a TI-LFA repair path (#1811). Empty for a plain LFA and for
+    /// IP-in-IP.
+    #[serde(default)]
+    pub backup_next_hop_labels: Vec<u32>,
 }
 
 /// One incoming-label-map (ILM) entry: what a labelled packet arriving with
@@ -1220,6 +1229,7 @@ mod tests {
             interfaces: vec![Some("eth0.5".into())],
             installed: true,
             tag: None,
+            backup_labels: Vec::new(),
         };
         let bytes = postcard::to_allocvec(&e).unwrap();
         assert_eq!(postcard::from_bytes::<RouteEntry>(&bytes).unwrap(), e);
@@ -1356,6 +1366,7 @@ mod tests {
             discard: false,
             backup_tunnel: None,
             next_hop_labels: Vec::new(),
+            backup_next_hop_labels: Vec::new(),
         }
     }
 
@@ -1447,6 +1458,7 @@ mod tests {
             discard: true,
             backup_tunnel: Some(v6(4)),
             next_hop_labels: Vec::new(),
+            backup_next_hop_labels: Vec::new(),
         };
         for routes in [
             vec![worst(0); OSPF_PUSH_CHUNK],

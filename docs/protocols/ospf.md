@@ -593,6 +593,32 @@ Things to know:
 - **One routing table per router** can use it: decapsulated traffic lands in the first such device's table.
 - **Not done:** node protection, protection of LAN links, the extended P-space (RFC 7490 §4.2), MPLS/LDP or segment-routing tunnels, and OSPFv3. Interoperates with other NOS routers only: another vendor's router can be a PQ node only if it decapsulates plain IP-in-IP sent to its loopback.
 
+### Protect any link with TI-LFA
+
+On a ring there is often neither a [loop-free alternate](#features-and-behaviour) nor a [remote LFA](#protect-links-that-have-no-loop-free-alternate-rfc-7490-remote-lfa). TI-LFA ([draft-bashandy-rtgwg-segment-routing-ti-lfa](https://datatracker.ietf.org/doc/draft-bashandy-rtgwg-segment-routing-ti-lfa/)) needs none: the backup follows the path the network takes after the failure, as a stack of up to 6 segment-routing labels. It needs [segment routing](#run-segment-routing-rfc-8665) on every router.
+
+```
+configure tilfa
+set ospf instance o1 ti-lfa link
+commit
+```
+
+```sh
+$C -X POST $B/v1/transactions/tilfa
+$C -X PUT -H 'Content-Type: application/json' -d '"link"' $B/v1/transactions/tilfa/ospf-instance/o1/ti-lfa
+$C -X POST $B/v1/transactions/tilfa/commit
+```
+
+- `link` protects the link to the next hop. `node` protects the neighbour router where a path avoiding it exists, and the link where none does (for a destination that is the neighbour itself, or one only reachable through it). `delete ospf instance o1 ti-lfa` turns it off. A commit with `ti-lfa` and no `segment-routing enabled` is refused.
+- **Which routes.** An intra-area route with one next hop over a point-to-point link and a Prefix-SID (algorithm 0). Other routes keep the loop-free alternate or remote LFA.
+- **Precedence.** A TI-LFA backup replaces the loop-free alternate and the remote LFA of its route; where TI-LFA finds none, those stay.
+- **The stack.** The first label is in the SRGB of the backup next hop: the Node-SID of the furthest router (*P*) whose shortest path avoids the failure; then the Adj-SID of the link to the next router on the new path, or the Node-SID of the router (*Q*) from which the shortest path avoids the failure. When the backup next hop already avoids the failure, no label is needed (a plain loop-free alternate). A stack deeper than 6, or a router without a Prefix-SID, Adj-SID or SRGB on the path, gives no TI-LFA backup.
+- **Installed.** `nos-ribd` installs the backup in the kernel at a worse metric with the label stack (`installed labelled route … backup=true` in its log). `show route <table>` prints `backup <address> labels [<stack>]`; `GET /v1/routes/<table>` has `backup_labels`.
+- **Protected traffic.** Only packets this router sends (ingress protection). A packet arriving labelled is not protected on the way.
+- `nos-provision --ospf-ti-lfa link|node|off`.
+
+Not supported: protection of broadcast links, transit (ILM) protection, SRLG, microloop avoidance, flexible algorithms (TI-LFA is algorithm 0 only), IPv4 only (OSPFv3 has no SR), and a Node-SID with the NP or E flag as a repair segment. Node protection is covered by unit tests only; the `ospf-ti-lfa` e2e phase proves link protection on a ring.
+
 ### Run segment routing (RFC 8665)
 
 Segment routing lets a router push an MPLS label stack on a packet instead of relying on hop-by-hop IP lookups. OSPF carries the labels: each router advertises an SRGB (a range of labels) and a Prefix-SID (an index into it) for its loopback, and every router derives the label to reach it. IPv4 only.
@@ -625,9 +651,35 @@ ospf instance o1:
 - Without any SR state the command prints `no segment routing state`.
 - `show route <table>` shows the labelled routes; the router logs `installed mpls ilm route` for each ILM entry. The mechanism is in [segment routing](../architecture/segment-routing.md).
 
-Limits: algorithm 0 only (no flex-algo); no binding SIDs and no mapping server; IPv4 only (OSPFv3 has no SR); only intra-area routes get labels, inter-area and external prefixes stay plain IP; LFA backups stay IP-only (no TI-LFA); no BGP-LU.
+Limits: no binding SIDs and no mapping server; IPv4 only (OSPFv3 has no SR); only intra-area routes get labels, inter-area and external prefixes stay plain IP; loop-free alternate and remote LFA backups stay IP-only, only [TI-LFA](#protect-any-link-with-ti-lfa) pushes labels; flexible algorithms are described [below](#run-a-flexible-algorithm-rfc-9350); no BGP-LU.
 
 Verified by the `ospf-sr-sid` (advertisement), `ospf-sr` (forwarding, kernel MPLS counters, an Adj-SID packet, ILM removal), `mpls-ilm` and `mpls-input` e2e phases.
+
+### Run a flexible algorithm (RFC 9350)
+
+A flexible algorithm computes its own paths over a pruned topology, for traffic that must avoid some links or follow another metric. Each router that takes part advertises the algorithm number (128 to 255); one router (or several) advertises its *definition*; the Prefix-SIDs of that algorithm then reach their router over the algorithm's own paths. IPv4, point-to-point links; algorithm 0 stays the default and is untouched.
+
+```
+configure flex
+set ospf instance o1 segment-routing flex-algorithm 128 advertise-definition
+set ospf instance o1 segment-routing flex-algorithm 128 exclude-admin-groups 1
+set ospf instance o1 segment-routing prefix-sid 1.1.1.1/32 flex-sid 128 index 101
+edit ospf instance o1 area 0.0.0.0 profile core
+set admin-groups 1
+commit
+```
+
+- `flex-algorithm <128..255>` makes this router take part (the SR-Algorithm TLV of its Router Information LSA lists it). With `advertise-definition` it also originates the definition (a FAD TLV, area scope): `metric-type igp|delay|te` (default `igp`), `priority` (default 128), `exclude-admin-groups`, `include-any-admin-groups`, `include-all-admin-groups` (bits 0 to 31).
+- **Which definition wins.** Among the routers that advertise the algorithm, the highest priority, then the highest router id. A router without a valid definition, or with one it does not build (calculation type other than 0, an SRLG exclusion, the M flag), does not take part and its ILM entries for the algorithm go (`ospf flex-algo stopped algorithm=128 reason="no-fad"` or `"unsupported-fad"`).
+- **Link attributes.** On the profile: `admin-groups` (bits 0 to 31, one RFC 7308 word), `te-metric` and `delay` (microseconds, 1 to 16777215). They are advertised in an Application-Specific Link Attributes sub-TLV (RFC 8920) of the link's Extended Link LSA for the flexible-algorithm application (X bit), so they never affect another application. A link is pruned when either end fails the definition's admin-group rules (exclude first, then include-any, then include-all), when the metric type is `delay` or `te` and the end advertises no such value, or when it is at maximum metric.
+- **Prefix-SIDs.** `prefix-sid <address>/32 flex-sid <algorithm> index <n>` (optional `no-php`, `explicit-null`) adds the SID of that algorithm to the prefix's Extended Prefix LSA; the algorithm must be configured, and indexes are unique across all SIDs of the instance. Without a Prefix-SID of the algorithm for a prefix, there is no path to it for that algorithm.
+- **Forwarding.** A flexible route is an MPLS ILM entry only: toward the router that owns the SID the label is the next hop's SRGB base plus the index; `nos-ribd` installs it (`installed mpls ilm route`). No IP route is created: steer traffic into the label yourself (an `encap mpls` route); SR policy and BGP colour steering are not built.
+- **Check it.** `show ospf segment-routing` lists `algorithms`, `flex-algo` (the definitions, `winning` marks the one in use) and `flex-sid` lines; REST `GET /v1/ospf/segment-routing` has `algorithms`, `flex_definitions` and `flex_sids`. The log has `ospf flex-algo participating algorithm=128 fad_router=<id>`.
+- `nos-provision --ospf-flex-algorithm 128,igp|delay|te,priority=N,advertise,exclude=G+G,include-any=G+G,include-all=G+G`, `--ospf-flex-sid <address>=128:<index>`, and on the profile `--ospf-admin-groups G+G`, `--ospf-te-metric`, `--ospf-delay`.
+
+Not supported: delay measurement (the delay is a configured constant), prefix metrics per algorithm (FAPM/FAAM, the M flag), SRLG, TI-LFA or any LFA for an algorithm other than 0, broadcast links (a LAN is part of no flexible topology), ingress steering (SR policy, BGP colour), OSPFv3 and SRv6.
+
+Verified by the `ospf-flex-algo` and `ospf-ti-lfa` e2e phases.
 
 ### Stop running OSPF
 
@@ -711,7 +763,7 @@ When OSPF stops cleanly (and no [graceful restart](#restart-without-dropping-rou
 - Segment routing (RFC 8665) fills the Extended Prefix sub-TLVs (Prefix-SIDs) and the Extended Link LSAs (one Adj-SID per `Full` adjacency, see below).
 - The receiver logs `ospf extended prefix received area=… router=… prefix=… length=… route_type=… flags=…` once per change. `show ospf database` lists them as type 10; SPF ignores them.
 
-**Segment routing: SRGB and Prefix-SID (RFC 8665).** The learned SIDs now drive SPF (#1381): an intra-area route to a prefix with a received Prefix-SID is pushed to `nos-ribd` with a per-next-hop label stack (neighbour SRGB base + index, PHP toward the owner), and our own SIDs get ILM entries (swap, PHP pop, egress). LFA backups stay IP-only, inter-area/external prefixes are plain IP. Algorithm 0 (SPF) only; binding SIDs, flex-algo, mapping servers and IPv6 are not supported.
+**Segment routing: SRGB and Prefix-SID (RFC 8665).** The learned SIDs now drive SPF (#1381): an intra-area route to a prefix with a received Prefix-SID is pushed to `nos-ribd` with a per-next-hop label stack (neighbour SRGB base + index, PHP toward the owner), and our own SIDs get ILM entries (swap, PHP pop, egress). Loop-free alternate and remote LFA backups stay IP-only (TI-LFA pushes labels), inter-area/external prefixes are plain IP. Flexible algorithms (RFC 9350) have their own section; binding SIDs, mapping servers and IPv6 are not supported.
 
 - `set ospf instance <name> segment-routing enabled` turns it on. The Router Information LSA then carries the SR-Algorithm TLV (0) and the SID/Label Range TLV with the SRGB: `srgb start` (default 16000) and `srgb range` (default 8000), within labels 16 to 1048574 and covering no `vpn label`. Use the same SRGB on every router.
 - `set ospf instance <name> segment-routing prefix-sid <address>/32 index <n>` (optional `no-php`, `explicit-null`, which needs `no-php`) originates one Extended Prefix LSA with a Prefix-SID sub-TLV (index form, algorithm 0). The index is below the SRGB range and unique; so is the prefix. PHP is the default (NP-flag clear).
@@ -750,6 +802,9 @@ All paths are relative to `/v1/transactions/{tx}/`. `delete` forms marked *relat
 | host router | `set ospf instance <name> host-router`; `delete ospf instance <name> host-router` | `ospf-instance/<name>/host-router` | boolean; off by default | refused with `redistribute … to ospf` on its routing table | H-bit and max-metric transit links: never used for transit (RFC 8770) | `ospf host-bit state changed` in every router's log |
 | traffic engineering | `set ospf instance <name> traffic-engineering`; `delete ospf instance <name> traffic-engineering` | `ospf-instance/<name>/traffic-engineering` | boolean; off by default | | RFC 3630 TE LSAs: Router Address and one per `Full` link; bandwidth = link speed in bytes/s, 0 if unknown | `show ospf database`, the log lines `ospf te router address received` and `ospf te link received` (with `max_bandwidth`) on the peer |
 | segment routing | `set ospf instance <name> segment-routing enabled`; `… segment-routing srgb start <n>`; `… srgb range <n>`; `… segment-routing prefix-sid <address>/32 index <n> [no-php] [explicit-null]` | `ospf-instance/<name>/segment-routing` | SRGB default 16000, 8000 labels; no SIDs by default | SRGB inside 16 to 1048574 and clear of every `vpn label`; SID prefix a /32, index inside the SRGB, no repeated prefix or index, `explicit-null` needs `no-php` | RFC 8665 SR-Algorithm and SRGB in the RI LSA, a Prefix-SID per entry; labels drive SPF and the ILM, an Adj-SID per `Full` adjacency | `show ospf segment-routing`; the log lines `ospf sr capabilities received` and `ospf prefix-sid received` on the peer |
+| TI-LFA | `set ospf instance <name> ti-lfa link\|node`; `delete ospf instance <name> ti-lfa` | `ospf-instance/<name>/ti-lfa` | `link` or `node`; off by default | needs `segment-routing enabled` | label-stack backups along the post-convergence path (algorithm 0), replacing the LFA and remote LFA of a route that has one | `show route <table>`: `backup <address> labels [<stack>]` |
+| flex algorithm | `set ospf instance <name> segment-routing flex-algorithm <128-255> [metric-type igp\|delay\|te] [priority <n>] [advertise-definition] [exclude-admin-groups <g>] [include-any-admin-groups <g>] [include-all-admin-groups <g>]` | `ospf-instance/<name>/segment-routing/flex-algorithms` | none by default; priority 128, metric `igp` | number 128 to 255, unique; admin groups 0 to 31 | RFC 9350: participation, definition and ILM entries of the algorithm's Prefix-SIDs | `show ospf segment-routing`: `flex-algo` lines |
+| flex SID | `set ospf instance <name> segment-routing prefix-sid <address>/32 flex-sid <algorithm> index <n> [no-php] [explicit-null]` | `ospf-instance/<name>/segment-routing/prefix-sids/<address>/32/flex-sids` | none by default | algorithm configured, index inside the SRGB and unique across all SIDs | the Prefix-SID of that algorithm | `show ospf segment-routing`: `flex-sid` lines |
 | remote LFA | `set ospf instance <name> remote-lfa`; `delete ospf instance <name> remote-lfa` | `ospf-instance/<name>/remote-lfa` | boolean; off by default | | tunnel backups to a PQ node where there is no loop-free alternate, and an IP-in-IP device that decapsulates (RFC 7490) | `show route <table>`: `backup tunnel <address>` |
 | SPF throttle initial | `set ospf instance <name> spf-throttle initial <ms>`; `delete ospf instance <name> spf-throttle initial` | `ospf-instance/<name>/spf-throttle/initial-ms` | milliseconds; default 50 | initial <= short <= long; holddown above 0 | RFC 8405 SPF back-off: a route computation waits `initial` after a quiet period, `short` while changes keep coming, `long` once they outlast `time-to-learn`; `holddown` of quiet resets it. Applied without restarting links | `ospf spf scheduled delay_ms=<ms>` in the log |
 | SPF throttle short | `set ospf instance <name> spf-throttle short <ms>`; `delete ospf instance <name> spf-throttle short` | `ospf-instance/<name>/spf-throttle/short-ms` | milliseconds; default 200 | initial <= short <= long; holddown above 0 | RFC 8405 SPF back-off: a route computation waits `initial` after a quiet period, `short` while changes keep coming, `long` once they outlast `time-to-learn`; `holddown` of quiet resets it. Applied without restarting links | `ospf spf scheduled delay_ms=<ms>` in the log |
@@ -786,6 +841,7 @@ Absolute forms start with `set ospf instance <name> area <area-id> profile <prof
 | dead interval | `set … profile <p> dead-interval <s>`; relative `set dead-interval <s>` / `delete dead-interval` *(relative only)* | `dead-interval` | integer seconds, 0 to 65535; default 40 | greater than the resolved hello interval (default 10), so `dead-interval 5` alone is refused | how long a silent neighbour is kept; must match the neighbour's; also the LAN wait time before the first election | `show ospf neigh` |
 | cost | `set … profile <p> cost <n>`; relative `set cost <n>` / `delete cost` *(relative only)* | `cost` | integer 1 to 65535; derived from the reference bandwidth when unset | 0 is refused | explicit cost of the link in SPF, overriding the derived one | `show route <table>` on other routers, `GET /v1/routes/{table}` |
 | priority | `set … profile <p> priority <n>`; relative `set priority <n>` / `delete priority` *(relative only)* | `priority` | integer 0 to 255; default 1 | | DR/BDR election; 0 never becomes DR or BDR; no effect on point-to-point | `show ospf neigh` |
+| Admin groups, TE metric, delay | `set … profile <p> admin-groups <0-31>`; `te-metric <n>`; `delay <microseconds>`; relative `set admin-groups …` / `delete admin-groups` | `admin-groups`, `te-metric`, `delay` | none by default; delay 1 to 16777215 | | The link attributes of the flexible-algorithm ASLA (RFC 8920), advertised in the Extended Link LSA | `GET …/profile/<p>/admin-groups` |
 | Passive | `set … profile <p> passive enable`; relative `set passive enable` / `delete passive` | `passive` | `true`/`false`; default `false` | | Advertise the attach point's subnet as a stub network, no Hello, no adjacency; excludes auth, bfd, point-to-multipoint | `GET …/profile/<p>/passive` |
 | LLS | `set … profile <p> lls enable`; relative `set lls enable` / `delete lls` | `lls` | `true`/`false`; default `false` | no effect with `extended-sequence-numbers` | Send and record RFC 5613 Link-Local Signaling | `GET …/profile/<p>/lls` |
 | MTU ignore | `set … profile <p> mtu-ignore enable`; relative `set mtu-ignore enable` / `delete mtu-ignore` | `mtu-ignore` | `true`/`false`; default `false` | | Skip the RFC 2328 §10.6 check that a neighbour's advertised MTU is not larger than the link's | `GET …/profile/<p>/mtu-ignore` |

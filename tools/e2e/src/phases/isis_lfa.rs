@@ -86,7 +86,7 @@ fn first_hop<'a>(v: &'a Value, prefix: &str) -> Option<&'a str> {
 }
 
 /// `echo 1 > ip_forward` in each router's netns.
-async fn forwarding(w: &World, routers: &[&str]) -> anyhow::Result<()> {
+pub(super) async fn forwarding(w: &World, routers: &[&str]) -> anyhow::Result<()> {
     for r in routers {
         w.dock
             .in_netns(
@@ -102,7 +102,7 @@ async fn forwarding(w: &World, routers: &[&str]) -> anyhow::Result<()> {
 /// Runs `tcpdump -c 1 <filter>` on `at` (timeout 30 s) and a 100-packet ping
 /// from router-a's VRF to `dst` together; 6 s in, router-a's eth1 is deleted
 /// (both veth ends go, the primary route with them). Returns the capture.
-async fn ping_across_cut(
+pub(super) async fn ping_across_cut(
     w: &World,
     at: &str,
     iface: &str,

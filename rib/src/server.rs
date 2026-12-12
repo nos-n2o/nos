@@ -1158,7 +1158,12 @@ fn ospf_entry(r: OspfRoute) -> RibEntry {
         backup: r.backup_next_hop.or(r.backup_tunnel).filter(|_| !r.discard),
         backup_interface_id: r.backup_interface_id,
         backup_tunnel: r.backup_next_hop.is_none() && r.backup_tunnel.is_some() && !r.discard,
-        backup_labels: Vec::new(),
+        // TI-LFA (#1811): the repair stack, only toward a plain next-hop backup.
+        backup_labels: if r.backup_next_hop.is_some() && !r.discard {
+            r.backup_next_hop_labels
+        } else {
+            Vec::new()
+        },
         distance: None,
         tag: r.tag,
         interfaces: std::collections::BTreeMap::new(),
@@ -1265,6 +1270,7 @@ fn to_prefix_routes(
                 tag: e.tag,
                 evpn: evpn_info(e, evpn),
                 backup_tunnel: e.backup_tunnel,
+                backup_labels: e.backup_labels.clone(),
                 mpls_labels: e.next_hops.iter().map(|h| h.labels.clone()).collect(),
                 weights: if e.next_hops.iter().any(|h| h.weight.is_some()) {
                     e.next_hops.iter().map(|h| h.weight.unwrap_or(1)).collect()
@@ -1403,6 +1409,7 @@ mod authz_tests {
             discard: true,
             backup_tunnel: None,
             next_hop_labels: Vec::new(),
+            backup_next_hop_labels: Vec::new(),
         };
         let entry = ospf_entry(route.clone());
         assert!(entry.is_discard());
@@ -1433,6 +1440,7 @@ mod authz_tests {
             discard: false,
             backup_tunnel: None,
             next_hop_labels: vec![vec![16001, 16002]],
+            backup_next_hop_labels: Vec::new(),
         });
         assert_eq!(entry.next_hops[0].labels, vec![16001, 16002]);
         assert!(entry.next_hops[1].labels.is_empty(), "missing stack: plain");
@@ -1574,6 +1582,7 @@ mod authz_tests {
             discard: false,
             backup_tunnel: Some(pq),
             next_hop_labels: Vec::new(),
+            backup_next_hop_labels: Vec::new(),
         });
         assert_eq!((entry.backup, entry.backup_tunnel), (Some(pq), true));
         let shown = to_prefix_routes(entry.prefix, &[entry], &Rib::new(), &plain());
@@ -1595,6 +1604,7 @@ mod authz_tests {
             discard,
             backup_tunnel,
             next_hop_labels: Vec::new(),
+            backup_next_hop_labels: Vec::new(),
         };
         let ip: std::net::IpAddr = "10.255.0.4".parse().unwrap();
         assert!(ospf_entry(route(None, Some(ip), false)).backup_tunnel);
@@ -1602,6 +1612,15 @@ mod authz_tests {
         assert!(!ospf_entry(route(Some(ip), None, false)).backup_tunnel);
         assert!(!ospf_entry(route(Some(ip), Some(ip), false)).backup_tunnel);
         assert!(!ospf_entry(route(None, Some(ip), true)).backup_tunnel);
+        // TI-LFA (#1811): the stack follows a next-hop backup only.
+        let with_labels = |bn, tun, discard| {
+            let mut r = route(bn, tun, discard);
+            r.backup_next_hop_labels = vec![16004, 24043];
+            ospf_entry(r).backup_labels
+        };
+        assert_eq!(with_labels(Some(ip), None, false), [16004, 24043]);
+        assert_eq!(with_labels(None, Some(ip), false), [] as [u32; 0]);
+        assert_eq!(with_labels(Some(ip), None, true), [] as [u32; 0]);
     }
 
     /// #1742/#1819: a pushed BGP route keeps the device of its link-local
@@ -1676,6 +1695,7 @@ mod authz_tests {
             backup_tunnel: None,
             backup_interface_id: None,
             next_hop_labels: Vec::new(),
+            backup_next_hop_labels: Vec::new(),
         });
         let rib = Rib::new();
         let flags = |e: RibEntry| {
@@ -1961,6 +1981,7 @@ mod authz_tests {
             backup_tunnel: None,
             backup_interface_id: None,
             next_hop_labels: Vec::new(),
+            backup_next_hop_labels: Vec::new(),
         };
         apply_ospf_route_update(
             &ctx,
@@ -2167,6 +2188,7 @@ mod authz_tests {
             backup_tunnel: None,
             backup_interface_id: None,
             next_hop_labels: Vec::new(),
+            backup_next_hop_labels: Vec::new(),
         };
         for v3 in [false, true] {
             let (probe, ctx) = fresh().await;

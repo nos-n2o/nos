@@ -21,6 +21,8 @@ type Hops = (
     Vec<Vec<u32>>,
     RoutePathClass,
     Option<u32>,
+    // The TI-LFA label stack toward the backup (#1811).
+    Vec<u32>,
 );
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -291,6 +293,7 @@ async fn compute_routes(links: &Arc<LinkManager>) -> (HashMap<IpNet, Hops>, Vec<
         .map(|e| {
             let class = e.path_class().0;
             let tag = e.tag;
+            let backup_labels = e.backup_labels.clone();
             // One stack per next hop, in next-hop order; none is plain IP.
             let labels = if e.labels.is_empty() {
                 Vec::new()
@@ -311,6 +314,7 @@ async fn compute_routes(links: &Arc<LinkManager>) -> (HashMap<IpNet, Hops>, Vec<
                     labels,
                     class,
                     tag,
+                    backup_labels,
                 ),
             )
         })
@@ -337,7 +341,10 @@ fn to_routes(routes: &HashMap<IpNet, Hops>) -> Vec<OspfRoute> {
 /// RFC 2328 next hops are routable IPv4 addresses: no interface id needed.
 /// No next hop at all is an area range's discard route
 /// (`LinkManager::compute_routes`).
-fn to_route(prefix: IpNet, (next_hops, backup, metric, labels, class, tag): &Hops) -> OspfRoute {
+fn to_route(
+    prefix: IpNet,
+    (next_hops, backup, metric, labels, class, tag, backup_labels): &Hops,
+) -> OspfRoute {
     OspfRoute {
         tag: *tag,
         class: Some(*class),
@@ -349,6 +356,11 @@ fn to_route(prefix: IpNet, (next_hops, backup, metric, labels, class, tag): &Hop
         metric: *metric,
         discard: next_hops.is_empty(),
         next_hop_labels: labels.clone(),
+        backup_next_hop_labels: if backup.is_some_and(|(_, tunnel)| !tunnel) {
+            backup_labels.clone()
+        } else {
+            Vec::new()
+        },
     }
 }
 
@@ -392,6 +404,7 @@ mod tests {
                         vec![],
                         RoutePathClass::IntraArea,
                         None,
+                        vec![],
                     ),
                 )
             })
@@ -402,7 +415,7 @@ mod tests {
     fn class_is_carried_and_class_only_change_is_resent() {
         let gw: IpAddr = "10.0.0.1".parse().unwrap();
         let p: IpNet = "10.0.0.0/24".parse().unwrap();
-        let hops = |c| (vec![gw], None, 10, vec![], c, None);
+        let hops = |c| (vec![gw], None, 10, vec![], c, None, vec![]);
         let ext = hops(RoutePathClass::External1);
         assert_eq!(to_route(p, &ext).class, Some(RoutePathClass::External1));
         let last = HashMap::from([(p, hops(RoutePathClass::IntraArea))]);
@@ -439,6 +452,7 @@ mod tests {
                 metric: 10,
                 discard: false,
                 next_hop_labels: Vec::new(),
+                backup_next_hop_labels: Vec::new(),
             })]
         );
     }
@@ -450,7 +464,15 @@ mod tests {
         let p: IpNet = "10.9.0.0/16".parse().unwrap();
         let with = HashMap::from([(
             p,
-            (Vec::new(), None, 5, vec![], RoutePathClass::IntraArea, None),
+            (
+                Vec::new(),
+                None,
+                5,
+                vec![],
+                RoutePathClass::IntraArea,
+                None,
+                vec![],
+            ),
         )]);
         assert_eq!(
             diff_routes(&HashMap::new(), &with),
@@ -465,6 +487,7 @@ mod tests {
                 metric: 5,
                 discard: true,
                 next_hop_labels: Vec::new(),
+                backup_next_hop_labels: Vec::new(),
             })]
         );
         assert_eq!(
@@ -500,6 +523,7 @@ mod tests {
                 metric: 10,
                 discard: false,
                 next_hop_labels: Vec::new(),
+                backup_next_hop_labels: Vec::new(),
             }),
             OspfRouteUpdate::Remove("10.0.1.0/24".parse().unwrap()),
         ];
@@ -514,7 +538,15 @@ mod tests {
         let p: IpNet = "10.0.0.0/24".parse().unwrap();
         let last_sent = HashMap::from([(
             p,
-            (vec![gw], None, 10, vec![], RoutePathClass::IntraArea, None),
+            (
+                vec![gw],
+                None,
+                10,
+                vec![],
+                RoutePathClass::IntraArea,
+                None,
+                vec![],
+            ),
         )]);
         let new_routes = HashMap::from([(
             p,
@@ -525,6 +557,7 @@ mod tests {
                 vec![],
                 RoutePathClass::IntraArea,
                 None,
+                vec![],
             ),
         )]);
         assert_eq!(
@@ -540,8 +573,39 @@ mod tests {
                 metric: 10,
                 discard: false,
                 next_hop_labels: Vec::new(),
+                backup_next_hop_labels: Vec::new(),
             })]
         );
+    }
+
+    #[test]
+    fn a_ti_lfa_stack_is_pushed_with_its_backup_and_a_labels_only_change_is_resent() {
+        let gw: IpAddr = "10.0.0.1".parse().unwrap();
+        let bk: IpAddr = "10.0.9.9".parse().unwrap();
+        let p: IpNet = "10.0.0.0/24".parse().unwrap();
+        let hops = |labels: Vec<u32>| {
+            (
+                vec![gw],
+                Some((bk, false)),
+                10,
+                vec![],
+                RoutePathClass::IntraArea,
+                None,
+                labels,
+            )
+        };
+        assert_eq!(
+            to_route(p, &hops(vec![16004, 24043])).backup_next_hop_labels,
+            vec![16004, 24043]
+        );
+        // A tunnel backup never carries the stack.
+        let mut t = hops(vec![1]);
+        t.1 = Some((bk, true));
+        assert_eq!(to_route(p, &t).backup_next_hop_labels, Vec::<u32>::new());
+        let last = HashMap::from([(p, hops(vec![16004]))]);
+        let new = HashMap::from([(p, hops(vec![16005]))]);
+        assert_eq!(diff_routes(&last, &new).len(), 1);
+        assert_eq!(diff_routes(&last, &last), []);
     }
 
     #[test]
@@ -558,6 +622,7 @@ mod tests {
                 vec![],
                 RoutePathClass::IntraArea,
                 None,
+                vec![],
             ),
         );
         assert_eq!(route.backup_next_hop, None);
@@ -570,7 +635,15 @@ mod tests {
         let (a, b): (IpAddr, IpAddr) = ("10.0.0.1".parse().unwrap(), "10.0.1.1".parse().unwrap());
         let last_sent = HashMap::from([(
             p,
-            (vec![a], None, 10, vec![], RoutePathClass::IntraArea, None),
+            (
+                vec![a],
+                None,
+                10,
+                vec![],
+                RoutePathClass::IntraArea,
+                None,
+                vec![],
+            ),
         )]);
         let new_routes = HashMap::from([(
             p,
@@ -581,6 +654,7 @@ mod tests {
                 vec![],
                 RoutePathClass::IntraArea,
                 None,
+                vec![],
             ),
         )]);
         assert_eq!(
@@ -596,6 +670,7 @@ mod tests {
                 metric: 10,
                 discard: false,
                 next_hop_labels: Vec::new(),
+                backup_next_hop_labels: Vec::new(),
             })]
         );
     }
@@ -652,6 +727,7 @@ mod tests {
                 metric: 10,
                 discard: false,
                 next_hop_labels: Vec::new(),
+                backup_next_hop_labels: Vec::new(),
             })
             .collect();
 
@@ -822,6 +898,7 @@ mod tests {
                 vec![vec![16001]],
                 RoutePathClass::IntraArea,
                 None,
+                vec![],
             ),
         )]);
         let new = HashMap::from([(
@@ -833,6 +910,7 @@ mod tests {
                 vec![vec![17001]],
                 RoutePathClass::IntraArea,
                 None,
+                vec![],
             ),
         )]);
         let [OspfRouteUpdate::Add(r)] = &diff_routes(&old, &new)[..] else {

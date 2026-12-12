@@ -194,12 +194,28 @@ pub struct OspfInstance {
     #[cli(topic = OspfInstanceRemoteLfa, words = "remote-lfa")]
     pub remote_lfa: bool,
 
+    /// TI-LFA (draft-bashandy-rtgwg-segment-routing-ti-lfa): a backup that
+    /// follows the post-convergence path as an SR label stack, for the routes
+    /// that have a Prefix-SID. Takes precedence over LFA and remote LFA, which
+    /// stay the fallback. Needs `segment-routing`; off by default.
+    #[serde(default)]
+    #[garde(custom(|t: &Option<TiLfaMode>, _ctx: &Config| valid_ti_lfa(*t, &self.segment_routing)))]
+    #[cli(topic = OspfInstanceTiLfa, words = "ti-lfa")]
+    pub ti_lfa: Option<TiLfaMode>,
+
     /// RFC 8405 SPF back-off timers; every field left unset keeps the RFC's
     /// recommended value. Re-read on every resync, no link restarts.
     #[serde(default)]
     #[garde(custom(|t, _ctx: &Config| valid_spf_throttle(t)))]
     #[cli(topic = OspfInstanceSpfThrottle, words = "spf-throttle")]
     pub spf_throttle: SpfThrottle,
+}
+
+fn valid_ti_lfa(t: Option<TiLfaMode>, sr: &SegmentRouting) -> garde::Result {
+    if t.is_some() && !sr.enabled {
+        return Err(garde::Error::new("ti-lfa needs segment-routing enabled"));
+    }
+    Ok(())
 }
 
 /// First label of the SRGB when none is configured (the IANA/vendor
@@ -210,9 +226,78 @@ pub const DEFAULT_SRGB_RANGE: u32 = 8000;
 /// Largest label an incoming MPLS packet may carry (`nos-ribd` refuses above).
 pub const MAX_SRGB_LABEL: u32 = 1_048_574;
 
+/// What a TI-LFA repair path protects.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Cli)]
+#[serde(rename_all = "lowercase")]
+pub enum TiLfaMode {
+    /// The protected link only.
+    Link,
+    /// The neighbour router where a path avoiding it exists, else the link.
+    Node,
+}
+
+/// The metric a flexible algorithm minimises (RFC 9350 §5.1).
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Cli)]
+#[serde(rename_all = "lowercase")]
+pub enum FlexMetricType {
+    /// The OSPF cost.
+    #[default]
+    Igp,
+    /// The minimum unidirectional link delay (RFC 7471).
+    Delay,
+    /// The TE metric (RFC 3630).
+    Te,
+}
+
+/// One RFC 9350 flexible algorithm (128 to 255) this router takes part in.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Cli)]
+pub struct FlexAlgorithm {
+    /// The algorithm number, 128 to 255; the key.
+    #[cli(key)]
+    pub id: u8,
+    /// The metric the algorithm minimises.
+    #[serde(default)]
+    #[cli(topic = OspfFlexAlgorithmMetricType, words = "metric-type")]
+    pub metric_type: FlexMetricType,
+    /// Priority of this router's definition; `None` means 128.
+    #[serde(default)]
+    #[cli(topic = OspfFlexAlgorithmPriority)]
+    pub priority: Option<u8>,
+    /// A link carrying any of these admin groups (0 to 31) is pruned.
+    #[serde(default)]
+    #[cli(topic = OspfFlexAlgorithmExclude, words = "exclude-admin-groups")]
+    pub exclude_admin_groups: Vec<u32>,
+    /// A link must carry at least one of these admin groups.
+    #[serde(default)]
+    #[cli(topic = OspfFlexAlgorithmIncludeAny, words = "include-any-admin-groups")]
+    pub include_any_admin_groups: Vec<u32>,
+    /// A link must carry all of these admin groups.
+    #[serde(default)]
+    #[cli(topic = OspfFlexAlgorithmIncludeAll, words = "include-all-admin-groups")]
+    pub include_all_admin_groups: Vec<u32>,
+    /// Originate the definition (FAD) of this algorithm.
+    #[serde(default)]
+    #[cli(topic = OspfFlexAlgorithmAdvertise, words = "advertise-definition")]
+    pub advertise_definition: bool,
+}
+
+impl FlexAlgorithm {
+    /// The effective FAD priority.
+    #[must_use]
+    pub fn priority(&self) -> u8 {
+        self.priority.unwrap_or(128)
+    }
+}
+
 /// RFC 8665 segment routing of one OSPF instance (#1168): the router's SRGB
 /// (a static label block, so every router can agree on it, RFC 8402) and the
-/// Prefix-SIDs it originates. Only algorithm 0 (SPF).
+/// Prefix-SIDs it originates, plus the RFC 9350 flexible algorithms (#1823).
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Cli)]
@@ -234,6 +319,10 @@ pub struct SegmentRouting {
     #[serde(default)]
     #[cli(topic = OspfInstanceSegmentRoutingPrefixSid, words = "prefix-sid")]
     pub prefix_sids: Vec<OspfPrefixSid>,
+    /// Flexible algorithms (RFC 9350), keyed by number 128 to 255.
+    #[serde(default)]
+    #[cli(topic = OspfInstanceFlexAlgorithm, words = "flex-algorithm")]
+    pub flex_algorithms: Vec<FlexAlgorithm>,
 }
 
 impl SegmentRouting {
@@ -251,7 +340,7 @@ impl SegmentRouting {
 /// toward it is their view of our SRGB base plus `index`.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Cli)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, Cli)]
 pub struct OspfPrefixSid {
     #[cfg_attr(feature = "openapi", schema(value_type = String))]
     #[cfg_attr(feature = "arbitrary", arbitrary(with = crate::arbitrary_support::ipv4_net))]
@@ -270,6 +359,54 @@ pub struct OspfPrefixSid {
     #[serde(default)]
     #[cli(topic = OspfPrefixSidExplicitNull, words = "explicit-null")]
     pub explicit_null: bool,
+    /// Prefix-SIDs of flexible algorithms for the same prefix, keyed by algorithm.
+    #[serde(default)]
+    #[cli(topic = OspfPrefixSidFlex, words = "flex-sid")]
+    pub flex_sids: Vec<OspfFlexSid>,
+}
+
+/// A flexible-algorithm Prefix-SID of one prefix.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Cli)]
+pub struct OspfFlexSid {
+    /// The algorithm, a configured `flex-algorithm`; the key.
+    #[cli(key)]
+    pub algorithm: u8,
+    /// Index into the SRGB, below its range; unique among all SIDs.
+    #[cli(topic = OspfFlexSidIndex)]
+    pub index: u32,
+    /// NP-flag: the penultimate hop keeps the label.
+    #[serde(default)]
+    #[cli(topic = OspfPrefixSidNoPhp, words = "no-php")]
+    pub no_php: bool,
+    /// E-flag: swap to explicit null. Needs `no-php`.
+    #[serde(default)]
+    #[cli(topic = OspfPrefixSidExplicitNull, words = "explicit-null")]
+    pub explicit_null: bool,
+}
+
+/// The extended administrative group is one 32-bit word here (RFC 7308).
+pub const MAX_ADMIN_GROUP: u32 = 31;
+
+fn valid_flex_algorithms(s: &SegmentRouting) -> garde::Result {
+    for (i, f) in s.flex_algorithms.iter().enumerate() {
+        if f.id < 128 {
+            return Err(garde::Error::new("a flex-algorithm number is 128 to 255"));
+        }
+        if s.flex_algorithms[..i].iter().any(|o| o.id == f.id) {
+            return Err(garde::Error::new("flex-algorithm numbers must be unique"));
+        }
+        let mut groups = f
+            .exclude_admin_groups
+            .iter()
+            .chain(&f.include_any_admin_groups)
+            .chain(&f.include_all_admin_groups);
+        if groups.any(|g| *g > MAX_ADMIN_GROUP) {
+            return Err(garde::Error::new("an admin group is 0 to 31"));
+        }
+    }
+    Ok(())
 }
 
 /// SRGB inside the label space and clear of every `vpn.label`; Prefix-SIDs
@@ -309,6 +446,42 @@ fn valid_segment_routing(s: &SegmentRouting, cfg: &Config) -> garde::Result {
             return Err(garde::Error::new(
                 "prefix-sid prefixes and indexes must be unique",
             ));
+        }
+    }
+    valid_flex_algorithms(s)?;
+    valid_flex_sids(s, range)
+}
+
+/// Flex-SIDs: a configured algorithm, in range, explicit-null with no-php,
+/// one per algorithm and prefix, and indexes unique across every SID.
+fn valid_flex_sids(s: &SegmentRouting, range: u32) -> garde::Result {
+    let mut indexes: Vec<u32> = s.prefix_sids.iter().map(|p| p.index).collect();
+    for p in &s.prefix_sids {
+        for (j, f) in p.flex_sids.iter().enumerate() {
+            if !s.flex_algorithms.iter().any(|a| a.id == f.algorithm) {
+                return Err(garde::Error::new(
+                    "a flex-sid algorithm must be a configured flex-algorithm",
+                ));
+            }
+            if f.index >= range {
+                return Err(garde::Error::new(
+                    "a flex-sid index must be inside the srgb",
+                ));
+            }
+            if f.explicit_null && !f.no_php {
+                return Err(garde::Error::new("explicit-null needs no-php"));
+            }
+            if p.flex_sids[..j].iter().any(|o| o.algorithm == f.algorithm) {
+                return Err(garde::Error::new(
+                    "flex-sid algorithms must be unique per prefix",
+                ));
+            }
+            if indexes.contains(&f.index) {
+                return Err(garde::Error::new(
+                    "prefix-sid prefixes and indexes must be unique",
+                ));
+            }
+            indexes.push(f.index);
         }
     }
     Ok(())
@@ -383,6 +556,7 @@ impl Default for OspfInstance {
             traffic_engineering: false,
             segment_routing: SegmentRouting::default(),
             remote_lfa: false,
+            ti_lfa: None,
             redistribute_metric: None,
             redistribute_metric_type: None,
             spf_throttle: SpfThrottle::default(),
@@ -441,6 +615,7 @@ mod tests {
             traffic_engineering: false,
             segment_routing: SegmentRouting::default(),
             remote_lfa: false,
+            ti_lfa: None,
             redistribute_metric: None,
             redistribute_metric_type: None,
             spf_throttle: SpfThrottle::default(),
@@ -572,5 +747,82 @@ mod tests {
         )
         .unwrap();
         assert!(!i.prefix_suppression);
+    }
+
+    #[test]
+    fn flex_algorithm_and_ti_lfa_rules() {
+        fn check(f: impl Fn(&mut OspfInstance), needle: &str) -> bool {
+            let mut i = instance("o1");
+            i.segment_routing.enabled = true;
+            f(&mut i);
+            let cfg = config_with(vec![i]);
+            let r = format!("{:?}", cfg.validate_with(&cfg));
+            !r.contains(needle)
+        }
+        let algo = |id: u8| super::FlexAlgorithm {
+            id,
+            ..Default::default()
+        };
+        assert!(check(|_| {}, "segment_routing"));
+        assert!(check(
+            |i| i.segment_routing.flex_algorithms = vec![algo(128), algo(255)],
+            "segment_routing"
+        ));
+        assert!(!check(
+            |i| i.segment_routing.flex_algorithms = vec![algo(127)],
+            "segment_routing"
+        ));
+        assert!(!check(
+            |i| i.segment_routing.flex_algorithms = vec![algo(128), algo(128)],
+            "segment_routing"
+        ));
+        assert!(!check(
+            |i| {
+                let mut a = algo(128);
+                a.exclude_admin_groups = vec![32];
+                i.segment_routing.flex_algorithms = vec![a];
+            },
+            "segment_routing"
+        ));
+        let flex = |algorithm: u8, index: u32| super::OspfFlexSid {
+            algorithm,
+            index,
+            ..Default::default()
+        };
+        let with_sid = |i: &mut OspfInstance, f: super::OspfFlexSid, idx: u32| {
+            i.segment_routing.flex_algorithms = vec![algo(128)];
+            let mut p = sid("1.1.1.1/32", idx);
+            p.flex_sids = vec![f];
+            i.segment_routing.prefix_sids = vec![p];
+        };
+        assert!(check(|i| with_sid(i, flex(128, 2), 1), "segment_routing"));
+        // Not a configured algorithm, outside the SRGB, a repeated index.
+        assert!(!check(|i| with_sid(i, flex(129, 2), 1), "segment_routing"));
+        assert!(!check(
+            |i| with_sid(i, flex(128, 8000), 1),
+            "segment_routing"
+        ));
+        assert!(!check(|i| with_sid(i, flex(128, 1), 1), "segment_routing"));
+        assert!(!check(
+            |i| with_sid(
+                i,
+                super::OspfFlexSid {
+                    explicit_null: true,
+                    ..flex(128, 2)
+                },
+                1
+            ),
+            "segment_routing"
+        ));
+        // TI-LFA needs segment routing.
+        assert!(check(|i| i.ti_lfa = Some(super::TiLfaMode::Node), "ti_lfa"));
+        assert!(!check(
+            |i| {
+                i.segment_routing.enabled = false;
+                i.ti_lfa = Some(super::TiLfaMode::Link);
+            },
+            "ti_lfa"
+        ));
+        assert_eq!(super::FlexAlgorithm::default().priority(), 128);
     }
 }

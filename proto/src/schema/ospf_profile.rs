@@ -324,6 +324,45 @@ pub struct OspfProfile {
     #[serde(default)]
     #[cli(topic = OspfProfilePassive, words = "passive enable", alias = "passive")]
     pub passive: bool,
+
+    /// Administrative groups (0 to 31) of this profile's links, advertised as
+    /// the RFC 7308 extended administrative group in an RFC 8920 ASLA for the
+    /// flexible-algorithm application.
+    #[serde(default)]
+    #[garde(custom(|g: &Vec<u32>, _ctx: &Config| valid_admin_groups(g)))]
+    #[cli(topic = OspfProfileAdminGroups, words = "admin-groups")]
+    pub admin_groups: Vec<u32>,
+
+    /// Static TE metric advertised in the flexible-algorithm ASLA.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = OspfProfileTeMetric, words = "te-metric")]
+    pub te_metric: Option<u32>,
+
+    /// Static minimum link delay in microseconds (1 to 16777215), advertised
+    /// in the flexible-algorithm ASLA.
+    #[serde(default)]
+    #[garde(custom(|d: &Option<u32>, _ctx: &Config| valid_delay(*d)))]
+    #[cli(topic = OspfProfileDelay)]
+    pub delay: Option<u32>,
+}
+
+fn valid_admin_groups(g: &[u32]) -> garde::Result {
+    if g.iter()
+        .any(|b| *b > crate::schema::ospf_instance::MAX_ADMIN_GROUP)
+    {
+        return Err(garde::Error::new("an admin group is 0 to 31"));
+    }
+    Ok(())
+}
+
+fn valid_delay(d: Option<u32>) -> garde::Result {
+    match d {
+        Some(v) if v == 0 || v > 0x00ff_ffff => Err(garde::Error::new(
+            "delay must be 1 to 16777215 microseconds",
+        )),
+        _ => Ok(()),
+    }
 }
 
 fn valid_cost(cost: Option<u16>) -> garde::Result {
@@ -442,6 +481,9 @@ mod tests {
             network_type: None,
             auth: None,
             extended_sequence_numbers: false,
+            admin_groups: Vec::new(),
+            te_metric: None,
+            delay: None,
         }
     }
 
@@ -481,6 +523,7 @@ mod tests {
             redistribute_metric: None,
             redistribute_metric_type: None,
             spf_throttle: crate::schema::SpfThrottle::default(),
+            ti_lfa: None,
         }
     }
 
@@ -641,6 +684,9 @@ mod tests {
             network_type: None,
             auth: None,
             extended_sequence_numbers: false,
+            admin_groups: Vec::new(),
+            te_metric: None,
+            delay: None,
         }
     }
 

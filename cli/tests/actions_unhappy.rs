@@ -77,6 +77,7 @@ fn prefix_routes() -> PrefixRoutes {
             interfaces: vec![],
             installed: false,
             tag: None,
+            backup_labels: Vec::new(),
         }],
     }
 }

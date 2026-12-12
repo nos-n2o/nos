@@ -6,9 +6,11 @@
 //! intermediate hop (the IS-IS overload bit, ISO 10589 section 7.2.8.1), and
 //! an edge with `usable == false` is skipped (maximum-metric links).
 //!
-//! [`lfa`] adds RFC 5286 loop-free alternates and RFC 7490 remote LFA.
+//! [`lfa`] adds RFC 5286 loop-free alternates and RFC 7490 remote LFA,
+//! [`ti_lfa`] the TI-LFA repair stack.
 
 pub mod lfa;
+pub mod ti_lfa;
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
