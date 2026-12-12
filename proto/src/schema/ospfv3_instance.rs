@@ -195,8 +195,10 @@ impl Ospfv3SegmentRouting {
     #[must_use]
     pub fn srgb(&self) -> (u32, u32) {
         (
-            self.srgb_start.unwrap_or(super::ospf_instance::DEFAULT_SRGB_START),
-            self.srgb_range.unwrap_or(super::ospf_instance::DEFAULT_SRGB_RANGE),
+            self.srgb_start
+                .unwrap_or(super::ospf_instance::DEFAULT_SRGB_START),
+            self.srgb_range
+                .unwrap_or(super::ospf_instance::DEFAULT_SRGB_RANGE),
         )
     }
 }
@@ -456,5 +458,78 @@ mod tests {
         assert!(!with(Some(4), None));
         assert!(!with(None, Some(0)));
         assert!(!with(None, Some(4)));
+    }
+
+    #[test]
+    fn segment_routing_rules() {
+        use super::{Ospfv3PrefixSid, Ospfv3SegmentRouting};
+        let sid = |p: &str, index| Ospfv3PrefixSid {
+            prefix: p.parse().unwrap(),
+            index,
+            ..Ospfv3PrefixSid::default()
+        };
+        let ok = |f: &dyn Fn(&mut Ospfv3Instance)| {
+            let mut i = instance("o1");
+            i.extended_lsa = true;
+            i.segment_routing = Ospfv3SegmentRouting {
+                enabled: true,
+                prefix_sids: vec![sid("2001:db8::1/128", 1)],
+                ..Ospfv3SegmentRouting::default()
+            };
+            f(&mut i);
+            let cfg = config_with(vec![i]);
+            cfg.validate_with(&cfg).is_ok()
+        };
+        assert!(ok(&|_| {}));
+        // It rides the extended LSAs and the IPv6 family.
+        assert!(!ok(&|i| i.extended_lsa = false));
+        assert!(!ok(&|i| {
+            i.extended_lsa = false;
+            i.extended_lsa_sparse = true;
+        }));
+        assert!(!ok(&|i| {
+            i.extended_lsa = false;
+            i.extended_lsa_sparse = true;
+            i.address_family = super::Ospfv3AddressFamily::Ipv4Unicast;
+        }));
+        // /128 keys, indexes inside the SRGB, no repeats, E needs NP.
+        assert!(!ok(
+            &|i| i.segment_routing.prefix_sids[0].prefix = "2001:db8::/64".parse().unwrap()
+        ));
+        assert!(!ok(&|i| i.segment_routing.prefix_sids[0].index = 8000));
+        assert!(!ok(&|i| i
+            .segment_routing
+            .prefix_sids
+            .push(sid("2001:db8::1/128", 2))));
+        assert!(!ok(&|i| i
+            .segment_routing
+            .prefix_sids
+            .push(sid("2001:db8::2/128", 1))));
+        assert!(ok(&|i| i
+            .segment_routing
+            .prefix_sids
+            .push(sid("2001:db8::2/128", 2))));
+        assert!(!ok(
+            &|i| i.segment_routing.prefix_sids[0].explicit_null = true
+        ));
+        assert!(!ok(&|i| i.segment_routing.srgb_start = Some(8)));
+        // Flexible algorithms are checked like OSPFv2's.
+        let flex = |id| crate::schema::FlexAlgorithm {
+            id,
+            ..crate::schema::FlexAlgorithm::default()
+        };
+        assert!(ok(&|i| i.segment_routing.flex_algorithms.push(flex(128))));
+        assert!(!ok(&|i| i.segment_routing.flex_algorithms.push(flex(5))));
+        assert!(!ok(&|i| i.segment_routing.prefix_sids[0].flex_sids =
+            vec![crate::schema::OspfFlexSid {
+                algorithm: 128,
+                index: 9,
+                ..Default::default()
+            }]));
+        // Off, the section is not checked.
+        assert!(ok(&|i| {
+            i.extended_lsa = false;
+            i.segment_routing.enabled = false;
+        }));
     }
 }

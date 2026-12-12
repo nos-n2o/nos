@@ -474,7 +474,10 @@ pub(crate) fn valid_sr_parts(
         if p.explicit_null && !p.no_php {
             return Err(garde::Error::new("explicit-null needs no-php"));
         }
-        if sids[..i].iter().any(|o| o.key == p.key || o.index == p.index) {
+        if sids[..i]
+            .iter()
+            .any(|o| o.key == p.key || o.index == p.index)
+        {
             return Err(garde::Error::new(
                 "prefix-sid prefixes and indexes must be unique",
             ));

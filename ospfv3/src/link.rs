@@ -8337,6 +8337,82 @@ pub(crate) mod tests {
         a.shutdown().await;
     }
 
+    /// RFC 8666 end to end (#1815): the RI LSA, the Prefix-SID in the E-Intra-
+    /// Area-Prefix-LSA and the Adj-SID in the E-Router-LSA cross the wire, the
+    /// peer's route gets the label and its ILM the swap and the Adj-SID pop;
+    /// turning SR off withdraws all of it.
+    #[tokio::test(start_paused = true)]
+    async fn segment_routing_advertises_sids_and_labels_the_peers_route() {
+        use crate::sr::{PrefixCfg, SidCfg, SrSettings};
+        let wire = Arc::new(wire::Wire::default());
+        let sr = |n: u8| SrSettings {
+            srgb: Some((16000, 1000)),
+            prefix_sids: vec![PrefixCfg {
+                prefix: format!("2001:db8:ff::{n}/128").parse().unwrap(),
+                spf: SidCfg {
+                    index: u32::from(n),
+                    no_php: true,
+                    explicit_null: false,
+                },
+                flex: Vec::new(),
+            }],
+            ..SrSettings::default()
+        };
+        let (a, b) = (router(&wire), router(&wire));
+        for (m, n) in [(&a, 1u8), (&b, 2)] {
+            m.set_extended_lsa(true);
+            m.set_sr(sr(n));
+            let lb = if n == 1 { HashMap::new() } else { loopback(2) };
+            m.reconcile(vec![wired_link(n, NetworkType::PointToPoint)], lb, id(n))
+                .await;
+        }
+        settle(60).await;
+        let routes = a.compute_routes().await;
+        let far = routes
+            .iter()
+            .find(|r| r.prefix == "2001:db8:ff::2/128".parse::<Ipv6Net>().unwrap())
+            .unwrap_or_else(|| panic!("{routes:?}"));
+        let hop = ("fe80::2".parse::<Ipv6Addr>().unwrap(), 1);
+        // NP: the label stays on the last hop, in B's SRGB.
+        assert_eq!(far.labels[&hop], vec![16002]);
+        let ilm = a.ilm_routes(&routes).await;
+        let adj = a.adjacencies().await;
+        assert_eq!(adj.len(), 1);
+        assert!(ilm
+            .iter()
+            .any(|r| r.label == adj[0].label && r.hops[0].labels.is_empty()));
+        assert!(ilm
+            .iter()
+            .any(|r| r.label == 16002 && r.hops[0].labels == [16002]));
+        assert!(ilm.iter().any(|r| r.label == 16001 && r.hops.is_empty()));
+        let show = a.sr_summary().await;
+        assert!(show
+            .prefix_sids
+            .iter()
+            .any(|p| p.router == id(2) && p.label == Some(16002)));
+        assert_eq!(
+            show.adj_sids.iter().filter(|s| s.router == id(2)).count(),
+            1
+        );
+        assert!(a
+            .database_summaries()
+            .await
+            .iter()
+            .any(|l| l.lsa_type == lsa::LSA_TYPE_ROUTER_INFO && l.advertising_router == id(2)));
+
+        // Off: the next pass flushes the RI LSA and the SIDs.
+        b.set_sr(SrSettings::default());
+        settle(30).await;
+        let routes = a.compute_routes().await;
+        let far = routes
+            .iter()
+            .find(|r| r.prefix == "2001:db8:ff::2/128".parse::<Ipv6Net>().unwrap())
+            .unwrap();
+        assert!(far.labels.is_empty());
+        a.shutdown().await;
+        b.shutdown().await;
+    }
+
     /// RFC 3623 §3.2 item 3 end to end: B helps restarting A, then originates
     /// a new loopback (a topology change by a third party from A's view), so
     /// the grace ends early and the dead interval, not the 120 s grace,

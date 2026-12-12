@@ -1617,6 +1617,74 @@ mod tests {
         lsa
     }
 
+    /// RFC 8666 (#1815): the sub-TLVs of the four TLVs that carry them survive
+    /// the wire, and the legacy form drops them (it has no place for them).
+    #[test]
+    fn extended_lsas_keep_their_sub_tlvs() {
+        use nos_ospf_common::sr::{encode_adj_sid, encode_prefix_sid, V3};
+        let sid = encode_prefix_sid(V3, 0, 7, true, false);
+        // The RFC 8666 §6 layout: Flags, Algorithm, Reserved, then the index.
+        assert_eq!(sid, [0, 4, 0, 8, 0x40, 0, 0, 0, 0, 0, 0, 7]);
+        let adj = encode_adj_sid(V3, 24001, 0, false, None);
+        assert_eq!(adj[..8], [0, 5, 0, 7, 0x60, 0, 0, 0]);
+
+        let mut lsa = intra_area_prefix_lsa();
+        lsa.header.lsa_type = LSA_TYPE_E_INTRA_AREA_PREFIX;
+        let LsaBody::IntraAreaPrefix(b) = &mut lsa.body else {
+            unreachable!()
+        };
+        b.prefixes[0].sub_tlvs = sid.clone();
+        assert_eq!(decode_lsa(&encode_lsa(&lsa)).unwrap().body, lsa.body);
+
+        let mut router = router_lsa();
+        router.header.lsa_type = LSA_TYPE_E_ROUTER;
+        let LsaBody::Router(r) = &mut router.body else {
+            unreachable!()
+        };
+        r.links[0].sub_tlvs = adj.clone();
+        assert_eq!(decode_lsa(&encode_lsa(&router)).unwrap().body, router.body);
+
+        let mut inter = with_body(
+            LSA_TYPE_E_INTER_AREA_PREFIX,
+            LsaBody::InterAreaPrefix(InterAreaPrefixLsaBody {
+                metric: 5,
+                prefix_options: 0,
+                prefix: "2001:db8::9/128".parse().unwrap(),
+                sub_tlvs: sid.clone(),
+            }),
+        );
+        assert_eq!(decode_lsa(&encode_lsa(&inter)).unwrap().body, inter.body);
+
+        let mut ext = with_body(LSA_TYPE_E_AS_EXTERNAL, external(false, true, true, false));
+        let LsaBody::AsExternal(e) = &mut ext.body else {
+            unreachable!()
+        };
+        e.sub_tlvs = sid.clone();
+        let back = decode_lsa(&encode_lsa(&ext)).unwrap();
+        assert_eq!(back.body, ext.body);
+
+        // The legacy wire form carries none.
+        inter.header.lsa_type = LSA_TYPE_INTER_AREA_PREFIX;
+        let LsaBody::InterAreaPrefix(p) = &decode_lsa(&encode_lsa(&inter)).unwrap().body else {
+            unreachable!()
+        };
+        assert!(p.sub_tlvs.is_empty());
+    }
+
+    /// RFC 7770 (#1815): the RI LSA is a U-bit area-scope type kept verbatim.
+    #[test]
+    fn the_router_info_lsa_is_a_known_scope_and_opaque() {
+        assert_eq!(LSA_TYPE_ROUTER_INFO, 0xA00C);
+        assert!(!is_as_scope(LSA_TYPE_ROUTER_INFO));
+        assert!(!is_link_local_scope(LSA_TYPE_ROUTER_INFO));
+        assert!(in_area_scope(LSA_TYPE_ROUTER_INFO, true, false));
+        let l = with_body(
+            LSA_TYPE_ROUTER_INFO,
+            LsaBody::Opaque(vec![0, 1, 0, 4, 0, 0, 0, 0]),
+        );
+        assert_eq!(decode_lsa(&encode_lsa(&l)).unwrap().body, l.body);
+    }
+
     #[allow(clippy::fn_params_excessive_bools)]
     fn external(type2: bool, fa: bool, tag: bool, referenced: bool) -> LsaBody {
         LsaBody::AsExternal(AsExternalLsaBody {
