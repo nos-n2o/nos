@@ -1,0 +1,158 @@
+{
+  "version": 1,
+
+  "binaries": {
+    "nos-watchdogd": { "caps": ["setuid", "setgid", "chown", "kill"] },
+    "nos-sandbox-exec": { "caps": ["net_admin", "net_raw", "net_bind_service", "sys_time"] },
+    "nos-configd": {},
+    "nos-logd": {},
+    "nos-bgpd": { "caps": ["net_raw", "net_bind_service"] },
+    "nos-ribd": { "caps": ["net_admin", "net_raw"] },
+    "nos-interfaced": { "caps": ["net_admin", "net_raw"] },
+    "nos-ospfd": { "caps": ["net_raw"] },
+    "nos-ospfv3d": { "caps": ["net_raw"] },
+    "nos-isisd": { "caps": ["net_raw"] },
+    "nos-lacpd": { "caps": ["net_raw"] },
+    "nos-lldpd": { "caps": ["net_raw"] },
+    "nos-udldd": { "caps": ["net_raw"] },
+    "nos-ztpd": { "caps": ["net_admin", "net_raw", "net_bind_service"] },
+    "nos-ntpd": { "caps": ["sys_time"] },
+    "nos-probed": { "caps": ["net_raw"] },
+    "nos-relayd": { "caps": ["net_raw", "net_bind_service"] },
+    "nos-mrouted": { "caps": ["net_admin", "net_raw"] },
+    "nos-sflowd": { "caps": ["net_admin"] },
+    "nos-stpd": { "caps": ["net_raw"] },
+    "nos-acld": { "caps": ["net_admin"] },
+    "nos-radvd": { "caps": ["net_raw"] },
+    "nos-vrrpd": { "caps": ["net_raw"] },
+    "nos-bfdd": { "caps": ["net_raw", "net_bind_service"] },
+    "nos-fdbd": { "caps": ["net_admin"] },
+    "nos-restd": { "caps": ["net_raw"] },
+    "nos-sshd": {},
+    "nos": { "mode": "2755", "group": "nos" },
+    "nos-provision": {}
+  },
+
+  "modules": {
+    "pam_nos.so": { "package": "nos-pam", "artifact": "libpam_nos.so", "install": "pam security directory" },
+    "libnss_nos.so.2": { "package": "nos-nss", "artifact": "libnss_nos.so", "libc": "glibc" }
+  },
+
+  "group": { "name": "nos", "gid": 991 },
+
+  "users": {
+    "nos": 991,
+    "nos-wd": 990,
+    "nos-configd": 10001,
+    "nos-logd": 10002,
+    "nos-bgpd": 10003,
+    "nos-ribd": 10004,
+    "nos-ospfd": 10005,
+    "nos-ospfv3d": 10006,
+    "nos-interfaced": 10007,
+    "nos-lacpd": 10008,
+    "nos-lldpd": 10009,
+    "nos-fdbd": 10010,
+    "nos-restd": 10011,
+    "nos-bfdd": 10012,
+    "nos-stpd": 10013,
+    "nos-acld": 10014,
+    "nos-radvd": 10015,
+    "nos-udldd": 10016,
+    "nos-isisd": 10017,
+    "nos-ztpd": 10018,
+    "nos-ntpd": 10019,
+    "nos-relayd": 10020,
+    "nos-probed": 10021,
+    "nos-vrrpd": 10022,
+    "nos-mrouted": 10023,
+    "nos-sflowd": 10024
+  },
+
+  "directories": {
+    "/run/nos": { "owner": "nos-wd", "group": "nos", "mode": "1770" },
+    "/var/lib/nos": { "owner": "nos-wd", "group": "nos", "mode": "0755", "persistent": true },
+    "/run/nos-users": { "owner": "nos-configd", "group": "nos", "mode": "0755" },
+    "/run/nos-sshd": { "owner": "root", "group": "root", "mode": "0755" },
+    "/run/sshd": { "owner": "root", "group": "root", "mode": "0755" },
+    "/tmp": { "owner": "root", "group": "root", "mode": "1777" }
+  },
+
+  "entrypoint": { "user": "nos-wd", "command": ["nos-watchdogd", "--child-gid", "991"] },
+
+  "login": {
+    "pam_service": { "path": "/etc/pam.d/nos-sshd", "source": "pam/nos-sshd.pam" },
+    "shell": { "path": "/usr/bin/nos", "target": "/usr/local/bin/nos", "in_etc_shells": true },
+    "nsswitch_passwd": "files nos"
+  },
+
+  "files": {
+    "/etc/machine-id": "unique per device and persistent; seeds the LACP and LLDP identity"
+  },
+
+  "external_programs": {
+    "/usr/sbin/sshd": "OpenSSH >= 10, built with PAM (PAMServiceName); spawned by nos-sshd. No host keys baked in."
+  },
+
+  "kernel": {
+    "min_version": "6.3",
+    "modules": {
+      "vrf": "CONFIG_NET_VRF",
+      "dummy": "CONFIG_DUMMY",
+      "bonding": "CONFIG_BONDING",
+      "vxlan": "CONFIG_VXLAN",
+      "8021q": "CONFIG_VLAN_8021Q",
+      "bridge": "CONFIG_BRIDGE",
+      "ipip": "CONFIG_NET_IPIP",
+      "cls_flower": "CONFIG_NET_CLS_FLOWER",
+      "cls_fw": "CONFIG_NET_CLS_FW",
+      "act_skbedit": "CONFIG_NET_ACT_SKBEDIT",
+      "act_mirred": "CONFIG_NET_ACT_MIRRED",
+      "act_gact": "CONFIG_NET_ACT_GACT",
+      "sch_ingress": "CONFIG_NET_SCH_INGRESS",
+      "act_sample": "CONFIG_NET_ACT_SAMPLE",
+      "psample": "CONFIG_PSAMPLE",
+      "mpls_router": "CONFIG_MPLS_ROUTING",
+      "mpls_iptunnel": "CONFIG_MPLS_IPTUNNEL"
+    },
+    "test_modules": { "cls_u32": "CONFIG_NET_CLS_U32" },
+    "features": [
+      "CONFIG_MACVLAN",
+      "CONFIG_IP_MROUTE",
+      "CONFIG_IP_MROUTE_MULTIPLE_TABLES",
+      "CONFIG_IP_PIMSM_V2",
+      "CONFIG_IPV6_MROUTE",
+      "CONFIG_IPV6_MROUTE_MULTIPLE_TABLES",
+      "CONFIG_IPV6_PIMSM_V2",
+      "CONFIG_TCP_MD5SIG",
+      "CONFIG_TCP_AO"
+    ]
+  },
+
+  "sysctls": {
+    "net.ipv4.conf.all.ignore_routes_with_linkdown": 1,
+    "net.ipv4.conf.default.ignore_routes_with_linkdown": 1,
+    "net.ipv6.conf.all.ignore_routes_with_linkdown": 1,
+    "net.ipv6.conf.default.ignore_routes_with_linkdown": 1
+  },
+
+  "host": {
+    "writable": ["/proc/sys/net"],
+    "minimum_sysctls": { "kernel.yama.ptrace_scope": 2 },
+    "container_capabilities": ["NET_ADMIN", "NET_RAW", "NET_BIND_SERVICE", "SYS_TIME", "SETUID", "SETGID", "CHOWN", "KILL"],
+    "no_new_privileges": false
+  },
+
+  "dev": {
+    "cargo_features": "tools/ci/dev-features.txt",
+    "binaries": {
+      "nos-rtr-stub": { "caps": ["net_admin"] },
+      "nos-route-stub": {},
+      "nos-radius-stub": {},
+      "nos-tacacs-stub": {},
+      "nos-ztp-stub": { "caps": ["net_bind_service"] },
+      "nos-ntp-stub": { "caps": ["net_bind_service"] }
+    },
+    "tools": ["pamtester", "sh", "bash", "coreutils", "grep", "getent", "ip", "ping", "arping", "tcpdump"]
+  }
+}

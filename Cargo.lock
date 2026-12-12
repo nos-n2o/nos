@@ -2904,6 +2904,7 @@ dependencies = [
  "nos-radius",
  "nos-tacacs",
  "proptest",
+ "serde_json",
  "sha2",
  "tempfile",
  "tokio",
