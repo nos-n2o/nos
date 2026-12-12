@@ -20,7 +20,7 @@ Pure, address-family-agnostic code used by `nos-ospf` and `nos-ospfv3`. No NOS d
 - **Hash lookups (#682)**: `compute_request_list` indexes the local headers in a `HashMap` per call and `on_lsu_received` a `HashSet` of the request list per LSU (one `retain` at the end). `request_list` stays an ordered `Vec` because the LSR is built from it in order.
 - **What stays in the daemons**: `start_negotiation` (reads `LinkConfig`), Grace-LSA handling after install (removed from the link store under the install's lock), and the packet codecs. Each daemon aliases `DbdPacket`, `AdjacencyData`, `Action` and wraps `on_dbd_received`/`on_lsr_received`/`on_lsu_received` with its closures and stores. Both daemons flood through the sink, `flood_on_link`, `due_retransmissions` and `AckCtx` (#1517, #1518).
 
-- **`sr` (#1815)**: the SR codec and rules for both daemons: TLV helpers, RI SR TLVs, FAD, ASLA, Prefix-SID/Adj-SID (`Dialect` `V2`/`V3` carries the sub-TLV types and fixed-octet order), `hop_stack`, `select_fad`, `fad_admits`, `build_ilm`, `AdjLabels`. Prefix-agnostic by design: callers key their own `SrDb` by `Ipv4Net`/`Ipv6Net`. `nos-ospf::lsa` keeps thin wrappers under the old names.
+- **`sr` (#1815)**: SR codec and rules for both daemons (`Dialect` `V2`/`V3`: sub-TLV types, octet order), `hop_stack`, FAD selection, `build_ilm`, `AdjLabels`; callers key their own `SrDb`.
 
 ## Tests
 
