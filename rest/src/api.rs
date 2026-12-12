@@ -126,6 +126,7 @@ fn openapi_routes() -> (Router<Daemons>, utoipa::openapi::OpenApi) {
         .routes(routes!(show::ospfv3_database))
         .routes(routes!(show::ospfv3_routes))
         .routes(routes!(show::ospfv3_instance))
+        .routes(routes!(show::ospfv3_segment_routing))
         .routes(routes!(probe::ping))
         .routes(routes!(probe::traceroute))
         .routes(routes!(probe::mtr))

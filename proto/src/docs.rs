@@ -423,6 +423,10 @@ InterfaceL3Urpf,
     Ospfv3Instance,
     /// `Ospfv3Instance.router_id`
     Ospfv3InstanceRouterId,
+    /// `Ospfv3Instance.segment_routing`
+    Ospfv3InstanceSegmentRouting,
+    /// `Ospfv3SegmentRouting.prefix_sids`
+    Ospfv3InstanceSegmentRoutingPrefixSid,
     /// `Ospfv3Instance.extended_lsa`
     Ospfv3InstanceExtendedLsa,
     /// `Ospfv3Instance.extended_lsa_sparse`

@@ -99,6 +99,13 @@ pub enum Ospfv3InstanceOp {
         /// Name of the `OSPFv3` instance this op targets.
         name: String,
     },
+    /// Replaces the RFC 8666 segment routing section.
+    SetSegmentRouting {
+        /// Name of the instance this op targets.
+        name: String,
+        /// The new section (SRGB, Prefix-SIDs, flexible algorithms).
+        segment_routing: crate::schema::Ospfv3SegmentRouting,
+    },
 }
 
 impl Ospfv3InstanceOp {
@@ -123,6 +130,7 @@ impl Ospfv3InstanceOp {
                         max_lsa: None,
                         reference_bandwidth: None,
                         address_family: crate::schema::Ospfv3AddressFamily::default(),
+                        segment_routing: crate::schema::Ospfv3SegmentRouting::default(),
                     });
                 }
                 Ok(())
@@ -144,6 +152,13 @@ impl Ospfv3InstanceOp {
                 address_family,
             } => {
                 find_instance_mut(config, name)?.address_family = *address_family;
+                Ok(())
+            }
+            Ospfv3InstanceOp::SetSegmentRouting {
+                name,
+                segment_routing,
+            } => {
+                find_instance_mut(config, name)?.segment_routing = segment_routing.clone();
                 Ok(())
             }
             Ospfv3InstanceOp::SetReferenceBandwidth { name, mbps } => {
@@ -219,6 +234,7 @@ mod tests {
             max_lsa: None,
             reference_bandwidth: None,
             address_family: crate::schema::Ospfv3AddressFamily::default(),
+                        segment_routing: crate::schema::Ospfv3SegmentRouting::default(),
         }
     }
 

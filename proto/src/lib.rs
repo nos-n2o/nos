@@ -142,6 +142,7 @@ pub use ospf::{
 };
 pub use ospfv3::{
     Ospfv3Event, Ospfv3InterfaceSummary, Ospfv3LsaSummary, Ospfv3NeighborSummary, Ospfv3Request,
+    Ospfv3SrFlexSid, Ospfv3SrPrefixSid, Ospfv3SrSummary,
     Ospfv3RouteSummary,
 };
 pub use paths::{
@@ -177,7 +178,7 @@ pub use schema::{
     MirrorSession, MirrorSource, NetworkType, NextHopMode, OspfArea, OspfAreaRange, OspfAreaType,
     OspfAuth, OspfCryptoAlgorithm, OspfCryptoKey, OspfFlexSid, OspfInstance, OspfPrefixSid,
     OspfProfile, OspfVirtualLink, Ospfv3AddressFamily, Ospfv3Area, Ospfv3AreaRange, Ospfv3Instance,
-    Ospfv3Profile, Ospfv3VirtualLink, PolicyDefinition, PortAggregate, PortAggregateMode,
+    Ospfv3PrefixSid, Ospfv3Profile, Ospfv3SegmentRouting, Ospfv3VirtualLink, PolicyDefinition, PortAggregate, PortAggregateMode,
     PrefixList, PrefixListEntry, RadiusServer, Redistribute, RedistributeSource,
     RedistributeTarget, RemoteAsKind, RestApi, RoleAttribute, RouteImport, RoutingTable,
     RoutingTableDistance, RoutingTableEvpn, RoutingTableVpn, RpkiCache, SegmentRouting,

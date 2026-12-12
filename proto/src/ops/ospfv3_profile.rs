@@ -282,6 +282,9 @@ impl Ospfv3ProfileOp {
                         auth: None,
                         instance_id: None,
                         passive: false,
+                        admin_groups: Vec::new(),
+                        te_metric: None,
+                        delay: None,
                     });
                 }
                 Ok(())
@@ -549,6 +552,7 @@ mod tests {
             max_lsa: None,
             reference_bandwidth: None,
             address_family: crate::schema::Ospfv3AddressFamily::default(),
+            segment_routing: Default::default(),
         }
     }
 
@@ -580,6 +584,9 @@ mod tests {
             auth: None,
             instance_id: None,
             passive: false,
+            admin_groups: Vec::new(),
+            te_metric: None,
+            delay: None,
         }
     }
 

@@ -106,6 +106,27 @@ pub struct Ospfv3Profile {
     #[serde(default)]
     #[cli(topic = OspfProfilePassive, words = "passive enable", alias = "passive")]
     pub passive: bool,
+
+    /// Administrative groups (0 to 31) of this profile's links, advertised as
+    /// the RFC 7308 extended administrative group in an RFC 8920 ASLA for the
+    /// flexible-algorithm application.
+    #[serde(default)]
+    #[garde(custom(|g: &Vec<u32>, _ctx: &Config| super::ospf_profile::valid_admin_groups(g)))]
+    #[cli(topic = OspfProfileAdminGroups, words = "admin-groups")]
+    pub admin_groups: Vec<u32>,
+
+    /// Static TE metric advertised in the flexible-algorithm ASLA.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = OspfProfileTeMetric, words = "te-metric")]
+    pub te_metric: Option<u32>,
+
+    /// Static minimum link delay in microseconds (1 to 16777215), advertised
+    /// in the flexible-algorithm ASLA.
+    #[serde(default)]
+    #[garde(custom(|d: &Option<u32>, _ctx: &Config| super::ospf_profile::valid_delay(*d)))]
+    #[cli(topic = OspfProfileDelay)]
+    pub delay: Option<u32>,
 }
 
 fn valid_instance_id(id: Option<u8>) -> garde::Result {
@@ -186,6 +207,9 @@ mod tests {
             auth: None,
             instance_id: None,
             passive: false,
+            admin_groups: Vec::new(),
+            te_metric: None,
+            delay: None,
         }
     }
 
@@ -265,6 +289,7 @@ mod tests {
             max_lsa: None,
             reference_bandwidth: None,
             address_family: crate::schema::Ospfv3AddressFamily::default(),
+            segment_routing: Default::default(),
         }
     }
 
@@ -294,6 +319,9 @@ mod tests {
         };
         let passive = || Ospfv3Profile {
             passive: true,
+            admin_groups: Vec::new(),
+            te_metric: None,
+            delay: None,
             ..profile("p")
         };
         assert!(check(passive()));
@@ -423,6 +451,9 @@ mod tests {
             auth: None,
             instance_id: None,
             passive: false,
+            admin_groups: Vec::new(),
+            te_metric: None,
+            delay: None,
         }
     }
 

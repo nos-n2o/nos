@@ -254,6 +254,7 @@ mod tests {
             max_lsa: None,
             reference_bandwidth: None,
             address_family: crate::schema::Ospfv3AddressFamily::default(),
+            segment_routing: Default::default(),
         }
     }
 

@@ -347,7 +347,7 @@ pub struct OspfProfile {
     pub delay: Option<u32>,
 }
 
-fn valid_admin_groups(g: &[u32]) -> garde::Result {
+pub(crate) fn valid_admin_groups(g: &[u32]) -> garde::Result {
     if g.iter()
         .any(|b| *b > crate::schema::ospf_instance::MAX_ADMIN_GROUP)
     {
@@ -356,7 +356,7 @@ fn valid_admin_groups(g: &[u32]) -> garde::Result {
     Ok(())
 }
 
-fn valid_delay(d: Option<u32>) -> garde::Result {
+pub(crate) fn valid_delay(d: Option<u32>) -> garde::Result {
     match d {
         Some(v) if v == 0 || v > 0x00ff_ffff => Err(garde::Error::new(
             "delay must be 1 to 16777215 microseconds",

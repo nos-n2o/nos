@@ -1683,6 +1683,14 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Ask the penultimate hop to swap to explicit null (E-flag).",
             "Needs `no-php`.",
         ),
+        Topic::Ospfv3InstanceSegmentRouting => (
+            "Segment routing for this instance (RFC 8666): SRGB, Prefix-SIDs and flexible algorithms.",
+            "Advertises this router's SR-Algorithms and SRGB in its Router Information LSA and one Prefix-SID sub-TLV per `prefix-sid` in its extended LSAs (RFC 8362); the MPLS label routes are installed through `nos-ribd`. Needs `enabled`, `extended-lsa` and the `ipv6-unicast` address family.",
+        ),
+        Topic::Ospfv3InstanceSegmentRoutingPrefixSid => (
+            "Advertise a Prefix-SID for a host prefix, keyed by the /128.",
+            "Typically the loopback address. The label other routers use is the SRGB base plus the `index`. Prefixes and indexes must be unique.",
+        ),
         Topic::OspfInstanceRemoteLfa => (
             "Protect links that have no loop-free alternate with a tunnel to a remote node (RFC 7490).",
             "For a destination whose only next hop has no basic loop-free alternate, installs a backup route that tunnels the traffic (IP-in-IP) to a PQ node: a router reachable without the protected link that itself reaches the destination without it — typical on rings of five or more routers. Link protection only. Also creates an IP-in-IP device in this router's routing table that decapsulates tunnelled traffic from any source, so this router can be another one's PQ node: enable it on every router of the area. `delete` turns it off.",

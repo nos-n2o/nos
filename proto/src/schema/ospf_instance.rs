@@ -389,12 +389,12 @@ pub struct OspfFlexSid {
 /// The extended administrative group is one 32-bit word here (RFC 7308).
 pub const MAX_ADMIN_GROUP: u32 = 31;
 
-fn valid_flex_algorithms(s: &SegmentRouting) -> garde::Result {
-    for (i, f) in s.flex_algorithms.iter().enumerate() {
+fn valid_flex_algorithms(flex: &[FlexAlgorithm]) -> garde::Result {
+    for (i, f) in flex.iter().enumerate() {
         if f.id < 128 {
             return Err(garde::Error::new("a flex-algorithm number is 128 to 255"));
         }
-        if s.flex_algorithms[..i].iter().any(|o| o.id == f.id) {
+        if flex[..i].iter().any(|o| o.id == f.id) {
             return Err(garde::Error::new("flex-algorithm numbers must be unique"));
         }
         let mut groups = f
@@ -409,10 +409,43 @@ fn valid_flex_algorithms(s: &SegmentRouting) -> garde::Result {
     Ok(())
 }
 
-/// SRGB inside the label space and clear of every `vpn.label`; Prefix-SIDs
-/// /32, in range, no repeated prefix or index, `explicit-null` with `no-php`.
+/// One Prefix-SID as the shared rules see it, whatever the address family:
+/// `host` is the prefix being a host route, `key` identifies the prefix.
+pub(crate) struct SidView<'a> {
+    pub host: bool,
+    pub key: u128,
+    pub index: u32,
+    pub no_php: bool,
+    pub explicit_null: bool,
+    pub flex_sids: &'a [OspfFlexSid],
+}
+
 fn valid_segment_routing(s: &SegmentRouting, cfg: &Config) -> garde::Result {
-    let (start, range) = s.srgb();
+    let sids: Vec<SidView> = s
+        .prefix_sids
+        .iter()
+        .map(|p| SidView {
+            host: p.prefix.prefix_len() == 32,
+            key: u128::from(u32::from(p.prefix.addr())) << 8 | u128::from(p.prefix.prefix_len()),
+            index: p.index,
+            no_php: p.no_php,
+            explicit_null: p.explicit_null,
+            flex_sids: &p.flex_sids,
+        })
+        .collect();
+    valid_sr_parts(s.srgb(), &sids, &s.flex_algorithms, cfg, "/32")
+}
+
+/// SRGB inside the label space and clear of every `vpn.label`; Prefix-SIDs
+/// host routes, in range, no repeated prefix or index, `explicit-null` with
+/// `no-php`; flexible algorithms and their SIDs (shared with `OSPFv3`).
+pub(crate) fn valid_sr_parts(
+    (start, range): (u32, u32),
+    sids: &[SidView<'_>],
+    flex: &[FlexAlgorithm],
+    cfg: &Config,
+    host_len: &str,
+) -> garde::Result {
     if start < 16 || range == 0 || start.saturating_add(range - 1) > MAX_SRGB_LABEL {
         return Err(garde::Error::new(
             "the srgb must lie within labels 16 to 1048574",
@@ -427,9 +460,11 @@ fn valid_segment_routing(s: &SegmentRouting, cfg: &Config) -> garde::Result {
     {
         return Err(garde::Error::new("the srgb covers a vpn label"));
     }
-    for (i, p) in s.prefix_sids.iter().enumerate() {
-        if p.prefix.prefix_len() != 32 {
-            return Err(garde::Error::new("a prefix-sid prefix must be a /32"));
+    for (i, p) in sids.iter().enumerate() {
+        if !p.host {
+            return Err(garde::Error::new(format!(
+                "a prefix-sid prefix must be a {host_len}"
+            )));
         }
         if p.index >= range {
             return Err(garde::Error::new(
@@ -439,26 +474,23 @@ fn valid_segment_routing(s: &SegmentRouting, cfg: &Config) -> garde::Result {
         if p.explicit_null && !p.no_php {
             return Err(garde::Error::new("explicit-null needs no-php"));
         }
-        if s.prefix_sids[..i]
-            .iter()
-            .any(|o| o.prefix == p.prefix || o.index == p.index)
-        {
+        if sids[..i].iter().any(|o| o.key == p.key || o.index == p.index) {
             return Err(garde::Error::new(
                 "prefix-sid prefixes and indexes must be unique",
             ));
         }
     }
-    valid_flex_algorithms(s)?;
-    valid_flex_sids(s, range)
+    valid_flex_algorithms(flex)?;
+    valid_flex_sids(sids, flex, range)
 }
 
 /// Flex-SIDs: a configured algorithm, in range, explicit-null with no-php,
 /// one per algorithm and prefix, and indexes unique across every SID.
-fn valid_flex_sids(s: &SegmentRouting, range: u32) -> garde::Result {
-    let mut indexes: Vec<u32> = s.prefix_sids.iter().map(|p| p.index).collect();
-    for p in &s.prefix_sids {
+fn valid_flex_sids(sids: &[SidView<'_>], flex: &[FlexAlgorithm], range: u32) -> garde::Result {
+    let mut indexes: Vec<u32> = sids.iter().map(|p| p.index).collect();
+    for p in sids {
         for (j, f) in p.flex_sids.iter().enumerate() {
-            if !s.flex_algorithms.iter().any(|a| a.id == f.algorithm) {
+            if !flex.iter().any(|a| a.id == f.algorithm) {
                 return Err(garde::Error::new(
                     "a flex-sid algorithm must be a configured flex-algorithm",
                 ));
