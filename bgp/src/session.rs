@@ -191,6 +191,12 @@ pub struct ResolvedPeer {
     /// instance turned it off. Here because it goes into the OPEN, so a
     /// change restarts the session (`diff_peers`).
     pub graceful_restart: Option<u16>,
+    /// RFC 9494: our Long-lived Stale Time, `None` when off. In the OPEN
+    /// too, so a change restarts the session.
+    pub llgr: Option<u32>,
+    /// RFC 9494 section 4.6 partial deployment; here so toggling it restarts
+    /// the session and re-sends the table under the new rule.
+    pub llgr_partial: bool,
 }
 
 /// RFC 5065 §2: how a peer relates to this instance.
@@ -950,9 +956,11 @@ impl SessionManager {
         );
     }
 
-    /// `BgpInstance.graceful_restart`'s stale time, for the RIB.
-    pub async fn set_gr_stale_time(&self, secs: u16) {
-        self.bgp_rib.lock().await.set_gr_stale_time(secs);
+    /// `BgpInstance.graceful_restart`'s stale time and RFC 9494 knobs, for the RIB.
+    pub async fn set_graceful_restart(&self, g: &nos_proto::BgpGracefulRestart) {
+        let mut rib = self.bgp_rib.lock().await;
+        rib.set_gr_stale_time(g.stale_time());
+        rib.set_llgr(g.llgr_stale_time(), g.llgr_partial_deployment());
     }
 
     /// Expires old EVPN MAC-mobility move history and lifts any freeze whose
@@ -2269,11 +2277,14 @@ fn listener_fd_for(addr: IpAddr, v4_fd: RawFd, v6_fd: RawFd) -> RawFd {
 }
 
 /// The `Status` column, by precedence: shutdown, maximum-prefix hold, stale routes.
-fn idle_status(shutdown: bool, max_prefix_held: bool, stale: bool) -> PeerIdleStatus {
+#[allow(clippy::fn_params_excessive_bools)] // four independent facts of one peer
+fn idle_status(shutdown: bool, max_prefix_held: bool, stale: bool, llgr: bool) -> PeerIdleStatus {
     if shutdown {
         PeerIdleStatus::AdminShutdown
     } else if max_prefix_held {
         PeerIdleStatus::MaxPrefix
+    } else if stale && llgr {
+        PeerIdleStatus::LlgrStale
     } else if stale {
         PeerIdleStatus::GrStale
     } else {
@@ -2308,6 +2319,7 @@ fn to_peer_summary(
     let shutdown = slot.peer.shutdown.is_some();
     let max_prefix_held = slot.max_prefix_held();
     let stale_prefixes = rib.stale_count(slot.peer.remote_address);
+    let llgr_stale_prefixes = rib.llgr_stale_count(slot.peer.remote_address);
     let c = slot.counters().snapshot();
     let established = status.state == PeerState::Established;
     PeerSummary {
@@ -2377,8 +2389,21 @@ fn to_peer_summary(
                         forwarding: g.forwarding(f),
                     })
                     .collect(),
+                long_lived: g.llgr.then(|| nos_proto::LlgrSummary {
+                    families: AddressFamily::ALL
+                        .into_iter()
+                        .filter(|f| g.llgr_has(*f))
+                        .map(|f| nos_proto::LlgrFamily {
+                            family: f,
+                            forwarding: g.llgr_forwarding(f),
+                            stale_time: g.llst(f),
+                        })
+                        .collect(),
+                    partial_deployment: slot.peer.llgr_partial,
+                }),
             }),
         stale_prefixes,
+        llgr_stale_prefixes,
         messages_received: total(&c.received),
         messages_sent: total(&c.sent),
         msg_received: c.received,
@@ -2403,6 +2428,7 @@ fn to_peer_summary(
             shutdown,
             max_prefix_held,
             stale_prefixes > 0 && status.state != PeerState::Established,
+            llgr_stale_prefixes > 0,
         ),
     }
 }
@@ -2999,6 +3025,8 @@ mod tests {
             confed_id: None,
             confed_member: false,
             graceful_restart: None,
+            llgr: None,
+            llgr_partial: false,
         }
     }
 
@@ -3245,10 +3273,11 @@ mod tests {
     #[test]
     fn idle_status_precedence() {
         use PeerIdleStatus::*;
-        assert_eq!(idle_status(true, true, true), AdminShutdown);
-        assert_eq!(idle_status(false, true, true), MaxPrefix);
-        assert_eq!(idle_status(false, false, true), GrStale);
-        assert_eq!(idle_status(false, false, false), None);
+        assert_eq!(idle_status(true, true, true, true), AdminShutdown);
+        assert_eq!(idle_status(false, true, true, true), MaxPrefix);
+        assert_eq!(idle_status(false, false, true, true), LlgrStale);
+        assert_eq!(idle_status(false, false, true, false), GrStale);
+        assert_eq!(idle_status(false, false, false, false), None);
     }
 
     /// A TCP-AO peer with no `fd` recorded yet (e.g. `OpenSent`, before

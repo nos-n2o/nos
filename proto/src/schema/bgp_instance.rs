@@ -625,9 +625,34 @@ pub struct BgpGracefulRestart {
     #[serde(default)]
     #[cli(topic = BgpInstanceGracefulRestart)]
     pub selection_deferral_time: Option<u16>,
+    /// RFC 9494 long-lived graceful restart: seconds a peer's routes are
+    /// kept, as least-preferred `LLGR_STALE`, after its restart time ran out
+    /// (unset: off, at most 16777215). Advertised as our own LLST.
+    #[serde(default)]
+    #[cli(topic = BgpInstanceGracefulRestart)]
+    pub long_lived_stale_time: Option<u32>,
+    /// RFC 9494 section 4.6 partial deployment: an `LLGR_STALE` route is sent
+    /// to an iBGP peer that did not negotiate LLGR with `NO_EXPORT` and
+    /// `LOCAL_PREF` 0, instead of being withdrawn from it. Needs
+    /// `long-lived-stale-time`.
+    #[serde(default)]
+    #[cli(topic = BgpInstanceGracefulRestart)]
+    pub llgr_partial_deployment: bool,
 }
 
+/// RFC 9494 section 4.2: the Long-lived Stale Time field is 24 bits wide.
+pub const LLGR_STALE_TIME_MAX: u32 = 0x00FF_FFFF;
+
 impl BgpGracefulRestart {
+    /// The LLST to advertise: `None` when graceful restart is disabled or
+    /// long-lived graceful restart is not configured.
+    pub fn llgr_stale_time(&self) -> Option<u32> {
+        self.long_lived_stale_time.filter(|_| !self.disabled)
+    }
+    /// RFC 9494 section 4.6 knob, only meaningful with `llgr_stale_time`.
+    pub fn llgr_partial_deployment(&self) -> bool {
+        self.llgr_partial_deployment && self.llgr_stale_time().is_some()
+    }
     /// The Restart Time to advertise, `None` when disabled.
     pub fn enabled_restart_time(&self) -> Option<u16> {
         (!self.disabled).then(|| self.restart_time.unwrap_or(GR_RESTART_TIME_DEFAULT))
@@ -652,6 +677,18 @@ fn valid_graceful_restart(g: &BgpGracefulRestart) -> garde::Result {
     if g.stale_time == Some(0) || g.selection_deferral_time == Some(0) {
         return Err(garde::Error::new(
             "graceful-restart stale-time and selection-deferral-time must be at least 1 second",
+        ));
+    }
+    if g.long_lived_stale_time
+        .is_some_and(|t| t > LLGR_STALE_TIME_MAX)
+    {
+        return Err(garde::Error::new(
+            "graceful-restart long-lived-stale-time must be at most 16777215 seconds",
+        ));
+    }
+    if g.llgr_partial_deployment && g.long_lived_stale_time.is_none() {
+        return Err(garde::Error::new(
+            "graceful-restart llgr-partial-deployment needs long-lived-stale-time",
         ));
     }
     Ok(())
@@ -964,6 +1001,38 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(off.enabled_restart_time(), None);
+    }
+
+    #[test]
+    fn llgr_knobs_validate() {
+        use super::{valid_graceful_restart as v, BgpGracefulRestart as G};
+        assert!(v(&G::default()).is_ok());
+        let on = G {
+            long_lived_stale_time: Some(20),
+            ..Default::default()
+        };
+        assert!(v(&on).is_ok());
+        assert_eq!(on.llgr_stale_time(), Some(20));
+        assert!(v(&G {
+            long_lived_stale_time: Some(0x0100_0000),
+            ..Default::default()
+        })
+        .is_err());
+        let pd = G {
+            llgr_partial_deployment: true,
+            ..Default::default()
+        };
+        assert!(v(&pd).is_err());
+        let both = G {
+            llgr_partial_deployment: true,
+            ..on
+        };
+        assert!(v(&both).is_ok() && both.llgr_partial_deployment());
+        let off = G {
+            disabled: true,
+            ..both
+        };
+        assert!(off.llgr_stale_time().is_none() && !off.llgr_partial_deployment());
     }
 
     #[test]

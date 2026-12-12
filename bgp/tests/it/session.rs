@@ -70,6 +70,8 @@ fn peer(remote: Ipv4Addr, source: Ipv4Addr, remote_as: u32) -> ResolvedPeer {
         confed_id: None,
         confed_member: false,
         graceful_restart: Some(120),
+        llgr: None,
+        llgr_partial: false,
     }
 }
 
@@ -302,6 +304,8 @@ async fn graceful_restart_keeps_routes_across_a_graceful_reset() {
         a.apply(vec![peer(B, A, 65002)]).await;
         b.apply(vec![ResolvedPeer {
             graceful_restart: gr_on_b.then_some(120),
+            llgr: None,
+            llgr_partial: false,
             ..peer(A, B, 65001)
         }])
         .await;

@@ -43,6 +43,8 @@ pub enum PeerIdleStatus {
     MaxPrefix,
     /// Not established; its routes are kept stale for graceful restart.
     GrStale,
+    /// Not established; its routes are kept as `LLGR_STALE` (RFC 9494).
+    LlgrStale,
 }
 
 /// Accepted prefixes per address family.
@@ -258,6 +260,11 @@ pub struct PeerSummary {
     /// for its End-of-RIB (also RFC 7313 enhanced route refresh's).
     #[view(unit = count)]
     pub stale_prefixes: u32,
+    /// Of `stale_prefixes`, the ones in the RFC 9494 long-lived phase
+    /// (carrying `LLGR_STALE`).
+    #[serde(default)]
+    #[view(unit = count)]
+    pub llgr_stale_prefixes: u32,
     /// Why the peer is `Idle` beyond its state: shutdown, maximum-prefix hold,
     /// or stale graceful-restart routes (in that precedence).
     #[serde(default)]
@@ -376,6 +383,39 @@ pub struct GrSummary {
     /// The families it keeps forwarding state for, and each one's F bit.
     #[view(nested)]
     pub families: Vec<GrFamily>,
+    /// The RFC 9494 long-lived graceful restart capability, when it sent one.
+    #[serde(default)]
+    #[view(nested)]
+    pub long_lived: Option<LlgrSummary>,
+}
+
+/// A peer's RFC 9494 long-lived graceful restart capability.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, View)]
+pub struct LlgrSummary {
+    /// The families it keeps long-lived, with each one's F bit and LLST.
+    #[view(nested)]
+    pub families: Vec<LlgrFamily>,
+    /// Our RFC 9494 section 4.6 partial deployment knob is on.
+    #[view(unit = bool)]
+    pub partial_deployment: bool,
+}
+
+/// One family of a peer's long-lived graceful restart capability.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, View)]
+pub struct LlgrFamily {
+    /// The address family.
+    #[view(brief, order = 0, text)]
+    pub family: crate::AddressFamily,
+    /// Its F bit: forwarding state was preserved.
+    #[view(brief, order = 1, header = "Forwarding", unit = bool)]
+    pub forwarding: bool,
+    /// Its Long-lived Stale Time, in seconds.
+    #[view(brief, order = 2, header = "LLST", unit = secs)]
+    pub stale_time: u32,
 }
 
 /// One family of a peer's graceful restart capability.
@@ -422,13 +462,15 @@ pub struct EvpnRouteSummary {
     pub tunnel_endpoint: Option<IpAddr>,
 }
 
-/// IANA well-known community names (RFC 1997, 3765, 7611, 7999, 8326), the
+/// IANA well-known community names (RFC 1997, 3765, 7611, 7999, 8326, 9494), the
 /// one table `nos-bgpd`'s logs and `nos`'s `show` lines render with.
 #[must_use]
 pub fn community_name(c: u32) -> Option<&'static str> {
     Some(match c {
         0xFFFF_0000 => "graceful-shutdown",
         0xFFFF_0001 => "accept-own",
+        0xFFFF_0006 => "llgr-stale",
+        0xFFFF_0007 => "no-llgr",
         0xFFFF_029A => "blackhole",
         0xFFFF_FF01 => "no-export",
         0xFFFF_FF02 => "no-advertise",
@@ -1339,6 +1381,8 @@ mod tests {
         for (c, n) in [
             (0xFFFF_0000, "graceful-shutdown"),
             (0xFFFF_0001, "accept-own"),
+            (0xFFFF_0006, "llgr-stale"),
+            (0xFFFF_0007, "no-llgr"),
             (0xFFFF_029A, "blackhole"),
             (0xFFFF_FF01, "no-export"),
             (0xFFFF_FF02, "no-advertise"),

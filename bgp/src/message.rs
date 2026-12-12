@@ -62,6 +62,10 @@ pub const COMMUNITY_NO_EXPORT_SUBCONFED: u32 = 0xFFFF_FF03;
 pub const COMMUNITY_BLACKHOLE: u32 = 0xFFFF_029A;
 /// RFC 8326 `GRACEFUL_SHUTDOWN` (65535:0).
 pub const COMMUNITY_GRACEFUL_SHUTDOWN: u32 = 0xFFFF_0000;
+/// RFC 9494 `LLGR_STALE` (65535:6): the route is in its long-lived stale phase.
+pub const COMMUNITY_LLGR_STALE: u32 = 0xFFFF_0006;
+/// RFC 9494 `NO_LLGR` (65535:7): the route is not kept past the restart time.
+pub const COMMUNITY_NO_LLGR: u32 = 0xFFFF_0007;
 
 const TYPE_OPEN: u8 = 1;
 const TYPE_UPDATE: u8 = 2;
@@ -90,6 +94,9 @@ const CAP_ADD_PATH: u8 = 69;
 /// RFC 4724 §3 Graceful Restart capability: `Restart Flags(4 bits) Restart
 /// Time(12 bits)` then `AFI(2) SAFI(1) Flags(1)` tuples.
 const CAP_GRACEFUL_RESTART: u8 = 64;
+/// RFC 9494 §3 Long-Lived Graceful Restart capability: `AFI(2) SAFI(1)
+/// Flags(1) LLST(3)` tuples.
+const CAP_LLGR: u8 = 71;
 /// RFC 9234 §4.1 BGP Role capability: one octet.
 const CAP_ROLE: u8 = 9;
 /// RFC 4724 R bit / RFC 8538 §2 N bit, in the first 16 bits.
@@ -395,6 +402,8 @@ pub enum Capability {
     AddPath(Vec<AddPathTuple>),
     /// RFC 4724 code 64 (with RFC 8538's N bit).
     GracefulRestart(GracefulRestartCap),
+    /// RFC 9494 code 71: long-lived graceful restart.
+    LongLivedGracefulRestart(Vec<LlgrFamily>),
     /// RFC 9234 code 9: the sender's BGP Role (`BgpRole::wire`). An
     /// unassigned value is kept, so the receiver can tell "no role" from
     /// "an illegal one".
@@ -428,6 +437,25 @@ pub struct GrFamily {
     pub afi: u16,
     pub safi: u8,
     pub forwarding: bool,
+}
+
+/// One RFC 9494 `AFI SAFI Flags LLST` tuple; `forwarding` is the F bit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LlgrFamily {
+    pub afi: u16,
+    pub safi: u8,
+    pub forwarding: bool,
+    /// Long-lived Stale Time, seconds (24 bits).
+    pub stale_time: u32,
+}
+
+/// The peer's Long-Lived Graceful Restart tuples — the last capability, if
+/// repeated. `None` when it sent none.
+pub fn long_lived_graceful_restart(open: &OpenMessage) -> Option<&[LlgrFamily]> {
+    open.capabilities.iter().rev().find_map(|c| match c {
+        Capability::LongLivedGracefulRestart(f) => Some(f.as_slice()),
+        _ => None,
+    })
 }
 
 /// The peer's Graceful Restart capability — the last one, if it sent more
@@ -1398,6 +1426,21 @@ fn parse_capabilities(mut data: &[u8]) -> Result<Vec<Capability>, WireError> {
                         .collect(),
                 }));
             }
+            CAP_LLGR if cap_len.is_multiple_of(7) => {
+                capabilities.push(Capability::LongLivedGracefulRestart(
+                    cap_value
+                        .as_chunks::<7>()
+                        .0
+                        .iter()
+                        .map(|t| LlgrFamily {
+                            afi: u16::from_be_bytes([t[0], t[1]]),
+                            safi: t[2],
+                            forwarding: t[3] & GR_FLAG_FORWARDING != 0,
+                            stale_time: u32::from_be_bytes([0, t[4], t[5], t[6]]),
+                        })
+                        .collect(),
+                ));
+            }
             // Unknown capability code, or a known one with an unexpected
             // length: skip by declared length, never an error.
             _ => {}
@@ -1494,6 +1537,18 @@ fn encode_open(open: &OpenMessage) -> Vec<u8> {
                     cap_bytes.extend_from_slice(&t.afi.to_be_bytes());
                     cap_bytes.push(t.safi);
                     cap_bytes.push(if t.forwarding { GR_FLAG_FORWARDING } else { 0 });
+                }
+            }
+            Capability::LongLivedGracefulRestart(families) => {
+                // 36 tuples fit the one-octet length.
+                let tuples = &families[..families.len().min(36)];
+                cap_bytes.push(CAP_LLGR);
+                cap_bytes.push(u8::try_from(7 * tuples.len()).unwrap_or(u8::MAX));
+                for t in tuples {
+                    cap_bytes.extend_from_slice(&t.afi.to_be_bytes());
+                    cap_bytes.push(t.safi);
+                    cap_bytes.push(if t.forwarding { GR_FLAG_FORWARDING } else { 0 });
+                    cap_bytes.extend_from_slice(&t.stale_time.to_be_bytes()[1..]);
                 }
             }
             Capability::Role(r) => cap_bytes.extend_from_slice(&[CAP_ROLE, 1, *r]),
@@ -3216,6 +3271,37 @@ mod tests {
         msg.push(TYPE_OPEN);
         msg.extend_from_slice(&body);
         msg
+    }
+
+    /// RFC 9494 §3: `AFI SAFI Flags(F) LLST(24)` tuples of 7 octets.
+    #[test]
+    fn llgr_capability_wire_format() {
+        let fam = |afi, safi, forwarding, stale_time| LlgrFamily {
+            afi,
+            safi,
+            forwarding,
+            stale_time,
+        };
+        let open = OpenMessage {
+            capabilities: vec![Capability::LongLivedGracefulRestart(vec![
+                fam(1, 1, true, 0x0001_0203),
+                fam(2, 1, false, 20),
+            ])],
+            ..build_open(65001, Ipv4Addr::new(1, 1, 1, 1), 90)
+        };
+        let wire = encoded(BgpMessage::Open(open.clone()));
+        assert!(wire.ends_with(&[71, 14, 0, 1, 1, 0x80, 1, 2, 3, 0, 2, 1, 0, 0, 0, 20]));
+        assert_eq!(decoded(&wire), BgpMessage::Open(open.clone()));
+        assert_eq!(long_lived_graceful_restart(&open).unwrap().len(), 2);
+        // Empty list, and an odd length (skipped).
+        assert_eq!(
+            parse_capabilities(&[CAP_LLGR, 0]).unwrap(),
+            [Capability::LongLivedGracefulRestart(vec![])]
+        );
+        assert_eq!(
+            parse_capabilities(&[CAP_LLGR, 6, 0, 1, 1, 0x80, 0, 1]).unwrap(),
+            []
+        );
     }
 
     /// RFC 4724 §3 / RFC 8538 §2: R=0, N=1, 120s, IPv4 unicast with F=1.

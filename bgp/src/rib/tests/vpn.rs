@@ -81,7 +81,7 @@ fn afs() -> HashSet<AddressFamily> {
     ])
 }
 
-fn reg(
+pub(super) fn reg(
     rib: &mut BgpRib,
     peer: &str,
     ibgp: bool,

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use nos_proto::AddressFamily;
 
-use crate::message::{CeaseSubcode, GrFamily, GracefulRestartCap};
+use crate::message::{CeaseSubcode, GrFamily, GracefulRestartCap, LlgrFamily};
 
 /// The families this crate knows, as one bit each (`AddressFamily::ALL`
 /// order) — keeps `PeerGr` `Copy`, like `fsm::RemoteInfo`.
@@ -66,9 +66,70 @@ pub struct PeerGr {
     /// is dropped), and the ones among them whose F bit is set.
     families: u16,
     forwarding: u16,
+    /// RFC 9494: the peer sent the LLGR capability (with a GR one, §4.5).
+    pub llgr: bool,
+    /// Families in the LLGR capability, their F bits and their LLST seconds
+    /// (indexed by `bit`).
+    llgr_families: u16,
+    llgr_forwarding: u16,
+    llst: [u32; 12],
 }
 
 impl PeerGr {
+    /// Adds the peer's LLGR capability tuples (RFC 9494 section 3).
+    #[must_use]
+    pub fn with_llgr(mut self, cap: Option<&[LlgrFamily]>) -> Self {
+        let Some(cap) = cap else {
+            return self;
+        };
+        self.llgr = true;
+        for f in cap {
+            if let Some(family) = family_of(f.afi, f.safi) {
+                self.llgr_families |= bit(family);
+                if f.forwarding {
+                    self.llgr_forwarding |= bit(family);
+                }
+                self.llst[bit(family).trailing_zeros() as usize] = f.stale_time;
+            }
+        }
+        self
+    }
+
+    /// Family listed in the peer's LLGR capability.
+    pub fn llgr_has(&self, family: AddressFamily) -> bool {
+        self.llgr_families & bit(family) != 0
+    }
+
+    /// F bit of `family` in the peer's LLGR capability.
+    pub fn llgr_forwarding(&self, family: AddressFamily) -> bool {
+        self.llgr_forwarding & bit(family) != 0
+    }
+
+    /// The peer's Long-lived Stale Time for `family`, 0 when unlisted.
+    pub fn llst(&self, family: AddressFamily) -> u32 {
+        if self.llgr_has(family) {
+            self.llst[bit(family).trailing_zeros() as usize]
+        } else {
+            0
+        }
+    }
+
+    /// RFC 9494 section 4.2: how long `family` stays long-lived stale, the
+    /// smaller of the peer's LLST and our own (`local`), 0 when either is
+    /// missing or `family` is in only one capability.
+    pub fn llgr_time(&self, family: AddressFamily, local: Option<u32>) -> u32 {
+        local.map_or(0, |l| l.min(self.llst(family)))
+    }
+
+    /// The families to retain across a session end: the GR ones, plus the
+    /// ones only the LLGR capability lists (restart time 0 for those).
+    pub fn retained_families(&self, local_llst: Option<u32>) -> Vec<AddressFamily> {
+        AddressFamily::ALL
+            .into_iter()
+            .filter(|f| self.has(*f) || self.llgr_time(*f, local_llst) > 0)
+            .collect()
+    }
+
     pub fn from_cap(cap: &GracefulRestartCap) -> Self {
         let mut gr = PeerGr {
             restart: cap.restart,
@@ -76,6 +137,10 @@ impl PeerGr {
             time: cap.time,
             families: 0,
             forwarding: 0,
+            llgr: false,
+            llgr_families: 0,
+            llgr_forwarding: 0,
+            llst: [0; 12],
         };
         for f in &cap.families {
             if let Some(family) = family_of(f.afi, f.safi) {
@@ -130,6 +195,30 @@ pub fn our_cap(
             })
             .collect(),
     }
+}
+
+/// Our RFC 9494 capability: the families `families` we keep long-lived, each
+/// with F = `forwarding` and LLST `llst`. Labeled unicast is left out: its
+/// routes are not retained across a session end.
+pub fn our_llgr_cap(llst: u32, families: &[AddressFamily], forwarding: bool) -> Vec<LlgrFamily> {
+    families
+        .iter()
+        .filter(|f| {
+            !matches!(
+                f,
+                AddressFamily::Ipv4LabeledUnicast | AddressFamily::Ipv6LabeledUnicast
+            )
+        })
+        .map(|f| {
+            let (afi, safi) = afi_safi(*f);
+            LlgrFamily {
+                afi,
+                safi,
+                forwarding,
+                stale_time: llst,
+            }
+        })
+        .collect()
 }
 
 /// How a session ended, as far as graceful restart is concerned.
@@ -422,6 +511,53 @@ mod tests {
         assert_eq!(d.over(t0), None);
         d.disconnected(a, true);
         assert_eq!(d.over(t0), Some("end-of-rib"));
+    }
+
+    #[test]
+    fn llgr_time_is_the_smaller_llst_of_a_family_in_both() {
+        let gr = cap(true, &[(AddressFamily::Ipv4Unicast, true)]).with_llgr(Some(&[
+            LlgrFamily {
+                afi: 1,
+                safi: 1,
+                forwarding: true,
+                stale_time: 100,
+            },
+            LlgrFamily {
+                afi: 2,
+                safi: 1,
+                forwarding: false,
+                stale_time: 50,
+            },
+        ]));
+        assert!(gr.llgr && gr.llgr_forwarding(AddressFamily::Ipv4Unicast));
+        assert!(!gr.llgr_forwarding(AddressFamily::Ipv6Unicast));
+        let v4 = AddressFamily::Ipv4Unicast;
+        assert_eq!(gr.llgr_time(v4, Some(20)), 20);
+        assert_eq!(gr.llgr_time(v4, Some(300)), 100);
+        assert_eq!(gr.llgr_time(v4, None), 0);
+        assert_eq!(gr.llgr_time(AddressFamily::L2vpnEvpn, Some(20)), 0);
+        // IPv6 is in the LLGR capability only: kept, with no restart time.
+        assert_eq!(
+            gr.retained_families(Some(20)),
+            [v4, AddressFamily::Ipv6Unicast]
+        );
+        assert_eq!(gr.retained_families(None), [v4]);
+        assert!(!cap(true, &[(v4, true)]).llgr);
+        assert_eq!(
+            cap(true, &[(v4, true)]).with_llgr(None),
+            cap(true, &[(v4, true)])
+        );
+        let ours = our_llgr_cap(
+            7,
+            &[
+                v4,
+                AddressFamily::Ipv4LabeledUnicast,
+                AddressFamily::L2vpnEvpn,
+            ],
+            true,
+        );
+        assert_eq!(ours.len(), 2);
+        assert!(ours.iter().all(|f| f.stale_time == 7 && f.forwarding));
     }
 
     #[test]

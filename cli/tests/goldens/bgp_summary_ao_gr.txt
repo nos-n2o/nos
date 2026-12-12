@@ -29,7 +29,14 @@ Graceful-Restart
     -----------  ----------
     Ipv4Unicast  yes
     Ipv6Unicast  no
+  Long-Lived
+    Families
+      Family       Forwarding   LLST
+      -----------  ----------  -----
+      Ipv4Unicast  yes         1h00m
+    Partial-Deployment  yes
 Stale-Prefixes            0
+Llgr-Stale-Prefixes       0
 Msg-Received
   Open           1
   Update         4

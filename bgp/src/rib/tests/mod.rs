@@ -33,6 +33,7 @@ mod flowspec_vpn_select;
 mod gr;
 mod graceful_shutdown;
 mod labeled;
+mod llgr;
 mod next_hop;
 mod outbox;
 mod policy;

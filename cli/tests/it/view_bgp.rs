@@ -3,8 +3,9 @@
 
 use nos_cli::view::{render, render_detail_list};
 use nos_proto::{
-    AddressFamily, BgpBfdState, BgpSessionState, GrFamily, GrSummary, MessageCounts,
-    NegotiatedSummary, NotificationInfo, PeerIdleStatus, PeerSummary, PrefixCounts, ResetReason,
+    AddressFamily, BgpBfdState, BgpSessionState, GrFamily, GrSummary, LlgrFamily, LlgrSummary,
+    MessageCounts, NegotiatedSummary, NotificationInfo, PeerIdleStatus, PeerSummary, PrefixCounts,
+    ResetReason,
 };
 
 fn base(addr: &str) -> PeerSummary {
@@ -35,6 +36,7 @@ fn base(addr: &str) -> PeerSummary {
         accepted_prefixes: None,
         graceful_restart: None,
         stale_prefixes: 0,
+        llgr_stale_prefixes: 0,
         status: PeerIdleStatus::None,
         msg_received: MessageCounts::default(),
         msg_sent: MessageCounts::default(),
@@ -145,11 +147,15 @@ fn idle_statuses() {
     let mut stale = base("10.0.0.4");
     stale.stale_prefixes = 4;
     stale.status = PeerIdleStatus::GrStale;
+    let mut llgr = base("10.0.0.6");
+    llgr.stale_prefixes = 4;
+    llgr.llgr_stale_prefixes = 3;
+    llgr.status = PeerIdleStatus::LlgrStale;
     let mut forged = base("10.0.0.5");
     forged.peer_group = "x\ny".into();
     check(
         "bgp_summary_idle_statuses",
-        &show(&[stale, forged, held, shut, established()]),
+        &show(&[stale, llgr, forged, held, shut, established()]),
     );
 }
 
@@ -175,6 +181,14 @@ fn ao_and_gr_stay_in_the_detail() {
                 forwarding: false,
             },
         ],
+        long_lived: Some(LlgrSummary {
+            families: vec![LlgrFamily {
+                family: AddressFamily::Ipv4Unicast,
+                forwarding: true,
+                stale_time: 3600,
+            }],
+            partial_deployment: true,
+        }),
     });
     check("bgp_summary_ao_gr", &render_detail_list(&vec![p], "none"));
 }

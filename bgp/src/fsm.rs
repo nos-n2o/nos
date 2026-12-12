@@ -766,7 +766,8 @@ fn handle_open(open: &OpenMessage, ctx: &NegotiationContext) -> (Option<State>, 
         route_refresh: open
             .capabilities
             .contains(&message::Capability::RouteRefresh),
-        gr: message::graceful_restart(open).map(PeerGr::from_cap),
+        gr: message::graceful_restart(open)
+            .map(|g| PeerGr::from_cap(g).with_llgr(message::long_lived_graceful_restart(open))),
     };
     (
         Some(State::OpenConfirm(remote)),
@@ -1409,6 +1410,13 @@ async fn build_open_message(
                 restarting,
                 forwarding,
             )));
+        // RFC 9494 §3: only with GR on.
+        if let Some(llst) = slot.peer.llgr {
+            open.capabilities
+                .push(message::Capability::LongLivedGracefulRestart(
+                    gr::our_llgr_cap(llst, &peer.address_families, forwarding),
+                ));
+        }
     }
     open
 }

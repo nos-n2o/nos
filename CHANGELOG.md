@@ -60,6 +60,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - **EVPN**: `anycast-gateway-mac` (system-wide or per broadcast domain): every PE's SVI answers with the same gateway MAC, a remote Default Gateway route for it is not installed, and Default Gateway routes are exempt from MAC mobility. See [EVPN/VXLAN](docs/protocols/evpn-vxlan.md#share-one-gateway-mac-anycast-gateway).
 - **Routed multicast**: `nos-mrouted` routes IPv4 and IPv6 multicast per routing table (`multicast-routing enabled`, `multicast igmp|mld|pim` on a subinterface or broadcast domain): IGMPv1/2/3 and MLDv1/2 router side, PIM-SSM, PIM-SM with static RP, Register and SPT switchover, BSR (RFC 5059); `show ip|ipv6 mroute|igmp|mld|pim ...` and `GET /v1/mroute`, `/v1/multicast/*`, `/v1/pim/*`. See [multicast](docs/protocols/multicast.md).
 - Flowspec `redirect` to a Route Target steers traffic into the VRF that imports it (`vpn route-target import`, also `[ipv6]:nn`); ACL next-hop/table targets are limited to 191 (was 255) and 64 VRFs may import route targets (#1984)
+- **BGP long-lived graceful restart** (RFC 9494): `graceful-restart long-lived-stale-time` keeps a restarting peer's routes as least-preferred `LLGR_STALE` routes after its restart time, `NO_LLGR` support, and `llgr-partial-deployment` (RFC 9494 section 4.6); `show bgp summary` status `LlgrStale`. See [BGP](docs/protocols/bgp.md#long-lived-graceful-restart-rfc-9494).
 
 ### Changed
 

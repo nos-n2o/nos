@@ -5,6 +5,7 @@
 # raises its line and says why; one that makes it faster lowers it.
 # An overrun prints OVER and warns; NOS_E2E_BUDGET_FAIL=1 makes it a failure.
 ntp 170
+bgp-graceful-restart 90
 ao 80
 adopted-link-guard 100
 foreign-route 70

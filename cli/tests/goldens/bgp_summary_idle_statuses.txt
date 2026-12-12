@@ -5,3 +5,4 @@ Neighbor  AS     Remote-Id  State        Status         Up/Down   Hold  Keepaliv
 10.0.0.3  -      -          Idle         MaxPrefix            -      -          -  pg1          -   -     -        0        0
 10.0.0.4  -      -          Idle         GrStale              -      -          -  pg1          -   -     -        0        0
 10.0.0.5  -      -          Idle         None                 -      -          -  x\ny         -   -     -        0        0
+10.0.0.6  -      -          Idle         LlgrStale            -      -          -  pg1          -   -     -        0        0

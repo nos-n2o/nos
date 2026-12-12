@@ -8,6 +8,25 @@ use super::{
     OutboundUpdate, OutboxTx, PeerGr, PeerOutbox,
 };
 
+/// Which timer of a family's graceful restart runs (RFC 4724, RFC 9494).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum GrPhase {
+    /// The Restart Time (or, once the peer is back, the stale time).
+    Restart,
+    /// The long-lived phase: routes carry `LLGR_STALE`.
+    Llgr,
+}
+
+/// One family's graceful restart timer of one peer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct GrTimer {
+    pub(super) phase: GrPhase,
+    pub(super) until: Instant,
+    /// How long the long-lived phase lasts once `until` passes in
+    /// `Restart`; zero ends the graceful restart there.
+    pub(super) llst: Duration,
+}
+
 /// A peer-group's RFC 8326 knobs, per peer (`BgpRib::set_graceful_shutdown`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct GsKnobs {
@@ -84,6 +103,8 @@ impl BgpRib {
                 ),
                 export_policy,
                 rtc_interest: self.rtc_interest_for(peer, rtc_negotiated),
+                llgr: self.llgr_local.is_some() && self.gr.get(&peer).is_some_and(|g| g.llgr),
+                llgr_partial: self.llgr_partial,
             },
         );
         if let Some(deferral) = self.deferral.as_mut() {
@@ -545,27 +566,43 @@ impl BgpRib {
     /// Whether `peer` still has a route marked stale, of `family` or (with
     /// `None`) of any family.
     pub(super) fn has_stale(&self, peer: IpAddr, family: Option<AddressFamily>) -> bool {
-        let ip = self.stale.get(&peer).is_some_and(|s| {
+        self.stale_in(peer, family) > 0
+    }
+
+    /// How many routes of `peer` are marked stale, of `family` or (with
+    /// `None`) of any family.
+    pub(super) fn stale_in(&self, peer: IpAddr, family: Option<AddressFamily>) -> usize {
+        let ip = self.stale.get(&peer).map_or(0, |s| {
             s.iter()
-                .any(|(p, _)| family.is_none_or(|f| family_of(*p) == f))
+                .filter(|(p, _)| family.is_none_or(|f| family_of(*p) == f))
+                .count()
         });
-        let evpn = family.is_none_or(|f| f == AddressFamily::L2vpnEvpn)
-            && self.evpn_stale.get(&peer).is_some_and(|s| !s.is_empty());
-        let flowspec = self
-            .flowspec_stale
-            .get(&peer)
-            .is_some_and(|s| s.iter().any(|(f, _)| family.is_none_or(|x| x == *f)));
-        let vpn = self.vpn_stale.get(&peer).is_some_and(|s| {
+        let evpn = if family.is_none_or(|f| f == AddressFamily::L2vpnEvpn) {
+            self.evpn_stale.get(&peer).map_or(0, HashSet::len)
+        } else {
+            0
+        };
+        let flowspec = self.flowspec_stale.get(&peer).map_or(0, |s| {
             s.iter()
-                .any(|c| family.is_none_or(|f| super::vpn_out::vpn_family(c.0 .1) == f))
+                .filter(|(f, _)| family.is_none_or(|x| x == *f))
+                .count()
         });
-        let rtc = family.is_none_or(|f| f == AddressFamily::RtConstraint)
-            && self.rtc_stale.get(&peer).is_some_and(|s| !s.is_empty());
-        let vpn_flow = self
-            .vpn_flow_stale
-            .get(&peer)
-            .is_some_and(|s| s.iter().any(|k| family.is_none_or(|x| x == (k.0).0)));
-        ip || evpn || flowspec || vpn || rtc || vpn_flow
+        let vpn = self.vpn_stale.get(&peer).map_or(0, |s| {
+            s.iter()
+                .filter(|c| family.is_none_or(|f| super::vpn_out::vpn_family(c.0 .1) == f))
+                .count()
+        });
+        let rtc = if family.is_none_or(|f| f == AddressFamily::RtConstraint) {
+            self.rtc_stale.get(&peer).map_or(0, HashSet::len)
+        } else {
+            0
+        };
+        let vpn_flow = self.vpn_flow_stale.get(&peer).map_or(0, |s| {
+            s.iter()
+                .filter(|k| family.is_none_or(|x| x == (k.0).0))
+                .count()
+        });
+        ip + evpn + flowspec + vpn + rtc + vpn_flow
     }
 
     /// `BgpGracefulRestart.stale_time`.
@@ -597,28 +634,51 @@ impl BgpRib {
 
     /// Routes from `peer` currently marked stale (`PeerSummary.stale_prefixes`).
     pub fn stale_count(&self, peer: IpAddr) -> u32 {
-        let n = self.stale.get(&peer).map_or(0, HashSet::len)
-            + self.evpn_stale.get(&peer).map_or(0, HashSet::len)
-            + self.flowspec_stale.get(&peer).map_or(0, HashSet::len)
-            + self.vpn_stale.get(&peer).map_or(0, HashSet::len)
-            + self.vpn_flow_stale.get(&peer).map_or(0, HashSet::len)
-            + self.rtc_stale.get(&peer).map_or(0, HashSet::len);
+        u32::try_from(self.stale_in(peer, None)).unwrap_or(u32::MAX)
+    }
+
+    /// Of `stale_count`, the routes in the RFC 9494 long-lived phase.
+    pub fn llgr_stale_count(&self, peer: IpAddr) -> u32 {
+        let n: usize = self.gr_deadline.get(&peer).map_or(0, |timers| {
+            timers
+                .iter()
+                .filter(|(_, t)| t.phase == GrPhase::Llgr)
+                .map(|(f, _)| self.stale_in(peer, Some(*f)))
+                .sum()
+        });
         u32::try_from(n).unwrap_or(u32::MAX)
+    }
+
+    /// `BgpGracefulRestart`'s RFC 9494 knobs: our LLST (`None` = off) and
+    /// section 4.6 partial deployment. A change restarts the sessions (they
+    /// are in `ResolvedPeer`), so no live peer needs re-advertising.
+    pub fn set_llgr(&mut self, llst: Option<u32>, partial: bool) {
+        self.llgr_local = llst;
+        self.llgr_partial = partial && llst.is_some();
     }
 
     /// RFC 4724 §4.2, on a retained peer's new session: a family its new
     /// capability doesn't list, or lists with F = 0, is purged now; the
-    /// rest waits for End-of-RIB, bounded by the stale timer.
+    /// rest waits for End-of-RIB, bounded by the stale timer. RFC 9494
+    /// §4.2: a family in its long-lived phase also needs the new LLGR
+    /// capability to list it with F = 1, and keeps its long-lived deadline.
     pub(super) fn gr_peer_returned(&mut self, peer: IpAddr) {
-        if !self.gr_deadline.contains_key(&peer) {
+        let Some(timers) = self.gr_deadline.get(&peer).cloned() else {
             return;
-        }
+        };
         let gr = self.gr.get(&peer).copied();
+        let local = self.llgr_local.is_some();
         for family in AddressFamily::ALL {
             if !self.has_stale(peer, Some(family)) {
                 continue;
             }
+            let long = timers
+                .get(&family)
+                .is_some_and(|t| t.phase == GrPhase::Llgr);
             let reason = match gr {
+                Some(g) if long && !(local && g.llgr_has(family) && g.llgr_forwarding(family)) => {
+                    "llgr-forwarding-not-preserved"
+                }
                 Some(g) if g.has(family) && g.forwarding(family) => continue,
                 Some(g) if g.has(family) => "forwarding-not-preserved",
                 _ => "no-capability",
@@ -626,10 +686,36 @@ impl BgpRib {
             info!(peer = %peer, family = %family, reason = %reason, "bgp: flushing stale routes");
             self.purge_stale(peer, family);
         }
-        if self.has_stale(peer, None) {
-            self.gr_deadline
-                .insert(peer, Instant::now() + self.gr_stale_time);
+        let now = Instant::now();
+        let mut left = std::collections::HashMap::new();
+        for (family, t) in timers {
+            if !self.has_stale(peer, Some(family)) {
+                continue;
+            }
+            let t = match t.phase {
+                GrPhase::Llgr => t,
+                GrPhase::Restart => GrTimer {
+                    phase: GrPhase::Restart,
+                    until: now + self.gr_stale_time,
+                    llst: Duration::ZERO,
+                },
+            };
+            left.insert(family, t);
+        }
+        if left.is_empty() {
+            self.gr_deadline.remove(&peer);
         } else {
+            self.gr_deadline.insert(peer, left);
+        }
+    }
+
+    /// Ends `family`'s graceful restart timer of `peer`, and the peer's entry
+    /// once nothing of it is stale.
+    fn gr_timer_done(&mut self, peer: IpAddr, family: AddressFamily) {
+        if let Some(timers) = self.gr_deadline.get_mut(&peer) {
+            timers.remove(&family);
+        }
+        if !self.has_stale(peer, None) {
             self.gr_deadline.remove(&peer);
         }
     }
@@ -641,9 +727,7 @@ impl BgpRib {
         if self.gr_deadline.contains_key(&peer) {
             let count = self.purge_stale(peer, family);
             info!(peer = %peer, family = %family, count, "bgp: purged stale routes after end-of-rib");
-            if !self.has_stale(peer, None) {
-                self.gr_deadline.remove(&peer);
-            }
+            self.gr_timer_done(peer, family);
         }
         // After the purge, so the deferral's initial updates don't carry
         // routes about to be withdrawn.
@@ -653,26 +737,44 @@ impl BgpRib {
         }
     }
 
-    /// Purges the stale routes of every peer whose restart or stale timer
-    /// expired. Driven by the 5s damping tick.
-    // ponytail: 5s granularity on top of the restart/stale times; a
-    // per-peer timer would make it exact.
+    /// Purges the stale routes of every peer family whose restart or
+    /// long-lived timer expired, and moves the others whose restart time ran
+    /// out into the long-lived phase. Driven by the 5s damping tick.
+    // ponytail: 5s granularity on top of the restart/stale times, so a
+    // long-lived phase may start up to 5s late (its end is anchored on the
+    // restart deadline, not on the tick); a per-peer timer would make it
+    // exact.
     pub fn gr_tick(&mut self) {
         self.gr_tick_at(Instant::now());
     }
 
     pub(super) fn gr_tick_at(&mut self, now: Instant) {
-        let expired: Vec<IpAddr> = self
-            .gr_deadline
-            .iter()
-            .filter(|(_, d)| **d <= now)
-            .map(|(p, _)| *p)
-            .collect();
-        for peer in expired {
-            warn!(peer = %peer, "bgp: graceful restart timer expired, purging stale routes");
-            self.gr_deadline.remove(&peer);
-            for family in AddressFamily::ALL {
-                self.purge_stale(peer, family);
+        // Twice: a restart phase may end and its long-lived phase too.
+        for _ in 0..2 {
+            let expired: Vec<(IpAddr, AddressFamily, GrTimer)> = self
+                .gr_deadline
+                .iter()
+                .flat_map(|(p, ts)| ts.iter().map(move |(f, t)| (*p, *f, *t)))
+                .filter(|(_, _, t)| t.until <= now)
+                .collect();
+            for (peer, family, t) in expired {
+                if t.phase == GrPhase::Restart && !t.llst.is_zero() {
+                    info!(peer = %peer, family = %family, llst = t.llst.as_secs(), "bgp: restart time over, keeping routes as long-lived stale");
+                    let timer = GrTimer {
+                        phase: GrPhase::Llgr,
+                        until: t.until + t.llst,
+                        llst: Duration::ZERO,
+                    };
+                    self.gr_deadline
+                        .entry(peer)
+                        .or_default()
+                        .insert(family, timer);
+                    self.llgr_mark(peer, family);
+                } else {
+                    warn!(peer = %peer, family = %family, "bgp: graceful restart timer expired, purging stale routes");
+                    self.purge_stale(peer, family);
+                    self.gr_timer_done(peer, family);
+                }
             }
         }
         if let Some(deferral) = self.deferral.as_mut() {
@@ -695,6 +797,144 @@ impl BgpRib {
             self.purge_stale(peer, family);
         }
         true
+    }
+
+    /// RFC 9494 §4.3 at the start of `family`'s long-lived phase (and again
+    /// for routes learned since, idempotent): a stale route carrying
+    /// `NO_LLGR` is withdrawn, any other gets `LLGR_STALE` and is
+    /// re-decided, so a live path now wins. Flowspec and RT-Constraint
+    /// entries have no community slot and are kept as they are; labeled
+    /// unicast is never retained. An EVPN route also drops to `LOCAL_PREF`
+    /// 0, the rank `evpn_select` orders copies by.
+    fn llgr_mark(&mut self, peer: IpAddr, family: AddressFamily) {
+        match family {
+            AddressFamily::L2vpnEvpn => self.llgr_mark_evpn(peer),
+            AddressFamily::Vpnv4Unicast | AddressFamily::Vpnv6Unicast => {
+                self.llgr_mark_vpn(peer, family);
+            }
+            AddressFamily::Ipv4Unicast | AddressFamily::Ipv6Unicast => {
+                self.llgr_mark_unicast(peer, family);
+            }
+            _ => {}
+        }
+    }
+
+    /// The EVPN part of `llgr_mark`.
+    fn llgr_mark_evpn(&mut self, peer: IpAddr) {
+        use crate::message::{COMMUNITY_LLGR_STALE as LLGR_STALE, COMMUNITY_NO_LLGR as NO_LLGR};
+        let keys: Vec<_> = self
+            .evpn_stale
+            .get(&peer)
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect();
+        for key in keys {
+            let Some(mut route) = self
+                .evpn_adj_rib_in
+                .get(&peer)
+                .and_then(|t| t.get(&key))
+                .cloned()
+            else {
+                continue;
+            };
+            if route.communities.contains(&NO_LLGR) {
+                if let Some(set) = self.evpn_stale.get_mut(&peer) {
+                    set.remove(&key);
+                }
+                if self.evpn_adj_rib_in.remove(peer, &key).is_some() {
+                    info!(peer = %peer, route = %route.nlri, "evpn route withdrawn (NO_LLGR)");
+                    if let Some(h) = super::bmp_tap::tap(self.bmp.as_ref()) {
+                        h.evpn_post(peer, &route.nlri, None);
+                    }
+                }
+            } else if !route.communities.contains(&LLGR_STALE) {
+                route.communities.push(LLGR_STALE);
+                route.local_pref = 0;
+                if let Some(h) = super::bmp_tap::tap(self.bmp.as_ref()) {
+                    h.evpn_post(peer, &route.nlri, Some(&route));
+                }
+                self.evpn_adj_rib_in.insert(peer, key, route);
+            }
+        }
+        self.settle_mobility();
+    }
+
+    /// The VPN part of `llgr_mark`.
+    fn llgr_mark_vpn(&mut self, peer: IpAddr, family: AddressFamily) {
+        use crate::message::{COMMUNITY_LLGR_STALE as LLGR_STALE, COMMUNITY_NO_LLGR as NO_LLGR};
+        let copies: Vec<_> = self
+            .vpn_stale
+            .get(&peer)
+            .into_iter()
+            .flatten()
+            .filter(|c| super::vpn_out::vpn_family(c.0 .1) == family)
+            .copied()
+            .collect();
+        for c in copies {
+            let Some(mut r) = self
+                .vpn_adj_rib_in
+                .get(&peer)
+                .and_then(|t| t.get(&c.0))
+                .and_then(|ids| ids.get(&c.1))
+                .cloned()
+            else {
+                continue;
+            };
+            if r.route.communities.contains(&NO_LLGR) {
+                if let Some(set) = self.vpn_stale.get_mut(&peer) {
+                    set.remove(&c);
+                }
+                self.drop_vpn(peer, &c);
+            } else if !r.route.communities.contains(&LLGR_STALE) {
+                r.route.communities.push(LLGR_STALE);
+                if let Some(h) = super::bmp_tap::tap(self.bmp.as_ref()) {
+                    h.vpn_post(peer, &c, Some(&r));
+                }
+                self.vpn_adj_rib_in.insert(peer, c, r);
+                self.select_vpn(&c.0);
+            }
+        }
+    }
+
+    /// The unicast part of `llgr_mark`.
+    fn llgr_mark_unicast(&mut self, peer: IpAddr, family: AddressFamily) {
+        use crate::message::{COMMUNITY_LLGR_STALE as LLGR_STALE, COMMUNITY_NO_LLGR as NO_LLGR};
+        let keys: Vec<(IpNet, u32)> = self
+            .stale
+            .get(&peer)
+            .into_iter()
+            .flatten()
+            .filter(|(p, _)| family_of(*p) == family)
+            .copied()
+            .collect();
+        for (prefix, id) in keys {
+            let Some(route) = self
+                .adj_rib_in
+                .get_mut(&peer)
+                .and_then(|t| t.get_mut(&prefix))
+                .and_then(|paths| paths.iter_mut().find(|(i, _)| *i == id))
+                .map(|(_, r)| r)
+            else {
+                continue;
+            };
+            if route.communities.contains(&NO_LLGR) {
+                if let Some(set) = self.stale.get_mut(&peer) {
+                    set.remove(&(prefix, id));
+                }
+                if self.remove_path(peer, prefix, id).is_some() {
+                    info!(peer = %peer, %prefix, path_id = id, "bgp: withdrew stale route carrying NO_LLGR");
+                    self.recompute_and_propagate(prefix);
+                }
+            } else if !route.communities.contains(&LLGR_STALE) {
+                route.communities.push(LLGR_STALE);
+                let route = route.clone();
+                if let Some(h) = super::bmp_tap::tap(self.bmp.as_ref()) {
+                    h.route_post(peer, prefix, id, Some(&route));
+                }
+                self.recompute_and_propagate(prefix);
+            }
+        }
     }
 
     /// The retaining half of `peer_disconnected`: `families` stay, marked
@@ -774,13 +1014,35 @@ impl BgpRib {
             self.mark_rtc_stale(peer);
         }
         let now = Instant::now();
-        self.gr_deadline
-            .insert(peer, now + Duration::from_secs(u64::from(gr.time)));
+        // RFC 9494 §4.2: a family still in its long-lived phase from the
+        // previous session keeps that deadline (routes learned since get
+        // marked below); the others start the restart phase.
+        let local = self.llgr_local;
+        let timers = self.gr_deadline.entry(peer).or_default();
+        let mut long = Vec::new();
+        for &f in families {
+            if timers.get(&f).is_some_and(|t| t.phase == GrPhase::Llgr) {
+                long.push(f);
+                continue;
+            }
+            let restart = if gr.has(f) { gr.time } else { 0 };
+            timers.insert(
+                f,
+                GrTimer {
+                    phase: GrPhase::Restart,
+                    until: now + Duration::from_secs(u64::from(restart)),
+                    llst: Duration::from_secs(u64::from(gr.llgr_time(f, local))),
+                },
+            );
+        }
+        for f in long {
+            self.llgr_mark(peer, f);
+        }
         info!(
             peer = %peer, families = ?families, restart_time = gr.time,
             "bgp: peer down, retaining routes as stale"
         );
-        // A restart time of 0 keeps nothing.
+        // A restart time of 0 keeps nothing (but its long-lived phase).
         self.gr_tick_at(now);
     }
 }

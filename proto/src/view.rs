@@ -296,8 +296,10 @@ mod tests {
                     family: crate::AddressFamily::Ipv4Unicast,
                     forwarding: true,
                 }],
+                long_lived: None,
             }),
             stale_prefixes: 4,
+            llgr_stale_prefixes: 0,
             status: PeerIdleStatus::AdminShutdown,
             msg_received: crate::bgp::MessageCounts::default(),
             msg_sent: crate::bgp::MessageCounts {

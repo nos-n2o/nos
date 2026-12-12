@@ -1964,8 +1964,12 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
              restart-time (default 120s, also what we advertise) and sends End-of-RIB, or \
              stale-time (default 180s) passes after it returns. selection-deferral-time (default \
              360s) bounds how long a restarting instance waits for its peers' End-of-RIB. \
-             `disable` turns it off: no capability is advertised and nothing is kept. Changing \
-             it restarts the instance's sessions.",
+             `disable` turns it off: no capability is advertised and nothing is kept. \
+             long-lived-stale-time (RFC 9494, unset = off) keeps a peer's routes that long more, \
+             as least-preferred `LLGR_STALE` routes, once restart-time ran out; routes tagged \
+             `NO_LLGR` go at that point. llgr-partial-deployment (needs long-lived-stale-time) \
+             sends such a route to an iBGP peer without LLGR with `NO_EXPORT` and LOCAL_PREF 0 \
+             instead of withdrawing it. Changing it restarts the instance's sessions.",
         ),
         Topic::BgpInstanceConfederation => (
             "Make a BGP instance a member of an RFC 5065 confederation.",
