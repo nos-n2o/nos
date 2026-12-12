@@ -120,6 +120,21 @@ fn feature_gated_binaries_are_the_dev_binaries() {
     assert_eq!(gated, dev);
 }
 
+/// File capabilities are reachable by group `nos` only. The `Dockerfile` does not set these modes.
+#[test]
+fn capability_binaries_are_group_nos_only() {
+    let m = manifest();
+    for set in [&m["binaries"], &m["dev"]["binaries"]] {
+        for (name, b) in object(set).iter().filter(|(_, b)| !b["caps"].is_null()) {
+            assert_eq!(
+                (&b["mode"], &b["group"]),
+                (&"0750".into(), &"nos".into()),
+                "{name}"
+            );
+        }
+    }
+}
+
 #[test]
 fn users_match_the_dockerfile_and_the_role_table() {
     let m = manifest();

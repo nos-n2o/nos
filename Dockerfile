@@ -60,7 +60,7 @@ FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af6
 # the shared client user (CLI, nos-provision, nos-e2e execs). All share primary
 # group `nos`, which owns the 0660 IPC sockets.
 # /run/nos is 1770 `nos-wd:nos`: children create sockets there but cannot
-# unlink each other's. /var/lib/nos is `nos-wd:nos` 0755 and the watchdog makes
+# unlink each other's. /var/lib/nos is `nos-wd:nos` 0750 and the watchdog makes
 # `/var/lib/nos/<role>` (0700, `nos-<role>`) at startup, also on a volume an
 # older image left behind (needs cap_chown below).
 RUN groupadd --system --gid 991 nos \
@@ -92,7 +92,7 @@ RUN groupadd --system --gid 991 nos \
     && useradd --system --uid 10024 --gid nos --no-create-home --home-dir /nonexistent nos-sflowd \
     && mkdir -p /run/nos /var/lib/nos \
     && chown nos-wd:nos /run/nos && chmod 1770 /run/nos \
-    && chown nos-wd:nos /var/lib/nos
+    && chown nos-wd:nos /var/lib/nos && chmod 0750 /var/lib/nos
 
 COPY --from=builder /app/target/release/nos-configd    /usr/local/bin/nos-configd
 COPY --from=builder /app/target/release/nos-bgpd       /usr/local/bin/nos-bgpd
