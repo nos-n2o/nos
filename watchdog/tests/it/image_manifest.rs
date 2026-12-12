@@ -9,6 +9,7 @@ use serde_json::Value;
 
 const MANIFEST: &str = include_str!("../../../packaging/manifest.json");
 const DOCKERFILE: &str = include_str!("../../../Dockerfile");
+const DEV_FEATURES: &str = include_str!("../../../tools/ci/dev-features.txt");
 const COMPOSE: &str = include_str!("../../../docker-compose.yml");
 const PREFLIGHT: &str = include_str!("../../../tools/ci/e2e-preflight.sh");
 
@@ -78,6 +79,45 @@ fn binaries_and_capabilities_match_the_dockerfile() {
         "runtime stage"
     );
     assert_eq!(declared(&m["dev"]["binaries"]), installed(lab), "lab stage");
+}
+
+/// A binary that exists only for tests and labs has `required-features`, so a plain
+/// `cargo build --workspace` leaves it out; those are exactly the manifest's `dev.binaries` (#2011).
+#[test]
+#[allow(
+    clippy::disallowed_types,
+    reason = "`cargo metadata` is the independent oracle for the bin targets (#228)"
+)]
+fn feature_gated_binaries_are_the_dev_binaries() {
+    let out = std::process::Command::new(env!("CARGO"))
+        .args(["metadata", "--no-deps", "--format-version", "1"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .expect("cargo metadata");
+    assert!(out.status.success(), "cargo metadata failed");
+    let meta: Value = serde_json::from_slice(&out.stdout).expect("cargo metadata JSON");
+    let features: BTreeSet<&str> = DEV_FEATURES.trim().split(',').collect();
+    let mut gated = BTreeSet::new();
+    for package in meta["packages"].as_array().expect("packages") {
+        let targets = package["targets"].as_array().expect("targets");
+        for t in targets.iter().filter(|t| t["kind"][0] == "bin") {
+            let name = t["name"].as_str().expect("target name");
+            if t["required-features"].is_null() {
+                assert!(!name.ends_with("-stub"), "{name} is not feature-gated");
+                continue;
+            }
+            let feature = format!("{}/stub", package["name"].as_str().expect("name"));
+            assert!(
+                features.contains(feature.as_str()),
+                "dev-features.txt lacks {feature}"
+            );
+            gated.insert(name.to_owned());
+        }
+    }
+    let dev: BTreeSet<String> = declared(&manifest()["dev"]["binaries"])
+        .into_keys()
+        .collect();
+    assert_eq!(gated, dev);
 }
 
 #[test]

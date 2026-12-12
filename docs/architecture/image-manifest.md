@@ -13,6 +13,7 @@
 
 ## Changing it
 
+- A binary in `dev.binaries` is built only with the features of `dev.cargo_features`.
 - A new daemon, capability, user, sysctl or kernel module goes in the `Dockerfile` (or compose, or `tools/ci/e2e-preflight.sh`) **and** the manifest.
 - `cargo test -p nos-watchdog --test it image_manifest` fails when they disagree.
 - Not checked by a test, so review by hand: `directories`, `files`, `external_programs`, `host`, `kernel.features`, `kernel.min_version`, `dev.tools`.

@@ -29,8 +29,7 @@
     "nos-fdbd": { "caps": ["net_admin"] },
     "nos-restd": { "caps": ["net_raw"] },
     "nos-sshd": {},
-    "nos": { "mode": "2755", "group": "nos" },
-    "nos-provision": {}
+    "nos": { "mode": "2755", "group": "nos" }
   },
 
   "modules": {
@@ -151,7 +150,8 @@
       "nos-radius-stub": {},
       "nos-tacacs-stub": {},
       "nos-ztp-stub": { "caps": ["net_bind_service"] },
-      "nos-ntp-stub": { "caps": ["net_bind_service"] }
+      "nos-ntp-stub": { "caps": ["net_bind_service"] },
+      "nos-provision": {}
     },
     "tools": ["pamtester", "sh", "bash", "coreutils", "grep", "getent", "ip", "ping", "arping", "tcpdump"]
   }

@@ -8,6 +8,8 @@ license.workspace = true
 [features]
 # Test-only flags/env (e2e, system test); never in a release build (#1214).
 dev-args = []
+# Test/lab-only binary: never built by a plain `cargo build` (#2011).
+stub = []
 
 [lints]
 workspace = true
@@ -35,3 +37,10 @@ path = "src/lib.rs"
 [[bin]]
 name = "nos-provision"
 path = "src/main.rs"
+required-features = ["stub"]
+
+# Its tests spawn the binary.
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+required-features = ["stub"]

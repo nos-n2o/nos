@@ -5,6 +5,10 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Test/lab-only binary: never built by a plain `cargo build` (#2011).
+stub = []
+
 [lints]
 workspace = true
 
@@ -19,3 +23,4 @@ thiserror = { workspace = true }
 [[bin]]
 name = "nos-radius-stub"
 path = "src/bin/nos-radius-stub.rs"
+required-features = ["stub"]
