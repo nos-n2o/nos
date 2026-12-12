@@ -27,7 +27,8 @@ A single fixed process (like `nos-stpd`): every `acl in`/`acl out` on an `Interf
 - Optimiser passes, invariants and `ponytail:` ceilings: [docs/internals/acl-optimiser.md](../docs/internals/acl-optimiser.md); `tests/it/equivalence.rs` guards it.
 - Flowspec redirect (#1984): `pbr::flow_redirects` -> `Plan.redirects`, `flowspec::lower` marks; slots 192..=255 (ACLs 1..=191): `docs/protocols/acl.md`.
 - PBR (#1790): `pbr.rs` (slots, `desired`, the 5 s task), `PbrKernel` in `driver/linux.rs`; marks are `Compiled.rule_marks` (set by the plan), a PBR rule is never trailing.
-- Mirror and storm control (#1777, #1778): `l2.rs` (pure, chain-0 prios 4 to 7), `engine_l2.rs`, `err_disable.rs`; ACL `mirror` is `Compiled.mirror_dests`. Details: [docs/internals/l2-protect.md](../docs/internals/l2-protect.md).
+- sFlow sampling (#1800): `Plan.sflow` (`sflow_plan`: only with a collector and an interface) becomes prio 8 on each sampled device, ingress only: keyless flower, `Sample` (psample group `nos_proto::SFLOW_PSAMPLE_GROUP`, trunc 128) then `Gact(Unspec)`, so storm, flowspec and the ACL still run. `nos-sflowd` reads the samples.
+- Mirror and storm control (#1777, #1778): `l2.rs` (pure, chain-0 prios 4 to 8), `engine_l2.rs`, `err_disable.rs`; ACL `mirror` is `Compiled.mirror_dests`. Details: [docs/internals/l2-protect.md](../docs/internals/l2-protect.md).
 
 ## Rules that bite
 

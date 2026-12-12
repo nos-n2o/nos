@@ -8,10 +8,10 @@ use super::*;
 use crate::driver::{Call, NoopDriver};
 use crate::l2::{
     StormClass, DROP_COOKIE, POLICE_COOKIE, PRIO_BROADCAST, PRIO_MIRROR, PRIO_MULTICAST4,
-    PRIO_MULTICAST6,
+    PRIO_MULTICAST6, PRIO_SFLOW,
 };
 use crate::link_client::LinkTable;
-use crate::plan::{Device, MirrorDest, MirrorPlan, Plan, StormPlan};
+use crate::plan::{Device, MirrorDest, MirrorPlan, Plan, SflowPlan, StormPlan};
 
 use Direction::{In, Out};
 
@@ -97,6 +97,35 @@ fn storm_limits_install_per_class_and_clear_with_the_plan() {
 
     e.sync(&Plan::default(), &l);
     assert!(e.driver().l2.is_empty(), "the limits are removed");
+}
+
+#[test]
+fn sflow_samples_ingress_of_each_device_and_clears_with_the_plan() {
+    let mut e = Engine::new(NoopDriver::default());
+    let l = links(&[link("eth0", 4, None), link("eth1", 5, None)]);
+    let plan = Plan {
+        sflow: Some(SflowPlan {
+            rate: 512,
+            devices: vec![Device::Kernel("eth0".into()), Device::Kernel("nope".into())],
+        }),
+        ..Plan::default()
+    };
+    e.sync(&plan, &l);
+    let held = &e.driver().l2;
+    assert_eq!(held.len(), 1, "an absent device is skipped");
+    assert_eq!(held[&(4, In, PRIO_SFLOW)], L2Filter::Sflow { rate: 512 });
+    e.driver_mut().calls.clear();
+    e.sync(&plan, &l);
+    assert_eq!(e.driver().calls.len(), 0, "nothing changed");
+    let mut faster = plan.clone();
+    faster.sflow.as_mut().unwrap().rate = 1;
+    e.sync(&faster, &l);
+    assert_eq!(
+        e.driver().l2[&(4, In, PRIO_SFLOW)],
+        L2Filter::Sflow { rate: 1 }
+    );
+    e.sync(&Plan::default(), &l);
+    assert!(e.driver().l2.is_empty(), "the filter is removed");
 }
 
 #[test]

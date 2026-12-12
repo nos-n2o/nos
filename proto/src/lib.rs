@@ -198,6 +198,7 @@ pub use schema::{
 };
 pub use sflow::{
     SflowCollectorStatus, SflowEvent, SflowInterfaceStatus, SflowRequest, SflowStatus,
+    SFLOW_PSAMPLE_GROUP,
 };
 pub use stp::{
     StpEvent, StpInstance, StpInstancePort, StpMst, StpPortCounters, StpPortInfo, StpRequest,

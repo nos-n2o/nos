@@ -43,6 +43,8 @@ pub struct Plan {
     pub storm: BTreeMap<String, StormPlan>,
     /// Mirror sessions (#1777), in config order.
     pub mirrors: Vec<MirrorPlan>,
+    /// sFlow ingress sampling (#1800); `None` without a collector or interface.
+    pub sflow: Option<SflowPlan>,
     /// Policy-based routing targets with their mark slots (#1790).
     pub pbr: BTreeMap<crate::pbr::Target, u8>,
     /// Where a flowspec redirect to a Route Target goes (#1984).
@@ -61,6 +63,13 @@ pub struct StormPlan {
     pub multicast: Option<u32>,
     pub burst: Option<u32>,
     pub action: StormAction,
+}
+
+/// The sampled devices and rate of `Config.sflow`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SflowPlan {
+    pub rate: u32,
+    pub devices: Vec<Device>,
 }
 
 /// Where a session's copies go.
@@ -116,6 +125,31 @@ pub fn storm_plans(cfg: &Config) -> BTreeMap<String, StormPlan> {
         }
     }
     out
+}
+
+/// The sFlow sampling plan: sampled only when a collector exists.
+pub fn sflow_plan(cfg: &Config) -> Option<SflowPlan> {
+    let s = &cfg.sflow;
+    if s.collectors.is_empty() || s.interfaces.is_empty() {
+        return None;
+    }
+    Some(SflowPlan {
+        rate: s.sampling_rate,
+        devices: s
+            .interfaces
+            .iter()
+            .map(|n| {
+                if cfg.port_aggregates.iter().any(|a| &a.name == n) {
+                    Device::Aggregate {
+                        name: n.clone(),
+                        tag: 0,
+                    }
+                } else {
+                    Device::Kernel(n.clone())
+                }
+            })
+            .collect(),
+    })
 }
 
 /// Every mirror session as sources and destination.
@@ -286,6 +320,7 @@ impl Compiler {
             flowspec: flowspec_devices(cfg),
             storm: storm_plans(cfg),
             mirrors: mirror_plans(cfg),
+            sflow: sflow_plan(cfg),
             redirects: crate::pbr::flow_redirects(cfg, &pbr),
             pbr,
             pbr_acls: cfg

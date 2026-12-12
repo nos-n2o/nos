@@ -1,7 +1,8 @@
-//! Storm control (#1778) and port mirroring (#1777) as chain-0 filters (pure):
-//! prio 4 mirrors a device's frames, prios 5 to 7 police broadcast and
-//! multicast. Chain 0 is shared with the ACL entry (prio 100), flowspec
-//! (10..99), `nos-interfaced` (1, 3): the four priorities here are free.
+//! Storm control (#1778), port mirroring (#1777) and sFlow sampling (#1800)
+//! as chain-0 filters (pure): prio 4 mirrors a device's frames, prios 5 to 7
+//! police broadcast and multicast, prio 8 samples to psample. Chain 0 is
+//! shared with the ACL entry (prio 100), flowspec (10 to 99), `nos-interfaced`
+//! (1, 3): the priorities here are free.
 
 use nos_tc::{
     Action, ActionKind, Filter, FilterStats, FlowerKeys, Kind, Protocol, RateUnit, Request, Verdict,
@@ -17,6 +18,10 @@ pub const PRIO_BROADCAST: u16 = 5;
 pub const PRIO_MULTICAST4: u16 = 6;
 /// IPv6 multicast MACs (`33:33`/16), storm control.
 pub const PRIO_MULTICAST6: u16 = 7;
+/// sFlow ingress sampling: after the storm filters, before flowspec and the ACL.
+pub const PRIO_SFLOW: u16 = 8;
+/// Bytes of a sampled packet handed to psample (the sFlow header record).
+pub const SFLOW_TRUNC: u32 = 128;
 
 /// Cookie of the police action: its count is every frame of the class.
 pub const POLICE_COOKIE: &[u8] = b"sp";
@@ -87,6 +92,9 @@ pub enum L2Filter {
         rate: u32,
         burst: u32,
     },
+    /// sFlow: one packet in `rate` goes to psample group
+    /// `SFLOW_PSAMPLE_GROUP`, then classification goes on.
+    Sflow { rate: u32 },
 }
 
 /// The cookie of a mirror action: its destination ifindex.
@@ -108,6 +116,18 @@ pub fn requests(ifindex: u32, dir: Direction, prio: u16, filter: &L2Filter) -> V
                 // Unspec: counted, then the storm filters and the ACL run.
                 .chain([Action::new(ActionKind::Gact(Verdict::Unspec))])
                 .collect(),
+        ),
+        L2Filter::Sflow { rate } => (
+            FlowerKeys::default(),
+            vec![
+                Action::new(ActionKind::Sample {
+                    rate: *rate,
+                    trunc: SFLOW_TRUNC,
+                    group: nos_proto::SFLOW_PSAMPLE_GROUP,
+                }),
+                // Unspec: counted, then the storm filters, flowspec and the ACL run.
+                Action::new(ActionKind::Gact(Verdict::Unspec)),
+            ],
         ),
         L2Filter::Storm { class, rate, burst } => (
             class.keys(),
@@ -153,7 +173,7 @@ pub fn delete(ifindex: u32, dir: Direction, prio: u16) -> Request {
 }
 
 fn ours(r: &FilterStats) -> bool {
-    r.chain == 0 && (PRIO_MIRROR..=PRIO_MULTICAST6).contains(&r.prio)
+    r.chain == 0 && (PRIO_MIRROR..=PRIO_SFLOW).contains(&r.prio)
 }
 
 /// The priorities of `rows` (a chain-0 dump) holding our filters.
@@ -188,6 +208,30 @@ pub fn mirror_counts(rows: &[FilterStats]) -> std::collections::BTreeMap<u32, (u
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sflow_samples_then_falls_through() {
+        let f = L2Filter::Sflow { rate: 4096 };
+        let [Request::AddFilter(r)] = &requests(3, Direction::In, PRIO_SFLOW, &f)[..] else {
+            panic!("one add");
+        };
+        assert_eq!((r.prio, r.chain, r.ifindex), (8, 0, 3));
+        assert_eq!(
+            r.actions[0].kind,
+            ActionKind::Sample {
+                rate: 4096,
+                trunc: SFLOW_TRUNC,
+                group: nos_proto::SFLOW_PSAMPLE_GROUP
+            }
+        );
+        assert_eq!(r.actions[1].kind, ActionKind::Gact(Verdict::Unspec));
+        let rows = vec![FilterStats {
+            chain: 0,
+            prio: PRIO_SFLOW,
+            ..FilterStats::default()
+        }];
+        assert_eq!(prios_from(&rows), [8], "an old sflow filter is adopted");
+    }
+
     #[test]
     fn delete_names_the_priority_and_the_storm_classes_are_named() {
         let Request::DelFilter {

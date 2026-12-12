@@ -4,7 +4,7 @@ User guide: [Port mirroring](../protocols/mirror.md), [L2 switching](../protocol
 
 ## nos-acld (`acl/src/l2.rs`, `engine_l2.rs`)
 
-- Chain 0 priorities (protocol `all`): 4 mirror (both hooks), 5 broadcast, 6 IPv4 multicast MACs (`01:00:5e:00:00:00/ff:ff:ff:80:00:00`), 7 IPv6 multicast MACs (`33:33:00:00:00:00/ff:ff:00:00:00:00`); free of `nos-interfaced` (1, 3), flowspec (10..99) and the ACL entry (100).
+- Chain 0 priorities (protocol `all`): 4 mirror (both hooks), 5 broadcast, 6 IPv4 multicast MACs (`01:00:5e:00:00:00/ff:ff:ff:80:00:00`), 7 IPv6 multicast MACs (`33:33:00:00:00:00/ff:ff:00:00:00:00`), 8 sFlow sampling (#1800: ingress only, `[sample group SFL trunc 128, gact unspec]`, no cookie); free of `nos-interfaced` (1, 3), flowspec (10..99) and the ACL entry (100).
 - Mirror filter: `[Mirror dest..., gact unspec]` (cookie = destination ifindex), so the next priorities still run. Storm filter: `[police (conform continue, exceed pipe) cookie "sp", gact drop cookie "sd"]`; the drop counter is the `gact` action's.
 - `Engine::sync` keeps `held` per `(device, direction, prio)`; a pass sets what differs and removes what is gone. A previous run's filters are adopted at start (`held` with unknown content) and rewritten or removed. Filters stay on a stop or crash (fail closed).
 - Destination: SPAN = the named interface's ifindex from the link table; ERSPAN = the link whose `LinkState.mirror_session` is the session. Source = interface or the bond of an aggregate (`LinkTable::bond`).

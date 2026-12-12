@@ -35,6 +35,10 @@ pub struct Sample {
     pub cookie: Option<Vec<u8>>,
     /// The packet from its MAC header, truncated as the action says.
     pub data: Vec<u8>,
+    /// The action's sampling rate (one in N); 0 when the kernel sent none.
+    pub rate: u32,
+    /// The packet's length before truncation; 0 when the kernel sent none.
+    pub orig_size: u32,
 }
 
 /// The `CTRL_CMD_GETFAMILY` request for `name`.
@@ -130,6 +134,8 @@ pub(crate) fn samples(buf: &[u8], family: u16) -> io::Result<Vec<Sample>> {
             out_ifindex: get(PSAMPLE_ATTR_OIFINDEX),
             cookie: find(&a, PSAMPLE_ATTR_USER_COOKIE).map(<[u8]>::to_vec),
             data: find(&a, PSAMPLE_ATTR_DATA).unwrap_or_default().to_vec(),
+            rate: get(PSAMPLE_ATTR_SAMPLE_RATE),
+            orig_size: get(PSAMPLE_ATTR_ORIGSIZE),
         });
     }
     Ok(out)

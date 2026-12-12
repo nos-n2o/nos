@@ -18,7 +18,7 @@ A leaf crate (only `netlink-sys`, no NOS dependencies, like `nos-l2-socket`): th
 - Fall-through facts (spike, #563): a miss inside a `goto chain` target ends classification (no fall back to later chain-0 filters); an `Unspec` filter falls through to the next filter of its chain. Details in `docs/architecture/linux-drivers.md`.
 - `encode` refuses (`InvalidInput`) what the kernel would reject less clearly: long cookie, chain ≥ 2^28, inverted range, exact port without tcp/udp, prefix too long, police rate or burst 0, DSCP over 63, `vlan_id` over 4094 or without `Dot1Q`/`Dot1Ad`, either with an L3/L4 key, mirred ifindex 0.
 - `send(&Request, tolerate)` and `dump(ifindex, hook, chain) -> Vec<FilterStats>` **block**: call them from `spawn_blocking`.
-- psample (generic netlink, hand-decoded, #544): `psample() -> Psample { family, group, user_cookie }` (`CTRL_CMD_GETFAMILY`; `ENOENT` until the module loads; `user_cookie` = `CTRL_ATTR_MAXATTR` reaches `PSAMPLE_ATTR_USER_COOKIE`), `SampleSocket::open` joins `packets` (`CAP_NET_ADMIN`), `recv() -> Vec<Sample { group, in_ifindex, out_ifindex, cookie, data }>` (blocking; `ENOBUFS` = drops, socket still usable).
+- psample (generic netlink, hand-decoded, #544): `psample() -> Psample { family, group, user_cookie }` (`CTRL_CMD_GETFAMILY`; `ENOENT` until the module loads; `user_cookie` = `CTRL_ATTR_MAXATTR` reaches `PSAMPLE_ATTR_USER_COOKIE`), `SampleSocket::open` joins `packets` (`CAP_NET_ADMIN`), `recv() -> Vec<Sample { group, in_ifindex, out_ifindex, cookie, data, rate, orig_size }>` (`rate`/`orig_size` are 0 when the kernel sends none, #1800) (blocking; `ENOBUFS` = drops, socket still usable).
 - `FilterStats`: one row per **action** (`chain, prio, handle, action, cookie, packets, bytes`); `TCA_STATS_PKT64` wins over the 32-bit `gnet_stats_basic` count. A missing chain dumps as an empty list.
 
 ## Priorities in use (chain 0, first match wins)
@@ -33,6 +33,7 @@ A leaf crate (only `netlink-sys`, no NOS dependencies, like `nos-l2-socket`): th
 | `nos-interfaced` | bond egress / member ingress (#895) | 3 | `flower vlan_id` + `mirred` redirect / `gact drop` |
 | `nos-interfaced` | VRRP macvlan ingress (#1766) | 5, 6, 7 | `flower dst_ip` + `gact drop` (IPv4), ND `icmp_type 135/136` + `gact ok`, `dst_ip` + drop (IPv6): accept-mode off |
 | `nos-acld` flowspec (#561, part B) | ingress | 10..99 | one flower prio per rule, directly in chain 0 (a `goto chain` miss would skip the ACL); a stopping rule jumps to chain 999, which jumps to the live ACL chain |
+| `nos-acld` sFlow (#1800) | ingress | 8 | keyless flower, `Sample` (group `SFLOW_GROUP`) then `Gact(Unspec)`: samples every packet before storm, flowspec and the ACL, then falls through |
 | `nos-acld` (#541) | ingress/egress | 100 | keyless flower `goto chain` 1000/1001; a PBR rule adds `skbedit mark` (byte 2, `0x00FF0000`, #1790); a flowspec redirect adds it too (slots 192..255, #1984) |
 
 - One protocol per priority: a delete names the protocol the filters were added with (the kernel answers `EINVAL`, which a caller that tolerates a missing priority hides).

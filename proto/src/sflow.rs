@@ -5,6 +5,10 @@
 use nos_proto_derive::View;
 use serde::{Deserialize, Serialize};
 
+/// The psample group of `nos-acld`'s sFlow sampling filters ("SFL"); `nos-sflowd`
+/// reads only this group. Not `nos-acld`'s `log` group.
+pub const SFLOW_PSAMPLE_GROUP: u32 = 0x53_464c;
+
 /// One configured collector, as `nos-sflowd` sees it.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
