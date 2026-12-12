@@ -680,7 +680,7 @@ async fn run_query(action: Resolved, mode: Mode, socket: &Path, watchdog_socket:
             level,
             needle,
         } => {
-            show_log(watchdog_socket, source, follow, last, level, needle).await;
+            show_log(socket, watchdog_socket, source, follow, last, level, needle).await;
             Outcome::Continue(mode)
         }
         Resolved::ShowBgpSummary { instance } => {
@@ -2106,7 +2106,17 @@ async fn show_port_aggregate(watchdog_socket: &Path, name: Option<&str>) {
 /// `show_route`/`show_interface`'s convention) via the watchdog broker, then
 /// either prints a one-shot buffer snapshot or streams a live tail until the
 /// user presses Ctrl-C or the connection is lost.
+/// The zone `Config.timezone` names (#1774); UTC when `nos-configd` is
+/// unreachable or the name is unknown, so a `show` never fails on it.
+async fn display_zone(config_socket: &Path) -> jiff::tz::TimeZone {
+    match client::fetch_running_config(config_socket).await {
+        Ok(cfg) => format::zone(&cfg.timezone),
+        Err(_) => jiff::tz::TimeZone::UTC,
+    }
+}
+
 async fn show_log(
+    config_socket: &Path,
     watchdog_socket: &Path,
     source: Option<String>,
     follow: bool,
@@ -2119,6 +2129,7 @@ async fn show_log(
         return;
     }
     let n = last.unwrap_or(DEFAULT_LOG_LAST);
+    let tz = display_zone(config_socket).await;
     let filtered = level.is_some() || needle.is_some();
     let Some(log_socket) = resolve_service(watchdog_socket, ServiceRef::Log, "nos-logd").await
     else {
@@ -2134,13 +2145,13 @@ async fn show_log(
                 let logs = if filtered {
                     let kept = logs
                         .into_iter()
-                        .filter(|e| wanted(e, level, needle.as_deref()))
+                        .filter(|e| wanted(e, level, needle.as_deref(), &tz))
                         .collect();
                     trim(kept, n)
                 } else {
                     logs
                 };
-                println!("{}", format::render_log_entries(&logs));
+                println!("{}", format::render_log_entries_in(&logs, &tz));
             }
             Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
         }
@@ -2159,12 +2170,12 @@ async fn show_log(
         tokio::select! {
             event = reader.next() => match event {
                 Some(Ok(LogEvent::Logs(logs))) => {
-                    let kept = logs.into_iter().filter(|e| wanted(e, level, needle.as_deref())).collect();
-                    println!("{}", format::render_log_entries(&trim(kept, n)));
+                    let kept = logs.into_iter().filter(|e| wanted(e, level, needle.as_deref(), &tz)).collect();
+                    println!("{}", format::render_log_entries_in(&trim(kept, n), &tz));
                 }
                 Some(Ok(LogEvent::Line(entry))) => {
-                    if wanted(&entry, level, needle.as_deref()) {
-                        println!("{}", format::render_log_entry(&entry));
+                    if wanted(&entry, level, needle.as_deref(), &tz) {
+                        println!("{}", format::render_log_entry_in(&entry, &tz));
                     }
                 }
                 Some(Ok(LogEvent::Error(msg))) => {
@@ -2193,10 +2204,15 @@ const DEFAULT_LOG_LAST: usize = 200;
 
 /// Level (minimum severity) and `match` (case-insensitive, over the rendered
 /// line the user sees: time, level name and all).
-fn wanted(entry: &LogEntry, level: Option<LogLevel>, needle: Option<&str>) -> bool {
+fn wanted(
+    entry: &LogEntry,
+    level: Option<LogLevel>,
+    needle: Option<&str>,
+    tz: &jiff::tz::TimeZone,
+) -> bool {
     entry.matches(level, None)
         && needle.is_none_or(|n| {
-            format::render_log_entry(entry)
+            format::render_log_entry_in(entry, tz)
                 .to_lowercase()
                 .contains(&n.to_lowercase())
         })
@@ -3258,18 +3274,22 @@ async fn aaa_users(socket: &Path, action: Resolved) {
 }
 
 async fn show_history(socket: &Path) {
+    let tz = display_zone(socket).await;
+    let zone = tz.iana_name().unwrap_or("UTC").to_string();
     match client::list_history(socket).await {
         Ok(h) if h.is_empty() => println!("{}", format::none(None, "history yet")),
         Ok(h) => {
             println!(
                 "{:>5}  {:<20}  {:<10}  actor",
-                "index", "replaced (UTC)", "kind"
+                "index",
+                format!("replaced ({zone})"),
+                "kind"
             );
             for e in h {
                 println!(
                     "{:>5}  {:<20}  {:<10}  {}",
                     e.index,
-                    format::utc(e.time),
+                    format::wall(e.time, &tz),
                     e.kind,
                     e.actor
                 );
@@ -3761,13 +3781,15 @@ mod log_filter_tests {
         }
     }
 
+    const UTC: jiff::tz::TimeZone = jiff::tz::TimeZone::UTC;
+
     #[test]
     fn wanted_level_is_a_minimum() {
         let e = entry(LogLevel::Warn, "x");
-        assert!(wanted(&e, None, None));
-        assert!(wanted(&e, Some(LogLevel::Info), None));
-        assert!(wanted(&e, Some(LogLevel::Warn), None));
-        assert!(!wanted(&e, Some(LogLevel::Error), None));
+        assert!(wanted(&e, None, None, &UTC));
+        assert!(wanted(&e, Some(LogLevel::Info), None, &UTC));
+        assert!(wanted(&e, Some(LogLevel::Warn), None, &UTC));
+        assert!(!wanted(&e, Some(LogLevel::Error), None, &UTC));
     }
 
     #[test]
@@ -3781,10 +3803,10 @@ mod log_filter_tests {
             "established",
             "192.0.2.9",
         ] {
-            assert!(wanted(&e, None, Some(n)), "{n}");
+            assert!(wanted(&e, None, Some(n), &UTC), "{n}");
         }
-        assert!(!wanted(&e, None, Some("nosuchthing")));
-        assert!(!wanted(&e, Some(LogLevel::Error), Some("warn")));
+        assert!(!wanted(&e, None, Some("nosuchthing"), &UTC));
+        assert!(!wanted(&e, Some(LogLevel::Error), Some("warn"), &UTC));
     }
 
     #[test]

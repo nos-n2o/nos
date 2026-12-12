@@ -41,7 +41,7 @@ use crate::Topic;
 /// day keeps the date; after a rebase, or when the value is later than today,
 /// write today's date. `nos-config`'s `yang_snapshot` test pins a hash of the
 /// output and fails until the new hash is recorded; review checks the date.
-pub const YANG_REVISION: &str = "2026-12-11";
+pub const YANG_REVISION: &str = "2026-12-12";
 
 /// Maximum nesting rendered; the schema is a finite tree, so hitting it is a bug.
 const MAX_DEPTH: usize = 32;

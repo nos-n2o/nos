@@ -51,6 +51,8 @@ pub mod relay;
 pub mod rib;
 /// The configuration schema: every object an operator can configure.
 pub mod schema;
+/// sFlow agent query protocol (#1800).
+pub mod sflow;
 pub mod stp;
 pub mod udld;
 /// Field validators shared by the config ops.
@@ -177,10 +179,10 @@ pub use schema::{
     PolicyDefinition, PortAggregate, PortAggregateMode, PrefixList, PrefixListEntry, RadiusServer,
     Redistribute, RedistributeSource, RedistributeTarget, RemoteAsKind, RestApi, RoleAttribute,
     RouteImport, RoutingTable, RoutingTableDistance, RoutingTableEvpn, RoutingTableVpn, RpkiCache,
-    SegmentRouting, SourceAddress, SpfThrottle, SshServer, StaticNextHop, StaticRoute,
-    StaticRoutingInstance, StormAction, StpMode, Subinterface, SwitchingProfile,
-    SwitchingProfileMember, SyslogFacility, SyslogServer, SyslogTls, SyslogTransport,
-    TacacsAuthentication, TacacsServer, UdldMode, Urpf, User, UserRole, VlanTag,
+    SegmentRouting, SflowCollector, SflowSettings, SourceAddress, SpfThrottle, SshServer,
+    StaticNextHop, StaticRoute, StaticRoutingInstance, StormAction, StpMode, Subinterface,
+    SwitchingProfile, SwitchingProfileMember, SyslogFacility, SyslogServer, SyslogTls,
+    SyslogTransport, TacacsAuthentication, TacacsServer, UdldMode, Urpf, User, UserRole, VlanTag,
     CONNECT_RETRY_TIME_DEFAULT_SECS, DEAD_INTERVAL_DEFAULT, GR_RESTART_TIME_DEFAULT,
     GR_SELECTION_DEFERRAL_TIME_DEFAULT, GR_STALE_TIME_DEFAULT, HELLO_INTERVAL_DEFAULT,
     HOLD_TIME_DEFAULT, HOLD_TIME_FLOOR, LISTEN_IDLE_DEFAULT, LISTEN_LIMIT_DEFAULT,
@@ -193,6 +195,9 @@ pub use schema::{
 pub use schema::{
     BsrCandidate, MulticastInterface, MulticastRouting, PimInterface, RpCandidate, SptThreshold,
     StaticRp,
+};
+pub use sflow::{
+    SflowCollectorStatus, SflowEvent, SflowInterfaceStatus, SflowRequest, SflowStatus,
 };
 pub use stp::{
     StpEvent, StpInstance, StpInstancePort, StpMst, StpPortCounters, StpPortInfo, StpRequest,

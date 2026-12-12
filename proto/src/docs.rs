@@ -999,6 +999,26 @@ InterfaceL3Urpf,
     DnsServerRoutingTable,
     /// `DnsSearch`
     DnsSearch,
+    /// `Timezone`
+    Timezone,
+    /// `Sflow`
+    Sflow,
+    /// `SflowCollector`
+    SflowCollector,
+    /// `SflowCollectorAddress`
+    SflowCollectorAddress,
+    /// `SflowCollectorPort`
+    SflowCollectorPort,
+    /// `SflowCollectorRoutingTable`
+    SflowCollectorRoutingTable,
+    /// `SflowAgentAddress`
+    SflowAgentAddress,
+    /// `SflowSamplingRate`
+    SflowSamplingRate,
+    /// `SflowPollingInterval`
+    SflowPollingInterval,
+    /// `SflowInterface`
+    SflowInterface,
     /// `Ntp`
     Ntp,
     /// `NtpServers`

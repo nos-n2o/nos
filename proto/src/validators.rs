@@ -282,6 +282,24 @@ pub fn hostname_charset(value: &str) -> garde::Result {
     Ok(())
 }
 
+/// IANA zone names (#1774): letters, digits and `_ + - /` only, no `..`,
+/// no leading `/`. Whether the zone exists is `nos-configd`'s check (it
+/// carries the zone database); this only bounds what reaches it.
+pub fn timezone_charset(value: &str) -> garde::Result {
+    let ok = value
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '-' | '/'))
+        && !value.starts_with('/')
+        && !value.contains("..");
+    if ok {
+        Ok(())
+    } else {
+        Err(garde::Error::new(
+            "must be an IANA zone name such as Europe/Paris",
+        ))
+    }
+}
+
 /// Object-name rule (#387): non-empty, only ASCII letters, digits, `_` and
 /// `-`, and no leading `-` (a name may end up as an argv word or a path
 /// component, so `/`, `..`, whitespace and control characters never pass).

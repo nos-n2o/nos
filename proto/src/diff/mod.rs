@@ -146,6 +146,10 @@ pub struct ConfigDiff {
     pub isis_profiles: Vec<SectionDiff>,
     /// System-wide anycast gateway MAC change, if any (#1748). Appended.
     pub anycast_gateway_mac: Option<FieldDiff>,
+    /// System time zone change, if any (#1774). Appended.
+    pub timezone: Option<FieldDiff>,
+    /// Field-level, like `ntp`: `Config.sflow` (#1800). Appended.
+    pub sflow: Vec<FieldDiff>,
 }
 
 impl ConfigDiff {
@@ -188,6 +192,8 @@ impl ConfigDiff {
             && self.isis_instances.is_empty()
             && self.isis_profiles.is_empty()
             && self.anycast_gateway_mac.is_none()
+            && self.timezone.is_none()
+            && self.sflow.is_empty()
     }
 
     /// A copy of this diff keeping only the sections/fields covered by
@@ -385,6 +391,16 @@ impl ConfigDiff {
             } else {
                 None
             },
+            timezone: if scopes.contains(&DiffScope::Timezone) {
+                self.timezone.clone()
+            } else {
+                None
+            },
+            sflow: if scopes.contains(&DiffScope::Sflow) {
+                self.sflow.clone()
+            } else {
+                Vec::new()
+            },
         }
     }
 }
@@ -469,6 +485,10 @@ pub enum DiffScope {
     IsisProfiles,
     /// The system-wide anycast gateway MAC (#1748). Appended.
     AnycastGatewayMac,
+    /// The system time zone (#1774). Appended.
+    Timezone,
+    /// The sflow section (#1800). Appended.
+    Sflow,
 }
 
 /// The `FieldDiff` label `nos-watchdogd` keys on to decide whether a routing
@@ -564,7 +584,7 @@ mod tests {
             subsections: Vec::new(),
         };
         assert!(ConfigDiff::default().is_empty());
-        let setters: [Set; 37] = [
+        let setters: [Set; 39] = [
             |d, f, _| d.hostname = Some(f),
             |d, _, s| d.bgp_instances.push(s),
             |d, _, s| d.routing_tables.push(s),
@@ -602,6 +622,8 @@ mod tests {
             |d, _, s| d.isis_instances.push(s),
             |d, _, s| d.isis_profiles.push(s),
             |d, f, _| d.anycast_gateway_mac = Some(f),
+            |d, f, _| d.timezone = Some(f),
+            |d, f, _| d.sflow.push(f),
         ];
         for (i, set) in setters.iter().enumerate() {
             let mut d = ConfigDiff::default();

@@ -124,6 +124,46 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Add a DNS search domain.",
             "A name with no dot is tried with each search domain first. At most 6, each a valid DNS name. `delete` removes one.",
         ),
+        Topic::Timezone => (
+            "Set the system time zone.",
+            "An IANA zone name such as `Europe/Paris` or `Asia/Kolkata`; default `UTC`. `nos` shows `show logs` and `show history` times in it. REST, stored data and forwarded logs stay UTC. The commit fails for a name the zone database does not know.",
+        ),
+        Topic::Sflow => (
+            "sFlow v5 agent settings.",
+            "`nos-sflowd` samples ingress packets of the listed interfaces and polls their counters, then sends sFlow v5 datagrams to each collector. With no collector or no interface it does nothing. `show sflow` gives the state.",
+        ),
+        Topic::SflowCollector => (
+            "Add an sFlow collector.",
+            "At most 4. Each has a name (the key) and an address. `delete` removes one.",
+        ),
+        Topic::SflowCollectorAddress => (
+            "Set the collector's address.",
+            "A unicast IPv4 or IPv6 address.",
+        ),
+        Topic::SflowCollectorPort => (
+            "Set the collector's UDP port.",
+            "Default 6343.",
+        ),
+        Topic::SflowCollectorRoutingTable => (
+            "Send to a collector from inside a VRF.",
+            "Names a routing table; datagrams leave through its VRF. Default: the default namespace.",
+        ),
+        Topic::SflowAgentAddress => (
+            "Set the agent address.",
+            "The unicast address written in every datagram header. Required once a collector or an interface is set.",
+        ),
+        Topic::SflowSamplingRate => (
+            "Set the sampling rate.",
+            "One packet in N is sampled, N from 1 to 16777215 (1 samples every packet: lab use). Default 4096.",
+        ),
+        Topic::SflowPollingInterval => (
+            "Set the counter polling interval.",
+            "Seconds between counter samples of each interface, 1 to 3600. Default 30.",
+        ),
+        Topic::SflowInterface => (
+            "Add a sampled interface.",
+            "A physical interface or a port aggregate that exists; not a bond member. Ingress packets only. `delete` removes one.",
+        ),
         Topic::Ntp => (
             "NTP and NTS time client settings.",
             "With no server, `nos-ntpd` does nothing. `show ntp` gives the state.",

@@ -27,6 +27,7 @@ tokio-util = { workspace = true }
 futures            = { workspace = true }
 clap               = { workspace = true }
 anyhow             = { workspace = true }
+jiff               = { workspace = true }
 tracing-subscriber = { workspace = true }
 tempfile           = { workspace = true }
 

@@ -85,6 +85,7 @@ pub struct Sockets {
     pub vrrp: PathBuf,
     pub relay: PathBuf,
     pub mrouted: PathBuf,
+    pub sflow: PathBuf,
 }
 
 /// Everything one broker connection needs.
@@ -764,6 +765,7 @@ async fn resolve(ctx: &Ctx, service: &nos_proto::ServiceRef) -> Option<std::path
             &s.relay,
             &s.vrrp,
             &s.mrouted,
+            &s.sflow,
         )
         .await
 }

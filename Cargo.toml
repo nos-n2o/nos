@@ -98,6 +98,8 @@ rcgen               = { version = "0.14", default-features = false, features = [
 x509-parser         = "0.18"
 arc-swap            = "1"
 time                = "0.3"
+# Zone data embedded (`tzdb-bundle-always`): no /usr/share/zoneinfo in the image (#1774).
+jiff                = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
 
 # test dependencies
 tempfile    = "3"

@@ -10,7 +10,7 @@ module nos-config {
   description
     "NOS configuration tree, generated from the nos-proto schema.";
 
-  revision 2026-12-11 {
+  revision 2026-12-12 {
     description "Generated.";
   }
 
@@ -4286,5 +4286,47 @@ module nos-config {
   leaf anycast_gateway_mac {
     type string;
     description "Give EVPN SVI bridges one shared gateway MAC.";
+  }
+  leaf timezone {
+    type string;
+    description "Set the system time zone.";
+  }
+  container sflow {
+    description "sFlow v5 agent settings.";
+    list collectors {
+      key "name";
+      description "Add an sFlow collector.";
+      leaf name {
+        type string;
+      }
+      leaf address {
+        type inet:ip-address;
+        description "Set the collector's address.";
+      }
+      leaf port {
+        type uint16;
+        description "Set the collector's UDP port.";
+      }
+      leaf routing_table {
+        type string;
+        description "Send to a collector from inside a VRF.";
+      }
+    }
+    leaf agent_address {
+      type inet:ip-address;
+      description "Set the agent address.";
+    }
+    leaf sampling_rate {
+      type uint32;
+      description "Set the sampling rate.";
+    }
+    leaf polling_interval {
+      type uint32;
+      description "Set the counter polling interval.";
+    }
+    leaf-list interfaces {
+      type string;
+      description "Add a sampled interface.";
+    }
   }
 }
