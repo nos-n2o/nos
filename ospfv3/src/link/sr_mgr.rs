@@ -22,6 +22,9 @@ const RI_CAP_GR_CAPABLE: u32 = 1 << 31;
 const RI_CAP_GR_HELPER: u32 = 1 << 30;
 const RI_CAP_STUB_ROUTER: u32 = 1 << 29;
 
+/// Each router's SR algorithms and first SRGB range, as last logged.
+pub(super) type SrSeen = BTreeMap<Ipv4Addr, (Vec<u8>, Option<(u32, u32)>)>;
+
 /// The flexible-algorithm routes of every area and the algorithms this
 /// router takes part in.
 #[derive(Default)]
@@ -194,7 +197,7 @@ impl LinkManager {
             return;
         };
         let stores: Vec<Arc<Mutex<Lsdb>>> = self.lsdbs.lock().await.values().cloned().collect();
-        let mut seen: BTreeMap<Ipv4Addr, (Vec<u8>, Option<(u32, u32)>)> = BTreeMap::new();
+        let mut seen: SrSeen = BTreeMap::new();
         for store in stores {
             let db = SrDb::from_lsas(&store.lock().await.all());
             for (r, a) in db.algorithms {

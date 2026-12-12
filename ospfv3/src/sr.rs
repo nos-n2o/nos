@@ -125,7 +125,7 @@ impl SrSettings {
     /// and those of an algorithm it takes part in.
     pub fn own_sids(&self, participating: &[u8]) -> Vec<PrefixSid> {
         let mk = |algorithm, f: &SidCfg| PrefixSid {
-            flags: sid_flags(f),
+            flags: sid_flags(*f),
             algorithm,
             value: f.index,
             absolute: false,
@@ -144,7 +144,7 @@ impl SrSettings {
     }
 }
 
-fn sid_flags(f: &SidCfg) -> u8 {
+fn sid_flags(f: SidCfg) -> u8 {
     (if f.no_php { PREFIX_SID_FLAG_NP } else { 0 })
         | (if f.explicit_null {
             PREFIX_SID_FLAG_E
@@ -406,6 +406,7 @@ pub fn copied_sid_tlvs(db: &SrDb, prefix: Ipv6Net) -> Vec<u8> {
 /// unique per link, not per router: two neighbours of ours sharing one
 /// address on different links would confuse this; the kernel's EUI-64 ones do
 /// not clash.
+#[allow(clippy::implicit_hasher, reason = "plain std maps")]
 pub fn neighbor_of(
     hop: Ipv6Addr,
     root: Ipv4Addr,
@@ -424,6 +425,7 @@ pub fn neighbor_of(
 /// stack is empty (PHP), unless NP asks to keep the label or E for explicit
 /// null. A hop whose neighbour has no usable SRGB stays plain IP. Covers
 /// intra-area, inter-area (the ABR's copy) and external (the ASBR's) routes.
+#[allow(clippy::implicit_hasher, reason = "plain std maps")]
 pub fn attach_labels(
     root: Ipv4Addr,
     links: &HashMap<(Ipv4Addr, Ipv4Addr), Ipv6Addr>,

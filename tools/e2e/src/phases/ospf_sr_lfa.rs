@@ -550,7 +550,7 @@ fn lo6(n: usize) -> String {
 /// The static route router-c redistributes (an ASBR with a Prefix-SID of its own).
 const V3_EXTERNAL: &str = "2001:db8:ffc::99";
 /// Its Prefix-SID index: it keeps the label (NP) toward the ASBR.
-const V3_EXTERNAL_INDEX: usize = 50;
+const V3_EXTERNAL_INDEX: u32 = 50;
 
 /// Router `n` on `iface`: `address` (link `link`'s /64, `end` 1 or 2) in
 /// `profile` of `area`; extended LSAs, segment routing with the loopback's
@@ -569,6 +569,8 @@ fn v3_flags(
     let mut f = strings(&[
         "--interface",
         iface,
+        "--address",
+        &format!("10.63.{link}.{end}/24"),
         "--address6",
         &format!("2001:db8:63:{link}::{end}/64"),
         "--asn",
@@ -827,12 +829,8 @@ pub async fn ospfv3_sr(w: &mut World) -> anyhow::Result<()> {
     a.wait_new(&labelled(&d_lo, SRGB + 4), 0, 90).await?;
     a.wait_new(&labelled(&e_lo, SRGB + 5), 0, 90).await?;
     // The external /128's next hop is the ASBR itself; NP keeps the label.
-    a.wait_new(
-        &labelled(V3_EXTERNAL, SRGB + V3_EXTERNAL_INDEX as u32),
-        0,
-        90,
-    )
-    .await?;
+    a.wait_new(&labelled(V3_EXTERNAL, SRGB + V3_EXTERNAL_INDEX), 0, 90)
+        .await?;
 
     // Algorithm 0 (index 4) goes through router-b (a's eth1), algorithm 128
     // (index 104) around the excluded link through router-c (eth2).

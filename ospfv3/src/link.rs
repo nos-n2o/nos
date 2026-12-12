@@ -2562,8 +2562,7 @@ pub struct LinkManager {
     sr: std::sync::Mutex<crate::sr::SrSettings>,
     adj_labels: std::sync::Mutex<crate::sr::AdjLabels>,
     flex_state: std::sync::Mutex<BTreeMap<u8, Option<Ipv4Addr>>>,
-    #[allow(clippy::type_complexity, reason = "a log-dedup map, read once")]
-    sr_seen: std::sync::Mutex<BTreeMap<Ipv4Addr, (Vec<u8>, Option<(u32, u32)>)>>,
+    sr_seen: std::sync::Mutex<sr_mgr::SrSeen>,
     /// SPF runs counted by `note_spf`, and the last one's start and duration.
     spf_runs: AtomicU64,
     last_spf: std::sync::Mutex<Option<(Instant, Duration)>>,
@@ -3743,6 +3742,10 @@ impl LinkManager {
     /// a source area's intra-area prefixes into one LSA per range.
     /// `ponytail:` no up/down-bit loop prevention —
     /// `docs/internals/ospf.md`'s ABR ceilings.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one linear pass over the source and destination areas"
+    )]
     async fn originate_inter_area_lsas(&self, local_router_id: Ipv4Addr, done: &mut Originated) {
         let attached = self.attached_areas().await;
         let abr = self.is_backbone_abr().await;

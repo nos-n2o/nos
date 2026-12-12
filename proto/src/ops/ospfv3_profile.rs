@@ -259,8 +259,7 @@ impl Ospfv3ProfileOp {
             | Ospfv3ProfileOp::ClearCost { .. }
             | Ospfv3ProfileOp::SetPriority { .. }
             | Ospfv3ProfileOp::ClearPriority { .. }
-            | Ospfv3ProfileOp::SetMtu { .. }
-            | Ospfv3ProfileOp::SetFlexLinkAttributes { .. } => self.apply_part1(config),
+            | Ospfv3ProfileOp::SetMtu { .. } => self.apply_part1(config),
             Ospfv3ProfileOp::SetMtuIgnore { .. }
             | Ospfv3ProfileOp::SetPassive { .. }
             | Ospfv3ProfileOp::ClearMtu { .. }
@@ -270,7 +269,8 @@ impl Ospfv3ProfileOp {
             | Ospfv3ProfileOp::RemoveCryptoKey { .. }
             | Ospfv3ProfileOp::SetCryptoCurrentKey { .. }
             | Ospfv3ProfileOp::ClearAuth { .. }
-            | Ospfv3ProfileOp::SetInstanceId { .. } => self.apply_part2(config),
+            | Ospfv3ProfileOp::SetInstanceId { .. }
+            | Ospfv3ProfileOp::SetFlexLinkAttributes { .. } => self.apply_part2(config),
         }
     }
 
@@ -582,7 +582,7 @@ mod tests {
             max_lsa: None,
             reference_bandwidth: None,
             address_family: crate::schema::Ospfv3AddressFamily::default(),
-            segment_routing: Default::default(),
+            segment_routing: crate::schema::Ospfv3SegmentRouting::default(),
         }
     }
 
@@ -802,6 +802,29 @@ mod tests {
         .apply(&mut cfg)
         .unwrap();
         assert_eq!(cfg.ospfv3_instances[0].areas[0].profiles[0].cost, None);
+    }
+
+    #[test]
+    fn set_flex_link_attributes() {
+        let mut cfg = Config {
+            ospfv3_instances: vec![instance("o1", vec![area("0.0.0.0", vec![profile("p1")])])],
+            ..Default::default()
+        };
+        Ospfv3ProfileOp::SetFlexLinkAttributes {
+            instance: "o1".to_string(),
+            area_id: area_id("0.0.0.0"),
+            name: "p1".to_string(),
+            admin_groups: vec![1, 2],
+            te_metric: Some(9),
+            delay: Some(100),
+        }
+        .apply(&mut cfg)
+        .unwrap();
+        let p = &cfg.ospfv3_instances[0].areas[0].profiles[0];
+        assert_eq!(
+            (p.admin_groups.clone(), p.te_metric, p.delay),
+            (vec![1, 2], Some(9), Some(100))
+        );
     }
 
     #[test]

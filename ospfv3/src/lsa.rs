@@ -163,7 +163,7 @@ pub const LSA_TYPE_ROUTER: u16 = SCOPE_AREA | 1;
 pub const LSA_TYPE_NETWORK: u16 = SCOPE_AREA | 2;
 /// RFC 7770 §3 Router Information LSA — area-scoped, function code 12, U-bit
 /// set (the type is not one this crate decodes: the body stays `Opaque`, #1815).
-pub const LSA_TYPE_ROUTER_INFO: u16 = U_BIT | SCOPE_AREA | 12;
+pub const LSA_TYPE_ROUTER_INFO: u16 = U_BIT | SCOPE_AREA | 0x0C;
 /// RFC 5340 §A.4.5 Inter-Area-Prefix-LSA — area-scoped, function code 3.
 pub const LSA_TYPE_INTER_AREA_PREFIX: u16 = SCOPE_AREA | 3;
 /// RFC 5340 §A.4.6 Inter-Area-Router-LSA — area-scoped, function code 4.
@@ -1668,7 +1668,7 @@ mod tests {
         let LsaBody::InterAreaPrefix(p) = &decode_lsa(&encode_lsa(&inter)).unwrap().body else {
             unreachable!()
         };
-        assert!(p.sub_tlvs.is_empty());
+        assert_eq!(p.sub_tlvs.len(), 0);
     }
 
     /// RFC 7770 (#1815): the RI LSA is a U-bit area-scope type kept verbatim.

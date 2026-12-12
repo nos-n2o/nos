@@ -2516,7 +2516,7 @@ fn render_ospf_database_raw(instance: &str, entries: &[LsaSummary], filtered: bo
 }
 
 /// `show ospfv3 segment-routing` (#1815): `render_ospf_segment_routing`'s
-/// OSPFv3 twin, with the IPv6 prefixes.
+/// `OSPFv3` twin, with the IPv6 prefixes.
 pub fn render_ospfv3_segment_routing(instance: &str, sr: &nos_proto::Ospfv3SrSummary) -> String {
     let dash = |l: Option<u32>| l.map_or_else(|| "-".to_string(), |l| l.to_string());
     let kind = |absolute: bool| if absolute { "label" } else { "index" };

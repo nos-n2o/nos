@@ -411,16 +411,16 @@ pub fn router_info_capabilities(lsa: &Lsa) -> Option<u32> {
 
 // RFC 8665 / RFC 9350 / RFC 8920 codecs live in `nos_ospf_common::sr` (#1815,
 // shared with `OSPFv3`); these are the `OSPFv2` dialect's thin wrappers.
-pub use nos_ospf_common::sr::{
-    groups_to_words, words_to_groups, AdjSid, Fad, LinkAttrs, PrefixSid, RouterInfoSr,
-    ADJ_SID_FLAG_B, FAD_METRIC_DELAY, FAD_METRIC_IGP, FAD_METRIC_TE, PREFIX_SID_FLAG_E,
-    PREFIX_SID_FLAG_NP, SR_ALGO_SPF,
-};
 use nos_ospf_common::sr;
 #[cfg(test)]
 use nos_ospf_common::sr::{
     decode_fad, encode_fad, FAD_FLAG_M, SABM_FLEX_ALGO, SUBSUB_ADMIN_GROUP, SUBSUB_MIN_MAX_DELAY,
     SUB_FAD_EXCLUDE_AG, SUB_FAD_EXCLUDE_SRLG, SUB_FAD_FLAGS,
+};
+pub use nos_ospf_common::sr::{
+    groups_to_words, words_to_groups, AdjSid, Fad, LinkAttrs, PrefixSid, RouterInfoSr,
+    ADJ_SID_FLAG_B, FAD_METRIC_DELAY, FAD_METRIC_IGP, FAD_METRIC_TE, PREFIX_SID_FLAG_E,
+    PREFIX_SID_FLAG_NP, SR_ALGO_SPF,
 };
 
 /// RFC 8665 §5/§6/§7 sub-TLV types (Extended Prefix, Extended Link).

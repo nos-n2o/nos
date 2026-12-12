@@ -3250,7 +3250,7 @@ mod tests {
                     advertise_definition: true,
                     ..nos_proto::FlexAlgorithm::default()
                 }],
-                link_attrs: Default::default(),
+                link_attrs: HashMap::default(),
             }
         }
 
@@ -3278,10 +3278,10 @@ mod tests {
         }
 
         /// r1 - r2 - r3, the r2-r3 link carrying `attrs` on r2's end.
-        fn chain(r2_r3: Option<LinkAttrs>, base3: u32) -> Vec<Arc<Lsa>> {
+        fn chain(r2_r3: Option<&LinkAttrs>, base3: u32) -> Vec<Arc<Lsa>> {
             let (r1, r2, r3) = (router_id(1), router_id(2), router_id(3));
             let mut to_r3 = p2p(r3, 2, 1, 1);
-            if let Some(a) = &r2_r3 {
+            if let Some(a) = r2_r3 {
                 to_r3.sub_tlvs = sr::encode_asla(V3, a);
             }
             let s1 = settings(16000, &[("2001:db8::1/128", 1, false)], &[]);
@@ -3384,7 +3384,7 @@ mod tests {
                 ..LinkAttrs::default()
             };
             let on = |attrs: Option<LinkAttrs>| {
-                let lsas = chain(attrs, 18000);
+                let lsas = chain(attrs.as_ref(), 18000);
                 let db = SrDb::from_lsas(&lsas);
                 let (_, fad) = db.select_fad(128).unwrap();
                 crate::sr::compute_flex(root, &lsas, &db, 128, &fad)
@@ -3394,7 +3394,7 @@ mod tests {
             assert_eq!(r.labels[&(a6("fe80::2:1"), 1)], vec![17000 + 103]);
             assert_eq!(r.metric, 2);
             // The only path crosses the excluded link: no route.
-            assert!(on(Some(excluded)).is_empty());
+            assert_eq!(on(Some(excluded)).len(), 0);
         }
 
         #[test]
@@ -3406,10 +3406,10 @@ mod tests {
             // 16001: our own SID, pop then IP lookup. 16003 and 16002 swap
             // toward r2 (our SRGB base, labels in r2's SRGB).
             let by = |l| ilm.iter().find(|r| r.label == l).unwrap();
-            assert!(by(16001).hops.is_empty());
+            assert_eq!(by(16001).hops.len(), 0);
             assert_eq!(by(16003).hops[0].labels, vec![17003]);
             assert_eq!(by(16003).hops[0].interface_id, Some(1));
-            assert!(by(16002).hops[0].labels.is_empty());
+            assert_eq!(by(16002).hops[0].labels.len(), 0);
         }
 
         #[test]

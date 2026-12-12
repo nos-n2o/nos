@@ -267,7 +267,7 @@ pub enum Command {
     /// `show ospfv3 route` (#1453).
     ShowOspfv3Route,
     /// `show ospfv3 segment-routing` (#1815): SRGBs, Prefix-SIDs and Adj-SIDs
-    /// across every configured OSPFv3 instance.
+    /// across every configured `OSPFv3` instance.
     ShowOspfv3SegmentRouting,
     /// `show ospfv3 database` — mirrors `ShowOspfDatabase`, across every
     /// configured `Ospfv3Instance`.

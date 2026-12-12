@@ -570,6 +570,7 @@ pub fn hop_stack(
 /// that advertise the algorithm, the highest priority, ties to the highest
 /// router id; supported or not.
 #[must_use]
+#[allow(clippy::implicit_hasher, reason = "daemons key plain std maps")]
 pub fn select_fad_any(
     algorithms: &HashMap<Ipv4Addr, Vec<u8>>,
     fads: &HashMap<Ipv4Addr, Vec<Fad>>,
@@ -584,6 +585,7 @@ pub fn select_fad_any(
 
 /// The FAD the area uses for `algo`. `Err` is the reason this router cannot
 /// take part: no definition, or one this router does not build.
+#[allow(clippy::implicit_hasher, reason = "daemons key plain std maps")]
 pub fn select_fad(
     algorithms: &HashMap<Ipv4Addr, Vec<u8>>,
     fads: &HashMap<Ipv4Addr, Vec<Fad>>,
@@ -700,15 +702,21 @@ mod tests {
         assert_eq!(v2, [0, 2, 0, 8, 0x40, 0, 0, 0, 0, 0, 0, 7]);
         assert_eq!(v3, [0, 4, 0, 8, 0x40, 128, 0, 0, 0, 0, 0, 7]);
         assert_eq!(decode_prefix_sids(V3, &v3)[0].algorithm, 128);
-        assert!(decode_prefix_sids(V2, &v3).is_empty());
+        assert_eq!(decode_prefix_sids(V2, &v3), vec![]);
         let a = encode_adj_sid(V3, 24001, 5, false, Some(Ipv4Addr::new(1, 1, 1, 1)));
         assert_eq!(a[..2], [0, 6]);
         assert_eq!(a[5], 5);
         let d = &decode_adj_sids(V3, &a)[0];
-        assert_eq!((d.weight, d.value, d.neighbor), (5, 24001, Some(Ipv4Addr::new(1, 1, 1, 1))));
+        assert_eq!(
+            (d.weight, d.value, d.neighbor),
+            (5, 24001, Some(Ipv4Addr::new(1, 1, 1, 1)))
+        );
         let b = encode_adj_sid(V3, 24002, 0, true, None);
         assert_eq!(b[..2], [0, 5]);
-        assert_eq!(decode_adj_sids(V3, &b)[0].flags & ADJ_SID_FLAG_B, ADJ_SID_FLAG_B);
+        assert_eq!(
+            decode_adj_sids(V3, &b)[0].flags & ADJ_SID_FLAG_B,
+            ADJ_SID_FLAG_B
+        );
         let l = LinkAttrs {
             admin_groups: vec![3],
             te_metric: Some(9),
@@ -744,7 +752,10 @@ mod tests {
         assert_eq!(hop_stack(false, 0, Some(16005), 2), Some(vec![16005]));
         assert_eq!(hop_stack(false, 0, None, 2), None);
         assert_eq!(hop_stack(true, 0, Some(1), 2), Some(vec![]));
-        assert_eq!(hop_stack(true, PREFIX_SID_FLAG_NP, Some(1), 2), Some(vec![1]));
+        assert_eq!(
+            hop_stack(true, PREFIX_SID_FLAG_NP, Some(1), 2),
+            Some(vec![1])
+        );
         assert_eq!(
             hop_stack(true, PREFIX_SID_FLAG_NP | PREFIX_SID_FLAG_E, None, 2),
             None
@@ -760,10 +771,14 @@ mod tests {
         let ilm = build_ilm(
             Some((16000, 100)),
             &[own],
-            [(far, vec!["h"]), (PrefixSid { value: 500, ..own }, vec!["x"]), (own, vec![])],
+            [
+                (far, vec!["h"]),
+                (PrefixSid { value: 500, ..own }, vec!["x"]),
+                (own, vec![]),
+            ],
         );
         assert_eq!(ilm.len(), 2);
-        assert!(ilm[&16001].is_empty());
+        assert_eq!(ilm[&16001], Vec::<&str>::new());
         assert_eq!(ilm[&16009], ["h"]);
     }
 
@@ -796,7 +811,10 @@ mod tests {
             (Ipv4Addr::new(1, 1, 1, 1), vec![hi.clone()]),
             (Ipv4Addr::new(2, 2, 2, 2), vec![fad]),
         ]);
-        assert_eq!(select_fad(&algos, &fads, 128), Ok((Ipv4Addr::new(1, 1, 1, 1), hi)));
+        assert_eq!(
+            select_fad(&algos, &fads, 128),
+            Ok((Ipv4Addr::new(1, 1, 1, 1), hi))
+        );
         assert_eq!(select_fad(&algos, &fads, 129), Err("no-fad"));
     }
 
