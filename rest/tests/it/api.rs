@@ -1269,6 +1269,50 @@ async fn udld_is_served_and_cleared() {
 }
 
 #[tokio::test]
+async fn sflow_is_served() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("sflow.sock");
+    serve(
+        &sock,
+        ("sflowd", ""),
+        |req: nos_proto::SflowRequest| match req {
+            nos_proto::SflowRequest::GetStatus => {
+                nos_proto::SflowEvent::Status(nos_proto::SflowStatus {
+                    sampling_rate: 4096,
+                    polling_interval: 30,
+                    collectors: vec![nos_proto::SflowCollectorStatus {
+                        name: "c1".into(),
+                        target: "192.0.2.9:6343".into(),
+                        datagrams: 3,
+                        errors: 0,
+                        last_error: None,
+                    }],
+                    interfaces: vec![nos_proto::SflowInterfaceStatus {
+                        interface: "eth1".into(),
+                        ifindex: Some(7),
+                        flow_samples: 5,
+                        counter_samples: 2,
+                        sample_pool: 20480,
+                        drops: 0,
+                    }],
+                })
+            }
+        },
+    );
+    let f = fixture(vec![(ServiceRef::Sflow, sock)]).await;
+    let (s, v) = send(&f.app, Method::GET, "/v1/sflow", None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["sampling_rate"], 4096);
+    assert_eq!(v["collectors"][0]["datagrams"], 3);
+    assert_eq!(v["interfaces"][0]["sample_pool"], 20480);
+    let none = fixture(vec![]).await;
+    assert_eq!(
+        send(&none.app, Method::GET, "/v1/sflow", None).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+}
+
+#[tokio::test]
 async fn mrouted_queries_are_served() {
     use nos_proto::mroute::{MroutedEvent as E, MroutedRequest as R};
     let dir = tempfile::tempdir().unwrap();

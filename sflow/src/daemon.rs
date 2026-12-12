@@ -391,6 +391,186 @@ mod tests {
         assert!(out[0].sock.is_none(), "no address, no socket");
     }
 
+    /// A fake peer: answers every request of every connection with `f`'s
+    /// events and keeps the connection open (a streaming subscription).
+    fn fake_peer<Req, Ev>(
+        path: &Path,
+        role: &str,
+        f: impl Fn(Req) -> Vec<Ev> + Send + Sync + 'static,
+    ) where
+        Req: serde::de::DeserializeOwned + Send + 'static,
+        Ev: serde::Serialize + Send + 'static,
+    {
+        use futures::{SinkExt, StreamExt};
+        use nos_proto::IpcCodec;
+        use tokio_util::codec::{FramedRead, FramedWrite};
+        async fn conn<Req, Ev>(
+            incoming: nos_pki::Incoming,
+            f: std::sync::Arc<impl Fn(Req) -> Vec<Ev>>,
+        ) where
+            Req: serde::de::DeserializeOwned,
+            Ev: serde::Serialize,
+        {
+            let Ok((stream, _)) = incoming.handshake().await else {
+                return;
+            };
+            let (r, w) = tokio::io::split(stream);
+            let mut r = FramedRead::new(r, IpcCodec::<Req>::default());
+            let mut w = FramedWrite::new(w, IpcCodec::<Ev>::default());
+            while let Some(Ok(req)) = r.next().await {
+                for ev in f(req) {
+                    let _ = w.send(ev).await;
+                }
+            }
+        }
+        let listener = nos_pki::testing::shared()
+            .identity(role, "")
+            .listen(path)
+            .unwrap();
+        let f = std::sync::Arc::new(f);
+        tokio::spawn(async move {
+            loop {
+                let incoming = listener.accept_resilient().await;
+                tokio::spawn(conn(incoming, f.clone()));
+            }
+        });
+    }
+
+    fn eth1_status() -> InterfaceStatus {
+        InterfaceStatus {
+            name: "eth1".into(),
+            addresses: vec![],
+            routing_table: None,
+            switching_profile: None,
+            port_aggregate: None,
+            mtu: 1500,
+            subinterfaces: vec![],
+            link_local_address: None,
+            err_disabled: false,
+            speed_mbps: Some(1000),
+            link: Some(nos_proto::LinkOper {
+                admin_up: true,
+                oper_up: true,
+                down_reason: None,
+                last_change_secs: None,
+                counters: Some(nos_proto::LinkCounters {
+                    rx_packets: 5,
+                    rx_bytes: 500,
+                    rx_errors: 0,
+                    rx_dropped: 0,
+                    tx_packets: 6,
+                    tx_bytes: 600,
+                    tx_errors: 0,
+                    tx_dropped: 0,
+                }),
+            }),
+            shutdown: false,
+            description: None,
+            err_disable_sources: vec![],
+        }
+    }
+
+    /// The whole actor against fake `nos-watchdogd`, `nos-configd` and
+    /// `nos-interfaced`: it fetches the config, learns the ifindex from the
+    /// link stream, polls the counters and sends a counter sample to the
+    /// collector.
+    #[tokio::test]
+    async fn the_actor_sends_a_counter_sample_to_the_collector() {
+        use nos_proto::{
+            Config, Event, InterfaceEvent, Request, ServiceRef, WatchdogEvent, WatchdogRequest,
+        };
+        nos_pki::testing::shared().install("sflowd", "");
+        let tmp = tempfile::tempdir().unwrap();
+        let (wd, cfg, ifd) = (
+            tmp.path().join("wd.sock"),
+            tmp.path().join("cfg.sock"),
+            tmp.path().join("ifd.sock"),
+        );
+        let sink = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let port = sink.local_addr().unwrap().port();
+        let config = Config {
+            sflow: SflowSettings {
+                collectors: vec![collector(port)],
+                agent_address: Some("192.0.2.1".parse().unwrap()),
+                polling_interval: 1,
+                interfaces: vec!["eth1".into()],
+                ..SflowSettings::default()
+            },
+            ..Config::default()
+        };
+        let (cfg_path, ifd_path) = (cfg.clone(), ifd.clone());
+        fake_peer(&wd, "watchdog", move |r: WatchdogRequest| {
+            let WatchdogRequest::ResolveEndpoint { service } = r else {
+                return vec![];
+            };
+            let path = match service {
+                ServiceRef::Config => cfg_path.clone(),
+                _ => ifd_path.clone(),
+            };
+            vec![WatchdogEvent::Endpoint(path)]
+        });
+        fake_peer(&cfg, "configd", move |r: Request| match r {
+            Request::Get => vec![Event::Config(config.clone())],
+            _ => vec![],
+        });
+        fake_peer(
+            &ifd,
+            "interfaced",
+            |r: nos_proto::InterfaceRequest| match r {
+                nos_proto::InterfaceRequest::GetInterfaces => {
+                    vec![InterfaceEvent::Interfaces(vec![eth1_status()])]
+                }
+                nos_proto::InterfaceRequest::GetPortAggregates => {
+                    vec![InterfaceEvent::PortAggregates(vec![])]
+                }
+                nos_proto::InterfaceRequest::SubscribeLinks => {
+                    vec![InterfaceEvent::LinkSnapshot {
+                        observed: true,
+                        links: vec![nos_proto::LinkState {
+                            name: "eth1".into(),
+                            ifindex: 3,
+                            admin_up: true,
+                            carrier: true,
+                            port_aggregate: None,
+                            mirror_session: None,
+                        }],
+                    }]
+                }
+                _ => vec![],
+            },
+        );
+        let shared = Shared::new();
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let actor = tokio::spawn(run(
+            Params {
+                config_socket: cfg,
+                watchdog_socket: wd,
+            },
+            shared.clone(),
+            stop_rx,
+        ));
+        let mut buf = [0u8; 2000];
+        let n = tokio::time::timeout(Duration::from_secs(30), sink.recv(&mut buf))
+            .await
+            .expect("a datagram within 30 s")
+            .unwrap();
+        // Version 5, IPv4 agent 192.0.2.1, one sample: an expanded counter sample.
+        assert_eq!(&buf[..12], &[0, 0, 0, 5, 0, 0, 0, 1, 192, 0, 2, 1]);
+        assert_eq!(u32::from_be_bytes(buf[28..32].try_into().unwrap()), 4);
+        assert!(n > 100);
+        let st = loop {
+            let st = shared.get();
+            if st.collectors.first().is_some_and(|c| c.datagrams >= 1) {
+                break st;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        assert_eq!(st.interfaces[0].ifindex, Some(3));
+        assert!(st.interfaces[0].counter_samples >= 1);
+        stop_tx.send(true).unwrap();
+        actor.await.unwrap();
+    }
+
     #[test]
     fn counters_of_an_unknown_name_is_none() {
         assert!(counters_for("eth9", &[], &[]).is_none());
