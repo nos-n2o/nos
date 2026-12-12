@@ -35,7 +35,8 @@ fn allowed(role: Role, req: &Ospfv3Request) -> bool {
         | Ospfv3Request::GetDatabase
         | Ospfv3Request::GetInterfaces
         | Ospfv3Request::GetRoutes
-        | Ospfv3Request::GetInstance => {
+        | Ospfv3Request::GetInstance
+        | Ospfv3Request::GetSegmentRouting => {
             matches!(role, Role::User | Role::Restd)
         }
         Ospfv3Request::RedistributeRoutes(_) => role == Role::Ribd,
@@ -115,6 +116,12 @@ async fn handle_connection(
                     break;
                 }
             }
+            Ospfv3Request::GetSegmentRouting => {
+                let event = Ospfv3Event::SegmentRouting(links.sr_summary().await);
+                if writer.send(event).await.is_err() {
+                    break;
+                }
+            }
             Ospfv3Request::RedistributeRoutes(update) => {
                 // Only the closing `Full` is applied: it replaces the raw
                 // set, so half a snapshot would withdraw the rest.
@@ -148,6 +155,7 @@ mod authz_tests {
                 Ospfv3Request::GetInterfaces,
                 Ospfv3Request::GetRoutes,
                 Ospfv3Request::GetInstance,
+                Ospfv3Request::GetSegmentRouting,
             ] {
                 assert_eq!(
                     allowed(role, &q),

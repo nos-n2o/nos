@@ -161,6 +161,9 @@ pub fn is_known_type(lsa_type: u16) -> bool {
 pub const LSA_TYPE_ROUTER: u16 = SCOPE_AREA | 1;
 /// RFC 5340 §A.4.4 Network-LSA — area-scoped, function code 2.
 pub const LSA_TYPE_NETWORK: u16 = SCOPE_AREA | 2;
+/// RFC 7770 §3 Router Information LSA — area-scoped, function code 12, U-bit
+/// set (the type is not one this crate decodes: the body stays `Opaque`, #1815).
+pub const LSA_TYPE_ROUTER_INFO: u16 = U_BIT | SCOPE_AREA | 12;
 /// RFC 5340 §A.4.5 Inter-Area-Prefix-LSA — area-scoped, function code 3.
 pub const LSA_TYPE_INTER_AREA_PREFIX: u16 = SCOPE_AREA | 3;
 /// RFC 5340 §A.4.6 Inter-Area-Router-LSA — area-scoped, function code 4.
@@ -325,13 +328,16 @@ impl LsaHeader {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RouterLsaLink {
     pub link_type: u8,
     pub metric: u16,
     pub interface_id: u32,
     pub neighbor_interface_id: u32,
     pub neighbor_router_id: Ipv4Addr,
+    /// The Router-Link TLV's sub-TLVs (RFC 8362 §3.2: Adj-SID, LAN Adj-SID,
+    /// ASLA, #1815); empty in the legacy form, which has no place for them.
+    pub sub_tlvs: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -373,11 +379,14 @@ pub struct LinkLsaBody {
 
 /// One prefix entry as carried by an Intra-Area-Prefix-LSA (§A.4.10) — real
 /// SPF input, unlike `LinkPrefixEntry`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IntraAreaPrefixEntry {
     pub options: u8,
     pub metric: u32,
     pub prefix: Ipv6Net,
+    /// The prefix TLV's sub-TLVs (RFC 8362 §3.7: Prefix-SID, #1815); empty in
+    /// the legacy form.
+    pub sub_tlvs: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -402,12 +411,15 @@ pub struct GraceLsaBody {
 
 /// RFC 5340 §A.4.5 Inter-Area-Prefix-LSA: one prefix an ABR summarizes into
 /// another area.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InterAreaPrefixLsaBody {
     /// 24 bits.
     pub metric: u32,
     pub prefix_options: u8,
     pub prefix: Ipv6Net,
+    /// The Inter-Area-Prefix TLV's sub-TLVs (Prefix-SID, #1815); empty in
+    /// the legacy form.
+    pub sub_tlvs: Vec<u8>,
 }
 
 /// RFC 5340 §A.4.6 Inter-Area-Router-LSA: an ASBR an ABR makes reachable in
@@ -424,7 +436,7 @@ pub struct InterAreaRouterLsaBody {
 /// RFC 5340 §A.4.7 AS-External-LSA. Decoded faithfully; this router
 /// originates Type-1 (`type2` clear) with no forwarding address, tag or
 /// referenced LSA. In the RFC 8362 form there is no referenced LSA at all.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AsExternalLsaBody {
     /// The E-bit: a Type-2 metric.
     pub type2: bool,
@@ -436,6 +448,9 @@ pub struct AsExternalLsaBody {
     pub route_tag: Option<u32>,
     pub referenced_ls_type: u16,
     pub referenced_link_state_id: Option<Ipv4Addr>,
+    /// The External-Prefix TLV's sub-TLVs other than the forwarding address
+    /// and route tag (Prefix-SID, #1815); empty in the legacy form.
+    pub sub_tlvs: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -616,22 +631,23 @@ fn fixed_word(first: u8, options: u32) -> [u8; 4] {
 }
 
 /// RFC 8362 §3.7: one reserved octet, then a 24-bit metric (#1838 V3-10).
-fn prefix_tlv_value(metric: u32, options: u8, prefix: &Ipv6Net) -> Vec<u8> {
+fn prefix_tlv_value(metric: u32, options: u8, prefix: &Ipv6Net, sub_tlvs: &[u8]) -> Vec<u8> {
     let mut v = vec![0, 0, 0, 0];
     v[1..4].copy_from_slice(&metric.min(0x00FF_FFFF).to_be_bytes()[1..4]);
     v.extend_from_slice(&[prefix.trunc().prefix_len(), options, 0, 0]);
     encode_prefix(&mut v, prefix);
+    v.extend_from_slice(sub_tlvs);
     v
 }
 
 /// Reads an Intra-Area-Prefix TLV value: `(metric, options, prefix)`.
-fn parse_prefix_tlv(v: &[u8]) -> Result<(u32, u8, Ipv6Net), PacketError> {
+fn parse_prefix_tlv(v: &[u8]) -> Result<(u32, u8, Ipv6Net, Vec<u8>), PacketError> {
     if v.len() < 8 {
         return Err(PacketError::TruncatedBody);
     }
     let metric = u32::from_be_bytes([0, v[1], v[2], v[3]]);
-    let (prefix, _) = decode_prefix(&v[8..], v[4])?;
-    Ok((metric, v[5], prefix))
+    let (prefix, len) = decode_prefix(&v[8..], v[4])?;
+    Ok((metric, v[5], prefix, v[8 + len..].to_vec()))
 }
 
 fn is_extended(lsa_type: u16) -> bool {
@@ -701,11 +717,12 @@ fn decode_metric_prefix(data: &[u8]) -> Result<MetricPrefix, PacketError> {
     })
 }
 
-fn inter_area_prefix(m: &MetricPrefix) -> LsaBody {
+fn inter_area_prefix(m: &MetricPrefix, sub_tlvs: &[u8]) -> LsaBody {
     LsaBody::InterAreaPrefix(InterAreaPrefixLsaBody {
         metric: m.metric,
         prefix_options: m.options,
         prefix: m.prefix,
+        sub_tlvs: sub_tlvs.to_vec(),
     })
 }
 
@@ -747,6 +764,7 @@ fn decode_ext_external(data: &[u8]) -> Result<LsaBody, PacketError> {
     let m = decode_metric_prefix(v)?;
     let mut forwarding_address = None;
     let mut route_tag = None;
+    let mut sub_tlvs = Vec::new();
     for (t, sv) in split_tlvs(&v[m.len..])? {
         match t {
             SUB_TLV_IPV6_FORWARDING_ADDRESS if sv.len() >= 16 => {
@@ -758,7 +776,7 @@ fn decode_ext_external(data: &[u8]) -> Result<LsaBody, PacketError> {
             SUB_TLV_IPV6_FORWARDING_ADDRESS | SUB_TLV_ROUTE_TAG => {
                 return Err(PacketError::TruncatedBody)
             }
-            _ => {}
+            _ => put_tlv(&mut sub_tlvs, t, sv),
         }
     }
     Ok(LsaBody::AsExternal(AsExternalLsaBody {
@@ -770,6 +788,7 @@ fn decode_ext_external(data: &[u8]) -> Result<LsaBody, PacketError> {
         route_tag,
         referenced_ls_type: 0,
         referenced_link_state_id: None,
+        sub_tlvs,
     }))
 }
 
@@ -785,6 +804,7 @@ fn encode_ext_body(body: &LsaBody) -> Vec<u8> {
                 v.extend_from_slice(&l.interface_id.to_be_bytes());
                 v.extend_from_slice(&l.neighbor_interface_id.to_be_bytes());
                 v.extend_from_slice(&l.neighbor_router_id.octets());
+                v.extend_from_slice(&l.sub_tlvs);
                 put_tlv(&mut buf, TLV_ROUTER_LINK, &v);
             }
         }
@@ -810,7 +830,7 @@ fn encode_ext_body(body: &LsaBody) -> Vec<u8> {
                 put_tlv(
                     &mut buf,
                     TLV_INTRA_AREA_PREFIX,
-                    &prefix_tlv_value(0, p.options, &p.prefix),
+                    &prefix_tlv_value(0, p.options, &p.prefix, &[]),
                 );
             }
         }
@@ -823,7 +843,7 @@ fn encode_ext_body(body: &LsaBody) -> Vec<u8> {
                 put_tlv(
                     &mut buf,
                     TLV_INTRA_AREA_PREFIX,
-                    &prefix_tlv_value(p.metric, p.options, &p.prefix),
+                    &prefix_tlv_value(p.metric, p.options, &p.prefix, &p.sub_tlvs),
                 );
             }
         }
@@ -831,6 +851,7 @@ fn encode_ext_body(body: &LsaBody) -> Vec<u8> {
         LsaBody::InterAreaPrefix(p) => {
             let mut v = Vec::new();
             encode_metric_prefix(&mut v, 0, p.metric, p.prefix_options, 0, &p.prefix);
+            v.extend_from_slice(&p.sub_tlvs);
             put_tlv(&mut buf, TLV_INTER_AREA_PREFIX, &v);
         }
         LsaBody::InterAreaRouter(r) => {
@@ -848,6 +869,7 @@ fn encode_ext_body(body: &LsaBody) -> Vec<u8> {
             if let Some(tag) = e.route_tag {
                 put_tlv(&mut v, SUB_TLV_ROUTE_TAG, &tag.to_be_bytes());
             }
+            v.extend_from_slice(&e.sub_tlvs);
             put_tlv(&mut buf, TLV_EXTERNAL_PREFIX, &v);
         }
     }
@@ -882,7 +904,8 @@ fn decode_ext_body(lsa_type: u16, data: &[u8]) -> Result<LsaBody, PacketError> {
     match lsa_type {
         LSA_TYPE_E_INTER_AREA_PREFIX => {
             let v = single_tlv(data, TLV_INTER_AREA_PREFIX)?;
-            return Ok(inter_area_prefix(&decode_metric_prefix(v)?));
+            let m = decode_metric_prefix(v)?;
+            return Ok(inter_area_prefix(&m, &v[m.len..]));
         }
         LSA_TYPE_E_INTER_AREA_ROUTER => {
             return decode_inter_area_router(single_tlv(data, TLV_INTER_AREA_ROUTER)?);
@@ -916,6 +939,7 @@ fn decode_ext_body(lsa_type: u16, data: &[u8]) -> Result<LsaBody, PacketError> {
                     interface_id: u32::from_be_bytes([v[4], v[5], v[6], v[7]]),
                     neighbor_interface_id: u32::from_be_bytes([v[8], v[9], v[10], v[11]]),
                     neighbor_router_id: read_ipv4(v, 12),
+                    sub_tlvs: v[ROUTER_LINK_LEN..].to_vec(),
                 });
             }
             Ok(LsaBody::Router(RouterLsaBody {
@@ -951,7 +975,7 @@ fn decode_ext_body(lsa_type: u16, data: &[u8]) -> Result<LsaBody, PacketError> {
                     }
                     TLV_IPV6_LINK_LOCAL => return Err(PacketError::TruncatedBody),
                     TLV_INTRA_AREA_PREFIX => {
-                        let (_, options, prefix) = parse_prefix_tlv(v)?;
+                        let (_, options, prefix, _) = parse_prefix_tlv(v)?;
                         prefixes.push(LinkPrefixEntry { options, prefix });
                     }
                     _ => {}
@@ -968,11 +992,12 @@ fn decode_ext_body(lsa_type: u16, data: &[u8]) -> Result<LsaBody, PacketError> {
             let mut prefixes = Vec::new();
             for (t, v) in tlvs {
                 if t == TLV_INTRA_AREA_PREFIX {
-                    let (metric, options, prefix) = parse_prefix_tlv(v)?;
+                    let (metric, options, prefix, sub_tlvs) = parse_prefix_tlv(v)?;
                     prefixes.push(IntraAreaPrefixEntry {
                         options,
                         metric,
                         prefix,
+                        sub_tlvs,
                     });
                 }
             }
@@ -1127,6 +1152,7 @@ fn decode_body(lsa_type: u16, data: &[u8]) -> Result<LsaBody, PacketError> {
                     interface_id: u32::from_be_bytes([c[4], c[5], c[6], c[7]]),
                     neighbor_interface_id: u32::from_be_bytes([c[8], c[9], c[10], c[11]]),
                     neighbor_router_id: read_ipv4(c, 12),
+                    sub_tlvs: Vec::new(),
                 })
                 .collect();
             Ok(LsaBody::Router(RouterLsaBody {
@@ -1206,6 +1232,7 @@ fn decode_body(lsa_type: u16, data: &[u8]) -> Result<LsaBody, PacketError> {
                     options,
                     metric,
                     prefix,
+                    sub_tlvs: Vec::new(),
                 });
                 rest = &rest[4 + consumed..];
             }
@@ -1217,7 +1244,7 @@ fn decode_body(lsa_type: u16, data: &[u8]) -> Result<LsaBody, PacketError> {
             }))
         }
         LSA_TYPE_GRACE => decode_grace(data),
-        LSA_TYPE_INTER_AREA_PREFIX => Ok(inter_area_prefix(&decode_metric_prefix(data)?)),
+        LSA_TYPE_INTER_AREA_PREFIX => Ok(inter_area_prefix(&decode_metric_prefix(data)?, &[])),
         LSA_TYPE_INTER_AREA_ROUTER => decode_inter_area_router(data),
         LSA_TYPE_AS_EXTERNAL | LSA_TYPE_NSSA => decode_as_external(data),
         _ => Ok(LsaBody::Opaque(data.to_vec())),
@@ -1259,6 +1286,7 @@ fn decode_as_external(data: &[u8]) -> Result<LsaBody, PacketError> {
         route_tag,
         referenced_ls_type: m.word,
         referenced_link_state_id,
+        sub_tlvs: Vec::new(),
     }))
 }
 
@@ -1404,8 +1432,11 @@ mod tests {
     fn prefix_tlv_metric_is_24_bits_after_a_reserved_byte() {
         // RFC 8362 section 3.7 (#1838 V3-10).
         let prefix: Ipv6Net = "2001:db8::/64".parse().unwrap();
-        let mut v = prefix_tlv_value(300, 0x2, &prefix);
-        assert_eq!(parse_prefix_tlv(&v).unwrap(), (300, 0x2, prefix));
+        let mut v = prefix_tlv_value(300, 0x2, &prefix, &[]);
+        assert_eq!(
+            parse_prefix_tlv(&v).unwrap(),
+            (300, 0x2, prefix, Vec::new())
+        );
         assert_eq!(&v[..4], &[0, 0, 0x01, 0x2c]);
         v[0] = 0x7f;
         assert_eq!(
@@ -1413,7 +1444,7 @@ mod tests {
             300,
             "reserved octet ignored"
         );
-        let big = prefix_tlv_value(0x0012_3456, 0, &prefix);
+        let big = prefix_tlv_value(0x0012_3456, 0, &prefix, &[]);
         assert_eq!(parse_prefix_tlv(&big).unwrap().0, 0x0012_3456);
     }
 
@@ -1453,6 +1484,7 @@ mod tests {
                     interface_id: 3,
                     neighbor_interface_id: 4,
                     neighbor_router_id: Ipv4Addr::new(9, 9, 9, 10),
+                    sub_tlvs: Vec::new(),
                 }],
             }),
         }
@@ -1518,6 +1550,7 @@ mod tests {
                     options: 0,
                     metric: 1,
                     prefix: "2001:db8:9::/128".parse().unwrap(),
+                    sub_tlvs: Vec::new(),
                 }],
             }),
         }
@@ -1595,6 +1628,7 @@ mod tests {
             route_tag: tag.then_some(0xdead_beef),
             referenced_ls_type: if referenced { LSA_TYPE_ROUTER } else { 0 },
             referenced_link_state_id: referenced.then_some(Ipv4Addr::new(0, 0, 0, 7)),
+            sub_tlvs: Vec::new(),
         })
     }
 
@@ -1604,6 +1638,7 @@ mod tests {
             metric: 0x01_0000,
             prefix_options: 0,
             prefix: "2001:db8:9::/64".parse().unwrap(),
+            sub_tlvs: Vec::new(),
         });
         let iar = LsaBody::InterAreaRouter(InterAreaRouterLsaBody {
             options: OPTION_V6 | OPTION_E | OPTION_R,
@@ -1789,11 +1824,13 @@ mod tests {
                     options: 0,
                     metric: 1,
                     prefix: "2001:db8:1::/64".parse().unwrap(),
+                    sub_tlvs: Vec::new(),
                 },
                 IntraAreaPrefixEntry {
                     options: 0,
                     metric: 10,
                     prefix: "2001:db8:2::/64".parse().unwrap(),
+                    sub_tlvs: Vec::new(),
                 },
             ],
         });

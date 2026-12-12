@@ -98,7 +98,7 @@ type NetId = (Ipv4Addr, Ipv4Addr);
 /// (keyed by `NetId`, RFC 5340 §4.8.1: the DR's router id and its interface
 /// id on that link — see `link.rs`'s origination convention).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Vertex {
+pub(crate) enum Vertex {
     Router(Ipv4Addr),
     Network(NetId),
 }
@@ -134,7 +134,12 @@ fn hops_of(set: &[NextHop]) -> Vec<(Ipv6Addr, u32)> {
 
 impl RouteEntry {
     /// `hops` must be non-empty.
-    fn new(prefix: Ipv6Net, hops: Vec<(Ipv6Addr, u32)>, metric: u32, egress: Vertex) -> Self {
+    pub(crate) fn new(
+        prefix: Ipv6Net,
+        hops: Vec<(Ipv6Addr, u32)>,
+        metric: u32,
+        egress: Vertex,
+    ) -> Self {
         RouteEntry {
             class: PathClass::Intra,
             e2_metric: 0,
@@ -148,6 +153,8 @@ impl RouteEntry {
             area: Ipv4Addr::UNSPECIFIED,
             egress,
             tag: None,
+            labels: std::collections::BTreeMap::new(),
+            sid: None,
         }
     }
 }
@@ -186,6 +193,8 @@ impl RouteEntry {
             area: Ipv4Addr::UNSPECIFIED,
             egress: Vertex::Router(Ipv4Addr::UNSPECIFIED),
             tag: None,
+            labels: std::collections::BTreeMap::new(),
+            sid: None,
         }
     }
 
@@ -258,10 +267,15 @@ pub struct RouteEntry {
     pub area: Ipv4Addr,
     /// The vertex this prefix hangs off — what the loop-free test is
     /// evaluated against, since the prefix metric cancels out of it.
-    egress: Vertex,
+    pub(crate) egress: Vertex,
     /// Route tag of the winning AS-External-LSA (T bit, RFC 5340 A.4.7);
     /// `None` without one and for intra/inter-area routes (#1561).
     pub tag: Option<u32>,
+    /// The label stack pushed toward each next hop (RFC 8660, #1815); a hop
+    /// with no entry is plain IP, an empty stack is a penultimate-hop pop.
+    pub labels: std::collections::BTreeMap<(Ipv6Addr, u32), Vec<u32>>,
+    /// The Prefix-SID the labels come from.
+    pub sid: Option<nos_ospf_common::sr::PrefixSid>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -314,7 +328,7 @@ fn merge_router_fragments(mut parts: Vec<(u16, Ipv4Addr, &RouterLsaBody)>) -> Ro
         flags |= b.flags;
         for l in &b.links {
             if !links.contains(l) {
-                links.push(*l);
+                links.push(l.clone());
             }
         }
     }
@@ -328,7 +342,7 @@ fn merge_router_fragments(mut parts: Vec<(u16, Ipv4Addr, &RouterLsaBody)>) -> Ro
 /// Builds the lookup maps every pass needs: routers/networks by id (as
 /// `ospf::spf`'s own `routers_and_networks` does), plus every installed
 /// Link-LSA's own link-local address.
-fn routers_networks_links(
+pub(crate) fn routers_networks_links(
     lsas: &[std::sync::Arc<Lsa>],
 ) -> (Routers, HashMap<NetId, &NetworkLsaBody>, LinkLocalAddresses) {
     let mut fragments: HashMap<Ipv4Addr, Vec<(u16, Ipv4Addr, &RouterLsaBody)>> = HashMap::new();
@@ -692,6 +706,7 @@ pub fn compute_in(root: Ipv4Addr, lsas: &[std::sync::Arc<Lsa>], ctx: &Context) -
         collect_external_route(&graph, &routers, &inter_area_routers, asbr, e, &mut out);
     }
 
+    crate::sr::attach_labels(root, &links, &crate::sr::SrDb::from_lsas(lsas), &mut out);
     let alternates = alternates(root, &routers, &networks, &links);
     for route in out.values_mut() {
         if let Some(a) = pick_backup(route, &alternates, &dist) {
@@ -768,7 +783,7 @@ pub fn nssa_translations(
                     e.prefix.trunc(),
                     AsExternalLsaBody {
                         prefix_options: e.prefix_options & !lsa::PREFIX_OPT_P,
-                        ..*e
+                        ..e.clone()
                     },
                 ))
             }
@@ -1501,6 +1516,7 @@ mod tests {
             interface_id: own_if,
             neighbor_interface_id: neighbor_if,
             neighbor_router_id: neighbor,
+            sub_tlvs: Vec::new(),
         }
     }
 
@@ -1511,6 +1527,7 @@ mod tests {
             interface_id: own_if,
             neighbor_interface_id: network_if,
             neighbor_router_id: dr,
+            sub_tlvs: Vec::new(),
         }
     }
 
@@ -1553,6 +1570,7 @@ mod tests {
                         options: 0,
                         metric: u32::from(metric),
                         prefix,
+                        sub_tlvs: Vec::new(),
                     })
                     .collect(),
             }),
@@ -1581,6 +1599,7 @@ mod tests {
                         options: 0,
                         metric: u32::from(metric),
                         prefix,
+                        sub_tlvs: Vec::new(),
                     })
                     .collect(),
             }),
@@ -1624,6 +1643,7 @@ mod tests {
                 metric,
                 prefix_options: 0,
                 prefix: prefix.parse().unwrap(),
+                sub_tlvs: Vec::new(),
             }),
         )
     }
@@ -1655,6 +1675,7 @@ mod tests {
                 route_tag: None,
                 referenced_ls_type: 0,
                 referenced_link_state_id: None,
+                sub_tlvs: Vec::new(),
             }),
         )
     }
@@ -1681,6 +1702,7 @@ mod tests {
                 route_tag: None,
                 referenced_ls_type: 0,
                 referenced_link_state_id: None,
+                sub_tlvs: Vec::new(),
             }),
         )
     }
@@ -1715,6 +1737,7 @@ mod tests {
                     metric: 3,
                     prefix_options: opts,
                     prefix: "2001:db8:9::/64".parse().unwrap(),
+                    sub_tlvs: Vec::new(),
                 }),
             }));
             lsas.push(ext_lsa(
@@ -1778,6 +1801,7 @@ mod tests {
                 metric: 3,
                 prefix_options: 0,
                 prefix: "2001:db8:9::/64".parse().unwrap(),
+                sub_tlvs: Vec::new(),
             }),
         });
         let fa: Option<Ipv6Addr> = Some("2001:db8:9::5".parse().unwrap());
@@ -1983,6 +2007,7 @@ mod tests {
             interface_id: u32::from(endpoint),
             neighbor_interface_id: 0,
             neighbor_router_id: endpoint,
+            sub_tlvs: Vec::new(),
         }
     }
 
@@ -2074,6 +2099,7 @@ mod tests {
                 metric: 3,
                 prefix_options: 0,
                 prefix,
+                sub_tlvs: Vec::new(),
             }),
         });
         let area = |flags| {
@@ -2141,6 +2167,7 @@ mod tests {
                             options: *options,
                             metric: 1,
                             prefix: p.parse().unwrap(),
+                            sub_tlvs: Vec::new(),
                         })
                         .collect(),
                 }),
@@ -3018,6 +3045,7 @@ mod tests {
                     metric: 10,
                     prefix_options: 0,
                     prefix,
+                    sub_tlvs: Vec::new(),
                 }),
             }),
             Arc::new(Lsa {

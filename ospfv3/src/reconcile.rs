@@ -618,6 +618,8 @@ async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
         desired_loopback_prefixes: HashMap::new(),
     };
 
+    // The RFC 8920 ASLA content of each attach point's profile (#1815).
+    let mut flex_attrs: HashMap<String, nos_ospf_common::sr::LinkAttrs> = HashMap::new();
     for area in &own.areas {
         info!(
             instance = %instance,
@@ -636,6 +638,16 @@ async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
                 "ospfv3 profile resolved"
             );
 
+            let attrs = nos_ospf_common::sr::LinkAttrs {
+                admin_groups: nos_ospf_common::sr::groups_to_words(&profile.admin_groups),
+                te_metric: profile.te_metric,
+                delay: profile.delay,
+            };
+            if !attrs.is_empty() {
+                for name in &interfaces {
+                    flex_attrs.insert(name.clone(), attrs.clone());
+                }
+            }
             let hello_interval = profile
                 .hello_interval
                 .unwrap_or(nos_proto::HELLO_INTERVAL_DEFAULT);
@@ -687,6 +699,7 @@ async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
         desired_loopback_prefixes,
     } = wanted;
     links.set_bfd(bfd_wants);
+    links.set_sr(sr_settings(&own.segment_routing, flex_attrs));
     links.set_ipv4_af(is_ipv4_af(&cfg, instance));
     links
         .set_virtual_links(virtual_links(&own.areas, &cfg, instance))
@@ -749,6 +762,48 @@ async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
     state.degraded = next_degraded;
     state.passive = next_passive;
     vrf_pending
+}
+
+/// The RFC 8666 settings of `sr` (#1815); the default (off) when disabled.
+fn sr_settings(
+    sr: &nos_proto::Ospfv3SegmentRouting,
+    link_attrs: HashMap<String, nos_ospf_common::sr::LinkAttrs>,
+) -> crate::sr::SrSettings {
+    use crate::sr::{PrefixCfg, SidCfg};
+    if !sr.enabled {
+        return crate::sr::SrSettings::default();
+    }
+    crate::sr::SrSettings {
+        srgb: Some(sr.srgb()),
+        prefix_sids: sr
+            .prefix_sids
+            .iter()
+            .map(|p| PrefixCfg {
+                prefix: p.prefix,
+                spf: SidCfg {
+                    index: p.index,
+                    no_php: p.no_php,
+                    explicit_null: p.explicit_null,
+                },
+                flex: p
+                    .flex_sids
+                    .iter()
+                    .map(|f| {
+                        (
+                            f.algorithm,
+                            SidCfg {
+                                index: f.index,
+                                no_php: f.no_php,
+                                explicit_null: f.explicit_null,
+                            },
+                        )
+                    })
+                    .collect(),
+            })
+            .collect(),
+        flex: sr.flex_algorithms.clone(),
+        link_attrs,
+    }
 }
 
 /// A passive attach point: no `LinkConfig`, only its prefix advertised like a

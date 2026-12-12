@@ -22,6 +22,7 @@ pub mod rib_push_client;
 pub mod server;
 pub mod socket;
 pub mod spf;
+pub mod sr;
 
 /// Daemon name in the shared `link_client` log lines.
 pub const DAEMON: &str = "ospfv3";

@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use ipnet::IpNet;
 use nos_proto::{
-    IpcCodec, OspfRoute, OspfRouteUpdate, RibRequest, Role, RoutePathClass, ServiceRef,
+    IlmRoute, IpcCodec, OspfRoute, OspfRouteUpdate, RibRequest, Role, RoutePathClass, ServiceRef,
 };
 use tokio::io::AsyncReadExt;
 use tokio::sync::watch;
@@ -116,17 +116,10 @@ async fn run(
         let mut writer = FramedWrite::new(write_half, IpcCodec::<RibRequest>::default());
         let mut eof_buf = [0u8; 1];
         let started = std::time::Instant::now();
-        let routes = compute_routes(&links).await;
+        let (routes, ilm) = compute_routes(&links).await;
         // The initial snapshot is an SPF run (counted, `note_spf`).
         links.note_spf(started.elapsed());
-        if !push(
-            &mut writer,
-            &instance,
-            vec![OspfRouteUpdate::Full(to_routes(&routes))],
-            chunk,
-        )
-        .await
-        {
+        if !push_snapshot(&mut writer, &instance, to_routes(&routes), &ilm, chunk).await {
             warn!(table = %table, "failed to send initial ospfv3 route snapshot to nos-ribd, retrying");
             if wait_or_shutdown(RETRY_DELAY, &mut shutdown).await {
                 break;
@@ -134,6 +127,7 @@ async fn run(
             continue;
         }
         let mut last_sent = routes;
+        let mut last_ilm = ilm;
         debug!(table = %table, routes = last_sent.len(), "sent initial ospfv3 route snapshot to nos-ribd");
 
         let changed = links.route_changed();
@@ -155,10 +149,11 @@ async fn run(
                     chunk,
                 )
                 .await;
+                push_ilm(&mut writer, &instance, &[]).await;
                 break;
             }
             let started = std::time::Instant::now();
-            let new_routes = compute_routes(&links).await;
+            let (new_routes, new_ilm) = compute_routes(&links).await;
             // Only a change-triggered run is an SPF run; the poll tick is not.
             if by_change {
                 links.note_spf(started.elapsed());
@@ -169,6 +164,13 @@ async fn run(
                 break;
             }
             last_sent = new_routes;
+            if new_ilm != last_ilm {
+                if !push_ilm(&mut writer, &instance, &new_ilm).await {
+                    warn!(table = %table, "write failure sending ospfv3 ilm routes, reconnecting");
+                    break;
+                }
+                last_ilm = new_ilm;
+            }
         }
     }
 }
@@ -188,6 +190,9 @@ struct Pushed {
     class: RoutePathClass,
     /// The external route tag of the winning AS-External-LSA (#1561).
     tag: Option<u32>,
+    /// One label stack per next hop, in next-hop order (RFC 8660, #1815);
+    /// empty for a route with no labelled hop.
+    labels: Vec<Vec<u32>>,
 }
 
 impl Pushed {
@@ -203,7 +208,7 @@ impl Pushed {
             // No next hop at all is an area range's discard route.
             discard: self.next_hops.is_empty(),
             backup_tunnel: None,
-            next_hop_labels: Vec::new(),
+            next_hop_labels: self.labels.clone(),
             backup_next_hop_labels: Vec::new(),
         }
     }
@@ -235,6 +240,43 @@ where
     .await
 }
 
+/// The first snapshot on a new connection (#1897): the ILM set (when not
+/// empty), then the route `Full`. `nos-ribd` handles one connection in order,
+/// so the ILM set is in its `Rib` before that `Full` can end its startup
+/// hold. No `Full` when the ILM write fails. `false` means the connection is
+/// gone.
+async fn push_snapshot<S>(
+    writer: &mut S,
+    instance: &str,
+    routes: Vec<OspfRoute>,
+    ilm: &[IlmRoute],
+    chunk: usize,
+) -> bool
+where
+    S: futures::Sink<RibRequest> + Unpin,
+{
+    if !ilm.is_empty() && !push_ilm(writer, instance, ilm).await {
+        return false;
+    }
+    push(writer, instance, vec![OspfRouteUpdate::Full(routes)], chunk).await
+}
+
+/// Sends the instance's whole ILM set (`PushMplsRoutes` replaces it; empty
+/// removes it).
+async fn push_ilm<S>(writer: &mut S, instance: &str, routes: &[IlmRoute]) -> bool
+where
+    S: futures::Sink<RibRequest> + Unpin,
+{
+    nos_proto::chunk::send_all(
+        writer,
+        [RibRequest::PushMplsRoutes {
+            instance: instance.to_string(),
+            routes: routes.to_vec(),
+        }],
+    )
+    .await
+}
+
 /// Waits for the next reason to recompute routes: an LSDB change (then a
 /// `HOLD_DOWN` pause, so an LSU burst costs one SPF, not one per LSA), the
 /// `POLL_INTERVAL` fallback, or shutdown. Returns `true` to stop entirely;
@@ -254,14 +296,23 @@ async fn wait_for_change(
     }
 }
 
-async fn compute_routes(links: &Arc<LinkManager>) -> HashMap<IpNet, Pushed> {
+async fn compute_routes(links: &Arc<LinkManager>) -> (HashMap<IpNet, Pushed>, Vec<IlmRoute>) {
     let ipv4 = links.ipv4_af();
-    links
-        .compute_routes()
-        .await
+    let entries = links.compute_routes().await;
+    let ilm = links.ilm_routes(&entries).await;
+    let routes = entries
         .into_iter()
         .map(|e| {
             let (prefix, next_hops, backup_next_hop) = to_wire(&e, ipv4);
+            // One stack per next hop, in next-hop order; none is plain IP.
+            let labels = if e.labels.is_empty() {
+                Vec::new()
+            } else {
+                e.next_hops
+                    .iter()
+                    .map(|h| e.labels.get(h).cloned().unwrap_or_default())
+                    .collect()
+            };
             (
                 prefix,
                 Pushed {
@@ -270,6 +321,7 @@ async fn compute_routes(links: &Arc<LinkManager>) -> HashMap<IpNet, Pushed> {
                     backup_interface_id: e.backup_interface_id,
                     metric: e.metric,
                     tag: e.tag,
+                    labels,
                     class: match e.class {
                         crate::spf::PathClass::Intra => RoutePathClass::IntraArea,
                         crate::spf::PathClass::Inter => RoutePathClass::InterArea,
@@ -279,7 +331,8 @@ async fn compute_routes(links: &Arc<LinkManager>) -> HashMap<IpNet, Pushed> {
                 },
             )
         })
-        .collect()
+        .collect();
+    (routes, ilm)
 }
 
 /// A route's prefix, next hops and backup next hop as pushed to `nos-ribd`:
@@ -353,6 +406,7 @@ mod tests {
                         metric: 10,
                         class: RoutePathClass::IntraArea,
                         tag: None,
+                        labels: Vec::new(),
                     },
                 )
             })

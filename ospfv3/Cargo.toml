@@ -25,6 +25,7 @@ tracing-subscriber = { workspace = true }
 nos-proto          = { workspace = true }
 nos-log-client     = { workspace = true }
 nos-ospf-common    = { workspace = true }
+nos-spf            = { workspace = true }
 nos-tcp-auth       = { workspace = true }
 nos-l2-socket      = { workspace = true }
 tokio-util         = { workspace = true }
