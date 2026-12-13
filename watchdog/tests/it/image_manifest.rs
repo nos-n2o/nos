@@ -73,29 +73,35 @@ fn stages() -> (&'static str, &'static str) {
 fn binaries_and_capabilities_match_the_dockerfile() {
     let m = manifest();
     let (runtime, lab) = stages();
-    assert_eq!(
-        declared(&m["binaries"]),
-        installed(runtime),
-        "runtime stage"
-    );
+    // The Dockerfile builds glibc images: a musl-only binary is not in them.
+    let mut binaries = m["binaries"].clone();
+    binaries
+        .as_object_mut()
+        .expect("a JSON object")
+        .retain(|_, b| b["libc"] != "musl");
+    assert_eq!(declared(&binaries), installed(runtime), "runtime stage");
     assert_eq!(declared(&m["dev"]["binaries"]), installed(lab), "lab stage");
 }
 
-/// A binary that exists only for tests and labs has `required-features`, so a plain
-/// `cargo build --workspace` leaves it out; those are exactly the manifest's `dev.binaries` (#2011).
-#[test]
 #[allow(
     clippy::disallowed_types,
-    reason = "`cargo metadata` is the independent oracle for the bin targets (#228)"
+    reason = "`cargo metadata` is the independent oracle for the targets and features (#228)"
 )]
-fn feature_gated_binaries_are_the_dev_binaries() {
+fn metadata() -> Value {
     let out = std::process::Command::new(env!("CARGO"))
         .args(["metadata", "--no-deps", "--format-version", "1"])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
         .expect("cargo metadata");
     assert!(out.status.success(), "cargo metadata failed");
-    let meta: Value = serde_json::from_slice(&out.stdout).expect("cargo metadata JSON");
+    serde_json::from_slice(&out.stdout).expect("cargo metadata JSON")
+}
+
+/// A binary that exists only for tests and labs has `required-features`, so a plain
+/// `cargo build --workspace` leaves it out; those are exactly the manifest's `dev.binaries` (#2011).
+#[test]
+fn feature_gated_binaries_are_the_dev_binaries() {
+    let meta = metadata();
     let features: BTreeSet<&str> = DEV_FEATURES.trim().split(',').collect();
     let mut gated = BTreeSet::new();
     for package in meta["packages"].as_array().expect("packages") {

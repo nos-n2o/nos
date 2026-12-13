@@ -2350,6 +2350,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nos-nscd"
+version = "0.1.0"
+dependencies = [
+ "nos-sandbox",
+ "tempfile",
+]
+
+[[package]]
 name = "nos-nss"
 version = "0.1.0"
 dependencies = [

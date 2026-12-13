@@ -1,0 +1,20 @@
+[package]
+name    = "nos-nscd"
+publish = false
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+# std, and the sandbox it applies to itself: no tokio, no `unsafe` here.
+[dependencies]
+nos-sandbox = { path = "../sandbox", version = "0.1.0" }
+
+[[bin]]
+name = "nos-nscd"
+path = "src/main.rs"
+
+[dev-dependencies]
+tempfile = { workspace = true }

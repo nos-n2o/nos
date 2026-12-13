@@ -29,7 +29,8 @@
     "nos-fdbd": { "caps": ["net_admin"], "mode": "0750", "group": "nos" },
     "nos-restd": { "caps": ["net_raw"], "mode": "0750", "group": "nos" },
     "nos-sshd": {},
-    "nos": { "mode": "2755", "group": "nos" }
+    "nos": { "mode": "2755", "group": "nos" },
+    "nos-nscd": { "libc": "musl" }
   },
 
   "modules": {
@@ -65,13 +66,16 @@
     "nos-probed": 10021,
     "nos-vrrpd": 10022,
     "nos-mrouted": 10023,
-    "nos-sflowd": 10024
+    "nos-sflowd": 10024,
+    "nos-nscd": 989
   },
+  "own_group": ["nos-nscd"],
 
   "directories": {
     "/run/nos": { "owner": "nos-wd", "group": "nos", "mode": "1770" },
     "/var/lib/nos": { "owner": "nos-wd", "group": "nos", "mode": "0750", "persistent": true },
     "/run/nos-users": { "owner": "nos-configd", "group": "nos", "mode": "0755" },
+    "/run/nscd": { "owner": "nos-nscd", "group": "nos-nscd", "mode": "0755" },
     "/run/nos-sshd": { "owner": "root", "group": "root", "mode": "0755" },
     "/run/sshd": { "owner": "root", "group": "root", "mode": "0755" },
     "/tmp": { "owner": "root", "group": "root", "mode": "1777" }

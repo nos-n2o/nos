@@ -16,8 +16,9 @@ use nos_proto::{
 };
 use nos_watchdog::{
     broker::{self, Sockets},
-    instances, supervise_one, BackoffPolicy, Endpoint, EndpointKind, EndpointRegistry, Managed,
-    Pki, ProcessSpec,
+    instances, supervise_one,
+    uids::NSCD_UID,
+    BackoffPolicy, Endpoint, EndpointKind, EndpointRegistry, Managed, Pki, ProcessSpec,
 };
 use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::watch;
@@ -311,6 +312,11 @@ struct Args {
     #[arg(long, default_value = "/run/nos/probe.sock")]
     probed_listen_socket: PathBuf,
 
+    /// Path to the nos-nscd binary (#2010): the NOS users for musl, supervised
+    /// only by a musl build.
+    #[arg(long, default_value = "/usr/local/bin/nos-nscd")]
+    nscd_bin: PathBuf,
+
     /// Path to the nos-vrrpd binary to supervise (`VRRPv3`, #1766).
     #[arg(long, default_value = "/usr/local/bin/nos-vrrpd")]
     vrrpd_bin: PathBuf,
@@ -585,6 +591,13 @@ async fn main() -> anyhow::Result<()> {
         policy,
         shutdown_rx.clone(),
     )));
+    if let Some(spec) = nscd_spec(&args, cfg!(target_env = "musl")) {
+        tasks.push(tokio::spawn(supervise_one(
+            spec,
+            policy,
+            shutdown_rx.clone(),
+        )));
+    }
     for m in managed {
         tasks.push(tokio::spawn(instances::manage(m, shutdown_rx.clone())));
     }
@@ -996,6 +1009,19 @@ async fn wait_for_shutdown_signal() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `nos-nscd`'s spec, on musl only: glibc reads the same socket and would take
+/// "no such group" as the answer. No identity (it speaks no NOS IPC) and, with
+/// `--child-gid`, its own uid and group instead of `nos`. No trampoline: it is
+/// `0750 root:nos` and `Command` drops the supplementary groups (we hold
+/// `CAP_SETGID`), so `nos-nscd` sandboxes itself.
+fn nscd_spec(args: &Args, musl: bool) -> Option<ProcessSpec> {
+    musl.then(|| {
+        let mut spec = ProcessSpec::new("nos-nscd", args.nscd_bin.clone(), Vec::new());
+        spec.uid = args.child_gid.map(|_| (NSCD_UID, NSCD_UID));
+        spec
+    })
+}
+
 /// `nos-configd`'s spec. `MALLOC_ARENA_MAX=1` (#776): glibc per-thread arenas
 /// doubled its `VmHWM` under route-PUT churn (1232 -> 616 MB at 66k routes
 /// with one arena, #766; same net as nos-logd's #756).
@@ -1089,6 +1115,20 @@ mod tests {
         );
         // A daemon without a socket gets none.
         assert_eq!(fixed_args(None, w, g, vec![]), base[2..]);
+    }
+
+    #[test]
+    fn nscd_runs_on_musl_only_without_identity_or_group_nos() {
+        let args = Args::try_parse_from(["x", "--child-gid", "991"]).unwrap();
+        assert!(nscd_spec(&args, false).is_none());
+        let spec = nscd_spec(&args, true).unwrap();
+        assert_eq!(spec.program, PathBuf::from("/usr/local/bin/nos-nscd"));
+        assert_eq!(spec.uid, Some((989, 989)));
+        assert!(spec.identity.is_none());
+        assert!(spec.sandbox.is_none(), "it cannot exec the 0750 trampoline");
+        // Without --child-gid (tests, non-container runs) it inherits our ids.
+        let args = Args::try_parse_from(["x"]).unwrap();
+        assert_eq!(nscd_spec(&args, true).unwrap().uid, None);
     }
 
     #[test]

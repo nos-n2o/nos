@@ -45,6 +45,10 @@ pub const fn role_uid(role: Role) -> Option<u32> {
     }
 }
 
+/// `nos-nscd`'s uid and own gid (#2010). Not a `Role`: it has no certificate, and it
+/// must not be in group `nos`.
+pub const NSCD_UID: u32 = 989;
+
 /// Creates (idempotently) `<base>/<role>` for every daemon role, `0700`
 /// `nos-<role>:<gid>`; `base` itself becomes `0750` owned by `owner` (the
 /// watchdog), group `nos` alone may enter it, so this works on a volume an older image left `nos:nos`.

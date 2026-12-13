@@ -27,8 +27,8 @@ pub struct ProcessSpec {
     pub program: PathBuf,
     pub args: Vec<String>,
     /// `Some`: each spawn gets a fresh certificate identity down its stdin
-    /// (and rotations after it). `None` only for tests that supervise
-    /// `/bin/true`; every real daemon has one.
+    /// (and rotations after it). `None` for tests that supervise `/bin/true` and
+    /// for `nos-nscd` (#2010), which speaks no NOS IPC.
     pub identity: Option<SpawnIdentity>,
     /// `Some((uid, gid))`: the child runs as that user (set before exec, so
     /// its file capabilities still apply). `None`: it inherits ours.

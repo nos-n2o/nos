@@ -13,6 +13,9 @@
 
 ## Account mapping (NSS)
 
+On glibc images the module below answers. musl has no NSS: there `nos-nscd` (#2010) answers musl's nscd protocol on `/run/nscd/socket` from the same file, with the same parser. It serves passwd by name and uid, "not found" to the rest, one client at a time with a 1 s deadline. `nos-watchdogd` starts it on musl only, as uid and group 989.
+
+
 - `nos-configd` writes `/run/nos-users/passwd`, one `name:uid:gid:/nonexistent:/usr/bin/nos` line per user, sorted by uid, gid = uid. Names only, never a password or hash.
 - `libnss_nos.so.2` (crate `nos-nss`, `nss/CLAUDE.md`) serves it as glibc's `passwd` database; the image sets `passwd: files nos` in `/etc/nsswitch.conf`. There is no `group` database: no group lookups are needed for a PAM login.
 - Uids are 20000-59999 (the roles use 10001-10015, `nos-wd` 990). They come from a persisted map `--user-ids-file` (default `/var/lib/nos/configd/user-ids`, 0600, `name:uid`): a name always keeps its uid, also after deletion and re-creation, and a uid is never given to another name.
