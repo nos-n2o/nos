@@ -1,3 +1,5 @@
+#[cfg(feature = "shared")]
+use nos_dylib as _;
 use std::path::PathBuf;
 
 use anyhow::Context;
@@ -59,6 +61,8 @@ struct Args {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt::init();
+    // A panicking task must end the daemon under `panic = "unwind"` too (#419, #2009).
+    nos_log_client::install_panic_hook();
     let args = Args::parse();
     #[cfg(feature = "dhat-heap")]
     let _profiler = dhat::Profiler::builder()

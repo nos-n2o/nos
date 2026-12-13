@@ -13,6 +13,8 @@
 use anyhow::{bail, Context};
 use clap::Parser;
 use futures::{SinkExt, StreamExt};
+#[cfg(feature = "shared")]
+use nos_dylib as _;
 use nos_pki::{Bundle, Identity};
 use nos_proto::{
     Event, IpcCodec, Request, Role, TransactionBase, WatchdogEvent, WatchdogRequest,

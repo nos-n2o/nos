@@ -9,6 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+nos-dylib = { workspace = true, optional = true }
 tokio      = { workspace = true, features = ["signal"] }
 serde      = { workspace = true }
 serde_json = { workspace = true }
@@ -34,6 +35,8 @@ tempfile           = { workspace = true }
 dhat = { version = "0.3", optional = true }
 
 [features]
+# Link the common libraries from `libnos_dylib.so` (`make musl`, #2009).
+shared = ["dep:nos-dylib"]
 dhat-heap = ["dep:dhat"]
 
 [[bin]]

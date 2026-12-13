@@ -1,3 +1,5 @@
+#[cfg(feature = "shared")]
+use nos_dylib as _;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::{self, Write as _};

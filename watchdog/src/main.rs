@@ -1,3 +1,5 @@
+#[cfg(feature = "shared")]
+use nos_dylib as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;

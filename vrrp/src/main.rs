@@ -1,3 +1,5 @@
+#[cfg(feature = "shared")]
+use nos_dylib as _;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;

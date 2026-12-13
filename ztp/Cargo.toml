@@ -8,7 +8,12 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Link the common libraries from `libnos_dylib.so` (`make musl`, #2009).
+shared = ["dep:nos-dylib"]
+
 [dependencies]
+nos-dylib = { workspace = true, optional = true }
 nos-pki            = { workspace = true }
 nos-dns            = { workspace = true }
 nos-dhcp           = { workspace = true }
