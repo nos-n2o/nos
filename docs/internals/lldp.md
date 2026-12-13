@@ -29,7 +29,7 @@ How `nos-lldp` is built, moved from `lldp/CLAUDE.md` (#264) so the always-loaded
     - The shutdown LLDPDU carries none.
     - On receive, only subtype 2 keeps its number (`ManagementAddress.if_index`); subtype 1 or 3 decodes to `None`. `Display` renders `10.0.0.1 (ifindex 7)`, which is what `LldpNeighbor.management_addresses` and the `lldp neighbor learned` log carry.
 
-- **Chassis MAC** is a locally-administered unicast MAC derived (FNV-1a) from the machine's hostname + machine-id (`reconcile::local_system_id`, copied from `nos-lacp`'s Actor System ID — same `ponytail:` caveat: two machines sharing both would collide and ignore each other as "our own frame"; upgrade path is a persisted random id file).
+- **Chassis MAC** is a locally-administered unicast MAC derived (FNV-1a) from the machine's hostname + machine-id ([image manifest](../architecture/image-manifest.md); `reconcile::local_system_id`, copied from `nos-lacp`'s Actor System ID — same `ponytail:` caveat: two machines sharing both would collide and ignore each other as "our own frame"; upgrade path is a persisted random id file).
 - **Destination** is the interface's configured group (default "nearest bridge" `01:80:C2:00:00:0E`). The socket joins that one group and the shared receive path drops any frame not addressed to it, so two ends on different groups never see each other — including each other's shutdown LLDPDU (the old group still gets it when one side reconfigures first). One group per interface; sending on several is not supported.
 
 ## Behavior worth knowing

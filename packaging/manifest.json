@@ -90,7 +90,7 @@
   },
 
   "files": {
-    "/etc/machine-id": "unique per device and persistent; seeds the LACP and LLDP identity"
+    "/etc/machine-id": { "symlink": "/var/lib/nos/machine-id" }
   },
 
   "external_programs": {

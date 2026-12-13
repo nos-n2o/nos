@@ -5,11 +5,20 @@
 | Key | Content |
 |-----|---------|
 | `binaries`, `modules` | Executables with their file capabilities and modes; the PAM and NSS shared objects |
-| `group`, `users`, `directories` | Fixed ids, runtime and state directories |
+| `group`, `users`, `own_group`, `directories` | Fixed ids, runtime and state directories |
 | `entrypoint`, `login`, `external_programs` | How it starts, the SSH login path, what is not built here (`sshd`) |
 | `files` | Files the image or host must provide |
+| `build.musl` | How `make musl` builds what a musl image ships |
 | `kernel`, `sysctls`, `host` | Required kernel version and symbols, sysctls, what a container host must grant |
 | `dev` | Test-only binaries, tools and cargo features; never in a production image |
+
+## Rules for image builders
+
+- A user's primary group is `group`, except the users listed in `own_group`: theirs has their own name and number.
+- A binary or module with `libc` is shipped only by an image of that C library.
+- `nos-nscd` (musl): `/run/nscd` must exist with the owner above (a tmpfs on a read-only root: `nos-wd` cannot create it under a root-owned `/run`), and `/var/run` must resolve to `/run`.
+- `/etc/machine-id` is a symlink to `/var/lib/nos/machine-id`, which `nos-watchdogd` creates once. Disk and container images alike. It must be persistent: it seeds the LACP, LLDP, STP and UDLD identity.
+- `build.musl` is the whole recipe: see [musl shared build](development.md#musl-shared-build-2009) for the shared objects to ship.
 
 ## Modes
 
@@ -22,5 +31,5 @@
 ## Changing it
 
 - A new daemon, capability, user, sysctl or kernel module goes in the `Dockerfile` (or compose, or `tools/ci/e2e-preflight.sh`) **and** the manifest.
-- `cargo test -p nos-watchdog --test it image_manifest` fails when they disagree.
+- `cargo test -p nos-watchdog --test it image_manifest` fails when they disagree. `build.musl` is checked against the `Makefile`.
 - Not checked by a test, so review by hand: `directories`, `files`, `external_programs`, `host`, `kernel.features`, `kernel.min_version`, `dev.tools`.

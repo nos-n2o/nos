@@ -2,6 +2,7 @@
 //! `ptrace` or read `/var/lib/nos/<other role>` of another. The numbers are
 //! fixed and must match the `useradd` lines in the `Dockerfile` (a test checks).
 
+use std::io::Write;
 use std::os::unix::fs::{chown, PermissionsExt};
 use std::path::Path;
 
@@ -48,6 +49,31 @@ pub const fn role_uid(role: Role) -> Option<u32> {
 /// `nos-nscd`'s uid and own gid (#2010). Not a `Role`: it has no certificate, and it
 /// must not be in group `nos`.
 pub const NSCD_UID: u32 = 989;
+
+/// Creates `<base>/machine-id` (32 hex characters and a newline, `0644`, ours) if it
+/// is absent; never rewrites it. Images link `/etc/machine-id` to it: it seeds the
+/// LACP, LLDP, STP and UDLD identity, so it must survive restarts.
+pub fn ensure_machine_id(base: &Path) -> anyhow::Result<()> {
+    let path = base.join("machine-id");
+    if path
+        .try_exists()
+        .with_context(|| format!("checking {}", path.display()))?
+    {
+        return Ok(());
+    }
+    let mut id = [0_u8; 16];
+    getrandom::fill(&mut id).context("reading random bytes")?;
+    let text = format!("{:032x}\n", u128::from_be_bytes(id));
+    // Written aside and renamed: a crash never leaves a short file we would then keep.
+    let tmp = base.join("machine-id.tmp");
+    let mut f =
+        std::fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
+    f.write_all(text.as_bytes())?;
+    // Whatever the umask.
+    f.set_permissions(std::fs::Permissions::from_mode(0o644))?;
+    f.sync_all()?;
+    std::fs::rename(&tmp, &path).with_context(|| format!("creating {}", path.display()))
+}
 
 /// Creates (idempotently) `<base>/<role>` for every daemon role, `0700`
 /// `nos-<role>:<gid>`; `base` itself becomes `0750` owned by `owner` (the
@@ -139,6 +165,20 @@ mod tests {
             let e = format!("{:#}", r.unwrap_err());
             assert!(e.contains("configd"), "{e}");
         }
+    }
+
+    #[test]
+    fn machine_id_is_created_once() {
+        let t = tempfile::tempdir().unwrap();
+        ensure_machine_id(t.path()).unwrap();
+        let path = t.path().join("machine-id");
+        let first = std::fs::read_to_string(&path).unwrap();
+        let hex = first.strip_suffix('\n').unwrap();
+        assert_eq!(hex.len(), 32);
+        assert!(hex.bytes().all(|b| b.is_ascii_hexdigit()), "{hex}");
+        assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o7777, 0o644);
+        ensure_machine_id(t.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), first);
     }
 
     #[test]

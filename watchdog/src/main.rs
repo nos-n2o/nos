@@ -572,6 +572,8 @@ async fn main() -> anyhow::Result<()> {
         let me = std::fs::metadata("/proc/self").context("reading our own ids")?;
         nos_watchdog::uids::ensure_state_dirs(&args.state_dir, (me.uid(), me.gid()), gid)?;
         nos_watchdog::uids::ensure_users_dir(&args.users_dir, (me.uid(), me.gid()), gid)?;
+        // Before any daemon starts: several read it through `/etc/machine-id`.
+        nos_watchdog::uids::ensure_machine_id(&args.state_dir)?;
     }
     let logd_spec = ProcessSpec::new("nos-logd", args.logd_bin.clone(), logd_args)
         .with_identity(pki.clone(), Role::Logd, "")
