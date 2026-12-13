@@ -48,6 +48,8 @@ services:
       - /tmp
       - /run/nos-users
       - /run/nos-sshd
+      # nos-nscd (#2010), musl images only.
+      - /run/nscd:uid=989,gid=989,mode=0755
     # Do NOT set `security_opt: [no-new-privileges:true]`: the kernel then
     # ignores file capabilities on exec, so every setcap binary (ribd,
     # interfaced, bgpd, ...) loses its capabilities, nos-watchdogd's

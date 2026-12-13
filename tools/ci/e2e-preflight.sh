@@ -81,11 +81,13 @@ uname -r
 
 # `docker cp` to a host path writes as the caller, who can't set the
 # security.capability xattr — extract the stream inside a container instead
-# (as root, with CAP_SETFCAP), then getcap the file on the host.
+# (as root, with CAP_SETFCAP), then getcap the file on the host. A helper image
+# runs the tar: the image under test may only have busybox's, which drops xattrs.
+TAR_IMAGE=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 id=$(docker create "$IMAGE")
 dir=$(mktemp -d)
 docker cp "$id:/usr/local/bin/nos-ribd" - \
-    | docker run --rm -i --user 0 -v "$dir:/out:z" --entrypoint tar "$IMAGE" \
+    | docker run --rm -i --user 0 -v "$dir:/out:z" --entrypoint tar "$TAR_IMAGE" \
         -x --xattrs --xattrs-include=security.capability -C /out
 docker rm "$id" >/dev/null
 caps=$(getcap "$dir/nos-ribd")

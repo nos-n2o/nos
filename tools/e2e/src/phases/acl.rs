@@ -5,6 +5,7 @@
 
 use std::time::{Duration, Instant};
 
+use anyhow::Context as _;
 use reqwest::Method;
 
 use crate::consts::*;
@@ -319,11 +320,10 @@ async fn nd_permit(w: &World) -> anyhow::Result<()> {
     );
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        let (code, out) = w
-            .dock
-            .exec_root("router-b", &["perl", "-e", &script])
-            .await?;
-        anyhow::ensure!(code == 0, "router-b v6 connect failed ({code}): {out}");
+        w.dock
+            .in_netns(NETNS_HELPER_IMAGE, "router-b", &["perl", "-e", &script])
+            .await
+            .context("router-b v6 connect failed")?;
         let body = a
             .rest_expect(Method::GET, "/v1/acl/EDGE6", None, 200)
             .await?;
@@ -413,11 +413,10 @@ async fn fragments(w: &World) -> anyhow::Result<()> {
          my $d = sockaddr_in(9, inet_aton(\"{IP_A}\")); \
          send($s, \"x\" x 4000, 0, $d) or die \"send: $!\" for 1..20; sleep 1"
     );
-    let (code, out) = w
-        .dock
-        .exec_root("router-b", &["perl", "-e", &script])
-        .await?;
-    anyhow::ensure!(code == 0, "router-b UDP burst failed ({code}): {out}");
+    w.dock
+        .in_netns(NETNS_HELPER_IMAGE, "router-b", &["perl", "-e", &script])
+        .await
+        .context("router-b UDP burst failed")?;
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let body = a
@@ -517,11 +516,14 @@ async fn dscp_ttl(w: &World) -> anyhow::Result<()> {
         (0, 64, (20, 20)),
         (0xB9, 64, (40, 20)),
     ] {
-        let (code, out) = w
-            .dock
-            .exec_root("router-b", &["perl", "-e", &send(tos, ttl)])
-            .await?;
-        anyhow::ensure!(code == 0, "router-b UDP burst failed ({code}): {out}");
+        w.dock
+            .in_netns(
+                NETNS_HELPER_IMAGE,
+                "router-b",
+                &["perl", "-e", &send(tos, ttl)],
+            )
+            .await
+            .context("router-b UDP burst failed")?;
         wait(want.0, want.1).await?;
     }
     a.assert_quiet(ENDED, ended, 12).await?;
@@ -747,11 +749,10 @@ pub async fn acl(w: &mut World) -> anyhow::Result<()> {
          connect($f, sockaddr_in(179, inet_aton(\"{IP_A}\"))); push @s, $f }} sleep 2"
     );
     for _ in 0..6 {
-        let (code, out) = w
-            .dock
-            .exec_root("router-b", &["perl", "-e", &script])
-            .await?;
-        anyhow::ensure!(code == 0, "router-b SYN burst failed ({code}): {out}");
+        w.dock
+            .in_netns(NETNS_HELPER_IMAGE, "router-b", &["perl", "-e", &script])
+            .await
+            .context("router-b SYN burst failed")?;
         if a.count(&logged_line()) > logged {
             break;
         }

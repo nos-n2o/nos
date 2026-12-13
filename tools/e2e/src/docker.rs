@@ -411,6 +411,11 @@ impl Dock {
                     ("/tmp".to_string(), String::new()),
                     ("/run/nos-users".to_string(), String::new()),
                     ("/run/nos-sshd".to_string(), String::new()),
+                    // nos-nscd (#2010), musl images only.
+                    (
+                        "/run/nscd".to_string(),
+                        "uid=989,gid=989,mode=0755".to_string(),
+                    ),
                 ])),
                 // /proc/sys/net writable for the daemons (#1536, #1869), the rest of
                 // /proc/sys read-only (#1872). Not `systempaths=unconfined` (two empty
