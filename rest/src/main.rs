@@ -1,3 +1,5 @@
+#[cfg(feature = "shared")]
+use nos_dylib as _;
 use std::path::PathBuf;
 
 use anyhow::Context;
@@ -14,7 +16,8 @@ use tracing::info;
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
 // dhat and jemalloc are mutually exclusive: `dhat-heap` keeps profiling the live heap.
-#[cfg(not(feature = "dhat-heap"))]
+// musl keeps its own malloc: the shared build (#2009) crashes with jemalloc in one object only.
+#[cfg(all(not(feature = "dhat-heap"), not(target_env = "musl")))]
 #[global_allocator]
 static ALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 

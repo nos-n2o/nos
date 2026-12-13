@@ -58,13 +58,16 @@ FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af6
 # own `nos-<role>` (uids 10001+ in `Role` order, the table in
 # watchdog/src/uids.rs - a unit test checks these lines against it); `nos` is
 # the shared client user (CLI, nos-provision, nos-e2e execs). All share primary
-# group `nos`, which owns the 0660 IPC sockets.
+# group `nos`, which owns the 0660 IPC sockets. `nos-nscd` (uid and own group 989)
+# exists for musl images only (#2010, packaging/manifest.json).
 # /run/nos is 1770 `nos-wd:nos`: children create sockets there but cannot
 # unlink each other's. /var/lib/nos is `nos-wd:nos` 0750 and the watchdog makes
 # `/var/lib/nos/<role>` (0700, `nos-<role>`) at startup, also on a volume an
 # older image left behind (needs cap_chown below).
 RUN groupadd --system --gid 991 nos \
     && useradd --system --uid 991 --gid nos --no-create-home --home-dir /nonexistent nos \
+    && groupadd --system --gid 989 nos-nscd \
+    && useradd --system --uid 989 --gid nos-nscd --no-create-home --home-dir /nonexistent nos-nscd \
     && useradd --system --uid 990 --gid nos --no-create-home --home-dir /nonexistent nos-wd \
     && useradd --system --uid 10001 --gid nos --no-create-home --home-dir /nonexistent nos-configd \
     && useradd --system --uid 10002 --gid nos --no-create-home --home-dir /nonexistent nos-logd \

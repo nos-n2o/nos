@@ -9,6 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+nos-dylib = { workspace = true, optional = true }
 nos-pki            = { workspace = true }
 tokio              = { workspace = true, features = ["signal"] }
 tracing            = { workspace = true }
@@ -31,13 +32,16 @@ bytes              = { workspace = true }
 hyper              = { version = "1", features = ["server", "http1", "http2"] }
 hyper-util         = { version = "0.1", features = ["server-auto", "server-graceful", "tokio", "http1", "http2", "service"] }
 tower              = { version = "0.5", features = ["util"] }
-
-# Returns freed pages to the OS; glibc malloc fragments under REST churn (#801).
-tikv-jemallocator = "0.6"
 dhat = { version = "0.3", optional = true }
 
 [features]
+# Link the common libraries from `libnos_dylib.so` (`make musl`, #2009).
+shared = ["dep:nos-dylib"]
 dhat-heap = ["dep:dhat"]
+
+# Returns freed pages to the OS; glibc malloc fragments under REST churn (#801).
+[target.'cfg(not(target_env = "musl"))'.dependencies]
+tikv-jemallocator = "0.6"
 
 [[bin]]
 name = "nos-restd"

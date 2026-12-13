@@ -9,6 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+nos-dylib = { workspace = true, optional = true }
 nos-pki            = { workspace = true }
 nos-daemon         = { workspace = true }
 tokio      = { workspace = true, features = ["signal"] }
@@ -29,6 +30,8 @@ crossterm  = { workspace = true }
 zeroize    = { workspace = true }
 
 [features]
+# Link the common libraries from `libnos_dylib.so` (`make musl`, #2009).
+shared = ["dep:nos-dylib"]
 # Re-adds `--watchdog-socket`/`--pki-ca` (relocated runtime dir, hermetic tests). Never in a release build (#1214).
 dev-args = []
 

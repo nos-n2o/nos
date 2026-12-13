@@ -1900,6 +1900,7 @@ dependencies = [
  "futures",
  "ipnet",
  "nos-daemon",
+ "nos-dylib",
  "nos-pki",
  "nos-proto",
  "nos-tc",
@@ -1927,6 +1928,7 @@ dependencies = [
  "nix 0.30.1",
  "nos-bfd-socket",
  "nos-daemon",
+ "nos-dylib",
  "nos-l2-socket",
  "nos-pki",
  "nos-proto",
@@ -1960,6 +1962,7 @@ dependencies = [
  "ipnet",
  "nos-daemon",
  "nos-dns",
+ "nos-dylib",
  "nos-pki",
  "nos-proto",
  "nos-rpl",
@@ -1990,6 +1993,7 @@ dependencies = [
  "ipnet",
  "jiff",
  "nos-daemon",
+ "nos-dylib",
  "nos-pki",
  "nos-proto",
  "nos-rpl",
@@ -2017,6 +2021,7 @@ dependencies = [
  "jiff",
  "nos-cli",
  "nos-daemon",
+ "nos-dylib",
  "nos-log-client",
  "nos-password",
  "nos-pki",
@@ -2070,6 +2075,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "nos-dylib"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "futures",
+ "nos-daemon",
+ "nos-log-client",
+ "nos-pki",
+ "nos-proto",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "nos-e2e"
 version = "0.1.0"
 dependencies = [
@@ -2109,6 +2135,7 @@ dependencies = [
  "netlink-packet-route",
  "netlink-sys",
  "nos-daemon",
+ "nos-dylib",
  "nos-log-client",
  "nos-mdb",
  "nos-nexthop",
@@ -2138,6 +2165,7 @@ dependencies = [
  "netlink-packet-core",
  "netlink-packet-route",
  "nos-daemon",
+ "nos-dylib",
  "nos-log-client",
  "nos-mdb",
  "nos-pki",
@@ -2166,6 +2194,7 @@ dependencies = [
  "ipnet",
  "md-5",
  "nos-daemon",
+ "nos-dylib",
  "nos-l2-socket",
  "nos-log-client",
  "nos-pki",
@@ -2200,6 +2229,7 @@ dependencies = [
  "futures",
  "md-5",
  "nos-daemon",
+ "nos-dylib",
  "nos-l2-socket",
  "nos-pki",
  "nos-proto",
@@ -2218,6 +2248,7 @@ dependencies = [
  "clap",
  "futures",
  "nos-daemon",
+ "nos-dylib",
  "nos-l2-socket",
  "nos-pki",
  "nos-proto",
@@ -2239,6 +2270,8 @@ dependencies = [
  "futures",
  "nos-daemon",
  "nos-dns",
+ "nos-dylib",
+ "nos-log-client",
  "nos-pki",
  "nos-proto",
  "proptest",
@@ -2297,6 +2330,7 @@ dependencies = [
  "futures",
  "ipnet",
  "nos-daemon",
+ "nos-dylib",
  "nos-mroute",
  "nos-pki",
  "nos-proto",
@@ -2313,6 +2347,14 @@ name = "nos-nexthop"
 version = "0.1.0"
 dependencies = [
  "netlink-sys",
+]
+
+[[package]]
+name = "nos-nscd"
+version = "0.1.0"
+dependencies = [
+ "nos-sandbox",
+ "tempfile",
 ]
 
 [[package]]
@@ -2336,6 +2378,7 @@ dependencies = [
  "libc",
  "nos-daemon",
  "nos-dns",
+ "nos-dylib",
  "nos-pki",
  "nos-proto",
  "nos-test-support",
@@ -2387,6 +2430,7 @@ dependencies = [
  "md-5",
  "nix 0.30.1",
  "nos-daemon",
+ "nos-dylib",
  "nos-log-client",
  "nos-ospf-common",
  "nos-pki",
@@ -2431,6 +2475,7 @@ dependencies = [
  "libc",
  "nix 0.30.1",
  "nos-daemon",
+ "nos-dylib",
  "nos-l2-socket",
  "nos-log-client",
  "nos-ospf-common",
@@ -2504,6 +2549,7 @@ dependencies = [
  "libc",
  "nos-daemon",
  "nos-dns",
+ "nos-dylib",
  "nos-pki",
  "nos-probe-socket",
  "nos-proto",
@@ -2564,6 +2610,7 @@ dependencies = [
  "clap",
  "futures",
  "ipnet",
+ "nos-dylib",
  "nos-pki",
  "nos-proto",
  "serde",
@@ -2593,6 +2640,7 @@ dependencies = [
  "clap",
  "futures",
  "nos-daemon",
+ "nos-dylib",
  "nos-pki",
  "nos-proto",
  "nos-radv-socket",
@@ -2624,6 +2672,7 @@ dependencies = [
  "libc",
  "nos-daemon",
  "nos-dhcp",
+ "nos-dylib",
  "nos-l2-socket",
  "nos-pki",
  "nos-proto",
@@ -2651,6 +2700,7 @@ dependencies = [
  "hyper-util",
  "nos-config",
  "nos-daemon",
+ "nos-dylib",
  "nos-pki",
  "nos-proto",
  "percent-encoding",
@@ -2685,6 +2735,7 @@ dependencies = [
  "netlink-packet-route",
  "netlink-sys",
  "nos-daemon",
+ "nos-dylib",
  "nos-log-client",
  "nos-nexthop",
  "nos-pki",
@@ -2747,6 +2798,7 @@ dependencies = [
  "clap",
  "futures",
  "nos-daemon",
+ "nos-dylib",
  "nos-pki",
  "nos-proto",
  "nos-tc",
@@ -2775,6 +2827,7 @@ dependencies = [
  "libc",
  "nix 0.30.1",
  "nos-daemon",
+ "nos-dylib",
  "nos-pki",
  "nos-proto",
  "serde",
@@ -2796,6 +2849,7 @@ dependencies = [
  "hmac",
  "md-5",
  "nos-daemon",
+ "nos-dylib",
  "nos-l2-socket",
  "nos-pki",
  "nos-proto",
@@ -2855,6 +2909,7 @@ dependencies = [
  "clap",
  "futures",
  "nos-daemon",
+ "nos-dylib",
  "nos-l2-socket",
  "nos-pki",
  "nos-proto",
@@ -2874,6 +2929,7 @@ dependencies = [
  "clap",
  "futures",
  "nos-daemon",
+ "nos-dylib",
  "nos-l2-socket",
  "nos-pki",
  "nos-proto",
@@ -2898,6 +2954,7 @@ dependencies = [
  "libc",
  "nix 0.30.1",
  "nos-dns",
+ "nos-dylib",
  "nos-log-client",
  "nos-password",
  "nos-pki",
@@ -2927,6 +2984,7 @@ dependencies = [
  "nos-daemon",
  "nos-dhcp",
  "nos-dns",
+ "nos-dylib",
  "nos-pki",
  "nos-proto",
  "nos-test-support",

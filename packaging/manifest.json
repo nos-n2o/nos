@@ -29,7 +29,8 @@
     "nos-fdbd": { "caps": ["net_admin"], "mode": "0750", "group": "nos" },
     "nos-restd": { "caps": ["net_raw"], "mode": "0750", "group": "nos" },
     "nos-sshd": {},
-    "nos": { "mode": "2755", "group": "nos" }
+    "nos": { "mode": "2755", "group": "nos" },
+    "nos-nscd": { "libc": "musl" }
   },
 
   "modules": {
@@ -65,13 +66,16 @@
     "nos-probed": 10021,
     "nos-vrrpd": 10022,
     "nos-mrouted": 10023,
-    "nos-sflowd": 10024
+    "nos-sflowd": 10024,
+    "nos-nscd": 989
   },
+  "own_group": ["nos-nscd"],
 
   "directories": {
     "/run/nos": { "owner": "nos-wd", "group": "nos", "mode": "1770" },
     "/var/lib/nos": { "owner": "nos-wd", "group": "nos", "mode": "0750", "persistent": true },
     "/run/nos-users": { "owner": "nos-configd", "group": "nos", "mode": "0755" },
+    "/run/nscd": { "owner": "nos-nscd", "group": "nos-nscd", "mode": "0755" },
     "/run/nos-sshd": { "owner": "root", "group": "root", "mode": "0755" },
     "/run/sshd": { "owner": "root", "group": "root", "mode": "0755" },
     "/tmp": { "owner": "root", "group": "root", "mode": "1777" }
@@ -86,7 +90,7 @@
   },
 
   "files": {
-    "/etc/machine-id": "unique per device and persistent; seeds the LACP and LLDP identity"
+    "/etc/machine-id": { "symlink": "/var/lib/nos/machine-id" }
   },
 
   "external_programs": {
@@ -140,6 +144,16 @@
     "minimum_sysctls": { "kernel.yama.ptrace_scope": 2 },
     "container_capabilities": ["NET_ADMIN", "NET_RAW", "NET_BIND_SERVICE", "SYS_TIME", "SETUID", "SETGID", "CHOWN", "KILL", "SYS_CHROOT", "SETPCAP"],
     "no_new_privileges": false
+  },
+
+  "build": {
+    "musl": {
+      "profile": "release-shared",
+      "rustflags": "-C target-feature=-crt-static -C prefer-dynamic",
+      "env": { "AWS_LC_SYS_STATIC": "0" },
+      "features_file": "tools/ci/shared-features.txt",
+      "exclude": ["nos-nss", "nos-e2e"]
+    }
   },
 
   "dev": {

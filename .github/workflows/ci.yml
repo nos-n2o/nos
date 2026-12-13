@@ -5,7 +5,8 @@ on:
     branches: ["master", "main"]
   # `labeled`: adding the `miri` label runs the `miri` job (it reruns the other jobs too).
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
+    # `ready_for_review`: the `musl` job skips drafts.
+    types: [opened, synchronize, reopened, labeled, ready_for_review]
   # `mutants` and the two canaries: the canaries float (newest stable / nightly), so
   # the cron finds drift within a day without anyone pushing. Every other job skips it.
   schedule:
@@ -377,6 +378,31 @@ jobs:
           path: fuzz/artifacts
           if-no-files-found: ignore
 
+  # The musl, shared-object build `nos-os` ships (#2009), and `getent` through `nos-nscd`
+  # (#2010): every non-draft PR that touches Rust or `Cargo.*`, and master.
+  musl:
+    name: musl (shared build)
+    runs-on: ubuntu-latest
+    if: github.event_name != 'schedule' && github.event.pull_request.draft != true
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: g
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.base_ref }}
+        run: |
+          run=true
+          if [ "$EVENT" = pull_request ]; then
+            git diff --name-only "origin/$BASE...HEAD" |
+              grep -qE '\.rs$|(^|/)Cargo\.(toml|lock)$|^tools/ci/(Dockerfile\.musl|musl-check\.sh|shared-features\.txt)$' || run=false
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - if: steps.g.outputs.run == 'true'
+        run: make musl
+
   # A red master (or canary) opens one `ci-red` issue, or comments on the open one, the
   # same day — instead of the next PR finding it (#180). Never on PRs: their checks are
   # the gate there.
@@ -384,7 +410,7 @@ jobs:
     name: Alert on red
     runs-on: ubuntu-latest
     # Every job of this workflow must be listed here (a new job is added here too).
-    needs: [claude-md, docs-links, yang, fmt, clippy, clippy-canary, test, coverage, audit, deny, sast, miri-gate, miri, miri-canary, mutants, fuzz-smoke]
+    needs: [claude-md, docs-links, yang, fmt, clippy, clippy-canary, test, coverage, audit, deny, sast, miri-gate, miri, miri-canary, mutants, fuzz-smoke, musl]
     if: >-
       always() && github.event_name != 'pull_request' &&
       (contains(needs.*.result, 'failure') ||

@@ -1,0 +1,8 @@
+# `make musl` (#2009): the native musl, shared-object build and its proof. Never pushed.
+FROM rust:1.100.1-alpine@sha256:5c7584b1eeb97b488e5124358520a0d1b00925a0a54c53b00d1175b1947430ef
+# cmake and make: `AWS_LC_SYS_STATIC=0` builds libcrypto as a shared object through CMake.
+# hadolint ignore=DL3018
+RUN apk add --no-cache musl-dev linux-pam-dev gcc make cmake
+# The build runs as the caller's uid; no rustup component is installed at run time
+# (rust-toolchain.toml lists clippy and rustfmt, `RUSTUP_TOOLCHAIN` overrides it).
+ENV RUSTUP_TOOLCHAIN=1.100.1

@@ -68,7 +68,10 @@ impl Clock for Linux {
     fn step(&self, offset_ns: i64) -> io::Result<()> {
         let target = realtime_ns() + i128::from(offset_ns);
         let ts = libc::timespec {
-            tv_sec: libc::time_t::try_from(target.div_euclid(1_000_000_000))
+            // The field's type is inferred: naming `libc::time_t` is deprecated on musl (#2009).
+            tv_sec: target
+                .div_euclid(1_000_000_000)
+                .try_into()
                 .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?,
             tv_nsec: target.rem_euclid(1_000_000_000) as libc::c_long,
         };

@@ -4,7 +4,7 @@
 
 ## Layout
 
-- `src/parse.rs`: pure parser for `name:uid:gid:dir:shell`; malformed lines skipped, first duplicate wins, never panics.
+- `src/parse.rs`: pure parser for `name:uid:gid:dir:shell`; malformed lines skipped, first duplicate wins, never panics. `nos-nscd` (`nscd/`, #2010, musl) includes this same file by `#[path]`: keep it std-only.
 - `src/lib.rs`: `NosPasswd` (`PasswdHooks`) over the fixed `PASSWD_FILE`; `mod export` holds the only `#[allow(unsafe_code)]` (`libnss_passwd_hooks!`). Every lookup is `catch_unwind`-guarded (`Unavail`).
 - `edition = "2021"` on purpose: the macro emits a bare `#[no_mangle]`, an error in 2024.
 

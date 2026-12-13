@@ -9,6 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+nos-dylib = { workspace = true, optional = true }
 tokio              = { workspace = true, features = ["signal"] }
 serde              = { workspace = true }
 serde_json         = { workspace = true }
@@ -19,6 +20,7 @@ anyhow             = { workspace = true }
 tracing-subscriber = { workspace = true }
 nos-proto          = { workspace = true }
 nos-daemon = { workspace = true }
+nos-log-client     = { workspace = true }
 nos-dns            = { workspace = true }
 nos-pki            = { workspace = true }
 tokio-util         = { workspace = true }
@@ -28,6 +30,8 @@ socket2            = { workspace = true }
 dhat               = { version = "0.3", optional = true }
 
 [features]
+# Link the common libraries from `libnos_dylib.so` (`make musl`, #2009).
+shared = ["dep:nos-dylib"]
 dhat-heap = ["dep:dhat"]
 
 [[bin]]

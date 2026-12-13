@@ -6,6 +6,8 @@ edition.workspace = true
 license.workspace = true
 
 [features]
+# Link the common libraries from `libnos_dylib.so` (`make musl`, #2009).
+shared = ["dep:nos-dylib"]
 # Test-only flags/env (e2e, system test); never in a release build (#1214).
 dev-args = []
 # Test/lab-only binary: never built by a plain `cargo build` (#2011).
@@ -15,6 +17,7 @@ stub = []
 workspace = true
 
 [dependencies]
+nos-dylib = { workspace = true, optional = true }
 nos-proto  = { workspace = true }
 nos-pki    = { workspace = true }
 tokio      = { workspace = true }

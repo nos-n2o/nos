@@ -102,6 +102,20 @@ cargo fmt --all
 - Integration tests: one test binary per package. A new integration test goes in `tests/it/<name>.rs` plus a `mod <name>;` line in `tests/it/main.rs`; `--test it <filter>` runs a subset. A merged binary is one process under plain `cargo test`, so a test that sets env vars, installs a global subscriber or allocator, or needs a clean process stays its own `tests/<name>.rs`: `config/tests/{resident,log_redaction}.rs`, `log/tests/resident.rs` (`--test resident`), `cli/tests/actions_unhappy.rs` (sets `EDITOR`), `kernel.rs` in `acl`, `tc`, `nexthop` (`--ignored` under `unshare -Urn`).
 - Build cache: mbx, see the next section.
 
+## musl shared build (#2009)
+
+`make musl` builds what `nos-os` ships: native musl, the common libraries in one shared object, no source patching. CI runs it as the `musl` job on every non-draft pull request that touches Rust or `Cargo.*`, and on `master`.
+
+- Image: `tools/ci/Dockerfile.musl` (`rust:alpine` pinned by digest, with `linux-pam-dev` and `cmake`). Output: `target/musl/target/release-shared/` (`MUSL_TARGET` moves it).
+- Profile `release-shared`: `release` with `panic = "unwind"`, since rustc refuses `abort` with a shared libstd. Daemons still abort on a panic ([supervision](supervision.md)).
+- `RUSTFLAGS`: `-C target-feature=-crt-static -C prefer-dynamic`.
+- `dylib/` (`nos-dylib`) links the common libraries into `libnos_dylib.so`; each daemon links it with its `shared` feature (`tools/ci/shared-features.txt`). A normal build compiles none of it.
+- `AWS_LC_SYS_STATIC=0`: a Rust dylib exports no C symbols, and daemons instantiate generic code that calls libcrypto, so libcrypto is a shared object of its own (needs `cmake`).
+- A runtime image needs, besides the binaries: `libnos_dylib.so`, `libstd-*.so` (from the toolchain) and `libaws_lc_*_crypto.so` (`build/aws-lc-sys-*/out/`).
+- `nos-restd` uses musl's malloc, not jemalloc.
+- `tools/ci/musl-check.sh` then checks that every daemon needs `libnos_dylib.so` and runs `--help`, and that `getent` resolves a user through `nos-nscd`.
+- New daemon: add its `shared` feature, the `use nos_dylib as _;` line and a `shared-features.txt` entry.
+
 ## Function length lint
 
 - `clippy::too_many_lines` is `warn` (denied in CI) at `too-many-lines-threshold = 150` in `clippy.toml`; nesting depth is `excessive-nesting-threshold`. Both live next to each other in `Cargo.toml`'s `[workspace.lints.clippy]`.
