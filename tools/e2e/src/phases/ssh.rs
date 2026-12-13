@@ -225,7 +225,9 @@ pub async fn ssh_login_shell(w: &mut World) -> anyhow::Result<()> {
             &["sshd", "-T", "-f", "/run/nos-sshd/rt1/sshd_config"],
         )
         .await?;
-    if code != 0 || !cfg.lines().any(|l| l == "allowstreamlocalforwarding no") {
+    // OpenSSH 10.6 prints the keyword in mixed case, older releases in lower case.
+    let refused = |l: &str| l.eq_ignore_ascii_case("allowstreamlocalforwarding no");
+    if code != 0 || !cfg.lines().any(refused) {
         bail!("sshd must run with allowstreamlocalforwarding no, got ({code}): {cfg:?}");
     }
     if ssh.direct_tcpip("127.0.0.1", SSH_PORT).await? {
