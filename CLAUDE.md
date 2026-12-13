@@ -22,18 +22,20 @@ The project's Claude tooling is tracked in `.claude/`, so every worktree (incl. 
 |-----------|-------|---------|
 | `proto/` | `nos-proto` | Shared wire types, IPC codec — single source of truth for all inter-process contracts |
 | `proto-derive/` | `nos-proto-derive` | `#[derive(Cli)]` for `nos-proto`'s schema: every field's mandatory `#[cli(...)]` (help `Topic`, CLI words, aliases, sugar) becomes the CLI's config tree (`nos_proto::cli`) (#109) |
-| `tcp-auth/` | `nos-tcp-auth` | Raw Linux `setsockopt` bindings for TCP session authentication (`TCP_MD5SIG`, TCP-AO) — no NOS dependencies, like `nos-proto` |
-| `rpl/` | `nos-rpl` | Routing Policy Language — compiler and VM for BGP import/export policy scripts, no NOS dependencies, like `nos-proto` |
+| `tcp-auth/` | `nos-tcp-auth` | `setsockopt` bindings for TCP authentication (`TCP_MD5SIG`, TCP-AO) — no NOS deps |
+| `rpl/` | `nos-rpl` | Routing Policy Language — compiler and VM for BGP import/export policy scripts, no NOS deps |
 | `l2-socket/` | `nos-l2-socket` | Raw `AF_PACKET` L2 socket for `nos-lacp`/`nos-lldp`, `L2Unicast` for `nos-bfd` Echo — `unsafe` `sockaddr_ll`/BPF FFI, no NOS deps |
-| `bfd-socket/` | `nos-bfd-socket` | `nos-bfd`'s raw-libc UDP FFI (cmsg, `setsockopt`); no NOS dependencies |
+| `bfd-socket/` | `nos-bfd-socket` | `nos-bfd`'s raw-libc UDP FFI (cmsg, `setsockopt`); no NOS deps |
 | `sandbox/` | `nos-sandbox` | `nos-sandbox-exec`, the exec trampoline the watchdog runs daemons through: `NO_NEW_PRIVS`, file capabilities kept; libc only — see `sandbox/CLAUDE.md` |
 | `tc/` | `nos-tc` | Hand-encoded tc netlink (clsact, flower, gact, chains, stats) for `nos-fdbd`, `nos-interfaced`, `nos-acld`; no NOS deps — `tc/CLAUDE.md` |
 | `mdb/` | `nos-mdb` | Bridge MDB dump (`RTM_GETMDB`); no NOS deps — `mdb/CLAUDE.md` |
-| `password/` | `nos-password` | argon2id password hashing/verification for local users — no NOS dependencies; used by `nos-config` (hashing) and `nos-watchdog` (login verification) |
+| `password/` | `nos-password` | argon2id password hashing/verification for local users — no NOS deps; used by `nos-config` (hashing) and `nos-watchdog` (login verification) |
 | `pki/` | `nos-pki` | Post-quantum mutual TLS (hybrid ML-KEM key exchange only, ML-DSA-65 certificates) over Unix sockets for every IPC connection, `nos-watchdogd` as CA, `nos://<role>/<name>` URI SANs, hot-rotated; also `nos-restd`'s TLS; no NOS deps — `pki/CLAUDE.md` |
-| `radius/` | `nos-radius` | RADIUS client (RFC 2865/2866/3579) for the login broker, plus e2e `nos-radius-stub`; no NOS dependencies — `radius/CLAUDE.md` |
+| `radius/` | `nos-radius` | RADIUS client (RFC 2865/2866/3579) for the login broker, plus e2e `nos-radius-stub`; no NOS deps — `radius/CLAUDE.md` |
 | `tacacs/` | `nos-tacacs` | TACACS+ client for the login broker - `tacacs/CLAUDE.md` |
 | `pam/` | `nos-pam` | PAM module (`pam_nos.so`): checks a password against `nos-watchdogd`'s login broker, exports a login ticket (`LoginTicket`, #996, #992) — `pam/CLAUDE.md` |
+| `nscd/` | `nos-nscd` | NOS users for musl (nscd protocol) |
+| `dylib/` | `nos-dylib` | `libnos_dylib.so` (`make musl`) |
 | `nss/` | `nos-nss` | NSS `passwd` module (`libnss_nos.so.2`): sshd resolves NOS users (#999) — `nss/CLAUDE.md` |
 | `log-client/` | `nos-log-client` | The `tracing` → `nos-logd` forwarding layer every daemon installs — depends only on `nos-proto`, like `nos-tcp-auth`/`nos-rpl` |
 | `daemon/` | `nos-daemon` | Boilerplate every daemon shares: watchdog endpoint resolution, `nos-configd` fetch/subscribe, generic one-shot IPC query, `main()` identity + tracing bootstrap — see `daemon/CLAUDE.md` |
@@ -59,17 +61,17 @@ The project's Claude tooling is tracked in `.claude/`, so every worktree (incl. 
 | `sflow/` | `nos-sflow` | sFlow v5 agent (`nos-sflowd`), one fixed process — `sflow/CLAUDE.md` |
 | `ntp/` | `nos-ntp` | NTP/NTS client (`nos-ntpd`), the only process with `cap_sys_time` — `ntp/CLAUDE.md` |
 | `probe/` | `nos-probe` | ping/traceroute/mtr (`nos-probed`, `cap_net_raw` only) — `probe/CLAUDE.md` |
-| `probe-socket/` | `nos-probe-socket` | Raw ICMP/UDP socket FFI for `nos-probed`; no NOS deps |
+| `probe-socket/` | `nos-probe-socket` | Raw ICMP/UDP socket FFI for `nos-probed` |
 | `mrouted/` | `nos-mrouted` | IGMP, MLD, PIM |
 | `relay/` | `nos-relay` | DHCPv4/v6 relay (`nos-relayd`) over `nos-dhcp` packet edits — `relay/CLAUDE.md` |
 | `radv/` | `nos-radv` | IPv6 Router Advertisements (`nos-radvd`), one fixed process, raw ICMPv6 per `ra-profile` link — `radv/CLAUDE.md` |
 | `vrrp/` | `nos-vrrp` | VRRPv3 (`nos-vrrpd`), one fixed process, `AF_PACKET` per virtual router — `vrrp/CLAUDE.md` |
-| `radv-socket/` | `nos-radv-socket` | Raw ICMPv6 socket FFI for `nos-radv`; no NOS deps |
+| `radv-socket/` | `nos-radv-socket` | Raw ICMPv6 socket FFI for `nos-radv` |
 | `bfd/` | `nos-bfd` | BFD (RFC 5880) core plus `nos-bfdd`, one fixed process — see `bfd/CLAUDE.md` |
-| `fdb/` | `nos-fdb` | Forwarding-database daemon (`nos-fdbd`) — the MAC counterpart of `nos-ribd`: one per `BroadcastDomain` with a `vni`, owning its VXLAN device and FDB; EVPN Type-2/3 in and out via `nos-bgpd` — `fdb/CLAUDE.md` |
+| `fdb/` | `nos-fdb` | Forwarding-database daemon (`nos-fdbd`), `nos-ribd` for MACs: one per `BroadcastDomain` with a `vni`, owning its VXLAN device and FDB; EVPN Type-2/3 in and out via `nos-bgpd` — `fdb/CLAUDE.md` |
 | `rest/` | `nos-rest` | REST API daemon (`nos-restd`) — one per `RoutingTable` with `rest-api` pinned: mutual TLS + HTTP/2 inside the VRF, every `show` query and the config tree as HTTP+JSON, OpenAPI + Swagger UI — see `rest/CLAUDE.md` |
 | `ssh/` | `nos-ssh` | SSH daemon (`nos-sshd`) — VRF-bound listener handing each connection to `sshd -i`, PAM login — see `ssh/CLAUDE.md` |
-| `cli/` | `nos-cli` | Interactive shell (binary `nos`), the user-facing entry point |
+| `cli/` | `nos-cli` | Interactive shell (binary `nos`) |
 | `watchdog/` | `nos-watchdog` | Process supervisor: starts and restarts the other components — see `watchdog/CLAUDE.md` |
 
 ## Architecture

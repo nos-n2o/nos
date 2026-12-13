@@ -12,6 +12,8 @@ const DOCKERFILE: &str = include_str!("../../../Dockerfile");
 const DEV_FEATURES: &str = include_str!("../../../tools/ci/dev-features.txt");
 const COMPOSE: &str = include_str!("../../../docker-compose.yml");
 const PREFLIGHT: &str = include_str!("../../../tools/ci/e2e-preflight.sh");
+const MAKEFILE: &str = include_str!("../../../Makefile");
+const SHARED_FEATURES: &str = include_str!("../../../tools/ci/shared-features.txt");
 
 /// Binary name -> its file capabilities.
 type Binaries = BTreeMap<String, BTreeSet<String>>;
@@ -124,6 +126,52 @@ fn feature_gated_binaries_are_the_dev_binaries() {
         .into_keys()
         .collect();
     assert_eq!(gated, dev);
+}
+
+/// `build.musl` is what `make musl` runs, so an image builder builds what CI proves.
+#[test]
+fn musl_build_matches_the_makefile() {
+    let m = manifest();
+    let musl = &m["build"]["musl"];
+    let text = |v: &Value| v.as_str().expect("a string").to_owned();
+    let env: Vec<String> = object(&musl["env"])
+        .iter()
+        .map(|(k, v)| format!("{k}={}", text(v)))
+        .collect();
+    let exclude: Vec<String> = musl["exclude"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(text)
+        .collect();
+    for (var, value) in [
+        ("MUSL_PROFILE", text(&musl["profile"])),
+        ("MUSL_RUSTFLAGS", text(&musl["rustflags"])),
+        ("MUSL_ENV", env.join(" ")),
+        ("MUSL_FEATURES_FILE", text(&musl["features_file"])),
+        ("MUSL_EXCLUDE", exclude.join(" ")),
+    ] {
+        let line = format!("\n{var} := {value}\n");
+        assert!(MAKEFILE.contains(&line), "Makefile lacks: {line}");
+    }
+}
+
+/// Every crate with a `shared` feature is in `shared-features.txt`, and no other.
+#[test]
+fn shared_features_file_lists_every_shared_crate() {
+    let listed: BTreeSet<String> = SHARED_FEATURES
+        .trim()
+        .split(',')
+        .map(str::to_owned)
+        .collect();
+    let with_feature: BTreeSet<String> = metadata()["packages"]
+        .as_array()
+        .expect("packages")
+        .iter()
+        .filter(|p| !p["features"]["shared"].is_null())
+        .map(|p| format!("{}/shared", p["name"].as_str().expect("name")))
+        .collect();
+    assert_eq!(listed, with_feature);
 }
 
 /// File capabilities are reachable by group `nos` only. The `Dockerfile` does not set these modes.

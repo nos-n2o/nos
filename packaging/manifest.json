@@ -146,6 +146,16 @@
     "no_new_privileges": false
   },
 
+  "build": {
+    "musl": {
+      "profile": "release-shared",
+      "rustflags": "-C target-feature=-crt-static -C prefer-dynamic",
+      "env": { "AWS_LC_SYS_STATIC": "0" },
+      "features_file": "tools/ci/shared-features.txt",
+      "exclude": ["nos-nss", "nos-e2e"]
+    }
+  },
+
   "dev": {
     "cargo_features": "tools/ci/dev-features.txt",
     "binaries": {

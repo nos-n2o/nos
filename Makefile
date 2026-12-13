@@ -10,7 +10,7 @@ comma := ,
 # since #131 (measured 91.7%); raise it as tests land, never lower it.
 COVERAGE_MIN ?= 90
 
-.PHONY: help mbx-stats cargo e2e-bin ci-image prune-merged toolchain-check build fmt fmt-fix clippy clippy-fix fix test test-plain \
+.PHONY: help musl mbx-stats cargo e2e-bin ci-image prune-merged toolchain-check build fmt fmt-fix clippy clippy-fix fix test test-plain \
         deny audit sast miri coverage mutants fuzz-smoke fuzz-check check ci tools docker-lint docker-build docker-build-release \
         e2e-preflight e2e-soak e2e-soak-parallel docs-fix yang-check claude-md-size docs-links stale-phrases no-arbitrary
 
@@ -83,6 +83,8 @@ toolchain-check: ci-image ## Fail unless rust-toolchain.toml == ci.yml's RUST_TO
 	[ "$(PIN)" = "$$ci" ] || { echo "rust-toolchain.toml ($(PIN)) != ci.yml RUST_TOOLCHAIN ($$ci)"; exit 1; }; \
 	df=$$(sed -n 's/^FROM rust:\([0-9.]*\)-.*/\1/p' Dockerfile | head -1); \
 	[ "$(PIN)" = "$$df" ] || { echo "rust-toolchain.toml ($(PIN)) != Dockerfile image tag ($$df)"; exit 1; }; \
+	mf=$$(sed -n 's/^FROM rust:\([0-9.]*\)-.*/\1/p' tools/ci/Dockerfile.musl); \
+	[ "$(PIN)" = "$$mf" ] || { echo "rust-toolchain.toml ($(PIN)) != tools/ci/Dockerfile.musl image tag ($$mf)"; exit 1; }; \
 	for f in ci verify-e2e; do bad=$$(sed -n 's/^ *toolchain: *\([0-9][0-9.]*\)\( .*\)\{0,1\}$$/\1/p' .github/workflows/$$f.yml | grep -vx "$(PIN)"); \
 	  [ -z "$$bad" ] || { echo "$$f.yml has a literal toolchain $$bad != $(PIN)"; exit 1; }; done; \
 	echo "toolchain: $(PIN) ($(if $(RUN),docker $(CI_IMAGE),native))"
@@ -108,6 +110,8 @@ fix: fmt-fix clippy-fix ## Autofix everything that has an autofix (fmt + clippy 
 
 test: toolchain-check ## Run tests via nextest (matches CI)
 	$(RUN) $(CARGO) nextest run --workspace
+	# A release nos-provision refuses the dev flags: the stub feature without dev-args (#2011).
+	$(RUN) $(CARGO) nextest run -p nos-provision --features stub -E 'test(dev_flags_are_rejected_in_release)'
 	$(RUN) $(CARGO) nextest run --workspace --features $(DEV_FEATURES)
 
 test-plain: toolchain-check ## Run tests via plain `cargo test` (no extra tool needed)
@@ -213,6 +217,27 @@ docker-build-release: docker-lint ## Production image (--target runtime, no dev 
 	docker build --target runtime --build-arg CARGO_FEATURES="$(CARGO_FEATURES)" --build-arg NOS_BUILD_REV=$$(git rev-parse --short HEAD) -t $(IMAGE) .
 	docker run --rm --cap-add NET_ADMIN --cap-add NET_RAW --entrypoint nos-ribd $(IMAGE) --driver=noop 2>&1 | grep -q 'unexpected argument'
 	! docker run --rm --entrypoint test $(IMAGE) -e /usr/local/bin/nos-rtr-stub
+
+# The musl, shared-object build (#2009), as `packaging/manifest.json`'s `build.musl`
+# says (watchdog/tests/it/image_manifest.rs checks these lines against it).
+MUSL_PROFILE := release-shared
+MUSL_RUSTFLAGS := -C target-feature=-crt-static -C prefer-dynamic
+MUSL_ENV := AWS_LC_SYS_STATIC=0
+MUSL_FEATURES_FILE := tools/ci/shared-features.txt
+MUSL_EXCLUDE := nos-nss nos-e2e
+MUSL_IMAGE = nos-musl:$(shell cat tools/ci/Dockerfile.musl | sha256sum | cut -c1-8)
+MUSL_TARGET ?= $(CURDIR)/target/musl
+MUSL_RUN = docker run --rm --security-opt label=disable -v $(CURDIR):/src:ro -w /src
+
+musl: ## Build the musl shared-object release, check it and prove nos-nscd with getent (#2009, #2010; needs docker)
+	docker build -t $(MUSL_IMAGE) -f tools/ci/Dockerfile.musl tools/ci
+	mkdir -p $(MUSL_TARGET)
+	$(MUSL_RUN) -v $(MUSL_TARGET):/build --user $(shell id -u):$(shell id -g) -e CARGO_BUILD_JOBS \
+		-e HOME=/build/home -e CARGO_HOME=/build/cargo -e CARGO_TARGET_DIR=/build/target \
+		$(addprefix -e ,$(MUSL_ENV)) -e RUSTFLAGS="$(MUSL_RUSTFLAGS) -D warnings" $(MUSL_IMAGE) \
+		cargo build --locked --profile $(MUSL_PROFILE) --workspace $(addprefix --exclude ,$(MUSL_EXCLUDE)) \
+		--features "$$(cat $(MUSL_FEATURES_FILE)),$$(tr ',' '\n' < tools/ci/dev-features.txt | grep '/stub$$' | paste -sd, -)"
+	$(MUSL_RUN) -v $(MUSL_TARGET):/build:ro $(MUSL_IMAGE) tools/ci/musl-check.sh /build/target/$(MUSL_PROFILE)
 
 e2e-preflight: ## Kernel-module + image-capability checks nos-e2e needs (same script CI runs)
 	IMAGE=$(IMAGE) tools/ci/e2e-preflight.sh
