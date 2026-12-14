@@ -1020,14 +1020,7 @@ async fn user_roles(w: &World) -> anyhow::Result<()> {
         ("op-user", UserRole::Operator),
     ];
     for (name, role) in users {
-        a.provision(&["--user", &format!("{name}=role-password")])
-            .await?;
-        a.edit(|config| {
-            let u = config.users.iter_mut().find(|u| u.name == name);
-            u.context("user was not created")?.role = role;
-            Ok(())
-        })
-        .await?;
+        a.add_user(name, "role-password", role).await?;
     }
     let mut clients = Vec::new();
     for (name, _) in users {
@@ -1073,6 +1066,20 @@ async fn user_roles(w: &World) -> anyhow::Result<()> {
         Ok(())
     })
     .await?;
+    // The revocation lands after the commit reply: wait for it, or the new login races it.
+    let mut status = 0;
+    for _ in 0..30 {
+        (status, _) = a
+            .rest_with(&clients[0].1, Method::GET, "/v1/config", None)
+            .await?;
+        if status == 401 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    if status != 401 {
+        bail!("ro-user's certificate still works after the promotion: {status}");
+    }
     let Ok(id) = a.rest.login("ro-user", "role-password").await? else {
         bail!("ro-user could not log in again");
     };

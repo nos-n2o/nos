@@ -288,14 +288,8 @@ async fn patch_merges_by_key(a: &Router) -> anyhow::Result<()> {
 /// #1147 through RESTCONF: a read-only user reads, every write method is 403.
 async fn read_only_user(a: &Router) -> anyhow::Result<()> {
     use nos_proto::UserRole;
-    a.provision(&["--user", &format!("{RO_TX_USER}={RO_PASSWORD}")])
+    a.add_user(RO_TX_USER, RO_PASSWORD, UserRole::ReadOnly)
         .await?;
-    a.edit(|config| {
-        let u = config.users.iter_mut().find(|u| u.name == RO_TX_USER);
-        u.context("user was not created")?.role = UserRole::ReadOnly;
-        Ok(())
-    })
-    .await?;
     let Ok(id) = a.rest.login(RO_TX_USER, RO_PASSWORD).await? else {
         bail!("{RO_TX_USER} could not log in over REST");
     };

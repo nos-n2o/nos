@@ -3185,11 +3185,16 @@ async fn switching_qinvni(a: &Router) -> anyhow::Result<()> {
         .await
 }
 
-/// #326: with `spanning-tree mode` on and no `nos-stpd` yet, a trunk's bridge
-/// port is enslaved blocking and BPDU-trapped; turning STP off restores it.
+/// #326: with `spanning-tree mode` on, a trunk's new bridge port starts
+/// Blocking and BPDU-trapped; turning STP off restores it.
 pub async fn stp_failsafe(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
     let port = "interface=eth0.100";
+    // Two lines for the same step: the fail-safe one (no state from `nos-stpd`
+    // yet), or the pushed state when `nos-stpd` won the race (#2017). The first
+    // state written to the port must be Blocking either way.
+    let states = format!(r"bridge port enslaved blocking {port}\|bridge port state set {port}");
+    let before = a.count(&states);
     a.provision(&[
         "--switching-profile",
         "sp1",
@@ -3199,8 +3204,11 @@ pub async fn stp_failsafe(w: &mut World) -> anyhow::Result<()> {
         "rstp",
     ])
     .await?;
-    a.wait(&format!("bridge port enslaved blocking {port}"))
-        .await?;
+    a.wait_new(&states, before, 60).await?;
+    let (_, first) = a.logs.matches_since(&states, before).remove(0);
+    if !first.contains("enslaved blocking") && !first.contains("state=Blocking") {
+        bail!("{port} did not start Blocking: {first}");
+    }
     a.wait(&format!("bpdu trap installed {port}")).await?;
     let restored = a.count(&format!("bridge port forwarding restored {port}"));
     let removed = a.count(&format!("bpdu trap removed {port}"));

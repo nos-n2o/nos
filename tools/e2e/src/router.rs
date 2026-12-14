@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, ensure, Context};
 use clap::Parser;
 use nos_proto::config_path::{field_segment, key_field};
-use nos_proto::{BroadcastDomainOp, Config, ConfigOp, InterfaceOp, SubinterfaceOp};
+use nos_proto::{BroadcastDomainOp, Config, ConfigOp, InterfaceOp, SubinterfaceOp, User, UserRole};
 use nos_provision::{apply_bfd, build_ops, Args};
 use reqwest::Method;
 use serde_json::Value;
@@ -799,6 +799,22 @@ impl Router {
             self.rest.drop_connections().await;
         }
         body
+    }
+
+    /// Creates a user with its role in one commit. A role set by a second commit
+    /// revokes the user (#1881) shortly after the commit reply, and a login
+    /// already running by then is refused with 503 `login unavailable` (#2017).
+    pub async fn add_user(&self, name: &str, password: &str, role: UserRole) -> anyhow::Result<()> {
+        self.edit(|config| {
+            config.users.push(User {
+                name: name.into(),
+                password: password.into(),
+                role,
+            });
+            Ok(())
+        })
+        .await
+        .map(drop)
     }
 
     /// Runs `f` against the running config inside a REST transaction. Every
