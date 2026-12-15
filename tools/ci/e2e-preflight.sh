@@ -2,7 +2,7 @@
 # What a host needs before `nos-e2e` can pass (CI runs this too, see
 # .github/workflows/verify-e2e.yml): every kernel module the routers'
 # rtnetlink drivers create devices of (a container can't modprobe), and the
-# file capabilities Dockerfile's `setcap` put on nos-ribd — an xattr an image
+# file capabilities the image build put on nos-ribd — an xattr an image
 # export can drop, after which nos-ribd never creates the VRF and REST never
 # binds (#97). Usage: IMAGE=nos:local tools/ci/e2e-preflight.sh
 set -eu

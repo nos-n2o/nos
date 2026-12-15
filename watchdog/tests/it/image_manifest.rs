@@ -8,7 +8,6 @@ use nos_watchdog::uids::role_uid;
 use serde_json::Value;
 
 const MANIFEST: &str = include_str!("../../../packaging/manifest.json");
-const DOCKERFILE: &str = include_str!("../../../Dockerfile");
 const DEV_FEATURES: &str = include_str!("../../../tools/ci/dev-features.txt");
 const COMPOSE: &str = include_str!("../../../docker-compose.yml");
 const PREFLIGHT: &str = include_str!("../../../tools/ci/e2e-preflight.sh");
@@ -35,54 +34,6 @@ fn declared(binaries: &Value) -> Binaries {
             (name.clone(), caps.collect())
         })
         .collect()
-}
-
-/// The binaries a Dockerfile stage copies in, with the capabilities it `setcap`s on them.
-fn installed(stage: &str) -> Binaries {
-    let mut out = Binaries::new();
-    for line in stage.lines() {
-        if let Some(rest) = line.strip_prefix("COPY --from=builder /app/target/release/") {
-            let name = rest.split_whitespace().next().expect("a source");
-            // shared objects are the manifest's `modules`, not `binaries`
-            if std::path::Path::new(name).extension().is_none() {
-                out.entry(name.to_owned()).or_default();
-            }
-        }
-    }
-    for line in stage.lines() {
-        let Some((_, rest)) = line.split_once("setcap '") else {
-            continue;
-        };
-        let (caps, path) = rest.split_once("=ep' /usr/local/bin/").expect("setcap");
-        let name = path.split_whitespace().next().expect("a binary");
-        let caps = caps
-            .split(',')
-            .map(|c| c.trim_start_matches("cap_").to_owned());
-        out.get_mut(name)
-            .unwrap_or_else(|| panic!("setcap on {name}, which the stage does not copy"))
-            .extend(caps);
-    }
-    out
-}
-
-fn stages() -> (&'static str, &'static str) {
-    DOCKERFILE
-        .split_once("FROM runtime AS lab")
-        .expect("the lab stage")
-}
-
-#[test]
-fn binaries_and_capabilities_match_the_dockerfile() {
-    let m = manifest();
-    let (runtime, lab) = stages();
-    // The Dockerfile builds glibc images: a musl-only binary is not in them.
-    let mut binaries = m["binaries"].clone();
-    binaries
-        .as_object_mut()
-        .expect("a JSON object")
-        .retain(|_, b| b["libc"] != "musl");
-    assert_eq!(declared(&binaries), installed(runtime), "runtime stage");
-    assert_eq!(declared(&m["dev"]["binaries"]), installed(lab), "lab stage");
 }
 
 #[allow(
@@ -174,7 +125,7 @@ fn shared_features_file_lists_every_shared_crate() {
     assert_eq!(listed, with_feature);
 }
 
-/// File capabilities are reachable by group `nos` only. The `Dockerfile` does not set these modes.
+/// File capabilities are reachable by group `nos` only.
 #[test]
 fn capability_binaries_are_group_nos_only() {
     let m = manifest();
@@ -190,22 +141,12 @@ fn capability_binaries_are_group_nos_only() {
 }
 
 #[test]
-fn users_match_the_dockerfile_and_the_role_table() {
+fn users_match_the_role_table() {
     let m = manifest();
     let users: BTreeMap<String, u64> = object(&m["users"])
         .iter()
         .map(|(n, u)| (n.clone(), u.as_u64().expect("a uid")))
         .collect();
-    let created: BTreeMap<String, u64> = DOCKERFILE
-        .lines()
-        .filter_map(|l| l.split_once("useradd --system --uid "))
-        .map(|(_, rest)| {
-            let words: Vec<_> = rest.trim_end_matches('\\').split_whitespace().collect();
-            let uid = words[0].parse().expect("a uid");
-            (words[words.len() - 1].to_owned(), uid)
-        })
-        .collect();
-    assert_eq!(users, created, "Dockerfile useradd lines");
     for role in Role::ALL {
         let Some(uid) = role_uid(role).filter(|u| *u != 0) else {
             continue; // root, the watchdog and people have no role user
@@ -213,24 +154,6 @@ fn users_match_the_dockerfile_and_the_role_table() {
         let name = format!("nos-{}", role.as_str());
         assert_eq!(users.get(&name), Some(&u64::from(uid)), "{name}");
     }
-    let group = format!("groupadd --system --gid {} nos", m["group"]["gid"]);
-    assert!(DOCKERFILE.contains(&group), "Dockerfile lacks: {group}");
-}
-
-#[test]
-fn entrypoint_and_login_match_the_image() {
-    let m = manifest();
-    let cmd = m["entrypoint"]["command"].to_string().replace(',', ", ");
-    assert!(DOCKERFILE.contains(&format!("ENTRYPOINT {cmd}")), "{cmd}");
-    let user = m["entrypoint"]["user"].as_str().expect("user");
-    assert!(DOCKERFILE.contains(&format!("\nUSER {user}\n")));
-    let pam = &m["login"]["pam_service"];
-    let copy = format!(
-        "COPY {} {}",
-        pam["source"].as_str().expect("source"),
-        pam["path"].as_str().expect("path")
-    );
-    assert!(DOCKERFILE.contains(&copy), "Dockerfile lacks: {copy}");
 }
 
 #[test]

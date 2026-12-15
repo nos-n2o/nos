@@ -2,16 +2,13 @@
 export RUSTFLAGS ?= -D warnings
 
 IMAGE ?= nos:local
-# e.g. CARGO_FEATURES=nos-bgp/dhat-heap make docker-build — see docs/architecture/development.md's
-# "Memory profiling" note. Empty by default: no behavior change.
-CARGO_FEATURES ?=
-comma := ,
+NOS_OS_CACHE ?= $(or $(XDG_CACHE_HOME),$(HOME)/.cache)
 # Line-coverage floor for `make coverage` (and CI, which runs it) — 90%
 # since #131 (measured 91.7%); raise it as tests land, never lower it.
 COVERAGE_MIN ?= 90
 
 .PHONY: help musl mbx-stats cargo e2e-bin ci-image prune-merged toolchain-check build fmt fmt-fix clippy clippy-fix fix test test-plain \
-        deny audit sast miri coverage mutants fuzz-smoke fuzz-check check ci tools docker-lint docker-build docker-build-release \
+        deny audit sast miri coverage mutants fuzz-smoke fuzz-check check ci tools docker-build \
         e2e-preflight e2e-soak e2e-soak-parallel docs-fix yang-check claude-md-size docs-links stale-phrases no-arbitrary
 
 help: ## Show this help
@@ -26,7 +23,7 @@ help: ## Show this help
 # home under target/ so it never mixes with the host toolchain's build.
 PIN := $(shell sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
 MIRI_TOOLCHAIN := $(shell sed -n 's/^ *MIRI_TOOLCHAIN: *"\(.*\)"/\1/p' .github/workflows/ci.yml)
-# The Dockerfile's hash is in the tag, so editing it (mold, a tool) rebuilds the image (#1989).
+# tools/ci/Dockerfile's hash is in the tag, so editing it (mold, a tool) rebuilds the image (#1989).
 MBX_VERSION := $(shell sed -n 1p tools/ci/mbx-version.txt)
 MBX_SHA256 := $(shell sed -n 2p tools/ci/mbx-version.txt)
 CI_IMAGE := nos-ci:$(PIN)-$(MIRI_TOOLCHAIN)-$(shell cat tools/ci/Dockerfile tools/ci/mbx-version.txt | sha256sum | cut -c1-8)
@@ -81,8 +78,13 @@ DEV_FEATURES ?= $(shell cat tools/ci/dev-features.txt)
 toolchain-check: ci-image ## Fail unless rust-toolchain.toml == ci.yml's RUST_TOOLCHAIN; say where cargo runs
 	@ci=$$(sed -n 's/^ *RUST_TOOLCHAIN: *"\(.*\)"/\1/p' .github/workflows/ci.yml); \
 	[ "$(PIN)" = "$$ci" ] || { echo "rust-toolchain.toml ($(PIN)) != ci.yml RUST_TOOLCHAIN ($$ci)"; exit 1; }; \
-	df=$$(sed -n 's/^FROM rust:\([0-9.]*\)-.*/\1/p' Dockerfile | head -1); \
-	[ "$(PIN)" = "$$df" ] || { echo "rust-toolchain.toml ($(PIN)) != Dockerfile image tag ($$df)"; exit 1; }; \
+	ref=$$(cat packaging/nos-os.ref); \
+	bad=$$(sed -n 's|^ *uses: nos-n2o/nos-os/.github/workflows/images.yml@\(.*\)$$|\1|p; s|^ *nos_os_ref: *\(.*\)$$|\1|p' .github/workflows/verify-e2e.yml | grep -vx "$$ref"); \
+	[ -z "$$bad" ] || { echo "verify-e2e.yml pins nos-os $$bad != packaging/nos-os.ref ($$ref)"; exit 1; }; \
+	sbom=$(NOS_OS_CACHE)/nos-os-sbom-$$ref.json; mkdir -p $(NOS_OS_CACHE); \
+	[ -s "$$sbom" ] || { curl -fsS --max-time 20 -o "$$sbom.part" "https://raw.githubusercontent.com/nos-n2o/nos-os/$$ref/sbom/rust.cdx.json" 2>/dev/null && mv "$$sbom.part" "$$sbom"; } || echo "toolchain-check: nos-os sbom/rust.cdx.json not fetched, rustc comparison skipped" >&2; \
+	if [ -s "$$sbom" ]; then nr=$$(jq -r '[.components[]|select(.name=="rustc")|.version]|last' "$$sbom"); \
+	  [ "$(PIN)" = "$$nr" ] || { echo "rust-toolchain.toml ($(PIN)) != the rustc nos-os builds at $$ref ($$nr)"; exit 1; }; fi; \
 	mf=$$(sed -n 's/^FROM rust:\([0-9.]*\)-.*/\1/p' tools/ci/Dockerfile.musl); \
 	[ "$(PIN)" = "$$mf" ] || { echo "rust-toolchain.toml ($(PIN)) != tools/ci/Dockerfile.musl image tag ($$mf)"; exit 1; }; \
 	for f in ci verify-e2e; do bad=$$(sed -n 's/^ *toolchain: *\([0-9][0-9.]*\)\( .*\)\{0,1\}$$/\1/p' .github/workflows/$$f.yml | grep -vx "$(PIN)"); \
@@ -206,17 +208,20 @@ ci: check deny audit ## Everything check does, plus deny/audit (skips slow night
 tools: ## Install optional cargo subcommands used by deny/audit/coverage/mutants/test targets
 	cargo install --locked cargo-nextest cargo-deny cargo-audit cargo-llvm-cov cargo-mutants cargo-fuzz
 
-docker-lint: ## Lint the Dockerfile with hadolint
-	@command -v hadolint >/dev/null 2>&1 || { echo "hadolint not found — install it (already available in this env)"; exit 1; }
-	hadolint Dockerfile
+# The dev image is nos-os', not built here (#2012): the build image is the published one and the
+# NOS source is this checkout. The nos-os checkout (at packaging/nos-os.ref) and the outputs live
+# under the cache dir, `out` per worktree. IMAGE keeps its meaning (nos:issue-<N>).
+NOS_OS_REF = $(shell cat packaging/nos-os.ref)
+NOS_OS_DIR ?= $(NOS_OS_CACHE)/nos-os-$(NOS_OS_REF)
+NOS_OS_OUT ?= $(NOS_OS_CACHE)/nos-os-out/$(notdir $(CURDIR))
 
-docker-build: docker-lint ## Lint, then build the nos lab image (every daemon + nos shell + pamtester; production: --target runtime)
-	docker build --build-arg CARGO_FEATURES="$(DEV_FEATURES)$(if $(CARGO_FEATURES),$(comma)$(CARGO_FEATURES))" --build-arg NOS_BUILD_REV=$$(git rev-parse --short HEAD) -t $(IMAGE) .
-
-docker-build-release: docker-lint ## Production image (--target runtime, no dev flags, no nos-rtr-stub); proves a release daemon refuses a dev flag
-	docker build --target runtime --build-arg CARGO_FEATURES="$(CARGO_FEATURES)" --build-arg NOS_BUILD_REV=$$(git rev-parse --short HEAD) -t $(IMAGE) .
-	docker run --rm --cap-add NET_ADMIN --cap-add NET_RAW --entrypoint nos-ribd $(IMAGE) --driver=noop 2>&1 | grep -q 'unexpected argument'
-	! docker run --rm --entrypoint test $(IMAGE) -e /usr/local/bin/nos-rtr-stub
+docker-build: ## Build the dev image (nos-os' dev container of this checkout, musl as shipped) as $(IMAGE); the first run clones nos-os and pulls its build image (~350 MiB)
+	@[ -d "$(NOS_OS_DIR)" ] || { git clone -q https://github.com/nos-n2o/nos-os "$(NOS_OS_DIR).tmp" && git -C "$(NOS_OS_DIR).tmp" checkout -q $(NOS_OS_REF) && mv "$(NOS_OS_DIR).tmp" "$(NOS_OS_DIR)"; }
+	cd $(NOS_OS_DIR) && cargo build --release -q && target/release/nos-build pull
+	cd $(NOS_OS_DIR) && target/release/nos-build nos --dev --out $(NOS_OS_OUT) --src $(CURDIR)
+	cd $(NOS_OS_DIR) && target/release/nos-build container --dev --out $(NOS_OS_OUT)
+	docker load -i $(NOS_OS_OUT)/container-dev/nos-container.tar
+	docker tag nos-os:dev $(IMAGE)
 
 # The musl, shared-object build (#2009), as `packaging/manifest.json`'s `build.musl`
 # says (watchdog/tests/it/image_manifest.rs checks these lines against it).

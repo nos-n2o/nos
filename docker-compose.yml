@@ -1,9 +1,9 @@
+# The prod container of nos-os, built by the user until the first release (#2012):
+#   (nos-os checkout) nos-build pull; nos-build nos --src <this checkout>; nos-build container;
+#   docker load -i out/container/nos-container.tar
+# The run contract is nos-os' docs/container.md; docs/install.md says how to use this file.
 x-nos-image: &nos-image
-  build:
-    context: .
-    dockerfile: Dockerfile
-    target: runtime
-  image: nos:local
+  image: nos-os:prod
 
 services:
   watchdog:
@@ -12,7 +12,7 @@ services:
     # nos-ribd/nos-interfaced's Linux drivers program the kernel (VRF
     # devices, addresses, routes) via rtnetlink; NET_ADMIN/NET_RAW here
     # widen the container's capability bounding set so the setcap file
-    # capabilities baked into those two binaries (see Dockerfile) are
+    # capabilities baked into those two binaries (the nos-os image) are
     # actually usable by the non-root `nos` user watchdog execs them as.
     # nos-bgpd needs NET_RAW (SO_BINDTODEVICE, to scope its TCP sockets into
     # a VRF) and NET_BIND_SERVICE (to listen on BGP's well-known port 179).
@@ -31,11 +31,22 @@ services:
     # requirements aren't silently implicit.
     # nos-ntpd needs SYS_TIME to set the clock; it is not in Docker's default
     # set, and a file capability outside the bounding set makes exec fail.
+    # nos-os' run contract: drop everything, then add the manifest's list (a file capability
+    # outside the bounding set makes exec fail). SETUID/SETGID/CHOWN/KILL are nos-watchdogd's,
+    # SYS_CHROOT nos-sshd's, SETPCAP the sandbox's.
+    cap_drop:
+      - ALL
     cap_add:
       - NET_ADMIN
       - NET_RAW
       - NET_BIND_SERVICE
       - SYS_TIME
+      - SETUID
+      - SETGID
+      - CHOWN
+      - KILL
+      - SYS_CHROOT
+      - SETPCAP
     # The watchdog gives each child up to 10s after SIGINT; nos-ospfd's RFC
     # 6987 on-shutdown hold plus its LSA flush takes up to 9s of that. Docker's
     # own 10s default would SIGKILL the whole container first.
@@ -84,7 +95,7 @@ services:
 
   cli:
     <<: *nos-image
-    entrypoint: ["nos"]
+    entrypoint: ["/usr/local/bin/nos"]
     # The image defaults to `nos-wd` (the watchdog's uid); the shell is a
     # `nos` client of the 0660 sockets.
     user: nos

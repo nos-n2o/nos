@@ -24,15 +24,15 @@ This page takes you from a Linux host to a router with one BGP session. It links
 - A container runtime with Docker Compose v2.
 - Kernel modules `vrf` and `dummy` on every host. Other protocols need more modules (`bonding`, `vxlan`, `8021q`, `bridge`, ...): see [Kernel modules](e2e-phases.md#kernel-modules).
 - Set the host sysctl `kernel.yama.ptrace_scope=2`. The container cannot set it. See [IPC security](architecture/ipc-security.md).
-- Capabilities `NET_ADMIN`, `NET_RAW` and `NET_BIND_SERVICE`, a read-only root filesystem and two volumes (`/run/nos`, `/var/lib/nos`). The repository's `docker-compose.yml` sets all of them.
+- Capabilities `NET_ADMIN`, `NET_RAW` and `NET_BIND_SERVICE`, a read-only root filesystem and two volumes (`/run/nos`, `/var/lib/nos`). The repository's `docker-compose.yml` sets all of them (it drops every other capability, as nos-os' run contract says).
 - The compose file also sets `systempaths=unconfined` and `apparmor=unconfined`; `docker run` can use narrower read-only paths. Read the [security warning](protocols/system.md#security-warning) before you start.
 - Check the host: `IMAGE=nos:local tools/ci/e2e-preflight.sh` prints the missing modules and capabilities.
 
 ## Build and start
 
-- Two images share the tag `nos:local`. Use the runtime image. The lab image (`make docker-build`) is for the `nos-e2e` test harness only: it has dev flags and test stubs.
-- Build the runtime image: `make docker-build-release`. Without `make`: `docker compose build watchdog`.
-- Start the router: `docker compose up -d --no-build watchdog`.
+- The image is the production container of [nos-os](https://github.com/nos-n2o/nos-os) (musl, no shell), tagged `nos-os:prod`. Until the first release you build it. The dev image (`make docker-build`, tag `nos:local`) is for the `nos-e2e` test harness only: it has a shell, dev flags and test stubs.
+- Build it from a nos-os checkout, next to this one: `nos-build pull`, `nos-build nos --src <nos checkout>`, `nos-build container`, `docker load -i out/container/nos-container.tar`. Which nos-os commit: `packaging/nos-os.ref`. Details: nos-os `docs/container.md`.
+- Start the router: `docker compose up -d watchdog`.
 - Open a shell: `docker compose run --rm cli`.
 - `docker compose down` keeps the volumes. `docker compose down -v` deletes the configuration.
 

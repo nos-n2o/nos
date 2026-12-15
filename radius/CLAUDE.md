@@ -18,4 +18,4 @@ RFC 2865 login, RFC 2866 accounting, RFC 3579 Message-Authenticator, over UDP. N
 - The Message-Authenticator is exactly 18 bytes: `decode` rejects other lengths (#1970).
 - Access-Challenge is not supported and counts as a reject.
 - The client binds in the default network namespace unless `Server.vrf` names a Linux VRF device (`SO_BINDTODEVICE`).
-- `nos-radius-stub` ships in the `lab` image stage only, never in a production image.
+- `nos-radius-stub` is dev-image only (manifest `dev.binaries`), never in a production image.

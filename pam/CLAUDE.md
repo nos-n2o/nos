@@ -1,6 +1,6 @@
 # nos-pam
 
-`pam_nos.so`: a PAM module (cdylib, `libpam_nos.so`, installed as `pam_nos.so`) built on `nonstick`. Part of #987; #996 is this crate, #992 hands the ticket to `nos` (docs/ssh-access.md); `/etc/pam.d/nos-sshd` and the image come from the `Dockerfile`, the `pam` e2e phase tests them.
+`pam_nos.so`: a PAM module (cdylib, `libpam_nos.so`, installed as `pam_nos.so`) built on `nonstick`. Part of #987; #996 is this crate, #992 hands the ticket to `nos` (docs/ssh-access.md); `/etc/pam.d/nos-sshd` and the image come from `packaging/manifest.json` and nos-os, the `pam` e2e phase tests them.
 
 ## Layout
 

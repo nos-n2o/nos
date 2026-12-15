@@ -15,7 +15,7 @@ Contributor-facing; moved from the root `CLAUDE.md` (#260). Phase list: [e2e-pha
 - **The one place REST can't be used** is checking what happens when REST itself goes away: the `rest` phase's "address not on the VRF is retried" and "unpinning stops the process and closes the port" checks run on a throwaway `router-r` container and read its `docker logs` (through `bollard`), since the API and its log stream are exactly what those checks sever.
 - Containers run with a read-only rootfs and a `/tmp` tmpfs (`Dock::start`), mirroring `docker-compose.yml`; the seeded config lands in the `/var/lib/nos` volume, in `configd/`. `Dock::exec` runs as the client user `nos`; `exec_root` is for signalling a daemon (each role has its own uid) or reading its private state.
 - Router containers run with `apparmor=unconfined` and explicit path lists: Docker's default masked paths, read-only `/proc/sys/*` except `net`, so the daemons write `/proc/sys/net` and nothing else (#1869, #1872). `docker-compose.yml` still uses `systempaths=unconfined` (it has no field for path lists); `interface-sysctl` proves the hardened form. Tested without AppArmor only.
-- The image is **not** built by the harness (BuildKit is required for this Dockerfile): run `make docker-build` first — CI already builds `nos:local`.
+- The image is **not** built by the harness: run `make docker-build` first (nos-os' dev container, see [development](development.md)) — CI already builds `nos:local` through nos-os' `images.yml`.
 - **Per-worktree image (#1048).** `nos-e2e` runs the image named by `NOS_E2E_IMAGE` (default `nos:local`) for every NOS container, including `router-r` and restarted routers. Two worktrees must not share the mutable `nos:local` tag: build `make docker-build IMAGE=nos:issue-<N>` and run `NOS_E2E_IMAGE=nos:issue-<N> cargo run -p nos-e2e -- <phase>`; `make e2e-preflight IMAGE=nos:issue-<N>` checks that image.
 - `make e2e-preflight` (`tools/ci/e2e-preflight.sh`, the same script `verify-e2e.yml` runs before the harness) checks the host has every kernel module the lab needs and that the image's `nos-ribd` still carries its `cap_net_admin` file capability — run it when `up` fails with "REST API never came up". Which modules, which phases each blocks, and how to load them: [Host kernel modules](#host-kernel-modules).
 - **Reset between units (#1763).** A group runs as units: `up`/`established`, then each chain head with every phase whose `Requires` names it (transitively; `phases::order::units`, read from the table of [e2e-phases.md](../e2e-phases.md)). Before each unit the runner resets the lab, so no phase cleans up after itself for order's sake:
@@ -180,16 +180,13 @@ Two paths write `ci-red` issues. Both write through `tools/ci/ci-red.sh <title> 
 
 - `plan` resolves `ref` to one sha. Every later job checks out that sha.
 - `build-image` and `build-harness` run in parallel:
-  - `build-image` builds the lab image as `nos:local` (`NOS_BUILD_REV` = the sha) and uploads it as a zstd `docker load` tar (artifact `e2e-image`).
+  - `build-image` calls nos-os' reusable workflow `images.yml` (pinned by commit, `packaging/nos-os.ref`): it pulls nos-os' published build image, builds this sha with the compiler and flags that ship (musl) and assembles the dev container as `nos:local`, uploaded as a zstd `docker load` tar (artifact `nos.tar.zst`).
   - `build-harness` runs `mbx build --release -p nos-e2e` (mbx `objects` cache, [CI cache](development.md#ci-cache-1750-1992)) and uploads the binary (artifact `e2e-harness`).
 - Each `verify` cell downloads both, runs `docker load`, and starts the binary. It needs no Rust toolchain. The preflight step proves that the load kept the image's file capabilities.
 - The binary reads `docs/yang/` through `env!("CARGO_MANIFEST_DIR")`: `build-harness` and `verify` must keep the same default checkout path.
-- The artifacts live 1 day. After that, use "Re-run all jobs": "Re-run failed jobs" cannot download them.
-- Dependency cache (`type=gha`, scope `e2e-deps`):
-  - Only the `deps` stage of the `Dockerfile` is exported, `mode=min`: base image, apt packages, cargo-chef, compiled third-party crates. Workspace layers and the final image are not.
-  - Only a master run without `ref` writes it. Every other run only reads it. An export error does not fail the build.
-  - A miss is normal: after a manifest or `Cargo.lock` change, or after eviction under the 10 GB repository limit ([CI cache](development.md#ci-cache-1750-1992)). `build-image` then compiles everything.
-  - A build that fails on a missing cache entry (partly evicted cache) is not expected: report it on #1750.
+- The harness artifact lives 1 day, the image 7 days (set by nos-os). After that, use "Re-run all jobs": "Re-run failed jobs" cannot download them.
+- Image cache:
+  - None for the image: nos-os' workflow has no secrets and no cache, so `build-image` compiles NOS from scratch on every run (nos-os docs/ci.md). Only the harness build is cached.
 
 ## LACP failure dumps and state barriers (#1337)
 

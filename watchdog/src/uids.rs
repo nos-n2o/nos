@@ -1,6 +1,6 @@
 //! One Unix uid per daemon role (#513): a compromised daemon cannot `kill`,
 //! `ptrace` or read `/var/lib/nos/<other role>` of another. The numbers are
-//! fixed and must match the `useradd` lines in the `Dockerfile` (a test checks).
+//! fixed and must match the `users` of `packaging/manifest.json` (a test checks).
 
 use std::io::Write;
 use std::os::unix::fs::{chown, PermissionsExt};
@@ -130,20 +130,18 @@ mod tests {
         );
     }
 
-    /// The image creates the same users: a drifted number would run a daemon
-    /// as a uid with no passwd entry (or someone else's).
+    /// The image creates the same users (`packaging/manifest.json`, which nos-os builds
+    /// from): a drifted number would run a daemon as a uid with no passwd entry (or someone else's).
     #[test]
-    fn dockerfile_useradd_lines_match_the_table() {
-        let df = include_str!("../../Dockerfile");
+    fn manifest_users_match_the_table() {
+        let m: serde_json::Value =
+            serde_json::from_str(include_str!("../../packaging/manifest.json")).unwrap();
         for r in Role::ALL {
             let Some(uid) = role_uid(r).filter(|u| *u != 0) else {
                 continue; // root exists already
             };
-            let want = format!(
-                "--uid {uid} --gid nos --no-create-home --home-dir /nonexistent nos-{}",
-                r.as_str()
-            );
-            assert!(df.contains(&want), "Dockerfile lacks: {want}");
+            let name = format!("nos-{}", r.as_str());
+            assert_eq!(m["users"][&name].as_u64(), Some(u64::from(uid)), "{name}");
         }
     }
 

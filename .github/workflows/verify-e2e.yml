@@ -8,9 +8,9 @@ name: verify-e2e
 # Each group is self-contained (its own `up` + checks + teardown) and runs on
 # its own independent runner, so there's no collision between the hardcoded
 # container names/network nos-e2e uses.
-# Build once, then run (#1750): `build-image` and `build-harness` run in parallel
-# on the sha `plan` resolved; every `verify` cell downloads their two artifacts
-# (1 day retention) and needs no Rust toolchain.
+# Build once, then run (#1750): `build-image` (nos-os' dev container, #2012) and `build-harness`
+# run in parallel on the sha `plan` resolved; every `verify` cell downloads their two
+# artifacts and needs no Rust toolchain.
 # Manual dispatch (#1050) soaks: `group` (`all`, one group, an area word such as
 # `ospf` = every group equal to it or starting with `ospf-`, or a comma list, #1764),
 # `runs` (1..20 independent runner jobs per group), `ref` (branch/tag/sha to test).
@@ -104,48 +104,18 @@ jobs:
           # An empty matrix (docs-only PR) skips the builds and cells; the gate still reports.
           echo "any=$(jq -cn --argjson g "$groups" '$g | length > 0')" >> "$GITHUB_OUTPUT"
 
+  # The dev image is built by nos-os (#2012): its published build image and the compiler and
+  # flags that ship (musl, shared objects), pinned by commit. The workflow sha below, the pin in
+  # `packaging/nos-os.ref` and nos-os' docker/buildenv.lock move together (`make toolchain-check`
+  # compares the first two). The artifact `nos.tar.zst` (7 days, set by the called workflow)
+  # holds `nos:local`.
   build-image:
     needs: [plan]
     if: needs.plan.outputs.any == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.plan.outputs.sha }}
-      - id: features
-        run: echo "dev=$(cat tools/ci/dev-features.txt)" >> "$GITHUB_OUTPUT"
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      # The only exported cache: the `deps` stage, `mode=min`, own scope (the 10 GB
-      # limit, #1750). Only a master run without `ref` writes it; a miss is normal
-      # after a manifest or lock change.
-      - name: Build dependency layers
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          target: deps
-          build-args: |
-            CARGO_FEATURES=${{ steps.features.outputs.dev }}
-          cache-from: type=gha,scope=e2e-deps
-          cache-to: ${{ github.ref == 'refs/heads/master' && !inputs.ref && 'type=gha,scope=e2e-deps,mode=min,ignore-error=true' || '' }}
-      - name: Build image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          tags: nos:local
-          outputs: type=docker,dest=${{ runner.temp }}/nos.tar
-          provenance: false
-          build-args: |
-            NOS_BUILD_REV=${{ needs.plan.outputs.sha }}
-            CARGO_FEATURES=${{ steps.features.outputs.dev }}
-          cache-from: type=gha,scope=e2e-deps
-      - run: zstd -T0 --rm "$RUNNER_TEMP/nos.tar"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: e2e-image
-          path: ${{ runner.temp }}/nos.tar.zst
-          compression-level: 0
-          retention-days: 1
-          if-no-files-found: error
+    uses: nos-n2o/nos-os/.github/workflows/images.yml@3c0827b4f97bd8c8dd6b80d14cb03200e99c4bfd
+    with:
+      nos_os_ref: 3c0827b4f97bd8c8dd6b80d14cb03200e99c4bfd
+      nos_ref: ${{ needs.plan.outputs.sha }}
 
   # mbx's `objects` cache (#1992) fits the 10 GB cache limit (#1750) where rust-cache did not.
   # Same default checkout path as `verify`: `nos-e2e` reads `docs/yang/` through
@@ -195,7 +165,7 @@ jobs:
           ref: ${{ needs.plan.outputs.sha }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: e2e-image
+          name: nos.tar.zst
           path: ${{ runner.temp }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

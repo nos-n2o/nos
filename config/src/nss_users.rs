@@ -527,17 +527,19 @@ mod tests {
         assert!(!passwd(t.path()).contains("argon2"));
     }
 
-    /// Every fixed uid the image creates sits below the NSS range.
+    /// Every fixed uid the image creates (the manifest's) sits below the NSS range.
     #[test]
-    fn dockerfile_uids_are_below_the_range() {
-        let df = include_str!("../../Dockerfile");
-        let uids: Vec<u32> = df
-            .split("--uid ")
-            .skip(1)
-            .filter_map(|r| r.split_whitespace().next()?.parse().ok())
+    fn manifest_uids_are_below_the_range() {
+        let m: serde_json::Value =
+            serde_json::from_str(include_str!("../../packaging/manifest.json")).unwrap();
+        let uids: Vec<u64> = m["users"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|u| u.as_u64().unwrap())
             .collect();
         assert!(uids.len() > 10);
-        assert!(uids.iter().all(|u| *u < UID_MIN), "{uids:?}");
+        assert!(uids.iter().all(|u| *u < u64::from(UID_MIN)), "{uids:?}");
     }
 
     fn ext(d: &UserDb, n: &str, local: &[&str]) -> Result<u32, ExternalUserError> {

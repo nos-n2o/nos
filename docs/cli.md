@@ -22,7 +22,7 @@ docker compose run --rm cli          # the shell in its own container, sharing t
 docker exec -it nos-watchdog nos     # or: run it inside the router's own container
 ```
 
-`nos` takes no options and always uses `/run/nos/watchdog.sock` and `/run/nos/pki/ca.crt`. A developer build (`cargo run -p nos-cli --features dev-args -- --watchdog-socket <path> --pki-ca <path>`, or the lab image from `make docker-build`) adds those two flags for relocated files; a release `nos` rejects them (exit 2).
+`nos` takes no options and always uses `/run/nos/watchdog.sock` and `/run/nos/pki/ca.crt`. A developer build (`cargo run -p nos-cli --features dev-args -- --watchdog-socket <path> --pki-ca <path>`, or the dev image from `make docker-build`) adds those two flags for relocated files; a release `nos` rejects them (exit 2).
 
 The shell first asks for a user name and password:
 
@@ -338,7 +338,7 @@ These work in both modes. Only `clear` acts on anything, and it never changes co
 - `show lacp [<name>] counters` prints the per-member-port frame counters (LACPDUs rx/tx, illegal, unsupported-version, Marker).
 - `show port-aggregate [<name>]` and `show lacp [<name>] [detail]`: LACP negotiation state as an aggregate table and a member-port table; `detail` prints every field as `key value` lines.
 - `show port-aggregate [<name>]` also prints the kernel device (`Device`), `Speed`, `Link-local` when observed, and a per-member `Steering` table (conversations, redirected, dropped packets) when steering is installed; `show aaa users` is a `User  Uid` table (#1413).
-- `show version`: a `Version`/`Revision` block (`Version   0.1.0`, `Revision  abc1234`); the revision is `unknown` outside `make docker-build`. Answered by the shell itself, in any mode.
+- `show version`: a `Version`/`Revision` block (`Version   0.1.0`, `Revision  abc1234`); the revision is `unknown` outside an image build. Answered by the shell itself, in any mode.
 - `clear acl [<name>] counters`: reinstalls the ACL (all, or the named one) on its idle chain and switches, so the kernel counters restart at 0 with no moment unfiltered. Replies with the number of attachments cleared; an unattached ACL says its counters are 0, an unknown name is an error. Flowspec counters are not touched.
 - `show acl [<name>]`: where each ACL is attached, and per rule the packets and bytes it matched (summed over all its filters and devices), then the default action's. Use it to see what a deny hits or whether a rule is ever reached. Counters reset whenever the ACL is edited (including `move`) or `nos-acld` restarts, since each change installs a new chain, and on `clear acl [<name>] counters`. Each ACL is a block (name, default action and counters, levels, filters) with an `Attached` sub-table and a `Rules` sub-table (a rule the optimiser dropped shows `shadowed`/`trailing` in `Dropped`). Without a name, a `flowspec rules:` table follows (instance, vrf, flow, actions, state, counters); `state` is `-` when installed, else the reason.
 - `show lldp neighbors [interface <if>]`: every LLDP neighbour heard, on every interface (or only on `<if>`, filtered client-side, `no lldp neighbors on '<if>'` when none); `show lldp neighbors detail` adds its VLANs, link aggregation, maximum frame size and MAC/PHY fields. `show lldp statistics`: frames sent, received, in error and discarded, TLVs skipped, ageouts and table-full drops, per LLDP-enabled interface.
