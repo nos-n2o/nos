@@ -11,7 +11,7 @@ license.workspace = true
 workspace = true
 
 [lib]
-# `libnss_nos.so`; the Dockerfile installs it as `libnss_nos.so.2` (glibc's NSS soname).
+# `libnss_nos.so`; an image installs it as `libnss_nos.so.2` (glibc's NSS soname).
 name       = "nss_nos"
 crate-type = ["cdylib", "rlib"]
 

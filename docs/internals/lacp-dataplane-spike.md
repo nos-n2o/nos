@@ -50,7 +50,7 @@ Design record for the dataplane of LACP v2 conversation-sensitive collection and
 
 ### 6. Capabilities
 
-- A uid 1000 process with only `CAP_NET_ADMIN` (ambient, bounding set reduced to it, via `setpriv`) created clsact, the egress redirect, the member ingress drop, replaced and deleted filters. `nos-interfaced`'s file caps (`cap_net_admin,cap_net_raw=ep`, `Dockerfile`) are enough. The modules must already be loaded: an unprivileged tc does not autoload them in a container (same as `cls_flower` today; D5).
+- A uid 1000 process with only `CAP_NET_ADMIN` (ambient, bounding set reduced to it, via `setpriv`) created clsact, the egress redirect, the member ingress drop, replaced and deleted filters. `nos-interfaced`'s file caps (`cap_net_admin,cap_net_raw=ep`, the manifest) are enough. The modules must already be loaded: an unprivileged tc does not autoload them in a container (same as `cls_flower` today; D5).
 
 ### 7. Encoding facts for #895 (from `/usr/include/linux`, compiled)
 

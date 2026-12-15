@@ -1,6 +1,6 @@
 # Inputs of every NOS binary (#1214)
 
-Audit of every flag and environment variable of every binary the `Dockerfile` ships (`nos`'s own table: [cli.md](internals/cli.md#input-inventory-of-nos-1214)). Sources: each `*/src/main.rs` `clap` struct, `watchdog/src/{main,supervisor,instances}.rs`, `tools/e2e`, `tools/nos-provision`, `docker-compose.yml`, `Dockerfile`, `watchdog/tests/it/system.rs`.
+Audit of every flag and environment variable of every binary the nos-os image ships (`packaging/manifest.json`) (`nos`'s own table: [cli.md](internals/cli.md#input-inventory-of-nos-1214)). Sources: each `*/src/main.rs` `clap` struct, `watchdog/src/{main,supervisor,instances}.rs`, `tools/e2e`, `tools/nos-provision`, `docker-compose.yml`, `packaging/manifest.json`, `watchdog/tests/it/system.rs`.
 
 - **Gated** = exists only in a `dev-args` build (per-crate cargo feature, list in `tools/ci/dev-features.txt`). A release binary rejects the flag (clap `unexpected argument`, exit 2) or ignores the env var. How to build with it: [development.md](architecture/development.md).
 - **Kept** = available in every build.
@@ -11,7 +11,7 @@ Audit of every flag and environment variable of every binary the `Dockerfile` sh
 - `tools/e2e` starts one `nos-watchdogd` container per router from the lab image (entrypoint `nos-watchdogd --child-gid 991`) and appends `--logd-arg=--capacity=200000`, `--acld-arg=--flowspec-file=...` and per-phase `--<daemon>-arg=...` flags. It starts no daemon directly; the stubs below have their own entrypoints.
 - The watchdog starts children with `--watchdog-socket`, `--log-socket`, per object `--table`/`--instance`/`--domain`, `--listen-socket` as needed, and clears their environment except `RUST_LOG`, `PATH`, `TZ` (and `NOS_LACP_CHURN_SECS` in a `dev-args` build).
 - `watchdog/tests/it/system.rs` runs the real binaries with relocated sockets/dirs and `--driver=noop`; it is built only with the dev features.
-- Images: `make docker-build` = lab target, dev features, the six stubs (`nos-rtr-stub`, `nos-route-stub`, `nos-radius-stub`, `nos-tacacs-stub`, `nos-ztp-stub`, `nos-ntp-stub`), `nos-provision`, `pamtester` (e2e, `bench-bgp.sh`); `make docker-build-release` and `docker-compose.yml` = `runtime` target, no dev flags, no stubs.
+- Images: `make docker-build` = nos-os' dev container, dev features, the six stubs (`nos-rtr-stub`, `nos-route-stub`, `nos-radius-stub`, `nos-tacacs-stub`, `nos-ztp-stub`, `nos-ntp-stub`), `nos-provision`, `pamtester` (e2e, `bench-bgp.sh`); `docker-compose.yml` = nos-os' prod container, no dev flags, no stubs.
 
 ## Flags common to the daemons (kept)
 
@@ -60,10 +60,10 @@ Deleted: `nos-ribd --startup-hold` (no user).
 
 | Binary | Flag / env | Class | Used by |
 |---|---|---|---|
-| `nos-watchdogd` | `--sandbox-exec` (default `/usr/local/bin/nos-sandbox-exec`; a path override, not an off switch) | operator | `Dockerfile` default |
+| `nos-watchdogd` | `--sandbox-exec` (default `/usr/local/bin/nos-sandbox-exec`; a path override, not an off switch) | operator | manifest default |
 | `nos-watchdogd` | `--<daemon>-bin`, `--<daemon>-arg` (configd, bgpd, ribd, fdbd, ospfd, ospfv3d, isisd, restd, sshd, interfaced, logd, lacpd, lldpd, bfdd, stpd, acld, radvd) | operator | e2e (every `--*-arg` above), `bench-bgp.sh`; root-only opaque passthrough, the carrier of every child dev flag |
 | | `--<daemon>-listen-socket`, `--config-socket`, `--listen-socket`, `--log-socket`, `--run-dir`, `--state-dir`, `--users-dir`, `--pki-dir` | operator | system test relocates them; `--pki-dir` in `protocols/system.md` |
-| | `--child-gid` | operator | `Dockerfile` ENTRYPOINT (991) |
+| | `--child-gid` | operator | manifest `entrypoint` (991) |
 | | `--pki-leaf-lifetime`, `--pki-rotate-every`, `--pki-ipc-session-max`, `--pki-user-lifetime`, `--pki-rest-session-max` | operator (tunables) | e2e `pki-rotation` (leaf, rotate, ipc-session-max) |
 | | env `RUST_LOG`, `PATH`, `TZ` | operator | `bench-bgp.sh` (`RUST_LOG`) |
 | `nos-configd` | `--listen`, `--config-file`, `--user-ids-file`, `--passwd-file` | operator/supervisor | watchdog; e2e seeds `--config-file`; system test |

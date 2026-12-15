@@ -89,7 +89,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 
 - **AAA**: RADIUS Access-Requests carry Service-Type Login and NAS-Port-Type Virtual, NAS-Identifier is the hostname, and a config commit sends an accounting Start then Stop (was a lone Interim-Update). The TACACS+ client ignores a reply with a wrong version or the unencrypted flag.
 
-- Nothing yet: there is no earlier release to change from.
+- **Images**: the container image is built by nos-os (musl, shared objects, no shell) instead of the `Dockerfile`, which is gone. The production container is `nos-os:prod` (built with `nos-build container`, see [Install](docs/install.md)); `docker-compose.yml` runs it with every capability dropped but the manifest's. `make docker-build-release` and `make docker-lint` are gone; `make docker-build` builds nos-os' dev image for the e2e harness. `bench-bgp.sh` numbers change (musl allocator). Heap profiling (`dhat-heap`) images are not built any more.
 
 ### Fixed
 

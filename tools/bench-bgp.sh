@@ -79,8 +79,9 @@
 #        env: PEERS=<n>          how many full views to take (default 4)
 #             POLICY=0|1         apply the import policy above (default 1)
 #             PROFILE_MEMORY=1   nos/nos-quiet only: pass --profile-memory-out
-#                                to the DUT's nos-bgpd (needs an image built
-#                                with CARGO_FEATURES=nos-bgp/dhat-heap, see
+#                                to the DUT's nos-bgpd (needs an image with
+#                                nos-bgp/dhat-heap; the nos-os image `make
+#                                docker-build` makes has none, #2012, see
 #                                docs/architecture/development.md's "Memory profiling"); the
 #                                report is copied to
 #                                target/bench-bgp/dhat-heap-<dut>-<N>.json
@@ -89,14 +90,11 @@
 #                                finish installing its routes into the
 #                                kernel table (default 180; all five duts)
 #        e.g. PEERS=1 POLICY=0 tools/bench-bgp.sh run nos 1000   # smoke test
-#             CARGO_FEATURES=nos-bgp/dhat-heap tools/bench-bgp.sh up
+#             tools/bench-bgp.sh up
 #             PROFILE_MEMORY=1 tools/bench-bgp.sh run nos-quiet 100000
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-# Same split-target-dir reasoning as the retired verify-e2e.sh: nos-provision must be
-# built against trixie's glibc to run inside the runtime image.
-PROVISION_BIN="$REPO/target/docker-verify/release/nos-provision"
 WORKDIR="$REPO/target/bench-bgp"
 RESULTS="$WORKDIR/results.tsv"
 
@@ -214,15 +212,6 @@ now_ms() { date +%s%3N; }
 since() { awk -v a="$1" -v b="$(now_ms)" 'BEGIN { printf "%.2f", (b - a) / 1000 }'; }
 
 # --- Images and network -----------------------------------------------------
-
-build_provision_tool() {
-  log "building nos-provision (trixie-glibc-compatible, matching the runtime image)"
-  docker run --rm \
-    -v "$REPO:$REPO:z" \
-    -w "$REPO" \
-    rust:1-slim-trixie \
-    cargo build --release -p nos-provision --features stub --target-dir target/docker-verify
-}
 
 build_nos_image() {
   log "building $NOS_IMAGE"
@@ -657,7 +646,6 @@ provision_nos_peer() {
   fi
   log "provisioning nos peer-group $group (remote-as $remote_as, peer $peer${policy_args:+, import policy bench-in})"
   docker run --rm --entrypoint /usr/local/bin/nos-provision \
-    -v "$PROVISION_BIN:/usr/local/bin/nos-provision:ro,z" \
     -v "$WORKDIR/bench-in.rpl:/tmp/bench-in.rpl:ro,z" \
     -v "${DUT}-run:/run/nos" \
     "$NOS_IMAGE" \
@@ -943,7 +931,6 @@ sampler_cpu_secs() {
 cmd_up() {
   mkdir -p "$WORKDIR"
   build_nos_image
-  build_provision_tool
   build_gobgp_image
   pull_images
   build_gobgp_zebra_image
@@ -1108,7 +1095,7 @@ cmd_run() {
     if docker cp "$DUT:/var/lib/nos/bgpd/dhat-heap.json" "$profile_out" >/dev/null 2>&1; then
       log "$kind: wrote heap-profile report to $profile_out"
     else
-      log "$kind: WARNING: could not extract dhat-heap.json -- was \$NOS_IMAGE built with CARGO_FEATURES=nos-bgp/dhat-heap?"
+      log "$kind: WARNING: could not extract dhat-heap.json -- did \$NOS_IMAGE have nos-bgp/dhat-heap?"
     fi
   fi
 

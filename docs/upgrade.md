@@ -18,8 +18,8 @@ NOS ships as one Docker image. An upgrade replaces the image and keeps the data 
 ## Upgrade
 
 - Stop the router: `docker compose stop watchdog`. The grace period is 15 s; the watchdog stops every daemon in order.
-- Build or pull the new image under the same tag (`make docker-build-release`).
-- Start it on the same volumes: `docker compose up -d --no-build watchdog`. Do not use `down -v`: it deletes the config volume.
+- Build the new image (see [Install](install.md#build-and-start)) and load it; it keeps the tag `nos-os:prod`.
+- Start it on the same volumes: `docker compose up -d watchdog`. Do not use `down -v`: it deletes the config volume.
 - Log in and check `show version`, `show log nos-configd`, then the protocol state (`show bgp summary`).
 - Routes and sessions drop while the container is stopped. There is no rolling upgrade (ISSU).
 - After a new start the internal certificate authority is new. REST clients fetch `rest-ca.crt` again and log in again.

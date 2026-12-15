@@ -903,7 +903,7 @@ pub const OSPFV3_VLINK_BACKBONE: &str = "2001:db8:1::/64";
 
 /// `sandbox-nnp` (#1211): the effective capability mask each daemon must keep through
 /// `nos-sandbox-exec`, written out from the capability numbers (NET_BIND_SERVICE=10,
-/// NET_ADMIN=12, NET_RAW=13), never read back from the Dockerfile's `setcap` lines, so a
+/// NET_ADMIN=12, NET_RAW=13), never read back from the image's manifest, so a
 /// trampoline bug cannot hide itself.
 pub const CAP_EFF_NET_ADMIN_RAW: &str = "0000000000003000";
 pub const CAP_EFF_NET_RAW_BIND: &str = "0000000000002400";

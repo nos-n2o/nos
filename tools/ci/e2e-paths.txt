@@ -33,8 +33,7 @@ tools/ci/e2e-* base drivers rpl ospf-core multi-bgp pki-suite
 .github/workflows/verify-e2e.yml base drivers rpl ospf-core multi-bgp pki-suite
 Cargo.lock base drivers rpl ospf-core multi-bgp pki-suite
 Cargo.toml base drivers rpl ospf-core multi-bgp pki-suite
-Dockerfile base drivers rpl ospf-core multi-bgp pki-suite
-.dockerignore base drivers rpl ospf-core multi-bgp pki-suite
+packaging/ base drivers rpl ospf-core multi-bgp pki-suite
 .cargo/ base drivers rpl ospf-core multi-bgp pki-suite
 docs/yang/ base drivers rpl ospf-core multi-bgp pki-suite
 tools/ci/dev-features.txt base drivers rpl ospf-core multi-bgp pki-suite

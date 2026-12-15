@@ -29,23 +29,14 @@ Contributor-facing; moved from the root `CLAUDE.md` (#260).
 
 To bump:
 
-- Change `RUST_TOOLCHAIN` (ci.yml) and `channel` (rust-toolchain.toml) together; `make toolchain-check` enforces it. Also bump the `rust:<channel>-slim-trixie` tag and digest of the release `Dockerfile` (stage `chef`); `toolchain-check` fails if its tag differs. The `toolchain:` literal in `verify-e2e.yml` (`build-harness`) and the README mention move with it.
+- Change `RUST_TOOLCHAIN` (ci.yml) and `channel` (rust-toolchain.toml) together; `make toolchain-check` enforces it. The image is built by nos-os with its own Rust: `toolchain-check` also fails if `channel` differs from the newest `rustc` in nos-os' `sbom/rust.cdx.json` at the commit in `packaging/nos-os.ref`. So a nos Rust bump needs a nos-os compiler step and a republished build image first, then a new `packaging/nos-os.ref` (and the same sha in `verify-e2e.yml`). The `toolchain:` literal in `verify-e2e.yml` (`build-harness`) and the README mention move with it.
 - Bump `MIRI_TOOLCHAIN` to a recent nightly date that ships `miri`.
 - Run `make ci-image check miri` — on a host without the new toolchain it runs in the new `nos-ci` image automatically.
 - Fix the new lints and deprecations in the same PR. A lint an older toolchain doesn't know only prints an `unknown_lints` warning, which `-D warnings` doesn't promote.
 - The PR touches `ci.yml`, so every job runs on it: don't merge until `gh pr checks` is all green, Miri included.
 - Close any open `ci-red` issue the bump fixes.
 
-The release `Dockerfile` builds on `rust:<channel>-slim-trixie` (digest-pinned, same Rust version as `rust-toolchain.toml`; the runtime stage is `debian:trixie-slim`, so build and runtime glibc match). Bump its tag with `channel`; Dependabot bumps the digest.
-
-**Image build stages (cargo-chef, #1750)**:
-
-- `chef` (Rust image, apt packages, `cargo-chef`) → `planner` (`cargo chef prepare`: a recipe from the manifests and the lock) → `deps` (`cargo chef cook`: third-party crates only) → `builder` (the workspace) → `runtime` → `lab`.
-- A source change reuses the `deps` layers. A manifest, `Cargo.lock`, toolchain or `CARGO_FEATURES` change rebuilds them.
-- `cargo-chef` is pinned in stage `chef` (`cargo install --locked --version`). Dependabot does not see this pin: bump it by hand.
-- The image binaries are one list, `ARG BINS` in stage `deps`, used by the cook and the build step. A new image binary goes there and in a `COPY --from=builder` line.
-- The cook and build commands must select the same packages and features, or the dependencies compile twice. Check: the `builder` step of a build prints `Compiling` for `nos-*` crates only.
-- `NOS_BUILD_REV` is declared in `builder`, after the cook step: a new revision does not rebuild the dependencies.
+**Images (#2012)**: nos has no `Dockerfile` any more. Every delivered image is built by [nos-os](https://github.com/nos-n2o/nos-os) (musl, shared objects, from its published build image) out of [`packaging/manifest.json`](image-manifest.md). `packaging/nos-os.ref` is the nos-os commit that CI and `make docker-build` use: the one place to bump it.
 
 **Image hardening (#405)**:
 - Both base images are pinned by manifest-list digest (tag kept beside it); `.github/dependabot.yml` (docker ecosystem, weekly) bumps them. apt packages stay unpinned (DL3008 ignored): pinned versions break on every Debian security update.
@@ -66,25 +57,25 @@ The release `Dockerfile` builds on `rust:<channel>-slim-trixie` (digest-pinned, 
 Containerized test environment:
 
 ```bash
-make docker-build                        # build the lab Docker image: every daemon, the watchdog, the nos shell (daemon list: the Dockerfile `BINS`)
+make docker-build                        # build the dev image (nos-os' dev container of this checkout) as nos:local; IMAGE=nos:issue-<N> renames it
 docker compose up -d watchdog            # run the watchdog (it starts every daemon, see supervision.md) in a container
 docker compose run --rm cli              # interactive shell, as its own container, sharing configd's socket
 ```
 
-The Dockerfile's last stage, `lab`, is `runtime` plus `pamtester` (what `nos-e2e`'s `pam` phase drives), `libcap2-bin` for the stubs' file capabilities, the test stubs `nos-rtr-stub`, `nos-route-stub`, `nos-radius-stub`, `nos-tacacs-stub`, `nos-ztp-stub` and `nos-ntp-stub`, `nos-provision`, and the traffic tools `ping`, `arping`, `tcpdump` and `ip` (`iputils-ping`, `iputils-arping`, `tcpdump`, `iproute2`) that phases may run in the containers (#1762); it is the default build target, and a production image is `docker build --target runtime .`.
+`make docker-build` is the dev container of nos-os (`nos-build nos --dev`, `nos-build container --dev`; docs/container.md and docs/rootfs.md there): the prod image plus bash, `ip`, `ping`, `arping`, `tcpdump`, `pamtester`, `getent`, the test stubs and `nos-provision`. It clones nos-os at `packaging/nos-os.ref` into `${XDG_CACHE_HOME:-$HOME/.cache}/nos-os-<sha>`, pulls the published build image (about 350 MiB, once) and keeps its outputs per worktree in `.../nos-os-out/<worktree>`. The first build is slow (musl, dynamic). The production container is the same recipe without `--dev` (`nos-build nos --src <this checkout>`, `nos-build container`); `docker-compose.yml` runs it as `nos-os:prod` ([install](../install.md)).
 
-`watchdog` and `cli` share the same image and an `nos-run` volume mounted at `/run/nos`, so `cli` reaches the daemon over the same Unix socket path both binaries default to. `watchdog` also gets an `nos-data` volume at `/var/lib/nos` (one `0700` directory per daemon role, made by the watchdog) so `save`d config survives container restarts. `docker compose exec watchdog nos` still works too — it just runs the shell inside the watchdog's own container instead of a separate one.
+`watchdog` and `cli` share the same image (`nos-os:prod`) and an `nos-run` volume mounted at `/run/nos`, so `cli` reaches the daemon over the same Unix socket path both binaries default to. `watchdog` also gets an `nos-data` volume at `/var/lib/nos` (one `0700` directory per daemon role, made by the watchdog) so `save`d config survives container restarts. `docker compose exec watchdog nos` still works too — it just runs the shell inside the watchdog's own container instead of a separate one.
 
 **Image manifest**: what an image must provide to run NOS is [`packaging/manifest.json`](image-manifest.md).
 
 **Dev-only flags (`dev-args`, #1214)**: flags and env vars that only tests, the e2e harness or a developer use exist only with the per-crate cargo feature `dev-args` (`nos-cli`, `nos-ospf`, `nos-ospfv3`, `nos-rib`, `nos-interface`, `nos-fdb`, `nos-acl`, `nos-lacp`, `nos-bfd`, `nos-watchdog`, `nos-provision`, `nos-ntp`); a release binary rejects them with clap's `unexpected argument` (exit 2), one `tests/it/bin_flags.rs` per crate. The full list, with who uses each: [binaries.md](../binaries.md).
 - The feature list is one line in `tools/ci/dev-features.txt`; `make clippy`/`make test`/`make coverage` build the workspace with it (`DEV_FEATURES`), `make test` also runs the default build for the rejection tests.
-- `make docker-build` (the lab image, `--target lab`, also CI's e2e build) passes it as `CARGO_FEATURES` and ships the six stubs and `nos-provision`; `make docker-build-release` builds `--target runtime` (no dev flags, no stubs, no `nos-provision`) and checks a release `nos-ribd` refuses `--driver=noop`. `docker-compose.yml` uses `runtime`.
+- The dev image (`make docker-build`, CI's e2e image) builds with the manifest's `dev.cargo_features` and ships the six stubs and `nos-provision`; the prod container has no dev flags, stubs or `nos-provision`. That a release daemon refuses a dev flag is checked by nos-os' `container-test`.
 - Run a dev flag locally: `cargo run -p nos-cli --features dev-args -- --pki-ca ...`.
-- A test-only binary (the six stubs, `nos-provision`) has `required-features = ["stub"]`, a feature of its own package: a plain `cargo build --workspace` does not build it. `dev-features.txt` and the Dockerfile's `STUB_FEATURES` list `<package>/stub`; its entry is in the manifest's `dev.binaries` (`image_manifest` checks this).
+- A test-only binary (the six stubs, `nos-provision`) has `required-features = ["stub"]`, a feature of its own package: a plain `cargo build --workspace` does not build it. `dev-features.txt` lists `<package>/stub`; its entry is in the manifest's `dev.binaries` (`image_manifest` checks this).
 - A new test-only flag goes in the crate's `DevArgs` struct (`#[command(flatten)]` only with the feature), and the list in `docs/binaries.md`.
 
-**Memory profiling**: `docker build --build-arg CARGO_FEATURES=nos-bgp/dhat-heap -t nos .` builds `nos-bgpd` with `dhat` heap profiling (see `docs/internals/bgp.md`'s "Memory profiling"); run it via `docker compose run --rm watchdog --bgpd-arg --profile-memory-out=/var/lib/nos/bgpd/dhat-heap.json` (`--bgpd-arg` is `nos-watchdogd`'s existing opaque pass-through to every spawned `nos-bgpd` instance — no watchdog code involved) and load the resulting report from the `nos-data` volume at https://nnethercote.github.io/dh_view/dh_view.html. `nos-configd` and `nos-restd` have the same feature: see "Memory profiling" in [config-protocol.md](config-protocol.md).
+**Memory profiling**: `make docker-build` no longer takes `CARGO_FEATURES`: nos-os builds the dev image with the manifest's `dev.cargo_features` only, so there is no `dhat` image until nos-os can pass extra features (see `docs/internals/bgp.md`'s "Memory profiling"). With such an image, run it via `docker compose run --rm watchdog --bgpd-arg --profile-memory-out=/var/lib/nos/bgpd/dhat-heap.json` (`--bgpd-arg` is `nos-watchdogd`'s existing opaque pass-through to every spawned `nos-bgpd` instance — no watchdog code involved) and load the resulting report from the `nos-data` volume at https://nnethercote.github.io/dh_view/dh_view.html. `nos-configd` and `nos-restd` have the same feature: see "Memory profiling" in [config-protocol.md](config-protocol.md).
 
 Or run the underlying commands directly:
 
@@ -98,7 +89,7 @@ cargo fmt --all
 ## Build speed (#1989)
 
 - Dev/test profile: line tables only, none for dependencies (see "CI budgets"). `target/` shrinks by more than half and a relink is about 25% faster.
-- Linker: `.cargo/config.toml` sets `linker = "tools/ci/cc-link.sh"`, which runs `cc` with `-fuse-ld=mold` when `mold` is on `PATH` and plain `cc` otherwise (rustc's default rust-lld). Install it with `dnf install mold` / `apt install mold`; the `nos-ci` image and the CI test jobs have it. Env `RUSTFLAGS` cannot replace this key. `.cargo` is in `.dockerignore`: the release image build does not read it.
+- Linker: `.cargo/config.toml` sets `linker = "tools/ci/cc-link.sh"`, which runs `cc` with `-fuse-ld=mold` when `mold` is on `PATH` and plain `cc` otherwise (rustc's default rust-lld). Install it with `dnf install mold` / `apt install mold`; the `nos-ci` image and the CI test jobs have it. Env `RUSTFLAGS` cannot replace this key.
 - Integration tests: one test binary per package. A new integration test goes in `tests/it/<name>.rs` plus a `mod <name>;` line in `tests/it/main.rs`; `--test it <filter>` runs a subset. A merged binary is one process under plain `cargo test`, so a test that sets env vars, installs a global subscriber or allocator, or needs a clean process stays its own `tests/<name>.rs`: `config/tests/{resident,log_redaction}.rs`, `log/tests/resident.rs` (`--test resident`), `cli/tests/actions_unhappy.rs` (sets `EDITOR`), `kernel.rs` in `acl`, `tc`, `nexthop` (`--ignored` under `unshare -Urn`).
 - Build cache: mbx, see the next section.
 
@@ -159,8 +150,8 @@ cargo fmt --all
 - Disk budget: `make` sets `MBX_GC_MAX_TOTAL_SIZE=80GiB` (override from the environment). `make prune-merged APPLY=1` removes a merged worktree's target dir and runs `mbx gc`. The store files are read-only: `chmod -R u+w` before any `rm -rf`, or let `mbx gc` do it.
 - `make MBX=0 <target>` bypasses it (sets `MBX_DISABLE=1`). `make mbx-stats` prints `mbx cache stats` and `df`. Low hit rate: `mbx explain --last` (inside `make cargo`'s container: `make cargo ARGS=...` does not apply, run `docker run` with the same mounts or use a native toolchain).
 - Safety check: `MBX_VERIFY=1 make check` compares every restored output with a fresh one.
-- Not cached on purpose: `make miri` (own wrapper), `make mutants` (thousands of mutated trees would flood the store), `make fuzz-smoke` (sanitizer flags), the canaries and the release `Dockerfile`.
-- Install: the `nos-ci` image carries the version pinned in `tools/ci/mbx-version.txt` (line 1 version, line 2 sha256 of the musl release archive; the Dockerfile and the CI action read it, a bump rebuilds the image). On a host with the pinned rustc, `cargo install mbx --locked` (puts it in `~/.cargo/bin`) and `make` uses it when it is on `PATH`.
+- Not cached on purpose: `make miri` (own wrapper), `make mutants` (thousands of mutated trees would flood the store), `make fuzz-smoke` (sanitizer flags), the canaries and the nos-os image build.
+- Install: the `nos-ci` image carries the version pinned in `tools/ci/mbx-version.txt` (line 1 version, line 2 sha256 of the musl release archive; `tools/ci/Dockerfile` and the CI action read it, a bump rebuilds the image). On a host with the pinned rustc, `cargo install mbx --locked` (puts it in `~/.cargo/bin`) and `make` uses it when it is on `PATH`.
 - Links: `.cargo/config.toml`'s `cc-link.sh` is a custom linker, so mbx does not cache links (compiles still hit). mbx's own `[linker.profiles.dev] ... = "mold@<ver>"` would cache them but needs `clang` in the image and CI; not adopted (#1992: not measured; a whole fresh-worktree build takes 55 s, so links are at most a part of that).
 
 ## CI cache (#1750, #1992)

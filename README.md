@@ -61,13 +61,13 @@ The component list is the Components table in [`CLAUDE.md`](CLAUDE.md).
 Requires Docker.
 
 ```sh
-make docker-build-release                  # build the runtime image (nos:local)
-docker compose up -d --no-build watchdog   # start the router (nos-watchdogd + its daemons)
+# build the production container with nos-os first: docs/install.md
+docker compose up -d watchdog              # start the router (nos-watchdogd + its daemons)
 docker compose run --rm cli                # interactive shell, against the running router
 ```
 
-- Without `make`: `docker compose build watchdog` builds the same image.
-- `make docker-build` builds the lab image (dev flags, test stubs, `pamtester`) for `nos-e2e`. It uses the same `nos:local` tag, so build one or the other.
+- The image is built by [nos-os](https://github.com/nos-n2o/nos-os), not here (there is no `Dockerfile`).
+- `make docker-build` builds nos-os' dev container (shell, dev flags, test stubs, `pamtester`) as `nos:local` for `nos-e2e`.
 - Host requirements, interfaces and a first BGP session: [`docs/install.md`](docs/install.md).
 
 The shell prompts `login:`/`password:`. On first boot with no configured
@@ -95,7 +95,7 @@ See [`docs/cli.md`](docs/cli.md) for the full command reference.
 - `cargo build --workspace` builds every daemon and the `nos` shell; `make check` runs build + fmt + clippy + test.
 - `make` runs cargo through the mbx build cache (`~/.cache/nos-mbx`, shared by every checkout; `make MBX=0` bypasses it); see [development](docs/architecture/development.md#mbx-build-cache-1992).
 - A host with a different `rustc` and no rustup runs `make check` inside the `nos-ci` image instead (`make ci-image`); details in [`docs/architecture/development.md`](docs/architecture/development.md).
-- Running the daemons for real needs Linux >= 6.3 (the watchdog sets MDWE on itself and every daemon inherits it, #1210), capabilities and kernel modules (`make e2e-preflight` checks them); the e2e harness needs Docker and the built lab image (`make docker-build`).
+- Running the daemons for real needs Linux >= 6.3 (the watchdog sets MDWE on itself and every daemon inherits it, #1210), capabilities and kernel modules (`make e2e-preflight` checks them); the e2e harness needs Docker and the built dev image (`make docker-build`).
 
 ## Development
 
