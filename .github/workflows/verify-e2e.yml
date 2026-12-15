@@ -112,9 +112,9 @@ jobs:
   build-image:
     needs: [plan]
     if: needs.plan.outputs.any == 'true'
-    uses: nos-n2o/nos-os/.github/workflows/images.yml@3c0827b4f97bd8c8dd6b80d14cb03200e99c4bfd
+    uses: nos-n2o/nos-os/.github/workflows/images.yml@9861c27ac8d68a1ad0457b9e7f133c6070b8eb4d
     with:
-      nos_os_ref: 3c0827b4f97bd8c8dd6b80d14cb03200e99c4bfd
+      nos_os_ref: 9861c27ac8d68a1ad0457b9e7f133c6070b8eb4d
       nos_ref: ${{ needs.plan.outputs.sha }}
 
   # mbx's `objects` cache (#1992) fits the 10 GB cache limit (#1750) where rust-cache did not.
