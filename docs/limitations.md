@@ -9,14 +9,13 @@ This page lists what NOS does not do. It owns the limits of the whole platform a
 
 | Area | Limit | Tracking |
 |---|---|---|
-| Install | Docker image only. No package, no bare-metal install, no VM image. See [Install a router](install.md#support-statement). | #1756 |
+| Install | x86_64 only: the container image, or a disk image for virtual machines (virtio drivers only). No package, no installer, no bare-metal hardware support. See [Install a router](install.md). | #1756, #1837 |
 | Upgrade | No schema version and no migration of a saved config. A renamed field is not migrated. No rolling upgrade. See [Upgrading a router](upgrade.md#compatibility). | #1756 |
-| Interfaces | No `shutdown` and no `description` on an interface. | by design |
 | Interfaces | The link speed is shown by `show interface` and cannot be set. | by design |
 | Dataplane | Linux kernel dataplane. NOS sets no `tc` offload flag. Hardware offload on a NIC is untested. | by design |
-| Shell | No `ping`, `traceroute` or packet capture in the `nos` shell. | by design |
+| Shell | No packet capture in the `nos` shell. | #1775 |
 | SSH | Password only (keyboard-interactive through PAM). No public keys, no `ssh host command`. See [SSH access](ssh-access.md). | by design |
-| Roles | Three fixed roles. `operator` and `read-only` behave the same today. See [Users, roles and AAA](protocols/aaa.md#local-users-and-roles). | by design |
+| Roles | Three fixed roles. `operator` and `read-only` differ only in that `read-only` may not use `ping`, `traceroute` or `mtr`. See [Users, roles and AAA](protocols/aaa.md#local-users-and-roles). | by design |
 | Management | Management is the shell, REST, RESTCONF and syslog. No SNMP, NETCONF, gNMI or metrics endpoint. BMP is a BGP feature only. See [RESTCONF](restconf.md). | by design |
 | Container | The router container is not a security boundary against its own root user. See the [security warning](protocols/system.md#security-warning). The compose file keeps `systempaths=unconfined`; `docker run` can be narrower. | #1872 |
 

@@ -1,6 +1,9 @@
 # Upgrading a router
 
-NOS ships as one Docker image. An upgrade replaces the image and keeps the data volume. There is no in-place upgrade and no migration tool yet.
+An upgrade replaces the container image and keeps the data volume. There is no in-place upgrade and no migration tool yet.
+
+- 0.1.0 is the first release. Upgrading from a build of `master` made before it is not supported.
+- The disk image has no upgrade procedure: writing a new image to the disk replaces its data partition.
 
 - [Before you start](#before-you-start)
 - [Upgrade](#upgrade)
@@ -18,7 +21,7 @@ NOS ships as one Docker image. An upgrade replaces the image and keeps the data 
 ## Upgrade
 
 - Stop the router: `docker compose stop watchdog`. The grace period is 15 s; the watchdog stops every daemon in order.
-- Build the new image (see [Install](install.md#build-and-start)) and load it; it keeps the tag `nos-os:prod`.
+- Get the new image, from the release or your own build (see [Install](install.md#build-and-start)), and load it; it keeps the tag `nos-os:prod`.
 - Start it on the same volumes: `docker compose up -d watchdog`. Do not use `down -v`: it deletes the config volume.
 - Log in and check `show version`, `show log nos-configd`, then the protocol state (`show bgp summary`).
 - Routes and sessions drop while the container is stopped. There is no rolling upgrade (ISSU).
@@ -41,4 +44,4 @@ NOS ships as one Docker image. An upgrade replaces the image and keeps the data 
 ## Not supported
 
 - Rolling upgrade and in-service upgrade (non-goal, tracked in #1756).
-- A schema version, a migration chain, a refusal of a newer config and a bare-metal or VM image are planned (#1756). That work rewrites the "Compatibility" section.
+- A schema version, a migration chain, a refusal of a newer config and a bare-metal image are planned (#1756). That work rewrites the "Compatibility" section.

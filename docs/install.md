@@ -13,9 +13,9 @@ This page takes you from a Linux host to a router with one BGP session. It links
 
 ## Support statement
 
-- NOS runs as a Docker image. There are no packages, no bare-metal install and no VM image.
-- A router is one container: `nos-watchdogd` starts every other daemon in it.
-- The Docker image is the only form that is built and tested.
+- NOS runs as a container, or from a disk image in a virtual machine (x86_64, virtio drivers only). There are no packages, no installer and no bare-metal hardware support.
+- In both, `nos-watchdogd` starts every other daemon.
+- The protocol tests (`nos-e2e`) run on the container. The disk image only gets a boot test and a smoke test (login, configuration, ssh, reboot) from nos-os.
 - Upgrading: see [Upgrading a router](upgrade.md).
 
 ## Requirements
@@ -30,8 +30,11 @@ This page takes you from a Linux host to a router with one BGP session. It links
 
 ## Build and start
 
-- The image is the production container of [nos-os](https://github.com/nos-n2o/nos-os) (musl, no shell), tagged `nos-os:prod`. Until the first release you build it. The dev image (`make docker-build`, tag `nos:local`) is for the `nos-e2e` test harness only: it has a shell, dev flags and test stubs.
-- Build it from a nos-os checkout, next to this one: `nos-build pull`, `nos-build nos --src <nos checkout>`, `nos-build container`, `docker load -i out/container/nos-container.tar`. Which nos-os commit: `packaging/nos-os.ref`. Details: nos-os `docs/container.md`.
+- The image is the production container of [nos-os](https://github.com/nos-n2o/nos-os) (musl, no shell), tagged `nos-os:prod`. The dev image (`make docker-build`, tag `nos:local`) is for the `nos-e2e` test harness only: it has a shell, dev flags and test stubs.
+- Release images are attached to the GitHub release of nos-os with the same tag as NOS (`v0.1.0` for 0.1.0), once it is published:
+  - `nos-os-v0.1.0-container.tar`: check it with `sha256sum --ignore-missing -c SHA256SUMS`, then `docker load -i nos-os-v0.1.0-container.tar`.
+  - `nos-os-v0.1.0.img`: a UEFI disk image for a virtual machine (x86_64, virtio drivers only, no installer). See nos-os `docs/disk.md`. The rest of this page is about the container.
+- To build it yourself, use a nos-os checkout next to this one: `nos-build pull`, `nos-build nos --src <nos checkout>`, `nos-build container`, `docker load -i out/container/nos-container.tar`. Which nos-os commit: `packaging/nos-os.ref`. Details: nos-os `docs/container.md`.
 - Start the router: `docker compose up -d watchdog`.
 - Open a shell: `docker compose run --rm cli`.
 - `docker compose down` keeps the volumes. `docker compose down -v` deletes the configuration.

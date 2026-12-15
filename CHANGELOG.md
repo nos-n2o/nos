@@ -11,7 +11,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 
 ## 0.1.0 - YYYY-MM-DD
 
-First release: a router for Linux, one process per component, shipped as a container image. What it does not do: [Known limitations](docs/limitations.md).
+First release: a router for Linux, one process per component, shipped as a container image and a disk image. What it does not do: [Known limitations](docs/limitations.md).
 
 ### Added
 
@@ -76,15 +76,20 @@ First release: a router for Linux, one process per component, shipped as a conta
 - **Shell**: the `nos` shell with `?` help, `| json`, `| jq` and `| display set`. See [CLI](docs/cli.md).
 - **Configuration**: named transactions, `commit confirmed`, history, diff and rollback, `save`. See [Concepts](docs/concepts.md).
 - **REST API** over mutual TLS with OpenAPI and Swagger UI, and **RESTCONF** with a YANG model. See [REST API](docs/api.md) and [RESTCONF](docs/restconf.md).
-- **Login**: local users with three roles (`operator` and `read-only` behave the same today), lockout, RADIUS and TACACS+ with accounting. See [AAA](docs/protocols/aaa.md).
+- **Login**: local users with three roles (`operator` and `read-only` differ only in that `read-only` may not ping or traceroute), lockout, RADIUS and TACACS+ with accounting. See [AAA](docs/protocols/aaa.md).
 - **SSH** into the shell, password only, per routing table. See [SSH access](docs/ssh-access.md).
 - **Logs**: one collector for every daemon, `show log` with filters.
 - **Password recovery**: `--reset-admin`, as root. See [Password recovery](docs/backup-restore.md#password-recovery).
 
 #### Platform
 
-- **Container image** built by [nos-os](https://github.com/nos-n2o/nos-os) (musl, no shell). No prebuilt package, bare-metal or VM image. See [Install](docs/install.md).
+- **Images**, built by [nos-os](https://github.com/nos-n2o/nos-os) (musl, no shell) for x86_64: a container archive, and a UEFI disk image with a verified read-only root and virtio drivers only (virtual machines; no installer). See [Install](docs/install.md).
 - **Supervision**: `nos-watchdogd` starts each daemon, restarts it when it crashes or hangs.
+
+### Known issues
+
+- A commit that adds a `redistribute` rule together with the BGP instance's `redistribute-policy` can install a route the policy rejects for a moment before withdrawing it; whether a peer receives it is not known. Commit the policy first, then the rule ([#2025](https://github.com/nos-n2o/nos/issues/2025)).
+- `mac-limit` can be exceeded: a port may learn more entries than the limit, because it is checked every 200 ms ([#2019](https://github.com/nos-n2o/nos/issues/2019)).
 
 ### Security
 
