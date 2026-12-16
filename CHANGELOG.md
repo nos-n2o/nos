@@ -9,7 +9,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 
 ## Unreleased
 
-## 0.1.0 - YYYY-MM-DD
+## 0.1.0 - 2026-12-16
 
 First release: a router for Linux, one process per component, shipped as a container image and a disk image. What it does not do: [Known limitations](docs/limitations.md).
 
