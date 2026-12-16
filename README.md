@@ -27,11 +27,19 @@ running.
   RFC 5082 GTSM, RFC 4456 route reflection, RFC 7947 route-server
   transparency, RFC 6793 four-octet ASNs, RFC 7606 error handling,
   MRAI pacing, route flap damping.
-- **EVPN/VXLAN** (RFC 7432): Type-1/2/3/4 routes, multi-homing with DF
-  election, MAC mobility, nexthop-group aliasing.
+- **EVPN/VXLAN** (RFC 7432): MAC/IP, flood and IP prefix routes, symmetric
+  IRB, multi-homing with DF election, MAC mobility, IGMP/MLD proxy and routed
+  multicast (OISM): [EVPN/VXLAN](docs/protocols/evpn-vxlan.md).
 - **OSPFv2** (RFC 2328) and **OSPFv3** (RFC 5340): Hello/DBD/LSR/LSU/LSAck,
   DR/BDR election, SPF + LFA (RFC 5286) backup paths, ABR/ASBR, RFC 5709 /
   RFC 7166 (RFC 7474) authentication.
+- **IS-IS** (ISO 10589): levels 1 and 2, IPv4 and IPv6, segment routing, LFA:
+  [IS-IS](docs/protocols/isis.md).
+- **Routed multicast** (IGMP, MLD, PIM-SM, PIM-SSM) and **VRRPv3**:
+  [multicast](docs/protocols/multicast.md), [VRRP](docs/protocols/vrrp.md).
+- **Services and monitoring**: DHCP relay, NTP/NTS, DNS resolver, zero-touch
+  provisioning, ping/traceroute/mtr, sFlow, port mirroring:
+  [System](docs/protocols/system.md).
 - **LACP** (IEEE 802.1AX) and **LLDP** (IEEE 802.1AB), each a real
   from-scratch protocol implementation over raw `AF_PACKET` sockets.
 - **RPL** — an imperative routing-policy language for BGP import/export
@@ -46,9 +54,9 @@ running.
 - **BFD** ([BFD](docs/protocols/bfd.md)), **IPv6 router advertisements**
   ([RA](docs/protocols/radv.md)), **access lists** and BGP flowspec
   enforcement ([ACL](docs/protocols/acl.md)).
-- **L3VPN, MPLS and segment routing**, RPKI, BMP, flowspec: in
-  [BGP](docs/protocols/bgp.md); static routes and VRFs:
-  [routing tables](docs/protocols/routing-tables.md).
+- **L3VPN and labeled unicast** (MPLS), RPKI, BMP, flowspec: in
+  [BGP](docs/protocols/bgp.md). **Segment routing**: in OSPF, OSPFv3 and IS-IS.
+  Static routes and VRFs: [routing tables](docs/protocols/routing-tables.md).
 - **Management**: ssh login through PAM ([SSH](docs/ssh-access.md)),
   RESTCONF with a YANG model ([RESTCONF](docs/restconf.md)), RADIUS and
   TACACS+ login with accounting ([AAA](docs/protocols/aaa.md)), structured
@@ -61,7 +69,7 @@ The component list is the Components table in [`CLAUDE.md`](CLAUDE.md).
 Requires Docker.
 
 ```sh
-# build the production container with nos-os first: docs/install.md
+# get or build the production container (nos-os) first: docs/install.md
 docker compose up -d watchdog              # start the router (nos-watchdogd + its daemons)
 docker compose run --rm cli                # interactive shell, against the running router
 ```

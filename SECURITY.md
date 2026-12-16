@@ -8,7 +8,7 @@
 
 ## Supported versions
 
-- `master` only. NOS has no tagged releases; fixes land on `master`, with no backports.
+- The latest release and `master`. Fixes land on `master` and ship in a new release; no backports to older releases.
 
 ## What to expect
 
