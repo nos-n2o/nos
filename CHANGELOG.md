@@ -9,6 +9,10 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 
 ## Unreleased
 
+### Fixed
+
+- **Per-port MAC limit** is exact after one tick: a burst of new sources that overshoots `mac-limit` has its newest extra dynamic entries deleted (not for `shutdown`). See [L2 switching](docs/protocols/l2-switching.md).
+
 ## 0.1.0 - 2026-12-16
 
 First release: a router for Linux, one process per component, shipped as a container image and a disk image. What it does not do: [Known limitations](docs/limitations.md).

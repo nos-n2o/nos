@@ -2279,6 +2279,32 @@ impl InterfaceDriver for LinuxInterfaceDriver {
             .count())
     }
 
+    async fn trim_port_dynamic_macs(
+        &self,
+        port: &BridgePortRef,
+        bridge: &str,
+        keep: usize,
+    ) -> Result<(), DriverError> {
+        let Some(link) = self.find_port_link(port).await? else {
+            return Ok(());
+        };
+        let name = link_name(&link).unwrap_or_default();
+        let mut own: Vec<_> = self
+            .bridge_fdb(bridge)
+            .await?
+            .into_iter()
+            .filter(|e| e.port == name && e.dynamic())
+            .collect();
+        // The newest entries (smallest age) overshot the limit.
+        // ponytail: ages have 1 s resolution, so a tie may drop an older entry.
+        own.sort_by_key(|e| e.age_secs.unwrap_or(u32::MAX));
+        let extra = own.len().saturating_sub(keep);
+        for e in &own[..extra] {
+            self.delete_bridge_fdb(bridge, e).await?;
+        }
+        Ok(())
+    }
+
     async fn set_port_learning(
         &self,
         port: &BridgePortRef,
