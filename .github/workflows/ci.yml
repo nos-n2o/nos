@@ -69,7 +69,7 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       # yanglint (#1175): CI/dev tool only, never in the runtime image; version in docs/architecture/development.md
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libyang3-tools
+      - run: tools/ci/apt-install.sh libyang3-tools
       - run: REQUIRE_YANG=1 make yang-check
 
   fmt:
@@ -152,7 +152,7 @@ jobs:
         with:
           tool: nextest
       # nos-pam (#996) links -lpam; nothing else in the workspace does.
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpam0g-dev libssl-dev pkg-config mold
+      - run: tools/ci/apt-install.sh libpam0g-dev libssl-dev pkg-config mold
       - run: make test
       - name: Disk headroom
         if: always()
@@ -171,7 +171,7 @@ jobs:
       - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: cargo-llvm-cov
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpam0g-dev libssl-dev pkg-config mold
+      - run: tools/ci/apt-install.sh libpam0g-dev libssl-dev pkg-config mold
       - run: make ci-scripts-test
       - id: mbx
         run: echo "version=$(sed -n 1p tools/ci/mbx-version.txt)" >> "$GITHUB_OUTPUT"
@@ -337,7 +337,7 @@ jobs:
       # Same entry point as local; the per-test cap comes from .config/nextest.toml.
       # `make mutants` reports survivors/timeouts (cargo-mutants exit 2/3) without
       # failing; only usage errors and a red unmutated baseline fail the job (#362).
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpam0g-dev libssl-dev pkg-config mold
+      - run: tools/ci/apt-install.sh libpam0g-dev libssl-dev pkg-config mold
       - name: Run shard ${{ matrix.shard }}/32
         env:
           # Default 256 cases make the whole nos-bgp suite 90-180 s per surviving mutant (#1089).
