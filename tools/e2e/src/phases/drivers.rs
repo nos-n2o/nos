@@ -6673,7 +6673,7 @@ pub async fn l2_socket_race(w: &mut World) -> anyhow::Result<()> {
     a.wait(link).await?;
 
     let leaked = "lldp neighbor learned interface=eth1 .* port_id=race-eth2";
-    let (base, started) = (a.count(leaked), a.count(link));
+    let (base, started) = (a.count_fresh(leaked).await, a.count_fresh(link).await);
     log("flooding eth2 while router-a's nos-lldpd reopens its eth1 socket");
     let flood = w.dock.in_netns(
         PYTHON_HELPER_IMAGE,
@@ -6692,10 +6692,9 @@ pub async fn l2_socket_race(w: &mut World) -> anyhow::Result<()> {
     flooded?;
     restarted?;
     // Every provision above restarted the link: the socket really was reopened.
-    if a.count(link) < started + 10 {
-        bail!("router-a's lldp link was not restarted under the flood");
-    }
-    if a.count(leaked) != base {
+    // The log stream lags the provisions: wait for it, then re-read (#2021).
+    a.wait_new(link, started + 9, 60).await?;
+    if a.count_fresh(leaked).await != base {
         bail!("router-a learned an eth2 frame on its eth1 socket (#691)");
     }
 
