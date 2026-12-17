@@ -26,4 +26,4 @@ for _ in range(int(sys.argv[1])):
         s.send(dst + mac + struct.pack(">H", 0x8809) + pdu)
     except OSError:
         pass
-    time.sleep(1)
+    time.sleep(1)  # pace: LACPDU send interval is the stimulus

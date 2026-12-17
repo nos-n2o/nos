@@ -4,8 +4,6 @@
 //! through the VRF (`rt1`, where `eth0` lives). The kernel (`tc filter show`)
 //! and the collector's decoded lines are the oracle.
 
-use std::time::Duration;
-
 use anyhow::{bail, ensure};
 use nos_proto::schema::{SflowCollector, SflowSettings};
 
@@ -58,18 +56,14 @@ async fn tc_show(w: &World) -> anyhow::Result<String> {
 
 /// Waits until the tc listing does (`present`) or does not contain `needle`.
 async fn tc_has(w: &World, needle: &str, present: bool) -> anyhow::Result<()> {
-    let mut last = String::new();
-    for _ in 0..30 {
-        last = tc_show(w).await?;
-        if last.contains(needle) == present {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!(
-        "`tc filter show dev eth1 ingress` never {} {needle:?}: {last}",
-        if present { "listed" } else { "stopped listing" }
-    )
+    let what = format!(
+        "`tc filter show dev eth1 ingress` {} {needle:?}",
+        if present { "lists" } else { "stops listing" }
+    );
+    crate::poll::until(30, &what, || async {
+        Ok((tc_show(w).await?.contains(needle) == present).then_some(()))
+    })
+    .await
 }
 
 /// The CSV lines `sflowtool -l` printed, split into fields.
@@ -121,15 +115,12 @@ async fn icmp_flows(w: &World) -> anyhow::Result<usize> {
 
 /// Waits until the collector holds at least `n` ICMP flow samples (failure bound 30 s).
 async fn wait_icmp_flows(w: &World, n: usize) -> anyhow::Result<()> {
-    let mut have = 0;
-    for _ in 0..30 {
-        have = icmp_flows(w).await?;
-        if have >= n {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!("the collector holds {have} ICMP flow samples, expected {n}")
+    crate::poll::until(
+        30,
+        &format!("the collector holds {n} ICMP flow samples"),
+        || async { Ok((icmp_flows(w).await? >= n).then_some(())) },
+    )
+    .await
 }
 
 /// `count` pings from router-b to router-a, out of `eth1`.
@@ -242,43 +233,43 @@ async fn steps(w: &World) -> anyhow::Result<()> {
     })
     .await?;
     let want_in = ix.to_string();
-    let mut seen = false;
-    for _ in 0..20 {
-        seen = lines(w).await?.iter().any(|f| {
-            f.len() > 12
-                && f[0] == "FLOW"
-                && f[1] == IP_A
-                && f[2] == want_in
-                && f[9] == IP_B
-                && f[10] == IP_A
-                && f[11] == "1"
-        });
-        if seen {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    if !seen {
+    let seen = crate::poll::until(20, "an ICMP FLOW from router-b", || async {
+        Ok(lines(w)
+            .await?
+            .iter()
+            .any(|f| {
+                f.len() > 12
+                    && f[0] == "FLOW"
+                    && f[1] == IP_A
+                    && f[2] == want_in
+                    && f[9] == IP_B
+                    && f[10] == IP_A
+                    && f[11] == "1"
+            })
+            .then_some(()))
+    })
+    .await;
+    if seen.is_err() {
         let logs = w.dock.logs(SFLOW_COLLECTOR).await.unwrap_or_default();
         bail!("sflowtool decoded no ICMP FLOW from {IP_B} on ifindex {ix}:\n{logs}");
     }
 
     log("counter samples within two polling intervals");
-    let mut cntr = false;
-    for _ in 0..15 {
-        cntr = lines(w).await?.iter().any(|f| {
-            f.len() > 8
-                && f[0] == "CNTR"
-                && f[1] == IP_A
-                && f[2] == want_in
-                && f[7].parse::<u64>().is_ok_and(|n| n > 0)
-        });
-        if cntr {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    if !cntr {
+    let cntr = crate::poll::until(15, "a CNTR sample", || async {
+        Ok(lines(w)
+            .await?
+            .iter()
+            .any(|f| {
+                f.len() > 8
+                    && f[0] == "CNTR"
+                    && f[1] == IP_A
+                    && f[2] == want_in
+                    && f[7].parse::<u64>().is_ok_and(|n| n > 0)
+            })
+            .then_some(()))
+    })
+    .await;
+    if cntr.is_err() {
         let logs = w.dock.logs(SFLOW_COLLECTOR).await.unwrap_or_default();
         bail!("no CNTR with ifInOctets > 0 for ifindex {ix}:\n{logs}");
     }

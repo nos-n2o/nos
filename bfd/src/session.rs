@@ -929,9 +929,19 @@ pub(crate) fn log_transition(key: &SessionKey, s: &Status) {
         return;
     }
     match s.state {
-        BfdState::Up => info!(peer = %key.peer, table = %key.table, "bfd session up"),
+        BfdState::Up => {
+            info!(peer = %key.peer, table = %key.table, "bfd session up");
+            nos_daemon::emit(nos_proto::EventKind::BfdSession {
+                peer: key.peer.to_string(),
+                up: true,
+            });
+        }
         BfdState::Down | BfdState::AdminDown => {
             info!(peer = %key.peer, diag = %s.diag, table = %key.table, "bfd session down");
+            nos_daemon::emit(nos_proto::EventKind::BfdSession {
+                peer: key.peer.to_string(),
+                up: false,
+            });
         }
         BfdState::Init => debug!(peer = %key.peer, "bfd session init"),
     }

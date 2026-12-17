@@ -16,7 +16,7 @@ def send_retry(s, frame):
         except OSError as e:
             if e.errno != 100:
                 raise
-            time.sleep(0.2)
+            time.sleep(0.2)  # pace: LACPDU send interval is the stimulus
     return s.send(frame)
 
 

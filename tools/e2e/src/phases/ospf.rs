@@ -174,8 +174,8 @@ fn full_p2p(neighbor: &str) -> String {
 }
 
 async fn both_full_p2p(a: &Router, b: &Router) -> anyhow::Result<()> {
-    a.wait(&full_p2p(OSPF_ROUTER_ID_B)).await?;
-    b.wait(&full_p2p(OSPF_ROUTER_ID)).await
+    a.wait_ospf_full("ospf", "eth0.0", OSPF_ROUTER_ID_B).await?;
+    b.wait_ospf_full("ospf", "eth0.0", OSPF_ROUTER_ID).await
 }
 
 /// At least one router logged a DBD chunk with more remaining.

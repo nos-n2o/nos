@@ -874,6 +874,28 @@ impl Router {
         .map(|(_, body)| body)
     }
 
+    /// Waits for the typed event "`protocol` neighbor `neighbor` on `link` reached Full"
+    /// (any time since attach: like the log wait it replaces, #2035).
+    pub async fn wait_ospf_full(
+        &self,
+        protocol: &str,
+        link: &str,
+        neighbor: &str,
+    ) -> anyhow::Result<()> {
+        self.events
+            .next(
+                crate::events::Cursor::START,
+                &format!("{protocol} neighbor {neighbor} Full on {link}"),
+                90,
+                |e| {
+                    matches!(&e.kind, nos_proto::EventKind::OspfNeighborFull { protocol: p, link: l, neighbor: n }
+                        if p == protocol && l == link && n == neighbor)
+                },
+            )
+            .await
+            .map(drop)
+    }
+
     // --- logs ---
 
     pub fn count(&self, pattern: &str) -> usize {

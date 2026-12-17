@@ -1493,6 +1493,11 @@ fn finish_neighbor_event(
         }
         (s, NeighborState::Full) if s != NeighborState::Full => {
             info!(link = %cfg.attach_point, neighbor = %neighbor_id, "ospfv3 neighbor reached full");
+            nos_daemon::emit(nos_proto::EventKind::OspfNeighborFull {
+                protocol: "ospfv3".into(),
+                link: cfg.attach_point.clone(),
+                neighbor: neighbor_id.to_string(),
+            });
             if in_grace(status, neighbor_id) {
                 info!(link = %cfg.attach_point, neighbor = %neighbor_id, "ospfv3 helper: neighbor reformed, exiting grace early");
             }

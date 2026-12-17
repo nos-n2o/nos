@@ -32,16 +32,26 @@ fn scan() -> BTreeMap<String, (usize, usize)> {
                 dirs.push(p);
                 continue;
             }
-            let name = p.strip_prefix(root().join("src")).unwrap().to_string_lossy().into_owned();
+            let name = p
+                .strip_prefix(root().join("src"))
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
             // The harness core (the helpers themselves) and tests are not phases.
             let is_phase = name.starts_with("phases/")
-                && (name.ends_with(".rs") || name.ends_with(".py"))
+                && p.extension().is_some_and(|x| x == "rs" || x == "py")
                 && name != "phases/mod.rs";
             if !is_phase {
                 continue;
             }
             let text = std::fs::read_to_string(&p).unwrap();
-            let (l, s) = (log.find_iter(&text).count(), sleep.find_iter(&text).count());
+            // `# pace: <why>` marks traffic pacing: the stimulus, not a wait (R4).
+            let s = text
+                .lines()
+                .filter(|l| !l.contains("pace:"))
+                .map(|l| sleep.find_iter(l).count())
+                .sum::<usize>();
+            let l = log.find_iter(&text).count();
             if l + s > 0 {
                 out.insert(name, (l, s));
             }
@@ -57,7 +67,10 @@ fn allowed() -> BTreeMap<String, (usize, usize)> {
         .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
         .map(|l| {
             let f: Vec<&str> = l.split_whitespace().collect();
-            (f[0].to_string(), (f[1].parse().unwrap(), f[2].parse().unwrap()))
+            (
+                f[0].to_string(),
+                (f[1].parse().unwrap(), f[2].parse().unwrap()),
+            )
         })
         .collect()
 }
@@ -70,7 +83,10 @@ fn log_and_sleep_counts_only_go_down() {
             "# file log-calls sleeps: counts only go down (lint_tests.rs, #2035). Empty at the end of #2035.\n",
         );
         for (f, (l, sl)) in &now {
-            s += &format!("{f} {l} {sl}\n");
+            {
+                use std::fmt::Write as _;
+                let _ = writeln!(s, "{f} {l} {sl}");
+            }
         }
         std::fs::write(root().join("log-allow.txt"), s).unwrap();
         return;
@@ -90,7 +106,9 @@ fn log_and_sleep_counts_only_go_down() {
         }
     }
     for f in allow.keys().filter(|f| !now.contains_key(*f)) {
-        bad.push(format!("{f}: listed but has no calls: remove the line (NOS_E2E_BLESS=1)"));
+        bad.push(format!(
+            "{f}: listed but has no calls: remove the line (NOS_E2E_BLESS=1)"
+        ));
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }

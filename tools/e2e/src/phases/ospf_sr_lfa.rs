@@ -856,6 +856,22 @@ pub async fn ospfv3_sr(w: &mut World) -> anyhow::Result<()> {
             .await
             .with_context(|| format!("{}: ILM for label {label}", rt.name()))?;
     }
+    // The reply comes back by router-d's route to router-a's loopback: wait for
+    // that kernel route too, so the ping needs no retry (#2035).
+    let (back_rt, a_lo) = (w.get(D)?, format!("{}/128", lo6(1)));
+    back_rt
+        .events
+        .next(
+            crate::events::Cursor::START,
+            "route back to router-a",
+            90,
+            |e| {
+                matches!(&e.kind, nos_proto::EventKind::RouteChanged { prefix, installed: true, .. }
+                if *prefix == a_lo)
+            },
+        )
+        .await
+        .context("router-d: route to router-a's loopback")?;
     log("a ping to d's loopback crosses router-b as MPLS");
     let (b_rx0, c_rx0) = (
         mpls_packets(w, "router-b").await?.0,

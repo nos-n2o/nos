@@ -262,6 +262,38 @@ pub enum EventKind {
         /// True when installed, false when removed.
         installed: bool,
     },
+    /// `nos-ribd` programmed (`installed`) or removed a kernel route.
+    RouteChanged {
+        /// The kernel table id.
+        table_id: u32,
+        /// The prefix.
+        prefix: String,
+        /// True when added or replaced, false when removed.
+        installed: bool,
+    },
+    /// An OSPF (`protocol` `ospf`/`ospfv3`) neighbor reached Full.
+    OspfNeighborFull {
+        /// `ospf` or `ospfv3`.
+        protocol: String,
+        /// The link (attach point).
+        link: String,
+        /// The neighbor router id.
+        neighbor: String,
+    },
+    /// An IS-IS adjacency came up.
+    IsisAdjacencyUp {
+        /// The interface.
+        interface: String,
+        /// The neighbor system id.
+        neighbor: String,
+    },
+    /// A BFD session changed to Up (`up`) or Down/AdminDown.
+    BfdSession {
+        /// The peer address.
+        peer: String,
+        /// True when Up.
+        up: bool,
+    },
     /// A harness probe: `nos-logd` echoes it so the `events` phase can test
     /// order, resume and drops without a protocol (`dev-args` use only).
     Probe {

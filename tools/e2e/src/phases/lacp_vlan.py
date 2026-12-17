@@ -25,7 +25,7 @@ if mode == "udp":
     s.bind((f"10.{vlan}.0.{me}", 0))
     for _ in range(count):
         s.sendto(b"x" * 64, (f"10.{vlan}.0.{3 - me}", 9))
-        time.sleep(0.005)
+        time.sleep(0.005)  # pace: frame spacing is the stimulus
 else:
     mac = bytes.fromhex(open("/sys/class/net/eth2/address").read().strip().replace(":", ""))
     frame = b"\xff" * 6 + mac + struct.pack(">HHH", 0x8100, vlan, 0x0800) + bytes(46)
@@ -33,4 +33,4 @@ else:
     s.bind(("eth2", 0))
     for _ in range(count):
         s.send(frame)
-        time.sleep(0.005)
+        time.sleep(0.005)  # pace: frame spacing is the stimulus

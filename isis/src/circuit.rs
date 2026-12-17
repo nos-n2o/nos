@@ -148,6 +148,10 @@ pub(crate) fn log_events(name: &str, events: &[Event]) {
                 level, system_id, ..
             } => {
                 info!(interface = %name, level = %level, neighbor = %system_id, "isis adjacency up");
+                nos_daemon::emit(nos_proto::EventKind::IsisAdjacencyUp {
+                    interface: name.to_string(),
+                    neighbor: system_id.to_string(),
+                });
             }
             Event::Down {
                 level,
