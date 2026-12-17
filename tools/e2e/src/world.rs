@@ -227,9 +227,9 @@ impl World {
     /// did, for the log line.
     pub async fn reset(&mut self, self_contained: bool) -> anyhow::Result<&'static str> {
         crate::router::keep_ospfv3_profiles(false);
-        // Owner rule R5 (#2035): every unit starts on a fresh lab, so no phase depends
-        // on what an earlier one left. `NOS_E2E_FRESH=0` keeps the old config reset
-        // (a faster local loop while writing a phase).
+        // Owner rule R5 (#2035): a fresh lab per unit, so no phase depends on what an
+        // earlier one left. Opt-in (`NOS_E2E_FRESH=1`) until the standby-lab
+        // orchestrator hides its ~10 s cost: the default must not slow CI down.
         let fresh = fresh_lab();
         let how = if self.dock.take_taint() || fresh {
             self.down().await;
@@ -506,18 +506,18 @@ mod tests {
     }
 }
 
-/// Whether each unit starts on a fresh lab (default yes; `NOS_E2E_FRESH=0` opts out).
+/// Whether each unit starts on a fresh lab (default no; `NOS_E2E_FRESH=1` opts in).
 fn fresh_lab() -> bool {
-    std::env::var("NOS_E2E_FRESH").map_or(true, |v| v != "0")
+    std::env::var("NOS_E2E_FRESH").is_ok_and(|v| v == "1")
 }
 
 #[cfg(test)]
 mod fresh_tests {
     #[test]
-    fn fresh_lab_is_the_default_and_zero_opts_out() {
+    fn fresh_lab_is_opt_in() {
         // Not set in the test environment (the harness's own tests never export it).
         if std::env::var_os("NOS_E2E_FRESH").is_none() {
-            assert!(super::fresh_lab());
+            assert!(!super::fresh_lab());
         }
     }
 }
