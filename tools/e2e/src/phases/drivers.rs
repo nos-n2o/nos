@@ -1303,6 +1303,41 @@ async fn wait_lacp_ports(
     wait_lacp_ports_n(r, 0, what, want).await
 }
 
+/// No more than `allowed` milestones `name` while `r`'s LACP ports send `n` more LACPDUs
+/// (the daemon's own clock: one per port per fast period, #2035). `secs` bounds the wait.
+async fn quiet_over_lacpdus(
+    r: &Router,
+    from: crate::events::Cursor,
+    n: u64,
+    secs: u64,
+    name: &str,
+    allowed: usize,
+) -> anyhow::Result<()> {
+    let tx = |v: &serde_json::Value| -> u64 {
+        v.as_array()
+            .and_then(|a| a.iter().find(|s| s["aggregate"] == LACP_AGGREGATE))
+            .and_then(|s| s["ports"].as_array())
+            .map_or(0, |ports| {
+                ports.iter().filter_map(|p| p["lacpdus_tx"].as_u64()).sum()
+            })
+    };
+    let base = tx(&r.wait_state("/v1/lacp", 10, |_| true).await?);
+    crate::poll::until(secs, &format!("{}: {n} LACPDUs sent", r.name()), || async {
+        let now = tx(&r.wait_state("/v1/lacp", 10, |_| true).await?);
+        Ok((now >= base + n).then_some(()))
+    })
+    .await?;
+    let seen = r
+        .events
+        .count_since(from, |e| crate::events::milestone_matches(e, name, &[]));
+    anyhow::ensure!(
+        seen <= allowed,
+        "{}: {seen} {name} events over {n} LACPDUs (allowed {allowed})",
+        r.name()
+    );
+    Ok(())
+}
+
 /// `wait_lacp_ports` with exactly `n` ports (0: any number but none).
 pub(super) async fn wait_lacp_ports_n(
     r: &Router,
@@ -1518,6 +1553,7 @@ async fn lacp_max_links(w: &World, both: &[&str]) -> anyhow::Result<()> {
 
     log("max-links 2 with a third member: exactly one standby, the pair keeps its slots");
     let standby_base = a.count_fresh(standby).await;
+    let standby_cur = a.events.cursor();
     let eth3_base = a.count_fresh(&enslaved("eth3")).await;
     a.provision(&flags(&["--max-links", "2"], &three)).await?;
     b.provision(&flags(&[], &three)).await?;
@@ -1526,8 +1562,7 @@ async fn lacp_max_links(w: &World, both: &[&str]) -> anyhow::Result<()> {
         p["standby"] == true && p["selected"] == false
     })
     .await?;
-    // timer: lacp fast periodic time 1s (selection runs again per LACPDU)
-    a.assert_quiet(standby, standby_base + 1, 8).await?;
+    quiet_over_lacpdus(a, standby_cur, 8, 60, "lacp-standby", 1).await?;
     for i in ["eth1", "eth2"] {
         wait_lacp_ports_named(a, i, "selected, not standby", |p| {
             p["selected"] == true && p["standby"] == false && p["mux_state"] == "Distributing"
@@ -1554,11 +1589,10 @@ async fn lacp_max_links(w: &World, both: &[&str]) -> anyhow::Result<()> {
 
     log("eth1 returns: it stays standby, no pre-emption");
     let standby_base = a.count_fresh(standby).await;
-    let promoted_base = a.count_fresh(promoted).await;
+    let promoted_cur = a.events.cursor();
     b.provision(&flags(&[], &three)).await?;
     a.wait_new(standby, standby_base, 60).await?;
-    // timer: lacp fast periodic time 1s (selection runs again per LACPDU)
-    a.assert_quiet(promoted, promoted_base, 15).await?;
+    quiet_over_lacpdus(a, promoted_cur, 15, 90, "lacp-standby-promoted", 0).await?;
     wait_lacp_ports_named(a, "eth1", "eth1 standby", |p| p["standby"] == true).await?;
 
     log("max-links 3: the standby port is promoted, all three Distributing");

@@ -607,11 +607,11 @@ async fn selection_loop(
         let verdict = selection::select(&candidates, max, &prev.selected);
         for interface in &verdict.standby {
             if !prev.standby.contains(interface) {
-                info!(aggregate = %aggregate, interface = %interface, "lacp standby");
+                info!(aggregate = %aggregate, interface = %interface, evt = "lacp-standby", "lacp standby");
             }
         }
         for interface in verdict.selected.intersection(&prev.standby) {
-            info!(aggregate = %aggregate, interface = %interface, "lacp standby promoted");
+            info!(aggregate = %aggregate, interface = %interface, evt = "lacp-standby-promoted", "lacp standby promoted");
         }
         for (interface, (sel_tx, standby_tx)) in selected_txs.lock().unwrap().iter() {
             set_if_changed(sel_tx, verdict.selected.contains(interface));
