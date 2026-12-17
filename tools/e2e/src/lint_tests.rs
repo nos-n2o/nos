@@ -40,7 +40,8 @@ fn scan() -> BTreeMap<String, (usize, usize)> {
             // The harness core (the helpers themselves) and tests are not phases.
             let is_phase = name.starts_with("phases/")
                 && p.extension().is_some_and(|x| x == "rs" || x == "py")
-                && name != "phases/mod.rs";
+                && name != "phases/mod.rs"
+                && name != "phases/order.rs";
             if !is_phase {
                 continue;
             }

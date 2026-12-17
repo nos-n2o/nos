@@ -160,7 +160,7 @@ impl Id {
 /// leaves both sides Idle that long whenever a fresh start or a config change
 /// loses RFC 4271 §6.8 collision resolution; a few seconds makes the retry —
 /// and so every "session (re-)established" wait — fast.
-const CONNECT_RETRY_SECS: &str = "3";
+const CONNECT_RETRY_SECS: &str = "1";
 
 /// Hello and dead interval the harness gives every OSPF/OSPFv3 profile and
 /// virtual link it creates without a timer (#1751): adjacencies form in a few
@@ -2019,7 +2019,7 @@ mod tests {
         }
         assert_eq!(
             config.bgp_instances[0].peer_groups[0].connect_retry_time,
-            Some(3)
+            CONNECT_RETRY_SECS.parse().ok()
         );
         let rest = config.routing_tables[0].rest_api.as_ref().unwrap();
         assert_eq!(rest.address.to_string(), IP_A.s());
