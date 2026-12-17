@@ -1229,6 +1229,7 @@ async fn lacp_fallback(a: &Router, b: &Router, both: &[&str]) -> anyhow::Result<
     log("lacp fallback: off by default, active after the timeout, ended by a partner");
     let active = "lacp fallback active interface=eth[12] timeout=5";
     let active_base = a.count(active);
+    let active_cur = a.events.cursor();
     let mut withdraw = lacp_flags(&["--lacp-rate", "fast"]);
     withdraw.extend(strings(&[
         "--clear-port-aggregate-member",
@@ -1242,9 +1243,7 @@ async fn lacp_fallback(a: &Router, b: &Router, both: &[&str]) -> anyhow::Result<
     })
     .await?;
     // Defaulted is 3 s after the last LACPDU at the fast rate.
-    // timer: lacp short timeout 3s (Defaulted)
-    a.assert_quiet("lacp fallback active", active_base, 10)
-        .await?;
+    quiet_over_lacpdus(a, active_cur, 20, 90, "lacp-fallback-active", 0).await?;
 
     let single =
         "lacp reconciled aggregate members aggregate=".to_string() + LACP_AGGREGATE + " members=1";
