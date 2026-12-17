@@ -457,6 +457,10 @@ pub struct LinkStatus {
     pub neighbors: HashMap<Ipv4Addr, NeighborInfo>,
     pub dr: Option<Ipv4Addr>,
     pub bdr: Option<Ipv4Addr>,
+    /// Flood operations and the LSAs they carried (the `show` counters): monotonic,
+    /// updated without waking a watcher.
+    pub lsu_floods: u64,
+    pub lsas_flooded: u64,
 }
 
 impl LinkStatus {
@@ -471,6 +475,8 @@ impl LinkStatus {
             neighbors: HashMap::new(),
             dr: None,
             bdr: None,
+            lsu_floods: 0,
+            lsas_flooded: 0,
         }
     }
 }
@@ -1068,6 +1074,14 @@ fn handle_hello(
     } else {
         neighbor::step(old_state, neighbor::Event::HelloReceived { saw_self })
     };
+    // An accepted Hello: the steady-state checks of `nos-e2e` count these as protocol time.
+    nos_daemon::emit(nos_proto::EventKind::Milestone {
+        name: "ospfv3-hello-accepted".into(),
+        fields: vec![
+            ("link".into(), cfg.attach_point.clone()),
+            ("neighbor".into(), hello.router_id.to_string()),
+        ],
+    });
     if old_state == NeighborState::Down && new_state == NeighborState::Init {
         info!(link = %cfg.attach_point, neighbor = %hello.router_id, "ospfv3 neighbor state changed to init");
         nos_daemon::emit(nos_proto::EventKind::OspfNeighborState {
@@ -2006,6 +2020,12 @@ fn flood_events(
             link = %cfg.attach_point, dest = %dest.as_str(), neighbors = to.len(), lsas = lsas.len(),
             "ospfv3 lsu flooded"
         );
+        // The `show ospfv3 interface` counters: updated in place, no watcher woken.
+        status.send_if_modified(|s| {
+            s.lsu_floods += 1;
+            s.lsas_flooded += lsas.len() as u64;
+            false
+        });
     }
 }
 
@@ -4912,6 +4932,8 @@ fn to_interface_summary(entry: &LinkEntry) -> Ospfv3InterfaceSummary {
         mtu: c.mtu,
         mtu_ignore: c.mtu_ignore,
         prefixes: c.prefixes.iter().map(ToString::to_string).collect(),
+        lsu_floods: status.lsu_floods,
+        lsas_flooded: status.lsas_flooded,
     }
 }
 
@@ -10118,6 +10140,11 @@ pub(crate) mod tests {
         );
         assert_eq!((rxmt_len(&status, 2), rxmt_len(&status, 3)), (0, 1));
         assert_eq!(sent(&wire, 1, 4), vec![wire::To::AllSpf]);
+        // The `show ospfv3 interface` counters followed the one flood.
+        assert_eq!(
+            (status.borrow().lsu_floods, status.borrow().lsas_flooded),
+            (1, 1)
+        );
         // Received on ANOTHER link: nobody on this one is the sender.
         flood_events(
             &socket,

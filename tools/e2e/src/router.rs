@@ -1176,6 +1176,77 @@ impl Router {
         .await
     }
 
+    /// Steady-state check on protocol time, not wall time (#2035): after `from`,
+    /// waits for `hellos` accepted Hellos of `proto` (`ospf` or `ospfv3`; the
+    /// daemon's own clock of the protocol), then fails when an event `bad` accepts
+    /// came in that span. `secs` is only the failure bound.
+    pub async fn quiet_over_hellos(
+        &self,
+        proto: &str,
+        from: crate::events::Cursor,
+        hellos: usize,
+        secs: u64,
+        bad: impl Fn(&nos_proto::TelemetryEvent) -> bool,
+    ) -> anyhow::Result<()> {
+        let name = format!("{proto}-hello-accepted");
+        crate::poll::until(
+            secs,
+            &format!("{}: {hellos} {name} events", self.name()),
+            || async {
+                self.events.check()?;
+                let n = self
+                    .events
+                    .count_since(from, |e| crate::events::milestone_matches(e, &name, &[]));
+                Ok((n >= hellos).then_some(()))
+            },
+        )
+        .await?;
+        let n = self.events.count_since(from, bad);
+        anyhow::ensure!(
+            n == 0,
+            "{}: {n} unexpected event(s) during {hellos} accepted hellos",
+            self.name()
+        );
+        Ok(())
+    }
+
+    /// The sum of `lsu_floods` over every `proto` interface of this router (the
+    /// `show <proto> interface` counter, #2035).
+    pub async fn lsu_floods(&self, proto: &str) -> anyhow::Result<u64> {
+        let body = self
+            .rest_expect(Method::GET, &format!("/v1/{proto}/interfaces"), None, 200)
+            .await?;
+        let report: Value = serde_json::from_str(&body)?;
+        Ok(report
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|inst| inst["result"].as_array().into_iter().flatten())
+            .filter_map(|i| i["lsu_floods"].as_u64())
+            .sum())
+    }
+
+    /// "Nothing flooded in steady state": the `lsu_floods` counter is the same before
+    /// and after `hellos` accepted Hellos (the marker), instead of a quiet window.
+    pub async fn assert_no_flood_over_hellos(
+        &self,
+        proto: &str,
+        hellos: usize,
+        secs: u64,
+    ) -> anyhow::Result<()> {
+        let before = self.lsu_floods(proto).await?;
+        self.quiet_over_hellos(proto, self.events.cursor(), hellos, secs, |_| false)
+            .await?;
+        let after = self.lsu_floods(proto).await?;
+        anyhow::ensure!(
+            after == before,
+            "{}: {proto} flooded {} LSU group(s) in steady state ({before} -> {after})",
+            self.name(),
+            after - before
+        );
+        Ok(())
+    }
+
     // --- logs ---
 
     pub fn count(&self, pattern: &str) -> usize {

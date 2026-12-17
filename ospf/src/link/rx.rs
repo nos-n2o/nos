@@ -572,6 +572,14 @@ pub(super) fn handle_hello(
     } else {
         neighbor::step(old_state, neighbor::Event::HelloReceived { saw_self })
     };
+    // An accepted Hello: the steady-state checks of `nos-e2e` count these as protocol time.
+    nos_daemon::emit(nos_proto::EventKind::Milestone {
+        name: "ospf-hello-accepted".into(),
+        fields: vec![
+            ("link".into(), cfg.attach_point.clone()),
+            ("neighbor".into(), hello.router_id.to_string()),
+        ],
+    });
     if old_state == NeighborState::Down && new_state == NeighborState::Init {
         info!(link = %cfg.attach_point, neighbor = %hello.router_id, "ospf neighbor state changed to init");
         nos_daemon::emit(nos_proto::EventKind::OspfNeighborState {

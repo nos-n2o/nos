@@ -800,14 +800,10 @@ pub async fn ospf_flood(w: &mut World) -> anyhow::Result<()> {
     // later) must be in the baseline: wait until the topology LSAs settled.
     topology_settled(&[a, b]).await?;
     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-    let (fa, fb) = (
-        a.count_fresh("ospf lsu flooded").await,
-        b.count_fresh("ospf lsu flooded").await,
-    );
-    // quiet: steady state, no stimulus to mark; a flood loop shows only over time
-    a.assert_quiet("ospf lsu flooded", fa, 15).await?;
-    // quiet: steady state, no stimulus to mark; a flood loop shows only over time
-    b.assert_quiet("ospf lsu flooded", fb, 15).await?;
+    // Steady state, on protocol time: the `lsu_floods` counter is the same after 15
+    // accepted Hellos (#2035), no quiet window.
+    a.assert_no_flood_over_hellos("ospf", 15, 120).await?;
+    b.assert_no_flood_over_hellos("ospf", 15, 120).await?;
     // Back to the base lab: the clearing re-originates and floods once.
     let installed1 = b.count(&lsa_a);
     a.provision(&["--clear-ospf-loopback-profile"]).await?;
@@ -2045,16 +2041,22 @@ pub async fn ospf_lls(w: &mut World) -> anyhow::Result<()> {
         b.wait_new(&from_a, cb, 90).await?;
 
         log(format!("lls on router-a only, {label} authentication"));
-        let (ca, cb) = (a.count("ospf lls received"), b.count("ospf lls received"));
+        let (ca, cb) = (a.events.cursor(), b.events.cursor());
         apply(true, false, extra.clone()).await?;
-        // quiet: lls rides each hello; no line marks the first hello under the new config
-        a.assert_quiet("ospf lls received", ca, 15).await?;
-        // quiet: lls rides each hello; no line marks the first hello under the new config
-        b.assert_quiet("ospf lls received", cb, 15).await?;
+        // Steady state on protocol time (#2035): no LLS in 15 accepted Hellos.
+        a.quiet_over_hellos("ospf", ca, 15, 120, |e| {
+            crate::events::milestone_matches(e, "ospf-lls-received", &[])
+        })
+        .await?;
+        // Steady state on protocol time (#2035): no LLS in 15 accepted Hellos.
+        b.quiet_over_hellos("ospf", cb, 15, 120, |e| {
+            crate::events::milestone_matches(e, "ospf-lls-received", &[])
+        })
+        .await?;
     }
 
     log("lls with rfc 7474 extended sequence numbers: ignored with a warning");
-    let (ca, cb) = (a.count("ospf lls received"), b.count("ospf lls received"));
+    let (ca, cb) = (a.events.cursor(), b.events.cursor());
     let mut ext = crypto;
     ext.extend(["--ospf-extended-seq", "true"]);
     apply(true, true, ext).await?;
@@ -2072,10 +2074,16 @@ pub async fn ospf_lls(w: &mut World) -> anyhow::Result<()> {
         90,
     )
     .await?;
-    // quiet: lls rides each hello; no line marks the first hello under the new config
-    a.assert_quiet("ospf lls received", ca, 15).await?;
-    // quiet: lls rides each hello; no line marks the first hello under the new config
-    b.assert_quiet("ospf lls received", cb, 15).await?;
+    // Steady state on protocol time (#2035): no LLS in 15 accepted Hellos.
+    a.quiet_over_hellos("ospf", ca, 15, 120, |e| {
+        crate::events::milestone_matches(e, "ospf-lls-received", &[])
+    })
+    .await?;
+    // Steady state on protocol time (#2035): no LLS in 15 accepted Hellos.
+    b.quiet_over_hellos("ospf", cb, 15, 120, |e| {
+        crate::events::milestone_matches(e, "ospf-lls-received", &[])
+    })
+    .await?;
 
     log("restoring lls off and no authentication on both routers");
     let before = a.events.cursor();
@@ -6764,9 +6772,8 @@ pub async fn ospfv3_flood(w: &mut World) -> anyhow::Result<()> {
     // Let the relays and acks of this change land, then nothing may flood.
     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
     for r in [a, b, c] {
-        let fresh = r.count_fresh("ospfv3 lsu flooded").await;
-        // quiet: steady state, no stimulus to mark; a flood loop shows only over time
-        r.assert_quiet("ospfv3 lsu flooded", fresh, 15).await?;
+        // Steady state, on protocol time (#2035): the counter is the same after 15 Hellos.
+        r.assert_no_flood_over_hellos("ospfv3", 15, 120).await?;
     }
     abr_transit_down(w).await;
     Ok(())

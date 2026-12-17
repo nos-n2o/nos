@@ -338,6 +338,8 @@ fn interface_summaries_keys_and_wire_index() {
         full_neighbor_count: 1,
         mtu: 1500,
         mtu_ignore: false,
+        lsu_floods: 3,
+        lsas_flooded: 7,
     };
     assert_keys_match(
         view_of::<InterfaceSummary>().unwrap(),
@@ -363,6 +365,8 @@ fn interface_summaries_keys_and_wire_index() {
         mtu: 1500,
         mtu_ignore: false,
         prefixes: vec!["2001:db8::/64".into()],
+        lsu_floods: 3,
+        lsas_flooded: 7,
     };
     assert_keys_match(
         view_of::<Ospfv3InterfaceSummary>().unwrap(),

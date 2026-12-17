@@ -329,6 +329,12 @@ pub(super) fn flood_events(
             link = %cfg.attach_point, dest = %dest.as_str(), neighbors = to.len(), lsas = lsas.len(),
             "ospf lsu flooded"
         );
+        // The `show ospf interface` counters: updated in place, no watcher woken.
+        status.send_if_modified(|s| {
+            s.lsu_floods += 1;
+            s.lsas_flooded += lsas.len() as u64;
+            false
+        });
     }
 }
 

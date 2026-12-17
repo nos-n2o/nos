@@ -543,6 +543,10 @@ pub struct LinkStatus {
     pub neighbors: HashMap<Ipv4Addr, NeighborInfo>,
     pub dr: Option<Ipv4Addr>,
     pub bdr: Option<Ipv4Addr>,
+    /// Flood operations and the LSAs they carried (the `show` counters): monotonic,
+    /// updated without waking a watcher.
+    pub lsu_floods: u64,
+    pub lsas_flooded: u64,
 }
 
 impl LinkStatus {
@@ -557,6 +561,8 @@ impl LinkStatus {
             neighbors: HashMap::new(),
             dr: None,
             bdr: None,
+            lsu_floods: 0,
+            lsas_flooded: 0,
         }
     }
 }
@@ -2503,6 +2509,8 @@ fn to_interface_summary(entry: &LinkEntry) -> InterfaceSummary {
         ),
         mtu: c.mtu,
         mtu_ignore: c.mtu_ignore,
+        lsu_floods: status.lsu_floods,
+        lsas_flooded: status.lsas_flooded,
     }
 }
 
