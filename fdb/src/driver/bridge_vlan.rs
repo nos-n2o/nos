@@ -54,7 +54,7 @@ pub async fn reconcile(
         k.vlan_change(index, *v, false).await?;
     }
     if !add.is_empty() || !del.is_empty() {
-        info!(port = %port, vlans = ?want, "vxlan port vlans applied");
+        info!(evt = "vxlan-port-vlans-applied", port = %port, vlans = ?want, "vxlan port vlans applied");
     }
     Ok(())
 }

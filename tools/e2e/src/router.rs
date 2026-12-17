@@ -1154,6 +1154,28 @@ impl Router {
             .map(drop)
     }
 
+    /// How many times a BGP session of this router reached Established (typed
+    /// `BgpSession` events since attach): the typed twin of counting the log line.
+    pub fn count_established(&self) -> usize {
+        self.events.count_since(crate::events::Cursor::START, |e| {
+            matches!(&e.kind, nos_proto::EventKind::BgpSession { to, .. } if to == "Established")
+        })
+    }
+
+    /// Waits until more sessions reached Established than `baseline`
+    /// (a [`Self::count_established`] taken before the stimulus).
+    pub async fn wait_established_after(&self, baseline: usize, secs: u64) -> anyhow::Result<()> {
+        crate::poll::until(
+            secs,
+            &format!("{}: a new BGP session Established", self.name()),
+            || async {
+                self.events.check()?;
+                Ok((self.count_established() > baseline).then_some(()))
+            },
+        )
+        .await
+    }
+
     // --- logs ---
 
     pub fn count(&self, pattern: &str) -> usize {

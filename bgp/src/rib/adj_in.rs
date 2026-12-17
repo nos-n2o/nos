@@ -164,7 +164,7 @@ pub(super) fn learn_evpn(
             if let Some(r) = retain.as_deref_mut() {
                 r.remove(&nlri.route_key());
             }
-            warn!(peer = %from, route_type = nlri.route_type(), route = %nlri, reason, "evpn route malformed: treated as withdrawn");
+            warn!(evt = "evpn-route-malformed-treated-as-withdrawn", peer = %from, route_type = nlri.route_type(), route = %nlri, reason, "evpn route malformed: treated as withdrawn");
             continue;
         }
         if let Some((policy, peer_as, ibgp)) = ctx
@@ -179,7 +179,7 @@ pub(super) fn learn_evpn(
             if let Some(r) = retain.as_deref_mut() {
                 r.insert(nlri.route_key(), route);
             }
-            warn!(peer = %from, route_type = nlri.route_type(), route = %nlri, "evpn route rejected by import policy");
+            warn!(evt = "evpn-route-rejected-by-import-policy", peer = %from, route_type = nlri.route_type(), route = %nlri, "evpn route rejected by import policy");
             continue;
         }
         if let Some(r) = retain.as_deref_mut() {

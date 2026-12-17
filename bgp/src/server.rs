@@ -349,7 +349,7 @@ impl EvpnStaging {
                 EvpnSource::Domain(n) => ("domain", n),
                 EvpnSource::Table(n) => ("table", n),
             };
-            info!(
+            info!(evt = "assembled-chunked-evpn-route-snapshot",
                 source = %format_args!("{kind}:{name}"),
                 routes = r.len(),
                 parts,
@@ -385,7 +385,7 @@ impl VpnStaging {
         if parts > 1
             && let VpnPrefixUpdate::Full(r) = &update
         {
-            info!(
+            info!(evt = "assembled-chunked-vpn-export-snapshot",
                 table = %table, routes = r.len(), parts, instance = %instance,
                 "assembled chunked vpn export snapshot"
             );

@@ -92,7 +92,7 @@ async fn handle_connection(stream: nos_pki::Stream, role: Role, name: String, ct
                     if parts > 1
                         && let nos_proto::EvpnUpdate::Full(r) = &update
                     {
-                        info!(
+                        info!(evt = "assembled-chunked-evpn-route-snapshot",
                             domain = %ctx.domain,
                             routes = r.len(),
                             parts,

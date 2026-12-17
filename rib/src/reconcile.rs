@@ -300,7 +300,7 @@ impl KernelGate {
             *h = HoldState::Done;
         }
         driver.keep_stale(false);
-        info!(table = %table, reason, "startup hold released");
+        info!(evt = "startup-hold-released", table = %table, reason, "startup hold released");
         apply_to_kernel(table, rib, self, gate, driver).await;
     }
 

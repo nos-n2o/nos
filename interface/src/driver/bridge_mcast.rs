@@ -158,7 +158,7 @@ pub async fn reconcile_mcast(
     }
     .await;
     match res {
-        Ok(Some(now)) => info!(
+        Ok(Some(now)) => info!(evt = "multicast-snooping-applied",
             domain = %desired.name, bridge = %bridge, igmp = desired.igmp_snooping,
             mld = desired.mld_snooping, snooping = now.snooping, querier = now.querier,
             igmp_version = now.igmp_version, mld_version = now.mld_version,

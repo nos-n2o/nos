@@ -313,7 +313,7 @@ pub async fn bfd_admindown_frr(w: &mut World) -> anyhow::Result<()> {
         a.events.cursor(),
         a.count(&added),
         a.count("sent cease"),
-        a.count("bgp session established"),
+        a.count_established(),
     );
     log("FRR: peer shutdown (AdminDown)");
     frr_peer_cmd(w, "shutdown").await?;

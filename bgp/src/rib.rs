@@ -1517,7 +1517,7 @@ impl BgpRib {
         self.evpn_adj_rib_in.retain(peer, |key, route| {
             let rejected = adj_in::evpn_rejected(&policy, route, peer, peer_as, is_ibgp);
             if rejected {
-                warn!(peer = %peer, route_type = key.route_type(), route = %key, "evpn route rejected by import policy");
+                warn!(evt = "evpn-route-rejected-by-import-policy", peer = %peer, route_type = key.route_type(), route = %key, "evpn route rejected by import policy");
                 if let Some(h) = bmp {
                     h.evpn_post(peer, &route.nlri, None);
                 }
@@ -2105,7 +2105,7 @@ impl BgpRib {
         self.igp = igp;
         // VRF import: feasibility and step 7 read the IGP (#1892).
         self.vpn_adj_rib_in.changes.mark_all();
-        tracing::info!(costs = ?self.igp, "igp costs updated");
+        tracing::info!(evt = "igp-costs-updated", costs = ?self.igp, "igp costs updated");
         let prefixes: HashSet<IpNet> = self
             .loc_rib
             .keys()

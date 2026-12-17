@@ -635,9 +635,17 @@ pub async fn evpn_esi_auto(w: &mut World) -> anyhow::Result<()> {
         60,
     )
     .await?;
-    a.wait(&format!(
-        "df elected domain={EVPN_DOMAIN} esi={want} port={bond} role=df"
-    ))
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "df-elected",
+        &[
+            ("domain".to_string(), EVPN_DOMAIN.to_string()),
+            ("esi".to_string(), want.clone()),
+            ("port".to_string(), bond.clone()),
+            ("role".to_string(), "df".to_string()),
+        ],
+        90,
+    )
     .await?;
     let waiting_base = a.count(&waiting);
     let show = async |r: &Router| -> anyhow::Result<serde_json::Value> {
@@ -3129,10 +3137,28 @@ pub async fn switching(w: &mut World) -> anyhow::Result<()> {
         .await?;
     a.wait("created broadcast domain bridge domain=bd2 bridge=br2")
         .await?;
-    a.wait("created vlan sub-interface interface=eth0 sub_interface=eth0.100 tag=100")
-        .await?;
-    a.wait("created vlan sub-interface interface=eth0 sub_interface=eth0.200 tag=200")
-        .await?;
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "created-vlan-sub-interface",
+        &[
+            ("interface".to_string(), "eth0".to_string()),
+            ("sub_interface".to_string(), "eth0.100".to_string()),
+            ("tag".to_string(), "100".to_string()),
+        ],
+        90,
+    )
+    .await?;
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "created-vlan-sub-interface",
+        &[
+            ("interface".to_string(), "eth0".to_string()),
+            ("sub_interface".to_string(), "eth0.200".to_string()),
+            ("tag".to_string(), "200".to_string()),
+        ],
+        90,
+    )
+    .await?;
     a.wait("enslaved interface to bridge interface=eth0.100 bridge=br1")
         .await?;
     a.wait("enslaved interface to bridge interface=eth0.200 bridge=br2")
@@ -4825,9 +4851,21 @@ pub async fn svi(w: &mut World) -> anyhow::Result<()> {
     .await?;
 
     // #1576: a new bridge snoops by default; the driver writes it off.
-    a.wait(&format!(
-        "multicast snooping applied domain=bd-svi bridge={bridge} igmp=false mld=false snooping=false querier=false igmp_version=2 mld_version=1"
-    ))
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "multicast-snooping-applied",
+        &[
+            ("domain".to_string(), "bd-svi".to_string()),
+            ("bridge".to_string(), bridge.clone()),
+            ("igmp".to_string(), "false".to_string()),
+            ("mld".to_string(), "false".to_string()),
+            ("snooping".to_string(), "false".to_string()),
+            ("querier".to_string(), "false".to_string()),
+            ("igmp_version".to_string(), "2".to_string()),
+            ("mld_version".to_string(), "1".to_string()),
+        ],
+        90,
+    )
     .await?;
     // Bridge multicast attributes are written in place, read back from the kernel.
     let created_before = a.count(&format!(
@@ -4849,9 +4887,21 @@ pub async fn svi(w: &mut World) -> anyhow::Result<()> {
         "2",
     ])
     .await?;
-    a.wait(&format!(
-        "multicast snooping applied domain=bd-svi bridge={bridge} igmp=true mld=true snooping=true querier=true igmp_version=3 mld_version=2"
-    ))
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "multicast-snooping-applied",
+        &[
+            ("domain".to_string(), "bd-svi".to_string()),
+            ("bridge".to_string(), bridge.clone()),
+            ("igmp".to_string(), "true".to_string()),
+            ("mld".to_string(), "true".to_string()),
+            ("snooping".to_string(), "true".to_string()),
+            ("querier".to_string(), "true".to_string()),
+            ("igmp_version".to_string(), "3".to_string()),
+            ("mld_version".to_string(), "2".to_string()),
+        ],
+        90,
+    )
     .await?;
     let base = a.count(&format!(
         "multicast snooping applied domain=bd-svi bridge={bridge} igmp=false mld=false snooping=false"
@@ -4923,9 +4973,16 @@ pub async fn routed_subinterface(w: &mut World) -> anyhow::Result<()> {
         f
     };
     a.provision_flags(&sub(&["--routing-table", "rt1"])).await?;
-    a.wait(&format!(
-        "created vlan sub-interface interface=eth0 sub_interface=eth0.{tag} tag={tag}"
-    ))
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "created-vlan-sub-interface",
+        &[
+            ("interface".to_string(), "eth0".to_string()),
+            ("sub_interface".to_string(), format!("eth0.{tag}")),
+            ("tag".to_string(), tag.to_string()),
+        ],
+        90,
+    )
     .await?;
     // The same VRF eth0 itself is already a member of — a VRF has many members.
     a.wait(&format!("enslaved interface to vrf interface=eth0.{tag}"))

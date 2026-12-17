@@ -288,9 +288,16 @@ pub async fn evpn_oism(w: &mut World) -> anyhow::Result<()> {
     .await?;
     let sbd_vx = vxlan_name(SBD_VNI);
     for r in [a, b] {
-        r.wait(&format!(
-            "vxlan device ready domain=sbd vni={SBD_VNI} vxlan={sbd_vx}"
-        ))
+        r.wait_ms(
+            crate::events::Cursor::START,
+            "vxlan-device-ready",
+            &[
+                ("domain".to_string(), "sbd".to_string()),
+                ("vni".to_string(), SBD_VNI.to_string()),
+                ("vxlan".to_string(), sbd_vx.clone()),
+            ],
+            90,
+        )
         .await?;
     }
 

@@ -368,7 +368,7 @@ impl FullStaging {
                 if parts > 1
                     && let EvpnUpdate::Full(r) = &u
                 {
-                    info!(
+                    info!(evt = "assembled-chunked-evpn-route-snapshot",
                         table = %table,
                         routes = r.len(),
                         parts,
@@ -384,7 +384,7 @@ impl FullStaging {
                         VpnRouteUpdate::FullPart(routes) => self.vpn.part(routes),
                         VpnRouteUpdate::Full(routes) if self.vpn.is_staging() => {
                             let (all, parts) = self.vpn.close(routes);
-                            info!(
+                            info!(evt = "assembled-chunked-vpn-route-snapshot",
                                 table = %table,
                                 routes = all.len(),
                                 parts,

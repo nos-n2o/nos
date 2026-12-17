@@ -628,7 +628,7 @@ impl LinuxRibDriver {
                 IpAddr::V6(a) => b.local6(a),
             };
             self.handle.link().add(b.build()).execute().await?;
-            info!(vxlan = %vx_name, vni = l3.vni, vtep = %l3.vtep, underlay = %l3.underlay, "created l3 vni vxlan device");
+            info!(evt = "created-l3-vni-vxlan-device", vxlan = %vx_name, vni = l3.vni, vtep = %l3.vtep, underlay = %l3.underlay, "created l3 vni vxlan device");
             self.find_link(&vx_name)
                 .await?
                 .ok_or_else(|| missing(vx_name.clone()))?
@@ -703,7 +703,7 @@ impl LinuxRibDriver {
                 self.handle.link().del(l.header.index).execute().await?;
             }
         }
-        info!(vni, bridge = %bridge_name(vni), vxlan = %vxlan_name(vni), "deleted l3 vni devices");
+        info!(evt = "deleted-l3-vni-devices", vni, bridge = %bridge_name(vni), vxlan = %vxlan_name(vni), "deleted l3 vni devices");
         Ok(())
     }
 

@@ -856,7 +856,7 @@ impl SessionManager {
                         if slot.soft_reconfig() {
                             self.start_reeval(slot, true, None);
                         } else if slot.send_command(FsmCommand::SendRouteRefresh) {
-                            info!(
+                            info!(evt = "rpki-change-requesting-route-refresh",
                                 instance = %self.instance, peer = %slot.peer.remote_address,
                                 "rpki change: requesting route refresh"
                             );
@@ -1494,7 +1494,7 @@ impl SessionManager {
             loop {
                 match self.spawn_listeners(&name, desired) {
                     Ok(new) => {
-                        info!(instance = %self.instance, vrf = %name, attempts = attempt + 1, "bgp listener bound");
+                        info!(evt = "bgp-listener-bound", instance = %self.instance, vrf = %name, attempts = attempt + 1, "bgp listener bound");
                         *listeners = Some(new);
                         break;
                     }
@@ -2009,7 +2009,7 @@ impl SessionManager {
                 let (unicast, flowspec) = slot.export_policies();
                 let mut rib = self.bgp_rib.lock().await;
                 rib.reexport_peer(addr, unicast, flowspec);
-                info!(peer = %addr, kind = "export", "policy changed in place");
+                info!(evt = "policy-changed-in-place", peer = %addr, kind = "export", "policy changed in place");
             }
             match kind {
                 Reapply::Export => {}
@@ -2021,7 +2021,7 @@ impl SessionManager {
                         .await
                         .set_peer_import_maps(addr, &slot.import_policies());
                     slot.send_command(FsmCommand::SendRouteRefresh);
-                    info!(peer = %addr, kind = "import", "policy changed in place");
+                    info!(evt = "policy-changed-in-place", peer = %addr, kind = "import", "policy changed in place");
                 }
                 Reapply::Policy => self.start_reeval(slot, true, None),
                 Reapply::Enable => {
@@ -2652,7 +2652,7 @@ async fn active_connect_loop(
                             bgp_rib.clone(),
                         )
                         .await;
-                        info!(
+                        info!(evt = "outbound-bgp-session-ended",
                             instance = %instance, peer = %slot.peer.remote_address,
                             outcome = ?outcome, "outbound bgp session ended"
                         );

@@ -369,7 +369,7 @@ impl BgpRib {
         };
         if r.validity != Some(new) {
             r.validity = Some(new);
-            info!(peer = %peer, family = %r.family, flow = %r.nlri, validity = %new, "flowspec validity changed");
+            info!(evt = "flowspec-validity-changed", peer = %peer, family = %r.family, flow = %r.nlri, validity = %new, "flowspec validity changed");
             self.select_flow(k);
         }
     }

@@ -669,7 +669,7 @@ fn warn_foreign_gateways(g: &mut Inner, keys: &[EvpnKey], domain: &str) {
         .collect();
     for (pe, mac) in found {
         if g.gateway_warned.insert((pe, mac)) {
-            warn!(domain = %domain, pe = %pe, mac = %fmt_mac(mac), "default gateway mac differs from the local anycast gateway mac");
+            warn!(evt = "default-gateway-mac-differs-from-the-local-anycast-gateway-mac", domain = %domain, pe = %pe, mac = %fmt_mac(mac), "default gateway mac differs from the local anycast gateway mac");
         }
     }
 }
@@ -1707,7 +1707,7 @@ impl Fdb {
         }
         g.neigh_suppress = want.neigh_suppress;
         if g.ready.is_none() {
-            info!(
+            info!(evt = "vxlan-device-ready",
                 domain = %self.domain, vni = want.vni, vxlan = %vxlan_name(want.vni),
                 bridge = %want.bridge, vtep = %want.vtep, "vxlan device ready"
             );
@@ -1811,7 +1811,7 @@ impl Fdb {
         }
         match self.driver.set_query_drop(r.vni, want.0, want.1).await {
             Ok(()) => {
-                info!(domain = %self.domain, vxlan = %vxlan_name(r.vni), igmp = want.0, mld = want.1, "vxlan query drop set");
+                info!(evt = "vxlan-query-drop-set", domain = %self.domain, vxlan = %vxlan_name(r.vni), igmp = want.0, mld = want.1, "vxlan query drop set");
                 g.query_drop = Some(want);
             }
             Err(e) => {
@@ -1828,7 +1828,7 @@ impl Fdb {
         match self.driver.set_vxlan_router_port(r.vni, router).await {
             Ok(()) => {
                 if g.router_port != Some(router) {
-                    info!(domain = %self.domain, vxlan = %vxlan_name(r.vni), router, "vxlan multicast router port set");
+                    info!(evt = "vxlan-multicast-router-port-set", domain = %self.domain, vxlan = %vxlan_name(r.vni), router, "vxlan multicast router port set");
                 }
                 g.router_port = Some(router);
             }
@@ -1846,7 +1846,7 @@ impl Fdb {
             .as_ref()
             .map_or_default(|r| es_import_mismatches(r, &g.received));
         for (esi, origin) in bad.difference(&g.es_import_warned) {
-            warn!(
+            warn!(evt = "evpn-type-4-ignored-es-import-rt-mismatch",
                 domain = %self.domain, esi = %format_esi(esi), origin = %origin,
                 "evpn type-4 ignored, es-import rt mismatch"
             );
@@ -1877,7 +1877,7 @@ impl Fdb {
                 continue;
             }
             let until = *g.df_wait_until.entry(s.port.clone()).or_insert_with(|| {
-                info!(
+                info!(evt = "df-wait-started",
                     domain = %self.domain, esi = %format_esi(&s.esi), port = %s.port,
                     seconds = self.df_wait.as_secs(), "df wait started"
                 );
@@ -1955,7 +1955,7 @@ impl Fdb {
             {
                 // `%`, not a bare str: a plain str field renders quoted.
                 let role = if s.df { "df" } else { "non-df" };
-                info!(
+                info!(evt = "df-elected",
                     domain = %self.domain, esi = %format_esi(&s.esi), port = %s.port,
                     role = %role,
                     algorithm = %algorithm_name(s.algorithm), ac_df = s.ac_df,
@@ -1999,7 +1999,7 @@ impl Fdb {
             if g.es_flood.remove(&port).is_some()
                 && self.driver.set_port_flood(&port, true, true).await.is_ok()
             {
-                info!(domain = %self.domain, port = %port, flood = true, "segment port flooding set");
+                info!(evt = "segment-port-flooding-set", domain = %self.domain, port = %port, flood = true, "segment port flooding set");
             }
             if g.es_fwd.remove(&port) == Some(false)
                 && self.driver.set_port_forwarding(&port, true).await.is_ok()
@@ -2037,7 +2037,7 @@ impl Fdb {
         match self.driver.set_port_flood(port, flood.0, flood.1).await {
             Ok(()) => {
                 if prev != Some(flood) {
-                    info!(
+                    info!(evt = "segment-port-flooding-set",
                         domain = %self.domain, port = %port, flood = flood.0 && flood.1,
                         unicast = flood.0, bum = flood.1, "segment port flooding set"
                     );
@@ -2183,7 +2183,7 @@ impl Fdb {
             // can move a single-active segment's backup PE.
             let stale = refresh_ads(&mut g);
             for esi in &stale {
-                info!(
+                info!(evt = "segment-per-es-a-d-changed",
                     domain = %self.domain, esi = %format_esi(esi),
                     pes = %g.ads.get(esi).map_or_default(|a| a.pes.iter().map(ToString::to_string).collect::<Vec<_>>().join(",")),
                     "segment per-es a-d changed"
@@ -2863,7 +2863,7 @@ impl Fdb {
         }
         if down != g.es_down {
             for p in down.symmetric_difference(&g.es_down) {
-                info!(domain = %self.domain, port = %p, up = !down.contains(p), "segment port carrier changed");
+                info!(evt = "segment-port-carrier-changed", domain = %self.domain, port = %p, up = !down.contains(p), "segment port carrier changed");
             }
             g.es_down = down;
             self.sync_df(&mut g).await;
