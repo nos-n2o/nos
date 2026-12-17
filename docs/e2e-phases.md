@@ -524,3 +524,68 @@ The attach points of OSPFv2, with `ospfv3 <profile>` (no conflict between the pr
 - `aaa-tacplus` (group `interop`): see the table row; tac_plus-ng runs as `router-t`, built by `aaa_interop::tacplus_dockerfile` from the commit tarball in `consts::TACPLUS_COMMIT` (`sha256sum -c`). Its config syntax moves between releases.
 - `evpn-esi-frr`, `evpn-mobility-frr` (group `multi-evpn`): see the table rows; FRR runs as `router-f` at `IP_G` (started by `phases/frr.rs`), with `evpn mh startup-delay 5`, import of NOS's export RT and export of NOS's import RT, a bridge with `vx10100` and an access port, and for the ES phase a bond over a dummy member. Zebra holds the bond protodown for its startup delay after an ES comes back: FDB writes are retried.
 - `evpn-esi-srl` (group `multi-evpn`): see the table row; started by `phases/evpn_srl.rs` with `privileged` and the sysctls the container needs, the CLI fed through `sr_cli` on stdin as root, an underlay veth to router-a's `eth3` and a LAG member veth in its own namespace.
+
+## Timer phases
+
+Phases with a protocol-timer check (receive stamps and an RFC band, `// timer:` windows, `assert_delay_under`). The standby-lab orchestrator never boots another lab while one of them runs. Synced with `phases::TIMER_PHASES` by a unit test.
+
+- `ao`
+- `auth`
+- `bgp-role`
+- `damping`
+- `mrai`
+- `route-refresh-stale`
+- `shutdown`
+- `send-hold-timer`
+- `bgp-graceful-restart`
+- `vrf-unknown`
+- `foreign-route`
+- `bfd`
+- `bfd-auth`
+- `bfd-demand`
+- `bfd-sbfd`
+- `bfd-unsolicited`
+- `micro-bfd`
+- `bgp-bfd`
+- `ospf-dr`
+- `ospf-spf`
+- `ospf-nssa`
+- `ospf-opaque`
+- `ospf-remote-lfa`
+- `ospf-stub`
+- `ospf-stub-router`
+- `ospf-aging`
+- `ospf-throttle`
+- `ospf-lls`
+- `ospf-lls-resync`
+- `ospf-bfd`
+- `ospf-graceful-restart`
+- `ospf-gr-dr-frr`
+- `ospfv3-bfd`
+- `ospfv3-bfd-two-link`
+- `ospfv3-lsinfinity`
+- `ospfv3-lsinfinity-asbr`
+- `ospfv3-stub-router`
+- `ospfv3-graceful-restart`
+- `isis-auth-frr`
+- `isis-frr-lan`
+- `isis-frr-holdtimer`
+- `isis-gr-frr`
+- `isis-bfd-frr`
+- `lacp`
+- `stp`
+- `stp-legacy`
+- `stp-mstp`
+- `stp-mstp-interop`
+- `udld`
+- `l2-mcast-snooping`
+- `evpn-dataplane`
+- `evpn-esi-frr`
+- `evpn-esi-srl`
+- `evpn-fdb`
+- `evpn-single-active`
+- `mpls-ilm`
+- `pim-bsr`
+- `pki-rotation`
+- `aaa-freeradius`
+- `vrrp`

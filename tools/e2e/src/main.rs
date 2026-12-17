@@ -27,6 +27,7 @@ mod modules;
 mod oom;
 #[cfg(test)]
 mod oom_tests;
+mod orchestrate;
 mod phases;
 mod poll;
 mod rest;
@@ -284,6 +285,11 @@ fn all_groups() -> impl Iterator<Item = &'static str> {
 /// One self-contained group: dump the failing router's logs on error, tear down
 /// either way (`VERIFY_E2E_KEEP=1` keeps the containers for `nos-e2e logs`).
 async fn run_group(w: &mut World, group: &str, n: usize, env: Option<u64>) -> anyhow::Result<()> {
+    // The standby-lab orchestrator (#2035): a fresh lab per unit, the next one booted
+    // on a second slot meanwhile.
+    if std::env::var("NOS_E2E_STANDBY").as_deref() == Ok("1") {
+        return orchestrate::run(group).await;
+    }
     let mut since = 0;
     let keep = keep_going();
     let names = phases::group(group).unwrap_or_default();
