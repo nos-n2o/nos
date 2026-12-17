@@ -450,6 +450,11 @@ pub(super) fn learn_prefix(
                 local_pref = route.local_pref,
                 "bgp: learned route for {prefix} into adj-rib-in"
             );
+            // The e2e clock of the MRAI check (#2035): only for a small table, so a
+            // full feed never floods the event queue.
+            if table.len() <= 16 {
+                debug!(peer = %from, prefix = %prefix, evt = "bgp-adj-rib-in-learned", "bgp adj-rib-in learned");
+            }
             // BMP state compression: an identical re-announcement says nothing.
             if let Some(h) = bmp.filter(|_| !unchanged) {
                 h.route_post(from, prefix, id, Some(&route));

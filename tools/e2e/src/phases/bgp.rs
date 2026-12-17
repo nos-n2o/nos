@@ -2834,10 +2834,18 @@ pub async fn mrai(w: &mut World) -> anyhow::Result<()> {
     ]);
 
     // A new mrai restarts the session, so the first advertisement is a fresh one.
-    let (est, learned_before) = (a.count_established(), b.count(&learned()));
+    let est = a.count_established();
+    let learn = |e: &nos_proto::TelemetryEvent| {
+        crate::events::milestone_matches(
+            e,
+            "bgp-adj-rib-in-learned",
+            &[("prefix".to_string(), REDISTRIBUTE_PREFIX.to_string())],
+        )
+    };
+    let first_cur = b.events.cursor();
     a.provision(&accept).await?;
     reestablished(a, est).await?;
-    b.wait_new(&learned(), learned_before, 60).await?;
+    let first = b.events.next(first_cur, "first learn", 60, learn).await?;
 
     log("withdrawing the prefix: must reach router-b at once, not after the mrai");
     let withdrawn_before = b.count(&withdrawn);
@@ -2845,11 +2853,18 @@ pub async fn mrai(w: &mut World) -> anyhow::Result<()> {
     b.wait_new(&withdrawn, withdrawn_before, 10).await?;
 
     log("re-advertising the prefix: must be held back until the mrai elapses");
-    let learned_before = b.count(&learned());
+    let second_cur = b.events.cursor();
     a.provision(&accept).await?;
-    // timer: mrai 30s
-    b.assert_quiet(&learned(), learned_before, 8).await?;
-    b.wait_new(&learned(), learned_before, 40).await
+    let second = b.events.next(second_cur, "second learn", 90, learn).await?;
+    // R3: held until the mrai after the first advertisement; RFC 4271 §10 jitters it
+    // down to 0.75 x, and the first learn is seen a little after the advertisement.
+    crate::events::gap(&first, &second).within(
+        Duration::from_secs(30),
+        crate::events::Band {
+            jitter_lo: Duration::from_secs(8),
+            jitter_hi: Duration::ZERO,
+        },
+    )
 }
 
 /// RFC 2439 flap damping: router-a damps what it receives from router-b
