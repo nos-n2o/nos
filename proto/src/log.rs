@@ -294,6 +294,17 @@ pub enum EventKind {
         /// True when Up.
         up: bool,
     },
+    /// A VRRP virtual router changed state.
+    VrrpStateChanged {
+        /// The attach point (`eth1.0`).
+        interface: String,
+        /// The VRID.
+        vrid: u8,
+        /// `ipv4` or `ipv6`.
+        family: String,
+        /// `active`, `backup` or `initialize`.
+        state: String,
+    },
     /// A harness probe: `nos-logd` echoes it so the `events` phase can test
     /// order, resume and drops without a protocol (`dev-args` use only).
     Probe {

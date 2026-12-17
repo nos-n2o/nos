@@ -106,6 +106,14 @@ impl Events {
             .cloned()
     }
 
+    /// How many events after `from` `pred` accepts (a read of what was received so far).
+    pub fn count_since(&self, from: Cursor, pred: impl Fn(&TelemetryEvent) -> bool) -> usize {
+        let s = self.store.lock().unwrap();
+        s.events
+            .get(from.0..)
+            .map_or(0, |v| v.iter().filter(|e| pred(&e.ev)).count())
+    }
+
     /// "`bad` did not happen": waits for `marker` after `from`, then fails when a
     /// `bad` event sits between them. One daemon's events are in one queue, so
     /// the marker proves `bad` would already be there (R2).
