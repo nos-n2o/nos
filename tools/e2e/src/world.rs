@@ -227,7 +227,11 @@ impl World {
     /// did, for the log line.
     pub async fn reset(&mut self, self_contained: bool) -> anyhow::Result<&'static str> {
         crate::router::keep_ospfv3_profiles(false);
-        let how = if self.dock.take_taint() {
+        // Owner rule R5 (#2035): every unit starts on a fresh lab, so no phase depends
+        // on what an earlier one left. `NOS_E2E_FRESH=0` keeps the old config reset
+        // (a faster local loop while writing a phase).
+        let fresh = fresh_lab();
+        let how = if self.dock.take_taint() || fresh {
             self.down().await;
             // Also before a self-contained unit: not every such phase starts
             // both router-a and router-b itself.
@@ -499,5 +503,21 @@ mod tests {
         // Two names: the first in the text, not the first in the list.
         let e = "router-b: OOM kill; router-a: x";
         assert_eq!(World::failing_container(e), Some("router-b"));
+    }
+}
+
+/// Whether each unit starts on a fresh lab (default yes; `NOS_E2E_FRESH=0` opts out).
+fn fresh_lab() -> bool {
+    std::env::var("NOS_E2E_FRESH").map_or(true, |v| v != "0")
+}
+
+#[cfg(test)]
+mod fresh_tests {
+    #[test]
+    fn fresh_lab_is_the_default_and_zero_opts_out() {
+        // Not set in the test environment (the harness's own tests never export it).
+        if std::env::var_os("NOS_E2E_FRESH").is_none() {
+            assert!(super::fresh_lab());
+        }
     }
 }

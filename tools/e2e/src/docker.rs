@@ -190,27 +190,29 @@ impl Dock {
             .all(true)
             .filters(&filters)
             .build();
-        for c in self
+        // All at once: a lab holds up to 19 containers and each force removal waits
+        // for its own kill (#2035: a fresh lab per unit makes this the reset's cost).
+        let ids: Vec<String> = self
             .docker
             .list_containers(Some(opts))
             .await
             .unwrap_or_default()
-        {
-            if let Some(id) = c.id {
-                self.container_remove_raw(&id).await;
-            }
-        }
+            .into_iter()
+            .filter_map(|c| c.id)
+            .collect();
+        futures::future::join_all(ids.iter().map(|id| self.container_remove_raw(id))).await;
         let opts = ListVolumesOptionsBuilder::default()
             .filters(&filters)
             .build();
-        for v in self
+        let vols: Vec<String> = self
             .docker
             .list_volumes(Some(opts))
             .await
             .map_or_default(|r| r.volumes.unwrap_or_default())
-        {
-            self.volume_remove_raw(&v.name).await;
-        }
+            .into_iter()
+            .map(|v| v.name)
+            .collect();
+        futures::future::join_all(vols.iter().map(|v| self.volume_remove_raw(v))).await;
         let opts = ListNetworksOptionsBuilder::default()
             .filters(&filters)
             .build();
