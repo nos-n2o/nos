@@ -389,9 +389,12 @@ pub async fn ospf_phase(w: &mut World) -> anyhow::Result<()> {
 
     // nos-watchdogd really spawned a nos-ospfd for the new OspfInstance, and
     // it resolved its own instance/area/profile over IPC to nos-configd.
-    a.wait(&format!(
-        "ospf instance config resolved instance={OSPF_INSTANCE}"
-    ))
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "ospf-instance-config-resolved",
+        &[("instance".to_string(), OSPF_INSTANCE.to_string())],
+        90,
+    )
     .await?;
     a.wait_ms(
         crate::events::Cursor::START,
@@ -1493,8 +1496,13 @@ pub async fn ospf_host_router(w: &mut World) -> anyhow::Result<()> {
     log("router-c: host-router; router-a and router-b must honour its h-bit, router-a drop its lfa via c");
     let (r0, sa0, sb0) = (a.events.cursor(), a.count(&state(1)), b.count(&state(1)));
     c.provision(&host_router(true)).await?;
-    c.wait("ospf instance config resolved.*host_router=true")
-        .await?;
+    c.wait_ms(
+        crate::events::Cursor::START,
+        "ospf-instance-config-resolved",
+        &[("host_router".to_string(), "true".to_string())],
+        90,
+    )
+    .await?;
     a.wait_new(&state(1), sa0, 30).await?;
     b.wait_new(&state(1), sb0, 30).await?;
     a.wait_route_pat(r0, &backup_removed, 60).await?;
@@ -2050,8 +2058,20 @@ pub async fn ospf_lls(w: &mut World) -> anyhow::Result<()> {
     let mut ext = crypto;
     ext.extend(["--ospf-extended-seq", "true"]);
     apply(true, true, ext).await?;
-    a.wait("ospf lls enabled but ignored with rfc 7474").await?;
-    b.wait("ospf lls enabled but ignored with rfc 7474").await?;
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "ospf-lls-enabled-but-ignored-with-rfc-7474-extended-sequence-numbers",
+        &[],
+        90,
+    )
+    .await?;
+    b.wait_ms(
+        crate::events::Cursor::START,
+        "ospf-lls-enabled-but-ignored-with-rfc-7474-extended-sequence-numbers",
+        &[],
+        90,
+    )
+    .await?;
     // quiet: lls rides each hello; no line marks the first hello under the new config
     a.assert_quiet("ospf lls received", ca, 15).await?;
     // quiet: lls rides each hello; no line marks the first hello under the new config
@@ -5384,9 +5404,12 @@ pub async fn ospfv3_phase(w: &mut World) -> anyhow::Result<()> {
     log("restoring router-b's matching ospfv3 hello-interval");
     b.provision_flags(&hello_interval(OSPF_HELLO_SECS)).await?;
 
-    a.wait(&format!(
-        "ospfv3 instance config resolved instance={OSPFV3_INSTANCE}"
-    ))
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "ospfv3-instance-config-resolved",
+        &[("instance".to_string(), OSPFV3_INSTANCE.to_string())],
+        90,
+    )
     .await?;
     a.wait_ms(
         crate::events::Cursor::START,

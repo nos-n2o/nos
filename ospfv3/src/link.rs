@@ -718,9 +718,8 @@ pub async fn run(
                         };
                         match packet::decode(data) {
                             Ok(pkt) if !accept_crypto_sequence(&status, seq, &pkt) => {
-                                warn!(
-                                    link = %cfg.attach_point, neighbor = %packet::router_id(&pkt),
-                                    "ospfv3 packet crypto sequence number not increasing, dropping"
+                                warn!(link = %cfg.attach_point, neighbor = %packet::router_id(&pkt),
+                                    evt = "ospfv3-packet-crypto-sequence-number-not-increasing-dropping", "ospfv3 packet crypto sequence number not increasing, dropping"
                                 );
                             }
                             Ok(pkt) => {
@@ -1375,11 +1374,10 @@ async fn handle_lsu(
                 continue;
             }
             store.mark_reflected(h.key());
-            info!(
-                link = %cfg.attach_point, neighbor = %lsu.router_id,
+            info!(link = %cfg.attach_point, neighbor = %lsu.router_id,
                 lsa_type = h.lsa_type, link_state_id = %h.link_state_id,
                 received_sequence_number = h.sequence_number,
-                "ospfv3 self-originated lsa received with newer sequence, reoriginating"
+                evt = "ospfv3-self-originated-lsa-received-with-newer-sequence-reoriginating", "ospfv3 self-originated lsa received with newer sequence, reoriginating"
             );
         }
         result

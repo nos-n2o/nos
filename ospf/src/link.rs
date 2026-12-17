@@ -778,7 +778,7 @@ pub async fn run(
     if cfg.auth.is_extended() {
         info!(link = %cfg.attach_point, boot_count, evt = "ospf-link-using-rfc-7474-extended-sequence-numbers", "ospf link using rfc 7474 extended sequence numbers");
         if cfg.lls {
-            warn!(link = %cfg.attach_point, "ospf lls enabled but ignored with rfc 7474 extended sequence numbers");
+            warn!(link = %cfg.attach_point, evt = "ospf-lls-enabled-but-ignored-with-rfc-7474-extended-sequence-numbers", "ospf lls enabled but ignored with rfc 7474 extended sequence numbers");
         }
     }
     if is_broadcast {

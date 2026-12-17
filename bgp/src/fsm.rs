@@ -1120,9 +1120,8 @@ async fn send_route_refresh(
         return;
     };
     if !remote.route_refresh {
-        warn!(
-            peer = %peer.remote_address,
-            "route refresh not sent: the peer did not advertise the route refresh capability (rfc 2918)"
+        warn!(peer = %peer.remote_address,
+            evt = "route-refresh-not-sent-the-peer-did-not-advertise-the-route-refresh-capability-rfc-2918", "route refresh not sent: the peer did not advertise the route refresh capability (rfc 2918)"
         );
         return;
     }
@@ -1139,7 +1138,7 @@ async fn send_route_refresh(
         )
         .await;
     }
-    info!(peer = %peer.remote_address, "bgp: sent route refresh request to peer");
+    info!(peer = %peer.remote_address, evt = "bgp-sent-route-refresh-request-to-peer", "bgp: sent route refresh request to peer");
 }
 
 /// RFC 4271 §6.8: an OPEN has just moved this connection to `OpenConfirm`,

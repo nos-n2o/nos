@@ -2338,14 +2338,16 @@ async fn soft_reconfig(w: &mut World) -> anyhow::Result<()> {
     // used to space this refresh out; `assert_no_flap` does not (#1767).
     refresh_gap().await;
     let (flaps_a, flaps_b) = (a.bgp_flaps().await?, b.bgp_flaps().await?);
-    let (enabled, refresh) = (
-        b.count("soft reconfiguration: retention enabled"),
-        b.count("sent route refresh request"),
-    );
+    let (enabled, refresh) = (b.events.cursor(), b.count("sent route refresh request"));
     log("soft reconfiguration: enabling on router-b's live session");
     b.provision(&flag).await?;
-    b.wait_new("soft reconfiguration: retention enabled", enabled, 30)
-        .await?;
+    b.wait_ms(
+        enabled,
+        "soft-reconfiguration-retention-enabled-route-refresh-requested",
+        &[],
+        30,
+    )
+    .await?;
     b.wait_new("sent route refresh request", refresh, 30)
         .await?;
     b.assert_no_flap(&flaps_b).await?;
@@ -2429,10 +2431,15 @@ async fn soft_reconfig(w: &mut World) -> anyhow::Result<()> {
         .await?;
 
     log("disabling frees the retained routes without a restart");
-    let disabled = b.count("soft reconfiguration: retention disabled");
+    let disabled = b.events.cursor();
     set_soft_reconfig(b, false).await?;
-    b.wait_new("soft reconfiguration: retention disabled", disabled, 30)
-        .await?;
+    b.wait_ms(
+        disabled,
+        "soft-reconfiguration-retention-disabled-memory-freed",
+        &[],
+        30,
+    )
+    .await?;
     b.assert_no_flap(&flaps_b).await
 }
 
@@ -2540,8 +2547,13 @@ pub async fn soft_reconfig_frr(w: &mut World) -> anyhow::Result<()> {
 
     log("disabling is in place; enabling on a peer without route refresh restarts the session");
     set_soft_reconfig(a, false).await?;
-    a.wait_new("soft reconfiguration: retention disabled", 0, 30)
-        .await?;
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "soft-reconfiguration-retention-disabled-memory-freed",
+        &[],
+        30,
+    )
+    .await?;
     a.assert_no_flap(&flaps).await?;
 
     log("#629: without the flag an import-policy change needs a route refresh, which FRR cannot take: it restarts");
@@ -4976,13 +4988,15 @@ where
     };
     log("soft reconfiguration (#866): enabling on router-a's live EVPN session");
     let flaps = a.bgp_flaps().await?;
-    let (enabled, refresh) = (
-        a.count("soft reconfiguration: retention enabled"),
-        a.count("sent route refresh request"),
-    );
+    let (enabled, refresh) = (a.events.cursor(), a.count("sent route refresh request"));
     a.provision_flags(&with(&[flag])).await?;
-    a.wait_new("soft reconfiguration: retention enabled", enabled, 30)
-        .await?;
+    a.wait_ms(
+        enabled,
+        "soft-reconfiguration-retention-enabled-route-refresh-requested",
+        &[],
+        30,
+    )
+    .await?;
     a.wait_new("sent route refresh request", refresh, 30)
         .await?;
     a.assert_no_flap(&flaps).await?;
@@ -5510,14 +5524,16 @@ async fn flowspec_soft_reconfig(
     let b_show = || b.rest_expect(Method::GET, "/v1/bgp/flowspec", None, 200);
     log("soft reconfiguration (#866): enabling on router-b's live session");
     let flaps = b.bgp_flaps().await?;
-    let (enabled, resent) = (
-        b.count("soft reconfiguration: retention enabled"),
-        a.events.cursor(),
-    );
+    let (enabled, resent) = (b.events.cursor(), a.events.cursor());
     b.provision_flags(&b_flags(&[flag, "--flowspec-import-policy", "accept-all"]))
         .await?;
-    b.wait_new("soft reconfiguration: retention enabled", enabled, 30)
-        .await?;
+    b.wait_ms(
+        enabled,
+        "soft-reconfiguration-retention-enabled-route-refresh-requested",
+        &[],
+        30,
+    )
+    .await?;
     a.wait_ms(
         resent,
         "bgp-received-route-refresh-resending-loc-rib",
@@ -6894,13 +6910,15 @@ async fn vpn_soft_reconfig(
     let show = || a.rest_expect(Method::GET, "/v1/bgp/vpnv4", None, 200);
     log("soft reconfiguration (#866): enabling on router-a's live session");
     let flaps = a.bgp_flaps().await?;
-    let (enabled, refresh) = (
-        a.count("soft reconfiguration: retention enabled"),
-        a.count("sent route refresh request"),
-    );
+    let (enabled, refresh) = (a.events.cursor(), a.count("sent route refresh request"));
     a.provision_flags(&with(&flag)).await?;
-    a.wait_new("soft reconfiguration: retention enabled", enabled, 30)
-        .await?;
+    a.wait_ms(
+        enabled,
+        "soft-reconfiguration-retention-enabled-route-refresh-requested",
+        &[],
+        30,
+    )
+    .await?;
     a.wait_new("sent route refresh request", refresh, 30)
         .await?;
     a.assert_no_flap(&flaps).await?;

@@ -338,7 +338,7 @@ impl UdpTx {
             .ok()
             .and_then(|a| a.as_socket())
             .map_or(0, |a| a.port());
-        info!(peer = %key.peer, table = %key.table, dport, sport, "bfd transmit socket opened");
+        info!(peer = %key.peer, table = %key.table, dport, sport, evt = "bfd-transmit-socket-opened", "bfd transmit socket opened");
         Ok(UdpTx {
             device: device.to_string(),
             vrf: vrf.to_string(),

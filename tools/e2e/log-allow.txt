@@ -6,7 +6,7 @@ phases/bfd_auth.rs 17 0
 phases/bfd_echo.rs 17 1
 phases/bfd_frr.rs 8 2
 phases/bfd_link.rs 12 0
-phases/bgp.rs 1083 75
+phases/bgp.rs 1072 75
 phases/bgp_peering.rs 24 3
 phases/bmp.rs 26 3
 phases/borr.py 0 6
@@ -27,7 +27,7 @@ phases/multicast.rs 1 1
 phases/multicast_pim.rs 10 0
 phases/ntp.rs 5 3
 phases/ntp_chrony.rs 0 1
-phases/ospf.rs 897 48
+phases/ospf.rs 892 48
 phases/ospf_frr.rs 25 1
 phases/ospf_sr_lfa.rs 14 2
 phases/pam.rs 12 0

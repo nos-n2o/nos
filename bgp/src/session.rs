@@ -2034,7 +2034,7 @@ impl SessionManager {
                         .lock()
                         .await
                         .set_peer_soft_reconfig(addr, false);
-                    info!(peer = %addr, "soft reconfiguration: retention disabled, memory freed");
+                    info!(peer = %addr, evt = "soft-reconfiguration-retention-disabled-memory-freed", "soft reconfiguration: retention disabled, memory freed");
                 }
             }
         }

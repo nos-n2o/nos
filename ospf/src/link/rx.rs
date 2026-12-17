@@ -999,11 +999,10 @@ pub(super) async fn handle_lsu(
                 continue;
             }
             store.mark_reflected(h.key());
-            info!(
-                link = %cfg.attach_point, neighbor = %lsu.router_id,
+            info!(link = %cfg.attach_point, neighbor = %lsu.router_id,
                 lsa_type = h.lsa_type, link_state_id = %h.link_state_id,
                 received_sequence_number = h.sequence_number,
-                "ospf self-originated lsa received with newer sequence, reoriginating"
+                evt = "ospf-self-originated-lsa-received-with-newer-sequence-reoriginating", "ospf self-originated lsa received with newer sequence, reoriginating"
             );
         }
         result
