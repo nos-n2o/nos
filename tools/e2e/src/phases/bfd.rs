@@ -4,6 +4,7 @@ use reqwest::Method;
 
 use super::frr::frr_start;
 use crate::consts::*;
+use crate::events::RoutePat;
 use crate::router::{log, strings, A, B};
 use crate::world::World;
 
@@ -168,7 +169,14 @@ pub async fn bfd(w: &mut World) -> anyhow::Result<()> {
     let up_b = format!("bfd session up peer={IP_A}");
     let down_a = format!("bfd session down peer={IP_B} diag=control-detection-time-expired");
     let added = format!("added route prefix={BFD_PREFIX_B} gateway={IP_B}");
-    let removed = format!("removed route prefix={BFD_PREFIX_B}");
+    let removed = RoutePat {
+        prefix: BFD_PREFIX_B,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
 
     log("both ways: sessions Up, then the guarded routes are installed");
     a.wait(&up_a).await?;
@@ -217,7 +225,7 @@ pub async fn bfd(w: &mut World) -> anyhow::Result<()> {
     w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
     let (n_down, n_removed, n_up, n_added) = (
         a.count(&down_a),
-        a.count(&removed),
+        a.events.cursor(),
         a.count(&up_a),
         a.count(&added),
     );
@@ -233,7 +241,7 @@ pub async fn bfd(w: &mut World) -> anyhow::Result<()> {
     let result = async {
         dropped?;
         a.wait_new(&down_a, n_down, 10).await?;
-        a.wait_new(&removed, n_removed, 10).await?;
+        a.wait_route_pat(n_removed, &removed, 10).await?;
         session_is(a, IP_B.s(), "Down", Some("ControlDetectionTimeExpired"), 5).await?;
         let d = session_json(a, IP_B.s()).await?;
         anyhow::ensure!(d["uptime_secs"].is_null(), "uptime while Down: {d}");
@@ -267,7 +275,7 @@ pub async fn bfd(w: &mut World) -> anyhow::Result<()> {
         a.count(&format!(
             "bfd session down peer={IP_B} diag=neighbor-signaled-session-down"
         )),
-        a.count(&removed),
+        a.events.cursor(),
         a.count(&up_a),
         a.count(&added),
     );
@@ -278,7 +286,7 @@ pub async fn bfd(w: &mut World) -> anyhow::Result<()> {
         10,
     )
     .await?;
-    a.wait_new(&removed, n_removed, 10).await?;
+    a.wait_route_pat(n_removed, &removed, 10).await?;
     let dj = session_json(a, IP_B.s()).await?;
     anyhow::ensure!(dj["remote_admin_down"] == true, "remote_admin_down: {dj}");
     set_shutdown(b, false).await?;

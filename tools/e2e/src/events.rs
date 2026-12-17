@@ -162,6 +162,42 @@ impl Events {
     }
 }
 
+/// A typed route event to wait for or rule out: the typed twin of an
+/// `added route prefix=..` / `removed route prefix=..` log pattern. `None` fields are free.
+pub struct RoutePat<'a> {
+    pub prefix: &'a str,
+    pub installed: bool,
+    pub source: Option<&'a str>,
+    pub next_hops: Option<u32>,
+    pub backup: Option<bool>,
+    pub discard: Option<bool>,
+}
+
+impl RoutePat<'_> {
+    pub fn matches(&self, e: &TelemetryEvent) -> bool {
+        let EventKind::RouteChanged {
+            prefix,
+            installed,
+            source,
+            backup,
+            discard,
+            next_hops,
+            ..
+        } = &e.kind
+        else {
+            return false;
+        };
+        // A prefix with no `/len` matches any length, like the regex it replaces.
+        (prefix == self.prefix
+            || (!self.prefix.contains('/') && prefix.starts_with(&format!("{}/", self.prefix))))
+            && *installed == self.installed
+            && self.source.is_none_or(|x| source.contains(x))
+            && self.next_hops.is_none_or(|x| *next_hops == x)
+            && self.backup.is_none_or(|x| backup == &x)
+            && self.discard.is_none_or(|x| discard == &x)
+    }
+}
+
 /// The receive-stamp gap of two events.
 pub struct Gap(pub Duration);
 

@@ -4,6 +4,7 @@ use reqwest::Method;
 
 use super::bfd::{bfd_route, session_is, tc};
 use crate::consts::*;
+use crate::events::RoutePat;
 use crate::router::{log, strings, Router, A, B};
 use crate::world::World;
 
@@ -157,7 +158,14 @@ pub async fn bfd_echo_unaffiliated(w: &mut World) -> anyhow::Result<()> {
     let up = format!("bfd session up peer={IP_B}");
     let failed = format!("bfd session down peer={IP_B} diag=echo-function-failed");
     let added = format!("added route prefix={BFD_PREFIX_B} gateway={IP_B}");
-    let removed = format!("removed route prefix={BFD_PREFIX_B}");
+    let removed = RoutePat {
+        prefix: BFD_PREFIX_B,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
 
     log("looped Control packets bring the session Up and the route in");
     a.wait(&up).await?;
@@ -178,7 +186,7 @@ pub async fn bfd_echo_unaffiliated(w: &mut World) -> anyhow::Result<()> {
     log("dropping UDP 3785 on router-a: Down by echo-function-failed, route withdrawn");
     let (n_failed, n_removed, n_up, n_added) = (
         a.count(&failed),
-        a.count(&removed),
+        a.events.cursor(),
         a.count(&up),
         a.count(&added),
     );
@@ -194,7 +202,7 @@ pub async fn bfd_echo_unaffiliated(w: &mut World) -> anyhow::Result<()> {
     let result = async {
         dropped?;
         a.wait_new(&failed, n_failed, 5).await?;
-        a.wait_new(&removed, n_removed, 5).await?;
+        a.wait_route_pat(n_removed, &removed, 5).await?;
         session_is(a, IP_B.s(), "Down", Some("EchoFunctionFailed"), 5).await
     }
     .await;

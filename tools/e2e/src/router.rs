@@ -1103,6 +1103,40 @@ impl Router {
         Ok(())
     }
 
+    /// Waits for the typed route event `pat` describes after `from`.
+    pub async fn wait_route_pat(
+        &self,
+        from: crate::events::Cursor,
+        pat: &crate::events::RoutePat<'_>,
+        secs: u64,
+    ) -> anyhow::Result<()> {
+        self.events
+            .next(
+                from,
+                &format!("route {} installed={}", pat.prefix, pat.installed),
+                secs,
+                |e| pat.matches(e),
+            )
+            .await
+            .map(drop)
+    }
+
+    /// Fails when a route event `pat` describes came after `from`.
+    pub fn assert_no_route_pat(
+        &self,
+        from: crate::events::Cursor,
+        pat: &crate::events::RoutePat<'_>,
+    ) -> anyhow::Result<()> {
+        let n = self.events.count_since(from, |e| pat.matches(e));
+        anyhow::ensure!(
+            n == 0,
+            "{}: {n} unexpected route event(s) for {}",
+            self.name(),
+            pat.prefix
+        );
+        Ok(())
+    }
+
     // --- logs ---
 
     pub fn count(&self, pattern: &str) -> usize {

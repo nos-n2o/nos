@@ -12,6 +12,7 @@ use super::frr::{frr_dump_on_err, frr_start};
 // Kept for `bgp.rs`, which PR #1940 still edits.
 pub(super) use super::frr::frr_until;
 use crate::consts::*;
+use crate::events::RoutePat;
 use crate::router::{keep_ospfv3_profiles, log, strings, Id, Router, A, B, C, D, E};
 use crate::world::World;
 
@@ -1228,10 +1229,17 @@ pub async fn ospf_lfa(w: &mut World) -> anyhow::Result<()> {
     a.wait_new(&primary, p0, 60).await?;
     a.wait_new(&backup, b0, 60).await?;
 
-    let removed = format!("removed route prefix={prefix}.*backup=true");
-    let r0 = a.count(&removed);
+    let removed = RoutePat {
+        prefix,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: Some(true),
+        discard: None,
+    };
+    let r0 = a.events.cursor();
     b.provision(&["--clear-ospf-loopback-profile"]).await?;
-    a.wait_new(&removed, r0, 60).await
+    a.wait_route_pat(r0, &removed, 60).await
 }
 
 /// RFC 6987 stub router on router-c (requires `ospf-lfa`: router-c on the
@@ -1244,10 +1252,31 @@ pub async fn ospf_lfa(w: &mut World) -> anyhow::Result<()> {
 pub async fn ospf_stub_router(w: &mut World) -> anyhow::Result<()> {
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
     let lo = OSPF_SPF_LOOPBACK_ADDRESS;
-    let primary = format!("added route prefix={lo}.*source=Some(Ospf) backup=false");
+    let primary = RoutePat {
+        prefix: lo,
+        installed: true,
+        source: Some("Ospf"),
+        next_hops: None,
+        backup: Some(false),
+        discard: None,
+    };
     let backup_added = format!("added route prefix={lo}.*source=Some(Ospf) backup=true");
-    let backup_removed = format!("removed route prefix={lo}.*backup=true");
-    let primary_removed = format!("removed route prefix={lo}.*backup=false");
+    let backup_removed = RoutePat {
+        prefix: lo,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: Some(true),
+        discard: None,
+    };
+    let primary_removed = RoutePat {
+        prefix: lo,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: Some(false),
+        discard: None,
+    };
     let c_flags = |extra: &[&str]| {
         let mut flags = strings(&[
             "--ospf-instance",
@@ -1262,7 +1291,7 @@ pub async fn ospf_stub_router(w: &mut World) -> anyhow::Result<()> {
         format!("ospf stub router max-metric changed active={active} reason=\"{reason}\"")
     };
 
-    let (p0, b0) = (a.count(&primary), a.count(&backup_added));
+    let (p0, b0) = (a.events.cursor(), a.count(&backup_added));
     b.provision(&[
         "--loopback-address",
         lo,
@@ -1270,20 +1299,17 @@ pub async fn ospf_stub_router(w: &mut World) -> anyhow::Result<()> {
         OSPF_PROFILE,
     ])
     .await?;
-    a.wait_new(&primary, p0, 60).await?;
+    a.wait_route_pat(p0, &primary, 60).await?;
     a.wait_new(&backup_added, b0, 60).await?;
-    let primary_removed0 = a.count(&primary_removed);
+    let primary_removed0 = a.events.cursor();
 
     log("router-c: max-metric router-lsa administrative; router-a must drop its lfa via c");
-    let (r0, on0) = (
-        a.count(&backup_removed),
-        c.count(&changed(true, "administrative")),
-    );
+    let (r0, on0) = (a.events.cursor(), c.count(&changed(true, "administrative")));
     c.provision(&c_flags(&["--ospf-max-metric-administrative", "true"]))
         .await?;
     c.wait_new(&changed(true, "administrative"), on0, 30)
         .await?;
-    a.wait_new(&backup_removed, r0, 60).await?;
+    a.wait_route_pat(r0, &backup_removed, 60).await?;
 
     log("router-c: administrative off; router-a must re-add the lfa");
     let (b0, off0) = (a.count(&backup_added), c.count(&changed(false, "cleared")));
@@ -1330,7 +1356,7 @@ pub async fn ospf_stub_router(w: &mut World) -> anyhow::Result<()> {
         a.count(&fresh),
         c.count(&changed(true, "on-shutdown")),
         c.count("ospf flushing self-originated lsas before shutdown"),
-        a.count(&backup_removed),
+        a.events.cursor(),
         c.count(&changed(true, "on-startup")),
         a.count(&full_c),
         c.count(&changed(false, "expired")),
@@ -1341,7 +1367,7 @@ pub async fn ospf_stub_router(w: &mut World) -> anyhow::Result<()> {
         .await?;
     c.wait_new(&changed(true, "on-shutdown"), sd0, 30).await?;
     a.wait_new(&fresh, fresh0, 10).await?;
-    a.wait_new(&backup_removed, r0, 30).await?;
+    a.wait_route_pat(r0, &backup_removed, 30).await?;
     c.wait_new(
         "ospf flushing self-originated lsas before shutdown",
         flush0,
@@ -1359,7 +1385,7 @@ pub async fn ospf_stub_router(w: &mut World) -> anyhow::Result<()> {
     c.assert_absent(&changed(false, "expired"), exp0).await?;
     c.wait_new(&changed(false, "expired"), exp0, 90).await?;
     a.wait_new(&backup_added, b0, 60).await?;
-    a.assert_absent(&primary_removed, primary_removed0).await?;
+    a.assert_no_route_pat(primary_removed0, &primary_removed)?;
 
     log("restoring: router-c's max-metric off, router-b's loopback out of ospf");
     c.provision(&c_flags(&[
@@ -1381,10 +1407,38 @@ pub async fn ospf_stub_router(w: &mut World) -> anyhow::Result<()> {
 pub async fn ospf_host_router(w: &mut World) -> anyhow::Result<()> {
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
     let lo = OSPF_SPF_LOOPBACK_ADDRESS;
-    let primary = format!("added route prefix={lo}.*source=Some(Ospf) backup=false");
-    let backup_added = format!("added route prefix={lo}.*source=Some(Ospf) backup=true");
-    let backup_removed = format!("removed route prefix={lo}.*backup=true");
-    let primary_removed = format!("removed route prefix={lo}.*backup=false");
+    let primary = RoutePat {
+        prefix: lo,
+        installed: true,
+        source: Some("Ospf"),
+        next_hops: None,
+        backup: Some(false),
+        discard: None,
+    };
+    let backup_added = RoutePat {
+        prefix: lo,
+        installed: true,
+        source: Some("Ospf"),
+        next_hops: None,
+        backup: Some(true),
+        discard: None,
+    };
+    let backup_removed = RoutePat {
+        prefix: lo,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: Some(true),
+        discard: None,
+    };
+    let primary_removed = RoutePat {
+        prefix: lo,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: Some(false),
+        discard: None,
+    };
     let state = |hosts: u8| {
         format!("ospf host-bit state changed area={OSPF_AREA} honoured=true host_routers={hosts}")
     };
@@ -1399,7 +1453,7 @@ pub async fn ospf_host_router(w: &mut World) -> anyhow::Result<()> {
         ])
     };
 
-    let (p0, b0) = (a.count(&primary), a.count(&backup_added));
+    let (p0, b0) = (a.events.cursor(), a.events.cursor());
     b.provision(&[
         "--loopback-address",
         lo,
@@ -1407,29 +1461,25 @@ pub async fn ospf_host_router(w: &mut World) -> anyhow::Result<()> {
         OSPF_PROFILE,
     ])
     .await?;
-    a.wait_new(&primary, p0, 60).await?;
-    a.wait_new(&backup_added, b0, 60).await?;
-    let pr0 = a.count(&primary_removed);
+    a.wait_route_pat(p0, &primary, 60).await?;
+    a.wait_route_pat(b0, &backup_added, 60).await?;
+    let pr0 = a.events.cursor();
 
     log("router-c: host-router; router-a and router-b must honour its h-bit, router-a drop its lfa via c");
-    let (r0, sa0, sb0) = (
-        a.count(&backup_removed),
-        a.count(&state(1)),
-        b.count(&state(1)),
-    );
+    let (r0, sa0, sb0) = (a.events.cursor(), a.count(&state(1)), b.count(&state(1)));
     c.provision(&host_router(true)).await?;
     c.wait("ospf instance config resolved.*host_router=true")
         .await?;
     a.wait_new(&state(1), sa0, 30).await?;
     b.wait_new(&state(1), sb0, 30).await?;
-    a.wait_new(&backup_removed, r0, 60).await?;
+    a.wait_route_pat(r0, &backup_removed, 60).await?;
 
     log("router-c: host-router off; router-a must re-add the lfa");
-    let (b0, sa0) = (a.count(&backup_added), a.count(&state(0)));
+    let (b0, sa0) = (a.events.cursor(), a.count(&state(0)));
     c.provision(&host_router(false)).await?;
     a.wait_new(&state(0), sa0, 30).await?;
-    a.wait_new(&backup_added, b0, 60).await?;
-    a.assert_absent(&primary_removed, pr0).await?;
+    a.wait_route_pat(b0, &backup_added, 60).await?;
+    a.assert_no_route_pat(pr0, &primary_removed)?;
 
     b.provision(&["--clear-ospf-loopback-profile"]).await?;
     a.wait_ospf_route_gone(lo, 15).await
@@ -1557,9 +1607,23 @@ pub async fn ospf_prefix_suppression(w: &mut World) -> anyhow::Result<()> {
     // network vertex, whose Network-LSA now has a /32 mask — and by router-c
     // only across it.
     let lo = OSPF_SPF_LOOPBACK_ADDRESS;
-    let ecmp = format!("added route prefix={lo}.*next_hops=2.*source=Some(Ospf)");
-    let on_c = format!("added route prefix={lo}.*source=Some(Ospf)");
-    let (e0, c0) = (a.count(&ecmp), c.count(&on_c));
+    let ecmp = RoutePat {
+        prefix: lo,
+        installed: true,
+        source: Some("Ospf"),
+        next_hops: Some(2),
+        backup: None,
+        discard: None,
+    };
+    let on_c = RoutePat {
+        prefix: lo,
+        installed: true,
+        source: Some("Ospf"),
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    let (e0, c0) = (a.events.cursor(), c.events.cursor());
     b.provision(&[
         "--loopback-address",
         lo,
@@ -1567,8 +1631,8 @@ pub async fn ospf_prefix_suppression(w: &mut World) -> anyhow::Result<()> {
         OSPF_PROFILE,
     ])
     .await?;
-    a.wait_new(&ecmp, e0, 60).await?;
-    c.wait_new(&on_c, c0, 60).await?;
+    a.wait_route_pat(e0, &ecmp, 60).await?;
+    c.wait_route_pat(c0, &on_c, 60).await?;
     // Still hidden after the topology change.
     candidate(c, false, 1).await?;
 
@@ -2921,8 +2985,15 @@ pub async fn ospf_stub(w: &mut World) -> anyhow::Result<()> {
 
     // Totally stubby: with the range gone the /32 summary is back, then
     // flushed again, and only the default is left.
-    let added = format!("added route prefix={loopback} .*source=Some(Ospf)");
-    let added_before = a.count(&added);
+    let added = RoutePat {
+        prefix: loopback,
+        installed: true,
+        source: Some("Ospf"),
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    let added_before = a.events.cursor();
     b.provision(&[
         "--ospf-instance",
         OSPF_INSTANCE,
@@ -2934,7 +3005,7 @@ pub async fn ospf_stub(w: &mut World) -> anyhow::Result<()> {
         range,
     ])
     .await?;
-    a.wait_new(&added, added_before, 60).await?;
+    a.wait_route_pat(added_before, &added, 60).await?;
     let removed = format!("removed route prefix={loopback}");
     let removed_before = a.count(&removed);
     let default_removed = "removed route prefix=0.0.0.0/0";
@@ -3149,8 +3220,15 @@ pub async fn ospf_nssa(w: &mut World) -> anyhow::Result<()> {
 
     // Redistribution removed: the Type-7 and the Type-5 translated from it
     // are both flushed (RFC 2328 §14.1) and router-a's route goes.
-    let removed = format!("removed route prefix={ASBR_PREFIX}");
-    let removed0 = a.count(&removed);
+    let removed = RoutePat {
+        prefix: ASBR_PREFIX,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    let removed0 = a.events.cursor();
     let b_aged = format!("ospf lsa prematurely aged.*lsa_type=5 link_state_id={lsid}");
     let b_aged0 = b.count(&b_aged);
     c.provision(&["--clear-redistribute-to-ospf"]).await?;
@@ -3164,7 +3242,7 @@ pub async fn ospf_nssa(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     b.wait_new(&b_aged, b_aged0, 60).await?;
-    a.wait_new(&removed, removed0, 60).await
+    a.wait_route_pat(removed0, &removed, 60).await
 }
 
 /// RFC 2328 §3.6 ABR external flooding, self-contained, three routers.
@@ -3416,9 +3494,18 @@ pub async fn ospf_virtual_link(w: &mut World) -> anyhow::Result<()> {
     // both routes go with the virtual link; router-c, now in areas 1 and 2
     // with no backbone, is no ABR (RFC 2328 §3.1) and flushes its summary.
     log("both routes are removed, and router-c flushes its area-1 summary");
-    let removed = format!("removed route prefix={OSPF_VLINK_LOOPBACK_ADDRESS} ");
-    b.wait_new(&removed, 0, 30).await?;
-    a.wait_new(&removed, 0, 30).await?;
+    let removed = RoutePat {
+        prefix: OSPF_VLINK_LOOPBACK_ADDRESS,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    b.wait_route_pat(crate::events::Cursor::START, &removed, 30)
+        .await?;
+    a.wait_route_pat(crate::events::Cursor::START, &removed, 30)
+        .await?;
     c.wait_lsa(
         "ospf",
         nos_proto::LsaOp::PrematurelyAged,
@@ -4530,14 +4617,21 @@ pub async fn ospfv3_passive(w: &mut World) -> anyhow::Result<()> {
     let advertised = format!("ospfv3 passive interface advertised attach_point={link}");
     let started = format!("ospfv3 link driver started link={link}");
     let stopped = format!("ospfv3 link stopped link={link}");
-    let route = format!("added route prefix={lan}.*source=Some(Ospf)");
-    let (adv0, route0) = (a.count(&advertised), b.count(&route));
+    let route = RoutePat {
+        prefix: lan,
+        installed: true,
+        source: Some("Ospf"),
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    let (adv0, route0) = (a.count(&advertised), b.events.cursor());
 
     log("attaching a passive profile to router-a's eth0.300");
     a.provision_flags(&flags(&["--ospfv3-passive", "true"]))
         .await?;
     a.wait_new(&advertised, adv0, 60).await?;
-    b.wait_new(&route, route0, 60).await?;
+    b.wait_route_pat(route0, &route, 60).await?;
     // #1212: "no link starts, no OSPF event names it". Not bare `link={link}`:
     // that also matches `kernel interface down ... reason=absent`, logged
     // while nos-interfaced has not yet created the device (`GET /v1/interfaces`
@@ -5111,7 +5205,14 @@ pub async fn ospfv3_p2p_rid_change(w: &mut World) -> anyhow::Result<()> {
         }
         f
     };
-    let route = format!("added route prefix={OSPFV3_LFA_LOOPBACK_ADDRESS}.*source=Some(Ospf)");
+    let route = RoutePat {
+        prefix: OSPFV3_LFA_LOOPBACK_ADDRESS,
+        installed: true,
+        source: Some("Ospf"),
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
 
     for (old, new, loopback) in [
         (OSPFV3_ROUTER_ID_B, OSPFV3_ROUTER_ID_B_NEW, true),
@@ -5122,7 +5223,7 @@ pub async fn ospfv3_p2p_rid_change(w: &mut World) -> anyhow::Result<()> {
             a.count(&evicted(old)),
             a.count(&removed(old)),
             a.count(&full(new)),
-            a.count(&route),
+            a.events.cursor(),
         );
         b.provision_flags(&with_base(B, b_flags(new, loopback)))
             .await?;
@@ -5134,7 +5235,7 @@ pub async fn ospfv3_p2p_rid_change(w: &mut World) -> anyhow::Result<()> {
         // The old entry stays Down until a full dead interval of silence.
         a.wait_new(&removed(old), removed0, 90).await?;
         if loopback {
-            a.wait_new(&route, route0, 60).await?;
+            a.wait_route_pat(route0, &route, 60).await?;
         }
     }
     Ok(())
@@ -5731,7 +5832,14 @@ pub async fn ospfv3_asbr(w: &mut World) -> anyhow::Result<()> {
     // owners. Restarting one daemon (it pushes a fresh `Full`) must leave the
     // other family's route installed on router-b.
     let removed = format!("removed route prefix={OSPFV3_ASBR_PREFIX}");
-    let v2_removed = format!("removed route prefix={ASBR_PREFIX} ");
+    let v2_removed = RoutePat {
+        prefix: ASBR_PREFIX,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
     let v3_removed0 = b.count(&removed);
     log("killing router-b's nos-ospfd; router-b's ospfv3 route must stay installed");
     w.dock.kill_process("router-b", "nos-ospfd").await?;
@@ -5740,11 +5848,11 @@ pub async fn ospfv3_asbr(w: &mut World) -> anyhow::Result<()> {
     b.assert_absent(&removed, v3_removed0).await?;
     // The restarted daemon's own route returns once its SPF has run.
     b.wait_ospf_route_present(ASBR_PREFIX, 150).await?;
-    let v2_removed0 = b.count(&v2_removed);
+    let v2_removed0 = b.events.cursor();
     log("killing router-b's nos-ospfv3d; router-b's ospf route must stay installed");
     w.dock.kill_process("router-b", "nos-ospfv3d").await?;
     full_now(b, "/v1/ospfv3/neighbors", OSPFV3_ROUTER_ID).await?;
-    b.assert_absent(&v2_removed, v2_removed0).await?;
+    b.assert_no_route_pat(v2_removed0, &v2_removed)?;
     b.wait_ospf_route_present(OSPFV3_ASBR_PREFIX, 150).await?;
     wait_external_lsa(b, OSPF_ROUTER_ID, prefix_lsid, 20, false).await?;
 
@@ -5756,7 +5864,7 @@ pub async fn ospfv3_asbr(w: &mut World) -> anyhow::Result<()> {
     });
     let (aged0, flushed0, removed0) = (a.count(&aged), b.count(&flushed), b.count(&removed));
     let v2_aged = "ospf lsa prematurely aged.*lsa_type=5";
-    let (v2_aged0, v2_removed0) = (a.count(v2_aged), b.count(&v2_removed));
+    let (v2_aged0, v2_removed0) = (a.count(v2_aged), b.events.cursor());
     log("removing router-a's ospfv3 redistribute rule; only its as-external-lsa must be flushed");
     a.provision(&["--clear-redistribute-to-ospfv3"]).await?;
     a.wait_new(&aged, aged0, 30).await?;
@@ -5765,7 +5873,7 @@ pub async fn ospfv3_asbr(w: &mut World) -> anyhow::Result<()> {
     // The `redistribute ospf` rule is untouched: its Type-5 and route stay.
     // quiet: nos-ospfd logs nothing when its own redistribute set stays the same
     a.assert_quiet(v2_aged, v2_aged0, 12).await?;
-    b.assert_absent(&v2_removed, v2_removed0).await?;
+    b.assert_no_route_pat(v2_removed0, &v2_removed)?;
     wait_external_lsa(b, OSPF_ROUTER_ID, prefix_lsid, 20, false).await?;
 
     let v2_flushed_pat =
@@ -5775,13 +5883,20 @@ pub async fn ospfv3_asbr(w: &mut World) -> anyhow::Result<()> {
     a.provision(&["--clear-redistribute-to-ospf"]).await?;
     a.wait_new(v2_aged, v2_aged0, 30).await?;
     b.wait_new(&v2_flushed_pat, v2_flushed0, 30).await?;
-    b.wait_new(&v2_removed, v2_removed0, 30).await?;
+    b.wait_route_pat(v2_removed0, &v2_removed, 30).await?;
 
     // #1529: `from connected` feeds the IPv6 loopback /128 (never a
     // link-local prefix) into OSPFv3.
     let lo = CONNECTED_LOOPBACK_V6;
-    let removed_pat = format!("removed route prefix={lo}");
-    let removed_base = b.count(&removed_pat);
+    let removed_pat = RoutePat {
+        prefix: lo,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    let removed_base = b.events.cursor();
     let ll_pat = "ospfv3 lsa originated.*fe80";
     let ll_base = a.count(ll_pat);
     a.provision(&[
@@ -5794,7 +5909,7 @@ pub async fn ospfv3_asbr(w: &mut World) -> anyhow::Result<()> {
     b.wait_ospf_route_present(lo, 60).await?;
     a.assert_absent(ll_pat, ll_base).await?;
     a.provision(&["--clear-redistribute-to-ospfv3"]).await?;
-    b.wait_new(&removed_pat, removed_base, 30).await?;
+    b.wait_route_pat(removed_base, &removed_pat, 30).await?;
     a.provision(&["--loopback-remove-address", lo]).await?;
 
     // RFC 2328 §13.5 delayed acknowledgment, as `asbr` checks for OSPFv2:
@@ -5859,8 +5974,15 @@ pub async fn ospfv3_abr(w: &mut World) -> anyhow::Result<()> {
             "ospfv3 lsa maxage flushed .*lsa_type={t} .*advertising_router={OSPFV3_ROUTER_ID_B}"
         )
     });
-    let removed = format!("removed route prefix={OSPFV3_ABR_LOOPBACK_ADDRESS}");
-    let (aged0, flushed0, removed0) = (b.count(&aged), a.count(&flushed), a.count(&removed));
+    let removed = RoutePat {
+        prefix: OSPFV3_ABR_LOOPBACK_ADDRESS,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    let (aged0, flushed0, removed0) = (b.count(&aged), a.count(&flushed), a.events.cursor());
     log("removing router-b's area-1 loopback; its inter-area-prefix-lsa must be flushed");
     b.provision(&[
         "--loopback-remove-address",
@@ -5871,7 +5993,7 @@ pub async fn ospfv3_abr(w: &mut World) -> anyhow::Result<()> {
     .await?;
     b.wait_new(&aged, aged0, 30).await?;
     a.wait_new(&flushed, flushed0, 30).await?;
-    a.wait_new(&removed, removed0, 30).await
+    a.wait_route_pat(removed0, &removed, 30).await
 }
 
 /// RFC 5340 §4.4.3.3 area range (requires `ospfv3`): router-b, an ABR, has
@@ -5925,15 +6047,22 @@ pub async fn ospfv3_area_range(w: &mut World) -> anyhow::Result<()> {
     a.assert_absent(&singles, single0).await?;
 
     log("not-advertise: the range and its discard route go");
-    let removed = format!("removed route prefix={range}");
-    let (rem_a0, rem_b0) = (a.count(&removed), b.count(&removed));
+    let removed = RoutePat {
+        prefix: range,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    let (rem_a0, rem_b0) = (a.events.cursor(), b.events.cursor());
     b.provision(&area(&[
         "--ospfv3-area-range",
         &format!("{range}:not-advertise"),
     ]))
     .await?;
-    a.wait_new(&removed, rem_a0, 60).await?;
-    b.wait_new(&removed, rem_b0, 60).await?;
+    a.wait_route_pat(rem_a0, &removed, 60).await?;
+    b.wait_route_pat(rem_b0, &removed, 60).await?;
     a.assert_absent(&singles, single0).await?;
 
     log("range cleared: the /128 is summarized on its own again");
@@ -6886,8 +7015,15 @@ async fn ospfv3_nssa_run(w: &mut World) -> anyhow::Result<()> {
 
     // Redistribution removed: the NSSA-LSA and its translation are flushed
     // (RFC 2328 §14.1) and router-a's route goes.
-    let removed = format!("removed route prefix={OSPFV3_A1_ASBR_PREFIX}");
-    let removed0 = a.count(&removed);
+    let removed = RoutePat {
+        prefix: OSPFV3_A1_ASBR_PREFIX,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    let removed0 = a.events.cursor();
     let aged5 = external(|t| format!("ospfv3 lsa prematurely aged lsa_type={t} "));
     let aged5_0 = b.count(&aged5);
     c.provision(&["--clear-redistribute-to-ospfv3"]).await?;
@@ -6898,7 +7034,7 @@ async fn ospfv3_nssa_run(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     b.wait_new(&aged5, aged5_0, 60).await?;
-    a.wait_new(&removed, removed0, 60).await?;
+    a.wait_route_pat(removed0, &removed, 60).await?;
 
     // RFC 8362 (#1157): extended-lsa on all three routers re-originates the
     // NSSA-LSA as an E-NSSA-LSA (0xA027, the legacy one ages), router-b
@@ -7157,13 +7293,20 @@ async fn ospfv3_graceful_restart_run(w: &mut World) -> anyhow::Result<()> {
     let helper = format!(
         "ospfv3 helper: grace period entered link=eth0.0 neighbor={OSPFV3_ROUTER_ID} grace_period=[0-9]* restart_reason=0 effective_grace="
     );
-    let removed_a = format!("removed route prefix={OSPFV3_LFA_LOOPBACK_ADDRESS}");
+    let removed_a = RoutePat {
+        prefix: OSPFV3_LFA_LOOPBACK_ADDRESS,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
     let (in0, out0, st0, helper0, removed0, torn0, full_b0, full_a0) = (
         a.count(in_p),
         a.count(out_p),
         a.count(startup),
         b.count(&helper),
-        a.count(&removed_a),
+        a.events.cursor(),
         b.count_fresh(&torn).await,
         b.count(&full_on_b),
         a.count(&full_on_a),
@@ -7179,7 +7322,7 @@ async fn ospfv3_graceful_restart_run(w: &mut World) -> anyhow::Result<()> {
     b.wait_new(&full_on_b, full_b0, 90).await?;
     a.wait_new(&full_on_a, full_a0, 90).await?;
     quiet_settled(b, &torn, torn0).await?;
-    a.assert_absent(&removed_a, removed0).await?;
+    a.assert_no_route_pat(removed0, &removed_a)?;
     b.provision_flags(&clear).await?;
     // Leaves router-a with no redistribute rule and none of #1813's statics.
     let prefixes: Vec<String> = (0..4).map(ext_prefix).collect();
@@ -7457,9 +7600,16 @@ pub async fn ospfv3_extended_lsa_sparse(w: &mut World) -> anyhow::Result<()> {
 pub async fn ospfv3_lfa(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let prefix = OSPFV3_LFA_LOOPBACK_ADDRESS;
-    let primary = format!("added route prefix={prefix}.*source=Some(Ospf) backup=false");
+    let primary = RoutePat {
+        prefix,
+        installed: true,
+        source: Some("Ospf"),
+        next_hops: None,
+        backup: Some(false),
+        discard: None,
+    };
     let backup = format!("added route prefix={prefix}.*source=Some(Ospf) backup=true");
-    let (p0, b0) = (a.count(&primary), a.count(&backup));
+    let (p0, b0) = (a.events.cursor(), a.count(&backup));
     b.provision(&[
         "--ospfv3-loopback-address",
         prefix,
@@ -7467,14 +7617,21 @@ pub async fn ospfv3_lfa(w: &mut World) -> anyhow::Result<()> {
         OSPFV3_PROFILE,
     ])
     .await?;
-    a.wait_new(&primary, p0, 60).await?;
+    a.wait_route_pat(p0, &primary, 60).await?;
     a.wait_new(&backup, b0, 60).await?;
 
-    let removed = format!("removed route prefix={prefix}.*backup=true");
-    let r0 = a.count(&removed);
+    let removed = RoutePat {
+        prefix,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: Some(true),
+        discard: None,
+    };
+    let r0 = a.events.cursor();
     b.provision(&["--clear-ospfv3-loopback-profile", OSPFV3_PROFILE])
         .await?;
-    a.wait_new(&removed, r0, 60).await
+    a.wait_route_pat(r0, &removed, 60).await
 }
 
 /// RFC 5340 §4.2 point-to-multipoint (requires `ospfv3`): the shared profile's
@@ -7743,8 +7900,15 @@ pub async fn ospfv3_spf_ecmp(w: &mut World) -> anyhow::Result<()> {
     // #1587: link-local hops, each with its own oif, as one nexthop group.
     a.wait(&format!("{added}.*nexthop_group=")).await?;
 
-    let removed = format!("removed route prefix={prefix}");
-    let r0 = a.count(&removed);
+    let removed = RoutePat {
+        prefix,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    let r0 = a.events.cursor();
     b.provision(&[
         "--loopback-remove-address",
         prefix,
@@ -7752,7 +7916,7 @@ pub async fn ospfv3_spf_ecmp(w: &mut World) -> anyhow::Result<()> {
         OSPFV3_PROFILE,
     ])
     .await?;
-    a.wait_new(&removed, r0, 60).await
+    a.wait_route_pat(r0, &removed, 60).await
 }
 
 /// RFC 6987 stub router over OSPFv3 on router-c (requires `ospfv3-dr`: router-c
@@ -7770,8 +7934,22 @@ pub async fn ospfv3_stub_router(w: &mut World) -> anyhow::Result<()> {
     let lo = OSPFV3_LFA_LOOPBACK_ADDRESS;
     let primary = format!("added route prefix={lo}.*source=Some(Ospf) backup=false");
     let backup_added = format!("added route prefix={lo}.*source=Some(Ospf) backup=true");
-    let backup_removed = format!("removed route prefix={lo}.*backup=true");
-    let primary_removed = format!("removed route prefix={lo}.*backup=false");
+    let backup_removed = RoutePat {
+        prefix: lo,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: Some(true),
+        discard: None,
+    };
+    let primary_removed = RoutePat {
+        prefix: lo,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: Some(false),
+        discard: None,
+    };
     let c_flags = |extra: &[&str]| {
         let mut flags = strings(&[
             "--ospfv3-instance",
@@ -7834,18 +8012,15 @@ pub async fn ospfv3_stub_router(w: &mut World) -> anyhow::Result<()> {
     let p1 = a.count(&primary);
     // quiet: settle barrier, a late resync re-install must land before the checks below
     a.assert_quiet(&primary, p1, 5).await?;
-    let primary_removed0 = a.count(&primary_removed);
+    let primary_removed0 = a.events.cursor();
 
     log("router-c: max-metric router-lsa administrative; router-a must drop its lfa via c");
-    let (r0, on0) = (
-        a.count(&backup_removed),
-        c.count(&changed(true, "administrative")),
-    );
+    let (r0, on0) = (a.events.cursor(), c.count(&changed(true, "administrative")));
     c.provision(&c_flags(&["--ospfv3-max-metric-administrative", "true"]))
         .await?;
     c.wait_new(&changed(true, "administrative"), on0, 30)
         .await?;
-    a.wait_new(&backup_removed, r0, 60).await?;
+    a.wait_route_pat(r0, &backup_removed, 60).await?;
 
     log("router-c: administrative off; router-a must re-add the lfa");
     let (b0, off0) = (a.count(&backup_added), c.count(&changed(false, "cleared")));
@@ -7877,7 +8052,7 @@ pub async fn ospfv3_stub_router(w: &mut World) -> anyhow::Result<()> {
     );
     let (sd0, r0, st0, full0, exp0) = (
         c.count(&changed(true, "on-shutdown")),
-        a.count(&backup_removed),
+        a.events.cursor(),
         c.count(&changed(true, "on-startup")),
         a.count(&full_c),
         c.count(&changed(false, "expired")),
@@ -7887,7 +8062,7 @@ pub async fn ospfv3_stub_router(w: &mut World) -> anyhow::Result<()> {
         .signal_process("router-c", "nos-ospfv3d", "-INT")
         .await?;
     c.wait_new(&changed(true, "on-shutdown"), sd0, 30).await?;
-    a.wait_new(&backup_removed, r0, 30).await?;
+    a.wait_route_pat(r0, &backup_removed, 30).await?;
 
     log("router-c respawns with on-startup max-metric: back in the lsdb, not an lfa");
     c.wait_new(&changed(true, "on-startup"), st0, 90).await?;
@@ -7899,7 +8074,7 @@ pub async fn ospfv3_stub_router(w: &mut World) -> anyhow::Result<()> {
     c.assert_absent(&changed(false, "expired"), exp0).await?;
     c.wait_new(&changed(false, "expired"), exp0, 90).await?;
     a.wait_new(&backup_added, b0, 60).await?;
-    a.assert_absent(&primary_removed, primary_removed0).await?;
+    a.assert_no_route_pat(primary_removed0, &primary_removed)?;
 
     log("restoring: router-c's max-metric off, eth0.0 back in the profile, loopback out");
     c.provision(&c_flags(&[
@@ -7921,10 +8096,10 @@ pub async fn ospfv3_stub_router(w: &mut World) -> anyhow::Result<()> {
         .await?;
     b.wait_new("ospfv3 link driver started link=eth0.0", fb0, 60)
         .await?;
-    let removed0 = a.count(&primary_removed);
+    let removed0 = a.events.cursor();
     b.provision(&["--clear-ospfv3-loopback-profile", OSPFV3_PROFILE])
         .await?;
-    a.wait_new(&primary_removed, removed0, 60).await
+    a.wait_route_pat(removed0, &primary_removed, 60).await
 }
 
 /// #618 (requires `ospfv3-dr`): `eth1` (a veth) carries two VLAN subinterfaces,
@@ -8008,8 +8183,15 @@ pub async fn ospfv3_vlan_nexthop_move(w: &mut World) -> anyhow::Result<()> {
     let _ = b
         .provision(&["--loopback-remove-address", OSPFV3_LFA_LOOPBACK_ADDRESS])
         .await;
-    let primary = format!("added route prefix={prefix}.*source=Some(Ospf) backup=false");
-    let p0 = a.count(&primary);
+    let primary = RoutePat {
+        prefix,
+        installed: true,
+        source: Some("Ospf"),
+        next_hops: None,
+        backup: Some(false),
+        discard: None,
+    };
+    let p0 = a.events.cursor();
     b.provision(&[
         "--ospfv3-loopback-address",
         prefix,
@@ -8017,7 +8199,7 @@ pub async fn ospfv3_vlan_nexthop_move(w: &mut World) -> anyhow::Result<()> {
         OSPFV3_PROFILE,
     ])
     .await?;
-    a.wait_new(&primary, p0, 60).await?;
+    a.wait_route_pat(p0, &primary, 60).await?;
 
     // The move: one replace of the installed route, then quiet.
     let replaced = format!("added route prefix={prefix}.*backup=false.* replaced=true");
@@ -8252,8 +8434,15 @@ pub async fn ospf_p2mp(w: &mut World) -> anyhow::Result<()> {
     }
 
     let lo = OSPF_SPF_LOOPBACK_ADDRESS;
-    let route = format!("added route prefix={lo}.*source=Some(Ospf)");
-    let r0 = a.count(&route);
+    let route = RoutePat {
+        prefix: lo,
+        installed: true,
+        source: Some("Ospf"),
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    let r0 = a.events.cursor();
     b.provision(&[
         "--loopback-address",
         lo,
@@ -8261,7 +8450,7 @@ pub async fn ospf_p2mp(w: &mut World) -> anyhow::Result<()> {
         OSPF_PROFILE,
     ])
     .await?;
-    a.wait_new(&route, r0, 60).await?;
+    a.wait_route_pat(r0, &route, 60).await?;
     b.provision(&["--clear-ospf-loopback-profile"]).await?;
     a.wait_ospf_route_gone(lo, 15).await?;
 

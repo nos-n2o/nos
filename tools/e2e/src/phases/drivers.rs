@@ -9,6 +9,7 @@ use nos_proto::{StpRole, StpState};
 use reqwest::Method;
 
 use crate::consts::*;
+use crate::events::RoutePat;
 use crate::router::{log, strings, Router, A, B, R};
 use crate::world::World;
 
@@ -112,8 +113,15 @@ pub async fn vrf_unknown(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
     // A NOS route in rt1, or the restarted nos-ribd has nothing to hold
     // and never logs the release (#1894).
-    let added = format!("added route prefix={HOLD_STATIC} ");
-    let base = a.count(&added);
+    let added = RoutePat {
+        prefix: HOLD_STATIC,
+        installed: true,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    let base = a.events.cursor();
     a.provision(&[
         "--static-route",
         HOLD_STATIC,
@@ -121,7 +129,7 @@ pub async fn vrf_unknown(w: &mut World) -> anyhow::Result<()> {
         REDISTRIBUTE_GATEWAY.s(),
     ])
     .await?;
-    a.wait_new(&added, base, 60).await?;
+    a.wait_route_pat(base, &added, 60).await?;
     let removed = "removed interface from master enslavement";
     let released = "startup hold released";
     let removed_base = a.count(removed);
@@ -7946,8 +7954,8 @@ pub async fn static_variants(w: &mut World) -> anyhow::Result<()> {
         a.provision(&["--remove-static-route", FLOAT_PREFIX]).await?;
 
         log("blackhole: a tagged blackhole static is a kernel discard route");
-        let hole = format!("added route prefix={BLACKHOLE_STATIC} .*discard=true");
-        let hole_base = a.count(&hole);
+        let hole = RoutePat { prefix: BLACKHOLE_STATIC, installed: true, source: None, next_hops: None, backup: None, discard: Some(true) };
+        let hole_base = a.events.cursor();
         a.provision(&[
             "--static-route",
             BLACKHOLE_STATIC,
@@ -7956,7 +7964,7 @@ pub async fn static_variants(w: &mut World) -> anyhow::Result<()> {
             "77",
         ])
         .await?;
-        a.wait_new(&hole, hole_base, 30).await?;
+        a.wait_route_pat(hole_base, &hole, 30).await?;
         let shown = a.routes_walk("rt1", None).await?;
         let seen = shown
             .iter()
@@ -8082,8 +8090,8 @@ pub async fn static_variants(w: &mut World) -> anyhow::Result<()> {
             }
             lls.push(found.with_context(|| format!("router-b: {dev} has no link_local_address"))?);
         }
-        let hop_added = format!("added route prefix={IFACE_STATIC} .*next_hops=2");
-        let hop_base = a.count(&hop_added);
+        let hop_added = RoutePat { prefix: IFACE_STATIC, installed: true, source: None, next_hops: Some(2), backup: None, discard: None };
+        let hop_base = a.events.cursor();
         a.provision(&[
             "--static-route",
             IFACE_STATIC,
@@ -8097,7 +8105,7 @@ pub async fn static_variants(w: &mut World) -> anyhow::Result<()> {
             &format!("{}=eth1", lls[1]),
         ])
         .await?;
-        a.wait_new(&hop_added, hop_base, 30).await?;
+        a.wait_route_pat(hop_base, &hop_added, 30).await?;
         let hop_one = format!("added route prefix={IFACE_STATIC} .*next_hops=1.*replaced=true");
         let hop_one_base = a.count(&hop_one);
         a.provision(&[
@@ -8198,13 +8206,27 @@ pub async fn static_variants(w: &mut World) -> anyhow::Result<()> {
 pub async fn connected_oper(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     w.link_veths().await?;
-    let learned = format!("added route prefix={OPER_PREFIX} .*source=Some(Bgp)");
-    let dropped = format!("removed route prefix={OPER_PREFIX} ");
+    let learned = RoutePat {
+        prefix: OPER_PREFIX,
+        installed: true,
+        source: Some("Bgp"),
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    let dropped = RoutePat {
+        prefix: OPER_PREFIX,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
     let withdrawn = format!("connected prefix withdrawn: link down.*prefix={OPER_PREFIX}");
     let restored = format!("connected prefix restored: link up.*prefix={OPER_PREFIX}");
     let installed = format!("added route prefix={OPER_PREFIX} ");
     let res: anyhow::Result<()> = async {
-        let (learned_base, install_base) = (b.count(&learned), a.count(&installed));
+        let (learned_base, install_base) = (b.events.cursor(), a.count(&installed));
         a.provision_flags(&strings(&[
             "--interface",
             "eth1",
@@ -8234,7 +8256,7 @@ pub async fn connected_oper(w: &mut World) -> anyhow::Result<()> {
         let lo_base = a.count(&lo_withdrawn);
         a.wait("ignoring routes with linkdown interface=eth1")
             .await?;
-        b.wait_new(&learned, learned_base, 60).await?;
+        b.wait_route_pat(learned_base, &learned, 60).await?;
 
         // Each leg: down withdraws, up restores, in both directions. Carrier
         // loss is held down by the e2e (strong checks). `nos-interfaced`
@@ -8246,8 +8268,8 @@ pub async fn connected_oper(w: &mut World) -> anyhow::Result<()> {
             ("router-a", "admin down", false),
         ] {
             log(format!("{name}: eth1 of {router} down"));
-            let (w_base, d_base) = (a.count(&withdrawn), b.count(&dropped));
-            let (r_base, l_base) = (a.count(&restored), b.count(&learned));
+            let (w_base, d_base) = (a.count(&withdrawn), b.events.cursor());
+            let (r_base, l_base) = (a.count(&restored), b.events.cursor());
             w.set_link(router, "eth1", false).await?;
             a.wait_new(&withdrawn, w_base, if held { 15 } else { 30 })
                 .await?;
@@ -8255,7 +8277,7 @@ pub async fn connected_oper(w: &mut World) -> anyhow::Result<()> {
                 if a.rt1_has(OPER_PREFIX, "Connected").await? {
                     bail!("{name}: rt1 still lists {OPER_PREFIX} as Connected");
                 }
-                b.wait_new(&dropped, d_base, 60).await?;
+                b.wait_route_pat(d_base, &dropped, 60).await?;
                 a.assert_absent(&installed, install_base).await?;
                 a.assert_absent(&lo_withdrawn, lo_base).await?;
                 if !a.rt1_has(LOOPBACK_ADDRESS, "Connected").await? {
@@ -8268,7 +8290,7 @@ pub async fn connected_oper(w: &mut World) -> anyhow::Result<()> {
             a.wait_new(&restored, r_base, if held { 15 } else { 30 })
                 .await?;
             a.wait_connected(OPER_PREFIX).await?;
-            b.wait_new(&learned, l_base, 60).await?;
+            b.wait_route_pat(l_base, &learned, 60).await?;
             if held {
                 expect_kernel_proto(w, OPER_PREFIX).await?;
             }

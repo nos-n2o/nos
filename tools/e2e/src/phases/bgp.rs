@@ -13,6 +13,7 @@ use nos_proto::{
 };
 
 use crate::consts::*;
+use crate::events::RoutePat;
 use crate::logs::bre;
 use crate::router::{log, poll, strings, Id, Router, A, B, C};
 use crate::world::World;
@@ -244,9 +245,23 @@ pub async fn redistribute_phase(w: &mut World) -> anyhow::Result<()> {
     // #1529: `from connected` replaces the static rule of the same target;
     // the loopback prefix is advertised, the a-b link prefix (Connected on b
     // too) is never installed on b as Bgp.
-    let lo_pat = format!("added route prefix={CONNECTED_LOOPBACK} .*source=Some(Bgp)");
-    let link_pat = format!("added route prefix={SUBNET} .*source=Some(Bgp)");
-    let (lo_base, link_base) = (b.count(&lo_pat), b.count(&link_pat));
+    let lo_pat = RoutePat {
+        prefix: CONNECTED_LOOPBACK,
+        installed: true,
+        source: Some("Bgp"),
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    let link_pat = RoutePat {
+        prefix: SUBNET.s(),
+        installed: true,
+        source: Some("Bgp"),
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    let (lo_base, link_base) = (b.events.cursor(), b.events.cursor());
     a.provision(&[
         "--loopback-address",
         CONNECTED_LOOPBACK,
@@ -255,17 +270,31 @@ pub async fn redistribute_phase(w: &mut World) -> anyhow::Result<()> {
     ])
     .await?;
     a.wait_connected(CONNECTED_LOOPBACK).await?;
-    b.wait_new(&lo_pat, lo_base, 60).await?;
+    b.wait_route_pat(lo_base, &lo_pat, 60).await?;
     // nos-ribd holds the Bgp candidate for the link: its decision is made.
     b.wait_rt1_candidate(SUBNET.s(), "Bgp", 60).await?;
-    b.assert_absent(&link_pat, link_base).await?;
+    b.assert_no_route_pat(link_base, &link_pat)?;
     // Back to the static rule: the static prefix returns, the loopback goes.
-    let removed_pat = format!("removed route prefix={CONNECTED_LOOPBACK} ");
-    let static_pat = format!("added route prefix={REDISTRIBUTE_PREFIX} ");
-    let (removed_base, static_base) = (b.count(&removed_pat), b.count(&static_pat));
+    let removed_pat = RoutePat {
+        prefix: CONNECTED_LOOPBACK,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    let static_pat = RoutePat {
+        prefix: REDISTRIBUTE_PREFIX,
+        installed: true,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    let (removed_base, static_base) = (b.events.cursor(), b.events.cursor());
     a.provision(&redistribute()).await?;
-    b.wait_new(&removed_pat, removed_base, 60).await?;
-    b.wait_new(&static_pat, static_base, 60).await?;
+    b.wait_route_pat(removed_base, &removed_pat, 60).await?;
+    b.wait_route_pat(static_base, &static_pat, 60).await?;
     a.provision(&["--loopback-remove-address", CONNECTED_LOOPBACK])
         .await
 }
@@ -420,8 +449,15 @@ pub async fn bgp_graceful_restart(w: &mut World) -> anyhow::Result<()> {
 
     log("router-b redistributes a prefix of its own, installed in router-a's kernel");
     let removed_gr_b = format!("removed route prefix={GR_B_PREFIX}");
-    let added_gr_b = format!("added route prefix={GR_B_PREFIX}");
-    let added_a = a.count(&added_gr_b);
+    let added_gr_b = RoutePat {
+        prefix: GR_B_PREFIX,
+        installed: true,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    let added_a = a.events.cursor();
     b.provision(&[
         "--static-route",
         GR_B_PREFIX,
@@ -430,7 +466,7 @@ pub async fn bgp_graceful_restart(w: &mut World) -> anyhow::Result<()> {
         "--redistribute",
     ])
     .await?;
-    a.wait_new(&added_gr_b, added_a, 60).await?;
+    a.wait_route_pat(added_a, &added_gr_b, 60).await?;
 
     log("killing router-a's nos-bgpd: its nos-ribd kept router-b's route, so it restarts gracefully");
     let deferring = "graceful restart: forwarding state preserved, deferring route selection";
@@ -621,7 +657,14 @@ async fn gr_b_route(a: &Router, held: bool) -> anyhow::Result<()> {
 async fn long_lived_graceful_restart(w: &World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let est = "bgp session established";
-    let removed_gr_b = format!("removed route prefix={GR_B_PREFIX}");
+    let removed_gr_b = RoutePat {
+        prefix: GR_B_PREFIX,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
     let retaining = format!("peer down, retaining routes as stale peer={IP_B}");
     let llgr_flags = [
         "--gr-restart-time",
@@ -650,7 +693,7 @@ async fn long_lived_graceful_restart(w: &World) -> anyhow::Result<()> {
 
     log("dropping TCP 179 at router-a: the hold timer ends the session, routes stay stale, then long-lived stale");
     w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
-    let (ret_a, removed_a) = (a.count(&retaining), a.count(&removed_gr_b));
+    let (ret_a, removed_a) = (a.count(&retaining), a.events.cursor());
     super::bfd::tc(&w.dock, &["qdisc", "add", "dev", "eth0", "clsact"]).await?;
     let mut dropped = Ok(String::new());
     for side in ["dport", "sport"] {
@@ -685,13 +728,13 @@ async fn long_lived_graceful_restart(w: &World) -> anyhow::Result<()> {
         .await?;
         gr_b_route(a, true).await?;
         // Still in the kernel while long-lived.
-        a.assert_absent(&removed_gr_b, removed_a).await?;
+        a.assert_no_route_pat(removed_a, &removed_gr_b)?;
         wait_peer(a, IP_B.s(), "no stale routes left", 40, |p| {
             p["stale_prefixes"] == 0 && p["status"] != "LlgrStale"
         })
         .await?;
         gr_b_route(a, false).await?;
-        a.wait_new(&removed_gr_b, removed_a, 20).await
+        a.wait_route_pat(removed_a, &removed_gr_b, 20).await
     }
     .await;
     let est_a = a.count(est);
@@ -726,9 +769,23 @@ async fn long_lived_graceful_restart(w: &World) -> anyhow::Result<()> {
 /// route is never removed from router-a's kernel meanwhile.
 pub async fn ribd_crash_hold(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
-    let removed_gr_b = format!("removed route prefix={GR_B_PREFIX}");
-    let added_gr_b = format!("added route prefix={GR_B_PREFIX}");
-    let added_a = a.count(&added_gr_b);
+    let removed_gr_b = RoutePat {
+        prefix: GR_B_PREFIX,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    let added_gr_b = RoutePat {
+        prefix: GR_B_PREFIX,
+        installed: true,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    let added_a = a.events.cursor();
     b.provision(&[
         "--static-route",
         GR_B_PREFIX,
@@ -737,18 +794,17 @@ pub async fn ribd_crash_hold(w: &mut World) -> anyhow::Result<()> {
         "--redistribute",
     ])
     .await?;
-    a.wait_new(&added_gr_b, added_a, 60).await?;
+    a.wait_route_pat(added_a, &added_gr_b, 60).await?;
 
     log("SIGKILL router-a's nos-ribd: the kernel keeps router-b's route through the hold");
     let hold = "startup hold: keeping existing kernel routes";
     let released = "startup hold released";
-    let (hold_a, released_a, removed_a) =
-        (a.count(hold), a.count(released), a.count(&removed_gr_b));
+    let (hold_a, released_a, removed_a) = (a.count(hold), a.count(released), a.events.cursor());
     w.dock.kill_process("router-a", "nos-ribd").await?;
     a.wait_new(hold, hold_a, 60).await?;
     a.wait_new(released, released_a, 90).await?;
     // The release applies the kernel table at once.
-    a.assert_absent(&removed_gr_b, removed_a).await?;
+    a.assert_no_route_pat(removed_a, &removed_gr_b)?;
     a.established().await?;
 
     Box::pin(hold_removes_own_routes(w)).await?;
@@ -757,9 +813,9 @@ pub async fn ribd_crash_hold(w: &mut World) -> anyhow::Result<()> {
 
     let (a, b) = (w.a()?, w.b()?);
     log("router-b stops redistributing its own prefix");
-    let removed_a = a.count(&removed_gr_b);
+    let removed_a = a.events.cursor();
     b.provision(&["--remove-static-route", GR_B_PREFIX]).await?;
-    a.wait_new(&removed_gr_b, removed_a, 60).await
+    a.wait_route_pat(removed_a, &removed_gr_b, 60).await
 }
 
 const HOLD_KEEPING: &str = "startup hold: keeping existing kernel routes";
@@ -831,13 +887,20 @@ fn hold_static() -> Vec<&'static str> {
 /// its predecessor's (router-b's, `nos-bgpd` frozen so it cannot re-push).
 async fn hold_removes_own_routes(w: &World) -> anyhow::Result<()> {
     let a = w.a()?;
-    let added = format!("added route prefix={HOLD_STATIC} ");
+    let added = RoutePat {
+        prefix: HOLD_STATIC,
+        installed: true,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
     let removed = format!("removed route prefix={HOLD_STATIC} ");
     let removed_gr_b = format!("removed route prefix={GR_B_PREFIX} ");
     let held = "reconciling kernel routes .*held=[1-9]";
-    let base = a.count(&added);
+    let base = a.events.cursor();
     a.provision(&hold_static()).await?;
-    a.wait_new(&added, base, 60).await?;
+    a.wait_route_pat(base, &added, 60).await?;
 
     log("#1894 A: freeze router-a's nos-bgpd, SIGKILL nos-ribd, then withdraw its own static");
     let (hold_a, rel_a, rm_a, held_a) = (
@@ -872,12 +935,19 @@ async fn hold_removes_own_routes(w: &World) -> anyhow::Result<()> {
 /// hold, so it does not delete the predecessor's statics.
 async fn hold_covers_an_early_push(w: &World) -> anyhow::Result<()> {
     let a = w.a()?;
-    let added = format!("added route prefix={HOLD_STATIC} ");
+    let added = RoutePat {
+        prefix: HOLD_STATIC,
+        installed: true,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
     let removed = format!("removed route prefix={HOLD_STATIC} ");
     let push = "applying bgp-pushed routes to kernel table=rt1";
-    let base = a.count(&added);
+    let base = a.events.cursor();
     a.provision(&hold_static()).await?;
-    a.wait_new(&added, base, 60).await?;
+    a.wait_route_pat(base, &added, 60).await?;
 
     log("#1894 D: freeze router-a's nos-configd, SIGKILL nos-ribd: nos-bgpd pushes first");
     let mark = a.log_mark();
@@ -923,9 +993,16 @@ async fn hold_covers_an_early_push(w: &World) -> anyhow::Result<()> {
 async fn no_hold_on_an_empty_table(w: &World) -> anyhow::Result<()> {
     let a = w.a()?;
     let added = format!("added route prefix={HOLD_STATIC} ");
-    let added_gr_b = format!("added route prefix={GR_B_PREFIX} ");
+    let added_gr_b = RoutePat {
+        prefix: GR_B_PREFIX,
+        installed: true,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
     let table = RT1_KERNEL_TABLE.to_string();
-    let (add_a, add_b) = (a.count(&added), a.count(&added_gr_b));
+    let (add_a, add_b) = (a.count(&added), a.events.cursor());
     // Lossless (docker logs): the REST follower can miss lines while REST restarts.
     let hold_out = stdout_count(w, "router-a", HOLD_KEEPING).await?;
     log("#1894 B: flush router-a's NOS routes behind a frozen nos-ribd, then SIGKILL it");
@@ -942,7 +1019,7 @@ async fn no_hold_on_an_empty_table(w: &World) -> anyhow::Result<()> {
     .await?;
     w.dock.kill_process("router-a", "nos-ribd").await?;
     a.wait_new(&added, add_a, 60).await?;
-    a.wait_new(&added_gr_b, add_b, 60).await?;
+    a.wait_route_pat(add_b, &added_gr_b, 60).await?;
     tokio::time::sleep(Duration::from_secs(2)).await;
     let held = stdout_count(w, "router-a", HOLD_KEEPING).await? - hold_out;
     if held > 0 {
@@ -11659,8 +11736,15 @@ async fn symmetric_irb(w: &World, flags_a: &[String], flags_b: &[String]) -> any
     log(format!("router-b's {vx}: {}", captured.trim()));
 
     log("router-b stops redistributing arp: router-a removes the host route");
-    let removed = format!("removed route prefix={host_route}");
-    let base = a.count(&removed);
+    let removed = RoutePat {
+        prefix: &host_route,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    let base = a.events.cursor();
     b.edit(|c| {
         if let Some(d) = c
             .broadcast_domains
@@ -11672,7 +11756,7 @@ async fn symmetric_irb(w: &World, flags_a: &[String], flags_b: &[String]) -> any
         Ok(())
     })
     .await?;
-    a.wait_new(&removed, base, 30).await?;
+    a.wait_route_pat(base, &removed, 30).await?;
 
     anycast_gateway(w).await?;
 
@@ -12631,7 +12715,14 @@ async fn l3_ecmp(w: &World) -> anyhow::Result<()> {
     let p = L3_SUBNET_B.s();
     let both = format!("added route prefix={p} gateway={IP_B},{IP_G} next_hops=2 .*nexthop_group=");
     let one = format!("added route prefix={p} gateway={IP_B} next_hops=1 ");
-    let removed = format!("removed route prefix={p}");
+    let removed = RoutePat {
+        prefix: p,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
     let learned = format!("evpn route learned peer={IP_G} route_type=5 .*{p}");
     let (learned_base, both_base) = (a.count(&learned), a.count(&both));
     gobgp(
@@ -12687,10 +12778,10 @@ async fn l3_ecmp(w: &World) -> anyhow::Result<()> {
     a.wait_new(&both, both_base, 60).await?;
 
     log("ecmp: the second path withdrawn, the group shrinks without a route flap");
-    let (one_base, removed_base) = (a.count(&one), a.count(&removed));
+    let (one_base, removed_base) = (a.count(&one), a.events.cursor());
     gobgp(w, &["global", "rib", "del", "all", "-a", "evpn"]).await?;
     a.wait_new(&one, one_base, 60).await?;
-    a.assert_absent(&removed, removed_base).await?;
+    a.assert_no_route_pat(removed_base, &removed)?;
     ping_until(w, CE_HOST, L3_HOST_IP_B.s(), 30).await?;
     Ok(())
 }
@@ -13952,15 +14043,22 @@ pub async fn bgp_route_tag(w: &mut World) -> anyhow::Result<()> {
 
     log("restoring router-b's config and router-a's untagged redistribution");
     let withdrawn = format!("loc-rib route for {ROUTE_TAG_PREFIX_B} withdrawn");
-    let removed = format!("removed route prefix={ROUTE_TAG_PREFIX_B} ");
-    let (withdrawn_n, removed_n) = (a.count(&withdrawn), a.count(&removed));
+    let removed = RoutePat {
+        prefix: ROUTE_TAG_PREFIX_B,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    let (withdrawn_n, removed_n) = (a.count(&withdrawn), a.events.cursor());
     b.edit(|config| {
         *config = saved;
         Ok(())
     })
     .await?;
     a.wait_new(&withdrawn, withdrawn_n, 60).await?;
-    a.wait_new(&removed, removed_n, 60).await?;
+    a.wait_route_pat(removed_n, &removed, 60).await?;
     // The tag change re-sends the route: waited for here, so that UPDATE does
     // not land in the next phase's quiet window.
     let learned_n = b.count_fresh(&learned()).await;

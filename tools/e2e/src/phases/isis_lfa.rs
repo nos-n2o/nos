@@ -13,6 +13,7 @@ use super::frr::{frr_dump_on_err, frr_start};
 use super::isis_frr::{route_row, rows, FRR_LO4, FRR_NET, SHOW_NEIGHBORS, SHOW_ROUTES};
 use super::ospf::{ring_link, ring_loopback, RING};
 use crate::consts::*;
+use crate::events::RoutePat;
 use crate::router::{log, strings, Id, Router, A, C, D, E};
 use crate::world::World;
 
@@ -250,7 +251,14 @@ pub async fn isis_lfa(w: &mut World) -> anyhow::Result<()> {
             .await?;
         let via_c = |b: Option<&str>| b.is_some_and(|b| b.starts_with("10.78.1.2 dev "));
         let backup = format!("added route prefix={FRR_LO4} .*source=Some(Isis) backup=true");
-        let removed = format!("removed route prefix={FRR_LO4} .*backup=true");
+        let removed = RoutePat {
+            prefix: FRR_LO4,
+            installed: false,
+            source: None,
+            next_hops: None,
+            backup: Some(true),
+            discard: None,
+        };
 
         log("router-a: FRR's loopback direct, backup via router-c");
         let v = a
@@ -266,13 +274,13 @@ pub async fn isis_lfa(w: &mut World) -> anyhow::Result<()> {
         a.wait_new(&backup, 0, 30).await?;
 
         log("router-c overloaded: not an alternate (RFC 5286 section 3.5)");
-        let r0 = a.count(&removed);
+        let r0 = a.events.cursor();
         overload(c, true).await?;
         a.wait_state(SHOW_ROUTES, 60, |v| {
             first_hop(v, FRR_LO4).is_some() && field(v, FRR_LO4, "backup").is_none()
         })
         .await?;
-        a.wait_new(&removed, r0, 30).await?;
+        a.wait_route_pat(r0, &removed, 30).await?;
         log("router-c's overload bit cleared: the backup is back");
         let b0 = a.count(&backup);
         overload(c, false).await?;
