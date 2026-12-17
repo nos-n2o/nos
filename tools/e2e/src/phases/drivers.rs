@@ -1678,9 +1678,15 @@ async fn lacp_v2(w: &World, both: &[&str]) -> anyhow::Result<()> {
             bail!("{}: unexpected v2 summary: {s}", r.name());
         }
     }
-    a.wait(&format!(
-        "lacp conversations pushed aggregate={LACP_AGGREGATE} links=2"
-    ))
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "lacp-conversations-pushed",
+        &[
+            ("aggregate".to_string(), LACP_AGGREGATE.to_string()),
+            ("links".to_string(), "2".to_string()),
+        ],
+        90,
+    )
     .await?;
 
     log("router-b numbers its members the other way round: still Agreed, one end adopts the other's Link_Numbers");
@@ -2246,9 +2252,16 @@ pub async fn micro_bfd(w: &mut World) -> anyhow::Result<()> {
     log("micro-bfd sessions reach Up on every member, then the members are enslaved");
     for (r, peer) in [(a, ip_b), (b, ip_a)] {
         for iface in ["eth1", "eth2"] {
-            r.wait(&format!(
-                "bfd session up aggregate={MICRO_AGGREGATE} member={iface} peer={peer}"
-            ))
+            r.wait_ms(
+                crate::events::Cursor::START,
+                "bfd-session-up",
+                &[
+                    ("aggregate".to_string(), MICRO_AGGREGATE.to_string()),
+                    ("member".to_string(), iface.to_string()),
+                    ("peer".to_string(), peer.to_string()),
+                ],
+                90,
+            )
             .await?;
         }
     }
@@ -2435,7 +2448,7 @@ pub async fn micro_bfd_lacp(w: &mut World) -> anyhow::Result<()> {
         a.count(&empty_set),
         a.count(&stopped),
         a.count(&started),
-        a.count("bfd session admin down sent peer="),
+        a.events.cursor(),
     );
     a.provision(&flags(MICRO_ADDRESS_A, ip_b, "active")).await?;
     b.provision(&flags(MICRO_ADDRESS_B, ip_a, "active")).await?;
@@ -2456,8 +2469,13 @@ pub async fn micro_bfd_lacp(w: &mut World) -> anyhow::Result<()> {
         .await?;
     a.wait_new(&empty_set, empty_base, 60).await?;
     a.wait_new(&stopped, stop_base, 10).await?;
-    a.wait_new("bfd session admin down sent peer=", admin_base, 10)
-        .await?;
+    a.wait_ms(
+        admin_base,
+        "bfd-session-admin-down-sent",
+        &[("peer".to_string(), String::new())],
+        10,
+    )
+    .await?;
     micro_sessions_are(a, &[], 10).await?;
     // Removed by the gate, not timed out: the peer heard AdminDown.
     // The sessions are gone, so none can time out later.
@@ -2753,7 +2771,7 @@ pub async fn lldp(w: &mut World) -> anyhow::Result<()> {
 
     // Tear down. The baseline is taken here: every restart above also logs a
     // "link stopped" line.
-    let stopped = a.count("lldp link stopped interface=eth1");
+    let stopped = a.events.cursor();
     a.provision(&host("router-a", &["--no-lldp-transmit-interface", "eth1"]))
         .await?;
     b.provision(&host(
@@ -2766,8 +2784,13 @@ pub async fn lldp(w: &mut World) -> anyhow::Result<()> {
         ],
     ))
     .await?;
-    a.wait_new("lldp link stopped interface=eth1", stopped, 30)
-        .await?;
+    a.wait_ms(
+        stopped,
+        "lldp-link-stopped",
+        &[("interface".to_string(), "eth1".to_string())],
+        30,
+    )
+    .await?;
 
     w.unlink_veths().await;
     Ok(())
@@ -3880,9 +3903,9 @@ pub async fn stp_protections(w: &mut World) -> anyhow::Result<()> {
     // A restarted nos-stpd must not release what nos-interfaced still holds
     // down (#697): the full (here: manual) recovery applies again.
     log("nos-stpd restart: the err-disabled port stays down");
-    let (applied, up) = (a.count("spanning tree plan applied"), a.count(RECOVERED));
+    let (applied, up) = (a.events.cursor(), a.count(RECOVERED));
     w.dock.kill_process("router-a", "nos-stpd").await?;
-    a.wait_new("spanning tree plan applied", applied, 40)
+    a.wait_ms(applied, "spanning-tree-plan-applied", &[], 40)
         .await?;
     // quiet: a restarted nos-stpd can push a release after its plan line
     a.assert_quiet(RECOVERED, up, 8).await?;
@@ -5427,8 +5450,13 @@ pub async fn rest(w: &mut World) -> anyhow::Result<()> {
                 bail!("a confirmed commit was rolled back anyway: {running}");
             }
         } else {
-            a.wait("confirmed commit not confirmed in time, rolling back")
-                .await?;
+            a.wait_ms(
+                crate::events::Cursor::START,
+                "confirmed-commit-not-confirmed-in-time-rolling-back",
+                &[],
+                90,
+            )
+            .await?;
             let mut back = false;
             for _ in 0..40 {
                 let running = a.rest_expect(Method::GET, "/v1/config", None, 200).await?;
@@ -8794,7 +8822,7 @@ async fn udld_steps(w: &World, a: &Router, b: &Router) -> anyhow::Result<()> {
 
     // One-way: nothing leaves router-a's eth1, so router-b hears nothing from it. Egress,
     // not ingress: the UDLD socket is an AF_PACKET tap, which sees a frame before tc ingress.
-    let base = a.count("udld err-disabled the link");
+    let base = a.events.cursor();
     let dock = &w.dock;
     for cmd in [
         &["tc", "qdisc", "add", "dev", "eth1", "clsact"][..],
@@ -8807,7 +8835,8 @@ async fn udld_steps(w: &World, a: &Router, b: &Router) -> anyhow::Result<()> {
     // timer: holdtime 3 x 7 s message interval, then one tick
     a.wait_state("/v1/udld", 60, state_is("unidirectional"))
         .await?;
-    a.wait_new("udld err-disabled the link", base, 10).await?;
+    a.wait_ms(base, "udld-err-disabled-the-link", &[], 10)
+        .await?;
     let st = a
         .wait_state("/v1/interfaces/eth1", 20, |v| {
             v["err_disabled"] == true

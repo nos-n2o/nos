@@ -312,11 +312,7 @@ pub async fn bfd(w: &mut World) -> anyhow::Result<()> {
     // #660: the VRF device deleted and recreated (a new ifindex) leaves the
     // session's transmit and the table's receive sockets on the dead index.
     log("#660: router-a's VRF deleted and recreated: sockets rebuilt, the session returns");
-    let (n_tx, n_rx, n_up_a) = (
-        a.count("bfd transmit socket recreated"),
-        a.count("bfd receive socket recreated table="),
-        a.count(&up_a),
-    );
+    let (n_tx, n_rx, n_up_a) = (a.events.cursor(), a.events.cursor(), a.count(&up_a));
     // `nos-ribd` and `nos-interfaced` put the VRF and the enslavement back.
     w.dock
         .ip(
@@ -326,10 +322,15 @@ pub async fn bfd(w: &mut World) -> anyhow::Result<()> {
             &["link", "del", BFD_VRF],
         )
         .await?;
-    a.wait_new("bfd transmit socket recreated", n_tx, 30)
+    a.wait_ms(n_tx, "bfd-transmit-socket-recreated", &[], 30)
         .await?;
-    a.wait_new("bfd receive socket recreated table=", n_rx, 30)
-        .await?;
+    a.wait_ms(
+        n_rx,
+        "bfd-receive-socket-recreated",
+        &[("table".to_string(), String::new())],
+        30,
+    )
+    .await?;
     a.wait_new(&up_a, n_up_a, 30).await?;
     // RFC 5881 §4 (#1839): the rebuilt socket keeps the session's source port.
     let sport = |what: &str| -> anyhow::Result<String> {
@@ -619,7 +620,13 @@ pub async fn bfd_padded(w: &mut World) -> anyhow::Result<()> {
     );
     frr_start(w, "router-f", NET, IP_G.s(), &["bfdd"], "", &conf).await?;
     a.provision(&bfd_route(BFD_PREFIX_F, IP_G.s())).await?;
-    a.wait(&format!("bfd session up peer={IP_G}")).await?;
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "bfd-session-up",
+        &[("peer".to_string(), IP_G.to_string())],
+        90,
+    )
+    .await?;
     session_is(a, IP_G.s(), "Up", None, 5).await?;
     w.dock.container_remove("router-f").await;
     Ok(())
@@ -734,7 +741,13 @@ pub async fn bfd_sbfd(w: &mut World) -> anyhow::Result<()> {
     start_frr_bfd(w).await?;
     let (a, b) = (w.a()?, w.b()?);
     a.provision(&bfd_route(BFD_PREFIX_F, IP_G.s())).await?;
-    a.wait(&format!("bfd session up peer={IP_G}")).await?;
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "bfd-session-up",
+        &[("peer".to_string(), IP_G.to_string())],
+        90,
+    )
+    .await?;
 
     log("router-b answers for another discriminator: Down, route withdrawn, counted");
     let (n_down, n_removed, n_up, n_added, n_frr) = (
@@ -1014,10 +1027,28 @@ pub async fn bfd_demand(w: &mut World) -> anyhow::Result<()> {
     let down = format!("bfd session down peer={IP_B} diag=control-detection-time-expired");
 
     log("both Up; router-a asks for demand, router-b stops its periodic packets");
-    a.wait(&format!("bfd session up peer={IP_B}")).await?;
-    b.wait(&format!("bfd session up peer={IP_A}")).await?;
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "bfd-session-up",
+        &[("peer".to_string(), IP_B.to_string())],
+        90,
+    )
+    .await?;
+    b.wait_ms(
+        crate::events::Cursor::START,
+        "bfd-session-up",
+        &[("peer".to_string(), IP_A.to_string())],
+        90,
+    )
+    .await?;
     a.wait(&active).await?;
-    b.wait(&format!("bfd remote demand peer={IP_A}")).await?;
+    b.wait_ms(
+        crate::events::Cursor::START,
+        "bfd-remote-demand",
+        &[("peer".to_string(), IP_A.to_string())],
+        90,
+    )
+    .await?;
     let sa = session_json(a, IP_B.s()).await?;
     let sb = session_json(b, IP_A.s()).await?;
     anyhow::ensure!(sa["demand"] == true, "a demand: {sa}");
@@ -1037,11 +1068,7 @@ pub async fn bfd_demand(w: &mut World) -> anyhow::Result<()> {
     b.assert_quiet("bfd session down", n_b, 1).await?;
 
     log("dropping UDP 3784 on router-a: no Final, Down by the Poll Sequence alone");
-    let (n_down, n_up, n_act) = (
-        a.count(&down),
-        a.count("bfd session up peer="),
-        a.count(&active),
-    );
+    let (n_down, n_up, n_act) = (a.count(&down), a.events.cursor(), a.count(&active));
     w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
     tc(&w.dock, &["qdisc", "add", "dev", "eth0", "clsact"]).await?;
     let dropped = tc(
@@ -1061,15 +1088,21 @@ pub async fn bfd_demand(w: &mut World) -> anyhow::Result<()> {
     result?;
     lifted?;
     log("filter lifted: Up again with demand");
-    a.wait_new("bfd session up peer=", n_up, 30).await?;
+    a.wait_ms(
+        n_up,
+        "bfd-session-up",
+        &[("peer".to_string(), String::new())],
+        30,
+    )
+    .await?;
     a.wait_new(&active, n_act, 10).await?;
 
     log("demand removed: both resume, no flap");
-    let (n_end, n_down) = (a.count("bfd demand ended"), a.count("bfd session down"));
+    let (n_end, n_down) = (a.events.cursor(), a.count("bfd session down"));
     let mut off = bfd_route(BFD_PREFIX_B, IP_B.s());
     off.push("--no-bfd-demand".into());
     a.provision(&off).await?;
-    a.wait_new("bfd demand ended", n_end, 10).await?;
+    a.wait_ms(n_end, "bfd-demand-ended", &[], 10).await?;
     let before = tx_packets(b, IP_A.s()).await?;
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     anyhow::ensure!(

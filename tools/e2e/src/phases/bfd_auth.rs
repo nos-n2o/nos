@@ -85,7 +85,13 @@ pub async fn bfd_auth(w: &mut World) -> anyhow::Result<()> {
 
     log("matching meticulous-sha1 keys: Up, REST shows the method and key id, not the key");
     a.wait(&up_a).await?;
-    b.wait(&format!("bfd session up peer={IP_A}")).await?;
+    b.wait_ms(
+        crate::events::Cursor::START,
+        "bfd-session-up",
+        &[("peer".to_string(), IP_A.to_string())],
+        90,
+    )
+    .await?;
     shows_auth(w, "MeticulousSha1", 1).await?;
 
     log("a wrong secret on router-a: Down, rejected packets logged, no Up for 10 s");
@@ -147,7 +153,13 @@ pub async fn bfd_auth(w: &mut World) -> anyhow::Result<()> {
     route.extend(strings(&["--bfd-interval-ms", "5000"]));
     a.provision(&route).await?;
     let up_g = format!("bfd session up peer={IP_G}");
-    a.wait(&format!("bfd auth failed peer={IP_G}")).await?;
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "bfd-auth-failed",
+        &[("peer".to_string(), IP_G.to_string())],
+        90,
+    )
+    .await?;
     // timer: frr bfd tx interval 5s
     a.assert_quiet(&up_g, 0, 8).await?;
 

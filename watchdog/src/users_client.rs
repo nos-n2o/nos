@@ -87,6 +87,7 @@ pub async fn follow_login_policy(
                         let p = cfg.login_policy;
                         max_failures.store(p.max_failures, std::sync::atomic::Ordering::Relaxed);
                         tracing::info!(
+                            evt = "broker-login-policy-applied",
                             max_failures = p.max_failures,
                             "broker login policy applied"
                         );

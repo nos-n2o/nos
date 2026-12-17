@@ -534,7 +534,7 @@ async fn main() -> anyhow::Result<()> {
         .init();
     nos_log_client::install_panic_hook();
 
-    info!(
+    info!(evt = "ipc-certificate-authority-ready",
         ca = %args.pki_dir.join("ca.crt").display(),
         leaf_lifetime_secs = args.pki_leaf_lifetime,
         rotate_every_secs = args.pki_rotate_every,

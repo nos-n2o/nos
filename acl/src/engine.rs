@@ -240,7 +240,7 @@ impl<D: Driver> Engine<D> {
             info!(interface = %dev, direction = %dir, acl = %name, "mirror pending");
         }
         self.installed.insert(key.clone(), at);
-        info!(interface = %dev, direction = %dir, acl = %name, chain, "acl attached");
+        info!(evt = "acl-attached", interface = %dev, direction = %dir, acl = %name, chain, "acl attached");
     }
 
     /// Reinstalls every ACL (or the named one) on its idle chain and
@@ -267,7 +267,7 @@ impl<D: Driver> Engine<D> {
                 n += 1;
             }
         }
-        info!(acl = %only.unwrap_or("*"), attachments = n, "acl counters cleared");
+        info!(evt = "acl-counters-cleared", acl = %only.unwrap_or("*"), attachments = n, "acl counters cleared");
         (found, n)
     }
 

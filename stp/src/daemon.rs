@@ -335,6 +335,7 @@ impl Daemon {
         let mut pvst_init = Vec::new();
         if let Some(p) = &plan {
             info!(
+                evt = "spanning-tree-plan-applied",
                 ports = p.ports.len(),
                 priority = p.priority,
                 "spanning tree plan applied"
@@ -454,9 +455,9 @@ impl Daemon {
             let carrier = !matches!(g, Gate::Down(_));
             if self.rt[i].carrier != Some(carrier) {
                 if carrier {
-                    info!(port = %cfg.name, "port carrier up");
+                    info!(evt = "port-carrier-up", port = %cfg.name, "port carrier up");
                 } else {
-                    info!(port = %cfg.name, "port carrier lost");
+                    info!(evt = "port-carrier-lost", port = %cfg.name, "port carrier lost");
                 }
             }
             if carrier {
@@ -563,9 +564,9 @@ impl Daemon {
                 let carrier = !matches!(gate(&self.links, &link), Gate::Down(_));
                 if self.prt[t][j].carrier != Some(carrier) {
                     if carrier {
-                        info!(port = %link, "port carrier up");
+                        info!(evt = "port-carrier-up", port = %link, "port carrier up");
                     } else {
-                        info!(port = %link, "port carrier lost");
+                        info!(evt = "port-carrier-lost", port = %link, "port carrier lost");
                     }
                 }
                 if !carrier && gate(&self.links, &link) == Gate::Down("absent") {

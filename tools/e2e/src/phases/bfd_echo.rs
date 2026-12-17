@@ -111,8 +111,20 @@ pub async fn bfd_echo(w: &mut World) -> anyhow::Result<()> {
     );
     super::frr::frr_start(w, "router-f", NET, IP_G.s(), &["bfdd"], "", &conf).await?;
     a.provision(&bfd_route(BFD_PREFIX_F, IP_G.s())).await?;
-    a.wait(&format!("bfd session up peer={IP_G}")).await?;
-    a.wait(&format!("bfd echo active peer={IP_G}")).await?;
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "bfd-session-up",
+        &[("peer".to_string(), IP_G.to_string())],
+        90,
+    )
+    .await?;
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "bfd-echo-active",
+        &[("peer".to_string(), IP_G.to_string())],
+        90,
+    )
+    .await?;
     echo_running(a, IP_G.s(), 20).await?;
     session_is(a, IP_G.s(), "Up", None, 5).await?;
     w.dock.container_remove("router-f").await;

@@ -236,7 +236,7 @@ fn log_pending(acl_rules: &[(String, String)], t: &Target, why: &Pending) {
         Pending::NoTable => "no table",
     };
     for (acl, rule) in acl_rules {
-        warn!(acl = %acl, rule = %rule, next_hop = ?t.next_hop, routing_table = ?t.table, reason, "pbr pending");
+        warn!(evt = "pbr-pending", acl = %acl, rule = %rule, next_hop = ?t.next_hop, routing_table = ?t.table, reason, "pbr pending");
     }
 }
 

@@ -336,7 +336,7 @@ impl Compiler {
 fn compile_logged(acl: &Acl, max_levels: usize) -> Option<Compiled> {
     match compile_within(acl, max_levels) {
         Ok(c) => {
-            info!(
+            info!(evt = "compiled-acl",
                 acl = %acl.name, rules = c.rules, filters = c.filters(),
                 levels = c.levels.len(), shadowed = c.shadowed.len(),
                 trailing = c.trailing.len(), "compiled acl"

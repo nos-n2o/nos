@@ -34,7 +34,8 @@ pub async fn ssh_hostkey(w: &mut World) -> anyhow::Result<()> {
     ])
     .await?;
     a.wait_new(FP, before, 60).await?;
-    a.wait("ssh listening").await?;
+    a.wait_ms(crate::events::Cursor::START, "ssh-listening", &[], 90)
+        .await?;
     a.wait("spawned process=nos-sshd.* mdwe=true").await?; // #1210
                                                            // #1211: nos-sshd runs as root, drops its own caps and is exempt from the trampoline.
     super::drivers::assert_sandbox(w, "nos-sshd", 0, None).await?;
@@ -164,7 +165,8 @@ pub async fn ssh_login_shell(w: &mut World) -> anyhow::Result<()> {
         &SSH_PORT.to_string(),
     ])
     .await?;
-    a.wait("ssh listening").await?;
+    a.wait_ms(crate::events::Cursor::START, "ssh-listening", &[], 90)
+        .await?;
     login_user(a, true).await?;
 
     log("ssh-login-shell: password login lands in nos, no login prompt");
@@ -252,7 +254,7 @@ pub async fn ssh_login_shell(w: &mut World) -> anyhow::Result<()> {
     if code == 0 || !out.contains("Permission denied") {
         bail!("the login shell's environ must be unreadable by its owner, got ({code}): {out:?}");
     }
-    let refused = a.count("login ticket refused");
+    let refused = a.events.cursor();
     let bogus = nos_proto::ticket_to_env(&[0x5a; nos_proto::LOGIN_TICKET_LEN]);
     let (_, out) = w
         .dock
@@ -270,7 +272,7 @@ pub async fn ssh_login_shell(w: &mut World) -> anyhow::Result<()> {
     if !out.contains("session ticket not accepted") {
         bail!("an unknown ticket must be refused, got: {out}");
     }
-    a.wait_new("login ticket refused", refused, 15).await?;
+    a.wait_ms(refused, "login-ticket-refused", &[], 15).await?;
 
     log("ssh-login-shell: deleting the user cuts it off");
     let gone = format!("certificates revoked role=user name={LOGIN_USER}");
@@ -290,7 +292,7 @@ pub async fn ssh_login_shell(w: &mut World) -> anyhow::Result<()> {
     drop(ssh);
 
     log("ssh-login-shell: wrong password and unknown user are rejected");
-    let rejected = a.count("login rejected");
+    let rejected = a.events.cursor();
     for user in [E2E_USER, PAM_UNKNOWN_USER] {
         if Ssh::password(ip, SSH_PORT, user, PAM_WRONG_PASSWORD)
             .await?
@@ -299,7 +301,7 @@ pub async fn ssh_login_shell(w: &mut World) -> anyhow::Result<()> {
             bail!("{user} must not log in with a wrong password");
         }
     }
-    a.wait_new("login rejected", rejected, 15).await?;
+    a.wait_ms(rejected, "login-rejected", &[], 15).await?;
 
     radius_accounts(w, ip).await?;
 
@@ -508,7 +510,8 @@ pub async fn ssh(w: &mut World) -> anyhow::Result<()> {
         &SSH_PORT.to_string(),
     ])
     .await?;
-    a.wait("ssh listening").await?;
+    a.wait_ms(crate::events::Cursor::START, "ssh-listening", &[], 90)
+        .await?;
 
     log("ssh: listening on the VRF address only");
     let (_, t4) = w.dock.exec("router-a", &["cat", "/proc/net/tcp"]).await?;

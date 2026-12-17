@@ -647,9 +647,16 @@ pub async fn evpn_oism_ipmg(w: &mut World) -> anyhow::Result<()> {
     if code != 0 {
         bail!("the source host cannot ping router-c's bd-s SVI: {out}");
     }
-    a.wait(&format!(
-        "oism relayed sources changed table={L3_TABLE} domain=bd-s sources={IPMG_SOURCE}"
-    ))
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "oism-relayed-sources-changed",
+        &[
+            ("table".to_string(), L3_TABLE.to_string()),
+            ("domain".to_string(), "bd-s".to_string()),
+            ("sources".to_string(), IPMG_SOURCE.to_string()),
+        ],
+        90,
+    )
     .await?;
 
     log(format!(
@@ -964,9 +971,16 @@ pub async fn evpn_oism_peg(w: &mut World) -> anyhow::Result<()> {
     peg_router(b, false).await?;
     a.wait_state("/v1/pim/neighbors", 90, |v| v.to_string().contains(PEG_F))
         .await?;
-    a.wait(&format!(
-        "oism peg dr changed table={L3_TABLE} domain=bd-a dr=true"
-    ))
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "oism-peg-dr-changed",
+        &[
+            ("table".to_string(), L3_TABLE.to_string()),
+            ("domain".to_string(), "bd-a".to_string()),
+            ("dr".to_string(), "true".to_string()),
+        ],
+        90,
+    )
     .await?;
 
     log("section 7: PIM on bd-p's SVIs, the two routers are neighbours over it, one DR");
@@ -976,9 +990,16 @@ pub async fn evpn_oism_peg(w: &mut World) -> anyhow::Result<()> {
     }
     // router-b (the higher address) was DR from the start: only router-a
     // logs a change, to router-b.
-    a.wait(&format!(
-        "pim dr changed table={L3_TABLE} interface=.* dr=10.209.0.2"
-    ))
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "pim-dr-changed",
+        &[
+            ("table".to_string(), L3_TABLE.to_string()),
+            ("interface".to_string(), String::new()),
+            ("dr".to_string(), "10.209.0.2".to_string()),
+        ],
+        90,
+    )
     .await?;
     b.assert_absent("pim dr changed table=tenant interface=.* dr=10.209.0.1", 0)
         .await?;
@@ -1059,9 +1080,16 @@ pub async fn evpn_oism_peg(w: &mut World) -> anyhow::Result<()> {
         PEG_G_EXT,
     )
     .await?;
-    a.wait(&format!(
-        "oism remote interest changed table={L3_TABLE} domain=sbd flows={PEG_SOURCE_F},{PEG_G_EXT}"
-    ))
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "oism-remote-interest-changed",
+        &[
+            ("table".to_string(), L3_TABLE.to_string()),
+            ("domain".to_string(), "sbd".to_string()),
+            ("flows".to_string(), format!("{PEG_SOURCE_F},{PEG_G_EXT}")),
+        ],
+        90,
+    )
     .await?;
     let mut got = (0, 0);
     for _ in 0..3 {

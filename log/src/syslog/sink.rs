@@ -131,14 +131,14 @@ impl Drops {
 
     fn connected(&mut self, transport: &str) {
         self.failing = None;
-        info!(server = %self.name, transport, "syslog connected");
+        info!(evt = "syslog-connected", server = %self.name, transport, "syslog connected");
     }
 
     /// A TLS session is up: what it negotiated is visible in the log, and a
     /// TLS 1.2 one (always classical key exchange) is called out.
     fn connected_tls(&mut self, n: &nos_pki::syslog::Negotiated) {
         self.failing = None;
-        info!(
+        info!(evt = "syslog-connected",
             server = %self.name, version = %n.version, kx = %n.kx, suite = %n.suite,
             peer_key = %n.peer_key, "syslog connected"
         );
@@ -151,7 +151,7 @@ impl Drops {
     fn state_change(&mut self, failure: Option<String>) {
         if failure != self.failing {
             if let Some(f) = &failure {
-                warn!(server = %self.name, error = %f, "syslog collector unavailable");
+                warn!(evt = "syslog-collector-unavailable", server = %self.name, error = %f, "syslog collector unavailable");
             }
             self.failing = failure;
         }

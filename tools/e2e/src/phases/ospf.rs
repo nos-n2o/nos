@@ -8995,7 +8995,13 @@ async fn bfd_scenario(w: &mut World, s: BfdScenario) -> anyhow::Result<()> {
     b.provision_flags(&with(&s.base_b, &[on.clone(), s.loopback.clone()].concat()))
         .await?;
     a.wait_new(&up, 0, 30).await?;
-    b.wait("bfd session up peer=").await?;
+    b.wait_ms(
+        crate::events::Cursor::START,
+        "bfd-session-up",
+        &[("peer".to_string(), String::new())],
+        90,
+    )
+    .await?;
     a.wait_new(&add, 0, 60).await?;
     a.assert_absent(&torn, torn_a).await?;
     quiet_settled(b, &torn, torn_b).await?;

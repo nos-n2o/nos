@@ -70,7 +70,7 @@ async fn main() -> anyhow::Result<()> {
         .build();
     // Handed over by nos-watchdogd on stdin; there is no plaintext fallback.
     let identity = Identity::from_stdin().context("reading this daemon's ipc identity")?;
-    info!(peer = ?identity.peer(), "ipc identity loaded");
+    info!(evt = "ipc-identity-loaded", peer = ?identity.peer(), "ipc identity loaded");
     info!(
         listen_socket = %args.listen_socket.display(),
         capacity = args.capacity,

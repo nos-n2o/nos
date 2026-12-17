@@ -551,7 +551,7 @@ fn follow_link(
             && !port.neighbors.is_empty()
         {
             port.neighbors = NeighborTable::default();
-            info!(interface = %cfg.interface, reason, "lldp neighbors flushed");
+            info!(evt = "lldp-neighbors-flushed", interface = %cfg.interface, reason, "lldp neighbors flushed");
         }
     }
     match needs_reopen(*opened_epoch, socket.is_some(), table, &cfg.interface) {
@@ -603,7 +603,7 @@ pub async fn run(
     // Read before the open: a bump racing it only causes a spare reopen.
     let mut opened_epoch = links.borrow().epoch(&cfg.interface);
     let mut socket = Some(socket::open(&cfg.interface, cfg.destination)?);
-    info!(
+    info!(evt = "lldp-link-started",
         interface = %cfg.interface, transmit = cfg.transmit, receive = cfg.receive,
         tx_interval_secs = cfg.tx_interval.as_secs(), ttl_secs = cfg.ttl_secs,
         "lldp link started"
@@ -709,7 +709,7 @@ pub async fn run(
     if let Some(port) = ports.lock().unwrap().get_mut(&cfg.interface) {
         port.neighbors = NeighborTable::default();
     }
-    info!(interface = %cfg.interface, "lldp link stopped");
+    info!(evt = "lldp-link-stopped", interface = %cfg.interface, "lldp link stopped");
     result
 }
 

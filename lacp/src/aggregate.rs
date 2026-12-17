@@ -704,7 +704,7 @@ async fn selection_loop(
         let agreement = resolved.agreement;
         if last_agreement != Some(agreement) {
             let (state, reason) = agreement.label();
-            info!(aggregate = %aggregate, state = %state, reason = %reason, "lacp conversation agreement");
+            info!(evt = "lacp-conversation-agreement", aggregate = %aggregate, state = %state, reason = %reason, "lacp conversation agreement");
             last_agreement = Some(agreement);
         }
 
@@ -759,7 +759,7 @@ async fn selection_loop(
             }
             if let Some(new) = &picked.chosen {
                 let secs = fb_cfg.get(new).map_or(0, |c| c.1.as_secs());
-                info!(interface = %new, timeout = secs, "lacp fallback active");
+                info!(evt = "lacp-fallback-active", interface = %new, timeout = secs, "lacp fallback active");
             }
             fallback_current.lock().unwrap().clone_from(&picked.chosen);
         }
@@ -842,7 +842,7 @@ async fn push(
     last: Option<&Want>,
 ) -> bool {
     if last.is_none_or(|l| l.members != want.members) {
-        info!(aggregate = %aggregate, members = want.members.len(), "lacp reconciled aggregate members");
+        info!(evt = "lacp-reconciled-aggregate-members", aggregate = %aggregate, members = want.members.len(), "lacp reconciled aggregate members");
         let msg = LacpPush::Members(LacpAggregateMembers {
             aggregate: aggregate.to_string(),
             active_members: want.members.clone(),
@@ -866,7 +866,7 @@ async fn push(
     if last.is_none_or(|l| {
         l.conversations != want.conversations || l.discard_wrong != want.discard_wrong
     }) {
-        info!(aggregate = %aggregate, links = want.conversations.len(), discard_wrong = want.discard_wrong, "lacp conversations pushed");
+        info!(evt = "lacp-conversations-pushed", aggregate = %aggregate, links = want.conversations.len(), discard_wrong = want.discard_wrong, "lacp conversations pushed");
         let msg = LacpPush::Conversations(LacpAggregateConversations {
             aggregate: aggregate.to_string(),
             links: want.conversations.clone(),

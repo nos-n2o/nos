@@ -223,7 +223,7 @@ async fn drive<L: FrameLink>(
             // ifindex; `reconcile` respawns the task.
             Ok(()) = links_rx.changed() => {
                 if recreated(&links_rx.borrow_and_update(), &p.config.interface, opened_epoch) {
-                    warn!(interface = %p.config.interface, "lacp interface recreated, link task exiting");
+                    warn!(evt = "lacp-interface-recreated-link-task-exiting", interface = %p.config.interface, "lacp interface recreated, link task exiting");
                     p.detach();
                     return;
                 }

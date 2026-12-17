@@ -213,7 +213,7 @@ async fn dispatch_unmasked(
                 let claim = effective_claim(caller, actor.as_ref());
                 let who = effective_actor(caller, actor);
                 crate::accounting::record(&who, &name);
-                info!(transaction = ?name, actor = ?who, claim = ?claim, confirm_timeout = ?confirm_timeout, "config commit audit");
+                info!(evt = "config-commit-audit", transaction = ?name, actor = ?who, claim = ?claim, confirm_timeout = ?confirm_timeout, "config commit audit");
                 for w in &warnings {
                     warn!(transaction = ?name, warning = %w, "commit warning");
                 }

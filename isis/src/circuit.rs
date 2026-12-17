@@ -165,7 +165,7 @@ pub(crate) fn log_events(name: &str, events: &[Event]) {
                 system_id,
                 reason,
             } => {
-                info!(interface = %name, level = %level, neighbor = %system_id, reason, "isis adjacency down");
+                info!(evt = "isis-adjacency-down", interface = %name, level = %level, neighbor = %system_id, reason, "isis adjacency down");
             }
             Event::Restart {
                 level,
