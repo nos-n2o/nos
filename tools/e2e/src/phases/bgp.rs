@@ -10888,16 +10888,30 @@ pub async fn evpn_dataplane(w: &mut World) -> anyhow::Result<()> {
             .await
         }
     };
+    let (jcur_d, jcur_n) = (dfr.events.cursor(), ndfr.events.cursor());
     report("join").await?;
-    dfr.wait(&format!(
-        "igmp sync originated type=7 domain={EVPN_DOMAIN} esi={ESI} group={GROUP}"
-    ))
-    .await?;
-    ndfr.wait(&format!(
-        "igmp sync installed domain={EVPN_DOMAIN} esi={ESI} group={GROUP} port={}",
-        ndf.bond
-    ))
-    .await?;
+    let join = |op: nos_proto::IgmpSyncOp| {
+        move |e: &nos_proto::TelemetryEvent| {
+            matches!(&e.kind, nos_proto::EventKind::IgmpSync { op: o, domain, group }
+                if *o == op && domain == EVPN_DOMAIN && group == GROUP)
+        }
+    };
+    dfr.events
+        .next(
+            jcur_d,
+            "igmp sync originated",
+            30,
+            join(nos_proto::IgmpSyncOp::JoinOriginated),
+        )
+        .await?;
+    ndfr.events
+        .next(
+            jcur_n,
+            "igmp sync installed",
+            30,
+            join(nos_proto::IgmpSyncOp::Installed),
+        )
+        .await?;
     // RFC 9251 §9.5 (#1788): the Type 7 on the peer carries the ES-Import RT and
     // the EVI-RT, no route target of the domain.
     let t7 = ndfr
@@ -10996,30 +11010,46 @@ pub async fn evpn_dataplane(w: &mut World) -> anyhow::Result<()> {
         );
     }
     log("igmp sync: the leave is originated as a Type 8; the other PE arms one Leave timer and drops the group");
-    let timer =
-        format!("igmp sync leave timer started domain={EVPN_DOMAIN} esi={ESI} group={GROUP}");
-    let (timer_base, removed_base) = (
-        ndfr.count(&timer),
-        ndfr.count(&format!(
-            "igmp sync removed domain={EVPN_DOMAIN} esi={ESI} group={GROUP}"
-        )),
-    );
+    let sync = |op: nos_proto::IgmpSyncOp| {
+        move |e: &nos_proto::TelemetryEvent| {
+            matches!(&e.kind, nos_proto::EventKind::IgmpSync { op: o, domain, group }
+                if *o == op && domain == EVPN_DOMAIN && group == GROUP)
+        }
+    };
+    let (cur_d, cur_n) = (dfr.events.cursor(), ndfr.events.cursor());
     report("leave").await?;
-    dfr.wait(&format!(
-        "igmp sync leave originated type=8 domain={EVPN_DOMAIN} esi={ESI} group={GROUP}"
-    ))
-    .await?;
-    ndfr.wait_new(&timer, timer_base, 30).await?;
-    // A second leave does not restart the running timer.
+    dfr.events
+        .next(
+            cur_d,
+            "igmp sync leave originated",
+            30,
+            sync(nos_proto::IgmpSyncOp::LeaveOriginated),
+        )
+        .await?;
+    let timer = ndfr
+        .events
+        .next(
+            cur_n,
+            "igmp sync leave timer started",
+            30,
+            sync(nos_proto::IgmpSyncOp::LeaveTimerStarted),
+        )
+        .await?;
+    // A second leave does not restart the running timer: no second
+    // `LeaveTimerStarted` before the group is removed (the same daemon's
+    // queue, so `Removed` proves it would be there).
     report("leave").await?;
-    // timer: igmp sync leave timer
-    ndfr.assert_quiet(&timer, timer_base + 1, 3).await?;
-    ndfr.wait_new(
-        &format!("igmp sync removed domain={EVPN_DOMAIN} esi={ESI} group={GROUP}"),
-        removed_base,
-        30,
-    )
-    .await?;
+    let first = timer.ev.seq;
+    let again = sync(nos_proto::IgmpSyncOp::LeaveTimerStarted);
+    ndfr.events
+        .none_before(
+            cur_n,
+            "igmp sync removed",
+            30,
+            move |e| e.seq > first && again(e),
+            sync(nos_proto::IgmpSyncOp::Removed),
+        )
+        .await?;
     let table = ndfr
         .rest_expect(Method::GET, &format!("/v1/fdb/{EVPN_DOMAIN}"), None, 200)
         .await?;

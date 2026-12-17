@@ -2059,6 +2059,11 @@ impl LinuxRibDriver {
             match self.del_pop_route(label, vrf).await {
                 Ok(()) => {
                     info!(table = %table_name, label, "removed mpls ilm route");
+                    nos_log_client::emit(nos_proto::EventKind::IlmChanged {
+                        table: table_name.to_string(),
+                        label,
+                        installed: false,
+                    });
                     done.remove(&label);
                 }
                 Err(e) => {
@@ -2083,6 +2088,11 @@ impl LinuxRibDriver {
                     let out: Vec<_> = hops.iter().map(|h| &h.labels).collect();
                     let gateway = show_gateways(hops.iter().map(|h| &h.gateway));
                     info!(table = %table_name, label, out = ?out, %gateway, "installed mpls ilm route");
+                    nos_log_client::emit(nos_proto::EventKind::IlmChanged {
+                        table: table_name.to_string(),
+                        label,
+                        installed: true,
+                    });
                     done.insert(label, hops);
                 }
                 Err(e) => {

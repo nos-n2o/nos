@@ -147,6 +147,21 @@ pub enum TimerId {
     BgpKeepalive,
 }
 
+/// The steps of an EVPN IGMP sync (RFC 9251 Types 7 and 8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IgmpSyncOp {
+    /// A Type 7 (join sync) was originated.
+    JoinOriginated,
+    /// A Type 7 from the peer was installed.
+    Installed,
+    /// A Type 8 (leave sync) was originated.
+    LeaveOriginated,
+    /// The leave timer started on the receiving PE.
+    LeaveTimerStarted,
+    /// The synced membership was removed.
+    Removed,
+}
+
 /// What happened, typed. Harness phases wait on these in order instead of
 /// parsing log lines (#2035). New variants are appended, never inserted.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -216,6 +231,36 @@ pub enum EventKind {
         timer: TimerId,
         /// Scope, e.g. the peer address.
         scope: String,
+    },
+    /// `nos-lacpd` derived (or re-derived) the ESI of an `esi-auto` aggregate.
+    EsiDerived {
+        /// The aggregate name.
+        aggregate: String,
+        /// The derived ESI.
+        esi: String,
+    },
+    /// `nos-lacpd` withdrew the derived ESI of an aggregate.
+    EsiWithdrawn {
+        /// The aggregate name.
+        aggregate: String,
+    },
+    /// `nos-fdbd` handled an EVPN IGMP sync (RFC 9251) step for a group.
+    IgmpSync {
+        /// What happened.
+        op: IgmpSyncOp,
+        /// The broadcast domain.
+        domain: String,
+        /// The multicast group.
+        group: String,
+    },
+    /// `nos-ribd` programmed (`installed`) or removed an MPLS ILM entry.
+    IlmChanged {
+        /// The routing table.
+        table: String,
+        /// The incoming label.
+        label: u32,
+        /// True when installed, false when removed.
+        installed: bool,
     },
     /// A harness probe: `nos-logd` echoes it so the `events` phase can test
     /// order, resume and drops without a protocol (`dev-args` use only).
@@ -299,5 +344,76 @@ mod tests {
         let mut u = e;
         u.message = "café".into();
         assert!(u.matches(None, Some("CAFÉ")));
+    }
+
+    #[test]
+    fn every_event_kind_round_trips_on_the_wire() {
+        let kinds = vec![
+            EventKind::DaemonReady,
+            EventKind::AllReady,
+            EventKind::Dropped { count: 3 },
+            EventKind::Lagged {
+                from_seq: 1,
+                to_seq: 9,
+            },
+            EventKind::ConfigCommitted { commit: 7 },
+            EventKind::BgpSession {
+                peer: "p".into(),
+                from: "a".into(),
+                to: "b".into(),
+                reason: String::new(),
+            },
+            EventKind::BgpNotification {
+                peer: "p".into(),
+                sent: true,
+                code: 8,
+                subcode: 0,
+            },
+            EventKind::TimerStarted {
+                timer: TimerId::BgpSendHold,
+                scope: "p".into(),
+                ms: 12_000,
+            },
+            EventKind::TimerFired {
+                timer: TimerId::BgpHold,
+                scope: "p".into(),
+            },
+            EventKind::TimerStopped {
+                timer: TimerId::BgpKeepalive,
+                scope: "p".into(),
+            },
+            EventKind::EsiDerived {
+                aggregate: "ae1".into(),
+                esi: "01:00".into(),
+            },
+            EventKind::EsiWithdrawn {
+                aggregate: "ae1".into(),
+            },
+            EventKind::IgmpSync {
+                op: IgmpSyncOp::LeaveTimerStarted,
+                domain: "d".into(),
+                group: "239.1.1.1".into(),
+            },
+            EventKind::IlmChanged {
+                table: "rt1".into(),
+                label: 16004,
+                installed: true,
+            },
+            EventKind::Probe { tag: "t".into() },
+        ];
+        for kind in kinds {
+            let e = TelemetryEvent {
+                seq: 1,
+                boot: 2,
+                source: "s".into(),
+                pid: 3,
+                source_seq: 4,
+                emitted_ms: 5,
+                commit: Some(6),
+                kind,
+            };
+            let bytes = serde_json::to_vec(&e).unwrap();
+            assert_eq!(serde_json::from_slice::<TelemetryEvent>(&bytes).unwrap(), e);
+        }
     }
 }

@@ -28,6 +28,11 @@ pub struct Rx {
 #[derive(Clone, Copy, Debug)]
 pub struct Cursor(usize);
 
+impl Cursor {
+    /// The start: every event received since the router attached.
+    pub const START: Cursor = Cursor(0);
+}
+
 #[derive(Default)]
 struct Store {
     events: Vec<Rx>,

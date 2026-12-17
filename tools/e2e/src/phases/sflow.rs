@@ -103,20 +103,33 @@ async fn flow_samples(a: &Router) -> anyhow::Result<u64> {
         .unwrap_or(0))
 }
 
-/// The flow sample count once it stops moving: samples of earlier traffic
-/// (a fresh veth sends ND and MLD for a while) may still be on their way.
-async fn settled(a: &Router) -> anyhow::Result<u64> {
-    let mut last = flow_samples(a).await?;
-    for _ in 0..10 {
-        // timer: psample queue drain, 1 s
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        let now = flow_samples(a).await?;
-        if now == last {
-            return Ok(now);
+/// ICMP FLOW lines from router-b that the collector holds.
+async fn icmp_flows(w: &World) -> anyhow::Result<usize> {
+    Ok(lines(w)
+        .await?
+        .iter()
+        .filter(|f| {
+            f.len() > 12
+                && f[0] == "FLOW"
+                && f[1] == IP_A
+                && f[9] == IP_B
+                && f[10] == IP_A
+                && f[11] == "1"
+        })
+        .count())
+}
+
+/// Waits until the collector holds at least `n` ICMP flow samples (failure bound 30 s).
+async fn wait_icmp_flows(w: &World, n: usize) -> anyhow::Result<()> {
+    let mut have = 0;
+    for _ in 0..30 {
+        have = icmp_flows(w).await?;
+        if have >= n {
+            return Ok(());
         }
-        last = now;
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
-    bail!("flow samples never stopped growing (last {last})")
+    bail!("the collector holds {have} ICMP flow samples, expected {n}")
 }
 
 /// `count` pings from router-b to router-a, out of `eth1`.
@@ -274,14 +287,20 @@ async fn steps(w: &World) -> anyhow::Result<()> {
     log("rate 1000000: the filter follows and no new flow sample shows");
     set(a, settings(1_000_000, &["eth1"])).await?;
     tc_has(w, "sample rate 1/1000000", true).await?;
-    let before = settled(a).await?;
+    // Order, not a window (#2035). The collector gets samples in packet order,
+    // so one marker ping sampled at rate 1 comes AFTER any sample the 20 pings
+    // at 1 in 1000000 could have made. ND/MLD noise is not ICMP from router-b,
+    // so count only those: the 10 pings of the first burst, then the marker.
+    wait_icmp_flows(w, 10).await?;
     burst(w, 20).await?;
-    // quiet: unit test, a sample of 20 packets at 1 in 1000000 is never expected
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    let after = flow_samples(a).await?;
+    set(a, settings(1, &["eth1"])).await?;
+    tc_has(w, &format!("sample rate 1/1 group {GROUP}"), true).await?;
+    burst(w, 1).await?;
+    wait_icmp_flows(w, 11).await?;
+    let n = icmp_flows(w).await?;
     ensure!(
-        after == before,
-        "flow samples kept growing at 1 in 1000000: {before} -> {after}\n{}",
+        n == 11,
+        "ICMP flow samples at 1 in 1000000 plus one marker: {n}, expected 11\n{}",
         tc_show(w).await?
     );
 

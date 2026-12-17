@@ -844,6 +844,18 @@ pub async fn ospfv3_sr(w: &mut World) -> anyhow::Result<()> {
     a.wait(&format!("installed mpls ilm route table=rt1 label={l128} "))
         .await?;
 
+    // The ping needs every hop's ILM: router-b for the algorithm 0 label,
+    // router-c for the algorithm 128 label (no retry: wait for the events, #2035).
+    for (id, label) in [(B, l0), (C, l128)] {
+        let rt = w.get(id)?;
+        rt.events
+            .next(crate::events::Cursor::START, "IlmChanged installed", 90, |e| {
+                matches!(&e.kind, nos_proto::EventKind::IlmChanged { label: got, installed: true, .. }
+                    if *got == label)
+            })
+            .await
+            .with_context(|| format!("{}: ILM for label {label}", rt.name()))?;
+    }
     log("a ping to d's loopback crosses router-b as MPLS");
     let (b_rx0, c_rx0) = (
         mpls_packets(w, "router-b").await?.0,

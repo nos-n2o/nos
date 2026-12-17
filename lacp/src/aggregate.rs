@@ -881,8 +881,15 @@ async fn push(
     if last.map_or(want.esi.is_some(), |l| l.esi != want.esi) {
         if let Some(esi) = &want.esi {
             info!(aggregate = %aggregate, esi = %esi, "lacp derived esi");
+            nos_daemon::emit(nos_proto::EventKind::EsiDerived {
+                aggregate: aggregate.to_string(),
+                esi: esi.clone(),
+            });
         } else {
             info!(aggregate = %aggregate, "lacp derived esi withdrawn");
+            nos_daemon::emit(nos_proto::EventKind::EsiWithdrawn {
+                aggregate: aggregate.to_string(),
+            });
         }
         let msg = LacpPush::Esi(LacpAggregateEsi {
             aggregate: aggregate.to_string(),

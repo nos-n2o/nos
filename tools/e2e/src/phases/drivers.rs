@@ -574,8 +574,8 @@ pub async fn evpn_esi_auto(w: &mut World) -> anyhow::Result<()> {
     let waiting = format!("esi-auto waiting for lacp partner aggregate={LACP_AGGREGATE}");
     let waiting_base = a.count(&waiting);
     let wait_started_base = a.count(&format!("df wait started domain={EVPN_DOMAIN}"));
-    let derived_base = a.count("lacp derived esi aggregate=");
-    let withdrawn_base = a.count("lacp derived esi withdrawn");
+    // Cursor before any stimulus: the ESI events are waited on in order (#2035).
+    let cur = a.events.cursor();
     a.provision_flags(&on_a).await?;
     log("no partner yet: the aggregate is a plain port, no segment");
     a.wait_new(&waiting, waiting_base, 60).await?;
@@ -613,12 +613,12 @@ pub async fn evpn_esi_auto(w: &mut World) -> anyhow::Result<()> {
         key & 0xff
     );
     log(format!("router-a derives {want} from router-b"));
-    a.wait_new(
-        &format!("lacp derived esi aggregate={LACP_AGGREGATE} esi={want}"),
-        derived_base,
-        60,
-    )
-    .await?;
+    a.events
+        .next(cur, "EsiDerived", 60, |e| {
+            matches!(&e.kind, nos_proto::EventKind::EsiDerived { aggregate, esi }
+                if aggregate == LACP_AGGREGATE && *esi == want)
+        })
+        .await?;
     let bond = super::bgp::bond_name(a, LACP_AGGREGATE).await?;
     log("nos-fdbd attaches the bond to the domain with the derived ESI: DF wait, then election");
     a.wait_new(
@@ -643,10 +643,10 @@ pub async fn evpn_esi_auto(w: &mut World) -> anyhow::Result<()> {
             .await?;
         Ok(serde_json::from_str(&body)?)
     };
-    let shown = show(a).await?;
-    if shown["derived_esi"] != want.as_str() {
-        bail!("router-a's derived_esi is not {want}: {shown}");
-    }
+    // The view follows the event: state first, no one-shot read (#2035).
+    let path = format!("/v1/port-aggregates/{LACP_AGGREGATE}");
+    a.wait_state(&path, 30, |v| v["derived_esi"] == want.as_str())
+        .await?;
     // Only the esi-auto end derives one.
     let other = show(b).await?;
     if !other["derived_esi"].is_null() {
@@ -657,17 +657,17 @@ pub async fn evpn_esi_auto(w: &mut World) -> anyhow::Result<()> {
     let mut gone = lacp_flags(&["--lacp-rate", "fast"]);
     gone.extend(strings(&both));
     gone.push("--delete-port-aggregate".into());
+    let cur = a.events.cursor();
     b.provision(&gone).await?;
-    a.wait_new(
-        &format!("lacp derived esi withdrawn aggregate={LACP_AGGREGATE}"),
-        withdrawn_base,
-        90,
-    )
-    .await?;
-    let shown = show(a).await?;
-    if !shown["derived_esi"].is_null() {
-        bail!("router-a still shows a derived_esi after the withdrawal: {shown}");
-    }
+    a.events
+        .next(cur, "EsiWithdrawn", 90, |e| {
+            matches!(&e.kind, nos_proto::EventKind::EsiWithdrawn { aggregate }
+                if aggregate == LACP_AGGREGATE)
+        })
+        .await?;
+    // The view can lag the event: wait on the state, not one read.
+    a.wait_state(&path, 30, |v| v["derived_esi"].is_null())
+        .await?;
     log("fdbd returns the aggregate to waiting and drops the segment");
     a.wait_new(&waiting, waiting_base, 30).await?;
     let table = a

@@ -406,4 +406,72 @@ mod tests {
         assert!(next(&mut r).await.is_none());
         assert_eq!(store.snapshot(None, None).await.len(), 0);
     }
+
+    fn probe(tag: &str) -> nos_proto::TelemetryEvent {
+        nos_proto::TelemetryEvent {
+            seq: 0,
+            boot: 0,
+            source: "spoofed".into(),
+            pid: 1,
+            source_seq: 1,
+            emitted_ms: 0,
+            commit: None,
+            kind: nos_proto::EventKind::Probe { tag: tag.into() },
+        }
+    }
+
+    #[tokio::test]
+    async fn events_are_numbered_stamped_resumed_and_gated_by_role() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("log.sock");
+        let (_store, _rx, _h) = server(&path);
+
+        // A user may not push events.
+        let (mut r, mut w) = connect(&path, "user").await;
+        w.send(LogRequest::PushEvent(probe("no"))).await.unwrap();
+        assert!(next(&mut r).await.is_none());
+
+        // A daemon pushes two: numbered in order, source from the certificate.
+        let (_r, mut dw) = connect(&path, "bgpd").await;
+        dw.send(LogRequest::PushEvent(probe("a"))).await.unwrap();
+        dw.send(LogRequest::PushEvent(probe("b"))).await.unwrap();
+
+        // A daemon may not read them.
+        let (mut r, mut w) = connect(&path, "bgpd").await;
+        w.send(LogRequest::TailEvents { after: 0 }).await.unwrap();
+        assert!(next(&mut r).await.is_none());
+
+        // A user reads the backlog (poll until both landed), resumes after 1,
+        // then gets a live one.
+        let (mut r, mut w) = connect(&path, "user").await;
+        let mut got = Vec::new();
+        for _ in 0..100 {
+            w.send(LogRequest::TailEvents { after: 0 }).await.unwrap();
+            let Some(LogEvent::Events(v)) = next(&mut r).await else {
+                panic!("no events reply");
+            };
+            got = v;
+            if got.len() == 2 {
+                break;
+            }
+            // A new connection per try: a tail never ends by itself.
+            (r, w) = connect(&path, "user").await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(got.iter().map(|e| e.seq).collect::<Vec<_>>(), [1, 2]);
+        assert!(got.iter().all(|e| e.source == "nos-bgpd[x]"));
+        let (mut r2, mut w2) = connect(&path, "user").await;
+        w2.send(LogRequest::TailEvents { after: 1 }).await.unwrap();
+        let Some(LogEvent::Events(v)) = next(&mut r2).await else {
+            panic!("no resume reply");
+        };
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].seq, 2);
+        dw.send(LogRequest::PushEvent(probe("c"))).await.unwrap();
+        let live = next(&mut r2).await;
+        assert!(
+            matches!(&live, Some(LogEvent::EventLine(e)) if e.seq == 3),
+            "{live:?}"
+        );
+    }
 }

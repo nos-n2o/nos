@@ -2270,6 +2270,11 @@ impl Fdb {
         }
         let ms = u64::from(route.mcast.map_or(0, |m| m.max_resp_time)) * 100;
         info!(domain = %self.domain, esi = %format_esi(esi), group = %group, origin = %origin, max_resp_ms = ms, "igmp sync leave timer started");
+        nos_log_client::emit(nos_proto::EventKind::IgmpSync {
+            op: nos_proto::IgmpSyncOp::LeaveTimerStarted,
+            domain: self.domain.clone(),
+            group: group.to_string(),
+        });
         g.leave_timers
             .insert(join, Instant::now() + Duration::from_millis(ms));
     }
@@ -2377,9 +2382,19 @@ impl Fdb {
             let (esi, source, group) = k;
             if old.is_none() {
                 info!(domain = %self.domain, esi = %format_esi(esi), group = %group, source = ?source, port = %o.port, "igmp sync originated type=7");
+                nos_log_client::emit(nos_proto::EventKind::IgmpSync {
+                    op: nos_proto::IgmpSyncOp::JoinOriginated,
+                    domain: self.domain.clone(),
+                    group: group.to_string(),
+                });
             }
             if let (Some(units), true) = (o.leave, old.is_none_or(|x| x.leave.is_none())) {
                 info!(domain = %self.domain, esi = %format_esi(esi), group = %group, source = ?source, max_resp = units, "igmp sync leave originated type=8");
+                nos_log_client::emit(nos_proto::EventKind::IgmpSync {
+                    op: nos_proto::IgmpSyncOp::LeaveOriginated,
+                    domain: self.domain.clone(),
+                    group: group.to_string(),
+                });
             }
         }
         for (k, o) in &g.sync_out {
@@ -2726,6 +2741,11 @@ impl Fdb {
                 },
             ) => {
                 info!(domain = %self.domain, esi = %format_esi(esi), group = %group, port = %port, "igmp sync installed");
+                nos_log_client::emit(nos_proto::EventKind::IgmpSync {
+                    op: nos_proto::IgmpSyncOp::Installed,
+                    domain: self.domain.clone(),
+                    group: group.to_string(),
+                });
                 true
             }
             (Err(e), Installed::Group { .. }) => {
@@ -2816,6 +2836,11 @@ impl Fdb {
                 },
             ) => {
                 info!(domain = %self.domain, esi = %format_esi(esi), group = %group, port = %port, "igmp sync removed");
+                nos_log_client::emit(nos_proto::EventKind::IgmpSync {
+                    op: nos_proto::IgmpSyncOp::Removed,
+                    domain: self.domain.clone(),
+                    group: group.to_string(),
+                });
             }
             // Deleting the device already dropped them; nothing left to do.
             (Err(e), _) => debug!(domain = %self.domain, error = %e, "fdb delete failed"),
