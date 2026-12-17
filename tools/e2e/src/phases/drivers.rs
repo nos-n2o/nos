@@ -3353,6 +3353,50 @@ pub(super) async fn stp_summary(r: &Router) -> anyhow::Result<nos_proto::StpSumm
     Ok(serde_json::from_str(&body)?)
 }
 
+/// Quiet on protocol time (#2035): waits until `r` has sent or received `n` more BPDUs (the
+/// sum of every `in_*`/`out_*_bpdu` counter of its CIST rows: a hello per port), then fails when
+/// `pattern` matched more than `baseline` times. `secs` is only the failure bound.
+async fn quiet_over_bpdus(
+    r: &Router,
+    n: u64,
+    secs: u64,
+    pattern: &str,
+    baseline: usize,
+) -> anyhow::Result<()> {
+    let sent = || async {
+        let body = r
+            .rest_expect(Method::GET, "/v1/spanning-tree/counters", None, 200)
+            .await?;
+        let rows: serde_json::Value = serde_json::from_str(&body)?;
+        let mut total = 0;
+        for row in rows.as_array().into_iter().flatten() {
+            let c: nos_proto::StpPortCounters = serde_json::from_value(row["counters"].clone())?;
+            total += c.out_config_bpdu
+                + c.out_tcn_bpdu
+                + c.out_rstp_bpdu
+                + c.out_mst_bpdu
+                + c.in_config_bpdu
+                + c.in_tcn_bpdu
+                + c.in_rstp_bpdu
+                + c.in_mst_bpdu;
+        }
+        anyhow::Ok(total)
+    };
+    let base = sent().await?;
+    crate::poll::until(secs, &format!("{}: {n} BPDUs sent", r.name()), || async {
+        Ok((sent().await? >= base + n).then_some(()))
+    })
+    .await?;
+    let seen = r.count(pattern);
+    anyhow::ensure!(
+        seen <= baseline,
+        "{}: {} new '{pattern}' over {n} BPDUs",
+        r.name(),
+        seen - baseline
+    );
+    Ok(())
+}
+
 /// `GET /v1/spanning-tree/counters` (#323): the CIST row of `port`.
 async fn stp_counters(r: &Router, port: &str) -> anyhow::Result<nos_proto::StpPortCounters> {
     let body = r
@@ -3682,9 +3726,8 @@ async fn stp_live_edit(w: &World) -> anyhow::Result<()> {
     }
 
     a.assert_absent(REBUILT, rebuilt).await?;
-    // timer: stp hello time 2s (BPDUs carry a role change)
-    a.assert_quiet(DISCARD, discard, 5).await?;
-    b.assert_quiet("root bridge changed", root_b, 5).await?;
+    quiet_over_bpdus(a, 6, 60, DISCARD, discard).await?;
+    quiet_over_bpdus(b, 6, 60, "root bridge changed", root_b).await?;
     let after = designated(&stp_summary(b).await?);
     if before != after {
         bail!("router-b sees other designated ports of router-a: {before:?} -> {after:?}");
@@ -3822,8 +3865,7 @@ pub async fn stp_legacy(w: &mut World) -> anyhow::Result<()> {
     let stp_base = a.count(TO_STP);
     a.rest_expect(Method::POST, "/v1/spanning-tree/mcheck", None, 200)
         .await?;
-    // timer: stp migrate time 3s
-    a.assert_quiet(TO_STP, stp_base, 10).await?;
+    quiet_over_bpdus(a, 10, 90, TO_STP, stp_base).await?;
 
     for r in routers {
         for iface in ["eth1", "eth2"] {
@@ -4537,9 +4579,7 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
     {
         bail!("router-b roots MSTI 2: it must not report root_inconsistent");
     }
-    // timer: stp hello time 2s
-    b.assert_quiet("port root-inconsistent port=eth1 msti=2", rg_on2, 2)
-        .await?;
+    quiet_over_bpdus(b, 4, 60, "port root-inconsistent port=eth1 msti=2", rg_on2).await?;
     mstp_provision_with(b, 1, &["--stp-profile-field", "root-guard=false"]).await?;
     mst_wait(b, 0, 60, |i| i.ports.iter().all(|p| !p.root_inconsistent)).await?;
     mst_wait(b, 1, 60, |i| i.ports.iter().all(|p| !p.root_inconsistent)).await?;
