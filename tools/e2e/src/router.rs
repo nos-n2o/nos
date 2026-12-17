@@ -956,11 +956,38 @@ impl Router {
         advertising_router: Option<&str>,
         neighbor: Option<&str>,
     ) -> anyhow::Result<()> {
+        self.wait_lsa_since(
+            crate::events::Cursor::START,
+            protocol,
+            op,
+            lsa_type,
+            link_state_id,
+            advertising_router,
+            neighbor,
+            90,
+        )
+        .await
+    }
+
+    /// Like [`Self::wait_lsa`], for events after `from` (a cursor taken before the
+    /// stimulus, the typed twin of a baseline count) within `secs`.
+    #[allow(clippy::too_many_arguments, reason = "one argument per event field")]
+    pub async fn wait_lsa_since(
+        &self,
+        from: crate::events::Cursor,
+        protocol: &str,
+        op: nos_proto::LsaOp,
+        lsa_type: Option<u32>,
+        link_state_id: Option<&str>,
+        advertising_router: Option<&str>,
+        neighbor: Option<&str>,
+        secs: u64,
+    ) -> anyhow::Result<()> {
         self.events
             .next(
-                crate::events::Cursor::START,
+                from,
                 &format!("{protocol} lsa {op:?} type {lsa_type:?}"),
-                90,
+                secs,
                 |e| {
                     matches!(&e.kind, nos_proto::EventKind::OspfLsa {
                         protocol: p, op: o, lsa_type: t, link_state_id: id, advertising_router: adv, neighbor: n, ..
@@ -1028,6 +1055,52 @@ impl Router {
             )
             .await
             .map(drop)
+    }
+
+    /// Like [`Self::wait_ospf_full`], but only for events after `from` (a cursor taken
+    /// before the stimulus, the typed twin of a baseline count).
+    pub async fn wait_full_since(
+        &self,
+        from: crate::events::Cursor,
+        protocol: &str,
+        link: &str,
+        neighbor: &str,
+        secs: u64,
+    ) -> anyhow::Result<()> {
+        self.events
+            .next(
+                from,
+                &format!("{protocol} neighbor {neighbor} Full on {link}"),
+                secs,
+                |e| {
+                    matches!(&e.kind, nos_proto::EventKind::OspfNeighborFull {
+                    protocol: got_p, link: got_l, neighbor: got_n
+                } if got_p == protocol && got_l == link && got_n == neighbor)
+                },
+            )
+            .await
+            .map(drop)
+    }
+
+    /// Fails when the neighbor reached Full after `from`.
+    pub fn assert_no_full_since(
+        &self,
+        from: crate::events::Cursor,
+        protocol: &str,
+        link: &str,
+        neighbor: &str,
+    ) -> anyhow::Result<()> {
+        let n = self.events.count_since(from, |e| {
+            matches!(&e.kind, nos_proto::EventKind::OspfNeighborFull {
+                protocol: got_p, link: got_l, neighbor: got_n
+            } if got_p == protocol && got_l == link && got_n == neighbor)
+        });
+        anyhow::ensure!(
+            n == 0,
+            "{}: {neighbor} reached Full {n} time(s) on {link}",
+            self.name()
+        );
+        Ok(())
     }
 
     // --- logs ---
