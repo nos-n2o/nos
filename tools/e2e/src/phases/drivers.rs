@@ -8763,9 +8763,9 @@ async fn oper_shutdown(w: &World, withdrawn: &str, restored: &str) -> anyhow::Re
     if !out.contains(TEXT) {
         bail!("router-a: eth1 alias is not {TEXT:?}: {out}");
     }
-    // A re-apply tick (10 s) must not fight the config.
-    // timer: REAPPLY_INTERVAL 10s
-    tokio::time::sleep(Duration::from_secs(12)).await;
+    // A re-apply tick (10 s) must not fight the config: wait for one to finish.
+    let tick = a.events.cursor();
+    a.wait_ms(tick, "interface-reapply-done", &[], 60).await?;
     a.wait_state("/v1/interfaces/eth1", 5, |v| v["link"]["admin_up"] == false)
         .await?;
     // A restart re-derives the shutdown from the config.
