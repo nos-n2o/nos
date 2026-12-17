@@ -170,6 +170,11 @@ async fn mixed_opaque_capability_multicasts_plain_and_unicasts_opaque() {
     );
     // Both on the retransmission list of 2, only the plain one of 3.
     assert_eq!((rxmt_len(&status, 2), rxmt_len(&status, 3)), (2, 1));
+    // The `show ospf interface` counters: two flood groups (plain, opaque), one LSA each.
+    assert_eq!(
+        (status.borrow().lsu_floods, status.borrow().lsas_flooded),
+        (2, 2)
+    );
 }
 
 #[tokio::test]
@@ -197,6 +202,11 @@ async fn an_lsa_is_not_flooded_back_to_its_sender_but_to_the_other_neighbors() {
     );
     assert_eq!(sent(&wire, 1, LSU).len(), 3);
     assert_eq!(rxmt_len(&status, 2), 1);
+    // Two floods so far, one LSA each: the counters only grow.
+    assert_eq!(
+        (status.borrow().lsu_floods, status.borrow().lsas_flooded),
+        (2, 2)
+    );
 }
 
 #[tokio::test]

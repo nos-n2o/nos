@@ -5043,7 +5043,6 @@ async fn ospfv3_instance_id_steps(w: &mut World) -> anyhow::Result<()> {
 )]
 async fn ospfv3_several_instances(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
-    let full = |n: &str| format!("ospfv3 neighbor reached full link=eth0.0 neighbor={n}");
     let removed = |p: &str| format!("removed route prefix={p}");
     // (router, id, address, instance-1 rid, instance-2 rid, instance-3 rid)
     let sides = [
@@ -5077,15 +5076,10 @@ async fn ospfv3_several_instances(w: &mut World) -> anyhow::Result<()> {
             sides[s].5
         )
     };
-    // Full lines per router: (instance 1, 2, 3) toward the peer's router-ids.
-    let fulls = |s: usize| {
-        let peer = sides[1 - s];
-        [full(peer.3), full(peer.4), full(peer.5)]
-    };
-    let counts = |s: usize| fulls(s).map(|p| sides[s].0.count(&p));
+    let base_at = |s: usize| sides[s].0.events.cursor();
 
     log("instance 2 (IPv6, id 1) next to instance 1 (id 0) on both routers");
-    let base = [counts(0), counts(1)];
+    let base = [base_at(0), base_at(1)];
     // The Instance ID filter runs before authentication, so a shared link must
     // raise no authentication failure.
     let auth = "ospfv3 packet authentication failed\\|crypto sequence number not increasing";
@@ -5097,11 +5091,21 @@ async fn ospfv3_several_instances(w: &mut World) -> anyhow::Result<()> {
             .await?;
     }
     for s in 0..2 {
-        sides[s].0.wait_new(&fulls(s)[1], base[s][1], 60).await?;
+        sides[s]
+            .0
+            .wait_full_since(base[s], "ospfv3", "eth0.0", sides[1 - s].4, 60)
+            .await?;
     }
     for s in 0..2 {
-        // quiet: a reset re-forms Full seconds after any marker; no line marks it
-        sides[s].0.assert_quiet(&fulls(s)[0], base[s][0], 8).await?;
+        // Steady state on protocol time (#2035): no Full re-forms in 8 accepted Hellos.
+        let peer = sides[1 - s].3;
+        sides[s]
+            .0
+            .quiet_over_hellos("ospfv3", base[s], 8, 120, |e| {
+                matches!(&e.kind, nos_proto::EventKind::OspfNeighborFull { protocol, link, neighbor }
+                    if protocol == "ospfv3" && link == "eth0.0" && neighbor == peer)
+            })
+            .await?;
         sides[s].0.assert_absent(auth, auth0[s]).await?;
     }
 
@@ -5168,7 +5172,7 @@ async fn ospfv3_several_instances(w: &mut World) -> anyhow::Result<()> {
     }
 
     log("instance 3 (ipv4-unicast, id 64) next to instances 1 and 2");
-    let base = [counts(0), counts(1)];
+    let base = [base_at(0), base_at(1)];
     for s in 0..2 {
         sides[s]
             .0
@@ -5176,16 +5180,28 @@ async fn ospfv3_several_instances(w: &mut World) -> anyhow::Result<()> {
             .await?;
     }
     for s in 0..2 {
-        sides[s].0.wait_new(&fulls(s)[2], base[s][2], 60).await?;
+        sides[s]
+            .0
+            .wait_full_since(base[s], "ospfv3", "eth0.0", sides[1 - s].5, 60)
+            .await?;
     }
     for s in 0..2 {
-        // quiet: a reset re-forms Full seconds after any marker; no line marks it
-        sides[s].0.assert_quiet(&fulls(s)[0], base[s][0], 8).await?;
-        sides[s].0.assert_absent(&fulls(s)[1], base[s][1]).await?;
+        // Steady state on protocol time (#2035): no Full re-forms in 8 accepted Hellos.
+        let peer = sides[1 - s].3;
+        sides[s]
+            .0
+            .quiet_over_hellos("ospfv3", base[s], 8, 120, |e| {
+                matches!(&e.kind, nos_proto::EventKind::OspfNeighborFull { protocol, link, neighbor }
+                    if protocol == "ospfv3" && link == "eth0.0" && neighbor == peer)
+            })
+            .await?;
+        sides[s]
+            .0
+            .assert_no_full_since(base[s], "ospfv3", "eth0.0", sides[1 - s].4)?;
     }
 
     log("removing instances 3 then 2: instance 1 stays Full");
-    let base = [counts(0), counts(1)];
+    let base = [base_at(0), base_at(1)];
     let rm2 = b.count(&removed(p2));
     for (inst, prof) in [
         (OSPFV3_INSTANCE_3, OSPFV3_PROFILE_3),
@@ -5201,8 +5217,15 @@ async fn ospfv3_several_instances(w: &mut World) -> anyhow::Result<()> {
     }
     b.wait_new(&removed(p2), rm2, 60).await?;
     for s in 0..2 {
-        // quiet: a reset re-forms Full seconds after any marker; no line marks it
-        sides[s].0.assert_quiet(&fulls(s)[0], base[s][0], 8).await?;
+        // Steady state on protocol time (#2035): no Full re-forms in 8 accepted Hellos.
+        let peer = sides[1 - s].3;
+        sides[s]
+            .0
+            .quiet_over_hellos("ospfv3", base[s], 8, 120, |e| {
+                matches!(&e.kind, nos_proto::EventKind::OspfNeighborFull { protocol, link, neighbor }
+                    if protocol == "ospfv3" && link == "eth0.0" && neighbor == peer)
+            })
+            .await?;
     }
     if !a.rt1_has(p1, "Ospf").await? {
         bail!("router-a lost instance 1's route {p1} when instances 2 and 3 were removed");
