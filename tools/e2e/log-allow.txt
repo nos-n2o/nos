@@ -11,7 +11,7 @@ phases/bgp_peering.rs 24 3
 phases/bmp.rs 26 3
 phases/borr.py 0 6
 phases/dhcp_relay.rs 1 0
-phases/drivers.rs 659 60
+phases/drivers.rs 657 60
 phases/evpn_frr.rs 7 3
 phases/evpn_mcast.py 0 7
 phases/evpn_mobility.py 0 4

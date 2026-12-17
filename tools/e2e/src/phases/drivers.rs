@@ -2186,6 +2186,46 @@ async fn lacp_passive(a: &Router, b: &Router, both: &[&str]) -> anyhow::Result<(
 
 /// Polls `GET /v1/bfd/sessions` on `r` until the aggregate's micro-BFD
 /// sessions are exactly `want` (member, state) pairs.
+/// No `bfd-session-down` event while `r`'s micro-BFD sessions receive `n` more Control
+/// packets in total (the sessions' own clock, #2035); `secs` bounds the wait.
+async fn quiet_over_micro_rx(
+    r: &Router,
+    from: crate::events::Cursor,
+    n: u64,
+    secs: u64,
+) -> anyhow::Result<()> {
+    let rx = || async {
+        let body = r
+            .rest_expect(Method::GET, "/v1/bfd/sessions", None, 200)
+            .await?;
+        let v: serde_json::Value = serde_json::from_str(&body)?;
+        anyhow::Ok(
+            v.as_array()
+                .into_iter()
+                .flatten()
+                .filter(|s| s["key"]["aggregate"] == MICRO_AGGREGATE)
+                .filter_map(|s| s["rx_packets"].as_u64())
+                .sum::<u64>(),
+        )
+    };
+    let base = rx().await?;
+    crate::poll::until(
+        secs,
+        &format!("{}: {n} micro-bfd packets", r.name()),
+        || async { Ok((rx().await? >= base + n).then_some(())) },
+    )
+    .await?;
+    let down = r.events.count_since(from, |e| {
+        crate::events::milestone_matches(e, "bfd-session-down", &[])
+    });
+    anyhow::ensure!(
+        down == 0,
+        "{}: {down} bfd session down over {n} packets",
+        r.name()
+    );
+    Ok(())
+}
+
 async fn micro_sessions_are(r: &Router, want: &[(&str, &str)], secs: u64) -> anyhow::Result<()> {
     let mut last = String::new();
     for _ in 0..secs * 5 {
@@ -2335,9 +2375,7 @@ pub async fn micro_bfd(w: &mut World) -> anyhow::Result<()> {
         }
         micro_sessions_are(a, &[("eth1", "Up"), ("eth2", "Up")], 30).await?;
         micro_sessions_are(b, &[("eth1", "Up"), ("eth2", "Up")], 30).await?;
-        let down_base = a.count_fresh(&down).await;
-        // timer: bfd detect time 300ms
-        a.assert_quiet(&down, down_base, 5).await?;
+        quiet_over_micro_rx(a, a.events.cursor(), 20, 90).await?;
         micro_sessions_are(a, &[("eth1", "Up"), ("eth2", "Up")], 10).await?;
         micro_sessions_are(b, &[("eth1", "Up"), ("eth2", "Up")], 10).await
     };
