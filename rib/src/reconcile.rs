@@ -300,7 +300,7 @@ impl KernelGate {
             *h = HoldState::Done;
         }
         driver.keep_stale(false);
-        info!(evt = "startup-hold-released", table = %table, reason, "startup hold released");
+        info!(table = %table, reason, evt = "startup-hold-released", "startup hold released");
         apply_to_kernel(table, rib, self, gate, driver).await;
     }
 
@@ -1086,7 +1086,7 @@ fn log_skipped(table: &str, now: Skipped) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     for (prefix, tag, source) in now.difference(&logged) {
-        info!(evt = "skipped-already-redistributed-route", table = %table, %prefix, tag, source = %source, "skipped already-redistributed route");
+        info!(table = %table, %prefix, tag, source = %source, evt = "skipped-already-redistributed-route", "skipped already-redistributed route");
     }
     *logged = now;
 }

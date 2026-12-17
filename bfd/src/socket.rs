@@ -255,7 +255,7 @@ async fn rx_loop(
             // The port is not SO_REUSEADDR: the dead socket goes first.
             drop(old.take());
             *old = Some(rx_socket(&vrf, v6, port(multihop))?);
-            info!(evt = "bfd-receive-socket-recreated", table = %table, v6, multihop, "bfd receive socket recreated");
+            info!(table = %table, v6, multihop, evt = "bfd-receive-socket-recreated", "bfd receive socket recreated");
             Ok(())
         },
         |s| {
@@ -393,7 +393,7 @@ impl UdpTx {
                 st.have = now;
                 st.epoch = st.epoch.wrapping_add(1);
                 st.err = false;
-                info!(evt = "bfd-transmit-socket-recreated", peer = %self.key.peer, table = %self.key.table, dport = self.dport, sport, "bfd transmit socket recreated");
+                info!(peer = %self.key.peer, table = %self.key.table, dport = self.dport, sport, evt = "bfd-transmit-socket-recreated", "bfd transmit socket recreated");
             }
             Err(e) => {
                 debug!(peer = %self.key.peer, error = %e, "bfd transmit socket not recreated");
@@ -730,7 +730,7 @@ async fn micro_rx_loop(
                 let new = reopen(&what, &mut b, || micro_open(&member, ethertype, tagged)).await;
                 *slot.lock().unwrap() = Arc::new(new);
                 have = nos_l2_socket::if_index(&member).unwrap_or(have);
-                info!(evt = "bfd-micro-receive-socket-recreated", member = %member, tagged, "bfd micro receive socket recreated");
+                info!(member = %member, tagged, evt = "bfd-micro-receive-socket-recreated", "bfd micro receive socket recreated");
                 continue;
             }
         };

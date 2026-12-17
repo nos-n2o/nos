@@ -124,7 +124,7 @@ pub async fn client_auth(State(daemons): State<Daemons>, req: Request, next: Nex
         Ok(false) => return unauthorized(),
         Err(e) => return e.into_response(),
     }
-    tracing::info!(evt = "rest-request", user = ?user, method = %req.method(), path = %req.uri().path(), "rest request");
+    tracing::info!(user = ?user, method = %req.method(), path = %req.uri().path(), evt = "rest-request", "rest request");
     next.run(req).await
 }
 

@@ -316,7 +316,7 @@ impl Pki {
             .and_then(|b| self.identity.update(&b))
         {
             Ok(()) => {
-                info!(evt = "ipc-identity-rotated", peer = ?self.identity.peer(), "ipc identity rotated");
+                info!(peer = ?self.identity.peer(), evt = "ipc-identity-rotated", "ipc identity rotated");
             }
             Err(e) => warn!(error = %e, "failed to rotate the watchdog's own identity"),
         }
@@ -342,7 +342,7 @@ impl Pki {
             warn!(error = %e, "failed to apply the crl to the watchdog's own identity");
         }
         self.crl.send_replace(crl);
-        info!(evt = "certificates-revoked", role = %role.as_str(), name = %name, serials = serials.len(), "certificates revoked");
+        info!(role = %role.as_str(), name = %name, serials = serials.len(), evt = "certificates-revoked", "certificates revoked");
     }
 
     /// Revokes every IPC certificate issued to `user` so far, and forgets its
@@ -588,7 +588,7 @@ impl Pki {
                     .and_then(|b| pki.identity.update(&b))
                 {
                     Ok(()) => {
-                        info!(evt = "ipc-identity-rotated", peer = ?pki.identity.peer(), "ipc identity rotated");
+                        info!(peer = ?pki.identity.peer(), evt = "ipc-identity-rotated", "ipc identity rotated");
                     }
                     Err(e) => warn!(error = %e, "failed to rotate the watchdog's own identity"),
                 }

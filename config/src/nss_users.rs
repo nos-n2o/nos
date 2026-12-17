@@ -357,7 +357,7 @@ impl UserDb {
         // Also on an idempotent call: heals a passwd file that was not written before.
         self.write_locked(users, &mut st).map_err(|e| io(&e))?;
         if created {
-            info!(evt = "external-user-allocated", user = %name, uid, "external user allocated");
+            info!(user = %name, uid, evt = "external-user-allocated", "external user allocated");
         }
         Ok(uid)
     }

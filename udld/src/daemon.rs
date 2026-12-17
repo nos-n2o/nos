@@ -354,7 +354,7 @@ impl Actor {
                     if p.mode == UdldMode::Shutdown && p.held_since.is_none() {
                         p.held_since = Some(now);
                         self.push_due = true;
-                        warn!(evt = "udld-err-disabled-the-link", interface = %name, "udld err-disabled the link");
+                        warn!(interface = %name, evt = "udld-err-disabled-the-link", "udld err-disabled the link");
                     }
                 }
                 Action::State(LinkState::Bidirectional) => {

@@ -591,7 +591,7 @@ impl BgpRib {
                 .entry(peer)
                 .or_default()
                 .insert(k.clone(), route.clone());
-            warn!(evt = "evpn-route-rejected-by-import-policy", peer = %peer, route_type = nlri.route_type(), route = %nlri, "evpn route rejected by import policy");
+            warn!(peer = %peer, route_type = nlri.route_type(), route = %nlri, evt = "evpn-route-rejected-by-import-policy", "evpn route rejected by import policy");
         } else {
             self.retained.take_evpn(peer, k);
             register_mobility(&mut self.mac_mobility, &route);

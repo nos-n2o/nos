@@ -570,8 +570,7 @@ async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
         return false;
     };
     let _ = routing_table_tx.send(own.routing_table.clone());
-    info!(evt = "ospfv3-instance-config-resolved",
-        instance = %instance,
+    info!(instance = %instance,
         router_id = %own.router_id,
         routing_table = ?own.routing_table,
         area_count = own.areas.len(),
@@ -583,7 +582,7 @@ async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
         max_metric_on_shutdown = ?own.max_metric_on_shutdown,
         max_metric_administrative = own.max_metric_administrative,
         redistribute_policy = ?own.redistribute_policy,
-        "ospfv3 instance config resolved"
+        evt = "ospfv3-instance-config-resolved", "ospfv3 instance config resolved"
     );
     // RFC 8362 Sparse mode originates exactly the legacy set (the validator
     // keeps it exclusive with Full mode), so only Full mode flips the flavor.
@@ -621,21 +620,19 @@ async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
     // The RFC 8920 ASLA content of each attach point's profile (#1815).
     let mut flex_attrs: HashMap<String, nos_ospf_common::sr::LinkAttrs> = HashMap::new();
     for area in &own.areas {
-        info!(evt = "ospfv3-area-resolved",
-            instance = %instance,
+        info!(instance = %instance,
             area = %area.area_id,
             profile_count = area.profiles.len(),
-            "ospfv3 area resolved"
+            evt = "ospfv3-area-resolved", "ospfv3 area resolved"
         );
         for profile in &area.profiles {
             let interfaces = attach_points_for(&cfg, &profile.name);
-            info!(evt = "ospfv3-profile-resolved",
-                instance = %instance,
+            info!(instance = %instance,
                 area = %area.area_id,
                 profile = %profile.name,
                 interfaces = ?interfaces,
                 cost = ?profile.cost,
-                "ospfv3 profile resolved"
+                evt = "ospfv3-profile-resolved", "ospfv3 profile resolved"
             );
 
             let attrs = nos_ospf_common::sr::LinkAttrs {
@@ -818,7 +815,7 @@ fn advertise_passive(
     (prefix, cost): (Ipv6Net, u16),
 ) {
     if !state.passive.contains(link) {
-        info!(evt = "ospfv3-passive-interface-advertised", attach_point = %link, "ospfv3 passive interface advertised");
+        info!(attach_point = %link, evt = "ospfv3-passive-interface-advertised", "ospfv3 passive interface advertised");
     }
     next.insert(link.to_string());
     prefixes
@@ -929,7 +926,7 @@ fn gate_link(
     match link_client::gate(table, kernel_interface) {
         Gate::Down(reason) => {
             if state.down.get(link) != Some(&reason) {
-                warn!(evt = "ospfv3-link-kernel-interface-down", link = %link, reason = %reason, "ospfv3 link kernel interface down");
+                warn!(link = %link, reason = %reason, evt = "ospfv3-link-kernel-interface-down", "ospfv3 link kernel interface down");
             }
             next_down.insert(link.to_string(), reason);
             None
@@ -955,7 +952,7 @@ fn note_fallback(
         return;
     }
     if !state.degraded.contains(link) {
-        warn!(evt = "ospfv3-link-resolution-failed-keeping-running-link", link = %link, missing = %fell_back.join("|"), "ospfv3 link resolution failed, keeping running link");
+        warn!(link = %link, missing = %fell_back.join("|"), evt = "ospfv3-link-resolution-failed-keeping-running-link", "ospfv3 link resolution failed, keeping running link");
     }
     next.insert(link.to_string());
 }

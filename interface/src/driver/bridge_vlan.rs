@@ -68,7 +68,7 @@ pub async fn reconcile_filtering(
         return Ok(());
     }
     k.set_filtering(link.header.index, aware).await?;
-    info!(evt = "bridge-vlan-filtering-applied", domain = %domain, bridge = %bridge, enabled = aware, "bridge vlan filtering applied");
+    info!(domain = %domain, bridge = %bridge, enabled = aware, evt = "bridge-vlan-filtering-applied", "bridge vlan filtering applied");
     Ok(())
 }
 

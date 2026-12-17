@@ -808,7 +808,7 @@ impl LinuxInterfaceDriver {
             self.tc(bpdu_trap(index, handle, dst_mac), &[]).await?;
         }
         if self.stp.lock().unwrap().trapped.insert(index) {
-            info!(evt = "bpdu-trap-installed", interface = %name, "bpdu trap installed");
+            info!(interface = %name, evt = "bpdu-trap-installed", "bpdu trap installed");
         }
         Ok(())
     }
@@ -828,7 +828,7 @@ impl LinuxInterfaceDriver {
             };
             self.tc(del, NO_FILTER).await?;
         }
-        info!(evt = "bpdu-trap-removed", interface = %name, "bpdu trap removed");
+        info!(interface = %name, evt = "bpdu-trap-removed", "bpdu trap removed");
         Ok(())
     }
 
@@ -991,7 +991,7 @@ impl LinuxInterfaceDriver {
             if let Some((_, msg)) = observed.iter().find(|(o, _)| *o == net) {
                 match self.handle.address().del(msg.clone()).execute().await {
                     Ok(()) => {
-                        info!(evt = "removed-interface-address", interface = %interface, address = %net, "removed interface address");
+                        info!(interface = %interface, address = %net, evt = "removed-interface-address", "removed interface address");
                         self.links.applied();
                     }
                     Err(e) => {
@@ -1129,7 +1129,7 @@ impl LinuxInterfaceDriver {
                     .set(LinkUnspec::new_with_index(index).nocontroller().build())
                     .execute()
                     .await?;
-                info!(evt = "removed-interface-from-master-enslavement", interface = %interface, "removed interface from master enslavement");
+                info!(interface = %interface, evt = "removed-interface-from-master-enslavement", "removed interface from master enslavement");
             }
         }
         Ok(())
@@ -1232,7 +1232,7 @@ impl LinuxInterfaceDriver {
                 msg.attributes
                     .push(LinkAttribute::IfAlias(LINK_ALIAS.to_string()));
                 self.handle.link().add(msg).execute().await?;
-                info!(evt = "created-vlan-sub-interface", interface = %interface, sub_interface = %subname, tag = vid, ad, "created vlan sub-interface");
+                info!(interface = %interface, sub_interface = %subname, tag = vid, ad, evt = "created-vlan-sub-interface", "created vlan sub-interface");
                 self.links.applied();
                 self.find_link(&subname)
                     .await?

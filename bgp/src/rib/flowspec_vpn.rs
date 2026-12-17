@@ -264,9 +264,9 @@ impl BgpRib {
         changed.sort_by_key(|(t, _)| *t);
         for (table, v) in changed {
             if c.1 == 0 {
-                info!(evt = "flowspec-validity-changed", peer = %peer, family = %k.0, rd = %format_rd(&(k.1).0), table = %table, flow = %(k.1).1, validity = %v, "flowspec validity changed");
+                info!(peer = %peer, family = %k.0, rd = %format_rd(&(k.1).0), table = %table, flow = %(k.1).1, validity = %v, evt = "flowspec-validity-changed", "flowspec validity changed");
             } else {
-                info!(evt = "flowspec-validity-changed", peer = %peer, family = %k.0, rd = %format_rd(&(k.1).0), table = %table, flow = %(k.1).1, validity = %v, path_id = c.1, "flowspec validity changed");
+                info!(peer = %peer, family = %k.0, rd = %format_rd(&(k.1).0), table = %table, flow = %(k.1).1, validity = %v, path_id = c.1, evt = "flowspec-validity-changed", "flowspec validity changed");
             }
         }
         self.vpn_flow_visits += 1;

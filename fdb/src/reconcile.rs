@@ -314,7 +314,7 @@ async fn es_ports(
         });
         let esi = explicit.or(if agg.esi_auto { derived } else { None });
         if note_waiting(waiting, &agg.name, esi.is_none()) {
-            info!(evt = "esi-auto-waiting-for-lacp-partner", aggregate = %agg.name, "esi-auto waiting for lacp partner");
+            info!(aggregate = %agg.name, evt = "esi-auto-waiting-for-lacp-partner", "esi-auto waiting for lacp partner");
         }
         let Some(esi) = esi else {
             *pending = true;

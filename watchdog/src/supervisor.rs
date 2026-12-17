@@ -323,7 +323,7 @@ pub async fn supervise_one(
                         )
                     });
                     if hung.is_some() {
-                        warn!(evt = "heartbeat-missed-killing-the-hung-process", process = %spec.name, "heartbeat missed, killing the hung process");
+                        warn!(process = %spec.name, evt = "heartbeat-missed-killing-the-hung-process", "heartbeat missed, killing the hung process");
                         shutdown_child(&spec.name, &mut child).await;
                         break true;
                     }

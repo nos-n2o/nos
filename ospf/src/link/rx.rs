@@ -406,9 +406,8 @@ fn note_lls(cfg: &LinkConfig, id: Ipv4Addr, info: &mut NeighborInfo, lls: Option
         return;
     }
     if let Some(l) = &new {
-        info!(evt = "ospf-lls-received",
-            link = %cfg.attach_point, neighbor = %id, eof = l.eof.unwrap_or(0),
-            "ospf lls received"
+        info!(link = %cfg.attach_point, neighbor = %id, eof = l.eof.unwrap_or(0),
+            evt = "ospf-lls-received", "ospf lls received"
         );
     }
     info.lls = new;
@@ -737,7 +736,7 @@ pub(super) fn mark_oob_started(
     adj: &AdjacencyData,
 ) {
     let deadline = Instant::now() + Duration::from_secs(u64::from(cfg.dead_interval));
-    info!(evt = "ospf-lls-resync-started", link = %cfg.attach_point, neighbor = %neighbor_id, "ospf lls resync started");
+    info!(link = %cfg.attach_point, neighbor = %neighbor_id, evt = "ospf-lls-resync-started", "ospf lls resync started");
     status.send_modify(|s| {
         if let Some(n) = s.neighbors.get_mut(&neighbor_id) {
             n.set_state(NeighborState::ExStart);
@@ -1150,7 +1149,7 @@ pub(super) fn finish_neighbor_event(
                 neighbor: neighbor_id.to_string(),
             });
             if in_grace(status, neighbor_id) {
-                info!(evt = "ospf-helper-neighbor-reformed-exiting-grace-early", link = %cfg.attach_point, neighbor = %neighbor_id, "ospf helper: neighbor reformed, exiting grace early");
+                info!(link = %cfg.attach_point, neighbor = %neighbor_id, evt = "ospf-helper-neighbor-reformed-exiting-grace-early", "ospf helper: neighbor reformed, exiting grace early");
             }
         }
         _ => {}
@@ -1257,7 +1256,7 @@ pub(super) fn sync_all_drouters(socket: &LinkSocket, cfg: &LinkConfig, status: &
     );
     match socket.set_all_drouters(want) {
         Ok(true) => {
-            info!(evt = "ospf-all-drouters-membership-changed", link = %cfg.attach_point, joined = want, "ospf all-drouters membership changed");
+            info!(link = %cfg.attach_point, joined = want, evt = "ospf-all-drouters-membership-changed", "ospf all-drouters membership changed");
         }
         Ok(false) => {}
         Err(e) => {

@@ -991,9 +991,8 @@ async fn resend_loc_rib(
                 .allow(Instant::now())
             {
                 rib.resend_all(peer.remote_address, family, remote.enhanced_refresh);
-                info!(evt = "bgp-received-route-refresh-resending-loc-rib",
-                    peer = %peer.remote_address, afi = rr.afi,
-                    "bgp: received route refresh, resending loc-rib"
+                info!(peer = %peer.remote_address, afi = rr.afi,
+                    evt = "bgp-received-route-refresh-resending-loc-rib", "bgp: received route refresh, resending loc-rib"
                 );
             } else {
                 debug!(
@@ -1223,18 +1222,16 @@ fn log_notification(peer: IpAddr, n: &NotificationMessage) {
         && n.data.len() >= 2
     {
         let (inner_code, inner_subcode) = (n.data[0], n.data[1]);
-        info!(evt = "received-notification",
-            peer = %peer, code = n.error_code, subcode = n.error_subcode,
+        info!(peer = %peer, code = n.error_code, subcode = n.error_subcode,
             hard_reset_code = inner_code, hard_reset_subcode = inner_subcode,
             shutdown_message = shutdown_text(inner_code, inner_subcode, &n.data[2..]),
-            "received notification"
+            evt = "received-notification", "received notification"
         );
         return;
     }
-    info!(evt = "received-notification",
-        peer = %peer, code = n.error_code, subcode = n.error_subcode,
+    info!(peer = %peer, code = n.error_code, subcode = n.error_subcode,
         shutdown_message = shutdown_text(n.error_code, n.error_subcode, &n.data),
-        "received notification"
+        evt = "received-notification", "received notification"
     );
 }
 
@@ -1566,9 +1563,8 @@ async fn handle_command(
                     return None;
                 }
                 Err(error) => {
-                    warn!(evt = "failed-to-update-tcp-ao-keys-in-place-resetting-session",
-                        peer = %peer.remote_address, %error,
-                        "failed to update tcp-ao keys in place, resetting session"
+                    warn!(peer = %peer.remote_address, %error,
+                        evt = "failed-to-update-tcp-ao-keys-in-place-resetting-session", "failed to update tcp-ao keys in place, resetting session"
                     );
                     FsmCommand::Cease {
                         subcode: CeaseSubcode::OtherConfigurationChange,
@@ -1613,9 +1609,8 @@ async fn handle_command(
                 }),
             )
             .await;
-            info!(evt = "sent-cease-notification",
-                peer = %peer.remote_address, subcode = subcode as u8, hard_reset,
-                "sent cease notification"
+            info!(peer = %peer.remote_address, subcode = subcode as u8, hard_reset,
+                evt = "sent-cease-notification", "sent cease notification"
             );
             Some(FsmOutcome::NotificationSent {
                 code: ErrorCode::Cease as u8,
@@ -1751,10 +1746,9 @@ async fn report_established(
         .filter(|(_, d)| d.rx || d.tx)
         .map(|(f, d)| format!("{} {}", f.as_str(), d.as_str()))
         .collect();
-    info!(evt = "address-families-negotiated",
-        peer = %peer.remote_address,
+    info!(peer = %peer.remote_address,
         families = ?AddressFamily::ALL.into_iter().filter(|f| negotiated_afs.contains(f)).map(|f| f.as_str()).collect::<Vec<_>>(),
-        "address families negotiated"
+        evt = "address-families-negotiated", "address families negotiated"
     );
     // RFC 7911 §5: each direction on its own — the
     // decoder reads ids only where we receive them, the
@@ -1776,22 +1770,20 @@ async fn report_established(
         }
     }
     if slot.peer.add_path.is_some() {
-        info!(evt = "add-path-negotiated",
-            peer = %peer.remote_address,
+        info!(peer = %peer.remote_address,
             ipv4 = add_path[0].as_str(),
             ipv6 = add_path[1].as_str(),
             vpnv4 = add_path[2].as_str(),
             vpnv6 = add_path[3].as_str(),
             vpnv4_flowspec = add_path[4].as_str(),
             vpnv6_flowspec = add_path[5].as_str(),
-            "add-path negotiated"
+            evt = "add-path-negotiated", "add-path negotiated"
         );
     }
     if let Some(ours) = negotiated_role {
-        info!(evt = "bgp-role-negotiated",
-            peer = %peer.remote_address, local = ours.as_str(),
+        info!(peer = %peer.remote_address, local = ours.as_str(),
             remote = ours.counterpart().as_str(),
-            "bgp role negotiated"
+            evt = "bgp-role-negotiated", "bgp role negotiated"
         );
     }
     // Must be set before any further UPDATE is
@@ -1810,11 +1802,10 @@ async fn report_established(
         "extended message negotiated"
     );
     if let Some(g) = gr_negotiated {
-        info!(evt = "graceful-restart-negotiated",
-            peer = %peer.remote_address, restart_time = g.time,
+        info!(peer = %peer.remote_address, restart_time = g.time,
             notification = g.notification, restarting = g.restart,
             families = ?g.families(),
-            "graceful restart negotiated"
+            evt = "graceful-restart-negotiated", "graceful restart negotiated"
         );
     }
     // `peer_established` queues the initial dump and,
@@ -1826,9 +1817,8 @@ async fn report_established(
     rib.set_peer_damping(peer.remote_address, peer.damping);
     rib.set_peer_soft_reconfig(peer.remote_address, slot.soft_reconfig());
     slot.set_refresh_caps(*route_refresh, *enhanced_refresh);
-    info!(evt = "route-refresh-capability",
-        peer = %peer.remote_address, route_refresh = *route_refresh,
-        enhanced_refresh = *enhanced_refresh, "route refresh capability"
+    info!(peer = %peer.remote_address, route_refresh = *route_refresh,
+        enhanced_refresh = *enhanced_refresh, evt = "route-refresh-capability", "route refresh capability"
     );
     rib.set_peer_max_prefix(peer.remote_address, slot.peer.maximum_prefix);
     rib.set_peer_asn(peer.remote_address, *remote_asn);
@@ -1963,9 +1953,8 @@ async fn run_actions(
                 )
                 .await;
                 notification_sent = Some((code, subcode));
-                info!(evt = "sent-notification",
-                    peer = %cx.peer.remote_address, code, subcode, data_len,
-                    "sent notification"
+                info!(peer = %cx.peer.remote_address, code, subcode, data_len,
+                    evt = "sent-notification", "sent notification"
                 );
             }
             Action::ArmHoldTimer(d) => {

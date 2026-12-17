@@ -732,10 +732,10 @@ impl Rib {
             if let Some(hops) = resolved.get(&p) {
                 if old_resolved.get(&p) != Some(hops) {
                     let via = hops[0].gateway;
-                    info!(evt = "static-next-hop-resolved", prefix = %p, %gateway, %via, "static next hop resolved");
+                    info!(prefix = %p, %gateway, %via, evt = "static-next-hop-resolved", "static next hop resolved");
                 }
             } else if !old_unresolved.contains(&p) {
-                warn!(evt = "static-next-hop-unresolved", prefix = %p, %gateway, "static next hop unresolved");
+                warn!(prefix = %p, %gateway, evt = "static-next-hop-unresolved", "static next hop unresolved");
             }
         }
         self.resolved_hops = resolved;

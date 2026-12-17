@@ -166,7 +166,7 @@ impl LinkManager {
             if seen.get(algo) != Some(router)
                 && let Some(r) = router
             {
-                info!(evt = "ospfv3-flex-algo-participating", algorithm = algo, fad_router = %r, "ospfv3 flex-algo participating");
+                info!(algorithm = algo, fad_router = %r, evt = "ospfv3-flex-algo-participating", "ospfv3 flex-algo participating");
             }
         }
         for algo in seen.keys().filter(|a| !state.contains_key(a)) {

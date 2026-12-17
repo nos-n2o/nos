@@ -856,9 +856,8 @@ impl SessionManager {
                         if slot.soft_reconfig() {
                             self.start_reeval(slot, true, None);
                         } else if slot.send_command(FsmCommand::SendRouteRefresh) {
-                            info!(evt = "rpki-change-requesting-route-refresh",
-                                instance = %self.instance, peer = %slot.peer.remote_address,
-                                "rpki change: requesting route refresh"
+                            info!(instance = %self.instance, peer = %slot.peer.remote_address,
+                                evt = "rpki-change-requesting-route-refresh", "rpki change: requesting route refresh"
                             );
                         }
                     }
@@ -1494,7 +1493,7 @@ impl SessionManager {
             loop {
                 match self.spawn_listeners(&name, desired) {
                     Ok(new) => {
-                        info!(evt = "bgp-listener-bound", instance = %self.instance, vrf = %name, attempts = attempt + 1, "bgp listener bound");
+                        info!(instance = %self.instance, vrf = %name, attempts = attempt + 1, evt = "bgp-listener-bound", "bgp listener bound");
                         *listeners = Some(new);
                         break;
                     }
@@ -1769,10 +1768,9 @@ impl SessionManager {
         peers.insert(remote, slot.clone());
         drop(peers);
         let epoch = self.dynamic.lock().expect("dynamic poisoned").bump(remote);
-        info!(evt = "bgp-dynamic-peer-created-from-listen-range",
-            instance = %self.instance, peer = %remote, range = %range,
+        info!(instance = %self.instance, peer = %remote, range = %range,
             peer_group = %slot.peer.peer_group,
-            "bgp dynamic peer created from listen-range"
+            evt = "bgp-dynamic-peer-created-from-listen-range", "bgp dynamic peer created from listen-range"
         );
         tokio::spawn(self.clone().reap_dynamic(remote, slot.clone(), epoch));
         Some(slot)
@@ -1808,7 +1806,7 @@ impl SessionManager {
         }
         peers.remove(&addr);
         drop(peers);
-        info!(evt = "bgp-dynamic-peer-deleted-after-listen-idle", instance = %self.instance, peer = %addr, "bgp dynamic peer deleted after listen-idle");
+        info!(instance = %self.instance, peer = %addr, evt = "bgp-dynamic-peer-deleted-after-listen-idle", "bgp dynamic peer deleted after listen-idle");
     }
 
     /// Takes a dynamic peer down now (Cease `subcode`) and deletes its slot.
@@ -1832,7 +1830,7 @@ impl SessionManager {
             .lock()
             .await
             .peer_disconnected(addr, Disconnect::Hard);
-        info!(evt = "bgp-dynamic-peer-stopped", instance = %self.instance, peer = %addr, ?subcode, "bgp dynamic peer stopped");
+        info!(instance = %self.instance, peer = %addr, ?subcode, evt = "bgp-dynamic-peer-stopped", "bgp dynamic peer stopped");
         true
     }
 
@@ -2009,7 +2007,7 @@ impl SessionManager {
                 let (unicast, flowspec) = slot.export_policies();
                 let mut rib = self.bgp_rib.lock().await;
                 rib.reexport_peer(addr, unicast, flowspec);
-                info!(evt = "policy-changed-in-place", peer = %addr, kind = "export", "policy changed in place");
+                info!(peer = %addr, kind = "export", evt = "policy-changed-in-place", "policy changed in place");
             }
             match kind {
                 Reapply::Export => {}
@@ -2021,7 +2019,7 @@ impl SessionManager {
                         .await
                         .set_peer_import_maps(addr, &slot.import_policies());
                     slot.send_command(FsmCommand::SendRouteRefresh);
-                    info!(evt = "policy-changed-in-place", peer = %addr, kind = "import", "policy changed in place");
+                    info!(peer = %addr, kind = "import", evt = "policy-changed-in-place", "policy changed in place");
                 }
                 Reapply::Policy => self.start_reeval(slot, true, None),
                 Reapply::Enable => {
@@ -2652,9 +2650,8 @@ async fn active_connect_loop(
                             bgp_rib.clone(),
                         )
                         .await;
-                        info!(evt = "outbound-bgp-session-ended",
-                            instance = %instance, peer = %slot.peer.remote_address,
-                            outcome = ?outcome, "outbound bgp session ended"
+                        info!(instance = %instance, peer = %slot.peer.remote_address,
+                            outcome = ?outcome, evt = "outbound-bgp-session-ended", "outbound bgp session ended"
                         );
                     }
                     Err(e) => debug!(

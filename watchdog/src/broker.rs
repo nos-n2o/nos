@@ -139,7 +139,7 @@ pub fn start_with_limits(
     limits: Limits,
 ) -> io::Result<JoinHandle<()>> {
     let listener = pki.identity.listen_optional_client_auth(listen_socket)?;
-    info!(evt = "broker-ipc-listening", listen_socket = %listen_socket.display(), "broker IPC listening");
+    info!(listen_socket = %listen_socket.display(), evt = "broker-ipc-listening", "broker IPC listening");
     let max_failures = Arc::new(AtomicU8::new(MAX_FAILURES_DEFAULT));
     tokio::spawn(users_client::follow_login_policy(
         pki.identity.clone(),
@@ -344,7 +344,7 @@ async fn dispatch(
                 }
             };
             let ticket = ctx.pki.tickets.issue(&user, claim, seen, Instant::now());
-            info!(evt = "login-ticket-issued", user = ?user, "login ticket issued");
+            info!(user = ?user, evt = "login-ticket-issued", "login ticket issued");
             WatchdogEvent::Ticket {
                 ticket,
                 ttl_secs: LOGIN_TICKET_TTL.as_secs(),
@@ -549,7 +549,7 @@ async fn login(
         return WatchdogEvent::Denied(LOGIN_UNAVAILABLE.to_string());
     };
     if matches!(event, WatchdogEvent::Issued { .. }) {
-        info!(evt = "login-accepted", user = ?user, rest = matches!(realm, Realm::Rest), "login accepted");
+        info!(user = ?user, rest = matches!(realm, Realm::Rest), evt = "login-accepted", "login accepted");
         account_session(ctx, user, started, realm);
     }
     event
@@ -664,7 +664,7 @@ async fn authenticate(
                 match tacacs_slot_login(ctx, &cfg, user, &password, ticket).await {
                     Err(None) => return Err(WatchdogEvent::Denied(LOGIN_BUSY.to_string())),
                     Ok(role) => {
-                        info!(evt = "login-accepted-by-tacacs", user = ?user, role = role.claim(), "login accepted by tacacs");
+                        info!(user = ?user, role = role.claim(), evt = "login-accepted-by-tacacs", "login accepted by tacacs");
                         if should_allocate(&cfg.users, user) {
                             allocate(ctx, user).await;
                         }
@@ -674,7 +674,7 @@ async fn authenticate(
                         warn!(user = ?user, "no tacacs server answered");
                     }
                     Err(Some(e)) => {
-                        info!(evt = "tacacs-login-rejected", user = ?user, reason = %e, "tacacs login rejected");
+                        info!(user = ?user, reason = %e, evt = "tacacs-login-rejected", "tacacs login rejected");
                         return Err(invalid());
                     }
                 }
@@ -683,17 +683,17 @@ async fn authenticate(
                 match radius_slot_login(ctx, &cfg, user, &password, ticket).await {
                     Err(None) => return Err(WatchdogEvent::Denied(LOGIN_BUSY.to_string())),
                     Ok(role) => {
-                        info!(evt = "login-accepted-by-radius", user = ?user, role = role.claim(), "login accepted by radius");
+                        info!(user = ?user, role = role.claim(), evt = "login-accepted-by-radius", "login accepted by radius");
                         if should_allocate(&cfg.users, user) {
                             allocate(ctx, user).await;
                         }
                         return Ok(Some(role.claim().to_string()));
                     }
                     Err(Some(nos_radius::AuthError::Unreachable)) => {
-                        warn!(evt = "no-radius-server-answered", user = ?user, "no radius server answered");
+                        warn!(user = ?user, evt = "no-radius-server-answered", "no radius server answered");
                     }
                     Err(Some(e)) => {
-                        info!(evt = "radius-login-rejected", user = ?user, reason = %e, "radius login rejected");
+                        info!(user = ?user, reason = %e, evt = "radius-login-rejected", "radius login rejected");
                         return Err(invalid());
                     }
                 }
@@ -719,7 +719,7 @@ fn should_allocate(local: &[nos_proto::User], user: &str) -> bool {
 async fn allocate(ctx: &Ctx, user: &str) {
     match users_client::allocate_external_user(&ctx.pki.identity, &ctx.sockets.config, user).await {
         Ok(uid) => {
-            info!(evt = "external-user-allocated", user = ?user, uid, "external user allocated");
+            info!(user = ?user, uid, evt = "external-user-allocated", "external user allocated");
         }
         Err(e) => warn!(user = ?user, error = %e, "external user not allocated"),
     }
@@ -1009,7 +1009,7 @@ async fn verify_password(ctx: &Ctx, user: &str, password: String) -> Result<(), 
         return Err(WatchdogEvent::Denied(LOGIN_BUSY.to_string()));
     };
     if !ok {
-        info!(evt = "login-rejected", user = ?user, "login rejected");
+        info!(user = ?user, evt = "login-rejected", "login rejected");
         return Err(WatchdogEvent::Denied(INVALID_CREDENTIALS.to_string()));
     }
     if let (Some(old), Some(new)) = (old, upgraded) {
@@ -1098,7 +1098,7 @@ fn issue(
         Err(e) if e.kind() == io::ErrorKind::QuotaExceeded => {
             let mut last = ctx.last_limit_warn.lock().unwrap();
             if last.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
-                warn!(evt = "certificate-refused-limit-reached", user = ?user, limit = %e, "certificate refused, limit reached");
+                warn!(user = ?user, limit = %e, evt = "certificate-refused-limit-reached", "certificate refused, limit reached");
                 *last = Some(Instant::now());
             }
             WatchdogEvent::Denied(CERT_LIMIT.to_string())

@@ -836,7 +836,7 @@ pub async fn run(
                         // Rate-limited: a wrong key is a packet every interval.
                         if last_warn.is_none_or(|t| now() - t >= AUTH_WARN_EVERY) {
                             last_warn = Some(now());
-                            warn!(evt = "bfd-auth-failed", peer = %key.peer, table = %key.table, reason = %e, "bfd auth failed");
+                            warn!(peer = %key.peer, table = %key.table, reason = %e, evt = "bfd-auth-failed", "bfd auth failed");
                         }
                         None
                     }
@@ -868,7 +868,7 @@ pub async fn run(
                     // session goes down by detection time. Once per session.
                     if !too_big {
                         too_big = true;
-                        warn!(evt = "bfd-padded-packet-exceeds-the-path-mtu", peer = %key.peer, size = core.status().tx_pdu_bytes, "bfd padded packet exceeds the path mtu");
+                        warn!(peer = %key.peer, size = core.status().tx_pdu_bytes, evt = "bfd-padded-packet-exceeds-the-path-mtu", "bfd padded packet exceeds the path mtu");
                     }
                 } else {
                     debug!(peer = %key.peer, error = %e, "bfd send failed");
@@ -894,19 +894,19 @@ pub async fn run(
             }
             if s.echo_active != last.echo_active {
                 if s.echo_active {
-                    info!(evt = "bfd-echo-active", peer = %key.peer, table = %key.table, interval_us = s.echo_interval_us, "bfd echo active");
+                    info!(peer = %key.peer, table = %key.table, interval_us = s.echo_interval_us, evt = "bfd-echo-active", "bfd echo active");
                 } else {
                     info!(peer = %key.peer, table = %key.table, "bfd echo inactive");
                 }
             }
             if s.demand && !last.demand {
-                info!(evt = "bfd-demand-active", peer = %key.peer, table = %key.table, "bfd demand active");
+                info!(peer = %key.peer, table = %key.table, evt = "bfd-demand-active", "bfd demand active");
             }
             if s.remote_demand && !last.remote_demand {
-                info!(evt = "bfd-remote-demand", peer = %key.peer, table = %key.table, "bfd remote demand");
+                info!(peer = %key.peer, table = %key.table, evt = "bfd-remote-demand", "bfd remote demand");
             }
             if (last.demand && !s.demand) || (last.remote_demand && !s.remote_demand) {
-                info!(evt = "bfd-demand-ended", peer = %key.peer, table = %key.table, "bfd demand ended");
+                info!(peer = %key.peer, table = %key.table, evt = "bfd-demand-ended", "bfd demand ended");
             }
             last = s;
             status.send_replace(s);
@@ -919,10 +919,10 @@ pub(crate) fn log_transition(key: &SessionKey, s: &Status) {
     if let (Some(aggregate), Some(member)) = (&key.aggregate, &key.interface) {
         match s.state {
             BfdState::Up => {
-                info!(evt = "bfd-session-up", aggregate = %aggregate, member = %member, peer = %key.peer, "bfd session up");
+                info!(aggregate = %aggregate, member = %member, peer = %key.peer, evt = "bfd-session-up", "bfd session up");
             }
             BfdState::Down | BfdState::AdminDown => {
-                info!(evt = "bfd-session-down", aggregate = %aggregate, member = %member, peer = %key.peer, diag = %s.diag, "bfd session down");
+                info!(aggregate = %aggregate, member = %member, peer = %key.peer, diag = %s.diag, evt = "bfd-session-down", "bfd session down");
             }
             BfdState::Init => debug!(member = %member, peer = %key.peer, "bfd session init"),
         }
@@ -930,14 +930,14 @@ pub(crate) fn log_transition(key: &SessionKey, s: &Status) {
     }
     match s.state {
         BfdState::Up => {
-            info!(evt = "bfd-session-up", peer = %key.peer, table = %key.table, "bfd session up");
+            info!(peer = %key.peer, table = %key.table, evt = "bfd-session-up", "bfd session up");
             nos_daemon::emit(nos_proto::EventKind::BfdSession {
                 peer: key.peer.to_string(),
                 up: true,
             });
         }
         BfdState::Down | BfdState::AdminDown => {
-            info!(evt = "bfd-session-down", peer = %key.peer, diag = %s.diag, table = %key.table, "bfd session down");
+            info!(peer = %key.peer, diag = %s.diag, table = %key.table, evt = "bfd-session-down", "bfd session down");
             nos_daemon::emit(nos_proto::EventKind::BfdSession {
                 peer: key.peer.to_string(),
                 up: false,

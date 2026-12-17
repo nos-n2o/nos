@@ -368,11 +368,10 @@ impl FullStaging {
                 if parts > 1
                     && let EvpnUpdate::Full(r) = &u
                 {
-                    info!(evt = "assembled-chunked-evpn-route-snapshot",
-                        table = %table,
+                    info!(table = %table,
                         routes = r.len(),
                         parts,
-                        "assembled chunked evpn route snapshot"
+                        evt = "assembled-chunked-evpn-route-snapshot", "assembled chunked evpn route snapshot"
                     );
                 }
                 return Some(RibRequest::PushEvpnRoutes(u));
@@ -384,11 +383,10 @@ impl FullStaging {
                         VpnRouteUpdate::FullPart(routes) => self.vpn.part(routes),
                         VpnRouteUpdate::Full(routes) if self.vpn.is_staging() => {
                             let (all, parts) = self.vpn.close(routes);
-                            info!(evt = "assembled-chunked-vpn-route-snapshot",
-                                table = %table,
+                            info!(table = %table,
                                 routes = all.len(),
                                 parts,
-                                "assembled chunked vpn route snapshot"
+                                evt = "assembled-chunked-vpn-route-snapshot", "assembled chunked vpn route snapshot"
                             );
                             out.push(VpnRouteUpdate::Full(all));
                         }
@@ -1084,7 +1082,7 @@ pub(crate) async fn apply_deltas(
 ) {
     let held = rib.read().await.filter_kernel_deltas(&mut deltas);
     for prefix in held {
-        info!(evt = "route-held-back-connected-link-down", table = %table, %prefix, "route held back: connected link down");
+        info!(table = %table, %prefix, evt = "route-held-back-connected-link-down", "route held back: connected link down");
     }
     if let Err(e) = driver.apply_delta(table, &deltas).await {
         error!(table = %table, error = %e, "{failed}");

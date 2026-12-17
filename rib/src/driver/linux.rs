@@ -628,7 +628,7 @@ impl LinuxRibDriver {
                 IpAddr::V6(a) => b.local6(a),
             };
             self.handle.link().add(b.build()).execute().await?;
-            info!(evt = "created-l3-vni-vxlan-device", vxlan = %vx_name, vni = l3.vni, vtep = %l3.vtep, underlay = %l3.underlay, "created l3 vni vxlan device");
+            info!(vxlan = %vx_name, vni = l3.vni, vtep = %l3.vtep, underlay = %l3.underlay, evt = "created-l3-vni-vxlan-device", "created l3 vni vxlan device");
             self.find_link(&vx_name)
                 .await?
                 .ok_or_else(|| missing(vx_name.clone()))?
@@ -703,7 +703,7 @@ impl LinuxRibDriver {
                 self.handle.link().del(l.header.index).execute().await?;
             }
         }
-        info!(evt = "deleted-l3-vni-devices", vni, bridge = %bridge_name(vni), vxlan = %vxlan_name(vni), "deleted l3 vni devices");
+        info!(vni, bridge = %bridge_name(vni), vxlan = %vxlan_name(vni), evt = "deleted-l3-vni-devices", "deleted l3 vni devices");
         Ok(())
     }
 
@@ -1000,7 +1000,7 @@ impl LinuxRibDriver {
             }
             match self.route_channel.del(old.clone()).await {
                 Err(e) if already_gone(&e, has_nh_id(old)) => {
-                    info!(evt = "replaced-route-was-already-gone", %prefix, table_id, backup, "replaced route was already gone");
+                    info!(%prefix, table_id, backup, evt = "replaced-route-was-already-gone", "replaced route was already gone");
                     let mut appended = route.clone();
                     appended.header.flags.remove(RouteFlags::Onlink);
                     self.route_channel.del(appended).await?;
@@ -1019,7 +1019,7 @@ impl LinuxRibDriver {
                     warn!(%prefix, table_id, "kept kernel route");
                     return Ok(false);
                 }
-                warn!(evt = "replaced-foreign-route", %prefix, %gateway, table_id, backup, "replaced foreign route");
+                warn!(%prefix, %gateway, table_id, backup, evt = "replaced-foreign-route", "replaced foreign route");
                 self.route_channel.replace(route).await.map(|()| true)
             }
             other => other.map(|()| true),

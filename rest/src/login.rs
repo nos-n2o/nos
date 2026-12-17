@@ -193,7 +193,7 @@ impl LoginGate {
         }
         e.0 += 1;
         if e.0 == max {
-            warn!(evt = "login-lockout-started", user = ?user, address = %ip, failures = max, window_secs = window.as_secs(), "login lockout started");
+            warn!(user = ?user, address = %ip, failures = max, window_secs = window.as_secs(), evt = "login-lockout-started", "login lockout started");
         }
     }
 

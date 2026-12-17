@@ -966,7 +966,7 @@ impl ConfigStore {
             return;
         }
         let Some(p) = pending.take() else { return };
-        warn!(evt = "confirmed-commit-not-confirmed-in-time-rolling-back", committer = ?p.committer, "confirmed commit not confirmed in time, rolling back");
+        warn!(committer = ?p.committer, evt = "confirmed-commit-not-confirmed-in-time-rolling-back", "confirmed commit not confirmed in time, rolling back");
         if let Err(e) = self.revert(p.prev, "auto-rollback", &p.committer).await {
             warn!(error = %e, "automatic rollback failed");
         }
@@ -1077,7 +1077,7 @@ impl ConfigStore {
         }
 
         let prev = std::mem::replace(&mut *running, Arc::clone(&config));
-        info!(evt = "config-committed", transaction = %name, "config committed");
+        info!(transaction = %name, evt = "config-committed", "config committed");
         if let Some(h) = &self.0.history {
             h.push(Arc::clone(&prev), kind, actor);
         }

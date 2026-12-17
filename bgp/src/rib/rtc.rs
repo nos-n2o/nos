@@ -215,7 +215,7 @@ impl BgpRib {
                 };
                 if let Some(route) = new {
                     table.insert(*n, route);
-                    info!(evt = "rtc-membership-learned", peer = %peer, origin_as = n.origin_as, rt = %rt_text(n), prefix_len = n.bits, "rtc membership learned");
+                    info!(peer = %peer, origin_as = n.origin_as, rt = %rt_text(n), prefix_len = n.bits, evt = "rtc-membership-learned", "rtc membership learned");
                 }
                 keys.push(*n);
             }

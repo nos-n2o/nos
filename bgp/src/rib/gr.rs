@@ -723,7 +723,7 @@ impl BgpRib {
     /// RFC 4724 §2 End-of-RIB from `peer`: whatever of `family` it hasn't
     /// re-announced since its restart is gone.
     pub fn end_of_rib(&mut self, peer: IpAddr, family: AddressFamily) {
-        info!(evt = "received-end-of-rib", peer = %peer, family = %family, "received end-of-rib");
+        info!(peer = %peer, family = %family, evt = "received-end-of-rib", "received end-of-rib");
         if self.gr_deadline.contains_key(&peer) {
             let count = self.purge_stale(peer, family);
             info!(peer = %peer, family = %family, count, "bgp: purged stale routes after end-of-rib");

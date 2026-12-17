@@ -332,7 +332,7 @@ async fn connect(watchdog_socket: &Path, table: &str, routes: &Routes) -> Option
         warn!(table = %table, "failed to send the initial vpn snapshot, retrying");
         return None;
     }
-    info!(evt = "sent-initial-vpn-snapshot-to-nos-ribd", table = %table, routes = routes.len(), "sent initial vpn snapshot to nos-ribd");
+    info!(table = %table, routes = routes.len(), evt = "sent-initial-vpn-snapshot-to-nos-ribd", "sent initial vpn snapshot to nos-ribd");
     Some(Conn { writer, reader })
 }
 

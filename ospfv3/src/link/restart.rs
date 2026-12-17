@@ -127,7 +127,7 @@ impl LinkManager {
             reason
         };
         self.restart_on.store(false, Ordering::Relaxed);
-        info!(evt = "ospfv3-restart-mode-exited", reason = %reason.as_str(), "ospfv3 restart mode: exited");
+        info!(reason = %reason.as_str(), evt = "ospfv3-restart-mode-exited", "ospfv3 restart mode: exited");
         let senders: Vec<_> = self
             .links
             .lock()

@@ -443,7 +443,7 @@ impl Manager {
         drop(lacp);
         let mut sorted = members.to_vec();
         sorted.sort();
-        info!(evt = "bfd-micro-lacp-members-changed", aggregate = %aggregate, members = ?sorted, "bfd micro lacp members changed");
+        info!(aggregate = %aggregate, members = ?sorted, evt = "bfd-micro-lacp-members-changed", "bfd micro lacp members changed");
         self.lacp_changed.notify_one();
     }
 
@@ -610,7 +610,7 @@ impl Manager {
             self.demux
                 .add(disc, key, &pkt_tx, effective_min_ttl(profile));
         }
-        info!(evt = "bfd-session-registered", peer = %key.peer, table = %key.table, multihop = key.multihop, "bfd session registered");
+        info!(peer = %key.peer, table = %key.table, multihop = key.multihop, evt = "bfd-session-registered", "bfd session registered");
         let net = self.net.clone();
         let k = key.clone();
         let core_profile = profile.clone();
@@ -752,7 +752,7 @@ impl Manager {
         };
         let resolved = self.resolve(&profile);
         e.cmd.try_send((profile, resolved)).ok()?;
-        info!(evt = "bfd-session-admin-down-sent", peer = %key.peer, table = %key.table, "bfd session admin down sent");
+        info!(peer = %key.peer, table = %key.table, evt = "bfd-session-admin-down-sent", "bfd session admin down sent");
         let tx = Duration::from_micros(u64::from(e.status.borrow().tx_interval_us));
         Some((tx * 2).clamp(GRACE_MIN, GRACE_MAX))
     }
@@ -862,7 +862,7 @@ impl Manager {
                     interface: Some(rule.interface.clone()),
                     multihop: false,
                 };
-                info!(evt = "bfd-unsolicited-session-created", peer = %src, table = %table, interface = %rule.interface, "bfd unsolicited session created");
+                info!(peer = %src, table = %table, interface = %rule.interface, evt = "bfd-unsolicited-session-created", "bfd unsolicited session created");
                 self.start(&mut sessions, None, &key, &rule.profile, true);
                 true
             }
@@ -887,7 +887,7 @@ impl Manager {
             });
             match rule {
                 None => {
-                    info!(evt = "bfd-unsolicited-session-removed-no-longer-configured", peer = %key.peer, table = %key.table, "bfd unsolicited session removed: no longer configured");
+                    info!(peer = %key.peer, table = %key.table, evt = "bfd-unsolicited-session-removed-no-longer-configured", "bfd unsolicited session removed: no longer configured");
                     self.release_all(&mut sessions, &key);
                 }
                 Some(r) => {
@@ -936,7 +936,7 @@ impl Manager {
             }
         }
         for k in gone {
-            info!(evt = "bfd-unsolicited-session-aged-out", peer = %k.peer, table = %k.table, interface = ?k.interface, "bfd unsolicited session aged out");
+            info!(peer = %k.peer, table = %k.table, interface = ?k.interface, evt = "bfd-unsolicited-session-aged-out", "bfd unsolicited session aged out");
             self.release_all(&mut sessions, &k);
         }
     }

@@ -277,7 +277,7 @@ async fn wait_for_change(
             throttle.set_timers(timers);
             let (delay, state) = throttle.on_change(std::time::Instant::now());
             let delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX);
-            info!(evt = "ospf-spf-scheduled", delay_ms, state = state.name(), "ospf spf scheduled");
+            info!(delay_ms, state = state.name(), evt = "ospf-spf-scheduled", "ospf spf scheduled");
             nos_daemon::emit(nos_proto::EventKind::OspfSpfScheduled { delay_ms, state: state.name().to_string() });
             wait_or_shutdown(delay, shutdown).await
         }
