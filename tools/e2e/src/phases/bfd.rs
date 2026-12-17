@@ -19,6 +19,41 @@ pub(super) fn bfd_route(prefix: &str, gateway: &str) -> Vec<String> {
     ])
 }
 
+/// No `bfd-session-down` event while `r` receives `pkts` more Control packets from `peer`
+/// (the session's own clock, #2035); `secs` is only the failure bound.
+async fn quiet_over_rx(
+    r: &crate::router::Router,
+    peer: &str,
+    from: crate::events::Cursor,
+    pkts: u64,
+    secs: u64,
+) -> anyhow::Result<()> {
+    let base = session_json(r, peer).await?["rx_packets"]
+        .as_u64()
+        .unwrap_or(0);
+    crate::poll::until(
+        secs,
+        &format!("{}: {pkts} bfd packets from {peer}", r.name()),
+        || async {
+            r.events.check()?;
+            let now = session_json(r, peer).await?["rx_packets"]
+                .as_u64()
+                .unwrap_or(0);
+            Ok((now >= base + pkts).then_some(()))
+        },
+    )
+    .await?;
+    let n = r.events.count_since(from, |e| {
+        crate::events::milestone_matches(e, "bfd-session-down", &[])
+    });
+    anyhow::ensure!(
+        n == 0,
+        "{}: bfd session down during {pkts} packets",
+        r.name()
+    );
+    Ok(())
+}
+
 /// `tc <args>` in router-a's network namespace (the runtime image has no iproute2).
 pub(super) async fn tc(dock: &crate::docker::Dock, args: &[&str]) -> anyhow::Result<String> {
     let mut cmd = vec!["tc"];
@@ -216,10 +251,9 @@ pub async fn bfd(w: &mut World) -> anyhow::Result<()> {
     );
 
     log("reaching Up opens a Poll sequence (#694): it completes without a flap");
-    let (any_down_a, any_down_b) = (a.count("bfd session down"), b.count("bfd session down"));
-    // timer: bfd detect time 300ms (Poll sequence after Up)
-    a.assert_quiet("bfd session down", any_down_a, 5).await?;
-    b.assert_quiet("bfd session down", any_down_b, 5).await?;
+    let (cur_a, cur_b) = (a.events.cursor(), b.events.cursor());
+    quiet_over_rx(a, IP_B.s(), cur_a, 10, 60).await?;
+    quiet_over_rx(b, IP_A.s(), cur_b, 10, 60).await?;
 
     log("dropping UDP 3784 on router-a: Down by detection time, route withdrawn");
     w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
@@ -1058,14 +1092,22 @@ pub async fn bfd_demand(w: &mut World) -> anyhow::Result<()> {
     );
 
     log("router-b only sends Finals: its counter is nearly flat (~35 async in 3 s)");
-    let (n_a, n_b) = (a.count("bfd session down"), b.count("bfd session down"));
+    let (cur_a, cur_b) = (a.events.cursor(), b.events.cursor());
     let before = tx_packets(b, IP_A.s()).await?;
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     let grown = tx_packets(b, IP_A.s()).await? - before;
     anyhow::ensure!(grown <= 20, "router-b sent {grown} packets in 3 s");
-    // timer: bfd detect time 300ms (demand: Poll sequences only)
-    a.assert_quiet("bfd session down", n_a, 5).await?;
-    b.assert_quiet("bfd session down", n_b, 1).await?;
+    quiet_over_rx(a, IP_B.s(), cur_a, 3, 60).await?;
+    anyhow::ensure!(
+        b.events
+            .count_since(cur_b, |e| crate::events::milestone_matches(
+                e,
+                "bfd-session-down",
+                &[]
+            ))
+            == 0,
+        "router-b: bfd session down"
+    );
 
     log("dropping UDP 3784 on router-a: no Final, Down by the Poll Sequence alone");
     let (n_down, n_up, n_act) = (a.count(&down), a.events.cursor(), a.count(&active));
@@ -1098,7 +1140,7 @@ pub async fn bfd_demand(w: &mut World) -> anyhow::Result<()> {
     a.wait_new(&active, n_act, 10).await?;
 
     log("demand removed: both resume, no flap");
-    let (n_end, n_down) = (a.events.cursor(), a.count("bfd session down"));
+    let n_end = a.events.cursor();
     let mut off = bfd_route(BFD_PREFIX_B, IP_B.s());
     off.push("--no-bfd-demand".into());
     a.provision(&off).await?;
@@ -1109,6 +1151,5 @@ pub async fn bfd_demand(w: &mut World) -> anyhow::Result<()> {
         tx_packets(b, IP_A.s()).await? - before >= 10,
         "router-b did not resume periodic packets"
     );
-    // timer: bfd detect time 300ms
-    a.assert_quiet("bfd session down", n_down, 2).await
+    quiet_over_rx(a, IP_B.s(), n_end, 10, 60).await
 }

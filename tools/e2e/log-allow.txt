@@ -1,7 +1,7 @@
 # file log-calls sleeps: counts only go down (lint_tests.rs, #2035). Empty at the end of #2035.
 phases/aaa_interop.rs 20 5
 phases/acl.rs 120 13
-phases/bfd.rs 139 6
+phases/bfd.rs 129 6
 phases/bfd_auth.rs 17 0
 phases/bfd_echo.rs 17 1
 phases/bfd_frr.rs 8 2
