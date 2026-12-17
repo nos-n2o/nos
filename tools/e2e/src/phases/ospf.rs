@@ -170,6 +170,19 @@ fn ospfv3_broadcast_with_l2(svi4: &str, svi6: &str) -> Vec<String> {
 
 // --- shared checks ---
 
+/// A route event for `prefix` (installed, removed, or a failed add): what the
+/// "nothing happens to this route" checks rule out (#2035).
+fn route_event_for(e: &nos_proto::TelemetryEvent, prefix: &str) -> bool {
+    match &e.kind {
+        nos_proto::EventKind::RouteChanged { prefix: p, .. } => p == prefix,
+        nos_proto::EventKind::Milestone { name, fields } => {
+            name == "failed-to-add-route"
+                && fields.iter().any(|(k, v)| k == "prefix" && v == prefix)
+        }
+        _ => false,
+    }
+}
+
 fn full_p2p(neighbor: &str) -> String {
     format!("ospf neighbor reached full link=eth0.0 neighbor={neighbor}")
 }
@@ -992,10 +1005,14 @@ pub async fn ospf_dr(w: &mut World) -> anyhow::Result<()> {
     // to the kernel — no add (which used to fail with EEXIST every 10s
     // reapply), no add-then-remove flap. Over 15s, more than one reapply tick.
     // The baseline is taken once the previous steps' lines have landed (#886).
-    let subnet_pat = format!("route prefix={SUBNET}");
-    let subnet0 = c.count_fresh(&subnet_pat).await;
-    // timer: ribd resync on OSPF push (200 ms wake, tick 60 s)
-    c.assert_quiet(&subnet_pat, subnet0, 15).await?;
+    let subnet = SUBNET.to_string();
+    let subnet0 = c.events.cursor();
+    // On the table's own clock (#2035): across 3 applies of the table to the kernel
+    // (a periodic reapply is among them) no route event, add or failure, for the prefix.
+    c.quiet_over_marker("rib-kernel-applied", subnet0, 3, 120, |e| {
+        route_event_for(e, &subnet)
+    })
+    .await?;
 
     // RFC 2328 §13.4 (#731): router-b, the bridge's DR, restarts under
     // another router-id. router-a/c still hold its old Network-LSA, whose
@@ -3073,10 +3090,12 @@ pub async fn ospf_stub(w: &mut World) -> anyhow::Result<()> {
     // The dumped RTN_BLACKHOLE is recognised as ours: no EEXIST re-add on the
     // next 10s reapply.
     log("confirming router-b's discard route survives a reapply");
-    let failed = format!("failed to add route prefix={range}");
-    let (failed0, discard0) = (b.count_fresh(&failed).await, b.count_fresh(&discard).await);
-    // timer: ribd resync on OSPF push (200 ms wake, tick 60 s)
-    b.assert_quiet(&failed, failed0, 15).await?;
+    let (failed0, discard0) = (b.events.cursor(), b.count_fresh(&discard).await);
+    // On the table's own clock (#2035): across 3 applies, no failure to add the range.
+    b.quiet_over_marker("rib-kernel-applied", failed0, 3, 120, |e| {
+        route_event_for(e, range)
+    })
+    .await?;
     quiet_settled(b, &discard, discard0).await?;
 
     // not-advertise: the range Type-3 is flushed, router-a's route and

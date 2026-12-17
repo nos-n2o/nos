@@ -668,6 +668,12 @@ pub(crate) async fn apply_to_kernel(
         error!(table = %table, error = %e, "failed to apply routes to kernel");
         kernel.mark_dirty();
     }
+    // A typed marker for the e2e steady-state checks (#2035): every apply, even one
+    // that changed nothing, so "no route event across two applies" has a clock.
+    nos_daemon::emit(nos_proto::EventKind::Milestone {
+        name: "rib-kernel-applied".into(),
+        fields: vec![("table".into(), table.to_string())],
+    });
     kernel.changed(Vec::new());
     sync_ilm(table, rib, kernel, gate, driver).await;
 }

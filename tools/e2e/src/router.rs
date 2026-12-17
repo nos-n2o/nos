@@ -1188,23 +1188,36 @@ impl Router {
         secs: u64,
         bad: impl Fn(&nos_proto::TelemetryEvent) -> bool,
     ) -> anyhow::Result<()> {
-        let name = format!("{proto}-hello-accepted");
+        self.quiet_over_marker(&format!("{proto}-hello-accepted"), from, hellos, secs, bad)
+            .await
+    }
+
+    /// Like [`Self::quiet_over_hellos`] with any milestone as the clock (for example
+    /// `rib-kernel-applied`: every apply of the table to the kernel).
+    pub async fn quiet_over_marker(
+        &self,
+        marker: &str,
+        from: crate::events::Cursor,
+        count: usize,
+        secs: u64,
+        bad: impl Fn(&nos_proto::TelemetryEvent) -> bool,
+    ) -> anyhow::Result<()> {
         crate::poll::until(
             secs,
-            &format!("{}: {hellos} {name} events", self.name()),
+            &format!("{}: {count} {marker} events", self.name()),
             || async {
                 self.events.check()?;
                 let n = self
                     .events
-                    .count_since(from, |e| crate::events::milestone_matches(e, &name, &[]));
-                Ok((n >= hellos).then_some(()))
+                    .count_since(from, |e| crate::events::milestone_matches(e, marker, &[]));
+                Ok((n >= count).then_some(()))
             },
         )
         .await?;
         let n = self.events.count_since(from, bad);
         anyhow::ensure!(
             n == 0,
-            "{}: {n} unexpected event(s) during {hellos} accepted hellos",
+            "{}: {n} unexpected event(s) during {count} {marker}",
             self.name()
         );
         Ok(())

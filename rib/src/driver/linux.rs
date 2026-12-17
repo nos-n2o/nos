@@ -933,7 +933,7 @@ impl LinuxRibDriver {
             };
         }
         let sent = sent.inspect_err(|e| {
-            warn!(%prefix, %gateway, table_id, backup, replace, error = %e, "failed to add route");
+            warn!(%prefix, %gateway, table_id, backup, replace, error = %e, evt = "failed-to-add-route", "failed to add route");
         })?;
         if !sent {
             // A kept kernel route holds the slot (#1891).
