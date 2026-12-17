@@ -185,6 +185,7 @@ ci-scripts-test: ## Shell tests for tools/ci scripts (coverage-compare.sh, prune
 	tools/ci/check-stale-phrases-test.sh
 	tools/ci/changelog-check-test.sh
 	tools/ci/cc-link-test.sh
+	tools/ci/apt-install-test.sh
 
 prune-merged: ## Remove worktrees/target dirs of merged work + docker cache; dry run unless APPLY=1 (#1051)
 	tools/ci/prune-merged.sh
