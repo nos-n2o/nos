@@ -297,7 +297,7 @@ async fn steps(w: &World) -> anyhow::Result<()> {
     let a = w.a()?;
 
     log("mac limit 8, action log: the 9th source is not learned but still flooded");
-    let reached = a.count("mac limit reached interface=eth1 domain=d1 limit=8 learned=8");
+    let reached = a.count("mac limit reached interface=eth1 domain=d1 limit=8 learned=");
     configure(
         a,
         Protect {
@@ -317,12 +317,21 @@ async fn steps(w: &World) -> anyhow::Result<()> {
         "log mode must flood every frame: {seen:?}"
     );
     a.wait_new(
-        "mac limit reached interface=eth1 domain=d1 limit=8 learned=8",
+        "mac limit reached interface=eth1 domain=d1 limit=8 learned=",
         reached,
         10,
     )
     .await?;
-    let learned = dynamic_on(a, "eth1").await?;
+    // A burst may overshoot by what one tick missed (#2019): the tick trims
+    // it right after the log line, so the port settles at exactly 8.
+    let mut learned = dynamic_on(a, "eth1").await?;
+    for _ in 0..10 {
+        if learned == 8 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        learned = dynamic_on(a, "eth1").await?;
+    }
     ensure!(learned == 8, "eth1 holds {learned} dynamic entries, not 8");
 
     log("mac limit 8, action drop: sources 9 to 12 never reach eth2, a known one still passes");

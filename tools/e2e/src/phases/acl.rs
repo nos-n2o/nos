@@ -16,7 +16,9 @@ use crate::world::World;
 
 const ESTABLISHED: &str = "bgp session established";
 const STARTING: &str = "nos-acld starting";
-const ENDED: &str = "bgp session ended";
+/// Real session loss only: a RFC 4271 §6.8 `CollisionLost` is the normal end of
+/// the losing redial after both routers reconnect (#2020), not a flap.
+const ENDED: &str = "bgp session ended .*outcome=[^C]";
 /// `wait_new` counts its own pattern, so each compile has its full line.
 /// The optimiser (#542) decides the numbers, all deterministic:
 /// - step 1: `p-bgp` and `p-icmp` both permit, as the default does, so both

@@ -266,6 +266,18 @@ pub trait InterfaceDriver: Send + Sync {
         Ok(0)
     }
 
+    /// Deletes the newest dynamic FDB entries of `port` until `keep` remain
+    /// (#2019), so a burst between two MAC-limit ticks cannot stay over the
+    /// limit. The default (noop, fakes) does nothing.
+    async fn trim_port_dynamic_macs(
+        &self,
+        _port: &BridgePortRef,
+        _bridge: &str,
+        _keep: usize,
+    ) -> Result<(), DriverError> {
+        Ok(())
+    }
+
     /// Sets bridge port `port`'s `learning` and `locked` flags (#1779); the
     /// default does nothing.
     async fn set_port_learning(
