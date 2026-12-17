@@ -1072,9 +1072,21 @@ fn handle_hello(
     };
     if old_state == NeighborState::Down && new_state == NeighborState::Init {
         info!(link = %cfg.attach_point, neighbor = %hello.router_id, "ospfv3 neighbor state changed to init");
+        nos_daemon::emit(nos_proto::EventKind::OspfNeighborState {
+            protocol: "ospfv3".into(),
+            link: cfg.attach_point.clone(),
+            neighbor: Some(hello.router_id.to_string()),
+            state: "init".into(),
+        });
     }
     if old_state != NeighborState::TwoWay && new_state == NeighborState::TwoWay {
         info!(link = %cfg.attach_point, neighbor = %hello.router_id, "ospfv3 neighbor reached two-way");
+        nos_daemon::emit(nos_proto::EventKind::OspfNeighborState {
+            protocol: "ospfv3".into(),
+            link: cfg.attach_point.clone(),
+            neighbor: Some(hello.router_id.to_string()),
+            state: "two-way".into(),
+        });
     }
     if old_state != NeighborState::Init
         && new_state == NeighborState::Init
@@ -2054,6 +2066,12 @@ fn sweep_dead_neighbors(cfg: &LinkConfig, status: &StatusHandle) {
     if !expired.is_empty() {
         for id in &expired {
             warn!(link = %cfg.attach_point, neighbor = %id, "ospfv3 neighbor state changed to down");
+            nos_daemon::emit(nos_proto::EventKind::OspfNeighborState {
+                protocol: "ospfv3".into(),
+                link: cfg.attach_point.clone(),
+                neighbor: Some(id.to_string()),
+                state: "down".into(),
+            });
         }
         status.send_modify(|s| {
             for id in &expired {
@@ -2367,6 +2385,13 @@ fn run_election(
         match new_interface_state {
             InterfaceState::Dr => {
                 info!(link = %cfg.attach_point, dr = %local_router_id, "ospfv3 interface became dr");
+                nos_daemon::emit(nos_proto::EventKind::OspfInterfaceRole {
+                    protocol: "ospfv3".into(),
+                    link: cfg.attach_point.clone(),
+                    role: "dr".into(),
+                    dr: local_router_id.to_string(),
+                    bdr: None,
+                });
             }
             InterfaceState::Backup => {
                 info!(
@@ -2375,6 +2400,13 @@ fn run_election(
                     bdr = %local_router_id,
                     "ospfv3 interface became backup"
                 );
+                nos_daemon::emit(nos_proto::EventKind::OspfInterfaceRole {
+                    protocol: "ospfv3".into(),
+                    link: cfg.attach_point.clone(),
+                    role: "backup".into(),
+                    dr: result.dr.unwrap_or(Ipv4Addr::UNSPECIFIED).to_string(),
+                    bdr: Some(local_router_id.to_string()),
+                });
             }
             InterfaceState::DrOther => {
                 info!(
@@ -2383,6 +2415,13 @@ fn run_election(
                     bdr = %result.bdr.unwrap_or(Ipv4Addr::UNSPECIFIED),
                     "ospfv3 interface became dr-other"
                 );
+                nos_daemon::emit(nos_proto::EventKind::OspfInterfaceRole {
+                    protocol: "ospfv3".into(),
+                    link: cfg.attach_point.clone(),
+                    role: "dr-other".into(),
+                    dr: result.dr.unwrap_or(Ipv4Addr::UNSPECIFIED).to_string(),
+                    bdr: Some(result.bdr.unwrap_or(Ipv4Addr::UNSPECIFIED).to_string()),
+                });
             }
             InterfaceState::Waiting | InterfaceState::PointToPoint => {
                 unreachable!("election never produces Waiting/PointToPoint")

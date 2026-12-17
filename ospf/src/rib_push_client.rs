@@ -278,6 +278,7 @@ async fn wait_for_change(
             let (delay, state) = throttle.on_change(std::time::Instant::now());
             let delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX);
             info!(delay_ms, state = state.name(), "ospf spf scheduled");
+            nos_daemon::emit(nos_proto::EventKind::OspfSpfScheduled { delay_ms, state: state.name().to_string() });
             wait_or_shutdown(delay, shutdown).await
         }
         () = tokio::time::sleep(POLL_INTERVAL) => false,

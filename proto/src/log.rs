@@ -343,6 +343,37 @@ pub enum EventKind {
         /// For an installed LSA: the link it came in on.
         link: Option<String>,
     },
+    /// An OSPF neighbor changed state (`init`, `two-way`, `down`).
+    OspfNeighborState {
+        /// `ospf` or `ospfv3`.
+        protocol: String,
+        /// The link (attach point).
+        link: String,
+        /// The neighbor router id; `None` when only a count of expired ones is known.
+        neighbor: Option<String>,
+        /// The new state.
+        state: String,
+    },
+    /// The local router took a role on a broadcast link (`dr`, `backup`, `dr-other`).
+    OspfInterfaceRole {
+        /// `ospf` or `ospfv3`.
+        protocol: String,
+        /// The link (attach point).
+        link: String,
+        /// The role.
+        role: String,
+        /// The elected DR.
+        dr: String,
+        /// The elected BDR, when known.
+        bdr: Option<String>,
+    },
+    /// An SPF run was scheduled by the throttle.
+    OspfSpfScheduled {
+        /// The delay in ms.
+        delay_ms: u64,
+        /// The throttle state (`initial`, `short`, `long`).
+        state: String,
+    },
     /// A harness probe: `nos-logd` echoes it so the `events` phase can test
     /// order, resume and drops without a protocol (`dev-args` use only).
     Probe {
@@ -488,6 +519,23 @@ mod tests {
                 advertising_router: "2.2.2.2".into(),
                 neighbor: Some("3.3.3.3".into()),
                 link: None,
+            },
+            EventKind::OspfNeighborState {
+                protocol: "ospf".into(),
+                link: "l".into(),
+                neighbor: None,
+                state: "down".into(),
+            },
+            EventKind::OspfInterfaceRole {
+                protocol: "ospf".into(),
+                link: "l".into(),
+                role: "dr".into(),
+                dr: "1.1.1.1".into(),
+                bdr: None,
+            },
+            EventKind::OspfSpfScheduled {
+                delay_ms: 50,
+                state: "initial".into(),
             },
             EventKind::Probe { tag: "t".into() },
         ];

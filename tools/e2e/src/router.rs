@@ -975,6 +975,61 @@ impl Router {
             .map(drop)
     }
 
+    /// Waits for a typed `OspfNeighborState` event (`state`: `init`, `two-way`, `down`);
+    /// the link is taken as the old log pattern spelled it.
+    pub async fn wait_neighbor_state(
+        &self,
+        protocol: &str,
+        link: impl AsRef<str>,
+        neighbor: impl AsRef<str>,
+        state: &str,
+    ) -> anyhow::Result<()> {
+        let link = link.as_ref();
+        let link = link.strip_prefix("link=").unwrap_or(link);
+        let neighbor = neighbor.as_ref();
+        self.events
+            .next(
+                crate::events::Cursor::START,
+                &format!("{protocol} neighbor {neighbor} {state} on {link}"),
+                90,
+                |e| {
+                    matches!(&e.kind, nos_proto::EventKind::OspfNeighborState {
+                        protocol: got_p, link: got_l, neighbor: got_n, state: got_st
+                    } if got_p == protocol && got_l == link && got_n.as_deref() == Some(neighbor) && got_st == state)
+                },
+            )
+            .await
+            .map(drop)
+    }
+
+    /// Waits for a typed `OspfInterfaceRole` event; `dr` and `bdr` are checked when given.
+    pub async fn wait_role(
+        &self,
+        protocol: &str,
+        link: impl AsRef<str>,
+        role: &str,
+        dr: Option<&str>,
+        bdr: Option<&str>,
+    ) -> anyhow::Result<()> {
+        let link = link.as_ref();
+        let link = link.strip_prefix("link=").unwrap_or(link);
+        self.events
+            .next(
+                crate::events::Cursor::START,
+                &format!("{protocol} interface {link} became {role}"),
+                90,
+                |e| {
+                    matches!(&e.kind, nos_proto::EventKind::OspfInterfaceRole {
+                        protocol: got_p, link: got_l, role: got_r, dr: got_dr, bdr: got_bdr
+                    } if got_p == protocol && got_l == link && got_r == role
+                        && dr.is_none_or(|x| got_dr == x)
+                        && bdr.is_none_or(|x| got_bdr.as_deref() == Some(x)))
+                },
+            )
+            .await
+            .map(drop)
+    }
+
     // --- logs ---
 
     pub fn count(&self, pattern: &str) -> usize {

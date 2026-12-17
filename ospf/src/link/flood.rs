@@ -406,6 +406,12 @@ pub(super) fn sweep_dead_neighbors(cfg: &LinkConfig, status: &StatusHandle) {
     if !expired.is_empty() {
         for _ in &expired {
             warn!(link = %cfg.attach_point, "ospf neighbor state changed to down");
+            nos_daemon::emit(nos_proto::EventKind::OspfNeighborState {
+                protocol: "ospf".into(),
+                link: cfg.attach_point.clone(),
+                neighbor: None,
+                state: "down".into(),
+            });
         }
         status.send_modify(|s| {
             for id in &expired {

@@ -404,14 +404,10 @@ pub async fn ospf_phase(w: &mut World) -> anyhow::Result<()> {
     // A real RFC 2328 Hello exchange over a real VRF-scoped raw protocol-89
     // socket, on eth0.0 (already carrying the BGP session's address), reaching
     // 2-Way then — after real DBD/LSR/LSU/LSAck — Full.
-    a.wait(&format!(
-        "ospf neighbor reached two-way link=eth0.0 neighbor={OSPF_ROUTER_ID_B}"
-    ))
-    .await?;
-    b.wait(&format!(
-        "ospf neighbor reached two-way link=eth0.0 neighbor={OSPF_ROUTER_ID}"
-    ))
-    .await?;
+    a.wait_neighbor_state("ospf", "link=eth0.0", OSPF_ROUTER_ID_B, "two-way")
+        .await?;
+    b.wait_neighbor_state("ospf", "link=eth0.0", OSPF_ROUTER_ID, "two-way")
+        .await?;
     both_full_p2p(a, b).await?;
     assert_neighbor_fields(
         a,
@@ -456,21 +452,19 @@ pub async fn ospf_phase(w: &mut World) -> anyhow::Result<()> {
     b.provision_flags(&with_base(B, ospf_broadcast(OSPF_BROADCAST_ADDRESS_B)))
         .await?;
     let link = format!("link=broadcast-domain:{BD}");
-    a.wait(&format!(
-        "ospf neighbor reached two-way {link} neighbor={OSPF_ROUTER_ID_B}"
-    ))
-    .await?;
-    b.wait(&format!(
-        "ospf neighbor reached two-way {link} neighbor={OSPF_ROUTER_ID}"
-    ))
-    .await?;
-    b.wait(&format!(
-        "ospf interface became dr {link} dr={OSPF_ROUTER_ID_B}"
-    ))
-    .await?;
-    a.wait(&format!(
-        "ospf interface became backup {link} dr={OSPF_ROUTER_ID_B} bdr={OSPF_ROUTER_ID}"
-    ))
+    a.wait_neighbor_state("ospf", &link, OSPF_ROUTER_ID_B, "two-way")
+        .await?;
+    b.wait_neighbor_state("ospf", &link, OSPF_ROUTER_ID, "two-way")
+        .await?;
+    b.wait_role("ospf", &link, "dr", Some(OSPF_ROUTER_ID_B), None)
+        .await?;
+    a.wait_role(
+        "ospf",
+        &link,
+        "backup",
+        Some(OSPF_ROUTER_ID_B),
+        Some(OSPF_ROUTER_ID),
+    )
     .await?;
     a.wait_full("ospf", &link, OSPF_ROUTER_ID_B).await?;
     b.wait_full("ospf", &link, OSPF_ROUTER_ID).await?;
@@ -870,17 +864,17 @@ pub async fn ospf_dr(w: &mut World) -> anyhow::Result<()> {
     .await?;
 
     let link = format!("link=broadcast-domain:{BD}");
-    c.wait(&format!(
-        "ospf neighbor reached two-way {link} neighbor={OSPF_ROUTER_ID}"
-    ))
-    .await?;
-    c.wait(&format!(
-        "ospf neighbor reached two-way {link} neighbor={OSPF_ROUTER_ID_B}"
-    ))
-    .await?;
-    c.wait(&format!(
-        "ospf interface became dr-other {link} dr={OSPF_ROUTER_ID_B} bdr={OSPF_ROUTER_ID}"
-    ))
+    c.wait_neighbor_state("ospf", &link, OSPF_ROUTER_ID, "two-way")
+        .await?;
+    c.wait_neighbor_state("ospf", &link, OSPF_ROUTER_ID_B, "two-way")
+        .await?;
+    c.wait_role(
+        "ospf",
+        &link,
+        "dr-other",
+        Some(OSPF_ROUTER_ID_B),
+        Some(OSPF_ROUTER_ID),
+    )
     .await?;
     c.wait_full("ospf", &link, OSPF_ROUTER_ID).await?;
     c.wait_full("ospf", &link, OSPF_ROUTER_ID_B).await?;
@@ -5086,14 +5080,10 @@ pub async fn ospfv3_phase(w: &mut World) -> anyhow::Result<()> {
     .await?;
     a.wait(&format!("ospfv3 profile resolved instance={OSPFV3_INSTANCE} area={OSPFV3_AREA} profile={OSPFV3_PROFILE}")).await?;
 
-    a.wait(&format!(
-        "ospfv3 neighbor reached two-way link=eth0.0 neighbor={OSPFV3_ROUTER_ID_B}"
-    ))
-    .await?;
-    b.wait(&format!(
-        "ospfv3 neighbor reached two-way link=eth0.0 neighbor={OSPFV3_ROUTER_ID}"
-    ))
-    .await?;
+    a.wait_neighbor_state("ospfv3", "link=eth0.0", OSPFV3_ROUTER_ID_B, "two-way")
+        .await?;
+    b.wait_neighbor_state("ospfv3", "link=eth0.0", OSPFV3_ROUTER_ID, "two-way")
+        .await?;
     a.wait_full("ospfv3", "link=eth0.0", OSPFV3_ROUTER_ID_B)
         .await?;
     wait_instance(
@@ -7177,33 +7167,31 @@ pub async fn ospfv3_dr(w: &mut World) -> anyhow::Result<()> {
     let link = format!("link=broadcast-domain:{BD}");
     let joined = format!("ospfv3 all-drouters membership changed {link} joined=true");
     let base_c = c.count(&joined);
-    a.wait(&format!(
-        "ospfv3 neighbor reached two-way {link} neighbor={OSPFV3_ROUTER_ID_B}"
-    ))
+    a.wait_neighbor_state("ospfv3", &link, OSPFV3_ROUTER_ID_B, "two-way")
+        .await?;
+    b.wait_neighbor_state("ospfv3", &link, OSPFV3_ROUTER_ID, "two-way")
+        .await?;
+    b.wait_role("ospfv3", &link, "dr", Some(OSPFV3_ROUTER_ID_B), None)
+        .await?;
+    a.wait_role(
+        "ospfv3",
+        &link,
+        "backup",
+        Some(OSPFV3_ROUTER_ID_B),
+        Some(OSPFV3_ROUTER_ID),
+    )
     .await?;
-    b.wait(&format!(
-        "ospfv3 neighbor reached two-way {link} neighbor={OSPFV3_ROUTER_ID}"
-    ))
-    .await?;
-    b.wait(&format!(
-        "ospfv3 interface became dr {link} dr={OSPFV3_ROUTER_ID_B}"
-    ))
-    .await?;
-    a.wait(&format!(
-        "ospfv3 interface became backup {link} dr={OSPFV3_ROUTER_ID_B} bdr={OSPFV3_ROUTER_ID}"
-    ))
-    .await?;
-    c.wait(&format!(
-        "ospfv3 neighbor reached two-way {link} neighbor={OSPFV3_ROUTER_ID}"
-    ))
-    .await?;
-    c.wait(&format!(
-        "ospfv3 neighbor reached two-way {link} neighbor={OSPFV3_ROUTER_ID_B}"
-    ))
-    .await?;
-    c.wait(&format!(
-        "ospfv3 interface became dr-other {link} dr={OSPFV3_ROUTER_ID_B} bdr={OSPFV3_ROUTER_ID}"
-    ))
+    c.wait_neighbor_state("ospfv3", &link, OSPFV3_ROUTER_ID, "two-way")
+        .await?;
+    c.wait_neighbor_state("ospfv3", &link, OSPFV3_ROUTER_ID_B, "two-way")
+        .await?;
+    c.wait_role(
+        "ospfv3",
+        &link,
+        "dr-other",
+        Some(OSPFV3_ROUTER_ID_B),
+        Some(OSPFV3_ROUTER_ID),
+    )
     .await?;
     c.wait_full("ospfv3", &link, OSPFV3_ROUTER_ID).await?;
     c.wait_full("ospfv3", &link, OSPFV3_ROUTER_ID_B).await?;
