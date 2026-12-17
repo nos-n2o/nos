@@ -21,7 +21,7 @@ pub(super) fn bfd_route(prefix: &str, gateway: &str) -> Vec<String> {
 
 /// No `bfd-session-down` event while `r` receives `pkts` more Control packets from `peer`
 /// (the session's own clock, #2035); `secs` is only the failure bound.
-async fn quiet_over_rx(
+pub(super) async fn quiet_over_rx(
     r: &crate::router::Router,
     peer: &str,
     from: crate::events::Cursor,
@@ -144,7 +144,10 @@ pub(super) async fn session_on_interface(
 }
 
 /// The one session to `peer` as REST reports it (#1456).
-async fn session_json(r: &crate::router::Router, peer: &str) -> anyhow::Result<serde_json::Value> {
+pub(super) async fn session_json(
+    r: &crate::router::Router,
+    peer: &str,
+) -> anyhow::Result<serde_json::Value> {
     let body = r
         .rest_expect(
             Method::GET,

@@ -2,7 +2,7 @@
 phases/aaa_interop.rs 20 5
 phases/acl.rs 120 13
 phases/bfd.rs 129 6
-phases/bfd_auth.rs 17 0
+phases/bfd_auth.rs 8 0
 phases/bfd_echo.rs 17 1
 phases/bfd_frr.rs 8 2
 phases/bfd_link.rs 12 0

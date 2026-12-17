@@ -79,8 +79,6 @@ pub async fn bfd_auth(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
 
     let up_a = format!("bfd session up peer={IP_B}");
-    let down_a = format!("bfd session down peer={IP_B}");
-    let down_b = format!("bfd session down peer={IP_A}");
     let failed_b = format!("bfd auth failed peer={IP_A}");
 
     log("matching meticulous-sha1 keys: Up, REST shows the method and key id, not the key");
@@ -119,26 +117,23 @@ pub async fn bfd_auth(w: &mut World) -> anyhow::Result<()> {
 
     log("rotating the secret under the same admin label on both: no flap");
     let rotated = "r0tated-bfd-marker";
-    let (n_down_a, n_down_b) = (a.count(&down_a), b.count(&down_b));
+    let (cur_a, cur_b) = (a.events.cursor(), b.events.cursor());
     both(a, b, &auth("meticulous-sha1", 1, rotated)).await?;
-    // timer: bfd detect time 300ms (a key mismatch shows as a detection Down)
-    a.assert_quiet(&down_a, n_down_a, 20).await?;
-    b.assert_quiet(&down_b, n_down_b, 0).await?;
+    super::bfd::quiet_over_rx(a, IP_B.s(), cur_a, 6, 120).await?;
+    super::bfd::quiet_over_rx(b, IP_A.s(), cur_b, 1, 120).await?;
     session_is(a, IP_B.s(), "Up", None, 10).await?;
     for r in [a, b] {
         no_leak(r, &[MARKER, rotated]).await?;
     }
 
     log("live key change on both (id 2, new secret), then the method (keyed-md5, id 3): no flap");
-    let (n_down_a, n_down_b) = (a.count(&down_a), b.count(&down_b));
+    let (cur_a, cur_b) = (a.events.cursor(), b.events.cursor());
     both(a, b, &auth("meticulous-sha1", 2, "n3w")).await?;
-    // timer: bfd detect time 300ms
-    a.assert_quiet(&down_a, n_down_a, 20).await?;
+    super::bfd::quiet_over_rx(a, IP_B.s(), cur_a, 6, 120).await?;
     shows_auth(w, "MeticulousSha1", 2).await?;
     both(a, b, &auth("keyed-md5", 3, "n3w")).await?;
-    // timer: bfd detect time 300ms
-    a.assert_quiet(&down_a, n_down_a, 20).await?;
-    b.assert_quiet(&down_b, n_down_b, 0).await?;
+    super::bfd::quiet_over_rx(a, IP_B.s(), cur_a, 6, 120).await?;
+    super::bfd::quiet_over_rx(b, IP_A.s(), cur_b, 1, 120).await?;
     session_is(a, IP_B.s(), "Up", None, 10).await?;
     shows_auth(w, "KeyedMd5", 3).await?;
 
