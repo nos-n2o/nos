@@ -60,8 +60,14 @@ pub fn standby_allowed(cur: &[&str], next: &[&str]) -> bool {
 pub async fn run(group: &str) -> anyhow::Result<()> {
     let names = phases::group(group).unwrap_or_default();
     let seed = order::shuffle_seed(std::env::var("NOS_E2E_SHUFFLE").ok().as_deref())?;
+    // `NOS_E2E_FIXTURES=1`: every phase on its own lab, its `Requires` chain run as its
+    // fixture first (a chain head repeats per dependent). Default: a chain is one unit.
     #[allow(clippy::redundant_closure, reason = "coerces the 'static output")]
-    let mut units = order::units(names, |m| order::requires(m));
+    let mut units = if std::env::var("NOS_E2E_FIXTURES").as_deref() == Ok("1") {
+        order::independent_units(names, |m| order::requires(m))
+    } else {
+        order::units(names, |m| order::requires(m))
+    };
     if let Some(seed) = seed {
         order::shuffle(&mut units, seed);
     }
