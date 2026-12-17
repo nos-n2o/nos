@@ -52,6 +52,10 @@ pub struct RedistributeTarget {
     /// active (e.g. `redistribute from static to bgp`), v4 and v6 alike.
     /// Empty when no rule is active.
     pub routes: Vec<RedistributedRoute>,
+    /// The `nos-configd` commit version `routes` was computed from (#2025);
+    /// sent ahead of every update so `nos-bgpd` can hold it until it has
+    /// reconciled that commit. `0` = unstamped.
+    pub version: u64,
 }
 
 /// Spawns the background task that owns the redistribution-push connection
@@ -133,7 +137,8 @@ async fn run(
         let frames = RedistributeUpdate::Full(current.routes.clone()).split_with(chunk);
         if !nos_proto::chunk::send_all(
             &mut writer,
-            frames.into_iter().map(BgpRequest::RedistributeRoutes),
+            std::iter::once(BgpRequest::RedistributeVersion(current.version))
+                .chain(frames.into_iter().map(BgpRequest::RedistributeRoutes)),
         )
         .await
         {
@@ -171,8 +176,9 @@ async fn run(
                     }
                     let updates = diff_routes(&last_sent, &new_target.routes);
                     let mut write_failed = false;
-                    for update in updates {
-                        if writer.send(BgpRequest::RedistributeRoutes(update)).await.is_err() {
+                    let stamp = std::iter::once(BgpRequest::RedistributeVersion(new_target.version));
+                    for req in stamp.chain(updates.into_iter().map(BgpRequest::RedistributeRoutes)) {
+                        if writer.send(req).await.is_err() {
                             write_failed = true;
                             break;
                         }
@@ -382,13 +388,15 @@ mod tests {
         tx.send(RedistributeTarget {
             bgp_instance: Some("i1".into()),
             routes,
+            version: 0,
         })
         .unwrap();
         let mut out = [Vec::new(), Vec::new()];
         for (i, o) in out.iter_mut().enumerate() {
             for _ in 0..500 {
-                o.extend(peer.take_seen().into_iter().map(|r| match r {
-                    BgpRequest::RedistributeRoutes(u) => u,
+                o.extend(peer.take_seen().into_iter().filter_map(|r| match r {
+                    BgpRequest::RedistributeRoutes(u) => Some(u),
+                    BgpRequest::RedistributeVersion(_) => None,
                     other => panic!("unexpected {other:?}"),
                 }));
                 if matches!(o.last(), Some(RedistributeUpdate::Full(_))) {

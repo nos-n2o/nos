@@ -497,6 +497,9 @@ pub struct SessionManager {
     dynamic: std::sync::Mutex<Dynamic>,
     /// What `unnumbered` learned about the links of unnumbered peers (#1742).
     discovery: watch::Sender<crate::unnumbered::Discovery>,
+    /// Wakes `reconcile::run` when `nos-ribd` pushed from a commit it has not
+    /// reconciled (#2025).
+    pub catch_up: tokio::sync::Notify,
 }
 
 /// `SessionManager::applied`.
@@ -578,6 +581,7 @@ impl SessionManager {
             listen: std::sync::Mutex::default(),
             dynamic: std::sync::Mutex::default(),
             discovery: watch::channel(crate::unnumbered::Discovery::default()).0,
+            catch_up: tokio::sync::Notify::new(),
         })
     }
 
@@ -881,6 +885,28 @@ impl SessionManager {
     /// `server.rs`'s fire-and-forget `BgpRequest::RedistributeRoutes` handler.
     pub async fn apply_redistribute_update(&self, update: nos_proto::RedistributeUpdate) {
         self.bgp_rib.lock().await.apply_redistribute_update(update);
+    }
+
+    /// [`Self::apply_redistribute_update`] for an update built from commit
+    /// `version`; held and a resync requested while it is ahead of us.
+    pub async fn apply_redistribute_versioned(
+        &self,
+        version: u64,
+        update: nos_proto::RedistributeUpdate,
+    ) {
+        let held = self
+            .bgp_rib
+            .lock()
+            .await
+            .apply_redistribute_versioned(version, update);
+        if held {
+            self.catch_up.notify_one();
+        }
+    }
+
+    /// `reconcile` applied config commit `version`.
+    pub async fn config_reconciled(&self, version: u64) {
+        self.bgp_rib.lock().await.config_reconciled(version);
     }
 
     /// How many prefixes `nos-ribd` redistributes into this instance (before

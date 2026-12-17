@@ -10,6 +10,7 @@ use nos_proto::{ConfigOp, Request, Role, UserOp, UserRole};
 pub fn allowed(role: Role, req: &Request) -> bool {
     match req {
         Request::Get
+        | Request::GetVersioned
         | Request::Subscribe
         | Request::Unsubscribe
         | Request::SubscribeDiff { .. }
@@ -67,6 +68,7 @@ pub fn permitted(user_role: UserRole, actor: &str, req: &Request) -> bool {
     }
     match req {
         Request::Get
+        | Request::GetVersioned
         | Request::Subscribe
         | Request::Unsubscribe
         | Request::SubscribeDiff { .. }

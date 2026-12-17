@@ -141,6 +141,13 @@ async fn dispatch_unmasked(
 ) -> Option<Event> {
     Some(match req {
         Request::Get => Event::Config(store.running_snapshot().await.for_role(caller.role)),
+        Request::GetVersioned => {
+            let (config, version) = store.snapshot_seq().await;
+            Event::ConfigVersioned {
+                version,
+                config: config.for_role(caller.role),
+            }
+        }
         Request::ListBgpInstances => Event::InstanceNames(store.bgp_instance_names().await),
         Request::ListOspfInstances => Event::InstanceNames(store.ospf_instance_names().await),
         Request::ListOspfv3Instances => Event::InstanceNames(store.ospfv3_instance_names().await),

@@ -9,6 +9,10 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 
 ## Unreleased
 
+### Fixed
+
+- A static route redistributed into BGP in the same commit as its redistribute policy is no longer advertised to peers for an instant before the policy withdraws it (#2025).
+
 ## 0.1.0 - 2026-12-16
 
 First release: a router for Linux, one process per component, shipped as a container image and a disk image. What it does not do: [Known limitations](docs/limitations.md).

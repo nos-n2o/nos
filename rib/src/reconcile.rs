@@ -480,8 +480,8 @@ async fn resync(
     bfd_target_tx: &watch::Sender<bfd_client::Target>,
     bfd_up: &watch::Receiver<bfd_client::UpSet>,
 ) {
-    match config::fetch_config(config_socket).await {
-        Ok(cfg) => {
+    match config::fetch_config_versioned(config_socket).await {
+        Ok((version, cfg)) => {
             let _ = bfd_target_tx.send_if_modified(|t| {
                 let want = crate::rib::bfd_target(&cfg, table);
                 let changed = *t != want;
@@ -595,7 +595,8 @@ async fn resync(
             }
             drop(gate);
             // OSPF pushes wake `run` through `KernelGate::mark_igp_pushed` (#1768).
-            let target = compute_redistribute_target(&cfg, table, &redistributable, &ospf);
+            let mut target = compute_redistribute_target(&cfg, table, &redistributable, &ospf);
+            target.version = version;
             if bgp_rule(&cfg, table).is_some_and(|r| r.from == RedistributeSource::Ospf) {
                 let old = redistribute_tx.borrow();
                 for r in target.routes.iter().filter(|r| !old.routes.contains(r)) {
@@ -1148,6 +1149,7 @@ fn compute_redistribute_target(
     bgp_client::RedistributeTarget {
         bgp_instance: table.bgp_instance.clone(),
         routes: redistributed,
+        version: 0,
     }
 }
 

@@ -1022,6 +1022,11 @@ pub enum BgpRequest {
         /// Most paths wanted.
         limit: u32,
     },
+    /// Fire-and-forget, `nos-ribd` only (#2025): the `nos-configd` commit
+    /// version every later `RedistributeRoutes` on this connection was built
+    /// from. `nos-bgpd` holds those updates until it has reconciled that
+    /// version, so a route never meets the previous policy. Appended last.
+    RedistributeVersion(u64),
 }
 
 /// Position in `show bgp ipv4|ipv6 labeled-unicast`: peer, prefix.

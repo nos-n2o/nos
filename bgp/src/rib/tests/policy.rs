@@ -569,6 +569,42 @@ fn redistribute_policy_change_retroactively_filters_existing_routes() {
     );
 }
 
+/// #2025: a push built from a commit not reconciled yet waits; it is then
+/// filtered by that commit's policy, so the prefix is never announced.
+#[test]
+fn redistribute_update_ahead_of_the_policy_is_never_announced() {
+    let mut rib = new_rib(65000);
+    let peer = addr("10.0.0.1");
+    let mut rx = register_peer(&mut rib, peer, false, addr("10.0.0.254"));
+    rib.set_redistribute_policy(accept_all_policy());
+    rib.config_reconciled(1);
+
+    assert!(rib.apply_redistribute_versioned(2, full_update(vec![("192.168.1.0/24", "10.9.9.9")])));
+    assert_eq!(recv_all(&mut rx), vec![]);
+
+    rib.set_redistribute_policy(deny_all_policy());
+    rib.config_reconciled(2);
+    assert_eq!(recv_all(&mut rx), vec![]);
+    assert_eq!(rib.redistribute_raw_len(), 1);
+}
+
+/// #2025: an update at or below the reconciled version applies at once, and
+/// a later `Full` replaces what was held.
+#[test]
+fn redistribute_update_at_the_reconciled_version_applies_at_once() {
+    let mut rib = new_rib(65000);
+    let peer = addr("10.0.0.1");
+    let mut rx = register_peer(&mut rib, peer, false, addr("10.0.0.254"));
+    rib.config_reconciled(3);
+    assert!(!rib.apply_redistribute_versioned(3, full_update(vec![("192.168.1.0/24", "10.9.9.9")])));
+    assert_eq!(recv_all(&mut rx).len(), 1);
+
+    assert!(rib.apply_redistribute_versioned(4, full_update(vec![("192.168.2.0/24", "10.9.9.9")])));
+    assert!(rib.apply_redistribute_versioned(5, full_update(vec![])));
+    rib.config_reconciled(5);
+    assert_eq!(rib.redistribute_raw_len(), 0);
+}
+
 /// Re-applying an unchanged redistribute policy (the 10s reconcile tick
 /// does it on every pass) must not re-announce anything (#134).
 #[test]

@@ -448,7 +448,7 @@ impl ConfigStore {
 
     /// `running`'s config and the seq of the last broadcast, read together
     /// under the read guard (a commit bumps seq under the write guard).
-    async fn snapshot_seq(&self) -> (Arc<Config>, u64) {
+    pub(crate) async fn snapshot_seq(&self) -> (Arc<Config>, u64) {
         let r = self.0.running.read().await;
         (
             Arc::clone(&r),

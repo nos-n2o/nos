@@ -845,6 +845,10 @@ async fn run_ignores_non_diff_events_and_resubscribes_after_a_close() {
         "",
         move |req: &Request| match req {
             Request::Get => Reply::One(Event::Config(cfg.clone())),
+            Request::GetVersioned => Reply::One(Event::ConfigVersioned {
+                version: 0,
+                config: cfg.clone(),
+            }),
             Request::SubscribeDiff { .. } => {
                 s.fetch_add(1, Ordering::SeqCst);
                 Reply::Stream(
