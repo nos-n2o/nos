@@ -1487,12 +1487,11 @@ async fn auth_steps(w: &World) -> anyhow::Result<()> {
     }
 
     let (before_a, before_b) = (a.count_established(), b.count_established());
+    let dial_a = a.events.cursor();
     log("reconfiguring router-a with a mismatched md5 password");
     a.provision(&["--md5-password", "wrong-password"]).await?;
     log("waiting 8s to confirm the session does NOT (re-)establish with mismatched md5 passwords");
-    // timer: connect-retry 3s, two retries must fail
-    a.assert_quiet("bgp session established", before_a, 8)
-        .await?;
+    a.quiet_over_dials(dial_a, 3, 60).await?;
     if b.count_established() > before_b {
         bail!("session established despite mismatched md5 passwords");
     }
@@ -1572,6 +1571,7 @@ pub async fn ao(w: &mut World) -> anyhow::Result<()> {
     reestablished(b, base_b).await?;
 
     let (before_a, before_b) = (a.count_established(), b.count_established());
+    let dial_a = a.events.cursor();
     log("setting exclude-options on router-a only (mismatched with router-b)");
     a.provision(&[
         "--ao-send-id",
@@ -1583,9 +1583,7 @@ pub async fn ao(w: &mut World) -> anyhow::Result<()> {
     ])
     .await?;
     log("waiting 8s to confirm the session does NOT (re-)establish with mismatched TCP-AO exclude-options");
-    // timer: connect-retry 3s, two retries must fail
-    a.assert_quiet("bgp session established", before_a, 8)
-        .await?;
+    a.quiet_over_dials(dial_a, 3, 60).await?;
     if b.count_established() > before_b {
         bail!("session established despite mismatched TCP-AO exclude-options");
     }
@@ -3083,19 +3081,18 @@ pub async fn shutdown(w: &mut World) -> anyhow::Result<()> {
         ),
     ] {
         log(format!("shutting router-a's {what} with a message"));
-        let (sent_before, recv_before, est_b, rej_before) = (
+        let (sent_before, recv_before, rej_before) = (
             a.count(&sent(2)),
             b.count(&received(2, msg)),
-            b.count_established(),
             a.count(rejected),
         );
+        let dial_b = b.events.cursor();
         a.provision(&[set, msg]).await?;
         a.wait_new(&sent(2), sent_before, 20).await?;
         b.wait_new(&received(2, msg), recv_before, 20).await?;
         // The session stays down: router-b keeps dialling, router-a refuses.
         a.wait_new(rejected, rej_before, 20).await?;
-        // timer: connect-retry 3s, router-b keeps dialling
-        b.assert_quiet("bgp session established", est_b, 10).await?;
+        b.quiet_over_dials(dial_b, 3, 60).await?;
 
         log(format!("clearing the {what} shutdown"));
         let (est_a, est_b) = (a.count_established(), b.count_established());
@@ -13647,13 +13644,13 @@ pub async fn bgp_role(w: &mut World) -> anyhow::Result<()> {
     b.provision(&["--role", "provider"]).await?;
     a.wait_new(sent, sa, 60).await?;
     b.wait_new(sent, sb, 60).await?;
-    let (ea, eb) = (a.count(est), b.count(est));
+    let eb = b.count(est);
+    let dial_a = a.events.cursor();
     let (na, nb) = (
         a.count("bgp role negotiated"),
         b.count("bgp role negotiated"),
     );
-    // timer: connect-retry 3s, retries must fail
-    a.assert_quiet(est, ea, 10).await?;
+    a.quiet_over_dials(dial_a, 3, 60).await?;
     b.assert_quiet(est, eb, 0).await?;
     anyhow::ensure!(
         a.count("bgp role negotiated") == na && b.count("bgp role negotiated") == nb,
@@ -13669,9 +13666,7 @@ pub async fn bgp_role(w: &mut World) -> anyhow::Result<()> {
     b.edit(set_role(None, false)).await?;
     let sa = a.count(sent);
     a.wait_new(sent, sa, 60).await?;
-    let ea = a.count(est);
-    // timer: connect-retry 3s, retries must fail
-    a.assert_quiet(est, ea, 10).await?;
+    a.quiet_over_dials(a.events.cursor(), 3, 60).await?;
 
     log("a non-strict vs b with no role: established, no role negotiated");
     let (ea, na) = (a.count(est), a.count("bgp role negotiated"));

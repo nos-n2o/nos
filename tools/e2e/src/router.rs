@@ -1223,6 +1223,20 @@ impl Router {
         Ok(())
     }
 
+    /// No BGP session reaches Established over `dials` connect attempts of this router
+    /// (`bgp-connect-attempt`, one per connect-retry interval, #2035); `secs` bounds the wait.
+    pub async fn quiet_over_dials(
+        &self,
+        from: crate::events::Cursor,
+        dials: usize,
+        secs: u64,
+    ) -> anyhow::Result<()> {
+        self.quiet_over_marker("bgp-connect-attempt", from, dials, secs, |e| {
+            matches!(&e.kind, nos_proto::EventKind::BgpSession { to, .. } if to == "Established")
+        })
+        .await
+    }
+
     /// The sum of `lsu_floods` over every `proto` interface of this router (the
     /// `show <proto> interface` counter, #2035).
     pub async fn lsu_floods(&self, proto: &str) -> anyhow::Result<u64> {

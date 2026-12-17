@@ -2599,6 +2599,7 @@ async fn active_connect_loop(
                 // Held down by its maximum-prefix limit: not until released.
             } else if slot.begin(Role::Active).await {
                 let remote = peer_socket_addr(&slot.peer, peer_port);
+                debug!(instance = %instance, peer = %slot.peer.remote_address, evt = "bgp-connect-attempt", "bgp connect attempt");
                 // RFC 4271 §8.2.2: ConnectRetryTimer expiring in Connect drops
                 // the attempt — an unanswered SYN would otherwise hold the
                 // Active role for the kernel's whole SYN-retry budget (~2min).
