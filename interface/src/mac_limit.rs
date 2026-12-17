@@ -8,9 +8,13 @@
 //! `shutdown` err-disables the port (source `mac`) and holds it until the
 //! limit leaves the config.
 //!
-//! ponytail: a poll (`TICK`), not `RTNLGRP_NEIGH` events: a burst of new
-//! sources between two ticks can overshoot the limit by what arrives in
-//! `TICK`. Upgrade path: a neighbour-event subscription (`links.rs` shape).
+//! A burst of new sources between two ticks can overshoot the limit; the
+//! tick that sees it deletes the newest extra dynamic entries (#2019), so a
+//! port holds at most `limit` after one tick (`shutdown` is not trimmed).
+//!
+//! ponytail: a poll (`TICK`), not `RTNLGRP_NEIGH` events: the overshoot
+//! lives up to `TICK`. Upgrade path: a neighbour-event subscription
+//! (`links.rs` shape).
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -73,6 +77,9 @@ pub trait Kernel: Sync {
         learning: bool,
         locked: bool,
     ) -> Result<(), String>;
+    /// Deletes the newest dynamic entries of the target's port until `keep`
+    /// remain.
+    async fn trim(&self, t: &MacTarget, keep: usize) -> Result<(), String>;
     /// Holds (`true`) or releases the port err-disabled with source `mac`.
     async fn hold(&self, port: &BridgePortRef, on: bool);
 }
@@ -87,6 +94,13 @@ impl Kernel for Real<'_> {
     async fn count(&self, t: &MacTarget) -> Result<usize, String> {
         self.driver
             .port_dynamic_macs(&t.port, &t.bridge)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn trim(&self, t: &MacTarget, keep: usize) -> Result<(), String> {
+        self.driver
+            .trim_port_dynamic_macs(&t.port, &t.bridge, keep)
             .await
             .map_err(|e| e.to_string())
     }
@@ -168,8 +182,15 @@ pub async fn pass(kernel: &dyn Kernel, targets: &[MacTarget], cut: &mut HashMap<
                 continue;
             }
         };
-        match decide(count, t.limit, cut.contains_key(&k)) {
-            Step::Hold => {}
+        let step = decide(count, t.limit, cut.contains_key(&k));
+        let over = count > t.limit as usize && t.action != MacLimitAction::Shutdown;
+        match step {
+            Step::Hold => {
+                // Cut already, yet over: a burst landed before learning went off.
+                if over && cut.contains_key(&k) {
+                    trim(kernel, t).await;
+                }
+            }
             Step::Cut => {
                 info!(interface = %t.port.name, domain = %t.domain, limit = t.limit, learned = count, "mac limit reached");
                 cut.insert(k, t.clone());
@@ -180,6 +201,8 @@ pub async fn pass(kernel: &dyn Kernel, targets: &[MacTarget], cut: &mut HashMap<
                     .await
                 {
                     warn!(interface = %t.port.name, error = %e, "could not stop learning");
+                } else if over {
+                    trim(kernel, t).await;
                 }
             }
             Step::Restore => {
@@ -190,6 +213,12 @@ pub async fn pass(kernel: &dyn Kernel, targets: &[MacTarget], cut: &mut HashMap<
                 }
             }
         }
+    }
+}
+
+async fn trim(kernel: &dyn Kernel, t: &MacTarget) {
+    if let Err(e) = kernel.trim(t, t.limit as usize).await {
+        warn!(interface = %t.port.name, error = %e, "could not trim the learned MACs");
     }
 }
 
@@ -227,6 +256,10 @@ mod tests {
     impl Kernel for Fake {
         async fn count(&self, _t: &MacTarget) -> Result<usize, String> {
             Ok(*self.count.lock().unwrap())
+        }
+        async fn trim(&self, _t: &MacTarget, keep: usize) -> Result<(), String> {
+            self.calls.lock().unwrap().push(format!("trim={keep}"));
+            Ok(())
         }
         async fn learning(&self, _p: &BridgePortRef, l: bool, k: bool) -> Result<(), String> {
             self.calls
@@ -281,8 +314,31 @@ mod tests {
         let calls = run_ticks(MacLimitAction::Log, &[3, 8, 9, 8, 7, 2], None).await;
         assert_eq!(
             calls,
-            ["learning=false locked=false", "learning=true locked=false"]
+            [
+                "learning=false locked=false",
+                "trim=8",
+                "learning=true locked=false"
+            ]
         );
+    }
+
+    #[tokio::test]
+    async fn an_overshoot_is_trimmed_to_the_limit() {
+        // 9 > 8: cut, then trim.
+        let calls = run_ticks(MacLimitAction::Log, &[9, 8], None).await;
+        assert_eq!(calls, ["learning=false locked=false", "trim=8"][..]);
+        // A burst landing after the cut is trimmed on the held tick.
+        let calls = run_ticks(MacLimitAction::Drop, &[8, 10], None).await;
+        assert_eq!(calls, ["learning=false locked=true", "trim=8"]);
+        // At exactly the limit nothing is trimmed.
+        let calls = run_ticks(MacLimitAction::Log, &[8], None).await;
+        assert_eq!(calls, ["learning=false locked=false"]);
+    }
+
+    #[tokio::test]
+    async fn shutdown_is_not_trimmed() {
+        let calls = run_ticks(MacLimitAction::Shutdown, &[12], None).await;
+        assert_eq!(calls, ["hold=true"]);
     }
 
     #[tokio::test]
@@ -303,7 +359,11 @@ mod tests {
         let calls = run_ticks(MacLimitAction::Log, &[9, 9], Some(1)).await;
         assert_eq!(
             calls,
-            ["learning=false locked=false", "learning=true locked=false"]
+            [
+                "learning=false locked=false",
+                "trim=8",
+                "learning=true locked=false"
+            ]
         );
     }
 
@@ -336,6 +396,7 @@ mod tests {
         let t = target(MacLimitAction::Log);
         assert_eq!(k.count(&t).await, Ok(0));
         assert_eq!(k.learning(&t.port, false, true).await, Ok(()));
+        assert_eq!(k.trim(&t, 8).await, Ok(()));
         // An unknown port holds nothing, and holding it again is harmless.
         k.hold(&t.port, true).await;
         k.hold(&t.port, false).await;
