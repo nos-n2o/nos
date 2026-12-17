@@ -19,6 +19,8 @@ mod events;
 mod fake_docker;
 mod hrw;
 mod lab;
+#[cfg(test)]
+mod lint_tests;
 mod logd_mem;
 mod logs;
 mod modules;
