@@ -27,7 +27,7 @@ phases/multicast.rs 1 1
 phases/multicast_pim.rs 10 0
 phases/ntp.rs 5 3
 phases/ntp_chrony.rs 0 1
-phases/ospf.rs 827 48
+phases/ospf.rs 818 46
 phases/ospf_frr.rs 25 1
 phases/ospf_sr_lfa.rs 14 2
 phases/pam.rs 12 0

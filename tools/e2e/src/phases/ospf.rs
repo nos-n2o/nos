@@ -3334,6 +3334,7 @@ pub async fn ospf_nssa(w: &mut World) -> anyhow::Result<()> {
     log("both ABRs originate a Type-7 default: only the internal router routes by it");
     let d7 = "ospf lsa originated.*lsa_type=7 link_state_id=0.0.0.0";
     let (d7_a, d7_b) = (a.count_fresh(d7).await, b.count_fresh(d7).await);
+    let (cur_a, cur_b) = (a.events.cursor(), b.events.cursor());
     a.provision(&area_flags(
         OSPF_ROUTER_ID,
         &["--ospf-nssa-default-originate"],
@@ -3346,17 +3347,21 @@ pub async fn ospf_nssa(w: &mut World) -> anyhow::Result<()> {
     .await?;
     a.wait_new(d7, d7_a, 60).await?;
     b.wait_new(d7, d7_b, 60).await?;
-    let mut c_default = false;
-    for _ in 0..40 {
-        if c.rt1_has("0.0.0.0/0", "Ospf").await? {
-            c_default = true;
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
-    anyhow::ensure!(c_default, "router-c never routed by the Type-7 default");
-    // timer: ospf spf delay 5s (a wrongly installed default would show by then)
-    tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+    crate::poll::until(40, "router-c routes by the Type-7 default", || async {
+        Ok(c.rt1_has("0.0.0.0/0", "Ospf").await?.then_some(()))
+    })
+    .await?;
+    // On the table's own clock (#2035), not a sleep: across 3 applies to the kernel on
+    // each NSSA ABR (a wrongly installed default would show by then), no route event
+    // for the default.
+    a.quiet_over_marker("rib-kernel-applied", cur_a, 3, 120, |e| {
+        route_event_for(e, "0.0.0.0/0")
+    })
+    .await?;
+    b.quiet_over_marker("rib-kernel-applied", cur_b, 3, 120, |e| {
+        route_event_for(e, "0.0.0.0/0")
+    })
+    .await?;
     for r in [a, b] {
         anyhow::ensure!(
             !r.rt1_has("0.0.0.0/0", "Ospf").await?,
@@ -6453,15 +6458,19 @@ pub async fn ospfv3_lsinfinity(w: &mut World) -> anyhow::Result<()> {
         };
         let prefix_lsa = installed(LSA_TYPE_INTER_AREA_PREFIX_V3, LSA_TYPE_E_INTER_AREA_PREFIX);
         let external_lsa = installed(LSA_TYPE_AS_EXTERNAL_V3, LSA_TYPE_E_AS_EXTERNAL);
-        let abr_route =
-            format!("added route prefix={OSPFV3_ABR_LOOPBACK_ADDRESS}.*source=Some(Ospf)");
-        let asbr_route = format!("added route prefix={OSPFV3_ASBR_PREFIX}.*source=Some(Ospf)");
+        let ospf_route = |prefix| RoutePat {
+            prefix,
+            installed: true,
+            source: Some("Ospf"),
+            next_hops: None,
+            backup: None,
+            discard: None,
+        };
+        let abr_route = ospf_route(OSPFV3_ABR_LOOPBACK_ADDRESS);
+        let asbr_route = ospf_route(OSPFV3_ASBR_PREFIX);
         let gateway = OSPFV3_ADDRESS_A.trim_end_matches("/64");
         // Baselines at phase start (#886), before either LSA can arrive.
-        let (abr0, asbr0) = (
-            a.count_fresh(&abr_route).await,
-            a.count_fresh(&asbr_route).await,
-        );
+        let abr0 = a.events.cursor();
         a.provision_flags(&with_base(A, ospfv3(OSPFV3_ADDRESS_A, OSPFV3_ROUTER_ID)))
             .await?;
         b.provision_flags(&with_base(B, ospfv3(OSPFV3_ADDRESS_B, OSPFV3_ROUTER_ID_B)))
@@ -6490,12 +6499,15 @@ pub async fn ospfv3_lsinfinity(w: &mut World) -> anyhow::Result<()> {
         a.wait_new(&external_lsa, 0, 90).await?;
         if infinity {
             log("LSInfinity LSAs held; no route may be installed from them");
-            // timer: spf throttle long-wait 5s
-            a.assert_quiet(&abr_route, abr0, 20).await?;
-            a.assert_absent(&asbr_route, asbr0).await?;
+            // On protocol time (#2035): 20 accepted Hellos (the spf throttle long wait
+            // is 5 s), no route from either LSA.
+            a.quiet_over_hellos("ospfv3", abr0, 20, 120, |e| {
+                abr_route.matches(e) || asbr_route.matches(e)
+            })
+            .await?;
         } else {
-            a.wait_new(&abr_route, 0, 60).await?;
-            a.wait_new(&asbr_route, 0, 60).await?;
+            a.wait_route_pat(abr0, &abr_route, 60).await?;
+            a.wait_route_pat(abr0, &asbr_route, 60).await?;
         }
     }
     Ok(())
@@ -6536,9 +6548,16 @@ pub async fn ospfv3_lsinfinity_asbr(w: &mut World) -> anyhow::Result<()> {
             .network_connect_ip(NET_OSPFV3_A1, "router-c", OSPFV3_A1_IP_C.s())
             .await?;
         let (a, b, c) = (w.a()?, w.b()?, w.c()?);
-        let route = format!("added route prefix={OSPFV3_A1_ASBR_PREFIX}.*source=Some(Ospf)");
+        let route = RoutePat {
+            prefix: OSPFV3_A1_ASBR_PREFIX,
+            installed: true,
+            source: Some("Ospf"),
+            next_hops: None,
+            backup: None,
+            discard: None,
+        };
         // Baseline at phase start (#886), before the LSAs can arrive.
-        let route0 = a.count_fresh(&route).await;
+        let route0 = a.events.cursor();
 
         // An eth1 attachment in area 1 (docker names the second NIC `eth1`).
         let area1 = |id: Id, v4: &str, v6: &str, router_id: &str| {
@@ -6636,10 +6655,11 @@ pub async fn ospfv3_lsinfinity_asbr(w: &mut World) -> anyhow::Result<()> {
         .await?;
         if infinity {
             log("LSInfinity Inter-Area-Router-LSA held; the external route must not be installed");
-            // timer: spf throttle long-wait 5s
-            a.assert_quiet(&route, route0, 20).await?;
+            // On protocol time (#2035): 20 accepted Hellos (spf throttle long wait 5 s).
+            a.quiet_over_hellos("ospfv3", route0, 20, 120, |e| route.matches(e))
+                .await?;
         } else {
-            a.wait_new(&route, 0, 60).await?;
+            a.wait_route_pat(route0, &route, 60).await?;
         }
         w.remove(C).await;
         w.dock.network_disconnect(NET_OSPFV3_A1, "router-b").await;
