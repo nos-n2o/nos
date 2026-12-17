@@ -39,6 +39,26 @@ pub async fn fetch_config(socket_path: &Path) -> Result<Config, ConfigClientErro
     }
 }
 
+/// [`fetch_config`] plus the commit version the snapshot was taken at (#2025).
+pub async fn fetch_config_versioned(
+    socket_path: &Path,
+) -> Result<(u64, Config), ConfigClientError> {
+    let stream = nos_pki::connect(socket_path, Role::Configd, "").await?;
+    let (r, w) = tokio::io::split(stream);
+    let mut reader = FramedRead::new(r, IpcCodec::<Event>::default());
+    let mut writer = FramedWrite::new(w, IpcCodec::<Request>::default());
+    writer.send(Request::GetVersioned).await?;
+    match reader.next().await {
+        Some(Ok(Event::ConfigVersioned { version, config })) => Ok((version, config)),
+        Some(Ok(Event::Error(msg))) => Err(ConfigClientError::Daemon(msg)),
+        Some(Ok(_)) => Err(ConfigClientError::Daemon(
+            "unexpected event in reply to GetVersioned".to_string(),
+        )),
+        Some(Err(e)) => Err(ConfigClientError::Io(e)),
+        None => Err(ConfigClientError::ConnectionClosed),
+    }
+}
+
 /// Subscribes to diff events for `scopes`. Used purely as a resync
 /// **trigger**: the caller never inspects a diff's content, only the fact
 /// that an event arrived; the config itself always comes from a fresh
@@ -82,6 +102,22 @@ mod tests {
         let p = tmp.path().join("c.sock");
         serve_once(&p, Some(Event::Config(Config::default())));
         assert!(fetch_config(&p).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn fetch_versioned_returns_version_and_config() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("c.sock");
+        serve_once(
+            &p,
+            Some(Event::ConfigVersioned {
+                version: 7,
+                config: Config::default(),
+            }),
+        );
+        assert_eq!(fetch_config_versioned(&p).await.unwrap().0, 7);
+        serve_once(&p, Some(Event::Saved));
+        assert!(fetch_config_versioned(&p).await.is_err());
     }
 
     #[tokio::test]

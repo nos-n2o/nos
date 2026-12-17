@@ -1050,6 +1050,12 @@ pub struct BgpRib {
     forwarding_preserved: bool,
     /// `nos-ribd`'s redistribution feed has delivered its first snapshot.
     redistribute_seen: bool,
+    /// Newest `nos-configd` commit version `reconcile` has applied (#2025).
+    config_reconciled: u64,
+    /// `nos-ribd` updates built from a commit not reconciled yet, with their
+    /// version; applied once it is (they would meet the previous policy).
+    // ponytail: unbounded diff chain; `nos-bgpd` reconciles within ms, and a `Full` clears it.
+    redistribute_held: Vec<(u64, RedistributeUpdate)>,
     /// EVPN routes originated by each `nos-fdbd` (keyed by broadcast domain),
     /// and what was last announced to each peer — see `evpn_out`.
     evpn_local: HashMap<evpn_out::EvpnSource, HashMap<nos_proto::EvpnKey, nos_proto::EvpnRoute>>,
@@ -1209,6 +1215,8 @@ impl BgpRib {
             deferral: None,
             forwarding_preserved: false,
             redistribute_seen: false,
+            config_reconciled: 0,
+            redistribute_held: Vec::new(),
             evpn_local: HashMap::new(),
             evpn_adj_rib_out: HashMap::new(),
             fdb_domains: Vec::new(),
@@ -2315,6 +2323,39 @@ impl BgpRib {
         if let Some(deferral) = self.deferral.as_mut() {
             deferral.local_routes_in();
             self.maybe_end_deferral(Instant::now());
+        }
+    }
+
+    /// [`Self::apply_redistribute_update`] for an update built from commit
+    /// `version`: held (returns `true`) while that commit is not reconciled
+    /// yet, so a route never meets the previous redistribute policy (#2025).
+    pub fn apply_redistribute_versioned(
+        &mut self,
+        version: u64,
+        update: RedistributeUpdate,
+    ) -> bool {
+        if version <= self.config_reconciled && self.redistribute_held.is_empty() {
+            self.apply_redistribute_update(update);
+            return false;
+        }
+        if matches!(update, RedistributeUpdate::Full(_)) {
+            self.redistribute_held.clear();
+        }
+        self.redistribute_held.push((version, update));
+        true
+    }
+
+    /// `reconcile` has applied commit `version` (policy included): releases
+    /// the held updates built from it or older.
+    pub fn config_reconciled(&mut self, version: u64) {
+        self.config_reconciled = self.config_reconciled.max(version);
+        let held = std::mem::take(&mut self.redistribute_held);
+        for (v, update) in held {
+            if v <= self.config_reconciled {
+                self.apply_redistribute_update(update);
+            } else {
+                self.redistribute_held.push((v, update));
+            }
         }
     }
 

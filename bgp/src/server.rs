@@ -63,6 +63,7 @@ fn allowed(role: Role, req: &BgpRequest) -> bool {
         }
         BgpRequest::RedistributeRoutes(_)
         | BgpRequest::RedistributeEvpnPrefixes { .. }
+        | BgpRequest::RedistributeVersion(_)
         | BgpRequest::RedistributeVpnPrefixes { .. } => role == Role::Ribd,
         BgpRequest::RedistributeMacs { .. } => role == Role::Fdbd,
     }
@@ -177,6 +178,8 @@ async fn handle_connection(stream: Stream, role: Role, name: String, ctx: Ctx) {
     let mut evpn = EvpnStaging::default();
     let mut redistribute = FullStaging::default();
     let mut vpn = VpnStaging::default();
+    // The commit version `nos-ribd` last stamped on this connection (#2025).
+    let mut stamp = 0;
     while let Some(msg) = reader.next().await {
         let req = match msg {
             Ok(req) => req,
@@ -249,9 +252,10 @@ async fn handle_connection(stream: Stream, role: Role, name: String, ctx: Ctx) {
                             "assembled chunked redistribute snapshot"
                         );
                     }
-                    sessions.apply_redistribute_update(update).await;
+                    sessions.apply_redistribute_versioned(stamp, update).await;
                 }
             }
+            BgpRequest::RedistributeVersion(v) => stamp = v,
             BgpRequest::RedistributeMacs { domain, update } => {
                 let source = EvpnSource::Domain(domain.clone());
                 if let Some(update) = evpn.absorb(instance, &source, update) {

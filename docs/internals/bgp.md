@@ -629,3 +629,7 @@ Reachable through the watchdog with no watchdog code changes, via its existing o
 
 - `gr_deadline` is per peer and family (`GrTimer`, `Restart` then `Llgr`); `gr_tick_at` starts phase 2 (`llgr_mark`: `NO_LLGR` removed, else `LLGR_STALE` added, EVPN also LOCAL_PREF 0). `decision::multipath_cmp` ranks `LLGR_STALE` last; `llgr_export` (in `build_advertisement_with`) withholds it from a peer without LLGR unless partial deployment. LLGR knobs live in `ResolvedPeer` (restart on change). Labeled unicast is never retained.
 - Ceilings: the 5 s `gr_tick` starts phase 2 up to 5 s late (its end is anchored on the restart deadline); labeled unicast is not retained, so it has no long-lived phase and is left out of our LLGR capability; EVPN ranks a long-lived copy by `LOCAL_PREF` 0 because received EVPN routes are not run through the decision process.
+
+### Redistribute version (#2025)
+
+`nos-ribd` stamps each push with the `nos-configd` commit version it built from (`BgpRequest::RedistributeVersion`, then `RedistributeRoutes`; `Request::GetVersioned`). `BgpRib::apply_redistribute_versioned` holds an update ahead of `config_reconciled` (set by `reconcile::resync` after `SessionManager::reconcile`) and `catch_up` wakes a resync; a `Full` replaces what is held.

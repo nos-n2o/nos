@@ -11,6 +11,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 
 ### Fixed
 
+- A static route redistributed into BGP in the same commit as its redistribute policy is no longer advertised to peers for an instant before the policy withdraws it (#2025).
 - **Per-port MAC limit** is exact after one tick: a burst of new sources that overshoots `mac-limit` has its newest extra dynamic entries deleted (not for `shutdown`). See [L2 switching](docs/protocols/l2-switching.md).
 
 ## 0.1.0 - 2026-12-16

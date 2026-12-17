@@ -144,6 +144,37 @@ async fn get_returns_current_config() {
     }
 }
 
+/// #2025: `GetVersioned` carries the commit count with the snapshot.
+#[tokio::test]
+async fn get_versioned_counts_commits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("config.sock");
+    let store = ConfigStore::new(Config::default(), None);
+    let _srv = store
+        .start_ipc_server(&ListenAddr::Unix(path.clone()), &server_identity())
+        .unwrap();
+    let version = || async {
+        let (mut reader, mut writer) = connect(&path).await;
+        writer.send(Request::GetVersioned).await.unwrap();
+        match next_event(&mut reader).await {
+            Event::ConfigVersioned { version, .. } => version,
+            other => panic!("expected ConfigVersioned, got {other:?}"),
+        }
+    };
+    let before = version().await;
+    store
+        .open_transaction("t1", TransactionBase::Blank)
+        .await
+        .unwrap();
+    store.apply_op("t1", ensure_op("default")).await.unwrap();
+    store
+        .apply_op("t1", set_asn_op("default", 65000))
+        .await
+        .unwrap();
+    store.commit_transaction("t1", None).await.unwrap();
+    assert_eq!(version().await, before + 1);
+}
+
 #[tokio::test]
 async fn subscribe_receives_initial_snapshot_then_updates() {
     let tmp = tempfile::tempdir().unwrap();

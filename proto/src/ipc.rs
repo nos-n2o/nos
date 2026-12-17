@@ -310,6 +310,9 @@ pub enum Request {
     /// Names of the running config's IS-IS instances. Replies
     /// `Event::InstanceNames`. Appended last (postcard indexes by position).
     ListIsisInstances,
+    /// Like `Get`, with the commit version of the snapshot (#2025). Replies
+    /// `Event::ConfigVersioned`. Appended (postcard indexes by position).
+    GetVersioned,
 }
 
 /// Messages sent from the config daemon to a component client.
@@ -385,6 +388,14 @@ pub enum Event {
     FactoryDefault(bool),
     /// Reply to `GetUserRole` (#1735).
     UserRole(crate::UserRole),
+    /// Reply to `GetVersioned` (#2025): `version` counts the commits the
+    /// daemon has broadcast, read together with `config`.
+    ConfigVersioned {
+        /// Commit count at the snapshot.
+        version: u64,
+        /// The running config, as `Event::Config` would carry it.
+        config: Config,
+    },
 }
 
 /// `^[a-z_][a-z0-9_-]{0,31}$`: what a passwd name may be (no `:`, newline,

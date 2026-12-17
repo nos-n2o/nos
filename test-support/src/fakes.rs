@@ -63,6 +63,14 @@ impl FakeConfigd {
                 s.gets += 1;
                 Reply::One(Event::Config(s.config.clone()))
             }
+            Request::GetVersioned => {
+                let mut s = s.lock().unwrap();
+                s.gets += 1;
+                Reply::One(Event::ConfigVersioned {
+                    version: 0,
+                    config: s.config.clone(),
+                })
+            }
             Request::UserExists { name } => Reply::One(Event::UserExists(
                 s.lock()
                     .unwrap()

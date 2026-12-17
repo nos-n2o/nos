@@ -13264,10 +13264,13 @@ pub async fn bgp_role(w: &mut World) -> anyhow::Result<()> {
     );
 
     log("a strict vs b with no role: refused");
-    b.edit(set_role(None, false)).await?;
-    let sa = a.count(sent);
+    // #2002: a goes strict first (b is still provider, a mismatch), then b
+    // loses its role: the pair is never legal. A baseline taken after both
+    // edits cannot be met by a stale notification.
     a.provision(&["--role", "provider", "--strict-mode"])
         .await?;
+    b.edit(set_role(None, false)).await?;
+    let sa = a.count(sent);
     a.wait_new(sent, sa, 60).await?;
     let ea = a.count(est);
     // timer: connect-retry 3s, retries must fail

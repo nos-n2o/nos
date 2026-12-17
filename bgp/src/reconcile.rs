@@ -102,6 +102,12 @@ pub async fn run(
                                 reapply.reset_after(VRF_RETRY);
                             }
                         }
+                        // `nos-ribd` pushed from a commit not reconciled yet (#2025).
+                        () = sessions.catch_up.notified() => {
+                            if resync(&config_socket, &watchdog_socket, &instance, &sessions, &mut policy_cache, &mut restart_decided).await {
+                                reapply.reset_after(VRF_RETRY);
+                            }
+                        }
                         _ = reapply.tick() => {
                             if resync(&config_socket, &watchdog_socket, &instance, &sessions, &mut policy_cache, &mut restart_decided).await {
                                 reapply.reset_after(VRF_RETRY);
@@ -363,8 +369,8 @@ async fn resync(
     policy_cache: &mut PolicyCache,
     restart_decided: &mut bool,
 ) -> bool {
-    let cfg = match config::fetch_config(config_socket).await {
-        Ok(cfg) => cfg,
+    let (version, cfg) = match config::fetch_config_versioned(config_socket).await {
+        Ok(v) => v,
         Err(e) => {
             warn!(error = %e, "failed to fetch running config, keeping previous state");
             return false;
@@ -518,6 +524,7 @@ async fn resync(
             crate::rpki::resolve_auths(&own.rpki_caches, &cfg),
         )
         .await;
+    sessions.config_reconciled(version).await;
     let table_rd = own.routing_table.as_ref().and_then(|t| {
         cfg.routing_tables
             .iter()
