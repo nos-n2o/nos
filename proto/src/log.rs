@@ -374,6 +374,15 @@ pub enum EventKind {
         /// The throttle state (`initial`, `short`, `long`).
         state: String,
     },
+    /// A named milestone a daemon marked with an `evt = \"name\"` field on a `tracing`
+    /// event (`nos_log_client::ForwardingLayer` turns it into this). `fields` are the
+    /// event's other fields, as text. The name is stable; the human message may change.
+    Milestone {
+        /// The milestone name (`ospf-helper-grace-period-entered`).
+        name: String,
+        /// The event's other fields.
+        fields: Vec<(String, String)>,
+    },
     /// A harness probe: `nos-logd` echoes it so the `events` phase can test
     /// order, resume and drops without a protocol (`dev-args` use only).
     Probe {
@@ -536,6 +545,10 @@ mod tests {
             EventKind::OspfSpfScheduled {
                 delay_ms: 50,
                 state: "initial".into(),
+            },
+            EventKind::Milestone {
+                name: "n".into(),
+                fields: vec![("k".into(), "v".into())],
             },
             EventKind::Probe { tag: "t".into() },
         ];

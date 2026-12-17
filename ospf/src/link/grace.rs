@@ -48,7 +48,7 @@ pub(super) fn on_grace_lsa(
     };
     if header.age >= lsa::MAX_AGE {
         if deadline.is_some() {
-            info!(link = %cfg.attach_point, neighbor = %neighbor_id, "ospf helper: grace-lsa flushed, exiting grace");
+            info!(evt = "ospf-helper-grace-lsa-flushed-exiting-grace", link = %cfg.attach_point, neighbor = %neighbor_id, "ospf helper: grace-lsa flushed, exiting grace");
             status.send_modify(|s| {
                 if let Some(n) = s.neighbors.get_mut(&neighbor_id) {
                     n.grace_deadline = None;
@@ -58,13 +58,13 @@ pub(super) fn on_grace_lsa(
         return;
     }
     if state != NeighborState::Full {
-        warn!(link = %cfg.attach_point, neighbor = %neighbor_id, "ospf helper: ignoring grace-lsa from a neighbor that is not full");
+        warn!(evt = "ospf-helper-ignoring-grace-lsa-from-a-neighbor-that-is-not-full", link = %cfg.attach_point, neighbor = %neighbor_id, "ospf helper: ignoring grace-lsa from a neighbor that is not full");
         return;
     }
     let Some(effective) =
         helper_deadline_secs(body.grace_period, header.age, cfg.helper_max_grace_period)
     else {
-        warn!(
+        warn!(evt = "ospf-helper-grace-lsa-not-honoured-age-grace-period",
             link = %cfg.attach_point, neighbor = %neighbor_id, grace_period = body.grace_period, age = header.age,
             "ospf helper: grace-lsa not honoured, age >= grace period"
         );
@@ -78,7 +78,7 @@ pub(super) fn on_grace_lsa(
         return;
     };
     if deadline.is_none() {
-        info!(
+        info!(evt = "ospf-helper-grace-period-entered",
             link = %cfg.attach_point, neighbor = %neighbor_id,
             grace_period = body.grace_period, restart_reason = body.restart_reason,
             effective_grace = effective,
@@ -139,7 +139,7 @@ pub(super) fn exit_grace_on_topology_change(
     }
     let now = Instant::now();
     for id in &exiting {
-        info!(link = %cfg.attach_point, neighbor = %id, "ospf helper: topology change, exiting grace");
+        info!(evt = "ospf-helper-topology-change-exiting-grace", link = %cfg.attach_point, neighbor = %id, "ospf helper: topology change, exiting grace");
     }
     status.send_modify(|s| {
         for id in &exiting {
@@ -163,7 +163,7 @@ pub(super) fn expire_grace(cfg: &LinkConfig, status: &StatusHandle) {
         .map(|(id, _)| *id)
         .collect();
     for id in &expired {
-        warn!(link = %cfg.attach_point, neighbor = %id, "ospf helper: grace period expired");
+        warn!(evt = "ospf-helper-grace-period-expired", link = %cfg.attach_point, neighbor = %id, "ospf helper: grace period expired");
     }
     if !expired.is_empty() {
         status.send_modify(|s| {
@@ -228,11 +228,11 @@ pub(super) fn send_grace_lsas(
         .collect();
     for (neighbor_id, address) in full {
         match socket.send_unicast(address, &payload) {
-            Ok(()) if age >= lsa::MAX_AGE => info!(
+            Ok(()) if age >= lsa::MAX_AGE => info!(evt = "ospf-graceful-restart-grace-lsa-flushed",
                 link = %cfg.attach_point, neighbor = %neighbor_id,
                 "ospf graceful restart: grace-lsa flushed"
             ),
-            Ok(()) => info!(
+            Ok(()) => info!(evt = "ospf-graceful-restart-grace-lsa-sent",
                 link = %cfg.attach_point, neighbor = %neighbor_id, grace_period,
                 "ospf graceful restart: grace-lsa sent"
             ),
@@ -262,6 +262,7 @@ impl LinkManager {
             return;
         }
         info!(
+            evt = "ospf-restart-mode-entered",
             neighbors = expected.len(),
             remaining_secs = remaining.as_secs(),
             "ospf restart mode: entered"
@@ -328,7 +329,7 @@ impl LinkManager {
             reason
         };
         self.restart_on.store(false, Ordering::Relaxed);
-        info!(reason = %reason.as_str(), "ospf restart mode: exited");
+        info!(evt = "ospf-restart-mode-exited", reason = %reason.as_str(), "ospf restart mode: exited");
         self.send_to_links(LinkCommand::FlushGrace).await;
         self.reoriginate.notify_one();
     }
@@ -452,8 +453,8 @@ impl LinkManager {
             return;
         }
         info!(
-            grace_period,
-            "ospf graceful restart: announcing grace period before shutdown"
+            evt = "ospf-graceful-restart-announcing-grace-period-before-shutdown",
+            grace_period, "ospf graceful restart: announcing grace period before shutdown"
         );
         self.restarting.store(true, Ordering::Relaxed);
         for _ in 0..2 {

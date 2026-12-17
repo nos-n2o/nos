@@ -774,9 +774,9 @@ pub async fn run(
     let mut next_seq = initial_crypto_seq(&cfg.auth, boot_count);
     let mut last_flood_dest: Option<Dest> = None;
 
-    info!(link = %cfg.attach_point, vrf = %cfg.vrf, "ospf link driver started");
+    info!(evt = "ospf-link-driver-started", link = %cfg.attach_point, vrf = %cfg.vrf, "ospf link driver started");
     if cfg.auth.is_extended() {
-        info!(link = %cfg.attach_point, boot_count, "ospf link using rfc 7474 extended sequence numbers");
+        info!(evt = "ospf-link-using-rfc-7474-extended-sequence-numbers", link = %cfg.attach_point, boot_count, "ospf link using rfc 7474 extended sequence numbers");
         if cfg.lls {
             warn!(link = %cfg.attach_point, "ospf lls enabled but ignored with rfc 7474 extended sequence numbers");
         }
@@ -884,7 +884,7 @@ pub async fn run(
                             }
                             Err(e) => match e {
                                 PacketError::AuthTypeMismatch | PacketError::AuthFailed => {
-                                    warn!(link = %cfg.attach_point, error = %e, "ospf packet authentication failed");
+                                    warn!(evt = "ospf-packet-authentication-failed", link = %cfg.attach_point, error = %e, "ospf packet authentication failed");
                                 }
                                 _ => {
                                     warn!(link = %cfg.attach_point, error = %e, "failed to decode ospf packet");
@@ -2041,7 +2041,7 @@ impl LinkManager {
             if !previous.iter().any(|p| same_but_cost(p, r))
                 && let Some(v) = r.virtual_link
             {
-                info!(
+                info!(evt = "ospf-virtual-link-up",
                     link = %r.attach_point, neighbor = %v.neighbor, local = %r.local_addr, cost = r.cost,
                     "ospf virtual link up"
                 );
@@ -2077,7 +2077,7 @@ impl LinkManager {
 
         for key in &to_stop {
             if let Some(entry) = links.remove(key) {
-                info!(link = %key, "ospf link stopped");
+                info!(evt = "ospf-link-stopped", link = %key, "ospf link stopped");
                 entry.task.abort();
             }
         }
@@ -2428,8 +2428,8 @@ impl LinkManager {
         };
         if withdrawn > 0 {
             info!(
-                withdrawn,
-                "ospf flushing self-originated lsas before shutdown"
+                evt = "ospf-flushing-self-originated-lsas-before-shutdown",
+                withdrawn, "ospf flushing self-originated lsas before shutdown"
             );
             // A flush within MinLSArrival of the receiver's last accepted copy is
             // dropped unacked (§13 step 5a) and the retransmission (5 to 10 s)

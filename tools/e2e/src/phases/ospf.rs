@@ -1836,8 +1836,13 @@ pub async fn ospf_auth(w: &mut World) -> anyhow::Result<()> {
     log("reconfiguring router-a with a mismatched crypto key");
     a.provision_flags(&with_base(A, with_key("wrong-key", OSPF_ROUTER_ID)))
         .await?;
-    b.wait_new("ospf packet authentication failed link=eth0.0", 0, 30)
-        .await?;
+    b.wait_ms(
+        crate::events::Cursor::START,
+        "ospf-packet-authentication-failed",
+        &[("link".to_string(), "eth0.0".to_string())],
+        30,
+    )
+    .await?;
     log("confirming no new ospf full adjacency forms with mismatched crypto keys");
     a.assert_no_full_since(before, "ospf", "eth0.0", OSPF_ROUTER_ID_B)?;
 
@@ -1883,12 +1888,13 @@ pub async fn ospf_auth(w: &mut World) -> anyhow::Result<()> {
     };
     let before = a.events.cursor();
     log("enabling rfc 7474 extended sequence numbers on router-a only");
-    let auth_failures = b.count("ospf packet authentication failed link=eth0.0");
+    let auth_failures = b.events.cursor();
     a.provision_flags(&with_base(A, ext("topsecretkey", OSPF_ROUTER_ID, true)))
         .await?;
-    b.wait_new(
-        "ospf packet authentication failed link=eth0.0",
+    b.wait_ms(
         auth_failures,
+        "ospf-packet-authentication-failed",
+        &[("link".to_string(), "eth0.0".to_string())],
         30,
     )
     .await?;
@@ -1899,8 +1905,13 @@ pub async fn ospf_auth(w: &mut World) -> anyhow::Result<()> {
         .await?;
     a.wait_full_since(before, "ospf", "eth0.0", OSPF_ROUTER_ID_B, 60)
         .await?;
-    a.wait("ospf link using rfc 7474 extended sequence numbers")
-        .await?;
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "ospf-link-using-rfc-7474-extended-sequence-numbers",
+        &[],
+        90,
+    )
+    .await?;
 
     // Restart router-b's nos-ospfd: a fresh process must take a higher boot
     // count from the persisted file, so router-a's replay check accepts it.
@@ -2232,15 +2243,36 @@ pub async fn ospf_graceful_restart(w: &mut World) -> anyhow::Result<()> {
         .signal_process("router-a", "nos-ospfd", "-TERM")
         .await?;
     let restart = async {
-        a.wait("ospf graceful restart: announcing grace period before shutdown grace_period=120")
-            .await?;
-        a.wait(&format!(
-            "ospf graceful restart: grace-lsa sent link=eth0.0 neighbor={OSPF_ROUTER_ID_B} grace_period=120"
-        ))
+        a.wait_ms(
+            crate::events::Cursor::START,
+            "ospf-graceful-restart-announcing-grace-period-before-shutdown",
+            &[("grace_period".to_string(), "120".to_string())],
+            90,
+        )
         .await?;
-        b.wait(&format!(
-            "ospf helper: grace period entered link=eth0.0 neighbor={OSPF_ROUTER_ID} grace_period=120 restart_reason=1 effective_grace=60"
-        ))
+        a.wait_ms(
+            crate::events::Cursor::START,
+            "ospf-graceful-restart-grace-lsa-sent",
+            &[
+                ("link".to_string(), "eth0.0".to_string()),
+                ("neighbor".to_string(), OSPF_ROUTER_ID_B.to_string()),
+                ("grace_period".to_string(), "120".to_string()),
+            ],
+            90,
+        )
+        .await?;
+        b.wait_ms(
+            crate::events::Cursor::START,
+            "ospf-helper-grace-period-entered",
+            &[
+                ("link".to_string(), "eth0.0".to_string()),
+                ("neighbor".to_string(), OSPF_ROUTER_ID.to_string()),
+                ("grace_period".to_string(), "120".to_string()),
+                ("restart_reason".to_string(), "1".to_string()),
+                ("effective_grace".to_string(), "60".to_string()),
+            ],
+            90,
+        )
         .await?;
         a.wait_new(marker, marker0, 30).await?;
         a.wait_new(skipped, skipped0, 90).await?;
@@ -2602,8 +2634,13 @@ pub async fn ospf_aging(w: &mut World) -> anyhow::Result<()> {
     w.dock
         .signal_process("router-b", "nos-ospfd", "-TERM")
         .await?;
-    b.wait("ospf flushing self-originated lsas before shutdown")
-        .await?;
+    b.wait_ms(
+        crate::events::Cursor::START,
+        "ospf-flushing-self-originated-lsas-before-shutdown",
+        &[],
+        90,
+    )
+    .await?;
     // 7 s MaxAge hold + second send + margin.
     a.wait_new(&flushed_pat, flushed, 45).await?;
     a.wait_full_since(full_a, "ospf", "eth0.0", OSPF_ROUTER_ID_B, 90)
@@ -3415,10 +3452,20 @@ pub async fn ospf_virtual_link(w: &mut World) -> anyhow::Result<()> {
     log("the virtual link b<->c comes up from area 1's spf and reaches full");
     let b_link = format!("vlink-{OSPF_AREA_1}-{OSPF_ROUTER_ID_C}");
     let c_link = format!("vlink-{OSPF_AREA_1}-{OSPF_ROUTER_ID_B}");
-    b.wait(&format!("ospf virtual link up link={b_link} "))
-        .await?;
-    c.wait(&format!("ospf virtual link up link={c_link} "))
-        .await?;
+    b.wait_ms(
+        crate::events::Cursor::START,
+        "ospf-virtual-link-up",
+        &[("link".to_string(), b_link.clone())],
+        90,
+    )
+    .await?;
+    c.wait_ms(
+        crate::events::Cursor::START,
+        "ospf-virtual-link-up",
+        &[("link".to_string(), c_link.clone())],
+        90,
+    )
+    .await?;
     b.wait_full("ospf", &format!("link={b_link}"), OSPF_ROUTER_ID_C)
         .await?;
     c.wait_full("ospf", &format!("link={c_link}"), OSPF_ROUTER_ID_B)
@@ -4178,9 +4225,16 @@ pub async fn ospf_opaque(w: &mut World) -> anyhow::Result<()> {
         .await?;
     anyhow::ensure!(code == 0, "graceful-restart prepare failed: {out}");
     a.wait(&from_frr(&on_a, 9)).await?;
-    a.wait(&format!(
-        "ospf helper: grace period entered {link} neighbor={OSPF_ROUTER_ID_F} grace_period=120"
-    ))
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "ospf-helper-grace-period-entered",
+        &[
+            crate::events::split_kv(link),
+            ("neighbor".to_string(), OSPF_ROUTER_ID_F.to_string()),
+            ("grace_period".to_string(), "120".to_string()),
+        ],
+        90,
+    )
     .await?;
     // Three RXMT_INTERVALs of periodic resend: never flooded past eth1.
     // timer: rxmt-interval 5s
@@ -4404,8 +4458,16 @@ pub async fn ospfv3_auth(w: &mut World) -> anyhow::Result<()> {
         with_key("topsecretkey", OSPFV3_ADDRESS_B, OSPFV3_ROUTER_ID_B),
     ))
     .await?;
-    a.wait("ospfv3 link driver started link=eth0.0.*authenticated=true")
-        .await?;
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "ospfv3-link-driver-started",
+        &[
+            ("link".to_string(), "eth0.0".to_string()),
+            ("authenticated".to_string(), "true".to_string()),
+        ],
+        90,
+    )
+    .await?;
     a.wait_new(&full(OSPFV3_ROUTER_ID_B), a_full, 60).await?;
     b.wait_new(&full(OSPFV3_ROUTER_ID), b_full, 60).await?;
 
@@ -6796,10 +6858,20 @@ async fn ospfv3_virtual_link_run(w: &mut World) -> anyhow::Result<()> {
     log("the virtual link b<->c comes up from area 1's spf and reaches full");
     let b_link = format!("vlink-{OSPFV3_AREA_1}-{OSPFV3_ROUTER_ID_C}");
     let c_link = format!("vlink-{OSPFV3_AREA_1}-{OSPFV3_ROUTER_ID_B}");
-    b.wait(&format!("ospfv3 virtual link up link={b_link} "))
-        .await?;
-    c.wait(&format!("ospfv3 virtual link up link={c_link} "))
-        .await?;
+    b.wait_ms(
+        crate::events::Cursor::START,
+        "ospfv3-virtual-link-up",
+        &[("link".to_string(), b_link.clone())],
+        90,
+    )
+    .await?;
+    c.wait_ms(
+        crate::events::Cursor::START,
+        "ospfv3-virtual-link-up",
+        &[("link".to_string(), c_link.clone())],
+        90,
+    )
+    .await?;
     b.wait_full("ospfv3", &format!("link={b_link}"), OSPFV3_ROUTER_ID_C)
         .await?;
     c.wait_full("ospfv3", &format!("link={c_link}"), OSPFV3_ROUTER_ID_B)
@@ -7196,30 +7268,62 @@ async fn ospfv3_graceful_restart_run(w: &mut World) -> anyhow::Result<()> {
     w.dock
         .signal_process("router-a", "nos-ospfv3d", "-TERM")
         .await?;
-    a.wait("ospfv3 graceful restart: announcing grace period before shutdown grace_period=120")
-        .await?;
-    a.wait(&format!(
-        "ospfv3 graceful restart: grace-lsa sent link=eth0.0 neighbor={OSPFV3_ROUTER_ID_B} grace_period=120"
-    ))
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "ospfv3-graceful-restart-announcing-grace-period-before-shutdown",
+        &[("grace_period".to_string(), "120".to_string())],
+        90,
+    )
     .await?;
-    b.wait(&format!(
-        "ospfv3 helper: grace period entered link=eth0.0 neighbor={OSPFV3_ROUTER_ID} grace_period=120 restart_reason=1 effective_grace=60"
-    ))
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "ospfv3-graceful-restart-grace-lsa-sent",
+        &[
+            ("link".to_string(), "eth0.0".to_string()),
+            ("neighbor".to_string(), OSPFV3_ROUTER_ID_B.to_string()),
+            ("grace_period".to_string(), "120".to_string()),
+        ],
+        90,
+    )
+    .await?;
+    b.wait_ms(
+        crate::events::Cursor::START,
+        "ospfv3-helper-grace-period-entered",
+        &[
+            ("link".to_string(), "eth0.0".to_string()),
+            ("neighbor".to_string(), OSPFV3_ROUTER_ID.to_string()),
+            ("grace_period".to_string(), "120".to_string()),
+            ("restart_reason".to_string(), "1".to_string()),
+            ("effective_grace".to_string(), "60".to_string()),
+        ],
+        90,
+    )
     .await?;
 
     // The watchdog respawns router-a; the fresh process resynchronizes with
     // the neighbor that held it Full the whole time.
     b.wait_new(&full_on_b, full_b_before, 90).await?;
     a.wait_new(&full_on_a, full_a_before, 90).await?;
-    b.wait(&format!(
-        "ospfv3 helper: neighbor reformed, exiting grace early link=eth0.0 neighbor={OSPFV3_ROUTER_ID}"
-    ))
+    b.wait_ms(
+        crate::events::Cursor::START,
+        "ospfv3-helper-neighbor-reformed-exiting-grace-early",
+        &[
+            ("link".to_string(), "eth0.0".to_string()),
+            ("neighbor".to_string(), OSPFV3_ROUTER_ID.to_string()),
+        ],
+        90,
+    )
     .await?;
     // The respawn is a restarting router (#1163): restart mode, then done.
     a.wait("ospfv3 restart mode: entered neighbors=[0-9]* remaining_secs=[0-9]* unplanned=false")
         .await?;
-    a.wait("ospfv3 restart mode: exited reason=complete")
-        .await?;
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "ospfv3-restart-mode-exited",
+        &[("reason".to_string(), "complete".to_string())],
+        90,
+    )
+    .await?;
     quiet_settled(b, &torn, torn_before).await?;
     b.assert_absent(&removed, removed_before).await?;
     // #1813 (RFC 5187 §3.1): the respawn originates the same IDs, flushes none.
@@ -8084,18 +8188,25 @@ pub async fn ospfv3_stub_router(w: &mut World) -> anyhow::Result<()> {
         "0",
     ]))
     .await?;
-    let (fa0, fb0) = (
-        a.count("ospfv3 link driver started link=eth0.0"),
-        b.count("ospfv3 link driver started link=eth0.0"),
-    );
+    let (fa0, fb0) = (a.events.cursor(), b.events.cursor());
     a.provision_flags(&with_base(A, ospfv3(OSPFV3_ADDRESS_A, OSPFV3_ROUTER_ID)))
         .await?;
     b.provision_flags(&with_base(B, ospfv3(OSPFV3_ADDRESS_B, OSPFV3_ROUTER_ID_B)))
         .await?;
-    a.wait_new("ospfv3 link driver started link=eth0.0", fa0, 60)
-        .await?;
-    b.wait_new("ospfv3 link driver started link=eth0.0", fb0, 60)
-        .await?;
+    a.wait_ms(
+        fa0,
+        "ospfv3-link-driver-started",
+        &[("link".to_string(), "eth0.0".to_string())],
+        60,
+    )
+    .await?;
+    b.wait_ms(
+        fb0,
+        "ospfv3-link-driver-started",
+        &[("link".to_string(), "eth0.0".to_string())],
+        60,
+    )
+    .await?;
     let removed0 = a.events.cursor();
     b.provision(&["--clear-ospfv3-loopback-profile", OSPFV3_PROFILE])
         .await?;

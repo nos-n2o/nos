@@ -198,6 +198,26 @@ impl RoutePat<'_> {
     }
 }
 
+/// `key=value` split at the first `=`, for a log-pattern token like `link=eth0.0`.
+pub fn split_kv(token: &str) -> (String, String) {
+    token
+        .split_once('=')
+        .map_or((token.to_string(), String::new()), |(k, v)| {
+            (k.to_string(), v.to_string())
+        })
+}
+
+/// A milestone `name` event whose fields include every pair of `want`.
+pub fn milestone_matches(e: &TelemetryEvent, name: &str, want: &[(String, String)]) -> bool {
+    let EventKind::Milestone { name: got, fields } = &e.kind else {
+        return false;
+    };
+    got == name
+        && want
+            .iter()
+            .all(|(k, v)| fields.iter().any(|(fk, fv)| fk == k && fv == v))
+}
+
 /// The receive-stamp gap of two events.
 pub struct Gap(pub Duration);
 

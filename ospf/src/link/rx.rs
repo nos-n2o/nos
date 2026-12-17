@@ -406,7 +406,7 @@ fn note_lls(cfg: &LinkConfig, id: Ipv4Addr, info: &mut NeighborInfo, lls: Option
         return;
     }
     if let Some(l) = &new {
-        info!(
+        info!(evt = "ospf-lls-received",
             link = %cfg.attach_point, neighbor = %id, eof = l.eof.unwrap_or(0),
             "ospf lls received"
         );
@@ -1150,7 +1150,7 @@ pub(super) fn finish_neighbor_event(
                 neighbor: neighbor_id.to_string(),
             });
             if in_grace(status, neighbor_id) {
-                info!(link = %cfg.attach_point, neighbor = %neighbor_id, "ospf helper: neighbor reformed, exiting grace early");
+                info!(evt = "ospf-helper-neighbor-reformed-exiting-grace-early", link = %cfg.attach_point, neighbor = %neighbor_id, "ospf helper: neighbor reformed, exiting grace early");
             }
         }
         _ => {}

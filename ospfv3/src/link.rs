@@ -668,7 +668,7 @@ pub async fn run(
     let mut ack_tick = tokio::time::interval(ACK_INTERVAL);
     ack_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
-    info!(link = %cfg.attach_point, vrf = %cfg.vrf, authenticated = cfg.auth.is_some(), "ospfv3 link driver started");
+    info!(evt = "ospfv3-link-driver-started", link = %cfg.attach_point, vrf = %cfg.vrf, authenticated = cfg.auth.is_some(), "ospfv3 link driver started");
     if is_broadcast {
         info!(link = %cfg.attach_point, "ospfv3 interface reached waiting");
     }
@@ -678,7 +678,7 @@ pub async fn run(
     if let Some((grace_period, reason)) = startup_grace {
         let payload = grace_payload(&cfg, local_router_id, grace_period, reason, 0);
         match socket.send_multicast(cfg.interface_id, &payload) {
-            Ok(()) => info!(
+            Ok(()) => info!(evt = "ospfv3-graceful-restart-grace-lsa-sent-at-startup",
                 link = %cfg.attach_point, grace_period, reason,
                 "ospfv3 graceful restart: grace-lsa sent at startup"
             ),
@@ -713,7 +713,7 @@ pub async fn run(
                         let (data, seq) = match packet::verify_trailer(&data, cfg.auth.as_ref(), source) {
                             Ok(verified) => verified,
                             Err(e) => {
-                                warn!(link = %cfg.attach_point, source = %source, error = %e, "ospfv3 packet authentication failed");
+                                warn!(evt = "ospfv3-packet-authentication-failed", link = %cfg.attach_point, source = %source, error = %e, "ospfv3 packet authentication failed");
                                 continue;
                             }
                         };
@@ -1520,7 +1520,7 @@ fn finish_neighbor_event(
                 neighbor: neighbor_id.to_string(),
             });
             if in_grace(status, neighbor_id) {
-                info!(link = %cfg.attach_point, neighbor = %neighbor_id, "ospfv3 helper: neighbor reformed, exiting grace early");
+                info!(evt = "ospfv3-helper-neighbor-reformed-exiting-grace-early", link = %cfg.attach_point, neighbor = %neighbor_id, "ospfv3 helper: neighbor reformed, exiting grace early");
             }
         }
         _ => {}
@@ -2157,7 +2157,7 @@ fn on_grace_lsa(cfg: &LinkConfig, status: &StatusHandle, header: &LsaHeader, bod
     };
     if header.age >= lsa::MAX_AGE {
         if deadline.is_some() {
-            info!(link = %cfg.attach_point, neighbor = %neighbor_id, "ospfv3 helper: grace-lsa flushed, exiting grace");
+            info!(evt = "ospfv3-helper-grace-lsa-flushed-exiting-grace", link = %cfg.attach_point, neighbor = %neighbor_id, "ospfv3 helper: grace-lsa flushed, exiting grace");
             status.send_modify(|s| {
                 if let Some(n) = s.neighbors.get_mut(&neighbor_id) {
                     n.grace_deadline = None;
@@ -2167,7 +2167,7 @@ fn on_grace_lsa(cfg: &LinkConfig, status: &StatusHandle, header: &LsaHeader, bod
         return;
     }
     if state != NeighborState::Full {
-        warn!(link = %cfg.attach_point, neighbor = %neighbor_id, "ospfv3 helper: ignoring grace-lsa from a neighbor that is not full");
+        warn!(evt = "ospfv3-helper-ignoring-grace-lsa-from-a-neighbor-that-is-not-full", link = %cfg.attach_point, neighbor = %neighbor_id, "ospfv3 helper: ignoring grace-lsa from a neighbor that is not full");
         return;
     }
     // RFC 3623 §3.1: what the Grace-LSA has left (period minus age), capped.
@@ -2176,7 +2176,7 @@ fn on_grace_lsa(cfg: &LinkConfig, status: &StatusHandle, header: &LsaHeader, bod
         header.age,
         cfg.helper_max_grace_period,
     ) else {
-        warn!(
+        warn!(evt = "ospfv3-helper-no-grace-left-exiting-grace",
             link = %cfg.attach_point, neighbor = %neighbor_id, grace_period = body.grace_period, age = header.age,
             "ospfv3 helper: no grace left, exiting grace"
         );
@@ -2190,7 +2190,7 @@ fn on_grace_lsa(cfg: &LinkConfig, status: &StatusHandle, header: &LsaHeader, bod
         return;
     };
     if deadline.is_none() {
-        info!(
+        info!(evt = "ospfv3-helper-grace-period-entered",
             link = %cfg.attach_point, neighbor = %neighbor_id,
             grace_period = body.grace_period, restart_reason = body.restart_reason,
             effective_grace = effective,
@@ -2222,7 +2222,7 @@ fn exit_grace_on_topology_change(cfg: &LinkConfig, status: &StatusHandle, origin
     }
     let now = Instant::now();
     for id in &exiting {
-        info!(link = %cfg.attach_point, neighbor = %id, "ospfv3 helper: topology change, exiting grace");
+        info!(evt = "ospfv3-helper-topology-change-exiting-grace", link = %cfg.attach_point, neighbor = %id, "ospfv3 helper: topology change, exiting grace");
     }
     status.send_modify(|s| {
         for id in &exiting {
@@ -2246,7 +2246,7 @@ fn expire_grace(cfg: &LinkConfig, status: &StatusHandle) {
         .map(|(id, _)| *id)
         .collect();
     for id in &expired {
-        warn!(link = %cfg.attach_point, neighbor = %id, "ospfv3 helper: grace period expired");
+        warn!(evt = "ospfv3-helper-grace-period-expired", link = %cfg.attach_point, neighbor = %id, "ospfv3 helper: grace period expired");
     }
     if !expired.is_empty() {
         status.send_modify(|s| {
@@ -2314,11 +2314,13 @@ fn send_grace_lsas(
         .collect();
     for (neighbor_id, address) in full {
         match socket.send_unicast(address, cfg.interface_id, &payload) {
-            Ok(()) if age >= lsa::MAX_AGE => info!(
-                link = %cfg.attach_point, neighbor = %neighbor_id,
-                "ospfv3 graceful restart: grace-lsa flushed"
-            ),
-            Ok(()) => info!(
+            Ok(()) if age >= lsa::MAX_AGE => {
+                info!(evt = "ospfv3-graceful-restart-grace-lsa-flushed",
+                    link = %cfg.attach_point, neighbor = %neighbor_id,
+                    "ospfv3 graceful restart: grace-lsa flushed"
+                );
+            }
+            Ok(()) => info!(evt = "ospfv3-graceful-restart-grace-lsa-sent",
                 link = %cfg.attach_point, neighbor = %neighbor_id, grace_period,
                 "ospfv3 graceful restart: grace-lsa sent"
             ),
@@ -4413,7 +4415,7 @@ impl LinkManager {
             if !previous.iter().any(|p| same_but_cost(p, r))
                 && let Some(v) = r.virtual_link
             {
-                info!(
+                info!(evt = "ospfv3-virtual-link-up",
                     link = %r.attach_point, neighbor = %v.neighbor, local = %r.link_local_address, cost = r.cost,
                     "ospfv3 virtual link up"
                 );
@@ -4449,7 +4451,7 @@ impl LinkManager {
 
         for key in &to_stop {
             if let Some(entry) = links.remove(key) {
-                info!(link = %key, "ospfv3 link stopped");
+                info!(evt = "ospfv3-link-stopped", link = %key, "ospfv3 link stopped");
                 entry.task.abort();
             }
         }
@@ -4803,8 +4805,8 @@ impl LinkManager {
             return false;
         }
         info!(
-            grace_period,
-            "ospfv3 graceful restart: announcing grace period before shutdown"
+            evt = "ospfv3-graceful-restart-announcing-grace-period-before-shutdown",
+            grace_period, "ospfv3 graceful restart: announcing grace period before shutdown"
         );
         let senders: Vec<mpsc::UnboundedSender<GraceCmd>> = self
             .links

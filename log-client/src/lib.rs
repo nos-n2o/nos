@@ -208,6 +208,7 @@ impl<S: tracing::Subscriber> Layer<S> for ForwardingLayer {
     fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
         let mut visitor = FieldVisitor::default();
         event.record(&mut visitor);
+        let visitor_evt = visitor.evt.take();
         let entry = LogEntry {
             timestamp_ms: now_ms(),
             level: to_level(*event.metadata().level()),
@@ -216,6 +217,18 @@ impl<S: tracing::Subscriber> Layer<S> for ForwardingLayer {
             message: visitor.message.unwrap_or_default(),
             fields: visitor.fields,
         };
+        // A tracing event marked `evt = "name"` is also a typed milestone (#2035).
+        if let Some(name) = visitor_evt
+            && let Some(q) = EVENTS.get()
+        {
+            q.push(
+                EventKind::Milestone {
+                    name,
+                    fields: entry.fields.clone(),
+                },
+                None,
+            );
+        }
         // Non-blocking: a full queue drops the oldest entry rather than
         // stalling whatever code just emitted a tracing event.
         self.queue.push(entry);
@@ -224,6 +237,8 @@ impl<S: tracing::Subscriber> Layer<S> for ForwardingLayer {
 
 #[derive(Default)]
 struct FieldVisitor {
+    /// The `evt` field, quotes trimmed: the milestone name, kept out of `fields`.
+    evt: Option<String>,
     message: Option<String>,
     fields: Vec<(String, String)>,
 }
@@ -233,6 +248,8 @@ impl tracing::field::Visit for FieldVisitor {
         let text = format!("{value:?}");
         if field.name() == "message" {
             self.message = Some(text);
+        } else if field.name() == "evt" {
+            self.evt = Some(text.trim_matches('"').to_string());
         } else {
             self.fields.push((field.name().to_string(), text));
         }

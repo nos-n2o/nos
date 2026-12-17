@@ -1137,6 +1137,23 @@ impl Router {
         Ok(())
     }
 
+    /// Waits for the typed milestone `name` after `from` whose fields include every
+    /// `(key, value)` of `want` (see `nos_log_client`: a `tracing` event with `evt = ".."`).
+    pub async fn wait_ms(
+        &self,
+        from: crate::events::Cursor,
+        name: &str,
+        want: &[(String, String)],
+        secs: u64,
+    ) -> anyhow::Result<()> {
+        self.events
+            .next(from, &format!("milestone {name} {want:?}"), secs, |e| {
+                crate::events::milestone_matches(e, name, want)
+            })
+            .await
+            .map(drop)
+    }
+
     // --- logs ---
 
     pub fn count(&self, pattern: &str) -> usize {
