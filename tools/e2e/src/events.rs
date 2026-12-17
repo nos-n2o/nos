@@ -1,0 +1,365 @@
+//! A router's typed event stream (#2035): `GET /v1/events` held open by a
+//! background task. Every event gets a receive stamp (`rx`, monotonic), and a
+//! phase waits on the ORDER of events after a cursor, never on a window.
+//!
+//! A `Dropped` or `Lagged` event, or a `source_seq` gap of one process, is a
+//! failure (`Events::check`), never silent. A timeout is only the failure
+//! bound of `next`.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use anyhow::bail;
+use futures::StreamExt;
+use nos_proto::{EventKind, TelemetryEvent};
+use tokio::task::JoinHandle;
+
+use crate::rest::Rest;
+
+/// One received event and when this harness got it.
+#[derive(Clone, Debug)]
+pub struct Rx {
+    pub ev: TelemetryEvent,
+    pub rx: Instant,
+}
+
+/// Position in the event list: events at or after it are "new".
+#[derive(Clone, Copy, Debug)]
+pub struct Cursor(usize);
+
+#[derive(Default)]
+struct Store {
+    events: Vec<Rx>,
+    /// Highest `seq` seen, for the resume cursor.
+    last_seq: u64,
+    /// First stream-health failure, kept until read.
+    fault: Option<String>,
+    /// Last `source_seq` per `(source, pid)`.
+    per_source: HashMap<(String, u32), u64>,
+}
+
+pub struct Events {
+    store: Arc<Mutex<Store>>,
+    task: JoinHandle<()>,
+}
+
+impl Drop for Events {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Events {
+    pub fn follow(rest: Rest) -> Self {
+        let store = Arc::new(Mutex::new(Store::default()));
+        let task = tokio::spawn(follow_forever(rest, store.clone()));
+        Self { store, task }
+    }
+
+    /// The position after every event received so far. Take it BEFORE the stimulus.
+    pub fn cursor(&self) -> Cursor {
+        Cursor(self.store.lock().unwrap().events.len())
+    }
+
+    /// Fails when the stream lost an event (`Dropped`, `Lagged`, `source_seq` gap).
+    pub fn check(&self) -> anyhow::Result<()> {
+        match &self.store.lock().unwrap().fault {
+            Some(f) => bail!("{f}"),
+            None => Ok(()),
+        }
+    }
+
+    /// The first event after `from` that `pred` accepts; waits up to `secs`
+    /// (the failure bound, not a pass condition).
+    pub async fn next(
+        &self,
+        from: Cursor,
+        what: &str,
+        secs: u64,
+        pred: impl Fn(&TelemetryEvent) -> bool,
+    ) -> anyhow::Result<Rx> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(secs);
+        loop {
+            self.check()?;
+            if let Some(e) = self.find(from, &pred) {
+                return Ok(e);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                bail!("no event '{what}' within {secs}s");
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    fn find(&self, from: Cursor, pred: &impl Fn(&TelemetryEvent) -> bool) -> Option<Rx> {
+        let s = self.store.lock().unwrap();
+        s.events
+            .get(from.0..)?
+            .iter()
+            .find(|e| pred(&e.ev))
+            .cloned()
+    }
+
+    /// "`bad` did not happen": waits for `marker` after `from`, then fails when a
+    /// `bad` event sits between them. One daemon's events are in one queue, so
+    /// the marker proves `bad` would already be there (R2).
+    pub async fn none_before(
+        &self,
+        from: Cursor,
+        what: &str,
+        secs: u64,
+        bad: impl Fn(&TelemetryEvent) -> bool,
+        marker: impl Fn(&TelemetryEvent) -> bool,
+    ) -> anyhow::Result<()> {
+        let m = self.next(from, what, secs, &marker).await?;
+        let s = self.store.lock().unwrap();
+        let end = s
+            .events
+            .iter()
+            .position(|e| e.ev.seq == m.ev.seq)
+            .unwrap_or(0);
+        if let Some(b) = s.events[from.0..end].iter().find(|e| bad(&e.ev)) {
+            bail!("unexpected event before '{what}': {:?}", b.ev.kind);
+        }
+        Ok(())
+    }
+
+    /// Fails unless every event so far has the `seq` after its predecessor's
+    /// (`nos-logd` numbers gap-free), so no event was lost between logd and here.
+    pub fn contiguous(&self) -> anyhow::Result<()> {
+        let s = self.store.lock().unwrap();
+        let seqs: Vec<u64> = s
+            .events
+            .iter()
+            .map(|e| e.ev.seq)
+            .filter(|&q| q > 0)
+            .collect();
+        for w in seqs.windows(2) {
+            if w[1] != w[0] + 1 {
+                bail!("event seq {} follows {}: events lost", w[1], w[0]);
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn feed(&self, ev: TelemetryEvent) {
+        push(&self.store, ev, Instant::now());
+    }
+}
+
+/// The receive-stamp gap of two events.
+pub struct Gap(pub Duration);
+
+pub fn gap(first: &Rx, second: &Rx) -> Gap {
+    Gap(second.rx.saturating_duration_since(first.rx))
+}
+
+/// Extra tolerance for the RFC jitter of one timer (R3), added to the default band.
+#[derive(Clone, Copy)]
+pub struct Band {
+    pub jitter_lo: Duration,
+    pub jitter_hi: Duration,
+}
+
+impl Band {
+    pub const NONE: Band = Band {
+        jitter_lo: Duration::ZERO,
+        jitter_hi: Duration::ZERO,
+    };
+}
+
+impl Gap {
+    /// The gap lies in `[t - lo, t + hi]`: `lo = max(250 ms, 10 %)`,
+    /// `hi = max(1 s, 25 %)`, plus the timer's jitter. The lower bound proves
+    /// "did not fire early"; the upper bound is the failure bound.
+    pub fn within(&self, timer: Duration, band: Band) -> anyhow::Result<()> {
+        let lo =
+            timer.saturating_sub((timer / 10).max(Duration::from_millis(250)) + band.jitter_lo);
+        let hi = timer + (timer / 4).max(Duration::from_secs(1)) + band.jitter_hi;
+        if self.0 < lo || self.0 > hi {
+            bail!(
+                "timer gap {:?} outside [{lo:?}, {hi:?}] around {timer:?}",
+                self.0
+            );
+        }
+        Ok(())
+    }
+}
+
+fn push(store: &Mutex<Store>, ev: TelemetryEvent, rx: Instant) {
+    let mut s = store.lock().unwrap();
+    // A reconnect re-reads the backlog after the cursor; skip what we have.
+    if ev.seq > 0 && ev.seq <= s.last_seq {
+        return;
+    }
+    if ev.seq > 0 {
+        s.last_seq = ev.seq;
+    }
+    let fault = match &ev.kind {
+        EventKind::Dropped { count } => Some(format!("{}: dropped {count} events", ev.source)),
+        EventKind::Lagged { from_seq, to_seq } => Some(format!(
+            "event stream lagged: seq {from_seq}..{to_seq} lost"
+        )),
+        _ => None,
+    };
+    if ev.source_seq != 0 {
+        let key = (ev.source.clone(), ev.pid);
+        if let Some(prev) = s.per_source.insert(key, ev.source_seq)
+            && ev.source_seq != prev + 1
+            && fault.is_none()
+        {
+            let f = format!(
+                "{}: source_seq {prev} -> {} (events lost)",
+                ev.source, ev.source_seq
+            );
+            s.fault.get_or_insert(f);
+        }
+    }
+    if let Some(f) = fault {
+        s.fault.get_or_insert(f);
+    }
+    s.events.push(Rx { ev, rx });
+}
+
+async fn follow_forever(rest: Rest, store: Arc<Mutex<Store>>) {
+    loop {
+        let after = store.lock().unwrap().last_seq;
+        let url = format!("{}/v1/events?after={after}", rest.base());
+        if let Ok(client) = rest.stream_client().await
+            && let Ok(resp) = client.get(&url).send().await
+            && resp.status().is_success()
+        {
+            read_stream(resp, &store).await;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+async fn read_stream(resp: reqwest::Response, store: &Mutex<Store>) {
+    let mut stream = resp.bytes_stream();
+    let mut buf = String::new();
+    while let Some(Ok(chunk)) = stream.next().await {
+        buf.push_str(&String::from_utf8_lossy(&chunk));
+        while let Some(end) = buf.find("\n\n") {
+            let block: String = buf.drain(..end + 2).collect();
+            if let Some(ev) = parse_event(&block) {
+                push(store, ev, Instant::now());
+            }
+        }
+    }
+}
+
+fn parse_event(block: &str) -> Option<TelemetryEvent> {
+    let mut is_event = false;
+    let mut data = String::new();
+    for line in block.lines() {
+        if let Some(v) = line.strip_prefix("event:") {
+            is_event = v.trim() == "event";
+        } else if let Some(v) = line.strip_prefix("data:") {
+            data.push_str(v.strip_prefix(' ').unwrap_or(v));
+        }
+    }
+    if is_event {
+        serde_json::from_str(&data).ok()
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ev(seq: u64, src_seq: u64, kind: EventKind) -> TelemetryEvent {
+        TelemetryEvent {
+            seq,
+            boot: 1,
+            source: "nos-bgpd[r1]".into(),
+            pid: 7,
+            source_seq: src_seq,
+            emitted_ms: 0,
+            commit: None,
+            kind,
+        }
+    }
+
+    fn probe(t: &str) -> EventKind {
+        EventKind::Probe { tag: t.into() }
+    }
+
+    fn is(t: &'static str) -> impl Fn(&TelemetryEvent) -> bool {
+        move |x| matches!(&x.kind, EventKind::Probe { tag } if tag == t)
+    }
+
+    fn events() -> Events {
+        Events {
+            store: Arc::default(),
+            task: tokio::spawn(async {}),
+        }
+    }
+
+    #[tokio::test]
+    async fn next_finds_after_the_cursor_only() {
+        let e = events();
+        e.feed(ev(1, 1, probe("old")));
+        let c = e.cursor();
+        e.feed(ev(2, 2, probe("new")));
+        assert_eq!(e.next(c, "new", 1, is("new")).await.unwrap().ev.seq, 2);
+        assert!(e.next(c, "old", 0, is("old")).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn drops_lags_and_gaps_fail_the_check() {
+        let e = events();
+        e.feed(ev(1, 1, probe("a")));
+        e.check().unwrap();
+        e.feed(ev(2, 3, probe("b"))); // source_seq 2 missing
+        assert!(e.check().unwrap_err().to_string().contains("events lost"));
+        let e = events();
+        e.feed(ev(1, 1, EventKind::Dropped { count: 4 }));
+        assert!(e.check().unwrap_err().to_string().contains("dropped 4"));
+        let e = events();
+        e.feed(ev(
+            0,
+            0,
+            EventKind::Lagged {
+                from_seq: 5,
+                to_seq: 9,
+            },
+        ));
+        assert!(e.check().is_err());
+    }
+
+    #[tokio::test]
+    async fn none_before_sees_a_bad_event_ahead_of_the_marker() {
+        let e = events();
+        let c = e.cursor();
+        e.feed(ev(1, 1, probe("bad")));
+        e.feed(ev(2, 2, probe("mark")));
+        assert!(e
+            .none_before(c, "m", 1, is("bad"), is("mark"))
+            .await
+            .is_err());
+        assert!(e
+            .none_before(c, "m", 1, is("nope"), is("mark"))
+            .await
+            .is_ok());
+    }
+
+    #[test]
+    fn gap_band() {
+        let t = Instant::now();
+        let mk = |ms| Rx {
+            ev: ev(1, 1, probe("x")),
+            rx: t + Duration::from_millis(ms),
+        };
+        let g = |a: u64, b: u64| gap(&mk(a), &mk(b));
+        let six = Duration::from_secs(6);
+        assert!(g(0, 6100).within(six, Band::NONE).is_ok());
+        assert!(g(0, 5600).within(six, Band::NONE).is_ok());
+        assert!(g(0, 4000).within(six, Band::NONE).is_err()); // fired early
+        assert!(g(0, 9000).within(six, Band::NONE).is_err()); // late
+    }
+}

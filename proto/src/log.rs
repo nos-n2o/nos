@@ -106,6 +106,17 @@ pub enum LogRequest {
         /// Only entries from this daemon.
         source: Option<String>,
     },
+    /// Forwards one typed event (`nos_log_client::emit`). `seq`, `boot` and
+    /// `source` of the pushed value are overwritten by `nos-logd`. No reply.
+    PushEvent(TelemetryEvent),
+    /// One-shot, then streaming: the events after `after` (a `seq`, 0 = all
+    /// kept), as `LogEvent::Events`, then one `LogEvent::EventLine` per new
+    /// event. A `LogEvent::EventLine` carrying `EventKind::Lagged` means the
+    /// subscriber fell behind and events were skipped.
+    TailEvents {
+        /// Resume after this `seq` (exclusive).
+        after: u64,
+    },
 }
 
 /// Messages sent from `nos-logd` to a client.
@@ -118,6 +129,122 @@ pub enum LogEvent {
     Line(LogEntry),
     /// Something failed.
     Error(String),
+    /// Reply to `TailEvents`: the kept events after the cursor.
+    Events(Vec<TelemetryEvent>),
+    /// One new event, streamed after `Events`.
+    EventLine(TelemetryEvent),
+}
+
+/// Which protocol timer an event is about (`TimerStarted`/`Fired`/`Stopped`).
+/// Append-only, like every wire enum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TimerId {
+    /// BGP hold timer (RFC 4271 §4.4).
+    BgpHold,
+    /// BGP send-hold timer (RFC 9687).
+    BgpSendHold,
+    /// BGP keepalive timer.
+    BgpKeepalive,
+}
+
+/// What happened, typed. Harness phases wait on these in order instead of
+/// parsing log lines (#2035). New variants are appended, never inserted.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum EventKind {
+    /// A supervised daemon finished starting (emitted by the daemon itself).
+    DaemonReady,
+    /// `nos-watchdogd` has every daemon it wants running up.
+    AllReady,
+    /// The sender's queue overflowed: `count` events were lost before this one.
+    Dropped {
+        /// Number of lost events.
+        count: u64,
+    },
+    /// A subscriber fell behind: events `from_seq..=to_seq` were not delivered.
+    Lagged {
+        /// First skipped `seq`.
+        from_seq: u64,
+        /// Last skipped `seq`.
+        to_seq: u64,
+    },
+    /// `nos-configd` committed running config number `commit`.
+    ConfigCommitted {
+        /// The commit number (starts at 1, +1 per commit).
+        commit: u64,
+    },
+    /// A BGP session changed state.
+    BgpSession {
+        /// Peer address.
+        peer: String,
+        /// Old state name.
+        from: String,
+        /// New state name.
+        to: String,
+        /// Why (the same text the log line carries).
+        reason: String,
+    },
+    /// A BGP NOTIFICATION was sent (`sent` true) or received.
+    BgpNotification {
+        /// Peer address.
+        peer: String,
+        /// True when this router sent it.
+        sent: bool,
+        /// Error code.
+        code: u8,
+        /// Error subcode.
+        subcode: u8,
+    },
+    /// A protocol timer was armed. `ms` is its length.
+    TimerStarted {
+        /// Which timer.
+        timer: TimerId,
+        /// Scope, e.g. the peer address.
+        scope: String,
+        /// Length in ms.
+        ms: u64,
+    },
+    /// A protocol timer expired.
+    TimerFired {
+        /// Which timer.
+        timer: TimerId,
+        /// Scope, e.g. the peer address.
+        scope: String,
+    },
+    /// A protocol timer was cancelled before it expired.
+    TimerStopped {
+        /// Which timer.
+        timer: TimerId,
+        /// Scope, e.g. the peer address.
+        scope: String,
+    },
+    /// A harness probe: `nos-logd` echoes it so the `events` phase can test
+    /// order, resume and drops without a protocol (`dev-args` use only).
+    Probe {
+        /// Caller-chosen label.
+        tag: String,
+    },
+}
+
+/// One typed event with its ordering stamps. `nos-logd` assigns `seq`/`boot`/
+/// `source`; the sender fills the rest.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TelemetryEvent {
+    /// Gap-free per `nos-logd` boot, in arrival order.
+    pub seq: u64,
+    /// `nos-logd` boot id: a new boot restarts `seq`.
+    pub boot: u64,
+    /// Emitting process, from its certificate (`nos-bgpd[r1]`).
+    pub source: String,
+    /// Emitting process id.
+    pub pid: u32,
+    /// Per emitting process, gap-free: a gap means a dropped event.
+    pub source_seq: u64,
+    /// Emitter's clock (ms since the epoch). Diagnostics only.
+    pub emitted_ms: u64,
+    /// Running-config commit the emitter has applied, when it knows.
+    pub commit: Option<u64>,
+    /// What happened.
+    pub kind: EventKind,
 }
 
 #[cfg(test)]

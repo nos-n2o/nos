@@ -8969,3 +8969,64 @@ async fn qinq_steps(w: &World, a: &Router) -> anyhow::Result<()> {
     .await?;
     Ok(())
 }
+
+/// #2035: the typed event stream. A commit is `ConfigCommitted` with a commit
+/// number that grows by one; the session coming back is a `BgpSession` event
+/// AFTER it (order, no window); `nos-logd`'s numbering has no gap; nothing was
+/// dropped on the way.
+pub async fn events(w: &mut World) -> anyhow::Result<()> {
+    use nos_proto::EventKind;
+    let a = w.a()?;
+    let cur = a.events.cursor();
+    a.provision(&["--hold-time", "30"]).await?;
+    let c1 = a
+        .events
+        .next(cur, "ConfigCommitted", 30, |e| {
+            matches!(e.kind, EventKind::ConfigCommitted { .. })
+        })
+        .await?;
+    let EventKind::ConfigCommitted { commit: n1 } = c1.ev.kind else {
+        unreachable!()
+    };
+    let est = a
+        .events
+        .next(cur, "BgpSession Established", 60, |e| {
+            e.seq > c1.ev.seq
+                && matches!(&e.kind, EventKind::BgpSession { to, .. } if to == "Established")
+        })
+        .await?;
+    if est.ev.seq <= c1.ev.seq {
+        anyhow::bail!(
+            "session event seq {} not after the commit's {}",
+            est.ev.seq,
+            c1.ev.seq
+        );
+    }
+    let cur2 = a.events.cursor();
+    a.provision(&["--no-hold-time"]).await?;
+    let c2 = a
+        .events
+        .next(cur2, "second ConfigCommitted", 30, |e| {
+            matches!(e.kind, EventKind::ConfigCommitted { .. })
+        })
+        .await?;
+    let EventKind::ConfigCommitted { commit: n2 } = c2.ev.kind else {
+        unreachable!()
+    };
+    if n2 <= n1 {
+        anyhow::bail!("commit number did not grow: {n1} then {n2}");
+    }
+    // R2: nothing was lost between the stimulus and the commit marker.
+    a.events
+        .none_before(
+            cur2,
+            "ConfigCommitted without Dropped",
+            30,
+            |e| matches!(e.kind, EventKind::Dropped { .. } | EventKind::Lagged { .. }),
+            |e| matches!(e.kind, EventKind::ConfigCommitted { .. }),
+        )
+        .await?;
+    super::bgp::established_retry(a).await?;
+    a.events.contiguous()?;
+    a.events.check()
+}

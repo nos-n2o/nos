@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use crate::consts::*;
 use crate::docker::{ContainerSpec, Dock};
+use crate::events::Events;
 use crate::lab::Addr;
 use crate::logs::Logs;
 use crate::rest::Rest;
@@ -321,6 +322,8 @@ fn ready_line(name: &str, rest: Duration, settled: Duration) -> String {
 pub struct Router {
     pub id: Id,
     pub logs: Logs,
+    /// The typed event stream (`GET /v1/events`, #2035).
+    pub events: Events,
     pub rest: Rest,
 }
 
@@ -338,6 +341,7 @@ impl Router {
         Ok(Self {
             id,
             logs: Logs::follow(rest.clone()),
+            events: Events::follow(rest.clone()),
             rest,
         })
     }

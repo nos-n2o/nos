@@ -33,6 +33,7 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | POST | `/v1/config/save` | Save the running config to disk | transactions |
 | GET | `/v1/config/status` | Is the running config saved? | transactions |
 | GET | `/v1/dhcp-relay` | DHCP relay counters per link and family: relayed packets and drops by reason | show |
+| GET | `/v1/events` | Follow the typed event stream (Server-Sent Events) | show |
 | GET | `/v1/fdb/{domain}` | A broadcast domain's forwarding database: local and EVPN-learned MACs, flood list | show |
 | POST | `/v1/fdb/{domain}/clear` | Delete the dynamic MAC entries of a plain broadcast domain's bridge | clear |
 | GET | `/v1/flowspec` | Every flowspec rule nos-acld holds: installed or why not, with packet and byte counters | show |

@@ -14,6 +14,7 @@
 mod budget;
 mod consts;
 mod docker;
+mod events;
 #[cfg(test)]
 mod fake_docker;
 mod hrw;

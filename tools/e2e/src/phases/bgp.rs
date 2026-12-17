@@ -1087,27 +1087,70 @@ pub async fn send_hold_timer(w: &mut World) -> anyhow::Result<()> {
 }
 
 async fn send_hold_timer_body(w: &World) -> anyhow::Result<()> {
+    use nos_proto::{EventKind, TimerId};
     let (a, b) = (w.a()?, w.b()?);
     a.provision(&["--hold-time", "6", "--send-hold-time", "12"])
         .await?;
     established_retry(a).await?;
     established_retry(b).await?;
 
-    let expired = "send hold timer expired peer=.* code=8";
     let hold_notif = "sent notification .*code=4 ";
-    let (base, hold_base) = (a.count(expired), a.count(hold_notif));
+    let hold_base = a.count(hold_notif);
+    // Cursor BEFORE the stimulus; the phase then waits on event order (#2035).
+    let cur = a.events.cursor();
     let mut flags: Vec<String> = redistribute().into_iter().map(String::from).collect();
     flags.extend(send_hold_routes("--static-route"));
-    frozen(
+    let (started, fired) = frozen(
         w,
         "router-b",
         "nos-bgpd",
         Box::pin(async {
             a.provision(&flags).await?;
-            a.wait_new(expired, base, 90).await
+            let started = a
+                .events
+                .next(cur, "TimerStarted BgpSendHold", 90, |e| {
+                    matches!(
+                        e.kind,
+                        EventKind::TimerStarted {
+                            timer: TimerId::BgpSendHold,
+                            ..
+                        }
+                    )
+                })
+                .await?;
+            let fired = a
+                .events
+                .next(cur, "TimerFired BgpSendHold", 90, |e| {
+                    matches!(
+                        e.kind,
+                        EventKind::TimerFired {
+                            timer: TimerId::BgpSendHold,
+                            ..
+                        }
+                    )
+                })
+                .await?;
+            a.events
+                .next(cur, "BgpNotification code 8", 10, |e| {
+                    matches!(
+                        e.kind,
+                        EventKind::BgpNotification {
+                            sent: true,
+                            code: 8,
+                            ..
+                        }
+                    )
+                })
+                .await?;
+            Ok((started, fired))
         }),
     )
     .await?;
+    // R3: the timer ran its configured 12 s (receive stamps, default band).
+    // `TimerStarted` is emitted 250 ms into the blocked send: ponytail-level
+    // slack, inside the band's lower tolerance.
+    crate::events::gap(&started, &fired)
+        .within(Duration::from_secs(12), crate::events::Band::NONE)?;
     let hold = a.count(hold_notif) - hold_base;
     if hold > 0 {
         bail!("router-a: {hold} hold timer expiry instead of the send hold timer");

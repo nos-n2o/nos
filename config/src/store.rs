@@ -464,6 +464,8 @@ impl ConfigStore {
         let pending = subs.keys().copied().collect();
         let seq = self.0.seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         self.0.unsaved_tx.send_replace(true);
+        // The commit number the e2e harness orders on (#2035): `seq` is it.
+        nos_log_client::emit(nos_proto::EventKind::ConfigCommitted { commit: seq });
         self.0
             .factory_default
             .store(false, std::sync::atomic::Ordering::SeqCst);
