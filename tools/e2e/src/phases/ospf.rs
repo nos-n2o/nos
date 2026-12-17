@@ -1284,7 +1284,14 @@ pub async fn ospf_stub_router(w: &mut World) -> anyhow::Result<()> {
         backup: Some(false),
         discard: None,
     };
-    let backup_added = format!("added route prefix={lo}.*source=Some(Ospf) backup=true");
+    let backup_added = RoutePat {
+        prefix: lo,
+        installed: true,
+        source: Some("Ospf"),
+        next_hops: None,
+        backup: Some(true),
+        discard: None,
+    };
     let backup_removed = RoutePat {
         prefix: lo,
         installed: false,
@@ -1312,10 +1319,14 @@ pub async fn ospf_stub_router(w: &mut World) -> anyhow::Result<()> {
         flags
     };
     let changed = |active: bool, reason: &str| {
-        format!("ospf stub router max-metric changed active={active} reason=\"{reason}\"")
+        vec![
+            ("active".to_string(), active.to_string()),
+            ("reason".to_string(), format!("\"{reason}\"")),
+        ]
     };
+    let max_metric = "ospf-stub-router-max-metric-changed";
 
-    let (p0, b0) = (a.events.cursor(), a.count(&backup_added));
+    let (p0, b0) = (a.events.cursor(), a.events.cursor());
     b.provision(&[
         "--loopback-address",
         lo,
@@ -1324,29 +1335,30 @@ pub async fn ospf_stub_router(w: &mut World) -> anyhow::Result<()> {
     ])
     .await?;
     a.wait_route_pat(p0, &primary, 60).await?;
-    a.wait_new(&backup_added, b0, 60).await?;
+    a.wait_route_pat(b0, &backup_added, 60).await?;
     let primary_removed0 = a.events.cursor();
 
     log("router-c: max-metric router-lsa administrative; router-a must drop its lfa via c");
-    let (r0, on0) = (a.events.cursor(), c.count(&changed(true, "administrative")));
+    let (r0, on0) = (a.events.cursor(), c.events.cursor());
     c.provision(&c_flags(&["--ospf-max-metric-administrative", "true"]))
         .await?;
-    c.wait_new(&changed(true, "administrative"), on0, 30)
+    c.wait_ms(on0, max_metric, &changed(true, "administrative"), 30)
         .await?;
     a.wait_route_pat(r0, &backup_removed, 60).await?;
 
     log("router-c: administrative off; router-a must re-add the lfa");
-    let (b0, off0) = (a.count(&backup_added), c.count(&changed(false, "cleared")));
+    let (b0, off0) = (a.events.cursor(), c.events.cursor());
     c.provision(&c_flags(&["--ospf-max-metric-administrative", "false"]))
         .await?;
-    c.wait_new(&changed(false, "cleared"), off0, 30).await?;
-    a.wait_new(&backup_added, b0, 60).await?;
+    c.wait_ms(off0, max_metric, &changed(false, "cleared"), 30)
+        .await?;
+    a.wait_route_pat(b0, &backup_added, 60).await?;
 
     // On-shutdown + on-startup across one stop. No grace period on router-c,
     // so no graceful-restart marker. On-startup is armed only by a fresh start.
     // 60s: long enough to outlast the respawn and the new adjacency.
     let resolved = "ospf instance config resolved.*max_metric_on_startup=Some(60) max_metric_on_shutdown=Some(3)";
-    let (res0, armed0) = (c.count(resolved), c.count(&changed(true, "on-startup")));
+    let res0 = c.count(resolved);
     c.provision(&c_flags(&[
         "--ospf-max-metric-on-shutdown",
         "3",
@@ -1357,9 +1369,11 @@ pub async fn ospf_stub_router(w: &mut World) -> anyhow::Result<()> {
     c.wait_new(resolved, res0, 30).await?;
     // Clear of MinLSInterval since c's last Router-LSA change, so on-shutdown
     // isn't skipped; and on-startup must not arm on a running process.
-    // timer: MinLSInterval 5s
-    c.assert_quiet(&changed(true, "on-startup"), armed0, 6)
-        .await?;
+    // On protocol time (#2035): no on-startup arming in 6 accepted Hellos.
+    c.quiet_over_hellos("ospf", c.events.cursor(), 6, 60, |e| {
+        crate::events::milestone_matches(e, max_metric, &changed(true, "on-startup"))
+    })
+    .await?;
 
     // A fresh (age below MaxAge) router-c Router-LSA on router-a: the
     // origination tick is gated off after the signal, so only on-shutdown
@@ -1378,18 +1392,19 @@ pub async fn ospf_stub_router(w: &mut World) -> anyhow::Result<()> {
     );
     let (fresh0, sd0, flush0, r0, st0, full0, exp0) = (
         a.count(&fresh),
-        c.count(&changed(true, "on-shutdown")),
+        c.events.cursor(),
         c.count("ospf flushing self-originated lsas before shutdown"),
         a.events.cursor(),
-        c.count(&changed(true, "on-startup")),
+        c.events.cursor(),
         a.count(&full_c),
-        c.count(&changed(false, "expired")),
+        c.events.cursor(),
     );
     log("sending SIGINT to router-c's nos-ospfd; it must advertise max-metric before flushing");
     w.dock
         .signal_process("router-c", "nos-ospfd", "-INT")
         .await?;
-    c.wait_new(&changed(true, "on-shutdown"), sd0, 30).await?;
+    c.wait_ms(sd0, max_metric, &changed(true, "on-shutdown"), 30)
+        .await?;
     a.wait_new(&fresh, fresh0, 10).await?;
     a.wait_route_pat(r0, &backup_removed, 30).await?;
     c.wait_new(
@@ -1400,15 +1415,27 @@ pub async fn ospf_stub_router(w: &mut World) -> anyhow::Result<()> {
     .await?;
 
     log("router-c respawns with on-startup max-metric: back in the lsdb, not an lfa");
-    c.wait_new(&changed(true, "on-startup"), st0, 90).await?;
+    c.wait_ms(st0, max_metric, &changed(true, "on-startup"), 90)
+        .await?;
     a.wait_new(&full_c, full0, 90).await?;
-    let b0 = a.count(&backup_added);
-    // timer: max-metric on-startup 60s
-    a.assert_quiet(&backup_added, b0, 10).await?;
-    // Still inside the period: the quiet window above proved something.
-    c.assert_absent(&changed(false, "expired"), exp0).await?;
-    c.wait_new(&changed(false, "expired"), exp0, 90).await?;
-    a.wait_new(&backup_added, b0, 60).await?;
+    let b0 = a.events.cursor();
+    // Order, not a window (#2035): the lfa comes back only after router-c's on-startup
+    // period expired. One causal chain (c expires, re-originates, a installs), so
+    // a's `backup_added` cannot be received before c's `expired`.
+    let expired = c
+        .events
+        .next(exp0, "on-startup expired", 90, |e| {
+            crate::events::milestone_matches(e, max_metric, &changed(false, "expired"))
+        })
+        .await?;
+    let back = a
+        .events
+        .next(b0, "backup route re-added", 60, |e| backup_added.matches(e))
+        .await?;
+    anyhow::ensure!(
+        back.rx + std::time::Duration::from_millis(500) >= expired.rx,
+        "the lfa was re-added before router-c's on-startup max-metric expired"
+    );
     a.assert_no_route_pat(primary_removed0, &primary_removed)?;
 
     log("restoring: router-c's max-metric off, router-b's loopback out of ospf");
@@ -8160,7 +8187,14 @@ pub async fn ospfv3_stub_router(w: &mut World) -> anyhow::Result<()> {
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
     let lo = OSPFV3_LFA_LOOPBACK_ADDRESS;
     let primary = format!("added route prefix={lo}.*source=Some(Ospf) backup=false");
-    let backup_added = format!("added route prefix={lo}.*source=Some(Ospf) backup=true");
+    let backup_added = RoutePat {
+        prefix: lo,
+        installed: true,
+        source: Some("Ospf"),
+        next_hops: None,
+        backup: Some(true),
+        discard: None,
+    };
     let backup_removed = RoutePat {
         prefix: lo,
         installed: false,
@@ -8188,8 +8222,12 @@ pub async fn ospfv3_stub_router(w: &mut World) -> anyhow::Result<()> {
         flags
     };
     let changed = |active: bool, reason: &str| {
-        format!("ospfv3 stub router max-metric changed active={active} reason=\"{reason}\"")
+        vec![
+            ("active".to_string(), active.to_string()),
+            ("reason".to_string(), format!("\"{reason}\"")),
+        ]
     };
+    let max_metric = "ospfv3-stub-router-max-metric-changed";
     // `eth0.0` in a passive profile (router-a/b), so only the bridge peers.
     let passive_p = "ospfv3-stub-passive";
     let detach = |id: crate::router::Id, address: &str, router_id: &str| {
@@ -8224,7 +8262,7 @@ pub async fn ospfv3_stub_router(w: &mut World) -> anyhow::Result<()> {
     a.wait_new(stopped, sa0, 60).await?;
     b.wait_new(stopped, sb0, 60).await?;
 
-    let (p0, b0) = (a.count(&primary), a.count(&backup_added));
+    let (p0, b0) = (a.count(&primary), a.events.cursor());
     b.provision(&[
         "--ospfv3-loopback-address",
         lo,
@@ -8233,7 +8271,7 @@ pub async fn ospfv3_stub_router(w: &mut World) -> anyhow::Result<()> {
     ])
     .await?;
     a.wait_new(&primary, p0, 60).await?;
-    a.wait_new(&backup_added, b0, 60).await?;
+    a.wait_route_pat(b0, &backup_added, 60).await?;
     // Barrier (#1344): let the detach's resync and the backup slot churn settle,
     // so a late re-install of the primary cannot land inside the window below.
     let p1 = a.count(&primary);
@@ -8242,25 +8280,26 @@ pub async fn ospfv3_stub_router(w: &mut World) -> anyhow::Result<()> {
     let primary_removed0 = a.events.cursor();
 
     log("router-c: max-metric router-lsa administrative; router-a must drop its lfa via c");
-    let (r0, on0) = (a.events.cursor(), c.count(&changed(true, "administrative")));
+    let (r0, on0) = (a.events.cursor(), c.events.cursor());
     c.provision(&c_flags(&["--ospfv3-max-metric-administrative", "true"]))
         .await?;
-    c.wait_new(&changed(true, "administrative"), on0, 30)
+    c.wait_ms(on0, max_metric, &changed(true, "administrative"), 30)
         .await?;
     a.wait_route_pat(r0, &backup_removed, 60).await?;
 
     log("router-c: administrative off; router-a must re-add the lfa");
-    let (b0, off0) = (a.count(&backup_added), c.count(&changed(false, "cleared")));
+    let (b0, off0) = (a.events.cursor(), c.events.cursor());
     c.provision(&c_flags(&["--ospfv3-max-metric-administrative", "false"]))
         .await?;
-    c.wait_new(&changed(false, "cleared"), off0, 30).await?;
-    a.wait_new(&backup_added, b0, 60).await?;
+    c.wait_ms(off0, max_metric, &changed(false, "cleared"), 30)
+        .await?;
+    a.wait_route_pat(b0, &backup_added, 60).await?;
 
     // On-shutdown + on-startup across one stop, with graceful restart off on
     // router-c. On-startup is armed only by a fresh start; 60s outlasts the
     // respawn and the new adjacency.
     let resolved = "ospfv3 instance config resolved.*max_metric_on_startup=Some(60) max_metric_on_shutdown=Some(3)";
-    let (res0, armed0) = (c.count(resolved), c.count(&changed(true, "on-startup")));
+    let res0 = c.count(resolved);
     c.provision(&c_flags(&[
         "--ospfv3-max-metric-on-shutdown",
         "3",
@@ -8270,37 +8309,52 @@ pub async fn ospfv3_stub_router(w: &mut World) -> anyhow::Result<()> {
     .await?;
     c.wait_new(resolved, res0, 30).await?;
     // On-startup must not arm on a running process.
-    // timer: MinLSInterval 5s
-    c.assert_quiet(&changed(true, "on-startup"), armed0, 6)
-        .await?;
+    // On protocol time (#2035): no on-startup arming in 6 accepted Hellos.
+    c.quiet_over_hellos("ospfv3", c.events.cursor(), 6, 60, |e| {
+        crate::events::milestone_matches(e, max_metric, &changed(true, "on-startup"))
+    })
+    .await?;
 
     let full_c = format!(
         "ospfv3 neighbor reached full link=broadcast-domain:{BD} neighbor={OSPFV3_ROUTER_ID_C}"
     );
     let (sd0, r0, st0, full0, exp0) = (
-        c.count(&changed(true, "on-shutdown")),
+        c.events.cursor(),
         a.events.cursor(),
-        c.count(&changed(true, "on-startup")),
+        c.events.cursor(),
         a.count(&full_c),
-        c.count(&changed(false, "expired")),
+        c.events.cursor(),
     );
     log("sending SIGINT to router-c's nos-ospfv3d; it must advertise max-metric before exiting");
     w.dock
         .signal_process("router-c", "nos-ospfv3d", "-INT")
         .await?;
-    c.wait_new(&changed(true, "on-shutdown"), sd0, 30).await?;
+    c.wait_ms(sd0, max_metric, &changed(true, "on-shutdown"), 30)
+        .await?;
     a.wait_route_pat(r0, &backup_removed, 30).await?;
 
     log("router-c respawns with on-startup max-metric: back in the lsdb, not an lfa");
-    c.wait_new(&changed(true, "on-startup"), st0, 90).await?;
+    c.wait_ms(st0, max_metric, &changed(true, "on-startup"), 90)
+        .await?;
     a.wait_new(&full_c, full0, 90).await?;
-    let b0 = a.count(&backup_added);
-    // timer: max-metric on-startup 60s
-    a.assert_quiet(&backup_added, b0, 10).await?;
-    // Still inside the period: the quiet window above proved something.
-    c.assert_absent(&changed(false, "expired"), exp0).await?;
-    c.wait_new(&changed(false, "expired"), exp0, 90).await?;
-    a.wait_new(&backup_added, b0, 60).await?;
+    let b0 = a.events.cursor();
+    // Order, not a window (#2035): the lfa comes back only after router-c's on-startup
+    // period expired. One causal chain (c expires, re-originates, a installs), so
+    // a's `backup_added` cannot be received before c's `expired`.
+    let expired = c
+        .events
+        .next(exp0, "on-startup expired", 90, |e| {
+            crate::events::milestone_matches(e, max_metric, &changed(false, "expired"))
+        })
+        .await?;
+    let back = a
+        .events
+        .next(b0, "backup route re-added", 60, |e| backup_added.matches(e))
+        .await?;
+    anyhow::ensure!(
+        back.rx + std::time::Duration::from_millis(500) >= expired.rx,
+        "the lfa was re-added before router-c's on-startup max-metric expired"
+    );
     a.assert_no_route_pat(primary_removed0, &primary_removed)?;
 
     log("restoring: router-c's max-metric off, eth0.0 back in the profile, loopback out");
