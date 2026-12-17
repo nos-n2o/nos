@@ -130,9 +130,8 @@ pub async fn vrf_unknown(w: &mut World) -> anyhow::Result<()> {
     ])
     .await?;
     a.wait_route_pat(base, &added, 60).await?;
-    let removed = "removed interface from master enslavement";
     let released = "startup hold released";
-    let removed_base = a.count(removed);
+    let removed_cur = a.events.cursor();
     let mark = a.log_mark();
     log("SIGKILL router-a's nos-ribd: its VRF name is unanswerable until it is back");
     // One kill leaves a restart window shorter than the 10 s re-apply tick
@@ -143,8 +142,11 @@ pub async fn vrf_unknown(w: &mut World) -> anyhow::Result<()> {
         w.dock.kill_process("router-a", "nos-ribd").await?;
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
-    // timer: nos-interfaced reapply tick 10s
-    a.assert_quiet(removed, removed_base, 3).await?;
+    let gone = |e: &nos_proto::TelemetryEvent| {
+        crate::events::milestone_matches(e, "removed-interface-from-master-enslavement", &[])
+    };
+    a.quiet_over_marker("interface-reapply-done", removed_cur, 1, 60, gone)
+        .await?;
     // The last respawn's own release (#1894): a respawn decides its hold at
     // start and can release within the second it lives, so a release line
     // alone may be an earlier, killed one's.
@@ -162,8 +164,8 @@ pub async fn vrf_unknown(w: &mut World) -> anyhow::Result<()> {
     if !done {
         bail!("router-a: the last nos-ribd respawn never logged '{released}'");
     }
-    // timer: nos-interfaced reapply tick 10s
-    a.assert_quiet(removed, removed_base, 12).await?;
+    a.quiet_over_marker("interface-reapply-done", removed_cur, 3, 90, gone)
+        .await?;
     super::bgp::established_retry(a).await?;
     a.provision(&["--remove-static-route", HOLD_STATIC]).await
 }

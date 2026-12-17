@@ -94,6 +94,7 @@ pub async fn run(
                         },
                         _ = reapply.tick() => {
                             resync(&config_socket, &interfaces, driver.as_ref()).await;
+                            debug!(evt = "interface-reapply-done", "interface reapply tick done");
                         }
                         _ = shutdown.changed() => break,
                     }
