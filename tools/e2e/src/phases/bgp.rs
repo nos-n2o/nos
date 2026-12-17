@@ -13651,6 +13651,7 @@ pub async fn bgp_role(w: &mut World) -> anyhow::Result<()> {
         b.count("bgp role negotiated"),
     );
     a.quiet_over_dials(dial_a, 3, 60).await?;
+    // quiet: zero-second check, only the count
     b.assert_quiet(est, eb, 0).await?;
     anyhow::ensure!(
         a.count("bgp role negotiated") == na && b.count("bgp role negotiated") == nb,

@@ -208,14 +208,17 @@ pub fn split_kv(token: &str) -> (String, String) {
 }
 
 /// A milestone `name` event whose fields include every pair of `want`.
+/// An empty wanted value means "the field is present".
 pub fn milestone_matches(e: &TelemetryEvent, name: &str, want: &[(String, String)]) -> bool {
     let EventKind::Milestone { name: got, fields } = &e.kind else {
         return false;
     };
     got == name
-        && want
-            .iter()
-            .all(|(k, v)| fields.iter().any(|(fk, fv)| fk == k && fv == v))
+        && want.iter().all(|(k, v)| {
+            fields
+                .iter()
+                .any(|(fk, fv)| fk == k && (v.is_empty() || fv == v))
+        })
 }
 
 /// The receive-stamp gap of two events.
@@ -340,6 +343,23 @@ fn parse_event(block: &str) -> Option<TelemetryEvent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_wanted_value_means_the_field_is_present() {
+        let e = ev(
+            1,
+            1,
+            EventKind::Milestone {
+                name: "m".into(),
+                fields: vec![("peer".into(), "10.0.0.1".into())],
+            },
+        );
+        let want = |k: &str, v: &str| vec![(k.to_string(), v.to_string())];
+        assert!(milestone_matches(&e, "m", &want("peer", "")));
+        assert!(milestone_matches(&e, "m", &want("peer", "10.0.0.1")));
+        assert!(!milestone_matches(&e, "m", &want("peer", "10.0.0.2")));
+        assert!(!milestone_matches(&e, "m", &want("other", "")));
+    }
 
     fn ev(seq: u64, src_seq: u64, kind: EventKind) -> TelemetryEvent {
         TelemetryEvent {
