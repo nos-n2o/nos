@@ -114,7 +114,7 @@ pub(super) fn enter_lls_grace(cfg: &LinkConfig, status: &StatusHandle, neighbor_
         })
     });
     if started {
-        info!(link = %cfg.attach_point, neighbor = %neighbor_id, "ospf lls restart signal");
+        info!(evt = "ospf-lls-restart-signal", link = %cfg.attach_point, neighbor = %neighbor_id, "ospf lls restart signal");
     }
 }
 
@@ -407,7 +407,10 @@ impl LinkManager {
             } else {
                 "cleared"
             };
-            info!(active, reason, "ospf stub router max-metric changed");
+            info!(
+                evt = "ospf-stub-router-max-metric-changed",
+                active, reason, "ospf stub router max-metric changed"
+            );
         }
         active
     }
@@ -430,6 +433,7 @@ impl LinkManager {
             return;
         }
         info!(
+            evt = "ospf-stub-router-max-metric-changed",
             active = true,
             reason = "on-shutdown",
             "ospf stub router max-metric changed"

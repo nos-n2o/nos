@@ -248,7 +248,7 @@ async fn run(
                         let down = book.on_state(&key, state, control_plane_independent, remote_admin_down);
                         sessions.set_bfd_states(book.states());
                         if let Some(cpi) = down {
-                            info!(peer = %key.peer, diag = %diag, control_plane_independent = cpi, "bgp: bfd session down, closing");
+                            info!(evt = "bgp-bfd-session-down-closing", peer = %key.peer, diag = %diag, control_plane_independent = cpi, "bgp: bfd session down, closing");
                             sessions.bfd_down(key.peer, cpi).await;
                         }
                     }

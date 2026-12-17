@@ -570,7 +570,7 @@ async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
         return false;
     };
     let _ = routing_table_tx.send(own.routing_table.clone());
-    info!(
+    info!(evt = "ospfv3-instance-config-resolved",
         instance = %instance,
         router_id = %own.router_id,
         routing_table = ?own.routing_table,
@@ -621,7 +621,7 @@ async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
     // The RFC 8920 ASLA content of each attach point's profile (#1815).
     let mut flex_attrs: HashMap<String, nos_ospf_common::sr::LinkAttrs> = HashMap::new();
     for area in &own.areas {
-        info!(
+        info!(evt = "ospfv3-area-resolved",
             instance = %instance,
             area = %area.area_id,
             profile_count = area.profiles.len(),
@@ -629,7 +629,7 @@ async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
         );
         for profile in &area.profiles {
             let interfaces = attach_points_for(&cfg, &profile.name);
-            info!(
+            info!(evt = "ospfv3-profile-resolved",
                 instance = %instance,
                 area = %area.area_id,
                 profile = %profile.name,
@@ -818,7 +818,7 @@ fn advertise_passive(
     (prefix, cost): (Ipv6Net, u16),
 ) {
     if !state.passive.contains(link) {
-        info!(attach_point = %link, "ospfv3 passive interface advertised");
+        info!(evt = "ospfv3-passive-interface-advertised", attach_point = %link, "ospfv3 passive interface advertised");
     }
     next.insert(link.to_string());
     prefixes
@@ -929,7 +929,7 @@ fn gate_link(
     match link_client::gate(table, kernel_interface) {
         Gate::Down(reason) => {
             if state.down.get(link) != Some(&reason) {
-                warn!(link = %link, reason = %reason, "ospfv3 link kernel interface down");
+                warn!(evt = "ospfv3-link-kernel-interface-down", link = %link, reason = %reason, "ospfv3 link kernel interface down");
             }
             next_down.insert(link.to_string(), reason);
             None
@@ -955,7 +955,7 @@ fn note_fallback(
         return;
     }
     if !state.degraded.contains(link) {
-        warn!(link = %link, missing = %fell_back.join("|"), "ospfv3 link resolution failed, keeping running link");
+        warn!(evt = "ospfv3-link-resolution-failed-keeping-running-link", link = %link, missing = %fell_back.join("|"), "ospfv3 link resolution failed, keeping running link");
     }
     next.insert(link.to_string());
 }

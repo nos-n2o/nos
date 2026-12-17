@@ -808,7 +808,7 @@ impl LinuxInterfaceDriver {
             self.tc(bpdu_trap(index, handle, dst_mac), &[]).await?;
         }
         if self.stp.lock().unwrap().trapped.insert(index) {
-            info!(interface = %name, "bpdu trap installed");
+            info!(evt = "bpdu-trap-installed", interface = %name, "bpdu trap installed");
         }
         Ok(())
     }
@@ -828,7 +828,7 @@ impl LinuxInterfaceDriver {
             };
             self.tc(del, NO_FILTER).await?;
         }
-        info!(interface = %name, "bpdu trap removed");
+        info!(evt = "bpdu-trap-removed", interface = %name, "bpdu trap removed");
         Ok(())
     }
 
@@ -991,7 +991,7 @@ impl LinuxInterfaceDriver {
             if let Some((_, msg)) = observed.iter().find(|(o, _)| *o == net) {
                 match self.handle.address().del(msg.clone()).execute().await {
                     Ok(()) => {
-                        info!(interface = %interface, address = %net, "removed interface address");
+                        info!(evt = "removed-interface-address", interface = %interface, address = %net, "removed interface address");
                         self.links.applied();
                     }
                     Err(e) => {
@@ -1129,7 +1129,7 @@ impl LinuxInterfaceDriver {
                     .set(LinkUnspec::new_with_index(index).nocontroller().build())
                     .execute()
                     .await?;
-                info!(interface = %interface, "removed interface from master enslavement");
+                info!(evt = "removed-interface-from-master-enslavement", interface = %interface, "removed interface from master enslavement");
             }
         }
         Ok(())

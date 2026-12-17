@@ -737,7 +737,7 @@ pub(super) fn mark_oob_started(
     adj: &AdjacencyData,
 ) {
     let deadline = Instant::now() + Duration::from_secs(u64::from(cfg.dead_interval));
-    info!(link = %cfg.attach_point, neighbor = %neighbor_id, "ospf lls resync started");
+    info!(evt = "ospf-lls-resync-started", link = %cfg.attach_point, neighbor = %neighbor_id, "ospf lls resync started");
     status.send_modify(|s| {
         if let Some(n) = s.neighbors.get_mut(&neighbor_id) {
             n.set_state(NeighborState::ExStart);
@@ -1257,7 +1257,7 @@ pub(super) fn sync_all_drouters(socket: &LinkSocket, cfg: &LinkConfig, status: &
     );
     match socket.set_all_drouters(want) {
         Ok(true) => {
-            info!(link = %cfg.attach_point, joined = want, "ospf all-drouters membership changed");
+            info!(evt = "ospf-all-drouters-membership-changed", link = %cfg.attach_point, joined = want, "ospf all-drouters membership changed");
         }
         Ok(false) => {}
         Err(e) => {

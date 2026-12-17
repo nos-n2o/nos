@@ -519,7 +519,7 @@ pub(super) fn flush_stale_network_lsas(
         .collect();
     for key in &stale {
         withdraw_self_originated(lsdb, key);
-        info!(
+        info!(evt = "ospf-stale-network-lsa-flushed",
             link_state_id = %key.link_state_id, advertising_router = %key.advertising_router,
             "ospf stale network lsa flushed"
         );
@@ -985,7 +985,7 @@ impl LinkManager {
                     self.nssa_epoch.elapsed(),
                 );
                 if before != translating {
-                    info!(area = %area_id, translating, "ospf nssa translator role changed");
+                    info!(evt = "ospf-nssa-translator-role-changed", area = %area_id, translating, "ospf nssa translator role changed");
                 }
                 if translating {
                     translated.extend(spf::nssa_translations(local_router_id, &lsas));
@@ -1129,7 +1129,7 @@ impl LinkManager {
                         continue;
                     }
                     if to_lsdb.install((**l).clone()) != InstallOutcome::Rejected {
-                        info!(
+                        info!(evt = "ospf-external-lsa-copied-across-areas",
                             from_area = %from,
                             to_area = %to,
                             advertising_router = %l.header.advertising_router,

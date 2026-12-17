@@ -470,9 +470,15 @@ pub async fn ospf_flex_algo(w: &mut World) -> anyhow::Result<()> {
         })
         .await?;
     log(format!("router-a: {}", sr_of(&v)["flex_definitions"]));
-    a.wait(&format!(
-        "ospf flex-algo participating algorithm=128 fad_router={d_rid}"
-    ))
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "ospf-flex-algo-participating",
+        &[
+            ("algorithm".to_string(), "128".to_string()),
+            ("fad_router".to_string(), d_rid.clone()),
+        ],
+        90,
+    )
     .await?;
 
     // Algorithm 0 (index 4) goes through router-b, algorithm 128 (index 104)
@@ -518,17 +524,19 @@ pub async fn ospf_flex_algo(w: &mut World) -> anyhow::Result<()> {
 
     log("router-d drops its definition: the algorithm stops and its ILM entry goes");
     let removed = format!("removed mpls ilm route table=rt1 label={l128}");
-    let (removed0, stopped0) = (
-        a.count_fresh(&removed).await,
-        a.count("ospf flex-algo stopped algorithm=128"),
-    );
+    let (removed0, stopped0) = (a.count_fresh(&removed).await, a.events.cursor());
     let d = w.get(D)?;
     for iface in ["eth1", "eth2"] {
         d.provision_flags(&diamond_flags(D, 4, iface, None)).await?;
     }
     a.wait_new(&removed, removed0, 60).await?;
-    a.wait_new("ospf flex-algo stopped algorithm=128", stopped0, 30)
-        .await?;
+    a.wait_ms(
+        stopped0,
+        "ospf-flex-algo-stopped",
+        &[("algorithm".to_string(), "128".to_string())],
+        30,
+    )
+    .await?;
     ilm_until(w, "router-a", 30, |o| {
         ilm_line(o, l128).is_none() && ilm_line(o, l0).is_some()
     })
@@ -816,9 +824,15 @@ pub async fn ospfv3_sr(w: &mut World) -> anyhow::Result<()> {
         })
         .await?;
     log(format!("router-a: {}", sr_of(&v)["prefix_sids"]));
-    a.wait(&format!(
-        "ospfv3 flex-algo participating algorithm=128 fad_router={d_rid}"
-    ))
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "ospfv3-flex-algo-participating",
+        &[
+            ("algorithm".to_string(), "128".to_string()),
+            ("fad_router".to_string(), d_rid.clone()),
+        ],
+        90,
+    )
     .await?;
 
     log("labelled routes: inter-area through the ABR's copy, external through the ASBR's SID");
@@ -918,16 +932,18 @@ pub async fn ospfv3_sr(w: &mut World) -> anyhow::Result<()> {
 
     log("router-d drops its definition: the algorithm stops and its ILM entry goes");
     let removed = format!("removed mpls ilm route table=rt1 label={l128}");
-    let (removed0, stopped0) = (
-        a.count_fresh(&removed).await,
-        a.count("ospfv3 flex-algo stopped algorithm=128"),
-    );
+    let (removed0, stopped0) = (a.count_fresh(&removed).await, a.events.cursor());
     // Same configuration, no `advertise` on router-d.
     v3_provision(w, "128").await?;
     let a = w.a()?;
     a.wait_new(&removed, removed0, 60).await?;
-    a.wait_new("ospfv3 flex-algo stopped algorithm=128", stopped0, 30)
-        .await?;
+    a.wait_ms(
+        stopped0,
+        "ospfv3-flex-algo-stopped",
+        &[("algorithm".to_string(), "128".to_string())],
+        30,
+    )
+    .await?;
     ilm_until(w, "router-a", 30, |o| {
         ilm_line(o, l128).is_none() && ilm_line(o, l0).is_some()
     })

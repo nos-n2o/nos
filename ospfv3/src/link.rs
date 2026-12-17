@@ -2464,7 +2464,7 @@ fn run_election(
     );
     match socket.set_all_drouters(cfg.interface_id, want) {
         Ok(true) => {
-            info!(link = %cfg.attach_point, joined = want, "ospfv3 all-drouters membership changed");
+            info!(evt = "ospfv3-all-drouters-membership-changed", link = %cfg.attach_point, joined = want, "ospfv3 all-drouters membership changed");
         }
         Ok(false) => {}
         // Membership did not change, so the next election pass retries.
@@ -2906,7 +2906,10 @@ impl LinkManager {
             } else {
                 "cleared"
             };
-            info!(active, reason, "ospfv3 stub router max-metric changed");
+            info!(
+                evt = "ospfv3-stub-router-max-metric-changed",
+                active, reason, "ospfv3 stub router max-metric changed"
+            );
         }
         active
     }
@@ -3503,7 +3506,7 @@ impl LinkManager {
             }
             let fragments = split_router_links(&all_links, budget, max_links);
             if fragments.len() > 1 {
-                info!(area = %area_id, fragments = fragments.len(), "ospfv3 router-lsa split");
+                info!(evt = "ospfv3-router-lsa-split", area = %area_id, fragments = fragments.len(), "ospfv3 router-lsa split");
             }
             for (i, router_links) in fragments.into_iter().enumerate() {
                 // Fragment 0 keeps the router id; 1, 2, ... follow (RFC 5340
@@ -4060,7 +4063,7 @@ impl LinkManager {
         }
         let changed = *self.nssa_translating.lock().unwrap() != roles;
         if changed {
-            info!(areas = ?roles, "ospfv3 nssa translator role changed");
+            info!(evt = "ospfv3-nssa-translator-role-changed", areas = ?roles, "ospfv3 nssa translator role changed");
         }
         *self.nssa_translating.lock().unwrap() = roles;
         *self.nssa_translated.lock().unwrap() = translated;
@@ -4423,7 +4426,7 @@ impl LinkManager {
         }
         for p in previous.iter() {
             if !resolved.iter().any(|r| r.attach_point == p.attach_point) {
-                info!(link = %p.attach_point, "ospfv3 virtual link down");
+                info!(evt = "ospfv3-virtual-link-down", link = %p.attach_point, "ospfv3 virtual link down");
             }
         }
         *previous = resolved;
@@ -4460,7 +4463,7 @@ impl LinkManager {
         for (key, entry) in links.iter_mut() {
             if let Some(wanted) = desired_map.get(key) {
                 if entry.config.cost != wanted.cost {
-                    info!(link = %key, old = entry.config.cost, cost = wanted.cost, "ospfv3 link cost changed");
+                    info!(evt = "ospfv3-link-cost-changed", link = %key, old = entry.config.cost, cost = wanted.cost, "ospfv3 link cost changed");
                 }
                 entry.config.cost = wanted.cost;
             }

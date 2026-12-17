@@ -274,7 +274,11 @@ async fn keep_running_marker(links: std::sync::Arc<LinkManager>, path: PathBuf) 
             match boot::write_running_marker(&path, unix_now() + u64::from(grace), &full) {
                 Ok(()) if !announced => {
                     announced = true;
-                    info!(grace_period = grace, "ospfv3 running marker written");
+                    info!(
+                        evt = "ospfv3-running-marker-written",
+                        grace_period = grace,
+                        "ospfv3 running marker written"
+                    );
                 }
                 Ok(()) => {}
                 Err(e) => tracing::warn!(error = %e, "cannot write ospfv3 running marker"),

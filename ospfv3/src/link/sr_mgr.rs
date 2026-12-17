@@ -150,7 +150,12 @@ impl LinkManager {
                         }
                         let seen = self.flex_state.lock().unwrap();
                         if seen.get(algo) != Some(&None) {
-                            info!(algorithm = algo, reason, "ospfv3 flex-algo stopped");
+                            info!(
+                                evt = "ospfv3-flex-algo-stopped",
+                                algorithm = algo,
+                                reason,
+                                "ospfv3 flex-algo stopped"
+                            );
                         }
                     }
                 }
@@ -161,11 +166,12 @@ impl LinkManager {
             if seen.get(algo) != Some(router)
                 && let Some(r) = router
             {
-                info!(algorithm = algo, fad_router = %r, "ospfv3 flex-algo participating");
+                info!(evt = "ospfv3-flex-algo-participating", algorithm = algo, fad_router = %r, "ospfv3 flex-algo participating");
             }
         }
         for algo in seen.keys().filter(|a| !state.contains_key(a)) {
             info!(
+                evt = "ospfv3-flex-algo-stopped",
                 algorithm = algo,
                 reason = "removed",
                 "ospfv3 flex-algo stopped"

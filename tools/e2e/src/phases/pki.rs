@@ -1204,8 +1204,8 @@ async fn revoke_restarted_daemon(w: &World) -> anyhow::Result<()> {
     let snapshot = "sent initial bgp route snapshot to nos-ribd";
     let (revocations, updates, ribds, snapshots, released, removed) = (
         a.count(revoked),
-        a.count("ipc crl updated entries="),
-        a.count("nos-ribd starting"),
+        a.events.cursor(),
+        a.events.cursor(),
         a.count(snapshot),
         a.count(HOLD_RELEASED),
         a.count("removed route"),
@@ -1216,8 +1216,14 @@ async fn revoke_restarted_daemon(w: &World) -> anyhow::Result<()> {
         .await
         .context("killing nos-ribd")?;
     a.wait_new(revoked, revocations, 30).await?;
-    a.wait_new("ipc crl updated entries=", updates, 30).await?;
-    a.wait_new("nos-ribd starting", ribds, 30).await?;
+    a.wait_ms(
+        updates,
+        "ipc-crl-updated",
+        &[("entries".to_string(), String::new())],
+        30,
+    )
+    .await?;
+    a.wait_ms(ribds, "nos-ribd-starting", &[], 30).await?;
     // #718: with no route change at all, nos-bgpd notices the closed push
     // connection, reconnects and re-sends its snapshot; the startup hold
     // (#654) kept the kernel route, so nothing is re-added, and the hold is
@@ -1289,24 +1295,30 @@ pub async fn pki_rotation(w: &mut World) -> anyhow::Result<()> {
     let (pushed, empty, updates) = (
         a.count(PUSHED_CRL),
         a.count(PUSHED_EMPTY),
-        a.count("ipc crl updated entries="),
+        a.events.cursor(),
     );
     let (snapshots, released, removed, ribds) = (
         a.count(snapshot),
         a.count(HOLD_RELEASED),
         a.count("removed route"),
-        a.count("nos-ribd starting"),
+        a.events.cursor(),
     );
     log("killing router-a's nos-ribd; the watchdog restarts it with a fresh identity");
     w.dock
         .kill_process("router-a", "nos-ribd")
         .await
         .context("killing nos-ribd")?;
-    a.wait_new("nos-ribd starting", ribds, 30).await?;
+    a.wait_ms(ribds, "nos-ribd-starting", &[], 30).await?;
     // The revocation reaches the children as a CRL-carrying frame, and the
     // rotations after it go back to empty frames (#858).
     a.wait_new(PUSHED_CRL, pushed, 30).await?;
-    a.wait_new("ipc crl updated entries=", updates, 30).await?;
+    a.wait_ms(
+        updates,
+        "ipc-crl-updated",
+        &[("entries".to_string(), String::new())],
+        30,
+    )
+    .await?;
     a.wait_new(PUSHED_EMPTY, empty, PKI_ROTATE_EVERY_SECS * 3)
         .await?;
 

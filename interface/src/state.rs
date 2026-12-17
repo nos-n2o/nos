@@ -731,7 +731,7 @@ async fn ensure_broadcast_domains(
                 state.bridge_name = Some(bridge_name);
             }
             Err(e) => {
-                warn!(domain = %state.name, error = %e, "failed to ensure broadcast domain bridge");
+                warn!(evt = "failed-to-ensure-broadcast-domain-bridge", domain = %state.name, error = %e, "failed to ensure broadcast domain bridge");
             }
         }
         by_domain.insert(state.name.clone(), state);

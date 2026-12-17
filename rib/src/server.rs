@@ -1084,7 +1084,7 @@ pub(crate) async fn apply_deltas(
 ) {
     let held = rib.read().await.filter_kernel_deltas(&mut deltas);
     for prefix in held {
-        info!(table = %table, %prefix, "route held back: connected link down");
+        info!(evt = "route-held-back-connected-link-down", table = %table, %prefix, "route held back: connected link down");
     }
     if let Err(e) = driver.apply_delta(table, &deltas).await {
         error!(table = %table, error = %e, "{failed}");

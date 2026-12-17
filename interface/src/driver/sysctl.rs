@@ -247,7 +247,7 @@ impl L3Sysctl {
         match std::fs::write(&file, want) {
             Ok(()) => {
                 st.originals.entry(path.to_string()).or_insert(cur);
-                info!(interface = %dev, sysctl = %path, value = %want, "set sysctl");
+                info!(evt = "set-sysctl", interface = %dev, sysctl = %path, value = %want, "set sysctl");
             }
             Err(e) => {
                 warn!(interface = %dev, sysctl = %path, error = %e, "failed to set sysctl");
@@ -267,7 +267,9 @@ impl L3Sysctl {
         match st.originals.remove(path) {
             Some(orig) if orig == cur => {}
             Some(orig) => match std::fs::write(&file, &orig) {
-                Ok(()) => info!(interface = %dev, sysctl = %path, value = %orig, "restored sysctl"),
+                Ok(()) => {
+                    info!(evt = "restored-sysctl", interface = %dev, sysctl = %path, value = %orig, "restored sysctl");
+                }
                 Err(e) => {
                     warn!(interface = %dev, sysctl = %path, error = %e, "failed to set sysctl");
                 }

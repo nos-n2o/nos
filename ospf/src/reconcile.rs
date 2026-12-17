@@ -586,7 +586,7 @@ async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
         return false;
     };
     let _ = routing_table_tx.send(own.routing_table.clone());
-    info!(
+    info!(evt = "ospf-instance-config-resolved",
         instance = %instance,
         router_id = %own.router_id,
         routing_table = ?own.routing_table,
@@ -645,7 +645,7 @@ async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
         desired_stubs: HashMap::new(),
     };
     for area in &own.areas {
-        info!(
+        info!(evt = "ospf-area-resolved",
             instance = %instance,
             area = %area.area_id,
             profile_count = area.profiles.len(),
@@ -653,7 +653,7 @@ async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
         );
         for profile in &area.profiles {
             let interfaces = attach_points_for(&cfg, &profile.name);
-            info!(
+            info!(evt = "ospf-profile-resolved",
                 instance = %instance,
                 area = %area.area_id,
                 profile = %profile.name,
@@ -829,7 +829,7 @@ fn gate_link(
     match link_client::gate(table, kernel_interface) {
         Gate::Down(reason) => {
             if state.down.get(link) != Some(&reason) {
-                warn!(link = %link, reason = %reason, "ospf link kernel interface down");
+                warn!(evt = "ospf-link-kernel-interface-down", link = %link, reason = %reason, "ospf link kernel interface down");
             }
             next_down.insert(link.to_string(), reason);
             None
@@ -858,7 +858,7 @@ fn advertise_passive(
         return;
     };
     if !state.passive.contains(link) {
-        info!(attach_point = %link, "ospf passive interface advertised");
+        info!(evt = "ospf-passive-interface-advertised", attach_point = %link, "ospf passive interface advertised");
     }
     next.insert(link.to_string());
     stubs
@@ -878,7 +878,7 @@ fn note_fallback(
         return;
     }
     if !state.degraded.contains(link) {
-        warn!(link = %link, missing = %fell_back.join("|"), "ospf link resolution failed, keeping running link");
+        warn!(evt = "ospf-link-resolution-failed-keeping-running-link", link = %link, missing = %fell_back.join("|"), "ospf link resolution failed, keeping running link");
     }
     next.insert(link.to_string());
 }

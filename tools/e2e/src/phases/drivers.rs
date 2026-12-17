@@ -3216,8 +3216,17 @@ async fn switching_qinvni(a: &Router) -> anyhow::Result<()> {
     };
     a.provision(&with(&["--inner-vlan", "100", "--inner-vlan", "200"]))
         .await?;
-    a.wait("bridge vlan filtering applied domain=bd1 bridge=br1 enabled=true")
-        .await?;
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "bridge-vlan-filtering-applied",
+        &[
+            ("domain".to_string(), "bd1".to_string()),
+            ("bridge".to_string(), "br1".to_string()),
+            ("enabled".to_string(), "true".to_string()),
+        ],
+        90,
+    )
+    .await?;
     a.wait("bridge port vlans verified bridge=br1 port=eth0.100 vlans=\\[100, 200\\]")
         .await?;
     // A second resync changes nothing.
@@ -3232,8 +3241,17 @@ async fn switching_qinvni(a: &Router) -> anyhow::Result<()> {
         .await?;
 
     a.provision(&with(&["--remove-inner-vlan", "100"])).await?;
-    a.wait("bridge vlan filtering applied domain=bd1 bridge=br1 enabled=false")
-        .await?;
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "bridge-vlan-filtering-applied",
+        &[
+            ("domain".to_string(), "bd1".to_string()),
+            ("bridge".to_string(), "br1".to_string()),
+            ("enabled".to_string(), "false".to_string()),
+        ],
+        90,
+    )
+    .await?;
 
     a.provision(&["--delete-switching-profile"]).await?;
     a.provision(&["--broadcast-domain", "bd1", "--evpn-clear"])
@@ -3266,7 +3284,13 @@ pub async fn stp_failsafe(w: &mut World) -> anyhow::Result<()> {
     if !first.contains("enslaved blocking") && !first.contains("state=Blocking") {
         bail!("{port} did not start Blocking: {first}");
     }
-    a.wait(&format!("bpdu trap installed {port}")).await?;
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "bpdu-trap-installed",
+        &[crate::events::split_kv(port)],
+        90,
+    )
+    .await?;
     let restored = a.count(&format!("bridge port forwarding restored {port}"));
     let removed = a.count(&format!("bpdu trap removed {port}"));
     a.provision(&["--stp-mode", "disabled"]).await?;
@@ -5081,9 +5105,16 @@ pub async fn rest(w: &mut World) -> anyhow::Result<()> {
     // Every router in this harness is booted with its REST API pinned, so the
     // pin's own effects are already in the log.
     a.wait("spawning nos-restd for new REST API").await?;
-    a.wait(&format!(
-        "rest api listening table=rt1 .* address={IP_A} port={REST_PORT}"
-    ))
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "rest-api-listening",
+        &[
+            ("table".to_string(), "rt1".to_string()),
+            ("address".to_string(), IP_A.to_string()),
+            ("port".to_string(), REST_PORT.to_string()),
+        ],
+        90,
+    )
     .await?;
 
     // Authentication is mutual TLS: every route refuses a client with no
@@ -5786,13 +5817,14 @@ async fn rest_etag(a: &Router) -> anyhow::Result<()> {
 /// on the client side, pooled IPC connections behind it.
 async fn rest_transport(a: &Router) -> anyhow::Result<()> {
     // A client offering only classical X25519 is refused at the handshake.
-    let failed = a.count("rest tls handshake failed");
+    let failed = a.events.cursor();
     if classical_handshake(a).await.is_ok() {
         bail!(
             "router-a: the REST listener completed a handshake without post-quantum key exchange"
         );
     }
-    a.wait_new("rest tls handshake failed", failed, 15).await?;
+    a.wait_ms(failed, "rest-tls-handshake-failed", &[], 15)
+        .await?;
     log("router-a: REST refuses a classical-only key exchange");
 
     // One connection carries every request of a client: a warm-up call learns
@@ -7350,14 +7382,14 @@ pub async fn ecmp_nexthop_groups(w: &mut World) -> anyhow::Result<()> {
     a.wait_new(&in_group(NHG_P1), b1, 60).await?;
     let (made, starts, adds) = (
         a.count_fresh(installed).await,
-        a.count("nos-ribd starting"),
+        a.events.cursor(),
         a.count_fresh(&format!("added route prefix={NHG_P1} "))
             .await,
     );
     w.dock
         .signal_process("router-a", "nos-ribd", "-KILL")
         .await?;
-    a.wait_new("nos-ribd starting", starts, 60).await?;
+    a.wait_ms(starts, "nos-ribd-starting", &[], 60).await?;
     // quiet: no line proves the restarted nos-ribd synced NHG_P1 again
     a.assert_quiet(installed, made, 25).await?;
     a.assert_quiet(&format!("added route prefix={NHG_P1} "), adds, 5)
@@ -7736,8 +7768,13 @@ pub async fn foreign_route(w: &mut World) -> anyhow::Result<()> {
         stub("add", CLASH, "3").await?;
         a.provision(&["--static-route", CLASH, "--static-gateway", gw])
             .await?;
-        a.wait(&format!("replaced foreign route prefix={CLASH}"))
-            .await?;
+        a.wait_ms(
+            crate::events::Cursor::START,
+            "replaced-foreign-route",
+            &[("prefix".to_string(), CLASH.to_string())],
+            90,
+        )
+        .await?;
         a.wait_route(CLASH, true, None, None, None, None).await?;
         // #1896 control: a replaced foreign route is installed.
         wait_installed(a, CLASH, "Static", true).await?;

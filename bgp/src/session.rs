@@ -1769,7 +1769,7 @@ impl SessionManager {
         peers.insert(remote, slot.clone());
         drop(peers);
         let epoch = self.dynamic.lock().expect("dynamic poisoned").bump(remote);
-        info!(
+        info!(evt = "bgp-dynamic-peer-created-from-listen-range",
             instance = %self.instance, peer = %remote, range = %range,
             peer_group = %slot.peer.peer_group,
             "bgp dynamic peer created from listen-range"
@@ -1808,7 +1808,7 @@ impl SessionManager {
         }
         peers.remove(&addr);
         drop(peers);
-        info!(instance = %self.instance, peer = %addr, "bgp dynamic peer deleted after listen-idle");
+        info!(evt = "bgp-dynamic-peer-deleted-after-listen-idle", instance = %self.instance, peer = %addr, "bgp dynamic peer deleted after listen-idle");
     }
 
     /// Takes a dynamic peer down now (Cease `subcode`) and deletes its slot.
@@ -1832,7 +1832,7 @@ impl SessionManager {
             .lock()
             .await
             .peer_disconnected(addr, Disconnect::Hard);
-        info!(instance = %self.instance, peer = %addr, ?subcode, "bgp dynamic peer stopped");
+        info!(evt = "bgp-dynamic-peer-stopped", instance = %self.instance, peer = %addr, ?subcode, "bgp dynamic peer stopped");
         true
     }
 

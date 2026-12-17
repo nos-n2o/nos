@@ -426,7 +426,7 @@ async fn resync(
                     "peer-group source-address not resolvable yet"
                 );
             } else {
-                info!(
+                info!(evt = "resolved-peer-group-source-address",
                     peer_group = %group.name,
                     addresses = ?addrs,
                     "resolved peer-group source-address"

@@ -138,7 +138,7 @@ async fn main() -> anyhow::Result<()> {
         shutdown_rx.clone(),
     );
     nos_daemon::liveness::start(args.watchdog_socket.clone());
-    info!(table = %args.table, peer = ?identity.peer(), "nos-ribd starting");
+    info!(evt = "nos-ribd-starting", table = %args.table, peer = ?identity.peer(), "nos-ribd starting");
 
     let sock = args
         .listen_socket

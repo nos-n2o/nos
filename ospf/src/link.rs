@@ -1367,7 +1367,7 @@ impl LinkManager {
         let old = state.entry(area_id).or_default();
         for (router, sr) in &seen {
             if old.get(router) != Some(sr) {
-                info!(
+                info!(evt = "ospf-sr-capabilities-received",
                     area = %area_id, router = %router, algorithms = ?sr.algorithms,
                     srgb = ?sr.srgb, "ospf sr capabilities received"
                 );
@@ -1461,11 +1461,12 @@ impl LinkManager {
             if seen.get(algo) != Some(router)
                 && let Some(r) = router
             {
-                info!(algorithm = algo, fad_router = %r, "ospf flex-algo participating");
+                info!(evt = "ospf-flex-algo-participating", algorithm = algo, fad_router = %r, "ospf flex-algo participating");
             }
         }
         for algo in seen.keys().filter(|a| !state.contains_key(a)) {
             info!(
+                evt = "ospf-flex-algo-stopped",
                 algorithm = algo,
                 reason = "removed",
                 "ospf flex-algo stopped"
@@ -1478,7 +1479,12 @@ impl LinkManager {
     fn log_flex_reason(&self, algo: u8, reason: &'static str) {
         let seen = self.flex_state.lock().unwrap();
         if seen.get(&algo) != Some(&None) {
-            info!(algorithm = algo, reason, "ospf flex-algo stopped");
+            info!(
+                evt = "ospf-flex-algo-stopped",
+                algorithm = algo,
+                reason,
+                "ospf flex-algo stopped"
+            );
         }
     }
 
@@ -1685,7 +1691,7 @@ impl LinkManager {
                     "ospf extended prefix received"
                 );
                 if let Some(sid) = lsa::decode_prefix_sid(&p.sub_tlvs) {
-                    info!(
+                    info!(evt = "ospf-prefix-sid-received",
                         area = %area_id, router = %router, prefix = %p.prefix,
                         index = sid.value, flags = sid.flags, "ospf prefix-sid received"
                     );
@@ -1715,7 +1721,7 @@ impl LinkManager {
         let old = state.entry(area_id).or_default();
         for (router, address) in &seen {
             if old.get(router) != Some(address) {
-                info!(area = %area_id, router = %router, address = %address, "ospf te router address received");
+                info!(evt = "ospf-te-router-address-received", area = %area_id, router = %router, address = %address, "ospf te router address received");
             }
         }
         *old = seen;
@@ -1723,7 +1729,7 @@ impl LinkManager {
         let old = link_state.entry(area_id).or_default();
         for (key, t) in &links {
             if old.get(key) != Some(t) {
-                info!(
+                info!(evt = "ospf-te-link-received",
                     area = %area_id, router = %key.0, local = %t.local_addr,
                     max_bandwidth = t.max_bandwidth, max_reservable = t.max_reservable,
                     "ospf te link received"
@@ -2049,7 +2055,7 @@ impl LinkManager {
         }
         for p in previous.iter() {
             if !resolved.iter().any(|r| r.attach_point == p.attach_point) {
-                info!(link = %p.attach_point, "ospf virtual link down");
+                info!(evt = "ospf-virtual-link-down", link = %p.attach_point, "ospf virtual link down");
             }
         }
         *previous = resolved;
@@ -2086,7 +2092,7 @@ impl LinkManager {
         for (key, entry) in links.iter_mut() {
             if let Some(wanted) = desired_map.get(key) {
                 if entry.config.cost != wanted.cost {
-                    info!(link = %key, old = entry.config.cost, cost = wanted.cost, "ospf link cost changed");
+                    info!(evt = "ospf-link-cost-changed", link = %key, old = entry.config.cost, cost = wanted.cost, "ospf link cost changed");
                 }
                 entry.config.cost = wanted.cost;
                 entry.config.speed_mbps = wanted.speed_mbps;
@@ -2338,7 +2344,7 @@ impl LinkManager {
             self.log_sr_capabilities(area_id, &lsas, router_id).await;
             self.log_extended_prefixes(area_id, &lsas, router_id).await;
             if self.host_bit_state.lock().await.insert(area_id, state) != Some(state) {
-                info!(area = %area_id, honoured = state.0, host_routers = state.1, "ospf host-bit state changed");
+                info!(evt = "ospf-host-bit-state-changed", area = %area_id, honoured = state.0, host_routers = state.1, "ospf host-bit state changed");
             }
             let ctx = spf::Context {
                 backbone,

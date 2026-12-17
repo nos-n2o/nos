@@ -1086,7 +1086,7 @@ fn log_skipped(table: &str, now: Skipped) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     for (prefix, tag, source) in now.difference(&logged) {
-        info!(table = %table, %prefix, tag, source = %source, "skipped already-redistributed route");
+        info!(evt = "skipped-already-redistributed-route", table = %table, %prefix, tag, source = %source, "skipped already-redistributed route");
     }
     *logged = now;
 }
