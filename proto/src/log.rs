@@ -147,6 +147,19 @@ pub enum TimerId {
     BgpKeepalive,
 }
 
+/// What happened to an LSA (`EventKind::OspfLsa`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LsaOp {
+    /// This router originated (or refreshed) it.
+    Originated,
+    /// A neighbor's copy was installed.
+    Installed,
+    /// This router flushed its own LSA (RFC 2328 §14.1).
+    PrematurelyAged,
+    /// Aging evicted it at `MaxAge`.
+    MaxageFlushed,
+}
+
 /// The steps of an EVPN IGMP sync (RFC 9251 Types 7 and 8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IgmpSyncOp {
@@ -270,6 +283,14 @@ pub enum EventKind {
         prefix: String,
         /// True when added or replaced, false when removed.
         installed: bool,
+        /// The route source (`Ospf`, `Bgp`, ...); empty for a removal.
+        source: String,
+        /// A backup (LFA) route.
+        backup: bool,
+        /// A discard (blackhole) route.
+        discard: bool,
+        /// How many next hops it has; 0 for a removal.
+        next_hops: u32,
     },
     /// An OSPF (`protocol` `ospf`/`ospfv3`) neighbor reached Full.
     OspfNeighborFull {
@@ -304,6 +325,23 @@ pub enum EventKind {
         family: String,
         /// `active`, `backup` or `initialize`.
         state: String,
+    },
+    /// An OSPF or `OSPFv3` LSA was originated, installed, prematurely aged or flushed at `MaxAge`.
+    OspfLsa {
+        /// `ospf` or `ospfv3`.
+        protocol: String,
+        /// What happened.
+        op: LsaOp,
+        /// The LSA type (`OSPFv3`: the 16-bit function code).
+        lsa_type: u32,
+        /// Link State ID.
+        link_state_id: String,
+        /// Advertising router.
+        advertising_router: String,
+        /// For an installed LSA: the neighbor that sent it.
+        neighbor: Option<String>,
+        /// For an installed LSA: the link it came in on.
+        link: Option<String>,
     },
     /// A harness probe: `nos-logd` echoes it so the `events` phase can test
     /// order, resume and drops without a protocol (`dev-args` use only).
@@ -441,6 +479,15 @@ mod tests {
                 table: "rt1".into(),
                 label: 16004,
                 installed: true,
+            },
+            EventKind::OspfLsa {
+                protocol: "ospf".into(),
+                op: LsaOp::Installed,
+                lsa_type: 5,
+                link_state_id: "1.1.1.1".into(),
+                advertising_router: "2.2.2.2".into(),
+                neighbor: Some("3.3.3.3".into()),
+                link: None,
             },
             EventKind::Probe { tag: "t".into() },
         ];

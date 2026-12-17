@@ -962,7 +962,12 @@ impl LinuxRibDriver {
                     info!(%prefix, %gateway, next_hops = hops.len(), table_id, source = ?source, backup, discard, tunnel, replaced = replace, interfaces = ?interfaces, "added route");
                 }
             }
-            emit_route(table_id, prefix, true);
+            emit_route(
+                table_id,
+                prefix,
+                true,
+                Some((format!("{source:?}"), backup, discard, hops.len())),
+            );
         }
         Ok(gid.map_or(Placed::Inline, Placed::Group))
     }
@@ -2692,11 +2697,21 @@ fn hops_of(key: &Key) -> Hops {
 }
 
 /// The typed twin of the added/removed route log lines (#2035).
-fn emit_route(table_id: u32, prefix: IpNet, installed: bool) {
+fn emit_route(
+    table_id: u32,
+    prefix: IpNet,
+    installed: bool,
+    add: Option<(String, bool, bool, usize)>,
+) {
+    let (source, backup, discard, next_hops) = add.unwrap_or_default();
     nos_log_client::emit(nos_proto::EventKind::RouteChanged {
         table_id,
         prefix: prefix.to_string(),
         installed,
+        source,
+        backup,
+        discard,
+        next_hops: u32::try_from(next_hops).unwrap_or(u32::MAX),
     });
 }
 
@@ -2707,7 +2722,12 @@ fn log_removed(prefix: IpNet, key: &Key, table_id: u32, backup: bool) {
     if key.iter().all(|(_, _, l, _)| l.is_empty()) {
         let discard = key.is_empty();
         info!(%prefix, %gateway, table_id, backup, discard, "removed route");
-        emit_route(table_id, prefix, false);
+        emit_route(
+            table_id,
+            prefix,
+            false,
+            Some((String::new(), backup, discard, 0)),
+        );
     } else {
         let labels: Vec<_> = key.iter().map(|(_, _, l, _)| l).collect();
         info!(%prefix, labels = ?labels, %gateway, table_id, "removed labelled route");

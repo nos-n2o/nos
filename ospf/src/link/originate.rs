@@ -283,6 +283,15 @@ pub(super) fn install_self_originated_with_options(
         refreshed = needs_refresh, reflected, tag,
         "ospf lsa originated"
     );
+    nos_daemon::emit(nos_proto::EventKind::OspfLsa {
+        protocol: "ospf".into(),
+        op: nos_proto::LsaOp::Originated,
+        lsa_type: u32::from(lsa_type),
+        link_state_id: link_state_id.to_string(),
+        advertising_router: local_router_id.to_string(),
+        neighbor: None,
+        link: None,
+    });
     true
 }
 
@@ -310,6 +319,15 @@ pub(super) fn withdraw_self_originated(lsdb: &mut Lsdb, key: &LsaKey) -> bool {
         advertising_router = %key.advertising_router,
         "ospf lsa prematurely aged"
     );
+    nos_daemon::emit(nos_proto::EventKind::OspfLsa {
+        protocol: "ospf".into(),
+        op: nos_proto::LsaOp::PrematurelyAged,
+        lsa_type: u32::from(key.lsa_type),
+        link_state_id: key.link_state_id.to_string(),
+        advertising_router: key.advertising_router.to_string(),
+        neighbor: None,
+        link: None,
+    });
     true
 }
 

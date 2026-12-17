@@ -1007,6 +1007,15 @@ pub(super) async fn handle_lsu(
             advertising_router = %header.advertising_router, age = header.age,
             "ospf lsa installed"
         );
+        nos_daemon::emit(nos_proto::EventKind::OspfLsa {
+            protocol: "ospf".into(),
+            op: nos_proto::LsaOp::Installed,
+            lsa_type: u32::from(header.lsa_type),
+            link_state_id: header.link_state_id.to_string(),
+            advertising_router: header.advertising_router.to_string(),
+            neighbor: Some(lsu.router_id.to_string()),
+            link: Some(cfg.attach_point.clone()),
+        });
     }
     for grace in lsu
         .lsas

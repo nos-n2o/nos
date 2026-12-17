@@ -11,7 +11,7 @@ phases/bgp_peering.rs 27 3
 phases/bmp.rs 26 3
 phases/borr.py 0 6
 phases/dhcp_relay.rs 1 0
-phases/drivers.rs 712 61
+phases/drivers.rs 711 61
 phases/evpn_frr.rs 8 3
 phases/evpn_mcast.py 0 7
 phases/evpn_mobility.py 0 4
@@ -28,13 +28,13 @@ phases/multicast_pim.rs 10 0
 phases/ntp.rs 5 3
 phases/ntp_chrony.rs 0 1
 phases/order.rs 1 0
-phases/ospf.rs 1159 48
+phases/ospf.rs 1090 48
 phases/ospf_frr.rs 31 1
 phases/ospf_sr_lfa.rs 20 2
 phases/pam.rs 12 0
 phases/ping.rs 1 0
 phases/pki.rs 120 12
-phases/redistribute.rs 13 1
+phases/redistribute.rs 12 1
 phases/restconf.rs 2 0
 phases/sflow.rs 1 0
 phases/ssh.rs 43 4

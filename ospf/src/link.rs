@@ -1972,6 +1972,15 @@ impl LinkManager {
                     advertising_router = %key.advertising_router,
                     "ospf lsa maxage flushed"
                 );
+                nos_daemon::emit(nos_proto::EventKind::OspfLsa {
+                    protocol: "ospf".into(),
+                    op: nos_proto::LsaOp::MaxageFlushed,
+                    lsa_type: u32::from(key.lsa_type),
+                    link_state_id: key.link_state_id.to_string(),
+                    advertising_router: key.advertising_router.to_string(),
+                    neighbor: None,
+                    link: None,
+                });
             }
         }
         let own = *self.router_id.lock().await;

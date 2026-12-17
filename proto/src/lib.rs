@@ -124,7 +124,7 @@ pub use lacp::{
 };
 pub use lldp::{LldpEvent, LldpLinkStats, LldpNeighbor, LldpRequest};
 pub use log::{
-    EventKind, IgmpSyncOp, LogEntry, LogEvent, LogLevel, LogRequest, TelemetryEvent, TimerId,
+    EventKind, IgmpSyncOp, LogEntry, LogEvent, LogLevel, LogRequest, LsaOp, TelemetryEvent, TimerId,
 };
 pub use ntp::{NtpEvent, NtpRequest, NtpServerStatus, NtpStatus};
 pub use ops::{

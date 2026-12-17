@@ -50,6 +50,22 @@ async fn statics(r: &Router, routes: &[(&str, &str)]) -> anyhow::Result<()> {
     .map(drop)
 }
 
+/// Sends the host's report and waits for router-b to list `group` on `eth2`.
+/// The one-shot report can arrive before router-b's `eth2` listens for IGMP/MLD
+/// (the intermittent `pim-ssm` failure, #2035: membership stays `[]`). A report
+/// is idempotent, so it is sent again until the state shows the group.
+async fn join(w: &World, b: &Router, report: &[&str], group: &str) -> anyhow::Result<()> {
+    crate::poll::until(30, &format!("router-b lists {group} on eth2"), || async {
+        host(w, "router-a", report).await?;
+        let (_, body) = b
+            .rest(reqwest::Method::GET, "/v1/multicast/membership", None)
+            .await?;
+        let v: Value = serde_json::from_str(&body)?;
+        Ok(has_group(&v, "eth2", group).then_some(()))
+    })
+    .await
+}
+
 fn neighbor_up(v: &Value, iface: &str, addr: &str) -> bool {
     v.as_array().is_some_and(|a| {
         a.iter()
@@ -121,16 +137,7 @@ pub async fn pim_ssm(w: &mut World) -> anyhow::Result<()> {
 
     // The receiver joins (S,G); router-b joins toward router-a.
     let base = a.count("pim join received");
-    host(
-        w,
-        "router-a",
-        &["igmp3", "eth3", "10.88.3.2", GROUP, SOURCE],
-    )
-    .await?;
-    b.wait_state("/v1/multicast/membership", 20, |v| {
-        has_group(v, "eth2", GROUP)
-    })
-    .await?;
+    join(w, b, &["igmp3", "eth3", "10.88.3.2", GROUP, SOURCE], GROUP).await?;
     a.wait_new(
         "pim join received table=rt1 interface=eth1 from=10.88.1.6",
         base,
@@ -180,16 +187,7 @@ pub async fn pim_ssm(w: &mut World) -> anyhow::Result<()> {
         neighbor_up(v, "eth1", "10.88.1.5")
     })
     .await?;
-    host(
-        w,
-        "router-a",
-        &["igmp3", "eth3", "10.88.3.2", GROUP, SOURCE],
-    )
-    .await?;
-    b.wait_state("/v1/multicast/membership", 20, |v| {
-        has_group(v, "eth2", GROUP)
-    })
-    .await?;
+    join(w, b, &["igmp3", "eth3", "10.88.3.2", GROUP, SOURCE], GROUP).await?;
     let (got, _) = stream(
         w,
         ("router-b", "eth3"),
@@ -215,15 +213,12 @@ pub async fn pim_ssm(w: &mut World) -> anyhow::Result<()> {
     log("pim-ssm: the prune removed eth1 from router-a's entry");
 
     // One IPv6 SSM group end to end.
-    host(
+    join(
         w,
-        "router-a",
+        b,
         &["mld2", "eth3", "fe80::3:2", GROUP_V6, "fd88:2::9"],
+        GROUP_V6,
     )
-    .await?;
-    b.wait_state("/v1/multicast/membership", 20, |v| {
-        has_group(v, "eth2", GROUP_V6)
-    })
     .await?;
     let (got6, _) = stream(
         w,

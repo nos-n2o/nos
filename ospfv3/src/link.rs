@@ -1383,6 +1383,15 @@ async fn handle_lsu(
             advertising_router = %header.advertising_router,
             "ospfv3 lsa installed"
         );
+        nos_daemon::emit(nos_proto::EventKind::OspfLsa {
+            protocol: "ospfv3".into(),
+            op: nos_proto::LsaOp::Installed,
+            lsa_type: u32::from(header.lsa_type),
+            link_state_id: header.link_state_id.to_string(),
+            advertising_router: header.advertising_router.to_string(),
+            neighbor: Some(lsu.router_id.to_string()),
+            link: Some(cfg.attach_point.clone()),
+        });
     }
     for grace in lsu
         .lsas
@@ -3210,6 +3219,15 @@ impl LinkManager {
                     advertising_router = %key.advertising_router,
                     "ospfv3 lsa maxage flushed"
                 );
+                nos_daemon::emit(nos_proto::EventKind::OspfLsa {
+                    protocol: "ospfv3".into(),
+                    op: nos_proto::LsaOp::MaxageFlushed,
+                    lsa_type: u32::from(key.lsa_type),
+                    link_state_id: key.link_state_id.to_string(),
+                    advertising_router: key.advertising_router.to_string(),
+                    neighbor: None,
+                    link: None,
+                });
             }
         }
         let links: Vec<(String, Arc<Mutex<Lsdb>>)> = self
@@ -3227,6 +3245,15 @@ impl LinkManager {
                     advertising_router = %key.advertising_router,
                     "ospfv3 lsa maxage flushed"
                 );
+                nos_daemon::emit(nos_proto::EventKind::OspfLsa {
+                    protocol: "ospfv3".into(),
+                    op: nos_proto::LsaOp::MaxageFlushed,
+                    lsa_type: u32::from(key.lsa_type),
+                    link_state_id: key.link_state_id.to_string(),
+                    advertising_router: key.advertising_router.to_string(),
+                    neighbor: None,
+                    link: None,
+                });
             }
         }
         let evicted = self
@@ -3240,6 +3267,15 @@ impl LinkManager {
                 advertising_router = %key.advertising_router,
                 "ospfv3 lsa maxage flushed"
             );
+            nos_daemon::emit(nos_proto::EventKind::OspfLsa {
+                protocol: "ospfv3".into(),
+                op: nos_proto::LsaOp::MaxageFlushed,
+                lsa_type: u32::from(key.lsa_type),
+                link_state_id: key.link_state_id.to_string(),
+                advertising_router: key.advertising_router.to_string(),
+                neighbor: None,
+                link: None,
+            });
         }
     }
 
@@ -5194,6 +5230,15 @@ fn install_self_originated(
         refreshed = needs_refresh, reflected,
         "ospfv3 lsa originated"
     );
+    nos_daemon::emit(nos_proto::EventKind::OspfLsa {
+        protocol: "ospfv3".into(),
+        op: nos_proto::LsaOp::Originated,
+        lsa_type: u32::from(lsa_type),
+        link_state_id: link_state_id.to_string(),
+        advertising_router: local_router_id.to_string(),
+        neighbor: None,
+        link: None,
+    });
     key
 }
 
@@ -5218,6 +5263,15 @@ fn withdraw_self_originated(lsdb: &mut Lsdb, key: &LsaKey) -> bool {
         advertising_router = %key.advertising_router,
         "ospfv3 lsa prematurely aged"
     );
+    nos_daemon::emit(nos_proto::EventKind::OspfLsa {
+        protocol: "ospfv3".into(),
+        op: nos_proto::LsaOp::PrematurelyAged,
+        lsa_type: u32::from(key.lsa_type),
+        link_state_id: key.link_state_id.to_string(),
+        advertising_router: key.advertising_router.to_string(),
+        neighbor: None,
+        link: None,
+    });
     true
 }
 

@@ -7645,7 +7645,7 @@ pub async fn foreign_route(w: &mut World) -> anyhow::Result<()> {
             .await?;
         a.wait(&format!("replaced foreign route prefix={CLASH}"))
             .await?;
-        a.wait(&format!("added route prefix={CLASH}")).await?;
+        a.wait_route(CLASH, true, None, None, None, None).await?;
         // #1896 control: a replaced foreign route is installed.
         wait_installed(a, CLASH, "Static", true).await?;
         // Our own protocol, not wanted: removed by the reconcile.

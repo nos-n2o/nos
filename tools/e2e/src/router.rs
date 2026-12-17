@@ -896,6 +896,85 @@ impl Router {
             .map(drop)
     }
 
+    /// Like [`Self::wait_ospf_full`], taking the link as the old log pattern spelled it
+    /// (`link=eth0.0` or `link=broadcast-domain:x`).
+    pub async fn wait_full(
+        &self,
+        protocol: &str,
+        link: impl AsRef<str>,
+        neighbor: impl AsRef<str>,
+    ) -> anyhow::Result<()> {
+        let link = link.as_ref();
+        self.wait_ospf_full(
+            protocol,
+            link.strip_prefix("link=").unwrap_or(link),
+            neighbor.as_ref(),
+        )
+        .await
+    }
+
+    /// Waits for the typed `RouteChanged` event of `prefix` (any time since attach, like
+    /// the log wait it replaces). `source` is matched inside the source name, `None`
+    /// fields are not checked.
+    pub async fn wait_route(
+        &self,
+        prefix: impl AsRef<str>,
+        installed: bool,
+        source: Option<&str>,
+        next_hops: Option<u32>,
+        backup: Option<bool>,
+        discard: Option<bool>,
+    ) -> anyhow::Result<()> {
+        let prefix = prefix.as_ref();
+        self.events
+            .next(
+                crate::events::Cursor::START,
+                &format!("route {prefix} installed={installed}"),
+                90,
+                |e| {
+                    matches!(&e.kind, nos_proto::EventKind::RouteChanged {
+                        prefix: got, installed: inst, source: src, backup: bk, discard: dc, next_hops: nh, ..
+                    } if (got == prefix || (!prefix.contains('/') && got.starts_with(&format!("{prefix}/")))) && *inst == installed
+                        && source.is_none_or(|x| src.contains(x))
+                        && next_hops.is_none_or(|x| *nh == x)
+                        && backup.is_none_or(|x| *bk == x)
+                        && discard.is_none_or(|x| *dc == x))
+                },
+            )
+            .await
+            .map(drop)
+    }
+
+    /// Waits for a typed `OspfLsa` event (any time since attach, like the log wait it
+    /// replaces); `None` fields are not checked.
+    pub async fn wait_lsa(
+        &self,
+        protocol: &str,
+        op: nos_proto::LsaOp,
+        lsa_type: Option<u32>,
+        link_state_id: Option<&str>,
+        advertising_router: Option<&str>,
+        neighbor: Option<&str>,
+    ) -> anyhow::Result<()> {
+        self.events
+            .next(
+                crate::events::Cursor::START,
+                &format!("{protocol} lsa {op:?} type {lsa_type:?}"),
+                90,
+                |e| {
+                    matches!(&e.kind, nos_proto::EventKind::OspfLsa {
+                        protocol: p, op: o, lsa_type: t, link_state_id: id, advertising_router: adv, neighbor: n, ..
+                    } if p == protocol && *o == op
+                        && lsa_type.is_none_or(|x| *t == x)
+                        && link_state_id.is_none_or(|x| id == x)
+                        && advertising_router.is_none_or(|x| adv == x)
+                        && neighbor.is_none_or(|x| n.as_deref() == Some(x)))
+                },
+            )
+            .await
+            .map(drop)
+    }
+
     // --- logs ---
 
     pub fn count(&self, pattern: &str) -> usize {

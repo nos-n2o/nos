@@ -211,10 +211,8 @@ pub async fn redistribute_loop(w: &mut World) -> anyhow::Result<()> {
     log("untagged BGP route -> OSPF external stamped with the default tag");
     a.wait(&format!("{}.*tag={STAMP}$", lsa(BGP_ONLY_LSID).trim_end()))
         .await?;
-    b.wait(&format!(
-        "added route prefix={BGP_ONLY} .*source=Some(Ospf)"
-    ))
-    .await?;
+    b.wait_route(BGP_ONLY, true, Some("Ospf"), None, None, None)
+        .await?;
 
     log("locally tagged BGP route is skipped, never reaches OSPF");
     a.wait(&format!(
