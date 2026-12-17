@@ -7128,10 +7128,17 @@ pub async fn mpls_ilm(w: &mut World) -> anyhow::Result<()> {
     a.wait_new(&installed(ILM_LOCAL, "\\[\\]"), 0, 30).await?;
     // A steady state rewrites nothing: the 10 s re-apply finds each entry in
     // the kernel and in its shadow.
-    let steady = a.count_fresh("installed mpls ilm route").await;
-    // timer: nos-ribd reapply tick 10s
-    a.assert_quiet("installed mpls ilm route", steady, 25)
-        .await?;
+    let steady = a.events.cursor();
+    a.quiet_over_marker("rib-kernel-applied", steady, 3, 120, |e| {
+        matches!(
+            &e.kind,
+            nos_proto::EventKind::IlmChanged {
+                installed: true,
+                ..
+            }
+        )
+    })
+    .await?;
 
     let labels = [ILM_SWAP, ILM_PHP, ILM_LOCAL];
     let removed = |label: u32| format!("removed mpls ilm route table=rt1 label={label}");
@@ -7757,7 +7764,7 @@ pub async fn foreign_route(w: &mut World) -> anyhow::Result<()> {
         }
     };
     let removed = |prefix: &str| format!("removed route prefix={prefix}");
-    let boot_base = a.count(&removed(BOOT));
+    let boot_cur = a.events.cursor();
     let clash_base = a.count(&removed(CLASH));
 
     let redistributed = std::cell::Cell::new(false);
@@ -7781,8 +7788,10 @@ pub async fn foreign_route(w: &mut World) -> anyhow::Result<()> {
         // Our own protocol, not wanted: removed by the reconcile.
         a.wait(&removed(OURS)).await?;
         // > 2 reapply ticks (10 s): the boot route is never touched.
-        // timer: nos-ribd reapply tick 10s
-        a.assert_quiet(&removed(BOOT), boot_base, 25).await?;
+        a.quiet_over_marker("rib-kernel-applied", boot_cur, 3, 120, |e| {
+            matches!(&e.kind, nos_proto::EventKind::RouteChanged { prefix, installed: false, .. } if prefix == BOOT)
+        })
+        .await?;
         if !has(BOOT).await? {
             bail!("the proto boot route {BOOT} was removed");
         }
