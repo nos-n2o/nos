@@ -2376,8 +2376,10 @@ impl LinuxRibDriver {
                 warn!(id, table_id, error = %e, "failed to remove nexthop");
             } else if groups.contains(id) {
                 info!(
+                    id,
+                    table_id,
                     evt = "removed-nexthop-group",
-                    id, table_id, "removed nexthop group"
+                    "removed nexthop group"
                 );
             }
         }

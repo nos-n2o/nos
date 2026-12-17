@@ -2902,8 +2902,10 @@ impl LinkManager {
                 "cleared"
             };
             info!(
+                active,
+                reason,
                 evt = "ospfv3-stub-router-max-metric-changed",
-                active, reason, "ospfv3 stub router max-metric changed"
+                "ospfv3 stub router max-metric changed"
             );
         }
         active
@@ -4802,8 +4804,9 @@ impl LinkManager {
             return false;
         }
         info!(
+            grace_period,
             evt = "ospfv3-graceful-restart-announcing-grace-period-before-shutdown",
-            grace_period, "ospfv3 graceful restart: announcing grace period before shutdown"
+            "ospfv3 graceful restart: announcing grace period before shutdown"
         );
         let senders: Vec<mpsc::UnboundedSender<GraceCmd>> = self
             .links

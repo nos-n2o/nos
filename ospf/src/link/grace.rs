@@ -260,9 +260,9 @@ impl LinkManager {
             return;
         }
         info!(
-            evt = "ospf-restart-mode-entered",
             neighbors = expected.len(),
             remaining_secs = remaining.as_secs(),
+            evt = "ospf-restart-mode-entered",
             "ospf restart mode: entered"
         );
         *self
@@ -406,8 +406,10 @@ impl LinkManager {
                 "cleared"
             };
             info!(
+                active,
+                reason,
                 evt = "ospf-stub-router-max-metric-changed",
-                active, reason, "ospf stub router max-metric changed"
+                "ospf stub router max-metric changed"
             );
         }
         active
@@ -431,9 +433,9 @@ impl LinkManager {
             return;
         }
         info!(
-            evt = "ospf-stub-router-max-metric-changed",
             active = true,
             reason = "on-shutdown",
+            evt = "ospf-stub-router-max-metric-changed",
             "ospf stub router max-metric changed"
         );
         tokio::time::sleep(Duration::from_secs(u64::from(hold)).min(MAX_METRIC_SHUTDOWN_HOLD_MAX))
@@ -455,8 +457,9 @@ impl LinkManager {
             return;
         }
         info!(
+            grace_period,
             evt = "ospf-graceful-restart-announcing-grace-period-before-shutdown",
-            grace_period, "ospf graceful restart: announcing grace period before shutdown"
+            "ospf graceful restart: announcing grace period before shutdown"
         );
         self.restarting.store(true, Ordering::Relaxed);
         for _ in 0..2 {

@@ -1465,9 +1465,9 @@ impl LinkManager {
         }
         for algo in seen.keys().filter(|a| !state.contains_key(a)) {
             info!(
-                evt = "ospf-flex-algo-stopped",
                 algorithm = algo,
                 reason = "removed",
+                evt = "ospf-flex-algo-stopped",
                 "ospf flex-algo stopped"
             );
         }
@@ -1479,9 +1479,9 @@ impl LinkManager {
         let seen = self.flex_state.lock().unwrap();
         if seen.get(&algo) != Some(&None) {
             info!(
-                evt = "ospf-flex-algo-stopped",
                 algorithm = algo,
                 reason,
+                evt = "ospf-flex-algo-stopped",
                 "ospf flex-algo stopped"
             );
         }
@@ -2430,8 +2430,9 @@ impl LinkManager {
         };
         if withdrawn > 0 {
             info!(
+                withdrawn,
                 evt = "ospf-flushing-self-originated-lsas-before-shutdown",
-                withdrawn, "ospf flushing self-originated lsas before shutdown"
+                "ospf flushing self-originated lsas before shutdown"
             );
             // A flush within MinLSArrival of the receiver's last accepted copy is
             // dropped unacked (§13 step 5a) and the retransmission (5 to 10 s)

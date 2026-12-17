@@ -335,9 +335,9 @@ impl Daemon {
         let mut pvst_init = Vec::new();
         if let Some(p) = &plan {
             info!(
-                evt = "spanning-tree-plan-applied",
                 ports = p.ports.len(),
                 priority = p.priority,
+                evt = "spanning-tree-plan-applied",
                 "spanning tree plan applied"
             );
             if p.pvst.is_some() {

@@ -113,3 +113,98 @@ fn log_and_sleep_counts_only_go_down() {
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
+
+/// Whether `after` (the text after a tag's value) is `, "message")`: the tag's call has
+/// nothing but its message literal left.
+fn only_the_message_follows(after: &str) -> bool {
+    let after = after.trim_start();
+    let after = after.strip_prefix(',').unwrap_or(after).trim_start();
+    if !after.starts_with('"') {
+        return false;
+    }
+    let mut chars = after[1..].char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            '"' => return after[i + 2..].trim_start().starts_with(')'),
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The `file:line` of every `evt = "..."` in `text` that is not right before the message.
+fn misplaced_tags(text: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(at) = text[from..].find("evt = \"") {
+        let start = from + at;
+        from = start + 7;
+        // A comment that mentions the tag is not a call.
+        let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
+        if text[line_start..start].trim_start().starts_with("//") {
+            continue;
+        }
+        let rest = &text[from..];
+        let ok = rest
+            .find('"')
+            .is_some_and(|q| only_the_message_follows(&rest[q + 1..]));
+        if !ok {
+            out.push(text[..start].matches('\n').count() + 1);
+        }
+    }
+    out
+}
+
+/// Every `evt = "name"` tag of a `tracing` call is its LAST field: the plain stdout
+/// shows fields in order after the message, and phases read patterns like
+/// `syslog connected server=c-tcp`; a tag in front would break them (#2035).
+#[test]
+fn evt_tag_is_the_last_field_of_its_call() {
+    let root = root().join("../..");
+    let skip = ["target", ".git", "tools", "node_modules", ".codegraph"];
+    let mut bad = Vec::new();
+    let mut dirs = vec![root.clone()];
+    while let Some(dir) = dirs.pop() {
+        for e in std::fs::read_dir(&dir).unwrap() {
+            let p = e.unwrap().path();
+            let name = p.file_name().unwrap().to_string_lossy().into_owned();
+            if p.is_dir() && !skip.contains(&name.as_str()) {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|x| x == "rs")
+                && p.to_string_lossy().contains("/src/")
+            {
+                let text = std::fs::read_to_string(&p).unwrap();
+                for line in misplaced_tags(&text) {
+                    bad.push(format!(
+                        "{}:{line}",
+                        p.strip_prefix(&root).unwrap().display()
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "evt must be the last field, right before the message literal: {}",
+        bad.join(", ")
+    );
+}
+
+#[test]
+fn the_tag_lint_tells_last_from_first() {
+    assert_eq!(
+        misplaced_tags("info!(a = 1, evt = \"x\", \"m\");"),
+        Vec::<usize>::new()
+    );
+    assert_eq!(
+        misplaced_tags("info!(\n evt = \"x\",\n a = 1,\n \"m\");"),
+        vec![2]
+    );
+    assert_eq!(
+        misplaced_tags("// a tag: evt = \"x\", in a comment"),
+        Vec::<usize>::new()
+    );
+}

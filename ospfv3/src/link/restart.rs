@@ -40,10 +40,10 @@ impl LinkManager {
             return;
         }
         info!(
-            evt = "ospfv3-restart-mode-entered",
             neighbors = expected.len(),
             remaining_secs = remaining.as_secs(),
             unplanned,
+            evt = "ospfv3-restart-mode-entered",
             "ospfv3 restart mode: entered"
         );
         *self

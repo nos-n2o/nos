@@ -71,9 +71,9 @@ pub async fn follow_policy(gate: Arc<LoginGate>, config_socket: std::path::PathB
                 if let Ok(cfg) = fetch_config(&config_socket).await {
                     gate.set_policy(&cfg.login_policy);
                     info!(
-                        evt = "login-policy-applied",
                         max_failures = cfg.login_policy.max_failures,
                         window_secs = cfg.login_policy.lockout_window_secs,
+                        evt = "login-policy-applied",
                         "login policy applied"
                     );
                 }

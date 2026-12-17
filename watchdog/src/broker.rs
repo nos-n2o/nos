@@ -335,8 +335,8 @@ async fn dispatch(
                 Err(denied) => {
                     if matches!(&denied, WatchdogEvent::Denied(m) if m == INVALID_CREDENTIALS) {
                         info!(
-                            evt = "login-ticket-refused",
                             reason = "bad-password",
+                            evt = "login-ticket-refused",
                             "login ticket refused"
                         );
                     }
@@ -353,8 +353,8 @@ async fn dispatch(
         WatchdogRequest::RedeemTicket { ticket, csr_der } => {
             let Some((user, claim, seen)) = ctx.pki.tickets.redeem(&ticket, Instant::now()) else {
                 info!(
-                    evt = "login-ticket-refused",
                     reason = "unknown-ticket",
+                    evt = "login-ticket-refused",
                     "login ticket refused"
                 );
                 return WatchdogEvent::Denied(INVALID_TICKET.to_string());
@@ -433,8 +433,8 @@ async fn dispatch(
             match ctx.pki.sign_rest_server(&csr_der, &addresses) {
                 Ok((cert_der, ca_der)) => {
                     info!(
-                        evt = "issued-a-rest-listener-certificate",
                         ?addresses,
+                        evt = "issued-a-rest-listener-certificate",
                         "issued a REST listener certificate"
                     );
                     WatchdogEvent::RestServerCert {
@@ -481,8 +481,8 @@ async fn redeem(
             Some(c) if allocated => Some(c),
             _ => {
                 info!(
-                    evt = "login-ticket-refused",
                     reason = "user-gone",
+                    evt = "login-ticket-refused",
                     "login ticket refused"
                 );
                 return Ok(WatchdogEvent::Denied(INVALID_TICKET.to_string()));

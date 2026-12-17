@@ -1797,8 +1797,8 @@ async fn report_established(
     reader.decoder_mut().extended = *extended_message;
     writer.encoder_mut().extended = *extended_message;
     info!(
-        evt = "extended-message-negotiated",
         extended_message = *extended_message,
+        evt = "extended-message-negotiated",
         "extended message negotiated"
     );
     if let Some(g) = gr_negotiated {

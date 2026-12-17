@@ -151,9 +151,9 @@ impl LinkManager {
                         let seen = self.flex_state.lock().unwrap();
                         if seen.get(algo) != Some(&None) {
                             info!(
-                                evt = "ospfv3-flex-algo-stopped",
                                 algorithm = algo,
                                 reason,
+                                evt = "ospfv3-flex-algo-stopped",
                                 "ospfv3 flex-algo stopped"
                             );
                         }
@@ -171,9 +171,9 @@ impl LinkManager {
         }
         for algo in seen.keys().filter(|a| !state.contains_key(a)) {
             info!(
-                evt = "ospfv3-flex-algo-stopped",
                 algorithm = algo,
                 reason = "removed",
+                evt = "ospfv3-flex-algo-stopped",
                 "ospfv3 flex-algo stopped"
             );
         }

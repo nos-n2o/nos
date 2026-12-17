@@ -275,8 +275,8 @@ async fn keep_running_marker(links: std::sync::Arc<LinkManager>, path: PathBuf) 
                 Ok(()) if !announced => {
                     announced = true;
                     info!(
-                        evt = "ospfv3-running-marker-written",
                         grace_period = grace,
+                        evt = "ospfv3-running-marker-written",
                         "ospfv3 running marker written"
                     );
                 }
