@@ -11297,7 +11297,12 @@ pub async fn evpn_dataplane(w: &mut World) -> anyhow::Result<()> {
     // segment: resend it (idempotent) until the DF originates the Type 8 (#2035),
     // like the join above.
     let mut originated = None;
-    for _ in 0..6 {
+    for attempt in 0..6 {
+        if attempt > 0 {
+            log(format!(
+                "igmp sync: no Type 8 yet, resending the leave (attempt {attempt})"
+            ));
+        }
         report("leave").await?;
         originated = Some(
             dfr.events
@@ -11312,6 +11317,26 @@ pub async fn evpn_dataplane(w: &mut World) -> anyhow::Result<()> {
         if originated.as_ref().is_some_and(Result::is_ok) {
             break;
         }
+    }
+    if originated.as_ref().is_none_or(Result::is_err) {
+        // The state of the DF's bridge when no Type 8 came: the querier and the member's
+        // timer decide whether the leave counts (a possible product bug, #2035).
+        use std::fmt::Write as _;
+        let mut dump = String::new();
+        for r in [dfr, ndfr] {
+            for cmd in [
+                &["bridge", "-d", "mdb", "show"][..],
+                &["bridge", "-d", "link", "show"][..],
+            ] {
+                let out = w
+                    .dock
+                    .in_netns(NETNS_HELPER_IMAGE, r.name(), cmd)
+                    .await
+                    .unwrap_or_else(|e| format!("{e:#}"));
+                let _ = write!(dump, "\n--- {} {cmd:?}\n{out}", r.name());
+            }
+        }
+        bail!("no igmp sync leave originated after 6 leave reports{dump}");
     }
     originated.context("no leave attempt")??;
     let timer = ndfr
