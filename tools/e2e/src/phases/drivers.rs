@@ -683,7 +683,8 @@ pub async fn evpn_esi_auto(w: &mut World) -> anyhow::Result<()> {
         })
         .await?;
     // The view can lag the event: wait on the state, not one read.
-    a.wait_state(&path, 30, |v| v["derived_esi"].is_null())
+    // (a failure bound: the status reaches the view within one of nos-interfaced's ticks)
+    a.wait_state(&path, 100, |v| v["derived_esi"].is_null())
         .await?;
     log("fdbd returns the aggregate to waiting and drops the segment");
     // nos-fdbd learns the withdrawal on its 60 s tick (no event reaches it, #1768): the
