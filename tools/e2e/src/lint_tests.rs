@@ -18,7 +18,7 @@ fn root() -> PathBuf {
 /// `(log-regex calls, sleeps)` per source file of the harness.
 fn scan() -> BTreeMap<String, (usize, usize)> {
     let log = Regex::new(
-        r"\.(wait_new|wait|count|count_fresh|assert_quiet|assert_absent|assert_absent_after|assert_unchanged|assert_no_flap|matches_since)\(",
+        r"\.(wait_new|wait|count|count_fresh|assert_quiet|assert_absent|assert_absent_after|assert_unchanged|assert_no_flap|matches_since)\(|\bstdout_count\(",
     )
     .unwrap();
     let sleep =
