@@ -649,7 +649,6 @@ pub async fn evpn_esi_auto(w: &mut World) -> anyhow::Result<()> {
         90,
     )
     .await?;
-    let waiting_base = a.count(&waiting);
     let show = async |r: &Router| -> anyhow::Result<serde_json::Value> {
         let body = r
             .rest_expect(
@@ -687,7 +686,10 @@ pub async fn evpn_esi_auto(w: &mut World) -> anyhow::Result<()> {
     a.wait_state(&path, 30, |v| v["derived_esi"].is_null())
         .await?;
     log("fdbd returns the aggregate to waiting and drops the segment");
-    a.wait_new(&waiting, waiting_base, 30).await?;
+    // nos-fdbd learns the withdrawal on its 60 s tick (no event reaches it, #1768): the
+    // bound covers one tick plus the resync; it is a failure bound, not a timer check.
+    a.wait_ms(cur, "esi-auto-waiting-for-lacp-partner", &[], 100)
+        .await?;
     let table = a
         .rest_expect(Method::GET, &format!("/v1/fdb/{EVPN_DOMAIN}"), None, 200)
         .await?;
