@@ -12598,8 +12598,10 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
         removed_now - removed_out
     );
     wait_evpn_accepted(a, total, 60).await?;
-    // The table follows bgpd's accepted set asynchronously: poll it (a state read), do not
-    // judge a single walk of 75 000 routes taken mid-apply (#2035).
+    // The table follows bgpd's accepted set asynchronously: the first listing is polled (100 s
+    // is only its failure bound). From then on the route must never disappear: a route that
+    // goes missing after it was listed is a flap of nos-ribd/nos-bgpd, not a lag (owner
+    // decision, #2035). Each walk of the 75 000 routes spaces the samples.
     crate::poll::until(
         100,
         &format!(
@@ -12613,6 +12615,15 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
         },
     )
     .await?;
+    for n in 1..=3 {
+        if !tenant_has_evpn(a, &lasts[0].to_string()).await? {
+            bail!(
+                "router-a: {L3_TABLE} listed {} and then lost it (walk {n} after the first \
+                 listing): a route flap after router-b's chunked origination",
+                lasts[0]
+            );
+        }
+    }
     // No router with the raised cap outlives the phase. A failed run keeps
     // them for their logs: the next start replaces them.
     w.remove(A).await;
