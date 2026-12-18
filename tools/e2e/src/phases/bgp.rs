@@ -11293,15 +11293,27 @@ pub async fn evpn_dataplane(w: &mut World) -> anyhow::Result<()> {
         }
     };
     let (cur_d, cur_n) = (dfr.events.cursor(), ndfr.events.cursor());
-    report("leave").await?;
-    dfr.events
-        .next(
-            cur_d,
-            "igmp sync leave originated",
-            30,
-            sync(nos_proto::IgmpSyncOp::LeaveOriginated),
-        )
-        .await?;
+    // A leave report can be missed by a bridge that is not (yet) the querier of the
+    // segment: resend it (idempotent) until the DF originates the Type 8 (#2035),
+    // like the join above.
+    let mut originated = None;
+    for _ in 0..6 {
+        report("leave").await?;
+        originated = Some(
+            dfr.events
+                .next(
+                    cur_d,
+                    "igmp sync leave originated",
+                    8,
+                    sync(nos_proto::IgmpSyncOp::LeaveOriginated),
+                )
+                .await,
+        );
+        if originated.as_ref().is_some_and(Result::is_ok) {
+            break;
+        }
+    }
+    originated.context("no leave attempt")??;
     let timer = ndfr
         .events
         .next(
@@ -12558,6 +12570,14 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
     // the second burst's 75 000 lines, so a `count_fresh` baseline counted them as new
     // (35 159 "unexpected" lines, #2035).
     let orig_base = b.count_fresh(&originated).await;
+    // The six `nos-ribd`s may still be draining the second burst's removals: take the
+    // baseline once their count stops growing (a state barrier, not a timer).
+    let last = std::cell::Cell::new(usize::MAX);
+    crate::poll::until(300, "router-a's removal log settled", || async {
+        let n = stdout_count(w, a.name(), "removed route").await?;
+        Ok((last.replace(n) == n).then_some(()))
+    })
+    .await?;
     let removed_out = stdout_count(w, a.name(), "removed route").await?;
     let withdrawn = a.count_fresh("evpn route withdrawn").await;
     w.dock
