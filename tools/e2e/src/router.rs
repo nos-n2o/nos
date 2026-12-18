@@ -63,6 +63,7 @@ fn replace_ospfv3_profiles(config: &mut Config, op: &ConfigOp) {
 /// (no config diff or event reaches it) shows up late by up to one tick. The failure bound of
 /// every state or event wait is therefore never below `TICK_FLOOR_SECS`; a bound shorter than a
 /// tick is a flake. `(daemon, source file, constant, seconds)`; a unit test reads each constant.
+#[cfg(test)]
 pub const DAEMON_TICKS: &[(&str, &str, &str, u64)] = &[
     ("nos-fdbd", "fdb/src/fdb.rs", "pub const TICK", 60),
     (
