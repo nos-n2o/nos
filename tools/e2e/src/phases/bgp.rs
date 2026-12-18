@@ -12554,10 +12554,11 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
         "assembled chunked evpn route snapshot source=table:{L3_TABLE} routes=125[0-9][0-9] parts=[2-9]"
     );
     // Baselines once the follower caught up with the second burst's lines.
-    let (orig_base, removed) = (
-        b.count_fresh(&originated).await,
-        a.count_fresh("removed route").await,
-    );
+    // The removal baseline is read on the container's stdout: the REST follower lags
+    // the second burst's 75 000 lines, so a `count_fresh` baseline counted them as new
+    // (35 159 "unexpected" lines, #2035).
+    let orig_base = b.count_fresh(&originated).await;
+    let removed_out = stdout_count(w, a.name(), "removed route").await?;
     let withdrawn = a.count_fresh("evpn route withdrawn").await;
     w.dock
         .kill_process_matching("router-b", "nos-ribd", &format!("--table {L3_TABLE} "))
@@ -12565,8 +12566,14 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
     b.wait_new(&originated, orig_base, 300).await?;
     let _ = crate::logd_mem::sample(&*w, b, "origination").await;
     // quiet: router-b's Full sends router-a nothing when unchanged; no marker.
-    a.assert_quiet("removed route", removed, 10).await?;
-    a.assert_quiet("evpn route withdrawn", withdrawn, 1).await?;
+    a.assert_quiet("evpn route withdrawn", withdrawn, 10)
+        .await?;
+    let removed_now = stdout_count(w, a.name(), "removed route").await?;
+    anyhow::ensure!(
+        removed_now == removed_out,
+        "router-a: {} route(s) removed after router-b's unchanged Full",
+        removed_now - removed_out
+    );
     wait_evpn_accepted(a, total, 60).await?;
     if !tenant_has_evpn(a, &lasts[0].to_string()).await? {
         bail!(
