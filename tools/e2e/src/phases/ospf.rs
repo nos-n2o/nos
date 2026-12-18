@@ -6073,18 +6073,25 @@ pub async fn ospfv3_asbr(w: &mut World) -> anyhow::Result<()> {
         discard: None,
     };
     let v3_removed0 = b.count(&removed);
+    let snap0 = b.events.cursor();
     log("killing router-b's nos-ospfd; router-b's ospfv3 route must stay installed");
     w.dock.kill_process("router-b", "nos-ospfd").await?;
     // The killed daemon answers nothing: Full is the respawned one's.
     ospf_p2p_full_now(b, OSPF_ROUTER_ID).await?;
     b.assert_absent(&removed, v3_removed0).await?;
-    // The restarted daemon's own route returns once its SPF has run.
+    // The restarted daemon's own route returns once its SPF has run: its initial
+    // snapshot is empty and drops the stale route, so a "present" read before the
+    // snapshot is applied is the old route (#2035).
+    b.wait_snapshot_applied(snap0, "ospf-initial-route-snapshot", 150)
+        .await?;
     b.wait_ospf_route_present(ASBR_PREFIX, 150).await?;
     let v2_removed0 = b.events.cursor();
     log("killing router-b's nos-ospfv3d; router-b's ospf route must stay installed");
     w.dock.kill_process("router-b", "nos-ospfv3d").await?;
     full_now(b, "/v1/ospfv3/neighbors", OSPFV3_ROUTER_ID).await?;
     b.assert_no_route_pat(v2_removed0, &v2_removed)?;
+    b.wait_snapshot_applied(v2_removed0, "ospfv3-initial-route-snapshot", 150)
+        .await?;
     b.wait_ospf_route_present(OSPFV3_ASBR_PREFIX, 150).await?;
     wait_external_lsa(b, OSPF_ROUTER_ID, prefix_lsid, 20, false).await?;
 

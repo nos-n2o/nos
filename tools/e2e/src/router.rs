@@ -1154,6 +1154,42 @@ impl Router {
             .map(drop)
     }
 
+    /// After a routing daemon restarted: waits for its initial route snapshot
+    /// (`name`), and when that snapshot is empty (it drops the stale routes) for the
+    /// table's next kernel apply, so a later "route present" read is the re-learned
+    /// route, not the old one (#2035).
+    pub async fn wait_snapshot_applied(
+        &self,
+        from: crate::events::Cursor,
+        name: &str,
+        secs: u64,
+    ) -> anyhow::Result<()> {
+        let m = self
+            .events
+            .next(from, &format!("milestone {name}"), secs, |e| {
+                crate::events::milestone_matches(e, name, &[])
+            })
+            .await?;
+        let empty = matches!(&m.ev.kind, nos_proto::EventKind::Milestone { fields, .. }
+            if fields.iter().any(|(k, v)| k == "routes" && v == "0"));
+        if !empty {
+            return Ok(());
+        }
+        // Both daemons run in one container: `emitted_ms` orders their events.
+        self.events
+            .next(
+                from,
+                "rib-kernel-applied after the empty snapshot",
+                secs,
+                |e| {
+                    e.emitted_ms >= m.ev.emitted_ms
+                        && crate::events::milestone_matches(e, "rib-kernel-applied", &[])
+                },
+            )
+            .await
+            .map(drop)
+    }
+
     /// How many times a BGP session of this router reached Established (typed
     /// `BgpSession` events since attach): the typed twin of counting the log line.
     pub fn count_established(&self) -> usize {

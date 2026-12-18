@@ -141,7 +141,7 @@ async fn run(
         }
         let mut last_sent = routes;
         let mut last_ilm = ilm;
-        debug!(table = %table, routes = last_sent.len(), "sent initial ospf route snapshot to nos-ribd");
+        debug!(table = %table, routes = last_sent.len(), evt = "ospf-initial-route-snapshot", "sent initial ospf route snapshot to nos-ribd");
 
         // Inner loop: same connection, same owning table, until the table
         // changes to something else (including `None`) or a write fails.

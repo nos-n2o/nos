@@ -1037,6 +1037,11 @@ pub(crate) async fn apply_igp_update(ctx: &Context, owner: &IgpOwner, updates: V
             error!(table = %ctx.table, error = %e, "failed to apply {label}-pushed routes to kernel");
             ctx.kernel.mark_dirty();
         }
+        // The same e2e clock as `reconcile::apply_to_kernel` (#2035).
+        nos_daemon::emit(nos_proto::EventKind::Milestone {
+            name: "rib-kernel-applied".into(),
+            fields: vec![("table".into(), ctx.table.to_string())],
+        });
         if ctx.kernel.source_done(&gate, &Pending::Igp(owner.clone())) {
             ctx.kernel
                 .release_hold(
