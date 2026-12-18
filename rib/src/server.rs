@@ -1040,7 +1040,7 @@ pub(crate) async fn apply_igp_update(ctx: &Context, owner: &IgpOwner, updates: V
         // The same e2e clock as `reconcile::apply_to_kernel` (#2035).
         nos_daemon::emit(nos_proto::EventKind::Milestone {
             name: "rib-kernel-applied".into(),
-            fields: vec![("table".into(), ctx.table.to_string())],
+            fields: vec![("table".into(), ctx.table.clone())],
         });
         if ctx.kernel.source_done(&gate, &Pending::Igp(owner.clone())) {
             ctx.kernel
