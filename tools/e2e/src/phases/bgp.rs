@@ -12598,12 +12598,21 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
         removed_now - removed_out
     );
     wait_evpn_accepted(a, total, 60).await?;
-    if !tenant_has_evpn(a, &lasts[0].to_string()).await? {
-        bail!(
-            "router-a: {L3_TABLE} lost {} after router-b's chunked origination",
+    // The table follows bgpd's accepted set asynchronously: poll it (a state read), do not
+    // judge a single walk of 75 000 routes taken mid-apply (#2035).
+    crate::poll::until(
+        100,
+        &format!(
+            "{L3_TABLE} lists {} after router-b's chunked origination",
             lasts[0]
-        );
-    }
+        ),
+        || async {
+            Ok(tenant_has_evpn(a, &lasts[0].to_string())
+                .await?
+                .then_some(()))
+        },
+    )
+    .await?;
     // No router with the raised cap outlives the phase. A failed run keeps
     // them for their logs: the next start replaces them.
     w.remove(A).await;
