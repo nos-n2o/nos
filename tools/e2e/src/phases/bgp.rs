@@ -12570,8 +12570,11 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
     // the second burst's 75 000 lines, so a `count_fresh` baseline counted them as new
     // (35 159 "unexpected" lines, #2035).
     let orig_base = b.count_fresh(&originated).await;
-    // The six `nos-ribd`s may still be draining the second burst's removals: take the
-    // baseline once their count stops growing (a state barrier, not a timer).
+    // quiet: ponytail: a settle window, not an ordered signal. The six `nos-ribd`s may still
+    // be draining the second burst's removals; `rib-kernel-applied` now carries `routes`, but
+    // the milestone did not reach the harness through the 450 000 `RouteChanged` events of
+    // this phase (tried, #2035). Replace with a drain event once per-route events are sampled.
+    // The baseline is taken once their count stops growing.
     let last = std::cell::Cell::new(usize::MAX);
     crate::poll::until(300, "router-a's removal log settled", || async {
         let n = stdout_count(w, a.name(), "removed route").await?;

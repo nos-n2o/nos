@@ -672,7 +672,11 @@ pub(crate) async fn apply_to_kernel(
     // that changed nothing, so "no route event across two applies" has a clock.
     nos_daemon::emit(nos_proto::EventKind::Milestone {
         name: "rib-kernel-applied".into(),
-        fields: vec![("table".into(), table.to_string())],
+        fields: vec![
+            ("table".into(), table.to_string()),
+            // How many routes the kernel table holds after this apply: the e2e drain signal.
+            ("routes".into(), routes.len().to_string()),
+        ],
     });
     kernel.changed(Vec::new());
     sync_ilm(table, rib, kernel, gate, driver).await;
