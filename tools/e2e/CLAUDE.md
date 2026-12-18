@@ -10,6 +10,7 @@ Run: `cargo run -p nos-e2e -- <phase|group|all|groups>`. Phases, groups, require
 ## Events, not windows (#2035)
 
 - A new phase waits on the typed event order: `let cur = r.events.cursor()` BEFORE the stimulus, then `r.events.next(cur, what, secs, |e| ..)`; `secs` is only a failure bound. `none_before(cur, .., bad, marker)` is the negative check (the marker comes from the same daemon). A protocol timer is `events::gap(&a, &b).within(t, Band)` on receive stamps. Never `sleep` or `assert_quiet` for a new phase.
+- A failure bound is never shorter than a daemon tick (#2035): `wait_state`, `wait_ms` and `wait_route_pat` clamp it to `router::TICK_FLOOR_SECS` (70 s); `DAEMON_TICKS` lists the ticks and a unit test reads each from the daemon's source. `wait_new` (log) is not clamped, because probes use it: give it a bound over the tick yourself.
 - `Dropped`/`Lagged`/a `seq` gap fail the phase (`Events::check`). Event kinds and rules: [events.md](../../docs/architecture/events.md). Phases not converted yet still use log lines; converting them (and a fresh lab per phase) is the open work on #2035.
 
 ## How to add a phase

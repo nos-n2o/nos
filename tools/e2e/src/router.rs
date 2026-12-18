@@ -59,6 +59,65 @@ fn replace_ospfv3_profiles(config: &mut Config, op: &ConfigOp) {
     }
 }
 
+/// Daemon ticks a wait can sit behind (#2035): a state a daemon only learns on its own tick
+/// (no config diff or event reaches it) shows up late by up to one tick. The failure bound of
+/// every state or event wait is therefore never below `TICK_FLOOR_SECS`; a bound shorter than a
+/// tick is a flake. `(daemon, source file, constant, seconds)`; a unit test reads each constant.
+pub const DAEMON_TICKS: &[(&str, &str, &str, u64)] = &[
+    ("nos-fdbd", "fdb/src/fdb.rs", "pub const TICK", 60),
+    (
+        "nos-interfaced",
+        "interface/src/reconcile.rs",
+        "const REAPPLY_INTERVAL",
+        10,
+    ),
+    (
+        "nos-bgpd",
+        "bgp/src/reconcile.rs",
+        "const REAPPLY_INTERVAL",
+        60,
+    ),
+    (
+        "nos-lacpd",
+        "lacp/src/reconcile.rs",
+        "const REAPPLY_INTERVAL",
+        60,
+    ),
+    (
+        "nos-lldpd",
+        "lldp/src/reconcile.rs",
+        "const REAPPLY_INTERVAL",
+        60,
+    ),
+    (
+        "nos-acld",
+        "acl/src/reconcile.rs",
+        "const REAPPLY_INTERVAL",
+        60,
+    ),
+    (
+        "nos-ospfd",
+        "ospf/src/reconcile.rs",
+        "const REAPPLY_INTERVAL",
+        60,
+    ),
+    (
+        "nos-bfdd",
+        "bfd/src/micro_sessions.rs",
+        "const REAPPLY_INTERVAL",
+        60,
+    ),
+    (
+        "nos-radvd",
+        "radv/src/reconcile.rs",
+        "const REAPPLY_INTERVAL",
+        10,
+    ),
+];
+
+/// The smallest failure bound of a state or event wait: the longest daemon tick plus slack.
+pub const TICK_FLOOR_SECS: u64 = 70;
+
 pub fn log(msg: impl AsRef<str>) {
     eprintln!("[nos-e2e] {}", msg.as_ref());
 }
@@ -673,6 +732,7 @@ impl Router {
         secs: u64,
         pred: impl Fn(&Value) -> bool,
     ) -> anyhow::Result<Value> {
+        let secs = secs.max(TICK_FLOOR_SECS);
         let mut last = String::new();
         poll(Duration::from_secs(secs), async || {
             let reply = self.rest(Method::GET, path, None).await;
@@ -1110,6 +1170,7 @@ impl Router {
         pat: &crate::events::RoutePat<'_>,
         secs: u64,
     ) -> anyhow::Result<()> {
+        let secs = secs.max(TICK_FLOOR_SECS);
         self.events
             .next(
                 from,
@@ -1146,6 +1207,7 @@ impl Router {
         want: &[(String, String)],
         secs: u64,
     ) -> anyhow::Result<()> {
+        let secs = secs.max(TICK_FLOOR_SECS);
         self.events
             .next(from, &format!("milestone {name} {want:?}"), secs, |e| {
                 crate::events::milestone_matches(e, name, want)
@@ -1786,6 +1848,28 @@ fn element_key(item: &Value) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    /// Every daemon tick in `DAEMON_TICKS` is the value the daemon's source holds, and the wait
+    /// floor clears the longest one: a new wait cannot be shorter than a tick (#2035).
+    #[test]
+    fn the_wait_floor_clears_every_daemon_tick() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for (daemon, file, decl, secs) in DAEMON_TICKS {
+            let src = std::fs::read_to_string(root.join(file)).unwrap();
+            let line = src
+                .lines()
+                .find(|l| l.trim_start().starts_with(decl))
+                .unwrap_or_else(|| panic!("{daemon}: no `{decl}` in {file}"));
+            assert!(
+                line.contains(&format!("from_secs({secs})")),
+                "{daemon}: `{line}` is not {secs} s, update DAEMON_TICKS"
+            );
+            assert!(
+                *secs < TICK_FLOOR_SECS,
+                "{daemon}: tick {secs} s >= the wait floor"
+            );
+        }
+    }
+
     use nos_proto::{StaticRoute, StaticRoutingInstance};
 
     use super::*;
