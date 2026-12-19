@@ -4832,7 +4832,7 @@ pub async fn ospfv3_passive(w: &mut World) -> anyhow::Result<()> {
     a.assert_absent(&events, a.count(&events)).await?;
 
     log("clearing passive: the link starts in place");
-    let adv1 = a.count(&advertised);
+    let adv1 = a.events.cursor();
     a.provision_flags(&flags(&["--ospfv3-passive", "false"]))
         .await?;
     a.wait(&started).await?;
@@ -4841,7 +4841,13 @@ pub async fn ospfv3_passive(w: &mut World) -> anyhow::Result<()> {
     a.provision_flags(&flags(&["--ospfv3-passive", "true"]))
         .await?;
     a.wait(&stopped).await?;
-    a.wait_new(&advertised, adv1, 60).await?;
+    a.wait_ms(
+        adv1,
+        "ospfv3-passive-interface-advertised",
+        &[("attach_point".to_string(), link.clone())],
+        60,
+    )
+    .await?;
 
     a.provision_flags(&strings(&[
         "--address",
@@ -7720,7 +7726,7 @@ pub async fn ospfv3_dr(w: &mut World) -> anyhow::Result<()> {
 
     let link = format!("link=broadcast-domain:{BD}");
     let joined = format!("ospfv3 all-drouters membership changed {link} joined=true");
-    let base_c = c.count(&joined);
+    let base_c = c.events.cursor();
     a.wait_neighbor_state("ospfv3", &link, OSPFV3_ROUTER_ID_B, "two-way")
         .await?;
     b.wait_neighbor_state("ospfv3", &link, OSPFV3_ROUTER_ID, "two-way")
@@ -7755,7 +7761,14 @@ pub async fn ospfv3_dr(w: &mut World) -> anyhow::Result<()> {
     log("only the dr and bdr join ff02::6 (rfc 5340 a.1)");
     b.wait(&joined).await?;
     a.wait(&joined).await?;
-    c.assert_absent(&joined, base_c).await?;
+    c.assert_no_ms(
+        base_c,
+        "ospfv3-all-drouters-membership-changed",
+        &[
+            crate::events::split_kv(&link),
+            ("joined".to_string(), "true".to_string()),
+        ],
+    )?;
 
     // #879: as `ospf-dr`, over ff02::6 / ff02::5.
     c.wait(&format!(
@@ -8681,7 +8694,7 @@ pub async fn ospf_passive(w: &mut World) -> anyhow::Result<()> {
     a.assert_absent(&events, a.count(&events)).await?;
 
     log("clearing passive: the link starts in place");
-    let adv1 = a.count(&advertised);
+    let adv1 = a.events.cursor();
     a.provision_flags(&flags(&["--ospf-passive", "false"]))
         .await?;
     a.wait(&started).await?;
@@ -8690,7 +8703,13 @@ pub async fn ospf_passive(w: &mut World) -> anyhow::Result<()> {
     a.provision_flags(&flags(&["--ospf-passive", "true"]))
         .await?;
     a.wait(&stopped).await?;
-    a.wait_new(&advertised, adv1, 60).await?;
+    a.wait_ms(
+        adv1,
+        "ospf-passive-interface-advertised",
+        &[("attach_point".to_string(), link.clone())],
+        60,
+    )
+    .await?;
 
     a.provision_flags(&strings(&[
         "--address",
@@ -9032,8 +9051,7 @@ pub async fn ospf_remote_lfa(w: &mut World) -> anyhow::Result<()> {
     let via_e =
         format!("added route prefix={b_prefix} gateway={RLFA_RING_PREFIX}.5.1 .*backup=false");
     let via_e0 = a.count(&via_e);
-    let absent = "ospf link kernel interface down link=eth1.0 .*reason=absent";
-    let absent0 = a.count(absent);
+    let absent0 = a.events.cursor();
     let filter = format!("ip proto 4 and dst host {d_lo}");
     let tcpdump = ["timeout", "30", "tcpdump", "-c", "1", "-ni", "any", &filter];
     // The ping starts before the cut and runs across it: one started after
@@ -9067,7 +9085,16 @@ pub async fn ospf_remote_lfa(w: &mut World) -> anyhow::Result<()> {
 
     // SPF reconverges: the primary moves to router-e and, the ring now being
     // a line, no backup is left.
-    a.wait_new(absent, absent0, 5).await?;
+    a.wait_ms(
+        absent0,
+        "ospf-link-kernel-interface-down",
+        &[
+            ("link".to_string(), "eth1.0".to_string()),
+            ("reason".to_string(), "absent".to_string()),
+        ],
+        5,
+    )
+    .await?;
     a.wait_new(&via_e, via_e0, 15).await?;
     a.wait_route(&b_prefix, false, None, None, Some(true), None)
         .await?;

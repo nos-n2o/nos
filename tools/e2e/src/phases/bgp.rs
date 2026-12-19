@@ -8945,8 +8945,7 @@ pub async fn evpn_fdb(w: &mut World) -> anyhow::Result<()> {
 
     log("EVPN import policy (#502): a reject-all policy keeps the MAC out, accept-all brings it back");
     let reject_file = policy_file("evpn-reject-all", "reject\n")?;
-    let rejected = "evpn route rejected by import policy";
-    let rejected_base = a.count(rejected);
+    let rejected_base = a.events.cursor();
     let mut with_policy = flags.clone();
     with_policy.extend(strings(&[
         "--policy-name",
@@ -8957,7 +8956,13 @@ pub async fn evpn_fdb(w: &mut World) -> anyhow::Result<()> {
         "evpn-reject-all",
     ]));
     a.provision_flags(&with_policy).await?;
-    a.wait_new(rejected, rejected_base, 60).await?;
+    a.wait_ms(
+        rejected_base,
+        "evpn-route-rejected-by-import-policy",
+        &[],
+        60,
+    )
+    .await?;
     let body = a
         .rest_expect(Method::GET, &format!("/v1/fdb/{EVPN_DOMAIN}"), None, 200)
         .await?;
@@ -9631,13 +9636,20 @@ pub async fn evpn_esi(w: &mut World) -> anyhow::Result<()> {
         |r: &str, o: &str| format!("{} algorithm=modulo ac_df=false pes={o},{IP_A}", role(r));
     // RFC 7432 §7.6: GoBGP's CLI can't set the ES-Import RT, so its Type-4 is
     // not imported: it is no candidate and router-a stays the DF (#1521).
-    let warn = format!(
-        "evpn type-4 ignored, es-import rt mismatch domain={EVPN_DOMAIN} esi={ESI} origin={ESI_PEER_NO_EVI_ORIGIN}"
-    );
-    let warn_base = a.count(&warn);
+    let warn_base = a.events.cursor();
     let base = a.count(&fallback("non-df", ESI_PEER_NO_EVI_ORIGIN));
     gobgp_owned(w, peer_es_no_evi("add")).await?;
-    a.wait_new(&warn, warn_base, 30).await?;
+    a.wait_ms(
+        warn_base,
+        "evpn-type-4-ignored-es-import-rt-mismatch",
+        &[
+            ("domain".to_string(), EVPN_DOMAIN.to_string()),
+            ("esi".to_string(), ESI.to_string()),
+            ("origin".to_string(), ESI_PEER_NO_EVI_ORIGIN.to_string()),
+        ],
+        30,
+    )
+    .await?;
     a.assert_absent(&fallback("non-df", ESI_PEER_NO_EVI_ORIGIN), base)
         .await?;
     bridge_port_flood(w, "router-a", &bond, true).await?;
@@ -13755,8 +13767,18 @@ pub async fn bgp_role(w: &mut World) -> anyhow::Result<()> {
     a.provision(&["--role", "provider", "--strict-mode"])
         .await?;
     b.edit(set_role(None, false)).await?;
-    let sa = a.count(sent);
-    a.wait_new(sent, sa, 60).await?;
+    let sa = a.events.cursor();
+    a.wait_ms(
+        sa,
+        "sent-notification",
+        &[
+            ("peer".to_string(), String::new()),
+            ("code".to_string(), "2".to_string()),
+            ("subcode".to_string(), "11".to_string()),
+        ],
+        60,
+    )
+    .await?;
     a.quiet_over_dials(a.events.cursor(), 3, 60).await?;
 
     log("a non-strict vs b with no role: established, no role negotiated");

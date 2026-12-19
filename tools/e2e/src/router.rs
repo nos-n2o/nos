@@ -1253,6 +1253,25 @@ impl Router {
             .map(drop)
     }
 
+    /// Fails when the milestone `name` (fields `want`) came after `from`: the typed twin of
+    /// `assert_absent` on a log line (#2035).
+    pub fn assert_no_ms(
+        &self,
+        from: crate::events::Cursor,
+        name: &str,
+        want: &[(String, String)],
+    ) -> anyhow::Result<()> {
+        let n = self
+            .events
+            .count_since(from, |e| crate::events::milestone_matches(e, name, want));
+        anyhow::ensure!(
+            n == 0,
+            "{}: {n} unexpected {name} event(s) {want:?}",
+            self.name()
+        );
+        Ok(())
+    }
+
     /// How many times a BGP session of this router reached Established (typed
     /// `BgpSession` events since attach): the typed twin of counting the log line.
     pub fn count_established(&self) -> usize {

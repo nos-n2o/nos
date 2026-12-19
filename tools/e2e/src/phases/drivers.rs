@@ -52,9 +52,7 @@ pub async fn loopback(w: &mut World) -> anyhow::Result<()> {
     let failed_base = a.count(failed);
     let added_new =
         format!("added interface address interface=loopback-rt1 address={LOOPBACK_V6_NEW}");
-    let removed_old =
-        format!("removed interface address interface=loopback-rt1 address={LOOPBACK_V6_OLD}");
-    let removed_old_base = a.count(&removed_old);
+    let removed_old_base = a.events.cursor();
     let added_base = a.count(&added_new);
     a.provision(&[
         "--loopback-remove-address",
@@ -63,7 +61,16 @@ pub async fn loopback(w: &mut World) -> anyhow::Result<()> {
         LOOPBACK_V6_NEW,
     ])
     .await?;
-    a.wait_new(&removed_old, removed_old_base, 30).await?;
+    a.wait_ms(
+        removed_old_base,
+        "removed-interface-address",
+        &[
+            ("interface".to_string(), "loopback-rt1".to_string()),
+            ("address".to_string(), LOOPBACK_V6_OLD.to_string()),
+        ],
+        30,
+    )
+    .await?;
     a.wait_new(&added_new, added_base, 30).await?;
     a.assert_absent(failed, failed_base).await?;
 
@@ -265,10 +272,19 @@ pub async fn adopted_link_guard(w: &mut World) -> anyhow::Result<()> {
         .await?;
     a.wait_new(&own_added, added_base, 30).await?;
     w.dock.kill_process("router-a", "nos-interfaced").await?;
-    let removed_base = a.count(&own_removed);
+    let removed_base = a.events.cursor();
     a.provision(&["--address6", KEEP_ADDR, "--remove-address6-extra", OWN_ADDR])
         .await?;
-    a.wait_new(&own_removed, removed_base, 90).await?;
+    a.wait_ms(
+        removed_base,
+        "removed-interface-address",
+        &[
+            ("interface".to_string(), "eth0".to_string()),
+            ("address".to_string(), OWN_ADDR.to_string()),
+        ],
+        90,
+    )
+    .await?;
     absent_through_resync(a, foreign_removed, fr).await?;
     a.assert_absent(foreign_deleted, fd).await?;
 
@@ -581,14 +597,19 @@ pub async fn evpn_esi_auto(w: &mut World) -> anyhow::Result<()> {
     on_a.extend(strings(&both));
     let mut on_b = lacp_flags(&["--lacp-rate", "fast", "--lacp-system-id", LACP_SYSTEM_ID_B]);
     on_b.extend(strings(&both));
-    let waiting = format!("esi-auto waiting for lacp partner aggregate={LACP_AGGREGATE}");
-    let waiting_base = a.count(&waiting);
+    let waiting_base = a.events.cursor();
     let wait_started_base = a.count(&format!("df wait started domain={EVPN_DOMAIN}"));
     // Cursor before any stimulus: the ESI events are waited on in order (#2035).
     let cur = a.events.cursor();
     a.provision_flags(&on_a).await?;
     log("no partner yet: the aggregate is a plain port, no segment");
-    a.wait_new(&waiting, waiting_base, 60).await?;
+    a.wait_ms(
+        waiting_base,
+        "esi-auto-waiting-for-lacp-partner",
+        &[("aggregate".to_string(), LACP_AGGREGATE.to_string())],
+        60,
+    )
+    .await?;
     // The same nos-fdbd pass found no ESI, so it has no segment to wait on.
     a.assert_absent(
         &format!("df wait started domain={EVPN_DOMAIN}"),
@@ -946,8 +967,7 @@ pub async fn lacp(w: &mut World) -> anyhow::Result<()> {
     lacp_settled(b, 0).await?;
     let loop_pattern = "lacp loopback detected, ignoring own LACPDUs interface=eth1";
     let loop_base = a.count(loop_pattern);
-    let released = "removed interface from master enslavement interface=eth1";
-    let released_base = a.count(released);
+    let released_base = a.events.cursor();
     w.dock
         .in_netns(
             PYTHON_HELPER_IMAGE,
@@ -965,7 +985,11 @@ pub async fn lacp(w: &mut World) -> anyhow::Result<()> {
         let dump = a.lacp_dump(a.log_mark().saturating_sub(20_000)).await;
         bail!("the looped LACPDU disturbed eth1: {eth1}{dump}");
     }
-    a.assert_absent(released, released_base).await?;
+    a.assert_no_ms(
+        released_base,
+        "removed-interface-from-master-enslavement",
+        &[("interface".to_string(), "eth1".to_string())],
+    )?;
 
     // Withdraw eth2 from router-b's aggregate (its veth stays up): router-a's
     // nos-lacpd must detect the silence via its real Receive Machine timeout
@@ -1550,7 +1574,6 @@ async fn lacp_max_links(w: &World, both: &[&str]) -> anyhow::Result<()> {
         .chain(["--enslave-interface-into-port-aggregate", "eth3"])
         .collect();
     let standby = "lacp standby aggregate=.* interface=";
-    let promoted = "lacp standby promoted aggregate=.* interface=";
     let enslaved = |i: &str| format!("enslaved interface to bond interface={i} bond=bond");
     lacp_settled(b, 0).await?;
     lacp_settled(a, 2500).await?;
@@ -1579,7 +1602,7 @@ async fn lacp_max_links(w: &World, both: &[&str]) -> anyhow::Result<()> {
     a.assert_absent(&enslaved("eth3"), eth3_base).await?;
 
     log("router-b withdraws eth1: the standby eth3 is promoted and enslaved");
-    let promoted_base = a.count_fresh(promoted).await;
+    let promoted_base = a.events.cursor();
     let keep = [
         "--enslave-interface-into-port-aggregate",
         "eth2",
@@ -1588,14 +1611,32 @@ async fn lacp_max_links(w: &World, both: &[&str]) -> anyhow::Result<()> {
     ];
     let no_eth1 = flags(&["--clear-port-aggregate-member", "eth1"], &keep);
     b.provision(&no_eth1).await?;
-    a.wait_new(promoted, promoted_base, 60).await?;
+    a.wait_ms(
+        promoted_base,
+        "lacp-standby-promoted",
+        &[
+            ("aggregate".to_string(), String::new()),
+            ("interface".to_string(), String::new()),
+        ],
+        60,
+    )
+    .await?;
     a.wait_new(&enslaved("eth3"), eth3_base, 60).await?;
 
     log("eth1 returns: it stays standby, no pre-emption");
-    let standby_base = a.count_fresh(standby).await;
+    let standby_base = a.events.cursor();
     let promoted_cur = a.events.cursor();
     b.provision(&flags(&[], &three)).await?;
-    a.wait_new(standby, standby_base, 60).await?;
+    a.wait_ms(
+        standby_base,
+        "lacp-standby",
+        &[
+            ("aggregate".to_string(), String::new()),
+            ("interface".to_string(), String::new()),
+        ],
+        60,
+    )
+    .await?;
     quiet_over_lacpdus(a, promoted_cur, 15, 90, "lacp-standby-promoted", 0).await?;
     wait_lacp_ports_named(a, "eth1", "eth1 standby", |p| p["standby"] == true).await?;
 
@@ -1757,12 +1798,20 @@ async fn lacp_v2(w: &World, both: &[&str]) -> anyhow::Result<()> {
         "unspecified algorithm: v2 stays on the wire, agreement is not requested, no conversations",
     );
     let (pa, ba) = state(a, "NotRequested");
-    let empty = format!("lacp conversations pushed aggregate={LACP_AGGREGATE} links=0");
-    let push_base = a.count(&empty);
+    let push_base = a.events.cursor();
     a.provision(&flags("2", "unspecified", None)).await?;
     b.provision(&flags("2", "unspecified", None)).await?;
     a.wait_new(&pa, ba, 90).await?;
-    a.wait_new(&empty, push_base, 30).await?;
+    a.wait_ms(
+        push_base,
+        "lacp-conversations-pushed",
+        &[
+            ("aggregate".to_string(), LACP_AGGREGATE.to_string()),
+            ("links".to_string(), "0".to_string()),
+        ],
+        30,
+    )
+    .await?;
     wait_lacp_aggregate(a, "v2 partner, no agreement", |s| {
         s["agreement"] == "NotApplicable"
             && s["ports"].as_array().is_some_and(|p| {
@@ -1777,16 +1826,24 @@ async fn lacp_v2(w: &World, both: &[&str]) -> anyhow::Result<()> {
     let down = "lacp sent version changed interface=eth1 version=1";
     let down_base = a.count(down);
     let (pa, ba) = state(a, "PartnerV1");
-    let steer =
-        format!("lacp conversations pushed aggregate={LACP_AGGREGATE} links=2 discard_wrong=false");
-    let steer_base = a.count(&steer);
+    let steer_base = a.events.cursor();
     a.provision(&flags("2", "c-vlan", None)).await?;
     b.provision(&flags("1", "unspecified", None)).await?;
     a.wait_new(down, down_base, 90).await?;
     a.wait_new(&pa, ba, 90).await?;
     wait_lacp_aggregate(a, "V1Partner and Distributing", agreement_is("V1Partner")).await?;
     // Steering needs no agreement; the collection filter stays off.
-    a.wait_new(&steer, steer_base, 30).await?;
+    a.wait_ms(
+        steer_base,
+        "lacp-conversations-pushed",
+        &[
+            ("aggregate".to_string(), LACP_AGGREGATE.to_string()),
+            ("links".to_string(), "2".to_string()),
+            ("discard_wrong".to_string(), "false".to_string()),
+        ],
+        30,
+    )
+    .await?;
     let s = lacp_aggregate(a).await?;
     if s["conversations_per_link"] != serde_json::json!([["eth1", 2048], ["eth2", 2048]]) {
         bail!("no steering towards a v1 partner: {s}");
@@ -2042,8 +2099,7 @@ async fn lacp_linux_peer(w: &World, a: &Router, b: &Router, off: &[String]) -> a
     // Delete router-b's eth1/eth2 `Interface`s too: `nos-interfaced` re-applies
     // every configured interface's master each 10 s and would release the
     // kernel bond's slave (#1332).
-    let released = "removed interface from master enslavement interface=eth1";
-    let released_base = b.count(released);
+    let released_base = b.events.cursor();
     let mut b_flags = off.to_vec();
     b_flags.extend(strings(&[
         "--delete-interface",
@@ -2059,7 +2115,14 @@ async fn lacp_linux_peer(w: &World, a: &Router, b: &Router, off: &[String]) -> a
     // The resync that drops the interfaces may still release eth1; let it
     // finish before the script enslaves it (the line is absent if the
     // aggregate delete already released it, so a miss is fine).
-    let _ = b.wait_new(released, released_base, 5).await;
+    let _ = b
+        .wait_ms(
+            released_base,
+            "removed-interface-from-master-enslavement",
+            &[("interface".to_string(), "eth1".to_string())],
+            5,
+        )
+        .await;
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     // A bond slave must be down when enslaved; nothing brings eth1 up again.
     let script = "ip link add bond0 type bond mode 802.3ad lacp_rate fast && \
@@ -3679,7 +3742,6 @@ pub async fn stp(w: &mut World) -> anyhow::Result<()> {
 /// (a renumbering would change them on the wire).
 async fn stp_live_edit(w: &World) -> anyhow::Result<()> {
     const IN_PLACE: &str = "spanning tree plan updated in place";
-    const REBUILT: &str = "spanning tree plan applied";
     const DISCARD: &str = "port state changed port=eth[12] state=Discarding";
     let (a, b) = (w.a()?, w.b()?);
     let designated = |s: &nos_proto::StpSummary| -> Vec<(String, String)> {
@@ -3689,7 +3751,7 @@ async fn stp_live_edit(w: &World) -> anyhow::Result<()> {
             .collect()
     };
     let before = designated(&stp_summary(b).await?);
-    let rebuilt = a.count(REBUILT);
+    let rebuilt = a.events.cursor();
     let discard = a.count(DISCARD);
     let root_b = b.count("root bridge changed");
     w.ensure_veth("eth05").await?;
@@ -3765,7 +3827,7 @@ async fn stp_live_edit(w: &World) -> anyhow::Result<()> {
         bail!("router-a should be back to two STP ports: {sa:?}");
     }
 
-    a.assert_absent(REBUILT, rebuilt).await?;
+    a.assert_no_ms(rebuilt, "spanning-tree-plan-applied", &[])?;
     quiet_over_bpdus(a, 6, 60, DISCARD, discard).await?;
     quiet_over_bpdus(b, 6, 60, "root bridge changed", root_b).await?;
     let after = designated(&stp_summary(b).await?);
@@ -4266,7 +4328,6 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
     const RG_OFF: &str = "port root-consistent port=eth1 msti=1";
     const BOUNDARY: &str = "mst boundary port port=eth1 reason=name";
     const IN_PLACE: &str = "spanning tree plan updated in place";
-    const REBUILT: &str = "spanning tree plan applied";
     const APPLY_FAILED: &str = "failed to apply interface configuration.*Network is down";
     /// router-b eth1 CIST cost: the external cost it logs toward router-a.
     const EXT_COST: &str = "1000";
@@ -4511,7 +4572,7 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
         }
     }
     let before = snap().await?;
-    let rebuilt = b.count(REBUILT);
+    let rebuilt = b.events.cursor();
 
     log("router-b: MSTI 2 priority and MSTI 1 eth1 cost, applied in place");
     let in_place = b.count(IN_PLACE);
@@ -4562,7 +4623,7 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
         bail!("router-b should be back to the CIST and MSTIs 1 and 2: {ids:?}");
     }
 
-    b.assert_absent(REBUILT, rebuilt).await?;
+    b.assert_no_ms(rebuilt, "spanning-tree-plan-applied", &[])?;
     // The edits may re-elect for a moment: poll for the steady state to come
     // back (20s: two hello periods plus the 10s re-apply tick).
     let mut after = snap().await?;
@@ -4728,7 +4789,6 @@ pub async fn stp_pvst(w: &mut World) -> anyhow::Result<()> {
     // start-up or after the veth restore below.
     const BACKUP: &str = "pvst port role changed domain=pv-d. port=.* role=Backup";
     const IN_PLACE: &str = "spanning tree plan updated in place";
-    const REBUILT: &str = "spanning tree plan applied";
     let (a, b) = (w.a()?, w.b()?);
     let routers = [a, b];
 
@@ -4893,7 +4953,7 @@ pub async fn stp_pvst(w: &mut World) -> anyhow::Result<()> {
         view(&pvst_domain(b, "pv-d2").await?),
         view(&pvst_domain(b, "pv-nat").await?),
     ];
-    let rebuilt = a.count(REBUILT);
+    let rebuilt = a.events.cursor();
     // The base provision of `pvst_provision`, plus the edit; `eth1` carries
     // the rapid settings, `eth2` only the members.
     let edit = |iface: &str, profile: &str, extra: &[&str]| {
@@ -4962,7 +5022,7 @@ pub async fn stp_pvst(w: &mut World) -> anyhow::Result<()> {
         bail!("router-a should be back to three trees");
     }
 
-    a.assert_absent(REBUILT, rebuilt).await?;
+    a.assert_no_ms(rebuilt, "spanning-tree-plan-applied", &[])?;
     let after = [
         view(&pvst_domain(b, "pv-d2").await?),
         view(&pvst_domain(b, "pv-nat").await?),
@@ -5321,8 +5381,7 @@ pub async fn rest(w: &mut World) -> anyhow::Result<()> {
 
     // `clear bgp r1 <peer> soft-in` as a POST: the Established session to
     // router-b really gets a ROUTE-REFRESH, and a peer with no session is a 404.
-    let refresh = format!("bgp: sent route refresh request to peer peer={IP_B}");
-    let refresh_base = a.count(&refresh);
+    let refresh_base = a.events.cursor();
     // RFC 7313: both nos speakers negotiate Enhanced Route Refresh, so the
     // resend comes back bracketed by BoRR/EoRR.
     let borr = format!("bgp: received BoRR peer={IP_B}");
@@ -5338,7 +5397,13 @@ pub async fn rest(w: &mut World) -> anyhow::Result<()> {
         .await?,
         "\"route_refresh\":\"sent\"",
     )?;
-    a.wait_new(&refresh, refresh_base, 30).await?;
+    a.wait_ms(
+        refresh_base,
+        "bgp-sent-route-refresh-request-to-peer",
+        &[("peer".to_string(), IP_B.to_string())],
+        30,
+    )
+    .await?;
     a.wait_new(&borr, borr_base, 30).await?;
     a.wait_new(&eorr, eorr_base, 30).await?;
     a.rest_expect(
