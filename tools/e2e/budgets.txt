@@ -49,7 +49,7 @@ evpn-esi-auto 170
 evpn-dataplane 200
 evpn-v6 120
 evpn-l3 130
-evpn-l3-chunked 400
+evpn-l3-chunked 420
 evpn-oism 150
 evpn-oism-ipmg 180
 evpn-oism-peg 120

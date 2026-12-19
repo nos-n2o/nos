@@ -12633,10 +12633,18 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
     // the milestone did not reach the harness through the 450 000 `RouteChanged` events of
     // this phase (tried, #2035). Replace with a drain event once per-route events are sampled.
     // The baseline is taken once their count stops growing.
+    // Unchanged over more than one 10 s re-apply tick of the ribds (24 polls of 0.5 s): a
+    // tick-driven removal batch must have shown by then (49 stray removals, #2035).
     let last = std::cell::Cell::new(usize::MAX);
+    let same = std::cell::Cell::new(0u32);
     crate::poll::until(300, "router-a's removal log settled", || async {
         let n = stdout_count(w, a.name(), "removed route").await?;
-        Ok((last.replace(n) == n).then_some(()))
+        if last.replace(n) == n {
+            same.set(same.get() + 1);
+        } else {
+            same.set(0);
+        }
+        Ok((same.get() >= 24).then_some(()))
     })
     .await?;
     let removed_out = stdout_count(w, a.name(), "removed route").await?;
