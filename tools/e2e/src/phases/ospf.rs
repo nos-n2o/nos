@@ -957,16 +957,29 @@ pub async fn ospf_dr(w: &mut World) -> anyhow::Result<()> {
         )
         .await?;
     }
-    c.wait_ms(
-        crate::events::Cursor::START,
-        "ospf-all-drouters-membership-changed",
-        &[
+    // Only a router that joined can leave: router-c's transient self-election (above) is not
+    // certain, so the leave is waited for only after a join was seen (#2035).
+    let member = |joined: &str| {
+        let want = [
             crate::events::split_kv(&link),
-            ("joined".to_string(), "false".to_string()),
-        ],
-        90,
-    )
-    .await?;
+            ("joined".to_string(), joined.to_string()),
+        ];
+        c.events.count_since(crate::events::Cursor::START, |e| {
+            crate::events::milestone_matches(e, "ospf-all-drouters-membership-changed", &want)
+        })
+    };
+    if member("true") > 0 {
+        c.wait_ms(
+            crate::events::Cursor::START,
+            "ospf-all-drouters-membership-changed",
+            &[
+                crate::events::split_kv(&link),
+                ("joined".to_string(), "false".to_string()),
+            ],
+            90,
+        )
+        .await?;
+    }
     let joins = c.count("ospf all-drouters membership changed.*joined=true");
     c.assert_absent("ospf all-drouters membership changed.*joined=true", joins)
         .await?;

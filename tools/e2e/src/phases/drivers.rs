@@ -8908,10 +8908,17 @@ async fn oper_shutdown(w: &World, withdrawn: &str, restored: &str) -> anyhow::Re
 /// management interface, where router-b is a live neighbour.
 async fn oper_arp(w: &World) -> anyhow::Result<()> {
     let a = w.a()?;
-    let body = a
-        .rest_expect(Method::GET, "/v1/arp?interface=eth0", None, 200)
-        .await?;
-    let v: serde_json::Value = serde_json::from_str(&body)?;
+    // Polled: a respawned nos-interfaced answers `NotFound` (a 502) until its first resync.
+    let v = a
+        .wait_state("/v1/arp?interface=eth0", 60, |v| {
+            v["rows"].as_array().is_some_and(|rows| {
+                rows.iter()
+                    .any(|r| r["address"] == IP_B.s() && r["mac"].is_string())
+            })
+        })
+        .await
+        .context("router-a: /v1/arp lists no resolved row for router-b")?;
+    let body = v.to_string();
     let rows = v["rows"].as_array().cloned().unwrap_or_default();
     let Some(peer) = rows
         .iter()
