@@ -73,6 +73,7 @@ pub async fn follow_policy(gate: Arc<LoginGate>, config_socket: std::path::PathB
                     info!(
                         max_failures = cfg.login_policy.max_failures,
                         window_secs = cfg.login_policy.lockout_window_secs,
+                        evt = "login-policy-applied",
                         "login policy applied"
                     );
                 }
@@ -192,7 +193,7 @@ impl LoginGate {
         }
         e.0 += 1;
         if e.0 == max {
-            warn!(user = ?user, address = %ip, failures = max, window_secs = window.as_secs(), "login lockout started");
+            warn!(user = ?user, address = %ip, failures = max, window_secs = window.as_secs(), evt = "login-lockout-started", "login lockout started");
         }
     }
 

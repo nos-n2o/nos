@@ -543,6 +543,10 @@ pub struct LinkStatus {
     pub neighbors: HashMap<Ipv4Addr, NeighborInfo>,
     pub dr: Option<Ipv4Addr>,
     pub bdr: Option<Ipv4Addr>,
+    /// Flood operations and the LSAs they carried (the `show` counters): monotonic,
+    /// updated without waking a watcher.
+    pub lsu_floods: u64,
+    pub lsas_flooded: u64,
 }
 
 impl LinkStatus {
@@ -557,6 +561,8 @@ impl LinkStatus {
             neighbors: HashMap::new(),
             dr: None,
             bdr: None,
+            lsu_floods: 0,
+            lsas_flooded: 0,
         }
     }
 }
@@ -774,11 +780,11 @@ pub async fn run(
     let mut next_seq = initial_crypto_seq(&cfg.auth, boot_count);
     let mut last_flood_dest: Option<Dest> = None;
 
-    info!(link = %cfg.attach_point, vrf = %cfg.vrf, "ospf link driver started");
+    info!(link = %cfg.attach_point, vrf = %cfg.vrf, evt = "ospf-link-driver-started", "ospf link driver started");
     if cfg.auth.is_extended() {
-        info!(link = %cfg.attach_point, boot_count, "ospf link using rfc 7474 extended sequence numbers");
+        info!(link = %cfg.attach_point, boot_count, evt = "ospf-link-using-rfc-7474-extended-sequence-numbers", "ospf link using rfc 7474 extended sequence numbers");
         if cfg.lls {
-            warn!(link = %cfg.attach_point, "ospf lls enabled but ignored with rfc 7474 extended sequence numbers");
+            warn!(link = %cfg.attach_point, evt = "ospf-lls-enabled-but-ignored-with-rfc-7474-extended-sequence-numbers", "ospf lls enabled but ignored with rfc 7474 extended sequence numbers");
         }
     }
     if is_broadcast {
@@ -884,7 +890,7 @@ pub async fn run(
                             }
                             Err(e) => match e {
                                 PacketError::AuthTypeMismatch | PacketError::AuthFailed => {
-                                    warn!(link = %cfg.attach_point, error = %e, "ospf packet authentication failed");
+                                    warn!(link = %cfg.attach_point, error = %e, evt = "ospf-packet-authentication-failed", "ospf packet authentication failed");
                                 }
                                 _ => {
                                     warn!(link = %cfg.attach_point, error = %e, "failed to decode ospf packet");
@@ -1367,9 +1373,8 @@ impl LinkManager {
         let old = state.entry(area_id).or_default();
         for (router, sr) in &seen {
             if old.get(router) != Some(sr) {
-                info!(
-                    area = %area_id, router = %router, algorithms = ?sr.algorithms,
-                    srgb = ?sr.srgb, "ospf sr capabilities received"
+                info!(area = %area_id, router = %router, algorithms = ?sr.algorithms,
+                    srgb = ?sr.srgb, evt = "ospf-sr-capabilities-received", "ospf sr capabilities received"
                 );
             }
         }
@@ -1461,13 +1466,14 @@ impl LinkManager {
             if seen.get(algo) != Some(router)
                 && let Some(r) = router
             {
-                info!(algorithm = algo, fad_router = %r, "ospf flex-algo participating");
+                info!(algorithm = algo, fad_router = %r, evt = "ospf-flex-algo-participating", "ospf flex-algo participating");
             }
         }
         for algo in seen.keys().filter(|a| !state.contains_key(a)) {
             info!(
                 algorithm = algo,
                 reason = "removed",
+                evt = "ospf-flex-algo-stopped",
                 "ospf flex-algo stopped"
             );
         }
@@ -1478,7 +1484,12 @@ impl LinkManager {
     fn log_flex_reason(&self, algo: u8, reason: &'static str) {
         let seen = self.flex_state.lock().unwrap();
         if seen.get(&algo) != Some(&None) {
-            info!(algorithm = algo, reason, "ospf flex-algo stopped");
+            info!(
+                algorithm = algo,
+                reason,
+                evt = "ospf-flex-algo-stopped",
+                "ospf flex-algo stopped"
+            );
         }
     }
 
@@ -1685,9 +1696,8 @@ impl LinkManager {
                     "ospf extended prefix received"
                 );
                 if let Some(sid) = lsa::decode_prefix_sid(&p.sub_tlvs) {
-                    info!(
-                        area = %area_id, router = %router, prefix = %p.prefix,
-                        index = sid.value, flags = sid.flags, "ospf prefix-sid received"
+                    info!(area = %area_id, router = %router, prefix = %p.prefix,
+                        index = sid.value, flags = sid.flags, evt = "ospf-prefix-sid-received", "ospf prefix-sid received"
                     );
                 }
             }
@@ -1715,7 +1725,7 @@ impl LinkManager {
         let old = state.entry(area_id).or_default();
         for (router, address) in &seen {
             if old.get(router) != Some(address) {
-                info!(area = %area_id, router = %router, address = %address, "ospf te router address received");
+                info!(area = %area_id, router = %router, address = %address, evt = "ospf-te-router-address-received", "ospf te router address received");
             }
         }
         *old = seen;
@@ -1723,10 +1733,9 @@ impl LinkManager {
         let old = link_state.entry(area_id).or_default();
         for (key, t) in &links {
             if old.get(key) != Some(t) {
-                info!(
-                    area = %area_id, router = %key.0, local = %t.local_addr,
+                info!(area = %area_id, router = %key.0, local = %t.local_addr,
                     max_bandwidth = t.max_bandwidth, max_reservable = t.max_reservable,
-                    "ospf te link received"
+                    evt = "ospf-te-link-received", "ospf te link received"
                 );
             }
         }
@@ -1972,6 +1981,15 @@ impl LinkManager {
                     advertising_router = %key.advertising_router,
                     "ospf lsa maxage flushed"
                 );
+                nos_daemon::emit(nos_proto::EventKind::OspfLsa {
+                    protocol: "ospf".into(),
+                    op: nos_proto::LsaOp::MaxageFlushed,
+                    lsa_type: u32::from(key.lsa_type),
+                    link_state_id: key.link_state_id.to_string(),
+                    advertising_router: key.advertising_router.to_string(),
+                    neighbor: None,
+                    link: None,
+                });
             }
         }
         let own = *self.router_id.lock().await;
@@ -2032,15 +2050,14 @@ impl LinkManager {
             if !previous.iter().any(|p| same_but_cost(p, r))
                 && let Some(v) = r.virtual_link
             {
-                info!(
-                    link = %r.attach_point, neighbor = %v.neighbor, local = %r.local_addr, cost = r.cost,
-                    "ospf virtual link up"
+                info!(link = %r.attach_point, neighbor = %v.neighbor, local = %r.local_addr, cost = r.cost,
+                    evt = "ospf-virtual-link-up", "ospf virtual link up"
                 );
             }
         }
         for p in previous.iter() {
             if !resolved.iter().any(|r| r.attach_point == p.attach_point) {
-                info!(link = %p.attach_point, "ospf virtual link down");
+                info!(link = %p.attach_point, evt = "ospf-virtual-link-down", "ospf virtual link down");
             }
         }
         *previous = resolved;
@@ -2068,7 +2085,7 @@ impl LinkManager {
 
         for key in &to_stop {
             if let Some(entry) = links.remove(key) {
-                info!(link = %key, "ospf link stopped");
+                info!(link = %key, evt = "ospf-link-stopped", "ospf link stopped");
                 entry.task.abort();
             }
         }
@@ -2077,7 +2094,7 @@ impl LinkManager {
         for (key, entry) in links.iter_mut() {
             if let Some(wanted) = desired_map.get(key) {
                 if entry.config.cost != wanted.cost {
-                    info!(link = %key, old = entry.config.cost, cost = wanted.cost, "ospf link cost changed");
+                    info!(link = %key, old = entry.config.cost, cost = wanted.cost, evt = "ospf-link-cost-changed", "ospf link cost changed");
                 }
                 entry.config.cost = wanted.cost;
                 entry.config.speed_mbps = wanted.speed_mbps;
@@ -2329,7 +2346,7 @@ impl LinkManager {
             self.log_sr_capabilities(area_id, &lsas, router_id).await;
             self.log_extended_prefixes(area_id, &lsas, router_id).await;
             if self.host_bit_state.lock().await.insert(area_id, state) != Some(state) {
-                info!(area = %area_id, honoured = state.0, host_routers = state.1, "ospf host-bit state changed");
+                info!(area = %area_id, honoured = state.0, host_routers = state.1, evt = "ospf-host-bit-state-changed", "ospf host-bit state changed");
             }
             let ctx = spf::Context {
                 backbone,
@@ -2420,6 +2437,7 @@ impl LinkManager {
         if withdrawn > 0 {
             info!(
                 withdrawn,
+                evt = "ospf-flushing-self-originated-lsas-before-shutdown",
                 "ospf flushing self-originated lsas before shutdown"
             );
             // A flush within MinLSArrival of the receiver's last accepted copy is
@@ -2491,6 +2509,8 @@ fn to_interface_summary(entry: &LinkEntry) -> InterfaceSummary {
         ),
         mtu: c.mtu,
         mtu_ignore: c.mtu_ignore,
+        lsu_floods: status.lsu_floods,
+        lsas_flooded: status.lsas_flooded,
     }
 }
 

@@ -73,28 +73,23 @@ async fn count(w: &World, pattern: &str) -> anyhow::Result<usize> {
 }
 
 async fn wait_count(w: &World, pattern: &str, before: usize, secs: u64) -> anyhow::Result<()> {
-    for _ in 0..secs {
-        if count(w, pattern).await? > before {
-            log(format!("router-a: saw '{pattern}'"));
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!("router-a: no new '{pattern}' within {secs}s")
+    crate::poll::until(secs, &format!("router-a: a new '{pattern}'"), || async {
+        Ok((count(w, pattern).await? > before).then_some(()))
+    })
+    .await?;
+    log(format!("router-a: saw '{pattern}'"));
+    Ok(())
 }
 
 /// Commits keep producing `nos-configd` info lines until the connected sink
 /// forwards one: the collector's tcp file must grow.
 async fn expect_delivery(w: &World) -> anyhow::Result<()> {
     let before = collected(w, SYSLOG_TCP_LOG).await?.len();
-    for _ in 0..40 {
+    crate::poll::until(40, "a line at the collector through the name", || async {
         w.a()?.provision(&["--hostname", SYSLOG_HOSTNAME]).await?;
-        if collected(w, SYSLOG_TCP_LOG).await?.len() > before {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!("no line reached the collector through the name")
+        Ok((collected(w, SYSLOG_TCP_LOG).await?.len() > before).then_some(()))
+    })
+    .await
 }
 
 fn set_syslog_name(c: &mut nos_proto::Config, dns: bool) {

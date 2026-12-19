@@ -48,7 +48,7 @@ impl MplsInput {
             Ok(_) => {
                 std::fs::write(&path, want)
                     .map_err(|e| DriverError::Other(format!("net.mpls.conf.{name}.input: {e}")))?;
-                info!(interface = %name, enabled, "set mpls input");
+                info!(interface = %name, enabled, evt = "set-mpls-input", "set mpls input");
             }
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 // ponytail: warns every resync (10 s) while the device or the

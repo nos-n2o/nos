@@ -105,6 +105,7 @@ fn openapi_routes() -> (Router<Daemons>, utoipa::openapi::OpenApi) {
         .routes(routes!(show::bfd_reflector))
         .routes(routes!(show::logs))
         .routes(routes!(show::logs_follow))
+        .routes(routes!(show::events_follow))
         .routes(routes!(show::bgp_summary))
         .routes(routes!(show::bgp_evpn))
         .routes(routes!(show::bgp_flowspec))

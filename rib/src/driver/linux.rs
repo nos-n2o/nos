@@ -628,7 +628,7 @@ impl LinuxRibDriver {
                 IpAddr::V6(a) => b.local6(a),
             };
             self.handle.link().add(b.build()).execute().await?;
-            info!(vxlan = %vx_name, vni = l3.vni, vtep = %l3.vtep, underlay = %l3.underlay, "created l3 vni vxlan device");
+            info!(vxlan = %vx_name, vni = l3.vni, vtep = %l3.vtep, underlay = %l3.underlay, evt = "created-l3-vni-vxlan-device", "created l3 vni vxlan device");
             self.find_link(&vx_name)
                 .await?
                 .ok_or_else(|| missing(vx_name.clone()))?
@@ -703,7 +703,7 @@ impl LinuxRibDriver {
                 self.handle.link().del(l.header.index).execute().await?;
             }
         }
-        info!(vni, bridge = %bridge_name(vni), vxlan = %vxlan_name(vni), "deleted l3 vni devices");
+        info!(vni, bridge = %bridge_name(vni), vxlan = %vxlan_name(vni), evt = "deleted-l3-vni-devices", "deleted l3 vni devices");
         Ok(())
     }
 
@@ -933,7 +933,7 @@ impl LinuxRibDriver {
             };
         }
         let sent = sent.inspect_err(|e| {
-            warn!(%prefix, %gateway, table_id, backup, replace, error = %e, "failed to add route");
+            warn!(%prefix, %gateway, table_id, backup, replace, error = %e, evt = "failed-to-add-route", "failed to add route");
         })?;
         if !sent {
             // A kept kernel route holds the slot (#1891).
@@ -962,6 +962,12 @@ impl LinuxRibDriver {
                     info!(%prefix, %gateway, next_hops = hops.len(), table_id, source = ?source, backup, discard, tunnel, replaced = replace, interfaces = ?interfaces, "added route");
                 }
             }
+            emit_route(
+                table_id,
+                prefix,
+                true,
+                Some((format!("{source:?}"), backup, discard, hops.len())),
+            );
         }
         Ok(gid.map_or(Placed::Inline, Placed::Group))
     }
@@ -994,7 +1000,7 @@ impl LinuxRibDriver {
             }
             match self.route_channel.del(old.clone()).await {
                 Err(e) if already_gone(&e, has_nh_id(old)) => {
-                    info!(%prefix, table_id, backup, "replaced route was already gone");
+                    info!(%prefix, table_id, backup, evt = "replaced-route-was-already-gone", "replaced route was already gone");
                     let mut appended = route.clone();
                     appended.header.flags.remove(RouteFlags::Onlink);
                     self.route_channel.del(appended).await?;
@@ -1013,7 +1019,7 @@ impl LinuxRibDriver {
                     warn!(%prefix, table_id, "kept kernel route");
                     return Ok(false);
                 }
-                warn!(%prefix, %gateway, table_id, backup, "replaced foreign route");
+                warn!(%prefix, %gateway, table_id, backup, evt = "replaced-foreign-route", "replaced foreign route");
                 self.route_channel.replace(route).await.map(|()| true)
             }
             other => other.map(|()| true),
@@ -2059,6 +2065,11 @@ impl LinuxRibDriver {
             match self.del_pop_route(label, vrf).await {
                 Ok(()) => {
                     info!(table = %table_name, label, "removed mpls ilm route");
+                    nos_log_client::emit(nos_proto::EventKind::IlmChanged {
+                        table: table_name.to_string(),
+                        label,
+                        installed: false,
+                    });
                     done.remove(&label);
                 }
                 Err(e) => {
@@ -2083,6 +2094,11 @@ impl LinuxRibDriver {
                     let out: Vec<_> = hops.iter().map(|h| &h.labels).collect();
                     let gateway = show_gateways(hops.iter().map(|h| &h.gateway));
                     info!(table = %table_name, label, out = ?out, %gateway, "installed mpls ilm route");
+                    nos_log_client::emit(nos_proto::EventKind::IlmChanged {
+                        table: table_name.to_string(),
+                        label,
+                        installed: true,
+                    });
                     done.insert(label, hops);
                 }
                 Err(e) => {
@@ -2359,7 +2375,12 @@ impl LinuxRibDriver {
             if let Err(e) = nh_send(Nexthop::Delete { id: *id }, ENOENT).await {
                 warn!(id, table_id, error = %e, "failed to remove nexthop");
             } else if groups.contains(id) {
-                info!(id, table_id, "removed nexthop group");
+                info!(
+                    id,
+                    table_id,
+                    evt = "removed-nexthop-group",
+                    "removed nexthop group"
+                );
             }
         }
     }
@@ -2680,6 +2701,25 @@ fn hops_of(key: &Key) -> Hops {
         .collect()
 }
 
+/// The typed twin of the added/removed route log lines (#2035).
+fn emit_route(
+    table_id: u32,
+    prefix: IpNet,
+    installed: bool,
+    add: Option<(String, bool, bool, usize)>,
+) {
+    let (source, backup, discard, next_hops) = add.unwrap_or_default();
+    nos_log_client::emit(nos_proto::EventKind::RouteChanged {
+        table_id,
+        prefix: prefix.to_string(),
+        installed,
+        source,
+        backup,
+        discard,
+        next_hops: u32::try_from(next_hops).unwrap_or(u32::MAX),
+    });
+}
+
 /// The "removed route" log line, or "removed labelled route" (each hop's
 /// labels, in `key` order) for one that pushed labels.
 fn log_removed(prefix: IpNet, key: &Key, table_id: u32, backup: bool) {
@@ -2687,6 +2727,12 @@ fn log_removed(prefix: IpNet, key: &Key, table_id: u32, backup: bool) {
     if key.iter().all(|(_, _, l, _)| l.is_empty()) {
         let discard = key.is_empty();
         info!(%prefix, %gateway, table_id, backup, discard, "removed route");
+        emit_route(
+            table_id,
+            prefix,
+            false,
+            Some((String::new(), backup, discard, 0)),
+        );
     } else {
         let labels: Vec<_> = key.iter().map(|(_, _, l, _)| l).collect();
         info!(%prefix, labels = ?labels, %gateway, table_id, "removed labelled route");

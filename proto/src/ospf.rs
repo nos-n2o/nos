@@ -257,6 +257,13 @@ pub struct InterfaceSummary {
     /// Whether the DBD MTU mismatch check is off.
     #[view(unit = bool, order = 16)]
     pub mtu_ignore: bool,
+    /// Flood operations (Link State Update groups) sent on the link since it started.
+    /// Monotonic: read it twice around a marker to prove nothing flooded in between.
+    #[view(unit = count, order = 17)]
+    pub lsu_floods: u64,
+    /// LSAs those flood operations carried, in total.
+    #[view(unit = count, order = 18)]
+    pub lsas_flooded: u64,
 }
 
 /// A neighbor's RFC 5613 Link-Local Signaling data (EOF TLV).

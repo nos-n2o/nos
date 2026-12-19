@@ -991,9 +991,8 @@ async fn resend_loc_rib(
                 .allow(Instant::now())
             {
                 rib.resend_all(peer.remote_address, family, remote.enhanced_refresh);
-                info!(
-                    peer = %peer.remote_address, afi = rr.afi,
-                    "bgp: received route refresh, resending loc-rib"
+                info!(peer = %peer.remote_address, afi = rr.afi,
+                    evt = "bgp-received-route-refresh-resending-loc-rib", "bgp: received route refresh, resending loc-rib"
                 );
             } else {
                 debug!(
@@ -1043,9 +1042,35 @@ async fn send_counted(
     }
     match writer.send_hold {
         Some(d) => {
-            let Ok(sent) = tokio::time::timeout(d, writer.inner.send(msg)).await else {
-                writer.expired = true;
-                return Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into());
+            // The timer only matters once the send blocks: after `BLOCKED_AFTER`
+            // the typed stream gets `TimerStarted` (#2035), so a phase knows the
+            // socket really is stuck and measures the gap to `TimerFired`.
+            // ponytail: the 250 ms only decides when `TimerStarted` is emitted
+            // (the event's ms field is the full `d`); never a pass condition.
+            const BLOCKED_AFTER: Duration = Duration::from_millis(250);
+            let scope = writer.peer.clone();
+            let fut = writer.inner.send(msg);
+            tokio::pin!(fut);
+            let sent = tokio::select! {
+                r = &mut fut => r,
+                () = tokio::time::sleep(BLOCKED_AFTER) => {
+                    nos_log_client::emit(nos_proto::EventKind::TimerStarted {
+                        timer: nos_proto::TimerId::BgpSendHold,
+                        scope: scope.clone(),
+                        ms: u64::try_from(d.as_millis()).unwrap_or(u64::MAX),
+                    });
+                    let rest = d.saturating_sub(BLOCKED_AFTER);
+                    if let Ok(r) = tokio::time::timeout(rest, &mut fut).await {
+                        nos_log_client::emit(nos_proto::EventKind::TimerStopped {
+                            timer: nos_proto::TimerId::BgpSendHold,
+                            scope,
+                        });
+                        r
+                    } else {
+                        writer.expired = true;
+                        return Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into());
+                    }
+                }
             };
             sent?;
         }
@@ -1095,9 +1120,8 @@ async fn send_route_refresh(
         return;
     };
     if !remote.route_refresh {
-        warn!(
-            peer = %peer.remote_address,
-            "route refresh not sent: the peer did not advertise the route refresh capability (rfc 2918)"
+        warn!(peer = %peer.remote_address,
+            evt = "route-refresh-not-sent-the-peer-did-not-advertise-the-route-refresh-capability-rfc-2918", "route refresh not sent: the peer did not advertise the route refresh capability (rfc 2918)"
         );
         return;
     }
@@ -1114,7 +1138,7 @@ async fn send_route_refresh(
         )
         .await;
     }
-    info!(peer = %peer.remote_address, "bgp: sent route refresh request to peer");
+    info!(peer = %peer.remote_address, evt = "bgp-sent-route-refresh-request-to-peer", "bgp: sent route refresh request to peer");
 }
 
 /// RFC 4271 §6.8: an OPEN has just moved this connection to `OpenConfirm`,
@@ -1197,18 +1221,16 @@ fn log_notification(peer: IpAddr, n: &NotificationMessage) {
         && n.data.len() >= 2
     {
         let (inner_code, inner_subcode) = (n.data[0], n.data[1]);
-        info!(
-            peer = %peer, code = n.error_code, subcode = n.error_subcode,
+        info!(peer = %peer, code = n.error_code, subcode = n.error_subcode,
             hard_reset_code = inner_code, hard_reset_subcode = inner_subcode,
             shutdown_message = shutdown_text(inner_code, inner_subcode, &n.data[2..]),
-            "received notification"
+            evt = "received-notification", "received notification"
         );
         return;
     }
-    info!(
-        peer = %peer, code = n.error_code, subcode = n.error_subcode,
+    info!(peer = %peer, code = n.error_code, subcode = n.error_subcode,
         shutdown_message = shutdown_text(n.error_code, n.error_subcode, &n.data),
-        "received notification"
+        evt = "received-notification", "received notification"
     );
 }
 
@@ -1219,6 +1241,8 @@ type SessionReader = FramedRead<OwnedReadHalf, BgpCodec>;
 pub(crate) struct SessionWriter {
     inner: FramedWrite<OwnedWriteHalf, BgpCodec>,
     send_hold: Option<Duration>,
+    /// Peer address text, the scope of the send-hold timer events (#2035).
+    peer: String,
     expired: bool,
 }
 
@@ -1227,6 +1251,7 @@ impl SessionWriter {
         Self {
             inner: FramedWrite::new(half, BgpCodec::default()),
             send_hold: None,
+            peer: String::new(),
             expired: false,
         }
     }
@@ -1271,6 +1296,16 @@ fn send_hold_expired(peer: IpAddr, writer: &mut SessionWriter) {
         peer = %peer, code = ErrorCode::SendHoldTimerExpired as u8,
         "send hold timer expired"
     );
+    nos_log_client::emit(nos_proto::EventKind::TimerFired {
+        timer: nos_proto::TimerId::BgpSendHold,
+        scope: peer.to_string(),
+    });
+    nos_log_client::emit(nos_proto::EventKind::BgpNotification {
+        peer: peer.to_string(),
+        sent: true,
+        code: ErrorCode::SendHoldTimerExpired as u8,
+        subcode: 0,
+    });
     let mut buf = bytes::BytesMut::new();
     let mut codec = writer.encoder().clone();
     let msg = BgpMessage::Notification(NotificationMessage {
@@ -1527,9 +1562,8 @@ async fn handle_command(
                     return None;
                 }
                 Err(error) => {
-                    warn!(
-                        peer = %peer.remote_address, %error,
-                        "failed to update tcp-ao keys in place, resetting session"
+                    warn!(peer = %peer.remote_address, %error,
+                        evt = "failed-to-update-tcp-ao-keys-in-place-resetting-session", "failed to update tcp-ao keys in place, resetting session"
                     );
                     FsmCommand::Cease {
                         subcode: CeaseSubcode::OtherConfigurationChange,
@@ -1574,9 +1608,8 @@ async fn handle_command(
                 }),
             )
             .await;
-            info!(
-                peer = %peer.remote_address, subcode = subcode as u8, hard_reset,
-                "sent cease notification"
+            info!(peer = %peer.remote_address, subcode = subcode as u8, hard_reset,
+                evt = "sent-cease-notification", "sent cease notification"
             );
             Some(FsmOutcome::NotificationSent {
                 code: ErrorCode::Cease as u8,
@@ -1712,10 +1745,9 @@ async fn report_established(
         .filter(|(_, d)| d.rx || d.tx)
         .map(|(f, d)| format!("{} {}", f.as_str(), d.as_str()))
         .collect();
-    info!(
-        peer = %peer.remote_address,
+    info!(peer = %peer.remote_address,
         families = ?AddressFamily::ALL.into_iter().filter(|f| negotiated_afs.contains(f)).map(|f| f.as_str()).collect::<Vec<_>>(),
-        "address families negotiated"
+        evt = "address-families-negotiated", "address families negotiated"
     );
     // RFC 7911 §5: each direction on its own — the
     // decoder reads ids only where we receive them, the
@@ -1737,22 +1769,20 @@ async fn report_established(
         }
     }
     if slot.peer.add_path.is_some() {
-        info!(
-            peer = %peer.remote_address,
+        info!(peer = %peer.remote_address,
             ipv4 = add_path[0].as_str(),
             ipv6 = add_path[1].as_str(),
             vpnv4 = add_path[2].as_str(),
             vpnv6 = add_path[3].as_str(),
             vpnv4_flowspec = add_path[4].as_str(),
             vpnv6_flowspec = add_path[5].as_str(),
-            "add-path negotiated"
+            evt = "add-path-negotiated", "add-path negotiated"
         );
     }
     if let Some(ours) = negotiated_role {
-        info!(
-            peer = %peer.remote_address, local = ours.as_str(),
+        info!(peer = %peer.remote_address, local = ours.as_str(),
             remote = ours.counterpart().as_str(),
-            "bgp role negotiated"
+            evt = "bgp-role-negotiated", "bgp role negotiated"
         );
     }
     // Must be set before any further UPDATE is
@@ -1767,14 +1797,14 @@ async fn report_established(
     writer.encoder_mut().extended = *extended_message;
     info!(
         extended_message = *extended_message,
+        evt = "extended-message-negotiated",
         "extended message negotiated"
     );
     if let Some(g) = gr_negotiated {
-        info!(
-            peer = %peer.remote_address, restart_time = g.time,
+        info!(peer = %peer.remote_address, restart_time = g.time,
             notification = g.notification, restarting = g.restart,
             families = ?g.families(),
-            "graceful restart negotiated"
+            evt = "graceful-restart-negotiated", "graceful restart negotiated"
         );
     }
     // `peer_established` queues the initial dump and,
@@ -1786,9 +1816,8 @@ async fn report_established(
     rib.set_peer_damping(peer.remote_address, peer.damping);
     rib.set_peer_soft_reconfig(peer.remote_address, slot.soft_reconfig());
     slot.set_refresh_caps(*route_refresh, *enhanced_refresh);
-    info!(
-        peer = %peer.remote_address, route_refresh = *route_refresh,
-        enhanced_refresh = *enhanced_refresh, "route refresh capability"
+    info!(peer = %peer.remote_address, route_refresh = *route_refresh,
+        enhanced_refresh = *enhanced_refresh, evt = "route-refresh-capability", "route refresh capability"
     );
     rib.set_peer_max_prefix(peer.remote_address, slot.peer.maximum_prefix);
     rib.set_peer_asn(peer.remote_address, *remote_asn);
@@ -1879,6 +1908,12 @@ async fn report_established(
         peer = %peer.remote_address, remote_asn, remote_bgp_id = %remote_bgp_id,
         role = ?role, "bgp session established"
     );
+    nos_log_client::emit(nos_proto::EventKind::BgpSession {
+        peer: peer.remote_address.to_string(),
+        from: "OpenConfirm".into(),
+        to: "Established".into(),
+        reason: String::new(),
+    });
     true
 }
 
@@ -1917,9 +1952,8 @@ async fn run_actions(
                 )
                 .await;
                 notification_sent = Some((code, subcode));
-                info!(
-                    peer = %cx.peer.remote_address, code, subcode, data_len,
-                    "sent notification"
+                info!(peer = %cx.peer.remote_address, code, subcode, data_len,
+                    evt = "sent-notification", "sent notification"
                 );
             }
             Action::ArmHoldTimer(d) => {
@@ -1948,6 +1982,7 @@ async fn run_actions(
                     .await;
                     return (notification_sent, false, true);
                 }
+                writer.peer = cx.peer.remote_address.to_string();
                 writer.send_hold = send_hold_time(
                     cx.peer.send_hold_time,
                     timers.negotiated_hold_time.unwrap_or(0),

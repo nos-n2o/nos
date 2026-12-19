@@ -1963,6 +1963,7 @@ dependencies = [
  "nos-daemon",
  "nos-dns",
  "nos-dylib",
+ "nos-log-client",
  "nos-pki",
  "nos-proto",
  "nos-rpl",

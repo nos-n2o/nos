@@ -4,8 +4,6 @@
 //! through the VRF (`rt1`, where `eth0` lives). The kernel (`tc filter show`)
 //! and the collector's decoded lines are the oracle.
 
-use std::time::Duration;
-
 use anyhow::{bail, ensure};
 use nos_proto::schema::{SflowCollector, SflowSettings};
 
@@ -58,18 +56,14 @@ async fn tc_show(w: &World) -> anyhow::Result<String> {
 
 /// Waits until the tc listing does (`present`) or does not contain `needle`.
 async fn tc_has(w: &World, needle: &str, present: bool) -> anyhow::Result<()> {
-    let mut last = String::new();
-    for _ in 0..30 {
-        last = tc_show(w).await?;
-        if last.contains(needle) == present {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!(
-        "`tc filter show dev eth1 ingress` never {} {needle:?}: {last}",
-        if present { "listed" } else { "stopped listing" }
-    )
+    let what = format!(
+        "`tc filter show dev eth1 ingress` {} {needle:?}",
+        if present { "lists" } else { "stops listing" }
+    );
+    crate::poll::until(30, &what, || async {
+        Ok((tc_show(w).await?.contains(needle) == present).then_some(()))
+    })
+    .await
 }
 
 /// The CSV lines `sflowtool -l` printed, split into fields.
@@ -103,20 +97,30 @@ async fn flow_samples(a: &Router) -> anyhow::Result<u64> {
         .unwrap_or(0))
 }
 
-/// The flow sample count once it stops moving: samples of earlier traffic
-/// (a fresh veth sends ND and MLD for a while) may still be on their way.
-async fn settled(a: &Router) -> anyhow::Result<u64> {
-    let mut last = flow_samples(a).await?;
-    for _ in 0..10 {
-        // timer: psample queue drain, 1 s
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        let now = flow_samples(a).await?;
-        if now == last {
-            return Ok(now);
-        }
-        last = now;
-    }
-    bail!("flow samples never stopped growing (last {last})")
+/// ICMP FLOW lines from router-b that the collector holds.
+async fn icmp_flows(w: &World) -> anyhow::Result<usize> {
+    Ok(lines(w)
+        .await?
+        .iter()
+        .filter(|f| {
+            f.len() > 12
+                && f[0] == "FLOW"
+                && f[1] == IP_A
+                && f[9] == IP_B
+                && f[10] == IP_A
+                && f[11] == "1"
+        })
+        .count())
+}
+
+/// Waits until the collector holds at least `n` ICMP flow samples (failure bound 30 s).
+async fn wait_icmp_flows(w: &World, n: usize) -> anyhow::Result<()> {
+    crate::poll::until(
+        30,
+        &format!("the collector holds {n} ICMP flow samples"),
+        || async { Ok((icmp_flows(w).await? >= n).then_some(())) },
+    )
+    .await
 }
 
 /// `count` pings from router-b to router-a, out of `eth1`.
@@ -229,43 +233,43 @@ async fn steps(w: &World) -> anyhow::Result<()> {
     })
     .await?;
     let want_in = ix.to_string();
-    let mut seen = false;
-    for _ in 0..20 {
-        seen = lines(w).await?.iter().any(|f| {
-            f.len() > 12
-                && f[0] == "FLOW"
-                && f[1] == IP_A
-                && f[2] == want_in
-                && f[9] == IP_B
-                && f[10] == IP_A
-                && f[11] == "1"
-        });
-        if seen {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    if !seen {
+    let seen = crate::poll::until(20, "an ICMP FLOW from router-b", || async {
+        Ok(lines(w)
+            .await?
+            .iter()
+            .any(|f| {
+                f.len() > 12
+                    && f[0] == "FLOW"
+                    && f[1] == IP_A
+                    && f[2] == want_in
+                    && f[9] == IP_B
+                    && f[10] == IP_A
+                    && f[11] == "1"
+            })
+            .then_some(()))
+    })
+    .await;
+    if seen.is_err() {
         let logs = w.dock.logs(SFLOW_COLLECTOR).await.unwrap_or_default();
         bail!("sflowtool decoded no ICMP FLOW from {IP_B} on ifindex {ix}:\n{logs}");
     }
 
     log("counter samples within two polling intervals");
-    let mut cntr = false;
-    for _ in 0..15 {
-        cntr = lines(w).await?.iter().any(|f| {
-            f.len() > 8
-                && f[0] == "CNTR"
-                && f[1] == IP_A
-                && f[2] == want_in
-                && f[7].parse::<u64>().is_ok_and(|n| n > 0)
-        });
-        if cntr {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    if !cntr {
+    let cntr = crate::poll::until(15, "a CNTR sample", || async {
+        Ok(lines(w)
+            .await?
+            .iter()
+            .any(|f| {
+                f.len() > 8
+                    && f[0] == "CNTR"
+                    && f[1] == IP_A
+                    && f[2] == want_in
+                    && f[7].parse::<u64>().is_ok_and(|n| n > 0)
+            })
+            .then_some(()))
+    })
+    .await;
+    if cntr.is_err() {
         let logs = w.dock.logs(SFLOW_COLLECTOR).await.unwrap_or_default();
         bail!("no CNTR with ifInOctets > 0 for ifindex {ix}:\n{logs}");
     }
@@ -274,14 +278,20 @@ async fn steps(w: &World) -> anyhow::Result<()> {
     log("rate 1000000: the filter follows and no new flow sample shows");
     set(a, settings(1_000_000, &["eth1"])).await?;
     tc_has(w, "sample rate 1/1000000", true).await?;
-    let before = settled(a).await?;
+    // Order, not a window (#2035). The collector gets samples in packet order,
+    // so one marker ping sampled at rate 1 comes AFTER any sample the 20 pings
+    // at 1 in 1000000 could have made. ND/MLD noise is not ICMP from router-b,
+    // so count only those: the 10 pings of the first burst, then the marker.
+    wait_icmp_flows(w, 10).await?;
     burst(w, 20).await?;
-    // quiet: unit test, a sample of 20 packets at 1 in 1000000 is never expected
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    let after = flow_samples(a).await?;
+    set(a, settings(1, &["eth1"])).await?;
+    tc_has(w, &format!("sample rate 1/1 group {GROUP}"), true).await?;
+    burst(w, 1).await?;
+    wait_icmp_flows(w, 11).await?;
+    let n = icmp_flows(w).await?;
     ensure!(
-        after == before,
-        "flow samples kept growing at 1 in 1000000: {before} -> {after}\n{}",
+        n == 11,
+        "ICMP flow samples at 1 in 1000000 plus one marker: {n}, expected 11\n{}",
         tc_show(w).await?
     );
 

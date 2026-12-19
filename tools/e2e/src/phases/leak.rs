@@ -14,6 +14,7 @@ use reqwest::Method;
 use serde_json::Value;
 
 use super::ping::eth1;
+use crate::events::RoutePat;
 use crate::router::{log, Router, A, B};
 use crate::world::World;
 
@@ -329,8 +330,15 @@ pub async fn route_leak(w: &mut World) -> anyhow::Result<()> {
         Ok(())
     })
     .await?;
-    let added = format!("added route prefix={P1} .*source=Some(Leak)");
-    let base_added = a.count(&added);
+    let added = RoutePat {
+        prefix: P1,
+        installed: true,
+        source: Some("Leak"),
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    let base_added = a.events.cursor();
 
     log("leak-src and leak-dst import each other, leak-3 imports leak-dst");
     a.edit(leak_config).await?;
@@ -339,7 +347,7 @@ pub async fn route_leak(w: &mut World) -> anyhow::Result<()> {
         leaked_from(v, P1, SRC) && leaked_from(v, LOOP, SRC) && candidate(v, P2, "Leak").is_none()
     })
     .await?;
-    a.wait_new(&added, base_added, 30).await?;
+    a.wait_route_pat(base_added, &added, 30).await?;
     let (src_vrf, _) = vrf_of(a, SRC).await?;
     let (_, dst_id) = vrf_of(a, DST).await?;
     let kernel = ip(w, &["route", "show", "table", &dst_id.to_string()]).await?;
@@ -374,19 +382,33 @@ pub async fn route_leak(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
 
     log("a nos-ribd of leak-src killed: leak-dst keeps the leaked routes");
-    let removed_loop = format!("removed route prefix={LOOP} ");
-    let base_removed = a.count(&removed_loop);
+    let removed_loop = RoutePat {
+        prefix: LOOP,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    let base_removed = a.events.cursor();
     let snapshot = format!("leaked routes snapshot table={DST} from={SRC}");
     let base_snapshot = a.count(&snapshot);
     w.dock
         .kill_process_matching("router-a", "nos-ribd", &format!("--table {SRC}"))
         .await?;
     a.wait_new(&snapshot, base_snapshot, 90).await?;
-    a.assert_absent(&removed_loop, base_removed).await?;
+    a.assert_no_route_pat(base_removed, &removed_loop)?;
 
     log("the source static removed: it leaves leak-dst");
-    let removed = format!("removed route prefix={P1} ");
-    let base_removed = a.count(&removed);
+    let removed = RoutePat {
+        prefix: P1,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    let base_removed = a.events.cursor();
     a.edit(|c| {
         for s in &mut c.static_routing_instances {
             if s.name == SRC {
@@ -396,7 +418,7 @@ pub async fn route_leak(w: &mut World) -> anyhow::Result<()> {
         Ok(())
     })
     .await?;
-    a.wait_new(&removed, base_removed, 60).await?;
+    a.wait_route_pat(base_removed, &removed, 60).await?;
     a.wait_state(&dst_routes, 30, |v| candidate(v, P1, "Leak").is_none())
         .await?;
 

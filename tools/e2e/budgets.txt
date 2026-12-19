@@ -45,11 +45,11 @@ vpn-export-chunked 70
 evpn-fdb 120
 evpn-esi 190
 evpn-esi-srl 240
-evpn-esi-auto 100
-evpn-dataplane 140
+evpn-esi-auto 170
+evpn-dataplane 200
 evpn-v6 120
 evpn-l3 130
-evpn-l3-chunked 280
+evpn-l3-chunked 400
 evpn-oism 150
 evpn-oism-ipmg 180
 evpn-oism-peg 120

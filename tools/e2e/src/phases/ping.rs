@@ -54,21 +54,28 @@ pub async fn ping(w: &mut World) -> anyhow::Result<()> {
         r#"{{"host":"{IP_PEER}","routing_table":"rt1","count":3,"interval_ms":200,"timeout_ms":1000}}"#
     );
     // The kernel needs a moment to put the address on the veth.
-    let mut last = String::new();
-    for _ in 0..30 {
-        let (s, body) = probe(a, "ping", &ok).await?;
-        if s == 200 && events(&body, "reply") == 3 {
-            last.clear();
-            if !body.contains("\"loss_permille\":0") {
-                bail!("loss not 0: {body}");
+    let last = std::cell::RefCell::new(String::new());
+    let got = crate::poll::until(
+        30,
+        &format!("ping {IP_PEER} in rt1 gets 3 replies"),
+        || async {
+            let (s, body) = probe(a, "ping", &ok).await?;
+            if s == 200 && events(&body, "reply") == 3 {
+                if !body.contains("\"loss_permille\":0") {
+                    bail!("loss not 0: {body}");
+                }
+                return Ok(Some(()));
             }
-            break;
-        }
-        last = format!("{s}: {body}");
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
-    if !last.is_empty() {
-        bail!("ping {IP_PEER} in rt1 never got 3 replies: {last}");
+            *last.borrow_mut() = format!("{s}: {body}");
+            Ok(None)
+        },
+    )
+    .await;
+    if got.is_err() {
+        bail!(
+            "ping {IP_PEER} in rt1 never got 3 replies: {}",
+            last.borrow()
+        );
     }
 
     log("without the routing table the same ping fails: the VRF binding is real");
@@ -150,10 +157,14 @@ pub async fn ping(w: &mut World) -> anyhow::Result<()> {
         bail!("count 101: status {s}");
     }
 
-    if a.count("probe session started") == 0 {
-        bail!("no 'probe session started' line in router-a's log");
+    // `nos-probed` never restarted: a panic aborts it and the watchdog starts a
+    // second one, which sends a second `DaemonReady` (#2035).
+    let starts = a.events.count_since(crate::events::Cursor::START, |e| {
+        e.source.starts_with("nos-probed") && matches!(e.kind, nos_proto::EventKind::DaemonReady)
+    });
+    if starts != 1 {
+        bail!("nos-probed sent {starts} DaemonReady events, expected 1 (it restarted?)");
     }
-    a.assert_absent("panic", 0).await?;
 
     // Restore: the links are plain wires other phases make again.
     w.unlink_veths().await;

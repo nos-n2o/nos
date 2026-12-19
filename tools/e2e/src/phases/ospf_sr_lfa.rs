@@ -383,21 +383,34 @@ async fn explicit_path(
 /// `ping -I vrf100` from router-a, requiring no loss.
 async fn ping_a(w: &World, dst: &str, count: u32) -> anyhow::Result<()> {
     let c = count.to_string();
-    let out = w
-        .dock
-        .in_netns(
-            HOST_IMAGE,
-            "router-a",
-            &[
-                "ping", "-I", RLFA_VRF, "-c", &c, "-i", "0.3", "-W", "2", dst,
-            ],
-        )
-        .await?;
-    anyhow::ensure!(
-        out.contains(" 0% packet loss"),
-        "router-a: ping {dst} lost packets: {out}"
-    );
-    Ok(())
+    // The label path programs router by router: a ping that loses everything just after
+    // router-a's own ILM is up is the state still converging, so it is retried (#2035).
+    let last = std::cell::RefCell::new(String::new());
+    crate::poll::until(60, &format!("router-a: lossless ping to {dst}"), || async {
+        let out = w
+            .dock
+            .in_netns(
+                HOST_IMAGE,
+                "router-a",
+                &[
+                    "ping", "-I", RLFA_VRF, "-c", &c, "-i", "0.3", "-W", "2", dst,
+                ],
+            )
+            .await;
+        match out {
+            Ok(o) if o.contains(" 0% packet loss") => Ok(Some(())),
+            Ok(o) => {
+                *last.borrow_mut() = o;
+                Ok(None)
+            }
+            Err(e) => {
+                *last.borrow_mut() = format!("{e:#}");
+                Ok(None)
+            }
+        }
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("{e:#}; last ping: {}", last.borrow()))
 }
 
 /// RFC 9350 flexible algorithm over RFC 8665 segment routing (#1823,
@@ -470,9 +483,15 @@ pub async fn ospf_flex_algo(w: &mut World) -> anyhow::Result<()> {
         })
         .await?;
     log(format!("router-a: {}", sr_of(&v)["flex_definitions"]));
-    a.wait(&format!(
-        "ospf flex-algo participating algorithm=128 fad_router={d_rid}"
-    ))
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "ospf-flex-algo-participating",
+        &[
+            ("algorithm".to_string(), "128".to_string()),
+            ("fad_router".to_string(), d_rid.clone()),
+        ],
+        90,
+    )
     .await?;
 
     // Algorithm 0 (index 4) goes through router-b, algorithm 128 (index 104)
@@ -518,17 +537,19 @@ pub async fn ospf_flex_algo(w: &mut World) -> anyhow::Result<()> {
 
     log("router-d drops its definition: the algorithm stops and its ILM entry goes");
     let removed = format!("removed mpls ilm route table=rt1 label={l128}");
-    let (removed0, stopped0) = (
-        a.count_fresh(&removed).await,
-        a.count("ospf flex-algo stopped algorithm=128"),
-    );
+    let (removed0, stopped0) = (a.count_fresh(&removed).await, a.events.cursor());
     let d = w.get(D)?;
     for iface in ["eth1", "eth2"] {
         d.provision_flags(&diamond_flags(D, 4, iface, None)).await?;
     }
     a.wait_new(&removed, removed0, 60).await?;
-    a.wait_new("ospf flex-algo stopped algorithm=128", stopped0, 30)
-        .await?;
+    a.wait_ms(
+        stopped0,
+        "ospf-flex-algo-stopped",
+        &[("algorithm".to_string(), "128".to_string())],
+        30,
+    )
+    .await?;
     ilm_until(w, "router-a", 30, |o| {
         ilm_line(o, l128).is_none() && ilm_line(o, l0).is_some()
     })
@@ -816,9 +837,15 @@ pub async fn ospfv3_sr(w: &mut World) -> anyhow::Result<()> {
         })
         .await?;
     log(format!("router-a: {}", sr_of(&v)["prefix_sids"]));
-    a.wait(&format!(
-        "ospfv3 flex-algo participating algorithm=128 fad_router={d_rid}"
-    ))
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "ospfv3-flex-algo-participating",
+        &[
+            ("algorithm".to_string(), "128".to_string()),
+            ("fad_router".to_string(), d_rid.clone()),
+        ],
+        90,
+    )
     .await?;
 
     log("labelled routes: inter-area through the ABR's copy, external through the ASBR's SID");
@@ -844,6 +871,34 @@ pub async fn ospfv3_sr(w: &mut World) -> anyhow::Result<()> {
     a.wait(&format!("installed mpls ilm route table=rt1 label={l128} "))
         .await?;
 
+    // The ping needs every hop's ILM: router-b for the algorithm 0 label,
+    // router-c for the algorithm 128 label (no retry: wait for the events, #2035).
+    for (id, label) in [(B, l0), (C, l128)] {
+        let rt = w.get(id)?;
+        rt.events
+            .next(crate::events::Cursor::START, "IlmChanged installed", 90, |e| {
+                matches!(&e.kind, nos_proto::EventKind::IlmChanged { label: got, installed: true, .. }
+                    if *got == label)
+            })
+            .await
+            .with_context(|| format!("{}: ILM for label {label}", rt.name()))?;
+    }
+    // The reply comes back by router-d's route to router-a's loopback: wait for
+    // that kernel route too, so the ping needs no retry (#2035).
+    let (back_rt, a_lo) = (w.get(D)?, format!("{}/128", lo6(1)));
+    back_rt
+        .events
+        .next(
+            crate::events::Cursor::START,
+            "route back to router-a",
+            90,
+            |e| {
+                matches!(&e.kind, nos_proto::EventKind::RouteChanged { prefix, installed: true, .. }
+                if *prefix == a_lo)
+            },
+        )
+        .await
+        .context("router-d: route to router-a's loopback")?;
     log("a ping to d's loopback crosses router-b as MPLS");
     let (b_rx0, c_rx0) = (
         mpls_packets(w, "router-b").await?.0,
@@ -890,16 +945,18 @@ pub async fn ospfv3_sr(w: &mut World) -> anyhow::Result<()> {
 
     log("router-d drops its definition: the algorithm stops and its ILM entry goes");
     let removed = format!("removed mpls ilm route table=rt1 label={l128}");
-    let (removed0, stopped0) = (
-        a.count_fresh(&removed).await,
-        a.count("ospfv3 flex-algo stopped algorithm=128"),
-    );
+    let (removed0, stopped0) = (a.count_fresh(&removed).await, a.events.cursor());
     // Same configuration, no `advertise` on router-d.
     v3_provision(w, "128").await?;
     let a = w.a()?;
     a.wait_new(&removed, removed0, 60).await?;
-    a.wait_new("ospfv3 flex-algo stopped algorithm=128", stopped0, 30)
-        .await?;
+    a.wait_ms(
+        stopped0,
+        "ospfv3-flex-algo-stopped",
+        &[("algorithm".to_string(), "128".to_string())],
+        30,
+    )
+    .await?;
     ilm_until(w, "router-a", 30, |o| {
         ilm_line(o, l128).is_none() && ilm_line(o, l0).is_some()
     })

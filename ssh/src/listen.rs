@@ -190,7 +190,7 @@ impl<S: Source, B: Binder> Listener<S, B> {
         };
         match self.bind(&want).await {
             Ok(b) => {
-                info!(table = %self.spec.table, vrf = %b.vrf, address = %want.address, port = want.port, "ssh listening");
+                info!(table = %self.spec.table, vrf = %b.vrf, address = %want.address, port = want.port, evt = "ssh-listening", "ssh listening");
                 *bound = Some(b);
                 last_problem.clear();
             }

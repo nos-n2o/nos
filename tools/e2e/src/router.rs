@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use crate::consts::*;
 use crate::docker::{ContainerSpec, Dock};
+use crate::events::Events;
 use crate::lab::Addr;
 use crate::logs::Logs;
 use crate::rest::Rest;
@@ -57,6 +58,66 @@ fn replace_ospfv3_profiles(config: &mut Config, op: &ConfigOp) {
         list.clear();
     }
 }
+
+/// Daemon ticks a wait can sit behind (#2035): a state a daemon only learns on its own tick
+/// (no config diff or event reaches it) shows up late by up to one tick. The failure bound of
+/// every state or event wait is therefore never below `TICK_FLOOR_SECS`; a bound shorter than a
+/// tick is a flake. `(daemon, source file, constant, seconds)`; a unit test reads each constant.
+#[cfg(test)]
+pub const DAEMON_TICKS: &[(&str, &str, &str, u64)] = &[
+    ("nos-fdbd", "fdb/src/fdb.rs", "pub const TICK", 60),
+    (
+        "nos-interfaced",
+        "interface/src/reconcile.rs",
+        "const REAPPLY_INTERVAL",
+        10,
+    ),
+    (
+        "nos-bgpd",
+        "bgp/src/reconcile.rs",
+        "const REAPPLY_INTERVAL",
+        60,
+    ),
+    (
+        "nos-lacpd",
+        "lacp/src/reconcile.rs",
+        "const REAPPLY_INTERVAL",
+        60,
+    ),
+    (
+        "nos-lldpd",
+        "lldp/src/reconcile.rs",
+        "const REAPPLY_INTERVAL",
+        60,
+    ),
+    (
+        "nos-acld",
+        "acl/src/reconcile.rs",
+        "const REAPPLY_INTERVAL",
+        60,
+    ),
+    (
+        "nos-ospfd",
+        "ospf/src/reconcile.rs",
+        "const REAPPLY_INTERVAL",
+        60,
+    ),
+    (
+        "nos-bfdd",
+        "bfd/src/micro_sessions.rs",
+        "const REAPPLY_INTERVAL",
+        60,
+    ),
+    (
+        "nos-radvd",
+        "radv/src/reconcile.rs",
+        "const REAPPLY_INTERVAL",
+        10,
+    ),
+];
+
+/// The smallest failure bound of a state or event wait: the longest daemon tick plus slack.
+pub const TICK_FLOOR_SECS: u64 = 70;
 
 pub fn log(msg: impl AsRef<str>) {
     eprintln!("[nos-e2e] {}", msg.as_ref());
@@ -159,7 +220,7 @@ impl Id {
 /// leaves both sides Idle that long whenever a fresh start or a config change
 /// loses RFC 4271 §6.8 collision resolution; a few seconds makes the retry —
 /// and so every "session (re-)established" wait — fast.
-const CONNECT_RETRY_SECS: &str = "3";
+const CONNECT_RETRY_SECS: &str = "1";
 
 /// Hello and dead interval the harness gives every OSPF/OSPFv3 profile and
 /// virtual link it creates without a timer (#1751): adjacencies form in a few
@@ -321,6 +382,8 @@ fn ready_line(name: &str, rest: Duration, settled: Duration) -> String {
 pub struct Router {
     pub id: Id,
     pub logs: Logs,
+    /// The typed event stream (`GET /v1/events`, #2035).
+    pub events: Events,
     pub rest: Rest,
 }
 
@@ -338,6 +401,7 @@ impl Router {
         Ok(Self {
             id,
             logs: Logs::follow(rest.clone()),
+            events: Events::follow(rest.clone()),
             rest,
         })
     }
@@ -669,6 +733,7 @@ impl Router {
         secs: u64,
         pred: impl Fn(&Value) -> bool,
     ) -> anyhow::Result<Value> {
+        let secs = secs.max(TICK_FLOOR_SECS);
         let mut last = String::new();
         poll(Duration::from_secs(secs), async || {
             let reply = self.rest(Method::GET, path, None).await;
@@ -868,6 +933,463 @@ impl Router {
         )
         .await
         .map(|(_, body)| body)
+    }
+
+    /// Waits for the typed event "`protocol` neighbor `neighbor` on `link` reached Full"
+    /// (any time since attach: like the log wait it replaces, #2035).
+    pub async fn wait_ospf_full(
+        &self,
+        protocol: &str,
+        link: &str,
+        neighbor: &str,
+    ) -> anyhow::Result<()> {
+        self.events
+            .next(
+                crate::events::Cursor::START,
+                &format!("{protocol} neighbor {neighbor} Full on {link}"),
+                90,
+                |e| {
+                    matches!(&e.kind, nos_proto::EventKind::OspfNeighborFull { protocol: p, link: l, neighbor: n }
+                        if p == protocol && l == link && n == neighbor)
+                },
+            )
+            .await
+            .map(drop)
+    }
+
+    /// Like [`Self::wait_ospf_full`], taking the link as the old log pattern spelled it
+    /// (`link=eth0.0` or `link=broadcast-domain:x`).
+    pub async fn wait_full(
+        &self,
+        protocol: &str,
+        link: impl AsRef<str>,
+        neighbor: impl AsRef<str>,
+    ) -> anyhow::Result<()> {
+        let link = link.as_ref();
+        self.wait_ospf_full(
+            protocol,
+            link.strip_prefix("link=").unwrap_or(link),
+            neighbor.as_ref(),
+        )
+        .await
+    }
+
+    /// Waits for the typed `RouteChanged` event of `prefix` (any time since attach, like
+    /// the log wait it replaces). `source` is matched inside the source name, `None`
+    /// fields are not checked.
+    pub async fn wait_route(
+        &self,
+        prefix: impl AsRef<str>,
+        installed: bool,
+        source: Option<&str>,
+        next_hops: Option<u32>,
+        backup: Option<bool>,
+        discard: Option<bool>,
+    ) -> anyhow::Result<()> {
+        let prefix = prefix.as_ref();
+        self.events
+            .next(
+                crate::events::Cursor::START,
+                &format!("route {prefix} installed={installed}"),
+                90,
+                |e| {
+                    matches!(&e.kind, nos_proto::EventKind::RouteChanged {
+                        prefix: got, installed: inst, source: src, backup: bk, discard: dc, next_hops: nh, ..
+                    } if (got == prefix || (!prefix.contains('/') && got.starts_with(&format!("{prefix}/")))) && *inst == installed
+                        && source.is_none_or(|x| src.contains(x))
+                        && next_hops.is_none_or(|x| *nh == x)
+                        && backup.is_none_or(|x| *bk == x)
+                        && discard.is_none_or(|x| *dc == x))
+                },
+            )
+            .await
+            .map(drop)
+    }
+
+    /// Waits for a typed `OspfLsa` event (any time since attach, like the log wait it
+    /// replaces); `None` fields are not checked.
+    pub async fn wait_lsa(
+        &self,
+        protocol: &str,
+        op: nos_proto::LsaOp,
+        lsa_type: Option<u32>,
+        link_state_id: Option<&str>,
+        advertising_router: Option<&str>,
+        neighbor: Option<&str>,
+    ) -> anyhow::Result<()> {
+        self.wait_lsa_since(
+            crate::events::Cursor::START,
+            protocol,
+            op,
+            lsa_type,
+            link_state_id,
+            advertising_router,
+            neighbor,
+            90,
+        )
+        .await
+    }
+
+    /// Like [`Self::wait_lsa`], for events after `from` (a cursor taken before the
+    /// stimulus, the typed twin of a baseline count) within `secs`.
+    #[allow(clippy::too_many_arguments, reason = "one argument per event field")]
+    pub async fn wait_lsa_since(
+        &self,
+        from: crate::events::Cursor,
+        protocol: &str,
+        op: nos_proto::LsaOp,
+        lsa_type: Option<u32>,
+        link_state_id: Option<&str>,
+        advertising_router: Option<&str>,
+        neighbor: Option<&str>,
+        secs: u64,
+    ) -> anyhow::Result<()> {
+        self.events
+            .next(
+                from,
+                &format!("{protocol} lsa {op:?} type {lsa_type:?}"),
+                secs,
+                |e| {
+                    matches!(&e.kind, nos_proto::EventKind::OspfLsa {
+                        protocol: p, op: o, lsa_type: t, link_state_id: id, advertising_router: adv, neighbor: n, ..
+                    } if p == protocol && *o == op
+                        && lsa_type.is_none_or(|x| *t == x)
+                        && link_state_id.is_none_or(|x| id == x)
+                        && advertising_router.is_none_or(|x| adv == x)
+                        && neighbor.is_none_or(|x| n.as_deref() == Some(x)))
+                },
+            )
+            .await
+            .map(drop)
+    }
+
+    /// Waits for a typed `OspfNeighborState` event (`state`: `init`, `two-way`, `down`);
+    /// the link is taken as the old log pattern spelled it.
+    pub async fn wait_neighbor_state(
+        &self,
+        protocol: &str,
+        link: impl AsRef<str>,
+        neighbor: impl AsRef<str>,
+        state: &str,
+    ) -> anyhow::Result<()> {
+        let link = link.as_ref();
+        let link = link.strip_prefix("link=").unwrap_or(link);
+        let neighbor = neighbor.as_ref();
+        self.events
+            .next(
+                crate::events::Cursor::START,
+                &format!("{protocol} neighbor {neighbor} {state} on {link}"),
+                90,
+                |e| {
+                    matches!(&e.kind, nos_proto::EventKind::OspfNeighborState {
+                        protocol: got_p, link: got_l, neighbor: got_n, state: got_st
+                    } if got_p == protocol && got_l == link && got_n.as_deref() == Some(neighbor) && got_st == state)
+                },
+            )
+            .await
+            .map(drop)
+    }
+
+    /// Waits for a typed `OspfInterfaceRole` event; `dr` and `bdr` are checked when given.
+    pub async fn wait_role(
+        &self,
+        protocol: &str,
+        link: impl AsRef<str>,
+        role: &str,
+        dr: Option<&str>,
+        bdr: Option<&str>,
+    ) -> anyhow::Result<()> {
+        let link = link.as_ref();
+        let link = link.strip_prefix("link=").unwrap_or(link);
+        self.events
+            .next(
+                crate::events::Cursor::START,
+                &format!("{protocol} interface {link} became {role}"),
+                90,
+                |e| {
+                    matches!(&e.kind, nos_proto::EventKind::OspfInterfaceRole {
+                        protocol: got_p, link: got_l, role: got_r, dr: got_dr, bdr: got_bdr
+                    } if got_p == protocol && got_l == link && got_r == role
+                        && dr.is_none_or(|x| got_dr == x)
+                        && bdr.is_none_or(|x| got_bdr.as_deref() == Some(x)))
+                },
+            )
+            .await
+            .map(drop)
+    }
+
+    /// Like [`Self::wait_ospf_full`], but only for events after `from` (a cursor taken
+    /// before the stimulus, the typed twin of a baseline count).
+    pub async fn wait_full_since(
+        &self,
+        from: crate::events::Cursor,
+        protocol: &str,
+        link: &str,
+        neighbor: &str,
+        secs: u64,
+    ) -> anyhow::Result<()> {
+        self.events
+            .next(
+                from,
+                &format!("{protocol} neighbor {neighbor} Full on {link}"),
+                secs,
+                |e| {
+                    matches!(&e.kind, nos_proto::EventKind::OspfNeighborFull {
+                    protocol: got_p, link: got_l, neighbor: got_n
+                } if got_p == protocol && got_l == link && got_n == neighbor)
+                },
+            )
+            .await
+            .map(drop)
+    }
+
+    /// Fails when the neighbor reached Full after `from`.
+    pub fn assert_no_full_since(
+        &self,
+        from: crate::events::Cursor,
+        protocol: &str,
+        link: &str,
+        neighbor: &str,
+    ) -> anyhow::Result<()> {
+        let n = self.events.count_since(from, |e| {
+            matches!(&e.kind, nos_proto::EventKind::OspfNeighborFull {
+                protocol: got_p, link: got_l, neighbor: got_n
+            } if got_p == protocol && got_l == link && got_n == neighbor)
+        });
+        anyhow::ensure!(
+            n == 0,
+            "{}: {neighbor} reached Full {n} time(s) on {link}",
+            self.name()
+        );
+        Ok(())
+    }
+
+    /// Waits for the typed route event `pat` describes after `from`.
+    pub async fn wait_route_pat(
+        &self,
+        from: crate::events::Cursor,
+        pat: &crate::events::RoutePat<'_>,
+        secs: u64,
+    ) -> anyhow::Result<()> {
+        let secs = secs.max(TICK_FLOOR_SECS);
+        self.events
+            .next(
+                from,
+                &format!("route {} installed={}", pat.prefix, pat.installed),
+                secs,
+                |e| pat.matches(e),
+            )
+            .await
+            .map(drop)
+    }
+
+    /// Fails when a route event `pat` describes came after `from`.
+    pub fn assert_no_route_pat(
+        &self,
+        from: crate::events::Cursor,
+        pat: &crate::events::RoutePat<'_>,
+    ) -> anyhow::Result<()> {
+        let n = self.events.count_since(from, |e| pat.matches(e));
+        anyhow::ensure!(
+            n == 0,
+            "{}: {n} unexpected route event(s) for {}",
+            self.name(),
+            pat.prefix
+        );
+        Ok(())
+    }
+
+    /// Waits for the typed milestone `name` after `from` whose fields include every
+    /// `(key, value)` of `want` (see `nos_log_client`: a `tracing` event with `evt = ".."`).
+    pub async fn wait_ms(
+        &self,
+        from: crate::events::Cursor,
+        name: &str,
+        want: &[(String, String)],
+        secs: u64,
+    ) -> anyhow::Result<()> {
+        let secs = secs.max(TICK_FLOOR_SECS);
+        self.events
+            .next(from, &format!("milestone {name} {want:?}"), secs, |e| {
+                crate::events::milestone_matches(e, name, want)
+            })
+            .await
+            .map(drop)
+    }
+
+    /// After a routing daemon restarted: waits for its initial route snapshot
+    /// (`name`), and when that snapshot is empty (it drops the stale routes) for the
+    /// table's next kernel apply, so a later "route present" read is the re-learned
+    /// route, not the old one (#2035).
+    pub async fn wait_snapshot_applied(
+        &self,
+        from: crate::events::Cursor,
+        name: &str,
+        secs: u64,
+    ) -> anyhow::Result<()> {
+        let m = self
+            .events
+            .next(from, &format!("milestone {name}"), secs, |e| {
+                crate::events::milestone_matches(e, name, &[])
+            })
+            .await?;
+        let empty = matches!(&m.ev.kind, nos_proto::EventKind::Milestone { fields, .. }
+            if fields.iter().any(|(k, v)| k == "routes" && v == "0"));
+        if !empty {
+            return Ok(());
+        }
+        // Both daemons run in one container: `emitted_ms` orders their events.
+        self.events
+            .next(
+                from,
+                "rib-kernel-applied after the empty snapshot",
+                secs,
+                |e| {
+                    e.emitted_ms >= m.ev.emitted_ms
+                        && crate::events::milestone_matches(e, "rib-kernel-applied", &[])
+                },
+            )
+            .await
+            .map(drop)
+    }
+
+    /// Fails when the milestone `name` (fields `want`) came after `from`: the typed twin of
+    /// `assert_absent` on a log line (#2035).
+    pub fn assert_no_ms(
+        &self,
+        from: crate::events::Cursor,
+        name: &str,
+        want: &[(String, String)],
+    ) -> anyhow::Result<()> {
+        let n = self
+            .events
+            .count_since(from, |e| crate::events::milestone_matches(e, name, want));
+        anyhow::ensure!(
+            n == 0,
+            "{}: {n} unexpected {name} event(s) {want:?}",
+            self.name()
+        );
+        Ok(())
+    }
+
+    /// How many times a BGP session of this router reached Established (typed
+    /// `BgpSession` events since attach): the typed twin of counting the log line.
+    pub fn count_established(&self) -> usize {
+        self.events.count_since(crate::events::Cursor::START, |e| {
+            matches!(&e.kind, nos_proto::EventKind::BgpSession { to, .. } if to == "Established")
+        })
+    }
+
+    /// Waits until more sessions reached Established than `baseline`
+    /// (a [`Self::count_established`] taken before the stimulus).
+    pub async fn wait_established_after(&self, baseline: usize, secs: u64) -> anyhow::Result<()> {
+        crate::poll::until(
+            secs,
+            &format!("{}: a new BGP session Established", self.name()),
+            || async {
+                self.events.check()?;
+                Ok((self.count_established() > baseline).then_some(()))
+            },
+        )
+        .await
+    }
+
+    /// Steady-state check on protocol time, not wall time (#2035): after `from`,
+    /// waits for `hellos` accepted Hellos of `proto` (`ospf` or `ospfv3`; the
+    /// daemon's own clock of the protocol), then fails when an event `bad` accepts
+    /// came in that span. `secs` is only the failure bound.
+    pub async fn quiet_over_hellos(
+        &self,
+        proto: &str,
+        from: crate::events::Cursor,
+        hellos: usize,
+        secs: u64,
+        bad: impl Fn(&nos_proto::TelemetryEvent) -> bool,
+    ) -> anyhow::Result<()> {
+        self.quiet_over_marker(&format!("{proto}-hello-accepted"), from, hellos, secs, bad)
+            .await
+    }
+
+    /// Like [`Self::quiet_over_hellos`] with any milestone as the clock (for example
+    /// `rib-kernel-applied`: every apply of the table to the kernel).
+    pub async fn quiet_over_marker(
+        &self,
+        marker: &str,
+        from: crate::events::Cursor,
+        count: usize,
+        secs: u64,
+        bad: impl Fn(&nos_proto::TelemetryEvent) -> bool,
+    ) -> anyhow::Result<()> {
+        crate::poll::until(
+            secs,
+            &format!("{}: {count} {marker} events", self.name()),
+            || async {
+                self.events.check()?;
+                let n = self
+                    .events
+                    .count_since(from, |e| crate::events::milestone_matches(e, marker, &[]));
+                Ok((n >= count).then_some(()))
+            },
+        )
+        .await?;
+        let n = self.events.count_since(from, bad);
+        anyhow::ensure!(
+            n == 0,
+            "{}: {n} unexpected event(s) during {count} {marker}",
+            self.name()
+        );
+        Ok(())
+    }
+
+    /// No BGP session reaches Established over `dials` connect attempts of this router
+    /// (`bgp-connect-attempt`, one per connect-retry interval, #2035); `secs` bounds the wait.
+    pub async fn quiet_over_dials(
+        &self,
+        from: crate::events::Cursor,
+        dials: usize,
+        secs: u64,
+    ) -> anyhow::Result<()> {
+        self.quiet_over_marker("bgp-connect-attempt", from, dials, secs, |e| {
+            matches!(&e.kind, nos_proto::EventKind::BgpSession { to, .. } if to == "Established")
+        })
+        .await
+    }
+
+    /// The sum of `lsu_floods` over every `proto` interface of this router (the
+    /// `show <proto> interface` counter, #2035).
+    pub async fn lsu_floods(&self, proto: &str) -> anyhow::Result<u64> {
+        let body = self
+            .rest_expect(Method::GET, &format!("/v1/{proto}/interfaces"), None, 200)
+            .await?;
+        let report: Value = serde_json::from_str(&body)?;
+        Ok(report
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|inst| inst["result"].as_array().into_iter().flatten())
+            .filter_map(|i| i["lsu_floods"].as_u64())
+            .sum())
+    }
+
+    /// "Nothing flooded in steady state": the `lsu_floods` counter is the same before
+    /// and after `hellos` accepted Hellos (the marker), instead of a quiet window.
+    pub async fn assert_no_flood_over_hellos(
+        &self,
+        proto: &str,
+        hellos: usize,
+        secs: u64,
+    ) -> anyhow::Result<()> {
+        let before = self.lsu_floods(proto).await?;
+        self.quiet_over_hellos(proto, self.events.cursor(), hellos, secs, |_| false)
+            .await?;
+        let after = self.lsu_floods(proto).await?;
+        anyhow::ensure!(
+            after == before,
+            "{}: {proto} flooded {} LSU group(s) in steady state ({before} -> {after})",
+            self.name(),
+            after - before
+        );
+        Ok(())
     }
 
     // --- logs ---
@@ -1346,6 +1868,28 @@ fn element_key(item: &Value) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    /// Every daemon tick in `DAEMON_TICKS` is the value the daemon's source holds, and the wait
+    /// floor clears the longest one: a new wait cannot be shorter than a tick (#2035).
+    #[test]
+    fn the_wait_floor_clears_every_daemon_tick() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for (daemon, file, decl, secs) in DAEMON_TICKS {
+            let src = std::fs::read_to_string(root.join(file)).unwrap();
+            let line = src
+                .lines()
+                .find(|l| l.trim_start().starts_with(decl))
+                .unwrap_or_else(|| panic!("{daemon}: no `{decl}` in {file}"));
+            assert!(
+                line.contains(&format!("from_secs({secs})")),
+                "{daemon}: `{line}` is not {secs} s, update DAEMON_TICKS"
+            );
+            assert!(
+                *secs < TICK_FLOOR_SECS,
+                "{daemon}: tick {secs} s >= the wait floor"
+            );
+        }
+    }
+
     use nos_proto::{StaticRoute, StaticRoutingInstance};
 
     use super::*;
@@ -1713,7 +2257,7 @@ mod tests {
         }
         assert_eq!(
             config.bgp_instances[0].peer_groups[0].connect_retry_time,
-            Some(3)
+            CONNECT_RETRY_SECS.parse().ok()
         );
         let rest = config.routing_tables[0].rest_api.as_ref().unwrap();
         assert_eq!(rest.address.to_string(), IP_A.s());

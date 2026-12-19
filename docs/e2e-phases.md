@@ -24,6 +24,7 @@ Developer reference for the `nos-e2e` harness (`tools/e2e`): every phase, what i
 | `sandbox-nnp` | Drivers | base, drivers | - | Every daemon is exec'd through `nos-sandbox-exec` (#1211): router-a's `nos-ribd`/`nos-interfaced` run `NoNewPrivs: 1` with `CapEff` NET_ADMIN+NET_RAW, `nos-bgpd` NET_RAW+NET_BIND_SERVICE, `nos-configd`/`nos-logd` none (also `nos-ospfd`: NET_RAW, checked in `ospf`); `nos-sshd` is exempt (`NoNewPrivs: 0`, checked in `ssh-hostkey`). Also (#1217) `Seccomp_filters` = the `nos-watchdogd` baseline + 1 for the sandboxed daemons (+ 0 for `nos-sshd`; the baseline is Docker's default profile, read at run time) and no `exited.*signal: 31` (SIGSYS from the deny-list) in the whole run. |
 | `ntp` | System | base | - | `nos-ntpd` against `nos-ntp-stub` (plain NTP 123-125, NTS-KE 4460) on a noop clock (#1769): first sync steps +3600 s (watchdog mints every IPC leaf again), +2000 s is refused (`panic`), +50 ms slews, KoD `RATE` doubles the poll, `DENY` stops the server, a 10 s falseticker among three is not selected, NTS-KE by fingerprint gives cookies and authenticated NTP, a bad authenticator is dropped and NTS-KE reruns, a wrong fingerprint is refused. The read-only `adjtimex(0)` probe line proves the Linux clock FFI loads; no step is made on the real clock. |
 | `ping` | System | base | - | `POST /v1/ping`, `traceroute`, `mtr` (#1735) over the `eth1` veth with both ends in `rt1`: 3 replies with loss 0, the same ping without `routing-table` fails, an unused address times out, an address with no route never answers, traceroute reaches the peer, mtr counts per hop; `probe-policy max-count 2` refuses count 3 and keeps count 2, count 101 is 400. The routing-loop Time Exceeded case and IPv6 are covered by unit tests only. |
+| `events` | System | base | - | The typed event stream (`GET /v1/events`, #2035): a config commit gives a `ConfigCommitted` event whose commit number grows by one per commit, the session coming back gives `BgpSession` to `Established` after it (order, not time), `nos-logd`'s `seq` has no gap, and no `Dropped`/`Lagged` event or `source_seq` gap shows. |
 | `dhcp-relay` | System | base | - | `nos-relayd` on router-a relays a client on the `eth1` veth (router-b runs `nos-ztp-stub client`) to `nos-ztp-stub` as server, option 82 and link selection, source `eth0` (#1743): the client gets offer and ack with no option 82, the server sees `giaddr`, `hops=1` and circuit id, counters move over REST; a server that does not echo option 82 gives `unmatched` and no lease; detaching the profile removes the counters and stops relaying. DHCPv6 and a relay in a second VRF are not run (the lab network has no IPv6). |
 | `reconnect` | BGP | base | - | Killing one side's `nos-bgpd` is detected by the other and both re-establish. |
 | `collision` | BGP | base | - | Restarting both `nos-bgpd` at once yields an RFC 4271 §6.8 collision event (best-effort, timing-dependent). |
@@ -523,3 +524,68 @@ The attach points of OSPFv2, with `ospfv3 <profile>` (no conflict between the pr
 - `aaa-tacplus` (group `interop`): see the table row; tac_plus-ng runs as `router-t`, built by `aaa_interop::tacplus_dockerfile` from the commit tarball in `consts::TACPLUS_COMMIT` (`sha256sum -c`). Its config syntax moves between releases.
 - `evpn-esi-frr`, `evpn-mobility-frr` (group `multi-evpn`): see the table rows; FRR runs as `router-f` at `IP_G` (started by `phases/frr.rs`), with `evpn mh startup-delay 5`, import of NOS's export RT and export of NOS's import RT, a bridge with `vx10100` and an access port, and for the ES phase a bond over a dummy member. Zebra holds the bond protodown for its startup delay after an ES comes back: FDB writes are retried.
 - `evpn-esi-srl` (group `multi-evpn`): see the table row; started by `phases/evpn_srl.rs` with `privileged` and the sysctls the container needs, the CLI fed through `sr_cli` on stdin as root, an underlay veth to router-a's `eth3` and a LAG member veth in its own namespace.
+
+## Timer phases
+
+Phases with a protocol-timer check (receive stamps and an RFC band, `// timer:` windows, `assert_delay_under`). The standby-lab orchestrator never boots another lab while one of them runs. Synced with `phases::TIMER_PHASES` by a unit test.
+
+- `ao`
+- `auth`
+- `bgp-role`
+- `damping`
+- `mrai`
+- `route-refresh-stale`
+- `shutdown`
+- `send-hold-timer`
+- `bgp-graceful-restart`
+- `vrf-unknown`
+- `foreign-route`
+- `bfd`
+- `bfd-auth`
+- `bfd-demand`
+- `bfd-sbfd`
+- `bfd-unsolicited`
+- `micro-bfd`
+- `bgp-bfd`
+- `ospf-dr`
+- `ospf-spf`
+- `ospf-nssa`
+- `ospf-opaque`
+- `ospf-remote-lfa`
+- `ospf-stub`
+- `ospf-stub-router`
+- `ospf-aging`
+- `ospf-throttle`
+- `ospf-lls`
+- `ospf-lls-resync`
+- `ospf-bfd`
+- `ospf-graceful-restart`
+- `ospf-gr-dr-frr`
+- `ospfv3-bfd`
+- `ospfv3-bfd-two-link`
+- `ospfv3-lsinfinity`
+- `ospfv3-lsinfinity-asbr`
+- `ospfv3-stub-router`
+- `ospfv3-graceful-restart`
+- `isis-auth-frr`
+- `isis-frr-lan`
+- `isis-frr-holdtimer`
+- `isis-gr-frr`
+- `isis-bfd-frr`
+- `lacp`
+- `stp`
+- `stp-legacy`
+- `stp-mstp`
+- `stp-mstp-interop`
+- `udld`
+- `l2-mcast-snooping`
+- `evpn-dataplane`
+- `evpn-esi-frr`
+- `evpn-esi-srl`
+- `evpn-fdb`
+- `evpn-single-active`
+- `mpls-ilm`
+- `pim-bsr`
+- `pki-rotation`
+- `aaa-freeradius`
+- `vrrp`

@@ -123,7 +123,9 @@ pub use lacp::{
     LacpRequest, PortAggregateLacpSummary,
 };
 pub use lldp::{LldpEvent, LldpLinkStats, LldpNeighbor, LldpRequest};
-pub use log::{LogEntry, LogEvent, LogLevel, LogRequest};
+pub use log::{
+    EventKind, IgmpSyncOp, LogEntry, LogEvent, LogLevel, LogRequest, LsaOp, TelemetryEvent, TimerId,
+};
 pub use ntp::{NtpEvent, NtpRequest, NtpServerStatus, NtpStatus};
 pub use ops::{
     AdminOp, AsPathListOp, BfdProfileOp, BgpInstanceOp, BgpPeerGroupOp, BgpPeerOp,

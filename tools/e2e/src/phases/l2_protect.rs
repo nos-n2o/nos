@@ -402,8 +402,16 @@ async fn storm(w: &World) -> anyhow::Result<()> {
         },
     )
     .await?;
-    a.wait("storm control installed interface=eth1 class=broadcast")
-        .await?;
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "storm-control-installed",
+        &[
+            ("interface".to_string(), "eth1".to_string()),
+            ("class".to_string(), "broadcast".to_string()),
+        ],
+        90,
+    )
+    .await?;
     a.wait_state("/v1/storm-control", 30, |j| {
         j.as_array()
             .is_some_and(|r| r.iter().any(|x| x["device"] == "eth1"))
@@ -476,8 +484,16 @@ async fn storm(w: &World) -> anyhow::Result<()> {
         },
     )
     .await?;
-    a.wait("storm control installed interface=eth1 class=broadcast")
-        .await?;
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "storm-control-installed",
+        &[
+            ("interface".to_string(), "eth1".to_string()),
+            ("class".to_string(), "broadcast".to_string()),
+        ],
+        90,
+    )
+    .await?;
     let _ = send_and_count(w, "eth1", "eth2", 2000, 0, "0200000004", BCAST, true, 8).await;
     a.wait_state("/v1/interfaces/eth1", 30, |j| {
         j["err_disabled"] == true

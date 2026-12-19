@@ -237,13 +237,12 @@ impl MacMobility {
     ) {
         *frozen = true;
         moves.push_back(now);
-        warn!(
-            vni,
+        warn!(vni,
             tag,
             mac = %format_mac(mac),
             moves = moves.len(),
             sticky_conflict,
-            "duplicate mac detected, freezing"
+            evt = "duplicate-mac-detected-freezing", "duplicate mac detected, freezing"
         );
     }
 

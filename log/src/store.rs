@@ -120,6 +120,8 @@ pub struct LogStore {
     /// decremented by `persistence::run` as it drains (see
     /// `persist_queue_bytes`).
     persist_queued: Arc<AtomicUsize>,
+    /// The typed event ring (#2035), kept apart from the log ring.
+    pub events: crate::events::EventStore,
 }
 
 impl LogStore {
@@ -148,6 +150,7 @@ impl LogStore {
             tail_tx,
             persist_tx,
             persist_queued: Arc::new(AtomicUsize::new(0)),
+            events: crate::events::EventStore::default(),
         }
     }
 

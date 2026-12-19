@@ -16026,6 +16026,68 @@
         ]
       }
     },
+    "/v1/events": {
+      "get": {
+        "operationId": "events_follow",
+        "parameters": [
+          {
+            "description": "resume after this seq (default: the Last-Event-ID header, else everything kept)",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "only events from this source, e.g. nos-bgpd[r1]",
+            "in": "query",
+            "name": "source",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "only events of this kind, by variant name, e.g. BgpSession",
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "`event: event` per event, `id:` = seq, data = a JSON event"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "nos-logd is not running"
+          }
+        },
+        "summary": "Follow the typed event stream (Server-Sent Events)",
+        "tags": [
+          "show"
+        ]
+      }
+    },
     "/v1/fdb/{domain}": {
       "get": {
         "operationId": "fdb",

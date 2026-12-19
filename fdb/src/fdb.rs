@@ -669,7 +669,7 @@ fn warn_foreign_gateways(g: &mut Inner, keys: &[EvpnKey], domain: &str) {
         .collect();
     for (pe, mac) in found {
         if g.gateway_warned.insert((pe, mac)) {
-            warn!(domain = %domain, pe = %pe, mac = %fmt_mac(mac), "default gateway mac differs from the local anycast gateway mac");
+            warn!(domain = %domain, pe = %pe, mac = %fmt_mac(mac), evt = "default-gateway-mac-differs-from-the-local-anycast-gateway-mac", "default gateway mac differs from the local anycast gateway mac");
         }
     }
 }
@@ -1707,9 +1707,8 @@ impl Fdb {
         }
         g.neigh_suppress = want.neigh_suppress;
         if g.ready.is_none() {
-            info!(
-                domain = %self.domain, vni = want.vni, vxlan = %vxlan_name(want.vni),
-                bridge = %want.bridge, vtep = %want.vtep, "vxlan device ready"
+            info!(domain = %self.domain, vni = want.vni, vxlan = %vxlan_name(want.vni),
+                bridge = %want.bridge, vtep = %want.vtep, evt = "vxlan-device-ready", "vxlan device ready"
             );
             g.ready = Some(want);
             self.publish(&g);
@@ -1811,7 +1810,7 @@ impl Fdb {
         }
         match self.driver.set_query_drop(r.vni, want.0, want.1).await {
             Ok(()) => {
-                info!(domain = %self.domain, vxlan = %vxlan_name(r.vni), igmp = want.0, mld = want.1, "vxlan query drop set");
+                info!(domain = %self.domain, vxlan = %vxlan_name(r.vni), igmp = want.0, mld = want.1, evt = "vxlan-query-drop-set", "vxlan query drop set");
                 g.query_drop = Some(want);
             }
             Err(e) => {
@@ -1828,7 +1827,7 @@ impl Fdb {
         match self.driver.set_vxlan_router_port(r.vni, router).await {
             Ok(()) => {
                 if g.router_port != Some(router) {
-                    info!(domain = %self.domain, vxlan = %vxlan_name(r.vni), router, "vxlan multicast router port set");
+                    info!(domain = %self.domain, vxlan = %vxlan_name(r.vni), router, evt = "vxlan-multicast-router-port-set", "vxlan multicast router port set");
                 }
                 g.router_port = Some(router);
             }
@@ -1846,9 +1845,8 @@ impl Fdb {
             .as_ref()
             .map_or_default(|r| es_import_mismatches(r, &g.received));
         for (esi, origin) in bad.difference(&g.es_import_warned) {
-            warn!(
-                domain = %self.domain, esi = %format_esi(esi), origin = %origin,
-                "evpn type-4 ignored, es-import rt mismatch"
+            warn!(domain = %self.domain, esi = %format_esi(esi), origin = %origin,
+                evt = "evpn-type-4-ignored-es-import-rt-mismatch", "evpn type-4 ignored, es-import rt mismatch"
             );
         }
         g.es_import_warned = bad;
@@ -1877,9 +1875,8 @@ impl Fdb {
                 continue;
             }
             let until = *g.df_wait_until.entry(s.port.clone()).or_insert_with(|| {
-                info!(
-                    domain = %self.domain, esi = %format_esi(&s.esi), port = %s.port,
-                    seconds = self.df_wait.as_secs(), "df wait started"
+                info!(domain = %self.domain, esi = %format_esi(&s.esi), port = %s.port,
+                    seconds = self.df_wait.as_secs(), evt = "df-wait-started", "df wait started"
                 );
                 now + self.df_wait
             });
@@ -1955,12 +1952,11 @@ impl Fdb {
             {
                 // `%`, not a bare str: a plain str field renders quoted.
                 let role = if s.df { "df" } else { "non-df" };
-                info!(
-                    domain = %self.domain, esi = %format_esi(&s.esi), port = %s.port,
+                info!(domain = %self.domain, esi = %format_esi(&s.esi), port = %s.port,
                     role = %role,
                     algorithm = %algorithm_name(s.algorithm), ac_df = s.ac_df,
                     pes = %s.pes.iter().map(ToString::to_string).collect::<Vec<_>>().join(","),
-                    "df elected"
+                    evt = "df-elected", "df elected"
                 );
             }
             // All-active with local bias: multicast and broadcast flood on
@@ -1999,7 +1995,7 @@ impl Fdb {
             if g.es_flood.remove(&port).is_some()
                 && self.driver.set_port_flood(&port, true, true).await.is_ok()
             {
-                info!(domain = %self.domain, port = %port, flood = true, "segment port flooding set");
+                info!(domain = %self.domain, port = %port, flood = true, evt = "segment-port-flooding-set", "segment port flooding set");
             }
             if g.es_fwd.remove(&port) == Some(false)
                 && self.driver.set_port_forwarding(&port, true).await.is_ok()
@@ -2037,9 +2033,8 @@ impl Fdb {
         match self.driver.set_port_flood(port, flood.0, flood.1).await {
             Ok(()) => {
                 if prev != Some(flood) {
-                    info!(
-                        domain = %self.domain, port = %port, flood = flood.0 && flood.1,
-                        unicast = flood.0, bum = flood.1, "segment port flooding set"
+                    info!(domain = %self.domain, port = %port, flood = flood.0 && flood.1,
+                        unicast = flood.0, bum = flood.1, evt = "segment-port-flooding-set", "segment port flooding set"
                     );
                 }
                 g.es_flood.insert(port.to_string(), flood);
@@ -2183,10 +2178,9 @@ impl Fdb {
             // can move a single-active segment's backup PE.
             let stale = refresh_ads(&mut g);
             for esi in &stale {
-                info!(
-                    domain = %self.domain, esi = %format_esi(esi),
+                info!(domain = %self.domain, esi = %format_esi(esi),
                     pes = %g.ads.get(esi).map_or_default(|a| a.pes.iter().map(ToString::to_string).collect::<Vec<_>>().join(",")),
-                    "segment per-es a-d changed"
+                    evt = "segment-per-es-a-d-changed", "segment per-es a-d changed"
                 );
             }
             keys.extend(
@@ -2270,6 +2264,11 @@ impl Fdb {
         }
         let ms = u64::from(route.mcast.map_or(0, |m| m.max_resp_time)) * 100;
         info!(domain = %self.domain, esi = %format_esi(esi), group = %group, origin = %origin, max_resp_ms = ms, "igmp sync leave timer started");
+        nos_log_client::emit(nos_proto::EventKind::IgmpSync {
+            op: nos_proto::IgmpSyncOp::LeaveTimerStarted,
+            domain: self.domain.clone(),
+            group: group.to_string(),
+        });
         g.leave_timers
             .insert(join, Instant::now() + Duration::from_millis(ms));
     }
@@ -2377,9 +2376,19 @@ impl Fdb {
             let (esi, source, group) = k;
             if old.is_none() {
                 info!(domain = %self.domain, esi = %format_esi(esi), group = %group, source = ?source, port = %o.port, "igmp sync originated type=7");
+                nos_log_client::emit(nos_proto::EventKind::IgmpSync {
+                    op: nos_proto::IgmpSyncOp::JoinOriginated,
+                    domain: self.domain.clone(),
+                    group: group.to_string(),
+                });
             }
             if let (Some(units), true) = (o.leave, old.is_none_or(|x| x.leave.is_none())) {
                 info!(domain = %self.domain, esi = %format_esi(esi), group = %group, source = ?source, max_resp = units, "igmp sync leave originated type=8");
+                nos_log_client::emit(nos_proto::EventKind::IgmpSync {
+                    op: nos_proto::IgmpSyncOp::LeaveOriginated,
+                    domain: self.domain.clone(),
+                    group: group.to_string(),
+                });
             }
         }
         for (k, o) in &g.sync_out {
@@ -2726,6 +2735,11 @@ impl Fdb {
                 },
             ) => {
                 info!(domain = %self.domain, esi = %format_esi(esi), group = %group, port = %port, "igmp sync installed");
+                nos_log_client::emit(nos_proto::EventKind::IgmpSync {
+                    op: nos_proto::IgmpSyncOp::Installed,
+                    domain: self.domain.clone(),
+                    group: group.to_string(),
+                });
                 true
             }
             (Err(e), Installed::Group { .. }) => {
@@ -2816,6 +2830,11 @@ impl Fdb {
                 },
             ) => {
                 info!(domain = %self.domain, esi = %format_esi(esi), group = %group, port = %port, "igmp sync removed");
+                nos_log_client::emit(nos_proto::EventKind::IgmpSync {
+                    op: nos_proto::IgmpSyncOp::Removed,
+                    domain: self.domain.clone(),
+                    group: group.to_string(),
+                });
             }
             // Deleting the device already dropped them; nothing left to do.
             (Err(e), _) => debug!(domain = %self.domain, error = %e, "fdb delete failed"),
@@ -2838,7 +2857,7 @@ impl Fdb {
         }
         if down != g.es_down {
             for p in down.symmetric_difference(&g.es_down) {
-                info!(domain = %self.domain, port = %p, up = !down.contains(p), "segment port carrier changed");
+                info!(domain = %self.domain, port = %p, up = !down.contains(p), evt = "segment-port-carrier-changed", "segment port carrier changed");
             }
             g.es_down = down;
             self.sync_df(&mut g).await;

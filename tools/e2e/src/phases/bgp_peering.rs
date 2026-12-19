@@ -127,9 +127,15 @@ pub async fn bgp_listen_range(w: &mut World) -> anyhow::Result<()> {
         200,
     )
     .await?;
-    a.wait(&format!(
-        "bgp dynamic peer stopped .*peer={IP_B} subcode=AdministrativeReset"
-    ))
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "bgp-dynamic-peer-stopped",
+        &[
+            ("peer".to_string(), IP_B.to_string()),
+            ("subcode".to_string(), "AdministrativeReset".to_string()),
+        ],
+        90,
+    )
     .await?;
     a.wait_new(&created, created_1, 60).await?;
     wait_peer(a, "router-b dynamic again", |p| {
@@ -151,9 +157,15 @@ pub async fn bgp_listen_range(w: &mut World) -> anyhow::Result<()> {
         "pg1",
     ]))
     .await?;
-    a.wait(&format!(
-        "bgp dynamic peer stopped .*peer={IP_B} subcode=PeerDeconfigured"
-    ))
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "bgp-dynamic-peer-stopped",
+        &[
+            ("peer".to_string(), IP_B.to_string()),
+            ("subcode".to_string(), "PeerDeconfigured".to_string()),
+        ],
+        90,
+    )
     .await?;
     a.wait_new(&outside, outside_0, 60).await?;
     wait_no_peer(a, "router-b gone", 10, |p| p["remote_address"] == IP_B.s()).await?;
@@ -177,9 +189,12 @@ pub async fn bgp_listen_range(w: &mut World) -> anyhow::Result<()> {
 
     log("router-b shuts its peer: after listen-idle (5 s) router-a deletes the slot");
     b.provision(&["--shutdown-peer", ""]).await?;
-    a.wait(&format!(
-        "bgp dynamic peer deleted after listen-idle .*peer={IP_B}"
-    ))
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "bgp-dynamic-peer-deleted-after-listen-idle",
+        &[("peer".to_string(), IP_B.to_string())],
+        90,
+    )
     .await?;
     wait_no_peer(a, "router-b slot deleted", 10, |p| {
         p["remote_address"] == IP_B.s()

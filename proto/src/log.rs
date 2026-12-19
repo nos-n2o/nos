@@ -106,6 +106,17 @@ pub enum LogRequest {
         /// Only entries from this daemon.
         source: Option<String>,
     },
+    /// Forwards one typed event (`nos_log_client::emit`). `seq`, `boot` and
+    /// `source` of the pushed value are overwritten by `nos-logd`. No reply.
+    PushEvent(TelemetryEvent),
+    /// One-shot, then streaming: the events after `after` (a `seq`, 0 = all
+    /// kept), as `LogEvent::Events`, then one `LogEvent::EventLine` per new
+    /// event. A `LogEvent::EventLine` carrying `EventKind::Lagged` means the
+    /// subscriber fell behind and events were skipped.
+    TailEvents {
+        /// Resume after this `seq` (exclusive).
+        after: u64,
+    },
 }
 
 /// Messages sent from `nos-logd` to a client.
@@ -118,6 +129,288 @@ pub enum LogEvent {
     Line(LogEntry),
     /// Something failed.
     Error(String),
+    /// Reply to `TailEvents`: the kept events after the cursor.
+    Events(Vec<TelemetryEvent>),
+    /// One new event, streamed after `Events`.
+    EventLine(TelemetryEvent),
+}
+
+/// Which protocol timer an event is about (`TimerStarted`/`Fired`/`Stopped`).
+/// Append-only, like every wire enum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TimerId {
+    /// BGP hold timer (RFC 4271 §4.4).
+    BgpHold,
+    /// BGP send-hold timer (RFC 9687).
+    BgpSendHold,
+    /// BGP keepalive timer.
+    BgpKeepalive,
+}
+
+/// What happened to an LSA (`EventKind::OspfLsa`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LsaOp {
+    /// This router originated (or refreshed) it.
+    Originated,
+    /// A neighbor's copy was installed.
+    Installed,
+    /// This router flushed its own LSA (RFC 2328 §14.1).
+    PrematurelyAged,
+    /// Aging evicted it at `MaxAge`.
+    MaxageFlushed,
+}
+
+/// The steps of an EVPN IGMP sync (RFC 9251 Types 7 and 8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IgmpSyncOp {
+    /// A Type 7 (join sync) was originated.
+    JoinOriginated,
+    /// A Type 7 from the peer was installed.
+    Installed,
+    /// A Type 8 (leave sync) was originated.
+    LeaveOriginated,
+    /// The leave timer started on the receiving PE.
+    LeaveTimerStarted,
+    /// The synced membership was removed.
+    Removed,
+}
+
+/// What happened, typed. Harness phases wait on these in order instead of
+/// parsing log lines (#2035). New variants are appended, never inserted.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum EventKind {
+    /// A supervised daemon finished starting (emitted by the daemon itself).
+    DaemonReady,
+    /// `nos-watchdogd` has every daemon it wants running up.
+    AllReady,
+    /// The sender's queue overflowed: `count` events were lost before this one.
+    Dropped {
+        /// Number of lost events.
+        count: u64,
+    },
+    /// A subscriber fell behind: events `from_seq..=to_seq` were not delivered.
+    Lagged {
+        /// First skipped `seq`.
+        from_seq: u64,
+        /// Last skipped `seq`.
+        to_seq: u64,
+    },
+    /// `nos-configd` committed running config number `commit`.
+    ConfigCommitted {
+        /// The commit number (starts at 1, +1 per commit).
+        commit: u64,
+    },
+    /// A BGP session changed state.
+    BgpSession {
+        /// Peer address.
+        peer: String,
+        /// Old state name.
+        from: String,
+        /// New state name.
+        to: String,
+        /// Why (the same text the log line carries).
+        reason: String,
+    },
+    /// A BGP NOTIFICATION was sent (`sent` true) or received.
+    BgpNotification {
+        /// Peer address.
+        peer: String,
+        /// True when this router sent it.
+        sent: bool,
+        /// Error code.
+        code: u8,
+        /// Error subcode.
+        subcode: u8,
+    },
+    /// A protocol timer was armed. `ms` is its length.
+    TimerStarted {
+        /// Which timer.
+        timer: TimerId,
+        /// Scope, e.g. the peer address.
+        scope: String,
+        /// Length in ms.
+        ms: u64,
+    },
+    /// A protocol timer expired.
+    TimerFired {
+        /// Which timer.
+        timer: TimerId,
+        /// Scope, e.g. the peer address.
+        scope: String,
+    },
+    /// A protocol timer was cancelled before it expired.
+    TimerStopped {
+        /// Which timer.
+        timer: TimerId,
+        /// Scope, e.g. the peer address.
+        scope: String,
+    },
+    /// `nos-lacpd` derived (or re-derived) the ESI of an `esi-auto` aggregate.
+    EsiDerived {
+        /// The aggregate name.
+        aggregate: String,
+        /// The derived ESI.
+        esi: String,
+    },
+    /// `nos-lacpd` withdrew the derived ESI of an aggregate.
+    EsiWithdrawn {
+        /// The aggregate name.
+        aggregate: String,
+    },
+    /// `nos-fdbd` handled an EVPN IGMP sync (RFC 9251) step for a group.
+    IgmpSync {
+        /// What happened.
+        op: IgmpSyncOp,
+        /// The broadcast domain.
+        domain: String,
+        /// The multicast group.
+        group: String,
+    },
+    /// `nos-ribd` programmed (`installed`) or removed an MPLS ILM entry.
+    IlmChanged {
+        /// The routing table.
+        table: String,
+        /// The incoming label.
+        label: u32,
+        /// True when installed, false when removed.
+        installed: bool,
+    },
+    /// `nos-ribd` programmed (`installed`) or removed a kernel route.
+    RouteChanged {
+        /// The kernel table id.
+        table_id: u32,
+        /// The prefix.
+        prefix: String,
+        /// True when added or replaced, false when removed.
+        installed: bool,
+        /// The route source (`Ospf`, `Bgp`, ...); empty for a removal.
+        source: String,
+        /// A backup (LFA) route.
+        backup: bool,
+        /// A discard (blackhole) route.
+        discard: bool,
+        /// How many next hops it has; 0 for a removal.
+        next_hops: u32,
+    },
+    /// An OSPF (`protocol` `ospf`/`ospfv3`) neighbor reached Full.
+    OspfNeighborFull {
+        /// `ospf` or `ospfv3`.
+        protocol: String,
+        /// The link (attach point).
+        link: String,
+        /// The neighbor router id.
+        neighbor: String,
+    },
+    /// An IS-IS adjacency came up.
+    IsisAdjacencyUp {
+        /// The interface.
+        interface: String,
+        /// The neighbor system id.
+        neighbor: String,
+    },
+    /// A BFD session changed to Up (`up`) or Down/AdminDown.
+    BfdSession {
+        /// The peer address.
+        peer: String,
+        /// True when Up.
+        up: bool,
+    },
+    /// A VRRP virtual router changed state.
+    VrrpStateChanged {
+        /// The attach point (`eth1.0`).
+        interface: String,
+        /// The VRID.
+        vrid: u8,
+        /// `ipv4` or `ipv6`.
+        family: String,
+        /// `active`, `backup` or `initialize`.
+        state: String,
+    },
+    /// An OSPF or `OSPFv3` LSA was originated, installed, prematurely aged or flushed at `MaxAge`.
+    OspfLsa {
+        /// `ospf` or `ospfv3`.
+        protocol: String,
+        /// What happened.
+        op: LsaOp,
+        /// The LSA type (`OSPFv3`: the 16-bit function code).
+        lsa_type: u32,
+        /// Link State ID.
+        link_state_id: String,
+        /// Advertising router.
+        advertising_router: String,
+        /// For an installed LSA: the neighbor that sent it.
+        neighbor: Option<String>,
+        /// For an installed LSA: the link it came in on.
+        link: Option<String>,
+    },
+    /// An OSPF neighbor changed state (`init`, `two-way`, `down`).
+    OspfNeighborState {
+        /// `ospf` or `ospfv3`.
+        protocol: String,
+        /// The link (attach point).
+        link: String,
+        /// The neighbor router id; `None` when only a count of expired ones is known.
+        neighbor: Option<String>,
+        /// The new state.
+        state: String,
+    },
+    /// The local router took a role on a broadcast link (`dr`, `backup`, `dr-other`).
+    OspfInterfaceRole {
+        /// `ospf` or `ospfv3`.
+        protocol: String,
+        /// The link (attach point).
+        link: String,
+        /// The role.
+        role: String,
+        /// The elected DR.
+        dr: String,
+        /// The elected BDR, when known.
+        bdr: Option<String>,
+    },
+    /// An SPF run was scheduled by the throttle.
+    OspfSpfScheduled {
+        /// The delay in ms.
+        delay_ms: u64,
+        /// The throttle state (`initial`, `short`, `long`).
+        state: String,
+    },
+    /// A named milestone a daemon marked with an `evt = \"name\"` field on a `tracing`
+    /// event (`nos_log_client::ForwardingLayer` turns it into this). `fields` are the
+    /// event's other fields, as text. The name is stable; the human message may change.
+    Milestone {
+        /// The milestone name (`ospf-helper-grace-period-entered`).
+        name: String,
+        /// The event's other fields.
+        fields: Vec<(String, String)>,
+    },
+    /// A harness probe: `nos-logd` echoes it so the `events` phase can test
+    /// order, resume and drops without a protocol (`dev-args` use only).
+    Probe {
+        /// Caller-chosen label.
+        tag: String,
+    },
+}
+
+/// One typed event with its ordering stamps. `nos-logd` assigns `seq`/`boot`/
+/// `source`; the sender fills the rest.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TelemetryEvent {
+    /// Gap-free per `nos-logd` boot, in arrival order.
+    pub seq: u64,
+    /// `nos-logd` boot id: a new boot restarts `seq`.
+    pub boot: u64,
+    /// Emitting process, from its certificate (`nos-bgpd[r1]`).
+    pub source: String,
+    /// Emitting process id.
+    pub pid: u32,
+    /// Per emitting process, gap-free: a gap means a dropped event.
+    pub source_seq: u64,
+    /// Emitter's clock (ms since the epoch). Diagnostics only.
+    pub emitted_ms: u64,
+    /// Running-config commit the emitter has applied, when it knows.
+    pub commit: Option<u64>,
+    /// What happened.
+    pub kind: EventKind,
 }
 
 #[cfg(test)]
@@ -172,5 +465,106 @@ mod tests {
         let mut u = e;
         u.message = "café".into();
         assert!(u.matches(None, Some("CAFÉ")));
+    }
+
+    #[test]
+    fn every_event_kind_round_trips_on_the_wire() {
+        let kinds = vec![
+            EventKind::DaemonReady,
+            EventKind::AllReady,
+            EventKind::Dropped { count: 3 },
+            EventKind::Lagged {
+                from_seq: 1,
+                to_seq: 9,
+            },
+            EventKind::ConfigCommitted { commit: 7 },
+            EventKind::BgpSession {
+                peer: "p".into(),
+                from: "a".into(),
+                to: "b".into(),
+                reason: String::new(),
+            },
+            EventKind::BgpNotification {
+                peer: "p".into(),
+                sent: true,
+                code: 8,
+                subcode: 0,
+            },
+            EventKind::TimerStarted {
+                timer: TimerId::BgpSendHold,
+                scope: "p".into(),
+                ms: 12_000,
+            },
+            EventKind::TimerFired {
+                timer: TimerId::BgpHold,
+                scope: "p".into(),
+            },
+            EventKind::TimerStopped {
+                timer: TimerId::BgpKeepalive,
+                scope: "p".into(),
+            },
+            EventKind::EsiDerived {
+                aggregate: "ae1".into(),
+                esi: "01:00".into(),
+            },
+            EventKind::EsiWithdrawn {
+                aggregate: "ae1".into(),
+            },
+            EventKind::IgmpSync {
+                op: IgmpSyncOp::LeaveTimerStarted,
+                domain: "d".into(),
+                group: "239.1.1.1".into(),
+            },
+            EventKind::IlmChanged {
+                table: "rt1".into(),
+                label: 16004,
+                installed: true,
+            },
+            EventKind::OspfLsa {
+                protocol: "ospf".into(),
+                op: LsaOp::Installed,
+                lsa_type: 5,
+                link_state_id: "1.1.1.1".into(),
+                advertising_router: "2.2.2.2".into(),
+                neighbor: Some("3.3.3.3".into()),
+                link: None,
+            },
+            EventKind::OspfNeighborState {
+                protocol: "ospf".into(),
+                link: "l".into(),
+                neighbor: None,
+                state: "down".into(),
+            },
+            EventKind::OspfInterfaceRole {
+                protocol: "ospf".into(),
+                link: "l".into(),
+                role: "dr".into(),
+                dr: "1.1.1.1".into(),
+                bdr: None,
+            },
+            EventKind::OspfSpfScheduled {
+                delay_ms: 50,
+                state: "initial".into(),
+            },
+            EventKind::Milestone {
+                name: "n".into(),
+                fields: vec![("k".into(), "v".into())],
+            },
+            EventKind::Probe { tag: "t".into() },
+        ];
+        for kind in kinds {
+            let e = TelemetryEvent {
+                seq: 1,
+                boot: 2,
+                source: "s".into(),
+                pid: 3,
+                source_seq: 4,
+                emitted_ms: 5,
+                commit: Some(6),
+                kind,
+            };
+            let bytes = serde_json::to_vec(&e).unwrap();
+            assert_eq!(serde_json::from_slice::<TelemetryEvent>(&bytes).unwrap(), e);
+        }
     }
 }

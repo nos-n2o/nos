@@ -6,10 +6,6 @@
 //! Every container name is a parameter; its name must be in
 //! `consts::THIRD_PARTY` (no `nos` user for `Dock::exec`).
 
-use std::time::Duration;
-
-use anyhow::bail;
-
 use crate::router::Router;
 use crate::world::World;
 
@@ -79,18 +75,12 @@ pub(super) async fn tp_until(
     secs: u64,
     ok: impl Fn(&str) -> bool,
 ) -> anyhow::Result<()> {
-    let mut out = String::new();
-    for _ in 0..secs {
-        out = w.dock.exec(name, argv).await?.1;
-        if ok(&out) {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!(
-        "{name} `{}` never matched within {secs}s:\n{out}",
-        argv.join(" ")
-    )
+    let what = format!("{name} `{}` matches", argv.join(" "));
+    crate::poll::until(secs, &what, || async {
+        let out = w.dock.exec(name, argv).await?.1;
+        Ok(ok(&out).then_some(()))
+    })
+    .await
 }
 
 /// The JSON document in `out`: vtysh and friends may print a warning line first.

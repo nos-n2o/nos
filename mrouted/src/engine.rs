@@ -560,7 +560,7 @@ impl Engine {
                 };
                 if old.as_ref() != Some(&interest) && !(old.is_none() && interest.is_empty()) {
                     let flows: Vec<String> = interest.iter().map(fmt_interest).collect();
-                    info!(table = %self.table, domain = %domain, flows = %flows.join(","), "oism remote interest changed");
+                    info!(table = %self.table, domain = %domain, flows = %flows.join(","), evt = "oism-remote-interest-changed", "oism remote interest changed");
                     self.recompute(now, &mut out);
                 }
             }
@@ -571,7 +571,7 @@ impl Engine {
                     self.gateway_dr.remove(&domain)
                 };
                 if changed {
-                    info!(table = %self.table, domain = %domain, dr, "oism peg dr changed");
+                    info!(table = %self.table, domain = %domain, dr, evt = "oism-peg-dr-changed", "oism peg dr changed");
                     self.recompute(now, &mut out);
                 }
             }
@@ -583,7 +583,7 @@ impl Engine {
                 };
                 if old.unwrap_or_default() != sources {
                     let list: Vec<String> = sources.iter().map(ToString::to_string).collect();
-                    info!(table = %self.table, domain = %domain, sources = %list.join(","), "oism relayed sources changed");
+                    info!(table = %self.table, domain = %domain, sources = %list.join(","), evt = "oism-relayed-sources-changed", "oism relayed sources changed");
                     self.recompute(now, &mut out);
                 }
             }

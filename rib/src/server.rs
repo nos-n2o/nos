@@ -368,11 +368,10 @@ impl FullStaging {
                 if parts > 1
                     && let EvpnUpdate::Full(r) = &u
                 {
-                    info!(
-                        table = %table,
+                    info!(table = %table,
                         routes = r.len(),
                         parts,
-                        "assembled chunked evpn route snapshot"
+                        evt = "assembled-chunked-evpn-route-snapshot", "assembled chunked evpn route snapshot"
                     );
                 }
                 return Some(RibRequest::PushEvpnRoutes(u));
@@ -384,11 +383,10 @@ impl FullStaging {
                         VpnRouteUpdate::FullPart(routes) => self.vpn.part(routes),
                         VpnRouteUpdate::Full(routes) if self.vpn.is_staging() => {
                             let (all, parts) = self.vpn.close(routes);
-                            info!(
-                                table = %table,
+                            info!(table = %table,
                                 routes = all.len(),
                                 parts,
-                                "assembled chunked vpn route snapshot"
+                                evt = "assembled-chunked-vpn-route-snapshot", "assembled chunked vpn route snapshot"
                             );
                             out.push(VpnRouteUpdate::Full(all));
                         }
@@ -1039,6 +1037,14 @@ pub(crate) async fn apply_igp_update(ctx: &Context, owner: &IgpOwner, updates: V
             error!(table = %ctx.table, error = %e, "failed to apply {label}-pushed routes to kernel");
             ctx.kernel.mark_dirty();
         }
+        // The same e2e clock as `reconcile::apply_to_kernel` (#2035).
+        nos_daemon::emit(nos_proto::EventKind::Milestone {
+            name: "rib-kernel-applied".into(),
+            fields: vec![
+                ("table".into(), ctx.table.clone()),
+                ("routes".into(), routes.len().to_string()),
+            ],
+        });
         if ctx.kernel.source_done(&gate, &Pending::Igp(owner.clone())) {
             ctx.kernel
                 .release_hold(
@@ -1084,7 +1090,7 @@ pub(crate) async fn apply_deltas(
 ) {
     let held = rib.read().await.filter_kernel_deltas(&mut deltas);
     for prefix in held {
-        info!(table = %table, %prefix, "route held back: connected link down");
+        info!(table = %table, %prefix, evt = "route-held-back-connected-link-down", "route held back: connected link down");
     }
     if let Err(e) = driver.apply_delta(table, &deltas).await {
         error!(table = %table, error = %e, "{failed}");

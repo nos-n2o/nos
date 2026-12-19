@@ -149,6 +149,13 @@ pub struct Ospfv3InterfaceSummary {
     /// Every prefix the link advertises.
     #[view(text, order = 18)]
     pub prefixes: Vec<String>,
+    /// Flood operations (Link State Update groups) sent on the link since it started.
+    /// Monotonic: read it twice around a marker to prove nothing flooded in between.
+    #[view(unit = count, order = 19)]
+    pub lsu_floods: u64,
+    /// LSAs those flood operations carried, in total.
+    #[view(unit = count, order = 20)]
+    pub lsas_flooded: u64,
 }
 
 /// One installed LSA's header fields, for `show ospfv3 database` — mirrors

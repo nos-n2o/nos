@@ -122,7 +122,7 @@ impl State {
         let key = (owner.clone(), flow.to_string(), reason.to_string());
         if self.logged.insert(key) {
             let table = owner.1.as_ref().map(tracing::field::display);
-            warn!(instance = %owner.0, table, flow = %flow, reason = %reason, "flowspec rule unsupported");
+            warn!(instance = %owner.0, table, flow = %flow, reason = %reason, evt = "flowspec-rule-unsupported", "flowspec rule unsupported");
         }
     }
 }
@@ -209,7 +209,7 @@ impl<D: Driver> Engine<D> {
         self.fs.log_unresolved(&owner, &rules, &lowered);
         let installable = lowered.iter().filter(|l| l.is_ok()).count();
         let vrf = owner.1.as_ref().map(tracing::field::display);
-        info!(instance = %owner.0, table = vrf, rules = rules.len(), installable, devices = devices.len(), "flowspec rules received");
+        info!(instance = %owner.0, table = vrf, rules = rules.len(), installable, devices = devices.len(), evt = "flowspec-rules-received", "flowspec rules received");
         if rules.is_empty() && devices.is_empty() {
             self.fs.sets.remove(&owner);
         } else {
@@ -338,7 +338,7 @@ impl<D: Driver> Engine<D> {
             slots.pop();
         }
         if changed {
-            info!(interface = %dev, rules = want.len(), "flowspec applied");
+            info!(interface = %dev, rules = want.len(), evt = "flowspec-applied", "flowspec applied");
         }
         if !slots.is_empty() {
             self.fs

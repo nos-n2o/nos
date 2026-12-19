@@ -137,14 +137,16 @@ pub async fn ospf_auth_frr(w: &mut World) -> anyhow::Result<()> {
     frr_until(w, "show ip ospf route", 60, |out| out.contains(lo)).await?;
 
     log("router-a gets a wrong key: it rejects FRR's packets and drops Full");
-    let (fail0, full0) = (
-        a.count("ospf packet authentication failed link=eth1.0"),
-        a.count(&full2(OSPF_ROUTER_ID_F)),
-    );
+    let (fail0, full0) = (a.events.cursor(), a.count(&full2(OSPF_ROUTER_ID_F)));
     a.provision_flags(&eth1(&format!("{OSPF_FRR_IP_A}/24"), None, with_key(WRONG)))
         .await?;
-    a.wait_new("ospf packet authentication failed link=eth1.0", fail0, 30)
-        .await?;
+    a.wait_ms(
+        fail0,
+        "ospf-packet-authentication-failed",
+        &[("link".to_string(), "eth1.0".to_string())],
+        30,
+    )
+    .await?;
     a.assert_absent(&full2(OSPF_ROUTER_ID_F), full0).await?;
 
     log("the matching key again: Full and the route come back");
@@ -258,9 +260,16 @@ pub async fn ospf_gr_frr(w: &mut World) -> anyhow::Result<()> {
         .signal_process("router-a", "nos-ospfd", "-TERM")
         .await?;
     let restart = async {
-        a.wait(&format!(
-            "ospf graceful restart: grace-lsa sent link=eth1.0 neighbor={OSPF_ROUTER_ID_F} grace_period=120"
-        ))
+        a.wait_ms(
+            crate::events::Cursor::START,
+            "ospf-graceful-restart-grace-lsa-sent",
+            &[
+                ("link".to_string(), "eth1.0".to_string()),
+                ("neighbor".to_string(), OSPF_ROUTER_ID_F.to_string()),
+                ("grace_period".to_string(), "120".to_string()),
+            ],
+            90,
+        )
         .await?;
         // FRR acts on it: the neighbor is in graceful-restart helper mode.
         frr_until(
@@ -541,24 +550,34 @@ pub async fn ospfv3_auth_frr(w: &mut World) -> anyhow::Result<()> {
     );
     up3(w, Some("2001:db8:6::1/64"), with_key(KEY), &conf).await?;
     let a = w.a()?;
-    a.wait("ospfv3 link driver started link=eth1.0.*authenticated=true")
-        .await?;
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "ospfv3-link-driver-started",
+        &[
+            ("link".to_string(), "eth1.0".to_string()),
+            ("authenticated".to_string(), "true".to_string()),
+        ],
+        90,
+    )
+    .await?;
     a.wait(&full3(OSPF_ROUTER_ID_F)).await?;
     a.wait_ospf_route_present(FRR_EXTERNAL6, 60).await?;
 
     log("router-a gets a wrong key: its packets fail FRR's check, FRR's fail router-a's");
-    let (fail0, full0) = (
-        a.count("ospfv3 packet authentication failed link=eth1.0"),
-        a.count(&full3(OSPF_ROUTER_ID_F)),
-    );
+    let (fail0, full0) = (a.events.cursor(), a.count(&full3(OSPF_ROUTER_ID_F)));
     a.provision_flags(&eth1(
         "10.77.0.1/24",
         Some("2001:db8:6::1/64"),
         with_key(WRONG),
     ))
     .await?;
-    a.wait_new("ospfv3 packet authentication failed link=eth1.0", fail0, 30)
-        .await?;
+    a.wait_ms(
+        fail0,
+        "ospfv3-packet-authentication-failed",
+        &[("link".to_string(), "eth1.0".to_string())],
+        30,
+    )
+    .await?;
     a.assert_absent(&full3(OSPF_ROUTER_ID_F), full0).await?;
 
     log("the matching key again");

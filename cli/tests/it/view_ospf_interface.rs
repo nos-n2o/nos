@@ -32,6 +32,8 @@ fn v2() -> Vec<InterfaceSummary> {
         full_neighbor_count: 1,
         mtu: 1500,
         mtu_ignore: false,
+        lsu_floods: 4,
+        lsas_flooded: 9,
     };
     let lan = InterfaceSummary {
         link: "eth1.0".into(),
@@ -71,6 +73,8 @@ fn v3() -> Vec<Ospfv3InterfaceSummary> {
         mtu: 1500,
         mtu_ignore: false,
         prefixes: vec!["2001:db8::/64".into()],
+        lsu_floods: 2,
+        lsas_flooded: 5,
     }]
 }
 

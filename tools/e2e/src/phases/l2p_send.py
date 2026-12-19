@@ -17,4 +17,4 @@ for i in range(int(count)):
     src = bytes.fromhex(src5) + bytes([0 if same else i % 256])
     s.send(dstb + src + ethertype + b"x" * 50)
     if int(interval_ms):
-        time.sleep(int(interval_ms) / 1000.0)
+        time.sleep(int(interval_ms) / 1000.0)  # pace: sender interval is the stimulus rate

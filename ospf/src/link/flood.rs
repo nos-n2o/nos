@@ -329,6 +329,12 @@ pub(super) fn flood_events(
             link = %cfg.attach_point, dest = %dest.as_str(), neighbors = to.len(), lsas = lsas.len(),
             "ospf lsu flooded"
         );
+        // The `show ospf interface` counters: updated in place, no watcher woken.
+        status.send_if_modified(|s| {
+            s.lsu_floods += 1;
+            s.lsas_flooded += lsas.len() as u64;
+            false
+        });
     }
 }
 
@@ -406,6 +412,12 @@ pub(super) fn sweep_dead_neighbors(cfg: &LinkConfig, status: &StatusHandle) {
     if !expired.is_empty() {
         for _ in &expired {
             warn!(link = %cfg.attach_point, "ospf neighbor state changed to down");
+            nos_daemon::emit(nos_proto::EventKind::OspfNeighborState {
+                protocol: "ospf".into(),
+                link: cfg.attach_point.clone(),
+                neighbor: None,
+                state: "down".into(),
+            });
         }
         status.send_modify(|s| {
             for id in &expired {

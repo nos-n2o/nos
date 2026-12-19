@@ -157,11 +157,15 @@ impl World {
         for id in &ids {
             // Drop the old log follower before its container goes away.
             self.routers.remove(id.name);
-            self.dock.container_remove(id.name).await;
         }
-        for (id, seed_flags, watchdog_args) in routers {
-            Router::launch(&self.dock, id, seed_flags, watchdog_args, memory).await?;
-        }
+        join_all(ids.iter().map(|id| self.dock.container_remove(id.name))).await;
+        // Both routers boot at once (#2035: the fresh lab's cost is its start).
+        let dock = &self.dock;
+        let launched = join_all(routers.into_iter().map(|(id, seed_flags, watchdog_args)| {
+            Router::launch(dock, id, seed_flags, watchdog_args, memory)
+        }))
+        .await;
+        keep_all(launched, drop)?;
         // Not `try_join_all`: one failure must not cancel the other waits.
         let ready = join_all(ids.iter().map(|id| Router::ready(&self.dock, *id))).await;
         keep_all(ready, |r| {
@@ -227,11 +231,26 @@ impl World {
     /// did, for the log line.
     pub async fn reset(&mut self, self_contained: bool) -> anyhow::Result<&'static str> {
         crate::router::keep_ospfv3_profiles(false);
-        let how = if self.dock.take_taint() {
+        // Owner rule R5 (#2035): a fresh lab per unit, so no phase depends on what an
+        // earlier one left. Opt-in (`NOS_E2E_FRESH=1`) until the standby-lab
+        // orchestrator hides its ~10 s cost: the default must not slow CI down.
+        let fresh = fresh_lab();
+        let t0 = std::time::Instant::now();
+        let step = |what: &str, t: std::time::Instant| {
+            eprintln!(
+                "[nos-e2e] reset step {what}: {} ms",
+                t.elapsed().as_millis()
+            );
+        };
+        let how = if self.dock.take_taint() || fresh {
+            let t = std::time::Instant::now();
             self.down().await;
+            step("down", t);
             // Also before a self-contained unit: not every such phase starts
             // both router-a and router-b itself.
+            let t = std::time::Instant::now();
             self.up(&[]).await?;
+            step("up", t);
             "fresh lab"
         } else if self_contained {
             "none"
@@ -243,14 +262,24 @@ impl World {
         };
         if !self_contained {
             let (a, b) = (self.a()?, self.b()?);
+            let t = std::time::Instant::now();
             // A changed `rt1` makes nos-restd rebind (#1933).
             for r in [a, b] {
                 r.wait_rest(30).await?;
             }
+            step("rest", t);
+            let t = std::time::Instant::now();
             let r = join_all([a.established(), b.established()]).await;
             keep_all(r, drop)?;
-            join_all([a.logs.barrier(), b.logs.barrier()]).await;
+            step("established", t);
+            // A fresh lab was just settled by `up` and nothing has run since.
+            if how != "fresh lab" {
+                let t = std::time::Instant::now();
+                join_all([a.logs.barrier(), b.logs.barrier()]).await;
+                step("barrier", t);
+            }
         }
+        step("total", t0);
         // The reset's own docker calls are not a phase's taint.
         self.dock.take_taint();
         Ok(how)
@@ -499,5 +528,21 @@ mod tests {
         // Two names: the first in the text, not the first in the list.
         let e = "router-b: OOM kill; router-a: x";
         assert_eq!(World::failing_container(e), Some("router-b"));
+    }
+}
+
+/// Whether each unit starts on a fresh lab (default no; `NOS_E2E_FRESH=1` opts in).
+fn fresh_lab() -> bool {
+    std::env::var("NOS_E2E_FRESH").is_ok_and(|v| v == "1")
+}
+
+#[cfg(test)]
+mod fresh_tests {
+    #[test]
+    fn fresh_lab_is_opt_in() {
+        // Not set in the test environment (the harness's own tests never export it).
+        if std::env::var_os("NOS_E2E_FRESH").is_none() {
+            assert!(!super::fresh_lab());
+        }
     }
 }
