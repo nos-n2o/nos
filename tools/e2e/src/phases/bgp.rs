@@ -8970,12 +8970,15 @@ pub async fn evpn_fdb(w: &mut World) -> anyhow::Result<()> {
         60,
     )
     .await?;
-    let body = a
-        .rest_expect(Method::GET, &format!("/v1/fdb/{EVPN_DOMAIN}"), None, 200)
-        .await?;
-    if body.contains(EVPN_REMOTE_MAC) {
-        bail!("a route the EVPN import policy rejects reached the fdb: {body}");
-    }
+    // The rejection milestone comes from bgpd; the withdrawal then reaches nos-fdbd
+    // asynchronously, so the table is polled, not read once (#2035).
+    a.wait_state(&format!("/v1/fdb/{EVPN_DOMAIN}"), 30, |v| {
+        v["macs"]
+            .as_array()
+            .is_some_and(|m| !m.iter().any(|e| e["mac"] == EVPN_REMOTE_MAC))
+    })
+    .await
+    .context("a route the EVPN import policy rejects reached the fdb")?;
     let installed_base = a.count(&installed(EVPN_REMOTE_MAC));
     let mut accept = flags.clone();
     accept.extend(strings(&["--evpn-import-policy", "accept-all"]));
@@ -11346,6 +11349,9 @@ pub async fn evpn_dataplane(w: &mut World) -> anyhow::Result<()> {
             for cmd in [
                 &["bridge", "-d", "mdb", "show"][..],
                 &["bridge", "-d", "link", "show"][..],
+                &["ip", "-d", "link", "show", "br1"][..],
+                &["tc", "filter", "show", "dev", "vx10100", "ingress"][..],
+                &["tc", "filter", "show", "dev", "vx10100", "egress"][..],
             ] {
                 let out = w
                     .dock
