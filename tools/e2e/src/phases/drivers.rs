@@ -8928,18 +8928,15 @@ async fn oper_arp(w: &World) -> anyhow::Result<()> {
     ) {
         bail!("router-a: router-b's ARP row is not live: {peer}");
     }
+    // nos-interfaced may have just been respawned by an earlier step of the phase: until its
+    // first resync a query is answered "not found" (a 502 through nos-restd, #2035 notes it as
+    // a product question), so the state is polled, not read once.
     let none = a
-        .rest_expect(
-            Method::GET,
-            "/v1/arp?interface=eth0&routing-table=no-such",
-            None,
-            200,
-        )
+        .wait_state("/v1/arp?interface=eth0&routing-table=no-such", 60, |v| {
+            v["rows"].as_array().is_some()
+        })
         .await?;
-    if !serde_json::from_str::<serde_json::Value>(&none)?["rows"]
-        .as_array()
-        .is_some_and(Vec::is_empty)
-    {
+    if !none["rows"].as_array().is_some_and(Vec::is_empty) {
         bail!("router-a: a wrong routing-table filter still lists rows: {none}");
     }
     let cleared = a
