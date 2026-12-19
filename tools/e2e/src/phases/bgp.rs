@@ -11156,7 +11156,15 @@ pub async fn evpn_dataplane(w: &mut World) -> anyhow::Result<()> {
             "--igmp-snooping",
             "true",
             "--multicast-querier",
-            "true",
+            // Only the host's PE queries: the CE joins both links, so a query from the other
+            // PE would make this bridge defer to it as the querier and ignore the host's
+            // leave (the bridge dump of a failed cell showed `mcast_querier 1` on both and
+            // the member's timer never lowered, #2035).
+            if id.name == df.id.name {
+                "true"
+            } else {
+                "false"
+            },
         ]));
         f
     };
