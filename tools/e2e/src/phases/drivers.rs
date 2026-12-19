@@ -3295,10 +3295,16 @@ pub async fn switching(w: &mut World) -> anyhow::Result<()> {
         "bd2:200",
     ])
     .await?;
-    a.wait("created broadcast domain bridge domain=bd1 bridge=br1")
+    // Bridge ids are allocated once per name and never freed: after earlier phases in
+    // the same lab `bd1` is not `br1` (a shuffled order, #2035). Read the names back.
+    a.wait("created broadcast domain bridge domain=bd1 bridge=br[0-9]*")
         .await?;
-    a.wait("created broadcast domain bridge domain=bd2 bridge=br2")
+    a.wait("created broadcast domain bridge domain=bd2 bridge=br[0-9]*")
         .await?;
+    let br1 =
+        last_value(a, "created broadcast domain bridge domain=bd1 ", "bridge").unwrap_or_default();
+    let br2 =
+        last_value(a, "created broadcast domain bridge domain=bd2 ", "bridge").unwrap_or_default();
     a.wait_ms(
         crate::events::Cursor::START,
         "created-vlan-sub-interface",
@@ -3321,17 +3327,21 @@ pub async fn switching(w: &mut World) -> anyhow::Result<()> {
         90,
     )
     .await?;
-    a.wait("enslaved interface to bridge interface=eth0.100 bridge=br1")
-        .await?;
-    a.wait("enslaved interface to bridge interface=eth0.200 bridge=br2")
-        .await?;
+    a.wait(&format!(
+        "enslaved interface to bridge interface=eth0.100 bridge={br1}"
+    ))
+    .await?;
+    a.wait(&format!(
+        "enslaved interface to bridge interface=eth0.200 bridge={br2}"
+    ))
+    .await?;
 
     a.provision(&["--delete-switching-profile"]).await?;
     a.wait("deleted vlan sub-interface interface=eth0 sub_interface=eth0.100")
         .await?;
     a.wait("deleted vlan sub-interface interface=eth0 sub_interface=eth0.200")
         .await?;
-    switching_qinvni(a).await
+    switching_qinvni(a, &br1).await
 }
 
 /// #1589 Q-in-VNI: a domain with a `vni` and a member listing inner VLANs gets
@@ -3339,7 +3349,7 @@ pub async fn switching(w: &mut World) -> anyhow::Result<()> {
 /// driver reads the kernel table back (`bridge port vlans verified`). Dropping
 /// a VLAN removes it, dropping them all turns filtering off. The data plane is
 /// `evpn-qinvni`'s (#1569).
-async fn switching_qinvni(a: &Router) -> anyhow::Result<()> {
+async fn switching_qinvni(a: &Router, br1: &str) -> anyhow::Result<()> {
     let base = [
         "--broadcast-domain",
         "bd1",
@@ -3360,14 +3370,16 @@ async fn switching_qinvni(a: &Router) -> anyhow::Result<()> {
         "bridge-vlan-filtering-applied",
         &[
             ("domain".to_string(), "bd1".to_string()),
-            ("bridge".to_string(), "br1".to_string()),
+            ("bridge".to_string(), br1.to_string()),
             ("enabled".to_string(), "true".to_string()),
         ],
         90,
     )
     .await?;
-    a.wait("bridge port vlans verified bridge=br1 port=eth0.100 vlans=\\[100, 200\\]")
-        .await?;
+    a.wait(&format!(
+        "bridge port vlans verified bridge={br1} port=eth0.100 vlans=\\[100, 200\\]"
+    ))
+    .await?;
     // A second resync changes nothing.
     let applied = a.count("bridge port vlans applied");
     let filtering = a.count("bridge vlan filtering applied");
@@ -3376,8 +3388,10 @@ async fn switching_qinvni(a: &Router) -> anyhow::Result<()> {
         .await?;
 
     a.provision(&with(&["--remove-inner-vlan", "200"])).await?;
-    a.wait("bridge port vlans verified bridge=br1 port=eth0.100 vlans=\\[100\\]")
-        .await?;
+    a.wait(&format!(
+        "bridge port vlans verified bridge={br1} port=eth0.100 vlans=\\[100\\]"
+    ))
+    .await?;
 
     a.provision(&with(&["--remove-inner-vlan", "100"])).await?;
     a.wait_ms(
@@ -3385,7 +3399,7 @@ async fn switching_qinvni(a: &Router) -> anyhow::Result<()> {
         "bridge-vlan-filtering-applied",
         &[
             ("domain".to_string(), "bd1".to_string()),
-            ("bridge".to_string(), "br1".to_string()),
+            ("bridge".to_string(), br1.to_string()),
             ("enabled".to_string(), "false".to_string()),
         ],
         90,

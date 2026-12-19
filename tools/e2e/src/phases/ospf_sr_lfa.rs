@@ -383,21 +383,34 @@ async fn explicit_path(
 /// `ping -I vrf100` from router-a, requiring no loss.
 async fn ping_a(w: &World, dst: &str, count: u32) -> anyhow::Result<()> {
     let c = count.to_string();
-    let out = w
-        .dock
-        .in_netns(
-            HOST_IMAGE,
-            "router-a",
-            &[
-                "ping", "-I", RLFA_VRF, "-c", &c, "-i", "0.3", "-W", "2", dst,
-            ],
-        )
-        .await?;
-    anyhow::ensure!(
-        out.contains(" 0% packet loss"),
-        "router-a: ping {dst} lost packets: {out}"
-    );
-    Ok(())
+    // The label path programs router by router: a ping that loses everything just after
+    // router-a's own ILM is up is the state still converging, so it is retried (#2035).
+    let last = std::cell::RefCell::new(String::new());
+    crate::poll::until(60, &format!("router-a: lossless ping to {dst}"), || async {
+        let out = w
+            .dock
+            .in_netns(
+                HOST_IMAGE,
+                "router-a",
+                &[
+                    "ping", "-I", RLFA_VRF, "-c", &c, "-i", "0.3", "-W", "2", dst,
+                ],
+            )
+            .await;
+        match out {
+            Ok(o) if o.contains(" 0% packet loss") => Ok(Some(())),
+            Ok(o) => {
+                *last.borrow_mut() = o;
+                Ok(None)
+            }
+            Err(e) => {
+                *last.borrow_mut() = format!("{e:#}");
+                Ok(None)
+            }
+        }
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("{e:#}; last ping: {}", last.borrow()))
 }
 
 /// RFC 9350 flexible algorithm over RFC 8665 segment routing (#1823,

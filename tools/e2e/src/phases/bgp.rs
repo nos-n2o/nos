@@ -1188,6 +1188,13 @@ pub async fn send_hold_timer(w: &mut World) -> anyhow::Result<()> {
     );
     proc_sys_put(w, "router-a", "net/ipv4/tcp_wmem", TINY).await?;
     proc_sys_put(w, "router-b", "net/ipv4/tcp_rmem", TINY).await?;
+    // A socket takes its buffer sizes when it is created, and an accepted one inherits its
+    // listener's: restart both bgpds so the listener and every session socket are born under
+    // the tiny buffers, whichever router dials (a passive session kept the large defaults
+    // and never blocked, so the hold timer fired first, #2035).
+    for r in ["router-a", "router-b"] {
+        w.dock.kill_process(r, "nos-bgpd").await?;
+    }
     let res = send_hold_timer_body(w).await;
     proc_sys_put(w, "router-a", "net/ipv4/tcp_wmem", &wmem_a).await?;
     proc_sys_put(w, "router-b", "net/ipv4/tcp_rmem", &rmem_b).await?;
