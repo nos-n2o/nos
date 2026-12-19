@@ -285,10 +285,12 @@ async fn lacp_linux_bond_steps(w: &World) -> anyhow::Result<()> {
     })
     .await?;
 
-    log("step 3a (#1821): the peer's eth2 goes down at slow rate: NOS drops it within 10 s");
+    log("step 3a (#1821): the peer's eth2 goes down at slow rate: NOS drops it on the carrier loss, well before the 90 s partner timeout");
     let base = a.count(removed);
     w.set_link(L, "eth2", false).await?;
-    a.wait_new(removed, base, 10).await?;
+    // 30 s is only the failure bound (one nos-interfaced 10 s tick plus the push); the 90 s
+    // slow-rate partner timeout is what #1821 avoids.
+    a.wait_new(removed, base, 30).await?;
     w.set_link(L, "eth2", true).await?;
     all_distributing(a, 2).await?;
 
