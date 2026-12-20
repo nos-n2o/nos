@@ -427,6 +427,12 @@ pub struct AclRule {
 
     #[serde(default)]
     #[garde(skip)]
+    #[cli(topic = AclRuleSetClass)]
+    /// Also set the `QoS` class (0 to 7, #1804) of the packets a `permit` rule matches; `nos-qosd` schedules by it.
+    pub set_class: Option<u8>,
+
+    #[serde(default)]
+    #[garde(skip)]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
     #[cli(topic = AclRuleNextHop, words = "next-hop")]
     /// Policy-based routing (#1790): a permitted packet is forwarded to this
@@ -623,6 +629,14 @@ pub(crate) fn valid_acl_references(_acls: &[Acl], ctx: &Config) -> garde::Result
             {
                 return Err(garde::Error::new(format!(
                     "acl {} rule {}: mirror-session '{m}' does not exist",
+                    a.name, r.name
+                )));
+            }
+            if let Some(c) = r.set_class
+                && (c >= crate::schema::QOS_CLASSES || r.action != AclAction::Permit)
+            {
+                return Err(garde::Error::new(format!(
+                    "acl {} rule {}: set-class is 0 to 7 and only on a permit rule",
                     a.name, r.name
                 )));
             }

@@ -365,6 +365,18 @@ struct Args {
     #[arg(long, default_value = "/run/nos/sflow.sock")]
     sflowd_listen_socket: PathBuf,
 
+    /// Path to the nos-qosd binary to supervise (egress `QoS`, #1804).
+    #[arg(long, default_value = "/usr/local/bin/nos-qosd")]
+    qosd_bin: PathBuf,
+
+    /// Extra arguments forwarded to nos-qosd.
+    #[arg(long = "qosd-arg", allow_hyphen_values = true)]
+    qosd_flags: Vec<String>,
+
+    /// Unix socket nos-qosd listens on; served out for `ServiceRef::Qos`.
+    #[arg(long, default_value = "/run/nos/qos.sock")]
+    qosd_listen_socket: PathBuf,
+
     /// Path to nos-configd's IPC Unix socket, used by the watchdog itself to
     /// subscribe to BGP instance and routing table changes. Independent of
     /// `--configd-arg`, which is an opaque pass-through to the child — if
@@ -636,6 +648,7 @@ async fn main() -> anyhow::Result<()> {
             vrrp: args.vrrpd_listen_socket.clone(),
             mrouted: args.mrouted_listen_socket,
             sflow: args.sflowd_listen_socket.clone(),
+            qos: args.qosd_listen_socket.clone(),
         },
         pki.clone(),
     )
@@ -788,6 +801,13 @@ impl FixedSupervision<'_> {
                 Role::Sflowd,
                 Some(&args.sflowd_listen_socket),
                 args.sflowd_flags.clone(),
+            ),
+            (
+                "nos-qosd",
+                args.qosd_bin.clone(),
+                Role::Qosd,
+                Some(&args.qosd_listen_socket),
+                args.qosd_flags.clone(),
             ),
         ];
         fixed

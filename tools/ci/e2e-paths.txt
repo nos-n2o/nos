@@ -9,6 +9,7 @@
 proto/ base drivers rpl ospf-core multi-bgp pki-suite
 udld/ drivers
 sflow/ drivers
+qos/ drivers
 vrrp/ vrrp
 mroute/ multicast
 mrouted/ multicast

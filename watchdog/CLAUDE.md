@@ -12,7 +12,7 @@ Rules only; mechanisms are in [supervision](../docs/architecture/supervision.md)
 
 ## Uids (`uids.rs`)
 
-- `role_uid` is exhaustive: a new `Role` does not compile without a uid. 25 roles have one (`Sshd` is 0, `Isisd` 10017, `Ztpd` 10018 to `Probed` 10021, `Vrrpd` 10022, `Mrouted` 10023, `Sflowd` 10024); `Watchdog` and `User` have none. New roles append, never renumber.
+- `role_uid` is exhaustive: a new `Role` does not compile without a uid. 26 roles have one (`Sshd` is 0, `Isisd` 10017, `Ztpd` 10018 to `Qosd` 10025); `Watchdog` and `User` have none. New roles append, never renumber.
 - Every non-zero uid needs a `users` entry in `packaging/manifest.json`; `manifest_users_match_the_table` pins it.
 - Also in `packaging/manifest.json` (test-pinned).
 

@@ -262,3 +262,58 @@ fn a_captured_mirred_dump_decodes_into_one_row() {
         }]
     );
 }
+
+fn attr(kind: u16, payload: &[u8]) -> Vec<u8> {
+    let mut v = u16::try_from(4 + payload.len())
+        .unwrap()
+        .to_ne_bytes()
+        .to_vec();
+    v.extend_from_slice(&kind.to_ne_bytes());
+    v.extend_from_slice(payload);
+    v.resize(v.len().next_multiple_of(4), 0);
+    v
+}
+
+/// A built `RTM_NEWTCLASS` message (#1804): handle 2:3 of an `ets`, counters
+/// and queue stats, then `NLMSG_DONE`.
+#[test]
+fn a_class_message_decodes_its_counters() {
+    let mut basic = 9000u64.to_ne_bytes().to_vec();
+    basic.extend_from_slice(&6u32.to_ne_bytes());
+    let mut queue = Vec::new();
+    for w in [1u32, 300, 4, 0, 7] {
+        queue.extend_from_slice(&w.to_ne_bytes());
+    }
+    let mut stats = attr(TCA_STATS_BASIC, &basic);
+    stats.extend(attr(TCA_STATS_QUEUE, &queue));
+    let mut body = attr(TCA_KIND, b"ets\0");
+    body.extend(attr(TCA_STATS2 | NLA_F_NESTED, &stats));
+    let mut msg = Vec::new();
+    msg.extend_from_slice(&u32::try_from(36 + body.len()).unwrap().to_ne_bytes());
+    msg.extend_from_slice(&RTM_NEWTCLASS.to_ne_bytes());
+    msg.extend_from_slice(&[0u8; 10]);
+    msg.extend_from_slice(&[0u8; 4]);
+    for w in [9u32, 0x0002_0003, 0xFFFF_FFFF, 0] {
+        msg.extend_from_slice(&w.to_ne_bytes());
+    }
+    msg.extend(body);
+    let mut done = vec![0u8; 16];
+    done[0] = 16;
+    done[4..6].copy_from_slice(&NLMSG_DONE.to_ne_bytes());
+    msg.extend(done);
+    let mut out = Vec::new();
+    assert!(class_part(&msg, &mut out).unwrap());
+    assert_eq!(
+        out,
+        [ClassStats {
+            handle: 0x0002_0003,
+            parent: 0xFFFF_FFFF,
+            kind: "ets".into(),
+            packets: 6,
+            bytes: 9000,
+            drops: 4,
+            overlimits: 7,
+            backlog: 300,
+        }]
+    );
+}

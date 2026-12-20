@@ -1051,3 +1051,144 @@ fn storm_police_exceeds_to_pipe_and_conforms_to_continue() {
         assert_eq!(res.1, TC_ACT_UNSPEC.to_ne_bytes(), "conform continue");
     }
 }
+
+fn qdisc(kind: QdiscKind) -> Qdisc {
+    Qdisc {
+        ifindex: 7,
+        parent: QDISC_ROOT,
+        handle: handle(1, 0),
+        kind,
+    }
+}
+
+fn ets(strict: u8, quanta: Vec<u32>) -> QdiscKind {
+    QdiscKind::Ets {
+        strict,
+        quanta,
+        priomap: [0; 16],
+    }
+}
+
+#[test]
+fn ets_and_tbf_qdiscs_encode_and_are_refused_when_wrong() {
+    let m = encode(&Request::AddQdisc(qdisc(ets(2, vec![1500, 3000]))), 1).unwrap();
+    assert_eq!(u16_at(&m, 4), RTM_NEWQDISC);
+    assert_eq!(
+        u16_at(&m, 6),
+        NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_REPLACE
+    );
+    assert_eq!(u32_at(&m, 24), handle(1, 0));
+    assert_eq!(u32_at(&m, 28), QDISC_ROOT);
+    let top = attrs(&m[36..]);
+    assert_eq!(top[0], (TCA_KIND, &b"ets\0"[..]));
+    let o = attrs(top[1].1);
+    assert_eq!(o[0], (TCA_ETS_NBANDS, &[4u8][..]));
+    assert_eq!(o[1], (TCA_ETS_NSTRICT, &[2u8][..]));
+    let quanta = attrs(o[2].1);
+    assert_eq!(quanta.len(), 2);
+    assert_eq!(u32_at(quanta[1].1, 0), 3000);
+    assert_eq!(attrs(o[3].1).len(), 16);
+
+    let m = encode(
+        &Request::AddQdisc(qdisc(QdiscKind::Tbf {
+            rate: 125_000,
+            burst: 10_000,
+            limit: 50_000,
+        })),
+        1,
+    )
+    .unwrap();
+    let top = attrs(&m[36..]);
+    assert_eq!(top[0], (TCA_KIND, &b"tbf\0"[..]));
+    let o = attrs(top[1].1);
+    assert_eq!(o[0].0, TCA_TBF_PARMS);
+    assert_eq!(o[0].1.len(), 36);
+    assert_eq!(u32_at(o[0].1, 8), 125_000);
+    assert_eq!(u32_at(o[0].1, 24), 50_000);
+    assert_eq!(u64::from_ne_bytes(o[1].1[..8].try_into().unwrap()), 125_000);
+    assert_eq!(u32_at(o[2].1, 0), 10_000);
+
+    for bad in [
+        ets(0, vec![]),
+        ets(9, vec![1; 8]),
+        ets(0, vec![0]),
+        QdiscKind::Tbf {
+            rate: 0,
+            burst: 1,
+            limit: 1,
+        },
+        QdiscKind::Tbf {
+            rate: 1,
+            burst: 0,
+            limit: 1,
+        },
+    ] {
+        assert!(encode(&Request::AddQdisc(qdisc(bad)), 1).is_err());
+    }
+    let mut q = qdisc(ets(1, vec![1]));
+    if let QdiscKind::Ets { priomap, .. } = &mut q.kind {
+        priomap[3] = 2;
+    }
+    assert!(
+        encode(&Request::AddQdisc(q), 1).is_err(),
+        "band out of range"
+    );
+}
+
+#[test]
+fn deleting_a_qdisc_and_dumping_classes_build_the_right_messages() {
+    let m = encode(
+        &Request::DelQdisc {
+            ifindex: 7,
+            parent: handle(2, 3),
+            handle: 0,
+        },
+        1,
+    )
+    .unwrap();
+    assert_eq!(u16_at(&m, 4), RTM_DELQDISC);
+    assert_eq!(u32_at(&m, 28), handle(2, 3));
+    let m = class_dump_request(7, 1);
+    assert_eq!(u16_at(&m, 4), RTM_GETTCLASS);
+    assert_eq!(u32_at(&m, 20), 7);
+}
+
+#[test]
+fn classify_sets_priority_and_mark_and_vlan_prio_needs_a_tag() {
+    let f = filter(
+        Protocol::All,
+        Kind::Flower(FlowerKeys::default()),
+        vec![Action::new(ActionKind::Classify {
+            priority: 5,
+            mark: 6 << 24,
+            mask: 0xFF00_0000,
+            verdict: Verdict::Pipe,
+        })],
+    );
+    let m = add(f);
+    let act = action_attrs(&m, 0);
+    let a = attrs(&act[1].1);
+    assert!(a
+        .iter()
+        .any(|(k, v)| *k == TCA_SKBEDIT_PRIORITY && u32_at(v, 0) == 5));
+    assert!(a
+        .iter()
+        .any(|(k, v)| *k == TCA_SKBEDIT_MARK && u32_at(v, 0) == 6 << 24));
+    let prio = |p, v| {
+        encode(
+            &Request::AddFilter(filter(
+                p,
+                Kind::Flower(FlowerKeys {
+                    vlan_prio: Some(v),
+                    ..FlowerKeys::default()
+                }),
+                vec![],
+            )),
+            1,
+        )
+    };
+    let m = prio(Protocol::Dot1Q, 5).unwrap();
+    assert!(keys(&m).contains(&(TCA_FLOWER_KEY_VLAN_PRIO, vec![5])));
+    assert!(prio(Protocol::Dot1Q, 8).is_err());
+    assert!(prio(Protocol::Ip, 1).is_err());
+}

@@ -26,8 +26,8 @@ use nos_proto::{
     StpSummary, VersionInfo, BGP_PAGE_MAX, ROUTES_PAGE_MAX,
 };
 use nos_proto::{
-    NeighbourFamily, NeighbourTable, SflowEvent, SflowRequest, SflowStatus, UdldEvent,
-    UdldPortStatus, UdldRequest,
+    NeighbourFamily, NeighbourTable, QosEvent, QosRequest, QosStatus, SflowEvent, SflowRequest,
+    SflowStatus, UdldEvent, UdldPortStatus, UdldRequest,
 };
 use nos_proto::{
     NtpEvent, NtpRequest, NtpStatus, RelayEvent, RelayRequest, RelayStatus, ZtpEvent, ZtpRequest,
@@ -144,6 +144,12 @@ pub async fn sflow(State(d): State<Daemons>) -> ApiResult<Json<SflowStatus>> {
     let SflowEvent::Status(s) = d
         .service(ServiceRef::Sflow, SflowRequest::GetStatus)
         .await?;
+    Ok(Json(s))
+}
+
+#[utoipa::path(get, path = "/v1/qos", tag = "show", summary = "Egress QoS per interface with a qos-profile: profile, trust, and per class packets, bytes, drops, overlimits, backlog", responses((status = 200, body = QosStatus), (status = 503, body = ErrorBody, description = "nos-qosd is not running")))]
+pub async fn qos(State(d): State<Daemons>) -> ApiResult<Json<QosStatus>> {
+    let QosEvent::Status(s) = d.service(ServiceRef::Qos, QosRequest::GetStatus).await?;
     Ok(Json(s))
 }
 

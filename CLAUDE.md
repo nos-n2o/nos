@@ -30,7 +30,7 @@ The project's Claude tooling is tracked in `.claude/`, so every worktree (incl. 
 | `tc/` | `nos-tc` | Hand-encoded tc netlink (clsact, flower, gact, chains, stats) for `nos-fdbd`, `nos-interfaced`, `nos-acld`; no NOS deps — `tc/CLAUDE.md` |
 | `mdb/` | `nos-mdb` | Bridge MDB dump (`RTM_GETMDB`); no NOS deps — `mdb/CLAUDE.md` |
 | `password/` | `nos-password` | argon2id password hashing/verification for local users — no NOS deps; used by `nos-config` (hashing) and `nos-watchdog` (login verification) |
-| `pki/` | `nos-pki` | Post-quantum mutual TLS (hybrid ML-KEM key exchange only, ML-DSA-65 certificates) over Unix sockets for every IPC connection, `nos-watchdogd` as CA, `nos://<role>/<name>` URI SANs, hot-rotated; also `nos-restd`'s TLS; no NOS deps — `pki/CLAUDE.md` |
+| `pki/` | `nos-pki` | Post-quantum mutual TLS (hybrid ML-KEM, ML-DSA-65 certificates) over Unix sockets for all IPC, `nos-watchdogd` as CA, `nos://<role>/<name>` URI SANs; also `nos-restd`'s TLS; no NOS deps — `pki/CLAUDE.md` |
 | `radius/` | `nos-radius` | RADIUS client (RFC 2865/2866/3579) for the login broker, plus e2e `nos-radius-stub`; no NOS deps — `radius/CLAUDE.md` |
 | `tacacs/` | `nos-tacacs` | TACACS+ client for the login broker - `tacacs/CLAUDE.md` |
 | `pam/` | `nos-pam` | PAM module (`pam_nos.so`): checks a password against `nos-watchdogd`'s login broker, exports a login ticket (`LoginTicket`, #996, #992) — `pam/CLAUDE.md` |
@@ -59,6 +59,7 @@ The project's Claude tooling is tracked in `.claude/`, so every worktree (incl. 
 | `dns/` | `nos-dns` | Stub DNS resolver (UDP+EDNS0, TCP on TC, VRF-bound, TTL cache); no NOS deps — `dns/CLAUDE.md` |
 | `ztp/` | `nos-ztp` | Zero-touch provisioning (`nos-ztpd`), one fixed process: DHCPv4, `nos-dns`, pinned fetch, `ZtpApply` at factory default only — `ztp/CLAUDE.md` |
 | `sflow/` | `nos-sflow` | sFlow v5 agent (`nos-sflowd`), one fixed process — `sflow/CLAUDE.md` |
+| `qos/` | `nos-qos` | Egress QoS (`nos-qosd`) — `qos/CLAUDE.md` |
 | `ntp/` | `nos-ntp` | NTP/NTS client (`nos-ntpd`), the only process with `cap_sys_time` — `ntp/CLAUDE.md` |
 | `probe/` | `nos-probe` | ping/traceroute/mtr (`nos-probed`, `cap_net_raw` only) — `probe/CLAUDE.md` |
 | `probe-socket/` | `nos-probe-socket` | Raw ICMP/UDP socket FFI for `nos-probed` |
@@ -127,7 +128,7 @@ Mechanisms live in [`docs/architecture/`](docs/architecture/README.md) (also ben
 - A subscriber sends its request and never writes again: the server must not close a subscribed connection on request-side EOF.
 
 **Process supervision** ([page](docs/architecture/supervision.md))
-- `nos-watchdogd` supervises everything; per-object families (`nos-bgpd`, `nos-ribd`, `nos-ospfd`, `nos-ospfv3d`, `nos-isisd`, `nos-fdbd`, `nos-restd`, `nos-sshd` (opt-in per table, root)) are spawned from `Request::SubscribeDiff`; `nos-interfaced`, `nos-logd`, `nos-lacpd`, `nos-lldpd`, `nos-stpd`, `nos-bfdd`, `nos-acld`, `nos-radvd`, `nos-vrrpd`, `nos-udldd`, `nos-ztpd`, `nos-ntpd`, `nos-relayd`, `nos-probed`, `nos-mrouted`, `nos-sflowd` are single fixed processes.
+- `nos-watchdogd` supervises everything; per-object families (`nos-bgpd`, `nos-ribd`, `nos-ospfd`, `nos-ospfv3d`, `nos-isisd`, `nos-fdbd`, `nos-restd`, `nos-sshd` (opt-in per table, root)) are spawned from `Request::SubscribeDiff`; `nos-interfaced`, `nos-logd`, `nos-lacpd`, `nos-lldpd`, `nos-stpd`, `nos-bfdd`, `nos-acld`, `nos-radvd`, `nos-vrrpd`, `nos-udldd`, `nos-ztpd`, `nos-ntpd`, `nos-relayd`, `nos-probed`, `nos-mrouted`, `nos-sflowd`, `nos-qosd` are single fixed processes.
 - The first diff on a connection is authoritative (stop anything not in it); `Modified` is a no-op at watchdog level because daemons re-resolve their own config.
 - Crash backoff is exponential (1s to 30s); SIGINT then 10s then kill; `docker-compose.yml` keeps `stop_grace_period: 15s`.
 - Every supervised process gets its identity on stdin (`ProcessSpec::with_identity`).

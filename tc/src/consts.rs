@@ -3,6 +3,9 @@
 
 // include/uapi/linux/rtnetlink.h
 pub const RTM_NEWQDISC: u16 = 36;
+pub const RTM_DELQDISC: u16 = 37;
+pub const RTM_NEWTCLASS: u16 = 40;
+pub const RTM_GETTCLASS: u16 = 42;
 pub const RTM_NEWTFILTER: u16 = 44;
 pub const RTM_DELTFILTER: u16 = 45;
 pub const RTM_GETTFILTER: u16 = 46;
@@ -10,6 +13,7 @@ pub const RTM_DELCHAIN: u16 = 101;
 pub const TCA_KIND: u16 = 1;
 pub const TCA_OPTIONS: u16 = 2;
 pub const TCA_CHAIN: u16 = 11;
+pub const TCA_STATS2: u16 = 7;
 
 // include/uapi/linux/netlink.h
 pub const NLMSG_ERROR: u16 = 2;
@@ -73,6 +77,7 @@ pub const TCA_FLOWER_KEY_TCP_DST: u16 = 19;
 pub const TCA_FLOWER_KEY_UDP_SRC: u16 = 20;
 pub const TCA_FLOWER_KEY_UDP_DST: u16 = 21;
 pub const TCA_FLOWER_KEY_VLAN_ID: u16 = 23;
+pub const TCA_FLOWER_KEY_VLAN_PRIO: u16 = 24;
 pub const TCA_FLOWER_KEY_ENC_IPV4_SRC: u16 = 27;
 pub const TCA_FLOWER_KEY_ENC_IPV6_SRC: u16 = 31;
 pub const TCA_FLOWER_KEY_IP_TOS: u16 = 73;
@@ -99,8 +104,21 @@ pub const TCA_FW_MASK: u16 = 5;
 // include/uapi/linux/tc_act/tc_gact.h, tc_skbedit.h
 pub const TCA_GACT_PARMS: u16 = 2;
 pub const TCA_SKBEDIT_PARMS: u16 = 2;
+pub const TCA_SKBEDIT_PRIORITY: u16 = 3;
 pub const TCA_SKBEDIT_MARK: u16 = 5;
 pub const TCA_SKBEDIT_MASK: u16 = 8;
+
+// include/uapi/linux/pkt_sched.h: qdiscs (`TC_H_ROOT`, `ets`, `tbf`)
+pub const TC_H_ROOT: u32 = 0xFFFF_FFFF;
+pub const TCA_ETS_NBANDS: u16 = 1;
+pub const TCA_ETS_NSTRICT: u16 = 2;
+pub const TCA_ETS_QUANTA: u16 = 3;
+pub const TCA_ETS_QUANTA_BAND: u16 = 4;
+pub const TCA_ETS_PRIOMAP: u16 = 5;
+pub const TCA_ETS_PRIOMAP_BAND: u16 = 6;
+pub const TCA_TBF_PARMS: u16 = 1;
+pub const TCA_TBF_RATE64: u16 = 4;
+pub const TCA_TBF_BURST: u16 = 6;
 
 // include/uapi/linux/pkt_sched.h: `act_police` (`struct tc_police` is 56 bytes)
 pub const TCA_POLICE_TBF: u16 = 1;
@@ -157,6 +175,7 @@ pub const PSAMPLE_ATTR_USER_COOKIE: u16 = 15;
 
 // include/uapi/linux/gen_stats.h
 pub const TCA_STATS_BASIC: u16 = 1;
+pub const TCA_STATS_QUEUE: u16 = 3;
 pub const TCA_STATS_PKT64: u16 = 8;
 
 // include/uapi/linux/in.h

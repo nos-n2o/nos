@@ -10,7 +10,7 @@ module nos-config {
   description
     "NOS configuration tree, generated from the nos-proto schema.";
 
-  revision 2026-12-12 {
+  revision 2026-12-20 {
     description "Generated.";
   }
 
@@ -4119,6 +4119,95 @@ module nos-config {
       description "Choose the ERSPAN version.";
     }
   }
+  list qos_profiles {
+    key "name";
+    description "Define egress QoS for interfaces.";
+    leaf name {
+      type string;
+    }
+    leaf trust {
+      type enumeration {
+        enum "None";
+        enum "Dscp";
+        enum "Pcp";
+      }
+      description "Choose what classifies incoming packets.";
+    }
+    list dscp_map {
+      key "dscp";
+      description "Map a DSCP to a class.";
+      leaf dscp {
+        type uint8;
+      }
+      leaf class {
+        type uint8;
+        description "Set the class of a DSCP.";
+      }
+    }
+    list pcp_map {
+      key "pcp";
+      description "Map a PCP to a class.";
+      leaf pcp {
+        type uint8;
+      }
+      leaf class {
+        type uint8;
+        description "Set the class of a PCP.";
+      }
+    }
+    list classes {
+      key "id";
+      description "Set how a class is served.";
+      leaf id {
+        type uint8;
+      }
+      leaf scheduler {
+        type enumeration {
+          enum "Dwrr";
+          enum "Strict";
+        }
+        description "Choose strict or weighted service.";
+      }
+      leaf weight {
+        type uint8;
+        description "Set the DWRR weight.";
+      }
+      leaf shaper_rate {
+        type uint32;
+        description "Limit the rate of a class.";
+      }
+      leaf shaper_burst {
+        type uint32;
+        description "Set the shaper burst of a class.";
+      }
+    }
+    leaf port_shaper_rate {
+      type uint32;
+      description "Limit the rate of the whole port.";
+    }
+    leaf port_shaper_burst {
+      type uint32;
+      description "Set the port shaper burst.";
+    }
+    list remarks {
+      key "class";
+      description "Rewrite the DSCP of a class on egress.";
+      leaf class {
+        type uint8;
+      }
+      leaf value {
+        type uint8;
+        description "Set the DSCP written on egress.";
+      }
+    }
+    list interfaces {
+      key "name";
+      description "Attach the profile to an interface.";
+      leaf name {
+        type string;
+      }
+    }
+  }
   list acls {
     key "name";
     description "Create or delete an access list.";
@@ -4208,6 +4297,10 @@ module nos-config {
       leaf mirror {
         type string;
         description "Copy the matched packets to a mirror session.";
+      }
+      leaf set_class {
+        type uint8;
+        description "Set the QoS class of the packets.";
       }
       leaf next_hop {
         type inet:ip-address;

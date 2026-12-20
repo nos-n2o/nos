@@ -8,7 +8,7 @@ use netlink_sys::{
     Socket, SocketAddr,
 };
 
-use crate::decode::{self, FilterStats};
+use crate::decode::{self, ClassStats, FilterStats};
 use crate::encode::{self, Hook, Request};
 use crate::genl::{self, Psample, Sample};
 
@@ -45,6 +45,21 @@ pub fn dump(ifindex: u32, hook: Hook, chain: u32) -> io::Result<Vec<FilterStats>
         buf.clear();
         socket.recv(&mut buf, 0)?;
         if decode::dump_part(&buf, &mut out)? {
+            return Ok(out);
+        }
+    }
+}
+
+/// Every qdisc class of the device with its counters (#1804).
+pub fn dump_classes(ifindex: u32) -> io::Result<Vec<ClassStats>> {
+    let socket = open()?;
+    socket.send(&encode::class_dump_request(ifindex, 1), 0)?;
+    let mut out = Vec::new();
+    let mut buf = Vec::with_capacity(1 << 16);
+    loop {
+        buf.clear();
+        socket.recv(&mut buf, 0)?;
+        if decode::class_part(&buf, &mut out)? {
             return Ok(out);
         }
     }

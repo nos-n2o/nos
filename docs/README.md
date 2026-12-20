@@ -60,6 +60,7 @@ Per-protocol guides:
 - [VRRP](protocols/vrrp.md)
 - [UDLD (unidirectional link detection)](protocols/udld.md)
 - [sFlow (flow and counter sampling)](protocols/sflow.md)
+- [Egress QoS (classes, scheduler, shapers, remark)](protocols/qos.md)
 - [Routed multicast (IGMP/MLD, PIM-SM/SSM, BSR)](protocols/multicast.md)
 - [ping, traceroute and mtr](protocols/ping.md)
 - [Packet capture](protocols/capture.md)

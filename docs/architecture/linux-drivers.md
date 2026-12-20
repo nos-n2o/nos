@@ -163,3 +163,11 @@ Several daemons put filters on the same device's `clsact` qdisc, all through the
 - `WRONGVIF` (about one per 3 s per entry) marks the SPT bit; `WHOLEPKT` carries the packets a first-hop DR registers.
 - IGMPv3 reports need a join of 224.0.0.22 on the VIF; a broadcast-domain bridge with `multicast igmp|mld` is a permanent multicast router port (`mcast_router 2`, set by `nos-interfaced`).
 
+
+## Qdiscs and egress QoS (#1804)
+
+- `nos-tc` `AddQdisc` is `tc qdisc replace`: the same kind swaps in place, another kind is grafted. `QdiscKind::Ets { strict, quanta, priomap }` (bands = `strict + quanta.len()`, 1 to 16, `priomap[skb->priority & 15]` is the band) or `Tbf { rate (bytes/s), burst, limit }`; `handle(major, minor)`, `QDISC_ROOT`. A `DelQdisc` of a default qdisc answers `ENOENT`/`EINVAL`.
+- `dump_classes(ifindex)` is `RTM_GETTCLASS`: handle, parent, kind, packets, bytes, drops, overlimits, backlog. An `ets` class row counts its child `tbf`; the `tbf` also shows up as a row of kind `tbf`.
+- `nos-qosd` tree: `[tbf 1:] -> ets (1: or 2:) -> [tbf 10+band: under a shaped class]`. Class `c` is priority `c` and band `7 - c`.
+- The class travels in mark byte 3 (`0xFF000000`, `class + 1`; byte 2 is PBR). `skbedit priority` sets the band, the egress `fw` filter on the mark rewrites the DSCP. `ip_tos` matches with `protocol all` plus `eth_type`, kernel-proven in `nos-tc`'s `tests/kernel.rs`.
+- A PCP remark is not built: `act_vlan modify` needs the VLAN id.

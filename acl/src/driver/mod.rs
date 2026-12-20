@@ -227,6 +227,15 @@ pub fn chain_requests(ifindex: u32, dir: Direction, chain: u32, acl: &Compiled) 
                 verdict: Verdict::Pipe,
             })
         });
+        // #1804: `set-class` sets the QoS priority and the class mark.
+        let class = acl.rule_classes.get(&rule_idx).map(|c| {
+            Action::new(ActionKind::Classify {
+                priority: u32::from(*c),
+                mark: nos_proto::qos_mark(*c),
+                mask: nos_proto::QOS_MARK_MASK,
+                verdict: Verdict::Pipe,
+            })
+        });
         let gact = Action {
             kind: ActionKind::Gact(verdict(action)),
             cookie,
@@ -243,6 +252,7 @@ pub fn chain_requests(ifindex: u32, dir: Direction, chain: u32, acl: &Compiled) 
                 .into_iter()
                 .chain(sample)
                 .chain(mark)
+                .chain(class)
                 .chain([gact])
                 .collect(),
             replace: false,
@@ -632,6 +642,41 @@ mod tests {
         assert_eq!(plan.acls[""].rule_marks.len(), 1);
         assert_eq!(plan.pbr.len(), 1);
         assert_eq!(plan.pbr_acls.len(), 1);
+    }
+
+    /// #1804: `set-class` classifies (priority and class mark, `pipe`) before
+    /// the verdict, and a trailing one is kept.
+    #[test]
+    fn a_set_class_rule_classifies_before_its_verdict() {
+        let acl = Acl {
+            rules: vec![AclRule {
+                name: "c".into(),
+                action: AclAction::Permit,
+                destination: Some("198.51.100.0/24".parse().unwrap()),
+                set_class: Some(5),
+                ..Default::default()
+            }],
+            default_action: AclAction::Permit,
+            ..Default::default()
+        };
+        let c = compile(&acl).unwrap();
+        assert_eq!(c.trailing, Vec::<u32>::new());
+        let Request::AddFilter(f) = &chain_requests(9, Direction::In, ACL_CHAIN_A, &c)[0] else {
+            panic!("a filter first");
+        };
+        let kinds: Vec<_> = f.actions.iter().map(|a| a.kind.clone()).collect();
+        assert_eq!(
+            kinds,
+            [
+                ActionKind::Classify {
+                    priority: 5,
+                    mark: 6 << 24,
+                    mask: 0xFF00_0000,
+                    verdict: Verdict::Pipe
+                },
+                ActionKind::Gact(Verdict::Ok)
+            ]
+        );
     }
 
     #[test]

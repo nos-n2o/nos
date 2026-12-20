@@ -46,13 +46,14 @@ pub mod ospfv3;
 pub mod page;
 pub mod paths;
 pub mod probe;
+/// sFlow agent query protocol (#1800).
+pub mod qos;
 pub mod radv;
 pub mod relay;
 /// Wire types spoken to and by `nos-ribd`: route sources, pushes, lookups.
 pub mod rib;
 /// The configuration schema: every object an operator can configure.
 pub mod schema;
-/// sFlow agent query protocol (#1800).
 pub mod sflow;
 pub mod stp;
 pub mod udld;
@@ -155,6 +156,10 @@ pub use paths::{
 pub use probe::{
     CaptureSummary, HopStat, ProbeEvent, ProbeKind, ProbeRequest, ProbeSpec, RefusalKind,
     ReplyKind, Summary, TraceMethod,
+};
+pub use qos::{
+    qos_mark, QosClassStatus, QosEvent, QosInterfaceStatus, QosRequest, QosStatus, QOS_MARK_MASK,
+    QOS_MARK_SHIFT,
 };
 pub use radv::{
     RadvEvent, RadvForeignRouter, RadvLinkAdvertisement, RadvLinkStats, RadvNeighbour, RadvRequest,

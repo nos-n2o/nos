@@ -97,6 +97,8 @@ pub struct FlowerKeys {
     /// The VLAN id (`0..=4094`); needs `Protocol::Dot1Q`, which refuses L3/L4
     /// keys (`KEY_VLAN_ETH_TYPE` is not modelled).
     pub vlan_id: Option<u16>,
+    /// The 802.1Q priority (`0..=7`, #1804); the same rules as `vlan_id`.
+    pub vlan_prio: Option<u8>,
     /// The tunnel's outer source (needs tunnel metadata on the device).
     pub enc_src_ip: Option<IpAddr>,
 }
@@ -173,6 +175,14 @@ pub enum ActionKind {
         mask: u32,
         verdict: Verdict,
     },
+    /// `skbedit priority` and `mark` under `mask` (`QoS` classification,
+    /// #1804), then `verdict`.
+    Classify {
+        priority: u32,
+        mark: u32,
+        mask: u32,
+        verdict: Verdict,
+    },
     /// `act_sample`: hands one in `rate` packets, cut to `trunc` bytes (0:
     /// whole), to psample `group` with the action's cookie, then continues
     /// (`pipe`) to the next action.
@@ -244,6 +254,38 @@ pub struct Filter {
     pub replace: bool,
 }
 
+/// `parent` of a root qdisc.
+pub const QDISC_ROOT: u32 = TC_H_ROOT;
+
+/// `major:minor` as a tc handle.
+pub const fn handle(major: u16, minor: u16) -> u32 {
+    ((major as u32) << 16) | minor as u32
+}
+
+/// A queueing discipline (#1804).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QdiscKind {
+    /// `ets`: `strict` strict bands, then one DWRR band per `quanta` entry
+    /// (bytes per round); `priomap[skb->priority & 15]` is the band.
+    Ets {
+        strict: u8,
+        quanta: Vec<u32>,
+        priomap: [u8; 16],
+    },
+    /// `tbf`: `rate` in bytes per second, `burst` and queue `limit` in bytes.
+    Tbf { rate: u64, burst: u32, limit: u32 },
+}
+
+/// One qdisc, created or replaced in place (`tc qdisc replace`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Qdisc {
+    pub ifindex: u32,
+    /// [`QDISC_ROOT`] or a class handle ([`handle`]).
+    pub parent: u32,
+    pub handle: u32,
+    pub kind: QdiscKind,
+}
+
 /// What one request creates or removes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
@@ -252,6 +294,15 @@ pub enum Request {
         ifindex: u32,
     },
     AddFilter(Filter),
+    /// Creates or replaces a qdisc (#1804).
+    AddQdisc(Qdisc),
+    /// Removes the qdisc at `parent` (`handle` 0 matches any); `ENOENT` or
+    /// `EINVAL` when it is the default one.
+    DelQdisc {
+        ifindex: u32,
+        parent: u32,
+        handle: u32,
+    },
     /// Removes `handle` (or, with `handle == 0`, every filter) at `prio`.
     DelFilter {
         ifindex: u32,
@@ -306,7 +357,9 @@ fn check(f: &Filter) -> io::Result<()> {
             return Err(invalid("cookie over 16 bytes"));
         }
         match a.kind {
-            ActionKind::Gact(v) | ActionKind::Skbedit { verdict: v, .. } => check_verdict(v)?,
+            ActionKind::Gact(v)
+            | ActionKind::Skbedit { verdict: v, .. }
+            | ActionKind::Classify { verdict: v, .. } => check_verdict(v)?,
             ActionKind::Mirred { ifindex: 0 } | ActionKind::Mirror { ifindex: 0 } => {
                 return Err(invalid("mirred ifindex 0"))
             }
@@ -335,12 +388,15 @@ fn check(f: &Filter) -> io::Result<()> {
         if k.vlan_id.is_some_and(|v| v > 4094) {
             return Err(invalid("vlan id over 4094"));
         }
+        if k.vlan_prio.is_some_and(|v| v > 7) {
+            return Err(invalid("vlan priority over 7"));
+        }
         if k.eth_type.is_some() && f.protocol != Protocol::All {
             return Err(invalid("eth_type needs Protocol::All"));
         }
         let tagged = matches!(f.protocol, Protocol::Dot1Q | Protocol::Dot1Ad);
-        if k.vlan_id.is_some() && !tagged {
-            return Err(invalid("a vlan id needs Protocol::Dot1Q or Dot1Ad"));
+        if (k.vlan_id.is_some() || k.vlan_prio.is_some()) && !tagged {
+            return Err(invalid("a vlan key needs Protocol::Dot1Q or Dot1Ad"));
         }
         if tagged
             && (k.ip_proto.is_some()
@@ -502,7 +558,7 @@ fn action(tab: &mut Vec<u8>, index: u16, a: &Action) {
     nested(tab, index, |act| {
         let name = match a.kind {
             ActionKind::Gact(_) => "gact",
-            ActionKind::Skbedit { .. } => "skbedit",
+            ActionKind::Skbedit { .. } | ActionKind::Classify { .. } => "skbedit",
             ActionKind::Sample { .. } => "sample",
             ActionKind::Police { .. } | ActionKind::PoliceStorm { .. } => "police",
             ActionKind::Pedit(_) => "pedit",
@@ -517,6 +573,17 @@ fn action(tab: &mut Vec<u8>, index: u16, a: &Action) {
                 verdict,
             } => {
                 nla(p, TCA_SKBEDIT_PARMS, &tc_gen(verdict.code()));
+                nla(p, TCA_SKBEDIT_MARK, &mark.to_ne_bytes());
+                nla(p, TCA_SKBEDIT_MASK, &mask.to_ne_bytes());
+            }
+            ActionKind::Classify {
+                priority,
+                mark,
+                mask,
+                verdict,
+            } => {
+                nla(p, TCA_SKBEDIT_PARMS, &tc_gen(verdict.code()));
+                nla(p, TCA_SKBEDIT_PRIORITY, &priority.to_ne_bytes());
                 nla(p, TCA_SKBEDIT_MARK, &mark.to_ne_bytes());
                 nla(p, TCA_SKBEDIT_MASK, &mask.to_ne_bytes());
             }
@@ -651,6 +718,9 @@ fn flower(o: &mut Vec<u8>, k: &FlowerKeys, protocol: Protocol) {
         // host order (u16 in cls_flower, iproute2 addattr16); proven by tests/kernel.rs
         nla(o, TCA_FLOWER_KEY_VLAN_ID, &v.to_ne_bytes());
     }
+    if let Some(p) = k.vlan_prio {
+        nla(o, TCA_FLOWER_KEY_VLAN_PRIO, &[p]);
+    }
     if let Some(p) = k.ip_proto {
         nla(o, TCA_FLOWER_KEY_IP_PROTO, &[p]);
     }
@@ -740,6 +810,88 @@ fn message(kind: u16, flags: u16, seq: u32, tcm: [u32; 4], attrs: &[u8]) -> Vec<
     out
 }
 
+fn check_qdisc(q: &Qdisc) -> io::Result<()> {
+    match &q.kind {
+        QdiscKind::Ets {
+            strict,
+            quanta,
+            priomap,
+        } => {
+            let bands = usize::from(*strict) + quanta.len();
+            if bands == 0 || bands > 16 {
+                return Err(invalid("ets needs 1 to 16 bands"));
+            }
+            if priomap.iter().any(|b| usize::from(*b) >= bands) {
+                return Err(invalid("ets priomap names a band that does not exist"));
+            }
+            if quanta.contains(&0) {
+                return Err(invalid("ets quantum 0"));
+            }
+        }
+        QdiscKind::Tbf { rate, burst, .. } => {
+            if *rate == 0 || *burst == 0 {
+                return Err(invalid("tbf rate and burst must be above 0"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn add_qdisc(q: &Qdisc, seq: u32) -> Vec<u8> {
+    let mut body = Vec::new();
+    match &q.kind {
+        QdiscKind::Ets {
+            strict,
+            quanta,
+            priomap,
+        } => {
+            nla(&mut body, TCA_KIND, &cstr("ets"));
+            nested(&mut body, TCA_OPTIONS, |o| {
+                nla(
+                    o,
+                    TCA_ETS_NBANDS,
+                    &[*strict + u8::try_from(quanta.len()).unwrap_or(0)],
+                );
+                nla(o, TCA_ETS_NSTRICT, &[*strict]);
+                if !quanta.is_empty() {
+                    nested(o, TCA_ETS_QUANTA, |n| {
+                        for q in quanta {
+                            nla(n, TCA_ETS_QUANTA_BAND, &q.to_ne_bytes());
+                        }
+                    });
+                }
+                nested(o, TCA_ETS_PRIOMAP, |n| {
+                    for b in priomap {
+                        nla(n, TCA_ETS_PRIOMAP_BAND, &[*b]);
+                    }
+                });
+            });
+        }
+        QdiscKind::Tbf { rate, burst, limit } => {
+            nla(&mut body, TCA_KIND, &cstr("tbf"));
+            nested(&mut body, TCA_OPTIONS, |o| {
+                // struct tc_tbf_qopt: rate, peakrate (two tc_ratespec), limit, buffer, mtu.
+                let mut v = vec![0u8; 36];
+                v[1] = 1; // linklayer ethernet: no rate table
+                let small = u32::try_from(*rate).unwrap_or(u32::MAX);
+                v[8..12].copy_from_slice(&small.to_ne_bytes());
+                v[24..28].copy_from_slice(&limit.to_ne_bytes());
+                v[28..32].copy_from_slice(&burst_ticks(u64::from(*burst), *rate).to_ne_bytes());
+                nla(o, TCA_TBF_PARMS, &v);
+                nla(o, TCA_TBF_RATE64, &rate.to_ne_bytes());
+                nla(o, TCA_TBF_BURST, &burst.to_ne_bytes());
+            });
+        }
+    }
+    message(
+        RTM_NEWQDISC,
+        NLM_F_ACK | NLM_F_CREATE | NLM_F_REPLACE,
+        seq,
+        [q.ifindex, q.handle, q.parent, 0],
+        &body,
+    )
+}
+
 fn add_filter(f: &Filter, seq: u32) -> Vec<u8> {
     let mut body = Vec::new();
     let flags = if f.replace {
@@ -798,6 +950,21 @@ pub fn encode(req: &Request, seq: u32) -> io::Result<Vec<u8>> {
             check(f)?;
             add_filter(f, seq)
         }
+        Request::AddQdisc(q) => {
+            check_qdisc(q)?;
+            add_qdisc(q, seq)
+        }
+        Request::DelQdisc {
+            ifindex,
+            parent,
+            handle,
+        } => message(
+            RTM_DELQDISC,
+            NLM_F_ACK,
+            seq,
+            [*ifindex, *handle, *parent, 0],
+            &[],
+        ),
         Request::DelFilter {
             ifindex,
             hook,
@@ -846,6 +1013,11 @@ pub(crate) fn dump_request(ifindex: u32, hook: Hook, chain: u32, seq: u32) -> Ve
         [ifindex, 0, hook.parent(), 0],
         &body,
     )
+}
+
+/// `RTM_GETTCLASS` dump of every class of the device.
+pub(crate) fn class_dump_request(ifindex: u32, seq: u32) -> Vec<u8> {
+    message(RTM_GETTCLASS, NLM_F_DUMP, seq, [ifindex, 0, 0, 0], &[])
 }
 
 #[cfg(test)]

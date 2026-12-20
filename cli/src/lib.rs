@@ -25,6 +25,7 @@ pub mod ospf_client;
 pub mod ospfv3_client;
 pub mod pipe;
 pub mod probe_client;
+pub mod qos_client;
 pub mod radv_client;
 pub mod relay_client;
 pub mod rib_client;

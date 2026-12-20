@@ -1420,6 +1420,24 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         },
         Always,
         Command::ShowSflow),
+    cmd!(["show" "qos"],
+        Doc::Local {
+            summary: "Show the egress QoS of every interface with a qos-profile.",
+            detail: "Queries nos-qosd (resolved via nos-watchdogd): per interface the profile, \
+                     the trust, whether the qdiscs are installed, the port shaper, and per \
+                     class (7 first) the scheduler, the shaper rate and the kernel's packets, \
+                     bytes, drops, overlimits and backlog.",
+        },
+        Always,
+        Command::ShowQos { interface: None }),
+    cmd!(["show" "qos" "interface" (name: InterfaceName)],
+        Doc::Local {
+            summary: "Show the egress QoS of one interface.",
+            detail: "The same as 'show qos', for <name> only; an error if <name> has no \
+                     qos-profile.",
+        },
+        Always,
+        |name| Command::ShowQos { interface: Some(name.to_string()) }),
     cmd!(["show" "vrrp"],
         Doc::Local {
             summary: "Show every VRRP virtual router.",

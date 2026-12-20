@@ -1189,3 +1189,140 @@ fn storm_police_and_mirror_read_back() {
     let shown = show("s1", "ingress");
     assert!(shown.contains("Egress Mirror to device"), "{shown}");
 }
+
+/// Egress `QoS` (#1804): `tbf` root with an `ets` child, a `tbf` under an ets
+/// class, the classify action and the egress `fw` DSCP remark. Read back with
+/// `tc` and the class dump.
+#[test]
+#[ignore = "talks to the kernel; needs CAP_NET_ADMIN"]
+fn qos_qdiscs_classify_and_remark_read_back() {
+    use nos_tc::{dump_classes, handle, Qdisc, QdiscKind, QDISC_ROOT};
+    let (a, b) = pair("q0", "q1", 60);
+    send(&Request::Clsact { ifindex: a }, &[EEXIST]).unwrap();
+    send(&Request::Clsact { ifindex: b }, &[EEXIST]).unwrap();
+    let qd = |parent, h, kind| {
+        send(
+            &Request::AddQdisc(Qdisc {
+                ifindex: a,
+                parent,
+                handle: h,
+                kind,
+            }),
+            &[],
+        )
+        .unwrap();
+    };
+    // 8 bands: band = 7 - class; two strict (classes 7, 6), six DWRR.
+    let mut priomap = [0u8; 16];
+    for (p, slot) in priomap.iter_mut().enumerate().take(8) {
+        *slot = 7 - u8::try_from(p).unwrap();
+    }
+    let ets = QdiscKind::Ets {
+        strict: 2,
+        quanta: vec![3000; 6],
+        priomap,
+    };
+    qd(
+        QDISC_ROOT,
+        handle(1, 0),
+        QdiscKind::Tbf {
+            rate: 12_500_000,
+            burst: 20_000,
+            limit: 100_000,
+        },
+    );
+    qd(handle(1, 0), handle(2, 0), ets.clone());
+    // Replacing the ets in place keeps it a child of the tbf.
+    qd(handle(1, 0), handle(2, 0), ets);
+    qd(
+        handle(2, 3),
+        handle(0x10, 0),
+        QdiscKind::Tbf {
+            rate: 1_250_000,
+            burst: 10_000,
+            limit: 50_000,
+        },
+    );
+    let shown = run(&["tc", "-d", "qdisc", "show", "dev", "q0"]);
+    println!("QDISC {shown}");
+    for want in [
+        "qdisc tbf 1:",
+        "qdisc ets 2:",
+        "bands 8 strict 2",
+        "qdisc tbf 10:",
+    ] {
+        assert!(shown.contains(want), "{want} in {shown}");
+    }
+    let classes = dump_classes(a).unwrap();
+    println!("CLASSES {classes:?}");
+    let ets_classes: Vec<_> = classes.iter().filter(|c| c.kind == "ets").collect();
+    assert_eq!(ets_classes.len(), 8, "{classes:?}");
+    assert!(ets_classes.iter().any(|c| c.handle == handle(2, 3)));
+
+    // Ingress classifier on the peer: priority and mark byte 3.
+    add_on(
+        b,
+        Hook::Ingress,
+        Protocol::All,
+        9,
+        FlowerKeys {
+            eth_type: Some(0x0800),
+            ..FlowerKeys::default()
+        },
+        vec![
+            Action::new(ActionKind::Classify {
+                priority: 5,
+                mark: 6 << 24,
+                mask: 0xFF00_0000,
+                verdict: Verdict::Pipe,
+            }),
+            Action::new(ActionKind::Gact(Verdict::Unspec)),
+        ],
+    );
+    let shown = show("q1", "ingress");
+    println!("CLASSIFY {shown}");
+    assert!(shown.contains("priority :5"), "{shown}");
+    assert!(shown.contains("mark 100663296/0xff000000"), "{shown}");
+    // The DSCP remark: egress `fw` on the mark byte, then pedit.
+    send(
+        &Request::AddFilter(Filter {
+            ifindex: a,
+            hook: Hook::Egress,
+            chain: 0,
+            prio: 9,
+            protocol: Protocol::Ip,
+            handle: 6 << 24,
+            kind: Kind::Fw { mask: 0xFF00_0000 },
+            actions: vec![Action::new(ActionKind::Pedit(Pedit::Dscp {
+                value: 10,
+                family: PeditFamily::Ip,
+            }))],
+            replace: false,
+        }),
+        &[],
+    )
+    .unwrap();
+    let shown = show("q0", "egress");
+    println!("REMARK {shown}");
+    assert!(shown.contains("handle 0x6000000"), "{shown}");
+    send(
+        &Request::DelQdisc {
+            ifindex: a,
+            parent: handle(2, 3),
+            handle: 0,
+        },
+        &[],
+    )
+    .unwrap();
+    send(
+        &Request::DelQdisc {
+            ifindex: a,
+            parent: QDISC_ROOT,
+            handle: 0,
+        },
+        &[],
+    )
+    .unwrap();
+    let shown = run(&["tc", "qdisc", "show", "dev", "q0"]);
+    assert!(!shown.contains("ets"), "{shown}");
+}

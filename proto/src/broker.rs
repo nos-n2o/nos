@@ -83,6 +83,9 @@ pub enum ServiceRef {
     /// The single `nos-sflowd` instance (#1800), resolved directly like
     /// `Probe`. Appended (postcard indexes variants by position).
     Sflow,
+    /// The single `nos-qosd` instance (#1804), resolved directly like `Sflow`.
+    /// Appended (postcard indexes variants by position).
+    Qos,
 }
 
 impl ServiceRef {
@@ -113,6 +116,7 @@ impl ServiceRef {
             ServiceRef::Vrrp => Role::Vrrpd,
             ServiceRef::Mrouted => Role::Mrouted,
             ServiceRef::Sflow => Role::Sflowd,
+            ServiceRef::Qos => Role::Qosd,
         }
     }
 
@@ -142,7 +146,8 @@ impl ServiceRef {
             | ServiceRef::Probe
             | ServiceRef::Vrrp
             | ServiceRef::Mrouted
-            | ServiceRef::Sflow => "",
+            | ServiceRef::Sflow
+            | ServiceRef::Qos => "",
         }
     }
 }
@@ -213,11 +218,13 @@ pub enum Role {
     Mrouted,
     /// `nos-sflowd` (#1800). Appended like `Mrouted`.
     Sflowd,
+    /// `nos-qosd` (#1804). Appended like `Sflowd`.
+    Qosd,
 }
 
 impl Role {
     /// Every role, in declaration order.
-    pub const ALL: [Role; 27] = [
+    pub const ALL: [Role; 28] = [
         Role::Watchdog,
         Role::Configd,
         Role::Logd,
@@ -245,6 +252,7 @@ impl Role {
         Role::Vrrpd,
         Role::Mrouted,
         Role::Sflowd,
+        Role::Qosd,
     ];
 
     /// The role's name as used in `nos://<role>/<name>` identities.
@@ -277,6 +285,7 @@ impl Role {
             Role::Vrrpd => "vrrpd",
             Role::Mrouted => "mrouted",
             Role::Sflowd => "sflowd",
+            Role::Qosd => "qosd",
         }
     }
 
