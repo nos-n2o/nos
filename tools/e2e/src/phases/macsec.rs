@@ -122,7 +122,7 @@ async fn start_pings(w: &World) -> anyhow::Result<()> {
 
 /// Stops the loop, waits for it to end, returns `(ok, lost)`.
 async fn stop_pings(w: &World) -> anyhow::Result<(usize, usize)> {
-    sh(w, "router-a", "touch /tmp/macsec-stop").await?;
+    sh(w, "router-a", ": > /tmp/macsec-stop").await?;
     crate::poll::until(30, "the ping loop ended", || async {
         let (_, out) = sh(w, "router-a", "cat /tmp/macsec-ping.out").await?;
         Ok(out.lines().any(|l| l.trim() == "done").then_some(out))
@@ -152,6 +152,7 @@ async fn ping_ok(w: &World, count: u32) -> anyhow::Result<bool> {
     Ok(code == 0)
 }
 
+#[allow(clippy::many_single_char_names, reason = "a and b are the routers")]
 pub async fn macsec(w: &mut World) -> anyhow::Result<()> {
     w.up(&[&format!("--macsecd-arg=--rekey-file={REKEY_FILE}")])
         .await?;
@@ -271,6 +272,21 @@ pub async fn macsec(w: &mut World) -> anyhow::Result<()> {
         status(a).await?["sak_id"] == status(b).await?["sak_id"],
         "SAK ids differ"
     );
+    for r in [a, b] {
+        let l = status(r).await?;
+        let n = |d: &str| {
+            l["sas"].as_array().map_or(0, |v| {
+                v.iter()
+                    .filter(|x| x["direction"] == d)
+                    .collect::<Vec<_>>()
+                    .len()
+            })
+        };
+        ensure!(
+            n("tx") == 1 && n("rx") == 1,
+            "the old SA is not removed: {l}"
+        );
+    }
 
     log("router-b changes its CAK: the peer is lost, no key remains, no ping passes");
     let ca = a.events.cursor();

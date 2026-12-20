@@ -1545,10 +1545,11 @@ impl InterfaceDriver for LinuxInterfaceDriver {
         let loopback_table = loopback_table_name(&desired.name);
 
         // Unset means 1500, enforced — except on a bond member, whose MTU the
-        // bonding driver sets from its bond's.
+        // bonding driver sets from its bond's, and a MACsec link, whose kernel
+        // default is the parent's minus the header (1500 is refused).
         let want = desired
             .mtu
-            .or(desired.port_aggregate.is_none().then_some(DEFAULT_MTU));
+            .or((desired.port_aggregate.is_none() && !desired.macsec).then_some(DEFAULT_MTU));
         let link = if let Some(table_name) = loopback_table {
             let Some(table_id) = self.resolve_table_id(table_name).await else {
                 debug!(interface = %desired.name, table = %table_name, "table id not resolvable yet");
@@ -2174,6 +2175,18 @@ impl InterfaceDriver for LinuxInterfaceDriver {
             self.handle.link().add(msg).execute().await.map_err(|e| {
                 DriverError::Other(format!("add macsec {} on {}: {e}", spec.name, spec.parent))
             })?;
+            // The kernel ignores the alias on creation: mark it now (like the erspan devices).
+            if let Some(l) = self.find_link(&spec.name).await? {
+                self.handle
+                    .link()
+                    .set(
+                        LinkUnspec::new_with_index(l.header.index)
+                            .append_extra_attribute(LinkAttribute::IfAlias(LINK_ALIAS.to_string()))
+                            .build(),
+                    )
+                    .execute()
+                    .await?;
+            }
             info!(parent = %spec.parent, device = %spec.name, "created macsec link");
             self.links.applied();
         }
@@ -2231,7 +2244,18 @@ impl InterfaceDriver for LinuxInterfaceDriver {
                         LinkInfo::Kind(InfoKind::MacSec),
                         LinkInfo::Data(InfoData::MacSec(vec![InfoMacSec::EncodingSa(an)])),
                     ]));
-                    self.handle.link().set(msg).execute().await?;
+                    // RTM_NEWLINK on the existing device (what `ip link set .. type macsec`
+                    // sends): RTM_SETLINK never reaches the link type's `changelink`.
+                    let mut req = NetlinkMessage::from(RouteNetlinkMessage::NewLink(msg));
+                    req.header.flags = NLM_F_REQUEST | NLM_F_ACK;
+                    let mut response = self.handle.clone().request(req)?;
+                    while let Some(m) = response.next().await {
+                        if let NetlinkPayload::Error(e) = m.payload
+                            && e.raw_code() != 0
+                        {
+                            return Err(rtnetlink::Error::NetlinkError(e).into());
+                        }
+                    }
                     info!(device = %desired.interface, an, "macsec encoding association switched");
                 }
                 step => {
@@ -2255,11 +2279,18 @@ impl InterfaceDriver for LinuxInterfaceDriver {
                     tokio::task::spawn_blocking(move || match step {
                         Step::DelRxSc(sci) => m.del_rx_sc(ifindex, sci),
                         Step::AddRxSc(sci) => m.add_rx_sc(ifindex, sci),
-                        Step::DelRxSa(sci, an) => m.del_rx_sa(ifindex, sci, an),
+                        // The kernel refuses to delete an active association (EBUSY).
+                        Step::DelRxSa(sci, an) => {
+                            let _ = m.upd_rx_sa(ifindex, sci, an, false);
+                            m.del_rx_sa(ifindex, sci, an)
+                        }
                         Step::AddRxSa(sci, _) => {
                             m.add_rx_sa(ifindex, sci, &spec_rx.expect("a receive association"))
                         }
-                        Step::DelTxSa(an) => m.del_tx_sa(ifindex, an),
+                        Step::DelTxSa(an) => {
+                            let _ = m.upd_tx_sa(ifindex, an, false);
+                            m.del_tx_sa(ifindex, an)
+                        }
                         Step::AddTxSa(_) => {
                             m.add_tx_sa(ifindex, &spec_tx.expect("a transmit association"))
                         }

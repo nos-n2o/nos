@@ -210,6 +210,7 @@ async fn session(
         .and_then(|p| std::fs::read_to_string(p).ok());
     let mut last_pn_check = Instant::now();
     let mut links_rx = env.links.clone();
+    let mut pending: Vec<Event> = Vec::new();
     loop {
         let mut send = false;
         tokio::select! {
@@ -246,9 +247,7 @@ async fn session(
             }
         }
         kay.poll(now.into_std(), &mut rng);
-        for e in kay.drain_events() {
-            milestone(&spec.interface, &e);
-        }
+        pending.extend(kay.drain_events());
         let wanted = kay.wanted(&spec.interface);
         if last_pushed.as_ref() != Some(&wanted) || now.duration_since(last_push_at) >= REFRESH {
             if interface_client::push(&env.watchdog, wanted.clone()).await {
@@ -256,6 +255,12 @@ async fn session(
                 last_push_at = Instant::now();
             } else {
                 debug!(interface = %spec.interface, "macsec: nos-interfaced did not take the associations, retrying");
+            }
+        }
+        // An event is announced once the kernel holds what it says (the e2e reads the kernel after it).
+        if last_pushed.as_ref() == Some(&kay.wanted(&spec.interface)) {
+            for e in pending.drain(..) {
+                milestone(&spec.interface, &e);
             }
         }
         // A change is answered at once, but never faster than `MIN_GAP`: the dirty

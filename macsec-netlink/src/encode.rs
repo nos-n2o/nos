@@ -31,8 +31,8 @@ pub(crate) const ATTR_RXSC_LIST: u16 = 6;
 pub(crate) const SECY_ATTR_SCI: u16 = 1;
 pub(crate) const SECY_ATTR_ENCODING_SA: u16 = 2;
 
-pub(crate) const RXSC_ATTR_ACTIVE: u16 = 1;
-pub(crate) const RXSC_ATTR_SCI: u16 = 2;
+pub(crate) const RXSC_ATTR_SCI: u16 = 1;
+pub(crate) const RXSC_ATTR_ACTIVE: u16 = 2;
 pub(crate) const RXSC_ATTR_SA_LIST: u16 = 3;
 
 pub(crate) const SA_ATTR_AN: u16 = 1;
@@ -210,7 +210,7 @@ mod tests {
             u16::from_ne_bytes(m[30..32].try_into().unwrap()),
             ATTR_RXSC_CONFIG | NLA_F_NESTED
         );
-        assert_eq!(&m[32..40], &[12, 0, 2, 0, 1, 2, 3, 4]);
+        assert_eq!(&m[32..40], &[12, 0, 1, 0, 1, 2, 3, 4]);
         let del = rx_sc(CMD_DEL_RXSC, 30, 7, [1, 2, 3, 4, 5, 6, 0, 1], 1);
         assert!(del.len() < m.len());
     }

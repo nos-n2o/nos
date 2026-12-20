@@ -162,6 +162,9 @@ pub struct InterfaceState {
     pub l3: L3Settings,
     /// Admin down (`shutdown`): the link is written down.
     pub shutdown: bool,
+    /// A MACsec link (#1847): its MTU is the kernel's (parent minus the
+    /// header) unless `mtu` is set, never 1500.
+    pub macsec: bool,
     /// Configured description (the kernel alias on a physical link).
     pub description: Option<String>,
     /// The switching profile's per-port MAC limit (#1779).
@@ -897,6 +900,7 @@ pub async fn build_from_config(
             l3: iface.l3,
             shutdown: link_shutdown,
             description: iface.description.clone(),
+            macsec: iface.macsec.get().is_some(),
         };
         trace!(
             interface = %state.name,
