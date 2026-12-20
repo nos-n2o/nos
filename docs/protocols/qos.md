@@ -31,8 +31,8 @@ nos(name)> set qos-profile voice interface eth1
 ## How it works
 
 - The scheduler is one `ets` qdisc at the root of the device (strict bands first, then DWRR bands). A shaper is a `tbf` qdisc: under a class for a class shaper, or above the `ets` for the port shaper.
-- The ingress classifier is a tc filter at priority 9 (see [tc priorities](../architecture/linux-drivers.md)). It sets the packet priority and writes the class in byte 3 of the packet mark. The filters let the packet go on to the ACL.
-- The remark is a tc egress filter on that mark. It runs on the egress interface of the packet, so the class is the one set on the ingress interface or by an ACL.
+- The ingress classifier is a tc filter at priority 9 (see [tc priorities](../architecture/linux-drivers.md)). It writes the class in byte 3 of the packet mark and lets the packet go on to the ACL.
+- Linux resets the packet priority when it forwards a packet, so the egress interface reads the mark again: tc egress filters (priorities 20 to 23) set the priority from the mark, and rewrite the DSCP of a remarked class. The class is the one set on the ingress interface or by an ACL `set-class` on `acl in`.
 - `nos-qosd` reads the config every 5 s and applies a change once. The qdiscs and filters stay in the kernel if `nos-qosd` stops.
 - The host needs the modules `sch_ets`, `sch_tbf`, `cls_flower`, `cls_fw`, `act_skbedit` and `act_pedit`.
 

@@ -71,6 +71,30 @@ async fn sh(w: &World, router: &str, script: &str) -> anyhow::Result<(i64, Strin
     w.dock.exec_root(router, &["sh", "-c", script]).await
 }
 
+/// A shell in `router`'s netns from the privileged helper (it can write `/proc/sys`).
+async fn netns_sh(w: &World, router: &str, script: &str) -> anyhow::Result<String> {
+    w.dock
+        .in_netns(NETNS_HELPER_IMAGE, router, &["sh", "-c", script])
+        .await
+}
+
+/// Router-b stamps every packet it sends out of `eth1` with this DSCP (the
+/// image's busybox `ping` has no `-Q`).
+async fn set_dscp(w: &World, dscp: u8) -> anyhow::Result<()> {
+    let tos = u32::from(dscp) << 2;
+    netns_sh(
+        w,
+        "router-b",
+        &format!(
+            "tc qdisc replace dev eth1 clsact; tc filter del dev eth1 egress prio 1; \
+             tc filter add dev eth1 egress prio 1 protocol ip matchall \
+             action pedit munge ip tos set {tos} retain 0xfc pipe action csum ip4h"
+        ),
+    )
+    .await
+    .map(drop)
+}
+
 async fn tc(w: &World, args: &[&str]) -> anyhow::Result<String> {
     let mut cmd = vec!["tc"];
     cmd.extend_from_slice(args);
@@ -90,9 +114,10 @@ async fn class_packets(a: &Router, class: u64) -> anyhow::Result<u64> {
         .with_context(|| format!("no class {class} of eth2 in {body}"))
 }
 
-/// Two pings of DSCP-carrying TOS `tos` from router-b, captured on `eth2`:
+/// Two pings of DSCP `dscp` from router-b, captured on `eth2`:
 /// the TOS byte of each forwarded request.
-async fn forwarded_tos(w: &World, tos: &str) -> anyhow::Result<Vec<u8>> {
+async fn forwarded_tos(w: &World, dscp: u8) -> anyhow::Result<Vec<u8>> {
+    set_dscp(w, dscp).await?;
     let a = w.a()?;
     let client = a.rest.stream_client().await?;
     let filter = format!("proto icmp and host {FAR}");
@@ -104,7 +129,7 @@ async fn forwarded_tos(w: &World, tos: &str) -> anyhow::Result<Vec<u8>> {
     .await?
     .map_err(|s| anyhow::anyhow!("capture refused: {s}"))?;
     // The headers came after the tap was armed: the stimulus can go now.
-    let ping = format!("ping -c 2 -i 0.2 -W 1 -Q {tos} {FAR} || true");
+    let ping = format!("ping -c 2 -W 1 {FAR} || true");
     sh(w, "router-b", &ping).await?;
     let (_, pkts) = parse_pcapng(&resp.bytes().await?)?;
     ensure!(pkts.len() == 2, "{} packets, want 2", pkts.len());
@@ -132,12 +157,13 @@ pub async fn qos(w: &mut World) -> anyhow::Result<()> {
     let (code, out) = sh(
         w,
         "router-a",
-        "sysctl -w net.ipv4.ip_forward=1; ip link set eth1 up; ip link set eth2 up; \
+        "ip link set eth1 up; ip link set eth2 up; \
          ip addr replace 10.77.3.1/29 dev eth1; ip addr replace 10.78.3.1/29 dev eth2; \
          ip route replace 10.99.0.1/32 via 10.78.3.2",
     )
     .await?;
     ensure!(code == 0, "router-a setup: {out}");
+    netns_sh(w, "router-a", "echo 1 > /proc/sys/net/ipv4/ip_forward").await?;
     // router-b: the far address is reached through router-a's `eth1`.
     let (code, out) = sh(
         w,
@@ -190,12 +216,14 @@ pub async fn qos(w: &mut World) -> anyhow::Result<()> {
     );
     let egress = tc(w, &["filter", "show", "dev", "eth2", "egress"]).await?;
     ensure!(
-        egress.contains("pref 9") && egress.contains("handle 0x6000000"),
+        egress.contains("pref 21")
+            && egress.contains("pref 22")
+            && egress.contains("handle 0x6000000"),
         "{egress}"
     );
 
     log("DSCP 46 is class 5 and leaves with DSCP 10; the class counter moves");
-    let tos = forwarded_tos(w, "0xb8").await?;
+    let tos = forwarded_tos(w, 46).await?;
     ensure!(
         tos.iter().all(|t| *t == 10 << 2),
         "TOS on the wire: {tos:x?}"
@@ -206,7 +234,7 @@ pub async fn qos(w: &mut World) -> anyhow::Result<()> {
     );
 
     log("DSCP 0 is class 0 and is not rewritten");
-    let tos = forwarded_tos(w, "0x00").await?;
+    let tos = forwarded_tos(w, 0).await?;
     ensure!(tos.iter().all(|t| *t == 0), "TOS on the wire: {tos:x?}");
     ensure!(class_packets(a, 5).await? == 2, "class 5 is unchanged");
     ensure!(class_packets(a, 0).await? >= 2, "class 0 counts the pings");
@@ -239,7 +267,7 @@ pub async fn qos(w: &mut World) -> anyhow::Result<()> {
         Ok(shown.contains("goto chain").then_some(()))
     })
     .await?;
-    let tos = forwarded_tos(w, "0xb8").await?;
+    let tos = forwarded_tos(w, 46).await?;
     ensure!(tos.iter().all(|t| *t == 0xb8), "TOS on the wire: {tos:x?}");
     ensure!(
         class_packets(a, 3).await? == 2,

@@ -1,7 +1,10 @@
 //! Pure: what a `qos-profile` becomes in tc. A class `c` (0 to 7, higher is
 //! served first) is `skb->priority` `c` and band `7 - c` of one `ets` qdisc.
-//! The ingress classifier writes the priority and `qos_mark(c)` (mark byte 3);
-//! the egress `fw` filters match that byte to rewrite the DSCP.
+//! The ingress classifier writes `qos_mark(c)` (mark byte 3). `ip_forward`
+//! overwrites `skb->priority` from the TOS after the ingress hook, so the
+//! egress hook (before the qdisc) turns the mark back into the priority:
+//! prio 20 resets it to 0, prio 21 sets it per class (`fw` on the mark), and
+//! prios 22/23 rewrite the DSCP of a remarked class.
 
 use nos_proto::schema::{Config, QosProfile, QosScheduler, QosTrust, QOS_CLASSES};
 use nos_proto::{qos_mark, QOS_MARK_MASK};
@@ -12,9 +15,11 @@ use nos_tc::{
 
 /// The ingress classifier's priority (`tc/CLAUDE.md`).
 pub const CLASSIFY_PRIO: u16 = 9;
-/// The egress remark priorities: IPv4, IPv6.
-pub const REMARK_PRIO_V4: u16 = 9;
-pub const REMARK_PRIO_V6: u16 = 10;
+/// The egress priorities: reset, per class, remark IPv4, remark IPv6.
+pub const RESET_PRIO: u16 = 20;
+pub const PRIORITY_PRIO: u16 = 21;
+pub const REMARK_PRIO_V4: u16 = 22;
+pub const REMARK_PRIO_V6: u16 = 23;
 /// DWRR bytes per round per unit of weight.
 pub const QUANTUM_PER_WEIGHT: u32 = 1500;
 /// The `ets` qdisc's major handle with and without a port shaper above it.
@@ -207,33 +212,81 @@ pub fn ingress(ifindex: u32, p: &QosProfile) -> Vec<Request> {
     v
 }
 
-/// The egress `fw` filters: a class's DSCP rewrite.
+fn egress_filter(
+    ifindex: u32,
+    prio: u16,
+    protocol: Protocol,
+    handle: u32,
+    kind: Kind,
+    actions: Vec<Action>,
+) -> Request {
+    Request::AddFilter(Filter {
+        ifindex,
+        hook: Hook::Egress,
+        chain: 0,
+        prio,
+        protocol,
+        handle,
+        kind,
+        actions,
+        replace: false,
+    })
+}
+
+/// `skbedit priority`, the mark untouched, then on to the next filter.
+fn set_priority(class: u8) -> Action {
+    Action::new(ActionKind::Classify {
+        priority: u32::from(class),
+        mark: 0,
+        mask: 0,
+        verdict: Verdict::Unspec,
+    })
+}
+
+/// The egress filters: priority from the class mark, then the DSCP rewrites.
 pub fn egress(ifindex: u32, p: &QosProfile) -> Vec<Request> {
-    let mut v = Vec::new();
+    // Unmarked packets are class 0, whatever `ip_forward` made of their priority.
+    let mut v = vec![egress_filter(
+        ifindex,
+        RESET_PRIO,
+        Protocol::All,
+        1,
+        Kind::Flower(FlowerKeys::default()),
+        vec![set_priority(0)],
+    )];
+    for class in 1..QOS_CLASSES {
+        v.push(egress_filter(
+            ifindex,
+            PRIORITY_PRIO,
+            Protocol::All,
+            qos_mark(class),
+            Kind::Fw {
+                mask: QOS_MARK_MASK,
+            },
+            vec![set_priority(class)],
+        ));
+    }
     for r in &p.remarks {
         for (prio, protocol, family) in [
             (REMARK_PRIO_V4, Protocol::Ip, PeditFamily::Ip),
             (REMARK_PRIO_V6, Protocol::Ipv6, PeditFamily::Ipv6),
         ] {
-            v.push(Request::AddFilter(Filter {
+            v.push(egress_filter(
                 ifindex,
-                hook: Hook::Egress,
-                chain: 0,
                 prio,
                 protocol,
-                handle: qos_mark(r.class),
-                kind: Kind::Fw {
+                qos_mark(r.class),
+                Kind::Fw {
                     mask: QOS_MARK_MASK,
                 },
-                actions: vec![
+                vec![
                     Action::new(ActionKind::Pedit(Pedit::Dscp {
                         value: r.value,
                         family,
                     })),
                     Action::new(ActionKind::Gact(Verdict::Unspec)),
                 ],
-                replace: false,
-            }));
+            ));
         }
     }
     v
@@ -252,6 +305,8 @@ pub fn clear_filters(ifindex: u32) -> Vec<Request> {
     vec![
         del(Hook::Ingress, CLASSIFY_PRIO, Protocol::All),
         del(Hook::Ingress, CLASSIFY_PRIO, Protocol::Dot1Q),
+        del(Hook::Egress, RESET_PRIO, Protocol::All),
+        del(Hook::Egress, PRIORITY_PRIO, Protocol::All),
         del(Hook::Egress, REMARK_PRIO_V4, Protocol::Ip),
         del(Hook::Egress, REMARK_PRIO_V6, Protocol::Ipv6),
     ]
@@ -400,8 +455,21 @@ mod tests {
     #[test]
     fn a_remark_matches_the_class_mark_and_falls_through() {
         let r = egress(4, &profile());
-        assert_eq!(r.len(), 2);
-        let Request::AddFilter(f) = &r[0] else {
+        // reset, 7 class filters, one remark per family.
+        assert_eq!(r.len(), 1 + 7 + 2);
+        let Request::AddFilter(c5) = &r[5] else {
+            panic!()
+        };
+        assert_eq!((c5.prio, c5.handle), (PRIORITY_PRIO, 6 << 24));
+        assert!(matches!(
+            c5.actions[0].kind,
+            ActionKind::Classify {
+                priority: 5,
+                mask: 0,
+                ..
+            }
+        ));
+        let Request::AddFilter(f) = &r[8] else {
             panic!()
         };
         assert_eq!(f.handle, 8 << 24);
