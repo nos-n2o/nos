@@ -98,7 +98,7 @@ jobs:
         run: echo "version=$(sed -n 1p tools/ci/mbx-version.txt)" >> "$GITHUB_OUTPUT"
       # mbx (#1992): one rustc/cc cache, GitHub `objects` payload, saved on a master push only.
       # `make` finds mbx on PATH and runs cargo through it; see development.md "CI cache".
-      - uses: jdx/mr-boxington-action@3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6 # v1.10.0
+      - uses: jdx/mr-boxington-action@b150db08a5c8bee93ac1dd6a04088a542b425718 # v1.10.1
         with:
           version: ${{ steps.mbx.outputs.version }}
           github-cache-mode: objects
@@ -143,12 +143,12 @@ jobs:
         run: echo "version=$(sed -n 1p tools/ci/mbx-version.txt)" >> "$GITHUB_OUTPUT"
       # mbx (#1992): one rustc/cc cache, GitHub `objects` payload, saved on a master push only.
       # `make` finds mbx on PATH and runs cargo through it; see development.md "CI cache".
-      - uses: jdx/mr-boxington-action@3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6 # v1.10.0
+      - uses: jdx/mr-boxington-action@b150db08a5c8bee93ac1dd6a04088a542b425718 # v1.10.1
         with:
           version: ${{ steps.mbx.outputs.version }}
           github-cache-mode: objects
           cache-key-suffix: test
-      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: nextest
       # nos-pam (#996) links -lpam; nothing else in the workspace does.
@@ -168,7 +168,7 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: llvm-tools-preview
-      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-llvm-cov
       - run: tools/ci/apt-install.sh libpam0g-dev libssl-dev pkg-config mold
@@ -177,7 +177,7 @@ jobs:
         run: echo "version=$(sed -n 1p tools/ci/mbx-version.txt)" >> "$GITHUB_OUTPUT"
       # mbx (#1992): one rustc/cc cache, GitHub `objects` payload, saved on a master push only.
       # `make` finds mbx on PATH and runs cargo through it; see development.md "CI cache".
-      - uses: jdx/mr-boxington-action@3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6 # v1.10.0
+      - uses: jdx/mr-boxington-action@b150db08a5c8bee93ac1dd6a04088a542b425718 # v1.10.1
         with:
           version: ${{ steps.mbx.outputs.version }}
           github-cache-mode: objects
@@ -328,10 +328,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.MIRI_TOOLCHAIN }}
-      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-mutants
-      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: nextest
       # Same entry point as local; the per-test cap comes from .config/nextest.toml.
@@ -361,7 +361,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.MIRI_TOOLCHAIN }}
-      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-fuzz
       # No seeds in the repo: the corpus accumulates across nightly runs here.
