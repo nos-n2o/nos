@@ -97,6 +97,10 @@ pub enum Command {
     ShowQos {
         interface: Option<String>,
     },
+    /// `show macsec [interface <if>]` (#1847).
+    ShowMacsec {
+        interface: Option<String>,
+    },
     /// `show dhcp-relay` (#1743).
     ShowDhcpRelay,
     /// `clear udld <if>` / `clear lldp unidirectional <if>` (#1859).

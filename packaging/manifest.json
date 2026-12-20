@@ -22,6 +22,7 @@
     "nos-mrouted": { "caps": ["net_admin", "net_raw"], "mode": "0750", "group": "nos" },
     "nos-sflowd": { "caps": ["net_admin"], "mode": "0750", "group": "nos" },
     "nos-qosd": { "caps": ["net_admin"], "mode": "0750", "group": "nos" },
+    "nos-macsecd": { "caps": ["net_raw"], "mode": "0750", "group": "nos" },
     "nos-stpd": { "caps": ["net_raw"], "mode": "0750", "group": "nos" },
     "nos-acld": { "caps": ["net_admin"], "mode": "0750", "group": "nos" },
     "nos-radvd": { "caps": ["net_raw"], "mode": "0750", "group": "nos" },
@@ -69,6 +70,7 @@
     "nos-mrouted": 10023,
     "nos-sflowd": 10024,
     "nos-qosd": 10025,
+    "nos-macsecd": 10026,
     "nos-nscd": 989
   },
   "own_group": ["nos-nscd"],
@@ -118,7 +120,8 @@
       "act_sample": "CONFIG_NET_ACT_SAMPLE",
       "psample": "CONFIG_PSAMPLE",
       "mpls_router": "CONFIG_MPLS_ROUTING",
-      "mpls_iptunnel": "CONFIG_MPLS_IPTUNNEL"
+      "mpls_iptunnel": "CONFIG_MPLS_IPTUNNEL",
+      "macsec": "CONFIG_MACSEC"
     },
     "test_modules": { "cls_u32": "CONFIG_NET_CLS_U32" },
     "features": [

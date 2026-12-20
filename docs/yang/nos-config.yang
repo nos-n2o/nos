@@ -2700,6 +2700,17 @@ module nos-config {
         }
       }
     }
+    container macsec {
+      description "Make this interface a MACsec link.";
+      leaf parent {
+        type string;
+        description "Set the physical interface under the MACsec link.";
+      }
+      leaf profile {
+        type string;
+        description "Set the MACsec profile of the link.";
+      }
+    }
   }
   list policy_definitions {
     key "name";
@@ -4206,6 +4217,58 @@ module nos-config {
       leaf name {
         type string;
       }
+    }
+  }
+  list macsec_profiles {
+    key "name";
+    description "Define a MACsec connectivity association.";
+    leaf name {
+      type string;
+    }
+    leaf cak_ref {
+      type string;
+      description "Name the admin key that holds the CAK.";
+    }
+    leaf ckn {
+      type string;
+      description "Set the connectivity association key name.";
+    }
+    leaf cipher_suite {
+      type enumeration {
+        enum "GcmAes128";
+        enum "GcmAes256";
+        enum "GcmAesXpn128";
+        enum "GcmAesXpn256";
+      }
+      description "Choose the cipher suite.";
+    }
+    leaf key_server_priority {
+      type uint8;
+      description "Set the key server priority.";
+    }
+    leaf macsec_key_server {
+      type boolean;
+      description "Allow this system to become the key server.";
+    }
+    leaf confidentiality_offset {
+      type uint8;
+      description "Set the confidentiality offset.";
+    }
+    leaf replay_window {
+      type uint32;
+      description "Turn on replay protection.";
+    }
+    leaf validate {
+      type enumeration {
+        enum "Strict";
+        enum "Check";
+        enum "Disabled";
+      }
+      description "Choose how received frames are checked.";
+    }
+    leaf include_sci {
+      type boolean;
+      description "Send the SCI in every frame.";
     }
   }
   list acls {

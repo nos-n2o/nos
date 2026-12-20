@@ -20,6 +20,11 @@ pub fn commit_warnings(config: &Config) -> Vec<String> {
             }
         }
     }
+    for p in nos_proto::schema::weak_cak_profiles(config) {
+        out.push(format!(
+            "macsec-profile '{p}': 128-bit CAK (about 64-bit post-quantum security); use a 256-bit CAK with gcm-aes-xpn-256"
+        ));
+    }
     out
 }
 
@@ -33,6 +38,23 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn a_128_bit_cak_is_warned_about() {
+        let mut c = Config::default();
+        c.admin.keys.push(nos_proto::schema::AdminKey {
+            label: "k".into(),
+            secret: "00".repeat(16),
+        });
+        c.macsec_profiles.push(nos_proto::schema::MacsecProfile {
+            name: "p".into(),
+            cak_ref: Some("k".into()),
+            ..Default::default()
+        });
+        assert!(commit_warnings(&c)[0].contains("macsec-profile 'p'"));
+        c.admin.keys[0].secret = "00".repeat(32);
+        assert_eq!(commit_warnings(&c).len(), 0);
+    }
 
     fn group(name: &str, remote_as: u32, afs: Vec<AddressFamily>) -> BgpPeerGroup {
         BgpPeerGroup {

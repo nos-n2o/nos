@@ -36,6 +36,8 @@ pub mod lacp;
 pub mod lldp;
 /// Wire types of `nos-logd`: levels, entries, requests.
 pub mod log;
+/// MACsec wire types and query protocol (#1847).
+pub mod macsec;
 pub mod mroute;
 pub mod ntp;
 /// Config edit operations (`ConfigOp`) and their application to a `Config`.
@@ -128,6 +130,10 @@ pub use lacp::{
 pub use lldp::{LldpEvent, LldpLinkStats, LldpNeighbor, LldpRequest};
 pub use log::{
     EventKind, IgmpSyncOp, LogEntry, LogEvent, LogLevel, LogRequest, LsaOp, TelemetryEvent, TimerId,
+};
+pub use macsec::{
+    MacsecEvent, MacsecKernel, MacsecLinkStatus, MacsecPeer, MacsecPeerStatus, MacsecRequest,
+    MacsecSa, MacsecSaCounters, MacsecState, MacsecStatus,
 };
 pub use ntp::{NtpEvent, NtpRequest, NtpServerStatus, NtpStatus};
 pub use ops::{

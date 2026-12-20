@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::Ipv6Addr;
 
 use nos_proto::{
@@ -278,6 +278,9 @@ pub struct Interfaces {
     /// The last `PushVrrpActive` (`nos-vrrpd`); carried forward like
     /// `lacp_active_members`. Empty = nothing Active (fail closed).
     vrrp_active: BTreeSet<VrrpRouterId>,
+    /// The last `PushMacsec` per macsec interface (#1847); carried forward
+    /// while the interface is configured, re-applied on every resync.
+    macsec: BTreeMap<String, nos_proto::MacsecState>,
 }
 
 /// One bridge port under a MAC limit (#1779).
@@ -627,6 +630,7 @@ impl Interfaces {
                 self.lacp_esi.insert(agg.clone(), esi.clone());
             }
         }
+        self.macsec.clone_from(&live.macsec);
         if live.vrrp_active != self.vrrp_active {
             self.set_vrrp_active(live.vrrp_active.iter().cloned().collect());
         }
@@ -658,6 +662,16 @@ impl Interfaces {
     /// The virtual routers to apply (`driver.apply_vrrp`).
     pub fn vrrp_specs(&self) -> &[VrrpSpec] {
         &self.vrrp_specs
+    }
+
+    /// Stores one link's pushed associations (#1847).
+    pub fn set_macsec(&mut self, state: nos_proto::MacsecState) {
+        self.macsec.insert(state.interface.clone(), state);
+    }
+
+    /// The pushed associations to apply (`driver.apply_macsec`).
+    pub fn macsec_states(&self) -> Vec<nos_proto::MacsecState> {
+        self.macsec.values().cloned().collect()
     }
 
     /// Stores `nos-vrrpd`'s Active set and returns the specs to apply now.
@@ -941,6 +955,16 @@ pub async fn build_from_config(
         err_disabled: previous.err_disabled.clone(),
         vrrp_specs,
         vrrp_active: previous.vrrp_active.clone(),
+        macsec: previous
+            .macsec
+            .iter()
+            .filter(|(n, _)| {
+                cfg.interfaces
+                    .iter()
+                    .any(|i| &i.name == *n && i.macsec.get().is_some())
+            })
+            .map(|(n, s)| (n.clone(), s.clone()))
+            .collect(),
     }
 }
 

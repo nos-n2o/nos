@@ -117,6 +117,8 @@ Every command row of the `nos` shell, with the help text of its `?` menu. The `e
 | `show sflow` | any | Show the sFlow agent status. |
 | `show qos` | any | Show the egress QoS of every interface with a qos-profile. |
 | `show qos interface <name>` | any | Show the egress QoS of one interface. |
+| `show macsec` | any | Show every MACsec link. |
+| `show macsec interface <name>` | any | Show one MACsec link. |
 | `show vrrp` | any | Show every VRRP virtual router. |
 | `show udld` | any | Show every UDLD-enabled interface. |
 | `clear udld <name>` | any | Release an interface UDLD holds down and restart detection. |

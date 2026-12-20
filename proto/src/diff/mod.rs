@@ -142,6 +142,8 @@ pub struct ConfigDiff {
     pub mirror_sessions: Vec<SectionDiff>,
     /// `QoS` profile changes.
     pub qos_profiles: Vec<SectionDiff>,
+    /// MACsec profile changes.
+    pub macsec_profiles: Vec<SectionDiff>,
     /// IS-IS instance changes.
     pub isis_instances: Vec<SectionDiff>,
     /// IS-IS profile changes.
@@ -192,6 +194,7 @@ impl ConfigDiff {
             && self.ra_profiles.is_empty()
             && self.mirror_sessions.is_empty()
             && self.qos_profiles.is_empty()
+            && self.macsec_profiles.is_empty()
             && self.isis_instances.is_empty()
             && self.isis_profiles.is_empty()
             && self.anycast_gateway_mac.is_none()
@@ -384,6 +387,11 @@ impl ConfigDiff {
             } else {
                 Vec::new()
             },
+            macsec_profiles: if scopes.contains(&DiffScope::MacsecProfiles) {
+                self.macsec_profiles.clone()
+            } else {
+                Vec::new()
+            },
             isis_instances: if scopes.contains(&DiffScope::IsisInstances) {
                 self.isis_instances.clone()
             } else {
@@ -489,6 +497,8 @@ pub enum DiffScope {
     MirrorSessions,
     /// `QoS` profiles.
     QosProfiles,
+    /// MACsec profiles.
+    MacsecProfiles,
     /// IS-IS instances.
     IsisInstances,
     /// IS-IS profiles.
@@ -594,7 +604,7 @@ mod tests {
             subsections: Vec::new(),
         };
         assert!(ConfigDiff::default().is_empty());
-        let setters: [Set; 40] = [
+        let setters: [Set; 41] = [
             |d, f, _| d.hostname = Some(f),
             |d, _, s| d.bgp_instances.push(s),
             |d, _, s| d.routing_tables.push(s),
@@ -630,6 +640,7 @@ mod tests {
             |d, _, s| d.ra_profiles.push(s),
             |d, _, s| d.mirror_sessions.push(s),
             |d, _, s| d.qos_profiles.push(s),
+            |d, _, s| d.macsec_profiles.push(s),
             |d, _, s| d.isis_instances.push(s),
             |d, _, s| d.isis_profiles.push(s),
             |d, f, _| d.anycast_gateway_mac = Some(f),

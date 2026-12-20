@@ -12,3 +12,6 @@ disallowed-types = [
   { path = "std::process::Command", reason = "no external commands outside tools/e2e and tests; see CLAUDE.md" },
   { path = "tokio::process::Command", reason = "no external commands outside tools/e2e and tests; see CLAUDE.md" },
 ]
+
+# Names that are not code (doc_markdown).
+doc-valid-idents = ["MACsec", "MKPDU", "MKPDUs", "SecTAG", "SCI", ".."]

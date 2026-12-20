@@ -459,6 +459,8 @@ impl FakeInterfaced {
                 | InterfaceRequest::PushBfdMembers(_)
                 | InterfaceRequest::SetStpPortStates(_)
                 | InterfaceRequest::FlushFdb { .. }
+                | InterfaceRequest::PushMacsec(_)
+                | InterfaceRequest::GetMacsec { .. }
                 | InterfaceRequest::SetErrDisabled { .. } => Reply::None,
             }
         });

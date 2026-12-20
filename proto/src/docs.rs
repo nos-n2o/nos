@@ -867,6 +867,32 @@ InterfaceL3Urpf,
     QosProfileInterface,
     /// `AclRule.set_class`
     AclRuleSetClass,
+    /// `Config.macsec_profiles`
+    MacsecProfile,
+    /// `MacsecProfile.cak_ref`
+    MacsecProfileCakRef,
+    /// `MacsecProfile.ckn`
+    MacsecProfileCkn,
+    /// `MacsecProfile.cipher_suite`
+    MacsecProfileCipherSuite,
+    /// `MacsecProfile.key_server_priority`
+    MacsecProfileKeyServerPriority,
+    /// `MacsecProfile.macsec_key_server`
+    MacsecProfileKeyServer,
+    /// `MacsecProfile.confidentiality_offset`
+    MacsecProfileConfidentialityOffset,
+    /// `MacsecProfile.replay_window`
+    MacsecProfileReplayWindow,
+    /// `MacsecProfile.validate`
+    MacsecProfileValidate,
+    /// `MacsecProfile.include_sci`
+    MacsecProfileIncludeSci,
+    /// `Interface.macsec`
+    InterfaceMacsec,
+    /// `MacsecAttach.parent`
+    InterfaceMacsecParent,
+    /// `MacsecAttach.profile`
+    InterfaceMacsecProfile,
     /// `SwitchingProfile.mac_limit`
     SwitchingProfileMacLimit,
     /// `SwitchingProfile.mac_limit_action`

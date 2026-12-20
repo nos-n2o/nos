@@ -352,6 +352,7 @@ pub(super) fn ensure_subinterface_mut<'a>(
 ) -> Result<&'a mut Subinterface, OpError> {
     if !config.interfaces.iter().any(|i| i.name == interface) {
         config.interfaces.push(Interface {
+            macsec: crate::schema::MacsecAttach::default(),
             vrrp_groups: Vec::new(),
             multicast: crate::schema::MulticastInterface::default(),
             udld: crate::schema::UdldMode::default(),
@@ -425,6 +426,7 @@ mod tests {
 
     fn interface(name: &str, subinterfaces: Vec<Subinterface>) -> Interface {
         Interface {
+            macsec: crate::schema::MacsecAttach::default(),
             vrrp_groups: Vec::new(),
             multicast: crate::schema::MulticastInterface::default(),
             udld: crate::schema::UdldMode::default(),

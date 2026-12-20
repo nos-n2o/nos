@@ -44,6 +44,7 @@ pub const fn role_uid(role: Role) -> Option<u32> {
         Role::Mrouted => Some(10023),
         Role::Sflowd => Some(10024),
         Role::Qosd => Some(10025),
+        Role::Macsecd => Some(10026),
     }
 }
 
@@ -121,8 +122,8 @@ mod tests {
     #[test]
     fn table_covers_every_daemon_role_uniquely() {
         let uids: Vec<_> = Role::ALL.into_iter().filter_map(role_uid).collect();
-        assert_eq!(uids.len(), 26);
-        assert_eq!(uids.iter().collect::<HashSet<_>>().len(), 26);
+        assert_eq!(uids.len(), 27);
+        assert_eq!(uids.iter().collect::<HashSet<_>>().len(), 27);
         assert!(uids.iter().all(|u| *u >= 10_000 || *u == 0));
         assert_eq!(role_uid(Role::Sshd), Some(0));
         assert_eq!(

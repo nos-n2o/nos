@@ -377,6 +377,18 @@ struct Args {
     #[arg(long, default_value = "/run/nos/qos.sock")]
     qosd_listen_socket: PathBuf,
 
+    /// Path to the nos-macsecd binary to supervise (MACsec/MKA, #1847).
+    #[arg(long, default_value = "/usr/local/bin/nos-macsecd")]
+    macsecd_bin: PathBuf,
+
+    /// Extra arguments forwarded to nos-macsecd.
+    #[arg(long = "macsecd-arg", allow_hyphen_values = true)]
+    macsecd_flags: Vec<String>,
+
+    /// Unix socket nos-macsecd listens on; served out for `ServiceRef::Macsec`.
+    #[arg(long, default_value = "/run/nos/macsec.sock")]
+    macsecd_listen_socket: PathBuf,
+
     /// Path to nos-configd's IPC Unix socket, used by the watchdog itself to
     /// subscribe to BGP instance and routing table changes. Independent of
     /// `--configd-arg`, which is an opaque pass-through to the child — if
@@ -649,6 +661,7 @@ async fn main() -> anyhow::Result<()> {
             mrouted: args.mrouted_listen_socket,
             sflow: args.sflowd_listen_socket.clone(),
             qos: args.qosd_listen_socket.clone(),
+            macsec: args.macsecd_listen_socket.clone(),
         },
         pki.clone(),
     )
@@ -808,6 +821,13 @@ impl FixedSupervision<'_> {
                 Role::Qosd,
                 Some(&args.qosd_listen_socket),
                 args.qosd_flags.clone(),
+            ),
+            (
+                "nos-macsecd",
+                args.macsecd_bin.clone(),
+                Role::Macsecd,
+                Some(&args.macsecd_listen_socket),
+                args.macsecd_flags.clone(),
             ),
         ];
         fixed

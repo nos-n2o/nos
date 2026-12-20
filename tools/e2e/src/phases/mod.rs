@@ -23,6 +23,7 @@ mod isis_lfa;
 mod l2_interop;
 mod l2_protect;
 mod leak;
+mod macsec;
 mod mirror;
 mod multicast;
 mod multicast_pim;
@@ -175,6 +176,7 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "mirror" => mirror::mirror(w).await,
         "sflow" => sflow::sflow(w).await,
         "qos" => qos::qos(w).await,
+        "macsec" => macsec::macsec(w).await,
         "stp" => drivers::stp(w).await,
         "svi" => drivers::svi(w).await,
         "l2-mcast-snooping" => drivers::l2_mcast_snooping(w).await,
@@ -482,6 +484,7 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "mirror",
             "sflow",
             "qos",
+            "macsec",
             "svi",
             "l2-mcast-snooping",
             "udld",
@@ -807,6 +810,7 @@ pub const ALL: &[&str] = &[
     "mirror",
     "sflow",
     "qos",
+    "macsec",
     "svi",
     "l2-mcast-snooping",
     "udld",

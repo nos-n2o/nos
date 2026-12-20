@@ -65,6 +65,7 @@ fn replace_ospfv3_profiles(config: &mut Config, op: &ConfigOp) {
 /// tick is a flake. `(daemon, source file, constant, seconds)`; a unit test reads each constant.
 #[cfg(test)]
 pub const DAEMON_TICKS: &[(&str, &str, &str, u64)] = &[
+    ("nos-macsecd", "macsec/src/daemon.rs", "const TICK", 5),
     ("nos-fdbd", "fdb/src/fdb.rs", "pub const TICK", 60),
     (
         "nos-interfaced",

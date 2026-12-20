@@ -653,6 +653,12 @@ pub struct Interface {
     #[garde(skip)]
     #[cli(topic = InterfaceMulticast, words = "multicast")]
     pub multicast: crate::schema::MulticastInterface,
+
+    /// Makes this interface a MACsec link on a physical parent (#1847).
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = InterfaceMacsec, words = "macsec")]
+    pub macsec: crate::schema::MacsecAttach,
 }
 
 pub(crate) fn valid_lacp_fallback_timeout(t: Option<u16>) -> garde::Result {
@@ -1015,6 +1021,7 @@ mod tests {
 
     fn interface(name: &str, addresses: &[&str], routing_table: Option<&str>) -> Interface {
         Interface {
+            macsec: crate::schema::MacsecAttach::default(),
             vrrp_groups: Vec::new(),
             multicast: crate::schema::MulticastInterface::default(),
             udld: crate::schema::UdldMode::default(),

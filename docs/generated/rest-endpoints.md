@@ -59,6 +59,7 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | POST | `/v1/login` | Trade a password for a client certificate | auth |
 | GET | `/v1/logs` | Log buffer snapshot | show |
 | GET | `/v1/logs/follow` | Follow the log (Server-Sent Events) | show |
+| GET | `/v1/macsec` | MACsec links: SCI, key server, current SAK identifier and age, live peers, MKPDU counters and the kernel counters of every secure association (never a key) | show |
 | GET | `/v1/mirror-session` | Every mirror session source with its state and copied packet and byte counters | show |
 | GET | `/v1/mroute` | Every multicast route, IPv4 and IPv6 | show |
 | POST | `/v1/mtr` | Per-hop loss and delay (Server-Sent Events) | probe |
@@ -115,4 +116,4 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | GET | `/v1/vrrp` | Every VRRP virtual router: state, priorities, Active router, counters | show |
 | GET | `/v1/ztp` | Zero-touch provisioning: state, interface, URL, last error, attempts | show |
 
-1100 more paths address the configuration tree, one per schema node, under `/v1/transactions/{tx}/<path>`. They are listed in `openapi.json` only.
+1114 more paths address the configuration tree, one per schema node, under `/v1/transactions/{tx}/<path>`. They are listed in `openapi.json` only.

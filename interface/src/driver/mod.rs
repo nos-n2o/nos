@@ -16,6 +16,7 @@ pub mod bridge_vlan;
 pub mod erspan;
 pub mod links;
 pub mod linux;
+pub mod macsec;
 pub mod mdb;
 pub mod mpls_input;
 pub mod neighbours;
@@ -306,6 +307,30 @@ pub trait InterfaceDriver: Send + Sync {
     /// The default (noop, fakes) does nothing.
     async fn apply_vrrp(&self, _specs: &[vrrp::VrrpSpec]) -> Result<(), DriverError> {
         Ok(())
+    }
+
+    /// Makes the macsec devices exactly `specs` (#1847): creates the missing
+    /// ones on their parent, recreates one whose parameters changed, removes
+    /// the marked ones no interface wants. Runs before any `apply` of the
+    /// resync. The default (noop, fakes) does nothing.
+    async fn ensure_macsec_links(
+        &self,
+        _specs: &[macsec::MacsecLinkSpec],
+    ) -> Result<(), DriverError> {
+        Ok(())
+    }
+
+    /// Makes the secure associations of one macsec link `desired` (#1847, see
+    /// `macsec::plan`); a link that does not exist yet is skipped (the next
+    /// resync retries). The default does nothing.
+    async fn apply_macsec(&self, _desired: &nos_proto::MacsecState) -> Result<(), DriverError> {
+        Ok(())
+    }
+
+    /// The kernel's associations of macsec link `name` with their counters,
+    /// a pure read per query. The default reports the link absent.
+    async fn macsec_kernel(&self, _name: &str) -> nos_proto::MacsecKernel {
+        nos_proto::MacsecKernel::default()
     }
 
     /// Deletes one FDB entry of `bridge`. The default does nothing.
