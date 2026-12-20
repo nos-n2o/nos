@@ -197,14 +197,27 @@ async fn prepare_capture(
     who: &(String, Option<UserRole>),
 ) -> Result<Capturing, Refusal> {
     let unavailable = |s: String| (RefusalKind::Unavailable, s);
-    if who.1 != Some(UserRole::Admin) {
+    let config_socket = resolve_once(watchdog, &ServiceRef::Config)
+        .await
+        .ok_or_else(|| unavailable("nos-configd is not reachable".into()))?;
+    // A local user's role is in the config, not in the certificate claim.
+    let Some(Event::UserRole(role)) = one_shot(
+        &config_socket,
+        Role::Configd,
+        Request::GetUserRole {
+            name: who.0.clone(),
+            claim: who.1,
+        },
+    )
+    .await
+    else {
+        return Err(unavailable("cannot look up the user's role".into()));
+    };
+    if role != UserRole::Admin {
         return Err((RefusalKind::Forbidden, "capture needs admin".to_string()));
     }
     let plan = capture_plan(spec).map_err(|e| (RefusalKind::Invalid, e))?;
     let prog = bpf::compile(&spec.filter).map_err(|e| (RefusalKind::Invalid, e))?;
-    let config_socket = resolve_once(watchdog, &ServiceRef::Config)
-        .await
-        .ok_or_else(|| unavailable("nos-configd is not reachable".into()))?;
     let cfg = fetch_config(&config_socket)
         .await
         .map_err(|e| unavailable(format!("config: {e}")))?;
@@ -752,54 +765,54 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_capture_needs_an_admin_claim() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("probe.sock");
-        let id = nos_pki::testing::shared().identity("probed", "");
-        let _server = start(&path, tmp.path().join("no-watchdog.sock"), &id).unwrap();
-        let sock = path.clone();
-        let ask = |claim| {
-            let path = sock.clone();
-            async move {
-                use nos_pki::PeerId;
-                let id = nos_pki::testing::shared().identity("restd", "");
-                let s = id.connect(&path, &PeerId::new("probed", "")).await.unwrap();
-                let (r, w) = tokio::io::split(s);
-                let mut r = FramedRead::new(r, IpcCodec::<ProbeEvent>::default());
-                let mut w = FramedWrite::new(w, IpcCodec::<ProbeRequest>::default());
-                w.send(ProbeRequest::Capture {
-                    spec: CaptureSpec {
-                        interface: "eth1".into(),
-                        filter: vec![],
-                        count: None,
-                        duration_s: None,
-                        size: None,
-                    },
-                    actor: Some(Actor {
-                        name: "al".into(),
-                        claim,
-                    }),
-                })
+    async fn a_capture_needs_an_admin_and_a_known_interface() {
+        let cap = |interface: &str| CaptureSpec {
+            interface: interface.into(),
+            filter: vec![],
+            count: None,
+            duration_s: None,
+            size: None,
+        };
+        let ask = |ps: PathBuf, spec: CaptureSpec| async move {
+            use nos_pki::PeerId;
+            let id = nos_pki::testing::shared().identity("user", "bob");
+            let s = id.connect(&ps, &PeerId::new("probed", "")).await.unwrap();
+            let (r, w) = tokio::io::split(s);
+            let mut r = FramedRead::new(r, IpcCodec::<ProbeEvent>::default());
+            let mut w = FramedWrite::new(w, IpcCodec::<ProbeRequest>::default());
+            w.send(ProbeRequest::Capture { spec, actor: None })
                 .await
                 .unwrap();
+            let ProbeEvent::Refused { kind, reason } =
                 tokio::time::timeout(std::time::Duration::from_secs(10), r.next())
                     .await
                     .unwrap()
                     .unwrap()
                     .unwrap()
-            }
-        };
-        for claim in [None, Some(UserRole::Operator), Some(UserRole::ReadOnly)] {
-            let ProbeEvent::Refused { kind, reason } = ask(claim).await else {
-                panic!("no refusal")
+            else {
+                panic!("not refused")
             };
+            (kind, reason)
+        };
+        for role in [UserRole::Operator, UserRole::ReadOnly] {
+            let tmp = tempfile::tempdir().unwrap();
+            let ps = lab(tmp.path(), role, cfg());
+            let (kind, reason) = ask(ps, cap("eth1")).await;
             assert_eq!(kind, RefusalKind::Forbidden);
             assert!(reason.contains("admin"), "{reason}");
         }
-        // An admin passes that check and reaches the missing nos-configd.
-        let ProbeEvent::Refused { kind, .. } = ask(Some(UserRole::Admin)).await else {
-            panic!("no refusal")
-        };
-        assert_eq!(kind, RefusalKind::Unavailable);
+        let tmp = tempfile::tempdir().unwrap();
+        let ps = lab(tmp.path(), UserRole::Admin, cfg());
+        let (kind, reason) = ask(ps.clone(), cap("nope")).await;
+        assert_eq!(kind, RefusalKind::Invalid, "{reason}");
+        let mut over = cap("eth1");
+        over.count = Some(1_000_000);
+        assert_eq!(ask(ps.clone(), over).await.0, RefusalKind::Invalid);
+        // An unknown configd (no fake) cannot say who the user is.
+        let tmp = tempfile::tempdir().unwrap();
+        let none = tmp.path().join("probe.sock");
+        let id = nos_pki::testing::shared().identity("probed", "");
+        let _server = start(&none, tmp.path().join("no-watchdog.sock"), &id).unwrap();
+        assert_eq!(ask(none, cap("eth1")).await.0, RefusalKind::Unavailable);
     }
 }

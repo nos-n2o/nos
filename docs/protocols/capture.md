@@ -15,7 +15,7 @@ NOS can capture packets on an interface: `monitor traffic` in the CLI and `GET /
 - The interface is a configured `interface`, a subinterface (`eth1.100`) or a `port-aggregate`. Both directions are captured. The capture is on the device itself, not in a VRF.
 - The filter is a list of terms. The CLI and REST parse the text. The daemon never parses text: it compiles the terms to classic BPF.
 - One capture per interface. A second one on the same interface is refused (REST 429). A capture also takes one of the `probe-policy` `max-sessions` slots.
-- Who may capture: `admin` only. `operator` and `read-only` users are refused (REST 403), whatever the certificate. The role comes from the certificate claim.
+- Who may capture: `admin` only. `operator` and `read-only` users are refused (REST 403), whatever the certificate. `nos-configd` says the role, as for ping.
 
 ## Common operations
 

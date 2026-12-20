@@ -193,7 +193,8 @@ pub async fn capture(w: &mut World) -> anyhow::Result<()> {
         &client,
         &[
             ("interface", "eth1"),
-            ("filter", "proto udp and dst port 33434"),
+            ("filter", "proto udp and dst port 33435"),
+            ("duration", "20"),
             ("count", "1"),
         ],
     )
@@ -212,7 +213,7 @@ pub async fn capture(w: &mut World) -> anyhow::Result<()> {
     ensure!(
         udp[23] == 17
             && udp[30..34] == IP_B
-            && udp[14 + ihl + 2..14 + ihl + 4] == 33434u16.to_be_bytes(),
+            && udp[14 + ihl + 2..14 + ihl + 4] == 33435u16.to_be_bytes(),
         "not the UDP probe: {udp:?}"
     );
 
