@@ -292,13 +292,23 @@ async fn lacp_linux_bond_steps(w: &World) -> anyhow::Result<()> {
     w.set_link(L, "eth2", false).await?;
     // 70 s (the wait floor) is only the failure bound; the 90 s slow-rate partner timeout is
     // what #1821 avoids.
-    a.wait_state("/v1/lacp", 30, |v| {
-        v.as_array()
-            .into_iter()
-            .flatten()
-            .flat_map(|s| s["ports"].as_array().into_iter().flatten())
-            .any(|p| p["interface"] == "eth2" && p["mux_state"] != "Distributing")
-    })
+    // The effect on the kernel: eth2 leaves router-a's bond (the lacp view keeps the port's
+    // state until its receive timeout, so the kernel is the observable).
+    crate::poll::until(
+        70,
+        "router-a: eth2 leaves the bond on the carrier loss",
+        || async {
+            let out = w
+                .dock
+                .in_netns(
+                    NETNS_HELPER_IMAGE,
+                    "router-a",
+                    &["ip", "-o", "link", "show", "eth2"],
+                )
+                .await?;
+            Ok((!out.contains(" master ")).then_some(()))
+        },
+    )
     .await?;
     w.set_link(L, "eth2", true).await?;
     all_distributing(a, 2).await?;
