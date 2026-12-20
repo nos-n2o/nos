@@ -253,4 +253,120 @@ mod tests {
         );
         assert!(!gone[0].applied && gone[0].ifindex.is_none());
     }
+
+    /// A fake peer: answers every request of every connection with `f`'s
+    /// events and keeps the connection open (a streaming subscription).
+    fn fake_peer<Req, Ev>(
+        path: &std::path::Path,
+        role: &str,
+        f: impl Fn(Req) -> Vec<Ev> + Send + Sync + 'static,
+    ) where
+        Req: serde::de::DeserializeOwned + Send + 'static,
+        Ev: serde::Serialize + Send + 'static,
+    {
+        use futures::{SinkExt, StreamExt};
+        use nos_proto::IpcCodec;
+        use tokio_util::codec::{FramedRead, FramedWrite};
+        async fn conn<Req, Ev>(incoming: nos_pki::Incoming, f: Arc<impl Fn(Req) -> Vec<Ev>>)
+        where
+            Req: serde::de::DeserializeOwned,
+            Ev: serde::Serialize,
+        {
+            let Ok((stream, _)) = incoming.handshake().await else {
+                return;
+            };
+            let (r, w) = tokio::io::split(stream);
+            let mut r = FramedRead::new(r, IpcCodec::<Req>::default());
+            let mut w = FramedWrite::new(w, IpcCodec::<Ev>::default());
+            while let Some(Ok(req)) = r.next().await {
+                for ev in f(req) {
+                    let _ = w.send(ev).await;
+                }
+            }
+        }
+        let listener = nos_pki::testing::shared()
+            .identity(role, "")
+            .listen(path)
+            .unwrap();
+        let f = Arc::new(f);
+        tokio::spawn(async move {
+            loop {
+                let incoming = listener.accept_resilient().await;
+                tokio::spawn(conn(incoming, f.clone()));
+            }
+        });
+    }
+
+    /// The whole actor against fake `nos-watchdogd`, `nos-configd` and
+    /// `nos-interfaced`: it fetches the config, learns the ifindex from the
+    /// link stream and applies the profile to the kernel.
+    #[tokio::test]
+    async fn the_actor_applies_a_profile_from_the_config_and_the_link_stream() {
+        use nos_proto::{
+            Config, Event, InterfaceEvent, Request, ServiceRef, WatchdogEvent, WatchdogRequest,
+        };
+        nos_pki::testing::shared().install("qosd", "");
+        let tmp = tempfile::tempdir().unwrap();
+        let (wd, cfg, ifd) = (
+            tmp.path().join("wd.sock"),
+            tmp.path().join("cfg.sock"),
+            tmp.path().join("ifd.sock"),
+        );
+        let config = Config {
+            qos_profiles: vec![profile(QosTrust::Dscp)],
+            ..Config::default()
+        };
+        let (cfg_path, ifd_path) = (cfg.clone(), ifd.clone());
+        fake_peer(&wd, "watchdog", move |r: WatchdogRequest| {
+            let WatchdogRequest::ResolveEndpoint { service } = r else {
+                return vec![];
+            };
+            let path = match service {
+                ServiceRef::Config => cfg_path.clone(),
+                _ => ifd_path.clone(),
+            };
+            vec![WatchdogEvent::Endpoint(path)]
+        });
+        fake_peer(&cfg, "configd", move |r: Request| match r {
+            Request::Get => vec![Event::Config(config.clone())],
+            _ => vec![],
+        });
+        fake_peer(
+            &ifd,
+            "interfaced",
+            |r: nos_proto::InterfaceRequest| match r {
+                nos_proto::InterfaceRequest::SubscribeLinks => {
+                    vec![InterfaceEvent::LinkSnapshot {
+                        observed: true,
+                        links: vec![link("eth1", 3, None)],
+                    }]
+                }
+                _ => vec![],
+            },
+        );
+        let shared = Shared::new();
+        let kernel = Arc::new(Noop::default());
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let actor = tokio::spawn(run(
+            Params {
+                config_socket: cfg,
+                watchdog_socket: wd,
+            },
+            shared.clone(),
+            kernel.clone(),
+            stop_rx,
+        ));
+        let applied = loop {
+            let att = shared.get();
+            if att.first().is_some_and(|a| a.applied) {
+                break att;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert_eq!(applied[0].ifindex, Some(3));
+        assert_eq!(applied[0].name, "eth1");
+        assert!(sent(&kernel) > 0);
+        stop_tx.send(true).unwrap();
+        actor.await.unwrap();
+    }
 }

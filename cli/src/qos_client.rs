@@ -37,3 +37,16 @@ pub async fn get_status(qos_socket: &Path) -> Result<QosStatus, QosClientError> 
         None => Err(QosClientError::ConnectionClosed),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_missing_socket_is_a_connect_error() {
+        let e = get_status(Path::new("/nonexistent/qos.sock"))
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("nos-qosd"), "{e}");
+    }
+}

@@ -637,6 +637,7 @@ async fn every_show_command_runs_against_its_daemon() {
             "show ntp",
             "show sflow",
             "show qos",
+            "show qos interface eth1",
             "show dhcp-relay",
             "ping 192.0.2.1 count 1",
             "traceroute 192.0.2.1",

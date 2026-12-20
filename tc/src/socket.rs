@@ -106,6 +106,12 @@ impl SampleSocket {
 mod tests {
     use super::*;
 
+    /// Unprivileged: the loopback has no qdisc classes, and a dump is allowed.
+    #[test]
+    fn the_class_dump_of_the_loopback_is_empty() {
+        assert_eq!(dump_classes(1).unwrap().len(), 0);
+    }
+
     /// Unprivileged: the family resolves, or is absent while the module is
     /// not loaded; joining `packets` needs `CAP_NET_ADMIN` (the kernel test
     /// receives through it).

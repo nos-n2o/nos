@@ -317,3 +317,27 @@ fn a_class_message_decodes_its_counters() {
         }]
     );
 }
+
+/// An error message in a class dump is returned as its errno, a message of
+/// another type is skipped, and a truncated one is refused.
+#[test]
+fn a_class_dump_reports_an_error_and_skips_other_messages() {
+    let msg = |kind: u16, errno: i32| {
+        let mut m = vec![0u8; 20];
+        m[0] = 20;
+        m[4..6].copy_from_slice(&kind.to_ne_bytes());
+        m[16..20].copy_from_slice(&errno.to_ne_bytes());
+        m
+    };
+    let mut out = Vec::new();
+    let err = class_part(&msg(NLMSG_ERROR, -1), &mut out).unwrap_err();
+    assert_eq!(err.raw_os_error(), Some(1));
+    // An ack (errno 0) and a message of another type: nothing, not done.
+    let mut two = msg(NLMSG_ERROR, 0);
+    two.extend(msg(RTM_NEWTFILTER, 0));
+    assert!(!class_part(&two, &mut out).unwrap());
+    assert_eq!(out.len(), 0);
+    let mut cut = msg(NLMSG_DONE, 0);
+    cut[0] = 60;
+    assert!(class_part(&cut, &mut out).is_err());
+}

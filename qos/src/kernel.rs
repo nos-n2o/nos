@@ -26,22 +26,6 @@ pub trait Kernel: Send + Sync + 'static {
     fn classes(&self, ifindex: u32) -> Vec<ClassStats>;
 }
 
-/// `nos-tc` on the real kernel (excluded from coverage: `nos-e2e` is its test).
-pub struct Linux;
-
-impl Kernel for Linux {
-    fn run(&self, reqs: &[Request]) -> Result<(), String> {
-        for r in reqs {
-            nos_tc::send(r, tolerated(r)).map_err(|e| format!("{r:?}: {e}"))?;
-        }
-        Ok(())
-    }
-
-    fn classes(&self, ifindex: u32) -> Vec<ClassStats> {
-        nos_tc::dump_classes(ifindex).unwrap_or_default()
-    }
-}
-
 /// Records what it was asked.
 #[derive(Default)]
 pub struct Noop {

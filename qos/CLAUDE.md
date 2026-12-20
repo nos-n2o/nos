@@ -5,7 +5,7 @@ One fixed process (like `nos-sflowd`), `cap_net_admin` only, uid 10025. `Config.
 ## Modules
 
 - `plan.rs` (pure): a profile becomes `nos-tc` requests. Class `c` (0 to 7, higher first) is `skb->priority` `c` and `ets` band `7 - c`; the strict classes are the top ones. `qdiscs` (`[tbf root] -> ets -> [tbf per shaped class]`, every class qdisc handle comes from `class_handle`), `ingress` (prio 9 classifier), `egress` (prios 20..23: priority from the mark, DSCP remark), `apply`/`teardown` (ordered request lists).
-- `kernel.rs`: the `Kernel` trait (`run`, `classes`), `Linux` (`nos-tc`, only I/O, coverage-excluded) and `Noop` (records). `tolerated` names the errnos fine per request (a delete of nothing, an existing clsact).
+- `kernel.rs`: the `Kernel` trait (`run`, `classes`), `Noop` (records); `linux.rs` is `Linux` (`nos-tc`, only I/O, coverage-excluded). `tolerated` names the errnos fine per request (a delete of nothing, an existing clsact).
 - `daemon.rs`: `reconcile` (pure over a `Kernel`) and the actor: config polled every 5 s, `link_client.rs` (`SubscribeLinks`, as in `nos-sflowd`) for ifindex; nothing is applied before a real link table (`known`). A device resolves as the interface, else the bond of the aggregate.
 - `status.rs` (pure) and `server.rs`: `GetStatus` for `User`/`Restd`, class counters read from the kernel per request.
 

@@ -59,7 +59,7 @@ async fn main() -> anyhow::Result<()> {
     };
 
     let status = Shared::new();
-    let kernel: Arc<dyn Kernel> = Arc::new(nos_qos::kernel::Linux);
+    let kernel: Arc<dyn Kernel> = Arc::new(nos_qos::linux::Linux);
     let server_task = server::start(
         &args.listen_socket,
         status.clone(),
