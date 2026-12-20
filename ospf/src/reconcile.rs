@@ -586,8 +586,7 @@ async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
         return false;
     };
     let _ = routing_table_tx.send(own.routing_table.clone());
-    info!(
-        instance = %instance,
+    info!(instance = %instance,
         router_id = %own.router_id,
         routing_table = ?own.routing_table,
         area_count = own.areas.len(),
@@ -601,7 +600,7 @@ async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
         traffic_engineering = own.traffic_engineering,
         remote_lfa = own.remote_lfa,
         ti_lfa = ?own.ti_lfa,
-        "ospf instance config resolved"
+        evt = "ospf-instance-config-resolved", "ospf instance config resolved"
     );
     links.set_graceful_restart(own.graceful_restart_grace_period);
     links.set_prefix_suppression(own.prefix_suppression);
@@ -645,21 +644,19 @@ async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
         desired_stubs: HashMap::new(),
     };
     for area in &own.areas {
-        info!(
-            instance = %instance,
+        info!(instance = %instance,
             area = %area.area_id,
             profile_count = area.profiles.len(),
-            "ospf area resolved"
+            evt = "ospf-area-resolved", "ospf area resolved"
         );
         for profile in &area.profiles {
             let interfaces = attach_points_for(&cfg, &profile.name);
-            info!(
-                instance = %instance,
+            info!(instance = %instance,
                 area = %area.area_id,
                 profile = %profile.name,
                 interfaces = ?interfaces,
                 cost = ?profile.cost,
-                "ospf profile resolved"
+                evt = "ospf-profile-resolved", "ospf profile resolved"
             );
 
             let hello_interval = profile
@@ -829,7 +826,7 @@ fn gate_link(
     match link_client::gate(table, kernel_interface) {
         Gate::Down(reason) => {
             if state.down.get(link) != Some(&reason) {
-                warn!(link = %link, reason = %reason, "ospf link kernel interface down");
+                warn!(link = %link, reason = %reason, evt = "ospf-link-kernel-interface-down", "ospf link kernel interface down");
             }
             next_down.insert(link.to_string(), reason);
             None
@@ -858,7 +855,7 @@ fn advertise_passive(
         return;
     };
     if !state.passive.contains(link) {
-        info!(attach_point = %link, "ospf passive interface advertised");
+        info!(attach_point = %link, evt = "ospf-passive-interface-advertised", "ospf passive interface advertised");
     }
     next.insert(link.to_string());
     stubs
@@ -878,7 +875,7 @@ fn note_fallback(
         return;
     }
     if !state.degraded.contains(link) {
-        warn!(link = %link, missing = %fell_back.join("|"), "ospf link resolution failed, keeping running link");
+        warn!(link = %link, missing = %fell_back.join("|"), evt = "ospf-link-resolution-failed-keeping-running-link", "ospf link resolution failed, keeping running link");
     }
     next.insert(link.to_string());
 }

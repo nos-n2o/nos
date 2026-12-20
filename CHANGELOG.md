@@ -9,6 +9,11 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 
 ## Unreleased
 
+### Added
+
+- **OSPF flood counters**: `show ospf interface` and `show ospfv3 interface` (and `GET /v1/ospf/interfaces`, `/v1/ospfv3/interfaces`) list `lsu_floods` and `lsas_flooded`, monotonic counts of the LSU flood operations a link sent and the LSAs they carried (#2035).
+- **`GET /v1/events`**: a typed, ordered event stream (Server-Sent Events, `id:` = `seq`, resume with `Last-Event-ID` or `?after=`; `?source=`, `?kind=`). It starts with config commits, daemon start-up, BGP session changes and the BGP send-hold timer; a lost event is reported as `Dropped` or `Lagged`, never silent (#2035).
+
 ### Fixed
 
 - A static route redistributed into BGP in the same commit as its redistribute policy is no longer advertised to peers for an instant before the policy withdraws it (#2025).

@@ -124,7 +124,7 @@ async fn main() -> anyhow::Result<()> {
         nos_config::accounting::start(socket.clone());
         nos_daemon::liveness::start(socket);
     }
-    tracing::info!(peer = ?identity.peer(), "ipc identity loaded");
+    tracing::info!(peer = ?identity.peer(), evt = "ipc-identity-loaded", "ipc identity loaded");
     tracing::info!(config_file = %args.config_file.display(), "config file path");
 
     tokio::signal::ctrl_c()

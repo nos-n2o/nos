@@ -786,7 +786,9 @@ pub async fn logs(
             Ok(Json(v))
         }
         LogEvent::Error(e) => Err(ApiError::BadGateway(e)),
-        other @ LogEvent::Line(_) => Err(unexpected("nos-logd", &other)),
+        other @ (LogEvent::Line(_) | LogEvent::Events(_) | LogEvent::EventLine(_)) => {
+            Err(unexpected("nos-logd", &other))
+        }
     }
 }
 
@@ -881,7 +883,7 @@ pub async fn logs_follow(
                 v.iter().filter_map(log_event).collect()
             }
             Ok(LogEvent::Line(e)) if f.keep(&e) => log_event(&e).into_iter().collect(),
-            Ok(LogEvent::Line(_)) => Vec::new(),
+            Ok(LogEvent::Line(_) | LogEvent::Events(_) | LogEvent::EventLine(_)) => Vec::new(),
             Ok(LogEvent::Error(m)) => vec![SseEvent::default().event("error").data(m)],
             Err(e) => vec![SseEvent::default().event("error").data(e.to_string())],
         };
@@ -894,6 +896,91 @@ pub async fn logs_follow(
         e
     });
     Ok(Sse::new(events).keep_alive(KeepAlive::default()))
+}
+
+#[derive(Deserialize)]
+pub struct EventsQuery {
+    after: Option<u64>,
+    source: Option<String>,
+    kind: Option<String>,
+}
+
+/// `GET /v1/events`: the typed event stream (#2035). The events kept by
+/// `nos-logd` after the cursor, then each new one, in `nos-logd` arrival order.
+/// `id:` is the event `seq`; resume with `Last-Event-ID` or `?after=`. A hole is
+/// never silent: a subscriber too slow, or resuming too old, gets an event of
+/// kind `Lagged{from_seq,to_seq}`.
+#[utoipa::path(
+    get, path = "/v1/events", tag = "show", summary = "Follow the typed event stream (Server-Sent Events)",
+    params(
+        ("after" = Option<u64>, Query, description = "resume after this seq (default: the Last-Event-ID header, else everything kept)"),
+        ("source" = Option<String>, Query, description = "only events from this source, e.g. nos-bgpd[r1]"),
+        ("kind" = Option<String>, Query, description = "only events of this kind, by variant name, e.g. BgpSession")
+    ),
+    responses(
+        (status = 200, content_type = "text/event-stream", body = String,
+         description = "`event: event` per event, `id:` = seq, data = a JSON event"),
+        (status = 503, body = ErrorBody, description = "nos-logd is not running")
+    )
+)]
+pub async fn events_follow(
+    State(d): State<Daemons>,
+    headers: axum::http::HeaderMap,
+    Query(q): Query<EventsQuery>,
+) -> ApiResult<Sse<impl Stream<Item = Result<SseEvent, Infallible>>>> {
+    let after = q
+        .after
+        .or_else(|| {
+            headers
+                .get("last-event-id")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.parse().ok())
+        })
+        .unwrap_or(0);
+    let (reader, writer) = d
+        .open_stream::<_, LogEvent>(ServiceRef::Log, LogRequest::TailEvents { after })
+        .await?;
+    let keep = move |e: &nos_proto::TelemetryEvent| {
+        q.source.as_deref().is_none_or(|s| e.source == s)
+            && q.kind.as_deref().is_none_or(|k| {
+                // `Lagged` and `Dropped` always pass: a filter must not hide a hole.
+                serde_json::to_value(&e.kind)
+                    .is_ok_and(|v| v.get(k).is_some() || v.as_str() == Some(k))
+                    || matches!(
+                        e.kind,
+                        nos_proto::EventKind::Lagged { .. } | nos_proto::EventKind::Dropped { .. }
+                    )
+            })
+    };
+    let events = reader.flat_map(move |item| {
+        let out: Vec<SseEvent> = match item {
+            Ok(LogEvent::Events(v)) => v
+                .iter()
+                .filter(|e| keep(e))
+                .filter_map(telemetry_event)
+                .collect(),
+            Ok(LogEvent::EventLine(e)) if keep(&e) => telemetry_event(&e).into_iter().collect(),
+            Ok(LogEvent::Error(m)) => vec![SseEvent::default().event("error").data(m)],
+            Ok(_) => Vec::new(),
+            Err(e) => vec![SseEvent::default().event("error").data(e.to_string())],
+        };
+        futures::stream::iter(out.into_iter().map(Ok))
+    });
+    let events = events.map(move |e| {
+        let _keep_open = &writer;
+        e
+    });
+    Ok(Sse::new(events).keep_alive(KeepAlive::default()))
+}
+
+fn telemetry_event(e: &nos_proto::TelemetryEvent) -> Option<SseEvent> {
+    let ev = SseEvent::default().event("event").json_data(e).ok()?;
+    // A `Lagged` from the server has seq 0: no id, so a resume cursor never moves back.
+    Some(if e.seq > 0 {
+        ev.id(e.seq.to_string())
+    } else {
+        ev
+    })
 }
 
 fn log_event(entry: &LogEntry) -> Option<SseEvent> {

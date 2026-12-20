@@ -296,7 +296,7 @@ impl Engine {
             }
         }
         if n.is_dr() != was_dr {
-            info!(table = %table, interface = %l.device, dr = %n.dr(), "pim dr changed");
+            info!(table = %table, interface = %l.device, dr = %n.dr(), evt = "pim-dr-changed", "pim dr changed");
         }
         !events.is_empty() || n.is_dr() != was_dr
     }
@@ -328,9 +328,8 @@ impl Engine {
             }
             return false;
         }
-        info!(
-            table = %self.table, interface = %l.device, from = %source,
-            groups = jp.groups.len(), "pim join received"
+        info!(table = %self.table, interface = %l.device, from = %source,
+            groups = jp.groups.len(), evt = "pim-join-received", "pim join received"
         );
         let delay = if n.list().len() > 1 {
             n.effective_override_interval() + n.effective_propagation_delay()
@@ -392,7 +391,7 @@ impl Engine {
             && !fl.spt
         {
             fl.spt = true;
-            info!(table = %self.table, source = %u.source, group = %u.group, "mroute spt-switch");
+            info!(table = %self.table, source = %u.source, group = %u.group, evt = "mroute-spt-switch", "mroute spt-switch");
             self.reconcile_flows(now, i, out);
             self.reconcile_upstream(now, i, false, out);
         }
@@ -488,7 +487,7 @@ impl Engine {
                 fl.register = Some(RegisterState::Prune(
                     now + suppress.saturating_sub(REGISTER_PROBE),
                 ));
-                info!(table = %table, source = %s, group = %g, "pim register-stop received");
+                info!(table = %table, source = %s, group = %g, evt = "pim-register-stop-received", "pim register-stop received");
                 changed = true;
             }
         }

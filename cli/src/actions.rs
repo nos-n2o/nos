@@ -2200,6 +2200,7 @@ async fn show_log(
                         println!("{}", format::render_log_entry_in(&entry, &tz));
                     }
                 }
+                Some(Ok(LogEvent::Events(_) | LogEvent::EventLine(_))) => {}
                 Some(Ok(LogEvent::Error(msg))) => {
                     eprintln!("error: {}", format::sanitize(&msg));
                     break;

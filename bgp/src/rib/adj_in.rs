@@ -164,7 +164,7 @@ pub(super) fn learn_evpn(
             if let Some(r) = retain.as_deref_mut() {
                 r.remove(&nlri.route_key());
             }
-            warn!(peer = %from, route_type = nlri.route_type(), route = %nlri, reason, "evpn route malformed: treated as withdrawn");
+            warn!(peer = %from, route_type = nlri.route_type(), route = %nlri, reason, evt = "evpn-route-malformed-treated-as-withdrawn", "evpn route malformed: treated as withdrawn");
             continue;
         }
         if let Some((policy, peer_as, ibgp)) = ctx
@@ -179,7 +179,7 @@ pub(super) fn learn_evpn(
             if let Some(r) = retain.as_deref_mut() {
                 r.insert(nlri.route_key(), route);
             }
-            warn!(peer = %from, route_type = nlri.route_type(), route = %nlri, "evpn route rejected by import policy");
+            warn!(peer = %from, route_type = nlri.route_type(), route = %nlri, evt = "evpn-route-rejected-by-import-policy", "evpn route rejected by import policy");
             continue;
         }
         if let Some(r) = retain.as_deref_mut() {
@@ -450,6 +450,11 @@ pub(super) fn learn_prefix(
                 local_pref = route.local_pref,
                 "bgp: learned route for {prefix} into adj-rib-in"
             );
+            // The e2e clock of the MRAI check (#2035): only for a small table, so a
+            // full feed never floods the event queue.
+            if table.len() <= 16 {
+                debug!(peer = %from, prefix = %prefix, evt = "bgp-adj-rib-in-learned", "bgp adj-rib-in learned");
+            }
             // BMP state compression: an identical re-announcement says nothing.
             if let Some(h) = bmp.filter(|_| !unchanged) {
                 h.route_post(from, prefix, id, Some(&route));

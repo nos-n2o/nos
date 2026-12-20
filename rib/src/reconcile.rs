@@ -300,7 +300,7 @@ impl KernelGate {
             *h = HoldState::Done;
         }
         driver.keep_stale(false);
-        info!(table = %table, reason, "startup hold released");
+        info!(table = %table, reason, evt = "startup-hold-released", "startup hold released");
         apply_to_kernel(table, rib, self, gate, driver).await;
     }
 
@@ -668,6 +668,16 @@ pub(crate) async fn apply_to_kernel(
         error!(table = %table, error = %e, "failed to apply routes to kernel");
         kernel.mark_dirty();
     }
+    // A typed marker for the e2e steady-state checks (#2035): every apply, even one
+    // that changed nothing, so "no route event across two applies" has a clock.
+    nos_daemon::emit(nos_proto::EventKind::Milestone {
+        name: "rib-kernel-applied".into(),
+        fields: vec![
+            ("table".into(), table.to_string()),
+            // How many routes the kernel table holds after this apply: the e2e drain signal.
+            ("routes".into(), routes.len().to_string()),
+        ],
+    });
     kernel.changed(Vec::new());
     sync_ilm(table, rib, kernel, gate, driver).await;
 }
@@ -1086,7 +1096,7 @@ fn log_skipped(table: &str, now: Skipped) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     for (prefix, tag, source) in now.difference(&logged) {
-        info!(table = %table, %prefix, tag, source = %source, "skipped already-redistributed route");
+        info!(table = %table, %prefix, tag, source = %source, evt = "skipped-already-redistributed-route", "skipped already-redistributed route");
     }
     *logged = now;
 }

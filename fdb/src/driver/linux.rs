@@ -937,7 +937,7 @@ impl FdbDriver for LinuxFdbDriver {
         if neigh_suppressed(&link) != neigh_suppress {
             self.set_bridge_port(idx, vec![InfoBridgePort::NeighSupress(neigh_suppress)])
                 .await?;
-            info!(vxlan = %name, suppress = neigh_suppress, "vxlan neigh suppression set");
+            info!(vxlan = %name, suppress = neigh_suppress, evt = "vxlan-neigh-suppression-set", "vxlan neigh suppression set");
         }
         // RFC 7432 §9.2: remote MACs come from the control plane only. With
         // bridge-port learning on, a CE's broadcast another segment PE floods

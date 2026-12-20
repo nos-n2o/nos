@@ -237,7 +237,6 @@ pub async fn lacp_linux_bond(w: &mut World) -> anyhow::Result<()> {
 
 async fn lacp_linux_bond_steps(w: &World) -> anyhow::Result<()> {
     let a = w.a()?;
-    let removed = "removed interface from master enslavement interface=eth2";
     let two = ["eth1", "eth2"];
     tp_until(w, L, &["cat", "/proc/net/bonding/bond0"], 30, |o| {
         o.contains("Slave Interface: eth3")
@@ -285,10 +284,32 @@ async fn lacp_linux_bond_steps(w: &World) -> anyhow::Result<()> {
     })
     .await?;
 
-    log("step 3a (#1821): the peer's eth2 goes down at slow rate: NOS drops it within 10 s");
-    let base = a.count(removed);
+    log("step 3a (#1821): the peer's eth2 goes down at slow rate: NOS drops it on the carrier loss, well before the 90 s partner timeout");
+    // Both members are Distributing right now (the peer's kernel bond can reshuffle at the
+    // slow rate between step 2 and here, which made the drop already past: a log baseline
+    // then never sees a new line, #2035); then the carrier goes and eth2 leaves the set.
+    all_distributing(a, 2).await?;
     w.set_link(L, "eth2", false).await?;
-    a.wait_new(removed, base, 10).await?;
+    // 70 s (the wait floor) is only the failure bound; the 90 s slow-rate partner timeout is
+    // what #1821 avoids.
+    // The effect on the kernel: eth2 leaves router-a's bond (the lacp view keeps the port's
+    // state until its receive timeout, so the kernel is the observable).
+    crate::poll::until(
+        70,
+        "router-a: eth2 leaves the bond on the carrier loss",
+        || async {
+            let out = w
+                .dock
+                .in_netns(
+                    NETNS_HELPER_IMAGE,
+                    "router-a",
+                    &["ip", "-o", "link", "show", "eth2"],
+                )
+                .await?;
+            Ok((!out.contains(" master ")).then_some(()))
+        },
+    )
+    .await?;
     w.set_link(L, "eth2", true).await?;
     all_distributing(a, 2).await?;
 

@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures::SinkExt;
 use nos_pki::{Identity, PeerId};
-use nos_proto::{IpcCodec, LogEntry, LogLevel, LogRequest, Role};
+use nos_proto::{EventKind, IpcCodec, LogEntry, LogLevel, LogRequest, Role, TelemetryEvent};
 use tokio::sync::{watch, Notify};
 use tokio_util::codec::FramedWrite;
 use tracing_subscriber::layer::Context;
@@ -70,6 +70,104 @@ impl Queue {
     }
 }
 
+/// Queued events beyond this are dropped (oldest first) and reported by a
+/// `Dropped` event: the typed stream never loses an event silently (#2035).
+const EVENT_CAPACITY: usize = 8192;
+
+/// Typed-event queue, separate from the log queue so log volume cannot evict
+/// an event. Holds `source_seq` and the drop count under one lock so the
+/// numbering matches the order of the queue.
+#[derive(Default)]
+struct EventQueue {
+    state: Mutex<EventState>,
+    notify: Notify,
+    capacity: Mutex<Option<usize>>,
+}
+
+#[derive(Default)]
+struct EventState {
+    queue: VecDeque<TelemetryEvent>,
+    next_seq: u64,
+    dropped: u64,
+}
+
+impl EventQueue {
+    fn cap(&self) -> usize {
+        self.capacity
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or(EVENT_CAPACITY)
+    }
+
+    fn push(&self, kind: EventKind, commit: Option<u64>) {
+        let cap = self.cap();
+        let mut st = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let make = |st: &mut EventState, kind| {
+            st.next_seq += 1;
+            TelemetryEvent {
+                seq: 0,
+                boot: 0,
+                source: String::new(),
+                pid: std::process::id(),
+                source_seq: st.next_seq,
+                emitted_ms: now_ms(),
+                commit,
+                kind,
+            }
+        };
+        if st.queue.len() >= cap {
+            st.queue.pop_front();
+            st.dropped += 1;
+        } else if st.dropped > 0 {
+            // Room again: report the loss before this event, in order.
+            let count = std::mem::take(&mut st.dropped);
+            let d = make(&mut st, EventKind::Dropped { count });
+            st.queue.push_back(d);
+        }
+        let e = make(&mut st, kind);
+        st.queue.push_back(e);
+        drop(st);
+        self.notify.notify_one();
+    }
+
+    fn pop(&self) -> Option<TelemetryEvent> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .queue
+            .pop_front()
+    }
+
+    async fn recv(&self) -> TelemetryEvent {
+        loop {
+            if let Some(e) = self.pop() {
+                return e;
+            }
+            self.notify.notified().await;
+        }
+    }
+}
+
+static EVENTS: OnceLock<Arc<EventQueue>> = OnceLock::new();
+
+/// Emits one typed event to `nos-logd` (`GET /v1/events`). Non-blocking; call
+/// it next to the `info!` it replaces. A no-op before `ForwardingLayer::install`.
+pub fn emit(kind: EventKind) {
+    if let Some(q) = EVENTS.get() {
+        q.push(kind, None);
+    }
+}
+
+/// Like [`emit`], stamping the running-config commit this process has applied.
+pub fn emit_at(commit: u64, kind: EventKind) {
+    if let Some(q) = EVENTS.get() {
+        q.push(kind, Some(commit));
+    }
+}
+
 /// The installed layer's queue, so the panic hook can wait for it to drain.
 static QUEUE: OnceLock<Arc<Queue>> = OnceLock::new();
 
@@ -97,7 +195,8 @@ impl ForwardingLayer {
     ) -> Self {
         let queue = Arc::new(Queue::default());
         let _ = QUEUE.set(queue.clone());
-        tokio::spawn(run(log_socket, identity, queue.clone(), shutdown));
+        let events = EVENTS.get_or_init(Default::default).clone();
+        tokio::spawn(run(log_socket, identity, queue.clone(), events, shutdown));
         Self {
             source: source.into(),
             queue,
@@ -109,6 +208,7 @@ impl<S: tracing::Subscriber> Layer<S> for ForwardingLayer {
     fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
         let mut visitor = FieldVisitor::default();
         event.record(&mut visitor);
+        let visitor_evt = visitor.evt.take();
         let entry = LogEntry {
             timestamp_ms: now_ms(),
             level: to_level(*event.metadata().level()),
@@ -117,6 +217,18 @@ impl<S: tracing::Subscriber> Layer<S> for ForwardingLayer {
             message: visitor.message.unwrap_or_default(),
             fields: visitor.fields,
         };
+        // A tracing event marked `evt = "name"` is also a typed milestone (#2035).
+        if let Some(name) = visitor_evt
+            && let Some(q) = EVENTS.get()
+        {
+            q.push(
+                EventKind::Milestone {
+                    name,
+                    fields: entry.fields.clone(),
+                },
+                None,
+            );
+        }
         // Non-blocking: a full queue drops the oldest entry rather than
         // stalling whatever code just emitted a tracing event.
         self.queue.push(entry);
@@ -125,6 +237,8 @@ impl<S: tracing::Subscriber> Layer<S> for ForwardingLayer {
 
 #[derive(Default)]
 struct FieldVisitor {
+    /// The `evt` field, quotes trimmed: the milestone name, kept out of `fields`.
+    evt: Option<String>,
     message: Option<String>,
     fields: Vec<(String, String)>,
 }
@@ -134,6 +248,8 @@ impl tracing::field::Visit for FieldVisitor {
         let text = format!("{value:?}");
         if field.name() == "message" {
             self.message = Some(text);
+        } else if field.name() == "evt" {
+            self.evt = Some(text.trim_matches('"').to_string());
         } else {
             self.fields.push((field.name().to_string(), text));
         }
@@ -165,6 +281,7 @@ async fn run(
     log_socket: PathBuf,
     identity: Identity,
     queue: Arc<Queue>,
+    events: Arc<EventQueue>,
     mut shutdown: watch::Receiver<bool>,
 ) {
     let logd = PeerId::new(Role::Logd.as_str(), "");
@@ -177,11 +294,12 @@ async fn run(
         };
         let mut writer = FramedWrite::new(stream, IpcCodec::<LogRequest>::default());
         loop {
-            let entry = tokio::select! {
-                entry = queue.recv() => entry,
+            let req = tokio::select! {
+                entry = queue.recv() => LogRequest::Push(entry),
+                ev = events.recv() => LogRequest::PushEvent(ev),
                 _ = shutdown.changed() => return,
             };
-            if writer.send(LogRequest::Push(entry)).await.is_err() {
+            if writer.send(req).await.is_err() {
                 break;
             }
         }
@@ -272,6 +390,34 @@ mod panic_tests {
         let seen = seen.lock().unwrap();
         assert!(seen[0].contains("panic at ") && seen[0].contains(": static"));
         assert!(seen[1].contains(": owned 1"));
+    }
+}
+
+#[cfg(test)]
+mod event_tests {
+    use super::*;
+
+    #[test]
+    fn numbers_in_order_and_reports_drops_before_the_next_event() {
+        let queue = EventQueue::default();
+        *queue.capacity.lock().unwrap() = Some(2);
+        for i in 0..4 {
+            queue.push(EventKind::Probe { tag: i.to_string() }, None);
+        }
+        // Capacity 2: 0 and 1 evicted by 2 and 3 (2 dropped).
+        let first = queue.pop().unwrap();
+        let second = queue.pop().unwrap();
+        assert!(queue.pop().is_none());
+        assert_eq!((first.source_seq, second.source_seq), (3, 4));
+        // Room again: the next push reports the loss first.
+        queue.push(EventKind::Probe { tag: "z".into() }, Some(7));
+        let dropped = queue.pop().unwrap();
+        assert_eq!(dropped.kind, EventKind::Dropped { count: 2 });
+        let last = queue.pop().unwrap();
+        assert_eq!(
+            (dropped.source_seq, last.source_seq, last.commit),
+            (5, 6, Some(7))
+        );
     }
 }
 

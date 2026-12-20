@@ -138,6 +138,7 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "evpn-v6" => bgp::evpn_v6(w).await,
         "evpn-l3" => bgp::evpn_l3(w).await,
         "evpn-l3-chunked" => bgp::evpn_l3_chunked(w).await,
+        "events" => drivers::events(w).await,
         "loopback" => drivers::loopback(w).await,
         "connected-oper" => drivers::connected_oper(w).await,
         "adopted-link-guard" => drivers::adopted_link_guard(w).await,
@@ -340,6 +341,78 @@ pub const CI_GROUPS: &[&str] = &[
     "multicast",
 ];
 
+/// Phases that measure a protocol timer on receive stamps (`gap(..).within(..)`, a
+/// `// timer:` quiet window, `assert_delay_under`) or whose subject is a timer (#2035).
+/// A standby lab never boots while one runs (`orchestrate::standby_allowed`). Synced
+/// with the `## Timer phases` list of `docs/e2e-phases.md` by a unit test.
+pub const TIMER_PHASES: &[&str] = &[
+    "ao",
+    "auth",
+    "bgp-role",
+    "damping",
+    "mrai",
+    "route-refresh-stale",
+    "shutdown",
+    "send-hold-timer",
+    "bgp-graceful-restart",
+    "vrf-unknown",
+    "foreign-route",
+    "bfd",
+    "bfd-auth",
+    "bfd-demand",
+    "bfd-sbfd",
+    "bfd-unsolicited",
+    "micro-bfd",
+    "bgp-bfd",
+    "ospf-dr",
+    "ospf-spf",
+    "ospf-nssa",
+    "ospf-opaque",
+    "ospf-remote-lfa",
+    "ospf-stub",
+    "ospf-stub-router",
+    "ospf-aging",
+    "ospf-throttle",
+    "ospf-lls",
+    "ospf-lls-resync",
+    "ospf-bfd",
+    "ospf-graceful-restart",
+    "ospf-gr-dr-frr",
+    "ospfv3-bfd",
+    "ospfv3-bfd-two-link",
+    "ospfv3-lsinfinity",
+    "ospfv3-lsinfinity-asbr",
+    "ospfv3-stub-router",
+    "ospfv3-graceful-restart",
+    "isis-auth-frr",
+    "isis-frr-lan",
+    "isis-frr-holdtimer",
+    "isis-gr-frr",
+    "isis-bfd-frr",
+    "lacp",
+    "stp",
+    "stp-legacy",
+    "stp-mstp",
+    "stp-mstp-interop",
+    "udld",
+    "l2-mcast-snooping",
+    "evpn-dataplane",
+    "evpn-esi-frr",
+    "evpn-esi-srl",
+    "evpn-fdb",
+    "evpn-single-active",
+    "mpls-ilm",
+    "pim-bsr",
+    "pki-rotation",
+    "aaa-freeradius",
+    "vrrp",
+];
+
+/// Whether `name` has a timer check.
+pub fn is_timer(name: &str) -> bool {
+    TIMER_PHASES.contains(&name)
+}
+
 /// The self-contained groups: each starts its own routers and tears them
 /// down on exit (unless `VERIFY_E2E_KEEP=1`). A shard is a plain list: members
 /// in table order, each `Requires` earlier in the same group (`group_error`),
@@ -352,6 +425,7 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "sandbox-nnp",
             "ntp",
             "ping",
+            "events",
             "dhcp-relay",
             "reconnect",
             "collision",
@@ -679,6 +753,7 @@ pub const ALL: &[&str] = &[
     "sandbox-nnp",
     "ntp",
     "ping",
+    "events",
     "dhcp-relay",
     "reconnect",
     "collision",
@@ -1208,5 +1283,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// `TIMER_PHASES` names real phases and equals the `## Timer phases` list of the doc.
+    #[test]
+    fn timer_phases_are_real_and_documented() {
+        for p in TIMER_PHASES {
+            assert!(ALL.contains(p), "TIMER_PHASES lists unknown phase {p}");
+        }
+        let doc = include_str!("../../../../docs/e2e-phases.md");
+        let listed: Vec<&str> = doc
+            .split("## Timer phases")
+            .nth(1)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.strip_prefix("- `")?.strip_suffix('`'))
+            .collect();
+        assert_eq!(
+            listed, TIMER_PHASES,
+            "docs/e2e-phases.md `## Timer phases` drifted"
+        );
     }
 }

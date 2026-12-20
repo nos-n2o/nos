@@ -534,11 +534,10 @@ async fn main() -> anyhow::Result<()> {
         .init();
     nos_log_client::install_panic_hook();
 
-    info!(
-        ca = %args.pki_dir.join("ca.crt").display(),
+    info!(ca = %args.pki_dir.join("ca.crt").display(),
         leaf_lifetime_secs = args.pki_leaf_lifetime,
         rotate_every_secs = args.pki_rotate_every,
-        "ipc certificate authority ready"
+        evt = "ipc-certificate-authority-ready", "ipc certificate authority ready"
     );
     let mut policy = BackoffPolicy::default();
     if args.dev.no_heartbeat_kill {

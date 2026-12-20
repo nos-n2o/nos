@@ -385,7 +385,7 @@ impl Client {
                     let end = match self.connect(i).await {
                         Ok(stream) => self.session(i, stream, version).await,
                         Err(e) => {
-                            warn!(cache = %self.addr(i), error = %e, "rpki cache unreachable");
+                            warn!(cache = %self.addr(i), error = %e, evt = "rpki-cache-unreachable", "rpki cache unreachable");
                             End::Closed
                         }
                     };
@@ -466,7 +466,7 @@ impl Client {
         let (r, w) = stream.into_split();
         let mut reader = FramedRead::new(r, RtrCodec { version });
         let mut writer = FramedWrite::new(w, RtrCodec { version });
-        info!(cache = %addr, version, "rpki cache connected");
+        info!(cache = %addr, version, evt = "rpki-cache-connected", "rpki cache connected");
         self.update(i, |s| {
             s.state = RpkiSessionState::Syncing;
             s.version = Some(version);
@@ -601,9 +601,8 @@ impl Client {
                             st.vrp_count = 0;
                         }
                     }
-                    info!(
-                        cache = %addr, session_id = session, serial, vrps,
-                        "rpki end of data"
+                    info!(cache = %addr, session_id = session, serial, vrps,
+                        evt = "rpki-end-of-data", "rpki end of data"
                     );
                 }
                 Pdu::SerialNotify { .. } => {

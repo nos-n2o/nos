@@ -457,6 +457,10 @@ pub struct LinkStatus {
     pub neighbors: HashMap<Ipv4Addr, NeighborInfo>,
     pub dr: Option<Ipv4Addr>,
     pub bdr: Option<Ipv4Addr>,
+    /// Flood operations and the LSAs they carried (the `show` counters): monotonic,
+    /// updated without waking a watcher.
+    pub lsu_floods: u64,
+    pub lsas_flooded: u64,
 }
 
 impl LinkStatus {
@@ -471,6 +475,8 @@ impl LinkStatus {
             neighbors: HashMap::new(),
             dr: None,
             bdr: None,
+            lsu_floods: 0,
+            lsas_flooded: 0,
         }
     }
 }
@@ -668,7 +674,7 @@ pub async fn run(
     let mut ack_tick = tokio::time::interval(ACK_INTERVAL);
     ack_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
-    info!(link = %cfg.attach_point, vrf = %cfg.vrf, authenticated = cfg.auth.is_some(), "ospfv3 link driver started");
+    info!(link = %cfg.attach_point, vrf = %cfg.vrf, authenticated = cfg.auth.is_some(), evt = "ospfv3-link-driver-started", "ospfv3 link driver started");
     if is_broadcast {
         info!(link = %cfg.attach_point, "ospfv3 interface reached waiting");
     }
@@ -678,9 +684,8 @@ pub async fn run(
     if let Some((grace_period, reason)) = startup_grace {
         let payload = grace_payload(&cfg, local_router_id, grace_period, reason, 0);
         match socket.send_multicast(cfg.interface_id, &payload) {
-            Ok(()) => info!(
-                link = %cfg.attach_point, grace_period, reason,
-                "ospfv3 graceful restart: grace-lsa sent at startup"
+            Ok(()) => info!(link = %cfg.attach_point, grace_period, reason,
+                evt = "ospfv3-graceful-restart-grace-lsa-sent-at-startup", "ospfv3 graceful restart: grace-lsa sent at startup"
             ),
             Err(e) => {
                 warn!(link = %cfg.attach_point, error = %e, "failed to send ospfv3 startup grace-lsa");
@@ -713,15 +718,14 @@ pub async fn run(
                         let (data, seq) = match packet::verify_trailer(&data, cfg.auth.as_ref(), source) {
                             Ok(verified) => verified,
                             Err(e) => {
-                                warn!(link = %cfg.attach_point, source = %source, error = %e, "ospfv3 packet authentication failed");
+                                warn!(link = %cfg.attach_point, source = %source, error = %e, evt = "ospfv3-packet-authentication-failed", "ospfv3 packet authentication failed");
                                 continue;
                             }
                         };
                         match packet::decode(data) {
                             Ok(pkt) if !accept_crypto_sequence(&status, seq, &pkt) => {
-                                warn!(
-                                    link = %cfg.attach_point, neighbor = %packet::router_id(&pkt),
-                                    "ospfv3 packet crypto sequence number not increasing, dropping"
+                                warn!(link = %cfg.attach_point, neighbor = %packet::router_id(&pkt),
+                                    evt = "ospfv3-packet-crypto-sequence-number-not-increasing-dropping", "ospfv3 packet crypto sequence number not increasing, dropping"
                                 );
                             }
                             Ok(pkt) => {
@@ -1070,11 +1074,31 @@ fn handle_hello(
     } else {
         neighbor::step(old_state, neighbor::Event::HelloReceived { saw_self })
     };
+    // An accepted Hello: the steady-state checks of `nos-e2e` count these as protocol time.
+    nos_daemon::emit(nos_proto::EventKind::Milestone {
+        name: "ospfv3-hello-accepted".into(),
+        fields: vec![
+            ("link".into(), cfg.attach_point.clone()),
+            ("neighbor".into(), hello.router_id.to_string()),
+        ],
+    });
     if old_state == NeighborState::Down && new_state == NeighborState::Init {
         info!(link = %cfg.attach_point, neighbor = %hello.router_id, "ospfv3 neighbor state changed to init");
+        nos_daemon::emit(nos_proto::EventKind::OspfNeighborState {
+            protocol: "ospfv3".into(),
+            link: cfg.attach_point.clone(),
+            neighbor: Some(hello.router_id.to_string()),
+            state: "init".into(),
+        });
     }
     if old_state != NeighborState::TwoWay && new_state == NeighborState::TwoWay {
         info!(link = %cfg.attach_point, neighbor = %hello.router_id, "ospfv3 neighbor reached two-way");
+        nos_daemon::emit(nos_proto::EventKind::OspfNeighborState {
+            protocol: "ospfv3".into(),
+            link: cfg.attach_point.clone(),
+            neighbor: Some(hello.router_id.to_string()),
+            state: "two-way".into(),
+        });
     }
     if old_state != NeighborState::Init
         && new_state == NeighborState::Init
@@ -1364,11 +1388,10 @@ async fn handle_lsu(
                 continue;
             }
             store.mark_reflected(h.key());
-            info!(
-                link = %cfg.attach_point, neighbor = %lsu.router_id,
+            info!(link = %cfg.attach_point, neighbor = %lsu.router_id,
                 lsa_type = h.lsa_type, link_state_id = %h.link_state_id,
                 received_sequence_number = h.sequence_number,
-                "ospfv3 self-originated lsa received with newer sequence, reoriginating"
+                evt = "ospfv3-self-originated-lsa-received-with-newer-sequence-reoriginating", "ospfv3 self-originated lsa received with newer sequence, reoriginating"
             );
         }
         result
@@ -1383,6 +1406,15 @@ async fn handle_lsu(
             advertising_router = %header.advertising_router,
             "ospfv3 lsa installed"
         );
+        nos_daemon::emit(nos_proto::EventKind::OspfLsa {
+            protocol: "ospfv3".into(),
+            op: nos_proto::LsaOp::Installed,
+            lsa_type: u32::from(header.lsa_type),
+            link_state_id: header.link_state_id.to_string(),
+            advertising_router: header.advertising_router.to_string(),
+            neighbor: Some(lsu.router_id.to_string()),
+            link: Some(cfg.attach_point.clone()),
+        });
     }
     for grace in lsu
         .lsas
@@ -1493,8 +1525,13 @@ fn finish_neighbor_event(
         }
         (s, NeighborState::Full) if s != NeighborState::Full => {
             info!(link = %cfg.attach_point, neighbor = %neighbor_id, "ospfv3 neighbor reached full");
+            nos_daemon::emit(nos_proto::EventKind::OspfNeighborFull {
+                protocol: "ospfv3".into(),
+                link: cfg.attach_point.clone(),
+                neighbor: neighbor_id.to_string(),
+            });
             if in_grace(status, neighbor_id) {
-                info!(link = %cfg.attach_point, neighbor = %neighbor_id, "ospfv3 helper: neighbor reformed, exiting grace early");
+                info!(link = %cfg.attach_point, neighbor = %neighbor_id, evt = "ospfv3-helper-neighbor-reformed-exiting-grace-early", "ospfv3 helper: neighbor reformed, exiting grace early");
             }
         }
         _ => {}
@@ -1983,6 +2020,12 @@ fn flood_events(
             link = %cfg.attach_point, dest = %dest.as_str(), neighbors = to.len(), lsas = lsas.len(),
             "ospfv3 lsu flooded"
         );
+        // The `show ospfv3 interface` counters: updated in place, no watcher woken.
+        status.send_if_modified(|s| {
+            s.lsu_floods += 1;
+            s.lsas_flooded += lsas.len() as u64;
+            false
+        });
     }
 }
 
@@ -2040,6 +2083,12 @@ fn sweep_dead_neighbors(cfg: &LinkConfig, status: &StatusHandle) {
     if !expired.is_empty() {
         for id in &expired {
             warn!(link = %cfg.attach_point, neighbor = %id, "ospfv3 neighbor state changed to down");
+            nos_daemon::emit(nos_proto::EventKind::OspfNeighborState {
+                protocol: "ospfv3".into(),
+                link: cfg.attach_point.clone(),
+                neighbor: Some(id.to_string()),
+                state: "down".into(),
+            });
         }
         status.send_modify(|s| {
             for id in &expired {
@@ -2125,7 +2174,7 @@ fn on_grace_lsa(cfg: &LinkConfig, status: &StatusHandle, header: &LsaHeader, bod
     };
     if header.age >= lsa::MAX_AGE {
         if deadline.is_some() {
-            info!(link = %cfg.attach_point, neighbor = %neighbor_id, "ospfv3 helper: grace-lsa flushed, exiting grace");
+            info!(link = %cfg.attach_point, neighbor = %neighbor_id, evt = "ospfv3-helper-grace-lsa-flushed-exiting-grace", "ospfv3 helper: grace-lsa flushed, exiting grace");
             status.send_modify(|s| {
                 if let Some(n) = s.neighbors.get_mut(&neighbor_id) {
                     n.grace_deadline = None;
@@ -2135,7 +2184,7 @@ fn on_grace_lsa(cfg: &LinkConfig, status: &StatusHandle, header: &LsaHeader, bod
         return;
     }
     if state != NeighborState::Full {
-        warn!(link = %cfg.attach_point, neighbor = %neighbor_id, "ospfv3 helper: ignoring grace-lsa from a neighbor that is not full");
+        warn!(link = %cfg.attach_point, neighbor = %neighbor_id, evt = "ospfv3-helper-ignoring-grace-lsa-from-a-neighbor-that-is-not-full", "ospfv3 helper: ignoring grace-lsa from a neighbor that is not full");
         return;
     }
     // RFC 3623 §3.1: what the Grace-LSA has left (period minus age), capped.
@@ -2144,9 +2193,8 @@ fn on_grace_lsa(cfg: &LinkConfig, status: &StatusHandle, header: &LsaHeader, bod
         header.age,
         cfg.helper_max_grace_period,
     ) else {
-        warn!(
-            link = %cfg.attach_point, neighbor = %neighbor_id, grace_period = body.grace_period, age = header.age,
-            "ospfv3 helper: no grace left, exiting grace"
+        warn!(link = %cfg.attach_point, neighbor = %neighbor_id, grace_period = body.grace_period, age = header.age,
+            evt = "ospfv3-helper-no-grace-left-exiting-grace", "ospfv3 helper: no grace left, exiting grace"
         );
         if deadline.is_some() {
             status.send_modify(|s| {
@@ -2158,11 +2206,10 @@ fn on_grace_lsa(cfg: &LinkConfig, status: &StatusHandle, header: &LsaHeader, bod
         return;
     };
     if deadline.is_none() {
-        info!(
-            link = %cfg.attach_point, neighbor = %neighbor_id,
+        info!(link = %cfg.attach_point, neighbor = %neighbor_id,
             grace_period = body.grace_period, restart_reason = body.restart_reason,
             effective_grace = effective,
-            "ospfv3 helper: grace period entered"
+            evt = "ospfv3-helper-grace-period-entered", "ospfv3 helper: grace period entered"
         );
     }
     let deadline = Instant::now() + std::time::Duration::from_secs(u64::from(effective));
@@ -2190,7 +2237,7 @@ fn exit_grace_on_topology_change(cfg: &LinkConfig, status: &StatusHandle, origin
     }
     let now = Instant::now();
     for id in &exiting {
-        info!(link = %cfg.attach_point, neighbor = %id, "ospfv3 helper: topology change, exiting grace");
+        info!(link = %cfg.attach_point, neighbor = %id, evt = "ospfv3-helper-topology-change-exiting-grace", "ospfv3 helper: topology change, exiting grace");
     }
     status.send_modify(|s| {
         for id in &exiting {
@@ -2214,7 +2261,7 @@ fn expire_grace(cfg: &LinkConfig, status: &StatusHandle) {
         .map(|(id, _)| *id)
         .collect();
     for id in &expired {
-        warn!(link = %cfg.attach_point, neighbor = %id, "ospfv3 helper: grace period expired");
+        warn!(link = %cfg.attach_point, neighbor = %id, evt = "ospfv3-helper-grace-period-expired", "ospfv3 helper: grace period expired");
     }
     if !expired.is_empty() {
         status.send_modify(|s| {
@@ -2282,13 +2329,13 @@ fn send_grace_lsas(
         .collect();
     for (neighbor_id, address) in full {
         match socket.send_unicast(address, cfg.interface_id, &payload) {
-            Ok(()) if age >= lsa::MAX_AGE => info!(
-                link = %cfg.attach_point, neighbor = %neighbor_id,
-                "ospfv3 graceful restart: grace-lsa flushed"
-            ),
-            Ok(()) => info!(
-                link = %cfg.attach_point, neighbor = %neighbor_id, grace_period,
-                "ospfv3 graceful restart: grace-lsa sent"
+            Ok(()) if age >= lsa::MAX_AGE => {
+                info!(link = %cfg.attach_point, neighbor = %neighbor_id,
+                    evt = "ospfv3-graceful-restart-grace-lsa-flushed", "ospfv3 graceful restart: grace-lsa flushed"
+                );
+            }
+            Ok(()) => info!(link = %cfg.attach_point, neighbor = %neighbor_id, grace_period,
+                evt = "ospfv3-graceful-restart-grace-lsa-sent", "ospfv3 graceful restart: grace-lsa sent"
             ),
             Err(e) => {
                 warn!(link = %cfg.attach_point, neighbor = %neighbor_id, error = %e, "failed to send ospfv3 grace-lsa");
@@ -2353,6 +2400,13 @@ fn run_election(
         match new_interface_state {
             InterfaceState::Dr => {
                 info!(link = %cfg.attach_point, dr = %local_router_id, "ospfv3 interface became dr");
+                nos_daemon::emit(nos_proto::EventKind::OspfInterfaceRole {
+                    protocol: "ospfv3".into(),
+                    link: cfg.attach_point.clone(),
+                    role: "dr".into(),
+                    dr: local_router_id.to_string(),
+                    bdr: None,
+                });
             }
             InterfaceState::Backup => {
                 info!(
@@ -2361,6 +2415,13 @@ fn run_election(
                     bdr = %local_router_id,
                     "ospfv3 interface became backup"
                 );
+                nos_daemon::emit(nos_proto::EventKind::OspfInterfaceRole {
+                    protocol: "ospfv3".into(),
+                    link: cfg.attach_point.clone(),
+                    role: "backup".into(),
+                    dr: result.dr.unwrap_or(Ipv4Addr::UNSPECIFIED).to_string(),
+                    bdr: Some(local_router_id.to_string()),
+                });
             }
             InterfaceState::DrOther => {
                 info!(
@@ -2369,6 +2430,13 @@ fn run_election(
                     bdr = %result.bdr.unwrap_or(Ipv4Addr::UNSPECIFIED),
                     "ospfv3 interface became dr-other"
                 );
+                nos_daemon::emit(nos_proto::EventKind::OspfInterfaceRole {
+                    protocol: "ospfv3".into(),
+                    link: cfg.attach_point.clone(),
+                    role: "dr-other".into(),
+                    dr: result.dr.unwrap_or(Ipv4Addr::UNSPECIFIED).to_string(),
+                    bdr: Some(result.bdr.unwrap_or(Ipv4Addr::UNSPECIFIED).to_string()),
+                });
             }
             InterfaceState::Waiting | InterfaceState::PointToPoint => {
                 unreachable!("election never produces Waiting/PointToPoint")
@@ -2409,7 +2477,7 @@ fn run_election(
     );
     match socket.set_all_drouters(cfg.interface_id, want) {
         Ok(true) => {
-            info!(link = %cfg.attach_point, joined = want, "ospfv3 all-drouters membership changed");
+            info!(link = %cfg.attach_point, joined = want, evt = "ospfv3-all-drouters-membership-changed", "ospfv3 all-drouters membership changed");
         }
         Ok(false) => {}
         // Membership did not change, so the next election pass retries.
@@ -2851,7 +2919,12 @@ impl LinkManager {
             } else {
                 "cleared"
             };
-            info!(active, reason, "ospfv3 stub router max-metric changed");
+            info!(
+                active,
+                reason,
+                evt = "ospfv3-stub-router-max-metric-changed",
+                "ospfv3 stub router max-metric changed"
+            );
         }
         active
     }
@@ -3205,6 +3278,15 @@ impl LinkManager {
                     advertising_router = %key.advertising_router,
                     "ospfv3 lsa maxage flushed"
                 );
+                nos_daemon::emit(nos_proto::EventKind::OspfLsa {
+                    protocol: "ospfv3".into(),
+                    op: nos_proto::LsaOp::MaxageFlushed,
+                    lsa_type: u32::from(key.lsa_type),
+                    link_state_id: key.link_state_id.to_string(),
+                    advertising_router: key.advertising_router.to_string(),
+                    neighbor: None,
+                    link: None,
+                });
             }
         }
         let links: Vec<(String, Arc<Mutex<Lsdb>>)> = self
@@ -3222,6 +3304,15 @@ impl LinkManager {
                     advertising_router = %key.advertising_router,
                     "ospfv3 lsa maxage flushed"
                 );
+                nos_daemon::emit(nos_proto::EventKind::OspfLsa {
+                    protocol: "ospfv3".into(),
+                    op: nos_proto::LsaOp::MaxageFlushed,
+                    lsa_type: u32::from(key.lsa_type),
+                    link_state_id: key.link_state_id.to_string(),
+                    advertising_router: key.advertising_router.to_string(),
+                    neighbor: None,
+                    link: None,
+                });
             }
         }
         let evicted = self
@@ -3235,6 +3326,15 @@ impl LinkManager {
                 advertising_router = %key.advertising_router,
                 "ospfv3 lsa maxage flushed"
             );
+            nos_daemon::emit(nos_proto::EventKind::OspfLsa {
+                protocol: "ospfv3".into(),
+                op: nos_proto::LsaOp::MaxageFlushed,
+                lsa_type: u32::from(key.lsa_type),
+                link_state_id: key.link_state_id.to_string(),
+                advertising_router: key.advertising_router.to_string(),
+                neighbor: None,
+                link: None,
+            });
         }
     }
 
@@ -3421,7 +3521,7 @@ impl LinkManager {
             }
             let fragments = split_router_links(&all_links, budget, max_links);
             if fragments.len() > 1 {
-                info!(area = %area_id, fragments = fragments.len(), "ospfv3 router-lsa split");
+                info!(area = %area_id, fragments = fragments.len(), evt = "ospfv3-router-lsa-split", "ospfv3 router-lsa split");
             }
             for (i, router_links) in fragments.into_iter().enumerate() {
                 // Fragment 0 keeps the router id; 1, 2, ... follow (RFC 5340
@@ -3978,7 +4078,7 @@ impl LinkManager {
         }
         let changed = *self.nssa_translating.lock().unwrap() != roles;
         if changed {
-            info!(areas = ?roles, "ospfv3 nssa translator role changed");
+            info!(areas = ?roles, evt = "ospfv3-nssa-translator-role-changed", "ospfv3 nssa translator role changed");
         }
         *self.nssa_translating.lock().unwrap() = roles;
         *self.nssa_translated.lock().unwrap() = translated;
@@ -4333,15 +4433,14 @@ impl LinkManager {
             if !previous.iter().any(|p| same_but_cost(p, r))
                 && let Some(v) = r.virtual_link
             {
-                info!(
-                    link = %r.attach_point, neighbor = %v.neighbor, local = %r.link_local_address, cost = r.cost,
-                    "ospfv3 virtual link up"
+                info!(link = %r.attach_point, neighbor = %v.neighbor, local = %r.link_local_address, cost = r.cost,
+                    evt = "ospfv3-virtual-link-up", "ospfv3 virtual link up"
                 );
             }
         }
         for p in previous.iter() {
             if !resolved.iter().any(|r| r.attach_point == p.attach_point) {
-                info!(link = %p.attach_point, "ospfv3 virtual link down");
+                info!(link = %p.attach_point, evt = "ospfv3-virtual-link-down", "ospfv3 virtual link down");
             }
         }
         *previous = resolved;
@@ -4369,7 +4468,7 @@ impl LinkManager {
 
         for key in &to_stop {
             if let Some(entry) = links.remove(key) {
-                info!(link = %key, "ospfv3 link stopped");
+                info!(link = %key, evt = "ospfv3-link-stopped", "ospfv3 link stopped");
                 entry.task.abort();
             }
         }
@@ -4378,7 +4477,7 @@ impl LinkManager {
         for (key, entry) in links.iter_mut() {
             if let Some(wanted) = desired_map.get(key) {
                 if entry.config.cost != wanted.cost {
-                    info!(link = %key, old = entry.config.cost, cost = wanted.cost, "ospfv3 link cost changed");
+                    info!(link = %key, old = entry.config.cost, cost = wanted.cost, evt = "ospfv3-link-cost-changed", "ospfv3 link cost changed");
                 }
                 entry.config.cost = wanted.cost;
             }
@@ -4724,6 +4823,7 @@ impl LinkManager {
         }
         info!(
             grace_period,
+            evt = "ospfv3-graceful-restart-announcing-grace-period-before-shutdown",
             "ospfv3 graceful restart: announcing grace period before shutdown"
         );
         let senders: Vec<mpsc::UnboundedSender<GraceCmd>> = self
@@ -4832,6 +4932,8 @@ fn to_interface_summary(entry: &LinkEntry) -> Ospfv3InterfaceSummary {
         mtu: c.mtu,
         mtu_ignore: c.mtu_ignore,
         prefixes: c.prefixes.iter().map(ToString::to_string).collect(),
+        lsu_floods: status.lsu_floods,
+        lsas_flooded: status.lsas_flooded,
     }
 }
 
@@ -5189,6 +5291,15 @@ fn install_self_originated(
         refreshed = needs_refresh, reflected,
         "ospfv3 lsa originated"
     );
+    nos_daemon::emit(nos_proto::EventKind::OspfLsa {
+        protocol: "ospfv3".into(),
+        op: nos_proto::LsaOp::Originated,
+        lsa_type: u32::from(lsa_type),
+        link_state_id: link_state_id.to_string(),
+        advertising_router: local_router_id.to_string(),
+        neighbor: None,
+        link: None,
+    });
     key
 }
 
@@ -5213,6 +5324,15 @@ fn withdraw_self_originated(lsdb: &mut Lsdb, key: &LsaKey) -> bool {
         advertising_router = %key.advertising_router,
         "ospfv3 lsa prematurely aged"
     );
+    nos_daemon::emit(nos_proto::EventKind::OspfLsa {
+        protocol: "ospfv3".into(),
+        op: nos_proto::LsaOp::PrematurelyAged,
+        lsa_type: u32::from(key.lsa_type),
+        link_state_id: key.link_state_id.to_string(),
+        advertising_router: key.advertising_router.to_string(),
+        neighbor: None,
+        link: None,
+    });
     true
 }
 
@@ -10020,6 +10140,11 @@ pub(crate) mod tests {
         );
         assert_eq!((rxmt_len(&status, 2), rxmt_len(&status, 3)), (0, 1));
         assert_eq!(sent(&wire, 1, 4), vec![wire::To::AllSpf]);
+        // The `show ospfv3 interface` counters followed the one flood.
+        assert_eq!(
+            (status.borrow().lsu_floods, status.borrow().lsas_flooded),
+            (1, 1)
+        );
         // Received on ANOTHER link: nobody on this one is the sender.
         flood_events(
             &socket,

@@ -12,6 +12,7 @@ use super::frr::{frr_dump_on_err, frr_start};
 // Kept for `bgp.rs`, which PR #1940 still edits.
 pub(super) use super::frr::frr_until;
 use crate::consts::*;
+use crate::events::RoutePat;
 use crate::router::{keep_ospfv3_profiles, log, strings, Id, Router, A, B, C, D, E};
 use crate::world::World;
 
@@ -169,13 +170,26 @@ fn ospfv3_broadcast_with_l2(svi4: &str, svi6: &str) -> Vec<String> {
 
 // --- shared checks ---
 
+/// A route event for `prefix` (installed, removed, or a failed add): what the
+/// "nothing happens to this route" checks rule out (#2035).
+fn route_event_for(e: &nos_proto::TelemetryEvent, prefix: &str) -> bool {
+    match &e.kind {
+        nos_proto::EventKind::RouteChanged { prefix: p, .. } => p == prefix,
+        nos_proto::EventKind::Milestone { name, fields } => {
+            name == "failed-to-add-route"
+                && fields.iter().any(|(k, v)| k == "prefix" && v == prefix)
+        }
+        _ => false,
+    }
+}
+
 fn full_p2p(neighbor: &str) -> String {
     format!("ospf neighbor reached full link=eth0.0 neighbor={neighbor}")
 }
 
 async fn both_full_p2p(a: &Router, b: &Router) -> anyhow::Result<()> {
-    a.wait(&full_p2p(OSPF_ROUTER_ID_B)).await?;
-    b.wait(&full_p2p(OSPF_ROUTER_ID)).await
+    a.wait_ospf_full("ospf", "eth0.0", OSPF_ROUTER_ID_B).await?;
+    b.wait_ospf_full("ospf", "eth0.0", OSPF_ROUTER_ID).await
 }
 
 /// At least one router logged a DBD chunk with more remaining.
@@ -197,7 +211,15 @@ async fn paginated_with(a: &Router, b: &Router, pat: &str) -> anyhow::Result<()>
 /// fits in one chunk at any size. REST provisioning is fast enough now that
 /// router-b can be up before the static route has become an LSA, so wait for it.
 async fn router_a_holds_two_lsas(a: &Router) -> anyhow::Result<()> {
-    a.wait("ospf lsa originated.*lsa_type=5").await
+    a.wait_lsa(
+        "ospf",
+        nos_proto::LsaOp::Originated,
+        Some(5),
+        None,
+        None,
+        None,
+    )
+    .await
 }
 
 // --- phases ---
@@ -380,30 +402,42 @@ pub async fn ospf_phase(w: &mut World) -> anyhow::Result<()> {
 
     // nos-watchdogd really spawned a nos-ospfd for the new OspfInstance, and
     // it resolved its own instance/area/profile over IPC to nos-configd.
-    a.wait(&format!(
-        "ospf instance config resolved instance={OSPF_INSTANCE}"
-    ))
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "ospf-instance-config-resolved",
+        &[("instance".to_string(), OSPF_INSTANCE.to_string())],
+        90,
+    )
     .await?;
-    a.wait(&format!(
-        "ospf area resolved instance={OSPF_INSTANCE} area={OSPF_AREA}"
-    ))
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "ospf-area-resolved",
+        &[
+            ("instance".to_string(), OSPF_INSTANCE.to_string()),
+            ("area".to_string(), OSPF_AREA.to_string()),
+        ],
+        90,
+    )
     .await?;
-    a.wait(&format!(
-        "ospf profile resolved instance={OSPF_INSTANCE} area={OSPF_AREA} profile={OSPF_PROFILE}"
-    ))
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "ospf-profile-resolved",
+        &[
+            ("instance".to_string(), OSPF_INSTANCE.to_string()),
+            ("area".to_string(), OSPF_AREA.to_string()),
+            ("profile".to_string(), OSPF_PROFILE.to_string()),
+        ],
+        90,
+    )
     .await?;
 
     // A real RFC 2328 Hello exchange over a real VRF-scoped raw protocol-89
     // socket, on eth0.0 (already carrying the BGP session's address), reaching
     // 2-Way then — after real DBD/LSR/LSU/LSAck — Full.
-    a.wait(&format!(
-        "ospf neighbor reached two-way link=eth0.0 neighbor={OSPF_ROUTER_ID_B}"
-    ))
-    .await?;
-    b.wait(&format!(
-        "ospf neighbor reached two-way link=eth0.0 neighbor={OSPF_ROUTER_ID}"
-    ))
-    .await?;
+    a.wait_neighbor_state("ospf", "link=eth0.0", OSPF_ROUTER_ID_B, "two-way")
+        .await?;
+    b.wait_neighbor_state("ospf", "link=eth0.0", OSPF_ROUTER_ID, "two-way")
+        .await?;
     both_full_p2p(a, b).await?;
     assert_neighbor_fields(
         a,
@@ -417,10 +451,24 @@ pub async fn ospf_phase(w: &mut World) -> anyhow::Result<()> {
     assert_interface_row(a, "ospf", "eth0.0").await?;
     // Real LSA content flows and is installed. Not pinned to a link: a
     // router's LSDB is per-area, so which link sees an LSA first is a race.
-    a.wait(&format!("ospf lsa installed.*neighbor={OSPF_ROUTER_ID_B}"))
-        .await?;
-    b.wait(&format!("ospf lsa installed.*neighbor={OSPF_ROUTER_ID}"))
-        .await?;
+    a.wait_lsa(
+        "ospf",
+        nos_proto::LsaOp::Installed,
+        None,
+        None,
+        None,
+        Some(OSPF_ROUTER_ID_B),
+    )
+    .await?;
+    b.wait_lsa(
+        "ospf",
+        nos_proto::LsaOp::Installed,
+        None,
+        None,
+        None,
+        Some(OSPF_ROUTER_ID),
+    )
+    .await?;
     // RFC 2328 §13.3: every LSA crosses the link with InfTransDelay added to
     // its age, so nothing ever lands at age 0 — not even a just-originated one.
     a.wait_new("ospf lsa installed.*age=[1-9]", 0, 15).await?;
@@ -434,30 +482,22 @@ pub async fn ospf_phase(w: &mut World) -> anyhow::Result<()> {
     b.provision_flags(&with_base(B, ospf_broadcast(OSPF_BROADCAST_ADDRESS_B)))
         .await?;
     let link = format!("link=broadcast-domain:{BD}");
-    a.wait(&format!(
-        "ospf neighbor reached two-way {link} neighbor={OSPF_ROUTER_ID_B}"
-    ))
+    a.wait_neighbor_state("ospf", &link, OSPF_ROUTER_ID_B, "two-way")
+        .await?;
+    b.wait_neighbor_state("ospf", &link, OSPF_ROUTER_ID, "two-way")
+        .await?;
+    b.wait_role("ospf", &link, "dr", Some(OSPF_ROUTER_ID_B), None)
+        .await?;
+    a.wait_role(
+        "ospf",
+        &link,
+        "backup",
+        Some(OSPF_ROUTER_ID_B),
+        Some(OSPF_ROUTER_ID),
+    )
     .await?;
-    b.wait(&format!(
-        "ospf neighbor reached two-way {link} neighbor={OSPF_ROUTER_ID}"
-    ))
-    .await?;
-    b.wait(&format!(
-        "ospf interface became dr {link} dr={OSPF_ROUTER_ID_B}"
-    ))
-    .await?;
-    a.wait(&format!(
-        "ospf interface became backup {link} dr={OSPF_ROUTER_ID_B} bdr={OSPF_ROUTER_ID}"
-    ))
-    .await?;
-    a.wait(&format!(
-        "ospf neighbor reached full {link} neighbor={OSPF_ROUTER_ID_B}"
-    ))
-    .await?;
-    b.wait(&format!(
-        "ospf neighbor reached full {link} neighbor={OSPF_ROUTER_ID}"
-    ))
-    .await?;
+    a.wait_full("ospf", &link, OSPF_ROUTER_ID_B).await?;
+    b.wait_full("ospf", &link, OSPF_ROUTER_ID).await?;
     let bd = format!("broadcast-domain:{BD}");
     let host = |a: &str| a.split('/').next().unwrap_or(a).to_string();
     assert_neighbor_fields(
@@ -490,8 +530,8 @@ pub(super) fn with_base(id: crate::router::Id, extra: Vec<String>) -> Vec<String
 
 pub async fn asbr_phase(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
-    let originated = a.count("ospf lsa originated.*lsa_type=5");
-    let installed = b.count("ospf lsa installed.*lsa_type=5");
+    let originated = a.events.cursor();
+    let installed = b.events.cursor();
     let route_pat = |p: &str| format!("added route prefix={p} .*source=Some(Ospf)");
     let route = b.count(&route_pat(ASBR_PREFIX));
     let route_specific = b.count(&route_pat(ASBR_PREFIX_SPECIFIC));
@@ -503,11 +543,29 @@ pub async fn asbr_phase(w: &mut World) -> anyhow::Result<()> {
     a.provision_flags(&with_base(A, specific(asbr(ospf(OSPF_ROUTER_ID)))))
         .await?;
 
-    a.wait_new("ospf lsa originated.*lsa_type=5", originated, 60)
-        .await?;
+    a.wait_lsa_since(
+        originated,
+        "ospf",
+        nos_proto::LsaOp::Originated,
+        Some(5),
+        None,
+        None,
+        None,
+        60,
+    )
+    .await?;
     a.wait_new(&specific_pat, originated_specific, 60).await?;
-    b.wait_new("ospf lsa installed.*lsa_type=5", installed, 60)
-        .await?;
+    b.wait_lsa_since(
+        installed,
+        "ospf",
+        nos_proto::LsaOp::Installed,
+        Some(5),
+        None,
+        None,
+        None,
+        60,
+    )
+    .await?;
     // `add_route`'s source is an `Option<RouteSource>`, so it renders "Some(Ospf)".
     b.wait_new(&route_pat(ASBR_PREFIX), route, 60).await?;
     b.wait_new(&route_pat(ASBR_PREFIX_SPECIFIC), route_specific, 60)
@@ -567,7 +625,7 @@ pub async fn asbr_phase(w: &mut World) -> anyhow::Result<()> {
     // route removed — in seconds, not after the 3600s MaxAge. The static route
     // itself stays. (nos-ospfd re-filters its redistributed set on its
     // resync (a RoutingTables diff wakes it, #1768), so the bound is one resend period plus the MaxAge hold.)
-    let aged = a.count("ospf lsa prematurely aged.*lsa_type=5");
+    let aged = a.events.cursor();
     let flushed_pat =
         format!("ospf lsa maxage flushed.*lsa_type=5.*advertising_router={OSPF_ROUTER_ID}");
     let flushed = b.count(&flushed_pat);
@@ -576,8 +634,17 @@ pub async fn asbr_phase(w: &mut World) -> anyhow::Result<()> {
     let removed_specific = b.count(&removed_pat(ASBR_PREFIX_SPECIFIC));
     log("removing the redistribute rule on router-a; its type-5s must be flushed");
     a.provision(&["--clear-redistribute-to-ospf"]).await?;
-    a.wait_new("ospf lsa prematurely aged.*lsa_type=5", aged, 30)
-        .await?;
+    a.wait_lsa_since(
+        aged,
+        "ospf",
+        nos_proto::LsaOp::PrematurelyAged,
+        Some(5),
+        None,
+        None,
+        None,
+        30,
+    )
+    .await?;
     b.wait_new(&flushed_pat, flushed, 30).await?;
     b.wait_new(&removed_pat(ASBR_PREFIX), removed, 30).await?;
     b.wait_new(&removed_pat(ASBR_PREFIX_SPECIFIC), removed_specific, 30)
@@ -719,7 +786,7 @@ async fn wait_pref(
 pub async fn ospf_flood(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let lsa_a = format!("ospf lsa installed.*advertising_router={OSPF_ROUTER_ID}");
-    let originated0 = a.count("ospf lsa originated.*lsa_type=1");
+    let originated0 = a.events.cursor();
     let installed0 = b.count(&lsa_a);
     a.provision(&[
         "--loopback-address",
@@ -728,8 +795,17 @@ pub async fn ospf_flood(w: &mut World) -> anyhow::Result<()> {
         OSPF_PROFILE,
     ])
     .await?;
-    a.wait_new("ospf lsa originated.*lsa_type=1", originated0, 30)
-        .await?;
+    a.wait_lsa_since(
+        originated0,
+        "ospf",
+        nos_proto::LsaOp::Originated,
+        Some(1),
+        None,
+        None,
+        None,
+        30,
+    )
+    .await?;
     b.wait_new(&lsa_a, installed0, 3).await?;
     // Let the relays and acks of this change land, then nothing may flood.
     // With the harness timers (#1751) the bridge's election finishes seconds
@@ -737,14 +813,10 @@ pub async fn ospf_flood(w: &mut World) -> anyhow::Result<()> {
     // later) must be in the baseline: wait until the topology LSAs settled.
     topology_settled(&[a, b]).await?;
     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-    let (fa, fb) = (
-        a.count_fresh("ospf lsu flooded").await,
-        b.count_fresh("ospf lsu flooded").await,
-    );
-    // quiet: steady state, no stimulus to mark; a flood loop shows only over time
-    a.assert_quiet("ospf lsu flooded", fa, 15).await?;
-    // quiet: steady state, no stimulus to mark; a flood loop shows only over time
-    b.assert_quiet("ospf lsu flooded", fb, 15).await?;
+    // Steady state, on protocol time: the `lsu_floods` counter is the same after 15
+    // accepted Hellos (#2035), no quiet window.
+    a.assert_no_flood_over_hellos("ospf", 15, 120).await?;
+    b.assert_no_flood_over_hellos("ospf", 15, 120).await?;
     // Back to the base lab: the clearing re-originates and floods once.
     let installed1 = b.count(&lsa_a);
     a.provision(&["--clear-ospf-loopback-profile"]).await?;
@@ -854,47 +926,60 @@ pub async fn ospf_dr(w: &mut World) -> anyhow::Result<()> {
     .await?;
 
     let link = format!("link=broadcast-domain:{BD}");
-    c.wait(&format!(
-        "ospf neighbor reached two-way {link} neighbor={OSPF_ROUTER_ID}"
-    ))
+    c.wait_neighbor_state("ospf", &link, OSPF_ROUTER_ID, "two-way")
+        .await?;
+    c.wait_neighbor_state("ospf", &link, OSPF_ROUTER_ID_B, "two-way")
+        .await?;
+    c.wait_role(
+        "ospf",
+        &link,
+        "dr-other",
+        Some(OSPF_ROUTER_ID_B),
+        Some(OSPF_ROUTER_ID),
+    )
     .await?;
-    c.wait(&format!(
-        "ospf neighbor reached two-way {link} neighbor={OSPF_ROUTER_ID_B}"
-    ))
-    .await?;
-    c.wait(&format!(
-        "ospf interface became dr-other {link} dr={OSPF_ROUTER_ID_B} bdr={OSPF_ROUTER_ID}"
-    ))
-    .await?;
-    c.wait(&format!(
-        "ospf neighbor reached full {link} neighbor={OSPF_ROUTER_ID}"
-    ))
-    .await?;
-    c.wait(&format!(
-        "ospf neighbor reached full {link} neighbor={OSPF_ROUTER_ID_B}"
-    ))
-    .await?;
-    a.wait(&format!(
-        "ospf neighbor reached full {link} neighbor={OSPF_ROUTER_ID_C}"
-    ))
-    .await?;
-    b.wait(&format!(
-        "ospf neighbor reached full {link} neighbor={OSPF_ROUTER_ID_C}"
-    ))
-    .await?;
+    c.wait_full("ospf", &link, OSPF_ROUTER_ID).await?;
+    c.wait_full("ospf", &link, OSPF_ROUTER_ID_B).await?;
+    a.wait_full("ospf", &link, OSPF_ROUTER_ID_C).await?;
+    b.wait_full("ospf", &link, OSPF_ROUTER_ID_C).await?;
     // #855: the DR (b) and BDR (a) join 224.0.0.6. The DROther (c) may join
     // transiently (its wait timer can end before it hears a Hello, so it
     // briefly elects itself DR), but must leave once demoted and stay out.
     for r in [a, b] {
-        r.wait(&format!(
-            "ospf all-drouters membership changed {link} joined=true"
-        ))
+        r.wait_ms(
+            crate::events::Cursor::START,
+            "ospf-all-drouters-membership-changed",
+            &[
+                crate::events::split_kv(&link),
+                ("joined".to_string(), "true".to_string()),
+            ],
+            90,
+        )
         .await?;
     }
-    c.wait(&format!(
-        "ospf all-drouters membership changed {link} joined=false"
-    ))
-    .await?;
+    // Only a router that joined can leave: router-c's transient self-election (above) is not
+    // certain, so the leave is waited for only after a join was seen (#2035).
+    let member = |joined: &str| {
+        let want = [
+            crate::events::split_kv(&link),
+            ("joined".to_string(), joined.to_string()),
+        ];
+        c.events.count_since(crate::events::Cursor::START, |e| {
+            crate::events::milestone_matches(e, "ospf-all-drouters-membership-changed", &want)
+        })
+    };
+    if member("true") > 0 {
+        c.wait_ms(
+            crate::events::Cursor::START,
+            "ospf-all-drouters-membership-changed",
+            &[
+                crate::events::split_kv(&link),
+                ("joined".to_string(), "false".to_string()),
+            ],
+            90,
+        )
+        .await?;
+    }
     let joins = c.count("ospf all-drouters membership changed.*joined=true");
     c.assert_absent("ospf all-drouters membership changed.*joined=true", joins)
         .await?;
@@ -933,23 +1018,27 @@ pub async fn ospf_dr(w: &mut World) -> anyhow::Result<()> {
     // to the kernel — no add (which used to fail with EEXIST every 10s
     // reapply), no add-then-remove flap. Over 15s, more than one reapply tick.
     // The baseline is taken once the previous steps' lines have landed (#886).
-    let subnet_pat = format!("route prefix={SUBNET}");
-    let subnet0 = c.count_fresh(&subnet_pat).await;
-    // timer: ribd resync on OSPF push (200 ms wake, tick 60 s)
-    c.assert_quiet(&subnet_pat, subnet0, 15).await?;
+    let subnet = SUBNET.to_string();
+    let subnet0 = c.events.cursor();
+    // On the table's own clock (#2035): across 3 applies of the table to the kernel
+    // (a periodic reapply is among them) no route event, add or failure, for the prefix.
+    c.quiet_over_marker("rib-kernel-applied", subnet0, 3, 120, |e| {
+        route_event_for(e, &subnet)
+    })
+    .await?;
 
     // RFC 2328 §13.4 (#731): router-b, the bridge's DR, restarts under
     // another router-id. router-a/c still hold its old Network-LSA, whose
     // Link State ID is router-b's bridge address: ours under a stale
     // router-id, so the restarted router-b flushes it. Then the id is restored.
-    let stale0 = b.count("ospf stale network lsa flushed");
+    let stale0 = b.events.cursor();
     let base1 = p2p_baseline(a, OSPF_ROUTER_ID_B);
     log("renumbering router-b's router-id; it must flush its previous incarnation's network-lsa");
     b.provision_flags(&with_base(B, ospf(OSPF_ROUTER_ID_B_RENUMBERED)))
         .await?;
     // Running links keep the router-id they were spawned with: restart.
     w.dock.kill_process("router-b", "nos-ospfd").await?;
-    b.wait_new("ospf stale network lsa flushed", stale0, 90)
+    b.wait_ms(stale0, "ospf-stale-network-lsa-flushed", &[], 90)
         .await?;
     // #956: on the point-to-point link the renumbered router-b comes from the
     // same address, so router-a evicts the old entry at once (never on the
@@ -1026,9 +1115,14 @@ pub async fn ospf_spf(w: &mut World) -> anyhow::Result<()> {
     // RFC 2328 §16.1 2(d) ECMP (#33): router-b is one hop away over both the
     // p2p eth0.0 link and the bd-ospf bridge, both at cost 1, so the route
     // carries both of router-b's addresses as one RTA_MULTIPATH kernel route.
-    a.wait(&format!(
-        "added route prefix={OSPF_SPF_LOOPBACK_ADDRESS}.*next_hops=2.*source=Some(Ospf)"
-    ))
+    a.wait_route(
+        OSPF_SPF_LOOPBACK_ADDRESS,
+        true,
+        Some("Ospf"),
+        Some(2),
+        None,
+        None,
+    )
     .await?;
     // #1587: the two hops are one kernel nexthop group.
     a.wait(&format!(
@@ -1189,10 +1283,17 @@ pub async fn ospf_lfa(w: &mut World) -> anyhow::Result<()> {
     a.wait_new(&primary, p0, 60).await?;
     a.wait_new(&backup, b0, 60).await?;
 
-    let removed = format!("removed route prefix={prefix}.*backup=true");
-    let r0 = a.count(&removed);
+    let removed = RoutePat {
+        prefix,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: Some(true),
+        discard: None,
+    };
+    let r0 = a.events.cursor();
     b.provision(&["--clear-ospf-loopback-profile"]).await?;
-    a.wait_new(&removed, r0, 60).await
+    a.wait_route_pat(r0, &removed, 60).await
 }
 
 /// RFC 6987 stub router on router-c (requires `ospf-lfa`: router-c on the
@@ -1205,10 +1306,38 @@ pub async fn ospf_lfa(w: &mut World) -> anyhow::Result<()> {
 pub async fn ospf_stub_router(w: &mut World) -> anyhow::Result<()> {
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
     let lo = OSPF_SPF_LOOPBACK_ADDRESS;
-    let primary = format!("added route prefix={lo}.*source=Some(Ospf) backup=false");
-    let backup_added = format!("added route prefix={lo}.*source=Some(Ospf) backup=true");
-    let backup_removed = format!("removed route prefix={lo}.*backup=true");
-    let primary_removed = format!("removed route prefix={lo}.*backup=false");
+    let primary = RoutePat {
+        prefix: lo,
+        installed: true,
+        source: Some("Ospf"),
+        next_hops: None,
+        backup: Some(false),
+        discard: None,
+    };
+    let backup_added = RoutePat {
+        prefix: lo,
+        installed: true,
+        source: Some("Ospf"),
+        next_hops: None,
+        backup: Some(true),
+        discard: None,
+    };
+    let backup_removed = RoutePat {
+        prefix: lo,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: Some(true),
+        discard: None,
+    };
+    let primary_removed = RoutePat {
+        prefix: lo,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: Some(false),
+        discard: None,
+    };
     let c_flags = |extra: &[&str]| {
         let mut flags = strings(&[
             "--ospf-instance",
@@ -1220,10 +1349,14 @@ pub async fn ospf_stub_router(w: &mut World) -> anyhow::Result<()> {
         flags
     };
     let changed = |active: bool, reason: &str| {
-        format!("ospf stub router max-metric changed active={active} reason=\"{reason}\"")
+        vec![
+            ("active".to_string(), active.to_string()),
+            ("reason".to_string(), format!("\"{reason}\"")),
+        ]
     };
+    let max_metric = "ospf-stub-router-max-metric-changed";
 
-    let (p0, b0) = (a.count(&primary), a.count(&backup_added));
+    let (p0, b0) = (a.events.cursor(), a.events.cursor());
     b.provision(&[
         "--loopback-address",
         lo,
@@ -1231,33 +1364,31 @@ pub async fn ospf_stub_router(w: &mut World) -> anyhow::Result<()> {
         OSPF_PROFILE,
     ])
     .await?;
-    a.wait_new(&primary, p0, 60).await?;
-    a.wait_new(&backup_added, b0, 60).await?;
-    let primary_removed0 = a.count(&primary_removed);
+    a.wait_route_pat(p0, &primary, 60).await?;
+    a.wait_route_pat(b0, &backup_added, 60).await?;
+    let primary_removed0 = a.events.cursor();
 
     log("router-c: max-metric router-lsa administrative; router-a must drop its lfa via c");
-    let (r0, on0) = (
-        a.count(&backup_removed),
-        c.count(&changed(true, "administrative")),
-    );
+    let (r0, on0) = (a.events.cursor(), c.events.cursor());
     c.provision(&c_flags(&["--ospf-max-metric-administrative", "true"]))
         .await?;
-    c.wait_new(&changed(true, "administrative"), on0, 30)
+    c.wait_ms(on0, max_metric, &changed(true, "administrative"), 30)
         .await?;
-    a.wait_new(&backup_removed, r0, 60).await?;
+    a.wait_route_pat(r0, &backup_removed, 60).await?;
 
     log("router-c: administrative off; router-a must re-add the lfa");
-    let (b0, off0) = (a.count(&backup_added), c.count(&changed(false, "cleared")));
+    let (b0, off0) = (a.events.cursor(), c.events.cursor());
     c.provision(&c_flags(&["--ospf-max-metric-administrative", "false"]))
         .await?;
-    c.wait_new(&changed(false, "cleared"), off0, 30).await?;
-    a.wait_new(&backup_added, b0, 60).await?;
+    c.wait_ms(off0, max_metric, &changed(false, "cleared"), 30)
+        .await?;
+    a.wait_route_pat(b0, &backup_added, 60).await?;
 
     // On-shutdown + on-startup across one stop. No grace period on router-c,
     // so no graceful-restart marker. On-startup is armed only by a fresh start.
     // 60s: long enough to outlast the respawn and the new adjacency.
     let resolved = "ospf instance config resolved.*max_metric_on_startup=Some(60) max_metric_on_shutdown=Some(3)";
-    let (res0, armed0) = (c.count(resolved), c.count(&changed(true, "on-startup")));
+    let res0 = c.count(resolved);
     c.provision(&c_flags(&[
         "--ospf-max-metric-on-shutdown",
         "3",
@@ -1268,9 +1399,11 @@ pub async fn ospf_stub_router(w: &mut World) -> anyhow::Result<()> {
     c.wait_new(resolved, res0, 30).await?;
     // Clear of MinLSInterval since c's last Router-LSA change, so on-shutdown
     // isn't skipped; and on-startup must not arm on a running process.
-    // timer: MinLSInterval 5s
-    c.assert_quiet(&changed(true, "on-startup"), armed0, 6)
-        .await?;
+    // On protocol time (#2035): no on-startup arming in 6 accepted Hellos.
+    c.quiet_over_hellos("ospf", c.events.cursor(), 6, 60, |e| {
+        crate::events::milestone_matches(e, max_metric, &changed(true, "on-startup"))
+    })
+    .await?;
 
     // A fresh (age below MaxAge) router-c Router-LSA on router-a: the
     // origination tick is gated off after the signal, so only on-shutdown
@@ -1289,20 +1422,21 @@ pub async fn ospf_stub_router(w: &mut World) -> anyhow::Result<()> {
     );
     let (fresh0, sd0, flush0, r0, st0, full0, exp0) = (
         a.count(&fresh),
-        c.count(&changed(true, "on-shutdown")),
+        c.events.cursor(),
         c.count("ospf flushing self-originated lsas before shutdown"),
-        a.count(&backup_removed),
-        c.count(&changed(true, "on-startup")),
+        a.events.cursor(),
+        c.events.cursor(),
         a.count(&full_c),
-        c.count(&changed(false, "expired")),
+        c.events.cursor(),
     );
     log("sending SIGINT to router-c's nos-ospfd; it must advertise max-metric before flushing");
     w.dock
         .signal_process("router-c", "nos-ospfd", "-INT")
         .await?;
-    c.wait_new(&changed(true, "on-shutdown"), sd0, 30).await?;
+    c.wait_ms(sd0, max_metric, &changed(true, "on-shutdown"), 30)
+        .await?;
     a.wait_new(&fresh, fresh0, 10).await?;
-    a.wait_new(&backup_removed, r0, 30).await?;
+    a.wait_route_pat(r0, &backup_removed, 30).await?;
     c.wait_new(
         "ospf flushing self-originated lsas before shutdown",
         flush0,
@@ -1311,16 +1445,28 @@ pub async fn ospf_stub_router(w: &mut World) -> anyhow::Result<()> {
     .await?;
 
     log("router-c respawns with on-startup max-metric: back in the lsdb, not an lfa");
-    c.wait_new(&changed(true, "on-startup"), st0, 90).await?;
+    c.wait_ms(st0, max_metric, &changed(true, "on-startup"), 90)
+        .await?;
     a.wait_new(&full_c, full0, 90).await?;
-    let b0 = a.count(&backup_added);
-    // timer: max-metric on-startup 60s
-    a.assert_quiet(&backup_added, b0, 10).await?;
-    // Still inside the period: the quiet window above proved something.
-    c.assert_absent(&changed(false, "expired"), exp0).await?;
-    c.wait_new(&changed(false, "expired"), exp0, 90).await?;
-    a.wait_new(&backup_added, b0, 60).await?;
-    a.assert_absent(&primary_removed, primary_removed0).await?;
+    let b0 = a.events.cursor();
+    // Order, not a window (#2035): the lfa comes back only after router-c's on-startup
+    // period expired. One causal chain (c expires, re-originates, a installs), so
+    // a's `backup_added` cannot be received before c's `expired`.
+    let expired = c
+        .events
+        .next(exp0, "on-startup expired", 90, |e| {
+            crate::events::milestone_matches(e, max_metric, &changed(false, "expired"))
+        })
+        .await?;
+    let back = a
+        .events
+        .next(b0, "backup route re-added", 60, |e| backup_added.matches(e))
+        .await?;
+    anyhow::ensure!(
+        back.rx + std::time::Duration::from_millis(500) >= expired.rx,
+        "the lfa was re-added before router-c's on-startup max-metric expired"
+    );
+    a.assert_no_route_pat(primary_removed0, &primary_removed)?;
 
     log("restoring: router-c's max-metric off, router-b's loopback out of ospf");
     c.provision(&c_flags(&[
@@ -1342,10 +1488,38 @@ pub async fn ospf_stub_router(w: &mut World) -> anyhow::Result<()> {
 pub async fn ospf_host_router(w: &mut World) -> anyhow::Result<()> {
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
     let lo = OSPF_SPF_LOOPBACK_ADDRESS;
-    let primary = format!("added route prefix={lo}.*source=Some(Ospf) backup=false");
-    let backup_added = format!("added route prefix={lo}.*source=Some(Ospf) backup=true");
-    let backup_removed = format!("removed route prefix={lo}.*backup=true");
-    let primary_removed = format!("removed route prefix={lo}.*backup=false");
+    let primary = RoutePat {
+        prefix: lo,
+        installed: true,
+        source: Some("Ospf"),
+        next_hops: None,
+        backup: Some(false),
+        discard: None,
+    };
+    let backup_added = RoutePat {
+        prefix: lo,
+        installed: true,
+        source: Some("Ospf"),
+        next_hops: None,
+        backup: Some(true),
+        discard: None,
+    };
+    let backup_removed = RoutePat {
+        prefix: lo,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: Some(true),
+        discard: None,
+    };
+    let primary_removed = RoutePat {
+        prefix: lo,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: Some(false),
+        discard: None,
+    };
     let state = |hosts: u8| {
         format!("ospf host-bit state changed area={OSPF_AREA} honoured=true host_routers={hosts}")
     };
@@ -1360,7 +1534,7 @@ pub async fn ospf_host_router(w: &mut World) -> anyhow::Result<()> {
         ])
     };
 
-    let (p0, b0) = (a.count(&primary), a.count(&backup_added));
+    let (p0, b0) = (a.events.cursor(), a.events.cursor());
     b.provision(&[
         "--loopback-address",
         lo,
@@ -1368,29 +1542,30 @@ pub async fn ospf_host_router(w: &mut World) -> anyhow::Result<()> {
         OSPF_PROFILE,
     ])
     .await?;
-    a.wait_new(&primary, p0, 60).await?;
-    a.wait_new(&backup_added, b0, 60).await?;
-    let pr0 = a.count(&primary_removed);
+    a.wait_route_pat(p0, &primary, 60).await?;
+    a.wait_route_pat(b0, &backup_added, 60).await?;
+    let pr0 = a.events.cursor();
 
     log("router-c: host-router; router-a and router-b must honour its h-bit, router-a drop its lfa via c");
-    let (r0, sa0, sb0) = (
-        a.count(&backup_removed),
-        a.count(&state(1)),
-        b.count(&state(1)),
-    );
+    let (r0, sa0, sb0) = (a.events.cursor(), a.count(&state(1)), b.count(&state(1)));
     c.provision(&host_router(true)).await?;
-    c.wait("ospf instance config resolved.*host_router=true")
-        .await?;
+    c.wait_ms(
+        crate::events::Cursor::START,
+        "ospf-instance-config-resolved",
+        &[("host_router".to_string(), "true".to_string())],
+        90,
+    )
+    .await?;
     a.wait_new(&state(1), sa0, 30).await?;
     b.wait_new(&state(1), sb0, 30).await?;
-    a.wait_new(&backup_removed, r0, 60).await?;
+    a.wait_route_pat(r0, &backup_removed, 60).await?;
 
     log("router-c: host-router off; router-a must re-add the lfa");
-    let (b0, sa0) = (a.count(&backup_added), a.count(&state(0)));
+    let (b0, sa0) = (a.events.cursor(), a.count(&state(0)));
     c.provision(&host_router(false)).await?;
     a.wait_new(&state(0), sa0, 30).await?;
-    a.wait_new(&backup_added, b0, 60).await?;
-    a.assert_absent(&primary_removed, pr0).await?;
+    a.wait_route_pat(b0, &backup_added, 60).await?;
+    a.assert_no_route_pat(pr0, &primary_removed)?;
 
     b.provision(&["--clear-ospf-loopback-profile"]).await?;
     a.wait_ospf_route_gone(lo, 15).await
@@ -1518,9 +1693,23 @@ pub async fn ospf_prefix_suppression(w: &mut World) -> anyhow::Result<()> {
     // network vertex, whose Network-LSA now has a /32 mask — and by router-c
     // only across it.
     let lo = OSPF_SPF_LOOPBACK_ADDRESS;
-    let ecmp = format!("added route prefix={lo}.*next_hops=2.*source=Some(Ospf)");
-    let on_c = format!("added route prefix={lo}.*source=Some(Ospf)");
-    let (e0, c0) = (a.count(&ecmp), c.count(&on_c));
+    let ecmp = RoutePat {
+        prefix: lo,
+        installed: true,
+        source: Some("Ospf"),
+        next_hops: Some(2),
+        backup: None,
+        discard: None,
+    };
+    let on_c = RoutePat {
+        prefix: lo,
+        installed: true,
+        source: Some("Ospf"),
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    let (e0, c0) = (a.events.cursor(), c.events.cursor());
     b.provision(&[
         "--loopback-address",
         lo,
@@ -1528,8 +1717,8 @@ pub async fn ospf_prefix_suppression(w: &mut World) -> anyhow::Result<()> {
         OSPF_PROFILE,
     ])
     .await?;
-    a.wait_new(&ecmp, e0, 60).await?;
-    c.wait_new(&on_c, c0, 60).await?;
+    a.wait_route_pat(e0, &ecmp, 60).await?;
+    c.wait_route_pat(c0, &on_c, 60).await?;
     // Still hidden after the topology change.
     candidate(c, false, 1).await?;
 
@@ -1546,8 +1735,8 @@ pub async fn ospf_prefix_suppression(w: &mut World) -> anyhow::Result<()> {
 /// kernel route to a prefix that is not in its own area.
 pub async fn abr(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
-    let originated = b.count("ospf lsa originated.*lsa_type=3");
-    let installed = a.count("ospf lsa installed.*lsa_type=3");
+    let originated = b.events.cursor();
+    let installed = a.events.cursor();
     b.provision(&[
         "--ospf-instance",
         OSPF_INSTANCE,
@@ -1565,14 +1754,37 @@ pub async fn abr(w: &mut World) -> anyhow::Result<()> {
         OSPF_PROFILE_AREA1,
     ])
     .await?;
-    b.wait_new("ospf lsa originated.*lsa_type=3", originated, 60)
-        .await?;
-    a.wait_new("ospf lsa installed.*lsa_type=3", installed, 60)
-        .await?;
+    b.wait_lsa_since(
+        originated,
+        "ospf",
+        nos_proto::LsaOp::Originated,
+        Some(3),
+        None,
+        None,
+        None,
+        60,
+    )
+    .await?;
+    a.wait_lsa_since(
+        installed,
+        "ospf",
+        nos_proto::LsaOp::Installed,
+        Some(3),
+        None,
+        None,
+        None,
+        60,
+    )
+    .await?;
     // A fresh prefix no earlier phase installed, so a baseline of 0 is right.
-    a.wait(&format!(
-        "added route prefix={OSPF_ABR_LOOPBACK_ADDRESS}.*source=Some(Ospf)"
-    ))
+    a.wait_route(
+        OSPF_ABR_LOOPBACK_ADDRESS,
+        true,
+        Some("Ospf"),
+        None,
+        None,
+        None,
+    )
     .await?;
 
     // #1453: the area-1 loopback is an inter-area route via the ABR.
@@ -1606,16 +1818,25 @@ pub async fn abr(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     let (down0, up0) = (b.count(abr_down), b.count(abr_up));
-    let flushed3 = b.count("ospf lsa prematurely aged.*lsa_type=3");
-    let originated3 = b.count("ospf lsa originated.*lsa_type=3");
+    let flushed3 = b.events.cursor();
+    let originated3 = b.events.cursor();
     let broken = timers(ospf_instance_only(OSPF_ROUTER_ID_B), 5, OSPF_DEAD_SECS);
     log("breaking the backbone adjacency on router-b: no longer an ABR");
     b.provision_flags(&with_base(B, broken)).await?;
     b.wait_new(abr_down, down0, 90).await?;
     // RFC 3509: the derived role follows the lost backbone adjacency.
     wait_instance(b, "/v1/ospf/instance", OSPF_ROUTER_ID_B, false, &[]).await?;
-    b.wait_new("ospf lsa prematurely aged.*lsa_type=3", flushed3, 30)
-        .await?;
+    b.wait_lsa_since(
+        flushed3,
+        "ospf",
+        nos_proto::LsaOp::PrematurelyAged,
+        Some(3),
+        None,
+        None,
+        None,
+        30,
+    )
+    .await?;
     log("restoring the backbone adjacency: an ABR again");
     let fixed = timers(
         ospf_instance_only(OSPF_ROUTER_ID_B),
@@ -1624,14 +1845,23 @@ pub async fn abr(w: &mut World) -> anyhow::Result<()> {
     );
     b.provision_flags(&with_base(B, fixed)).await?;
     b.wait_new(abr_up, up0, 90).await?;
-    b.wait_new("ospf lsa originated.*lsa_type=3", originated3, 30)
-        .await?;
+    b.wait_lsa_since(
+        originated3,
+        "ospf",
+        nos_proto::LsaOp::Originated,
+        Some(3),
+        None,
+        None,
+        None,
+        30,
+    )
+    .await?;
 
     // RFC 2328 §14.1: the loopback leaving area 1 (router-b's only presence
     // there) must flush the Type-3 — prematurely aged on router-b, MaxAge-
     // flushed on router-a and its kernel route removed — within seconds.
-    let aged = b.count("ospf lsa prematurely aged.*lsa_type=3");
-    let flushed = a.count("ospf lsa maxage flushed.*lsa_type=3");
+    let aged = b.events.cursor();
+    let flushed = a.events.cursor();
     log("removing router-b's area-1 loopback; its type-3 summary must be flushed");
     b.provision(&[
         "--loopback-remove-address",
@@ -1639,11 +1869,29 @@ pub async fn abr(w: &mut World) -> anyhow::Result<()> {
         "--clear-ospf-loopback-profile",
     ])
     .await?;
-    b.wait_new("ospf lsa prematurely aged.*lsa_type=3", aged, 30)
-        .await?;
-    a.wait_new("ospf lsa maxage flushed.*lsa_type=3", flushed, 30)
-        .await?;
-    a.wait(&format!("removed route prefix={OSPF_ABR_LOOPBACK_ADDRESS}"))
+    b.wait_lsa_since(
+        aged,
+        "ospf",
+        nos_proto::LsaOp::PrematurelyAged,
+        Some(3),
+        None,
+        None,
+        None,
+        30,
+    )
+    .await?;
+    a.wait_lsa_since(
+        flushed,
+        "ospf",
+        nos_proto::LsaOp::MaxageFlushed,
+        Some(3),
+        None,
+        None,
+        None,
+        30,
+    )
+    .await?;
+    a.wait_route(OSPF_ABR_LOOPBACK_ADDRESS, false, None, None, None, None)
         .await
 }
 
@@ -1670,19 +1918,25 @@ pub async fn ospf_auth(w: &mut World) -> anyhow::Result<()> {
         .await?;
     both_full_p2p(a, b).await?;
 
-    let before = a.count(&full_p2p(OSPF_ROUTER_ID_B));
+    let before = a.events.cursor();
     log("reconfiguring router-a with a mismatched crypto key");
     a.provision_flags(&with_base(A, with_key("wrong-key", OSPF_ROUTER_ID)))
         .await?;
-    b.wait_new("ospf packet authentication failed link=eth0.0", 0, 30)
-        .await?;
+    b.wait_ms(
+        crate::events::Cursor::START,
+        "ospf-packet-authentication-failed",
+        &[("link".to_string(), "eth0.0".to_string())],
+        30,
+    )
+    .await?;
     log("confirming no new ospf full adjacency forms with mismatched crypto keys");
-    a.assert_absent(&full_p2p(OSPF_ROUTER_ID_B), before).await?;
+    a.assert_no_full_since(before, "ospf", "eth0.0", OSPF_ROUTER_ID_B)?;
 
     log("restoring the matching crypto key on router-a");
     a.provision_flags(&with_base(A, with_key("topsecretkey", OSPF_ROUTER_ID)))
         .await?;
-    a.wait_new(&full_p2p(OSPF_ROUTER_ID_B), before, 60).await?;
+    a.wait_full_since(before, "ospf", "eth0.0", OSPF_ROUTER_ID_B, 60)
+        .await?;
 
     log("the secrets live in the admin keystore only: not in the config view, not in any log (#509)");
     for r in [a, b] {
@@ -1691,23 +1945,25 @@ pub async fn ospf_auth(w: &mut World) -> anyhow::Result<()> {
 
     log("rotating the secret under the same admin label on both routers re-forms Full");
     let rotated = "rotated-ospf-secret";
-    let before = a.count(&full_p2p(OSPF_ROUTER_ID_B));
+    let before = a.events.cursor();
     a.provision_flags(&with_base(A, with_key(rotated, OSPF_ROUTER_ID)))
         .await?;
     b.provision_flags(&with_base(B, with_key(rotated, OSPF_ROUTER_ID_B)))
         .await?;
-    a.wait_new(&full_p2p(OSPF_ROUTER_ID_B), before, 60).await?;
+    a.wait_full_since(before, "ospf", "eth0.0", OSPF_ROUTER_ID_B, 60)
+        .await?;
     for r in [a, b] {
         no_leak(r, &[rotated]).await?;
     }
 
     log("rotating back to the original secret on both routers");
-    let before = a.count(&full_p2p(OSPF_ROUTER_ID_B));
+    let before = a.events.cursor();
     a.provision_flags(&with_base(A, with_key("topsecretkey", OSPF_ROUTER_ID)))
         .await?;
     b.provision_flags(&with_base(B, with_key("topsecretkey", OSPF_ROUTER_ID_B)))
         .await?;
-    a.wait_new(&full_p2p(OSPF_ROUTER_ID_B), before, 60).await?;
+    a.wait_full_since(before, "ospf", "eth0.0", OSPF_ROUTER_ID_B, 60)
+        .await?;
 
     // RFC 7474: AuType 3 with a persisted boot count. Both ends enabled reach
     // Full again; one end alone is an auth-type mismatch and blocks it.
@@ -1716,29 +1972,36 @@ pub async fn ospf_auth(w: &mut World) -> anyhow::Result<()> {
         f.extend(["--ospf-extended-seq".to_string(), on.to_string()]);
         f
     };
-    let before = a.count(&full_p2p(OSPF_ROUTER_ID_B));
+    let before = a.events.cursor();
     log("enabling rfc 7474 extended sequence numbers on router-a only");
-    let auth_failures = b.count("ospf packet authentication failed link=eth0.0");
+    let auth_failures = b.events.cursor();
     a.provision_flags(&with_base(A, ext("topsecretkey", OSPF_ROUTER_ID, true)))
         .await?;
-    b.wait_new(
-        "ospf packet authentication failed link=eth0.0",
+    b.wait_ms(
         auth_failures,
+        "ospf-packet-authentication-failed",
+        &[("link".to_string(), "eth0.0".to_string())],
         30,
     )
     .await?;
-    a.assert_absent(&full_p2p(OSPF_ROUTER_ID_B), before).await?;
+    a.assert_no_full_since(before, "ospf", "eth0.0", OSPF_ROUTER_ID_B)?;
 
     log("enabling rfc 7474 extended sequence numbers on router-b too");
     b.provision_flags(&with_base(B, ext("topsecretkey", OSPF_ROUTER_ID_B, true)))
         .await?;
-    a.wait_new(&full_p2p(OSPF_ROUTER_ID_B), before, 60).await?;
-    a.wait("ospf link using rfc 7474 extended sequence numbers")
+    a.wait_full_since(before, "ospf", "eth0.0", OSPF_ROUTER_ID_B, 60)
         .await?;
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "ospf-link-using-rfc-7474-extended-sequence-numbers",
+        &[],
+        90,
+    )
+    .await?;
 
     // Restart router-b's nos-ospfd: a fresh process must take a higher boot
     // count from the persisted file, so router-a's replay check accepts it.
-    let before = a.count(&full_p2p(OSPF_ROUTER_ID_B));
+    let before = a.events.cursor();
     let boots = b.count("ospf link using rfc 7474 extended sequence numbers");
     let replays = a.count("crypto sequence number not increasing");
     // RFC 2328 §13.4 (#731): the restarted router-b learns its own previous
@@ -1753,7 +2016,8 @@ pub async fn ospf_auth(w: &mut World) -> anyhow::Result<()> {
         60,
     )
     .await?;
-    a.wait_new(&full_p2p(OSPF_ROUTER_ID_B), before, 90).await?;
+    a.wait_full_since(before, "ospf", "eth0.0", OSPF_ROUTER_ID_B, 90)
+        .await?;
     b.wait_new(
         "ospf self-originated lsa received with newer sequence",
         reflected,
@@ -1769,7 +2033,7 @@ pub async fn ospf_auth(w: &mut World) -> anyhow::Result<()> {
 
     // Restore: leaked auth/ext-seq broke the phases after this one (#1292).
     log("restoring no authentication and extended sequence numbers off on both routers");
-    let before = a.count(&full_p2p(OSPF_ROUTER_ID_B));
+    let before = a.events.cursor();
     for r in [a, b] {
         r.edit(|c| {
             for p in c
@@ -1785,7 +2049,8 @@ pub async fn ospf_auth(w: &mut World) -> anyhow::Result<()> {
         })
         .await?;
     }
-    a.wait_new(&full_p2p(OSPF_ROUTER_ID_B), before, 90).await?;
+    a.wait_full_since(before, "ospf", "eth0.0", OSPF_ROUTER_ID_B, 90)
+        .await?;
     both_full_p2p(a, b).await
 }
 
@@ -1812,10 +2077,11 @@ pub async fn ospf_lls(w: &mut World) -> anyhow::Result<()> {
             flags(OSPF_ROUTER_ID_B, b_lls, &extra),
         );
         async move {
-            let before = a.count(&full_p2p(OSPF_ROUTER_ID_B));
+            let before = a.events.cursor();
             a.provision_flags(&with_base(A, fa)).await?;
             b.provision_flags(&with_base(B, fb)).await?;
-            a.wait_new(&full_p2p(OSPF_ROUTER_ID_B), before, 90).await
+            a.wait_full_since(before, "ospf", "eth0.0", OSPF_ROUTER_ID_B, 90)
+                .await
         }
     };
 
@@ -1832,28 +2098,52 @@ pub async fn ospf_lls(w: &mut World) -> anyhow::Result<()> {
         b.wait_new(&from_a, cb, 90).await?;
 
         log(format!("lls on router-a only, {label} authentication"));
-        let (ca, cb) = (a.count("ospf lls received"), b.count("ospf lls received"));
+        let (ca, cb) = (a.events.cursor(), b.events.cursor());
         apply(true, false, extra.clone()).await?;
-        // quiet: lls rides each hello; no line marks the first hello under the new config
-        a.assert_quiet("ospf lls received", ca, 15).await?;
-        // quiet: lls rides each hello; no line marks the first hello under the new config
-        b.assert_quiet("ospf lls received", cb, 15).await?;
+        // Steady state on protocol time (#2035): no LLS in 15 accepted Hellos.
+        a.quiet_over_hellos("ospf", ca, 15, 120, |e| {
+            crate::events::milestone_matches(e, "ospf-lls-received", &[])
+        })
+        .await?;
+        // Steady state on protocol time (#2035): no LLS in 15 accepted Hellos.
+        b.quiet_over_hellos("ospf", cb, 15, 120, |e| {
+            crate::events::milestone_matches(e, "ospf-lls-received", &[])
+        })
+        .await?;
     }
 
     log("lls with rfc 7474 extended sequence numbers: ignored with a warning");
-    let (ca, cb) = (a.count("ospf lls received"), b.count("ospf lls received"));
+    let (ca, cb) = (a.events.cursor(), b.events.cursor());
     let mut ext = crypto;
     ext.extend(["--ospf-extended-seq", "true"]);
     apply(true, true, ext).await?;
-    a.wait("ospf lls enabled but ignored with rfc 7474").await?;
-    b.wait("ospf lls enabled but ignored with rfc 7474").await?;
-    // quiet: lls rides each hello; no line marks the first hello under the new config
-    a.assert_quiet("ospf lls received", ca, 15).await?;
-    // quiet: lls rides each hello; no line marks the first hello under the new config
-    b.assert_quiet("ospf lls received", cb, 15).await?;
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "ospf-lls-enabled-but-ignored-with-rfc-7474-extended-sequence-numbers",
+        &[],
+        90,
+    )
+    .await?;
+    b.wait_ms(
+        crate::events::Cursor::START,
+        "ospf-lls-enabled-but-ignored-with-rfc-7474-extended-sequence-numbers",
+        &[],
+        90,
+    )
+    .await?;
+    // Steady state on protocol time (#2035): no LLS in 15 accepted Hellos.
+    a.quiet_over_hellos("ospf", ca, 15, 120, |e| {
+        crate::events::milestone_matches(e, "ospf-lls-received", &[])
+    })
+    .await?;
+    // Steady state on protocol time (#2035): no LLS in 15 accepted Hellos.
+    b.quiet_over_hellos("ospf", cb, 15, 120, |e| {
+        crate::events::milestone_matches(e, "ospf-lls-received", &[])
+    })
+    .await?;
 
     log("restoring lls off and no authentication on both routers");
-    let before = a.count(&full_p2p(OSPF_ROUTER_ID_B));
+    let before = a.events.cursor();
     for r in [a, b] {
         r.edit(|c| {
             for p in c
@@ -1870,7 +2160,8 @@ pub async fn ospf_lls(w: &mut World) -> anyhow::Result<()> {
         })
         .await?;
     }
-    a.wait_new(&full_p2p(OSPF_ROUTER_ID_B), before, 90).await?;
+    a.wait_full_since(before, "ospf", "eth0.0", OSPF_ROUTER_ID_B, 90)
+        .await?;
     both_full_p2p(a, b).await
 }
 
@@ -1886,21 +2177,22 @@ pub async fn ospf_mtu_mismatch(w: &mut World) -> anyhow::Result<()> {
         f.extend(strings(extra));
         with_base(A, f)
     };
-    let (before, rejects) = (a.count(&full_p2p(OSPF_ROUTER_ID_B)), a.count(reject));
+    let (before, rejects) = (a.events.cursor(), a.count(reject));
     log("setting mtu 1400 on router-a's profile only");
     a.provision_flags(&with(&["--ospf-profile-mtu", "1400"]))
         .await?;
     a.wait_new(reject, rejects, 60).await?;
     log("confirming no new ospf full adjacency forms with a larger neighbor mtu");
-    a.assert_absent(&full_p2p(OSPF_ROUTER_ID_B), before).await?;
+    a.assert_no_full_since(before, "ospf", "eth0.0", OSPF_ROUTER_ID_B)?;
 
     log("setting mtu-ignore on router-a");
     a.provision_flags(&with(&["--ospf-mtu-ignore", "true"]))
         .await?;
-    a.wait_new(&full_p2p(OSPF_ROUTER_ID_B), before, 60).await?;
+    a.wait_full_since(before, "ospf", "eth0.0", OSPF_ROUTER_ID_B, 60)
+        .await?;
 
     log("clearing the mtu override and mtu-ignore");
-    let before = a.count(&full_p2p(OSPF_ROUTER_ID_B));
+    let before = a.events.cursor();
     a.edit(|c| {
         let (instance, area_id, name) = (
             OSPF_INSTANCE.to_string(),
@@ -1924,7 +2216,8 @@ pub async fn ospf_mtu_mismatch(w: &mut World) -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("{e}"))
     })
     .await?;
-    a.wait_new(&full_p2p(OSPF_ROUTER_ID_B), before, 60).await?;
+    a.wait_full_since(before, "ospf", "eth0.0", OSPF_ROUTER_ID_B, 60)
+        .await?;
     ospf_bridge_mtu(w).await
 }
 
@@ -1985,8 +2278,8 @@ pub async fn ospf_graceful_restart(w: &mut World) -> anyhow::Result<()> {
         f.extend(strings(extra));
         with_base(B, f)
     };
-    let full_again0 = b.count(&full_p2p(OSPF_ROUTER_ID));
-    let full_again_a0 = a.count(&full_p2p(OSPF_ROUTER_ID_B));
+    let full_again0 = b.events.cursor();
+    let full_again_a0 = a.events.cursor();
     let cap60 = "ospf instance config resolved.*graceful_restart_helper_max_grace_period=Some(60)";
     let cap60_0 = b.count_fresh(cap60).await;
     b.provision_flags(&helper_cap(&[
@@ -2002,9 +2295,9 @@ pub async fn ospf_graceful_restart(w: &mut World) -> anyhow::Result<()> {
     // router-a holds an OSPF route to router-b's loopback before it restarts.
     a.wait_ospf_route_present(OSPF_GR_PEER_LOOPBACK_ADDRESS, 60)
         .await?;
-    b.wait_new(&full_p2p(OSPF_ROUTER_ID), full_again0, 60)
+    b.wait_full_since(full_again0, "ospf", "eth0.0", OSPF_ROUTER_ID, 60)
         .await?;
-    a.wait_new(&full_p2p(OSPF_ROUTER_ID_B), full_again_a0, 60)
+    a.wait_full_since(full_again_a0, "ospf", "eth0.0", OSPF_ROUTER_ID_B, 60)
         .await?;
     // The restarted link's SPF run puts the route back a tick later.
     b.wait_ospf_route_present(OSPF_GR_LOOPBACK_ADDRESS, 60)
@@ -2060,15 +2353,36 @@ pub async fn ospf_graceful_restart(w: &mut World) -> anyhow::Result<()> {
         .signal_process("router-a", "nos-ospfd", "-TERM")
         .await?;
     let restart = async {
-        a.wait("ospf graceful restart: announcing grace period before shutdown grace_period=120")
-            .await?;
-        a.wait(&format!(
-            "ospf graceful restart: grace-lsa sent link=eth0.0 neighbor={OSPF_ROUTER_ID_B} grace_period=120"
-        ))
+        a.wait_ms(
+            crate::events::Cursor::START,
+            "ospf-graceful-restart-announcing-grace-period-before-shutdown",
+            &[("grace_period".to_string(), "120".to_string())],
+            90,
+        )
         .await?;
-        b.wait(&format!(
-            "ospf helper: grace period entered link=eth0.0 neighbor={OSPF_ROUTER_ID} grace_period=120 restart_reason=1 effective_grace=60"
-        ))
+        a.wait_ms(
+            crate::events::Cursor::START,
+            "ospf-graceful-restart-grace-lsa-sent",
+            &[
+                ("link".to_string(), "eth0.0".to_string()),
+                ("neighbor".to_string(), OSPF_ROUTER_ID_B.to_string()),
+                ("grace_period".to_string(), "120".to_string()),
+            ],
+            90,
+        )
+        .await?;
+        b.wait_ms(
+            crate::events::Cursor::START,
+            "ospf-helper-grace-period-entered",
+            &[
+                ("link".to_string(), "eth0.0".to_string()),
+                ("neighbor".to_string(), OSPF_ROUTER_ID.to_string()),
+                ("grace_period".to_string(), "120".to_string()),
+                ("restart_reason".to_string(), "1".to_string()),
+                ("effective_grace".to_string(), "60".to_string()),
+            ],
+            90,
+        )
         .await?;
         a.wait_new(marker, marker0, 30).await?;
         a.wait_new(skipped, skipped0, 90).await?;
@@ -2166,7 +2480,7 @@ pub async fn ospf_lls_resync(w: &mut World) -> anyhow::Result<()> {
         f.extend(strings(extra));
         f
     };
-    let before = a.count(&full_p2p(OSPF_ROUTER_ID_B));
+    let before = a.events.cursor();
     a.provision_flags(&with_base(
         A,
         flags(
@@ -2195,10 +2509,16 @@ pub async fn ospf_lls_resync(w: &mut World) -> anyhow::Result<()> {
     ))
     .await?;
     b.wait_new(&cap("Some(60)"), cap60_0, 60).await?;
-    a.wait_new(&full_p2p(OSPF_ROUTER_ID_B), before, 90).await?;
-    b.wait(&format!(
-        "added route prefix={OSPF_GR_LOOPBACK_ADDRESS}.*source=Some(Ospf)"
-    ))
+    a.wait_full_since(before, "ospf", "eth0.0", OSPF_ROUTER_ID_B, 90)
+        .await?;
+    b.wait_route(
+        OSPF_GR_LOOPBACK_ADDRESS,
+        true,
+        Some("Ospf"),
+        None,
+        None,
+        None,
+    )
     .await?;
     for _ in 0..60 {
         if b.rt1_has(OSPF_GR_LOOPBACK_ADDRESS, "Ospf").await? {
@@ -2288,13 +2608,13 @@ pub async fn ospf_lls_resync(w: &mut World) -> anyhow::Result<()> {
     // RFC 4812 RS alone (#1371): without a Grace-LSA the helper's hold can
     // only come from the RS bit of the last Hello.
     log("router-a restarts with the restart signal only, no Grace-LSA");
-    let before_full = a.count(&full_p2p(OSPF_ROUTER_ID_B));
+    let before_full = a.events.cursor();
     a.provision_flags(&with_base(
         A,
         flags(OSPF_ROUTER_ID, &["--ospf-restart-signal-only", "true"]),
     ))
     .await?;
-    a.wait_new(&full_p2p(OSPF_ROUTER_ID_B), before_full, 90)
+    a.wait_full_since(before_full, "ospf", "eth0.0", OSPF_ROUTER_ID_B, 90)
         .await?;
     topology_settled(&settle).await?;
     let (signal1, torn1) = (b.count(&signal), b.count_fresh(&torn).await);
@@ -2319,7 +2639,7 @@ pub async fn ospf_lls_resync(w: &mut World) -> anyhow::Result<()> {
     .await?;
 
     log("restoring lls off and graceful restart off");
-    let before = a.count(&full_p2p(OSPF_ROUTER_ID_B));
+    let before = a.events.cursor();
     for r in [a, b] {
         r.edit(|c| {
             for p in c
@@ -2365,7 +2685,8 @@ pub async fn ospf_lls_resync(w: &mut World) -> anyhow::Result<()> {
     .await?;
     b.wait_new(&cap("None"), cap_none0, 60).await?;
     b.wait_ospf_route_gone(OSPF_GR_LOOPBACK_ADDRESS, 30).await?;
-    a.wait_new(&full_p2p(OSPF_ROUTER_ID_B), before, 90).await?;
+    a.wait_full_since(before, "ospf", "eth0.0", OSPF_ROUTER_ID_B, 90)
+        .await?;
     both_full_p2p(a, b).await
 }
 
@@ -2411,10 +2732,7 @@ pub async fn ospf_aging(w: &mut World) -> anyhow::Result<()> {
     // router-a-focused steps below.
     let flushed_pat = format!("ospf lsa maxage flushed.*advertising_router={OSPF_ROUTER_ID_B}");
     let flushed = a.count(&flushed_pat);
-    let (full_a, full_b) = (
-        a.count(&full_p2p(OSPF_ROUTER_ID_B)),
-        b.count(&full_p2p(OSPF_ROUTER_ID)),
-    );
+    let (full_a, full_b) = (a.events.cursor(), b.events.cursor());
     // #1751/#1915: LSAs refresh every 10 s here, so a SIGTERM often lands within
     // MinLSArrival (1 s) of router-b's last refresh. router-a then drops the first
     // flush; router-b's second send 1.5 s later must still flush it. Right after a
@@ -2426,12 +2744,19 @@ pub async fn ospf_aging(w: &mut World) -> anyhow::Result<()> {
     w.dock
         .signal_process("router-b", "nos-ospfd", "-TERM")
         .await?;
-    b.wait("ospf flushing self-originated lsas before shutdown")
-        .await?;
+    b.wait_ms(
+        crate::events::Cursor::START,
+        "ospf-flushing-self-originated-lsas-before-shutdown",
+        &[],
+        90,
+    )
+    .await?;
     // 7 s MaxAge hold + second send + margin.
     a.wait_new(&flushed_pat, flushed, 45).await?;
-    a.wait_new(&full_p2p(OSPF_ROUTER_ID_B), full_a, 90).await?;
-    b.wait_new(&full_p2p(OSPF_ROUTER_ID), full_b, 90).await?;
+    a.wait_full_since(full_a, "ospf", "eth0.0", OSPF_ROUTER_ID_B, 90)
+        .await?;
+    b.wait_full_since(full_b, "ospf", "eth0.0", OSPF_ROUTER_ID, 90)
+        .await?;
 
     // Freeze router-a's nos-ospfd so it stops refreshing: router-b's held copy
     // must then age out purely on its own local clock. SIGSTOP, not a kill:
@@ -2479,7 +2804,7 @@ pub async fn ospf_dbd_pagination(w: &mut World) -> anyhow::Result<()> {
     // `mtu-ignore` then lets it re-form.
     let trimmed = "ospf dbd summary trimmed removed=";
     let (base_a, base_b) = (a.count(trimmed), b.count(trimmed));
-    let (full, rejects) = (a.count(&full_p2p(OSPF_ROUTER_ID_B)), a.count(MTU_REJECT));
+    let (full, rejects) = (a.events.cursor(), a.count(MTU_REJECT));
     let with = |extra: &[&str]| {
         let mut f = asbr(ospf(OSPF_ROUTER_ID));
         f.extend(strings(extra));
@@ -2490,7 +2815,8 @@ pub async fn ospf_dbd_pagination(w: &mut World) -> anyhow::Result<()> {
     a.wait_new(MTU_REJECT, rejects, 60).await?;
     a.provision_flags(&with(&["--ospf-mtu-ignore", "true"]))
         .await?;
-    a.wait_new(&full_p2p(OSPF_ROUTER_ID_B), full, 60).await?;
+    a.wait_full_since(full, "ospf", "eth0.0", OSPF_ROUTER_ID_B, 60)
+        .await?;
     if a.wait_new(trimmed, base_a, 5).await.is_err()
         && b.wait_new(trimmed, base_b, 5).await.is_err()
     {
@@ -2524,19 +2850,36 @@ pub async fn ospf_mtu_pagination(w: &mut World) -> anyhow::Result<()> {
     let split = "ospf lsu split.*packets=";
     let split_a = a.count(split);
     a.provision_flags(&with_base(A, a_flags)).await?;
-    a.wait(&format!(
-        "ospf lsa originated.*lsa_type=5 link_state_id={last} "
-    ))
+    a.wait_lsa(
+        "ospf",
+        nos_proto::LsaOp::Originated,
+        Some(5),
+        Some(&last),
+        None,
+        None,
+    )
     .await?;
     b.provision_flags(&with_base(B, with_mtu(ospf(OSPF_ROUTER_ID_B))))
         .await?;
-    a.wait(&format!("ospf profile resolved instance={OSPF_INSTANCE}"))
-        .await?;
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "ospf-profile-resolved",
+        &[("instance".to_string(), OSPF_INSTANCE.to_string())],
+        90,
+    )
+    .await?;
     paginated(a, b).await?;
     both_full_p2p(a, b).await?;
     a.wait_new(split, split_a, 60).await?;
-    b.wait(&format!("ospf lsa installed.*link_state_id={last} "))
-        .await
+    b.wait_lsa(
+        "ospf",
+        nos_proto::LsaOp::Installed,
+        None,
+        Some(&last),
+        None,
+        None,
+    )
+    .await
 }
 
 /// `n` /32 statics in 100.64.0.0/16 as repeated `--static-route` arguments.
@@ -2682,7 +3025,15 @@ pub async fn ospf_stub(w: &mut World) -> anyhow::Result<()> {
     b.wait_new(abr_up, abr0, 60).await?;
     a.wait(mismatch).await?;
     b.wait(mismatch).await?;
-    b.wait("ospf lsa originated.*lsa_type=5").await?;
+    b.wait_lsa(
+        "ospf",
+        nos_proto::LsaOp::Originated,
+        Some(5),
+        None,
+        None,
+        None,
+    )
+    .await?;
     log("confirming the e-bit mismatch never reaches init");
     a.assert_absent(&init_b, init0).await?;
 
@@ -2692,14 +3043,19 @@ pub async fn ospf_stub(w: &mut World) -> anyhow::Result<()> {
     b.provision(&area(OSPF_ROUTER_ID_B, &["--ospf-area-type", "stub"]))
         .await?;
     both_full_p2p(a, b).await?;
-    a.wait("ospf lsa installed.*lsa_type=3 link_state_id=0.0.0.0")
-        .await?;
-    a.wait("added route prefix=0.0.0.0/0 .*source=Some(Ospf)")
-        .await?;
-    a.wait(&format!(
-        "added route prefix={loopback} .*source=Some(Ospf)"
-    ))
+    a.wait_lsa(
+        "ospf",
+        nos_proto::LsaOp::Installed,
+        Some(3),
+        Some("0.0.0.0"),
+        None,
+        None,
+    )
     .await?;
+    a.wait_route("0.0.0.0/0", true, Some("Ospf"), None, None, None)
+        .await?;
+    a.wait_route(loopback, true, Some("Ospf"), None, None, None)
+        .await?;
     log("confirming no as-external lsa reaches the stub area");
     a.assert_absent(type5, type5_0).await?;
 
@@ -2718,17 +3074,28 @@ pub async fn ospf_stub(w: &mut World) -> anyhow::Result<()> {
         range,
     ])
     .await?;
-    a.wait(&format!(
-        "ospf lsa installed.*lsa_type=3 link_state_id={range_id}"
-    ))
+    a.wait_lsa(
+        "ospf",
+        nos_proto::LsaOp::Installed,
+        Some(3),
+        Some(range_id),
+        None,
+        None,
+    )
     .await?;
-    a.wait(&format!("added route prefix={range} .*source=Some(Ospf)"))
+    a.wait_route(range, true, Some("Ospf"), None, None, None)
         .await?;
-    b.wait(&format!(
-        "ospf lsa prematurely aged.*lsa_type=3 link_state_id={loopback_id}"
-    ))
+    b.wait_lsa(
+        "ospf",
+        nos_proto::LsaOp::PrematurelyAged,
+        Some(3),
+        Some(loopback_id),
+        None,
+        None,
+    )
     .await?;
-    a.wait(&format!("removed route prefix={loopback}")).await?;
+    a.wait_route(loopback, false, None, None, None, None)
+        .await?;
     b.wait(&discard).await?;
     if !b.rt1_has(range, "Ospf").await? {
         bail!("router-b's rt1 does not list the discard route {range}");
@@ -2736,10 +3103,12 @@ pub async fn ospf_stub(w: &mut World) -> anyhow::Result<()> {
     // The dumped RTN_BLACKHOLE is recognised as ours: no EEXIST re-add on the
     // next 10s reapply.
     log("confirming router-b's discard route survives a reapply");
-    let failed = format!("failed to add route prefix={range}");
-    let (failed0, discard0) = (b.count_fresh(&failed).await, b.count_fresh(&discard).await);
-    // timer: ribd resync on OSPF push (200 ms wake, tick 60 s)
-    b.assert_quiet(&failed, failed0, 15).await?;
+    let (failed0, discard0) = (b.events.cursor(), b.count_fresh(&discard).await);
+    // On the table's own clock (#2035): across 3 applies, no failure to add the range.
+    b.quiet_over_marker("rib-kernel-applied", failed0, 3, 120, |e| {
+        route_event_for(e, range)
+    })
+    .await?;
     quiet_settled(b, &discard, discard0).await?;
 
     // not-advertise: the range Type-3 is flushed, router-a's route and
@@ -2755,18 +3124,30 @@ pub async fn ospf_stub(w: &mut World) -> anyhow::Result<()> {
         &format!("{range}:not-advertise"),
     ])
     .await?;
-    a.wait(&format!(
-        "ospf lsa maxage flushed.*lsa_type=3 link_state_id={range_id}"
-    ))
+    a.wait_lsa(
+        "ospf",
+        nos_proto::LsaOp::MaxageFlushed,
+        Some(3),
+        Some(range_id),
+        None,
+        None,
+    )
     .await?;
-    a.wait(&format!("removed route prefix={range}")).await?;
-    b.wait(&format!("removed route prefix={range} .*discard=true"))
+    a.wait_route(range, false, None, None, None, None).await?;
+    b.wait_route(range, false, None, None, None, Some(true))
         .await?;
 
     // Totally stubby: with the range gone the /32 summary is back, then
     // flushed again, and only the default is left.
-    let added = format!("added route prefix={loopback} .*source=Some(Ospf)");
-    let added_before = a.count(&added);
+    let added = RoutePat {
+        prefix: loopback,
+        installed: true,
+        source: Some("Ospf"),
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    let added_before = a.events.cursor();
     b.provision(&[
         "--ospf-instance",
         OSPF_INSTANCE,
@@ -2778,7 +3159,7 @@ pub async fn ospf_stub(w: &mut World) -> anyhow::Result<()> {
         range,
     ])
     .await?;
-    a.wait_new(&added, added_before, 60).await?;
+    a.wait_route_pat(added_before, &added, 60).await?;
     let removed = format!("removed route prefix={loopback}");
     let removed_before = a.count(&removed);
     let default_removed = "removed route prefix=0.0.0.0/0";
@@ -2854,33 +3235,44 @@ pub async fn ospf_nssa(w: &mut World) -> anyhow::Result<()> {
     both_full_p2p(a, b).await?;
     let link = format!("link=broadcast-domain:{BD}");
     for neighbor in [OSPF_ROUTER_ID, OSPF_ROUTER_ID_B] {
-        c.wait(&format!(
-            "ospf neighbor reached full {link} neighbor={neighbor}"
-        ))
-        .await?;
+        c.wait_full("ospf", &link, neighbor).await?;
     }
     // Router-c's Type-7, translated by router-b alone into a Type-5 that
     // router-a learns over the backbone and routes.
-    c.wait(&format!(
-        "ospf lsa originated.*lsa_type=7 link_state_id={lsid}"
-    ))
+    c.wait_lsa(
+        "ospf",
+        nos_proto::LsaOp::Originated,
+        Some(7),
+        Some(lsid),
+        None,
+        None,
+    )
     .await?;
-    b.wait(&format!(
-        "ospf nssa translator role changed area={OSPF_AREA_1} translating=true"
-    ))
+    b.wait_ms(
+        crate::events::Cursor::START,
+        "ospf-nssa-translator-role-changed",
+        &[
+            ("area".to_string(), OSPF_AREA_1.to_string()),
+            ("translating".to_string(), "true".to_string()),
+        ],
+        90,
+    )
     .await?;
-    b.wait(&format!(
-        "ospf lsa originated.*lsa_type=5 link_state_id={lsid}"
-    ))
+    b.wait_lsa(
+        "ospf",
+        nos_proto::LsaOp::Originated,
+        Some(5),
+        Some(lsid),
+        None,
+        None,
+    )
     .await?;
     a.wait(&format!(
         "ospf lsa installed link=eth0.0 .*lsa_type=5 link_state_id={lsid} advertising_router={OSPF_ROUTER_ID_B}"
     ))
     .await?;
-    a.wait(&format!(
-        "added route prefix={ASBR_PREFIX} .*source=Some(Ospf)"
-    ))
-    .await?;
+    a.wait_route(ASBR_PREFIX, true, Some("Ospf"), None, None, None)
+        .await?;
     log("confirming router-a doesn't translate too and no type-5 enters the nssa");
     a.assert_absent(a_type5, a_type5_0).await?;
     quiet_settled(c, c_type5, c_type5_0).await?;
@@ -2955,6 +3347,7 @@ pub async fn ospf_nssa(w: &mut World) -> anyhow::Result<()> {
     log("both ABRs originate a Type-7 default: only the internal router routes by it");
     let d7 = "ospf lsa originated.*lsa_type=7 link_state_id=0.0.0.0";
     let (d7_a, d7_b) = (a.count_fresh(d7).await, b.count_fresh(d7).await);
+    let (cur_a, cur_b) = (a.events.cursor(), b.events.cursor());
     a.provision(&area_flags(
         OSPF_ROUTER_ID,
         &["--ospf-nssa-default-originate"],
@@ -2967,17 +3360,21 @@ pub async fn ospf_nssa(w: &mut World) -> anyhow::Result<()> {
     .await?;
     a.wait_new(d7, d7_a, 60).await?;
     b.wait_new(d7, d7_b, 60).await?;
-    let mut c_default = false;
-    for _ in 0..40 {
-        if c.rt1_has("0.0.0.0/0", "Ospf").await? {
-            c_default = true;
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
-    anyhow::ensure!(c_default, "router-c never routed by the Type-7 default");
-    // timer: ospf spf delay 5s (a wrongly installed default would show by then)
-    tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+    crate::poll::until(40, "router-c routes by the Type-7 default", || async {
+        Ok(c.rt1_has("0.0.0.0/0", "Ospf").await?.then_some(()))
+    })
+    .await?;
+    // On the table's own clock (#2035), not a sleep: across 3 applies to the kernel on
+    // each NSSA ABR (a wrongly installed default would show by then), no route event
+    // for the default.
+    a.quiet_over_marker("rib-kernel-applied", cur_a, 3, 120, |e| {
+        route_event_for(e, "0.0.0.0/0")
+    })
+    .await?;
+    b.quiet_over_marker("rib-kernel-applied", cur_b, 3, 120, |e| {
+        route_event_for(e, "0.0.0.0/0")
+    })
+    .await?;
     for r in [a, b] {
         anyhow::ensure!(
             !r.rt1_has("0.0.0.0/0", "Ospf").await?,
@@ -2988,17 +3385,29 @@ pub async fn ospf_nssa(w: &mut World) -> anyhow::Result<()> {
 
     // Redistribution removed: the Type-7 and the Type-5 translated from it
     // are both flushed (RFC 2328 §14.1) and router-a's route goes.
-    let removed = format!("removed route prefix={ASBR_PREFIX}");
-    let removed0 = a.count(&removed);
+    let removed = RoutePat {
+        prefix: ASBR_PREFIX,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    let removed0 = a.events.cursor();
     let b_aged = format!("ospf lsa prematurely aged.*lsa_type=5 link_state_id={lsid}");
     let b_aged0 = b.count(&b_aged);
     c.provision(&["--clear-redistribute-to-ospf"]).await?;
-    c.wait(&format!(
-        "ospf lsa prematurely aged.*lsa_type=7 link_state_id={lsid}"
-    ))
+    c.wait_lsa(
+        "ospf",
+        nos_proto::LsaOp::PrematurelyAged,
+        Some(7),
+        Some(lsid),
+        None,
+        None,
+    )
     .await?;
     b.wait_new(&b_aged, b_aged0, 60).await?;
-    a.wait_new(&removed, removed0, 60).await
+    a.wait_route_pat(removed0, &removed, 60).await
 }
 
 /// RFC 2328 §3.6 ABR external flooding, self-contained, three routers.
@@ -3042,13 +3451,20 @@ pub async fn ospf_external_flood(w: &mut World) -> anyhow::Result<()> {
     .await?;
 
     both_full_p2p(a, b).await?;
-    c.wait(&format!(
-        "ospf neighbor reached full link=broadcast-domain:{BD} neighbor={OSPF_ROUTER_ID_B}"
-    ))
+    c.wait_full(
+        "ospf",
+        &format!("link=broadcast-domain:{BD}"),
+        OSPF_ROUTER_ID_B,
+    )
     .await?;
-    c.wait(&format!(
-        "ospf lsa originated.*lsa_type=5 link_state_id={lsid}"
-    ))
+    c.wait_lsa(
+        "ospf",
+        nos_proto::LsaOp::Originated,
+        Some(5),
+        Some(lsid),
+        None,
+        None,
+    )
     .await?;
 
     log("router-b (ABR) copies router-c's type-5 into the backbone; router-a routes it");
@@ -3059,17 +3475,20 @@ pub async fn ospf_external_flood(w: &mut World) -> anyhow::Result<()> {
     };
     b.wait(&copy(false)).await?;
     wait_external_lsa(a, OSPF_ROUTER_ID_C, lsid, 20, false).await?;
-    a.wait(&format!(
-        "added route prefix={ASBR_PREFIX} .*source=Some(Ospf)"
-    ))
-    .await?;
+    a.wait_route(ASBR_PREFIX, true, Some("Ospf"), None, None, None)
+        .await?;
 
     log("clearing the rule: the flush crosses the ABR and router-a drops the route");
     let removed = format!("removed route prefix={ASBR_PREFIX}");
     c.provision(&["--clear-redistribute-to-ospf"]).await?;
-    c.wait(&format!(
-        "ospf lsa prematurely aged.*lsa_type=5 link_state_id={lsid}"
-    ))
+    c.wait_lsa(
+        "ospf",
+        nos_proto::LsaOp::PrematurelyAged,
+        Some(5),
+        Some(lsid),
+        None,
+        None,
+    )
     .await?;
     b.wait(&copy(true)).await?;
     a.wait(&removed).await
@@ -3151,26 +3570,34 @@ pub async fn ospf_virtual_link(w: &mut World) -> anyhow::Result<()> {
     c.provision_flags(&with_base(C, c_area2)).await?;
 
     both_full_p2p(a, b).await?;
-    c.wait(&format!(
-        "ospf neighbor reached full link=broadcast-domain:{BD} neighbor={OSPF_ROUTER_ID_B}"
-    ))
+    c.wait_full(
+        "ospf",
+        &format!("link=broadcast-domain:{BD}"),
+        OSPF_ROUTER_ID_B,
+    )
     .await?;
 
     log("the virtual link b<->c comes up from area 1's spf and reaches full");
     let b_link = format!("vlink-{OSPF_AREA_1}-{OSPF_ROUTER_ID_C}");
     let c_link = format!("vlink-{OSPF_AREA_1}-{OSPF_ROUTER_ID_B}");
-    b.wait(&format!("ospf virtual link up link={b_link} "))
-        .await?;
-    c.wait(&format!("ospf virtual link up link={c_link} "))
-        .await?;
-    b.wait(&format!(
-        "ospf neighbor reached full link={b_link} neighbor={OSPF_ROUTER_ID_C}"
-    ))
+    b.wait_ms(
+        crate::events::Cursor::START,
+        "ospf-virtual-link-up",
+        &[("link".to_string(), b_link.clone())],
+        90,
+    )
     .await?;
-    c.wait(&format!(
-        "ospf neighbor reached full link={c_link} neighbor={OSPF_ROUTER_ID_B}"
-    ))
+    c.wait_ms(
+        crate::events::Cursor::START,
+        "ospf-virtual-link-up",
+        &[("link".to_string(), c_link.clone())],
+        90,
+    )
     .await?;
+    b.wait_full("ospf", &format!("link={b_link}"), OSPF_ROUTER_ID_C)
+        .await?;
+    c.wait_full("ospf", &format!("link={c_link}"), OSPF_ROUTER_ID_B)
+        .await?;
 
     log("type-4 links in area 0 (at router-a), V bits in area 1, c's summary at router-a");
     for (holder, router, far) in [
@@ -3229,8 +3656,13 @@ pub async fn ospf_virtual_link(w: &mut World) -> anyhow::Result<()> {
         "--ospf-clear-virtual-link",
     ))
     .await?;
-    c.wait(&format!("ospf virtual link down link={c_link}"))
-        .await?;
+    c.wait_ms(
+        crate::events::Cursor::START,
+        "ospf-virtual-link-down",
+        &[("link".to_string(), c_link.clone())],
+        90,
+    )
+    .await?;
     b.wait_new(
         &format!("ospf neighbor state changed to down link={b_link}"),
         0,
@@ -3242,12 +3674,26 @@ pub async fn ospf_virtual_link(w: &mut World) -> anyhow::Result<()> {
     // both routes go with the virtual link; router-c, now in areas 1 and 2
     // with no backbone, is no ABR (RFC 2328 §3.1) and flushes its summary.
     log("both routes are removed, and router-c flushes its area-1 summary");
-    let removed = format!("removed route prefix={OSPF_VLINK_LOOPBACK_ADDRESS} ");
-    b.wait_new(&removed, 0, 30).await?;
-    a.wait_new(&removed, 0, 30).await?;
-    c.wait(&format!(
-        "ospf lsa prematurely aged.*lsa_type=3 link_state_id={loopback_id} advertising_router={OSPF_ROUTER_ID_C}"
-    ))
+    let removed = RoutePat {
+        prefix: OSPF_VLINK_LOOPBACK_ADDRESS,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    b.wait_route_pat(crate::events::Cursor::START, &removed, 30)
+        .await?;
+    a.wait_route_pat(crate::events::Cursor::START, &removed, 30)
+        .await?;
+    c.wait_lsa(
+        "ospf",
+        nos_proto::LsaOp::PrematurelyAged,
+        Some(3),
+        Some(loopback_id),
+        Some(OSPF_ROUTER_ID_C),
+        None,
+    )
     .await
 }
 
@@ -3316,9 +3762,11 @@ pub async fn ospf_abr_transit(w: &mut World) -> anyhow::Result<()> {
     c.provision_flags(&with_base(C, asbr(c_flags))).await?;
 
     both_full_p2p(a, b).await?;
-    c.wait(&format!(
-        "ospf neighbor reached full link=broadcast-domain:{BD} neighbor={OSPF_ROUTER_ID_B}"
-    ))
+    c.wait_full(
+        "ospf",
+        &format!("link=broadcast-domain:{BD}"),
+        OSPF_ROUTER_ID_B,
+    )
     .await?;
 
     log("router-a re-summarizes router-b's backbone Type-3 and Type-4 into area 2");
@@ -3356,13 +3804,23 @@ pub async fn ospf_abr_transit(w: &mut World) -> anyhow::Result<()> {
         "--clear-ospf-loopback-profile",
     ])
     .await?;
-    a.wait(&format!(
-        "ospf lsa prematurely aged.*lsa_type=3 link_state_id={loopback} advertising_router={OSPF_ROUTER_ID}"
-    ))
+    a.wait_lsa(
+        "ospf",
+        nos_proto::LsaOp::PrematurelyAged,
+        Some(3),
+        Some(loopback),
+        Some(OSPF_ROUTER_ID),
+        None,
+    )
     .await?;
-    a.wait(&format!(
-        "ospf lsa prematurely aged.*lsa_type=4 link_state_id={OSPF_ROUTER_ID_C} advertising_router={OSPF_ROUTER_ID}"
-    ))
+    a.wait_lsa(
+        "ospf",
+        nos_proto::LsaOp::PrematurelyAged,
+        Some(4),
+        Some(OSPF_ROUTER_ID_C),
+        Some(OSPF_ROUTER_ID),
+        None,
+    )
     .await
 }
 
@@ -3675,10 +4133,7 @@ pub async fn ospf_opaque(w: &mut World) -> anyhow::Result<()> {
     .await?;
 
     let link = "link=eth1.0";
-    a.wait(&format!(
-        "ospf neighbor reached full {link} neighbor={OSPF_ROUTER_ID_F}"
-    ))
-    .await?;
+    a.wait_full("ospf", &link, OSPF_ROUTER_ID_F).await?;
     // "installed on `at` (link and neighbor), of type `t`, originated by FRR"
     let from_frr = |at: &str, t: u8| {
         format!("ospf lsa installed {at} lsa_type={t} .*advertising_router={OSPF_ROUTER_ID_F} ")
@@ -3768,9 +4223,16 @@ pub async fn ospf_opaque(w: &mut World) -> anyhow::Result<()> {
         ])
     };
     a.provision(&host_router(true)).await?;
-    b.wait(&format!(
-        "ospf host-bit state changed area={OSPF_AREA} honoured=false host_routers=1"
-    ))
+    b.wait_ms(
+        crate::events::Cursor::START,
+        "ospf-host-bit-state-changed",
+        &[
+            ("area".to_string(), OSPF_AREA.to_string()),
+            ("honoured".to_string(), "false".to_string()),
+            ("host_routers".to_string(), "1".to_string()),
+        ],
+        90,
+    )
     .await?;
     frr_until(w, "show ip ospf route", 60, |out| {
         frr_route_cost(out, lo).is_some_and(|c| c >= 65535)
@@ -3852,7 +4314,7 @@ pub async fn ospf_opaque(w: &mut World) -> anyhow::Result<()> {
     ))
     .await?;
     for prefix in [OSPF_FRR_EXTERNAL_WIDE, OSPF_FRR_EXTERNAL_NARROW] {
-        a.wait(&format!("added route prefix={prefix} .*source=Some(Ospf)"))
+        a.wait_route(prefix, true, Some("Ospf"), None, None, None)
             .await?;
     }
 
@@ -3903,9 +4365,16 @@ pub async fn ospf_opaque(w: &mut World) -> anyhow::Result<()> {
         .await?;
     anyhow::ensure!(code == 0, "graceful-restart prepare failed: {out}");
     a.wait(&from_frr(&on_a, 9)).await?;
-    a.wait(&format!(
-        "ospf helper: grace period entered {link} neighbor={OSPF_ROUTER_ID_F} grace_period=120"
-    ))
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "ospf-helper-grace-period-entered",
+        &[
+            crate::events::split_kv(link),
+            ("neighbor".to_string(), OSPF_ROUTER_ID_F.to_string()),
+            ("grace_period".to_string(), "120".to_string()),
+        ],
+        90,
+    )
     .await?;
     // Three RXMT_INTERVALs of periodic resend: never flooded past eth1.
     // timer: rxmt-interval 5s
@@ -4014,14 +4483,10 @@ pub async fn ospfv3_mtu_pagination(w: &mut World) -> anyhow::Result<()> {
     ))
     .await?;
     paginated_with(a, b, "ospfv3 dbd chunk sent, more remaining").await?;
-    a.wait(&format!(
-        "ospfv3 neighbor reached full link=eth0.0 neighbor={OSPFV3_ROUTER_ID_B}"
-    ))
-    .await?;
-    b.wait(&format!(
-        "ospfv3 neighbor reached full link=eth0.0 neighbor={OSPFV3_ROUTER_ID}"
-    ))
-    .await?;
+    a.wait_full("ospfv3", "link=eth0.0", OSPFV3_ROUTER_ID_B)
+        .await?;
+    b.wait_full("ospfv3", "link=eth0.0", OSPFV3_ROUTER_ID)
+        .await?;
     a.wait_new(split, split_a, 60).await?;
     b.wait(&last).await?;
     dbd_faults_survived(a, b, "ospfv3").await
@@ -4041,7 +4506,7 @@ pub async fn ospfv3_router_lsa_split(w: &mut World) -> anyhow::Result<()> {
         f.extend(ospfv3_broadcast_with_l2(svi4, svi6));
         f
     };
-    let a_split = a.count("ospfv3 router-lsa split");
+    let a_split = a.events.cursor();
     let installed = either_form(0x2001, LSA_TYPE_E_ROUTER, |t| {
         format!(
             "ospfv3 lsa installed.*lsa_type={t} .*link_state_id=0.0.0.1.*advertising_router={OSPFV3_ROUTER_ID}"
@@ -4067,16 +4532,11 @@ pub async fn ospfv3_router_lsa_split(w: &mut World) -> anyhow::Result<()> {
     .await?;
     let link = format!("link=broadcast-domain:{BD}");
     for (x, peer) in [(a, OSPFV3_ROUTER_ID_B), (b, OSPFV3_ROUTER_ID)] {
-        x.wait(&format!(
-            "ospfv3 neighbor reached full link=eth0.0 neighbor={peer}"
-        ))
-        .await?;
-        x.wait(&format!(
-            "ospfv3 neighbor reached full {link} neighbor={peer}"
-        ))
-        .await?;
+        x.wait_full("ospfv3", "link=eth0.0", peer).await?;
+        x.wait_full("ospfv3", &link, peer).await?;
     }
-    a.wait_new("ospfv3 router-lsa split", a_split, 60).await?;
+    a.wait_ms(a_split, "ospfv3-router-lsa-split", &[], 60)
+        .await?;
     b.wait(&installed).await?;
 
     // Router-a's own database: both fragments, advertised by itself.
@@ -4139,8 +4599,16 @@ pub async fn ospfv3_auth(w: &mut World) -> anyhow::Result<()> {
         with_key("topsecretkey", OSPFV3_ADDRESS_B, OSPFV3_ROUTER_ID_B),
     ))
     .await?;
-    a.wait("ospfv3 link driver started link=eth0.0.*authenticated=true")
-        .await?;
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "ospfv3-link-driver-started",
+        &[
+            ("link".to_string(), "eth0.0".to_string()),
+            ("authenticated".to_string(), "true".to_string()),
+        ],
+        90,
+    )
+    .await?;
     a.wait_new(&full(OSPFV3_ROUTER_ID_B), a_full, 60).await?;
     b.wait_new(&full(OSPFV3_ROUTER_ID), b_full, 60).await?;
 
@@ -4352,14 +4820,21 @@ pub async fn ospfv3_passive(w: &mut World) -> anyhow::Result<()> {
     let advertised = format!("ospfv3 passive interface advertised attach_point={link}");
     let started = format!("ospfv3 link driver started link={link}");
     let stopped = format!("ospfv3 link stopped link={link}");
-    let route = format!("added route prefix={lan}.*source=Some(Ospf)");
-    let (adv0, route0) = (a.count(&advertised), b.count(&route));
+    let route = RoutePat {
+        prefix: lan,
+        installed: true,
+        source: Some("Ospf"),
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    let (adv0, route0) = (a.count(&advertised), b.events.cursor());
 
     log("attaching a passive profile to router-a's eth0.300");
     a.provision_flags(&flags(&["--ospfv3-passive", "true"]))
         .await?;
     a.wait_new(&advertised, adv0, 60).await?;
-    b.wait_new(&route, route0, 60).await?;
+    b.wait_route_pat(route0, &route, 60).await?;
     // #1212: "no link starts, no OSPF event names it". Not bare `link={link}`:
     // that also matches `kernel interface down ... reason=absent`, logged
     // while nos-interfaced has not yet created the device (`GET /v1/interfaces`
@@ -4370,7 +4845,7 @@ pub async fn ospfv3_passive(w: &mut World) -> anyhow::Result<()> {
     a.assert_absent(&events, a.count(&events)).await?;
 
     log("clearing passive: the link starts in place");
-    let adv1 = a.count(&advertised);
+    let adv1 = a.events.cursor();
     a.provision_flags(&flags(&["--ospfv3-passive", "false"]))
         .await?;
     a.wait(&started).await?;
@@ -4379,7 +4854,13 @@ pub async fn ospfv3_passive(w: &mut World) -> anyhow::Result<()> {
     a.provision_flags(&flags(&["--ospfv3-passive", "true"]))
         .await?;
     a.wait(&stopped).await?;
-    a.wait_new(&advertised, adv1, 60).await?;
+    a.wait_ms(
+        adv1,
+        "ospfv3-passive-interface-advertised",
+        &[("attach_point".to_string(), link.clone())],
+        60,
+    )
+    .await?;
 
     a.provision_flags(&strings(&[
         "--address",
@@ -4632,7 +5113,6 @@ async fn ospfv3_instance_id_steps(w: &mut World) -> anyhow::Result<()> {
 )]
 async fn ospfv3_several_instances(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
-    let full = |n: &str| format!("ospfv3 neighbor reached full link=eth0.0 neighbor={n}");
     let removed = |p: &str| format!("removed route prefix={p}");
     // (router, id, address, instance-1 rid, instance-2 rid, instance-3 rid)
     let sides = [
@@ -4666,15 +5146,10 @@ async fn ospfv3_several_instances(w: &mut World) -> anyhow::Result<()> {
             sides[s].5
         )
     };
-    // Full lines per router: (instance 1, 2, 3) toward the peer's router-ids.
-    let fulls = |s: usize| {
-        let peer = sides[1 - s];
-        [full(peer.3), full(peer.4), full(peer.5)]
-    };
-    let counts = |s: usize| fulls(s).map(|p| sides[s].0.count(&p));
+    let base_at = |s: usize| sides[s].0.events.cursor();
 
     log("instance 2 (IPv6, id 1) next to instance 1 (id 0) on both routers");
-    let base = [counts(0), counts(1)];
+    let base = [base_at(0), base_at(1)];
     // The Instance ID filter runs before authentication, so a shared link must
     // raise no authentication failure.
     let auth = "ospfv3 packet authentication failed\\|crypto sequence number not increasing";
@@ -4686,11 +5161,21 @@ async fn ospfv3_several_instances(w: &mut World) -> anyhow::Result<()> {
             .await?;
     }
     for s in 0..2 {
-        sides[s].0.wait_new(&fulls(s)[1], base[s][1], 60).await?;
+        sides[s]
+            .0
+            .wait_full_since(base[s], "ospfv3", "eth0.0", sides[1 - s].4, 60)
+            .await?;
     }
     for s in 0..2 {
-        // quiet: a reset re-forms Full seconds after any marker; no line marks it
-        sides[s].0.assert_quiet(&fulls(s)[0], base[s][0], 8).await?;
+        // Steady state on protocol time (#2035): no Full re-forms in 8 accepted Hellos.
+        let peer = sides[1 - s].3;
+        sides[s]
+            .0
+            .quiet_over_hellos("ospfv3", base[s], 8, 120, |e| {
+                matches!(&e.kind, nos_proto::EventKind::OspfNeighborFull { protocol, link, neighbor }
+                    if protocol == "ospfv3" && link == "eth0.0" && neighbor == peer)
+            })
+            .await?;
         sides[s].0.assert_absent(auth, auth0[s]).await?;
     }
 
@@ -4757,7 +5242,7 @@ async fn ospfv3_several_instances(w: &mut World) -> anyhow::Result<()> {
     }
 
     log("instance 3 (ipv4-unicast, id 64) next to instances 1 and 2");
-    let base = [counts(0), counts(1)];
+    let base = [base_at(0), base_at(1)];
     for s in 0..2 {
         sides[s]
             .0
@@ -4765,16 +5250,28 @@ async fn ospfv3_several_instances(w: &mut World) -> anyhow::Result<()> {
             .await?;
     }
     for s in 0..2 {
-        sides[s].0.wait_new(&fulls(s)[2], base[s][2], 60).await?;
+        sides[s]
+            .0
+            .wait_full_since(base[s], "ospfv3", "eth0.0", sides[1 - s].5, 60)
+            .await?;
     }
     for s in 0..2 {
-        // quiet: a reset re-forms Full seconds after any marker; no line marks it
-        sides[s].0.assert_quiet(&fulls(s)[0], base[s][0], 8).await?;
-        sides[s].0.assert_absent(&fulls(s)[1], base[s][1]).await?;
+        // Steady state on protocol time (#2035): no Full re-forms in 8 accepted Hellos.
+        let peer = sides[1 - s].3;
+        sides[s]
+            .0
+            .quiet_over_hellos("ospfv3", base[s], 8, 120, |e| {
+                matches!(&e.kind, nos_proto::EventKind::OspfNeighborFull { protocol, link, neighbor }
+                    if protocol == "ospfv3" && link == "eth0.0" && neighbor == peer)
+            })
+            .await?;
+        sides[s]
+            .0
+            .assert_no_full_since(base[s], "ospfv3", "eth0.0", sides[1 - s].4)?;
     }
 
     log("removing instances 3 then 2: instance 1 stays Full");
-    let base = [counts(0), counts(1)];
+    let base = [base_at(0), base_at(1)];
     let rm2 = b.count(&removed(p2));
     for (inst, prof) in [
         (OSPFV3_INSTANCE_3, OSPFV3_PROFILE_3),
@@ -4790,8 +5287,15 @@ async fn ospfv3_several_instances(w: &mut World) -> anyhow::Result<()> {
     }
     b.wait_new(&removed(p2), rm2, 60).await?;
     for s in 0..2 {
-        // quiet: a reset re-forms Full seconds after any marker; no line marks it
-        sides[s].0.assert_quiet(&fulls(s)[0], base[s][0], 8).await?;
+        // Steady state on protocol time (#2035): no Full re-forms in 8 accepted Hellos.
+        let peer = sides[1 - s].3;
+        sides[s]
+            .0
+            .quiet_over_hellos("ospfv3", base[s], 8, 120, |e| {
+                matches!(&e.kind, nos_proto::EventKind::OspfNeighborFull { protocol, link, neighbor }
+                    if protocol == "ospfv3" && link == "eth0.0" && neighbor == peer)
+            })
+            .await?;
     }
     if !a.rt1_has(p1, "Ospf").await? {
         bail!("router-a lost instance 1's route {p1} when instances 2 and 3 were removed");
@@ -4933,7 +5437,14 @@ pub async fn ospfv3_p2p_rid_change(w: &mut World) -> anyhow::Result<()> {
         }
         f
     };
-    let route = format!("added route prefix={OSPFV3_LFA_LOOPBACK_ADDRESS}.*source=Some(Ospf)");
+    let route = RoutePat {
+        prefix: OSPFV3_LFA_LOOPBACK_ADDRESS,
+        installed: true,
+        source: Some("Ospf"),
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
 
     for (old, new, loopback) in [
         (OSPFV3_ROUTER_ID_B, OSPFV3_ROUTER_ID_B_NEW, true),
@@ -4944,7 +5455,7 @@ pub async fn ospfv3_p2p_rid_change(w: &mut World) -> anyhow::Result<()> {
             a.count(&evicted(old)),
             a.count(&removed(old)),
             a.count(&full(new)),
-            a.count(&route),
+            a.events.cursor(),
         );
         b.provision_flags(&with_base(B, b_flags(new, loopback)))
             .await?;
@@ -4956,7 +5467,7 @@ pub async fn ospfv3_p2p_rid_change(w: &mut World) -> anyhow::Result<()> {
         // The old entry stays Down until a full dead interval of silence.
         a.wait_new(&removed(old), removed0, 90).await?;
         if loopback {
-            a.wait_new(&route, route0, 60).await?;
+            a.wait_route_pat(route0, &route, 60).await?;
         }
     }
     Ok(())
@@ -4994,28 +5505,41 @@ pub async fn ospfv3_phase(w: &mut World) -> anyhow::Result<()> {
     log("restoring router-b's matching ospfv3 hello-interval");
     b.provision_flags(&hello_interval(OSPF_HELLO_SECS)).await?;
 
-    a.wait(&format!(
-        "ospfv3 instance config resolved instance={OSPFV3_INSTANCE}"
-    ))
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "ospfv3-instance-config-resolved",
+        &[("instance".to_string(), OSPFV3_INSTANCE.to_string())],
+        90,
+    )
     .await?;
-    a.wait(&format!(
-        "ospfv3 area resolved instance={OSPFV3_INSTANCE} area={OSPFV3_AREA}"
-    ))
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "ospfv3-area-resolved",
+        &[
+            ("instance".to_string(), OSPFV3_INSTANCE.to_string()),
+            ("area".to_string(), OSPFV3_AREA.to_string()),
+        ],
+        90,
+    )
     .await?;
-    a.wait(&format!("ospfv3 profile resolved instance={OSPFV3_INSTANCE} area={OSPFV3_AREA} profile={OSPFV3_PROFILE}")).await?;
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "ospfv3-profile-resolved",
+        &[
+            ("instance".to_string(), OSPFV3_INSTANCE.to_string()),
+            ("area".to_string(), OSPFV3_AREA.to_string()),
+            ("profile".to_string(), OSPFV3_PROFILE.to_string()),
+        ],
+        90,
+    )
+    .await?;
 
-    a.wait(&format!(
-        "ospfv3 neighbor reached two-way link=eth0.0 neighbor={OSPFV3_ROUTER_ID_B}"
-    ))
-    .await?;
-    b.wait(&format!(
-        "ospfv3 neighbor reached two-way link=eth0.0 neighbor={OSPFV3_ROUTER_ID}"
-    ))
-    .await?;
-    a.wait(&format!(
-        "ospfv3 neighbor reached full link=eth0.0 neighbor={OSPFV3_ROUTER_ID_B}"
-    ))
-    .await?;
+    a.wait_neighbor_state("ospfv3", "link=eth0.0", OSPFV3_ROUTER_ID_B, "two-way")
+        .await?;
+    b.wait_neighbor_state("ospfv3", "link=eth0.0", OSPFV3_ROUTER_ID, "two-way")
+        .await?;
+    a.wait_full("ospfv3", "link=eth0.0", OSPFV3_ROUTER_ID_B)
+        .await?;
     wait_instance(
         a,
         "/v1/ospfv3/instance",
@@ -5024,10 +5548,8 @@ pub async fn ospfv3_phase(w: &mut World) -> anyhow::Result<()> {
         &[OSPFV3_AREA],
     )
     .await?;
-    b.wait(&format!(
-        "ospfv3 neighbor reached full link=eth0.0 neighbor={OSPFV3_ROUTER_ID}"
-    ))
-    .await?;
+    b.wait_full("ospfv3", "link=eth0.0", OSPFV3_ROUTER_ID)
+        .await?;
     assert_neighbor_fields(
         a,
         "ospfv3",
@@ -5038,13 +5560,23 @@ pub async fn ospfv3_phase(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     assert_interface_row(a, "ospfv3", "eth0.0").await?;
-    a.wait(&format!(
-        "ospfv3 lsa installed.*neighbor={OSPFV3_ROUTER_ID_B}"
-    ))
+    a.wait_lsa(
+        "ospfv3",
+        nos_proto::LsaOp::Installed,
+        None,
+        None,
+        None,
+        Some(OSPFV3_ROUTER_ID_B),
+    )
     .await?;
-    b.wait(&format!(
-        "ospfv3 lsa installed.*neighbor={OSPFV3_ROUTER_ID}"
-    ))
+    b.wait_lsa(
+        "ospfv3",
+        nos_proto::LsaOp::Installed,
+        None,
+        None,
+        None,
+        Some(OSPFV3_ROUTER_ID),
+    )
     .await?;
 
     // router-a's loopback: a destination with no neighbor of its own, so
@@ -5075,7 +5607,15 @@ pub async fn ospfv3_phase(w: &mut World) -> anyhow::Result<()> {
         OSPFV3_PROFILE,
     ])
     .await?;
-    a.wait("ospfv3 lsa originated").await?;
+    a.wait_lsa(
+        "ospfv3",
+        nos_proto::LsaOp::Originated,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await?;
     b.wait_new(&prefix_lsa, lsa_installed, 60).await?;
     b.wait_new(&route_pat, route_before, 60).await?;
     expect_route(
@@ -5153,13 +5693,23 @@ pub async fn ospfv3_phase(w: &mut World) -> anyhow::Result<()> {
 
     // RFC 2328 §14.1 on the switch (#149): each side prematurely ages its
     // own legacy set, the peer flushes it, and no legacy LSA from it is left.
-    a.wait(&format!(
-        "ospfv3 lsa prematurely aged lsa_type=8193 .*advertising_router={OSPFV3_ROUTER_ID}"
-    ))
+    a.wait_lsa(
+        "ospfv3",
+        nos_proto::LsaOp::PrematurelyAged,
+        Some(8193),
+        None,
+        Some(OSPFV3_ROUTER_ID),
+        None,
+    )
     .await?;
-    b.wait(&format!(
-        "ospfv3 lsa prematurely aged lsa_type=8193 .*advertising_router={OSPFV3_ROUTER_ID_B}"
-    ))
+    b.wait_lsa(
+        "ospfv3",
+        nos_proto::LsaOp::PrematurelyAged,
+        Some(8193),
+        None,
+        Some(OSPFV3_ROUTER_ID_B),
+        None,
+    )
     .await?;
     b.wait_new(&flushed(OSPFV3_ROUTER_ID), b_flushed, 30)
         .await?;
@@ -5477,7 +6027,7 @@ pub async fn ospfv3_asbr(w: &mut World) -> anyhow::Result<()> {
             );
         }
     }
-    let v2_o0 = a.count("ospf lsa originated.*lsa_type=5");
+    let v2_o0 = a.events.cursor();
     let (o0, i0) = (a.count(&originated), b.count(&installed));
     // Two calls: every static route of one call shares one gateway, and the
     // two families need their own. The OSPF rule survives the second call.
@@ -5513,8 +6063,17 @@ pub async fn ospfv3_asbr(w: &mut World) -> anyhow::Result<()> {
         },
     )
     .await?;
-    a.wait_new("ospf lsa originated.*lsa_type=5", v2_o0, 60)
-        .await?;
+    a.wait_lsa_since(
+        v2_o0,
+        "ospf",
+        nos_proto::LsaOp::Originated,
+        Some(5),
+        None,
+        None,
+        None,
+        60,
+    )
+    .await?;
     // State (#1765): router-b's rt1 holds the v2 route; its database the Type-5 below.
     b.wait_ospf_route_present(ASBR_PREFIX, 60).await?;
     let prefix_lsid = ASBR_PREFIX.split('/').next().unwrap_or_default();
@@ -5524,20 +6083,34 @@ pub async fn ospfv3_asbr(w: &mut World) -> anyhow::Result<()> {
     // owners. Restarting one daemon (it pushes a fresh `Full`) must leave the
     // other family's route installed on router-b.
     let removed = format!("removed route prefix={OSPFV3_ASBR_PREFIX}");
-    let v2_removed = format!("removed route prefix={ASBR_PREFIX} ");
+    let v2_removed = RoutePat {
+        prefix: ASBR_PREFIX,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
     let v3_removed0 = b.count(&removed);
+    let snap0 = b.events.cursor();
     log("killing router-b's nos-ospfd; router-b's ospfv3 route must stay installed");
     w.dock.kill_process("router-b", "nos-ospfd").await?;
     // The killed daemon answers nothing: Full is the respawned one's.
     ospf_p2p_full_now(b, OSPF_ROUTER_ID).await?;
     b.assert_absent(&removed, v3_removed0).await?;
-    // The restarted daemon's own route returns once its SPF has run.
+    // The restarted daemon's own route returns once its SPF has run: its initial
+    // snapshot is empty and drops the stale route, so a "present" read before the
+    // snapshot is applied is the old route (#2035).
+    b.wait_snapshot_applied(snap0, "ospf-initial-route-snapshot", 150)
+        .await?;
     b.wait_ospf_route_present(ASBR_PREFIX, 150).await?;
-    let v2_removed0 = b.count(&v2_removed);
+    let v2_removed0 = b.events.cursor();
     log("killing router-b's nos-ospfv3d; router-b's ospf route must stay installed");
     w.dock.kill_process("router-b", "nos-ospfv3d").await?;
     full_now(b, "/v1/ospfv3/neighbors", OSPFV3_ROUTER_ID).await?;
-    b.assert_absent(&v2_removed, v2_removed0).await?;
+    b.assert_no_route_pat(v2_removed0, &v2_removed)?;
+    b.wait_snapshot_applied(v2_removed0, "ospfv3-initial-route-snapshot", 150)
+        .await?;
     b.wait_ospf_route_present(OSPFV3_ASBR_PREFIX, 150).await?;
     wait_external_lsa(b, OSPF_ROUTER_ID, prefix_lsid, 20, false).await?;
 
@@ -5549,7 +6122,7 @@ pub async fn ospfv3_asbr(w: &mut World) -> anyhow::Result<()> {
     });
     let (aged0, flushed0, removed0) = (a.count(&aged), b.count(&flushed), b.count(&removed));
     let v2_aged = "ospf lsa prematurely aged.*lsa_type=5";
-    let (v2_aged0, v2_removed0) = (a.count(v2_aged), b.count(&v2_removed));
+    let (v2_aged0, v2_removed0) = (a.count(v2_aged), b.events.cursor());
     log("removing router-a's ospfv3 redistribute rule; only its as-external-lsa must be flushed");
     a.provision(&["--clear-redistribute-to-ospfv3"]).await?;
     a.wait_new(&aged, aged0, 30).await?;
@@ -5558,7 +6131,7 @@ pub async fn ospfv3_asbr(w: &mut World) -> anyhow::Result<()> {
     // The `redistribute ospf` rule is untouched: its Type-5 and route stay.
     // quiet: nos-ospfd logs nothing when its own redistribute set stays the same
     a.assert_quiet(v2_aged, v2_aged0, 12).await?;
-    b.assert_absent(&v2_removed, v2_removed0).await?;
+    b.assert_no_route_pat(v2_removed0, &v2_removed)?;
     wait_external_lsa(b, OSPF_ROUTER_ID, prefix_lsid, 20, false).await?;
 
     let v2_flushed_pat =
@@ -5568,13 +6141,20 @@ pub async fn ospfv3_asbr(w: &mut World) -> anyhow::Result<()> {
     a.provision(&["--clear-redistribute-to-ospf"]).await?;
     a.wait_new(v2_aged, v2_aged0, 30).await?;
     b.wait_new(&v2_flushed_pat, v2_flushed0, 30).await?;
-    b.wait_new(&v2_removed, v2_removed0, 30).await?;
+    b.wait_route_pat(v2_removed0, &v2_removed, 30).await?;
 
     // #1529: `from connected` feeds the IPv6 loopback /128 (never a
     // link-local prefix) into OSPFv3.
     let lo = CONNECTED_LOOPBACK_V6;
-    let removed_pat = format!("removed route prefix={lo}");
-    let removed_base = b.count(&removed_pat);
+    let removed_pat = RoutePat {
+        prefix: lo,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    let removed_base = b.events.cursor();
     let ll_pat = "ospfv3 lsa originated.*fe80";
     let ll_base = a.count(ll_pat);
     a.provision(&[
@@ -5587,7 +6167,7 @@ pub async fn ospfv3_asbr(w: &mut World) -> anyhow::Result<()> {
     b.wait_ospf_route_present(lo, 60).await?;
     a.assert_absent(ll_pat, ll_base).await?;
     a.provision(&["--clear-redistribute-to-ospfv3"]).await?;
-    b.wait_new(&removed_pat, removed_base, 30).await?;
+    b.wait_route_pat(removed_base, &removed_pat, 30).await?;
     a.provision(&["--loopback-remove-address", lo]).await?;
 
     // RFC 2328 §13.5 delayed acknowledgment, as `asbr` checks for OSPFv2:
@@ -5652,8 +6232,15 @@ pub async fn ospfv3_abr(w: &mut World) -> anyhow::Result<()> {
             "ospfv3 lsa maxage flushed .*lsa_type={t} .*advertising_router={OSPFV3_ROUTER_ID_B}"
         )
     });
-    let removed = format!("removed route prefix={OSPFV3_ABR_LOOPBACK_ADDRESS}");
-    let (aged0, flushed0, removed0) = (b.count(&aged), a.count(&flushed), a.count(&removed));
+    let removed = RoutePat {
+        prefix: OSPFV3_ABR_LOOPBACK_ADDRESS,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    let (aged0, flushed0, removed0) = (b.count(&aged), a.count(&flushed), a.events.cursor());
     log("removing router-b's area-1 loopback; its inter-area-prefix-lsa must be flushed");
     b.provision(&[
         "--loopback-remove-address",
@@ -5664,7 +6251,7 @@ pub async fn ospfv3_abr(w: &mut World) -> anyhow::Result<()> {
     .await?;
     b.wait_new(&aged, aged0, 30).await?;
     a.wait_new(&flushed, flushed0, 30).await?;
-    a.wait_new(&removed, removed0, 30).await
+    a.wait_route_pat(removed0, &removed, 30).await
 }
 
 /// RFC 5340 §4.4.3.3 area range (requires `ospfv3`): router-b, an ABR, has
@@ -5718,15 +6305,22 @@ pub async fn ospfv3_area_range(w: &mut World) -> anyhow::Result<()> {
     a.assert_absent(&singles, single0).await?;
 
     log("not-advertise: the range and its discard route go");
-    let removed = format!("removed route prefix={range}");
-    let (rem_a0, rem_b0) = (a.count(&removed), b.count(&removed));
+    let removed = RoutePat {
+        prefix: range,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    let (rem_a0, rem_b0) = (a.events.cursor(), b.events.cursor());
     b.provision(&area(&[
         "--ospfv3-area-range",
         &format!("{range}:not-advertise"),
     ]))
     .await?;
-    a.wait_new(&removed, rem_a0, 60).await?;
-    b.wait_new(&removed, rem_b0, 60).await?;
+    a.wait_route_pat(rem_a0, &removed, 60).await?;
+    b.wait_route_pat(rem_b0, &removed, 60).await?;
     a.assert_absent(&singles, single0).await?;
 
     log("range cleared: the /128 is summarized on its own again");
@@ -5890,15 +6484,19 @@ pub async fn ospfv3_lsinfinity(w: &mut World) -> anyhow::Result<()> {
         };
         let prefix_lsa = installed(LSA_TYPE_INTER_AREA_PREFIX_V3, LSA_TYPE_E_INTER_AREA_PREFIX);
         let external_lsa = installed(LSA_TYPE_AS_EXTERNAL_V3, LSA_TYPE_E_AS_EXTERNAL);
-        let abr_route =
-            format!("added route prefix={OSPFV3_ABR_LOOPBACK_ADDRESS}.*source=Some(Ospf)");
-        let asbr_route = format!("added route prefix={OSPFV3_ASBR_PREFIX}.*source=Some(Ospf)");
+        let ospf_route = |prefix| RoutePat {
+            prefix,
+            installed: true,
+            source: Some("Ospf"),
+            next_hops: None,
+            backup: None,
+            discard: None,
+        };
+        let abr_route = ospf_route(OSPFV3_ABR_LOOPBACK_ADDRESS);
+        let asbr_route = ospf_route(OSPFV3_ASBR_PREFIX);
         let gateway = OSPFV3_ADDRESS_A.trim_end_matches("/64");
         // Baselines at phase start (#886), before either LSA can arrive.
-        let (abr0, asbr0) = (
-            a.count_fresh(&abr_route).await,
-            a.count_fresh(&asbr_route).await,
-        );
+        let abr0 = a.events.cursor();
         a.provision_flags(&with_base(A, ospfv3(OSPFV3_ADDRESS_A, OSPFV3_ROUTER_ID)))
             .await?;
         b.provision_flags(&with_base(B, ospfv3(OSPFV3_ADDRESS_B, OSPFV3_ROUTER_ID_B)))
@@ -5927,12 +6525,15 @@ pub async fn ospfv3_lsinfinity(w: &mut World) -> anyhow::Result<()> {
         a.wait_new(&external_lsa, 0, 90).await?;
         if infinity {
             log("LSInfinity LSAs held; no route may be installed from them");
-            // timer: spf throttle long-wait 5s
-            a.assert_quiet(&abr_route, abr0, 20).await?;
-            a.assert_absent(&asbr_route, asbr0).await?;
+            // On protocol time (#2035): 20 accepted Hellos (the spf throttle long wait
+            // is 5 s), no route from either LSA.
+            a.quiet_over_hellos("ospfv3", abr0, 20, 120, |e| {
+                abr_route.matches(e) || asbr_route.matches(e)
+            })
+            .await?;
         } else {
-            a.wait_new(&abr_route, 0, 60).await?;
-            a.wait_new(&asbr_route, 0, 60).await?;
+            a.wait_route_pat(abr0, &abr_route, 60).await?;
+            a.wait_route_pat(abr0, &asbr_route, 60).await?;
         }
     }
     Ok(())
@@ -5973,9 +6574,16 @@ pub async fn ospfv3_lsinfinity_asbr(w: &mut World) -> anyhow::Result<()> {
             .network_connect_ip(NET_OSPFV3_A1, "router-c", OSPFV3_A1_IP_C.s())
             .await?;
         let (a, b, c) = (w.a()?, w.b()?, w.c()?);
-        let route = format!("added route prefix={OSPFV3_A1_ASBR_PREFIX}.*source=Some(Ospf)");
+        let route = RoutePat {
+            prefix: OSPFV3_A1_ASBR_PREFIX,
+            installed: true,
+            source: Some("Ospf"),
+            next_hops: None,
+            backup: None,
+            discard: None,
+        };
         // Baseline at phase start (#886), before the LSAs can arrive.
-        let route0 = a.count_fresh(&route).await;
+        let route0 = a.events.cursor();
 
         // An eth1 attachment in area 1 (docker names the second NIC `eth1`).
         let area1 = |id: Id, v4: &str, v6: &str, router_id: &str| {
@@ -6073,10 +6681,11 @@ pub async fn ospfv3_lsinfinity_asbr(w: &mut World) -> anyhow::Result<()> {
         .await?;
         if infinity {
             log("LSInfinity Inter-Area-Router-LSA held; the external route must not be installed");
-            // timer: spf throttle long-wait 5s
-            a.assert_quiet(&route, route0, 20).await?;
+            // On protocol time (#2035): 20 accepted Hellos (spf throttle long wait 5 s).
+            a.quiet_over_hellos("ospfv3", route0, 20, 120, |e| route.matches(e))
+                .await?;
         } else {
-            a.wait_new(&route, 0, 60).await?;
+            a.wait_route_pat(route0, &route, 60).await?;
         }
         w.remove(C).await;
         w.dock.network_disconnect(NET_OSPFV3_A1, "router-b").await;
@@ -6278,9 +6887,8 @@ pub async fn ospfv3_flood(w: &mut World) -> anyhow::Result<()> {
     // Let the relays and acks of this change land, then nothing may flood.
     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
     for r in [a, b, c] {
-        let fresh = r.count_fresh("ospfv3 lsu flooded").await;
-        // quiet: steady state, no stimulus to mark; a flood loop shows only over time
-        r.assert_quiet("ospfv3 lsu flooded", fresh, 15).await?;
+        // Steady state, on protocol time (#2035): the counter is the same after 15 Hellos.
+        r.assert_no_flood_over_hellos("ospfv3", 15, 120).await?;
     }
     abr_transit_down(w).await;
     Ok(())
@@ -6460,18 +7068,24 @@ async fn ospfv3_virtual_link_run(w: &mut World) -> anyhow::Result<()> {
     log("the virtual link b<->c comes up from area 1's spf and reaches full");
     let b_link = format!("vlink-{OSPFV3_AREA_1}-{OSPFV3_ROUTER_ID_C}");
     let c_link = format!("vlink-{OSPFV3_AREA_1}-{OSPFV3_ROUTER_ID_B}");
-    b.wait(&format!("ospfv3 virtual link up link={b_link} "))
-        .await?;
-    c.wait(&format!("ospfv3 virtual link up link={c_link} "))
-        .await?;
-    b.wait(&format!(
-        "ospfv3 neighbor reached full link={b_link} neighbor={OSPFV3_ROUTER_ID_C}"
-    ))
+    b.wait_ms(
+        crate::events::Cursor::START,
+        "ospfv3-virtual-link-up",
+        &[("link".to_string(), b_link.clone())],
+        90,
+    )
     .await?;
-    c.wait(&format!(
-        "ospfv3 neighbor reached full link={c_link} neighbor={OSPFV3_ROUTER_ID_B}"
-    ))
+    c.wait_ms(
+        crate::events::Cursor::START,
+        "ospfv3-virtual-link-up",
+        &[("link".to_string(), c_link.clone())],
+        90,
+    )
     .await?;
+    b.wait_full("ospfv3", &format!("link={b_link}"), OSPFV3_ROUTER_ID_C)
+        .await?;
+    c.wait_full("ospfv3", &format!("link={c_link}"), OSPFV3_ROUTER_ID_B)
+        .await?;
 
     // Router-LSA (legacy 0x2001, or RFC 8362 E-Router 0xA021) of `router`.
     let router_lsa = |l: &serde_json::Value, router: &str, area: &str| {
@@ -6518,10 +7132,15 @@ async fn ospfv3_virtual_link_run(w: &mut World) -> anyhow::Result<()> {
         &format!("{OSPFV3_AREA_1}:{OSPFV3_ROUTER_ID_B}"),
     ]))
     .await?;
-    c.wait(&format!("ospfv3 virtual link down link={c_link}"))
-        .await?;
+    c.wait_ms(
+        crate::events::Cursor::START,
+        "ospfv3-virtual-link-down",
+        &[("link".to_string(), c_link.clone())],
+        90,
+    )
+    .await?;
     log("router-c loses the backbone route with the link");
-    c.wait(&format!("removed route prefix={OSPFV3_VLINK_BACKBONE}"))
+    c.wait_route(OSPFV3_VLINK_BACKBONE, false, None, None, None, None)
         .await?;
     b.wait_new(
         &format!("ospfv3 neighbor state changed to down link={b_link}"),
@@ -6683,8 +7302,15 @@ async fn ospfv3_nssa_run(w: &mut World) -> anyhow::Result<()> {
 
     // Redistribution removed: the NSSA-LSA and its translation are flushed
     // (RFC 2328 §14.1) and router-a's route goes.
-    let removed = format!("removed route prefix={OSPFV3_A1_ASBR_PREFIX}");
-    let removed0 = a.count(&removed);
+    let removed = RoutePat {
+        prefix: OSPFV3_A1_ASBR_PREFIX,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    let removed0 = a.events.cursor();
     let aged5 = external(|t| format!("ospfv3 lsa prematurely aged lsa_type={t} "));
     let aged5_0 = b.count(&aged5);
     c.provision(&["--clear-redistribute-to-ospfv3"]).await?;
@@ -6695,7 +7321,7 @@ async fn ospfv3_nssa_run(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     b.wait_new(&aged5, aged5_0, 60).await?;
-    a.wait_new(&removed, removed0, 60).await?;
+    a.wait_route_pat(removed0, &removed, 60).await?;
 
     // RFC 8362 (#1157): extended-lsa on all three routers re-originates the
     // NSSA-LSA as an E-NSSA-LSA (0xA027, the legacy one ages), router-b
@@ -6857,30 +7483,62 @@ async fn ospfv3_graceful_restart_run(w: &mut World) -> anyhow::Result<()> {
     w.dock
         .signal_process("router-a", "nos-ospfv3d", "-TERM")
         .await?;
-    a.wait("ospfv3 graceful restart: announcing grace period before shutdown grace_period=120")
-        .await?;
-    a.wait(&format!(
-        "ospfv3 graceful restart: grace-lsa sent link=eth0.0 neighbor={OSPFV3_ROUTER_ID_B} grace_period=120"
-    ))
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "ospfv3-graceful-restart-announcing-grace-period-before-shutdown",
+        &[("grace_period".to_string(), "120".to_string())],
+        90,
+    )
     .await?;
-    b.wait(&format!(
-        "ospfv3 helper: grace period entered link=eth0.0 neighbor={OSPFV3_ROUTER_ID} grace_period=120 restart_reason=1 effective_grace=60"
-    ))
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "ospfv3-graceful-restart-grace-lsa-sent",
+        &[
+            ("link".to_string(), "eth0.0".to_string()),
+            ("neighbor".to_string(), OSPFV3_ROUTER_ID_B.to_string()),
+            ("grace_period".to_string(), "120".to_string()),
+        ],
+        90,
+    )
+    .await?;
+    b.wait_ms(
+        crate::events::Cursor::START,
+        "ospfv3-helper-grace-period-entered",
+        &[
+            ("link".to_string(), "eth0.0".to_string()),
+            ("neighbor".to_string(), OSPFV3_ROUTER_ID.to_string()),
+            ("grace_period".to_string(), "120".to_string()),
+            ("restart_reason".to_string(), "1".to_string()),
+            ("effective_grace".to_string(), "60".to_string()),
+        ],
+        90,
+    )
     .await?;
 
     // The watchdog respawns router-a; the fresh process resynchronizes with
     // the neighbor that held it Full the whole time.
     b.wait_new(&full_on_b, full_b_before, 90).await?;
     a.wait_new(&full_on_a, full_a_before, 90).await?;
-    b.wait(&format!(
-        "ospfv3 helper: neighbor reformed, exiting grace early link=eth0.0 neighbor={OSPFV3_ROUTER_ID}"
-    ))
+    b.wait_ms(
+        crate::events::Cursor::START,
+        "ospfv3-helper-neighbor-reformed-exiting-grace-early",
+        &[
+            ("link".to_string(), "eth0.0".to_string()),
+            ("neighbor".to_string(), OSPFV3_ROUTER_ID.to_string()),
+        ],
+        90,
+    )
     .await?;
     // The respawn is a restarting router (#1163): restart mode, then done.
     a.wait("ospfv3 restart mode: entered neighbors=[0-9]* remaining_secs=[0-9]* unplanned=false")
         .await?;
-    a.wait("ospfv3 restart mode: exited reason=complete")
-        .await?;
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "ospfv3-restart-mode-exited",
+        &[("reason".to_string(), "complete".to_string())],
+        90,
+    )
+    .await?;
     quiet_settled(b, &torn, torn_before).await?;
     b.assert_absent(&removed, removed_before).await?;
     // #1813 (RFC 5187 §3.1): the respawn originates the same IDs, flushes none.
@@ -6954,13 +7612,20 @@ async fn ospfv3_graceful_restart_run(w: &mut World) -> anyhow::Result<()> {
     let helper = format!(
         "ospfv3 helper: grace period entered link=eth0.0 neighbor={OSPFV3_ROUTER_ID} grace_period=[0-9]* restart_reason=0 effective_grace="
     );
-    let removed_a = format!("removed route prefix={OSPFV3_LFA_LOOPBACK_ADDRESS}");
+    let removed_a = RoutePat {
+        prefix: OSPFV3_LFA_LOOPBACK_ADDRESS,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
     let (in0, out0, st0, helper0, removed0, torn0, full_b0, full_a0) = (
         a.count(in_p),
         a.count(out_p),
         a.count(startup),
         b.count(&helper),
-        a.count(&removed_a),
+        a.events.cursor(),
         b.count_fresh(&torn).await,
         b.count(&full_on_b),
         a.count(&full_on_a),
@@ -6976,7 +7641,7 @@ async fn ospfv3_graceful_restart_run(w: &mut World) -> anyhow::Result<()> {
     b.wait_new(&full_on_b, full_b0, 90).await?;
     a.wait_new(&full_on_a, full_a0, 90).await?;
     quiet_settled(b, &torn, torn0).await?;
-    a.assert_absent(&removed_a, removed0).await?;
+    a.assert_no_route_pat(removed0, &removed_a)?;
     b.provision_flags(&clear).await?;
     // Leaves router-a with no redistribute rule and none of #1813's statics.
     let prefixes: Vec<String> = (0..4).map(ext_prefix).collect();
@@ -7049,10 +7714,7 @@ pub async fn ospfv3_dr(w: &mut World) -> anyhow::Result<()> {
     b.provision_flags(&with_base(B, ospfv3(OSPFV3_ADDRESS_B, OSPFV3_ROUTER_ID_B)))
         .await?;
     for (r, peer) in [(a, OSPFV3_ROUTER_ID_B), (b, OSPFV3_ROUTER_ID)] {
-        r.wait(&format!(
-            "ospfv3 neighbor reached full link=eth0.0 neighbor={peer}"
-        ))
-        .await?;
+        r.wait_full("ospfv3", "link=eth0.0", peer).await?;
     }
     c.provision_flags(&with_base(
         crate::router::C,
@@ -7077,56 +7739,49 @@ pub async fn ospfv3_dr(w: &mut World) -> anyhow::Result<()> {
 
     let link = format!("link=broadcast-domain:{BD}");
     let joined = format!("ospfv3 all-drouters membership changed {link} joined=true");
-    let base_c = c.count(&joined);
-    a.wait(&format!(
-        "ospfv3 neighbor reached two-way {link} neighbor={OSPFV3_ROUTER_ID_B}"
-    ))
+    let base_c = c.events.cursor();
+    a.wait_neighbor_state("ospfv3", &link, OSPFV3_ROUTER_ID_B, "two-way")
+        .await?;
+    b.wait_neighbor_state("ospfv3", &link, OSPFV3_ROUTER_ID, "two-way")
+        .await?;
+    b.wait_role("ospfv3", &link, "dr", Some(OSPFV3_ROUTER_ID_B), None)
+        .await?;
+    a.wait_role(
+        "ospfv3",
+        &link,
+        "backup",
+        Some(OSPFV3_ROUTER_ID_B),
+        Some(OSPFV3_ROUTER_ID),
+    )
     .await?;
-    b.wait(&format!(
-        "ospfv3 neighbor reached two-way {link} neighbor={OSPFV3_ROUTER_ID}"
-    ))
+    c.wait_neighbor_state("ospfv3", &link, OSPFV3_ROUTER_ID, "two-way")
+        .await?;
+    c.wait_neighbor_state("ospfv3", &link, OSPFV3_ROUTER_ID_B, "two-way")
+        .await?;
+    c.wait_role(
+        "ospfv3",
+        &link,
+        "dr-other",
+        Some(OSPFV3_ROUTER_ID_B),
+        Some(OSPFV3_ROUTER_ID),
+    )
     .await?;
-    b.wait(&format!(
-        "ospfv3 interface became dr {link} dr={OSPFV3_ROUTER_ID_B}"
-    ))
-    .await?;
-    a.wait(&format!(
-        "ospfv3 interface became backup {link} dr={OSPFV3_ROUTER_ID_B} bdr={OSPFV3_ROUTER_ID}"
-    ))
-    .await?;
-    c.wait(&format!(
-        "ospfv3 neighbor reached two-way {link} neighbor={OSPFV3_ROUTER_ID}"
-    ))
-    .await?;
-    c.wait(&format!(
-        "ospfv3 neighbor reached two-way {link} neighbor={OSPFV3_ROUTER_ID_B}"
-    ))
-    .await?;
-    c.wait(&format!(
-        "ospfv3 interface became dr-other {link} dr={OSPFV3_ROUTER_ID_B} bdr={OSPFV3_ROUTER_ID}"
-    ))
-    .await?;
-    c.wait(&format!(
-        "ospfv3 neighbor reached full {link} neighbor={OSPFV3_ROUTER_ID}"
-    ))
-    .await?;
-    c.wait(&format!(
-        "ospfv3 neighbor reached full {link} neighbor={OSPFV3_ROUTER_ID_B}"
-    ))
-    .await?;
-    a.wait(&format!(
-        "ospfv3 neighbor reached full {link} neighbor={OSPFV3_ROUTER_ID_C}"
-    ))
-    .await?;
-    b.wait(&format!(
-        "ospfv3 neighbor reached full {link} neighbor={OSPFV3_ROUTER_ID_C}"
-    ))
-    .await?;
+    c.wait_full("ospfv3", &link, OSPFV3_ROUTER_ID).await?;
+    c.wait_full("ospfv3", &link, OSPFV3_ROUTER_ID_B).await?;
+    a.wait_full("ospfv3", &link, OSPFV3_ROUTER_ID_C).await?;
+    b.wait_full("ospfv3", &link, OSPFV3_ROUTER_ID_C).await?;
 
     log("only the dr and bdr join ff02::6 (rfc 5340 a.1)");
     b.wait(&joined).await?;
     a.wait(&joined).await?;
-    c.assert_absent(&joined, base_c).await?;
+    c.assert_no_ms(
+        base_c,
+        "ospfv3-all-drouters-membership-changed",
+        &[
+            crate::events::split_kv(&link),
+            ("joined".to_string(), "true".to_string()),
+        ],
+    )?;
 
     // #879: as `ospf-dr`, over ff02::6 / ff02::5.
     c.wait(&format!(
@@ -7233,8 +7888,7 @@ pub async fn ospfv3_extended_lsa_sparse(w: &mut World) -> anyhow::Result<()> {
         (c, [OSPFV3_ROUTER_ID, OSPFV3_ROUTER_ID_B]),
     ] {
         for n in peers {
-            r.wait(&format!("ospfv3 neighbor reached full {link} neighbor={n}"))
-                .await?;
+            r.wait_full("ospfv3", &link, n).await?;
         }
     }
     let wants = [(a, [lo_b, lo_c]), (b, [lo_a, lo_c]), (c, [lo_a, lo_b])];
@@ -7272,9 +7926,16 @@ pub async fn ospfv3_extended_lsa_sparse(w: &mut World) -> anyhow::Result<()> {
 pub async fn ospfv3_lfa(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let prefix = OSPFV3_LFA_LOOPBACK_ADDRESS;
-    let primary = format!("added route prefix={prefix}.*source=Some(Ospf) backup=false");
+    let primary = RoutePat {
+        prefix,
+        installed: true,
+        source: Some("Ospf"),
+        next_hops: None,
+        backup: Some(false),
+        discard: None,
+    };
     let backup = format!("added route prefix={prefix}.*source=Some(Ospf) backup=true");
-    let (p0, b0) = (a.count(&primary), a.count(&backup));
+    let (p0, b0) = (a.events.cursor(), a.count(&backup));
     b.provision(&[
         "--ospfv3-loopback-address",
         prefix,
@@ -7282,14 +7943,21 @@ pub async fn ospfv3_lfa(w: &mut World) -> anyhow::Result<()> {
         OSPFV3_PROFILE,
     ])
     .await?;
-    a.wait_new(&primary, p0, 60).await?;
+    a.wait_route_pat(p0, &primary, 60).await?;
     a.wait_new(&backup, b0, 60).await?;
 
-    let removed = format!("removed route prefix={prefix}.*backup=true");
-    let r0 = a.count(&removed);
+    let removed = RoutePat {
+        prefix,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: Some(true),
+        discard: None,
+    };
+    let r0 = a.events.cursor();
     b.provision(&["--clear-ospfv3-loopback-profile", OSPFV3_PROFILE])
         .await?;
-    a.wait_new(&removed, r0, 60).await
+    a.wait_route_pat(r0, &removed, 60).await
 }
 
 /// RFC 5340 §4.2 point-to-multipoint (requires `ospfv3`): the shared profile's
@@ -7558,8 +8226,15 @@ pub async fn ospfv3_spf_ecmp(w: &mut World) -> anyhow::Result<()> {
     // #1587: link-local hops, each with its own oif, as one nexthop group.
     a.wait(&format!("{added}.*nexthop_group=")).await?;
 
-    let removed = format!("removed route prefix={prefix}");
-    let r0 = a.count(&removed);
+    let removed = RoutePat {
+        prefix,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    let r0 = a.events.cursor();
     b.provision(&[
         "--loopback-remove-address",
         prefix,
@@ -7567,7 +8242,7 @@ pub async fn ospfv3_spf_ecmp(w: &mut World) -> anyhow::Result<()> {
         OSPFV3_PROFILE,
     ])
     .await?;
-    a.wait_new(&removed, r0, 60).await
+    a.wait_route_pat(r0, &removed, 60).await
 }
 
 /// RFC 6987 stub router over OSPFv3 on router-c (requires `ospfv3-dr`: router-c
@@ -7584,9 +8259,30 @@ pub async fn ospfv3_stub_router(w: &mut World) -> anyhow::Result<()> {
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
     let lo = OSPFV3_LFA_LOOPBACK_ADDRESS;
     let primary = format!("added route prefix={lo}.*source=Some(Ospf) backup=false");
-    let backup_added = format!("added route prefix={lo}.*source=Some(Ospf) backup=true");
-    let backup_removed = format!("removed route prefix={lo}.*backup=true");
-    let primary_removed = format!("removed route prefix={lo}.*backup=false");
+    let backup_added = RoutePat {
+        prefix: lo,
+        installed: true,
+        source: Some("Ospf"),
+        next_hops: None,
+        backup: Some(true),
+        discard: None,
+    };
+    let backup_removed = RoutePat {
+        prefix: lo,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: Some(true),
+        discard: None,
+    };
+    let primary_removed = RoutePat {
+        prefix: lo,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: Some(false),
+        discard: None,
+    };
     let c_flags = |extra: &[&str]| {
         let mut flags = strings(&[
             "--ospfv3-instance",
@@ -7598,8 +8294,12 @@ pub async fn ospfv3_stub_router(w: &mut World) -> anyhow::Result<()> {
         flags
     };
     let changed = |active: bool, reason: &str| {
-        format!("ospfv3 stub router max-metric changed active={active} reason=\"{reason}\"")
+        vec![
+            ("active".to_string(), active.to_string()),
+            ("reason".to_string(), format!("\"{reason}\"")),
+        ]
     };
+    let max_metric = "ospfv3-stub-router-max-metric-changed";
     // `eth0.0` in a passive profile (router-a/b), so only the bridge peers.
     let passive_p = "ospfv3-stub-passive";
     let detach = |id: crate::router::Id, address: &str, router_id: &str| {
@@ -7634,7 +8334,7 @@ pub async fn ospfv3_stub_router(w: &mut World) -> anyhow::Result<()> {
     a.wait_new(stopped, sa0, 60).await?;
     b.wait_new(stopped, sb0, 60).await?;
 
-    let (p0, b0) = (a.count(&primary), a.count(&backup_added));
+    let (p0, b0) = (a.count(&primary), a.events.cursor());
     b.provision(&[
         "--ospfv3-loopback-address",
         lo,
@@ -7643,37 +8343,35 @@ pub async fn ospfv3_stub_router(w: &mut World) -> anyhow::Result<()> {
     ])
     .await?;
     a.wait_new(&primary, p0, 60).await?;
-    a.wait_new(&backup_added, b0, 60).await?;
+    a.wait_route_pat(b0, &backup_added, 60).await?;
     // Barrier (#1344): let the detach's resync and the backup slot churn settle,
     // so a late re-install of the primary cannot land inside the window below.
     let p1 = a.count(&primary);
     // quiet: settle barrier, a late resync re-install must land before the checks below
     a.assert_quiet(&primary, p1, 5).await?;
-    let primary_removed0 = a.count(&primary_removed);
+    let primary_removed0 = a.events.cursor();
 
     log("router-c: max-metric router-lsa administrative; router-a must drop its lfa via c");
-    let (r0, on0) = (
-        a.count(&backup_removed),
-        c.count(&changed(true, "administrative")),
-    );
+    let (r0, on0) = (a.events.cursor(), c.events.cursor());
     c.provision(&c_flags(&["--ospfv3-max-metric-administrative", "true"]))
         .await?;
-    c.wait_new(&changed(true, "administrative"), on0, 30)
+    c.wait_ms(on0, max_metric, &changed(true, "administrative"), 30)
         .await?;
-    a.wait_new(&backup_removed, r0, 60).await?;
+    a.wait_route_pat(r0, &backup_removed, 60).await?;
 
     log("router-c: administrative off; router-a must re-add the lfa");
-    let (b0, off0) = (a.count(&backup_added), c.count(&changed(false, "cleared")));
+    let (b0, off0) = (a.events.cursor(), c.events.cursor());
     c.provision(&c_flags(&["--ospfv3-max-metric-administrative", "false"]))
         .await?;
-    c.wait_new(&changed(false, "cleared"), off0, 30).await?;
-    a.wait_new(&backup_added, b0, 60).await?;
+    c.wait_ms(off0, max_metric, &changed(false, "cleared"), 30)
+        .await?;
+    a.wait_route_pat(b0, &backup_added, 60).await?;
 
     // On-shutdown + on-startup across one stop, with graceful restart off on
     // router-c. On-startup is armed only by a fresh start; 60s outlasts the
     // respawn and the new adjacency.
     let resolved = "ospfv3 instance config resolved.*max_metric_on_startup=Some(60) max_metric_on_shutdown=Some(3)";
-    let (res0, armed0) = (c.count(resolved), c.count(&changed(true, "on-startup")));
+    let res0 = c.count(resolved);
     c.provision(&c_flags(&[
         "--ospfv3-max-metric-on-shutdown",
         "3",
@@ -7683,38 +8381,53 @@ pub async fn ospfv3_stub_router(w: &mut World) -> anyhow::Result<()> {
     .await?;
     c.wait_new(resolved, res0, 30).await?;
     // On-startup must not arm on a running process.
-    // timer: MinLSInterval 5s
-    c.assert_quiet(&changed(true, "on-startup"), armed0, 6)
-        .await?;
+    // On protocol time (#2035): no on-startup arming in 6 accepted Hellos.
+    c.quiet_over_hellos("ospfv3", c.events.cursor(), 6, 60, |e| {
+        crate::events::milestone_matches(e, max_metric, &changed(true, "on-startup"))
+    })
+    .await?;
 
     let full_c = format!(
         "ospfv3 neighbor reached full link=broadcast-domain:{BD} neighbor={OSPFV3_ROUTER_ID_C}"
     );
     let (sd0, r0, st0, full0, exp0) = (
-        c.count(&changed(true, "on-shutdown")),
-        a.count(&backup_removed),
-        c.count(&changed(true, "on-startup")),
+        c.events.cursor(),
+        a.events.cursor(),
+        c.events.cursor(),
         a.count(&full_c),
-        c.count(&changed(false, "expired")),
+        c.events.cursor(),
     );
     log("sending SIGINT to router-c's nos-ospfv3d; it must advertise max-metric before exiting");
     w.dock
         .signal_process("router-c", "nos-ospfv3d", "-INT")
         .await?;
-    c.wait_new(&changed(true, "on-shutdown"), sd0, 30).await?;
-    a.wait_new(&backup_removed, r0, 30).await?;
+    c.wait_ms(sd0, max_metric, &changed(true, "on-shutdown"), 30)
+        .await?;
+    a.wait_route_pat(r0, &backup_removed, 30).await?;
 
     log("router-c respawns with on-startup max-metric: back in the lsdb, not an lfa");
-    c.wait_new(&changed(true, "on-startup"), st0, 90).await?;
+    c.wait_ms(st0, max_metric, &changed(true, "on-startup"), 90)
+        .await?;
     a.wait_new(&full_c, full0, 90).await?;
-    let b0 = a.count(&backup_added);
-    // timer: max-metric on-startup 60s
-    a.assert_quiet(&backup_added, b0, 10).await?;
-    // Still inside the period: the quiet window above proved something.
-    c.assert_absent(&changed(false, "expired"), exp0).await?;
-    c.wait_new(&changed(false, "expired"), exp0, 90).await?;
-    a.wait_new(&backup_added, b0, 60).await?;
-    a.assert_absent(&primary_removed, primary_removed0).await?;
+    let b0 = a.events.cursor();
+    // Order, not a window (#2035): the lfa comes back only after router-c's on-startup
+    // period expired. One causal chain (c expires, re-originates, a installs), so
+    // a's `backup_added` cannot be received before c's `expired`.
+    let expired = c
+        .events
+        .next(exp0, "on-startup expired", 90, |e| {
+            crate::events::milestone_matches(e, max_metric, &changed(false, "expired"))
+        })
+        .await?;
+    let back = a
+        .events
+        .next(b0, "backup route re-added", 60, |e| backup_added.matches(e))
+        .await?;
+    anyhow::ensure!(
+        back.rx + std::time::Duration::from_millis(500) >= expired.rx,
+        "the lfa was re-added before router-c's on-startup max-metric expired"
+    );
+    a.assert_no_route_pat(primary_removed0, &primary_removed)?;
 
     log("restoring: router-c's max-metric off, eth0.0 back in the profile, loopback out");
     c.provision(&c_flags(&[
@@ -7724,22 +8437,29 @@ pub async fn ospfv3_stub_router(w: &mut World) -> anyhow::Result<()> {
         "0",
     ]))
     .await?;
-    let (fa0, fb0) = (
-        a.count("ospfv3 link driver started link=eth0.0"),
-        b.count("ospfv3 link driver started link=eth0.0"),
-    );
+    let (fa0, fb0) = (a.events.cursor(), b.events.cursor());
     a.provision_flags(&with_base(A, ospfv3(OSPFV3_ADDRESS_A, OSPFV3_ROUTER_ID)))
         .await?;
     b.provision_flags(&with_base(B, ospfv3(OSPFV3_ADDRESS_B, OSPFV3_ROUTER_ID_B)))
         .await?;
-    a.wait_new("ospfv3 link driver started link=eth0.0", fa0, 60)
-        .await?;
-    b.wait_new("ospfv3 link driver started link=eth0.0", fb0, 60)
-        .await?;
-    let removed0 = a.count(&primary_removed);
+    a.wait_ms(
+        fa0,
+        "ospfv3-link-driver-started",
+        &[("link".to_string(), "eth0.0".to_string())],
+        60,
+    )
+    .await?;
+    b.wait_ms(
+        fb0,
+        "ospfv3-link-driver-started",
+        &[("link".to_string(), "eth0.0".to_string())],
+        60,
+    )
+    .await?;
+    let removed0 = a.events.cursor();
     b.provision(&["--clear-ospfv3-loopback-profile", OSPFV3_PROFILE])
         .await?;
-    a.wait_new(&primary_removed, removed0, 60).await
+    a.wait_route_pat(removed0, &primary_removed, 60).await
 }
 
 /// #618 (requires `ospfv3-dr`): `eth1` (a veth) carries two VLAN subinterfaces,
@@ -7814,10 +8534,8 @@ pub async fn ospfv3_vlan_nexthop_move(w: &mut World) -> anyhow::Result<()> {
             .await?;
     }
     for tag in OSPFV3_VLAN_TAGS {
-        a.wait(&format!(
-            "ospfv3 neighbor reached full link=eth1.{tag} neighbor={OSPFV3_ROUTER_ID_B}"
-        ))
-        .await?;
+        a.wait_full("ospfv3", &format!("link=eth1.{tag}"), OSPFV3_ROUTER_ID_B)
+            .await?;
     }
 
     // Only the loopback's first IPv6 address is originated: drop the one
@@ -7825,8 +8543,15 @@ pub async fn ospfv3_vlan_nexthop_move(w: &mut World) -> anyhow::Result<()> {
     let _ = b
         .provision(&["--loopback-remove-address", OSPFV3_LFA_LOOPBACK_ADDRESS])
         .await;
-    let primary = format!("added route prefix={prefix}.*source=Some(Ospf) backup=false");
-    let p0 = a.count(&primary);
+    let primary = RoutePat {
+        prefix,
+        installed: true,
+        source: Some("Ospf"),
+        next_hops: None,
+        backup: Some(false),
+        discard: None,
+    };
+    let p0 = a.events.cursor();
     b.provision(&[
         "--ospfv3-loopback-address",
         prefix,
@@ -7834,7 +8559,7 @@ pub async fn ospfv3_vlan_nexthop_move(w: &mut World) -> anyhow::Result<()> {
         OSPFV3_PROFILE,
     ])
     .await?;
-    a.wait_new(&primary, p0, 60).await?;
+    a.wait_route_pat(p0, &primary, 60).await?;
 
     // The move: one replace of the installed route, then quiet.
     let replaced = format!("added route prefix={prefix}.*backup=false.* replaced=true");
@@ -7982,7 +8707,7 @@ pub async fn ospf_passive(w: &mut World) -> anyhow::Result<()> {
     a.assert_absent(&events, a.count(&events)).await?;
 
     log("clearing passive: the link starts in place");
-    let adv1 = a.count(&advertised);
+    let adv1 = a.events.cursor();
     a.provision_flags(&flags(&["--ospf-passive", "false"]))
         .await?;
     a.wait(&started).await?;
@@ -7991,7 +8716,13 @@ pub async fn ospf_passive(w: &mut World) -> anyhow::Result<()> {
     a.provision_flags(&flags(&["--ospf-passive", "true"]))
         .await?;
     a.wait(&stopped).await?;
-    a.wait_new(&advertised, adv1, 60).await?;
+    a.wait_ms(
+        adv1,
+        "ospf-passive-interface-advertised",
+        &[("attach_point".to_string(), link.clone())],
+        60,
+    )
+    .await?;
 
     a.provision_flags(&strings(&[
         "--address",
@@ -8037,7 +8768,7 @@ pub async fn ospf_p2mp(w: &mut World) -> anyhow::Result<()> {
     );
 
     let (p0, q0, bq0) = (
-        a.count(&full_p2p(OSPF_ROUTER_ID_B)),
+        a.events.cursor(),
         a.count(&full_bridge(OSPF_ROUTER_ID_B)),
         b.count(&full_bridge(OSPF_ROUTER_ID)),
     );
@@ -8046,7 +8777,8 @@ pub async fn ospf_p2mp(w: &mut World) -> anyhow::Result<()> {
         .await?;
     b.provision_flags(&with_base(B, set(OSPF_ROUTER_ID_B, "point-to-multipoint")))
         .await?;
-    a.wait_new(&full_p2p(OSPF_ROUTER_ID_B), p0, 90).await?;
+    a.wait_full_since(p0, "ospf", "eth0.0", OSPF_ROUTER_ID_B, 90)
+        .await?;
     a.wait_new(&full_bridge(OSPF_ROUTER_ID_B), q0, 90).await?;
     // No election ever runs on a point-to-multipoint link. (The baseline is
     // taken once both ends have restarted: router-b was still broadcast, and
@@ -8068,8 +8800,15 @@ pub async fn ospf_p2mp(w: &mut World) -> anyhow::Result<()> {
     }
 
     let lo = OSPF_SPF_LOOPBACK_ADDRESS;
-    let route = format!("added route prefix={lo}.*source=Some(Ospf)");
-    let r0 = a.count(&route);
+    let route = RoutePat {
+        prefix: lo,
+        installed: true,
+        source: Some("Ospf"),
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    let r0 = a.events.cursor();
     b.provision(&[
         "--loopback-address",
         lo,
@@ -8077,17 +8816,18 @@ pub async fn ospf_p2mp(w: &mut World) -> anyhow::Result<()> {
         OSPF_PROFILE,
     ])
     .await?;
-    a.wait_new(&route, r0, 60).await?;
+    a.wait_route_pat(r0, &route, 60).await?;
     b.provision(&["--clear-ospf-loopback-profile"]).await?;
     a.wait_ospf_route_gone(lo, 15).await?;
 
     log("clearing the network-type override: point-to-point and the bridge election are back");
-    let (p0, dr0) = (a.count(&full_p2p(OSPF_ROUTER_ID_B)), b.count(&became_dr));
+    let (p0, dr0) = (a.events.cursor(), b.count(&became_dr));
     a.provision_flags(&with_base(A, set(OSPF_ROUTER_ID, "clear")))
         .await?;
     b.provision_flags(&with_base(B, set(OSPF_ROUTER_ID_B, "clear")))
         .await?;
-    a.wait_new(&full_p2p(OSPF_ROUTER_ID_B), p0, 90).await?;
+    a.wait_full_since(p0, "ospf", "eth0.0", OSPF_ROUTER_ID_B, 90)
+        .await?;
     b.wait_new(&became_dr, dr0, 60).await?;
     a.wait_ospf_route_gone(&stub, 10).await
 }
@@ -8324,8 +9064,7 @@ pub async fn ospf_remote_lfa(w: &mut World) -> anyhow::Result<()> {
     let via_e =
         format!("added route prefix={b_prefix} gateway={RLFA_RING_PREFIX}.5.1 .*backup=false");
     let via_e0 = a.count(&via_e);
-    let absent = "ospf link kernel interface down link=eth1.0 .*reason=absent";
-    let absent0 = a.count(absent);
+    let absent0 = a.events.cursor();
     let filter = format!("ip proto 4 and dst host {d_lo}");
     let tcpdump = ["timeout", "30", "tcpdump", "-c", "1", "-ni", "any", &filter];
     // The ping starts before the cut and runs across it: one started after
@@ -8359,9 +9098,18 @@ pub async fn ospf_remote_lfa(w: &mut World) -> anyhow::Result<()> {
 
     // SPF reconverges: the primary moves to router-e and, the ring now being
     // a line, no backup is left.
-    a.wait_new(absent, absent0, 5).await?;
+    a.wait_ms(
+        absent0,
+        "ospf-link-kernel-interface-down",
+        &[
+            ("link".to_string(), "eth1.0".to_string()),
+            ("reason".to_string(), "absent".to_string()),
+        ],
+        5,
+    )
+    .await?;
     a.wait_new(&via_e, via_e0, 15).await?;
-    a.wait(&format!("removed route prefix={b_prefix} .*backup=true"))
+    a.wait_route(&b_prefix, false, None, None, Some(true), None)
         .await?;
 
     // The link back: the direct primary and the tunnel backup return.
@@ -8510,7 +9258,13 @@ async fn bfd_scenario(w: &mut World, s: BfdScenario) -> anyhow::Result<()> {
     b.provision_flags(&with(&s.base_b, &[on.clone(), s.loopback.clone()].concat()))
         .await?;
     a.wait_new(&up, 0, 30).await?;
-    b.wait("bfd session up peer=").await?;
+    b.wait_ms(
+        crate::events::Cursor::START,
+        "bfd-session-up",
+        &[("peer".to_string(), String::new())],
+        90,
+    )
+    .await?;
     a.wait_new(&add, 0, 60).await?;
     a.assert_absent(&torn, torn_a).await?;
     quiet_settled(b, &torn, torn_b).await?;
@@ -8894,10 +9648,7 @@ pub async fn ospf_forged_lsa(w: &mut World) -> anyhow::Result<()> {
     }
     both_full_p2p(a, b).await?;
     for (x, peer) in [(a, OSPFV3_ROUTER_ID_B), (b, OSPFV3_ROUTER_ID)] {
-        x.wait(&format!(
-            "ospfv3 neighbor reached full link=eth0.0 neighbor={peer}"
-        ))
-        .await?;
+        x.wait_full("ospfv3", "link=eth0.0", peer).await?;
     }
     forge(
         w,
@@ -9056,10 +9807,7 @@ pub async fn ospf_max_lsa(w: &mut World) -> anyhow::Result<()> {
     b.provision_flags(&with_base(B, fb)).await?;
     both_full_p2p(a, b).await?;
     for (x, peer) in [(a, OSPFV3_ROUTER_ID_B), (b, OSPFV3_ROUTER_ID)] {
-        x.wait(&format!(
-            "ospfv3 neighbor reached full link=eth0.0 neighbor={peer}"
-        ))
-        .await?;
+        x.wait_full("ospfv3", "link=eth0.0", peer).await?;
     }
     w.dock.ensure_helper_image(PYTHON_HELPER_IMAGE).await?;
     tokio::time::sleep(Duration::from_secs(3)).await;
@@ -9260,7 +10008,7 @@ pub async fn ospf_throttle(w: &mut World) -> anyhow::Result<()> {
     a.wait(&reorig_pat).await?;
     let sched = "ospf spf scheduled";
     let sched0 = b.count(sched);
-    let long0 = b.count("ospf spf scheduled delay_ms=5000");
+    let long0 = b.events.cursor();
     // #1669: the Type-5 changes reach router-b ~10 s apart (MinLSInterval and
     // the origination tick), exactly the default 10 s hold-down, so the
     // throttle fell back to `quiet` at random and never reached the long
@@ -9282,8 +10030,13 @@ pub async fn ospf_throttle(w: &mut World) -> anyhow::Result<()> {
         a.provision_flags(&flags).await?;
         a.wait_new(&reorig_pat, before, 60).await?;
     }
-    b.wait_new("ospf spf scheduled delay_ms=5000", long0, 30)
-        .await?;
+    b.wait_ms(
+        long0,
+        "ospf-spf-scheduled",
+        &[("delay_ms".to_string(), "5000".to_string())],
+        30,
+    )
+    .await?;
     let scheduled = b.count(sched) - sched0;
     anyhow::ensure!(
         scheduled <= FLAPS * 2,
@@ -9481,10 +10234,7 @@ pub async fn ospf_sr(w: &mut World) -> anyhow::Result<()> {
         .await?;
     both_full_p2p(a, b).await?;
     let link = format!("link=broadcast-domain:{BD}");
-    c.wait(&format!(
-        "ospf neighbor reached full {link} neighbor={OSPF_ROUTER_ID_B}"
-    ))
-    .await?;
+    c.wait_full("ospf", &link, OSPF_ROUTER_ID_B).await?;
 
     // The interfaces exist now: MPLS input on all of them, platform labels
     // before ribd reads them (it re-applies every 10 s).

@@ -58,7 +58,13 @@ pub(super) async fn run_provision_ok(w: &World, auth: &[&str]) -> anyhow::Result
 /// a wrong password is refused. Requires `up` (and `established`) to have run.
 pub async fn pki(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
-    a.wait("ipc certificate authority ready").await?;
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "ipc-certificate-authority-ready",
+        &[],
+        90,
+    )
+    .await?;
     a.wait(&identity("ipc identity loaded", "", "configd", ""))
         .await?;
     a.wait(&identity("nos-ribd starting", "table=rt1 ", "ribd", "rt1"))
@@ -78,7 +84,13 @@ pub async fn pki(w: &mut World) -> anyhow::Result<()> {
         bail!("{classical} IPC handshakes negotiated a key exchange other than X25519MLKEM768");
     }
     // The REST listener is certified separately, by the REST CA.
-    a.wait("issued a REST listener certificate").await?;
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "issued-a-rest-listener-certificate",
+        &[],
+        90,
+    )
+    .await?;
 
     log("logging in with the wrong password (must be refused)");
     let rejected = a.count(&format!("login rejected user=\"{E2E_USER}\""));
@@ -371,7 +383,7 @@ pub async fn aaa(w: &mut World) -> anyhow::Result<()> {
             &[],
         )
         .await?;
-    let silent = a.count("no radius server answered");
+    let silent = a.events.cursor();
     let (code, out) = run_provision(
         w,
         &["--login-user", "rad-admin", "--login-password", "pw-admin"],
@@ -380,7 +392,8 @@ pub async fn aaa(w: &mut World) -> anyhow::Result<()> {
     if code == 0 {
         bail!("a reply without Message-Authenticator must fail the login: {out}");
     }
-    a.wait_new("no radius server answered", silent, 15).await?;
+    a.wait_ms(silent, "no-radius-server-answered", &[], 15)
+        .await?;
     a.edit(|c| {
         c.aaa.servers[0].require_message_authenticator = Some(false);
         Ok(())
@@ -397,12 +410,13 @@ pub async fn aaa(w: &mut World) -> anyhow::Result<()> {
 
     log("with the server gone the local user logs in");
     w.dock.container_remove(RADIUS_STUB).await;
-    let silent = a.count("no radius server answered");
+    let silent = a.events.cursor();
     let (code, out) = provision_as(w, E2E_PASSWORD).await?;
     if code != 0 || !out.contains("provisioning complete") {
         bail!("a silent RADIUS server must fall back to local, got exit {code}: {out}");
     }
-    a.wait_new("no radius server answered", silent, 15).await?;
+    a.wait_ms(silent, "no-radius-server-answered", &[], 15)
+        .await?;
 
     log("#1155: TACACS+ login, authorization and accounting");
     tacacs(w).await?;
@@ -828,7 +842,7 @@ async fn login_policy(w: &World) -> anyhow::Result<()> {
     log("login-policy max-failures 2 is applied live by nos-restd and nos-watchdogd");
     let (rest, broker) = (
         a.count("login policy applied max_failures=2 window_secs=30"),
-        a.count("broker login policy applied max_failures=2"),
+        a.events.cursor(),
     );
     a.edit(set(2, 30)).await?;
     a.wait_new(
@@ -837,8 +851,13 @@ async fn login_policy(w: &World) -> anyhow::Result<()> {
         30,
     )
     .await?;
-    a.wait_new("broker login policy applied max_failures=2", broker, 30)
-        .await?;
+    a.wait_ms(
+        broker,
+        "broker-login-policy-applied",
+        &[("max_failures".to_string(), "2".to_string())],
+        30,
+    )
+    .await?;
 
     log("two failed logins lock the user out");
     let locked = a.count("login lockout started user=\"lockme\"");
@@ -1185,8 +1204,8 @@ async fn revoke_restarted_daemon(w: &World) -> anyhow::Result<()> {
     let snapshot = "sent initial bgp route snapshot to nos-ribd";
     let (revocations, updates, ribds, snapshots, released, removed) = (
         a.count(revoked),
-        a.count("ipc crl updated entries="),
-        a.count("nos-ribd starting"),
+        a.events.cursor(),
+        a.events.cursor(),
         a.count(snapshot),
         a.count(HOLD_RELEASED),
         a.count("removed route"),
@@ -1197,8 +1216,14 @@ async fn revoke_restarted_daemon(w: &World) -> anyhow::Result<()> {
         .await
         .context("killing nos-ribd")?;
     a.wait_new(revoked, revocations, 30).await?;
-    a.wait_new("ipc crl updated entries=", updates, 30).await?;
-    a.wait_new("nos-ribd starting", ribds, 30).await?;
+    a.wait_ms(
+        updates,
+        "ipc-crl-updated",
+        &[("entries".to_string(), String::new())],
+        30,
+    )
+    .await?;
+    a.wait_ms(ribds, "nos-ribd-starting", &[], 30).await?;
     // #718: with no route change at all, nos-bgpd notices the closed push
     // connection, reconnects and re-sends its snapshot; the startup hold
     // (#654) kept the kernel route, so nothing is re-added, and the hold is
@@ -1270,24 +1295,30 @@ pub async fn pki_rotation(w: &mut World) -> anyhow::Result<()> {
     let (pushed, empty, updates) = (
         a.count(PUSHED_CRL),
         a.count(PUSHED_EMPTY),
-        a.count("ipc crl updated entries="),
+        a.events.cursor(),
     );
     let (snapshots, released, removed, ribds) = (
         a.count(snapshot),
         a.count(HOLD_RELEASED),
         a.count("removed route"),
-        a.count("nos-ribd starting"),
+        a.events.cursor(),
     );
     log("killing router-a's nos-ribd; the watchdog restarts it with a fresh identity");
     w.dock
         .kill_process("router-a", "nos-ribd")
         .await
         .context("killing nos-ribd")?;
-    a.wait_new("nos-ribd starting", ribds, 30).await?;
+    a.wait_ms(ribds, "nos-ribd-starting", &[], 30).await?;
     // The revocation reaches the children as a CRL-carrying frame, and the
     // rotations after it go back to empty frames (#858).
     a.wait_new(PUSHED_CRL, pushed, 30).await?;
-    a.wait_new("ipc crl updated entries=", updates, 30).await?;
+    a.wait_ms(
+        updates,
+        "ipc-crl-updated",
+        &[("entries".to_string(), String::new())],
+        30,
+    )
+    .await?;
     a.wait_new(PUSHED_EMPTY, empty, PKI_ROTATE_EVERY_SECS * 3)
         .await?;
 

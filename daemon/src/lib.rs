@@ -12,3 +12,6 @@ pub mod ipc;
 pub mod liveness;
 pub mod vrf;
 pub mod watchdog;
+
+/// Typed-event emitter (#2035), re-exported so a daemon needs no `nos-log-client` dependency of its own.
+pub use nos_log_client::emit;

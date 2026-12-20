@@ -464,6 +464,8 @@ impl ConfigStore {
         let pending = subs.keys().copied().collect();
         let seq = self.0.seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         self.0.unsaved_tx.send_replace(true);
+        // The commit number the e2e harness orders on (#2035): `seq` is it.
+        nos_log_client::emit(nos_proto::EventKind::ConfigCommitted { commit: seq });
         self.0
             .factory_default
             .store(false, std::sync::atomic::Ordering::SeqCst);
@@ -964,7 +966,7 @@ impl ConfigStore {
             return;
         }
         let Some(p) = pending.take() else { return };
-        warn!(committer = ?p.committer, "confirmed commit not confirmed in time, rolling back");
+        warn!(committer = ?p.committer, evt = "confirmed-commit-not-confirmed-in-time-rolling-back", "confirmed commit not confirmed in time, rolling back");
         if let Err(e) = self.revert(p.prev, "auto-rollback", &p.committer).await {
             warn!(error = %e, "automatic rollback failed");
         }
@@ -1075,7 +1077,7 @@ impl ConfigStore {
         }
 
         let prev = std::mem::replace(&mut *running, Arc::clone(&config));
-        info!(transaction = %name, "config committed");
+        info!(transaction = %name, evt = "config-committed", "config committed");
         if let Some(h) = &self.0.history {
             h.push(Arc::clone(&prev), kind, actor);
         }

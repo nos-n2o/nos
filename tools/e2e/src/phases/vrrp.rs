@@ -1,7 +1,5 @@
 //! `vrrp` (#1766): `nos-vrrpd` on a LAN shared by both routers and a host.
 
-use std::time::Duration;
-
 use anyhow::{bail, Context};
 use serde_json::Value;
 
@@ -117,14 +115,17 @@ async fn has_addr(w: &World, router: &str, ip: &str) -> anyhow::Result<bool> {
     Ok(netns(w, router, &["ip", "-br", "addr"]).await?.contains(ip))
 }
 
+/// `eth1.0` vrid `VRID` IPv4 became active (the typed twin of the log line, #2035).
+fn b_active_ev(e: &nos_proto::TelemetryEvent) -> bool {
+    matches!(&e.kind, nos_proto::EventKind::VrrpStateChanged { interface, vrid, family, state }
+        if interface == "eth1.0" && *vrid == VRID && family == "ipv4" && state == "active")
+}
+
 async fn wait_addr(w: &World, router: &str, ip: &str, on: bool) -> anyhow::Result<()> {
-    for _ in 0..20 {
-        if has_addr(w, router, ip).await? == on {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!("{router}: {ip} present={} after 20 s, wanted {on}", !on)
+    crate::poll::until(20, &format!("{router}: {ip} present={on}"), || async {
+        Ok((has_addr(w, router, ip).await? == on).then_some(()))
+    })
+    .await
 }
 
 pub async fn vrrp(w: &mut World) -> anyhow::Result<()> {
@@ -170,8 +171,6 @@ pub async fn vrrp(w: &mut World) -> anyhow::Result<()> {
         bail!("host setup: {out}");
     }
 
-    let changed = "vrrp state changed";
-    let b_active = format!("{changed} interface=eth1.0 vrid={VRID} family=ipv4 state=active");
     a.edit(|c| lan(c, "198.18.60.2/24", "2001:db8:60::2/64", 200, true))
         .await?;
     b.edit(|c| lan(c, "198.18.60.3/24", "2001:db8:60::3/64", 100, false))
@@ -233,16 +232,18 @@ pub async fn vrrp(w: &mut World) -> anyhow::Result<()> {
     }
 
     log("graceful stop of router-a's nos-vrrpd: router-b takes over at once, router-a preempts back");
-    let base = b.count(&b_active);
+    let cur = b.events.cursor();
     w.dock
         .signal_process("router-a", "nos-vrrpd", "-INT")
         .await?;
-    b.wait_new(&b_active, base, 20).await?;
+    b.events
+        .next(cur, "router-b vrrp active", 20, b_active_ev)
+        .await?;
     wait_vrrp(a, "active", 40).await?;
     wait_vrrp(b, "backup", 20).await?;
 
     log("the tracked link goes down: router-a drops to 50, router-b takes over");
-    let base = b.count(&b_active);
+    let cur = b.events.cursor();
     a.edit(|c| {
         if let Some(i) = c.interfaces.iter_mut().find(|i| i.name == "eth2") {
             i.shutdown = true;
@@ -250,7 +251,9 @@ pub async fn vrrp(w: &mut World) -> anyhow::Result<()> {
         Ok(())
     })
     .await?;
-    b.wait_new(&b_active, base, 30).await?;
+    b.events
+        .next(cur, "router-b vrrp active", 30, b_active_ev)
+        .await?;
     wait_vrrp(b, "active", 20).await?;
     wait_vrrp(a, "backup", 20).await?;
     wait_addr(w, "router-b", VIP4, true).await?;
@@ -349,14 +352,12 @@ async fn broadcast_domain(w: &World, a: &Router) -> anyhow::Result<()> {
         })
     })
     .await?;
-    let mut fdb = String::new();
-    for _ in 0..15 {
-        fdb = netns(w, "router-a", &["bridge", "fdb", "show"]).await?;
-        if fdb.contains(BD_VMAC) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
+    let fdb = crate::poll::until(15, "the virtual MAC in the bridge fdb", || async {
+        let out = netns(w, "router-a", &["bridge", "fdb", "show"]).await?;
+        Ok(out.contains(BD_VMAC).then_some(out))
+    })
+    .await
+    .unwrap_or_default();
     if !fdb
         .lines()
         .any(|l| l.contains(BD_VMAC) && l.contains("permanent"))

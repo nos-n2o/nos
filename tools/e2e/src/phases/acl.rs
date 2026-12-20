@@ -168,16 +168,18 @@ async fn check_clear(a: &Router) -> anyhow::Result<()> {
     let bytes = |acl: &serde_json::Value| rule_of(acl, "d-bgp").and_then(|r| r["bytes"].as_u64());
     let acl = wait_d_bgp_counted(a).await?;
     let before = bytes(&acl).ok_or_else(|| anyhow::anyhow!("no d-bgp bytes: {acl}"))?;
-    let (cleared, est) = (
-        a.count("acl counters cleared acl=EDGE"),
-        a.count(ESTABLISHED),
-    );
+    let (cleared, est) = (a.events.cursor(), a.count(ESTABLISHED));
     let body = a
         .rest_expect(Method::POST, "/v1/acl/EDGE/counters/clear", None, 200)
         .await?;
     anyhow::ensure!(body.contains("\"cleared\":1"), "clear reply: {body}");
-    a.wait_new("acl counters cleared acl=EDGE", cleared, 30)
-        .await?;
+    a.wait_ms(
+        cleared,
+        "acl-counters-cleared",
+        &[("acl".to_string(), "EDGE".to_string())],
+        30,
+    )
+    .await?;
     let acl = a
         .rest_expect(Method::GET, "/v1/acl/EDGE", None, 200)
         .await?;

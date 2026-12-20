@@ -4,6 +4,7 @@ use reqwest::Method;
 
 use super::bfd::{bfd_route, session_is, tc};
 use crate::consts::*;
+use crate::events::RoutePat;
 use crate::router::{log, strings, Router, A, B};
 use crate::world::World;
 
@@ -110,8 +111,20 @@ pub async fn bfd_echo(w: &mut World) -> anyhow::Result<()> {
     );
     super::frr::frr_start(w, "router-f", NET, IP_G.s(), &["bfdd"], "", &conf).await?;
     a.provision(&bfd_route(BFD_PREFIX_F, IP_G.s())).await?;
-    a.wait(&format!("bfd session up peer={IP_G}")).await?;
-    a.wait(&format!("bfd echo active peer={IP_G}")).await?;
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "bfd-session-up",
+        &[("peer".to_string(), IP_G.to_string())],
+        90,
+    )
+    .await?;
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "bfd-echo-active",
+        &[("peer".to_string(), IP_G.to_string())],
+        90,
+    )
+    .await?;
     echo_running(a, IP_G.s(), 20).await?;
     session_is(a, IP_G.s(), "Up", None, 5).await?;
     w.dock.container_remove("router-f").await;
@@ -157,7 +170,14 @@ pub async fn bfd_echo_unaffiliated(w: &mut World) -> anyhow::Result<()> {
     let up = format!("bfd session up peer={IP_B}");
     let failed = format!("bfd session down peer={IP_B} diag=echo-function-failed");
     let added = format!("added route prefix={BFD_PREFIX_B} gateway={IP_B}");
-    let removed = format!("removed route prefix={BFD_PREFIX_B}");
+    let removed = RoutePat {
+        prefix: BFD_PREFIX_B,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
 
     log("looped Control packets bring the session Up and the route in");
     a.wait(&up).await?;
@@ -178,7 +198,7 @@ pub async fn bfd_echo_unaffiliated(w: &mut World) -> anyhow::Result<()> {
     log("dropping UDP 3785 on router-a: Down by echo-function-failed, route withdrawn");
     let (n_failed, n_removed, n_up, n_added) = (
         a.count(&failed),
-        a.count(&removed),
+        a.events.cursor(),
         a.count(&up),
         a.count(&added),
     );
@@ -194,7 +214,7 @@ pub async fn bfd_echo_unaffiliated(w: &mut World) -> anyhow::Result<()> {
     let result = async {
         dropped?;
         a.wait_new(&failed, n_failed, 5).await?;
-        a.wait_new(&removed, n_removed, 5).await?;
+        a.wait_route_pat(n_removed, &removed, 5).await?;
         session_is(a, IP_B.s(), "Down", Some("EchoFunctionFailed"), 5).await
     }
     .await;

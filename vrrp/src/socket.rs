@@ -88,11 +88,22 @@ pub async fn run_with<P: Port>(mut inp: Inputs, open: impl Fn(&VrCfg) -> std::io
     let _ = inp.pusher.set(&id, false).await;
 }
 
+/// The typed twin of the `vrrp state changed` line (#2035).
+fn emit_state(cfg: &VrCfg, state: &str) {
+    nos_daemon::emit(nos_proto::EventKind::VrrpStateChanged {
+        interface: cfg.vr.attach.to_string(),
+        vrid: cfg.vr.group.vrid,
+        family: cfg.family().to_string(),
+        state: state.to_string(),
+    });
+}
+
 async fn act<P: Port>(inp: &Inputs, m: &Machine, cfg: &VrCfg, sock: &P, actions: Vec<Action>) {
     for a in actions {
         match a {
             Action::BecomeActive => {
                 info!(interface = %cfg.vr.attach, vrid = cfg.vr.group.vrid, family = %cfg.family(), state = %nos_proto::VrrpState::Active, "vrrp state changed");
+                emit_state(cfg, &nos_proto::VrrpState::Active.to_string());
                 if !inp.pusher.set(&cfg.id(), true).await {
                     warn!(
                         vrid = cfg.vr.group.vrid,
@@ -103,6 +114,7 @@ async fn act<P: Port>(inp: &Inputs, m: &Machine, cfg: &VrCfg, sock: &P, actions:
             Action::BecomeBackup => {
                 if m.transitions > 0 {
                     info!(interface = %cfg.vr.attach, vrid = cfg.vr.group.vrid, family = %cfg.family(), state = %m.state, "vrrp state changed");
+                    emit_state(cfg, &m.state.to_string());
                 }
                 let _ = inp.pusher.set(&cfg.id(), false).await;
             }

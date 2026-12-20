@@ -5,8 +5,6 @@
 //! relay's `giaddr`, so only the circuit id of option 82 finds the link.
 //! DHCPv6 and a second VRF are not run here (the lab network has no IPv6).
 
-use std::time::Duration;
-
 use anyhow::bail;
 use base64::Engine as _;
 use reqwest::Method;
@@ -41,13 +39,14 @@ async fn start_stub(w: &World, no_echo: bool) -> anyhow::Result<()> {
     w.dock
         .start_nos_tool(ZTP_STUB, NET, IP_ZTP_STUB.s(), &argv, &[])
         .await?;
-    for _ in 0..40 {
-        if w.dock.logs(ZTP_STUB).await?.contains("ztp-stub up") {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
-    bail!("{ZTP_STUB} never came up")
+    crate::poll::until(20, &format!("{ZTP_STUB} comes up"), || async {
+        Ok(w.dock
+            .logs(ZTP_STUB)
+            .await?
+            .contains("ztp-stub up")
+            .then_some(()))
+    })
+    .await
 }
 
 /// One client exchange on router-b: `(exit code, output)`.
@@ -97,15 +96,13 @@ pub async fn dhcp_relay(w: &mut World) -> anyhow::Result<()> {
         .await?;
 
     log("a client on the far link gets a lease through the relay");
-    let mut out = String::new();
-    for _ in 0..15 {
+    // Each try is a fresh DHCP exchange: the poll retries until an ack.
+    let out = crate::poll::until(30, "a client ack", || async {
         let (code, o) = client(w).await?;
-        out = o;
-        if code == 0 && out.contains("client ack") {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(2)).await;
-    }
+        Ok((code == 0 && o.contains("client ack")).then_some(o))
+    })
+    .await
+    .unwrap_or_default();
     if !out.contains(&format!("client offer yiaddr={LEASE} opt82=false"))
         || !out.contains(&format!("client ack yiaddr={LEASE} opt82=false"))
     {

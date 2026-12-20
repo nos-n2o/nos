@@ -34,4 +34,4 @@ s.bind(("eth2", 0x8809))
 tag = struct.pack(">HH", 0x8100, 100) if sys.argv[1:] == ["tagged"] else b""
 for _ in range(4 if tag else 10):
     s.send(dst + mac + tag + struct.pack(">H", 0x8809) + pdu)
-    time.sleep(1)
+    time.sleep(1)  # pace: send interval is the stimulus

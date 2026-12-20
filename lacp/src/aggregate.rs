@@ -607,11 +607,11 @@ async fn selection_loop(
         let verdict = selection::select(&candidates, max, &prev.selected);
         for interface in &verdict.standby {
             if !prev.standby.contains(interface) {
-                info!(aggregate = %aggregate, interface = %interface, "lacp standby");
+                info!(aggregate = %aggregate, interface = %interface, evt = "lacp-standby", "lacp standby");
             }
         }
         for interface in verdict.selected.intersection(&prev.standby) {
-            info!(aggregate = %aggregate, interface = %interface, "lacp standby promoted");
+            info!(aggregate = %aggregate, interface = %interface, evt = "lacp-standby-promoted", "lacp standby promoted");
         }
         for (interface, (sel_tx, standby_tx)) in selected_txs.lock().unwrap().iter() {
             set_if_changed(sel_tx, verdict.selected.contains(interface));
@@ -704,7 +704,7 @@ async fn selection_loop(
         let agreement = resolved.agreement;
         if last_agreement != Some(agreement) {
             let (state, reason) = agreement.label();
-            info!(aggregate = %aggregate, state = %state, reason = %reason, "lacp conversation agreement");
+            info!(aggregate = %aggregate, state = %state, reason = %reason, evt = "lacp-conversation-agreement", "lacp conversation agreement");
             last_agreement = Some(agreement);
         }
 
@@ -759,7 +759,7 @@ async fn selection_loop(
             }
             if let Some(new) = &picked.chosen {
                 let secs = fb_cfg.get(new).map_or(0, |c| c.1.as_secs());
-                info!(interface = %new, timeout = secs, "lacp fallback active");
+                info!(interface = %new, timeout = secs, evt = "lacp-fallback-active", "lacp fallback active");
             }
             fallback_current.lock().unwrap().clone_from(&picked.chosen);
         }
@@ -842,7 +842,7 @@ async fn push(
     last: Option<&Want>,
 ) -> bool {
     if last.is_none_or(|l| l.members != want.members) {
-        info!(aggregate = %aggregate, members = want.members.len(), "lacp reconciled aggregate members");
+        info!(aggregate = %aggregate, members = want.members.len(), evt = "lacp-reconciled-aggregate-members", "lacp reconciled aggregate members");
         let msg = LacpPush::Members(LacpAggregateMembers {
             aggregate: aggregate.to_string(),
             active_members: want.members.clone(),
@@ -866,7 +866,7 @@ async fn push(
     if last.is_none_or(|l| {
         l.conversations != want.conversations || l.discard_wrong != want.discard_wrong
     }) {
-        info!(aggregate = %aggregate, links = want.conversations.len(), discard_wrong = want.discard_wrong, "lacp conversations pushed");
+        info!(aggregate = %aggregate, links = want.conversations.len(), discard_wrong = want.discard_wrong, evt = "lacp-conversations-pushed", "lacp conversations pushed");
         let msg = LacpPush::Conversations(LacpAggregateConversations {
             aggregate: aggregate.to_string(),
             links: want.conversations.clone(),
@@ -881,8 +881,15 @@ async fn push(
     if last.map_or(want.esi.is_some(), |l| l.esi != want.esi) {
         if let Some(esi) = &want.esi {
             info!(aggregate = %aggregate, esi = %esi, "lacp derived esi");
+            nos_daemon::emit(nos_proto::EventKind::EsiDerived {
+                aggregate: aggregate.to_string(),
+                esi: esi.clone(),
+            });
         } else {
             info!(aggregate = %aggregate, "lacp derived esi withdrawn");
+            nos_daemon::emit(nos_proto::EventKind::EsiWithdrawn {
+                aggregate: aggregate.to_string(),
+            });
         }
         let msg = LacpPush::Esi(LacpAggregateEsi {
             aggregate: aggregate.to_string(),

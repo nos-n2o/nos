@@ -128,7 +128,7 @@ async fn run(
         }
         let mut last_sent = routes;
         let mut last_ilm = ilm;
-        debug!(table = %table, routes = last_sent.len(), "sent initial ospfv3 route snapshot to nos-ribd");
+        debug!(table = %table, routes = last_sent.len(), evt = "ospfv3-initial-route-snapshot", "sent initial ospfv3 route snapshot to nos-ribd");
 
         let changed = links.route_changed();
         loop {

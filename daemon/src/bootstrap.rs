@@ -52,6 +52,7 @@ pub fn init_tracing(
         ))
         .init();
     nos_log_client::install_panic_hook();
+    nos_log_client::emit(nos_proto::EventKind::DaemonReady);
 }
 
 #[cfg(test)]

@@ -406,7 +406,7 @@ impl Identity {
             .configs
             .store(Arc::new(configs(&self.0.roots, crl, &self.0.shared)?));
         crl.clone_into(&mut held);
-        info!(entries, "ipc crl updated");
+        info!(entries, evt = "ipc-crl-updated", "ipc crl updated");
         Ok(())
     }
 
@@ -691,7 +691,9 @@ pub(crate) fn rotate_from(
     loop {
         match Bundle::read_from(r) {
             Ok(Some(b)) => match id.update(&b) {
-                Ok(()) => info!(peer = ?id.peer(), "ipc identity rotated"),
+                Ok(()) => {
+                    info!(peer = ?id.peer(), evt = "ipc-identity-rotated", "ipc identity rotated");
+                }
                 Err(e) => warn!(error = %e, "ignoring bad identity rotation"),
             },
             Ok(None) => {

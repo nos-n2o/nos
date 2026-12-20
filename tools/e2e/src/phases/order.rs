@@ -99,6 +99,41 @@ pub fn units<'a>(members: &[&'a str], req: impl Fn(&str) -> Vec<&'a str>) -> Vec
     units
 }
 
+/// One unit per phase (#2035, fixtures): each of `members` after the leading
+/// `up`/`established` becomes `[its transitive Requires in member order.., itself]`,
+/// so a dependent phase runs on its own lab and its chain head only builds the state
+/// it needs (the head is a fixture). The leading unit comes first, as in [`units`].
+pub fn independent_units<'a>(
+    members: &[&'a str],
+    req: impl Fn(&str) -> Vec<&'a str>,
+) -> Vec<Vec<&'a str>> {
+    let lead = members
+        .iter()
+        .take_while(|m| matches!(**m, "up" | "established"))
+        .count();
+    let mut out: Vec<Vec<&str>> = vec![members[..lead].to_vec()];
+    for &m in &members[lead..] {
+        let mut need: HashSet<&str> = HashSet::new();
+        let mut todo = vec![m];
+        while let Some(x) = todo.pop() {
+            for r in req(x) {
+                if need.insert(r) {
+                    todo.push(r);
+                }
+            }
+        }
+        let mut unit: Vec<&str> = members[lead..]
+            .iter()
+            .copied()
+            .filter(|p| need.contains(p))
+            .collect();
+        unit.push(m);
+        out.push(unit);
+    }
+    out.retain(|u| !u.is_empty());
+    out
+}
+
 /// `NOS_E2E_SHUFFLE`: unset or empty is today's order; else a seed (u64).
 pub fn shuffle_seed(v: Option<&str>) -> anyhow::Result<Option<u64>> {
     match v.filter(|s| !s.is_empty()) {
@@ -164,6 +199,21 @@ mod tests {
         assert_eq!(u, vec![vec!["up", "established"], vec!["a", "x", "b", "z"]]);
         // No leading up/established: the first unit is empty and dropped.
         assert_eq!(units(&["x", "a"], req), vec![vec!["x"], vec!["a"]]);
+    }
+
+    #[test]
+    fn independent_units_repeat_the_chain_head_as_a_fixture() {
+        let u = independent_units(&["up", "established", "a", "x", "b", "d"], req);
+        assert_eq!(
+            u,
+            vec![
+                vec!["up", "established"],
+                vec!["a"],
+                vec!["x"],
+                vec!["a", "b"],
+                vec!["a", "b", "d"],
+            ]
+        );
     }
 
     #[test]

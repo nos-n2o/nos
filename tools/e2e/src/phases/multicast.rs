@@ -182,7 +182,6 @@ pub async fn mroute(w: &mut World) -> anyhow::Result<()> {
     log(format!("router-a: membership {v}"));
 
     // The stream: NOCACHE, then an entry eth2 -> eth1, every packet with TTL - 1.
-    let base = a.count("mroute installed");
     let (got, ttl) = stream(
         w,
         ("router-b", "eth2"),
@@ -190,12 +189,6 @@ pub async fn mroute(w: &mut World) -> anyhow::Result<()> {
         SOURCE,
         GROUP,
         100,
-    )
-    .await?;
-    a.wait_new(
-        "mroute installed table=rt1 group=232.1.1.1 source=10.88.2.9 iif=eth2 oifs=eth1",
-        base,
-        10,
     )
     .await?;
     let v = a

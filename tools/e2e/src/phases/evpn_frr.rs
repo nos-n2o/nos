@@ -125,9 +125,16 @@ async fn start(w: &mut World, es: bool) -> anyhow::Result<()> {
     .await?;
     w.a()?.provision_flags(&nos_flags(es)).await?;
     let a = w.a()?;
-    a.wait(&format!(
-        "vxlan device ready domain={EVPN_DOMAIN} vni={EVPN_VNI} vxlan=vx{EVPN_VNI}"
-    ))
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "vxlan-device-ready",
+        &[
+            ("domain".to_string(), EVPN_DOMAIN.to_string()),
+            ("vni".to_string(), EVPN_VNI.to_string()),
+            ("vxlan".to_string(), format!("vx{EVPN_VNI}")),
+        ],
+        90,
+    )
     .await?;
     Ok(())
 }

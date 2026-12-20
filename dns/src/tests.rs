@@ -11,11 +11,18 @@ use std::sync::Arc;
 /// A local DNS server: answers every A query of `known` with `ip`, others with
 /// NXDOMAIN; `tc` makes the UDP side truncate so the resolver must use TCP.
 async fn serve(known: &'static str, ip: [u8; 4], tc: bool) -> (Server, Arc<AtomicUsize>) {
-    let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    // The kernel picks the UDP port; the TCP listener needs the same number, which
+    // another process may hold (#2035). Take a fresh UDP port and try again: no sleep.
+    let (udp, tcp) = loop {
+        let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let port = udp.local_addr().unwrap().port();
+        match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+            Ok(tcp) => break (udp, tcp),
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {}
+            Err(e) => panic!("tcp bind on the udp port {port}: {e}"),
+        }
+    };
     let port = udp.local_addr().unwrap().port();
-    let tcp = tokio::net::TcpListener::bind(("127.0.0.1", port))
-        .await
-        .unwrap();
     let hits = Arc::new(AtomicUsize::new(0));
     let h = hits.clone();
     let answer = move |q: &[u8]| -> Vec<u8> {

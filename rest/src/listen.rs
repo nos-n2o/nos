@@ -140,9 +140,8 @@ impl Listener {
 
         let problem = match self.bind(&want).await {
             Ok(b) => {
-                info!(
-                    table = %self.table, vrf = %b.vrf, address = %want.address, port = want.port,
-                    "rest api listening"
+                info!(table = %self.table, vrf = %b.vrf, address = %want.address, port = want.port,
+                    evt = "rest-api-listening", "rest api listening"
                 );
                 *bound = Some(b);
                 last_problem.clear();
@@ -281,7 +280,7 @@ pub async fn serve(
                         .expect("log limiter")
                         .allow(peer.ip(), Instant::now());
                     if let Some(n) = allowed {
-                        warn!(%peer, error = %e, suppressed = n, "rest tls handshake failed");
+                        warn!(%peer, error = %e, suppressed = n, evt = "rest-tls-handshake-failed", "rest tls handshake failed");
                     }
                     return;
                 }

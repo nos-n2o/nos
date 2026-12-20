@@ -271,7 +271,7 @@ impl BgpRib {
     pub fn enable_soft_reconfig_live(&mut self, peer: IpAddr, enhanced: bool) {
         self.retained.enabled.insert(peer);
         if !enhanced {
-            info!(peer = %peer, "soft reconfiguration: retention enabled, route refresh requested");
+            info!(peer = %peer, evt = "soft-reconfiguration-retention-enabled-route-refresh-requested", "soft reconfiguration: retention enabled, route refresh requested");
             return;
         }
         let afs = self
@@ -281,7 +281,7 @@ impl BgpRib {
         for f in afs.into_iter().flatten() {
             self.retained.awaiting_eorr.insert((peer, f));
         }
-        info!(peer = %peer, "soft reconfiguration: retention enabled, route refresh requested");
+        info!(peer = %peer, evt = "soft-reconfiguration-retention-enabled-route-refresh-requested", "soft reconfiguration: retention enabled, route refresh requested");
     }
 
     /// An RFC 7313 `EoRR` for `family` arrived; logs once every awaited family
@@ -591,7 +591,7 @@ impl BgpRib {
                 .entry(peer)
                 .or_default()
                 .insert(k.clone(), route.clone());
-            warn!(peer = %peer, route_type = nlri.route_type(), route = %nlri, "evpn route rejected by import policy");
+            warn!(peer = %peer, route_type = nlri.route_type(), route = %nlri, evt = "evpn-route-rejected-by-import-policy", "evpn route rejected by import policy");
         } else {
             self.retained.take_evpn(peer, k);
             register_mobility(&mut self.mac_mobility, &route);

@@ -406,9 +406,8 @@ fn note_lls(cfg: &LinkConfig, id: Ipv4Addr, info: &mut NeighborInfo, lls: Option
         return;
     }
     if let Some(l) = &new {
-        info!(
-            link = %cfg.attach_point, neighbor = %id, eof = l.eof.unwrap_or(0),
-            "ospf lls received"
+        info!(link = %cfg.attach_point, neighbor = %id, eof = l.eof.unwrap_or(0),
+            evt = "ospf-lls-received", "ospf lls received"
         );
     }
     info.lls = new;
@@ -573,11 +572,31 @@ pub(super) fn handle_hello(
     } else {
         neighbor::step(old_state, neighbor::Event::HelloReceived { saw_self })
     };
+    // An accepted Hello: the steady-state checks of `nos-e2e` count these as protocol time.
+    nos_daemon::emit(nos_proto::EventKind::Milestone {
+        name: "ospf-hello-accepted".into(),
+        fields: vec![
+            ("link".into(), cfg.attach_point.clone()),
+            ("neighbor".into(), hello.router_id.to_string()),
+        ],
+    });
     if old_state == NeighborState::Down && new_state == NeighborState::Init {
         info!(link = %cfg.attach_point, neighbor = %hello.router_id, "ospf neighbor state changed to init");
+        nos_daemon::emit(nos_proto::EventKind::OspfNeighborState {
+            protocol: "ospf".into(),
+            link: cfg.attach_point.clone(),
+            neighbor: Some(hello.router_id.to_string()),
+            state: "init".into(),
+        });
     }
     if old_state != NeighborState::TwoWay && new_state == NeighborState::TwoWay {
         info!(link = %cfg.attach_point, neighbor = %hello.router_id, "ospf neighbor reached two-way");
+        nos_daemon::emit(nos_proto::EventKind::OspfNeighborState {
+            protocol: "ospf".into(),
+            link: cfg.attach_point.clone(),
+            neighbor: Some(hello.router_id.to_string()),
+            state: "two-way".into(),
+        });
     }
     if old_state != NeighborState::Init
         && new_state == NeighborState::Init
@@ -725,7 +744,7 @@ pub(super) fn mark_oob_started(
     adj: &AdjacencyData,
 ) {
     let deadline = Instant::now() + Duration::from_secs(u64::from(cfg.dead_interval));
-    info!(link = %cfg.attach_point, neighbor = %neighbor_id, "ospf lls resync started");
+    info!(link = %cfg.attach_point, neighbor = %neighbor_id, evt = "ospf-lls-resync-started", "ospf lls resync started");
     status.send_modify(|s| {
         if let Some(n) = s.neighbors.get_mut(&neighbor_id) {
             n.set_state(NeighborState::ExStart);
@@ -988,11 +1007,10 @@ pub(super) async fn handle_lsu(
                 continue;
             }
             store.mark_reflected(h.key());
-            info!(
-                link = %cfg.attach_point, neighbor = %lsu.router_id,
+            info!(link = %cfg.attach_point, neighbor = %lsu.router_id,
                 lsa_type = h.lsa_type, link_state_id = %h.link_state_id,
                 received_sequence_number = h.sequence_number,
-                "ospf self-originated lsa received with newer sequence, reoriginating"
+                evt = "ospf-self-originated-lsa-received-with-newer-sequence-reoriginating", "ospf self-originated lsa received with newer sequence, reoriginating"
             );
         }
         result
@@ -1007,6 +1025,15 @@ pub(super) async fn handle_lsu(
             advertising_router = %header.advertising_router, age = header.age,
             "ospf lsa installed"
         );
+        nos_daemon::emit(nos_proto::EventKind::OspfLsa {
+            protocol: "ospf".into(),
+            op: nos_proto::LsaOp::Installed,
+            lsa_type: u32::from(header.lsa_type),
+            link_state_id: header.link_state_id.to_string(),
+            advertising_router: header.advertising_router.to_string(),
+            neighbor: Some(lsu.router_id.to_string()),
+            link: Some(cfg.attach_point.clone()),
+        });
     }
     for grace in lsu
         .lsas
@@ -1123,8 +1150,13 @@ pub(super) fn finish_neighbor_event(
         }
         (s, NeighborState::Full) if s != NeighborState::Full => {
             info!(link = %cfg.attach_point, neighbor = %neighbor_id, "ospf neighbor reached full");
+            nos_daemon::emit(nos_proto::EventKind::OspfNeighborFull {
+                protocol: "ospf".into(),
+                link: cfg.attach_point.clone(),
+                neighbor: neighbor_id.to_string(),
+            });
             if in_grace(status, neighbor_id) {
-                info!(link = %cfg.attach_point, neighbor = %neighbor_id, "ospf helper: neighbor reformed, exiting grace early");
+                info!(link = %cfg.attach_point, neighbor = %neighbor_id, evt = "ospf-helper-neighbor-reformed-exiting-grace-early", "ospf helper: neighbor reformed, exiting grace early");
             }
         }
         _ => {}
@@ -1231,7 +1263,7 @@ pub(super) fn sync_all_drouters(socket: &LinkSocket, cfg: &LinkConfig, status: &
     );
     match socket.set_all_drouters(want) {
         Ok(true) => {
-            info!(link = %cfg.attach_point, joined = want, "ospf all-drouters membership changed");
+            info!(link = %cfg.attach_point, joined = want, evt = "ospf-all-drouters-membership-changed", "ospf all-drouters membership changed");
         }
         Ok(false) => {}
         Err(e) => {
@@ -1303,6 +1335,13 @@ pub(super) fn run_election(cfg: &LinkConfig, local_router_id: Ipv4Addr, status: 
         match new_interface_state {
             InterfaceState::Dr => {
                 info!(link = %cfg.attach_point, dr = %local_router_id, "ospf interface became dr");
+                nos_daemon::emit(nos_proto::EventKind::OspfInterfaceRole {
+                    protocol: "ospf".into(),
+                    link: cfg.attach_point.clone(),
+                    role: "dr".into(),
+                    dr: local_router_id.to_string(),
+                    bdr: None,
+                });
             }
             InterfaceState::Backup => {
                 info!(
@@ -1311,6 +1350,13 @@ pub(super) fn run_election(cfg: &LinkConfig, local_router_id: Ipv4Addr, status: 
                     bdr = %local_router_id,
                     "ospf interface became backup"
                 );
+                nos_daemon::emit(nos_proto::EventKind::OspfInterfaceRole {
+                    protocol: "ospf".into(),
+                    link: cfg.attach_point.clone(),
+                    role: "backup".into(),
+                    dr: result.dr.unwrap_or(Ipv4Addr::UNSPECIFIED).to_string(),
+                    bdr: Some(local_router_id.to_string()),
+                });
             }
             InterfaceState::DrOther => {
                 info!(
@@ -1319,6 +1365,13 @@ pub(super) fn run_election(cfg: &LinkConfig, local_router_id: Ipv4Addr, status: 
                     bdr = %result.bdr.unwrap_or(Ipv4Addr::UNSPECIFIED),
                     "ospf interface became dr-other"
                 );
+                nos_daemon::emit(nos_proto::EventKind::OspfInterfaceRole {
+                    protocol: "ospf".into(),
+                    link: cfg.attach_point.clone(),
+                    role: "dr-other".into(),
+                    dr: result.dr.unwrap_or(Ipv4Addr::UNSPECIFIED).to_string(),
+                    bdr: Some(result.bdr.unwrap_or(Ipv4Addr::UNSPECIFIED).to_string()),
+                });
             }
             InterfaceState::Waiting | InterfaceState::PointToPoint => {
                 unreachable!("election never produces Waiting/PointToPoint")

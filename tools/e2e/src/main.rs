@@ -14,17 +14,22 @@
 mod budget;
 mod consts;
 mod docker;
+mod events;
 #[cfg(test)]
 mod fake_docker;
 mod hrw;
 mod lab;
+#[cfg(test)]
+mod lint_tests;
 mod logd_mem;
 mod logs;
 mod modules;
 mod oom;
 #[cfg(test)]
 mod oom_tests;
+mod orchestrate;
 mod phases;
+mod poll;
 mod rest;
 mod router;
 mod sshc;
@@ -155,6 +160,8 @@ async fn run_all<'a>(
     }
     // Failed or skipped: what a later phase of the same unit may require.
     let mut bad = std::collections::HashSet::new();
+    // The reset cost of the group: the summary line `resets:` (#2035).
+    let (mut resets, mut reset_ms) = (0u64, 0u128);
     for (i, unit) in units.iter().enumerate() {
         // #1763: every unit after `up`/`established` starts from their lab.
         if i > 0 {
@@ -165,6 +172,10 @@ async fn run_all<'a>(
                 unit[0],
                 start.elapsed().as_millis()
             );
+            if how == "fresh lab" {
+                resets += 1;
+                reset_ms += start.elapsed().as_millis();
+            }
         }
         for &name in unit {
             if let Some(why) = order::skip_reason(name, &order::requires(name), &bad) {
@@ -209,6 +220,16 @@ async fn run_all<'a>(
             w.dock.take_taint();
         }
     }
+    // Whole tenths of a second: no float cast (integer maths on a ms sum).
+    let tenths = |ms: u128| ms / 100;
+    let mean = reset_ms / u128::from(resets.max(1));
+    eprintln!(
+        "[nos-e2e] resets: {resets} fresh (total {}.{} s, mean {}.{} s)",
+        tenths(reset_ms) / 10,
+        tenths(reset_ms) % 10,
+        tenths(mean) / 10,
+        tenths(mean) % 10
+    );
     Ok(outcomes)
 }
 
@@ -264,6 +285,11 @@ fn all_groups() -> impl Iterator<Item = &'static str> {
 /// One self-contained group: dump the failing router's logs on error, tear down
 /// either way (`VERIFY_E2E_KEEP=1` keeps the containers for `nos-e2e logs`).
 async fn run_group(w: &mut World, group: &str, n: usize, env: Option<u64>) -> anyhow::Result<()> {
+    // The standby-lab orchestrator (#2035): a fresh lab per unit, the next one booted
+    // on a second slot meanwhile.
+    if std::env::var("NOS_E2E_STANDBY").as_deref() == Ok("1") {
+        return orchestrate::run(group).await;
+    }
     let mut since = 0;
     let keep = keep_going();
     let names = phases::group(group).unwrap_or_default();

@@ -12,23 +12,31 @@ use serde_json::{json, Value};
 use crate::router::{log, Router};
 use crate::world::World;
 
-const MODULE_FILE: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../docs/yang/nos-config.yang"
-);
+/// Embedded: the harness is built in the CI container, so a compile-time source path
+/// (`env!("CARGO_MANIFEST_DIR")`) is absent on a host `make e2e-soak` (#2035).
+const MODULE: &str = include_str!("../../../../docs/yang/nos-config.yang");
 const RO_TX_USER: &str = "rc-ro";
 const RO_PASSWORD: &str = "rc-ro-password";
 
 /// `yanglint --type data <module> <data>`; `Err` carries its output.
 #[allow(clippy::disallowed_types, reason = "independent oracle: yanglint")]
 fn yanglint(data: &Value) -> anyhow::Result<()> {
-    let dir = std::env::temp_dir().join(format!("nos-e2e-restconf-{}", std::process::id()));
+    // Under the user cache, never `/tmp` (a tmpfs, i.e. RAM, on the dev host).
+    let cache = std::env::var_os("XDG_CACHE_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".cache")))
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = cache
+        .join("nos-e2e")
+        .join(format!("restconf-{}", std::process::id()));
     std::fs::create_dir_all(&dir)?;
     let file = dir.join("data.json");
+    let module = dir.join("nos-config.yang");
     std::fs::write(&file, serde_json::to_vec(data)?)?;
+    std::fs::write(&module, MODULE)?;
     let out = std::process::Command::new("yanglint")
         .args(["--type", "data"])
-        .arg(MODULE_FILE)
+        .arg(&module)
         .arg(&file)
         .output();
     let _ = std::fs::remove_dir_all(&dir);
@@ -66,7 +74,7 @@ pub async fn restconf_conformance(w: &mut World) -> anyhow::Result<()> {
     let served = a
         .rest_expect(Method::GET, "/restconf/yang/nos-config.yang", None, 200)
         .await?;
-    if served != std::fs::read_to_string(MODULE_FILE)? {
+    if served != MODULE {
         bail!("router-a serves a nos-config.yang that differs from docs/yang/nos-config.yang");
     }
 

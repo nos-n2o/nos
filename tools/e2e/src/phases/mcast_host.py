@@ -104,7 +104,7 @@ def send(iface, src, group, count, ttl, pps):
             send_frame(iface, group, pkt, 0x0800)
         else:
             send_frame(iface, group, ipv6(src, group, 17, udp, hops=ttl), 0x86DD)
-        time.sleep(1 / pps)
+        time.sleep(1 / pps)  # pace: stream rate (pps) is the stimulus
     print(f"sent {count} to {group} on {iface}")
 
 

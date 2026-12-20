@@ -24,6 +24,8 @@ The buffer is bounded (`--capacity`, default 10,000 entries, oldest evicted firs
 
 `nos_proto::log`'s `LogRequest`/`LogEvent` share one socket for three shapes, distinguished by request variant rather than three separate listeners: `Push(LogEntry)` (fire-and-forget, from every other daemon), `GetLogs { source, limit }` and `Tail { source }` (`nos-cli`'s snapshot and live-tail queries respectively). See `docs/ipc-protocols.md` for the exact types.
 
+Typed events (#2035): own ring (`events.rs`), never the log ring: [events](../docs/architecture/events.md).
+
 Memory profiling (#757): optional `dhat-heap` feature (`--profile-memory-out`), `tests/resident.rs` counting-allocator bound, `nos-e2e logd-mem` lab load, phase `logd-memory` (manual group `logd-memory-lab`) — see the logging page.
 
 Details: [logging architecture](../docs/architecture/logging.md), [system guide](../docs/protocols/system.md).

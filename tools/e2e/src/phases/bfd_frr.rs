@@ -11,6 +11,7 @@ use super::bfd::{bfd_route, session_is};
 use super::frr::{frr_start, frr_until, frr_vtysh_json};
 use super::ospf_frr::eth1;
 use crate::consts::*;
+use crate::events::RoutePat;
 use crate::router::{log, strings, Router, A};
 use crate::world::World;
 
@@ -296,16 +297,23 @@ pub async fn bfd_admindown_frr(w: &mut World) -> anyhow::Result<()> {
     frr_start(w, "router-f", NET, IP_G.s(), &["bfdd", "bgpd"], "", &conf).await?;
     let a = w.a()?;
     let added = format!("added route prefix={BFD_PREFIX_F} gateway={IP_G}");
-    let removed = format!("removed route prefix={BFD_PREFIX_F}");
+    let removed = RoutePat {
+        prefix: BFD_PREFIX_F,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
     a.established().await?;
     session_is(a, IP_G.s(), "Up", None, 60).await?;
     a.wait(&added).await?;
 
     let (rm0, add0, cease0, est0) = (
-        a.count(&removed),
+        a.events.cursor(),
         a.count(&added),
         a.count("sent cease"),
-        a.count("bgp session established"),
+        a.count_established(),
     );
     log("FRR: peer shutdown (AdminDown)");
     frr_peer_cmd(w, "shutdown").await?;
@@ -314,7 +322,7 @@ pub async fn bfd_admindown_frr(w: &mut World) -> anyhow::Result<()> {
     })
     .await?;
     log(format!("router-a: {s}"));
-    a.wait_new(&removed, rm0, 30).await?;
+    a.wait_route_pat(rm0, &removed, 30).await?;
     a.assert_absent("sent cease", cease0).await?;
     a.assert_absent("bgp session established", est0).await?;
     a.established().await?;
