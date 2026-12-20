@@ -1261,6 +1261,16 @@ async fn revoke_restarted_daemon(w: &World) -> anyhow::Result<()> {
     let learned_before = a.events.cursor();
     w.b()?.provision(&bgp::redistribute()).await?;
     a.wait_pat(learned_before, bgp::learned_pat(), 60).await?;
+    // The kill below only starts a startup hold when the route is already in the kernel.
+    let kernel = crate::events::RoutePat {
+        prefix: crate::consts::REDISTRIBUTE_PREFIX,
+        installed: true,
+        source: Some("Bgp"),
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    a.wait_route_pat(learned_before, &kernel, 60).await?;
     let revoked = pat(
         "certificates-revoked",
         &[kv("role", "ribd"), kv("name", "rt1")],
@@ -1359,6 +1369,16 @@ pub async fn pki_rotation(w: &mut World) -> anyhow::Result<()> {
         .wait_pat(learned_before, bgp::learned_pat(), 60)
         .await?;
     let a = w.a()?;
+    // The kill below only starts a startup hold when the route is already in the kernel.
+    let kernel = crate::events::RoutePat {
+        prefix: crate::consts::REDISTRIBUTE_PREFIX,
+        installed: true,
+        source: Some("Bgp"),
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
+    a.wait_route_pat(learned_before, &kernel, 60).await?;
     let snapshot = "sent-initial-bgp-route-snapshot";
     let (pushed, empty, updates) = (a.events.cursor(), a.events.cursor(), a.events.cursor());
     let (snapshots, released, removed, ribds) = (
