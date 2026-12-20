@@ -286,11 +286,21 @@ async fn lacp_linux_bond_steps(w: &World) -> anyhow::Result<()> {
     .await?;
 
     log("step 3a (#1821): the peer's eth2 goes down at slow rate: NOS drops it on the carrier loss, well before the 90 s partner timeout");
-    let base = a.count(removed);
+    // Both members are Distributing right now (the peer's kernel bond can reshuffle at the
+    // slow rate between step 2 and here, which made the drop already past: a log baseline
+    // then never sees a new line, #2035); then the carrier goes and eth2 leaves the set.
+    all_distributing(a, 2).await?;
     w.set_link(L, "eth2", false).await?;
-    // 30 s is only the failure bound (one nos-interfaced 10 s tick plus the push); the 90 s
-    // slow-rate partner timeout is what #1821 avoids.
-    a.wait_new(removed, base, 30).await?;
+    // 70 s (the wait floor) is only the failure bound; the 90 s slow-rate partner timeout is
+    // what #1821 avoids.
+    a.wait_state("/v1/lacp", 30, |v| {
+        v.as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|s| s["ports"].as_array().into_iter().flatten())
+            .any(|p| p["interface"] == "eth2" && p["mux_state"] != "Distributing")
+    })
+    .await?;
     w.set_link(L, "eth2", true).await?;
     all_distributing(a, 2).await?;
 
