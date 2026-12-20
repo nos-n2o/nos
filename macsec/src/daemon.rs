@@ -128,6 +128,34 @@ mod tests {
         c
     }
 
+    /// The actor reads the config, starts a task for the link (its parent is absent in a
+    /// test, so it retries quietly) and stops on shutdown.
+    #[tokio::test]
+    async fn the_actor_starts_a_link_task_and_stops() {
+        use nos_proto::ServiceRef;
+        use nos_test_support::{FakeConfigd, FakeInterfaced, FakeWatchdog};
+        let tmp = tempfile::tempdir().unwrap();
+        let wd = FakeWatchdog::new(&tmp.path().join("wd.sock"));
+        let cfgd = FakeConfigd::new(&tmp.path().join("c.sock"), cfg());
+        let ifd = FakeInterfaced::new(&tmp.path().join("if.sock"));
+        wd.set(ServiceRef::Interfaces, ifd.path().to_path_buf());
+        let (stop, stopped) = watch::channel(false);
+        let task = tokio::spawn(run(
+            Params {
+                config_socket: cfgd.path().to_path_buf(),
+                watchdog_socket: wd.path().to_path_buf(),
+                rekey_file: None,
+            },
+            Shared::default(),
+            stopped,
+        ));
+        while cfgd.gets() == 0 {
+            tokio::task::yield_now().await;
+        }
+        stop.send(true).unwrap();
+        task.await.unwrap();
+    }
+
     #[test]
     fn a_complete_profile_becomes_a_link() {
         let w = wanted(&cfg());

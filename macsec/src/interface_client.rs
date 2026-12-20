@@ -44,3 +44,33 @@ pub async fn kernel(watchdog: &Path, name: &str) -> MacsecKernel {
         _ => MacsecKernel::default(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nos_proto::schema::MacsecCipher;
+    use nos_test_support::{FakeInterfaced, FakeWatchdog};
+
+    fn state() -> MacsecState {
+        MacsecState {
+            interface: "macsec0".into(),
+            cipher: MacsecCipher::default(),
+            peers: Vec::new(),
+            sas: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn push_and_read_wait_for_nos_interfaced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let wd = FakeWatchdog::new(&tmp.path().join("wd.sock"));
+        assert!(!push(wd.path(), state()).await, "nothing resolves yet");
+        assert!(!kernel(wd.path(), "macsec0").await.present);
+        let ifd = FakeInterfaced::new(&tmp.path().join("if.sock"));
+        wd.set(ServiceRef::Interfaces, ifd.path().to_path_buf());
+        assert!(push(wd.path(), state()).await);
+        assert_eq!(ifd.take_pushed().len(), 1);
+        let k = kernel(wd.path(), "macsec0").await;
+        assert!(k.present && k.encoding_sa == 1);
+    }
+}

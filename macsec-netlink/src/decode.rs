@@ -296,6 +296,22 @@ mod tests {
     }
 
     #[test]
+    fn a_family_reply_gives_the_id_and_an_error_the_errno() {
+        let mut b = Vec::new();
+        nla(&mut b, CTRL_ATTR_FAMILY_ID, &30u16.to_ne_bytes());
+        let reply = crate::encode::message(0x10, 1, 0, 1, &b);
+        assert_eq!(family_id(&reply).unwrap(), 30);
+        assert!(family_id(&crate::encode::message(0x10, 1, 0, 1, &[])).is_err());
+        let mut e = vec![36, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0];
+        e.extend_from_slice(&(-2i32).to_ne_bytes());
+        e.extend_from_slice(&[0; 16]);
+        assert_eq!(family_id(&e).unwrap_err().raw_os_error(), Some(2));
+        assert!(family_id(&[]).is_err());
+        assert!(ack(&[]).is_err());
+        assert!(ack(&reply).is_err(), "not an acknowledgement");
+    }
+
+    #[test]
     fn an_ack_error_is_an_errno() {
         let mut m = vec![36, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0];
         m.extend_from_slice(&(-16i32).to_ne_bytes());

@@ -2321,6 +2321,7 @@ dependencies = [
  "nos-l2-socket",
  "nos-pki",
  "nos-proto",
+ "nos-test-support",
  "tempfile",
  "thiserror",
  "tokio",

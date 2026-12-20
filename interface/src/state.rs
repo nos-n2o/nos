@@ -2416,3 +2416,55 @@ mod vrrp_tests {
         assert!(!stale.vrrp_specs()[0].active);
     }
 }
+
+#[cfg(test)]
+mod macsec_tests {
+    use super::*;
+    use crate::driver::NoopInterfaceDriver;
+    use nos_proto::schema::{Interface, MacsecAttach, MacsecCipher};
+
+    fn cfg(macsec: bool) -> Config {
+        Config {
+            interfaces: vec![Interface {
+                name: "macsec0".into(),
+                macsec: if macsec {
+                    MacsecAttach {
+                        parent: Some("eth1".into()),
+                        profile: Some("p".into()),
+                    }
+                } else {
+                    MacsecAttach::default()
+                },
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn push(name: &str) -> nos_proto::MacsecState {
+        nos_proto::MacsecState {
+            interface: name.into(),
+            cipher: MacsecCipher::default(),
+            peers: Vec::new(),
+            sas: Vec::new(),
+        }
+    }
+
+    /// A push is kept across resyncs while the link is configured, adopted from the live
+    /// value, and forgotten once the interface stops being a macsec link.
+    #[tokio::test]
+    async fn the_pushed_associations_are_carried_adopted_and_pruned() {
+        let on = cfg(true);
+        let mut live = build_from_config(&on, &NoopInterfaceDriver, &Interfaces::new()).await;
+        assert_eq!(live.macsec_states().len(), 0);
+        live.set_macsec(push("macsec0"));
+        assert_eq!(live.macsec_states().len(), 1);
+        let again = build_from_config(&on, &NoopInterfaceDriver, &live).await;
+        assert_eq!(again.macsec_states().len(), 1);
+        let mut stale = build_from_config(&on, &NoopInterfaceDriver, &Interfaces::new()).await;
+        stale.adopt_pushed(&live);
+        assert_eq!(stale.macsec_states().len(), 1);
+        let off = build_from_config(&cfg(false), &NoopInterfaceDriver, &live).await;
+        assert_eq!(off.macsec_states().len(), 0);
+    }
+}

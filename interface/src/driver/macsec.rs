@@ -290,6 +290,51 @@ mod tests {
     }
 
     #[test]
+    fn the_link_data_round_trips_through_matches_spec() {
+        let spec = MacsecLinkSpec {
+            name: "macsec0".into(),
+            parent: "eth1".into(),
+            cipher: MacsecCipher::GcmAes256,
+            validate: MacsecValidate::Check,
+            replay_window: Some(4),
+            include_sci: true,
+        };
+        let msg = |parent: u32, data: Vec<InfoMacSec>| {
+            let mut m = LinkMessage::default();
+            m.attributes.push(LinkAttribute::Link(parent));
+            m.attributes
+                .push(LinkAttribute::LinkInfo(vec![LinkInfo::Data(
+                    InfoData::MacSec(data),
+                )]));
+            m
+        };
+        assert!(matches_spec(&msg(7, macsec_info(&spec)), &spec, 7));
+        assert!(
+            !matches_spec(&msg(8, macsec_info(&spec)), &spec, 7),
+            "another parent"
+        );
+        let other = MacsecLinkSpec {
+            cipher: MacsecCipher::GcmAesXpn128,
+            ..spec.clone()
+        };
+        assert!(
+            !matches_spec(&msg(7, macsec_info(&other)), &spec, 7),
+            "another cipher"
+        );
+        assert!(!matches_spec(&LinkMessage::default(), &spec, 7));
+        let info = macsec_info(&MacsecLinkSpec {
+            replay_window: None,
+            validate: MacsecValidate::Disabled,
+            cipher: MacsecCipher::GcmAes128,
+            include_sci: false,
+            ..spec
+        });
+        assert!(info.contains(&InfoMacSec::ReplayProtect(0)));
+        assert!(!info.iter().any(|i| matches!(i, InfoMacSec::Window(_))));
+        assert_eq!(hex(&[0, 171, 255]), "00abff");
+    }
+
+    #[test]
     fn specs_come_from_the_profile() {
         use nos_proto::schema::{Interface, MacsecAttach, MacsecProfile};
         let mut c = Config::default();

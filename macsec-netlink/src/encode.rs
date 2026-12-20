@@ -233,6 +233,20 @@ mod tests {
     }
 
     #[test]
+    fn an_rx_sa_names_its_channel_and_a_delete_carries_it() {
+        let sci = [1, 2, 3, 4, 5, 6, 0, 1];
+        let add = add_rx_sa(30, 3, sci, &sa(false), 1);
+        assert_eq!(add[16], CMD_ADD_RXSA);
+        assert!(add.windows(8).any(|w| w == sci));
+        let del = sa_cmd(CMD_DEL_RXSA, 30, 3, Some(sci), 1, None, 1);
+        assert_eq!(del[16], CMD_DEL_RXSA);
+        assert!(del.windows(8).any(|w| w == sci));
+        let upd = sa_cmd(CMD_UPD_RXSA, 30, 3, Some(sci), 1, Some(true), 1);
+        assert_eq!(upd.len(), del.len() + 8);
+        assert!(format!("{:?}", sa(true)).contains("<hidden>"));
+    }
+
+    #[test]
     fn the_dump_request_has_the_dump_flags() {
         let m = dump_request(30, 1);
         assert_eq!(

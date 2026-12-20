@@ -135,3 +135,37 @@ mod tests {
         assert!(!apply(&mut t, InterfaceEvent::NotFound));
     }
 }
+
+#[cfg(test)]
+mod run_tests {
+    use super::*;
+    use nos_test_support::{FakeInterfaced, FakeWatchdog};
+
+    /// The stream fills the table, and a recreated link shows as a new ifindex.
+    #[tokio::test]
+    async fn the_stream_feeds_the_table_until_shutdown() {
+        let tmp = tempfile::tempdir().unwrap();
+        let wd = FakeWatchdog::new(&tmp.path().join("wd.sock"));
+        let ifd = FakeInterfaced::new(&tmp.path().join("if.sock"));
+        let link = |ifindex| LinkState {
+            name: "eth1".into(),
+            ifindex,
+            admin_up: true,
+            carrier: true,
+            port_aggregate: None,
+            mirror_session: None,
+        };
+        ifd.set_links(true, vec![link(3)]);
+        wd.set(ServiceRef::Interfaces, ifd.path().to_path_buf());
+        let (tx, mut rx) = watch::channel(LinkTable::default());
+        let (stop, stopped) = watch::channel(false);
+        let task = tokio::spawn(run(wd.path().to_path_buf(), tx, stopped));
+        rx.wait_for(|t| t.known && t.links["eth1"].ifindex == 3)
+            .await
+            .unwrap();
+        ifd.push_link(link(9));
+        rx.wait_for(|t| t.links["eth1"].ifindex == 9).await.unwrap();
+        stop.send(true).unwrap();
+        task.await.unwrap();
+    }
+}

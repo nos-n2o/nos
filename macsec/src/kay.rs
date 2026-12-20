@@ -652,6 +652,30 @@ mod tests {
     }
 
     #[test]
+    fn the_reports_name_the_peers_the_key_server_and_the_age() {
+        let mut p = Pair::new(params(1, 10, true, 7), params(2, 20, true, 7));
+        assert_eq!(p.a.sak_age(p.now), 0);
+        p.run(8);
+        let peers = p.a.peer_status();
+        assert_eq!(
+            (peers.len(), peers[0].live, peers[0].priority),
+            (1, true, 20)
+        );
+        assert_eq!(peers[0].mi, hex(&p.b.mi()));
+        assert_eq!(
+            p.a.sak_age(p.now + Duration::from_secs(5)),
+            p.a.sak_age(p.now) + 5
+        );
+        assert!(p.a.rekeys >= 1 && p.a.rx_ok > 0);
+        let _ = p.a.take_dirty();
+        assert!(!p.a.take_dirty());
+        assert_eq!(Drop::Malformed.as_str(), "malformed");
+        assert_eq!(Drop::Unauthenticated.as_str(), "unauthenticated");
+        assert_eq!(Drop::Own.as_str(), "own");
+        assert_eq!(p.a.on_frame(p.now, &[0; 20]), Err(Drop::Malformed));
+    }
+
+    #[test]
     fn the_tie_break_is_the_lower_sci() {
         let mut p = Pair::new(params(9, 16, true, 7), params(3, 16, true, 7));
         p.run(8);

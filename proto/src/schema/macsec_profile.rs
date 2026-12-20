@@ -393,6 +393,30 @@ mod tests {
     }
 
     #[test]
+    fn the_cipher_and_validate_helpers() {
+        assert_eq!(
+            [
+                MacsecValidate::Disabled,
+                MacsecValidate::Check,
+                MacsecValidate::Strict
+            ]
+            .map(MacsecValidate::kernel),
+            [0, 1, 2]
+        );
+        assert_eq!(MacsecCipher::GcmAes128.sak_len(), 16);
+        assert_eq!(MacsecCipher::GcmAesXpn256.sak_len(), 32);
+        assert!(MacsecCipher::GcmAesXpn128.xpn() && !MacsecCipher::GcmAes256.xpn());
+        let c = cfg();
+        let p = &c.macsec_profiles[0];
+        assert_eq!(p.priority(), 16);
+        assert_eq!(
+            p.keys(&c).map(|(a, b)| (a.len(), b)),
+            Some((32, vec![0xaa, 0xbb]))
+        );
+        assert_eq!(c.interfaces[1].macsec.get(), Some(("eth1", "p")));
+    }
+
+    #[test]
     fn hex_decodes() {
         assert_eq!(unhex("0aFf"), Some(vec![10, 255]));
         assert_eq!(unhex("0"), None);
