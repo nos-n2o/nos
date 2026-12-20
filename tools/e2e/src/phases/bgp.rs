@@ -583,11 +583,11 @@ pub async fn bgp_graceful_restart(w: &mut World) -> anyhow::Result<()> {
     // the 6/7 a collision resolution sent when the session came back (#2035).
     a.wait_ms(
         clear_cur,
-        "sent-notification",
+        // The Cease path (a Hard Reset wraps the inner Cease): its own milestone.
+        "sent-cease-notification",
         &[
             ("peer".to_string(), IP_B.to_string()),
-            ("code".to_string(), "6".to_string()),
-            ("subcode".to_string(), "9".to_string()),
+            ("hard_reset".to_string(), "true".to_string()),
         ],
         30,
     )
