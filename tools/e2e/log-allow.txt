@@ -20,7 +20,7 @@ phases/evpn_srl.rs 0 2
 phases/isis_ext_frr.rs 23 3
 phases/isis_frr.rs 3 2
 phases/isis_lfa.rs 12 1
-phases/l2_interop.rs 5 7
+phases/l2_interop.rs 3 7
 phases/l2_protect.rs 8 4
 phases/leak.rs 14 1
 phases/multicast.rs 1 1

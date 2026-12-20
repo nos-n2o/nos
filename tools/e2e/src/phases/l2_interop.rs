@@ -237,7 +237,6 @@ pub async fn lacp_linux_bond(w: &mut World) -> anyhow::Result<()> {
 
 async fn lacp_linux_bond_steps(w: &World) -> anyhow::Result<()> {
     let a = w.a()?;
-    let removed = "removed interface from master enslavement interface=eth2";
     let two = ["eth1", "eth2"];
     tp_until(w, L, &["cat", "/proc/net/bonding/bond0"], 30, |o| {
         o.contains("Slave Interface: eth3")

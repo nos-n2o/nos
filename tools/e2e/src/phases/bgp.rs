@@ -553,6 +553,7 @@ pub async fn bgp_graceful_restart(w: &mut World) -> anyhow::Result<()> {
     // the withdrawal.
     let withdrawn = format!("loc-rib route for {REDISTRIBUTE_PREFIX} withdrawn");
     let (withdrawn_b, loc_b) = (b.count(&withdrawn), b.count(&loc_rib()));
+    let clear_cur = a.events.cursor();
     a.rest_expect(
         Method::POST,
         &format!("/v1/bgp/r1/peer/{IP_B}/clear"),
@@ -578,10 +579,25 @@ pub async fn bgp_graceful_restart(w: &mut World) -> anyhow::Result<()> {
 
     // #1441: the Hard Reset (6/9) is in the counters and the history, on both
     // routers; asserted before the next provision, which may replace the slot.
-    wait_peer(a, IP_B.s(), "flap, 6/9 sent, notification-sent", 30, |p| {
+    // The 6/9 itself is proved by the typed event; `last_notification_sent` may already be
+    // the 6/7 a collision resolution sent when the session came back (#2035).
+    a.events
+        .next(clear_cur, "BgpNotification 6/9 sent", 30, |e| {
+            matches!(
+                &e.kind,
+                nos_proto::EventKind::BgpNotification {
+                    sent: true,
+                    code: 6,
+                    subcode: 9,
+                    ..
+                }
+            )
+        })
+        .await?;
+    wait_peer(a, IP_B.s(), "flap, 6/x sent, notification-sent", 30, |p| {
         p["flap_count"].as_u64() >= Some(1)
             && p["last_notification_sent"]["code"] == 6
-            && p["last_notification_sent"]["subcode"] == 9
+            && matches!(p["last_notification_sent"]["subcode"].as_u64(), Some(7 | 9))
             && p["last_reset_reason"] == "notification-sent"
             && p["msg_sent"]["open"].as_u64() >= Some(1)
             && p["msg_sent"]["update"].as_u64() >= Some(1)
