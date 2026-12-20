@@ -15867,6 +15867,137 @@
         ]
       }
     },
+    "/v1/capture": {
+      "get": {
+        "operationId": "capture",
+        "parameters": [
+          {
+            "description": "The interface (or `eth1.100` subinterface) to capture on.",
+            "in": "query",
+            "name": "interface",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "`host A and port 179`: terms `[src|dst] host|net|port|ether <v>`, `proto <p>`, `vlan <id>`.",
+            "in": "query",
+            "name": "filter",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "description": "Stop after this many packets (default 100, at most 10000).",
+            "in": "query",
+            "name": "count",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          {
+            "description": "Stop after this many seconds (default 60, at most 300).",
+            "in": "query",
+            "name": "duration",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          {
+            "description": "Bytes kept per packet (64 to 262144, default 262144).",
+            "in": "query",
+            "name": "size",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/x-pcapng": {
+                "schema": {
+                  "items": {
+                    "format": "int32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "a pcapng file: one Ethernet interface, one packet block per packet"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "bad filter, unknown interface or over a limit"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "capture needs an admin"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "that interface is being captured or a session limit is full"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "nos-probed is not running"
+          }
+        },
+        "summary": "Capture packets on an interface (pcapng stream)",
+        "tags": [
+          "probe"
+        ]
+      }
+    },
     "/v1/commit/cancel": {
       "post": {
         "operationId": "commit_cancel",

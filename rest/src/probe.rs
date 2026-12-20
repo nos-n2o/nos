@@ -26,6 +26,9 @@ fn name(e: &ProbeEvent) -> &'static str {
         ProbeEvent::HopStats(_) => "hop",
         ProbeEvent::Done(_) => "done",
         ProbeEvent::Refused { .. } => "error",
+        ProbeEvent::CaptureStarted { .. } => "capture_started",
+        ProbeEvent::Packet { .. } => "packet",
+        ProbeEvent::CaptureDone(_) => "capture_done",
     }
 }
 
@@ -137,6 +140,91 @@ probe_route!(
     "Per-hop loss and delay (Server-Sent Events)"
 );
 
+#[derive(serde::Deserialize, utoipa::IntoParams)]
+pub struct CaptureQuery {
+    /// The interface (or `eth1.100` subinterface) to capture on.
+    interface: String,
+    /// `host A and port 179`: terms `[src|dst] host|net|port|ether <v>`, `proto <p>`, `vlan <id>`.
+    filter: Option<String>,
+    /// Stop after this many packets (default 100, at most 10000).
+    count: Option<u32>,
+    /// Stop after this many seconds (default 60, at most 300).
+    duration: Option<u32>,
+    /// Bytes kept per packet (64 to 262144, default 262144).
+    size: Option<u32>,
+}
+
+/// `GET /v1/capture` (#1775): a capture as a pcapng stream. GET, not POST like
+/// the probes: it only reads, and a browser or `curl` can save the answer. A
+/// refusal is a plain status before the first byte; a dropped client ends it.
+#[utoipa::path(
+    get, path = "/v1/capture", tag = "probe",
+    summary = "Capture packets on an interface (pcapng stream)",
+    params(CaptureQuery),
+    responses(
+        (status = 200, content_type = "application/x-pcapng", body = Vec<u8>,
+         description = "a pcapng file: one Ethernet interface, one packet block per packet"),
+        (status = 400, body = ErrorBody, description = "bad filter, unknown interface or over a limit"),
+        (status = 403, body = ErrorBody, description = "capture needs an admin"),
+        (status = 429, body = ErrorBody, description = "that interface is being captured or a session limit is full"),
+        (status = 503, body = ErrorBody, description = "nos-probed is not running")
+    )
+)]
+pub async fn capture(
+    State(d): State<Daemons>,
+    PeerActor(actor): PeerActor,
+    axum::extract::Query(q): axum::extract::Query<CaptureQuery>,
+) -> ApiResult<axum::response::Response> {
+    let filter = nos_proto::capture::parse_filter(q.filter.as_deref().unwrap_or(""))
+        .map_err(ApiError::BadRequest)?;
+    let spec = nos_proto::CaptureSpec {
+        interface: q.interface,
+        filter,
+        count: q.count,
+        duration_s: q.duration,
+        size: q.size,
+    };
+    let (mut reader, writer) = d
+        .open_stream::<_, ProbeEvent>(ServiceRef::Probe, ProbeRequest::Capture { spec, actor })
+        .await?;
+    let snaplen = match reader.next().await {
+        Some(Ok(ProbeEvent::CaptureStarted { snaplen })) => snaplen,
+        Some(Ok(ProbeEvent::Refused { kind, reason })) => return Err(refusal(kind, reason)),
+        Some(Ok(_)) => return Err(ApiError::BadGateway("unexpected capture reply".into())),
+        Some(Err(e)) => return Err(ApiError::BadGateway(e.to_string())),
+        None => {
+            return Err(ApiError::Unavailable(
+                "nos-probed closed the session".into(),
+            ))
+        }
+    };
+    let head = futures::stream::once(async move {
+        Ok::<_, std::io::Error>(bytes::Bytes::from(nos_proto::capture::pcapng_header(
+            snaplen,
+        )))
+    });
+    let blocks = reader.filter_map(move |item| {
+        // Holding the write half until the stream is dropped keeps the session
+        // open; a gone client drops it and cancels the capture.
+        let _keep_open = &writer;
+        futures::future::ready(match item {
+            Ok(ProbeEvent::Packet {
+                ts_us,
+                orig_len,
+                data,
+            }) => Some(Ok(bytes::Bytes::from(nos_proto::capture::pcapng_packet(
+                ts_us, orig_len, &data,
+            )))),
+            Ok(_) => None,
+            Err(e) => Some(Err(std::io::Error::other(e.to_string()))),
+        })
+    });
+    axum::response::Response::builder()
+        .header("content-type", "application/x-pcapng")
+        .body(axum::body::Body::from_stream(head.chain(blocks)))
+        .map_err(|e| ApiError::BadGateway(e.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,5 +266,13 @@ mod tests {
     fn events_are_named() {
         assert_eq!(name(&ProbeEvent::Timeout { seq: 1, ttl: 1 }), "timeout");
         assert_eq!(name(&ProbeEvent::HopStats(vec![])), "hop");
+    }
+
+    #[test]
+    fn capture_events_are_named() {
+        assert_eq!(
+            name(&ProbeEvent::CaptureStarted { snaplen: 1 }),
+            "capture_started"
+        );
     }
 }

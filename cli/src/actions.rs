@@ -439,6 +439,7 @@ async fn handle_text_action(
         | Resolved::ShowBfdSessions { .. }
         | Resolved::ShowLog { .. }
         | Resolved::Probe(_)
+        | Resolved::Capture { .. }
         | Resolved::ShowBgpSummary { .. }
         | Resolved::ShowBgpNeighbor { .. }
         | Resolved::ShowBgpEvpn
@@ -677,6 +678,10 @@ async fn run_query(action: Resolved, mode: Mode, socket: &Path, watchdog_socket:
         }
         Resolved::Probe(spec) => {
             probe(watchdog_socket, spec).await;
+            Outcome::Continue(mode)
+        }
+        Resolved::Capture { spec, filter } => {
+            capture(watchdog_socket, spec, &filter).await;
             Outcome::Continue(mode)
         }
         Resolved::ShowLog {
@@ -3956,6 +3961,58 @@ mod clear_acl_tests {
                 !body.contains(bad),
                 "actions.rs bypasses the helpers: {bad}"
             );
+        }
+    }
+}
+
+/// `monitor traffic`: one summary line per packet; Ctrl-C closes the connection, which ends the capture.
+async fn capture(watchdog_socket: &Path, mut spec: nos_proto::CaptureSpec, filter: &str) {
+    match nos_proto::capture::parse_filter(filter) {
+        Ok(f) => spec.filter = f,
+        Err(e) => {
+            eprintln!("error: filter: {}", format::sanitize(&e));
+            return;
+        }
+    }
+    let Some(socket) =
+        resolve_service(watchdog_socket, nos_proto::ServiceRef::Probe, "nos-probed").await
+    else {
+        return;
+    };
+    let (mut reader, _writer) = match probe_client::start_capture(&socket, spec).await {
+        Ok(rw) => rw,
+        Err(e) => {
+            eprintln!("error: {}", format::sanitize(&e.to_string()));
+            return;
+        }
+    };
+    loop {
+        tokio::select! {
+            event = reader.next() => match event {
+                Some(Ok(e)) => {
+                    if let Some(line) = probe_client::capture_line(&e) {
+                        println!("{line}");
+                    }
+                    if matches!(
+                        e,
+                        nos_proto::ProbeEvent::CaptureDone(_) | nos_proto::ProbeEvent::Refused { .. }
+                    ) {
+                        break;
+                    }
+                }
+                Some(Err(e)) => {
+                    eprintln!("error: {}", format::sanitize(&e.to_string()));
+                    break;
+                }
+                None => {
+                    eprintln!("connection to nos-probed closed");
+                    break;
+                }
+            },
+            _ = tokio::signal::ctrl_c() => {
+                println!();
+                break;
+            }
         }
     }
 }

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nos_proto::schema::ProbePolicy;
-use nos_proto::{ProbeKind, ProbeSpec, TraceMethod};
+use nos_proto::{CaptureSpec, ProbeKind, ProbeSpec, TraceMethod};
 
 /// Probes one session may send, whatever the policy.
 pub const MAX_PROBES: u32 = 2000;
@@ -129,6 +129,39 @@ pub fn plan(spec: &ProbeSpec, policy: &ProbePolicy) -> Result<Plan, String> {
         df: spec.df_bit,
         max_duration: Duration::from_secs(u64::from(policy.max_duration_secs)),
         rate_pps: policy.rate_pps,
+    })
+}
+
+/// Fixed ceilings of a capture (#1775); no config keyword raises them.
+pub const CAPTURE_MAX_PACKETS: u32 = 10_000;
+/// Bytes one capture may send in total.
+pub const CAPTURE_MAX_BYTES: u64 = 16 * 1024 * 1024;
+/// Seconds one capture may run.
+pub const CAPTURE_MAX_SECS: u32 = 300;
+const SNAPLEN: (u32, u32) = (64, 262_144);
+
+/// A validated capture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapturePlan {
+    /// Stop after this many packets.
+    pub count: u32,
+    /// Stop after this long.
+    pub duration: Duration,
+    /// Bytes kept per packet.
+    pub snaplen: u32,
+}
+
+/// Checks a capture's numbers against the ceilings.
+pub fn capture_plan(spec: &CaptureSpec) -> Result<CapturePlan, String> {
+    Ok(CapturePlan {
+        count: within("count", spec.count.unwrap_or(100), 1, CAPTURE_MAX_PACKETS)?,
+        duration: Duration::from_secs(u64::from(within(
+            "duration",
+            spec.duration_s.unwrap_or(60),
+            1,
+            CAPTURE_MAX_SECS,
+        )?)),
+        snaplen: within("size", spec.size.unwrap_or(SNAPLEN.1), SNAPLEN.0, SNAPLEN.1)?,
     })
 }
 
@@ -343,5 +376,25 @@ mod tests {
         assert!(s.acquire("carol", 2).unwrap_err().contains('2'));
         drop(a);
         assert!(s.acquire("alice", 2).is_ok());
+    }
+
+    #[test]
+    fn capture_limits() {
+        let spec = |count, duration_s, size| CaptureSpec {
+            interface: "eth1".into(),
+            filter: vec![],
+            count,
+            duration_s,
+            size,
+        };
+        let p = capture_plan(&spec(None, None, None)).unwrap();
+        assert_eq!((p.count, p.snaplen), (100, 262_144));
+        assert_eq!(p.duration, Duration::from_secs(60));
+        assert!(capture_plan(&spec(Some(CAPTURE_MAX_PACKETS), Some(300), Some(64))).is_ok());
+        assert!(capture_plan(&spec(Some(CAPTURE_MAX_PACKETS + 1), None, None)).is_err());
+        assert!(capture_plan(&spec(Some(0), None, None)).is_err());
+        assert!(capture_plan(&spec(None, Some(301), None)).is_err());
+        assert!(capture_plan(&spec(None, None, Some(63))).is_err());
+        assert!(capture_plan(&spec(None, None, Some(262_145))).is_err());
     }
 }

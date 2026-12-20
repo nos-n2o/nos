@@ -129,6 +129,25 @@ fn opt_num<T: std::str::FromStr>(word: &str) -> Option<Option<T>> {
     word.parse().ok().map(Some)
 }
 
+/// `monitor traffic interface <if> ...`: `None` for a malformed number; the
+/// filter text is parsed when the command runs, so its error can say what is wrong.
+fn capture_spec(
+    interface: &str,
+    (count, duration, size): (&str, &str, &str),
+    filter: &str,
+) -> Option<Command> {
+    Some(Command::Capture {
+        spec: nos_proto::CaptureSpec {
+            interface: interface.to_string(),
+            filter: vec![],
+            count: opt_num(count)?,
+            duration_s: opt_num(duration)?,
+            size: opt_num(size)?,
+        },
+        filter: filter.to_string(),
+    })
+}
+
 fn probe_spec(
     kind: nos_proto::ProbeKind,
     host: &str,
@@ -1356,6 +1375,20 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         |host, table, source, count, interval, size, max_hops| probe_spec(
             nos_proto::ProbeKind::Mtr, host, table, source,
             &ProbeOpts { count, size, interval, max_hops, ..ProbeOpts::default() })?),
+    cmd!(["monitor" "traffic" "interface" (interface: InterfaceName) ["count" (count: Number)] ["duration" (duration: Number)] ["size" (size: Number)] ["filter" (expr: Rest)]],
+        Doc::Local {
+            summary: "Capture packets on an interface and print one line each.",
+            detail: "Admin only. Captures both directions on <interface> (a subinterface \
+                     as eth1.100 too), through nos-probed. filter is the last clause: terms \
+                     of `[src|dst] host|net|port|ether <value>`, `proto tcp|udp|icmp|icmp6|\
+                     ospf|<n>` and `vlan <id>`, joined by `and`. count (default 100, at \
+                     most 10000), duration in seconds (default 60, at most 300) and size \
+                     (bytes kept per packet) end the capture; GET /v1/capture gives the same \
+                     capture as a pcapng file. One capture per interface. Ctrl-C stops.",
+        },
+        Operational,
+        |interface, count, duration, size, expr| capture_spec(
+            interface, (count, duration, size), expr)?),
     cmd!(["show" "dhcp-relay"],
         Doc::Local {
             summary: "Show the DHCP relay counters per link.",

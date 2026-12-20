@@ -7,11 +7,11 @@ use std::net::IpAddr;
 use std::time::Instant;
 
 use nos_probe_socket::{Bind, ProbeSocket};
-use nos_proto::{HopStat, ProbeEvent, ProbeKind, ReplyKind, Summary, TraceMethod};
+use nos_proto::{CaptureSummary, HopStat, ProbeEvent, ProbeKind, ReplyKind, Summary, TraceMethod};
 use tokio::sync::mpsc::Sender;
 use tokio::time::{sleep, sleep_until, Instant as TokioInstant};
 
-use crate::limits::{Bucket, Plan};
+use crate::limits::{Bucket, CapturePlan, Plan, CAPTURE_MAX_BYTES};
 use crate::packet::{echo_request, parse};
 use crate::script::Script;
 use crate::stats::{loss_permille, Rtt};
@@ -206,4 +206,50 @@ async fn ev_started(ev: &Sender<ProbeEvent>, dst: IpAddr) -> Result<(), String> 
     ev.send(ProbeEvent::Started { dst })
         .await
         .map_err(|_| "client left".to_string())
+}
+
+/// Runs one capture to its end. `Err` only when the receiver of `ev` is gone.
+/// Dropping the future cancels it. The socket is already open and filtering.
+pub async fn capture(
+    plan: &CapturePlan,
+    sock: &nos_l2_socket::CaptureSocket,
+    ev: &Sender<ProbeEvent>,
+    c: &mut Counters,
+) -> Result<(), String> {
+    let deadline = TokioInstant::now() + plan.duration;
+    let mut bytes = 0u64;
+    let mut truncated = None;
+    while truncated.is_none() {
+        let got = tokio::select! {
+            r = sock.recv() => r.map_err(|e| format!("capture: {e}"))?,
+            () = sleep_until(deadline) => {
+                truncated = Some("duration".to_string());
+                break;
+            }
+        };
+        let (data, orig) = got;
+        let ts_us = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_micros()).unwrap_or(0));
+        bytes += data.len() as u64;
+        c.received += 1;
+        let e = ProbeEvent::Packet {
+            ts_us,
+            orig_len: u32::try_from(orig).unwrap_or(u32::MAX),
+            data,
+        };
+        ev.send(e).await.map_err(|_| "client gone".to_string())?;
+        if c.received >= plan.count {
+            break;
+        }
+        if bytes >= CAPTURE_MAX_BYTES {
+            truncated = Some("bytes".to_string());
+        }
+    }
+    let done = ProbeEvent::CaptureDone(CaptureSummary {
+        captured: c.received,
+        drops: sock.drops(),
+        truncated,
+    });
+    ev.send(done).await.map_err(|_| "client gone".to_string())
 }

@@ -62,6 +62,7 @@ Per-protocol guides:
 - [sFlow (flow and counter sampling)](protocols/sflow.md)
 - [Routed multicast (IGMP/MLD, PIM-SM/SSM, BSR)](protocols/multicast.md)
 - [ping, traceroute and mtr](protocols/ping.md)
+- [Packet capture](protocols/capture.md)
 - [DHCP relay](protocols/dhcp-relay.md)
 - [Spanning tree](protocols/stp.md): bridge settings, port profiles, enabling RSTP, choosing the root, `show spanning-tree`, MSTP and Rapid-PVST+
 - [BFD profiles](protocols/bfd.md): the `bfd-profile` section and the `bfd` reference on peer-groups, OSPF/OSPFv3 profiles and static routes

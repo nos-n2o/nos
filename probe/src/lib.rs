@@ -2,6 +2,7 @@
 //! pure core is `packet`, `script`, `tracker`, `stats` and `limits`; `socket`
 //! is the runtime around them and `server` the IPC front.
 
+pub mod bpf;
 pub mod limits;
 pub mod packet;
 pub mod script;

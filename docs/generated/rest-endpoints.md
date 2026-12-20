@@ -27,6 +27,7 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | POST | `/v1/bgp/{instance}/clear-mac-mobility` | Release frozen EVPN duplicate MACs | clear |
 | POST | `/v1/bgp/{instance}/peer/{peer}/clear` | Reset a BGP peer (and release a maximum-prefix hold) | clear |
 | POST | `/v1/bgp/{instance}/peer/{peer}/soft-in` | Soft-reset a BGP peer inbound (ROUTE-REFRESH) | clear |
+| GET | `/v1/capture` | Capture packets on an interface (pcapng stream) | probe |
 | POST | `/v1/commit/cancel` | Cancel a pending confirmed commit | transactions |
 | POST | `/v1/commit/confirm` | Confirm a pending confirmed commit | transactions |
 | GET | `/v1/config` | Running config | show |

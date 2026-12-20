@@ -822,6 +822,87 @@ fn parse_hw_addr(text: &str) -> Option<[u8; 6]> {
     Some(out)
 }
 
+/// One classic-BPF instruction: `(code, jt, jf, k)`.
+pub type BpfIns = (u16, u8, u8, u32);
+
+/// A raw `AF_PACKET` tap on one interface for `nos-probed`'s capture (#1775):
+/// every ethertype, both directions, a caller-supplied BPF filter attached
+/// before the bind (see `open_raw`).
+pub struct CaptureSocket {
+    inner: AsyncFd<Socket>,
+    snaplen: usize,
+}
+
+impl CaptureSocket {
+    /// Opens the tap on `interface`. `prog` accepts with a return value above
+    /// zero and must not truncate (the real length is read back with
+    /// `MSG_TRUNC`); `snaplen` is the bytes kept per packet.
+    pub fn open(interface: &str, prog: &[BpfIns], snaplen: usize) -> io::Result<Self> {
+        let ifindex = if_index(interface)?;
+        let filter = prog.iter().map(|&(c, t, f, k)| ins(c, t, f, k)).collect();
+        let socket = open_raw(ifindex, ETH_P_ALL, Some(filter))?;
+        socket.set_nonblocking(true)?;
+        Ok(Self {
+            inner: register_fd(socket)?,
+            snaplen,
+        })
+    }
+
+    /// The next packet: its first `snaplen` bytes and its real length.
+    pub async fn recv(&self) -> io::Result<(Vec<u8>, usize)> {
+        let mut buf = vec![0u8; self.snaplen];
+        loop {
+            let mut guard = self.inner.readable().await?;
+            let r = guard.try_io(|inner| {
+                // SAFETY: `buf` is valid for `buf.len()` writable bytes for
+                // the call; `MSG_TRUNC` makes `recv` return the real length.
+                #[allow(unsafe_code)]
+                let n = unsafe {
+                    libc::recv(
+                        inner.get_ref().as_raw_fd(),
+                        buf.as_mut_ptr().cast::<libc::c_void>(),
+                        buf.len(),
+                        libc::MSG_TRUNC,
+                    )
+                };
+                usize::try_from(n).map_err(|_| io::Error::last_os_error())
+            });
+            match r {
+                Ok(Ok(real)) => {
+                    let kept = real.min(self.snaplen);
+                    buf.truncate(kept);
+                    return Ok((buf, real));
+                }
+                Ok(Err(e)) => return Err(e),
+                Err(_would_block) => {}
+            }
+        }
+    }
+
+    /// Packets the kernel dropped since the last call (`PACKET_STATISTICS`
+    /// resets on read).
+    pub fn drops(&self) -> u32 {
+        let mut st = [0u32; 2]; // tpacket_stats: tp_packets, tp_drops
+        let mut len = libc::socklen_t::try_from(std::mem::size_of_val(&st)).unwrap_or(8);
+        // SAFETY: `st` is `len` writable bytes, the size `tpacket_stats` has.
+        #[allow(unsafe_code)]
+        let r = unsafe {
+            libc::getsockopt(
+                self.inner.get_ref().as_raw_fd(),
+                SOL_PACKET,
+                6, // PACKET_STATISTICS
+                st.as_mut_ptr().cast::<libc::c_void>(),
+                &raw mut len,
+            )
+        };
+        if r == 0 {
+            st[1]
+        } else {
+            0
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

@@ -12,6 +12,7 @@ pub mod bfd;
 pub mod bgp;
 /// Watchdog endpoint broker: roles, service references and the watchdog wire types.
 pub mod broker;
+pub mod capture;
 pub mod chunk;
 pub mod cli;
 /// IPC framing codec: 4-byte little-endian length prefix plus postcard payload.
@@ -90,6 +91,7 @@ pub use broker::{
     INVALID_CREDENTIALS, INVALID_TICKET, LOGIN_BUSY, LOGIN_TICKET_ENV, LOGIN_TICKET_LEN,
     LOGIN_TICKET_TTL, NOS_LOGIN_SHELL, NOS_UID_RANGE, SESSION_EXPIRED,
 };
+pub use capture::{CaptureProto, CaptureSpec, CaptureTerm, Dir};
 pub use codec::IpcCodec;
 pub use derive::sync_routing_table_refs;
 pub use diff::{
@@ -151,8 +153,8 @@ pub use paths::{
     DEFAULT_WATCHDOG_SOCKET,
 };
 pub use probe::{
-    HopStat, ProbeEvent, ProbeKind, ProbeRequest, ProbeSpec, RefusalKind, ReplyKind, Summary,
-    TraceMethod,
+    CaptureSummary, HopStat, ProbeEvent, ProbeKind, ProbeRequest, ProbeSpec, RefusalKind,
+    ReplyKind, Summary, TraceMethod,
 };
 pub use radv::{
     RadvEvent, RadvForeignRouter, RadvLinkAdvertisement, RadvLinkStats, RadvNeighbour, RadvRequest,

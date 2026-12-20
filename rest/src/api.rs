@@ -131,6 +131,7 @@ fn openapi_routes() -> (Router<Daemons>, utoipa::openapi::OpenApi) {
         .routes(routes!(probe::ping))
         .routes(routes!(probe::traceroute))
         .routes(routes!(probe::mtr))
+        .routes(routes!(probe::capture))
         .routes(routes!(show::isis_neighbors))
         .routes(routes!(show::isis_interfaces))
         .routes(routes!(show::isis_database))

@@ -158,6 +158,7 @@ tools/ntp-stub/ base
 tools/ztp-stub/ base
 tools/e2e/src/phases/ntp.rs base
 tools/e2e/src/phases/ping.rs base
+tools/e2e/src/phases/capture.rs base
 tools/e2e/src/phases/dhcp_relay.rs base
 tools/e2e/src/phases/syslog_dns.rs drivers
 tools/e2e/src/phases/ntp_chrony.rs interop
