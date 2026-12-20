@@ -13,22 +13,25 @@ use nos_daemon::watchdog::resolve_once;
 use nos_pki::{Identity, Incoming, Listener, Stream};
 use nos_probe_socket::Bind;
 use nos_proto::{
-    Actor, Config, Event, IpcCodec, ProbeEvent, ProbeRequest, ProbeSpec, RefusalKind, Request,
-    Role, ServiceRef, UserRole,
+    Actor, CaptureSpec, Config, Event, IpcCodec, ProbeEvent, ProbeRequest, ProbeSpec, RefusalKind,
+    Request, Role, ServiceRef, UserRole,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::codec::{FramedRead, FramedWrite};
 use tracing::{debug, info, warn};
 
-use crate::limits::{check_destination, plan, Slots};
-use crate::socket::{run, Counters};
+use crate::bpf;
+use crate::limits::{capture_plan, check_destination, plan, CapturePlan, Slots};
+use crate::socket::{capture, run, Counters};
 
 /// No wildcard arm: a new request must be classified.
 #[must_use]
 pub fn allowed(role: Role, request: &ProbeRequest) -> bool {
     match request {
-        ProbeRequest::Run { .. } => matches!(role, Role::User | Role::Restd),
+        ProbeRequest::Run { .. } | ProbeRequest::Capture { .. } => {
+            matches!(role, Role::User | Role::Restd)
+        }
     }
 }
 
@@ -166,6 +169,110 @@ async fn prepare(
     Ok((plan, dst, bind, slot))
 }
 
+/// Whether `name` is a configured interface, subinterface (`eth1.100`) or
+/// port aggregate.
+#[must_use]
+pub fn interface_known(cfg: &Config, name: &str) -> bool {
+    cfg.interfaces.iter().any(|i| {
+        i.name == name
+            || name
+                .strip_prefix(&format!("{}.", i.name))
+                .and_then(|t| t.parse::<u16>().ok())
+                .is_some_and(|t| i.subinterfaces.iter().any(|s| s.tag == t))
+    }) || cfg.port_aggregates.iter().any(|p| p.name == name)
+}
+
+type Capturing = (
+    CapturePlan,
+    nos_l2_socket::CaptureSocket,
+    crate::limits::Slot,
+);
+
+/// Everything before the first packet: admin, limits, filter, interface,
+/// slot (one capture per interface), the open and filtering socket.
+async fn prepare_capture(
+    watchdog: &Path,
+    slots: &Slots,
+    spec: &CaptureSpec,
+    who: &(String, Option<UserRole>),
+) -> Result<Capturing, Refusal> {
+    let unavailable = |s: String| (RefusalKind::Unavailable, s);
+    let config_socket = resolve_once(watchdog, &ServiceRef::Config)
+        .await
+        .ok_or_else(|| unavailable("nos-configd is not reachable".into()))?;
+    // A local user's role is in the config, not in the certificate claim.
+    let Some(Event::UserRole(role)) = one_shot(
+        &config_socket,
+        Role::Configd,
+        Request::GetUserRole {
+            name: who.0.clone(),
+            claim: who.1,
+        },
+    )
+    .await
+    else {
+        return Err(unavailable("cannot look up the user's role".into()));
+    };
+    if role != UserRole::Admin {
+        return Err((RefusalKind::Forbidden, "capture needs admin".to_string()));
+    }
+    let plan = capture_plan(spec).map_err(|e| (RefusalKind::Invalid, e))?;
+    let prog = bpf::compile(&spec.filter).map_err(|e| (RefusalKind::Invalid, e))?;
+    let cfg = fetch_config(&config_socket)
+        .await
+        .map_err(|e| unavailable(format!("config: {e}")))?;
+    if !interface_known(&cfg, &spec.interface) {
+        return invalid(format!("no interface {}", spec.interface));
+    }
+    let slot = slots
+        .acquire(
+            &format!("capture {}", spec.interface),
+            cfg.probe_policy.max_sessions,
+        )
+        .map_err(|e| (RefusalKind::Busy, e))?;
+    let sock = nos_l2_socket::CaptureSocket::open(&spec.interface, &prog, plan.snaplen as usize)
+        .map_err(|e| unavailable(format!("cannot capture on {}: {e}", spec.interface)))?;
+    Ok((plan, sock, slot))
+}
+
+/// Forwards `rx` to the client until `session` ends or the client leaves
+/// (closing the connection cancels the session); returns why it ended.
+async fn drive<T>(
+    session: impl std::future::Future<Output = Result<(), String>>,
+    rx: &mut mpsc::Receiver<ProbeEvent>,
+    reader: &mut FramedRead<tokio::io::ReadHalf<Stream>, IpcCodec<T>>,
+    writer: &mut FramedWrite<tokio::io::WriteHalf<Stream>, IpcCodec<ProbeEvent>>,
+) -> String
+where
+    IpcCodec<T>: tokio_util::codec::Decoder,
+{
+    tokio::pin!(session);
+    let reason = loop {
+        tokio::select! {
+            r = &mut session => break match r {
+                Ok(()) => "completed".to_string(),
+                Err(e) => e,
+            },
+            Some(e) = rx.recv() => {
+                if writer.send(e).await.is_err() {
+                    break "cancelled".to_string();
+                }
+            }
+            gone = reader.next() => {
+                if !matches!(gone, Some(Ok(_))) {
+                    break "cancelled".to_string();
+                }
+            }
+        }
+    };
+    while let Ok(e) = rx.try_recv() {
+        if writer.send(e).await.is_err() {
+            break;
+        }
+    }
+    reason
+}
+
 pub fn start(
     listen_socket: &Path,
     watchdog: PathBuf,
@@ -215,7 +322,21 @@ async fn handle_connection(
         );
         return;
     }
-    let ProbeRequest::Run { spec, actor } = request;
+    let (spec, actor) = match request {
+        ProbeRequest::Run { spec, actor } => (spec, actor),
+        ProbeRequest::Capture { spec, actor } => {
+            capture_session(
+                &mut reader,
+                &mut writer,
+                spec,
+                (role, &name, cert_claim, actor),
+                watchdog,
+                &slots,
+            )
+            .await;
+            return;
+        }
+    };
     let Some(who) = attribution(role, &name, cert_claim, actor) else {
         let _ = writer
             .send(ProbeEvent::Refused {
@@ -242,34 +363,65 @@ async fn handle_connection(
     let mut counters = Counters::default();
     let reason = {
         let session = run(&plan, dst, &bind, &tx, &mut counters);
-        tokio::pin!(session);
-        loop {
-            tokio::select! {
-                r = &mut session => break match r {
-                    Ok(()) => "completed".to_string(),
-                    Err(e) => e,
-                },
-                Some(e) = rx.recv() => {
-                    if writer.send(e).await.is_err() {
-                        break "cancelled".to_string();
-                    }
-                }
-                gone = reader.next() => {
-                    if !matches!(gone, Some(Ok(_))) {
-                        break "cancelled".to_string();
-                    }
-                }
-            }
-        }
+        drive(session, &mut rx, &mut reader, &mut writer).await
     };
-    while let Ok(e) = rx.try_recv() {
-        if writer.send(e).await.is_err() {
-            break;
-        }
-    }
     info!(
         user = %who.0, sent = counters.sent, received = counters.received, reason = %reason,
         "probe session ended"
+    );
+}
+
+type Reader = FramedRead<tokio::io::ReadHalf<Stream>, IpcCodec<ProbeRequest>>;
+type Writer = FramedWrite<tokio::io::WriteHalf<Stream>, IpcCodec<ProbeEvent>>;
+
+/// One `monitor traffic` / `GET /v1/capture` session (#1775).
+async fn capture_session(
+    reader: &mut Reader,
+    writer: &mut Writer,
+    spec: CaptureSpec,
+    (role, name, claim, actor): (Role, &str, Option<UserRole>, Option<Actor>),
+    watchdog: &Path,
+    slots: &Slots,
+) {
+    let Some(who) = attribution(role, name, claim, actor) else {
+        let _ = writer
+            .send(ProbeEvent::Refused {
+                kind: RefusalKind::Forbidden,
+                reason: "no user to attribute the session to".into(),
+            })
+            .await;
+        return;
+    };
+    let (plan, sock, _slot) = match prepare_capture(watchdog, slots, &spec, &who).await {
+        Ok(p) => p,
+        Err((kind, reason)) => {
+            info!(user = %who.0, interface = %spec.interface, reason = %reason, "capture refused");
+            let _ = writer.send(ProbeEvent::Refused { kind, reason }).await;
+            return;
+        }
+    };
+    info!(
+        user = %who.0, interface = %spec.interface, terms = spec.filter.len(),
+        count = plan.count, snaplen = plan.snaplen, "capture started"
+    );
+    if writer
+        .send(ProbeEvent::CaptureStarted {
+            snaplen: plan.snaplen,
+        })
+        .await
+        .is_err()
+    {
+        return;
+    }
+    let (tx, mut rx) = mpsc::channel(64);
+    let mut counters = Counters::default();
+    let reason = {
+        let session = capture(&plan, &sock, &tx, &mut counters);
+        drive(session, &mut rx, reader, writer).await
+    };
+    info!(
+        user = %who.0, interface = %spec.interface, packets = counters.received, reason = %reason,
+        "capture ended"
     );
 }
 
@@ -572,5 +724,95 @@ mod tests {
         // cleanly (a Done or an error reason, never a hang).
         // Any outcome but a hang or a panic is fine.
         let _ = maybe_event(&ps, spec).await;
+    }
+
+    #[test]
+    fn interfaces_a_capture_may_name() {
+        let mut c = cfg();
+        c.interfaces[0]
+            .subinterfaces
+            .push(nos_proto::schema::Subinterface {
+                tag: 100,
+                ..Default::default()
+            });
+        for ok in ["eth1", "eth2", "eth1.100"] {
+            assert!(interface_known(&c, ok), "{ok}");
+        }
+        for bad in ["eth9", "eth1.101", "eth1.x", "eth2.100", "lo"] {
+            assert!(!interface_known(&c, bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn capture_is_classified_like_run() {
+        let req = ProbeRequest::Capture {
+            spec: CaptureSpec {
+                interface: "eth1".into(),
+                filter: vec![],
+                count: None,
+                duration_s: None,
+                size: None,
+            },
+            actor: None,
+        };
+        for role in Role::ALL {
+            assert_eq!(
+                allowed(role, &req),
+                matches!(role, Role::User | Role::Restd),
+                "{role:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_capture_needs_an_admin_and_a_known_interface() {
+        let cap = |interface: &str| CaptureSpec {
+            interface: interface.into(),
+            filter: vec![],
+            count: None,
+            duration_s: None,
+            size: None,
+        };
+        let ask = |ps: PathBuf, spec: CaptureSpec| async move {
+            use nos_pki::PeerId;
+            let id = nos_pki::testing::shared().identity("user", "bob");
+            let s = id.connect(&ps, &PeerId::new("probed", "")).await.unwrap();
+            let (r, w) = tokio::io::split(s);
+            let mut r = FramedRead::new(r, IpcCodec::<ProbeEvent>::default());
+            let mut w = FramedWrite::new(w, IpcCodec::<ProbeRequest>::default());
+            w.send(ProbeRequest::Capture { spec, actor: None })
+                .await
+                .unwrap();
+            let ProbeEvent::Refused { kind, reason } =
+                tokio::time::timeout(std::time::Duration::from_secs(10), r.next())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap()
+            else {
+                panic!("not refused")
+            };
+            (kind, reason)
+        };
+        for role in [UserRole::Operator, UserRole::ReadOnly] {
+            let tmp = tempfile::tempdir().unwrap();
+            let ps = lab(tmp.path(), role, cfg());
+            let (kind, reason) = ask(ps, cap("eth1")).await;
+            assert_eq!(kind, RefusalKind::Forbidden);
+            assert!(reason.contains("admin"), "{reason}");
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let ps = lab(tmp.path(), UserRole::Admin, cfg());
+        let (kind, reason) = ask(ps.clone(), cap("nope")).await;
+        assert_eq!(kind, RefusalKind::Invalid, "{reason}");
+        let mut over = cap("eth1");
+        over.count = Some(1_000_000);
+        assert_eq!(ask(ps.clone(), over).await.0, RefusalKind::Invalid);
+        // An unknown configd (no fake) cannot say who the user is.
+        let tmp = tempfile::tempdir().unwrap();
+        let none = tmp.path().join("probe.sock");
+        let id = nos_pki::testing::shared().identity("probed", "");
+        let _server = start(&none, tmp.path().join("no-watchdog.sock"), &id).unwrap();
+        assert_eq!(ask(none, cap("eth1")).await.0, RefusalKind::Unavailable);
     }
 }

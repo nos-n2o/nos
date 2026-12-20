@@ -194,6 +194,11 @@ pub enum Command {
     /// with `--follow`. The clauses come in any order, `match` last.
     /// `ping`/`traceroute`/`mtr` (#1735): one probe session.
     Probe(nos_proto::ProbeSpec),
+    /// `monitor traffic interface <if> ...` (#1775): a packet capture.
+    Capture {
+        spec: nos_proto::CaptureSpec,
+        filter: String,
+    },
     ShowLog {
         source: Option<String>,
         follow: bool,
@@ -1507,6 +1512,37 @@ mod probe_tests {
             assert!(
                 matches!(Command::parse(line), Command::Unknown(_)),
                 "{line}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::*;
+
+    #[test]
+    fn monitor_traffic_clauses() {
+        let Command::Capture { spec, filter } = Command::parse(
+            "monitor traffic interface eth1 count 5 duration 9 size 96 filter host 192.0.2.1 and port 179",
+        ) else {
+            panic!("not a capture")
+        };
+        assert_eq!(spec.interface, "eth1");
+        assert_eq!(
+            (spec.count, spec.duration_s, spec.size),
+            (Some(5), Some(9), Some(96))
+        );
+        assert_eq!(nos_proto::capture::parse_filter(&filter).unwrap().len(), 2);
+        let Command::Capture { spec, filter } = Command::parse("monitor traffic interface eth1")
+        else {
+            panic!("not a capture")
+        };
+        assert!(filter.is_empty() && spec.count.is_none());
+        for bad in ["monitor traffic", "monitor traffic interface eth1 count x"] {
+            assert!(
+                !matches!(Command::parse(bad), Command::Capture { .. }),
+                "{bad}"
             );
         }
     }

@@ -11,6 +11,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 
 ### Added
 
+- **Packet capture**: `monitor traffic interface <if> [count N] [duration S] [size N] [filter <expr>]` and `GET /v1/capture` (pcapng stream) capture on an interface through `nos-probed` with a kernel BPF filter built from `host`, `net`, `port`, `proto`, `vlan` and `ether` terms. Admin only, one capture per interface, fixed ceilings. See [capture](docs/protocols/capture.md).
 - **OSPF flood counters**: `show ospf interface` and `show ospfv3 interface` (and `GET /v1/ospf/interfaces`, `/v1/ospfv3/interfaces`) list `lsu_floods` and `lsas_flooded`, monotonic counts of the LSU flood operations a link sent and the LSAs they carried (#2035).
 - **`GET /v1/events`**: a typed, ordered event stream (Server-Sent Events, `id:` = `seq`, resume with `Last-Event-ID` or `?after=`; `?source=`, `?kind=`). It starts with config commits, daemon start-up, BGP session changes and the BGP send-hold timer; a lost event is reported as `Dropped` or `Lagged`, never silent (#2035).
 

@@ -106,6 +106,14 @@ pub enum ProbeRequest {
         /// The REST user (`Restd` only).
         actor: Option<Actor>,
     },
+    /// Start a packet capture (#1775). Admin only; the session streams
+    /// `CaptureStarted`, `Packet`s and `CaptureDone`.
+    Capture {
+        /// What to capture.
+        spec: crate::capture::CaptureSpec,
+        /// The REST user (`Restd` only).
+        actor: Option<Actor>,
+    },
 }
 
 /// What one reply says.
@@ -233,6 +241,33 @@ pub enum ProbeEvent {
         /// The reason, for the operator.
         reason: String,
     },
+    /// A capture runs: the socket is open and filtering.
+    CaptureStarted {
+        /// Bytes kept per packet.
+        snaplen: u32,
+    },
+    /// One captured packet.
+    Packet {
+        /// Capture time, microseconds since the Unix epoch.
+        ts_us: u64,
+        /// Length on the wire.
+        orig_len: u32,
+        /// The first `snaplen` bytes, an Ethernet frame.
+        data: Vec<u8>,
+    },
+    /// A capture ended.
+    CaptureDone(CaptureSummary),
+}
+
+/// The end of a capture.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaptureSummary {
+    /// Packets sent to the client.
+    pub captured: u32,
+    /// Packets the kernel dropped for lack of buffer.
+    pub drops: u32,
+    /// Why the capture ended early (a limit), if it did.
+    pub truncated: Option<String>,
 }
 
 #[cfg(test)]

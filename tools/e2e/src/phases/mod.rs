@@ -10,6 +10,7 @@ mod bfd_link;
 mod bgp;
 mod bgp_peering;
 mod bmp;
+mod capture;
 mod dhcp_relay;
 mod drivers;
 mod evpn_frr;
@@ -190,6 +191,7 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "syslog-dns" => syslog_dns::syslog_dns(w).await,
         "ntp" => ntp::ntp(w).await,
         "ping" => ping::ping(w).await,
+        "capture" => capture::capture(w).await,
         "dhcp-relay" => dhcp_relay::dhcp_relay(w).await,
         "ntp-chrony" => ntp_chrony::ntp_chrony(w).await,
         "ospf" => ospf::ospf_phase(w).await,
@@ -425,6 +427,7 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "sandbox-nnp",
             "ntp",
             "ping",
+            "capture",
             "events",
             "dhcp-relay",
             "reconnect",
@@ -753,6 +756,7 @@ pub const ALL: &[&str] = &[
     "sandbox-nnp",
     "ntp",
     "ping",
+    "capture",
     "events",
     "dhcp-relay",
     "reconnect",

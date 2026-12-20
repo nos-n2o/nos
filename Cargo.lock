@@ -2551,6 +2551,7 @@ dependencies = [
  "nos-daemon",
  "nos-dns",
  "nos-dylib",
+ "nos-l2-socket",
  "nos-pki",
  "nos-probe-socket",
  "nos-proto",

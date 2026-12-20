@@ -23,6 +23,7 @@ anyhow           = { workspace = true }
 nos-proto        = { workspace = true }
 nos-daemon       = { workspace = true }
 nos-probe-socket = { workspace = true }
+nos-l2-socket    = { workspace = true }
 tokio-util       = { workspace = true }
 futures          = { workspace = true }
 getrandom        = { workspace = true }
