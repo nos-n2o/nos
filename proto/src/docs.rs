@@ -833,6 +833,40 @@ InterfaceL3Urpf,
     MirrorSessionErspanId,
     /// `MirrorSession.erspan_version`
     MirrorSessionErspanVersion,
+    /// `Config.qos_profiles`
+    QosProfile,
+    /// `QosProfile.trust`
+    QosProfileTrust,
+    /// `QosProfile.dscp_map`
+    QosProfileDscpMap,
+    /// `QosDscpMap.class`
+    QosProfileDscpMapClass,
+    /// `QosProfile.pcp_map`
+    QosProfilePcpMap,
+    /// `QosPcpMap.class`
+    QosProfilePcpMapClass,
+    /// `QosProfile.classes`
+    QosProfileClass,
+    /// `QosClass.scheduler`
+    QosProfileClassScheduler,
+    /// `QosClass.weight`
+    QosProfileClassWeight,
+    /// `QosClass.shaper_rate`
+    QosProfileClassShaperRate,
+    /// `QosClass.shaper_burst`
+    QosProfileClassShaperBurst,
+    /// `QosProfile.port_shaper_rate`
+    QosProfilePortShaperRate,
+    /// `QosProfile.port_shaper_burst`
+    QosProfilePortShaperBurst,
+    /// `QosProfile.remarks`
+    QosProfileRemark,
+    /// `QosRemark.dscp`
+    QosProfileRemarkDscp,
+    /// `QosProfile.interfaces`
+    QosProfileInterface,
+    /// `AclRule.set_class`
+    AclRuleSetClass,
     /// `SwitchingProfile.mac_limit`
     SwitchingProfileMacLimit,
     /// `SwitchingProfile.mac_limit_action`

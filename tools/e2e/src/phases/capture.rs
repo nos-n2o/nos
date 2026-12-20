@@ -16,10 +16,10 @@ const NET_B: &str = "10.77.2.2/29";
 const IP_A: [u8; 4] = [10, 77, 2, 1];
 const IP_B: [u8; 4] = [10, 77, 2, 2];
 
-struct Packet {
+pub(super) struct Packet {
     ts_us: u64,
     orig: u32,
-    data: Vec<u8>,
+    pub(super) data: Vec<u8>,
 }
 
 fn le32(b: &[u8], at: usize) -> anyhow::Result<u32> {
@@ -30,7 +30,7 @@ fn le32(b: &[u8], at: usize) -> anyhow::Result<u32> {
 
 /// The snap length and the packets of a pcapng file; errors on anything the
 /// daemon must not send (a wrong block type, length or padding).
-fn parse_pcapng(b: &[u8]) -> anyhow::Result<(u32, Vec<Packet>)> {
+pub(super) fn parse_pcapng(b: &[u8]) -> anyhow::Result<(u32, Vec<Packet>)> {
     ensure!(le32(b, 0)? == 0x0A0D_0D0A, "no section header");
     ensure!(le32(b, 8)? == 0x1A2B_3C4D, "wrong byte order magic");
     let shb = le32(b, 4)? as usize;
@@ -72,7 +72,7 @@ fn parse_pcapng(b: &[u8]) -> anyhow::Result<(u32, Vec<Packet>)> {
 
 /// Opens a capture; `Ok(Err(status))` for a refusal. The response exists once
 /// the daemon's socket is open and filtering.
-async fn open(
+pub(super) async fn open(
     r: &Router,
     client: &reqwest::Client,
     query: &[(&str, &str)],

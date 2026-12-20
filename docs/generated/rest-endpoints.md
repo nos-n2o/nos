@@ -86,6 +86,7 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | POST | `/v1/ping` | ICMP echo to a host (Server-Sent Events) | probe |
 | GET | `/v1/port-aggregates` | Every port aggregate | show |
 | GET | `/v1/port-aggregates/{name}` | One port aggregate | show |
+| GET | `/v1/qos` | Egress QoS per interface with a qos-profile: profile, trust, and per class packets, bytes, drops, overlimits, backlog | show |
 | POST | `/v1/renew` | Renew the client certificate | auth |
 | POST | `/v1/rollback/{n}` | Roll back the last n commits | transactions |
 | GET | `/v1/routes` | Every routing table with its prefix counts | show |
@@ -114,4 +115,4 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | GET | `/v1/vrrp` | Every VRRP virtual router: state, priorities, Active router, counters | show |
 | GET | `/v1/ztp` | Zero-touch provisioning: state, interface, URL, last error, attempts | show |
 
-1077 more paths address the configuration tree, one per schema node, under `/v1/transactions/{tx}/<path>`. They are listed in `openapi.json` only.
+1100 more paths address the configuration tree, one per schema node, under `/v1/transactions/{tx}/<path>`. They are listed in `openapi.json` only.

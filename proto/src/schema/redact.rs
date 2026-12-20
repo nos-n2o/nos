@@ -84,7 +84,8 @@ fn visible(role: Role) -> Visible {
         | Role::Relayd
         | Role::Probed
         | Role::Mrouted
-        | Role::Sflowd => none,
+        | Role::Sflowd
+        | Role::Qosd => none,
         Role::Isisd => Visible {
             isis: true,
             bfd: true,
@@ -417,7 +418,8 @@ mod tests {
                 | Role::Relayd
                 | Role::Probed
                 | Role::Mrouted
-                | Role::Sflowd => vec![],
+                | Role::Sflowd
+                | Role::Qosd => vec![],
                 Role::Isisd => vec!["SECRET-isis-area", "SECRET-isis-hello", "SECRET-bfd"],
                 Role::Sshd => vec!["SECRET-ssh-host-key"],
             };

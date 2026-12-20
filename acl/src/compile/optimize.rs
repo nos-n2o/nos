@@ -71,6 +71,7 @@ pub(super) fn pack(acl: &Acl) -> Packed {
         if r.action != acl.default_action
             || r.log
             || r.mirror.is_some()
+            || r.set_class.is_some()
             || r.is_pbr()
             || non_ip_deny
             || (deny && overlaps(&all[last], &nd))

@@ -116,6 +116,9 @@ pub enum Resolved {
     ShowZtp,
     ShowNtp,
     ShowSflow,
+    ShowQos {
+        interface: Option<String>,
+    },
     ShowDhcpRelay,
     ClearUdld {
         interface: String,
@@ -418,6 +421,7 @@ impl Resolved {
             | Resolved::ShowZtp
             | Resolved::ShowNtp
             | Resolved::ShowSflow
+            | Resolved::ShowQos { .. }
             | Resolved::ShowDhcpRelay
             | Resolved::ClearUdld { .. }
             | Resolved::ShowInterface { .. }
@@ -546,6 +550,7 @@ pub fn resolve(mode: &Mode, cmd: Command) -> Resolved {
         Command::ShowZtp => Resolved::ShowZtp,
         Command::ShowNtp => Resolved::ShowNtp,
         Command::ShowSflow => Resolved::ShowSflow,
+        Command::ShowQos { interface } => Resolved::ShowQos { interface },
         Command::ShowDhcpRelay => Resolved::ShowDhcpRelay,
         Command::ClearUdld { interface } => Resolved::ClearUdld { interface },
         Command::ClearFdb {
@@ -765,6 +770,7 @@ fn resolve_in_transaction(path: &Path, cmd: Command) -> Resolved {
         | Command::ShowZtp
         | Command::ShowNtp
         | Command::ShowSflow
+        | Command::ShowQos { .. }
         | Command::ShowDhcpRelay
         | Command::ClearUdld { .. }
         | Command::ShowInterface { .. }

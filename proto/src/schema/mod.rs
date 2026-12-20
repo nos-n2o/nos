@@ -66,6 +66,8 @@ pub mod port_aggregate;
 pub mod prefix_list;
 /// Probe limits (`ProbePolicy`, #1735).
 pub mod probe_policy;
+/// Egress QoS profiles (`QosProfile`, #1804).
+pub mod qos_profile;
 /// Per-role visibility of secrets (`Config::for_role`, #384).
 pub mod ra_profile;
 pub mod redact;
@@ -172,6 +174,10 @@ pub use port_aggregate::{
 };
 pub use prefix_list::{PrefixList, PrefixListEntry};
 pub use probe_policy::ProbePolicy;
+pub use qos_profile::{
+    QosClass, QosDscpMap, QosInterface, QosPcpMap, QosProfile, QosRemark, QosScheduler, QosTrust,
+    DSCP_MAX, PCP_MAX, QOS_CLASSES, QOS_WEIGHT_MAX,
+};
 pub use ra_profile::{RaDnssl, RaPreference, RaPrefix, RaProfile, RaRdnss};
 pub use routing_table::{
     effective_tag, Redistribute, RedistributeSource, RedistributeTarget, RestApi, RouteImport,
@@ -399,6 +405,15 @@ pub struct Config {
     #[cli(topic = MirrorSession, words = "mirror-session")]
     pub mirror_sessions: Vec<MirrorSession>,
 
+    /// Egress `QoS` profiles (#1804): classification, `ets` scheduler, shapers, DSCP remark.
+    #[serde(default)]
+    #[garde(
+        dive,
+        custom(|p: &Vec<QosProfile>, ctx: &Config| qos_profile::valid_qos_profiles(p, ctx))
+    )]
+    #[cli(topic = QosProfile, words = "qos-profile")]
+    pub qos_profiles: Vec<QosProfile>,
+
     /// Named, ordered access lists, attached to interfaces with `acl in` /
     /// `acl out`. `serde(default)` so on-disk config saved before this field
     /// existed still loads.
@@ -534,6 +549,7 @@ impl Default for Config {
             stp_port_profiles: Vec::new(),
             ra_profiles: Vec::new(),
             mirror_sessions: Vec::new(),
+            qos_profiles: Vec::new(),
             lldp_med_profiles: Vec::new(),
             acls: Vec::new(),
             admin: Admin::default(),

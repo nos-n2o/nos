@@ -8,7 +8,7 @@ use netlink_sys::{
     Socket, SocketAddr,
 };
 
-use crate::decode::{self, FilterStats};
+use crate::decode::{self, ClassStats, FilterStats};
 use crate::encode::{self, Hook, Request};
 use crate::genl::{self, Psample, Sample};
 
@@ -45,6 +45,21 @@ pub fn dump(ifindex: u32, hook: Hook, chain: u32) -> io::Result<Vec<FilterStats>
         buf.clear();
         socket.recv(&mut buf, 0)?;
         if decode::dump_part(&buf, &mut out)? {
+            return Ok(out);
+        }
+    }
+}
+
+/// Every qdisc class of the device with its counters (#1804).
+pub fn dump_classes(ifindex: u32) -> io::Result<Vec<ClassStats>> {
+    let socket = open()?;
+    socket.send(&encode::class_dump_request(ifindex, 1), 0)?;
+    let mut out = Vec::new();
+    let mut buf = Vec::with_capacity(1 << 16);
+    loop {
+        buf.clear();
+        socket.recv(&mut buf, 0)?;
+        if decode::class_part(&buf, &mut out)? {
             return Ok(out);
         }
     }
@@ -90,6 +105,12 @@ impl SampleSocket {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Unprivileged: the loopback has no qdisc classes, and a dump is allowed.
+    #[test]
+    fn the_class_dump_of_the_loopback_is_empty() {
+        assert_eq!(dump_classes(1).unwrap().len(), 0);
+    }
 
     /// Unprivileged: the family resolves, or is absent while the module is
     /// not loaded; joining `packets` needs `CAP_NET_ADMIN` (the kernel test

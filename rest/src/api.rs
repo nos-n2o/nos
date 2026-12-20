@@ -76,6 +76,7 @@ fn openapi_routes() -> (Router<Daemons>, utoipa::openapi::OpenApi) {
         .routes(routes!(show::ztp))
         .routes(routes!(show::ntp))
         .routes(routes!(show::sflow))
+        .routes(routes!(show::qos))
         .routes(routes!(show::dhcp_relay))
         .routes(routes!(show::arp))
         .routes(routes!(show::ipv6_neighbors))

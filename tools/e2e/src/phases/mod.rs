@@ -35,6 +35,7 @@ mod ospf_sr_lfa;
 mod pam;
 mod ping;
 mod pki;
+mod qos;
 mod redistribute;
 mod restconf;
 mod sflow;
@@ -173,6 +174,7 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "l2-protect" => l2_protect::l2_protect(w).await,
         "mirror" => mirror::mirror(w).await,
         "sflow" => sflow::sflow(w).await,
+        "qos" => qos::qos(w).await,
         "stp" => drivers::stp(w).await,
         "svi" => drivers::svi(w).await,
         "l2-mcast-snooping" => drivers::l2_mcast_snooping(w).await,
@@ -479,6 +481,7 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "l2-protect",
             "mirror",
             "sflow",
+            "qos",
             "svi",
             "l2-mcast-snooping",
             "udld",
@@ -803,6 +806,7 @@ pub const ALL: &[&str] = &[
     "l2-protect",
     "mirror",
     "sflow",
+    "qos",
     "svi",
     "l2-mcast-snooping",
     "udld",

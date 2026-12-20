@@ -93,6 +93,10 @@ pub enum Command {
     ShowNtp,
     /// `show sflow` (#1800).
     ShowSflow,
+    /// `show qos [interface <if>]` (#1804).
+    ShowQos {
+        interface: Option<String>,
+    },
     /// `show dhcp-relay` (#1743).
     ShowDhcpRelay,
     /// `clear udld <if>` / `clear lldp unidirectional <if>` (#1859).

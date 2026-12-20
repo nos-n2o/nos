@@ -118,6 +118,8 @@ fn allowed(role: Role, req: &InterfaceRequest) -> bool {
                     | Role::Bgpd
                     // The ifindex of a sampled interface (#1800).
                     | Role::Sflowd
+                    // The ifindex of a QoS interface (#1804).
+                    | Role::Qosd
             )
         }
         InterfaceRequest::SetStpPortStates(_) | InterfaceRequest::FlushFdb { .. } => {
@@ -876,6 +878,7 @@ mod authz_tests {
                         | Role::Stpd
                         | Role::Acld
                         | Role::Sflowd
+                        | Role::Qosd
                         | Role::Lacpd
                         | Role::Lldpd
                         | Role::Radvd

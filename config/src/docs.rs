@@ -2840,6 +2840,74 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Choose what happens above a storm limit.",
             "`drop` drops the excess and logs it every 5 seconds; `shutdown` err-disables the port (source `storm`) on the first excess.",
         ),
+        Topic::QosProfile => (
+            "Define egress QoS for interfaces.",
+            "A profile classifies traffic into 8 classes (0 to 7, higher is served first) on the ingress of each of its interfaces (by DSCP or PCP, or an ACL `set-class`), serves the classes on their egress with an `ets` qdisc (strict and weighted classes) and optional `tbf` shapers, and can rewrite the DSCP. `nos-qosd` applies it. An interface is in at most one profile.",
+        ),
+        Topic::QosProfileTrust => (
+            "Choose what classifies incoming packets.",
+            "`none` (the default) classifies nothing, `dscp` reads the IPv4 DSCP / IPv6 traffic class, `pcp` reads the 802.1Q priority of tagged frames. An ACL `set-class` overrides the class.",
+        ),
+        Topic::QosProfileDscpMap => (
+            "Map a DSCP to a class.",
+            "Needs `trust dscp`. A DSCP that is not listed maps to its precedence (`dscp / 8`).",
+        ),
+        Topic::QosProfileDscpMapClass => (
+            "Set the class of a DSCP.",
+            "0 to 7.",
+        ),
+        Topic::QosProfilePcpMap => (
+            "Map a PCP to a class.",
+            "Needs `trust pcp`. A PCP that is not listed maps to the class of the same number.",
+        ),
+        Topic::QosProfilePcpMapClass => (
+            "Set the class of a PCP.",
+            "0 to 7.",
+        ),
+        Topic::QosProfileClass => (
+            "Set how a class is served.",
+            "A class that is not listed is `dwrr` with weight 1. The strict classes must be the highest consecutive ones (7, then 6, ...): the `ets` qdisc serves its strict bands first.",
+        ),
+        Topic::QosProfileClassScheduler => (
+            "Choose strict or weighted service.",
+            "`dwrr` (the default) shares by weight; `strict` is served before every lower class.",
+        ),
+        Topic::QosProfileClassWeight => (
+            "Set the DWRR weight.",
+            "1 to 100, `dwrr` classes only; unset is 1.",
+        ),
+        Topic::QosProfileClassShaperRate => (
+            "Limit the rate of a class.",
+            "Kilobits per second. Needs `shaper-burst`. A `tbf` qdisc is installed under the class.",
+        ),
+        Topic::QosProfileClassShaperBurst => (
+            "Set the shaper burst of a class.",
+            "Bytes, not zero; use at least one MTU. Needs `shaper-rate`.",
+        ),
+        Topic::QosProfilePortShaperRate => (
+            "Limit the rate of the whole port.",
+            "Kilobits per second. Needs `port-shaper-burst`. A `tbf` qdisc is the root, the `ets` qdisc its child.",
+        ),
+        Topic::QosProfilePortShaperBurst => (
+            "Set the port shaper burst.",
+            "Bytes, not zero; use at least one MTU. Needs `port-shaper-rate`.",
+        ),
+        Topic::QosProfileRemark => (
+            "Rewrite the DSCP of a class on egress.",
+            "IPv4 and IPv6 packets of the class leave with the DSCP. The class travels in byte 3 of the packet mark (`0xFF000000`) from the ingress classifier to the egress filter. A PCP remark is not offered: the kernel's `vlan modify` needs the VLAN id.",
+        ),
+        Topic::QosProfileRemarkDscp => (
+            "Set the DSCP written on egress.",
+            "0 to 63.",
+        ),
+        Topic::QosProfileInterface => (
+            "Attach the profile to an interface.",
+            "An interface or a port aggregate (not an aggregate member). Ingress: the classifier; egress: the scheduler, shapers and remark.",
+        ),
+        Topic::AclRuleSetClass => (
+            "Set the QoS class of the packets.",
+            "0 to 7, on a `permit` rule. The class overrides the one a `qos-profile` trust gave; `nos-qosd` schedules by it on the egress interface.",
+        ),
         Topic::MirrorSession => (
             "Mirror traffic to an interface or an ERSPAN collector.",
             "A session copies the frames of its sources (in, out or both) to a local interface (SPAN) or through an ERSPAN type II/III tunnel to a collector. At most four sessions. The copy happens in `tc` on the source's clsact, before storm control and the ACL; the original frame is unchanged.",

@@ -22,8 +22,8 @@ use crate::spec::{self, Doc};
 use crate::{
     acl_client, bfd_client, bgp_client, client, fdb_client, format, interface_client, isis_client,
     lacp_client, lldp_client, log_client, mrouted_client, ntp_client, ospf_client, ospfv3_client,
-    probe_client, radv_client, relay_client, rib_client, sflow_client, stp_client, udld_client,
-    view, watchdog_client, ztp_client,
+    probe_client, qos_client, radv_client, relay_client, rib_client, sflow_client, stp_client,
+    udld_client, view, watchdog_client, ztp_client,
 };
 
 /// Per-session cache of operation documentation fetched from `nos-configd`,
@@ -415,6 +415,7 @@ async fn handle_text_action(
         | Resolved::ShowZtp
         | Resolved::ShowNtp
         | Resolved::ShowSflow
+        | Resolved::ShowQos { .. }
         | Resolved::ShowDhcpRelay
         | Resolved::ClearUdld { .. }
         | Resolved::ShowInterface { .. }
@@ -554,6 +555,10 @@ async fn run_query(action: Resolved, mode: Mode, socket: &Path, watchdog_socket:
         }
         Resolved::ShowSflow => {
             show_sflow(watchdog_socket).await;
+            Outcome::Continue(mode)
+        }
+        Resolved::ShowQos { interface } => {
+            show_qos(watchdog_socket, interface.as_deref()).await;
             Outcome::Continue(mode)
         }
         Resolved::ShowDhcpRelay => {
@@ -1966,6 +1971,30 @@ async fn show_sflow(watchdog_socket: &Path) {
     };
     match sflow_client::get_status(&socket).await {
         Ok(status) => emit(&status, &format::none(None, "sflow status")),
+        Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
+    }
+}
+
+async fn show_qos(watchdog_socket: &Path, interface: Option<&str>) {
+    let Some(socket) =
+        resolve_service(watchdog_socket, nos_proto::ServiceRef::Qos, "nos-qosd").await
+    else {
+        return;
+    };
+    match qos_client::get_status(&socket).await {
+        Ok(mut status) => {
+            if let Some(i) = interface {
+                status.interfaces.retain(|x| x.interface == i);
+                if status.interfaces.is_empty() {
+                    eprintln!("error: {} has no qos-profile", format::sanitize(i));
+                    return;
+                }
+            }
+            emit(
+                &status,
+                &format::none(None, "interfaces with a qos-profile"),
+            );
+        }
         Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
     }
 }

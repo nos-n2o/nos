@@ -66,6 +66,9 @@ pub struct Compiled {
     /// Filled by the plan: rule index -> its PBR mark (`pbr::mark`, #1790),
     /// an `skbedit mark` before the verdict.
     pub rule_marks: std::collections::BTreeMap<u32, u32>,
+    /// Rule index -> its `QoS` class (`set-class`, #1804): `skbedit priority`
+    /// and the class mark before the verdict.
+    pub rule_classes: std::collections::BTreeMap<u32, u8>,
 }
 
 impl Compiled {
@@ -125,6 +128,12 @@ pub fn compile_within(acl: &Acl, max_levels: usize) -> Result<Compiled, String> 
         rule_mirrors: acl.rules.iter().map(|r| r.mirror.clone()).collect(),
         mirror_dests: std::collections::BTreeMap::new(),
         rule_marks: std::collections::BTreeMap::new(),
+        rule_classes: acl
+            .rules
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| Some((u32::try_from(i).ok()?, r.set_class?)))
+            .collect(),
     })
 }
 

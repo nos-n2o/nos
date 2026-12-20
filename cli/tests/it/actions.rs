@@ -308,6 +308,7 @@ fn lab() -> Lab {
         ("ztp", "ztpd", ""),
         ("ntp", "ntpd", ""),
         ("sflow", "sflowd", ""),
+        ("qos", "qosd", ""),
         ("relay", "relayd", ""),
         ("probe", "probed", ""),
     ] {
@@ -403,6 +404,11 @@ fn lab() -> Lab {
                     sampling_rate: 4096,
                     polling_interval: 30,
                     collectors: vec![],
+                    interfaces: vec![],
+                })]
+            }),
+            "qos" => serve(role, name, &path, |_: nos_proto::QosRequest| {
+                vec![nos_proto::QosEvent::Status(nos_proto::QosStatus {
                     interfaces: vec![],
                 })]
             }),
@@ -538,6 +544,7 @@ fn lab() -> Lab {
                 ServiceRef::Ztp => "ztp",
                 ServiceRef::Ntp => "ntp",
                 ServiceRef::Sflow => "sflow",
+                ServiceRef::Qos => "qos",
                 ServiceRef::Relay => "relay",
                 ServiceRef::Probe => "probe",
                 ServiceRef::Stp => "stp",
@@ -629,6 +636,8 @@ async fn every_show_command_runs_against_its_daemon() {
             "show ztp",
             "show ntp",
             "show sflow",
+            "show qos",
+            "show qos interface eth1",
             "show dhcp-relay",
             "ping 192.0.2.1 count 1",
             "traceroute 192.0.2.1",

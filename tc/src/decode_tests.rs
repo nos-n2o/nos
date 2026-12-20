@@ -262,3 +262,82 @@ fn a_captured_mirred_dump_decodes_into_one_row() {
         }]
     );
 }
+
+fn attr(kind: u16, payload: &[u8]) -> Vec<u8> {
+    let mut v = u16::try_from(4 + payload.len())
+        .unwrap()
+        .to_ne_bytes()
+        .to_vec();
+    v.extend_from_slice(&kind.to_ne_bytes());
+    v.extend_from_slice(payload);
+    v.resize(v.len().next_multiple_of(4), 0);
+    v
+}
+
+/// A built `RTM_NEWTCLASS` message (#1804): handle 2:3 of an `ets`, counters
+/// and queue stats, then `NLMSG_DONE`.
+#[test]
+fn a_class_message_decodes_its_counters() {
+    let mut basic = 9000u64.to_ne_bytes().to_vec();
+    basic.extend_from_slice(&6u32.to_ne_bytes());
+    let mut queue = Vec::new();
+    for w in [1u32, 300, 4, 0, 7] {
+        queue.extend_from_slice(&w.to_ne_bytes());
+    }
+    let mut stats = attr(TCA_STATS_BASIC, &basic);
+    stats.extend(attr(TCA_STATS_QUEUE, &queue));
+    let mut body = attr(TCA_KIND, b"ets\0");
+    body.extend(attr(TCA_STATS2 | NLA_F_NESTED, &stats));
+    let mut msg = Vec::new();
+    msg.extend_from_slice(&u32::try_from(36 + body.len()).unwrap().to_ne_bytes());
+    msg.extend_from_slice(&RTM_NEWTCLASS.to_ne_bytes());
+    msg.extend_from_slice(&[0u8; 10]);
+    msg.extend_from_slice(&[0u8; 4]);
+    for w in [9u32, 0x0002_0003, 0xFFFF_FFFF, 0] {
+        msg.extend_from_slice(&w.to_ne_bytes());
+    }
+    msg.extend(body);
+    let mut done = vec![0u8; 16];
+    done[0] = 16;
+    done[4..6].copy_from_slice(&NLMSG_DONE.to_ne_bytes());
+    msg.extend(done);
+    let mut out = Vec::new();
+    assert!(class_part(&msg, &mut out).unwrap());
+    assert_eq!(
+        out,
+        [ClassStats {
+            handle: 0x0002_0003,
+            parent: 0xFFFF_FFFF,
+            kind: "ets".into(),
+            packets: 6,
+            bytes: 9000,
+            drops: 4,
+            overlimits: 7,
+            backlog: 300,
+        }]
+    );
+}
+
+/// An error message in a class dump is returned as its errno, a message of
+/// another type is skipped, and a truncated one is refused.
+#[test]
+fn a_class_dump_reports_an_error_and_skips_other_messages() {
+    let msg = |kind: u16, errno: i32| {
+        let mut m = vec![0u8; 20];
+        m[0] = 20;
+        m[4..6].copy_from_slice(&kind.to_ne_bytes());
+        m[16..20].copy_from_slice(&errno.to_ne_bytes());
+        m
+    };
+    let mut out = Vec::new();
+    let err = class_part(&msg(NLMSG_ERROR, -1), &mut out).unwrap_err();
+    assert_eq!(err.raw_os_error(), Some(1));
+    // An ack (errno 0) and a message of another type: nothing, not done.
+    let mut two = msg(NLMSG_ERROR, 0);
+    two.extend(msg(RTM_NEWTFILTER, 0));
+    assert!(!class_part(&two, &mut out).unwrap());
+    assert_eq!(out.len(), 0);
+    let mut cut = msg(NLMSG_DONE, 0);
+    cut[0] = 60;
+    assert!(class_part(&cut, &mut out).is_err());
+}

@@ -21,6 +21,20 @@ pub struct FilterStats {
     pub bytes: u64,
 }
 
+/// One qdisc class and its counters (`RTM_NEWTCLASS`, #1804).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClassStats {
+    pub handle: u32,
+    pub parent: u32,
+    /// The qdisc kind (`ets`).
+    pub kind: String,
+    pub packets: u64,
+    pub bytes: u64,
+    pub drops: u64,
+    pub overlimits: u64,
+    pub backlog: u64,
+}
+
 pub(crate) fn bad(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg)
 }
@@ -157,6 +171,58 @@ pub(crate) fn dump_part(buf: &[u8], out: &mut Vec<FilterStats>) -> io::Result<bo
                 }
             }
             RTM_NEWTFILTER => filter(msg, out)?,
+            _ => {}
+        }
+        at += len.next_multiple_of(4);
+    }
+    Ok(false)
+}
+
+/// One `RTM_NEWTCLASS` message (header included).
+fn class(msg: &[u8]) -> io::Result<ClassStats> {
+    if msg.len() < 36 {
+        return Err(bad("short tcmsg"));
+    }
+    let top = attrs(&msg[36..])?;
+    let mut c = ClassStats {
+        handle: u32_at(msg, 24),
+        parent: u32_at(msg, 28),
+        kind: find(&top, TCA_KIND)
+            .map_or_default(|k| String::from_utf8_lossy(k).trim_end_matches('\0').to_owned()),
+        ..ClassStats::default()
+    };
+    if let Some(s) = find(&top, TCA_STATS2) {
+        let (packets, bytes) = stats(s)?;
+        c.packets = packets;
+        c.bytes = bytes;
+        if let Some(q) = find(&attrs(s)?, TCA_STATS_QUEUE).filter(|q| q.len() >= 20) {
+            // gnet_stats_queue: qlen, backlog, drops, requeues, overlimits.
+            c.backlog = u64::from(u32_at(q, 4));
+            c.drops = u64::from(u32_at(q, 8));
+            c.overlimits = u64::from(u32_at(q, 16));
+        }
+    }
+    Ok(c)
+}
+
+/// One received buffer of a class dump into `out`; `true` at `NLMSG_DONE`.
+pub(crate) fn class_part(buf: &[u8], out: &mut Vec<ClassStats>) -> io::Result<bool> {
+    let mut at = 0;
+    while at + 16 <= buf.len() {
+        let len = usize::try_from(u32_at(buf, at)).unwrap();
+        if len < 16 || at + len > buf.len() {
+            return Err(bad("truncated netlink message"));
+        }
+        let msg = &buf[at..at + len];
+        match u16_at(msg, 4) {
+            NLMSG_DONE => return Ok(true),
+            NLMSG_ERROR => {
+                let errno = errno_of(msg)?;
+                if errno != 0 {
+                    return Err(io::Error::from_raw_os_error(-errno));
+                }
+            }
+            RTM_NEWTCLASS => out.push(class(msg)?),
             _ => {}
         }
         at += len.next_multiple_of(4);

@@ -56,6 +56,9 @@ pub const ELEMENT_KEYS: &[&str] = &[
     "interface",
     "vrid",
     "algorithm",
+    "dscp",
+    "pcp",
+    "class",
 ];
 
 /// Why a config path could not be resolved.

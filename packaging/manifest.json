@@ -21,6 +21,7 @@
     "nos-relayd": { "caps": ["net_raw", "net_bind_service"], "mode": "0750", "group": "nos" },
     "nos-mrouted": { "caps": ["net_admin", "net_raw"], "mode": "0750", "group": "nos" },
     "nos-sflowd": { "caps": ["net_admin"], "mode": "0750", "group": "nos" },
+    "nos-qosd": { "caps": ["net_admin"], "mode": "0750", "group": "nos" },
     "nos-stpd": { "caps": ["net_raw"], "mode": "0750", "group": "nos" },
     "nos-acld": { "caps": ["net_admin"], "mode": "0750", "group": "nos" },
     "nos-radvd": { "caps": ["net_raw"], "mode": "0750", "group": "nos" },
@@ -67,6 +68,7 @@
     "nos-vrrpd": 10022,
     "nos-mrouted": 10023,
     "nos-sflowd": 10024,
+    "nos-qosd": 10025,
     "nos-nscd": 989
   },
   "own_group": ["nos-nscd"],
