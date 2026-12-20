@@ -1218,6 +1218,52 @@ impl Router {
             .map(drop)
     }
 
+    /// Waits for an `identity-pushed` milestone (the watchdog wrote an identity frame to a
+    /// child) whose `crl_bytes` lies in `lo..=hi`.
+    pub async fn wait_identity_pushed(
+        &self,
+        from: crate::events::Cursor,
+        lo: u64,
+        hi: u64,
+        secs: u64,
+    ) -> anyhow::Result<()> {
+        self.events
+            .next(from, &format!("identity pushed {lo}..={hi}"), secs, |e| {
+                matches!(&e.kind, nos_proto::EventKind::Milestone { name, fields }
+                    if name == "identity-pushed"
+                        && fields.iter().any(|(k, v)| k == "crl_bytes"
+                            && v.parse::<u64>().is_ok_and(|n| (lo..=hi).contains(&n))))
+            })
+            .await
+            .map(drop)
+    }
+
+    /// Fails when this router's `nos-ribd` removed a kernel route after `from`.
+    pub fn assert_no_removed_route(&self, from: crate::events::Cursor) -> anyhow::Result<()> {
+        let n = self.events.count_since(from, |e| {
+            matches!(
+                &e.kind,
+                nos_proto::EventKind::RouteChanged {
+                    installed: false,
+                    ..
+                }
+            )
+        });
+        anyhow::ensure!(n == 0, "{}: {n} route(s) removed", self.name());
+        Ok(())
+    }
+
+    /// `wait_ms` on a [`crate::events::Pat`].
+    pub async fn wait_pat(
+        &self,
+        from: crate::events::Cursor,
+        p: impl crate::events::AsPat,
+        secs: u64,
+    ) -> anyhow::Result<()> {
+        let (name, want) = p.parts();
+        self.wait_ms(from, name, want, secs).await
+    }
+
     /// After a routing daemon restarted: waits for its initial route snapshot
     /// (`name`), and when that snapshot is empty (it drops the stale routes) for the
     /// table's next kernel apply, so a later "route present" read is the re-learned

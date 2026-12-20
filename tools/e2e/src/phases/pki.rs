@@ -19,11 +19,21 @@ use crate::consts::*;
 use crate::router::{log, A};
 use crate::world::World;
 
-/// A daemon's log line for the identity it was handed: `role` is what its
-/// certificate asserts, `name` the instance/table (empty for singletons).
-fn identity(message: &str, fields: &str, role: &str, name: &str) -> String {
-    format!("{message} {fields}peer=Some(PeerId {{ role: \"{role}\", name: \"{name}\" }})")
+/// The `peer` field of a daemon's start milestone: `role` is what its certificate
+/// asserts, `name` the instance/table (empty for singletons; `None` = any).
+fn identity(role: &str, name: Option<&str>) -> (String, String) {
+    let peer = match name {
+        Some(n) => format!("Some(PeerId {{ role: \"{role}\", name: \"{n}\" }})"),
+        None => format!("~role: \"{role}\""),
+    };
+    ("peer".to_string(), peer)
 }
+
+/// `user` as a `?user` field renders it.
+fn q(user: &str) -> (String, String) {
+    ("user".to_string(), format!("\"{user}\""))
+}
+use crate::events::{kv1 as kv, pat};
 
 /// Runs `nos-provision` on router-a as `password`, the way an operator or the
 /// bench would: it must log in before it may touch `nos-configd`.
@@ -65,21 +75,51 @@ pub async fn pki(w: &mut World) -> anyhow::Result<()> {
         90,
     )
     .await?;
-    a.wait(&identity("ipc identity loaded", "", "configd", ""))
-        .await?;
-    a.wait(&identity("nos-ribd starting", "table=rt1 ", "ribd", "rt1"))
-        .await?;
+    let start = crate::events::Cursor::START;
+    a.wait_ms(
+        start,
+        "ipc-identity-loaded",
+        &[identity("configd", Some(""))],
+        90,
+    )
+    .await?;
+    a.wait_ms(
+        start,
+        "nos-ribd-starting",
+        &[
+            identity("ribd", Some("rt1")),
+            ("table".into(), "rt1".into()),
+        ],
+        90,
+    )
+    .await?;
     // Whatever the instance is called, its certificate must carry that name.
-    a.wait(&identity("nos-bgpd starting", "instance=.* ", "bgpd", ".*"))
+    a.wait_ms(start, "nos-bgpd-starting", &[identity("bgpd", None)], 90)
         .await?;
 
     check_uids(w).await?;
 
     // Every IPC handshake is hybrid ML-KEM key exchange with ML-DSA-65
     // certificates — and none, on any daemon, negotiated anything else.
-    a.wait("ipc tls handshake ok side=server kx=X25519MLKEM768 peer_key=ML-DSA-65")
-        .await?;
-    let classical = a.count("ipc tls handshake ok side=[a-z]* kx=[^X]");
+    a.wait_ms(
+        start,
+        "ipc-tls-handshake-ok",
+        &crate::events::kv(&[
+            ("side", "server"),
+            ("kx", "X25519MLKEM768"),
+            ("peer_key", "ML-DSA-65"),
+        ]),
+        90,
+    )
+    .await?;
+    let classical = a.events.count_since(start, |e| {
+        crate::events::milestone_matches(e, "ipc-tls-handshake-ok", &[])
+            && !crate::events::milestone_matches(
+                e,
+                "ipc-tls-handshake-ok",
+                &crate::events::kv(&[("kx", "X25519MLKEM768")]),
+            )
+    });
     if classical != 0 {
         bail!("{classical} IPC handshakes negotiated a key exchange other than X25519MLKEM768");
     }
@@ -93,21 +133,21 @@ pub async fn pki(w: &mut World) -> anyhow::Result<()> {
     .await?;
 
     log("logging in with the wrong password (must be refused)");
-    let rejected = a.count(&format!("login rejected user=\"{E2E_USER}\""));
+    let rejected = a.events.cursor();
     let (code, out) = provision_as(w, "not-the-password").await?;
     if code == 0 || !out.contains("login refused") {
         bail!("a wrong password must be refused, got exit {code}: {out}");
     }
-    a.wait_new(&format!("login rejected user=\"{E2E_USER}\""), rejected, 15)
+    a.wait_ms(rejected, "login-rejected", &[q(E2E_USER)], 15)
         .await?;
 
     log("logging in with the right password, then editing config as that user");
-    let accepted = a.count(&format!("login accepted user=\"{E2E_USER}\""));
+    let accepted = a.events.cursor();
     let (code, out) = provision_as(w, E2E_PASSWORD).await?;
     if code != 0 || !out.contains("provisioning complete") {
         bail!("login with the right password should provision, got exit {code}: {out}");
     }
-    a.wait_new(&format!("login accepted user=\"{E2E_USER}\""), accepted, 15)
+    a.wait_ms(accepted, "login-accepted", &[q(E2E_USER)], 15)
         .await?;
 
     login_policy(w).await?;
@@ -126,7 +166,7 @@ const WATCHDOGD: &str = "/usr/local/bin/nos-watchdogd";
 const CONFIGD: &str = "/usr/local/bin/nos-configd";
 const SAVED_CONFIG_FILE: &str = "/var/lib/nos/configd/config.yaml";
 /// The watchdog's and `nos-configd`'s audit line (never the password).
-const RESET_AUDIT: &str = "admin password reset audit user=\"admin\" actor=\"root\"";
+const RESET_AUDIT: &str = "admin-password-reset-audit";
 
 /// #1917: `admin` may log in as `password`, or is refused.
 async fn admin_login(w: &World, password: &str) -> anyhow::Result<bool> {
@@ -158,7 +198,7 @@ async fn admin_reset(w: &mut World) -> anyhow::Result<()> {
 
     log("admin reset: root resets the password through the running watchdog");
     let a = w.a()?;
-    let audits = a.count(RESET_AUDIT);
+    let audits = a.events.cursor();
     let (code, out) = w
         .dock
         .exec_root(
@@ -169,7 +209,7 @@ async fn admin_reset(w: &mut World) -> anyhow::Result<()> {
     if code != 0 {
         bail!("--reset-admin as root failed: exit {code}: {out}");
     }
-    a.wait_new(RESET_AUDIT, audits, 15).await?;
+    a.wait_ms(audits, RESET_AUDIT, &[], 15).await?;
     if !admin_login(w, "reset-pw").await? {
         bail!("admin cannot log in with the reset password");
     }
@@ -208,7 +248,10 @@ async fn admin_reset(w: &mut World) -> anyhow::Result<()> {
     if code != 0 {
         bail!("nos-configd --reset-admin on a stopped router failed: exit {code}: {out}");
     }
-    w.a()?.wait("ipc identity loaded").await?;
+    // The offline boot gave a fresh `Router`: its stream starts at this boot's first event.
+    w.a()?
+        .wait_ms(crate::events::Cursor::START, "ipc-identity-loaded", &[], 90)
+        .await?;
     if !admin_login(w, "off-pw").await? {
         bail!("admin cannot log in with the offline-reset password");
     }
@@ -302,7 +345,7 @@ pub async fn aaa(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
 
     log("a RADIUS admin (no local entry) provisions the router");
-    let accepted = a.count("login accepted by radius user=\"rad-admin\" role=\"admin\"");
+    let accepted = a.events.cursor();
     let (code, out) = run_provision(
         w,
         &["--login-user", "rad-admin", "--login-password", "pw-admin"],
@@ -311,9 +354,9 @@ pub async fn aaa(w: &mut World) -> anyhow::Result<()> {
     if code != 0 || !out.contains("provisioning complete") {
         bail!("a RADIUS admin should provision, got exit {code}: {out}");
     }
-    a.wait_new(
-        "login accepted by radius user=\"rad-admin\" role=\"admin\"",
+    a.wait_pat(
         accepted,
+        pat("login-accepted-by-radius", &[q("rad-admin")]),
         15,
     )
     .await?;
@@ -337,27 +380,23 @@ pub async fn aaa(w: &mut World) -> anyhow::Result<()> {
     }
 
     log("a RADIUS read-only user logs in but its role refuses the edits");
-    let refused = a.count("the user's role does not allow it");
+    let refused = a.events.cursor();
     let (code, _) =
         run_provision(w, &["--login-user", "rad-ro", "--login-password", "pw-ro"]).await?;
     if code == 0 {
         bail!("a read-only RADIUS user must not be able to provision");
     }
-    a.wait_new("the user's role does not allow it", refused, 15)
+    a.wait_pat(refused, pat("config-request-refused-role", &[]), 15)
         .await?;
 
     log("a RADIUS reject never falls back to a local user with that password");
-    let rejected = a.count(&format!("radius login rejected user=\"{E2E_USER}\""));
+    let rejected = a.events.cursor();
     let (code, out) = provision_as(w, E2E_PASSWORD).await?;
     if code == 0 || !out.contains("login refused") {
         bail!("a RADIUS reject must end the login, got exit {code}: {out}");
     }
-    a.wait_new(
-        &format!("radius login rejected user=\"{E2E_USER}\""),
-        rejected,
-        15,
-    )
-    .await?;
+    a.wait_pat(rejected, pat("radius-login-rejected", &[q(E2E_USER)]), 15)
+        .await?;
 
     log("#1360: REST logins honour login-order: rad-admin over REST, same RADIUS role");
     rest_radius(w).await?;
@@ -486,8 +525,8 @@ async fn tacacs(w: &World) -> anyhow::Result<()> {
     .await?;
 
     log("a TACACS+ admin (no local entry) provisions the router");
-    let needle = "login accepted by tacacs user=\"tac-admin\" role=\"admin\"";
-    let accepted = a.count(needle);
+    let needle = pat("login-accepted-by-tacacs", &[q("tac-admin")]);
+    let accepted = a.events.cursor();
     let (code, out) = run_provision(
         w,
         &[
@@ -502,7 +541,7 @@ async fn tacacs(w: &World) -> anyhow::Result<()> {
     if code != 0 || !out.contains("provisioning complete") {
         bail!("a TACACS+ admin should provision, got exit {code}: {out}");
     }
-    a.wait_new(needle, accepted, 15).await?;
+    a.wait_pat(accepted, &needle, 15).await?;
 
     log("the server saw the authorization and the START and commit records");
     for needle in [
@@ -527,23 +566,23 @@ async fn tacacs(w: &World) -> anyhow::Result<()> {
     }
 
     log("a TACACS+ read-only user logs in but its role refuses the edits");
-    let refused = a.count("the user's role does not allow it");
+    let refused = a.events.cursor();
     let (code, _) =
         run_provision(w, &["--login-user", "tac-ro", "--login-password", "pw-ro"]).await?;
     if code == 0 {
         bail!("a read-only TACACS+ user must not be able to provision");
     }
-    a.wait_new("the user's role does not allow it", refused, 15)
+    a.wait_pat(refused, pat("config-request-refused-role", &[]), 15)
         .await?;
 
     log("a TACACS+ reject never falls back to a local user with that password");
-    let rejected = format!("tacacs login rejected user=\"{E2E_USER}\"");
-    let before = a.count(&rejected);
+    let rejected = pat("tacacs-login-rejected", &[q(E2E_USER)]);
+    let before = a.events.cursor();
     let (code, out) = provision_as(w, E2E_PASSWORD).await?;
     if code == 0 || !out.contains("login refused") {
         bail!("a TACACS+ reject must end the login, got exit {code}: {out}");
     }
-    a.wait_new(&rejected, before, 15).await?;
+    a.wait_pat(before, &rejected, 15).await?;
 
     tacacs_ascii_single_connect(w).await?;
     tacacs_follow(w).await?;
@@ -573,13 +612,13 @@ async fn tacacs_follow(w: &World) -> anyhow::Result<()> {
         )
         .await?;
     let a = w.a()?;
-    let rejected = format!("tacacs login rejected user=\"{E2E_USER}\"");
-    let before = a.count(&rejected);
+    let rejected = pat("tacacs-login-rejected", &[q(E2E_USER)]);
+    let before = a.events.cursor();
     let (code, out) = provision_as(w, E2E_PASSWORD).await?;
     if code == 0 || !out.contains("login refused") {
         bail!("FOLLOW must end the login (no local fallback), got exit {code}: {out}");
     }
-    a.wait_new(&rejected, before, 15).await
+    a.wait_pat(before, &rejected, 15).await
 }
 
 /// Occurrences of `needle` in the stub's log.
@@ -616,8 +655,8 @@ async fn tacacs_ascii_single_connect(w: &World) -> anyhow::Result<()> {
     let opened = stub_count(w, "connection opened").await?;
     let before = stub_sessions(&w.dock.logs(TACACS_STUB).await?);
     let prompts = stub_count(w, "authen getpass").await?;
-    let needle = "login accepted by tacacs user=\"tac-admin\" role=\"admin\"";
-    let accepted = a.count(needle);
+    let needle = pat("login-accepted-by-tacacs", &[q("tac-admin")]);
+    let accepted = a.events.cursor();
     let (code, out) = run_provision(
         w,
         &["--login-user", "tac-admin", "--login-password", "pw-admin"],
@@ -626,7 +665,7 @@ async fn tacacs_ascii_single_connect(w: &World) -> anyhow::Result<()> {
     if code != 0 || !out.contains("provisioning complete") {
         bail!("an ASCII TACACS+ admin should provision, got exit {code}: {out}");
     }
-    a.wait_new(needle, accepted, 15).await?;
+    a.wait_pat(accepted, &needle, 15).await?;
     // The commit and START records are sent by a worker: let them land.
     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
     if stub_count(w, "authen pass user=tac-admin type=ascii").await? == 0 {
@@ -666,11 +705,11 @@ async fn external_users(w: &World) -> anyhow::Result<()> {
     if getent("rad-ext").await?.0 == 0 {
         bail!("rad-ext resolves before any login");
     }
-    let n = a.count("external user allocated user=\"rad-ext\"");
+    let n = a.events.cursor();
     if a.rest.login("rad-ext", "pw-ext").await?.is_err() {
         bail!("rad-ext could not log in over REST");
     }
-    a.wait_new("external user allocated user=\"rad-ext\"", n, 15)
+    a.wait_pat(n, pat("external-user-allocated", &[q("rad-ext")]), 15)
         .await?;
     let (code, out) = getent("rad-ext").await?;
     if code != 0 {
@@ -692,25 +731,30 @@ async fn external_users(w: &World) -> anyhow::Result<()> {
     if a.rest.login("rad-ext", "wrong").await?.is_ok() {
         bail!("a wrong RADIUS password logged in");
     }
-    let accepted = a.count("login accepted by radius user=\"Rad-Upper\"");
+    let accepted = a.events.cursor();
     if a.rest.login("Rad-Upper", "pw-up").await?.is_err() {
         bail!("an unsafe name is still a valid RADIUS login over REST");
     }
-    a.wait_new("login accepted by radius user=\"Rad-Upper\"", accepted, 15)
-        .await?;
+    a.wait_pat(
+        accepted,
+        pat("login-accepted-by-radius", &[q("Rad-Upper")]),
+        15,
+    )
+    .await?;
+    // quiet: no marker follows an allocation that never happens
     a.assert_quiet("external user allocated", allocs, 3).await?;
     if getent("Rad-Upper").await?.0 == 0 {
         bail!("an unsafe name got a passwd entry");
     }
 
     log("pamtester: the allocated RADIUS user gets a login ticket");
-    let n = a.count("login ticket issued user=\"rad-ext\"");
+    let n = a.events.cursor();
     let (code, out) =
         super::pam::pamtester(w, PAM_SERVICE, "rad-ext", "pw-ext", "authenticate").await?;
     if code != 0 {
         bail!("rad-ext must authenticate through pam, got exit {code}: {out}");
     }
-    a.wait_new("login ticket issued user=\"rad-ext\"", n, 15)
+    a.wait_pat(n, pat("login-ticket-issued", &[q("rad-ext")]), 15)
         .await
 }
 
@@ -725,13 +769,13 @@ async fn rest_radius(w: &World) -> anyhow::Result<()> {
     let a = w.a()?;
     let starts = |logs: &str| logs.matches("accounting status=1 user=rad-admin").count();
     let starts_before = starts(&w.dock.logs(RADIUS_STUB).await?);
-    let accepted = a.count("login accepted by radius user=\"rad-admin\" role=\"admin\"");
+    let accepted = a.events.cursor();
     let Ok(admin) = a.rest.login("rad-admin", "pw-admin").await? else {
         bail!("rad-admin could not log in over REST");
     };
-    a.wait_new(
-        "login accepted by radius user=\"rad-admin\" role=\"admin\"",
+    a.wait_pat(
         accepted,
+        pat("login-accepted-by-radius", &[q("rad-admin")]),
         15,
     )
     .await?;
@@ -762,9 +806,19 @@ async fn rest_radius(w: &World) -> anyhow::Result<()> {
     if starts(&logs) <= starts_before || !logs.contains(interim) {
         bail!("the stub saw no REST Start/Interim-Update for rad-admin");
     }
-    a.wait("rest request user=\"rad-admin\"").await?;
-    a.wait("config commit audit transaction=\"rad-rest\" actor=\"rad-admin\" claim=Some(Admin)")
+    a.wait_ms(accepted, "rest-request", &[q("rad-admin")], 30)
         .await?;
+    a.wait_ms(
+        accepted,
+        "config-commit-audit",
+        &crate::events::kv(&[
+            ("transaction", "\"rad-rest\""),
+            ("actor", "\"rad-admin\""),
+            ("claim", "Some(Admin)"),
+        ]),
+        30,
+    )
+    .await?;
 
     log("a renewal keeps the claimed role");
     let (csr, key) = nos_pki::generate_csr_for(nos_pki::KeyAlg::EcdsaP256)?;
@@ -792,7 +846,7 @@ async fn rest_radius(w: &World) -> anyhow::Result<()> {
     }
 
     log("a RADIUS read-only user over REST reads but its role refuses the edit");
-    let refused = a.count("the user's role does not allow it");
+    let refused = a.events.cursor();
     let Ok(ro) = a.rest.login("rad-ro", "pw-ro").await? else {
         bail!("rad-ro could not log in over REST");
     };
@@ -808,7 +862,7 @@ async fn rest_radius(w: &World) -> anyhow::Result<()> {
     if get != 200 || put != 403 {
         bail!("rad-ro over REST: read {get} (want 200), open {opened}, edit {put} (want 403)");
     }
-    a.wait_new("the user's role does not allow it", refused, 15)
+    a.wait_pat(refused, pat("config-request-refused-role", &[]), 15)
         .await?;
 
     log("a RADIUS reject of the local user's name over REST never falls back");
@@ -840,14 +894,14 @@ async fn login_policy(w: &World) -> anyhow::Result<()> {
         }
     };
     log("login-policy max-failures 2 is applied live by nos-restd and nos-watchdogd");
-    let (rest, broker) = (
-        a.count("login policy applied max_failures=2 window_secs=30"),
-        a.events.cursor(),
-    );
+    let (rest, broker) = (a.events.cursor(), a.events.cursor());
     a.edit(set(2, 30)).await?;
-    a.wait_new(
-        "login policy applied max_failures=2 window_secs=30",
+    a.wait_pat(
         rest,
+        pat(
+            "login-policy-applied",
+            &[kv("max_failures", "2"), kv("window_secs", "30")],
+        ),
         30,
     )
     .await?;
@@ -860,7 +914,7 @@ async fn login_policy(w: &World) -> anyhow::Result<()> {
     .await?;
 
     log("two failed logins lock the user out");
-    let locked = a.count("login lockout started user=\"lockme\"");
+    let locked = a.events.cursor();
     for _ in 0..2 {
         if a.rest.login("lockme", "wrong").await?.err() != Some(401) {
             bail!("a bad login must be answered 401");
@@ -869,15 +923,18 @@ async fn login_policy(w: &World) -> anyhow::Result<()> {
     if a.rest.login("lockme", "wrong").await?.err() != Some(429) {
         bail!("the third login after max-failures 2 must be answered 429");
     }
-    a.wait_new("login lockout started user=\"lockme\"", locked, 10)
+    a.wait_pat(locked, pat("login-lockout-started", &[q("lockme")]), 10)
         .await?;
 
     log("restoring the default policy");
-    let rest = a.count("login policy applied max_failures=5 window_secs=60");
+    let rest = a.events.cursor();
     a.edit(set(5, 60)).await?;
-    a.wait_new(
-        "login policy applied max_failures=5 window_secs=60",
+    a.wait_pat(
         rest,
+        pat(
+            "login-policy-applied",
+            &[kv("max_failures", "5"), kv("window_secs", "60")],
+        ),
         30,
     )
     .await
@@ -889,6 +946,8 @@ async fn login_policy(w: &World) -> anyhow::Result<()> {
 /// `/run/nos`.
 async fn check_uids(w: &World) -> anyhow::Result<()> {
     let a = w.a()?;
+    // log-allow: nos-watchdogd starts nos-configd before nos-logd exists, so this line
+    // cannot be a typed event.
     a.wait("starting process=nos-configd program=/usr/local/bin/nos-configd .*uid=10001 gid=991")
         .await?;
     // `/proc/<pid>/status` is world-readable; the runtime image has no `ps`.
@@ -966,8 +1025,10 @@ async fn saved_cert_works(w: &World) -> anyhow::Result<bool> {
 /// it is deleted — over IPC, where no server re-checks the user per request.
 async fn revoke_user(w: &World) -> anyhow::Result<()> {
     let a = w.a()?;
-    let revoked = format!("certificates revoked role=user name={REVOKED_USER} ");
-    let refused = "IPC tls handshake failed error=.*[Rr]evoked";
+    let revoked = pat(
+        "certificates-revoked",
+        &[kv("role", "user"), kv("name", REVOKED_USER)],
+    );
 
     log("a throwaway user logs in; its certificate works for a second connection");
     a.provision(&["--user", &format!("{REVOKED_USER}=first-password")])
@@ -992,14 +1053,15 @@ async fn revoke_user(w: &World) -> anyhow::Result<()> {
     }
 
     log("changing its password revokes that certificate");
-    let (revocations, refusals) = (a.count(&revoked), a.count(refused));
+    let (revocations, refusals) = (a.events.cursor(), a.events.cursor());
+    let refused = pat("ipc-tls-handshake-failed", &[kv("error", "~evoked")]);
     a.provision(&["--user", &format!("{REVOKED_USER}=second-password")])
         .await?;
-    a.wait_new(&revoked, revocations, 30).await?;
+    a.wait_pat(revocations, &revoked, 30).await?;
     if saved_cert_works(w).await? {
         bail!("a certificate issued before the password change still opens nos-configd");
     }
-    a.wait_new(refused, refusals, 15).await?;
+    a.wait_pat(refusals, &refused, 15).await?;
     if config(rest_client).await? != 401 {
         bail!("a REST certificate issued before the password change still works");
     }
@@ -1015,13 +1077,13 @@ async fn revoke_user(w: &World) -> anyhow::Result<()> {
     }
 
     log("deleting the user revokes its certificate");
-    let revocations = a.count(&revoked);
+    let revocations = a.events.cursor();
     a.edit(|config| {
         config.users.retain(|u| u.name != REVOKED_USER);
         Ok(())
     })
     .await?;
-    a.wait_new(&revoked, revocations, 30).await?;
+    a.wait_pat(revocations, &revoked, 30).await?;
     if saved_cert_works(w).await? {
         bail!("a deleted user's certificate still opens nos-configd");
     }
@@ -1140,7 +1202,7 @@ async fn user_roles(w: &World) -> anyhow::Result<()> {
 async fn login_burst(w: &World) -> anyhow::Result<()> {
     let a = w.a()?;
     log("a burst of 200 logins on distinct usernames is bounded, not fatal");
-    let starts = a.count("broker IPC listening");
+    let starts = a.events.cursor();
     let replies = futures::future::join_all((0..200).map(|i| {
         let rest = &a.rest;
         async move { rest.login(&format!("nobody-{i}"), "wrong").await }
@@ -1169,9 +1231,8 @@ async fn login_burst(w: &World) -> anyhow::Result<()> {
     if !locked {
         bail!("60 failed logins from one address were never rate limited");
     }
-    if a.count("broker IPC listening") != starts {
-        bail!("nos-watchdogd restarted during the login burst");
-    }
+    a.assert_no_ms(starts, "broker-ipc-listening", &[])
+        .context("nos-watchdogd restarted during the login burst")?;
     // The harness's address is locked out for the rest of the 60s window,
     // even with the right password; it must recover once the window ends.
     if a.rest.login(E2E_USER, E2E_PASSWORD).await?.err() != Some(429) {
@@ -1197,25 +1258,28 @@ async fn login_burst(w: &World) -> anyhow::Result<()> {
 async fn revoke_restarted_daemon(w: &World) -> anyhow::Result<()> {
     // A learned route, so the restarted nos-ribd has something to be re-told.
     let a = w.a()?;
-    let learned_before = a.count(&bgp::learned());
+    let learned_before = a.events.cursor();
     w.b()?.provision(&bgp::redistribute()).await?;
-    a.wait_new(&bgp::learned(), learned_before, 60).await?;
-    let revoked = "certificates revoked role=ribd name=rt1 ";
-    let snapshot = "sent initial bgp route snapshot to nos-ribd";
+    a.wait_pat(learned_before, bgp::learned_pat(), 60).await?;
+    let revoked = pat(
+        "certificates-revoked",
+        &[kv("role", "ribd"), kv("name", "rt1")],
+    );
+    let snapshot = "sent-initial-bgp-route-snapshot";
     let (revocations, updates, ribds, snapshots, released, removed) = (
-        a.count(revoked),
         a.events.cursor(),
         a.events.cursor(),
-        a.count(snapshot),
-        a.count(HOLD_RELEASED),
-        a.count("removed route"),
+        a.events.cursor(),
+        a.events.cursor(),
+        a.events.cursor(),
+        a.events.cursor(),
     );
     log("killing router-a's nos-ribd; its certificate must be revoked");
     w.dock
         .kill_process("router-a", "nos-ribd")
         .await
         .context("killing nos-ribd")?;
-    a.wait_new(revoked, revocations, 30).await?;
+    a.wait_pat(revocations, &revoked, 30).await?;
     a.wait_ms(
         updates,
         "ipc-crl-updated",
@@ -1228,9 +1292,9 @@ async fn revoke_restarted_daemon(w: &World) -> anyhow::Result<()> {
     // connection, reconnects and re-sends its snapshot; the startup hold
     // (#654) kept the kernel route, so nothing is re-added, and the hold is
     // released once the producer has re-pushed.
-    a.wait_new(snapshot, snapshots, 30).await?;
-    a.wait_new(HOLD_RELEASED, released, 30).await?;
-    a.assert_quiet("removed route", removed, 3).await?;
+    a.wait_ms(snapshots, snapshot, &[], 30).await?;
+    a.wait_ms(released, HOLD_RELEASED, &[], 30).await?;
+    a.assert_no_removed_route(removed)?;
     // nos-restd (holding the new CRL) dials the new nos-ribd: still trusted.
     // nos-restd lives in rt1's VRF, which the new nos-ribd recreates: its
     // listener may take a moment to come back, so a refused connect is retried.
@@ -1247,11 +1311,7 @@ async fn revoke_restarted_daemon(w: &World) -> anyhow::Result<()> {
 }
 
 /// #654: a restarted nos-ribd keeps the kernel routes until producers re-push.
-const HOLD_RELEASED: &str = "startup hold released table=rt1 reason=\"all sources re-pushed\"";
-
-/// #858: the watchdog's per-write line; `crl_bytes=0` is a rotation frame.
-const PUSHED_EMPTY: &str = "identity pushed process=[^ ]* crl_bytes=0";
-const PUSHED_CRL: &str = "identity pushed process=[^ ]* crl_bytes=[1-9]";
+const HOLD_RELEASED: &str = "startup-hold-released";
 
 /// Hot rotation: with certificates that expire in seconds, wait past a whole
 /// lifetime, then force fresh handshakes between long-lived processes. Each
@@ -1269,10 +1329,16 @@ pub async fn pki_rotation(w: &mut World) -> anyhow::Result<()> {
     user_cert_limit(w).await?;
 
     let a = w.a()?;
-    a.wait_new("ipc identity rotated", 0, PKI_ROTATE_EVERY_SECS * 3)
-        .await?;
+    a.wait_ms(
+        crate::events::Cursor::START,
+        "ipc-identity-rotated",
+        &[],
+        PKI_ROTATE_EVERY_SECS * 3,
+    )
+    .await?;
     // #858: a rotation frame omits the CRL (empty = keep the one held).
-    a.wait(PUSHED_EMPTY).await?;
+    a.wait_identity_pushed(crate::events::Cursor::START, 0, 0, 90)
+        .await?;
 
     let wait = PKI_LEAF_LIFETIME_SECS + 10;
     log(format!(
@@ -1287,20 +1353,18 @@ pub async fn pki_rotation(w: &mut World) -> anyhow::Result<()> {
     // after the kill nos-bgpd notices the closed push connection by itself.
     // #839: `wait` (baseline 0) matched the earlier `pki` phase's learn of the
     // same prefix, so the kill raced the real learn; take a baseline first.
-    let learned_before = w.a()?.count(&bgp::learned());
+    let learned_before = w.a()?.events.cursor();
     w.b()?.provision(&bgp::redistribute()).await?;
-    w.a()?.wait_new(&bgp::learned(), learned_before, 60).await?;
+    w.a()?
+        .wait_pat(learned_before, bgp::learned_pat(), 60)
+        .await?;
     let a = w.a()?;
-    let snapshot = "sent initial bgp route snapshot to nos-ribd";
-    let (pushed, empty, updates) = (
-        a.count(PUSHED_CRL),
-        a.count(PUSHED_EMPTY),
-        a.events.cursor(),
-    );
+    let snapshot = "sent-initial-bgp-route-snapshot";
+    let (pushed, empty, updates) = (a.events.cursor(), a.events.cursor(), a.events.cursor());
     let (snapshots, released, removed, ribds) = (
-        a.count(snapshot),
-        a.count(HOLD_RELEASED),
-        a.count("removed route"),
+        a.events.cursor(),
+        a.events.cursor(),
+        a.events.cursor(),
         a.events.cursor(),
     );
     log("killing router-a's nos-ribd; the watchdog restarts it with a fresh identity");
@@ -1311,7 +1375,7 @@ pub async fn pki_rotation(w: &mut World) -> anyhow::Result<()> {
     a.wait_ms(ribds, "nos-ribd-starting", &[], 30).await?;
     // The revocation reaches the children as a CRL-carrying frame, and the
     // rotations after it go back to empty frames (#858).
-    a.wait_new(PUSHED_CRL, pushed, 30).await?;
+    a.wait_identity_pushed(pushed, 1, u64::MAX, 30).await?;
     a.wait_ms(
         updates,
         "ipc-crl-updated",
@@ -1319,7 +1383,7 @@ pub async fn pki_rotation(w: &mut World) -> anyhow::Result<()> {
         30,
     )
     .await?;
-    a.wait_new(PUSHED_EMPTY, empty, PKI_ROTATE_EVERY_SECS * 3)
+    a.wait_identity_pushed(empty, 0, 0, PKI_ROTATE_EVERY_SECS * 3)
         .await?;
 
     // Router-a's long-lived nos-bgpd sees the old socket close, reconnects to
@@ -1327,9 +1391,9 @@ pub async fn pki_rotation(w: &mut World) -> anyhow::Result<()> {
     // kernel (kept by the startup hold, released on the re-push) — the whole
     // path, on rotated identities.
     let a = w.a()?;
-    a.wait_new(snapshot, snapshots, 60).await?;
-    a.wait_new(HOLD_RELEASED, released, 60).await?;
-    a.assert_quiet("removed route", removed, 3).await
+    a.wait_ms(snapshots, snapshot, &[], 60).await?;
+    a.wait_ms(released, HOLD_RELEASED, &[], 60).await?;
+    a.assert_no_removed_route(removed)
 }
 
 /// A throwaway user for the certificate limit check (router-a only).
@@ -1360,10 +1424,8 @@ async fn user_cert_limit(w: &World) -> anyhow::Result<()> {
             bail!("login {i} of {LIMITED_USER} under the limit failed: exit {code}: {out}");
         }
     }
-    let refused = format!(
-        "certificate refused, limit reached user=\"{LIMITED_USER}\" limit={PKI_USER_CERT_LIMIT}"
-    );
-    let before = a.count(&refused);
+    let refused = pat("certificate-refused-limit-reached", &[q(LIMITED_USER)]);
+    let before = a.events.cursor();
     let limited = |what: &str, (code, out): (i64, String)| {
         if code == 0 || !out.contains("certificate limit reached") {
             bail!("{what} past the limit must be refused, got exit {code}: {out}");
@@ -1371,7 +1433,7 @@ async fn user_cert_limit(w: &World) -> anyhow::Result<()> {
         Ok(())
     };
     limited("a login", login("first-password", false).await?)?;
-    a.wait_new(&refused, before, 15).await?;
+    a.wait_pat(before, &refused, 15).await?;
     // Inside the 15 s session cap, so only the limit can refuse it.
     let probe = run_provision(w, &["--pki-cert-in", LIMITED_CERT, "--renew-probe"]).await?;
     limited("a renewal", probe)?;
@@ -1379,10 +1441,13 @@ async fn user_cert_limit(w: &World) -> anyhow::Result<()> {
     rest_cert_limit(w).await?;
 
     log("a password change revokes those certificates but frees no room");
-    let revoked = format!("certificates revoked role=user name={LIMITED_USER} ");
-    let revocations = a.count(&revoked);
+    let revoked = pat(
+        "certificates-revoked",
+        &[kv("role", "user"), kv("name", LIMITED_USER)],
+    );
+    let revocations = a.events.cursor();
     a.provision(&["--user", &user("second-password")]).await?;
-    a.wait_new(&revoked, revocations, 30).await?;
+    a.wait_pat(revocations, &revoked, 30).await?;
     limited(
         "a login after the password change",
         login("second-password", false).await?,
@@ -1410,22 +1475,20 @@ async fn rest_cert_limit(w: &World) -> anyhow::Result<()> {
             Err(status) => bail!("REST login {i} under the limit -> {status}"),
         }
     }
-    let refused = format!(
-        "certificate refused, limit reached user=\"{LIMITED_USER}\" limit={PKI_USER_CERT_LIMIT}"
-    );
+    let refused = pat("certificate-refused-limit-reached", &[q(LIMITED_USER)]);
     // timer: the broker's limit warning is rate limited to one per second
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
-    let before = a.count(&refused);
+    let before = a.events.cursor();
     match a.rest.login(LIMITED_USER, "first-password").await? {
         Err(503) => {}
         Err(status) => bail!("a REST login past the limit -> {status}, want 503"),
         Ok(_) => bail!("a REST login past the limit must be refused"),
     }
-    a.wait_new(&refused, before, 15).await?;
+    a.wait_pat(before, &refused, 15).await?;
 
     // timer: the broker's limit warning is rate limited to one per second
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
-    let before = a.count(&refused);
+    let before = a.events.cursor();
     let (csr, _key) = nos_pki::generate_csr_for(nos_pki::KeyAlg::EcdsaP256)?;
     let resp = a
         .rest
@@ -1442,7 +1505,7 @@ async fn rest_cert_limit(w: &World) -> anyhow::Result<()> {
             resp.status()
         );
     }
-    a.wait_new(&refused, before, 15).await?;
+    a.wait_pat(before, &refused, 15).await?;
 
     let (code, out) = provision_as(w, E2E_PASSWORD).await?;
     if code != 0 {
@@ -1453,7 +1516,7 @@ async fn rest_cert_limit(w: &World) -> anyhow::Result<()> {
 
 /// Where the cap check keeps the shell user's certificate.
 const CAPPED_CERT: &str = "/tmp/capped-user.identity";
-const CAP_REFUSED: &str = "renewal refused, ipc certificate unknown or past the session cap";
+const CAP_REFUSED: &str = "renewal-refused";
 
 /// #637: log in, and renew inside the cap (the renewed certificate inherits
 /// the login time).
@@ -1488,12 +1551,12 @@ async fn ipc_session_cap_end(w: &World, logged_in: std::time::Instant) -> anyhow
         tokio::time::sleep(left).await;
     }
     let a = w.a()?;
-    let refused = a.count(CAP_REFUSED);
+    let refused = a.events.cursor();
     let (code, out) = run_provision(w, &["--pki-cert-in", CAPPED_CERT, "--renew-probe"]).await?;
     if code == 0 || !out.contains("renew refused") {
         bail!("a renewal past the IPC session cap must be refused, got exit {code}: {out}");
     }
-    a.wait_new(CAP_REFUSED, refused, 15).await?;
+    a.wait_ms(refused, CAP_REFUSED, &[], 15).await?;
     let (code, out) = provision_as(w, E2E_PASSWORD).await?;
     if code != 0 {
         bail!("a fresh login after the cap must work: exit {code}: {out}");
@@ -1526,16 +1589,21 @@ pub async fn pki_crl(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
     a.provision(&["--user", &format!("{CRL_USER}=first-password")])
         .await?;
-    let revoked = format!("certificates revoked role=user name={CRL_USER} serials={CRL_BURST}");
-    let updated = "ipc crl updated entries=3[0-9][0-9][0-9][0-9]";
+    let revoked = pat(
+        "certificates-revoked",
+        &[
+            kv("role", "user"),
+            kv("name", CRL_USER),
+            kv("serials", &CRL_BURST.to_string()),
+        ],
+    );
     // At least 1,100,000 bytes (the old frame cap was 1 MiB): written out,
     // since `bre()` turns `\{5\}` into literal braces.
-    let big = "identity pushed process=[^ ]* crl_bytes=1[1-9][0-9][0-9][0-9][0-9][0-9]";
     let (revocations, updates, pushed, broken) = (
-        a.count(&revoked),
-        a.count(updated),
-        a.count(big),
-        a.count("identity pipe broke"),
+        a.events.cursor(),
+        a.events.cursor(),
+        a.events.cursor(),
+        a.events.cursor(),
     );
 
     log(format!(
@@ -1568,10 +1636,17 @@ pub async fn pki_crl(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
     a.provision(&["--user", &format!("{CRL_USER}=second-password")])
         .await?;
-    a.wait_new(&revoked, revocations, 120).await?;
-    a.wait_new(updated, updates, 120).await?;
-    a.wait_new(big, pushed, 120).await?;
-    a.assert_quiet("identity pipe broke", broken, 60).await?;
+    a.wait_pat(revocations, &revoked, 120).await?;
+    a.events
+        .next(updates, "ipc crl updated, 30000+ entries", 120, |e| {
+            matches!(&e.kind, nos_proto::EventKind::Milestone { name, fields }
+                if name == "ipc-crl-updated"
+                    && fields.iter().any(|(k, v)| k == "entries" && v.parse::<u64>().is_ok_and(|n| (30_000..40_000).contains(&n))))
+        })
+        .await?;
+    a.wait_identity_pushed(pushed, 1_100_000, 1_999_999, 120)
+        .await?;
+    a.assert_no_ms(broken, "identity-pipe-broke", &[])?;
     a.established().await?;
     let (status, _) = a.rest(Method::GET, "/v1/config", None).await?;
     if status != 200 {

@@ -86,7 +86,7 @@ async fn serve(incoming: Incoming, store: ConfigStore) {
     let (stream, peer) = match incoming.handshake().await {
         Ok(ok) => ok,
         Err(e) => {
-            debug!(error = %e, "IPC tls handshake failed");
+            debug!(error = %e, evt = "ipc-tls-handshake-failed", "IPC tls handshake failed");
             return;
         }
     };
@@ -597,6 +597,7 @@ where
             warn!(
                 actor = ?actor, role = ?role,
                 request = %shown.chars().take(80).collect::<String>(),
+                evt = "config-request-refused-role",
                 "config request refused: the user's role does not allow it"
             );
             let msg = format!("forbidden: role {role:?} may not do that");

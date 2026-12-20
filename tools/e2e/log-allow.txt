@@ -32,7 +32,7 @@ phases/ospf_frr.rs 25 1
 phases/ospf_sr_lfa.rs 14 2
 phases/pam.rs 12 0
 phases/ping.rs 1 0
-phases/pki.rs 104 12
+phases/pki.rs 8 12
 phases/redistribute.rs 10 1
 phases/restconf.rs 2 0
 phases/sflow.rs 1 0

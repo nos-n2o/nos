@@ -1206,7 +1206,10 @@ impl ConfigStore {
         }
         drop(txs);
         let prev = std::mem::replace(&mut *running, Arc::clone(&config));
-        info!("admin password reset audit user=\"{user}\" actor=\"root\" mode=\"{mode}\"");
+        info!(
+            evt = "configd-admin-password-reset-audit",
+            "admin password reset audit user=\"{user}\" actor=\"root\" mode=\"{mode}\""
+        );
         self.broadcast(config, prev);
         drop(running);
         self.save_to_disk().await

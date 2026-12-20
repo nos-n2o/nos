@@ -820,6 +820,8 @@ fn settle(
     } else {
         info!(
             peer = %peer, path_id = id,
+            prefix = %prefix,
+            evt = "bgp-route-learned",
             "bgp: learned route for {prefix} into adj-rib-in"
         );
     }

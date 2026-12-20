@@ -37,6 +37,14 @@ fn loc_rib() -> String {
     format!("loc-rib best path for {REDISTRIBUTE_PREFIX} updated")
 }
 
+/// The typed twin of [`learned`].
+pub(super) fn learned_pat() -> crate::events::Pat {
+    crate::events::pat(
+        "bgp-route-learned",
+        &[crate::events::kv1("prefix", REDISTRIBUTE_PREFIX)],
+    )
+}
+
 pub(super) fn learned() -> String {
     format!("learned route for {REDISTRIBUTE_PREFIX} into adj-rib-in")
 }

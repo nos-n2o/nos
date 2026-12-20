@@ -91,10 +91,32 @@ impl Events {
                 return Ok(e);
             }
             if tokio::time::Instant::now() >= deadline {
-                bail!("no event '{what}' within {secs}s");
+                bail!(
+                    "no event '{what}' within {secs}s; last events after the cursor: {}",
+                    self.tail(from, 12)
+                );
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
+
+    /// The last `n` events after `from`, as `source kind-or-milestone`, for a failure message.
+    fn tail(&self, from: Cursor, n: usize) -> String {
+        let s = self.store.lock().unwrap();
+        let v = s.events.get(from.0..).unwrap_or_default();
+        v.iter()
+            .rev()
+            .take(n)
+            .map(|e| match &e.ev.kind {
+                EventKind::Milestone { name, .. } => format!("{}:{name}", e.ev.source),
+                k => format!(
+                    "{}:{}",
+                    e.ev.source,
+                    format!("{k:?}").split([' ', '{']).next().unwrap_or("")
+                ),
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 
     fn find(&self, from: Cursor, pred: &impl Fn(&TelemetryEvent) -> bool) -> Option<Rx> {
@@ -207,17 +229,61 @@ pub fn split_kv(token: &str) -> (String, String) {
         })
 }
 
+/// `(key, value)` pairs from literals, for `wait_ms`/`assert_no_ms`.
+pub fn kv(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+        .collect()
+}
+
+/// A milestone to wait for: its name and wanted fields.
+pub type Pat = (String, Vec<(String, String)>);
+
+pub fn pat(name: &str, want: &[(String, String)]) -> Pat {
+    (name.to_string(), want.to_vec())
+}
+
+/// One `(key, value)` pair.
+pub fn kv1(k: &str, v: &str) -> (String, String) {
+    (k.to_string(), v.to_string())
+}
+
+/// What `Router::wait_pat` accepts.
+pub trait AsPat {
+    fn parts(&self) -> (&str, &[(String, String)]);
+}
+impl AsPat for Pat {
+    fn parts(&self) -> (&str, &[(String, String)]) {
+        (&self.0, &self.1)
+    }
+}
+impl AsPat for &Pat {
+    fn parts(&self) -> (&str, &[(String, String)]) {
+        (&self.0, &self.1)
+    }
+}
+impl AsPat for (&str, &[(String, String)]) {
+    fn parts(&self) -> (&str, &[(String, String)]) {
+        (self.0, self.1)
+    }
+}
+
 /// A milestone `name` event whose fields include every pair of `want`.
-/// An empty wanted value means "the field is present".
+/// An empty wanted value means "the field is present"; a value starting with `~`
+/// means "the field contains the rest".
 pub fn milestone_matches(e: &TelemetryEvent, name: &str, want: &[(String, String)]) -> bool {
     let EventKind::Milestone { name: got, fields } = &e.kind else {
         return false;
     };
     got == name
         && want.iter().all(|(k, v)| {
-            fields
-                .iter()
-                .any(|(fk, fv)| fk == k && (v.is_empty() || fv == v))
+            fields.iter().any(|(fk, fv)| {
+                fk == k
+                    && (v.is_empty()
+                        || fv == v
+                        || v.strip_prefix('~').is_some_and(|s| fv.contains(s)))
+            })
         })
 }
 

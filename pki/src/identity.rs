@@ -199,7 +199,7 @@ impl Stream {
 
     fn log_handshake(&self, side: &str) {
         let n = self.negotiated();
-        debug!(side = %side, kx = %n.kx, peer_key = %n.peer_key, "ipc tls handshake ok");
+        debug!(side = %side, kx = %n.kx, peer_key = %n.peer_key, evt = "ipc-tls-handshake-ok", "ipc tls handshake ok");
     }
 }
 
@@ -461,7 +461,7 @@ impl Identity {
                     // The stream is desynchronised after a bad frame, so it
                     // cannot be resumed: exit and let the supervisor respawn
                     // this daemon with a fresh identity (#677).
-                    error!(error = %e, "identity pipe broke, exiting so the supervisor respawns this daemon");
+                    error!(error = %e, evt = "identity-pipe-broke", "identity pipe broke, exiting so the supervisor respawns this daemon");
                     std::process::exit(1)
                 });
             })?;

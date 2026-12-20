@@ -427,7 +427,7 @@ fn push_identity<W: AsyncWrite + Unpin + Send + 'static>(
                     bundle.crl.clear();
                 }
                 crl_pending = false;
-                info!(process = %name, crl_bytes = bundle.crl.len(), "identity pushed");
+                info!(process = %name, crl_bytes = bundle.crl.len(), evt = "identity-pushed", "identity pushed");
                 if let Err(e) = stdin.write_all(&bundle.encode()).await {
                     debug!(process = %name, error = %e, "child no longer reads its identity");
                     return;

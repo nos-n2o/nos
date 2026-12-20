@@ -82,7 +82,10 @@ async fn reset(pki: &Pki, config_socket: &Path, password: String) -> WatchdogEve
     }
     // A reset must end every session of the old password.
     pki.revoke_user(ADMIN);
-    info!("admin password reset audit user=\"admin\" actor=\"root\"");
+    info!(
+        evt = "admin-password-reset-audit",
+        "admin password reset audit user=\"admin\" actor=\"root\""
+    );
     WatchdogEvent::Ok
 }
 

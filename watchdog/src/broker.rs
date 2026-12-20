@@ -396,7 +396,7 @@ async fn dispatch(
             if let Some((started, seen)) = serial.and_then(|s| ctx.pki.ipc_session(s, user)) {
                 renew(ctx, user, &csr_der, Realm::Ipc, started, claim, seen).await
             } else {
-                info!(user = ?user, "renewal refused, ipc certificate unknown or past the session cap");
+                info!(user = ?user, evt = "renewal-refused", "renewal refused, ipc certificate unknown or past the session cap");
                 WatchdogEvent::Denied(SESSION_EXPIRED.to_string())
             }
         }
