@@ -8779,15 +8779,15 @@ async fn routes_of(w: &World, prefix: &str) -> anyhow::Result<Vec<String>> {
 /// Polls (up to 30 s) until `prefix` has exactly one route in `rt1`'s table
 /// and it contains every one of `want`.
 async fn one_route(w: &World, prefix: &str, want: &[&str]) -> anyhow::Result<()> {
-    let mut got = Vec::new();
-    for _ in 0..30 {
-        got = routes_of(w, prefix).await?;
-        if got.len() == 1 && want.iter().all(|x| got[0].contains(x)) {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!("router-a: {prefix} wanted one route with {want:?}, got {got:?}")
+    crate::poll::until(
+        30,
+        &format!("router-a: {prefix} wanted one route with {want:?}"),
+        || async {
+            let got = routes_of(w, prefix).await?;
+            Ok((got.len() == 1 && want.iter().all(|x| got[0].contains(x))).then_some(()))
+        },
+    )
+    .await
 }
 
 /// #1895: an IPv4 replace appends the new route and deletes the old one by

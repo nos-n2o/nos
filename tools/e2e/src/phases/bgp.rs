@@ -8969,25 +8969,25 @@ async fn tc_has(
     needle: &str,
     present: bool,
 ) -> anyhow::Result<()> {
-    let mut last = String::new();
-    for _ in 0..30 {
-        last = w
-            .dock
-            .in_netns(
-                NETNS_HELPER_IMAGE,
-                container,
-                &["tc", "filter", "show", "dev", dev, hook],
-            )
-            .await?;
-        if last.contains(needle) == present {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!(
-        "{container}: `tc filter show dev {dev} {hook}` never {} {needle:?}: {last}",
-        if present { "listed" } else { "stopped listing" }
+    crate::poll::until(
+        30,
+        &format!(
+            "{container}: `tc filter show dev {dev} {hook}` never {} {needle:?}",
+            if present { "listed" } else { "stopped listing" }
+        ),
+        || async {
+            let last = w
+                .dock
+                .in_netns(
+                    NETNS_HELPER_IMAGE,
+                    container,
+                    &["tc", "filter", "show", "dev", dev, hook],
+                )
+                .await?;
+            Ok((last.contains(needle) == present).then_some(()))
+        },
     )
+    .await
 }
 
 /// EVPN local bias, read back from the kernel (#24): the segment port `bond`
@@ -9171,15 +9171,11 @@ async fn link_back(w: &World, router: &str, nets: &[&str], names: &[&str]) -> an
 
 /// Polls GoBGP's EVPN RIB until `want(rib)` holds.
 async fn gobgp_evpn_rib(w: &World, what: &str, want: impl Fn(&str) -> bool) -> anyhow::Result<()> {
-    let mut last = String::new();
-    for _ in 0..30 {
-        last = gobgp(w, &["global", "rib", "-a", "evpn"]).await?;
-        if want(&last) {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!("GoBGP's EVPN RIB never {what}: {last}")
+    crate::poll::until(30, &format!("GoBGP's EVPN RIB never {what}"), || async {
+        let last = gobgp(w, &["global", "rib", "-a", "evpn"]).await?;
+        Ok((want(&last)).then_some(()))
+    })
+    .await
 }
 
 /// `nos-fdbd`, both directions, against GoBGP as the remote VTEP. A broadcast
@@ -14609,15 +14605,15 @@ async fn gobgp_rib_until(
     what: &str,
     want: impl Fn(&str) -> bool,
 ) -> anyhow::Result<()> {
-    let mut last = String::new();
-    for _ in 0..30 {
-        last = gobgp(w, &["global", "rib", "-a", family]).await?;
-        if want(&last) {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!("GoBGP's {family} RIB never {what}: {last}")
+    crate::poll::until(
+        30,
+        &format!("GoBGP's {family} RIB never {what}"),
+        || async {
+            let last = gobgp(w, &["global", "rib", "-a", family]).await?;
+            Ok((want(&last)).then_some(()))
+        },
+    )
+    .await
 }
 
 /// RFC 4684 Route Target Constraint against GoBGP (#875). router-a has a VRF

@@ -612,15 +612,15 @@ async fn lldp_lldpd_steps(w: &World) -> anyhow::Result<()> {
     nos_neighbor(a, |x| x["system_name"] == "router-l").await?;
     a.provision(&["--no-lldp-transmit-interface", "eth1"])
         .await?;
-    let mut t = String::new();
-    for _ in 0..10 {
-        t = lldpcli_text(w).await?;
-        if !t.contains("router-a") {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!("lldpd still lists NOS after NOS stopped transmitting: {t}")
+    crate::poll::until(
+        10,
+        "lldpd still lists NOS after NOS stopped transmitting",
+        || async {
+            let t = lldpcli_text(w).await?;
+            Ok((!t.contains("router-a")).then_some(()))
+        },
+    )
+    .await
 }
 
 async fn lldp_stats(a: &Router) -> anyhow::Result<u64> {
