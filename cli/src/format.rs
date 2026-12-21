@@ -2175,6 +2175,9 @@ fn render_bgp_vpn_lines_raw(routes: &[nos_proto::VpnRouteSummary]) -> String {
                 line.push_str(" soo ");
                 line.push_str(soo);
             }
+            if let Some(sid) = &r.srv6_sid {
+                let _ = std::fmt::Write::write_fmt(&mut line, format_args!(" srv6-sid {sid}"));
+            }
             line
         })
         .collect::<Vec<_>>()
@@ -3360,6 +3363,7 @@ mod tests {
                 backup_tunnel: false,
                 mpls_labels: vec![vec![100, 7]],
                 vpn: vec![nos_proto::VpnRouteInfo {
+                    srv6_sid: None,
                     pe_next_hop: "192.0.2.3".parse().unwrap(),
                     rd: "65001:1".to_string(),
                 }],
@@ -3384,6 +3388,7 @@ mod tests {
     #[test]
     fn a_multipath_vpn_route_renders_each_hop_with_its_labels() {
         let info = |rd: &str| nos_proto::VpnRouteInfo {
+            srv6_sid: None,
             pe_next_hop: "192.0.2.3".parse().unwrap(),
             rd: rd.to_string(),
         };
@@ -3821,6 +3826,7 @@ mod tests {
             "bgp instance r1: no vpnv4 routes"
         );
         let r = |best, labels: Vec<u32>| nos_proto::VpnRouteSummary {
+            srv6_sid: None,
             peer: "10.0.0.3".parse().unwrap(),
             rd: "65001:1".into(),
             prefix: "10.10.0.0/24".into(),
@@ -3842,6 +3848,7 @@ mod tests {
     #[test]
     fn render_bgp_vpn_shows_the_site_of_origin() {
         let r = nos_proto::VpnRouteSummary {
+            srv6_sid: None,
             peer: "10.0.0.3".parse().unwrap(),
             rd: "65001:1".into(),
             prefix: "10.10.0.0/24".into(),

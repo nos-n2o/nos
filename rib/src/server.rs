@@ -647,11 +647,14 @@ fn vpn_entry(r: &VpnRoute) -> RibEntry {
         next_hops: r
             .paths
             .iter()
-            .map(|p| NextHop {
-                weight: None,
-                gateway: p.gateway,
-                interface_id: p.interface_id,
-                labels: p.labels.clone(),
+            .map(|p| match p.srv6_sid {
+                Some(sid) => NextHop::srv6(p.gateway, p.interface_id, sid),
+                None => NextHop {
+                    weight: None,
+                    gateway: p.gateway,
+                    interface_id: p.interface_id,
+                    labels: p.labels.clone(),
+                },
             })
             .collect(),
         source: RouteSource::Vpn,
@@ -673,6 +676,7 @@ fn vpn_info(r: &VpnRoute) -> Vec<VpnRouteInfo> {
         .map(|p| VpnRouteInfo {
             pe_next_hop: p.pe_next_hop,
             rd: p.rd.clone(),
+            srv6_sid: p.srv6_sid,
         })
         .collect()
 }
@@ -1277,7 +1281,17 @@ fn to_prefix_routes(
                 evpn: evpn_info(e, evpn),
                 backup_tunnel: e.backup_tunnel,
                 backup_labels: e.backup_labels.clone(),
-                mpls_labels: e.next_hops.iter().map(|h| h.labels.clone()).collect(),
+                mpls_labels: e
+                    .next_hops
+                    .iter()
+                    .map(|h| {
+                        if h.srv6_sid().is_some() {
+                            Vec::new()
+                        } else {
+                            h.labels.clone()
+                        }
+                    })
+                    .collect(),
                 weights: if e.next_hops.iter().any(|h| h.weight.is_some()) {
                     e.next_hops.iter().map(|h| h.weight.unwrap_or(1)).collect()
                 } else {
@@ -2260,6 +2274,7 @@ mod authz_tests {
 
     fn vpn_path(rd: &str, label: u32) -> nos_proto::VpnPath {
         nos_proto::VpnPath {
+            srv6_sid: None,
             pe_next_hop: "192.0.2.3".parse().unwrap(),
             rd: rd.to_string(),
             gateway: "10.0.0.3".parse().unwrap(),

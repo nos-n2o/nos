@@ -1998,6 +1998,7 @@ mod tests {
             Config {
                 bgp_instances: vec![instance("r1", 65000)],
                 routing_tables: vec![nos_proto::RoutingTable {
+                    srv6_locators: Vec::new(),
                     import_routes: Vec::new(),
                     multicast_routing: nos_proto::MulticastRouting::default(),
                     description: None,

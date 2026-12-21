@@ -24,6 +24,23 @@ pub struct VrfExport {
     /// That instance's routing table: where MPLS arrives and leaves.
     pub underlay: Option<String>,
     pub label: u32,
+    /// The VRF's End.DT46 SID (#1862) when `vpn.srv6_locator` is set: the
+    /// locator's function number is the allocated `label`.
+    pub srv6: Option<nos_proto::Srv6Sid>,
+}
+
+/// The locator `name` of the table that holds the VPN underlay `instance`.
+#[must_use]
+pub fn locator<'a>(
+    cfg: &'a Config,
+    instance: &str,
+    name: &str,
+) -> Option<&'a nos_proto::Srv6Locator> {
+    cfg.routing_tables
+        .iter()
+        .filter(|t| t.bgp_instance.as_deref() == Some(instance))
+        .flat_map(|t| &t.srv6_locators)
+        .find(|l| l.name == name)
 }
 
 /// What `table` needs before it can export: `None` without a `vpn.rd` and
@@ -57,7 +74,27 @@ pub fn resolve<E>(
             .collect();
         allocate(&reserved)?
     };
+    // ponytail: the function number is the VRF's allocated label (stable,
+    // never freed); it must fit `function-len`, else the export is refused.
+    let srv6 = match v.srv6_locator.as_deref() {
+        Some(name) => {
+            let loc = locator(cfg, bgp_instance, name);
+            let sid = loc.and_then(|l| Some((l, l.sid(label)?)));
+            match sid {
+                Some((l, sid)) => Some(nos_proto::Srv6Sid {
+                    sid,
+                    block_len: l.block_len,
+                    node_len: l.node_len,
+                    function_len: l.function_bits(),
+                    argument_len: l.argument_bits(),
+                }),
+                None => return Ok(None),
+            }
+        }
+        None => None,
+    };
     Ok(Some(VrfExport {
+        srv6,
         rd,
         export: v
             .route_targets_export
@@ -88,7 +125,9 @@ pub fn originated<S: BuildHasher>(
         .map(|e| VpnPrefix {
             rd: vrf.rd,
             prefix: e.prefix,
-            labels: vec![vrf.label],
+            // RFC 9252 section 4: implicit null when the SID travels apart.
+            labels: vec![if vrf.srv6.is_some() { 3 } else { vrf.label }],
+            srv6: vrf.srv6,
             ext_communities: vrf.export.iter().copied().chain(vrf.soo).collect(),
         })
         .collect()
@@ -105,6 +144,7 @@ mod tests {
                 RoutingTable {
                     name: "red".into(),
                     vpn: RoutingTableVpn {
+                        srv6_locator: None,
                         rd: rd.map(Into::into),
                         route_targets_import: vec![],
                         route_targets_export: vec!["65000:1".into(), "junk".into()],
@@ -151,6 +191,50 @@ mod tests {
     }
 
     #[test]
+    fn a_srv6_locator_makes_the_label_the_sid_function() {
+        let mut c = cfg(None, Some("65000:1"));
+        c.routing_tables[0].vpn.srv6_locator = Some("loc1".into());
+        c.routing_tables.push(RoutingTable {
+            name: "core".into(),
+            bgp_instance: Some("core".into()),
+            srv6_locators: vec![nos_proto::Srv6Locator {
+                name: "loc1".into(),
+                prefix: "fc00:0:1::/48".parse().unwrap(),
+                block_len: 32,
+                node_len: 16,
+                ..nos_proto::Srv6Locator::default()
+            }],
+            ..RoutingTable::default()
+        });
+        let got: R = resolve(&c, "red", |_| Ok(1000));
+        let v = got.unwrap().unwrap();
+        let s = v.srv6.unwrap();
+        assert_eq!(s.sid.to_string(), "fc00:0:1:3e8::");
+        assert_eq!((s.block_len, s.node_len, s.function_len), (32, 16, 16));
+        let e = RibEntry {
+            prefix: "10.1.0.0/24".parse().unwrap(),
+            next_hops: vec![("10.1.0.1".parse().unwrap(), None).into()],
+            source: RouteSource::Static,
+            backup: None,
+            backup_interface_id: None,
+            backup_tunnel: false,
+            backup_labels: Vec::new(),
+            distance: None,
+            tag: None,
+            interfaces: std::collections::BTreeMap::new(),
+            class: None,
+        };
+        let routes = HashMap::from([(e.prefix, e)]);
+        let out = originated(&routes, &v);
+        assert_eq!(out[0].srv6, v.srv6);
+        assert_eq!(out[0].labels, vec![3], "implicit null beside the SID");
+        // A locator that does not exist withholds the export.
+        c.routing_tables[0].vpn.srv6_locator = Some("nope".into());
+        let none: R = resolve(&c, "red", |_| Ok(1000));
+        assert_eq!(none, Ok(None));
+    }
+
+    #[test]
     fn resolve_is_idle_without_rd_instance_or_table() {
         let none: R = resolve(&cfg(None, None), "red", |_| panic!());
         assert_eq!(none, Ok(None));
@@ -187,6 +271,7 @@ mod tests {
         .map(|e| (e.prefix, e))
         .collect();
         let vrf = VrfExport {
+            srv6: None,
             rd: [0, 0, 0xfd, 0xe8, 0, 0, 0, 1],
             export: vec![7],
             soo: parse_soo("65001:77"),

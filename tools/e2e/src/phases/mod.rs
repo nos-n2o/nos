@@ -40,6 +40,7 @@ mod qos;
 mod redistribute;
 mod restconf;
 mod sflow;
+mod srv6;
 mod ssh;
 mod stp_interop;
 mod syslog_dns;
@@ -132,6 +133,7 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "vpn-dataplane" => bgp::vpn_dataplane(w).await,
         "vpn-v6" => bgp::vpn_v6(w).await,
         "vpn-multipath" => bgp::vpn_multipath(w).await,
+        "srv6-l3vpn" => srv6::srv6_l3vpn(w).await,
         "evpn-fdb" => bgp::evpn_fdb(w).await,
         "evpn-qinvni" => bgp::evpn_qinvni(w).await,
         "rtc" => bgp::rtc(w).await,
@@ -653,6 +655,7 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "vpn-dataplane",
             "vpn-v6",
             "vpn-multipath",
+            "srv6-l3vpn",
             "bgp-lu",
             "rtc",
             "bfd",
@@ -866,6 +869,7 @@ pub const ALL: &[&str] = &[
     "vpn-dataplane",
     "vpn-v6",
     "vpn-multipath",
+    "srv6-l3vpn",
     "bgp-lu",
     "evpn-fdb",
     "evpn-qinvni",

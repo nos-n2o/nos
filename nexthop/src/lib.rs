@@ -15,8 +15,13 @@
 mod consts;
 mod decode;
 mod encode;
+mod seg6;
 mod socket;
 
 pub use decode::NexthopRecord;
 pub use encode::{encode, Gateway, Group, Nexthop, MAX_LABELS};
+pub use seg6::{
+    local_attrs, local_encap, parse_local, LocalAction, LWTUNNEL_ENCAP_SEG6_LOCAL,
+    SEG6_IPTUN_MODE_ENCAP_RED,
+};
 pub use socket::{dump, send};

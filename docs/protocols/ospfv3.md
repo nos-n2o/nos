@@ -293,7 +293,7 @@ ospfv3 instance o1:
 - One `srgb` line per router that advertises one, one `prefix-sid` line per SPF-algorithm Prefix-SID (the label is that router's SRGB base plus the index), one `adj-sid` line per Adj-SID. Our own entries are included. Without any SR state the command prints `no segment routing state`.
 - The router logs `ospfv3 sr capabilities received router=… algorithms=… srgb=…` once per change of a peer, and `installed mpls ilm route` for each ILM entry. The mechanism is in [segment routing](../architecture/segment-routing.md).
 
-Limits: no binding SIDs, no mapping server (the Extended Prefix Range TLV) and no SRv6; an IPv4-unicast instance cannot run it; loop-free alternate and remote LFA backups stay IP-only; no TI-LFA; no interoperability partner is known (FRR's `ospf6d` has no SR), so only NOS routers peer over it.
+Limits: no binding SIDs, no mapping server (the Extended Prefix Range TLV) and no SRv6 (an OSPFv3 locator is tracked in #2029; [SRv6](srv6.md)); an IPv4-unicast instance cannot run it; loop-free alternate and remote LFA backups stay IP-only; no TI-LFA; no interoperability partner is known (FRR's `ospf6d` has no SR), so only NOS routers peer over it.
 
 ### Run a flexible algorithm (RFC 9350)
 

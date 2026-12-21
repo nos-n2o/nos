@@ -1027,6 +1027,22 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
              into this table, so a route never returns to the site it came from. A routing \
              table is one site; a foreign Site of Origin still imports.",
         ),
+        Topic::RoutingTableVpnSrv6Locator => (
+            "Export the table's VPN routes over SRv6 with a SID of a locator.",
+            "Names a srv6-locator of the underlay table (RFC 9252): the routes carry an \
+             End.DT46 SID of the locator instead of an MPLS label, and `label` is unused.",
+        ),
+        Topic::RoutingTableSrv6Locator => (
+            "Define an SRv6 locator of the table (RFC 8986).",
+            "`prefix` is the locator, `block-len` plus `node-len` its length, `function-len` \
+             (default 16) and `argument-len` (default 0) the rest; the sum is at most 128. \
+             `end` installs the End SID (function 1). Locators of one table must not overlap. \
+             The table's IS-IS instance advertises the locator (RFC 9352).",
+        ),
+        Topic::RoutingTableSrv6EndX => (
+            "Add a static End.X SID cross-connecting to a neighbour.",
+            "One per interface of the table; `next-hop` is the neighbour's IPv6 address on it.",
+        ),
         Topic::StaticRoutingInstance => (
             "Create a static routing instance in the transaction if it doesn't already exist.",
             concat!(

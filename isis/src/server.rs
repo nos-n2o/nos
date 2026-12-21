@@ -406,6 +406,7 @@ mod tests {
         );
         assert_eq!(s.topologies, vec![0]);
         let cfg = |restart_mode, mt_ipv6| InstanceCfg {
+            srv6_locators: Vec::new(),
             system_id: SystemId([0, 0, 0, 0, 0, 1]),
             areas: vec![vec![0x49, 0, 1]],
             hostname: None,

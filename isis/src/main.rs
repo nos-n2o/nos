@@ -234,6 +234,7 @@ mod tests {
         announce_restart(&inst, &path, true).await;
         assert!(!path.exists());
         let cfg = nos_isis::engine::InstanceCfg {
+            srv6_locators: Vec::new(),
             system_id: nos_isis::packet::SystemId([0, 0, 0, 0, 0, 1]),
             areas: vec![vec![0x49, 0, 1]],
             hostname: None,

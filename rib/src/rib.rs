@@ -2337,6 +2337,7 @@ mod tests {
     #[test]
     fn build_from_config_table_without_static_instance_is_empty() {
         let tables = vec![RoutingTable {
+            srv6_locators: Vec::new(),
             import_routes: Vec::new(),
             multicast_routing: nos_proto::MulticastRouting::default(),
             description: None,
@@ -2750,6 +2751,7 @@ mod tests {
     #[test]
     fn build_from_config_resolves_static_routes() {
         let tables = vec![RoutingTable {
+            srv6_locators: Vec::new(),
             import_routes: Vec::new(),
             multicast_routing: nos_proto::MulticastRouting::default(),
             description: None,

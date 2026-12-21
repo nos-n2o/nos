@@ -187,6 +187,12 @@ topics! {
     RoutingTableVpnLabel,
     /// `RoutingTableVpn.site_of_origin`
     RoutingTableVpnSiteOfOrigin,
+    /// `RoutingTableVpn.srv6_locator`
+    RoutingTableVpnSrv6Locator,
+    /// `RoutingTable.srv6_locators`
+    RoutingTableSrv6Locator,
+    /// `Srv6Locator.end_x`
+    RoutingTableSrv6EndX,
     /// `RoutingTable.distance`
     RoutingTableDistance,
     /// Every `RoutingTableDistance` field

@@ -677,7 +677,7 @@ commit
 - **Check it.** `show ospf segment-routing` lists `algorithms`, `flex-algo` (the definitions, `winning` marks the one in use) and `flex-sid` lines; REST `GET /v1/ospf/segment-routing` has `algorithms`, `flex_definitions` and `flex_sids`. The log has `ospf flex-algo participating algorithm=128 fad_router=<id>`.
 - `nos-provision --ospf-flex-algorithm 128,igp|delay|te,priority=N,advertise,exclude=G+G,include-any=G+G,include-all=G+G`, `--ospf-flex-sid <address>=128:<index>`, and on the profile `--ospf-admin-groups G+G`, `--ospf-te-metric`, `--ospf-delay`.
 
-Not supported: delay measurement (the delay is a configured constant), prefix metrics per algorithm (FAPM/FAAM, the M flag), SRLG, TI-LFA or any LFA for an algorithm other than 0, broadcast links (a LAN is part of no flexible topology), ingress steering (SR policy, BGP colour) and SRv6. OSPFv3 has [its own](ospfv3.md#run-a-flexible-algorithm-rfc-9350).
+Not supported: delay measurement (the delay is a configured constant), prefix metrics per algorithm (FAPM/FAAM, the M flag), SRLG, TI-LFA or any LFA for an algorithm other than 0, broadcast links (a LAN is part of no flexible topology), ingress steering (SR policy, BGP colour) and SRv6 (the SRv6 locator is IS-IS only: [SRv6](srv6.md)). OSPFv3 has [its own](ospfv3.md#run-a-flexible-algorithm-rfc-9350).
 
 Verified by the `ospf-flex-algo` and `ospf-ti-lfa` e2e phases.
 
