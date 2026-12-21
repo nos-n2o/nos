@@ -1847,7 +1847,7 @@ async fn lacp_max_links(w: &World, both: &[&str]) -> anyhow::Result<()> {
     let enslaved = |i: &str| {
         pat(
             "enslaved-interface-to-bond",
-            &[kv("interface", i), kv("bond", "bond")],
+            &[kv("interface", i), kv("bond", "~bond")],
         )
     };
     lacp_settled(b, 0).await?;
@@ -2549,7 +2549,7 @@ async fn lacp_passive(a: &Router, b: &Router, both: &[&str]) -> anyhow::Result<(
     let enslaved = |i: &str| {
         pat(
             "enslaved-interface-to-bond",
-            &[kv("interface", i), kv("bond", "bond")],
+            &[kv("interface", i), kv("bond", "~bond")],
         )
     };
     let enslave_bases: Vec<_> = [a, b]
