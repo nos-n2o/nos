@@ -704,9 +704,11 @@ pub async fn bgp_graceful_restart(w: &mut World) -> anyhow::Result<()> {
 
     let (a, b) = (w.a()?, w.b()?);
     log("router-b stops redistributing its own prefix");
-    let removed_a = a.count(&removed_gr_b);
+    // The typed removal is the barrier: the next phase must not see this removal as its own.
+    let removed = crate::events::RouteQ::new(GR_B_PREFIX, false);
+    let was = a.count_route(&removed);
     b.provision(&["--remove-static-route", GR_B_PREFIX]).await?;
-    a.wait_new(&removed_gr_b, removed_a, 60).await
+    a.wait_n_route(&removed, was, 60).await
 }
 
 /// Polls router-a's `GET /v1/bgp/routes` until `GR_B_PREFIX` is (or is not)
