@@ -83,10 +83,18 @@ fn log_and_sleep_counts_only_go_down() {
         let mut s = String::from(
             "# file log-calls sleeps: counts only go down (lint_tests.rs, #2035). Empty at the end of #2035.\n",
         );
+        // Keep the written reason after the two counts (the owner rule: every line has one).
+        let old = std::fs::read_to_string(root().join("log-allow.txt")).unwrap_or_default();
+        let reason = |f: &str| {
+            old.lines()
+                .find(|l| l.split_whitespace().next() == Some(f))
+                .map(|l| l.split_whitespace().skip(3).collect::<Vec<_>>().join(" "))
+                .unwrap_or_default()
+        };
         for (f, (l, sl)) in &now {
             {
                 use std::fmt::Write as _;
-                let _ = writeln!(s, "{f} {l} {sl}");
+                let _ = writeln!(s, "{f} {l} {sl} {}", reason(f));
             }
         }
         std::fs::write(root().join("log-allow.txt"), s).unwrap();
