@@ -15,6 +15,7 @@ use serde_json::Value;
 
 use super::ping::eth1;
 use crate::events::RoutePat;
+use crate::events::{kv1 as kv, pat, Pat};
 use crate::router::{log, Router, A, B};
 use crate::world::World;
 
@@ -157,7 +158,12 @@ const ACL: &str = "pbr";
 const NH: &str = "10.77.5.2";
 const NH_NET: &str = "10.77.9.0/24";
 const NH_HOST: &str = "10.77.9.1";
-const PBR_UP: &str = "pbr installed rules=3 routes=1 pending=0";
+fn pbr_up() -> Pat {
+    pat(
+        "pbr-installed",
+        &[kv("rules", "3"), kv("routes", "1"), kv("pending", "0")],
+    )
+}
 
 fn pbr_rule(name: &str, dst: &str, nh: Option<&str>, table: Option<&str>) -> AclRule {
     AclRule {
@@ -229,9 +235,16 @@ fn src_net(on: bool) -> impl FnOnce(&mut Config) -> anyhow::Result<()> {
 async fn pbr(w: &World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     log("pbr: an acl in on eth1 steers 10.77.0.1 to table leak-src and 10.77.9.0/24 to 10.77.5.2");
-    let compiled = format!("compiled acl acl={ACL} ");
-    let attached = format!("acl attached interface=eth1 direction=in acl={ACL} ");
-    let (base_c, base_a) = (a.count(&compiled), a.count(&attached));
+    let compiled = pat("compiled-acl", &[kv("acl", &format!("{ACL}"))]);
+    let attached = pat(
+        "acl-attached",
+        &[
+            kv("interface", "eth1"),
+            kv("direction", "in"),
+            kv("acl", &format!("{ACL}")),
+        ],
+    );
+    let (base_c, base_a) = (a.events.cursor(), a.events.cursor());
     a.edit(|c| {
         c.acls.push(Acl {
             name: ACL.into(),
@@ -250,9 +263,10 @@ async fn pbr(w: &World) -> anyhow::Result<()> {
         Ok(())
     })
     .await?;
-    a.wait_new(&compiled, base_c, 30).await?;
-    a.wait_new(&attached, base_a, 30).await?;
-    a.wait(PBR_UP).await?;
+    a.wait_pat(base_c, &compiled, 30).await?;
+    a.wait_pat(base_a, &attached, 30).await?;
+    a.wait_pat(crate::events::Cursor::START, pbr_up(), 60)
+        .await?;
 
     log("kernel: the fwmark rules in the pbr band, the private table's route");
     let rules = ip(w, &["rule", "show"]).await?;
@@ -279,19 +293,22 @@ async fn pbr(w: &World) -> anyhow::Result<()> {
     counted(a, "via-nh").await?;
 
     log("the next hop's subnet removed: pbr pending, no route; restored: back");
-    let pending = format!("pbr pending acl={ACL} rule=via-nh ");
-    let base_p = a.count(&pending);
+    let pending = pat(
+        "pbr-pending",
+        &[kv("acl", &format!("{ACL}")), kv("rule", "via-nh")],
+    );
+    let base_p = a.events.cursor();
     a.edit(src_net(false)).await?;
-    a.wait_new(&pending, base_p, 30).await?;
+    a.wait_pat(base_p, &pending, 30).await?;
     let route = ip(w, &["route", "show", "table", "20002"]).await?;
     if !route.trim().is_empty() {
         bail!("table 20002 keeps a route to an unreachable next hop: {route}");
     }
     // Normal forwarding is untouched.
     ping_from_b(b, LOOP_IP).await?;
-    let base_i = a.count(PBR_UP);
+    let base_i = a.events.cursor();
     a.edit(src_net(true)).await?;
-    a.wait_new(PBR_UP, base_i, 30).await
+    a.wait_pat(base_i, pbr_up(), 30).await
 }
 
 pub async fn route_leak(w: &mut World) -> anyhow::Result<()> {
@@ -391,12 +408,18 @@ pub async fn route_leak(w: &mut World) -> anyhow::Result<()> {
         discard: None,
     };
     let base_removed = a.events.cursor();
-    let snapshot = format!("leaked routes snapshot table={DST} from={SRC}");
-    let base_snapshot = a.count(&snapshot);
+    let snapshot = pat(
+        "leaked-routes-snapshot",
+        &[
+            kv("table", &format!("{DST}")),
+            kv("from", &format!("{SRC}")),
+        ],
+    );
+    let base_snapshot = a.events.cursor();
     w.dock
         .kill_process_matching("router-a", "nos-ribd", &format!("--table {SRC}"))
         .await?;
-    a.wait_new(&snapshot, base_snapshot, 90).await?;
+    a.wait_pat(base_snapshot, &snapshot, 90).await?;
     a.assert_no_route_pat(base_removed, &removed_loop)?;
 
     log("the source static removed: it leaves leak-dst");

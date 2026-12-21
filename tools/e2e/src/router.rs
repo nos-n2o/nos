@@ -1302,6 +1302,16 @@ impl Router {
         Ok(())
     }
 
+    /// `field` of the latest milestone `name` whose fields include `want`.
+    pub fn last_ms_field(
+        &self,
+        name: &str,
+        want: &[(String, String)],
+        field: &str,
+    ) -> Option<String> {
+        self.events.last_field(name, want, field)
+    }
+
     /// Waits until `n` events of the [`crate::events::Pat`] came after `from`.
     pub async fn wait_n_pat(
         &self,

@@ -415,11 +415,22 @@ pub async fn bfd(w: &mut World) -> anyhow::Result<()> {
     a.wait_pat(n_up_a, &up_a, 30).await?;
     // RFC 5881 §4 (#1839): the rebuilt socket keeps the session's source port.
     let sport = |what: &str| -> anyhow::Result<String> {
-        let pat = format!("bfd transmit socket {what} peer={IP_B} .*dport=3784 sport=");
-        let line = a.tail(&pat, 1).pop();
-        line.and_then(|l| l.rsplit("sport=").next().map(|s| s.trim().to_string()))
-            .ok_or_else(|| anyhow::anyhow!("no `{pat}` line"))
+        a.last_ms_field(
+            &format!("bfd-transmit-socket-{what}"),
+            &[kv("peer", &format!("{IP_B}")), kv("dport", "3784")],
+            "sport",
+        )
+        .ok_or_else(|| anyhow::anyhow!("no bfd-transmit-socket-{what} event for {IP_B}"))
     };
+    for what in ["opened", "recreated"] {
+        a.wait_ms(
+            crate::events::Cursor::START,
+            &format!("bfd-transmit-socket-{what}"),
+            &[kv("peer", &format!("{IP_B}"))],
+            30,
+        )
+        .await?;
+    }
     let (before, after) = (sport("opened")?, sport("recreated")?);
     anyhow::ensure!(
         before == after,

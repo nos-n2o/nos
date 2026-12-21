@@ -119,6 +119,23 @@ impl Events {
             .join(", ")
     }
 
+    /// `field` of the latest milestone `name` whose fields include `want`.
+    pub fn last_field(&self, name: &str, want: &[(String, String)], field: &str) -> Option<String> {
+        let s = self.store.lock().unwrap();
+        s.events.iter().rev().find_map(|e| {
+            if !milestone_matches(&e.ev, name, want) {
+                return None;
+            }
+            let EventKind::Milestone { fields, .. } = &e.ev.kind else {
+                return None;
+            };
+            fields
+                .iter()
+                .find(|(k, _)| k == field)
+                .map(|(_, v)| v.clone())
+        })
+    }
+
     fn find(&self, from: Cursor, pred: &impl Fn(&TelemetryEvent) -> bool) -> Option<Rx> {
         let s = self.store.lock().unwrap();
         s.events

@@ -1,8 +1,7 @@
 # file log-calls sleeps: counts only go down (lint_tests.rs, #2035). Empty at the end of #2035.
 phases/aaa_interop.rs 20 5
-phases/bfd_auth.rs 8 0
-phases/bfd_echo.rs 17 1
-phases/bfd_frr.rs 8 2
+phases/bfd_echo.rs 0 1
+phases/bfd_frr.rs 2 2
 phases/bfd_link.rs 12 0
 phases/bgp.rs 1032 75
 phases/bgp_peering.rs 24 3
@@ -20,7 +19,7 @@ phases/isis_frr.rs 3 2
 phases/isis_lfa.rs 12 1
 phases/l2_interop.rs 3 7
 phases/l2_protect.rs 8 4
-phases/leak.rs 12 1
+phases/leak.rs 1 1
 phases/multicast.rs 1 1
 phases/multicast_pim.rs 10 0
 phases/ntp.rs 5 3
