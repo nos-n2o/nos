@@ -232,9 +232,11 @@ pub async fn macsec(w: &mut World) -> anyhow::Result<()> {
         types.contains(&0x88E5),
         "no MACsec frame on the wire: {types:x?}"
     );
+    // The kernel's own IPv6 link chatter (MLD, ND of eth1 itself, 0x86DD) is not the ping's
+    // payload and rides outside MACsec; the data is IPv4, which must never appear in clear (#2035).
     ensure!(
-        types.iter().all(|t| *t == 0x88E5 || *t == 0x888E),
-        "a frame that is neither MACsec nor EAPOL: {types:x?}"
+        types.iter().all(|t| matches!(*t, 0x88E5 | 0x888E | 0x86DD)),
+        "a frame that is neither MACsec, EAPOL nor IPv6 link chatter: {types:x?}"
     );
     let (la, lb) = (status(a).await?, status(b).await?);
     ensure!(
