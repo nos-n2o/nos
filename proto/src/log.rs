@@ -291,6 +291,14 @@ pub enum EventKind {
         discard: bool,
         /// How many next hops it has; 0 for a removal.
         next_hops: u32,
+        /// The gateways of the hops, comma-joined (the `gateway=` of the log line).
+        gateway: String,
+        /// A remote-LFA tunnel route.
+        tunnel: bool,
+        /// The add replaced a route that held the slot.
+        replaced: bool,
+        /// The route uses a nexthop group.
+        grouped: bool,
     },
     /// An OSPF (`protocol` `ospf`/`ospfv3`) neighbor reached Full.
     OspfNeighborFull {

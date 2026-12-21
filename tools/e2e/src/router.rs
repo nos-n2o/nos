@@ -1312,6 +1312,41 @@ impl Router {
         self.events.last_field(name, want, field)
     }
 
+    /// Route events matching `q` since attach.
+    pub fn count_route(&self, q: &crate::events::RouteQ) -> usize {
+        self.events
+            .count_since(crate::events::Cursor::START, |e| q.matches(e))
+    }
+
+    /// Waits until more than `was` route events matched `q` (a [`Self::count_route`] taken before).
+    pub async fn wait_n_route(
+        &self,
+        q: &crate::events::RouteQ,
+        was: usize,
+        secs: u64,
+    ) -> anyhow::Result<()> {
+        crate::poll::until(
+            secs.max(TICK_FLOOR_SECS),
+            &format!("{}: route event {q:?}", self.name()),
+            || async {
+                self.events.check()?;
+                Ok((self.count_route(q) > was).then_some(()))
+            },
+        )
+        .await
+    }
+
+    /// Fails unless exactly `was` route events matched `q` (`assert_absent` twin).
+    pub fn assert_count_route(&self, q: &crate::events::RouteQ, was: usize) -> anyhow::Result<()> {
+        let n = self.count_route(q);
+        anyhow::ensure!(
+            n == was,
+            "{}: route events {q:?}: {was} before, {n} now",
+            self.name()
+        );
+        Ok(())
+    }
+
     /// Fails unless exactly `was` events of the [`crate::events::Pat`] came since attach: the
     /// typed twin of `assert_absent(pattern, baseline)` (call it after the positive marker).
     pub fn assert_count_pat(&self, p: &crate::events::Pat, was: usize) -> anyhow::Result<()> {

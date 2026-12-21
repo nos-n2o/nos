@@ -967,6 +967,12 @@ impl LinuxRibDriver {
                 prefix,
                 true,
                 Some((format!("{source:?}"), backup, discard, hops.len())),
+                RouteMore {
+                    gateway: gateway.clone(),
+                    tunnel,
+                    replaced: replace,
+                    grouped: gid.is_some(),
+                },
             );
         }
         Ok(gid.map_or(Placed::Inline, Placed::Group))
@@ -2709,6 +2715,7 @@ fn emit_route(
     prefix: IpNet,
     installed: bool,
     add: Option<(String, bool, bool, usize)>,
+    more: RouteMore,
 ) {
     let (source, backup, discard, next_hops) = add.unwrap_or_default();
     nos_log_client::emit(nos_proto::EventKind::RouteChanged {
@@ -2719,7 +2726,20 @@ fn emit_route(
         backup,
         discard,
         next_hops: u32::try_from(next_hops).unwrap_or(u32::MAX),
+        gateway: more.gateway,
+        tunnel: more.tunnel,
+        replaced: more.replaced,
+        grouped: more.grouped,
     });
+}
+
+/// The extra fields of a `RouteChanged` event (#2035).
+#[derive(Default)]
+struct RouteMore {
+    gateway: String,
+    tunnel: bool,
+    replaced: bool,
+    grouped: bool,
 }
 
 /// The "removed route" log line, or "removed labelled route" (each hop's
@@ -2734,6 +2754,10 @@ fn log_removed(prefix: IpNet, key: &Key, table_id: u32, backup: bool) {
             prefix,
             false,
             Some((String::new(), backup, discard, 0)),
+            RouteMore {
+                gateway: gateway.clone(),
+                ..RouteMore::default()
+            },
         );
     } else {
         let labels: Vec<_> = key.iter().map(|(_, _, l, _)| l).collect();

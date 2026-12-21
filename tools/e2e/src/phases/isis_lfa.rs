@@ -422,8 +422,11 @@ async fn tunnel_backup(a: &Router, b_prefix: &str, d_lo: &str, base: usize) -> a
         field(v, b_prefix, "backup") == Some(&tunnel)
     })
     .await?;
-    a.wait_new(
-        &format!("added route prefix={b_prefix} gateway={d_lo} .*backup=true .*tunnel=true"),
+    a.wait_n_route(
+        &crate::events::RouteQ::new(b_prefix, true)
+            .gateway(d_lo)
+            .backup(true)
+            .tunnel(true),
         base,
         60,
     )
@@ -561,8 +564,11 @@ pub async fn isis_remote_lfa_sr(w: &mut World) -> anyhow::Result<()> {
     reconverge(w, &b_prefix, sr_backup).await?;
 
     log("segment-routing off on all five: the same ring repairs over IP-in-IP");
-    let added = format!("added route prefix={b_prefix} gateway={d_lo} .*backup=true .*tunnel=true");
-    let base = a.count(&added);
+    let added = crate::events::RouteQ::new(&b_prefix.clone(), true)
+        .gateway(&d_lo.clone())
+        .backup(true)
+        .tunnel(true);
+    let base = a.count_route(&added);
     for id in RING {
         set_isis(w.get(id)?, None, Some(false)).await?;
     }

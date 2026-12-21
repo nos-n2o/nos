@@ -535,9 +535,9 @@ pub async fn asbr_phase(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let originated = a.events.cursor();
     let installed = b.events.cursor();
-    let route_pat = |p: &str| format!("added route prefix={p} .*source=Some(Ospf)");
-    let route = b.count(&route_pat(ASBR_PREFIX));
-    let route_specific = b.count(&route_pat(ASBR_PREFIX_SPECIFIC));
+    let route_pat = |p: &str| crate::events::RouteQ::new(p, true).source("Ospf");
+    let route = b.count_route(&route_pat(ASBR_PREFIX));
+    let route_specific = b.count_route(&route_pat(ASBR_PREFIX_SPECIFIC));
     // RFC 2328 Appendix E: a second static sharing ASBR_PREFIX's network
     // address gets its own Type-5 at the host-bits link state id.
     let specific_pat = pat(
@@ -581,8 +581,8 @@ pub async fn asbr_phase(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     // `add_route`'s source is an `Option<RouteSource>`, so it renders "Some(Ospf)".
-    b.wait_new(&route_pat(ASBR_PREFIX), route, 60).await?;
-    b.wait_new(&route_pat(ASBR_PREFIX_SPECIFIC), route_specific, 60)
+    b.wait_n_route(&route_pat(ASBR_PREFIX), route, 60).await?;
+    b.wait_n_route(&route_pat(ASBR_PREFIX_SPECIFIC), route_specific, 60)
         .await?;
 
     // #216: no metric configured -> metric 20, Type 1. Then `metric 50
@@ -647,9 +647,9 @@ pub async fn asbr_phase(w: &mut World) -> anyhow::Result<()> {
     let flushed_pat =
         format!("ospf lsa maxage flushed.*lsa_type=5.*advertising_router={OSPF_ROUTER_ID}");
     let flushed = b.count(&flushed_pat);
-    let removed_pat = |p: &str| format!("removed route prefix={p} ");
-    let removed = b.count(&removed_pat(ASBR_PREFIX));
-    let removed_specific = b.count(&removed_pat(ASBR_PREFIX_SPECIFIC));
+    let removed_pat = |p: &str| crate::events::RouteQ::new(p, false);
+    let removed = b.count_route(&removed_pat(ASBR_PREFIX));
+    let removed_specific = b.count_route(&removed_pat(ASBR_PREFIX_SPECIFIC));
     log("removing the redistribute rule on router-a; its type-5s must be flushed");
     a.provision(&["--clear-redistribute-to-ospf"]).await?;
     a.wait_lsa_since(
@@ -664,8 +664,9 @@ pub async fn asbr_phase(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     b.wait_new(&flushed_pat, flushed, 30).await?;
-    b.wait_new(&removed_pat(ASBR_PREFIX), removed, 30).await?;
-    b.wait_new(&removed_pat(ASBR_PREFIX_SPECIFIC), removed_specific, 30)
+    b.wait_n_route(&removed_pat(ASBR_PREFIX), removed, 30)
+        .await?;
+    b.wait_n_route(&removed_pat(ASBR_PREFIX_SPECIFIC), removed_specific, 30)
         .await?;
     // Later phases redistribute rt1's statics again: keep that to ASBR_PREFIX.
     a.provision(&["--remove-static-route", ASBR_PREFIX_SPECIFIC])
@@ -681,13 +682,13 @@ pub async fn asbr_phase(w: &mut World) -> anyhow::Result<()> {
     );
     let (lo_orig, lo_route) = (
         a.count_pat(crate::events::Cursor::START, &lo_lsa),
-        b.count(&route_pat(lo)),
+        b.count_route(&route_pat(lo)),
     );
     a.provision(&["--loopback-address", lo, "--redistribute-connected", "ospf"])
         .await?;
     a.wait_n_pat(crate::events::Cursor::START, &lo_lsa, (lo_orig) + 1, 60)
         .await?;
-    b.wait_new(&route_pat(lo), lo_route, 60).await?;
+    b.wait_n_route(&route_pat(lo), lo_route, 60).await?;
     expect_route(
         b,
         "/v1/ospf/routes",
@@ -1150,9 +1151,14 @@ pub async fn ospf_spf(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     // #1587: the two hops are one kernel nexthop group.
-    a.wait(&format!(
-        "added route prefix={OSPF_SPF_LOOPBACK_ADDRESS}.*next_hops=2.*source=Some(Ospf).*nexthop_group="
-    ))
+    a.wait_n_route(
+        &crate::events::RouteQ::new(OSPF_SPF_LOOPBACK_ADDRESS, true)
+            .next_hops(2)
+            .source("Ospf")
+            .grouped(true),
+        0,
+        60,
+    )
     .await?;
     a.wait("installed nexthop group").await?;
     // #1453: `show ospf route` reports the same route.
@@ -2995,8 +3001,8 @@ pub async fn ospf_push_chunked(w: &mut World) -> anyhow::Result<()> {
     w.dock.kill_process("router-b", "nos-ribd").await?;
     b.wait_new(assembled, asm_b, 60).await?;
     // Only the assembled Full is applied: no half table, so no route removed.
-    let removed0 = b.count_fresh("removed route").await;
-    b.assert_absent("removed route", removed0).await?;
+    let removed0 = b.count_route(&crate::events::RouteQ::new("", false).starts());
+    b.assert_count_route(&crate::events::RouteQ::new("", false).starts(), removed0)?;
     wait_ospf_count(b, 30, |n| n > OSPF_CHUNKED_ROUTES).await?;
 
     let redistributed = "assembled chunked redistribute snapshot instance=.* routes=8[0-9] parts=3";
@@ -3221,8 +3227,8 @@ pub async fn ospf_stub(w: &mut World) -> anyhow::Result<()> {
     a.wait_route_pat(added_before, &added, 60).await?;
     let removed = format!("removed route prefix={loopback}");
     let removed_before = a.count(&removed);
-    let default_removed = "removed route prefix=0.0.0.0/0";
-    let default0 = a.count_fresh(default_removed).await;
+    let default_removed = crate::events::RouteQ::new("0.0.0.0/0", false);
+    let default0 = a.count_route(&default_removed);
     b.provision(&area(
         OSPF_ROUTER_ID_B,
         &["--ospf-area-type", "totally-stubby"],
@@ -3230,7 +3236,7 @@ pub async fn ospf_stub(w: &mut World) -> anyhow::Result<()> {
     .await?;
     a.wait_new(&removed, removed_before, 60).await?;
     log("confirming the default route stays in the totally-stubby area");
-    a.assert_absent(default_removed, default0).await?;
+    a.assert_count_route(&default_removed, default0)?;
     if !a.rt1_has("0.0.0.0/0", "Ospf").await? {
         bail!("router-a lost its default route in the totally-stubby area");
     }
@@ -3538,7 +3544,7 @@ pub async fn ospf_external_flood(w: &mut World) -> anyhow::Result<()> {
         .await?;
 
     log("clearing the rule: the flush crosses the ABR and router-a drops the route");
-    let removed = format!("removed route prefix={ASBR_PREFIX}");
+    let removed = crate::events::RouteQ::new(ASBR_PREFIX, false);
     c.provision(&["--clear-redistribute-to-ospf"]).await?;
     c.wait_lsa(
         "ospf",
@@ -3550,7 +3556,7 @@ pub async fn ospf_external_flood(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     b.wait(&copy(true)).await?;
-    a.wait(&removed).await
+    a.wait_n_route(&removed, 0, 60).await
 }
 
 /// RFC 2328 §15 virtual link, self-contained, three routers (the
@@ -6555,10 +6561,10 @@ pub async fn ospfv3_stub(w: &mut World) -> anyhow::Result<()> {
     a.assert_absent(&external_route, external0).await?;
 
     // Totally stubby on the ABR: the loopback summary goes, the default stays.
-    let removed = format!("removed route prefix={loopback}");
-    let removed0 = a.count(&removed);
-    let default_removed = "removed route prefix=::/0";
-    let default0 = a.count_fresh(default_removed).await;
+    let removed = crate::events::RouteQ::new(loopback, false);
+    let removed0 = a.count_route(&removed);
+    let default_removed = crate::events::RouteQ::new("::/0", false);
+    let default0 = a.count_route(&default_removed);
     b.provision(&[
         "--ospfv3-instance",
         OSPFV3_INSTANCE,
@@ -6570,9 +6576,9 @@ pub async fn ospfv3_stub(w: &mut World) -> anyhow::Result<()> {
         "totally-stubby",
     ])
     .await?;
-    a.wait_new(&removed, removed0, 60).await?;
+    a.wait_n_route(&removed, removed0, 60).await?;
     log("confirming the default route stays in the totally-stubby area");
-    a.assert_absent(default_removed, default0).await?;
+    a.assert_count_route(&default_removed, default0)?;
     if !a.rt1_has("::/0", "Ospf").await? {
         bail!("router-a lost its default route in the totally-stubby area");
     }
@@ -7259,8 +7265,8 @@ async fn ospfv3_virtual_link_run(w: &mut World) -> anyhow::Result<()> {
     }
 
     log("router-c, in area 1 only, routes the backbone segment over the virtual link");
-    let backbone_route = format!("added route prefix={OSPFV3_VLINK_BACKBONE} .*source=Some(Ospf)");
-    c.wait(&backbone_route).await?;
+    let backbone_route = crate::events::RouteQ::new(OSPFV3_VLINK_BACKBONE, true).source("Ospf");
+    c.wait_n_route(&backbone_route, 0, 60).await?;
     if !c.rt1_has(OSPFV3_VLINK_BACKBONE, "Ospf").await? {
         bail!("router-c's rt1 does not list the backbone route {OSPFV3_VLINK_BACKBONE}");
     }
@@ -7624,10 +7630,10 @@ async fn ospfv3_graceful_restart_run(w: &mut World) -> anyhow::Result<()> {
     let torn = format!(
         "ospfv3 neighbor adjacency torn down, back to init link=eth0.0 neighbor={OSPFV3_ROUTER_ID}\\|ospfv3 neighbor state changed to down link=eth0.0 neighbor={OSPFV3_ROUTER_ID}"
     );
-    let removed = format!("removed route prefix={OSPFV3_LOOPBACK_ADDRESS}");
+    let removed = crate::events::RouteQ::new(OSPFV3_LOOPBACK_ADDRESS, false);
     let (torn_before, removed_before, full_b_before, full_a_before) = (
         b.count_fresh(&torn).await,
-        b.count_fresh(&removed).await,
+        b.count_route(&removed),
         b.count(&full_on_b),
         a.count(&full_on_a),
     );
@@ -7711,7 +7717,7 @@ async fn ospfv3_graceful_restart_run(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     quiet_settled(b, &torn, torn_before).await?;
-    b.assert_absent(&removed, removed_before).await?;
+    b.assert_count_route(&removed, removed_before)?;
     // #1813 (RFC 5187 §3.1): the respawn originates the same IDs, flushes none.
     a.wait_new(&ext_orig, ext_orig0 + 3, 60).await?;
     let ext_after = ext_ids(ext_orig0);
@@ -8001,7 +8007,11 @@ pub async fn ospfv3_extended_lsa_sparse(w: &mut World) -> anyhow::Result<()> {
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
     let [lo_a, lo_b, lo_c] = OSPFV3_SPARSE_LOOPBACKS;
     // The loopbacks are unique to this phase, so a first-occurrence wait is safe.
-    let route = |p: &str| format!("added route prefix={p}.*source=Some(Ospf) backup=false");
+    let route = |p: &str| {
+        crate::events::RouteQ::new(p, true)
+            .source("Ospf")
+            .backup(false)
+    };
     let legacy_a = format!(
         "ospfv3 lsa installed.*lsa_type={LSA_TYPE_ROUTER_V3}.*advertising_router={OSPFV3_ROUTER_ID}"
     );
@@ -8068,7 +8078,7 @@ pub async fn ospfv3_extended_lsa_sparse(w: &mut World) -> anyhow::Result<()> {
     let wants = [(a, [lo_b, lo_c]), (b, [lo_a, lo_c]), (c, [lo_a, lo_b])];
     for (r, ps) in wants {
         for p in ps {
-            r.wait(&route(p)).await?;
+            r.wait_n_route(&route(p), 0, 60).await?;
         }
     }
 
@@ -9253,9 +9263,10 @@ pub async fn ospf_remote_lfa(w: &mut World) -> anyhow::Result<()> {
     // flushes the primary at once) and ping router-b's loopback from
     // router-a's VRF. The echo requests must reach router-d as IP-in-IP to
     // its loopback, while SPF has not yet moved the primary.
-    let via_e =
-        format!("added route prefix={b_prefix} gateway={RLFA_RING_PREFIX}.5.1 .*backup=false");
-    let via_e0 = a.count(&via_e);
+    let via_e = crate::events::RouteQ::new(&b_prefix.clone(), true)
+        .gateway(&format!("{RLFA_RING_PREFIX}.5.1"))
+        .backup(false);
+    let via_e0 = a.count_route(&via_e);
     let absent0 = a.events.cursor();
     let filter = format!("ip proto 4 and dst host {d_lo}");
     let tcpdump = ["timeout", "30", "tcpdump", "-c", "1", "-ni", "any", &filter];
@@ -9300,7 +9311,7 @@ pub async fn ospf_remote_lfa(w: &mut World) -> anyhow::Result<()> {
         5,
     )
     .await?;
-    a.wait_new(&via_e, via_e0, 15).await?;
+    a.wait_n_route(&via_e, via_e0, 15).await?;
     a.wait_route(&b_prefix, false, None, None, Some(true), None)
         .await?;
 

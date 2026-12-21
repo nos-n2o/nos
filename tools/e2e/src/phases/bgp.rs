@@ -225,12 +225,17 @@ pub async fn redistribute_phase(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     // router-b has no static routes of its own here, so a new "added route" on
     // it can only be this BGP-learned route landing in its kernel table (rt1).
-    let kernel_baseline = b.count("added route");
+    let kernel_baseline = b.count_route(&crate::events::RouteQ::new("", true).starts());
     a.provision(&redistribute()).await?;
     a.wait(&loc_rib()).await?;
     b.wait(&learned()).await?;
     b.wait(&loc_rib()).await?;
-    b.wait_new("added route", kernel_baseline, 60).await?;
+    b.wait_n_route(
+        &crate::events::RouteQ::new("", true).starts(),
+        kernel_baseline,
+        60,
+    )
+    .await?;
 
     // #160: a soft-in makes router-a re-announce the prefix unchanged; that
     // must not count as a new best path on router-b.
@@ -1089,7 +1094,7 @@ async fn hold_covers_an_early_push(w: &World) -> anyhow::Result<()> {
 /// restarted `nos-ribd` does not hold, so its first apply is a plain one.
 async fn no_hold_on_an_empty_table(w: &World) -> anyhow::Result<()> {
     let a = w.a()?;
-    let added = format!("added route prefix={HOLD_STATIC} ");
+    let added = crate::events::RouteQ::new(HOLD_STATIC, true);
     let added_gr_b = RoutePat {
         prefix: GR_B_PREFIX,
         installed: true,
@@ -1099,7 +1104,7 @@ async fn no_hold_on_an_empty_table(w: &World) -> anyhow::Result<()> {
         discard: None,
     };
     let table = RT1_KERNEL_TABLE.to_string();
-    let (add_a, add_b) = (a.count(&added), a.events.cursor());
+    let (add_a, add_b) = (a.count_route(&added), a.events.cursor());
     // Lossless (docker logs): the REST follower can miss lines while REST restarts.
     let hold_out = stdout_count(w, "router-a", HOLD_KEEPING).await?;
     log("#1894 B: flush router-a's NOS routes behind a frozen nos-ribd, then SIGKILL it");
@@ -1115,7 +1120,7 @@ async fn no_hold_on_an_empty_table(w: &World) -> anyhow::Result<()> {
     })
     .await?;
     w.dock.kill_process("router-a", "nos-ribd").await?;
-    a.wait_new(&added, add_a, 60).await?;
+    a.wait_n_route(&added, add_a, 60).await?;
     a.wait_route_pat(add_b, &added_gr_b, 60).await?;
     tokio::time::sleep(Duration::from_secs(2)).await;
     let held = stdout_count(w, "router-a", HOLD_KEEPING).await? - hold_out;
@@ -1173,13 +1178,13 @@ pub async fn bgp_push_chunked(w: &mut World) -> anyhow::Result<()> {
         a.count_established(),
         b.count_established(),
         b.count(assembled),
-        b.count("removed route"),
+        b.count_route(&crate::events::RouteQ::new("", false).starts()),
     );
     w.dock.kill_process("router-b", "nos-bgpd").await?;
     reestablished(b, est_b).await?;
     reestablished(a, est_a).await?;
     b.wait_new(assembled, asm_b, 120).await?;
-    b.assert_absent("removed route", removed_b).await?;
+    b.assert_count_route(&crate::events::RouteQ::new("", false).starts(), removed_b)?;
     wait_bgp_count(b, 30, |n| n > CHUNKED_ROUTES).await?;
 
     // #1900: a restarted `nos-ribd` gets the whole set again as one chunked
@@ -1194,8 +1199,8 @@ pub async fn bgp_push_chunked(w: &mut World) -> anyhow::Result<()> {
         .await?;
     b.wait_new(assembled, asm_b, 120).await?;
     b.wait_new(released, rel_b, 120).await?;
-    let removed_b = b.count_fresh("removed route").await;
-    b.assert_absent("removed route", removed_b).await?;
+    let removed_b = b.count_route(&crate::events::RouteQ::new("", false).starts());
+    b.assert_count_route(&crate::events::RouteQ::new("", false).starts(), removed_b)?;
     wait_bgp_count(b, 30, |n| n > CHUNKED_ROUTES).await?;
 
     log("router-a stops redistributing the extra statics");
@@ -8563,9 +8568,14 @@ pub async fn evpn(w: &mut World) -> anyhow::Result<()> {
         60,
     )
     .await?;
-    a.wait(&format!(
-        "added route prefix={L3_GOBGP_PREFIX} gateway={IP_G} next_hops=1 .*source=Some(Evpn)"
-    ))
+    a.wait_n_route(
+        &crate::events::RouteQ::new(L3_GOBGP_PREFIX, true)
+            .gateway(&IP_G.to_string())
+            .next_hops(1)
+            .source("Evpn"),
+        0,
+        60,
+    )
     .await?;
     let body = show().await?;
     if !body.contains(&format!("rmac:{L3_GOBGP_RMAC}")) {
@@ -8604,9 +8614,14 @@ pub async fn evpn(w: &mut World) -> anyhow::Result<()> {
         ],
     )
     .await?;
-    a.wait(&format!(
-        "added route prefix={L3_GOBGP_HOST}/32 gateway={IP_G} next_hops=1 .*source=Some(Evpn)"
-    ))
+    a.wait_n_route(
+        &crate::events::RouteQ::new(&format!("{L3_GOBGP_HOST}/32"), true)
+            .gateway(&IP_G.to_string())
+            .next_hops(1)
+            .source("Evpn"),
+        0,
+        60,
+    )
     .await?;
     if !tenant_has_evpn(a, &format!("{L3_GOBGP_HOST}/32")).await? {
         bail!("router-a's {L3_TABLE} does not list {L3_GOBGP_HOST}/32 as an evpn route");
@@ -8673,9 +8688,14 @@ pub async fn evpn(w: &mut World) -> anyhow::Result<()> {
         if tag {
             // Alone, the demoted route is still the only path: it is pushed.
             a.wait(&gs_learned(5, rd, 0, EVPN_GS_NAME)).await?;
-            a.wait(&format!(
-                "added route prefix={gprefix} gateway={IP_G} next_hops=1 .*source=Some(Evpn)"
-            ))
+            a.wait_n_route(
+                &crate::events::RouteQ::new(gprefix, true)
+                    .gateway(&IP_G.to_string())
+                    .next_hops(1)
+                    .source("Evpn"),
+                0,
+                60,
+            )
             .await?;
         }
     }
@@ -12196,9 +12216,14 @@ async fn symmetric_irb(w: &World, flags_a: &[String], flags_b: &[String]) -> any
         bail!("router-a's show bgp evpn lacks the host's two labels: {evpn}");
     }
     let host_route = format!("{IRB_HOST_IP}/32");
-    a.wait(&format!(
-        "added route prefix={host_route} gateway={IP_B} next_hops=1 .*source=Some(Evpn)"
-    ))
+    a.wait_n_route(
+        &crate::events::RouteQ::new(&host_route.clone(), true)
+            .gateway(&IP_B.to_string())
+            .next_hops(1)
+            .source("Evpn"),
+        0,
+        60,
+    )
     .await?;
     if !tenant_has_evpn(a, &host_route).await? {
         bail!("router-a's {L3_TABLE} does not list {host_route} as an evpn route");
@@ -12723,7 +12748,7 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
     for (t, _) in CHUNKED_TABLES {
         asm_base.push(stdout_count(w, a.name(), &assembled(t)).await?);
     }
-    let removed = a.count("removed route");
+    let removed = a.count_route(&crate::events::RouteQ::new("", false).starts());
     let applied = std::time::Instant::now();
     a.provision_flags(&l3_pe_flags(A, L3_RD_A, L3_GW_A.s()))
         .await?;
@@ -12766,7 +12791,7 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
     ));
     // Router-a is the heavy side: six `nos-ribd`s, each with the full set.
     let _ = crate::logd_mem::sample(&*w, a, "installed").await;
-    a.assert_absent("removed route", removed).await?;
+    a.assert_count_route(&crate::events::RouteQ::new("", false).starts(), removed)?;
     if !tenant_has_evpn(a, &lasts[0].to_string()).await? {
         bail!(
             "router-a: {L3_TABLE} lacks {} after the chunked Full",
@@ -13184,9 +13209,14 @@ pub async fn evpn_l3(w: &mut World) -> anyhow::Result<()> {
             60,
         )
         .await?;
-        r.wait(&format!(
-            "added route prefix={prefix} gateway={peer} next_hops=1 .*source=Some(Evpn)"
-        ))
+        r.wait_n_route(
+            &crate::events::RouteQ::new(prefix, true)
+                .gateway(peer)
+                .next_hops(1)
+                .source("Evpn"),
+            0,
+            60,
+        )
         .await?;
         let evpn = r
             .rest_expect(Method::GET, "/v1/bgp/evpn", None, 200)
@@ -14812,7 +14842,7 @@ pub async fn bgp_v6_over_v4(w: &mut World) -> anyhow::Result<()> {
         &["global", "rib", "add", "-a", "ipv6", V6_OVER_V4_PREFIX],
     )
     .await?;
-    let v6_added = a.count(&format!("added route prefix={V6_OVER_V4_PREFIX}"));
+    let v6_added = a.count_route(&crate::events::RouteQ::new(V6_OVER_V4_PREFIX, true));
     a.wait(&format!(
         "loc-rib best path for {V6_OVER_V4_PREFIX} updated"
     ))
@@ -14821,8 +14851,10 @@ pub async fn bgp_v6_over_v4(w: &mut World) -> anyhow::Result<()> {
         "ipv6 route over an ipv4 next hop not installed: .* prefix={V6_OVER_V4_PREFIX}"
     ))
     .await?;
-    a.assert_absent(&format!("added route prefix={V6_OVER_V4_PREFIX}"), v6_added)
-        .await?;
+    a.assert_count_route(
+        &crate::events::RouteQ::new(V6_OVER_V4_PREFIX, true),
+        v6_added,
+    )?;
     let (_, routes) = w
         .dock
         .exec("router-a", &["cat", "/proc/net/ipv6_route"])

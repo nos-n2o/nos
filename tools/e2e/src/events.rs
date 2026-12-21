@@ -237,6 +237,100 @@ impl RoutePat<'_> {
     }
 }
 
+/// A route event to count or wait for (the typed twin of an `added route ...` / `removed route ...`
+/// log pattern). Every field left unset is free.
+#[derive(Clone, Debug, Default)]
+pub struct RouteQ {
+    pub prefix: String,
+    /// `prefix` is the start of the wanted prefix (a `198.19.*` pattern), not all of it.
+    pub starts: bool,
+    pub installed: bool,
+    pub source: Option<String>,
+    pub next_hops: Option<u32>,
+    pub backup: Option<bool>,
+    pub gateway: Option<String>,
+    pub tunnel: Option<bool>,
+    pub replaced: Option<bool>,
+    pub grouped: Option<bool>,
+}
+
+impl RouteQ {
+    pub fn new(prefix: &str, installed: bool) -> Self {
+        Self {
+            prefix: prefix.to_string(),
+            installed,
+            ..Self::default()
+        }
+    }
+    pub fn starts(mut self) -> Self {
+        self.starts = true;
+        self
+    }
+    pub fn source(mut self, s: &str) -> Self {
+        self.source = Some(s.to_string());
+        self
+    }
+    pub fn next_hops(mut self, n: u32) -> Self {
+        self.next_hops = Some(n);
+        self
+    }
+    pub fn backup(mut self, b: bool) -> Self {
+        self.backup = Some(b);
+        self
+    }
+    pub fn gateway(mut self, g: &str) -> Self {
+        self.gateway = Some(g.to_string());
+        self
+    }
+    pub fn tunnel(mut self, b: bool) -> Self {
+        self.tunnel = Some(b);
+        self
+    }
+    pub fn replaced(mut self, b: bool) -> Self {
+        self.replaced = Some(b);
+        self
+    }
+    pub fn grouped(mut self, b: bool) -> Self {
+        self.grouped = Some(b);
+        self
+    }
+    pub fn matches(&self, e: &TelemetryEvent) -> bool {
+        let EventKind::RouteChanged {
+            prefix,
+            installed,
+            source,
+            backup,
+            next_hops,
+            gateway,
+            tunnel,
+            replaced,
+            grouped,
+            ..
+        } = &e.kind
+        else {
+            return false;
+        };
+        let prefix_ok = if self.starts {
+            prefix.starts_with(&self.prefix)
+        } else {
+            *prefix == self.prefix
+                || (!self.prefix.contains('/') && prefix.starts_with(&format!("{}/", self.prefix)))
+        };
+        prefix_ok
+            && *installed == self.installed
+            && self
+                .source
+                .as_ref()
+                .is_none_or(|x| source.contains(x.as_str()))
+            && self.next_hops.is_none_or(|x| *next_hops == x)
+            && self.backup.is_none_or(|x| *backup == x)
+            && self.gateway.as_ref().is_none_or(|g| gateway == g)
+            && self.tunnel.is_none_or(|x| *tunnel == x)
+            && self.replaced.is_none_or(|x| *replaced == x)
+            && self.grouped.is_none_or(|x| *grouped == x)
+    }
+}
+
 /// `key=value` split at the first `=`, for a log-pattern token like `link=eth0.0`.
 pub fn split_kv(token: &str) -> (String, String) {
     token
