@@ -6236,13 +6236,14 @@ async fn ospfv3_link_state(w: &mut World) -> anyhow::Result<()> {
         "ospfv3 link kernel interface up link=eth1.0",
     );
     for r in [a, b] {
-        let (downs, ups) = (r.count(kdown), r.count(kup));
-        if downs > ups {
-            bail!(
-                "{}: eth1.0 not up before the cut (down {downs} > up {ups})",
-                r.name()
-            );
-        }
+        // The restart's last `up` can still be in flight: wait for it, the failure bound is the
+        // old assertion (#2035).
+        crate::poll::until(
+            60,
+            &format!("{}: eth1.0 up before the cut", r.name()),
+            || async { Ok((r.count(kdown) <= r.count(kup)).then_some(())) },
+        )
+        .await?;
     }
     sync_to_reapply(b).await?;
     set_link(w, "router-b", "eth1", "down").await?;
