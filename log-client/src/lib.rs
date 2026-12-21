@@ -98,8 +98,6 @@ struct EventState {
 /// Keys per batch event: a batch is sent when it holds this many, or when the queue has been
 /// idle for [`BATCH_IDLE`]. Nothing is shed: thousands of per-route messages become a few events.
 const BATCH_KEYS: usize = 256;
-/// How long an idle queue waits before it sends a partial batch.
-const BATCH_IDLE: Duration = Duration::from_millis(100);
 
 impl EventQueue {
     fn cap(&self) -> usize {
@@ -246,12 +244,10 @@ impl EventQueue {
                 return e;
             }
             if self.has_pending() {
-                if tokio::time::timeout(BATCH_IDLE, self.notify.notified())
-                    .await
-                    .is_err()
-                {
-                    self.flush_batches();
-                }
+                // Nothing else queued: send what is batched now. Batches only grow while the
+                // writer is busy (a lagging link), so a quiet link adds no delay and a kill
+                // loses no more than a queued event would.
+                self.flush_batches();
             } else {
                 self.notify.notified().await;
             }
