@@ -251,7 +251,9 @@ pub async fn isis_lfa(w: &mut World) -> anyhow::Result<()> {
         c.wait_state(SHOW_NEIGHBORS, 90, |v| up_count(v) == 2)
             .await?;
         let via_c = |b: Option<&str>| b.is_some_and(|b| b.starts_with("10.78.1.2 dev "));
-        let backup = format!("added route prefix={FRR_LO4} .*source=Some(Isis) backup=true");
+        let backup = crate::events::RouteQ::new(FRR_LO4, true)
+            .source("Isis")
+            .backup(true);
         let removed = RoutePat {
             prefix: FRR_LO4,
             installed: false,
@@ -272,7 +274,7 @@ pub async fn isis_lfa(w: &mut World) -> anyhow::Result<()> {
             "router-a: {}",
             route_row(&v, FRR_LO4).expect("row")
         ));
-        a.wait_new(&backup, 0, 30).await?;
+        a.wait_n_route(&backup, 0, 30).await?;
 
         log("router-c overloaded: not an alternate (RFC 5286 section 3.5)");
         let r0 = a.events.cursor();
@@ -283,11 +285,11 @@ pub async fn isis_lfa(w: &mut World) -> anyhow::Result<()> {
         .await?;
         a.wait_route_pat(r0, &removed, 30).await?;
         log("router-c's overload bit cleared: the backup is back");
-        let b0 = a.count(&backup);
+        let b0 = a.count_route(&backup);
         overload(c, false).await?;
         a.wait_state(SHOW_ROUTES, 60, |v| via_c(field(v, FRR_LO4, "backup")))
             .await?;
-        a.wait_new(&backup, b0, 30).await?;
+        a.wait_n_route(&backup, b0, 30).await?;
 
         log("router-a's nos-isisd frozen, its link to FRR cut: the ping crosses router-c");
         let filter = format!("icmp and dst host {}", FRR_LO4.trim_end_matches("/32"));

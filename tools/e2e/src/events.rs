@@ -248,6 +248,7 @@ pub struct RouteQ {
     pub source: Option<String>,
     pub next_hops: Option<u32>,
     pub backup: Option<bool>,
+    pub discard: Option<bool>,
     pub gateway: Option<String>,
     pub tunnel: Option<bool>,
     pub replaced: Option<bool>,
@@ -278,6 +279,10 @@ impl RouteQ {
         self.backup = Some(b);
         self
     }
+    pub fn discard(mut self, b: bool) -> Self {
+        self.discard = Some(b);
+        self
+    }
     pub fn gateway(mut self, g: &str) -> Self {
         self.gateway = Some(g.to_string());
         self
@@ -300,6 +305,7 @@ impl RouteQ {
             installed,
             source,
             backup,
+            discard,
             next_hops,
             gateway,
             tunnel,
@@ -324,6 +330,8 @@ impl RouteQ {
                 .is_none_or(|x| source.contains(x.as_str()))
             && self.next_hops.is_none_or(|x| *next_hops == x)
             && self.backup.is_none_or(|x| *backup == x)
+            && self.discard.is_none_or(|x| *discard == x)
+            && self.discard.is_none_or(|x| *discard == x)
             && self.gateway.as_ref().is_none_or(|g| gateway == g)
             && self.tunnel.is_none_or(|x| *tunnel == x)
             && self.replaced.is_none_or(|x| *replaced == x)

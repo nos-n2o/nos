@@ -7915,7 +7915,11 @@ pub async fn ecmp_nexthop_groups(w: &mut World) -> anyhow::Result<()> {
             .ok()
     };
     let added = |p: &str| crate::events::RouteQ::new(p, true).next_hops(2);
-    let in_group = |p: &str| format!("added route prefix={p} .*next_hops=2.*nexthop_group=");
+    let in_group = |p: &str| {
+        crate::events::RouteQ::new(p, true)
+            .next_hops(2)
+            .grouped(true)
+    };
     let installed = "installed nexthop group";
 
     w.up(&["--ribd-arg=--inline-multipath"]).await?;
@@ -7938,7 +7942,7 @@ pub async fn ecmp_nexthop_groups(w: &mut World) -> anyhow::Result<()> {
     a.wait_n_route(&added(NHG_P1), b1, 60).await?;
     a.wait_n_route(&added(NHG_P2), b2, 60).await?;
     let leaked =
-        a.count_fresh(&in_group(NHG_P1)).await + a.count(&in_group(NHG_P2)) + a.count(installed);
+        a.count_route(&in_group(NHG_P1)) + a.count_route(&in_group(NHG_P2)) + a.count(installed);
     if leaked != 0 {
         bail!("router-a: a nexthop group was installed under --inline-multipath");
     }
@@ -7946,14 +7950,14 @@ pub async fn ecmp_nexthop_groups(w: &mut World) -> anyhow::Result<()> {
     log("migration: groups on, each inline route is replaced by one over a shared group");
     let (g_base, m1, m2) = (
         a.count_fresh(installed).await,
-        a.count(&in_group(NHG_P1)),
-        a.count(&in_group(NHG_P2)),
+        a.count_route(&in_group(NHG_P1)),
+        a.count_route(&in_group(NHG_P2)),
     );
     w.dock
         .signal_process("router-a", "nos-ribd", "-USR1")
         .await?;
-    a.wait_new(&in_group(NHG_P1), m1, 60).await?;
-    a.wait_new(&in_group(NHG_P2), m2, 60).await?;
+    a.wait_n_route(&in_group(NHG_P1), m1, 60).await?;
+    a.wait_n_route(&in_group(NHG_P2), m2, 60).await?;
     let replaced = |p: &str| format!("added route prefix={p} .*replaced=true.*nexthop_group=");
     let id1 = a
         .tail(&replaced(NHG_P1), 1)
@@ -7972,7 +7976,7 @@ pub async fn ecmp_nexthop_groups(w: &mut World) -> anyhow::Result<()> {
     }
 
     log("a prefix with another hop set gets its own group");
-    let b3 = a.count(&in_group(NHG_P3));
+    let b3 = a.count_route(&in_group(NHG_P3));
     a.provision(&[
         "--static-route",
         NHG_P3,
@@ -7982,9 +7986,12 @@ pub async fn ecmp_nexthop_groups(w: &mut World) -> anyhow::Result<()> {
         &format!("{NHG_P3}={g3}"),
     ])
     .await?;
-    a.wait_new(&in_group(NHG_P3), b3, 60).await?;
+    a.wait_n_route(&in_group(NHG_P3), b3, 60).await?;
     let id3 = a
-        .tail(&in_group(NHG_P3), 1)
+        .tail(
+            &format!("added route prefix={NHG_P3} .*next_hops=2.*nexthop_group="),
+            1,
+        )
         .first()
         .and_then(|l| group_of(l));
     if id3.is_none() || id3 == id1 {
@@ -7992,35 +7999,33 @@ pub async fn ecmp_nexthop_groups(w: &mut World) -> anyhow::Result<()> {
     }
 
     log("shrink to one hop: replaced in place, its group is collected, the other stays");
-    let one = format!("added route prefix={NHG_P3} .*next_hops=1.*replaced=true");
+    let one = crate::events::RouteQ::new(NHG_P3, true)
+        .next_hops(1)
+        .replaced(true);
     let removed_route = crate::events::RouteQ::new(NHG_P3, false);
     let removed_group = "removed nexthop group";
     let (b_one, b_rr, b_rg) = (
-        a.count(&one),
+        a.count_route(&one),
         a.count_route(&removed_route),
         a.count(removed_group),
     );
     a.provision(&["--remove-static-extra-gateway", &format!("{NHG_P3}={g3}")])
         .await?;
-    a.wait_new(&one, b_one, 60).await?;
+    a.wait_n_route(&one, b_one, 60).await?;
     a.wait_new(removed_group, b_rg, 60).await?;
     a.assert_count_route(&removed_route, b_rr)?;
     a.assert_absent(&format!("removed nexthop group id={}", id1.unwrap_or(0)), 0)
         .await?;
 
     log("removals: the shared group goes with its last route");
-    let gone_p1 = format!("removed route prefix={NHG_P1} ");
-    let b_p1 = a.count(&gone_p1);
+    let gone_p1 = crate::events::RouteQ::new(NHG_P1, false);
+    let b_p1 = a.count_route(&gone_p1);
     a.provision(&["--remove-static-route", NHG_P3]).await?;
     a.provision(&["--remove-static-route", NHG_P1]).await?;
     // The group collect runs in the pass that removes the route.
-    a.assert_absent_after(
-        &gone_p1,
-        b_p1,
-        &format!("removed nexthop group id={}", id1.unwrap_or(0)),
-        0,
-    )
-    .await?;
+    a.wait_n_route(&gone_p1, b_p1, 60).await?;
+    a.assert_absent(&format!("removed nexthop group id={}", id1.unwrap_or(0)), 0)
+        .await?;
     a.provision(&["--remove-static-route", NHG_P2]).await?;
     a.wait_new(
         &format!("removed nexthop group id={}", id1.unwrap_or(0)),
@@ -8032,7 +8037,7 @@ pub async fn ecmp_nexthop_groups(w: &mut World) -> anyhow::Result<()> {
     log("adoption: a fresh lab, groups on; a killed nos-ribd finds its groups again");
     w.up(&[]).await?;
     let a = w.a()?;
-    let b1 = a.count(&in_group(NHG_P1));
+    let b1 = a.count_route(&in_group(NHG_P1));
     a.provision(&[
         "--static-route",
         NHG_P1,
@@ -8042,7 +8047,7 @@ pub async fn ecmp_nexthop_groups(w: &mut World) -> anyhow::Result<()> {
         &format!("{NHG_P1}={g2}"),
     ])
     .await?;
-    a.wait_new(&in_group(NHG_P1), b1, 60).await?;
+    a.wait_n_route(&in_group(NHG_P1), b1, 60).await?;
     let (made, starts, adds) = (
         a.count_fresh(installed).await,
         a.events.cursor(),
@@ -8605,8 +8610,8 @@ async fn ipv4_replace_appends(w: &World) -> anyhow::Result<()> {
     ];
 
     log("#1895: a distance-250 static, then router-b's BGP route replaces it");
-    let added = format!("added route prefix={STALE_PREFIX} ");
-    let base = a.count(&added);
+    let added = crate::events::RouteQ::new(STALE_PREFIX, true);
+    let base = a.count_route(&added);
     a.provision(&[
         "--static-route",
         STALE_PREFIX,
@@ -8616,7 +8621,7 @@ async fn ipv4_replace_appends(w: &World) -> anyhow::Result<()> {
         "250",
     ])
     .await?;
-    a.wait_new(&added, base, 30).await?;
+    a.wait_n_route(&added, base, 30).await?;
     let to_b = format!(
         "added route prefix={STALE_PREFIX} gateway={} .*replaced=true",
         IP_B.s()
@@ -8715,12 +8720,12 @@ async fn ipv4_replace_appends(w: &World) -> anyhow::Result<()> {
 pub async fn static_variants(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let gw = REDISTRIBUTE_GATEWAY.s();
-    let added = |p: &str, g: &str| format!("added route prefix={p} gateway={g} ");
-    let removed = |p: &str| format!("removed route prefix={p} ");
+    let added = |p: &str, g: &str| crate::events::RouteQ::new(p, true).gateway(g);
+    let removed = |p: &str| crate::events::RouteQ::new(p, false);
     let res: anyhow::Result<()> = async {
         log("floating: router-b originates the prefix over BGP, router-a adds a distance-250 static");
         let bgp = added(FLOAT_PREFIX, IP_B.s());
-        let bgp_base = a.count(&bgp);
+        let bgp_base = a.count_route(&bgp);
         b.provision(&[
             "--static-route",
             FLOAT_PREFIX,
@@ -8729,9 +8734,9 @@ pub async fn static_variants(w: &mut World) -> anyhow::Result<()> {
             "--redistribute",
         ])
         .await?;
-        a.wait_new(&bgp, bgp_base, 60).await?;
+        a.wait_n_route(&bgp, bgp_base, 60).await?;
         let own = added(FLOAT_PREFIX, gw);
-        let own_base = a.count(&own);
+        let own_base = a.count_route(&own);
         a.provision(&[
             "--static-route",
             FLOAT_PREFIX,
@@ -8756,9 +8761,9 @@ pub async fn static_variants(w: &mut World) -> anyhow::Result<()> {
             bail!("router-a: show route {FLOAT_PREFIX} lacks Static 250 beside Bgp 20");
         }
         // REST shows the resync applied the static: it chose no install.
-        a.assert_absent(&own, own_base).await?;
+        a.assert_count_route(&own, own_base)?;
         b.provision(&["--remove-static-route", FLOAT_PREFIX]).await?;
-        a.wait_new(&own, own_base, 60).await?;
+        a.wait_n_route(&own, own_base, 60).await?;
         a.provision(&["--remove-static-route", FLOAT_PREFIX]).await?;
 
         log("blackhole: a tagged blackhole static is a kernel discard route");
@@ -8786,10 +8791,10 @@ pub async fn static_variants(w: &mut World) -> anyhow::Result<()> {
             bail!("router-a: show route lacks the tag-77 discard Static for {BLACKHOLE_STATIC}");
         }
         let gone = removed(BLACKHOLE_STATIC);
-        let gone_base = a.count(&gone);
+        let gone_base = a.count_route(&gone);
         a.provision(&["--remove-static-route", BLACKHOLE_STATIC])
             .await?;
-        a.wait_new(&gone, gone_base, 30).await?;
+        a.wait_n_route(&gone, gone_base, 30).await?;
 
         log("link-local: router-b's observed fe80 address as a gateway pinned to eth0");
         let body = b
@@ -8818,14 +8823,14 @@ pub async fn static_variants(w: &mut World) -> anyhow::Result<()> {
         // #1896: the pinned hop's ifindex is only in the driver's record.
         wait_installed(a, LINK_LOCAL_STATIC, "Static", true).await?;
         let ll_gone = removed(LINK_LOCAL_STATIC);
-        let ll_gone_base = a.count(&ll_gone);
+        let ll_gone_base = a.count_route(&ll_gone);
         a.provision(&["--remove-static-route", LINK_LOCAL_STATIC])
             .await?;
-        a.wait_new(&ll_gone, ll_gone_base, 30).await?;
+        a.wait_n_route(&ll_gone, ll_gone_base, 30).await?;
 
         log("next-hops (#1556): two gateways are one RTA_MULTIPATH route, then one");
-        let two = format!("added route prefix={ECMP_STATIC} .*next_hops=2");
-        let two_base = a.count(&two);
+        let two = crate::events::RouteQ::new(ECMP_STATIC, true).next_hops(2);
+        let two_base = a.count_route(&two);
         a.provision(&[
             "--static-route",
             ECMP_STATIC,
@@ -8835,19 +8840,19 @@ pub async fn static_variants(w: &mut World) -> anyhow::Result<()> {
             &format!("{ECMP_STATIC}={}", ECMP_EXTRA_GATEWAY.s()),
         ])
         .await?;
-        a.wait_new(&two, two_base, 30).await?;
-        let one = format!("added route prefix={ECMP_STATIC} .*next_hops=1.*replaced=true");
-        let one_base = a.count(&one);
+        a.wait_n_route(&two, two_base, 30).await?;
+        let one = crate::events::RouteQ::new(ECMP_STATIC, true).next_hops(1).replaced(true);
+        let one_base = a.count_route(&one);
         a.provision(&[
             "--remove-static-extra-gateway",
             &format!("{ECMP_STATIC}={}", ECMP_EXTRA_GATEWAY.s()),
         ])
         .await?;
-        a.wait_new(&one, one_base, 30).await?;
+        a.wait_n_route(&one, one_base, 30).await?;
         let ecmp_gone = removed(ECMP_STATIC);
-        let ecmp_gone_base = a.count(&ecmp_gone);
+        let ecmp_gone_base = a.count_route(&ecmp_gone);
         a.provision(&["--remove-static-route", ECMP_STATIC]).await?;
-        a.wait_new(&ecmp_gone, ecmp_gone_base, 30).await?;
+        a.wait_n_route(&ecmp_gone, ecmp_gone_base, 30).await?;
 
         log("per-hop interface (#1616): two fe80 gateways on two links, one oif each");
         w.link_veths().await?;
@@ -8923,23 +8928,23 @@ pub async fn static_variants(w: &mut World) -> anyhow::Result<()> {
         .await?;
         a.wait_n_route(&hop_one, hop_one_base, 30).await?;
         let hop_gone = removed(IFACE_STATIC);
-        let hop_gone_base = a.count(&hop_gone);
+        let hop_gone_base = a.count_route(&hop_gone);
         a.provision(&["--remove-static-route", IFACE_STATIC]).await?;
-        a.wait_new(&hop_gone, hop_gone_base, 30).await?;
+        a.wait_n_route(&hop_gone, hop_gone_base, 30).await?;
 
         log("recursive (#1527): a static whose gateway is covered by another static");
         let cover_added = added(RECURSIVE_COVER, gw);
-        let cover_base = a.count(&cover_added);
+        let cover_base = a.count_route(&cover_added);
         a.provision(&["--static-route", RECURSIVE_COVER, "--static-gateway", gw])
             .await?;
-        a.wait_new(&cover_added, cover_base, 30).await?;
+        a.wait_n_route(&cover_added, cover_base, 30).await?;
         let resolved = format!(
             "static next hop resolved prefix={RECURSIVE_STATIC} gateway={RECURSIVE_GATEWAY} via={gw}"
         );
         let unresolved = format!(
             "static next hop unresolved prefix={RECURSIVE_STATIC} gateway={RECURSIVE_GATEWAY}",
                     );
-        let (res_base, rec_base) = (a.count(&resolved), a.count(&added(RECURSIVE_STATIC, gw)));
+        let (res_base, rec_base) = (a.count(&resolved), a.count_route(&added(RECURSIVE_STATIC, gw)));
         a.provision(&[
             "--static-route",
             RECURSIVE_STATIC,
@@ -8949,21 +8954,21 @@ pub async fn static_variants(w: &mut World) -> anyhow::Result<()> {
         .await?;
         a.wait_new(&resolved, res_base, 30).await?;
         // Installed with the covering route's gateway, not the configured one.
-        a.wait_new(&added(RECURSIVE_STATIC, gw), rec_base, 30).await?;
-        let (unres_base, gone_base) = (a.count(&unresolved), a.count(&removed(RECURSIVE_STATIC)));
+        a.wait_n_route(&added(RECURSIVE_STATIC, gw), rec_base, 30).await?;
+        let (unres_base, gone_base) = (a.count(&unresolved), a.count_route(&removed(RECURSIVE_STATIC)));
         a.provision(&["--remove-static-route", RECURSIVE_COVER])
             .await?;
         a.wait_new(&unresolved, unres_base, 30).await?;
-        a.wait_new(&removed(RECURSIVE_STATIC), gone_base, 30).await?;
-        let (res_base, rec_base) = (a.count(&resolved), a.count(&added(RECURSIVE_STATIC, gw)));
+        a.wait_n_route(&removed(RECURSIVE_STATIC), gone_base, 30).await?;
+        let (res_base, rec_base) = (a.count(&resolved), a.count_route(&added(RECURSIVE_STATIC, gw)));
         a.provision(&["--static-route", RECURSIVE_COVER, "--static-gateway", gw])
             .await?;
         a.wait_new(&resolved, res_base, 30).await?;
-        a.wait_new(&added(RECURSIVE_STATIC, gw), rec_base, 30).await?;
-        let gone_base = a.count(&removed(RECURSIVE_STATIC));
+        a.wait_n_route(&added(RECURSIVE_STATIC, gw), rec_base, 30).await?;
+        let gone_base = a.count_route(&removed(RECURSIVE_STATIC));
         a.provision(&["--remove-static-route", RECURSIVE_STATIC])
             .await?;
-        a.wait_new(&removed(RECURSIVE_STATIC), gone_base, 30).await
+        a.wait_n_route(&removed(RECURSIVE_STATIC), gone_base, 30).await
     }
     .await;
     // Best effort on every path, so a failure leaves no static behind.
@@ -9032,9 +9037,9 @@ pub async fn connected_oper(w: &mut World) -> anyhow::Result<()> {
     };
     let withdrawn = format!("connected prefix withdrawn: link down.*prefix={OPER_PREFIX}");
     let restored = format!("connected prefix restored: link up.*prefix={OPER_PREFIX}");
-    let installed = format!("added route prefix={OPER_PREFIX} ");
+    let installed = crate::events::RouteQ::new(OPER_PREFIX, true);
     let res: anyhow::Result<()> = async {
-        let (learned_base, install_base) = (b.events.cursor(), a.count(&installed));
+        let (learned_base, install_base) = (b.events.cursor(), a.count_route(&installed));
         a.provision_flags(&strings(&[
             "--interface",
             "eth1",
@@ -9090,7 +9095,7 @@ pub async fn connected_oper(w: &mut World) -> anyhow::Result<()> {
                     bail!("{name}: rt1 still lists {OPER_PREFIX} as Connected");
                 }
                 b.wait_route_pat(d_base, &dropped, 60).await?;
-                a.assert_absent(&installed, install_base).await?;
+                a.assert_count_route(&installed, install_base)?;
                 a.assert_absent(&lo_withdrawn, lo_base).await?;
                 if !a.rt1_has(LOOPBACK_ADDRESS, "Connected").await? {
                     bail!("{name}: rt1 lost the loopback {LOOPBACK_ADDRESS}");
@@ -9136,11 +9141,12 @@ async fn expect_kernel_proto(w: &World, prefix: &str) -> anyhow::Result<()> {
 /// own down prefix; router-a holds the BGP delta back instead of replacing
 /// the kernel's connected route, which stays. router-b withdraws it again
 /// before the link comes up (or it would never relearn the prefix).
-async fn held_back_while_down(w: &World, installed: &str) -> anyhow::Result<()> {
+async fn held_back_while_down(w: &World, installed: &crate::events::RouteQ) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let held = format!("route held back: connected link down.*prefix={OPER_PREFIX}");
     let replaced = format!("replaced foreign route prefix={OPER_PREFIX} ");
-    let (held_base, add_base, rep_base) = (a.count(&held), a.count(installed), a.count(&replaced));
+    let (held_base, add_base, rep_base) =
+        (a.count(&held), a.count_route(installed), a.count(&replaced));
     b.provision(&[
         "--static-route",
         OPER_PREFIX,
@@ -9150,7 +9156,7 @@ async fn held_back_while_down(w: &World, installed: &str) -> anyhow::Result<()> 
     ])
     .await?;
     a.wait_new(&held, held_base, 60).await?;
-    a.assert_absent(installed, add_base).await?;
+    a.assert_count_route(installed, add_base)?;
     a.assert_absent(&replaced, rep_base).await?;
     expect_kernel_proto(w, OPER_PREFIX).await?;
     b.provision(&["--remove-static-route", OPER_PREFIX]).await

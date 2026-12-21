@@ -440,7 +440,9 @@ fn followed_by(r: &Router, first: &str, then: &str, not: &str) -> anyhow::Result
 /// router-b sends it no End-of-RIB), then back to the default.
 pub async fn bgp_graceful_restart(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
-    let removed = format!("removed route prefix={REDISTRIBUTE_PREFIX}");
+    let removed = crate::events::RouteQ::new(REDISTRIBUTE_PREFIX, false);
+    // The ordering check reads log lines (no typed order across kinds yet).
+    let removed_log = format!("removed route prefix={REDISTRIBUTE_PREFIX}");
     let retaining = format!("peer down, retaining routes as stale peer={IP_A}");
     let est = "bgp session established";
 
@@ -487,7 +489,7 @@ pub async fn bgp_graceful_restart(w: &mut World) -> anyhow::Result<()> {
     .await?;
 
     log("router-b redistributes a prefix of its own, installed in router-a's kernel");
-    let removed_gr_b = format!("removed route prefix={GR_B_PREFIX}");
+    let removed_gr_b = crate::events::RouteQ::new(GR_B_PREFIX, false);
     let added_gr_b = RoutePat {
         prefix: GR_B_PREFIX,
         installed: true,
@@ -520,8 +522,8 @@ pub async fn bgp_graceful_restart(w: &mut World) -> anyhow::Result<()> {
         b.count(est),
         b.count(&retaining),
         b.count(&purged),
-        a.count(&removed_gr_b),
-        b.count(&removed),
+        a.count_route(&removed_gr_b),
+        b.count_route(&removed),
     );
     let (deferring_a, ended_a, restarting_b) = (
         a.count(deferring),
@@ -543,14 +545,14 @@ pub async fn bgp_graceful_restart(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     b.wait_new(&purged, purged_b, 60).await?;
-    followed_by(b, &retaining, &purged, &removed)?;
+    followed_by(b, &retaining, &purged, &removed_log)?;
     reestablished(a, est_a).await?;
     reestablished(b, est_b).await?;
     // Neither kernel lost the other's route at any point. Deferral holds
     // every push, so router-a's first push is the Full after End-of-RIB.
-    a.assert_absent_after(push, push_a, &removed_gr_b, removed_a)
-        .await?;
-    b.assert_absent(&removed, removed_b).await?;
+    a.wait_new(push, push_a, 60).await?;
+    a.assert_count_route(&removed_gr_b, removed_a)?;
+    b.assert_count_route(&removed, removed_b)?;
 
     log("a graceful Cease (other configuration change, N): kept until End-of-RIB, never removed");
     let config_change = pat(
@@ -566,7 +568,7 @@ pub async fn bgp_graceful_restart(w: &mut World) -> anyhow::Result<()> {
             b.count(est),
             b.count(&retaining),
             b.count(&purged),
-            b.count(&removed),
+            b.count_route(&removed),
             b.count_pat(crate::events::Cursor::START, &config_change),
         );
         let mut flags = redistribute();
@@ -582,8 +584,8 @@ pub async fn bgp_graceful_restart(w: &mut World) -> anyhow::Result<()> {
         b.wait_new(&retaining, ret_b, 30).await?;
         b.wait_new(&purged, purged_b, 60).await?;
         reestablished(b, est_b).await?;
-        followed_by(b, &retaining, &purged, &removed)?;
-        b.assert_absent(&removed, removed_b).await?;
+        followed_by(b, &retaining, &purged, &removed_log)?;
+        b.assert_count_route(&removed, removed_b)?;
     }
 
     log("clear: a Hard Reset wrapping Administrative Reset, the route flushed and re-learned");
@@ -983,7 +985,7 @@ async fn hold_removes_own_routes(w: &World) -> anyhow::Result<()> {
         backup: None,
         discard: None,
     };
-    let removed = format!("removed route prefix={HOLD_STATIC} ");
+    let removed = crate::events::RouteQ::new(HOLD_STATIC, false);
     let removed_gr_b = format!("removed route prefix={GR_B_PREFIX} ");
     let held = "reconciling kernel routes .*held=[1-9]";
     let base = a.events.cursor();
@@ -994,7 +996,7 @@ async fn hold_removes_own_routes(w: &World) -> anyhow::Result<()> {
     let (hold_a, rel_a, rm_a, held_a) = (
         a.count(HOLD_KEEPING),
         a.count_pat(crate::events::Cursor::START, hold_released()),
-        a.count(&removed),
+        a.count_route(&removed),
         a.count(held),
     );
     let hung = format!("{HUNG}nos-bgpd");
@@ -1006,7 +1008,7 @@ async fn hold_removes_own_routes(w: &World) -> anyhow::Result<()> {
         w.dock.kill_process("router-a", "nos-ribd").await?;
         a.wait_new(HOLD_KEEPING, hold_a, 30).await?;
         provision_retry(a, &["--remove-static-route", HOLD_STATIC]).await?;
-        a.wait_new(&removed, rm_a, 20).await?;
+        a.wait_n_route(&removed, rm_a, 20).await?;
         a.wait_new(held, held_a, 20).await?;
         a.assert_count_pat(&hold_released(), rel_a)?;
         quiet_since(w, &removed_gr_b, rm_b).await
@@ -2064,12 +2066,13 @@ pub async fn bgp_multipath(w: &mut World) -> anyhow::Result<()> {
     a.wait(&loc_rib()).await?;
     let best_moves = a.count(&loc_rib());
     c.provision_flags(&advertising(IP_C.s(), RID_C)).await?;
-    let both =
-        format!("added route prefix={REDISTRIBUTE_PREFIX} gateway={IP_B},{IP_C} next_hops=2 ");
+    let both = crate::events::RouteQ::new(REDISTRIBUTE_PREFIX, true)
+        .gateway(&format!("{IP_B},{IP_C}"))
+        .next_hops(2);
     log("waiting for router-a to install one kernel route over both next hops");
-    a.wait(&both).await?;
+    a.wait_n_route(&both, 0, 60).await?;
     // #1587: the two hops are one kernel nexthop group.
-    a.wait(&format!("{both}.*nexthop_group=")).await?;
+    a.wait_n_route(&both.clone().grouped(true), 0, 60).await?;
     a.wait("installed nexthop group").await?;
     let table = a.routes_walk("rt1", None).await?;
     let gateways = table
@@ -2091,18 +2094,20 @@ pub async fn bgp_multipath(w: &mut World) -> anyhow::Result<()> {
         "--redistribute-policy",
         "multipath-reject",
     ]));
-    let one = format!("added route prefix={REDISTRIBUTE_PREFIX} gateway={IP_B} next_hops=1 ");
-    let removed = format!("removed route prefix={REDISTRIBUTE_PREFIX} ");
-    let (base, base_removed) = (a.count(&one), a.count(&removed));
+    let one = crate::events::RouteQ::new(REDISTRIBUTE_PREFIX, true)
+        .gateway(&IP_B.to_string())
+        .next_hops(1);
+    let removed = crate::events::RouteQ::new(REDISTRIBUTE_PREFIX, false);
+    let (base, base_removed) = (a.count_route(&one), a.count_route(&removed));
     c.provision_flags(&withdrawn).await?;
-    a.wait_new(&one, base, 60).await?;
+    a.wait_n_route(&one, base, 60).await?;
     // The shrink replaced the route in place: nothing was removed (#598).
-    a.assert_absent(&removed, base_removed).await?;
+    a.assert_count_route(&removed, base_removed)?;
 
     log("router-c advertises again: both next hops are back");
-    let base = a.count(&both);
+    let base = a.count_route(&both);
     c.provision_flags(&advertising(IP_C.s(), RID_C)).await?;
-    a.wait_new(&both, base, 60).await?;
+    a.wait_n_route(&both, base, 60).await?;
     if a.count(&loc_rib()) != best_moves {
         bail!("router-a's best path moved while only the multipath sibling changed");
     }
@@ -2112,13 +2117,14 @@ pub async fn bgp_multipath(w: &mut World) -> anyhow::Result<()> {
     c.provision_flags(&advertising(IP_C.s(), RID_C)).await?;
 
     log("maximum-paths 1: router-b's next hop alone, router-c's as the backup");
-    let backup = format!(
-        "added route prefix={REDISTRIBUTE_PREFIX} gateway={IP_C} next_hops=1 .*backup=true"
-    );
-    let (base_one, base_backup) = (a.count(&one), a.count(&backup));
+    let backup = crate::events::RouteQ::new(REDISTRIBUTE_PREFIX, true)
+        .gateway(&IP_C.to_string())
+        .next_hops(1)
+        .backup(true);
+    let (base_one, base_backup) = (a.count_route(&one), a.count_route(&backup));
     a.provision_flags(&hub("pg-c", IP_C.s(), "1")).await?;
-    a.wait_new(&one, base_one, 60).await?;
-    a.wait_new(&backup, base_backup, 60).await
+    a.wait_n_route(&one, base_one, 60).await?;
+    a.wait_n_route(&backup, base_backup, 60).await
 }
 
 /// `bgp_multipath`'s UCMP part (#1783): router-b and router-c redistribute
@@ -2130,8 +2136,8 @@ async fn bgp_multipath_weighted(
     w: &mut World,
     advertising: &impl Fn(&str, &str) -> Vec<String>,
     withdrawn: &[String],
-    one: &str,
-    removed: &str,
+    one: &crate::events::RouteQ,
+    removed: &crate::events::RouteQ,
 ) -> anyhow::Result<()> {
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
     let lb = |ip: &str, rid: &str, bw: u32| -> anyhow::Result<Vec<String>> {
@@ -2188,17 +2194,17 @@ async fn bgp_multipath_weighted(
     }
 
     log("router-c's bandwidth changes to 2 MB/s: the weights follow in place");
-    let base_removed = a.count(removed);
+    let base_removed = a.count_route(removed);
     c.provision_flags(&lb(IP_C.s(), RID_C, 2_000_000)?).await?;
     a.wait_state("/v1/routes/rt1", 60, weights_are(serde_json::json!([1, 2])))
         .await?;
-    a.assert_absent(removed, base_removed).await?;
+    a.assert_count_route(removed, base_removed)?;
 
     log("router-c withdraws: the weighted route shrinks to router-b alone");
-    let base = a.count(one);
+    let base = a.count_route(one);
     c.provision_flags(withdrawn).await?;
-    a.wait_new(one, base, 60).await?;
-    a.assert_absent(removed, base_removed).await?;
+    a.wait_n_route(one, base, 60).await?;
+    a.assert_count_route(removed, base_removed)?;
 
     log("router-c back, then unweighted: equal cost");
     c.provision_flags(&lb(IP_C.s(), RID_C, 3_000_000)?).await?;
@@ -2866,10 +2872,10 @@ pub async fn next_hop_reachability(w: &mut World) -> anyhow::Result<()> {
     a.assert_absent(&loc, loc0).await?;
 
     log("putting router-b's loopback back into ospf: the next hop becomes resolvable via spf");
-    let route = format!("added route prefix={OSPF_SPF_LOOPBACK_ADDRESS}.*source=Some(Ospf)");
-    let r0 = a.count(&route);
+    let route = crate::events::RouteQ::new(OSPF_SPF_LOOPBACK_ADDRESS, true).source("Ospf");
+    let r0 = a.count_route(&route);
     b.provision(&with_ospf).await?;
-    a.wait_new(&route, r0, 60).await?;
+    a.wait_n_route(&route, r0, 60).await?;
     a.wait_new(&via_loopback, via0, 60).await?;
 
     log("withdrawing the prefix and taking router-b's loopback out of ospf again");
@@ -3238,12 +3244,12 @@ pub async fn shutdown(w: &mut World) -> anyhow::Result<()> {
 /// has no third eBGP peer in this phase.)
 pub async fn blackhole(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
-    let discard = |p: &str| format!("added route prefix={p} .*discard=true");
+    let discard = |p: &str| crate::events::RouteQ::new(p, true).discard(true);
     let (est_a, est_b) = (a.count_established(), b.count_established());
-    let before = b.count(&discard(BLACKHOLE_COVERED));
-    let before_other = b.count(&discard(BLACKHOLE_UNCOVERED));
-    let ordinary_other = format!("added route prefix={BLACKHOLE_UNCOVERED} .*discard=false");
-    let ordinary_other_base = b.count(&ordinary_other);
+    let before = b.count_route(&discard(BLACKHOLE_COVERED));
+    let before_other = b.count_route(&discard(BLACKHOLE_UNCOVERED));
+    let ordinary_other = crate::events::RouteQ::new(BLACKHOLE_UNCOVERED, true).discard(false);
+    let ordinary_other_base = b.count_route(&ordinary_other);
     let file = policy_file(
         "tag-blackhole",
         "this.bgp.communities.add(65535:666)\naccept\n",
@@ -3275,20 +3281,17 @@ pub async fn blackhole(w: &mut World) -> anyhow::Result<()> {
     reestablished(b, est_b).await?;
 
     log("router-b installs the covered /32 as a discard route");
-    b.wait_new(&discard(BLACKHOLE_COVERED), before, 60).await?;
+    b.wait_n_route(&discard(BLACKHOLE_COVERED), before, 60)
+        .await?;
     // The uncovered one is learned (as an ordinary route) but never a discard.
     b.wait(&format!(
         "learned route for {BLACKHOLE_UNCOVERED} into adj-rib-in"
     ))
     .await?;
     // nos-ribd installs it as an ordinary route: its decision is made.
-    b.assert_absent_after(
-        &ordinary_other,
-        ordinary_other_base,
-        &discard(BLACKHOLE_UNCOVERED),
-        before_other,
-    )
-    .await?;
+    b.wait_n_route(&ordinary_other, ordinary_other_base, 60)
+        .await?;
+    b.assert_count_route(&discard(BLACKHOLE_UNCOVERED), before_other)?;
     // `show rib` over REST names it a BGP blackhole.
     let rib = b
         .rest_expect(Method::GET, "/v1/routes/rt1", None, 200)
@@ -3301,12 +3304,14 @@ pub async fn blackhole(w: &mut World) -> anyhow::Result<()> {
     log("router-b drops the blackhole config: the discard becomes an ordinary route");
     // The kernel slot flips from blackhole to the peer's gateway in place
     // (`replaced=true`), so the proof is the ordinary route, not a removal.
-    let ordinary = format!(
-        "added route prefix={BLACKHOLE_COVERED} gateway={IP_A} .*source=Some(Bgp) backup=false discard=false"
-    );
-    let before_ordinary = b.count(&ordinary);
+    let ordinary = crate::events::RouteQ::new(BLACKHOLE_COVERED, true)
+        .gateway(&IP_A.to_string())
+        .source("Bgp")
+        .backup(false)
+        .discard(false);
+    let before_ordinary = b.count_route(&ordinary);
     b.provision(&["--clear-blackhole"]).await?;
-    b.wait_new(&ordinary, before_ordinary, 60).await?;
+    b.wait_n_route(&ordinary, before_ordinary, 60).await?;
 
     log("restoring the baseline");
     a.provision(&[
@@ -13254,8 +13259,9 @@ pub async fn evpn_l3(w: &mut World) -> anyhow::Result<()> {
     l3_gobgp_burst(w).await?;
 
     log("router-b's evpn removed: its Type-5 is withdrawn and its devices deleted");
-    let removed = format!("removed route prefix={L3_SUBNET_B} gateway={IP_B}");
-    let base_removed = a.count(&removed);
+    let removed =
+        crate::events::RouteQ::new(&L3_SUBNET_B.to_string(), false).gateway(&IP_B.to_string());
+    let base_removed = a.count_route(&removed);
     let clear: Vec<String> = {
         // Keep the table and its subnet; drop the L3 VNI.
         let mut out = base(B);
@@ -13270,7 +13276,7 @@ pub async fn evpn_l3(w: &mut World) -> anyhow::Result<()> {
         90,
     )
     .await?;
-    a.wait_new(&removed, base_removed, 30).await?;
+    a.wait_n_route(&removed, base_removed, 30).await?;
     a.wait_pat(
         crate::events::Cursor::START,
         pat(
@@ -13306,8 +13312,13 @@ async fn l3_ecmp(w: &World) -> anyhow::Result<()> {
     log("ecmp: GoBGP announces router-b's subnet as a second path");
     let a = w.a()?;
     let p = L3_SUBNET_B.s();
-    let both = format!("added route prefix={p} gateway={IP_B},{IP_G} next_hops=2 .*nexthop_group=");
-    let one = format!("added route prefix={p} gateway={IP_B} next_hops=1 ");
+    let both = crate::events::RouteQ::new(p, true)
+        .gateway(&format!("{IP_B},{IP_G}"))
+        .next_hops(2)
+        .grouped(true);
+    let one = crate::events::RouteQ::new(p, true)
+        .gateway(&IP_B.to_string())
+        .next_hops(1);
     let removed = RoutePat {
         prefix: p,
         installed: false,
@@ -13317,7 +13328,7 @@ async fn l3_ecmp(w: &World) -> anyhow::Result<()> {
         discard: None,
     };
     let learned = format!("evpn route learned peer={IP_G} route_type=5 .*{p}");
-    let (learned_base, both_base) = (a.count(&learned), a.count(&both));
+    let (learned_base, both_base) = (a.count(&learned), a.count_route(&both));
     gobgp(
         w,
         &[
@@ -13347,7 +13358,7 @@ async fn l3_ecmp(w: &World) -> anyhow::Result<()> {
     .await?;
     a.wait_new(&learned, learned_base, 30).await?;
     // Default maximum-paths 1: the lowest VTEP alone, never a group.
-    a.assert_absent(&both, both_base).await?;
+    a.assert_count_route(&both, both_base)?;
 
     log("ecmp: maximum-paths 2 on the IP-VRF's bgp-instance, one group of both VTEPs");
     a.provision_flags(&strings(&[
@@ -13368,12 +13379,12 @@ async fn l3_ecmp(w: &World) -> anyhow::Result<()> {
         "2",
     ]))
     .await?;
-    a.wait_new(&both, both_base, 60).await?;
+    a.wait_n_route(&both, both_base, 60).await?;
 
     log("ecmp: the second path withdrawn, the group shrinks without a route flap");
-    let (one_base, removed_base) = (a.count(&one), a.events.cursor());
+    let (one_base, removed_base) = (a.count_route(&one), a.events.cursor());
     gobgp(w, &["global", "rib", "del", "all", "-a", "evpn"]).await?;
-    a.wait_new(&one, one_base, 60).await?;
+    a.wait_n_route(&one, one_base, 60).await?;
     a.assert_no_route_pat(removed_base, &removed)?;
     ping_until(w, CE_HOST, L3_HOST_IP_B.s(), 30).await?;
     Ok(())
@@ -13417,9 +13428,14 @@ async fn l3_gobgp_burst(w: &World) -> anyhow::Result<()> {
         bail!("GoBGP never established with router-a: {last}");
     }
 
-    let installed =
-        format!("added route prefix=10\\.200\\..*gateway={IP_G} next_hops=1 .*source=Some(Evpn)");
-    let removed = format!("removed route prefix=10\\.200\\..*gateway={IP_G}");
+    let installed = crate::events::RouteQ::new("10.200.", true)
+        .starts()
+        .gateway(&IP_G.to_string())
+        .next_hops(1)
+        .source("Evpn");
+    let removed = crate::events::RouteQ::new("10.200.", false)
+        .starts()
+        .gateway(&IP_G.to_string());
     let errors = [
         "failed to apply routes to kernel",
         "failed to apply evpn route delta to kernel",
@@ -13427,7 +13443,7 @@ async fn l3_gobgp_burst(w: &World) -> anyhow::Result<()> {
         "Device or resource busy",
     ];
     let error_base: Vec<usize> = errors.iter().map(|e| a.count(e)).collect();
-    let (installed_base, removed_base) = (a.count(&installed), a.count(&removed));
+    let (installed_base, removed_base) = (a.count_route(&installed), a.count_route(&removed));
 
     let n = L3_BURST_ROUTES;
     let announce = format!(
@@ -13443,7 +13459,7 @@ async fn l3_gobgp_burst(w: &World) -> anyhow::Result<()> {
     }
     let mut seen = 0;
     while started.elapsed() < Duration::from_secs(L3_BURST_SECS) {
-        seen = a.count(&installed) - installed_base;
+        seen = a.count_route(&installed) - installed_base;
         if seen >= n {
             break;
         }
@@ -13472,7 +13488,7 @@ async fn l3_gobgp_burst(w: &World) -> anyhow::Result<()> {
     gobgp(w, &["global", "rib", "del", "all", "-a", "evpn"]).await?;
     let started = std::time::Instant::now();
     loop {
-        let gone = a.count(&removed) - removed_base;
+        let gone = a.count_route(&removed) - removed_base;
         if gone >= n {
             break;
         }
