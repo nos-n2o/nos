@@ -352,6 +352,7 @@ async fn steps(w: &World) -> anyhow::Result<()> {
     ensure!(learned == 8, "eth1 holds {learned} dynamic entries, not 8");
 
     log("mac limit 8, action drop: sources 9 to 12 never reach eth2, a known one still passes");
+    let before_drop = a.events.cursor();
     configure(
         a,
         Protect {
@@ -363,7 +364,7 @@ async fn steps(w: &World) -> anyhow::Result<()> {
     clear_fdb(a).await?;
     // learning is back after the clear (count 0 < 8): wait for the restore.
     a.wait_pat(
-        crate::events::Cursor::START,
+        before_drop,
         pat(
             "mac-limit-cleared",
             &[kv("interface", "eth1"), kv("domain", "d1")],
