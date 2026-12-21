@@ -213,7 +213,7 @@ impl L3Sysctl {
         match failed {
             None => {
                 if st.linkdown_logged.insert(dev.to_string()) {
-                    info!(interface = %dev, "ignoring routes with linkdown");
+                    info!(interface = %dev, evt = "ignoring-routes-with-linkdown", "ignoring routes with linkdown");
                 }
             }
             Some(e) => {

@@ -249,7 +249,7 @@ async fn handle_connection(stream: Stream, role: Role, name: String, ctx: Ctx) {
                     {
                         info!(
                             instance = %instance, routes = r.len(), parts,
-                            "assembled chunked redistribute snapshot"
+                            evt = "assembled-chunked-redistribute-snapshot", "assembled chunked redistribute snapshot"
                         );
                     }
                     sessions.apply_redistribute_versioned(stamp, update).await;

@@ -57,7 +57,8 @@ evpn-oism-ipmg 180
 evpn-oism-peg 120
 bfd 110
 bgp-bfd 110
-bfd-auth 170
+# bfd-auth: waits for 3 rejected FRR packets (5 s apart) instead of a 8 s window (#2035)
+bfd-auth 190
 bfd-sbfd 130
 ospf-flood 110
 ospf-p2mp 110

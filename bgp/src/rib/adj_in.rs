@@ -700,7 +700,7 @@ impl BgpRib {
             if let Some(next_hop) = bad_next_hop {
                 warn!(
                     peer = %from, next_hop = %next_hop,
-                    "treating bgp update as withdraw: invalid next hop"
+                    evt = "treating-bgp-update-as-withdraw-invalid-next-hop", "treating bgp update as withdraw: invalid next hop"
                 );
                 self.withdraw_announced(from, update, &announced, &mut touched);
             } else if stray_confed {

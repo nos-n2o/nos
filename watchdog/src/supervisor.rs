@@ -279,7 +279,7 @@ pub async fn supervise_one(
                 child
             }
             Err(e) => {
-                error!(process = %spec.name, error = %e, "failed to spawn");
+                error!(process = %spec.name, error = %e, evt = "failed-to-spawn", "failed to spawn");
                 if wait_or_shutdown(delay, &mut shutdown).await {
                     return;
                 }

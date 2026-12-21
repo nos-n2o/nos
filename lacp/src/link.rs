@@ -548,7 +548,7 @@ impl Port {
                 match sink.send(&packet::encode_marker_response(&m)) {
                     Ok(()) => {
                         self.counters.marker_responses_tx += 1;
-                        info!(interface = %self.config.interface, requester_port = m.requester_port, requester_system = ?m.requester_system, transaction_id = m.transaction_id, "lacp marker answered");
+                        info!(interface = %self.config.interface, requester_port = m.requester_port, requester_system = ?m.requester_system, transaction_id = m.transaction_id, evt = "lacp-marker-answered", "lacp marker answered");
                     }
                     Err(e) if crate::socket::is_link_down(&e) => {
                         debug!(interface = %self.config.interface, "link down, marker response not sent");
@@ -604,7 +604,7 @@ impl Port {
                 debug!(interface = %self.config.interface, "lacp loopback LACPDU ignored");
             } else {
                 self.loopback_logged = true;
-                warn!(interface = %self.config.interface, "lacp loopback detected, ignoring own LACPDUs");
+                warn!(interface = %self.config.interface, evt = "lacp-loopback-detected-ignoring-own-lacpdus", "lacp loopback detected, ignoring own LACPDUs");
             }
             return;
         }
@@ -1126,7 +1126,7 @@ impl TxState {
         }
         if no_periodic != self.no_periodic {
             self.no_periodic = no_periodic;
-            info!(interface = %interface, no_periodic, "lacp periodic transmission machine transitioned");
+            info!(interface = %interface, no_periodic, evt = "lacp-periodic-transmission-machine-transitioned", "lacp periodic transmission machine transitioned");
         }
     }
 

@@ -916,7 +916,7 @@ impl LinuxInterfaceDriver {
             .add(LinkDummy::new(name).build())
             .execute()
             .await?;
-        info!(device = %name, "created loopback device");
+        info!(device = %name, evt = "created-loopback-device", "created loopback device");
         self.find_link(name)
             .await?
             .ok_or_else(|| DriverError::LoopbackNotFound(name.to_string()))
@@ -1014,7 +1014,7 @@ impl LinuxInterfaceDriver {
         for net in to_add {
             match self.stamped_add(index, net).execute().await {
                 Ok(()) => {
-                    info!(interface = %interface, address = %net, "added interface address");
+                    info!(interface = %interface, address = %net, evt = "added-interface-address", "added interface address");
                     self.links.applied();
                 }
                 Err(e) => {
@@ -1109,7 +1109,7 @@ impl LinuxInterfaceDriver {
                     MasterKind::Vrf => info!(
                         interface = %interface,
                         vrf = %master_ifname.unwrap_or_default(),
-                        "enslaved interface to vrf"
+                        evt = "enslaved-interface-to-vrf", "enslaved interface to vrf"
                     ),
                     MasterKind::Bridge => info!(
                         interface = %interface,
@@ -1119,7 +1119,7 @@ impl LinuxInterfaceDriver {
                     MasterKind::Bond => info!(
                         interface = %interface,
                         bond = %master_ifname.unwrap_or_default(),
-                        "enslaved interface to bond"
+                        evt = "enslaved-interface-to-bond", "enslaved interface to bond"
                     ),
                 }
             }
@@ -1200,7 +1200,7 @@ impl LinuxInterfaceDriver {
             if !desired_tags.contains(&tag) {
                 if is_nos_link(&link) {
                     self.handle.link().del(link.header.index).execute().await?;
-                    info!(interface = %interface, sub_interface = %name, "deleted vlan sub-interface");
+                    info!(interface = %interface, sub_interface = %name, evt = "deleted-vlan-sub-interface", "deleted vlan sub-interface");
                 } else {
                     debug!(interface = %interface, sub_interface = %name, "foreign vlan sub-interface left alone");
                 }
@@ -1603,7 +1603,7 @@ impl InterfaceDriver for LinuxInterfaceDriver {
         };
         let mtu_changed = if let Some(mtu) = want.and_then(|want| mtu_change(&link, want)) {
             link_set = link_set.mtu(mtu);
-            info!(interface = %desired.name, mtu, "applied interface mtu");
+            info!(interface = %desired.name, mtu, evt = "applied-interface-mtu", "applied interface mtu");
             true
         } else {
             false
@@ -1644,7 +1644,7 @@ impl InterfaceDriver for LinuxInterfaceDriver {
             self.reconcile_addresses(&kernel_name, link.header.index, &[], true)
                 .await?;
             self.handle.link().del(link.header.index).execute().await?;
-            info!(interface = %name, device = %kernel_name, "deleted loopback device");
+            info!(interface = %name, device = %kernel_name, evt = "deleted-loopback-device", "deleted loopback device");
             return Ok(());
         }
 
@@ -1693,7 +1693,7 @@ impl InterfaceDriver for LinuxInterfaceDriver {
                 )
                 .execute()
                 .await?;
-            info!(domain = %desired.name, bridge = %ifname, "created broadcast domain bridge");
+            info!(domain = %desired.name, bridge = %ifname, evt = "created-broadcast-domain-bridge", "created broadcast domain bridge");
             self.links.applied();
             self.find_link(&ifname)
                 .await?
@@ -1744,7 +1744,7 @@ impl InterfaceDriver for LinuxInterfaceDriver {
         let ifname = bridge_registry::bridge_ifname(bridge_id);
         if let Some(link) = self.find_link(&ifname).await? {
             self.handle.link().del(link.header.index).execute().await?;
-            info!(domain = %domain, bridge = %ifname, "deleted broadcast domain bridge");
+            info!(domain = %domain, bridge = %ifname, evt = "deleted-broadcast-domain-bridge", "deleted broadcast domain bridge");
         }
         Ok(())
     }
@@ -1778,7 +1778,7 @@ impl InterfaceDriver for LinuxInterfaceDriver {
                 )
                 .execute()
                 .await?;
-            info!(port_aggregate = %desired.name, bond = %ifname, mode = ?desired.mode, "created port aggregate bond");
+            info!(port_aggregate = %desired.name, bond = %ifname, mode = ?desired.mode, evt = "created-port-aggregate-bond", "created port aggregate bond");
             self.links.applied();
             self.find_link(&ifname)
                 .await?
@@ -1852,7 +1852,7 @@ impl InterfaceDriver for LinuxInterfaceDriver {
         }
         if let Some(link) = self.find_link(&ifname).await? {
             self.handle.link().del(link.header.index).execute().await?;
-            info!(port_aggregate = %name, bond = %ifname, "deleted port aggregate bond");
+            info!(port_aggregate = %name, bond = %ifname, evt = "deleted-port-aggregate-bond", "deleted port aggregate bond");
         }
         self.links.set_port_aggregate(&ifname, None);
         Ok(())

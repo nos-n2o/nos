@@ -666,7 +666,7 @@ impl LinuxRibDriver {
                     true,
                 )
                 .await?;
-                info!(vni = l3.vni, vtep = %vtep, rmac = %format_mac(mac), "evpn remote vtep removed");
+                info!(vni = l3.vni, vtep = %vtep, rmac = %format_mac(mac), evt = "evpn-remote-vtep-removed", "evpn remote vtep removed");
             }
         }
         // Re-asserted every pass (cheap, a handful of VTEPs), so a recreated
@@ -681,7 +681,7 @@ impl LinuxRibDriver {
             )
             .await?;
             if old.get(vtep) != Some(mac) {
-                info!(vni = l3.vni, vtep = %vtep, rmac = %format_mac(mac), "evpn remote vtep installed");
+                info!(vni = l3.vni, vtep = %vtep, rmac = %format_mac(mac), evt = "evpn-remote-vtep-installed", "evpn remote vtep installed");
             }
         }
         Ok((
@@ -1454,7 +1454,9 @@ impl LinuxRibDriver {
                 continue;
             };
             match self.route_channel.del(message).await {
-                Ok(()) => info!(%prefix, table_id, backup, "removed duplicate route"),
+                Ok(()) => {
+                    info!(%prefix, table_id, backup, evt = "removed-duplicate-route", "removed duplicate route");
+                }
                 Err(e) => {
                     warn!(%prefix, table_id, backup, error = %e, "failed to remove duplicate route");
                     dup_error.get_or_insert(e);
@@ -2054,7 +2056,7 @@ impl LinuxRibDriver {
             .unwrap_or_default();
         let (remove, held) = mpls::ilm_removals(&present, &want, &shadow, keep_stale);
         if held > 0 {
-            debug!(table = %table_name, held, "keeping stale mpls ilm routes");
+            debug!(table = %table_name, held, evt = "keeping-stale-mpls-ilm-routes", "keeping stale mpls ilm routes");
         }
         // The record follows each op that succeeded: a failed delete or
         // replace keeps its entry, so the next pass tries again (#1897).
@@ -2735,7 +2737,7 @@ fn log_removed(prefix: IpNet, key: &Key, table_id: u32, backup: bool) {
         );
     } else {
         let labels: Vec<_> = key.iter().map(|(_, _, l, _)| l).collect();
-        info!(%prefix, labels = ?labels, %gateway, table_id, "removed labelled route");
+        info!(%prefix, labels = ?labels, %gateway, table_id, evt = "removed-labelled-route", "removed labelled route");
     }
 }
 

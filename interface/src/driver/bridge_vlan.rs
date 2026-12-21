@@ -213,7 +213,7 @@ pub async fn reconcile_port_vlans(
         k.vlan_change(index, *v, false).await?;
     }
     if !add.is_empty() {
-        info!(bridge = %bridge, port = %port, vlans = ?want, "bridge port vlans applied");
+        info!(bridge = %bridge, port = %port, vlans = ?want, evt = "bridge-port-vlans-applied", "bridge port vlans applied");
     }
     if !del.is_empty() {
         info!(bridge = %bridge, port = %port, vlans = ?del, "bridge port vlans removed");
@@ -230,7 +230,7 @@ pub async fn reconcile_port_vlans(
         .filter(|v| *v != DEFAULT_PVID)
         .collect();
     if now == wanted {
-        info!(bridge = %bridge, port = %port, vlans = ?now, "bridge port vlans verified");
+        info!(bridge = %bridge, port = %port, vlans = ?now, evt = "bridge-port-vlans-verified", "bridge port vlans verified");
     } else {
         warn!(bridge = %bridge, port = %port, want = ?wanted, have = ?now, "bridge port vlans mismatch");
     }

@@ -1312,6 +1312,19 @@ impl Router {
         self.events.last_field(name, want, field)
     }
 
+    /// Fails unless exactly `was` events of the [`crate::events::Pat`] came since attach: the
+    /// typed twin of `assert_absent(pattern, baseline)` (call it after the positive marker).
+    pub fn assert_count_pat(&self, p: &crate::events::Pat, was: usize) -> anyhow::Result<()> {
+        let n = self.count_pat(crate::events::Cursor::START, p);
+        anyhow::ensure!(
+            n == was,
+            "{}: {} events: {was} before, {n} now",
+            self.name(),
+            p.0
+        );
+        Ok(())
+    }
+
     /// Waits until `n` events of the [`crate::events::Pat`] came after `from`.
     pub async fn wait_n_pat(
         &self,

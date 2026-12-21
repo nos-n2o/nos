@@ -581,7 +581,7 @@ pub(super) fn handle_hello(
         ],
     });
     if old_state == NeighborState::Down && new_state == NeighborState::Init {
-        info!(link = %cfg.attach_point, neighbor = %hello.router_id, "ospf neighbor state changed to init");
+        info!(link = %cfg.attach_point, neighbor = %hello.router_id, evt = "ospf-neighbor-state-changed-to-init", "ospf neighbor state changed to init");
         nos_daemon::emit(nos_proto::EventKind::OspfNeighborState {
             protocol: "ospf".into(),
             link: cfg.attach_point.clone(),
@@ -602,7 +602,7 @@ pub(super) fn handle_hello(
         && new_state == NeighborState::Init
         && old_state != NeighborState::Down
     {
-        warn!(link = %cfg.attach_point, neighbor = %hello.router_id, "ospf neighbor adjacency torn down, back to init");
+        warn!(link = %cfg.attach_point, neighbor = %hello.router_id, evt = "ospf-neighbor-adjacency-torn-down-back-to-init", "ospf neighbor adjacency torn down, back to init");
     }
     // RFC 3623 §3: a neighbor in grace keeps the DR/BDR it declared before
     // the restart; its first Hellos after the respawn list none.
@@ -1023,7 +1023,7 @@ pub(super) async fn handle_lsu(
             link = %cfg.attach_point, neighbor = %lsu.router_id,
             lsa_type = header.lsa_type, link_state_id = %header.link_state_id,
             advertising_router = %header.advertising_router, age = header.age,
-            "ospf lsa installed"
+            evt = "ospf-lsa-installed", "ospf lsa installed"
         );
         nos_daemon::emit(nos_proto::EventKind::OspfLsa {
             protocol: "ospf".into(),
@@ -1149,7 +1149,7 @@ pub(super) fn finish_neighbor_event(
             info!(link = %cfg.attach_point, neighbor = %neighbor_id, "ospf neighbor reached loading");
         }
         (s, NeighborState::Full) if s != NeighborState::Full => {
-            info!(link = %cfg.attach_point, neighbor = %neighbor_id, "ospf neighbor reached full");
+            info!(link = %cfg.attach_point, neighbor = %neighbor_id, evt = "ospf-neighbor-reached-full", "ospf neighbor reached full");
             nos_daemon::emit(nos_proto::EventKind::OspfNeighborFull {
                 protocol: "ospf".into(),
                 link: cfg.attach_point.clone(),

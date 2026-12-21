@@ -502,7 +502,7 @@ pub(super) fn build_advertisement_with(
     // RFC 1997, on the stored (post-import-policy) route and before the
     // export policy, so only an import policy can lift it.
     if well_known_blocks(best, outbox) {
-        tracing::debug!(%peer, %prefix, "advertisement suppressed by well-known community");
+        tracing::debug!(%peer, %prefix, evt = "advertisement-suppressed-by-well-known-community", "advertisement suppressed by well-known community");
         return None;
     }
 

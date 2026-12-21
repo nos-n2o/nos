@@ -408,7 +408,7 @@ impl FullStaging {
                                 routes = all.len(),
                                 parts,
                                 instance = %instance,
-                                "assembled chunked ospf route snapshot"
+                                evt = "assembled-chunked-ospf-route-snapshot", "assembled chunked ospf route snapshot"
                             );
                             out.push(OspfRouteUpdate::Full(all));
                         }
@@ -457,7 +457,7 @@ impl FullStaging {
                         table = %table,
                         routes = all.len(),
                         parts,
-                        "assembled chunked bgp route snapshot"
+                        evt = "assembled-chunked-bgp-route-snapshot", "assembled chunked bgp route snapshot"
                     );
                     out.push(BgpRouteUpdate::Full(all));
                 }

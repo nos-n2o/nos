@@ -711,7 +711,7 @@ pub async fn run(
                         {
                             debug!(
                                 link = %cfg.attach_point, source = %source, received,
-                                expected = cfg.instance_id, "ospfv3 packet instance id mismatch, dropping"
+                                expected = cfg.instance_id, evt = "ospfv3-packet-instance-id-mismatch-dropping", "ospfv3 packet instance id mismatch, dropping"
                             );
                             continue;
                         }
@@ -1083,7 +1083,7 @@ fn handle_hello(
         ],
     });
     if old_state == NeighborState::Down && new_state == NeighborState::Init {
-        info!(link = %cfg.attach_point, neighbor = %hello.router_id, "ospfv3 neighbor state changed to init");
+        info!(link = %cfg.attach_point, neighbor = %hello.router_id, evt = "ospfv3-neighbor-state-changed-to-init", "ospfv3 neighbor state changed to init");
         nos_daemon::emit(nos_proto::EventKind::OspfNeighborState {
             protocol: "ospfv3".into(),
             link: cfg.attach_point.clone(),
@@ -1104,7 +1104,7 @@ fn handle_hello(
         && new_state == NeighborState::Init
         && old_state != NeighborState::Down
     {
-        warn!(link = %cfg.attach_point, neighbor = %hello.router_id, "ospfv3 neighbor adjacency torn down, back to init");
+        warn!(link = %cfg.attach_point, neighbor = %hello.router_id, evt = "ospfv3-neighbor-adjacency-torn-down-back-to-init", "ospfv3 neighbor adjacency torn down, back to init");
     }
     status.send_modify(|s| {
         let entry = s
@@ -1524,7 +1524,7 @@ fn finish_neighbor_event(
             info!(link = %cfg.attach_point, neighbor = %neighbor_id, "ospfv3 neighbor reached loading");
         }
         (s, NeighborState::Full) if s != NeighborState::Full => {
-            info!(link = %cfg.attach_point, neighbor = %neighbor_id, "ospfv3 neighbor reached full");
+            info!(link = %cfg.attach_point, neighbor = %neighbor_id, evt = "ospfv3-neighbor-reached-full", "ospfv3 neighbor reached full");
             nos_daemon::emit(nos_proto::EventKind::OspfNeighborFull {
                 protocol: "ospfv3".into(),
                 link: cfg.attach_point.clone(),
@@ -2082,7 +2082,7 @@ fn sweep_dead_neighbors(cfg: &LinkConfig, status: &StatusHandle) {
         .collect();
     if !expired.is_empty() {
         for id in &expired {
-            warn!(link = %cfg.attach_point, neighbor = %id, "ospfv3 neighbor state changed to down");
+            warn!(link = %cfg.attach_point, neighbor = %id, evt = "ospfv3-neighbor-state-changed-to-down", "ospfv3 neighbor state changed to down");
             nos_daemon::emit(nos_proto::EventKind::OspfNeighborState {
                 protocol: "ospfv3".into(),
                 link: cfg.attach_point.clone(),
@@ -2399,7 +2399,7 @@ fn run_election(
     {
         match new_interface_state {
             InterfaceState::Dr => {
-                info!(link = %cfg.attach_point, dr = %local_router_id, "ospfv3 interface became dr");
+                info!(link = %cfg.attach_point, dr = %local_router_id, evt = "ospfv3-interface-became-dr", "ospfv3 interface became dr");
                 nos_daemon::emit(nos_proto::EventKind::OspfInterfaceRole {
                     protocol: "ospfv3".into(),
                     link: cfg.attach_point.clone(),
@@ -5289,7 +5289,7 @@ fn install_self_originated(
     info!(
         lsa_type, link_state_id = %link_state_id, advertising_router = %local_router_id,
         refreshed = needs_refresh, reflected,
-        "ospfv3 lsa originated"
+        evt = "ospfv3-lsa-originated", "ospfv3 lsa originated"
     );
     nos_daemon::emit(nos_proto::EventKind::OspfLsa {
         protocol: "ospfv3".into(),
@@ -5322,7 +5322,7 @@ fn withdraw_self_originated(lsdb: &mut Lsdb, key: &LsaKey) -> bool {
     info!(
         lsa_type = key.lsa_type, link_state_id = %key.link_state_id,
         advertising_router = %key.advertising_router,
-        "ospfv3 lsa prematurely aged"
+        evt = "ospfv3-lsa-prematurely-aged", "ospfv3 lsa prematurely aged"
     );
     nos_daemon::emit(nos_proto::EventKind::OspfLsa {
         protocol: "ospfv3".into(),

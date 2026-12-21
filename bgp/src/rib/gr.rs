@@ -220,7 +220,7 @@ impl BgpRib {
             return;
         };
         self.deferral = None;
-        info!(reason = %reason, "route selection deferral ended");
+        info!(reason = %reason, evt = "route-selection-deferral-ended", "route selection deferral ended");
         let peers: Vec<IpAddr> = self.peer_outboxes.keys().copied().collect();
         for peer in peers {
             self.initial_update(peer);

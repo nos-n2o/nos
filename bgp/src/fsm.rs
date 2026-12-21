@@ -1010,13 +1010,13 @@ async fn resend_loc_rib(
                     .stale_until
                     .insert(family, Instant::now() + peer.route_refresh_stale_time);
             }
-            debug!(peer = %peer.remote_address, afi = rr.afi, "bgp: received BoRR");
+            debug!(peer = %peer.remote_address, afi = rr.afi, evt = "bgp-received-borr", "bgp: received BoRR");
         }
         message::REFRESH_EORR if remote.enhanced_refresh => {
             rib.end_refresh_in(peer.remote_address, family);
             rib.retention_eorr(peer.remote_address, family);
             refresh.stale_until.remove(&family);
-            debug!(peer = %peer.remote_address, afi = rr.afi, "bgp: received EoRR");
+            debug!(peer = %peer.remote_address, afi = rr.afi, evt = "bgp-received-eorr", "bgp: received EoRR");
         }
         subtype => debug!(
             peer = %peer.remote_address, subtype,
