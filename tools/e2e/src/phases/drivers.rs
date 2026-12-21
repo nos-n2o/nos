@@ -1971,15 +1971,11 @@ async fn wait_lacp_aggregate(
     what: &str,
     want: impl Fn(&serde_json::Value) -> bool,
 ) -> anyhow::Result<()> {
-    let mut last = serde_json::Value::Null;
-    for _ in 0..40 {
-        last = lacp_aggregate(r).await?;
-        if want(&last) {
-            return Ok(());
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
-    bail!("{}: {what} never held: {last}", r.name())
+    crate::poll::until(40, &format!("{}: {what}", r.name()), || async {
+        let v = lacp_aggregate(r).await?;
+        Ok(want(&v).then_some(()))
+    })
+    .await
 }
 
 /// #894 (LACP v2, 802.1AX-2020 6.6): `lacp-version 2` is an explicit opt-in
@@ -2468,15 +2464,11 @@ async fn wait_lacp_ports_named(
     what: &str,
     want: impl Fn(&serde_json::Value) -> bool,
 ) -> anyhow::Result<()> {
-    let mut last = serde_json::Value::Null;
-    for _ in 0..60 {
-        last = lacp_port(r, name).await?;
-        if want(&last) {
-            return Ok(());
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
-    bail!("{}: {what} never held: {last}", r.name())
+    crate::poll::until(60, &format!("{}: {what}", r.name()), || async {
+        let v = lacp_port(r, name).await?;
+        Ok(want(&v).then_some(()))
+    })
+    .await
 }
 
 /// `lacp-mode` (802.1AX LACP_Activity, NO_PERIODIC): passive against active
