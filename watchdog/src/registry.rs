@@ -108,6 +108,7 @@ impl EndpointRegistry {
         mrouted_socket: &Path,
         sflow_socket: &Path,
         qos_socket: &Path,
+        macsec_socket: &Path,
     ) -> Option<PathBuf> {
         let (kind, name) = match service {
             ServiceRef::Config => return Some(config_socket.to_path_buf()),
@@ -128,6 +129,7 @@ impl EndpointRegistry {
             ServiceRef::Mrouted => return Some(mrouted_socket.to_path_buf()),
             ServiceRef::Sflow => return Some(sflow_socket.to_path_buf()),
             ServiceRef::Qos => return Some(qos_socket.to_path_buf()),
+            ServiceRef::Macsec => return Some(macsec_socket.to_path_buf()),
             ServiceRef::RibTable(name) => (EndpointKind::RibTable, name),
             ServiceRef::BgpInstance(name) => (EndpointKind::BgpInstance, name),
             ServiceRef::OspfInstance(name) => (EndpointKind::OspfInstance, name),
@@ -192,7 +194,8 @@ mod tests {
                     Path::new("/run/nos/vrrp.sock"),
                     Path::new("/run/nos/mrouted.sock"),
                     Path::new("/run/nos/sflow.sock"),
-                    Path::new("/run/nos/qos.sock")
+                    Path::new("/run/nos/qos.sock"),
+                    Path::new("/run/nos/macsec.sock")
                 )
                 .await,
             Some(config_socket.to_path_buf())
@@ -224,7 +227,8 @@ mod tests {
                     p("/run/nos/vrrp.sock"),
                     p("/run/nos/mrouted.sock"),
                     p("/run/nos/sflow.sock"),
-                    p("/run/nos/qos.sock")
+                    p("/run/nos/qos.sock"),
+                    p("/run/nos/macsec.sock")
                 )
                 .await,
             Some(PathBuf::from(BFD_SOCKET))
@@ -256,7 +260,8 @@ mod tests {
                     p("/run/nos/vrrp.sock"),
                     p("/run/nos/mrouted.sock"),
                     p("/run/nos/sflow.sock"),
-                    p("/run/nos/qos.sock")
+                    p("/run/nos/qos.sock"),
+                    p("/run/nos/macsec.sock")
                 )
                 .await,
             Some(PathBuf::from(ACL_SOCKET))
@@ -299,7 +304,8 @@ mod tests {
                     Path::new("/run/nos/vrrp.sock"),
                     Path::new("/run/nos/mrouted.sock"),
                     Path::new("/run/nos/sflow.sock"),
-                    Path::new("/run/nos/qos.sock")
+                    Path::new("/run/nos/qos.sock"),
+                    Path::new("/run/nos/macsec.sock")
                 )
                 .await,
             Some(interfaces_socket.to_path_buf())
@@ -342,7 +348,8 @@ mod tests {
                     Path::new("/run/nos/vrrp.sock"),
                     Path::new("/run/nos/mrouted.sock"),
                     Path::new("/run/nos/sflow.sock"),
-                    Path::new("/run/nos/qos.sock")
+                    Path::new("/run/nos/qos.sock"),
+                    Path::new("/run/nos/macsec.sock")
                 )
                 .await,
             Some(log_socket.to_path_buf())
@@ -385,7 +392,8 @@ mod tests {
                     Path::new("/run/nos/vrrp.sock"),
                     Path::new("/run/nos/mrouted.sock"),
                     Path::new("/run/nos/sflow.sock"),
-                    Path::new("/run/nos/qos.sock")
+                    Path::new("/run/nos/qos.sock"),
+                    Path::new("/run/nos/macsec.sock")
                 )
                 .await,
             Some(lacp_socket.to_path_buf())
@@ -430,7 +438,8 @@ mod tests {
                     Path::new("/run/nos/vrrp.sock"),
                     Path::new("/run/nos/mrouted.sock"),
                     Path::new("/run/nos/sflow.sock"),
-                    Path::new("/run/nos/qos.sock")
+                    Path::new("/run/nos/qos.sock"),
+                    Path::new("/run/nos/macsec.sock")
                 )
                 .await,
             None
@@ -464,7 +473,8 @@ mod tests {
                     Path::new("/run/nos/vrrp.sock"),
                     Path::new("/run/nos/mrouted.sock"),
                     Path::new("/run/nos/sflow.sock"),
-                    Path::new("/run/nos/qos.sock")
+                    Path::new("/run/nos/qos.sock"),
+                    Path::new("/run/nos/macsec.sock")
                 )
                 .await,
             Some(PathBuf::from("/run/nos/rib-rt1.sock"))
@@ -492,7 +502,8 @@ mod tests {
                     Path::new("/run/nos/vrrp.sock"),
                     Path::new("/run/nos/mrouted.sock"),
                     Path::new("/run/nos/sflow.sock"),
-                    Path::new("/run/nos/qos.sock")
+                    Path::new("/run/nos/qos.sock"),
+                    Path::new("/run/nos/macsec.sock")
                 )
                 .await,
             None
@@ -537,7 +548,8 @@ mod tests {
                     Path::new("/run/nos/vrrp.sock"),
                     Path::new("/run/nos/mrouted.sock"),
                     Path::new("/run/nos/sflow.sock"),
-                    Path::new("/run/nos/qos.sock")
+                    Path::new("/run/nos/qos.sock"),
+                    Path::new("/run/nos/macsec.sock")
                 )
                 .await,
             None
@@ -571,7 +583,8 @@ mod tests {
                     Path::new("/run/nos/vrrp.sock"),
                     Path::new("/run/nos/mrouted.sock"),
                     Path::new("/run/nos/sflow.sock"),
-                    Path::new("/run/nos/qos.sock")
+                    Path::new("/run/nos/qos.sock"),
+                    Path::new("/run/nos/macsec.sock")
                 )
                 .await,
             Some(PathBuf::from("/run/nos/bgp-r1.sock"))
@@ -599,7 +612,8 @@ mod tests {
                     Path::new("/run/nos/vrrp.sock"),
                     Path::new("/run/nos/mrouted.sock"),
                     Path::new("/run/nos/sflow.sock"),
-                    Path::new("/run/nos/qos.sock")
+                    Path::new("/run/nos/qos.sock"),
+                    Path::new("/run/nos/macsec.sock")
                 )
                 .await,
             None
@@ -644,7 +658,8 @@ mod tests {
                     Path::new("/run/nos/vrrp.sock"),
                     Path::new("/run/nos/mrouted.sock"),
                     Path::new("/run/nos/sflow.sock"),
-                    Path::new("/run/nos/qos.sock")
+                    Path::new("/run/nos/qos.sock"),
+                    Path::new("/run/nos/macsec.sock")
                 )
                 .await,
             None
@@ -678,7 +693,8 @@ mod tests {
                     Path::new("/run/nos/vrrp.sock"),
                     Path::new("/run/nos/mrouted.sock"),
                     Path::new("/run/nos/sflow.sock"),
-                    Path::new("/run/nos/qos.sock")
+                    Path::new("/run/nos/qos.sock"),
+                    Path::new("/run/nos/macsec.sock")
                 )
                 .await,
             Some(PathBuf::from("/run/nos/ospf-o1.sock"))
@@ -706,7 +722,8 @@ mod tests {
                     Path::new("/run/nos/vrrp.sock"),
                     Path::new("/run/nos/mrouted.sock"),
                     Path::new("/run/nos/sflow.sock"),
-                    Path::new("/run/nos/qos.sock")
+                    Path::new("/run/nos/qos.sock"),
+                    Path::new("/run/nos/macsec.sock")
                 )
                 .await,
             None

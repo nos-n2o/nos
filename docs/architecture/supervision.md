@@ -35,6 +35,8 @@ Interfaces are supervised differently: unlike `nos-bgpd`/`nos-ribd`, `nos-interf
 
 `nos-qosd` (egress QoS, #1804) is supervised the same way: one fixed process, uid 10025, file cap `CAP_NET_ADMIN` (qdiscs and tc filters through `nos-tc`). A crash leaves the qdiscs and filters in the kernel, so shaping and classification go on; the next start applies again. See `qos/CLAUDE.md`.
 
+`nos-macsecd` (MACsec/MKA, #1847) is supervised the same way: one fixed process, uid 10026, file cap `CAP_NET_RAW` (the EAPOL socket). It never programs the kernel: `nos-interfaced` does, from `PushMacsec`. A crash leaves the SAs in the kernel until the peers time out.
+
 `nos-ztpd` (zero-touch provisioning, #1841) is supervised the same way: one fixed process, uid 10018, file caps `CAP_NET_ADMIN` (address and default route on the DHCP link, rtnetlink), `CAP_NET_RAW` (`SO_BINDTODEVICE`) and `CAP_NET_BIND_SERVICE` (UDP port 68). It runs on every start but acts only while `nos-configd` says the router is at factory default (`Request::IsFactoryDefault`); it then sends `Request::ZtpApply` to `nos-configd`. See `ztp/CLAUDE.md`.
 
 `nos-ntpd` (NTP/NTS, #1769) is one fixed process, uid 10019, file cap `CAP_SYS_TIME` (the only process that sets the clock). It reports a clock step with `WatchdogRequest::ClockStepped`; `nos-watchdogd` then mints all leaf certificates again and re-signs the CRL. See `ntp/CLAUDE.md`.

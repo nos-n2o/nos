@@ -1438,6 +1438,24 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         },
         Always,
         |name| Command::ShowQos { interface: Some(name.to_string()) }),
+    cmd!(["show" "macsec"],
+        Doc::Local {
+            summary: "Show every MACsec link.",
+            detail: "Queries nos-macsecd (resolved via nos-watchdogd): per link the parent, \
+                     profile, SCI, key server, current SAK identifier and age, the live \
+                     peers, MKPDU counters and the kernel's packet and packet number counters \
+                     of every secure association. Keys are never shown.",
+        },
+        Always,
+        Command::ShowMacsec { interface: None }),
+    cmd!(["show" "macsec" "interface" (name: InterfaceName)],
+        Doc::Local {
+            summary: "Show one MACsec link.",
+            detail: "The same as 'show macsec', for <name> only; an error if <name> is not a \
+                     macsec interface.",
+        },
+        Always,
+        |name| Command::ShowMacsec { interface: Some(name.to_string()) }),
     cmd!(["show" "vrrp"],
         Doc::Local {
             summary: "Show every VRRP virtual router.",

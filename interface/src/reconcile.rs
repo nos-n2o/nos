@@ -145,6 +145,13 @@ async fn resync(
             {
                 warn!(error = %e, "failed to reconcile the erspan devices");
             }
+            // macsec devices first: the interface `apply` below configures them (#1847).
+            if let Err(e) = driver
+                .ensure_macsec_links(&crate::driver::macsec::specs(&cfg))
+                .await
+            {
+                warn!(error = %e, "failed to reconcile the macsec links");
+            }
             let previous = interfaces.read().await.clone();
             let mut new_interfaces = build_from_config(&cfg, driver, &previous).await;
             debug!(count = cfg.interfaces.len(), "reconciled interfaces");
@@ -174,6 +181,13 @@ async fn resync(
             let specs = interfaces.read().await.vrrp_specs().to_vec();
             if let Err(e) = driver.apply_vrrp(&specs).await {
                 warn!(error = %e, "failed to apply the vrrp virtual routers");
+            }
+            // MACsec associations (#1847): idempotent, so every resync.
+            let states = interfaces.read().await.macsec_states();
+            for s in states {
+                if let Err(e) = driver.apply_macsec(&s).await {
+                    warn!(interface = %s.interface, error = %e, "failed to apply the macsec associations");
+                }
             }
             // Conversation steering (#895): idempotent, so every resync.
             let desired: Vec<_> = {

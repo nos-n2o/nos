@@ -21,9 +21,9 @@ use crate::session::{self, Mode, Resolved};
 use crate::spec::{self, Doc};
 use crate::{
     acl_client, bfd_client, bgp_client, client, fdb_client, format, interface_client, isis_client,
-    lacp_client, lldp_client, log_client, mrouted_client, ntp_client, ospf_client, ospfv3_client,
-    probe_client, qos_client, radv_client, relay_client, rib_client, sflow_client, stp_client,
-    udld_client, view, watchdog_client, ztp_client,
+    lacp_client, lldp_client, log_client, macsec_client, mrouted_client, ntp_client, ospf_client,
+    ospfv3_client, probe_client, qos_client, radv_client, relay_client, rib_client, sflow_client,
+    stp_client, udld_client, view, watchdog_client, ztp_client,
 };
 
 /// Per-session cache of operation documentation fetched from `nos-configd`,
@@ -416,6 +416,7 @@ async fn handle_text_action(
         | Resolved::ShowNtp
         | Resolved::ShowSflow
         | Resolved::ShowQos { .. }
+        | Resolved::ShowMacsec { .. }
         | Resolved::ShowDhcpRelay
         | Resolved::ClearUdld { .. }
         | Resolved::ShowInterface { .. }
@@ -555,6 +556,10 @@ async fn run_query(action: Resolved, mode: Mode, socket: &Path, watchdog_socket:
         }
         Resolved::ShowSflow => {
             show_sflow(watchdog_socket).await;
+            Outcome::Continue(mode)
+        }
+        Resolved::ShowMacsec { interface } => {
+            show_macsec(watchdog_socket, interface.as_deref()).await;
             Outcome::Continue(mode)
         }
         Resolved::ShowQos { interface } => {
@@ -1971,6 +1976,31 @@ async fn show_sflow(watchdog_socket: &Path) {
     };
     match sflow_client::get_status(&socket).await {
         Ok(status) => emit(&status, &format::none(None, "sflow status")),
+        Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
+    }
+}
+
+async fn show_macsec(watchdog_socket: &Path, interface: Option<&str>) {
+    let Some(socket) = resolve_service(
+        watchdog_socket,
+        nos_proto::ServiceRef::Macsec,
+        "nos-macsecd",
+    )
+    .await
+    else {
+        return;
+    };
+    match macsec_client::get_status(&socket).await {
+        Ok(mut status) => {
+            if let Some(i) = interface {
+                status.links.retain(|x| x.interface == i);
+                if status.links.is_empty() {
+                    eprintln!("error: {} is not a macsec interface", format::sanitize(i));
+                    return;
+                }
+            }
+            emit(&status, &format::none(None, "macsec links"));
+        }
         Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
     }
 }

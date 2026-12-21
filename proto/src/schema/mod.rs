@@ -38,6 +38,8 @@ pub mod lldp_med_profile;
 pub mod logging;
 /// Login lockout settings (`LoginPolicy`).
 pub mod login_policy;
+/// MACsec profiles (`MacsecProfile`, #1847).
+pub mod macsec_profile;
 /// Port mirroring sessions (`MirrorSession`, #1777).
 pub mod mirror_session;
 /// Routed multicast: `MulticastRouting`, `MulticastInterface` (#1827).
@@ -146,6 +148,9 @@ pub use logging::{
     parse_fingerprint, LoggingSettings, SyslogFacility, SyslogServer, SyslogTls, SyslogTransport,
 };
 pub use login_policy::{LoginPolicy, LOCKOUT_WINDOW_SECS_DEFAULT, MAX_FAILURES_DEFAULT};
+pub use macsec_profile::{
+    unhex, weak_cak_profiles, MacsecAttach, MacsecCipher, MacsecProfile, MacsecValidate,
+};
 pub use mirror_session::{ErspanVersion, MirrorDirection, MirrorSession, MirrorSource};
 pub use multicast::{
     BsrCandidate, MulticastInterface, MulticastRouting, PimInterface, RpCandidate, SptThreshold,
@@ -414,6 +419,15 @@ pub struct Config {
     #[cli(topic = QosProfile, words = "qos-profile")]
     pub qos_profiles: Vec<QosProfile>,
 
+    /// MACsec connectivity associations (#1847): CAK, CKN, cipher suite and policy.
+    #[serde(default)]
+    #[garde(
+        dive,
+        custom(|p: &Vec<MacsecProfile>, ctx: &Config| macsec_profile::valid_macsec_profiles(p, ctx))
+    )]
+    #[cli(topic = MacsecProfile, words = "macsec-profile")]
+    pub macsec_profiles: Vec<MacsecProfile>,
+
     /// Named, ordered access lists, attached to interfaces with `acl in` /
     /// `acl out`. `serde(default)` so on-disk config saved before this field
     /// existed still loads.
@@ -550,6 +564,7 @@ impl Default for Config {
             ra_profiles: Vec::new(),
             mirror_sessions: Vec::new(),
             qos_profiles: Vec::new(),
+            macsec_profiles: Vec::new(),
             lldp_med_profiles: Vec::new(),
             acls: Vec::new(),
             admin: Admin::default(),

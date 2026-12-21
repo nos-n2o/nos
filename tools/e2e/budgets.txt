@@ -22,6 +22,7 @@ l2-protect 150
 mirror 150
 sflow 120
 qos 120
+macsec 90
 l2-mcast-snooping 120
 udld 70
 rest 150

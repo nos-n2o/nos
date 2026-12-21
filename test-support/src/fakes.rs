@@ -445,7 +445,9 @@ impl FakeInterfaced {
                 InterfaceRequest::ClearNeighbours { .. } => {
                     Reply::One(InterfaceEvent::Cleared { count: 0 })
                 }
-                InterfaceRequest::PushVrrpActive(_) => Reply::One(InterfaceEvent::Applied),
+                InterfaceRequest::PushVrrpActive(_) | InterfaceRequest::PushMacsec(_) => {
+                    Reply::One(InterfaceEvent::Applied)
+                }
                 InterfaceRequest::SubscribeLinks => Reply::Stream(
                     vec![InterfaceEvent::LinkSnapshot {
                         observed: s.observed,
@@ -460,6 +462,13 @@ impl FakeInterfaced {
                 | InterfaceRequest::SetStpPortStates(_)
                 | InterfaceRequest::FlushFdb { .. }
                 | InterfaceRequest::SetErrDisabled { .. } => Reply::None,
+                InterfaceRequest::GetMacsec { .. } => {
+                    Reply::One(InterfaceEvent::Macsec(nos_proto::MacsecKernel {
+                        present: true,
+                        encoding_sa: 1,
+                        sas: Vec::new(),
+                    }))
+                }
             }
         });
         Self {
@@ -546,6 +555,7 @@ fn is_push(r: &InterfaceRequest) -> bool {
             | InterfaceRequest::SetStpPortStates(_)
             | InterfaceRequest::FlushFdb { .. }
             | InterfaceRequest::SetErrDisabled { .. }
+            | InterfaceRequest::PushMacsec(_)
     )
 }
 

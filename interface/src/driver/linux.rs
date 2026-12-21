@@ -1545,10 +1545,11 @@ impl InterfaceDriver for LinuxInterfaceDriver {
         let loopback_table = loopback_table_name(&desired.name);
 
         // Unset means 1500, enforced — except on a bond member, whose MTU the
-        // bonding driver sets from its bond's.
+        // bonding driver sets from its bond's, and a MACsec link, whose kernel
+        // default is the parent's minus the header (1500 is refused).
         let want = desired
             .mtu
-            .or(desired.port_aggregate.is_none().then_some(DEFAULT_MTU));
+            .or((desired.port_aggregate.is_none() && !desired.macsec).then_some(DEFAULT_MTU));
         let link = if let Some(table_name) = loopback_table {
             let Some(table_id) = self.resolve_table_id(table_name).await else {
                 debug!(interface = %desired.name, table = %table_name, "table id not resolvable yet");
@@ -2120,6 +2121,232 @@ impl InterfaceDriver for LinuxInterfaceDriver {
             info!(device = %dev, "removed erspan device");
         }
         Ok(())
+    }
+
+    async fn ensure_macsec_links(
+        &self,
+        specs: &[super::macsec::MacsecLinkSpec],
+    ) -> Result<(), DriverError> {
+        use super::macsec::{macsec_info, matches_spec, LINK_ALIAS};
+
+        // Our macsec devices: name -> (ifindex, message).
+        let mut ours: HashMap<String, (u32, LinkMessage)> = HashMap::new();
+        let mut links = self.handle.link().get().execute();
+        while let Some(l) = links.try_next().await? {
+            let mine = l
+                .attributes
+                .iter()
+                .any(|a| matches!(a, LinkAttribute::IfAlias(s) if s == LINK_ALIAS));
+            if let (true, Some(name)) = (mine, link_name(&l)) {
+                ours.insert(name.to_string(), (l.header.index, l.clone()));
+            }
+        }
+        let wanted: HashSet<&str> = specs.iter().map(|s| s.name.as_str()).collect();
+        for spec in specs {
+            let Some(parent) = self.find_link(&spec.parent).await? else {
+                debug!(parent = %spec.parent, "macsec parent device absent, skipped");
+                continue;
+            };
+            match ours.get(&spec.name) {
+                Some((_, l)) if matches_spec(l, spec, parent.header.index) => continue,
+                Some((index, _)) => {
+                    self.handle.link().del(*index).execute().await?;
+                }
+                None => {
+                    if self.find_link(&spec.name).await?.is_some() {
+                        warn!(device = %spec.name, "a device of this name exists and is not ours, macsec link not created");
+                        continue;
+                    }
+                }
+            }
+            let mut msg = LinkMessage::default();
+            msg.attributes
+                .push(LinkAttribute::IfName(spec.name.clone()));
+            msg.attributes
+                .push(LinkAttribute::IfAlias(LINK_ALIAS.to_string()));
+            msg.attributes
+                .push(LinkAttribute::Link(parent.header.index));
+            msg.attributes.push(LinkAttribute::LinkInfo(vec![
+                LinkInfo::Kind(InfoKind::MacSec),
+                LinkInfo::Data(rtnetlink::packet_route::link::InfoData::MacSec(
+                    macsec_info(spec),
+                )),
+            ]));
+            self.handle.link().add(msg).execute().await.map_err(|e| {
+                DriverError::Other(format!("add macsec {} on {}: {e}", spec.name, spec.parent))
+            })?;
+            // The kernel ignores the alias on creation: mark it now (like the erspan devices).
+            if let Some(l) = self.find_link(&spec.name).await? {
+                self.handle
+                    .link()
+                    .set(
+                        LinkUnspec::new_with_index(l.header.index)
+                            .append_extra_attribute(LinkAttribute::IfAlias(LINK_ALIAS.to_string()))
+                            .build(),
+                    )
+                    .execute()
+                    .await?;
+            }
+            info!(parent = %spec.parent, device = %spec.name, "created macsec link");
+            self.links.applied();
+        }
+        for (name, (index, _)) in ours {
+            if !wanted.contains(name.as_str()) {
+                self.handle.link().del(index).execute().await?;
+                info!(device = %name, "removed macsec link");
+            }
+        }
+        Ok(())
+    }
+
+    async fn apply_macsec(&self, desired: &nos_proto::MacsecState) -> Result<(), DriverError> {
+        use super::macsec::{plan, Step};
+        use nos_macsec_netlink::{Macsec, SaSpec};
+        use rtnetlink::packet_route::link::{InfoData, InfoMacSec};
+
+        let Some(link) = self.find_link(&desired.interface).await? else {
+            debug!(device = %desired.interface, "macsec link absent, associations not programmed yet");
+            return Ok(());
+        };
+        let ifindex = link.header.index;
+        let blocking = |e: tokio::task::JoinError| DriverError::Other(format!("macsec task: {e}"));
+        let io = |what: &str, e: std::io::Error| DriverError::Other(format!("macsec {what}: {e}"));
+        let cur = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
+            let m = Macsec::open()?;
+            Ok((m, m.dump()?))
+        })
+        .await
+        .map_err(blocking)?
+        .map_err(|e| io("dump", e))?;
+        let (m, dump) = cur;
+        let secy = dump
+            .into_iter()
+            .find(|s| s.ifindex == ifindex)
+            .unwrap_or_default();
+        let xpn = desired.cipher.xpn();
+        let sa_of = |an: u8, ssci: u32| -> Option<SaSpec> {
+            let d = desired.sas.iter().find(|s| s.an == an)?;
+            Some(SaSpec {
+                an,
+                key: d.key.clone(),
+                key_id: d.key_id,
+                pn: 1,
+                xpn: xpn.then_some((ssci, d.salt)),
+                active: true,
+            })
+        };
+        for step in plan(desired, &secy) {
+            match step {
+                Step::SetEncoding(an) => {
+                    let mut msg = LinkMessage::default();
+                    msg.header.index = ifindex;
+                    msg.attributes.push(LinkAttribute::LinkInfo(vec![
+                        LinkInfo::Kind(InfoKind::MacSec),
+                        LinkInfo::Data(InfoData::MacSec(vec![InfoMacSec::EncodingSa(an)])),
+                    ]));
+                    // RTM_NEWLINK on the existing device (what `ip link set .. type macsec`
+                    // sends): RTM_SETLINK never reaches the link type's `changelink`.
+                    let mut req = NetlinkMessage::from(RouteNetlinkMessage::NewLink(msg));
+                    req.header.flags = NLM_F_REQUEST | NLM_F_ACK;
+                    let mut response = self.handle.clone().request(req)?;
+                    while let Some(m) = response.next().await {
+                        if let NetlinkPayload::Error(e) = m.payload
+                            && e.raw_code() != 0
+                        {
+                            return Err(rtnetlink::Error::NetlinkError(e).into());
+                        }
+                    }
+                    info!(device = %desired.interface, an, "macsec encoding association switched");
+                }
+                step => {
+                    let ssci_of = |sci: [u8; 8]| {
+                        desired
+                            .peers
+                            .iter()
+                            .find(|p| p.sci == sci)
+                            .map_or(0, |p| p.ssci)
+                    };
+                    let own = desired.sas.iter().find(|s| s.tx).map_or(0, |s| s.tx_ssci);
+                    let spec_tx = match &step {
+                        Step::AddTxSa(an) => sa_of(*an, own),
+                        _ => None,
+                    };
+                    let spec_rx = match &step {
+                        Step::AddRxSa(sci, an) => sa_of(*an, ssci_of(*sci)),
+                        _ => None,
+                    };
+                    let what = format!("{step:?}");
+                    tokio::task::spawn_blocking(move || match step {
+                        Step::DelRxSc(sci) => m.del_rx_sc(ifindex, sci),
+                        Step::AddRxSc(sci) => m.add_rx_sc(ifindex, sci),
+                        // The kernel refuses to delete an active association (EBUSY).
+                        Step::DelRxSa(sci, an) => {
+                            let _ = m.upd_rx_sa(ifindex, sci, an, false);
+                            m.del_rx_sa(ifindex, sci, an)
+                        }
+                        Step::AddRxSa(sci, _) => {
+                            m.add_rx_sa(ifindex, sci, &spec_rx.expect("a receive association"))
+                        }
+                        Step::DelTxSa(an) => {
+                            let _ = m.upd_tx_sa(ifindex, an, false);
+                            m.del_tx_sa(ifindex, an)
+                        }
+                        Step::AddTxSa(_) => {
+                            m.add_tx_sa(ifindex, &spec_tx.expect("a transmit association"))
+                        }
+                        Step::SetEncoding(_) => Ok(()),
+                    })
+                    .await
+                    .map_err(blocking)?
+                    .map_err(|e| io(&what, e))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn macsec_kernel(&self, name: &str) -> nos_proto::MacsecKernel {
+        use nos_macsec_netlink::Macsec;
+        use nos_proto::MacsecSaCounters;
+
+        let Ok(Some(link)) = self.find_link(name).await else {
+            return nos_proto::MacsecKernel::default();
+        };
+        let ifindex = link.header.index;
+        let dump = tokio::task::spawn_blocking(move || Macsec::open()?.dump()).await;
+        let Ok(Ok(dump)) = dump else {
+            return nos_proto::MacsecKernel::default();
+        };
+        let Some(secy) = dump.into_iter().find(|s| s.ifindex == ifindex) else {
+            return nos_proto::MacsecKernel::default();
+        };
+        let mut sas: Vec<MacsecSaCounters> = secy
+            .tx_sas
+            .iter()
+            .map(|s| MacsecSaCounters {
+                direction: "tx".into(),
+                sci: String::new(),
+                an: s.an,
+                active: s.active,
+                next_pn: s.next_pn,
+                packets: s.packets,
+            })
+            .collect();
+        for sc in &secy.rx_scs {
+            sas.extend(sc.sas.iter().map(|s| MacsecSaCounters {
+                direction: "rx".into(),
+                sci: super::macsec::hex(&sc.sci),
+                an: s.an,
+                active: s.active,
+                next_pn: s.next_pn,
+                packets: s.packets,
+            }));
+        }
+        nos_proto::MacsecKernel {
+            present: true,
+            encoding_sa: secy.encoding_sa,
+            sas,
+        }
     }
 
     async fn apply_vrrp(&self, specs: &[super::vrrp::VrrpSpec]) -> Result<(), DriverError> {

@@ -562,6 +562,16 @@ pub enum InterfaceRequest {
     /// their virtual addresses (and the accept-mode drop filter) on each one's
     /// macvlan at once, then replies `Applied`. Appended last.
     PushVrrpActive(Vec<crate::schema::VrrpRouterId>),
+    /// One-shot, sent by `nos-macsecd` (#1847): the wanted secure associations
+    /// of one MACsec link, replacing the previous set of that link. Kept and
+    /// re-applied on every resync. Replies `Applied`. Appended last.
+    PushMacsec(crate::macsec::MacsecState),
+    /// One-shot (#1847): the kernel's association counters of a MACsec link.
+    /// Replies `Macsec`. Appended last.
+    GetMacsec {
+        /// The macsec `Interface` name.
+        name: String,
+    },
 }
 
 /// The kernel state `nos-stpd` wants a bridge port in.
@@ -639,6 +649,8 @@ pub enum InterfaceEvent {
     },
     /// Reply to `GetFdb`: an `FdbTable` with `vni: 0`. Appended last.
     Fdb(crate::FdbTable),
+    /// Reply to `GetMacsec` (#1847). Appended last.
+    Macsec(crate::macsec::MacsecKernel),
 }
 
 /// Most rows a neighbour or bridge-FDB dump carries (`truncated` beyond).

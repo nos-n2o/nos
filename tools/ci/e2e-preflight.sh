@@ -51,6 +51,7 @@ sch_ingress acl,sflow,flowspec-dataplane,evpn-esi,evpn-dataplane,evpn-single-act
 cls_u32 bfd,bgp-bfd,bfd-unsolicited,bfd-echo,bfd-echo-unaffiliated,micro-bfd,ospf-bfd,ospfv3-bfd
 act_sample acl,sflow
 psample acl,sflow
+macsec macsec
 mpls_router vpn,vpn-export,vpn-export-chunked,vpn-dataplane,vpn-v6,vpn-multipath,mpls-ilm,ospf-sr,isis-sr-frr,isis-remote-lfa-sr
 mpls_iptunnel vpn,vpn-export,vpn-export-chunked,vpn-dataplane,vpn-v6,vpn-multipath,ospf-sr,isis-sr-frr,isis-remote-lfa-sr
 '

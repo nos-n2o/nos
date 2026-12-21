@@ -2168,6 +2168,7 @@ dependencies = [
  "nos-daemon",
  "nos-dylib",
  "nos-log-client",
+ "nos-macsec-netlink",
  "nos-mdb",
  "nos-pki",
  "nos-proto",
@@ -2303,6 +2304,37 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "nos-macsec"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "anyhow",
+ "clap",
+ "cmac",
+ "futures",
+ "getrandom 0.4.3",
+ "nos-daemon",
+ "nos-dylib",
+ "nos-l2-socket",
+ "nos-pki",
+ "nos-proto",
+ "nos-test-support",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "zeroize",
+]
+
+[[package]]
+name = "nos-macsec-netlink"
+version = "0.1.0"
+dependencies = [
+ "netlink-sys",
 ]
 
 [[package]]

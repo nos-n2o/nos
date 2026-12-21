@@ -1,0 +1,43 @@
+[package]
+name    = "nos-macsec"
+publish = false
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[features]
+# Link the common libraries from `libnos_dylib.so` (`make musl`, #2009).
+shared = ["dep:nos-dylib"]
+# Test-only flags/env (e2e, system test); never in a release build (#1214).
+dev-args = []
+
+[lints]
+workspace = true
+
+[dependencies]
+nos-dylib = { workspace = true, optional = true }
+nos-pki            = { workspace = true }
+tokio              = { workspace = true, features = ["signal"] }
+tracing            = { workspace = true }
+clap               = { workspace = true }
+anyhow             = { workspace = true }
+nos-proto          = { workspace = true }
+nos-daemon         = { workspace = true }
+nos-l2-socket      = { workspace = true }
+tokio-util         = { workspace = true }
+futures            = { workspace = true }
+thiserror          = { workspace = true }
+aes                = { workspace = true }
+cmac               = { workspace = true }
+getrandom          = { workspace = true }
+zeroize            = { workspace = true }
+
+[[bin]]
+name = "nos-macsecd"
+path = "src/main.rs"
+
+[dev-dependencies]
+nos-pki  = { workspace = true, features = ["testing"] }
+tempfile = { workspace = true }
+nos-test-support = { workspace = true, features = ["fakes"] }
+tokio    = { workspace = true, features = ["test-util"] }

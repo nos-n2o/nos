@@ -100,6 +100,10 @@ fn allowed(role: Role, req: &InterfaceRequest) -> bool {
         | InterfaceRequest::PushLacpEsi(_) => role == Role::Lacpd,
         InterfaceRequest::PushBfdMembers(_) => role == Role::Bfdd,
         InterfaceRequest::PushVrrpActive(_) => role == Role::Vrrpd,
+        InterfaceRequest::PushMacsec(_) => role == Role::Macsecd,
+        InterfaceRequest::GetMacsec { .. } => {
+            matches!(role, Role::Macsecd | Role::User | Role::Restd)
+        }
         InterfaceRequest::SubscribeLinks => {
             matches!(
                 role,
@@ -120,6 +124,8 @@ fn allowed(role: Role, req: &InterfaceRequest) -> bool {
                     | Role::Sflowd
                     // The ifindex of a QoS interface (#1804).
                     | Role::Qosd
+                    // A recreated macsec link kills the EAPOL socket (#1847).
+                    | Role::Macsecd
             )
         }
         InterfaceRequest::SetStpPortStates(_) | InterfaceRequest::FlushFdb { .. } => {
@@ -412,6 +418,17 @@ async fn dispatch(ctx: &Context, req: InterfaceRequest) -> Option<InterfaceEvent
             apply_vrrp_push(ctx, active).await;
             Some(InterfaceEvent::Applied)
         }
+        InterfaceRequest::PushMacsec(state) => {
+            debug!(interface = %state.interface, sas = state.sas.len(), "macsec state pushed");
+            ctx.interfaces.write().await.set_macsec(state.clone());
+            if let Err(e) = ctx.driver.apply_macsec(&state).await {
+                warn!(interface = %state.interface, error = %e, "failed to apply the macsec associations");
+            }
+            Some(InterfaceEvent::Applied)
+        }
+        InterfaceRequest::GetMacsec { name } => Some(InterfaceEvent::Macsec(
+            ctx.driver.macsec_kernel(&name).await,
+        )),
         // Streaming: `handle_connection` owns the connection for it.
         InterfaceRequest::SubscribeLinks => None,
     }
@@ -855,6 +872,27 @@ mod authz_tests {
     }
 
     #[test]
+    fn only_macsecd_may_push_macsec_state() {
+        let push = InterfaceRequest::PushMacsec(nos_proto::MacsecState {
+            interface: String::new(),
+            cipher: nos_proto::schema::MacsecCipher::default(),
+            peers: Vec::new(),
+            sas: Vec::new(),
+        });
+        let get = InterfaceRequest::GetMacsec {
+            name: String::new(),
+        };
+        for role in Role::ALL {
+            assert_eq!(allowed(role, &push), role == Role::Macsecd, "{role:?}");
+            assert_eq!(
+                allowed(role, &get),
+                matches!(role, Role::Macsecd | Role::User | Role::Restd),
+                "{role:?}"
+            );
+        }
+    }
+
+    #[test]
     fn only_bfdd_may_push_bfd_members() {
         let push = InterfaceRequest::PushBfdMembers(nos_proto::BfdAggregateMembers {
             aggregate: String::new(),
@@ -879,6 +917,7 @@ mod authz_tests {
                         | Role::Acld
                         | Role::Sflowd
                         | Role::Qosd
+                        | Role::Macsecd
                         | Role::Lacpd
                         | Role::Lldpd
                         | Role::Radvd

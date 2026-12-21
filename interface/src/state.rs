@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::Ipv6Addr;
 
 use nos_proto::{
@@ -162,6 +162,9 @@ pub struct InterfaceState {
     pub l3: L3Settings,
     /// Admin down (`shutdown`): the link is written down.
     pub shutdown: bool,
+    /// A MACsec link (#1847): its MTU is the kernel's (parent minus the
+    /// header) unless `mtu` is set, never 1500.
+    pub macsec: bool,
     /// Configured description (the kernel alias on a physical link).
     pub description: Option<String>,
     /// The switching profile's per-port MAC limit (#1779).
@@ -278,6 +281,9 @@ pub struct Interfaces {
     /// The last `PushVrrpActive` (`nos-vrrpd`); carried forward like
     /// `lacp_active_members`. Empty = nothing Active (fail closed).
     vrrp_active: BTreeSet<VrrpRouterId>,
+    /// The last `PushMacsec` per macsec interface (#1847); carried forward
+    /// while the interface is configured, re-applied on every resync.
+    macsec: BTreeMap<String, nos_proto::MacsecState>,
 }
 
 /// One bridge port under a MAC limit (#1779).
@@ -627,6 +633,7 @@ impl Interfaces {
                 self.lacp_esi.insert(agg.clone(), esi.clone());
             }
         }
+        self.macsec.clone_from(&live.macsec);
         if live.vrrp_active != self.vrrp_active {
             self.set_vrrp_active(live.vrrp_active.iter().cloned().collect());
         }
@@ -658,6 +665,16 @@ impl Interfaces {
     /// The virtual routers to apply (`driver.apply_vrrp`).
     pub fn vrrp_specs(&self) -> &[VrrpSpec] {
         &self.vrrp_specs
+    }
+
+    /// Stores one link's pushed associations (#1847).
+    pub fn set_macsec(&mut self, state: nos_proto::MacsecState) {
+        self.macsec.insert(state.interface.clone(), state);
+    }
+
+    /// The pushed associations to apply (`driver.apply_macsec`).
+    pub fn macsec_states(&self) -> Vec<nos_proto::MacsecState> {
+        self.macsec.values().cloned().collect()
     }
 
     /// Stores `nos-vrrpd`'s Active set and returns the specs to apply now.
@@ -883,6 +900,7 @@ pub async fn build_from_config(
             l3: iface.l3,
             shutdown: link_shutdown,
             description: iface.description.clone(),
+            macsec: iface.macsec.get().is_some(),
         };
         trace!(
             interface = %state.name,
@@ -941,6 +959,16 @@ pub async fn build_from_config(
         err_disabled: previous.err_disabled.clone(),
         vrrp_specs,
         vrrp_active: previous.vrrp_active.clone(),
+        macsec: previous
+            .macsec
+            .iter()
+            .filter(|(n, _)| {
+                cfg.interfaces
+                    .iter()
+                    .any(|i| &i.name == *n && i.macsec.get().is_some())
+            })
+            .map(|(n, s)| (n.clone(), s.clone()))
+            .collect(),
     }
 }
 
@@ -2386,5 +2414,57 @@ mod vrrp_tests {
         live.set_vrrp_active(Vec::new());
         stale.adopt_pushed(&live);
         assert!(!stale.vrrp_specs()[0].active);
+    }
+}
+
+#[cfg(test)]
+mod macsec_tests {
+    use super::*;
+    use crate::driver::NoopInterfaceDriver;
+    use nos_proto::schema::{Interface, MacsecAttach, MacsecCipher};
+
+    fn cfg(macsec: bool) -> Config {
+        Config {
+            interfaces: vec![Interface {
+                name: "macsec0".into(),
+                macsec: if macsec {
+                    MacsecAttach {
+                        parent: Some("eth1".into()),
+                        profile: Some("p".into()),
+                    }
+                } else {
+                    MacsecAttach::default()
+                },
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn push(name: &str) -> nos_proto::MacsecState {
+        nos_proto::MacsecState {
+            interface: name.into(),
+            cipher: MacsecCipher::default(),
+            peers: Vec::new(),
+            sas: Vec::new(),
+        }
+    }
+
+    /// A push is kept across resyncs while the link is configured, adopted from the live
+    /// value, and forgotten once the interface stops being a macsec link.
+    #[tokio::test]
+    async fn the_pushed_associations_are_carried_adopted_and_pruned() {
+        let on = cfg(true);
+        let mut live = build_from_config(&on, &NoopInterfaceDriver, &Interfaces::new()).await;
+        assert_eq!(live.macsec_states().len(), 0);
+        live.set_macsec(push("macsec0"));
+        assert_eq!(live.macsec_states().len(), 1);
+        let again = build_from_config(&on, &NoopInterfaceDriver, &live).await;
+        assert_eq!(again.macsec_states().len(), 1);
+        let mut stale = build_from_config(&on, &NoopInterfaceDriver, &Interfaces::new()).await;
+        stale.adopt_pushed(&live);
+        assert_eq!(stale.macsec_states().len(), 1);
+        let off = build_from_config(&cfg(false), &NoopInterfaceDriver, &live).await;
+        assert_eq!(off.macsec_states().len(), 0);
     }
 }

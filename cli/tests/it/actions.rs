@@ -309,6 +309,7 @@ fn lab() -> Lab {
         ("ntp", "ntpd", ""),
         ("sflow", "sflowd", ""),
         ("qos", "qosd", ""),
+        ("macsec", "macsecd", ""),
         ("relay", "relayd", ""),
         ("probe", "probed", ""),
     ] {
@@ -410,6 +411,11 @@ fn lab() -> Lab {
             "qos" => serve(role, name, &path, |_: nos_proto::QosRequest| {
                 vec![nos_proto::QosEvent::Status(nos_proto::QosStatus {
                     interfaces: vec![],
+                })]
+            }),
+            "macsec" => serve(role, name, &path, |_: nos_proto::MacsecRequest| {
+                vec![nos_proto::MacsecEvent::Status(nos_proto::MacsecStatus {
+                    links: vec![],
                 })]
             }),
             "relay" => serve(role, name, &path, |_: nos_proto::RelayRequest| {
@@ -545,6 +551,7 @@ fn lab() -> Lab {
                 ServiceRef::Ntp => "ntp",
                 ServiceRef::Sflow => "sflow",
                 ServiceRef::Qos => "qos",
+                ServiceRef::Macsec => "macsec",
                 ServiceRef::Relay => "relay",
                 ServiceRef::Probe => "probe",
                 ServiceRef::Stp => "stp",
@@ -637,6 +644,7 @@ async fn every_show_command_runs_against_its_daemon() {
             "show ntp",
             "show sflow",
             "show qos",
+            "show macsec",
             "show qos interface eth1",
             "show dhcp-relay",
             "ping 192.0.2.1 count 1",

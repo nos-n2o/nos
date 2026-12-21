@@ -2904,6 +2904,58 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Attach the profile to an interface.",
             "An interface or a port aggregate (not an aggregate member). Ingress: the classifier; egress: the scheduler, shapers and remark.",
         ),
+        Topic::MacsecProfile => (
+            "Define a MACsec connectivity association.",
+            "A profile holds the pre-shared CAK (by admin key label), its name CKN, the cipher suite and the policy of a MACsec link. `nos-macsecd` runs MKA (IEEE 802.1X-2010) with it and `nos-interfaced` programs the kernel. The key exchange is symmetric: use `gcm-aes-xpn-256` with a 256-bit CAK for post-quantum safety; a 128-bit CAK is accepted and warned about.",
+        ),
+        Topic::MacsecProfileCakRef => (
+            "Name the admin key that holds the CAK.",
+            "The label of an `admin key` whose secret is the CAK in hex: 32 digits for a 128-bit cipher suite, 64 for a 256-bit one. The CAK is never shown or returned.",
+        ),
+        Topic::MacsecProfileCkn => (
+            "Set the connectivity association key name.",
+            "1 to 32 bytes in hex. Both ends need the same CKN and CAK.",
+        ),
+        Topic::MacsecProfileCipherSuite => (
+            "Choose the cipher suite.",
+            "`gcm-aes-128`, `gcm-aes-256`, `gcm-aes-xpn-128` or `gcm-aes-xpn-256` (the default). The XPN suites use 64-bit packet numbers and need no rekey for packet-number exhaustion in practice.",
+        ),
+        Topic::MacsecProfileKeyServerPriority => (
+            "Set the key server priority.",
+            "0 to 255, lower wins the election; ties go to the lower SCI. Unset is 16.",
+        ),
+        Topic::MacsecProfileKeyServer => (
+            "Allow this system to become the key server.",
+            "Off: this system never generates a SAK and takes the one of the peer. At least one system of a link must have it on.",
+        ),
+        Topic::MacsecProfileConfidentialityOffset => (
+            "Set the confidentiality offset.",
+            "Only 0 is supported: the Linux kernel encrypts the whole payload.",
+        ),
+        Topic::MacsecProfileReplayWindow => (
+            "Turn on replay protection.",
+            "The window in packets; 0 means strict order. Unset: replay protection is off.",
+        ),
+        Topic::MacsecProfileValidate => (
+            "Choose how received frames are checked.",
+            "`strict` (the default) drops untagged frames and frames that fail the check, `check` accepts untagged ones, `disabled` accepts everything and only counts.",
+        ),
+        Topic::MacsecProfileIncludeSci => (
+            "Send the SCI in every frame.",
+            "Off: the SCI is implied by the source MAC (point to point links).",
+        ),
+        Topic::InterfaceMacsec => (
+            "Make this interface a MACsec link.",
+            "Set `parent` and `profile`: `nos-interfaced` creates a kernel `macsec` device with this name on the physical parent and keeps its secure associations. Put the addresses on subinterface 0 like on any physical interface. A parent carries one MACsec link; MKA frames travel on the parent, in the clear.",
+        ),
+        Topic::InterfaceMacsecParent => (
+            "Set the physical interface under the MACsec link.",
+            "Not a bond member, a bridge port, a loopback or another MACsec link.",
+        ),
+        Topic::InterfaceMacsecProfile => (
+            "Set the MACsec profile of the link.",
+            "The name of a `macsec-profile`.",
+        ),
         Topic::AclRuleSetClass => (
             "Set the QoS class of the packets.",
             "0 to 7, on a `permit` rule. The class overrides the one a `qos-profile` trust gave; `nos-qosd` schedules by it on the egress interface.",

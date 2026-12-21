@@ -10,6 +10,8 @@ proto/ base drivers rpl ospf-core multi-bgp pki-suite
 udld/ drivers
 sflow/ drivers
 qos/ drivers
+macsec/ drivers
+macsec-netlink/ drivers
 vrrp/ vrrp
 mroute/ multicast
 mrouted/ multicast

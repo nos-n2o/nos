@@ -2962,6 +2962,7 @@ pub fn render_diff(diff: &ConfigDiff, color: bool) -> String {
         dhcp_relay_profiles,
         mirror_sessions,
         qos_profiles,
+        macsec_profiles,
         isis_instances,
         isis_profiles,
         anycast_gateway_mac,
@@ -3014,6 +3015,7 @@ pub fn render_diff(diff: &ConfigDiff, color: bool) -> String {
         dhcp_relay_profiles,
         mirror_sessions,
         qos_profiles,
+        macsec_profiles,
         isis_instances,
         isis_profiles,
     ] {

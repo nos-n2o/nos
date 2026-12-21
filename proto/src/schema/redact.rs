@@ -26,6 +26,8 @@ struct Visible {
     ssh_host_key: bool,
     /// RADIUS shared secrets (`Aaa.servers[].secret_ref`), for the login broker.
     aaa: bool,
+    /// MACsec CAKs (`MacsecProfile.cak_ref`).
+    macsec: bool,
 }
 
 fn visible(role: Role) -> Visible {
@@ -39,6 +41,7 @@ fn visible(role: Role) -> Visible {
         bfd: false,
         ssh_host_key: false,
         aaa: false,
+        macsec: false,
     };
     match role {
         Role::User | Role::Restd => Visible {
@@ -86,6 +89,11 @@ fn visible(role: Role) -> Visible {
         | Role::Mrouted
         | Role::Sflowd
         | Role::Qosd => none,
+        // The CAK of each macsec-profile (#1847).
+        Role::Macsecd => Visible {
+            macsec: true,
+            ..none
+        },
         Role::Isisd => Visible {
             isis: true,
             bfd: true,
@@ -212,6 +220,13 @@ impl Config {
             keep.extend(self.aaa.servers.iter().map(|s| s.secret_ref.clone()));
             keep.extend(self.aaa.tacacs_servers.iter().map(|s| s.key_ref.clone()));
         }
+        if v.macsec {
+            keep.extend(
+                self.macsec_profiles
+                    .iter()
+                    .filter_map(|p| p.cak_ref.clone()),
+            );
+        }
         if v.ssh_host_key {
             keep.insert(super::SSH_HOST_KEY_LABEL.to_string());
         }
@@ -229,7 +244,8 @@ mod tests {
         RpkiCache, User,
     };
 
-    const SENTINELS: [&str; 10] = [
+    const SENTINELS: [&str; 11] = [
+        "SECRET-macsec",
         "SECRET-radius",
         "SECRET-ssh-host-key",
         "SECRET-bgp",
@@ -268,9 +284,15 @@ mod tests {
             "bfd",
             "ssh-host-key",
             "radius",
+            "macsec",
         ]
         .map(key)
         .to_vec();
+        c.macsec_profiles = vec![crate::schema::MacsecProfile {
+            name: "m".into(),
+            cak_ref: Some("macsec".into()),
+            ..Default::default()
+        }];
         c.users = vec![User {
             name: "u".into(),
             password: "SECRET-user".into(),
@@ -420,6 +442,7 @@ mod tests {
                 | Role::Mrouted
                 | Role::Sflowd
                 | Role::Qosd => vec![],
+                Role::Macsecd => vec!["SECRET-macsec"],
                 Role::Isisd => vec!["SECRET-isis-area", "SECRET-isis-hello", "SECRET-bfd"],
                 Role::Sshd => vec!["SECRET-ssh-host-key"],
             };
