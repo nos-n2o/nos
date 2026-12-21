@@ -41,7 +41,7 @@ struct Store {
     /// First stream-health failure, kept until read.
     fault: Option<String>,
     /// Last `source_seq` per `(source, pid)`.
-    per_source: HashMap<(String, u32), u64>,
+    per_source: HashMap<(String, u32), (u64, u64)>,
 }
 
 pub struct Events {
@@ -507,13 +507,16 @@ fn push(store: &Mutex<Store>, ev: TelemetryEvent, rx: Instant) {
     };
     if ev.source_seq != 0 {
         let key = (ev.source.clone(), ev.pid);
-        if let Some(prev) = s.per_source.insert(key, ev.source_seq)
+        if let Some((prev, prev_seq)) = s.per_source.insert(key, (ev.source_seq, ev.seq))
             && ev.source_seq != prev + 1
             && fault.is_none()
         {
             let f = format!(
-                "{}: source_seq {prev} -> {} (events lost)",
-                ev.source, ev.source_seq
+                "{}: source_seq {prev} -> {} (events lost; logd seq {prev_seq} -> {}, kind {:?})",
+                ev.source,
+                ev.source_seq,
+                ev.seq,
+                std::mem::discriminant(&ev.kind)
             );
             s.fault.get_or_insert(f);
         }
@@ -569,14 +572,19 @@ async fn read_stream(resp: reqwest::Response, store: &Mutex<Store>) {
         buf.push_str(&String::from_utf8_lossy(&chunk));
         while let Some(end) = buf.find("\n\n") {
             let block: String = buf.drain(..end + 2).collect();
-            if let Some(ev) = parse_event(&block) {
-                push(store, ev, Instant::now());
+            match parse_event(&block) {
+                Ok(Some(ev)) => push(store, ev, Instant::now()),
+                Ok(None) => {}
+                // A frame that does not parse is a lost event: fail loudly (#2035).
+                Err(e) => {
+                    store.lock().unwrap().fault.get_or_insert(e);
+                }
             }
         }
     }
 }
 
-fn parse_event(block: &str) -> Option<TelemetryEvent> {
+fn parse_event(block: &str) -> Result<Option<TelemetryEvent>, String> {
     let mut is_event = false;
     let mut data = String::new();
     for line in block.lines() {
@@ -587,9 +595,14 @@ fn parse_event(block: &str) -> Option<TelemetryEvent> {
         }
     }
     if is_event {
-        serde_json::from_str(&data).ok()
+        serde_json::from_str(&data).map(Some).map_err(|e| {
+            format!(
+                "event frame does not parse ({e}): {}",
+                data.chars().take(300).collect::<String>()
+            )
+        })
     } else {
-        None
+        Ok(None)
     }
 }
 

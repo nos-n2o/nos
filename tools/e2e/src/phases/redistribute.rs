@@ -215,15 +215,17 @@ pub async fn redistribute_loop(w: &mut World) -> anyhow::Result<()> {
         .await?;
 
     log("locally tagged BGP route is skipped, never reaches OSPF");
-    a.wait_ms(
-        crate::events::Cursor::START,
-        "skipped-already-redistributed-route",
-        &[
-            ("table".to_string(), "rt1".to_string()),
-            ("prefix".to_string(), TAGGED.to_string()),
-            ("tag".to_string(), STAMP.to_string()),
-            ("source".to_string(), "Bgp".to_string()),
-        ],
+    a.wait_n_route(
+        &crate::events::RouteQ::keys(
+            "skipped-already-redistributed-route",
+            [
+                "table=rt1".to_string(),
+                format!("prefix={TAGGED}"),
+                format!("tag={STAMP}"),
+                "source=Bgp".to_string(),
+            ],
+        ),
+        0,
         90,
     )
     .await?;
@@ -233,15 +235,17 @@ pub async fn redistribute_loop(w: &mut World) -> anyhow::Result<()> {
     let mut tagged_b = fb.clone();
     tagged_b.extend(strings(&["--redistribute-tag", &STAMP.to_string()]));
     b.provision_flags(&tagged_b).await?;
-    a.wait_ms(
-        crate::events::Cursor::START,
-        "skipped-already-redistributed-route",
-        &[
-            ("table".to_string(), "rt1".to_string()),
-            ("prefix".to_string(), ASBR_PREFIX.to_string()),
-            ("tag".to_string(), STAMP.to_string()),
-            ("source".to_string(), "Ospf".to_string()),
-        ],
+    a.wait_n_route(
+        &crate::events::RouteQ::keys(
+            "skipped-already-redistributed-route",
+            [
+                "table=rt1".to_string(),
+                format!("prefix={ASBR_PREFIX}"),
+                format!("tag={STAMP}"),
+                "source=Ospf".to_string(),
+            ],
+        ),
+        0,
         90,
     )
     .await?;
