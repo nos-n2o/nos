@@ -146,7 +146,7 @@ impl RestServer {
             alpn = %if h2 { "h2" } else { "http/1.1" },
             kx = ?conn.negotiated_key_exchange_group()
                 .map(rustls::crypto::SupportedKxGroup::name),
-            "rest tls handshake ok"
+            evt = "rest-tls-handshake-ok", "rest tls handshake ok"
         );
         Ok(Accepted {
             stream,

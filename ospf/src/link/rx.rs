@@ -1170,7 +1170,7 @@ pub(super) fn finish_neighbor_event(
                 // RFC 4811 §2.2: reaching Full ends the out-of-band resync.
                 if adj.oob_resync {
                     adj.oob_resync = false;
-                    info!(link = %cfg.attach_point, neighbor = %neighbor_id, "ospf lls resync complete");
+                    info!(link = %cfg.attach_point, neighbor = %neighbor_id, evt = "ospf-lls-resync-complete", "ospf lls resync complete");
                 }
             }
             if !adj.oob_resync {
@@ -1334,7 +1334,7 @@ pub(super) fn run_election(cfg: &LinkConfig, local_router_id: Ipv4Addr, status: 
     {
         match new_interface_state {
             InterfaceState::Dr => {
-                info!(link = %cfg.attach_point, dr = %local_router_id, "ospf interface became dr");
+                info!(link = %cfg.attach_point, dr = %local_router_id, evt = "ospf-interface-became-dr", "ospf interface became dr");
                 nos_daemon::emit(nos_proto::EventKind::OspfInterfaceRole {
                     protocol: "ospf".into(),
                     link: cfg.attach_point.clone(),
@@ -1348,7 +1348,7 @@ pub(super) fn run_election(cfg: &LinkConfig, local_router_id: Ipv4Addr, status: 
                     link = %cfg.attach_point,
                     dr = %result.dr.unwrap_or(Ipv4Addr::UNSPECIFIED),
                     bdr = %local_router_id,
-                    "ospf interface became backup"
+                    evt = "ospf-interface-became-backup", "ospf interface became backup"
                 );
                 nos_daemon::emit(nos_proto::EventKind::OspfInterfaceRole {
                     protocol: "ospf".into(),

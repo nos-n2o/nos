@@ -123,7 +123,7 @@ impl BgpRib {
                     {
                         h.vpn_flow_post(from, &c, None);
                     }
-                    warn!(peer = %from, family = %family, rd = %format_rd(&n.rd), route = %n.flow, "flowspec route rejected by import policy");
+                    warn!(peer = %from, family = %family, rd = %format_rd(&n.rd), route = %n.flow, evt = "flowspec-route-rejected-by-import-policy", "flowspec route rejected by import policy");
                     continue;
                 }
                 if let Some(old) = table.get(&c)

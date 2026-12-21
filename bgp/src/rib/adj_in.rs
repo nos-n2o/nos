@@ -249,7 +249,7 @@ pub(super) fn learn_flowspec(
             {
                 h.flow_post(from, &k, None);
             }
-            warn!(peer = %from, family = %family, route = %nlri, "flowspec route rejected by import policy");
+            warn!(peer = %from, family = %family, route = %nlri, evt = "flowspec-route-rejected-by-import-policy", "flowspec route rejected by import policy");
             continue;
         }
         if let Some(old) = table.get(&k) {

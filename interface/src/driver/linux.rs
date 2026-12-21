@@ -654,7 +654,7 @@ impl LinuxInterfaceDriver {
         }
         if changed {
             if want.is_empty() {
-                info!(aggregate = %desired.aggregate, "lacp conversation steering removed");
+                info!(aggregate = %desired.aggregate, evt = "lacp-conversation-steering-removed", "lacp conversation steering removed");
             } else {
                 info!(
                     aggregate = %desired.aggregate,
@@ -761,7 +761,7 @@ impl LinuxInterfaceDriver {
                     DefaultNla::new(IFLA_BRPORT_STATE, vec![BR_STATE_FORWARDING]),
                 )
                 .await?;
-                info!(interface = %name, "bridge port forwarding restored");
+                info!(interface = %name, evt = "bridge-port-forwarding-restored", "bridge port forwarding restored");
             }
             self.stp.lock().unwrap().held.remove(&index);
             return Ok(());

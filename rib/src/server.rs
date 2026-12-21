@@ -888,7 +888,7 @@ async fn apply_bgp_route_update(ctx: &Context, updates: Vec<BgpRouteUpdate>) {
     if full_replace {
         let routes = guard.best_routes_for_kernel();
         drop(guard);
-        info!(table = %ctx.table, prefixes = routes.len(), "applying bgp-pushed routes to kernel");
+        info!(table = %ctx.table, prefixes = routes.len(), evt = "applying-bgp-pushed-routes-to-kernel", "applying bgp-pushed routes to kernel");
         if let Err(e) = ctx.driver.apply(&ctx.table, &routes).await {
             error!(table = %ctx.table, error = %e, "failed to apply bgp-pushed routes to kernel");
             ctx.kernel.mark_dirty();

@@ -1557,7 +1557,7 @@ async fn handle_command(
                         peer = %peer.remote_address,
                         added = delta.add.len(), removed = delta.remove.len(),
                         rnext = delta.rnext_recv_id,
-                        "bgp tcp-ao keys updated in place"
+                        evt = "bgp-tcp-ao-keys-updated-in-place", "bgp tcp-ao keys updated in place"
                     );
                     return None;
                 }

@@ -1902,7 +1902,7 @@ fn note_flood_dest(cfg: &LinkConfig, status: &StatusHandle, last_dest: &mut Opti
     let dest = current_dest(cfg, status);
     if *last_dest != Some(dest) {
         *last_dest = Some(dest);
-        info!(link = %cfg.attach_point, dest = %dest.as_str(), "ospfv3 lsu flood destination changed");
+        info!(link = %cfg.attach_point, dest = %dest.as_str(), evt = "ospfv3-lsu-flood-destination-changed", "ospfv3 lsu flood destination changed");
     }
     dest
 }
@@ -2125,7 +2125,7 @@ fn sweep_dead_neighbors(cfg: &LinkConfig, status: &StatusHandle) {
         }
     });
     for id in &gone {
-        info!(link = %cfg.attach_point, neighbor = %id, "ospfv3 neighbor entry removed");
+        info!(link = %cfg.attach_point, neighbor = %id, evt = "ospfv3-neighbor-entry-removed", "ospfv3 neighbor entry removed");
     }
 }
 
@@ -2413,7 +2413,7 @@ fn run_election(
                     link = %cfg.attach_point,
                     dr = %result.dr.unwrap_or(Ipv4Addr::UNSPECIFIED),
                     bdr = %local_router_id,
-                    "ospfv3 interface became backup"
+                    evt = "ospfv3-interface-became-backup", "ospfv3 interface became backup"
                 );
                 nos_daemon::emit(nos_proto::EventKind::OspfInterfaceRole {
                     protocol: "ospfv3".into(),

@@ -1618,7 +1618,7 @@ impl SessionManager {
         if slot.peer.shutdown.is_some() {
             debug!(
                 instance = %self.instance, peer = %remote,
-                "rejecting inbound tcp connection from administratively shut peer"
+                evt = "rejecting-inbound-tcp-connection-from-administratively-shut-peer", "rejecting inbound tcp connection from administratively shut peer"
             );
             return;
         }

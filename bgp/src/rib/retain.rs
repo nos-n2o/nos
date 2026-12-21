@@ -646,7 +646,7 @@ impl BgpRib {
         } else {
             let removed = table.remove(k).is_some();
             if removed {
-                warn!(peer = %peer, family = %k.0, route = %k.1, "flowspec route rejected by import policy");
+                warn!(peer = %peer, family = %k.0, route = %k.1, evt = "flowspec-route-rejected-by-import-policy", "flowspec route rejected by import policy");
                 if let Some(h) = bmp {
                     h.flow_post(peer, k, None);
                 }
@@ -697,7 +697,7 @@ impl BgpRib {
         } else {
             let removed = table.remove(c).is_some();
             if removed {
-                warn!(peer = %peer, family = %k.0, rd = %rd, route = %(k.1).1, "flowspec route rejected by import policy");
+                warn!(peer = %peer, family = %k.0, rd = %rd, route = %(k.1).1, evt = "flowspec-route-rejected-by-import-policy", "flowspec route rejected by import policy");
             }
             removed
         };

@@ -339,6 +339,7 @@ impl<L: Lsa> Lsdb<L> {
                         max_lsa = max,
                         refused = self.refused,
                         suppressed,
+                        evt = "ospf-lsdb-limit-reached",
                         "ospf lsdb limit reached"
                     );
                 }

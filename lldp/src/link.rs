@@ -571,7 +571,7 @@ fn follow_link(
                 Ok(s) => {
                     *socket = Some(s);
                     *opened_epoch = epoch;
-                    info!(interface = %cfg.interface, "lldp socket reopened");
+                    info!(interface = %cfg.interface, evt = "lldp-socket-reopened", "lldp socket reopened");
                     true
                 }
                 Err(e) => {

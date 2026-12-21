@@ -415,7 +415,7 @@ async fn rollback_reply(store: &ConfigStore, index: u32, who: String) -> Event {
     match store.rollback(index, &who).await {
         Ok(warnings) => {
             crate::accounting::record_command(&who, &format!("rollback {index}"));
-            info!(index, actor = ?who, "config rollback audit");
+            info!(index, actor = ?who, evt = "config-rollback-audit", "config rollback audit");
             for w in &warnings {
                 warn!(warning = %w, "rollback warning");
             }

@@ -276,7 +276,7 @@ impl L3Sysctl {
             },
             None => info!(
                 interface = %dev, sysctl = %path, value = %cur,
-                reason = "no recorded original", "left sysctl"
+                reason = "no recorded original", evt = "left-sysctl", "left sysctl"
             ),
         }
     }

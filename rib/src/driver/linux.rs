@@ -1022,7 +1022,7 @@ impl LinuxRibDriver {
                     .kernel_route_at(table_id, prefix, route_metric(&route))
                     .await?
                 {
-                    warn!(%prefix, table_id, "kept kernel route");
+                    warn!(%prefix, table_id, evt = "kept-kernel-route", "kept kernel route");
                     return Ok(false);
                 }
                 warn!(%prefix, %gateway, table_id, backup, evt = "replaced-foreign-route", "replaced foreign route");

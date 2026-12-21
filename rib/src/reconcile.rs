@@ -242,7 +242,7 @@ impl KernelGate {
             driver.keep_stale(false);
             return false;
         }
-        info!(table = %table, sources = ?configured, timeout = ?self.hold_timeout, "startup hold: keeping existing kernel routes");
+        info!(table = %table, sources = ?configured, timeout = ?self.hold_timeout, evt = "startup-hold-keeping-existing-kernel-routes", "startup hold: keeping existing kernel routes");
         let pending: HashSet<Pending> = configured.difference(done).cloned().collect();
         let all_done = pending.is_empty();
         *h = HoldState::Holding(StartupHold {

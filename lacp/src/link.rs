@@ -642,7 +642,7 @@ impl Port {
         let matched = !pdu.actor.has_state(state_bit::AGGREGATION)
             || partner_matches_actor(&pdu.partner, &ours);
         if self.partner_view_matches && !matched {
-            info!(interface = %self.config.interface, partner_system = ?pdu.actor.system, "lacp partner view mismatch");
+            info!(interface = %self.config.interface, partner_system = ?pdu.actor.system, evt = "lacp-partner-view-mismatch", "lacp partner view mismatch");
         }
         self.record_view(matched);
         let mut recorded = pdu.actor;
@@ -665,7 +665,7 @@ impl Port {
         let hold =
             version < self.sent_version && self.v2_since.is_some_and(|t| t.elapsed() < V2_GRACE);
         if version != self.sent_version && !hold {
-            info!(interface = %self.config.interface, version, "lacp sent version changed");
+            info!(interface = %self.config.interface, version, evt = "lacp-sent-version-changed", "lacp sent version changed");
             self.sent_version = version;
             self.v2_since = (version >= 2).then(Instant::now);
         }

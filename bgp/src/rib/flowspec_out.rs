@@ -176,7 +176,7 @@ impl BgpRib {
             for (k, r) in table.iter_mut() {
                 let accepted = import_flow(&policy, r, peer, peer_as, confed);
                 if !accepted {
-                    warn!(peer = %peer, family = %k.0, route = %k.1, "flowspec route rejected by import policy");
+                    warn!(peer = %peer, family = %k.0, route = %k.1, evt = "flowspec-route-rejected-by-import-policy", "flowspec route rejected by import policy");
                 }
                 rerun.push((k.clone(), accepted));
             }
@@ -194,7 +194,7 @@ impl BgpRib {
                 let k = &c.0;
                 let accepted = import_flow(&policy, r, peer, peer_as, confed);
                 if !accepted {
-                    warn!(peer = %peer, family = %k.0, rd = %crate::vpn::format_rd(&(k.1).0), route = %(k.1).1, "flowspec route rejected by import policy");
+                    warn!(peer = %peer, family = %k.0, rd = %crate::vpn::format_rd(&(k.1).0), route = %(k.1).1, evt = "flowspec-route-rejected-by-import-policy", "flowspec route rejected by import policy");
                 }
                 vpn_rerun.push((c.clone(), accepted));
             }

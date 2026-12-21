@@ -611,6 +611,7 @@ fn desired(
             None => {
                 debug!(
                     vni = r.vni,
+                    evt = "imet-ignored-no-ingress-replication-pmsi-endpoint",
                     "imet ignored: no ingress-replication PMSI endpoint"
                 );
                 Vec::new()
@@ -2511,7 +2512,7 @@ impl Fdb {
         }
         let over = g.cand.len() > n;
         if over && !g.ceiling_warned {
-            warn!(domain = %self.domain, max = n, "remote mac ceiling reached");
+            warn!(domain = %self.domain, max = n, evt = "remote-mac-ceiling-reached", "remote mac ceiling reached");
         }
         g.ceiling_warned = over;
     }
@@ -2717,7 +2718,7 @@ impl Fdb {
                 true
             }
             (Ok(()), Installed::SegmentMac { mac, port }) => {
-                info!(domain = %self.domain, mac = %format_mac(*mac), port = %port, "remote mac pinned");
+                info!(domain = %self.domain, mac = %format_mac(*mac), port = %port, evt = "remote-mac-pinned", "remote mac pinned");
                 true
             }
             (Ok(()), Installed::Group { group, vtep, .. }) => {

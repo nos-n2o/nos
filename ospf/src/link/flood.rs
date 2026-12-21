@@ -203,7 +203,7 @@ pub(super) fn note_flood_dest(
     let dest = current_dest(cfg, status);
     if *last_dest != Some(dest) {
         *last_dest = Some(dest);
-        info!(link = %cfg.attach_point, dest = %dest.as_str(), "ospf lsu flood destination changed");
+        info!(link = %cfg.attach_point, dest = %dest.as_str(), evt = "ospf-lsu-flood-destination-changed", "ospf lsu flood destination changed");
     }
     dest
 }
