@@ -88,8 +88,9 @@ fn log_and_sleep_counts_only_go_down() {
         let reason = |f: &str| {
             old.lines()
                 .find(|l| l.split_whitespace().next() == Some(f))
-                .map(|l| l.split_whitespace().skip(3).collect::<Vec<_>>().join(" "))
-                .unwrap_or_default()
+                .map_or_else(String::new, |l| {
+                    l.split_whitespace().skip(3).collect::<Vec<_>>().join(" ")
+                })
         };
         for (f, (l, sl)) in &now {
             {
