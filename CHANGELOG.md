@@ -5,6 +5,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - `0.1.0` is the first release.
 - Add one line for each user-visible PR, at the end of its category. Do not list internal refactors.
 - When a release is cut, rename `Unreleased` to the version and date, and start a new empty `Unreleased` above it.
+- LACP: a member leaving the micro-BFD set announces `AdminDown` to the peer before the bond releases it (no detection-time expiry on the peer).
 - Upgrade procedure and compatibility: [`docs/upgrade.md`](docs/upgrade.md).
 
 ## Unreleased

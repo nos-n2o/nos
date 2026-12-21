@@ -165,3 +165,9 @@ Real two-container verification (see [docs/e2e-phases.md](../e2e-phases.md)): bo
 - `esi::EsiTracker` (pure, injected time): a new identity replaces the published ESI at once; a lost one is kept for `ESI_HOLD` (30 s, fixed), then withdrawn. The loop has a select arm on the tracker's deadline; it is only armed while a loss is pending, so there is no busy loop.
 - `Want.esi` is pushed as `LacpPush::Esi` -> `InterfaceRequest::PushLacpEsi` (full resend on reconnect). Logs: `lacp derived esi aggregate=<a> esi=<e>` and `lacp derived esi withdrawn aggregate=<a>`. `nos-interfaced` stores it (`Interfaces.lacp_esi`) and serves `PortAggregateStatus.derived_esi`; it is `None` whenever `esi-auto` is off.
 - E2E: `evpn-esi-auto` (`docs/e2e-phases.md`).
+
+## Micro-BFD set leaves before the bond (#2035)
+
+- `push` sends `BfdMembers` before `Members`. When a member leaves the micro-BFD set and the bond set changes too, it waits `BFD_ADMIN_DOWN_GRACE` (400 ms) between them.
+- `nos-bfdd` sends the member's `AdminDown` as soon as it hears the set, so the peer does not see a detection-time expiry (RFC 7130).
+- Marker event: `lacp-bfd-members-pushed`.

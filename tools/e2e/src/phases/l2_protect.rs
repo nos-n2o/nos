@@ -504,6 +504,7 @@ async fn storm(w: &World) -> anyhow::Result<()> {
     a.established().await?;
 
     log("storm control action shutdown: the first excess err-disables the port");
+    let before_shutdown = a.events.cursor();
     configure(
         a,
         Protect {
@@ -513,7 +514,7 @@ async fn storm(w: &World) -> anyhow::Result<()> {
     )
     .await?;
     a.wait_ms(
-        crate::events::Cursor::START,
+        before_shutdown,
         "storm-control-installed",
         &[
             ("interface".to_string(), "eth1".to_string()),
