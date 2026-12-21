@@ -42,6 +42,8 @@ struct Store {
     fault: Option<String>,
     /// Last `source_seq` per `(source, pid)`.
     per_source: HashMap<(String, u32), (u64, u64)>,
+    /// Every logd `seq` seen, also of events stored unpacked (they carry no seq).
+    seqs: Vec<u64>,
 }
 
 pub struct Events {
@@ -189,12 +191,7 @@ impl Events {
     /// (`nos-logd` numbers gap-free), so no event was lost between logd and here.
     pub fn contiguous(&self) -> anyhow::Result<()> {
         let s = self.store.lock().unwrap();
-        let seqs: Vec<u64> = s
-            .events
-            .iter()
-            .map(|e| e.ev.seq)
-            .filter(|&q| q > 0)
-            .collect();
+        let seqs: Vec<u64> = s.seqs.clone();
         for w in seqs.windows(2) {
             if w[1] != w[0] + 1 {
                 bail!("event seq {} follows {}: events lost", w[1], w[0]);
@@ -500,6 +497,7 @@ fn push(store: &Mutex<Store>, ev: TelemetryEvent, rx: Instant) {
     }
     if ev.seq > 0 {
         s.last_seq = ev.seq;
+        s.seqs.push(ev.seq);
     }
     let fault = match &ev.kind {
         EventKind::Dropped { count } => Some(format!("{}: dropped {count} events", ev.source)),
