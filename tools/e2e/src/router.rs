@@ -1314,8 +1314,7 @@ impl Router {
 
     /// Route events matching `q` since attach.
     pub fn count_route(&self, q: &crate::events::RouteQ) -> usize {
-        self.events
-            .count_since(crate::events::Cursor::START, |e| q.matches(e))
+        self.events.count_q(crate::events::Cursor::START, q)
     }
 
     /// Waits until more than `was` route events matched `q` (a [`Self::count_route`] taken before).

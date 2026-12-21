@@ -2535,10 +2535,12 @@ impl BgpRib {
             self.default_originate_track(prefix, old.as_ref(), best.as_ref())
         };
         if let Some(route) = &best {
-            debug!(origin = ?route.origin, as_path = ?route.as_path, communities = ?route.communities, med = ?route.med, local_pref = route.local_pref, next_hop = ?route.next_hop, "bgp: loc-rib best path for {prefix} updated");
+            debug!(origin = ?route.origin, as_path = ?route.as_path, communities = ?route.communities, med = ?route.med, local_pref = route.local_pref, next_hop = ?route.next_hop,
+                evt_key = format!("{prefix} origin={:?} as_path={:?} communities={:?} med={:?} local_pref={} next_hop={:?}", route.origin, route.as_path, route.communities, route.med, route.local_pref, route.next_hop),
+                evt = "loc-rib-best-path-updated", "bgp: loc-rib best path for {prefix} updated");
             self.loc_rib.insert(prefix, route.clone());
         } else {
-            debug!("bgp: loc-rib route for {prefix} withdrawn");
+            debug!(evt_key = %prefix, evt = "loc-rib-route-withdrawn", "bgp: loc-rib route for {prefix} withdrawn");
             self.loc_rib.remove(&prefix);
         }
         // Before the fan-out, so a `summary-only` aggregate this prefix

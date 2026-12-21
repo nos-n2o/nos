@@ -146,6 +146,14 @@ impl Events {
     }
 
     /// How many events after `from` `pred` accepts (a read of what was received so far).
+    /// Sum of `q.weight` over the events after `from`.
+    pub fn count_q(&self, from: Cursor, q: &RouteQ) -> usize {
+        let s = self.store.lock().unwrap();
+        s.events
+            .get(from.0..)
+            .map_or(0, |v| v.iter().map(|e| q.weight(&e.ev)).sum())
+    }
+
     pub fn count_since(&self, from: Cursor, pred: impl Fn(&TelemetryEvent) -> bool) -> usize {
         let s = self.store.lock().unwrap();
         s.events
@@ -253,9 +261,45 @@ pub struct RouteQ {
     pub tunnel: Option<bool>,
     pub replaced: Option<bool>,
     pub grouped: Option<bool>,
+    /// A per-item milestone query (`evt_key`, batched by `nos-log-client`): the batch events named
+    /// `key_name`, one count per key line that holds every needle.
+    pub key_name: Option<String>,
+    pub needles: Vec<String>,
 }
 
 impl RouteQ {
+    /// Counts the key lines of the batched milestone `name` that hold every one of `needles`.
+    pub fn keys(name: &str, needles: impl IntoIterator<Item = String>) -> Self {
+        Self {
+            key_name: Some(name.to_string()),
+            needles: needles.into_iter().collect(),
+            ..Self::default()
+        }
+    }
+
+    /// How many matches `e` is worth: 1 for a route event, the matching key lines for a batch.
+    pub fn weight(&self, e: &TelemetryEvent) -> usize {
+        match &self.key_name {
+            None => usize::from(self.matches(e)),
+            Some(name) => {
+                let EventKind::Milestone { name: got, fields } = &e.kind else {
+                    return 0;
+                };
+                if got != name {
+                    return 0;
+                }
+                fields
+                    .iter()
+                    .find(|(k, _)| k == "keys")
+                    .map_or(0, |(_, v)| {
+                        v.lines()
+                            .filter(|l| self.needles.iter().all(|n| l.contains(n.as_str())))
+                            .count()
+                    })
+            }
+        }
+    }
+
     pub fn new(prefix: &str, installed: bool) -> Self {
         Self {
             prefix: prefix.to_string(),

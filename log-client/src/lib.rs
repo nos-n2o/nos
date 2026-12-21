@@ -89,7 +89,15 @@ struct EventState {
     queue: VecDeque<TelemetryEvent>,
     next_seq: u64,
     dropped: u64,
+    /// Keys of per-item milestones (`evt` plus `evt_key`) not yet sent, per name.
+    batches: std::collections::BTreeMap<String, Vec<String>>,
 }
+
+/// Keys per batch event: a batch is sent when it holds this many, or when the queue has been
+/// idle for [`BATCH_IDLE`]. Nothing is shed: thousands of per-route messages become a few events.
+const BATCH_KEYS: usize = 256;
+/// How long an idle queue waits before it sends a partial batch.
+const BATCH_IDLE: Duration = Duration::from_millis(100);
 
 impl EventQueue {
     fn cap(&self) -> usize {
@@ -133,6 +141,50 @@ impl EventQueue {
         self.notify.notify_one();
     }
 
+    /// Adds `key` to the batch of milestone `name`; a full batch becomes one event now.
+    fn batch(&self, name: &str, key: String) {
+        let full = {
+            let mut st = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let v = st.batches.entry(name.to_string()).or_default();
+            v.push(key);
+            (v.len() >= BATCH_KEYS).then(|| std::mem::take(v))
+        };
+        if let Some(keys) = full {
+            self.push(batch_event(name, &keys), None);
+        } else {
+            self.notify.notify_one();
+        }
+    }
+
+    /// Turns every pending batch into an event.
+    fn flush_batches(&self) {
+        let all: Vec<(String, Vec<String>)> = {
+            let mut st = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::mem::take(&mut st.batches)
+                .into_iter()
+                .filter(|(_, v)| !v.is_empty())
+                .collect()
+        };
+        for (name, keys) in all {
+            self.push(batch_event(&name, &keys), None);
+        }
+    }
+
+    fn has_batches(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .batches
+            .values()
+            .any(|v| !v.is_empty())
+    }
+
     fn pop(&self) -> Option<TelemetryEvent> {
         self.state
             .lock()
@@ -146,8 +198,28 @@ impl EventQueue {
             if let Some(e) = self.pop() {
                 return e;
             }
-            self.notify.notified().await;
+            if self.has_batches() {
+                if tokio::time::timeout(BATCH_IDLE, self.notify.notified())
+                    .await
+                    .is_err()
+                {
+                    self.flush_batches();
+                }
+            } else {
+                self.notify.notified().await;
+            }
         }
+    }
+}
+
+/// The batch milestone: `count` keys, newline-joined in `keys` (#2035).
+fn batch_event(name: &str, keys: &[String]) -> EventKind {
+    EventKind::Milestone {
+        name: name.to_string(),
+        fields: vec![
+            ("count".to_string(), keys.len().to_string()),
+            ("keys".to_string(), keys.join("\n")),
+        ],
     }
 }
 
@@ -209,6 +281,7 @@ impl<S: tracing::Subscriber> Layer<S> for ForwardingLayer {
         let mut visitor = FieldVisitor::default();
         event.record(&mut visitor);
         let visitor_evt = visitor.evt.take();
+        let visitor_key = visitor.evt_key.take();
         let entry = LogEntry {
             timestamp_ms: now_ms(),
             level: to_level(*event.metadata().level()),
@@ -217,17 +290,19 @@ impl<S: tracing::Subscriber> Layer<S> for ForwardingLayer {
             message: visitor.message.unwrap_or_default(),
             fields: visitor.fields,
         };
-        // A tracing event marked `evt = "name"` is also a typed milestone (#2035).
-        if let Some(name) = visitor_evt
-            && let Some(q) = EVENTS.get()
-        {
-            q.push(
-                EventKind::Milestone {
-                    name,
-                    fields: entry.fields.clone(),
-                },
-                None,
-            );
+        // A tracing event marked `evt = "name"` is also a typed milestone (#2035); with an
+        // `evt_key` it is a per-item milestone, batched and never shed.
+        if let (Some(name), Some(q)) = (visitor_evt, EVENTS.get()) {
+            match visitor_key {
+                Some(key) => q.batch(&name, key),
+                None => q.push(
+                    EventKind::Milestone {
+                        name,
+                        fields: entry.fields.clone(),
+                    },
+                    None,
+                ),
+            }
         }
         // Non-blocking: a full queue drops the oldest entry rather than
         // stalling whatever code just emitted a tracing event.
@@ -239,6 +314,8 @@ impl<S: tracing::Subscriber> Layer<S> for ForwardingLayer {
 struct FieldVisitor {
     /// The `evt` field, quotes trimmed: the milestone name, kept out of `fields`.
     evt: Option<String>,
+    /// The `evt_key` field: the item a per-item milestone is about.
+    evt_key: Option<String>,
     message: Option<String>,
     fields: Vec<(String, String)>,
 }
@@ -250,6 +327,8 @@ impl tracing::field::Visit for FieldVisitor {
             self.message = Some(text);
         } else if field.name() == "evt" {
             self.evt = Some(text.trim_matches('"').to_string());
+        } else if field.name() == "evt_key" {
+            self.evt_key = Some(text.trim_matches('"').to_string());
         } else {
             self.fields.push((field.name().to_string(), text));
         }
@@ -476,5 +555,41 @@ mod queue_tests {
         tokio::task::yield_now().await;
         q.push(entry("hi"));
         assert_eq!(h.await.unwrap(), "hi");
+    }
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+
+    fn keys_of(e: &TelemetryEvent) -> Vec<String> {
+        let EventKind::Milestone { fields, .. } = &e.kind else {
+            panic!("not a milestone: {e:?}");
+        };
+        fields
+            .iter()
+            .find(|(k, _)| k == "keys")
+            .map_or_else(Vec::new, |(_, v)| v.lines().map(str::to_string).collect())
+    }
+
+    /// 300 per-item milestones are 2 events, in order, none lost (#2035).
+    #[test]
+    fn many_keys_become_a_few_events_and_none_is_shed() {
+        let q = EventQueue::default();
+        for i in 0..300 {
+            q.batch("route-learned", format!("10.0.{}.{}/32", i / 256, i % 256));
+        }
+        let first = q.pop().expect("a full batch is sent at once");
+        assert_eq!(keys_of(&first).len(), BATCH_KEYS);
+        assert!(q.pop().is_none());
+        assert!(q.has_batches());
+        q.flush_batches();
+        let rest = q.pop().expect("the idle flush sends the remainder");
+        let mut all = keys_of(&first);
+        all.extend(keys_of(&rest));
+        assert_eq!(all.len(), 300);
+        assert_eq!(all[299], "10.0.1.43/32");
+        assert!(!q.has_batches());
+        assert_eq!(first.source_seq + 1, rest.source_seq, "gap-free numbering");
     }
 }

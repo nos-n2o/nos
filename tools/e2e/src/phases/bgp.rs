@@ -2316,7 +2316,8 @@ pub async fn policy(w: &mut World) -> anyhow::Result<()> {
 async fn policy_in_place(w: &World, reject_file: &str) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let (flaps_a, flaps_b) = (a.bgp_flaps().await?, b.bgp_flaps().await?);
-    let gone = format!("loc-rib route for {REDISTRIBUTE_PREFIX} withdrawn");
+    let gone =
+        crate::events::RouteQ::keys("loc-rib-route-withdrawn", [REDISTRIBUTE_PREFIX.to_string()]);
     let import = [
         "--policy-name",
         "reject-redistribute-prefix",
@@ -2331,14 +2332,14 @@ async fn policy_in_place(w: &World, reject_file: &str) -> anyhow::Result<()> {
     let (applied, refresh, withdrawn) = (
         b.count(&in_place(IP_A.s(), "import")),
         b.count("sent route refresh request"),
-        b.count(&gone),
+        b.count_route(&gone),
     );
     b.provision(&import).await?;
     b.wait_new(&in_place(IP_A.s(), "import"), applied, 30)
         .await?;
     b.wait_new("sent route refresh request", refresh, 30)
         .await?;
-    b.wait_new(&gone, withdrawn, 30).await?;
+    b.wait_n_route(&gone, withdrawn, 30).await?;
 
     log("in place: loosening it brings the route back from a new route refresh");
     refresh_gap().await;
@@ -2351,7 +2352,7 @@ async fn policy_in_place(w: &World, reject_file: &str) -> anyhow::Result<()> {
     b.assert_no_flap(&flaps_b).await?;
 
     log("in place: router-a's export policy withdraws the prefix from router-b, accept-all re-announces it");
-    let (applied, withdrawn) = (a.count(&in_place(IP_B.s(), "export")), b.count(&gone));
+    let (applied, withdrawn) = (a.count(&in_place(IP_B.s(), "export")), b.count_route(&gone));
     let deny_file = policy_file("reject-export-all", "reject\n")?;
     let mut deny: Vec<&str> = redistribute();
     deny.extend([
@@ -2365,7 +2366,7 @@ async fn policy_in_place(w: &World, reject_file: &str) -> anyhow::Result<()> {
     a.provision(&deny).await?;
     a.wait_new(&in_place(IP_B.s(), "export"), applied, 30)
         .await?;
-    b.wait_new(&gone, withdrawn, 30).await?;
+    b.wait_n_route(&gone, withdrawn, 30).await?;
     let (applied, learned_before) = (a.count(&in_place(IP_B.s(), "export")), b.count(&learned()));
     a.provision(&redistribute()).await?;
     a.wait_new(&in_place(IP_B.s(), "export"), applied, 30)
@@ -2963,7 +2964,8 @@ pub async fn next_hop_reachability(w: &mut World) -> anyhow::Result<()> {
 /// Flapped through router-a's redistribute policy, like `redistribute-policy`.
 pub async fn mrai(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
-    let withdrawn = format!("loc-rib route for {REDISTRIBUTE_PREFIX} withdrawn");
+    let withdrawn =
+        crate::events::RouteQ::keys("loc-rib-route-withdrawn", [REDISTRIBUTE_PREFIX.to_string()]);
     let file = policy_file(
         "reject-for-mrai",
         &format!("if this.prefix in {REDISTRIBUTE_PREFIX}:\n    reject\nelse:\n    accept\n"),
@@ -2995,9 +2997,9 @@ pub async fn mrai(w: &mut World) -> anyhow::Result<()> {
     let first = b.events.next(first_cur, "first learn", 60, learn).await?;
 
     log("withdrawing the prefix: must reach router-b at once, not after the mrai");
-    let withdrawn_before = b.count(&withdrawn);
+    let withdrawn_before = b.count_route(&withdrawn);
     a.provision(&reject).await?;
-    b.wait_new(&withdrawn, withdrawn_before, 10).await?;
+    b.wait_n_route(&withdrawn, withdrawn_before, 10).await?;
 
     log("re-advertising the prefix: must be held back until the mrai elapses");
     let second_cur = b.events.cursor();
@@ -3021,7 +3023,8 @@ pub async fn mrai(w: &mut World) -> anyhow::Result<()> {
 /// penalty decays below reuse and the route is released.
 pub async fn damping(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
-    let withdrawn = format!("loc-rib route for {REDISTRIBUTE_PREFIX} withdrawn");
+    let withdrawn =
+        crate::events::RouteQ::keys("loc-rib-route-withdrawn", [REDISTRIBUTE_PREFIX.to_string()]);
     let file = policy_file(
         "reject-for-damping",
         &format!("if this.prefix in {REDISTRIBUTE_PREFIX}:\n    reject\nelse:\n    accept\n"),
@@ -3051,10 +3054,10 @@ pub async fn damping(w: &mut World) -> anyhow::Result<()> {
         "--damping-max-suppress",
         "40",
     ]);
-    let (est, own_withdrawn) = (a.count_established(), a.count(&withdrawn));
+    let (est, own_withdrawn) = (a.count_established(), a.count_route(&withdrawn));
     a.provision(&a_damped).await?;
     reestablished(a, est).await?;
-    a.wait_new(&withdrawn, own_withdrawn, 30).await?;
+    a.wait_n_route(&withdrawn, own_withdrawn, 30).await?;
 
     log("flapping router-b's prefix three times: router-a must suppress it");
     let suppressed = format!("route suppressed by flap damping.*{REDISTRIBUTE_PREFIX}");
@@ -3063,9 +3066,9 @@ pub async fn damping(w: &mut World) -> anyhow::Result<()> {
         let learned_before = a.count(&learned());
         b.provision(&accept).await?;
         a.wait_new(&learned(), learned_before, 30).await?;
-        let withdrawn_before = a.count(&withdrawn);
+        let withdrawn_before = a.count_route(&withdrawn);
         b.provision(&reject).await?;
-        a.wait_new(&withdrawn, withdrawn_before, 30).await?;
+        a.wait_n_route(&withdrawn, withdrawn_before, 30).await?;
     }
     a.wait_new(&suppressed, suppressed_before, 10).await?;
 
@@ -3598,9 +3601,17 @@ pub async fn as4(w: &mut World) -> anyhow::Result<()> {
     a.established().await?;
 
     log("receive: ExaBGP's 2-byte AS_PATH + AS4_PATH must merge into the real path");
-    a.wait(&format!(
-        "loc-rib best path for {AS4_LEARNED_PREFIX} updated .*as_path=\\[{ASN_G}, {AS4_HIDDEN_ASN}\\]"
-    ))
+    a.wait_n_route(
+        &crate::events::RouteQ::keys(
+            "loc-rib-best-path-updated",
+            [
+                format!("{AS4_LEARNED_PREFIX} "),
+                format!("as_path=[{ASN_G}, {AS4_HIDDEN_ASN}]"),
+            ],
+        ),
+        0,
+        60,
+    )
     .await?;
 
     log("receive: ATOMIC_AGGREGATE kept, AGGREGATOR merged with AS4_AGGREGATOR");
@@ -3684,9 +3695,14 @@ pub async fn malformed_update(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
     a.established().await?;
     let established = a.count_established();
-    a.wait(&format!(
-        "loc-rib best path for {AS4_LEARNED_PREFIX} updated"
-    ))
+    a.wait_n_route(
+        &crate::events::RouteQ::keys(
+            "loc-rib-best-path-updated",
+            [format!("{AS4_LEARNED_PREFIX} ")],
+        ),
+        0,
+        60,
+    )
     .await?;
     a.wait("treating announced routes as withdrawn").await?;
     a.wait_pat(
@@ -3816,8 +3832,12 @@ pub async fn route_refresh_stale(w: &mut World) -> anyhow::Result<()> {
     a.established().await?;
     let established = a.count_established();
     let expired = "bgp: route refresh stale timer expired";
-    a.wait(&format!("loc-rib best path for {RR_STALE_PURGED} updated"))
-        .await?;
+    a.wait_n_route(
+        &crate::events::RouteQ::keys("loc-rib-best-path-updated", [format!("{RR_STALE_PURGED} ")]),
+        0,
+        60,
+    )
+    .await?;
     a.wait_pat(
         crate::events::Cursor::START,
         pat("bgp-received-borr", &[kv("peer", &IP_G.to_string())]),
@@ -3914,8 +3934,12 @@ pub async fn unnegotiated_family(w: &mut World) -> anyhow::Result<()> {
     let established = a.count_established();
     // The control follows the ignored batches on the same session, so once it
     // is learned they have been processed.
-    a.wait(&format!("loc-rib best path for {UNNEG_CONTROL} updated"))
-        .await?;
+    a.wait_n_route(
+        &crate::events::RouteQ::keys("loc-rib-best-path-updated", [format!("{UNNEG_CONTROL} ")]),
+        0,
+        60,
+    )
+    .await?;
     a.wait(&format!(
         "family not negotiated on this session, ignored peer={IP_G}"
     ))
@@ -4061,9 +4085,18 @@ pub async fn confederation(w: &mut World) -> anyhow::Result<()> {
     let established = a.count_established();
 
     log("ExaBGP's route reaches router-b behind router-a's member AS, as a confed segment");
-    b.wait(&format!(
-        "loc-rib best path for {CONFED_LEARNED_PREFIX} updated .*as_path=\\[({CONFED_ASN_A}), {ASN_G}\\] .*next_hop=Some({IP_G})"
-    ))
+    b.wait_n_route(
+        &crate::events::RouteQ::keys(
+            "loc-rib-best-path-updated",
+            [
+                format!("{CONFED_LEARNED_PREFIX} "),
+                format!("as_path=[({CONFED_ASN_A}), {ASN_G}]"),
+                format!("next_hop=Some({IP_G})"),
+            ],
+        ),
+        0,
+        60,
+    )
     .await?;
     log("router-b's route reaches router-a as a confed segment");
     a.wait(&format!("{} .*as_path=\\[({CONFED_ASN_B})\\]", loc_rib()))
@@ -4181,9 +4214,17 @@ pub async fn local_as(w: &mut World) -> anyhow::Result<()> {
     a.wait_pat(crate::events::Cursor::START, &est, 60).await?;
 
     log("inbound: LOCAL_AS is prepended to ExaBGP's path");
-    a.wait(&format!(
-        "loc-rib best path for {LOCAL_AS_LEARNED_PREFIX} updated .*as_path=\\[{LOCAL_AS}, {ASN_G}\\]"
-    ))
+    a.wait_n_route(
+        &crate::events::RouteQ::keys(
+            "loc-rib-best-path-updated",
+            [
+                format!("{LOCAL_AS_LEARNED_PREFIX} "),
+                format!("as_path=[{LOCAL_AS}, {ASN_G}]"),
+            ],
+        ),
+        0,
+        60,
+    )
     .await?;
     log("a path holding LOCAL_AS from this peer is a loop");
     a.wait(&format!(
@@ -4213,9 +4254,14 @@ pub async fn local_as(w: &mut World) -> anyhow::Result<()> {
         .await?;
     a.wait_n_pat(crate::events::Cursor::START, &est, (est_before) + 1, 60)
         .await?;
-    let unchanged =
-        format!("loc-rib best path for {LOCAL_AS_LEARNED_PREFIX} updated .*as_path=\\[{ASN_G}\\]");
-    a.wait_new(&unchanged, 0, 30).await?;
+    let unchanged = crate::events::RouteQ::keys(
+        "loc-rib-best-path-updated",
+        [
+            format!("{LOCAL_AS_LEARNED_PREFIX} "),
+            format!("as_path=[{ASN_G}]"),
+        ],
+    );
+    a.wait_n_route(&unchanged, 0, 30).await?;
 
     log("replace-as: ExaBGP parses [LOCAL_AS] alone, ASN_A nowhere");
     let only = format!("as-path .* len 0x06 payload 0201 0000 {LOCAL_AS:04X}");
@@ -4231,9 +4277,17 @@ pub async fn local_as(w: &mut World) -> anyhow::Result<()> {
     .await?;
     a.wait_n_pat(crate::events::Cursor::START, &est, (est_before) + 1, 60)
         .await?;
-    a.wait(&format!(
-        "loc-rib best path for {LOCAL_AS_FORGED_PREFIX} updated .*as_path=\\[{FORGED_FIRST_AS}\\]"
-    ))
+    a.wait_n_route(
+        &crate::events::RouteQ::keys(
+            "loc-rib-best-path-updated",
+            [
+                format!("{LOCAL_AS_FORGED_PREFIX} "),
+                format!("as_path=[{FORGED_FIRST_AS}]"),
+            ],
+        ),
+        0,
+        60,
+    )
     .await
 }
 
@@ -4328,13 +4382,22 @@ pub async fn add_path(w: &mut World) -> anyhow::Result<()> {
         ))
         .await?;
     }
-    let best =
-        |med: u32| format!("loc-rib best path for {ADD_PATH_PREFIX} updated .*med=Some({med})");
-    a.wait(&best(ADD_PATH_MED_2)).await?;
+    let best = |med: u32| {
+        crate::events::RouteQ::keys(
+            "loc-rib-best-path-updated",
+            [format!("{ADD_PATH_PREFIX} "), format!("med=Some({med})")],
+        )
+    };
+    a.wait_n_route(&best(ADD_PATH_MED_2), 0, 60).await?;
     log("path 1's eBGP LOCAL_PREF 1000 is ignored (RFC 4271 §5.1.5, #601)");
-    a.wait(&format!(
-        "loc-rib best path for {ADD_PATH_PREFIX} updated .*local_pref=100"
-    ))
+    a.wait_n_route(
+        &crate::events::RouteQ::keys(
+            "loc-rib-best-path-updated",
+            [format!("{ADD_PATH_PREFIX} "), "local_pref=100".to_string()],
+        ),
+        0,
+        60,
+    )
     .await?;
     a.assert_absent(
         &format!("best path for {ADD_PATH_PREFIX} updated .*local_pref=1000"),
@@ -4344,9 +4407,10 @@ pub async fn add_path(w: &mut World) -> anyhow::Result<()> {
 
     log("withdrawing path 2 alone: path 1 takes over, the prefix stays");
     let established = a.count_established();
-    let withdrawn = format!("loc-rib route for {ADD_PATH_PREFIX} withdrawn");
-    let back_to_1 = a.count(&best(ADD_PATH_MED_1));
-    let withdrawn_base = a.count(&withdrawn);
+    let withdrawn =
+        crate::events::RouteQ::keys("loc-rib-route-withdrawn", [ADD_PATH_PREFIX.to_string()]);
+    let back_to_1 = a.count_route(&best(ADD_PATH_MED_1));
+    let withdrawn_base = a.count_route(&withdrawn);
     exabgp_api(
         w,
         &format!("withdraw route {ADD_PATH_PREFIX} next-hop {IP_G} path-information 2"),
@@ -4356,8 +4420,8 @@ pub async fn add_path(w: &mut World) -> anyhow::Result<()> {
         "withdrew path for {ADD_PATH_PREFIX} from adj-rib-in peer={IP_G} path_id=2"
     ))
     .await?;
-    a.wait_new(&best(ADD_PATH_MED_1), back_to_1, 30).await?;
-    a.assert_absent(&withdrawn, withdrawn_base).await?;
+    a.wait_n_route(&best(ADD_PATH_MED_1), back_to_1, 30).await?;
+    a.assert_count_route(&withdrawn, withdrawn_base)?;
     anyhow::ensure!(
         a.count_established() == established,
         "withdrawing one path reset the session"
@@ -4455,14 +4519,15 @@ async fn add_path_send(w: &mut World) -> anyhow::Result<()> {
         add_path_community(1)
     );
     // #839: baselines taken here, not 0: earlier phases log the same prefix.
-    let loc_gone = format!("loc-rib route for {ADD_PATH_PREFIX} withdrawn");
+    let loc_gone =
+        crate::events::RouteQ::keys("loc-rib-route-withdrawn", [ADD_PATH_PREFIX.to_string()]);
     let withdrew = format!("withdrew path for {ADD_PATH_PREFIX} from adj-rib-in peer={IP_A}");
     let withdrew_2 = format!("{withdrew} path_id=2");
     let n_withdrew_1 = b.count(&format!("{withdrew} path_id=1"));
     let (n_learned, n_path_1) = (b.count(&any_learned), b.count(&path_1));
     let (n_withdrew, n_loc_gone, n_withdrew_2) = (
         b.count_fresh(&withdrew).await,
-        b.count(&loc_gone),
+        b.count_route(&loc_gone),
         b.count(&withdrew_2),
     );
     // The End-of-RIB follows router-a's initial updates.
@@ -4493,7 +4558,7 @@ async fn add_path_send(w: &mut World) -> anyhow::Result<()> {
     .await?;
     b.wait_new(&format!("{withdrew} path_id=1"), n_withdrew_1, 30)
         .await?;
-    b.assert_absent(&loc_gone, n_loc_gone).await?;
+    b.assert_count_route(&loc_gone, n_loc_gone)?;
     b.assert_absent(&withdrew_2, n_withdrew_2).await?;
     Ok(())
 }
@@ -14937,7 +15002,8 @@ pub async fn bgp_route_tag(w: &mut World) -> anyhow::Result<()> {
     expect_route_tag(b, REDISTRIBUTE_PREFIX, Some(IP_A.s()), None).await?;
 
     log("restoring router-b's config and router-a's untagged redistribution");
-    let withdrawn = format!("loc-rib route for {ROUTE_TAG_PREFIX_B} withdrawn");
+    let withdrawn =
+        crate::events::RouteQ::keys("loc-rib-route-withdrawn", [ROUTE_TAG_PREFIX_B.to_string()]);
     let removed = RoutePat {
         prefix: ROUTE_TAG_PREFIX_B,
         installed: false,
@@ -14946,13 +15012,13 @@ pub async fn bgp_route_tag(w: &mut World) -> anyhow::Result<()> {
         backup: None,
         discard: None,
     };
-    let (withdrawn_n, removed_n) = (a.count(&withdrawn), a.events.cursor());
+    let (withdrawn_n, removed_n) = (a.count_route(&withdrawn), a.events.cursor());
     b.edit(|config| {
         *config = saved;
         Ok(())
     })
     .await?;
-    a.wait_new(&withdrawn, withdrawn_n, 60).await?;
+    a.wait_n_route(&withdrawn, withdrawn_n, 60).await?;
     a.wait_route_pat(removed_n, &removed, 60).await?;
     // The tag change re-sends the route: waited for here, so that UPDATE does
     // not land in the next phase's quiet window.
@@ -15057,9 +15123,14 @@ pub async fn bgp_v6_over_v4(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     let v6_added = a.count_route(&crate::events::RouteQ::new(V6_OVER_V4_PREFIX, true));
-    a.wait(&format!(
-        "loc-rib best path for {V6_OVER_V4_PREFIX} updated"
-    ))
+    a.wait_n_route(
+        &crate::events::RouteQ::keys(
+            "loc-rib-best-path-updated",
+            [format!("{V6_OVER_V4_PREFIX} ")],
+        ),
+        0,
+        60,
+    )
     .await?;
     a.wait(&format!(
         "ipv6 route over an ipv4 next hop not installed: .* prefix={V6_OVER_V4_PREFIX}"
@@ -15084,8 +15155,12 @@ pub async fn bgp_v6_over_v4(w: &mut World) -> anyhow::Result<()> {
         &["global", "rib", "del", "-a", "ipv6", V6_OVER_V4_PREFIX],
     )
     .await?;
-    a.wait(&format!("loc-rib route for {V6_OVER_V4_PREFIX} withdrawn"))
-        .await
+    a.wait_n_route(
+        &crate::events::RouteQ::keys("loc-rib-route-withdrawn", [V6_OVER_V4_PREFIX.to_string()]),
+        0,
+        60,
+    )
+    .await
 }
 
 /// The `macs[]` entry of a `show fdb` body for `mac`.
