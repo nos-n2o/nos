@@ -2718,7 +2718,7 @@ fn emit_route(
     more: RouteMore,
 ) {
     let (source, backup, discard, next_hops) = add.unwrap_or_default();
-    nos_log_client::emit(nos_proto::EventKind::RouteChanged {
+    nos_log_client::emit_route_change(nos_proto::RouteChange {
         table_id,
         prefix: prefix.to_string(),
         installed,

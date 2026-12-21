@@ -91,6 +91,8 @@ struct EventState {
     dropped: u64,
     /// Keys of per-item milestones (`evt` plus `evt_key`) not yet sent, per name.
     batches: std::collections::BTreeMap<String, Vec<String>>,
+    /// Route changes not yet sent (`emit_route_change`), oldest first.
+    routes: Vec<nos_proto::RouteChange>,
 }
 
 /// Keys per batch event: a batch is sent when it holds this many, or when the queue has been
@@ -107,7 +109,13 @@ impl EventQueue {
             .unwrap_or(EVENT_CAPACITY)
     }
 
+    /// Pushes `kind` after everything batched before it, so the order of events is kept.
     fn push(&self, kind: EventKind, commit: Option<u64>) {
+        self.flush_batches();
+        self.push_now(kind, commit);
+    }
+
+    fn push_now(&self, kind: EventKind, commit: Option<u64>) {
         let cap = self.cap();
         let mut st = self
             .state
@@ -153,7 +161,7 @@ impl EventQueue {
             (v.len() >= BATCH_KEYS).then(|| std::mem::take(v))
         };
         if let Some(keys) = full {
-            self.push(batch_event(name, &keys), None);
+            self.push_now(batch_event(name, &keys), None);
         } else {
             self.notify.notify_one();
         }
@@ -161,18 +169,43 @@ impl EventQueue {
 
     /// Turns every pending batch into an event.
     fn flush_batches(&self) {
-        let all: Vec<(String, Vec<String>)> = {
+        let (all, routes): (Vec<(String, Vec<String>)>, Vec<nos_proto::RouteChange>) = {
             let mut st = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            std::mem::take(&mut st.batches)
-                .into_iter()
-                .filter(|(_, v)| !v.is_empty())
-                .collect()
+            (
+                std::mem::take(&mut st.batches)
+                    .into_iter()
+                    .filter(|(_, v)| !v.is_empty())
+                    .collect(),
+                std::mem::take(&mut st.routes),
+            )
         };
+        // ponytail: batched milestones and route changes go out before the event that
+        // triggered the flush; between the two kinds the order is by flush, not by emit.
         for (name, keys) in all {
-            self.push(batch_event(&name, &keys), None);
+            self.push_now(batch_event(&name, &keys), None);
+        }
+        if !routes.is_empty() {
+            self.push_now(EventKind::RouteChangedBatch { changes: routes }, None);
+        }
+    }
+
+    /// Adds one route change to the pending batch; a full batch becomes one event now.
+    fn route(&self, change: nos_proto::RouteChange) {
+        let full = {
+            let mut st = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            st.routes.push(change);
+            (st.routes.len() >= BATCH_KEYS).then(|| std::mem::take(&mut st.routes))
+        };
+        if let Some(changes) = full {
+            self.push_now(EventKind::RouteChangedBatch { changes }, None);
+        } else {
+            self.notify.notify_one();
         }
     }
 
@@ -183,6 +216,16 @@ impl EventQueue {
             .batches
             .values()
             .any(|v| !v.is_empty())
+    }
+
+    fn has_pending(&self) -> bool {
+        self.has_batches()
+            || !self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .routes
+                .is_empty()
     }
 
     fn pop(&self) -> Option<TelemetryEvent> {
@@ -198,7 +241,7 @@ impl EventQueue {
             if let Some(e) = self.pop() {
                 return e;
             }
-            if self.has_batches() {
+            if self.has_pending() {
                 if tokio::time::timeout(BATCH_IDLE, self.notify.notified())
                     .await
                     .is_err()
@@ -237,6 +280,15 @@ pub fn emit(kind: EventKind) {
 pub fn emit_at(commit: u64, kind: EventKind) {
     if let Some(q) = EVENTS.get() {
         q.push(kind, Some(commit));
+    }
+}
+
+/// Emits one kernel route change, batched with its neighbours (`RouteChangedBatch`): a burst of
+/// thousands of changes is a few events and none is shed (#2035). Order against every other event
+/// is kept: any other event first sends the pending batch.
+pub fn emit_route_change(change: nos_proto::RouteChange) {
+    if let Some(q) = EVENTS.get() {
+        q.route(change);
     }
 }
 
@@ -591,5 +643,43 @@ mod batch_tests {
         assert_eq!(all[299], "10.0.1.43/32");
         assert!(!q.has_batches());
         assert_eq!(first.source_seq + 1, rest.source_seq, "gap-free numbering");
+    }
+
+    /// Route changes batch in order, and another event first sends the pending batch.
+    #[test]
+    fn route_changes_are_batched_and_ordered_before_the_next_event() {
+        let q = EventQueue::default();
+        let change = |i: u32| nos_proto::RouteChange {
+            table_id: 1,
+            prefix: format!("10.0.{}.{}/32", i / 256, i % 256),
+            installed: true,
+            source: String::new(),
+            backup: false,
+            discard: false,
+            next_hops: 1,
+            gateway: String::new(),
+            tunnel: false,
+            replaced: false,
+            grouped: false,
+        };
+        for i in 0..300 {
+            q.route(change(i));
+        }
+        q.push(EventKind::DaemonReady, None);
+        let mut sizes = Vec::new();
+        let mut last = None;
+        while let Some(e) = q.pop() {
+            match e.kind {
+                EventKind::RouteChangedBatch { changes } => sizes.push(changes.len()),
+                EventKind::DaemonReady => last = Some(e.source_seq),
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(sizes, vec![BATCH_KEYS, 300 - BATCH_KEYS]);
+        assert_eq!(
+            last,
+            Some(3),
+            "the batches were sent before the event, numbering gap-free"
+        );
     }
 }

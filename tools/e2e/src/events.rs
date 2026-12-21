@@ -521,6 +521,30 @@ fn push(store: &Mutex<Store>, ev: TelemetryEvent, rx: Instant) {
     if let Some(f) = fault {
         s.fault.get_or_insert(f);
     }
+    // A route batch is stored as one `RouteChanged` per change, in order: phases match single
+    // route events. The batch itself passed the seq checks above; its parts carry no stamps.
+    if let EventKind::RouteChangedBatch { changes } = &ev.kind {
+        for c in changes {
+            let mut one = ev.clone();
+            one.seq = 0;
+            one.source_seq = 0;
+            one.kind = EventKind::RouteChanged {
+                table_id: c.table_id,
+                prefix: c.prefix.clone(),
+                installed: c.installed,
+                source: c.source.clone(),
+                backup: c.backup,
+                discard: c.discard,
+                next_hops: c.next_hops,
+                gateway: c.gateway.clone(),
+                tunnel: c.tunnel,
+                replaced: c.replaced,
+                grouped: c.grouped,
+            };
+            s.events.push(Rx { ev: one, rx });
+        }
+        return;
+    }
     s.events.push(Rx { ev, rx });
 }
 
@@ -616,6 +640,39 @@ mod tests {
             store: Arc::default(),
             task: tokio::spawn(async {}),
         }
+    }
+
+    #[tokio::test]
+    async fn a_route_batch_is_unpacked_in_order_and_stays_gap_free() {
+        let e = events();
+        let change = |p: &str, installed: bool| nos_proto::RouteChange {
+            table_id: 100,
+            prefix: p.into(),
+            installed,
+            source: String::new(),
+            backup: false,
+            discard: false,
+            next_hops: 1,
+            gateway: "10.0.0.1".into(),
+            tunnel: false,
+            replaced: false,
+            grouped: false,
+        };
+        e.feed(ev(
+            1,
+            1,
+            EventKind::RouteChangedBatch {
+                changes: vec![change("10.1.0.0/24", true), change("10.2.0.0/24", false)],
+            },
+        ));
+        e.feed(ev(2, 2, probe("after")));
+        let q = RouteQ::new("10.2.0.0/24", false).gateway("10.0.0.1");
+        assert_eq!(e.count_q(Cursor::START, &q), 1);
+        assert_eq!(
+            e.count_q(Cursor::START, &RouteQ::new("10.1.0.0/24", true)),
+            1
+        );
+        assert!(e.check().is_ok(), "source_seq 1 then 2: no gap");
     }
 
     #[tokio::test]
