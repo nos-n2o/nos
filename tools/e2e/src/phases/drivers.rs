@@ -915,7 +915,7 @@ pub async fn lacp(w: &mut World) -> anyhow::Result<()> {
                 crate::events::Cursor::START,
                 pat(
                     "enslaved-interface-to-bond",
-                    &[kv("interface", iface), kv("bond", "bond")],
+                    &[kv("interface", iface), kv("bond", "~bond")],
                 ),
             ));
         }
@@ -1049,7 +1049,7 @@ pub async fn lacp(w: &mut World) -> anyhow::Result<()> {
                 crate::events::Cursor::START,
                 pat(
                     "enslaved-interface-to-bond",
-                    &[kv("interface", iface), kv("bond", "bond")],
+                    &[kv("interface", iface), kv("bond", "~bond")],
                 ),
                 (base.next().unwrap_or(0)) + 1,
                 60,
@@ -1253,7 +1253,7 @@ pub async fn lacp(w: &mut World) -> anyhow::Result<()> {
         crate::events::Cursor::START,
         pat(
             "enslaved-interface-to-bond",
-            &[kv("interface", "eth2"), kv("bond", "bond")],
+            &[kv("interface", "eth2"), kv("bond", "~bond")],
         ),
     );
     let mut restore = lacp_flags(&["--lacp-rate", "fast"]);
@@ -1264,7 +1264,7 @@ pub async fn lacp(w: &mut World) -> anyhow::Result<()> {
         crate::events::Cursor::START,
         pat(
             "enslaved-interface-to-bond",
-            &[kv("interface", "eth2"), kv("bond", "bond")],
+            &[kv("interface", "eth2"), kv("bond", "~bond")],
         ),
         (rejoin_base) + 1,
         60,
@@ -1698,7 +1698,7 @@ async fn lacp_min_links(w: &World, both: &[&str]) -> anyhow::Result<()> {
         crate::events::Cursor::START,
         pat(
             "enslaved-interface-to-bond",
-            &[kv("interface", "eth1"), kv("bond", "bond")],
+            &[kv("interface", "eth1"), kv("bond", "~bond")],
         ),
     );
     let mut withdraw = lacp_flags(&["--lacp-rate", "fast"]);
@@ -1776,7 +1776,7 @@ async fn lacp_min_links(w: &World, both: &[&str]) -> anyhow::Result<()> {
         crate::events::Cursor::START,
         pat(
             "enslaved-interface-to-bond",
-            &[kv("interface", "eth1"), kv("bond", "bond")],
+            &[kv("interface", "eth1"), kv("bond", "~bond")],
         ),
         (enslave_base) + 1,
         60,
