@@ -67,9 +67,34 @@ pub fn local_route(sid: Ipv6Addr, table_id: u32, dev: u32, action: LocalAction) 
     r
 }
 
+/// `<sid>/128 via <gw> dev <oif>` in the main table: where the kernel looks
+/// an `seg6` encapsulation's outer destination up.
+#[must_use]
+pub fn main_route(sid: Ipv6Addr, gw: Ipv6Addr, oif: u32) -> RouteMessage {
+    RouteMessageBuilder::<Ipv6Addr>::new()
+        .destination_prefix(sid, 128)
+        .table_id(254)
+        .protocol(netlink_packet_route::route::RouteProtocol::Other(
+            SRV6_RTPROT,
+        ))
+        .gateway(gw)
+        .output_interface(oif)
+        .build()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_main_route_is_a_host_route_via_the_hop() {
+        let r = main_route("fc00::1".parse().unwrap(), "fe80::1".parse().unwrap(), 4);
+        assert_eq!(r.header.destination_prefix_length, 128);
+        assert_eq!(
+            r.header.protocol,
+            netlink_packet_route::route::RouteProtocol::Other(201)
+        );
+    }
 
     #[test]
     fn the_route_carries_the_encap_type_and_nested_encap() {

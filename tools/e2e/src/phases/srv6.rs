@@ -54,23 +54,26 @@ pub(super) fn pe_flags(n: usize) -> Vec<String> {
 
 /// The operator's part of an `SRv6` PE (docker mounts `/proc/sys` read-only, so
 /// `nos-ribd` only reads these): forwarding, `seg6_enabled` and the VRF strict
-/// mode End.DT46 needs.
+/// mode End.DT46 needs, and no reverse-path filter on the VRF devices created
+/// later (the decapsulated packet enters through the VRF device, its source is
+/// reached through the underlay).
 pub(super) async fn srv6_ready(w: &World, routers: &[&str]) -> anyhow::Result<()> {
     w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
-    for r in routers {
+    for (n, r) in routers.iter().enumerate() {
+        // The outer source address of H.Encaps.Red: a link-local one cannot
+        // source a packet to a global SID, so the underlay link gets one.
+        let script = format!(
+            "echo 1 > /proc/sys/net/ipv4/ip_forward; \
+             echo 1 > /proc/sys/net/ipv6/conf/all/forwarding; \
+             echo 1 > /proc/sys/net/ipv6/conf/all/seg6_enabled; \
+             echo 1 > /proc/sys/net/vrf/strict_mode; \
+             echo 0 > /proc/sys/net/ipv4/conf/default/rp_filter; \
+             echo 0 > /proc/sys/net/ipv4/conf/all/rp_filter; \
+             ip -6 addr add fd00:5::{}/128 dev eth0 nodad",
+            n + 1
+        );
         w.dock
-            .in_netns(
-                NETNS_HELPER_IMAGE,
-                r,
-                &[
-                    "sh",
-                    "-c",
-                    "echo 1 > /proc/sys/net/ipv4/ip_forward; \
-                     echo 1 > /proc/sys/net/ipv6/conf/all/forwarding; \
-                     echo 1 > /proc/sys/net/ipv6/conf/all/seg6_enabled; \
-                     echo 1 > /proc/sys/net/vrf/strict_mode",
-                ],
-            )
+            .in_netns(NETNS_HELPER_IMAGE, r, &["sh", "-c", &script])
             .await?;
     }
     Ok(())
@@ -186,11 +189,10 @@ pub async fn srv6_l3vpn(w: &mut World) -> anyhow::Result<()> {
         ka.contains("fc00:0:a:1::") && ka.contains("action End "),
         "router-a has no End SID:\n{ka}"
     );
+    let encap = format!("encap seg6 mode encap.red segs 1 [ {sid_b} ]");
     ensure!(
-        ka.contains(&format!(
-            "{} encap seg6 mode encap.red segs 1 [ {sid_b} ]",
-            L3_SUBNET_B.s()
-        )),
+        ka.lines()
+            .any(|l| l.starts_with(L3_SUBNET_B.s()) && l.contains(&encap)),
         "router-a's route to {} is not an encap.red toward {sid_b}:\n{ka}",
         L3_SUBNET_B.s()
     );
@@ -242,8 +244,8 @@ pub async fn srv6_l3vpn(w: &mut World) -> anyhow::Result<()> {
     }
     let ka = ip6_routes(w, "router-a").await?;
     ensure!(
-        !ka.contains(&sid_b),
-        "router-a still holds the route to {sid_b}:\n{ka}"
+        !ka.contains(&format!("encap seg6 mode encap.red segs 1 [ {sid_b} ]")),
+        "router-a still holds the steering route to {sid_b}:\n{ka}"
     );
     vpn_dp_teardown(w).await;
     Ok(())

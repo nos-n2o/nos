@@ -34,6 +34,9 @@ set routing-table red vpn srv6 locator loc1
 
 - Linux 5.14 or later with `CONFIG_IPV6_SEG6_LWTUNNEL`.
 - `nos-ribd` reads, and writes only when needed, `net.vrf.strict_mode=1` and `net.ipv6.conf.all.seg6_enabled=1`; set both with the container's sysctls when `/proc/sys` is read-only. Enable IPv6 forwarding.
+- Set `net.ipv4.conf.all.rp_filter` and `net.ipv4.conf.default.rp_filter` to 0 before the VRFs exist: the decapsulated packet enters through the VRF device and its source is reached through the underlay, so a strict filter drops it.
+- The underlay interface needs a global IPv6 address (it sources the outer packet; a link-local one cannot reach a global SID).
+- The kernel looks the outer destination of an `seg6` encapsulation up in the main table, not in the VRF: `nos-ribd` installs a `<SID>/128` route in the main table (protocol 201) for each SID it steers to; it is removed at the next resync once no route uses it.
 - The underlay must carry the locator routes (IS-IS here, or static routes): the PE resolves the remote SID, not its BGP next hop, to find the underlay hop.
 
 ## Check

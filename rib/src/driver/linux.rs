@@ -413,6 +413,9 @@ pub struct LinuxRibDriver {
     /// Per table id (the caller's): the `(table id, SID)` routes `sync_srv6`
     /// installed.
     srv6: Mutex<HashMap<u32, Vec<(u32, Ipv6Addr)>>>,
+    /// The remote SIDs reachable through the main table (the kernel looks an
+    /// `seg6` encapsulation's outer destination up there, not in the VRF).
+    srv6_main: Mutex<HashMap<Ipv6Addr, (Ipv6Addr, u32)>>,
     /// Per table id: the ILM entries `sync_ilm` last installed, by label.
     ilm: Mutex<HashMap<u32, BTreeMap<u32, Hops>>>,
     sysctl: Sysctl,
@@ -446,6 +449,7 @@ impl LinuxRibDriver {
             tunnels: Mutex::new(HashMap::new()),
             mpls: Mutex::new(HashMap::new()),
             srv6: Mutex::new(HashMap::new()),
+            srv6_main: Mutex::new(HashMap::new()),
             ilm: Mutex::new(HashMap::new()),
             sysctl: Sysctl::default(),
             keep_stale: AtomicBool::new(false),
@@ -945,6 +949,11 @@ impl LinuxRibDriver {
             return Ok(Placed::Skipped);
         }
         if labelled {
+            for h in &hops {
+                if let Some(sid) = h.srv6_sid() {
+                    self.reach_sid(sid, h).await;
+                }
+            }
             if hops.iter().any(|h| h.srv6_sid().is_some()) {
                 emit_route(
                     table_id,
@@ -1998,6 +2007,7 @@ impl RibDriver for LinuxRibDriver {
         table_name: &str,
         sids: &[srv6::LocalSid],
     ) -> Result<(), DriverError> {
+        self.gc_reach_sids().await;
         let caller = if sids.is_empty() {
             match table_registry::lookup_table_id(&self.registry_path, table_name) {
                 Some(id) => id,
@@ -2092,6 +2102,61 @@ impl RibDriver for LinuxRibDriver {
 }
 
 impl LinuxRibDriver {
+    /// The kernel looks the outer destination of an `seg6` encapsulation up
+    /// in the main table, whatever the VRF of the route: a route to the SID
+    /// `via` the hop is installed there (protocol 201, like the local SIDs).
+    // ponytail: removed at the next `sync_srv6` once no hop uses the SID.
+    async fn reach_sid(&self, sid: Ipv6Addr, hop: &NextHop) {
+        let (IpAddr::V6(gw), Some(oif)) = (hop.gateway, hop.interface_id) else {
+            return;
+        };
+        if self.srv6_main.lock().unwrap().get(&sid) == Some(&(gw, oif)) {
+            return;
+        }
+        let msg = srv6::main_route(sid, gw, oif);
+        match self.handle.route().add(msg).replace().execute().await {
+            Ok(()) => {
+                self.srv6_main.lock().unwrap().insert(sid, (gw, oif));
+            }
+            Err(e) => warn!(%sid, error = %e, "failed to install the route to a remote srv6 sid"),
+        }
+    }
+
+    /// Removes the main-table routes of the SIDs no installed hop uses.
+    async fn gc_reach_sids(&self) {
+        let used: HashSet<Ipv6Addr> = self
+            .installed
+            .lock()
+            .unwrap()
+            .values()
+            .flat_map(|slots| slots.values())
+            .flatten()
+            .filter_map(NextHop::srv6_sid)
+            .collect();
+        let stale: Vec<(Ipv6Addr, (Ipv6Addr, u32))> = self
+            .srv6_main
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(sid, _)| !used.contains(sid))
+            .map(|(s, v)| (*s, *v))
+            .collect();
+        for (sid, (gw, oif)) in stale {
+            let r = self
+                .handle
+                .route()
+                .del(srv6::main_route(sid, gw, oif))
+                .execute()
+                .await;
+            if r.is_ok()
+                || matches!(&r, Err(rtnetlink::Error::NetlinkError(e))
+                    if e.raw_code() == -ESRCH || e.raw_code() == -ENOENT)
+            {
+                self.srv6_main.lock().unwrap().remove(&sid);
+            }
+        }
+    }
+
     /// `sync_ilm` with the startup hold explicit (#1897): `teardown` passes
     /// `false`, so every entry goes. Installs or replaces what changed and
     /// removes what is not wanted, except, under the hold, a predecessor's
