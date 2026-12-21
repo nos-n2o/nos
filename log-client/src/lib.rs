@@ -287,6 +287,14 @@ pub fn emit_at(commit: u64, kind: EventKind) {
     }
 }
 
+/// Emits one per-item milestone `name` for `key` (batched like `evt_key`, never shed). For
+/// code that has no tracing call to tag (#2035).
+pub fn emit_keyed(name: &str, key: String) {
+    if let Some(q) = EVENTS.get() {
+        q.batch(name, key);
+    }
+}
+
 /// Emits one kernel route change, batched with its neighbours (`RouteChangedBatch`): a burst of
 /// thousands of changes is a few events and none is shed (#2035). Order against every other event
 /// is kept: any other event first sends the pending batch.

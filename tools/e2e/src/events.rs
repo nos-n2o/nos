@@ -489,6 +489,9 @@ impl Gap {
     }
 }
 
+/// Batched milestones the harness unpacks into one event per key line (their keys are `k=v ...`).
+const EXPAND: &[&str] = &["rib-kernel-applied"];
+
 fn push(store: &Mutex<Store>, ev: TelemetryEvent, rx: Instant) {
     let mut s = store.lock().unwrap();
     // A reconnect re-reads the backlog after the cursor; skip what we have.
@@ -523,6 +526,28 @@ fn push(store: &Mutex<Store>, ev: TelemetryEvent, rx: Instant) {
     }
     if let Some(f) = fault {
         s.fault.get_or_insert(f);
+    }
+    // A batched milestone of an `EXPAND` name is stored as one milestone per key line, its
+    // `k=v` tokens as fields: phases wait on, count and order single events (#2035).
+    if let EventKind::Milestone { name, fields } = &ev.kind
+        && EXPAND.contains(&name.as_str())
+        && let Some((_, keys)) = fields.iter().find(|(k, _)| k == "keys")
+    {
+        for line in keys.lines() {
+            let mut one = ev.clone();
+            one.seq = 0;
+            one.source_seq = 0;
+            one.kind = EventKind::Milestone {
+                name: name.clone(),
+                fields: line
+                    .split(' ')
+                    .filter_map(|t| t.split_once('='))
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+            };
+            s.events.push(Rx { ev: one, rx });
+        }
+        return;
     }
     // A route batch is stored as one `RouteChanged` per change, in order: phases match single
     // route events. The batch itself passed the seq checks above; its parts carry no stamps.
@@ -686,6 +711,47 @@ mod tests {
             1
         );
         assert!(e.check().is_ok(), "source_seq 1 then 2: no gap");
+    }
+
+    #[tokio::test]
+    async fn a_batched_milestone_is_unpacked_into_one_event_per_key() {
+        let e = events();
+        e.feed(ev(
+            1,
+            1,
+            EventKind::Milestone {
+                name: "rib-kernel-applied".into(),
+                fields: vec![
+                    ("count".into(), "2".into()),
+                    (
+                        "keys".into(),
+                        "table=rt1 routes=3\ntable=rt1 routes=0".into(),
+                    ),
+                ],
+            },
+        ));
+        let want = |r: &str| {
+            vec![
+                ("table".to_string(), "rt1".to_string()),
+                ("routes".to_string(), r.to_string()),
+            ]
+        };
+        assert_eq!(
+            e.count_since(Cursor::START, |x| milestone_matches(
+                x,
+                "rib-kernel-applied",
+                &want("3")
+            )),
+            1
+        );
+        assert_eq!(
+            e.count_since(Cursor::START, |x| milestone_matches(
+                x,
+                "rib-kernel-applied",
+                &want("0")
+            )),
+            1
+        );
     }
 
     #[tokio::test]

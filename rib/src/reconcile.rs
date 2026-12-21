@@ -670,14 +670,12 @@ pub(crate) async fn apply_to_kernel(
     }
     // A typed marker for the e2e steady-state checks (#2035): every apply, even one
     // that changed nothing, so "no route event across two applies" has a clock.
-    nos_daemon::emit(nos_proto::EventKind::Milestone {
-        name: "rib-kernel-applied".into(),
-        fields: vec![
-            ("table".into(), table.to_string()),
-            // How many routes the kernel table holds after this apply: the e2e drain signal.
-            ("routes".into(), routes.len().to_string()),
-        ],
-    });
+    // How many routes the kernel table holds after this apply: the e2e drain signal. Batched: a
+    // 12,500-route table applies once per route delta, and no event may be shed.
+    nos_log_client::emit_keyed(
+        "rib-kernel-applied",
+        format!("table={table} routes={}", routes.len()),
+    );
     kernel.changed(Vec::new());
     sync_ilm(table, rib, kernel, gate, driver).await;
 }
