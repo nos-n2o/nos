@@ -408,6 +408,10 @@ pub enum EventKind {
 
 /// One kernel route change inside a `RouteChangedBatch` (the fields of `RouteChanged`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the flags of one route, as in RouteChanged"
+)]
 pub struct RouteChange {
     /// The kernel table id.
     pub table_id: u32,
