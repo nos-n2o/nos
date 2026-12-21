@@ -3,7 +3,7 @@ phases/aaa_interop.rs 12 5
 phases/bfd_echo.rs 0 1
 phases/bfd_frr.rs 2 2
 phases/bfd_link.rs 12 0
-phases/bgp.rs 963 75
+phases/bgp.rs 963 74
 phases/bgp_peering.rs 17 3
 phases/bmp.rs 26 3
 phases/borr.py 0 6

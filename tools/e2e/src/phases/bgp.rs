@@ -1145,16 +1145,16 @@ fn chunked_routes(flag: &str) -> Vec<String> {
 
 /// Waits (up to `secs`) until router `r`'s `rt1` holds a BGP count `ok` accepts.
 async fn wait_bgp_count(r: &Router, secs: u64, ok: impl Fn(usize) -> bool) -> anyhow::Result<()> {
-    let mut n = 0;
-    for _ in 0..secs {
-        n = r.rt1_count("Bgp").await?;
-        if ok(n) {
-            log(format!("{}: rt1 holds {n} bgp routes", r.name()));
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!("{}: rt1 stuck at {n} bgp routes", r.name())
+    // `nos-restd` lives in rt1's VRF: a restarted `nos-ribd` recreates it, so a refused connect
+    // is "not yet", not a failure (#2035).
+    let n = crate::poll::until(
+        secs,
+        &format!("{}: rt1 bgp route count", r.name()),
+        || async { Ok(r.rt1_count("Bgp").await.ok().filter(|n| ok(*n))) },
+    )
+    .await?;
+    log(format!("{}: rt1 holds {n} bgp routes", r.name()));
+    Ok(())
 }
 
 /// #380 follow-up: a BGP push to `nos-ribd` larger than one `PushBgpRoutes`
@@ -2244,6 +2244,9 @@ pub async fn policy(w: &mut World) -> anyhow::Result<()> {
     b.assert_quiet(&learned(), before, 6).await?;
 
     log("reverting router-b's import policy to the accept-all default");
+    // timer: the peer's RefreshLimiter (burst 2, one per 10 s) drops a third ROUTE-REFRESH
+    // request sent too soon; that was the `policy` flake (#2035): space the revert out.
+    refresh_gap().await;
     let after = b.count(&learned());
     b.provision::<&str>(&[]).await?;
     b.wait_new(&learned(), after, 60).await?;
