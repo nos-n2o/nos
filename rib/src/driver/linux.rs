@@ -666,7 +666,7 @@ impl LinuxRibDriver {
                     true,
                 )
                 .await?;
-                info!(vni = l3.vni, vtep = %vtep, rmac = %format_mac(mac), "evpn remote vtep removed");
+                info!(vni = l3.vni, vtep = %vtep, rmac = %format_mac(mac), evt = "evpn-remote-vtep-removed", "evpn remote vtep removed");
             }
         }
         // Re-asserted every pass (cheap, a handful of VTEPs), so a recreated
@@ -681,7 +681,7 @@ impl LinuxRibDriver {
             )
             .await?;
             if old.get(vtep) != Some(mac) {
-                info!(vni = l3.vni, vtep = %vtep, rmac = %format_mac(mac), "evpn remote vtep installed");
+                info!(vni = l3.vni, vtep = %vtep, rmac = %format_mac(mac), evt = "evpn-remote-vtep-installed", "evpn remote vtep installed");
             }
         }
         Ok((
@@ -1025,7 +1025,7 @@ impl LinuxRibDriver {
                     warn!(%prefix, table_id, "kept kernel route");
                     return Ok(false);
                 }
-                warn!(%prefix, %gateway, table_id, backup, "replaced foreign route");
+                warn!(%prefix, %gateway, table_id, backup, evt = "replaced-foreign-route", "replaced foreign route");
                 self.route_channel.replace(route).await.map(|()| true)
             }
             other => other.map(|()| true),
@@ -1461,7 +1461,7 @@ impl LinuxRibDriver {
             };
             match self.route_channel.del(message).await {
                 Ok(()) => {
-                    info!(%prefix, table_id, backup, "removed duplicate route");
+                    info!(%prefix, table_id, backup, evt = "removed-duplicate-route", "removed duplicate route");
                 }
                 Err(e) => {
                     warn!(%prefix, table_id, backup, error = %e, "failed to remove duplicate route");
