@@ -455,7 +455,7 @@ impl Daemon {
             let carrier = !matches!(g, Gate::Down(_));
             if self.rt[i].carrier != Some(carrier) {
                 if carrier {
-                    info!(port = %cfg.name, evt = "port-carrier-up", "port carrier up");
+                    info!(port = %cfg.name, "port carrier up");
                 } else {
                     info!(port = %cfg.name, evt = "port-carrier-lost", "port carrier lost");
                 }
@@ -564,7 +564,7 @@ impl Daemon {
                 let carrier = !matches!(gate(&self.links, &link), Gate::Down(_));
                 if self.prt[t][j].carrier != Some(carrier) {
                     if carrier {
-                        info!(port = %link, evt = "port-carrier-up", "port carrier up");
+                        info!(port = %link, "port carrier up");
                     } else {
                         info!(port = %link, evt = "port-carrier-lost", "port carrier lost");
                     }

@@ -685,7 +685,7 @@ pub async fn run(
         let payload = grace_payload(&cfg, local_router_id, grace_period, reason, 0);
         match socket.send_multicast(cfg.interface_id, &payload) {
             Ok(()) => info!(link = %cfg.attach_point, grace_period, reason,
-                evt = "ospfv3-graceful-restart-grace-lsa-sent-at-startup", "ospfv3 graceful restart: grace-lsa sent at startup"
+                "ospfv3 graceful restart: grace-lsa sent at startup"
             ),
             Err(e) => {
                 warn!(link = %cfg.attach_point, error = %e, "failed to send ospfv3 startup grace-lsa");
@@ -711,7 +711,7 @@ pub async fn run(
                         {
                             debug!(
                                 link = %cfg.attach_point, source = %source, received,
-                                expected = cfg.instance_id, evt = "ospfv3-packet-instance-id-mismatch-dropping", "ospfv3 packet instance id mismatch, dropping"
+                                expected = cfg.instance_id, "ospfv3 packet instance id mismatch, dropping"
                             );
                             continue;
                         }
@@ -725,7 +725,7 @@ pub async fn run(
                         match packet::decode(data) {
                             Ok(pkt) if !accept_crypto_sequence(&status, seq, &pkt) => {
                                 warn!(link = %cfg.attach_point, neighbor = %packet::router_id(&pkt),
-                                    evt = "ospfv3-packet-crypto-sequence-number-not-increasing-dropping", "ospfv3 packet crypto sequence number not increasing, dropping"
+                                    "ospfv3 packet crypto sequence number not increasing, dropping"
                                 );
                             }
                             Ok(pkt) => {
@@ -1104,7 +1104,7 @@ fn handle_hello(
         && new_state == NeighborState::Init
         && old_state != NeighborState::Down
     {
-        warn!(link = %cfg.attach_point, neighbor = %hello.router_id, evt = "ospfv3-neighbor-adjacency-torn-down-back-to-init", "ospfv3 neighbor adjacency torn down, back to init");
+        warn!(link = %cfg.attach_point, neighbor = %hello.router_id, "ospfv3 neighbor adjacency torn down, back to init");
     }
     status.send_modify(|s| {
         let entry = s
@@ -1391,7 +1391,7 @@ async fn handle_lsu(
             info!(link = %cfg.attach_point, neighbor = %lsu.router_id,
                 lsa_type = h.lsa_type, link_state_id = %h.link_state_id,
                 received_sequence_number = h.sequence_number,
-                evt = "ospfv3-self-originated-lsa-received-with-newer-sequence-reoriginating", "ospfv3 self-originated lsa received with newer sequence, reoriginating"
+                "ospfv3 self-originated lsa received with newer sequence, reoriginating"
             );
         }
         result
@@ -2174,7 +2174,7 @@ fn on_grace_lsa(cfg: &LinkConfig, status: &StatusHandle, header: &LsaHeader, bod
     };
     if header.age >= lsa::MAX_AGE {
         if deadline.is_some() {
-            info!(link = %cfg.attach_point, neighbor = %neighbor_id, evt = "ospfv3-helper-grace-lsa-flushed-exiting-grace", "ospfv3 helper: grace-lsa flushed, exiting grace");
+            info!(link = %cfg.attach_point, neighbor = %neighbor_id, "ospfv3 helper: grace-lsa flushed, exiting grace");
             status.send_modify(|s| {
                 if let Some(n) = s.neighbors.get_mut(&neighbor_id) {
                     n.grace_deadline = None;
@@ -2184,7 +2184,7 @@ fn on_grace_lsa(cfg: &LinkConfig, status: &StatusHandle, header: &LsaHeader, bod
         return;
     }
     if state != NeighborState::Full {
-        warn!(link = %cfg.attach_point, neighbor = %neighbor_id, evt = "ospfv3-helper-ignoring-grace-lsa-from-a-neighbor-that-is-not-full", "ospfv3 helper: ignoring grace-lsa from a neighbor that is not full");
+        warn!(link = %cfg.attach_point, neighbor = %neighbor_id, "ospfv3 helper: ignoring grace-lsa from a neighbor that is not full");
         return;
     }
     // RFC 3623 §3.1: what the Grace-LSA has left (period minus age), capped.
@@ -2194,7 +2194,7 @@ fn on_grace_lsa(cfg: &LinkConfig, status: &StatusHandle, header: &LsaHeader, bod
         cfg.helper_max_grace_period,
     ) else {
         warn!(link = %cfg.attach_point, neighbor = %neighbor_id, grace_period = body.grace_period, age = header.age,
-            evt = "ospfv3-helper-no-grace-left-exiting-grace", "ospfv3 helper: no grace left, exiting grace"
+            "ospfv3 helper: no grace left, exiting grace"
         );
         if deadline.is_some() {
             status.send_modify(|s| {
@@ -2261,7 +2261,7 @@ fn expire_grace(cfg: &LinkConfig, status: &StatusHandle) {
         .map(|(id, _)| *id)
         .collect();
     for id in &expired {
-        warn!(link = %cfg.attach_point, neighbor = %id, evt = "ospfv3-helper-grace-period-expired", "ospfv3 helper: grace period expired");
+        warn!(link = %cfg.attach_point, neighbor = %id, "ospfv3 helper: grace period expired");
     }
     if !expired.is_empty() {
         status.send_modify(|s| {
@@ -2331,7 +2331,7 @@ fn send_grace_lsas(
         match socket.send_unicast(address, cfg.interface_id, &payload) {
             Ok(()) if age >= lsa::MAX_AGE => {
                 info!(link = %cfg.attach_point, neighbor = %neighbor_id,
-                    evt = "ospfv3-graceful-restart-grace-lsa-flushed", "ospfv3 graceful restart: grace-lsa flushed"
+                    "ospfv3 graceful restart: grace-lsa flushed"
                 );
             }
             Ok(()) => info!(link = %cfg.attach_point, neighbor = %neighbor_id, grace_period,
@@ -4078,7 +4078,7 @@ impl LinkManager {
         }
         let changed = *self.nssa_translating.lock().unwrap() != roles;
         if changed {
-            info!(areas = ?roles, evt = "ospfv3-nssa-translator-role-changed", "ospfv3 nssa translator role changed");
+            info!(areas = ?roles, "ospfv3 nssa translator role changed");
         }
         *self.nssa_translating.lock().unwrap() = roles;
         *self.nssa_translated.lock().unwrap() = translated;

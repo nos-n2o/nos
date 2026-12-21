@@ -670,7 +670,7 @@ fn warn_foreign_gateways(g: &mut Inner, keys: &[EvpnKey], domain: &str) {
         .collect();
     for (pe, mac) in found {
         if g.gateway_warned.insert((pe, mac)) {
-            warn!(domain = %domain, pe = %pe, mac = %fmt_mac(mac), evt = "default-gateway-mac-differs-from-the-local-anycast-gateway-mac", "default gateway mac differs from the local anycast gateway mac");
+            warn!(domain = %domain, pe = %pe, mac = %fmt_mac(mac), "default gateway mac differs from the local anycast gateway mac");
         }
     }
 }
@@ -1811,7 +1811,7 @@ impl Fdb {
         }
         match self.driver.set_query_drop(r.vni, want.0, want.1).await {
             Ok(()) => {
-                info!(domain = %self.domain, vxlan = %vxlan_name(r.vni), igmp = want.0, mld = want.1, evt = "vxlan-query-drop-set", "vxlan query drop set");
+                info!(domain = %self.domain, vxlan = %vxlan_name(r.vni), igmp = want.0, mld = want.1, "vxlan query drop set");
                 g.query_drop = Some(want);
             }
             Err(e) => {
@@ -1828,7 +1828,7 @@ impl Fdb {
         match self.driver.set_vxlan_router_port(r.vni, router).await {
             Ok(()) => {
                 if g.router_port != Some(router) {
-                    info!(domain = %self.domain, vxlan = %vxlan_name(r.vni), router, evt = "vxlan-multicast-router-port-set", "vxlan multicast router port set");
+                    info!(domain = %self.domain, vxlan = %vxlan_name(r.vni), router, "vxlan multicast router port set");
                 }
                 g.router_port = Some(router);
             }
@@ -1996,7 +1996,7 @@ impl Fdb {
             if g.es_flood.remove(&port).is_some()
                 && self.driver.set_port_flood(&port, true, true).await.is_ok()
             {
-                info!(domain = %self.domain, port = %port, flood = true, evt = "segment-port-flooding-set", "segment port flooding set");
+                info!(domain = %self.domain, port = %port, flood = true, "segment port flooding set");
             }
             if g.es_fwd.remove(&port) == Some(false)
                 && self.driver.set_port_forwarding(&port, true).await.is_ok()
@@ -2035,7 +2035,7 @@ impl Fdb {
             Ok(()) => {
                 if prev != Some(flood) {
                     info!(domain = %self.domain, port = %port, flood = flood.0 && flood.1,
-                        unicast = flood.0, bum = flood.1, evt = "segment-port-flooding-set", "segment port flooding set"
+                        unicast = flood.0, bum = flood.1, "segment port flooding set"
                     );
                 }
                 g.es_flood.insert(port.to_string(), flood);
@@ -2181,7 +2181,7 @@ impl Fdb {
             for esi in &stale {
                 info!(domain = %self.domain, esi = %format_esi(esi),
                     pes = %g.ads.get(esi).map_or_default(|a| a.pes.iter().map(ToString::to_string).collect::<Vec<_>>().join(",")),
-                    evt = "segment-per-es-a-d-changed", "segment per-es a-d changed"
+                    "segment per-es a-d changed"
                 );
             }
             keys.extend(

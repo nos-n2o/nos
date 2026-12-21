@@ -1770,7 +1770,7 @@ impl SessionManager {
         let epoch = self.dynamic.lock().expect("dynamic poisoned").bump(remote);
         info!(instance = %self.instance, peer = %remote, range = %range,
             peer_group = %slot.peer.peer_group,
-            evt = "bgp-dynamic-peer-created-from-listen-range", "bgp dynamic peer created from listen-range"
+            "bgp dynamic peer created from listen-range"
         );
         tokio::spawn(self.clone().reap_dynamic(remote, slot.clone(), epoch));
         Some(slot)

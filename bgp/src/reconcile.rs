@@ -428,7 +428,7 @@ async fn resync(
             } else {
                 info!(peer_group = %group.name,
                     addresses = ?addrs,
-                    evt = "resolved-peer-group-source-address", "resolved peer-group source-address"
+                    "resolved peer-group source-address"
                 );
             }
             source_addrs.insert(group.name.as_str(), addrs);

@@ -139,7 +139,7 @@ impl EventQueue {
             st.dropped += 1;
             // Say what was lost, for the first few drops of a burst (stderr is in the docker logs).
             if st.dropped <= 3 {
-                eprintln!("nos-log-client: event queue full ({cap}), dropped {gone:?}");
+                println!("nos-log-client: event queue full ({cap}), dropped {gone:?}");
             }
         } else if st.dropped > 0 {
             // Room again: report the loss before this event, in order.

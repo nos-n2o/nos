@@ -1121,7 +1121,7 @@ async fn send_route_refresh(
     };
     if !remote.route_refresh {
         warn!(peer = %peer.remote_address,
-            evt = "route-refresh-not-sent-the-peer-did-not-advertise-the-route-refresh-capability-rfc-2918", "route refresh not sent: the peer did not advertise the route refresh capability (rfc 2918)"
+            "route refresh not sent: the peer did not advertise the route refresh capability (rfc 2918)"
         );
         return;
     }
@@ -1747,7 +1747,7 @@ async fn report_established(
         .collect();
     info!(peer = %peer.remote_address,
         families = ?AddressFamily::ALL.into_iter().filter(|f| negotiated_afs.contains(f)).map(|f| f.as_str()).collect::<Vec<_>>(),
-        evt = "address-families-negotiated", "address families negotiated"
+        "address families negotiated"
     );
     // RFC 7911 §5: each direction on its own — the
     // decoder reads ids only where we receive them, the

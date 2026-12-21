@@ -164,7 +164,7 @@ pub(super) fn learn_evpn(
             if let Some(r) = retain.as_deref_mut() {
                 r.remove(&nlri.route_key());
             }
-            warn!(peer = %from, route_type = nlri.route_type(), route = %nlri, reason, evt = "evpn-route-malformed-treated-as-withdrawn", "evpn route malformed: treated as withdrawn");
+            warn!(peer = %from, route_type = nlri.route_type(), route = %nlri, reason, "evpn route malformed: treated as withdrawn");
             continue;
         }
         if let Some((policy, peer_as, ibgp)) = ctx

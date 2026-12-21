@@ -602,7 +602,7 @@ pub(super) fn handle_hello(
         && new_state == NeighborState::Init
         && old_state != NeighborState::Down
     {
-        warn!(link = %cfg.attach_point, neighbor = %hello.router_id, evt = "ospf-neighbor-adjacency-torn-down-back-to-init", "ospf neighbor adjacency torn down, back to init");
+        warn!(link = %cfg.attach_point, neighbor = %hello.router_id, "ospf neighbor adjacency torn down, back to init");
     }
     // RFC 3623 §3: a neighbor in grace keeps the DR/BDR it declared before
     // the restart; its first Hellos after the respawn list none.
@@ -1010,7 +1010,7 @@ pub(super) async fn handle_lsu(
             info!(link = %cfg.attach_point, neighbor = %lsu.router_id,
                 lsa_type = h.lsa_type, link_state_id = %h.link_state_id,
                 received_sequence_number = h.sequence_number,
-                evt = "ospf-self-originated-lsa-received-with-newer-sequence-reoriginating", "ospf self-originated lsa received with newer sequence, reoriginating"
+                "ospf self-originated lsa received with newer sequence, reoriginating"
             );
         }
         result
@@ -1156,7 +1156,7 @@ pub(super) fn finish_neighbor_event(
                 neighbor: neighbor_id.to_string(),
             });
             if in_grace(status, neighbor_id) {
-                info!(link = %cfg.attach_point, neighbor = %neighbor_id, evt = "ospf-helper-neighbor-reformed-exiting-grace-early", "ospf helper: neighbor reformed, exiting grace early");
+                info!(link = %cfg.attach_point, neighbor = %neighbor_id, "ospf helper: neighbor reformed, exiting grace early");
             }
         }
         _ => {}

@@ -2105,7 +2105,7 @@ impl BgpRib {
         self.igp = igp;
         // VRF import: feasibility and step 7 read the IGP (#1892).
         self.vpn_adj_rib_in.changes.mark_all();
-        tracing::info!(costs = ?self.igp, evt = "igp-costs-updated", "igp costs updated");
+        tracing::info!(costs = ?self.igp, "igp costs updated");
         let prefixes: HashSet<IpNet> = self
             .loc_rib
             .keys()

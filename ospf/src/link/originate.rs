@@ -1133,7 +1133,7 @@ impl LinkManager {
                             advertising_router = %l.header.advertising_router,
                             link_state_id = %l.header.link_state_id,
                             maxage = l.header.age >= lsa::MAX_AGE,
-                            evt = "ospf-external-lsa-copied-across-areas", "ospf external lsa copied across areas"
+                            "ospf external lsa copied across areas"
                         );
                     }
                 }

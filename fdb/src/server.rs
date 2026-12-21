@@ -95,7 +95,7 @@ async fn handle_connection(stream: nos_pki::Stream, role: Role, name: String, ct
                         info!(domain = %ctx.domain,
                             routes = r.len(),
                             parts,
-                            evt = "assembled-chunked-evpn-route-snapshot", "assembled chunked evpn route snapshot"
+                            "assembled chunked evpn route snapshot"
                         );
                     }
                     ctx.fdb.apply_push(update).await;

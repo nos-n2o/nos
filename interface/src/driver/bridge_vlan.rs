@@ -230,7 +230,7 @@ pub async fn reconcile_port_vlans(
         .filter(|v| *v != DEFAULT_PVID)
         .collect();
     if now == wanted {
-        info!(bridge = %bridge, port = %port, vlans = ?now, evt = "bridge-port-vlans-verified", "bridge port vlans verified");
+        info!(bridge = %bridge, port = %port, vlans = ?now, "bridge port vlans verified");
     } else {
         warn!(bridge = %bridge, port = %port, want = ?wanted, have = ?now, "bridge port vlans mismatch");
     }

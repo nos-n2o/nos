@@ -704,7 +704,7 @@ async fn selection_loop(
         let agreement = resolved.agreement;
         if last_agreement != Some(agreement) {
             let (state, reason) = agreement.label();
-            info!(aggregate = %aggregate, state = %state, reason = %reason, evt = "lacp-conversation-agreement", "lacp conversation agreement");
+            info!(aggregate = %aggregate, state = %state, reason = %reason, "lacp conversation agreement");
             last_agreement = Some(agreement);
         }
 
@@ -755,7 +755,7 @@ async fn selection_loop(
         if picked.chosen != prev_fb {
             if let Some(old) = &prev_fb {
                 let reason = fallback::end_reason(&fb_ports, old, negotiated_empty);
-                info!(interface = %old, reason, evt = "lacp-fallback-ended", "lacp fallback ended");
+                info!(interface = %old, reason, "lacp fallback ended");
             }
             if let Some(new) = &picked.chosen {
                 let secs = fb_cfg.get(new).map_or(0, |c| c.1.as_secs());
@@ -842,7 +842,7 @@ async fn push(
     last: Option<&Want>,
 ) -> bool {
     if last.is_none_or(|l| l.members != want.members) {
-        info!(aggregate = %aggregate, members = want.members.len(), evt = "lacp-reconciled-aggregate-members", "lacp reconciled aggregate members");
+        info!(aggregate = %aggregate, members = want.members.len(), "lacp reconciled aggregate members");
         let msg = LacpPush::Members(LacpAggregateMembers {
             aggregate: aggregate.to_string(),
             active_members: want.members.clone(),

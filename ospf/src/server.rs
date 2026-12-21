@@ -130,7 +130,7 @@ async fn handle_connection(
                     {
                         info!(
                             instance = %instance, routes = r.len(), parts,
-                            evt = "assembled-chunked-redistribute-snapshot", "assembled chunked redistribute snapshot"
+                            "assembled chunked redistribute snapshot"
                         );
                     }
                     links.apply_redistribute_update(update).await;

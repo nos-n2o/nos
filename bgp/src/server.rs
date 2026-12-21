@@ -249,7 +249,7 @@ async fn handle_connection(stream: Stream, role: Role, name: String, ctx: Ctx) {
                     {
                         info!(
                             instance = %instance, routes = r.len(), parts,
-                            evt = "assembled-chunked-redistribute-snapshot", "assembled chunked redistribute snapshot"
+                            "assembled chunked redistribute snapshot"
                         );
                     }
                     sessions.apply_redistribute_versioned(stamp, update).await;
@@ -353,7 +353,7 @@ impl EvpnStaging {
                 routes = r.len(),
                 parts,
                 instance = %instance,
-                evt = "assembled-chunked-evpn-route-snapshot", "assembled chunked evpn route snapshot"
+                "assembled chunked evpn route snapshot"
             );
         }
         Some(update)
@@ -385,7 +385,7 @@ impl VpnStaging {
             && let VpnPrefixUpdate::Full(r) = &update
         {
             info!(table = %table, routes = r.len(), parts, instance = %instance,
-                evt = "assembled-chunked-vpn-export-snapshot", "assembled chunked vpn export snapshot"
+                "assembled chunked vpn export snapshot"
             );
         }
         Some(update)

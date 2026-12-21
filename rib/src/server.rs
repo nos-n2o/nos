@@ -371,7 +371,7 @@ impl FullStaging {
                     info!(table = %table,
                         routes = r.len(),
                         parts,
-                        evt = "assembled-chunked-evpn-route-snapshot", "assembled chunked evpn route snapshot"
+                        "assembled chunked evpn route snapshot"
                     );
                 }
                 return Some(RibRequest::PushEvpnRoutes(u));
@@ -386,7 +386,7 @@ impl FullStaging {
                             info!(table = %table,
                                 routes = all.len(),
                                 parts,
-                                evt = "assembled-chunked-vpn-route-snapshot", "assembled chunked vpn route snapshot"
+                                "assembled chunked vpn route snapshot"
                             );
                             out.push(VpnRouteUpdate::Full(all));
                         }
@@ -408,7 +408,7 @@ impl FullStaging {
                                 routes = all.len(),
                                 parts,
                                 instance = %instance,
-                                evt = "assembled-chunked-ospf-route-snapshot", "assembled chunked ospf route snapshot"
+                                "assembled chunked ospf route snapshot"
                             );
                             out.push(OspfRouteUpdate::Full(all));
                         }
@@ -457,7 +457,7 @@ impl FullStaging {
                         table = %table,
                         routes = all.len(),
                         parts,
-                        evt = "assembled-chunked-bgp-route-snapshot", "assembled chunked bgp route snapshot"
+                        "assembled chunked bgp route snapshot"
                     );
                     out.push(BgpRouteUpdate::Full(all));
                 }
@@ -1087,7 +1087,7 @@ pub(crate) async fn apply_deltas(
 ) {
     let held = rib.read().await.filter_kernel_deltas(&mut deltas);
     for prefix in held {
-        info!(table = %table, %prefix, evt = "route-held-back-connected-link-down", "route held back: connected link down");
+        info!(table = %table, %prefix, "route held back: connected link down");
     }
     if let Err(e) = driver.apply_delta(table, &deltas).await {
         error!(table = %table, error = %e, "{failed}");
