@@ -7165,7 +7165,7 @@ pub async fn vpn_export(w: &mut World) -> anyhow::Result<()> {
     for want in [
         &format!("[{VPN_LABEL}]"),
         IP_A.s(),
-        &format!("{ASN_A}"),
+        &ASN_A.to_string(),
         VPN_RD_A,
     ] {
         if !line.contains(want) {
@@ -7481,7 +7481,7 @@ pub async fn vpn_v6(w: &mut World) -> anyhow::Result<()> {
     for want in [
         &format!("[{VPN_LABEL}]"),
         IP_A.s(),
-        &format!("{ASN_A}"),
+        &ASN_A.to_string(),
         VPN_RD_A,
     ] {
         if !line.contains(want) {

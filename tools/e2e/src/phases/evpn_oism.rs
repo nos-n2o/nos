@@ -25,6 +25,7 @@ use crate::consts::{
     ASN_B, ASN_C, HOST_IMAGE, IP_A, IP_B, IP_C, L3_RD_A, L3_RD_B, L3_RT, L3_TABLE, L3_VNI,
     NETNS_HELPER_IMAGE, PYTHON_HELPER_IMAGE,
 };
+use crate::events::{kv1 as kv, pat};
 use crate::router::{log, strings, Id, Router, A, B, C};
 use crate::world::World;
 
@@ -382,9 +383,15 @@ pub async fn evpn_oism(w: &mut World) -> anyhow::Result<()> {
         "IPv6: the listener behind router-b joins ({SOURCE6},{G6})"
     ));
     join(w, b, RCV_B, &["mld2", HL, "fe80::b1", G6, SOURCE6], G6).await?;
-    let want6 =
-        format!("oism remote interest changed table={L3_TABLE} domain=sbd flows={SOURCE6},{G6}");
-    a.wait(&want6).await?;
+    let want6 = pat(
+        "oism-remote-interest-changed",
+        &[
+            kv("table", L3_TABLE),
+            kv("domain", "sbd"),
+            kv("flows", &format!("{SOURCE6},{G6}")),
+        ],
+    );
+    a.wait_pat(crate::events::Cursor::START, &want6, 60).await?;
     // The first packets wait for both RPF lookups: repeat the stream once
     // when it did not get through.
     let mut got = (0, 0);
@@ -606,22 +613,73 @@ pub async fn evpn_oism_ipmg(w: &mut World) -> anyhow::Result<()> {
         .await?;
     }
     for (r, peer) in [(a, IP_B), (b, IP_A)] {
-        r.wait(&format!(
-            "oism pmsi flood entry installed domain=sbd vni={SBD_PMSI_VNI} vtep={peer}"
-        ))
+        r.wait_pat(
+            crate::events::Cursor::START,
+            pat(
+                "oism-pmsi-flood-entry-installed",
+                &[
+                    kv("domain", "sbd"),
+                    kv("vni", &SBD_PMSI_VNI.to_string()),
+                    kv("vtep", &peer.to_string()),
+                ],
+            ),
+            60,
+        )
         .await?;
     }
 
     log("IPMG-DF: router-a on bd-s, router-b on bd-r; router-a relays router-c's multicast");
-    a.wait("oism roles domain=bd-s peg_dr=None ipmg_df=Some(true)")
-        .await?;
-    a.wait("oism roles domain=bd-r peg_dr=None ipmg_df=Some(false)")
-        .await?;
-    b.wait("oism roles domain=bd-r peg_dr=None ipmg_df=Some(true)")
-        .await?;
-    a.wait(&format!(
-        "oism ipmg relay set domain=bd-s peers={IP_C} target={pmsi_vx}"
-    ))
+    a.wait_pat(
+        crate::events::Cursor::START,
+        pat(
+            "oism-roles",
+            &[
+                kv("domain", "bd-s"),
+                kv("peg_dr", "None"),
+                kv("ipmg_df", "Some(true)"),
+            ],
+        ),
+        60,
+    )
+    .await?;
+    a.wait_pat(
+        crate::events::Cursor::START,
+        pat(
+            "oism-roles",
+            &[
+                kv("domain", "bd-r"),
+                kv("peg_dr", "None"),
+                kv("ipmg_df", "Some(false)"),
+            ],
+        ),
+        60,
+    )
+    .await?;
+    b.wait_pat(
+        crate::events::Cursor::START,
+        pat(
+            "oism-roles",
+            &[
+                kv("domain", "bd-r"),
+                kv("peg_dr", "None"),
+                kv("ipmg_df", "Some(true)"),
+            ],
+        ),
+        60,
+    )
+    .await?;
+    a.wait_pat(
+        crate::events::Cursor::START,
+        pat(
+            "oism-ipmg-relay-set",
+            &[
+                kv("domain", "bd-s"),
+                kv("peers", &IP_C.to_string()),
+                kv("target", &pmsi_vx.clone()),
+            ],
+        ),
+        60,
+    )
     .await?;
 
     log("the source host's ARP makes router-c advertise it: a relayed source");
@@ -677,9 +735,14 @@ pub async fn evpn_oism_ipmg(w: &mut World) -> anyhow::Result<()> {
     if !c_smet {
         bail!("router-c's bd-r SMET for {IPMG_G} never reached router-b");
     }
-    a.wait(&format!(
-        "oism ipmg non-df suppression changed domain=bd-r pes={IP_C}"
-    ))
+    a.wait_pat(
+        crate::events::Cursor::START,
+        pat(
+            "oism-ipmg-non-df-suppression-changed",
+            &[kv("domain", "bd-r"), kv("pes", &IP_C.to_string())],
+        ),
+        60,
+    )
     .await?;
     b.wait(&format!(
         "oism remote interest changed table={L3_TABLE} domain=bd-r flows=\\*,{IPMG_G}"
@@ -1001,18 +1064,32 @@ pub async fn evpn_oism_peg(w: &mut World) -> anyhow::Result<()> {
         90,
     )
     .await?;
-    b.assert_absent("pim dr changed table=tenant interface=.* dr=10.209.0.1", 0)
-        .await?;
+    b.assert_no_pat(
+        crate::events::Cursor::START,
+        pat(
+            "pim-dr-changed",
+            &[
+                kv("table", "tenant"),
+                kv("interface", ""),
+                kv("dr", "10.209.0.1"),
+            ],
+        ),
+    )?;
 
     log(format!(
         "an external ({PEG_SOURCE_B},{PEG_G_SSM}) join on FRR: router-a's SBD-SMET (S,G)"
     ));
     frr_s0(w, &format!("ip igmp join-group {PEG_G_SSM} {PEG_SOURCE_B}")).await?;
-    b.wait_new(
-        &format!(
-            "oism remote interest changed table={L3_TABLE} domain=sbd flows={PEG_SOURCE_B},{PEG_G_SSM}"
+    b.wait_pat(
+        crate::events::Cursor::START,
+        pat(
+            "oism-remote-interest-changed",
+            &[
+                kv("table", L3_TABLE),
+                kv("domain", "sbd"),
+                kv("flows", &format!("{PEG_SOURCE_B},{PEG_G_SSM}")),
+            ],
         ),
-        0,
         90,
     )
     .await?;
@@ -1051,10 +1128,15 @@ pub async fn evpn_oism_peg(w: &mut World) -> anyhow::Result<()> {
         "router-a, PEG DR of bd-a, registers ({PEG_SOURCE_A},{PEG_G_ASM}) to FRR, the RP"
     ));
     frr_s0(w, &format!("ip igmp join-group {PEG_G_ASM}")).await?;
-    let stop = format!(
-        "pim register-stop received table={L3_TABLE} source={PEG_SOURCE_A} group={PEG_G_ASM}"
+    let stop = pat(
+        "pim-register-stop-received",
+        &[
+            kv("table", L3_TABLE),
+            kv("source", PEG_SOURCE_A),
+            kv("group", PEG_G_ASM),
+        ],
     );
-    let base = a.count(&stop);
+    let base = a.events.cursor();
     let (got, _) = stream(
         w,
         (PEG_SRC_A, HL),
@@ -1064,7 +1146,7 @@ pub async fn evpn_oism_peg(w: &mut World) -> anyhow::Result<()> {
         50,
     )
     .await?;
-    a.wait_new(&stop, base, 30).await?;
+    a.wait_pat(base, &stop, 30).await?;
     if got < 25 {
         bail!("FRR's listener got {got} of 50 packets of bd-a's registered source");
     }

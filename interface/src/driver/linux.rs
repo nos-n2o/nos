@@ -1114,7 +1114,7 @@ impl LinuxInterfaceDriver {
                     MasterKind::Bridge => info!(
                         interface = %interface,
                         bridge = %master_ifname.unwrap_or_default(),
-                        "enslaved interface to bridge"
+                        evt = "enslaved-interface-to-bridge", "enslaved interface to bridge"
                     ),
                     MasterKind::Bond => info!(
                         interface = %interface,

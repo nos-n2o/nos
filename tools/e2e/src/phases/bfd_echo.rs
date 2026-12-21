@@ -57,13 +57,13 @@ pub async fn bfd_echo(w: &mut World) -> anyhow::Result<()> {
         .await?;
     let (a, b) = (w.a()?, w.b()?);
 
-    let up_a = pat("bfd-session-up", &[kv("peer", &format!("{IP_B}"))]);
-    let echo_a = pat("bfd-echo-active", &[kv("peer", &format!("{IP_B}"))]);
-    let echo_b = pat("bfd-echo-active", &[kv("peer", &format!("{IP_A}"))]);
+    let up_a = pat("bfd-session-up", &[kv("peer", &IP_B.to_string())]);
+    let echo_a = pat("bfd-echo-active", &[kv("peer", &IP_B.to_string())]);
+    let echo_b = pat("bfd-echo-active", &[kv("peer", &IP_A.to_string())]);
     let failed_a = pat(
         "bfd-session-down",
         &[
-            kv("peer", &format!("{IP_B}")),
+            kv("peer", &IP_B.to_string()),
             kv("diag", "echo-function-failed"),
         ],
     );
@@ -176,11 +176,11 @@ pub async fn bfd_echo_unaffiliated(w: &mut World) -> anyhow::Result<()> {
         )
         .await?;
 
-    let up = pat("bfd-session-up", &[kv("peer", &format!("{IP_B}"))]);
+    let up = pat("bfd-session-up", &[kv("peer", &IP_B.to_string())]);
     let failed = pat(
         "bfd-session-down",
         &[
-            kv("peer", &format!("{IP_B}")),
+            kv("peer", &IP_B.to_string()),
             kv("diag", "echo-function-failed"),
         ],
     );

@@ -79,8 +79,8 @@ pub async fn bfd_auth(w: &mut World) -> anyhow::Result<()> {
         .await?;
     let (a, b) = (w.a()?, w.b()?);
 
-    let up_a = pat("bfd-session-up", &[kv("peer", &format!("{IP_B}"))]);
-    let failed_b = pat("bfd-auth-failed", &[kv("peer", &format!("{IP_A}"))]);
+    let up_a = pat("bfd-session-up", &[kv("peer", &IP_B.to_string())]);
+    let failed_b = pat("bfd-auth-failed", &[kv("peer", &IP_A.to_string())]);
 
     log("matching meticulous-sha1 keys: Up, REST shows the method and key id, not the key");
     a.wait_pat(crate::events::Cursor::START, &up_a, 60).await?;
@@ -149,7 +149,7 @@ pub async fn bfd_auth(w: &mut World) -> anyhow::Result<()> {
     let mut route = bfd_route(BFD_PREFIX_F, IP_G.s());
     route.extend(strings(&["--bfd-interval-ms", "5000"]));
     a.provision(&route).await?;
-    let up_g = pat("bfd-session-up", &[kv("peer", &format!("{IP_G}"))]);
+    let up_g = pat("bfd-session-up", &[kv("peer", &IP_G.to_string())]);
     a.wait_ms(
         crate::events::Cursor::START,
         "bfd-auth-failed",
@@ -160,7 +160,7 @@ pub async fn bfd_auth(w: &mut World) -> anyhow::Result<()> {
     // FRR sends every 5 s: two more rejected packets is the window.
     a.wait_n_pat(
         crate::events::Cursor::START,
-        pat("bfd-auth-failed", &[kv("peer", &format!("{IP_G}"))]),
+        pat("bfd-auth-failed", &[kv("peer", &IP_G.to_string())]),
         3,
         90,
     )

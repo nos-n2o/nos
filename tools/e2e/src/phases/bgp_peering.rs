@@ -7,6 +7,7 @@ use reqwest::Method;
 use serde_json::Value;
 
 use crate::consts::*;
+use crate::events::{kv1 as kv, pat};
 use crate::router::{log, strings, Router, A, B};
 use crate::world::World;
 
@@ -258,8 +259,11 @@ pub async fn bgp_unnumbered(w: &mut World) -> anyhow::Result<()> {
         f.extend(strings(extra));
         f
     };
-    let found = "bgp unnumbered: neighbour discovered interface=eth1";
-    let found_a = a.count(found);
+    let found = pat(
+        "bgp-unnumbered-neighbour-discovered",
+        &[kv("interface", "eth1")],
+    );
+    let found_a = a.events.cursor();
     a.provision_flags(&unnumbered("fd00:1742::a/64", ASN_A, RID_A, IP_B.s(), &[]))
         .await?;
     b.provision_flags(&unnumbered(
@@ -276,7 +280,7 @@ pub async fn bgp_unnumbered(w: &mut World) -> anyhow::Result<()> {
         ],
     ))
     .await?;
-    a.wait_new(found, found_a, 60).await?;
+    a.wait_pat(found_a, &found, 60).await?;
     let on_eth1 = |p: &Value| p["interface"] == "eth1";
     let v = wait_peer(a, "unnumbered peer on eth1 established", |p| {
         on_eth1(p) && established(p) && p["ra_age_secs"].is_u64()
@@ -350,8 +354,14 @@ pub async fn peer_group_as_knobs(w: &mut World) -> anyhow::Result<()> {
         )
         .await?;
     let a = w.a()?;
-    let est = format!("bgp session established peer={IP_G} remote_asn={ASN_B}");
-    a.wait(&est).await?;
+    let est = pat(
+        "bgp-session-established",
+        &[
+            kv("peer", &IP_G.to_string()),
+            kv("remote_asn", &ASN_B.to_string()),
+        ],
+    );
+    a.wait_pat(crate::events::Cursor::START, &est, 60).await?;
     let path = |asns: &[u32]| {
         let body = asns
             .iter()
@@ -378,10 +388,10 @@ pub async fn peer_group_as_knobs(w: &mut World) -> anyhow::Result<()> {
 
     log("allowas-in 2 + as-override: a new session");
     let seen = w.dock.logs("router-g").await?.lines().count();
-    let before = a.count(&est);
+    let before = a.events.cursor();
     a.provision_flags(&a_flags(IP_G.s(), &["--allowas-in", "2", "--as-override"]))
         .await?;
-    a.wait_new(&est, before, 60).await?;
+    a.wait_pat(before, &est, 60).await?;
     a.wait(&learned(ALLOWAS_TWICE_PREFIX)).await?;
     crate::phases::bgp::exabgp_parsed(w, &path(&[ASN_A, ASN_A]), seen, None).await?;
     if a.count(&learned(ALLOWAS_THRICE_PREFIX)) != 0 {
@@ -390,10 +400,10 @@ pub async fn peer_group_as_knobs(w: &mut World) -> anyhow::Result<()> {
 
     log("remove-private-as (no as-override): ExaBGP sees [ASN_A] alone");
     let seen = w.dock.logs("router-g").await?.lines().count();
-    let before = a.count(&est);
+    let before = a.events.cursor();
     a.provision_flags(&a_flags(IP_G.s(), &["--remove-private-as"]))
         .await?;
-    a.wait_new(&est, before, 60).await?;
+    a.wait_pat(before, &est, 60).await?;
     crate::phases::bgp::exabgp_parsed(w, &path(&[ASN_A]), seen, Some(&format!("{ASN_B:04X}")))
         .await?;
 

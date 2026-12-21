@@ -192,7 +192,7 @@ pub async fn pass(kernel: &dyn Kernel, targets: &[MacTarget], cut: &mut HashMap<
                 }
             }
             Step::Cut => {
-                info!(interface = %t.port.name, domain = %t.domain, limit = t.limit, learned = count, "mac limit reached");
+                info!(interface = %t.port.name, domain = %t.domain, limit = t.limit, learned = count, evt = "mac-limit-reached", "mac limit reached");
                 cut.insert(k, t.clone());
                 if t.action == MacLimitAction::Shutdown {
                     kernel.hold(&t.port, true).await;
@@ -206,7 +206,7 @@ pub async fn pass(kernel: &dyn Kernel, targets: &[MacTarget], cut: &mut HashMap<
                 }
             }
             Step::Restore => {
-                info!(interface = %t.port.name, domain = %t.domain, limit = t.limit, learned = count, "mac limit cleared");
+                info!(interface = %t.port.name, domain = %t.domain, limit = t.limit, learned = count, evt = "mac-limit-cleared", "mac limit cleared");
                 cut.remove(&k);
                 if let Err(e) = kernel.learning(&t.port, true, false).await {
                     warn!(interface = %t.port.name, error = %e, "could not resume learning");

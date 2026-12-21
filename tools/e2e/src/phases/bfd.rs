@@ -194,14 +194,14 @@ async fn graceful_down(
     let signaled = pat(
         "bfd-session-down",
         &[
-            kv("peer", &format!("{IP_A}")),
+            kv("peer", &IP_A.to_string()),
             kv("diag", "neighbor-signaled-session-down"),
         ],
     );
     let expired = pat(
         "bfd-session-down",
         &[
-            kv("peer", &format!("{IP_A}")),
+            kv("peer", &IP_A.to_string()),
             kv("diag", "control-detection-time-expired"),
         ],
     );
@@ -227,12 +227,12 @@ pub async fn bfd(w: &mut World) -> anyhow::Result<()> {
         .await?;
     let (a, b) = (w.a()?, w.b()?);
 
-    let up_a = pat("bfd-session-up", &[kv("peer", &format!("{IP_B}"))]);
-    let up_b = pat("bfd-session-up", &[kv("peer", &format!("{IP_A}"))]);
+    let up_a = pat("bfd-session-up", &[kv("peer", &IP_B.to_string())]);
+    let up_b = pat("bfd-session-up", &[kv("peer", &IP_A.to_string())]);
     let down_a = pat(
         "bfd-session-down",
         &[
-            kv("peer", &format!("{IP_B}")),
+            kv("peer", &IP_B.to_string()),
             kv("diag", "control-detection-time-expired"),
         ],
     );
@@ -359,7 +359,7 @@ pub async fn bfd(w: &mut World) -> anyhow::Result<()> {
         pat(
             "bfd-session-down",
             &[
-                kv("peer", &format!("{IP_B}")),
+                kv("peer", &IP_B.to_string()),
                 kv("diag", "neighbor-signaled-session-down"),
             ],
         ),
@@ -417,7 +417,7 @@ pub async fn bfd(w: &mut World) -> anyhow::Result<()> {
     let sport = |what: &str| -> anyhow::Result<String> {
         a.last_ms_field(
             &format!("bfd-transmit-socket-{what}"),
-            &[kv("peer", &format!("{IP_B}")), kv("dport", "3784")],
+            &[kv("peer", &IP_B.to_string()), kv("dport", "3784")],
             "sport",
         )
         .ok_or_else(|| anyhow::anyhow!("no bfd-transmit-socket-{what} event for {IP_B}"))
@@ -426,7 +426,7 @@ pub async fn bfd(w: &mut World) -> anyhow::Result<()> {
         a.wait_ms(
             crate::events::Cursor::START,
             &format!("bfd-transmit-socket-{what}"),
-            &[kv("peer", &format!("{IP_B}"))],
+            &[kv("peer", &IP_B.to_string())],
             30,
         )
         .await?;
@@ -450,7 +450,7 @@ pub async fn bfd(w: &mut World) -> anyhow::Result<()> {
     w.a()?
         .wait_pat(
             crate::events::Cursor::START,
-            pat("bfd-session-up", &[kv("peer", &format!("{IP_G}"))]),
+            pat("bfd-session-up", &[kv("peer", &IP_G.to_string())]),
             60,
         )
         .await?;
@@ -475,7 +475,7 @@ async fn drop_udp_and_recover(w: &World, port: &str) -> anyhow::Result<()> {
     w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
     let closing = pat(
         "bgp-bfd-session-down-closing",
-        &[kv("peer", &format!("{IP_B}"))],
+        &[kv("peer", &IP_B.to_string())],
     );
     // Either side may lose the race: when the peer's Hard Reset arrives before
     // its own BFD Down reaches bgpd, the session is already closed and it logs
@@ -483,7 +483,7 @@ async fn drop_udp_and_recover(w: &World, port: &str) -> anyhow::Result<()> {
     let sent = pat(
         "sent-cease-notification",
         &[
-            kv("peer", &format!("{IP_B}")),
+            kv("peer", &IP_B.to_string()),
             kv("subcode", "10"),
             kv("hard_reset", "true"),
         ],
@@ -491,18 +491,18 @@ async fn drop_udp_and_recover(w: &World, port: &str) -> anyhow::Result<()> {
     let sent_alt = pat(
         "received-notification",
         &[
-            kv("peer", &format!("{IP_B}")),
+            kv("peer", &IP_B.to_string()),
             kv("hard_reset_subcode", "10"),
         ],
     );
     let closing_b = pat(
         "bgp-bfd-session-down-closing",
-        &[kv("peer", &format!("{IP_A}"))],
+        &[kv("peer", &IP_A.to_string())],
     );
     let sent_b = pat(
         "sent-cease-notification",
         &[
-            kv("peer", &format!("{IP_A}")),
+            kv("peer", &IP_A.to_string()),
             kv("subcode", "10"),
             kv("hard_reset", "true"),
         ],
@@ -510,7 +510,7 @@ async fn drop_udp_and_recover(w: &World, port: &str) -> anyhow::Result<()> {
     let sent_alt_b = pat(
         "received-notification",
         &[
-            kv("peer", &format!("{IP_A}")),
+            kv("peer", &IP_A.to_string()),
             kv("hard_reset_subcode", "10"),
         ],
     );
@@ -636,7 +636,7 @@ pub async fn bgp_bfd(w: &mut World) -> anyhow::Result<()> {
     let sig = pat(
         "bfd-session-down",
         &[
-            kv("peer", &format!("{IP_B}")),
+            kv("peer", &IP_B.to_string()),
             kv("diag", "neighbor-signaled-session-down"),
         ],
     );
@@ -657,7 +657,7 @@ pub async fn bgp_bfd(w: &mut World) -> anyhow::Result<()> {
     set_shutdown(b, false).await?;
     a.wait_pat(
         n_up,
-        pat("bfd-session-up", &[kv("peer", &format!("{IP_B}"))]),
+        pat("bfd-session-up", &[kv("peer", &IP_B.to_string())]),
         30,
     )
     .await?;
@@ -677,7 +677,7 @@ pub async fn bgp_bfd(w: &mut World) -> anyhow::Result<()> {
     a.wait_pat(n_sig, &sig, 10).await?;
     a.wait_pat(
         n_up,
-        pat("bfd-session-up", &[kv("peer", &format!("{IP_B}"))]),
+        pat("bfd-session-up", &[kv("peer", &IP_B.to_string())]),
         60,
     )
     .await?;
@@ -715,18 +715,18 @@ pub async fn bfd_padded(w: &mut World) -> anyhow::Result<()> {
         .await?;
     let (a, b) = (w.a()?, w.b()?);
 
-    let up_a = pat("bfd-session-up", &[kv("peer", &format!("{IP_B}"))]);
-    let up_b = pat("bfd-session-up", &[kv("peer", &format!("{IP_A}"))]);
+    let up_a = pat("bfd-session-up", &[kv("peer", &IP_B.to_string())]);
+    let up_b = pat("bfd-session-up", &[kv("peer", &IP_A.to_string())]);
     let down_b = pat(
         "bfd-session-down",
         &[
-            kv("peer", &format!("{IP_A}")),
+            kv("peer", &IP_A.to_string()),
             kv("diag", "control-detection-time-expired"),
         ],
     );
     let toobig = pat(
         "bfd-padded-packet-exceeds-the-path-mtu",
-        &[kv("peer", &format!("{IP_B}"))],
+        &[kv("peer", &IP_B.to_string())],
     );
 
     log("both Up with 1400-byte packets; REST reports the padded size");
@@ -837,11 +837,11 @@ pub async fn bfd_sbfd(w: &mut World) -> anyhow::Result<()> {
         .await?;
     let (a, b) = (w.a()?, w.b()?);
 
-    let up = pat("bfd-session-up", &[kv("peer", &format!("{IP_B}"))]);
+    let up = pat("bfd-session-up", &[kv("peer", &IP_B.to_string())]);
     let down = pat(
         "bfd-session-down",
         &[
-            kv("peer", &format!("{IP_B}")),
+            kv("peer", &IP_B.to_string()),
             kv("diag", "control-detection-time-expired"),
         ],
     );
@@ -861,7 +861,7 @@ pub async fn bfd_sbfd(w: &mut World) -> anyhow::Result<()> {
         backup: None,
         discard: None,
     };
-    let frr_down = pat("bfd-session-down", &[kv("peer", &format!("{IP_G}"))]);
+    let frr_down = pat("bfd-session-down", &[kv("peer", &IP_G.to_string())]);
 
     log("the S-BFD initiator comes Up from reflections and guards the route");
     a.wait_pat(crate::events::Cursor::START, &up, 60).await?;
@@ -1060,7 +1060,7 @@ pub async fn bfd_unsolicited(w: &mut World) -> anyhow::Result<()> {
 
     let created = |p: &str| pat("bfd-unsolicited-session-created", &[kv("peer", p)]);
     let up_a = |p: &str| pat("bfd-session-up", &[kv("peer", p)]);
-    let up_b = pat("bfd-session-up", &[kv("peer", &format!("{IP_A}"))]);
+    let up_b = pat("bfd-session-up", &[kv("peer", &IP_A.to_string())]);
     let added = RoutePat {
         prefix: BFD_PREFIX_A,
         installed: true,
@@ -1110,7 +1110,7 @@ pub async fn bfd_unsolicited(w: &mut World) -> anyhow::Result<()> {
     let sig = pat(
         "bfd-session-down",
         &[
-            kv("peer", &format!("{IP_B}")),
+            kv("peer", &IP_B.to_string()),
             kv("diag", "neighbor-signaled-session-down"),
         ],
     );
@@ -1136,7 +1136,7 @@ pub async fn bfd_unsolicited(w: &mut World) -> anyhow::Result<()> {
     log("UDP 3784 dropped on router-a: Down, then aged out after the aging time");
     let aged = pat(
         "bfd-unsolicited-session-aged-out",
-        &[kv("peer", &format!("{IP_B}"))],
+        &[kv("peer", &IP_B.to_string())],
     );
     let (n_aged, n_created) = (a.events.cursor(), a.events.cursor());
     let n_up_b0 = b.events.cursor();
@@ -1169,7 +1169,7 @@ pub async fn bfd_unsolicited(w: &mut World) -> anyhow::Result<()> {
     log("bfd-unsolicited removed: session dropped, no answer, nothing created");
     let gone = pat(
         "bfd-unsolicited-session-removed-no-longer-configured",
-        &[kv("peer", &format!("{IP_B}"))],
+        &[kv("peer", &IP_B.to_string())],
     );
     let (n_gone, n_created, n_up_b) = (a.events.cursor(), a.events.cursor(), b.events.cursor());
     a.provision(&["--no-bfd-unsolicited"]).await?;
@@ -1213,11 +1213,11 @@ pub async fn bfd_demand(w: &mut World) -> anyhow::Result<()> {
     w.start_many(vec![(A, Some(fa), &[]), (B, Some(fb), &[])])
         .await?;
     let (a, b) = (w.a()?, w.b()?);
-    let active = pat("bfd-demand-active", &[kv("peer", &format!("{IP_B}"))]);
+    let active = pat("bfd-demand-active", &[kv("peer", &IP_B.to_string())]);
     let down = pat(
         "bfd-session-down",
         &[
-            kv("peer", &format!("{IP_B}")),
+            kv("peer", &IP_B.to_string()),
             kv("diag", "control-detection-time-expired"),
         ],
     );

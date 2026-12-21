@@ -14,6 +14,7 @@ use super::isis_frr::{route_row, rows, FRR_LO4, FRR_NET, SHOW_NEIGHBORS, SHOW_RO
 use super::ospf::{ring_link, ring_loopback, RING};
 use crate::consts::*;
 use crate::events::RoutePat;
+use crate::events::{kv1 as kv, pat};
 use crate::router::{log, strings, Id, Router, A, C, D, E};
 use crate::world::World;
 
@@ -465,9 +466,14 @@ pub async fn isis_remote_lfa(w: &mut World) -> anyhow::Result<()> {
     ring_up(w, false).await?;
     let (a, d) = (w.a()?, w.get(D)?);
     // Every rLFA router builds the decapsulating device: any may be a PQ node.
-    d.wait(&format!(
-        "created remote lfa tunnel device device={RLFA_DEVICE}"
-    ))
+    d.wait_pat(
+        crate::events::Cursor::START,
+        pat(
+            "created-remote-lfa-tunnel-device",
+            &[kv("device", RLFA_DEVICE)],
+        ),
+        60,
+    )
     .await?;
     let (b_lo, d_lo) = (ring_loopback(2), ring_loopback(4));
     let b_prefix = format!("{b_lo}/32");
@@ -482,9 +488,14 @@ pub async fn isis_remote_lfa(w: &mut World) -> anyhow::Result<()> {
 
     log("remote-lfa off on router-d: its rlfa100 goes");
     set_isis(d, Some(false), None).await?;
-    d.wait(&format!(
-        "deleted remote lfa tunnel device device={RLFA_DEVICE}"
-    ))
+    d.wait_pat(
+        crate::events::Cursor::START,
+        pat(
+            "deleted-remote-lfa-tunnel-device",
+            &[kv("device", RLFA_DEVICE)],
+        ),
+        60,
+    )
     .await?;
     w.remove(D).await;
     w.remove(E).await;
@@ -529,9 +540,12 @@ pub async fn isis_remote_lfa_sr(w: &mut World) -> anyhow::Result<()> {
     .await?;
     rib_backup(a, &b_prefix, &e_addr, false).await?;
     // router-e swaps (pops) router-d's label.
-    e.wait_new(
-        &format!("installed mpls ilm route table=rt1 label={label} "),
-        0,
+    e.wait_pat(
+        crate::events::Cursor::START,
+        pat(
+            "installed-mpls-ilm-route",
+            &[kv("table", "rt1"), kv("label", &label.to_string())],
+        ),
         60,
     )
     .await?;

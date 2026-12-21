@@ -277,7 +277,7 @@ impl<D: Driver> Engine<D> {
         };
         match self.driver.detach(at.ifindex, key.1) {
             Ok(()) => {
-                info!(interface = %key.0, direction = %key.1, evt = "acl-detached", "acl detached")
+                info!(interface = %key.0, direction = %key.1, evt = "acl-detached", "acl detached");
             }
             Err(e) => {
                 error!(interface = %key.0, direction = %key.1, error = %e, "acl not detached");

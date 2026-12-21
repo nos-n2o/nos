@@ -103,7 +103,7 @@ fn log_changes(old: &Discovery, new: &Discovery) {
         if let Some(n) = n
             && o.map(|o| o.source) != Some(n.source)
         {
-            info!(interface = %name, neighbour = %n.source, ifindex = n.ifindex, "bgp unnumbered: neighbour discovered");
+            info!(interface = %name, neighbour = %n.source, ifindex = n.ifindex, evt = "bgp-unnumbered-neighbour-discovered", "bgp unnumbered: neighbour discovered");
         }
     }
 }

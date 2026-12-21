@@ -714,7 +714,7 @@ impl LinuxRibDriver {
         let name = tunnel_name(table_id);
         if let Some(link) = self.find_link(&name).await? {
             self.handle.link().del(link.header.index).execute().await?;
-            info!(device = %name, table_id, "deleted remote lfa tunnel device");
+            info!(device = %name, table_id, evt = "deleted-remote-lfa-tunnel-device", "deleted remote lfa tunnel device");
         }
         Ok(())
     }
@@ -945,10 +945,10 @@ impl LinuxRibDriver {
             let interfaces: Vec<_> = hops.iter().filter_map(|h| h.interface_id).collect();
             match gid {
                 Some(g) => {
-                    info!(%prefix, labels = ?labels, %gateway, interfaces = ?interfaces, table_id, backup, replaced = replace, nexthop_group = g, "installed labelled route");
+                    info!(%prefix, labels = ?labels, %gateway, interfaces = ?interfaces, table_id, backup, replaced = replace, nexthop_group = g, evt = "installed-labelled-route", "installed labelled route");
                 }
                 None => {
-                    info!(%prefix, labels = ?labels, %gateway, interfaces = ?interfaces, table_id, backup, replaced = replace, "installed labelled route");
+                    info!(%prefix, labels = ?labels, %gateway, interfaces = ?interfaces, table_id, backup, replaced = replace, evt = "installed-labelled-route", "installed labelled route");
                 }
             }
         } else {
@@ -1880,7 +1880,7 @@ impl RibDriver for LinuxRibDriver {
                 .await?
                 .map(|l| l.header.index)
                 .ok_or_else(|| DriverError::Other(format!("{name} does not exist (yet)")))?;
-            info!(device = %name, table_id, "created remote lfa tunnel device");
+            info!(device = %name, table_id, evt = "created-remote-lfa-tunnel-device", "created remote lfa tunnel device");
             index
         };
         let mut add = self
@@ -2064,7 +2064,7 @@ impl LinuxRibDriver {
         for label in remove {
             match self.del_pop_route(label, vrf).await {
                 Ok(()) => {
-                    info!(table = %table_name, label, "removed mpls ilm route");
+                    info!(table = %table_name, label, evt = "removed-mpls-ilm-route", "removed mpls ilm route");
                     nos_log_client::emit(nos_proto::EventKind::IlmChanged {
                         table: table_name.to_string(),
                         label,
@@ -2093,7 +2093,7 @@ impl LinuxRibDriver {
                 Ok(()) => {
                     let out: Vec<_> = hops.iter().map(|h| &h.labels).collect();
                     let gateway = show_gateways(hops.iter().map(|h| &h.gateway));
-                    info!(table = %table_name, label, out = ?out, %gateway, "installed mpls ilm route");
+                    info!(table = %table_name, label, out = ?out, %gateway, evt = "installed-mpls-ilm-route", "installed mpls ilm route");
                     nos_log_client::emit(nos_proto::EventKind::IlmChanged {
                         table: table_name.to_string(),
                         label,

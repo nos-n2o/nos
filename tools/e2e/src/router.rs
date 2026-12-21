@@ -1355,6 +1355,10 @@ impl Router {
 
     /// Fails when an event of the [`crate::events::Pat`] came after `from`: the typed twin of
     /// `assert_absent` (call it after the positive marker of the stimulus).
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "takes a &Pat or a (name, fields) literal"
+    )]
     pub fn assert_no_pat(
         &self,
         from: crate::events::Cursor,
@@ -1392,6 +1396,10 @@ impl Router {
     }
 
     /// How many events of the [`crate::events::Pat`] came after `from`.
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "takes a &Pat or a (name, fields) literal"
+    )]
     pub fn count_pat(&self, from: crate::events::Cursor, p: impl crate::events::AsPat) -> usize {
         let (name, want) = p.parts();
         self.events
@@ -2065,6 +2073,13 @@ fn element_key(item: &Value) -> Option<String> {
     }
 }
 
+/// A `bgp session ended` milestone whose outcome is not a collision loss.
+fn session_lost(e: &nos_proto::TelemetryEvent) -> bool {
+    matches!(&e.kind, nos_proto::EventKind::Milestone { name, fields }
+        if (name == "inbound-bgp-session-ended" || name == "outbound-bgp-session-ended")
+            && fields.iter().any(|(k, v)| k == "outcome" && !v.starts_with('C')))
+}
+
 #[cfg(test)]
 mod tests {
     /// Every daemon tick in `DAEMON_TICKS` is the value the daemon's source holds, and the wait
@@ -2467,11 +2482,4 @@ mod tests {
         assert_eq!(back.routing_tables.len(), 1);
         assert_eq!(back.bgp_instances[0].asn, ASN_A);
     }
-}
-
-/// A `bgp session ended` milestone whose outcome is not a collision loss.
-fn session_lost(e: &nos_proto::TelemetryEvent) -> bool {
-    matches!(&e.kind, nos_proto::EventKind::Milestone { name, fields }
-        if (name == "inbound-bgp-session-ended" || name == "outbound-bgp-session-ended")
-            && fields.iter().any(|(k, v)| k == "outcome" && !v.starts_with('C')))
 }

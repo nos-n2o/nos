@@ -1539,7 +1539,7 @@ impl Fdb {
             )
         });
         if o.suppress != g.ipmg_suppress {
-            info!(domain = %self.domain, pes = %join_ips(&o.suppress.iter().copied().collect::<Vec<_>>()), "oism ipmg non-df suppression changed");
+            info!(domain = %self.domain, pes = %join_ips(&o.suppress.iter().copied().collect::<Vec<_>>()), evt = "oism-ipmg-non-df-suppression-changed", "oism ipmg non-df suppression changed");
             let changed: BTreeSet<IpAddr> = o
                 .suppress
                 .symmetric_difference(&g.ipmg_suppress)
@@ -1566,7 +1566,7 @@ impl Fdb {
             if let Err(e) = self.driver.set_ipmg_relay(vni, &peers, target).await {
                 debug!(domain = %self.domain, error = %e, "could not set the oism ipmg relay yet, retrying");
             } else if g.relay_peers != peers {
-                info!(domain = %self.domain, peers = %join_ips(&o.relay_peers), target = %vxlan_name(target), "oism ipmg relay set");
+                info!(domain = %self.domain, peers = %join_ips(&o.relay_peers), target = %vxlan_name(target), evt = "oism-ipmg-relay-set", "oism ipmg relay set");
                 g.relay_peers = peers;
             }
         }
@@ -2713,7 +2713,7 @@ impl Fdb {
                 true
             }
             (Ok(()), Installed::PmsiFlood { vni, vtep }) => {
-                info!(domain = %self.domain, vni = *vni, vtep = %vtep, "oism pmsi flood entry installed");
+                info!(domain = %self.domain, vni = *vni, vtep = %vtep, evt = "oism-pmsi-flood-entry-installed", "oism pmsi flood entry installed");
                 true
             }
             (Ok(()), Installed::SegmentMac { mac, port }) => {
@@ -2915,9 +2915,9 @@ impl Fdb {
         for ((v, m), port) in &macs {
             if g.local.get(&(*v, *m)) != Some(port) {
                 if *v == 0 {
-                    info!(domain = %self.domain, mac = %format_mac(*m), port = %port, "local mac learned");
+                    info!(domain = %self.domain, mac = %format_mac(*m), port = %port, evt = "local-mac-learned", "local mac learned");
                 } else {
-                    info!(domain = %self.domain, mac = %format_mac(*m), port = %port, vlan = *v, "local mac learned");
+                    info!(domain = %self.domain, mac = %format_mac(*m), port = %port, vlan = *v, evt = "local-mac-learned", "local mac learned");
                 }
             }
         }

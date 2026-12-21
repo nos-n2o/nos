@@ -22,6 +22,7 @@ use serde_json::Value;
 
 use super::thirdparty::{tp_start, Image};
 use crate::consts::*;
+use crate::events::{kv1 as kv, pat};
 use crate::router::{log, Router};
 use crate::world::World;
 
@@ -297,7 +298,7 @@ async fn steps(w: &World) -> anyhow::Result<()> {
     let a = w.a()?;
 
     log("mac limit 8, action log: the 9th source is not learned but still flooded");
-    let reached = a.count("mac limit reached interface=eth1 domain=d1 limit=8 learned=");
+    let reached = a.events.cursor();
     configure(
         a,
         Protect {
@@ -306,19 +307,35 @@ async fn steps(w: &World) -> anyhow::Result<()> {
         },
     )
     .await?;
-    a.wait("enslaved interface to bridge interface=eth2")
-        .await?;
-    a.wait("enslaved interface to bridge interface=eth1")
-        .await?;
+    a.wait_pat(
+        crate::events::Cursor::START,
+        pat("enslaved-interface-to-bridge", &[kv("interface", "eth2")]),
+        60,
+    )
+    .await?;
+    a.wait_pat(
+        crate::events::Cursor::START,
+        pat("enslaved-interface-to-bridge", &[kv("interface", "eth1")]),
+        60,
+    )
+    .await?;
     // 12 sources, one every 250 ms: slower than the 200 ms count tick.
     let seen = send_and_count(w, "eth1", "eth2", 12, 250, "0200000000", BCAST, false, 6).await?;
     ensure!(
         seen.frames == 12 && seen.macs.len() == 12,
         "log mode must flood every frame: {seen:?}"
     );
-    a.wait_new(
-        "mac limit reached interface=eth1 domain=d1 limit=8 learned=",
+    a.wait_pat(
         reached,
+        pat(
+            "mac-limit-reached",
+            &[
+                kv("interface", "eth1"),
+                kv("domain", "d1"),
+                kv("limit", "8"),
+                kv("learned", ""),
+            ],
+        ),
         10,
     )
     .await?;
@@ -345,9 +362,16 @@ async fn steps(w: &World) -> anyhow::Result<()> {
     .await?;
     clear_fdb(a).await?;
     // learning is back after the clear (count 0 < 8): wait for the restore.
-    a.wait_new("mac limit cleared interface=eth1 domain=d1", 0, 10)
-        .await
-        .ok();
+    a.wait_pat(
+        crate::events::Cursor::START,
+        pat(
+            "mac-limit-cleared",
+            &[kv("interface", "eth1"), kv("domain", "d1")],
+        ),
+        10,
+    )
+    .await
+    .ok();
     tokio::time::sleep(Duration::from_secs(1)).await;
     let seen = send_and_count(w, "eth1", "eth2", 12, 250, "0200000000", BCAST, false, 6).await?;
     // router-l's kernel may add its own MAC (an RS, an NS) to the port's
@@ -393,7 +417,7 @@ async fn steps(w: &World) -> anyhow::Result<()> {
 async fn storm(w: &World) -> anyhow::Result<()> {
     let a = w.a()?;
     log("storm control 100 pps, burst 10, action drop");
-    let hit = a.count("storm control limit hit interface=eth1 class=broadcast");
+    let hit = a.events.cursor();
     configure(
         a,
         Protect {
@@ -450,9 +474,12 @@ async fn storm(w: &World) -> anyhow::Result<()> {
         "counters disagree with the receiver: matched {matched} dropped {dropped} seen {}",
         seen.frames
     );
-    a.wait_new(
-        "storm control limit hit interface=eth1 class=broadcast",
+    a.wait_pat(
         hit,
+        pat(
+            "storm-control-limit-hit",
+            &[kv("interface", "eth1"), kv("class", "broadcast")],
+        ),
         15,
     )
     .await?;

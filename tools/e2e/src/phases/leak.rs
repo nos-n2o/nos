@@ -235,13 +235,13 @@ fn src_net(on: bool) -> impl FnOnce(&mut Config) -> anyhow::Result<()> {
 async fn pbr(w: &World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     log("pbr: an acl in on eth1 steers 10.77.0.1 to table leak-src and 10.77.9.0/24 to 10.77.5.2");
-    let compiled = pat("compiled-acl", &[kv("acl", &format!("{ACL}"))]);
+    let compiled = pat("compiled-acl", &[kv("acl", ACL)]);
     let attached = pat(
         "acl-attached",
         &[
             kv("interface", "eth1"),
             kv("direction", "in"),
-            kv("acl", &format!("{ACL}")),
+            kv("acl", ACL),
         ],
     );
     let (base_c, base_a) = (a.events.cursor(), a.events.cursor());
@@ -293,10 +293,7 @@ async fn pbr(w: &World) -> anyhow::Result<()> {
     counted(a, "via-nh").await?;
 
     log("the next hop's subnet removed: pbr pending, no route; restored: back");
-    let pending = pat(
-        "pbr-pending",
-        &[kv("acl", &format!("{ACL}")), kv("rule", "via-nh")],
-    );
+    let pending = pat("pbr-pending", &[kv("acl", ACL), kv("rule", "via-nh")]);
     let base_p = a.events.cursor();
     a.edit(src_net(false)).await?;
     a.wait_pat(base_p, &pending, 30).await?;
@@ -410,10 +407,7 @@ pub async fn route_leak(w: &mut World) -> anyhow::Result<()> {
     let base_removed = a.events.cursor();
     let snapshot = pat(
         "leaked-routes-snapshot",
-        &[
-            kv("table", &format!("{DST}")),
-            kv("from", &format!("{SRC}")),
-        ],
+        &[kv("table", DST), kv("from", SRC)],
     );
     let base_snapshot = a.events.cursor();
     w.dock

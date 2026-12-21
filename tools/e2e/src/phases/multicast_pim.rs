@@ -9,6 +9,7 @@ use nos_proto::{
 use serde_json::Value;
 
 use super::multicast::{enable, has_group, host, link, mcast, stream, GROUP, GROUP_V6, SOURCE};
+use crate::events::{kv1 as kv, pat};
 use crate::router::{log, Router, C};
 use crate::world::World;
 
@@ -136,11 +137,18 @@ pub async fn pim_ssm(w: &mut World) -> anyhow::Result<()> {
     log("pim-ssm: neighbors up both ways");
 
     // The receiver joins (S,G); router-b joins toward router-a.
-    let base = a.count("pim join received");
+    let base = a.events.cursor();
     join(w, b, &["igmp3", "eth3", "10.88.3.2", GROUP, SOURCE], GROUP).await?;
-    a.wait_new(
-        "pim join received table=rt1 interface=eth1 from=10.88.1.6",
+    a.wait_pat(
         base,
+        pat(
+            "pim-join-received",
+            &[
+                kv("table", "rt1"),
+                kv("interface", "eth1"),
+                kv("from", "10.88.1.6"),
+            ],
+        ),
         20,
     )
     .await?;
@@ -374,11 +382,18 @@ pub async fn pim_sm(w: &mut World) -> anyhow::Result<()> {
     log(format!("pim-sm: rp-hash {h}"));
 
     // Receiver (*,G) at router-b: the (*,G) join reaches the RP.
-    let base_c = c.count("pim join received");
+    let base_c = c.events.cursor();
     host(w, "router-a", &["igmp3", "eth3", "10.88.3.2", "239.1.1.1"]).await?;
-    c.wait_new(
-        "pim join received table=rt1 interface=eth1 from=10.88.4.6",
+    c.wait_pat(
         base_c,
+        pat(
+            "pim-join-received",
+            &[
+                kv("table", "rt1"),
+                kv("interface", "eth1"),
+                kv("from", "10.88.4.6"),
+            ],
+        ),
         20,
     )
     .await?;
@@ -391,10 +406,7 @@ pub async fn pim_sm(w: &mut World) -> anyhow::Result<()> {
     .await?;
 
     // The source starts: Register, shared tree, SPT at router-b, Register-Stop.
-    let (stop, spt) = (
-        a.count("pim register-stop received"),
-        b.count("mroute spt-switch"),
-    );
+    let (stop, spt) = (a.events.cursor(), b.events.cursor());
     let (got, _) = stream(
         w,
         ("router-b", "eth3"),
@@ -404,15 +416,29 @@ pub async fn pim_sm(w: &mut World) -> anyhow::Result<()> {
         300,
     )
     .await?;
-    b.wait_new(
-        "mroute spt-switch table=rt1 source=10.88.2.9 group=239.1.1.1",
+    b.wait_pat(
         spt,
+        pat(
+            "mroute-spt-switch",
+            &[
+                kv("table", "rt1"),
+                kv("source", "10.88.2.9"),
+                kv("group", "239.1.1.1"),
+            ],
+        ),
         20,
     )
     .await?;
-    a.wait_new(
-        "pim register-stop received table=rt1 source=10.88.2.9 group=239.1.1.1",
+    a.wait_pat(
         stop,
+        pat(
+            "pim-register-stop-received",
+            &[
+                kv("table", "rt1"),
+                kv("source", "10.88.2.9"),
+                kv("group", "239.1.1.1"),
+            ],
+        ),
         30,
     )
     .await?;
@@ -436,8 +462,16 @@ pub async fn pim_sm(w: &mut World) -> anyhow::Result<()> {
 
     // After the shortened suppression (15 s) router-a probes with a
     // Null-Register, which the RP answers with a Register-Stop.
-    let probe = "pim register-stop sent table=rt1 source=10.88.2.9 group=239.1.1.1 to=10.88.6.5";
-    let base = c.count(probe);
+    let probe = pat(
+        "pim-register-stop-sent",
+        &[
+            kv("table", "rt1"),
+            kv("source", "10.88.2.9"),
+            kv("group", "239.1.1.1"),
+            kv("to", "10.88.6.5"),
+        ],
+    );
+    let base = c.events.cursor();
     let _ = stream(
         w,
         ("router-b", "eth3"),
@@ -447,7 +481,7 @@ pub async fn pim_sm(w: &mut World) -> anyhow::Result<()> {
         1000,
     )
     .await?;
-    c.wait_new(probe, base, 30).await?;
+    c.wait_pat(base, &probe, 30).await?;
 
     // IPv6 ff0e::/16 through the RP.
     host(w, "router-a", &["mld2", "eth3", "fe80::3:2", "ff0e::1:1"]).await?;
