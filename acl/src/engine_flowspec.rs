@@ -89,7 +89,7 @@ impl State {
                 let key = (owner.clone(), r.flow.clone(), format!("redirect rt {rt}"));
                 if self.logged.insert(key) {
                     let table = owner.1.as_ref().map(tracing::field::display);
-                    warn!(instance = %owner.0, table, flow = %r.flow, rt = %rt, "flowspec redirect: no vrf imports the route target, installed without it");
+                    warn!(instance = %owner.0, table, flow = %r.flow, rt = %rt, evt = "flowspec-redirect-unresolved", "flowspec redirect: no vrf imports the route target, installed without it");
                 }
             }
         }

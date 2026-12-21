@@ -51,7 +51,7 @@ impl Line {
             acl = %self.acl, rule = %self.rule, interface = %self.interface,
             direction = %self.direction, src = %Show(t.src), dst = %Show(t.dst),
             proto = %Show(t.proto), sport = %Show(t.sport), dport = %Show(t.dport),
-            suppressed = self.suppressed, "acl log"
+            suppressed = self.suppressed, evt = "acl-log", "acl log"
         );
     }
 }

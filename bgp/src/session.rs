@@ -1707,7 +1707,7 @@ impl SessionManager {
             .await;
             slot.clear(Role::Passive).await;
             reset_status_if_not_established(&slot).await;
-            info!(instance = %instance, peer = %remote, outcome = ?outcome, "inbound bgp session ended");
+            info!(instance = %instance, peer = %remote, outcome = ?outcome, evt = "inbound-bgp-session-ended", "inbound bgp session ended");
             if dynamic {
                 let epoch = manager
                     .dynamic

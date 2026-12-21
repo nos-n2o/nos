@@ -75,7 +75,7 @@ async fn main() -> anyhow::Result<()> {
         shutdown_rx.clone(),
     );
     nos_daemon::liveness::start(args.watchdog_socket.clone());
-    info!(driver = ?args.dev.driver, "nos-acld starting");
+    info!(driver = ?args.dev.driver, evt = "nos-acld-starting", "nos-acld starting");
     match args.dev.driver {
         DriverKind::Linux => {
             serve(args, LinuxDriver, true, identity, shutdown_tx, shutdown_rx).await

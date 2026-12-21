@@ -5,6 +5,7 @@ use anyhow::bail;
 use super::bfd::session_on_interface;
 use super::ospf::{bfd_filter, ospfv3, with_base};
 use crate::consts::*;
+use crate::events::{kv1 as kv, pat, Pat};
 use crate::router::{log, strings, Id, A, B};
 use crate::world::World;
 

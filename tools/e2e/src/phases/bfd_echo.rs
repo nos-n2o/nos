@@ -5,6 +5,7 @@ use reqwest::Method;
 use super::bfd::{bfd_route, session_is, tc};
 use crate::consts::*;
 use crate::events::RoutePat;
+use crate::events::{kv1 as kv, pat};
 use crate::router::{log, strings, Router, A, B};
 use crate::world::World;
 
@@ -56,22 +57,30 @@ pub async fn bfd_echo(w: &mut World) -> anyhow::Result<()> {
         .await?;
     let (a, b) = (w.a()?, w.b()?);
 
-    let up_a = format!("bfd session up peer={IP_B}");
-    let echo_a = format!("bfd echo active peer={IP_B}");
-    let echo_b = format!("bfd echo active peer={IP_A}");
-    let failed_a = format!("bfd session down peer={IP_B} diag=echo-function-failed");
+    let up_a = pat("bfd-session-up", &[kv("peer", &format!("{IP_B}"))]);
+    let echo_a = pat("bfd-echo-active", &[kv("peer", &format!("{IP_B}"))]);
+    let echo_b = pat("bfd-echo-active", &[kv("peer", &format!("{IP_A}"))]);
+    let failed_a = pat(
+        "bfd-session-down",
+        &[
+            kv("peer", &format!("{IP_B}")),
+            kv("diag", "echo-function-failed"),
+        ],
+    );
 
     log("both Up, then Echo runs on both and Control slows to >= 1 s");
-    a.wait(&up_a).await?;
-    a.wait(&echo_a).await?;
-    b.wait(&echo_b).await?;
+    a.wait_pat(crate::events::Cursor::START, &up_a, 60).await?;
+    a.wait_pat(crate::events::Cursor::START, &echo_a, 60)
+        .await?;
+    b.wait_pat(crate::events::Cursor::START, &echo_b, 60)
+        .await?;
     echo_running(a, IP_B.s(), 15).await?;
     echo_running(b, IP_A.s(), 15).await?;
     session_is(a, IP_B.s(), "Up", None, 5).await?;
 
     log("dropping UDP 3785 on router-a: Down by echo-function-failed, Control untouched");
     w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
-    let (n_failed, n_up, n_echo) = (a.count(&failed_a), a.count(&up_a), a.count(&echo_a));
+    let (n_failed, n_up, n_echo) = (a.events.cursor(), a.events.cursor(), a.events.cursor());
     tc(&w.dock, &["qdisc", "add", "dev", "eth0", "clsact"]).await?;
     let dropped = tc(
         &w.dock,
@@ -83,7 +92,7 @@ pub async fn bfd_echo(w: &mut World) -> anyhow::Result<()> {
     .await;
     let result = async {
         dropped?;
-        a.wait_new(&failed_a, n_failed, 5).await?;
+        a.wait_pat(n_failed, &failed_a, 5).await?;
         // Control still flows, so the session re-Ups at once and fails again.
         // The drop also kills router-b's Echo, so the diag alternates between
         // EchoFunctionFailed and NeighborSignaledSessionDown: poll for the
@@ -99,8 +108,8 @@ pub async fn bfd_echo(w: &mut World) -> anyhow::Result<()> {
     lifted?;
 
     log("filter lifted: Up again and Echo runs again");
-    a.wait_new(&up_a, n_up, 30).await?;
-    a.wait_new(&echo_a, n_echo, 30).await?;
+    a.wait_pat(n_up, &up_a, 30).await?;
+    a.wait_pat(n_echo, &echo_a, 30).await?;
     echo_running(a, IP_B.s(), 15).await?;
 
     log("interop: FRR bfdd accepting Echo reaches Up with Echo running through it");
@@ -167,9 +176,22 @@ pub async fn bfd_echo_unaffiliated(w: &mut World) -> anyhow::Result<()> {
         )
         .await?;
 
-    let up = format!("bfd session up peer={IP_B}");
-    let failed = format!("bfd session down peer={IP_B} diag=echo-function-failed");
-    let added = format!("added route prefix={BFD_PREFIX_B} gateway={IP_B}");
+    let up = pat("bfd-session-up", &[kv("peer", &format!("{IP_B}"))]);
+    let failed = pat(
+        "bfd-session-down",
+        &[
+            kv("peer", &format!("{IP_B}")),
+            kv("diag", "echo-function-failed"),
+        ],
+    );
+    let added = RoutePat {
+        prefix: BFD_PREFIX_B,
+        installed: true,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
     let removed = RoutePat {
         prefix: BFD_PREFIX_B,
         installed: false,
@@ -180,8 +202,9 @@ pub async fn bfd_echo_unaffiliated(w: &mut World) -> anyhow::Result<()> {
     };
 
     log("looped Control packets bring the session Up and the route in");
-    a.wait(&up).await?;
-    a.wait(&added).await?;
+    a.wait_pat(crate::events::Cursor::START, &up, 60).await?;
+    a.wait_route_pat(crate::events::Cursor::START, &added, 60)
+        .await?;
     let path = format!("/v1/bfd/sessions?peer={IP_B}");
     let body = a.rest_expect(Method::GET, &path, None, 200).await?;
     anyhow::ensure!(
@@ -197,10 +220,10 @@ pub async fn bfd_echo_unaffiliated(w: &mut World) -> anyhow::Result<()> {
 
     log("dropping UDP 3785 on router-a: Down by echo-function-failed, route withdrawn");
     let (n_failed, n_removed, n_up, n_added) = (
-        a.count(&failed),
         a.events.cursor(),
-        a.count(&up),
-        a.count(&added),
+        a.events.cursor(),
+        a.events.cursor(),
+        a.events.cursor(),
     );
     tc(&w.dock, &["qdisc", "add", "dev", "eth0", "clsact"]).await?;
     let dropped = tc(
@@ -213,7 +236,7 @@ pub async fn bfd_echo_unaffiliated(w: &mut World) -> anyhow::Result<()> {
     .await;
     let result = async {
         dropped?;
-        a.wait_new(&failed, n_failed, 5).await?;
+        a.wait_pat(n_failed, &failed, 5).await?;
         a.wait_route_pat(n_removed, &removed, 5).await?;
         session_is(a, IP_B.s(), "Down", Some("EchoFunctionFailed"), 5).await
     }
@@ -223,8 +246,8 @@ pub async fn bfd_echo_unaffiliated(w: &mut World) -> anyhow::Result<()> {
     lifted?;
 
     log("filter lifted: Up again and the route is back");
-    a.wait_new(&up, n_up, 30).await?;
-    a.wait_new(&added, n_added, 30).await?;
+    a.wait_pat(n_up, &up, 30).await?;
+    a.wait_route_pat(n_added, &added, 30).await?;
     session_is(a, IP_B.s(), "Up", None, 5).await?;
     Ok(())
 }

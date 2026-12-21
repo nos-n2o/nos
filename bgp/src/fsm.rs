@@ -1906,7 +1906,7 @@ async fn report_established(
     });
     info!(
         peer = %peer.remote_address, remote_asn, remote_bgp_id = %remote_bgp_id,
-        role = ?role, "bgp session established"
+        role = ?role, evt = "bgp-session-established", "bgp session established"
     );
     nos_log_client::emit(nos_proto::EventKind::BgpSession {
         peer: peer.remote_address.to_string(),
