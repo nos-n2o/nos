@@ -199,7 +199,7 @@ impl Stream {
 
     fn log_handshake(&self, side: &str) {
         let n = self.negotiated();
-        debug!(side = %side, kx = %n.kx, peer_key = %n.peer_key, evt = "ipc-tls-handshake-ok", "ipc tls handshake ok");
+        debug!(side = %side, kx = %n.kx, peer_key = %n.peer_key, evt_key = format!("side={side} kx={} peer_key={}", n.kx, n.peer_key), evt = "ipc-tls-handshake-ok", "ipc tls handshake ok");
     }
 }
 

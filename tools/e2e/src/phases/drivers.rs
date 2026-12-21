@@ -6612,15 +6612,8 @@ async fn rest_transport(a: &Router) -> anyhow::Result<()> {
         bail!("router-a: login as {E2E_USER} failed");
     };
     let client = a.rest.with_identity(&identity)?;
-    let handshake = pat(
-        "rest-tls-handshake-ok",
-        &[
-            kv("user", "\"e2e\""),
-            kv("alpn", "h2"),
-            kv("kx", "Some(X25519MLKEM768)"),
-        ],
-    );
-    let before = a.count_pat(crate::events::Cursor::START, &handshake);
+    let handshake = "rest tls handshake ok user=\"e2e\" alpn=h2 kx=Some(X25519MLKEM768)";
+    let before = a.count(handshake);
     a.rest_with(&client, Method::GET, "/v1/interfaces", None)
         .await?;
     let calls = (0..40).map(|_| a.rest_with(&client, Method::GET, "/v1/interfaces", None));
@@ -6629,10 +6622,9 @@ async fn rest_transport(a: &Router) -> anyhow::Result<()> {
             bail!("router-a: a multiplexed request -> {status}");
         }
     }
-    a.wait_n_pat(crate::events::Cursor::START, &handshake, (before) + 1, 15)
-        .await?;
+    a.wait_new(handshake, before, 15).await?;
     tokio::time::sleep(Duration::from_secs(2)).await;
-    let opened = a.count_pat(crate::events::Cursor::START, &handshake) - before;
+    let opened = a.count(handshake) - before;
     if opened != 1 {
         bail!("router-a: 41 requests took {opened} TLS handshakes, want exactly 1 (h2 over post-quantum TLS 1.3)");
     }
@@ -6642,15 +6634,15 @@ async fn rest_transport(a: &Router) -> anyhow::Result<()> {
     // the config, the broker and nos-ribd used to cost three handshakes, so 40
     // of them would show >=120 server-side handshakes across the daemons. The
     // margin is wide because other daemons reconnect in the background too.
-    let ipc = pat("ipc-tls-handshake-ok", &[kv("side", "server")]);
+    let ipc = "ipc tls handshake ok side=server";
     a.rest_with(&client, Method::GET, "/v1/routes/rt1", None)
         .await?;
-    let before = a.count_pat(crate::events::Cursor::START, &ipc);
+    let before = a.count(ipc);
     for _ in 0..40 {
         a.rest_with(&client, Method::GET, "/v1/routes/rt1", None)
             .await?;
     }
-    let opened = a.count_pat(crate::events::Cursor::START, &ipc) - before;
+    let opened = a.count(ipc) - before;
     if opened >= 30 {
         bail!("router-a: 40 sequential requests opened {opened} IPC handshakes — connections are not being reused");
     }

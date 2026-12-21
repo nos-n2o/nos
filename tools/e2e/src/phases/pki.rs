@@ -101,25 +101,20 @@ pub async fn pki(w: &mut World) -> anyhow::Result<()> {
 
     // Every IPC handshake is hybrid ML-KEM key exchange with ML-DSA-65
     // certificates — and none, on any daemon, negotiated anything else.
-    a.wait_ms(
-        start,
-        "ipc-tls-handshake-ok",
-        &crate::events::kv(&[
-            ("side", "server"),
-            ("kx", "X25519MLKEM768"),
-            ("peer_key", "ML-DSA-65"),
-        ]),
+    let handshake = |needles: &[&str]| {
+        crate::events::RouteQ::keys(
+            "ipc-tls-handshake-ok",
+            needles.iter().map(ToString::to_string),
+        )
+    };
+    a.wait_n_route(
+        &handshake(&["side=server", "kx=X25519MLKEM768", "peer_key=ML-DSA-65"]),
+        0,
         90,
     )
     .await?;
-    let classical = a.events.count_since(start, |e| {
-        crate::events::milestone_matches(e, "ipc-tls-handshake-ok", &[])
-            && !crate::events::milestone_matches(
-                e,
-                "ipc-tls-handshake-ok",
-                &crate::events::kv(&[("kx", "X25519MLKEM768")]),
-            )
-    });
+    let classical =
+        a.count_route(&handshake(&["side="])) - a.count_route(&handshake(&["kx=X25519MLKEM768"]));
     if classical != 0 {
         bail!("{classical} IPC handshakes negotiated a key exchange other than X25519MLKEM768");
     }
