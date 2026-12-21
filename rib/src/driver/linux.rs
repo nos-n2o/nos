@@ -666,7 +666,7 @@ impl LinuxRibDriver {
                     true,
                 )
                 .await?;
-                info!(vni = l3.vni, vtep = %vtep, rmac = %format_mac(mac), evt = "evpn-remote-vtep-removed", "evpn remote vtep removed");
+                info!(vni = l3.vni, vtep = %vtep, rmac = %format_mac(mac), "evpn remote vtep removed");
             }
         }
         // Re-asserted every pass (cheap, a handful of VTEPs), so a recreated
@@ -681,7 +681,7 @@ impl LinuxRibDriver {
             )
             .await?;
             if old.get(vtep) != Some(mac) {
-                info!(vni = l3.vni, vtep = %vtep, rmac = %format_mac(mac), evt = "evpn-remote-vtep-installed", "evpn remote vtep installed");
+                info!(vni = l3.vni, vtep = %vtep, rmac = %format_mac(mac), "evpn remote vtep installed");
             }
         }
         Ok((
@@ -933,7 +933,7 @@ impl LinuxRibDriver {
             };
         }
         let sent = sent.inspect_err(|e| {
-            warn!(%prefix, %gateway, table_id, backup, replace, error = %e, evt = "failed-to-add-route", "failed to add route");
+            warn!(%prefix, %gateway, table_id, backup, replace, error = %e, "failed to add route");
         })?;
         if !sent {
             // A kept kernel route holds the slot (#1891).
@@ -945,10 +945,10 @@ impl LinuxRibDriver {
             let interfaces: Vec<_> = hops.iter().filter_map(|h| h.interface_id).collect();
             match gid {
                 Some(g) => {
-                    info!(%prefix, labels = ?labels, %gateway, interfaces = ?interfaces, table_id, backup, replaced = replace, nexthop_group = g, evt = "installed-labelled-route", "installed labelled route");
+                    info!(%prefix, labels = ?labels, %gateway, interfaces = ?interfaces, table_id, backup, replaced = replace, nexthop_group = g, "installed labelled route");
                 }
                 None => {
-                    info!(%prefix, labels = ?labels, %gateway, interfaces = ?interfaces, table_id, backup, replaced = replace, evt = "installed-labelled-route", "installed labelled route");
+                    info!(%prefix, labels = ?labels, %gateway, interfaces = ?interfaces, table_id, backup, replaced = replace, "installed labelled route");
                 }
             }
         } else {
@@ -1006,7 +1006,7 @@ impl LinuxRibDriver {
             }
             match self.route_channel.del(old.clone()).await {
                 Err(e) if already_gone(&e, has_nh_id(old)) => {
-                    info!(%prefix, table_id, backup, evt = "replaced-route-was-already-gone", "replaced route was already gone");
+                    info!(%prefix, table_id, backup, "replaced route was already gone");
                     let mut appended = route.clone();
                     appended.header.flags.remove(RouteFlags::Onlink);
                     self.route_channel.del(appended).await?;
@@ -1022,10 +1022,10 @@ impl LinuxRibDriver {
                     .kernel_route_at(table_id, prefix, route_metric(&route))
                     .await?
                 {
-                    warn!(%prefix, table_id, evt = "kept-kernel-route", "kept kernel route");
+                    warn!(%prefix, table_id, "kept kernel route");
                     return Ok(false);
                 }
-                warn!(%prefix, %gateway, table_id, backup, evt = "replaced-foreign-route", "replaced foreign route");
+                warn!(%prefix, %gateway, table_id, backup, "replaced foreign route");
                 self.route_channel.replace(route).await.map(|()| true)
             }
             other => other.map(|()| true),
@@ -1461,7 +1461,7 @@ impl LinuxRibDriver {
             };
             match self.route_channel.del(message).await {
                 Ok(()) => {
-                    info!(%prefix, table_id, backup, evt = "removed-duplicate-route", "removed duplicate route");
+                    info!(%prefix, table_id, backup, "removed duplicate route");
                 }
                 Err(e) => {
                     warn!(%prefix, table_id, backup, error = %e, "failed to remove duplicate route");
@@ -2761,7 +2761,7 @@ fn log_removed(prefix: IpNet, key: &Key, table_id: u32, backup: bool) {
         );
     } else {
         let labels: Vec<_> = key.iter().map(|(_, _, l, _)| l).collect();
-        info!(%prefix, labels = ?labels, %gateway, table_id, evt = "removed-labelled-route", "removed labelled route");
+        info!(%prefix, labels = ?labels, %gateway, table_id, "removed labelled route");
     }
 }
 

@@ -2690,11 +2690,11 @@ impl Fdb {
                     vlan: Some(vlan),
                 },
             ) => {
-                info!(domain = %self.domain, mac = %format_mac(*mac), vtep = %vtep, vlan = *vlan, "remote mac installed");
+                info!(domain = %self.domain, mac = %format_mac(*mac), vtep = %vtep, vlan = *vlan, evt_key = format!("domain={} mac={} vtep={vtep} vlan={vlan}", self.domain, format_mac(*mac)), evt = "remote-mac-installed", "remote mac installed");
                 true
             }
             (Ok(()), Installed::Mac { mac, vtep, .. }) => {
-                info!(domain = %self.domain, mac = %format_mac(*mac), vtep = %vtep, "remote mac installed");
+                info!(domain = %self.domain, mac = %format_mac(*mac), vtep = %vtep, evt_key = format!("domain={} mac={} vtep={vtep}", self.domain, format_mac(*mac)), evt = "remote-mac-installed", "remote mac installed");
                 true
             }
             (Ok(()), Installed::VxlanMac { mac, vtep }) => {
@@ -2798,7 +2798,7 @@ impl Fdb {
         };
         match (res, i) {
             (Ok(()), Installed::Mac { mac, vtep, .. }) => {
-                info!(domain = %self.domain, mac = %format_mac(*mac), vtep = %vtep, "remote mac removed");
+                info!(domain = %self.domain, mac = %format_mac(*mac), vtep = %vtep, evt_key = format!("domain={} mac={} vtep={vtep}", self.domain, format_mac(*mac)), evt = "remote-mac-removed", "remote mac removed");
             }
             (Ok(()), Installed::VxlanMac { mac, vtep }) => {
                 info!(domain = %self.domain, mac = %format_mac(*mac), vtep = %vtep, "vxlan mac removed");

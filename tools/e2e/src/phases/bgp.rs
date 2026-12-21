@@ -8026,17 +8026,11 @@ pub async fn vpn_multipath(w: &mut World) -> anyhow::Result<()> {
     let single = format!(
         "installed labelled route prefix={L3_SUBNET_B} labels=\\[\\[{LABEL_B}\\]\\] gateway={IP_B} interfaces="
     );
-    let removed = pat(
-        "removed-labelled-route",
-        &[kv("prefix", &L3_SUBNET_B.to_string())],
-    );
+    let removed = format!("removed labelled route prefix={L3_SUBNET_B} ");
     let replaced = |p: &str| format!("{p}.* replaced=true");
     let (single, both) = (replaced(&single), replaced(&both));
-    let (base_single, base_both, base_removed) = (
-        a.count(&single),
-        a.count(&both),
-        a.count_pat(crate::events::Cursor::START, &removed),
-    );
+    let (base_single, base_both, base_removed) =
+        (a.count(&single), a.count(&both), a.count(&removed));
     // Every change of the set below is a replace: a loss-free ping proves
     // the route never left the table.
     host_sh(
@@ -8052,7 +8046,7 @@ pub async fn vpn_multipath(w: &mut World) -> anyhow::Result<()> {
     clear.extend(strings(&["--vpn-table", VPN_TABLE, "--vpn-clear"]));
     c.provision_flags(&clear).await?;
     a.wait_new(&single, base_single, 60).await?;
-    a.assert_count_pat(&removed, base_removed)?;
+    a.assert_absent(&removed, base_removed).await?;
     ping_until(w, CE_HOST, L3_HOST_IP_B.s(), 30).await?;
     ping_until(w, H_HOST, L3_HOST_IP_A.s(), 30).await?;
 
@@ -8066,7 +8060,7 @@ pub async fn vpn_multipath(w: &mut World) -> anyhow::Result<()> {
     ))
     .await?;
     a.wait_new(&both, base_both, 60).await?;
-    a.assert_count_pat(&removed, base_removed)?;
+    a.assert_absent(&removed, base_removed).await?;
     ping_until(w, CE_HOST, L3_HOST_IP_B.s(), 30).await?;
 
     let out = host_sh(
@@ -9349,23 +9343,38 @@ pub async fn evpn_fdb(w: &mut World) -> anyhow::Result<()> {
         }
         v
     };
-    let installed =
-        |mac: &str| format!("remote mac installed domain={EVPN_DOMAIN} mac={mac} vtep={IP_G}");
-    let removed =
-        |mac: &str| format!("remote mac removed domain={EVPN_DOMAIN} mac={mac} vtep={IP_G}");
+    let installed = |mac: &str| {
+        crate::events::RouteQ::keys(
+            "remote-mac-installed",
+            [
+                format!("domain={EVPN_DOMAIN}"),
+                format!("mac={mac}"),
+                format!("vtep={IP_G}"),
+            ],
+        )
+    };
+    let removed = |mac: &str| {
+        crate::events::RouteQ::keys(
+            "remote-mac-removed",
+            [
+                format!("domain={EVPN_DOMAIN}"),
+                format!("mac={mac}"),
+                format!("vtep={IP_G}"),
+            ],
+        )
+    };
 
-    let other_base = a.count(&installed(EVPN_OTHER_RT_MAC));
+    let other_base = a.count_route(&installed(EVPN_OTHER_RT_MAC));
     gobgp_owned(w, macadv("add", EVPN_OTHER_RT_MAC, "65010:99")).await?;
     gobgp_owned(w, macadv("add", EVPN_REMOTE_MAC, rt_g)).await?;
-    a.wait(&installed(EVPN_REMOTE_MAC)).await?;
+    a.wait_n_route(&installed(EVPN_REMOTE_MAC), 0, 60).await?;
     // Its IP is a kernel neighbour on the bridge too.
     let neigh_installed = format!(
         "remote neighbour installed domain={EVPN_DOMAIN} mac={EVPN_REMOTE_MAC} ip={EVPN_REMOTE_IP} vtep={IP_G}"
     );
     a.wait(&neigh_installed).await?;
     // Sent before the accepted route, on the same session.
-    a.assert_absent(&installed(EVPN_OTHER_RT_MAC), other_base)
-        .await?;
+    a.assert_count_route(&installed(EVPN_OTHER_RT_MAC), other_base)?;
 
     log("`show fdb` over REST reflects the kernel-facing table");
     let body = a
@@ -9418,11 +9427,11 @@ pub async fn evpn_fdb(w: &mut World) -> anyhow::Result<()> {
     })
     .await
     .context("a route the EVPN import policy rejects reached the fdb")?;
-    let installed_base = a.count(&installed(EVPN_REMOTE_MAC));
+    let installed_base = a.count_route(&installed(EVPN_REMOTE_MAC));
     let mut accept = flags.clone();
     accept.extend(strings(&["--evpn-import-policy", "accept-all"]));
     a.provision_flags(&accept).await?;
-    a.wait_new(&installed(EVPN_REMOTE_MAC), installed_base, 60)
+    a.wait_n_route(&installed(EVPN_REMOTE_MAC), installed_base, 60)
         .await?;
 
     log("remote MAC ceiling (#503): max-remote-macs 1 evicts the higher of two MACs, lifting it brings it back");
@@ -9441,11 +9450,11 @@ pub async fn evpn_fdb(w: &mut World) -> anyhow::Result<()> {
             .collect(),
     )
     .await?;
-    a.wait(&installed(EVPN_EXTRA_MAC)).await?;
+    a.wait_n_route(&installed(EVPN_EXTRA_MAC), 0, 60).await?;
     let ceiling = pat("remote-mac-ceiling-reached", &[]);
     let (ceiling_base, evict_base) = (
         a.count_pat(crate::events::Cursor::START, &ceiling),
-        a.count(&removed(EVPN_EXTRA_MAC)),
+        a.count_route(&removed(EVPN_EXTRA_MAC)),
     );
     let mut capped = flags.clone();
     capped.extend(strings(&["--evpn-max-remote-macs", "1"]));
@@ -9457,7 +9466,8 @@ pub async fn evpn_fdb(w: &mut World) -> anyhow::Result<()> {
         60,
     )
     .await?;
-    a.wait_new(&removed(EVPN_EXTRA_MAC), evict_base, 30).await?;
+    a.wait_n_route(&removed(EVPN_EXTRA_MAC), evict_base, 30)
+        .await?;
     let body = a
         .rest_expect(Method::GET, &format!("/v1/fdb/{EVPN_DOMAIN}"), None, 200)
         .await?;
@@ -9471,13 +9481,13 @@ pub async fn evpn_fdb(w: &mut World) -> anyhow::Result<()> {
     if macs != [EVPN_REMOTE_MAC] {
         bail!("the ceiling did not keep exactly the lowest MAC: {body}");
     }
-    let readmit_base = a.count(&installed(EVPN_EXTRA_MAC));
+    let readmit_base = a.count_route(&installed(EVPN_EXTRA_MAC));
     let mut lifted = flags.clone();
     lifted.extend(strings(&["--evpn-max-remote-macs", "0"]));
     a.provision_flags(&lifted).await?;
-    a.wait_new(&installed(EVPN_EXTRA_MAC), readmit_base, 60)
+    a.wait_n_route(&installed(EVPN_EXTRA_MAC), readmit_base, 60)
         .await?;
-    let base = a.count(&removed(EVPN_EXTRA_MAC));
+    let base = a.count_route(&removed(EVPN_EXTRA_MAC));
     gobgp_owned(
         w,
         macadv("del", EVPN_EXTRA_MAC, rt_g)
@@ -9492,12 +9502,12 @@ pub async fn evpn_fdb(w: &mut World) -> anyhow::Result<()> {
             .collect(),
     )
     .await?;
-    a.wait_new(&removed(EVPN_EXTRA_MAC), base, 30).await?;
+    a.wait_n_route(&removed(EVPN_EXTRA_MAC), base, 30).await?;
 
     log("a withdrawal removes the MAC again");
-    let base = a.count(&removed(EVPN_REMOTE_MAC));
+    let base = a.count_route(&removed(EVPN_REMOTE_MAC));
     gobgp_owned(w, macadv("del", EVPN_REMOTE_MAC, rt_g)).await?;
-    a.wait_new(&removed(EVPN_REMOTE_MAC), base, 30).await?;
+    a.wait_n_route(&removed(EVPN_REMOTE_MAC), base, 30).await?;
     a.wait(&format!(
         "remote neighbour removed domain={EVPN_DOMAIN} mac={EVPN_REMOTE_MAC} ip={EVPN_REMOTE_IP} vtep={IP_G}"
     ))
@@ -9666,8 +9676,8 @@ pub async fn evpn_fdb(w: &mut World) -> anyhow::Result<()> {
 
     log("mac mobility (RFC 7432 §15): GoBGP announces a MAC, then the local helper pins the same one — the local claim must win");
     gobgp_owned(w, macadv("add", EVPN_MOBILE_MAC, rt_g)).await?;
-    a.wait(&installed(EVPN_MOBILE_MAC)).await?;
-    let removed_base = a.count(&removed(EVPN_MOBILE_MAC));
+    a.wait_n_route(&installed(EVPN_MOBILE_MAC), 0, 60).await?;
+    let removed_base = a.count_route(&removed(EVPN_MOBILE_MAC));
     // A real frame's dynamic learning clears the kernel's own extern_learn
     // bridge entry as it moves to the new port; this manual pin (standing in
     // for that, like the earlier `EVPN_LOCAL_MAC` one) has to do the same
@@ -9707,7 +9717,7 @@ pub async fn evpn_fdb(w: &mut World) -> anyhow::Result<()> {
     // A genuine local re-learn always outranks GoBGP's stale (sequence-0)
     // remote copy (RFC 7432 §7.7), so nos-bgpd stops advertising it to
     // nos-fdbd and the earlier remote installation is torn down.
-    a.wait_new(&removed(EVPN_MOBILE_MAC), removed_base, 30)
+    a.wait_n_route(&removed(EVPN_MOBILE_MAC), removed_base, 30)
         .await?;
 
     evpn_mobility_leg(w).await?;
@@ -10402,7 +10412,16 @@ async fn single_active_backup(w: &World) -> anyhow::Result<()> {
             .collect()
     };
     let mac = ESI4_MAC.0;
-    let at = |pe: &str| format!("remote mac installed domain={EVPN_DOMAIN} mac={mac} vtep={pe}");
+    let at = |pe: &str| {
+        crate::events::RouteQ::keys(
+            "remote-mac-installed",
+            [
+                format!("domain={EVPN_DOMAIN}"),
+                format!("mac={mac}"),
+                format!("vtep={pe}"),
+            ],
+        )
+    };
     let in_kernel = |pe: &'static str| async move {
         let (_, entry) = kernel_aliasing(w, mac).await?;
         if entry.contains("nhid") || !entry.contains(&format!("dst {pe}")) {
@@ -10411,13 +10430,13 @@ async fn single_active_backup(w: &World) -> anyhow::Result<()> {
         anyhow::Ok(())
     };
     let [p1, p2, _, p4] = esi4_pes();
-    let base = a.count(&at(p1.0));
+    let base = a.count_route(&at(p1.0));
     for pe in esi4_pes() {
         gobgp_owned(w, single(gobgp_ad("add", &ESI4, true, pe))).await?;
         gobgp_owned(w, gobgp_ad("add", &ESI4, false, pe)).await?;
     }
     gobgp_owned(w, gobgp_macadv("add", &ESI4, ESI4_MAC, p1)).await?;
-    a.wait_new(&at(p1.0), base, 30).await?;
+    a.wait_n_route(&at(p1.0), base, 30).await?;
     in_kernel(p1.0).await?;
 
     log("its PE loses its per-ES A-D: the backup is the PE whose Type-4 (with the ES-Import RT) is held (.24)");
@@ -10429,15 +10448,15 @@ async fn single_active_backup(w: &World) -> anyhow::Result<()> {
         "11:22:33:44:55:66",
     )
     .await?;
-    let base = a.count(&at(p4.0));
+    let base = a.count_route(&at(p4.0));
     gobgp_owned(w, gobgp_ad("del", &ESI4, true, p1)).await?;
-    a.wait_new(&at(p4.0), base, 30).await?;
+    a.wait_n_route(&at(p4.0), base, 30).await?;
     in_kernel(p4.0).await?;
 
     log("its Type-4 withdrawn: the lowest address (.22)");
-    let base = a.count(&at(p2.0));
+    let base = a.count_route(&at(p2.0));
     stop_frr_segment(w, p4.0).await?;
-    a.wait_new(&at(p2.0), base, 30).await?;
+    a.wait_n_route(&at(p2.0), base, 30).await?;
     in_kernel(p2.0).await?;
 
     gobgp_owned(w, gobgp_macadv("del", &ESI4, ESI4_MAC, p1)).await?;
@@ -13504,9 +13523,8 @@ pub async fn evpn_l3(w: &mut World) -> anyhow::Result<()> {
     l3_gobgp_burst(w).await?;
 
     log("router-b's evpn removed: its Type-5 is withdrawn and its devices deleted");
-    let removed =
-        crate::events::RouteQ::new(&L3_SUBNET_B.to_string(), false).gateway(&IP_B.to_string());
-    let base_removed = a.count_route(&removed);
+    let removed = format!("removed route prefix={L3_SUBNET_B} gateway={IP_B}");
+    let base_removed = a.count(&removed);
     let clear: Vec<String> = {
         // Keep the table and its subnet; drop the L3 VNI.
         let mut out = base(B);
@@ -13521,7 +13539,7 @@ pub async fn evpn_l3(w: &mut World) -> anyhow::Result<()> {
         90,
     )
     .await?;
-    a.wait_n_route(&removed, base_removed, 30).await?;
+    a.wait_new(&removed, base_removed, 30).await?;
     a.wait_pat(
         crate::events::Cursor::START,
         pat(
