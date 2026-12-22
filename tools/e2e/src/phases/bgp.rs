@@ -6621,34 +6621,29 @@ pub async fn evpn_mcast_nlri(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
     a.established().await?;
     let flaps = a.bgp_flaps().await?;
-    let learned = |t: u8, rest: &str| {
-        crate::events::RouteQ::keys(
-            "evpn-route-learned",
-            [format!(
-                "evpn route learned peer={IP_G} route_type={t} route=[{t}]:[65010:1]{rest}"
-            )],
-        )
+    let learned = |t: u8, parts: &[&str]| {
+        let mut needles = vec![format!(
+            "evpn route learned peer={IP_G} route_type={t} route=[{t}]:[65010:1]"
+        )];
+        needles.extend(parts.iter().map(|p| (*p).to_string()));
+        crate::events::RouteQ::keys("evpn-route-learned", needles)
     };
 
     log("Types 6, 7 and 8 are decoded and held");
     a.wait_n_route(
         &learned(
             6,
-            &format!(":\\[0\\]:\\[10.0.0.5\\]:\\[232.1.1.1\\]:\\[{IP_G}\\]:\\[v2,ie\\]"),
+            &[&format!(":[0]:[10.0.0.5]:[232.1.1.1]:[{IP_G}]:[v2,ie]")],
         ),
         0,
         60,
     )
     .await?;
-    a.wait_n_route(
-        &learned(6, ":\\[0\\]:\\[\\*\\]:\\[ff0e::1\\]:.*\\[mldv2\\]"),
-        0,
-        60,
-    )
-    .await?;
-    a.wait_n_route(&learned(7, ".*\\[10.0.0.5\\]:\\[232.1.1.1\\]"), 0, 60)
+    a.wait_n_route(&learned(6, &[":[0]:[*]:[ff0e::1]:", "[mldv2]"]), 0, 60)
         .await?;
-    a.wait_n_route(&learned(8, ".*\\[ff0e::1\\].*\\[max-resp=30\\]"), 0, 60)
+    a.wait_n_route(&learned(7, &["[10.0.0.5]:[232.1.1.1]"]), 0, 60)
+        .await?;
+    a.wait_n_route(&learned(8, &["[ff0e::1]", "[max-resp=30]"]), 0, 60)
         .await?;
     a.wait_n_route(
         &crate::events::RouteQ::keys(

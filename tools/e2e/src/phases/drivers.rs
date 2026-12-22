@@ -8032,21 +8032,21 @@ pub async fn mpls_ilm(w: &mut World) -> anyhow::Result<()> {
     };
     a.wait_n_pat(
         crate::events::Cursor::START,
-        &installed(ILM_SWAP, &format!("\\[\\[{ILM_SWAP_OUT}\\]\\]")),
+        &installed(ILM_SWAP, &format!("[[{ILM_SWAP_OUT}]]")),
         1,
         60,
     )
     .await?;
     a.wait_n_pat(
         crate::events::Cursor::START,
-        &installed(ILM_PHP, "\\[\\[\\]\\]"),
+        &installed(ILM_PHP, "[[]]"),
         1,
         30,
     )
     .await?;
     a.wait_n_pat(
         crate::events::Cursor::START,
-        &installed(ILM_LOCAL, "\\[\\]"),
+        &installed(ILM_LOCAL, "[]"),
         1,
         30,
     )

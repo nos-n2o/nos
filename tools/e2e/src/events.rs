@@ -250,6 +250,14 @@ impl RoutePat<'_> {
     }
 }
 
+/// A key-line needle: a plain substring, or `re:<regex>` for a pattern (a metric `[1-9]`).
+fn needle_hits(line: &str, needle: &str) -> bool {
+    match needle.strip_prefix("re:") {
+        Some(re) => regex::Regex::new(re).is_ok_and(|r| r.is_match(line)),
+        None => line.contains(needle),
+    }
+}
+
 /// A route event to count or wait for (the typed twin of an `added route ...` / `removed route ...`
 /// log pattern). Every field left unset is free.
 #[derive(Clone, Debug, Default)]
@@ -298,7 +306,7 @@ impl RouteQ {
                     .find(|(k, _)| k == "keys")
                     .map_or(0, |(_, v)| {
                         v.lines()
-                            .filter(|l| self.needles.iter().all(|n| l.contains(n.as_str())))
+                            .filter(|l| self.needles.iter().all(|n| needle_hits(l, n)))
                             .count()
                     })
             }

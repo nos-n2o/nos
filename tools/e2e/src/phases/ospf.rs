@@ -1280,7 +1280,7 @@ pub async fn ospf_spf(w: &mut World) -> anyhow::Result<()> {
             "igp-costs-updated",
             [
                 "igp costs updated".to_string(),
-                format!("{OSPF_SPF_LOOPBACK_ADDRESS}: [1-9]"),
+                format!("re:{OSPF_SPF_LOOPBACK_ADDRESS}: [1-9]"),
             ],
         ),
         0,
