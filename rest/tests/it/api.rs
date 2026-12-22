@@ -185,6 +185,23 @@ async fn fixture_with(services: Vec<(ServiceRef, PathBuf)>, config_file: Option<
     Fixture { app, dir }
 }
 
+/// The listener pins what the table's `rest_api` says, and keeps the current one
+/// when the config cannot be read.
+#[tokio::test]
+async fn the_listener_wants_the_tables_rest_api() {
+    let f = fixture(vec![]).await;
+    let daemons = Daemons::new(
+        f.dir.path().join("watchdog.sock"),
+        f.dir.path().join("config.sock"),
+    );
+    let l = nos_rest::listen::listener("rt1".into(), &daemons, Router::new());
+    assert_eq!(l.noun, "rest api");
+    // The fixture's tables pin no REST API.
+    assert_eq!((l.want)(&daemons.pool(), "rt1").await, Some(None));
+    let dead = Daemons::new(f.dir.path().join("a.sock"), f.dir.path().join("b.sock"));
+    assert_eq!((l.want)(&dead.pool(), "rt1").await, None);
+}
+
 async fn send(app: &Router, method: Method, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
     send_as(app, method, uri, body, Some(USER)).await
 }

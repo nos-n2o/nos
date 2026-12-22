@@ -16,8 +16,8 @@ use nos_pki::testing::shared;
 use nos_proto::bgp::{BgpSessionState, PeerSummary};
 use nos_proto::{
     BgpEvent, BgpInstance, BgpRequest, InterfaceEvent, InterfaceRequest, IpcCodec, MacsecEvent,
-    MacsecRequest, MacsecStatus, QosEvent, QosRequest, QosStatus, ServiceRef, User, UserRole,
-    VrrpEvent, VrrpRequest, WatchdogEvent, WatchdogRequest,
+    MacsecRequest, MacsecStatus, OspfEvent, OspfRequest, QosEvent, QosRequest, QosStatus,
+    ServiceRef, User, UserRole, VrrpEvent, VrrpRequest, WatchdogEvent, WatchdogRequest,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -236,6 +236,11 @@ async fn fixture_without(down: &[ServiceRef]) -> Fixture {
             }),
             ..Default::default()
         }],
+        ospf_instances: vec![nos_proto::OspfInstance {
+            name: "o1".into(),
+            router_id: "2.2.2.2".parse().unwrap(),
+            ..Default::default()
+        }],
         bgp_instances: vec![BgpInstance {
             name: "r1".into(),
             asn: 65000,
@@ -264,6 +269,10 @@ async fn fixture_without(down: &[ServiceRef]) -> Fixture {
     serve(&paths[1], ("macsecd", ""), |_: MacsecRequest| {
         MacsecEvent::Status(MacsecStatus { links: vec![] })
     });
+    let ospf_socket = dir.path().join("ospf.sock");
+    serve(&ospf_socket, ("ospfd", "o1"), |_: OspfRequest| {
+        OspfEvent::Neighbors(vec![])
+    });
     serve(&paths[2], ("vrrpd", ""), |_: VrrpRequest| {
         VrrpEvent::Routers(vec![])
     });
@@ -273,6 +282,7 @@ async fn fixture_without(down: &[ServiceRef]) -> Fixture {
         (ServiceRef::Qos, paths[0].clone()),
         (ServiceRef::Macsec, paths[1].clone()),
         (ServiceRef::Vrrp, paths[2].clone()),
+        (ServiceRef::OspfInstance("o1".into()), ospf_socket),
     ];
     let services: Vec<_> = services
         .into_iter()
@@ -821,7 +831,10 @@ async fn every_state_root_is_one_daemon_query() {
         ("qos", json!({"interfaces": []})),
         ("macsec", json!({"links": []})),
         ("vrrp", json!({"router": []})),
-        ("ospf", json!({"instance": []})),
+        (
+            "ospf",
+            json!({"instance": [{"name": "o1", "neighbor": []}]}),
+        ),
         ("interfaces", json!({"interface": []})),
     ] {
         let got = get(&f, ADMIN, path(&[(root, &[])]), D::State)
@@ -1019,4 +1032,60 @@ async fn a_daemon_that_is_not_running_is_unavailable_and_left_out_of_the_whole_s
     let whole = get(&f, ADMIN, all, D::State).await.unwrap();
     let roots: Vec<_> = whole.as_object().unwrap().keys().cloned().collect();
     assert_eq!(roots, ["bgp", "interfaces", "macsec", "ospf", "qos"]);
+}
+
+/// The tonic glue end to end without a socket: a framed gRPC `Subscribe` (ONCE)
+/// through the axum router the daemon serves, with the connection's `PeerUser`.
+#[tokio::test]
+async fn the_grpc_router_serves_a_framed_subscribe() {
+    use prost::Message;
+    use tonic::codegen::http::{header, Request as HttpRequest};
+    use tower::ServiceExt;
+    let f = fixture().await;
+    let router = nos_gnmi::service::listener("rt1".into(), f.gnmi.daemons.clone()).router;
+    let req = pb::SubscribeRequest {
+        request: Some(pb::subscribe_request::Request::Subscribe(list(
+            pb::subscription_list::Mode::Once,
+            vec![sub(
+                path(&[("interfaces", &[])]),
+                pb::SubscriptionMode::Sample,
+            )],
+        ))),
+        ..Default::default()
+    };
+    let body = req.encode_to_vec();
+    let mut framed = vec![0u8];
+    framed.extend((u32::try_from(body.len()).unwrap()).to_be_bytes());
+    framed.extend(body);
+    let mut http = HttpRequest::builder()
+        .method("POST")
+        .uri("/gnmi.gNMI/Subscribe")
+        .header(header::CONTENT_TYPE, "application/grpc")
+        .header("te", "trailers")
+        .body(axum::body::Body::from(framed))
+        .unwrap();
+    http.extensions_mut()
+        .insert(PeerUser(Some(ADMIN.into()), Some("live".into()), None));
+    let resp = router.oneshot(http).await.unwrap();
+    assert_eq!(resp.status(), 200);
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    // Two messages: the interface list, then the sync marker.
+    let mut at = 0;
+    let mut got = Vec::new();
+    while at + 5 <= bytes.len() && bytes[at] == 0 {
+        let len = u32::from_be_bytes(bytes[at + 1..at + 5].try_into().unwrap()) as usize;
+        got.push(pb::SubscribeResponse::decode(&bytes[at + 5..at + 5 + len]).unwrap());
+        at += 5 + len;
+    }
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!(matches!(
+        got[0].response,
+        Some(pb::subscribe_response::Response::Update(_))
+    ));
+    assert!(matches!(
+        got[1].response,
+        Some(pb::subscribe_response::Response::SyncResponse(true))
+    ));
 }

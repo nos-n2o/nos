@@ -396,4 +396,106 @@ mod tests {
         let r = exchange_within::<u8, _>(Duration::from_secs(1), client, b"req").await;
         assert!(matches!(r, Exchange::Bad(CallError::GatewayTimeout(_))));
     }
+
+    use futures::SinkExt as _;
+    use nos_proto::{Event, Request};
+    use tokio_util::codec::FramedWrite as Fw;
+
+    /// A `nos-configd` stand-in answering every request with `reply()`.
+    fn config(path: &Path, reply: impl Fn() -> Event + Send + Sync + 'static) {
+        let listener = nos_pki::testing::shared()
+            .identity("configd", "")
+            .listen(path)
+            .unwrap();
+        let reply = Arc::new(reply);
+        tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap().handshake().await.unwrap();
+                tokio::spawn(config_connection(stream, reply.clone()));
+            }
+        });
+    }
+
+    async fn config_connection(stream: Stream, reply: Arc<dyn Fn() -> Event + Send + Sync>) {
+        let (r, w) = tokio::io::split(stream);
+        let mut reader = FramedRead::new(r, IpcCodec::<Request>::default());
+        let mut writer = Fw::new(w, IpcCodec::<Event>::default());
+        while let Some(Ok(_)) = reader.next().await {
+            if writer.send(reply()).await.is_err() {
+                break;
+            }
+        }
+    }
+
+    fn pool(dir: &Path, reply: impl Fn() -> Event + Send + Sync + 'static) -> Daemons {
+        nos_pki::testing::shared().install("restd", "rt1");
+        let sock = dir.join("config.sock");
+        config(&sock, reply);
+        Daemons::new(dir.join("watchdog.sock"), sock)
+    }
+
+    #[tokio::test]
+    async fn a_wrong_reply_from_nos_configd_is_a_bad_gateway_naming_only_the_variant() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = pool(tmp.path(), || Event::Saved);
+        let bad = |e: CallError| matches!(&e, CallError::BadGateway(m) if m.contains("Saved") && !m.contains('('));
+        assert!(bad(d.running_config().await.unwrap_err()));
+        assert!(bad(d.user_exists("u").await.unwrap_err()));
+        assert!(bad(d.names(Request::ListBgpInstances).await.unwrap_err()));
+        assert!(bad(d.gnmi_api("t").await.unwrap_err()));
+        assert!(bad(d.rest_api("t").await.unwrap_err()));
+    }
+
+    #[tokio::test]
+    async fn an_error_event_from_nos_configd_is_the_config_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = pool(tmp.path(), || Event::Error("forbidden: no".into()));
+        assert_eq!(
+            d.running_config().await.unwrap_err(),
+            CallError::Config("forbidden: no".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_service_the_broker_cannot_find_is_unavailable_and_never_cached() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = pool(tmp.path(), || Event::Saved);
+        // No watchdog is listening at all: the broker call itself fails.
+        let e = d.service::<_, u8>(ServiceRef::Qos, 1u8).await.unwrap_err();
+        assert!(matches!(e, CallError::Unavailable(_)), "{e:?}");
+        d.forget(&ServiceRef::Qos);
+        let e = d
+            .open_stream::<_, u8>(ServiceRef::Qos, 1u8)
+            .await
+            .err()
+            .unwrap();
+        assert!(matches!(e, CallError::Unavailable(_)), "{e:?}");
+        let e = d
+            .call::<_, u8>(&tmp.path().join("none.sock"), "ribd", "x", 1u8)
+            .await
+            .unwrap_err();
+        assert!(matches!(e, CallError::Unavailable(_)), "{e:?}");
+    }
+
+    #[tokio::test]
+    async fn a_daemon_that_sends_garbage_is_a_bad_gateway() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sock = tmp.path().join("g.sock");
+        let listener = nos_pki::testing::shared()
+            .identity("ribd", "x")
+            .listen(&sock)
+            .unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap().handshake().await.unwrap();
+            let (mut r, mut w) = tokio::io::split(stream);
+            let mut buf = [0u8; 64];
+            let _ = tokio::io::AsyncReadExt::read(&mut r, &mut buf).await;
+            // A frame holding a truncated varint: no `u64` reply decodes from it.
+            let _ = tokio::io::AsyncWriteExt::write_all(&mut w, &[1, 0, 0, 0, 255]).await;
+        });
+        nos_pki::testing::shared().install("restd", "rt1");
+        let d = Daemons::new(tmp.path().join("w.sock"), tmp.path().join("c.sock"));
+        let e = d.call::<_, u64>(&sock, "ribd", "x", 1u8).await.unwrap_err();
+        assert!(matches!(e, CallError::BadGateway(_)), "{e:?}");
+    }
 }

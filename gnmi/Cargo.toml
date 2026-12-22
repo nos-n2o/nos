@@ -45,3 +45,4 @@ tokio = { workspace = true, features = ["test-util"] }
 nos-pki    = { workspace = true, features = ["testing"] }
 nos-config = { path = "../config", version = "0.1.0" }
 tempfile   = { workspace = true }
+tower      = { version = "0.5", features = ["util"] }

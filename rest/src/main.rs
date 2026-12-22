@@ -6,7 +6,7 @@ use anyhow::Context;
 use clap::Parser;
 use nos_daemon::{bootstrap, watchdog};
 use nos_proto::{ServiceRef, DEFAULT_LOG_SOCKET, DEFAULT_WATCHDOG_SOCKET};
-use nos_rest::{api, ipc::Daemons, listen::Listener};
+use nos_rest::{api, ipc::Daemons};
 use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::watch;
 use tracing::info;
@@ -96,11 +96,7 @@ async fn main() -> anyhow::Result<()> {
         daemons.login_gate(),
         config_socket,
     ));
-    let listener = Listener {
-        table: args.table,
-        router: api::router(daemons.clone()),
-        daemons,
-    };
+    let listener = nos_rest::listen::listener(args.table, &daemons, api::router(daemons.clone()));
     let task = tokio::spawn(listener.run(shutdown_rx.clone()));
 
     wait_for_shutdown_signal()
