@@ -2000,6 +2000,8 @@ fn parse_unknown_attribute(
             attr_type,
             len,
             cap = MAX_UNKNOWN_ATTR_BYTES,
+            evt_key = "*",
+            evt = "dropping-unrecognized-optional-transitive-attribute-over-the-per-route-cap",
             "dropping unrecognized optional transitive attribute over the per-route cap"
         );
         return Ok(());
@@ -2007,7 +2009,10 @@ fn parse_unknown_attribute(
     acc.out.unknown_bytes += wire;
     debug!(
         attr_type,
-        flags, len, "retained unrecognized optional transitive attribute"
+        flags,
+        len,
+        evt = "retained-unrecognized-optional-transitive-attribute",
+        "retained unrecognized optional transitive attribute"
     );
     acc.out.unknown.push(RawAttribute {
         flags,

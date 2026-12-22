@@ -695,7 +695,7 @@ impl Port {
                 mux_state = ?self.mux_state,
                 partner_system = ?pdu.actor.system,
                 partner_view_matches = matched,
-                "lacp lacpdu received"
+                evt_key = "*", evt = "lacp-lacpdu-received", "lacp lacpdu received"
             );
         }
         self.tx.update_periodic(

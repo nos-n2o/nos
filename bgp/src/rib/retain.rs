@@ -757,9 +757,9 @@ impl BgpRib {
             let changed = held(self).as_ref() != Some(&new);
             if changed {
                 if c.1 == 0 {
-                    info!(peer = %peer, family = %vpn_family(k.1), rd = %format_rd(&k.0), prefix = %k.1, "vpn route learned");
+                    info!(peer = %peer, family = %vpn_family(k.1), rd = %format_rd(&k.0), prefix = %k.1, evt_key = "*", evt = "vpn-route-learned", "vpn route learned");
                 } else {
-                    info!(peer = %peer, family = %vpn_family(k.1), rd = %format_rd(&k.0), prefix = %k.1, path_id = c.1, "vpn route learned");
+                    info!(peer = %peer, family = %vpn_family(k.1), rd = %format_rd(&k.0), prefix = %k.1, path_id = c.1, evt_key = "*", evt = "vpn-route-learned", "vpn route learned");
                 }
                 if let Some(h) = bmp {
                     h.vpn_post(peer, c, Some(&new));
@@ -821,7 +821,7 @@ fn settle(
         info!(
             peer = %peer, path_id = id,
             prefix = %prefix,
-            evt = "bgp-route-learned",
+            evt_key = "*", evt = "adj-rib-in-learned",
             "bgp: learned route for {prefix} into adj-rib-in"
         );
     }

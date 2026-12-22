@@ -2080,7 +2080,7 @@ impl BgpRib {
                 warn!(
                     peer = %peer, family = %family, count, limit = limit.limit,
                     warning_only = limit.warning_only,
-                    "maximum prefix limit exceeded"
+                    evt = "maximum-prefix-limit-exceeded", "maximum prefix limit exceeded"
                 );
             }
             if !limit.warning_only && tripped.is_none() {
@@ -2105,7 +2105,7 @@ impl BgpRib {
         self.igp = igp;
         // VRF import: feasibility and step 7 read the IGP (#1892).
         self.vpn_adj_rib_in.changes.mark_all();
-        tracing::info!(costs = ?self.igp, "igp costs updated");
+        tracing::info!(costs = ?self.igp, evt_key = "*", evt = "igp-costs-updated", "igp costs updated");
         let prefixes: HashSet<IpNet> = self
             .loc_rib
             .keys()

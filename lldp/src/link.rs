@@ -664,7 +664,7 @@ pub async fn run(
                     && send(socket, &cfg.interface, &ports, &local_pdu(&cfg, nos_l2_socket::ifindex_of_address, aggregation, med_open))
                 {
                     if tx_fast > 0 {
-                        debug!(interface = %cfg.interface, remaining = tx_fast - 1, "lldp fast-start tx");
+                        debug!(interface = %cfg.interface, remaining = tx_fast - 1, evt_key = "*", evt = "lldp-fast-start-tx", "lldp fast-start tx");
                     }
                     next_tx = spend_tx(&mut tx_credit, &mut tx_fast, cfg.tx_interval, now);
                 }

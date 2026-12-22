@@ -2725,7 +2725,7 @@ pub async fn micro_bfd(w: &mut World) -> anyhow::Result<()> {
     let enslaved = |iface: &str| {
         pat(
             "enslaved-interface-to-bond",
-            &[kv("interface", iface), kv("bond", "bond")],
+            &[kv("interface", iface), kv("bond", "~bond")],
         )
     };
     let released = |iface: &str| {

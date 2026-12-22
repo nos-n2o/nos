@@ -449,7 +449,7 @@ pub(super) fn learn_prefix(
                 communities = ?route.communities,
                 local_pref = route.local_pref,
                 prefix = %prefix,
-                evt = "bgp-route-learned",
+                evt_key = "*", evt = "adj-rib-in-learned",
                 "bgp: learned route for {prefix} into adj-rib-in"
             );
             // The e2e clock of the MRAI check (#2035): only for a small table, so a

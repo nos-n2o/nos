@@ -62,7 +62,7 @@ pub(super) fn flush_pending_acks(
             info!(
                 link = %cfg.attach_point, neighbor = %neighbor_id, acked = headers.len(),
                 delayed_ms = held.map_or(0, |t| t.elapsed().as_millis()),
-                "ospf lsack sent"
+                evt = "ospf-lsack-sent", "ospf lsack sent"
             );
         }
         execute_actions(
@@ -104,7 +104,7 @@ fn flush_pending_acks_group(
     info!(
         link = %cfg.attach_point, dest = %dest.as_str(), acked = headers.len(),
         delayed_ms = since.map_or(0, |t| t.elapsed().as_millis()),
-        "ospf lsack sent"
+        evt = "ospf-lsack-sent", "ospf lsack sent"
     );
     for payload in split_lsack(cfg, next_seq, local_router_id, &headers) {
         if let Err(e) = socket.send_flood(dest, Ipv4Addr::UNSPECIFIED, &payload) {
@@ -452,6 +452,6 @@ pub(super) fn sweep_dead_neighbors(cfg: &LinkConfig, status: &StatusHandle) {
         }
     });
     for id in &gone {
-        info!(link = %cfg.attach_point, neighbor = %id, "ospf neighbor entry removed");
+        info!(link = %cfg.attach_point, neighbor = %id, evt = "ospf-neighbor-entry-removed", "ospf neighbor entry removed");
     }
 }

@@ -1268,7 +1268,7 @@ async fn revoke_restarted_daemon(w: &World) -> anyhow::Result<()> {
     let a = w.a()?;
     let learned_before = a.events.cursor();
     w.b()?.provision(&bgp::redistribute()).await?;
-    a.wait_pat(learned_before, bgp::learned_pat(), 60).await?;
+    a.wait_ev(learned_before, &bgp::learned_pat(), 60).await?;
     // The kill below only starts a startup hold when the route is already in the kernel.
     let kernel = crate::events::RoutePat {
         prefix: crate::consts::REDISTRIBUTE_PREFIX,
@@ -1374,7 +1374,7 @@ pub async fn pki_rotation(w: &mut World) -> anyhow::Result<()> {
     let learned_before = w.a()?.events.cursor();
     w.b()?.provision(&bgp::redistribute()).await?;
     w.a()?
-        .wait_pat(learned_before, bgp::learned_pat(), 60)
+        .wait_ev(learned_before, &bgp::learned_pat(), 60)
         .await?;
     let a = w.a()?;
     // The kill below only starts a startup hold when the route is already in the kernel.

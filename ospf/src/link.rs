@@ -1697,7 +1697,7 @@ impl LinkManager {
                 );
                 if let Some(sid) = lsa::decode_prefix_sid(&p.sub_tlvs) {
                     info!(area = %area_id, router = %router, prefix = %p.prefix,
-                        index = sid.value, flags = sid.flags, "ospf prefix-sid received"
+                        index = sid.value, flags = sid.flags, evt = "ospf-prefix-sid-received", "ospf prefix-sid received"
                     );
                 }
             }
@@ -1725,7 +1725,7 @@ impl LinkManager {
         let old = state.entry(area_id).or_default();
         for (router, address) in &seen {
             if old.get(router) != Some(address) {
-                info!(area = %area_id, router = %router, address = %address, "ospf te router address received");
+                info!(area = %area_id, router = %router, address = %address, evt = "ospf-te-router-address-received", "ospf te router address received");
             }
         }
         *old = seen;
@@ -1979,7 +1979,7 @@ impl LinkManager {
                 info!(
                     area = %area_id, lsa_type = key.lsa_type, link_state_id = %key.link_state_id,
                     advertising_router = %key.advertising_router,
-                    "ospf lsa maxage flushed"
+                    evt = "ospf-lsa-maxage-flushed", "ospf lsa maxage flushed"
                 );
                 nos_daemon::emit(nos_proto::EventKind::OspfLsa {
                     protocol: "ospf".into(),

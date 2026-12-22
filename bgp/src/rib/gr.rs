@@ -511,7 +511,7 @@ impl BgpRib {
         for (prefix, id) in purge {
             if self.remove_path(peer, prefix, id).is_some() {
                 count += 1;
-                info!(peer = %peer, %prefix, path_id = id, "bgp: purged stale route");
+                info!(peer = %peer, %prefix, path_id = id, evt_key = "*", evt = "purged-stale-route", "bgp: purged stale route");
                 self.recompute_and_propagate(prefix);
             }
         }

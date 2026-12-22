@@ -317,7 +317,7 @@ pub(super) fn withdraw_self_originated(lsdb: &mut Lsdb, key: &LsaKey) -> bool {
     info!(
         lsa_type = key.lsa_type, link_state_id = %key.link_state_id,
         advertising_router = %key.advertising_router,
-        "ospf lsa prematurely aged"
+        evt = "ospf-lsa-prematurely-aged", "ospf lsa prematurely aged"
     );
     nos_daemon::emit(nos_proto::EventKind::OspfLsa {
         protocol: "ospf".into(),
@@ -1133,7 +1133,7 @@ impl LinkManager {
                             advertising_router = %l.header.advertising_router,
                             link_state_id = %l.header.link_state_id,
                             maxage = l.header.age >= lsa::MAX_AGE,
-                            "ospf external lsa copied across areas"
+                            evt = "ospf-external-lsa-copied-across-areas", "ospf external lsa copied across areas"
                         );
                     }
                 }

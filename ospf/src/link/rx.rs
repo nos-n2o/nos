@@ -1363,7 +1363,7 @@ pub(super) fn run_election(cfg: &LinkConfig, local_router_id: Ipv4Addr, status: 
                     link = %cfg.attach_point,
                     dr = %result.dr.unwrap_or(Ipv4Addr::UNSPECIFIED),
                     bdr = %result.bdr.unwrap_or(Ipv4Addr::UNSPECIFIED),
-                    "ospf interface became dr-other"
+                    evt = "ospf-interface-became-dr-other", "ospf interface became dr-other"
                 );
                 nos_daemon::emit(nos_proto::EventKind::OspfInterfaceRole {
                     protocol: "ospf".into(),
@@ -1392,7 +1392,7 @@ pub(super) fn run_election(cfg: &LinkConfig, local_router_id: Ipv4Addr, status: 
                 && info.oob_deadline.is_none()
                 && !super::should_form_adjacency(iface, *id, dr, bdr)
             {
-                info!(link = %cfg.attach_point, neighbor = %id, "ospf neighbor adjacency not needed, back to two-way");
+                info!(link = %cfg.attach_point, neighbor = %id, evt = "ospf-neighbor-adjacency-not-needed-back-to-two-way", "ospf neighbor adjacency not needed, back to two-way");
                 info.set_state(neighbor::step(info.state, neighbor::Event::AdjacencyNotNeeded));
                 info.adjacency = None;
                 super::flood::clear_replay_state(info);

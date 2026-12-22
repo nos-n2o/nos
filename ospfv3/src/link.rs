@@ -711,7 +711,7 @@ pub async fn run(
                         {
                             debug!(
                                 link = %cfg.attach_point, source = %source, received,
-                                expected = cfg.instance_id, "ospfv3 packet instance id mismatch, dropping"
+                                expected = cfg.instance_id, evt = "ospfv3-packet-instance-id-mismatch-dropping", "ospfv3 packet instance id mismatch, dropping"
                             );
                             continue;
                         }
@@ -1404,7 +1404,7 @@ async fn handle_lsu(
             link = %cfg.attach_point, neighbor = %lsu.router_id,
             lsa_type = header.lsa_type, link_state_id = %header.link_state_id,
             advertising_router = %header.advertising_router,
-            "ospfv3 lsa installed"
+            evt = "ospfv3-lsa-installed", "ospfv3 lsa installed"
         );
         nos_daemon::emit(nos_proto::EventKind::OspfLsa {
             protocol: "ospfv3".into(),
@@ -1758,7 +1758,7 @@ fn flush_pending_acks(
             info!(
                 link = %cfg.attach_point, neighbor = %neighbor_id, acked = headers.len(),
                 delayed_ms = held.map_or(0, |t| t.elapsed().as_millis()),
-                "ospfv3 lsack sent"
+                evt = "ospfv3-lsack-sent", "ospfv3 lsack sent"
             );
         }
         execute_actions(
@@ -1811,7 +1811,7 @@ fn flush_pending_acks_group(
     info!(
         link = %cfg.attach_point, dest = %dest.as_str(), acked = headers.len(),
         delayed_ms = since.map_or(0, |t| t.elapsed().as_millis()),
-        "ospfv3 lsack sent"
+        evt = "ospfv3-lsack-sent", "ospfv3 lsack sent"
     );
     for payload in lsack_packets(cfg, local_router_id, &headers) {
         if let Err(e) = socket.send_flood(dest, Ipv6Addr::UNSPECIFIED, cfg.interface_id, &payload) {
@@ -2141,7 +2141,7 @@ fn evict_same_address(cfg: &LinkConfig, status: &StatusHandle, source: Ipv6Addr,
             {
                 warn!(
                     link = %cfg.attach_point, neighbor = %id, new_neighbor = %new_id, address = %source,
-                    "ospfv3 neighbor evicted, same address new router id"
+                    evt = "ospfv3-neighbor-evicted-same-address-new-router-id", "ospfv3 neighbor evicted, same address new router id"
                 );
                 info.set_state(neighbor::step(info.state, neighbor::Event::InactivityTimerExpired));
                 info.adjacency = None;
@@ -3276,7 +3276,7 @@ impl LinkManager {
                 info!(
                     area = %area_id, lsa_type = key.lsa_type, link_state_id = %key.link_state_id,
                     advertising_router = %key.advertising_router,
-                    "ospfv3 lsa maxage flushed"
+                    evt = "ospfv3-lsa-maxage-flushed", "ospfv3 lsa maxage flushed"
                 );
                 nos_daemon::emit(nos_proto::EventKind::OspfLsa {
                     protocol: "ospfv3".into(),
@@ -3302,7 +3302,7 @@ impl LinkManager {
                 info!(
                     link = %attach_point, lsa_type = key.lsa_type, link_state_id = %key.link_state_id,
                     advertising_router = %key.advertising_router,
-                    "ospfv3 lsa maxage flushed"
+                    evt = "ospfv3-lsa-maxage-flushed", "ospfv3 lsa maxage flushed"
                 );
                 nos_daemon::emit(nos_proto::EventKind::OspfLsa {
                     protocol: "ospfv3".into(),
@@ -3324,7 +3324,7 @@ impl LinkManager {
             info!(
                 scope = "as", lsa_type = key.lsa_type, link_state_id = %key.link_state_id,
                 advertising_router = %key.advertising_router,
-                "ospfv3 lsa maxage flushed"
+                evt = "ospfv3-lsa-maxage-flushed", "ospfv3 lsa maxage flushed"
             );
             nos_daemon::emit(nos_proto::EventKind::OspfLsa {
                 protocol: "ospfv3".into(),
@@ -5460,7 +5460,7 @@ impl Host for LinkManager {
 
     async fn down(&self, peer: IpAddr, interface: Option<String>, diag: BfdDiag) {
         let IpAddr::V6(peer) = peer else { return };
-        info!(peer = %peer, interface = ?interface, diag = %diag, "ospfv3: bfd session down");
+        info!(peer = %peer, interface = ?interface, diag = %diag, evt_key = "*", evt = "bfd-session-down", "ospfv3: bfd session down");
         // The session is scoped by interface: the same fe80:: on another link is another neighbor.
         for entry in self.links.lock().await.values() {
             if interface

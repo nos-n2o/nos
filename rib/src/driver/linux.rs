@@ -985,10 +985,10 @@ impl LinuxRibDriver {
             let interfaces: Vec<_> = hops.iter().filter_map(|h| h.interface_id).collect();
             match gid {
                 Some(g) => {
-                    info!(%prefix, %gateway, next_hops = hops.len(), table_id, source = ?source, backup, discard, tunnel, replaced = replace, interfaces = ?interfaces, nexthop_group = g, "added route");
+                    info!(%prefix, %gateway, next_hops = hops.len(), table_id, source = ?source, backup, discard, tunnel, replaced = replace, interfaces = ?interfaces, nexthop_group = g, evt_key = "*", evt = "added-route", "added route");
                 }
                 None => {
-                    info!(%prefix, %gateway, next_hops = hops.len(), table_id, source = ?source, backup, discard, tunnel, replaced = replace, interfaces = ?interfaces, "added route");
+                    info!(%prefix, %gateway, next_hops = hops.len(), table_id, source = ?source, backup, discard, tunnel, replaced = replace, interfaces = ?interfaces, evt_key = "*", evt = "added-route", "added route");
                 }
             }
             emit_route(
@@ -2508,7 +2508,7 @@ impl LinuxRibDriver {
                     members = plan.members.len(),
                     table_id,
                     weights = ?weights,
-                    "installed nexthop group"
+                    evt_key = "*", evt = "installed-nexthop-group", "installed nexthop group"
                 );
             }
         }

@@ -150,9 +150,9 @@ fn learn_batch(
                 h.vpn_post(from, &c, Some(&new));
             }
             if id == 0 {
-                info!(peer = %from, family = %vpn_family(n.prefix), rd = %format_rd(&n.rd), prefix = %n.prefix, labels = ?n.labels, next_hop = %mp.next_hop, "vpn route learned");
+                info!(peer = %from, family = %vpn_family(n.prefix), rd = %format_rd(&n.rd), prefix = %n.prefix, labels = ?n.labels, next_hop = %mp.next_hop, evt_key = "*", evt = "vpn-route-learned", "vpn route learned");
             } else {
-                info!(peer = %from, family = %vpn_family(n.prefix), rd = %format_rd(&n.rd), prefix = %n.prefix, labels = ?n.labels, next_hop = %mp.next_hop, path_id = id, "vpn route learned");
+                info!(peer = %from, family = %vpn_family(n.prefix), rd = %format_rd(&n.rd), prefix = %n.prefix, labels = ?n.labels, next_hop = %mp.next_hop, path_id = id, evt_key = "*", evt = "vpn-route-learned", "vpn route learned");
             }
         }
     }

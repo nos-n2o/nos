@@ -294,7 +294,7 @@ fn build_route(
 /// Logs each path newly refused by Site of Origin, once; `held` becomes `now`.
 fn log_soo_skips(held: &mut HashSet<SooSkip>, now: HashSet<SooSkip>) {
     for (table, rd, prefix, soo) in now.difference(held) {
-        info!(table = %table, rd = %format_rd(rd), prefix = %prefix, soo = %format_soo(*soo), "vpn route skipped by site of origin");
+        info!(table = %table, rd = %format_rd(rd), prefix = %prefix, soo = %format_soo(*soo), evt_key = "*", evt = "vpn-route-skipped-by-site-of-origin", "vpn route skipped by site of origin");
     }
     *held = now;
 }

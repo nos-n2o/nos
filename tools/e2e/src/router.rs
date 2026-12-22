@@ -1346,6 +1346,24 @@ impl Router {
         Ok(())
     }
 
+    /// Waits for one event worth a match of `q` (a `Pat` or a `RouteQ`) after `from`.
+    pub async fn wait_ev(
+        &self,
+        from: crate::events::Cursor,
+        q: &dyn crate::events::EvQ,
+        secs: u64,
+    ) -> anyhow::Result<()> {
+        crate::poll::until(
+            secs.max(TICK_FLOOR_SECS),
+            &format!("{}: {q:?}", self.name()),
+            || async {
+                self.events.check()?;
+                Ok((self.events.count_ev(from, q) > 0).then_some(()))
+            },
+        )
+        .await
+    }
+
     /// The events matching `q` since attach (a `Pat` or a `RouteQ`).
     pub fn count_ev(&self, q: &dyn crate::events::EvQ) -> usize {
         self.events.count_ev(crate::events::Cursor::START, q)

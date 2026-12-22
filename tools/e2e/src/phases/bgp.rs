@@ -39,10 +39,12 @@ fn loc_rib() -> String {
 }
 
 /// The typed twin of [`learned`].
-pub(super) fn learned_pat() -> crate::events::Pat {
-    crate::events::pat(
-        "bgp-route-learned",
-        &[crate::events::kv1("prefix", REDISTRIBUTE_PREFIX)],
+pub(super) fn learned_pat() -> crate::events::RouteQ {
+    crate::events::RouteQ::keys(
+        "adj-rib-in-learned",
+        [format!(
+            "learned route for {REDISTRIBUTE_PREFIX} into adj-rib-in"
+        )],
     )
 }
 
@@ -3921,7 +3923,7 @@ pub async fn route_refresh_stale(w: &mut World) -> anyhow::Result<()> {
         .await?;
     a.wait_n_route(
         &crate::events::RouteQ::keys(
-            "bgp-purged-stale-route",
+            "purged-stale-route",
             [format!(
                 "bgp: purged stale route peer={IP_G} prefix={RR_STALE_PURGED}"
             )],
@@ -10228,12 +10230,11 @@ async fn evpn_mobility_leg(w: &World) -> anyhow::Result<()> {
         crate::events::RouteQ::keys(
             "remote-mac-installed",
             [format!(
-                "remote mac installed domain={EVPN_DOMAIN} mac={EVPN_MOVE_MAC} vtep={pe}"
+                "domain={EVPN_DOMAIN} mac={EVPN_MOVE_MAC} vtep={pe}"
             )],
         )
     };
-    let removed =
-        |pe: &str| format!("remote mac removed domain={EVPN_DOMAIN} mac={EVPN_MOVE_MAC} vtep={pe}");
+    let removed = |pe: &str| format!("domain={EVPN_DOMAIN} mac={EVPN_MOVE_MAC} vtep={pe}");
     a.wait_n_route(&installed(EVPN_MOVE_PE1), 0, 60).await?;
     release_withdraw(w).await?;
     a.wait(&removed(EVPN_MOVE_PE1)).await?;
@@ -10652,9 +10653,7 @@ pub async fn evpn_esi(w: &mut World) -> anyhow::Result<()> {
     let removed = |mac: &str| {
         crate::events::RouteQ::keys(
             "remote-mac-removed",
-            [format!(
-                "remote mac removed domain={EVPN_DOMAIN} mac={mac} vtep={IP_G}"
-            )],
+            [format!("domain={EVPN_DOMAIN} mac={mac} vtep={IP_G}")],
         )
     };
     let installed_base: Vec<usize> = ESI2_MACS
@@ -10747,7 +10746,7 @@ pub async fn evpn_esi(w: &mut World) -> anyhow::Result<()> {
     gobgp_owned(w, gobgp_ad("del", &ESI3, false, pe2)).await?;
     a.wait_new(&removed, removed_base, 30).await?;
     a.wait(&format!(
-        "remote mac installed domain={EVPN_DOMAIN} mac={alias_mac} vtep={}",
+        "domain={EVPN_DOMAIN} mac={alias_mac} vtep={}",
         pe1.0
     ))
     .await?;
@@ -15989,7 +15988,12 @@ pub async fn evpn_qinvni(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     let on_vlan = |vlan: u16| {
-        crate::events::RouteQ::keys("remote-mac-installed", [format!("remote mac installed domain={EVPN_DOMAIN} mac={EVPN_REMOTE_MAC} vtep={IP_G} vlan={vlan}")])
+        crate::events::RouteQ::keys(
+            "remote-mac-installed",
+            [format!(
+                "domain={EVPN_DOMAIN} mac={EVPN_REMOTE_MAC} vtep={IP_G} vlan={vlan}"
+            )],
+        )
     };
     let vx_installed = crate::events::RouteQ::keys(
         "vxlan-mac-installed",
@@ -16063,7 +16067,7 @@ pub async fn evpn_qinvni(w: &mut World) -> anyhow::Result<()> {
     let mac_removed = crate::events::RouteQ::keys(
         "remote-mac-removed",
         [format!(
-            "remote mac removed domain={EVPN_DOMAIN} mac={EVPN_REMOTE_MAC} vtep={IP_G}"
+            "domain={EVPN_DOMAIN} mac={EVPN_REMOTE_MAC} vtep={IP_G}"
         )],
     );
     let mac_removed_base = a.count_route(&mac_removed);

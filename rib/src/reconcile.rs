@@ -601,7 +601,7 @@ async fn resync(
             if bgp_rule(&cfg, table).is_some_and(|r| r.from == RedistributeSource::Ospf) {
                 let old = redistribute_tx.borrow();
                 for r in target.routes.iter().filter(|r| !old.routes.contains(r)) {
-                    info!(table = %table, prefix = %r.prefix, tag = ?r.tag, "redistributing ospf route into bgp");
+                    info!(table = %table, prefix = %r.prefix, tag = ?r.tag, evt = "redistributing-ospf-route-into-bgp", "redistributing ospf route into bgp");
                 }
             }
             let _ = redistribute_tx.send(target);
@@ -955,7 +955,7 @@ fn log_connected_changes(
 ) {
     let name = |p: &IpNet| ifaces.get(p).map_or("-", String::as_str).to_string();
     for p in new.difference(old) {
-        info!(table = %table, prefix = %p, interface = %name(p), "connected prefix withdrawn: link down");
+        info!(table = %table, prefix = %p, interface = %name(p), evt = "connected-prefix-withdrawn-link-down", "connected prefix withdrawn: link down");
     }
     for p in old.difference(new) {
         info!(table = %table, prefix = %p, interface = %name(p), "connected prefix restored: link up");

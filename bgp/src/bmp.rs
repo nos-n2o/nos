@@ -860,7 +860,7 @@ async fn run_station(hub: Arc<Hub>, cfg: StationCfg, shared: Arc<Shared>) {
         shared.set_state(BmpStationState::Connected, None);
         let ended = session(&hub, &cfg, &shared, stream).await;
         lock(&shared.q).connected = false;
-        info!(station = %cfg.name, address = %cfg.addr, "bmp station disconnected");
+        info!(station = %cfg.name, address = %cfg.addr, evt = "bmp-station-disconnected", "bmp station disconnected");
         match ended {
             Ended::Stop => return,
             Ended::Resync => shared.set_state(BmpStationState::Connecting, None),
@@ -904,12 +904,12 @@ async fn session(
     {
         return Ended::Lost;
     }
-    info!(station = %cfg.name, "bmp initiation sent");
+    info!(station = %cfg.name, evt = "bmp-initiation-sent", "bmp initiation sent");
     for p in &peers {
         if !send(&mut wr, shared, &peer_up(&scope, p)).await {
             return Ended::Lost;
         }
-        info!(station = %cfg.name, peer = %p.peer, "bmp peer up sent");
+        info!(station = %cfg.name, peer = %p.peer, evt = "bmp-peer-up-sent", "bmp peer up sent");
     }
     if let Some(ended) = dump::run(hub, cfg, shared, &mut wr, &peers, &scope).await {
         return ended;
@@ -981,14 +981,14 @@ async fn drain(wr: &mut OwnedWriteHalf, cfg: &StationCfg, shared: &Shared) -> Op
                 }
                 match kind {
                     Kind::Up(peer) => {
-                        info!(station = %cfg.name, peer = %peer, "bmp peer up sent");
+                        info!(station = %cfg.name, peer = %peer, evt = "bmp-peer-up-sent", "bmp peer up sent");
                     }
                     Kind::Down(peer, reason) => {
-                        info!(station = %cfg.name, peer = %peer, reason, "bmp peer down sent");
+                        info!(station = %cfg.name, peer = %peer, reason, evt = "bmp-peer-down-sent", "bmp peer down sent");
                     }
                     Kind::Route => debug!(station = %cfg.name, "bmp route monitoring sent"),
                     Kind::Eor(peer, post) => {
-                        info!(peer = %peer, stream = %stream(post), station = %cfg.name, "bmp end-of-rib sent");
+                        info!(peer = %peer, stream = %stream(post), station = %cfg.name, evt = "bmp-end-of-rib-sent", "bmp end-of-rib sent");
                     }
                 }
             }

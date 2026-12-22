@@ -1811,7 +1811,7 @@ impl Fdb {
         }
         match self.driver.set_query_drop(r.vni, want.0, want.1).await {
             Ok(()) => {
-                info!(domain = %self.domain, vxlan = %vxlan_name(r.vni), igmp = want.0, mld = want.1, "vxlan query drop set");
+                info!(domain = %self.domain, vxlan = %vxlan_name(r.vni), igmp = want.0, mld = want.1, evt = "vxlan-query-drop-set", "vxlan query drop set");
                 g.query_drop = Some(want);
             }
             Err(e) => {
@@ -1828,7 +1828,7 @@ impl Fdb {
         match self.driver.set_vxlan_router_port(r.vni, router).await {
             Ok(()) => {
                 if g.router_port != Some(router) {
-                    info!(domain = %self.domain, vxlan = %vxlan_name(r.vni), router, "vxlan multicast router port set");
+                    info!(domain = %self.domain, vxlan = %vxlan_name(r.vni), router, evt = "vxlan-multicast-router-port-set", "vxlan multicast router port set");
                 }
                 g.router_port = Some(router);
             }
@@ -1996,7 +1996,7 @@ impl Fdb {
             if g.es_flood.remove(&port).is_some()
                 && self.driver.set_port_flood(&port, true, true).await.is_ok()
             {
-                info!(domain = %self.domain, port = %port, flood = true, "segment port flooding set");
+                info!(domain = %self.domain, port = %port, flood = true, evt = "segment-port-flooding-set", "segment port flooding set");
             }
             if g.es_fwd.remove(&port) == Some(false)
                 && self.driver.set_port_forwarding(&port, true).await.is_ok()
@@ -2035,7 +2035,7 @@ impl Fdb {
             Ok(()) => {
                 if prev != Some(flood) {
                     info!(domain = %self.domain, port = %port, flood = flood.0 && flood.1,
-                        unicast = flood.0, bum = flood.1, "segment port flooding set"
+                        unicast = flood.0, bum = flood.1, evt = "segment-port-flooding-set", "segment port flooding set"
                     );
                 }
                 g.es_flood.insert(port.to_string(), flood);
@@ -2722,11 +2722,11 @@ impl Fdb {
                 true
             }
             (Ok(()), Installed::Group { group, vtep, .. }) => {
-                info!(domain = %self.domain, group = %group, vtep = %vtep, "remote mdb installed");
+                info!(domain = %self.domain, group = %group, vtep = %vtep, evt_key = "*", evt = "remote-mdb-installed", "remote mdb installed");
                 true
             }
             (Ok(()), Installed::VxlanPortGroup { group, .. }) => {
-                info!(domain = %self.domain, group = %group, vxlan = %vxlan_name(r.vni), "remote mdb port installed");
+                info!(domain = %self.domain, group = %group, vxlan = %vxlan_name(r.vni), evt_key = "*", evt = "remote-mdb-port-installed", "remote mdb port installed");
                 true
             }
             (
@@ -2819,10 +2819,10 @@ impl Fdb {
                 info!(domain = %self.domain, mac = %format_mac(*mac), port = %port, "remote mac unpinned");
             }
             (Ok(()), Installed::Group { group, vtep, .. }) => {
-                info!(domain = %self.domain, group = %group, vtep = %vtep, "remote mdb removed");
+                info!(domain = %self.domain, group = %group, vtep = %vtep, evt_key = "*", evt = "remote-mdb-removed", "remote mdb removed");
             }
             (Ok(()), Installed::VxlanPortGroup { group, .. }) => {
-                info!(domain = %self.domain, group = %group, vxlan = %vxlan_name(r.vni), "remote mdb port removed");
+                info!(domain = %self.domain, group = %group, vxlan = %vxlan_name(r.vni), evt_key = "*", evt = "remote-mdb-port-removed", "remote mdb port removed");
             }
             (
                 Ok(()),
@@ -2907,10 +2907,10 @@ impl Fdb {
             return;
         }
         for (m, ip) in neighbours.difference(&g.local_neigh) {
-            info!(domain = %self.domain, mac = %format_mac(*m), ip = %ip, "local neighbour learned");
+            info!(domain = %self.domain, mac = %format_mac(*m), ip = %ip, evt_key = "*", evt = "local-neighbour-learned", "local neighbour learned");
         }
         for (m, ip) in g.local_neigh.difference(&neighbours) {
-            info!(domain = %self.domain, mac = %format_mac(*m), ip = %ip, "local neighbour removed");
+            info!(domain = %self.domain, mac = %format_mac(*m), ip = %ip, evt_key = "*", evt = "local-neighbour-removed", "local neighbour removed");
         }
         g.local_neigh = neighbours;
         for ((v, m), port) in &macs {
@@ -2923,7 +2923,7 @@ impl Fdb {
             }
         }
         for (_, m) in g.local.keys().filter(|k| !macs.contains_key(*k)) {
-            info!(domain = %self.domain, mac = %format_mac(*m), "local mac removed");
+            info!(domain = %self.domain, mac = %format_mac(*m), evt_key = "*", evt = "local-mac-removed", "local mac removed");
         }
         let moved: BTreeSet<Mac> = macs
             .iter()
@@ -2979,10 +2979,10 @@ impl Fdb {
             return false;
         }
         for m in groups.difference(&g.local_groups) {
-            info!(domain = %self.domain, group = %m.group, source = ?m.source, "local mdb group originated");
+            info!(domain = %self.domain, group = %m.group, source = ?m.source, evt_key = "*", evt = "local-mdb-group-originated", "local mdb group originated");
         }
         for m in g.local_groups.difference(&groups) {
-            info!(domain = %self.domain, group = %m.group, source = ?m.source, "local mdb group withdrawn");
+            info!(domain = %self.domain, group = %m.group, source = ?m.source, evt_key = "*", evt = "local-mdb-group-withdrawn", "local mdb group withdrawn");
         }
         g.local_groups = groups;
         true
